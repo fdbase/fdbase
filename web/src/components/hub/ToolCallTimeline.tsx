@@ -352,7 +352,7 @@ function SingleToolCallView({
   );
 
   return (
-    <div className="space-y-1.5">
+    <div className="min-w-0 max-w-full space-y-1.5">
       <ToneToolCallCard
         kind={kind}
         toolName={tc.tool_name}
@@ -372,11 +372,11 @@ function SingleToolCallView({
         locale={locale}
       />
       {diffInfo && tc.status !== "running" && (
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between gap-2 px-1">
-            <span className="inline-flex items-center gap-1.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
+        <div className="min-w-0 max-w-full space-y-1.5">
+          <div className="flex min-w-0 items-center justify-between gap-2 px-1">
+            <span className="inline-flex min-w-0 flex-1 items-center gap-1.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
               <FileDiff
-                className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
+                className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
                 strokeWidth={TONE_ICON_STROKE}
                 absoluteStrokeWidth
                 aria-hidden="true"
@@ -461,7 +461,7 @@ export const ToolCallTimeline = memo(function ToolCallTimeline({
       : `Executed ${toolCalls.length} steps`;
 
   return (
-    <ToneCard radius="lg" className="overflow-hidden">
+    <ToneCard radius="lg" className="min-w-0 max-w-full overflow-hidden">
       <ToneButton
         variant="ghost"
         size="sm"
@@ -602,7 +602,7 @@ export const RunManifestChip = memo(function RunManifestChip({
         size="xs"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="h-6 border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] px-2 text-[length:var(--tone-text-xs)] font-normal text-[var(--tone-ink-muted)] hover:border-[var(--tone-border)] hover:text-[var(--tone-ink)]"
+        className="h-6 max-w-full border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] px-2 text-[length:var(--tone-text-xs)] font-normal text-[var(--tone-ink-muted)] hover:border-[var(--tone-border)] hover:text-[var(--tone-ink)]"
       >
         <Cpu
           className="h-3 w-3 shrink-0"

@@ -87,7 +87,10 @@ export function ToneDialogHeader({
 }: React.HTMLAttributes<HTMLDivElement>) {
   return (
     <div
-      className={toneCn("flex items-start justify-between gap-3 px-6 pt-6 pb-2", className)}
+      className={toneCn(
+        "flex items-start justify-between gap-3 px-4 pt-4 pb-2 sm:px-6 sm:pt-6",
+        className,
+      )}
       {...rest}
     >
       {children}
@@ -104,7 +107,7 @@ export function ToneDialogBody({
     <div
       data-tone-dialog-body=""
       className={toneCn(
-        "tone-scrollbar max-h-[min(calc(75dvh-var(--tone-keyboard-inset)),640px)] overflow-y-auto px-6 py-3",
+        "tone-scrollbar max-h-[min(calc(75dvh-var(--tone-keyboard-inset)),640px)] min-w-0 overflow-y-auto px-4 py-3 sm:px-6",
         className,
       )}
       {...rest}
@@ -122,7 +125,7 @@ export function ToneDialogFooter({
   return (
     <div
       className={toneCn(
-        "flex flex-wrap items-center justify-end gap-2.5 px-6 pt-3 pb-6",
+        "flex flex-wrap items-center justify-end gap-2.5 px-4 pt-3 pb-4 sm:px-6 sm:pb-6",
         className,
       )}
       {...rest}
@@ -322,12 +325,12 @@ export function ToneDialog({
   ) : null;
 
   const panelBody = (
-    <div className="relative z-10 flex min-h-0 flex-1 flex-col overflow-hidden rounded-[inherit]">
+    <div className="relative z-10 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[inherit]">
       <ToneGlassSurfaceProvider tier="floating">
         {title ? (
           <div
             className={toneCn(
-              "flex shrink-0 items-start justify-between gap-3 px-6 pt-6 pb-2",
+              "flex shrink-0 items-start justify-between gap-3 px-4 pt-4 pb-2 sm:px-6 sm:pt-6",
               headerClassName,
             )}
           >
@@ -391,8 +394,8 @@ export function ToneDialog({
           <div
             data-tone-dialog-body=""
             className={toneCn(
-              "tone-scrollbar min-h-0 flex-1 overflow-y-auto px-6",
-              title ? "py-3" : footer ? "pt-6 pb-3" : "py-6",
+              "tone-scrollbar min-h-0 min-w-0 flex-1 overflow-y-auto px-4 sm:px-6",
+              title ? "py-3" : footer ? "pt-4 pb-3 sm:pt-6" : "py-4 sm:py-6",
               !title && showCloseButton && "pe-14",
               bodyClassName,
             )}
@@ -403,7 +406,7 @@ export function ToneDialog({
         {footer && (
           <div
             className={toneCn(
-              "flex shrink-0 flex-wrap items-center justify-end gap-2.5 px-6 pt-3 pb-6",
+              "flex shrink-0 flex-wrap items-center justify-end gap-2.5 px-4 pt-3 pb-4 sm:px-6 sm:pb-6",
               footerClassName,
             )}
           >
@@ -431,7 +434,7 @@ export function ToneDialog({
               fontFamily: "var(--tone-font-sans)",
               zIndex,
             }}
-            className="tone-modal-scrim fixed inset-0 flex items-center justify-center overflow-y-auto p-4 pb-[max(1rem,calc(1rem+var(--tone-keyboard-inset)))]"
+            className="tone-modal-scrim fixed inset-0 flex items-center justify-center overflow-y-auto p-3 pt-[max(0.75rem,var(--tone-safe-top))] pb-[max(0.75rem,var(--tone-safe-bottom),calc(0.75rem+var(--tone-keyboard-inset)))] sm:p-4 sm:pb-[max(1rem,calc(1rem+var(--tone-keyboard-inset)))]"
           >
             <div
               ref={panelRef}
@@ -441,7 +444,7 @@ export function ToneDialog({
               onClick={(e) => e.stopPropagation()}
               style={DIALOG_CONCENTRIC_STYLE}
               className={toneCn(
-                "tone-glass-floating relative flex max-h-[calc(100dvh-2rem-var(--tone-keyboard-inset))] w-full flex-col overflow-visible rounded-[var(--tone-radius-xl)] border text-[var(--tone-ink)] outline-none focus-visible:shadow-[var(--tone-shadow-focus)]",
+                "tone-glass-floating relative flex max-h-[min(90dvh,calc(100dvh-1.5rem-var(--tone-keyboard-inset)))] w-full min-w-0 flex-col overflow-visible rounded-[var(--tone-radius-xl)] border text-[var(--tone-ink)] outline-none focus-visible:shadow-[var(--tone-shadow-focus)]",
                 widthClass[maxWidth],
                 className,
               )}
@@ -482,7 +485,7 @@ export function ToneDialog({
                   fontFamily: "var(--tone-font-sans)",
                   zIndex,
                 }}
-                className="pointer-events-none fixed inset-0 flex items-center justify-center overflow-y-auto p-4 pb-[max(1rem,calc(1rem+var(--tone-keyboard-inset)))]"
+                className="pointer-events-none fixed inset-0 flex items-center justify-center overflow-y-auto p-3 pt-[max(0.75rem,var(--tone-safe-top))] pb-[max(0.75rem,var(--tone-safe-bottom),calc(0.75rem+var(--tone-keyboard-inset)))] sm:p-4 sm:pb-[max(1rem,calc(1rem+var(--tone-keyboard-inset)))]"
               >
                 <AlertDialog.Popup
                   ref={panelRef}
@@ -499,7 +502,7 @@ export function ToneDialog({
                   data-tone-glass-surface="true"
                   style={DIALOG_CONCENTRIC_STYLE}
                   className={toneCn(
-                    "tone-glass-floating tone-dialog-motion pointer-events-auto relative flex max-h-[calc(100dvh-2rem-var(--tone-keyboard-inset))] w-full flex-col overflow-visible rounded-[var(--tone-radius-xl)] border text-[var(--tone-ink)] outline-none focus-visible:shadow-[var(--tone-shadow-focus)]",
+                    "tone-glass-floating tone-dialog-motion pointer-events-auto relative flex max-h-[min(90dvh,calc(100dvh-1.5rem-var(--tone-keyboard-inset)))] w-full min-w-0 flex-col overflow-visible rounded-[var(--tone-radius-xl)] border text-[var(--tone-ink)] outline-none focus-visible:shadow-[var(--tone-shadow-focus)]",
                     widthClass[maxWidth],
                     className,
                   )}
@@ -545,7 +548,7 @@ export function ToneDialog({
                 fontFamily: "var(--tone-font-sans)",
                 zIndex,
               }}
-              className="pointer-events-none fixed inset-0 flex items-center justify-center overflow-y-auto p-4 pb-[max(1rem,calc(1rem+var(--tone-keyboard-inset)))]"
+              className="pointer-events-none fixed inset-0 flex items-center justify-center overflow-y-auto p-3 pt-[max(0.75rem,var(--tone-safe-top))] pb-[max(0.75rem,var(--tone-safe-bottom),calc(0.75rem+var(--tone-keyboard-inset)))] sm:p-4 sm:pb-[max(1rem,calc(1rem+var(--tone-keyboard-inset)))]"
             >
               <BaseDialog.Popup
                 ref={panelRef}
@@ -561,7 +564,7 @@ export function ToneDialog({
                 data-tone-glass-surface="true"
                 style={DIALOG_CONCENTRIC_STYLE}
                 className={toneCn(
-                  "tone-glass-floating tone-dialog-motion pointer-events-auto relative flex max-h-[calc(100dvh-2rem-var(--tone-keyboard-inset))] w-full flex-col overflow-visible rounded-[var(--tone-radius-xl)] border text-[var(--tone-ink)] outline-none focus-visible:shadow-[var(--tone-shadow-focus)]",
+                  "tone-glass-floating tone-dialog-motion pointer-events-auto relative flex max-h-[min(90dvh,calc(100dvh-1.5rem-var(--tone-keyboard-inset)))] w-full min-w-0 flex-col overflow-visible rounded-[var(--tone-radius-xl)] border text-[var(--tone-ink)] outline-none focus-visible:shadow-[var(--tone-shadow-focus)]",
                   widthClass[maxWidth],
                   className,
                 )}

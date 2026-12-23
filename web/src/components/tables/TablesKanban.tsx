@@ -411,7 +411,7 @@ export function TablesKanban({
           />
         </div>
       ) : (
-        <div className="tone-scrollbar flex items-start gap-3.5 overflow-x-auto pb-2">
+        <div className="tone-scrollbar flex min-w-0 max-w-full snap-x snap-mandatory items-start gap-3 overflow-x-auto pb-2 sm:snap-none sm:gap-3.5">
           {kanbanLanes.map((lane, laneIdx) => {
             const isDropTarget = dragOverLane === lane.value;
             const isCollapsed = collapsedSet.has(lane.value);
@@ -497,7 +497,7 @@ export function TablesKanban({
                   handleDropOnLane(lane);
                 }}
                 className={toneCn(
-                  "flex max-h-[calc(100dvh-260px)] w-76 shrink-0 flex-col rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)]/75 p-2.5 transition-colors duration-[var(--tone-dur-instant)] ease-[var(--tone-ease-out)]",
+                  "flex max-h-[calc(100dvh-260px)] w-[280px] shrink-0 snap-start flex-col rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)]/75 p-2.5 transition-colors duration-[var(--tone-dur-instant)] ease-[var(--tone-ease-out)] sm:w-[300px]",
                   isDropTarget && "bg-[var(--tone-bg-selected)]/40 ring-1 ring-[var(--tone-ink)]",
                 )}
               >

@@ -380,14 +380,14 @@ export function ToneSheet({
             verticalMaxWClass[size],
           )
         : toneCn(
-            "max-h-[calc(85dvh-var(--tone-keyboard-inset))] w-full rounded-t-[var(--tone-radius-xl)] border-t",
+            "max-h-[calc(90dvh-var(--tone-keyboard-inset))] w-full rounded-t-[var(--tone-radius-xl)] border-t",
             verticalMaxWClass[size],
           )
     : isTopSide
       ? contained
         ? "max-h-[86%] w-full rounded-b-[var(--tone-radius-xl)] border-b"
         : toneCn(
-            "max-h-[calc(85dvh-var(--tone-keyboard-inset))] w-full rounded-b-[var(--tone-radius-xl)] border-b pt-[var(--tone-safe-top)]",
+            "max-h-[calc(90dvh-var(--tone-keyboard-inset))] w-full rounded-b-[var(--tone-radius-xl)] border-b pt-[var(--tone-safe-top)]",
             verticalMaxWClass[size],
           )
       : side === "left"
@@ -417,7 +417,7 @@ export function ToneSheet({
   ) : null;
 
   const renderInnerContent = (forBaseDrawer: boolean) => (
-    <div className="relative z-10 flex min-h-0 flex-1 flex-col overflow-hidden rounded-[inherit]">
+    <div className="relative z-10 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[inherit]">
       <ToneGlassSurfaceProvider tier="floating">
         {isBottom && (
           <div
@@ -491,8 +491,10 @@ export function ToneSheet({
                 : undefined
             }
             className={toneCn(
-              "flex shrink-0 items-start justify-between gap-3 border-b border-[var(--tone-border)] px-5",
-              isBottom ? "cursor-grab touch-none pt-2 pb-3 active:cursor-grabbing" : "py-4",
+              "flex shrink-0 items-start justify-between gap-3 border-b border-[var(--tone-border)] px-4 sm:px-5",
+              isBottom
+                ? "cursor-grab touch-none pt-2 pb-3 active:cursor-grabbing"
+                : "py-3.5 sm:py-4",
             )}
           >
             <div className="min-w-0 space-y-0.5">
@@ -539,11 +541,11 @@ export function ToneSheet({
         )}
         <div
           className={toneCn(
-            "tone-scrollbar tone-overscroll-contain min-h-0 flex-1 overflow-y-auto px-5 py-4",
+            "tone-scrollbar tone-overscroll-contain min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-3.5 sm:px-5 sm:py-4",
             !hasHeader && showCloseButton && "pe-14",
-            isBottom &&
-              !footer &&
-              "pb-[max(16px,var(--tone-safe-bottom),var(--tone-keyboard-inset))]",
+            !footer &&
+              !isTopSide &&
+              "pb-[max(16px,calc(16px+var(--tone-safe-bottom)),calc(16px+var(--tone-keyboard-inset)))]",
           )}
         >
           {children}
@@ -551,12 +553,12 @@ export function ToneSheet({
         {footer && (
           <div
             className={toneCn(
-              "flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-[var(--tone-border)] px-5 pt-3",
+              "flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-[var(--tone-border)] px-4 pt-3 sm:px-5",
               isBottom
-                ? "pb-[max(16px,var(--tone-safe-bottom),var(--tone-keyboard-inset))]"
+                ? "pb-[max(16px,calc(12px+var(--tone-safe-bottom)),calc(12px+var(--tone-keyboard-inset)))]"
                 : isTopSide
                   ? "pb-3"
-                  : "pb-[max(12px,var(--tone-safe-bottom),var(--tone-keyboard-inset))]",
+                  : "pb-[max(12px,calc(12px+var(--tone-safe-bottom)),calc(12px+var(--tone-keyboard-inset)))]",
             )}
           >
             {footer}

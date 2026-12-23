@@ -143,7 +143,7 @@ export function SettingsWorkspaceTab({
   }
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 space-y-6">
       <ToneSettingsSection
         title={brandName}
         hint={`${brandTagline} · ${brand.ecosystem}`}

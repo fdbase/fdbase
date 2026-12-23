@@ -152,7 +152,7 @@ export function SettingsIntelligenceRuntimes({
           slug,
           name,
           scope: "personal",
-          kind: "electron_local",
+          kind: "desktop_local",
           transport: "reverse_ws",
           max_slots: 4,
         });
@@ -494,7 +494,7 @@ export function SettingsIntelligenceRuntimes({
         slug: enrollSlug.trim().toLowerCase(),
         name: enrollName.trim() || enrollSlug.trim(),
         scope: enrollScope,
-        kind: "electron_local",
+        kind: "desktop_local",
         transport: "reverse_ws",
         max_slots: 4,
       });
@@ -519,7 +519,7 @@ export function SettingsIntelligenceRuntimes({
   }
 
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 space-y-4">
       {/* Compact Action Bar (Tab already states "Execution Engines"; Refresh is in Settings header) */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
@@ -612,7 +612,7 @@ export function SettingsIntelligenceRuntimes({
           <ToneSkeleton variant="text" className="h-10 w-3/4" />
         </ToneCard>
       ) : (
-        <ToneCard className="space-y-4 p-5">
+        <ToneCard className="min-w-0 space-y-4 p-4 sm:p-5">
           {/* Active Engines: Built-in pi + Discovered Local CLI */}
           <div className="divide-y divide-[var(--tone-border-subtle)]">
             <ToneListCell
@@ -685,11 +685,13 @@ export function SettingsIntelligenceRuntimes({
               <ToneSeparator />
               <div className="space-y-2.5">
                 {onlineRemoteNodes.length > 0 && (
-                  <NodeTunnelStrip
-                    nodeLabel={onlineRemoteNodes[0].label}
-                    nodeCount={onlineRemoteNodes.length}
-                    encrypted
-                  />
+                  <div className="min-w-0 max-w-full overflow-x-auto">
+                    <NodeTunnelStrip
+                      nodeLabel={onlineRemoteNodes[0].label}
+                      nodeCount={onlineRemoteNodes.length}
+                      encrypted
+                    />
+                  </div>
                 )}
                 <div className="divide-y divide-[var(--tone-border-subtle)]">
                   {remoteNodeRuntimes.map((rt) => {
@@ -704,6 +706,7 @@ export function SettingsIntelligenceRuntimes({
                       <ToneListCell
                         key={key}
                         showChevron={false}
+                        wrap
                         leadingIcon={
                           <Terminal
                             className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
@@ -766,19 +769,23 @@ export function SettingsIntelligenceRuntimes({
                   {pairedNodes.map((node) => {
                     const online = node.status === "online";
                     return (
-                      <ToneListCell
+                      <div
                         key={node.id || node.slug}
-                        showChevron={false}
-                        leadingIcon={
-                          <Laptop
-                            className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                        }
-                        title={
-                          <span className="inline-flex flex-wrap items-center gap-2 text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)]">
-                            <span>{node.name || node.slug}</span>
+                        className="flex flex-col gap-2 py-2.5 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between sm:gap-3"
+                      >
+                        <div className="flex min-w-0 items-center gap-3">
+                          <span
+                            aria-hidden="true"
+                            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] text-[var(--tone-ink-secondary)]"
+                          >
+                            <Laptop
+                              className="h-4 w-4 shrink-0"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                            />
+                          </span>
+                          <div className="flex min-w-0 flex-wrap items-center gap-2 text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)]">
+                            <span className="break-words">{node.name || node.slug}</span>
                             <span className="font-mono text-[length:var(--tone-text-xs)] font-normal text-[var(--tone-ink-muted)]">
                               @{node.slug}
                             </span>
@@ -798,32 +805,29 @@ export function SettingsIntelligenceRuntimes({
                                 {node.max_slots} {isZh ? "并发槽" : "slots"}
                               </span>
                             )}
-                          </span>
-                        }
-                        trailing={
-                          <span className="inline-flex items-center gap-2">
-                            <ToneBadge tone={online ? "success" : "neutral"}>
-                              {online
-                                ? tOps("ops.settings.runtimes.nodeOnline")
-                                : tOps("ops.settings.runtimes.nodeOffline")}
-                            </ToneBadge>
-                            <ToneButton
-                              variant="ghost"
-                              size="icon-sm"
-                              aria-label={`${tOps("ops.settings.runtimes.revokeNodeBtn")} ${node.name || node.slug}`}
-                              className="tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-danger-soft)] hover:text-[var(--tone-danger-ink)]"
-                              onClick={() => setPendingRevokeNode(node)}
-                            >
-                              <Trash2
-                                className="h-3.5 w-3.5"
-                                strokeWidth={TONE_ICON_STROKE}
-                                absoluteStrokeWidth
-                              />
-                            </ToneButton>
-                          </span>
-                        }
-                        className="min-h-[44px] px-0 py-1.5 first:pt-0 last:pb-0"
-                      />
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center justify-end gap-2">
+                          <ToneBadge tone={online ? "success" : "neutral"}>
+                            {online
+                              ? tOps("ops.settings.runtimes.nodeOnline")
+                              : tOps("ops.settings.runtimes.nodeOffline")}
+                          </ToneBadge>
+                          <ToneButton
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={`${tOps("ops.settings.runtimes.revokeNodeBtn")} ${node.name || node.slug}`}
+                            className="tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-danger-soft)] hover:text-[var(--tone-danger-ink)]"
+                            onClick={() => setPendingRevokeNode(node)}
+                          >
+                            <Trash2
+                              className="h-3.5 w-3.5"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                            />
+                          </ToneButton>
+                        </div>
+                      </div>
                     );
                   })}
                 </div>
@@ -895,6 +899,7 @@ export function SettingsIntelligenceRuntimes({
                       <ToneListCell
                         key={key}
                         showChevron={false}
+                        wrap
                         leadingIcon={
                           <Terminal
                             className="h-4 w-4 shrink-0 text-[var(--tone-ink-muted)]"
@@ -1090,6 +1095,7 @@ export function SettingsIntelligenceRuntimes({
             <div className="divide-y divide-[var(--tone-border-subtle)]">
               <ToneListCell
                 showChevron={false}
+                wrap
                 leadingIcon={
                   <Cpu
                     className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
@@ -1108,6 +1114,7 @@ export function SettingsIntelligenceRuntimes({
               />
               <ToneListCell
                 showChevron={false}
+                wrap
                 leadingIcon={
                   <Layers
                     className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
@@ -1125,6 +1132,7 @@ export function SettingsIntelligenceRuntimes({
               />
               <ToneListCell
                 showChevron={false}
+                wrap
                 leadingIcon={
                   <ShieldCheck
                     className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
@@ -1195,17 +1203,19 @@ export function SettingsIntelligenceRuntimes({
             </ToneCallout>
 
             <ToneField label={tOps("ops.settings.runtimes.nodeTokenLabel")}>
-              <div className="flex items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2">
-                <code className="min-w-0 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]">
+              <div className="flex min-w-0 items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2">
+                <code className="min-w-0 flex-1 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]">
                   {enrollResult.node_token}
                 </code>
-                <ToneCopyButton
-                  value={enrollResult.node_token}
-                  label={t("settings.ops.copy")}
-                  copiedLabel={t("settings.ops.copied")}
-                  size="sm"
-                  locale={toneLocale}
-                />
+                <div className="shrink-0">
+                  <ToneCopyButton
+                    value={enrollResult.node_token}
+                    label={t("settings.ops.copy")}
+                    copiedLabel={t("settings.ops.copied")}
+                    size="sm"
+                    locale={toneLocale}
+                  />
+                </div>
               </div>
             </ToneField>
 
@@ -1221,32 +1231,36 @@ export function SettingsIntelligenceRuntimes({
               return (
                 <>
                   <ToneField label={tOps("ops.settings.runtimes.fullWsUrlLabel")}>
-                    <div className="flex items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2">
-                      <code className="min-w-0 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]">
+                    <div className="flex min-w-0 items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2">
+                      <code className="min-w-0 flex-1 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]">
                         {fullWsUrl}
                       </code>
-                      <ToneCopyButton
-                        value={fullWsUrl}
-                        label={t("settings.ops.copy")}
-                        copiedLabel={t("settings.ops.copied")}
-                        size="sm"
-                        locale={toneLocale}
-                      />
+                      <div className="shrink-0">
+                        <ToneCopyButton
+                          value={fullWsUrl}
+                          label={t("settings.ops.copy")}
+                          copiedLabel={t("settings.ops.copied")}
+                          size="sm"
+                          locale={toneLocale}
+                        />
+                      </div>
                     </div>
                   </ToneField>
 
                   <ToneField label={tOps("ops.settings.runtimes.cliCommandLabel")}>
-                    <div className="flex items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2">
-                      <code className="min-w-0 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
+                    <div className="flex min-w-0 items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2">
+                      <code className="min-w-0 flex-1 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
                         {cliCmd}
                       </code>
-                      <ToneCopyButton
-                        value={cliCmd}
-                        label={t("settings.ops.copy")}
-                        copiedLabel={t("settings.ops.copied")}
-                        size="sm"
-                        locale={toneLocale}
-                      />
+                      <div className="shrink-0">
+                        <ToneCopyButton
+                          value={cliCmd}
+                          label={t("settings.ops.copy")}
+                          copiedLabel={t("settings.ops.copied")}
+                          size="sm"
+                          locale={toneLocale}
+                        />
+                      </div>
                     </div>
                   </ToneField>
                 </>

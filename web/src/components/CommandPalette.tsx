@@ -817,14 +817,14 @@ export function CommandPalette({
             />
             <BaseDialog.Viewport
               style={{ zIndex, fontFamily: "var(--tone-font-sans)" }}
-              className="pointer-events-none fixed inset-0 flex items-start justify-center p-3 pt-[max(1rem,var(--tone-safe-top))] pb-[max(1rem,var(--tone-keyboard-inset))] sm:pt-[10vh]"
+              className="pointer-events-none fixed inset-0 flex items-start justify-center p-3 pt-[max(0.75rem,var(--tone-safe-top))] pb-[max(0.75rem,var(--tone-safe-bottom),var(--tone-keyboard-inset))] sm:pt-[10vh]"
             >
               <BaseDialog.Popup
                 aria-modal="true"
                 aria-label={isZh ? "全局命令与搜索" : "Global command & search"}
                 data-tone-glass-host=""
                 data-tone-glass-surface="true"
-                className="tone-glass-floating tone-dialog-motion tone-focus pointer-events-auto relative w-full max-w-[42rem] overflow-hidden rounded-[var(--tone-radius-xl)] border text-[var(--tone-ink)] outline-none"
+                className="tone-glass-floating tone-dialog-motion tone-focus pointer-events-auto relative flex max-h-[min(90dvh,calc(100dvh-1.5rem-var(--tone-keyboard-inset)))] w-full max-w-[42rem] min-w-0 flex-col overflow-hidden rounded-[var(--tone-radius-xl)] border text-[var(--tone-ink)] outline-none"
               >
                 <BaseDialog.Title className="sr-only">
                   {isZh ? "全局命令与搜索" : "Global command & search"}
@@ -850,7 +850,7 @@ export function CommandPalette({
                           : "Search meetings, tables, projects, docs, skills, approvals or fdb://…"
                       }
                       aria-label={isZh ? "全局命令与搜索" : "Global command & search"}
-                      className="h-auto px-0 py-0 text-[16px] sm:text-[length:var(--tone-text-sm)]"
+                      className="h-auto px-0 py-0 text-[length:max(16px,var(--tone-text-sm))] sm:text-[length:var(--tone-text-sm)]"
                     />
                     {searching && (
                       <ToneSpinner size="sm" locale={toneLocale} className="shrink-0" />
@@ -860,7 +860,7 @@ export function CommandPalette({
                         variant="ghost"
                         size="icon-sm"
                         aria-label={isZh ? "清空" : "Clear"}
-                        className="h-6 w-6 shrink-0"
+                        className="tone-touch-target h-7 w-7 shrink-0"
                         onClick={() => {
                           setQuery("");
                           inputRef.current?.focus();
@@ -876,10 +876,16 @@ export function CommandPalette({
                     <ToneButton
                       variant="ghost"
                       size="xs"
+                      className="tone-touch-target shrink-0"
                       onClick={onClose}
                       aria-label={isZh ? "关闭" : "Close"}
                     >
-                      <ToneKbd>ESC</ToneKbd>
+                      <span className="sm:hidden">
+                        <X className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                      </span>
+                      <span className="hidden sm:inline">
+                        <ToneKbd>ESC</ToneKbd>
+                      </span>
                     </ToneButton>
                   </div>
 
@@ -996,7 +1002,7 @@ export function CommandPalette({
                                     }
                                     onClick={() => item.onSelect()}
                                     className={toneCn(
-                                      "h-auto w-full items-start justify-start gap-2.5 rounded-[var(--tone-radius-md)] px-2.5 py-2 text-left font-normal",
+                                      "min-h-[44px] h-auto w-full items-start justify-start gap-2.5 rounded-[var(--tone-radius-md)] px-2.5 py-2 text-left font-normal",
                                       active
                                         ? "bg-[var(--tone-bg-selected)] text-[var(--tone-ink)] hover:bg-[var(--tone-bg-selected)]"
                                         : "text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)]",
@@ -1041,8 +1047,8 @@ export function CommandPalette({
                     </div>
                   </ToneScrollArea>
 
-                  {/* Footer Keyboard Hints */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--tone-border-subtle)] px-4 py-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                  {/* Footer Keyboard Hints (desktop only; saves vertical room above mobile keyboard) */}
+                  <div className="hidden flex-wrap items-center justify-between gap-2 border-t border-[var(--tone-border-subtle)] px-4 py-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] sm:flex">
                     <div className="flex items-center gap-3">
                       <span className="inline-flex items-center gap-1">
                         <ToneKbd>↑</ToneKbd>

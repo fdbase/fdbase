@@ -495,9 +495,9 @@ export function SpacesFilePreview({
       effectiveRefineryStatus === "queued");
 
   return (
-    <div className="flex h-full flex-col gap-3">
+    <div className="flex h-full min-w-0 max-w-full flex-col gap-3">
       {/* Unified Preview Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--tone-border)] pb-3">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2.5 border-b border-[var(--tone-border)] pb-3">
         <div className="flex min-w-0 items-center gap-2.5">
           <FileTypeIcon
             fileName={fileName}
@@ -536,19 +536,21 @@ export function SpacesFilePreview({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
           {!isGitBlob && (
-            <ToneSegmentedControl
-              size="sm"
-              aria-label={isZh ? "预览视图模式" : "Preview mode"}
-              value={viewTab}
-              onChange={setViewTab}
-              options={[
-                { value: "original", label: isZh ? "原文" : "Original" },
-                { value: "parsed", label: isZh ? "解析 Markdown" : "Parsed" },
-                { value: "chunks", label: isZh ? "分块溯源" : "Chunks" },
-              ]}
-            />
+            <div className="max-w-full overflow-x-auto">
+              <ToneSegmentedControl
+                size="sm"
+                aria-label={isZh ? "预览视图模式" : "Preview mode"}
+                value={viewTab}
+                onChange={setViewTab}
+                options={[
+                  { value: "original", label: isZh ? "原文" : "Original" },
+                  { value: "parsed", label: isZh ? "解析 Markdown" : "Parsed" },
+                  { value: "chunks", label: isZh ? "分块溯源" : "Chunks" },
+                ]}
+              />
+            </div>
           )}
 
           {viewTab === "original" && preview.kind === "text" && isMd && (
@@ -766,9 +768,11 @@ export function SpacesFilePreview({
             <ToneSkeleton variant="text" lines={6} />
           </div>
         ) : refinedData?.markdown ? (
-          <ToneCard radius="md" className="flex-1 overflow-hidden">
-            <ToneScrollArea maxHeight={540} viewportClassName="p-4">
-              <SafeMarkdown content={refinedData.markdown} onNavigateUri={onNavigateUri} />
+          <ToneCard radius="md" className="min-w-0 max-w-full flex-1 overflow-hidden">
+            <ToneScrollArea maxHeight={540} viewportClassName="min-w-0 p-4">
+              <div className="min-w-0 max-w-full [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto">
+                <SafeMarkdown content={refinedData.markdown} onNavigateUri={onNavigateUri} />
+              </div>
             </ToneScrollArea>
           </ToneCard>
         ) : (
@@ -892,9 +896,11 @@ export function SpacesFilePreview({
             <ToneScrollArea
               maxHeight={560}
               className="flex-1 bg-[var(--tone-bg-surface)]"
-              viewportClassName="p-4"
+              viewportClassName="min-w-0 p-4"
             >
-              <SafeMarkdown content={preview.blob.content} onNavigateUri={onNavigateUri} />
+              <div className="min-w-0 max-w-full [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto">
+                <SafeMarkdown content={preview.blob.content} onNavigateUri={onNavigateUri} />
+              </div>
             </ToneScrollArea>
           ) : (
             <ToneCodeBlock
@@ -909,8 +915,14 @@ export function SpacesFilePreview({
         </ToneCard>
       ) : preview.kind === "text" ? (
         isMd && mdMode === "preview" ? (
-          <ToneScrollArea maxHeight={540} className="flex-1" viewportClassName="pr-1">
-            <SafeMarkdown content={draftContent} onNavigateUri={onNavigateUri} />
+          <ToneScrollArea
+            maxHeight={540}
+            className="min-w-0 flex-1"
+            viewportClassName="min-w-0 pr-1"
+          >
+            <div className="min-w-0 max-w-full [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto">
+              <SafeMarkdown content={draftContent} onNavigateUri={onNavigateUri} />
+            </div>
           </ToneScrollArea>
         ) : (
           <ToneTextarea
@@ -1039,7 +1051,7 @@ export function SpacesFilePreview({
           />
         </div>
       ) : preview.kind === "sheet" ? (
-        <div className="flex flex-1 flex-col gap-3">
+        <div className="flex min-w-0 max-w-full flex-1 flex-col gap-3">
           {preview.data.headers.length === 0 && preview.data.rows.length === 0 ? (
             <div className="flex min-h-[240px] flex-1 items-center justify-center">
               <ToneEmptyState compact illustration="empty" title={t("vault.sheetEmpty")} />

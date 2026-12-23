@@ -79,6 +79,11 @@ export interface ToneListCellProps extends Omit<
   trailing?: React.ReactNode;
   /** Allow multi-line wrapping for CJK/long titles & descriptions (default `false`). */
   wrap?: boolean;
+  /**
+   * Stack `trailing` below title/description on `< sm` (`< 640px`) viewports (e.g. wide inputs/selects/segmented controls).
+   * Even when omitted, cells with `trailing` automatically wrap on `< sm` before crushing `title` below 140px.
+   */
+  stackOnMobile?: boolean;
   density?: ToneListCellDensity;
   /** Render a trailing disclosure chevron (defaults to `true` when `onClick` or `href` is set). */
   showChevron?: boolean;
@@ -92,7 +97,7 @@ export interface ToneListCellProps extends Omit<
 }
 
 const CELL_DENSITY_CLASS: Record<ToneListCellDensity, string> = {
-  compact: "min-h-[40px] px-3.5 py-1.5",
+  compact: "min-h-[40px] px-3.5 py-1.5 [@media(hover:none),(pointer:coarse)]:min-h-[44px]",
   default: "min-h-[52px] px-4 py-2.5",
   spacious: "min-h-[64px] px-4 py-3.5",
 };
@@ -112,6 +117,7 @@ export const ToneListCell = React.forwardRef<HTMLDivElement, ToneListCellProps>(
       iconSurface = true,
       trailing,
       wrap = false,
+      stackOnMobile = false,
       density = "default",
       showChevron,
       destructive = false,
@@ -137,8 +143,15 @@ export const ToneListCell = React.forwardRef<HTMLDivElement, ToneListCellProps>(
       onClick?.();
     };
 
+    const hasTrailingBlock = value !== undefined || Boolean(trailing) || resolvedChevron;
+
     const rowClass = toneCn(
-      "group/cell tone-tap-highlight-none relative flex w-full items-center gap-3 transition-colors duration-[var(--tone-dur-micro)]",
+      "group/cell tone-tap-highlight-none relative flex w-full min-w-0 transition-colors duration-[var(--tone-dur-micro)]",
+      stackOnMobile
+        ? "flex-col items-stretch gap-2.5 sm:flex-row sm:items-center sm:gap-3"
+        : trailing
+          ? "flex-wrap items-center gap-x-3 gap-y-2 sm:flex-nowrap"
+          : "items-center gap-3",
       CELL_DENSITY_CLASS[density],
       interactive &&
         "has-[>[data-slot=list-cell-action]:hover]:bg-[var(--tone-bg-hover)] has-[>[data-slot=list-cell-action]:active]:bg-[var(--tone-bg-active)]",
@@ -182,45 +195,61 @@ export const ToneListCell = React.forwardRef<HTMLDivElement, ToneListCellProps>(
           />
         ) : null}
 
-        {leadingIcon && (
-          <span
-            aria-hidden="true"
-            className={toneCn(
-              "pointer-events-none relative z-10 inline-flex h-8 w-8 shrink-0 items-center justify-center",
-              iconSurface && "rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)]",
-              destructive ? "text-[var(--tone-danger-ink)]" : "text-[var(--tone-ink-secondary)]",
-            )}
-          >
-            {leadingIcon}
-          </span>
-        )}
-
-        <span className="pointer-events-none relative z-10 min-w-0 flex-1 py-0.5 text-start">
-          <span
-            id={titleId}
-            className={toneCn(
-              "block text-[length:var(--tone-text-base)] font-medium",
-              wrap ? "leading-snug break-words" : "truncate",
-              destructive ? "text-[var(--tone-danger-ink)]" : "text-[var(--tone-ink)]",
-            )}
-          >
-            {title}
-          </span>
-          {description && (
+        <div
+          className={toneCn(
+            "pointer-events-none relative z-10 flex items-center gap-3",
+            stackOnMobile
+              ? "min-w-0 flex-1"
+              : trailing
+                ? "min-w-[min(140px,100%)] flex-1"
+                : "min-w-0 flex-1",
+          )}
+        >
+          {leadingIcon && (
             <span
-              id={descId}
+              aria-hidden="true"
               className={toneCn(
-                "mt-0.5 block text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]",
-                wrap ? "leading-relaxed break-words" : "truncate",
+                "inline-flex h-8 w-8 shrink-0 items-center justify-center",
+                iconSurface && "rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)]",
+                destructive ? "text-[var(--tone-danger-ink)]" : "text-[var(--tone-ink-secondary)]",
               )}
             >
-              {description}
+              {leadingIcon}
             </span>
           )}
-        </span>
 
-        {(value !== undefined || trailing || resolvedChevron) && (
-          <span className="pointer-events-none relative z-10 flex shrink-0 items-center gap-1.5">
+          <span className="min-w-0 flex-1 py-0.5 text-start">
+            <span
+              id={titleId}
+              className={toneCn(
+                "block text-[length:var(--tone-text-base)] font-medium",
+                wrap ? "leading-snug break-words" : "truncate",
+                destructive ? "text-[var(--tone-danger-ink)]" : "text-[var(--tone-ink)]",
+              )}
+            >
+              {title}
+            </span>
+            {description && (
+              <span
+                id={descId}
+                className={toneCn(
+                  "mt-0.5 block text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]",
+                  wrap ? "leading-relaxed break-words" : "truncate",
+                )}
+              >
+                {description}
+              </span>
+            )}
+          </span>
+        </div>
+
+        {hasTrailingBlock && (
+          <span
+            className={toneCn(
+              "pointer-events-none relative z-10 flex max-w-full min-w-0 items-center gap-1.5",
+              stackOnMobile ? "w-full sm:w-auto sm:shrink-0 sm:justify-end" : "shrink-0",
+            )}
+          >
             {value !== undefined && (
               <span
                 className={toneCn(
@@ -232,7 +261,12 @@ export const ToneListCell = React.forwardRef<HTMLDivElement, ToneListCellProps>(
               </span>
             )}
             {trailing && (
-              <span className="pointer-events-auto inline-flex shrink-0 items-center gap-1.5">
+              <span
+                className={toneCn(
+                  "pointer-events-auto inline-flex max-w-full min-w-0 items-center gap-1.5",
+                  stackOnMobile ? "w-full sm:w-auto sm:shrink-0" : "shrink-0",
+                )}
+              >
                 {trailing}
               </span>
             )}

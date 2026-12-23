@@ -1,5 +1,6 @@
 import {
   Archive,
+  ArrowLeft,
   Check,
   Edit3,
   ExternalLink,
@@ -28,6 +29,7 @@ import {
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, isAbortError } from "@/api";
+import { toneCn } from "@/lib/tone-cn";
 import { ToneDiffViewer } from "@/components/tone/diff-viewer";
 import { TonePageHeader } from "@/components/tone/page-header";
 import { ToneSourcesBar, type ToneCitationSource } from "@/components/tone/sources-bar";
@@ -480,14 +482,15 @@ export function ProjectsView({
   const [packing, setPacking] = useState(false);
   const [packError, setPackError] = useState<string | null>(null);
   const [packResult, setPackResult] = useState<ContextPackResponse | null>(null);
-  const [isDesktopLg, setIsDesktopLg] = useState(() =>
-    typeof window !== "undefined" ? window.matchMedia("(min-width: 1024px)").matches : true,
+  const [isDesktopMd, setIsDesktopMd] = useState(() =>
+    typeof window !== "undefined" ? window.matchMedia("(min-width: 768px)").matches : true,
   );
+  const [mobileDetailOpen, setMobileDetailOpen] = useState(() => Boolean(initialTargetId));
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const mq = window.matchMedia("(min-width: 1024px)");
-    const onChange = (e: MediaQueryListEvent) => setIsDesktopLg(e.matches);
+    const mq = window.matchMedia("(min-width: 768px)");
+    const onChange = (e: MediaQueryListEvent) => setIsDesktopMd(e.matches);
     mq.addEventListener("change", onChange);
     return () => mq.removeEventListener("change", onChange);
   }, []);
@@ -774,6 +777,7 @@ export function ProjectsView({
 
   function commitSelectProject(proj: ProjectItem) {
     setSelectedId(proj.id);
+    setMobileDetailOpen(true);
     setBriefDraft(proj.brief_md ?? "");
     setBriefMode(proj.brief_md?.trim() ? "preview" : "edit");
     setDetailError(null);
@@ -787,7 +791,10 @@ export function ProjectsView({
   }
 
   function handleSelectProject(proj: ProjectItem) {
-    if (proj.id === selectedId) return;
+    if (proj.id === selectedId) {
+      setMobileDetailOpen(true);
+      return;
+    }
     if (selectedProject && briefDraft !== (selectedProject.brief_md ?? "")) {
       setPendingLeaveAction({ kind: "switch", project: proj });
       return;
@@ -1550,10 +1557,7 @@ export function ProjectsView({
   );
 
   const projectListPane = (
-    <ToneScrollArea
-      className={isDesktopLg ? "h-full" : undefined}
-      maxHeight={isDesktopLg ? undefined : 320}
-    >
+    <ToneScrollArea className={isDesktopMd ? "h-full" : undefined}>
       {loadingList && projects.length === 0 ? (
         <div className="p-4">
           <ToneSkeleton variant="text" lines={5} />
@@ -1623,9 +1627,12 @@ export function ProjectsView({
                     )}
                   </div>
                 }
-                showChevron={false}
+                showChevron={!isDesktopMd}
                 onClick={() => handleSelectProject(proj)}
-                className={selected ? "bg-[var(--tone-bg-selected)]" : undefined}
+                className={toneCn(
+                  "min-h-12 md:min-h-0",
+                  selected ? "bg-[var(--tone-bg-selected)]" : undefined,
+                )}
               />
             );
           })}
@@ -1639,11 +1646,31 @@ export function ProjectsView({
       <ToneEmptyState compact illustration="inbox" title={t("projects.selectHint")} />
     </div>
   ) : (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className="flex h-full min-h-0 min-w-0 max-w-full flex-col">
+      {!isDesktopMd && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--tone-border)] px-3 py-2">
+          <ToneButton
+            variant="ghost"
+            size="sm"
+            className="tone-touch-target -ml-1 min-h-11 shrink-0 gap-1.5 px-2"
+            onClick={() => setMobileDetailOpen(false)}
+          >
+            <ArrowLeft
+              className="h-4 w-4 shrink-0"
+              strokeWidth={TONE_ICON_STROKE}
+              absoluteStrokeWidth
+            />
+            <span>{toneLocale === "zh" ? "返回项目列表" : "Back to Projects"}</span>
+          </ToneButton>
+          <span className="min-w-0 truncate text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink-muted)]">
+            {selectedProject.slug}
+          </span>
+        </div>
+      )}
       {/* Workspace Header */}
-      <div className="shrink-0 space-y-2.5 border-b border-[var(--tone-border)] px-5 py-4">
+      <div className="shrink-0 space-y-2.5 border-b border-[var(--tone-border)] px-3.5 py-3 sm:px-5 sm:py-4">
         <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
-          <div className="flex min-w-[200px] flex-1 flex-wrap items-center gap-2">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
             <div className="min-w-0 max-w-full">
               <ToneInlineEdit
                 key={selectedProject.id}
@@ -1755,7 +1782,7 @@ export function ProjectsView({
       </div>
 
       {/* Sub-tab Strip */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--tone-border-subtle)] px-5 py-2.5">
+      <div className="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--tone-border-subtle)] px-3.5 py-2.5 sm:px-5">
         <ToneTabs
           aria-label={selectedProject.name}
           size="sm"
@@ -1763,6 +1790,7 @@ export function ProjectsView({
           value={detailTab}
           onChange={setDetailTab}
           locale={toneLocale}
+          rootClassName="min-w-0 max-w-full"
         />
 
         {detailTab === "overview" && (
@@ -1801,7 +1829,7 @@ export function ProjectsView({
       </div>
 
       {/* Tab Body */}
-      <ToneScrollArea className="min-h-0 flex-1" viewportClassName="p-5">
+      <ToneScrollArea className="min-h-0 min-w-0 flex-1" viewportClassName="min-w-0 p-3.5 sm:p-5">
         {detailError && (
           <div className="mb-4">
             <ToneAlert
@@ -1839,7 +1867,9 @@ export function ProjectsView({
                   className="tn-prose-cjk"
                 />
               ) : briefDraft.trim() ? (
-                <SafeMarkdown content={briefDraft} onNavigateUri={onNavigateUri} />
+                <div className="min-w-0 max-w-full [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto">
+                  <SafeMarkdown content={briefDraft} onNavigateUri={onNavigateUri} />
+                </div>
               ) : (
                 <ToneEmptyState
                   compact
@@ -1873,7 +1903,7 @@ export function ProjectsView({
 
                 {orgUsers.length > 0 ? (
                   <div className="flex flex-wrap items-center gap-2">
-                    <div className="min-w-[180px] flex-1">
+                    <div className="min-w-0 flex-1 basis-[160px]">
                       <ToneSelect
                         size="sm"
                         value={newMemberUserId}
@@ -2064,7 +2094,7 @@ export function ProjectsView({
                         </ToneButton>
                       }
                     >
-                      <TonePopoverBody className="w-72 space-y-2">
+                      <TonePopoverBody className="w-72 max-w-[calc(100vw-2rem)] space-y-2">
                         <ToneInput
                           size="sm"
                           value={sourcePickerQuery}
@@ -2671,7 +2701,7 @@ export function ProjectsView({
   );
 
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 max-w-full space-y-4">
       <TonePageHeader
         title={t("nav.projects")}
         status={
@@ -2682,8 +2712,8 @@ export function ProjectsView({
           ) : undefined
         }
         actions={
-          <>
-            <div className="w-40 max-w-full lg:hidden">
+          <div className="flex w-full max-w-full flex-wrap items-center gap-1.5 sm:w-auto sm:gap-2">
+            <div className="min-w-0 flex-1 basis-[132px] lg:hidden sm:w-40 sm:flex-none">
               <ToneSelect
                 size="sm"
                 value={activeSpaceSlug}
@@ -2693,7 +2723,7 @@ export function ProjectsView({
                 disabled={spaceOptions.length === 0}
               />
             </div>
-            <div className="w-28 max-w-full">
+            <div className="min-w-0 flex-1 basis-[108px] sm:w-28 sm:flex-none">
               <ToneSelect
                 size="sm"
                 value={statusFilter}
@@ -2702,7 +2732,7 @@ export function ProjectsView({
                 aria-label={td("projects.ext.statusFilterAll")}
               />
             </div>
-            <div className="w-48 max-w-full">
+            <div className="min-w-0 flex-1 basis-[160px] sm:w-48 sm:flex-none">
               <ToneInputGroup size="sm">
                 <ToneInputGroupAddon align="inline-start">
                   <Search
@@ -2741,6 +2771,7 @@ export function ProjectsView({
               <ToneButton
                 variant={projects.length > 0 && !selectedProject ? "primary" : "secondary"}
                 size="sm"
+                className="tone-touch-target"
                 onClick={openCreateDialog}
               >
                 <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
@@ -2761,7 +2792,7 @@ export function ProjectsView({
                 absoluteStrokeWidth
               />
             </ToneButton>
-          </>
+          </div>
         }
       />
 
@@ -2788,13 +2819,13 @@ export function ProjectsView({
         </ToneAlert>
       )}
 
-      {/* Split Layout: Desktop Draggable Split Pane / Mobile Vertical Stack */}
-      {isDesktopLg ? (
+      {/* Split Layout: Tablet/Desktop Draggable Split Pane (>= md) / Mobile Drill-Down (< md) */}
+      {isDesktopMd ? (
         <ToneSplitPane
           className="h-[calc(100dvh-11rem)] min-h-[420px]"
           defaultRatio={0.32}
-          minFirstPx={240}
-          minSecondPx={420}
+          minFirstPx={220}
+          minSecondPx={340}
           stackBelow={768}
           storageKey="fdbase-projects-split"
           collapsible="first"
@@ -2806,15 +2837,14 @@ export function ProjectsView({
           first={projectListPane}
           second={projectWorkspacePane}
         />
+      ) : mobileDetailOpen && selectedProject ? (
+        <ToneCard radius="lg" className="min-h-[420px] min-w-0 max-w-full overflow-hidden">
+          {projectWorkspacePane}
+        </ToneCard>
       ) : (
-        <div className="space-y-4">
-          <ToneCard radius="lg" className="overflow-hidden">
-            {projectListPane}
-          </ToneCard>
-          <ToneCard radius="lg" className="min-h-[380px] overflow-hidden">
-            {projectWorkspacePane}
-          </ToneCard>
-        </div>
+        <ToneCard radius="lg" className="min-w-0 max-w-full overflow-hidden">
+          {projectListPane}
+        </ToneCard>
       )}
 
       {/* Universal fdb:// Collab Drawer for the active project */}
@@ -2843,6 +2873,7 @@ export function ProjectsView({
         side="right"
         title={previewState?.title ?? td("projects.ext.previewSource")}
         locale={toneLocale}
+        className="w-full max-w-full sm:max-w-xl"
         footer={
           previewState && onNavigateUri ? (
             <ToneButton
@@ -2879,11 +2910,13 @@ export function ProjectsView({
                 {previewState.message}
               </ToneAlert>
             ) : previewState.kind === "markdown" ? (
-              <SafeMarkdown
-                content={previewState.file.content}
-                onNavigateUri={onNavigateUri}
-                compact
-              />
+              <div className="min-w-0 max-w-full [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto">
+                <SafeMarkdown
+                  content={previewState.file.content}
+                  onNavigateUri={onNavigateUri}
+                  compact
+                />
+              </div>
             ) : previewState.kind === "text" ? (
               <ToneCodeBlock
                 code={previewState.file.content}
@@ -2947,6 +2980,7 @@ export function ProjectsView({
         side="right"
         title={t("projects.pack.title")}
         locale={toneLocale}
+        className="w-full max-w-full sm:max-w-xl"
         footer={
           selectedProject && onNavigateUri ? (
             <ToneButton
@@ -2972,7 +3006,7 @@ export function ProjectsView({
             <div className="space-y-1.5">
               <ToneLabel htmlFor="pack-query">{t("projects.pack.queryLabel")}</ToneLabel>
               <div className="flex flex-wrap items-center gap-2">
-                <ToneInputGroup size="sm" className="min-w-[160px] flex-1">
+                <ToneInputGroup size="sm" className="min-w-0 flex-1 basis-[140px]">
                   <ToneInputGroupAddon align="inline-start">
                     <Search
                       className="h-3.5 w-3.5"

@@ -237,11 +237,12 @@ export const ToneSelect = React.forwardRef<HTMLButtonElement, ToneSelectProps>(f
   const sheetTitle = mobileTitle ?? explicitAriaLabel ?? resolvedPlaceholder;
   const triggerClassName = toneCn(
     "tone-input-focus tone-field-surface relative flex w-full items-center justify-between gap-2 overflow-visible rounded-[var(--tone-radius-md)]",
+    !effectiveDisabled && "tone-touch-target",
     size === "sm"
-      ? "h-[var(--tone-control-h-sm)] px-3 text-[length:var(--tone-text-sm)]"
+      ? "h-[var(--tone-control-h-sm)] px-3 text-[length:max(16px,var(--tone-text-sm))] sm:text-[length:var(--tone-text-sm)]"
       : size === "lg"
-        ? "h-[var(--tone-control-h-lg)] px-3.5 text-[length:var(--tone-text-base)]"
-        : "h-[var(--tone-control-h-md)] px-3.5 text-[length:var(--tone-text-caption)]",
+        ? "h-[var(--tone-control-h-lg)] px-3.5 text-[length:max(16px,var(--tone-text-base))] sm:text-[length:var(--tone-text-base)]"
+        : "h-[var(--tone-control-h-md)] px-3.5 text-[length:max(16px,var(--tone-text-caption))] sm:text-[length:var(--tone-text-caption)]",
     effectiveDisabled ? "cursor-not-allowed" : "cursor-pointer",
   );
 
@@ -279,7 +280,7 @@ export const ToneSelect = React.forwardRef<HTMLButtonElement, ToneSelectProps>(f
         if (effectiveDisabled) return;
         handleSelectValue("");
       }}
-      className="tone-focus inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-[var(--tone-radius-sm)] text-[var(--tone-ink-faint)] transition-colors duration-[var(--tone-dur-instant)] ease-[var(--tone-ease-out)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)] [@media(hover:none),(pointer:coarse)]:h-7 [@media(hover:none),(pointer:coarse)]:w-7"
+      className="tone-focus inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-[var(--tone-radius-sm)] text-[var(--tone-ink-faint)] transition-colors duration-[var(--tone-dur-instant)] ease-[var(--tone-ease-out)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)] [@media(hover:none),(pointer:coarse)]:h-9 [@media(hover:none),(pointer:coarse)]:w-9"
     >
       <X size={12} strokeWidth={1.5} absoluteStrokeWidth />
     </button>

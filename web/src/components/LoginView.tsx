@@ -299,8 +299,10 @@ export function LoginView({
 
         <main
           className={toneCn(
-            "flex flex-1 items-start justify-center px-4 pb-10 sm:px-6 lg:px-12 lg:pt-[18vh] lg:pb-16",
-            showHeader ? "pt-4 sm:pt-8" : "pt-10 sm:pt-14",
+            "flex flex-1 items-start justify-center px-4 pb-[max(2.5rem,calc(1.5rem+var(--tone-safe-bottom)))] sm:px-6 lg:px-12 lg:pt-[18vh] lg:pb-16",
+            showHeader
+              ? "pt-4 sm:pt-8"
+              : "pt-[max(2.5rem,calc(1.5rem+var(--tone-safe-top)))] sm:pt-14",
           )}
         >
           <div className="w-full max-w-md">
@@ -509,6 +511,7 @@ export function LoginView({
                           <ToneButton
                             variant="secondary"
                             size="sm"
+                            className="shrink-0"
                             disabled={!pairCode.trim()}
                             onClick={() => void handlePreviewPairCode()}
                           >
@@ -634,6 +637,7 @@ export function LoginView({
                         <ToneButton
                           variant="primary"
                           size="sm"
+                          className="shrink-0"
                           loading={redeemingManualCode}
                           disabled={!manualOidcCode.trim()}
                           onClick={() => void handleRedeemManualOidcCode()}

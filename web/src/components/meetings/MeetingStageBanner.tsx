@@ -175,7 +175,9 @@ export function MeetingStageBanner({
           <p className="text-[length:var(--tone-text-caption)]">
             {meeting.error_message || meeting.stage_message || td("meetings.ext.status.failed")}
           </p>
-          <ToneStepper steps={stageState.steps} currentIndex={stageState.currentIndex} />
+          <div className="min-w-0 max-w-full overflow-x-auto pb-0.5">
+            <ToneStepper steps={stageState.steps} currentIndex={stageState.currentIndex} />
+          </div>
         </div>
       </ToneAlert>
     );
@@ -221,7 +223,9 @@ export function MeetingStageBanner({
         ariaLabel={meeting.stage_message || td("meetings.ext.status.transcribing")}
         locale={toneLocale}
       />
-      <ToneStepper steps={stageState.steps} currentIndex={stageState.currentIndex} />
+      <div className="min-w-0 max-w-full overflow-x-auto pb-0.5">
+        <ToneStepper steps={stageState.steps} currentIndex={stageState.currentIndex} />
+      </div>
     </ToneCard>
   );
 }

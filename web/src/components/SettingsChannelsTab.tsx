@@ -429,17 +429,19 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
         meta: "Mode A · Reverse WS",
         icon: <Plug className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
         content: (
-          <div className="flex items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2">
-            <code className="min-w-0 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]">
+          <div className="flex min-w-0 items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2">
+            <code className="min-w-0 flex-1 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]">
               {sampleUrls.wsUrl}
             </code>
-            <ToneCopyButton
-              value={sampleUrls.wsUrl}
-              label={t("settings.ops.copy")}
-              copiedLabel={t("settings.ops.copied")}
-              size="sm"
-              locale={toneLocale}
-            />
+            <div className="shrink-0">
+              <ToneCopyButton
+                value={sampleUrls.wsUrl}
+                label={t("settings.ops.copy")}
+                copiedLabel={t("settings.ops.copied")}
+                size="sm"
+                locale={toneLocale}
+              />
+            </div>
           </div>
         ),
       },
@@ -449,17 +451,19 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
         meta: "Mode B · HMAC Webhook",
         icon: <Plug className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
         content: (
-          <div className="flex items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2">
-            <code className="min-w-0 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]">
+          <div className="flex min-w-0 items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2">
+            <code className="min-w-0 flex-1 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]">
               {sampleUrls.webhookUrl}
             </code>
-            <ToneCopyButton
-              value={sampleUrls.webhookUrl}
-              label={t("settings.ops.copy")}
-              copiedLabel={t("settings.ops.copied")}
-              size="sm"
-              locale={toneLocale}
-            />
+            <div className="shrink-0">
+              <ToneCopyButton
+                value={sampleUrls.webhookUrl}
+                label={t("settings.ops.copy")}
+                copiedLabel={t("settings.ops.copied")}
+                size="sm"
+                locale={toneLocale}
+              />
+            </div>
           </div>
         ),
       },
@@ -763,7 +767,7 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
   const dialogUrls = useMemo(() => getPluginUrls(formSlug.trim() || "<slug>"), [formSlug]);
 
   return (
-    <div className="space-y-5">
+    <div className="min-w-0 space-y-5">
       {error && (
         <ToneAlert
           tone="destructive"
@@ -860,13 +864,11 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
                   : null,
               ].filter(Boolean);
               return (
-                <div key={ch.id} className="space-y-2 px-5 py-3">
-                  <ToneListCell
-                    showChevron={false}
-                    className="px-0 py-0"
-                    title={
-                      <span className="inline-flex flex-wrap items-center gap-2">
-                        <span className="text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
+                <div key={ch.id} className="space-y-2.5 px-4 py-3.5 sm:px-5">
+                  <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="break-words text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
                           {ch.name || ch.slug}
                         </span>
                         <ToneBadge tone={ch.enabled ? "success" : "neutral"}>
@@ -884,84 +886,83 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
                             {t("settings.channels.risk.unofficial_bridge")}
                           </ToneBadge>
                         )}
-                      </span>
-                    }
-                    description={
-                      <span className="font-mono text-[length:var(--tone-text-xs)]">
+                      </div>
+                      <div className="break-all font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] sm:break-words">
                         {metaParts.join(" · ")}
-                      </span>
-                    }
-                    trailing={
-                      <span className="inline-flex flex-wrap items-center gap-1.5">
-                        <ToneButton
-                          variant="secondary"
-                          size="xs"
-                          loading={testingId === ch.id}
-                          onClick={() => void handleTestChannel(ch)}
-                        >
-                          <Activity
-                            className="h-3.5 w-3.5"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                          {testingId === ch.id
-                            ? tOps("ops.settings.channels.testing")
-                            : tOps("ops.settings.channels.testBtn")}
-                        </ToneButton>
-                        <ToneSwitch
-                          tone="primary"
-                          checked={ch.enabled}
-                          disabled={togglingId === ch.id}
-                          aria-label={
-                            ch.enabled
-                              ? tOps("ops.settings.ops.disableBtn")
-                              : tOps("ops.settings.ops.enableBtn")
-                          }
-                          onCheckedChange={() => void handleToggleChannel(ch)}
-                          locale={toneLocale}
-                        />
-                        <ToneButton
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label={`${tOps("ops.settings.channels.editBtn")} ${ch.name || ch.slug}`}
-                          className="tone-touch-target text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
-                          onClick={() => openEditDialog(ch)}
-                        >
-                          <Pencil
-                            className="h-3.5 w-3.5"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                        </ToneButton>
-                        <ToneButton
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label={`${t("common.delete")} ${ch.name || ch.slug}`}
-                          className="tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-danger-soft)] hover:text-[var(--tone-danger-ink)]"
-                          onClick={() => setPendingDelete(ch)}
-                        >
-                          <Trash2
-                            className="h-4 w-4"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                        </ToneButton>
-                      </span>
-                    }
-                  />
+                      </div>
+                    </div>
 
-                  {copyTargetUrl && (
-                    <div className="flex items-center justify-between gap-2 rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-3 py-1.5">
-                      <code className="min-w-0 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
-                        {copyTargetUrl}
-                      </code>
-                      <ToneCopyButton
-                        value={copyTargetUrl}
-                        label={copyLabel}
-                        copiedLabel={t("settings.ops.copied")}
-                        size="sm"
+                    <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+                      <ToneButton
+                        variant="secondary"
+                        size="xs"
+                        loading={testingId === ch.id}
+                        onClick={() => void handleTestChannel(ch)}
+                      >
+                        <Activity
+                          className="h-3.5 w-3.5"
+                          strokeWidth={TONE_ICON_STROKE}
+                          absoluteStrokeWidth
+                        />
+                        {testingId === ch.id
+                          ? tOps("ops.settings.channels.testing")
+                          : tOps("ops.settings.channels.testBtn")}
+                      </ToneButton>
+                      <ToneSwitch
+                        tone="primary"
+                        checked={ch.enabled}
+                        disabled={togglingId === ch.id}
+                        aria-label={
+                          ch.enabled
+                            ? tOps("ops.settings.ops.disableBtn")
+                            : tOps("ops.settings.ops.enableBtn")
+                        }
+                        onCheckedChange={() => void handleToggleChannel(ch)}
                         locale={toneLocale}
                       />
+                      <ToneButton
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={`${tOps("ops.settings.channels.editBtn")} ${ch.name || ch.slug}`}
+                        className="tone-touch-target text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
+                        onClick={() => openEditDialog(ch)}
+                      >
+                        <Pencil
+                          className="h-3.5 w-3.5"
+                          strokeWidth={TONE_ICON_STROKE}
+                          absoluteStrokeWidth
+                        />
+                      </ToneButton>
+                      <ToneButton
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={`${t("common.delete")} ${ch.name || ch.slug}`}
+                        className="tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-danger-soft)] hover:text-[var(--tone-danger-ink)]"
+                        onClick={() => setPendingDelete(ch)}
+                      >
+                        <Trash2
+                          className="h-4 w-4"
+                          strokeWidth={TONE_ICON_STROKE}
+                          absoluteStrokeWidth
+                        />
+                      </ToneButton>
+                    </div>
+                  </div>
+
+                  {copyTargetUrl && (
+                    <div className="flex min-w-0 items-center justify-between gap-2 rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-3 py-1.5">
+                      <code className="min-w-0 flex-1 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
+                        {copyTargetUrl}
+                      </code>
+                      <div className="shrink-0">
+                        <ToneCopyButton
+                          value={copyTargetUrl}
+                          label={copyLabel}
+                          copiedLabel={t("settings.ops.copied")}
+                          size="sm"
+                          locale={toneLocale}
+                        />
+                      </div>
                     </div>
                   )}
 
@@ -1042,6 +1043,7 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
                 return (
                   <ToneListCell
                     key={preset.slug}
+                    wrap
                     onClick={() => {
                       setCatalogDialogOpen(false);
                       openBuiltinDialog(preset);
@@ -1074,6 +1076,7 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
               {OFFICIAL_PLUGIN_PRESETS.map((preset) => (
                 <ToneListCell
                   key={preset.id}
+                  wrap
                   onClick={() => {
                     setCatalogDialogOpen(false);
                     openOfficialPluginDialog(preset);
@@ -1474,17 +1477,19 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
                     onKeyDown={handleDialogKeyDown}
                   />
                   {activePluginPreset && (
-                    <div className="flex items-center justify-between gap-2 rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-surface)] px-2.5 py-1.5">
-                      <code className="min-w-0 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
+                    <div className="flex min-w-0 items-center justify-between gap-2 rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-surface)] px-2.5 py-1.5">
+                      <code className="min-w-0 flex-1 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
                         {`fdbase-channel-plugin --provider ${activePluginPreset.provider}`}
                       </code>
-                      <ToneCopyButton
-                        value={`fdbase-channel-plugin --provider ${activePluginPreset.provider}`}
-                        label={t("settings.ops.copy")}
-                        copiedLabel={t("settings.ops.copied")}
-                        size="sm"
-                        locale={toneLocale}
-                      />
+                      <div className="shrink-0">
+                        <ToneCopyButton
+                          value={`fdbase-channel-plugin --provider ${activePluginPreset.provider}`}
+                          label={t("settings.ops.copy")}
+                          copiedLabel={t("settings.ops.copied")}
+                          size="sm"
+                          locale={toneLocale}
+                        />
+                      </div>
                     </div>
                   )}
                 </div>
@@ -1498,19 +1503,21 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
                     : t("settings.channels.webhookEndpoint")
                 }
               >
-                <div className="flex items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2">
-                  <code className="min-w-0 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]">
+                <div className="flex min-w-0 items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2">
+                  <code className="min-w-0 flex-1 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]">
                     {formTransport === "reverse_ws" ? dialogUrls.wsUrl : dialogUrls.webhookUrl}
                   </code>
-                  <ToneCopyButton
-                    value={
-                      formTransport === "reverse_ws" ? dialogUrls.wsUrl : dialogUrls.webhookUrl
-                    }
-                    label={t("settings.ops.copy")}
-                    copiedLabel={t("settings.ops.copied")}
-                    size="sm"
-                    locale={toneLocale}
-                  />
+                  <div className="shrink-0">
+                    <ToneCopyButton
+                      value={
+                        formTransport === "reverse_ws" ? dialogUrls.wsUrl : dialogUrls.webhookUrl
+                      }
+                      label={t("settings.ops.copy")}
+                      copiedLabel={t("settings.ops.copied")}
+                      size="sm"
+                      locale={toneLocale}
+                    />
+                  </div>
                 </div>
               </ToneField>
 

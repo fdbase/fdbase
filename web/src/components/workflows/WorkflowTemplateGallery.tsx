@@ -114,14 +114,15 @@ export function WorkflowTemplateGallery({
           : "Start from battle-tested automation blueprints with pre-filled sample trigger payloads ready for instant Dry-Run."
       }
     >
-      <div className="space-y-4">
-        <div className="overflow-x-auto pb-0.5">
+      <div className="min-w-0 max-w-full space-y-4">
+        <div className="w-full max-w-full overflow-x-auto pb-0.5">
           <ToneSegmentedControl
             size="sm"
             locale={toneLocale}
             aria-label={isZh ? "模板分类" : "Template category"}
             value={category}
             onChange={setCategory}
+            className="w-max"
             options={CATEGORIES.map((c) => ({
               value: c.id,
               label: isZh ? c.zh : c.en,
@@ -167,12 +168,15 @@ export function WorkflowTemplateGallery({
         ) : (
           <div className="grid max-h-[62vh] grid-cols-1 gap-3 overflow-y-auto pr-1 md:grid-cols-2">
             {filtered.map((tpl) => (
-              <ToneCard key={tpl.id} className="flex flex-col justify-between">
-                <ToneCardContent className="flex h-full flex-col justify-between gap-3 p-4">
-                  <div className="space-y-2">
+              <ToneCard
+                key={tpl.id}
+                className="flex min-w-0 flex-col justify-between overflow-hidden"
+              >
+                <ToneCardContent className="flex h-full min-w-0 flex-col justify-between gap-3 p-3.5 sm:p-4">
+                  <div className="min-w-0 space-y-2">
                     <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <h4 className="truncate text-sm font-semibold text-[var(--tone-ink)]">
+                      <div className="min-w-0 flex-1">
+                        <h4 className="break-words text-sm font-semibold text-[var(--tone-ink)]">
                           {isZh ? tpl.name_zh : tpl.name_en}
                         </h4>
                         <p className="mt-1 line-clamp-2 text-sm text-[var(--tone-ink-muted)]">
@@ -207,7 +211,7 @@ export function WorkflowTemplateGallery({
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between gap-2 border-t border-[var(--tone-border-subtle)] pt-3">
+                  <div className="flex flex-col gap-2 border-t border-[var(--tone-border-subtle)] pt-3 sm:flex-row sm:items-center sm:justify-between">
                     <div className="flex flex-wrap gap-1">
                       {(tpl.tags || []).slice(0, 3).map((tag) => (
                         <ToneBadge key={tag} tone="neutral">
@@ -215,7 +219,12 @@ export function WorkflowTemplateGallery({
                         </ToneBadge>
                       ))}
                     </div>
-                    <ToneButton size="sm" variant="primary" onClick={() => handleSelect(tpl)}>
+                    <ToneButton
+                      size="sm"
+                      variant="primary"
+                      className="min-h-[44px] w-full shrink-0 sm:min-h-0 sm:w-auto"
+                      onClick={() => handleSelect(tpl)}
+                    >
                       <LayoutGrid className="mr-1.5 h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />
                       {isZh ? "套用模板" : "Use Template"}
                     </ToneButton>

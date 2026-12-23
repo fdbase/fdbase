@@ -502,7 +502,7 @@ export function TablesDiffSheet({
         side="right"
         title={t("tables.diffSheetTitle")}
         locale={toneLocale}
-        className="max-w-2xl"
+        className="w-full max-w-full sm:max-w-2xl"
         footer={
           <>
             {lastCommittedBatch && (

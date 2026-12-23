@@ -1,6 +1,7 @@
 import {
   ArrowRight,
   Check,
+  ChevronLeft,
   Clock,
   Layers,
   RefreshCw,
@@ -30,7 +31,6 @@ import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
-import { ToneSheet } from "@/components/ui/sheet";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneTooltip } from "@/components/ui/tooltip";
@@ -143,7 +143,7 @@ export function ApprovalsView({
   });
 
   const [activeId, setActiveId] = useState<string | null>(initialTargetId ?? null);
-  const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
+  const [mobileShowDetail, setMobileShowDetail] = useState(false);
   const [collabTarget, setCollabTarget] = useState<{
     spaceSlug: string;
     uri: string;
@@ -210,8 +210,12 @@ export function ApprovalsView({
             return initialTargetId;
           }
           if (prev && listRes.items.some((x) => x.id === prev)) return prev;
+          setMobileShowDetail(false);
           return listRes.items[0]?.id ?? null;
         });
+        if (listRes.items.length === 0) {
+          setMobileShowDetail(false);
+        }
       })
       .catch((err: unknown) => {
         if (!active || isAbortError(err)) return;
@@ -311,6 +315,7 @@ export function ApprovalsView({
               ? "已拒绝拦截"
               : "Request rejected",
         );
+        setMobileShowDetail(false);
         onApprovalsChanged?.();
         setRefreshTick((n) => n + 1);
       } catch (err) {
@@ -320,6 +325,7 @@ export function ApprovalsView({
               ? "该审批已被其他人处理，列表已刷新"
               : "Already decided by someone else; refreshed",
           );
+          setMobileShowDetail(false);
           triggerReload();
           onApprovalsChanged?.();
         } else {
@@ -407,6 +413,7 @@ export function ApprovalsView({
       try {
         await apiOps.cancelApproval(item.id);
         toneToast.success(isZh ? "审批申请已撤销" : "Approval request cancelled");
+        setMobileShowDetail(false);
         onApprovalsChanged?.();
         setRefreshTick((n) => n + 1);
       } catch (err) {
@@ -605,7 +612,10 @@ export function ApprovalsView({
 
       {/* Unified Staged Batches Strip (Links 100x Tables AI Diff Staging into Approvals Inbox) */}
       {stagedBatches.length > 0 && (
-        <ToneCard variant="subtle" className="p-3">
+        <ToneCard
+          variant="subtle"
+          className={toneCn("min-w-0 p-3", mobileShowDetail && activeItem && "hidden lg:block")}
+        >
           <div className="mb-2 flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-secondary)]">
               <Layers
@@ -655,8 +665,13 @@ export function ApprovalsView({
       )}
 
       {/* Filter Bar (Horizontally scrollable status strip on mobile + multi-dimensional filters) */}
-      <div className="space-y-2.5">
-        <div className="-mx-1 overflow-x-auto px-1 pb-0.5">
+      <div
+        className={toneCn(
+          "min-w-0 space-y-2.5",
+          mobileShowDetail && activeItem && "hidden lg:block",
+        )}
+      >
+        <div className="w-full max-w-full overflow-x-auto pb-0.5">
           <ToneSegmentedControl
             size="sm"
             options={statusOptions}
@@ -664,14 +679,15 @@ export function ApprovalsView({
             onChange={(val) => {
               setStatusFilter(val);
               setLimit(50);
+              setMobileShowDetail(false);
             }}
             aria-label={t("approvals.title")}
             className="w-max"
           />
         </div>
 
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
-          <div className="sm:col-span-2 lg:col-span-2">
+        <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
+          <div className="min-w-0 sm:col-span-2 lg:col-span-2">
             <ToneInput
               size="sm"
               clearable
@@ -707,7 +723,7 @@ export function ApprovalsView({
             options={kindOptions}
             aria-label={isZh ? "按类型筛选" : "Filter by type"}
           />
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid min-w-0 grid-cols-2 gap-2">
             <ToneSelect
               size="sm"
               value={riskFilter}
@@ -814,7 +830,12 @@ export function ApprovalsView({
       ) : (
         <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[360px_minmax(0,1fr)]">
           {/* Left Queue Column */}
-          <div className="min-w-0 space-y-2.5">
+          <div
+            className={toneCn(
+              "min-w-0 space-y-2.5",
+              mobileShowDetail && activeItem && "hidden lg:block",
+            )}
+          >
             <ToneAnimatedList className="space-y-2.5">
               {items.map((item, idx) => {
                 const title = resolveTitle(item);
@@ -849,9 +870,7 @@ export function ApprovalsView({
                       interactive
                       onClick={() => {
                         setActiveId(item.id);
-                        if (window.innerWidth < 1024) {
-                          setMobileSheetOpen(true);
-                        }
+                        setMobileShowDetail(true);
                       }}
                       className={toneCn(
                         "min-w-0 space-y-2 p-3.5",
@@ -934,7 +953,7 @@ export function ApprovalsView({
                                     sla.tone === "destructive"
                                       ? "font-medium text-[var(--tone-danger-ink)]"
                                       : sla.tone === "warning"
-                                        ? "font-medium text-[var(--tone-warning)]"
+                                        ? "font-medium text-[var(--tone-warning-ink)]"
                                         : "",
                                   )}
                                 >
@@ -951,16 +970,17 @@ export function ApprovalsView({
                         </div>
                       </div>
 
-                      {/* Quick inline action row on mobile (< lg) so 390px users can act or open detail cleanly */}
+                      {/* Quick inline action row on mobile (< lg) so 375px/390px users can act or drill into detail cleanly */}
                       {item.status === "pending" && canDecide && item.can_decide !== false && (
                         <div
-                          className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--tone-border-subtle)] pt-2 lg:hidden"
+                          className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--tone-border-subtle)] pt-2.5 lg:hidden"
                           onClick={(e) => e.stopPropagation()}
                         >
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
                             <ToneButton
                               variant="primary"
-                              size="xs"
+                              size="sm"
+                              className="min-h-[44px] flex-1 sm:flex-initial"
                               loading={submittingId === item.id}
                               disabled={submittingId === item.id || batchBusy}
                               onClick={() => requestDecide(item, "approved")}
@@ -969,7 +989,8 @@ export function ApprovalsView({
                             </ToneButton>
                             <ToneButton
                               variant="secondary"
-                              size="xs"
+                              size="sm"
+                              className="min-h-[44px] flex-1 sm:flex-initial"
                               disabled={submittingId === item.id || batchBusy}
                               onClick={() => requestDecide(item, "rejected")}
                             >
@@ -978,10 +999,11 @@ export function ApprovalsView({
                           </div>
                           <ToneButton
                             variant="ghost"
-                            size="xs"
+                            size="sm"
+                            className="min-h-[44px] shrink-0"
                             onClick={() => {
                               setActiveId(item.id);
-                              setMobileSheetOpen(true);
+                              setMobileShowDetail(true);
                             }}
                           >
                             {isZh ? "详情" : "Details"}
@@ -1009,78 +1031,58 @@ export function ApprovalsView({
             )}
           </div>
 
-          {/* Right Sticky Detail Workbench (Desktop >= lg) */}
-          <div className="hidden min-w-0 lg:sticky lg:top-4 lg:block">
+          {/* Right Sticky Detail Workbench (Desktop >= lg) + Full-Width Drill-Down (< lg) */}
+          <div
+            className={toneCn(
+              "min-w-0 lg:sticky lg:top-4 lg:block",
+              mobileShowDetail && activeItem ? "block" : "hidden",
+            )}
+          >
             {activeItem && (
-              <ToneTransitionPanel activeKey={activeItem.id}>
-                <ApprovalDetailPane
-                  item={activeItem}
-                  spaces={spaces}
-                  locale={locale}
-                  isZh={isZh}
-                  canDecide={canDecide}
-                  noteValue={notes[activeItem.id] ?? ""}
-                  onNoteChange={(val) => setNotes((prev) => ({ ...prev, [activeItem.id]: val }))}
-                  submitting={submittingId === activeItem.id}
-                  batchBusy={batchBusy}
-                  onDecide={requestDecide}
-                  onCancel={(it) =>
-                    setConfirmAction({ kind: "cancel", item: it, cardTitle: resolveTitle(it) })
-                  }
-                  onNavigateUri={onNavigateUri}
-                  onGoToTables={onGoToTables}
-                  onOpenCollab={(spaceSlug, uri, title) =>
-                    setCollabTarget({ spaceSlug, uri, title })
-                  }
-                />
-              </ToneTransitionPanel>
+              <>
+                <div className="mb-3 flex items-center justify-between gap-2 lg:hidden">
+                  <ToneButton
+                    variant="ghost"
+                    size="sm"
+                    className="-ml-2 min-h-[44px] gap-1.5 px-2.5 text-[var(--tone-ink)]"
+                    onClick={() => setMobileShowDetail(false)}
+                  >
+                    <ChevronLeft
+                      aria-hidden="true"
+                      className="h-4 w-4 shrink-0"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                    <span>{isZh ? "返回待审列表" : "Back to queue"}</span>
+                  </ToneButton>
+                </div>
+                <ToneTransitionPanel activeKey={activeItem.id}>
+                  <ApprovalDetailPane
+                    item={activeItem}
+                    spaces={spaces}
+                    locale={locale}
+                    isZh={isZh}
+                    canDecide={canDecide}
+                    noteValue={notes[activeItem.id] ?? ""}
+                    onNoteChange={(val) => setNotes((prev) => ({ ...prev, [activeItem.id]: val }))}
+                    submitting={submittingId === activeItem.id}
+                    batchBusy={batchBusy}
+                    onDecide={requestDecide}
+                    onCancel={(it) =>
+                      setConfirmAction({ kind: "cancel", item: it, cardTitle: resolveTitle(it) })
+                    }
+                    onNavigateUri={onNavigateUri}
+                    onGoToTables={onGoToTables}
+                    onOpenCollab={(spaceSlug, uri, title) =>
+                      setCollabTarget({ spaceSlug, uri, title })
+                    }
+                  />
+                </ToneTransitionPanel>
+              </>
             )}
           </div>
         </div>
       )}
-
-      {/* Mobile Detail Sheet (< lg) */}
-      <ToneSheet
-        open={mobileSheetOpen && Boolean(activeItem)}
-        onClose={() => setMobileSheetOpen(false)}
-        side="right"
-        title={isZh ? "审批详情" : "Approval Details"}
-        locale={toneLocale}
-      >
-        {activeItem && (
-          <ApprovalDetailPane
-            item={activeItem}
-            spaces={spaces}
-            locale={locale}
-            isZh={isZh}
-            canDecide={canDecide}
-            noteValue={notes[activeItem.id] ?? ""}
-            onNoteChange={(val) => setNotes((prev) => ({ ...prev, [activeItem.id]: val }))}
-            submitting={submittingId === activeItem.id}
-            batchBusy={batchBusy}
-            onDecide={(it, dec) => {
-              setMobileSheetOpen(false);
-              requestDecide(it, dec);
-            }}
-            onCancel={(it) => {
-              setMobileSheetOpen(false);
-              setConfirmAction({ kind: "cancel", item: it, cardTitle: resolveTitle(it) });
-            }}
-            onNavigateUri={(uri) => {
-              setMobileSheetOpen(false);
-              onNavigateUri?.(uri);
-            }}
-            onGoToTables={() => {
-              setMobileSheetOpen(false);
-              onGoToTables?.();
-            }}
-            onOpenCollab={(spaceSlug, uri, title) => {
-              setMobileSheetOpen(false);
-              setCollabTarget({ spaceSlug, uri, title });
-            }}
-          />
-        )}
-      </ToneSheet>
 
       {/* Responsive Floating Batch Triage Bar */}
       <ToneFloatingBar
@@ -1106,6 +1108,7 @@ export function ApprovalsView({
         <ToneButton
           variant="secondary"
           size="sm"
+          className="min-h-[44px] sm:min-h-0"
           loading={batchBusy}
           onClick={() =>
             setConfirmAction({
@@ -1126,6 +1129,7 @@ export function ApprovalsView({
         <ToneButton
           variant="primary"
           size="sm"
+          className="min-h-[44px] sm:min-h-0"
           loading={batchBusy}
           onClick={() =>
             setConfirmAction({
@@ -1167,6 +1171,7 @@ export function ApprovalsView({
           <ToneButton
             variant="secondary"
             size="sm"
+            className="min-h-[44px] w-full sm:min-h-0 sm:w-auto"
             disabled={confirmBusy}
             onClick={() => setConfirmAction(null)}
           >
@@ -1174,33 +1179,41 @@ export function ApprovalsView({
           </ToneButton>
         }
       >
-        <div className="space-y-4">
+        <div className="min-w-0 max-w-full space-y-4">
           {confirmAction?.kind === "single" && (
-            <p className="text-[length:var(--tone-text-caption)] leading-relaxed text-[var(--tone-ink-secondary)]">
+            <p className="break-words text-[length:var(--tone-text-caption)] leading-relaxed text-[var(--tone-ink-secondary)]">
               {isZh
                 ? `即将放行高风险审批「${confirmAction.cardTitle}」，请确认变更影响无误。`
                 : `You are about to approve high-risk request "${confirmAction.cardTitle}". Verify the impact before proceeding.`}
             </p>
           )}
           {slideDiffPreview.length > 0 && (
-            <div className="divide-y divide-[var(--tone-border-subtle)] rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] text-[length:var(--tone-text-xs)]">
+            <div className="min-w-0 max-w-full divide-y divide-[var(--tone-border-subtle)] overflow-hidden rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] text-[length:var(--tone-text-xs)]">
               {slideDiffPreview.map((d) => (
-                <div key={d.field} className="flex items-center justify-between gap-2 px-3 py-1.5">
-                  <span className="font-medium text-[var(--tone-ink-secondary)]">{d.field}</span>
-                  <span className="truncate font-mono text-[var(--tone-ink)]">
+                <div
+                  key={d.field}
+                  className="flex min-w-0 flex-col gap-0.5 px-3 py-2 sm:flex-row sm:items-center sm:justify-between sm:gap-2 sm:py-1.5"
+                >
+                  <span className="shrink-0 font-medium text-[var(--tone-ink-secondary)]">
+                    {d.field}
+                  </span>
+                  <span className="min-w-0 break-all font-mono text-[var(--tone-ink)] sm:truncate">
                     {d.before} → {d.after}
                   </span>
                 </div>
               ))}
             </div>
           )}
-          <ToneSlideToConfirm
-            size="md"
-            disabled={confirmBusy}
-            locale={toneLocale}
-            label={isZh ? "向右滑动以批准执行" : "Slide right to approve"}
-            onConfirm={handleConfirmPendingAction}
-          />
+          <div className="min-w-0 max-w-full overflow-hidden">
+            <ToneSlideToConfirm
+              size="md"
+              disabled={confirmBusy}
+              locale={toneLocale}
+              label={isZh ? "向右滑动以批准执行" : "Slide right to approve"}
+              className="w-full max-w-full"
+              onConfirm={handleConfirmPendingAction}
+            />
+          </div>
         </div>
       </ToneDialog>
 

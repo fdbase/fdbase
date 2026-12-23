@@ -973,7 +973,7 @@ export function App() {
           slug,
           name,
           scope: "personal",
-          kind: "electron_local",
+          kind: "desktop_local",
           transport: "reverse_ws",
           max_slots: 4,
         });
@@ -1566,6 +1566,239 @@ export function App() {
     const compact = !inSheet && collapsed;
     const displayName = auth?.user.display_name || auth?.user.username || brandName;
     const secondaryLabel = auth?.org.name || (sysInfo?.version ?? "");
+    const isAccountSecurityActive = activeNav === "settings" && routeTargetId === "account";
+
+    if (inSheet) {
+      return (
+        <div className="flex h-full min-w-0 flex-col">
+          <div className="tone-no-scrollbar flex-1 space-y-4 overflow-y-auto">
+            <nav aria-label={t("nav.ariaLabel")} className="space-y-4">
+              <div className="space-y-1">
+                <div className="px-2.5 pb-0.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-muted)]">
+                  {t("nav.group.workspace")}
+                </div>
+                <div className="space-y-0.5">
+                  {workspaceNavItems.map(({ key, label, icon: Icon }) => {
+                    const isActive = activeNav === key;
+                    return (
+                      <ToneButton
+                        key={key}
+                        variant="ghost"
+                        size="md"
+                        aria-current={isActive ? "page" : undefined}
+                        onClick={() => {
+                          navigateTo(key);
+                          setMobileNavOpen(false);
+                        }}
+                        className={toneCn(
+                          "min-h-11 w-full justify-start gap-2.5 px-2.5 font-medium",
+                          isActive
+                            ? "bg-[var(--tone-bg-selected)] text-[var(--tone-ink)] hover:bg-[var(--tone-bg-selected)]"
+                            : "text-[var(--tone-ink-secondary)] hover:text-[var(--tone-ink)]",
+                        )}
+                      >
+                        <Icon
+                          className={toneCn(
+                            "h-4 w-4 shrink-0",
+                            isActive ? "text-[var(--tone-ink)]" : "text-[var(--tone-ink-muted)]",
+                          )}
+                          strokeWidth={TONE_ICON_STROKE}
+                          absoluteStrokeWidth
+                        />
+                        <span className="min-w-0 flex-1 truncate text-left">{label}</span>
+                      </ToneButton>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <div className="px-2.5 pb-0.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-muted)]">
+                  {t("nav.group.operations")}
+                </div>
+                <div className="space-y-0.5">
+                  {opsNavItems.map(({ key, label, icon: Icon }) => {
+                    const isActive =
+                      key === "settings"
+                        ? activeNav === "settings" && !isAccountSecurityActive
+                        : activeNav === key;
+                    const badge =
+                      key === "approvals" && pendingApprovalsCount > 0
+                        ? pendingApprovalsCount
+                        : undefined;
+                    return (
+                      <ToneButton
+                        key={key}
+                        variant="ghost"
+                        size="md"
+                        aria-current={isActive ? "page" : undefined}
+                        onClick={() => {
+                          navigateTo(key);
+                          setMobileNavOpen(false);
+                        }}
+                        className={toneCn(
+                          "min-h-11 w-full justify-between gap-2 px-2.5 font-medium",
+                          isActive
+                            ? "bg-[var(--tone-bg-selected)] text-[var(--tone-ink)] hover:bg-[var(--tone-bg-selected)]"
+                            : "text-[var(--tone-ink-secondary)] hover:text-[var(--tone-ink)]",
+                        )}
+                      >
+                        <span className="flex min-w-0 flex-1 items-center gap-2.5">
+                          <Icon
+                            className={toneCn(
+                              "h-4 w-4 shrink-0",
+                              isActive ? "text-[var(--tone-ink)]" : "text-[var(--tone-ink-muted)]",
+                            )}
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                          <span className="min-w-0 truncate text-left">{label}</span>
+                        </span>
+                        {badge !== undefined && (
+                          <ToneBadge tone="neutral" className="tone-tabular shrink-0">
+                            {badge}
+                          </ToneBadge>
+                        )}
+                      </ToneButton>
+                    );
+                  })}
+                  <ToneButton
+                    variant="ghost"
+                    size="md"
+                    aria-current={isAccountSecurityActive ? "page" : undefined}
+                    onClick={() => {
+                      navigateTo("settings", { target: "account" });
+                      setMobileNavOpen(false);
+                    }}
+                    className={toneCn(
+                      "min-h-11 w-full justify-start gap-2.5 px-2.5 font-medium",
+                      isAccountSecurityActive
+                        ? "bg-[var(--tone-bg-selected)] text-[var(--tone-ink)] hover:bg-[var(--tone-bg-selected)]"
+                        : "text-[var(--tone-ink-secondary)] hover:text-[var(--tone-ink)]",
+                    )}
+                  >
+                    <Shield
+                      className={toneCn(
+                        "h-4 w-4 shrink-0",
+                        isAccountSecurityActive
+                          ? "text-[var(--tone-ink)]"
+                          : "text-[var(--tone-ink-muted)]",
+                      )}
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                    <span className="min-w-0 flex-1 truncate text-left">
+                      {t("nav.accountSecurity")}
+                    </span>
+                  </ToneButton>
+                </div>
+              </div>
+            </nav>
+
+            <ToneSeparator />
+
+            <div className="space-y-1">
+              <div className="flex items-center justify-between px-2.5">
+                <span className="text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-muted)]">
+                  {t("nav.vault")}
+                </span>
+                <ToneButton
+                  variant="ghost"
+                  size="icon-sm"
+                  className="tone-touch-target min-h-11 min-w-11 -mr-2"
+                  onClick={openCreateDialog}
+                  aria-label={t("nav.newSpace")}
+                >
+                  <Plus className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                </ToneButton>
+              </div>
+              {spaces.length > 0 && (
+                <div className="space-y-0.5">
+                  {spaces.map((space) => {
+                    const isSpaceActive = space.slug === selectedSpaceSlug;
+                    return (
+                      <ToneButton
+                        key={space.slug}
+                        variant="ghost"
+                        size="md"
+                        aria-current={isSpaceActive ? "true" : undefined}
+                        onClick={() => {
+                          const nextNav =
+                            activeNav === "settings" ||
+                            activeNav === "approvals" ||
+                            activeNav === "dashboard"
+                              ? "spaces"
+                              : activeNav;
+                          navigateTo(nextNav, { spaceSlug: space.slug });
+                          setMobileNavOpen(false);
+                        }}
+                        className={toneCn(
+                          "min-h-11 w-full justify-start gap-2.5 px-2.5 font-medium",
+                          isSpaceActive
+                            ? "bg-[var(--tone-bg-selected)] text-[var(--tone-ink)] hover:bg-[var(--tone-bg-selected)]"
+                            : "text-[var(--tone-ink-secondary)] hover:text-[var(--tone-ink)]",
+                        )}
+                      >
+                        <FolderKanban
+                          className={toneCn(
+                            "h-4 w-4 shrink-0",
+                            isSpaceActive
+                              ? "text-[var(--tone-ink)]"
+                              : "text-[var(--tone-ink-muted)]",
+                          )}
+                          strokeWidth={TONE_ICON_STROKE}
+                          absoluteStrokeWidth
+                        />
+                        <span className="min-w-0 flex-1 truncate text-left">{space.name}</span>
+                      </ToneButton>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="mt-3 space-y-2.5 pt-1">
+            <ToneSeparator />
+            <ToneDropdownMenu
+              side="top"
+              align="start"
+              locale={toneLocale}
+              mobileTitle={t("nav.accountMenu")}
+              items={accountMenuItems}
+              className="w-full"
+              trigger={
+                <ToneButton
+                  variant="ghost"
+                  size="md"
+                  aria-label={t("nav.accountMenu")}
+                  className="min-h-11 h-auto w-full justify-between gap-2 px-2.5 py-2 font-normal"
+                >
+                  <span className="flex min-w-0 items-center gap-2.5 text-left">
+                    <ToneAvatar name={displayName} size="sm" locale={toneLocale} />
+                    <span className="min-w-0">
+                      <span className="block truncate text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink)]">
+                        {displayName}
+                      </span>
+                      {secondaryLabel && (
+                        <span className="block truncate text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                          {secondaryLabel}
+                        </span>
+                      )}
+                    </span>
+                  </span>
+                  <ChevronsUpDown
+                    className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                </ToneButton>
+              }
+            />
+          </div>
+        </div>
+      );
+    }
 
     return (
       <div className="flex h-full flex-col">
@@ -1746,13 +1979,16 @@ export function App() {
     activeNav === "settings"
       ? "mx-auto w-full max-w-[1360px]"
       : isFullHeightView
-        ? "mx-auto flex h-full w-full max-w-[1760px] flex-col"
+        ? "mx-auto flex min-h-0 flex-1 w-full max-w-[1760px] flex-col"
         : "mx-auto w-full max-w-[1760px]";
 
   return (
     <div
       data-tone-density="default"
-      className="flex min-h-dvh bg-[var(--tone-bg)] text-[var(--tone-ink)] lg:h-dvh lg:overflow-hidden"
+      className={toneCn(
+        "flex min-h-dvh bg-[var(--tone-bg)] text-[var(--tone-ink)] lg:h-dvh lg:overflow-hidden",
+        isFullHeightView && "h-dvh overflow-hidden",
+      )}
     >
       <aside
         className={toneCn(
@@ -1768,19 +2004,28 @@ export function App() {
         open={mobileNavOpen}
         onClose={() => setMobileNavOpen(false)}
         side="left"
+        size="sm"
         title={brandName}
         locale={toneLocale}
+        className="max-w-[min(86vw,320px)]"
       >
         {renderSidebarContent(true, false)}
       </ToneSheet>
 
-      <div className="flex min-w-0 flex-1 flex-col lg:h-dvh lg:overflow-hidden">
-        {/* Mobile Sticky App Bar (< lg) */}
+      <div
+        className={toneCn(
+          "flex min-w-0 flex-1 flex-col lg:h-dvh lg:overflow-hidden",
+          isFullHeightView && "h-dvh overflow-hidden",
+        )}
+      >
+        {/* Mobile & Tablet Sticky App Bar (< lg) */}
         <ToneMobileHeader
           title={headerTitle}
+          subtitle={showHeaderSpaceContext && currentSpace ? currentSpace.name : undefined}
           align="left"
           sticky
           bordered
+          safeTop
           persistViewTransition
           locale={toneLocale}
           className={toneCn("lg:hidden", macDesktop && "desktop-drag-region pl-[76px]")}
@@ -1975,8 +2220,10 @@ export function App() {
 
         <main
           className={toneCn(
-            "tone-scrollbar flex-1 px-3.5 pt-3 pb-24 sm:px-5 md:pb-6 lg:px-5 lg:py-4 xl:px-6",
-            isFullHeightView ? "overflow-y-auto lg:overflow-hidden" : "overflow-y-auto",
+            "tone-scrollbar flex-1 px-3.5 pt-3 sm:px-5 lg:px-5 lg:py-4 xl:px-6",
+            isFullHeightView
+              ? "flex min-h-0 flex-col overflow-hidden pb-[calc(5rem+var(--tone-safe-bottom))] md:pb-4"
+              : "overflow-y-auto pb-[calc(5.25rem+var(--tone-safe-bottom))] md:pb-6",
           )}
         >
           <div className={contentContainerClass}>
@@ -1995,10 +2242,7 @@ export function App() {
             <TonePageTransition
               transitionKey={transitionKey}
               kind="sibling"
-              className={toneCn(
-                "tone-vt-main",
-                isFullHeightView && "lg:flex lg:min-h-0 lg:flex-1 lg:flex-col",
-              )}
+              className={toneCn("tone-vt-main", isFullHeightView && "flex min-h-0 flex-1 flex-col")}
             >
               <ErrorBoundary
                 resetKey={transitionKey}

@@ -104,18 +104,18 @@ export function GovernanceHealthStrip({
   ];
 
   return (
-    <section className="space-y-2.5">
+    <section className="min-w-0 space-y-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <h2 className="text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink-secondary)]">
             {isZh ? "治理与系统健康" : "Governance & Platform Health"}
           </h2>
           <ToneBadge tone={statusBadge.tone}>{statusBadge.label}</ToneBadge>
         </div>
         {health.security_events_7d > 0 && (
-          <span className="tone-tabular inline-flex items-center gap-1 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+          <span className="tone-tabular inline-flex min-w-0 items-center gap-1 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
             <ShieldAlert
-              className="h-3.5 w-3.5 text-[var(--tone-warning)]"
+              className="h-3.5 w-3.5 shrink-0 text-[var(--tone-warning)]"
               strokeWidth={TONE_ICON_STROKE}
               absoluteStrokeWidth
             />
@@ -134,7 +134,7 @@ export function GovernanceHealthStrip({
         )}
       </div>
 
-      <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
         {cards.map((c) => {
           const Icon = c.icon;
           return (
@@ -143,12 +143,12 @@ export function GovernanceHealthStrip({
               interactive={Boolean(onNavigate)}
               onClick={onNavigate ? () => onNavigate(c.to) : undefined}
               className={toneCn(
-                "flex items-center justify-between gap-3 px-3.5 py-3",
+                "flex min-h-[56px] min-w-0 items-center justify-between gap-2 overflow-hidden px-3 py-2.5 sm:gap-3 sm:px-3.5 sm:py-3",
                 c.warn && "border-[var(--tone-border-strong)]",
               )}
             >
-              <div className="min-w-0">
-                <div className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
                   {c.label}
                 </div>
                 <div

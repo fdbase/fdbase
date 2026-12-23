@@ -450,7 +450,7 @@ export function SettingsView({
   );
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 space-y-6">
       <TonePageHeader
         title={t("nav.settings")}
         bordered
@@ -484,7 +484,7 @@ export function SettingsView({
       />
 
       {/* Mobile Grouped Selector */}
-      <div className="lg:hidden">
+      <div className="w-full min-w-0 lg:hidden">
         <ToneSelect
           size="sm"
           value={activeTab}
@@ -495,7 +495,7 @@ export function SettingsView({
       </div>
 
       {/* Calm Two-Column Settings Shell: Official ToneSidebarNav + spacious reading spine */}
-      <div className="grid gap-8 lg:grid-cols-[204px_minmax(0,1fr)] lg:items-start">
+      <div className="grid min-w-0 gap-6 lg:grid-cols-[204px_minmax(0,1fr)] lg:items-start lg:gap-8">
         <div className="hidden lg:sticky lg:top-4 lg:block lg:border-r lg:border-[var(--tone-border-subtle)] lg:pr-5">
           <ToneSidebarNav
             groups={sidebarGroups}
@@ -523,7 +523,7 @@ export function SettingsView({
         <div className="min-w-0 max-w-[840px] space-y-6">
           {/* Quiet borderless inline posture bar — strictly scoped to admin/infra tabs */}
           {showInfraPosture && (
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-[var(--tone-border-subtle)] pb-3">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-[var(--tone-border-subtle)] pb-3">
               <ToneButton
                 variant="ghost"
                 size="xs"

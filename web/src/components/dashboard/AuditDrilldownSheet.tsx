@@ -128,20 +128,24 @@ export function AuditDrilldownSheet({
       title={isZh ? `经营与治理审计明细（近 ${days} 天）` : `Governance Audit Events (${days}d)`}
       locale={toneLocale}
     >
-      <div className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <ToneSegmentedControl
-            size="sm"
-            options={catOptions}
-            value={category}
-            onChange={setCategory}
-            aria-label={isZh ? "事件分类" : "Event category"}
-          />
+      <div className="min-w-0 max-w-full space-y-4 overflow-x-hidden">
+        <div className="flex min-w-0 items-center justify-between gap-2">
+          <div className="min-w-0 flex-1 overflow-x-auto pb-0.5">
+            <ToneSegmentedControl
+              size="sm"
+              options={catOptions}
+              value={category}
+              onChange={setCategory}
+              aria-label={isZh ? "事件分类" : "Event category"}
+              className="w-max"
+            />
+          </div>
           <ToneButton
             variant="ghost"
             size="icon-sm"
             loading={loading}
             aria-label={isZh ? "刷新" : "Refresh"}
+            className="tone-touch-target shrink-0"
             onClick={() => setTick((n) => n + 1)}
           >
             <RefreshCw className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
@@ -191,6 +195,7 @@ export function AuditDrilldownSheet({
               return (
                 <ToneListCell
                   key={ev.id}
+                  wrap
                   leadingIcon={
                     isSec ? (
                       <ShieldAlert
@@ -207,16 +212,27 @@ export function AuditDrilldownSheet({
                     )
                   }
                   title={
-                    <span className="font-mono text-[length:var(--tone-text-xs)] font-medium">
-                      {ev.action}
-                    </span>
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                      <span className="break-all font-mono text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink)]">
+                        {ev.action}
+                      </span>
+                      {ev.target_type && (
+                        <ToneBadge tone="neutral" className="max-w-full truncate">
+                          {ev.target_type}
+                        </ToneBadge>
+                      )}
+                    </div>
                   }
-                  description={descParts.join(" · ")}
-                  value={formatTime(ev.created_at)}
-                  trailing={
-                    ev.target_type ? (
-                      <ToneBadge tone="neutral">{ev.target_type}</ToneBadge>
-                    ) : undefined
+                  description={
+                    <span className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                      <span className="tone-tabular shrink-0">{formatTime(ev.created_at)}</span>
+                      {descParts.length > 0 && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="min-w-0 break-all">{descParts.join(" · ")}</span>
+                        </>
+                      )}
+                    </span>
                   }
                   showChevron={false}
                 />

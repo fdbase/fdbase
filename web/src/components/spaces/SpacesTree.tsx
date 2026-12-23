@@ -198,7 +198,7 @@ function TreeInlineInput({ initialName, isDir, isZh, onCommit, onCancel }: TreeI
             onCancel();
           }
         }}
-        className="h-6 w-full min-w-0 px-1.5 text-[length:var(--tone-text-xs)]"
+        className="h-8 w-full min-w-0 px-1.5 sm:h-6 sm:text-[length:var(--tone-text-xs)]"
       />
       {errMsg && (
         <span className="pointer-events-none absolute top-full left-0 z-20 mt-0.5 rounded-[var(--tone-radius-sm)] bg-[var(--tone-danger-solid)] px-1.5 py-0.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-on-danger)]">
@@ -823,7 +823,7 @@ export function SpacesTree({
 
   return (
     <div
-      className="relative flex h-full min-h-[360px] flex-col bg-[var(--tone-bg-surface)]"
+      className="relative flex h-full min-h-[360px] min-w-0 max-w-full flex-col bg-[var(--tone-bg-surface)]"
       onDragEnd={resetDragState}
       onDragLeave={(e) => {
         if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
@@ -831,8 +831,8 @@ export function SpacesTree({
       }}
     >
       {/* Top Minimal Tree Toolbar */}
-      <div className="flex shrink-0 items-center gap-1.5 border-b border-[var(--tone-border)] px-2.5 py-2">
-        <ToneInputGroup size="sm" className="min-w-0 flex-1">
+      <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-[var(--tone-border)] px-2.5 py-2 sm:flex-nowrap">
+        <ToneInputGroup size="sm" className="min-w-0 flex-1 basis-[160px]">
           <ToneInputGroupAddon align="inline-start">
             <Search className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
           </ToneInputGroupAddon>
@@ -842,7 +842,7 @@ export function SpacesTree({
             onChange={(e) => setFilterQuery(e.target.value)}
             placeholder={isZh ? "过滤目录与文件…" : "Filter files…"}
             aria-label={isZh ? "过滤目录与文件" : "Filter files"}
-            className="h-7 text-[length:var(--tone-text-xs)]"
+            className="sm:h-7 sm:text-[length:var(--tone-text-xs)]"
           />
           {filterQuery && (
             <ToneInputGroupAddon align="inline-end">

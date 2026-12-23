@@ -233,7 +233,7 @@ export function TableFormulaComposer({
           value={expression}
           onChange={(e) => onChange(e.target.value)}
           placeholder={t("tables.fieldFormulaPlaceholder")}
-          className="font-mono text-[length:var(--tone-text-xs)]"
+          className="font-mono sm:text-[length:var(--tone-text-xs)]"
         />
       </div>
 

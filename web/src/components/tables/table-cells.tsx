@@ -576,7 +576,7 @@ export function InlineSelectCellPopover({
       align="start"
       sideOffset={4}
       ariaLabel={field.name}
-      className="w-64 p-2.5"
+      className="w-64 max-w-[calc(100vw-1.5rem)] p-2.5"
       trigger={trigger}
     >
       <div className="space-y-2">

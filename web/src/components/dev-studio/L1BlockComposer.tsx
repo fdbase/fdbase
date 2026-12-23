@@ -425,12 +425,15 @@ export function L1BlockComposer({
   }
 
   return (
-    <section id="l1-block-composer" className="space-y-4 border-t border-[var(--tone-border)] pt-5">
-      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex flex-wrap items-start gap-2.5">
+    <section
+      id="l1-block-composer"
+      className="min-w-0 max-w-full space-y-4 border-t border-[var(--tone-border)] pt-5"
+    >
+      <div className="flex min-w-0 flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex min-w-0 flex-wrap items-start gap-2.5">
           <h2 className="flex items-center gap-2 text-[length:var(--tone-text-base)] font-semibold tracking-[var(--tone-tracking-heading)] text-[var(--tone-ink)]">
             <LayoutGrid
-              className="h-4 w-4 text-[var(--tone-ink-secondary)]"
+              className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
               strokeWidth={TONE_ICON_STROKE}
               absoluteStrokeWidth
             />
@@ -441,14 +444,17 @@ export function L1BlockComposer({
               {tOps("ops.devStudio.l1.editingBanner", { name: editingApp.name })}
             </ToneBadge>
           )}
-          <ToneTabs
-            size="sm"
-            items={modeOptions}
-            value={mode}
-            onChange={setMode}
-            aria-label={t("devStudio.blocks.title")}
-            locale={toneLocale}
-          />
+          <div className="tone-no-scrollbar min-w-0 max-w-full overflow-x-auto">
+            <ToneTabs
+              size="sm"
+              items={modeOptions}
+              value={mode}
+              onChange={setMode}
+              aria-label={t("devStudio.blocks.title")}
+              locale={toneLocale}
+              rootClassName="max-w-full"
+            />
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -495,9 +501,9 @@ export function L1BlockComposer({
         </div>
       </div>
 
-      <div className="grid gap-5 lg:grid-cols-12 lg:items-start">
+      <div className="grid min-w-0 gap-5 lg:grid-cols-12 lg:items-start">
         {/* Left Inspector / Editor */}
-        <div className="space-y-3 lg:col-span-5">
+        <div className="min-w-0 space-y-3 lg:col-span-5">
           {mode === "visual" ? (
             <>
               <ToneField controlId="l1-doc-title" label={tOps("ops.devStudio.l1.docTitle")}>
@@ -511,9 +517,10 @@ export function L1BlockComposer({
               </ToneField>
 
               <ToneToolbar
+                wrap
                 aria-label={t("devStudio.blocks.title")}
                 locale={toneLocale}
-                className="border-0 bg-[var(--tone-bg-subtle)] shadow-none"
+                className="w-full max-w-full border-0 bg-[var(--tone-bg-subtle)] shadow-none"
               >
                 <ToneToolbarButton onClick={() => appendBlock("MetricStrip")}>
                   <Plus
@@ -624,10 +631,13 @@ export function L1BlockComposer({
                       </div>
 
                       {block.type === "MetricStrip" && (
-                        <div className="space-y-2">
+                        <div className="min-w-0 space-y-2">
                           {block.items.map((item, mIdx) => (
-                            <div key={mIdx} className="grid grid-cols-12 gap-1.5">
-                              <div className="col-span-5">
+                            <div
+                              key={mIdx}
+                              className="grid min-w-0 grid-cols-2 gap-1.5 sm:grid-cols-12"
+                            >
+                              <div className="col-span-2 min-w-0 sm:col-span-5">
                                 <ToneInput
                                   size="sm"
                                   value={item.label}
@@ -642,7 +652,7 @@ export function L1BlockComposer({
                                   }}
                                 />
                               </div>
-                              <div className="col-span-3">
+                              <div className="col-span-1 min-w-0 sm:col-span-3">
                                 <ToneInput
                                   size="sm"
                                   value={item.value}
@@ -657,7 +667,7 @@ export function L1BlockComposer({
                                   }}
                                 />
                               </div>
-                              <div className="col-span-4">
+                              <div className="col-span-1 min-w-0 sm:col-span-4">
                                 <ToneInput
                                   size="sm"
                                   value={item.delta ?? ""}
@@ -804,7 +814,7 @@ export function L1BlockComposer({
         </div>
 
         {/* Right Live Preview */}
-        <div className="space-y-3 lg:col-span-7">
+        <div className="min-w-0 space-y-3 lg:col-span-7">
           <div className="text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink-secondary)]">
             {t("devStudio.blocks.previewLabel")}
           </div>
@@ -821,7 +831,7 @@ export function L1BlockComposer({
               {t("devStudio.blocks.emptyBlocks")}
             </ToneCallout>
           ) : (
-            <div className="space-y-4 rounded-[var(--tone-radius-lg)] bg-[var(--tone-bg-subtle)] p-4">
+            <div className="min-w-0 max-w-full space-y-4 rounded-[var(--tone-radius-lg)] bg-[var(--tone-bg-subtle)] p-3 sm:p-4">
               {doc.title && (
                 <div className="border-b border-[var(--tone-border)] pb-2.5 text-[length:var(--tone-text-base)] font-semibold tracking-[var(--tone-tracking-heading)] text-[var(--tone-ink)]">
                   {doc.title}
@@ -833,7 +843,7 @@ export function L1BlockComposer({
                   return (
                     <div
                       key={`metric-${blockIdx}`}
-                      className="grid grid-cols-1 gap-3 sm:grid-cols-2"
+                      className="grid min-w-0 grid-cols-2 gap-2.5 sm:gap-3"
                     >
                       {block.items.map((metric, mIdx) => (
                         <ToneKpiCard
@@ -845,7 +855,7 @@ export function L1BlockComposer({
                           sparkline={Array.isArray(metric.spark) ? metric.spark : undefined}
                           animateNumber={false}
                           locale={toneLocale}
-                          className="p-4 [&_.tone-tabular]:whitespace-nowrap [&_[data-slot=kpi-delta]]:whitespace-nowrap [&_.tone-tabular>div>span:first-child]:text-[length:var(--tone-text-xl)]"
+                          className="min-w-0 p-3 sm:p-4 [&_.tone-tabular>div>span:first-child]:text-[length:var(--tone-text-lg)] sm:[&_.tone-tabular>div>span:first-child]:text-[length:var(--tone-text-xl)]"
                         />
                       ))}
                     </div>
@@ -860,52 +870,55 @@ export function L1BlockComposer({
                   return (
                     <div
                       key={`grid-${blockIdx}`}
-                      className="overflow-hidden rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-surface)]"
+                      className="min-w-0 max-w-full overflow-hidden rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-surface)]"
                     >
                       {block.title && (
                         <div className="border-b border-[var(--tone-border)] px-3.5 py-2.5 text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
                           {block.title}
                         </div>
                       )}
-                      <ToneTable bordered={false} density="compact">
-                        <ToneTableHeader>
-                          <ToneTableRow>
-                            {block.columns.map((col, cIdx) => (
-                              <ToneTableHead key={`${col}-${cIdx}`}>{col}</ToneTableHead>
-                            ))}
-                          </ToneTableRow>
-                        </ToneTableHeader>
-                        <ToneTableBody>
-                          {block.rows.map((row, rIdx) => (
-                            <ToneTableRow key={rIdx}>
-                              {block.columns.map((_, cIdx) => {
-                                const cell = row[cIdx];
-                                const str = cell === null || cell === undefined ? "" : String(cell);
-                                return (
-                                  <ToneTableCell
-                                    key={cIdx}
-                                    className="tone-tabular whitespace-nowrap"
-                                  >
-                                    {str === "ready" ||
-                                    str === "approved" ||
-                                    str === "就绪" ||
-                                    str === "已批准" ? (
-                                      <ToneBadge tone="neutral">{str}</ToneBadge>
-                                    ) : str === "warning" ||
-                                      str === "pending" ||
-                                      str === "预警" ||
-                                      str === "待处理" ? (
-                                      <ToneBadge tone="warning">{str}</ToneBadge>
-                                    ) : (
-                                      str
-                                    )}
-                                  </ToneTableCell>
-                                );
-                              })}
+                      <div className="min-w-0 max-w-full overflow-x-auto">
+                        <ToneTable bordered={false} density="compact">
+                          <ToneTableHeader>
+                            <ToneTableRow>
+                              {block.columns.map((col, cIdx) => (
+                                <ToneTableHead key={`${col}-${cIdx}`}>{col}</ToneTableHead>
+                              ))}
                             </ToneTableRow>
-                          ))}
-                        </ToneTableBody>
-                      </ToneTable>
+                          </ToneTableHeader>
+                          <ToneTableBody>
+                            {block.rows.map((row, rIdx) => (
+                              <ToneTableRow key={rIdx}>
+                                {block.columns.map((_, cIdx) => {
+                                  const cell = row[cIdx];
+                                  const str =
+                                    cell === null || cell === undefined ? "" : String(cell);
+                                  return (
+                                    <ToneTableCell
+                                      key={cIdx}
+                                      className="tone-tabular whitespace-nowrap"
+                                    >
+                                      {str === "ready" ||
+                                      str === "approved" ||
+                                      str === "就绪" ||
+                                      str === "已批准" ? (
+                                        <ToneBadge tone="neutral">{str}</ToneBadge>
+                                      ) : str === "warning" ||
+                                        str === "pending" ||
+                                        str === "预警" ||
+                                        str === "待处理" ? (
+                                        <ToneBadge tone="warning">{str}</ToneBadge>
+                                      ) : (
+                                        str
+                                      )}
+                                    </ToneTableCell>
+                                  );
+                                })}
+                              </ToneTableRow>
+                            ))}
+                          </ToneTableBody>
+                        </ToneTable>
+                      </div>
                     </div>
                   );
                 }

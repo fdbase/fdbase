@@ -14,7 +14,6 @@ import { ToneDialog } from "@/components/ui/dialog";
 import { ToneField } from "@/components/ui/field";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
-import { ToneListCell } from "@/components/ui/list-cell";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSpinner } from "@/components/ui/spinner";
 import { ToneSwitch } from "@/components/ui/switch";
@@ -366,13 +365,11 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
             {oidcProviders.map((provider) => {
               const callbackUrl = buildOidcCallbackUrl(provider.slug);
               return (
-                <div key={provider.slug} className="space-y-2 px-5 py-3">
-                  <ToneListCell
-                    showChevron={false}
-                    className="px-0 py-0"
-                    title={
-                      <span className="inline-flex flex-wrap items-center gap-2">
-                        <span className="text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
+                <div key={provider.slug} className="space-y-2.5 px-4 py-3.5 sm:px-5">
+                  <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="break-words text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
                           {provider.display_name}
                         </span>
                         <ToneBadge tone={provider.enabled ? "success" : "neutral"}>
@@ -389,85 +386,83 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
                             ? ` · ${t("settings.ops.oidc.autoProvisionBadge")}`
                             : ""}
                         </span>
-                      </span>
-                    }
-                    description={
-                      provider.issuer_url || provider.client_id ? (
-                        <span className="font-mono text-[length:var(--tone-text-xs)]">
+                      </div>
+                      {(provider.issuer_url || provider.client_id) && (
+                        <div className="break-all font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] sm:break-words">
                           {provider.issuer_url}
                           {provider.client_id ? ` · client_id: ${provider.client_id}` : ""}
-                        </span>
-                      ) : undefined
-                    }
-                    trailing={
-                      <span className="inline-flex items-center gap-1.5">
-                        {provider.issuer_url && (
-                          <ToneButton
-                            variant="secondary"
-                            size="xs"
-                            loading={testingRowSlug === provider.slug}
-                            onClick={() => void handleTestRowOidc(provider)}
-                          >
-                            <Activity
-                              className="h-3.5 w-3.5"
-                              strokeWidth={TONE_ICON_STROKE}
-                              absoluteStrokeWidth
-                            />
-                            {isZh ? "校验" : "Verify"}
-                          </ToneButton>
-                        )}
-                        <ToneSwitch
-                          tone="primary"
-                          checked={provider.enabled}
-                          disabled={togglingOidcSlug === provider.slug}
-                          aria-label={
-                            provider.enabled
-                              ? tOps("ops.settings.ops.disableBtn")
-                              : tOps("ops.settings.ops.enableBtn")
-                          }
-                          onCheckedChange={() => void handleToggleOidc(provider)}
-                          locale={toneLocale}
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+                      {provider.issuer_url && (
+                        <ToneButton
+                          variant="secondary"
+                          size="xs"
+                          loading={testingRowSlug === provider.slug}
+                          onClick={() => void handleTestRowOidc(provider)}
+                        >
+                          <Activity
+                            className="h-3.5 w-3.5"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                          {isZh ? "校验" : "Verify"}
+                        </ToneButton>
+                      )}
+                      <ToneSwitch
+                        tone="primary"
+                        checked={provider.enabled}
+                        disabled={togglingOidcSlug === provider.slug}
+                        aria-label={
+                          provider.enabled
+                            ? tOps("ops.settings.ops.disableBtn")
+                            : tOps("ops.settings.ops.enableBtn")
+                        }
+                        onCheckedChange={() => void handleToggleOidc(provider)}
+                        locale={toneLocale}
+                      />
+                      <ToneButton
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={`${tOps("ops.settings.oidc.editBtn")} ${provider.display_name}`}
+                        className="tone-touch-target text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
+                        onClick={() => openEditOidcDialog(provider)}
+                      >
+                        <Pencil
+                          className="h-3.5 w-3.5"
+                          strokeWidth={TONE_ICON_STROKE}
+                          absoluteStrokeWidth
                         />
-                        <ToneButton
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label={`${tOps("ops.settings.oidc.editBtn")} ${provider.display_name}`}
-                          className="tone-touch-target text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
-                          onClick={() => openEditOidcDialog(provider)}
-                        >
-                          <Pencil
-                            className="h-3.5 w-3.5"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                        </ToneButton>
-                        <ToneButton
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label={`${t("common.delete")} ${provider.display_name}`}
-                          className="tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-danger-soft)] hover:text-[var(--tone-danger-ink)]"
-                          onClick={() => setDeleteOidcTarget(provider)}
-                        >
-                          <Trash2
-                            className="h-3.5 w-3.5"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                        </ToneButton>
-                      </span>
-                    }
-                  />
-                  <div className="flex items-center justify-between gap-2 rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-3 py-1.5">
-                    <code className="min-w-0 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
+                      </ToneButton>
+                      <ToneButton
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={`${t("common.delete")} ${provider.display_name}`}
+                        className="tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-danger-soft)] hover:text-[var(--tone-danger-ink)]"
+                        onClick={() => setDeleteOidcTarget(provider)}
+                      >
+                        <Trash2
+                          className="h-3.5 w-3.5"
+                          strokeWidth={TONE_ICON_STROKE}
+                          absoluteStrokeWidth
+                        />
+                      </ToneButton>
+                    </div>
+                  </div>
+                  <div className="flex min-w-0 items-center justify-between gap-2 rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-3 py-1.5">
+                    <code className="min-w-0 flex-1 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
                       {callbackUrl}
                     </code>
-                    <ToneCopyButton
-                      value={callbackUrl}
-                      label={tOps("ops.settings.oidc.callbackUrl")}
-                      copiedLabel={t("settings.ops.copied")}
-                      size="sm"
-                      locale={toneLocale}
-                    />
+                    <div className="shrink-0">
+                      <ToneCopyButton
+                        value={callbackUrl}
+                        label={tOps("ops.settings.oidc.callbackUrl")}
+                        copiedLabel={t("settings.ops.copied")}
+                        size="sm"
+                        locale={toneLocale}
+                      />
+                    </div>
                   </div>
                   {rowTestResults[provider.slug] && (
                     <ToneCallout
@@ -570,22 +565,24 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
             label={tOps("ops.settings.oidc.callbackUrl")}
             description={tOps("ops.settings.oidc.callbackHint")}
           >
-            <div className="flex items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2">
-              <code className="min-w-0 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]">
+            <div className="flex min-w-0 items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2">
+              <code className="min-w-0 flex-1 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]">
                 {dialogCallbackUrl}
               </code>
-              <ToneCopyButton
-                value={dialogCallbackUrl}
-                label={t("settings.ops.copy")}
-                copiedLabel={t("settings.ops.copied")}
-                size="sm"
-                locale={toneLocale}
-              />
+              <div className="shrink-0">
+                <ToneCopyButton
+                  value={dialogCallbackUrl}
+                  label={t("settings.ops.copy")}
+                  copiedLabel={t("settings.ops.copied")}
+                  size="sm"
+                  locale={toneLocale}
+                />
+              </div>
             </div>
           </ToneField>
 
           <ToneField controlId="oidc-issuer" label={t("settings.ops.oidc.issuerUrl")} required>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
               <div className="min-w-0 flex-1">
                 <ToneInput
                   id="oidc-issuer"
@@ -603,6 +600,7 @@ export function SettingsOidcSection({ refreshTick = 0 }: SettingsOidcSectionProp
               <ToneButton
                 variant="secondary"
                 size="sm"
+                className="w-full shrink-0 sm:w-auto"
                 loading={testingDialogOidc}
                 disabled={!oidcIssuerUrl.trim()}
                 onClick={() => void handleTestDialogOidc()}

@@ -8,6 +8,7 @@ import { toneCn } from "@/lib/tone-cn";
 import type { ToneLocale } from "@/lib/tone-format";
 import { triggerToneHaptic, useToneLocale } from "@/lib/tone-runtime";
 import {
+  ChevronLeft,
   GripHorizontal,
   GripVertical,
   PanelLeftClose,
@@ -24,6 +25,7 @@ import {
 } from "react-resizable-panels";
 
 export type ToneSplitPaneCollapsed = "first" | "second" | "third" | null;
+export type ToneSplitPaneMobilePane = "first" | "second" | "third";
 
 export interface ToneSplitPaneProps {
   first: React.ReactNode;
@@ -31,8 +33,20 @@ export interface ToneSplitPaneProps {
   /** Optional third pane enabling a 3-column workbench layout */
   third?: React.ReactNode;
   direction?: "horizontal" | "vertical";
-  /** Automatically stack vertically when container width falls below this threshold (px) */
+  /** Automatically collapse to mobile single-pane drill-down or vertical stack below this width (px, default 768) */
   stackBelow?: number;
+  /** Layout strategy when container width is below `stackBelow` (default `"drilldown"` for single-pane mobile drill-down) */
+  mobileMode?: "drilldown" | "stack";
+  /** Controlled active pane when in mobile `"drilldown"` mode */
+  mobileActivePane?: ToneSplitPaneMobilePane;
+  /** Initial active pane for uncontrolled mobile `"drilldown"` mode (default `"first"`) */
+  defaultMobilePane?: ToneSplitPaneMobilePane;
+  /** Fired when user switches panes or taps Back in mobile `"drilldown"` mode */
+  onMobileActivePaneChange?: (pane: ToneSplitPaneMobilePane) => void;
+  /** Show built-in `>= 44px` mobile drill-down navigation bar (default `true`) */
+  showMobileHeader?: boolean;
+  /** Optional custom label for the mobile back button */
+  mobileBackLabel?: string;
   /** Ratio of first pane (0.1..0.9, default 0.42 for 2-pane or 0.24 for 3-pane) */
   defaultRatio?: number;
   ratio?: number;
@@ -78,7 +92,13 @@ export function ToneSplitPane({
   second,
   third,
   direction = "horizontal",
-  stackBelow = 600,
+  stackBelow = 768,
+  mobileMode = "drilldown",
+  mobileActivePane: controlledMobilePane,
+  defaultMobilePane = "first",
+  onMobileActivePaneChange,
+  showMobileHeader = true,
+  mobileBackLabel,
   defaultRatio,
   ratio: controlledRatio,
   onRatioChange,
@@ -112,7 +132,11 @@ export function ToneSplitPane({
   const [internalRatio, setInternalRatio] = React.useState<number>(resolvedDefaultRatio);
   const [internalThirdRatio, setInternalThirdRatio] = React.useState<number>(defaultThirdRatio);
   const [internalCollapsed, setInternalCollapsed] = React.useState<ToneSplitPaneCollapsed>(null);
-  const [narrowStack, setNarrowStack] = React.useState(false);
+  const [internalMobilePane, setInternalMobilePane] =
+    React.useState<ToneSplitPaneMobilePane>(defaultMobilePane);
+  const [narrowStack, setNarrowStack] = React.useState(() =>
+    typeof window !== "undefined" ? window.innerWidth < stackBelow : false,
+  );
 
   React.useEffect(() => {
     const stored = readStoredSplitRatios(storageKey);
@@ -138,8 +162,24 @@ export function ToneSplitPane({
   const ratio = controlledRatio ?? internalRatio;
   const thirdRatio = controlledThirdRatio ?? internalThirdRatio;
   const collapsed = controlledCollapsed !== undefined ? controlledCollapsed : internalCollapsed;
+  const isMobileDrilldown = direction === "horizontal" && narrowStack && mobileMode === "drilldown";
   const effectiveDir: "horizontal" | "vertical" =
     direction === "horizontal" && narrowStack ? "vertical" : direction;
+
+  const activeMobilePane: ToneSplitPaneMobilePane = React.useMemo(() => {
+    const raw = controlledMobilePane ?? internalMobilePane;
+    if (raw === "third" && !hasThird) return "second";
+    return raw;
+  }, [controlledMobilePane, hasThird, internalMobilePane]);
+
+  const selectMobilePane = React.useCallback(
+    (next: ToneSplitPaneMobilePane) => {
+      if (controlledMobilePane === undefined) setInternalMobilePane(next);
+      onMobileActivePaneChange?.(next);
+      triggerToneHaptic("selection");
+    },
+    [controlledMobilePane, onMobileActivePaneChange],
+  );
 
   const persistRatios = React.useCallback(
     (r1: number, r3: number) => {
@@ -340,6 +380,106 @@ export function ToneSplitPane({
       : collapsed === "third"
         ? (thirdLabel ?? (isZh ? "展开右侧栏" : "Show inspector"))
         : (secondLabel ?? (isZh ? "展开右侧栏" : "Show right pane"));
+
+  if (isMobileDrilldown) {
+    const resolvedFirstLabel = firstLabel ?? (isZh ? "列表" : "List");
+    const resolvedSecondLabel = secondLabel ?? (isZh ? "详情" : "Detail");
+    const resolvedThirdLabel = thirdLabel ?? (isZh ? "检查器" : "Inspector");
+    const resolvedBackLabel = mobileBackLabel ?? resolvedFirstLabel;
+    const isControlledMobile = controlledMobilePane !== undefined;
+
+    const mobilePanes: Array<{ id: ToneSplitPaneMobilePane; label: string }> = [
+      { id: "first", label: resolvedFirstLabel },
+      { id: "second", label: resolvedSecondLabel },
+      ...(hasThird ? [{ id: "third" as const, label: resolvedThirdLabel }] : []),
+    ];
+
+    const activePaneNode =
+      activeMobilePane === "first"
+        ? first
+        : activeMobilePane === "third" && hasThird
+          ? third
+          : second;
+    const activePaneClassName =
+      activeMobilePane === "first"
+        ? firstClassName
+        : activeMobilePane === "third" && hasThird
+          ? thirdClassName
+          : secondClassName;
+    const activeTitle =
+      activeMobilePane === "second"
+        ? resolvedSecondLabel
+        : activeMobilePane === "third"
+          ? resolvedThirdLabel
+          : resolvedFirstLabel;
+
+    return (
+      <div
+        ref={containerRef}
+        data-tone-split-mobile="drilldown"
+        data-tone-mobile-pane={activeMobilePane}
+        className={toneCn(
+          "relative flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[var(--tone-radius-xl)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)]",
+          className,
+        )}
+      >
+        {showMobileHeader &&
+          (isControlledMobile ? (
+            activeMobilePane !== "first" && (
+              <div className="flex min-h-[44px] shrink-0 items-center justify-between gap-2 border-b border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-2">
+                <button
+                  type="button"
+                  onClick={() => selectMobilePane("first")}
+                  className="tone-focus tone-tap-highlight-none inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center gap-1 rounded-[var(--tone-radius-md)] px-2 text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)] transition-colors hover:bg-[var(--tone-bg-hover)]"
+                >
+                  <ChevronLeft size={16} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                  <span className="truncate">{resolvedBackLabel}</span>
+                </button>
+                <span className="min-w-0 flex-1 truncate text-end text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)] pe-2">
+                  {activeTitle}
+                </span>
+              </div>
+            )
+          ) : (
+            <div
+              role="tablist"
+              aria-label={isZh ? "切换视图面板" : "Switch pane"}
+              className="flex min-h-[44px] shrink-0 items-center gap-1 border-b border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-1"
+            >
+              {mobilePanes.map((pane) => {
+                const isActive = pane.id === activeMobilePane;
+                return (
+                  <button
+                    key={pane.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    onClick={() => selectMobilePane(pane.id)}
+                    className={toneCn(
+                      "tone-focus tone-tap-highlight-none flex min-h-[36px] min-w-0 flex-1 cursor-pointer items-center justify-center rounded-[var(--tone-radius-md)] px-2.5 text-[length:var(--tone-text-sm)] transition-colors",
+                      isActive
+                        ? "bg-[var(--tone-bg-surface)] font-semibold text-[var(--tone-ink)] shadow-[var(--tone-shadow-xs)]"
+                        : "font-medium text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]",
+                    )}
+                  >
+                    <span className="truncate">{pane.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+
+        <div
+          className={toneCn(
+            "tone-scrollbar min-h-0 min-w-0 flex-1 overflow-auto",
+            activePaneClassName,
+          )}
+        >
+          {activePaneNode}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div

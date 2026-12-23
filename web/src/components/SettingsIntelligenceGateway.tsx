@@ -1,7 +1,9 @@
 import {
   Activity,
+  ArrowLeft,
   ArrowUpRight,
   Check,
+  ChevronRight,
   Filter,
   KeyRound,
   Mic,
@@ -281,6 +283,7 @@ export function SettingsIntelligenceGateway({
   }, [providerFilter, sortedProviders]);
 
   const [selectedId, setSelectedId] = useState<string | null>(() => sortedProviders[0]?.id ?? null);
+  const [mobileView, setMobileView] = useState<"list" | "detail">("list");
   const [newDraft, setNewDraft] = useState<{
     nonce: number;
     entry: CatalogEntry | null;
@@ -333,6 +336,7 @@ export function SettingsIntelligenceGateway({
       setPendingDelete(null);
       toneToast.success(t("settings.providers.deletedToast", { name: target.name || target.slug }));
       if (selectedId === target.id) setSelectedId(null);
+      setMobileView("list");
       await onProvidersChanged();
     } catch (err) {
       toneToast.error(
@@ -350,7 +354,7 @@ export function SettingsIntelligenceGateway({
       : "empty";
 
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 space-y-4">
       {sortedProviders.length === 0 && newDraft === null ? (
         <ToneEmptyState
           illustration="empty"
@@ -364,9 +368,14 @@ export function SettingsIntelligenceGateway({
           }
         />
       ) : (
-        <div className="grid gap-4 lg:grid-cols-12 lg:items-start">
+        <div className="grid min-w-0 gap-4 lg:grid-cols-12 lg:items-start">
           {/* Left Master List */}
-          <ToneCard className="flex flex-col lg:col-span-4">
+          <ToneCard
+            className={toneCn(
+              "min-w-0 flex-col lg:col-span-4 lg:flex",
+              mobileView === "detail" || newDraft !== null ? "hidden" : "flex",
+            )}
+          >
             {(sortedProviders.length >= 6 || providerFilter.trim().length > 0) && (
               <div className="border-b border-[var(--tone-border-subtle)] p-2.5">
                 <ToneInputGroup size="sm">
@@ -430,10 +439,14 @@ export function SettingsIntelligenceGateway({
                       key={provider.id}
                       showChevron={false}
                       onClick={() => {
-                        if (selected) return;
+                        if (selected) {
+                          setMobileView("detail");
+                          return;
+                        }
                         requestGuardedAction(() => {
                           setNewDraft(null);
                           setSelectedId(provider.id);
+                          setMobileView("detail");
                         });
                       }}
                       leadingIcon={
@@ -458,14 +471,22 @@ export function SettingsIntelligenceGateway({
                         </span>
                       }
                       trailing={
-                        <span
-                          title={healthLabel}
-                          aria-label={healthLabel}
-                          className="inline-flex shrink-0 items-center"
-                        >
-                          <ToneStatusIcon
-                            tone={healthStatusTone(provider.health_status)}
-                            size={13}
+                        <span className="inline-flex shrink-0 items-center gap-1.5">
+                          <span
+                            title={healthLabel}
+                            aria-label={healthLabel}
+                            className="inline-flex shrink-0 items-center"
+                          >
+                            <ToneStatusIcon
+                              tone={healthStatusTone(provider.health_status)}
+                              size={13}
+                            />
+                          </span>
+                          <ChevronRight
+                            className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-faint)] lg:hidden"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                            aria-hidden="true"
                           />
                         </span>
                       }
@@ -515,7 +536,34 @@ export function SettingsIntelligenceGateway({
           </ToneCard>
 
           {/* Right Detail Editor */}
-          <ToneCard className="p-5 lg:col-span-8">
+          <ToneCard
+            className={toneCn(
+              "min-w-0 p-4 sm:p-5 lg:col-span-8 lg:block",
+              mobileView === "list" && newDraft === null ? "hidden" : "block",
+            )}
+          >
+            {sortedProviders.length > 0 && (
+              <div className="mb-4 flex items-center justify-between gap-2 border-b border-[var(--tone-border-subtle)] pb-2.5 lg:hidden">
+                <ToneButton
+                  variant="ghost"
+                  size="sm"
+                  className="-ml-2 min-h-[44px] px-2"
+                  onClick={() =>
+                    requestGuardedAction(() => {
+                      setNewDraft(null);
+                      setMobileView("list");
+                    })
+                  }
+                >
+                  <ArrowLeft
+                    className="h-4 w-4"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                  {isZh ? "返回供应商列表" : "Back to providers"}
+                </ToneButton>
+              </div>
+            )}
             {!activeProvider && newDraft === null ? (
               <div className="py-12 text-center text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
                 {t("fabric.gw.selectHint")}
@@ -545,8 +593,8 @@ export function SettingsIntelligenceGateway({
       )}
 
       {/* Voice ASR Endpoint Diagnostics & Live Probe */}
-      <ToneCard className="space-y-3 p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
+      <ToneCard className="min-w-0 space-y-3 p-4">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex min-w-0 items-center gap-2.5">
             <Mic
               className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
@@ -640,10 +688,12 @@ export function SettingsIntelligenceGateway({
         onSelect={(entry) => {
           setEditorDirty(false);
           setNewDraft({ nonce: Date.now(), entry });
+          setMobileView("detail");
         }}
         onSelectCustom={() => {
           setEditorDirty(false);
           setNewDraft({ nonce: Date.now(), entry: null });
+          setMobileView("detail");
         }}
       />
 
@@ -1544,9 +1594,9 @@ function ProviderDetailEditor({
         required
         description={
           endpointPreview.url || endpointPreview.anthropicTrailingV1Warning ? (
-            <span className="flex flex-col gap-0.5">
+            <span className="flex min-w-0 flex-col gap-0.5">
               {endpointPreview.url && (
-                <span className="truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                <span className="break-all font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] sm:truncate">
                   {t("fabric.setup.endpointPreview", {
                     method: endpointPreview.method,
                     url: endpointPreview.url,
@@ -1730,14 +1780,14 @@ function ProviderDetailEditor({
         </div>
 
         {matrixModels.length > 0 && (
-          <div className="flex items-center">
+          <div className="flex min-w-0 max-w-full items-center overflow-x-auto pb-0.5">
             <ModelMatrixStrip models={matrixModels} />
           </div>
         )}
 
         {/* Manual Add Model Row */}
-        <div className="flex items-center gap-2">
-          <div className="flex-1">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+          <div className="min-w-0 flex-1">
             <ToneInput
               size="sm"
               value={manualModelInput}
@@ -1756,6 +1806,7 @@ function ProviderDetailEditor({
           <ToneButton
             variant="secondary"
             size="sm"
+            className="w-full shrink-0 sm:w-auto"
             disabled={!manualModelInput.trim()}
             onClick={handleAddManualModel}
           >
@@ -1771,7 +1822,7 @@ function ProviderDetailEditor({
               return (
                 <div key={model.id} className="space-y-1 px-3 py-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2">
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
                       <span className="truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]">
                         {model.id}
                       </span>
@@ -1877,8 +1928,11 @@ function ProviderDetailEditor({
             )}
 
             {draftHeaders.map((row) => (
-              <div key={row.id} className="grid grid-cols-12 items-center gap-2">
-                <div className="col-span-5">
+              <div
+                key={row.id}
+                className="flex flex-col gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-2.5 sm:grid sm:grid-cols-12 sm:items-center sm:bg-transparent sm:p-0"
+              >
+                <div className="sm:col-span-5">
                   <ToneInput
                     size="sm"
                     value={row.key}
@@ -1893,7 +1947,7 @@ function ProviderDetailEditor({
                     className="font-mono"
                   />
                 </div>
-                <div className="col-span-6">
+                <div className="sm:col-span-6">
                   <ToneInput
                     size="sm"
                     value={row.value}
@@ -1908,7 +1962,7 @@ function ProviderDetailEditor({
                     className="font-mono"
                   />
                 </div>
-                <div className="col-span-1 flex justify-end">
+                <div className="flex justify-end sm:col-span-1">
                   <ToneButton
                     variant="ghost"
                     size="icon-sm"
@@ -2101,7 +2155,7 @@ function ProviderDetailEditor({
       >
         <div className="space-y-3">
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex-1">
+            <div className="min-w-[180px] flex-1">
               <ToneInputGroup size="sm">
                 <ToneInputGroupAddon align="inline-start">
                   <Search
@@ -2170,22 +2224,24 @@ function ProviderDetailEditor({
                 const checked = selectedCandidateIds.has(model.id);
                 return (
                   <div key={model.id} className="flex items-center justify-between gap-2 px-3 py-2">
-                    <ToneCheckbox
-                      checked={checked}
-                      onCheckedChange={(val) =>
-                        setSelectedCandidateIds((prev) => {
-                          const next = new Set(prev);
-                          if (val) next.add(model.id);
-                          else next.delete(model.id);
-                          return next;
-                        })
-                      }
-                      label={model.id}
-                      labelClassName="font-mono text-[length:var(--tone-text-xs)]"
-                      locale={toneLocale}
-                    />
+                    <div className="min-w-0 flex-1">
+                      <ToneCheckbox
+                        checked={checked}
+                        onCheckedChange={(val) =>
+                          setSelectedCandidateIds((prev) => {
+                            const next = new Set(prev);
+                            if (val) next.add(model.id);
+                            else next.delete(model.id);
+                            return next;
+                          })
+                        }
+                        label={model.id}
+                        labelClassName="break-all font-mono text-[length:var(--tone-text-xs)]"
+                        locale={toneLocale}
+                      />
+                    </div>
                     {model.context_window ? (
-                      <span className="font-sans tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                      <span className="shrink-0 font-sans tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
                         {Math.round(model.context_window / 1000)}k
                       </span>
                     ) : null}

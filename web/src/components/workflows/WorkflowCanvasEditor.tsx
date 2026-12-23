@@ -2,6 +2,7 @@ import {
   ArrowDown,
   ArrowUp,
   Bot,
+  ChevronLeft,
   Clock,
   Copy,
   Database,
@@ -27,9 +28,11 @@ import { ToneCard } from "@/components/ui/card";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneCollapse } from "@/components/ui/presence";
+import { ToneSegmentedControl } from "@/components/ui/segmented-control";
 import { ToneSheet } from "@/components/ui/sheet";
 import { useI18n } from "@/lib/i18n";
 import type { WorkflowEventCatalogItem } from "@/lib/api-workflows-studio";
+import { toneCn } from "@/lib/tone-cn";
 import type { AgentProfile, ChannelItem, TableSummary, WorkflowStep } from "@/types";
 
 import { WorkflowDryRunModal } from "./WorkflowDryRunModal";
@@ -45,6 +48,8 @@ import {
 export interface WorkflowCanvasEditorProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  inline?: boolean;
+  onBack?: () => void;
   spaceSlug: string;
   draft: WorkflowDraft;
   onChangeDraft: (updater: (prev: WorkflowDraft) => WorkflowDraft) => void;
@@ -128,6 +133,8 @@ function summarizeStep(step: WorkflowStep, isZh: boolean): string {
 export function WorkflowCanvasEditor({
   open,
   onOpenChange,
+  inline = false,
+  onBack,
   spaceSlug,
   draft,
   onChangeDraft,
@@ -144,6 +151,7 @@ export function WorkflowCanvasEditor({
 
   // "trigger" or numeric step index
   const [selectedTarget, setSelectedTarget] = useState<"trigger" | number>("trigger");
+  const [mobilePane, setMobilePane] = useState<"canvas" | "inspector">("canvas");
   const [insertMenuAt, setInsertMenuAt] = useState<number | null>(null);
   const [dryRunOpen, setDryRunOpen] = useState(false);
 
@@ -151,6 +159,11 @@ export function WorkflowCanvasEditor({
     typeof selectedTarget === "number" && selectedTarget < draft.steps.length
       ? selectedTarget
       : null;
+
+  const selectNode = (target: "trigger" | number) => {
+    setSelectedTarget(target);
+    setMobilePane("inspector");
+  };
 
   const insertStepAt = (index: number, type: WorkflowStep["type"]) => {
     const step = createDefaultStep(type, draft.steps.length);
@@ -217,373 +230,441 @@ export function WorkflowCanvasEditor({
     return isZh ? "手动触发或通过 API 调用" : "Manual trigger or API invocation";
   }, [draft, isZh]);
 
-  return (
-    <>
-      <ToneSheet
-        open={open}
-        onClose={() => onOpenChange(false)}
-        side="right"
-        locale={toneLocale}
-        className="w-full sm:max-w-5xl"
-        title={
-          draft.id
-            ? isZh
-              ? "可视化流程画布编排"
-              : "Visual Workflow Canvas"
-            : isZh
-              ? "新建自动流程"
-              : "New Automation Workflow"
-        }
-        subtitle={
-          isZh
-            ? "左侧点击任意触发器或步骤节点，右侧配置参数与上游变量；支持保存前一键 Dry-Run 模拟。"
-            : "Click the trigger or any step node on the canvas to configure it on the right; Dry-Run drafts before saving."
-        }
-      >
-        <div className="space-y-4">
-          {/* Top Metadata & Action Bar */}
-          <div className="flex flex-col gap-2.5 rounded-[var(--tone-radius-lg)] bg-[var(--tone-bg-subtle)] p-3.5 sm:flex-row sm:items-center sm:justify-between">
-            <div className="min-w-0 flex-1 space-y-1.5">
-              <ToneInput
-                value={draft.name}
-                onChange={(e) => onChangeDraft((prev) => ({ ...prev, name: e.target.value }))}
-                placeholder={
-                  isZh ? "输入自动流程名称，例如：会议结束自动分发待办..." : "Workflow name..."
-                }
-                className="font-semibold"
-              />
-              <ToneInput
-                value={draft.description}
-                onChange={(e) =>
-                  onChangeDraft((prev) => ({ ...prev, description: e.target.value }))
-                }
-                placeholder={
-                  isZh
-                    ? "简要说明业务用途（将展示在流程卡片中）"
-                    : "Short description shown on workflow card"
-                }
-                className="text-xs"
-              />
-            </div>
-            <div className="flex shrink-0 flex-wrap items-center gap-2">
-              <ToneButton
-                variant="secondary"
-                onClick={() => setDryRunOpen(true)}
-                disabled={draft.steps.length === 0}
-              >
-                <FlaskConical className="mr-1.5 h-4 w-4" strokeWidth={TONE_ICON_STROKE} />
-                {isZh ? "模拟 Dry-Run" : "Dry-Run Draft"}
-              </ToneButton>
-              <ToneButton
-                variant="primary"
-                onClick={onSave}
-                disabled={saving || !draft.name.trim() || draft.steps.length === 0}
-              >
-                <Save className="mr-1.5 h-4 w-4" strokeWidth={TONE_ICON_STROKE} />
-                {saving ? (isZh ? "保存中..." : "Saving...") : isZh ? "保存流程" : "Save Workflow"}
-              </ToneButton>
-            </div>
-          </div>
+  const inspectorPaneLabel =
+    selectedStepIndex === null
+      ? isZh
+        ? "触发器配置"
+        : "Trigger Config"
+      : isZh
+        ? `步骤 #${selectedStepIndex + 1} 配置`
+        : `Step #${selectedStepIndex + 1}`;
 
-          {/* Split Canvas + Inspector */}
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-            {/* LEFT: Visual Flow Canvas */}
-            <div className="max-h-[64vh] overflow-y-auto rounded-[var(--tone-radius-lg)] bg-[var(--tone-bg-subtle)] p-4 lg:col-span-6">
-              <div className="mx-auto flex max-w-md flex-col items-center">
-                {/* TRIGGER NODE */}
-                <ToneCard
-                  interactive
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => setSelectedTarget("trigger")}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      setSelectedTarget("trigger");
-                    }
-                  }}
-                  className={`tone-focus w-full p-3.5 text-left ${
-                    selectedTarget === "trigger"
-                      ? "border-[var(--tone-accent)] bg-[var(--tone-bg-selected)]/40"
-                      : "hover:border-[var(--tone-border-strong)]"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span className="flex h-7 w-7 items-center justify-center rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] text-[var(--tone-ink)]">
-                        {renderTriggerIcon(draft.trigger_type)}
-                      </span>
-                      <div>
-                        <p className="text-sm font-semibold text-[var(--tone-ink)]">
-                          {isZh ? "触发器 (Trigger)" : "Trigger"}
-                        </p>
-                        <p className="text-sm text-[var(--tone-ink-muted)]">{triggerSubtitle}</p>
-                      </div>
-                    </div>
-                    <ToneBadge tone="info" className="uppercase">
-                      {draft.trigger_type}
-                    </ToneBadge>
+  const editorBody = (
+    <div className="min-w-0 max-w-full space-y-4">
+      {/* Top Metadata & Action Bar */}
+      <div className="flex min-w-0 flex-col gap-2.5 rounded-[var(--tone-radius-lg)] bg-[var(--tone-bg-subtle)] p-3.5 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0 flex-1 space-y-1.5">
+          <ToneInput
+            value={draft.name}
+            onChange={(e) => onChangeDraft((prev) => ({ ...prev, name: e.target.value }))}
+            placeholder={
+              isZh ? "输入自动流程名称，例如：会议结束自动分发待办..." : "Workflow name..."
+            }
+            className="font-semibold"
+          />
+          <ToneInput
+            value={draft.description}
+            onChange={(e) => onChangeDraft((prev) => ({ ...prev, description: e.target.value }))}
+            placeholder={
+              isZh
+                ? "简要说明业务用途（将展示在流程卡片中）"
+                : "Short description shown on workflow card"
+            }
+            className="sm:text-xs"
+          />
+        </div>
+        <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:shrink-0 sm:flex-wrap sm:items-center">
+          <ToneButton
+            variant="secondary"
+            className="min-h-[44px] sm:min-h-0"
+            onClick={() => setDryRunOpen(true)}
+            disabled={draft.steps.length === 0}
+          >
+            <FlaskConical className="mr-1.5 h-4 w-4 shrink-0" strokeWidth={TONE_ICON_STROKE} />
+            <span className="truncate">{isZh ? "模拟 Dry-Run" : "Dry-Run Draft"}</span>
+          </ToneButton>
+          <ToneButton
+            variant="primary"
+            className="min-h-[44px] sm:min-h-0"
+            onClick={onSave}
+            disabled={saving || !draft.name.trim() || draft.steps.length === 0}
+          >
+            <Save className="mr-1.5 h-4 w-4 shrink-0" strokeWidth={TONE_ICON_STROKE} />
+            <span className="truncate">
+              {saving ? (isZh ? "保存中..." : "Saving...") : isZh ? "保存流程" : "Save Workflow"}
+            </span>
+          </ToneButton>
+        </div>
+      </div>
+
+      {/* Mobile/Tablet Canvas ↔ Inspector Switcher (< lg) */}
+      <div className="lg:hidden">
+        <ToneSegmentedControl
+          size="sm"
+          fullWidth
+          locale={toneLocale}
+          aria-label={isZh ? "切换画布与节点配置" : "Switch between canvas and inspector"}
+          value={mobilePane}
+          onChange={setMobilePane}
+          options={[
+            {
+              value: "canvas",
+              label: isZh ? `流程画布 (${draft.steps.length})` : `Canvas (${draft.steps.length})`,
+            },
+            {
+              value: "inspector",
+              label: inspectorPaneLabel,
+            },
+          ]}
+        />
+      </div>
+
+      {/* Split Canvas + Inspector */}
+      <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-12">
+        {/* LEFT: Visual Flow Canvas */}
+        <div
+          className={toneCn(
+            "min-w-0 rounded-[var(--tone-radius-lg)] bg-[var(--tone-bg-subtle)] p-3 sm:p-4 lg:col-span-6 lg:block lg:max-h-[64vh] lg:overflow-y-auto",
+            mobilePane === "canvas" ? "block" : "hidden",
+          )}
+        >
+          <div className="mx-auto flex min-w-0 max-w-md flex-col items-center">
+            {/* TRIGGER NODE */}
+            <ToneCard
+              interactive
+              role="button"
+              tabIndex={0}
+              onClick={() => selectNode("trigger")}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  selectNode("trigger");
+                }
+              }}
+              className={`tone-focus w-full min-w-0 p-3.5 text-left ${
+                selectedTarget === "trigger"
+                  ? "border-[var(--tone-accent)] bg-[var(--tone-bg-selected)]/40"
+                  : "hover:border-[var(--tone-border-strong)]"
+              }`}
+            >
+              <div className="flex min-w-0 items-start justify-between gap-2">
+                <div className="flex min-w-0 flex-1 items-start gap-2">
+                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] text-[var(--tone-ink)]">
+                    {renderTriggerIcon(draft.trigger_type)}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-semibold text-[var(--tone-ink)]">
+                      {isZh ? "触发器 (Trigger)" : "Trigger"}
+                    </p>
+                    <p className="break-all text-sm text-[var(--tone-ink-muted)]">
+                      {triggerSubtitle}
+                    </p>
                   </div>
-                </ToneCard>
+                </div>
+                <ToneBadge tone="info" className="shrink-0 uppercase">
+                  {draft.trigger_type}
+                </ToneBadge>
+              </div>
+            </ToneCard>
 
-                {/* STEPS CHAIN */}
-                <ToneAnimatedList className="w-full">
-                  {draft.steps.map((step, idx) => {
-                    const meta = STEP_TYPE_META[step.type];
-                    const selected = selectedStepIndex === idx;
-                    const cfg = (
-                      step.config && typeof step.config === "object" ? step.config : {}
-                    ) as Record<string, unknown>;
-                    const isCondition = step.type === "condition";
-                    const onFalse = String(cfg.on_false || "stop");
+            {/* STEPS CHAIN */}
+            <ToneAnimatedList className="w-full min-w-0">
+              {draft.steps.map((step, idx) => {
+                const meta = STEP_TYPE_META[step.type];
+                const selected = selectedStepIndex === idx;
+                const cfg = (
+                  step.config && typeof step.config === "object" ? step.config : {}
+                ) as Record<string, unknown>;
+                const isCondition = step.type === "condition";
+                const onFalse = String(cfg.on_false || "stop");
 
-                    return (
-                      <ToneAnimatedItem
-                        key={`${step.id || idx}-${idx}`}
-                        className="flex w-full flex-col items-center"
+                return (
+                  <ToneAnimatedItem
+                    key={`${step.id || idx}-${idx}`}
+                    className="flex w-full min-w-0 flex-col items-center"
+                  >
+                    {/* Connector + Insert Button */}
+                    <div className="relative flex flex-col items-center py-1">
+                      <svg width="2" height="16" className="text-[var(--tone-border-strong)]">
+                        <line x1="1" y1="0" x2="1" y2="16" stroke="currentColor" strokeWidth="2" />
+                      </svg>
+                      <ToneButton
+                        size="icon-sm"
+                        variant="secondary"
+                        onClick={() => setInsertMenuAt(insertMenuAt === idx ? null : idx)}
+                        className="h-7 w-7 rounded-[var(--tone-radius-pill)] sm:h-6 sm:w-6"
+                        aria-label={isZh ? "在此处插入步骤" : "Insert step here"}
+                        title={isZh ? "在此处插入步骤" : "Insert step here"}
                       >
-                        {/* Connector + Insert Button */}
-                        <div className="relative flex flex-col items-center py-1">
-                          <svg width="2" height="16" className="text-[var(--tone-border-strong)]">
-                            <line
-                              x1="1"
-                              y1="0"
-                              x2="1"
-                              y2="16"
-                              stroke="currentColor"
-                              strokeWidth="2"
-                            />
-                          </svg>
-                          <ToneButton
-                            size="icon-sm"
-                            variant="secondary"
-                            onClick={() => setInsertMenuAt(insertMenuAt === idx ? null : idx)}
-                            className="h-6 w-6 rounded-[var(--tone-radius-pill)]"
-                            aria-label={isZh ? "在此处插入步骤" : "Insert step here"}
-                            title={isZh ? "在此处插入步骤" : "Insert step here"}
-                          >
-                            <Plus className="h-3 w-3" />
-                          </ToneButton>
-                          <svg width="2" height="14" className="text-[var(--tone-border-strong)]">
-                            <line
-                              x1="1"
-                              y1="0"
-                              x2="1"
-                              y2="14"
-                              stroke="currentColor"
-                              strokeWidth="2"
-                            />
-                          </svg>
+                        <Plus className="h-3 w-3" />
+                      </ToneButton>
+                      <svg width="2" height="14" className="text-[var(--tone-border-strong)]">
+                        <line x1="1" y1="0" x2="1" y2="14" stroke="currentColor" strokeWidth="2" />
+                      </svg>
+                    </div>
+
+                    <ToneCollapse open={insertMenuAt === idx} className="w-full">
+                      <div className="mb-2 w-full rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-surface)] p-2.5">
+                        <p className="mb-1.5 text-sm font-medium text-[var(--tone-ink-muted)]">
+                          {isZh ? "选择要插入的步骤类型" : "Choose step type to insert"}
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {STEP_PALETTE.map((stType) => {
+                            const stMeta = STEP_TYPE_META[stType];
+                            return (
+                              <ToneButton
+                                key={stType}
+                                size="sm"
+                                variant="secondary"
+                                className="min-h-[40px] sm:min-h-0"
+                                onClick={() => insertStepAt(idx, stType)}
+                              >
+                                {isZh ? stMeta.labelZh : stMeta.labelEn}
+                              </ToneButton>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </ToneCollapse>
+
+                    {/* STEP NODE CARD */}
+                    <ToneCard
+                      interactive
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => selectNode(idx)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          selectNode(idx);
+                        }
+                      }}
+                      className={`tone-focus w-full min-w-0 p-3 text-left ${
+                        selected
+                          ? "border-[var(--tone-accent)] bg-[var(--tone-bg-selected)]/40"
+                          : "hover:border-[var(--tone-border-strong)]"
+                      }`}
+                    >
+                      <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+                        <div className="flex min-w-0 flex-1 items-start gap-2">
+                          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] text-[var(--tone-ink)]">
+                            {renderStepIcon(step.type)}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="truncate text-xs font-semibold text-[var(--tone-ink)]">
+                                #{idx + 1}{" "}
+                                {step.name ||
+                                  (meta ? (isZh ? meta.labelZh : meta.labelEn) : step.type)}
+                              </span>
+                              <span className="max-w-[120px] shrink-0 truncate rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-1.5 py-0.5 font-mono text-xs text-[var(--tone-ink-muted)]">
+                                {step.id || `step_${idx + 1}`}
+                              </span>
+                            </div>
+                            <p className="mt-0.5 truncate font-mono text-sm text-[var(--tone-ink-muted)]">
+                              {summarizeStep(step, isZh)}
+                            </p>
+                          </div>
                         </div>
 
-                        <ToneCollapse open={insertMenuAt === idx} className="w-full">
-                          <div className="mb-2 w-full rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-surface)] p-2.5">
-                            <p className="mb-1.5 text-sm font-medium text-[var(--tone-ink-muted)]">
-                              {isZh ? "选择要插入的步骤类型" : "Choose step type to insert"}
-                            </p>
-                            <div className="flex flex-wrap gap-1.5">
-                              {STEP_PALETTE.map((stType) => {
-                                const stMeta = STEP_TYPE_META[stType];
-                                return (
-                                  <ToneButton
-                                    key={stType}
-                                    size="sm"
-                                    variant="secondary"
-                                    onClick={() => insertStepAt(idx, stType)}
-                                  >
-                                    {isZh ? stMeta.labelZh : stMeta.labelEn}
-                                  </ToneButton>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        </ToneCollapse>
-
-                        {/* STEP NODE CARD */}
-                        <ToneCard
-                          interactive
-                          role="button"
-                          tabIndex={0}
-                          onClick={() => setSelectedTarget(idx)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" || e.key === " ") {
-                              e.preventDefault();
-                              setSelectedTarget(idx);
-                            }
-                          }}
-                          className={`tone-focus w-full p-3 text-left ${
-                            selected
-                              ? "border-[var(--tone-accent)] bg-[var(--tone-bg-selected)]/40"
-                              : "hover:border-[var(--tone-border-strong)]"
-                          }`}
+                        <div
+                          className="flex shrink-0 items-center justify-end gap-0.5 border-t border-[var(--tone-border-subtle)] pt-1.5 sm:border-0 sm:pt-0"
+                          onClick={(e) => e.stopPropagation()}
                         >
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="flex min-w-0 items-center gap-2">
-                              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] text-[var(--tone-ink)]">
-                                {renderStepIcon(step.type)}
-                              </span>
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-1.5">
-                                  <span className="truncate text-xs font-semibold text-[var(--tone-ink)]">
-                                    #{idx + 1}{" "}
-                                    {step.name ||
-                                      (meta ? (isZh ? meta.labelZh : meta.labelEn) : step.type)}
-                                  </span>
-                                  <span className="rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-1.5 py-0.5 font-mono text-xs text-[var(--tone-ink-muted)]">
-                                    {step.id || `step_${idx + 1}`}
-                                  </span>
-                                </div>
-                                <p className="mt-0.5 truncate font-mono text-sm text-[var(--tone-ink-muted)]">
-                                  {summarizeStep(step, isZh)}
-                                </p>
-                              </div>
-                            </div>
+                          <ToneButton
+                            size="icon-sm"
+                            variant="ghost"
+                            disabled={idx === 0}
+                            onClick={() => moveStep(idx, -1)}
+                            aria-label="Move up"
+                          >
+                            <ArrowUp className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />
+                          </ToneButton>
+                          <ToneButton
+                            size="icon-sm"
+                            variant="ghost"
+                            disabled={idx === draft.steps.length - 1}
+                            onClick={() => moveStep(idx, 1)}
+                            aria-label="Move down"
+                          >
+                            <ArrowDown className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />
+                          </ToneButton>
+                          <ToneButton
+                            size="icon-sm"
+                            variant="ghost"
+                            onClick={() => duplicateStep(idx)}
+                            aria-label="Duplicate"
+                          >
+                            <Copy className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />
+                          </ToneButton>
+                          <ToneButton
+                            size="icon-sm"
+                            variant="ghost"
+                            disabled={draft.steps.length <= 1}
+                            onClick={() => removeStep(idx)}
+                            aria-label="Delete"
+                          >
+                            <Trash2
+                              className="h-3.5 w-3.5 text-[var(--tone-danger)]"
+                              strokeWidth={TONE_ICON_STROKE}
+                            />
+                          </ToneButton>
+                        </div>
+                      </div>
 
-                            <div
-                              className="flex shrink-0 items-center gap-0.5"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <ToneButton
-                                size="icon-sm"
-                                variant="ghost"
-                                disabled={idx === 0}
-                                onClick={() => moveStep(idx, -1)}
-                                aria-label="Move up"
-                              >
-                                <ArrowUp className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />
-                              </ToneButton>
-                              <ToneButton
-                                size="icon-sm"
-                                variant="ghost"
-                                disabled={idx === draft.steps.length - 1}
-                                onClick={() => moveStep(idx, 1)}
-                                aria-label="Move down"
-                              >
-                                <ArrowDown className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />
-                              </ToneButton>
-                              <ToneButton
-                                size="icon-sm"
-                                variant="ghost"
-                                onClick={() => duplicateStep(idx)}
-                                aria-label="Duplicate"
-                              >
-                                <Copy className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />
-                              </ToneButton>
-                              <ToneButton
-                                size="icon-sm"
-                                variant="ghost"
-                                disabled={draft.steps.length <= 1}
-                                onClick={() => removeStep(idx)}
-                                aria-label="Delete"
-                              >
-                                <Trash2
-                                  className="h-3.5 w-3.5 text-[var(--tone-danger)]"
-                                  strokeWidth={TONE_ICON_STROKE}
-                                />
-                              </ToneButton>
-                            </div>
-                          </div>
+                      {/* Visual Condition Branch Indicator */}
+                      {isCondition && (
+                        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--tone-border-subtle)] pt-2 text-xs">
+                          <span className="inline-flex items-center gap-1 rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-1.5 py-0.5 font-medium text-[var(--tone-success-ink)]">
+                            ✓ True → {isZh ? "继续下一步" : "Next Step"}
+                          </span>
+                          <span className="inline-flex items-center gap-1 rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-1.5 py-0.5 font-medium text-[var(--tone-warning-ink)]">
+                            ✗ False →{" "}
+                            {onFalse === "jump"
+                              ? `jump(${String(cfg.jump_to_step_id || "?")})`
+                              : onFalse}
+                          </span>
+                        </div>
+                      )}
+                    </ToneCard>
+                  </ToneAnimatedItem>
+                );
+              })}
+            </ToneAnimatedList>
 
-                          {/* Visual Condition Branch Indicator */}
-                          {isCondition && (
-                            <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[var(--tone-border-subtle)] pt-2 text-xs">
-                              <span className="inline-flex items-center gap-1 rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-1.5 py-0.5 font-medium text-[var(--tone-success-ink)]">
-                                ✓ True → {isZh ? "继续下一步" : "Next Step"}
-                              </span>
-                              <span className="inline-flex items-center gap-1 rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-1.5 py-0.5 font-medium text-[var(--tone-warning-ink)]">
-                                ✗ False →{" "}
-                                {onFalse === "jump"
-                                  ? `jump(${String(cfg.jump_to_step_id || "?")})`
-                                  : onFalse}
-                              </span>
-                            </div>
-                          )}
-                        </ToneCard>
-                      </ToneAnimatedItem>
+            {/* Append New Step */}
+            <div className="mt-2 flex w-full flex-col items-center">
+              <svg width="2" height="16" className="text-[var(--tone-border-strong)]">
+                <line x1="1" y1="0" x2="1" y2="16" stroke="currentColor" strokeWidth="2" />
+              </svg>
+              <div className="mt-1 w-full rounded-[var(--tone-radius-lg)] border border-dashed border-[var(--tone-border)] bg-[var(--tone-bg-surface)]/80 p-3">
+                <p className="mb-2 text-center text-sm font-medium text-[var(--tone-ink-muted)]">
+                  {isZh ? "在末尾追加步骤" : "Append Step"}
+                </p>
+                <div className="flex flex-wrap justify-center gap-1.5">
+                  {STEP_PALETTE.map((stType) => {
+                    const stMeta = STEP_TYPE_META[stType];
+                    return (
+                      <ToneButton
+                        key={stType}
+                        size="sm"
+                        variant="secondary"
+                        className="min-h-[40px] sm:min-h-0"
+                        onClick={() => insertStepAt(draft.steps.length, stType)}
+                      >
+                        <Plus className="mr-1 h-3 w-3" />
+                        {isZh ? stMeta.labelZh : stMeta.labelEn}
+                      </ToneButton>
                     );
                   })}
-                </ToneAnimatedList>
-
-                {/* Append New Step */}
-                <div className="mt-2 flex w-full flex-col items-center">
-                  <svg width="2" height="16" className="text-[var(--tone-border-strong)]">
-                    <line x1="1" y1="0" x2="1" y2="16" stroke="currentColor" strokeWidth="2" />
-                  </svg>
-                  <div className="mt-1 w-full rounded-[var(--tone-radius-lg)] border border-dashed border-[var(--tone-border)] bg-[var(--tone-bg-surface)]/80 p-3">
-                    <p className="mb-2 text-center text-sm font-medium text-[var(--tone-ink-muted)]">
-                      {isZh ? "在末尾追加步骤" : "Append Step"}
-                    </p>
-                    <div className="flex flex-wrap justify-center gap-1.5">
-                      {STEP_PALETTE.map((stType) => {
-                        const stMeta = STEP_TYPE_META[stType];
-                        return (
-                          <ToneButton
-                            key={stType}
-                            size="sm"
-                            variant="secondary"
-                            onClick={() => insertStepAt(draft.steps.length, stType)}
-                          >
-                            <Plus className="mr-1 h-3 w-3" />
-                            {isZh ? stMeta.labelZh : stMeta.labelEn}
-                          </ToneButton>
-                        );
-                      })}
-                    </div>
-                  </div>
                 </div>
               </div>
             </div>
-
-            {/* RIGHT: Node Inspector */}
-            <div className="max-h-[64vh] overflow-y-auto rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-4 lg:col-span-6">
-              {selectedStepIndex === null ? (
-                <WorkflowTriggerConfig
-                  draft={draft}
-                  onChange={onChangeDraft}
-                  eventCatalog={eventCatalog}
-                  tables={tables}
-                  onWebhookRotated={onWebhookRotated}
-                />
-              ) : (
-                <WorkflowStepInspector
-                  spaceSlug={spaceSlug}
-                  draft={draft}
-                  stepIndex={selectedStepIndex}
-                  step={draft.steps[selectedStepIndex]}
-                  onUpdateStep={(patch) =>
-                    onChangeDraft((prev) => ({
-                      ...prev,
-                      steps: prev.steps.map((s, i) =>
-                        i === selectedStepIndex ? { ...s, ...patch } : s,
-                      ),
-                    }))
-                  }
-                  onUpdateConfig={(patch) =>
-                    onChangeDraft((prev) => ({
-                      ...prev,
-                      steps: prev.steps.map((s, i) =>
-                        i === selectedStepIndex
-                          ? {
-                              ...s,
-                              config: {
-                                ...(s.config && typeof s.config === "object" ? s.config : {}),
-                                ...patch,
-                              },
-                            }
-                          : s,
-                      ),
-                    }))
-                  }
-                  eventCatalog={eventCatalog}
-                  agents={agents}
-                  channels={channels}
-                  tables={tables}
-                />
-              )}
-            </div>
           </div>
         </div>
-      </ToneSheet>
+
+        {/* RIGHT: Node Inspector */}
+        <div
+          className={toneCn(
+            "min-w-0 rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-3.5 sm:p-4 lg:col-span-6 lg:block lg:max-h-[64vh] lg:overflow-y-auto",
+            mobilePane === "inspector" ? "block" : "hidden",
+          )}
+        >
+          {selectedStepIndex === null ? (
+            <WorkflowTriggerConfig
+              draft={draft}
+              onChange={onChangeDraft}
+              eventCatalog={eventCatalog}
+              tables={tables}
+              onWebhookRotated={onWebhookRotated}
+            />
+          ) : (
+            <WorkflowStepInspector
+              spaceSlug={spaceSlug}
+              draft={draft}
+              stepIndex={selectedStepIndex}
+              step={draft.steps[selectedStepIndex]}
+              onUpdateStep={(patch) =>
+                onChangeDraft((prev) => ({
+                  ...prev,
+                  steps: prev.steps.map((s, i) =>
+                    i === selectedStepIndex ? { ...s, ...patch } : s,
+                  ),
+                }))
+              }
+              onUpdateConfig={(patch) =>
+                onChangeDraft((prev) => ({
+                  ...prev,
+                  steps: prev.steps.map((s, i) =>
+                    i === selectedStepIndex
+                      ? {
+                          ...s,
+                          config: {
+                            ...(s.config && typeof s.config === "object" ? s.config : {}),
+                            ...patch,
+                          },
+                        }
+                      : s,
+                  ),
+                }))
+              }
+              eventCatalog={eventCatalog}
+              agents={agents}
+              channels={channels}
+              tables={tables}
+            />
+          )}
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <>
+      {inline ? (
+        <div className="min-w-0 max-w-full space-y-4">
+          <div className="flex items-center justify-between gap-2 border-b border-[var(--tone-border-subtle)] pb-2.5">
+            <ToneButton
+              variant="ghost"
+              size="sm"
+              className="-ml-2 min-h-[44px] gap-1.5 px-2.5 text-[var(--tone-ink)]"
+              onClick={() => (onBack ? onBack() : onOpenChange(false))}
+            >
+              <ChevronLeft
+                aria-hidden="true"
+                className="h-4 w-4 shrink-0"
+                strokeWidth={TONE_ICON_STROKE}
+                absoluteStrokeWidth
+              />
+              <span>{isZh ? "返回流程列表" : "Back to workflows"}</span>
+            </ToneButton>
+            <span className="truncate text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-muted)]">
+              {draft.id
+                ? isZh
+                  ? "可视化流程画布"
+                  : "Visual Workflow Canvas"
+                : isZh
+                  ? "新建自动流程"
+                  : "New Workflow"}
+            </span>
+          </div>
+          {editorBody}
+        </div>
+      ) : (
+        <ToneSheet
+          open={open}
+          onClose={() => onOpenChange(false)}
+          side="right"
+          locale={toneLocale}
+          className="w-full sm:max-w-5xl"
+          title={
+            draft.id
+              ? isZh
+                ? "可视化流程画布编排"
+                : "Visual Workflow Canvas"
+              : isZh
+                ? "新建自动流程"
+                : "New Automation Workflow"
+          }
+          subtitle={
+            isZh
+              ? "左侧点击任意触发器或步骤节点，右侧配置参数与上游变量；支持保存前一键 Dry-Run 模拟。"
+              : "Click the trigger or any step node on the canvas to configure it on the right; Dry-Run drafts before saving."
+          }
+        >
+          {editorBody}
+        </ToneSheet>
+      )}
 
       <WorkflowDryRunModal
         open={dryRunOpen}

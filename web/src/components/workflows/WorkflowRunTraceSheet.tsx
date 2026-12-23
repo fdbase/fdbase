@@ -1,6 +1,7 @@
 import {
   ArrowUpRight,
   CheckCircle2,
+  ChevronLeft,
   Clock,
   FlaskConical,
   RefreshCw,
@@ -32,6 +33,7 @@ import { apiWorkflowsStudio, type WorkflowRunDetailV2 } from "@/lib/api-workflow
 import { useI18n } from "@/lib/i18n";
 import { SafeMarkdown } from "@/lib/markdown";
 import { buildFdbUri, type FdbNavigateHandler } from "@/lib/navigation";
+import { toneCn } from "@/lib/tone-cn";
 import type { WorkflowItem } from "@/types";
 
 import { STEP_TYPE_META } from "./workflow-types";
@@ -87,6 +89,7 @@ export function WorkflowRunTraceSheet({
   const [reloadTick, setReloadTick] = useState(0);
   const [loadedRunsKey, setLoadedRunsKey] = useState("");
   const [selectedRunId, setSelectedRunId] = useState<string>("");
+  const [mobileShowRunDetail, setMobileShowRunDetail] = useState(false);
   const [detailCache, setDetailCache] = useState<{ id: string; data: WorkflowRunDetailV2 } | null>(
     null,
   );
@@ -203,7 +206,10 @@ export function WorkflowRunTraceSheet({
   return (
     <ToneSheet
       open={Boolean(workflow)}
-      onClose={onClose}
+      onClose={() => {
+        setMobileShowRunDetail(false);
+        onClose();
+      }}
       side="right"
       locale={toneLocale}
       className="w-full sm:max-w-4xl"
@@ -220,23 +226,35 @@ export function WorkflowRunTraceSheet({
           : "Auto-expands the latest execution with per-step I/O traces, latency waterfall, direct approval jump, and failed-step retry."
       }
     >
-      <div className="space-y-4">
+      <div className="min-w-0 max-w-full space-y-4">
         {/* Toolbar */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <ToneSegmentedControl
+        <div className="flex min-w-0 items-center justify-between gap-2">
+          <div className="min-w-0 flex-1 overflow-x-auto pb-0.5">
+            <ToneSegmentedControl
+              size="sm"
+              locale={toneLocale}
+              aria-label={isZh ? "按执行类型筛选" : "Filter runs"}
+              value={filter}
+              onChange={(val) => {
+                setFilter(val);
+                setMobileShowRunDetail(false);
+              }}
+              className="w-max"
+              options={[
+                { value: "all", label: isZh ? "全部" : "All" },
+                { value: "real", label: isZh ? "真实执行" : "Live" },
+                { value: "dry", label: isZh ? "模拟 Dry-Run" : "Dry-Run" },
+                { value: "failed", label: isZh ? "失败" : "Failed" },
+              ]}
+            />
+          </div>
+          <ToneButton
             size="sm"
-            locale={toneLocale}
-            aria-label={isZh ? "按执行类型筛选" : "Filter runs"}
-            value={filter}
-            onChange={setFilter}
-            options={[
-              { value: "all", label: isZh ? "全部" : "All" },
-              { value: "real", label: isZh ? "真实执行" : "Live" },
-              { value: "dry", label: isZh ? "模拟 Dry-Run" : "Dry-Run" },
-              { value: "failed", label: isZh ? "失败" : "Failed" },
-            ]}
-          />
-          <ToneButton size="sm" variant="secondary" onClick={loadRuns} disabled={loading}>
+            variant="secondary"
+            className="min-h-[40px] shrink-0 sm:min-h-0"
+            onClick={loadRuns}
+            disabled={loading}
+          >
             <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             {isZh ? "刷新" : "Refresh"}
           </ToneButton>
@@ -258,12 +276,15 @@ export function WorkflowRunTraceSheet({
             }
           />
         ) : (
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          <div className="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-12">
             {/* Left Run List */}
             <ToneScrollArea
               maxHeight="68vh"
               viewportClassName="space-y-1.5 pr-1"
-              className="lg:col-span-4"
+              className={toneCn(
+                "min-w-0 md:col-span-4 md:block",
+                mobileShowRunDetail ? "hidden" : "block",
+              )}
             >
               {filteredRuns.map((run) => {
                 const selected = run.id === effectiveSelectedRunId;
@@ -272,10 +293,13 @@ export function WorkflowRunTraceSheet({
                   <ToneListCell
                     key={run.id}
                     showChevron={false}
-                    onClick={() => setSelectedRunId(run.id)}
+                    onClick={() => {
+                      setSelectedRunId(run.id);
+                      setMobileShowRunDetail(true);
+                    }}
                     title={
-                      <div className="flex items-center justify-between gap-1.5">
-                        <div className="flex flex-wrap items-center gap-1">
+                      <div className="flex min-w-0 items-center justify-between gap-1.5">
+                        <div className="flex min-w-0 flex-wrap items-center gap-1">
                           <ToneBadge tone={statusTone(run.status)} className="text-xs">
                             {run.status}
                           </ToneBadge>
@@ -290,7 +314,7 @@ export function WorkflowRunTraceSheet({
                             </ToneBadge>
                           )}
                         </div>
-                        <span className="tone-tabular font-mono text-xs text-[var(--tone-ink-muted)]">
+                        <span className="tone-tabular shrink-0 font-mono text-xs text-[var(--tone-ink-muted)]">
                           {formatDuration(ms)}
                         </span>
                       </div>
@@ -316,259 +340,298 @@ export function WorkflowRunTraceSheet({
             </ToneScrollArea>
 
             {/* Right Selected Trace Detail */}
-            <ToneScrollArea
-              maxHeight="68vh"
-              viewportClassName="space-y-3 pr-1"
-              className="lg:col-span-8"
+            <div
+              className={toneCn(
+                "min-w-0 md:col-span-8 md:block",
+                mobileShowRunDetail ? "block" : "hidden",
+              )}
             >
-              {detailLoading || !selectedDetail ? (
-                <ToneSkeleton className="h-64 rounded-[var(--tone-radius-md)]" />
-              ) : (
-                <>
-                  {/* Run Summary Banner */}
-                  <div className="rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <ToneBadge tone={statusTone(selectedDetail.status)}>
-                          {selectedDetail.status}
-                        </ToneBadge>
-                        {selectedDetail.is_dry_run && (
-                          <ToneBadge tone="info">
-                            <FlaskConical className="mr-1 h-3 w-3" />
-                            DRY-RUN
+              <div className="mb-2 flex items-center justify-between gap-2 md:hidden">
+                <ToneButton
+                  variant="ghost"
+                  size="sm"
+                  className="-ml-2 min-h-[44px] gap-1.5 px-2.5 text-[var(--tone-ink)]"
+                  onClick={() => setMobileShowRunDetail(false)}
+                >
+                  <ChevronLeft
+                    aria-hidden="true"
+                    className="h-4 w-4 shrink-0"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                  <span>{isZh ? "返回执行列表" : "Back to runs"}</span>
+                </ToneButton>
+              </div>
+              <ToneScrollArea maxHeight="68vh" viewportClassName="space-y-3 pr-1">
+                {detailLoading || !selectedDetail ? (
+                  <ToneSkeleton className="h-64 rounded-[var(--tone-radius-md)]" />
+                ) : (
+                  <>
+                    {/* Run Summary Banner */}
+                    <div className="rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <ToneBadge tone={statusTone(selectedDetail.status)}>
+                            {selectedDetail.status}
                           </ToneBadge>
-                        )}
-                        <span className="tone-tabular font-mono text-xs text-[var(--tone-ink-muted)]">
-                          {formatDuration(totalRunMs)}
-                        </span>
+                          {selectedDetail.is_dry_run && (
+                            <ToneBadge tone="info">
+                              <FlaskConical className="mr-1 h-3 w-3" />
+                              DRY-RUN
+                            </ToneBadge>
+                          )}
+                          <span className="tone-tabular font-mono text-xs text-[var(--tone-ink-muted)]">
+                            {formatDuration(totalRunMs)}
+                          </span>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {selectedDetail.waiting_approval_id && onNavigateUri && (
+                            <ToneButton
+                              size="sm"
+                              variant="primary"
+                              onClick={() => {
+                                onNavigateUri(
+                                  buildFdbUri({
+                                    spaceSlug,
+                                    kind: "approval",
+                                    target: selectedDetail.waiting_approval_id!,
+                                  }),
+                                );
+                                onClose();
+                              }}
+                            >
+                              <ShieldAlert className="mr-1.5 h-3.5 w-3.5" />
+                              {isZh ? "立即前往审批" : "Open Approval"}
+                              <ArrowUpRight className="ml-1 h-3.5 w-3.5" />
+                            </ToneButton>
+                          )}
+                          {selectedDetail.status === "failed" && !selectedDetail.is_dry_run && (
+                            <ToneButton
+                              size="sm"
+                              variant="primary"
+                              onClick={() => handleRetryRun(selectedDetail.id)}
+                              disabled={retrying}
+                            >
+                              <RotateCcw
+                                className={`mr-1.5 h-3.5 w-3.5 ${retrying ? "animate-spin" : ""}`}
+                              />
+                              {isZh ? "从失败节点续跑" : "Retry Failed Step"}
+                            </ToneButton>
+                          )}
+                        </div>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {selectedDetail.waiting_approval_id && onNavigateUri && (
-                          <ToneButton
-                            size="sm"
-                            variant="primary"
-                            onClick={() => {
-                              onNavigateUri(
-                                buildFdbUri({
-                                  spaceSlug,
-                                  kind: "approval",
-                                  target: selectedDetail.waiting_approval_id!,
-                                }),
-                              );
-                              onClose();
-                            }}
+                      {selectedDetail.parent_run_id && (
+                        <p className="mt-1.5 break-all font-mono text-sm text-[var(--tone-ink-muted)]">
+                          {isZh ? "续跑自父执行：" : "Retried from: "}
+                          {selectedDetail.parent_run_id}
+                        </p>
+                      )}
+
+                      {selectedDetail.error && (
+                        <div className="mt-2">
+                          <ToneAlert
+                            tone="destructive"
+                            title={isZh ? "运行错误" : "Run Error"}
+                            action={
+                              !selectedDetail.is_dry_run ? (
+                                <ToneButton
+                                  size="xs"
+                                  variant="secondary"
+                                  onClick={() => handleRetryRun(selectedDetail.id)}
+                                  disabled={retrying}
+                                >
+                                  {isZh ? "从失败节点续跑" : "Retry Failed Step"}
+                                </ToneButton>
+                              ) : undefined
+                            }
                           >
-                            <ShieldAlert className="mr-1.5 h-3.5 w-3.5" />
-                            {isZh ? "立即前往审批" : "Open Approval"}
-                            <ArrowUpRight className="ml-1 h-3.5 w-3.5" />
-                          </ToneButton>
-                        )}
-                        {selectedDetail.status === "failed" && !selectedDetail.is_dry_run && (
-                          <ToneButton
-                            size="sm"
-                            variant="primary"
-                            onClick={() => handleRetryRun(selectedDetail.id)}
-                            disabled={retrying}
-                          >
-                            <RotateCcw
-                              className={`mr-1.5 h-3.5 w-3.5 ${retrying ? "animate-spin" : ""}`}
-                            />
-                            {isZh ? "从失败节点续跑" : "Retry Failed Step"}
-                          </ToneButton>
-                        )}
-                      </div>
+                            {selectedDetail.error}
+                          </ToneAlert>
+                        </div>
+                      )}
                     </div>
 
-                    {selectedDetail.parent_run_id && (
-                      <p className="mt-1.5 font-mono text-sm text-[var(--tone-ink-muted)]">
-                        {isZh ? "续跑自父执行：" : "Retried from: "}
-                        {selectedDetail.parent_run_id}
-                      </p>
-                    )}
+                    {/* Trigger Event Payload */}
+                    {selectedDetail.trigger_event &&
+                      Object.keys(selectedDetail.trigger_event).length > 0 && (
+                        <div className="min-w-0 max-w-full overflow-x-auto">
+                          <ToneCodeBlock
+                            title={isZh ? "触发载荷 (trigger_event)" : "Trigger Event Payload"}
+                            language="json"
+                            code={JSON.stringify(selectedDetail.trigger_event, null, 2)}
+                            showLineNumbers={false}
+                            showWrapToggle={false}
+                            maxHeight={132}
+                            locale={toneLocale}
+                            className="min-w-0 max-w-full"
+                          />
+                        </div>
+                      )}
 
-                    {selectedDetail.error && (
-                      <div className="mt-2">
-                        <ToneAlert
-                          tone="destructive"
-                          title={isZh ? "运行错误" : "Run Error"}
-                          action={
-                            !selectedDetail.is_dry_run ? (
-                              <ToneButton
-                                size="xs"
-                                variant="secondary"
-                                onClick={() => handleRetryRun(selectedDetail.id)}
-                                disabled={retrying}
-                              >
-                                {isZh ? "从失败节点续跑" : "Retry Failed Step"}
-                              </ToneButton>
-                            ) : undefined
-                          }
-                        >
-                          {selectedDetail.error}
-                        </ToneAlert>
-                      </div>
-                    )}
-                  </div>
+                    {/* Step Waterfall & I/O Diff */}
+                    <div className="space-y-2.5">
+                      {activeNodes.length === 0 ? (
+                        <p className="text-sm text-[var(--tone-ink-muted)]">
+                          {isZh
+                            ? "本次执行尚未产生步骤节点轨迹。"
+                            : "No step traces recorded for this run."}
+                        </p>
+                      ) : (
+                        activeNodes.map((node, idx) => {
+                          const meta = STEP_TYPE_META[node.step_type];
+                          const nodeMs = durationMs(node.started_at, node.finished_at);
+                          const pct = Math.max(
+                            4,
+                            Math.min(100, Math.round((nodeMs / totalRunMs) * 100)),
+                          );
+                          const outputObj = (node.output_json ?? node.output ?? {}) as Record<
+                            string,
+                            unknown
+                          >;
+                          const assistantText =
+                            typeof outputObj.assistant_output === "string"
+                              ? outputObj.assistant_output
+                              : "";
+                          const convId =
+                            typeof outputObj.conversation_id === "string"
+                              ? outputObj.conversation_id
+                              : "";
 
-                  {/* Trigger Event Payload */}
-                  {selectedDetail.trigger_event &&
-                    Object.keys(selectedDetail.trigger_event).length > 0 && (
-                      <ToneCodeBlock
-                        title={isZh ? "触发载荷 (trigger_event)" : "Trigger Event Payload"}
-                        language="json"
-                        code={JSON.stringify(selectedDetail.trigger_event, null, 2)}
-                        showLineNumbers={false}
-                        showWrapToggle={false}
-                        maxHeight={132}
-                        locale={toneLocale}
-                      />
-                    )}
-
-                  {/* Step Waterfall & I/O Diff */}
-                  <div className="space-y-2.5">
-                    {activeNodes.length === 0 ? (
-                      <p className="text-sm text-[var(--tone-ink-muted)]">
-                        {isZh
-                          ? "本次执行尚未产生步骤节点轨迹。"
-                          : "No step traces recorded for this run."}
-                      </p>
-                    ) : (
-                      activeNodes.map((node, idx) => {
-                        const meta = STEP_TYPE_META[node.step_type];
-                        const nodeMs = durationMs(node.started_at, node.finished_at);
-                        const pct = Math.max(
-                          4,
-                          Math.min(100, Math.round((nodeMs / totalRunMs) * 100)),
-                        );
-                        const outputObj = (node.output_json ?? node.output ?? {}) as Record<
-                          string,
-                          unknown
-                        >;
-                        const assistantText =
-                          typeof outputObj.assistant_output === "string"
-                            ? outputObj.assistant_output
-                            : "";
-                        const convId =
-                          typeof outputObj.conversation_id === "string"
-                            ? outputObj.conversation_id
-                            : "";
-
-                        return (
-                          <ToneCard key={node.id || `${idx}`} className="p-3.5">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="flex items-center gap-2">
-                                {node.status === "failed" ? (
-                                  <XCircle className="h-4 w-4 text-[var(--tone-danger)]" />
-                                ) : node.status === "skipped" ? (
-                                  <SkipForward className="h-4 w-4 text-[var(--tone-ink-muted)]" />
-                                ) : (
-                                  <CheckCircle2 className="h-4 w-4 text-[var(--tone-success-ink)]" />
-                                )}
-                                <span className="text-xs font-semibold text-[var(--tone-ink)]">
-                                  #{node.step_index + 1}{" "}
-                                  {node.step_name ||
-                                    (meta ? (isZh ? meta.labelZh : meta.labelEn) : node.step_type)}
-                                </span>
-                                <ToneBadge tone={statusTone(node.status)} className="text-xs">
-                                  {node.status}
-                                </ToneBadge>
-                              </div>
-                              <span className="tone-tabular font-mono text-xs text-[var(--tone-ink-muted)]">
-                                {formatDuration(nodeMs)}
-                              </span>
-                            </div>
-
-                            {/* Waterfall Bar */}
-                            <ToneProgress
-                              value={pct}
-                              max={100}
-                              size="sm"
-                              tone={
-                                node.status === "failed"
-                                  ? "destructive"
-                                  : node.status === "skipped"
-                                    ? "neutral"
-                                    : "accent"
-                              }
-                              ariaLabel={
-                                node.step_name ||
-                                (meta ? (isZh ? meta.labelZh : meta.labelEn) : node.step_type)
-                              }
-                              locale={toneLocale}
-                              className="mt-2"
-                            />
-
-                            {node.error && (
-                              <ToneAlert
-                                tone="destructive"
-                                title={isZh ? "步骤执行报错" : "Step Error"}
-                                className="mt-2"
-                              >
-                                {node.error}
-                              </ToneAlert>
-                            )}
-
-                            {assistantText && (
-                              <div className="mt-2.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3">
-                                <div className="mb-1 flex items-center justify-between">
-                                  <span className="text-xs font-semibold text-[var(--tone-ink-muted)]">
-                                    {isZh ? "AI 员工输出" : "AI Output"}
-                                  </span>
-                                  {convId && onNavigateUri && (
-                                    <ToneButton
-                                      size="sm"
-                                      variant="ghost"
-                                      onClick={() => {
-                                        onNavigateUri(
-                                          buildFdbUri({
-                                            spaceSlug,
-                                            kind: "conversation",
-                                            target: convId,
-                                          }),
-                                        );
-                                        onClose();
-                                      }}
-                                    >
-                                      {isZh ? "查看对话" : "Open Chat"}
-                                      <ArrowUpRight className="ml-1 h-3 w-3" />
-                                    </ToneButton>
+                          return (
+                            <ToneCard
+                              key={node.id || `${idx}`}
+                              className="min-w-0 max-w-full overflow-hidden p-3.5"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-2">
+                                  {node.status === "failed" ? (
+                                    <XCircle className="h-4 w-4 text-[var(--tone-danger)]" />
+                                  ) : node.status === "skipped" ? (
+                                    <SkipForward className="h-4 w-4 text-[var(--tone-ink-muted)]" />
+                                  ) : (
+                                    <CheckCircle2 className="h-4 w-4 text-[var(--tone-success-ink)]" />
                                   )}
+                                  <span className="text-xs font-semibold text-[var(--tone-ink)]">
+                                    #{node.step_index + 1}{" "}
+                                    {node.step_name ||
+                                      (meta
+                                        ? isZh
+                                          ? meta.labelZh
+                                          : meta.labelEn
+                                        : node.step_type)}
+                                  </span>
+                                  <ToneBadge tone={statusTone(node.status)} className="text-xs">
+                                    {node.status}
+                                  </ToneBadge>
                                 </div>
-                                <ToneProse size="sm" measure={false}>
-                                  <SafeMarkdown content={assistantText} />
-                                </ToneProse>
+                                <span className="tone-tabular font-mono text-xs text-[var(--tone-ink-muted)]">
+                                  {formatDuration(nodeMs)}
+                                </span>
                               </div>
-                            )}
 
-                            <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                              <ToneCodeBlock
-                                title={isZh ? "输入 (Input)" : "Input"}
-                                language="json"
-                                code={JSON.stringify(node.input_json ?? node.input ?? {}, null, 2)}
-                                showLineNumbers={false}
-                                showWrapToggle={false}
-                                maxHeight={140}
+                              {/* Waterfall Bar */}
+                              <ToneProgress
+                                value={pct}
+                                max={100}
+                                size="sm"
+                                tone={
+                                  node.status === "failed"
+                                    ? "destructive"
+                                    : node.status === "skipped"
+                                      ? "neutral"
+                                      : "accent"
+                                }
+                                ariaLabel={
+                                  node.step_name ||
+                                  (meta ? (isZh ? meta.labelZh : meta.labelEn) : node.step_type)
+                                }
                                 locale={toneLocale}
+                                className="mt-2"
                               />
-                              <ToneCodeBlock
-                                title={isZh ? "输出 (Output)" : "Output"}
-                                language="json"
-                                code={JSON.stringify(outputObj, null, 2)}
-                                showLineNumbers={false}
-                                showWrapToggle={false}
-                                maxHeight={140}
-                                locale={toneLocale}
-                              />
-                            </div>
-                          </ToneCard>
-                        );
-                      })
-                    )}
-                  </div>
-                </>
-              )}
-            </ToneScrollArea>
+
+                              {node.error && (
+                                <ToneAlert
+                                  tone="destructive"
+                                  title={isZh ? "步骤执行报错" : "Step Error"}
+                                  className="mt-2"
+                                >
+                                  {node.error}
+                                </ToneAlert>
+                              )}
+
+                              {assistantText && (
+                                <div className="mt-2.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3">
+                                  <div className="mb-1 flex items-center justify-between">
+                                    <span className="text-xs font-semibold text-[var(--tone-ink-muted)]">
+                                      {isZh ? "AI 员工输出" : "AI Output"}
+                                    </span>
+                                    {convId && onNavigateUri && (
+                                      <ToneButton
+                                        size="sm"
+                                        variant="ghost"
+                                        onClick={() => {
+                                          onNavigateUri(
+                                            buildFdbUri({
+                                              spaceSlug,
+                                              kind: "conversation",
+                                              target: convId,
+                                            }),
+                                          );
+                                          onClose();
+                                        }}
+                                      >
+                                        {isZh ? "查看对话" : "Open Chat"}
+                                        <ArrowUpRight className="ml-1 h-3 w-3" />
+                                      </ToneButton>
+                                    )}
+                                  </div>
+                                  <ToneProse size="sm" measure={false}>
+                                    <SafeMarkdown content={assistantText} />
+                                  </ToneProse>
+                                </div>
+                              )}
+
+                              <div className="mt-2.5 grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
+                                <div className="min-w-0 max-w-full overflow-x-auto">
+                                  <ToneCodeBlock
+                                    title={isZh ? "输入 (Input)" : "Input"}
+                                    language="json"
+                                    code={JSON.stringify(
+                                      node.input_json ?? node.input ?? {},
+                                      null,
+                                      2,
+                                    )}
+                                    showLineNumbers={false}
+                                    showWrapToggle={false}
+                                    maxHeight={140}
+                                    locale={toneLocale}
+                                    className="min-w-0 max-w-full"
+                                  />
+                                </div>
+                                <div className="min-w-0 max-w-full overflow-x-auto">
+                                  <ToneCodeBlock
+                                    title={isZh ? "输出 (Output)" : "Output"}
+                                    language="json"
+                                    code={JSON.stringify(outputObj, null, 2)}
+                                    showLineNumbers={false}
+                                    showWrapToggle={false}
+                                    maxHeight={140}
+                                    locale={toneLocale}
+                                    className="min-w-0 max-w-full"
+                                  />
+                                </div>
+                              </div>
+                            </ToneCard>
+                          );
+                        })
+                      )}
+                    </div>
+                  </>
+                )}
+              </ToneScrollArea>
+            </div>
           </div>
         )}
       </div>

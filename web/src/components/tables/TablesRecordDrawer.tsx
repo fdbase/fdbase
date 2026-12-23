@@ -478,7 +478,7 @@ export function TablesRecordDrawer({
         side="right"
         title={recordTitle}
         locale={toneLocale}
-        className="max-w-xl"
+        className="w-full max-w-full sm:max-w-xl"
         footer={
           record && activeTab === "details" ? (
             <>

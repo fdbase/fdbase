@@ -41,6 +41,7 @@ export type HubInspectorTarget =
 export interface HubInspectorPaneProps {
   target: HubInspectorTarget;
   locale: "zh" | "en";
+  hideHeader?: boolean;
   onClose: () => void;
   onNavigateUri?: FdbNavigateHandler;
   onOpenCollab?: (uri: string, title?: string) => void;
@@ -76,6 +77,7 @@ function findSnippetLine(lines: string[], snippet: string): number {
 export const HubInspectorPane = memo(function HubInspectorPane({
   target,
   locale,
+  hideHeader = false,
   onClose,
   onNavigateUri,
   onOpenCollab,
@@ -175,24 +177,73 @@ export const HubInspectorPane = memo(function HubInspectorPane({
   return (
     <aside
       aria-label={isZh ? "右侧速览栏" : "Inspector pane"}
-      className="flex h-full min-h-0 flex-col bg-[var(--tone-bg-surface)]"
+      className="flex h-full min-h-0 min-w-0 max-w-full flex-col bg-[var(--tone-bg-surface)]"
     >
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--tone-border)] px-3.5 py-2.5">
-        <div className="flex min-w-0 items-center gap-2">
-          {headerIcon}
-          <span className="truncate text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
-            {headerTitle}
-          </span>
-        </div>
-        <div className="flex shrink-0 items-center gap-1">
-          {target.kind === "source" && sourceInfo?.uri && onOpenCollab && (
+      {!hideHeader ? (
+        <div className="flex items-center justify-between gap-2 border-b border-[var(--tone-border)] px-3.5 py-2.5">
+          <div className="flex min-w-0 items-center gap-2">
+            {headerIcon}
+            <span className="truncate text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
+              {headerTitle}
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            {target.kind === "source" && sourceInfo?.uri && onOpenCollab && (
+              <ToneButton
+                type="button"
+                variant="ghost"
+                size="xs"
+                onClick={() => onOpenCollab(sourceInfo.uri, target.source.title)}
+                aria-label={isZh ? "双链与评论" : "Backlinks & comments"}
+                className="tone-touch-target h-7 gap-1 px-2 text-[length:var(--tone-text-xs)]"
+              >
+                <Link2
+                  className="h-3.5 w-3.5"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                  aria-hidden="true"
+                />
+                <span className="hidden xl:inline">{isZh ? "双链" : "Links"}</span>
+              </ToneButton>
+            )}
+            {target.kind === "source" && sourceInfo?.uri && onNavigateUri && (
+              <ToneButton
+                type="button"
+                variant="secondary"
+                size="xs"
+                onClick={() => onNavigateUri(sourceInfo.uri)}
+                className="tone-touch-target h-7 gap-1 px-2 text-[length:var(--tone-text-xs)]"
+              >
+                <ExternalLink
+                  className="h-3 w-3"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                  aria-hidden="true"
+                />
+                <span>{isZh ? "打开" : "Open"}</span>
+              </ToneButton>
+            )}
             <ToneButton
               type="button"
               variant="ghost"
-              size="xs"
+              size="icon-sm"
+              onClick={onClose}
+              aria-label={isZh ? "关闭右侧速览栏" : "Close inspector"}
+              className="tone-touch-target"
+            >
+              <X className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+            </ToneButton>
+          </div>
+        </div>
+      ) : target.kind === "source" && sourceInfo?.uri && (onOpenCollab || onNavigateUri) ? (
+        <div className="flex flex-wrap items-center justify-end gap-2 border-b border-[var(--tone-border)] px-4 py-2">
+          {onOpenCollab && (
+            <ToneButton
+              type="button"
+              variant="ghost"
+              size="sm"
               onClick={() => onOpenCollab(sourceInfo.uri, target.source.title)}
-              aria-label={isZh ? "双链与评论" : "Backlinks & comments"}
-              className="h-7 gap-1 px-2 text-[length:var(--tone-text-xs)]"
+              className="tone-touch-target min-h-10 gap-1.5"
             >
               <Link2
                 className="h-3.5 w-3.5"
@@ -200,40 +251,30 @@ export const HubInspectorPane = memo(function HubInspectorPane({
                 absoluteStrokeWidth
                 aria-hidden="true"
               />
-              <span className="hidden xl:inline">{isZh ? "双链" : "Links"}</span>
+              <span>{isZh ? "双链与评论" : "Backlinks & comments"}</span>
             </ToneButton>
           )}
-          {target.kind === "source" && sourceInfo?.uri && onNavigateUri && (
+          {onNavigateUri && (
             <ToneButton
               type="button"
               variant="secondary"
-              size="xs"
+              size="sm"
               onClick={() => onNavigateUri(sourceInfo.uri)}
-              className="h-7 gap-1 px-2 text-[length:var(--tone-text-xs)]"
+              className="tone-touch-target min-h-10 gap-1.5"
             >
               <ExternalLink
-                className="h-3 w-3"
+                className="h-3.5 w-3.5"
                 strokeWidth={TONE_ICON_STROKE}
                 absoluteStrokeWidth
                 aria-hidden="true"
               />
-              <span>{isZh ? "打开" : "Open"}</span>
+              <span>{isZh ? "打开原文件" : "Open file"}</span>
             </ToneButton>
           )}
-          <ToneButton
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            onClick={onClose}
-            aria-label={isZh ? "关闭右侧速览栏" : "Close inspector"}
-            className="tone-touch-target"
-          >
-            <X className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-          </ToneButton>
         </div>
-      </div>
+      ) : null}
 
-      <ToneScrollArea className="min-h-0 flex-1" viewportClassName="p-3.5">
+      <ToneScrollArea className="min-h-0 min-w-0 flex-1" viewportClassName="min-w-0 p-3.5">
         {target.kind === "artifact" && (
           <Suspense fallback={<ToneSkeleton variant="text" lines={8} />}>
             {target.payload.kind === "mermaid" ||

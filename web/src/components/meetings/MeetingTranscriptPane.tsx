@@ -334,10 +334,10 @@ export function MeetingTranscriptPane({
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className="flex min-h-0 min-w-0 max-w-full flex-1 flex-col">
       {/* Speaker Distribution Bar + Filter Chips */}
       {speakerStats.length > 0 && (
-        <div className="space-y-2 border-b border-[var(--tone-border)] px-4 py-3">
+        <div className="min-w-0 max-w-full space-y-2 border-b border-[var(--tone-border)] px-3.5 py-3 sm:px-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
               <UserRound
@@ -428,9 +428,9 @@ export function MeetingTranscriptPane({
       )}
 
       {/* Search & Filter Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--tone-border)] px-4 py-2.5">
+      <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-b border-[var(--tone-border)] px-3.5 py-2.5 sm:px-4">
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
-          <div className="w-full max-w-[260px]">
+          <div className="min-w-0 flex-1 sm:max-w-[260px]">
             <ToneInput
               size="sm"
               clearable

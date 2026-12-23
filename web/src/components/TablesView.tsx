@@ -2112,7 +2112,7 @@ export function TablesView({
   );
 
   return (
-    <div className="space-y-3">
+    <div className="min-w-0 max-w-full space-y-3">
       <TonePageHeader
         title={tableDetail?.name || t("tables.title")}
         status={
@@ -2124,9 +2124,9 @@ export function TablesView({
         }
         bordered={tables.length <= 1}
         actions={
-          <div className="flex flex-nowrap items-center gap-1.5">
+          <div className="flex max-w-full flex-wrap items-center gap-1.5">
             {spaceOptions.length > 1 && (
-              <div className="w-28 sm:w-36 lg:hidden">
+              <div className="w-28 max-w-full sm:w-36 lg:hidden">
                 <ToneSelect
                   size="sm"
                   locale={toneLocale}
@@ -2144,7 +2144,8 @@ export function TablesView({
                   variant="secondary"
                   size="sm"
                   onClick={() => setAiExtractOpen(true)}
-                  className="shrink-0"
+                  aria-label={td("tables.ext.aiExtractBtn")}
+                  className="tone-touch-target shrink-0"
                 >
                   <Cpu className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
                   <span className="hidden sm:inline">{td("tables.ext.aiExtractBtn")}</span>
@@ -2155,8 +2156,9 @@ export function TablesView({
                   variant={stagedBatch ? "primary" : "secondary"}
                   size="sm"
                   aria-pressed={diffSheetOpen}
+                  aria-label={t("tables.aiDiffBtn")}
                   onClick={() => setDiffSheetOpen((prev) => !prev)}
-                  className="shrink-0"
+                  className="tone-touch-target shrink-0"
                 >
                   <GitCompareArrows
                     className="h-3.5 w-3.5"
@@ -2212,7 +2214,7 @@ export function TablesView({
       />
 
       {tables.length > 1 && (
-        <div className="border-b border-[var(--tone-border)] pb-1.5">
+        <div className="min-w-0 max-w-full border-b border-[var(--tone-border)] pb-1.5">
           <ToneTabs
             size="sm"
             aria-label={t("tables.title")}
@@ -2220,6 +2222,7 @@ export function TablesView({
             onChange={handleSelectTableTab}
             locale={toneLocale}
             items={tableTabItems}
+            rootClassName="min-w-0 max-w-full"
           />
         </div>
       )}
@@ -2367,8 +2370,8 @@ export function TablesView({
 
           {/* Minimal Action Strip (<= 5 visual anchors, hidden in Form mode) */}
           {viewMode !== "form" && (
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1">
+            <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
                 <FilterBuilderPopover
                   fields={fields}
                   filters={viewConfig.filters}
@@ -2496,8 +2499,8 @@ export function TablesView({
                 )}
               </div>
 
-              <div className="flex w-full items-center gap-2 sm:w-auto">
-                <div className="min-w-[140px] flex-1 sm:w-48 sm:flex-none">
+              <div className="flex w-full min-w-0 items-center gap-2 sm:w-auto">
+                <div className="min-w-0 flex-1 sm:w-48 sm:flex-none">
                   <ToneInputGroup size="sm">
                     <ToneInputGroupAddon align="inline-start">
                       <Search
@@ -2564,8 +2567,14 @@ export function TablesView({
           ) : (
             <ToneTransitionPanel activeKey={viewMode}>
               {viewMode === "grid" ? (
-                <div className={selectedRowIds.size > 0 ? "space-y-3 pb-16" : "space-y-3"}>
-                  <ToneCard radius="lg" className="overflow-hidden">
+                <div
+                  className={
+                    selectedRowIds.size > 0
+                      ? "min-w-0 max-w-full space-y-3 pb-16"
+                      : "min-w-0 max-w-full space-y-3"
+                  }
+                >
+                  <ToneCard radius="lg" className="min-w-0 max-w-full overflow-hidden">
                     <TablesGrid
                       fields={visibleFields}
                       records={displayRecords}

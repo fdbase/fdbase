@@ -783,12 +783,12 @@ export function CollabDrawer({
         variant={isReply ? "subtle" : "default"}
         radius="md"
         className={toneCn(
-          isReply && "ml-6 border-l-2 border-l-[var(--tone-border-strong)]",
+          isReply && "ml-4 border-l-2 border-l-[var(--tone-border-strong)] sm:ml-6",
           isResolved && "opacity-75",
         )}
       >
         <ToneCardContent className="space-y-2 p-3">
-          <div className="flex items-start justify-between gap-2">
+          <div className="flex flex-wrap items-start justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2">
               <ToneAvatar name={authorName} size="xs" locale={toneLocale} />
               <div className="min-w-0">
@@ -959,7 +959,7 @@ export function CollabDrawer({
           options={tabOptions}
           value={tab}
           onChange={handleTabChange}
-          className="tone-tabular"
+          className="tone-tabular max-w-full"
         />
 
         {error && (
@@ -1020,7 +1020,7 @@ export function CollabDrawer({
                     )}
                   </ToneCollapse>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                     <div className="min-w-0 flex-1">
                       <ToneInput
                         size="sm"
@@ -1055,7 +1055,7 @@ export function CollabDrawer({
                         }
                       />
                     </div>
-                    <div className="w-28 shrink-0">
+                    <div className="w-full shrink-0 sm:w-28">
                       <ToneSelect
                         size="sm"
                         value={relation}
@@ -1114,7 +1114,7 @@ export function CollabDrawer({
                               )
                             }
                             showChevron={false}
-                            className="min-h-10 py-1.5"
+                            className="min-h-11 py-1.5"
                             onClick={() => {
                               setSelectedEntity(entity);
                               setEntityQuery("");
@@ -1124,7 +1124,7 @@ export function CollabDrawer({
                       </ToneListGroup>
                     ) : null)}
 
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <ToneSegmentedControl
                       size="sm"
                       options={backlinkModeOptions}
@@ -1322,12 +1322,13 @@ export function CollabDrawer({
                   </div>
 
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                    <span className="hidden text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] sm:inline">
                       {isZh ? "⌘/Ctrl + Enter 发送" : "⌘/Ctrl + Enter to send"}
                     </span>
                     <ToneButton
                       variant="primary"
                       size="sm"
+                      className="ml-auto sm:ml-0"
                       loading={postingComment}
                       disabled={!commentBody.trim()}
                       onClick={() => void handlePostComment()}

@@ -4,6 +4,7 @@ import {
   Bot,
   Briefcase,
   Check,
+  ChevronLeft,
   Cloud,
   Cpu,
   Download,
@@ -884,17 +885,19 @@ const AssistantMessageBody = memo(function AssistantMessageBody({
   }
 
   return (
-    <div>
+    <div className="min-w-0 max-w-full">
       {content && (
-        <SafeMarkdown
-          content={content}
-          onNavigateUri={onNavigateUri}
-          locale={locale}
-          streaming={isStreaming}
-          sources={sources}
-          onCitationClick={handleCitationClick}
-          onOpenArtifact={onOpenArtifact}
-        />
+        <div className="min-w-0 max-w-full [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto">
+          <SafeMarkdown
+            content={content}
+            onNavigateUri={onNavigateUri}
+            locale={locale}
+            streaming={isStreaming}
+            sources={sources}
+            onCitationClick={handleCitationClick}
+            onOpenArtifact={onOpenArtifact}
+          />
+        </div>
       )}
       {approval && (
         <InlineApprovalWidget
@@ -1055,6 +1058,20 @@ export function HubView({
   const [retryIntent, setRetryIntent] = useState<HubRetryIntent | null>(null);
   const [streamState, setStreamState] = useState<LeaderStreamState>("open");
   const [mobileInboxOpen, setMobileInboxOpen] = useState(false);
+  const [mobileStage, setMobileStage] = useState<"list" | "chat">(() =>
+    initialConversationId || initialPrompt || initialProjectId ? "chat" : "list",
+  );
+  const [isDesktopWide, setIsDesktopWide] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.matchMedia("(min-width: 1024px)").matches : true,
+  );
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mql = window.matchMedia("(min-width: 1024px)");
+    const onChange = () => setIsDesktopWide(mql.matches);
+    onChange();
+    mql.addEventListener("change", onChange);
+    return () => mql.removeEventListener("change", onChange);
+  }, []);
   const closeStreamRef = useRef<(() => void) | null>(null);
   const composerWrapperRef = useRef<HTMLDivElement | null>(null);
   const renameSkipBlurRef = useRef(false);
@@ -1068,11 +1085,13 @@ export function HubView({
   if (initialPrompt && initialPrompt !== consumedInitialPrompt) {
     setConsumedInitialPrompt(initialPrompt);
     setPrompt(initialPrompt);
+    setMobileStage("chat");
   }
   if (initialProjectId && initialProjectId !== consumedInitialProject) {
     setConsumedInitialProject(initialProjectId);
     setActiveProjectId(initialProjectId);
     setActiveChat(null);
+    setMobileStage("chat");
   }
 
   useEffect(() => {
@@ -1358,6 +1377,7 @@ export function HubView({
     closeStreamRef.current?.();
     setActiveChat(null);
     setActiveProjectId(null);
+    setMobileStage("chat");
     onActiveConversationChange?.(null);
   }, [newChatTrigger, onActiveConversationChange]);
 
@@ -2328,6 +2348,7 @@ export function HubView({
       setError(null);
       setRetryIntent(null);
       setMobileInboxOpen(false);
+      setMobileStage("chat");
       try {
         if (item.backend === "conversations") {
           const [msgs, runs] = await Promise.all([
@@ -2392,6 +2413,7 @@ export function HubView({
           if (!active) return;
           const chat = sessionToActiveChat(full);
           setActiveChat(chat);
+          setMobileStage("chat");
           attachEventStream(chat.id, "sessions", chat.lastSeq);
         } else {
           const [convMeta, msgs] = await Promise.all([
@@ -2430,6 +2452,7 @@ export function HubView({
             isRoom: isRoomConv,
           };
           setActiveChat(chat);
+          setMobileStage("chat");
           attachEventStream(chat.id, "conversations", chat.lastSeq);
         }
       } catch {
@@ -3107,7 +3130,7 @@ export function HubView({
                 mode: taskMode,
                 streaming_behavior: "steer",
                 engine: activeLocal.engine,
-                execution_locality: "electron_local",
+                execution_locality: "desktop_local",
                 billing_mode: activeLocal.billingMode,
                 work_dir: selectedWorkDir || undefined,
                 compute_node_slug: desktopNodeSlug || undefined,
@@ -3166,7 +3189,7 @@ export function HubView({
               mode: taskMode,
               model_alias: effectiveModelAlias,
               engine: engineId,
-              execution_locality: "electron_local",
+              execution_locality: "desktop_local",
               billing_mode: billingMode,
               work_dir: selectedWorkDir || undefined,
               compute_node_slug: desktopNodeSlug || undefined,
@@ -3483,6 +3506,7 @@ export function HubView({
     setActiveChat(null);
     setActiveProjectId(null);
     setMobileInboxOpen(false);
+    setMobileStage("chat");
     setThreadSearchOpen(false);
     setThreadSearchQuery("");
     setInspectorTarget(null);
@@ -3724,7 +3748,7 @@ export function HubView({
           editLabel: t("hub.editResend"),
           onEdit: !isRunning && !submitting ? () => handleEditUserMessage(msg.content) : undefined,
           content: (
-            <div className="tn-prose-cjk whitespace-pre-wrap">
+            <div className="tn-prose-cjk min-w-0 max-w-full whitespace-pre-wrap break-words">
               {renderUserTextWithFdbLinks(msg.content, handleSmartNavigateUri)}
             </div>
           ),
@@ -4065,7 +4089,12 @@ export function HubView({
                 absoluteStrokeWidth
               />
             </ToneButton>
-            <ToneButton variant="secondary" size="xs" onClick={handleStartNewChat}>
+            <ToneButton
+              variant="secondary"
+              size="xs"
+              className="tone-touch-target min-h-10 md:min-h-0"
+              onClick={handleStartNewChat}
+            >
               <Plus
                 aria-hidden="true"
                 className="h-3.5 w-3.5"
@@ -4079,6 +4108,24 @@ export function HubView({
       )}
 
       <div className="space-y-2 border-b border-[var(--tone-border-subtle)] px-3 py-2.5">
+        <div className="md:hidden">
+          <ToneSelect
+            size="sm"
+            value={selectedSpaceSlug}
+            onValueChange={(val) => {
+              onSelectSpace(val);
+              setActiveChat(null);
+              setActiveProjectId(null);
+              onActiveConversationChange?.(null);
+              closeStreamRef.current?.();
+              setStreamState("open");
+            }}
+            options={spaceOptions}
+            placeholder={t("hub.selectSpace")}
+            aria-label={t("hub.selectSpace")}
+            disabled={spaceOptions.length === 0}
+          />
+        </div>
         <ToneInput
           size="sm"
           clearable
@@ -4262,7 +4309,7 @@ export function HubView({
                         size="sm"
                         aria-pressed={selected}
                         onClick={() => void selectExistingChat(item)}
-                        className="h-auto min-w-0 flex-1 justify-between gap-2 px-2.5 py-2 text-left font-normal hover:bg-transparent"
+                        className="h-auto min-h-11 min-w-0 flex-1 justify-between gap-2 px-2.5 py-2 text-left font-normal hover:bg-transparent md:min-h-0"
                       >
                         <span className="flex min-w-0 flex-1 items-center gap-1.5">
                           {item.status === "running" ? (
@@ -4396,7 +4443,7 @@ export function HubView({
   );
 
   return (
-    <div className="flex h-[calc(100dvh-3.75rem)] min-h-0 flex-col gap-2.5 pb-[calc(5.75rem+env(safe-area-inset-bottom,0px))] md:h-[calc(100dvh-4.25rem)] md:pb-0 lg:h-full lg:gap-3">
+    <div className="flex h-full min-h-0 min-w-0 max-w-full flex-1 flex-col gap-2.5 lg:gap-3">
       {demoMode && (
         <ToneAlert
           tone="info"
@@ -4446,22 +4493,47 @@ export function HubView({
         </ToneAlert>
       )}
 
-      {/* Flat Surface Split Workspace (Desktop recessed sidebar + open paper stage; Mobile locks viewport height with left drawer) */}
-      <div className="flex min-h-0 flex-1 flex-col gap-4 lg:grid lg:grid-cols-[288px_minmax(0,1fr)] xl:grid-cols-[312px_minmax(0,1fr)]">
-        {/* Desktop Left Pane: Recessed Tonal Conversation Inbox */}
-        <aside className="hidden min-h-0 flex-col overflow-hidden rounded-[var(--tone-radius-lg)] bg-[var(--tone-bg-subtle)] lg:flex">
+      {/* Flat Surface Split Workspace (Mobile full-width list <-> chat drill-down < md; Tablet drawer md..lg; Desktop split >= lg) */}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 lg:grid lg:grid-cols-[288px_minmax(0,1fr)] xl:grid-cols-[312px_minmax(0,1fr)]">
+        {/* Left Pane: Recessed Tonal Conversation Inbox (full-width on < md when mobileStage === "list"; always visible on >= lg) */}
+        <aside
+          className={toneCn(
+            "min-h-0 min-w-0 flex-col overflow-hidden rounded-[var(--tone-radius-lg)] bg-[var(--tone-bg-subtle)]",
+            mobileStage === "list" ? "flex flex-1 md:hidden lg:flex" : "hidden lg:flex",
+          )}
+        >
           {renderInboxContent(true)}
         </aside>
 
         {/* Right Pane: Open Conversation Stage + ToneChatThread + TonePromptComposer */}
-        <section className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        <section
+          className={toneCn(
+            "relative min-h-0 min-w-0 flex-1 flex-col overflow-hidden",
+            mobileStage === "chat" ? "flex" : "hidden md:flex",
+          )}
+        >
           {/* Context Header */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--tone-border)] pb-2.5 sm:gap-2.5 sm:pb-3">
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 sm:gap-2.5">
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5 border-b border-[var(--tone-border)] pb-2.5 sm:gap-2.5 sm:pb-3">
+            <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:flex-wrap sm:gap-2.5">
+              <ToneButton
+                variant="ghost"
+                size="sm"
+                className="tone-touch-target -ml-1 min-h-11 shrink-0 gap-1 px-2 md:hidden"
+                aria-label={toneLocale === "zh" ? "返回对话列表" : "Back to conversations"}
+                onClick={() => setMobileStage("list")}
+              >
+                <ChevronLeft
+                  aria-hidden="true"
+                  className="h-4 w-4 shrink-0"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+                <span>{toneLocale === "zh" ? "返回" : "Back"}</span>
+              </ToneButton>
               <ToneButton
                 variant="ghost"
                 size="icon-sm"
-                className="tone-touch-target shrink-0 lg:hidden"
+                className="tone-touch-target hidden min-h-11 min-w-11 shrink-0 md:inline-flex lg:hidden"
                 aria-label={t("hub.inbox.openList")}
                 onClick={() => setMobileInboxOpen(true)}
               >
@@ -4472,7 +4544,12 @@ export function HubView({
                   absoluteStrokeWidth
                 />
               </ToneButton>
-              <div className="w-36 max-w-full sm:w-48">
+              <div
+                className={toneCn(
+                  "min-w-0 max-w-full sm:w-48",
+                  activeChat ? "hidden md:block" : "w-36 flex-1 sm:flex-none",
+                )}
+              >
                 <ToneSelect
                   size="sm"
                   value={selectedSpaceSlug}
@@ -4611,7 +4688,11 @@ export function HubView({
               )}
             </div>
 
-            <ToneToolbar ariaLabel={t("hub.currentConversation")} locale={toneLocale}>
+            <ToneToolbar
+              ariaLabel={t("hub.currentConversation")}
+              locale={toneLocale}
+              className="max-w-full shrink-0"
+            >
               {activeChat && activeChat.messages.length > 0 && (
                 <>
                   <ToneToolbarButton
@@ -4694,6 +4775,7 @@ export function HubView({
               <ToneToolbarButton
                 active={roomPanelOpen}
                 aria-pressed={roomPanelOpen}
+                aria-label={t("hub.room.toggle")}
                 onClick={() => setRoomPanelOpen((prev) => !prev)}
               >
                 <Users
@@ -4702,7 +4784,7 @@ export function HubView({
                   strokeWidth={TONE_ICON_STROKE}
                   absoluteStrokeWidth
                 />
-                <span>{t("hub.room.toggle")}</span>
+                <span className="hidden sm:inline">{t("hub.room.toggle")}</span>
                 {selectedAgentSlugs.length > 0 && (
                   <ToneBadge tone="ai" className="tone-tabular">
                     {selectedAgentSlugs.length}
@@ -4761,9 +4843,9 @@ export function HubView({
             </div>
           )}
 
-          {/* Conversation Stage (+ optional right-side collapsible Inspector via ToneSplitPane) */}
-          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-            {inspectorTarget ? (
+          {/* Conversation Stage (+ optional right-side collapsible Inspector via ToneSplitPane on >= lg, full-width Sheet on < lg) */}
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            {inspectorTarget && isDesktopWide ? (
               <Suspense
                 fallback={
                   <div className="flex min-h-0 flex-1 items-center justify-center">
@@ -4922,11 +5004,11 @@ export function HubView({
           </div>
 
           {/* Bottom Composer Dock (ToneAccordion Room + TonePopover @File + TonePromptComposer) */}
-          <div className="relative z-30 shrink-0 pt-2">
-            <div className="mx-auto max-w-[740px] space-y-2.5">
+          <div className="relative z-30 min-w-0 max-w-full shrink-0 pt-2">
+            <div className="mx-auto min-w-0 max-w-[740px] space-y-2">
               {/* Conditional Multi-AI Room Orchestration Panel */}
               {(roomPanelOpen || selectedAgentSlugs.length > 0) && (
-                <div className="rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3">
+                <div className="min-w-0 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3">
                   <ToneAccordion
                     type="single"
                     value={roomPanelOpen ? ["multi-ai-room"] : []}
@@ -4937,18 +5019,20 @@ export function HubView({
               )}
 
               {/* Compact Mode & @File Popover Control Strip */}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <ToneSegmentedControl
-                    aria-label={t("hub.modeAria")}
-                    size="sm"
-                    options={modeOptions}
-                    value={taskMode}
-                    onChange={setTaskMode}
-                  />
+              <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5 sm:gap-2">
+                <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+                  <div className="max-w-full overflow-x-auto">
+                    <ToneSegmentedControl
+                      aria-label={t("hub.modeAria")}
+                      size="sm"
+                      options={modeOptions}
+                      value={taskMode}
+                      onChange={setTaskMode}
+                    />
+                  </div>
 
                   {!isMultiAiRoomMode && agentProfiles.length > 0 && (
-                    <div className="w-36 sm:w-40">
+                    <div className="min-w-0 max-w-full flex-1 basis-[132px] sm:w-40 sm:flex-none">
                       <ToneSelect
                         size="sm"
                         value={selectedAgentProfileId || "__default__"}
@@ -4960,14 +5044,14 @@ export function HubView({
                   )}
 
                   {!isMultiAiRoomMode && (
-                    <div className="inline-flex items-center gap-1">
+                    <div className="inline-flex min-w-0 max-w-full flex-1 basis-[116px] items-center gap-1 sm:flex-none">
                       <ShieldCheck
                         aria-hidden="true"
                         className="hidden h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)] sm:inline"
                         strokeWidth={TONE_ICON_STROKE}
                         absoluteStrokeWidth
                       />
-                      <div className="w-28 sm:w-32">
+                      <div className="min-w-0 flex-1 sm:w-32 sm:flex-none">
                         <ToneSelect
                           size="sm"
                           value={approvalMode}
@@ -5323,7 +5407,7 @@ export function HubView({
                 </div>
               </div>
 
-              <div ref={composerWrapperRef} className="relative z-30">
+              <div ref={composerWrapperRef} className="relative z-30 min-w-0 max-w-full">
                 <TonePromptComposer
                   value={prompt}
                   onChange={handlePromptChange}
@@ -5404,7 +5488,48 @@ export function HubView({
         </section>
       </div>
 
-      {/* Mobile Conversation Inbox Drawer (< lg) */}
+      {/* Mobile/Tablet Inspector Sheet (< lg) */}
+      <ToneSheet
+        open={Boolean(inspectorTarget && !isDesktopWide)}
+        onClose={() => setInspectorTarget(null)}
+        side="right"
+        title={
+          inspectorTarget
+            ? inspectorTarget.kind === "artifact"
+              ? inspectorTarget.payload.title
+              : inspectorTarget.kind === "diff"
+                ? inspectorTarget.payload.filename
+                : inspectorTarget.source.title
+            : toneLocale === "zh"
+              ? "速览"
+              : "Inspector"
+        }
+        locale={toneLocale}
+        className="w-full max-w-full sm:max-w-lg"
+      >
+        {inspectorTarget && !isDesktopWide && (
+          <div className="-mx-5 -my-4 flex h-full min-h-[60dvh] flex-col">
+            <Suspense
+              fallback={
+                <div className="flex min-h-[200px] items-center justify-center">
+                  <ToneSpinner size="sm" />
+                </div>
+              }
+            >
+              <LazyHubInspectorPane
+                target={inspectorTarget}
+                locale={toneLocale}
+                hideHeader
+                onClose={() => setInspectorTarget(null)}
+                onNavigateUri={onNavigateUri}
+                onOpenCollab={(uri, title) => setCollabTarget({ uri, title })}
+              />
+            </Suspense>
+          </div>
+        )}
+      </ToneSheet>
+
+      {/* Tablet Conversation Inbox Drawer (md..lg) */}
       <ToneSheet
         open={mobileInboxOpen}
         onClose={() => setMobileInboxOpen(false)}

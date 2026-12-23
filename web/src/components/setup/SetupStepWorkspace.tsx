@@ -122,13 +122,13 @@ export function SetupStepWorkspace({
           open={regionOpen}
           onOpenChange={setRegionOpen}
           trigger={
-            <span className="inline-flex items-center gap-1.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
+            <span className="inline-flex min-w-0 items-center gap-1.5 text-left text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
               <Globe2
-                className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
+                className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
                 strokeWidth={TONE_ICON_STROKE}
                 absoluteStrokeWidth
               />
-              <span>
+              <span className="min-w-0 break-words">
                 {isZh
                   ? `结算币种与时区（${baseCurrency} · ${timezone}）`
                   : `Currency & Timezone (${baseCurrency} · ${timezone})`}

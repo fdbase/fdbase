@@ -368,7 +368,7 @@ export function DevStudioL2L3Drawer({
       side="right"
       locale={toneLocale}
       title={app ? t("devStudio.workbench.title", { name: app.name }) : ""}
-      className="w-full sm:max-w-3xl"
+      className="w-full max-w-full sm:max-w-3xl"
     >
       {app && (
         <DevStudioL2L3WorkbenchBody
@@ -874,10 +874,10 @@ button{margin-top:8px;padding:8px 14px;border:none;border-radius:8px;background:
   }
 
   return (
-    <div className="space-y-5">
+    <div className="min-w-0 max-w-full space-y-5">
       {/* Header summary & mode switch */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2.5">
+      <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <ToneBreadcrumb items={breadcrumbItems} locale={toneLocale} />
           <ToneBadge tone="neutral" className="tone-tabular font-mono">
             {appVersion}
@@ -888,14 +888,17 @@ button{margin-top:8px;padding:8px 14px;border:none;border-radius:8px;background:
             </span>
           )}
         </div>
-        <ToneTabs
-          aria-label={t("devStudio.apps.workbenchBtn")}
-          size="sm"
-          items={modeOptions}
-          value={mode}
-          onChange={setMode}
-          locale={toneLocale}
-        />
+        <div className="tone-no-scrollbar min-w-0 max-w-full overflow-x-auto">
+          <ToneTabs
+            aria-label={t("devStudio.apps.workbenchBtn")}
+            size="sm"
+            items={modeOptions}
+            value={mode}
+            onChange={setMode}
+            locale={toneLocale}
+            rootClassName="max-w-full"
+          />
+        </div>
       </div>
 
       <ToneTransitionPanel activeKey={mode} direction={mode === "l3" ? 1 : -1}>
@@ -963,19 +966,23 @@ button{margin-top:8px;padding:8px 14px;border:none;border-radius:8px;background:
             </div>
 
             {/* Single Tabbed Code Editor */}
-            <div className="space-y-2">
+            <div className="min-w-0 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <ToneTabs
-                  size="sm"
-                  items={FILE_TAB_OPTIONS}
-                  value={activeFile}
-                  onChange={setActiveFile}
-                  aria-label={t("devStudio.l2.htmlLabel")}
-                  locale={toneLocale}
-                />
+                <div className="tone-no-scrollbar min-w-0 max-w-full overflow-x-auto">
+                  <ToneTabs
+                    size="sm"
+                    items={FILE_TAB_OPTIONS}
+                    value={activeFile}
+                    onChange={setActiveFile}
+                    aria-label={t("devStudio.l2.htmlLabel")}
+                    locale={toneLocale}
+                    rootClassName="max-w-full"
+                  />
+                </div>
                 <ToneButton
                   variant="primary"
                   size="sm"
+                  className="shrink-0"
                   loading={buildingL2}
                   disabled={!entryHtml.trim()}
                   onClick={() => void handleBuildL2()}
@@ -990,8 +997,8 @@ button{margin-top:8px;padding:8px 14px;border:none;border-radius:8px;background:
               </div>
 
               {/* Lightweight Code Header Bar (language, tabular line count, wrap toggle, copy) */}
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-1.5">
-                <div className="flex items-center gap-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+              <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-1.5">
+                <div className="flex min-w-0 items-center gap-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
                   <span className="font-mono font-medium text-[var(--tone-ink)]">
                     {activeLangLabel}
                   </span>
@@ -1000,10 +1007,11 @@ button{margin-top:8px;padding:8px 14px;border:none;border-radius:8px;background:
                     {t("devStudio.l2.linesCount", { count: activeLineCount })}
                   </span>
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <ToneToggle
                     variant="outline"
                     size="xs"
+                    className="tone-touch-target"
                     pressed={codeWrap}
                     onPressedChange={setCodeWrap}
                   >
@@ -1026,12 +1034,12 @@ button{margin-top:8px;padding:8px 14px;border:none;border-radius:8px;background:
 
               <ToneTextarea
                 id={`l2-editor-${activeFile}`}
-                rows={12}
+                rows={10}
                 wrap={codeWrap ? "soft" : "off"}
                 value={activeFileValue}
                 onChange={(e) => setActiveFileValue(e.target.value)}
                 className={toneCn(
-                  "tone-scrollbar font-mono! leading-relaxed sm:text-[length:var(--tone-text-xs)]",
+                  "tone-scrollbar min-w-0 max-w-full font-mono! leading-relaxed sm:text-[length:var(--tone-text-xs)]",
                   !codeWrap && "overflow-x-auto whitespace-pre",
                 )}
                 aria-label={activeFileLabel}
@@ -1080,8 +1088,8 @@ button{margin-top:8px;padding:8px 14px;border:none;border-radius:8px;background:
             <ToneSeparator />
 
             {/* Clean Sandboxed Live Preview Pane */}
-            <div className="space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0 space-y-2.5">
+              <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
                   <Code2
                     className="h-4 w-4 text-[var(--tone-ink-secondary)]"
@@ -1091,7 +1099,12 @@ button{margin-top:8px;padding:8px 14px;border:none;border-radius:8px;background:
                   {t("devStudio.l2.previewTitle")}
                 </div>
                 {showPreviewFrame && sandboxBaseUrl && (
-                  <ToneToolbar aria-label={t("devStudio.l2.previewTitle")} locale={toneLocale}>
+                  <ToneToolbar
+                    wrap
+                    aria-label={t("devStudio.l2.previewTitle")}
+                    locale={toneLocale}
+                    className="max-w-full"
+                  >
                     <ToneToolbarButton
                       active={expandedPreview}
                       onClick={() => setExpandedPreview((prev) => !prev)}
@@ -1143,7 +1156,7 @@ button{margin-top:8px;padding:8px 14px;border:none;border-radius:8px;background:
                     sandbox="allow-scripts allow-forms"
                     className={toneCn(
                       "w-full border-0 bg-[var(--tone-bg-surface)]",
-                      expandedPreview ? "h-[520px]" : "h-[320px]",
+                      expandedPreview ? "h-[460px] sm:h-[520px]" : "h-[260px] sm:h-[320px]",
                     )}
                   />
                 </div>
@@ -1317,15 +1330,15 @@ button{margin-top:8px;padding:8px 14px;border:none;border-radius:8px;background:
             <ToneSeparator />
 
             {/* Live Rolling Log Terminal */}
-            <div className="space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
+            <div className="min-w-0 space-y-2.5">
+              <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-2 text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
                   <Terminal
-                    className="h-4 w-4 text-[var(--tone-ink-secondary)]"
+                    className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
                     strokeWidth={TONE_ICON_STROKE}
                     absoluteStrokeWidth
                   />
-                  {t("devStudio.l3.logsTitle")}
+                  <span>{t("devStudio.l3.logsTitle")}</span>
                   <ToneBadge tone={effectiveStreamConnected ? "success" : "neutral"}>
                     <Radio
                       className="mr-1 inline h-3 w-3"
@@ -1337,10 +1350,11 @@ button{margin-top:8px;padding:8px 14px;border:none;border-radius:8px;background:
                       : t("devStudio.l3.streamSnapshot")}
                   </ToneBadge>
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <ToneButton
                     variant="ghost"
                     size="xs"
+                    className="tone-touch-target"
                     onClick={() => setStreamEnabled((prev) => !prev)}
                   >
                     {t("devStudio.l3.toggleStream")}
@@ -1348,6 +1362,7 @@ button{margin-top:8px;padding:8px 14px;border:none;border-radius:8px;background:
                   <ToneButton
                     variant="secondary"
                     size="xs"
+                    className="tone-touch-target"
                     loading={loadingLogs}
                     onClick={triggerLogReload}
                   >
@@ -1400,7 +1415,7 @@ button{margin-top:8px;padding:8px 14px;border:none;border-radius:8px;background:
 
               <ToneScrollArea
                 maxHeight={320}
-                className="min-h-[180px] rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)]"
+                className="min-h-[180px] min-w-0 max-w-full rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)]"
                 viewportClassName="p-3 font-mono text-[length:var(--tone-text-xs)]"
               >
                 {logs.length === 0 ? (
@@ -1408,11 +1423,11 @@ button{margin-top:8px;padding:8px 14px;border:none;border-radius:8px;background:
                     {t("devStudio.l3.logsEmpty")}
                   </div>
                 ) : (
-                  <div className="space-y-1.5">
+                  <div className="min-w-0 space-y-1.5">
                     {logs.map((entry, idx) => (
                       <div
                         key={`${entry.seq}-${idx}`}
-                        className="flex items-start gap-2 leading-relaxed"
+                        className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 leading-relaxed sm:flex-nowrap sm:items-start"
                       >
                         <span className="shrink-0 text-[var(--tone-ink-muted)] tone-tabular">
                           {entry.timestamp ? entry.timestamp.slice(11, 19) : `#${entry.seq}`}
@@ -1425,7 +1440,7 @@ button{margin-top:8px;padding:8px 14px;border:none;border-radius:8px;background:
                             [{entry.stage}]
                           </span>
                         )}
-                        <span className="min-w-0 break-words text-[var(--tone-ink)]">
+                        <span className="min-w-0 flex-1 break-all text-[var(--tone-ink)] sm:break-words">
                           {entry.message}
                         </span>
                       </div>

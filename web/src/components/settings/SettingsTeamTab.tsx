@@ -506,7 +506,7 @@ export function SettingsTeamTab({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 space-y-6">
       {teamLoadError && (
         <ToneAlert
           tone="destructive"
@@ -538,17 +538,19 @@ export function SettingsTeamTab({
           }
           locale={toneLocale}
         >
-          <div className="mt-1.5 flex items-center justify-between gap-2 rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-3 py-1.5">
-            <code className="min-w-0 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]">
+          <div className="mt-1.5 flex min-w-0 items-center justify-between gap-2 rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-3 py-1.5">
+            <code className="min-w-0 flex-1 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]">
               {resetTempPassword.password}
             </code>
-            <ToneCopyButton
-              value={resetTempPassword.password}
-              label={t("settings.ops.copy")}
-              copiedLabel={t("settings.ops.copied")}
-              size="sm"
-              locale={toneLocale}
-            />
+            <div className="shrink-0">
+              <ToneCopyButton
+                value={resetTempPassword.password}
+                label={t("settings.ops.copy")}
+                copiedLabel={t("settings.ops.copied")}
+                size="sm"
+                locale={toneLocale}
+              />
+            </div>
           </div>
         </ToneCallout>
       )}
@@ -653,108 +655,107 @@ export function SettingsTeamTab({
               const canManage = !isSelf && (u.role !== "owner" || isOwner);
               const displayName = u.display_name || u.username;
               return (
-                <ToneListCell
+                <div
                   key={u.id}
-                  showChevron={false}
-                  title={
-                    <span className="inline-flex flex-wrap items-center gap-2">
-                      <ToneAvatar name={displayName} seed={u.username} size="sm" />
-                      <span className="text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
-                        {displayName}
-                      </span>
-                      <span className="font-mono text-[length:var(--tone-text-xs)] font-normal text-[var(--tone-ink-muted)]">
-                        @{u.username}
-                      </span>
-                      <ToneBadge tone={u.role === "owner" ? "info" : "neutral"}>
-                        {formatRoleLabel(u.role, isZh)}
-                      </ToneBadge>
-                      {isDisabled && <ToneBadge tone="warning">{t("common.disabled")}</ToneBadge>}
-                    </span>
-                  }
-                  description={
-                    u.email ? (
-                      <span className="pl-[36px] font-mono text-[length:var(--tone-text-xs)]">
-                        {u.email}
-                      </span>
-                    ) : undefined
-                  }
-                  trailing={
-                    <span className="inline-flex flex-wrap items-center justify-end gap-1.5">
-                      {canManage && !isDisabled && (
-                        <div className="w-[106px]">
-                          <ToneSelect
-                            size="sm"
-                            value={u.role}
-                            onValueChange={(nextRole) => {
-                              if (nextRole !== u.role) {
-                                setRoleChangeTarget({
-                                  user: u,
-                                  nextRole: nextRole as "owner" | "admin" | "fde" | "member",
-                                });
-                              }
-                            }}
-                            options={editableRoleOptions}
-                            aria-label={`${isZh ? "调整角色" : "Change role"} ${displayName}`}
-                          />
+                  className="flex flex-col gap-2.5 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3"
+                >
+                  <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                    <ToneAvatar name={displayName} seed={u.username} size="sm" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="break-words text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
+                          {displayName}
+                        </span>
+                        <span className="font-mono text-[length:var(--tone-text-xs)] font-normal text-[var(--tone-ink-muted)]">
+                          @{u.username}
+                        </span>
+                        <ToneBadge tone={u.role === "owner" ? "info" : "neutral"}>
+                          {formatRoleLabel(u.role, isZh)}
+                        </ToneBadge>
+                        {isDisabled && <ToneBadge tone="warning">{t("common.disabled")}</ToneBadge>}
+                      </div>
+                      {u.email && (
+                        <div className="mt-0.5 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                          {u.email}
                         </div>
                       )}
-                      {!isDisabled && (
-                        <ToneButton
-                          variant="ghost"
-                          size="xs"
-                          onClick={() => void openMemberSessions(u)}
-                        >
-                          <Monitor
-                            className="h-3.5 w-3.5"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                          {isZh ? "会话" : "Sessions"}
-                        </ToneButton>
-                      )}
-                      {canManage && !isDisabled && (
-                        <ToneButton
-                          variant="ghost"
-                          size="xs"
-                          onClick={() => {
-                            setResetPwError(null);
-                            setResetPwInput("");
-                            setResetPwRequireChange(true);
-                            setResetPwTarget(u);
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+                    {canManage && !isDisabled && (
+                      <div className="w-[116px]">
+                        <ToneSelect
+                          size="sm"
+                          value={u.role}
+                          onValueChange={(nextRole) => {
+                            if (nextRole !== u.role) {
+                              setRoleChangeTarget({
+                                user: u,
+                                nextRole: nextRole as "owner" | "admin" | "fde" | "member",
+                              });
+                            }
                           }}
+                          options={editableRoleOptions}
+                          aria-label={`${isZh ? "调整角色" : "Change role"} ${displayName}`}
+                        />
+                      </div>
+                    )}
+                    {!isDisabled && (
+                      <ToneButton
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => void openMemberSessions(u)}
+                      >
+                        <Monitor
+                          className="h-3.5 w-3.5"
+                          strokeWidth={TONE_ICON_STROKE}
+                          absoluteStrokeWidth
+                        />
+                        {isZh ? "会话" : "Sessions"}
+                      </ToneButton>
+                    )}
+                    {canManage && !isDisabled && (
+                      <ToneButton
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => {
+                          setResetPwError(null);
+                          setResetPwInput("");
+                          setResetPwRequireChange(true);
+                          setResetPwTarget(u);
+                        }}
+                      >
+                        <KeyRound
+                          className="h-3.5 w-3.5"
+                          strokeWidth={TONE_ICON_STROKE}
+                          absoluteStrokeWidth
+                        />
+                        {tOps("ops.settings.team.resetPasswordBtn")}
+                      </ToneButton>
+                    )}
+                    {canManage &&
+                      (isDisabled ? (
+                        <ToneButton
+                          variant="secondary"
+                          size="xs"
+                          loading={enablingUserId === u.id}
+                          onClick={() => void handleEnableUser(u)}
                         >
-                          <KeyRound
-                            className="h-3.5 w-3.5"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                          {tOps("ops.settings.team.resetPasswordBtn")}
+                          {tOps("ops.settings.team.enableBtn")}
                         </ToneButton>
-                      )}
-                      {canManage &&
-                        (isDisabled ? (
-                          <ToneButton
-                            variant="secondary"
-                            size="xs"
-                            loading={enablingUserId === u.id}
-                            onClick={() => void handleEnableUser(u)}
-                          >
-                            {tOps("ops.settings.team.enableBtn")}
-                          </ToneButton>
-                        ) : (
-                          <ToneButton
-                            variant="ghost"
-                            size="xs"
-                            aria-label={`${tOps("ops.settings.team.disableBtn")} ${displayName}`}
-                            className="text-[var(--tone-danger-ink)] hover:bg-[var(--tone-danger-soft)]"
-                            onClick={() => setDisableUserTarget(u)}
-                          >
-                            {tOps("ops.settings.team.disableBtn")}
-                          </ToneButton>
-                        ))}
-                    </span>
-                  }
-                />
+                      ) : (
+                        <ToneButton
+                          variant="ghost"
+                          size="xs"
+                          aria-label={`${tOps("ops.settings.team.disableBtn")} ${displayName}`}
+                          className="text-[var(--tone-danger-ink)] hover:bg-[var(--tone-danger-soft)]"
+                          onClick={() => setDisableUserTarget(u)}
+                        >
+                          {tOps("ops.settings.team.disableBtn")}
+                        </ToneButton>
+                      ))}
+                  </div>
+                </div>
               );
             })}
           </div>
@@ -839,6 +840,7 @@ export function SettingsTeamTab({
                   <ToneListCell
                     key={g.id}
                     showChevron={false}
+                    wrap
                     title={
                       <span className="font-mono text-[length:var(--tone-text-sm)] text-[var(--tone-ink)]">
                         {matchedUser
@@ -951,6 +953,7 @@ export function SettingsTeamTab({
                 <ToneListCell
                   key={s.id}
                   showChevron={false}
+                  wrap
                   className="px-0 py-2.5"
                   leadingIcon={
                     <Icon

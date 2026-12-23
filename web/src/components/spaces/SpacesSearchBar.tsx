@@ -132,9 +132,9 @@ export function SpacesSearchBar({
   }
 
   return (
-    <div className="space-y-3">
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-        <ToneInputGroup size="sm" className="min-w-0 flex-1">
+    <div className="min-w-0 max-w-full space-y-3">
+      <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center">
+        <ToneInputGroup size="sm" className="min-w-0 sm:flex-1">
           <ToneInputGroupAddon align="inline-start">
             <Search className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
           </ToneInputGroupAddon>
@@ -171,6 +171,7 @@ export function SpacesSearchBar({
           <ToneButton
             variant="secondary"
             size="sm"
+            className="tone-touch-target w-full sm:w-auto"
             loading={searching}
             disabled={!query.trim()}
             onClick={() => void runSearch()}
@@ -215,21 +216,23 @@ export function SpacesSearchBar({
             />
           )}
 
-          <ToneCard radius="lg" className="space-y-3 p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+          <ToneCard radius="lg" className="min-w-0 max-w-full space-y-3 p-3.5 sm:p-4">
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
               <span className="tone-tabular text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
                 {t("vault.searchResultsTitle", {
                   count: filtered?.length ?? results.length,
                 })}
               </span>
-              <ToneTabs
-                aria-label={t("vault.sourceFilter.all")}
-                size="sm"
-                items={filterTabItems}
-                value={filter}
-                onChange={setFilter}
-                locale={toneLocale}
-              />
+              <div className="max-w-full overflow-x-auto">
+                <ToneTabs
+                  aria-label={t("vault.sourceFilter.all")}
+                  size="sm"
+                  items={filterTabItems}
+                  value={filter}
+                  onChange={setFilter}
+                  locale={toneLocale}
+                />
+              </div>
             </div>
 
             {!filtered || filtered.length === 0 ? (

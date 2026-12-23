@@ -25,7 +25,6 @@ import { TONE_ICON_STROKE, ToneStatusIcon } from "@/components/ui/icons";
 import { ToneListCell, ToneListGroup } from "@/components/ui/list-cell";
 import { ToneCollapse } from "@/components/ui/presence";
 import { ToneProgress } from "@/components/ui/progress";
-import { ToneScrollArea } from "@/components/ui/scroll-area";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { toneToast } from "@/components/ui/toaster";
 import { useDataT } from "@/lib/api-data";
@@ -417,310 +416,298 @@ export function MobileCaptureSheet({
       title={t("capture.title")}
       locale={toneLocale}
     >
-      <ToneScrollArea maxHeight="75dvh" viewportClassName="pb-2">
-        <div className="space-y-3">
-          {tier === "http" && (
-            <ToneCallout tone="warning" title={null}>
-              {t("capture.httpNotice")}
-            </ToneCallout>
+      <div className="space-y-3 pb-1">
+        {tier === "http" && (
+          <ToneCallout tone="warning" title={null}>
+            {t("capture.httpNotice")}
+          </ToneCallout>
+        )}
+
+        <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between">
+          {spaceOptions.length > 0 && (
+            <div className="min-w-0 flex-1 sm:min-w-[160px]">
+              <ToneField htmlFor="capture-space" label={t("capture.targetSpace")}>
+                <ToneSelect
+                  id="capture-space"
+                  size="sm"
+                  value={activeSpaceSlug}
+                  onValueChange={onSelectSpace}
+                  options={spaceOptions}
+                  aria-label={t("capture.targetSpace")}
+                />
+              </ToneField>
+            </div>
           )}
 
-          <div className="flex flex-wrap items-end justify-between gap-3">
-            {spaceOptions.length > 0 && (
-              <div className="min-w-[160px] flex-1">
-                <ToneField htmlFor="capture-space" label={t("capture.targetSpace")}>
-                  <ToneSelect
-                    id="capture-space"
-                    size="sm"
-                    value={activeSpaceSlug}
-                    onValueChange={onSelectSpace}
-                    options={spaceOptions}
-                    aria-label={t("capture.targetSpace")}
+          <ToneCheckbox
+            size="sm"
+            checked={createAsMeeting}
+            disabled={recording || Boolean(uploadingLabel)}
+            onCheckedChange={setCreateAsMeeting}
+            label={td("capture.ext.createMeetingToggle")}
+          />
+        </div>
+
+        {error && (
+          <ToneAlert
+            tone="destructive"
+            title={toneLocale === "zh" ? "采集上传失败" : "Capture failed"}
+            locale={toneLocale}
+            dismissible
+            onDismiss={() => {
+              setError(null);
+              setCanRetryUpload(false);
+              lastFailedUploadRef.current = null;
+            }}
+            action={
+              canRetryUpload ? (
+                <ToneButton
+                  variant="secondary"
+                  size="xs"
+                  disabled={Boolean(uploadingLabel)}
+                  onClick={handleRetryLastUpload}
+                >
+                  <RefreshCw
+                    className="h-3.5 w-3.5"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
                   />
-                </ToneField>
+                  {t("capture.retryUpload")}
+                </ToneButton>
+              ) : undefined
+            }
+          >
+            {error}
+          </ToneAlert>
+        )}
+
+        <ToneCollapse open={Boolean(uploadingLabel)} unmountOnExit>
+          {uploadingLabel && (
+            <ToneCallout
+              tone="info"
+              title={null}
+              icon={
+                <Upload
+                  className="h-4 w-4 shrink-0"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+              }
+            >
+              <div className="space-y-2">
+                <div className="tone-tabular">{uploadingLabel}</div>
+                <ToneProgress
+                  value={uploadPercent}
+                  max={100}
+                  size="sm"
+                  tone="info"
+                  ariaLabel={uploadingLabel}
+                  locale={toneLocale}
+                />
               </div>
-            )}
+            </ToneCallout>
+          )}
+        </ToneCollapse>
 
-            <ToneCheckbox
-              size="sm"
-              checked={createAsMeeting}
-              disabled={recording || Boolean(uploadingLabel)}
-              onCheckedChange={setCreateAsMeeting}
-              label={td("capture.ext.createMeetingToggle")}
-            />
-          </div>
+        {/* Hidden Native Capture Inputs */}
+        <input
+          ref={photoInputRef}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          aria-hidden="true"
+          tabIndex={-1}
+          className="hidden"
+          onChange={(e) => void handleFileInputChange(e.target.files, photoInputRef.current, false)}
+        />
+        <input
+          ref={audioInputRef}
+          type="file"
+          accept="audio/*"
+          capture
+          aria-hidden="true"
+          tabIndex={-1}
+          className="hidden"
+          onChange={(e) => void handleFileInputChange(e.target.files, audioInputRef.current, true)}
+        />
 
-          {error && (
-            <ToneAlert
-              tone="destructive"
-              title={toneLocale === "zh" ? "采集上传失败" : "Capture failed"}
-              locale={toneLocale}
-              dismissible
-              onDismiss={() => {
-                setError(null);
-                setCanRetryUpload(false);
-                lastFailedUploadRef.current = null;
-              }}
-              action={
-                canRetryUpload ? (
-                  <ToneButton
-                    variant="secondary"
-                    size="xs"
-                    disabled={Boolean(uploadingLabel)}
-                    onClick={handleRetryLastUpload}
-                  >
-                    <RefreshCw
+        {/* Primary Capture Actions (Compact 2-item group so all controls fit cleanly on 390x844) */}
+        <ToneListGroup variant="inset">
+          <ToneListCell
+            title={t("capture.photoBtn")}
+            leadingIcon={
+              <Camera className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+            }
+            disabled={Boolean(uploadingLabel) || recording}
+            onClick={() => photoInputRef.current?.click()}
+          />
+          <ToneListCell
+            title={t("capture.audioBtn")}
+            leadingIcon={
+              <Mic className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+            }
+            disabled={Boolean(uploadingLabel) || recording}
+            onClick={() => audioInputRef.current?.click()}
+          />
+        </ToneListGroup>
+
+        {/* Tier 1/2 ONLY: Live In-Browser Recorder with Pause/Resume & Audio Level Meter */}
+        {canLiveRecord && tier !== "http" && (
+          <div className="space-y-2">
+            <ToneCollapse open={recording} unmountOnExit>
+              <ToneCard variant="subtle" radius="md">
+                <ToneCardContent className="space-y-2 px-3 py-2.5">
+                  <div className="flex items-center justify-between gap-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
+                    <span>{t("capture.recordingGuard")}</span>
+                    <span className="tone-tabular font-semibold text-[var(--tone-ink)]">
+                      {formatMsToTimecode(recordMs)}
+                    </span>
+                  </div>
+                  <div className="flex h-7 items-center gap-1" aria-hidden="true">
+                    {levels.map((amp, idx) => (
+                      <span
+                        key={idx}
+                        style={{ height: `${Math.round(amp * 100)}%` }}
+                        className={toneCn(
+                          "flex-1 rounded-[var(--tone-radius-pill)] transition-[height,background-color] duration-[var(--tone-dur-micro)]",
+                          paused ? "bg-[var(--tone-border-strong)]" : "bg-[var(--tone-accent)]",
+                        )}
+                      />
+                    ))}
+                  </div>
+                </ToneCardContent>
+              </ToneCard>
+            </ToneCollapse>
+
+            <div className="flex items-center gap-2">
+              <ToneButton
+                variant={recording ? "destructive" : "secondary"}
+                size="md"
+                className="tone-tabular min-h-11 flex-1 justify-center"
+                disabled={Boolean(uploadingLabel)}
+                onClick={() => void handleToggleWebRecord()}
+              >
+                {recording ? (
+                  <>
+                    <Square
                       className="h-3.5 w-3.5"
                       strokeWidth={TONE_ICON_STROKE}
                       absoluteStrokeWidth
                     />
-                    {t("capture.retryUpload")}
-                  </ToneButton>
-                ) : undefined
-              }
-            >
-              {error}
-            </ToneAlert>
-          )}
-
-          <ToneCollapse open={Boolean(uploadingLabel)} unmountOnExit>
-            {uploadingLabel && (
-              <ToneCallout
-                tone="info"
-                title={null}
-                icon={
-                  <Upload
-                    className="h-4 w-4 shrink-0"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                }
-              >
-                <div className="space-y-2">
-                  <div className="tone-tabular">{uploadingLabel}</div>
-                  <ToneProgress
-                    value={uploadPercent}
-                    max={100}
-                    size="sm"
-                    tone="info"
-                    ariaLabel={uploadingLabel}
-                    locale={toneLocale}
-                  />
-                </div>
-              </ToneCallout>
-            )}
-          </ToneCollapse>
-
-          {/* Hidden Native Capture Inputs */}
-          <input
-            ref={photoInputRef}
-            type="file"
-            accept="image/*"
-            capture="environment"
-            aria-hidden="true"
-            tabIndex={-1}
-            className="hidden"
-            onChange={(e) =>
-              void handleFileInputChange(e.target.files, photoInputRef.current, false)
-            }
-          />
-          <input
-            ref={audioInputRef}
-            type="file"
-            accept="audio/*"
-            capture
-            aria-hidden="true"
-            tabIndex={-1}
-            className="hidden"
-            onChange={(e) =>
-              void handleFileInputChange(e.target.files, audioInputRef.current, true)
-            }
-          />
-
-          {/* Primary Capture Actions (Compact 2-item group so all controls fit cleanly on 390x844) */}
-          <ToneListGroup variant="inset">
-            <ToneListCell
-              title={t("capture.photoBtn")}
-              leadingIcon={
-                <Camera className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-              }
-              disabled={Boolean(uploadingLabel) || recording}
-              onClick={() => photoInputRef.current?.click()}
-            />
-            <ToneListCell
-              title={t("capture.audioBtn")}
-              leadingIcon={
-                <Mic className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-              }
-              disabled={Boolean(uploadingLabel) || recording}
-              onClick={() => audioInputRef.current?.click()}
-            />
-          </ToneListGroup>
-
-          {/* Tier 1/2 ONLY: Live In-Browser Recorder with Pause/Resume & Audio Level Meter */}
-          {canLiveRecord && tier !== "http" && (
-            <div className="space-y-2">
-              <ToneCollapse open={recording} unmountOnExit>
-                <ToneCard variant="subtle" radius="md">
-                  <ToneCardContent className="space-y-2 px-3 py-2.5">
-                    <div className="flex items-center justify-between gap-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
-                      <span>{t("capture.recordingGuard")}</span>
-                      <span className="tone-tabular font-semibold text-[var(--tone-ink)]">
-                        {formatMsToTimecode(recordMs)}
-                      </span>
-                    </div>
-                    <div className="flex h-7 items-center gap-1" aria-hidden="true">
-                      {levels.map((amp, idx) => (
-                        <span
-                          key={idx}
-                          style={{ height: `${Math.round(amp * 100)}%` }}
-                          className={toneCn(
-                            "flex-1 rounded-[var(--tone-radius-pill)] transition-[height,background-color] duration-[var(--tone-dur-micro)]",
-                            paused ? "bg-[var(--tone-border-strong)]" : "bg-[var(--tone-accent)]",
-                          )}
-                        />
-                      ))}
-                    </div>
-                  </ToneCardContent>
-                </ToneCard>
-              </ToneCollapse>
-
-              <div className="flex items-center gap-2">
-                <ToneButton
-                  variant={recording ? "destructive" : "secondary"}
-                  size="md"
-                  className="tone-tabular flex-1 justify-center"
-                  disabled={Boolean(uploadingLabel)}
-                  onClick={() => void handleToggleWebRecord()}
-                >
-                  {recording ? (
-                    <>
-                      <Square
-                        className="h-3.5 w-3.5"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
-                      />
-                      {t("capture.webRecordStop", { seconds: Math.round(recordMs / 1000) })}
-                    </>
-                  ) : (
-                    <>
-                      <Mic
-                        className="h-3.5 w-3.5"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
-                      />
-                      {t("capture.webRecordStart")}
-                    </>
-                  )}
-                </ToneButton>
-
-                {recording && (
-                  <>
-                    <ToneButton
-                      variant="secondary"
-                      size="md"
-                      onClick={handlePauseResumeRecord}
-                      aria-label={
-                        paused ? td("capture.ext.resumeRecord") : td("capture.ext.pauseRecord")
-                      }
-                    >
-                      {paused ? (
-                        <Play
-                          className="h-3.5 w-3.5"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                        />
-                      ) : (
-                        <Pause
-                          className="h-3.5 w-3.5"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                        />
-                      )}
-                    </ToneButton>
-                    <ToneButton
-                      variant="ghost"
-                      size="md"
-                      onClick={handleDiscardWebRecord}
-                      aria-label={t("capture.discardRecord")}
-                    >
-                      <X
-                        className="h-3.5 w-3.5"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
-                      />
-                    </ToneButton>
+                    {t("capture.webRecordStop", { seconds: Math.round(recordMs / 1000) })}
                   </>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* Recent Uploads / Created Meetings */}
-          <ToneCollapse open={recentFiles.length > 0} unmountOnExit>
-            <div className="space-y-2.5">
-              <ToneListGroup variant="inset" title={t("capture.recentUploads")}>
-                {recentFiles.map((filePath) => (
-                  <ToneListCell
-                    key={filePath}
-                    leadingIcon={<ToneStatusIcon tone="success" size={14} block />}
-                    title={
-                      <span className="font-mono text-[length:var(--tone-text-sm)] font-normal text-[var(--tone-ink-secondary)]">
-                        {filePath}
-                      </span>
-                    }
-                  />
-                ))}
-              </ToneListGroup>
-              <div className="flex flex-wrap gap-2">
-                {lastCreatedMeetingId && onOpenMeeting && (
-                  <ToneButton
-                    variant="primary"
-                    size="sm"
-                    onClick={() => {
-                      onOpenMeeting(activeSpaceSlug, lastCreatedMeetingId);
-                      onClose();
-                    }}
-                  >
+                ) : (
+                  <>
                     <Mic
                       className="h-3.5 w-3.5"
                       strokeWidth={TONE_ICON_STROKE}
                       absoluteStrokeWidth
                     />
-                    {td("capture.ext.openMeeting")}
-                  </ToneButton>
+                    {t("capture.webRecordStart")}
+                  </>
                 )}
-                <ToneButton
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => {
-                    onOpenVault(activeSpaceSlug);
-                    onClose();
-                  }}
-                >
-                  <FolderKanban
-                    className="h-3.5 w-3.5"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                  {t("capture.openVault")}
-                </ToneButton>
-                <ToneButton
-                  variant={lastCreatedMeetingId && onOpenMeeting ? "secondary" : "primary"}
-                  size="sm"
-                  onClick={() => {
-                    onOpenHub(activeSpaceSlug);
-                    onClose();
-                  }}
-                >
-                  <Bot className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-                  {t("capture.askAi")}
-                </ToneButton>
-              </div>
+              </ToneButton>
+
+              {recording && (
+                <>
+                  <ToneButton
+                    variant="secondary"
+                    size="md"
+                    className="tone-touch-target min-h-11 min-w-11"
+                    onClick={handlePauseResumeRecord}
+                    aria-label={
+                      paused ? td("capture.ext.resumeRecord") : td("capture.ext.pauseRecord")
+                    }
+                  >
+                    {paused ? (
+                      <Play
+                        className="h-3.5 w-3.5"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                    ) : (
+                      <Pause
+                        className="h-3.5 w-3.5"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
+                    )}
+                  </ToneButton>
+                  <ToneButton
+                    variant="ghost"
+                    size="md"
+                    className="tone-touch-target min-h-11 min-w-11"
+                    onClick={handleDiscardWebRecord}
+                    aria-label={t("capture.discardRecord")}
+                  >
+                    <X className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                  </ToneButton>
+                </>
+              )}
             </div>
-          </ToneCollapse>
-        </div>
-      </ToneScrollArea>
+          </div>
+        )}
+
+        {/* Recent Uploads / Created Meetings */}
+        <ToneCollapse open={recentFiles.length > 0} unmountOnExit>
+          <div className="space-y-2.5">
+            <ToneListGroup variant="inset" title={t("capture.recentUploads")}>
+              {recentFiles.map((filePath) => (
+                <ToneListCell
+                  key={filePath}
+                  leadingIcon={<ToneStatusIcon tone="success" size={14} block />}
+                  title={
+                    <span className="font-mono text-[length:var(--tone-text-sm)] font-normal text-[var(--tone-ink-secondary)]">
+                      {filePath}
+                    </span>
+                  }
+                />
+              ))}
+            </ToneListGroup>
+            <div className="flex flex-wrap gap-2">
+              {lastCreatedMeetingId && onOpenMeeting && (
+                <ToneButton
+                  variant="primary"
+                  size="sm"
+                  onClick={() => {
+                    onOpenMeeting(activeSpaceSlug, lastCreatedMeetingId);
+                    onClose();
+                  }}
+                >
+                  <Mic className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                  {td("capture.ext.openMeeting")}
+                </ToneButton>
+              )}
+              <ToneButton
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  onOpenVault(activeSpaceSlug);
+                  onClose();
+                }}
+              >
+                <FolderKanban
+                  className="h-3.5 w-3.5"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+                {t("capture.openVault")}
+              </ToneButton>
+              <ToneButton
+                variant={lastCreatedMeetingId && onOpenMeeting ? "secondary" : "primary"}
+                size="sm"
+                onClick={() => {
+                  onOpenHub(activeSpaceSlug);
+                  onClose();
+                }}
+              >
+                <Bot className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                {t("capture.askAi")}
+              </ToneButton>
+            </div>
+          </div>
+        </ToneCollapse>
+      </div>
     </ToneDrawer>
   );
 }

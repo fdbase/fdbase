@@ -152,7 +152,7 @@ export function ApiKeysTab() {
   const activeTokens = tokens.filter((t) => !t.revoked_at);
 
   return (
-    <div className="space-y-5">
+    <div className="min-w-0 max-w-full space-y-5">
       {loadError && (
         <ToneAlert
           tone="destructive"
@@ -177,8 +177,8 @@ export function ApiKeysTab() {
               : `New API Key "${revealedToken.name}" (Shown Once Only)`
           }
         >
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            <code className="break-all rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-surface)] px-2.5 py-1 font-mono text-xs text-[var(--tone-ink)]">
+          <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2">
+            <code className="max-w-full break-all rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-surface)] px-2.5 py-1 font-mono text-xs text-[var(--tone-ink)]">
               {revealedToken.value}
             </code>
             <ToneCopyButton value={revealedToken.value} />
@@ -189,12 +189,12 @@ export function ApiKeysTab() {
         </ToneAlert>
       )}
 
-      <ToneCard>
-        <ToneCardHeader className="flex flex-wrap items-center justify-between gap-2">
-          <div>
+      <ToneCard className="min-w-0">
+        <ToneCardHeader className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+          <div className="min-w-0 flex-1">
             <ToneCardTitle className="flex items-center gap-2 text-sm">
               <KeyRound
-                className="h-4 w-4 text-[var(--tone-accent)]"
+                className="h-4 w-4 shrink-0 text-[var(--tone-accent)]"
                 strokeWidth={TONE_ICON_STROKE}
               />
               {isZh ? "API Keys 与个人访问令牌 (PAT)" : "API Keys & Personal Access Tokens"}
@@ -205,10 +205,11 @@ export function ApiKeysTab() {
                 : "Least-privilege scoped tokens stored as SHA-256 hashes for REST API, inbound webhooks, and MCP clients."}
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
             <ToneButton
               size="icon-sm"
               variant="secondary"
+              className="tone-touch-target"
               loading={loading}
               onClick={loadData}
               aria-label={isZh ? "刷新" : "Refresh"}
@@ -245,8 +246,8 @@ export function ApiKeysTab() {
               }
             />
           ) : (
-            <div className="overflow-x-auto">
-              <ToneTable>
+            <div className="min-w-0 max-w-full overflow-x-auto">
+              <ToneTable className="min-w-[640px]">
                 <ToneTableHeader>
                   <ToneTableRow>
                     <ToneTableHead>{isZh ? "名称 / 前缀" : "Name / Prefix"}</ToneTableHead>
@@ -310,7 +311,7 @@ export function ApiKeysTab() {
                               ? "尚未使用"
                               : "Never"}
                         </ToneTableCell>
-                        <ToneTableCell className="text-right">
+                        <ToneTableCell className="whitespace-nowrap text-right">
                           {!isRevoked && (
                             <div className="inline-flex items-center gap-1">
                               <ToneButton
@@ -327,6 +328,7 @@ export function ApiKeysTab() {
                               <ToneButton
                                 size="icon-sm"
                                 variant="ghost"
+                                className="tone-touch-target"
                                 onClick={() => setRevokeTarget(tok)}
                                 aria-label={isZh ? "吊销" : "Revoke"}
                               >
@@ -372,8 +374,23 @@ export function ApiKeysTab() {
             ? "按需勾选最小权限域；签发后的明文密钥仅展示一次。"
             : "Select only the scopes needed; the plaintext token is displayed only once."
         }
+        footer={
+          <>
+            <ToneButton variant="secondary" size="sm" onClick={() => setCreateOpen(false)}>
+              {isZh ? "取消" : "Cancel"}
+            </ToneButton>
+            <ToneButton
+              variant="primary"
+              size="sm"
+              onClick={handleCreate}
+              disabled={creating || !name.trim() || selectedScopes.length === 0}
+            >
+              {creating ? (isZh ? "签发中..." : "Creating...") : isZh ? "签发 API Key" : "Mint Key"}
+            </ToneButton>
+          </>
+        }
       >
-        <div className="space-y-4">
+        <div className="min-w-0 space-y-4">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1">
               <ToneLabel>{isZh ? "密钥名称" : "Key Name"}</ToneLabel>
@@ -418,7 +435,7 @@ export function ApiKeysTab() {
                       return (
                         <label
                           key={sc.scope}
-                          className={`flex cursor-pointer items-start gap-2 rounded-[var(--tone-radius-md)] p-2 text-xs transition-colors ${
+                          className={`flex min-h-[44px] cursor-pointer items-start gap-2 rounded-[var(--tone-radius-md)] p-2.5 text-xs transition-colors ${
                             checked
                               ? "bg-[var(--tone-bg-selected)]"
                               : "bg-[var(--tone-bg-subtle)] hover:bg-[var(--tone-bg-hover)]"
@@ -428,9 +445,9 @@ export function ApiKeysTab() {
                             checked={checked}
                             onCheckedChange={() => toggleScope(sc.scope)}
                           />
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
-                              <span className="font-mono font-medium text-[var(--tone-ink)]">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="break-all font-mono font-medium text-[var(--tone-ink)]">
                                 {sc.scope}
                               </span>
                               {sc.risk === "high" && (
@@ -439,7 +456,7 @@ export function ApiKeysTab() {
                                 </ToneBadge>
                               )}
                             </div>
-                            <p className="mt-0.5 text-sm text-[var(--tone-ink-muted)]">
+                            <p className="mt-0.5 break-words text-sm text-[var(--tone-ink-muted)]">
                               {isZh
                                 ? sc.description_zh || sc.label_zh || sc.description || ""
                                 : sc.description_en || sc.label_en || sc.description || ""}
@@ -452,19 +469,6 @@ export function ApiKeysTab() {
                 </div>
               ))}
             </div>
-          </div>
-
-          <div className="flex justify-end gap-2">
-            <ToneButton variant="secondary" onClick={() => setCreateOpen(false)}>
-              {isZh ? "取消" : "Cancel"}
-            </ToneButton>
-            <ToneButton
-              variant="primary"
-              onClick={handleCreate}
-              disabled={creating || !name.trim() || selectedScopes.length === 0}
-            >
-              {creating ? (isZh ? "签发中..." : "Creating...") : isZh ? "签发 API Key" : "Mint Key"}
-            </ToneButton>
           </div>
         </div>
       </ToneDialog>

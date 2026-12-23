@@ -331,7 +331,7 @@ export function SourceBboxViewer({
       side="right"
       title={t("tables.sourceViewer.title")}
       locale={toneLocale}
-      className="max-w-2xl"
+      className="w-full max-w-full sm:max-w-2xl"
       footer={
         target ? (
           <>
@@ -364,7 +364,7 @@ export function SourceBboxViewer({
       }
     >
       {target && (
-        <div className="space-y-4">
+        <div className="min-w-0 max-w-full space-y-4">
           {(isCritical || isWarning) && (
             <ToneCallout tone={isCritical ? "destructive" : "warning"} title={null}>
               {t("tables.sourceViewer.anomalyBanner", {
@@ -383,19 +383,19 @@ export function SourceBboxViewer({
               columns={1}
               layout="horizontal"
               title={
-                <span className="flex min-w-0 items-center gap-2 text-[length:var(--tone-text-sm)]">
+                <span className="flex min-w-0 max-w-full items-center gap-2 text-[length:var(--tone-text-sm)]">
                   <FileTypeIcon
                     fileName={relPath || docTitle || "file"}
                     kind={target.source.sheet && !relPath ? "spreadsheet" : undefined}
                     size="sm"
                   />
-                  <span className="truncate">
+                  <span className="min-w-0 truncate">
                     {docTitle || target.source.file_id || target.source.source_uri || "—"}
                   </span>
                 </span>
               }
               extra={
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex max-w-full flex-wrap items-center gap-1.5">
                   {target.source.page !== undefined && (
                     <ToneBadge tone="info" className="tone-tabular">
                       {td("tables.ext.sourcePageAnchor", { page: target.source.page })}
@@ -488,13 +488,14 @@ export function SourceBboxViewer({
 
           {/* Real Document Preview Surface */}
           {isPdf && pdfEmbedUrl ? (
-            <div className="space-y-2.5">
+            <div className="min-w-0 space-y-2.5">
               <ToneToolbar
+                wrap
                 ariaLabel={t("tables.sourceViewer.title")}
                 locale={toneLocale}
-                className="w-full justify-between"
+                className="w-full justify-between gap-y-1.5"
               >
-                <ToneToolbarGroup>
+                <ToneToolbarGroup className="flex-wrap">
                   {!isAnchorPage && (
                     <>
                       <ToneToolbarButton size="sm" onClick={() => setActivePage(anchorPage)}>
@@ -513,7 +514,7 @@ export function SourceBboxViewer({
                     disabled={activePage <= 1}
                     aria-label={t("tables.sourceViewer.prevPage")}
                     onClick={() => setActivePage((p) => Math.max(1, p - 1))}
-                    className="min-h-11 min-w-11 sm:min-h-0 sm:min-w-0"
+                    className="tone-touch-target shrink-0"
                   >
                     <ChevronLeft
                       className="h-3.5 w-3.5"
@@ -533,7 +534,7 @@ export function SourceBboxViewer({
                         knownTotalPages ? Math.min(knownTotalPages, p + 1) : p + 1,
                       )
                     }
-                    className="min-h-11 min-w-11 sm:min-h-0 sm:min-w-0"
+                    className="tone-touch-target shrink-0"
                   >
                     <ChevronRight
                       className="h-3.5 w-3.5"
@@ -543,7 +544,12 @@ export function SourceBboxViewer({
                   </ToneToolbarButton>
                 </ToneToolbarGroup>
 
-                <ToneToolbarLink href={pdfEmbedUrl} target="_blank" rel="noopener noreferrer">
+                <ToneToolbarLink
+                  href={pdfEmbedUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="shrink-0"
+                >
                   <ExternalLink
                     className="h-3.5 w-3.5"
                     strokeWidth={TONE_ICON_STROKE}
@@ -554,7 +560,7 @@ export function SourceBboxViewer({
               </ToneToolbar>
 
               {pdfPageImageUrl && !pdfPageImageFailed && bbox && boxStyle ? (
-                <div className="tone-scrollbar max-h-[460px] w-full overflow-auto rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)]">
+                <div className="tone-scrollbar max-h-[60dvh] w-full max-w-full overflow-auto rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] sm:max-h-[460px]">
                   <div className="relative mx-auto w-full">
                     <img
                       key={`${pdfPageImageUrl}:${previewRetryTick}`}
@@ -576,8 +582,9 @@ export function SourceBboxViewer({
                       >
                         <div
                           className={toneCn(
-                            "tone-tabular absolute left-0 inline-flex max-w-[240px] items-center gap-1 truncate rounded-[var(--tone-radius-sm)] px-1.5 py-0.5 font-sans text-[length:var(--tone-text-xs)] font-semibold",
-                            bbox.topPct < 8 ? "top-1 left-1" : "-top-6",
+                            "tone-tabular absolute inline-flex max-w-[min(220px,calc(100vw-4rem))] items-center gap-1 truncate rounded-[var(--tone-radius-sm)] px-1.5 py-0.5 font-sans text-[length:var(--tone-text-xs)] font-semibold",
+                            bbox.leftPct > 55 ? "right-0" : "left-0",
+                            bbox.topPct < 8 ? "top-1" : "-top-6",
                             isCritical
                               ? "bg-[var(--tone-danger-solid)] text-[var(--tone-ink-on-danger)]"
                               : "bg-[var(--tone-warning-solid)] text-[var(--tone-ink-on-warning)]",
@@ -634,17 +641,18 @@ export function SourceBboxViewer({
                     src={pdfEmbedUrl}
                     title={docTitle || "PDF source preview"}
                     onError={() => setPdfFallbackKey(targetKey)}
-                    className="h-[460px] w-full border-0 bg-[var(--tone-bg-surface)]"
+                    className="h-[55dvh] min-h-[280px] w-full border-0 bg-[var(--tone-bg-surface)] sm:h-[460px]"
                   />
                 </div>
               )}
             </div>
           ) : isImage && downloadUrl && !imageFailed ? (
-            <div className="space-y-2.5">
+            <div className="min-w-0 space-y-2.5">
               <ToneToolbar
+                wrap
                 ariaLabel={t("tables.sourceViewer.zoomLabel")}
                 locale={toneLocale}
-                className="w-full justify-between"
+                className="w-full justify-between gap-y-1.5"
               >
                 <ToneToolbarGroup className="min-w-0 flex-1">
                   <ToneToolbarButton
@@ -660,7 +668,7 @@ export function SourceBboxViewer({
                       absoluteStrokeWidth
                     />
                   </ToneToolbarButton>
-                  <div className="min-w-[110px] max-w-[200px] flex-1 px-1">
+                  <div className="min-w-[80px] max-w-[200px] flex-1 px-1">
                     <ToneSlider
                       value={imageZoom}
                       onValueChange={setImageZoom}
@@ -703,7 +711,7 @@ export function SourceBboxViewer({
                 </ToneToolbarGroup>
               </ToneToolbar>
 
-              <div className="tone-scrollbar max-h-[460px] w-full overflow-auto rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)]">
+              <div className="tone-scrollbar max-h-[60dvh] w-full max-w-full overflow-auto rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] sm:max-h-[460px]">
                 <div className="relative mx-auto" style={{ width: `${imageZoom}%` }}>
                   <img
                     key={`${downloadUrl}:${previewRetryTick}`}
@@ -725,8 +733,9 @@ export function SourceBboxViewer({
                     >
                       <div
                         className={toneCn(
-                          "tone-tabular absolute left-0 inline-flex max-w-[240px] items-center gap-1 truncate rounded-[var(--tone-radius-sm)] px-1.5 py-0.5 font-sans text-[length:var(--tone-text-xs)] font-semibold",
-                          bbox.topPct < 8 ? "top-1 left-1" : "-top-6",
+                          "tone-tabular absolute inline-flex max-w-[min(220px,calc(100vw-4rem))] items-center gap-1 truncate rounded-[var(--tone-radius-sm)] px-1.5 py-0.5 font-sans text-[length:var(--tone-text-xs)] font-semibold",
+                          bbox.leftPct > 55 ? "right-0" : "left-0",
+                          bbox.topPct < 8 ? "top-1" : "-top-6",
                           isCritical
                             ? "bg-[var(--tone-danger-solid)] text-[var(--tone-ink-on-danger)]"
                             : "bg-[var(--tone-warning-solid)] text-[var(--tone-ink-on-warning)]",
@@ -787,10 +796,10 @@ export function SourceBboxViewer({
                       })}
                 </span>
               </div>
-              <ToneCard variant="subtle" radius="md" className="overflow-hidden">
+              <ToneCard variant="subtle" radius="md" className="min-w-0 max-w-full overflow-hidden">
                 <ToneScrollArea
                   orientation="both"
-                  maxHeight={420}
+                  maxHeight="min(55dvh, 420px)"
                   viewportClassName="p-3 font-mono text-[length:var(--tone-text-xs)] leading-relaxed text-[var(--tone-ink-secondary)]"
                 >
                   {textWindow.lines.map((line, idx) => {

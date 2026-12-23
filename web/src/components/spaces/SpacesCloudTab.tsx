@@ -434,8 +434,8 @@ export function SpacesCloudTab({
   }
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-end gap-2">
+    <div className="min-w-0 max-w-full space-y-4">
+      <div className="flex flex-wrap items-center justify-end gap-2">
         <ToneButton
           variant={!loading && stores.length === 0 ? "secondary" : "primary"}
           size="sm"

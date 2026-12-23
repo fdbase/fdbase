@@ -193,30 +193,32 @@ curl -X POST "${webhookUrl}" \\
     : "";
 
   return (
-    <div className="space-y-4">
-      <div className="space-y-1.5">
+    <div className="min-w-0 max-w-full space-y-4">
+      <div className="min-w-0 space-y-1.5">
         <ToneLabel>{isZh ? "触发方式" : "Trigger Type"}</ToneLabel>
-        <ToneSegmentedControl
-          size="sm"
-          fullWidth
-          locale={toneLocale}
-          aria-label={isZh ? "触发方式" : "Trigger Type"}
-          value={draft.trigger_type}
-          onChange={(next) =>
-            onChange((prev) => ({
-              ...prev,
-              trigger_type: next,
-            }))
-          }
-          options={triggerCards.map((item) => {
-            const Icon = item.icon;
-            return {
-              value: item.type,
-              label: isZh ? item.zh : item.en,
-              icon: <Icon className="h-3.5 w-3.5 shrink-0" strokeWidth={TONE_ICON_STROKE} />,
-            };
-          })}
-        />
+        <div className="w-full max-w-full overflow-x-auto pb-0.5">
+          <ToneSegmentedControl
+            size="sm"
+            locale={toneLocale}
+            aria-label={isZh ? "触发方式" : "Trigger Type"}
+            value={draft.trigger_type}
+            onChange={(next) =>
+              onChange((prev) => ({
+                ...prev,
+                trigger_type: next,
+              }))
+            }
+            className="w-max min-w-full"
+            options={triggerCards.map((item) => {
+              const Icon = item.icon;
+              return {
+                value: item.type,
+                label: isZh ? item.zh : item.en,
+                icon: <Icon className="h-3.5 w-3.5 shrink-0" strokeWidth={TONE_ICON_STROKE} />,
+              };
+            })}
+          />
+        </div>
       </div>
 
       {/* SCHEDULE TRIGGER */}
@@ -255,7 +257,7 @@ curl -X POST "${webhookUrl}" \\
                   }))
                 }
                 placeholder="0 9 * * 1-5"
-                className="font-mono text-xs"
+                className="font-mono sm:text-xs"
               />
             </div>
             <div className="space-y-1">
@@ -274,7 +276,7 @@ curl -X POST "${webhookUrl}" \\
           </div>
 
           <div className="flex items-center justify-between gap-3 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-surface)] px-3 py-2.5">
-            <div>
+            <div className="min-w-0 flex-1">
               <p className="text-sm font-medium text-[var(--tone-ink)]">
                 {isZh ? "仅法定工作日执行（含调休补班）" : "Workdays Only (Holiday-Aware)"}
               </p>
@@ -375,7 +377,7 @@ curl -X POST "${webhookUrl}" \\
                 {previewOccurrences.slice(0, 5).map((occ, idx) => (
                   <div
                     key={`${occ.run_at}-${idx}`}
-                    className="tone-tabular flex items-center justify-between text-xs"
+                    className="tone-tabular flex flex-wrap items-center justify-between gap-1.5 text-xs"
                   >
                     <span className="font-mono text-[var(--tone-ink)]">
                       {occ.local_time || new Date(occ.run_at).toLocaleString()}
@@ -462,7 +464,7 @@ curl -X POST "${webhookUrl}" \\
                   }))
                 }
                 placeholder="docs/meetings/"
-                className="font-mono text-xs"
+                className="font-mono sm:text-xs"
               />
             </div>
           )}
@@ -496,22 +498,23 @@ curl -X POST "${webhookUrl}" \\
                 </ToneBadge>
               ))}
             </div>
-            <div className="flex gap-1.5">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
               <ToneInput
                 value={matchKey}
                 onChange={(e) => setMatchKey(e.target.value)}
                 placeholder={isZh ? "字段名，如 category" : "field key"}
-                className="text-xs"
+                className="sm:text-xs"
               />
               <ToneInput
                 value={matchVal}
                 onChange={(e) => setMatchVal(e.target.value)}
                 placeholder={isZh ? "匹配值，如 exec" : "expected value"}
-                className="text-xs"
+                className="sm:text-xs"
               />
               <ToneButton
                 size="sm"
                 variant="secondary"
+                className="min-h-[44px] shrink-0 sm:min-h-0"
                 onClick={() => {
                   if (!matchKey.trim()) return;
                   onChange((prev) => ({
@@ -534,9 +537,9 @@ curl -X POST "${webhookUrl}" \\
 
       {/* WEBHOOK TRIGGER */}
       {draft.trigger_type === "webhook" && (
-        <div className="space-y-3 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3.5">
+        <div className="min-w-0 max-w-full space-y-3 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3.5">
           <div className="flex items-center justify-between gap-2">
-            <div>
+            <div className="min-w-0 flex-1">
               <p className="text-sm font-medium text-[var(--tone-ink)]">
                 {isZh
                   ? "强制 HMAC-SHA256 签名与 ±300s 防重放"
@@ -560,16 +563,19 @@ curl -X POST "${webhookUrl}" \\
           </div>
 
           {webhookUrl ? (
-            <div className="space-y-2">
+            <div className="min-w-0 max-w-full space-y-2">
               <ToneLabel>{isZh ? "入站 Webhook 地址" : "Inbound Webhook URL"}</ToneLabel>
-              <div className="flex items-center gap-1.5">
-                <ToneInput value={webhookUrl} readOnly className="font-mono text-xs" />
+              <div className="flex min-w-0 items-center gap-1.5">
+                <div className="min-w-0 flex-1">
+                  <ToneInput value={webhookUrl} readOnly className="font-mono sm:text-xs" />
+                </div>
                 <ToneCopyButton value={webhookUrl} />
               </div>
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <ToneButton
                   size="sm"
                   variant="secondary"
+                  className="min-h-[44px] sm:min-h-0"
                   onClick={handleRotateWebhook}
                   disabled={rotatingHook}
                 >
@@ -586,22 +592,25 @@ curl -X POST "${webhookUrl}" \\
                       : "New Signing Secret (Shown Once)"
                   }
                 >
-                  <div className="mt-1 flex items-center gap-1.5">
-                    <code className="break-all rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-surface)] px-2 py-1 font-mono text-xs">
+                  <div className="mt-1 flex min-w-0 items-center gap-1.5">
+                    <code className="min-w-0 flex-1 break-all rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-surface)] px-2 py-1 font-mono text-xs">
                       {rotatedResult.webhook_secret}
                     </code>
                     <ToneCopyButton value={rotatedResult.webhook_secret} />
                   </div>
                 </ToneAlert>
               )}
-              <ToneCodeBlock
-                title={isZh ? "签名调用 cURL 示例" : "Signed cURL Example"}
-                language="bash"
-                code={webhookCurl}
-                showLineNumbers={false}
-                maxHeight={160}
-                locale={toneLocale}
-              />
+              <div className="min-w-0 max-w-full overflow-x-auto">
+                <ToneCodeBlock
+                  title={isZh ? "签名调用 cURL 示例" : "Signed cURL Example"}
+                  language="bash"
+                  code={webhookCurl}
+                  showLineNumbers={false}
+                  maxHeight={160}
+                  locale={toneLocale}
+                  className="min-w-0 max-w-full"
+                />
+              </div>
             </div>
           ) : (
             <ToneAlert
@@ -626,7 +635,7 @@ curl -X POST "${webhookUrl}" \\
           {isZh ? "执行身份与防风暴护栏" : "Identity & Anti-Storm Guardrails"}
         </div>
         <div className="flex items-center justify-between gap-2">
-          <span className="text-xs text-[var(--tone-ink-muted)]">
+          <span className="min-w-0 flex-1 text-xs text-[var(--tone-ink-muted)]">
             {isZh
               ? "使用空间服务主体执行 (Run as Service Principal)"
               : "Run as Space Service Principal"}
@@ -638,8 +647,8 @@ curl -X POST "${webhookUrl}" \\
             }
           />
         </div>
-        <div className="flex items-center justify-between gap-3">
-          <ToneLabel className="text-xs text-[var(--tone-ink-muted)]">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <ToneLabel className="min-w-0 flex-1 text-xs text-[var(--tone-ink-muted)]">
             {isZh ? "幂等去重窗口（秒，0=关闭）" : "Dedupe Window (sec, 0=off)"}
           </ToneLabel>
           <ToneInput
@@ -653,7 +662,7 @@ curl -X POST "${webhookUrl}" \\
                 dedupe_window_seconds: Math.max(0, Number(e.target.value) || 0),
               }))
             }
-            className="w-24 text-right font-mono text-xs tone-tabular"
+            className="w-24 text-right font-mono tone-tabular sm:text-xs"
           />
         </div>
       </div>

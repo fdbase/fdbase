@@ -220,13 +220,13 @@ export const ToneInput = React.forwardRef<HTMLInputElement, ToneInputProps>(func
             ...style,
           }}
           className={toneCn(
-            "tone-input-focus relative z-10 w-full min-w-0 rounded-[var(--tone-radius-md)] text-[16px] text-[var(--tone-ink)] outline-none",
+            "tone-input-focus relative z-10 w-full min-w-0 rounded-[var(--tone-radius-md)] text-[var(--tone-ink)] outline-none",
             "placeholder:text-[var(--tone-ink-faint)] disabled:cursor-not-allowed",
             size === "sm"
-              ? "h-[var(--tone-control-h-sm)] sm:text-[length:var(--tone-text-sm)]"
+              ? "h-[var(--tone-control-h-sm)] text-[length:max(16px,var(--tone-text-sm))] sm:text-[length:var(--tone-text-sm)]"
               : size === "lg"
-                ? "h-[var(--tone-control-h-lg)] sm:text-[length:var(--tone-text-base)]"
-                : "h-[var(--tone-control-h-md)] sm:text-[length:var(--tone-text-caption)]",
+                ? "h-[var(--tone-control-h-lg)] text-[length:max(16px,var(--tone-text-base))] sm:text-[length:var(--tone-text-base)]"
+                : "h-[var(--tone-control-h-md)] text-[length:max(16px,var(--tone-text-caption))] sm:text-[length:var(--tone-text-caption)]",
             surface === "ghost"
               ? hasError
                 ? "border border-[var(--tone-danger)] bg-transparent shadow-none transition-[border-color,box-shadow,background-color] duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)] focus:shadow-[var(--tone-shadow-danger-focus)] disabled:opacity-[var(--tone-opacity-disabled,0.45)]"
@@ -256,7 +256,7 @@ export const ToneInput = React.forwardRef<HTMLInputElement, ToneInputProps>(func
                   className={toneCn(
                     "tone-focus inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-[var(--tone-radius-sm)] text-[var(--tone-ink-faint)] transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]",
                     togglePassword
-                      ? "[@media(hover:none),(pointer:coarse)]:h-8 [@media(hover:none),(pointer:coarse)]:w-8"
+                      ? "[@media(hover:none),(pointer:coarse)]:h-9 [@media(hover:none),(pointer:coarse)]:w-9"
                       : "tone-touch-target",
                   )}
                 >
@@ -281,7 +281,7 @@ export const ToneInput = React.forwardRef<HTMLInputElement, ToneInputProps>(func
                 className={toneCn(
                   "tone-focus inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-[var(--tone-radius-sm)] text-[var(--tone-ink-faint)] transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]",
                   canClear
-                    ? "[@media(hover:none),(pointer:coarse)]:h-8 [@media(hover:none),(pointer:coarse)]:w-8"
+                    ? "[@media(hover:none),(pointer:coarse)]:h-9 [@media(hover:none),(pointer:coarse)]:w-9"
                     : "tone-touch-target",
                 )}
               >

@@ -119,7 +119,7 @@ export function ForcePasswordChangeView({
     >
       <header
         className={toneCn(
-          "flex items-center justify-between px-4 py-4 sm:px-6",
+          "flex flex-wrap items-center justify-between gap-2 px-4 pt-[max(1rem,var(--tone-safe-top))] pb-3 sm:px-6 sm:py-4",
           inDesktop && "desktop-drag-region",
           macDesktop && "pl-[84px]",
         )}
@@ -148,7 +148,7 @@ export function ForcePasswordChangeView({
         </div>
       </header>
 
-      <main className="flex flex-1 items-start justify-center px-4 pt-6 pb-12 sm:px-6 sm:pt-12 lg:pt-[14vh]">
+      <main className="flex flex-1 items-start justify-center px-4 pt-6 pb-[max(3rem,calc(1.5rem+var(--tone-safe-bottom)))] sm:px-6 sm:pt-12 lg:pt-[14vh]">
         <div className="w-full max-w-md">
           <ToneCard>
             <ToneCardContent className="space-y-5 p-6 sm:p-7">

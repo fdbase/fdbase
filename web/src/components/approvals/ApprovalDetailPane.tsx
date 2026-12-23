@@ -337,13 +337,13 @@ export function ApprovalDetailPane({
   return (
     <ToneCard
       className={toneCn(
-        "min-w-0 space-y-5 p-4 sm:p-5",
+        "min-w-0 max-w-full space-y-5 overflow-hidden p-3.5 sm:p-5",
         isPending && isHighRisk && "border-[var(--tone-danger-border)]",
       )}
     >
       {/* Top Header */}
       <div className="space-y-2.5">
-        <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between">
           <div className="flex min-w-0 flex-1 items-start gap-2.5">
             {isHighRisk ? (
               <ShieldAlert
@@ -375,13 +375,19 @@ export function ApprovalDetailPane({
                 {item.space_slug && (
                   <>
                     <span aria-hidden="true">·</span>
-                    <span className="font-mono">{item.space_slug}</span>
+                    <span className="break-all font-mono">{item.space_slug}</span>
                   </>
                 )}
                 <span aria-hidden="true">·</span>
-                <span className="inline-flex items-center gap-1">
-                  <User className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-                  {item.requested_by_name || (isZh ? "系统 / AI 员工" : "System / AI Agent")}
+                <span className="inline-flex min-w-0 items-center gap-1">
+                  <User
+                    className="h-3 w-3 shrink-0"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                  <span className="break-words">
+                    {item.requested_by_name || (isZh ? "系统 / AI 员工" : "System / AI Agent")}
+                  </span>
                 </span>
               </div>
             </div>
@@ -460,7 +466,7 @@ export function ApprovalDetailPane({
 
       {/* Key-Value Business Context (ToneDescriptions borderless recessed surface inside ToneCard) */}
       {parameterRows.length > 0 && (
-        <div className="rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3.5">
+        <div className="min-w-0 max-w-full overflow-x-auto rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3.5">
           <ToneDescriptions
             bordered={false}
             columns={2}
@@ -485,7 +491,7 @@ export function ApprovalDetailPane({
                     />
                   </ToneButton>
                 ) : (
-                  <span className="break-words">{param.value}</span>
+                  <span className="break-all sm:break-words">{param.value}</span>
                 ),
             }))}
           />
@@ -514,11 +520,12 @@ export function ApprovalDetailPane({
               }
               aria-label={isZh ? "审批意见" : "Decision note"}
             />
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+              <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
                 <ToneButton
                   variant={riskLevel === "critical" ? "destructive" : "primary"}
                   size="sm"
+                  className="min-h-[44px] w-full sm:min-h-0 sm:w-auto"
                   loading={submitting}
                   disabled={submitting || batchBusy}
                   onClick={() => onDecide(item, "approved")}
@@ -534,6 +541,7 @@ export function ApprovalDetailPane({
                 <ToneButton
                   variant="secondary"
                   size="sm"
+                  className="min-h-[44px] w-full sm:min-h-0 sm:w-auto"
                   disabled={submitting || batchBusy}
                   onClick={() => onDecide(item, "rejected")}
                 >
@@ -543,8 +551,8 @@ export function ApprovalDetailPane({
               {showCancelButton && (
                 <ToneButton
                   variant="ghost"
-                  size="xs"
-                  className="text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
+                  size="sm"
+                  className="min-h-[44px] w-full text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)] sm:min-h-0 sm:w-auto"
                   disabled={submitting || batchBusy}
                   onClick={() => onCancel(item)}
                 >
@@ -563,7 +571,8 @@ export function ApprovalDetailPane({
             {showCancelButton && (
               <ToneButton
                 variant="secondary"
-                size="xs"
+                size="sm"
+                className="min-h-[44px] w-full sm:min-h-0 sm:w-auto"
                 disabled={submitting}
                 onClick={() => onCancel(item)}
               >
@@ -605,7 +614,7 @@ export function ApprovalDetailPane({
 
       {/* Audit Timeline */}
       <ToneSeparator decorative />
-      <div className="space-y-2.5">
+      <div className="min-w-0 max-w-full space-y-2.5 overflow-x-hidden">
         <div className="text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-secondary)]">
           {isZh ? "审批流转记录" : "Approval Timeline"}
         </div>

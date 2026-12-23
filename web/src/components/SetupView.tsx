@@ -857,7 +857,7 @@ export function SetupView({
           blur
           threshold={8}
           className={toneCn(
-            "flex-col items-stretch px-4 py-3 lg:hidden",
+            "flex-col items-stretch px-4 pt-[max(0.75rem,var(--tone-safe-top))] pb-3 lg:hidden",
             inDesktop && "desktop-drag-region",
             macDesktop && "pl-[84px]",
           )}
@@ -942,7 +942,7 @@ export function SetupView({
           </div>
         </div>
 
-        <main className="flex flex-1 items-start justify-center px-4 py-8 sm:px-6 lg:px-10 lg:pt-14 lg:pb-10 xl:px-14 xl:pt-16">
+        <main className="flex flex-1 items-start justify-center px-4 pt-6 pb-[max(2.5rem,calc(1.5rem+var(--tone-safe-bottom)))] sm:px-6 sm:py-8 lg:px-10 lg:pt-14 lg:pb-10 xl:px-14 xl:pt-16">
           <div className="w-full max-w-xl space-y-6">
             <nav aria-label={t("setup.stepIndicator", { step })} className="lg:hidden">
               <ToneStepper
@@ -1162,6 +1162,7 @@ export function SetupView({
                         options={providerGroupOptions}
                         value={providerGroup}
                         onChange={handleProviderGroupChange}
+                        className="max-w-full"
                       />
                       <ToneButton
                         variant="ghost"
@@ -1276,7 +1277,7 @@ export function SetupView({
                     {/* Model Input + Tone Interactive Chip Picker (replaces native datalist) */}
                     <div className="space-y-1.5">
                       <ToneField htmlFor="setup-provider-model" label={t("setup.provider.model")}>
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                           <div className="min-w-0 flex-1">
                             <ToneInput
                               id="setup-provider-model"
@@ -1299,6 +1300,7 @@ export function SetupView({
                           <ToneButton
                             variant="secondary"
                             size="sm"
+                            className="shrink-0"
                             loading={discoveringModels}
                             onClick={() => void handleDiscoverModels()}
                           >

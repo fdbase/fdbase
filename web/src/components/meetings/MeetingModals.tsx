@@ -672,11 +672,13 @@ export function MeetingModals({
               {recipeResult && (
                 <div className="space-y-3 border-t border-[var(--tone-border)] pt-3">
                   {recipeResult.summary_md && (
-                    <SafeMarkdown
-                      content={recipeResult.summary_md}
-                      onNavigateUri={onNavigateUri}
-                      compact
-                    />
+                    <div className="min-w-0 max-w-full [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto">
+                      <SafeMarkdown
+                        content={recipeResult.summary_md}
+                        onNavigateUri={onNavigateUri}
+                        compact
+                      />
+                    </div>
                   )}
                   {recipeResult.action_items.length > 0 && (
                     <div className="space-y-1">

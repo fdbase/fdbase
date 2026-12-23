@@ -423,7 +423,7 @@ export function TableImportWizardModal({
                     setError(null);
                   }}
                   placeholder="sku,name,price_usd&#10;SKU-101,Motor,120"
-                  className="font-mono text-[length:var(--tone-text-xs)]"
+                  className="font-mono sm:text-[length:var(--tone-text-xs)]"
                 />
               </div>
             </ToneCollapsible>

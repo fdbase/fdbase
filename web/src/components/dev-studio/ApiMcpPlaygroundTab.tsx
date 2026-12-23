@@ -347,30 +347,39 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
   );
 
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 max-w-full space-y-4">
       {/* Mode Switcher */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <ToneSegmentedControl
-          size="sm"
-          locale={toneLocale}
-          aria-label={isZh ? "调试模式" : "Playground mode"}
-          value={mode}
-          onChange={setMode}
-          options={[
-            {
-              value: "mcp",
-              label: isZh ? "MCP 工具与资源调试台" : "MCP Tool & Resource Playground",
-              icon: <Plug className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />,
-            },
-            {
-              value: "rest",
-              label: isZh ? "REST API 在线调试 (OpenAPI)" : "REST API Explorer (OpenAPI)",
-              icon: <Globe className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />,
-            },
-          ]}
-        />
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+        <div className="tone-no-scrollbar min-w-0 max-w-full overflow-x-auto">
+          <ToneSegmentedControl
+            size="sm"
+            locale={toneLocale}
+            aria-label={isZh ? "调试模式" : "Playground mode"}
+            value={mode}
+            onChange={setMode}
+            className="max-w-full"
+            options={[
+              {
+                value: "mcp",
+                label: isZh ? "MCP 工具与资源调试台" : "MCP Tool & Resource Playground",
+                icon: <Plug className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />,
+              },
+              {
+                value: "rest",
+                label: isZh ? "REST API 在线调试 (OpenAPI)" : "REST API Explorer (OpenAPI)",
+                icon: <Globe className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />,
+              },
+            ]}
+          />
+        </div>
         {mode === "mcp" && (
-          <ToneButton size="sm" variant="ghost" onClick={loadMCPCatalog} disabled={catalogLoading}>
+          <ToneButton
+            size="sm"
+            variant="ghost"
+            className="tone-touch-target shrink-0"
+            onClick={loadMCPCatalog}
+            disabled={catalogLoading}
+          >
             <RefreshCw className={`mr-1 h-3.5 w-3.5 ${catalogLoading ? "animate-spin" : ""}`} />
             {isZh ? "刷新目录" : "Refresh Catalog"}
           </ToneButton>
@@ -380,16 +389,16 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
       <ToneTransitionPanel activeKey={mode} direction={mode === "rest" ? 1 : -1}>
         {/* MODE A: MCP PLAYGROUND */}
         {mode === "mcp" && (
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-12">
             {/* Left Server & Tool Selector */}
-            <ToneCard className="lg:col-span-5">
+            <ToneCard className="min-w-0 lg:col-span-5">
               <ToneCardHeader className="pb-2">
                 <ToneCardTitle className="text-sm">
                   {isZh ? "选择 MCP 服务端与工具" : "MCP Server & Tools"}
                 </ToneCardTitle>
               </ToneCardHeader>
-              <ToneCardContent className="space-y-3">
-                <div className="space-y-1">
+              <ToneCardContent className="min-w-0 space-y-3">
+                <div className="min-w-0 space-y-1">
                   <ToneLabel>{isZh ? "目标 MCP 服务" : "Target MCP Server"}</ToneLabel>
                   <ToneSelect
                     value={selectedServerId}
@@ -410,17 +419,22 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
                 </div>
 
                 {selectedServerId === "__builtin__" && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-2.5 text-xs">
-                    <span className="font-mono text-xs text-[var(--tone-ink-muted)]">
+                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-2.5 text-xs">
+                    <span className="break-all font-mono text-xs text-[var(--tone-ink-muted)]">
                       {mcpCatalog?.protocol_version || "2025-03-26"} · Streamable HTTP
                     </span>
-                    <ToneButton size="sm" variant="secondary" onClick={handleRunResourceList}>
+                    <ToneButton
+                      size="sm"
+                      variant="secondary"
+                      className="shrink-0"
+                      onClick={handleRunResourceList}
+                    >
                       {isZh ? "探测 fdb:// 资源" : "List fdb:// Resources"}
                     </ToneButton>
                   </div>
                 )}
 
-                <div className="max-h-72 space-y-1 overflow-y-auto pr-1">
+                <div className="max-h-60 min-w-0 space-y-1 overflow-y-auto pr-1 lg:max-h-72">
                   {catalogLoading && availableTools.length === 0 ? (
                     <ToneSkeleton className="h-32 rounded-[var(--tone-radius-md)]" />
                   ) : availableTools.length === 0 ? (
@@ -444,12 +458,14 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
                         <ToneListCell
                           key={tool.name}
                           title={
-                            <span className="font-mono text-xs font-semibold">{tool.name}</span>
+                            <span className="block truncate font-mono text-xs font-semibold">
+                              {tool.name}
+                            </span>
                           }
                           description={tool.description || undefined}
                           showChevron={false}
                           onClick={() => setSelectedToolName(tool.name)}
-                          className={`rounded-[var(--tone-radius-md)] px-3 py-2 ${
+                          className={`min-h-[44px] min-w-0 rounded-[var(--tone-radius-md)] px-3 py-2 ${
                             active
                               ? "bg-[var(--tone-bg-selected)]"
                               : "bg-[var(--tone-bg-subtle)] hover:bg-[var(--tone-bg-hover)]"
@@ -461,7 +477,7 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
                 </div>
 
                 {/* MCP Client Config Copy */}
-                <div className="border-t border-[var(--tone-border-subtle)] pt-3">
+                <div className="min-w-0 max-w-full border-t border-[var(--tone-border-subtle)] pt-3">
                   <ToneCodeBlock
                     title={
                       isZh ? "外部 AI 客户端 mcp.json 配置" : "External Client mcp.json Config"
@@ -472,23 +488,26 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
                     showWrapToggle={false}
                     maxHeight={140}
                     locale={toneLocale}
+                    className="min-w-0 max-w-full"
                   />
                 </div>
               </ToneCardContent>
             </ToneCard>
 
             {/* Right Live Execution Panel */}
-            <div className="space-y-4 lg:col-span-7">
-              <ToneCard>
-                <ToneCardHeader className="flex flex-wrap items-center justify-between gap-2 pb-2">
-                  <ToneCardTitle className="flex items-center gap-2 font-mono text-sm">
+            <div className="min-w-0 space-y-4 lg:col-span-7">
+              <ToneCard className="min-w-0">
+                <ToneCardHeader className="flex flex-col gap-2.5 pb-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+                  <ToneCardTitle className="flex min-w-0 items-center gap-2 font-mono text-sm">
                     <Terminal
-                      className="h-4 w-4 text-[var(--tone-accent)]"
+                      className="h-4 w-4 shrink-0 text-[var(--tone-accent)]"
                       strokeWidth={TONE_ICON_STROKE}
                     />
-                    {activeTool ? activeTool.name : isZh ? "请选择工具" : "Select a Tool"}
+                    <span className="min-w-0 break-all sm:truncate">
+                      {activeTool ? activeTool.name : isZh ? "请选择工具" : "Select a Tool"}
+                    </span>
                   </ToneCardTitle>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <ToneSegmentedControl
                       size="sm"
                       locale={toneLocale}
@@ -508,6 +527,7 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
                     <ToneButton
                       size="sm"
                       variant="primary"
+                      className="shrink-0"
                       onClick={handleRunMCPTool}
                       disabled={mcpRunning || !activeTool}
                     >
@@ -522,9 +542,11 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
                     </ToneButton>
                   </div>
                 </ToneCardHeader>
-                <ToneCardContent className="space-y-3">
+                <ToneCardContent className="min-w-0 space-y-3">
                   {activeTool?.description && (
-                    <p className="text-sm text-[var(--tone-ink-muted)]">{activeTool.description}</p>
+                    <p className="break-words text-sm text-[var(--tone-ink-muted)]">
+                      {activeTool.description}
+                    </p>
                   )}
 
                   {activeTool && mcpInputMode === "form" ? (
@@ -542,13 +564,13 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
                       rows={6}
                       value={mcpRawArgs}
                       onChange={(e) => setMcpRawArgs(e.target.value)}
-                      className="font-mono text-xs"
+                      className="min-w-0 max-w-full font-mono sm:text-xs"
                     />
                   )}
 
                   {mcpResponse && (
-                    <div className="space-y-2 border-t border-[var(--tone-border-subtle)] pt-3">
-                      <div className="flex items-center gap-2">
+                    <div className="min-w-0 max-w-full space-y-2 border-t border-[var(--tone-border-subtle)] pt-3">
+                      <div className="flex flex-wrap items-center gap-2">
                         <ToneBadge tone={mcpResponse.isError ? "destructive" : "success"}>
                           {mcpResponse.isError ? "ERROR" : "200 OK"}
                         </ToneBadge>
@@ -563,6 +585,7 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
                         showLineNumbers={false}
                         maxHeight={280}
                         locale={toneLocale}
+                        className="min-w-0 max-w-full"
                       />
                     </div>
                   )}
@@ -583,14 +606,14 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
 
         {/* MODE B: REST API EXPLORER */}
         {mode === "rest" && (
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-            <ToneCard className="lg:col-span-5">
+          <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-12">
+            <ToneCard className="min-w-0 lg:col-span-5">
               <ToneCardHeader className="pb-2">
                 <ToneCardTitle className="text-sm">
                   {isZh ? "OpenAPI 端点目录" : "OpenAPI Endpoints"}
                 </ToneCardTitle>
               </ToneCardHeader>
-              <ToneCardContent className="space-y-2.5">
+              <ToneCardContent className="min-w-0 space-y-2.5">
                 <ToneInput
                   size="sm"
                   clearable
@@ -609,7 +632,7 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
                   }
                 />
 
-                <div className="max-h-[52vh] space-y-1 overflow-y-auto pr-1">
+                <div className="max-h-[40vh] min-w-0 space-y-1 overflow-y-auto pr-1 lg:max-h-[52vh]">
                   {openapiLoading ? (
                     <ToneSkeleton className="h-40 rounded-[var(--tone-radius-md)]" />
                   ) : (
@@ -622,7 +645,7 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
                           setRestPath(ep.path);
                         }}
                         title={
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex min-w-0 items-center gap-1.5">
                             <ToneBadge
                               tone={
                                 ep.method === "GET"
@@ -635,13 +658,13 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
                             >
                               {ep.method}
                             </ToneBadge>
-                            <span className="truncate font-mono text-xs font-medium text-[var(--tone-ink)]">
+                            <span className="min-w-0 truncate font-mono text-xs font-medium text-[var(--tone-ink)]">
                               {ep.path}
                             </span>
                           </div>
                         }
                         description={`[${ep.tag}] ${ep.summary}`}
-                        className={`rounded-[var(--tone-radius-md)] px-2.5 py-2 ${
+                        className={`min-h-[44px] min-w-0 rounded-[var(--tone-radius-md)] px-2.5 py-2 ${
                           restMethod === ep.method && restPath === ep.path
                             ? "bg-[var(--tone-bg-selected)]"
                             : "bg-[var(--tone-bg-subtle)] hover:bg-[var(--tone-bg-hover)]"
@@ -653,16 +676,16 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
               </ToneCardContent>
             </ToneCard>
 
-            <div className="space-y-4 lg:col-span-7">
-              <ToneCard>
+            <div className="min-w-0 space-y-4 lg:col-span-7">
+              <ToneCard className="min-w-0">
                 <ToneCardHeader className="pb-2">
                   <ToneCardTitle className="text-sm">
                     {isZh ? "在线发送请求（自动复用当前登录会话）" : "Live Request Runner"}
                   </ToneCardTitle>
                 </ToneCardHeader>
-                <ToneCardContent className="space-y-3">
-                  <div className="flex flex-col gap-2 sm:flex-row">
-                    <div className="w-full sm:w-28">
+                <ToneCardContent className="min-w-0 space-y-3">
+                  <div className="flex min-w-0 flex-col gap-2 sm:flex-row">
+                    <div className="w-full shrink-0 sm:w-28">
                       <ToneSelect
                         value={restMethod}
                         onValueChange={setRestMethod}
@@ -676,10 +699,11 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
                       value={restPath}
                       onChange={(e) => setRestPath(e.target.value)}
                       placeholder="/api/v1/spaces"
-                      className="flex-1 font-mono text-xs"
+                      className="min-w-0 flex-1 font-mono sm:text-xs"
                     />
                     <ToneButton
                       variant="primary"
+                      className="w-full shrink-0 sm:w-auto"
                       onClick={handleRunREST}
                       disabled={restRunning || !restPath.trim()}
                     >
@@ -689,21 +713,21 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
                   </div>
 
                   {restMethod !== "GET" && restMethod !== "DELETE" && (
-                    <div className="space-y-1">
+                    <div className="min-w-0 space-y-1">
                       <ToneLabel>{isZh ? "请求体 JSON" : "Request JSON Body"}</ToneLabel>
                       <ToneTextarea
                         rows={5}
                         value={restBody}
                         onChange={(e) => setRestBody(e.target.value)}
                         placeholder="{}"
-                        className="font-mono text-xs"
+                        className="min-w-0 max-w-full font-mono sm:text-xs"
                       />
                     </div>
                   )}
 
                   {restResponse && (
-                    <div className="space-y-2 border-t border-[var(--tone-border-subtle)] pt-3">
-                      <div className="flex items-center gap-2">
+                    <div className="min-w-0 max-w-full space-y-2 border-t border-[var(--tone-border-subtle)] pt-3">
+                      <div className="flex flex-wrap items-center gap-2">
                         <ToneBadge
                           tone={
                             restResponse.status >= 200 && restResponse.status < 300
@@ -730,6 +754,7 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
                         showLineNumbers={false}
                         maxHeight={280}
                         locale={toneLocale}
+                        className="min-w-0 max-w-full"
                       />
                     </div>
                   )}

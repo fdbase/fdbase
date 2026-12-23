@@ -51,6 +51,22 @@
     background-color: var(--tone-bg);
     color: var(--tone-ink);
     font-family: var(--tone-font-sans);
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+
+  /* Prevent iOS Safari input auto-zoom on narrow viewports (Tone UI P1-11 >= 16px floor) */
+  @media (max-width: 639.98px) {
+    :where(
+      .tone-app
+        input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not(
+          [type="hidden"]
+        ),
+      .tone-app textarea,
+      .tone-app select
+    ) {
+      font-size: max(16px, 1em);
+    }
   }
 
   .tone-app {

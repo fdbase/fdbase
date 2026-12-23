@@ -46,13 +46,16 @@ export function TonePageHeader({
 
       <div
         style={{ gap: "var(--tone-space-3)" }}
-        className="flex flex-col sm:flex-row sm:items-start sm:justify-between"
+        className="flex min-w-0 flex-col sm:flex-row sm:items-start sm:justify-between"
       >
         <div style={{ gap: "var(--tone-space-1)" }} className="flex min-w-0 flex-1 flex-col">
-          <div style={{ gap: "var(--tone-gap-inline)" }} className="flex flex-wrap items-center">
+          <div
+            style={{ gap: "var(--tone-gap-inline)" }}
+            className="flex min-w-0 flex-wrap items-center"
+          >
             <h1
               style={{ fontSize: "var(--tone-text-2xl)" }}
-              className="tone-display-heading min-w-0 text-[var(--tone-ink)]"
+              className="tone-display-heading min-w-0 break-words text-[var(--tone-ink)]"
             >
               {title}
             </h1>
@@ -60,8 +63,8 @@ export function TonePageHeader({
           </div>
           {meta && (
             <div
-              style={{ fontSize: "var(--tone-text-sm)", gap: "var(--tone-space-3)" }}
-              className="tone-tabular flex flex-wrap items-center text-[var(--tone-ink-muted)]"
+              style={{ fontSize: "var(--tone-text-sm)" }}
+              className="tone-tabular flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-[var(--tone-ink-muted)]"
             >
               {meta}
             </div>
@@ -71,7 +74,7 @@ export function TonePageHeader({
         {actions && (
           <div
             style={{ gap: "var(--tone-space-2)" }}
-            className="flex shrink-0 flex-wrap items-center"
+            className="flex max-w-full min-w-0 flex-wrap items-center sm:shrink-0 sm:justify-end"
           >
             {actions}
           </div>

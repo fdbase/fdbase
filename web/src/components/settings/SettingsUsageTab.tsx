@@ -76,8 +76,8 @@ function DailyTrendSvg({
   const stepX = plotW / Math.max(1, series.length);
 
   return (
-    <div className="space-y-2">
-      <div className="w-full overflow-x-auto">
+    <div className="min-w-0 space-y-2">
+      <div className="w-full max-w-full overflow-x-auto">
         <svg
           viewBox={`0 0 ${width} ${height}`}
           className="h-36 w-full min-w-[320px]"
@@ -209,7 +209,7 @@ export function SettingsUsageTab({ spaces = [], refreshTick = 0 }: SettingsUsage
       : 0;
 
   return (
-    <div className="space-y-5">
+    <div className="min-w-0 space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
           {isZh
@@ -246,7 +246,7 @@ export function SettingsUsageTab({ spaces = [], refreshTick = 0 }: SettingsUsage
       )}
 
       {loading && !report ? (
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           {[0, 1, 2, 3].map((idx) => (
             <ToneCard key={idx} className="p-4">
               <ToneSkeleton variant="text" className="h-3 w-20" />
@@ -267,7 +267,7 @@ export function SettingsUsageTab({ spaces = [], refreshTick = 0 }: SettingsUsage
       ) : (
         <>
           {/* 4-Card KPI Strip */}
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <ToneKpiCard
               label={isZh ? `估算成本 (${currency})` : `Est. Spend (${currency})`}
               value={formatCurrencyFromCents(report.total_cost_cents, currency)}
@@ -344,45 +344,52 @@ export function SettingsUsageTab({ spaces = [], refreshTick = 0 }: SettingsUsage
             )}
 
           {/* Breakdown Tables */}
-          <div className="grid gap-5 lg:grid-cols-2">
+          <div className="grid min-w-0 gap-5 lg:grid-cols-2">
             <ToneSettingsSection
               title={isZh ? "按模型消耗排行" : "Spend by Model"}
               bordered
               contentClassName="p-0"
+              className="min-w-0"
             >
               {report.by_model.length === 0 ? (
                 <p className="px-5 py-4 text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
                   {isZh ? "暂无按模型统计" : "No model breakdown"}
                 </p>
               ) : (
-                <ToneTable bordered={false} density="compact">
-                  <ToneTableHeader>
-                    <ToneTableRow>
-                      <ToneTableHead>{isZh ? "模型" : "Model"}</ToneTableHead>
-                      <ToneTableHead className="text-right">{isZh ? "调用" : "Req"}</ToneTableHead>
-                      <ToneTableHead className="text-right">Tokens</ToneTableHead>
-                      <ToneTableHead className="text-right">{isZh ? "成本" : "Cost"}</ToneTableHead>
-                    </ToneTableRow>
-                  </ToneTableHeader>
-                  <ToneTableBody>
-                    {report.by_model.slice(0, 15).map((m) => (
-                      <ToneTableRow key={`${m.model}-${m.original_currency}`}>
-                        <ToneTableCell className="max-w-[180px] truncate font-mono text-[length:var(--tone-text-xs)]">
-                          {m.model}
-                        </ToneTableCell>
-                        <ToneTableCell className="tone-tabular text-right">
-                          {m.requests.toLocaleString()}
-                        </ToneTableCell>
-                        <ToneTableCell className="tone-tabular text-right">
-                          {formatCompactTokens(m.total_tokens)}
-                        </ToneTableCell>
-                        <ToneTableCell className="tone-tabular text-right font-medium">
-                          {formatCurrencyFromCents(m.cost_cents, currency)}
-                        </ToneTableCell>
+                <div className="w-full max-w-full overflow-x-auto">
+                  <ToneTable bordered={false} density="compact">
+                    <ToneTableHeader>
+                      <ToneTableRow>
+                        <ToneTableHead>{isZh ? "模型" : "Model"}</ToneTableHead>
+                        <ToneTableHead className="text-right">
+                          {isZh ? "调用" : "Req"}
+                        </ToneTableHead>
+                        <ToneTableHead className="text-right">Tokens</ToneTableHead>
+                        <ToneTableHead className="text-right">
+                          {isZh ? "成本" : "Cost"}
+                        </ToneTableHead>
                       </ToneTableRow>
-                    ))}
-                  </ToneTableBody>
-                </ToneTable>
+                    </ToneTableHeader>
+                    <ToneTableBody>
+                      {report.by_model.slice(0, 15).map((m) => (
+                        <ToneTableRow key={`${m.model}-${m.original_currency}`}>
+                          <ToneTableCell className="max-w-[160px] truncate font-mono text-[length:var(--tone-text-xs)]">
+                            {m.model}
+                          </ToneTableCell>
+                          <ToneTableCell className="tone-tabular whitespace-nowrap text-right">
+                            {m.requests.toLocaleString()}
+                          </ToneTableCell>
+                          <ToneTableCell className="tone-tabular whitespace-nowrap text-right">
+                            {formatCompactTokens(m.total_tokens)}
+                          </ToneTableCell>
+                          <ToneTableCell className="tone-tabular whitespace-nowrap text-right font-medium">
+                            {formatCurrencyFromCents(m.cost_cents, currency)}
+                          </ToneTableCell>
+                        </ToneTableRow>
+                      ))}
+                    </ToneTableBody>
+                  </ToneTable>
+                </div>
               )}
             </ToneSettingsSection>
 
@@ -390,48 +397,55 @@ export function SettingsUsageTab({ spaces = [], refreshTick = 0 }: SettingsUsage
               title={isZh ? "按空间消耗排行" : "Spend by Space"}
               bordered
               contentClassName="p-0"
+              className="min-w-0"
             >
               {report.by_space.length === 0 ? (
                 <p className="px-5 py-4 text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
                   {isZh ? "暂无按空间统计" : "No space breakdown"}
                 </p>
               ) : (
-                <ToneTable bordered={false} density="compact">
-                  <ToneTableHeader>
-                    <ToneTableRow>
-                      <ToneTableHead>{isZh ? "空间" : "Space"}</ToneTableHead>
-                      <ToneTableHead className="text-right">{isZh ? "调用" : "Req"}</ToneTableHead>
-                      <ToneTableHead className="text-right">Tokens</ToneTableHead>
-                      <ToneTableHead className="text-right">{isZh ? "成本" : "Cost"}</ToneTableHead>
-                    </ToneTableRow>
-                  </ToneTableHeader>
-                  <ToneTableBody>
-                    {report.by_space.slice(0, 15).map((s) => (
-                      <ToneTableRow key={s.space_id || "__org__"}>
-                        <ToneTableCell className="max-w-[180px] truncate">
-                          {s.space_id ? (
-                            spaceNameMap.get(s.space_id) || (
-                              <span className="font-mono text-[length:var(--tone-text-xs)]">
-                                {s.space_id.slice(0, 8)}…
-                              </span>
-                            )
-                          ) : (
-                            <ToneBadge tone="neutral">{isZh ? "组织级" : "Org-wide"}</ToneBadge>
-                          )}
-                        </ToneTableCell>
-                        <ToneTableCell className="tone-tabular text-right">
-                          {s.requests.toLocaleString()}
-                        </ToneTableCell>
-                        <ToneTableCell className="tone-tabular text-right">
-                          {formatCompactTokens(s.total_tokens)}
-                        </ToneTableCell>
-                        <ToneTableCell className="tone-tabular text-right font-medium">
-                          {formatCurrencyFromCents(s.cost_cents, currency)}
-                        </ToneTableCell>
+                <div className="w-full max-w-full overflow-x-auto">
+                  <ToneTable bordered={false} density="compact">
+                    <ToneTableHeader>
+                      <ToneTableRow>
+                        <ToneTableHead>{isZh ? "空间" : "Space"}</ToneTableHead>
+                        <ToneTableHead className="text-right">
+                          {isZh ? "调用" : "Req"}
+                        </ToneTableHead>
+                        <ToneTableHead className="text-right">Tokens</ToneTableHead>
+                        <ToneTableHead className="text-right">
+                          {isZh ? "成本" : "Cost"}
+                        </ToneTableHead>
                       </ToneTableRow>
-                    ))}
-                  </ToneTableBody>
-                </ToneTable>
+                    </ToneTableHeader>
+                    <ToneTableBody>
+                      {report.by_space.slice(0, 15).map((s) => (
+                        <ToneTableRow key={s.space_id || "__org__"}>
+                          <ToneTableCell className="max-w-[160px] truncate">
+                            {s.space_id ? (
+                              spaceNameMap.get(s.space_id) || (
+                                <span className="font-mono text-[length:var(--tone-text-xs)]">
+                                  {s.space_id.slice(0, 8)}…
+                                </span>
+                              )
+                            ) : (
+                              <ToneBadge tone="neutral">{isZh ? "组织级" : "Org-wide"}</ToneBadge>
+                            )}
+                          </ToneTableCell>
+                          <ToneTableCell className="tone-tabular whitespace-nowrap text-right">
+                            {s.requests.toLocaleString()}
+                          </ToneTableCell>
+                          <ToneTableCell className="tone-tabular whitespace-nowrap text-right">
+                            {formatCompactTokens(s.total_tokens)}
+                          </ToneTableCell>
+                          <ToneTableCell className="tone-tabular whitespace-nowrap text-right font-medium">
+                            {formatCurrencyFromCents(s.cost_cents, currency)}
+                          </ToneTableCell>
+                        </ToneTableRow>
+                      ))}
+                    </ToneTableBody>
+                  </ToneTable>
+                </div>
               )}
             </ToneSettingsSection>
           </div>

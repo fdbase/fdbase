@@ -155,7 +155,7 @@ export function FilterBuilderPopover({
           variant={activeCount > 0 ? "secondary" : "ghost"}
           size="sm"
           className={toneCn(
-            "h-8 gap-1.5 px-2.5 text-[length:var(--tone-text-xs)]",
+            "tone-touch-target h-8 gap-1.5 px-2.5 text-[length:var(--tone-text-xs)]",
             activeCount > 0 && "border-[var(--tone-border-strong)] text-[var(--tone-ink)]",
           )}
         >
@@ -205,7 +205,7 @@ export function FilterBuilderPopover({
               return (
                 <div
                   key={rule.id}
-                  className="grid grid-cols-[minmax(110px,1fr)_minmax(96px,0.85fr)_minmax(120px,1.15fr)_auto] items-center gap-1.5"
+                  className="grid grid-cols-1 items-center gap-1.5 rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)]/50 p-2 sm:grid-cols-[minmax(110px,1fr)_minmax(96px,0.85fr)_minmax(120px,1.15fr)_auto] sm:bg-transparent sm:p-0"
                 >
                   <ToneSelect
                     size="sm"
@@ -323,13 +323,13 @@ export function SortBuilderPopover({ fields, sorts, onChangeSorts }: SortBuilder
       align="start"
       title={td("tables.ext.sortTitle")}
       showClose
-      className="w-80"
+      className="w-80 max-w-[calc(100vw-1.5rem)]"
       trigger={
         <ToneButton
           variant={sorts.length > 0 ? "secondary" : "ghost"}
           size="sm"
           className={toneCn(
-            "h-8 gap-1.5 px-2.5 text-[length:var(--tone-text-xs)]",
+            "tone-touch-target h-8 gap-1.5 px-2.5 text-[length:var(--tone-text-xs)]",
             sorts.length > 0 && "border-[var(--tone-border-strong)] text-[var(--tone-ink)]",
           )}
         >
@@ -493,13 +493,13 @@ export function FieldsVisibilityPopover({
       align="start"
       title={td("tables.ext.fieldsTitle")}
       showClose
-      className="w-72"
+      className="w-72 max-w-[calc(100vw-1.5rem)]"
       trigger={
         <ToneButton
           variant={hiddenCount > 0 ? "secondary" : "ghost"}
           size="sm"
           className={toneCn(
-            "h-8 gap-1.5 px-2.5 text-[length:var(--tone-text-xs)]",
+            "tone-touch-target h-8 gap-1.5 px-2.5 text-[length:var(--tone-text-xs)]",
             hiddenCount > 0 && "border-[var(--tone-border-strong)] text-[var(--tone-ink)]",
           )}
         >
@@ -734,12 +734,12 @@ export function KanbanConfigPopover({
       align="start"
       title={td("tables.ext.kanbanCardFieldsTitle")}
       showClose
-      className="w-72"
+      className="w-72 max-w-[calc(100vw-1.5rem)]"
       trigger={
         <ToneButton
           variant="ghost"
           size="sm"
-          className="h-8 gap-1.5 px-2.5 text-[length:var(--tone-text-xs)]"
+          className="tone-touch-target h-8 gap-1.5 px-2.5 text-[length:var(--tone-text-xs)]"
         >
           <SlidersHorizontal
             className="h-3.5 w-3.5"
@@ -931,7 +931,7 @@ export function QuickAddFieldPopover({
       align="end"
       title={td("tables.ext.quickAddColTitle")}
       showClose
-      className="w-72"
+      className="w-72 max-w-[calc(100vw-1.5rem)]"
       trigger={
         <ToneButton
           variant="ghost"

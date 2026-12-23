@@ -910,12 +910,12 @@ export function SpacesGitTab({ spaceSlug, onCountChange, onNavigateUri }: Spaces
         side="right"
         title={codeRepo ? `${td("vault.ext.codeViewerTitle")} · ${codeRepo.name}` : ""}
         locale={toneLocale}
-        className="max-w-2xl"
+        className="w-full max-w-full sm:max-w-2xl"
       >
         {codeRepo && (
-          <div className="space-y-4">
+          <div className="min-w-0 max-w-full space-y-4">
             <div className="flex flex-wrap items-center gap-2">
-              <div className="min-w-[180px] flex-1">
+              <div className="min-w-0 flex-1 basis-[150px]">
                 <ToneInput
                   size="sm"
                   value={blobPath}

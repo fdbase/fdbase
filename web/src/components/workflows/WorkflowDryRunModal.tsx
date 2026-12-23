@@ -144,7 +144,7 @@ export function WorkflowDryRunModal({
           : "Dry-Run evaluates templates and condition branches faithfully without sending webhooks, notifications, or mutating tables."
       }
     >
-      <div className="space-y-4">
+      <div className="min-w-0 max-w-full space-y-4">
         <div className="space-y-1.5">
           <ToneLabel>
             {isZh ? "模拟触发载荷 (trigger_event JSON)" : "Mock Trigger Event (JSON)"}
@@ -156,7 +156,7 @@ export function WorkflowDryRunModal({
               setPayloadDraft(e.target.value);
               setParseErr("");
             }}
-            className="font-mono text-xs"
+            className="font-mono sm:text-xs"
           />
           {parseErr && (
             <ToneAlert
@@ -170,9 +170,14 @@ export function WorkflowDryRunModal({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          <ToneButton variant="primary" onClick={handleDryRun} disabled={runningMode !== null}>
-            <FlaskConical className="mr-1.5 h-4 w-4" strokeWidth={TONE_ICON_STROKE} />
+        <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-end">
+          <ToneButton
+            variant="primary"
+            className="min-h-[44px] w-full sm:min-h-0 sm:w-auto"
+            onClick={handleDryRun}
+            disabled={runningMode !== null}
+          >
+            <FlaskConical className="mr-1.5 h-4 w-4 shrink-0" strokeWidth={TONE_ICON_STROKE} />
             {runningMode === "dry"
               ? isZh
                 ? "模拟中..."
@@ -182,8 +187,13 @@ export function WorkflowDryRunModal({
                 : "Run Dry-Run (0 Side Effects)"}
           </ToneButton>
           {workflowId && !draft && (
-            <ToneButton variant="secondary" onClick={handleRealRun} disabled={runningMode !== null}>
-              <Play className="mr-1.5 h-4 w-4" strokeWidth={TONE_ICON_STROKE} />
+            <ToneButton
+              variant="secondary"
+              className="min-h-[44px] w-full sm:min-h-0 sm:w-auto"
+              onClick={handleRealRun}
+              disabled={runningMode !== null}
+            >
+              <Play className="mr-1.5 h-4 w-4 shrink-0" strokeWidth={TONE_ICON_STROKE} />
               {runningMode === "real"
                 ? isZh
                   ? "执行中..."
@@ -199,7 +209,7 @@ export function WorkflowDryRunModal({
           <div className="space-y-3">
             <ToneSeparator decorative />
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <ToneBadge
                   tone={
                     result.status === "succeeded"
@@ -212,7 +222,9 @@ export function WorkflowDryRunModal({
                   {result.status}
                 </ToneBadge>
                 {result.is_dry_run && <ToneBadge tone="info">DRY-RUN</ToneBadge>}
-                <span className="font-mono text-xs text-[var(--tone-ink-muted)]">{result.id}</span>
+                <span className="break-all font-mono text-xs text-[var(--tone-ink-muted)]">
+                  {result.id}
+                </span>
               </div>
               <span className="tone-tabular text-xs text-[var(--tone-ink-muted)]">
                 {nodes.length} {isZh ? "步轨迹" : "steps traced"}
@@ -246,9 +258,9 @@ export function WorkflowDryRunModal({
                 return (
                   <div
                     key={node.id || `${idx}`}
-                    className="rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3.5"
+                    className="min-w-0 max-w-full overflow-hidden rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3.5"
                   >
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         {isFailed ? (
                           <XCircle className="h-4 w-4 text-[var(--tone-danger)]" />
@@ -278,25 +290,31 @@ export function WorkflowDryRunModal({
                         {node.error}
                       </ToneAlert>
                     )}
-                    <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                      <ToneCodeBlock
-                        title={isZh ? "解析后输入" : "Resolved Input"}
-                        language="json"
-                        code={JSON.stringify(node.input_json ?? node.input ?? {}, null, 2)}
-                        showLineNumbers={false}
-                        showWrapToggle={false}
-                        maxHeight={128}
-                        locale={toneLocale}
-                      />
-                      <ToneCodeBlock
-                        title={isZh ? "模拟输出 / 副作用预览" : "Simulated Output / Preview"}
-                        language="json"
-                        code={JSON.stringify(node.output_json ?? node.output ?? {}, null, 2)}
-                        showLineNumbers={false}
-                        showWrapToggle={false}
-                        maxHeight={128}
-                        locale={toneLocale}
-                      />
+                    <div className="mt-2 grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
+                      <div className="min-w-0 max-w-full overflow-x-auto">
+                        <ToneCodeBlock
+                          title={isZh ? "解析后输入" : "Resolved Input"}
+                          language="json"
+                          code={JSON.stringify(node.input_json ?? node.input ?? {}, null, 2)}
+                          showLineNumbers={false}
+                          showWrapToggle={false}
+                          maxHeight={128}
+                          locale={toneLocale}
+                          className="min-w-0 max-w-full"
+                        />
+                      </div>
+                      <div className="min-w-0 max-w-full overflow-x-auto">
+                        <ToneCodeBlock
+                          title={isZh ? "模拟输出 / 副作用预览" : "Simulated Output / Preview"}
+                          language="json"
+                          code={JSON.stringify(node.output_json ?? node.output ?? {}, null, 2)}
+                          showLineNumbers={false}
+                          showWrapToggle={false}
+                          maxHeight={128}
+                          locale={toneLocale}
+                          className="min-w-0 max-w-full"
+                        />
+                      </div>
                     </div>
                   </div>
                 );

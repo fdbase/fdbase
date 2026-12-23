@@ -172,7 +172,7 @@ export function WorkflowStepInspector({
     .filter((s) => s.idx > stepIndex);
 
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 max-w-full space-y-4">
       <div className="flex items-center justify-between gap-2">
         <ToneBadge tone={meta?.tone || "neutral"}>
           {meta ? (isZh ? meta.labelZh : meta.labelEn) : step.type}
@@ -188,7 +188,7 @@ export function WorkflowStepInspector({
             value={step.name || ""}
             onChange={(e) => onUpdateStep({ name: e.target.value })}
             placeholder={isZh ? "步骤显示名" : "Step display name"}
-            className="text-xs"
+            className="sm:text-xs"
           />
         </div>
         <div className="space-y-1">
@@ -201,14 +201,14 @@ export function WorkflowStepInspector({
               })
             }
             placeholder="step_1"
-            className="font-mono text-xs"
+            className="font-mono sm:text-xs"
           />
         </div>
       </div>
 
       {/* Variable Picker */}
-      <div className="space-y-1.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-2.5">
-        <div className="flex items-center justify-between gap-2">
+      <div className="min-w-0 space-y-1.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
           <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--tone-ink)]">
             <Variable
               className="h-3.5 w-3.5 text-[var(--tone-accent)]"
@@ -216,7 +216,7 @@ export function WorkflowStepInspector({
             />
             {isZh ? "上游变量快捷插入" : "Insert Upstream Variable"}
           </span>
-          <span className="font-mono text-xs text-[var(--tone-ink-muted)]">
+          <span className="truncate font-mono text-xs text-[var(--tone-ink-muted)]">
             {isZh ? `目标: ${activeFieldKey}` : `Target: ${activeFieldKey}`}
           </span>
         </div>
@@ -246,7 +246,7 @@ export function WorkflowStepInspector({
               onFocus={() => setActiveFieldKey("left")}
               onChange={(e) => onUpdateConfig({ left: e.target.value })}
               placeholder="{{trigger.priority}}"
-              className="font-mono text-xs"
+              className="font-mono sm:text-xs"
             />
           </div>
           <div className="space-y-1">
@@ -268,7 +268,7 @@ export function WorkflowStepInspector({
                 onFocus={() => setActiveFieldKey("right")}
                 onChange={(e) => onUpdateConfig({ right: e.target.value })}
                 placeholder="high"
-                className="font-mono text-xs"
+                className="font-mono sm:text-xs"
               />
             </div>
           )}
@@ -311,7 +311,7 @@ export function WorkflowStepInspector({
               onFocus={() => setActiveFieldKey("query")}
               onChange={(e) => onUpdateConfig({ query: e.target.value })}
               placeholder="{{trigger.title}} {{trigger.summary}}"
-              className="font-mono text-xs"
+              className="font-mono sm:text-xs"
             />
           </div>
           <div className="space-y-1">
@@ -324,7 +324,7 @@ export function WorkflowStepInspector({
               onChange={(e) =>
                 onUpdateConfig({ top_k: Math.min(20, Math.max(1, Number(e.target.value) || 5)) })
               }
-              className="w-24 font-mono text-xs tone-tabular"
+              className="w-24 font-mono tone-tabular sm:text-xs"
             />
           </div>
         </div>
@@ -354,7 +354,7 @@ export function WorkflowStepInspector({
               placeholder={
                 isZh ? "请基于以下输入生成结论：{{trigger}}" : "Generate summary from {{trigger}}"
               }
-              className="font-mono text-xs"
+              className="font-mono sm:text-xs"
             />
           </div>
           <div className="space-y-1">
@@ -369,7 +369,7 @@ export function WorkflowStepInspector({
                   max_turns: Math.min(10, Math.max(1, Number(e.target.value) || 3)),
                 })
               }
-              className="w-24 font-mono text-xs tone-tabular"
+              className="w-24 font-mono tone-tabular sm:text-xs"
             />
           </div>
         </div>
@@ -410,31 +410,55 @@ export function WorkflowStepInspector({
                 value={String(cfg.match_field ?? "")}
                 onChange={(e) => onUpdateConfig({ match_field: e.target.value })}
                 placeholder="fld_external_id"
-                className="font-mono text-xs"
+                className="font-mono sm:text-xs"
               />
             )}
           </div>
 
           <div className="space-y-1.5">
             <ToneLabel>{isZh ? "写入字段映射 (fields)" : "Record Field Mapping"}</ToneLabel>
-            <div className="space-y-1.5">
+            <div className="space-y-2">
               {Object.entries(recordFields).map(([fk, fv]) => (
-                <div key={fk} className="flex items-center gap-1.5">
-                  <span className="w-28 shrink-0 truncate rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-surface)] px-2 py-1 font-mono text-xs">
-                    {fk}
-                  </span>
-                  <ToneInput
-                    value={String(fv ?? "")}
-                    onChange={(e) =>
-                      onUpdateConfig({
-                        fields: { ...recordFields, [fk]: e.target.value },
-                      })
-                    }
-                    className="font-mono text-xs"
-                  />
+                <div
+                  key={fk}
+                  className="flex flex-col gap-1.5 rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-surface)]/70 p-2 sm:flex-row sm:items-center sm:bg-transparent sm:p-0"
+                >
+                  <div className="flex min-w-0 items-center justify-between gap-1.5 sm:w-28 sm:shrink-0">
+                    <span className="min-w-0 truncate rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-surface)] px-2 py-1 font-mono text-xs">
+                      {fk}
+                    </span>
+                    <ToneButton
+                      size="icon-sm"
+                      variant="ghost"
+                      className="shrink-0 sm:hidden"
+                      aria-label={isZh ? "移除字段" : "Remove field"}
+                      onClick={() => {
+                        const next = { ...recordFields };
+                        delete next[fk];
+                        onUpdateConfig({ fields: next });
+                      }}
+                    >
+                      <Trash2
+                        className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
+                        strokeWidth={TONE_ICON_STROKE}
+                      />
+                    </ToneButton>
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <ToneInput
+                      value={String(fv ?? "")}
+                      onChange={(e) =>
+                        onUpdateConfig({
+                          fields: { ...recordFields, [fk]: e.target.value },
+                        })
+                      }
+                      className="font-mono sm:text-xs"
+                    />
+                  </div>
                   <ToneButton
                     size="icon-sm"
                     variant="ghost"
+                    className="hidden shrink-0 sm:inline-flex"
                     aria-label={isZh ? "移除字段" : "Remove field"}
                     onClick={() => {
                       const next = { ...recordFields };
@@ -450,7 +474,7 @@ export function WorkflowStepInspector({
                 </div>
               ))}
             </div>
-            <div className="flex flex-col gap-1.5 pt-1 sm:flex-row">
+            <div className="flex flex-col gap-2 pt-1 sm:flex-row sm:items-center">
               {tableFields.length > 0 ? (
                 <ToneSelect
                   value={newRecordKey || "__pick__"}
@@ -465,7 +489,7 @@ export function WorkflowStepInspector({
                   value={newRecordKey}
                   onChange={(e) => setNewRecordKey(e.target.value)}
                   placeholder={isZh ? "字段键" : "field key"}
-                  className="font-mono text-xs"
+                  className="font-mono sm:text-xs"
                 />
               )}
               <ToneInput
@@ -473,11 +497,13 @@ export function WorkflowStepInspector({
                 onFocus={() => setActiveFieldKey("newRecordVal")}
                 onChange={(e) => setNewRecordVal(e.target.value)}
                 placeholder="{{trigger.title}}"
-                className="font-mono text-xs"
+                className="font-mono sm:text-xs"
               />
               <ToneButton
                 size="sm"
                 variant="secondary"
+                className="min-h-[44px] shrink-0 sm:min-h-0"
+                aria-label={isZh ? "添加字段映射" : "Add field mapping"}
                 onClick={() => {
                   if (!newRecordKey.trim()) return;
                   onUpdateConfig({
@@ -521,7 +547,7 @@ export function WorkflowStepInspector({
               onFocus={() => setActiveFieldKey("title")}
               onChange={(e) => onUpdateConfig({ title: e.target.value })}
               placeholder={isZh ? "自动流程通知" : "Workflow Notification"}
-              className="text-xs"
+              className="sm:text-xs"
             />
           </div>
           <div className="space-y-1">
@@ -532,7 +558,7 @@ export function WorkflowStepInspector({
               onFocus={() => setActiveFieldKey("message")}
               onChange={(e) => onUpdateConfig({ message: e.target.value })}
               placeholder="{{steps.ai_summary.assistant_output}}"
-              className="font-mono text-xs"
+              className="font-mono sm:text-xs"
             />
           </div>
         </div>
@@ -548,7 +574,7 @@ export function WorkflowStepInspector({
               onFocus={() => setActiveFieldKey("title")}
               onChange={(e) => onUpdateConfig({ title: e.target.value })}
               placeholder={isZh ? "确认执行敏感操作" : "Approve Automated Action"}
-              className="text-xs"
+              className="sm:text-xs"
             />
           </div>
           <div className="space-y-1">
@@ -559,7 +585,7 @@ export function WorkflowStepInspector({
               onFocus={() => setActiveFieldKey("summary")}
               onChange={(e) => onUpdateConfig({ summary: e.target.value })}
               placeholder="{{trigger}}"
-              className="font-mono text-xs"
+              className="font-mono sm:text-xs"
             />
           </div>
         </div>
@@ -567,9 +593,9 @@ export function WorkflowStepInspector({
 
       {/* HTTP WEBHOOK CONFIG */}
       {step.type === "http_webhook" && (
-        <div className="space-y-3 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3">
-          <div className="grid grid-cols-3 gap-2">
-            <div className="space-y-1">
+        <div className="min-w-0 space-y-3 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <div className="min-w-0 space-y-1">
               <ToneLabel>{isZh ? "方法" : "Method"}</ToneLabel>
               <ToneSelect
                 value={String(cfg.method || "POST")}
@@ -582,14 +608,14 @@ export function WorkflowStepInspector({
                 ]}
               />
             </div>
-            <div className="col-span-2 space-y-1">
+            <div className="min-w-0 space-y-1 sm:col-span-2">
               <ToneLabel>{isZh ? "目标 URL" : "Target URL"}</ToneLabel>
               <ToneInput
                 value={String(cfg.url ?? "")}
                 onFocus={() => setActiveFieldKey("url")}
                 onChange={(e) => onUpdateConfig({ url: e.target.value })}
                 placeholder="https://hooks.example.com/events"
-                className="font-mono text-xs"
+                className="font-mono sm:text-xs"
               />
             </div>
           </div>
@@ -597,20 +623,44 @@ export function WorkflowStepInspector({
           <div className="space-y-1.5">
             <ToneLabel>{isZh ? "自定义请求头 (Headers)" : "Custom Headers"}</ToneLabel>
             {Object.entries(headersMap).map(([hk, hv]) => (
-              <div key={hk} className="flex items-center gap-1.5">
-                <span className="w-28 shrink-0 truncate rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-surface)] px-2 py-1 font-mono text-xs">
-                  {hk}
-                </span>
-                <ToneInput
-                  value={String(hv)}
-                  onChange={(e) =>
-                    onUpdateConfig({ headers: { ...headersMap, [hk]: e.target.value } })
-                  }
-                  className="font-mono text-xs"
-                />
+              <div
+                key={hk}
+                className="flex flex-col gap-1.5 rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-surface)]/70 p-2 sm:flex-row sm:items-center sm:bg-transparent sm:p-0"
+              >
+                <div className="flex min-w-0 items-center justify-between gap-1.5 sm:w-28 sm:shrink-0">
+                  <span className="min-w-0 truncate rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-surface)] px-2 py-1 font-mono text-xs">
+                    {hk}
+                  </span>
+                  <ToneButton
+                    size="icon-sm"
+                    variant="ghost"
+                    className="shrink-0 sm:hidden"
+                    aria-label={isZh ? "移除请求头" : "Remove header"}
+                    onClick={() => {
+                      const next = { ...headersMap };
+                      delete next[hk];
+                      onUpdateConfig({ headers: next });
+                    }}
+                  >
+                    <Trash2
+                      className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
+                      strokeWidth={TONE_ICON_STROKE}
+                    />
+                  </ToneButton>
+                </div>
+                <div className="min-w-0 flex-1">
+                  <ToneInput
+                    value={String(hv)}
+                    onChange={(e) =>
+                      onUpdateConfig({ headers: { ...headersMap, [hk]: e.target.value } })
+                    }
+                    className="font-mono sm:text-xs"
+                  />
+                </div>
                 <ToneButton
                   size="icon-sm"
                   variant="ghost"
+                  className="hidden shrink-0 sm:inline-flex"
                   aria-label={isZh ? "移除请求头" : "Remove header"}
                   onClick={() => {
                     const next = { ...headersMap };
@@ -625,22 +675,24 @@ export function WorkflowStepInspector({
                 </ToneButton>
               </div>
             ))}
-            <div className="flex gap-1.5">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
               <ToneInput
                 value={newHeaderKey}
                 onChange={(e) => setNewHeaderKey(e.target.value)}
                 placeholder="X-Custom-Header"
-                className="font-mono text-xs"
+                className="font-mono sm:text-xs"
               />
               <ToneInput
                 value={newHeaderVal}
                 onChange={(e) => setNewHeaderVal(e.target.value)}
                 placeholder="value"
-                className="font-mono text-xs"
+                className="font-mono sm:text-xs"
               />
               <ToneButton
                 size="sm"
                 variant="secondary"
+                className="min-h-[44px] shrink-0 sm:min-h-0"
+                aria-label={isZh ? "添加请求头" : "Add header"}
                 onClick={() => {
                   if (!newHeaderKey.trim()) return;
                   onUpdateConfig({
@@ -672,7 +724,7 @@ export function WorkflowStepInspector({
                   setWebhookBodyErr(err instanceof Error ? err.message : "Invalid JSON");
                 }
               }}
-              className="font-mono text-xs"
+              className="font-mono sm:text-xs"
             />
             {webhookBodyErr && (
               <ToneAlert
@@ -689,8 +741,8 @@ export function WorkflowStepInspector({
       )}
 
       {/* RETRY POLICY */}
-      <div className="grid grid-cols-2 gap-2.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3">
-        <div className="space-y-1">
+      <div className="grid grid-cols-1 gap-2.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3 sm:grid-cols-2">
+        <div className="min-w-0 space-y-1">
           <ToneLabel>{isZh ? "失败重试次数" : "Max Retries"}</ToneLabel>
           <ToneInput
             type="number"
@@ -702,7 +754,7 @@ export function WorkflowStepInspector({
                 max_retries: Math.min(5, Math.max(0, Number(e.target.value) || 0)),
               })
             }
-            className="font-mono text-xs tone-tabular"
+            className="font-mono tone-tabular sm:text-xs"
           />
         </div>
         <div className="space-y-1">
@@ -717,7 +769,7 @@ export function WorkflowStepInspector({
                 retry_backoff_ms: Math.max(0, Number(e.target.value) || 0),
               })
             }
-            className="font-mono text-xs tone-tabular"
+            className="font-mono tone-tabular sm:text-xs"
           />
         </div>
       </div>

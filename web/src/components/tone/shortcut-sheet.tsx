@@ -153,7 +153,7 @@ export function ToneShortcutSheet({
           placeholder={isZh ? "搜索快捷键或动作..." : "Filter shortcuts..."}
         />
 
-        <div className="tone-scrollbar max-h-[340px] space-y-4 overflow-y-auto pe-1">
+        <div className="tone-scrollbar max-h-[min(340px,calc(60dvh-var(--tone-keyboard-inset)))] space-y-4 overflow-y-auto pe-1">
           {grouped.length === 0 ? (
             <div
               style={{ fontSize: "var(--tone-text-sm)" }}
@@ -176,11 +176,11 @@ export function ToneShortcutSheet({
                     return (
                       <div
                         key={item.id}
-                        className="flex items-center justify-between gap-3 px-3 py-2"
+                        className="flex min-w-0 items-center justify-between gap-3 px-3 py-2.5"
                       >
                         <span
                           style={{ fontSize: "var(--tone-text-caption)" }}
-                          className="text-[var(--tone-ink)]"
+                          className="min-w-0 flex-1 break-words text-[var(--tone-ink)]"
                         >
                           {item.label}
                         </span>

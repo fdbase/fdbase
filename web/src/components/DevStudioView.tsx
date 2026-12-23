@@ -32,7 +32,6 @@ import { ToneField } from "@/components/ui/field";
 import { ToneSlideToConfirm } from "@/components/ui/glass";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
-import { ToneListCell } from "@/components/ui/list-cell";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSpinner } from "@/components/ui/spinner";
 import { type ToneTabItem, ToneTabs } from "@/components/ui/tabs";
@@ -501,7 +500,7 @@ export function DevStudioView({
   }
 
   return (
-    <div className="space-y-5">
+    <div className="min-w-0 max-w-full space-y-5">
       <TonePageHeader
         title={t("nav.devStudio")}
         bordered={false}
@@ -519,17 +518,16 @@ export function DevStudioView({
         }
       />
 
-      <div className="-mx-1 overflow-x-auto px-1 pb-1">
-        <div className="min-w-max">
-          <ToneTabs
-            aria-label={t("nav.devStudio")}
-            size="sm"
-            items={tabOptions}
-            value={tab}
-            onChange={setTab}
-            locale={toneLocale}
-          />
-        </div>
+      <div className="tone-no-scrollbar min-w-0 max-w-full overflow-x-auto pb-1">
+        <ToneTabs
+          aria-label={t("nav.devStudio")}
+          size="sm"
+          items={tabOptions}
+          value={tab}
+          onChange={setTab}
+          locale={toneLocale}
+          rootClassName="max-w-full"
+        />
       </div>
 
       {error && (
@@ -660,12 +658,13 @@ export function DevStudioView({
                         app.upstream_url || null,
                       ].filter(Boolean);
                       return (
-                        <ToneListCell
+                        <div
                           key={app.id}
-                          showChevron={false}
-                          title={
-                            <span className="inline-flex flex-wrap items-center gap-2">
-                              <span className="text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
+                          className="flex flex-col gap-3 p-3.5 sm:flex-row sm:items-center sm:justify-between"
+                        >
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="break-words text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
                                 {app.name}
                               </span>
                               <ToneBadge tone="neutral" className="tone-tabular font-mono">
@@ -690,125 +689,126 @@ export function DevStudioView({
                               <span className="text-[length:var(--tone-text-xs)] font-normal text-[var(--tone-ink-muted)]">
                                 {t(appKindLabelKey(app.kind))}
                               </span>
-                            </span>
-                          }
-                          description={
-                            <span className="font-sans tone-tabular text-[length:var(--tone-text-xs)]">
+                            </div>
+                            <p className="break-all font-sans tone-tabular text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)] sm:truncate">
                               {metaParts.join(" · ")}
-                            </span>
-                          }
-                          trailing={
-                            <span className="inline-flex flex-wrap items-center justify-end gap-1.5">
-                              {app.kind === "view_app" ? (
-                                <ToneButton
-                                  variant="secondary"
-                                  size="xs"
-                                  onClick={() => {
-                                    setEditingL1App(app);
-                                    document
-                                      .getElementById("l1-block-composer")
-                                      ?.scrollIntoView({ behavior: "smooth", block: "start" });
-                                  }}
-                                >
-                                  <LayoutGrid
-                                    className="h-3.5 w-3.5"
-                                    strokeWidth={TONE_ICON_STROKE}
-                                    absoluteStrokeWidth
-                                  />
-                                  {tOps("ops.devStudio.l1.editBlocks")}
-                                </ToneButton>
-                              ) : (
-                                <ToneButton
-                                  variant="secondary"
-                                  size="xs"
-                                  onClick={() => {
-                                    setWorkbenchMode(
-                                      app.kind === "container" || app.kind === "container_fullstack"
-                                        ? "l3"
-                                        : "l2",
-                                    );
-                                    setWorkbenchTarget(app);
-                                  }}
-                                >
-                                  <Terminal
-                                    className="h-3.5 w-3.5"
-                                    strokeWidth={TONE_ICON_STROKE}
-                                    absoluteStrokeWidth
-                                  />
-                                  {t("devStudio.apps.workbenchBtn")}
-                                </ToneButton>
-                              )}
+                            </p>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5 sm:shrink-0 sm:justify-end">
+                            {app.kind === "view_app" ? (
                               <ToneButton
                                 variant="secondary"
                                 size="xs"
+                                className="tone-touch-target"
                                 onClick={() => {
-                                  setPublishError(null);
-                                  setPublishTarget(app);
-                                  setPublishManifestDraft(undefined);
-                                  setPublishVersion(
-                                    hasRelease ? nextSemver(currentVer) : currentVer,
-                                  );
-                                  setPublishNotes("");
+                                  setEditingL1App(app);
+                                  document
+                                    .getElementById("l1-block-composer")
+                                    ?.scrollIntoView({ behavior: "smooth", block: "start" });
                                 }}
                               >
-                                <Upload
+                                <LayoutGrid
                                   className="h-3.5 w-3.5"
                                   strokeWidth={TONE_ICON_STROKE}
                                   absoluteStrokeWidth
                                 />
-                                {t("devStudio.apps.publishBtn")}
+                                {tOps("ops.devStudio.l1.editBlocks")}
                               </ToneButton>
+                            ) : (
                               <ToneButton
-                                variant="ghost"
+                                variant="secondary"
                                 size="xs"
-                                onClick={() => void openReleasesModal(app)}
+                                className="tone-touch-target"
+                                onClick={() => {
+                                  setWorkbenchMode(
+                                    app.kind === "container" || app.kind === "container_fullstack"
+                                      ? "l3"
+                                      : "l2",
+                                  );
+                                  setWorkbenchTarget(app);
+                                }}
                               >
-                                <History
+                                <Terminal
                                   className="h-3.5 w-3.5"
                                   strokeWidth={TONE_ICON_STROKE}
                                   absoluteStrokeWidth
                                 />
-                                {isZh ? "版本历史" : "Releases"}
+                                {t("devStudio.apps.workbenchBtn")}
                               </ToneButton>
-                              <ToneTooltip
-                                content={
-                                  canRollback
-                                    ? t("devStudio.apps.rollbackBtn")
-                                    : t("devStudio.apps.rollbackNoHistory")
-                                }
-                              >
-                                <span className="inline-flex">
-                                  <ToneButton
-                                    variant="ghost"
-                                    size="xs"
-                                    loading={isRollingBack}
-                                    disabled={!canRollback || Boolean(rollingBackId)}
-                                    onClick={() => setRollbackTarget(app)}
-                                  >
-                                    <RotateCcw
-                                      className="h-3.5 w-3.5"
-                                      strokeWidth={TONE_ICON_STROKE}
-                                      absoluteStrokeWidth
-                                    />
-                                    {t("devStudio.apps.rollbackBtn")}
-                                  </ToneButton>
-                                </span>
-                              </ToneTooltip>
-                              <ToneButton
-                                variant="ghost"
-                                size="xs"
-                                onClick={() => setDeleteAppTarget(app)}
-                                aria-label={isZh ? "删除应用" : "Delete App"}
-                              >
-                                <Trash2
-                                  className="h-3.5 w-3.5 text-[var(--tone-danger)]"
-                                  strokeWidth={TONE_ICON_STROKE}
-                                  absoluteStrokeWidth
-                                />
-                              </ToneButton>
-                            </span>
-                          }
-                        />
+                            )}
+                            <ToneButton
+                              variant="secondary"
+                              size="xs"
+                              className="tone-touch-target"
+                              onClick={() => {
+                                setPublishError(null);
+                                setPublishTarget(app);
+                                setPublishManifestDraft(undefined);
+                                setPublishVersion(hasRelease ? nextSemver(currentVer) : currentVer);
+                                setPublishNotes("");
+                              }}
+                            >
+                              <Upload
+                                className="h-3.5 w-3.5"
+                                strokeWidth={TONE_ICON_STROKE}
+                                absoluteStrokeWidth
+                              />
+                              {t("devStudio.apps.publishBtn")}
+                            </ToneButton>
+                            <ToneButton
+                              variant="ghost"
+                              size="xs"
+                              className="tone-touch-target"
+                              onClick={() => void openReleasesModal(app)}
+                            >
+                              <History
+                                className="h-3.5 w-3.5"
+                                strokeWidth={TONE_ICON_STROKE}
+                                absoluteStrokeWidth
+                              />
+                              {isZh ? "版本历史" : "Releases"}
+                            </ToneButton>
+                            <ToneTooltip
+                              content={
+                                canRollback
+                                  ? t("devStudio.apps.rollbackBtn")
+                                  : t("devStudio.apps.rollbackNoHistory")
+                              }
+                            >
+                              <span className="inline-flex">
+                                <ToneButton
+                                  variant="ghost"
+                                  size="xs"
+                                  className="tone-touch-target"
+                                  loading={isRollingBack}
+                                  disabled={!canRollback || Boolean(rollingBackId)}
+                                  onClick={() => setRollbackTarget(app)}
+                                >
+                                  <RotateCcw
+                                    className="h-3.5 w-3.5"
+                                    strokeWidth={TONE_ICON_STROKE}
+                                    absoluteStrokeWidth
+                                  />
+                                  {t("devStudio.apps.rollbackBtn")}
+                                </ToneButton>
+                              </span>
+                            </ToneTooltip>
+                            <ToneButton
+                              variant="ghost"
+                              size="icon-sm"
+                              className="tone-touch-target"
+                              onClick={() => setDeleteAppTarget(app)}
+                              aria-label={isZh ? "删除应用" : "Delete App"}
+                            >
+                              <Trash2
+                                className="h-3.5 w-3.5 text-[var(--tone-danger)]"
+                                strokeWidth={TONE_ICON_STROKE}
+                                absoluteStrokeWidth
+                              />
+                            </ToneButton>
+                          </div>
+                        </div>
                       );
                     })}
                   </div>
@@ -1155,10 +1155,10 @@ export function DevStudioView({
               return (
                 <div
                   key={rel.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3"
+                  className="flex flex-col gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3 sm:flex-row sm:items-center sm:justify-between"
                 >
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="flex items-center gap-2">
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="font-mono text-xs font-semibold text-[var(--tone-ink)]">
                         {rel.version}
                       </span>
@@ -1167,9 +1167,11 @@ export function DevStudioView({
                       </ToneBadge>
                     </div>
                     {rel.notes && (
-                      <p className="text-sm text-[var(--tone-ink-muted)]">{rel.notes}</p>
+                      <p className="break-words text-sm text-[var(--tone-ink-muted)]">
+                        {rel.notes}
+                      </p>
                     )}
-                    <p className="tone-tabular font-mono text-sm text-[var(--tone-ink-muted)]">
+                    <p className="tone-tabular break-all font-mono text-sm text-[var(--tone-ink-muted)]">
                       {new Date(rel.created_at).toLocaleString()}
                       {rel.artifact_sha256 ? ` · sha256:${rel.artifact_sha256.slice(0, 12)}` : ""}
                     </p>
@@ -1178,6 +1180,7 @@ export function DevStudioView({
                     <ToneButton
                       size="xs"
                       variant="secondary"
+                      className="tone-touch-target shrink-0 self-start sm:self-center"
                       loading={rollingBackId === releasesTarget.id}
                       onClick={() => void handleRollbackToVersion(releasesTarget, rel.version)}
                     >

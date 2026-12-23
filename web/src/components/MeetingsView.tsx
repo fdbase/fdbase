@@ -1004,7 +1004,7 @@ export function MeetingsView({
     : "";
 
   return (
-    <div className="space-y-4 pb-24 lg:pb-6">
+    <div className="min-w-0 max-w-full space-y-4">
       <TonePageHeader
         title={t("nav.meetings")}
         status={
@@ -1015,8 +1015,12 @@ export function MeetingsView({
           ) : undefined
         }
         actions={
-          <>
-            <ToneToolbar ariaLabel={t("nav.meetings")} locale={toneLocale}>
+          <div className="flex max-w-full flex-wrap items-center gap-1.5 sm:gap-2">
+            <ToneToolbar
+              ariaLabel={t("nav.meetings")}
+              locale={toneLocale}
+              className="max-w-full flex-wrap"
+            >
               <ToneToolbarButton
                 onClick={() => {
                   setModalsMounted(true);
@@ -1098,18 +1102,18 @@ export function MeetingsView({
                 />
               </ToneButton>
             </ToneTooltip>
-          </>
+          </div>
         }
       />
 
       {/* Filter Strip */}
       <div
         className={toneCn(
-          "flex flex-wrap items-center gap-2.5",
+          "flex min-w-0 max-w-full flex-wrap items-center gap-2 sm:gap-2.5",
           mobileDetailOpen && selectedMeeting && "hidden lg:flex",
         )}
       >
-        <div className="w-48 max-w-full lg:hidden">
+        <div className="min-w-0 flex-1 basis-[140px] sm:w-48 sm:flex-none lg:hidden">
           <ToneSelect
             size="sm"
             value={activeSpaceSlug}
@@ -1119,7 +1123,7 @@ export function MeetingsView({
             disabled={spaceOptions.length === 0}
           />
         </div>
-        <div className="w-60 max-w-full">
+        <div className="min-w-0 flex-1 basis-[180px] sm:w-60 sm:flex-none">
           <ToneInput
             size="sm"
             clearable
@@ -1301,7 +1305,10 @@ export function MeetingsView({
                       </span>
                     }
                     onClick={() => handleSelectMeeting(meeting)}
-                    className={toneCn(selected && "bg-[var(--tone-bg-selected)]")}
+                    className={toneCn(
+                      "min-h-12 md:min-h-0",
+                      selected && "bg-[var(--tone-bg-selected)]",
+                    )}
                   />
                 );
               })
@@ -1313,8 +1320,8 @@ export function MeetingsView({
         <ToneCard
           radius="lg"
           className={toneCn(
-            "min-h-[520px] overflow-hidden lg:col-span-9",
-            !mobileDetailOpen && selectedMeeting ? "hidden lg:block" : "block",
+            "min-h-[520px] min-w-0 max-w-full overflow-hidden lg:col-span-9",
+            mobileDetailOpen && selectedMeeting ? "block" : "hidden lg:block",
           )}
         >
           {!selectedMeeting ? (
@@ -1329,24 +1336,27 @@ export function MeetingsView({
           ) : (
             <div className="flex h-full flex-col">
               {/* Sticky Meeting Header + Audio Bar */}
-              <div className="sticky top-0 z-10 space-y-3 border-b border-[var(--tone-border)] bg-[var(--tone-bg-surface)] px-4 py-3.5 sm:px-5">
+              <div className="sticky top-0 z-10 min-w-0 max-w-full space-y-3 border-b border-[var(--tone-border)] bg-[var(--tone-bg-surface)] px-3.5 py-3 sm:px-5 sm:py-3.5">
+                <div className="flex items-center justify-between gap-2 border-b border-[var(--tone-border-subtle)] pb-2 lg:hidden">
+                  <ToneButton
+                    variant="ghost"
+                    size="sm"
+                    className="tone-touch-target -ml-1.5 min-h-11 shrink-0 gap-1.5 px-2"
+                    aria-label={td("meetings.ext.backToList")}
+                    onClick={() => setMobileDetailOpen(false)}
+                  >
+                    <ArrowLeft
+                      aria-hidden="true"
+                      className="h-4 w-4 shrink-0"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                    <span>{toneLocale === "zh" ? "返回列表" : td("meetings.ext.backToList")}</span>
+                  </ToneButton>
+                </div>
                 <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between">
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex min-w-0 items-center gap-2">
-                      <ToneButton
-                        variant="ghost"
-                        size="icon-sm"
-                        className="tone-touch-target shrink-0 lg:hidden"
-                        aria-label={td("meetings.ext.backToList")}
-                        onClick={() => setMobileDetailOpen(false)}
-                      >
-                        <ArrowLeft
-                          aria-hidden="true"
-                          className="h-4 w-4"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                        />
-                      </ToneButton>
                       <h2 className="min-w-0 flex-1 truncate text-[length:var(--tone-text-lg)] font-semibold text-[var(--tone-ink)]">
                         {selectedMeeting.title}
                       </h2>
@@ -1468,28 +1478,30 @@ export function MeetingsView({
 
                 {/* Synchronized Audio Player */}
                 {audioUrl && (
-                  <ToneAudioPlayer
-                    key={audioUrl}
-                    playerRef={audioPlayerRef}
-                    src={audioUrl}
-                    duration={selectedMeeting.duration_sec || undefined}
-                    playbackRates={[0.75, 1, 1.25, 1.5, 2]}
-                    size="sm"
-                    tone="primary"
-                    showSkipControls
-                    showDurationInCompact
-                    showMute
-                    chapterMarkers={chapterMarkers}
-                    skipSilence={skipSilence}
-                    onSkipSilenceChange={setSkipSilence}
-                    silenceRanges={silenceRanges}
-                    initialSeekSeconds={initialSeekSeconds}
-                    onTimeUpdate={setAudioTimeSec}
-                    onPlayChange={setAudioPlaying}
-                    locale={toneLocale}
-                    aria-label={td("meetings.ext.audioPlayback")}
-                    className="border-0 bg-[var(--tone-bg-subtle)] shadow-none"
-                  />
+                  <div className="min-w-0 max-w-full">
+                    <ToneAudioPlayer
+                      key={audioUrl}
+                      playerRef={audioPlayerRef}
+                      src={audioUrl}
+                      duration={selectedMeeting.duration_sec || undefined}
+                      playbackRates={[0.75, 1, 1.25, 1.5, 2]}
+                      size="sm"
+                      tone="primary"
+                      showSkipControls
+                      showDurationInCompact
+                      showMute
+                      chapterMarkers={chapterMarkers}
+                      skipSilence={skipSilence}
+                      onSkipSilenceChange={setSkipSilence}
+                      silenceRanges={silenceRanges}
+                      initialSeekSeconds={initialSeekSeconds}
+                      onTimeUpdate={setAudioTimeSec}
+                      onPlayChange={setAudioPlaying}
+                      locale={toneLocale}
+                      aria-label={td("meetings.ext.audioPlayback")}
+                      className="max-w-full border-0 bg-[var(--tone-bg-subtle)] shadow-none"
+                    />
+                  </div>
                 )}
 
                 {/* Async Pipeline / Audio-Only / Error Banner */}

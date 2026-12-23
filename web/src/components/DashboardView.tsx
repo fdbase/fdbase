@@ -201,7 +201,7 @@ function ProportionList({
   }));
 
   return (
-    <ToneCard className="p-4">
+    <ToneCard className="min-w-0 max-w-full overflow-hidden p-3.5 sm:p-4">
       <ToneBreakdownBar
         title={title}
         segments={segments}
@@ -211,6 +211,7 @@ function ProportionList({
         showPercent
         ariaLabel={title}
         locale={toneLocale}
+        className="min-w-0 max-w-full [&_button]:min-w-0 [&_button]:max-w-full"
         onSelect={
           onRowClick
             ? (seg) => {
@@ -867,20 +868,23 @@ export function DashboardView({
   const showErrorEmptyState = Boolean(error && !overview && !loading);
 
   return (
-    <div className="min-w-0 space-y-6">
+    <div className="min-w-0 space-y-6 overflow-x-clip">
       <TonePageHeader
         title={t("nav.dashboard")}
         actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <ToneSegmentedControl
-              aria-label={t("dashboard.periodAria")}
-              size="sm"
-              options={periodOptions}
-              value={period}
-              onChange={setPeriod}
-            />
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+            <div className="w-full max-w-full overflow-x-auto pb-0.5 sm:w-auto">
+              <ToneSegmentedControl
+                aria-label={t("dashboard.periodAria")}
+                size="sm"
+                options={periodOptions}
+                value={period}
+                onChange={setPeriod}
+                className="w-max"
+              />
+            </div>
             {spaces.length > 0 && (
-              <div className="w-36">
+              <div className="min-w-[140px] flex-1 sm:w-36 sm:flex-none">
                 <ToneSelect
                   size="sm"
                   value={spaceFilter}
@@ -890,7 +894,7 @@ export function DashboardView({
                 />
               </div>
             )}
-            <div className="w-28">
+            <div className="min-w-[116px] shrink-0 sm:w-28">
               <ToneSelect
                 size="sm"
                 value={activeCurrency}
@@ -900,7 +904,12 @@ export function DashboardView({
               />
             </div>
             <ToneTooltip content={isZh ? "导出 Markdown 简报" : "Export Markdown brief"}>
-              <ToneButton variant="secondary" size="sm" onClick={handleExportMarkdown}>
+              <ToneButton
+                variant="secondary"
+                size="sm"
+                className="min-h-[44px] sm:min-h-0"
+                onClick={handleExportMarkdown}
+              >
                 <Download
                   aria-hidden="true"
                   className="h-3.5 w-3.5"
@@ -910,7 +919,12 @@ export function DashboardView({
                 <span className="hidden sm:inline">{isZh ? "导出" : "Export"}</span>
               </ToneButton>
             </ToneTooltip>
-            <ToneButton variant="secondary" size="sm" onClick={() => openPinDialogForEdit()}>
+            <ToneButton
+              variant="secondary"
+              size="sm"
+              className="min-h-[44px] sm:min-h-0"
+              onClick={() => openPinDialogForEdit()}
+            >
               <Plus
                 aria-hidden="true"
                 className="h-3.5 w-3.5"
@@ -1010,7 +1024,7 @@ export function DashboardView({
               </ToneButton>
             </div>
 
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4">
               <ToneKpiCard
                 label={t("dashboard.impact.docs")}
                 value={impact.documents_processed}
@@ -1020,6 +1034,7 @@ export function DashboardView({
                 sparkline={sparkDocs}
                 loading={isInitialLoading}
                 locale={toneLocale}
+                className="min-w-0 overflow-hidden p-3 sm:p-[var(--tone-card-p)] max-sm:[&_svg[width='96']]:hidden"
                 onClick={() => openAuditDrilldown("impact")}
                 icon={
                   <FileCheck2
@@ -1039,6 +1054,7 @@ export function DashboardView({
                 sparkline={sparkSec}
                 loading={isInitialLoading}
                 locale={toneLocale}
+                className="min-w-0 overflow-hidden p-3 sm:p-[var(--tone-card-p)] max-sm:[&_svg[width='96']]:hidden"
                 onClick={() => openAuditDrilldown("security")}
                 icon={
                   <ShieldAlert
@@ -1068,6 +1084,7 @@ export function DashboardView({
                 sparkline={sparkApprovals}
                 loading={isInitialLoading}
                 locale={toneLocale}
+                className="min-w-0 overflow-hidden p-3 sm:p-[var(--tone-card-p)] max-sm:[&_svg[width='96']]:hidden"
                 status={
                   impact.pending_approvals > 0 ? (
                     <ToneBadge tone="warning" className="tone-tabular shrink-0 whitespace-nowrap">
@@ -1097,6 +1114,7 @@ export function DashboardView({
                 comparison={hoursDelta ? comparisonLabel : undefined}
                 loading={isInitialLoading}
                 locale={toneLocale}
+                className="min-w-0 overflow-hidden p-3 sm:p-[var(--tone-card-p)]"
                 onClick={() => openAuditDrilldown("impact")}
                 icon={
                   <Clock
@@ -1126,7 +1144,7 @@ export function DashboardView({
               </span>
             </div>
 
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4">
               <ToneKpiCard
                 label={t("dashboard.cost.total")}
                 value={fmtDisplayCents(cost.total_cost_cents)}
@@ -1136,6 +1154,7 @@ export function DashboardView({
                 sparkline={sparkCost}
                 loading={isInitialLoading}
                 locale={toneLocale}
+                className="min-w-0 overflow-hidden p-3 sm:p-[var(--tone-card-p)] max-sm:[&_svg[width='96']]:hidden"
                 onClick={() => onNavigateUri?.("#/settings?tab=routing")}
                 icon={
                   <Wallet
@@ -1163,6 +1182,7 @@ export function DashboardView({
                 sparkline={sparkSaved}
                 loading={isInitialLoading}
                 locale={toneLocale}
+                className="min-w-0 overflow-hidden p-3 sm:p-[var(--tone-card-p)] max-sm:[&_svg[width='96']]:hidden"
                 onClick={() => onNavigateUri?.("#/settings?tab=gateway")}
                 icon={
                   <Coins
@@ -1182,10 +1202,11 @@ export function DashboardView({
                 animateNumber={hasUsage}
                 loading={isInitialLoading}
                 locale={toneLocale}
+                className="min-w-0 overflow-hidden p-3 sm:p-[var(--tone-card-p)]"
                 onClick={() => onNavigateUri?.("#/settings?tab=routing")}
                 footer={
                   hasUsage ? (
-                    <div className="flex items-center justify-between gap-3">
+                    <div className="flex min-w-0 items-center gap-2 sm:justify-between sm:gap-3">
                       <ToneProgressRing
                         value={localPct}
                         max={100}
@@ -1194,11 +1215,11 @@ export function DashboardView({
                         label={`${t("dashboard.cost.localShare")} ${localPct}%`}
                         locale={toneLocale}
                       />
-                      <div className="tone-tabular flex flex-1 items-center justify-between gap-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                        <span>
+                      <div className="tone-tabular flex min-w-0 flex-1 flex-col gap-0.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] sm:flex-row sm:items-center sm:justify-between sm:gap-2">
+                        <span className="truncate">
                           {t("dashboard.cost.localShare")} {localPct}%
                         </span>
-                        <span>
+                        <span className="truncate">
                           {t("dashboard.cost.cloudShare")} {100 - localPct}%
                         </span>
                       </div>
@@ -1215,6 +1236,7 @@ export function DashboardView({
                 sparkline={sparkSec}
                 loading={isInitialLoading}
                 locale={toneLocale}
+                className="min-w-0 overflow-hidden p-3 sm:p-[var(--tone-card-p)] max-sm:[&_svg[width='96']]:hidden"
                 onClick={() => openAuditDrilldown("security")}
                 icon={
                   <ShieldCheck
@@ -1227,7 +1249,7 @@ export function DashboardView({
               />
             </div>
 
-            <div className="grid items-start gap-4 lg:grid-cols-2">
+            <div className="grid min-w-0 items-start gap-4 lg:grid-cols-2">
               <ProportionList
                 title={t("dashboard.cost.bySpace")}
                 rows={spaceBarRows}
@@ -1296,7 +1318,7 @@ export function DashboardView({
             />
             <span>{tOps("ops.dashboard.widgetsTitle")}</span>
           </div>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {widgets.map((widget, idx) => {
               const cfg = widget.config_json ?? {};
               const title =
@@ -1323,7 +1345,10 @@ export function DashboardView({
                       t("dashboard.widget.openLink"));
 
               return (
-                <ToneCard key={widget.id} className="flex flex-col justify-between gap-3 p-3.5">
+                <ToneCard
+                  key={widget.id}
+                  className="flex min-w-0 flex-col justify-between gap-3 overflow-hidden p-3.5"
+                >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
@@ -1471,6 +1496,7 @@ export function DashboardView({
             <ToneButton
               variant="secondary"
               size="sm"
+              className="min-h-[44px] sm:min-h-0"
               disabled={savingPin}
               onClick={() => setPinDialogOpen(false)}
             >
@@ -1479,6 +1505,7 @@ export function DashboardView({
             <ToneButton
               variant="primary"
               size="sm"
+              className="min-h-[44px] sm:min-h-0"
               loading={savingPin}
               disabled={!pinTitle.trim()}
               onClick={() => void handleSavePinWidget()}

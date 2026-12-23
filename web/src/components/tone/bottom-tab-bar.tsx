@@ -120,7 +120,7 @@ export function ToneBottomTabBar({
         className={toneCn(
           positionClass,
           vtTabBarClass,
-          "pointer-events-none isolate flex w-full justify-center pt-1.5 pl-[max(12px,var(--tone-safe-left))] pr-[max(12px,var(--tone-safe-right))] pb-[max(10px,var(--tone-safe-bottom))]",
+          "pointer-events-none isolate flex w-full justify-center pt-1.5 pl-[max(12px,var(--tone-safe-left))] pr-[max(12px,var(--tone-safe-right))] pb-[max(10px,calc(var(--tone-safe-bottom)+6px))]",
           className,
         )}
       >
@@ -194,7 +194,7 @@ export function ToneBottomTabBar({
                       )}
                     </span>
                     <span
-                      style={{ fontSize: "var(--tone-text-sm)" }}
+                      style={{ fontSize: "var(--tone-text-xs)" }}
                       className={`relative z-10 max-w-full truncate leading-tight ${
                         active ? "font-semibold" : "font-medium"
                       }`}

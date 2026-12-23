@@ -519,28 +519,28 @@ export function PluginCenterTab({
   const summary = catalog?.summary;
 
   return (
-    <div className="space-y-5">
+    <div className="min-w-0 max-w-full space-y-5">
       {/* Summary Strip + Action Bar */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="space-y-1">
+      <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0 space-y-1">
           <p className="tn-prose-cjk text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
             {tData("ext.center.subtitle")}
           </p>
           {summary && (
-            <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
-              <ToneBadge tone="neutral" className="tone-tabular">
+            <div className="grid grid-cols-2 gap-1.5 pt-0.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)] sm:flex sm:flex-wrap sm:items-center sm:gap-2">
+              <ToneBadge tone="neutral" className="tone-tabular justify-center sm:justify-start">
                 {tData("ext.center.metricModules")}: {summary.modules_count ?? 0}
               </ToneBadge>
-              <ToneBadge tone="neutral" className="tone-tabular">
+              <ToneBadge tone="neutral" className="tone-tabular justify-center sm:justify-start">
                 {tData("ext.center.metricChannels")}: {summary.channels_count ?? 0}
               </ToneBadge>
-              <ToneBadge tone="neutral" className="tone-tabular">
+              <ToneBadge tone="neutral" className="tone-tabular justify-center sm:justify-start">
                 {tData("ext.center.metricSkills")}: {summary.skills_count ?? 0}
               </ToneBadge>
-              <ToneBadge tone="neutral" className="tone-tabular">
+              <ToneBadge tone="neutral" className="tone-tabular justify-center sm:justify-start">
                 {tData("ext.center.metricMcp")}: {summary.mcp_servers_count ?? 0}
               </ToneBadge>
-              <ToneBadge tone="neutral" className="tone-tabular">
+              <ToneBadge tone="neutral" className="tone-tabular justify-center sm:justify-start">
                 {tData("ext.center.metricPacks")}: {summary.packs_count ?? 0}
               </ToneBadge>
             </div>
@@ -574,13 +574,14 @@ export function PluginCenterTab({
       </div>
 
       {/* Category Filter Pills & Search */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex flex-wrap items-center gap-1.5">
+      <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {filterChips.map((chip) => (
             <ToneButton
               key={chip.id}
               variant={category === chip.id ? "secondary" : "ghost"}
               size="xs"
+              className="tone-touch-target"
               onClick={() => setCategory(chip.id)}
             >
               <span>{chip.label}</span>
@@ -627,7 +628,7 @@ export function PluginCenterTab({
       ) : filteredItems.length === 0 ? (
         <ToneEmptyState compact illustration="empty" title={tData("ext.center.emptyFilter")} />
       ) : (
-        <div className="grid gap-3 md:grid-cols-2">
+        <div className="grid min-w-0 gap-3 md:grid-cols-2">
           {filteredItems.map((item) => {
             const Icon = categoryIcon(item.category);
             const title = localizedTitle(item, toneLocale);
@@ -661,8 +662,8 @@ export function PluginCenterTab({
                       : t("common.disabled");
 
             return (
-              <ToneCard key={`${item.category}-${item.slug}-${item.id ?? ""}`}>
-                <ToneCardContent className="flex h-full flex-col justify-between gap-3 p-4">
+              <ToneCard key={`${item.category}-${item.slug}-${item.id ?? ""}`} className="min-w-0">
+                <ToneCardContent className="flex h-full min-w-0 flex-col justify-between gap-3 p-4">
                   <div className="space-y-2">
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-2">
@@ -930,8 +931,8 @@ export function PluginCenterTab({
               />
             </ToneField>
 
-            <div className="flex items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2">
-              <code className="min-w-0 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
+            <div className="flex min-w-0 max-w-full items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2">
+              <code className="min-w-0 flex-1 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
                 {getWsEndpoint(configSlug.trim() || configTarget.slug)}
               </code>
               <ToneCopyButton
@@ -940,6 +941,7 @@ export function PluginCenterTab({
                 copiedLabel={t("settings.ops.copied")}
                 size="sm"
                 locale={toneLocale}
+                className="shrink-0"
               />
             </div>
           </div>
@@ -1175,8 +1177,8 @@ export function PluginCenterTab({
           </>
         }
       >
-        <div className="space-y-4">
-          <div className="grid gap-3 sm:grid-cols-3">
+        <div className="min-w-0 max-w-full space-y-4">
+          <div className="grid min-w-0 gap-3 sm:grid-cols-3">
             <ToneField
               controlId="scaffold-tpl"
               label={toneLocale === "zh" ? "扩展形态模板" : "Extension Template"}
@@ -1208,7 +1210,7 @@ export function PluginCenterTab({
                 id="scaffold-slug"
                 value={scaffoldSlug}
                 onChange={(e) => setScaffoldSlug(e.target.value)}
-                className="font-mono text-xs"
+                className="font-mono sm:text-xs"
               />
             </ToneField>
             <ToneField
@@ -1219,7 +1221,7 @@ export function PluginCenterTab({
                 id="scaffold-name"
                 value={scaffoldName}
                 onChange={(e) => setScaffoldName(e.target.value)}
-                className="text-xs"
+                className="sm:text-xs"
               />
             </ToneField>
           </div>
@@ -1231,14 +1233,14 @@ export function PluginCenterTab({
               id="scaffold-desc"
               value={scaffoldDesc}
               onChange={(e) => setScaffoldDesc(e.target.value)}
-              className="text-xs"
+              className="sm:text-xs"
             />
           </ToneField>
 
           {scaffoldResult && (
-            <div className="space-y-3 border-t border-[var(--tone-border-subtle)] pt-3">
+            <div className="min-w-0 max-w-full space-y-3 border-t border-[var(--tone-border-subtle)] pt-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <ToneBadge tone={scaffoldResult.validation.valid ? "success" : "destructive"}>
                     {scaffoldResult.validation.valid
                       ? toneLocale === "zh"
@@ -1259,14 +1261,15 @@ export function PluginCenterTab({
                 showLineNumbers={false}
                 maxHeight={240}
                 locale={toneLocale}
+                className="min-w-0 max-w-full"
               />
 
               {scaffoldResult.checklist?.length > 0 && (
-                <div className="rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3 text-xs">
+                <div className="min-w-0 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3 text-xs">
                   <p className="mb-1.5 font-semibold text-[var(--tone-ink)]">
                     {toneLocale === "zh" ? "合规上线检查清单" : "Conformance Checklist"}
                   </p>
-                  <ul className="list-disc space-y-1 pl-4 text-[var(--tone-ink-secondary)]">
+                  <ul className="list-disc space-y-1 break-words pl-4 text-[var(--tone-ink-secondary)]">
                     {scaffoldResult.checklist.map((item, idx) => (
                       <li key={idx}>{item}</li>
                     ))}

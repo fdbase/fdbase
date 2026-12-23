@@ -24,7 +24,6 @@ import { ToneInput } from "@/components/ui/input";
 import { ToneLabel } from "@/components/ui/label";
 import { ToneProgressRing } from "@/components/ui/progress-ring";
 import { ToneSelect } from "@/components/ui/select";
-import { ToneSeparator } from "@/components/ui/separator";
 import { ToneSheet } from "@/components/ui/sheet";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneSwitch } from "@/components/ui/switch";
@@ -248,14 +247,17 @@ export function SpacesView({
     targetDir: string;
   } | null>(null);
   const [uploadProgress, setUploadProgress] = useState<UploadProgressState | null>(null);
-  const [isDesktopLg, setIsDesktopLg] = useState(() =>
-    typeof window !== "undefined" ? window.matchMedia("(min-width: 1024px)").matches : true,
+  const [isDesktopMd, setIsDesktopMd] = useState(() =>
+    typeof window !== "undefined" ? window.matchMedia("(min-width: 768px)").matches : true,
+  );
+  const [mobilePane, setMobilePane] = useState<"tree" | "detail">(() =>
+    initialFilePath || normalizedInitialPanel ? "detail" : "tree",
   );
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const mq = window.matchMedia("(min-width: 1024px)");
-    const onChange = (e: MediaQueryListEvent) => setIsDesktopLg(e.matches);
+    const mq = window.matchMedia("(min-width: 768px)");
+    const onChange = (e: MediaQueryListEvent) => setIsDesktopMd(e.matches);
     mq.addEventListener("change", onChange);
     return () => mq.removeEventListener("change", onChange);
   }, []);
@@ -606,11 +608,12 @@ export function SpacesView({
 
   const openEntryDirect = useCallback(
     async (entry: KBTreeEntry) => {
-      setRightPanel("preview");
       if (entry.is_dir || entry.kind === "folder") {
         handleToggleDir(entry.rel_path);
         return;
       }
+      setRightPanel("preview");
+      setMobilePane("detail");
       setError(null);
       const fileEntry = entryToFileEntry(entry);
       const kind = classifyFileKind(entry.rel_path, entry.mime_type);
@@ -752,6 +755,7 @@ export function SpacesView({
 
     const loadInitial = async () => {
       setRightPanel("preview");
+      setMobilePane("detail");
       void revealPath(normalized);
       const kind = classifyFileKind(normalized, syntheticEntry.mime_type);
       if (kind === "sheet") {
@@ -839,6 +843,7 @@ export function SpacesView({
     (repo: GitRepository, filePath: string) => {
       guardDirtyNavigation(() => {
         setRightPanel("preview");
+        setMobilePane("detail");
         previewAbortRef.current?.abort();
         const controller = new AbortController();
         previewAbortRef.current = controller;
@@ -1533,8 +1538,14 @@ export function SpacesView({
       onToggleCompactFolders={() => setCompactFolders((prev) => !prev)}
       onRefresh={refreshTree}
       onOpenTrash={() => void openTrashDrawer()}
-      onOpenCloudPanel={() => setRightPanel("cloud")}
-      onOpenGitPanel={() => setRightPanel("git")}
+      onOpenCloudPanel={() => {
+        setRightPanel("cloud");
+        setMobilePane("detail");
+      }}
+      onOpenGitPanel={() => {
+        setRightPanel("git");
+        setMobilePane("detail");
+      }}
       onToggleGitFolder={(repo, dirPath) => void handleToggleGitFolder(repo, dirPath)}
       onOpenGitBlob={handleOpenGitBlob}
     />
@@ -1635,16 +1646,34 @@ export function SpacesView({
     </ToneTransitionPanel>
   );
 
+  const mobileDetailTitle =
+    rightPanel === "git"
+      ? isZh
+        ? "Git 知识库"
+        : "Git Repositories"
+      : rightPanel === "cloud"
+        ? isZh
+          ? "外部云盘"
+          : "Cloud Drives"
+        : activeFilePath
+          ? activeFilePath.split("/").pop() || activeFilePath
+          : activeGitKey
+            ? activeGitKey.split("/").pop() || activeGitKey
+            : isZh
+              ? "文件预览"
+              : "File Preview";
+
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 max-w-full space-y-4">
       <TonePageHeader
         title={space.name || t("nav.vault")}
         bordered={false}
         actions={
-          <>
+          <div className="flex max-w-full flex-wrap items-center gap-1.5 sm:gap-2">
             <ToneButton
               variant={hasDirtyTextDraft ? "secondary" : "primary"}
               size="sm"
+              className="tone-touch-target"
               disabled={Boolean(uploadProgress)}
               loading={Boolean(uploadProgress)}
               onClick={() => {
@@ -1658,6 +1687,7 @@ export function SpacesView({
             <ToneButton
               variant="secondary"
               size="sm"
+              className="tone-touch-target"
               onClick={() => {
                 setCreateTargetDir("");
                 setCreatingMode("folder");
@@ -1675,6 +1705,7 @@ export function SpacesView({
             <ToneButton
               variant="secondary"
               size="sm"
+              className="tone-touch-target"
               onClick={() => {
                 setCreateTargetDir("");
                 setCreatingMode("file");
@@ -1692,6 +1723,7 @@ export function SpacesView({
             <ToneButton
               variant="secondary"
               size="sm"
+              className="tone-touch-target"
               onClick={() => onStartAgentInSpace(space.slug)}
             >
               <MessageSquarePlus
@@ -1717,7 +1749,7 @@ export function SpacesView({
                 />
               </ToneButton>
             </ToneTooltip>
-          </>
+          </div>
         }
       />
 
@@ -1809,12 +1841,12 @@ export function SpacesView({
       )}
 
       {/* Unified Multi-Source Tree & Preview / Source Management Canvas */}
-      {isDesktopLg ? (
+      {isDesktopMd ? (
         <ToneSplitPane
           className="h-[calc(100dvh-11.5rem)] min-h-[460px]"
           defaultRatio={0.32}
-          minFirstPx={250}
-          minSecondPx={360}
+          minFirstPx={220}
+          minSecondPx={300}
           stackBelow={768}
           storageKey="fdbase-spaces-split"
           collapsible="first"
@@ -1826,13 +1858,31 @@ export function SpacesView({
           first={treePane}
           second={rightCanvasPane}
         />
+      ) : mobilePane === "tree" ? (
+        <ToneCard radius="lg" className="min-h-[420px] min-w-0 max-w-full overflow-hidden">
+          {treePane}
+        </ToneCard>
       ) : (
-        <div className="space-y-4">
-          <ToneCard radius="lg" className="max-h-[480px] overflow-hidden">
-            {treePane}
-          </ToneCard>
-          <ToneSeparator />
-          <div className="min-h-[340px]">{rightCanvasPane}</div>
+        <div className="min-w-0 max-w-full space-y-3">
+          <div className="flex min-w-0 items-center justify-between gap-2 border-b border-[var(--tone-border)] pb-2">
+            <ToneButton
+              variant="ghost"
+              size="sm"
+              className="tone-touch-target -ml-1 min-h-11 shrink-0 gap-1.5 px-2"
+              onClick={() => setMobilePane("tree")}
+            >
+              <ArrowLeft
+                className="h-4 w-4 shrink-0"
+                strokeWidth={TONE_ICON_STROKE}
+                absoluteStrokeWidth
+              />
+              <span>{isZh ? "返回目录" : "Back to Files"}</span>
+            </ToneButton>
+            <span className="min-w-0 truncate text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink-muted)]">
+              {mobileDetailTitle}
+            </span>
+          </div>
+          <div className="min-h-[340px] min-w-0 max-w-full">{rightCanvasPane}</div>
         </div>
       )}
 

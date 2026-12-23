@@ -688,21 +688,21 @@ export function SkillsMcpTab({
   }
 
   return (
-    <div className="grid gap-5 lg:grid-cols-2 lg:items-start">
+    <div className="grid min-w-0 max-w-full gap-5 lg:grid-cols-2 lg:items-start">
       {/* Skills */}
-      <ToneCard>
-        <ToneCardHeader>
-          <ToneCardTitle className="flex items-center gap-2">
+      <ToneCard className="min-w-0">
+        <ToneCardHeader className="flex-wrap items-center gap-2">
+          <ToneCardTitle className="flex min-w-0 items-center gap-2">
             <ShieldCheck
-              className="h-4 w-4 text-[var(--tone-ink-secondary)]"
+              className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
               strokeWidth={TONE_ICON_STROKE}
               absoluteStrokeWidth
             />
-            {t("devStudio.skills.title")}
+            <span className="truncate">{t("devStudio.skills.title")}</span>
           </ToneCardTitle>
-          <div className="flex items-center gap-2">
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
             {hasSpaceScopedSkills && (
-              <div className="w-36">
+              <div className="w-full sm:w-36">
                 <ToneSelect
                   size="sm"
                   value={scopeFilter}
@@ -712,7 +712,12 @@ export function SkillsMcpTab({
                 />
               </div>
             )}
-            <ToneButton variant="primary" size="sm" onClick={openNewSkillDialog}>
+            <ToneButton
+              variant="primary"
+              size="sm"
+              className="shrink-0"
+              onClick={openNewSkillDialog}
+            >
               <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
               {t("devStudio.skills.newBtn")}
             </ToneButton>
@@ -811,6 +816,7 @@ export function SkillsMcpTab({
                           defaultWrap
                           maxHeight={160}
                           locale={toneLocale}
+                          className="min-w-0 max-w-full"
                         />
                       )}
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -870,17 +876,17 @@ export function SkillsMcpTab({
       </ToneCard>
 
       {/* MCP Servers */}
-      <ToneCard>
-        <ToneCardHeader>
-          <ToneCardTitle className="flex items-center gap-2">
+      <ToneCard className="min-w-0">
+        <ToneCardHeader className="flex-wrap items-center gap-2">
+          <ToneCardTitle className="flex min-w-0 items-center gap-2">
             <Plug
-              className="h-4 w-4 text-[var(--tone-ink-secondary)]"
+              className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
               strokeWidth={TONE_ICON_STROKE}
               absoluteStrokeWidth
             />
-            {t("devStudio.mcp.title")}
+            <span className="truncate">{t("devStudio.mcp.title")}</span>
           </ToneCardTitle>
-          <ToneButton variant="secondary" size="sm" onClick={openNewMcpDialog}>
+          <ToneButton variant="secondary" size="sm" className="shrink-0" onClick={openNewMcpDialog}>
             <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
             {t("devStudio.mcp.newBtn")}
           </ToneButton>
@@ -1037,10 +1043,10 @@ export function SkillsMcpTab({
                                 )}
                               </div>
                               {probe.tools && probe.tools.length > 0 && (
-                                <div className="mt-1.5 max-h-40 space-y-1 overflow-y-auto rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-surface)] p-2">
+                                <div className="mt-1.5 max-h-40 min-w-0 space-y-1 overflow-y-auto rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-surface)] p-2">
                                   {probe.tools.map((tool) => (
-                                    <div key={tool.name} className="text-xs">
-                                      <span className="font-mono font-medium text-[var(--tone-ink)]">
+                                    <div key={tool.name} className="break-words text-xs">
+                                      <span className="break-all font-mono font-medium text-[var(--tone-ink)]">
                                         {tool.name}
                                       </span>
                                       {tool.description && (
@@ -1144,7 +1150,7 @@ export function SkillsMcpTab({
                   />
                   {tOps("ops.devStudio.skills.templatesLabel")}
                 </span>
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <input
                     ref={fileInputRef}
                     type="file"

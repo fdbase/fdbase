@@ -253,8 +253,8 @@ export function CatalogPickerDialog({
         ) : undefined
       }
     >
-      <div className="space-y-3">
-        <div className="space-y-2.5">
+      <div className="min-w-0 max-w-full space-y-3">
+        <div className="min-w-0 space-y-2.5">
           <ToneInputGroup size="sm">
             <ToneInputGroupAddon align="inline-start">
               <Search className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
@@ -278,7 +278,7 @@ export function CatalogPickerDialog({
                 <ToneButton
                   variant="ghost"
                   size="icon-sm"
-                  className="h-6 w-6"
+                  className="tone-touch-target h-6 w-6"
                   aria-label={toneLocale === "zh" ? "清除搜索" : "Clear search"}
                   onClick={() => setQuery("")}
                 >
@@ -287,19 +287,22 @@ export function CatalogPickerDialog({
               </ToneInputGroupAddon>
             )}
           </ToneInputGroup>
-          <ToneTabs
-            aria-label={t("fabric.catalog.title")}
-            size="sm"
-            items={groupOptions}
-            value={group}
-            onChange={setGroup}
-            locale={toneLocale}
-          />
+          <div className="tone-no-scrollbar min-w-0 max-w-full overflow-x-auto">
+            <ToneTabs
+              aria-label={t("fabric.catalog.title")}
+              size="sm"
+              items={groupOptions}
+              value={group}
+              onChange={setGroup}
+              locale={toneLocale}
+              rootClassName="max-w-full"
+            />
+          </div>
         </div>
 
-        <ToneScrollArea className="h-[340px]" viewportClassName="pr-0.5">
+        <ToneScrollArea className="h-[min(52dvh,340px)] min-w-0" viewportClassName="pr-0.5">
           {loading && items.length <= FALLBACK_GATEWAY_PRESETS.length ? (
-            <div className="flex h-[340px] items-center justify-center">
+            <div className="flex h-[min(52dvh,340px)] items-center justify-center">
               <ToneSpinner size="sm" label={t("common.loading")} />
             </div>
           ) : filtered.length === 0 ? (
@@ -314,14 +317,16 @@ export function CatalogPickerDialog({
                   </ToneButton>
                 ) : undefined
               }
-              className="h-[340px]"
+              className="h-[min(52dvh,340px)]"
             />
           ) : (
-            <div className="space-y-2">
-              <div className="grid gap-1 sm:grid-cols-2">{visiblePrimary.map(renderRow)}</div>
+            <div className="min-w-0 space-y-2">
+              <div className="grid min-w-0 gap-1 sm:grid-cols-2">
+                {visiblePrimary.map(renderRow)}
+              </div>
 
               {!isSearching && more.length > 0 && (
-                <div className="space-y-2 pt-1">
+                <div className="min-w-0 space-y-2 pt-1">
                   <ToneSeparator />
                   <ToneCollapsible
                     open={showMore}
@@ -332,7 +337,7 @@ export function CatalogPickerDialog({
                       </span>
                     }
                   >
-                    <div className="grid gap-1 sm:grid-cols-2">{more.map(renderRow)}</div>
+                    <div className="grid min-w-0 gap-1 sm:grid-cols-2">{more.map(renderRow)}</div>
                   </ToneCollapsible>
                 </div>
               )}

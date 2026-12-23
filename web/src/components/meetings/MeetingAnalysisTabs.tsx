@@ -297,19 +297,19 @@ export function MeetingAnalysisTabs({
       size="sm"
       locale={toneLocale}
       ariaLabel={td("meetings.ext.mobileWorkspaceTab.analysis")}
-      rootClassName="flex min-h-0 flex-1 flex-col gap-0"
-      className="w-full flex-wrap border-b border-[var(--tone-border)] px-3 py-2 [&_[role=tab]]:px-2.5"
+      rootClassName="flex min-h-0 min-w-0 max-w-full flex-1 flex-col gap-0"
+      className="w-full max-w-full border-b border-[var(--tone-border)] px-3 py-2 [&_[role=tab]]:px-2.5"
     >
       {/* TAB 1: Smart Summary, Chapters & Black-Ink Notes */}
       <ToneTabPanel
         value="summary"
-        className="tone-scrollbar min-h-0 flex-1 max-h-[calc(100vh-310px)] overflow-y-auto px-4 py-4"
+        className="tone-scrollbar min-h-0 min-w-0 max-w-full flex-1 max-h-[calc(100vh-310px)] overflow-y-auto px-3.5 py-3.5 sm:px-4 sm:py-4"
       >
-        <div className="space-y-5">
+        <div className="min-w-0 max-w-full space-y-5">
           {/* Template Switcher & Regenerate Controls */}
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
-              <div className="min-w-[160px] flex-1">
+              <div className="min-w-0 flex-1 basis-[150px]">
                 <ToneSelect
                   size="sm"
                   value={selectedTemplateValue}
@@ -447,7 +447,7 @@ export function MeetingAnalysisTabs({
                 {td("meetings.ext.aiEnhancedEmptyAligned")}
               </p>
             ) : (
-              <div className="text-[var(--tone-ink-secondary)]">
+              <div className="min-w-0 max-w-full text-[var(--tone-ink-secondary)] [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto">
                 <SafeMarkdown content={parsedEnhanced.cleanMd} onNavigateUri={onNavigateUri} />
               </div>
             )}

@@ -249,18 +249,18 @@ export function SqpkgTab({
   }
 
   return (
-    <section className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--tone-border)] pb-3">
+    <section className="min-w-0 max-w-full space-y-5">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--tone-border)] pb-3">
         <h2 className="flex items-center gap-2 text-[length:var(--tone-text-base)] font-semibold tracking-[var(--tone-tracking-heading)] text-[var(--tone-ink)]">
           <Package
-            className="h-4 w-4 text-[var(--tone-ink-secondary)]"
+            className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
             strokeWidth={TONE_ICON_STROKE}
             absoluteStrokeWidth
           />
           {t("devStudio.sqpkg.title")}
         </h2>
         {spaceOptions.length > 0 && (
-          <div className="w-56">
+          <div className="w-full sm:w-56">
             <ToneSelect
               size="sm"
               value={selectedSpaceSlug}
@@ -288,20 +288,20 @@ export function SqpkgTab({
           </p>
         </div>
 
-        <div className="grid gap-3 md:grid-cols-2">
+        <div className="grid min-w-0 gap-3 md:grid-cols-2">
           {OFFICIAL_STARTER_PACKS.map((pack) => {
             const title = toneLocale === "zh" ? pack.titleZh : pack.titleEn;
             const desc = toneLocale === "zh" ? pack.descZh : pack.descEn;
             const isInstalling = installingKit === pack.kitSlug;
             return (
-              <ToneCard key={pack.kitSlug}>
-                <ToneCardContent className="flex h-full flex-col justify-between gap-3 p-4">
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
+              <ToneCard key={pack.kitSlug} className="min-w-0">
+                <ToneCardContent className="flex h-full min-w-0 flex-col justify-between gap-3 p-4">
+                  <div className="min-w-0 space-y-2">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <span className="min-w-0 break-words text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
                         {title}
                       </span>
-                      <ToneBadge tone="neutral" className="font-mono">
+                      <ToneBadge tone="neutral" className="shrink-0 font-mono">
                         {pack.kitSlug}
                       </ToneBadge>
                     </div>
@@ -336,8 +336,8 @@ export function SqpkgTab({
         </div>
       </div>
 
-      <div className="grid gap-6 md:grid-cols-2 md:items-start">
-        <div className="space-y-3 rounded-[var(--tone-radius-lg)] bg-[var(--tone-bg-subtle)] p-5">
+      <div className="grid min-w-0 gap-6 md:grid-cols-2 md:items-start">
+        <div className="min-w-0 space-y-3 rounded-[var(--tone-radius-lg)] bg-[var(--tone-bg-subtle)] p-4 sm:p-5">
           <div className="text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
             {t("devStudio.sqpkg.exportTitle")}
           </div>
@@ -356,7 +356,7 @@ export function SqpkgTab({
           </ToneButton>
         </div>
 
-        <div className="space-y-3">
+        <div className="min-w-0 space-y-3">
           <div className="space-y-1">
             <div className="text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
               {t("devStudio.sqpkg.importTitle")}
@@ -389,13 +389,13 @@ export function SqpkgTab({
             locale={toneLocale}
           />
           {inspectPreview && lastImportFile && (
-            <div className="space-y-2.5 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-3.5 text-xs">
+            <div className="min-w-0 space-y-2.5 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-3.5 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
                   <ToneBadge tone="success">
                     {toneLocale === "zh" ? "安全审计通过 (Dry-Run)" : "Security Audit Passed"}
                   </ToneBadge>
-                  <span className="font-mono font-semibold text-[var(--tone-ink)]">
+                  <span className="break-all font-mono font-semibold text-[var(--tone-ink)]">
                     {inspectPreview.manifest.name}@{inspectPreview.manifest.version}
                   </span>
                 </div>

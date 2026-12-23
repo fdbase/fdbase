@@ -128,7 +128,7 @@ export function TableViewBar({
   const activeSavedView = savedViews.find((v) => v.id === activeSavedViewId) ?? null;
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--tone-border)] pb-1.5">
+    <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2 border-b border-[var(--tone-border)] pb-1.5">
       <ToneScrollArea
         orientation="horizontal"
         fadeEdges
@@ -236,7 +236,7 @@ export function TableViewBar({
                         setRenamingId(null);
                       }
                     }}
-                    className="h-7 w-36 text-[length:var(--tone-text-xs)]"
+                    className="h-7 w-36 sm:text-[length:var(--tone-text-xs)]"
                   />
                 </div>
               );
@@ -262,7 +262,7 @@ export function TableViewBar({
                     setRenamingId(view.id);
                     setRenameDraft(view.name);
                   }}
-                  className="h-7 gap-1.5 px-2.5 text-[length:var(--tone-text-xs)] font-medium whitespace-nowrap text-current hover:bg-transparent"
+                  className="tone-touch-target h-8 gap-1.5 px-2.5 text-[length:var(--tone-text-xs)] font-medium whitespace-nowrap text-current hover:bg-transparent sm:h-7"
                 >
                   <ViewKindIcon
                     kind={view.kind as TableViewKindExtended}
@@ -320,7 +320,7 @@ export function TableViewBar({
                 aria-selected={isActive}
                 onClick={() => onSelectBuiltInMode(item.mode)}
                 className={toneCn(
-                  "h-7 shrink-0 gap-1.5 px-2.5 text-[length:var(--tone-text-xs)] font-medium whitespace-nowrap",
+                  "tone-touch-target h-8 shrink-0 gap-1.5 px-2.5 text-[length:var(--tone-text-xs)] font-medium whitespace-nowrap sm:h-7",
                   isActive
                     ? "bg-[var(--tone-bg-selected)] text-[var(--tone-ink)]"
                     : "text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]",
@@ -344,12 +344,13 @@ export function TableViewBar({
             locale={toneLocale}
             align="start"
             title={td("tables.ext.newView")}
-            className="w-72"
+            className="w-72 max-w-[calc(100vw-1.5rem)]"
             trigger={
               <ToneButton
                 variant="ghost"
                 size="xs"
-                className="h-7 shrink-0 text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
+                aria-label={td("tables.ext.newView")}
+                className="tone-touch-target h-8 shrink-0 text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)] sm:h-7"
               >
                 <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
                 <span className="hidden sm:inline">{td("tables.ext.newView")}</span>

@@ -1,8 +1,10 @@
 import {
   Activity,
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
   ArrowUpRight,
+  ChevronRight,
   Code2,
   Cpu,
   Eye,
@@ -217,6 +219,7 @@ interface RoutingSlotMasterListProps {
   selectedKey: string;
   onSelect: (aliasKey: string) => void;
   onOpenAddCustom: () => void;
+  className?: string;
 }
 
 function RoutingSlotMasterList({
@@ -224,6 +227,7 @@ function RoutingSlotMasterList({
   selectedKey,
   onSelect,
   onOpenAddCustom,
+  className,
 }: RoutingSlotMasterListProps) {
   const { t } = useI18n();
 
@@ -239,7 +243,7 @@ function RoutingSlotMasterList({
   };
 
   return (
-    <ToneCard data-routing-master-list="" className="flex flex-col">
+    <ToneCard data-routing-master-list="" className={toneCn("min-w-0 flex-col", className)}>
       <div className="divide-y divide-[var(--tone-border-subtle)] overflow-hidden rounded-t-[var(--tone-radius-lg)]">
         {items.map((item) => {
           const selected = item.key === selectedKey;
@@ -273,14 +277,22 @@ function RoutingSlotMasterList({
                 ) : undefined
               }
               trailing={
-                <span
-                  title={railLabel}
-                  aria-label={railLabel}
-                  className={toneCn(
-                    "h-3.5 w-[3px] shrink-0 rounded-[var(--tone-radius-pill)]",
-                    statusRailClass(item.status),
-                  )}
-                />
+                <span className="inline-flex shrink-0 items-center gap-1.5">
+                  <span
+                    title={railLabel}
+                    aria-label={railLabel}
+                    className={toneCn(
+                      "h-3.5 w-[3px] shrink-0 rounded-[var(--tone-radius-pill)]",
+                      statusRailClass(item.status),
+                    )}
+                  />
+                  <ChevronRight
+                    className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-faint)] lg:hidden"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                    aria-hidden="true"
+                  />
+                </span>
               }
               className={toneCn(
                 "min-h-[46px] px-3 py-2",
@@ -326,6 +338,8 @@ interface RoutingSlotFocusEditorProps {
   onProbeRoute: () => void;
   onSave: () => void;
   onDelete: () => void;
+  onMobileBack?: () => void;
+  className?: string;
 }
 
 function RoutingSlotFocusEditor({
@@ -353,6 +367,8 @@ function RoutingSlotFocusEditor({
   onProbeRoute,
   onSave,
   onDelete,
+  onMobileBack,
+  className,
 }: RoutingSlotFocusEditorProps) {
   const { locale, toneLocale, t } = useI18n();
   const isZh = locale === "zh-CN";
@@ -414,7 +430,23 @@ function RoutingSlotFocusEditor({
   };
 
   return (
-    <ToneCard data-routing-focus-editor={aliasKey} className="space-y-5 p-5">
+    <ToneCard
+      data-routing-focus-editor={aliasKey}
+      className={toneCn("min-w-0 space-y-5 p-4 sm:p-5", className)}
+    >
+      {onMobileBack && (
+        <div className="-mt-1 flex items-center justify-between gap-2 border-b border-[var(--tone-border-subtle)] pb-2.5 lg:hidden">
+          <ToneButton
+            variant="ghost"
+            size="sm"
+            className="-ml-2 min-h-[44px] px-2"
+            onClick={onMobileBack}
+          >
+            <ArrowLeft className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+            {isZh ? "返回路由槽位" : "Back to routing slots"}
+          </ToneButton>
+        </div>
+      )}
       {/* Focused Slot Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2.5">
@@ -467,12 +499,14 @@ function RoutingSlotFocusEditor({
 
       {/* Signal Circuit Visual Focus (rendered only when primary model is configured) */}
       {primaryCircuitNode && (
-        <RoutingCircuitSvg
-          intentLabel={label}
-          primary={primaryCircuitNode}
-          fallbacks={fallbackCircuitNodes}
-          active={primaryProvider?.enabled !== false}
-        />
+        <div className="min-w-0 max-w-full overflow-x-auto">
+          <RoutingCircuitSvg
+            intentLabel={label}
+            primary={primaryCircuitNode}
+            fallbacks={fallbackCircuitNodes}
+            active={primaryProvider?.enabled !== false}
+          />
+        </div>
       )}
 
       {routeProbeResult && (
@@ -532,9 +566,9 @@ function RoutingSlotFocusEditor({
           label={t("settings.aliases.model")}
           className="sm:col-span-7"
         >
-          <div className="flex items-center gap-2">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
             {samples.length > 0 && (
-              <div className={isCustomInput ? "w-36 shrink-0" : "flex-1"}>
+              <div className={isCustomInput ? "w-full sm:w-36 sm:shrink-0" : "min-w-0 flex-1"}>
                 <ToneSelect
                   id={`route-model-sel-${aliasKey}`}
                   size="sm"
@@ -554,7 +588,7 @@ function RoutingSlotFocusEditor({
               </div>
             )}
             {isCustomInput && (
-              <div className="flex-1">
+              <div className="min-w-0 flex-1">
                 <ToneInput
                   id={`route-model-${aliasKey}`}
                   size="sm"
@@ -660,9 +694,11 @@ function RoutingSlotFocusEditor({
                       aria-label={t("settings.aliases.provider")}
                     />
                   </div>
-                  <div className="flex items-center gap-1.5 sm:col-span-6">
+                  <div className="flex flex-col gap-1.5 sm:col-span-6 sm:flex-row sm:items-center">
                     {hopModels.length > 0 && (
-                      <div className={hopIsCustom ? "w-28 shrink-0" : "flex-1"}>
+                      <div
+                        className={hopIsCustom ? "w-full sm:w-28 sm:shrink-0" : "min-w-0 flex-1"}
+                      >
                         <ToneSelect
                           size="sm"
                           value={hopIsCustom ? CUSTOM_MODEL_SENTINEL : hop.model}
@@ -787,7 +823,7 @@ function RoutingSlotFocusEditor({
           <ToneField
             controlId={`route-strategy-${aliasKey}`}
             label={t("fabric.routing.strategy")}
-            className="max-w-xs"
+            className="w-full sm:max-w-xs"
           >
             <ToneSelect
               id={`route-strategy-${aliasKey}`}
@@ -820,7 +856,7 @@ function RoutingSlotFocusEditor({
           </span>
         }
       >
-        <div className="grid gap-3 pt-2 sm:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 pt-2 sm:grid-cols-4">
           <ToneField controlId={`rpm-${aliasKey}`} label={t("fabric.routing.rateLimitRpm")}>
             <ToneNumberField
               id={`rpm-${aliasKey}`}
@@ -923,6 +959,7 @@ export function SettingsIntelligenceRouting({
   const tOps = useOpsT();
 
   const [selectedSlot, setSelectedSlot] = useState<string>(STANDARD_SLOTS[0]);
+  const [mobileView, setMobileView] = useState<"list" | "detail">("list");
   const [draftOverrides, setDraftOverrides] = useState<Record<string, AliasSlotDraft>>({});
   const [customSlots, setCustomSlots] = useState<string[]>([]);
   const [customModelMode, setCustomModelMode] = useState<Record<string, boolean>>({});
@@ -1201,6 +1238,7 @@ export function SettingsIntelligenceRouting({
       setCustomSlots((prev) => [...prev, sanitizedNewAlias]);
     }
     setSelectedSlot(sanitizedNewAlias);
+    setMobileView("detail");
     setNewAliasName("");
     setAddAliasOpen(false);
   }
@@ -1232,7 +1270,7 @@ export function SettingsIntelligenceRouting({
   const activeDirty = isDraftDirty(activeDraft, activePersisted, defaultCurrency, providers);
 
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 space-y-4">
       {error && (
         <ToneAlert
           tone="destructive"
@@ -1266,16 +1304,20 @@ export function SettingsIntelligenceRouting({
         </ToneCallout>
       )}
 
-      <div className="grid gap-4 lg:grid-cols-[260px_minmax(0,1fr)] lg:items-start">
+      <div className="grid min-w-0 gap-4 lg:grid-cols-[260px_minmax(0,1fr)] lg:items-start">
         {/* Left Master List: Overview & Focus Switcher Only */}
         <RoutingSlotMasterList
           items={masterListItems}
           selectedKey={effectiveSelectedSlot}
-          onSelect={setSelectedSlot}
+          onSelect={(key) => {
+            setSelectedSlot(key);
+            setMobileView("detail");
+          }}
           onOpenAddCustom={() => {
             setNewAliasName("");
             setAddAliasOpen(true);
           }}
+          className={mobileView === "detail" ? "hidden lg:flex" : "flex"}
         />
 
         {/* Right Single-Focus Editor: Strictly One Active Slot */}
@@ -1311,6 +1353,8 @@ export function SettingsIntelligenceRouting({
           onProbeRoute={() => void handleProbeSlot(effectiveSelectedSlot)}
           onSave={() => void handleSaveSlot(effectiveSelectedSlot)}
           onDelete={() => handleRequestDeleteSlot(effectiveSelectedSlot)}
+          onMobileBack={() => setMobileView("list")}
+          className={mobileView === "list" ? "hidden lg:block" : "block"}
         />
       </div>
 

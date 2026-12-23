@@ -145,11 +145,17 @@ defer resp.Body.Close()`,
   ]);
 
   return (
-    <div className="space-y-1.5">
+    <div className="min-w-0 max-w-full space-y-1.5">
       <div className="text-xs font-medium text-[var(--tone-ink-secondary)]">
         {title || (isZh ? "SDK / API 调用代码片段" : "SDK / API Code Snippets")}
       </div>
-      <ToneCodeBlock tabs={tabs} showLineNumbers={false} maxHeight={240} locale={toneLocale} />
+      <ToneCodeBlock
+        tabs={tabs}
+        showLineNumbers={false}
+        maxHeight={240}
+        locale={toneLocale}
+        className="min-w-0 max-w-full"
+      />
     </div>
   );
 }

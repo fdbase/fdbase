@@ -671,7 +671,7 @@ export function TablesGrid({
       onCopy={handleGridCopy}
       onPaste={handleGridPaste}
       className={toneCn(
-        "tone-scrollbar relative min-h-[320px] max-h-[calc(100dvh-260px)] overflow-auto",
+        "tone-scrollbar relative min-h-[320px] max-h-[calc(100dvh-260px)] min-w-0 max-w-full overflow-x-auto overflow-y-auto",
         resizingKey && "select-none",
       )}
     >

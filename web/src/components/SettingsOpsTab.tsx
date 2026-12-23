@@ -616,8 +616,8 @@ export function SettingsOpsTab({
   }, [healthOverview, totalBackupBytes]);
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <div className="min-w-0 space-y-5">
+      <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
         <ToneSegmentedControl
           size="sm"
           options={sectionOptions}
@@ -646,7 +646,7 @@ export function SettingsOpsTab({
       {/* SECTION 0: Real-time System Health & Storage Watermark */}
       {section === "health" && isAdmin && (
         <div className="space-y-5">
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <ToneKpiCard
               label={isZh ? "PG17 数据库" : "PostgreSQL 17"}
               value={
@@ -874,12 +874,11 @@ export function SettingsOpsTab({
                     const verify = verifyResults[b.id];
                     const dryRun = dryRunResults[b.id];
                     return (
-                      <div key={b.id} className="space-y-2.5 py-2">
-                        <ToneListCell
-                          showChevron={false}
-                          title={
-                            <span className="inline-flex flex-wrap items-center gap-2">
-                              <span className="font-mono text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
+                      <div key={b.id} className="space-y-2.5 py-3">
+                        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="break-all font-mono text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
                                 {b.label || b.id}
                               </span>
                               <span className="tone-tabular text-[length:var(--tone-text-xs)] font-normal text-[var(--tone-ink-muted)]">
@@ -890,64 +889,59 @@ export function SettingsOpsTab({
                                     })}`
                                   : ""}
                               </span>
-                            </span>
-                          }
-                          description={
-                            <span className="tone-tabular font-mono text-[length:var(--tone-text-xs)]">
+                            </div>
+                            <div className="tone-tabular break-all font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] sm:break-words">
                               {b.id}
                               {b.sha256 ? ` · sha256:${b.sha256.slice(0, 10)}` : ""}
                               {b.created_at ? ` · ${b.created_at}` : ""}
-                            </span>
-                          }
-                          trailing={
-                            <span className="inline-flex flex-wrap items-center gap-1.5">
-                              <ToneButton
-                                variant="secondary"
-                                size="xs"
-                                loading={verifyingBackupId === b.id}
-                                onClick={() => void handleVerifyBackup(b.id)}
-                              >
-                                <CheckCircle2
-                                  className="h-3.5 w-3.5"
-                                  strokeWidth={TONE_ICON_STROKE}
-                                  absoluteStrokeWidth
-                                />
-                                {verifyingBackupId === b.id
-                                  ? t("settings.ops.backup.verifying")
-                                  : t("settings.ops.backup.verifyBtn")}
-                              </ToneButton>
-                              <ToneButton
-                                variant="secondary"
-                                size="xs"
-                                loading={dryRunningBackupId === b.id}
-                                onClick={() => void handleDryRunRestore(b.id)}
-                              >
-                                <Play
-                                  className="h-3.5 w-3.5"
-                                  strokeWidth={TONE_ICON_STROKE}
-                                  absoluteStrokeWidth
-                                />
-                                {dryRunningBackupId === b.id
-                                  ? t("settings.ops.backup.dryRunning")
-                                  : t("settings.ops.backup.dryRunBtn")}
-                              </ToneButton>
-                              <ToneButton
-                                variant="ghost"
-                                size="icon-sm"
-                                aria-label={`${t("common.delete")} ${b.label || b.id}`}
-                                className="tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-danger-soft)] hover:text-[var(--tone-danger-ink)]"
-                                onClick={() => setDeleteBackupTarget(b)}
-                              >
-                                <Trash2
-                                  className="h-3.5 w-3.5"
-                                  strokeWidth={TONE_ICON_STROKE}
-                                  absoluteStrokeWidth
-                                />
-                              </ToneButton>
-                            </span>
-                          }
-                          className="px-0 py-1.5"
-                        />
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+                            <ToneButton
+                              variant="secondary"
+                              size="xs"
+                              loading={verifyingBackupId === b.id}
+                              onClick={() => void handleVerifyBackup(b.id)}
+                            >
+                              <CheckCircle2
+                                className="h-3.5 w-3.5"
+                                strokeWidth={TONE_ICON_STROKE}
+                                absoluteStrokeWidth
+                              />
+                              {verifyingBackupId === b.id
+                                ? t("settings.ops.backup.verifying")
+                                : t("settings.ops.backup.verifyBtn")}
+                            </ToneButton>
+                            <ToneButton
+                              variant="secondary"
+                              size="xs"
+                              loading={dryRunningBackupId === b.id}
+                              onClick={() => void handleDryRunRestore(b.id)}
+                            >
+                              <Play
+                                className="h-3.5 w-3.5"
+                                strokeWidth={TONE_ICON_STROKE}
+                                absoluteStrokeWidth
+                              />
+                              {dryRunningBackupId === b.id
+                                ? t("settings.ops.backup.dryRunning")
+                                : t("settings.ops.backup.dryRunBtn")}
+                            </ToneButton>
+                            <ToneButton
+                              variant="ghost"
+                              size="icon-sm"
+                              aria-label={`${t("common.delete")} ${b.label || b.id}`}
+                              className="tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-danger-soft)] hover:text-[var(--tone-danger-ink)]"
+                              onClick={() => setDeleteBackupTarget(b)}
+                            >
+                              <Trash2
+                                className="h-3.5 w-3.5"
+                                strokeWidth={TONE_ICON_STROKE}
+                                absoluteStrokeWidth
+                              />
+                            </ToneButton>
+                          </div>
+                        </div>
 
                         {verify && (
                           <ToneCallout
@@ -1151,6 +1145,7 @@ export function SettingsOpsTab({
                   <ToneListCell
                     key={peer.node_id}
                     showChevron={false}
+                    wrap
                     title={
                       <span className="inline-flex flex-wrap items-center gap-2">
                         <span className="font-mono text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
@@ -1247,7 +1242,7 @@ export function SettingsOpsTab({
                         </ToneBadge>
                       ))}
                     </div>
-                    <div className="w-[140px]">
+                    <div className="w-full sm:w-[150px]">
                       <ToneSelect
                         size="sm"
                         value={jobStateFilter}
@@ -1266,7 +1261,7 @@ export function SettingsOpsTab({
                 {tOps("ops.settings.jobs.empty")}
               </p>
             ) : (
-              <div className="overflow-x-auto">
+              <div className="w-full max-w-full overflow-x-auto">
                 <ToneTable bordered={false} density="compact">
                   <ToneTableHeader>
                     <ToneTableRow>
@@ -1388,19 +1383,21 @@ export function SettingsOpsTab({
             }
           >
             <div className="space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3.5 py-2.5">
-                <code className="min-w-0 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]">
+              <div className="flex min-w-0 items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3.5 py-2.5">
+                <code className="min-w-0 flex-1 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]">
                   {metricsUrl}
                 </code>
-                <ToneCopyButton
-                  value={metricsUrl}
-                  label={t("settings.ops.copy")}
-                  copiedLabel={t("settings.ops.copied")}
-                  size="sm"
-                  locale={toneLocale}
-                />
+                <div className="shrink-0">
+                  <ToneCopyButton
+                    value={metricsUrl}
+                    label={t("settings.ops.copy")}
+                    copiedLabel={t("settings.ops.copied")}
+                    size="sm"
+                    locale={toneLocale}
+                  />
+                </div>
               </div>
-              <div className="font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+              <div className="break-words font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
                 {METRIC_HIGHLIGHTS.join(" · ")}
               </div>
             </div>

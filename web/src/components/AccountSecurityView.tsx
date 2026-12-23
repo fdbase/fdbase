@@ -504,7 +504,7 @@ export function AccountSecurityView({
   const newPasswordMet = newPassword.length >= MIN_PASSWORD_LENGTH;
 
   return (
-    <div className="space-y-7">
+    <div className="min-w-0 space-y-7">
       {/* 1. Profile & Roaming Preferences */}
       <ToneSettingsSection
         title={t("account.profileTitle")}
@@ -526,7 +526,7 @@ export function AccountSecurityView({
         contentClassName="p-0"
         footer={
           auth && !authDisabled && profileDirty ? (
-            <div className="flex w-full items-center justify-end gap-2">
+            <div className="flex w-full flex-wrap items-center justify-end gap-2">
               <ToneButton
                 variant="ghost"
                 size="sm"
@@ -578,58 +578,52 @@ export function AccountSecurityView({
           )}
 
           {auth && (
-            <ToneListCell
-              showChevron={false}
-              title={
-                <label htmlFor="account-display-name" className="cursor-pointer font-medium">
-                  {t("account.displayName")}
-                </label>
-              }
-              description={
-                <span className="font-mono text-[length:var(--tone-text-xs)]">
-                  @{auth.user.username}
-                  {auth.user.email ? ` · ${auth.user.email}` : ""}
-                </span>
-              }
-              leadingIcon={
+            <div className="flex flex-col gap-2.5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+              <div className="flex min-w-0 items-center gap-3">
                 <ToneAvatar
                   name={displayName || auth.user.username}
                   seed={auth.user.username}
                   size="sm"
                 />
-              }
-              trailing={
-                <div className="w-[220px] sm:w-[260px]">
-                  <ToneInput
-                    id="account-display-name"
-                    size="sm"
-                    value={displayName}
-                    onChange={(e) => {
-                      setDisplayNameDraft(e.target.value);
-                      if (profileError) setProfileError(null);
-                    }}
-                    onKeyDown={(e) => {
-                      if (
-                        e.key === "Enter" &&
-                        !isImeComposing(e) &&
-                        profileDirty &&
-                        !savingProfile
-                      ) {
-                        e.preventDefault();
-                        void handleSaveProfile();
-                      }
-                    }}
-                    placeholder={auth.user.username}
-                  />
+                <div className="min-w-0 flex-1">
+                  <label
+                    htmlFor="account-display-name"
+                    className="block cursor-pointer text-[length:var(--tone-text-base)] font-medium text-[var(--tone-ink)]"
+                  >
+                    {t("account.displayName")}
+                  </label>
+                  <div className="mt-0.5 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                    @{auth.user.username}
+                    {auth.user.email ? ` · ${auth.user.email}` : ""}
+                  </div>
                 </div>
-              }
-            />
+              </div>
+              <div className="w-full sm:w-[260px] sm:shrink-0">
+                <ToneInput
+                  id="account-display-name"
+                  size="sm"
+                  value={displayName}
+                  onChange={(e) => {
+                    setDisplayNameDraft(e.target.value);
+                    if (profileError) setProfileError(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !isImeComposing(e) && profileDirty && !savingProfile) {
+                      e.preventDefault();
+                      void handleSaveProfile();
+                    }
+                  }}
+                  placeholder={auth.user.username}
+                />
+              </div>
+            </div>
           )}
 
-          <ToneListCell
-            showChevron={false}
-            title={tOps("ops.settings.appearance.theme")}
-            trailing={
+          <div className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+            <span className="min-w-0 text-[length:var(--tone-text-base)] font-medium text-[var(--tone-ink)]">
+              {tOps("ops.settings.appearance.theme")}
+            </span>
+            <div className="flex w-full min-w-0 sm:w-auto sm:shrink-0 sm:justify-end">
               <ToneSegmentedControl
                 size="sm"
                 options={themeOptions}
@@ -637,13 +631,14 @@ export function AccountSecurityView({
                 onChange={setColorMode}
                 aria-label={tOps("ops.settings.appearance.theme")}
               />
-            }
-          />
+            </div>
+          </div>
 
-          <ToneListCell
-            showChevron={false}
-            title={tOps("ops.settings.appearance.language")}
-            trailing={
+          <div className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+            <span className="min-w-0 text-[length:var(--tone-text-base)] font-medium text-[var(--tone-ink)]">
+              {tOps("ops.settings.appearance.language")}
+            </span>
+            <div className="flex w-full min-w-0 sm:w-auto sm:shrink-0 sm:justify-end">
               <ToneSegmentedControl
                 size="sm"
                 options={LOCALE_OPTIONS}
@@ -651,33 +646,31 @@ export function AccountSecurityView({
                 onChange={(next) => void handleLocaleChange(next)}
                 aria-label={tOps("ops.settings.appearance.language")}
               />
-            }
-          />
+            </div>
+          </div>
 
           {auth && !authDisabled && (
-            <ToneListCell
-              showChevron={false}
-              title={
-                <label htmlFor="account-timezone" className="cursor-pointer font-medium">
-                  {isZh ? "个人时区" : "Personal Timezone"}
-                </label>
-              }
-              trailing={
-                <div className="w-[220px] sm:w-[260px]">
-                  <ToneSelect
-                    id="account-timezone"
-                    size="sm"
-                    value={userTimezone}
-                    onValueChange={(next) => {
-                      setTimezoneDraft(next);
-                      if (profileError) setProfileError(null);
-                    }}
-                    options={timezoneOptions}
-                    aria-label={isZh ? "个人时区" : "Personal Timezone"}
-                  />
-                </div>
-              }
-            />
+            <div className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+              <label
+                htmlFor="account-timezone"
+                className="min-w-0 cursor-pointer text-[length:var(--tone-text-base)] font-medium text-[var(--tone-ink)]"
+              >
+                {isZh ? "个人时区" : "Personal Timezone"}
+              </label>
+              <div className="w-full sm:w-[260px] sm:shrink-0">
+                <ToneSelect
+                  id="account-timezone"
+                  size="sm"
+                  value={userTimezone}
+                  onValueChange={(next) => {
+                    setTimezoneDraft(next);
+                    if (profileError) setProfileError(null);
+                  }}
+                  options={timezoneOptions}
+                  aria-label={isZh ? "个人时区" : "Personal Timezone"}
+                />
+              </div>
+            </div>
           )}
         </div>
       </ToneSettingsSection>
@@ -688,6 +681,7 @@ export function AccountSecurityView({
           {isSsoOnly ? (
             <ToneListCell
               showChevron={false}
+              wrap
               leadingIcon={
                 <Shield
                   className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
@@ -698,20 +692,27 @@ export function AccountSecurityView({
               title={t("auth.ssoManagedPassword")}
             />
           ) : (
-            <ToneListCell
-              showChevron={false}
-              leadingIcon={
-                <KeyRound
-                  className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-              }
-              title={isZh ? "本地账号密码" : "Local password"}
-              trailing={
+            <div className="flex flex-col gap-2.5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+              <div className="flex min-w-0 items-center gap-3">
+                <span
+                  aria-hidden="true"
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] text-[var(--tone-ink-secondary)]"
+                >
+                  <KeyRound
+                    className="h-4 w-4 shrink-0"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                </span>
+                <span className="min-w-0 text-[length:var(--tone-text-base)] font-medium text-[var(--tone-ink)]">
+                  {isZh ? "本地账号密码" : "Local password"}
+                </span>
+              </div>
+              <div className="flex shrink-0 sm:justify-end">
                 <ToneButton
                   variant="secondary"
                   size="sm"
+                  className="w-full sm:w-auto"
                   onClick={() => {
                     setPwError(null);
                     setCurrentPassword("");
@@ -723,8 +724,8 @@ export function AccountSecurityView({
                 >
                   {t("auth.changePasswordBtn")}
                 </ToneButton>
-              }
-            />
+              </div>
+            </div>
           )}
         </ToneSettingsSection>
       )}
@@ -795,10 +796,10 @@ export function AccountSecurityView({
                 locale={toneLocale}
               >
                 <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-3 py-1.5">
-                  <code className="min-w-0 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]">
+                  <code className="min-w-0 flex-1 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]">
                     {pairCode.code}
                   </code>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex shrink-0 items-center gap-1.5">
                     <ToneCopyButton
                       value={pairCode.code}
                       label={t("settings.ops.copy")}
@@ -834,47 +835,51 @@ export function AccountSecurityView({
                       ? Smartphone
                       : Monitor;
                 return (
-                  <ToneListCell
+                  <div
                     key={s.id}
-                    showChevron={false}
-                    leadingIcon={
-                      <Icon
-                        className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
-                      />
-                    }
-                    title={
-                      <span className="inline-flex flex-wrap items-center gap-2">
-                        <span className="text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)]">
-                          {summarizeUserAgent(s)}
-                        </span>
-                        {isCurrent && (
-                          <ToneBadge tone="success">{t("account.currentSession")}</ToneBadge>
-                        )}
+                    className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3"
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      <span
+                        aria-hidden="true"
+                        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] text-[var(--tone-ink-secondary)]"
+                      >
+                        <Icon
+                          className="h-4 w-4 shrink-0"
+                          strokeWidth={TONE_ICON_STROKE}
+                          absoluteStrokeWidth
+                        />
                       </span>
-                    }
-                    description={
-                      <span className="tone-tabular font-mono text-[length:var(--tone-text-xs)]">
-                        {[s.ip_addr, formatTimestamp(s.last_seen_at || s.created_at)]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </span>
-                    }
-                    trailing={
-                      !isCurrent ? (
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="break-words text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)]">
+                            {summarizeUserAgent(s)}
+                          </span>
+                          {isCurrent && (
+                            <ToneBadge tone="success">{t("account.currentSession")}</ToneBadge>
+                          )}
+                        </div>
+                        <div className="tone-tabular mt-0.5 break-words font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                          {[s.ip_addr, formatTimestamp(s.last_seen_at || s.created_at)]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </div>
+                      </div>
+                    </div>
+                    {!isCurrent && (
+                      <div className="flex shrink-0 justify-end">
                         <ToneButton
                           variant="ghost"
                           size="xs"
                           loading={revokingSessionId === s.id}
-                          className="text-[var(--tone-danger-ink)] hover:bg-[var(--tone-danger-soft)]"
+                          className="tone-touch-target text-[var(--tone-danger-ink)] hover:bg-[var(--tone-danger-soft)]"
                           onClick={() => setRevokeSessionTarget(s)}
                         >
                           {t("account.revokeSession")}
                         </ToneButton>
-                      ) : undefined
-                    }
-                  />
+                      </div>
+                    )}
+                  </div>
                 );
               })}
             </div>
@@ -894,39 +899,43 @@ export function AccountSecurityView({
               {devices.map((node) => {
                 const online = node.status === "online";
                 return (
-                  <ToneListCell
+                  <div
                     key={node.slug}
-                    showChevron={false}
-                    leadingIcon={
-                      <Laptop
-                        className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
-                      />
-                    }
-                    title={
-                      <span className="inline-flex flex-wrap items-center gap-2">
-                        <span className="text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)]">
-                          {node.name || node.slug}
-                        </span>
-                        <ToneBadge tone={online ? "success" : "neutral"}>
-                          {online ? t("account.online") : t("account.offline")}
-                        </ToneBadge>
+                    className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3"
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      <span
+                        aria-hidden="true"
+                        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] text-[var(--tone-ink-secondary)]"
+                      >
+                        <Laptop
+                          className="h-4 w-4 shrink-0"
+                          strokeWidth={TONE_ICON_STROKE}
+                          absoluteStrokeWidth
+                        />
                       </span>
-                    }
-                    description={
-                      <span className="font-mono text-[length:var(--tone-text-xs)]">
-                        @{node.slug}
-                        {node.last_heartbeat_at
-                          ? ` · ${formatTimestamp(node.last_heartbeat_at)}`
-                          : ""}
-                      </span>
-                    }
-                    trailing={
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="break-words text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)]">
+                            {node.name || node.slug}
+                          </span>
+                          <ToneBadge tone={online ? "success" : "neutral"}>
+                            {online ? t("account.online") : t("account.offline")}
+                          </ToneBadge>
+                        </div>
+                        <div className="mt-0.5 break-words font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                          @{node.slug}
+                          {node.last_heartbeat_at
+                            ? ` · ${formatTimestamp(node.last_heartbeat_at)}`
+                            : ""}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 justify-end">
                       <ToneButton
                         variant="ghost"
                         size="xs"
-                        className="text-[var(--tone-danger-ink)] hover:bg-[var(--tone-danger-soft)]"
+                        className="tone-touch-target text-[var(--tone-danger-ink)] hover:bg-[var(--tone-danger-soft)]"
                         onClick={() => setDisconnectTarget(node)}
                       >
                         <Trash2
@@ -936,8 +945,8 @@ export function AccountSecurityView({
                         />
                         {t("account.deviceDisconnect")}
                       </ToneButton>
-                    }
-                  />
+                    </div>
+                  </div>
                 );
               })}
             </div>
@@ -998,16 +1007,18 @@ export function AccountSecurityView({
                 locale={toneLocale}
               >
                 <div className="mt-1 flex items-center justify-between gap-2 rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-3 py-1.5">
-                  <code className="min-w-0 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]">
+                  <code className="min-w-0 flex-1 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]">
                     {newRawToken}
                   </code>
-                  <ToneCopyButton
-                    value={newRawToken}
-                    label={t("settings.ops.copy")}
-                    copiedLabel={t("settings.ops.copied")}
-                    size="sm"
-                    locale={toneLocale}
-                  />
+                  <div className="shrink-0">
+                    <ToneCopyButton
+                      value={newRawToken}
+                      label={t("settings.ops.copy")}
+                      copiedLabel={t("settings.ops.copied")}
+                      size="sm"
+                      locale={toneLocale}
+                    />
+                  </div>
                 </div>
               </ToneCallout>
             )}

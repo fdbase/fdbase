@@ -211,7 +211,7 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
   };
 
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 space-y-4">
       {error && (
         <ToneAlert
           tone="destructive"
@@ -233,7 +233,7 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
       )}
 
       {/* Filter & Export Toolbar */}
-      <ToneCard className="flex flex-col gap-3 p-3.5">
+      <ToneCard className="flex min-w-0 flex-col gap-3 p-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <ToneSegmentedControl
             size="sm"
@@ -369,7 +369,7 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
             />
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <div className="w-full max-w-full overflow-x-auto">
             <ToneTable bordered={false} density="compact">
               <ToneTableHeader>
                 <ToneTableRow>
@@ -455,19 +455,19 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
         }
       >
         {detailItem && (
-          <div className="space-y-3">
+          <div className="min-w-0 space-y-3">
             <div className="grid gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3 text-[length:var(--tone-text-xs)] sm:grid-cols-2">
-              <div>
+              <div className="min-w-0 break-all">
                 <span className="text-[var(--tone-ink-muted)]">
                   {isZh ? "事件 ID：" : "Event ID: "}
                 </span>
                 <code className="font-mono">{detailItem.id}</code>
               </div>
-              <div>
+              <div className="min-w-0">
                 <span className="text-[var(--tone-ink-muted)]">{isZh ? "时间：" : "Time: "}</span>
                 <span className="tone-tabular">{formatTime(detailItem.created_at)}</span>
               </div>
-              <div>
+              <div className="min-w-0 break-all">
                 <span className="text-[var(--tone-ink-muted)]">
                   {isZh ? "操作者：" : "Actor: "}
                 </span>
@@ -475,29 +475,31 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
                   {detailItem.actor_name || detailItem.actor_username || detailItem.actor_id}
                 </span>
               </div>
-              <div>
+              <div className="min-w-0">
                 <span className="text-[var(--tone-ink-muted)]">IP: </span>
                 <span className="font-mono">{detailItem.ip_addr || "—"}</span>
               </div>
             </div>
-            <ToneCodeBlock
-              title="audit-event.json"
-              language="json"
-              code={JSON.stringify(
-                {
-                  target_type: detailItem.target_type,
-                  target_id: detailItem.target_id,
-                  space_id: detailItem.space_id,
-                  detail: detailItem.detail ?? {},
-                  impact_metrics: detailItem.impact_metrics ?? undefined,
-                },
-                null,
-                2,
-              )}
-              showLineNumbers={false}
-              maxHeight={280}
-              locale={toneLocale}
-            />
+            <div className="min-w-0 max-w-full overflow-x-auto">
+              <ToneCodeBlock
+                title="audit-event.json"
+                language="json"
+                code={JSON.stringify(
+                  {
+                    target_type: detailItem.target_type,
+                    target_id: detailItem.target_id,
+                    space_id: detailItem.space_id,
+                    detail: detailItem.detail ?? {},
+                    impact_metrics: detailItem.impact_metrics ?? undefined,
+                  },
+                  null,
+                  2,
+                )}
+                showLineNumbers={false}
+                maxHeight={280}
+                locale={toneLocale}
+              />
+            </div>
           </div>
         )}
       </ToneDialog>

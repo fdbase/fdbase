@@ -163,7 +163,7 @@ function MultiSelectFieldEditor({
       }}
       align="start"
       locale={toneLocale}
-      className="w-72 p-2.5"
+      className="w-72 max-w-[calc(100vw-1.5rem)] p-2.5"
       trigger={
         <ToneButton
           id={id}
@@ -413,7 +413,7 @@ function LinkRecordFieldEditor({
       }}
       align="start"
       locale={toneLocale}
-      className="w-80 p-2.5"
+      className="w-80 max-w-[calc(100vw-1.5rem)] p-2.5"
       trigger={
         <ToneButton
           id={id}

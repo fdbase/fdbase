@@ -91,8 +91,8 @@ export function ToneMobileHeader({
         </div>
         {subtitle && (
           <div
-            style={{ fontSize: "var(--tone-text-sm)" }}
-            className="truncate text-[var(--tone-ink-muted)]"
+            style={{ fontSize: "var(--tone-text-xs)" }}
+            className="truncate leading-tight text-[var(--tone-ink-muted)]"
           >
             {subtitle}
           </div>
@@ -139,15 +139,17 @@ export function ToneMobileHeader({
       data-tone-glass-surface={!insideGlass ? "true" : undefined}
       data-tone-glass-edge="bar"
       style={{
-        minHeight: "var(--tone-mobile-header-h)",
+        minHeight: safeTop
+          ? "calc(var(--tone-mobile-header-h) + var(--tone-safe-top))"
+          : "var(--tone-mobile-header-h)",
         color: "var(--tone-ink)",
       }}
       className={toneCn(
-        "isolate z-[var(--tone-z-header)] flex w-full items-center gap-2 pl-[max(12px,var(--tone-safe-left))] pr-[max(12px,var(--tone-safe-right))]",
+        "isolate z-[var(--tone-z-header)] flex w-full items-center gap-2 py-1 pl-[max(12px,var(--tone-safe-left))] pr-[max(12px,var(--tone-safe-right))]",
         insideGlass ? "bg-[var(--tone-bg-surface)]" : "tone-glass-bar",
         sticky ? "sticky top-0" : "relative",
         bordered && "border-b border-[var(--tone-rail)]",
-        safeTop && "tone-pt-safe",
+        safeTop && "pt-[max(4px,var(--tone-safe-top))]",
         vtHeaderClass,
         className,
       )}

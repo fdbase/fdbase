@@ -254,21 +254,22 @@ export function ErpComputeTab({
   }
 
   return (
-    <div className="space-y-5">
+    <div className="min-w-0 max-w-full space-y-5">
       {/* Read-Only ERP Workbench */}
-      <ToneCard>
-        <ToneCardHeader>
-          <ToneCardTitle className="flex items-center gap-2">
+      <ToneCard className="min-w-0">
+        <ToneCardHeader className="flex-wrap items-center gap-2">
+          <ToneCardTitle className="flex min-w-0 items-center gap-2">
             <Database
-              className="h-4 w-4 text-[var(--tone-ink-secondary)]"
+              className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
               strokeWidth={TONE_ICON_STROKE}
               absoluteStrokeWidth
             />
-            {t("devStudio.erp.title")}
+            <span className="truncate">{t("devStudio.erp.title")}</span>
           </ToneCardTitle>
           <ToneButton
             variant={erpConnectors.length === 0 ? "primary" : "secondary"}
             size="sm"
+            className="shrink-0"
             onClick={() => {
               setErpDialogError(null);
               setErpDialogOpen(true);
@@ -278,12 +279,12 @@ export function ErpComputeTab({
             {t("devStudio.erp.newBtn")}
           </ToneButton>
         </ToneCardHeader>
-        <ToneCardContent className="space-y-4">
+        <ToneCardContent className="min-w-0 space-y-4">
           {erpConnectors.length === 0 ? (
             <ToneEmptyState compact illustration="empty" title={t("devStudio.erp.empty")} />
           ) : (
             <>
-              <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid min-w-0 gap-3 sm:grid-cols-2">
                 <ToneField
                   controlId="erp-connector-select"
                   label={t("devStudio.erp.selectConnector")}
@@ -298,8 +299,8 @@ export function ErpComputeTab({
                   />
                 </ToneField>
                 {selectedErp && (
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                  <div className="min-w-0 space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
                       <span>{tOps("ops.devStudio.erp.clickTableHint")}</span>
                       <span className="font-sans tone-tabular">
                         {selectedErp.row_limit} rows · {selectedErp.timeout_ms}ms
@@ -311,7 +312,7 @@ export function ErpComputeTab({
                           key={tbl}
                           variant="secondary"
                           size="xs"
-                          className="font-mono"
+                          className="tone-touch-target font-mono"
                           onClick={() => setSqlText(`SELECT * FROM ${tbl} LIMIT 20`)}
                         >
                           {tbl}
@@ -322,6 +323,7 @@ export function ErpComputeTab({
                       <ToneButton
                         size="xs"
                         variant="secondary"
+                        className="tone-touch-target"
                         loading={testingErp}
                         onClick={() => void handleTestSelectedErp()}
                       >
@@ -331,6 +333,7 @@ export function ErpComputeTab({
                       <ToneButton
                         size="xs"
                         variant="secondary"
+                        className="tone-touch-target"
                         loading={inspectingSchema}
                         onClick={() => void handleInspectSchema()}
                       >
@@ -340,6 +343,7 @@ export function ErpComputeTab({
                       <ToneButton
                         size="xs"
                         variant="ghost"
+                        className="tone-touch-target"
                         onClick={() => setDeleteErpTarget(selectedErp)}
                       >
                         <Trash2
@@ -387,8 +391,8 @@ export function ErpComputeTab({
               )}
 
               {erpSchemas && (
-                <div className="space-y-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3">
-                  <div className="flex items-center justify-between text-xs font-semibold">
+                <div className="min-w-0 space-y-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
                     <span>
                       {toneLocale === "zh" ? "白名单表字段结构" : "Whitelisted Table Schema"}
                     </span>
@@ -396,20 +400,20 @@ export function ErpComputeTab({
                       {t("common.close")}
                     </ToneButton>
                   </div>
-                  <div className="grid gap-2 sm:grid-cols-2">
+                  <div className="grid min-w-0 gap-2 sm:grid-cols-2">
                     {erpSchemas.map((tbl) => (
                       <div
                         key={tbl.table}
-                        className="rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-surface)] p-2.5 text-xs"
+                        className="min-w-0 rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-surface)] p-2.5 text-xs"
                       >
-                        <div className="font-mono font-semibold text-[var(--tone-ink)]">
+                        <div className="break-all font-mono font-semibold text-[var(--tone-ink)]">
                           {tbl.table}
                         </div>
                         <div className="mt-1 flex flex-wrap gap-1">
                           {(tbl.columns || []).map((col) => (
                             <span
                               key={col.name}
-                              className="rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-1.5 py-0.5 font-mono text-xs text-[var(--tone-ink-muted)]"
+                              className="break-all rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-1.5 py-0.5 font-mono text-xs text-[var(--tone-ink-muted)]"
                             >
                               {col.name}: {col.data_type}
                             </span>
@@ -516,39 +520,41 @@ export function ErpComputeTab({
                     {t("devStudio.erp.noRows")}
                   </p>
                 ) : (
-                  <ToneTable
-                    bordered={false}
-                    density="compact"
-                    stickyHeader
-                    wrapperClassName="max-h-[300px] rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)]"
-                  >
-                    <ToneTableHeader>
-                      <ToneTableRow>
-                        {sqlResult.columns.map((col, idx) => (
-                          <ToneTableHead key={`${col}-${idx}`} className="font-mono">
-                            {col}
-                          </ToneTableHead>
-                        ))}
-                      </ToneTableRow>
-                    </ToneTableHeader>
-                    <ToneTableBody>
-                      {sqlResult.rows.map((row, rIdx) => (
-                        <ToneTableRow key={rIdx}>
-                          {sqlResult.columns.map((_, cIdx) => {
-                            const val = row[cIdx];
-                            return (
-                              <ToneTableCell
-                                key={cIdx}
-                                className="tone-tabular max-w-[240px] truncate font-mono"
-                              >
-                                {val === null || val === undefined ? "NULL" : String(val)}
-                              </ToneTableCell>
-                            );
-                          })}
+                  <div className="min-w-0 max-w-full overflow-x-auto">
+                    <ToneTable
+                      bordered={false}
+                      density="compact"
+                      stickyHeader
+                      wrapperClassName="min-w-0 max-w-full max-h-[300px] rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)]"
+                    >
+                      <ToneTableHeader>
+                        <ToneTableRow>
+                          {sqlResult.columns.map((col, idx) => (
+                            <ToneTableHead key={`${col}-${idx}`} className="font-mono">
+                              {col}
+                            </ToneTableHead>
+                          ))}
                         </ToneTableRow>
-                      ))}
-                    </ToneTableBody>
-                  </ToneTable>
+                      </ToneTableHeader>
+                      <ToneTableBody>
+                        {sqlResult.rows.map((row, rIdx) => (
+                          <ToneTableRow key={rIdx}>
+                            {sqlResult.columns.map((_, cIdx) => {
+                              const val = row[cIdx];
+                              return (
+                                <ToneTableCell
+                                  key={cIdx}
+                                  className="tone-tabular max-w-[240px] truncate font-mono"
+                                >
+                                  {val === null || val === undefined ? "NULL" : String(val)}
+                                </ToneTableCell>
+                              );
+                            })}
+                          </ToneTableRow>
+                        ))}
+                      </ToneTableBody>
+                    </ToneTable>
+                  </div>
                 ))}
             </>
           )}
@@ -556,26 +562,26 @@ export function ErpComputeTab({
       </ToneCard>
 
       {/* Compute Nodes */}
-      <ToneCard>
-        <ToneCardHeader>
-          <ToneCardTitle className="flex items-center gap-2">
+      <ToneCard className="min-w-0">
+        <ToneCardHeader className="flex-wrap items-center gap-2">
+          <ToneCardTitle className="flex min-w-0 items-center gap-2">
             <Cpu
-              className="h-4 w-4 text-[var(--tone-ink-secondary)]"
+              className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
               strokeWidth={TONE_ICON_STROKE}
               absoluteStrokeWidth
             />
-            {t("devStudio.compute.title")}
+            <span className="truncate">{t("devStudio.compute.title")}</span>
           </ToneCardTitle>
-          <span className="tone-tabular text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
+          <span className="tone-tabular shrink-0 text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
             {computeNodes.length}
           </span>
         </ToneCardHeader>
-        <ToneCardContent>
+        <ToneCardContent className="min-w-0">
           {computeNodes.length === 0 ? (
-            <div className="space-y-3">
+            <div className="min-w-0 space-y-3">
               <ToneEmptyState compact illustration="empty" title={t("devStudio.compute.empty")} />
-              <div className="rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3 text-xs">
-                <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-medium text-[var(--tone-ink)]">
                     {toneLocale === "zh"
                       ? "接入外部异构算力节点心跳示例"
@@ -594,7 +600,7 @@ export function ErpComputeTab({
               </div>
             </div>
           ) : (
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="grid min-w-0 gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {computeNodes.map((node) => {
                 const max = Math.max(1, node.max_slots || 1);
                 const activeSlots = Math.max(0, node.active_slots || 0);
@@ -607,7 +613,7 @@ export function ErpComputeTab({
                 return (
                   <div
                     key={node.id || node.slug}
-                    className="space-y-2.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3.5"
+                    className="min-w-0 space-y-2.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3.5"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-2">
@@ -620,12 +626,12 @@ export function ErpComputeTab({
                           {node.name || node.slug}
                         </span>
                       </div>
-                      <ToneBadge tone={computeStatusTone(node.status)}>
+                      <ToneBadge tone={computeStatusTone(node.status)} className="shrink-0">
                         {t(computeStatusLabelKey(node.status))}
                       </ToneBadge>
                     </div>
 
-                    <div className="font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                    <div className="break-words font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
                       {node.kind} · {node.runtime_driver}
                       {richNode.transport ? ` · ${richNode.transport}` : ""}
                     </div>

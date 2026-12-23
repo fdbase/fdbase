@@ -248,7 +248,7 @@ export function TablesAiExtractSheet({
       side="right"
       title={`${t("tables.extract.title")} · ${tableName}`}
       locale={toneLocale}
-      className="max-w-xl"
+      className="w-full max-w-full sm:max-w-xl"
       footer={
         <>
           <ToneButton variant="secondary" size="sm" disabled={extracting} onClick={onClose}>

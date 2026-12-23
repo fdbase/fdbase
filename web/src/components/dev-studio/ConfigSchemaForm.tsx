@@ -316,8 +316,8 @@ export function ConfigSchemaForm({
   };
 
   return (
-    <div className="min-w-0 space-y-3.5">
-      <div className="space-y-3.5">{primaryFields.map(renderField)}</div>
+    <div className="min-w-0 max-w-full space-y-3.5">
+      <div className="min-w-0 space-y-3.5">{primaryFields.map(renderField)}</div>
 
       {advancedFields.length > 0 && (
         <ToneCollapsible
@@ -329,7 +329,7 @@ export function ConfigSchemaForm({
             </span>
           }
         >
-          <div className="space-y-3.5 pt-2">{advancedFields.map(renderField)}</div>
+          <div className="min-w-0 space-y-3.5 pt-2">{advancedFields.map(renderField)}</div>
         </ToneCollapsible>
       )}
     </div>

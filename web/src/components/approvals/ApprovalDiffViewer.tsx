@@ -35,9 +35,9 @@ export function ApprovalDiffViewer({ item, isZh }: { item: EnrichedApprovalItem;
   }
 
   return (
-    <div className="space-y-3">
+    <div className="min-w-0 max-w-full space-y-3">
       {diffEntries.length > 0 && (
-        <div className="space-y-1.5">
+        <div className="min-w-0 max-w-full space-y-1.5">
           <div className="flex items-center gap-1.5 text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-secondary)]">
             <GitCompareArrows
               aria-hidden="true"
@@ -50,7 +50,8 @@ export function ApprovalDiffViewer({ item, isZh }: { item: EnrichedApprovalItem;
           <ToneTable
             bordered={false}
             density="compact"
-            wrapperClassName="rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)]"
+            wrapperClassName="min-w-0 max-w-full overflow-hidden rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)]"
+            className="min-w-[340px] sm:min-w-0"
           >
             <ToneTableHeader>
               <ToneTableRow className="hover:bg-transparent">
@@ -79,23 +80,25 @@ export function ApprovalDiffViewer({ item, isZh }: { item: EnrichedApprovalItem;
       )}
 
       {payloadJson && (
-        <div className="rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2">
+        <div className="min-w-0 max-w-full overflow-hidden rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2">
           <ToneCollapsible
             open={payloadOpen}
             onOpenChange={setPayloadOpen}
             trigger={
-              <span className="inline-flex items-center gap-1.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
+              <span className="inline-flex min-w-0 items-center gap-1.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
                 <Code2
                   aria-hidden="true"
-                  className="h-3.5 w-3.5 text-[var(--tone-ink-muted)]"
+                  className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
                   strokeWidth={TONE_ICON_STROKE}
                   absoluteStrokeWidth
                 />
-                <span>{isZh ? "查看完整执行载荷 (Payload JSON)" : "Inspect Raw Payload JSON"}</span>
+                <span className="truncate">
+                  {isZh ? "查看完整执行载荷 (Payload JSON)" : "Inspect Raw Payload JSON"}
+                </span>
               </span>
             }
           >
-            <div className="mt-2">
+            <div className="mt-2 min-w-0 max-w-full overflow-x-auto">
               <ToneCodeBlock
                 code={payloadJson}
                 language="json"
@@ -103,6 +106,7 @@ export function ApprovalDiffViewer({ item, isZh }: { item: EnrichedApprovalItem;
                 maxHeight={240}
                 showLineNumbers={false}
                 locale={isZh ? "zh" : "en"}
+                className="min-w-0 max-w-full"
               />
             </div>
           </ToneCollapsible>
