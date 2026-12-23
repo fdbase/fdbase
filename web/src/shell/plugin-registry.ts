@@ -201,6 +201,46 @@ const KNOWN_SLOT_KINDS = new Set<ShellSlotKind>([
   "settings.opsSection",
 ]);
 
+/**
+ * Optional first-party Cordis modules whose backend HTTP routes are ONLY mounted
+ * when active in the current Profile / Patch (returning 404 otherwise).
+ * Whenever `/api/v1/extensions/ui-manifest` provides an `extensions` inventory,
+ * these slugs are strictly gated across every profile (`minimal`, `workspace`, `enterprise`).
+ */
+const OPTIONAL_BACKEND_MODULE_SLUGS = new Set<string>([
+  "mod-projects",
+  "ext-projects",
+  "projects",
+  "mod-meetings",
+  "ext-meetings",
+  "meetings",
+  "mod-workflows",
+  "ext-workflows",
+  "workflows",
+  "automations",
+  "mod-dev-studio",
+  "ext-dev-studio",
+  "dev-studio",
+  "dev_studio",
+  "devstudio",
+  "mod-agent-rooms",
+  "ext-agent-rooms",
+  "agent-rooms",
+  "agent_rooms",
+  "mod-git-kb",
+  "ext-git-kb",
+  "ext-git",
+  "git-kb",
+  "gitkb",
+  "mod-cloud-assets",
+  "ext-cloud-assets",
+  "cloud-assets",
+  "cloudassets",
+  "mod-collab",
+  "ext-collab",
+  "collab",
+]);
+
 function isShellSlotKind(value: string): value is ShellSlotKind {
   return KNOWN_SLOT_KINDS.has(value as ShellSlotKind);
 }
@@ -412,6 +452,8 @@ export class ShellPluginRegistry {
           cap === "refinery" ||
           cap === "ext-refinery" ||
           cap === "rag" ||
+          cap === "rag_pgvector" ||
+          cap === "semantic_chunks" ||
           cap === "ext-rag-pgvector"
         ) {
           return false;
@@ -429,6 +471,10 @@ export class ShellPluginRegistry {
       }
     }
 
+    const isOptionalBackendModule = candidates.some((slug) =>
+      OPTIONAL_BACKEND_MODULE_SLUGS.has(slug),
+    );
+
     if (
       (entry.slot === "nav.workspace" ||
         entry.slot === "nav.operations" ||
@@ -439,8 +485,13 @@ export class ShellPluginRegistry {
       if (this.manifestNavKeys !== null) {
         return this.manifestNavKeys.has(navKey);
       }
-      // In `minimal` profile without explicit nav declarations, gate optional extensions strictly
-      if (this.manifestLoaded && this.profile === "minimal" && candidates.length > 0) {
+      // In `minimal` profile OR for optional Cordis backend modules when extensions list is authoritative,
+      // gate strictly on active extensions / capabilities to guarantee 0 dead links and 0 HTTP 404s.
+      if (
+        this.manifestLoaded &&
+        candidates.length > 0 &&
+        (this.profile === "minimal" || (this.manifestHasExtensionsList && isOptionalBackendModule))
+      ) {
         const matchedExt = candidates.some((slug) => this.enabledExtensions.has(slug));
         const matchedCap = Boolean(cap && this.capabilitiesMap[cap] === true);
         return matchedExt || matchedCap;
@@ -449,9 +500,9 @@ export class ShellPluginRegistry {
 
     if (
       this.manifestLoaded &&
-      this.profile === "minimal" &&
       candidates.length > 0 &&
-      this.manifestHasExtensionsList
+      this.manifestHasExtensionsList &&
+      (this.profile === "minimal" || isOptionalBackendModule)
     ) {
       return candidates.some((slug) => this.enabledExtensions.has(slug));
     }
@@ -784,7 +835,8 @@ export class ShellPluginRegistry {
       const candidates = aliases ? [slug, ...aliases] : [slug];
       if (candidates.some((s) => disabledExts.has(s))) return false;
       if (!this.manifestLoaded) return true;
-      if (this.profile === "minimal" && this.manifestHasExtensionsList) {
+      const isOptional = candidates.some((s) => OPTIONAL_BACKEND_MODULE_SLUGS.has(s));
+      if (this.manifestHasExtensionsList && (this.profile === "minimal" || isOptional)) {
         return candidates.some((s) => exts.has(s));
       }
       return true;

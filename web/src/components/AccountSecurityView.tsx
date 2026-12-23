@@ -44,6 +44,7 @@ import { buildTimezoneOptions } from "@/lib/locale-defaults";
 import { type ColorModePreference, useToneColorMode } from "@/lib/theme";
 import { toneCn } from "@/lib/tone-cn";
 import { isImeComposing } from "@/lib/tone-runtime";
+import { useShellCapabilities } from "@/shell/plugin-registry";
 import type {
   AuthMeResponse,
   AuthSessionItem,
@@ -199,12 +200,20 @@ export function AccountSecurityView({
     setLocalRefreshTick((n) => n + 1);
   }, []);
 
+  const { isExtensionEnabled } = useShellCapabilities();
+  const devStudioEnabled = isExtensionEnabled("mod-dev-studio", [
+    "ext-dev-studio",
+    "dev-studio",
+    "dev_studio",
+    "devstudio",
+  ]);
+
   useEffect(() => {
     if (authDisabled) return;
     let active = true;
     void Promise.allSettled([
       api.listAuthSessions(),
-      api.listComputeNodes(),
+      devStudioEnabled ? api.listComputeNodes() : Promise.resolve([]),
       apiOps.listAuthTokens(),
     ]).then(([sessionsRes, nodesRes, tokensRes]) => {
       if (!active) return;
@@ -231,7 +240,7 @@ export function AccountSecurityView({
     return () => {
       active = false;
     };
-  }, [auth?.user.id, authDisabled, effectiveTick]);
+  }, [auth?.user.id, authDisabled, devStudioEnabled, effectiveTick]);
 
   const themeOptions = useMemo<ReadonlyArray<ToneSegmentedOption<ColorModePreference>>>(
     () => [

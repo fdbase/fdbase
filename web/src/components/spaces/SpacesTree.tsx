@@ -377,7 +377,14 @@ export function SpacesTree({
 }: SpacesTreeProps) {
   const { toneLocale } = useI18n();
   const isZh = toneLocale === "zh";
-  const { refineryEnabled } = useShellCapabilities();
+  const { refineryEnabled, isExtensionEnabled } = useShellCapabilities();
+  const gitEnabled = isExtensionEnabled("mod-git-kb", ["ext-git-kb", "ext-git", "git-kb", "gitkb"]);
+  const cloudEnabled = isExtensionEnabled("mod-cloud-assets", [
+    "ext-cloud-assets",
+    "cloud-assets",
+    "cloudassets",
+  ]);
+  const projectsEnabled = isExtensionEnabled("mod-projects", ["ext-projects", "projects"]);
 
   const [filterQuery, setFilterQuery] = useState("");
   const [sectionOpen, setSectionOpen] = useState({
@@ -1330,18 +1337,22 @@ export function SpacesTree({
                               ),
                               onSelect: () => onCopyUri(row.relPath),
                             },
-                            {
-                              id: "mount-project",
-                              label: isZh ? "挂载到项目" : "Mount to Project",
-                              icon: (
-                                <Briefcase
-                                  className="h-3.5 w-3.5"
-                                  strokeWidth={TONE_ICON_STROKE}
-                                  absoluteStrokeWidth
-                                />
-                              ),
-                              onSelect: () => onMountToProject(row.entry),
-                            },
+                            ...(projectsEnabled
+                              ? [
+                                  {
+                                    id: "mount-project",
+                                    label: isZh ? "挂载到项目" : "Mount to Project",
+                                    icon: (
+                                      <Briefcase
+                                        className="h-3.5 w-3.5"
+                                        strokeWidth={TONE_ICON_STROKE}
+                                        absoluteStrokeWidth
+                                      />
+                                    ),
+                                    onSelect: () => onMountToProject(row.entry),
+                                  },
+                                ]
+                              : []),
                           ]
                         : []),
                       { type: "separator" },
@@ -1535,263 +1546,277 @@ export function SpacesTree({
       </div>
 
       {/* Section 3: External Cloud Drives */}
-      <div className="shrink-0 border-b border-[var(--tone-border-subtle)] px-2 py-1.5">
-        <div className="flex items-center justify-between px-1.5 py-1">
-          <ToneButton
-            variant="ghost"
-            size="xs"
-            aria-expanded={sectionOpen.cloud}
-            onClick={() =>
-              setSectionOpen((s) => {
-                const nextOpen = !s.cloud;
-                if (nextOpen) onExpandCloudSection?.();
-                return { ...s, cloud: nextOpen };
-              })
-            }
-            className="h-auto gap-1 px-0 py-0 text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-muted)] hover:bg-transparent hover:text-[var(--tone-ink)]"
-          >
-            {sectionOpen.cloud ? (
-              <ChevronDown className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-            ) : (
-              <ChevronRight
-                className="h-3 w-3"
-                strokeWidth={TONE_ICON_STROKE}
-                absoluteStrokeWidth
-              />
-            )}
-            {isZh ? "外部云盘" : "Cloud Drives"}
-            {cloudStores.length > 0 && (
-              <span className="tone-tabular ml-1 font-normal text-[var(--tone-ink-faint)]">
-                {cloudStores.length}
-              </span>
-            )}
-          </ToneButton>
-          <ToneTooltip content={isZh ? "管理云盘挂载" : "Manage Cloud Drives"}>
+      {cloudEnabled && (
+        <div className="shrink-0 border-b border-[var(--tone-border-subtle)] px-2 py-1.5">
+          <div className="flex items-center justify-between px-1.5 py-1">
             <ToneButton
               variant="ghost"
-              size="icon-sm"
-              onClick={() => onOpenCloudPanel()}
-              aria-label={isZh ? "添加或管理云盘" : "Add or manage cloud drives"}
-              className="h-5 w-5 text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
+              size="xs"
+              aria-expanded={sectionOpen.cloud}
+              onClick={() =>
+                setSectionOpen((s) => {
+                  const nextOpen = !s.cloud;
+                  if (nextOpen) onExpandCloudSection?.();
+                  return { ...s, cloud: nextOpen };
+                })
+              }
+              className="h-auto gap-1 px-0 py-0 text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-muted)] hover:bg-transparent hover:text-[var(--tone-ink)]"
             >
-              <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-            </ToneButton>
-          </ToneTooltip>
-        </div>
-
-        <ToneCollapse open={sectionOpen.cloud}>
-          <ToneScrollArea maxHeight="7rem" className="mt-0.5" viewportClassName="space-y-0.5">
-            {cloudStores.length === 0 ? (
-              <ToneButton
-                variant="ghost"
-                size="xs"
-                onClick={() => onOpenCloudPanel()}
-                className="h-7 w-full justify-start gap-2 px-2 font-normal text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
-              >
-                <FileTypeIcon isDir folderVariant="cloud" size="sm" />
-                <span className="truncate">{isZh ? "连接外部云盘…" : "Connect Cloud Drive…"}</span>
-              </ToneButton>
-            ) : (
-              cloudStores.map((store) => {
-                const isSelected = activePanel === "cloud";
-                const logoKey =
-                  store.provider === "s3" &&
-                  `${store.name} ${store.root_ref}`.toLowerCase().includes("r2")
-                    ? "r2"
-                    : store.provider === "feishu_drive"
-                      ? "feishu"
-                      : store.provider === "gdrive"
-                        ? "google"
-                        : store.provider === "onedrive" || store.provider === "sharepoint"
-                          ? "azure"
-                          : store.provider;
-                return (
-                  <ToneButton
-                    key={store.id}
-                    variant="ghost"
-                    size="xs"
-                    onClick={() => onOpenCloudPanel(store.id)}
-                    className={toneCn(
-                      "h-7 w-full justify-start gap-2 px-2 text-left text-[length:var(--tone-text-xs)]",
-                      isSelected
-                        ? "bg-[var(--tone-bg-selected)] font-medium text-[var(--tone-ink)]"
-                        : "font-normal text-[var(--tone-ink-secondary)]",
-                    )}
-                  >
-                    <EcosystemLogo tool={logoKey} name={store.name} size={14} variant="duotone" />
-                    <span className="min-w-0 flex-1 truncate">{store.name}</span>
-                    <span className="shrink-0 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-faint)]">
-                      {store.provider}
-                    </span>
-                  </ToneButton>
-                );
-              })
-            )}
-          </ToneScrollArea>
-        </ToneCollapse>
-      </div>
-
-      {/* Section 4: Git Knowledge Bases */}
-      <div className="shrink-0 border-b border-[var(--tone-border-subtle)] px-2 py-1.5">
-        <div className="flex items-center justify-between px-1.5 py-1">
-          <ToneButton
-            variant="ghost"
-            size="xs"
-            aria-expanded={sectionOpen.git}
-            onClick={() =>
-              setSectionOpen((s) => {
-                const nextOpen = !s.git;
-                if (nextOpen) onExpandGitSection?.();
-                return { ...s, git: nextOpen };
-              })
-            }
-            className="h-auto gap-1 px-0 py-0 text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-muted)] hover:bg-transparent hover:text-[var(--tone-ink)]"
-          >
-            {sectionOpen.git ? (
-              <ChevronDown className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-            ) : (
-              <ChevronRight
-                className="h-3 w-3"
-                strokeWidth={TONE_ICON_STROKE}
-                absoluteStrokeWidth
-              />
-            )}
-            {isZh ? "Git 知识库" : "Git Knowledge"}
-            {gitRepos.length > 0 && (
-              <span className="tone-tabular ml-1 font-normal text-[var(--tone-ink-faint)]">
-                {gitRepos.length}
-              </span>
-            )}
-          </ToneButton>
-          <ToneTooltip content={isZh ? "绑定或管理 Git 仓库" : "Bind or manage Git repos"}>
-            <ToneButton
-              variant="ghost"
-              size="icon-sm"
-              onClick={() => onOpenGitPanel()}
-              aria-label={isZh ? "绑定或管理 Git 仓库" : "Bind or manage Git repos"}
-              className="h-5 w-5 text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
-            >
-              <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-            </ToneButton>
-          </ToneTooltip>
-        </div>
-
-        <ToneCollapse open={sectionOpen.git}>
-          <ToneScrollArea maxHeight="10rem" className="mt-0.5" viewportClassName="space-y-0.5">
-            {gitRepos.length === 0 ? (
-              <ToneButton
-                variant="ghost"
-                size="xs"
-                onClick={() => onOpenGitPanel()}
-                className="h-7 w-full justify-start gap-2 px-2 font-normal text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
-              >
-                <FileTypeIcon isDir folderVariant="git" size="sm" />
-                <span className="truncate">
-                  {isZh ? "绑定 Git 代码库…" : "Bind Git Repository…"}
+              {sectionOpen.cloud ? (
+                <ChevronDown
+                  className="h-3 w-3"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+              ) : (
+                <ChevronRight
+                  className="h-3 w-3"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+              )}
+              {isZh ? "外部云盘" : "Cloud Drives"}
+              {cloudStores.length > 0 && (
+                <span className="tone-tabular ml-1 font-normal text-[var(--tone-ink-faint)]">
+                  {cloudStores.length}
                 </span>
+              )}
+            </ToneButton>
+            <ToneTooltip content={isZh ? "管理云盘挂载" : "Manage Cloud Drives"}>
+              <ToneButton
+                variant="ghost"
+                size="icon-sm"
+                onClick={() => onOpenCloudPanel()}
+                aria-label={isZh ? "添加或管理云盘" : "Add or manage cloud drives"}
+                className="h-5 w-5 text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
+              >
+                <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
               </ToneButton>
-            ) : (
-              gitRepos.map((repo) => {
-                const rootKey = `${repo.id}:`;
-                const isExpanded = expandedGitKeys.has(rootKey);
-                const isLoading = loadingGitKeys.has(rootKey);
-                const isSelected = activePanel === "git";
-                return (
-                  <div key={repo.id}>
-                    <div
+            </ToneTooltip>
+          </div>
+
+          <ToneCollapse open={sectionOpen.cloud}>
+            <ToneScrollArea maxHeight="7rem" className="mt-0.5" viewportClassName="space-y-0.5">
+              {cloudStores.length === 0 ? (
+                <ToneButton
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => onOpenCloudPanel()}
+                  className="h-7 w-full justify-start gap-2 px-2 font-normal text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
+                >
+                  <FileTypeIcon isDir folderVariant="cloud" size="sm" />
+                  <span className="truncate">
+                    {isZh ? "连接外部云盘…" : "Connect Cloud Drive…"}
+                  </span>
+                </ToneButton>
+              ) : (
+                cloudStores.map((store) => {
+                  const isSelected = activePanel === "cloud";
+                  const logoKey =
+                    store.provider === "s3" &&
+                    `${store.name} ${store.root_ref}`.toLowerCase().includes("r2")
+                      ? "r2"
+                      : store.provider === "feishu_drive"
+                        ? "feishu"
+                        : store.provider === "gdrive"
+                          ? "google"
+                          : store.provider === "onedrive" || store.provider === "sharepoint"
+                            ? "azure"
+                            : store.provider;
+                  return (
+                    <ToneButton
+                      key={store.id}
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => onOpenCloudPanel(store.id)}
                       className={toneCn(
-                        "flex h-7 items-center gap-1 rounded-[var(--tone-radius-sm)] px-1 text-[length:var(--tone-text-xs)] transition-colors duration-[var(--tone-dur-instant)]",
+                        "h-7 w-full justify-start gap-2 px-2 text-left text-[length:var(--tone-text-xs)]",
                         isSelected
                           ? "bg-[var(--tone-bg-selected)] font-medium text-[var(--tone-ink)]"
-                          : "text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)]",
+                          : "font-normal text-[var(--tone-ink-secondary)]",
                       )}
                     >
-                      <ToneButton
-                        variant="ghost"
-                        size="icon-sm"
-                        onClick={() => toggleGitExpand(repo, "")}
-                        aria-label={
-                          isExpanded
-                            ? isZh
-                              ? "折叠仓库"
-                              : "Collapse"
-                            : isZh
-                              ? "展开仓库"
-                              : "Expand"
-                        }
-                        className="h-5 w-4 shrink-0 p-0 text-[var(--tone-ink-muted)] hover:bg-transparent hover:text-[var(--tone-ink)]"
-                      >
-                        {isLoading ? (
-                          <RefreshCw
-                            className="h-3 w-3 motion-safe:animate-spin"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                        ) : isExpanded ? (
-                          <ChevronDown
-                            className="h-3.5 w-3.5"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                        ) : (
-                          <ChevronRight
-                            className="h-3.5 w-3.5"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
+                      <EcosystemLogo tool={logoKey} name={store.name} size={14} variant="duotone" />
+                      <span className="min-w-0 flex-1 truncate">{store.name}</span>
+                      <span className="shrink-0 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-faint)]">
+                        {store.provider}
+                      </span>
+                    </ToneButton>
+                  );
+                })
+              )}
+            </ToneScrollArea>
+          </ToneCollapse>
+        </div>
+      )}
+
+      {/* Section 4: Git Knowledge Bases */}
+      {gitEnabled && (
+        <div className="shrink-0 border-b border-[var(--tone-border-subtle)] px-2 py-1.5">
+          <div className="flex items-center justify-between px-1.5 py-1">
+            <ToneButton
+              variant="ghost"
+              size="xs"
+              aria-expanded={sectionOpen.git}
+              onClick={() =>
+                setSectionOpen((s) => {
+                  const nextOpen = !s.git;
+                  if (nextOpen) onExpandGitSection?.();
+                  return { ...s, git: nextOpen };
+                })
+              }
+              className="h-auto gap-1 px-0 py-0 text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-muted)] hover:bg-transparent hover:text-[var(--tone-ink)]"
+            >
+              {sectionOpen.git ? (
+                <ChevronDown
+                  className="h-3 w-3"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+              ) : (
+                <ChevronRight
+                  className="h-3 w-3"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+              )}
+              {isZh ? "Git 知识库" : "Git Knowledge"}
+              {gitRepos.length > 0 && (
+                <span className="tone-tabular ml-1 font-normal text-[var(--tone-ink-faint)]">
+                  {gitRepos.length}
+                </span>
+              )}
+            </ToneButton>
+            <ToneTooltip content={isZh ? "绑定或管理 Git 仓库" : "Bind or manage Git repos"}>
+              <ToneButton
+                variant="ghost"
+                size="icon-sm"
+                onClick={() => onOpenGitPanel()}
+                aria-label={isZh ? "绑定或管理 Git 仓库" : "Bind or manage Git repos"}
+                className="h-5 w-5 text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
+              >
+                <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+              </ToneButton>
+            </ToneTooltip>
+          </div>
+
+          <ToneCollapse open={sectionOpen.git}>
+            <ToneScrollArea maxHeight="10rem" className="mt-0.5" viewportClassName="space-y-0.5">
+              {gitRepos.length === 0 ? (
+                <ToneButton
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => onOpenGitPanel()}
+                  className="h-7 w-full justify-start gap-2 px-2 font-normal text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
+                >
+                  <FileTypeIcon isDir folderVariant="git" size="sm" />
+                  <span className="truncate">
+                    {isZh ? "绑定 Git 代码库…" : "Bind Git Repository…"}
+                  </span>
+                </ToneButton>
+              ) : (
+                gitRepos.map((repo) => {
+                  const rootKey = `${repo.id}:`;
+                  const isExpanded = expandedGitKeys.has(rootKey);
+                  const isLoading = loadingGitKeys.has(rootKey);
+                  const isSelected = activePanel === "git";
+                  return (
+                    <div key={repo.id}>
+                      <div
+                        className={toneCn(
+                          "flex h-7 items-center gap-1 rounded-[var(--tone-radius-sm)] px-1 text-[length:var(--tone-text-xs)] transition-colors duration-[var(--tone-dur-instant)]",
+                          isSelected
+                            ? "bg-[var(--tone-bg-selected)] font-medium text-[var(--tone-ink)]"
+                            : "text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)]",
                         )}
-                      </ToneButton>
-                      <ToneButton
-                        variant="ghost"
-                        size="xs"
-                        onClick={() => onOpenGitPanel(repo.id)}
-                        className="h-full min-w-0 flex-1 justify-start gap-1.5 px-0 text-left font-normal hover:bg-transparent"
                       >
-                        <EcosystemLogo
-                          tool={
-                            `${repo.provider} ${repo.remote_url}`.toLowerCase().includes("gitlab")
-                              ? "gitlab"
-                              : `${repo.provider} ${repo.remote_url}`
-                                    .toLowerCase()
-                                    .includes("gitea")
-                                ? "gitea"
-                                : repo.provider === "github" ||
-                                    repo.remote_url.toLowerCase().includes("github")
-                                  ? "github"
-                                  : "gitea"
+                        <ToneButton
+                          variant="ghost"
+                          size="icon-sm"
+                          onClick={() => toggleGitExpand(repo, "")}
+                          aria-label={
+                            isExpanded
+                              ? isZh
+                                ? "折叠仓库"
+                                : "Collapse"
+                              : isZh
+                                ? "展开仓库"
+                                : "Expand"
                           }
-                          name={repo.provider || repo.name}
-                          size={14}
-                          variant="duotone"
+                          className="h-5 w-4 shrink-0 p-0 text-[var(--tone-ink-muted)] hover:bg-transparent hover:text-[var(--tone-ink)]"
+                        >
+                          {isLoading ? (
+                            <RefreshCw
+                              className="h-3 w-3 motion-safe:animate-spin"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                            />
+                          ) : isExpanded ? (
+                            <ChevronDown
+                              className="h-3.5 w-3.5"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                            />
+                          ) : (
+                            <ChevronRight
+                              className="h-3.5 w-3.5"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                            />
+                          )}
+                        </ToneButton>
+                        <ToneButton
+                          variant="ghost"
+                          size="xs"
+                          onClick={() => onOpenGitPanel(repo.id)}
+                          className="h-full min-w-0 flex-1 justify-start gap-1.5 px-0 text-left font-normal hover:bg-transparent"
+                        >
+                          <EcosystemLogo
+                            tool={
+                              `${repo.provider} ${repo.remote_url}`.toLowerCase().includes("gitlab")
+                                ? "gitlab"
+                                : `${repo.provider} ${repo.remote_url}`
+                                      .toLowerCase()
+                                      .includes("gitea")
+                                  ? "gitea"
+                                  : repo.provider === "github" ||
+                                      repo.remote_url.toLowerCase().includes("github")
+                                    ? "github"
+                                    : "gitea"
+                            }
+                            name={repo.provider || repo.name}
+                            size={14}
+                            variant="duotone"
+                          />
+                          <span className="min-w-0 flex-1 truncate">{repo.name}</span>
+                          {repo.default_ref && (
+                            <span className="shrink-0 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-faint)]">
+                              {repo.default_ref}
+                            </span>
+                          )}
+                        </ToneButton>
+                      </div>
+                      {isExpanded && (
+                        <GitSubtree
+                          repo={repo}
+                          dirPath=""
+                          depth={1}
+                          expandedGitKeys={expandedGitKeys}
+                          gitTreeByKey={gitTreeByKey}
+                          loadingGitKeys={loadingGitKeys}
+                          activeGitKey={activeGitKey}
+                          onToggleFolder={toggleGitExpand}
+                          onOpenBlob={onOpenGitBlob}
                         />
-                        <span className="min-w-0 flex-1 truncate">{repo.name}</span>
-                        {repo.default_ref && (
-                          <span className="shrink-0 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-faint)]">
-                            {repo.default_ref}
-                          </span>
-                        )}
-                      </ToneButton>
+                      )}
                     </div>
-                    {isExpanded && (
-                      <GitSubtree
-                        repo={repo}
-                        dirPath=""
-                        depth={1}
-                        expandedGitKeys={expandedGitKeys}
-                        gitTreeByKey={gitTreeByKey}
-                        loadingGitKeys={loadingGitKeys}
-                        activeGitKey={activeGitKey}
-                        onToggleFolder={toggleGitExpand}
-                        onOpenBlob={onOpenGitBlob}
-                      />
-                    )}
-                  </div>
-                );
-              })
-            )}
-          </ToneScrollArea>
-        </ToneCollapse>
-      </div>
+                  );
+                })
+              )}
+            </ToneScrollArea>
+          </ToneCollapse>
+        </div>
+      )}
 
       {/* Multi-select Floating Batch Action Bar */}
       {selectedPaths.size > 0 && (

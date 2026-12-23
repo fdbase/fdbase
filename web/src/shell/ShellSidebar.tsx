@@ -71,10 +71,11 @@ export function ShellSidebar({
   const { pendingApprovalsCount, showL0UpdateDot, hasSecurityUpdateAlert } = badgeContext;
 
   const resolveSpaceSwitchNav = (): NavKey => {
+    const spacesFallback: NavKey = routeSlots.some((r) => r.navKey === "spaces") ? "spaces" : "hub";
     const route = routeSlots.find((r) => r.navKey === activeNav);
-    if (route && route.keepNavOnSpaceSwitch === false) return "spaces";
+    if (route && route.keepNavOnSpaceSwitch === false) return spacesFallback;
     if (activeNav === "settings" || activeNav === "approvals" || activeNav === "dashboard") {
-      return "spaces";
+      return spacesFallback;
     }
     return activeNav;
   };

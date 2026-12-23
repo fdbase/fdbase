@@ -87,6 +87,165 @@ describe("ShellPluginRegistry & ui-manifest slot lifecycle", () => {
     assert.equal(registry.getSlots("space.previewTab").length, 2);
   });
 
+  it("prunes sidebar/routes/optional modules across minimal, workspace, and enterprise ui-manifests with zero 404 leaks", () => {
+    const registry = new ShellPluginRegistry();
+    const ctx = registry.createPluginContext("builtin:test");
+    const entries: Array<{
+      id: string;
+      slot: "nav.workspace" | "nav.operations";
+      navKey: string;
+      extensionSlug?: string;
+      alwaysEnabled?: boolean;
+    }> = [
+      { id: "nav.hub", slot: "nav.workspace", navKey: "hub", alwaysEnabled: true },
+      { id: "nav.spaces", slot: "nav.workspace", navKey: "spaces", extensionSlug: "ext-vfs" },
+      {
+        id: "nav.projects",
+        slot: "nav.workspace",
+        navKey: "projects",
+        extensionSlug: "mod-projects",
+      },
+      { id: "nav.tables", slot: "nav.workspace", navKey: "tables", extensionSlug: "mod-tables" },
+      {
+        id: "nav.meetings",
+        slot: "nav.workspace",
+        navKey: "meetings",
+        extensionSlug: "mod-meetings",
+      },
+      {
+        id: "nav.approvals",
+        slot: "nav.operations",
+        navKey: "approvals",
+        extensionSlug: "mod-approvals",
+      },
+      {
+        id: "nav.workflows",
+        slot: "nav.operations",
+        navKey: "workflows",
+        extensionSlug: "mod-workflows",
+      },
+      {
+        id: "nav.dev_studio",
+        slot: "nav.operations",
+        navKey: "dev_studio",
+        extensionSlug: "mod-dev-studio",
+      },
+      { id: "nav.settings", slot: "nav.operations", navKey: "settings", alwaysEnabled: true },
+    ];
+    for (const e of entries) ctx.registerSlot(e);
+
+    // 1. Real minimal profile (extensions: [], slots: [], refinery/rag false)
+    registry.applyUIManifest({
+      profile: "minimal",
+      capabilities: { fts: true, refinery: false, rag_pgvector: false },
+      extensions: [],
+      slots: [],
+    });
+    const minSnap = registry.getCapabilitiesSnapshot();
+    assert.deepEqual(
+      registry.getVisibleSlots("nav.workspace").map((s) => s.navKey),
+      ["hub"],
+    );
+    assert.deepEqual(
+      registry.getVisibleSlots("nav.operations").map((s) => s.navKey),
+      ["settings"],
+    );
+    assert.equal(minSnap.refineryEnabled, false);
+    assert.equal(minSnap.ragChunksEnabled, false);
+    for (const optSlug of [
+      "mod-projects",
+      "mod-meetings",
+      "mod-workflows",
+      "mod-dev-studio",
+      "mod-agent-rooms",
+      "mod-git-kb",
+      "mod-cloud-assets",
+      "mod-collab",
+    ]) {
+      assert.equal(
+        minSnap.isExtensionEnabled(optSlug),
+        false,
+        `minimal profile must disable ${optSlug}`,
+      );
+    }
+
+    // 2. Workspace profile (only mod-projects + mod-collab active in extensions list)
+    registry.applyUIManifest({
+      profile: "workspace",
+      capabilities: { fts: true, refinery: false, rag_pgvector: false },
+      extensions: [
+        { slug: "mod-projects", enabled: true },
+        { slug: "mod-collab", enabled: true },
+      ],
+      slots: [],
+    });
+    const wsSnap = registry.getCapabilitiesSnapshot();
+    assert.equal(wsSnap.isNavEnabled("hub"), true);
+    assert.equal(wsSnap.isNavEnabled("spaces"), true);
+    assert.equal(wsSnap.isNavEnabled("tables"), true);
+    assert.equal(wsSnap.isNavEnabled("projects"), true);
+    assert.equal(wsSnap.isNavEnabled("approvals"), true);
+    assert.equal(wsSnap.isNavEnabled("settings"), true);
+    assert.equal(wsSnap.isNavEnabled("meetings"), false);
+    assert.equal(wsSnap.isNavEnabled("workflows"), false);
+    assert.equal(wsSnap.isNavEnabled("dev_studio"), false);
+    assert.equal(wsSnap.isExtensionEnabled("mod-collab"), true);
+    assert.equal(wsSnap.isExtensionEnabled("mod-agent-rooms"), false);
+    assert.equal(wsSnap.isExtensionEnabled("mod-git-kb"), false);
+    assert.equal(wsSnap.isExtensionEnabled("mod-cloud-assets"), false);
+
+    // 3. Enterprise profile with all 8 modules + refinery + rag-pgvector
+    registry.applyUIManifest({
+      profile: "enterprise",
+      capabilities: { fts: true, refinery: true, rag_pgvector: true },
+      extensions: [
+        { slug: "mod-projects", enabled: true },
+        { slug: "mod-meetings", enabled: true },
+        { slug: "mod-workflows", enabled: true },
+        { slug: "mod-dev-studio", enabled: true },
+        { slug: "mod-agent-rooms", enabled: true },
+        { slug: "mod-git-kb", enabled: true },
+        { slug: "mod-cloud-assets", enabled: true },
+        { slug: "mod-collab", enabled: true },
+      ],
+      slots: [],
+    });
+    const entSnap2 = registry.getCapabilitiesSnapshot();
+    assert.equal(entSnap2.refineryEnabled, true);
+    assert.equal(entSnap2.ragChunksEnabled, true);
+    assert.equal(entSnap2.isNavEnabled("meetings"), true);
+    assert.equal(entSnap2.isNavEnabled("workflows"), true);
+    assert.equal(entSnap2.isNavEnabled("dev_studio"), true);
+    assert.equal(entSnap2.isExtensionEnabled("mod-git-kb"), true);
+    assert.equal(entSnap2.isExtensionEnabled("mod-cloud-assets"), true);
+
+    ctx.dispose();
+  });
+
+  it("enforces ui-manifest capability gating across high-frequency views (zero unguarded optional module fetches)", () => {
+    const guardedFiles = [
+      "components/HubView.tsx",
+      "components/SpacesView.tsx",
+      "components/spaces/SpacesFilePreview.tsx",
+      "components/spaces/SpacesSearchBar.tsx",
+      "components/spaces/SpacesTree.tsx",
+      "components/SettingsOpsTab.tsx",
+      "components/SettingsIntelligenceRuntimes.tsx",
+      "components/AccountSecurityView.tsx",
+      "components/CommandPalette.tsx",
+      "components/tables/TablesRecordDrawer.tsx",
+      "components/MobileCaptureSheet.tsx",
+    ];
+    for (const rel of guardedFiles) {
+      const src = fs.readFileSync(path.join(SRC_DIR, rel), "utf8");
+      assert.equal(
+        src.includes("useShellCapabilities"),
+        true,
+        `${rel} must gate optional plugin UI/API calls via useShellCapabilities()`,
+      );
+    }
+  });
+
   it("manages single-instance global resource.drawer target open/close", () => {
     const registry = new ShellPluginRegistry();
     let notifications = 0;

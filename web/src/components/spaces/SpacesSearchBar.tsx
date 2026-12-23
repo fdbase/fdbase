@@ -21,6 +21,7 @@ import { useI18n } from "@/lib/i18n";
 import { useDataT } from "@/lib/api-data";
 import { type FdbNavigateHandler, buildFdbUri } from "@/lib/navigation";
 import { shouldIgnoreEnterForIME } from "@/lib/tables-ux";
+import { useShellCapabilities } from "@/shell/plugin-registry";
 import type { SearchHit } from "@/types";
 import {
   formatHitAnchorUri,
@@ -45,6 +46,22 @@ export function SpacesSearchBar({
 }: SpacesSearchBarProps) {
   const { toneLocale, t } = useI18n();
   const td = useDataT();
+  const shellCaps = useShellCapabilities();
+  const gitEnabled = shellCaps.isExtensionEnabled("mod-git-kb", [
+    "ext-git-kb",
+    "ext-git",
+    "git-kb",
+    "gitkb",
+  ]);
+  const projectsEnabled = shellCaps.isExtensionEnabled("mod-projects", [
+    "ext-projects",
+    "projects",
+  ]);
+  const meetingsEnabled = shellCaps.isExtensionEnabled("mod-meetings", [
+    "ext-meetings",
+    "meetings",
+  ]);
+  const tablesEnabled = shellCaps.isNavEnabled("tables");
 
   const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
@@ -52,23 +69,27 @@ export function SpacesSearchBar({
   const [filter, setFilter] = useState<SearchSourceFilter>("all");
   const [error, setError] = useState<string | null>(null);
 
-  const filterTabItems = useMemo<ReadonlyArray<ToneTabItem<SearchSourceFilter>>>(
-    () => [
+  const filterTabItems = useMemo<ReadonlyArray<ToneTabItem<SearchSourceFilter>>>(() => {
+    const items: Array<ToneTabItem<SearchSourceFilter>> = [
       { value: "all", label: t("vault.sourceFilter.all") },
       { value: "file", label: t("vault.sourceKind.file") },
-      { value: "code", label: t("vault.sourceKind.code") },
-      { value: "issue", label: t("vault.sourceKind.issue") },
-      { value: "meeting", label: t("vault.sourceKind.meeting") },
-      { value: "table", label: t("nav.tables") },
-    ],
-    [t],
-  );
+    ];
+    if (gitEnabled) items.push({ value: "code", label: t("vault.sourceKind.code") });
+    if (projectsEnabled) items.push({ value: "issue", label: t("vault.sourceKind.issue") });
+    if (meetingsEnabled) items.push({ value: "meeting", label: t("vault.sourceKind.meeting") });
+    if (tablesEnabled) items.push({ value: "table", label: t("nav.tables") });
+    return items;
+  }, [gitEnabled, meetingsEnabled, projectsEnabled, t, tablesEnabled]);
+
+  const activeFilter: SearchSourceFilter = filterTabItems.some((item) => item.value === filter)
+    ? filter
+    : "all";
 
   const filtered = useMemo(() => {
     if (!results) return null;
-    if (filter === "all") return results;
-    return results.filter((hit) => resolveHitSourceKind(hit) === filter);
-  }, [filter, results]);
+    if (activeFilter === "all") return results;
+    return results.filter((hit) => resolveHitSourceKind(hit) === activeFilter);
+  }, [activeFilter, results]);
 
   const citationSources = useMemo<ReadonlyArray<ToneCitationSource>>(() => {
     if (!filtered || filtered.length === 0) return [];
@@ -233,16 +254,18 @@ export function SpacesSearchBar({
                   count: filtered?.length ?? results.length,
                 })}
               </span>
-              <div className="max-w-full overflow-x-auto">
-                <ToneTabs
-                  aria-label={t("vault.sourceFilter.all")}
-                  size="sm"
-                  items={filterTabItems}
-                  value={filter}
-                  onChange={setFilter}
-                  locale={toneLocale}
-                />
-              </div>
+              {filterTabItems.length > 2 && (
+                <div className="max-w-full overflow-x-auto">
+                  <ToneTabs
+                    aria-label={t("vault.sourceFilter.all")}
+                    size="sm"
+                    items={filterTabItems}
+                    value={activeFilter}
+                    onChange={setFilter}
+                    locale={toneLocale}
+                  />
+                </div>
+              )}
             </div>
 
             {!filtered || filtered.length === 0 ? (

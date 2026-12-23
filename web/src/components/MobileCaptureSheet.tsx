@@ -33,6 +33,7 @@ import { useDataT } from "@/lib/api-data";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
+import { useShellCapabilities } from "@/shell/plugin-registry";
 import type { SpaceSummary } from "@/types";
 
 interface MobileCaptureSheetProps {
@@ -103,6 +104,8 @@ export function MobileCaptureSheet({
 }: MobileCaptureSheetProps) {
   const { toneLocale, t } = useI18n();
   const td = useDataT();
+  const { isExtensionEnabled } = useShellCapabilities();
+  const meetingsEnabled = isExtensionEnabled("mod-meetings", ["ext-meetings", "meetings"]);
   const activeSpaceSlug = selectedSpaceSlug || spaces[0]?.slug || "org-all";
 
   const photoInputRef = useRef<HTMLInputElement | null>(null);
@@ -128,6 +131,7 @@ export function MobileCaptureSheet({
   const [recentFiles, setRecentFiles] = useState<string[]>([]);
   const [lastCreatedMeetingId, setLastCreatedMeetingId] = useState<string | null>(null);
   const [createAsMeeting, setCreateAsMeeting] = useState(true);
+  const effectiveCreateAsMeeting = meetingsEnabled && createAsMeeting;
   const [recording, setRecording] = useState(false);
   const [paused, setPaused] = useState(false);
   const [recordMs, setRecordMs] = useState(0);
@@ -314,7 +318,7 @@ export function MobileCaptureSheet({
     if (!files || files.length === 0) return;
     const list = Array.from(files);
     for (const file of list) {
-      if (isAudio && createAsMeeting) {
+      if (isAudio && effectiveCreateAsMeeting) {
         await uploadAudioAsMeeting(file, file.name || "audio.webm", file.type);
       } else {
         await uploadBlobToSpace(file, file.name || "capture.bin", file.type);
@@ -360,7 +364,7 @@ export function MobileCaptureSheet({
         chunksRef.current = [];
         recorderRef.current = null;
         if (!discarded && blob.size > 0) {
-          if (createAsMeeting) {
+          if (effectiveCreateAsMeeting) {
             void uploadAudioAsMeeting(blob, `voice-meeting.${ext}`, blob.type);
           } else {
             void uploadBlobToSpace(blob, `voice-note.${ext}`, blob.type);
@@ -447,13 +451,15 @@ export function MobileCaptureSheet({
             </div>
           )}
 
-          <ToneCheckbox
-            size="sm"
-            checked={createAsMeeting}
-            disabled={recording || Boolean(uploadingLabel)}
-            onCheckedChange={setCreateAsMeeting}
-            label={td("capture.ext.createMeetingToggle")}
-          />
+          {meetingsEnabled && (
+            <ToneCheckbox
+              size="sm"
+              checked={createAsMeeting}
+              disabled={recording || Boolean(uploadingLabel)}
+              onCheckedChange={setCreateAsMeeting}
+              label={td("capture.ext.createMeetingToggle")}
+            />
+          )}
         </div>
 
         {error && (
@@ -503,7 +509,7 @@ export function MobileCaptureSheet({
               }
             >
               <div className="space-y-2">
-                {createAsMeeting ? (
+                {effectiveCreateAsMeeting ? (
                   <ToneThinkingShimmer
                     text={uploadingLabel}
                     className="tone-tabular text-[length:var(--tone-text-xs)]"

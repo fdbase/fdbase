@@ -43,7 +43,7 @@ import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { FdbNavigateHandler } from "@/lib/navigation";
 import { shouldIgnoreEnterForIME } from "@/lib/tables-ux";
-import { shellPluginRegistry } from "@/shell/plugin-registry";
+import { shellPluginRegistry, useShellCapabilities } from "@/shell/plugin-registry";
 import type { AssetStoreItem, FileEntry, GitRepository, ProjectItem, SpaceSummary } from "@/types";
 import { type TreeSortBy, getAncestorPaths, isDescendantOrSamePath } from "./spaces/kb-tree-utils";
 import {
@@ -165,6 +165,22 @@ export function SpacesView({
   const versionsAbortRef = useRef<AbortController | null>(null);
   const previewAbortRef = useRef<AbortController | null>(null);
   const td = useDataT();
+  const shellCaps = useShellCapabilities();
+  const gitEnabled = shellCaps.isExtensionEnabled("mod-git-kb", [
+    "ext-git-kb",
+    "ext-git",
+    "git-kb",
+    "gitkb",
+  ]);
+  const cloudEnabled = shellCaps.isExtensionEnabled("mod-cloud-assets", [
+    "ext-cloud-assets",
+    "cloud-assets",
+    "cloudassets",
+  ]);
+  const projectsEnabled = shellCaps.isExtensionEnabled("mod-projects", [
+    "ext-projects",
+    "projects",
+  ]);
 
   const normalizedInitialPanel: RightPanelMode | null =
     initialTab === "git"
@@ -402,9 +418,9 @@ export function SpacesView({
     };
   }, [refreshTick, space.slug]);
 
-  // Lazy-load Git repositories only when Git panel is active or Git tree section is expanded
+  // Lazy-load Git repositories only when mod-git-kb is active and Git panel/section is opened
   useEffect(() => {
-    if (!gitSourcesRequested && rightPanel !== "git") return;
+    if (!gitEnabled || (!gitSourcesRequested && rightPanel !== "git")) return;
     let active = true;
     void api
       .listGitRepositories(space.slug)
@@ -417,11 +433,11 @@ export function SpacesView({
     return () => {
       active = false;
     };
-  }, [gitSourcesRequested, rightPanel, space.slug, sourcesTick, refreshTick]);
+  }, [gitEnabled, gitSourcesRequested, rightPanel, space.slug, sourcesTick, refreshTick]);
 
-  // Lazy-load Cloud stores only when Cloud panel is active or Cloud tree section is expanded
+  // Lazy-load Cloud stores only when mod-cloud-assets is active and Cloud panel/section is opened
   useEffect(() => {
-    if (!cloudSourcesRequested && rightPanel !== "cloud") return;
+    if (!cloudEnabled || (!cloudSourcesRequested && rightPanel !== "cloud")) return;
     let active = true;
     void api
       .listAssetStores(space.slug)
@@ -434,7 +450,7 @@ export function SpacesView({
     return () => {
       active = false;
     };
-  }, [cloudSourcesRequested, rightPanel, space.slug, sourcesTick, refreshTick]);
+  }, [cloudEnabled, cloudSourcesRequested, rightPanel, space.slug, sourcesTick, refreshTick]);
 
   const loadDirectoryChildren = useCallback(
     async (dirPath: string) => {
@@ -527,6 +543,7 @@ export function SpacesView({
 
   const openMountToProjectDialog = useCallback(
     (entry: KBTreeEntry) => {
+      if (!projectsEnabled) return;
       setMountFileTarget(entry);
       setMountRelation("source");
       setMountPinned(false);
@@ -550,7 +567,7 @@ export function SpacesView({
           setLoadingSpaceProjects(false);
         });
     },
-    [space.slug],
+    [projectsEnabled, space.slug],
   );
 
   async function handleMountFileToProject() {
@@ -1560,13 +1577,20 @@ export function SpacesView({
     />
   );
 
+  const effectiveRightPanel: RightPanelMode =
+    rightPanel === "git" && !gitEnabled
+      ? "preview"
+      : rightPanel === "cloud" && !cloudEnabled
+        ? "preview"
+        : rightPanel;
+
   const rightCanvasPane = (
     <ToneTransitionPanel
-      activeKey={rightPanel}
-      direction={rightPanel === "preview" ? -1 : 1}
+      activeKey={effectiveRightPanel}
+      direction={effectiveRightPanel === "preview" ? -1 : 1}
       className="h-full"
     >
-      {rightPanel === "git" ? (
+      {effectiveRightPanel === "git" ? (
         <div className="space-y-3">
           <div className="flex items-center justify-between border-b border-[var(--tone-border)] pb-2.5">
             <span className="text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
@@ -1595,7 +1619,7 @@ export function SpacesView({
             />
           </Suspense>
         </div>
-      ) : rightPanel === "cloud" ? (
+      ) : effectiveRightPanel === "cloud" ? (
         <div className="space-y-3">
           <div className="flex items-center justify-between border-b border-[var(--tone-border)] pb-2.5">
             <span className="text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">

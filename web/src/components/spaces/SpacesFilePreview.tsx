@@ -164,7 +164,8 @@ export function SpacesFilePreview({
   const { toneLocale, t } = useI18n();
   const td = useDataT();
   const isZh = toneLocale === "zh";
-  const { refineryEnabled, ragChunksEnabled } = useShellCapabilities();
+  const { refineryEnabled, ragChunksEnabled, isExtensionEnabled } = useShellCapabilities();
+  const collabEnabled = isExtensionEnabled("mod-collab", ["ext-collab", "collab"]);
 
   const isGitBlob = preview?.kind === "git-blob";
   const relPath =
@@ -398,7 +399,7 @@ export function SpacesFilePreview({
 
   const actionMenuItems = useMemo<ReadonlyArray<ToneDropdownMenuItem>>(() => {
     if (!relPath || isGitBlob) return [];
-    return [
+    const items: ToneDropdownMenuItem[] = [
       {
         id: "ask-ai",
         label: td("vault.ext.askAiFile"),
@@ -411,12 +412,16 @@ export function SpacesFilePreview({
         ),
         onSelect: () => onAskAiAboutFile(relPath),
       },
-      {
+    ];
+    if (collabEnabled) {
+      items.push({
         id: "collab",
         label: t("vault.collabBtn"),
         icon: <Link2 className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
         onSelect: () => onOpenCollab(fdbUri, fileName),
-      },
+      });
+    }
+    items.push(
       { type: "separator" },
       {
         id: "rename-move",
@@ -434,14 +439,18 @@ export function SpacesFilePreview({
         ),
         onSelect: () => onOpenVersions(relPath),
       },
-      {
+    );
+    if (refineryEnabled) {
+      items.push({
         id: "reindex",
         label: td("vault.ext.reindex"),
         icon: (
           <RefreshCw className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
         ),
         onSelect: () => void handleReindexWithTier("auto"),
-      },
+      });
+    }
+    items.push(
       { type: "separator" },
       {
         id: "download",
@@ -456,8 +465,10 @@ export function SpacesFilePreview({
           a.click();
         },
       },
-    ];
+    );
+    return items;
   }, [
+    collabEnabled,
     downloadUrl,
     fdbUri,
     fileName,
@@ -467,6 +478,7 @@ export function SpacesFilePreview({
     onOpenCollab,
     onOpenRenameMove,
     onOpenVersions,
+    refineryEnabled,
     relPath,
     t,
     td,
@@ -517,8 +529,11 @@ export function SpacesFilePreview({
     if (refineryEnabled) {
       opts.push({ value: "parsed", label: isZh ? "纯文本内容" : "Extracted text" });
     }
+    if (ragChunksEnabled && !refineryEnabled) {
+      opts.push({ value: "chunks", label: isZh ? "索引片段" : "Segments" });
+    }
     return opts;
-  }, [isZh, refineryEnabled]);
+  }, [isZh, ragChunksEnabled, refineryEnabled]);
 
   if (loading) {
     return (
@@ -546,7 +561,7 @@ export function SpacesFilePreview({
     : null;
 
   const showDiagnosticBar =
-    refineryEnabled &&
+    (refineryEnabled || ragChunksEnabled) &&
     !isGitBlob &&
     (viewTab !== "original" ||
       Boolean(refinedData?.refinery_error) ||
@@ -715,7 +730,7 @@ export function SpacesFilePreview({
             />
           )}
 
-          {!isGitBlob && (
+          {!isGitBlob && collabEnabled && (
             <ToneButton
               variant="secondary"
               size="sm"

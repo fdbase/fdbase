@@ -659,7 +659,14 @@ export function ShellWorkspace({
               onOpenMobileCapture();
             } else if (id === "vault") {
               if (effectiveNav !== "spaces" && effectiveNav !== "tables") {
-                onNavigateTo(lastVaultNav);
+                const targetVaultNav: NavKey = shellCapabilities.isNavEnabled(lastVaultNav)
+                  ? lastVaultNav
+                  : shellCapabilities.isNavEnabled("spaces")
+                    ? "spaces"
+                    : shellCapabilities.isNavEnabled("tables")
+                      ? "tables"
+                      : "hub";
+                onNavigateTo(targetVaultNav);
               }
             } else {
               onNavigateTo(id as NavKey);
@@ -681,7 +688,11 @@ export function ShellWorkspace({
             spaces={spaces}
             selectedSpaceSlug={selectedSpaceSlug}
             onNavigateNav={(nav) => onNavigateTo(nav)}
-            onSelectSpace={(slug) => onNavigateTo("spaces", { spaceSlug: slug })}
+            onSelectSpace={(slug) =>
+              onNavigateTo(shellCapabilities.isNavEnabled("spaces") ? "spaces" : "hub", {
+                spaceSlug: slug,
+              })
+            }
             onNavigateUri={onNavigateUri}
             onCreateSpace={onOpenCreateDialog}
             onNewChat={onNewChat}

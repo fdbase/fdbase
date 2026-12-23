@@ -54,6 +54,7 @@ import {
 } from "@/lib/desktop-bridge";
 import { resolveGatewayErrorMessage } from "@/lib/gateway-presets";
 import { useI18n } from "@/lib/i18n";
+import { useShellCapabilities } from "@/shell/plugin-registry";
 import type {
   ComputeNodeEnrollResponse,
   ComputeNodeItem,
@@ -79,6 +80,13 @@ export function SettingsIntelligenceRuntimes({
   const { locale, toneLocale, t } = useI18n();
   const isZh = locale === "zh-CN";
   const tOps = useOpsT();
+  const { isExtensionEnabled } = useShellCapabilities();
+  const devStudioEnabled = isExtensionEnabled("mod-dev-studio", [
+    "ext-dev-studio",
+    "dev-studio",
+    "dev_studio",
+    "devstudio",
+  ]);
 
   const [runtimes, setRuntimes] = useState<RuntimeInfo[]>([]);
   const [localModels, setLocalModels] = useState<LocalModelServer[]>([]);
@@ -358,7 +366,7 @@ export function SettingsIntelligenceRuntimes({
     const tick = effectiveRefreshTick;
     void Promise.allSettled([
       api.listRuntimes({ signal: controller.signal }),
-      api.listComputeNodes(),
+      devStudioEnabled ? api.listComputeNodes() : Promise.resolve([]),
     ])
       .then(([rtRes, nodesRes]) => {
         if (!active) return;
@@ -386,7 +394,7 @@ export function SettingsIntelligenceRuntimes({
       active = false;
       controller.abort();
     };
-  }, [effectiveRefreshTick]);
+  }, [devStudioEnabled, effectiveRefreshTick]);
 
   async function handleConfirmRevokeNode() {
     if (!pendingRevokeNode || revokingNode) return;

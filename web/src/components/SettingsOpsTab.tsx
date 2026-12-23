@@ -254,8 +254,10 @@ export function SettingsOpsTab({
         if (healthRes.status === "fulfilled" && healthRes.value) {
           setHealthOverview(healthRes.value);
         }
-        if (refineryRes.status === "fulfilled" && refineryRes.value) {
+        if (refineryEnabled && refineryRes.status === "fulfilled" && refineryRes.value) {
           setRefineryStatus(refineryRes.value);
+        } else if (!refineryEnabled) {
+          setRefineryStatus(null);
         }
         const firstRejected = [backupRes, jobsRes, clusterRes].find(
           (r): r is PromiseRejectedResult => r.status === "rejected",
@@ -721,8 +723,12 @@ export function SettingsOpsTab({
                   />
                   <span>
                     {isZh
-                      ? "系统诊断与底层参数（数据库、运行时、安全权限与文档解析引擎）"
-                      : "System Diagnostics & Technical Details (Database, Runtime, Security & Refinery)"}
+                      ? refineryEnabled
+                        ? "系统诊断与底层参数（数据库、运行时、安全权限与文档解析引擎）"
+                        : "系统诊断与底层参数（数据库、运行时与安全权限）"
+                      : refineryEnabled
+                        ? "System Diagnostics & Technical Details (Database, Runtime, Security & Refinery)"
+                        : "System Diagnostics & Technical Details (Database, Runtime & Security)"}
                   </span>
                 </span>
               }

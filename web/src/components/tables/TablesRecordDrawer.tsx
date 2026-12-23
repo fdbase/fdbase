@@ -47,6 +47,7 @@ import {
   hasSourceAnchor,
 } from "@/lib/tables-ux";
 import { isImeComposing } from "@/lib/tone-runtime";
+import { useShellCapabilities } from "@/shell/plugin-registry";
 import type { BacklinkItem, CellSource, CommentItem, TableField, TableRecord } from "@/types";
 import {
   extractFriendlySourceName,
@@ -191,16 +192,23 @@ export function TablesRecordDrawer({
     );
   }, [baseValues, overrideState, record, recordKey]);
 
+  const { isExtensionEnabled } = useShellCapabilities();
+  const collabEnabled = isExtensionEnabled("mod-collab", ["ext-collab", "collab"]);
+  const effectiveTab: DrawerTab = !collabEnabled && activeTab === "collab" ? "details" : activeTab;
+
   const revFetchKey =
-    open && record && tableId && activeTab === "revisions"
+    open && record && tableId && effectiveTab === "revisions"
       ? `${tableId}:${record.id}:${record.data_version}:${revTick}`
       : null;
   const loadingRevisions = revFetchKey !== null && revLoadedKey !== revFetchKey;
 
   const collabFetchKey =
-    open && record && spaceSlug && recordUri ? `${spaceSlug}:${recordUri}` : null;
+    collabEnabled && open && record && spaceSlug && recordUri ? `${spaceSlug}:${recordUri}` : null;
   const loadingCollab =
-    activeTab === "collab" && collabFetchKey !== null && collabLoadedKey !== collabFetchKey;
+    collabEnabled &&
+    effectiveTab === "collab" &&
+    collabFetchKey !== null &&
+    collabLoadedKey !== collabFetchKey;
 
   const tRef = useRef(t);
   useEffect(() => {
@@ -634,32 +642,36 @@ export function TablesRecordDrawer({
               </ToneAlert>
             )}
 
-            {/* 3-Tab Navigation: Details / Revisions / Collab */}
+            {/* 3-Tab Navigation: Details / Revisions / Collab (collab gated on mod-collab) */}
             <ToneTabs<DrawerTab>
               size="sm"
               aria-label={tableName || t("tables.title")}
-              value={activeTab}
+              value={effectiveTab}
               onChange={setActiveTab}
               locale={toneLocale}
               items={[
                 { value: "details", label: t("tables.record.tabDetails") },
                 { value: "revisions", label: t("tables.record.tabRevisions") },
-                {
-                  value: "collab",
-                  label: t("tables.record.tabCollab"),
-                  badge:
-                    openCommentsCount > 0
-                      ? openCommentsCount
-                      : collabCount > 0
-                        ? collabCount
-                        : undefined,
-                },
+                ...(collabEnabled
+                  ? [
+                      {
+                        value: "collab" as const,
+                        label: t("tables.record.tabCollab"),
+                        badge:
+                          openCommentsCount > 0
+                            ? openCommentsCount
+                            : collabCount > 0
+                              ? collabCount
+                              : undefined,
+                      },
+                    ]
+                  : []),
               ]}
             />
 
-            <ToneTransitionPanel activeKey={activeTab}>
+            <ToneTransitionPanel activeKey={effectiveTab}>
               {/* Tab 1: Details */}
-              {activeTab === "details" && (
+              {effectiveTab === "details" && (
                 <div className="space-y-4">
                   {fields.map((field) => {
                     const isFx = isFormulaField(field);
@@ -789,7 +801,7 @@ export function TablesRecordDrawer({
               )}
 
               {/* Tab 2: Single-Record Revision History */}
-              {activeTab === "revisions" && (
+              {effectiveTab === "revisions" && (
                 <div>
                   {loadingRevisions ? (
                     <div className="py-3">
@@ -825,7 +837,7 @@ export function TablesRecordDrawer({
               )}
 
               {/* Tab 3: Embedded Collab (Backlinks & Comments — no stacked sheet!) */}
-              {activeTab === "collab" && (
+              {collabEnabled && effectiveTab === "collab" && (
                 <div className="space-y-4">
                   {collabError && (
                     <ToneAlert

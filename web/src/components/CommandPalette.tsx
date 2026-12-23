@@ -54,6 +54,7 @@ import { toneCn } from "@/lib/tone-cn";
 import { useModalStack, useToneBasePortal } from "@/lib/tone-portal";
 import { ToneGlassSurfaceProvider, isImeComposing } from "@/lib/tone-runtime";
 import { useToneVisualViewport } from "@/lib/tone-visual-viewport";
+import { useShellCapabilities } from "@/shell/plugin-registry";
 import type { ResolvedResource, SpaceSummary } from "@/types";
 
 export interface CommandPaletteProps {
@@ -237,6 +238,7 @@ export function CommandPalette({
 }: CommandPaletteProps) {
   const { locale, toneLocale, t } = useI18n();
   const isZh = locale === "zh-CN";
+  const shellCaps = useShellCapabilities();
   const portal = useToneBasePortal();
   const { isTop, zIndex } = useModalStack(open, onClose, "modal");
   useToneVisualViewport({ enabled: open });
@@ -492,44 +494,60 @@ export function CommandPalette({
           keywords: "create new space vault 新建 空间 资料库",
           run: onCreateSpace,
         },
-        {
-          id: "act:new-table",
-          label: isZh ? "新建业务表" : "New Business Table",
-          subtitle: isZh
-            ? "前往多维业务表创建结构化数据表"
-            : "Create a structured table with AI columns",
-          icon: Table2,
-          keywords: "new table base spreadsheet 新建 业务表 多维表",
-          run: () => onNavigateUri("#/tables?action=create"),
-        },
-        {
-          id: "act:new-project",
-          label: isZh ? "新建项目空间" : "New Project Workspace",
-          subtitle: isZh ? "汇总跨模块资料与项目记忆" : "Launch a scoped project workspace",
-          icon: Briefcase,
-          keywords: "new project memory workspace 新建 项目 空间",
-          run: () => onNavigateUri("#/projects?action=create"),
-        },
-        {
-          id: "act:new-meeting",
-          label: isZh ? "导入或新建会议纪要" : "New / Import Meeting",
-          subtitle: isZh
-            ? "上传音视频转写并智能提炼待办"
-            : "Transcribe audio and extract action items",
-          icon: Mic,
-          keywords: "import meeting audio transcript 导入 会议 录音 纪要",
-          run: () => onNavigateUri("#/meetings?action=import"),
-        },
-        {
-          id: "act:new-workflow",
-          label: isZh ? "新建自动流程" : "New Automation Workflow",
-          subtitle: isZh
-            ? "编排定时、事件或外部触发流程"
-            : "Build a scheduled or event-driven workflow",
-          icon: Workflow,
-          keywords: "new workflow automation cron webhook 新建 自动流程 工作流",
-          run: () => onNavigateUri("#/workflows?action=create"),
-        },
+        ...(shellCaps.isNavEnabled("tables")
+          ? [
+              {
+                id: "act:new-table",
+                label: isZh ? "新建业务表" : "New Business Table",
+                subtitle: isZh
+                  ? "前往多维业务表创建结构化数据表"
+                  : "Create a structured table with AI columns",
+                icon: Table2,
+                keywords: "new table base spreadsheet 新建 业务表 多维表",
+                run: () => onNavigateUri("#/tables?action=create"),
+              },
+            ]
+          : []),
+        ...(shellCaps.isNavEnabled("projects")
+          ? [
+              {
+                id: "act:new-project",
+                label: isZh ? "新建项目空间" : "New Project Workspace",
+                subtitle: isZh ? "汇总跨模块资料与项目记忆" : "Launch a scoped project workspace",
+                icon: Briefcase,
+                keywords: "new project memory workspace 新建 项目 空间",
+                run: () => onNavigateUri("#/projects?action=create"),
+              },
+            ]
+          : []),
+        ...(shellCaps.isNavEnabled("meetings")
+          ? [
+              {
+                id: "act:new-meeting",
+                label: isZh ? "导入或新建会议纪要" : "New / Import Meeting",
+                subtitle: isZh
+                  ? "上传音视频转写并智能提炼待办"
+                  : "Transcribe audio and extract action items",
+                icon: Mic,
+                keywords: "import meeting audio transcript 导入 会议 录音 纪要",
+                run: () => onNavigateUri("#/meetings?action=import"),
+              },
+            ]
+          : []),
+        ...(shellCaps.isNavEnabled("workflows")
+          ? [
+              {
+                id: "act:new-workflow",
+                label: isZh ? "新建自动流程" : "New Automation Workflow",
+                subtitle: isZh
+                  ? "编排定时、事件或外部触发流程"
+                  : "Build a scheduled or event-driven workflow",
+                icon: Workflow,
+                keywords: "new workflow automation cron webhook 新建 自动流程 工作流",
+                run: () => onNavigateUri("#/workflows?action=create"),
+              },
+            ]
+          : []),
         {
           id: "act:theme",
           label: t("palette.action.toggleTheme"),
@@ -648,6 +666,7 @@ export function CommandPalette({
           },
         ];
       for (const nv of navEntries) {
+        if (!shellCaps.isNavEnabled(nv.key)) continue;
         if (
           !lower ||
           nv.label.toLowerCase().includes(lower) ||
@@ -722,6 +741,7 @@ export function CommandPalette({
     runAndClose,
     searchState.hits,
     searchState.query,
+    shellCaps,
     shouldRemoteSearch,
     spaces,
     t,
@@ -773,57 +793,69 @@ export function CommandPalette({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [cursorKey, entries, isTop, open, safeIndex]);
 
-  const filterTabs = useMemo<ReadonlyArray<ToneTabItem<FilterBucket>>>(
-    () => [
+  const filterTabs = useMemo<ReadonlyArray<ToneTabItem<FilterBucket>>>(() => {
+    const tabs: Array<ToneTabItem<FilterBucket>> = [
       {
         value: "all",
         label: isZh ? "全部" : "All",
         icon: <Layers className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
       },
-      {
+    ];
+    if (shellCaps.isNavEnabled("meetings")) {
+      tabs.push({
         value: "meetings",
         label: isZh ? "会议" : "Meetings",
         icon: <Mic className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
-      },
-      {
+      });
+    }
+    if (shellCaps.isNavEnabled("tables")) {
+      tabs.push({
         value: "tables",
         label: isZh ? "业务表" : "Tables",
         icon: <Table2 className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
-      },
-      {
+      });
+    }
+    if (shellCaps.isNavEnabled("projects")) {
+      tabs.push({
         value: "projects",
         label: isZh ? "项目" : "Projects",
         icon: (
           <Briefcase className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
         ),
-      },
-      {
+      });
+    }
+    if (shellCaps.isNavEnabled("spaces")) {
+      tabs.push({
         value: "documents",
         label: isZh ? "资料" : "Docs",
         icon: (
           <FileText className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
         ),
-      },
-      {
+      });
+    }
+    if (shellCaps.isNavEnabled("dev_studio")) {
+      tabs.push({
         value: "skills",
         label: isZh ? "技能与扩展" : "Skills",
         icon: <Cpu className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
-      },
-      {
+      });
+    }
+    if (shellCaps.isNavEnabled("approvals")) {
+      tabs.push({
         value: "approvals",
         label: isZh ? "审批" : "Approvals",
         icon: (
           <CheckSquare className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
         ),
-      },
-      {
-        value: "actions",
-        label: isZh ? "快捷动作" : "Actions",
-        icon: <Zap className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
-      },
-    ],
-    [isZh],
-  );
+      });
+    }
+    tabs.push({
+      value: "actions",
+      label: isZh ? "快捷动作" : "Actions",
+      icon: <Zap className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
+    });
+    return tabs;
+  }, [isZh, shellCaps]);
 
   const flatIndexMap = new Map<string, number>();
   entries.forEach((e, idx) => flatIndexMap.set(e.id, idx));

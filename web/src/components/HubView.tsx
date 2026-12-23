@@ -61,7 +61,7 @@ import { useI18n } from "@/lib/i18n";
 import type { MarkdownArtifactOpenPayload } from "@/lib/markdown";
 import { type FdbNavigateHandler, formatFdbUriLabel, parseFdbUri } from "@/lib/navigation";
 import { toneCn } from "@/lib/tone-cn";
-import { shellPluginRegistry } from "@/shell/plugin-registry";
+import { shellPluginRegistry, useShellCapabilities } from "@/shell/plugin-registry";
 import type {
   AgentApprovalMode,
   AgentProfile,
@@ -192,6 +192,22 @@ export function HubView({
     [spaces, selectedSpaceSlug],
   );
   const selectedSpaceId = selectedSpace?.id;
+  const shellCapabilities = useShellCapabilities();
+  const agentRoomsEnabled = shellCapabilities.isExtensionEnabled("mod-agent-rooms", [
+    "ext-agent-rooms",
+    "agent-rooms",
+    "agent_rooms",
+  ]);
+  const devStudioEnabled = shellCapabilities.isExtensionEnabled("mod-dev-studio", [
+    "ext-dev-studio",
+    "dev-studio",
+    "dev_studio",
+    "devstudio",
+  ]);
+  const projectsEnabled = shellCapabilities.isExtensionEnabled("mod-projects", [
+    "ext-projects",
+    "projects",
+  ]);
 
   const sessions = useHubSessions({
     selectedSpaceId,
@@ -264,6 +280,7 @@ export function HubView({
   }, [initialProjectId, initialPrompt, onInitialRouteQueryHandled]);
 
   useEffect(() => {
+    if (!agentRoomsEnabled) return;
     let active = true;
     api
       .listAgentProfiles(selectedSpaceId)
@@ -276,9 +293,10 @@ export function HubView({
     return () => {
       active = false;
     };
-  }, [selectedSpaceId]);
+  }, [agentRoomsEnabled, selectedSpaceId]);
 
   useEffect(() => {
+    if (!devStudioEnabled) return;
     let active = true;
     const controller = new AbortController();
     api
@@ -293,7 +311,7 @@ export function HubView({
       active = false;
       controller.abort();
     };
-  }, [selectedSpaceId]);
+  }, [devStudioEnabled, selectedSpaceId]);
 
   useEffect(() => {
     let active = true;
@@ -310,7 +328,7 @@ export function HubView({
   }, []);
 
   useEffect(() => {
-    if (!selectedSpaceSlug) return;
+    if (!selectedSpaceSlug || !projectsEnabled) return;
     let active = true;
     const controller = new AbortController();
     api
@@ -329,10 +347,11 @@ export function HubView({
       active = false;
       controller.abort();
     };
-  }, [selectedSpaceSlug]);
+  }, [projectsEnabled, selectedSpaceSlug]);
 
   useEffect(() => {
-    if (!activeProjectId || spaceProjects.some((p) => p.id === activeProjectId)) return;
+    if (!projectsEnabled || !activeProjectId || spaceProjects.some((p) => p.id === activeProjectId))
+      return;
     let active = true;
     const projectId = activeProjectId;
     api
@@ -344,7 +363,7 @@ export function HubView({
     return () => {
       active = false;
     };
-  }, [activeProjectId, spaceProjects]);
+  }, [activeProjectId, projectsEnabled, spaceProjects]);
 
   useEffect(() => {
     if (!newChatTrigger || newChatTrigger === lastNewChatTriggerRef.current) return;
