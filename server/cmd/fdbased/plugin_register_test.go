@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	apimeetings "github.com/realchendahuang/fdbase/server/internal/api/meetings"
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
+	apimeetings "github.com/realchendahuang/fdbase/server/internal/api/meetings"
 	"github.com/realchendahuang/fdbase/server/internal/config"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
@@ -20,13 +20,16 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
 	"github.com/realchendahuang/fdbase/server/internal/modules/cloudassets"
 	"github.com/realchendahuang/fdbase/server/internal/modules/collab"
+	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
 	"github.com/realchendahuang/fdbase/server/internal/modules/gitkb"
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
 	"github.com/realchendahuang/fdbase/server/internal/modules/projects"
+	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
 	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
 	platformdb "github.com/realchendahuang/fdbase/server/internal/platform/db"
+	"github.com/realchendahuang/fdbase/server/internal/storage"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
@@ -433,5 +436,68 @@ func TestRefineryPluginActivation_MinimalVsEnterpriseAndReactiveChunkIndex(t *te
 	}
 	if _, ok := extruntime.LookupOne(entContainer, CapChunkIndex); ok {
 		t.Fatalf("expected CapChunkIndex to be removed after scope dispose")
+	}
+}
+
+func TestBuiltinModules_RegisterAndLIFODisposeStorageSpaceHooks(t *testing.T) {
+	ctx := context.Background()
+	c := extruntime.NewContainer()
+	pgStore := storage.NewPostgresStore(nil)
+
+	vfsSvc, err := kb.NewVFSService(kb.VFSConfig{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("kb.NewVFSService: %v", err)
+	}
+	t.Cleanup(func() { _ = vfsSvc.Close() })
+	convSvc := conversations.NewService(conversations.NewPGStore(nil), conversations.NewHub(0), nil, nil)
+	tblStore := tables.NewStore(nil)
+
+	activateCoreCapabilities(&builtinBootstrapState{
+		store:       pgStore,
+		container:   c,
+		kbVFS:       vfsSvc,
+		convSvc:     convSvc,
+		tablesStore: tblStore,
+	})
+
+	if !pgStore.HasSpaceFileLookup() {
+		t.Fatalf("expected core activation to register KB SpaceFileLookup hook")
+	}
+	if guards := pgStore.RegisteredSpaceInUseGuards(); len(guards) != 3 {
+		t.Fatalf("expected 3 core SpaceInUseGuards (kb, conversations, tables), got %v", guards)
+	}
+	if hooks := pgStore.RegisteredSpaceDeleteHooks(); len(hooks) != 1 || hooks[0] != "tables" {
+		t.Fatalf("expected [tables] SpaceDeleteHook, got %v", hooks)
+	}
+
+	// Register optional Layer 3 brick guards in separate plugin scopes and verify deactivation unregisters only that brick.
+	projScope := c.RootScope().Fork("plugin:"+projects.ModuleSlug, extsdk.ScopeLevelHost)
+	registerSpaceInUseGuardInScope(projScope, pgStore, "projects", (&projects.Service{}).HasSpaceProjects)
+	mtgScope := c.RootScope().Fork("plugin:"+meetings.ModuleSlug, extsdk.ScopeLevelHost)
+	registerSpaceInUseGuardInScope(mtgScope, pgStore, "meetings", (&meetings.Service{}).HasSpaceMeetings)
+
+	if guards := pgStore.RegisteredSpaceInUseGuards(); len(guards) != 5 {
+		t.Fatalf("expected 5 SpaceInUseGuards after mounting projects+meetings, got %v", guards)
+	}
+
+	if err := mtgScope.Dispose(ctx); err != nil {
+		t.Fatalf("mtgScope.Dispose: %v", err)
+	}
+	if guards := pgStore.RegisteredSpaceInUseGuards(); len(guards) != 4 {
+		t.Fatalf("expected 4 SpaceInUseGuards after disposing meetings scope, got %v", guards)
+	}
+
+	// Full Cordis Shutdown disposes all remaining scopes (including coreScope) back to bare-kernel 0 hooks.
+	if err := c.Shutdown(ctx); err != nil {
+		t.Fatalf("Container.Shutdown: %v", err)
+	}
+	if pgStore.HasSpaceFileLookup() {
+		t.Fatalf("expected 0 SpaceFileLookup hooks after Container.Shutdown")
+	}
+	if guards := pgStore.RegisteredSpaceInUseGuards(); len(guards) != 0 {
+		t.Fatalf("expected 0 SpaceInUseGuards after Container.Shutdown, got %v", guards)
+	}
+	if hooks := pgStore.RegisteredSpaceDeleteHooks(); len(hooks) != 0 {
+		t.Fatalf("expected 0 SpaceDeleteHooks after Container.Shutdown, got %v", hooks)
 	}
 }

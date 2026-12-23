@@ -132,6 +132,18 @@ func (r *VFSFileResolver) ResolveResource(ctx context.Context, _ extsdk.Principa
 	}
 
 	if !found && r.VFS != nil {
+		if meta, ok2 := r.VFS.LookupSpaceFile(ctx, sp.ID, uri.ResourceID); ok2 && meta != nil {
+			found = true
+			fileID = meta.ID
+			relPath = meta.RelPath
+			mimeType = meta.MimeType
+			sizeBytes = meta.SizeBytes
+			sha = meta.SHA256
+			refStatus = meta.RefineryStatus
+		}
+	}
+
+	if !found && r.VFS != nil {
 		vfsTarget := uri.ResourceID
 		if unesc, uErr := url.PathUnescape(vfsTarget); uErr == nil && unesc != "" {
 			vfsTarget = unesc

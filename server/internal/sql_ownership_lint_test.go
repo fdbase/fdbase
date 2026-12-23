@@ -178,17 +178,9 @@ var crossTableReadAllowlist = map[string]map[string]bool{
 		"conversations":     true,
 		"approval_requests": true,
 	},
-	// storage/spaces_ext.go DeleteSpace & SpaceFile lookup (zero document_chunks, zero table_records!).
-	"internal/storage": {
-		"space_files":      true,
-		"asset_stores":     true,
-		"conversations":    true,
-		"git_repositories": true,
-		"meetings":         true,
-		"projects":         true,
-		"tables":           true,
-		"workflows":        true,
-	},
+	// internal/storage is permanently locked at ZERO Layer 3 business tables (all space file
+	// lookups and space-in-use/delete hooks are registered dynamically via storage hooks).
+	"internal/storage": {},
 }
 
 // perFileForbiddenTables enforces strict file-level invariants on sensitive decoupled boundaries.
@@ -339,6 +331,9 @@ func TestDocumentChunksSQLOwnershipRatchet(t *testing.T) {
 // TestModuleSQLTableOwnershipRatchet enforces per-module and microkernel PG table ownership
 // across internal/core/*, internal/modules/*, and internal/storage/* with zero regressions.
 func TestModuleSQLTableOwnershipRatchet(t *testing.T) {
+	if len(crossTableReadAllowlist["internal/storage"]) != 0 {
+		t.Fatalf(`crossTableReadAllowlist["internal/storage"] must remain permanently empty (0 Layer 3 tables), got %d`, len(crossTableReadAllowlist["internal/storage"]))
+	}
 	serverRoot, err := filepath.Abs("..")
 	if err != nil {
 		t.Fatalf("resolve server root: %v", err)

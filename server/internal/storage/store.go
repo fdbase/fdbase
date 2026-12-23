@@ -94,6 +94,17 @@ type PostgresStore struct {
 	chunkIndex          db.ChunkIndexStore
 	chunkIndexSet       bool
 	tableRecordSearcher TableRecordSearcher
+	explicitHooksOnly   bool
+	nextHookID          uint64
+	spaceFileLookups    []spaceFileLookupEntry
+	spaceInUseGuards    []spaceInUseGuardEntry
+	spaceDeleteHooks    []spaceDeleteHookEntry
+
+	// Unexported test seams (nil in production -> executes against pool).
+	spaceExistsFn    func(ctx context.Context, spaceID, orgID string) (bool, error)
+	deleteSpaceRowFn func(ctx context.Context, spaceID, orgID string) error
+	reconcileRowFn   func(ctx context.Context, orgID, spaceID string) (bool, error)
+	reconcileDelFn   func(ctx context.Context, orgID, spaceID string) error
 }
 
 // NewPostgresStore wraps an initialized pgxpool.Pool.

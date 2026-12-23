@@ -148,8 +148,20 @@ func activateCoreCapabilities(st *builtinBootstrapState) {
 	if st.approvalSvc != nil {
 		st.approvalSvc.SetExplicitCollectorsOnly(true)
 	}
+	if pgStore, ok := st.store.(*storage.PostgresStore); ok && pgStore != nil {
+		pgStore.SetExplicitHooksOnly(true)
+	}
 	if st.kbVFS != nil {
 		registerDashboardCollectorInScope(coreScope, st.dualLedgerSvc, st.approvalSvc, st.kbVFS)
+		registerSpaceFileLookupInScope(coreScope, st.store, st.kbVFS)
+		registerSpaceInUseGuardInScope(coreScope, st.store, "kb", st.kbVFS.HasSpaceFiles)
+	}
+	if st.convSvc != nil {
+		registerSpaceInUseGuardInScope(coreScope, st.store, "conversations", st.convSvc.HasSpaceConversations)
+	}
+	if st.tablesStore != nil {
+		registerSpaceInUseGuardInScope(coreScope, st.store, "tables", st.tablesStore.HasSpaceTables)
+		registerSpaceDeleteHookInScope(coreScope, st.store, "tables", st.tablesStore.OnSpaceDelete)
 	}
 
 	providers.RegisterCoreInScope(coreScope, providers.CoreDeps{
@@ -243,6 +255,51 @@ func registerDashboardCollectorInScope(
 			return nil
 		})
 	}
+}
+
+func registerSpaceFileLookupInScope(s *extruntime.Scope, st storage.Store, lookup storage.SpaceFileLookup) {
+	if s == nil || lookup == nil {
+		return
+	}
+	pgStore, ok := st.(*storage.PostgresStore)
+	if !ok || pgStore == nil {
+		return
+	}
+	unsub := pgStore.RegisterSpaceFileLookup(lookup)
+	s.Defer(func(context.Context) error {
+		unsub()
+		return nil
+	})
+}
+
+func registerSpaceInUseGuardInScope(s *extruntime.Scope, st storage.Store, name string, guard storage.SpaceInUseGuard) {
+	if s == nil || guard == nil {
+		return
+	}
+	pgStore, ok := st.(*storage.PostgresStore)
+	if !ok || pgStore == nil {
+		return
+	}
+	unsub := pgStore.RegisterSpaceInUseGuard(name, guard)
+	s.Defer(func(context.Context) error {
+		unsub()
+		return nil
+	})
+}
+
+func registerSpaceDeleteHookInScope(s *extruntime.Scope, st storage.Store, name string, hook storage.SpaceDeleteHook) {
+	if s == nil || hook == nil {
+		return
+	}
+	pgStore, ok := st.(*storage.PostgresStore)
+	if !ok || pgStore == nil {
+		return
+	}
+	unsub := pgStore.RegisterSpaceDeleteHook(name, hook)
+	s.Defer(func(context.Context) error {
+		unsub()
+		return nil
+	})
 }
 
 // activateRAGPluginIfEnabled activates the optional first-party ext-rag-pgvector plugin inside
@@ -448,6 +505,7 @@ func registerAndBootBuiltinModules(ctx context.Context, st *builtinBootstrapStat
 				})
 
 				registerDashboardCollectorInScope(s, st.dualLedgerSvc, st.approvalSvc, svc)
+				registerSpaceInUseGuardInScope(s, st.store, "workflows", svc.HasSpaceWorkflows)
 
 				s.RegisterSearchProvider(&providers.WorkflowsSearchProvider{Workflows: svc}, extruntime.WithSearchKinds("workflows"), extruntime.WithSearchPriority(60))
 				s.RegisterResolver([]string{"workflows", "ext:workflows"}, &providers.WorkflowsResolver{Store: st.store, Workflows: svc})
@@ -522,6 +580,7 @@ func registerAndBootBuiltinModules(ctx context.Context, st *builtinBootstrapStat
 					return nil
 				})
 				extruntime.Provide(s, CapProjectsService, svc)
+				registerSpaceInUseGuardInScope(s, st.store, "projects", svc.HasSpaceProjects)
 
 				s.RegisterSearchProvider(&providers.ProjectsSearchProvider{Auth: st.authSvc, Projects: svc}, extruntime.WithSearchKinds("projects"), extruntime.WithSearchPriority(78))
 				s.RegisterResolver([]string{"projects", "ext:projects"}, &providers.ProjectsResolver{Store: st.store, Auth: st.authSvc, Projects: svc})
@@ -571,6 +630,7 @@ func registerAndBootBuiltinModules(ctx context.Context, st *builtinBootstrapStat
 					return nil
 				})
 				extruntime.Provide(s, CapGitKBService, svc)
+				registerSpaceInUseGuardInScope(s, st.store, "gitkb", svc.HasSpaceRepositories)
 
 				if st.toolRegistry != nil {
 					st.toolRegistry.RegisterInScope(s, &toolproviders.GitProvider{
@@ -627,6 +687,7 @@ func registerAndBootBuiltinModules(ctx context.Context, st *builtinBootstrapStat
 				extruntime.Provide(s, CapMeetingsService, svc)
 
 				registerDashboardCollectorInScope(s, st.dualLedgerSvc, st.approvalSvc, svc)
+				registerSpaceInUseGuardInScope(s, st.store, "meetings", svc.HasSpaceMeetings)
 
 				s.RegisterSearchProvider(&providers.MeetingsSearchProvider{Meetings: svc}, extruntime.WithSearchKinds("meetings"), extruntime.WithSearchPriority(75))
 				s.RegisterResolver([]string{"meetings", "ext:meetings"}, &providers.MeetingsResolver{Store: st.store, Meetings: svc})
@@ -757,6 +818,7 @@ func registerAndBootBuiltinModules(ctx context.Context, st *builtinBootstrapStat
 				}
 				svc := mod.Service()
 				extruntime.Provide(s, CapCloudAssetsService, svc)
+				registerSpaceInUseGuardInScope(s, st.store, "cloudassets", svc.HasSpaceAssetStores)
 				if st.kbVFS != nil {
 					vfsSvc := st.kbVFS
 					vfsSvc.SetCloudAssetFetcher(svc)

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -18,15 +17,104 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 )
 
+// PlaceholderPersonalSpaceID is the fixed UUID of the seeded "personal" starter space
+// reconciled once bootstrap creates the owner's personal-<username> space.
+const PlaceholderPersonalSpaceID = "00000000-0000-0000-0000-000000000002"
+
 // TableRecordSearcher executes federated search over table records owned by core/tables.
 type TableRecordSearcher func(ctx context.Context, allowedSpaceIDs []string, query string, limit int, canSensitive bool) ([]TableRecordHit, error)
 
 // TableRecordSearcherFactory builds a TableRecordSearcher for a pgxpool.Pool.
 type TableRecordSearcherFactory func(pool *pgxpool.Pool) TableRecordSearcher
 
+// SpaceFileLookup lets the KB/VFS brick resolve space files without internal/storage
+// executing direct SQL against space_files.
+type SpaceFileLookup interface {
+	ResolveSpaceFilePathByID(ctx context.Context, spaceID, candidate string) (string, bool)
+	LookupSpaceFile(ctx context.Context, spaceID, resourceID string) (*SpaceFileMeta, bool)
+}
+
+// SpaceFileLookupFuncs adapts function callbacks into a SpaceFileLookup implementation.
+type SpaceFileLookupFuncs struct {
+	ResolvePathByID func(ctx context.Context, spaceID, candidate string) (string, bool)
+	LookupFile      func(ctx context.Context, spaceID, resourceID string) (*SpaceFileMeta, bool)
+}
+
+func (f SpaceFileLookupFuncs) ResolveSpaceFilePathByID(ctx context.Context, spaceID, candidate string) (string, bool) {
+	if f.ResolvePathByID == nil {
+		return "", false
+	}
+	return f.ResolvePathByID(ctx, spaceID, candidate)
+}
+
+func (f SpaceFileLookupFuncs) LookupSpaceFile(ctx context.Context, spaceID, resourceID string) (*SpaceFileMeta, bool) {
+	if f.LookupFile == nil {
+		return nil, false
+	}
+	return f.LookupFile(ctx, spaceID, resourceID)
+}
+
+// SpaceFileLookupFactory builds a SpaceFileLookup for a pgxpool.Pool.
+type SpaceFileLookupFactory func(pool *pgxpool.Pool) SpaceFileLookup
+
+// SpaceInUseGuard reports whether a Layer 3 brick still holds records referencing spaceID.
+// Returning (true, nil) or a non-nil error prevents placeholder personal space reconciliation
+// from deleting the space.
+type SpaceInUseGuard func(ctx context.Context, spaceID string) (inUse bool, err error)
+
+// SpaceInUseGuardFactory builds a SpaceInUseGuard for a pgxpool.Pool.
+type SpaceInUseGuardFactory func(pool *pgxpool.Pool) SpaceInUseGuard
+
+// SpaceDeleteHook runs before DeleteSpace removes the core spaces row so Layer 3 bricks
+// can clean up space-scoped state or veto deletion by returning an error.
+type SpaceDeleteHook func(ctx context.Context, spaceID, orgID string) error
+
+// SpaceDeleteHookFactory builds a SpaceDeleteHook for a pgxpool.Pool.
+type SpaceDeleteHookFactory func(pool *pgxpool.Pool) SpaceDeleteHook
+
+type spaceFileLookupEntry struct {
+	id     uint64
+	lookup SpaceFileLookup
+}
+
+type spaceFileLookupFactoryEntry struct {
+	id      uint64
+	factory SpaceFileLookupFactory
+}
+
+type spaceInUseGuardEntry struct {
+	id   uint64
+	name string
+	fn   SpaceInUseGuard
+}
+
+type spaceInUseGuardFactoryEntry struct {
+	id      uint64
+	name    string
+	factory SpaceInUseGuardFactory
+}
+
+type spaceDeleteHookEntry struct {
+	id   uint64
+	name string
+	fn   SpaceDeleteHook
+}
+
+type spaceDeleteHookFactoryEntry struct {
+	id      uint64
+	name    string
+	factory SpaceDeleteHookFactory
+}
+
 var (
 	tableSearcherFactoryMu sync.RWMutex
 	tableSearcherFactory   TableRecordSearcherFactory
+
+	spaceHooksMu             sync.RWMutex
+	nextGlobalHookID         uint64
+	spaceFileLookupFactories []spaceFileLookupFactoryEntry
+	spaceInUseGuardFactories []spaceInUseGuardFactoryEntry
+	spaceDeleteHookFactories []spaceDeleteHookFactoryEntry
 )
 
 // RegisterTableRecordSearcherFactory allows core/tables to provide federated record search
@@ -35,6 +123,359 @@ func RegisterTableRecordSearcherFactory(factory TableRecordSearcherFactory) {
 	tableSearcherFactoryMu.Lock()
 	tableSearcherFactory = factory
 	tableSearcherFactoryMu.Unlock()
+}
+
+// RegisterSpaceFileLookupFactory registers a package-level SpaceFileLookupFactory and returns
+// an idempotent unregister callback suitable for Cordis Scope.Defer LIFO disposal.
+// Most recently registered active factory takes precedence; unregistering restores prior entries.
+func RegisterSpaceFileLookupFactory(factory SpaceFileLookupFactory) func() {
+	if factory == nil {
+		return func() {}
+	}
+	spaceHooksMu.Lock()
+	nextGlobalHookID++
+	id := nextGlobalHookID
+	spaceFileLookupFactories = append(spaceFileLookupFactories, spaceFileLookupFactoryEntry{
+		id:      id,
+		factory: factory,
+	})
+	spaceHooksMu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			spaceHooksMu.Lock()
+			for i, e := range spaceFileLookupFactories {
+				if e.id == id {
+					spaceFileLookupFactories = append(spaceFileLookupFactories[:i], spaceFileLookupFactories[i+1:]...)
+					break
+				}
+			}
+			spaceHooksMu.Unlock()
+		})
+	}
+}
+
+// RegisterSpaceInUseGuardFactory registers a package-level SpaceInUseGuardFactory and returns
+// an idempotent unregister callback suitable for Cordis Scope.Defer LIFO disposal.
+func RegisterSpaceInUseGuardFactory(name string, factory SpaceInUseGuardFactory) func() {
+	if factory == nil {
+		return func() {}
+	}
+	trimmed := strings.TrimSpace(name)
+	spaceHooksMu.Lock()
+	nextGlobalHookID++
+	id := nextGlobalHookID
+	spaceInUseGuardFactories = append(spaceInUseGuardFactories, spaceInUseGuardFactoryEntry{
+		id:      id,
+		name:    trimmed,
+		factory: factory,
+	})
+	spaceHooksMu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			spaceHooksMu.Lock()
+			for i, e := range spaceInUseGuardFactories {
+				if e.id == id {
+					spaceInUseGuardFactories = append(spaceInUseGuardFactories[:i], spaceInUseGuardFactories[i+1:]...)
+					break
+				}
+			}
+			spaceHooksMu.Unlock()
+		})
+	}
+}
+
+// RegisterSpaceDeleteHookFactory registers a package-level SpaceDeleteHookFactory and returns
+// an idempotent unregister callback suitable for Cordis Scope.Defer LIFO disposal.
+func RegisterSpaceDeleteHookFactory(name string, factory SpaceDeleteHookFactory) func() {
+	if factory == nil {
+		return func() {}
+	}
+	trimmed := strings.TrimSpace(name)
+	spaceHooksMu.Lock()
+	nextGlobalHookID++
+	id := nextGlobalHookID
+	spaceDeleteHookFactories = append(spaceDeleteHookFactories, spaceDeleteHookFactoryEntry{
+		id:      id,
+		name:    trimmed,
+		factory: factory,
+	})
+	spaceHooksMu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			spaceHooksMu.Lock()
+			for i, e := range spaceDeleteHookFactories {
+				if e.id == id {
+					spaceDeleteHookFactories = append(spaceDeleteHookFactories[:i], spaceDeleteHookFactories[i+1:]...)
+					break
+				}
+			}
+			spaceHooksMu.Unlock()
+		})
+	}
+}
+
+// SetExplicitHooksOnly controls whether PostgresStore ignores package-level hook factories
+// and consults ONLY hooks explicitly registered on this store instance (recommended for Cordis DI hosts).
+func (s *PostgresStore) SetExplicitHooksOnly(only bool) {
+	if s == nil {
+		return
+	}
+	s.extMu.Lock()
+	s.explicitHooksOnly = only
+	s.extMu.Unlock()
+}
+
+// RegisterSpaceFileLookup attaches a SpaceFileLookup hook to this PostgresStore and returns
+// an idempotent unregister callback suitable for Cordis Scope.Defer LIFO disposal.
+// Active registrations stack with LIFO precedence so unregistering restores any prior lookup cleanly.
+func (s *PostgresStore) RegisterSpaceFileLookup(lookup SpaceFileLookup) func() {
+	if s == nil || lookup == nil {
+		return func() {}
+	}
+	s.extMu.Lock()
+	s.nextHookID++
+	id := s.nextHookID
+	s.spaceFileLookups = append(s.spaceFileLookups, spaceFileLookupEntry{
+		id:     id,
+		lookup: lookup,
+	})
+	s.extMu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.extMu.Lock()
+			for i, e := range s.spaceFileLookups {
+				if e.id == id {
+					s.spaceFileLookups = append(s.spaceFileLookups[:i], s.spaceFileLookups[i+1:]...)
+					break
+				}
+			}
+			s.extMu.Unlock()
+		})
+	}
+}
+
+// HasSpaceFileLookup reports whether a SpaceFileLookup hook is currently active on this store.
+func (s *PostgresStore) HasSpaceFileLookup() bool {
+	return s != nil && s.activeSpaceFileLookup() != nil
+}
+
+// RegisterSpaceInUseGuard attaches a SpaceInUseGuard callback to this PostgresStore and returns
+// an idempotent unregister callback suitable for Cordis Scope.Defer LIFO disposal.
+// Guards are evaluated in registration order (FIFO); the first guard returning inUse=true or an error
+// prevents placeholder personal space reconciliation.
+func (s *PostgresStore) RegisterSpaceInUseGuard(name string, guard SpaceInUseGuard) func() {
+	if s == nil || guard == nil {
+		return func() {}
+	}
+	trimmed := strings.TrimSpace(name)
+	s.extMu.Lock()
+	s.nextHookID++
+	id := s.nextHookID
+	s.spaceInUseGuards = append(s.spaceInUseGuards, spaceInUseGuardEntry{
+		id:   id,
+		name: trimmed,
+		fn:   guard,
+	})
+	s.extMu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.extMu.Lock()
+			for i, e := range s.spaceInUseGuards {
+				if e.id == id {
+					s.spaceInUseGuards = append(s.spaceInUseGuards[:i], s.spaceInUseGuards[i+1:]...)
+					break
+				}
+			}
+			s.extMu.Unlock()
+		})
+	}
+}
+
+// RegisteredSpaceInUseGuards returns the names of currently registered instance-level SpaceInUseGuards
+// in registration order.
+func (s *PostgresStore) RegisteredSpaceInUseGuards() []string {
+	if s == nil {
+		return nil
+	}
+	s.extMu.RLock()
+	out := make([]string, len(s.spaceInUseGuards))
+	for i, e := range s.spaceInUseGuards {
+		out[i] = e.name
+	}
+	s.extMu.RUnlock()
+	return out
+}
+
+// RegisterSpaceDeleteHook attaches a SpaceDeleteHook callback to this PostgresStore and returns
+// an idempotent unregister callback suitable for Cordis Scope.Defer LIFO disposal.
+// Hooks are invoked in registration order (FIFO) before DeleteSpace deletes the core spaces row;
+// the first non-nil error aborts deletion.
+func (s *PostgresStore) RegisterSpaceDeleteHook(name string, hook SpaceDeleteHook) func() {
+	if s == nil || hook == nil {
+		return func() {}
+	}
+	trimmed := strings.TrimSpace(name)
+	s.extMu.Lock()
+	s.nextHookID++
+	id := s.nextHookID
+	s.spaceDeleteHooks = append(s.spaceDeleteHooks, spaceDeleteHookEntry{
+		id:   id,
+		name: trimmed,
+		fn:   hook,
+	})
+	s.extMu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.extMu.Lock()
+			for i, e := range s.spaceDeleteHooks {
+				if e.id == id {
+					s.spaceDeleteHooks = append(s.spaceDeleteHooks[:i], s.spaceDeleteHooks[i+1:]...)
+					break
+				}
+			}
+			s.extMu.Unlock()
+		})
+	}
+}
+
+// RegisteredSpaceDeleteHooks returns the names of currently registered instance-level SpaceDeleteHooks
+// in registration order.
+func (s *PostgresStore) RegisteredSpaceDeleteHooks() []string {
+	if s == nil {
+		return nil
+	}
+	s.extMu.RLock()
+	out := make([]string, len(s.spaceDeleteHooks))
+	for i, e := range s.spaceDeleteHooks {
+		out[i] = e.name
+	}
+	s.extMu.RUnlock()
+	return out
+}
+
+func (s *PostgresStore) activeSpaceFileLookup() SpaceFileLookup {
+	if s == nil {
+		return nil
+	}
+	s.extMu.RLock()
+	explicitOnly := s.explicitHooksOnly
+	var lookup SpaceFileLookup
+	if n := len(s.spaceFileLookups); n > 0 {
+		lookup = s.spaceFileLookups[n-1].lookup
+	}
+	s.extMu.RUnlock()
+	if lookup != nil || explicitOnly || s.pool == nil {
+		return lookup
+	}
+
+	spaceHooksMu.RLock()
+	var factory SpaceFileLookupFactory
+	if n := len(spaceFileLookupFactories); n > 0 {
+		factory = spaceFileLookupFactories[n-1].factory
+	}
+	spaceHooksMu.RUnlock()
+	if factory == nil {
+		return nil
+	}
+	return factory(s.pool)
+}
+
+func (s *PostgresStore) activeSpaceInUseGuards() []spaceInUseGuardEntry {
+	if s == nil {
+		return nil
+	}
+	s.extMu.RLock()
+	explicitOnly := s.explicitHooksOnly
+	out := make([]spaceInUseGuardEntry, len(s.spaceInUseGuards))
+	copy(out, s.spaceInUseGuards)
+	s.extMu.RUnlock()
+
+	if explicitOnly || s.pool == nil {
+		return out
+	}
+
+	seen := make(map[string]struct{}, len(out))
+	for _, e := range out {
+		if e.name != "" {
+			seen[e.name] = struct{}{}
+		}
+	}
+
+	spaceHooksMu.RLock()
+	factories := make([]spaceInUseGuardFactoryEntry, len(spaceInUseGuardFactories))
+	copy(factories, spaceInUseGuardFactories)
+	spaceHooksMu.RUnlock()
+
+	for _, f := range factories {
+		if f.factory == nil {
+			continue
+		}
+		if f.name != "" {
+			if _, exists := seen[f.name]; exists {
+				continue
+			}
+			seen[f.name] = struct{}{}
+		}
+		if guard := f.factory(s.pool); guard != nil {
+			out = append(out, spaceInUseGuardEntry{id: f.id, name: f.name, fn: guard})
+		}
+	}
+	return out
+}
+
+func (s *PostgresStore) activeSpaceDeleteHooks() []spaceDeleteHookEntry {
+	if s == nil {
+		return nil
+	}
+	s.extMu.RLock()
+	explicitOnly := s.explicitHooksOnly
+	out := make([]spaceDeleteHookEntry, len(s.spaceDeleteHooks))
+	copy(out, s.spaceDeleteHooks)
+	s.extMu.RUnlock()
+
+	if explicitOnly || s.pool == nil {
+		return out
+	}
+
+	seen := make(map[string]struct{}, len(out))
+	for _, e := range out {
+		if e.name != "" {
+			seen[e.name] = struct{}{}
+		}
+	}
+
+	spaceHooksMu.RLock()
+	factories := make([]spaceDeleteHookFactoryEntry, len(spaceDeleteHookFactories))
+	copy(factories, spaceDeleteHookFactories)
+	spaceHooksMu.RUnlock()
+
+	for _, f := range factories {
+		if f.factory == nil {
+			continue
+		}
+		if f.name != "" {
+			if _, exists := seen[f.name]; exists {
+				continue
+			}
+			seen[f.name] = struct{}{}
+		}
+		if hook := f.factory(s.pool); hook != nil {
+			out = append(out, spaceDeleteHookEntry{id: f.id, name: f.name, fn: hook})
+		}
+	}
+	return out
 }
 
 // SpaceDetail extends Space with space-level governance policy fields.
@@ -181,8 +622,29 @@ func (s *PostgresStore) UpdateSpace(ctx context.Context, spaceID string, in Upda
 	return view, err
 }
 
-func (s *PostgresStore) DeleteSpace(ctx context.Context, spaceID, orgID string) error {
-	if s == nil || s.pool == nil {
+func (s *PostgresStore) spaceExists(ctx context.Context, spaceID, orgID string) (bool, error) {
+	if s.spaceExistsFn != nil {
+		return s.spaceExistsFn(ctx, spaceID, orgID)
+	}
+	if s.pool == nil {
+		return false, nil
+	}
+	var one int
+	err := s.pool.QueryRow(ctx, `SELECT 1 FROM spaces WHERE id = $1::uuid AND org_id = $2::uuid`, spaceID, orgID).Scan(&one)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *PostgresStore) deleteSpaceRow(ctx context.Context, spaceID, orgID string) error {
+	if s.deleteSpaceRowFn != nil {
+		return s.deleteSpaceRowFn(ctx, spaceID, orgID)
+	}
+	if s.pool == nil {
 		return ErrNotFound
 	}
 	tag, err := s.pool.Exec(ctx, `DELETE FROM spaces WHERE id = $1::uuid AND org_id = $2::uuid`, spaceID, orgID)
@@ -193,6 +655,34 @@ func (s *PostgresStore) DeleteSpace(ctx context.Context, spaceID, orgID string) 
 		return ErrNotFound
 	}
 	return nil
+}
+
+func (s *PostgresStore) DeleteSpace(ctx context.Context, spaceID, orgID string) error {
+	if s == nil {
+		return ErrNotFound
+	}
+	if s.pool == nil && s.deleteSpaceRowFn == nil {
+		return ErrNotFound
+	}
+	exists, err := s.spaceExists(ctx, spaceID, orgID)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return ErrNotFound
+	}
+	for _, h := range s.activeSpaceDeleteHooks() {
+		if h.fn == nil {
+			continue
+		}
+		if err := h.fn(ctx, spaceID, orgID); err != nil {
+			if h.name != "" {
+				return fmt.Errorf("space delete hook %q: %w", h.name, err)
+			}
+			return err
+		}
+	}
+	return s.deleteSpaceRow(ctx, spaceID, orgID)
 }
 
 func (s *PostgresStore) GetSpaceModelPolicy(ctx context.Context, spaceID string) (string, error) {
@@ -214,57 +704,29 @@ func (s *PostgresStore) GetSpaceModelPolicy(ctx context.Context, spaceID string)
 }
 
 func (s *PostgresStore) ResolveSpaceFilePathByID(ctx context.Context, spaceID, candidate string) (string, bool) {
-	if s == nil || s.pool == nil {
+	if s == nil {
 		return "", false
 	}
 	trimmed := strings.TrimSpace(candidate)
 	if _, err := uuid.Parse(trimmed); err != nil {
 		return "", false
 	}
-	var relPath string
-	if err := s.pool.QueryRow(ctx, `
-		SELECT rel_path
-		FROM space_files
-		WHERE space_id = $1::uuid AND id = $2::uuid AND deleted_at IS NULL
-		LIMIT 1
-	`, spaceID, trimmed).Scan(&relPath); err != nil || strings.TrimSpace(relPath) == "" {
+	lookup := s.activeSpaceFileLookup()
+	if lookup == nil {
 		return "", false
 	}
-	return relPath, true
+	return lookup.ResolveSpaceFilePathByID(ctx, spaceID, trimmed)
 }
 
 func (s *PostgresStore) LookupSpaceFile(ctx context.Context, spaceID, resourceID string) (*SpaceFileMeta, bool) {
-	if s == nil || s.pool == nil {
+	if s == nil {
 		return nil, false
 	}
-	var m SpaceFileMeta
-	if _, err := uuid.Parse(resourceID); err == nil {
-		err = s.pool.QueryRow(ctx, `
-			SELECT id::text, rel_path, COALESCE(mime_type, ''), size_bytes, COALESCE(sha256, ''), COALESCE(refinery_status, '')
-			FROM space_files
-			WHERE space_id = $1::uuid AND id = $2::uuid AND deleted_at IS NULL
-		`, spaceID, resourceID).Scan(&m.ID, &m.RelPath, &m.MimeType, &m.SizeBytes, &m.SHA256, &m.RefineryStatus)
-		if err == nil {
-			return &m, true
-		}
+	lookup := s.activeSpaceFileLookup()
+	if lookup == nil {
 		return nil, false
 	}
-
-	candidates := []string{resourceID}
-	if unesc, uErr := url.PathUnescape(resourceID); uErr == nil && unesc != "" && unesc != resourceID {
-		candidates = append(candidates, unesc)
-	}
-	for _, candidate := range candidates {
-		err := s.pool.QueryRow(ctx, `
-			SELECT id::text, rel_path, COALESCE(mime_type, ''), size_bytes, COALESCE(sha256, ''), COALESCE(refinery_status, '')
-			FROM space_files
-			WHERE space_id = $1::uuid AND rel_path = $2 AND deleted_at IS NULL
-		`, spaceID, candidate).Scan(&m.ID, &m.RelPath, &m.MimeType, &m.SizeBytes, &m.SHA256, &m.RefineryStatus)
-		if err == nil {
-			return &m, true
-		}
-	}
-	return nil, false
+	return lookup.LookupSpaceFile(ctx, spaceID, resourceID)
 }
 
 func (s *PostgresStore) ListAccessibleSpaces(
@@ -342,75 +804,83 @@ func (s *PostgresStore) ListAccessibleSpaces(
 	return out, rows.Err()
 }
 
-var placeholderPersonalSpaceOptionalGuards = []struct {
-	table  string
-	clause string
-}{
-	{table: "projects", clause: "\n\t\t  AND NOT EXISTS (SELECT 1 FROM projects p WHERE p.space_id = s.id)"},
-	{table: "meetings", clause: "\n\t\t  AND NOT EXISTS (SELECT 1 FROM meetings m WHERE m.space_id = s.id)"},
-	{table: "workflows", clause: "\n\t\t  AND NOT EXISTS (SELECT 1 FROM workflows w WHERE w.space_id = s.id)"},
-	{table: "asset_stores", clause: "\n\t\t  AND NOT EXISTS (SELECT 1 FROM asset_stores a WHERE a.space_id = s.id)"},
-	{table: "git_repositories", clause: "\n\t\t  AND NOT EXISTS (SELECT 1 FROM git_repositories g WHERE g.space_id = s.id)"},
+func (s *PostgresStore) placeholderPersonalSpaceExists(ctx context.Context, orgID string) (bool, error) {
+	if s.reconcileRowFn != nil {
+		return s.reconcileRowFn(ctx, orgID, PlaceholderPersonalSpaceID)
+	}
+	if s.pool == nil {
+		return false, nil
+	}
+	var one int
+	err := s.pool.QueryRow(ctx, `
+		SELECT 1
+		FROM spaces
+		WHERE org_id = $1::uuid
+		  AND id = $2::uuid
+		  AND slug = 'personal'
+	`, orgID, PlaceholderPersonalSpaceID).Scan(&one)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *PostgresStore) deletePlaceholderPersonalSpaceRow(ctx context.Context, orgID string) error {
+	if s.reconcileDelFn != nil {
+		return s.reconcileDelFn(ctx, orgID, PlaceholderPersonalSpaceID)
+	}
+	if s.pool == nil {
+		return nil
+	}
+	_, err := s.pool.Exec(ctx, `
+		DELETE FROM spaces
+		WHERE org_id = $1::uuid
+		  AND id = $2::uuid
+		  AND slug = 'personal'
+	`, orgID, PlaceholderPersonalSpaceID)
+	return err
 }
 
 // ReconcilePlaceholderPersonalSpace deletes the empty seeded "personal" placeholder space
-// once bootstrap creates the owner's personal-<username> space.
+// once bootstrap creates the owner's personal-<username> space, consulting registered
+// SpaceInUseGuard hooks from mounted Layer 3 bricks without executing any Layer 3 SQL directly.
 func (s *PostgresStore) ReconcilePlaceholderPersonalSpace(ctx context.Context, orgID string) {
-	if s == nil || s.pool == nil || strings.TrimSpace(orgID) == "" {
+	if s == nil || strings.TrimSpace(orgID) == "" {
+		return
+	}
+	if s.pool == nil && s.reconcileDelFn == nil {
 		return
 	}
 
-	probeNames := make([]string, len(placeholderPersonalSpaceOptionalGuards))
-	clauseByTable := make(map[string]string, len(placeholderPersonalSpaceOptionalGuards))
-	for i, g := range placeholderPersonalSpaceOptionalGuards {
-		probeNames[i] = g.table
-		clauseByTable[g.table] = g.clause
-	}
-
-	rows, err := s.pool.Query(
-		ctx,
-		`SELECT tbl
-		 FROM unnest($1::text[]) AS tbl
-		 WHERE to_regclass(quote_ident(tbl)) IS NOT NULL`,
-		probeNames,
-	)
+	exists, err := s.placeholderPersonalSpaceExists(ctx, orgID)
 	if err != nil {
-		slog.Warn("failed to probe optional module tables before reconciling placeholder personal space",
+		slog.Warn("failed to check placeholder personal space before reconciling",
 			"org_id", orgID, "error", err)
 		return
 	}
-
-	var sb strings.Builder
-	sb.WriteString(`
-		DELETE FROM spaces s
-		WHERE s.org_id = $1::uuid
-		  AND s.id = '00000000-0000-0000-0000-000000000002'::uuid
-		  AND s.slug = 'personal'
-		  AND NOT EXISTS (SELECT 1 FROM space_files f WHERE f.space_id = s.id)
-		  AND NOT EXISTS (SELECT 1 FROM conversations c WHERE c.space_id = s.id)
-		  AND NOT EXISTS (SELECT 1 FROM tables t WHERE t.space_id = s.id)`)
-
-	for rows.Next() {
-		var tbl string
-		if scanErr := rows.Scan(&tbl); scanErr != nil {
-			rows.Close()
-			slog.Warn("failed to scan optional module table probe result",
-				"org_id", orgID, "error", scanErr)
-			return
-		}
-		if clause, ok := clauseByTable[tbl]; ok {
-			sb.WriteString(clause)
-		}
-	}
-	if rowsErr := rows.Err(); rowsErr != nil {
-		rows.Close()
-		slog.Warn("failed to iterate optional module table probe rows",
-			"org_id", orgID, "error", rowsErr)
+	if !exists {
 		return
 	}
-	rows.Close()
 
-	if _, err := s.pool.Exec(ctx, sb.String(), orgID); err != nil {
+	for _, g := range s.activeSpaceInUseGuards() {
+		if g.fn == nil {
+			continue
+		}
+		inUse, gErr := g.fn(ctx, PlaceholderPersonalSpaceID)
+		if gErr != nil {
+			slog.Warn("space-in-use guard failed during placeholder personal space reconciliation",
+				"guard", g.name, "org_id", orgID, "space_id", PlaceholderPersonalSpaceID, "error", gErr)
+			return
+		}
+		if inUse {
+			return
+		}
+	}
+
+	if err := s.deletePlaceholderPersonalSpaceRow(ctx, orgID); err != nil {
 		slog.Warn("failed to reconcile empty placeholder personal space after bootstrap",
 			"org_id", orgID, "error", err)
 	}
