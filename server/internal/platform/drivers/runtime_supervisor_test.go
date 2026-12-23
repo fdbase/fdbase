@@ -1,0 +1,164 @@
+package drivers
+
+import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestProcessRuntimeNonRootDualUIDFailClosedAndDevNoEPERM(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("non-root unix test")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// 1. Production RequireDualUID=true from non-root without CAP_SETUID must fail closed
+	//    with ErrDualUIDViolation instead of raw kernel EPERM.
+	rt := NewProcessRuntime(10002, 10002)
+	cfgStrict := DefaultProcessConfig("/bin/sh", []string{"-c", "echo hi"}, t.TempDir())
+	cfgStrict.RequireDualUID = true
+	if _, err := rt.Spawn(ctx, cfgStrict); !errors.Is(err, ErrDualUIDViolation) {
+		t.Fatalf("expected ErrDualUIDViolation on non-root RequireDualUID=true, got %v", err)
+	}
+
+	// 2. Local dev RequireDualUID=false with default AgentUID=10002 must NOT crash with EPERM.
+	cfgDev := DefaultProcessConfig("/bin/sh", []string{"-c", "printf ok"}, t.TempDir())
+	cfgDev.RequireDualUID = false
+	handle, err := rt.Spawn(ctx, cfgDev)
+	if err != nil {
+		t.Fatalf("expected non-root local dev Spawn (RequireDualUID=false) to succeed without EPERM, got %v", err)
+	}
+	out, _ := io.ReadAll(handle.Stdout())
+	if err := handle.Wait(); err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+	if string(out) != "ok" {
+		t.Fatalf("unexpected stdout: %q", string(out))
+	}
+}
+
+func TestSupervisorRuntimeUDSRoundTripAndSecretIsolation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix domain socket test")
+	}
+
+	sockDir, err := os.MkdirTemp("/tmp", "fdb-sup-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockPath := filepath.Join(sockDir, "s.sock")
+	srv, err := NewAgentSupervisorServer(AgentSupervisorConfig{
+		SocketPath: sockPath,
+	})
+	if err != nil {
+		t.Fatalf("NewAgentSupervisorServer: %v", err)
+	}
+	srvCtx, srvCancel := context.WithCancel(context.Background())
+	defer srvCancel()
+	errCh := make(chan error, 1)
+	go func() { errCh <- srv.Serve(srvCtx) }()
+	defer func() {
+		srvCancel()
+		_ = srv.Close()
+		<-errCh
+	}()
+
+	// Verify socket file permissions are group-scoped (0660) with zero world access.
+	info, err := os.Stat(sockPath)
+	if err != nil {
+		t.Fatalf("stat supervisor socket: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o660 {
+		t.Fatalf("supervisor socket perm = %04o, want 0660", perm)
+	}
+
+	t.Setenv("FDBASE_MASTER_KEY", "host-master-key-secret")
+	t.Setenv("FDBASE_S3_SECRET_KEY", "host-s3-secret")
+	t.Setenv("FDBASE_CLUSTER_SECRET", "host-cluster-secret")
+
+	rt := NewSupervisorRuntime(sockPath, os.Geteuid(), os.Getegid())
+	if rt.Name() != DriverSupervisor {
+		t.Fatalf("Name() = %q, want %q", rt.Name(), DriverSupervisor)
+	}
+	if !rt.Capabilities().SupportsDualUID {
+		t.Fatalf("SupervisorRuntime must advertise SupportsDualUID=true")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	cfg := DefaultProcessConfig("/bin/sh", []string{"-c", `printf "OK=%s;MK=%s;S3=%s" "$SAFE_VAR" "$FDBASE_MASTER_KEY" "$FDBASE_S3_SECRET_KEY"`}, t.TempDir())
+	cfg.EnvWhitelist["SAFE_VAR"] = "hello-uds"
+
+	handle, err := rt.Spawn(ctx, cfg)
+	if err != nil {
+		t.Fatalf("SupervisorRuntime.Spawn: %v", err)
+	}
+	stdoutBytes, err := io.ReadAll(handle.Stdout())
+	if err != nil {
+		t.Fatalf("read stdout: %v", err)
+	}
+	if err := handle.Wait(); err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+	if got := string(stdoutBytes); got != "OK=hello-uds;MK=;S3=" {
+		t.Fatalf("unexpected supervisor stdout: %q", got)
+	}
+
+	// KillTree must terminate a sleeping child over UDS.
+	sleepCfg := DefaultProcessConfig("/bin/sh", []string{"-c", "sleep 30"}, t.TempDir())
+	sleepHandle, err := rt.Spawn(ctx, sleepCfg)
+	if err != nil {
+		t.Fatalf("Spawn sleep over UDS: %v", err)
+	}
+	if err := sleepHandle.KillTree(); err != nil {
+		t.Fatalf("KillTree over UDS: %v", err)
+	}
+	if err := sleepHandle.Wait(); err == nil {
+		t.Fatalf("expected non-nil Wait error after KillTree")
+	}
+}
+
+func TestChildEnvDenyListCompleteness(t *testing.T) {
+	allSecrets := []string{
+		"FDBASE_MASTER_KEY",
+		"FDBASE_MASTER_KEY_PREV",
+		"DATABASE_URL",
+		"DATABASE_DIRECT_URL",
+		"FDBASE_DATABASE_URL",
+		"FDBASE_DATABASE_DIRECT_URL",
+		"FDBASE_S3_SECRET_KEY",
+		"FDBASE_S3_SECRET_ACCESS_KEY",
+		"FDBASE_CLUSTER_SECRET",
+		"FDBASE_SETUP_TOKEN",
+		"FDBASE_BOOTSTRAP_TOKEN",
+		"FDBASE_REFINERY_API_KEY",
+		"FDBASE_ASR_API_KEY",
+	}
+	for _, k := range allSecrets {
+		pCfg := DefaultProcessConfig("pi", nil, "")
+		pCfg.EnvWhitelist[k] = "secret-val"
+		if err := pCfg.Validate(); !errors.Is(err, ErrForbiddenEnvVar) {
+			t.Fatalf("ProcessConfig.Validate did not block %s: got %v", k, err)
+		}
+		_, cErr := BuildContainerArgs(ContainerRuntimeConfig{
+			AllowedSpaceRoots: []string{t.TempDir()},
+		}, RunSpec{
+			Command:      "pi",
+			EnvWhitelist: map[string]string{k: "secret-val"},
+		})
+		if !errors.Is(cErr, ErrForbiddenEnvVar) {
+			t.Fatalf("BuildContainerArgs did not block %s: got %v", k, cErr)
+		}
+	}
+	_ = strings.TrimSpace
+}

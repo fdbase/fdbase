@@ -229,6 +229,45 @@ func TestWriteAndClearTokenFile0600(t *testing.T) {
 	}
 }
 
+func TestWriteAndClearTokenFileForAgent0640(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "runtime", "tokens", "run-1.token")
+
+	if err := WriteTokenFileForAgent(path, "fdrt_v1.agent.sig", -1); err != nil {
+		t.Fatalf("WriteTokenFileForAgent: %v", err)
+	}
+	dirInfo, err := os.Stat(filepath.Dir(path))
+	if err != nil {
+		t.Fatalf("stat token dir: %v", err)
+	}
+	if perm := dirInfo.Mode().Perm(); perm != 0o750 {
+		t.Fatalf("token dir perm = %04o, want 0750", perm)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat token file: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o640 {
+		t.Fatalf("agent token file perm = %04o, want 0640 (group-readable by UID 10002, zero world bits)", perm)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != "fdrt_v1.agent.sig" {
+		t.Fatalf("read token file: got=%q err=%v", string(got), err)
+	}
+
+	if err := ClearTokenFileForAgent(path, -1); err != nil {
+		t.Fatalf("ClearTokenFileForAgent: %v", err)
+	}
+	info, err = os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0o640 {
+		t.Fatalf("cleared agent token file perm = %04o, want 0640 (err=%v)", info.Mode().Perm(), err)
+	}
+	got, _ = os.ReadFile(path)
+	if len(got) != 0 {
+		t.Fatalf("expected empty token file after clear, got %q", string(got))
+	}
+}
+
 func TestCompatRewriteProfiles(t *testing.T) {
 	t.Run("deepseek", func(t *testing.T) {
 		in := `{

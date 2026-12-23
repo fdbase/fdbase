@@ -929,6 +929,127 @@ func TestDelayedRunAtAndPriorityOrder(t *testing.T) {
 	}
 }
 
+func TestJobLeaseReclaimCancelsExecCtx(t *testing.T) {
+	pool, directPool := openTempJobsDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	wp, err := NewWorkerPool(WorkerPoolConfig{
+		Pool:              pool,
+		DirectPool:        directPool,
+		WorkerID:          "worker-lease-cancel-test",
+		Queues:            map[string]QueueConfig{QueueRefinery: {MaxWorkers: 1}},
+		LeaseDuration:     600 * time.Millisecond,
+		HeartbeatInterval: 60 * time.Millisecond,
+		PollInterval:      40 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewWorkerPool: %v", err)
+	}
+
+	started := make(chan string, 1)
+	canceled := make(chan error, 1)
+	wp.Register(QueueRefinery, "lease.cancel", func(execCtx context.Context, job *Job) error {
+		started <- job.ID
+		<-execCtx.Done()
+		canceled <- execCtx.Err()
+		return execCtx.Err()
+	})
+
+	if err := wp.Start(ctx); err != nil {
+		t.Fatalf("wp.Start: %v", err)
+	}
+	t.Cleanup(func() {
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stopCancel()
+		_ = wp.Stop(stopCtx)
+	})
+
+	job, err := Enqueue(ctx, pool, JobInput{
+		Queue:   QueueRefinery,
+		Kind:    "lease.cancel",
+		Payload: json.RawMessage(`{"test":"reclaim"}`),
+	})
+	if err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+
+	select {
+	case gotID := <-started:
+		if gotID != job.ID {
+			t.Fatalf("started job %q, want %q", gotID, job.ID)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for job to start")
+	}
+
+	// Simulate another worker / reaper reclaiming the lease row while handler is still running.
+	if _, err := pool.Exec(ctx, `
+		UPDATE fdbase_jobs
+		SET leased_by = 'reclaimed-by-other-worker',
+		    leased_until = now() + interval '5 minutes'
+		WHERE id = $1
+	`, job.ID); err != nil {
+		t.Fatalf("simulate lease reclaim: %v", err)
+	}
+
+	select {
+	case err := <-canceled:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled after lease reclaim, got %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for execCtx cancellation when lease heartbeat gets RowsAffected()==0")
+	}
+}
+
+func TestWorkerPoolUnlistensConnectionOnStop(t *testing.T) {
+	pool, directPool := openTempJobsDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	// Create a dedicated 1-connection pool so releasing a dirty LISTEN conn is immediately observable.
+	singleCfg := directPool.Config().Copy()
+	singleCfg.MaxConns = 1
+	singlePool, err := pgxpool.NewWithConfig(ctx, singleCfg)
+	if err != nil {
+		t.Fatalf("singlePool: %v", err)
+	}
+	t.Cleanup(singlePool.Close)
+
+	wp, err := NewWorkerPool(WorkerPoolConfig{
+		Pool:         pool,
+		DirectPool:   singlePool,
+		WorkerID:     "worker-unlisten-test",
+		Channel:      "fdbase_jobs_unlisten_check",
+		Queues:       map[string]QueueConfig{QueueRefinery: {MaxWorkers: 1}},
+		PollInterval: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewWorkerPool: %v", err)
+	}
+	if err := wp.Start(ctx); err != nil {
+		t.Fatalf("wp.Start: %v", err)
+	}
+	if err := wp.WaitReady(ctx); err != nil {
+		t.Fatalf("wp.WaitReady: %v", err)
+	}
+
+	stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stopCancel()
+	if err := wp.Stop(stopCtx); err != nil {
+		t.Fatalf("wp.Stop: %v", err)
+	}
+
+	var listeningCount int
+	if err := singlePool.QueryRow(ctx, `SELECT count(*) FROM pg_listening_channels()`).Scan(&listeningCount); err != nil {
+		t.Fatalf("query pg_listening_channels: %v", err)
+	}
+	if listeningCount != 0 {
+		t.Fatalf("expected 0 lingering LISTEN channels on released pooled conn, got %d", listeningCount)
+	}
+}
+
 func waitUntil(t *testing.T, timeout time.Duration, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)

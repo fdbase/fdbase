@@ -65,6 +65,8 @@ func main() {
 	initDirs := flag.Bool("init-dirs", false, "Initialize standard data directories and permissions, then exit")
 	migrateCheck := flag.Bool("migrate-check", false, "Run read-only PostgreSQL 17 migration preflight checks, print JSON report, and exit")
 	migrateOnly := flag.Bool("migrate-only", false, "Run core, auth/jobs, and all 8 module migrations under global advisory lock, then exit")
+	agentSupervisor := flag.Bool("agent-supervisor", false, "Run dedicated UID 10002 agent process supervisor over Unix domain socket")
+	supervisorSocket := flag.String("supervisor-socket", "", "Unix domain socket path for --agent-supervisor (defaults to FDBASE_AGENT_SUPERVISOR_SOCKET)")
 	dataDirFlag := flag.String("data-dir", "", "Override FDBASE_DATA_DIR")
 	flag.Parse()
 
@@ -76,6 +78,32 @@ func main() {
 	cfg := config.Load()
 	if strings.TrimSpace(*dataDirFlag) != "" {
 		cfg.DataDir = strings.TrimSpace(*dataDirFlag)
+	}
+
+	if *agentSupervisor {
+		sockPath := strings.TrimSpace(*supervisorSocket)
+		if sockPath == "" {
+			sockPath = strings.TrimSpace(cfg.AgentSupervisorSocket)
+		}
+		if sockPath == "" {
+			sockPath = filepath.Join(cfg.DataDir, "runtime", "agent-supervisor.sock")
+		}
+		srv, err := drivers.NewAgentSupervisorServer(drivers.AgentSupervisorConfig{
+			SocketPath:  sockPath,
+			ExpectedUID: cfg.AgentUID,
+		})
+		if err != nil {
+			slog.Error("failed to start agent supervisor", "socket", sockPath, "error", err)
+			os.Exit(1)
+		}
+		sCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+		slog.Info("fdbased agent supervisor listening", "socket", sockPath, "euid", os.Geteuid())
+		if err := srv.Serve(sCtx); err != nil {
+			slog.Error("agent supervisor exited with error", "error", err)
+			os.Exit(1)
+		}
+		return
 	}
 
 	if *migrateCheck {
@@ -462,6 +490,9 @@ func main() {
 				AccessKeyID:     cfg.S3AccessKeyID,
 				SecretAccessKey: cfg.S3SecretAccessKey,
 				UsePathStyle:    cfg.S3UsePathStyle,
+				AllowPrivateLAN: cfg.S3AllowPrivateLAN,
+				AllowLoopback:   cfg.S3AllowPrivateLAN,
+				BlockedPorts:    blockedGatewayPorts,
 			})
 			if bErr != nil {
 				slog.Error("failed to configure s3 blob store", "endpoint", cfg.S3Endpoint, "bucket", cfg.S3Bucket, "error", bErr)
@@ -1423,8 +1454,9 @@ func buildPiRPCRunner(
 				}
 			}, nil
 		},
-		AgentUID: cfg.AgentUID,
-		AgentGID: cfg.AgentGID,
+		AgentUID:       cfg.AgentUID,
+		AgentGID:       cfg.AgentGID,
+		RequireDualUID: cfg.EffectiveRequireDualUID(),
 	})
 }
 
@@ -1471,6 +1503,7 @@ func registerServerACPRunners(
 			WorkDirResolver:   workDirResolver,
 			AgentUID:          cfg.AgentUID,
 			AgentGID:          cfg.AgentGID,
+			RequireDualUID:    cfg.EffectiveRequireDualUID(),
 		})
 		if err != nil {
 			slog.Warn("skipping server ACP runner registration", "engine", spec.Engine, "error", err)
@@ -1862,9 +1895,17 @@ func parseEnvBool(key string) bool {
 }
 
 // initRuntimeDriver selects the L2 compute/sandbox RuntimeDriver per FDBASE_RUNTIME_DRIVER
-// (default "process" dual-UID isolation; "container"/"docker"/"podman"/"runsc" for fdbase-runner).
+// and FDBASE_AGENT_SUPERVISOR_SOCKET (dedicated UID 10002 supervisor UDS, container/docker/podman/runsc,
+// or standalone process driver).
 func initRuntimeDriver(cfg config.Config) (drivers.RuntimeDriver, string, error) {
 	mode := strings.ToLower(strings.TrimSpace(cfg.RuntimeDriver))
+	if mode == drivers.DriverSupervisor || (mode == "" || mode == drivers.DriverProcess) && strings.TrimSpace(cfg.AgentSupervisorSocket) != "" {
+		sockPath := strings.TrimSpace(cfg.AgentSupervisorSocket)
+		if sockPath == "" {
+			return nil, "", fmt.Errorf("FDBASE_RUNTIME_DRIVER=supervisor requires FDBASE_AGENT_SUPERVISOR_SOCKET")
+		}
+		return drivers.NewSupervisorRuntime(sockPath, cfg.AgentUID, cfg.AgentGID), compute.RuntimeDriverProcess, nil
+	}
 	if mode == "" || mode == drivers.DriverProcess {
 		return drivers.NewProcessRuntime(cfg.AgentUID, cfg.AgentGID), compute.RuntimeDriverProcess, nil
 	}

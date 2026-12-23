@@ -306,4 +306,38 @@ func TestControlBusPG17ListenNotify(t *testing.T) {
 		t.Fatalf("busA should suppress self-originated loopback signal, got %+v", unexpected)
 	case <-time.After(150 * time.Millisecond):
 	}
+
+	// Ensure closing ControlBus cleans up LISTEN subscriptions on pooled connections.
+	singleCfg, err := pgxpool.ParseConfig(testDSN)
+	if err != nil {
+		t.Fatalf("parse singleCfg: %v", err)
+	}
+	singleCfg.MaxConns = 1
+	singlePool, err := pgxpool.NewWithConfig(ctx, singleCfg)
+	if err != nil {
+		t.Fatalf("singlePool: %v", err)
+	}
+	t.Cleanup(singlePool.Close)
+
+	busC, err := NewControlBus(BusConfig{DirectPool: singlePool, NodeID: "node-c", Channel: "fdbase_ctrl_cleanup"})
+	if err != nil {
+		t.Fatalf("busC: %v", err)
+	}
+	if err := busC.Start(ctx); err != nil {
+		t.Fatalf("busC.Start: %v", err)
+	}
+	if err := busC.WaitReady(ctx); err != nil {
+		t.Fatalf("busC.WaitReady: %v", err)
+	}
+	if err := busC.Close(); err != nil {
+		t.Fatalf("busC.Close: %v", err)
+	}
+
+	var listeningCount int
+	if err := singlePool.QueryRow(ctx, `SELECT count(*) FROM pg_listening_channels()`).Scan(&listeningCount); err != nil {
+		t.Fatalf("query pg_listening_channels: %v", err)
+	}
+	if listeningCount != 0 {
+		t.Fatalf("expected 0 lingering LISTEN channels after ControlBus.Close, got %d", listeningCount)
+	}
 }

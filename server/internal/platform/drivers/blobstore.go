@@ -10,7 +10,6 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
-	"net/url"
 	"os"
 	"path"
 	"strings"
@@ -21,16 +20,23 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
+
+	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
 )
 
 const (
 	// DefaultBlobMultipartPartBytes is the S3/RustFS minimum non-final part size (5 MiB).
 	DefaultBlobMultipartPartBytes int64 = 5 * 1024 * 1024
+	// MaxS3MultipartParts is the S3 protocol limit on multipart upload parts.
+	MaxS3MultipartParts int64 = 10000
+	// MaxS3PartSizeBytes is the S3 protocol maximum size per part (5 GiB).
+	MaxS3PartSizeBytes int64 = 5 * 1024 * 1024 * 1024
 )
 
 var (
-	ErrBlobNotFound       = errors.New("blobstore: object not found")
-	ErrPresignUnavailable = errors.New("blobstore: presigned URLs require an S3 backend with public endpoint")
+	ErrBlobNotFound        = errors.New("blobstore: object not found")
+	ErrRangeNotSatisfiable = errors.New("blobstore: range not satisfiable")
+	ErrPresignUnavailable  = errors.New("blobstore: presigned URLs require an S3 backend with public endpoint")
 )
 
 // BlobInfo describes metadata for a stored immutable object in a BlobStore.
@@ -92,13 +98,17 @@ type LocalCASBlobStore struct {
 
 var _ BlobStore = (*LocalCASBlobStore)(nil)
 
-// NewLocalCASBlobStore opens (creating if absent) rootDir as an os.Root-confined BlobStore.
+// NewLocalCASBlobStore opens (creating if absent) rootDir as an os.Root-confined BlobStore
+// with strict 0700 control-plane permissions.
 func NewLocalCASBlobStore(rootDir string) (*LocalCASBlobStore, error) {
 	if strings.TrimSpace(rootDir) == "" {
 		return nil, fmt.Errorf("%w: empty blob root directory", ErrInvalidPath)
 	}
-	if err := os.MkdirAll(rootDir, 0o755); err != nil {
+	if err := os.MkdirAll(rootDir, 0o700); err != nil {
 		return nil, fmt.Errorf("blobstore: ensure root dir: %w", err)
+	}
+	if err := os.Chmod(rootDir, 0o700); err != nil {
+		return nil, fmt.Errorf("blobstore: chmod root dir: %w", err)
 	}
 	r, err := os.OpenRoot(rootDir)
 	if err != nil {
@@ -128,6 +138,44 @@ func (s *LocalCASBlobStore) Close() error {
 	return err
 }
 
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (cr *ctxReader) Read(p []byte) (int, error) {
+	if err := cr.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return cr.r.Read(p)
+}
+
+func rejectSymlinkInRoot(root *os.Root, clean string) error {
+	parts := strings.Split(clean, "/")
+	cur := ""
+	for _, seg := range parts {
+		if seg == "" || seg == "." {
+			continue
+		}
+		if cur == "" {
+			cur = seg
+		} else {
+			cur = cur + "/" + seg
+		}
+		info, err := root.Lstat(cur)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%w: symlink rejected at %s", ErrInvalidPath, cur)
+		}
+	}
+	return nil
+}
+
 func (s *LocalCASBlobStore) Put(ctx context.Context, key string, r io.Reader, _ int64, contentType string) (BlobInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return BlobInfo{}, err
@@ -139,11 +187,15 @@ func (s *LocalCASBlobStore) Put(ctx context.Context, key string, r io.Reader, _ 
 	if err != nil {
 		return BlobInfo{}, err
 	}
+	if err := rejectSymlinkInRoot(s.root, clean); err != nil {
+		return BlobInfo{}, err
+	}
 	parent := path.Dir(clean)
 	if parent != "." && parent != "" {
-		if err := s.root.MkdirAll(parent, 0o755); err != nil {
+		if err := s.root.MkdirAll(parent, 0o700); err != nil {
 			return BlobInfo{}, err
 		}
+		_ = s.root.Chmod(parent, 0o700)
 	}
 
 	var rnd [8]byte
@@ -155,7 +207,7 @@ func (s *LocalCASBlobStore) Put(ctx context.Context, key string, r io.Reader, _ 
 		tmpName = parent + "/" + tmpName
 	}
 
-	f, err := s.root.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	f, err := s.root.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return BlobInfo{}, err
 	}
@@ -163,9 +215,17 @@ func (s *LocalCASBlobStore) Put(ctx context.Context, key string, r io.Reader, _ 
 		_ = f.Close()
 		_ = s.root.Remove(tmpName)
 	}
+	if err := f.Chmod(0o600); err != nil {
+		cleanup()
+		return BlobInfo{}, err
+	}
 
-	written, err := io.Copy(f, r)
+	written, err := io.Copy(f, &ctxReader{ctx: ctx, r: r})
 	if err != nil {
+		cleanup()
+		return BlobInfo{}, err
+	}
+	if err := ctx.Err(); err != nil {
 		cleanup()
 		return BlobInfo{}, err
 	}
@@ -177,11 +237,15 @@ func (s *LocalCASBlobStore) Put(ctx context.Context, key string, r io.Reader, _ 
 		_ = s.root.Remove(tmpName)
 		return BlobInfo{}, err
 	}
+	if err := rejectSymlinkInRoot(s.root, clean); err != nil {
+		_ = s.root.Remove(tmpName)
+		return BlobInfo{}, err
+	}
 	if err := s.root.Rename(tmpName, clean); err != nil {
 		_ = s.root.Remove(tmpName)
 		return BlobInfo{}, err
 	}
-	info, _ := s.root.Stat(clean)
+	info, _ := s.root.Lstat(clean)
 	modTime := time.Now().UTC()
 	if info != nil {
 		modTime = info.ModTime().UTC()
@@ -205,6 +269,19 @@ func (s *LocalCASBlobStore) Get(ctx context.Context, key string) (io.ReadCloser,
 	if err != nil {
 		return nil, BlobInfo{}, err
 	}
+	if err := rejectSymlinkInRoot(s.root, clean); err != nil {
+		return nil, BlobInfo{}, err
+	}
+	linfo, err := s.root.Lstat(clean)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, BlobInfo{}, fmt.Errorf("%w: %s", ErrBlobNotFound, clean)
+		}
+		return nil, BlobInfo{}, err
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 || !linfo.Mode().IsRegular() {
+		return nil, BlobInfo{}, fmt.Errorf("%w: non-regular blob path %s", ErrInvalidPath, clean)
+	}
 	f, err := s.root.Open(clean)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -216,6 +293,10 @@ func (s *LocalCASBlobStore) Get(ctx context.Context, key string) (io.ReadCloser,
 	if err != nil {
 		_ = f.Close()
 		return nil, BlobInfo{}, err
+	}
+	if !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, BlobInfo{}, fmt.Errorf("%w: non-regular blob file %s", ErrInvalidPath, clean)
 	}
 	return f, BlobInfo{
 		Key:       clean,
@@ -236,9 +317,19 @@ func (s *LocalCASBlobStore) GetRange(ctx context.Context, key string, offset, le
 	if offset < 0 {
 		return nil, BlobInfo{}, fmt.Errorf("%w: negative offset %d", ErrInvalidPath, offset)
 	}
+	if length < 0 {
+		return nil, BlobInfo{}, fmt.Errorf("%w: negative length %d", ErrInvalidPath, length)
+	}
 	rc, info, err := s.Get(ctx, key)
 	if err != nil {
 		return nil, BlobInfo{}, err
+	}
+	if offset == 0 && length == 0 {
+		return rc, info, nil
+	}
+	if offset >= info.SizeBytes {
+		_ = rc.Close()
+		return nil, BlobInfo{}, fmt.Errorf("%w: offset %d >= size %d", ErrRangeNotSatisfiable, offset, info.SizeBytes)
 	}
 	f, ok := rc.(*os.File)
 	if !ok {
@@ -250,9 +341,12 @@ func (s *LocalCASBlobStore) GetRange(ctx context.Context, key string, offset, le
 			return nil, BlobInfo{}, err
 		}
 	}
-	if length > 0 {
+	remaining := info.SizeBytes - offset
+	if length > 0 && length < remaining {
+		info.SizeBytes = length
 		return &limitedFileReadCloser{r: io.LimitReader(f, length), c: f}, info, nil
 	}
+	info.SizeBytes = remaining
 	return f, info, nil
 }
 
@@ -267,12 +361,18 @@ func (s *LocalCASBlobStore) Stat(ctx context.Context, key string) (BlobInfo, err
 	if err != nil {
 		return BlobInfo{}, err
 	}
-	info, err := s.root.Stat(clean)
+	if err := rejectSymlinkInRoot(s.root, clean); err != nil {
+		return BlobInfo{}, err
+	}
+	info, err := s.root.Lstat(clean)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return BlobInfo{}, fmt.Errorf("%w: %s", ErrBlobNotFound, clean)
 		}
 		return BlobInfo{}, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return BlobInfo{}, fmt.Errorf("%w: non-regular blob path %s", ErrInvalidPath, clean)
 	}
 	return BlobInfo{
 		Key:       clean,
@@ -290,6 +390,9 @@ func (s *LocalCASBlobStore) Delete(ctx context.Context, key string) error {
 	}
 	clean, err := sanitizeRelPath(key, false)
 	if err != nil {
+		return err
+	}
+	if err := rejectSymlinkInRoot(s.root, clean); err != nil {
 		return err
 	}
 	if err := s.root.Remove(clean); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -322,6 +425,9 @@ type S3BlobStoreConfig struct {
 	SessionToken       string
 	UsePathStyle       bool
 	MultipartPartBytes int64
+	AllowPrivateLAN    bool // Explicit opt-in for private LAN/RFC1918 S3/RustFS endpoints (IMDS always blocked)
+	AllowLoopback      bool // Explicit opt-in for loopback S3/RustFS endpoints (IMDS always blocked)
+	BlockedPorts       []int
 	HTTPClient         *http.Client
 }
 
@@ -337,13 +443,19 @@ type S3BlobStore struct {
 
 var _ BlobStore = (*S3BlobStore)(nil)
 
-// NewS3BlobStore validates cfg and creates an S3BlobStore.
+// NewS3BlobStore validates cfg against SSRF policy and creates an S3BlobStore backed by netsec.NewSafeHTTPClient.
 func NewS3BlobStore(cfg S3BlobStoreConfig) (*S3BlobStore, error) {
 	endpoint := strings.TrimSpace(cfg.Endpoint)
 	if endpoint == "" {
 		return nil, fmt.Errorf("blobstore: s3 endpoint is required")
 	}
-	if _, err := url.ParseRequestURI(endpoint); err != nil {
+	policy := netsec.Policy{
+		AllowPrivateLAN: cfg.AllowPrivateLAN,
+		AllowLoopback:   cfg.AllowLoopback,
+		DisableProxy:    true,
+		BlockedPorts:    cfg.BlockedPorts,
+	}
+	if _, err := policy.ValidateURL(endpoint); err != nil {
 		return nil, fmt.Errorf("blobstore: invalid s3 endpoint %q: %w", endpoint, err)
 	}
 	bucket := strings.TrimSpace(cfg.Bucket)
@@ -364,7 +476,9 @@ func NewS3BlobStore(cfg S3BlobStoreConfig) (*S3BlobStore, error) {
 
 	httpClient := cfg.HTTPClient
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 0} // rely on per-request context deadlines for large streams
+		// Timeout=0 relies on per-request context deadlines for large streams while enforcing
+		// SafeDialContext, DisableProxy=true, and SameOriginCheckRedirect.
+		httpClient = netsec.NewSafeHTTPClient(policy, 0)
 	}
 
 	creds := credentials.NewStaticCredentialsProvider(cfg.AccessKeyID, cfg.SecretAccessKey, cfg.SessionToken)
@@ -381,7 +495,7 @@ func NewS3BlobStore(cfg S3BlobStoreConfig) (*S3BlobStore, error) {
 
 	var presignClient *s3.PresignClient
 	if pub := strings.TrimSpace(cfg.PublicEndpoint); pub != "" {
-		if _, err := url.ParseRequestURI(pub); err != nil {
+		if _, err := policy.ValidateURL(pub); err != nil {
 			return nil, fmt.Errorf("blobstore: invalid s3 public endpoint %q: %w", pub, err)
 		}
 		pubOpts := baseOpts
@@ -401,6 +515,33 @@ func NewS3BlobStore(cfg S3BlobStoreConfig) (*S3BlobStore, error) {
 		client:        client,
 		presignClient: presignClient,
 	}, nil
+}
+
+func computeMultipartPartSize(basePartSize, totalSize int64) (int64, error) {
+	if basePartSize <= 0 {
+		basePartSize = DefaultBlobMultipartPartBytes
+	}
+	if totalSize <= 0 {
+		return basePartSize, nil
+	}
+	if totalSize > MaxS3MultipartParts*MaxS3PartSizeBytes {
+		return 0, fmt.Errorf("blobstore: object size %d exceeds S3 multipart maximum (%d bytes)", totalSize, MaxS3MultipartParts*MaxS3PartSizeBytes)
+	}
+	if basePartSize > MaxS3PartSizeBytes {
+		basePartSize = MaxS3PartSizeBytes
+	}
+	if totalSize <= basePartSize*MaxS3MultipartParts {
+		return basePartSize, nil
+	}
+	needed := (totalSize + MaxS3MultipartParts - 1) / MaxS3MultipartParts
+	const mib int64 = 1 << 20
+	if needed > mib {
+		needed = ((needed + mib - 1) / mib) * mib
+	}
+	if needed > MaxS3PartSizeBytes {
+		needed = MaxS3PartSizeBytes
+	}
+	return needed, nil
 }
 
 func (s *S3BlobStore) Name() string { return "s3" }
@@ -441,8 +582,9 @@ func (s *S3BlobStore) EnsureReady(ctx context.Context) error {
 	return nil
 }
 
-// Put uploads a blob using single-part PutObject when size is known and < partSizeBytes,
-// otherwise streams via bounded-memory S3 Multipart Upload with automatic AbortMultipartUpload on failure.
+// Put uploads a blob using bounded-memory single-part PutObject when the actual stream fits
+// within partSizeBytes, otherwise promotes automatically to S3 Multipart Upload with dynamic
+// part sizing (>50 GiB safe) and automatic AbortMultipartUpload on failure.
 func (s *S3BlobStore) Put(ctx context.Context, key string, r io.Reader, size int64, contentType string) (BlobInfo, error) {
 	fullKey, err := s.fullKey(key)
 	if err != nil {
@@ -452,57 +594,74 @@ func (s *S3BlobStore) Put(ctx context.Context, key string, r io.Reader, size int
 		contentType = "application/octet-stream"
 	}
 
-	// Fast path: known small size fits in a single PutObject.
-	if size >= 0 && size < s.partSizeBytes {
-		data, readErr := io.ReadAll(r)
+	partSize, err := computeMultipartPartSize(s.partSizeBytes, size)
+	if err != nil {
+		return BlobInfo{}, err
+	}
+
+	var (
+		firstChunk []byte
+		remainder  io.Reader
+	)
+
+	// Fast path for small declared sizes (including size == 0): strictly cap memory at partSize+1
+	// so a lying/zero size hint with a multi-GiB stream can NEVER OOM fdbased.
+	if size >= 0 && size < partSize {
+		data, readErr := io.ReadAll(io.LimitReader(r, partSize+1))
 		if readErr != nil {
 			return BlobInfo{}, fmt.Errorf("blobstore: read put payload: %w", readErr)
 		}
-		out, putErr := s.client.PutObject(ctx, &s3.PutObjectInput{
-			Bucket:        aws.String(s.bucket),
-			Key:           aws.String(fullKey),
-			Body:          bytes.NewReader(data),
-			ContentLength: aws.Int64(int64(len(data))),
-			ContentType:   aws.String(contentType),
-		})
-		if putErr != nil {
-			return BlobInfo{}, fmt.Errorf("blobstore: s3 put %q: %w", fullKey, putErr)
+		if int64(len(data)) <= partSize {
+			out, putErr := s.client.PutObject(ctx, &s3.PutObjectInput{
+				Bucket:        aws.String(s.bucket),
+				Key:           aws.String(fullKey),
+				Body:          bytes.NewReader(data),
+				ContentLength: aws.Int64(int64(len(data))),
+				ContentType:   aws.String(contentType),
+			})
+			if putErr != nil {
+				return BlobInfo{}, fmt.Errorf("blobstore: s3 put %q: %w", fullKey, putErr)
+			}
+			return BlobInfo{
+				Key:         key,
+				SizeBytes:   int64(len(data)),
+				ContentType: contentType,
+				ETag:        trimBlobETag(aws.ToString(out.ETag)),
+				ModTime:     time.Now().UTC(),
+			}, nil
 		}
-		return BlobInfo{
-			Key:         key,
-			SizeBytes:   int64(len(data)),
-			ContentType: contentType,
-			ETag:        trimBlobETag(aws.ToString(out.ETag)),
-			ModTime:     time.Now().UTC(),
-		}, nil
-	}
-
-	// Streaming path: read first chunk up to partSizeBytes to decide single PutObject vs Multipart.
-	buf := make([]byte, s.partSizeBytes)
-	n, readErr := io.ReadFull(r, buf)
-	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
-		return BlobInfo{}, fmt.Errorf("blobstore: read first chunk: %w", readErr)
-	}
-	if errors.Is(readErr, io.EOF) || errors.Is(readErr, io.ErrUnexpectedEOF) {
-		// Entire stream fit below partSizeBytes -> single PutObject.
-		chunk := buf[:n]
-		out, putErr := s.client.PutObject(ctx, &s3.PutObjectInput{
-			Bucket:        aws.String(s.bucket),
-			Key:           aws.String(fullKey),
-			Body:          bytes.NewReader(chunk),
-			ContentLength: aws.Int64(int64(len(chunk))),
-			ContentType:   aws.String(contentType),
-		})
-		if putErr != nil {
-			return BlobInfo{}, fmt.Errorf("blobstore: s3 put %q: %w", fullKey, putErr)
+		// Stream exceeded partSize despite small/zero size hint: promote seamlessly to multipart.
+		firstChunk = data[:partSize]
+		remainder = io.MultiReader(bytes.NewReader(data[partSize:]), r)
+	} else {
+		// Streaming path: read first chunk up to partSize to decide single PutObject vs Multipart.
+		buf := make([]byte, partSize)
+		n, readErr := io.ReadFull(r, buf)
+		if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
+			return BlobInfo{}, fmt.Errorf("blobstore: read first chunk: %w", readErr)
 		}
-		return BlobInfo{
-			Key:         key,
-			SizeBytes:   int64(len(chunk)),
-			ContentType: contentType,
-			ETag:        trimBlobETag(aws.ToString(out.ETag)),
-			ModTime:     time.Now().UTC(),
-		}, nil
+		if errors.Is(readErr, io.EOF) || errors.Is(readErr, io.ErrUnexpectedEOF) {
+			chunk := buf[:n]
+			out, putErr := s.client.PutObject(ctx, &s3.PutObjectInput{
+				Bucket:        aws.String(s.bucket),
+				Key:           aws.String(fullKey),
+				Body:          bytes.NewReader(chunk),
+				ContentLength: aws.Int64(int64(len(chunk))),
+				ContentType:   aws.String(contentType),
+			})
+			if putErr != nil {
+				return BlobInfo{}, fmt.Errorf("blobstore: s3 put %q: %w", fullKey, putErr)
+			}
+			return BlobInfo{
+				Key:         key,
+				SizeBytes:   int64(len(chunk)),
+				ContentType: contentType,
+				ETag:        trimBlobETag(aws.ToString(out.ETag)),
+				ModTime:     time.Now().UTC(),
+			}, nil
+		}
+		firstChunk = buf[:n]
+		remainder = r
 	}
 
 	// Promote to streaming S3 Multipart Upload.
@@ -536,6 +695,9 @@ func (s *S3BlobStore) Put(ctx context.Context, key string, r io.Reader, size int
 	)
 
 	uploadChunk := func(chunk []byte) error {
+		if int64(partNum) >= MaxS3MultipartParts {
+			return fmt.Errorf("blobstore: s3 upload exceeded max %d multipart parts", MaxS3MultipartParts)
+		}
 		partNum++
 		out, upErr := s.client.UploadPart(ctx, &s3.UploadPartInput{
 			Bucket:        aws.String(s.bucket),
@@ -556,13 +718,14 @@ func (s *S3BlobStore) Put(ctx context.Context, key string, r io.Reader, size int
 		return nil
 	}
 
-	if err := uploadChunk(buf[:n]); err != nil {
+	if err := uploadChunk(firstChunk); err != nil {
 		abort()
 		return BlobInfo{}, err
 	}
 
+	buf := make([]byte, partSize)
 	for {
-		n, readErr = io.ReadFull(r, buf)
+		n, readErr := io.ReadFull(remainder, buf)
 		if n > 0 {
 			if err := uploadChunk(buf[:n]); err != nil {
 				abort()
@@ -608,6 +771,9 @@ func (s *S3BlobStore) GetRange(ctx context.Context, key string, offset, length i
 	if offset < 0 {
 		return nil, BlobInfo{}, fmt.Errorf("%w: negative offset %d", ErrInvalidPath, offset)
 	}
+	if length < 0 {
+		return nil, BlobInfo{}, fmt.Errorf("%w: negative length %d", ErrInvalidPath, length)
+	}
 	rng := ""
 	if length > 0 {
 		rng = fmt.Sprintf("bytes=%d-%d", offset, offset+length-1)
@@ -631,8 +797,13 @@ func (s *S3BlobStore) getWithRange(ctx context.Context, key, rng string) (io.Rea
 	}
 	out, err := s.client.GetObject(ctx, input)
 	if err != nil {
-		if st, ok := blobS3HTTPStatus(err); ok && st == http.StatusNotFound {
-			return nil, BlobInfo{}, fmt.Errorf("%w: %s", ErrBlobNotFound, key)
+		if st, ok := blobS3HTTPStatus(err); ok {
+			if st == http.StatusNotFound {
+				return nil, BlobInfo{}, fmt.Errorf("%w: %s", ErrBlobNotFound, key)
+			}
+			if st == http.StatusRequestedRangeNotSatisfiable {
+				return nil, BlobInfo{}, fmt.Errorf("%w: %s", ErrRangeNotSatisfiable, key)
+			}
 		}
 		return nil, BlobInfo{}, fmt.Errorf("blobstore: s3 get %q: %w", fullKey, err)
 	}

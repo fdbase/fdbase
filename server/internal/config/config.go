@@ -211,8 +211,10 @@ type Config struct {
 	MasterKey         string
 	MasterKeyPrev     string
 	HostMemoryLimitMB int
-	AgentUID          int
-	AgentGID          int
+	AgentUID              int
+	AgentGID              int
+	AgentSupervisorSocket string
+	RequireDualUID        *bool // nil = auto (true in production deploy modes, false in local binary dev)
 
 	// Model gateway outbound SSRF policy: allows non-local providers to reach RFC1918/ULA/Tailnet
 	// private LAN gateways when explicitly enabled (FDBASE_GATEWAY_ALLOW_PRIVATE_LAN, default false).
@@ -277,6 +279,7 @@ type Config struct {
 	S3AccessKeyID     string
 	S3SecretAccessKey string
 	S3UsePathStyle    bool
+	S3AllowPrivateLAN bool
 }
 
 // Load reads configuration from FDBASE_* environment variables with Docker and local-dev defaults.
@@ -304,6 +307,8 @@ func Load() Config {
 		HostMemoryLimitMB:      envIntOrDefaultFirst(0, 0, "FDBASE_HOST_MEMORY_LIMIT_MB"),
 		AgentUID:               envIntOrDefaultFirst(DefaultAgentUID, 0, "FDBASE_AGENT_UID"),
 		AgentGID:               envIntOrDefaultFirst(DefaultAgentGID, 0, "FDBASE_AGENT_GID"),
+		AgentSupervisorSocket:  envFirstNonEmpty("FDBASE_AGENT_SUPERVISOR_SOCKET"),
+		RequireDualUID:         envOptionalBoolFirst("FDBASE_REQUIRE_DUAL_UID"),
 		GatewayAllowPrivateLAN: envBoolOrDefaultFirst(false, "FDBASE_GATEWAY_ALLOW_PRIVATE_LAN"),
 		ACPAllowedBins:         envCSVFirst("FDBASE_ACP_ALLOWED_BINS"),
 		CatalogRefreshURL:      envFirstNonEmpty("FDBASE_CATALOG_REFRESH_URL"),
@@ -347,6 +352,35 @@ func Load() Config {
 		S3AccessKeyID:          envFirstNonEmpty("FDBASE_S3_ACCESS_KEY", "FDBASE_S3_ACCESS_KEY_ID"),
 		S3SecretAccessKey:      envFirstNonEmpty("FDBASE_S3_SECRET_KEY", "FDBASE_S3_SECRET_ACCESS_KEY"),
 		S3UsePathStyle:         envBoolOrDefaultFirst(true, "FDBASE_S3_USE_PATH_STYLE"),
+		S3AllowPrivateLAN:      envBoolOrDefaultFirst(false, "FDBASE_S3_ALLOW_PRIVATE_LAN"),
+	}
+}
+
+// EffectiveRequireDualUID reports whether production Dual-UID enforcement is active.
+// Explicit FDBASE_REQUIRE_DUAL_UID always wins; otherwise defaults to true in all
+// non-binary production deployment modes (docker, kubernetes, helm, systemd, oem, 1panel, casaos).
+func (c Config) EffectiveRequireDualUID() bool {
+	if c.RequireDualUID != nil {
+		return *c.RequireDualUID
+	}
+	mode := strings.TrimSpace(c.DeployMode)
+	return mode != "" && mode != DeployModeBinary
+}
+
+// StandardDataDirMode returns the canonical least-privilege POSIX permission mode for a
+// subdirectory listed in StandardDataDirs so EnsureDataDirs never loosens hardened permissions.
+func StandardDataDirMode(sub string) os.FileMode {
+	switch sub {
+	case "blobs", "backups", "meetings", "agents", "refinery", "refinery/.cache", "cache/assets", "cache/blobs":
+		// Control-plane exclusive: zero group/world access for UID 10002.
+		return 0o700
+	case "spaces", "sessions", "runtime/sessions":
+		// Shared with fdbase-agent group (GID 10002) for workspace/session read-write; zero world access.
+		return 0o770
+	default:
+		// Group-scoped read/traverse (git, cache, cache/updates, runtime, runtime/tokens, runtime/git,
+		// runtime/pids, shared-cache, skills, brand, apps); zero world access.
+		return 0o750
 	}
 }
 
@@ -387,18 +421,14 @@ func (c Config) EffectiveDirectDatabaseURL() string {
 }
 
 // EnsureDataDirs prepares the persistent and runtime directory hierarchy under DataDir
-// used by Spaces, Git mirrors, Asset cache, Refinery, Meetings, Sessions, Skills, Apps, and Backups.
+// with least-privilege Dual-UID permissions (0700 control-plane exclusive, 0750 group-scoped,
+// 0770 agent workspace/sessions; zero world-readable sensitive directories).
 func (c Config) EnsureDataDirs() error {
-	if err := os.MkdirAll(c.DataDir, 0o755); err != nil {
+	if err := os.MkdirAll(c.DataDir, 0o751); err != nil {
 		return err
 	}
 	for _, sub := range StandardDataDirs {
-		perm := os.FileMode(0o755)
-		if sub == "runtime/tokens" || sub == "cache/updates" {
-			perm = 0o750
-		} else if sub == "backups" {
-			perm = 0o700
-		}
+		perm := StandardDataDirMode(sub)
 		target := filepath.Join(c.DataDir, sub)
 		if err := os.MkdirAll(target, perm); err != nil {
 			return err
@@ -407,7 +437,10 @@ func (c Config) EnsureDataDirs() error {
 			return err
 		}
 	}
-	if err := os.MkdirAll(c.EffectiveAppsDir(), 0o755); err != nil {
+	if err := os.MkdirAll(c.EffectiveAppsDir(), 0o750); err != nil {
+		return err
+	}
+	if err := os.Chmod(c.EffectiveAppsDir(), 0o750); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(c.EffectiveBackupsDir(), 0o700); err != nil {
@@ -463,17 +496,26 @@ func envFloatOrDefaultFirst(fallback, minVal float64, keys ...string) float64 {
 }
 
 func envBoolOrDefaultFirst(fallback bool, keys ...string) bool {
+	if v := envOptionalBoolFirst(keys...); v != nil {
+		return *v
+	}
+	return fallback
+}
+
+func envOptionalBoolFirst(keys ...string) *bool {
 	raw := strings.ToLower(envFirstNonEmpty(keys...))
 	if raw == "" {
-		return fallback
+		return nil
 	}
 	switch raw {
 	case "1", "true", "yes", "on":
-		return true
+		v := true
+		return &v
 	case "0", "false", "no", "off":
-		return false
+		v := false
+		return &v
 	default:
-		return fallback
+		return nil
 	}
 }
 

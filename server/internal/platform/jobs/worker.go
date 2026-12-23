@@ -600,17 +600,33 @@ func (w *WorkerPool) runListenLoop(ctx context.Context) {
 	}
 }
 
-func (w *WorkerPool) listenOnce(ctx context.Context) (bool, error) {
+func (w *WorkerPool) listenOnce(ctx context.Context) (connectedOnce bool, retErr error) {
 	conn, err := w.directPool.Acquire(ctx)
 	if err != nil {
 		return false, err
 	}
-	defer conn.Release()
+	listened := false
+	defer func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		needClose := conn.Conn().IsClosed() ||
+			(retErr != nil && !errors.Is(retErr, context.Canceled) && !errors.Is(retErr, context.DeadlineExceeded))
+		if listened && !needClose {
+			if _, unlistenErr := conn.Exec(cleanupCtx, "UNLISTEN *"); unlistenErr != nil {
+				needClose = true
+			}
+		}
+		if needClose {
+			_ = conn.Conn().Close(cleanupCtx)
+		}
+		conn.Release()
+	}()
 
 	// w.channel is validated as a safe SQL identifier by validateChannel.
 	if _, err := conn.Exec(ctx, "LISTEN "+w.channel); err != nil {
 		return false, err
 	}
+	listened = true
 
 	w.connected.Store(true)
 	w.readyOnce.Do(func() { close(w.readyCh) })
@@ -785,16 +801,24 @@ func (w *WorkerPool) executeJob(job *Job) {
 		execCtx = context.Background()
 	}
 
+	jobCtx, cancelJob := context.WithCancel(execCtx)
+	defer cancelJob()
+
 	handler := w.lookupHandler(job.Queue, job.Kind)
 
-	// Start lease heartbeat while handler runs so long jobs never get falsely reaped.
+	// Start lease heartbeat while handler runs so long jobs never get falsely reaped,
+	// and immediately cancel jobCtx if the lease row is lost or reclaimed (RowsAffected == 0).
+	var leaseLost atomic.Bool
 	hbStop := make(chan struct{})
 	var hbWG sync.WaitGroup
 	if w.heartbeatInterval > 0 && w.heartbeatInterval < w.leaseDuration {
 		hbWG.Add(1)
 		go func() {
 			defer hbWG.Done()
-			w.runLeaseHeartbeat(hbStop, job.ID)
+			w.runLeaseHeartbeat(hbStop, job.ID, func() {
+				leaseLost.Store(true)
+				cancelJob()
+			})
 		}()
 	}
 
@@ -802,11 +826,15 @@ func (w *WorkerPool) executeJob(job *Job) {
 	if handler == nil {
 		runErr = fmt.Errorf("jobs: no handler registered for queue=%q kind=%q", job.Queue, job.Kind)
 	} else {
-		runErr = w.safeInvoke(execCtx, handler, job)
+		runErr = w.safeInvoke(jobCtx, handler, job)
 	}
 
 	close(hbStop)
 	hbWG.Wait()
+
+	if leaseLost.Load() {
+		return
+	}
 
 	// Always persist final state with a fresh bounded context so graceful shutdown commits ack/nack.
 	ackCtx, cancel := context.WithTimeout(context.Background(), ackTimeout)
@@ -836,7 +864,7 @@ func (w *WorkerPool) executeJob(job *Job) {
 	}
 }
 
-func (w *WorkerPool) runLeaseHeartbeat(stop <-chan struct{}, jobID string) {
+func (w *WorkerPool) runLeaseHeartbeat(stop <-chan struct{}, jobID string, onLeaseLost func()) {
 	ticker := time.NewTicker(w.heartbeatInterval)
 	defer ticker.Stop()
 
@@ -859,7 +887,7 @@ WHERE id = $1
 			return
 		case <-ticker.C:
 			hbCtx, cancel := context.WithTimeout(context.Background(), ackTimeout)
-			_, err := w.pool.Exec(hbCtx, renewSQL, jobID, w.workerID, leaseMS)
+			tag, err := w.pool.Exec(hbCtx, renewSQL, jobID, w.workerID, leaseMS)
 			cancel()
 			if err != nil {
 				w.logger.Warn("jobs lease heartbeat renewal failed",
@@ -867,6 +895,17 @@ WHERE id = $1
 					"job_id", jobID,
 					"error", err,
 				)
+				continue
+			}
+			if tag.RowsAffected() == 0 {
+				w.logger.Warn("jobs lease lost or reclaimed; cancelling in-flight execution",
+					"worker_id", w.workerID,
+					"job_id", jobID,
+				)
+				if onLeaseLost != nil {
+					onLeaseLost()
+				}
+				return
 			}
 		}
 	}
