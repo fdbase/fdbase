@@ -115,9 +115,10 @@ func (h *Hub) AttachTransport(tr Transport, opts PeerOptions) *Peer {
 		}
 		h.peers[opts.PluginSlug] = peerRef
 	}
-	h.mu.Unlock()
-
+	// Start reader/writer goroutines (and wg.Add) before releasing h.mu so a concurrent
+	// Hub.Close() grabbing peerRef from h.allPeers can never race wg.Wait() against wg.Add().
 	peerRef.start()
+	h.mu.Unlock()
 
 	if opts.PluginSlug != "" && h.onConnect != nil {
 		h.onConnect(opts.PluginSlug, peerRef, nil)

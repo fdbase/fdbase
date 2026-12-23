@@ -787,16 +787,31 @@ func TestRegistriesEdgeCasesAndConcurrency(t *testing.T) {
 	if _, err := ur.Register("a", extsdk.UISlotContribution{}); err == nil {
 		t.Fatal("expected invalid UI slot error")
 	}
-	u1, _ := ur.Register("p-b", extsdk.UISlotContribution{ID: "z", Slot: "s1", Order: 1})
-	u2, _ := ur.Register("p-a", extsdk.UISlotContribution{ID: "b", Slot: "s1", Order: 1})
-	u3, _ := ur.Register("p-a", extsdk.UISlotContribution{ID: "a", Slot: "s1", Order: 1})
-	u4, _ := ur.Register("p-a", extsdk.UISlotContribution{ID: "x", Slot: "s1", Order: 0})
-	u5, _ := ur.Register("p-a", extsdk.UISlotContribution{ID: "y", Slot: "s0", Order: 5})
+	u1, err := ur.Register("p-b", extsdk.UISlotContribution{ID: "z", Slot: extsdk.UISlotNavOperations, Order: 1})
+	if err != nil {
+		t.Fatalf("register u1: %v", err)
+	}
+	u2, err := ur.Register("p-a", extsdk.UISlotContribution{ID: "b", Slot: extsdk.UISlotNavOperations, Order: 1})
+	if err != nil {
+		t.Fatalf("register u2: %v", err)
+	}
+	u3, err := ur.Register("p-a", extsdk.UISlotContribution{ID: "a", Slot: extsdk.UISlotNavOperations, Order: 1})
+	if err != nil {
+		t.Fatalf("register u3: %v", err)
+	}
+	u4, err := ur.Register("p-a", extsdk.UISlotContribution{ID: "x", Slot: extsdk.UISlotNavOperations, Order: 0})
+	if err != nil {
+		t.Fatalf("register u4: %v", err)
+	}
+	u5, err := ur.Register("p-a", extsdk.UISlotContribution{ID: "y", Slot: extsdk.UISlotNavWorkspace, Order: 5})
+	if err != nil {
+		t.Fatalf("register u5: %v", err)
+	}
 	man := ur.Build(ctx, extsdk.Principal{Role: extsdk.RoleOwner})
-	if len(man.Slots["s0"]) != 1 || len(man.Slots["s1"]) != 4 {
+	if len(man.Slots[extsdk.UISlotNavWorkspace]) != 1 || len(man.Slots[extsdk.UISlotNavOperations]) != 4 {
 		t.Fatalf("unexpected UIManifest slots: %+v", man.Slots)
 	}
-	s1 := man.Slots["s1"]
+	s1 := man.Slots[extsdk.UISlotNavOperations]
 	if s1[0].ID != "x" || s1[1].ID != "a" || s1[2].ID != "b" || s1[3].ID != "z" {
 		t.Fatalf("unexpected s1 sort order: %+v", s1)
 	}
