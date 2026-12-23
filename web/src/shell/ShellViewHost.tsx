@@ -53,18 +53,21 @@ export function ShellViewHost({ context }: ShellViewHostProps) {
   ];
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
 
+  const exactActiveRoute: ShellSlotEntry | undefined = visibleRoutes.find(
+    (entry) => entry.navKey === context.activeNav,
+  );
   const activeRoute: ShellSlotEntry | undefined =
-    visibleRoutes.find((entry) => entry.navKey === context.activeNav) ??
+    exactActiveRoute ??
     visibleRoutes.find((entry) => entry.navKey === shellCapabilities.defaultNav) ??
     visibleRoutes[0];
 
   const activeNavEntry = visibleNavSlots.find((entry) => entry.navKey === context.activeNav);
 
   // Remote L2/L3 iframe view contributed by a third-party extension via ui-manifest
-  const remoteEntryUrl = activeRoute?.entryUrl ?? activeNavEntry?.entryUrl;
-  const remoteTier = activeRoute?.renderTier ?? activeNavEntry?.renderTier;
+  const remoteEntryUrl = exactActiveRoute?.entryUrl ?? activeNavEntry?.entryUrl;
+  const remoteTier = exactActiveRoute?.renderTier ?? activeNavEntry?.renderTier;
   const isRemoteIframeView =
-    !activeRoute?.renderView &&
+    !exactActiveRoute?.renderView &&
     Boolean(remoteEntryUrl) &&
     (remoteTier === "l2_iframe" || remoteTier === "l3_iframe");
 
