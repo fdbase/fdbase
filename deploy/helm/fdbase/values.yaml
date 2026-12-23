@@ -66,6 +66,13 @@ config:
   # Optional external stateless document refinery (e.g. http://kreuzberg:8000, engine: kreuzberg|docling|auto).
   refineryUrl: ""
   refineryEngine: "auto"
+  # System updates, air-gapped offline mode, and external PITR backup policy
+  deployMode: "kubernetes"
+  offlineMode: false
+  updateCheckEnabled: true
+  updateManifestUrl: ""
+  updateChannel: "stable"
+  externalDbBackup: false
   # Additional non-secret environment variables injected via ConfigMap
   extraEnv: {}
 
@@ -179,6 +186,36 @@ autoscaling:
   maxReplicas: 6
   targetCPUUtilizationPercentage: 75
   targetMemoryUtilizationPercentage: 80
+
+# Graceful shutdown drain delay before SIGTERM (allows Ingress / LB endpoints to drain)
+lifecycle:
+  preStopSleepSeconds: 5
+
+# PodDisruptionBudget (automatically enabled when replicaCount > 1 or ha.enabled=true)
+pdb:
+  enabled: false
+  minAvailable: 1
+  # maxUnavailable: 1
+
+# Pre-Upgrade Helm Hook Job: runs `fdbased --migrate-only` via Direct DSN before rolling Pods.
+# Failure aborts the Helm upgrade while leaving existing live Pods untouched.
+upgradeHook:
+  enabled: true
+  # Run read-only `fdbased --migrate-check` before `--migrate-only`.
+  runMigrateCheck: true
+  # Optional pre-upgrade PG17 pg_dump into /data/backups (requires ReadWriteMany PVC if enabled;
+  # leave false when using CloudNativePG / Pigsty / RDS PITR with config.externalDbBackup=true).
+  backupBeforeMigrate: false
+  backoffLimit: 1
+  activeDeadlineSeconds: 600
+  annotations: {}
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
 
 nodeSelector: {}
 tolerations: []

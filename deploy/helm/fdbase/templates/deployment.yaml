@@ -10,6 +10,11 @@ spec:
   {{- end }}
   strategy:
     type: {{ if .Values.ha.enabled }}RollingUpdate{{ else }}Recreate{{ end }}
+    {{- if .Values.ha.enabled }}
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+    {{- end }}
   selector:
     matchLabels:
       {{- include "fdbase.selectorLabels" . | nindent 6 }}
@@ -146,6 +151,15 @@ spec:
             periodSeconds: {{ .Values.probes.readiness.periodSeconds }}
             timeoutSeconds: {{ .Values.probes.readiness.timeoutSeconds }}
             failureThreshold: {{ .Values.probes.readiness.failureThreshold }}
+          {{- if gt (int (.Values.lifecycle.preStopSleepSeconds | default 5)) 0 }}
+          lifecycle:
+            preStop:
+              exec:
+                command:
+                  - /bin/sh
+                  - -c
+                  - sleep {{ .Values.lifecycle.preStopSleepSeconds | default 5 }}
+          {{- end }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:

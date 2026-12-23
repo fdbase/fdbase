@@ -234,6 +234,207 @@ func TestBackupManager_PG17_LogicalSnapshot_Verify_DryRun_Retention(t *testing.T
 	}
 }
 
+func TestBackupManager_RequireFullDump_HardGate(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+
+	t.Run("rejects missing DirectDSN when RequireFullDump=true and ExternalDBBackup=false", func(t *testing.T) {
+		mgr, err := NewBackupManager(BackupConfig{
+			DataDir: t.TempDir(),
+			Now:     func() time.Time { return now },
+		})
+		if err != nil {
+			t.Fatalf("NewBackupManager: %v", err)
+		}
+		if ok, _ := mgr.CanCreateFullDump(); ok {
+			t.Fatalf("expected CanCreateFullDump=false when DirectDSN empty and ExternalDBBackup=false")
+		}
+		if _, err := mgr.CreateBackup(ctx, BackupOptions{
+			Label:           "pre-upgrade",
+			RequireFullDump: true,
+		}); !errors.Is(err, ErrFullDumpRequired) {
+			t.Fatalf("expected ErrFullDumpRequired, got %v", err)
+		}
+		// Must not write any fake logical_snapshot archive or manifest entry.
+		listed, err := mgr.ListBackups(ctx)
+		if err != nil || len(listed) != 0 {
+			t.Fatalf("expected 0 backups recorded after hard gate failure, got len=%d err=%v", len(listed), err)
+		}
+	})
+
+	t.Run("rejects missing pg_dump binary when RequireFullDump=true and ExternalDBBackup=false", func(t *testing.T) {
+		mgr, err := NewBackupManager(BackupConfig{
+			DataDir:   t.TempDir(),
+			DirectDSN: "postgres://fdbase:secret@127.0.0.1:5435/fdbase?sslmode=disable",
+			PgDumpBin: "nonexistent-pg-dump-bin-17",
+			Now:       func() time.Time { return now },
+		})
+		if err != nil {
+			t.Fatalf("NewBackupManager: %v", err)
+		}
+		if ok, _ := mgr.CanCreateFullDump(); ok {
+			t.Fatalf("expected CanCreateFullDump=false when pg_dump missing")
+		}
+		_, err = mgr.CreateBackup(ctx, BackupOptions{
+			Label:           "pre-upgrade",
+			RequireFullDump: true,
+		})
+		if !errors.Is(err, ErrFullDumpRequired) {
+			t.Fatalf("expected ErrFullDumpRequired, got %v", err)
+		}
+		if !strings.Contains(err.Error(), "logical_snapshot") || !strings.Contains(err.Error(), "FDBASE_EXTERNAL_DB_BACKUP") {
+			t.Fatalf("expected actionable error mentioning logical_snapshot and FDBASE_EXTERNAL_DB_BACKUP, got: %v", err)
+		}
+		listed, listErr := mgr.ListBackups(ctx)
+		if listErr != nil || len(listed) != 0 {
+			t.Fatalf("expected 0 backups recorded, got len=%d err=%v", len(listed), listErr)
+		}
+	})
+
+	t.Run("rejects failing pg_dump execution when RequireFullDump=true", func(t *testing.T) {
+		failPgDump := filepath.Join(t.TempDir(), "fail-pg-dump.sh")
+		script := "#!/bin/sh\necho 'pg_dump: error: server version: 17.2; pg_dump version: 15.8' >&2\nexit 1\n"
+		if err := os.WriteFile(failPgDump, []byte(script), 0o700); err != nil {
+			t.Fatalf("write failing pg_dump: %v", err)
+		}
+		mgr, err := NewBackupManager(BackupConfig{
+			DataDir:   t.TempDir(),
+			DirectDSN: "postgres://fdbase:secret@127.0.0.1:5435/fdbase?sslmode=disable",
+			PgDumpBin: failPgDump,
+			Now:       func() time.Time { return now },
+		})
+		if err != nil {
+			t.Fatalf("NewBackupManager: %v", err)
+		}
+		_, err = mgr.CreateBackup(ctx, BackupOptions{
+			Label:           "pre-upgrade",
+			RequireFullDump: true,
+		})
+		if !errors.Is(err, ErrFullDumpRequired) {
+			t.Fatalf("expected ErrFullDumpRequired on pg_dump failure, got %v", err)
+		}
+		if !strings.Contains(err.Error(), "server version: 17.2") {
+			t.Fatalf("expected stderr diagnostic in error, got: %v", err)
+		}
+	})
+
+	t.Run("succeeds with pg_dump when RequireFullDump=true", func(t *testing.T) {
+		okPgDump := filepath.Join(t.TempDir(), "ok-pg-dump.sh")
+		script := "#!/bin/sh\necho '-- PG17 dump'\necho 'SELECT 1;'\n"
+		if err := os.WriteFile(okPgDump, []byte(script), 0o700); err != nil {
+			t.Fatalf("write ok pg_dump: %v", err)
+		}
+		mgr, err := NewBackupManager(BackupConfig{
+			DataDir:   t.TempDir(),
+			DirectDSN: "postgres://fdbase:secret@127.0.0.1:5435/fdbase?sslmode=disable",
+			PgDumpBin: okPgDump,
+			Now:       func() time.Time { return now },
+		})
+		if err != nil {
+			t.Fatalf("NewBackupManager: %v", err)
+		}
+		if ok, mode := mgr.CanCreateFullDump(); !ok || mode != BackupModePgDump {
+			t.Fatalf("expected CanCreateFullDump=(true, pg_dump), got (%v, %q)", ok, mode)
+		}
+		rec, err := mgr.CreateBackup(ctx, BackupOptions{
+			Label:           "pre-upgrade-0.4.0",
+			RequireFullDump: true,
+		})
+		if err != nil {
+			t.Fatalf("CreateBackup with valid pg_dump: %v", err)
+		}
+		if rec.Mode != BackupModePgDump || !rec.IsFullBackup() {
+			t.Fatalf("expected full pg_dump record, got %+v", rec)
+		}
+	})
+
+	t.Run("accepts external_pitr when ExternalDBBackup=true in config or options", func(t *testing.T) {
+		// Case 1: configured on BackupConfig (e.g. FDBASE_EXTERNAL_DB_BACKUP=true).
+		mgrCfg, err := NewBackupManager(BackupConfig{
+			DataDir:          t.TempDir(),
+			PgDumpBin:        "nonexistent-pg-dump-bin-17",
+			ExternalDBBackup: true,
+			Now:              func() time.Time { return now },
+		})
+		if err != nil {
+			t.Fatalf("NewBackupManager: %v", err)
+		}
+		if !mgrCfg.ExternalDBBackup() {
+			t.Fatalf("expected ExternalDBBackup()=true")
+		}
+		if ok, mode := mgrCfg.CanCreateFullDump(); !ok || mode != BackupModeExternalPITR {
+			t.Fatalf("expected CanCreateFullDump=(true, external_pitr), got (%v, %q)", ok, mode)
+		}
+		rec, err := mgrCfg.CreateBackup(ctx, BackupOptions{
+			Label:           "pre-upgrade-pitr",
+			RequireFullDump: true,
+		})
+		if err != nil {
+			t.Fatalf("CreateBackup external_pitr via config: %v", err)
+		}
+		if rec.Mode != BackupModeExternalPITR || !rec.IsFullBackup() {
+			t.Fatalf("expected external_pitr record, got %+v", rec)
+		}
+		ver, err := mgrCfg.VerifyBackup(ctx, rec.ID)
+		if err != nil || !ver.Valid {
+			t.Fatalf("VerifyBackup external_pitr failed: %+v err=%v", ver, err)
+		}
+		dry, err := mgrCfg.DryRunRestore(ctx, rec.ID)
+		if err != nil || !dry.Compatible {
+			t.Fatalf("DryRunRestore external_pitr failed: %+v err=%v", dry, err)
+		}
+		foundPITRWarning := false
+		for _, w := range dry.Warnings {
+			if strings.Contains(w, "external_pitr") {
+				foundPITRWarning = true
+				break
+			}
+		}
+		if !foundPITRWarning {
+			t.Fatalf("expected external_pitr warning in DryRunRestore, got %v", dry.Warnings)
+		}
+
+		// Case 2: declared per-call via BackupOptions.ExternalDBBackup.
+		mgrOpt, err := NewBackupManager(BackupConfig{
+			DataDir:   t.TempDir(),
+			PgDumpBin: "nonexistent-pg-dump-bin-17",
+			Now:       func() time.Time { return now },
+		})
+		if err != nil {
+			t.Fatalf("NewBackupManager: %v", err)
+		}
+		recOpt, err := mgrOpt.CreateBackup(ctx, BackupOptions{
+			Label:            "pre-upgrade-pitr-opt",
+			RequireFullDump:  true,
+			ExternalDBBackup: true,
+		})
+		if err != nil {
+			t.Fatalf("CreateBackup external_pitr via options: %v", err)
+		}
+		if recOpt.Mode != BackupModeExternalPITR || !recOpt.IsFullBackup() {
+			t.Fatalf("expected external_pitr record via options, got %+v", recOpt)
+		}
+	})
+
+	t.Run("legacy RequireFullDump=false still falls back to logical_snapshot", func(t *testing.T) {
+		mgr, err := NewBackupManager(BackupConfig{
+			DataDir:   t.TempDir(),
+			PgDumpBin: "nonexistent-pg-dump-bin-17",
+			Now:       func() time.Time { return now },
+		})
+		if err != nil {
+			t.Fatalf("NewBackupManager: %v", err)
+		}
+		rec, err := mgr.CreateBackup(ctx, BackupOptions{Label: "manual-metadata-only"})
+		if err != nil {
+			t.Fatalf("CreateBackup legacy fallback failed: %v", err)
+		}
+		if rec.Mode != BackupModeLogicalSnapshot || rec.IsFullBackup() {
+			t.Fatalf("expected logical_snapshot with IsFullBackup()=false, got %+v", rec)
+		}
+	})
+}
+
 func assertArchiveEntries(t *testing.T, archivePath, forbiddenSecret string, requiredEntries []string) {
 	t.Helper()
 	f, err := os.Open(archivePath)

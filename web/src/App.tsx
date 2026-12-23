@@ -77,6 +77,12 @@ import {
   serializeHashRoute,
 } from "@/lib/navigation";
 import { broadcastAuthRevoked, subscribeAuthRevoked } from "@/lib/sse-leader";
+import {
+  hasImmediateSecurityAlert,
+  isImmediateSecurityAdvisory,
+  shouldShowL0UpdateDot,
+  shouldShowL2SecurityBanner,
+} from "@/lib/system-update";
 import { type ColorModePreference, useToneColorMode } from "@/lib/theme";
 import { toneCn } from "@/lib/tone-cn";
 import { isImeComposing } from "@/lib/tone-runtime";
@@ -88,6 +94,7 @@ import type {
   SpaceKind,
   SpaceSummary,
   SystemInfo,
+  SystemUpdateStatus,
 } from "@/types";
 
 import { FdbaseMark } from "./components/FdbaseMark";
@@ -290,6 +297,8 @@ export function App() {
   );
   const [pendingApprovalsCount, setPendingApprovalsCount] = useState(0);
   const [sysInfo, setSysInfo] = useState<SystemInfo | null>(null);
+  const [updateStatus, setUpdateStatus] = useState<SystemUpdateStatus | null>(null);
+  const [deferringSecurityBanner, setDeferringSecurityBanner] = useState(false);
   const [spaces, setSpaces] = useState<SpaceSummary[]>([]);
   const [workspaceLoaded, setWorkspaceLoaded] = useState(false);
   const [retryingWorkspace, setRetryingWorkspace] = useState(false);
@@ -561,6 +570,15 @@ export function App() {
     [workspaceNavItems, opsNavItems],
   );
 
+  const canReadSystemInfo =
+    authDisabled || auth?.user.role === "owner" || auth?.user.role === "admin";
+  const hasSecurityUpdateAlert = canReadSystemInfo && hasImmediateSecurityAlert(updateStatus);
+  const showL0UpdateDot = canReadSystemInfo && shouldShowL0UpdateDot(updateStatus);
+  const showL2SecurityBanner = canReadSystemInfo && shouldShowL2SecurityBanner(updateStatus);
+  const appVersionDisplay = (updateStatus?.current_version || sysInfo?.version || "")
+    .trim()
+    .replace(/^v/i, "");
+
   const primaryNavGroups = useMemo<ReadonlyArray<ToneSidebarNavGroup>>(
     () => [
       {
@@ -578,11 +596,15 @@ export function App() {
           label,
           icon: <Icon className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
           badge:
-            key === "approvals" && pendingApprovalsCount > 0 ? pendingApprovalsCount : undefined,
+            key === "approvals" && pendingApprovalsCount > 0
+              ? pendingApprovalsCount
+              : key === "settings" && showL0UpdateDot
+                ? "•"
+                : undefined,
         })),
       },
     ],
-    [opsNavItems, pendingApprovalsCount, t, workspaceNavItems],
+    [opsNavItems, pendingApprovalsCount, showL0UpdateDot, t, workspaceNavItems],
   );
 
   const workspaceHighlightItems = useMemo<ReadonlyArray<ToneHoverHighlightItem>>(
@@ -606,9 +628,27 @@ export function App() {
             <ToneBadge tone="neutral" className="tone-tabular">
               {pendingApprovalsCount}
             </ToneBadge>
+          ) : key === "settings" && showL0UpdateDot ? (
+            <span
+              role="status"
+              aria-label={
+                hasSecurityUpdateAlert
+                  ? t("update.indicator.securityAria")
+                  : t("update.indicator.aria")
+              }
+              title={
+                hasSecurityUpdateAlert
+                  ? t("update.indicator.securityAria")
+                  : t("update.indicator.aria")
+              }
+              className={toneCn(
+                "inline-block h-2 w-2 shrink-0 rounded-full",
+                hasSecurityUpdateAlert ? "bg-[var(--tone-danger)]" : "bg-[var(--tone-accent)]",
+              )}
+            />
           ) : undefined,
       })),
-    [opsNavItems, pendingApprovalsCount],
+    [hasSecurityUpdateAlert, opsNavItems, pendingApprovalsCount, showL0UpdateDot, t],
   );
 
   const spaceHighlightItems = useMemo<ReadonlyArray<ToneHoverHighlightItem>>(
@@ -766,8 +806,31 @@ export function App() {
   }, []);
 
   const mustChangePassword = !authDisabled && Boolean(auth?.user.must_change_password);
-  const canReadSystemInfo =
-    authDisabled || auth?.user.role === "owner" || auth?.user.role === "admin";
+
+  const handleDeferSecurityBanner = useCallback(async () => {
+    if (!updateStatus) return;
+    const targetVer =
+      (updateStatus.latest_version || updateStatus.current_version || "").trim() || "current";
+    setDeferringSecurityBanner(true);
+    try {
+      await api.snoozeSystemUpdate(targetVer, 1);
+      setUpdateStatus((prev) =>
+        prev
+          ? {
+              ...prev,
+              banner_visible: false,
+              snoozed_until: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+            }
+          : prev,
+      );
+      toneToast.info(tRef.current("update.banner.deferredToast"));
+    } catch {
+      // Fall back to hiding only for current session if offline/unreachable; never permanently mutes.
+      setUpdateStatus((prev) => (prev ? { ...prev, banner_visible: false } : prev));
+    } finally {
+      setDeferringSecurityBanner(false);
+    }
+  }, [updateStatus]);
 
   const refreshWorkspace = useCallback(async () => {
     setRetryingWorkspace(true);
@@ -1076,6 +1139,27 @@ export function App() {
     mustChangePassword,
     refreshPendingApprovals,
   ]);
+
+  // Admin-only lazy system update probe (fails silently; never disrupts workspace UX)
+  useEffect(() => {
+    if (gate !== "ready" || mustChangePassword || !canReadSystemInfo) {
+      return;
+    }
+    let active = true;
+    const controller = new AbortController();
+    void api
+      .getSystemUpdateStatus({ signal: controller.signal })
+      .then((res) => {
+        if (active) setUpdateStatus(res);
+      })
+      .catch(() => {
+        // Silent best-effort check; full diagnostics live inside Settings -> System & Version.
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [canReadSystemInfo, gate, mustChangePassword]);
 
   // Auto-recover global connection banner when browser regains network connectivity
   useEffect(() => {
@@ -1693,11 +1777,26 @@ export function App() {
                           />
                           <span className="min-w-0 truncate text-left">{label}</span>
                         </span>
-                        {badge !== undefined && (
+                        {badge !== undefined ? (
                           <ToneBadge tone="neutral" className="tone-tabular shrink-0">
                             {badge}
                           </ToneBadge>
-                        )}
+                        ) : key === "settings" && showL0UpdateDot ? (
+                          <span
+                            role="status"
+                            aria-label={
+                              hasSecurityUpdateAlert
+                                ? t("update.indicator.securityAria")
+                                : t("update.indicator.aria")
+                            }
+                            className={toneCn(
+                              "inline-block h-2 w-2 shrink-0 rounded-full",
+                              hasSecurityUpdateAlert
+                                ? "bg-[var(--tone-danger)]"
+                                : "bg-[var(--tone-accent)]",
+                            )}
+                          />
+                        ) : null}
                       </ToneButton>
                     );
                   })}
@@ -2054,6 +2153,38 @@ export function App() {
               </ToneButton>
             }
           />
+          {!compact && appVersionDisplay && (
+            <div className="flex items-center justify-between px-2 pt-0.5">
+              {canReadSystemInfo ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigateTo("settings", { target: "version" });
+                    setMobileNavOpen(false);
+                  }}
+                  title={t("update.footer.versionTooltip")}
+                  className="tone-focus inline-flex items-center gap-1.5 rounded-[var(--tone-radius-sm)] font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] transition-colors duration-[var(--tone-dur-micro)] hover:text-[var(--tone-ink)]"
+                >
+                  <span className="tone-tabular">v{appVersionDisplay}</span>
+                  {showL0UpdateDot && (
+                    <span
+                      aria-hidden="true"
+                      className={toneCn(
+                        "inline-block h-1.5 w-1.5 rounded-full",
+                        hasSecurityUpdateAlert
+                          ? "bg-[var(--tone-danger)]"
+                          : "bg-[var(--tone-accent)]",
+                      )}
+                    />
+                  )}
+                </button>
+              ) : (
+                <span className="tone-tabular font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                  v{appVersionDisplay}
+                </span>
+              )}
+            </div>
+          )}
         </div>
       </div>
     );
@@ -2311,6 +2442,58 @@ export function App() {
           </ToneBanner>
         )}
 
+        {showL2SecurityBanner && updateStatus && (
+          <ToneBanner
+            tone="destructive"
+            variant="accent"
+            locale={toneLocale}
+            className="border-t-0"
+            title={
+              updateStatus.current_yanked
+                ? t("update.banner.yankedTitle", {
+                    version: updateStatus.current_version.replace(/^v/i, ""),
+                  })
+                : t("update.banner.cveTitle", {
+                    version: (updateStatus.latest_version || updateStatus.current_version).replace(
+                      /^v/i,
+                      "",
+                    ),
+                  })
+            }
+            action={
+              <div className="flex flex-wrap items-center gap-2">
+                <ToneButton
+                  variant="secondary"
+                  size="xs"
+                  onClick={() => navigateTo("settings", { target: "version" })}
+                >
+                  {t("update.banner.viewDetails")}
+                </ToneButton>
+                <ToneButton
+                  variant="ghost"
+                  size="xs"
+                  loading={deferringSecurityBanner}
+                  onClick={() => void handleDeferSecurityBanner()}
+                >
+                  {t("update.banner.defer24h")}
+                </ToneButton>
+              </div>
+            }
+          >
+            {updateStatus.current_yanked
+              ? updateStatus.yank_reason?.trim()
+                ? t("update.banner.yankedDesc", { reason: updateStatus.yank_reason.trim() })
+                : t("update.banner.yankedDescDefault")
+              : t("update.banner.cveDesc", {
+                  advisories: (updateStatus.advisories ?? [])
+                    .filter(isImmediateSecurityAdvisory)
+                    .map((a) => a.cve || a.id)
+                    .filter(Boolean)
+                    .join(", "),
+                })}
+          </ToneBanner>
+        )}
+
         <main
           className={toneCn(
             "tone-scrollbar flex-1 px-3.5 pt-3 sm:px-5 lg:px-5 lg:py-4 xl:px-6",
@@ -2534,6 +2717,8 @@ export function App() {
                       auth={auth}
                       authDisabled={authDisabled}
                       spaces={spaces}
+                      updateStatus={canReadSystemInfo ? updateStatus : null}
+                      onUpdateStatusChange={setUpdateStatus}
                       onSignOut={handleSettingsSignOut}
                       onProvidersChanged={handleProvidersChanged}
                       onOrgUpdated={handleOrgUpdated}

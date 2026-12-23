@@ -23,6 +23,7 @@ FDBASED_BIN="${FDBASED_BIN:-/usr/local/bin/fdbased}"
 DATA_DIR="${FDBASE_DATA_DIR:-/var/lib/fdbase}"
 PORT="${FDBASE_PORT:-8080}"
 BRAND_SOURCE="${FDBASE_OEM_BRAND_SOURCE:-/etc/fdbase/oem-brand.json}"
+APPLIANCE_FILE="${FDBASE_APPLIANCE_FILE:-/etc/fdbase/appliance.json}"
 BRAND_NAME="${FDBASE_OEM_BRAND_NAME:-FDBase Appliance}"
 BRAND_NAME_ZH="${FDBASE_OEM_BRAND_NAME_ZH:-FDBase 一体机}"
 DEFAULT_LOCALE="${FDBASE_OEM_DEFAULT_LOCALE:-zh-CN}"
@@ -43,6 +44,7 @@ Options:
   --data-dir <dir>           Target FDBASE_DATA_DIR (default: /var/lib/fdbase)
   --port <port>              HTTP service port for onboarding URL (default: 8080)
   --brand-source <file>      Pre-staged OEM brand.json source file (default: /etc/fdbase/oem-brand.json)
+  --appliance-file <file>    Appliance descriptor JSON path (default: /etc/fdbase/appliance.json)
   --brand-name <name>        Fallback English brand name (default: FDBase Appliance)
   --brand-name-zh <name>     Fallback Chinese brand name (default: FDBase 一体机)
   --default-locale <locale>  Fallback defaultLocale (default: zh-CN)
@@ -92,6 +94,11 @@ parse_args() {
       --brand-source)
         [[ $# -ge 2 ]] || die "--brand-source requires a file path"
         BRAND_SOURCE="$2"
+        shift 2
+        ;;
+      --appliance-file)
+        [[ $# -ge 2 ]] || die "--appliance-file requires a file path"
+        APPLIANCE_FILE="$2"
         shift 2
         ;;
       --brand-name)
@@ -155,12 +162,13 @@ prepare_data_dir() {
   fi
 
   run_cmd "$FDBASED_BIN" --init-dirs --data-dir "$DATA_DIR"
+  run_cmd mkdir -p "${DATA_DIR}/cache/updates"
 
   if [[ "$DRY_RUN" == "true" ]]; then
     printf '[dry-run] chown -R %s:%s %s\n' "$FDBASED_USER" "$FDBASED_USER" "$DATA_DIR"
     printf '[dry-run] chown %s:%s %s/{spaces,sessions,runtime,runtime/sessions,runtime/tokens,shared-cache,skills}\n' \
       "$FDBASED_USER" "$AGENT_USER" "$DATA_DIR"
-    printf '[dry-run] chmod 0750 %s/{backups,cache,git,runtime/tokens}\n' "$DATA_DIR"
+    printf '[dry-run] chmod 0750 %s/{backups,cache,cache/updates,git,runtime/tokens}\n' "$DATA_DIR"
     printf '[dry-run] chmod 0775 %s/{spaces,sessions,runtime/sessions}\n' "$DATA_DIR"
   elif id -u "$FDBASED_USER" >/dev/null 2>&1; then
     chown -R "${FDBASED_USER}:${FDBASED_USER}" "$DATA_DIR"
@@ -174,7 +182,7 @@ prepare_data_dir() {
         "${DATA_DIR}/shared-cache" \
         "${DATA_DIR}/skills"
     fi
-    chmod 0750 "${DATA_DIR}/backups" "${DATA_DIR}/cache" "${DATA_DIR}/git" "${DATA_DIR}/runtime/tokens"
+    chmod 0750 "${DATA_DIR}/backups" "${DATA_DIR}/cache" "${DATA_DIR}/cache/updates" "${DATA_DIR}/git" "${DATA_DIR}/runtime/tokens"
     chmod 0775 "${DATA_DIR}/spaces" "${DATA_DIR}/sessions" "${DATA_DIR}/runtime/sessions"
   fi
 }
@@ -291,6 +299,43 @@ EOF
   fi
 }
 
+write_appliance_descriptor() {
+  if [[ "$DRY_RUN" == "true" ]]; then
+    printf '[dry-run] write OEM appliance descriptor -> %s (mode 0644, preserving if present)\n' "$APPLIANCE_FILE"
+    return 0
+  fi
+
+  if [[ -f "$APPLIANCE_FILE" ]]; then
+    log "Existing ${APPLIANCE_FILE} preserved"
+    return 0
+  fi
+
+  local appliance_dir arch host_name initialized_at
+  appliance_dir="$(dirname "$APPLIANCE_FILE")"
+  arch="$(uname -m 2>/dev/null || echo unknown)"
+  host_name="$(hostname -s 2>/dev/null || echo fdbase-appliance)"
+  initialized_at="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+
+  mkdir -p "$appliance_dir"
+  log "Writing OEM appliance descriptor -> ${APPLIANCE_FILE}"
+  cat > "$APPLIANCE_FILE" <<EOF
+{
+  "schemaVersion": "1.0",
+  "deployMode": "oem",
+  "applianceType": "hardware",
+  "hostname": "${host_name}",
+  "arch": "${arch}",
+  "brandName": "${BRAND_NAME}",
+  "brandNameZh": "${BRAND_NAME_ZH}",
+  "releaseRoot": "/opt/fdbase",
+  "updaterSocket": "/run/fdbase-updater/updater.sock",
+  "avahiService": "/etc/avahi/services/fdbase.service",
+  "initializedAt": "${initialized_at}"
+}
+EOF
+  chmod 0644 "$APPLIANCE_FILE"
+}
+
 render_onboarding_banner() {
   local lan_ip mdns_host setup_url mdns_url
   lan_ip="$(detect_lan_ip)"
@@ -353,6 +398,7 @@ main() {
   prepare_data_dir
   generate_master_key
   inject_oem_brand
+  write_appliance_descriptor
   render_onboarding_banner
   log "OEM first-boot initialization complete."
 }

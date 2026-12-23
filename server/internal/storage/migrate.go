@@ -3,8 +3,10 @@ package storage
 import (
 	"context"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -12,33 +14,176 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+const (
+	// GlobalMigrateLockKey is the PostgreSQL session advisory lock key used to serialize
+	// full startup migrations (core + auth/jobs + all 8 built-in modules) across HA nodes.
+	GlobalMigrateLockKey = "fdbase_global_migrate_v1"
+
+	// DefaultGlobalMigrateLockWait bounds how long a booting HA node waits to acquire
+	// GlobalMigrateLockKey when ctx carries no deadline.
+	DefaultGlobalMigrateLockWait = 2 * time.Minute
+
+	// DefaultMigrateLockTimeout bounds DDL lock acquisition wait inside migration transactions
+	// so migrations fail fast instead of queueing behind long-running traffic and starving pools.
+	DefaultMigrateLockTimeout = "5s"
+
+	// DefaultMigrateStmtTimeout bounds individual migration statement runtime.
+	DefaultMigrateStmtTimeout = "5min"
+
+	coreMigrateLockKey          = "fdbase_schema_migrations"
+	moduleMigrateLockKeyPrefix  = "fdbase_module_migrations_"
+	metaKeyMinCompatibleVersion = "min_compatible_server_version"
+	metaKeyLastMigratedVersion  = "last_migrated_server_version"
+	metaKeyCoreSchemaHead       = "core_schema_head"
+)
+
 //go:embed migrations/*.sql
 var migrationsFS embed.FS
 
-// Migrate executes embedded SQL migrations idempotently in filename order and ensures
-// default organization and starter spaces exist.
-func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
-	if _, err := pool.Exec(ctx, `
-		CREATE TABLE IF NOT EXISTS schema_migrations (
-			version    TEXT PRIMARY KEY,
-			applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
-		)
-	`); err != nil {
-		return fmt.Errorf("create schema_migrations: %w", err)
+// MigrationDirectives holds structured `-- fdbase:...` directives parsed from a SQL migration file.
+type MigrationDirectives struct {
+	// NoTx runs the migration outside an explicit BEGIN/COMMIT block on a dedicated direct
+	// connection, enabling non-transactional DDL such as CREATE INDEX CONCURRENTLY.
+	NoTx bool
+	// Risk records the declared migration risk ("safe", "backup_recommended", or "breaking").
+	Risk string
+	// MinServerVersion optionally declares the minimum FDBase server SemVer required to
+	// operate safely against the schema produced by this migration.
+	MinServerVersion string
+}
+
+var (
+	reDirectiveRisk       = regexp.MustCompile(`(?i)\bfdbase:risk\s*=\s*([a-z0-9_-]+)`)
+	reDirectiveMinVersion = regexp.MustCompile(`(?i)\bfdbase:min-server-version\s*=\s*([vV]?[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?)`)
+	reDirectiveNoTx       = regexp.MustCompile(`(?i)\bfdbase:no-tx(?:\b|=true\b)`)
+	reCreateIndexConcurr  = regexp.MustCompile(`(?i)\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_$]*))`)
+)
+
+// ParseMigrationDirectives extracts `-- fdbase:...` comment directives from migration SQL.
+func ParseMigrationDirectives(sql string) MigrationDirectives {
+	d := MigrationDirectives{
+		Risk: "safe",
+	}
+	for _, rawLine := range strings.Split(sql, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if !strings.HasPrefix(line, "--") {
+			continue
+		}
+		comment := strings.TrimSpace(strings.TrimPrefix(line, "--"))
+		if reDirectiveNoTx.MatchString(comment) {
+			d.NoTx = true
+		}
+		if m := reDirectiveRisk.FindStringSubmatch(comment); len(m) == 2 {
+			d.Risk = strings.ToLower(strings.TrimSpace(m[1]))
+		}
+		if m := reDirectiveMinVersion.FindStringSubmatch(comment); len(m) == 2 {
+			d.MinServerVersion = strings.TrimSpace(m[1])
+		}
+	}
+	return d
+}
+
+// WithGlobalMigrateLock acquires a session-level PostgreSQL advisory lock
+// (`pg_try_advisory_lock(hashtext('fdbase_global_migrate_v1'))`) on a dedicated Direct
+// connection, retries with bounded backoff until acquired or timed out, executes fn,
+// and guarantees the advisory lock is unlocked on return.
+//
+// HA multi-node boots wrap core storage, auth/jobs, and all 8 built-in module migrations
+// inside WithGlobalMigrateLock so concurrent boots serialize cleanly without DDL contention.
+func WithGlobalMigrateLock(ctx context.Context, directPool *pgxpool.Pool, fn func(context.Context) error) error {
+	if directPool == nil {
+		return errors.New("storage: direct pool is required for global migration lock")
+	}
+	if fn == nil {
+		return errors.New("storage: migration callback is nil")
 	}
 
-	entries, err := fs.ReadDir(migrationsFS, "migrations")
+	lockCtx := ctx
+	var cancel context.CancelFunc
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		lockCtx, cancel = context.WithTimeout(ctx, DefaultGlobalMigrateLockWait)
+		defer cancel()
+	}
+
+	conn, err := directPool.Acquire(lockCtx)
 	if err != nil {
-		return fmt.Errorf("read embedded migrations: %w", err)
+		return fmt.Errorf("storage: acquire direct connection for global migration lock: %w", err)
+	}
+	defer conn.Release()
+
+	backoff := 100 * time.Millisecond
+	const maxBackoff = 1 * time.Second
+	for {
+		var acquired bool
+		if err := conn.QueryRow(lockCtx, `SELECT pg_try_advisory_lock(hashtext($1))`, GlobalMigrateLockKey).Scan(&acquired); err != nil {
+			return fmt.Errorf("storage: try global migration lock %q: %w", GlobalMigrateLockKey, err)
+		}
+		if acquired {
+			break
+		}
+
+		timer := time.NewTimer(backoff)
+		select {
+		case <-lockCtx.Done():
+			timer.Stop()
+			return fmt.Errorf("storage: timed out acquiring global migration lock %q (another node may be running migrations): %w", GlobalMigrateLockKey, lockCtx.Err())
+		case <-timer.C:
+		}
+		backoff *= 2
+		if backoff > maxBackoff {
+			backoff = maxBackoff
+		}
 	}
 
-	var files []string
-	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), ".sql") {
-			files = append(files, e.Name())
+	defer func() {
+		unlockCtx, unlockCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer unlockCancel()
+		_, _ = conn.Exec(unlockCtx, `SELECT pg_advisory_unlock(hashtext($1))`, GlobalMigrateLockKey)
+	}()
+
+	return fn(ctx)
+}
+
+// EmbeddedCoreMigrations returns the sorted filenames of all embedded core SQL migrations.
+func EmbeddedCoreMigrations() []string {
+	files, err := ListEmbeddedSQLFiles(migrationsFS, "migrations")
+	if err != nil {
+		return nil
+	}
+	return files
+}
+
+// ListEmbeddedSQLFiles returns sorted `.sql` filenames directly inside dir of migrationsFS.
+func ListEmbeddedSQLFiles(migrationsFS fs.FS, dir string) ([]string, error) {
+	entries, err := fs.ReadDir(migrationsFS, dir)
+	if err != nil {
+		return nil, err
+	}
+	files := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".sql") {
+			files = append(files, entry.Name())
 		}
 	}
 	sort.Strings(files)
+	return files, nil
+}
+
+// Migrate executes embedded core SQL migrations idempotently in filename order, ensures
+// default organization and starter spaces exist, and pre-creates monthly partitions.
+// Callers in production should pass the Direct() PostgreSQL 17 pool.
+func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
+	if pool == nil {
+		return errors.New("storage: migration pool is nil")
+	}
+	if err := ensureCoreMigrationTables(ctx, pool); err != nil {
+		return err
+	}
+
+	files, err := ListEmbeddedSQLFiles(migrationsFS, "migrations")
+	if err != nil {
+		return fmt.Errorf("read embedded migrations: %w", err)
+	}
 
 	for _, name := range files {
 		var already bool
@@ -55,42 +200,566 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 		if err != nil {
 			return fmt.Errorf("read migration %s: %w", name, err)
 		}
+		sqlText := string(sqlBytes)
+		directives := ParseMigrationDirectives(sqlText)
 
-		tx, err := pool.Begin(ctx)
-		if err != nil {
-			return fmt.Errorf("begin migration %s: %w", name, err)
+		if directives.NoTx {
+			if err := applyCoreMigrationNoTx(ctx, pool, name, sqlText, directives); err != nil {
+				return err
+			}
+		} else {
+			if err := applyCoreMigrationTx(ctx, pool, name, sqlText, directives); err != nil {
+				return err
+			}
 		}
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('fdbase_schema_migrations'))`); err != nil {
-			_ = tx.Rollback(ctx)
-			return fmt.Errorf("lock migration %s: %w", name, err)
-		}
-		if err := tx.QueryRow(ctx,
-			`SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = $1)`, name,
-		).Scan(&already); err != nil {
-			_ = tx.Rollback(ctx)
-			return fmt.Errorf("recheck migration %s: %w", name, err)
-		}
-		if already {
-			_ = tx.Rollback(ctx)
-			continue
-		}
-		if _, err := tx.Exec(ctx, string(sqlBytes)); err != nil {
-			_ = tx.Rollback(ctx)
-			return fmt.Errorf("apply migration %s: %w", name, err)
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations (version) VALUES ($1) ON CONFLICT (version) DO NOTHING`, name); err != nil {
-			_ = tx.Rollback(ctx)
-			return fmt.Errorf("record migration %s: %w", name, err)
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return fmt.Errorf("commit migration %s: %w", name, err)
-		}
+	}
+
+	if len(files) > 0 {
+		_ = upsertSchemaMetadata(ctx, pool, metaKeyCoreSchemaHead, files[len(files)-1])
 	}
 
 	if err := seedDefaults(ctx, pool); err != nil {
 		return err
 	}
 	return EnsureMonthlyPartitions(ctx, pool, time.Now().UTC())
+}
+
+// ApplyModuleMigrations idempotently applies a built-in module's embedded SQL migrations
+// tracked in `module_schema_migrations(module_slug, version, applied_at, risk, min_server_version)`.
+//
+// It acquires a per-module PostgreSQL advisory lock (`fdbase_module_migrations_<moduleSlug>`),
+// injects `SET LOCAL lock_timeout = '5s'` and `SET LOCAL statement_timeout = '5min'` inside
+// migration transactions, and supports `-- fdbase:no-tx` SQL directives for non-transactional
+// DDL such as `CREATE INDEX CONCURRENTLY` (including post-DDL `pg_index.indisvalid` checks).
+//
+// Production callers MUST pass the Direct() PostgreSQL 17 pool.
+func ApplyModuleMigrations(ctx context.Context, directPool *pgxpool.Pool, moduleSlug string, modFS fs.FS, dir string) error {
+	slug := strings.TrimSpace(moduleSlug)
+	if slug == "" {
+		return errors.New("storage: module slug is required for module migrations")
+	}
+	if directPool == nil {
+		return fmt.Errorf("%s: migration pool is nil", slug)
+	}
+	if dir == "" {
+		dir = "migrations"
+	}
+
+	if err := ensureModuleMigrationTables(ctx, directPool, slug); err != nil {
+		return err
+	}
+
+	files, err := ListEmbeddedSQLFiles(modFS, dir)
+	if err != nil {
+		return fmt.Errorf("%s: read embedded migrations: %w", slug, err)
+	}
+
+	lockKey := moduleMigrateLockKeyPrefix + slug
+	for _, name := range files {
+		var already bool
+		if err := directPool.QueryRow(ctx, `
+			SELECT EXISTS(
+				SELECT 1 FROM module_schema_migrations
+				WHERE module_slug = $1 AND version = $2
+			)
+		`, slug, name).Scan(&already); err != nil {
+			return fmt.Errorf("%s: check migration %s: %w", slug, name, err)
+		}
+		if already {
+			continue
+		}
+
+		sqlBytes, err := fs.ReadFile(modFS, dir+"/"+name)
+		if err != nil {
+			return fmt.Errorf("%s: read migration %s: %w", slug, name, err)
+		}
+		sqlText := string(sqlBytes)
+		directives := ParseMigrationDirectives(sqlText)
+
+		if directives.NoTx {
+			if err := applyModuleMigrationNoTx(ctx, directPool, slug, lockKey, name, sqlText, directives); err != nil {
+				return err
+			}
+		} else {
+			if err := applyModuleMigrationTx(ctx, directPool, slug, lockKey, name, sqlText, directives); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
+}
+
+func ensureCoreMigrationTables(ctx context.Context, pool *pgxpool.Pool) error {
+	if _, err := pool.Exec(ctx, `
+		CREATE TABLE IF NOT EXISTS schema_migrations (
+			version            TEXT PRIMARY KEY,
+			applied_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+			risk               TEXT NOT NULL DEFAULT 'safe',
+			min_server_version TEXT NOT NULL DEFAULT ''
+		)
+	`); err != nil {
+		return fmt.Errorf("create schema_migrations: %w", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		ALTER TABLE schema_migrations
+			ADD COLUMN IF NOT EXISTS risk TEXT NOT NULL DEFAULT 'safe',
+			ADD COLUMN IF NOT EXISTS min_server_version TEXT NOT NULL DEFAULT ''
+	`); err != nil {
+		return fmt.Errorf("upgrade schema_migrations columns: %w", err)
+	}
+	return ensureSchemaMetadataTable(ctx, pool)
+}
+
+func ensureModuleMigrationTables(ctx context.Context, pool *pgxpool.Pool, slug string) error {
+	if _, err := pool.Exec(ctx, `
+		CREATE TABLE IF NOT EXISTS module_schema_migrations (
+			module_slug        TEXT NOT NULL,
+			version            TEXT NOT NULL,
+			applied_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+			risk               TEXT NOT NULL DEFAULT 'safe',
+			min_server_version TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (module_slug, version)
+		)
+	`); err != nil {
+		return fmt.Errorf("%s: create module_schema_migrations: %w", slug, err)
+	}
+	if _, err := pool.Exec(ctx, `
+		ALTER TABLE module_schema_migrations
+			ADD COLUMN IF NOT EXISTS risk TEXT NOT NULL DEFAULT 'safe',
+			ADD COLUMN IF NOT EXISTS min_server_version TEXT NOT NULL DEFAULT ''
+	`); err != nil {
+		return fmt.Errorf("%s: upgrade module_schema_migrations columns: %w", slug, err)
+	}
+	return ensureSchemaMetadataTable(ctx, pool)
+}
+
+func ensureSchemaMetadataTable(ctx context.Context, pool *pgxpool.Pool) error {
+	if _, err := pool.Exec(ctx, `
+		CREATE TABLE IF NOT EXISTS schema_metadata (
+			key        TEXT PRIMARY KEY,
+			value      TEXT NOT NULL,
+			updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+		)
+	`); err != nil {
+		return fmt.Errorf("create schema_metadata: %w", err)
+	}
+	return nil
+}
+
+func applyCoreMigrationTx(ctx context.Context, pool *pgxpool.Pool, name, sqlText string, directives MigrationDirectives) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin migration %s: %w", name, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, coreMigrateLockKey); err != nil {
+		return fmt.Errorf("lock migration %s: %w", name, err)
+	}
+	if _, err := tx.Exec(ctx, migrationLocalTimeoutSQL()); err != nil {
+		return fmt.Errorf("set timeouts for migration %s: %w", name, err)
+	}
+
+	var already bool
+	if err := tx.QueryRow(ctx,
+		`SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = $1)`, name,
+	).Scan(&already); err != nil {
+		return fmt.Errorf("recheck migration %s: %w", name, err)
+	}
+	if already {
+		return nil
+	}
+
+	if _, err := tx.Exec(ctx, sqlText); err != nil {
+		return fmt.Errorf("apply migration %s: %w", name, err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO schema_migrations (version, risk, min_server_version)
+		VALUES ($1, $2, $3)
+		ON CONFLICT (version) DO NOTHING
+	`, name, directives.Risk, directives.MinServerVersion); err != nil {
+		return fmt.Errorf("record migration %s: %w", name, err)
+	}
+	if directives.MinServerVersion != "" {
+		if err := bumpMinCompatibleServerVersionTx(ctx, tx, directives.MinServerVersion); err != nil {
+			return fmt.Errorf("update min_compatible_server_version for %s: %w", name, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit migration %s: %w", name, err)
+	}
+	return nil
+}
+
+func applyCoreMigrationNoTx(ctx context.Context, pool *pgxpool.Pool, name, sqlText string, directives MigrationDirectives) error {
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("acquire direct conn for no-tx migration %s: %w", name, err)
+	}
+	defer conn.Release()
+
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(hashtext($1))`, coreMigrateLockKey); err != nil {
+		return fmt.Errorf("lock no-tx migration %s: %w", name, err)
+	}
+	defer func() {
+		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = conn.Exec(unlockCtx, `RESET lock_timeout`)
+		_, _ = conn.Exec(unlockCtx, `RESET statement_timeout`)
+		_, _ = conn.Exec(unlockCtx, `SELECT pg_advisory_unlock(hashtext($1))`, coreMigrateLockKey)
+	}()
+
+	var already bool
+	if err := conn.QueryRow(ctx,
+		`SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = $1)`, name,
+	).Scan(&already); err != nil {
+		return fmt.Errorf("recheck no-tx migration %s: %w", name, err)
+	}
+	if already {
+		return nil
+	}
+
+	if err := execNoTxStatements(ctx, conn, name, sqlText); err != nil {
+		return err
+	}
+
+	if _, err := conn.Exec(ctx, `
+		INSERT INTO schema_migrations (version, risk, min_server_version)
+		VALUES ($1, $2, $3)
+		ON CONFLICT (version) DO NOTHING
+	`, name, directives.Risk, directives.MinServerVersion); err != nil {
+		return fmt.Errorf("record no-tx migration %s: %w", name, err)
+	}
+	if directives.MinServerVersion != "" {
+		if err := bumpMinCompatibleServerVersionConn(ctx, conn, directives.MinServerVersion); err != nil {
+			return fmt.Errorf("update min_compatible_server_version for no-tx %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+func applyModuleMigrationTx(ctx context.Context, pool *pgxpool.Pool, slug, lockKey, name, sqlText string, directives MigrationDirectives) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("%s: begin migration %s: %w", slug, name, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, lockKey); err != nil {
+		return fmt.Errorf("%s: lock migration %s: %w", slug, name, err)
+	}
+	if _, err := tx.Exec(ctx, migrationLocalTimeoutSQL()); err != nil {
+		return fmt.Errorf("%s: set timeouts for migration %s: %w", slug, name, err)
+	}
+
+	var already bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM module_schema_migrations
+			WHERE module_slug = $1 AND version = $2
+		)
+	`, slug, name).Scan(&already); err != nil {
+		return fmt.Errorf("%s: recheck migration %s: %w", slug, name, err)
+	}
+	if already {
+		return nil
+	}
+
+	if _, err := tx.Exec(ctx, sqlText); err != nil {
+		return fmt.Errorf("%s: apply migration %s: %w", slug, name, err)
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO module_schema_migrations (module_slug, version, risk, min_server_version)
+		VALUES ($1, $2, $3, $4)
+		ON CONFLICT (module_slug, version) DO NOTHING
+	`, slug, name, directives.Risk, directives.MinServerVersion); err != nil {
+		return fmt.Errorf("%s: record migration %s: %w", slug, name, err)
+	}
+	if directives.MinServerVersion != "" {
+		if err := bumpMinCompatibleServerVersionTx(ctx, tx, directives.MinServerVersion); err != nil {
+			return fmt.Errorf("%s: update min_compatible_server_version for %s: %w", slug, name, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("%s: commit migration %s: %w", slug, name, err)
+	}
+	return nil
+}
+
+func applyModuleMigrationNoTx(ctx context.Context, pool *pgxpool.Pool, slug, lockKey, name, sqlText string, directives MigrationDirectives) error {
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("%s: acquire direct conn for no-tx migration %s: %w", slug, name, err)
+	}
+	defer conn.Release()
+
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(hashtext($1))`, lockKey); err != nil {
+		return fmt.Errorf("%s: lock no-tx migration %s: %w", slug, name, err)
+	}
+	defer func() {
+		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = conn.Exec(unlockCtx, `RESET lock_timeout`)
+		_, _ = conn.Exec(unlockCtx, `RESET statement_timeout`)
+		_, _ = conn.Exec(unlockCtx, `SELECT pg_advisory_unlock(hashtext($1))`, lockKey)
+	}()
+
+	var already bool
+	if err := conn.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM module_schema_migrations
+			WHERE module_slug = $1 AND version = $2
+		)
+	`, slug, name).Scan(&already); err != nil {
+		return fmt.Errorf("%s: recheck no-tx migration %s: %w", slug, name, err)
+	}
+	if already {
+		return nil
+	}
+
+	if err := execNoTxStatements(ctx, conn, slug+"/"+name, sqlText); err != nil {
+		return err
+	}
+
+	if _, err := conn.Exec(ctx, `
+		INSERT INTO module_schema_migrations (module_slug, version, risk, min_server_version)
+		VALUES ($1, $2, $3, $4)
+		ON CONFLICT (module_slug, version) DO NOTHING
+	`, slug, name, directives.Risk, directives.MinServerVersion); err != nil {
+		return fmt.Errorf("%s: record no-tx migration %s: %w", slug, name, err)
+	}
+	if directives.MinServerVersion != "" {
+		if err := bumpMinCompatibleServerVersionConn(ctx, conn, directives.MinServerVersion); err != nil {
+			return fmt.Errorf("%s: update min_compatible_server_version for no-tx %s: %w", slug, name, err)
+		}
+	}
+	return nil
+}
+
+func migrationLocalTimeoutSQL() string {
+	return fmt.Sprintf("SET LOCAL lock_timeout = '%s'; SET LOCAL statement_timeout = '%s';",
+		DefaultMigrateLockTimeout, DefaultMigrateStmtTimeout)
+}
+
+func execNoTxStatements(ctx context.Context, conn *pgxpool.Conn, label, sqlText string) error {
+	if _, err := conn.Exec(ctx, fmt.Sprintf("SET lock_timeout = '%s'", DefaultMigrateLockTimeout)); err != nil {
+		return fmt.Errorf("set lock_timeout for no-tx migration %s: %w", label, err)
+	}
+	if _, err := conn.Exec(ctx, fmt.Sprintf("SET statement_timeout = '%s'", DefaultMigrateStmtTimeout)); err != nil {
+		return fmt.Errorf("set statement_timeout for no-tx migration %s: %w", label, err)
+	}
+
+	stmts := SplitSQLStatements(sqlText)
+	for i, stmt := range stmts {
+		if _, err := conn.Exec(ctx, stmt); err != nil {
+			return fmt.Errorf("apply no-tx migration %s (statement %d): %w", label, i+1, err)
+		}
+	}
+
+	// Verify any CREATE [UNIQUE] INDEX CONCURRENTLY indexes built by this migration are valid.
+	indexNames := extractConcurrentIndexNames(sqlText)
+	if len(indexNames) > 0 {
+		for _, idxName := range indexNames {
+			var valid bool
+			err := conn.QueryRow(ctx, `
+				SELECT i.indisvalid
+				FROM pg_index i
+				JOIN pg_class c ON c.oid = i.indexrelid
+				JOIN pg_namespace n ON n.oid = c.relnamespace
+				WHERE n.nspname = 'public' AND c.relname = $1
+			`, idxName).Scan(&valid)
+			if err == nil && !valid {
+				return fmt.Errorf("no-tx migration %s left invalid concurrent index %q (indisvalid=false); drop and rebuild index before retrying", label, idxName)
+			}
+		}
+	}
+	return nil
+}
+
+func extractConcurrentIndexNames(sqlText string) []string {
+	stripped := stripSQLCommentsAndLiterals(sqlText)
+	matches := reCreateIndexConcurr.FindAllStringSubmatch(stripped, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(matches))
+	out := make([]string, 0, len(matches))
+	for _, m := range matches {
+		name := m[1]
+		if name == "" {
+			name = strings.ToLower(m[2])
+		}
+		if name == "" {
+			continue
+		}
+		if _, ok := seen[name]; !ok {
+			seen[name] = struct{}{}
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// SplitSQLStatements splits a PostgreSQL script into individual top-level statements
+// separated by semicolons, respecting single-quoted strings, double-quoted identifiers,
+// dollar-quoted blocks ($$...$$ and $tag$...$tag$), line comments (--), and block comments (/* ... */).
+// Empty/comment-only segments are omitted.
+func SplitSQLStatements(sql string) []string {
+	var stmts []string
+	var cur strings.Builder
+	n := len(sql)
+	i := 0
+	hasCode := false
+
+	for i < n {
+		ch := sql[i]
+
+		// Line comment: -- ... \n
+		if ch == '-' && i+1 < n && sql[i+1] == '-' {
+			start := i
+			i += 2
+			for i < n && sql[i] != '\n' {
+				i++
+			}
+			cur.WriteString(sql[start:i])
+			continue
+		}
+
+		// Block comment (supports nesting in PostgreSQL): /* ... */
+		if ch == '/' && i+1 < n && sql[i+1] == '*' {
+			start := i
+			depth := 1
+			i += 2
+			for i < n && depth > 0 {
+				if sql[i] == '/' && i+1 < n && sql[i+1] == '*' {
+					depth++
+					i += 2
+					continue
+				}
+				if sql[i] == '*' && i+1 < n && sql[i+1] == '/' {
+					depth--
+					i += 2
+					continue
+				}
+				i++
+			}
+			cur.WriteString(sql[start:i])
+			continue
+		}
+
+		// Single-quoted string literal: '...' (with '' escape)
+		if ch == '\'' {
+			hasCode = true
+			start := i
+			i++
+			for i < n {
+				if sql[i] == '\'' {
+					if i+1 < n && sql[i+1] == '\'' {
+						i += 2
+						continue
+					}
+					i++
+					break
+				}
+				i++
+			}
+			cur.WriteString(sql[start:i])
+			continue
+		}
+
+		// Double-quoted identifier: "..." (with "" escape)
+		if ch == '"' {
+			hasCode = true
+			start := i
+			i++
+			for i < n {
+				if sql[i] == '"' {
+					if i+1 < n && sql[i+1] == '"' {
+						i += 2
+						continue
+					}
+					i++
+					break
+				}
+				i++
+			}
+			cur.WriteString(sql[start:i])
+			continue
+		}
+
+		// Dollar-quoted string: $$...$$ or $tag$...$tag$
+		if ch == '$' {
+			if tag, ok := matchDollarTag(sql[i:]); ok {
+				hasCode = true
+				start := i
+				i += len(tag)
+				endIdx := strings.Index(sql[i:], tag)
+				if endIdx < 0 {
+					i = n
+				} else {
+					i += endIdx + len(tag)
+				}
+				cur.WriteString(sql[start:i])
+				continue
+			}
+		}
+
+		if ch == ';' {
+			if hasCode {
+				if trimmed := strings.TrimSpace(cur.String()); trimmed != "" {
+					stmts = append(stmts, trimmed)
+				}
+			}
+			cur.Reset()
+			hasCode = false
+			i++
+			continue
+		}
+
+		if ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r' {
+			hasCode = true
+		}
+		cur.WriteByte(ch)
+		i++
+	}
+
+	if hasCode {
+		if trimmed := strings.TrimSpace(cur.String()); trimmed != "" {
+			stmts = append(stmts, trimmed)
+		}
+	}
+	return stmts
+}
+
+func matchDollarTag(s string) (string, bool) {
+	if len(s) < 2 || s[0] != '$' {
+		return "", false
+	}
+	if s[1] == '$' {
+		return "$$", true
+	}
+	// First char after $ must be letter or underscore (cannot be digit, which is $1 param).
+	if !isIdentStart(s[1]) {
+		return "", false
+	}
+	for i := 2; i < len(s); i++ {
+		if s[i] == '$' {
+			return s[:i+1], true
+		}
+		if !isIdentPart(s[i]) {
+			return "", false
+		}
+	}
+	return "", false
+}
+
+func isIdentStart(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_'
+}
+
+func isIdentPart(b byte) bool {
+	return isIdentStart(b) || (b >= '0' && b <= '9')
 }
 
 func seedDefaults(ctx context.Context, pool *pgxpool.Pool) error {

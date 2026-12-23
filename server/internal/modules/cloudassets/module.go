@@ -20,8 +20,9 @@ var (
 
 // Module is the official Tier B in-process FDBase extension wrapper for mod-cloud-assets.
 type Module struct {
-	pool    *pgxpool.Pool
-	service *Service
+	pool          *pgxpool.Pool
+	migrationPool *pgxpool.Pool
+	service       *Service
 
 	mu      sync.RWMutex
 	started bool
@@ -30,8 +31,16 @@ type Module struct {
 // NewModule constructs the official mod-cloud-assets Extension instance for ext/registry.Registry.
 func NewModule(cfg ServiceConfig) *Module {
 	return &Module{
-		pool:    cfg.Pool,
-		service: NewService(cfg),
+		pool:          cfg.Pool,
+		migrationPool: cfg.DirectPool,
+		service:       NewService(cfg),
+	}
+}
+
+// SetMigrationPool configures the Direct() PostgreSQL pool used by Init() for DDL migrations.
+func (m *Module) SetMigrationPool(directPool *pgxpool.Pool) {
+	if m != nil {
+		m.migrationPool = directPool
 	}
 }
 
@@ -112,12 +121,21 @@ func (m *Module) Manifest() *extsdk.Manifest {
 }
 
 // Init runs idempotent module-namespaced PostgreSQL migrations for mod-cloud-assets.
-func (m *Module) Init(ctx context.Context, _ map[string]any) error {
+func (m *Module) Init(ctx context.Context, cfg map[string]any) error {
 	if m == nil {
 		return fmt.Errorf("%w: cloudassets module is nil", ErrInvalidInput)
 	}
-	if m.pool != nil {
-		if err := Migrate(ctx, m.pool); err != nil {
+	migPool := m.migrationPool
+	if migPool == nil {
+		if p, ok := cfg["direct_pool"].(*pgxpool.Pool); ok && p != nil {
+			migPool = p
+		}
+	}
+	if migPool == nil {
+		migPool = m.pool
+	}
+	if migPool != nil {
+		if err := Migrate(ctx, migPool); err != nil {
 			return err
 		}
 	}

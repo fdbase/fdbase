@@ -28,8 +28,18 @@ import (
 const (
 	backupManifestFileName = "backup-manifest.json"
 	backupArchiveFormat    = "fdbase-backup/v1"
-	backupModePgDump       = "pg_dump"
-	backupModeLogical      = "logical_snapshot"
+
+	// BackupModePgDump indicates a full PostgreSQL pg_dump archive containing schema and row data.
+	BackupModePgDump = "pg_dump"
+	// BackupModeLogicalSnapshot indicates a metadata-only snapshot (schema & row counts; no row data).
+	BackupModeLogicalSnapshot = "logical_snapshot"
+	// BackupModeExternalPITR indicates PostgreSQL row backups are managed by an external PITR system
+	// (e.g. Pigsty pgBackRest / CloudNativePG) declared via ExternalDBBackup=true.
+	BackupModeExternalPITR = "external_pitr"
+
+	backupModePgDump       = BackupModePgDump
+	backupModeLogical      = BackupModeLogicalSnapshot
+	backupModeExternalPITR = BackupModeExternalPITR
 	maxBackupLabelLen      = 120
 	maxManifestEntryBytes  = 16 << 20 // 16 MiB
 )
@@ -50,6 +60,10 @@ type BackupConfig struct {
 	PgDumpBin string
 	// KeepLastN sets the default retention count when BackupOptions.KeepLastN <= 0 (0 = keep all).
 	KeepLastN int
+	// ExternalDBBackup declares that PostgreSQL backups are managed externally (e.g. Pigsty pgBackRest
+	// or CloudNativePG PITR). When true, RequireFullDump requests may succeed in external_pitr mode
+	// without a local pg_dump binary.
+	ExternalDBBackup bool
 	// Now optionally overrides time.Now for deterministic testing.
 	Now func() time.Time
 }
@@ -58,6 +72,12 @@ type BackupConfig struct {
 type BackupOptions struct {
 	Label     string `json:"label,omitempty"`
 	KeepLastN int    `json:"keep_last_n,omitempty"`
+	// RequireFullDump enforces a hard gate preventing silent fallback to metadata-only
+	// logical_snapshot (used by upgrade preflight). Requires either a successful pg_dump
+	// or an explicit external PITR declaration (ExternalDBBackup).
+	RequireFullDump bool `json:"require_full_dump,omitempty"`
+	// ExternalDBBackup overrides BackupConfig.ExternalDBBackup for this invocation when true.
+	ExternalDBBackup bool `json:"external_db_backup,omitempty"`
 }
 
 // BackupRecord stores metadata for one backup archive inside backup-manifest.json.
@@ -74,6 +94,12 @@ type BackupRecord struct {
 	PGMajorVersion int       `json:"pg_major_version,omitempty"`
 	DatabaseName   string    `json:"database_name,omitempty"`
 	CreatedAt      time.Time `json:"created_at"`
+}
+
+// IsFullBackup reports whether this backup record satisfies upgrade preflight safety
+// (either a real pg_dump archive or an attested external_pitr snapshot, never logical_snapshot).
+func (r BackupRecord) IsFullBackup() bool {
+	return r.Mode == BackupModePgDump || r.Mode == BackupModeExternalPITR
 }
 
 // BackupVerifyResult reports on-disk SHA-256 and archive integrity verification for a backup.
@@ -150,13 +176,14 @@ type backupArchiveManifest struct {
 // and non-destructive restore dry-runs under <DataDir>/backups.
 // It never reads or exports <DataDir>/.master.key and never decrypts Vault-encrypted columns.
 type BackupManager struct {
-	dataDir   string
-	backupDir string
-	pool      *pgxpool.Pool
-	directDSN string
-	pgDumpBin string
-	keepLastN int
-	now       func() time.Time
+	dataDir          string
+	backupDir        string
+	pool             *pgxpool.Pool
+	directDSN        string
+	pgDumpBin        string
+	keepLastN        int
+	externalDBBackup bool
+	now              func() time.Time
 
 	mu sync.Mutex
 }
@@ -190,14 +217,43 @@ func NewBackupManager(cfg BackupConfig) (*BackupManager, error) {
 	}
 
 	return &BackupManager{
-		dataDir:   absDataDir,
-		backupDir: backupDir,
-		pool:      cfg.Pool,
-		directDSN: strings.TrimSpace(cfg.DirectDSN),
-		pgDumpBin: pgDumpBin,
-		keepLastN: keepN,
-		now:       nowFn,
+		dataDir:          absDataDir,
+		backupDir:        backupDir,
+		pool:             cfg.Pool,
+		directDSN:        strings.TrimSpace(cfg.DirectDSN),
+		pgDumpBin:        pgDumpBin,
+		keepLastN:        keepN,
+		externalDBBackup: cfg.ExternalDBBackup,
+		now:              nowFn,
 	}, nil
+}
+
+// ExternalDBBackup reports whether external PostgreSQL PITR backup management was declared.
+func (m *BackupManager) ExternalDBBackup() bool {
+	if m == nil {
+		return false
+	}
+	return m.externalDBBackup
+}
+
+// CanCreateFullDump performs a read-only check of whether CreateBackup with RequireFullDump=true
+// can currently satisfy the hard backup gate (either via local pg_dump + DirectDSN or external PITR).
+func (m *BackupManager) CanCreateFullDump() (bool, string) {
+	if m == nil {
+		return false, "backup manager is nil"
+	}
+	if m.directDSN != "" {
+		if resolvedBin, err := exec.LookPath(m.pgDumpBin); err == nil && resolvedBin != "" {
+			return true, BackupModePgDump
+		}
+	}
+	if m.externalDBBackup {
+		return true, BackupModeExternalPITR
+	}
+	if m.directDSN == "" {
+		return false, "FDBASE_DATABASE_DIRECT_URL is not configured and FDBASE_EXTERNAL_DB_BACKUP is not enabled"
+	}
+	return false, fmt.Sprintf("%q binary not found in PATH and FDBASE_EXTERNAL_DB_BACKUP is not enabled", m.pgDumpBin)
 }
 
 // BackupDir returns the absolute path to <DataDir>/backups.
@@ -246,17 +302,42 @@ func (m *BackupManager) CreateBackup(ctx context.Context, opts BackupOptions) (B
 		}
 	}
 
-	// Prefer pg_dump when DirectDSN is configured and pg_dump binary is available on the host;
-	// otherwise keep the logical snapshot populated above.
+	// Prefer pg_dump when DirectDSN is configured and pg_dump binary is available on the host.
+	// When opts.RequireFullDump is true, NEVER fall back silently to metadata-only logical_snapshot:
+	// either pg_dump must succeed, or external PITR backup must be explicitly declared.
+	externalDeclared := opts.ExternalDBBackup || m.externalDBBackup
 	var dumpTempPath string
-	if m.directDSN != "" {
-		if resolvedBin, lookErr := exec.LookPath(m.pgDumpBin); lookErr == nil && resolvedBin != "" {
-			tmpDump, dumpErr := m.runPgDumpToTemp(ctx, resolvedBin)
-			if dumpErr == nil {
-				dumpTempPath = tmpDump
-				manifest.Mode = backupModePgDump
-				defer func() { _ = os.Remove(dumpTempPath) }()
-			}
+	var pgDumpErr error
+	var pgDumpMissingReason string
+
+	if m.directDSN == "" {
+		pgDumpMissingReason = "FDBASE_DATABASE_DIRECT_URL is not configured"
+	} else if resolvedBin, lookErr := exec.LookPath(m.pgDumpBin); lookErr != nil || resolvedBin == "" {
+		pgDumpMissingReason = fmt.Sprintf("%q binary not found in PATH (%v)", m.pgDumpBin, lookErr)
+	} else {
+		tmpDump, dumpErr := m.runPgDumpToTemp(ctx, resolvedBin)
+		if dumpErr == nil {
+			dumpTempPath = tmpDump
+			manifest.Mode = backupModePgDump
+			defer func() { _ = os.Remove(dumpTempPath) }()
+		} else {
+			pgDumpErr = dumpErr
+		}
+	}
+
+	if opts.RequireFullDump && manifest.Mode != backupModePgDump {
+		if externalDeclared && pgDumpErr == nil {
+			manifest.Mode = backupModeExternalPITR
+		} else if pgDumpErr != nil {
+			return BackupRecord{}, fmt.Errorf(
+				"%w: %v (logical_snapshot is rejected when require_full_dump=true; verify PostgreSQL 17 pg_dump connectivity or declare FDBASE_EXTERNAL_DB_BACKUP=true if backups are managed externally)",
+				ErrFullDumpRequired, pgDumpErr,
+			)
+		} else {
+			return BackupRecord{}, fmt.Errorf(
+				"%w: %s (metadata-only logical_snapshot cannot restore row data and is rejected when require_full_dump=true; install postgresql-client-17 and configure FDBASE_DATABASE_DIRECT_URL, or declare FDBASE_EXTERNAL_DB_BACKUP=true for external PITR)",
+				ErrFullDumpRequired, pgDumpMissingReason,
+			)
 		}
 	}
 
@@ -524,6 +605,8 @@ func (m *BackupManager) DryRunRestore(ctx context.Context, backupID string) (Bac
 	}
 	if manifest.Mode == backupModeLogical {
 		report.Warnings = append(report.Warnings, "backup was captured via logical_snapshot (schema & row counts); full row data restore requires pg_dump mode")
+	} else if manifest.Mode == backupModeExternalPITR {
+		report.Warnings = append(report.Warnings, "backup was recorded under external_pitr mode (schema metadata snapshot only); restore full row data via your external PostgreSQL PITR / pgBackRest system")
 	}
 
 	if m.pool != nil {

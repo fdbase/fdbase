@@ -189,11 +189,19 @@ func (s *Service) StopRoom(roomID string) StopRoomResult {
 
 // Module is the official Tier B in-process FDBase extension wrapper for mod-agent-rooms.
 type Module struct {
-	pool    *pgxpool.Pool
-	service *Service
+	pool          *pgxpool.Pool
+	migrationPool *pgxpool.Pool
+	service       *Service
 
 	mu      sync.RWMutex
 	started bool
+}
+
+// SetMigrationPool configures the Direct() PostgreSQL pool used by Init() for DDL migrations.
+func (m *Module) SetMigrationPool(directPool *pgxpool.Pool) {
+	if m != nil {
+		m.migrationPool = directPool
+	}
 }
 
 // NewModule constructs the official mod-agent-rooms Extension ready for internal/ext/registry.Registry.
@@ -276,12 +284,21 @@ func (m *Module) Manifest() *extsdk.Manifest {
 }
 
 // Init idempotently runs mod-agent-rooms PostgreSQL migrations (1 table: agent_profiles).
-func (m *Module) Init(ctx context.Context, _ map[string]any) error {
+func (m *Module) Init(ctx context.Context, cfg map[string]any) error {
 	if m == nil {
 		return fmt.Errorf("%w: agent-rooms module is nil", ErrInvalidInput)
 	}
-	if m.pool != nil {
-		if err := Migrate(ctx, m.pool); err != nil {
+	migPool := m.migrationPool
+	if migPool == nil {
+		if p, ok := cfg["direct_pool"].(*pgxpool.Pool); ok && p != nil {
+			migPool = p
+		}
+	}
+	if migPool == nil {
+		migPool = m.pool
+	}
+	if migPool != nil {
+		if err := Migrate(ctx, migPool); err != nil {
 			return err
 		}
 	}

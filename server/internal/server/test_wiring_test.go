@@ -100,6 +100,7 @@ type TestDeps struct {
 	SupportBundle       *coreops.SupportBundleService
 	GDPR                *coreops.GDPRService
 	Backups             *coreops.BackupManager
+	Updates             *coreops.UpdateService
 	HA                  *ha.ControlBus
 	Jobs                *platformjobs.WorkerPool
 	EventBus            drivers.EventBus
@@ -397,6 +398,7 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 			Dashboard:     dashboardSvc,
 			GDPR:          d.GDPR,
 			Backups:       d.Backups,
+			Updates:       d.Updates,
 			SupportBundle: d.SupportBundle,
 			Jobs:          d.Jobs,
 			HA:            d.HA,
@@ -420,6 +422,7 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 		Brand:        d.Brand,
 		GatewayProxy: gwProxyHandler,
 		Metrics:      d.Metrics,
+		Updates:      d.Updates,
 		HA:           d.HA,
 		EventBus:     d.EventBus,
 		HACallbacks: HACallbacks{

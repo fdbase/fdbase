@@ -1,6 +1,6 @@
 name: Desktop Release (Manual)
 
-# Strictly manual trigger ONLY — never auto-publish on push or tag.
+# Strictly manual trigger ONLY — never auto-publish on push or tag (AGENTS.md §4 hard rule).
 on:
   workflow_dispatch:
     inputs:
@@ -19,6 +19,16 @@ on:
         required: true
         default: false
         type: boolean
+      publish_release:
+        description: "Upload signed desktop installers, .blockmap & latest*.yml feeds to GitHub Release / R2 (requires sign=true)"
+        required: true
+        default: false
+        type: boolean
+      release_tag:
+        description: "Optional GitHub Release tag for upload (leave blank to use v<VERSION>)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -35,6 +45,8 @@ jobs:
       ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
     outputs:
       matrix: ${{ steps.resolve-matrix.outputs.matrix }}
+      version: ${{ steps.resolve-version.outputs.version }}
+      release_tag: ${{ steps.resolve-version.outputs.release_tag }}
     steps:
       - uses: actions/checkout@v7
 
@@ -45,6 +57,26 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+
+      - name: Resolve version & validate publish flags
+        id: resolve-version
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
+          INPUT_SIGN: ${{ inputs.sign }}
+          INPUT_PUBLISH: ${{ inputs.publish_release }}
+        run: |
+          set -euo pipefail
+          if [[ "${INPUT_PUBLISH}" == "true" && "${INPUT_SIGN}" != "true" ]]; then
+            echo "ERROR: publish_release=true requires sign=true so unsigned desktop builds are never published." >&2
+            exit 1
+          fi
+          VER="$(tr -d '[:space:]' < VERSION)"
+          TAG="${INPUT_TAG:-v${VER}}"
+          echo "version=${VER}" >> "${GITHUB_OUTPUT}"
+          echo "release_tag=${TAG}" >> "${GITHUB_OUTPUT}"
+
+      - name: Verify desktop & edge versions match root VERSION
+        run: bash scripts/sync-deploy-manifests.sh --check
 
       - name: Install desktop dependencies
         working-directory: desktop
@@ -74,9 +106,9 @@ jobs:
           import json, os
 
           all_targets = [
-              {"target": "macos", "os": "macos-14", "builder_args": "--mac --arm64 --x64"},
-              {"target": "windows", "os": "windows-latest", "builder_args": "--win --x64 --arm64"},
-              {"target": "linux", "os": "ubuntu-latest", "builder_args": "--linux --x64 --arm64"},
+              {"target": "macos", "os": "macos-14", "builder_args": "--mac --arm64 --x64", "edge_bin": "edge/target/release/fdbase-edge"},
+              {"target": "windows", "os": "windows-latest", "builder_args": "--win --x64 --arm64", "edge_bin": "edge/target/release/fdbase-edge.exe"},
+              {"target": "linux", "os": "ubuntu-latest", "builder_args": "--linux --x64 --arm64", "edge_bin": "edge/target/release/fdbase-edge"},
           ]
           selected = os.environ.get("TARGET_PLATFORM", "all").strip().lower()
           matrix = all_targets if selected == "all" else [t for t in all_targets if t["target"] == selected]
@@ -89,7 +121,7 @@ jobs:
           PY
 
   package:
-    name: Package Desktop (${{ matrix.target }})
+    name: Package Desktop + Rust fdbase-edge (${{ matrix.target }})
     needs: [gate]
     runs-on: ${{ matrix.os }}
     strategy:
@@ -98,6 +130,28 @@ jobs:
         include: ${{ fromJson(needs.gate.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v7
+
+      - name: Install Linux audio build libraries (ALSA / pkg-config)
+        if: ${{ matrix.target == 'linux' }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libasound2-dev pkg-config
+
+      - name: Setup Rust toolchain for fdbase-edge sidecar
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust edge workspace build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: edge
+
+      - name: Build native Rust fdbase-edge release sidecar
+        working-directory: edge
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --bin fdbase-edge
+          ls -lh "../${{ matrix.edge_bin }}"
 
       - uses: pnpm/action-setup@v6
         with:
@@ -140,6 +194,7 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
         run: |
           npx electron-builder --config electron-builder.yml ${{ matrix.builder_args }} --publish never
 
@@ -157,3 +212,61 @@ jobs:
             desktop/release/*.yml
           if-no-files-found: error
           retention-days: 14
+
+  publish:
+    name: Upload Signed Desktop Release & OTA Feeds
+    needs: [gate, package]
+    if: ${{ inputs.publish_release && inputs.sign }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download signed desktop artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: fdbase-desktop-*-signed
+          path: dist/desktop
+          merge-multiple: true
+
+      - name: Upload desktop installers, .blockmap & latest*.yml to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.gate.outputs.release_tag }}
+          files: |
+            dist/desktop/*.dmg
+            dist/desktop/*.zip
+            dist/desktop/*.exe
+            dist/desktop/*.AppImage
+            dist/desktop/*.deb
+            dist/desktop/*.blockmap
+            dist/desktop/*.yml
+
+      - name: Sync signed desktop OTA feed to Cloudflare R2 (when configured)
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.CF_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.CF_R2_SECRET_ACCESS_KEY }}
+          CF_R2_ENDPOINT: ${{ secrets.CF_R2_ENDPOINT }}
+          CF_R2_BUCKET: ${{ vars.CF_R2_BUCKET || 'fdbase-releases' }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${AWS_ACCESS_KEY_ID}" || -z "${AWS_SECRET_ACCESS_KEY}" || -z "${CF_R2_ENDPOINT}" ]]; then
+            echo "::notice::Cloudflare R2 credentials not configured; skipped desktop R2 OTA sync."
+            exit 0
+          fi
+
+          # Upload immutable installers and .blockmap files first.
+          aws s3 cp dist/desktop/ "s3://${CF_R2_BUCKET}/desktop/stable/" \
+            --recursive \
+            --exclude "*.yml" \
+            --endpoint-url "${CF_R2_ENDPOINT}" \
+            --cache-control "public, max-age=31536000, immutable"
+
+          # Upload mutable latest*.yml feed pointers last.
+          aws s3 cp dist/desktop/ "s3://${CF_R2_BUCKET}/desktop/stable/" \
+            --recursive \
+            --exclude "*" \
+            --include "*.yml" \
+            --endpoint-url "${CF_R2_ENDPOINT}" \
+            --cache-control "public, max-age=300, stale-while-revalidate=86400"

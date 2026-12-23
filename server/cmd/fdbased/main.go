@@ -46,6 +46,7 @@ import (
 	platformjobs "github.com/realchendahuang/fdbase/server/internal/platform/jobs"
 	platformmem "github.com/realchendahuang/fdbase/server/internal/platform/memory"
 	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
+	platformwebhooks "github.com/realchendahuang/fdbase/server/internal/platform/webhooks"
 	"github.com/realchendahuang/fdbase/server/internal/server"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
@@ -59,6 +60,8 @@ func main() {
 	dumpOpenAPI := flag.Bool("dump-openapi", false, "Print OpenAPI 3.1 JSON schema and exit")
 	showVersion := flag.Bool("version", false, "Print fdbased version and exit")
 	initDirs := flag.Bool("init-dirs", false, "Initialize standard data directories and permissions, then exit")
+	migrateCheck := flag.Bool("migrate-check", false, "Run read-only PostgreSQL 17 migration preflight checks, print JSON report, and exit")
+	migrateOnly := flag.Bool("migrate-only", false, "Run core, auth/jobs, and all 8 module migrations under global advisory lock, then exit")
 	dataDirFlag := flag.String("data-dir", "", "Override FDBASE_DATA_DIR")
 	flag.Parse()
 
@@ -70,6 +73,13 @@ func main() {
 	cfg := config.Load()
 	if strings.TrimSpace(*dataDirFlag) != "" {
 		cfg.DataDir = strings.TrimSpace(*dataDirFlag)
+	}
+
+	if *migrateCheck {
+		os.Exit(runMigrateCheckCLI(context.Background(), cfg, os.Stdout, os.Stderr))
+	}
+	if *migrateOnly {
+		os.Exit(runMigrateOnlyCLI(context.Background(), cfg, os.Stdout, os.Stderr))
 	}
 
 	if *initDirs {
@@ -152,8 +162,17 @@ func main() {
 
 	opsProbe.SetMigrating(true)
 	store, dbMgr, cleanupDB := initStore(ctx, cfg)
-	opsProbe.SetMigrating(false)
 	defer cleanupDB()
+
+	// Startup Schema Version Guard + serialized global-lock migrations (core + auth/jobs + all 8 modules).
+	if err := runAllMigrationsLocked(ctx, dbMgr.Direct()); err != nil {
+		if errors.Is(err, storage.ErrIncompatibleSchema) {
+			slog.Error("startup aborted by schema version guard", "version", config.Version, "error", err)
+		} else {
+			slog.Error("postgres migration failed", "error", err)
+		}
+		os.Exit(1)
+	}
 
 	opsProbe.RegisterReadiness("postgres", func(pCtx context.Context) drivers.CheckResult {
 		start := time.Now()
@@ -228,6 +247,7 @@ func main() {
 		dualLedgerSvc     *coreops.DualLedgerService
 		gdprSvc           *coreops.GDPRService
 		backupMgr         *coreops.BackupManager
+		updateSvc         *coreops.UpdateService
 		haBus             *platformha.ControlBus
 		jobPool           *platformjobs.WorkerPool
 		piRunner          *conversations.PiRPCRunner
@@ -363,14 +383,6 @@ func main() {
 
 	{
 		authSvc = auth.NewService(dbMgr.Pooled(), eventBus)
-		if err := auth.EnsureAuthChallengesSchema(ctx, dbMgr.Direct()); err != nil {
-			slog.Error("failed to initialize auth_challenges schema", "error", err)
-			os.Exit(1)
-		}
-		if err := auth.EnsureOIDCSchema(ctx, dbMgr.Direct()); err != nil {
-			slog.Error("failed to initialize oidc schema", "error", err)
-			os.Exit(1)
-		}
 		oidcSvc = auth.NewOIDCService(dbMgr.Pooled(), authSvc, vault)
 
 		gwStore, err = gateway.NewStore(dbMgr.Pooled(), vault)
@@ -472,10 +484,6 @@ func main() {
 			nodeID = "fdbase-node-local"
 		}
 
-		if err := platformjobs.EnsureSchema(ctx, dbMgr.Direct()); err != nil {
-			slog.Error("failed to initialize pg17 jobs schema", "error", err)
-			os.Exit(1)
-		}
 		jobPool, err = platformjobs.NewWorkerPool(platformjobs.WorkerPoolConfig{
 			Pool:       dbMgr.Pooled(),
 			DirectPool: dbMgr.Direct(),
@@ -558,6 +566,7 @@ func main() {
 			}
 		}
 		haPeers := platformha.NewPeerRegistry(nodeID, cfg.NodePeerURL, platformha.ParsePeers(cfg.ClusterPeers))
+		haPeers.SetSelfMeta(config.Version, cfg.DeployMode)
 		haBus, err = platformha.NewControlBus(platformha.BusConfig{
 			DirectPool:    dbMgr.Direct(),
 			NodeID:        nodeID,
@@ -778,6 +787,7 @@ func main() {
 			agentrooms.WithTurnExecutor(BuildAgentRoomsTurnExecutor(aiDeps)),
 			agentrooms.WithMessageObserver(BuildAgentRoomsSSEObserver(convHub)),
 		)
+		agentRoomsModule.SetMigrationPool(dbMgr.Direct())
 		if err := agentRoomsModule.Init(ctx, nil); err != nil {
 			slog.Error("failed to initialize mod-agent-rooms module", "error", err)
 			os.Exit(1)
@@ -801,6 +811,7 @@ func main() {
 			PublicURL:     cfg.PublicURL,
 		})
 		wfModule = workflows.NewModule(dbMgr.Pooled(), wfExecutor, eventBus)
+		wfModule.SetMigrationPool(dbMgr.Direct())
 		if err := wfModule.Init(ctx, nil); err != nil {
 			slog.Error("failed to initialize mod-workflows module", "error", err)
 			os.Exit(1)
@@ -815,6 +826,7 @@ func main() {
 		// Initialize built-in module #2: mod-projects
 		// Subscribes to vfs.file.upserted & kb.source.indexed for automatic stale marking.
 		projectsModule = projects.NewModule(dbMgr.Pooled(), eventBus)
+		projectsModule.SetMigrationPool(dbMgr.Direct())
 		if err := projectsModule.Init(ctx, nil); err != nil {
 			slog.Error("failed to initialize mod-projects module", "error", err)
 			os.Exit(1)
@@ -830,6 +842,7 @@ func main() {
 		allowLocalGit := parseEnvBool("FDBASE_GIT_ALLOW_LOCAL_FOR_TEST")
 		gitKBModule, err = gitkb.NewModule(gitkb.ServiceConfig{
 			Pool:              dbMgr.Pooled(),
+			DirectPool:        dbMgr.Direct(),
 			Vault:             vault,
 			DataDir:           cfg.DataDir,
 			EventBus:          eventBus,
@@ -840,6 +853,7 @@ func main() {
 			slog.Error("failed to construct mod-git-kb module", "error", err)
 			os.Exit(1)
 		}
+		gitKBModule.SetMigrationPool(dbMgr.Direct())
 		if err := gitKBModule.Init(ctx, nil); err != nil {
 			slog.Error("failed to initialize mod-git-kb module", "error", err)
 			os.Exit(1)
@@ -874,6 +888,7 @@ func main() {
 			meetingOpts = append(meetingOpts, meetings.WithASRClient(asrClient))
 		}
 		meetingsModule = meetings.NewModule(dbMgr.Pooled(), eventBus, meetingOpts...)
+		meetingsModule.SetMigrationPool(dbMgr.Direct())
 		if err := meetingsModule.Init(ctx, nil); err != nil {
 			slog.Error("failed to initialize mod-meetings module", "error", err)
 			os.Exit(1)
@@ -886,6 +901,7 @@ func main() {
 
 		// Initialize built-in module #6: mod-collab
 		collabModule = collab.NewModule(dbMgr.Pooled(), eventBus)
+		collabModule.SetMigrationPool(dbMgr.Direct())
 		if err := collabModule.Init(ctx, nil); err != nil {
 			slog.Error("failed to initialize mod-collab module", "error", err)
 			os.Exit(1)
@@ -898,9 +914,10 @@ func main() {
 
 		// Initialize built-in module #7: mod-cloud-assets
 		cloudAssetsModule = cloudassets.NewModule(cloudassets.ServiceConfig{
-			Pool:     dbMgr.Pooled(),
-			Vault:    vault,
-			EventBus: eventBus,
+			Pool:       dbMgr.Pooled(),
+			DirectPool: dbMgr.Direct(),
+			Vault:      vault,
+			EventBus:   eventBus,
 			OnFileSynced: func(sCtx context.Context, ev cloudassets.FileSyncedEvent) {
 				if jobPool == nil || strings.TrimSpace(ev.SpaceSlug) == "" || strings.TrimSpace(ev.RelPath) == "" {
 					return
@@ -921,6 +938,7 @@ func main() {
 				})
 			},
 		})
+		cloudAssetsModule.SetMigrationPool(dbMgr.Direct())
 		if err := cloudAssetsModule.Init(ctx, nil); err != nil {
 			slog.Error("failed to initialize mod-cloud-assets module", "error", err)
 			os.Exit(1)
@@ -944,6 +962,7 @@ func main() {
 			slog.Error("failed to construct mod-dev-studio module", "error", err)
 			os.Exit(1)
 		}
+		devStudioModule.SetMigrationPool(dbMgr.Direct())
 		if err := devStudioModule.Init(ctx, nil); err != nil {
 			slog.Error("failed to initialize mod-dev-studio module", "error", err)
 			os.Exit(1)
@@ -953,6 +972,9 @@ func main() {
 			os.Exit(1)
 		}
 		devStudioSvc = devStudioModule.Service()
+
+		// All core + auth/jobs + 8-module migrations & initializations are complete.
+		opsProbe.SetMigrating(false)
 
 		// Attach optional modules to the smart AI conversation & tool runtime (late binding, zero cross-module imports).
 		aiDeps.AttachModules(projectsSvc, meetingsSvc, wfSvc, devStudioSvc)
@@ -1002,14 +1024,74 @@ func main() {
 			backupDataDir = filepath.Dir(filepath.Clean(bDir))
 		}
 		backupMgr, err = coreops.NewBackupManager(coreops.BackupConfig{
-			DataDir:   backupDataDir,
-			Pool:      dbMgr.Pooled(),
-			DirectDSN: cfg.EffectiveDirectDatabaseURL(),
+			DataDir:          backupDataDir,
+			Pool:             dbMgr.Pooled(),
+			DirectDSN:        cfg.EffectiveDirectDatabaseURL(),
+			ExternalDBBackup: cfg.ExternalDBBackup,
 		})
 		if err != nil {
 			slog.Error("failed to initialize pg17 backup manager", "data_dir", backupDataDir, "error", err)
 			os.Exit(1)
 		}
+
+		// Subscribe outbound HMAC webhooks to all 5 system.update.* CloudEvents.
+		webhookSvc := platformwebhooks.NewService(platformwebhooks.Config{
+			Pool:                 dbMgr.Pooled(),
+			Vault:                vault,
+			AllowPrivateWebhooks: cfg.GatewayAllowPrivateLAN,
+			BlockedPorts:         blockedGatewayPorts,
+		})
+		if _, whErr := webhookSvc.SubscribeSystemUpdateEvents(eventBus); whErr != nil {
+			slog.Warn("failed to subscribe outbound webhooks to system update events", "error", whErr)
+		}
+
+		// Initialize & start FDBase UpdateService (zero-telemetry signed manifest poller, HA leader lock,
+		// multi-hop planner, offline .fdbpkg staging, channel card fan-out, and OEM socket IPC).
+		updateSvc, err = coreops.NewUpdateService(coreops.UpdateServiceConfig{
+			DataDir:            cfg.DataDir,
+			CurrentVersion:     config.Version,
+			Commit:             config.Commit,
+			BuildTime:          config.BuildTime,
+			ImageVariant:       config.ImageVariant,
+			DeployMode:         cfg.DeployMode,
+			BootID:             config.CurrentBootID(),
+			OfflineMode:        cfg.OfflineMode,
+			UpdateCheckEnabled: cfg.EffectiveUpdateCheckEnabled(),
+			ManifestURL:        cfg.UpdateManifestURL,
+			MirrorURL:          cfg.UpdateMirrorURL,
+			Channel:            cfg.UpdateChannel,
+			ExternalDBBackup:   cfg.ExternalDBBackup,
+			UpdaterSocketPath:  cfg.UpdaterSocketPath,
+			DirectPool:         dbMgr.Direct(),
+			ControlBus:         haBus,
+			Peers:              haPeers,
+			EventBus:           eventBus,
+			NoticeCallback: func(nCtx context.Context, notice coreops.SystemUpdateNotice) error {
+				if channelsSvc == nil {
+					return nil
+				}
+				_, _, bErr := channelsSvc.BroadcastSystemNoticeCard(nCtx, channels.SystemNotice{
+					NoticeKey:      notice.NoticeKey,
+					Kind:           notice.Kind,
+					Severity:       notice.Severity,
+					Title:          notice.Title,
+					Summary:        notice.Summary,
+					CurrentVersion: notice.CurrentVersion,
+					TargetVersion:  notice.TargetVersion,
+					DeployMode:     notice.DeployMode,
+					MigrationRisk:  notice.MigrationRisk,
+					Highlights:     notice.Highlights,
+					CVEIDs:         notice.CVEIDs,
+				})
+				return bErr
+			},
+		})
+		if err != nil {
+			slog.Error("failed to initialize system update service", "error", err)
+			os.Exit(1)
+		}
+		updateSvc.Start(ctx)
+		metricsCfg.UpdateMetrics = updateSvc
 
 		// Wire immediate revocation fan-out: DisableUser / AdminResetPassword / GDPR Erase -> EventBus(auth.revoked) ->
 		// revoke active RunTokens, close live SSE streams (Conversation + AuthEvents), wipe personal ComputeNode tokens,
@@ -1091,6 +1173,7 @@ func main() {
 		supportBundle:  supportBundleSvc,
 		gdprSvc:        gdprSvc,
 		backupMgr:      backupMgr,
+		updateSvc:      updateSvc,
 		haBus:          haBus,
 		jobPool:        jobPool,
 		eventBus:       eventBus,
@@ -1160,6 +1243,9 @@ func main() {
 	if stopSupervisor != nil {
 		stopSupervisor()
 	}
+	if updateSvc != nil {
+		updateSvc.Stop()
+	}
 	if wfModule != nil {
 		_ = wfModule.Stop(shutdownCtx)
 	}
@@ -1227,18 +1313,6 @@ func initStore(ctx context.Context, cfg config.Config) (storage.Store, *platform
 	if err := dbMgr.Ping(poolCtx); err != nil {
 		dbMgr.Close()
 		slog.Error("postgres ping failed", "error", err)
-		os.Exit(1)
-	}
-
-	if err := storage.Migrate(poolCtx, dbMgr.Direct()); err != nil {
-		dbMgr.Close()
-		slog.Error("postgres migration failed", "error", err)
-		os.Exit(1)
-	}
-
-	if err := storage.EnsureMonthlyPartitions(poolCtx, dbMgr.Direct(), time.Now().UTC()); err != nil {
-		dbMgr.Close()
-		slog.Error("postgres partition bootstrap failed", "error", err)
 		os.Exit(1)
 	}
 

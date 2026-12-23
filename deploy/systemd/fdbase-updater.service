@@ -1,0 +1,30 @@
+[Unit]
+Description=FDBase Privileged Updater Daemon (Ed25519 Verified A/B Atomic Switcher)
+Documentation=https://github.com/realchendahuang/fdbase/tree/main/docs
+Requires=fdbase-updater.socket
+After=network-online.target fdbase-updater.socket
+
+[Service]
+Type=simple
+User=root
+Group=root
+EnvironmentFile=-/etc/fdbase/fdbase.env
+ExecStart=/usr/local/bin/fdbase-updater --socket-activation --idle-timeout=30s
+TimeoutStartSec=30s
+TimeoutStopSec=120s
+KillMode=process
+
+# Strictly Scoped Privilege Separation (AGENTS.md §1):
+# - Authenticates caller peer via SO_PEERCRED (UID == 10001 / fdbased).
+# - Independently verifies Ed25519 signatures before extracting or switching releases.
+# - Drops privileges to UID/GID 10001 for pg_dump and `fdbased --migrate-only`.
+# - Never touches /var/lib/fdbase/.master.key or /etc/fdbase/fdbase.env.
+ProtectSystem=strict
+ReadWritePaths=/opt/fdbase /var/lib/fdbase/cache/updates /var/lib/fdbase/backups /etc/avahi/services
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+MemoryDenyWriteExecute=true

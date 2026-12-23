@@ -8,9 +8,34 @@ export interface HarnessStatus {
   error?: string;
 }
 
+export type UpdateChannel = "stable" | "beta" | "lts";
+
+export type DeployMode =
+  | "docker"
+  | "1panel"
+  | "casaos"
+  | "kubernetes"
+  | "helm"
+  | "systemd"
+  | "oem"
+  | "binary";
+
+export type MigrationRisk = "safe" | "backup_recommended" | "breaking";
+
+export type UpdateUrgency = "none" | "routine" | "recommended" | "immediate";
+
 export interface SystemInfo {
   name: string;
   version: string;
+  commit?: string;
+  build_time?: string;
+  image_variant?: "full" | "slim" | "native" | string;
+  deploy_mode?: DeployMode | string;
+  offline_mode?: boolean;
+  boot_id?: string;
+  update_check_enabled?: boolean;
+  update_channel?: UpdateChannel | string;
+  external_db_backup?: boolean;
   control_base: string;
   storage_backend: string;
   data_dir: string;
@@ -54,6 +79,8 @@ export interface CapabilitiesResponse {
   server_version?: string;
   api_version?: string;
   min_desktop_version?: string;
+  hard_block_below?: string;
+  desktop_update_feed_url?: string;
   ws_protocol_version?: number;
   setup_required?: boolean;
   setup_token_required?: boolean;
@@ -2625,11 +2652,19 @@ export interface UpsertOIDCProviderRequest {
 
 // --- P2: PG17 Backup, Integrity Verification & Dry-Run Restore ---
 
+export interface BackupCreateRequest {
+  label?: string;
+  keep_last_n?: number;
+  require_full_dump?: boolean;
+  external_db_backup?: boolean;
+}
+
 export interface BackupRecord {
   id: string;
   label?: string;
   filename?: string;
   format?: string;
+  mode?: "pg_dump" | "logical_snapshot" | "external_pitr" | string;
   sha256: string;
   size_bytes: number;
   table_count?: number;
@@ -2753,4 +2788,176 @@ export interface StopRoomTurnResponse {
   cancelled?: number;
   stopped?: boolean;
   message?: string;
+}
+
+// --- System Update, Release Control Plane & Offline .fdbpkg ---
+
+export interface SystemSecurityAdvisory {
+  id: string;
+  cve?: string;
+  cvss?: number;
+  severity: "info" | "low" | "medium" | "high" | "critical" | string;
+  urgency: UpdateUrgency | string;
+  affected_range?: string;
+  summary_zh?: string;
+  summary_en?: string;
+  url?: string;
+}
+
+export interface SystemReleaseNotes {
+  url?: string;
+  summary_zh?: string;
+  summary_en?: string;
+  highlights_zh?: string[];
+  highlights_en?: string[];
+  breaking_zh?: string[];
+  breaking_en?: string[];
+}
+
+export interface SystemUpgradeHop {
+  from: string;
+  to: string;
+  migration_risk: MigrationRisk | string;
+  mandatory: boolean;
+  reason_zh?: string;
+  reason_en?: string;
+}
+
+export interface SystemUpgradeCommand {
+  label: string;
+  command: string;
+  description?: string;
+}
+
+export interface ClusterPeerNode {
+  node_id: string;
+  peer_url?: string;
+  version?: string;
+  deploy_mode?: string;
+  status: string;
+  self: boolean;
+  last_seen: string;
+}
+
+export interface SystemUpdateStatus {
+  current_version: string;
+  commit?: string;
+  build_time?: string;
+  image_variant?: "full" | "slim" | "native" | string;
+  boot_id?: string;
+  deploy_mode: DeployMode | string;
+  offline_mode: boolean;
+  update_check_enabled: boolean;
+  external_db_backup?: boolean;
+  channel: UpdateChannel | string;
+  update_available: boolean;
+  latest_version?: string;
+  current_yanked: boolean;
+  yank_reason?: string;
+  urgency: UpdateUrgency | string;
+  migration_risk?: MigrationRisk | string;
+  banner_visible?: boolean;
+  snoozed_until?: string | null;
+  dismissed?: boolean;
+  manifest_seq?: number;
+  last_checked_at?: string | null;
+  last_success_at?: string | null;
+  last_error?: string;
+  last_source_url?: string;
+  cooldown_remaining_sec?: number;
+  updater_socket_ready?: boolean;
+  updater_available?: boolean;
+  advisories?: SystemSecurityAdvisory[];
+  release_notes?: SystemReleaseNotes | null;
+  hops?: SystemUpgradeHop[];
+  commands?: SystemUpgradeCommand[];
+  cluster_nodes?: ClusterPeerNode[];
+  ha_peers?: ClusterPeerNode[];
+}
+
+export interface SystemBackupReadiness {
+  ready: boolean;
+  mode?: string;
+  reason?: string;
+  external_db_backup: boolean;
+}
+
+export interface SystemUpgradePlan {
+  current_version: string;
+  channel: UpdateChannel | string;
+  target_version: string;
+  update_available: boolean;
+  current_yanked: boolean;
+  yank_reason?: string;
+  overall_risk: MigrationRisk | string;
+  backup_required: boolean;
+  urgency: UpdateUrgency | string;
+  deploy_mode: DeployMode | string;
+  image_variant?: string;
+  rollout_bucket?: number;
+  rollout_deferred?: boolean;
+  hops: SystemUpgradeHop[];
+  advisories?: SystemSecurityAdvisory[];
+  commands?: SystemUpgradeCommand[];
+  warnings?: string[];
+  backup_readiness?: SystemBackupReadiness;
+}
+
+export type SystemUpgradePhase =
+  | "preflight"
+  | "backup"
+  | "extract"
+  | "migrate"
+  | "switch"
+  | "restart"
+  | "watchdog"
+  | "completed"
+  | "rolled_back"
+  | "failed"
+  | string;
+
+export interface SystemUpgradeEvent {
+  id: string;
+  job_id: string;
+  phase: SystemUpgradePhase;
+  status: "running" | "ok" | "warn" | "failed" | "completed" | "rolled_back" | string;
+  target_version?: string;
+  from_version?: string;
+  message: string;
+  progress_pct: number;
+  timestamp: string;
+}
+
+export interface SystemUpgradeApplyRequest {
+  target_version: string;
+  bundle_path?: string;
+  skip_backup?: boolean;
+}
+
+export interface SystemUpgradeRollbackRequest {
+  reason?: string;
+}
+
+export interface SystemUpgradeJobResponse {
+  accepted: boolean;
+  job_id: string;
+  phase: string;
+  target_version?: string;
+  message?: string;
+}
+
+export interface OfflineBundleImportResult {
+  ok?: boolean;
+  version?: string;
+  staging_dir?: string;
+  staged_version?: string;
+  manifest_seq?: number;
+  extracted_files?: Record<string, string>;
+  total_bytes?: number;
+  manifest?: {
+    schema_version?: number;
+    seq?: number;
+    channels?: Record<string, { latest?: string; recommended?: string }>;
+  };
+  status?: SystemUpdateStatus;
 }

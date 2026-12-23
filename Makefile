@@ -1,7 +1,14 @@
-.PHONY: env-up dev-db dev-server dev-web build-server build-cli build-conformance build-plugins build-web build test-server check-arch check-web check doctor openapi conformance sync-deploy verify-deploy docker-up docker-down
+.PHONY: env-up dev-db dev-server dev-web build-server build-cli build-conformance build-updater build-plugins build-web build test-server check-arch check-web check doctor openapi conformance sync-deploy verify-deploy release yank docker-up docker-down
 
 VERSION ?= $(shell tr -d '[:space:]' < VERSION)
-GO_VERSION_LDFLAGS := -X github.com/realchendahuang/fdbase/server/internal/config.Version=$(VERSION)
+COMMIT ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
+BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+IMAGE_VARIANT ?= native
+GO_VERSION_LDFLAGS := \
+	-X github.com/realchendahuang/fdbase/server/internal/config.Version=$(VERSION) \
+	-X github.com/realchendahuang/fdbase/server/internal/config.Commit=$(COMMIT) \
+	-X github.com/realchendahuang/fdbase/server/internal/config.BuildTime=$(BUILD_TIME) \
+	-X github.com/realchendahuang/fdbase/server/internal/config.ImageVariant=$(IMAGE_VARIANT)
 
 env-up:
 	@if [ ! -f .env ]; then cp .env.example .env && echo "Created .env from .env.example"; fi
@@ -34,6 +41,14 @@ build-cli:
 build-conformance:
 	cd server && mkdir -p bin && CGO_ENABLED=0 go build -ldflags="-s -w $(GO_VERSION_LDFLAGS)" -o bin/fdbase-conformance ./cmd/fdbase-conformance
 
+build-updater:
+	@if [ -d server/cmd/fdbase-updater ]; then \
+		echo "Building server/cmd/fdbase-updater (v$(VERSION))..."; \
+		cd server && mkdir -p bin && CGO_ENABLED=0 go build -ldflags="-s -w $(GO_VERSION_LDFLAGS)" -o bin/fdbase-updater ./cmd/fdbase-updater; \
+	else \
+		echo "server/cmd/fdbase-updater not found; skipping build-updater."; \
+	fi
+
 build-plugins:
 	@if [ -d plugins/cmd/fdbase-channel-plugin ]; then \
 		echo "Building plugins/cmd/fdbase-channel-plugin (v$(VERSION))..."; \
@@ -45,7 +60,7 @@ build-plugins:
 build-web:
 	pnpm --dir web build
 
-build: build-web build-server build-cli build-conformance build-plugins
+build: build-web build-server build-cli build-conformance build-updater build-plugins
 
 test-server:
 	cd server && go vet ./... && go test -v ./...
@@ -99,14 +114,17 @@ verify-deploy:
 	docker compose -f deploy/compose/docker-compose.prod.yml --profile ha config -q; \
 	docker compose -f deploy/stores/1panel/docker-compose.yml config -q; \
 	docker compose -f deploy/stores/casaos/docker-compose.yml config -q; \
-	echo "==> [3/5] Checking shell scripts (bash -n & --dry-run)..."; \
+	echo "==> [3/5] Checking shell & release scripts (bash -n, node --check & --dry-run)..."; \
 	for s in $$(find deploy scripts -type f -name '*.sh' | sort); do \
 		bash -n "$$s"; \
 	done; \
+	if command -v node >/dev/null 2>&1; then \
+		node --check scripts/build-release-manifest.mjs; \
+	fi; \
 	bash deploy/systemd/install.sh --dry-run >/dev/null; \
 	bash deploy/oem/first-boot.sh --dry-run >/dev/null; \
 	echo "==> [4/5] Validating YAML syntax..."; \
-	YAML_FILES=".github/workflows/ci.yml .github/workflows/release.yml .github/workflows/desktop-release.yml docker-compose.yml deploy/compose/docker-compose.prod.yml deploy/compose/prometheus.yml deploy/stores/1panel/data.yml deploy/stores/1panel/docker-compose.yml deploy/stores/casaos/docker-compose.yml deploy/oem/cloud-init/user-data.yaml deploy/helm/fdbase/Chart.yaml deploy/helm/fdbase/values.yaml"; \
+	YAML_FILES=".github/workflows/ci.yml .github/workflows/release.yml .github/workflows/desktop-release.yml .github/workflows/yank-release.yml .github/workflows/manifest-heartbeat.yml docker-compose.yml deploy/compose/docker-compose.prod.yml deploy/compose/prometheus.yml deploy/stores/1panel/data.yml deploy/stores/1panel/docker-compose.yml deploy/stores/casaos/docker-compose.yml deploy/oem/cloud-init/user-data.yaml deploy/helm/fdbase/Chart.yaml deploy/helm/fdbase/values.yaml"; \
 	if python3 -c "import yaml" 2>/dev/null; then \
 		python3 -c 'import sys, yaml; [yaml.safe_load(open(p, encoding="utf-8")) for p in sys.argv[1:]]; print("YAML OK (" + str(len(sys.argv)-1) + " files)")' $$YAML_FILES; \
 	elif command -v ruby >/dev/null 2>&1; then \
@@ -124,6 +142,12 @@ verify-deploy:
 		python3 -c 'import glob, sys; files = sorted(glob.glob("deploy/helm/fdbase/templates/*")); assert len(files) >= 8, f"expected >=8 templates, got {len(files)}"; [None for f in files for txt in [open(f, encoding="utf-8").read()] if txt.count("{{") != txt.count("}}") and sys.exit(f"Unbalanced Helm braces in {f}")]; print(f"Helm static check OK ({len(files)} templates)")'; \
 	fi; \
 	echo "ALL DEPLOY VERIFICATION CHECKS PASSED."
+
+release:
+	@bash scripts/cut-release.sh release --version "$(VERSION)" $(if $(CHANNEL),--channel "$(CHANNEL)",) $(if $(DRY_RUN),--dry-run,) $(if $(SKIP_CHECK),--skip-check,) $(if $(TAG),--tag,) $(if $(PUSH),--push,)
+
+yank:
+	@bash scripts/cut-release.sh yank --version "$(VERSION)" --reason "$(REASON)" $(if $(SUPERSEDED_BY),--superseded-by "$(SUPERSEDED_BY)",) $(if $(DRY_RUN),--dry-run,)
 
 docker-up:
 	docker compose up -d --build

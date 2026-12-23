@@ -44,6 +44,10 @@ func runAdminCLI(ctx context.Context, args []string, stdin io.Reader, stdout, st
 			return 2
 		}
 		return runAdminEnablePasswordLogin(ctx, stdout, stderr)
+	case "schema-status":
+		return runAdminSchemaStatus(ctx, stdout, stderr)
+	case "preflight":
+		return runAdminPreflight(ctx, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "unknown admin subcommand: %s\n", args[0])
 		printAdminUsage(stderr)
@@ -58,11 +62,78 @@ Usage:
   fdbased admin reset-password (--username <user> | --owner) [--generate | --password-stdin] [--no-force-change] [--unlock]
   fdbased admin session revoke-all (--username <user> | --all)
   fdbased admin auth enable-password-login
+  fdbased admin schema-status
+  fdbased admin preflight
 
 Notes:
   - Connects directly to FDBASE_DATABASE_DIRECT_URL (or FDBASE_DATABASE_URL).
   - Broadcasts PG NOTIFY (auth_revoked) on FDBASE_CLUSTER_CHANNEL for instant live kickout without restarting fdbased.
   - Plaintext --password flags are intentionally disallowed to avoid process-list / shell-history leaks.`)
+}
+
+func openAdminDirectPGReadOnly(ctx context.Context) (*pgxpool.Pool, config.Config, error) {
+	cfg := config.Load()
+	dsn := cfg.EffectiveDirectDatabaseURL()
+	if strings.TrimSpace(dsn) == "" {
+		return nil, cfg, errors.New("FDBASE_DATABASE_DIRECT_URL or FDBASE_DATABASE_URL is required")
+	}
+	poolCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	pool, err := pgxpool.New(poolCtx, dsn)
+	if err != nil {
+		return nil, cfg, fmt.Errorf("connect postgres: %w", err)
+	}
+	if err := pool.Ping(poolCtx); err != nil {
+		pool.Close()
+		return nil, cfg, fmt.Errorf("ping postgres: %w", err)
+	}
+	return pool, cfg, nil
+}
+
+func runAdminSchemaStatus(ctx context.Context, stdout, stderr io.Writer) int {
+	pool, _, err := openAdminDirectPGReadOnly(ctx)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+	defer pool.Close()
+
+	opCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	report, err := storage.SchemaStatus(opCtx, pool)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: schema-status: %v\n", err)
+		return 1
+	}
+	b, _ := json.MarshalIndent(report, "", "  ")
+	_, _ = fmt.Fprintln(stdout, string(b))
+	return 0
+}
+
+func runAdminPreflight(ctx context.Context, stdout, stderr io.Writer) int {
+	pool, _, err := openAdminDirectPGReadOnly(ctx)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+	defer pool.Close()
+
+	opCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	report, err := storage.MigrateCheck(opCtx, pool, storage.MigrateCheckOptions{
+		CurrentVersion:        config.Version,
+		KnownModuleMigrations: knownBuiltinModuleMigrations(),
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "error: preflight: %v\n", err)
+		return 1
+	}
+	b, _ := json.MarshalIndent(report, "", "  ")
+	_, _ = fmt.Fprintln(stdout, string(b))
+	if !report.OK {
+		return 1
+	}
+	return 0
 }
 
 func openAdminPG(ctx context.Context) (*pgxpool.Pool, config.Config, error) {

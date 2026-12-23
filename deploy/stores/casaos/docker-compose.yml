@@ -70,6 +70,12 @@ services:
       FDBASE_REFINERY_URL: ${FDBASE_REFINERY_URL:-}
       FDBASE_REFINERY_ENGINE: ${FDBASE_REFINERY_ENGINE:-auto}
       FDBASE_REFINERY_API_KEY: ${FDBASE_REFINERY_API_KEY:-}
+      FDBASE_DEPLOY_MODE: ${FDBASE_DEPLOY_MODE:-casaos}
+      FDBASE_OFFLINE_MODE: ${FDBASE_OFFLINE_MODE:-false}
+      FDBASE_UPDATE_CHECK_ENABLED: ${FDBASE_UPDATE_CHECK_ENABLED:-true}
+      FDBASE_UPDATE_MANIFEST_URL: ${FDBASE_UPDATE_MANIFEST_URL:-}
+      FDBASE_UPDATE_CHANNEL: ${FDBASE_UPDATE_CHANNEL:-stable}
+      FDBASE_EXTERNAL_DB_BACKUP: ${FDBASE_EXTERNAL_DB_BACKUP:-false}
     volumes:
       - type: bind
         source: /DATA/AppData/fdbase/data
@@ -100,6 +106,14 @@ services:
           description:
             en_us: Allow non-local model providers to reach RFC1918/Tailnet private LAN gateways (default false)
             zh_cn: 允许非本地模型供应商访问内网私有推理网关（默认 false）
+        - container: FDBASE_OFFLINE_MODE
+          description:
+            en_us: Air-gapped offline mode (set true to guarantee zero outbound update checks)
+            zh_cn: 离线断网模式（设为 true 保证零外呼版本探查）
+        - container: FDBASE_UPDATE_CHANNEL
+          description:
+            en_us: Release update channel (stable, beta, or lts)
+            zh_cn: 版本更新通道（stable、beta 或 lts）
       ports:
         - container: "8080"
           description:

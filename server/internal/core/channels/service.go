@@ -180,6 +180,7 @@ type Service struct {
 	defaultThreads map[string]string
 	seenDeliveries map[string]time.Time
 	cardDeliveries map[string][]cardDeliveryRef
+	seenNotices    map[string]time.Time
 }
 
 // NewService constructs a unified channel Service and automatically binds itself as the frame handler
@@ -214,6 +215,7 @@ func NewService(cfg ServiceConfig) *Service {
 		defaultThreads:  make(map[string]string),
 		seenDeliveries:  make(map[string]time.Time),
 		cardDeliveries:  make(map[string][]cardDeliveryRef),
+		seenNotices:     make(map[string]time.Time),
 	}
 
 	s.hub.SetInboundHandler(s.handleReverseWSInbound)

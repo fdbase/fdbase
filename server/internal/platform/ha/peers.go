@@ -27,11 +27,13 @@ const (
 
 // PeerInfo describes a node known to the cluster peer registry (safe for sanitized admin APIs).
 type PeerInfo struct {
-	NodeID   string    `json:"node_id"`
-	PeerURL  string    `json:"peer_url,omitempty"`
-	Status   string    `json:"status"`
-	Self     bool      `json:"self"`
-	LastSeen time.Time `json:"last_seen"`
+	NodeID     string    `json:"node_id"`
+	PeerURL    string    `json:"peer_url,omitempty"`
+	Version    string    `json:"version,omitempty"`
+	DeployMode string    `json:"deploy_mode,omitempty"`
+	Status     string    `json:"status"`
+	Self       bool      `json:"self"`
+	LastSeen   time.Time `json:"last_seen"`
 }
 
 // PeerRegistry tracks this node's identity and reachable internal peer URLs for cross-node
@@ -132,8 +134,36 @@ func (r *PeerRegistry) SelfURL() string {
 	return r.selfURL
 }
 
+// SetSelfMeta updates the local node's advertised Version and DeployMode for HA rollout visibility.
+func (r *PeerRegistry) SetSelfMeta(version, deployMode string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	info := r.peers[r.selfID]
+	info.NodeID = r.selfID
+	info.Self = true
+	if info.Status == "" {
+		info.Status = "online"
+	}
+	if v := strings.TrimSpace(version); v != "" {
+		info.Version = v
+	}
+	if dm := strings.TrimSpace(deployMode); dm != "" {
+		info.DeployMode = dm
+	}
+	info.LastSeen = time.Now().UTC()
+	r.peers[r.selfID] = info
+}
+
 // UpsertPeer registers or refreshes a peer's internal URL and marks it online.
 func (r *PeerRegistry) UpsertPeer(nodeID, peerURL string) {
+	r.UpsertPeerMeta(nodeID, peerURL, "", "")
+}
+
+// UpsertPeerMeta registers or refreshes a peer's internal URL, version, and deploy mode.
+func (r *PeerRegistry) UpsertPeerMeta(nodeID, peerURL, version, deployMode string) {
 	if r == nil {
 		return
 	}
@@ -148,12 +178,23 @@ func (r *PeerRegistry) UpsertPeer(nodeID, peerURL string) {
 	if isSelf && normURL != "" {
 		r.selfURL = normURL
 	}
+	prev := r.peers[nodeID]
+	effVersion := strings.TrimSpace(version)
+	if effVersion == "" {
+		effVersion = prev.Version
+	}
+	effDeployMode := strings.TrimSpace(deployMode)
+	if effDeployMode == "" {
+		effDeployMode = prev.DeployMode
+	}
 	r.peers[nodeID] = PeerInfo{
-		NodeID:   nodeID,
-		PeerURL:  normURL,
-		Status:   "online",
-		Self:     isSelf,
-		LastSeen: time.Now().UTC(),
+		NodeID:     nodeID,
+		PeerURL:    normURL,
+		Version:    effVersion,
+		DeployMode: effDeployMode,
+		Status:     "online",
+		Self:       isSelf,
+		LastSeen:   time.Now().UTC(),
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -84,6 +85,7 @@ type ShellConfig struct {
 	Brand        *brand.Manager
 	GatewayProxy http.Handler
 	Metrics      *coreops.MetricsCollector
+	Updates      *coreops.UpdateService
 	HA           *ha.ControlBus
 	EventBus     drivers.EventBus
 	HACallbacks  HACallbacks
@@ -102,15 +104,24 @@ type HealthOutput struct {
 
 type SystemInfoOutput struct {
 	Body struct {
-		Name           string             `json:"name"`
-		Version        string             `json:"version"`
-		ControlBase    string             `json:"control_base"`
-		StorageBackend string             `json:"storage_backend"`
-		DataDir        string             `json:"data_dir"`
-		DatabaseSet    bool               `json:"database_configured"`
-		AuthEnabled    bool               `json:"auth_enabled"`
-		Harness        HarnessProbeStatus `json:"harness"`
-		Modules        []string           `json:"modules"`
+		Name               string             `json:"name"`
+		Version            string             `json:"version"`
+		Commit             string             `json:"commit"`
+		BuildTime          string             `json:"build_time"`
+		ImageVariant       string             `json:"image_variant"`
+		DeployMode         string             `json:"deploy_mode"`
+		OfflineMode        bool               `json:"offline_mode"`
+		BootID             string             `json:"boot_id"`
+		UpdateCheckEnabled bool               `json:"update_check_enabled"`
+		UpdateChannel      string             `json:"update_channel"`
+		ExternalDBBackup   bool               `json:"external_db_backup"`
+		ControlBase        string             `json:"control_base"`
+		StorageBackend     string             `json:"storage_backend"`
+		DataDir            string             `json:"data_dir"`
+		DatabaseSet        bool               `json:"database_configured"`
+		AuthEnabled        bool               `json:"auth_enabled"`
+		Harness            HarnessProbeStatus `json:"harness"`
+		Modules            []string           `json:"modules"`
 	}
 }
 
@@ -119,6 +130,8 @@ type CapabilitiesOutput struct {
 		ServerVersion        string   `json:"server_version"`
 		APIVersion           string   `json:"api_version"`
 		MinDesktopVersion    string   `json:"min_desktop_version"`
+		HardBlockBelow       string   `json:"hard_block_below,omitempty"`
+		DesktopUpdateFeedURL string   `json:"desktop_update_feed_url,omitempty"`
 		WSProtocolVersion    int      `json:"ws_protocol_version"`
 		SetupRequired        bool     `json:"setup_required"`
 		SetupTokenRequired   bool     `json:"setup_token_required"`
@@ -156,6 +169,7 @@ func NewRouter(cfg ShellConfig, registrars ...httpx.RouteRegistrar) (chi.Router,
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
 	r.Use(middleware.Recoverer)
+	r.Use(bootIDMiddleware())
 	r.Use(httpx.CaptureRequestMeta(cfg.Config.TrustedProxies, cfg.Config.PublicURL))
 	if cfg.Metrics != nil {
 		r.Use(cfg.Metrics.MiddlewareWithPattern(chiRoutePattern))
@@ -180,6 +194,7 @@ func NewRouter(cfg ShellConfig, registrars ...httpx.RouteRegistrar) (chi.Router,
 	// L1 observability probes & Prometheus /metrics (no 60s timeout or cookie auth gate).
 	r.Get("/api/v1/healthz", ops.HealthzHandler())
 	r.Get("/api/v1/readyz", ops.ReadyzHandler())
+	r.Get("/api/v1/desktop/releases/{filename}", desktopReleaseProxyHandler(cfg.Config))
 	if cfg.Metrics != nil {
 		r.Handle("/metrics", cfg.Metrics.Handler())
 	} else {
@@ -378,6 +393,21 @@ func registerSystemRoutes(api huma.API, cfg ShellConfig, probe func(context.Cont
 		out.Body.ServerVersion = config.Version
 		out.Body.APIVersion = "v1"
 		out.Body.MinDesktopVersion = "0.2.0"
+		if cfg.Updates != nil {
+			if dynMin, dynHardBlock, _ := cfg.Updates.DesktopCompat(); dynMin != "" || dynHardBlock != "" {
+				if dynMin != "" {
+					out.Body.MinDesktopVersion = dynMin
+				}
+				out.Body.HardBlockBelow = dynHardBlock
+			}
+		}
+		if hasCachedDesktopReleases(cfg.Config) {
+			origin := strings.TrimRight(httpx.MetaFromContext(ctx).Origin, "/")
+			if origin == "" {
+				origin = strings.TrimRight(strings.TrimSpace(cfg.Config.PublicURL), "/")
+			}
+			out.Body.DesktopUpdateFeedURL = origin + "/api/v1/desktop/releases"
+		}
 		out.Body.WSProtocolVersion = 1
 		out.Body.SetupTokenRequired = strings.TrimSpace(cfg.Config.SetupToken) != ""
 		out.Body.PasswordLoginEnabled = true
@@ -402,6 +432,7 @@ func registerSystemRoutes(api huma.API, cfg ShellConfig, probe func(context.Cont
 			"desktop_local_sync",
 			"desktop_bearer_token",
 			"web_session_ticket",
+			"system_updates",
 		}
 		return out, nil
 	})
@@ -416,9 +447,34 @@ func registerSystemRoutes(api huma.API, cfg ShellConfig, probe func(context.Cont
 		if _, err := httpx.RequireAdminOrOwner(ctx, cfg.Auth); err != nil {
 			return nil, err
 		}
+		deployMode := strings.TrimSpace(cfg.Config.DeployMode)
+		if deployMode == "" {
+			deployMode = config.DetectDeployMode()
+		}
+		updateChannel := strings.TrimSpace(cfg.Config.UpdateChannel)
+		if updateChannel == "" {
+			updateChannel = config.DefaultUpdateChannel
+		}
+		updateCheckEnabled := cfg.Config.EffectiveUpdateCheckEnabled()
+		if cfg.Updates != nil {
+			st := cfg.Updates.Status(ctx)
+			if st.Channel != "" {
+				updateChannel = st.Channel
+			}
+			updateCheckEnabled = st.UpdateCheckEnabled
+		}
 		out := &SystemInfoOutput{}
 		out.Body.Name = "FDBase"
 		out.Body.Version = config.Version
+		out.Body.Commit = config.Commit
+		out.Body.BuildTime = config.BuildTime
+		out.Body.ImageVariant = config.ImageVariant
+		out.Body.DeployMode = deployMode
+		out.Body.OfflineMode = cfg.Config.OfflineMode
+		out.Body.BootID = config.CurrentBootID()
+		out.Body.UpdateCheckEnabled = updateCheckEnabled
+		out.Body.UpdateChannel = updateChannel
+		out.Body.ExternalDBBackup = cfg.Config.ExternalDBBackup
 		out.Body.ControlBase = "go-chi-huma"
 		if cfg.Store != nil {
 			out.Body.StorageBackend = cfg.Store.BackendName()
@@ -515,6 +571,123 @@ func registerSystemRoutes(api huma.API, cfg ShellConfig, probe func(context.Cont
 		}
 		return out, nil
 	})
+
+	api.OpenAPI().AddOperation(&huma.Operation{
+		OperationID: "get-desktop-release-artifact",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/desktop/releases/{filename}",
+		Summary:     "Serve cached signed desktop release feed files (.yml, .blockmap, installers) for enterprise intranet auto-update",
+		Tags:        []string{"System"},
+		Parameters: []*huma.Param{
+			{Name: "filename", In: "path", Required: true, Schema: &huma.Schema{Type: huma.TypeString}},
+		},
+		Responses: map[string]*huma.Response{
+			"200": {Description: "Cached signed desktop release file"},
+			"400": {Description: "Invalid filename"},
+			"404": {Description: "Desktop release artifact not found"},
+		},
+	})
+}
+
+var desktopReleaseFilenameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,254}$`)
+
+func bootIDMiddleware() func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/api/") {
+				if bid := config.CurrentBootID(); bid != "" {
+					w.Header().Set("X-FDBase-Boot-Id", bid)
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+func desktopReleasesCacheDir(cfg config.Config) string {
+	if strings.TrimSpace(cfg.DataDir) == "" {
+		return ""
+	}
+	return filepath.Join(cfg.EffectiveUpdatesCacheDir(), "desktop")
+}
+
+func hasCachedDesktopReleases(cfg config.Config) bool {
+	dir := desktopReleasesCacheDir(cfg)
+	if dir == "" {
+		return false
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || strings.HasPrefix(name, ".") || !validateDesktopReleaseFilename(name) {
+			continue
+		}
+		if info, statErr := os.Lstat(filepath.Join(dir, name)); statErr == nil && info.Mode().IsRegular() {
+			return true
+		}
+	}
+	return false
+}
+
+func validateDesktopReleaseFilename(name string) bool {
+	if name == "" || len(name) > 255 {
+		return false
+	}
+	if strings.Contains(name, "/") || strings.Contains(name, "\\") || strings.Contains(name, "..") || strings.ContainsRune(name, '\x00') {
+		return false
+	}
+	if filepath.Base(name) != name {
+		return false
+	}
+	return desktopReleaseFilenameRe.MatchString(name)
+}
+
+func desktopReleaseProxyHandler(cfg config.Config) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		filename := chi.URLParam(req, "filename")
+		if !validateDesktopReleaseFilename(filename) {
+			httpx.WriteJSONStatusError(w, http.StatusBadRequest, "invalid desktop release filename")
+			return
+		}
+		dir := desktopReleasesCacheDir(cfg)
+		if dir == "" {
+			httpx.WriteJSONStatusError(w, http.StatusNotFound, "desktop release artifact not found")
+			return
+		}
+		absDir, err := filepath.Abs(dir)
+		if err != nil {
+			httpx.WriteJSONStatusError(w, http.StatusNotFound, "desktop release artifact not found")
+			return
+		}
+		target := filepath.Join(absDir, filename)
+		absTarget, err := filepath.Abs(target)
+		if err != nil {
+			httpx.WriteJSONStatusError(w, http.StatusNotFound, "desktop release artifact not found")
+			return
+		}
+		rel, err := filepath.Rel(absDir, absTarget)
+		if err != nil || rel != filename {
+			httpx.WriteJSONStatusError(w, http.StatusBadRequest, "invalid desktop release filename")
+			return
+		}
+		info, err := os.Lstat(absTarget)
+		if err != nil || !info.Mode().IsRegular() {
+			httpx.WriteJSONStatusError(w, http.StatusNotFound, "desktop release artifact not found")
+			return
+		}
+
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		lower := strings.ToLower(filename)
+		if strings.HasSuffix(lower, ".yml") || strings.HasSuffix(lower, ".yaml") {
+			w.Header().Set("Cache-Control", "public, max-age=300")
+		} else {
+			w.Header().Set("Cache-Control", "public, max-age=86400")
+		}
+		http.ServeFile(w, req, absTarget)
+	}
 }
 
 func bindHAControlHandlers(cfg ShellConfig) {

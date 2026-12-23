@@ -1,0 +1,140 @@
+name: Ops — Yank Release (30s Kill-Switch)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "SemVer to yank (without leading v, e.g. 0.4.0)"
+        required: true
+        type: string
+      reason:
+        description: "Clear human-readable reason for yanking this release"
+        required: true
+        type: string
+      superseded_by:
+        description: "Optional safe fallback version (leave blank to auto-select previous non-yanked)"
+        required: false
+        default: ""
+        type: string
+      dry_run:
+        description: "Simulate yank & verify signature without publishing"
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-manifest-control-plane
+  cancel-in-progress: false
+
+jobs:
+  yank:
+    name: Yank v${{ inputs.version }} & Republish Signed Manifest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Fetch current manifest.json
+        run: |
+          set -euo pipefail
+          mkdir -p dist/prev
+          if curl -fsSL -H "Accept: application/json" "https://fdbase.com/releases/manifest.json" -o dist/prev/manifest.json 2>/dev/null; then
+            if python3 -c 'import json; d=json.load(open("dist/prev/manifest.json")); assert d.get("schema_version")==1' 2>/dev/null; then
+              echo "Loaded manifest from fdbase.com/releases/manifest.json"
+              exit 0
+            fi
+          fi
+          rm -f dist/prev/manifest.json
+          curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/releases/download/release-manifest/manifest.json" -o dist/prev/manifest.json
+          echo "Loaded manifest from GitHub release-manifest tag"
+
+      - name: Mark release yanked, roll back channel pointer, increment seq & re-sign
+        env:
+          TARGET_VERSION: ${{ inputs.version }}
+          YANK_REASON: ${{ inputs.reason }}
+          SUPERSEDED_BY: ${{ inputs.superseded_by }}
+          FDBASE_RELEASE_ED25519_KEY: ${{ secrets.FDBASE_RELEASE_ED25519_KEY }}
+          FDBASE_RELEASE_ED25519_PUB: ${{ vars.FDBASE_RELEASE_ED25519_PUB || '' }}
+          FDBASE_RELEASE_KEY_ID: ${{ vars.FDBASE_RELEASE_KEY_ID || 'fdbase-rel-2026-q1' }}
+        run: |
+          set -euo pipefail
+          EXTRA_ARGS=()
+          if [[ -n "${SUPERSEDED_BY}" ]]; then
+            EXTRA_ARGS+=(--superseded-by "${SUPERSEDED_BY}")
+          fi
+          node scripts/build-release-manifest.mjs yank \
+            --existing dist/prev/manifest.json \
+            --version "${TARGET_VERSION}" \
+            --reason "${YANK_REASON}" \
+            "${EXTRA_ARGS[@]}" \
+            --key-id "${FDBASE_RELEASE_KEY_ID}" \
+            --out-dir dist/manifest
+
+          VERIFY_ARGS=(--manifest dist/manifest/manifest.json --sig dist/manifest/manifest.json.sig)
+          if [[ -n "${FDBASE_RELEASE_ED25519_PUB}" ]]; then
+            VERIFY_ARGS+=(--public-key "${FDBASE_RELEASE_ED25519_PUB}")
+          fi
+          node scripts/build-release-manifest.mjs verify "${VERIFY_ARGS[@]}"
+
+      - name: Upload yanked manifest audit artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fdbase-yank-${{ inputs.version }}
+          path: |
+            dist/manifest/manifest.json
+            dist/manifest/manifest.json.sig
+            dist/manifest/atom.xml
+            dist/manifest/security-atom.xml
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Publish yanked manifest to Cloudflare R2 & purge edge cache
+        if: ${{ !inputs.dry_run }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.CF_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.CF_R2_SECRET_ACCESS_KEY }}
+          CF_R2_ENDPOINT: ${{ secrets.CF_R2_ENDPOINT }}
+          CF_R2_BUCKET: ${{ vars.CF_R2_BUCKET || 'fdbase-releases' }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_ZONE_ID: ${{ secrets.CF_ZONE_ID }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${AWS_ACCESS_KEY_ID}" || -z "${AWS_SECRET_ACCESS_KEY}" || -z "${CF_R2_ENDPOINT}" ]]; then
+            echo "::notice::Cloudflare R2 credentials not configured; skipping R2 publish."
+            exit 0
+          fi
+
+          for f in atom.xml security-atom.xml manifest.json manifest.json.sig; do
+            if [[ -f "dist/manifest/${f}" ]]; then
+              aws s3 cp "dist/manifest/${f}" "s3://${CF_R2_BUCKET}/${f}" \
+                --endpoint-url "${CF_R2_ENDPOINT}" \
+                --cache-control "public, max-age=300, stale-while-revalidate=86400"
+            fi
+          done
+
+          if [[ -n "${CF_API_TOKEN}" && -n "${CF_ZONE_ID}" ]]; then
+            curl -fsS -X POST "https://api.cloudflare.com/client/v4/zones/${CF_ZONE_ID}/purge_cache" \
+              -H "Authorization: Bearer ${CF_API_TOKEN}" \
+              -H "Content-Type: application/json" \
+              --data '{"files":["https://fdbase.com/releases/manifest.json","https://fdbase.com/releases/manifest.json.sig","https://fdbase.com/releases/atom.xml","https://fdbase.com/releases/security-atom.xml"]}' >/dev/null
+            echo "Purged Cloudflare edge cache for yanked release."
+          fi
+
+      - name: Mirror yanked manifest to GitHub Release tag (release-manifest)
+        if: ${{ !inputs.dry_run }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: release-manifest
+          name: FDBase Release Control Plane Manifest
+          body: "Yanked v${{ inputs.version }}: ${{ inputs.reason }}"
+          files: |
+            dist/manifest/manifest.json
+            dist/manifest/manifest.json.sig
+            dist/manifest/atom.xml
+            dist/manifest/security-atom.xml

@@ -23,6 +23,14 @@ func clearConfigEnv(t *testing.T) {
 		"FDBASE_GATEWAY_ALLOW_PRIVATE_LAN",
 		"FDBASE_ACP_ALLOWED_BINS",
 		"FDBASE_CATALOG_REFRESH_URL",
+		"FDBASE_DEPLOY_MODE",
+		"FDBASE_OFFLINE_MODE",
+		"FDBASE_UPDATE_CHECK_ENABLED",
+		"FDBASE_UPDATE_MANIFEST_URL",
+		"FDBASE_UPDATE_MIRROR_URL",
+		"FDBASE_UPDATE_CHANNEL",
+		"FDBASE_EXTERNAL_DB_BACKUP",
+		"FDBASE_UPDATER_SOCKET",
 	}
 	for _, k := range keys {
 		t.Setenv(k, "")
@@ -59,6 +67,24 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if cfg.EffectiveDirectDatabaseURL() != "" {
 		t.Fatalf("expected empty EffectiveDirectDatabaseURL, got %q", cfg.EffectiveDirectDatabaseURL())
+	}
+	if cfg.OfflineMode {
+		t.Fatalf("expected default OfflineMode false")
+	}
+	if !cfg.UpdateCheckEnabled || !cfg.EffectiveUpdateCheckEnabled() {
+		t.Fatalf("expected default UpdateCheckEnabled true")
+	}
+	if cfg.UpdateManifestURL != DefaultUpdateManifestURL {
+		t.Fatalf("expected default UpdateManifestURL %q, got %q", DefaultUpdateManifestURL, cfg.UpdateManifestURL)
+	}
+	if cfg.UpdateChannel != DefaultUpdateChannel {
+		t.Fatalf("expected default UpdateChannel %q, got %q", DefaultUpdateChannel, cfg.UpdateChannel)
+	}
+	if cfg.UpdaterSocketPath != DefaultUpdaterSocketPath {
+		t.Fatalf("expected default UpdaterSocketPath %q, got %q", DefaultUpdaterSocketPath, cfg.UpdaterSocketPath)
+	}
+	if cfg.ExternalDBBackup {
+		t.Fatalf("expected default ExternalDBBackup false")
 	}
 }
 
@@ -146,5 +172,126 @@ func TestEnsureDataDirs(t *testing.T) {
 		if !info.IsDir() {
 			t.Fatalf("expected %s to be a directory", sub)
 		}
+		if sub == "cache/updates" {
+			if perm := info.Mode().Perm(); perm != 0o750 {
+				t.Fatalf("expected cache/updates perm 0750, got %04o", perm)
+			}
+		}
+	}
+}
+
+func TestBootIDAndBuildMetadata(t *testing.T) {
+	if len(BootID) != 36 || BootID != CurrentBootID() {
+		t.Fatalf("expected valid UUIDv4 BootID, got %q", BootID)
+	}
+	if Commit == "" {
+		t.Fatalf("expected non-empty default Commit")
+	}
+	if ImageVariant == "" {
+		t.Fatalf("expected non-empty default ImageVariant")
+	}
+}
+
+func TestDetectDeployModePrecedence(t *testing.T) {
+	noFiles := func(string) bool { return false }
+	noEnv := func(string) string { return "" }
+
+	// Explicit override wins over everything
+	mode := detectDeployMode(
+		func(k string) string {
+			if k == "FDBASE_DEPLOY_MODE" {
+				return "1Panel"
+			}
+			if k == "KUBERNETES_SERVICE_HOST" {
+				return "10.96.0.1"
+			}
+			return ""
+		},
+		func(p string) bool { return p == "/.dockerenv" },
+	)
+	if mode != DeployMode1Panel {
+		t.Fatalf("expected override 1panel, got %q", mode)
+	}
+
+	// Kubernetes detection
+	mode = detectDeployMode(
+		func(k string) string {
+			if k == "KUBERNETES_SERVICE_HOST" {
+				return "10.96.0.1"
+			}
+			return ""
+		},
+		func(p string) bool { return p == "/.dockerenv" },
+	)
+	if mode != DeployModeKubernetes {
+		t.Fatalf("expected kubernetes, got %q", mode)
+	}
+
+	// Docker detection
+	mode = detectDeployMode(noEnv, func(p string) bool { return p == "/.dockerenv" })
+	if mode != DeployModeDocker {
+		t.Fatalf("expected docker, got %q", mode)
+	}
+
+	// OEM detection via appliance.json, oem-brand.json, or .first-boot-done
+	for _, marker := range []string{"/etc/fdbase/appliance.json", "/etc/fdbase/oem-brand.json", "/var/lib/fdbase/.first-boot-done"} {
+		m := detectDeployMode(noEnv, func(p string) bool { return p == marker })
+		if m != DeployModeOEM {
+			t.Fatalf("expected oem for marker %s, got %q", marker, m)
+		}
+	}
+
+	// systemd detection
+	mode = detectDeployMode(func(k string) string {
+		if k == "INVOCATION_ID" {
+			return "abc123"
+		}
+		return ""
+	}, noFiles)
+	if mode != DeployModeSystemd {
+		t.Fatalf("expected systemd, got %q", mode)
+	}
+
+	// Fallback binary
+	if m := detectDeployMode(noEnv, noFiles); m != DeployModeBinary {
+		t.Fatalf("expected binary fallback, got %q", m)
+	}
+}
+
+func TestLoadUpdateAndOfflineSettings(t *testing.T) {
+	clearConfigEnv(t)
+	t.Setenv("FDBASE_DEPLOY_MODE", "oem")
+	t.Setenv("FDBASE_OFFLINE_MODE", "true")
+	t.Setenv("FDBASE_UPDATE_CHECK_ENABLED", "true")
+	t.Setenv("FDBASE_UPDATE_MANIFEST_URL", "https://mirror.corp.local/releases/manifest.json")
+	t.Setenv("FDBASE_UPDATE_MIRROR_URL", "https://cn-releases.fdbase.com/releases/manifest.json")
+	t.Setenv("FDBASE_UPDATE_CHANNEL", "lts")
+	t.Setenv("FDBASE_EXTERNAL_DB_BACKUP", "1")
+	t.Setenv("FDBASE_UPDATER_SOCKET", "/tmp/custom-updater.sock")
+
+	cfg := Load()
+	if cfg.DeployMode != DeployModeOEM {
+		t.Fatalf("expected DeployMode oem, got %q", cfg.DeployMode)
+	}
+	if !cfg.OfflineMode {
+		t.Fatalf("expected OfflineMode true")
+	}
+	if cfg.EffectiveUpdateCheckEnabled() {
+		t.Fatalf("expected EffectiveUpdateCheckEnabled false when OfflineMode=true")
+	}
+	if cfg.UpdateManifestURL != "https://mirror.corp.local/releases/manifest.json" {
+		t.Fatalf("unexpected UpdateManifestURL: %q", cfg.UpdateManifestURL)
+	}
+	if cfg.UpdateMirrorURL != "https://cn-releases.fdbase.com/releases/manifest.json" {
+		t.Fatalf("unexpected UpdateMirrorURL: %q", cfg.UpdateMirrorURL)
+	}
+	if cfg.UpdateChannel != "lts" {
+		t.Fatalf("unexpected UpdateChannel: %q", cfg.UpdateChannel)
+	}
+	if !cfg.ExternalDBBackup {
+		t.Fatalf("expected ExternalDBBackup true")
+	}
+	if cfg.UpdaterSocketPath != "/tmp/custom-updater.sock" {
+		t.Fatalf("unexpected UpdaterSocketPath: %q", cfg.UpdaterSocketPath)
 	}
 }

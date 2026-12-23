@@ -1,0 +1,136 @@
+name: Ops — Manifest Anti-Freeze Heartbeat
+
+on:
+  schedule:
+    # Weekly Monday 04:00 UTC to keep expires_at (+30d) fresh against freeze attacks.
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      ttl_days:
+        description: "New manifest validity window in days"
+        required: true
+        default: "30"
+        type: string
+      dry_run:
+        description: "Simulate heartbeat renewal without publishing"
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-manifest-control-plane
+  cancel-in-progress: false
+
+jobs:
+  heartbeat:
+    name: Refresh Manifest expires_at & Re-sign
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Fetch existing manifest.json
+        id: fetch
+        run: |
+          set -euo pipefail
+          mkdir -p dist/prev
+          if curl -fsSL -H "Accept: application/json" "https://fdbase.com/releases/manifest.json" -o dist/prev/manifest.json 2>/dev/null; then
+            if python3 -c 'import json; d=json.load(open("dist/prev/manifest.json")); assert d.get("schema_version")==1' 2>/dev/null; then
+              echo "found=true" >> "${GITHUB_OUTPUT}"
+              echo "Loaded manifest from fdbase.com/releases/manifest.json"
+              exit 0
+            fi
+          fi
+          rm -f dist/prev/manifest.json
+          if curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/releases/download/release-manifest/manifest.json" -o dist/prev/manifest.json 2>/dev/null; then
+            echo "found=true" >> "${GITHUB_OUTPUT}"
+            echo "Loaded manifest from GitHub release-manifest tag"
+            exit 0
+          fi
+          rm -f dist/prev/manifest.json
+          echo "found=false" >> "${GITHUB_OUTPUT}"
+          echo "::notice::No published release manifest exists yet; skipping heartbeat until first release."
+
+      - name: Renew expires_at (+ttl_days), increment seq & re-sign
+        if: ${{ steps.fetch.outputs.found == 'true' }}
+        env:
+          TTL_DAYS: ${{ inputs.ttl_days || '30' }}
+          FDBASE_RELEASE_ED25519_KEY: ${{ secrets.FDBASE_RELEASE_ED25519_KEY }}
+          FDBASE_RELEASE_ED25519_PUB: ${{ vars.FDBASE_RELEASE_ED25519_PUB || '' }}
+          FDBASE_RELEASE_KEY_ID: ${{ vars.FDBASE_RELEASE_KEY_ID || 'fdbase-rel-2026-q1' }}
+        run: |
+          set -euo pipefail
+          node scripts/build-release-manifest.mjs heartbeat \
+            --existing dist/prev/manifest.json \
+            --ttl-days "${TTL_DAYS}" \
+            --key-id "${FDBASE_RELEASE_KEY_ID}" \
+            --out-dir dist/manifest
+
+          VERIFY_ARGS=(--manifest dist/manifest/manifest.json --sig dist/manifest/manifest.json.sig)
+          if [[ -n "${FDBASE_RELEASE_ED25519_PUB}" ]]; then
+            VERIFY_ARGS+=(--public-key "${FDBASE_RELEASE_ED25519_PUB}")
+          fi
+          node scripts/build-release-manifest.mjs verify "${VERIFY_ARGS[@]}"
+
+      - name: Upload renewed manifest artifact
+        if: ${{ steps.fetch.outputs.found == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: fdbase-manifest-heartbeat
+          path: |
+            dist/manifest/manifest.json
+            dist/manifest/manifest.json.sig
+            dist/manifest/atom.xml
+            dist/manifest/security-atom.xml
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Publish renewed manifest to Cloudflare R2 & purge edge cache
+        if: ${{ steps.fetch.outputs.found == 'true' && !inputs.dry_run }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.CF_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.CF_R2_SECRET_ACCESS_KEY }}
+          CF_R2_ENDPOINT: ${{ secrets.CF_R2_ENDPOINT }}
+          CF_R2_BUCKET: ${{ vars.CF_R2_BUCKET || 'fdbase-releases' }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_ZONE_ID: ${{ secrets.CF_ZONE_ID }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${AWS_ACCESS_KEY_ID}" || -z "${AWS_SECRET_ACCESS_KEY}" || -z "${CF_R2_ENDPOINT}" ]]; then
+            echo "::notice::Cloudflare R2 credentials not configured; skipping R2 publish."
+            exit 0
+          fi
+
+          for f in manifest.json manifest.json.sig atom.xml security-atom.xml; do
+            if [[ -f "dist/manifest/${f}" ]]; then
+              aws s3 cp "dist/manifest/${f}" "s3://${CF_R2_BUCKET}/${f}" \
+                --endpoint-url "${CF_R2_ENDPOINT}" \
+                --cache-control "public, max-age=300, stale-while-revalidate=86400"
+            fi
+          done
+
+          if [[ -n "${CF_API_TOKEN}" && -n "${CF_ZONE_ID}" ]]; then
+            curl -fsS -X POST "https://api.cloudflare.com/client/v4/zones/${CF_ZONE_ID}/purge_cache" \
+              -H "Authorization: Bearer ${CF_API_TOKEN}" \
+              -H "Content-Type: application/json" \
+              --data '{"files":["https://fdbase.com/releases/manifest.json","https://fdbase.com/releases/manifest.json.sig"]}' >/dev/null
+          fi
+
+      - name: Mirror renewed manifest to GitHub Release tag (release-manifest)
+        if: ${{ steps.fetch.outputs.found == 'true' && !inputs.dry_run }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: release-manifest
+          name: FDBase Release Control Plane Manifest
+          body: "Automated weekly anti-freeze expires_at heartbeat renewal."
+          files: |
+            dist/manifest/manifest.json
+            dist/manifest/manifest.json.sig
+            dist/manifest/atom.xml
+            dist/manifest/security-atom.xml

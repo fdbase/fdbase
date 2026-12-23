@@ -1,5 +1,6 @@
 import {
   Activity,
+  ArrowUpCircle,
   ArrowUpRight,
   BarChart3,
   Building2,
@@ -32,6 +33,7 @@ import { useOpsT } from "@/lib/api-ops";
 import { apiSettingsOps, type OpsHealthOverview } from "@/lib/api-settings-ops";
 import { useI18n } from "@/lib/i18n";
 import type { FdbNavigateHandler } from "@/lib/navigation";
+import { shouldShowL0UpdateDot } from "@/lib/system-update";
 import type {
   AuthMeResponse,
   AuthOrg,
@@ -39,6 +41,7 @@ import type {
   ModelAlias,
   ModelProvider,
   SpaceSummary,
+  SystemUpdateStatus,
 } from "@/types";
 
 const LazySettingsIntelligenceGateway = lazy(() =>
@@ -71,6 +74,9 @@ const LazySettingsAuditTab = lazy(() =>
 const LazySettingsOpsTab = lazy(() =>
   import("./SettingsOpsTab").then((mod) => ({ default: mod.SettingsOpsTab })),
 );
+const LazySystemVersionTab = lazy(() =>
+  import("./SystemVersionTab").then((mod) => ({ default: mod.SystemVersionTab })),
+);
 const LazySettingsWorkspaceTab = lazy(() =>
   import("./settings/SettingsWorkspaceTab").then((mod) => ({
     default: mod.SettingsWorkspaceTab,
@@ -84,6 +90,8 @@ export interface SettingsViewProps {
   auth: AuthMeResponse | null;
   authDisabled: boolean;
   spaces?: SpaceSummary[];
+  updateStatus?: SystemUpdateStatus | null;
+  onUpdateStatusChange?: (status: SystemUpdateStatus | null) => void;
   onSignOut: () => void;
   onProvidersChanged?: (count: number) => void;
   onOrgUpdated?: (org: AuthOrg) => void;
@@ -102,6 +110,7 @@ export type SettingsTab =
   | "team"
   | "audit"
   | "ops"
+  | "version"
   | "workspace"
   | "account";
 
@@ -114,6 +123,7 @@ const SETTINGS_TAB_ORDER: ReadonlyArray<SettingsTab> = [
   "team",
   "audit",
   "ops",
+  "version",
   "workspace",
   "account",
 ];
@@ -121,6 +131,7 @@ const SETTINGS_TAB_ORDER: ReadonlyArray<SettingsTab> = [
 function resolveInitialTab(targetId?: string, tabQuery?: string): SettingsTab {
   const candidate = tabQuery || targetId;
   if (candidate === "routing") return "aliases";
+  if (candidate === "system") return "version";
   if (
     candidate === "gateway" ||
     candidate === "engines" ||
@@ -130,6 +141,7 @@ function resolveInitialTab(targetId?: string, tabQuery?: string): SettingsTab {
     candidate === "team" ||
     candidate === "audit" ||
     candidate === "ops" ||
+    candidate === "version" ||
     candidate === "workspace" ||
     candidate === "account"
   ) {
@@ -188,6 +200,8 @@ export function SettingsView({
   auth,
   authDisabled,
   spaces: sharedSpaces,
+  updateStatus = null,
+  onUpdateStatusChange,
   onSignOut,
   onProvidersChanged,
   onOrgUpdated,
@@ -220,6 +234,7 @@ export function SettingsView({
   const [auditRefreshTick, setAuditRefreshTick] = useState(0);
   const [usageRefreshTick, setUsageRefreshTick] = useState(0);
   const [opsRefreshTick, setOpsRefreshTick] = useState(0);
+  const [versionRefreshTick, setVersionRefreshTick] = useState(0);
   const [accountRefreshTick, setAccountRefreshTick] = useState(0);
 
   const [providers, setProviders] = useState<ModelProvider[]>([]);
@@ -245,6 +260,7 @@ export function SettingsView({
       (rawActiveTab === "team" ||
         rawActiveTab === "audit" ||
         rawActiveTab === "ops" ||
+        rawActiveTab === "version" ||
         rawActiveTab === "workspace")
     ) {
       return "account";
@@ -397,6 +413,12 @@ export function SettingsView({
               ? healthOverview.subsystems.jobs_discarded
               : undefined,
         },
+        {
+          id: "version",
+          label: t("settings.tab.version"),
+          icon: <ArrowUpCircle {...iconProps} />,
+          badge: shouldShowL0UpdateDot(updateStatus) ? "•" : undefined,
+        },
       );
       groups.push({
         label: isZh ? "组织与运维" : "Workspace & Ops",
@@ -416,7 +438,7 @@ export function SettingsView({
     });
 
     return groups;
-  }, [canEditOrgPrefs, healthOverview, isZh, providers.length, showTeamTab, t, tOps]);
+  }, [canEditOrgPrefs, healthOverview, isZh, providers.length, showTeamTab, t, tOps, updateStatus]);
 
   const mobileSelectOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
     () =>
@@ -445,6 +467,8 @@ export function SettingsView({
       setAuditRefreshTick((n) => n + 1);
     } else if (activeTab === "ops") {
       setOpsRefreshTick((n) => n + 1);
+    } else if (activeTab === "version") {
+      setVersionRefreshTick((n) => n + 1);
     } else if (activeTab === "account") {
       setAccountRefreshTick((n) => n + 1);
     }
@@ -741,6 +765,16 @@ export function SettingsView({
                   authDisabled={authDisabled}
                   spaces={sharedSpaces}
                   refreshTick={opsRefreshTick}
+                />
+              </Suspense>
+            )}
+
+            {activeTab === "version" && canEditOrgPrefs && (
+              <Suspense fallback={<PanelFallback />}>
+                <LazySystemVersionTab
+                  refreshTick={versionRefreshTick}
+                  initialStatus={updateStatus}
+                  onStatusChange={onUpdateStatusChange}
                 />
               </Suspense>
             )}

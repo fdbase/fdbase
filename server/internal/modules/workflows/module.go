@@ -24,15 +24,23 @@ var (
 
 // Module is the official Tier B in-process FDBase extension wrapper for mod-workflows.
 type Module struct {
-	pool         *pgxpool.Pool
-	bus          drivers.EventBus
-	service      *Service
-	eventTimeout time.Duration
+	pool          *pgxpool.Pool
+	migrationPool *pgxpool.Pool
+	bus           drivers.EventBus
+	service       *Service
+	eventTimeout  time.Duration
 
 	mu      sync.RWMutex
 	started bool
 	subs    []drivers.Subscription
 	asyncWG sync.WaitGroup
+}
+
+// SetMigrationPool configures the Direct() PostgreSQL pool used by Init() for DDL migrations.
+func (m *Module) SetMigrationPool(directPool *pgxpool.Pool) {
+	if m != nil {
+		m.migrationPool = directPool
+	}
 }
 
 // NewModule constructs the official mod-workflows Extension instance.
@@ -127,12 +135,21 @@ func (m *Module) Manifest() *extsdk.Manifest {
 }
 
 // Init runs idempotent module-namespaced PostgreSQL migrations and seeds 2026-2027 holiday calendars.
-func (m *Module) Init(ctx context.Context, _ map[string]any) error {
+func (m *Module) Init(ctx context.Context, cfg map[string]any) error {
 	if m == nil {
 		return fmt.Errorf("%w: workflows module is nil", ErrInvalidInput)
 	}
-	if m.pool != nil {
-		if err := Migrate(ctx, m.pool); err != nil {
+	migPool := m.migrationPool
+	if migPool == nil {
+		if p, ok := cfg["direct_pool"].(*pgxpool.Pool); ok && p != nil {
+			migPool = p
+		}
+	}
+	if migPool == nil {
+		migPool = m.pool
+	}
+	if migPool != nil {
+		if err := Migrate(ctx, migPool); err != nil {
 			return err
 		}
 	}

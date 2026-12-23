@@ -1,15 +1,134 @@
 package config
 
 import (
+	"crypto/rand"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 )
 
-// Version is the single Go-side version anchor injected at build time via:
-// -ldflags "-X github.com/realchendahuang/fdbase/server/internal/config.Version=<ver>"
-var Version = "0.3.0-dev"
+// Build-time metadata injected via -ldflags:
+//
+//	-X github.com/realchendahuang/fdbase/server/internal/config.Version=<ver>
+//	-X github.com/realchendahuang/fdbase/server/internal/config.Commit=<sha>
+//	-X github.com/realchendahuang/fdbase/server/internal/config.BuildTime=<rfc3339>
+//	-X github.com/realchendahuang/fdbase/server/internal/config.ImageVariant=<native|slim|full>
+var (
+	Version      = "0.3.0-dev"
+	Commit       = "unknown"
+	BuildTime    = ""
+	ImageVariant = "native"
+
+	// BootID is a process-lifetime random UUIDv4 generated once at package init,
+	// exported via X-FDBase-Boot-Id so clients and watchdogs detect genuine restarts.
+	BootID string
+)
+
+func init() {
+	BootID = generateUUIDv4()
+}
+
+// CurrentBootID returns the process-lifetime random UUIDv4 for this fdbased instance.
+func CurrentBootID() string {
+	return BootID
+}
+
+func generateUUIDv4() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "00000000-0000-4000-8000-000000000000"
+	}
+	b[6] = (b[6] & 0x0f) | 0x40 // Version 4
+	b[8] = (b[8] & 0x3f) | 0x80 // Variant RFC 4122
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
+		b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+const (
+	// DefaultUpdateManifestURL is the primary Cloudflare-hosted static release manifest URL.
+	DefaultUpdateManifestURL = "https://fdbase.com/releases/manifest.json"
+	// DefaultUpdateChannel is the default release channel.
+	DefaultUpdateChannel = "stable"
+	// DefaultUpdaterSocketPath is the default systemd socket-activated updater Unix socket.
+	DefaultUpdaterSocketPath = "/run/fdbase-updater/updater.sock"
+
+	DeployModeKubernetes = "kubernetes"
+	DeployModeHelm       = "helm"
+	DeployModeDocker     = "docker"
+	DeployMode1Panel     = "1panel"
+	DeployModeCasaOS     = "casaos"
+	DeployModeOEM        = "oem"
+	DeployModeSystemd    = "systemd"
+	DeployModeBinary     = "binary"
+)
+
+// DetectDeployMode identifies the active runtime deployment topology.
+// Precedence: explicit FDBASE_DEPLOY_MODE override -> kubernetes -> docker -> oem -> systemd -> binary.
+func DetectDeployMode() string {
+	return detectDeployMode(os.Getenv, func(path string) bool {
+		_, err := os.Stat(path)
+		return err == nil
+	})
+}
+
+func detectDeployMode(getenv func(string) string, fileExists func(string) bool) string {
+	if override := normalizeDeployMode(getenv("FDBASE_DEPLOY_MODE")); override != "" {
+		return override
+	}
+	if strings.TrimSpace(getenv("KUBERNETES_SERVICE_HOST")) != "" {
+		return DeployModeKubernetes
+	}
+	if fileExists("/.dockerenv") {
+		return DeployModeDocker
+	}
+	if fileExists("/etc/fdbase/appliance.json") ||
+		fileExists("/etc/fdbase/oem-brand.json") ||
+		fileExists("/var/lib/fdbase/.first-boot-done") {
+		return DeployModeOEM
+	}
+	if strings.TrimSpace(getenv("INVOCATION_ID")) != "" {
+		return DeployModeSystemd
+	}
+	return DeployModeBinary
+}
+
+func normalizeDeployMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "k8s", "kubernetes":
+		return DeployModeKubernetes
+	case "helm":
+		return DeployModeHelm
+	case "docker", "compose", "docker-compose":
+		return DeployModeDocker
+	case "1panel":
+		return DeployMode1Panel
+	case "casaos":
+		return DeployModeCasaOS
+	case "oem", "appliance":
+		return DeployModeOEM
+	case "systemd":
+		return DeployModeSystemd
+	case "binary", "native":
+		return DeployModeBinary
+	default:
+		return ""
+	}
+}
+
+func normalizeUpdateChannel(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "stable":
+		return "stable"
+	case "beta", "rc":
+		return "beta"
+	case "lts":
+		return "lts"
+	default:
+		return DefaultUpdateChannel
+	}
+}
 
 const (
 	// DefaultAgentUID is the dedicated unprivileged UID for agent subprocesses (fdbase-agent).
@@ -26,6 +145,7 @@ var StandardDataDirs = []string{
 	"git",
 	"cache",
 	"cache/assets",
+	"cache/updates",
 	"refinery",
 	"refinery/.cache",
 	"meetings",
@@ -97,6 +217,16 @@ type Config struct {
 	// Dev Studio L2/L3 artifacts and PG17 backups.
 	AppsDir    string
 	BackupsDir string
+
+	// System update control plane, air-gapped offline mode, and OEM socket updater settings.
+	DeployMode         string
+	OfflineMode        bool
+	UpdateCheckEnabled bool
+	UpdateManifestURL  string
+	UpdateMirrorURL    string
+	UpdateChannel      string
+	ExternalDBBackup   bool
+	UpdaterSocketPath  string
 }
 
 // Load reads configuration from FDBASE_* environment variables with Docker and local-dev defaults.
@@ -148,7 +278,26 @@ func Load() Config {
 		ASRModel:               envFirstOrDefault("whisper-1", "FDBASE_ASR_MODEL"),
 		AppsDir:                envFirstNonEmpty("FDBASE_APPS_DIR"),
 		BackupsDir:             envFirstNonEmpty("FDBASE_BACKUPS_DIR"),
+		DeployMode:             DetectDeployMode(),
+		OfflineMode:            envBoolOrDefaultFirst(false, "FDBASE_OFFLINE_MODE"),
+		UpdateCheckEnabled:     envBoolOrDefaultFirst(true, "FDBASE_UPDATE_CHECK_ENABLED"),
+		UpdateManifestURL:      envFirstOrDefault(DefaultUpdateManifestURL, "FDBASE_UPDATE_MANIFEST_URL"),
+		UpdateMirrorURL:        envFirstNonEmpty("FDBASE_UPDATE_MIRROR_URL"),
+		UpdateChannel:          normalizeUpdateChannel(envFirstOrDefault(DefaultUpdateChannel, "FDBASE_UPDATE_CHANNEL")),
+		ExternalDBBackup:       envBoolOrDefaultFirst(false, "FDBASE_EXTERNAL_DB_BACKUP"),
+		UpdaterSocketPath:      envFirstOrDefault(DefaultUpdaterSocketPath, "FDBASE_UPDATER_SOCKET"),
 	}
+}
+
+// EffectiveUpdateCheckEnabled reports whether outbound update polling is permitted.
+// OfflineMode acts as an absolute hard circuit breaker.
+func (c Config) EffectiveUpdateCheckEnabled() bool {
+	return !c.OfflineMode && c.UpdateCheckEnabled
+}
+
+// EffectiveUpdatesCacheDir returns <DataDir>/cache/updates (0750 fdbased:fdbased).
+func (c Config) EffectiveUpdatesCacheDir() string {
+	return filepath.Join(c.DataDir, "cache", "updates")
 }
 
 // EffectiveAppsDir returns AppsDir when configured, otherwise <DataDir>/apps.
@@ -184,7 +333,7 @@ func (c Config) EnsureDataDirs() error {
 	}
 	for _, sub := range StandardDataDirs {
 		perm := os.FileMode(0o755)
-		if sub == "runtime/tokens" {
+		if sub == "runtime/tokens" || sub == "cache/updates" {
 			perm = 0o750
 		} else if sub == "backups" {
 			perm = 0o700

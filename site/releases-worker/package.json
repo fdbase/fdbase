@@ -1,0 +1,13 @@
+{
+  "name": "@fdbase/releases-worker",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Independent Cloudflare Worker serving fdbase.com/releases/* from R2 (decoupled from site/ SPA fallback).",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit"
+  }
+}

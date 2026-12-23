@@ -1,7 +1,8 @@
 # FDBase 开发调试、部署形态与发版运维指南
 
 > 本文档是 **FDBase（FDBase 官方旗舰参考实现）** 在 **本机开发调试、基础设施形态契约、质量门禁与多形态发版** 方面的单一操作真源（SOP）。
-> 配套的强制性工程与基础设施红线已固化在项目根目录 [AGENTS.md](../AGENTS.md) 中，并与 [.github/workflows/ci.yml](../.github/workflows/ci.yml)、[.github/workflows/release.yml](../.github/workflows/release.yml)、[scripts/sync-deploy-manifests.sh](../scripts/sync-deploy-manifests.sh) 及 [Makefile](../Makefile) 形成「**文档说明白 → 规则防跑偏 → CI/Makefile 机器卡死**」的三层治理闭环。
+> 完整系统更新、版本探查、双轨零信任签名与全形态安全回滚架构决策见 [docs/UPDATE_AND_RELEASE_ARCHITECTURE.md](UPDATE_AND_RELEASE_ARCHITECTURE.md)。
+> 配套的强制性工程与基础设施红线已固化在项目根目录 [AGENTS.md](../AGENTS.md) 中，并与 [.github/workflows/ci.yml](../.github/workflows/ci.yml)、[.github/workflows/release.yml](../.github/workflows/release.yml)、[.github/workflows/yank-release.yml](../.github/workflows/yank-release.yml)、[.github/workflows/manifest-heartbeat.yml](../.github/workflows/manifest-heartbeat.yml)、[scripts/sync-deploy-manifests.sh](../scripts/sync-deploy-manifests.sh) 及 [Makefile](../Makefile) 形成「**文档说明白 → 规则防跑偏 → CI/Makefile 机器卡死**」的三层治理闭环。
 
 ---
 
@@ -161,16 +162,19 @@ FDBase 采用 **语义化版本（SemVer：`vX.Y.Z`）** 管理发版；服务�
 
 ### 1. 发版前版本号同步（单一真源 `VERSION`）
 
-准备发布新版本 `X.Y.Z` 时，只需更新根目录 [VERSION](../VERSION) 并运行同步脚本：
+准备发布新版本 `X.Y.Z` 时，可使用一键发版辅助脚本（先 `--dry-run` 预检，再正式切版）：
 
 ```bash
-printf '%s\n' "0.3.0" > VERSION
-make sync-deploy
+# 预演切版与清单生成（不改文件、不打 Tag）
+make release VERSION=0.4.0 CHANNEL=stable DRY_RUN=1
+
+# 正式更新 VERSION 并同步全量部署清单与包版本
+make release VERSION=0.4.0 CHANNEL=stable
 make openapi
 make verify-deploy
 ```
 
-`scripts/sync-deploy-manifests.sh --sync` 会自动将 `VERSION` 同步到以下全部部署真源，并由 `make verify-deploy` 门禁防止漂移：
+`scripts/sync-deploy-manifests.sh --sync` 会自动将 `VERSION` 同步到以下全部真源，并由 `make verify-deploy` 门禁防止漂移：
 - [deploy/compose/docker-compose.prod.yml](../deploy/compose/docker-compose.prod.yml)（`FDBASE_VERSION` 默认值）
 - [deploy/compose/.env.prod.example](../deploy/compose/.env.prod.example)（`FDBASE_VERSION`）
 - [deploy/stores/1panel/docker-compose.yml](../deploy/stores/1panel/docker-compose.yml)（`FDBASE_VERSION` 默认值）
@@ -178,10 +182,11 @@ make verify-deploy
 - [deploy/systemd/install.sh](../deploy/systemd/install.sh)（`VERSION` 默认值与帮助文案）
 - [deploy/helm/fdbase/Chart.yaml](../deploy/helm/fdbase/Chart.yaml)（`version` 与 `appVersion`）
 - [deploy/oem/cloud-init/user-data.yaml](../deploy/oem/cloud-init/user-data.yaml)（Avahi mDNS `version` TXT 记录）
+- [desktop/package.json](../desktop/package.json)、[edge/Cargo.toml](../edge/Cargo.toml)、[web/package.json](../web/package.json)（桌面端、Rust `fdbase-edge` 与 Web 前端包版本号）
 
-> 注：所有 Go 二进制（`fdbased`、`fdbase`、`fdbase-conformance`、`fdbase-channel-plugin`）在构建时自动从 `VERSION` 通过 `-ldflags "-X github.com/realchendahuang/fdbase/server/internal/config.Version=$(VERSION)"` 注入版本号，无需手改 Go 源码。若同步发布桌面端，再更新 [desktop/package.json](../desktop/package.json) 的 `version`。
+> 注：`fdbased`、`fdbase`、`fdbase-conformance`、`fdbase-updater` 自动通过 `-ldflags` 注入 `config.Version`、`config.Commit`、`config.BuildTime`、`config.ImageVariant`；`fdbase-channel-plugin` 通过 `-X main.Version=$(VERSION)` 注入版本号，均无需手改源码。
 
-### 2. 服务端多形态自动发布（`release.yml`）
+### 2. 服务端多形态自动发布与双轨验签（`release.yml`）
 
 #### Step 1：冻结分支与全量门禁复核
 ```bash
@@ -196,30 +201,39 @@ make conformance
 #### Step 2：打 Tag 触发自动构建与发布（或手动 `workflow_dispatch`）
 ```bash
 VERSION="$(tr -d '[:space:]' < VERSION)"
-git tag "v${VERSION}"
+git tag -a "v${VERSION}" -m "FDBase v${VERSION}"
 git push origin "v${VERSION}"
 ```
 [.github/workflows/release.yml](../.github/workflows/release.yml) 将自动执行：
 1. **版本与门禁校验**：验证 Git Tag `v${VERSION}` 与根目录 `VERSION` 完全一致，并执行 `make verify-deploy`。
-2. **多架构 GHCR 镜像推送（`linux/amd64,linux/arm64`）**：
+2. **多架构 GHCR 镜像推送 + Cosign/SLSA/SBOM 溯源（`linux/amd64,linux/arm64`）**：
    - Full 默认镜像（`target: runtime-full`）：`ghcr.io/realchendahuang/fdbase:${VERSION}` + `latest`
    - Slim 轻量镜像（`target: runtime-slim`）：`ghcr.io/realchendahuang/fdbase:${VERSION}-slim` + `slim`
-3. **Linux 静态 Tarball 与校验和发布至 GitHub Release**：
-   - `fdbase_${VERSION}_linux_amd64.tar.gz`（内含 `fdbased`、`fdbase`、`fdbase-conformance`、`fdbase-channel-plugin`、`web/dist`、`VERSION`）
-   - `fdbase_${VERSION}_linux_arm64.tar.gz`（同上）
-   - `SHA256SUMS`
-   - 产物路径与 [deploy/systemd/install.sh](../deploy/systemd/install.sh) 100% 匹配，裸机可直接一键安装并校验 SHA256。
+   - 自动注入 `VERSION`/`COMMIT`/`BUILD_TIME`/`IMAGE_VARIANT`，执行 Sigstore Cosign 无密钥签名、SLSA 构建溯源与 SPDX SBOM。
+3. **OCI Helm Chart 自动打包推送与签名**：
+   - 推送至 `oci://ghcr.io/realchendahuang/charts/fdbase` 并执行 Cosign 签名与 SLSA 溯源。
+4. **Linux 静态 Tarball、`.fdbpkg` 离线包与 Ed25519 签名发布至 GitHub Release**：
+   - `fdbase_${VERSION}_linux_{amd64,arm64}.tar.gz`（含 `fdbased`、`fdbase`、`fdbase-conformance`、`fdbase-channel-plugin`、可选 `fdbase-updater`、`web/dist`、`VERSION`）
+   - `fdbase_${VERSION}_offline_linux_{amd64,arm64}.fdbpkg`（面向政企气隙内网的自包含离线升级包）
+   - `SHA256SUMS` 与可选 `SHA256SUMS.sig`（当配置 `FDBASE_RELEASE_ED25519_KEY` Secret 时通过 [scripts/build-release-manifest.mjs](../scripts/build-release-manifest.mjs) 签发）
+5. **原子发布静态控制面清单（`publish-manifest`）与线上冒烟验收（`smoke-verify`）**：
+   - 由独立 Cloudflare Worker [site/releases-worker/](../site/releases-worker/) 托管 `https://fdbase.com/releases/*`（与 `site/` SPA 彻底解耦，缺失路径严格返回 `404` JSON）；
+   - 先上传不可变版本包至 R2，最后原子覆写 `manifest.json`、`manifest.json.sig`、`atom.xml`、`security-atom.xml` 并刷新 CDN 缓存，同时同步镜像至 GitHub `release-manifest` 固定 Tag；
+   - 自动执行 `cosign verify`、Manifest Ed25519 验签与容器内二进制版本号冒烟检查。
 
-#### Step 3：同步 Helm Chart / OEM 产物
-- **Helm Chart**：`helm package deploy/helm/fdbase`，按需推送至 OCI Registry 或 Chart 仓库。
-- **OEM 一体机镜像**：按 [deploy/oem/README.md](../deploy/oem/README.md) 流程将本版本 Release Tarball 内的静态二进制与 `web/dist` 注入基础云镜像，**发版前强制确认已清理 `/var/lib/fdbase/.master.key` 与 `.first-boot-done`**。
+#### Step 3：30 秒紧急撤回（Kill-Switch）与防冻结续期
+- **紧急撤回故障版本**：执行 `make yank VERSION=0.4.0 REASON="说明原因" SUPERSEDED_BY=0.3.0`（或在 GitHub Actions 手动触发 [.github/workflows/yank-release.yml](../.github/workflows/yank-release.yml)），无需重编产物，30 秒内标记 `yanked: true`、回退频道指针、`seq+1` 重签并刷新边缘缓存。
+- **每周防冻结心跳**：[.github/workflows/manifest-heartbeat.yml](../.github/workflows/manifest-heartbeat.yml) 每周一 04:00 UTC 自动续期 `expires_at`（+30 天）并重签，防止静默期触发反冻结告警。
+
+#### Step 4：OEM 一体机镜像制作
+- 按 [deploy/oem/README.md](../deploy/oem/README.md) 流程将本版本 Release Tarball 内的静态二进制与 `web/dist` 注入基础云镜像，**发版前强制确认已清理 `/var/lib/fdbase/.master.key` 与 `.first-boot-done`**。
 
 ### 3. 轻桌面端发版流程（严格手动触发）
 
 桌面端发版由 [.github/workflows/desktop-release.yml](../.github/workflows/desktop-release.yml) 托管，**严格禁止 push/tag 自动发包**，必须通过 GitHub Actions `workflow_dispatch` 手动触发：
-1. 在 GitHub Actions 选择 **Desktop Release (Manual)**，选择目标分支/Tag、平台（`all` / `macos` / `windows` / `linux`）以及是否开启签名公证（`sign=true` 需配置 `CSC_LINK`、`CSC_KEY_PASSWORD`、`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID` Secrets；内部测试选 `sign=false`）。
-2. 流水线自动执行前置门禁（`typecheck` + `test` + 零内嵌 PG 检查），再并行打包 macOS（`arm64`/`x64` `.dmg`/`.zip`）、Windows（`x64`/`arm64` `.exe`）、Linux（`x64`/`arm64` `.AppImage`/`.deb`）产物并上传 Artifact。
-3. 人工下载校验安装包并验证核心安全壳与远端连接正常后，再挂载到对应的 GitHub Release。
+1. 在 GitHub Actions 选择 **Desktop Release (Manual)**，选择目标分支/Tag、平台（`all` / `macos` / `windows` / `linux`）、是否开启签名公证（`sign=true` 需配置 `CSC_LINK`、`CSC_KEY_PASSWORD`、`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID` Secrets）以及是否上传至 GitHub Release / R2 OTA Feed（`publish_release=true`，强制要求 `sign=true`）。
+2. 流水线自动执行前置门禁（`sync-deploy-manifests.sh --check` + `typecheck` + `test` + 零内嵌 PG 检查），在各平台编译原生 Rust `edge/`（`fdbase-edge`）Release Sidecar，再并行打包 macOS（`arm64`/`x64` `.dmg`/`.zip`）、Windows（`x64`/`arm64` `.exe`）、Linux（`x64`/`arm64` `.AppImage`/`.deb`）及 `.blockmap` / `latest*.yml` 差分更新清单。
+3. 人工下载校验安装包并验证核心安全壳、`fdbase-edge` 录音侧车与远端 `/api/v1/capabilities` 兼容门禁正常后，再启用 `publish_release=true` 或手动挂载到对应 Release。
 
 ### 4. 发版后线上验收清单（Post-Release Verification）
 1. 拉取刚发布的镜像 `ghcr.io/realchendahuang/fdbase:${VERSION}`（及 `${VERSION}-slim`）启动全新空库实例，确认 `/api/v1/healthz` 与 `/api/v1/readyz` 返回 `200` 且版本号与 `VERSION` 一致。

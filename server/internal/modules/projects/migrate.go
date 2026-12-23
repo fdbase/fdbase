@@ -3,12 +3,10 @@ package projects
 import (
 	"context"
 	"embed"
-	"fmt"
-	"io/fs"
-	"sort"
-	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
 
 const (
@@ -21,73 +19,15 @@ const (
 //go:embed migrations/*.sql
 var migrationsFS embed.FS
 
+// EmbeddedMigrations returns the sorted list of embedded SQL migration filenames for mod-projects.
+func EmbeddedMigrations() []string {
+	files, _ := storage.ListEmbeddedSQLFiles(migrationsFS, "migrations")
+	return files
+}
+
 // Migrate idempotently applies mod-projects SQL migrations tracked in the isolated
-// `module_schema_migrations(module_slug, version, applied_at)` table.
-func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
-
-	if _, err := pool.Exec(ctx, `
-		CREATE TABLE IF NOT EXISTS module_schema_migrations (
-			module_slug TEXT NOT NULL,
-			version     TEXT NOT NULL,
-			applied_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
-			PRIMARY KEY (module_slug, version)
-		)
-	`); err != nil {
-		return fmt.Errorf("projects: create module_schema_migrations: %w", err)
-	}
-
-	entries, err := fs.ReadDir(migrationsFS, "migrations")
-	if err != nil {
-		return fmt.Errorf("projects: read embedded migrations: %w", err)
-	}
-
-	files := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".sql") {
-			files = append(files, entry.Name())
-		}
-	}
-	sort.Strings(files)
-
-	for _, name := range files {
-		var already bool
-		if err := pool.QueryRow(ctx, `
-			SELECT EXISTS(
-				SELECT 1 FROM module_schema_migrations
-				WHERE module_slug = $1 AND version = $2
-			)
-		`, ModuleSlug, name).Scan(&already); err != nil {
-			return fmt.Errorf("projects: check migration %s: %w", name, err)
-		}
-		if already {
-			continue
-		}
-
-		sqlBytes, err := fs.ReadFile(migrationsFS, "migrations/"+name)
-		if err != nil {
-			return fmt.Errorf("projects: read migration %s: %w", name, err)
-		}
-
-		tx, err := pool.Begin(ctx)
-		if err != nil {
-			return fmt.Errorf("projects: begin migration %s: %w", name, err)
-		}
-		if _, err := tx.Exec(ctx, string(sqlBytes)); err != nil {
-			_ = tx.Rollback(ctx)
-			return fmt.Errorf("projects: apply migration %s: %w", name, err)
-		}
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO module_schema_migrations (module_slug, version)
-			VALUES ($1, $2)
-			ON CONFLICT (module_slug, version) DO NOTHING
-		`, ModuleSlug, name); err != nil {
-			_ = tx.Rollback(ctx)
-			return fmt.Errorf("projects: record migration %s: %w", name, err)
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return fmt.Errorf("projects: commit migration %s: %w", name, err)
-		}
-	}
-
-	return nil
+// `module_schema_migrations(module_slug, version, applied_at)` table using the Direct() pool,
+// per-module advisory lock, lock/statement timeouts, and `-- fdbase:no-tx` directive support.
+func Migrate(ctx context.Context, directPool *pgxpool.Pool) error {
+	return storage.ApplyModuleMigrations(ctx, directPool, ModuleSlug, migrationsFS, "migrations")
 }

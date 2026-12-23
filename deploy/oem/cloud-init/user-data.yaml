@@ -71,6 +71,22 @@ write_files:
         </service>
       </service-group>
 
+  # OEM appliance runtime descriptor (signals FDBASE_DEPLOY_MODE=oem to fdbased)
+  - path: /etc/fdbase/appliance.json
+    owner: root:root
+    permissions: "0644"
+    content: |
+      {
+        "schemaVersion": "1.0",
+        "deployMode": "oem",
+        "applianceType": "hardware",
+        "brandName": "FDBase Appliance",
+        "brandNameZh": "FDBase 一体机",
+        "releaseRoot": "/opt/fdbase",
+        "updaterSocket": "/run/fdbase-updater/updater.sock",
+        "avahiService": "/etc/avahi/services/fdbase.service"
+      }
+
   # OEM white-label brand template copied into /var/lib/fdbase/brand.json on first boot
   - path: /etc/fdbase/oem-brand.json
     owner: root:root
@@ -167,6 +183,7 @@ write_files:
       LimitNOFILE=65536
       ProtectSystem=strict
       ReadWritePaths=/var/lib/fdbase
+      ReadWritePaths=-/run/fdbase-updater
       ProtectHome=true
       PrivateTmp=true
       NoNewPrivileges=true
@@ -174,6 +191,56 @@ write_files:
 
       [Install]
       WantedBy=multi-user.target
+
+  # Socket-activated privileged updater for Web 1-Click OEM upgrades (zero idle RAM)
+  - path: /etc/systemd/system/fdbase-updater.socket
+    owner: root:root
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=FDBase Privileged Updater Socket (OEM Appliance)
+      PartOf=fdbased.service
+
+      [Socket]
+      ListenStream=/run/fdbase-updater/updater.sock
+      RuntimeDirectory=fdbase-updater
+      RuntimeDirectoryMode=0750
+      SocketUser=root
+      SocketGroup=fdbased
+      SocketMode=0660
+      Accept=no
+      MaxConnections=4
+
+      [Install]
+      WantedBy=sockets.target
+
+  - path: /etc/systemd/system/fdbase-updater.service
+    owner: root:root
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=FDBase Privileged Updater Daemon (Ed25519 Verified A/B Atomic Switcher)
+      Requires=fdbase-updater.socket
+      After=network-online.target fdbase-updater.socket
+
+      [Service]
+      Type=simple
+      User=root
+      Group=root
+      EnvironmentFile=-/etc/fdbase/fdbase.env
+      ExecStart=/usr/local/bin/fdbase-updater --socket-activation --idle-timeout=30s
+      TimeoutStartSec=30s
+      TimeoutStopSec=120s
+      KillMode=process
+      ProtectSystem=strict
+      ReadWritePaths=/opt/fdbase /var/lib/fdbase/cache/updates /var/lib/fdbase/backups /etc/avahi/services
+      ProtectHome=true
+      PrivateTmp=true
+      ProtectKernelTunables=true
+      ProtectKernelModules=true
+      ProtectControlGroups=true
+      LockPersonality=true
+      MemoryDenyWriteExecute=true
 
 runcmd:
   # 1. Configure official PostgreSQL PGDG APT repository and install PG17 + pgvector
@@ -202,6 +269,12 @@ runcmd:
     FDBASE_DATABASE_DIRECT_URL=postgres://fdbase:${PG_PASS}@127.0.0.1:5432/fdbase?sslmode=disable
     FDBASE_AGENT_UID=10002
     FDBASE_AGENT_GID=10002
+    FDBASE_DEPLOY_MODE=oem
+    FDBASE_OFFLINE_MODE=false
+    FDBASE_UPDATE_CHECK_ENABLED=true
+    FDBASE_UPDATE_MANIFEST_URL=
+    FDBASE_UPDATE_CHANNEL=stable
+    FDBASE_EXTERNAL_DB_BACKUP=false
     # FDBASE_GATEWAY_ALLOW_PRIVATE_LAN=false
     # FDBASE_ACP_ALLOWED_BINS=
     # FDBASE_CATALOG_REFRESH_URL=
@@ -216,8 +289,9 @@ runcmd:
   # 3. Enable mDNS, Docker, first-boot initializer, and fdbased
   - systemctl daemon-reload
   - systemctl enable --now avahi-daemon docker postgresql
-  - systemctl enable fdbase-first-boot.service fdbased.service
+  - systemctl enable fdbase-first-boot.service fdbased.service fdbase-updater.socket
   - systemctl start fdbase-first-boot.service
+  - systemctl start fdbase-updater.socket
   - systemctl start fdbased.service
 
 final_message: "FDBase OEM Appliance cloud-init complete. Inspect console or LAN mDNS (_fdbase._tcp) for /setup URL."

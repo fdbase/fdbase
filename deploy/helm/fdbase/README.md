@@ -82,6 +82,12 @@ helm upgrade --install fdbase ./deploy/helm/fdbase \
 | `persistence.size` | Persistent `/data` volume size | `50Gi` |
 | `podSecurityContext.runAsUser` | Non-root control-plane UID (`fdbased`) | `10001` |
 | `autoscaling.enabled` | Enable HorizontalPodAutoscaler (`autoscaling/v2`) | `false` |
+| `upgradeHook.enabled` | Run `helm.sh/hook: pre-upgrade` Job (`fdbased --migrate-only` over Direct DSN) | `true` |
+| `pdb.enabled` | Force PodDisruptionBudget creation (auto-enabled when `replicaCount > 1` or `ha.enabled`) | `false` |
+| `lifecycle.preStopSleepSeconds` | Pre-stop drain delay (seconds) before SIGTERM | `5` |
+| `config.offlineMode` | Hard air-gapped offline mode (`FDBASE_OFFLINE_MODE`, zero outbound update checks) | `false` |
+| `config.updateChannel` | Release channel (`stable` \| `beta` \| `lts`) | `"stable"` |
+| `config.externalDbBackup` | Acknowledge external PITR backup management (CNPG / Pigsty / RDS) | `false` |
 
 ## Validation
 

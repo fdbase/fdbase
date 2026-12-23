@@ -3,6 +3,7 @@ package ops
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -36,6 +37,7 @@ type Handler struct {
 	Dashboard     *compose.DashboardService
 	GDPR          *coreops.GDPRService
 	Backups       *coreops.BackupManager
+	Updates       *coreops.UpdateService
 	SupportBundle *coreops.SupportBundleService
 	Jobs          *platformjobs.WorkerPool
 	HA            *ha.ControlBus
@@ -106,8 +108,10 @@ type ListBackupsOutput struct {
 
 type CreateBackupBodyInput struct {
 	Body struct {
-		Label     string `json:"label,omitempty"`
-		KeepLastN int    `json:"keep_last_n,omitempty"`
+		Label            string `json:"label,omitempty"`
+		KeepLastN        int    `json:"keep_last_n,omitempty"`
+		RequireFullDump  bool   `json:"require_full_dump,omitempty"`
+		ExternalDBBackup bool   `json:"external_db_backup,omitempty"`
 	}
 }
 
@@ -235,8 +239,9 @@ type DashboardBriefOutput struct {
 	Body coreops.ExecutiveBrief
 }
 
-func (h *Handler) RegisterRaw(_ chi.Router, mountStreaming httpx.StreamingMounter) {
+func (h *Handler) RegisterRaw(r chi.Router, mountStreaming httpx.StreamingMounter) {
 	mountStreaming(http.MethodGet, "/api/v1/ops/support-bundle", h.handleSupportBundleDownload)
+	h.registerUpdateRawRoutes(r, mountStreaming)
 }
 
 func (h *Handler) handleSupportBundleDownload(w http.ResponseWriter, r *http.Request) {
@@ -536,10 +541,15 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			return nil, huma.NewError(http.StatusServiceUnavailable, "backup manager requires PostgreSQL backend")
 		}
 		rec, err := h.Backups.CreateBackup(ctx, coreops.BackupOptions{
-			Label:     in.Body.Label,
-			KeepLastN: in.Body.KeepLastN,
+			Label:            in.Body.Label,
+			KeepLastN:        in.Body.KeepLastN,
+			RequireFullDump:  in.Body.RequireFullDump,
+			ExternalDBBackup: in.Body.ExternalDBBackup,
 		})
 		if err != nil {
+			if errors.Is(err, coreops.ErrFullDumpRequired) {
+				return nil, huma.NewError(http.StatusUnprocessableEntity, err.Error())
+			}
 			return nil, httpx.MapErr(err)
 		}
 		h.Audit.Record(ctx, coreops.AuditWriteInput{
@@ -842,6 +852,8 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			},
 		}, nil
 	})
+
+	h.registerUpdateHumaRoutes(api)
 }
 
 func (h *Handler) dashboard() *compose.DashboardService {

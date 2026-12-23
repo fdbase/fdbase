@@ -1,0 +1,27 @@
+{
+  "$schema": "https://raw.githubusercontent.com/cloudflare/workers-sdk/main/packages/wrangler/config-schema.json",
+  "name": "fdbase-releases-worker",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-16",
+  "workers_dev": false,
+  "routes": [
+    {
+      "pattern": "fdbase.com/releases/*",
+      "zone_name": "fdbase.com"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "RELEASES_BUCKET",
+      "bucket_name": "fdbase-releases",
+      "preview_bucket_name": "fdbase-releases-preview"
+    }
+  ],
+  "vars": {
+    "RELEASES_PREFIX": "/releases",
+    "DEFAULT_CACHE_MAX_AGE": "300"
+  },
+  "observability": {
+    "enabled": true
+  }
+}

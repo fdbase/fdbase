@@ -1,0 +1,138 @@
+{{- if .Values.upgradeHook.enabled -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "fdbase.fullname" . }}-pre-upgrade-{{ .Release.Revision }}
+  labels:
+    {{- include "fdbase.labels" . | nindent 4 }}
+    app.kubernetes.io/component: pre-upgrade-migrate
+  annotations:
+    "helm.sh/hook": pre-upgrade
+    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+    {{- with .Values.upgradeHook.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  backoffLimit: {{ .Values.upgradeHook.backoffLimit | default 1 }}
+  activeDeadlineSeconds: {{ .Values.upgradeHook.activeDeadlineSeconds | default 600 }}
+  template:
+    metadata:
+      labels:
+        {{- include "fdbase.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: pre-upgrade-migrate
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ include "fdbase.serviceAccountName" . }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - /bin/sh
+            - -ec
+          args:
+            - |
+              set -eu
+              {{- if .Values.upgradeHook.runMigrateCheck }}
+              /usr/local/bin/fdbased --migrate-check
+              {{- end }}
+              {{- if .Values.upgradeHook.backupBeforeMigrate }}
+              if [ "${FDBASE_EXTERNAL_DB_BACKUP:-false}" != "true" ]; then
+                DSN="${FDBASE_DATABASE_DIRECT_URL:-}"
+                if [ -z "$DSN" ]; then
+                  DSN="${FDBASE_DATABASE_URL:-}"
+                fi
+                if [ -z "$DSN" ]; then
+                  echo "ERROR: Direct or Pooled DSN required for pre-upgrade pg_dump" >&2
+                  exit 1
+                fi
+                mkdir -p "{{ .Values.config.dataDir }}/backups"
+                DUMP_FILE="{{ .Values.config.dataDir }}/backups/pre-upgrade-rev{{ .Release.Revision }}-$(date -u +%Y%m%dT%H%M%SZ).dump"
+                pg_dump --format=custom --no-owner --no-privileges --file="$DUMP_FILE" "$DSN"
+                test -s "$DUMP_FILE"
+                sha256sum "$DUMP_FILE" > "${DUMP_FILE}.sha256"
+              fi
+              {{- end }}
+              /usr/local/bin/fdbased --migrate-only
+          envFrom:
+            - configMapRef:
+                name: {{ include "fdbase.fullname" . }}-config
+            {{- range .Values.extraEnvFromSecrets }}
+            - secretRef:
+                name: {{ . | quote }}
+            {{- end }}
+          env:
+            {{- if .Values.database.existingSecret }}
+            - name: FDBASE_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.database.existingSecret | quote }}
+                  key: {{ .Values.database.pooledUrlKey | quote }}
+            - name: FDBASE_DATABASE_DIRECT_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.database.existingSecret | quote }}
+                  key: {{ .Values.database.directUrlKey | quote }}
+                  optional: true
+            {{- else }}
+            {{- if .Values.database.pooledUrl }}
+            - name: FDBASE_DATABASE_URL
+              value: {{ .Values.database.pooledUrl | quote }}
+            {{- end }}
+            {{- if .Values.database.directUrl }}
+            - name: FDBASE_DATABASE_DIRECT_URL
+              value: {{ .Values.database.directUrl | quote }}
+            {{- end }}
+            {{- end }}
+            {{- if .Values.masterKey.existingSecret }}
+            - name: FDBASE_MASTER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.masterKey.existingSecret | quote }}
+                  key: {{ .Values.masterKey.key | quote }}
+                  optional: true
+            - name: FDBASE_MASTER_KEY_PREV
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.masterKey.existingSecret | quote }}
+                  key: {{ .Values.masterKey.prevKey | quote }}
+                  optional: true
+            {{- end }}
+          resources:
+            {{- toYaml .Values.upgradeHook.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: {{ .Values.config.dataDir }}
+      volumes:
+        - name: data
+          {{- if and .Values.upgradeHook.backupBeforeMigrate .Values.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "fdbase.pvcName" . }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

@@ -26,11 +26,13 @@ RUN pnpm install --frozen-lockfile || pnpm install
 COPY web/ ./
 RUN pnpm build
 
-# 2. Build static Go binaries: fdbased, fdbase, fdbase-conformance, fdbase-channel-plugin
+# 2. Build static Go binaries: fdbased (slim + full variants), fdbase, fdbase-conformance, fdbase-channel-plugin
 FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS go-builder
 ARG TARGETOS
 ARG TARGETARCH
 ARG VERSION
+ARG COMMIT=unknown
+ARG BUILD_TIME=""
 WORKDIR /app
 COPY VERSION /app/VERSION
 COPY server/go.mod server/go.sum* /app/server/
@@ -39,18 +41,22 @@ COPY server/ /app/server/
 COPY plugins/ /app/plugins/
 RUN set -eu; \
     VER="${VERSION:-$(tr -d '[:space:]' < /app/VERSION)}"; \
-    LDFLAGS="-s -w -X github.com/realchendahuang/fdbase/server/internal/config.Version=${VER}"; \
+    BUILD_TS="${BUILD_TIME:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"; \
+    BASE_LDFLAGS="-s -w -X github.com/realchendahuang/fdbase/server/internal/config.Version=${VER} -X github.com/realchendahuang/fdbase/server/internal/config.Commit=${COMMIT} -X github.com/realchendahuang/fdbase/server/internal/config.BuildTime=${BUILD_TS}"; \
+    SLIM_LDFLAGS="${BASE_LDFLAGS} -X github.com/realchendahuang/fdbase/server/internal/config.ImageVariant=slim"; \
+    FULL_LDFLAGS="${BASE_LDFLAGS} -X github.com/realchendahuang/fdbase/server/internal/config.ImageVariant=full"; \
     PLUGIN_LDFLAGS="-s -w -X main.Version=${VER}"; \
     TARGET_OS="${TARGETOS:-linux}"; \
     TARGET_ARCH="${TARGETARCH:-$(go env GOARCH)}"; \
     mkdir -p /out; \
     cd /app/server; \
-    CGO_ENABLED=0 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" go build -ldflags="${LDFLAGS}" -o /out/fdbased ./cmd/fdbased; \
-    CGO_ENABLED=0 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" go build -ldflags="${LDFLAGS}" -o /out/fdbase ./cmd/fdbase; \
-    CGO_ENABLED=0 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" go build -ldflags="${LDFLAGS}" -o /out/fdbase-conformance ./cmd/fdbase-conformance; \
+    CGO_ENABLED=0 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" go build -ldflags="${SLIM_LDFLAGS}" -o /out/fdbased-slim ./cmd/fdbased; \
+    CGO_ENABLED=0 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" go build -ldflags="${FULL_LDFLAGS}" -o /out/fdbased-full ./cmd/fdbased; \
+    CGO_ENABLED=0 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" go build -ldflags="${BASE_LDFLAGS}" -o /out/fdbase ./cmd/fdbase; \
+    CGO_ENABLED=0 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" go build -ldflags="${BASE_LDFLAGS}" -o /out/fdbase-conformance ./cmd/fdbase-conformance; \
     cd /app/plugins; \
     CGO_ENABLED=0 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" go build -ldflags="${PLUGIN_LDFLAGS}" -o /out/fdbase-channel-plugin ./cmd/fdbase-channel-plugin; \
-    chmod 0755 /out/fdbased /out/fdbase /out/fdbase-channel-plugin /out/fdbase-conformance
+    chmod 0755 /out/fdbased-slim /out/fdbased-full /out/fdbase /out/fdbase-channel-plugin /out/fdbase-conformance
 
 # 3a. Lightweight runtime image (debian:bookworm-slim, no Node 22 / pi harness)
 FROM debian:bookworm-slim AS runtime-slim
@@ -63,11 +69,21 @@ LABEL org.opencontainers.image.title="FDBase (Slim)" \
       org.opencontainers.image.source="https://github.com/realchendahuang/fdbase" \
       org.opencontainers.image.licenses="Apache-2.0"
 
+# Install runtime deps + genuine PostgreSQL 17 client tools via official PGDG repo
+# (Debian 12 Bookworm default apt ships postgresql-client-15, which fails against PG17 servers).
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
         curl \
         tini \
         gosu \
+    && install -d /usr/share/postgresql-common/pgdg \
+    && curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+    && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt bookworm-pgdg main" > /etc/apt/sources.list.d/pgdg.list \
+    && apt-get update && apt-get install -y --no-install-recommends \
+        postgresql-client-17 \
+    && ln -sf /usr/lib/postgresql/17/bin/pg_dump /usr/local/bin/pg_dump \
+    && ln -sf /usr/lib/postgresql/17/bin/pg_restore /usr/local/bin/pg_restore \
+    && /usr/local/bin/pg_dump --version | grep -q ' 17\.' \
     && rm -rf /var/lib/apt/lists/*
 
 # Create dedicated dual-UID system accounts:
@@ -79,16 +95,18 @@ RUN groupadd --gid ${FDBASED_GID} fdbased \
     && useradd --uid ${FDBASE_AGENT_UID} --gid ${FDBASE_AGENT_GID} --home-dir /data/runtime --shell /bin/bash --no-create-home fdbase-agent
 
 WORKDIR /app
-COPY --chmod=0755 --from=go-builder /out/fdbased /usr/local/bin/fdbased
+COPY --chmod=0755 --from=go-builder /out/fdbased-slim /usr/local/bin/fdbased
 COPY --chmod=0755 --from=go-builder /out/fdbase /usr/local/bin/fdbase
 COPY --chmod=0755 --from=go-builder /out/fdbase-channel-plugin /usr/local/bin/fdbase-channel-plugin
 COPY --from=web-builder /app/web/dist /app/web/dist
 
 # Initialize StandardDataDirs via fdbased --init-dirs and apply least-privilege Dual-UID ownership
+# Note: /data/cache/updates is strictly 0750 fdbased:fdbased (isolated from fdbase-agent GID 10002).
 RUN /usr/local/bin/fdbased --init-dirs --data-dir /data \
+    && mkdir -p /data/cache/updates \
     && chown -R fdbased:fdbased /data \
     && chown fdbased:fdbase-agent /data/spaces /data/sessions /data/runtime /data/runtime/sessions /data/runtime/tokens /data/shared-cache /data/skills \
-    && chmod 0750 /data/backups /data/cache /data/git /data/runtime/tokens \
+    && chmod 0750 /data/backups /data/cache /data/cache/updates /data/git /data/runtime/tokens \
     && chmod 0775 /data/spaces /data/sessions /data/runtime/sessions
 
 ENV FDBASE_PORT=8080 \
@@ -97,7 +115,13 @@ ENV FDBASE_PORT=8080 \
     FDBASE_GATEWAY_URL=http://127.0.0.1:8080 \
     FDBASE_GATEWAY_ALLOW_PRIVATE_LAN=false \
     FDBASE_AGENT_UID=${FDBASE_AGENT_UID} \
-    FDBASE_AGENT_GID=${FDBASE_AGENT_GID}
+    FDBASE_AGENT_GID=${FDBASE_AGENT_GID} \
+    FDBASE_DEPLOY_MODE=docker \
+    FDBASE_OFFLINE_MODE=false \
+    FDBASE_UPDATE_CHECK_ENABLED=true \
+    FDBASE_UPDATE_CHANNEL=stable \
+    FDBASE_UPDATE_MANIFEST_URL="" \
+    FDBASE_EXTERNAL_DB_BACKUP=false
 
 VOLUME ["/data"]
 EXPOSE 8080
@@ -109,7 +133,7 @@ USER fdbased
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["/usr/local/bin/fdbased"]
 
-# 3b. Default full runtime image: Dual-UID isolation + git/ripgrep/jq + Node 22 / pi Harness
+# 3b. Default full runtime image: Dual-UID isolation + git/ripgrep/jq + PG17 client + Node 22 / pi Harness
 FROM node:22-bookworm-slim AS runtime-full
 ARG PI_VERSION=1.10.0
 ARG FDBASED_UID=10001
@@ -121,6 +145,8 @@ LABEL org.opencontainers.image.title="FDBase" \
       org.opencontainers.image.source="https://github.com/realchendahuang/fdbase" \
       org.opencontainers.image.licenses="Apache-2.0"
 
+# Install runtime deps + genuine PostgreSQL 17 client tools via official PGDG repo
+# (Debian 12 Bookworm default apt ships postgresql-client-15, which fails against PG17 servers).
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
         curl \
@@ -129,6 +155,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         git \
         ripgrep \
         jq \
+    && install -d /usr/share/postgresql-common/pgdg \
+    && curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+    && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt bookworm-pgdg main" > /etc/apt/sources.list.d/pgdg.list \
+    && apt-get update && apt-get install -y --no-install-recommends \
+        postgresql-client-17 \
+    && ln -sf /usr/lib/postgresql/17/bin/pg_dump /usr/local/bin/pg_dump \
+    && ln -sf /usr/lib/postgresql/17/bin/pg_restore /usr/local/bin/pg_restore \
+    && /usr/local/bin/pg_dump --version | grep -q ' 17\.' \
     && rm -rf /var/lib/apt/lists/* \
     && npm install -g --ignore-scripts "@earendil-works/pi-coding-agent@${PI_VERSION}" \
     && npm cache clean --force
@@ -142,16 +176,18 @@ RUN groupadd --gid ${FDBASED_GID} fdbased \
     && useradd --uid ${FDBASE_AGENT_UID} --gid ${FDBASE_AGENT_GID} --home-dir /data/runtime --shell /bin/bash --no-create-home fdbase-agent
 
 WORKDIR /app
-COPY --chmod=0755 --from=go-builder /out/fdbased /usr/local/bin/fdbased
+COPY --chmod=0755 --from=go-builder /out/fdbased-full /usr/local/bin/fdbased
 COPY --chmod=0755 --from=go-builder /out/fdbase /usr/local/bin/fdbase
 COPY --chmod=0755 --from=go-builder /out/fdbase-channel-plugin /usr/local/bin/fdbase-channel-plugin
 COPY --from=web-builder /app/web/dist /app/web/dist
 
 # Initialize StandardDataDirs via fdbased --init-dirs and apply least-privilege Dual-UID ownership
+# Note: /data/cache/updates is strictly 0750 fdbased:fdbased (isolated from fdbase-agent GID 10002).
 RUN /usr/local/bin/fdbased --init-dirs --data-dir /data \
+    && mkdir -p /data/cache/updates \
     && chown -R fdbased:fdbased /data \
     && chown fdbased:fdbase-agent /data/spaces /data/sessions /data/runtime /data/runtime/sessions /data/runtime/tokens /data/shared-cache /data/skills \
-    && chmod 0750 /data/backups /data/cache /data/git /data/runtime/tokens \
+    && chmod 0750 /data/backups /data/cache /data/cache/updates /data/git /data/runtime/tokens \
     && chmod 0775 /data/spaces /data/sessions /data/runtime/sessions
 
 ENV FDBASE_PORT=8080 \
@@ -161,7 +197,13 @@ ENV FDBASE_PORT=8080 \
     FDBASE_GATEWAY_URL=http://127.0.0.1:8080 \
     FDBASE_GATEWAY_ALLOW_PRIVATE_LAN=false \
     FDBASE_AGENT_UID=${FDBASE_AGENT_UID} \
-    FDBASE_AGENT_GID=${FDBASE_AGENT_GID}
+    FDBASE_AGENT_GID=${FDBASE_AGENT_GID} \
+    FDBASE_DEPLOY_MODE=docker \
+    FDBASE_OFFLINE_MODE=false \
+    FDBASE_UPDATE_CHECK_ENABLED=true \
+    FDBASE_UPDATE_CHANNEL=stable \
+    FDBASE_UPDATE_MANIFEST_URL="" \
+    FDBASE_EXTERNAL_DB_BACKUP=false
 
 VOLUME ["/data"]
 EXPOSE 8080

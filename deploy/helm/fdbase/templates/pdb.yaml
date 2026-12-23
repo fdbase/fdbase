@@ -1,0 +1,17 @@
+{{- if or .Values.pdb.enabled .Values.ha.enabled (gt (int .Values.replicaCount) 1) -}}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "fdbase.fullname" . }}
+  labels:
+    {{- include "fdbase.labels" . | nindent 4 }}
+spec:
+  {{- if not (empty .Values.pdb.maxUnavailable) }}
+  maxUnavailable: {{ .Values.pdb.maxUnavailable }}
+  {{- else }}
+  minAvailable: {{ .Values.pdb.minAvailable | default 1 }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "fdbase.selectorLabels" . | nindent 6 }}
+{{- end }}

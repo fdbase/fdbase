@@ -286,6 +286,8 @@ jobs:
               ".github/workflows/ci.yml",
               ".github/workflows/release.yml",
               ".github/workflows/desktop-release.yml",
+              ".github/workflows/yank-release.yml",
+              ".github/workflows/manifest-heartbeat.yml",
               "docker-compose.yml",
               "deploy/compose/docker-compose.prod.yml",
               "deploy/compose/prometheus.yml",

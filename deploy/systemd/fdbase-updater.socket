@@ -1,0 +1,17 @@
+[Unit]
+Description=FDBase Privileged Updater Socket (Socket-Activated, Zero-Idle Footprint)
+Documentation=https://github.com/realchendahuang/fdbase/tree/main/docs
+PartOf=fdbased.service
+
+[Socket]
+ListenStream=/run/fdbase-updater/updater.sock
+RuntimeDirectory=fdbase-updater
+RuntimeDirectoryMode=0750
+SocketUser=root
+SocketGroup=fdbased
+SocketMode=0660
+Accept=no
+MaxConnections=4
+
+[Install]
+WantedBy=sockets.target

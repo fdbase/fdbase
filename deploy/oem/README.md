@@ -8,8 +8,8 @@ This directory contains the turnkey **OEM Appliance Delivery Kit** (Delivery Mod
 
 ## Contents
 
-- `cloud-init/user-data.yaml` — Standard `#cloud-config` provisioning profile that installs native PostgreSQL 17 + `pgvector`, optional Docker Engine, Avahi mDNS (`_fdbase._tcp`), Dual-UID users (`fdbased:10001`, `fdbase-agent:10002`), OEM white-label template (`/etc/fdbase/oem-brand.json`), `fdbase-first-boot.service`, and hardened `fdbased.service`.
-- `first-boot.sh` — One-shot first-power-on initializer (`/usr/local/sbin/fdbase-first-boot.sh`). Initializes `/var/lib/fdbase` via `fdbased --init-dirs`, generates a **per-device unique** 32-byte `/var/lib/fdbase/.master.key` (`chmod 0600`), injects `/var/lib/fdbase/brand.json`, prints the LAN `/setup` URL + ANSI QR code, and writes `/etc/issue.d/fdbase.issue` for HDMI/serial consoles.
+- `cloud-init/user-data.yaml` — Standard `#cloud-config` provisioning profile that installs native PostgreSQL 17 + `pgvector`, optional Docker Engine, Avahi mDNS (`_fdbase._tcp`), Dual-UID users (`fdbased:10001`, `fdbase-agent:10002`), OEM appliance descriptor (`/etc/fdbase/appliance.json`), white-label template (`/etc/fdbase/oem-brand.json`), `fdbase-first-boot.service`, hardened `fdbased.service`, and socket-activated `fdbase-updater.socket`.
+- `first-boot.sh` — One-shot first-power-on initializer (`/usr/local/sbin/fdbase-first-boot.sh`). Initializes `/var/lib/fdbase` via `fdbased --init-dirs` (with `cache/updates` locked to `0750 fdbased:fdbased`), generates a **per-device unique** 32-byte `/var/lib/fdbase/.master.key` (`chmod 0600`), injects `/var/lib/fdbase/brand.json` and `/etc/fdbase/appliance.json`, prints the LAN `/setup` URL + ANSI QR code, and writes `/etc/issue.d/fdbase.issue` for HDMI/serial consoles.
 
 ## Security Hygiene for Factory Golden Images
 
@@ -31,7 +31,7 @@ pnpm --dir web install && pnpm --dir web build
 mkdir -p dist
 (cd server && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="${GO_LDFLAGS}" -o ../dist/fdbased ./cmd/fdbased)
 (cd server && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="${GO_LDFLAGS}" -o ../dist/fdbase ./cmd/fdbase)
-(cd plugins && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="${GO_LDFLAGS}" -o ../dist/fdbase-channel-plugin ./cmd/fdbase-channel-plugin)
+(cd plugins && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w -X main.Version=${VERSION}" -o ../dist/fdbase-channel-plugin ./cmd/fdbase-channel-plugin)
 ```
 
 2. Download a clean Debian 12 or Ubuntu 24.04 LTS cloud image and inject FDBase artifacts:

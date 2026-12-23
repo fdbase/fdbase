@@ -23,9 +23,10 @@ var (
 
 // Module is the official Tier B in-process FDBase extension wrapper for mod-git-kb.
 type Module struct {
-	pool    *pgxpool.Pool
-	bus     drivers.EventBus
-	service *Service
+	pool          *pgxpool.Pool
+	migrationPool *pgxpool.Pool
+	bus           drivers.EventBus
+	service       *Service
 
 	mu      sync.RWMutex
 	started bool
@@ -39,10 +40,18 @@ func NewModule(cfg ServiceConfig) (*Module, error) {
 		return nil, err
 	}
 	return &Module{
-		pool:    cfg.Pool,
-		bus:     cfg.EventBus,
-		service: svc,
+		pool:          cfg.Pool,
+		migrationPool: cfg.DirectPool,
+		bus:           cfg.EventBus,
+		service:       svc,
 	}, nil
+}
+
+// SetMigrationPool configures the Direct() PostgreSQL pool used by Init() for DDL migrations.
+func (m *Module) SetMigrationPool(directPool *pgxpool.Pool) {
+	if m != nil {
+		m.migrationPool = directPool
+	}
 }
 
 // Service returns the underlying Git knowledge base service for HTTP route mounting.
@@ -156,12 +165,21 @@ func (m *Module) Manifest() *extsdk.Manifest {
 }
 
 // Init applies idempotent isolated module migrations (git_repositories, git_sync_runs, git_issues).
-func (m *Module) Init(ctx context.Context, _ map[string]any) error {
+func (m *Module) Init(ctx context.Context, cfg map[string]any) error {
 	if m == nil {
 		return fmt.Errorf("%w: git-kb module is nil", ErrInvalidInput)
 	}
-	if m.pool != nil {
-		if err := Migrate(ctx, m.pool); err != nil {
+	migPool := m.migrationPool
+	if migPool == nil {
+		if p, ok := cfg["direct_pool"].(*pgxpool.Pool); ok && p != nil {
+			migPool = p
+		}
+	}
+	if migPool == nil {
+		migPool = m.pool
+	}
+	if migPool != nil {
+		if err := Migrate(ctx, migPool); err != nil {
 			return err
 		}
 	}

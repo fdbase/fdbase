@@ -18,13 +18,21 @@ var _ extsdk.Extension = (*Module)(nil)
 
 // Module is the official Tier B in-process FDBase extension wrapper for mod-collab.
 type Module struct {
-	pool    *pgxpool.Pool
-	bus     drivers.EventBus
-	service *Service
+	pool          *pgxpool.Pool
+	migrationPool *pgxpool.Pool
+	bus           drivers.EventBus
+	service       *Service
 
 	mu      sync.RWMutex
 	started bool
 	moveSub drivers.Subscription
+}
+
+// SetMigrationPool configures the Direct() PostgreSQL pool used by Init() for DDL migrations.
+func (m *Module) SetMigrationPool(directPool *pgxpool.Pool) {
+	if m != nil {
+		m.migrationPool = directPool
+	}
 }
 
 // NewModule constructs the official mod-collab Extension instance for ext/registry.Registry.
@@ -116,12 +124,21 @@ func (m *Module) Manifest() *extsdk.Manifest {
 }
 
 // Init runs idempotent module-namespaced PostgreSQL migrations for mod-collab.
-func (m *Module) Init(ctx context.Context, _ map[string]any) error {
+func (m *Module) Init(ctx context.Context, cfg map[string]any) error {
 	if m == nil {
 		return fmt.Errorf("%w: collab module is nil", ErrInvalidInput)
 	}
-	if m.pool != nil {
-		if err := Migrate(ctx, m.pool); err != nil {
+	migPool := m.migrationPool
+	if migPool == nil {
+		if p, ok := cfg["direct_pool"].(*pgxpool.Pool); ok && p != nil {
+			migPool = p
+		}
+	}
+	if migPool == nil {
+		migPool = m.pool
+	}
+	if migPool != nil {
+		if err := Migrate(ctx, migPool); err != nil {
 			return err
 		}
 	}

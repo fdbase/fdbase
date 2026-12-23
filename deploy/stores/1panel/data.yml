@@ -78,3 +78,17 @@ additionalProperties:
       labelZh: 重任务内存上限（MB，0 为自动）
       required: false
       type: number
+    - default: "false"
+      edit: true
+      envKey: FDBASE_OFFLINE_MODE
+      labelEn: Air-Gapped Offline Mode (true/false)
+      labelZh: 政企离线断网模式（true/false，开启后零外呼）
+      required: false
+      type: text
+    - default: stable
+      edit: true
+      envKey: FDBASE_UPDATE_CHANNEL
+      labelEn: Update Channel (stable/beta/lts)
+      labelZh: 版本更新通道（stable/beta/lts）
+      required: false
+      type: text

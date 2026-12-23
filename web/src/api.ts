@@ -15,6 +15,7 @@ import type {
   AuthUser,
   BacklinkItem,
   BacklinksResponse,
+  BackupCreateRequest,
   BackupDryRunResult,
   BackupRecord,
   BackupVerifyResult,
@@ -91,6 +92,7 @@ import type {
   ModelAlias,
   ModelProvider,
   OIDCProviderItem,
+  OfflineBundleImportResult,
   PairCodeResponse,
   PasteParseResult,
   ProbeDraftRequest,
@@ -130,6 +132,12 @@ import type {
   SyncExternalRunRequest,
   SyncExternalRunResponse,
   SystemInfo,
+  SystemUpdateStatus,
+  SystemUpgradeApplyRequest,
+  SystemUpgradeEvent,
+  SystemUpgradeJobResponse,
+  SystemUpgradePlan,
+  SystemUpgradeRollbackRequest,
   TableDetailResponse,
   TableField,
   TableFieldType,
@@ -142,6 +150,7 @@ import type {
   UpdateMeetingRequest,
   UpdateMeetingSegmentRequest,
   UpdateAgentProfileRequest,
+  UpdateChannel,
   UpdateChannelRequest,
   UpdateConversationMemoryResponse,
   UpdateConversationRequest,
@@ -165,6 +174,7 @@ import type {
   WorkflowSchedulePreviewRequest,
   WorkflowSchedulePreviewResponse,
 } from "./types";
+import { drainSSEBuffer, isTerminalUpgradeEvent } from "./lib/system-update.ts";
 
 export class ApiError extends Error {
   status: number;
@@ -2987,10 +2997,28 @@ export const api = {
     }));
   },
 
-  async createBackup(label = "", keepLastN?: number): Promise<BackupRecord> {
-    const body: Record<string, unknown> = { label };
-    if (typeof keepLastN === "number" && keepLastN > 0) {
-      body.keep_last_n = keepLastN;
+  async createBackup(
+    labelOrOptions: string | BackupCreateRequest = "",
+    keepLastN?: number,
+  ): Promise<BackupRecord> {
+    const req: BackupCreateRequest =
+      typeof labelOrOptions === "string"
+        ? {
+            label: labelOrOptions,
+            ...(typeof keepLastN === "number" && keepLastN > 0 ? { keep_last_n: keepLastN } : {}),
+          }
+        : labelOrOptions;
+    const body: Record<string, unknown> = {
+      label: req.label ?? "",
+    };
+    if (typeof req.keep_last_n === "number" && req.keep_last_n > 0) {
+      body.keep_last_n = req.keep_last_n;
+    }
+    if (req.require_full_dump !== undefined) {
+      body.require_full_dump = Boolean(req.require_full_dump);
+    }
+    if (req.external_db_backup !== undefined) {
+      body.external_db_backup = Boolean(req.external_db_backup);
     }
     const raw = await requestJSON<{ backup?: Partial<BackupRecord> } & Partial<BackupRecord>>(
       "/api/v1/ops/backups",
@@ -3002,9 +3030,10 @@ export const api = {
     const b = raw?.backup ?? raw ?? {};
     return {
       id: b.id ?? "",
-      label: b.label ?? label,
+      label: b.label ?? req.label ?? "",
       filename: b.filename,
       format: b.format,
+      mode: b.mode,
       sha256: b.sha256 ?? "",
       size_bytes: typeof b.size_bytes === "number" ? b.size_bytes : 0,
       table_count: b.table_count,
@@ -3068,6 +3097,286 @@ export const api = {
       summary: res.summary ?? res.master_key_notice,
       checked_at: res.checked_at,
       error: res.error,
+    };
+  },
+
+  // --- System Updates, Release Control Plane & Offline .fdbpkg ---
+
+  getSystemUpdateStatus(options?: ApiRequestOptions): Promise<SystemUpdateStatus> {
+    return requestJSON<SystemUpdateStatus>("/api/v1/system/update", signalInit(options));
+  },
+
+  checkSystemUpdates(options?: ApiRequestOptions): Promise<SystemUpdateStatus> {
+    return requestJSON<SystemUpdateStatus>("/api/v1/system/update/check", {
+      method: "POST",
+      body: JSON.stringify({}),
+      ...signalInit(options),
+    });
+  },
+
+  getSystemUpgradePlan(target?: string, options?: ApiRequestOptions): Promise<SystemUpgradePlan> {
+    const qs = target?.trim() ? `?target=${encodeURIComponent(target.trim())}` : "";
+    return requestJSON<SystemUpgradePlan>(`/api/v1/system/update/plan${qs}`, signalInit(options));
+  },
+
+  setSystemUpdateChannel(channel: UpdateChannel): Promise<SystemUpdateStatus> {
+    return requestJSON<SystemUpdateStatus>("/api/v1/system/update/channel", {
+      method: "PUT",
+      body: JSON.stringify({ channel }),
+    });
+  },
+
+  snoozeSystemUpdate(version: string, days = 7): Promise<void> {
+    return requestJSON<void>("/api/v1/system/update/snooze", {
+      method: "POST",
+      body: JSON.stringify({ version, days }),
+    });
+  },
+
+  dismissSystemUpdate(version: string): Promise<void> {
+    return requestJSON<void>("/api/v1/system/update/dismiss", {
+      method: "POST",
+      body: JSON.stringify({ version }),
+    });
+  },
+
+  async importOfflineUpdateBundle(
+    file: File,
+    options?: ApiRequestOptions,
+  ): Promise<OfflineBundleImportResult> {
+    const formData = new FormData();
+    formData.append("bundle", file, file.name);
+    const res = await fetch("/api/v1/system/update/import", {
+      method: "POST",
+      credentials: "include",
+      body: formData,
+      ...(options?.signal ? { signal: options.signal } : {}),
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      const { message, detail, code, params } = extractErrorMessage(res.status, text);
+      throw new ApiError(res.status, message, detail, code, params);
+    }
+    const text = await res.text();
+    if (!text.trim()) return {};
+    return JSON.parse(text) as OfflineBundleImportResult;
+  },
+
+  applySystemUpdate(input: SystemUpgradeApplyRequest): Promise<SystemUpgradeJobResponse> {
+    return requestJSON<SystemUpgradeJobResponse>("/api/v1/system/update/apply", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  },
+
+  rollbackSystemUpdate(
+    input: SystemUpgradeRollbackRequest = {},
+  ): Promise<SystemUpgradeJobResponse> {
+    return requestJSON<SystemUpgradeJobResponse>("/api/v1/system/update/rollback", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  },
+
+  async probeServerBootId(
+    options?: ApiRequestOptions,
+  ): Promise<{ ok: boolean; bootId: string | null; version: string | null }> {
+    try {
+      const res = await fetch("/api/v1/health", {
+        method: "GET",
+        credentials: "include",
+        cache: "no-store",
+        ...(options?.signal ? { signal: options.signal } : {}),
+      });
+      const bootId = res.headers.get("X-FDBase-Boot-Id") || res.headers.get("x-fdbase-boot-id");
+      if (!res.ok) {
+        return { ok: false, bootId, version: null };
+      }
+      const data = (await res.json().catch(() => null)) as {
+        status?: string;
+        version?: string;
+      } | null;
+      return {
+        ok: data?.status === "ok" || res.ok,
+        bootId,
+        version: data?.version ?? null,
+      };
+    } catch {
+      return { ok: false, bootId: null, version: null };
+    }
+  },
+
+  /**
+   * Streams live OEM / systemd upgrade progress over SSE (`/api/v1/system/update/events`),
+   * automatically reconnecting with `Last-Event-ID` across `fdbased` restarts and detecting
+   * server boot transitions via `X-FDBase-Boot-Id`.
+   */
+  streamSystemUpdateEvents(params: {
+    jobId?: string;
+    lastEventId?: string;
+    initialBootId?: string;
+    reconnectDelayMs?: number;
+    maxReconnectAttempts?: number;
+    signal?: AbortSignal;
+    onEvent: (ev: SystemUpgradeEvent) => void;
+    onBootIdChanged?: (nextBootId: string, version?: string | null) => void;
+    onReconnecting?: (attempt: number) => void;
+    onError?: (err: Error) => void;
+    onComplete?: () => void;
+  }): () => void {
+    const controller = new AbortController();
+    const externalSignal = params.signal;
+    const abortInternal = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        controller.abort();
+      } else {
+        externalSignal.addEventListener("abort", abortInternal, { once: true });
+      }
+    }
+
+    const baseDelay = Math.max(100, params.reconnectDelayMs ?? 1200);
+    const maxAttempts = params.maxReconnectAttempts ?? 45;
+    let lastEventId = params.lastEventId ?? "";
+    let baselineBootId = (params.initialBootId ?? "").trim();
+    let bootNotified = false;
+
+    const notifyBootIfChanged = (candidateBootId: string | null, version?: string | null) => {
+      const next = (candidateBootId ?? "").trim();
+      if (!next) return;
+      if (!baselineBootId) {
+        baselineBootId = next;
+        return;
+      }
+      if (!bootNotified && next !== baselineBootId) {
+        bootNotified = true;
+        params.onBootIdChanged?.(next, version);
+      }
+    };
+
+    const sleep = (ms: number) =>
+      new Promise<void>((resolve) => {
+        if (controller.signal.aborted) {
+          resolve();
+          return;
+        }
+        const timer = setTimeout(() => {
+          controller.signal.removeEventListener("abort", onAbort);
+          resolve();
+        }, ms);
+        const onAbort = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        controller.signal.addEventListener("abort", onAbort, { once: true });
+      });
+
+    void (async () => {
+      let attempt = 0;
+      while (!controller.signal.aborted) {
+        try {
+          const qs = new URLSearchParams();
+          if (params.jobId?.trim()) qs.set("job_id", params.jobId.trim());
+          const url = qs.toString()
+            ? `/api/v1/system/update/events?${qs.toString()}`
+            : "/api/v1/system/update/events";
+
+          const headers: Record<string, string> = {
+            Accept: "text/event-stream",
+          };
+          if (lastEventId) {
+            headers["Last-Event-ID"] = lastEventId;
+          }
+
+          const res = await fetch(url, {
+            method: "GET",
+            credentials: "include",
+            cache: "no-store",
+            headers,
+            signal: controller.signal,
+          });
+
+          const headerBootId =
+            res.headers.get("X-FDBase-Boot-Id") || res.headers.get("x-fdbase-boot-id");
+          notifyBootIfChanged(headerBootId);
+
+          if (!res.ok) {
+            throw new ApiError(res.status, `HTTP ${res.status}`);
+          }
+
+          attempt = 0;
+          const reader = res.body?.getReader();
+          if (!reader) {
+            break;
+          }
+
+          const decoder = new TextDecoder();
+          let buffer = "";
+          let terminalReached = false;
+
+          while (!controller.signal.aborted) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const { frames, remainder } = drainSSEBuffer(buffer);
+            buffer = remainder;
+            for (const frame of frames) {
+              if (frame.id) {
+                lastEventId = frame.id;
+              }
+              try {
+                const ev = JSON.parse(frame.data) as SystemUpgradeEvent;
+                if (ev.id && !frame.id) {
+                  lastEventId = ev.id;
+                }
+                params.onEvent(ev);
+                if (isTerminalUpgradeEvent(ev)) {
+                  terminalReached = true;
+                }
+              } catch {
+                // Ignore non-JSON heartbeat/comment frames.
+              }
+            }
+            if (terminalReached) {
+              break;
+            }
+          }
+
+          if (terminalReached) {
+            // Confirm new boot_id if server already restarted cleanly.
+            const probe = await api.probeServerBootId({ signal: controller.signal });
+            if (probe.ok) {
+              notifyBootIfChanged(probe.bootId, probe.version);
+            }
+            params.onComplete?.();
+            break;
+          }
+        } catch (err) {
+          if (controller.signal.aborted || isAbortError(err)) {
+            break;
+          }
+          // Probe /api/v1/health to detect server boot transition during restart.
+          const probe = await api.probeServerBootId({ signal: controller.signal });
+          if (probe.ok) {
+            notifyBootIfChanged(probe.bootId, probe.version);
+          }
+        }
+
+        if (controller.signal.aborted) break;
+        attempt += 1;
+        if (attempt > maxAttempts) {
+          params.onError?.(new Error("Upgrade event stream timed out while reconnecting"));
+          break;
+        }
+        params.onReconnecting?.(attempt);
+        await sleep(Math.min(baseDelay * Math.min(attempt, 3), 3000));
+      }
+      externalSignal?.removeEventListener("abort", abortInternal);
+    })();
+
+    return () => {
+      controller.abort();
+      externalSignal?.removeEventListener("abort", abortInternal);
     };
   },
 };

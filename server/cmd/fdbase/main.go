@@ -267,6 +267,10 @@ func run(ctx context.Context, args []string, env cliEnv) int {
 		return cmdExt(ctx, env, opts, subArgs)
 	case "cluster":
 		return cmdCluster(ctx, env, opts, subArgs)
+	case "update":
+		return cmdUpdate(ctx, env, opts, subArgs)
+	case "backup":
+		return cmdBackup(ctx, env, opts, subArgs)
 	case "workflow":
 		return cmdWorkflow(ctx, env, opts, subArgs)
 	case "project":
@@ -329,6 +333,12 @@ Core Commands (M2/M3):
 Platform, Extension & Module Commands (M4-M8):
   ext list                                                List registered FDBase extensions and health
   cluster status                                          Inspect HA node ID, control bus, and peers
+  update check [--cached] [--json|--table]                Check for signed FDBase updates (/api/v1/system/update)
+  update plan [--target <ver>] [--json|--table]           Show multi-hop upgrade plan, risk, and commands
+  update import <bundle.fdbpkg> [--json]                  Upload and verify an air-gapped .fdbpkg bundle
+  backup create [--label <t>] [--require-full-dump]       Create a PG17 backup archive (/api/v1/ops/backups)
+  backup list [--json|--table]                            List PG17 backup archives
+  backup verify <id> [--json]                             Verify SHA-256 and archive integrity of a backup
   node list                                               List heterogeneous compute pool nodes
   mcp [--endpoint <url>] [--server <url>] [--token <tok>] Run stdio-to-Streamable-HTTP MCP bridge (/api/v1/mcp)
   workflow list --space <slug>                            List space workflows
@@ -474,11 +484,15 @@ func mapHTTPStatusToExitCode(status int) int {
 
 func cmdVersion(env cliEnv) int {
 	payload := map[string]string{
-		"name":       "fdbase",
-		"version":    config.Version,
-		"go_version": runtime.Version(),
-		"os":         runtime.GOOS,
-		"arch":       runtime.GOARCH,
+		"name":          "fdbase",
+		"version":       config.Version,
+		"commit":        config.Commit,
+		"build_time":    config.BuildTime,
+		"image_variant": config.ImageVariant,
+		"deploy_mode":   config.DetectDeployMode(),
+		"go_version":    runtime.Version(),
+		"os":            runtime.GOOS,
+		"arch":          runtime.GOARCH,
 	}
 	return emitJSON(env, payload, ExitOK)
 }
@@ -594,10 +608,90 @@ func cmdDoctor(ctx context.Context, env cliEnv, opts cliOptions, args []string) 
 						Status: "ok",
 						Detail: fmt.Sprintf("version=%s storage=%s db_configured=%t", info.Version, info.StorageBackend, info.DatabaseSet),
 					})
+					if strings.TrimSpace(info.Version) != "" {
+						cliVer := strings.TrimPrefix(strings.TrimSpace(config.Version), "v")
+						srvVer := strings.TrimPrefix(strings.TrimSpace(info.Version), "v")
+						if cliVer == srvVer {
+							report.Checks = append(report.Checks, doctorCheck{
+								Name:   "cli_version_drift",
+								Status: "ok",
+								Detail: fmt.Sprintf("cli=%s matches server=%s", cliVer, srvVer),
+							})
+						} else {
+							report.Checks = append(report.Checks, doctorCheck{
+								Name:   "cli_version_drift",
+								Status: "warn",
+								Detail: fmt.Sprintf("version drift detected: cli=%s server=%s", cliVer, srvVer),
+							})
+							hasWarn = true
+						}
+					}
+				}
+			}
+
+			// Probe system update status (best-effort; skipped if unauthorized or unavailable).
+			updStatus, updBody, updErr := performRequest(ctx, env, http.MethodGet, gatewayURL+"/api/v1/system/update", tok, nil)
+			if updErr == nil && updStatus == http.StatusOK {
+				var upd struct {
+					CurrentVersion  string `json:"current_version"`
+					LatestVersion   string `json:"latest_version"`
+					UpdateAvailable bool   `json:"update_available"`
+					CurrentYanked   bool   `json:"current_yanked"`
+					OfflineMode     bool   `json:"offline_mode"`
+					Urgency         string `json:"urgency"`
+					DeployMode      string `json:"deploy_mode"`
+				}
+				if json.Unmarshal(updBody, &upd) == nil {
+					switch {
+					case upd.CurrentYanked:
+						report.Checks = append(report.Checks, doctorCheck{
+							Name:   "update_status",
+							Status: "warn",
+							Detail: fmt.Sprintf("current version %s is YANKED (upgrade to %s)", upd.CurrentVersion, upd.LatestVersion),
+						})
+						hasWarn = true
+					case upd.Urgency == "immediate":
+						report.Checks = append(report.Checks, doctorCheck{
+							Name:   "update_status",
+							Status: "warn",
+							Detail: fmt.Sprintf("immediate security update available: %s -> %s", upd.CurrentVersion, upd.LatestVersion),
+						})
+						hasWarn = true
+					case upd.OfflineMode:
+						report.Checks = append(report.Checks, doctorCheck{
+							Name:   "update_status",
+							Status: "ok",
+							Detail: fmt.Sprintf("offline_mode=true deploy_mode=%s version=%s", upd.DeployMode, upd.CurrentVersion),
+						})
+					case upd.UpdateAvailable:
+						report.Checks = append(report.Checks, doctorCheck{
+							Name:   "update_status",
+							Status: "ok",
+							Detail: fmt.Sprintf("update available: %s -> %s (%s)", upd.CurrentVersion, upd.LatestVersion, upd.Urgency),
+						})
+					default:
+						report.Checks = append(report.Checks, doctorCheck{
+							Name:   "update_status",
+							Status: "ok",
+							Detail: fmt.Sprintf("up to date (%s, deploy_mode=%s)", upd.CurrentVersion, upd.DeployMode),
+						})
+					}
 				}
 			}
 		}
 	}
+
+	// 2b. Local OFFLINE_MODE environment check
+	rawOffline := strings.ToLower(strings.TrimSpace(env.getenv("FDBASE_OFFLINE_MODE")))
+	offlineDetail := "disabled (FDBASE_OFFLINE_MODE not set)"
+	if rawOffline == "1" || rawOffline == "true" || rawOffline == "yes" || rawOffline == "on" {
+		offlineDetail = "enabled (zero outbound update network traffic)"
+	}
+	report.Checks = append(report.Checks, doctorCheck{
+		Name:   "offline_mode",
+		Status: "ok",
+		Detail: offlineDetail,
+	})
 
 	// 3. $TMPDIR/fdbase-out spill directory writability (nonce probe)
 	if err := probeSpillDir(env.tmpDir); err != nil {

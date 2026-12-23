@@ -1,57 +1,86 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# FDBase Native Linux (systemd + Pigsty PG17) Production Installer
+# FDBase Native Linux (systemd + Pigsty PG17) A/B Atomic Installer & Lifecycle Tool
 # ==============================================================================
 # Features:
 #   - Architecture validation (amd64 / arm64)
 #   - Dual-UID account creation: fdbased (10001) & fdbase-agent (10002)
-#   - Static binary installation (/usr/local/bin/fdbased, fdbase, fdbase-conformance, fdbase-channel-plugin)
-#   - Single-source-of-truth /var/lib/fdbase initialization via `fdbased --init-dirs` & 0600 .master.key
-#   - Pigsty Pooled (PgBouncer :6432) + Direct (PG17 :5432) env template setup
+#   - Immutable A/B versioned layout under /opt/fdbase/releases/<ver>/ covering
+#     all 4 binaries (fdbased, fdbase, fdbase-conformance, fdbase-channel-plugin)
+#     plus bundled web/dist, switched via atomic `rename(2)` (`ln -sfn` + `mv -Tf`)
+#     on /opt/fdbase/current and /opt/fdbase/previous
+#   - Compatibility symlinks in /usr/local/bin/* & /usr/share/fdbase/web
+#   - Single-source-of-truth /var/lib/fdbase initialization via `fdbased --init-dirs`,
+#     strict 0750 fdbased:fdbased isolation on cache/updates, & 0600 .master.key
+#   - Subcommands: install (default), upgrade, rollback, restore <backup>
+#   - Pre-upgrade disk check (>=500MB), real PG17 `pg_dump`, `--migrate-only`
+#     dropped to UID 10001, Avahi mDNS TXT refresh, & 60s `/api/v1/readyz` watchdog
+#     with automatic rollback to `previous` on failure
 #   - Full --dry-run mode for safe CI & operator preview
 #
 # Usage:
 #   sudo ./deploy/systemd/install.sh
 #   ./deploy/systemd/install.sh --dry-run
-#   sudo ./deploy/systemd/install.sh --from-local ./server/bin --web-dist ./web/dist
+#   sudo ./deploy/systemd/install.sh upgrade --version 0.4.0
+#   sudo ./deploy/systemd/install.sh rollback
+#   sudo ./deploy/systemd/install.sh restore /var/lib/fdbase/backups/pre-upgrade-v0.4.0.dump
 # ==============================================================================
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+ACTION="install"
 DRY_RUN=false
+SKIP_BACKUP=false
+ENABLE_UPDATER=false
 VERSION="${FDBASE_VERSION:-0.3.0}"
 RELEASE_BASE_URL="${FDBASE_RELEASE_BASE_URL:-https://github.com/realchendahuang/fdbase/releases/download}"
 FROM_LOCAL=""
 WEB_DIST_SRC=""
+RESTORE_FILE=""
+RELEASE_ROOT="/opt/fdbase"
 BIN_DIR="/usr/local/bin"
 DATA_DIR="/var/lib/fdbase"
 CONFIG_DIR="/etc/fdbase"
 WEB_DIST_DIR="/usr/share/fdbase/web"
 SYSTEMD_DIR="/etc/systemd/system"
+AVAHI_SERVICE_FILE="/etc/avahi/services/fdbase.service"
 FDBASED_USER="fdbased"
 FDBASED_UID="10001"
 FDBASED_GID="10001"
 AGENT_USER="fdbase-agent"
 AGENT_UID="10002"
 AGENT_GID="10002"
+WATCHDOG_TIMEOUT="${FDBASE_UPGRADE_TIMEOUT:-60}"
+MIN_DISK_MB=500
+RETAIN_RELEASES=3
 
 usage() {
   cat <<'EOF'
-FDBase Native Linux systemd Installer (Pigsty PG17 Ready)
+FDBase Native Linux systemd Installer & A/B Atomic Lifecycle Manager (Pigsty PG17 Ready)
 
 Usage:
-  install.sh [options]
+  install.sh [install|upgrade|rollback|restore <backup>] [options]
+
+Subcommands:
+  install                  Fresh or idempotent A/B install (default when omitted)
+  upgrade                  Atomic A/B upgrade with pg_dump, --migrate-only & readyz watchdog
+  rollback                 Atomically switch /opt/fdbase/current back to /opt/fdbase/previous
+  restore <backup-file>    Stop fdbased, restore PostgreSQL backup (preserving .master.key), restart
 
 Options:
   --dry-run                Print all actions without modifying the system
   --version <ver>          Release version to install (default: 0.3.0)
-  --from-local <dir>       Install prebuilt fdbased & fdbase binaries from local directory
-  --web-dist <dir>         Copy Web OS static dist directory into /usr/share/fdbase/web
-  --bin-dir <dir>          Binary installation directory (default: /usr/local/bin)
+  --from-local <dir>       Install prebuilt binaries from local directory
+  --web-dist <dir>         Copy Web OS static dist directory into release web/dist
+  --release-root <dir>     A/B versioned release root (default: /opt/fdbase)
+  --bin-dir <dir>          Compatibility symlink bin directory (default: /usr/local/bin)
   --data-dir <dir>         Data directory (default: /var/lib/fdbase)
   --config-dir <dir>       Config directory (default: /etc/fdbase)
+  --timeout <seconds>      Watchdog /api/v1/readyz timeout in seconds (default: 60)
+  --skip-backup            Skip pre-upgrade pg_dump snapshot (upgrade only; NOT recommended)
+  --enable-updater         Enable socket-activated fdbase-updater.socket for Web 1-Click upgrades
   -h, --help               Show this help message
 EOF
 }
@@ -78,15 +107,36 @@ run_cmd() {
 }
 
 parse_args() {
+  if [[ $# -gt 0 ]]; then
+    case "$1" in
+      install|upgrade|rollback|restore)
+        ACTION="$1"
+        shift
+        if [[ "$ACTION" == "restore" && $# -gt 0 && "$1" != -* ]]; then
+          RESTORE_FILE="$1"
+          shift
+        fi
+        ;;
+    esac
+  fi
+
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --dry-run)
         DRY_RUN=true
         shift
         ;;
+      --skip-backup)
+        SKIP_BACKUP=true
+        shift
+        ;;
+      --enable-updater)
+        ENABLE_UPDATER=true
+        shift
+        ;;
       --version)
         [[ $# -ge 2 ]] || die "--version requires a value"
-        VERSION="$2"
+        VERSION="${2#v}"
         shift 2
         ;;
       --from-local)
@@ -97,6 +147,11 @@ parse_args() {
       --web-dist)
         [[ $# -ge 2 ]] || die "--web-dist requires a directory"
         WEB_DIST_SRC="$2"
+        shift 2
+        ;;
+      --release-root)
+        [[ $# -ge 2 ]] || die "--release-root requires a directory"
+        RELEASE_ROOT="$2"
         shift 2
         ;;
       --bin-dir)
@@ -114,15 +169,33 @@ parse_args() {
         CONFIG_DIR="$2"
         shift 2
         ;;
+      --timeout)
+        [[ $# -ge 2 ]] || die "--timeout requires a positive integer"
+        WATCHDOG_TIMEOUT="$2"
+        shift 2
+        ;;
       -h|--help)
         usage
         exit 0
         ;;
       *)
-        die "Unknown option: $1 (use --help for usage)"
+        if [[ "$ACTION" == "restore" && -z "$RESTORE_FILE" && "$1" != -* ]]; then
+          RESTORE_FILE="$1"
+          shift
+        else
+          die "Unknown option: $1 (use --help for usage)"
+        fi
         ;;
     esac
   done
+
+  if [[ "$ACTION" == "restore" && -z "$RESTORE_FILE" ]]; then
+    if [[ "$DRY_RUN" == "true" ]]; then
+      RESTORE_FILE="${DATA_DIR}/backups/example.dump"
+    else
+      die "restore requires a <backup-file> path"
+    fi
+  fi
 }
 
 detect_platform() {
@@ -150,7 +223,7 @@ detect_platform() {
     fi
   fi
 
-  log "Detected platform: os=${raw_os} arch=${ARCH} version=${VERSION} dry_run=${DRY_RUN}"
+  log "Detected platform: action=${ACTION} os=${raw_os} arch=${ARCH} version=${VERSION} dry_run=${DRY_RUN}"
 }
 
 require_root() {
@@ -159,6 +232,59 @@ require_root() {
   fi
   if [[ "$(id -u)" -ne 0 ]]; then
     die "This installer must be run as root (try: sudo $0)"
+  fi
+}
+
+check_disk_space() {
+  local target_dir="$1"
+  local check_path="$target_dir"
+  while [[ ! -d "$check_path" && "$check_path" != "/" ]]; do
+    check_path="$(dirname "$check_path")"
+  done
+  local avail_mb
+  avail_mb="$(df -Pm "$check_path" | awk 'NR==2 {print $4}')"
+  if [[ -z "$avail_mb" || ! "$avail_mb" =~ ^[0-9]+$ ]]; then
+    warn "Unable to determine free disk space for ${check_path}"
+    return 0
+  fi
+  log "Disk space check (${check_path}): ${avail_mb} MB available (minimum required: ${MIN_DISK_MB} MB)"
+  if (( avail_mb < MIN_DISK_MB )); then
+    if [[ "$DRY_RUN" == "true" ]]; then
+      warn "[dry-run] Available disk ${avail_mb} MB < ${MIN_DISK_MB} MB"
+    else
+      die "Insufficient disk space (${avail_mb} MB < ${MIN_DISK_MB} MB) on ${check_path}"
+    fi
+  fi
+}
+
+read_env_file_var() {
+  local key="$1"
+  local fallback="${2:-}"
+  local env_file="${CONFIG_DIR}/fdbase.env"
+  if [[ -n "${!key:-}" ]]; then
+    printf '%s' "${!key}"
+    return 0
+  fi
+  if [[ -f "$env_file" ]]; then
+    local val
+    val="$(awk -F= -v k="$key" '$0 ~ "^[[:space:]]*" k "=" {sub(/^[^=]*=/, ""); gsub(/^[[:space:]"\x27]+|[[:space:]"\x27]+$/, ""); print; exit}' "$env_file")"
+    if [[ -n "$val" ]]; then
+      printf '%s' "$val"
+      return 0
+    fi
+  fi
+  printf '%s' "$fallback"
+}
+
+run_as_fdbased() {
+  if [[ "$DRY_RUN" == "true" ]]; then
+    printf '[dry-run] run as %s: %s\n' "$FDBASED_USER" "$*"
+    return 0
+  fi
+  if command -v runuser >/dev/null 2>&1; then
+    runuser -u "$FDBASED_USER" -- "$@"
+  else
+    su -s /bin/sh "$FDBASED_USER" -c "$(printf '%q ' "$@")"
   fi
 }
 
@@ -202,70 +328,196 @@ ensure_dual_uid_users() {
   fi
 }
 
-install_binaries() {
-  log "Installing FDBase binaries into ${BIN_DIR} (arch=${ARCH})"
-  run_cmd mkdir -p "$BIN_DIR" "$WEB_DIST_DIR"
+# Atomically replace a symlink via temp symlink + `mv -Tf` (single kernel rename(2) on Linux).
+atomic_symlink() {
+  local target="$1"
+  local link_path="$2"
+  local link_dir tmp_link
+  link_dir="$(dirname "$link_path")"
+  tmp_link="${link_dir}/.$(basename "$link_path").tmp.$$"
+
+  if [[ "$DRY_RUN" == "true" ]]; then
+    printf '[dry-run] ln -sfn %s %s && mv -Tf %s %s (atomic rename(2))\n' \
+      "$target" "$tmp_link" "$tmp_link" "$link_path"
+    return 0
+  fi
+
+  mkdir -p "$link_dir"
+  ln -sfn "$target" "$tmp_link"
+  if mv -Tf "$tmp_link" "$link_path" 2>/dev/null; then
+    return 0
+  fi
+  # Fallback for non-GNU mv (e.g. BSD/BusyBox)
+  rm -f "$tmp_link"
+  ln -sfn "$target" "$link_path"
+}
+
+stage_release() {
+  local ver="$1"
+  local release_dir="${RELEASE_ROOT}/releases/${ver}"
+  local rel_bin="${release_dir}/bin"
+  local rel_web="${release_dir}/web/dist"
+
+  log "Staging FDBase release v${ver} into immutable A/B slot ${release_dir} (arch=${ARCH})"
+  run_cmd mkdir -p "$rel_bin" "$rel_web" "$BIN_DIR" "$(dirname "$WEB_DIST_DIR")"
 
   if [[ -n "$FROM_LOCAL" ]]; then
     for bin in fdbased fdbase; do
       if [[ "$DRY_RUN" == "false" && ! -f "${FROM_LOCAL}/${bin}" ]]; then
         die "Missing local binary: ${FROM_LOCAL}/${bin}"
       fi
-      run_cmd install -m 0755 "${FROM_LOCAL}/${bin}" "${BIN_DIR}/${bin}"
+      run_cmd install -m 0755 "${FROM_LOCAL}/${bin}" "${rel_bin}/${bin}"
     done
-    for opt_bin in fdbase-conformance fdbase-channel-plugin; do
+    for opt_bin in fdbase-conformance fdbase-channel-plugin fdbase-updater; do
       if [[ -f "${FROM_LOCAL}/${opt_bin}" ]]; then
-        run_cmd install -m 0755 "${FROM_LOCAL}/${opt_bin}" "${BIN_DIR}/${opt_bin}"
+        run_cmd install -m 0755 "${FROM_LOCAL}/${opt_bin}" "${rel_bin}/${opt_bin}"
       fi
     done
   else
     local tarball="fdbase_${VERSION}_linux_${ARCH}.tar.gz"
-    local url="${RELEASE_BASE_URL}/v${VERSION}/${tarball}"
-    local sums_url="${RELEASE_BASE_URL}/v${VERSION}/SHA256SUMS"
+    local url="${RELEASE_BASE_URL}/v${ver}/${tarball}"
+    local sums_url="${RELEASE_BASE_URL}/v${ver}/SHA256SUMS"
     if [[ "$DRY_RUN" == "true" ]]; then
       printf '[dry-run] curl -fsSL %s -o /tmp/%s\n' "$url" "$tarball"
       printf '[dry-run] curl -fsSL %s -o /tmp/SHA256SUMS && verify sha256 of %s\n' "$sums_url" "$tarball"
-      printf '[dry-run] tar -xzf /tmp/%s -C /tmp/fdbase-release && install -m 0755 fdbased fdbase fdbase-conformance fdbase-channel-plugin %s/\n' "$tarball" "$BIN_DIR"
-      printf '[dry-run] sync bundled web/dist -> %s (if --web-dist not set)\n' "$WEB_DIST_DIR"
+      printf '[dry-run] tar -xzf /tmp/%s -C /tmp/fdbase-release && install -m 0755 fdbased fdbase fdbase-conformance fdbase-channel-plugin %s/\n' "$tarball" "$rel_bin"
+      printf '[dry-run] sync bundled web/dist -> %s (if --web-dist not set)\n' "$rel_web"
     else
       local tmpdir
-      tmpdir="$(mktemp -d)"
+      tmpdir="$(mktemp -d "${RELEASE_ROOT}/.stage.XXXXXX")"
       trap 'rm -rf "$tmpdir"' RETURN
       curl -fsSL "$url" -o "${tmpdir}/${tarball}"
       if command -v sha256sum >/dev/null 2>&1; then
         curl -fsSL "$sums_url" -o "${tmpdir}/SHA256SUMS"
-        (cd "$tmpdir" && grep "  ${tarball}\$" SHA256SUMS | sha256sum -c -)
+        (cd "$tmpdir" && grep "  ${tarball}\$" SHA256SUMS | sha256sum -c -) \
+          || die "SHA256SUMS verification failed for ${tarball}"
       else
-        warn "sha256sum not found; skipping release archive checksum verification."
+        die "sha256sum is required to verify release archive integrity (fail-closed)"
       fi
       tar -xzf "${tmpdir}/${tarball}" -C "$tmpdir"
-      install -m 0755 "${tmpdir}/fdbased" "${BIN_DIR}/fdbased"
-      install -m 0755 "${tmpdir}/fdbase" "${BIN_DIR}/fdbase"
-      for opt_bin in fdbase-conformance fdbase-channel-plugin; do
+      install -m 0755 "${tmpdir}/fdbased" "${rel_bin}/fdbased"
+      install -m 0755 "${tmpdir}/fdbase" "${rel_bin}/fdbase"
+      for opt_bin in fdbase-conformance fdbase-channel-plugin fdbase-updater; do
         if [[ -f "${tmpdir}/${opt_bin}" ]]; then
-          install -m 0755 "${tmpdir}/${opt_bin}" "${BIN_DIR}/${opt_bin}"
+          install -m 0755 "${tmpdir}/${opt_bin}" "${rel_bin}/${opt_bin}"
         fi
       done
       if [[ -z "$WEB_DIST_SRC" && -d "${tmpdir}/web/dist" ]]; then
-        log "Installing bundled Web OS assets -> ${WEB_DIST_DIR}"
-        cp -a "${tmpdir}/web/dist/." "${WEB_DIST_DIR}/"
-        chown -R "${FDBASED_USER}:${FDBASED_USER}" "$WEB_DIST_DIR"
+        log "Installing bundled Web OS assets -> ${rel_web}"
+        rm -rf "$rel_web"
+        mkdir -p "$rel_web"
+        cp -a "${tmpdir}/web/dist/." "${rel_web}/"
       fi
     fi
   fi
 
   if [[ -n "$WEB_DIST_SRC" ]]; then
-    log "Installing Web OS assets from ${WEB_DIST_SRC} -> ${WEB_DIST_DIR}"
-    run_cmd cp -a "${WEB_DIST_SRC}/." "${WEB_DIST_DIR}/"
-    run_cmd chown -R "${FDBASED_USER}:${FDBASED_USER}" "$WEB_DIST_DIR"
+    log "Installing Web OS assets from ${WEB_DIST_SRC} -> ${rel_web}"
+    run_cmd rm -rf "$rel_web"
+    run_cmd mkdir -p "$rel_web"
+    run_cmd cp -a "${WEB_DIST_SRC}/." "${rel_web}/"
+  fi
+
+  if [[ "$DRY_RUN" == "true" ]]; then
+    printf '[dry-run] chown -R root:root %s && chown -R %s:%s %s\n' "$release_dir" "$FDBASED_USER" "$FDBASED_USER" "$rel_web"
+  else
+    chown -R root:root "$release_dir"
+    if id -u "$FDBASED_USER" >/dev/null 2>&1; then
+      chown -R "${FDBASED_USER}:${FDBASED_USER}" "$rel_web"
+    fi
+  fi
+}
+
+activate_release_symlinks() {
+  local target_release_dir="$1"
+  local current_link="${RELEASE_ROOT}/current"
+  local previous_link="${RELEASE_ROOT}/previous"
+
+  if [[ "$DRY_RUN" == "false" && -L "$current_link" ]]; then
+    local existing_target
+    existing_target="$(readlink -f "$current_link" 2>/dev/null || readlink "$current_link")"
+    if [[ -n "$existing_target" && "$existing_target" != "$target_release_dir" ]]; then
+      atomic_symlink "$existing_target" "$previous_link"
+    fi
+  elif [[ "$DRY_RUN" == "true" ]]; then
+    printf '[dry-run] if [ -L %s ]; save previous target -> %s\n' "$current_link" "$previous_link"
+  fi
+
+  atomic_symlink "$target_release_dir" "$current_link"
+
+  # Maintain stable compatibility symlinks in /usr/local/bin/* & /usr/share/fdbase/web
+  for bin in fdbased fdbase fdbase-conformance fdbase-channel-plugin fdbase-updater; do
+    if [[ "$DRY_RUN" == "true" ]]; then
+      if [[ "$bin" == "fdbased" || "$bin" == "fdbase" || "$bin" == "fdbase-conformance" || "$bin" == "fdbase-channel-plugin" ]]; then
+        atomic_symlink "${current_link}/bin/${bin}" "${BIN_DIR}/${bin}"
+      fi
+    elif [[ -x "${target_release_dir}/bin/${bin}" ]]; then
+      atomic_symlink "${current_link}/bin/${bin}" "${BIN_DIR}/${bin}"
+    fi
+  done
+
+  # Migrate legacy non-symlink /usr/share/fdbase/web directory cleanly if present
+  if [[ "$DRY_RUN" == "false" && -d "$WEB_DIST_DIR" && ! -L "$WEB_DIST_DIR" ]]; then
+    rm -rf "$WEB_DIST_DIR"
+  fi
+  atomic_symlink "${current_link}/web/dist" "$WEB_DIST_DIR"
+}
+
+prune_old_releases() {
+  local releases_dir="${RELEASE_ROOT}/releases"
+  if [[ "$DRY_RUN" == "true" ]]; then
+    printf '[dry-run] prune releases in %s older than last %s (preserving current & previous)\n' "$releases_dir" "$RETAIN_RELEASES"
+    return 0
+  fi
+  [[ -d "$releases_dir" ]] || return 0
+  local cur_real prev_real
+  cur_real="$(readlink -f "${RELEASE_ROOT}/current" 2>/dev/null || true)"
+  prev_real="$(readlink -f "${RELEASE_ROOT}/previous" 2>/dev/null || true)"
+
+  local count=0
+  local entry
+  while IFS= read -r entry; do
+    [[ -n "$entry" ]] || continue
+    local full="${releases_dir}/${entry}"
+    local real
+    real="$(readlink -f "$full" 2>/dev/null || printf '%s' "$full")"
+    count=$((count + 1))
+    if (( count > RETAIN_RELEASES )) && [[ "$real" != "$cur_real" && "$real" != "$prev_real" ]]; then
+      log "Pruning old release slot: ${full}"
+      rm -rf "$full"
+    fi
+  done < <(ls -1t "$releases_dir" 2>/dev/null || true)
+}
+
+refresh_avahi_txt() {
+  local ver="$1"
+  if [[ "$DRY_RUN" == "true" ]]; then
+    printf '[dry-run] if [ -f %s ]; update <txt-record>version=%s</txt-record> and reload avahi-daemon\n' \
+      "$AVAHI_SERVICE_FILE" "$ver"
+    return 0
+  fi
+  [[ -f "$AVAHI_SERVICE_FILE" ]] || return 0
+
+  log "Refreshing Avahi mDNS TXT version -> ${ver} in ${AVAHI_SERVICE_FILE}"
+  local tmp_avahi="${AVAHI_SERVICE_FILE}.tmp.$$"
+  sed "s|<txt-record>version=[^<]*</txt-record>|<txt-record>version=${ver}</txt-record>|g" \
+    "$AVAHI_SERVICE_FILE" > "$tmp_avahi"
+  chmod 0644 "$tmp_avahi"
+  mv -f "$tmp_avahi" "$AVAHI_SERVICE_FILE"
+
+  if command -v avahi-daemon >/dev/null 2>&1; then
+    avahi-daemon --reload >/dev/null 2>&1 || true
+  elif command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet avahi-daemon 2>/dev/null; then
+    systemctl reload avahi-daemon >/dev/null 2>&1 || true
   fi
 }
 
 prepare_directories_and_master_key() {
   log "Initializing ${DATA_DIR} hierarchy via fdbased --init-dirs and preparing ${CONFIG_DIR}"
 
-  run_cmd mkdir -p "$CONFIG_DIR" "$WEB_DIST_DIR"
+  run_cmd mkdir -p "$CONFIG_DIR" "$(dirname "$WEB_DIST_DIR")"
   run_cmd "${BIN_DIR}/fdbased" --init-dirs --data-dir "$DATA_DIR"
+  run_cmd mkdir -p "${DATA_DIR}/cache/updates"
 
   run_cmd chown -R "${FDBASED_USER}:${FDBASED_USER}" "$DATA_DIR"
   run_cmd chown "${FDBASED_USER}:${AGENT_USER}" \
@@ -276,7 +528,13 @@ prepare_directories_and_master_key() {
     "${DATA_DIR}/runtime/tokens" \
     "${DATA_DIR}/shared-cache" \
     "${DATA_DIR}/skills"
-  run_cmd chmod 0750 "${DATA_DIR}/backups" "${DATA_DIR}/cache" "${DATA_DIR}/git" "${DATA_DIR}/runtime/tokens"
+  # Strictly isolate cache/updates (0750 fdbased:fdbased) from fdbase-agent (GID 10002)
+  run_cmd chmod 0750 \
+    "${DATA_DIR}/backups" \
+    "${DATA_DIR}/cache" \
+    "${DATA_DIR}/cache/updates" \
+    "${DATA_DIR}/git" \
+    "${DATA_DIR}/runtime/tokens"
   run_cmd chmod 0775 "${DATA_DIR}/spaces" "${DATA_DIR}/sessions" "${DATA_DIR}/runtime/sessions"
 
   local key_file="${DATA_DIR}/.master.key"
@@ -304,11 +562,13 @@ prepare_directories_and_master_key() {
   fi
 }
 
-install_config_and_unit() {
+install_config_and_units() {
   local env_template="${SCRIPT_DIR}/pigsty-pg17.env.example"
   local env_target="${CONFIG_DIR}/fdbase.env"
   local unit_src="${SCRIPT_DIR}/fdbased.service"
   local unit_dst="${SYSTEMD_DIR}/fdbased.service"
+  local updater_sock_src="${SCRIPT_DIR}/fdbase-updater.socket"
+  local updater_svc_src="${SCRIPT_DIR}/fdbase-updater.service"
 
   [[ -f "$unit_src" ]] || die "Missing systemd unit file: ${unit_src}"
 
@@ -316,7 +576,13 @@ install_config_and_unit() {
     printf '[dry-run] install -m 0600 -o %s -g %s %s %s (if absent)\n' \
       "$FDBASED_USER" "$FDBASED_USER" "$env_template" "$env_target"
     printf '[dry-run] install -m 0644 %s %s\n' "$unit_src" "$unit_dst"
+    if [[ -f "$updater_sock_src" && -f "$updater_svc_src" ]]; then
+      printf '[dry-run] install -m 0644 %s %s %s/\n' "$updater_sock_src" "$updater_svc_src" "$SYSTEMD_DIR"
+    fi
     printf '[dry-run] systemctl daemon-reload && systemctl enable fdbased.service\n'
+    if [[ "$ENABLE_UPDATER" == "true" ]]; then
+      printf '[dry-run] systemctl enable --now fdbase-updater.socket\n'
+    fi
     return 0
   fi
 
@@ -328,24 +594,291 @@ install_config_and_unit() {
   fi
 
   install -m 0644 "$unit_src" "$unit_dst"
+  if [[ -f "$updater_sock_src" && -f "$updater_svc_src" ]]; then
+    install -m 0644 "$updater_sock_src" "${SYSTEMD_DIR}/fdbase-updater.socket"
+    install -m 0644 "$updater_svc_src" "${SYSTEMD_DIR}/fdbase-updater.service"
+  fi
+
   if command -v systemctl >/dev/null 2>&1; then
     systemctl daemon-reload
     systemctl enable fdbased.service
+    if [[ "$ENABLE_UPDATER" == "true" && -f "${SYSTEMD_DIR}/fdbase-updater.socket" ]]; then
+      systemctl enable --now fdbase-updater.socket
+      log "Enabled socket-activated fdbase-updater.socket (zero-idle footprint)."
+    fi
     log "systemd unit installed & enabled. Start with: systemctl start fdbased"
   else
     warn "systemctl not found; installed unit to ${unit_dst} without reloading."
   fi
 }
 
+take_pre_upgrade_pg_dump() {
+  local target_ver="$1"
+  local external_backup
+  external_backup="$(read_env_file_var FDBASE_EXTERNAL_DB_BACKUP "false")"
+  local external_backup_lc
+  external_backup_lc="$(printf '%s' "$external_backup" | tr '[:upper:]' '[:lower:]')"
+
+  if [[ "$SKIP_BACKUP" == "true" ]]; then
+    warn "--skip-backup specified: skipping pre-upgrade PG17 pg_dump (NOT recommended)."
+    return 0
+  fi
+  if [[ "$external_backup_lc" == "true" || "$external_backup_lc" == "1" ]]; then
+    log "FDBASE_EXTERNAL_DB_BACKUP=true — external PITR backup (Pigsty/pgBackRest) acknowledged."
+    return 0
+  fi
+
+  local ts dump_file
+  ts="$(date -u +%Y%m%dT%H%M%SZ)"
+  dump_file="${DATA_DIR}/backups/pre-upgrade-v${target_ver}-${ts}.dump"
+
+  if [[ "$DRY_RUN" == "true" ]]; then
+    printf '[dry-run] pg_dump --format=custom --no-owner --no-privileges -> %s (+ .sha256, 0640 %s:%s)\n' \
+      "$dump_file" "$FDBASED_USER" "$FDBASED_USER"
+    return 0
+  fi
+
+  command -v pg_dump >/dev/null 2>&1 || die "pg_dump not found on PATH; install postgresql-client-17 or set FDBASE_EXTERNAL_DB_BACKUP=true"
+  local dsn
+  dsn="$(read_env_file_var FDBASE_DATABASE_DIRECT_URL "")"
+  if [[ -z "$dsn" ]]; then
+    dsn="$(read_env_file_var FDBASE_DATABASE_URL "")"
+  fi
+  [[ -n "$dsn" ]] || die "No FDBASE_DATABASE_DIRECT_URL or FDBASE_DATABASE_URL found in ${CONFIG_DIR}/fdbase.env"
+
+  mkdir -p "${DATA_DIR}/backups"
+  log "Taking verified PG17 pg_dump snapshot -> ${dump_file}"
+  pg_dump --format=custom --no-owner --no-privileges --file="$dump_file" "$dsn" \
+    || die "pg_dump failed! Upgrade aborted with active release untouched."
+  [[ -s "$dump_file" ]] || die "pg_dump produced an empty file (${dump_file})"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$dump_file" > "${dump_file}.sha256"
+    chown "${FDBASED_USER}:${FDBASED_USER}" "${dump_file}.sha256"
+    chmod 0640 "${dump_file}.sha256"
+  fi
+  chown "${FDBASED_USER}:${FDBASED_USER}" "$dump_file"
+  chmod 0640 "$dump_file"
+  log "PG17 snapshot verified: ${dump_file}"
+}
+
+run_release_migrations() {
+  local bin_path="$1"
+  local env_file="${CONFIG_DIR}/fdbase.env"
+
+  if [[ "$DRY_RUN" == "true" ]]; then
+    printf '[dry-run] load %s and run as %s: %s --migrate-only\n' "$env_file" "$FDBASED_USER" "$bin_path"
+    return 0
+  fi
+
+  log "Running schema migrations as ${FDBASED_USER}: ${bin_path} --migrate-only"
+  if [[ -f "$env_file" ]]; then
+    run_as_fdbased /bin/sh -ec "set -a; . '${env_file}'; set +a; exec '${bin_path}' --migrate-only"
+  else
+    run_as_fdbased "$bin_path" --migrate-only
+  fi
+}
+
+poll_readyz_watchdog() {
+  local expected_ver="$1"
+  local port
+  port="$(read_env_file_var FDBASE_PORT "8080")"
+  local readyz_url="http://127.0.0.1:${port}/api/v1/readyz"
+  local health_url="http://127.0.0.1:${port}/api/v1/health"
+
+  if [[ "$DRY_RUN" == "true" ]]; then
+    printf '[dry-run] watchdog: poll %s up to %ss for HTTP 200 & version==%s\n' \
+      "$readyz_url" "$WATCHDOG_TIMEOUT" "$expected_ver"
+    return 0
+  fi
+
+  log "Watchdog polling ${readyz_url} (timeout=${WATCHDOG_TIMEOUT}s, expected version=${expected_ver})..."
+  local deadline=$(( $(date +%s) + WATCHDOG_TIMEOUT ))
+  local last_err="no response"
+  while (( $(date +%s) <= deadline )); do
+    local raw_resp
+    raw_resp="$(curl -sS -i --max-time 4 "$readyz_url" 2>&1 || true)"
+    if [[ "$raw_resp" == *"HTTP/"*" 200 "* ]]; then
+      local body
+      body="$(printf '%s\n' "$raw_resp" | awk 'BEGIN{body=0} /^\r?$/{body=1; next} body{print}')"
+      if [[ "$body" == *'"migrating":true'* || "$body" == *'"migrating": true'* ]]; then
+        last_err="still migrating"
+      elif [[ "$body" == *"\"version\":\"${expected_ver}\""* || "$body" == *"\"version\": \"${expected_ver}\""* || "$body" == *"\"version\":\"v${expected_ver}\""* || "$body" == *"\"version\": \"v${expected_ver}\""* ]]; then
+        log "Watchdog PASSED: /api/v1/readyz HTTP 200 (version=${expected_ver})"
+        return 0
+      else
+        local health_body
+        health_body="$(curl -sS --max-time 4 "$health_url" 2>/dev/null || true)"
+        if [[ "$health_body" == *"\"${expected_ver}\""* || "$health_body" == *"\"v${expected_ver}\""* ]]; then
+          log "Watchdog PASSED: readyz=200 & health version=${expected_ver}"
+          return 0
+        fi
+        last_err="readyz 200 OK but version != ${expected_ver}"
+      fi
+    else
+      last_err="readyz non-200 or unreachable"
+    fi
+    sleep 2
+  done
+
+  warn "Watchdog TIMEOUT (${WATCHDOG_TIMEOUT}s): ${last_err}"
+  return 1
+}
+
+do_install() {
+  check_disk_space "$RELEASE_ROOT"
+  ensure_dual_uid_users
+  stage_release "$VERSION"
+  activate_release_symlinks "${RELEASE_ROOT}/releases/${VERSION}"
+  prepare_directories_and_master_key
+  install_config_and_units
+  refresh_avahi_txt "$VERSION"
+  log "Done. Next steps: edit ${CONFIG_DIR}/fdbase.env (Pigsty Pooled + Direct DSNs), then run 'systemctl start fdbased && fdbase doctor'."
+}
+
+do_upgrade() {
+  local target_dir="${RELEASE_ROOT}/releases/${VERSION}"
+  local current_link="${RELEASE_ROOT}/current"
+  local prev_dir="" prev_ver=""
+
+  check_disk_space "$RELEASE_ROOT"
+  check_disk_space "$DATA_DIR"
+
+  if [[ "$DRY_RUN" == "false" && -L "$current_link" ]]; then
+    prev_dir="$(readlink -f "$current_link" 2>/dev/null || true)"
+    prev_ver="$(basename "$prev_dir")"
+    log "Current active release: ${prev_ver:-unknown} (${prev_dir:-none})"
+  fi
+
+  take_pre_upgrade_pg_dump "$VERSION"
+  stage_release "$VERSION"
+  run_release_migrations "${target_dir}/bin/fdbased"
+  activate_release_symlinks "$target_dir"
+  prepare_directories_and_master_key
+  install_config_and_units
+  refresh_avahi_txt "$VERSION"
+
+  if [[ "$DRY_RUN" == "true" ]]; then
+    printf '[dry-run] systemctl restart fdbased.service\n'
+  elif command -v systemctl >/dev/null 2>&1; then
+    systemctl restart fdbased.service
+  fi
+
+  if ! poll_readyz_watchdog "$VERSION"; then
+    warn "Upgrade watchdog failed for v${VERSION} — initiating automatic A/B rollback!"
+    if [[ "$DRY_RUN" == "false" && -n "$prev_dir" && -d "$prev_dir" ]]; then
+      activate_release_symlinks "$prev_dir"
+      refresh_avahi_txt "$prev_ver"
+      if command -v systemctl >/dev/null 2>&1; then
+        systemctl restart fdbased.service || true
+        journalctl -u fdbased.service -n 50 --no-pager >&2 || true
+      fi
+      poll_readyz_watchdog "$prev_ver" || warn "Rolled-back release v${prev_ver} did not pass readyz; inspect journalctl -u fdbased"
+    fi
+    die "Upgrade to v${VERSION} failed and was rolled back to ${prev_ver:-previous}."
+  fi
+
+  prune_old_releases
+  log "Atomic A/B upgrade to v${VERSION} completed successfully!"
+}
+
+do_rollback() {
+  local previous_link="${RELEASE_ROOT}/previous"
+  local current_link="${RELEASE_ROOT}/current"
+
+  if [[ "$DRY_RUN" == "true" ]]; then
+    printf '[dry-run] resolve %s -> atomic swap %s -> previous target\n' "$previous_link" "$current_link"
+    printf '[dry-run] refresh Avahi TXT & systemctl restart fdbased.service\n'
+    printf '[dry-run] poll /api/v1/readyz watchdog (timeout=%ss)\n' "$WATCHDOG_TIMEOUT"
+    return 0
+  fi
+
+  [[ -L "$previous_link" ]] || die "No previous release symlink found at ${previous_link}; cannot roll back."
+  local target_dir target_ver
+  target_dir="$(readlink -f "$previous_link")"
+  [[ -d "$target_dir" && -x "${target_dir}/bin/fdbased" ]] || die "Previous release directory is invalid: ${target_dir}"
+  target_ver="$(basename "$target_dir")"
+
+  log "Rolling back /opt/fdbase/current -> ${target_dir} (v${target_ver})"
+  activate_release_symlinks "$target_dir"
+  refresh_avahi_txt "$target_ver"
+
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl restart fdbased.service
+  fi
+
+  poll_readyz_watchdog "$target_ver" || die "Rollback to v${target_ver} failed readyz check; inspect 'journalctl -u fdbased -n 80'."
+  log "Rollback to v${target_ver} succeeded!"
+}
+
+do_restore() {
+  local backup="$RESTORE_FILE"
+  log "Host escape-hatch restore requested from backup: ${backup}"
+
+  if [[ "$DRY_RUN" == "false" && ! -f "$backup" ]]; then
+    die "Backup file not found: ${backup}"
+  fi
+
+  if [[ "$DRY_RUN" == "true" ]]; then
+    printf '[dry-run] verify %s.sha256 (if present)\n' "$backup"
+    printf '[dry-run] systemctl stop fdbased.service\n'
+    printf '[dry-run] pg_restore --clean --if-exists --no-owner -d "$FDBASE_DATABASE_DIRECT_URL" %s (preserving %s/.master.key & %s/fdbase.env)\n' \
+      "$backup" "$DATA_DIR" "$CONFIG_DIR"
+    printf '[dry-run] systemctl start fdbased.service && poll /api/v1/readyz\n'
+    return 0
+  fi
+
+  if [[ -f "${backup}.sha256" ]] && command -v sha256sum >/dev/null 2>&1; then
+    log "Verifying backup checksum ${backup}.sha256..."
+    sha256sum -c "${backup}.sha256" || die "Backup checksum verification FAILED for ${backup}"
+  fi
+
+  local dsn
+  dsn="$(read_env_file_var FDBASE_DATABASE_DIRECT_URL "")"
+  if [[ -z "$dsn" ]]; then
+    dsn="$(read_env_file_var FDBASE_DATABASE_URL "")"
+  fi
+  [[ -n "$dsn" ]] || die "No FDBASE_DATABASE_DIRECT_URL or FDBASE_DATABASE_URL found in ${CONFIG_DIR}/fdbase.env"
+
+  if command -v systemctl >/dev/null 2>&1; then
+    log "Stopping fdbased.service prior to database restore..."
+    systemctl stop fdbased.service
+  fi
+
+  case "$backup" in
+    *.sql)
+      command -v psql >/dev/null 2>&1 || die "psql is required to restore .sql backups"
+      psql -v ON_ERROR_STOP=1 "$dsn" -f "$backup"
+      ;;
+    *)
+      command -v pg_restore >/dev/null 2>&1 || die "pg_restore is required to restore PostgreSQL custom backups"
+      pg_restore --clean --if-exists --no-owner --no-privileges -d "$dsn" "$backup"
+      ;;
+  esac
+
+  log "Database restore completed (preserved ${DATA_DIR}/.master.key & ${CONFIG_DIR}/fdbase.env)."
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl start fdbased.service
+  fi
+
+  local cur_ver="$VERSION"
+  if [[ -L "${RELEASE_ROOT}/current" ]]; then
+    cur_ver="$(basename "$(readlink -f "${RELEASE_ROOT}/current")")"
+  fi
+  poll_readyz_watchdog "$cur_ver" || die "fdbased did not become ready after restore; inspect 'journalctl -u fdbased -n 80'."
+  log "Restore & service recovery completed successfully!"
+}
+
 main() {
   parse_args "$@"
   detect_platform
   require_root
-  ensure_dual_uid_users
-  install_binaries
-  prepare_directories_and_master_key
-  install_config_and_unit
-  log "Done. Next steps: edit ${CONFIG_DIR}/fdbase.env (Pigsty Pooled + Direct DSNs), then run 'systemctl start fdbased && fdbase doctor'."
+  case "$ACTION" in
+    install)  do_install ;;
+    upgrade)  do_upgrade ;;
+    rollback) do_rollback ;;
+    restore)  do_restore ;;
+    *)        die "Unsupported action: ${ACTION}" ;;
+  esac
 }
 
 main "$@"

@@ -22,6 +22,7 @@ import (
 // ServiceConfig configures the mod-cloud-assets Service.
 type ServiceConfig struct {
 	Pool           *pgxpool.Pool
+	DirectPool     *pgxpool.Pool
 	Vault          *platformcrypto.Vault
 	EventBus       drivers.EventBus
 	Adapters       map[string]ProviderAdapter

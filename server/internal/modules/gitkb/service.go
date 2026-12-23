@@ -27,8 +27,9 @@ var reNonSlug = regexp.MustCompile(`[^a-z0-9-]+`)
 
 // ServiceConfig configures the mod-git-kb service.
 type ServiceConfig struct {
-	Pool     *pgxpool.Pool
-	Vault    *platformcrypto.Vault
+	Pool       *pgxpool.Pool
+	DirectPool *pgxpool.Pool
+	Vault      *platformcrypto.Vault
 	DataDir  string
 	EventBus drivers.EventBus
 	GitBin   string

@@ -97,6 +97,7 @@ type controlPlaneRuntime struct {
 	supportBundle  *coreops.SupportBundleService
 	gdprSvc        *coreops.GDPRService
 	backupMgr      *coreops.BackupManager
+	updateSvc      *coreops.UpdateService
 	haBus          *ha.ControlBus
 	jobPool        *platformjobs.WorkerPool
 	eventBus       drivers.EventBus
@@ -380,6 +381,7 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 			Dashboard:     dashboardSvc,
 			GDPR:          rt.gdprSvc,
 			Backups:       rt.backupMgr,
+			Updates:       rt.updateSvc,
 			SupportBundle: rt.supportBundle,
 			Jobs:          rt.jobPool,
 			HA:            rt.haBus,
@@ -402,6 +404,7 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 		Brand:        rt.brandMgr,
 		GatewayProxy: rt.gwProxy,
 		Metrics:      rt.metrics,
+		Updates:      rt.updateSvc,
 		HA:           rt.haBus,
 		EventBus:     rt.eventBus,
 		HACallbacks: server.HACallbacks{

@@ -22,8 +22,11 @@ LimitNOFILE=65536
 # Dual-UID & Filesystem Hardening (ARCHITECTURE.md §1.1 & §7)
 # - fdbased (UID 10001) exclusively owns /var/lib/fdbase/.master.key (0600) & DB DSN.
 # - Agent subprocesses drop privileges to fdbase-agent (UID 10002).
+# - Optional `-/run/fdbase-updater` allows connect(2) to socket-activated fdbase-updater
+#   (SocketGroup=fdbased, SocketMode=0660) without relaxing ProtectSystem=strict.
 ProtectSystem=strict
 ReadWritePaths=/var/lib/fdbase
+ReadWritePaths=-/run/fdbase-updater
 ProtectHome=true
 PrivateTmp=true
 NoNewPrivileges=true

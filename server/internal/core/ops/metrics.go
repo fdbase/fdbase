@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/realchendahuang/fdbase/server/internal/config"
 	"github.com/realchendahuang/fdbase/server/internal/core/kb"
 	"github.com/realchendahuang/fdbase/server/internal/platform/memory"
 )
@@ -27,15 +28,35 @@ var defaultDurationBuckets = []float64{
 	0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10,
 }
 
+// UpdateMetricsProvider exposes low-cardinality build & update status metrics for /metrics.
+type UpdateMetricsProvider interface {
+	MetricsSnapshot() UpdateMetricsSnapshot
+}
+
+// UpdateMetricsSnapshot captures the 4 low-cardinality update observability metrics.
+type UpdateMetricsSnapshot struct {
+	Version              string
+	Commit               string
+	DeployMode           string
+	ImageVariant         string
+	Channel              string
+	LatestVersion        string
+	Urgency              string
+	UpdateAvailable      bool
+	CurrentVersionYanked bool
+	LastSuccessUnix      int64
+}
+
 // MetricsConfig configures live metric sources for MetricsCollector.
 // All fields are optional so the collector operates cleanly in unit tests and standalone mode.
 type MetricsConfig struct {
-	Pool      *pgxpool.Pool
-	Admission *memory.Admission
-	DataDir      string
-	StartedAt    time.Time
-	Buckets      []float64
-	RoutePattern func(*http.Request) string
+	Pool          *pgxpool.Pool
+	Admission     *memory.Admission
+	DataDir       string
+	StartedAt     time.Time
+	Buckets       []float64
+	RoutePattern  func(*http.Request) string
+	UpdateMetrics UpdateMetricsProvider
 }
 
 type httpReqKey struct {
@@ -49,9 +70,10 @@ type httpReqKey struct {
 type MetricsCollector struct {
 	pool      *pgxpool.Pool
 	admission *memory.Admission
-	dataDir      string
-	startedAt    time.Time
-	routePattern func(*http.Request) string
+	dataDir       string
+	startedAt     time.Time
+	routePattern  func(*http.Request) string
+	updateMetrics UpdateMetricsProvider
 
 	httpMu     sync.RWMutex
 	httpCounts map[httpReqKey]*atomic.Int64
@@ -87,10 +109,11 @@ func NewMetricsCollector(cfg MetricsConfig) *MetricsCollector {
 	return &MetricsCollector{
 		pool:         cfg.Pool,
 		admission:    cfg.Admission,
-		dataDir:      strings.TrimSpace(cfg.DataDir),
-		startedAt:    started,
-		routePattern: cfg.RoutePattern,
-		httpCounts:   make(map[httpReqKey]*atomic.Int64),
+		dataDir:       strings.TrimSpace(cfg.DataDir),
+		startedAt:     started,
+		routePattern:  cfg.RoutePattern,
+		updateMetrics: cfg.UpdateMetrics,
+		httpCounts:    make(map[httpReqKey]*atomic.Int64),
 		buckets:      buckets,
 		bucketCounts: make([]atomic.Int64, len(buckets)),
 	}
@@ -378,7 +401,58 @@ func (c *MetricsCollector) Render(ctx context.Context) string {
 	b.WriteString("# TYPE fdbase_uptime_seconds gauge\n")
 	fmt.Fprintf(&b, "fdbase_uptime_seconds %s\n", formatPromFloat(c.UptimeSeconds()))
 
+	// 10. Build & system update observability metrics (4 low-cardinality gauges).
+	snap := UpdateMetricsSnapshot{
+		Version:      config.Version,
+		Commit:       config.Commit,
+		DeployMode:   config.DetectDeployMode(),
+		ImageVariant: config.ImageVariant,
+		Channel:      config.DefaultUpdateChannel,
+		Urgency:      "none",
+	}
+	if c.updateMetrics != nil {
+		snap = c.updateMetrics.MetricsSnapshot()
+	}
+	writeUpdatePrometheusMetrics(&b, snap)
+
 	return b.String()
+}
+
+// writeUpdatePrometheusMetrics formats the 4 low-cardinality FDBase update & build metrics.
+func writeUpdatePrometheusMetrics(b *strings.Builder, snap UpdateMetricsSnapshot) {
+	b.WriteString("# HELP fdbase_build_info Static build and deployment topology metadata for fdbased.\n")
+	b.WriteString("# TYPE fdbase_build_info gauge\n")
+	fmt.Fprintf(b, "fdbase_build_info{version=\"%s\",commit=\"%s\",deploy_mode=\"%s\",image_variant=\"%s\"} 1\n",
+		escapePromLabel(snap.Version),
+		escapePromLabel(snap.Commit),
+		escapePromLabel(snap.DeployMode),
+		escapePromLabel(snap.ImageVariant),
+	)
+
+	avail := 0
+	if snap.UpdateAvailable {
+		avail = 1
+	}
+	b.WriteString("# HELP fdbase_update_available Indicates whether a verified newer FDBase release is available (1=yes, 0=no).\n")
+	b.WriteString("# TYPE fdbase_update_available gauge\n")
+	fmt.Fprintf(b, "fdbase_update_available{channel=\"%s\",latest_version=\"%s\",urgency=\"%s\"} %d\n",
+		escapePromLabel(snap.Channel),
+		escapePromLabel(snap.LatestVersion),
+		escapePromLabel(snap.Urgency),
+		avail,
+	)
+
+	yanked := 0
+	if snap.CurrentVersionYanked {
+		yanked = 1
+	}
+	b.WriteString("# HELP fdbase_current_version_yanked Indicates whether the currently running version has been yanked (1=yes, 0=no).\n")
+	b.WriteString("# TYPE fdbase_current_version_yanked gauge\n")
+	fmt.Fprintf(b, "fdbase_current_version_yanked %d\n", yanked)
+
+	b.WriteString("# HELP fdbase_update_check_last_success_timestamp_seconds Unix timestamp of the last verified release manifest check.\n")
+	b.WriteString("# TYPE fdbase_update_check_last_success_timestamp_seconds gauge\n")
+	fmt.Fprintf(b, "fdbase_update_check_last_success_timestamp_seconds %d\n", snap.LastSuccessUnix)
 }
 
 type statusRecorder struct {

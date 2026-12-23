@@ -122,6 +122,24 @@ VERSION_RULES = [
         rf"\g<1>{version}\g<2>",
         "OEM Avahi mDNS version txt-record",
     ),
+    (
+        "desktop/package.json",
+        r'("name":\s*"@fdbase/desktop",\s*\n\s*"version":\s*")[^"]+(")',
+        rf"\g<1>{version}\g<2>",
+        "Desktop package.json version",
+    ),
+    (
+        "edge/Cargo.toml",
+        r'(\[workspace\.package\]\s*\nversion\s*=\s*")[^"]+(")',
+        rf"\g<1>{version}\g<2>",
+        "Rust edge workspace.package version",
+    ),
+    (
+        "web/package.json",
+        r'("name":\s*"@fdbase/web",\s*\n\s*"version":\s*")[^"]+(")',
+        rf"\g<1>{version}\g<2>",
+        "Web package.json version",
+    ),
 ]
 
 errors = []
@@ -267,7 +285,7 @@ if not release_yml.is_file():
 else:
     rtxt = release_yml.read_text(encoding="utf-8")
     itxt = (root / "deploy/systemd/install.sh").read_text(encoding="utf-8")
-    for tok in ("fdbase_${VERSION}_linux_${ARCH}.tar.gz", "SHA256SUMS", "fdbase-channel-plugin", "web/dist"):
+    for tok in ("fdbase_${VERSION}_linux_${ARCH}.tar.gz", "SHA256SUMS", "fdbase-channel-plugin", "web/dist", "-X main.Version=${VERSION}"):
         if tok not in rtxt:
             errors.append(f".github/workflows/release.yml missing release artifact contract token: {tok!r}")
     if "fdbase_${VERSION}_linux_${ARCH}.tar.gz" not in itxt:
