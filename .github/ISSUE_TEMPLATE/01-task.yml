@@ -1,0 +1,59 @@
+name: "Task · 研发与 TDD 施工任务卡"
+description: "方向已定、一卡一事、带明确 TDD 验收命令的可执行任务（人机与多 AI 共用状态机）"
+title: "[Task] "
+labels: ["type:feat"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **开卡原则**：一卡一事、验收标准必须可由机器命令验证。尚未定案的发散想法请先在 [GitHub Discussions](https://github.com/realchendahuang/fdbase/discussions) 讨论或提 **RFC 架构提案**；大任务请使用 GitHub 原生 **Sub-issues** 拆分以便多路 AI 并行认领。
+  - type: dropdown
+    id: layer
+    attributes:
+      label: "所属三层宪法边界（3-Tier Freedom Layer · 见 docs/ARCHITECTURE.md）"
+      description: "请明确本任务改动的最高架构层级（若触碰 L1 锁死稳固层，合入前须经独立 AI 审查与人类确认）"
+      options:
+        - "L3 · Free Brick（第三层：完全自由业务积木 / 垂直自包含切片，零跨模块互引与跨表 SQL）"
+        - "L2 · Locked Protocol（第二层：锁死标准协议契约 S3/OIDC/OpenAPI/extsdk/wire/ui-manifest，放开实现）"
+        - "L1 · Solid Core（第一层：锁死稳固底板 PG17/Auth/Space/Vault/Dual-UID/Gateway/Approvals/Audit/Shell）"
+    validations:
+      required: true
+  - type: input
+    id: status_summary
+    attributes:
+      label: "现状摘要与前置依赖（Status & Blocker）"
+      description: "当前是否可立即认领（Ready），或依赖哪张前置 Issue / 父 Issue（Sub-issue of #N）"
+      placeholder: "Ready（无前置阻塞） / Sub-issue of #8"
+      value: "Ready"
+    validations:
+      required: true
+  - type: textarea
+    id: goal
+    attributes:
+      label: "1. 目标与边界（Goal & Scope）"
+      description: "一句话讲清解决什么问题、涉及哪些具体包/目录，明确哪些不在此卡范围内。"
+      placeholder: |
+        - 目标：
+        - 涉及路径：
+        - 明确不做：
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: "2. TDD 验收标准与可运行门禁命令（Acceptance Criteria & Commands）"
+      description: "先写红灯测试再写实现；完工切入 AI Review / Done 泳道前必须逐条跑绿并贴出真实输出。"
+      value: |
+        - [ ] 新增/补齐契约或回归单元测试（先红后绿，含边界/反例）
+        - [ ] 对应门禁命令 100% 通过：`make check`（如改部署加跑 `make verify-deploy`，改插件加跑 `make conformance`）
+        - [ ] 
+    validations:
+      required: true
+  - type: checkboxes
+    id: guardrails
+    attributes:
+      label: "3. 三层宪法红线自检（Architectural Invariants）"
+      options:
+        - label: "遵守第一层红线：未向 `internal/core/` 塞入业务域，未绕过 Auth / Space ACL / Vault / HITL 审批"
+        - label: "遵守知识库与第三层红线：无跨积木直接 Go import、无跨积木 SQL/外键、非 RAG 积木零 `document_chunks` 读写"
+        - label: "若修改 HTTP 路由 / 部署变量 / 文档，将同步执行 `make openapi` / 四态配置同步 / `make check-docs`"

@@ -1,0 +1,43 @@
+name: "Fit-Out Brick · FDE 行业精装包 / 标准积木卡"
+description: "基于不改 fdbased 核心源码的原则，规划或交付一块第三层可插拔积木或外部行业精装套件（.fdbpkg / Sidecar）"
+title: "[Brick] "
+labels: ["type:feat", "area:plugins", "layer:L3-brick"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **FDE 精装铁律**：严禁通过 Fork 或修改重编译 `fdbased` 核心二进制交付行业定制！所有行业能力必须遵循 `Base Profile ← Fit-Out Bundle ← Tenant Overlay` 叠层规范，通过标准积木协议接入并通过 `fdbase-conformance` 自动验房。
+  - type: dropdown
+    id: brick_tier
+    attributes:
+      label: "积木施工规格（Runtime Tier）"
+      options:
+        - "Tier A · Declarative Bundle（零代码装配式轻精装：多维表 fld_* Schema + 视图 + SKILL.md + Workflow + L1 Tone IR + brand.json）"
+        - "Tier C/D · Out-of-Process Plugin（独立仓库 Go/Python/TS/Rust 进程外积木，经 ext/wire v2 总线 + app_<slug> 独立 PG Schema 接入）"
+        - "Tier B · Built-in First-Party Brick（仅限官方主仓通用工作台基础积木，Apache-2.0，NewTestKernel 单积木隔离 TDD）"
+    validations:
+      required: true
+  - type: textarea
+    id: contract
+    attributes:
+      label: "1. 水电卡扣与能力声明（Manifest & Capabilities）"
+      description: "声明本积木提供的 fdb:// 资源门牌、Agent/MCP Tools、SearchProvider、订阅的 CloudEvents 与挂载的 ui-manifest 槽位。"
+      placeholder: |
+        - Slug / ID:
+        - 依赖能力 (requires / optionalRequires):
+        - 注册 fdb:// 门牌与 Resolver:
+        - 贡献 Tools / UI Slots:
+        - 密钥托管 (x-secret: true) & 出网白名单 (egressDomains):
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: "2. 隔离与自动验房标准（Conformance & TDD）"
+      value: |
+        - [ ] 零跨积木表直查/外键（自有表严格隔离于专属归属或 `app_<slug>` 独立 Schema）
+        - [ ] 高风险写操作/外发动作已标记 `L2/L3` 接入微核 HITL 审批总闸，零明文密钥落盘
+        - [ ] 停用或进程断连时，挂载路由/Tool/定时任务按 `Scope` LIFO 100% 自动清零，且不自动销毁客户历史表数据
+        - [ ] 通过 `make conformance`（`fdbase-conformance`）与单积木隔离测试
+    validations:
+      required: true

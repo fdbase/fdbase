@@ -1,0 +1,54 @@
+name: "RFC · 架构与协议立宪提案"
+description: "涉及第一层锁死底板、第二层开放协议契约或重大基础设施取舍的提案（拍板后入库 DECISIONS.md 与 docs/adr/）"
+title: "[RFC] "
+labels: ["type:rfc"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **立宪纪律**：提交前请先查阅 [docs/ARCHITECTURE.md](https://github.com/realchendahuang/fdbase/blob/main/docs/ARCHITECTURE.md) 与 [docs/DECISIONS.md](https://github.com/realchendahuang/fdbase/blob/main/docs/DECISIONS.md)。若多 AI 讨论来回超过 **2 轮**未达成一致，立即停止争论，标记 `status:needs-human`（切入 `Needs Human` 泳道）交由 Maintainer 拍板。
+  - type: dropdown
+    id: impact_tier
+    attributes:
+      label: "涉及的宪法层级"
+      options:
+        - "L2 · Locked Protocol（新增或演进标准协议插座 / OpenAPI / extsdk / ext/wire / ui-manifest）"
+        - "L1 · Solid Core（调整不可变安全微核、PG17 核心基线、双 UID、签名升级或四态交付红线）"
+        - "Cross-Repo / Workflow（研发协作流、CI 门禁、自动验房仪 conformance 标准）"
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: "1. 真实痛点与源码证据（Problem Statement）"
+      description: "当前存在什么瓶颈或风险？请给出精确代码路径、行号或生产实测现象。"
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: "2. 推荐方案与自由度边界取舍（Recommended Proposal）"
+      description: "明确：什么必须锁死？什么锁协议放实现？什么做成可插拔积木？明确不做什么（Anti-Goals）？"
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: "3. 备选方案对比与拒绝理由（Alternatives Considered）"
+      value: |
+        | 方案 | 优点 | 缺点 / 拒绝原因 |
+        | :--- | :--- | :--- |
+        | 方案 A（推荐） | | |
+        | 方案 B | | |
+    validations:
+      required: true
+  - type: textarea
+    id: migration
+    attributes:
+      label: "4. 兼容性、迁移路径与拍板后落盘清单"
+      value: |
+        - [ ] 拍板后追加 `docs/DECISIONS.md` 新编号并沉淀 `docs/adr/ADR-XXXX-*.md`
+        - [ ] 数据库遵循 Expand-and-Contract 平滑演进（严禁破坏存量升级）
+        - [ ] 拆解可独立 TDD 验收的施工 Issue / Sub-issues
+    validations:
+      required: true

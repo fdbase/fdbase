@@ -61,5 +61,5 @@
 - **改动 `Dockerfile` / `docker-compose*` / `deploy/**`**：`make verify-deploy`。
 - **改动 `plugins/**` 或开放契约**：`make conformance` 及 `(cd plugins && go vet ./... && go test -race -count=1 ./...)`。
 - **改动 `desktop/**`**：`(cd desktop && pnpm run typecheck && pnpm test)`。
-- **AI 开工与决策留痕**：开工运行 `make board` 拉取当前 Milestone / Issue / PR 态势；当前快速开发期允许本地门禁通过后直推 `main`（Commit 关联 `Refs #N`，稳健期再切 PR-only，见 `docs/DECISIONS.md` #9）；凡拍板重大架构或产品取舍，必追加记录至 `docs/DECISIONS.md`（必要时附 `docs/adr/ADR-XXXX-*.md`）。
+- **AI 泳道工作流与决策留痕（详见 [docs/COLLABORATION.md](docs/COLLABORATION.md)）**：开工跑 `make board` 查 6 列泳道；领卡必跑 `bash scripts/board.sh claim <id> --agent <name>` 防撞车（大卡用 `subissue` 拆子卡并行）；完工跑 `board.sh review <id>` 换**独立上下文 AI** 挑刺（写代码的 AI 不审自己；超 2 轮分歧或碰 L1 安全红线必 `board.sh escalate <id>` 交人类拍板）；证据齐备跑 `board.sh done <id> --close`。重大取舍必追加 `docs/DECISIONS.md`（按需附 `docs/adr/`）；当前快速期门禁全绿可直推 `main`（`Refs #N`，服务端已锁禁 `--force` 与明文密钥推送）。
 - **正式发版**：必须严格遵循 [docs/DEV_AND_RELEASE.md](docs/DEV_AND_RELEASE.md) 第五节完成版本号多处同步、CI 全绿复核、多架构镜像与静态产物校验；桌面端发版仅允许通过 `desktop-release.yml` 手动触发，禁止改成 push/tag 自动发布。
