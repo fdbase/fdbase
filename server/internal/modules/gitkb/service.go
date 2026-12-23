@@ -561,6 +561,10 @@ func (s *Service) applyIncrementalIndexTx(
 	changes []DiffChange,
 	stats *SyncStats,
 ) error {
+	deleteURIs := make([]string, 0)
+	candidatePaths := make([]string, 0, len(changes))
+	seenCandidate := make(map[string]struct{}, len(changes))
+
 	for _, ch := range changes {
 		// Physically purge old chunks for deleted or renamed paths.
 		if ch.Status == "D" || ch.Status == "R" {
@@ -568,32 +572,189 @@ func (s *Service) applyIncrementalIndexTx(
 			if ch.Status == "R" {
 				delPath = ch.OldPath
 			}
-			delURI, uriErr := BuildCodeSourceURI(repo.SpaceSlug, repo.ID, ref, delPath)
-			if uriErr == nil {
-				cmdTag, err := tx.Exec(ctx, `
-					DELETE FROM document_chunks
-					WHERE space_id = $1::uuid
-					  AND source_provider = $2
-					  AND source_uri = $3
-				`, repo.SpaceID, SourceProvider, delURI)
-				if err != nil {
-					return fmt.Errorf("gitkb: delete chunks for removed path %s: %w", delPath, err)
-				}
-				if cmdTag.RowsAffected() > 0 {
-					stats.FilesDeleted++
-				}
+			if delURI, uriErr := BuildCodeSourceURI(repo.SpaceSlug, repo.ID, ref, delPath); uriErr == nil {
+				deleteURIs = append(deleteURIs, delURI)
 			}
 			if ch.Status == "D" {
 				continue
 			}
 		}
-
-		// Added, modified, copied, type-changed, or rename target path.
-		if err := s.indexSinglePathTx(ctx, tx, repo, mirrorDir, ref, afterSHA, ch.Path, stats); err != nil {
-			return err
+		if _, dup := seenCandidate[ch.Path]; !dup {
+			seenCandidate[ch.Path] = struct{}{}
+			candidatePaths = append(candidatePaths, ch.Path)
 		}
 	}
+
+	// Purge explicitly deleted/renamed old paths in one set-based DELETE and count distinct deleted files.
+	if len(deleteURIs) > 0 {
+		deletedFiles, err := deleteChunkURIsTx(ctx, tx, repo.SpaceID, deleteURIs)
+		if err != nil {
+			return fmt.Errorf("gitkb: delete chunks for removed/renamed paths: %w", err)
+		}
+		stats.FilesDeleted += deletedFiles
+	}
+
+	if len(candidatePaths) == 0 {
+		return nil
+	}
+
+	maxBytes := repo.IndexPolicy.MaxFileBytes
+	if maxBytes <= 0 {
+		maxBytes = DefaultMaxFileBytes
+	}
+
+	// Pre-filter paths by URI validity, path filters, and index policy before touching git.
+	type candidateFile struct {
+		path      string
+		sourceURI string
+	}
+	toInspect := make([]candidateFile, 0, len(candidatePaths))
+	staleSkippedURIs := make([]string, 0)
+
+	for _, relPath := range candidatePaths {
+		stats.FilesScanned++
+		sourceURI, uriErr := BuildCodeSourceURI(repo.SpaceSlug, repo.ID, ref, relPath)
+		if uriErr != nil {
+			recordSkipped(stats, relPath, "invalid_uri")
+			continue
+		}
+		if !MatchPathFilters(relPath, repo.PathFilters) {
+			recordSkipped(stats, relPath, "path_filtered")
+			staleSkippedURIs = append(staleSkippedURIs, sourceURI)
+			continue
+		}
+		if !isPathAllowedByPolicy(relPath, repo.IndexPolicy) {
+			recordSkipped(stats, relPath, "policy_disabled")
+			staleSkippedURIs = append(staleSkippedURIs, sourceURI)
+			continue
+		}
+		toInspect = append(toInspect, candidateFile{path: relPath, sourceURI: sourceURI})
+	}
+
+	// Single `git ls-tree -r -l -z <afterSHA>` resolves mode, blob OID, and size for all
+	// regular file blobs at once (symlinks 120000 and submodules 160000 are excluded).
+	var entryByPath map[string]TreeEntry
+	if len(toInspect) > 0 {
+		entries, err := s.git.ListTreeFiles(ctx, mirrorDir, afterSHA)
+		if err != nil {
+			return err
+		}
+		entryByPath = make(map[string]TreeEntry, len(entries))
+		for _, e := range entries {
+			entryByPath[e.Path] = e
+		}
+	}
+
+	type fetchTarget struct {
+		entry     TreeEntry
+		sourceURI string
+	}
+	targets := make([]fetchTarget, 0, len(toInspect))
+	for _, cand := range toInspect {
+		entry, ok := entryByPath[cand.path]
+		if !ok || entry.Size > maxBytes {
+			// Symlinks, submodules, missing blobs, or oversized files are skipped and purged if previously indexed.
+			recordSkipped(stats, cand.path, "non_regular_or_oversized")
+			staleSkippedURIs = append(staleSkippedURIs, cand.sourceURI)
+			continue
+		}
+		targets = append(targets, fetchTarget{entry: entry, sourceURI: cand.sourceURI})
+	}
+
+	replaceURIs := make([]string, 0, len(targets))
+	pendingRows := make([]stagedChunkRow, 0)
+
+	if len(targets) > 0 {
+		reader, err := s.git.OpenBatchBlobReader(ctx, mirrorDir)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = reader.Close() }()
+
+		for _, t := range targets {
+			content, readErr := reader.ReadBlob(ctx, t.entry.Hash, maxBytes)
+			if readErr != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				recordSkipped(stats, t.entry.Path, "non_regular_or_oversized")
+				staleSkippedURIs = append(staleSkippedURIs, t.sourceURI)
+				continue
+			}
+			if skip, reason := ShouldSkipFileWithLimit(t.entry.Path, content, maxBytes); skip {
+				recordSkipped(stats, t.entry.Path, reason)
+				staleSkippedURIs = append(staleSkippedURIs, t.sourceURI)
+				continue
+			}
+			chunks := ChunkCode(t.entry.Path, string(content))
+			if len(chunks) == 0 {
+				recordSkipped(stats, t.entry.Path, "empty_chunks")
+				staleSkippedURIs = append(staleSkippedURIs, t.sourceURI)
+				continue
+			}
+			rows, rowErr := buildCodeChunkRows(repo.SpaceID, repo, ref, afterSHA, t.entry.Path, t.sourceURI, chunks)
+			if rowErr != nil {
+				return rowErr
+			}
+			replaceURIs = append(replaceURIs, t.sourceURI)
+			pendingRows = append(pendingRows, rows...)
+			stats.FilesIndexed++
+		}
+		_ = reader.Close()
+	}
+
+	if len(staleSkippedURIs) > 0 {
+		deletedFiles, err := deleteChunkURIsTx(ctx, tx, repo.SpaceID, staleSkippedURIs)
+		if err != nil {
+			return fmt.Errorf("gitkb: purge skipped path chunks: %w", err)
+		}
+		stats.FilesDeleted += deletedFiles
+	}
+	if len(replaceURIs) > 0 {
+		if _, err := tx.Exec(ctx, `
+			DELETE FROM document_chunks
+			WHERE space_id = $1::uuid
+			  AND source_provider = $2
+			  AND source_uri = ANY($3::text[])
+		`, repo.SpaceID, SourceProvider, replaceURIs); err != nil {
+			return fmt.Errorf("gitkb: delete prior chunks for modified paths: %w", err)
+		}
+	}
+	if len(pendingRows) > 0 {
+		written, err := copyStagedChunksTx(ctx, tx, pendingRows)
+		if err != nil {
+			return err
+		}
+		stats.ChunksWritten += written
+	}
 	return nil
+}
+
+func deleteChunkURIsTx(ctx context.Context, tx pgx.Tx, spaceID string, uris []string) (int, error) {
+	if len(uris) == 0 {
+		return 0, nil
+	}
+	rows, err := tx.Query(ctx, `
+		WITH deleted AS (
+			DELETE FROM document_chunks
+			WHERE space_id = $1::uuid
+			  AND source_provider = $2
+			  AND source_uri = ANY($3::text[])
+			RETURNING source_uri
+		)
+		SELECT COUNT(DISTINCT source_uri) FROM deleted
+	`, spaceID, SourceProvider, uris)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	var distinctDeleted int
+	if rows.Next() {
+		if err := rows.Scan(&distinctDeleted); err != nil {
+			return 0, err
+		}
+	}
+	return distinctDeleted, rows.Err()
 }
 
 func (s *Service) applyFullIndexTx(
@@ -603,6 +764,7 @@ func (s *Service) applyFullIndexTx(
 	mirrorDir, ref, afterSHA string,
 	stats *SyncStats,
 ) error {
+	// Single `git ls-tree -r -l -z <afterSHA>` collects every regular file blob + size.
 	entries, err := s.git.ListTreeFiles(ctx, mirrorDir, afterSHA)
 	if err != nil {
 		return err
@@ -620,6 +782,16 @@ func (s *Service) applyFullIndexTx(
 		return fmt.Errorf("gitkb: purge prior ref chunks: %w", err)
 	}
 
+	maxBytes := repo.IndexPolicy.MaxFileBytes
+	if maxBytes <= 0 {
+		maxBytes = DefaultMaxFileBytes
+	}
+
+	type indexCandidate struct {
+		entry     TreeEntry
+		sourceURI string
+	}
+	candidates := make([]indexCandidate, 0, len(entries))
 	for _, entry := range entries {
 		stats.FilesScanned++
 		if !MatchPathFilters(entry.Path, repo.PathFilters) {
@@ -630,112 +802,79 @@ func (s *Service) applyFullIndexTx(
 			recordSkipped(stats, entry.Path, "policy_disabled")
 			continue
 		}
-		maxBytes := repo.IndexPolicy.MaxFileBytes
-		if maxBytes <= 0 {
-			maxBytes = DefaultMaxFileBytes
-		}
 		if entry.Size > maxBytes {
 			recordSkipped(stats, entry.Path, "file_too_large")
 			continue
 		}
-
-		content, readErr := s.git.ReadBlobWithLimit(ctx, mirrorDir, afterSHA, entry.Path, maxBytes)
-		if readErr != nil {
-			recordSkipped(stats, entry.Path, "unreadable_blob")
-			continue
-		}
-		if skip, reason := ShouldSkipFileWithLimit(entry.Path, content, maxBytes); skip {
-			recordSkipped(stats, entry.Path, reason)
-			continue
-		}
-
 		sourceURI, uriErr := BuildCodeSourceURI(repo.SpaceSlug, repo.ID, ref, entry.Path)
 		if uriErr != nil {
 			recordSkipped(stats, entry.Path, "invalid_uri")
 			continue
 		}
-		chunks := ChunkCode(entry.Path, string(content))
-		if len(chunks) == 0 {
-			recordSkipped(stats, entry.Path, "empty_chunks")
-			continue
-		}
-		written, idxErr := replaceFileChunksTx(ctx, tx, repo.SpaceID, repo, ref, afterSHA, entry.Path, sourceURI, chunks)
-		if idxErr != nil {
-			return idxErr
-		}
-		stats.FilesIndexed++
-		stats.ChunksWritten += written
+		candidates = append(candidates, indexCandidate{entry: entry, sourceURI: sourceURI})
 	}
 
-	return nil
-}
-
-func (s *Service) indexSinglePathTx(
-	ctx context.Context,
-	tx pgx.Tx,
-	repo Repository,
-	mirrorDir, ref, afterSHA, relPath string,
-	stats *SyncStats,
-) error {
-	stats.FilesScanned++
-	sourceURI, uriErr := BuildCodeSourceURI(repo.SpaceSlug, repo.ID, ref, relPath)
-	if uriErr != nil {
-		recordSkipped(stats, relPath, "invalid_uri")
+	if len(candidates) == 0 {
 		return nil
 	}
 
-	purgeStale := func() error {
-		cmdTag, err := tx.Exec(ctx, `
-			DELETE FROM document_chunks
-			WHERE space_id = $1::uuid AND source_provider = $2 AND source_uri = $3
-		`, repo.SpaceID, SourceProvider, sourceURI)
-		if err != nil {
-			return fmt.Errorf("gitkb: purge skipped path chunks %s: %w", relPath, err)
-		}
-		if cmdTag.RowsAffected() > 0 {
-			stats.FilesDeleted++
-		}
-		return nil
-	}
-
-	if !MatchPathFilters(relPath, repo.PathFilters) {
-		recordSkipped(stats, relPath, "path_filtered")
-		return purgeStale()
-	}
-	if !isPathAllowedByPolicy(relPath, repo.IndexPolicy) {
-		recordSkipped(stats, relPath, "policy_disabled")
-		return purgeStale()
-	}
-
-	maxBytes := repo.IndexPolicy.MaxFileBytes
-	if maxBytes <= 0 {
-		maxBytes = DefaultMaxFileBytes
-	}
-
-	content, err := s.git.ReadBlobWithLimit(ctx, mirrorDir, afterSHA, relPath, maxBytes)
-	if err != nil {
-		// Symlinks, submodules, or oversized blobs are skipped and purged if previously indexed.
-		recordSkipped(stats, relPath, "non_regular_or_oversized")
-		return purgeStale()
-	}
-
-	if skip, reason := ShouldSkipFileWithLimit(relPath, content, maxBytes); skip {
-		recordSkipped(stats, relPath, reason)
-		return purgeStale()
-	}
-
-	chunks := ChunkCode(relPath, string(content))
-	if len(chunks) == 0 {
-		recordSkipped(stats, relPath, "empty_chunks")
-		return purgeStale()
-	}
-
-	written, err := replaceFileChunksTx(ctx, tx, repo.SpaceID, repo, ref, afterSHA, relPath, sourceURI, chunks)
+	// Stream all candidate blobs through ONE long-lived `git cat-file --batch` subprocess.
+	reader, err := s.git.OpenBatchBlobReader(ctx, mirrorDir)
 	if err != nil {
 		return err
 	}
-	stats.FilesIndexed++
-	stats.ChunksWritten += written
+	defer func() { _ = reader.Close() }()
+
+	pendingRows := make([]stagedChunkRow, 0, min(len(candidates)*2, copyChunkBatchFlushSize))
+	flushPending := func() error {
+		if len(pendingRows) == 0 {
+			return nil
+		}
+		written, copyErr := copyStagedChunksTx(ctx, tx, pendingRows)
+		if copyErr != nil {
+			return copyErr
+		}
+		stats.ChunksWritten += written
+		pendingRows = pendingRows[:0]
+		return nil
+	}
+
+	for _, cand := range candidates {
+		content, readErr := reader.ReadBlob(ctx, cand.entry.Hash, maxBytes)
+		if readErr != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			recordSkipped(stats, cand.entry.Path, "unreadable_blob")
+			continue
+		}
+		if skip, reason := ShouldSkipFileWithLimit(cand.entry.Path, content, maxBytes); skip {
+			recordSkipped(stats, cand.entry.Path, reason)
+			continue
+		}
+		chunks := ChunkCode(cand.entry.Path, string(content))
+		if len(chunks) == 0 {
+			recordSkipped(stats, cand.entry.Path, "empty_chunks")
+			continue
+		}
+		rows, rowErr := buildCodeChunkRows(repo.SpaceID, repo, ref, afterSHA, cand.entry.Path, cand.sourceURI, chunks)
+		if rowErr != nil {
+			return rowErr
+		}
+		pendingRows = append(pendingRows, rows...)
+		stats.FilesIndexed++
+
+		if len(pendingRows) >= copyChunkBatchFlushSize {
+			if err := flushPending(); err != nil {
+				return err
+			}
+		}
+	}
+
+	if err := flushPending(); err != nil {
+		return err
+	}
+	_ = reader.Close()
 	return nil
 }
 
@@ -828,6 +967,8 @@ func (s *Service) UpsertIssues(ctx context.Context, repoID string, issues []Issu
 
 	now := time.Now().UTC()
 	out := make([]Issue, 0, len(issues))
+	var issueChunkURIs []string
+	var pendingIssueRows []stagedChunkRow
 
 	for _, item := range issues {
 		if item.Number <= 0 {
@@ -927,12 +1068,31 @@ func (s *Service) UpsertIssues(ctx context.Context, repoID string, issues []Issu
 				AuthorExternal:   persisted.AuthorExternal,
 				URL:              persisted.URL,
 			})
-			if _, idxErr := replaceIssueChunksTx(ctx, tx, repo.SpaceID, repo, persisted, sourceURI, chunks); idxErr != nil {
-				return nil, idxErr
+			rows, rowErr := buildIssueChunkRows(repo.SpaceID, repo, persisted, sourceURI, chunks)
+			if rowErr != nil {
+				return nil, rowErr
 			}
+			issueChunkURIs = append(issueChunkURIs, sourceURI)
+			pendingIssueRows = append(pendingIssueRows, rows...)
 		}
 
 		out = append(out, persisted)
+	}
+
+	if len(issueChunkURIs) > 0 {
+		if _, err := tx.Exec(ctx, `
+			DELETE FROM document_chunks
+			WHERE space_id = $1::uuid
+			  AND source_provider = $2
+			  AND source_uri = ANY($3::text[])
+		`, repo.SpaceID, SourceProvider, issueChunkURIs); err != nil {
+			return nil, fmt.Errorf("gitkb: delete prior issue chunks: %w", err)
+		}
+	}
+	if len(pendingIssueRows) > 0 {
+		if _, err := copyStagedChunksTx(ctx, tx, pendingIssueRows); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {

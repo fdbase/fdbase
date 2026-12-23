@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -249,6 +250,166 @@ func runCloudEventsContractCheck() CheckResult {
 
 	res.Status = StatusPass
 	res.Detail = "CloudEvents v1.0 schema, wildcard subscription matching, and subject_uri safety verified"
+	res.DurationMS = time.Since(start).Milliseconds()
+	return res
+}
+
+type conformanceRPCError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+type conformanceRPCFrame struct {
+	JSONRPC string               `json:"jsonrpc"`
+	ID      json.RawMessage      `json:"id,omitempty"`
+	Method  string               `json:"method,omitempty"`
+	Params  json.RawMessage      `json:"params,omitempty"`
+	Result  json.RawMessage      `json:"result,omitempty"`
+	Error   *conformanceRPCError `json:"error,omitempty"`
+}
+
+func validateReverseWSRPCFrame(raw []byte) (conformanceRPCFrame, error) {
+	var f conformanceRPCFrame
+	if err := json.Unmarshal(raw, &f); err != nil {
+		return conformanceRPCFrame{}, err
+	}
+	if f.JSONRPC != "2.0" {
+		return conformanceRPCFrame{}, fmt.Errorf("expected jsonrpc=\"2.0\", got %q", f.JSONRPC)
+	}
+	if strings.TrimSpace(f.Method) == "" && len(f.Result) == 0 && f.Error == nil {
+		return conformanceRPCFrame{}, fmt.Errorf("frame must contain method, result, or error")
+	}
+	return f, nil
+}
+
+// runReverseWSJSONRPCContractCheck verifies the unified JSON-RPC 2.0 over Reverse WebSocket
+// channel plugin wire protocol (`/api/v1/ext/channels/{slug}/ws`, 5 canonical methods, and
+// rejection of legacy non-JSON-RPC WSFrame envelopes).
+func runReverseWSJSONRPCContractCheck() CheckResult {
+	start := time.Now()
+	res := CheckResult{
+		ID:       "protocol.reverse_ws_jsonrpc",
+		Category: "protocol",
+		Name:     "Reverse WS Channel Plugin JSON-RPC 2.0 Contract",
+		Required: true,
+	}
+
+	sampleCard := &extsdk.AbstractCardIR{
+		CardID:       "apv_conf001",
+		Title:        "Approve Release",
+		Summary:      "Verify JSON-RPC 2.0 channel.outbound card payload",
+		FallbackText: "Reply /批准 conf001",
+		Actions: []extsdk.CardAction{
+			{ID: "approve", Label: "Approve", Style: "primary", CallbackToken: "apv:ok:conf001"},
+		},
+	}
+	if err := sampleCard.Validate(); err != nil {
+		res.Status = StatusFail
+		res.Detail = fmt.Sprintf("sample card invalid: %v", err)
+		res.DurationMS = time.Since(start).Milliseconds()
+		return res
+	}
+
+	requiredFrames := []struct {
+		method string
+		params any
+		result any
+	}{
+		{
+			method: "channel.register",
+			params: map[string]any{
+				"slug":         "channel-telegram",
+				"version":      "0.3.0",
+				"capabilities": []string{"reverse_ws", "jsonrpc_2_0", "inline_buttons"},
+				"adapters":     []string{"telegram"},
+			},
+			result: map[string]any{"ok": true, "slug": "channel-telegram"},
+		},
+		{
+			method: "channel.inbound",
+			params: map[string]any{
+				"channel_id":         "ch-1",
+				"external_thread_id": "tg-chat-1",
+				"external_user_id":   "tg-user-1",
+				"sender_name":        "Alice",
+				"text":               "hello",
+				"attachments":        []map[string]any{},
+				"raw_event":          map[string]any{"event_type": "message"},
+			},
+			result: map[string]any{"ok": true},
+		},
+		{
+			method: "channel.ping",
+			params: map[string]any{"ts": int64(1766464800000)},
+			result: map[string]any{"pong": true, "ts": int64(1766464800000)},
+		},
+		{
+			method: "channel.outbound",
+			params: map[string]any{
+				"delivery_id": "dlv-1",
+				"channel_id":  "ch-1",
+				"target":      "tg-chat-1",
+				"text":        "Approve Release",
+				"card":        sampleCard,
+				"reply_to":    "tg-msg-1",
+			},
+			result: map[string]any{"ok": true, "external_message_id": "tg-msg-2"},
+		},
+		{
+			method: "channel.health",
+			params: map[string]any{},
+			result: map[string]any{"ok": true, "slug": "channel-telegram", "version": "0.3.0"},
+		},
+	}
+
+	for i, tc := range requiredFrames {
+		idRaw, _ := json.Marshal(fmt.Sprintf("req-%d", i+1))
+		pRaw, err := json.Marshal(tc.params)
+		if err != nil {
+			res.Status = StatusFail
+			res.Detail = fmt.Sprintf("marshal %s params: %v", tc.method, err)
+			res.DurationMS = time.Since(start).Milliseconds()
+			return res
+		}
+		reqBytes, _ := json.Marshal(conformanceRPCFrame{
+			JSONRPC: "2.0",
+			ID:      idRaw,
+			Method:  tc.method,
+			Params:  pRaw,
+		})
+		parsedReq, err := validateReverseWSRPCFrame(reqBytes)
+		if err != nil || parsedReq.Method != tc.method {
+			res.Status = StatusFail
+			res.Detail = fmt.Sprintf("invalid %s request frame: %v", tc.method, err)
+			res.DurationMS = time.Since(start).Milliseconds()
+			return res
+		}
+
+		rRaw, _ := json.Marshal(tc.result)
+		respBytes, _ := json.Marshal(conformanceRPCFrame{
+			JSONRPC: "2.0",
+			ID:      idRaw,
+			Result:  rRaw,
+		})
+		if _, err := validateReverseWSRPCFrame(respBytes); err != nil {
+			res.Status = StatusFail
+			res.Detail = fmt.Sprintf("invalid %s response frame: %v", tc.method, err)
+			res.DurationMS = time.Since(start).Milliseconds()
+			return res
+		}
+	}
+
+	// Legacy WSFrame envelope (without jsonrpc:"2.0") MUST be rejected.
+	legacyWSFrame := []byte(`{"id":"1","type":"hello","slug":"channel-telegram","payload":{}}`)
+	if _, err := validateReverseWSRPCFrame(legacyWSFrame); err == nil {
+		res.Status = StatusFail
+		res.Detail = "legacy non-JSON-RPC WSFrame envelope was not rejected"
+		res.DurationMS = time.Since(start).Milliseconds()
+		return res
+	}
+
+	res.Status = StatusPass
+	res.Detail = "5 Reverse WS JSON-RPC 2.0 methods (channel.register/inbound/ping/outbound/health) on /api/v1/ext/channels/{slug}/ws verified; legacy WSFrame rejected"
 	res.DurationMS = time.Since(start).Milliseconds()
 	return res
 }

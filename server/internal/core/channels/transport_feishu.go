@@ -72,12 +72,6 @@ func (t *FeishuAPITransport) InvalidateToken() {
 	t.tokenMu.Unlock()
 }
 
-// Connect blocks until ctx is canceled (HTTP callback / outbound mode; inbound callbacks arrive via webhook handler).
-func (t *FeishuAPITransport) Connect(ctx context.Context, _ func(ctx context.Context, raw []byte)) error {
-	<-ctx.Done()
-	return ctx.Err()
-}
-
 func (t *FeishuAPITransport) apiURL(subpath string) string {
 	base := strings.TrimRight(strings.TrimSpace(t.cfg.APIBaseURL), "/")
 	if base == "" {

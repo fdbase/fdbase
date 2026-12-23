@@ -19,6 +19,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	apidevstudio "github.com/realchendahuang/fdbase/server/internal/api/devstudio"
+	"github.com/realchendahuang/fdbase/server/internal/compose"
 	"github.com/realchendahuang/fdbase/server/internal/config"
 	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
@@ -36,25 +38,25 @@ import (
 )
 
 func TestAppAssetTokenSignerAndHTMLInjection(t *testing.T) {
-	signer := newAppAssetTokenSigner()
-	tok := signer.issue("org-1", "quote-app", "v1.2.0")
+	signer := apidevstudio.NewAppAssetTokenSigner()
+	tok := signer.Issue("org-1", "quote-app", "v1.2.0")
 	if tok == "" {
 		t.Fatalf("expected non-empty signed asset token")
 	}
 
-	orgID, ver, ok := signer.verify(tok, "quote-app")
+	orgID, ver, ok := signer.Verify(tok, "quote-app")
 	if !ok || orgID != "org-1" || ver != "v1.2.0" {
 		t.Fatalf("verify failed: ok=%v org=%q ver=%q", ok, orgID, ver)
 	}
-	if _, _, ok := signer.verify(tok, "other-app"); ok {
+	if _, _, ok := signer.Verify(tok, "other-app"); ok {
 		t.Fatalf("token must not verify for a different slug")
 	}
-	if _, _, ok := signer.verify(tok+"tamper", "quote-app"); ok {
+	if _, _, ok := signer.Verify(tok+"tamper", "quote-app"); ok {
 		t.Fatalf("tampered token must be rejected")
 	}
 
 	htmlIn := []byte(`<link rel="stylesheet" href="./styles.css"><script type="module" src="./app.js"></script><a href="https://example.com">ext</a>`)
-	rewritten := string(injectAssetTokenIntoHTML(htmlIn, tok))
+	rewritten := string(apidevstudio.InjectAssetTokenIntoHTML(htmlIn, tok))
 	if !strings.Contains(rewritten, `./styles.css?__fdbase_asset=`+tok) {
 		t.Fatalf("expected styles.css tokenized: %s", rewritten)
 	}
@@ -208,7 +210,7 @@ func TestOptServerFullStackSecurityReliabilityAndPerf_PG17(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = wfMod.Stop(context.Background()) })
 
-	router, _ := NewRouter(Dependencies{
+	router, _ := NewTestRouter(TestDeps{
 		Config:     config.Config{DataDir: dataDir, AppsDir: appsDir, PublicURL: "http://example.com"},
 		DBPool:     pool,
 		Store:      pgStore,
@@ -300,7 +302,7 @@ func TestOptServerFullStackSecurityReliabilityAndPerf_PG17(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create app failed: %d %s", rec.Code, rec.Body.String())
 	}
-	var createdApp DevAppView
+	var createdApp apidevstudio.DevAppView
 	if err := json.Unmarshal(rec.Body.Bytes(), &createdApp); err != nil {
 		t.Fatalf("decode createdApp: %v", err)
 	}
@@ -581,7 +583,7 @@ func TestOptServerFullStackSecurityReliabilityAndPerf_PG17(t *testing.T) {
 	}
 	var secretRes struct {
 		Total int                `json:"total"`
-		Items []GlobalSearchItem `json:"items"`
+		Items []compose.GlobalSearchItem `json:"items"`
 	}
 	_ = json.Unmarshal(searchSecret.Body.Bytes(), &secretRes)
 	if secretRes.Total != 0 || len(secretRes.Items) != 0 {

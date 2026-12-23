@@ -36,7 +36,13 @@ func TestHelperACPProcess(t *testing.T) {
 		if len(line) == 0 && err != nil {
 			os.Exit(0)
 		}
-		var msg acpRPCMessage
+		var msg struct {
+			JSONRPC string          `json:"jsonrpc"`
+			ID      json.RawMessage `json:"id,omitempty"`
+			Method  string          `json:"method,omitempty"`
+			Params  json.RawMessage `json:"params,omitempty"`
+			Result  json.RawMessage `json:"result,omitempty"`
+		}
 		if json.Unmarshal(line, &msg) != nil {
 			if err != nil {
 				os.Exit(0)
@@ -148,10 +154,10 @@ func TestHelperACPProcess(t *testing.T) {
 					"method":  "session/request_permission",
 					"params": map[string]any{
 						"sessionId": sessionID,
-						"toolCall":  map[string]any{"title": "bash_exec", "kind": "execute"},
+						"toolCall":  map[string]any{"toolCallId": "tc-perm-1", "title": "bash_exec", "kind": "execute"},
 						"options": []map[string]any{
-							{"optionId": "allow_once", "kind": "allow_once"},
-							{"optionId": "reject_once", "kind": "reject_once"},
+							{"optionId": "allow_once", "name": "Allow once", "kind": "allow_once"},
+							{"optionId": "reject_once", "name": "Reject once", "kind": "reject_once"},
 						},
 					},
 				})
@@ -160,16 +166,22 @@ func TestHelperACPProcess(t *testing.T) {
 				if rErr != nil && len(respLine) == 0 {
 					os.Exit(1)
 				}
-				var permResp acpRPCMessage
+				var permResp struct {
+					Result json.RawMessage `json:"result,omitempty"`
+				}
 				_ = json.Unmarshal(respLine, &permResp)
 				var permResult struct {
-					Approved bool   `json:"approved"`
-					Reason   string `json:"reason"`
+					Outcome struct {
+						Outcome  string `json:"outcome"`
+						OptionID string `json:"optionId"`
+					} `json:"outcome"`
+					Meta map[string]any `json:"_meta"`
 				}
 				_ = json.Unmarshal(permResp.Result, &permResult)
 
-				reply := "DENIED:" + permResult.Reason
-				if permResult.Approved {
+				reason, _ := permResult.Meta["reason"].(string)
+				reply := "DENIED:" + reason
+				if permResult.Outcome.Outcome == "selected" {
 					reply = "APPROVED:executed"
 				}
 				writeJSON(map[string]any{

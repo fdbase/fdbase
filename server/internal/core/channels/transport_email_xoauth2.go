@@ -262,9 +262,8 @@ type XOAUTH2EmailOptions struct {
 	DialContext        func(ctx context.Context, network, addr string) (net.Conn, error)
 	ImplicitTLS        bool
 	AllowInsecureAuth  bool
-	LocalEHLO          string
-	Now                func() time.Time
-	FetchUnreadHandler func(ctx context.Context) ([][]byte, error)
+	LocalEHLO         string
+	Now               func() time.Time
 }
 
 var _ EmailTransport = (*XOAUTH2EmailTransport)(nil)
@@ -320,14 +319,6 @@ func NewXOAUTH2EmailTransport(cfg EmailConfig, opts XOAUTH2EmailOptions) (*XOAUT
 // TokenSource exposes the underlying OAuth2TokenSource (nil for password-based SMTP).
 func (t *XOAUTH2EmailTransport) TokenSource() *OAuth2TokenSource {
 	return t.tokenSource
-}
-
-// FetchUnread delegates to an attached IMAP poller when configured, or returns an empty slice cleanly.
-func (t *XOAUTH2EmailTransport) FetchUnread(ctx context.Context) ([][]byte, error) {
-	if t.opts.FetchUnreadHandler != nil {
-		return t.opts.FetchUnreadHandler(ctx)
-	}
-	return nil, nil
 }
 
 // TestConnection performs a real SMTP `EHLO` -> `STARTTLS` -> `AUTH XOAUTH2` (or `PLAIN`) -> `NOOP` -> `QUIT` handshake.

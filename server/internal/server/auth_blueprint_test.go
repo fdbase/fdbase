@@ -38,7 +38,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
 
-func setupBlueprintPGTestEnv(t *testing.T, setupToken string) (ts *httptest.Server, deps server.Dependencies, pool *pgxpool.Pool) {
+func setupBlueprintPGTestEnv(t *testing.T, setupToken string) (ts *httptest.Server, deps server.TestDeps, pool *pgxpool.Pool) {
 	t.Helper()
 	baseDSN := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
 	if baseDSN == "" {
@@ -123,7 +123,7 @@ func setupBlueprintPGTestEnv(t *testing.T, setupToken string) (ts *httptest.Serv
 	wsHub := bridge.NewComputeNodeWSHub()
 	t.Cleanup(func() { _ = wsHub.Close() })
 
-	deps = server.Dependencies{
+	deps = server.TestDeps{
 		Config: config.Config{
 			Port:        "8080",
 			DataDir:     dir,
@@ -145,7 +145,7 @@ func setupBlueprintPGTestEnv(t *testing.T, setupToken string) (ts *httptest.Serv
 	// Placeholder OIDC service (replaced in OIDC test if mock IdP HTTP client needed).
 	deps.OIDC = auth.NewOIDCService(pool, authSvc, vault)
 
-	r, _ := server.NewRouter(deps)
+	r, _ := server.NewTestRouter(deps)
 	ts = httptest.NewServer(r)
 	t.Cleanup(ts.Close)
 	return ts, deps, pool
@@ -827,7 +827,7 @@ func TestBlueprint_DesktopOIDCExchangePKCE_PG17(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("UpsertProvider: %v", err)
 	}
-	r, _ := server.NewRouter(server.Dependencies{
+	r, _ := server.NewTestRouter(server.TestDeps{
 		Config: config.Config{Port: "8080", DataDir: dir, DatabaseURL: u.String()},
 		DBPool: pool,
 		Store:  storage.NewPostgresStore(pool),

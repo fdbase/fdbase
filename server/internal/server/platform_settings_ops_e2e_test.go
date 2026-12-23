@@ -180,7 +180,7 @@ func TestPlatformSettingsOpsE2E(t *testing.T) {
 	}))
 	t.Cleanup(mockOIDC.Close)
 
-	router, _ := server.NewRouter(server.Dependencies{
+	router, _ := server.NewTestRouter(server.TestDeps{
 		Config:   config.Config{DataDir: dataDir},
 		DBPool:   pool,
 		Store:    pgStore,

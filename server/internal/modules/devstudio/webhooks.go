@@ -1,402 +1,91 @@
 package devstudio
 
 import (
-	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
-	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
-	"net/http"
-	"net/url"
-	"strconv"
-	"strings"
-	"time"
 
-	"github.com/google/uuid"
-
-	"github.com/realchendahuang/fdbase/server/internal/platform/crypto"
+	"github.com/realchendahuang/fdbase/server/internal/platform/webhooks"
 )
 
-const (
-	webhookSecretPrefix    = "whsec_"
-	maxWebhookPreviewBytes = 4096
-	defaultWebhookTimeout  = 10 * time.Second
+// Type aliases delegating Developer Portal outbound webhooks to internal/platform/webhooks
+// while keeping devstudio's public API 100% backwards-compatible.
+type (
+	WebhookEndpoint             = webhooks.WebhookEndpoint
+	CreatedWebhookEndpoint      = webhooks.CreatedWebhookEndpoint
+	WebhookDelivery             = webhooks.WebhookDelivery
+	CreateWebhookEndpointInput  = webhooks.CreateEndpointInput
+	UpdateWebhookEndpointInput  = webhooks.UpdateEndpointInput
+	ListWebhookDeliveriesFilter = webhooks.ListDeliveriesFilter
+	RecordWebhookDeliveryInput  = webhooks.RecordDeliveryInput
 )
-
-// WebhookEndpoint represents an org/space-scoped outbound event subscription webhook endpoint.
-type WebhookEndpoint struct {
-	ID               string    `json:"id"`
-	OrgID            string    `json:"org_id"`
-	SpaceID          string    `json:"space_id,omitempty"`
-	Name             string    `json:"name"`
-	URL              string    `json:"url"`
-	Events           []string  `json:"events"`
-	HasSigningSecret bool      `json:"has_signing_secret"`
-	Description      string    `json:"description,omitempty"`
-	Enabled          bool      `json:"enabled"`
-	CreatedAt        time.Time `json:"created_at"`
-	UpdatedAt        time.Time `json:"updated_at"`
-}
-
-// CreatedWebhookEndpoint includes the one-time plaintext signing secret on creation or rotation.
-type CreatedWebhookEndpoint struct {
-	WebhookEndpoint
-	SigningSecret string `json:"signing_secret,omitempty"`
-}
-
-// WebhookDelivery records a single outbound or inbound webhook attempt for Developer Portal inspection & replay.
-type WebhookDelivery struct {
-	ID                  string            `json:"id"`
-	OrgID               string            `json:"org_id"`
-	EndpointID          string            `json:"endpoint_id,omitempty"`
-	Direction           string            `json:"direction"`
-	SourceKind          string            `json:"source_kind"`
-	SourceID            string            `json:"source_id,omitempty"`
-	EventType           string            `json:"event_type"`
-	TargetURL           string            `json:"target_url"`
-	RequestHeaders      map[string]string `json:"request_headers"`
-	RequestBodyPreview  string            `json:"request_body_preview"`
-	ResponseStatus      int               `json:"response_status"`
-	ResponseBodyPreview string            `json:"response_body_preview"`
-	DurationMS          int               `json:"duration_ms"`
-	Attempt             int               `json:"attempt"`
-	Status              string            `json:"status"`
-	Error               string            `json:"error,omitempty"`
-	ReplayedFromID      string            `json:"replayed_from_id,omitempty"`
-	CreatedAt           time.Time         `json:"created_at"`
-}
-
-// CreateWebhookEndpointInput defines parameters for creating an outbound webhook endpoint.
-type CreateWebhookEndpointInput struct {
-	OrgID       string   `json:"org_id"`
-	SpaceID     string   `json:"space_id,omitempty"`
-	Name        string   `json:"name,omitempty"`
-	URL         string   `json:"url"`
-	Events      []string `json:"events"`
-	Description string   `json:"description,omitempty"`
-	Enabled     *bool    `json:"enabled,omitempty"`
-}
-
-// UpdateWebhookEndpointInput defines mutable fields for patching an outbound webhook endpoint.
-type UpdateWebhookEndpointInput struct {
-	Name        *string   `json:"name,omitempty"`
-	URL         *string   `json:"url,omitempty"`
-	Events      *[]string `json:"events,omitempty"`
-	Description *string   `json:"description,omitempty"`
-	Enabled     *bool     `json:"enabled,omitempty"`
-}
-
-// ListWebhookDeliveriesFilter filters delivery audit records.
-type ListWebhookDeliveriesFilter struct {
-	OrgID      string
-	EndpointID string
-	Direction  string
-	Status     string
-	Limit      int
-}
-
-// RecordWebhookDeliveryInput records an inbound/outbound delivery snapshot without performing HTTP IO.
-type RecordWebhookDeliveryInput struct {
-	OrgID               string
-	EndpointID          string
-	Direction           string
-	SourceKind          string
-	SourceID            string
-	EventType           string
-	TargetURL           string
-	RequestHeaders      map[string]string
-	RequestBodyPreview  string
-	ResponseStatus      int
-	ResponseBodyPreview string
-	DurationMS          int
-	Attempt             int
-	Status              string
-	Error               string
-	ReplayedFromID      string
-}
-
-func validateWebhookURL(raw string) (string, error) {
-	uStr := strings.TrimSpace(raw)
-	u, err := url.Parse(uStr)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return "", fmt.Errorf("%w: webhook url must be a valid http(s) URL", ErrInvalidInput)
-	}
-	return uStr, nil
-}
-
-func generateWebhookSecret() (string, error) {
-	buf := make([]byte, 24)
-	if _, err := rand.Read(buf); err != nil {
-		return "", err
-	}
-	return webhookSecretPrefix + hex.EncodeToString(buf), nil
-}
 
 // ComputeWebhookHMAC computes `v1=<hex>` HMAC-SHA256 over `<timestamp>.<body>`.
 func ComputeWebhookHMAC(secret, timestamp string, body []byte) string {
-	return crypto.SignWebhookHMAC(secret, timestamp, body, "v1=")
+	return webhooks.ComputeHMAC(secret, timestamp, body)
 }
 
-func (s *Service) encryptWebhookSecret(endpointID, secret string) (string, error) {
-	if strings.TrimSpace(secret) == "" {
-		return "", nil
+// Webhooks returns the underlying platform-level outbound webhook service.
+func (s *Service) Webhooks() *webhooks.Service {
+	if s == nil {
+		return nil
 	}
-	if s.vault == nil {
-		return "", ErrVaultRequired
-	}
-	return s.vault.EncryptSecret([]byte(secret), crypto.RowAAD("webhook_endpoints", endpointID, "signing_secret_enc"))
+	return s.webhooks
 }
 
-func (s *Service) decryptWebhookSecret(endpointID, stored string) (string, error) {
-	stored = strings.TrimSpace(stored)
-	if stored == "" {
-		return "", nil
+func mapWebhookError(err error) error {
+	if err == nil {
+		return nil
 	}
-	if s.vault == nil {
-		return "", ErrVaultRequired
+	switch {
+	case errors.Is(err, webhooks.ErrNotFound):
+		return fmt.Errorf("%w: %w", ErrNotFound, err)
+	case errors.Is(err, webhooks.ErrConflict):
+		return fmt.Errorf("%w: %w", ErrConflict, err)
+	case errors.Is(err, webhooks.ErrVaultRequired):
+		return fmt.Errorf("%w: %w", ErrVaultRequired, err)
+	case errors.Is(err, webhooks.ErrDatabaseRequired):
+		return fmt.Errorf("%w: %w", ErrDatabaseRequired, err)
+	case errors.Is(err, webhooks.ErrSSRFBlocked), errors.Is(err, webhooks.ErrInvalidInput):
+		return fmt.Errorf("%w: %w", ErrInvalidInput, err)
+	default:
+		return err
 	}
-	plain, err := s.vault.DecryptSecret(stored, crypto.RowAAD("webhook_endpoints", endpointID, "signing_secret_enc"))
-	if err != nil {
-		return "", err
-	}
-	return string(plain), nil
-}
-
-func normalizeWebhookEvents(events []string) []string {
-	seen := make(map[string]bool, len(events))
-	out := make([]string, 0, len(events))
-	for _, ev := range events {
-		clean := strings.TrimSpace(ev)
-		if clean == "" || seen[clean] {
-			continue
-		}
-		seen[clean] = true
-		out = append(out, clean)
-	}
-	if len(out) == 0 {
-		out = []string{"*"}
-	}
-	return out
-}
-
-func truncatePreview(s string, maxBytes int) string {
-	if len(s) <= maxBytes {
-		return s
-	}
-	return s[:maxBytes] + "...(truncated)"
 }
 
 // CreateWebhookEndpoint creates an outbound event subscription webhook endpoint with a Vault-encrypted signing secret.
 func (s *Service) CreateWebhookEndpoint(ctx context.Context, in CreateWebhookEndpointInput) (*CreatedWebhookEndpoint, error) {
-	orgID := strings.TrimSpace(in.OrgID)
-	if _, err := uuid.Parse(orgID); err != nil {
-		return nil, fmt.Errorf("%w: valid org_id is required", ErrInvalidInput)
-	}
-	targetURL, err := validateWebhookURL(in.URL)
-	if err != nil {
-		return nil, err
-	}
-	name := strings.TrimSpace(in.Name)
-	if name == "" {
-		if u, uErr := url.Parse(targetURL); uErr == nil && u.Host != "" {
-			name = u.Host
-		} else {
-			name = "Webhook Endpoint"
-		}
-	}
-	events := normalizeWebhookEvents(in.Events)
-	enabled := true
-	if in.Enabled != nil {
-		enabled = *in.Enabled
-	}
-	spaceArg, err := nullableUUID(in.SpaceID)
-	if err != nil {
-		return nil, fmt.Errorf("%w: space_id: %v", ErrInvalidInput, err)
-	}
-
-	epID := uuid.NewString()
-	secretPlain, err := generateWebhookSecret()
-	if err != nil {
-		return nil, fmt.Errorf("devstudio: generate webhook signing secret: %w", err)
-	}
-	secretEnc, err := s.encryptWebhookSecret(epID, secretPlain)
-	if err != nil {
-		return nil, fmt.Errorf("devstudio: encrypt webhook signing secret: %w", err)
-	}
-
-	row := s.pool.QueryRow(ctx, `
-		INSERT INTO webhook_endpoints (
-			id, org_id, space_id, name, url, events, signing_secret_enc, description, enabled
-		) VALUES (
-			$1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9
-		)
-		RETURNING id::text, org_id::text, COALESCE(space_id::text, ''), name, url, events,
-			(signing_secret_enc <> ''), description, enabled, created_at, updated_at
-	`, epID, orgID, spaceArg, name, targetURL, events, secretEnc, strings.TrimSpace(in.Description), enabled)
-
-	ep, err := scanWebhookEndpoint(row)
-	if err != nil {
-		return nil, mapPGError(err, "webhook_endpoint")
-	}
-	return &CreatedWebhookEndpoint{
-		WebhookEndpoint: *ep,
-		SigningSecret:   secretPlain,
-	}, nil
+	res, err := s.webhooks.CreateEndpoint(ctx, in)
+	return res, mapWebhookError(err)
 }
 
 // ListWebhookEndpoints lists all configured outbound webhook endpoints for orgID.
 func (s *Service) ListWebhookEndpoints(ctx context.Context, orgID string) ([]WebhookEndpoint, error) {
-	orgID = strings.TrimSpace(orgID)
-	if _, err := uuid.Parse(orgID); err != nil {
-		return nil, fmt.Errorf("%w: valid org_id is required", ErrInvalidInput)
-	}
-	rows, err := s.pool.Query(ctx, `
-		SELECT id::text, org_id::text, COALESCE(space_id::text, ''), name, url, events,
-			(signing_secret_enc <> ''), description, enabled, created_at, updated_at
-		FROM webhook_endpoints
-		WHERE org_id = $1::uuid
-		ORDER BY updated_at DESC, created_at DESC
-		LIMIT 200
-	`, orgID)
-	if err != nil {
-		return nil, fmt.Errorf("devstudio: list webhook endpoints: %w", err)
-	}
-	defer rows.Close()
-
-	items := make([]WebhookEndpoint, 0)
-	for rows.Next() {
-		ep, err := scanWebhookEndpoint(rows)
-		if err != nil {
-			return nil, fmt.Errorf("devstudio: scan webhook endpoint: %w", err)
-		}
-		items = append(items, *ep)
-	}
-	return items, rows.Err()
+	items, err := s.webhooks.ListEndpoints(ctx, orgID)
+	return items, mapWebhookError(err)
 }
 
 // UpdateWebhookEndpoint patches mutable fields on an outbound webhook endpoint.
 func (s *Service) UpdateWebhookEndpoint(ctx context.Context, orgID, endpointID string, in UpdateWebhookEndpointInput) (*WebhookEndpoint, error) {
-	orgID = strings.TrimSpace(orgID)
-	endpointID = strings.TrimSpace(endpointID)
-	if _, err := uuid.Parse(orgID); err != nil {
-		return nil, fmt.Errorf("%w: valid org_id is required", ErrInvalidInput)
-	}
-	if _, err := uuid.Parse(endpointID); err != nil {
-		return nil, fmt.Errorf("%w: valid endpoint_id is required", ErrInvalidInput)
-	}
-
-	cur, err := scanWebhookEndpoint(s.pool.QueryRow(ctx, `
-		SELECT id::text, org_id::text, COALESCE(space_id::text, ''), name, url, events,
-			(signing_secret_enc <> ''), description, enabled, created_at, updated_at
-		FROM webhook_endpoints
-		WHERE id = $1::uuid AND org_id = $2::uuid
-	`, endpointID, orgID))
-	if err != nil {
-		return nil, mapPGError(err, "webhook_endpoint")
-	}
-
-	name := cur.Name
-	if in.Name != nil && strings.TrimSpace(*in.Name) != "" {
-		name = strings.TrimSpace(*in.Name)
-	}
-	targetURL := cur.URL
-	if in.URL != nil {
-		targetURL, err = validateWebhookURL(*in.URL)
-		if err != nil {
-			return nil, err
-		}
-	}
-	events := cur.Events
-	if in.Events != nil {
-		events = normalizeWebhookEvents(*in.Events)
-	}
-	desc := cur.Description
-	if in.Description != nil {
-		desc = strings.TrimSpace(*in.Description)
-	}
-	enabled := cur.Enabled
-	if in.Enabled != nil {
-		enabled = *in.Enabled
-	}
-
-	updated, err := scanWebhookEndpoint(s.pool.QueryRow(ctx, `
-		UPDATE webhook_endpoints
-		SET name = $3, url = $4, events = $5, description = $6, enabled = $7, updated_at = now()
-		WHERE id = $1::uuid AND org_id = $2::uuid
-		RETURNING id::text, org_id::text, COALESCE(space_id::text, ''), name, url, events,
-			(signing_secret_enc <> ''), description, enabled, created_at, updated_at
-	`, endpointID, orgID, name, targetURL, events, desc, enabled))
-	if err != nil {
-		return nil, mapPGError(err, "webhook_endpoint")
-	}
-	return updated, nil
+	res, err := s.webhooks.UpdateEndpoint(ctx, orgID, endpointID, in)
+	return res, mapWebhookError(err)
 }
 
 // DeleteWebhookEndpoint removes an outbound webhook endpoint owned by orgID.
 func (s *Service) DeleteWebhookEndpoint(ctx context.Context, orgID, endpointID string) error {
-	tag, err := s.pool.Exec(ctx, `DELETE FROM webhook_endpoints WHERE id = $1::uuid AND org_id = $2::uuid`,
-		strings.TrimSpace(endpointID), strings.TrimSpace(orgID))
-	if err != nil {
-		return fmt.Errorf("devstudio: delete webhook endpoint: %w", err)
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return mapWebhookError(s.webhooks.DeleteEndpoint(ctx, orgID, endpointID))
 }
 
 // RotateWebhookEndpointSecret issues a new signing secret for endpointID and returns it once.
 func (s *Service) RotateWebhookEndpointSecret(ctx context.Context, orgID, endpointID string) (*CreatedWebhookEndpoint, error) {
-	orgID = strings.TrimSpace(orgID)
-	endpointID = strings.TrimSpace(endpointID)
-	if _, err := uuid.Parse(orgID); err != nil {
-		return nil, fmt.Errorf("%w: valid org_id is required", ErrInvalidInput)
-	}
-	if _, err := uuid.Parse(endpointID); err != nil {
-		return nil, fmt.Errorf("%w: valid endpoint_id is required", ErrInvalidInput)
-	}
-
-	secretPlain, err := generateWebhookSecret()
-	if err != nil {
-		return nil, fmt.Errorf("devstudio: generate webhook secret: %w", err)
-	}
-	secretEnc, err := s.encryptWebhookSecret(endpointID, secretPlain)
-	if err != nil {
-		return nil, fmt.Errorf("devstudio: encrypt webhook secret: %w", err)
-	}
-
-	ep, err := scanWebhookEndpoint(s.pool.QueryRow(ctx, `
-		UPDATE webhook_endpoints
-		SET signing_secret_enc = $3, updated_at = now()
-		WHERE id = $1::uuid AND org_id = $2::uuid
-		RETURNING id::text, org_id::text, COALESCE(space_id::text, ''), name, url, events,
-			(signing_secret_enc <> ''), description, enabled, created_at, updated_at
-	`, endpointID, orgID, secretEnc))
-	if err != nil {
-		return nil, mapPGError(err, "webhook_endpoint")
-	}
-	return &CreatedWebhookEndpoint{
-		WebhookEndpoint: *ep,
-		SigningSecret:   secretPlain,
-	}, nil
+	res, err := s.webhooks.RotateEndpointSecret(ctx, orgID, endpointID)
+	return res, mapWebhookError(err)
 }
 
 // TestWebhookEndpoint dispatches a signed `fdbase.webhook.ping` test event and records the delivery.
 func (s *Service) TestWebhookEndpoint(ctx context.Context, orgID, endpointID string, customPayload map[string]any) (*WebhookDelivery, error) {
-	if customPayload == nil {
-		customPayload = map[string]any{
-			"event":   "fdbase.webhook.ping",
-			"sent_at": time.Now().UTC().Format(time.RFC3339),
-			"message": "FDBase Developer Portal webhook connectivity test",
-		}
-	}
-	body, err := json.Marshal(customPayload)
-	if err != nil {
-		return nil, fmt.Errorf("%w: marshal payload: %v", ErrInvalidInput, err)
-	}
-	return s.DeliverToEndpoint(ctx, orgID, endpointID, "fdbase.webhook.ping", "developer_portal_test", endpointID, body, "")
+	res, err := s.webhooks.TestEndpoint(ctx, orgID, endpointID, customPayload)
+	return res, mapWebhookError(err)
 }
 
 // DeliverToEndpoint sends a signed POST request to endpointID and persists the WebhookDelivery audit record.
@@ -406,328 +95,24 @@ func (s *Service) DeliverToEndpoint(
 	payload []byte,
 	replayedFromID string,
 ) (*WebhookDelivery, error) {
-	orgID = strings.TrimSpace(orgID)
-	endpointID = strings.TrimSpace(endpointID)
-	if _, err := uuid.Parse(orgID); err != nil {
-		return nil, fmt.Errorf("%w: valid org_id is required", ErrInvalidInput)
-	}
-	if _, err := uuid.Parse(endpointID); err != nil {
-		return nil, fmt.Errorf("%w: valid endpoint_id is required", ErrInvalidInput)
-	}
-
-	var targetURL, secretEnc string
-	if err := s.pool.QueryRow(ctx, `
-		SELECT url, signing_secret_enc
-		FROM webhook_endpoints
-		WHERE id = $1::uuid AND org_id = $2::uuid
-	`, endpointID, orgID).Scan(&targetURL, &secretEnc); err != nil {
-		return nil, mapPGError(err, "webhook_endpoint")
-	}
-
-	secret, _ := s.decryptWebhookSecret(endpointID, secretEnc)
-	deliveryID := uuid.NewString()
-	ts := strconv.FormatInt(time.Now().UTC().Unix(), 10)
-	sig := ""
-	if secret != "" {
-		sig = ComputeWebhookHMAC(secret, ts, payload)
-	}
-
-	headers := map[string]string{
-		"Content-Type":         "application/json",
-		"User-Agent":           "FDBase-Webhooks/1.0",
-		"X-FDBase-Event":       eventType,
-		"X-FDBase-Delivery-Id": deliveryID,
-		"X-FDBase-Timestamp":   ts,
-	}
-	if sig != "" {
-		headers["X-FDBase-Signature"] = sig
-	}
-
-	start := time.Now()
-	reqCtx, cancel := context.WithTimeout(ctx, defaultWebhookTimeout)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, targetURL, bytes.NewReader(payload))
-	if err != nil {
-		return s.RecordWebhookDelivery(ctx, RecordWebhookDeliveryInput{
-			OrgID:              orgID,
-			EndpointID:         endpointID,
-			Direction:          "outbound",
-			SourceKind:         sourceKind,
-			SourceID:           sourceID,
-			EventType:          eventType,
-			TargetURL:          targetURL,
-			RequestHeaders:     headers,
-			RequestBodyPreview: truncatePreview(string(payload), maxWebhookPreviewBytes),
-			DurationMS:         int(time.Since(start).Milliseconds()),
-			Attempt:            1,
-			Status:             "failed",
-			Error:              err.Error(),
-			ReplayedFromID:     replayedFromID,
-		})
-	}
-	for k, v := range headers {
-		req.Header.Set(k, v)
-	}
-
-	client := &http.Client{Timeout: defaultWebhookTimeout}
-	resp, doErr := client.Do(req)
-	durMS := int(time.Since(start).Milliseconds())
-
-	rec := RecordWebhookDeliveryInput{
-		OrgID:              orgID,
-		EndpointID:         endpointID,
-		Direction:          "outbound",
-		SourceKind:         sourceKind,
-		SourceID:           sourceID,
-		EventType:          eventType,
-		TargetURL:          targetURL,
-		RequestHeaders:     headers,
-		RequestBodyPreview: truncatePreview(string(payload), maxWebhookPreviewBytes),
-		DurationMS:         durMS,
-		Attempt:            1,
-		ReplayedFromID:     replayedFromID,
-	}
-
-	if doErr != nil {
-		rec.Status = "failed"
-		rec.Error = doErr.Error()
-		return s.RecordWebhookDelivery(ctx, rec)
-	}
-	defer resp.Body.Close()
-
-	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, maxWebhookPreviewBytes+256))
-	rec.ResponseStatus = resp.StatusCode
-	rec.ResponseBodyPreview = truncatePreview(string(respBytes), maxWebhookPreviewBytes)
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		rec.Status = "succeeded"
-	} else {
-		rec.Status = "failed"
-		rec.Error = fmt.Sprintf("HTTP %d", resp.StatusCode)
-	}
-	return s.RecordWebhookDelivery(ctx, rec)
+	res, err := s.webhooks.DeliverToEndpoint(ctx, orgID, endpointID, eventType, sourceKind, sourceID, payload, replayedFromID)
+	return res, mapWebhookError(err)
 }
 
 // RecordWebhookDelivery persists a webhook delivery snapshot in `webhook_deliveries`.
 func (s *Service) RecordWebhookDelivery(ctx context.Context, in RecordWebhookDeliveryInput) (*WebhookDelivery, error) {
-	orgID := strings.TrimSpace(in.OrgID)
-	if _, err := uuid.Parse(orgID); err != nil {
-		return nil, fmt.Errorf("%w: valid org_id is required", ErrInvalidInput)
-	}
-	direction := strings.TrimSpace(in.Direction)
-	if direction != "inbound" {
-		direction = "outbound"
-	}
-	status := strings.TrimSpace(in.Status)
-	if status != "pending" && status != "succeeded" && status != "failed" {
-		status = "failed"
-	}
-	attempt := in.Attempt
-	if attempt <= 0 {
-		attempt = 1
-	}
-	hdrs := in.RequestHeaders
-	if hdrs == nil {
-		hdrs = map[string]string{}
-	}
-	hdrsJSON, _ := json.Marshal(hdrs)
-	epArg, _ := nullableUUID(in.EndpointID)
-	replayArg, _ := nullableUUID(in.ReplayedFromID)
-
-	row := s.pool.QueryRow(ctx, `
-		INSERT INTO webhook_deliveries (
-			org_id, endpoint_id, direction, source_kind, source_id, event_type,
-			target_url, request_headers_json, request_body_preview,
-			response_status, response_body_preview, duration_ms, attempt,
-			status, error, replayed_from_id
-		) VALUES (
-			$1::uuid, $2::uuid, $3, $4, $5, $6,
-			$7, $8::jsonb, $9,
-			$10, $11, $12, $13,
-			$14, $15, $16::uuid
-		)
-		RETURNING id::text, org_id::text, COALESCE(endpoint_id::text, ''), direction, source_kind,
-			source_id, event_type, target_url, request_headers_json, request_body_preview,
-			response_status, response_body_preview, duration_ms, attempt,
-			status, error, COALESCE(replayed_from_id::text, ''), created_at
-	`, orgID, epArg, direction, strings.TrimSpace(in.SourceKind), strings.TrimSpace(in.SourceID),
-		strings.TrimSpace(in.EventType), strings.TrimSpace(in.TargetURL), string(hdrsJSON),
-		truncatePreview(in.RequestBodyPreview, maxWebhookPreviewBytes),
-		in.ResponseStatus, truncatePreview(in.ResponseBodyPreview, maxWebhookPreviewBytes),
-		in.DurationMS, attempt, status, strings.TrimSpace(in.Error), replayArg)
-
-	del, err := scanWebhookDelivery(row)
-	if err != nil {
-		return nil, mapPGError(err, "webhook_delivery")
-	}
-	return del, nil
+	res, err := s.webhooks.RecordDelivery(ctx, in)
+	return res, mapWebhookError(err)
 }
 
 // ListWebhookDeliveries returns recent webhook deliveries matching filter.
 func (s *Service) ListWebhookDeliveries(ctx context.Context, filter ListWebhookDeliveriesFilter) ([]WebhookDelivery, error) {
-	orgID := strings.TrimSpace(filter.OrgID)
-	if _, err := uuid.Parse(orgID); err != nil {
-		return nil, fmt.Errorf("%w: valid org_id is required", ErrInvalidInput)
-	}
-	limit := clampLimit(filter.Limit, 50, 200)
-	conds := []string{"org_id = $1::uuid"}
-	args := []any{orgID}
-	if epID := strings.TrimSpace(filter.EndpointID); epID != "" {
-		if _, err := uuid.Parse(epID); err != nil {
-			return nil, fmt.Errorf("%w: invalid endpoint_id", ErrInvalidInput)
-		}
-		args = append(args, epID)
-		conds = append(conds, fmt.Sprintf("endpoint_id = $%d::uuid", len(args)))
-	}
-	if dir := strings.TrimSpace(filter.Direction); dir != "" {
-		args = append(args, dir)
-		conds = append(conds, fmt.Sprintf("direction = $%d", len(args)))
-	}
-	if st := strings.TrimSpace(filter.Status); st != "" {
-		args = append(args, st)
-		conds = append(conds, fmt.Sprintf("status = $%d", len(args)))
-	}
-	args = append(args, limit)
-
-	q := fmt.Sprintf(`
-		SELECT id::text, org_id::text, COALESCE(endpoint_id::text, ''), direction, source_kind,
-			source_id, event_type, target_url, request_headers_json, request_body_preview,
-			response_status, response_body_preview, duration_ms, attempt,
-			status, error, COALESCE(replayed_from_id::text, ''), created_at
-		FROM webhook_deliveries
-		WHERE %s
-		ORDER BY created_at DESC
-		LIMIT $%d
-	`, strings.Join(conds, " AND "), len(args))
-
-	rows, err := s.pool.Query(ctx, q, args...)
-	if err != nil {
-		return nil, fmt.Errorf("devstudio: list webhook deliveries: %w", err)
-	}
-	defer rows.Close()
-
-	out := make([]WebhookDelivery, 0)
-	for rows.Next() {
-		d, err := scanWebhookDelivery(rows)
-		if err != nil {
-			return nil, fmt.Errorf("devstudio: scan webhook delivery: %w", err)
-		}
-		out = append(out, *d)
-	}
-	return out, rows.Err()
+	items, err := s.webhooks.ListDeliveries(ctx, filter)
+	return items, mapWebhookError(err)
 }
 
 // ReplayWebhookDelivery re-sends a prior outbound webhook delivery with a fresh signature and timestamp.
 func (s *Service) ReplayWebhookDelivery(ctx context.Context, orgID, deliveryID string) (*WebhookDelivery, error) {
-	orgID = strings.TrimSpace(orgID)
-	deliveryID = strings.TrimSpace(deliveryID)
-	if _, err := uuid.Parse(orgID); err != nil {
-		return nil, fmt.Errorf("%w: valid org_id is required", ErrInvalidInput)
-	}
-	if _, err := uuid.Parse(deliveryID); err != nil {
-		return nil, fmt.Errorf("%w: valid delivery_id is required", ErrInvalidInput)
-	}
-
-	orig, err := scanWebhookDelivery(s.pool.QueryRow(ctx, `
-		SELECT id::text, org_id::text, COALESCE(endpoint_id::text, ''), direction, source_kind,
-			source_id, event_type, target_url, request_headers_json, request_body_preview,
-			response_status, response_body_preview, duration_ms, attempt,
-			status, error, COALESCE(replayed_from_id::text, ''), created_at
-		FROM webhook_deliveries
-		WHERE id = $1::uuid AND org_id = $2::uuid
-	`, deliveryID, orgID))
-	if err != nil {
-		return nil, mapPGError(err, "webhook_delivery")
-	}
-	if orig.Direction != "outbound" {
-		return nil, fmt.Errorf("%w: only outbound deliveries can be replayed via HTTP", ErrInvalidInput)
-	}
-
-	payload := []byte(orig.RequestBodyPreview)
-	if orig.EndpointID != "" {
-		return s.DeliverToEndpoint(ctx, orgID, orig.EndpointID, orig.EventType, "replay", orig.SourceID, payload, orig.ID)
-	}
-	if strings.TrimSpace(orig.TargetURL) == "" {
-		return nil, fmt.Errorf("%w: delivery has no target_url to replay", ErrInvalidInput)
-	}
-
-	start := time.Now()
-	reqCtx, cancel := context.WithTimeout(ctx, defaultWebhookTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, orig.TargetURL, bytes.NewReader(payload))
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-FDBase-Event", orig.EventType)
-	req.Header.Set("X-FDBase-Delivery-Id", uuid.NewString())
-	req.Header.Set("X-FDBase-Replayed-From", orig.ID)
-
-	client := &http.Client{Timeout: defaultWebhookTimeout}
-	resp, doErr := client.Do(req)
-	durMS := int(time.Since(start).Milliseconds())
-
-	rec := RecordWebhookDeliveryInput{
-		OrgID:              orgID,
-		Direction:          "outbound",
-		SourceKind:         "replay",
-		SourceID:           orig.SourceID,
-		EventType:          orig.EventType,
-		TargetURL:          orig.TargetURL,
-		RequestHeaders:     map[string]string{"Content-Type": "application/json", "X-FDBase-Event": orig.EventType, "X-FDBase-Replayed-From": orig.ID},
-		RequestBodyPreview: orig.RequestBodyPreview,
-		DurationMS:         durMS,
-		Attempt:            orig.Attempt + 1,
-		ReplayedFromID:     orig.ID,
-	}
-	if doErr != nil {
-		rec.Status = "failed"
-		rec.Error = doErr.Error()
-		return s.RecordWebhookDelivery(ctx, rec)
-	}
-	defer resp.Body.Close()
-	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, maxWebhookPreviewBytes+256))
-	rec.ResponseStatus = resp.StatusCode
-	rec.ResponseBodyPreview = truncatePreview(string(respBytes), maxWebhookPreviewBytes)
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		rec.Status = "succeeded"
-	} else {
-		rec.Status = "failed"
-		rec.Error = fmt.Sprintf("HTTP %d", resp.StatusCode)
-	}
-	return s.RecordWebhookDelivery(ctx, rec)
-}
-
-func scanWebhookEndpoint(r rowScanner) (*WebhookEndpoint, error) {
-	var ep WebhookEndpoint
-	if err := r.Scan(
-		&ep.ID, &ep.OrgID, &ep.SpaceID, &ep.Name, &ep.URL, &ep.Events,
-		&ep.HasSigningSecret, &ep.Description, &ep.Enabled, &ep.CreatedAt, &ep.UpdatedAt,
-	); err != nil {
-		return nil, err
-	}
-	if ep.Events == nil {
-		ep.Events = []string{}
-	}
-	return &ep, nil
-}
-
-func scanWebhookDelivery(r rowScanner) (*WebhookDelivery, error) {
-	var (
-		d       WebhookDelivery
-		hdrsRaw []byte
-	)
-	if err := r.Scan(
-		&d.ID, &d.OrgID, &d.EndpointID, &d.Direction, &d.SourceKind,
-		&d.SourceID, &d.EventType, &d.TargetURL, &hdrsRaw, &d.RequestBodyPreview,
-		&d.ResponseStatus, &d.ResponseBodyPreview, &d.DurationMS, &d.Attempt,
-		&d.Status, &d.Error, &d.ReplayedFromID, &d.CreatedAt,
-	); err != nil {
-		return nil, err
-	}
-	d.RequestHeaders = map[string]string{}
-	if len(hdrsRaw) > 0 {
-		_ = json.Unmarshal(hdrsRaw, &d.RequestHeaders)
-	}
-	return &d, nil
+	res, err := s.webhooks.ReplayDelivery(ctx, orgID, deliveryID)
+	return res, mapWebhookError(err)
 }

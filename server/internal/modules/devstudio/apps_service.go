@@ -21,19 +21,22 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio/fabric"
 	"github.com/realchendahuang/fdbase/server/internal/platform/crypto"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
+	"github.com/realchendahuang/fdbase/server/internal/platform/webhooks"
 )
 
 // ServiceConfig configures the mod-dev-studio service.
 type ServiceConfig struct {
-	Pool           *pgxpool.Pool
-	DirectPool     *pgxpool.Pool
-	Vault          *crypto.Vault
-	EventBus       drivers.EventBus
-	ArtifactsDir   string
-	LogHub         *LogHub
-	AllowSelfDBERP bool
+	Pool                 *pgxpool.Pool
+	DirectPool           *pgxpool.Pool
+	Vault                *crypto.Vault
+	EventBus             drivers.EventBus
+	ArtifactsDir         string
+	LogHub               *LogHub
+	AllowSelfDBERP       bool
+	AllowPrivateWebhooks bool
 }
 
 // Service implements mod-dev-studio business logic:
@@ -47,6 +50,8 @@ type Service struct {
 	artifactsDir   string
 	logHub         *LogHub
 	allowSelfDBERP bool
+	webhooks       *webhooks.Service
+	fabric         *fabric.Service
 	deployMu       sync.Mutex
 	esbuildLookup  func(string) (string, error)
 }
@@ -65,6 +70,17 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	if logHub == nil {
 		logHub = NewLogHub(DefaultLogHubCapacity)
 	}
+	allowPrivateWebhooks := cfg.AllowPrivateWebhooks || strings.EqualFold(strings.TrimSpace(os.Getenv("FDBASE_ALLOW_PRIVATE_WEBHOOKS")), "true")
+	whSvc := webhooks.NewService(webhooks.Config{
+		Pool:                 cfg.Pool,
+		Vault:                cfg.Vault,
+		AllowPrivateWebhooks: allowPrivateWebhooks,
+		AllowLoopback:        allowPrivateWebhooks || cfg.AllowSelfDBERP,
+	})
+	fabricSvc := fabric.NewService(fabric.Config{
+		Pool:     cfg.Pool,
+		EventBus: cfg.EventBus,
+	})
 	return &Service{
 		pool:           cfg.Pool,
 		directPool:     direct,
@@ -73,6 +89,8 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 		artifactsDir:   artifactsDir,
 		logHub:         logHub,
 		allowSelfDBERP: cfg.AllowSelfDBERP,
+		webhooks:       whSvc,
+		fabric:         fabricSvc,
 	}, nil
 }
 

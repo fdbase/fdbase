@@ -1,10 +1,8 @@
 package main
 
 import (
-	"bufio"
-	"bytes"
 	"context"
-	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -12,6 +10,9 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 const (
@@ -19,8 +20,9 @@ const (
 	mcpSessionHeader     = "Mcp-Session-Id"
 )
 
-// cmdMCP runs a pure-HTTP stdio-to-Streamable-HTTP bridge forwarding newline-delimited
-// JSON-RPC 2.0 MCP frames between stdin/stdout and POST <server>/api/v1/mcp.
+// cmdMCP runs a pure-HTTP stdio-to-Streamable-HTTP bridge powered by the official
+// Model Context Protocol Go SDK (`github.com/modelcontextprotocol/go-sdk/mcp`),
+// forwarding JSON-RPC 2.0 MCP frames between stdin/stdout and `<server>/api/v1/mcp`.
 // Zero database or internal package imports are permitted in cmd/fdbase.
 func cmdMCP(ctx context.Context, env cliEnv, opts cliOptions, args []string) int {
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
@@ -60,6 +62,29 @@ func cmdMCP(ctx context.Context, env cliEnv, opts cliOptions, args []string) int
 	return runMCPStdioBridge(ctx, os.Stdin, env.stdout, env.stderr, client, endpoint, token)
 }
 
+type nopWriteCloser struct {
+	io.Writer
+}
+
+func (nopWriteCloser) Close() error { return nil }
+
+type mcpBearerTransport struct {
+	base  http.RoundTripper
+	token string
+}
+
+func (t *mcpBearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	if t.token != "" {
+		clone.Header.Set("Authorization", "Bearer "+t.token)
+	}
+	base := t.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return base.RoundTrip(clone)
+}
+
 func runMCPStdioBridge(
 	ctx context.Context,
 	in io.Reader,
@@ -69,123 +94,94 @@ func runMCPStdioBridge(
 	endpoint string,
 	token string,
 ) int {
-	reader := bufio.NewReaderSize(in, 64*1024)
-	sessionID := ""
+	if client == nil {
+		client = &http.Client{Timeout: 6 * time.Minute}
+	}
+	authedClient := *client
+	if token != "" {
+		authedClient.Transport = &mcpBearerTransport{
+			base:  client.Transport,
+			token: token,
+		}
+	}
 
-	for {
-		line, err := readBoundedMCPLine(reader, maxMCPStdioLineBytes)
-		if err != nil {
-			if err == io.EOF {
-				return ExitOK
+	stdioTransport := &mcp.IOTransport{
+		Reader:        io.NopCloser(in),
+		Writer:        nopWriteCloser{Writer: out},
+		MaxLineLength: maxMCPStdioLineBytes,
+	}
+	localConn, err := stdioTransport.Connect(ctx)
+	if err != nil {
+		fmt.Fprintf(errOut, "fdbase mcp: stdio connect: %v\n", err)
+		return ExitServerError
+	}
+	defer func() { _ = localConn.Close() }()
+
+	remoteTransport := &mcp.StreamableClientTransport{
+		Endpoint:             endpoint,
+		HTTPClient:           &authedClient,
+		DisableStandaloneSSE: true,
+		MaxRetries:           -1,
+	}
+	remoteConn, err := remoteTransport.Connect(ctx)
+	if err != nil {
+		fmt.Fprintf(errOut, "fdbase mcp: remote connect: %v\n", err)
+		return ExitServerError
+	}
+	defer func() { _ = remoteConn.Close() }()
+
+	bridgeCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	// Forward upstream responses/notifications back to stdout.
+	remoteDone := make(chan error, 1)
+	go func() {
+		for {
+			msg, rErr := remoteConn.Read(bridgeCtx)
+			if rErr != nil {
+				remoteDone <- rErr
+				return
 			}
-			fmt.Fprintf(errOut, "fdbase mcp: read stdin: %v\n", err)
+			if wErr := localConn.Write(bridgeCtx, msg); wErr != nil {
+				remoteDone <- wErr
+				return
+			}
+		}
+	}()
+
+	// Forward stdin JSON-RPC messages to upstream Streamable HTTP endpoint.
+	for {
+		msg, rErr := localConn.Read(bridgeCtx)
+		if rErr != nil {
+			if errors.Is(rErr, io.EOF) || errors.Is(rErr, context.Canceled) {
+				break
+			}
+			fmt.Fprintf(errOut, "fdbase mcp: read stdin: %v\n", rErr)
 			return ExitBadArgs
 		}
-		trimmed := bytes.TrimSpace(line)
-		if len(trimmed) == 0 {
-			continue
-		}
-
-		req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(trimmed))
-		if reqErr != nil {
-			writeMCPBridgeError(out, trimmed, -32603, reqErr.Error())
-			continue
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Accept", "application/json, text/event-stream")
-		if token != "" {
-			req.Header.Set("Authorization", "Bearer "+token)
-		}
-		if sessionID != "" {
-			req.Header.Set(mcpSessionHeader, sessionID)
-		}
-
-		resp, doErr := client.Do(req)
-		if doErr != nil {
+		if wErr := remoteConn.Write(bridgeCtx, msg); wErr != nil {
 			if ctx.Err() != nil {
-				return ExitOK
+				break
 			}
-			writeMCPBridgeError(out, trimmed, -32000, fmt.Sprintf("mcp upstream error: %v", doErr))
-			continue
-		}
-		if sid := strings.TrimSpace(resp.Header.Get(mcpSessionHeader)); sid != "" {
-			sessionID = sid
-		}
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxMCPStdioLineBytes))
-		_ = resp.Body.Close()
-		if readErr != nil {
-			writeMCPBridgeError(out, trimmed, -32000, fmt.Sprintf("read mcp response: %v", readErr))
-			continue
-		}
-
-		if resp.StatusCode == http.StatusAccepted || resp.StatusCode == http.StatusNoContent {
-			continue
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			msg := strings.TrimSpace(string(body))
-			if msg == "" {
-				msg = resp.Status
+			if req, ok := msg.(*jsonrpc.Request); ok && req.ID.IsValid() {
+				_ = localConn.Write(bridgeCtx, &jsonrpc.Response{
+					ID: req.ID,
+					Error: &jsonrpc.Error{
+						Code:    -32000,
+						Message: fmt.Sprintf("mcp upstream error: %v", wErr),
+					},
+				})
+				continue
 			}
-			writeMCPBridgeError(out, trimmed, -32000, fmt.Sprintf("HTTP %d: %s", resp.StatusCode, msg))
-			continue
+			fmt.Fprintf(errOut, "fdbase mcp: upstream write: %v\n", wErr)
 		}
+	}
 
-		clean := bytes.TrimSpace(body)
-		if len(clean) == 0 {
-			continue
-		}
-		// Ensure single-line JSON-RPC NDJSON framing on stdout.
-		var compacted bytes.Buffer
-		if json.Compact(&compacted, clean) == nil {
-			clean = compacted.Bytes()
-		}
-		if _, wErr := out.Write(append(clean, '\n')); wErr != nil {
-			fmt.Fprintf(errOut, "fdbase mcp: write stdout: %v\n", wErr)
-			return ExitServerError
-		}
+	// Drain any remaining in-flight responses already queued in remoteConn before closing.
+	_ = remoteConn.Close()
+	select {
+	case <-remoteDone:
+	case <-time.After(2 * time.Second):
 	}
-}
-
-func readBoundedMCPLine(r *bufio.Reader, maxBytes int) ([]byte, error) {
-	var buf []byte
-	for {
-		frag, err := r.ReadSlice('\n')
-		buf = append(buf, frag...)
-		if len(buf) > maxBytes {
-			return nil, fmt.Errorf("frame exceeds %d bytes", maxBytes)
-		}
-		if err == bufio.ErrBufferFull {
-			continue
-		}
-		if err == io.EOF {
-			if len(buf) == 0 {
-				return nil, io.EOF
-			}
-			return buf, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		return buf, nil
-	}
-}
-
-func writeMCPBridgeError(out io.Writer, reqRaw []byte, code int, msg string) {
-	var probe struct {
-		ID json.RawMessage `json:"id"`
-	}
-	_ = json.Unmarshal(reqRaw, &probe)
-	if len(probe.ID) == 0 || string(bytes.TrimSpace(probe.ID)) == "null" {
-		return
-	}
-	env := map[string]any{
-		"jsonrpc": "2.0",
-		"id":      probe.ID,
-		"error": map[string]any{
-			"code":    code,
-			"message": msg,
-		},
-	}
-	b, _ := json.Marshal(env)
-	_, _ = out.Write(append(b, '\n'))
+	return ExitOK
 }

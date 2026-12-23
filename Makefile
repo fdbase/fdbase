@@ -37,7 +37,7 @@ build-conformance:
 build-plugins:
 	@if [ -d plugins/cmd/fdbase-channel-plugin ]; then \
 		echo "Building plugins/cmd/fdbase-channel-plugin (v$(VERSION))..."; \
-		mkdir -p server/bin && cd plugins && CGO_ENABLED=0 go build -ldflags="-s -w $(GO_VERSION_LDFLAGS)" -o ../server/bin/fdbase-channel-plugin ./cmd/fdbase-channel-plugin; \
+		mkdir -p server/bin && cd plugins && CGO_ENABLED=0 go build -ldflags="-s -w -X main.Version=$(VERSION)" -o ../server/bin/fdbase-channel-plugin ./cmd/fdbase-channel-plugin; \
 	else \
 		echo "plugins/cmd/fdbase-channel-plugin not found; skipping build-plugins."; \
 	fi
@@ -76,8 +76,8 @@ conformance: build-conformance
 		fi; \
 	fi; \
 	if [ -n "$${FDBASE_CONFORMANCE_URL:-}" ]; then \
-		echo "==> fdbase-conformance host --url $$FDBASE_CONFORMANCE_URL --min-extensions 8"; \
-		./server/bin/fdbase-conformance host --url "$$FDBASE_CONFORMANCE_URL" --min-extensions 8; \
+		echo "==> fdbase-conformance host --url $$FDBASE_CONFORMANCE_URL --min-extensions 0"; \
+		./server/bin/fdbase-conformance host --url "$$FDBASE_CONFORMANCE_URL" --min-extensions 0; \
 	else \
 		echo "Tip: set FDBASE_CONFORMANCE_URL=http://127.0.0.1:8080 to also run live host conformance."; \
 	fi

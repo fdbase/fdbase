@@ -855,8 +855,10 @@ func TestSearchPermissionFirstBilingualFTSAndHybridRRF(t *testing.T) {
 		t.Fatalf("EnsureHNSWIndex: %v", err)
 	}
 	t.Cleanup(func() {
-		cleanCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
+		hnswIndexDDLSem <- struct{}{}
+		defer func() { <-hnswIndexDDLSem }()
 		_, _ = pool.Exec(cleanCtx, "DROP INDEX CONCURRENTLY IF EXISTS "+idxName)
 	})
 
@@ -961,5 +963,46 @@ func TestSearchPermissionFirstBilingualFTSAndHybridRRF(t *testing.T) {
 	}
 	if len(gitHits) != 1 || gitHits[0].SourceProvider != "ext:git-kb" || gitHits[0].SourceKind != "code" {
 		t.Fatalf("expected 1 ext:git-kb code hit, got %+v", gitHits)
+	}
+}
+
+func TestEnsureHNSWIndex_ConcurrentNoDeadlock(t *testing.T) {
+	pool, _, _ := openTestPG(t)
+	ctx := context.Background()
+
+	const workers = 4
+	suffix := strings.ReplaceAll(uuid.NewString()[:8], "-", "")
+	names := make([]string, workers)
+	for i := 0; i < workers; i++ {
+		names[i] = fmt.Sprintf("idx_test_hnsw_conc_%s_%d", suffix, i)
+	}
+	t.Cleanup(func() {
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		hnswIndexDDLSem <- struct{}{}
+		defer func() { <-hnswIndexDDLSem }()
+		for _, name := range names {
+			_, _ = pool.Exec(cleanCtx, "DROP INDEX CONCURRENTLY IF EXISTS "+name)
+		}
+	})
+
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			// Distinct SearchService instances mirror async refinery goroutines.
+			svc := NewSearchService(pool)
+			if err := svc.EnsureHNSWIndex(ctx, names[i], fmt.Sprintf("conc-model-%d", i), 4, nil); err != nil {
+				errs <- fmt.Errorf("worker %d (%s): %w", i, names[i], err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		t.Fatalf("concurrent EnsureHNSWIndex failed: %v", err)
 	}
 }

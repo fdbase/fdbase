@@ -45,6 +45,7 @@ import { ToneTextarea } from "@/components/ui/textarea";
 import { toneToast } from "@/components/ui/toaster";
 import { type GitFileBlob, useDataT } from "@/lib/api-data";
 import { type KBRefinedResponse, type KBReindexRequest, apiKb } from "@/lib/api-kb";
+import { getDesktopBridge } from "@/lib/desktop-bridge";
 import { useI18n } from "@/lib/i18n";
 import { SafeMarkdown } from "@/lib/markdown";
 import type { FdbNavigateHandler } from "@/lib/navigation";
@@ -71,10 +72,6 @@ export type ActiveFilePreview =
   | { kind: "git-blob"; repo: GitRepository; blob: GitFileBlob };
 
 type PreviewViewTab = "original" | "parsed" | "chunks";
-
-interface DesktopNativeOpenBridge {
-  cacheAndOpenFile?: (opts: { url: string; filename: string; sha256?: string }) => Promise<unknown>;
-}
 
 const SHEET_PAGE_LIMIT = 50;
 
@@ -295,10 +292,7 @@ export function SpacesFilePreview({
     return relPath ? buildFileFdbUri(spaceSlug, relPath) : "";
   }, [preview, relPath, spaceSlug]);
 
-  const desktopBridge =
-    typeof window !== "undefined"
-      ? (window as unknown as { fdbaseDesktop?: DesktopNativeOpenBridge }).fdbaseDesktop
-      : undefined;
+  const desktopBridge = getDesktopBridge();
   const canNativeOpen =
     !isGitBlob && Boolean(downloadUrl) && typeof desktopBridge?.cacheAndOpenFile === "function";
 

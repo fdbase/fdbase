@@ -13,6 +13,8 @@ import (
 
 	"github.com/google/uuid"
 
+	apiconv "github.com/realchendahuang/fdbase/server/internal/api/conversations"
+	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
 	"github.com/realchendahuang/fdbase/server/internal/config"
 	"github.com/realchendahuang/fdbase/server/internal/core/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
@@ -43,7 +45,7 @@ func (m *routeMemConvStore) CreateConversation(_ context.Context, in conversatio
 	id := uuid.NewString()
 	conv := conversations.Conversation{
 		ID:        id,
-		OrgID:     defaultOrgID,
+		OrgID:     httpx.DefaultOrgID,
 		SpaceID:   in.SpaceID,
 		SpaceSlug: in.SpaceSlug,
 		Origin:    conversations.OriginNative,
@@ -312,7 +314,7 @@ func TestConversationSyncRoute_DesktopLocalIdempotentAndLeaseStale409(t *testing
 	convSvc := conversations.NewService(memStore, nil, nil, nil)
 
 	conv, err := convSvc.CreateConversation(context.Background(), conversations.CreateConversationInput{
-		OrgID:     defaultOrgID,
+		OrgID:     httpx.DefaultOrgID,
 		SpaceID:   uuid.NewString(),
 		SpaceSlug: "org-all",
 		Title:     "Desktop Sync Test",
@@ -321,7 +323,7 @@ func TestConversationSyncRoute_DesktopLocalIdempotentAndLeaseStale409(t *testing
 		t.Fatalf("CreateConversation: %v", err)
 	}
 
-	router, _ := NewRouter(Dependencies{
+	router, _ := NewTestRouter(TestDeps{
 		Config:        config.Config{Port: "18080", DataDir: dir},
 		Conversations: convSvc,
 	})
@@ -428,7 +430,7 @@ func TestConversationSyncRoute_DesktopLocalIdempotentAndLeaseStale409(t *testing
 func TestBuildExternalRunUsageRecord_BYOSLocalZeroCostLedger(t *testing.T) {
 	conv := conversations.Conversation{
 		ID:      uuid.NewString(),
-		OrgID:   defaultOrgID,
+		OrgID:   httpx.DefaultOrgID,
 		SpaceID: uuid.NewString(),
 	}
 	run := conversations.AgentRun{
@@ -443,7 +445,7 @@ func TestBuildExternalRunUsageRecord_BYOSLocalZeroCostLedger(t *testing.T) {
 		"reasoning_tokens": 150,
 		"latency_ms": 1420
 	}`)
-	rec := buildExternalRunUsageRecord(conv, run, uuid.NewString(), usageRaw)
+	rec := apiconv.BuildExternalRunUsageRecord(conv, run, uuid.NewString(), usageRaw)
 	if rec.Source != "byos_local" {
 		t.Fatalf("source = %q, want byos_local", rec.Source)
 	}

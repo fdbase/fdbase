@@ -11,7 +11,6 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
-	"net/http"
 	"net/mail"
 	"strings"
 	"sync"
@@ -214,132 +213,11 @@ func (c FeishuConfig) Validate() error {
 	return nil
 }
 
-// FeishuTransport abstracts Feishu OpenAPI / LarkWS transport so production HTTP/WS and offline
+// FeishuTransport abstracts Feishu OpenAPI card delivery so production HTTP and offline
 // mock tests share identical card rendering and event parsing paths.
 type FeishuTransport interface {
-	Connect(ctx context.Context, onRawEvent func(ctx context.Context, raw []byte)) error
 	SendInteractiveCard(ctx context.Context, receiveID string, cardJSON json.RawMessage) (messageID string, err error)
 	PatchInteractiveCard(ctx context.Context, messageID string, cardJSON json.RawMessage) error
-}
-
-// HTTPFeishuTransport is the real Feishu OpenAPI HTTP client used when no custom mock transport is injected.
-type HTTPFeishuTransport struct {
-	cfg        FeishuConfig
-	httpClient *http.Client
-}
-
-// NewHTTPFeishuTransport creates a real Feishu OpenAPI client using cfg.
-func NewHTTPFeishuTransport(cfg FeishuConfig, client *http.Client) *HTTPFeishuTransport {
-	if strings.TrimSpace(cfg.APIBaseURL) == "" {
-		cfg.APIBaseURL = "https://open.feishu.cn/open-apis"
-	}
-	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
-	}
-	return &HTTPFeishuTransport{cfg: cfg, httpClient: client}
-}
-
-func (t *HTTPFeishuTransport) Connect(ctx context.Context, _ func(ctx context.Context, raw []byte)) error {
-	// Long-connection stream waits until canceled when using HTTP callback/outbound-only mode.
-	<-ctx.Done()
-	return ctx.Err()
-}
-
-func (t *HTTPFeishuTransport) tenantAccessToken(ctx context.Context) (string, error) {
-	body, _ := json.Marshal(map[string]string{
-		"app_id":     t.cfg.AppID,
-		"app_secret": t.cfg.AppSecret,
-	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(t.cfg.APIBaseURL, "/")+"/auth/v3/tenant_access_token/internal", bytes.NewReader(body))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := t.httpClient.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	var out struct {
-		Code              int    `json:"code"`
-		Msg               string `json:"msg"`
-		TenantAccessToken string `json:"tenant_access_token"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return "", err
-	}
-	if out.Code != 0 || out.TenantAccessToken == "" {
-		return "", fmt.Errorf("feishu auth failed: code=%d msg=%s", out.Code, out.Msg)
-	}
-	return out.TenantAccessToken, nil
-}
-
-func (t *HTTPFeishuTransport) SendInteractiveCard(ctx context.Context, receiveID string, cardJSON json.RawMessage) (string, error) {
-	token, err := t.tenantAccessToken(ctx)
-	if err != nil {
-		return "", err
-	}
-	receiveIDType := "chat_id"
-	if strings.HasPrefix(receiveID, "ou_") {
-		receiveIDType = "open_id"
-	}
-	payload, _ := json.Marshal(map[string]any{
-		"receive_id": receiveID,
-		"msg_type":   "interactive",
-		"content":    string(cardJSON),
-	})
-	endpoint := strings.TrimRight(t.cfg.APIBaseURL, "/") + "/im/v1/messages?receive_id_type=" + receiveIDType
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := t.httpClient.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	var out struct {
-		Code int    `json:"code"`
-		Msg  string `json:"msg"`
-		Data struct {
-			MessageID string `json:"message_id"`
-		} `json:"data"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return "", err
-	}
-	if out.Code != 0 {
-		return "", fmt.Errorf("feishu send card failed: code=%d msg=%s", out.Code, out.Msg)
-	}
-	return out.Data.MessageID, nil
-}
-
-func (t *HTTPFeishuTransport) PatchInteractiveCard(ctx context.Context, messageID string, cardJSON json.RawMessage) error {
-	token, err := t.tenantAccessToken(ctx)
-	if err != nil {
-		return err
-	}
-	payload, _ := json.Marshal(map[string]any{
-		"content": string(cardJSON),
-	})
-	endpoint := strings.TrimRight(t.cfg.APIBaseURL, "/") + "/im/v1/messages/" + messageID
-	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, endpoint, bytes.NewReader(payload))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := t.httpClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 300 {
-		return fmt.Errorf("feishu patch card failed: status=%d", resp.StatusCode)
-	}
-	return nil
 }
 
 // FeishuLarkWSDriver implements BuiltinDriver for Feishu/Lark interactive cards & event callbacks.
@@ -358,7 +236,7 @@ func NewFeishuLarkWSDriver(cfg FeishuConfig, transport FeishuTransport) (*Feishu
 		return nil, err
 	}
 	if transport == nil {
-		transport = NewHTTPFeishuTransport(cfg, nil)
+		transport = NewFeishuAPITransport(cfg, nil)
 	}
 	return &FeishuLarkWSDriver{
 		cfg:       cfg,
@@ -381,15 +259,11 @@ func (d *FeishuLarkWSDriver) Capability() bridge.CardCapability {
 	}
 }
 
-func (d *FeishuLarkWSDriver) Start(ctx context.Context, onEvent func(context.Context, DriverEvent)) error {
+func (d *FeishuLarkWSDriver) Start(ctx context.Context, _ func(context.Context, DriverEvent)) error {
 	d.setState("running")
 	defer d.setState("stopped")
-	return d.transport.Connect(ctx, func(evCtx context.Context, raw []byte) {
-		ev, err := ParseFeishuEvent(raw)
-		if err == nil && onEvent != nil {
-			onEvent(evCtx, ev)
-		}
-	})
+	<-ctx.Done()
+	return ctx.Err()
 }
 
 func (d *FeishuLarkWSDriver) Stop(_ context.Context) error {
@@ -471,7 +345,7 @@ func ParseFeishuEvent(raw []byte) (DriverEvent, error) {
 		return DriverEvent{
 			Driver:            DriverFeishuLarkWS,
 			DeliveryID:        env.Header.EventID,
-			Type:              bridge.FrameCardAction,
+			Type:              EventTypeCardAction,
 			ExternalThreadKey: payload.Context.OpenChatID,
 			ExternalMessageID: payload.Context.OpenMessageID,
 			SenderHandle:      payload.Operator.OpenID,
@@ -509,7 +383,7 @@ func ParseFeishuEvent(raw []byte) (DriverEvent, error) {
 		return DriverEvent{
 			Driver:            DriverFeishuLarkWS,
 			DeliveryID:        env.Header.EventID,
-			Type:              bridge.FrameInboundMessage,
+			Type:              EventTypeInboundMessage,
 			ExternalThreadKey: payload.Message.ChatID,
 			ExternalMessageID: payload.Message.MessageID,
 			SenderHandle:      payload.Sender.SenderID.OpenID,
@@ -555,9 +429,8 @@ func (c WeComConfig) EffectiveLockKey() string {
 	return "im:wecom:openws:" + strings.TrimSpace(c.CorpID)
 }
 
-// WeComTransport abstracts WeCom OpenWS connection & template_card APIs.
+// WeComTransport abstracts WeCom HTTP template_card APIs.
 type WeComTransport interface {
-	Connect(ctx context.Context, onRawEvent func(ctx context.Context, raw []byte)) error
 	SendTemplateCard(ctx context.Context, target string, cardJSON json.RawMessage) (msgID string, err error)
 	UpdateTemplateCard(ctx context.Context, msgID string, cardJSON json.RawMessage) error
 }
@@ -641,17 +514,8 @@ func (d *WeComOpenWSDriver) Start(ctx context.Context, onEvent func(context.Cont
 		d.mu.Unlock()
 	}()
 
-	if d.transport == nil {
-		<-ctx.Done()
-		return ctx.Err()
-	}
-
-	return d.transport.Connect(ctx, func(evCtx context.Context, raw []byte) {
-		ev, err := ParseWeComEvent(raw)
-		if err == nil && onEvent != nil {
-			onEvent(evCtx, ev)
-		}
-	})
+	<-ctx.Done()
+	return ctx.Err()
 }
 
 func (d *WeComOpenWSDriver) Stop(_ context.Context) error {
@@ -740,7 +604,7 @@ func ParseWeComEvent(raw []byte) (DriverEvent, error) {
 		return DriverEvent{
 			Driver:            DriverWeComOpenWS,
 			DeliveryID:        firstNonEmpty(msg.MsgID, msg.ResponseID, msg.TaskID+":"+msg.EventKey),
-			Type:              bridge.FrameCardAction,
+			Type:              EventTypeCardAction,
 			ExternalThreadKey: threadKey,
 			ExternalMessageID: firstNonEmpty(msg.ResponseID, msg.TaskID),
 			SenderHandle:      msg.FromUser,
@@ -754,7 +618,7 @@ func ParseWeComEvent(raw []byte) (DriverEvent, error) {
 	return DriverEvent{
 		Driver:            DriverWeComOpenWS,
 		DeliveryID:        msg.MsgID,
-		Type:              bridge.FrameInboundMessage,
+		Type:              EventTypeInboundMessage,
 		ExternalThreadKey: threadKey,
 		ExternalMessageID: msg.MsgID,
 		SenderHandle:      msg.FromUser,
@@ -1098,9 +962,8 @@ func RenderEmailApproval(card *extsdk.AbstractCardIR, cap bridge.CardCapability)
 	return subject, plainBody, hb.String(), nil
 }
 
-// EmailTransport abstracts IMAP polling and SMTP sending for EmailDriver.
+// EmailTransport abstracts SMTP outbound delivery for EmailDriver.
 type EmailTransport interface {
-	FetchUnread(ctx context.Context) ([][]byte, error)
 	SendMail(ctx context.Context, to, subject, plainBody, htmlBody string) (messageID string, err error)
 }
 
@@ -1148,7 +1011,7 @@ func (d *EmailDriver) Capability() bridge.CardCapability {
 	return cap
 }
 
-func (d *EmailDriver) Start(ctx context.Context, onEvent func(context.Context, DriverEvent)) error {
+func (d *EmailDriver) Start(ctx context.Context, _ func(context.Context, DriverEvent)) error {
 	d.mu.Lock()
 	d.state = "running"
 	d.updatedAt = time.Now().UTC()
@@ -1160,58 +1023,8 @@ func (d *EmailDriver) Start(ctx context.Context, onEvent func(context.Context, D
 		d.mu.Unlock()
 	}()
 
-	if d.transport == nil {
-		<-ctx.Done()
-		return ctx.Err()
-	}
-
-	pollOnce := func() {
-		raws, err := d.transport.FetchUnread(ctx)
-		if err != nil {
-			return
-		}
-		for _, raw := range raws {
-			parsed, err := ParseRawEmail(raw)
-			if err != nil {
-				continue
-			}
-			body := parsed.TextBody
-			if body == "" {
-				body = parsed.HTMLBody
-			}
-			content := body
-			if parsed.Subject != "" && !strings.HasPrefix(strings.TrimSpace(body), "/") {
-				content = "**" + parsed.Subject + "**\n\n" + body
-			}
-			if onEvent != nil {
-				onEvent(ctx, DriverEvent{
-					Driver:            d.DriverName(),
-					DeliveryID:        parsed.MessageID,
-					Type:              bridge.FrameInboundMessage,
-					SpaceSlug:         d.cfg.TargetSpaceSlug,
-					ExternalThreadKey: parsed.ThreadKey,
-					ExternalMessageID: parsed.MessageID,
-					SenderHandle:      parsed.FromAddress,
-					SenderName:        parsed.FromName,
-					ContentMarkdown:   content,
-					Attachments:       parsed.Attachments,
-					OccurredAt:        parsed.SentAt,
-				})
-			}
-		}
-	}
-
-	pollOnce()
-	ticker := time.NewTicker(d.cfg.PollInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-ticker.C:
-			pollOnce()
-		}
-	}
+	<-ctx.Done()
+	return ctx.Err()
 }
 
 func (d *EmailDriver) Stop(_ context.Context) error {

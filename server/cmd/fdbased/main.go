@@ -80,9 +80,9 @@ func main() {
 	}
 
 	if *dumpOpenAPI {
-		_, api := server.NewRouter(server.Dependencies{
-			Config: cfg,
-			Brand:  brand.NewManager(""),
+		_, api := buildControlPlaneRouter(controlPlaneRuntime{
+			cfg:      cfg,
+			brandMgr: brand.NewManager(""),
 		})
 		b, err := json.MarshalIndent(api.OpenAPI(), "", "  ")
 		if err != nil {
@@ -574,8 +574,46 @@ func main() {
 		}
 		defer func() { _ = haBus.Close() }()
 
-		// Mount FDBase Channel Plugin Protocol v1.0 bridge & 3-builtin channel dispatcher
+		// Mount FDBase Channel Plugin Protocol JSON-RPC 2.0 Reverse WS bridge & 3-builtin channel dispatcher.
 		wsHub = bridge.NewReverseWSHub()
+		wsHub.SetOnPluginRegister(func(_ context.Context, info bridge.ConnectedPluginInfo) {
+			if extRegistry == nil || strings.TrimSpace(info.Slug) == "" {
+				return
+			}
+			ver := strings.TrimSpace(info.Version)
+			if ver == "" {
+				ver = config.Version
+			}
+			m := &extsdk.Manifest{
+				SchemaVersion: extsdk.SchemaVersionV1,
+				ID:            "ext.channel." + info.Slug,
+				Slug:          info.Slug,
+				Version:       ver,
+				Name:          map[string]string{"en": info.Slug, "zh-CN": info.Slug},
+				Description:   map[string]string{"en": "Connected Reverse WebSocket JSON-RPC 2.0 channel plugin"},
+				License:       "Apache-2.0",
+				Runtime: extsdk.RuntimeSpec{
+					Tier:      extsdk.TierSidecar,
+					Transport: extsdk.TransportReverseWS,
+					Endpoint:  "/api/v1/ext/channels/" + info.Slug + "/ws",
+				},
+				Contributes: extsdk.Contributes{
+					Channels: []extsdk.ChannelContribution{{Driver: info.Slug, SupportsCards: true, SupportsButtons: true}},
+				},
+			}
+			slug := info.Slug
+			_ = extRegistry.UpsertManifest(m, func(hCtx context.Context) extsdk.HealthStatus {
+				res, err := wsHub.CheckHealth(hCtx, slug)
+				if err != nil || !res.OK {
+					msg := "unhealthy"
+					if err != nil {
+						msg = err.Error()
+					}
+					return extsdk.HealthStatus{Healthy: false, State: "degraded", Message: msg, CheckedAt: time.Now().UTC()}
+				}
+				return extsdk.HealthStatus{Healthy: true, State: "ready", Message: "connected", CheckedAt: time.Now().UTC()}
+			})
+		})
 		chStore := channels.NewStore(dbMgr.Pooled(), vault)
 		locker := drivers.NewMemoryLocker()
 		pwaKey, _ := vault.DeriveKey(platformcrypto.DomainAppHMAC, 32)
@@ -691,7 +729,7 @@ func main() {
 			}()
 		})
 
-		// Mount official optional module #3 (early): mod-agent-rooms via ext/registry
+		// Initialize built-in module #3 (early): mod-agent-rooms
 		// Wired before mod-workflows so scheduled agent_prompt steps can target AI employee profiles.
 		agentRoomsModule = agentrooms.NewModule(
 			dbMgr.Pooled(),
@@ -703,17 +741,13 @@ func main() {
 			slog.Error("failed to initialize mod-agent-rooms module", "error", err)
 			os.Exit(1)
 		}
-		if err := extRegistry.Register(agentRoomsModule); err != nil {
-			slog.Error("failed to register mod-agent-rooms in ext registry", "error", err)
-			os.Exit(1)
-		}
 		if err := agentRoomsModule.Start(ctx); err != nil {
 			slog.Error("failed to start mod-agent-rooms module", "error", err)
 			os.Exit(1)
 		}
 		agentRoomsSvc = agentRoomsModule.Service()
 
-		// Mount official optional module #1: mod-workflows via ext/registry (zero cross-module coupling).
+		// Initialize built-in module #1: mod-workflows (zero cross-module coupling).
 		// Hardened ActionExecutor (SSRF-safe webhooks, nil-safe sync agent prompts, KB search) wired in composition root.
 		wfExecutor := BuildHardenedWorkflowExecutor(HardenedWorkflowExecutorDeps{
 			Approvals:     approvalSvc,
@@ -730,25 +764,17 @@ func main() {
 			slog.Error("failed to initialize mod-workflows module", "error", err)
 			os.Exit(1)
 		}
-		if err := extRegistry.Register(wfModule); err != nil {
-			slog.Error("failed to register mod-workflows in ext registry", "error", err)
-			os.Exit(1)
-		}
 		if err := wfModule.Start(ctx); err != nil {
 			slog.Error("failed to start mod-workflows module", "error", err)
 			os.Exit(1)
 		}
 		wfSvc = wfModule.Service()
 
-		// Mount official optional module #2: mod-projects via ext/registry
+		// Initialize built-in module #2: mod-projects
 		// Subscribes to vfs.file.upserted & kb.source.indexed for automatic stale marking.
 		projectsModule = projects.NewModule(dbMgr.Pooled(), eventBus)
 		if err := projectsModule.Init(ctx, nil); err != nil {
 			slog.Error("failed to initialize mod-projects module", "error", err)
-			os.Exit(1)
-		}
-		if err := extRegistry.Register(projectsModule); err != nil {
-			slog.Error("failed to register mod-projects in ext registry", "error", err)
 			os.Exit(1)
 		}
 		if err := projectsModule.Start(ctx); err != nil {
@@ -757,7 +783,7 @@ func main() {
 		}
 		projectsSvc = projectsModule.Service()
 
-		// Mount official optional module #4: mod-git-kb via ext/registry
+		// Initialize built-in module #4: mod-git-kb
 		allowLANGit := parseEnvBool("FDBASE_GIT_ALLOW_LAN")
 		allowLocalGit := parseEnvBool("FDBASE_GIT_ALLOW_LOCAL_FOR_TEST")
 		gitKBModule, err = gitkb.NewModule(gitkb.ServiceConfig{
@@ -776,17 +802,13 @@ func main() {
 			slog.Error("failed to initialize mod-git-kb module", "error", err)
 			os.Exit(1)
 		}
-		if err := extRegistry.Register(gitKBModule); err != nil {
-			slog.Error("failed to register mod-git-kb in ext registry", "error", err)
-			os.Exit(1)
-		}
 		if err := gitKBModule.Start(ctx); err != nil {
 			slog.Error("failed to start mod-git-kb module", "error", err)
 			os.Exit(1)
 		}
 		gitKBSvc = gitKBModule.Service()
 
-		// Mount official optional module #5: mod-meetings via ext/registry
+		// Initialize built-in module #5: mod-meetings
 		var meetingOpts []meetings.ServiceOption
 		if gwStore != nil {
 			meetingOpts = append(meetingOpts,
@@ -814,24 +836,16 @@ func main() {
 			slog.Error("failed to initialize mod-meetings module", "error", err)
 			os.Exit(1)
 		}
-		if err := extRegistry.Register(meetingsModule); err != nil {
-			slog.Error("failed to register mod-meetings in ext registry", "error", err)
-			os.Exit(1)
-		}
 		if err := meetingsModule.Start(ctx); err != nil {
 			slog.Error("failed to start mod-meetings module", "error", err)
 			os.Exit(1)
 		}
 		meetingsSvc = meetingsModule.Service()
 
-		// Mount official optional module #6: mod-collab via ext/registry
+		// Initialize built-in module #6: mod-collab
 		collabModule = collab.NewModule(dbMgr.Pooled(), eventBus)
 		if err := collabModule.Init(ctx, nil); err != nil {
 			slog.Error("failed to initialize mod-collab module", "error", err)
-			os.Exit(1)
-		}
-		if err := extRegistry.Register(collabModule); err != nil {
-			slog.Error("failed to register mod-collab in ext registry", "error", err)
 			os.Exit(1)
 		}
 		if err := collabModule.Start(ctx); err != nil {
@@ -840,7 +854,7 @@ func main() {
 		}
 		collabSvc = collabModule.Service()
 
-		// Mount official optional module #7: mod-cloud-assets via ext/registry
+		// Initialize built-in module #7: mod-cloud-assets
 		cloudAssetsModule = cloudassets.NewModule(cloudassets.ServiceConfig{
 			Pool:     dbMgr.Pooled(),
 			Vault:    vault,
@@ -869,17 +883,13 @@ func main() {
 			slog.Error("failed to initialize mod-cloud-assets module", "error", err)
 			os.Exit(1)
 		}
-		if err := extRegistry.Register(cloudAssetsModule); err != nil {
-			slog.Error("failed to register mod-cloud-assets in ext registry", "error", err)
-			os.Exit(1)
-		}
 		if err := cloudAssetsModule.Start(ctx); err != nil {
 			slog.Error("failed to start mod-cloud-assets module", "error", err)
 			os.Exit(1)
 		}
 		cloudAssetsSvc = cloudAssetsModule.Service()
 
-		// Mount official optional module #8: mod-dev-studio via ext/registry
+		// Initialize built-in module #8: mod-dev-studio
 		devStudioModule, err = devstudio.NewModule(devstudio.ServiceConfig{
 			Pool:         dbMgr.Pooled(),
 			DirectPool:   dbMgr.Direct(),
@@ -894,10 +904,6 @@ func main() {
 		}
 		if err := devStudioModule.Init(ctx, nil); err != nil {
 			slog.Error("failed to initialize mod-dev-studio module", "error", err)
-			os.Exit(1)
-		}
-		if err := extRegistry.Register(devStudioModule); err != nil {
-			slog.Error("failed to register mod-dev-studio in ext registry", "error", err)
 			os.Exit(1)
 		}
 		if err := devStudioModule.Start(ctx); err != nil {
@@ -1007,46 +1013,46 @@ func main() {
 	metricsCollector := coreops.NewMetricsCollector(metricsCfg)
 	supportBundleSvc := coreops.NewSupportBundleService(bundleCfg)
 
-	router, _ := server.NewRouter(server.Dependencies{
-		Config:         cfg,
-		DBPool:         dbMgr.Pooled(),
-		Store:          store,
-		Ops:            opsProbe,
-		Auth:           authSvc,
-		AuthEvents:     authEvents,
-		OIDC:           oidcSvc,
-		Brand:          brandMgr,
-		Gateway:        gwStore,
-		RunTokens:      runTokens,
-		GatewayProxy:   gwProxy,
-		Conversations:  convSvc,
-		RunnerRegistry: runnerRegistry,
-		ComputeNodeHub: computeNodeHub,
-		KBVFS:          kbVFS,
-		KBRefinery:     kbRefinery,
-		KBSearch:       kbSearch,
-		KBEmbedder:     kbEmbedder,
-		Tables:         tablesStore,
-		Approvals:      approvalSvc,
-		Workflows:      wfSvc,
-		Projects:       projectsSvc,
-		AgentRooms:     agentRoomsSvc,
-		GitKB:          gitKBSvc,
-		Meetings:       meetingsSvc,
-		ExtRegistry:    extRegistry,
-		Collab:         collabSvc,
-		CloudAssets:    cloudAssetsSvc,
-		DevStudio:      devStudioSvc,
-		Channels:       channelsSvc,
-		Metrics:        metricsCollector,
-		DualLedger:     dualLedgerSvc,
-		SupportBundle:  supportBundleSvc,
-		GDPR:           gdprSvc,
-		Backups:        backupMgr,
-		HA:             haBus,
-		Jobs:           jobPool,
-		EventBus:       eventBus,
-		SetSpaceModelPolicy: func(pCtx context.Context, spaceID, policy string) error {
+	router, _ := buildControlPlaneRouter(controlPlaneRuntime{
+		cfg:            cfg,
+		pool:           dbMgr.Pooled(),
+		store:          store,
+		opsProbe:       opsProbe,
+		authSvc:        authSvc,
+		authEvents:     authEvents,
+		oidcSvc:        oidcSvc,
+		brandMgr:       brandMgr,
+		gwStore:        gwStore,
+		runTokens:      runTokens,
+		gwProxy:        gwProxy,
+		convSvc:        convSvc,
+		runnerRegistry: runnerRegistry,
+		computeNodeHub: computeNodeHub,
+		kbVFS:          kbVFS,
+		kbRefinery:     kbRefinery,
+		kbSearch:       kbSearch,
+		kbEmbedder:     kbEmbedder,
+		tablesStore:    tablesStore,
+		approvalSvc:    approvalSvc,
+		wfSvc:          wfSvc,
+		projectsSvc:    projectsSvc,
+		agentRoomsSvc:  agentRoomsSvc,
+		gitKBSvc:       gitKBSvc,
+		meetingsSvc:    meetingsSvc,
+		extRegistry:    extRegistry,
+		collabSvc:      collabSvc,
+		cloudAssetsSvc: cloudAssetsSvc,
+		devStudioSvc:   devStudioSvc,
+		channelsSvc:    channelsSvc,
+		metrics:        metricsCollector,
+		dualLedger:     dualLedgerSvc,
+		supportBundle:  supportBundleSvc,
+		gdprSvc:        gdprSvc,
+		backupMgr:      backupMgr,
+		haBus:          haBus,
+		jobPool:        jobPool,
+		eventBus:       eventBus,
+		setSpacePolicy: func(pCtx context.Context, spaceID, policy string) error {
 			_, err := dbMgr.Pooled().Exec(pCtx, `UPDATE spaces SET model_policy = $2 WHERE id = $1::uuid`, spaceID, policy)
 			return err
 		},

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/csv"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -786,7 +787,8 @@ type AggregateResult struct {
 }
 
 // AggregateRecords computes server-side group-by counts, numeric metrics, and optional per-column
-// footer summaries in a single streaming SQL scan while enforcing sensitive column access controls.
+// footer summaries via PostgreSQL 17 native GROUP BY / aggregate SQL pushdown while enforcing
+// strict field-key whitelisting, parameterized filters, and sensitive column access controls.
 func (s *Store) AggregateRecords(ctx context.Context, tableID string, in AggregateInput) (AggregateResult, error) {
 	if s.pooled == nil {
 		return AggregateResult{}, fmt.Errorf("%w: database pool is nil", ErrInvalid)
@@ -811,6 +813,9 @@ func (s *Store) AggregateRecords(ctx context.Context, tableID string, in Aggrega
 		f, ok := fieldMap[groupBy]
 		if !ok {
 			return AggregateResult{}, fmt.Errorf("%w: unknown group_by field %q", ErrInvalid, groupBy)
+		}
+		if !IsValidFieldKey(f.FieldKey) {
+			return AggregateResult{}, fmt.Errorf("%w: invalid group_by field %q", ErrInvalid, groupBy)
 		}
 		if f.Sensitive && !in.CanViewSensitive {
 			return AggregateResult{}, fmt.Errorf("%w: cannot group by sensitive field %q", ErrForbidden, groupBy)
@@ -839,6 +844,9 @@ func (s *Store) AggregateRecords(ctx context.Context, tableID string, in Aggrega
 		if !ok {
 			return AggregateResult{}, fmt.Errorf("%w: unknown metric_field %q", ErrInvalid, metricFieldKey)
 		}
+		if !IsValidFieldKey(f.FieldKey) {
+			return AggregateResult{}, fmt.Errorf("%w: invalid metric_field %q", ErrInvalid, metricFieldKey)
+		}
 		if f.Sensitive && !in.CanViewSensitive {
 			return AggregateResult{}, fmt.Errorf("%w: cannot aggregate sensitive field %q", ErrForbidden, metricFieldKey)
 		}
@@ -859,142 +867,112 @@ func (s *Store) AggregateRecords(ctx context.Context, tableID string, in Aggrega
 	}
 	whereSQL, whereArgs := whereB.Build()
 
-	rows, err := s.pooled.Query(ctx, `
-		SELECT auto_number, data, computed
-		FROM table_records
-	`+whereSQL, whereArgs...)
+	// 1. Push down GROUP BY + COUNT/SUM/AVG/MIN/MAX directly to PostgreSQL 17.
+	bucketArgs := make([]any, len(whereArgs), len(whereArgs)+2)
+	copy(bucketArgs, whereArgs)
+	addBucketArg := func(v any) string {
+		bucketArgs = append(bucketArgs, v)
+		return fmt.Sprintf("$%d", len(bucketArgs))
+	}
+
+	groupKeyExpr := `'_all'`
+	if groupField != nil {
+		if groupField.Type == FieldTypeAutoNumber {
+			groupKeyExpr = `auto_number::text`
+		} else {
+			col := "data"
+			if IsComputedFieldType(groupField.Type) {
+				col = "computed"
+			}
+			keyParam := addBucketArg(groupField.FieldKey)
+			groupKeyExpr = sqlGroupKeyExpr(fmt.Sprintf("%s -> %s", col, keyParam))
+		}
+	}
+
+	var bucketQuery string
+	if metricField != nil {
+		var metricExpr string
+		if metricField.Type == FieldTypeAutoNumber {
+			metricExpr = `auto_number::double precision`
+		} else {
+			col := "data"
+			if IsComputedFieldType(metricField.Type) {
+				col = "computed"
+			}
+			metricParam := addBucketArg(metricField.FieldKey)
+			metricExpr = sqlExtractNumericExpr(fmt.Sprintf("%s -> %s", col, metricParam))
+		}
+		bucketQuery = fmt.Sprintf(`
+			SELECT
+				%s AS grp_key,
+				COUNT(*)::bigint AS grp_count,
+				COUNT(%s)::bigint AS num_count,
+				SUM(%s)::double precision AS grp_sum,
+				AVG(%s)::double precision AS grp_avg,
+				MIN(%s)::double precision AS grp_min,
+				MAX(%s)::double precision AS grp_max
+			FROM table_records
+			%s
+			GROUP BY 1
+			ORDER BY 1 ASC
+		`, groupKeyExpr, metricExpr, metricExpr, metricExpr, metricExpr, metricExpr, whereSQL)
+	} else {
+		bucketQuery = fmt.Sprintf(`
+			SELECT
+				%s AS grp_key,
+				COUNT(*)::bigint AS grp_count
+			FROM table_records
+			%s
+			GROUP BY 1
+			ORDER BY 1 ASC
+		`, groupKeyExpr, whereSQL)
+	}
+
+	rows, err := s.pooled.Query(ctx, bucketQuery, bucketArgs...)
 	if err != nil {
 		return AggregateResult{}, mapPGError(err)
 	}
 	defer rows.Close()
 
-	type accum struct {
-		count    int64
-		numCount int64
-		sum      float64
-		min      float64
-		max      float64
-	}
-	type colAccum struct {
-		field         Field
-		nonEmptyCount int64
-		checkedCount  int64
-		numCount      int64
-		sum           float64
-		min           float64
-		max           float64
-	}
-
-	bucketsMap := make(map[string]*accum)
-	var colAccums []*colAccum
-	if in.IncludeColumnSummaries {
-		colAccums = make([]*colAccum, 0, len(visibleFields))
-		for _, f := range visibleFields {
-			colAccums = append(colAccums, &colAccum{field: f})
-		}
-	}
-
+	buckets := make([]AggregateBucket, 0)
 	var totalCount int64
 	var totalSum float64
 	var totalNumCount int64
 
 	for rows.Next() {
-		var autoNum int64
-		var dataRaw, compRaw []byte
-		if err := rows.Scan(&autoNum, &dataRaw, &compRaw); err != nil {
-			return AggregateResult{}, err
-		}
-		data := decodeJSONMap(dataRaw)
-		comp := decodeJSONMap(compRaw)
-
-		totalCount++
-		key := "_all"
-		if groupField != nil {
-			key = formatGroupKey(readFieldValue(*groupField, autoNum, data, comp))
-		}
-		acc := bucketsMap[key]
-		if acc == nil {
-			acc = &accum{}
-			bucketsMap[key] = acc
-		}
-		acc.count++
+		var key string
+		var cnt int64
+		var numCnt int64
+		var sumPtr, avgPtr, minPtr, maxPtr *float64
 
 		if metricField != nil {
-			raw := readFieldValue(*metricField, autoNum, data, comp)
-			if num, ok := extractNumericValue(raw); ok && !math.IsNaN(num) && !math.IsInf(num, 0) {
-				if acc.numCount == 0 {
-					acc.min = num
-					acc.max = num
-				} else {
-					if num < acc.min {
-						acc.min = num
-					}
-					if num > acc.max {
-						acc.max = num
-					}
-				}
-				acc.sum += num
-				acc.numCount++
-				totalSum += num
-				totalNumCount++
+			if err := rows.Scan(&key, &cnt, &numCnt, &sumPtr, &avgPtr, &minPtr, &maxPtr); err != nil {
+				return AggregateResult{}, err
+			}
+		} else {
+			if err := rows.Scan(&key, &cnt); err != nil {
+				return AggregateResult{}, err
 			}
 		}
 
-		for _, ca := range colAccums {
-			raw := readFieldValue(ca.field, autoNum, data, comp)
-			if !isCellValueEmpty(raw) {
-				ca.nonEmptyCount++
-			}
-			if ca.field.Type == FieldTypeCheckbox {
-				if b, ok := raw.(bool); ok && b {
-					ca.checkedCount++
-				}
-				continue
-			}
-			if num, ok := extractNumericValue(raw); ok && !math.IsNaN(num) && !math.IsInf(num, 0) {
-				if ca.numCount == 0 {
-					ca.min = num
-					ca.max = num
-				} else {
-					if num < ca.min {
-						ca.min = num
-					}
-					if num > ca.max {
-						ca.max = num
-					}
-				}
-				ca.sum += num
-				ca.numCount++
-			}
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return AggregateResult{}, err
-	}
-
-	keys := make([]string, 0, len(bucketsMap))
-	for k := range bucketsMap {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-
-	buckets := make([]AggregateBucket, 0, len(keys))
-	for _, k := range keys {
-		acc := bucketsMap[k]
+		totalCount += cnt
 		b := AggregateBucket{
-			Key:   k,
-			Count: acc.count,
-			Value: float64(acc.count),
+			Key:   key,
+			Count: cnt,
+			Value: float64(cnt),
 		}
-		if metricField != nil && acc.numCount > 0 {
-			sumVal := math.Round(acc.sum*10000) / 10000
-			avgVal := math.Round((acc.sum/float64(acc.numCount))*10000) / 10000
-			minVal := acc.min
-			maxVal := acc.max
+		if metricField != nil && numCnt > 0 && sumPtr != nil && avgPtr != nil && minPtr != nil && maxPtr != nil {
+			rawSum := *sumPtr
+			sumVal := math.Round(rawSum*10000) / 10000
+			avgVal := math.Round((*avgPtr)*10000) / 10000
+			minVal := *minPtr
+			maxVal := *maxPtr
 			b.Sum = &sumVal
 			b.Avg = &avgVal
 			b.Min = &minVal
 			b.Max = &maxVal
+			totalSum += rawSum
+			totalNumCount += numCnt
 			switch metric {
 			case "sum":
 				b.Value = sumVal
@@ -1010,6 +988,14 @@ func (s *Store) AggregateRecords(ctx context.Context, tableID string, in Aggrega
 		}
 		buckets = append(buckets, b)
 	}
+	if err := rows.Err(); err != nil {
+		return AggregateResult{}, err
+	}
+
+	// Deterministic Go UTF-8 byte-order sort regardless of PostgreSQL database collation.
+	sort.Slice(buckets, func(i, j int) bool {
+		return buckets[i].Key < buckets[j].Key
+	})
 
 	out := AggregateResult{
 		TableID:     schema.Table.ID,
@@ -1024,41 +1010,187 @@ func (s *Store) AggregateRecords(ctx context.Context, tableID string, in Aggrega
 		out.TotalSum = &ts
 	}
 
+	// 2. Push down multi-column footer summaries in a single PG17 aggregate scan when requested.
 	if in.IncludeColumnSummaries {
-		summaries := make(map[string]ColumnSummary, len(colAccums))
-		for _, ca := range colAccums {
-			emptyCount := totalCount - ca.nonEmptyCount
-			pctFilled := 0.0
-			if totalCount > 0 {
-				pctFilled = math.Round((float64(ca.nonEmptyCount)/float64(totalCount))*10000) / 100
-			}
-			cs := ColumnSummary{
-				FieldKey:      ca.field.FieldKey,
-				FieldType:     ca.field.Type,
-				Count:         totalCount,
-				NonEmptyCount: ca.nonEmptyCount,
-				EmptyCount:    emptyCount,
-				PercentFilled: pctFilled,
-			}
-			if ca.field.Type == FieldTypeCheckbox {
-				cc := ca.checkedCount
-				cs.CheckedCount = &cc
-			} else if ca.numCount > 0 && isSummarizableNumericField(ca.field) {
-				sumVal := math.Round(ca.sum*10000) / 10000
-				avgVal := math.Round((ca.sum/float64(ca.numCount))*10000) / 10000
-				minVal := ca.min
-				maxVal := ca.max
-				cs.Sum = &sumVal
-				cs.Avg = &avgVal
-				cs.Min = &minVal
-				cs.Max = &maxVal
-			}
-			summaries[ca.field.FieldKey] = cs
+		summaries, err := s.queryColumnSummariesSQL(ctx, visibleFields, whereSQL, whereArgs, totalCount)
+		if err != nil {
+			return AggregateResult{}, err
 		}
 		out.ColumnSummaries = summaries
 	}
 
 	return out, nil
+}
+
+func (s *Store) queryColumnSummariesSQL(
+	ctx context.Context,
+	visibleFields []Field,
+	whereSQL string,
+	whereArgs []any,
+	fallbackTotal int64,
+) (map[string]ColumnSummary, error) {
+	summaries := make(map[string]ColumnSummary, len(visibleFields))
+	if len(visibleFields) == 0 {
+		return summaries, nil
+	}
+
+	args := make([]any, len(whereArgs), len(whereArgs)+len(visibleFields))
+	copy(args, whereArgs)
+	addArg := func(v any) string {
+		args = append(args, v)
+		return fmt.Sprintf("$%d", len(args))
+	}
+
+	validFields := make([]Field, 0, len(visibleFields))
+	var selectExprs []string
+	selectExprs = append(selectExprs, `COUNT(*)::bigint`)
+
+	for _, f := range visibleFields {
+		if !IsValidFieldKey(f.FieldKey) {
+			continue
+		}
+		validFields = append(validFields, f)
+
+		if f.Type == FieldTypeAutoNumber {
+			selectExprs = append(selectExprs, `jsonb_build_object('non_empty', COUNT(*)::bigint)`)
+			continue
+		}
+
+		col := "data"
+		if IsComputedFieldType(f.Type) {
+			col = "computed"
+		}
+		keyParam := addArg(f.FieldKey)
+		jsonExpr := fmt.Sprintf("%s -> %s", col, keyParam)
+		nonEmptyCond := sqlNonEmptyCond(jsonExpr)
+
+		switch {
+		case f.Type == FieldTypeCheckbox:
+			selectExprs = append(selectExprs, fmt.Sprintf(
+				`jsonb_build_object('non_empty', COUNT(*) FILTER (WHERE %s)::bigint, 'checked', COUNT(*) FILTER (WHERE (%s) = 'true'::jsonb)::bigint)`,
+				nonEmptyCond, jsonExpr,
+			))
+		case isSummarizableNumericField(f):
+			numExpr := sqlExtractNumericExpr(jsonExpr)
+			selectExprs = append(selectExprs, fmt.Sprintf(
+				`jsonb_build_object('non_empty', COUNT(*) FILTER (WHERE %s)::bigint, 'num_count', COUNT(%s)::bigint, 'sum', SUM(%s)::double precision, 'avg', AVG(%s)::double precision, 'min', MIN(%s)::double precision, 'max', MAX(%s)::double precision)`,
+				nonEmptyCond, numExpr, numExpr, numExpr, numExpr, numExpr,
+			))
+		default:
+			selectExprs = append(selectExprs, fmt.Sprintf(
+				`jsonb_build_object('non_empty', COUNT(*) FILTER (WHERE %s)::bigint)`,
+				nonEmptyCond,
+			))
+		}
+	}
+
+	if len(validFields) == 0 {
+		return summaries, nil
+	}
+
+	query := fmt.Sprintf(`SELECT %s FROM table_records %s`, strings.Join(selectExprs, ", "), whereSQL)
+
+	var totalCount int64
+	rawCols := make([][]byte, len(validFields))
+	dest := make([]any, len(validFields)+1)
+	dest[0] = &totalCount
+	for i := range validFields {
+		dest[i+1] = &rawCols[i]
+	}
+
+	if err := s.pooled.QueryRow(ctx, query, args...).Scan(dest...); err != nil {
+		return nil, mapPGError(err)
+	}
+	if totalCount == 0 && fallbackTotal > 0 {
+		totalCount = fallbackTotal
+	}
+
+	type colSummaryRaw struct {
+		NonEmpty int64    `json:"non_empty"`
+		Checked  *int64   `json:"checked,omitempty"`
+		NumCount int64    `json:"num_count"`
+		Sum      *float64 `json:"sum,omitempty"`
+		Avg      *float64 `json:"avg,omitempty"`
+		Min      *float64 `json:"min,omitempty"`
+		Max      *float64 `json:"max,omitempty"`
+	}
+
+	for i, f := range validFields {
+		var parsed colSummaryRaw
+		if len(rawCols[i]) > 0 {
+			_ = json.Unmarshal(rawCols[i], &parsed)
+		}
+		emptyCount := totalCount - parsed.NonEmpty
+		pctFilled := 0.0
+		if totalCount > 0 {
+			pctFilled = math.Round((float64(parsed.NonEmpty)/float64(totalCount))*10000) / 100
+		}
+		cs := ColumnSummary{
+			FieldKey:      f.FieldKey,
+			FieldType:     f.Type,
+			Count:         totalCount,
+			NonEmptyCount: parsed.NonEmpty,
+			EmptyCount:    emptyCount,
+			PercentFilled: pctFilled,
+		}
+		if f.Type == FieldTypeCheckbox {
+			cc := int64(0)
+			if parsed.Checked != nil {
+				cc = *parsed.Checked
+			}
+			cs.CheckedCount = &cc
+		} else if parsed.NumCount > 0 && isSummarizableNumericField(f) && parsed.Sum != nil && parsed.Avg != nil && parsed.Min != nil && parsed.Max != nil {
+			sumVal := math.Round((*parsed.Sum)*10000) / 10000
+			avgVal := math.Round((*parsed.Avg)*10000) / 10000
+			minVal := *parsed.Min
+			maxVal := *parsed.Max
+			cs.Sum = &sumVal
+			cs.Avg = &avgVal
+			cs.Min = &minVal
+			cs.Max = &maxVal
+		}
+		summaries[f.FieldKey] = cs
+	}
+
+	return summaries, nil
+}
+
+func sqlGroupKeyExpr(jsonExpr string) string {
+	return fmt.Sprintf(`(CASE
+		WHEN (%[1]s) IS NULL OR (%[1]s) = 'null'::jsonb THEN '(empty)'
+		WHEN jsonb_typeof(%[1]s) = 'array' THEN
+			COALESCE(NULLIF((SELECT string_agg(e, ', ') FROM jsonb_array_elements_text(%[1]s) AS e), ''), '(empty)')
+		ELSE COALESCE(NULLIF(btrim((%[1]s) #>> '{}'), ''), '(empty)')
+	END)`, jsonExpr)
+}
+
+func sqlNonEmptyCond(jsonExpr string) string {
+	return fmt.Sprintf(
+		`((%[1]s) IS NOT NULL AND (%[1]s) <> 'null'::jsonb AND NOT (jsonb_typeof(%[1]s) = 'string' AND btrim((%[1]s) #>> '{}') = '') AND NOT (jsonb_typeof(%[1]s) = 'array' AND jsonb_array_length(%[1]s) = 0))`,
+		jsonExpr,
+	)
+}
+
+func sqlExtractNumericExpr(jsonExpr string) string {
+	return fmt.Sprintf(`(CASE
+		WHEN (%[1]s) IS NULL OR (%[1]s) = 'null'::jsonb THEN NULL::double precision
+		WHEN jsonb_typeof(%[1]s) = 'number' THEN fdbase_jsonb_num(%[1]s)::double precision
+		WHEN jsonb_typeof(%[1]s) = 'object' THEN
+			COALESCE(
+				fdbase_jsonb_num((%[1]s) -> 'amount'),
+				CASE
+					WHEN jsonb_typeof((%[1]s) -> 'amount') = 'string'
+					THEN fdbase_jsonb_num(to_jsonb(btrim(regexp_replace(rtrim(ltrim(btrim(((%[1]s) -> 'amount') #>> '{}'), '$€£¥￥'), '%%'), ',', '', 'g'))))
+					ELSE NULL
+				END
+			)::double precision
+		WHEN jsonb_typeof(%[1]s) = 'string' THEN
+			COALESCE(
+				fdbase_jsonb_num(%[1]s),
+				fdbase_jsonb_num(to_jsonb(btrim(regexp_replace(rtrim(ltrim(btrim((%[1]s) #>> '{}'), '$€£¥￥'), '%%'), ',', '', 'g'))))
+			)::double precision
+		ELSE NULL::double precision
+	END)`, jsonExpr)
 }
 
 func readFieldValue(f Field, autoNum int64, data, comp map[string]any) any {

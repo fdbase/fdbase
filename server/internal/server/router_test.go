@@ -52,7 +52,7 @@ import (
 func newTestRouter(t *testing.T) (http.Handler, func()) {
 	t.Helper()
 	dir := t.TempDir()
-	r, _ := server.NewRouter(server.Dependencies{
+	r, _ := server.NewTestRouter(server.TestDeps{
 		Config: config.Config{
 			Port:    "8080",
 			DataDir: dir,
@@ -150,7 +150,7 @@ func TestSpaceCRUDAndVFSAPI(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = kbVFS.Close() })
 
-	router, _ := server.NewRouter(server.Dependencies{
+	router, _ := server.NewTestRouter(server.TestDeps{
 		Config: config.Config{Port: "8080", DataDir: dir, PublicURL: "http://example.com"},
 		DBPool: pool,
 		Store:  storage.NewPostgresStore(pool),
@@ -256,7 +256,7 @@ func TestHealthzReadyzAndBrandZeroFOUC(t *testing.T) {
 		return drivers.CheckResult{Name: "store", Status: drivers.StatusOK}
 	})
 
-	r, _ := server.NewRouter(server.Dependencies{
+	r, _ := server.NewTestRouter(server.TestDeps{
 		Config: config.Config{
 			Port:       "8080",
 			DataDir:    dir,
@@ -382,7 +382,7 @@ func TestGatewayProxyMountAndLocalOnlyGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, _ := server.NewRouter(server.Dependencies{
+	r, _ := server.NewTestRouter(server.TestDeps{
 		Config:       config.Config{Port: "8080", DataDir: dir},
 		RunTokens:    runTokens,
 		GatewayProxy: proxy,
@@ -532,7 +532,7 @@ func TestRouterM2FullStack_PG17(t *testing.T) {
 		}
 	})
 
-	r, _ := server.NewRouter(server.Dependencies{
+	r, _ := server.NewTestRouter(server.TestDeps{
 		Config: config.Config{
 			Port:        "8080",
 			DataDir:     dir,
@@ -868,7 +868,7 @@ func TestRouterM3Spine_PG17(t *testing.T) {
 	tablesStore := tables.NewStoreWithPools(pool, pool, tables.WithEventBus(bus))
 	approvalSvc := approvals.NewService(pool, bus)
 
-	r, _ := server.NewRouter(server.Dependencies{
+	r, _ := server.NewTestRouter(server.TestDeps{
 		Config: config.Config{
 			Port:        "8080",
 			DataDir:     dir,
@@ -1310,7 +1310,7 @@ func TestRouterM4RetentionAndEcosystem_PG17(t *testing.T) {
 	})
 	gdprSvc := coreops.NewGDPRService(pool, bus)
 
-	r, _ := server.NewRouter(server.Dependencies{
+	r, _ := server.NewTestRouter(server.TestDeps{
 		Config: config.Config{
 			Port:        "8080",
 			DataDir:     dir,
@@ -1719,7 +1719,7 @@ func TestRouterM5ModulesAndCrossSourceKB_PG17(t *testing.T) {
 	}
 
 	pgStore := storage.NewPostgresStore(pool)
-	r, _ := server.NewRouter(server.Dependencies{
+	r, _ := server.NewTestRouter(server.TestDeps{
 		Config:        config.Config{Port: "8080", DataDir: dir, PublicURL: "http://example.com"},
 		Store:         pgStore,
 		DBPool:        pool,
@@ -2196,7 +2196,7 @@ func TestRouterM6CollabCloudAssetsDevStudioAnd55Tables_PG17(t *testing.T) {
 	}
 
 	pgStore := storage.NewPostgresStore(pool)
-	r, _ := server.NewRouter(server.Dependencies{
+	r, _ := server.NewTestRouter(server.TestDeps{
 		Config:      config.Config{Port: "8080", DataDir: dir, PublicURL: "http://example.com"},
 		Store:       pgStore,
 		DBPool:      pool,

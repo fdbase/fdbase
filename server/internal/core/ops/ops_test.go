@@ -95,6 +95,12 @@ func TestMetricsCollectorFormatAndMiddleware(t *testing.T) {
 		Admission: adm,
 		DataDir:   dataDir,
 		StartedAt: time.Now().UTC().Add(-42 * time.Second),
+		RoutePattern: func(r *http.Request) string {
+			if rc := chi.RouteContext(r.Context()); rc != nil {
+				return rc.RoutePattern()
+			}
+			return ""
+		},
 	})
 	mc.RecordGatewayUsage(1200, 450, 300, 18)
 	mc.SetApprovalsPending(3)

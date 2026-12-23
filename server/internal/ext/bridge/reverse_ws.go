@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -17,24 +19,38 @@ import (
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
-// FDBase Channel Plugin Protocol v1.0 Reverse WebSocket envelope frame types.
+// Unified JSON-RPC 2.0 over Reverse WebSocket channel plugin protocol constants.
+// Control-plane endpoint: GET /api/v1/ext/channels/{slug}/ws.
 const (
-	FrameHello          = "hello"
-	FrameManifest       = "manifest"
-	FrameInboundMessage = "inbound_message"
-	FrameCardAction     = "card_action"
-	FrameSendCard       = "send_card"
-	FrameUpdateCard     = "update_card"
-	FrameAck            = "ack"
-	FramePing           = "ping"
-	FramePong           = "pong"
-)
+	JSONRPCVersion = "2.0"
 
-const (
-	defaultHeartbeatInterval = 25 * time.Second
-	defaultWriteTimeout      = 5 * time.Second
+	// HeaderPluginToken is the preferred authentication header for channel plugins.
+	// Authorization: Bearer <token> is also accepted via ExtractPluginToken.
+	HeaderPluginToken = "X-FDBase-Plugin-Token"
+
+	// Plugin -> Control Plane JSON-RPC 2.0 methods.
+	MethodChannelRegister = "channel.register"
+	MethodChannelInbound  = "channel.inbound"
+	MethodChannelPing     = "channel.ping"
+
+	// Control Plane -> Plugin JSON-RPC 2.0 methods.
+	MethodChannelOutbound = "channel.outbound"
+	MethodChannelHealth   = "channel.health"
+
+	DefaultPluginHeartbeatInterval = 25 * time.Second
+	DefaultPluginStaleTimeout      = 90 * time.Second
+	DefaultPluginWriteTimeout      = 5 * time.Second
+	DefaultPluginRPCTimeout        = 15 * time.Second
+
 	defaultReadLimitBytes    = 4 << 20 // 4 MiB max WS frame size
-	defaultOutboundQueueSize = 64
+	defaultOutboundQueueSize = 128
+
+	// JSON-RPC 2.0 standard error codes.
+	rpcCodeParseError     = -32700
+	rpcCodeInvalidRequest = -32600
+	rpcCodeMethodNotFound = -32601
+	rpcCodeInvalidParams  = -32602
+	rpcCodeInternalError  = -32603
 )
 
 var (
@@ -43,125 +59,218 @@ var (
 	ErrHubClosed          = errors.New("bridge: reverse websocket hub is closed")
 	ErrPluginAuthFailed   = errors.New("bridge: plugin authentication failed")
 	ErrOutboundQueueFull  = errors.New("bridge: plugin outbound frame queue is full")
+	ErrPluginStale        = errors.New("bridge: plugin heartbeat stale")
+	ErrPluginRPCTimeout   = errors.New("bridge: plugin rpc request timed out")
 )
 
-// WSFrame is the canonical JSON envelope exchanged bidirectionally over Mode A Reverse WebSocket.
-type WSFrame struct {
-	ID        string          `json:"id"`
-	Type      string          `json:"type"`
-	Slug      string          `json:"slug,omitempty"`
-	Timestamp time.Time       `json:"timestamp"`
-	Payload   json.RawMessage `json:"payload,omitempty"`
-}
-
-// NewWSFrame constructs a WSFrame with a generated UUID and UTC timestamp.
-func NewWSFrame(frameType, slug string, payload any) (WSFrame, error) {
-	var raw json.RawMessage
-	if payload != nil {
-		switch v := payload.(type) {
-		case json.RawMessage:
-			raw = v
-		case []byte:
-			raw = json.RawMessage(v)
-		default:
-			b, err := json.Marshal(payload)
-			if err != nil {
-				return WSFrame{}, fmt.Errorf("bridge: marshal frame payload: %w", err)
-			}
-			raw = b
+// ExtractPluginToken extracts a channel plugin bearer secret from an HTTP request.
+// It checks `X-FDBase-Plugin-Token` first and falls back to `Authorization: Bearer <token>`.
+func ExtractPluginToken(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if tok := strings.TrimSpace(r.Header.Get(HeaderPluginToken)); tok != "" {
+		return tok
+	}
+	if auth := strings.TrimSpace(r.Header.Get("Authorization")); auth != "" {
+		if len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
+			return strings.TrimSpace(auth[7:])
 		}
 	}
-	return WSFrame{
-		ID:        uuid.NewString(),
-		Type:      frameType,
-		Slug:      slug,
-		Timestamp: time.Now().UTC(),
-		Payload:   raw,
-	}, nil
+	return ""
 }
 
-// HelloPayload is sent by an external channel plugin immediately after connecting (or on manifest update).
-type HelloPayload struct {
-	ProtocolVersion string          `json:"protocol_version"`
-	Slug            string          `json:"slug"`
-	DisplayName     string          `json:"display_name,omitempty"`
-	RiskLevel       string          `json:"risk_level,omitempty"`
-	Capabilities    CardCapability  `json:"capabilities"`
-	ConfigSchema    map[string]any  `json:"config_schema,omitempty"`
-	Manifest        json.RawMessage `json:"manifest,omitempty"`
+// PluginRPCError is a JSON-RPC 2.0 error object exchanged on `/api/v1/ext/channels/{slug}/ws`.
+type PluginRPCError struct {
+	Code    int             `json:"code"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data,omitempty"`
+}
+
+func (e *PluginRPCError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return fmt.Sprintf("plugin rpc error %d: %s", e.Code, e.Message)
+}
+
+// PluginRPCFrame is the canonical JSON-RPC 2.0 wire envelope exchanged bidirectionally
+// over `/api/v1/ext/channels/{slug}/ws`.
+type PluginRPCFrame struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method,omitempty"`
+	Params  json.RawMessage `json:"params,omitempty"`
+	Result  json.RawMessage `json:"result,omitempty"`
+	Error   *PluginRPCError `json:"error,omitempty"`
 }
 
 // InboundAttachment carries an attachment sent by a channel plugin or builtin driver.
 type InboundAttachment struct {
-	FileName      string `json:"file_name"`
+	FileName      string `json:"file_name,omitempty"`
 	MimeType      string `json:"mime_type,omitempty"`
 	ContentBase64 string `json:"content_base64,omitempty"`
 	ContentURL    string `json:"content_url,omitempty"`
 	SizeBytes     int64  `json:"size_bytes,omitempty"`
 }
 
-// InboundMessagePayload carries an inbound IM/email message over Reverse WS.
-type InboundMessagePayload struct {
-	DeliveryID        string              `json:"delivery_id,omitempty"`
-	SourceDriver      string              `json:"source_driver,omitempty"`
-	SpaceSlug         string              `json:"space_slug,omitempty"`
-	ExternalThreadKey string              `json:"external_thread_key"`
-	ExternalMessageID string              `json:"external_message_id,omitempty"`
-	SenderHandle      string              `json:"sender_handle"`
-	SenderName        string              `json:"sender_name,omitempty"`
-	IsGroup           bool                `json:"is_group,omitempty"`
-	GroupSpaceID      string              `json:"group_space_id,omitempty"`
-	ContentMarkdown   string              `json:"content_md"`
-	Attachments       []InboundAttachment `json:"attachments,omitempty"`
-	SentAt            time.Time           `json:"sent_at,omitempty"`
+// ChannelRegisterParams is sent by a plugin to the control plane via `channel.register`.
+type ChannelRegisterParams struct {
+	Slug         string   `json:"slug"`
+	Version      string   `json:"version,omitempty"`
+	Capabilities []string `json:"capabilities,omitempty"`
+	Adapters     []string `json:"adapters,omitempty"`
 }
 
-// CardActionPayload carries an interactive card button click from a plugin back to the microkernel.
-type CardActionPayload struct {
-	DeliveryID        string    `json:"delivery_id,omitempty"`
-	CardID            string    `json:"card_id,omitempty"`
-	ActionID          string    `json:"action_id,omitempty"`
-	CallbackToken     string    `json:"callback_token"`
-	ActorHandle       string    `json:"actor_handle"`
-	ActorName         string    `json:"actor_name,omitempty"`
-	ExternalThreadKey string    `json:"external_thread_key,omitempty"`
-	ExternalMessageID string    `json:"external_message_id,omitempty"`
-	Note              string    `json:"note,omitempty"`
-	OccurredAt        time.Time `json:"occurred_at,omitempty"`
+// ChannelRegisterResult is returned by the control plane for `channel.register`.
+type ChannelRegisterResult struct {
+	OK   bool   `json:"ok"`
+	Slug string `json:"slug"`
 }
 
-// SendCardPayload is dispatched by the microkernel to a connected plugin to deliver an AbstractCardIR.
-type SendCardPayload struct {
-	ThreadKey string                 `json:"thread_key,omitempty"`
-	Card      *extsdk.AbstractCardIR `json:"card"`
-	Rendered  *RenderedCard          `json:"rendered,omitempty"`
+// ChannelInboundParams is sent by a plugin to the control plane via `channel.inbound`.
+type ChannelInboundParams struct {
+	ChannelID        string              `json:"channel_id,omitempty"`
+	ExternalThreadID string              `json:"external_thread_id"`
+	ExternalUserID   string              `json:"external_user_id"`
+	SenderName       string              `json:"sender_name,omitempty"`
+	Text             string              `json:"text,omitempty"`
+	Attachments      []InboundAttachment `json:"attachments,omitempty"`
+	RawEvent         json.RawMessage     `json:"raw_event,omitempty"`
 }
 
-// UpdateCardPayload is dispatched by the microkernel to refresh an existing interactive card to a new/terminal state.
-type UpdateCardPayload struct {
-	ThreadKey         string                 `json:"thread_key,omitempty"`
-	ExternalMessageID string                 `json:"external_message_id,omitempty"`
-	Card              *extsdk.AbstractCardIR `json:"card"`
-	Rendered          *RenderedCard          `json:"rendered,omitempty"`
+// ChannelInboundResult is returned by the control plane for `channel.inbound`.
+// AfterRespond (never serialized) runs asynchronously right after the JSON-RPC response
+// is enqueued, ensuring plugins always receive the inbound RPC ack before follow-up outbound calls.
+type ChannelInboundResult struct {
+	OK             bool     `json:"ok"`
+	Status         string   `json:"status,omitempty"`
+	Message        string   `json:"message,omitempty"`
+	ConversationID string   `json:"conversation_id,omitempty"`
+	MessageSeq     int64    `json:"message_seq,omitempty"`
+	ApprovalID     string   `json:"approval_id,omitempty"`
+	Decision       string   `json:"decision,omitempty"`
+	AttachmentURIs []string `json:"attachment_uris,omitempty"`
+	ProcessingMS   int64    `json:"processing_ms,omitempty"`
+	AfterRespond   func()   `json:"-"`
 }
 
-// AckPayload acknowledges receipt and fast-path processing of a Reverse WS frame.
-type AckPayload struct {
-	RefID             string `json:"ref_id"`
+// ChannelPingParams is sent by a plugin to the control plane via `channel.ping`.
+type ChannelPingParams struct {
+	TS int64 `json:"ts,omitempty"`
+}
+
+// ChannelPingResult is returned by the control plane for `channel.ping`.
+type ChannelPingResult struct {
+	Pong bool  `json:"pong"`
+	TS   int64 `json:"ts"`
+}
+
+// ChannelOutboundParams is dispatched by the control plane to a plugin via `channel.outbound`.
+type ChannelOutboundParams struct {
+	DeliveryID string                 `json:"delivery_id"`
+	ChannelID  string                 `json:"channel_id,omitempty"`
+	Target     string                 `json:"target"`
+	Text       string                 `json:"text,omitempty"`
+	Card       *extsdk.AbstractCardIR `json:"card,omitempty"`
+	ReplyTo    string                 `json:"reply_to,omitempty"`
+}
+
+// ChannelOutboundResult is returned by a plugin for `channel.outbound`.
+type ChannelOutboundResult struct {
 	OK                bool   `json:"ok"`
-	Status            string `json:"status,omitempty"`
-	Message           string `json:"message,omitempty"`
 	ExternalMessageID string `json:"external_message_id,omitempty"`
-	ProcessingMS      int64  `json:"processing_ms,omitempty"`
+	DeliveryID        string `json:"delivery_id,omitempty"`
+	Adapter           string `json:"adapter,omitempty"`
+	DryRun            bool   `json:"dry_run,omitempty"`
+	HTTPStatus        int    `json:"http_status,omitempty"`
+	Error             string `json:"error,omitempty"`
+}
+
+// ChannelHealthResult is returned by a plugin for `channel.health`.
+type ChannelHealthResult struct {
+	OK        bool     `json:"ok"`
+	Slug      string   `json:"slug,omitempty"`
+	Version   string   `json:"version,omitempty"`
+	Adapters  []string `json:"adapters,omitempty"`
+	Connected bool     `json:"connected,omitempty"`
+	UptimeMS  int64    `json:"uptime_ms,omitempty"`
+}
+
+// ConnectedPluginInfo is a concurrency-safe snapshot of an active channel plugin Reverse WS session.
+type ConnectedPluginInfo struct {
+	Slug         string         `json:"slug"`
+	Version      string         `json:"version,omitempty"`
+	Capabilities []string       `json:"capabilities,omitempty"`
+	Adapters     []string       `json:"adapters,omitempty"`
+	CardCap      CardCapability `json:"card_capability"`
+	ConnectedAt  time.Time      `json:"connected_at"`
+	LastSeenAt   time.Time      `json:"last_seen_at"`
+}
+
+// ResolveCardCapabilityFromTags translates capability tags advertised in `channel.register`
+// into a concrete CardCapability for 3-tier degradation.
+func ResolveCardCapabilityFromTags(tags []string) CardCapability {
+	if len(tags) == 0 {
+		return CardCapability{
+			Tier:                  TierInlineButtons,
+			SupportsInlineButtons: true,
+			SupportsUpdate:        true,
+			MaxCallbackBytes:      extsdk.MaxCallbackTokenBytes,
+		}
+	}
+	cap := CardCapability{
+		MaxCallbackBytes: extsdk.MaxCallbackTokenBytes,
+	}
+	hasPlaintextOnly := false
+	for _, raw := range tags {
+		tag := strings.ToLower(strings.TrimSpace(raw))
+		switch tag {
+		case "native_card", "cards":
+			cap.SupportsNativeCard = true
+			cap.Tier = TierNativeCard
+		case "inline_buttons", "buttons":
+			cap.SupportsInlineButtons = true
+			if cap.Tier == "" {
+				cap.Tier = TierInlineButtons
+			}
+		case "plaintext_command", "plaintext":
+			hasPlaintextOnly = true
+		case "update", "update_card", "supports_update":
+			cap.SupportsUpdate = true
+		case "feishu":
+			cap.Dialect = DialectFeishu
+		case "wecom":
+			cap.Dialect = DialectWeCom
+		}
+	}
+	if cap.Tier == "" {
+		switch {
+		case cap.SupportsNativeCard:
+			cap.Tier = TierNativeCard
+		case cap.SupportsInlineButtons:
+			cap.Tier = TierInlineButtons
+		case hasPlaintextOnly:
+			cap.Tier = TierPlaintextCommand
+		default:
+			cap.Tier = TierInlineButtons
+			cap.SupportsInlineButtons = true
+		}
+	}
+	return cap
 }
 
 // PluginAuthVerifier authenticates an incoming Reverse WebSocket upgrade request before upgrading.
 type PluginAuthVerifier func(ctx context.Context, slug string, r *http.Request) error
 
-// PluginFrameHandler handles inbound frames ("inbound_message", "card_action", "hello", "manifest")
-// received from a connected plugin and returns an optional AckPayload plus an optional post-ack callback
-// (executed immediately after the ACK frame is queued so plugins always receive ACK before update_card).
-type PluginFrameHandler func(ctx context.Context, slug string, frame WSFrame) (ack *AckPayload, postAck func(), err error)
+// ChannelInboundHandler processes `channel.inbound` JSON-RPC 2.0 requests received from a plugin.
+type ChannelInboundHandler func(ctx context.Context, slug string, params ChannelInboundParams) (ChannelInboundResult, error)
+
+// ChannelRegisterObserver is notified asynchronously after a plugin completes `channel.register`.
+type ChannelRegisterObserver func(ctx context.Context, info ConnectedPluginInfo)
+
+// ChannelDisconnectObserver is notified when a plugin connection ends or is evicted as stale.
+type ChannelDisconnectObserver func(slug, reason string)
 
 // HubOption configures a ReverseWSHub.
 type HubOption func(*ReverseWSHub)
@@ -175,7 +284,16 @@ func WithHeartbeatInterval(d time.Duration) HubOption {
 	}
 }
 
-// WithWriteTimeout sets the per-frame write timeout (default 5s).
+// WithStaleTimeout sets the maximum silence window before evicting a dead plugin session (default 90s).
+func WithStaleTimeout(d time.Duration) HubOption {
+	return func(h *ReverseWSHub) {
+		if d > 0 {
+			h.staleTimeout = d
+		}
+	}
+}
+
+// WithWriteTimeout sets the per-frame WebSocket write timeout (default 5s).
 func WithWriteTimeout(d time.Duration) HubOption {
 	return func(h *ReverseWSHub) {
 		if d > 0 {
@@ -184,33 +302,91 @@ func WithWriteTimeout(d time.Duration) HubOption {
 	}
 }
 
-// WithFrameHandler sets the handler invoked for inbound plugin frames.
-func WithFrameHandler(fn PluginFrameHandler) HubOption {
+// WithRPCTimeout sets the default timeout for control-plane -> plugin JSON-RPC calls (default 15s).
+func WithRPCTimeout(d time.Duration) HubOption {
 	return func(h *ReverseWSHub) {
-		h.frameHandler = fn
+		if d > 0 {
+			h.rpcTimeout = d
+		}
+	}
+}
+
+// WithInboundHandler sets the handler invoked for `channel.inbound` JSON-RPC 2.0 requests.
+func WithInboundHandler(fn ChannelInboundHandler) HubOption {
+	return func(h *ReverseWSHub) {
+		h.inboundHandler = fn
+	}
+}
+
+// WithOnPluginRegister registers an observer invoked when a plugin finishes `channel.register`.
+func WithOnPluginRegister(fn ChannelRegisterObserver) HubOption {
+	return func(h *ReverseWSHub) {
+		h.onRegister = fn
+	}
+}
+
+// WithOnPluginDisconnect registers an observer invoked when a plugin disconnects.
+func WithOnPluginDisconnect(fn ChannelDisconnectObserver) HubOption {
+	return func(h *ReverseWSHub) {
+		h.onDisconnect = fn
 	}
 }
 
 type pluginConn struct {
-	slug   string
-	conn   *websocket.Conn
-	sendCh chan WSFrame
-	doneCh chan struct{}
-	once   sync.Once
+	slug        string
+	conn        *websocket.Conn
+	sendCh      chan PluginRPCFrame
+	doneCh      chan struct{}
+	closeOnce   sync.Once
+	connectedAt time.Time
+	lastSeenNS  atomic.Int64
+	reqSeq      atomic.Int64
 
-	metaMu     sync.RWMutex
-	hello      *HelloPayload
-	capability CardCapability
+	metaMu sync.RWMutex
+	info   ConnectedPluginInfo
+
+	pendingMu sync.Mutex
+	pending   map[string]chan PluginRPCFrame
+}
+
+func (pc *pluginConn) touch() {
+	pc.lastSeenNS.Store(time.Now().UTC().UnixNano())
+}
+
+func (pc *pluginConn) lastSeen() time.Time {
+	return time.Unix(0, pc.lastSeenNS.Load()).UTC()
+}
+
+func (pc *pluginConn) snapshot() ConnectedPluginInfo {
+	pc.metaMu.RLock()
+	cp := pc.info
+	if len(pc.info.Capabilities) > 0 {
+		cp.Capabilities = append([]string(nil), pc.info.Capabilities...)
+	}
+	if len(pc.info.Adapters) > 0 {
+		cp.Adapters = append([]string(nil), pc.info.Adapters...)
+	}
+	pc.metaMu.RUnlock()
+	cp.ConnectedAt = pc.connectedAt
+	cp.LastSeenAt = pc.lastSeen()
+	return cp
 }
 
 func (pc *pluginConn) close(code websocket.StatusCode, reason string) {
-	pc.once.Do(func() {
+	pc.closeOnce.Do(func() {
 		close(pc.doneCh)
 		_ = pc.conn.Close(code, reason)
+
+		pc.pendingMu.Lock()
+		for k, ch := range pc.pending {
+			close(ch)
+			delete(pc.pending, k)
+		}
+		pc.pendingMu.Unlock()
 	})
 }
 
-func (pc *pluginConn) enqueue(ctx context.Context, frame WSFrame) error {
+func (pc *pluginConn) enqueue(ctx context.Context, frame PluginRPCFrame) error {
 	select {
 	case <-pc.doneCh:
 		return ErrPluginNotConnected
@@ -228,23 +404,90 @@ func (pc *pluginConn) enqueue(ctx context.Context, frame WSFrame) error {
 	}
 }
 
-// ReverseWSHub manages Mode A Reverse WebSocket long-lived connections from out-of-process
-// FDBase Channel Plugins (zero public IP required for on-prem/LAN boxes).
-type ReverseWSHub struct {
-	heartbeatInterval time.Duration
-	writeTimeout      time.Duration
+func (pc *pluginConn) callRPC(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	idStr := fmt.Sprintf("srv-%d-%s", pc.reqSeq.Add(1), uuid.NewString()[:8])
+	idRaw, _ := json.Marshal(idStr)
+	key := "s:" + idStr
 
-	mu           sync.RWMutex
-	closed       bool
-	conns        map[string]*pluginConn
-	frameHandler PluginFrameHandler
+	var paramsRaw json.RawMessage
+	if params != nil {
+		b, err := json.Marshal(params)
+		if err != nil {
+			return nil, fmt.Errorf("bridge: marshal %s params: %w", method, err)
+		}
+		paramsRaw = b
+	} else {
+		paramsRaw = json.RawMessage("{}")
+	}
+
+	respCh := make(chan PluginRPCFrame, 1)
+	pc.pendingMu.Lock()
+	select {
+	case <-pc.doneCh:
+		pc.pendingMu.Unlock()
+		return nil, ErrPluginNotConnected
+	default:
+		pc.pending[key] = respCh
+	}
+	pc.pendingMu.Unlock()
+
+	if err := pc.enqueue(ctx, PluginRPCFrame{
+		JSONRPC: JSONRPCVersion,
+		ID:      idRaw,
+		Method:  method,
+		Params:  paramsRaw,
+	}); err != nil {
+		pc.pendingMu.Lock()
+		delete(pc.pending, key)
+		pc.pendingMu.Unlock()
+		return nil, err
+	}
+
+	select {
+	case resp, ok := <-respCh:
+		if !ok {
+			return nil, ErrPluginNotConnected
+		}
+		if resp.Error != nil {
+			return nil, resp.Error
+		}
+		return resp.Result, nil
+	case <-pc.doneCh:
+		return nil, ErrPluginNotConnected
+	case <-ctx.Done():
+		pc.pendingMu.Lock()
+		delete(pc.pending, key)
+		pc.pendingMu.Unlock()
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, fmt.Errorf("%w: %s", ErrPluginRPCTimeout, method)
+		}
+		return nil, ctx.Err()
+	}
 }
 
-// NewReverseWSHub constructs a Mode A Reverse WebSocket Hub.
+// ReverseWSHub manages persistent Mode A Reverse WebSocket connections from out-of-process
+// FDBase Channel Plugins (`/api/v1/ext/channels/{slug}/ws`) using standard JSON-RPC 2.0.
+type ReverseWSHub struct {
+	heartbeatInterval time.Duration
+	staleTimeout      time.Duration
+	writeTimeout      time.Duration
+	rpcTimeout        time.Duration
+
+	mu             sync.RWMutex
+	closed         bool
+	conns          map[string]*pluginConn
+	inboundHandler ChannelInboundHandler
+	onRegister     ChannelRegisterObserver
+	onDisconnect   ChannelDisconnectObserver
+}
+
+// NewReverseWSHub constructs a JSON-RPC 2.0 Reverse WebSocket Hub with production defaults.
 func NewReverseWSHub(opts ...HubOption) *ReverseWSHub {
 	h := &ReverseWSHub{
-		heartbeatInterval: defaultHeartbeatInterval,
-		writeTimeout:      defaultWriteTimeout,
+		heartbeatInterval: DefaultPluginHeartbeatInterval,
+		staleTimeout:      DefaultPluginStaleTimeout,
+		writeTimeout:      DefaultPluginWriteTimeout,
+		rpcTimeout:        DefaultPluginRPCTimeout,
 		conns:             make(map[string]*pluginConn),
 	}
 	for _, opt := range opts {
@@ -252,19 +495,46 @@ func NewReverseWSHub(opts ...HubOption) *ReverseWSHub {
 			opt(h)
 		}
 	}
+	if h.heartbeatInterval > h.staleTimeout/2 {
+		if third := h.staleTimeout / 3; third > 0 {
+			h.heartbeatInterval = third
+		}
+	}
 	return h
 }
 
-// SetFrameHandler registers or replaces the inbound plugin frame handler.
-func (h *ReverseWSHub) SetFrameHandler(fn PluginFrameHandler) {
+// SetInboundHandler registers or replaces the `channel.inbound` handler.
+func (h *ReverseWSHub) SetInboundHandler(fn ChannelInboundHandler) {
+	if h == nil {
+		return
+	}
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.frameHandler = fn
+	h.inboundHandler = fn
+	h.mu.Unlock()
 }
 
-// AcceptPlugin authenticates an incoming Reverse WebSocket connection for slug, upgrades the
-// HTTP connection using github.com/coder/websocket, maintains bidirectional JSON envelope
-// framing and heartbeats, and blocks until the connection terminates or the hub closes.
+// SetOnPluginRegister registers or replaces the `channel.register` observer.
+func (h *ReverseWSHub) SetOnPluginRegister(fn ChannelRegisterObserver) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.onRegister = fn
+	h.mu.Unlock()
+}
+
+// SetOnPluginDisconnect registers or replaces the plugin disconnect observer.
+func (h *ReverseWSHub) SetOnPluginDisconnect(fn ChannelDisconnectObserver) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.onDisconnect = fn
+	h.mu.Unlock()
+}
+
+// AcceptPlugin authenticates an incoming `/api/v1/ext/channels/{slug}/ws` upgrade request,
+// runs bidirectional JSON-RPC 2.0 framing and heartbeats, and blocks until disconnected.
 func (h *ReverseWSHub) AcceptPlugin(w http.ResponseWriter, r *http.Request, slug string, authVerifier PluginAuthVerifier) error {
 	slug = strings.TrimSpace(slug)
 	if slug == "" {
@@ -295,18 +565,22 @@ func (h *ReverseWSHub) AcceptPlugin(w http.ResponseWriter, r *http.Request, slug
 	}
 	conn.SetReadLimit(defaultReadLimitBytes)
 
+	now := time.Now().UTC()
 	pc := &pluginConn{
-		slug:   slug,
-		conn:   conn,
-		sendCh: make(chan WSFrame, defaultOutboundQueueSize),
-		doneCh: make(chan struct{}),
-		capability: CardCapability{
-			Tier:                  TierInlineButtons,
-			SupportsInlineButtons: true,
-			SupportsUpdate:        true,
-			MaxCallbackBytes:      extsdk.MaxCallbackTokenBytes,
+		slug:        slug,
+		conn:        conn,
+		sendCh:      make(chan PluginRPCFrame, defaultOutboundQueueSize),
+		doneCh:      make(chan struct{}),
+		connectedAt: now,
+		info: ConnectedPluginInfo{
+			Slug:        slug,
+			CardCap:     ResolveCardCapabilityFromTags(nil),
+			ConnectedAt: now,
+			LastSeenAt:  now,
 		},
+		pending: make(map[string]chan PluginRPCFrame),
 	}
+	pc.touch()
 
 	// Register connection, replacing any stale connection for the same slug.
 	h.mu.Lock()
@@ -323,13 +597,33 @@ func (h *ReverseWSHub) AcceptPlugin(w http.ResponseWriter, r *http.Request, slug
 		prev.close(websocket.StatusGoingAway, "replaced by new plugin connection")
 	}
 
+	var reasonMu sync.Mutex
+	disconnectReason := "connection ended"
+	setDisconnectReason := func(reason string) {
+		reasonMu.Lock()
+		disconnectReason = reason
+		reasonMu.Unlock()
+	}
+	getDisconnectReason := func() string {
+		reasonMu.Lock()
+		defer reasonMu.Unlock()
+		return disconnectReason
+	}
+
 	defer func() {
+		reason := getDisconnectReason()
+		removed := false
 		h.mu.Lock()
 		if cur, ok := h.conns[slug]; ok && cur == pc {
 			delete(h.conns, slug)
+			removed = true
 		}
+		onDisconnect := h.onDisconnect
 		h.mu.Unlock()
-		pc.close(websocket.StatusNormalClosure, "connection ended")
+		pc.close(websocket.StatusNormalClosure, reason)
+		if removed && onDisconnect != nil {
+			onDisconnect(slug, reason)
+		}
 	}()
 
 	loopCtx, cancel := context.WithCancel(r.Context())
@@ -363,7 +657,7 @@ func (h *ReverseWSHub) AcceptPlugin(w http.ResponseWriter, r *http.Request, slug
 		}
 	}()
 
-	// Heartbeat ping goroutine.
+	// Liveness ping & stale-timeout goroutine.
 	go func() {
 		defer wg.Done()
 		ticker := time.NewTicker(h.heartbeatInterval)
@@ -375,18 +669,31 @@ func (h *ReverseWSHub) AcceptPlugin(w http.ResponseWriter, r *http.Request, slug
 			case <-pc.doneCh:
 				return
 			case <-ticker.C:
-				pctx, pcancel := context.WithTimeout(loopCtx, h.writeTimeout)
-				err := conn.Ping(pctx)
-				pcancel()
-				if err != nil {
+				if time.Since(pc.lastSeen()) > h.staleTimeout {
+					setDisconnectReason("stale timeout exceeded")
+					pc.close(websocket.StatusGoingAway, "stale timeout exceeded")
 					cancel()
 					return
 				}
+				pingTimeout := h.writeTimeout
+				if h.staleTimeout < pingTimeout {
+					pingTimeout = h.staleTimeout
+				}
+				pctx, pcancel := context.WithTimeout(loopCtx, pingTimeout)
+				err := conn.Ping(pctx)
+				pcancel()
+				if err != nil {
+					setDisconnectReason("ping failed")
+					pc.close(websocket.StatusGoingAway, "ping failed")
+					cancel()
+					return
+				}
+				pc.touch()
 			}
 		}
 	}()
 
-	// Reader loop (runs on AcceptPlugin goroutine until closed or error).
+	// Reader loop.
 	var readErr error
 	for {
 		msgType, data, err := conn.Read(loopCtx)
@@ -394,192 +701,405 @@ func (h *ReverseWSHub) AcceptPlugin(w http.ResponseWriter, r *http.Request, slug
 			readErr = err
 			break
 		}
+		pc.touch()
 		if msgType != websocket.MessageText && msgType != websocket.MessageBinary {
 			continue
 		}
-		var frame WSFrame
+		var frame PluginRPCFrame
 		if err := json.Unmarshal(data, &frame); err != nil {
-			ackFrame, _ := NewWSFrame(FrameAck, slug, AckPayload{
-				OK:      false,
-				Status:  "invalid_json",
-				Message: err.Error(),
+			_ = pc.enqueue(loopCtx, PluginRPCFrame{
+				JSONRPC: JSONRPCVersion,
+				Error:   &PluginRPCError{Code: rpcCodeParseError, Message: "parse error: " + err.Error()},
 			})
-			_ = pc.enqueue(loopCtx, ackFrame)
 			continue
 		}
-		if frame.ID == "" {
-			frame.ID = uuid.NewString()
+		if frame.JSONRPC != "" && frame.JSONRPC != JSONRPCVersion {
+			if hasRPCID(frame.ID) {
+				_ = pc.enqueue(loopCtx, PluginRPCFrame{
+					JSONRPC: JSONRPCVersion,
+					ID:      frame.ID,
+					Error:   &PluginRPCError{Code: rpcCodeInvalidRequest, Message: fmt.Sprintf("unsupported jsonrpc version %q", frame.JSONRPC)},
+				})
+			}
+			continue
 		}
-		if frame.Slug == "" {
-			frame.Slug = slug
-		}
-		if frame.Timestamp.IsZero() {
-			frame.Timestamp = time.Now().UTC()
-		}
-
-		h.dispatchInboundFrame(loopCtx, pc, frame)
+		h.handleInboundFrame(loopCtx, pc, frame)
 	}
 
 	cancel()
-	pc.close(websocket.StatusNormalClosure, "read loop finished")
+	pc.close(websocket.StatusNormalClosure, getDisconnectReason())
 	wg.Wait()
 
-	if errors.Is(readErr, context.Canceled) || websocket.CloseStatus(readErr) == websocket.StatusNormalClosure || websocket.CloseStatus(readErr) == websocket.StatusGoingAway {
+	if errors.Is(readErr, context.Canceled) ||
+		websocket.CloseStatus(readErr) == websocket.StatusNormalClosure ||
+		websocket.CloseStatus(readErr) == websocket.StatusGoingAway {
 		return nil
 	}
 	return readErr
 }
 
-func (h *ReverseWSHub) dispatchInboundFrame(ctx context.Context, pc *pluginConn, frame WSFrame) {
-	started := time.Now()
+func (h *ReverseWSHub) handleInboundFrame(ctx context.Context, pc *pluginConn, frame PluginRPCFrame) {
+	hasMethod := strings.TrimSpace(frame.Method) != ""
+	hasID := hasRPCID(frame.ID)
 
-	switch frame.Type {
-	case FramePing:
-		pong, _ := NewWSFrame(FramePong, pc.slug, map[string]string{"ref_id": frame.ID})
-		_ = pc.enqueue(ctx, pong)
-		return
-	case FramePong, FrameAck:
-		return
-	case FrameHello, FrameManifest:
-		if len(frame.Payload) > 0 {
-			var hp HelloPayload
-			if err := json.Unmarshal(frame.Payload, &hp); err == nil {
-				if hp.Slug == "" {
-					hp.Slug = pc.slug
-				}
-				pc.metaMu.Lock()
-				pc.hello = &hp
-				pc.capability = hp.Capabilities
-				pc.metaMu.Unlock()
-			}
+	// Response to a control-plane initiated JSON-RPC request (`channel.outbound` / `channel.health`).
+	if !hasMethod && hasID {
+		key := canonicalPluginRPCID(frame.ID)
+		pc.pendingMu.Lock()
+		ch, ok := pc.pending[key]
+		if ok {
+			delete(pc.pending, key)
 		}
+		pc.pendingMu.Unlock()
+		if ok {
+			ch <- frame
+			close(ch)
+		}
+		return
+	}
+
+	if !hasMethod {
+		return
+	}
+
+	switch frame.Method {
+	case MethodChannelRegister:
+		h.handleChannelRegister(ctx, pc, frame.ID, hasID, frame.Params)
+
+	case MethodChannelPing:
+		h.handleChannelPing(ctx, pc, frame.ID, hasID, frame.Params)
+
+	case MethodChannelInbound:
+		// Dispatch asynchronously so inbound processing (and any follow-up outbound RPC)
+		// never blocks the reader loop or deadlocks pending responses.
+		go h.handleChannelInbound(ctx, pc, frame.ID, hasID, frame.Params)
+
+	default:
+		if hasID {
+			_ = pc.enqueue(ctx, PluginRPCFrame{
+				JSONRPC: JSONRPCVersion,
+				ID:      frame.ID,
+				Error:   &PluginRPCError{Code: rpcCodeMethodNotFound, Message: fmt.Sprintf("method not found: %q", frame.Method)},
+			})
+		}
+	}
+}
+
+func (h *ReverseWSHub) handleChannelRegister(ctx context.Context, pc *pluginConn, id json.RawMessage, hasID bool, params json.RawMessage) {
+	var p ChannelRegisterParams
+	if len(params) > 0 && string(params) != "null" {
+		if err := json.Unmarshal(params, &p); err != nil {
+			if hasID {
+				_ = pc.enqueue(ctx, PluginRPCFrame{
+					JSONRPC: JSONRPCVersion,
+					ID:      id,
+					Error:   &PluginRPCError{Code: rpcCodeInvalidParams, Message: "invalid channel.register params: " + err.Error()},
+				})
+			}
+			return
+		}
+	}
+
+	pc.metaMu.Lock()
+	pc.info.Slug = pc.slug
+	if v := strings.TrimSpace(p.Version); v != "" {
+		pc.info.Version = v
+	}
+	if len(p.Capabilities) > 0 {
+		pc.info.Capabilities = append([]string(nil), p.Capabilities...)
+		pc.info.CardCap = ResolveCardCapabilityFromTags(p.Capabilities)
+	}
+	if len(p.Adapters) > 0 {
+		pc.info.Adapters = append([]string(nil), p.Adapters...)
+	}
+	pc.metaMu.Unlock()
+
+	snap := pc.snapshot()
+	if hasID {
+		resRaw, _ := json.Marshal(ChannelRegisterResult{
+			OK:   true,
+			Slug: pc.slug,
+		})
+		_ = pc.enqueue(ctx, PluginRPCFrame{
+			JSONRPC: JSONRPCVersion,
+			ID:      id,
+			Result:  resRaw,
+		})
 	}
 
 	h.mu.RLock()
-	handler := h.frameHandler
+	onRegister := h.onRegister
 	h.mu.RUnlock()
-
-	var ack *AckPayload
-	var postAck func()
-	if handler != nil {
-		var err error
-		ack, postAck, err = handler(ctx, pc.slug, frame)
-		if err != nil {
-			ack = &AckPayload{
-				RefID:        frame.ID,
-				OK:           false,
-				Status:       "error",
-				Message:      err.Error(),
-				ProcessingMS: time.Since(started).Milliseconds(),
-			}
-		}
-	}
-
-	if ack == nil {
-		ack = &AckPayload{
-			RefID:        frame.ID,
-			OK:           true,
-			Status:       "accepted",
-			ProcessingMS: time.Since(started).Milliseconds(),
-		}
-	} else {
-		if ack.RefID == "" {
-			ack.RefID = frame.ID
-		}
-		if ack.ProcessingMS == 0 {
-			ack.ProcessingMS = time.Since(started).Milliseconds()
-		}
-	}
-
-	ackFrame, err := NewWSFrame(FrameAck, pc.slug, ack)
-	if err == nil {
-		_ = pc.enqueue(ctx, ackFrame)
-	}
-
-	if postAck != nil {
+	if onRegister != nil {
 		go func() {
 			defer func() { _ = recover() }()
-			postAck()
+			onRegister(ctx, snap)
 		}()
 	}
 }
 
-// SendToPlugin queues a JSON envelope frame to a connected plugin identified by slug.
-func (h *ReverseWSHub) SendToPlugin(ctx context.Context, slug string, frame WSFrame) error {
-	slug = strings.TrimSpace(slug)
-	if slug == "" {
-		return ErrEmptySlug
+func (h *ReverseWSHub) handleChannelPing(ctx context.Context, pc *pluginConn, id json.RawMessage, hasID bool, params json.RawMessage) {
+	var p ChannelPingParams
+	if len(params) > 0 && string(params) != "null" {
+		if err := json.Unmarshal(params, &p); err != nil {
+			if hasID {
+				_ = pc.enqueue(ctx, PluginRPCFrame{
+					JSONRPC: JSONRPCVersion,
+					ID:      id,
+					Error:   &PluginRPCError{Code: rpcCodeInvalidParams, Message: "invalid channel.ping params: " + err.Error()},
+				})
+			}
+			return
+		}
 	}
-	h.mu.RLock()
-	if h.closed {
-		h.mu.RUnlock()
-		return ErrHubClosed
+	ts := p.TS
+	if ts == 0 {
+		ts = time.Now().UTC().UnixMilli()
 	}
-	pc, ok := h.conns[slug]
-	h.mu.RUnlock()
-	if !ok {
-		return fmt.Errorf("%w: %s", ErrPluginNotConnected, slug)
+	pc.touch()
+	if hasID {
+		resRaw, _ := json.Marshal(ChannelPingResult{
+			Pong: true,
+			TS:   ts,
+		})
+		_ = pc.enqueue(ctx, PluginRPCFrame{
+			JSONRPC: JSONRPCVersion,
+			ID:      id,
+			Result:  resRaw,
+		})
 	}
-	if frame.ID == "" {
-		frame.ID = uuid.NewString()
-	}
-	if frame.Slug == "" {
-		frame.Slug = slug
-	}
-	if frame.Timestamp.IsZero() {
-		frame.Timestamp = time.Now().UTC()
-	}
-	return pc.enqueue(ctx, frame)
 }
 
-// ConnectedSlugs returns a sorted snapshot of all currently connected plugin slugs.
+func (h *ReverseWSHub) handleChannelInbound(ctx context.Context, pc *pluginConn, id json.RawMessage, hasID bool, params json.RawMessage) {
+	defer func() {
+		if r := recover(); r != nil && hasID {
+			_ = pc.enqueue(ctx, PluginRPCFrame{
+				JSONRPC: JSONRPCVersion,
+				ID:      id,
+				Error:   &PluginRPCError{Code: rpcCodeInternalError, Message: fmt.Sprintf("inbound handler panic: %v", r)},
+			})
+		}
+	}()
+
+	var p ChannelInboundParams
+	if err := json.Unmarshal(params, &p); err != nil {
+		if hasID {
+			_ = pc.enqueue(ctx, PluginRPCFrame{
+				JSONRPC: JSONRPCVersion,
+				ID:      id,
+				Error:   &PluginRPCError{Code: rpcCodeInvalidParams, Message: "invalid channel.inbound params: " + err.Error()},
+			})
+		}
+		return
+	}
+
+	h.mu.RLock()
+	handler := h.inboundHandler
+	h.mu.RUnlock()
+
+	var (
+		res ChannelInboundResult
+		err error
+	)
+	if handler != nil {
+		res, err = handler(ctx, pc.slug, p)
+	} else {
+		res = ChannelInboundResult{OK: true, Status: "accepted"}
+	}
+
+	if err != nil {
+		if hasID {
+			_ = pc.enqueue(ctx, PluginRPCFrame{
+				JSONRPC: JSONRPCVersion,
+				ID:      id,
+				Error:   &PluginRPCError{Code: rpcCodeInternalError, Message: err.Error()},
+			})
+		}
+		return
+	}
+
+	afterRespond := res.AfterRespond
+	res.AfterRespond = nil
+	if hasID {
+		resRaw, _ := json.Marshal(res)
+		_ = pc.enqueue(ctx, PluginRPCFrame{
+			JSONRPC: JSONRPCVersion,
+			ID:      id,
+			Result:  resRaw,
+		})
+	}
+	if afterRespond != nil {
+		go func() {
+			defer func() { _ = recover() }()
+			afterRespond()
+		}()
+	}
+}
+
+// SendOutbound dispatches a `channel.outbound` JSON-RPC 2.0 request to the connected plugin
+// identified by slug and waits for its response (or timeout / disconnect).
+func (h *ReverseWSHub) SendOutbound(ctx context.Context, slug string, params ChannelOutboundParams) (ChannelOutboundResult, error) {
+	pc, err := h.getLiveConn(slug)
+	if err != nil {
+		return ChannelOutboundResult{}, err
+	}
+	if strings.TrimSpace(params.DeliveryID) == "" {
+		params.DeliveryID = uuid.NewString()
+	}
+
+	callCtx, cancel := h.withRPCTimeout(ctx)
+	defer cancel()
+
+	raw, err := pc.callRPC(callCtx, MethodChannelOutbound, params)
+	if err != nil {
+		return ChannelOutboundResult{}, err
+	}
+
+	var res ChannelOutboundResult
+	if len(raw) > 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &res); err != nil {
+			return ChannelOutboundResult{}, fmt.Errorf("bridge: decode channel.outbound result: %w", err)
+		}
+	}
+	if !res.OK {
+		msg := strings.TrimSpace(res.Error)
+		if msg == "" {
+			msg = "plugin returned ok=false"
+		}
+		return res, fmt.Errorf("bridge: channel.outbound rejected by %q: %s", pc.slug, msg)
+	}
+	return res, nil
+}
+
+// CheckHealth probes a connected channel plugin via `channel.health` JSON-RPC 2.0 request.
+func (h *ReverseWSHub) CheckHealth(ctx context.Context, slug string) (ChannelHealthResult, error) {
+	pc, err := h.getLiveConn(slug)
+	if err != nil {
+		return ChannelHealthResult{}, err
+	}
+
+	callCtx, cancel := h.withRPCTimeout(ctx)
+	defer cancel()
+
+	raw, err := pc.callRPC(callCtx, MethodChannelHealth, map[string]any{})
+	if err != nil {
+		return ChannelHealthResult{}, err
+	}
+
+	var res ChannelHealthResult
+	if len(raw) > 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &res); err != nil {
+			return ChannelHealthResult{}, fmt.Errorf("bridge: decode channel.health result: %w", err)
+		}
+	}
+	return res, nil
+}
+
+// CallRPC invokes an arbitrary JSON-RPC 2.0 method on a connected channel plugin and waits for its result.
+func (h *ReverseWSHub) CallRPC(ctx context.Context, slug, method string, params any) (json.RawMessage, error) {
+	pc, err := h.getLiveConn(slug)
+	if err != nil {
+		return nil, err
+	}
+	callCtx, cancel := h.withRPCTimeout(ctx)
+	defer cancel()
+	return pc.callRPC(callCtx, method, params)
+}
+
+// ConnectedSlugs returns a sorted snapshot of all currently connected, non-stale plugin slugs.
 func (h *ReverseWSHub) ConnectedSlugs() []string {
 	h.mu.RLock()
-	defer h.mu.RUnlock()
-	out := make([]string, 0, len(h.conns))
-	for slug := range h.conns {
-		out = append(out, slug)
+	conns := make([]*pluginConn, 0, len(h.conns))
+	for _, pc := range h.conns {
+		conns = append(conns, pc)
+	}
+	h.mu.RUnlock()
+
+	now := time.Now().UTC()
+	out := make([]string, 0, len(conns))
+	for _, pc := range conns {
+		if now.Sub(pc.lastSeen()) > h.staleTimeout {
+			continue
+		}
+		out = append(out, pc.slug)
 	}
 	sort.Strings(out)
 	return out
 }
 
-// IsConnected reports whether a plugin with slug currently has an active Reverse WS session.
+// IsConnected reports whether a plugin with slug currently has a live Reverse WS session.
 func (h *ReverseWSHub) IsConnected(slug string) bool {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	_, ok := h.conns[strings.TrimSpace(slug)]
-	return ok
+	_, err := h.getLiveConn(slug)
+	return err == nil
 }
 
-// PluginCapability returns the CardCapability declared by a connected plugin via its hello/manifest frame.
+// PluginCapability returns the CardCapability derived from the plugin's `channel.register` capabilities.
 func (h *ReverseWSHub) PluginCapability(slug string) (CardCapability, bool) {
-	h.mu.RLock()
-	pc, ok := h.conns[strings.TrimSpace(slug)]
-	h.mu.RUnlock()
-	if !ok {
+	pc, err := h.getLiveConn(slug)
+	if err != nil {
 		return CardCapability{}, false
 	}
-	pc.metaMu.RLock()
-	defer pc.metaMu.RUnlock()
-	return pc.capability, true
+	return pc.snapshot().CardCap, true
 }
 
-// PluginInfo returns a copy of the HelloPayload last sent by a connected plugin.
-func (h *ReverseWSHub) PluginInfo(slug string) (*HelloPayload, bool) {
+// PluginInfo returns a concurrency-safe snapshot of a connected plugin's registration metadata.
+func (h *ReverseWSHub) PluginInfo(slug string) (ConnectedPluginInfo, bool) {
+	pc, err := h.getLiveConn(slug)
+	if err != nil {
+		return ConnectedPluginInfo{}, false
+	}
+	return pc.snapshot(), true
+}
+
+// ListConnectedPlugins returns a deterministic sorted snapshot of all live connected plugins.
+func (h *ReverseWSHub) ListConnectedPlugins() []ConnectedPluginInfo {
 	h.mu.RLock()
-	pc, ok := h.conns[strings.TrimSpace(slug)]
+	conns := make([]*pluginConn, 0, len(h.conns))
+	for _, pc := range h.conns {
+		conns = append(conns, pc)
+	}
 	h.mu.RUnlock()
-	if !ok {
-		return nil, false
+
+	now := time.Now().UTC()
+	out := make([]ConnectedPluginInfo, 0, len(conns))
+	for _, pc := range conns {
+		if now.Sub(pc.lastSeen()) > h.staleTimeout {
+			continue
+		}
+		out = append(out, pc.snapshot())
 	}
-	pc.metaMu.RLock()
-	defer pc.metaMu.RUnlock()
-	if pc.hello == nil {
-		return nil, false
+	sort.Slice(out, func(i, j int) bool { return out[i].Slug < out[j].Slug })
+	return out
+}
+
+// DisconnectPlugin immediately closes the active Reverse WS session for slug and removes it from the hub.
+func (h *ReverseWSHub) DisconnectPlugin(slug string, closeCode int, reason string) bool {
+	if h == nil {
+		return false
 	}
-	cp := *pc.hello
-	return &cp, true
+	slug = strings.TrimSpace(slug)
+	if slug == "" {
+		return false
+	}
+	code := websocket.StatusCode(closeCode)
+	if closeCode <= 0 {
+		code = websocket.StatusGoingAway
+	}
+	if strings.TrimSpace(reason) == "" {
+		reason = "plugin disconnected by control plane"
+	}
+
+	h.mu.Lock()
+	pc, ok := h.conns[slug]
+	if ok {
+		delete(h.conns, slug)
+	}
+	h.mu.Unlock()
+	if !ok || pc == nil {
+		return false
+	}
+	pc.close(code, reason)
+	return true
 }
 
 // Close gracefully closes all active Reverse WebSocket plugin connections and marks the hub closed.
@@ -599,14 +1119,67 @@ func (h *ReverseWSHub) Close() error {
 	return nil
 }
 
-// TestPluginClient is a lightweight Mode A Reverse WebSocket client helper that real external
-// plugins and end-to-end integration tests can use to connect to ReverseWSHub.
+func (h *ReverseWSHub) getLiveConn(slug string) (*pluginConn, error) {
+	if h == nil {
+		return nil, ErrHubClosed
+	}
+	slug = strings.TrimSpace(slug)
+	if slug == "" {
+		return nil, ErrEmptySlug
+	}
+	h.mu.RLock()
+	if h.closed {
+		h.mu.RUnlock()
+		return nil, ErrHubClosed
+	}
+	pc, ok := h.conns[slug]
+	h.mu.RUnlock()
+	if !ok {
+		return nil, fmt.Errorf("%w: %s", ErrPluginNotConnected, slug)
+	}
+	if time.Since(pc.lastSeen()) > h.staleTimeout {
+		return nil, fmt.Errorf("%w: %s", ErrPluginStale, slug)
+	}
+	return pc, nil
+}
+
+func (h *ReverseWSHub) withRPCTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	if _, hasDeadline := ctx.Deadline(); hasDeadline {
+		return ctx, func() {}
+	}
+	timeout := h.rpcTimeout
+	if timeout <= 0 {
+		timeout = DefaultPluginRPCTimeout
+	}
+	return context.WithTimeout(ctx, timeout)
+}
+
+func hasRPCID(raw json.RawMessage) bool {
+	trimmed := strings.TrimSpace(string(raw))
+	return trimmed != "" && trimmed != "null"
+}
+
+func canonicalPluginRPCID(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	var s string
+	if json.Unmarshal([]byte(trimmed), &s) == nil {
+		return "s:" + s
+	}
+	var n int64
+	if json.Unmarshal([]byte(trimmed), &n) == nil {
+		return "n:" + strconv.FormatInt(n, 10)
+	}
+	return "r:" + trimmed
+}
+
+// TestPluginClient is a lightweight JSON-RPC 2.0 Reverse WebSocket client helper for
+// integration tests against ReverseWSHub.
 type TestPluginClient struct {
 	conn *websocket.Conn
 }
 
 // DialTestPluginClient dials wsURL (http:// -> ws:// conversion handled automatically) with
-// optional HTTP headers (e.g. Authorization: Bearer <secret>).
+// optional HTTP headers (e.g. X-FDBase-Plugin-Token or Authorization: Bearer <token>).
 func DialTestPluginClient(ctx context.Context, wsURL string, headers http.Header) (*TestPluginClient, error) {
 	target := strings.TrimSpace(wsURL)
 	if strings.HasPrefix(target, "http://") {
@@ -624,13 +1197,10 @@ func DialTestPluginClient(ctx context.Context, wsURL string, headers http.Header
 	return &TestPluginClient{conn: conn}, nil
 }
 
-// SendFrame marshals and writes a WSFrame to the hub.
-func (c *TestPluginClient) SendFrame(ctx context.Context, frame WSFrame) error {
-	if frame.ID == "" {
-		frame.ID = uuid.NewString()
-	}
-	if frame.Timestamp.IsZero() {
-		frame.Timestamp = time.Now().UTC()
+// SendRPC marshals and writes a PluginRPCFrame to the hub.
+func (c *TestPluginClient) SendRPC(ctx context.Context, frame PluginRPCFrame) error {
+	if frame.JSONRPC == "" {
+		frame.JSONRPC = JSONRPCVersion
 	}
 	raw, err := json.Marshal(frame)
 	if err != nil {
@@ -639,17 +1209,71 @@ func (c *TestPluginClient) SendFrame(ctx context.Context, frame WSFrame) error {
 	return c.conn.Write(ctx, websocket.MessageText, raw)
 }
 
-// ReadFrame reads and unmarshals the next WSFrame sent by the hub.
-func (c *TestPluginClient) ReadFrame(ctx context.Context) (WSFrame, error) {
+// SendRequest sends a JSON-RPC 2.0 request frame with the given id, method, and params.
+func (c *TestPluginClient) SendRequest(ctx context.Context, id, method string, params any) error {
+	if strings.TrimSpace(id) == "" {
+		id = uuid.NewString()
+	}
+	idRaw, _ := json.Marshal(id)
+	var paramsRaw json.RawMessage
+	if params != nil {
+		b, err := json.Marshal(params)
+		if err != nil {
+			return err
+		}
+		paramsRaw = b
+	} else {
+		paramsRaw = json.RawMessage("{}")
+	}
+	return c.SendRPC(ctx, PluginRPCFrame{
+		JSONRPC: JSONRPCVersion,
+		ID:      idRaw,
+		Method:  method,
+		Params:  paramsRaw,
+	})
+}
+
+// ReadRPC reads and unmarshals the next PluginRPCFrame sent by the hub.
+func (c *TestPluginClient) ReadRPC(ctx context.Context) (PluginRPCFrame, error) {
 	_, raw, err := c.conn.Read(ctx)
 	if err != nil {
-		return WSFrame{}, err
+		return PluginRPCFrame{}, err
 	}
-	var frame WSFrame
+	var frame PluginRPCFrame
 	if err := json.Unmarshal(raw, &frame); err != nil {
-		return WSFrame{}, err
+		return PluginRPCFrame{}, err
 	}
 	return frame, nil
+}
+
+// CallRPC sends a JSON-RPC 2.0 request and reads the immediate next response frame.
+func (c *TestPluginClient) CallRPC(ctx context.Context, id, method string, params any) (PluginRPCFrame, error) {
+	if err := c.SendRequest(ctx, id, method, params); err != nil {
+		return PluginRPCFrame{}, err
+	}
+	return c.ReadRPC(ctx)
+}
+
+// RespondResult writes a JSON-RPC 2.0 result response for id.
+func (c *TestPluginClient) RespondResult(ctx context.Context, id json.RawMessage, result any) error {
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return err
+	}
+	return c.SendRPC(ctx, PluginRPCFrame{
+		JSONRPC: JSONRPCVersion,
+		ID:      id,
+		Result:  raw,
+	})
+}
+
+// RespondError writes a JSON-RPC 2.0 error response for id.
+func (c *TestPluginClient) RespondError(ctx context.Context, id json.RawMessage, code int, message string) error {
+	return c.SendRPC(ctx, PluginRPCFrame{
+		JSONRPC: JSONRPCVersion,
+		ID:      id,
+		Error:   &PluginRPCError{Code: code, Message: message},
+	})
 }
 
 // Close closes the underlying WebSocket connection.

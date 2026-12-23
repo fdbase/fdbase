@@ -14,7 +14,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -33,9 +32,10 @@ var defaultDurationBuckets = []float64{
 type MetricsConfig struct {
 	Pool      *pgxpool.Pool
 	Admission *memory.Admission
-	DataDir   string
-	StartedAt time.Time
-	Buckets   []float64
+	DataDir      string
+	StartedAt    time.Time
+	Buckets      []float64
+	RoutePattern func(*http.Request) string
 }
 
 type httpReqKey struct {
@@ -49,8 +49,9 @@ type httpReqKey struct {
 type MetricsCollector struct {
 	pool      *pgxpool.Pool
 	admission *memory.Admission
-	dataDir   string
-	startedAt time.Time
+	dataDir      string
+	startedAt    time.Time
+	routePattern func(*http.Request) string
 
 	httpMu     sync.RWMutex
 	httpCounts map[httpReqKey]*atomic.Int64
@@ -88,6 +89,7 @@ func NewMetricsCollector(cfg MetricsConfig) *MetricsCollector {
 		admission:    cfg.Admission,
 		dataDir:      strings.TrimSpace(cfg.DataDir),
 		startedAt:    started,
+		routePattern: cfg.RoutePattern,
 		httpCounts:   make(map[httpReqKey]*atomic.Int64),
 		buckets:      buckets,
 		bucketCounts: make([]atomic.Int64, len(buckets)),
@@ -184,25 +186,37 @@ func (c *MetricsCollector) SetApprovalsPending(n int64) {
 	c.approvalsPending.Store(n)
 }
 
+// MiddlewareWithPattern wraps an http.Handler to record request counts and latencies
+// using patternFn (when non-nil) to normalize route templates without coupling core/ops to a router framework.
+func (c *MetricsCollector) MiddlewareWithPattern(patternFn func(*http.Request) string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		if c == nil || next == nil {
+			return next
+		}
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			start := time.Now()
+			rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+			next.ServeHTTP(rec, r)
+
+			routePath := r.URL.Path
+			fn := patternFn
+			if fn == nil {
+				fn = c.routePattern
+			}
+			if fn != nil {
+				if pattern := fn(r); pattern != "" {
+					routePath = pattern
+				}
+			}
+			c.RecordHTTPRequest(r.Method, routePath, rec.status, time.Since(start))
+		})
+	}
+}
+
 // Middleware wraps an http.Handler to record request counts and latencies without breaking
 // streaming Flusher or WebSocket Hijacker upgrades.
 func (c *MetricsCollector) Middleware(next http.Handler) http.Handler {
-	if c == nil || next == nil {
-		return next
-	}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		start := time.Now()
-		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
-		next.ServeHTTP(rec, r)
-
-		routePath := r.URL.Path
-		if rctx := chi.RouteContext(r.Context()); rctx != nil {
-			if pattern := rctx.RoutePattern(); pattern != "" {
-				routePath = pattern
-			}
-		}
-		c.RecordHTTPRequest(r.Method, routePath, rec.status, time.Since(start))
-	})
+	return c.MiddlewareWithPattern(nil)(next)
 }
 
 // Handler returns an http.Handler serving Prometheus Text Exposition v0.0.4 metrics.

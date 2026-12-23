@@ -29,14 +29,14 @@ type keyCooldownState struct {
 }
 
 type providerHealthState struct {
-	ewmaLatencyMS     float64
-	consecutiveFails  int
-	recentSuccesses   int
-	recentFailures    int
-	recentRateLimits  int
-	windowStart       time.Time
-	circuitOpenUntil  time.Time
-	halfOpenInFlight  bool
+	ewmaLatencyMS    float64
+	consecutiveFails int
+	recentSuccesses  int
+	recentFailures   int
+	recentRateLimits int
+	windowStart      time.Time
+	circuitOpenUntil time.Time
+	halfOpenInFlight bool
 }
 
 // FailoverManager coordinates L1 multi-key pooling & cooldowns, L2 provider health scoring
@@ -663,6 +663,27 @@ func ApplyPIIGuard(body []byte, mode string) (outBody []byte, findings []PIIFind
 		return body, nil, nil, false, nil
 	}
 
+	redacted, findings, restoreMap, routeLocal, err := applyPIIGuardMap(payload, normMode)
+	if err != nil {
+		return nil, findings, nil, false, err
+	}
+	if !redacted {
+		return body, findings, restoreMap, routeLocal, nil
+	}
+	encoded, mErr := json.Marshal(payload)
+	if mErr != nil {
+		return body, findings, nil, false, mErr
+	}
+	return encoded, findings, restoreMap, false, nil
+}
+
+// applyPIIGuardMap scans and optionally redacts an already-decoded LLM JSON payload map in place.
+func applyPIIGuardMap(payload map[string]any, mode string) (redacted bool, findings []PIIFinding, restoreMap map[string]string, routeLocal bool, err error) {
+	normMode := normalizePIIPolicy(mode)
+	if normMode == PIIPolicyOff || payload == nil {
+		return false, nil, nil, false, nil
+	}
+
 	doRedact := normMode == PIIPolicyRedact
 	mergedRestore := make(map[string]string)
 
@@ -670,7 +691,7 @@ func ApplyPIIGuard(body []byte, mode string) (outBody []byte, findings []PIIFind
 	walk = func(v any) any {
 		switch typed := v.(type) {
 		case string:
-			redacted, f, rm := ScanAndRedactText(typed, doRedact)
+			redactedText, f, rm := ScanAndRedactText(typed, doRedact)
 			if len(f) > 0 {
 				findings = append(findings, f...)
 				for k, orig := range rm {
@@ -678,7 +699,7 @@ func ApplyPIIGuard(body []byte, mode string) (outBody []byte, findings []PIIFind
 				}
 			}
 			if doRedact {
-				return redacted
+				return redactedText
 			}
 			return typed
 		case []any:
@@ -703,24 +724,20 @@ func ApplyPIIGuard(body []byte, mode string) (outBody []byte, findings []PIIFind
 	walk(payload)
 
 	if len(findings) == 0 {
-		return body, nil, nil, false, nil
+		return false, nil, nil, false, nil
 	}
 
 	switch normMode {
 	case PIIPolicyBlock:
 		kinds := uniqueFindingKinds(findings)
-		return nil, findings, nil, false, NewGatewayError(ErrCodePIIBlocked, "request blocked by PII guard").
+		return false, findings, nil, false, NewGatewayError(ErrCodePIIBlocked, "request blocked by PII guard").
 			WithParams(map[string]any{"kinds": kinds, "count": len(findings)})
 	case PIIPolicyRouteLocal:
-		return body, findings, nil, true, nil
+		return false, findings, nil, true, nil
 	case PIIPolicyRedact:
-		encoded, mErr := json.Marshal(payload)
-		if mErr != nil {
-			return body, findings, nil, false, mErr
-		}
-		return encoded, findings, mergedRestore, false, nil
+		return true, findings, mergedRestore, false, nil
 	default:
-		return body, findings, nil, false, nil
+		return false, findings, nil, false, nil
 	}
 }
 

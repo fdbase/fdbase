@@ -197,11 +197,15 @@ describe("desktop-bridge browser degradation & desktop detection", () => {
     assert.equal(formatDesktopPathTail("/"), "/");
   });
 
-  it("enforces zero-trust invariant: desktop-bridge.ts never exposes addAllowedRoot", () => {
+  it("enforces zero-trust invariant: desktop-bridge.ts never exposes addAllowedRoot or base64 spoolMeetingAudio", () => {
     const bridgePath = path.resolve(__dirname, "../lib/desktop-bridge.ts");
     const src = fs.readFileSync(bridgePath, "utf8");
     assert.equal(/\baddAllowedRoot\b/.test(src), false);
+    assert.equal(/\bspoolMeetingAudio\b/.test(src), false);
     assert.match(src, /\bselectAllowedRoot\b/);
+    assert.match(src, /\bstartNativeRecording\b/);
+    assert.match(src, /\bstopNativeRecording\b/);
+    assert.match(src, /\bonRecordingLevel\b/);
     assert.match(src, /\bstartOIDCLogin\b/);
     assert.match(src, /\bredeemManualOidcCode\b/);
     assert.match(src, /\bopenDesktopPreferences\b/);

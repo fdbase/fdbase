@@ -1,7 +1,12 @@
 package manifest
 
 import (
+	"fmt"
+	"sort"
 	"strings"
+	"time"
+
+	"go.yaml.in/yaml/v3"
 )
 
 // SkillFrontmatter holds structured metadata extracted from the optional YAML
@@ -25,8 +30,8 @@ type SkillScanSummary struct {
 }
 
 // ParseSkillFrontmatter parses an optional leading YAML frontmatter block from a
-// SKILL.md document using zero external dependencies. It returns the parsed
-// metadata alongside the remaining Markdown body (with frontmatter stripped).
+// SKILL.md document using go.yaml.in/yaml/v3. It returns the parsed metadata
+// alongside the remaining Markdown body (with frontmatter stripped).
 func ParseSkillFrontmatter(content string) (SkillFrontmatter, string) {
 	normalized := strings.TrimPrefix(content, "\ufeff")
 	normalized = strings.ReplaceAll(normalized, "\r\n", "\n")
@@ -49,74 +54,44 @@ func ParseSkillFrontmatter(content string) (SkillFrontmatter, string) {
 		return SkillFrontmatter{}, strings.TrimSpace(normalized)
 	}
 
-	fmLines := lines[:closingIdx]
+	fmYAML := strings.Join(lines[:closingIdx], "\n")
 	body := strings.TrimSpace(strings.Join(lines[closingIdx+1:], "\n"))
 
+	var decoded map[string]any
+	if err := yaml.Unmarshal([]byte(fmYAML), &decoded); err != nil || len(decoded) == 0 {
+		return SkillFrontmatter{}, body
+	}
+
 	fm := SkillFrontmatter{
-		Raw: make(map[string]any),
+		Raw: make(map[string]any, len(decoded)),
 	}
 
-	var currentListKey string
-	var currentList []string
-
-	flushList := func() {
-		if currentListKey == "" {
-			return
-		}
-		if len(currentList) > 0 {
-			copied := append([]string(nil), currentList...)
-			assignFrontmatterList(&fm, currentListKey, copied)
-		}
-		currentListKey = ""
-		currentList = nil
+	// Process keys deterministically so canonical keys ("name", "description")
+	// take precedence over aliases ("title", "summary") regardless of map order.
+	keys := make([]string, 0, len(decoded))
+	for k := range decoded {
+		keys = append(keys, k)
 	}
+	sort.Strings(keys)
 
-	for _, rawLine := range fmLines {
-		trimmed := strings.TrimSpace(rawLine)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+	for _, rawKey := range keys {
+		key := strings.ToLower(strings.TrimSpace(rawKey))
+		val := decoded[rawKey]
+		if key == "" || val == nil {
 			continue
 		}
 
-		// YAML block sequence item: "  - item"
-		if strings.HasPrefix(trimmed, "- ") && currentListKey != "" {
-			item := unquoteYAMLScalar(strings.TrimSpace(strings.TrimPrefix(trimmed, "- ")))
-			if item != "" {
-				currentList = append(currentList, item)
-			}
+		if listItems, isList := yamlToStringSlice(val); isList {
+			assignFrontmatterList(&fm, key, listItems)
 			continue
 		}
-
-		// Key: value line
-		colonIdx := strings.IndexByte(rawLine, ':')
-		if colonIdx <= 0 {
+		if scalar, ok := yamlScalarToString(val); ok {
+			assignFrontmatterScalar(&fm, key, scalar)
 			continue
 		}
-		flushList()
-
-		key := strings.ToLower(strings.TrimSpace(rawLine[:colonIdx]))
-		valRaw := strings.TrimSpace(rawLine[colonIdx+1:])
-		if key == "" {
-			continue
-		}
-
-		if valRaw == "" {
-			// Potentially followed by indented "- item" lines.
-			currentListKey = key
-			continue
-		}
-
-		// Inline bracket list: [a, b, "c"]
-		if strings.HasPrefix(valRaw, "[") && strings.HasSuffix(valRaw, "]") {
-			inner := strings.TrimSpace(valRaw[1 : len(valRaw)-1])
-			items := parseInlineYAMLList(inner)
-			assignFrontmatterList(&fm, key, items)
-			continue
-		}
-
-		scalar := unquoteYAMLScalar(valRaw)
-		assignFrontmatterScalar(&fm, key, scalar)
+		// Preserve nested maps or structured YAML values verbatim in Raw.
+		fm.Raw[key] = val
 	}
-	flushList()
 
 	if len(fm.Raw) == 0 {
 		fm.Raw = nil
@@ -138,6 +113,7 @@ func ScanAndParseSkill(content string) SkillScanSummary {
 }
 
 func assignFrontmatterScalar(fm *SkillFrontmatter, key, val string) {
+	val = strings.TrimSpace(val)
 	if val == "" {
 		return
 	}
@@ -154,13 +130,13 @@ func assignFrontmatterScalar(fm *SkillFrontmatter, key, val string) {
 	case "version":
 		fm.Version = val
 	case "triggers", "trigger", "keywords":
-		items := splitCommaOrSpaceList(val)
+		items := splitCommaList(val)
 		if len(items) > 0 {
 			fm.Triggers = dedupeStrings(append(fm.Triggers, items...))
 			fm.Raw[key] = fm.Triggers
 		}
 	case "allowed_tools", "allowed-tools", "tools":
-		items := splitCommaOrSpaceList(val)
+		items := splitCommaList(val)
 		if len(items) > 0 {
 			fm.AllowedTools = dedupeStrings(append(fm.AllowedTools, items...))
 			fm.Raw[key] = fm.AllowedTools
@@ -182,45 +158,42 @@ func assignFrontmatterList(fm *SkillFrontmatter, key string, items []string) {
 	}
 }
 
-func parseInlineYAMLList(inner string) []string {
-	if strings.TrimSpace(inner) == "" {
-		return nil
+func yamlToStringSlice(v any) ([]string, bool) {
+	slice, ok := v.([]any)
+	if !ok {
+		return nil, false
 	}
-	parts := strings.Split(inner, ",")
-	out := make([]string, 0, len(parts))
-	for _, p := range parts {
-		v := unquoteYAMLScalar(strings.TrimSpace(p))
-		if v != "" {
-			out = append(out, v)
+	out := make([]string, 0, len(slice))
+	for _, elem := range slice {
+		if s, ok := yamlScalarToString(elem); ok && strings.TrimSpace(s) != "" {
+			out = append(out, strings.TrimSpace(s))
 		}
 	}
-	return out
+	return out, true
 }
 
-func splitCommaOrSpaceList(val string) []string {
+func yamlScalarToString(v any) (string, bool) {
+	switch t := v.(type) {
+	case string:
+		return strings.TrimSpace(t), true
+	case int, int64, uint64, float64, bool:
+		return fmt.Sprint(t), true
+	case time.Time:
+		return t.Format(time.RFC3339), true
+	default:
+		return "", false
+	}
+}
+
+func splitCommaList(val string) []string {
 	parts := strings.Split(val, ",")
 	out := make([]string, 0, len(parts))
 	for _, p := range parts {
-		item := unquoteYAMLScalar(strings.TrimSpace(p))
-		if item != "" {
+		if item := strings.TrimSpace(p); item != "" {
 			out = append(out, item)
 		}
 	}
 	return out
-}
-
-func unquoteYAMLScalar(s string) string {
-	s = strings.TrimSpace(s)
-	if len(s) >= 2 {
-		if (s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '\'' && s[len(s)-1] == '\'') {
-			return strings.TrimSpace(s[1 : len(s)-1])
-		}
-	}
-	// Strip unquoted trailing inline YAML comments ("value # comment").
-	if idx := strings.Index(s, " #"); idx > 0 {
-		s = strings.TrimSpace(s[:idx])
-	}
-	return s
 }
 
 func dedupeStrings(in []string) []string {

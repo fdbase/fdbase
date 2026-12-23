@@ -3,13 +3,11 @@ package kb
 import (
 	"archive/zip"
 	"bytes"
-	"compress/zlib"
 	"context"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/xml"
+	"errors"
 	"fmt"
-	stdhtml "html"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -20,14 +18,24 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"unicode/utf16"
+	"unicode"
 	"unicode/utf8"
+
+	htmltomarkdown "github.com/JohannesKaufmann/html-to-markdown/v2"
+	"github.com/JohannesKaufmann/html-to-markdown/v2/converter"
+	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/base"
+	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/commonmark"
+	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/table"
+	"github.com/dslipak/pdf"
 )
 
 const (
 	pdfScannedCharsPerPageThreshold = 30.0
-	maxPDFStreamDecodedBytes        = 8 << 20 // 8 MiB per stream safety cap
-	maxPDFPagesScan                 = 1000
+	maxPDFTier0Bytes                = 50 << 20 // 50 MiB safety cap for Tier-0 PDF probe
+	maxPDFTier0Pages                = 200      // Hard page cap for Tier-0 PDF probe
+	pdfGarbledBadRuneRatioThreshold = 0.15     // >=15% replacement/PUA/control/mojibake runes
+	pdfReadableRuneRatioThreshold   = 0.60     // <60% meaningful readable runes
+	pdfMinRunesForGarbleCheck       = 10
 )
 
 // openSafeZipArchive opens a ZIP archive (DOCX/PPTX) and enforces strict Zip-Bomb guardrails:
@@ -145,19 +153,19 @@ func extractDOCXIR(ctx context.Context, req ParseRequest, profileHash string) (*
 
 	dec := xml.NewDecoder(bytes.NewReader(xmlBytes))
 	var (
-		headingStack  []string
-		blockSeq      int
-		inTable       bool
-		tableRows     [][]string
-		inRow         bool
-		curRow        []string
-		inCell        bool
-		curCell       strings.Builder
-		inPara        bool
-		curPara       strings.Builder
-		curParaStyle  string
-		inText        bool
-		totalChars    int
+		headingStack []string
+		blockSeq     int
+		inTable      bool
+		tableRows    [][]string
+		inRow        bool
+		curRow       []string
+		inCell       bool
+		curCell      strings.Builder
+		inPara       bool
+		curPara      strings.Builder
+		curParaStyle string
+		inText       bool
+		totalChars   int
 	)
 
 	addBlock := func(bType, md string) {
@@ -564,91 +572,28 @@ func extractDrawingMLContent(xmlBytes []byte) (paragraphs []string, tables [][][
 	return paragraphs, tables
 }
 
-var (
-	reHTMLScriptStyle = regexp.MustCompile(`(?is)<(script|style|noscript|svg|head)\b[^>]*>.*?</(script|style|noscript|svg|head)>`)
-	reHTMLComment     = regexp.MustCompile(`(?s)<!--.*?-->`)
-	reHTMLHeading     = regexp.MustCompile(`(?is)<h([1-6])\b[^>]*>(.*?)</h[1-6]>`)
-	reHTMLPreCode     = regexp.MustCompile(`(?is)<pre\b[^>]*>\s*(?:<code\b[^>]*>)?(.*?)(?:</code>)?\s*</pre>`)
-	reHTMLListItem    = regexp.MustCompile(`(?is)<li\b[^>]*>(.*?)</li>`)
-	reHTMLBlockBreak  = regexp.MustCompile(`(?i)</?(p|div|section|article|main|header|footer|aside|blockquote|tr|table|ul|ol|hr|br)\b[^>]*>`)
-	reHTMLCellBreak   = regexp.MustCompile(`(?i)</t[dh]>`)
-	reHTMLAnyTag      = regexp.MustCompile(`<[^>]+>`)
-	reMultiBlankLines = regexp.MustCompile(`\n{3,}`)
-)
-
-// extractHTMLToMarkdown converts raw HTML into clean Markdown using pure Go stdlib.
+// extractHTMLToMarkdown converts raw HTML into clean CommonMark + GFM table Markdown
+// using github.com/JohannesKaufmann/html-to-markdown/v2 (real HTML5 DOM parser).
 func extractHTMLToMarkdown(raw string) string {
-	s := reHTMLComment.ReplaceAllString(raw, "")
-	s = reHTMLScriptStyle.ReplaceAllString(s, "\n")
-
-	// Preserve pre/code blocks.
-	s = reHTMLPreCode.ReplaceAllStringFunc(s, func(m string) string {
-		sub := reHTMLPreCode.FindStringSubmatch(m)
-		if len(sub) < 2 {
-			return "\n"
-		}
-		code := stdhtml.UnescapeString(reHTMLAnyTag.ReplaceAllString(sub[1], ""))
-		code = strings.TrimSpace(code)
-		if code == "" {
-			return "\n"
-		}
-		return "\n\n```\n" + code + "\n```\n\n"
-	})
-
-	// Convert headings <h1>..<h6> -> #..######
-	s = reHTMLHeading.ReplaceAllStringFunc(s, func(m string) string {
-		sub := reHTMLHeading.FindStringSubmatch(m)
-		if len(sub) < 3 {
-			return "\n"
-		}
-		lvl, _ := strconv.Atoi(sub[1])
-		if lvl < 1 || lvl > 6 {
-			lvl = 2
-		}
-		txt := collapseInlineWhitespace(stdhtml.UnescapeString(reHTMLAnyTag.ReplaceAllString(sub[2], " ")))
-		if txt == "" {
-			return "\n"
-		}
-		return "\n\n" + strings.Repeat("#", lvl) + " " + txt + "\n\n"
-	})
-
-	// Convert list items.
-	s = reHTMLListItem.ReplaceAllStringFunc(s, func(m string) string {
-		sub := reHTMLListItem.FindStringSubmatch(m)
-		if len(sub) < 2 {
-			return "\n"
-		}
-		txt := collapseInlineWhitespace(stdhtml.UnescapeString(reHTMLAnyTag.ReplaceAllString(sub[1], " ")))
-		if txt == "" {
-			return "\n"
-		}
-		return "\n- " + txt + "\n"
-	})
-
-	s = reHTMLCellBreak.ReplaceAllString(s, " | ")
-	s = reHTMLBlockBreak.ReplaceAllString(s, "\n\n")
-	s = reHTMLAnyTag.ReplaceAllString(s, "")
-	s = stdhtml.UnescapeString(s)
-
-	lines := strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
-	cleaned := make([]string, 0, len(lines))
-	inCode := false
-	for _, line := range lines {
-		trim := strings.TrimSpace(line)
-		if strings.HasPrefix(trim, "```") {
-			inCode = !inCode
-			cleaned = append(cleaned, trim)
-			continue
-		}
-		if inCode {
-			cleaned = append(cleaned, line)
-		} else {
-			cleaned = append(cleaned, collapseInlineWhitespace(line))
-		}
+	if strings.TrimSpace(raw) == "" {
+		return ""
 	}
-	res := strings.Join(cleaned, "\n")
-	res = reMultiBlankLines.ReplaceAllString(res, "\n\n")
-	return strings.TrimSpace(res)
+	conv := converter.NewConverter(
+		converter.WithPlugins(
+			base.NewBasePlugin(),
+			commonmark.NewCommonmarkPlugin(),
+			table.NewTablePlugin(),
+		),
+	)
+	conv.Register.TagType("svg", converter.TagTypeRemove, converter.PriorityStandard)
+
+	if md, err := conv.ConvertString(raw); err == nil {
+		return strings.TrimSpace(md)
+	}
+	if md, err := htmltomarkdown.ConvertString(raw); err == nil {
+		return strings.TrimSpace(md)
+	}
+	return ""
 }
 
 func extractHTMLIR(req ParseRequest, profileHash string) *CanonicalIR {
@@ -795,15 +740,12 @@ func decodeTransferEncoding(raw []byte, enc string) string {
 	return string(raw)
 }
 
-var (
-	rePDFEncrypt   = regexp.MustCompile(`/Encrypt\b`)
-	rePDFPageObj   = regexp.MustCompile(`/Type\s*/Page\b`)
-	rePDFStream    = regexp.MustCompile(`(?s)stream\r?\n(.*?)\r?\nendstream`)
-	rePDFBTET      = regexp.MustCompile(`(?s)\bBT\b(.*?)\bET\b`)
-)
+var rePDFEncrypt = regexp.MustCompile(`/Encrypt\b`)
 
-// extractPDFIR performs pure-Go (CGO_ENABLED=0) digital PDF text extraction with
-// automatic scanned-page detection (chars/page < 30 -> needs_ocr=true, status=partial).
+// extractPDFIR runs a pure-Go (CGO_ENABLED=0) Tier-0 lightweight text & scanned-document probe
+// backed by github.com/dslipak/pdf with panic recovery, strict size/page limits, scanned-page
+// detection (<30 chars/page), and CJK garbled/low-readability detection that flags documents
+// for external kreuzberg / docling-serve refinement (NeedsOCR=true + QualityFlags).
 func extractPDFIR(ctx context.Context, req ParseRequest, profileHash string) (*CanonicalIR, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
@@ -817,11 +759,6 @@ func extractPDFIR(ctx context.Context, req ParseRequest, profileHash string) (*C
 		return nil, false, fmt.Errorf("kb: invalid PDF header")
 	}
 
-	pageCount := len(rePDFPageObj.FindAllIndex(data, maxPDFPagesScan))
-	if pageCount <= 0 {
-		pageCount = 1
-	}
-
 	ir := &CanonicalIR{
 		Version: CanonicalIRVersion,
 		DocMeta: IRDocMeta{
@@ -831,61 +768,84 @@ func extractPDFIR(ctx context.Context, req ParseRequest, profileHash string) (*C
 			Tier:        RefineryTier0Builtin,
 			Engine:      "builtin:pdf",
 			ProfileHash: profileHash,
-			PageCount:   pageCount,
+			PageCount:   1,
 		},
-		Pages:  make([]IRPage, 0, pageCount),
+		Pages:  []IRPage{},
 		Blocks: []IRBlock{},
+	}
+
+	if len(data) > maxPDFTier0Bytes {
+		ir.DocMeta.NeedsOCR = true
+		ir.DocMeta.QualityFlags = append(ir.DocMeta.QualityFlags, "pdf_size_limit_exceeded", "needs_external_refinery")
+		ir.DocMeta.Warnings = append(ir.DocMeta.Warnings,
+			fmt.Sprintf("PDF size %d bytes exceeds Tier-0 probe limit (%d bytes); route to external kreuzberg/docling-serve refinery",
+				len(data), maxPDFTier0Bytes))
+		return ir, false, nil
 	}
 
 	if rePDFEncrypt.Match(data) {
 		ir.DocMeta.NeedsOCR = true
-		ir.DocMeta.QualityFlags = append(ir.DocMeta.QualityFlags, "encrypted_pdf")
-		ir.DocMeta.Warnings = append(ir.DocMeta.Warnings, "PDF is encrypted; built-in extractor cannot decrypt streams")
+		ir.DocMeta.QualityFlags = append(ir.DocMeta.QualityFlags, "encrypted_pdf", "needs_external_refinery")
+		ir.DocMeta.Warnings = append(ir.DocMeta.Warnings,
+			"PDF is encrypted; Tier-0 probe cannot decrypt streams; configure external kreuzberg/docling-serve refinery")
 		return ir, false, nil
 	}
 
-	var pageTexts []string
-	streamMatches := rePDFStream.FindAllSubmatch(data, -1)
-	for _, sm := range streamMatches {
+	reader, openErr, panicked := openPDFReaderSafe(data)
+	if panicked {
+		ir.DocMeta.NeedsOCR = true
+		ir.DocMeta.QualityFlags = append(ir.DocMeta.QualityFlags, "pdf_parse_recovered", "needs_external_refinery")
+		ir.DocMeta.Warnings = append(ir.DocMeta.Warnings,
+			"Malformed PDF caused parser panic (safely recovered); route to external kreuzberg/docling-serve refinery")
+		return ir, false, nil
+	}
+	if openErr != nil {
+		if errors.Is(openErr, pdf.ErrInvalidPassword) {
+			ir.DocMeta.NeedsOCR = true
+			ir.DocMeta.QualityFlags = append(ir.DocMeta.QualityFlags, "encrypted_pdf", "needs_external_refinery")
+			ir.DocMeta.Warnings = append(ir.DocMeta.Warnings,
+				"PDF is encrypted; configure external kreuzberg/docling-serve refinery")
+			return ir, false, nil
+		}
+		ir.DocMeta.NeedsOCR = true
+		ir.DocMeta.QualityFlags = append(ir.DocMeta.QualityFlags, "pdf_parse_failed", "needs_external_refinery")
+		ir.DocMeta.Warnings = append(ir.DocMeta.Warnings,
+			fmt.Sprintf("Tier-0 PDF probe could not parse document (%v); route to external kreuzberg/docling-serve refinery", openErr))
+		return ir, false, nil
+	}
+
+	numPages := reader.NumPage()
+	if numPages <= 0 {
+		ir.DocMeta.NeedsOCR = true
+		ir.DocMeta.QualityFlags = append(ir.DocMeta.QualityFlags, "scanned_or_low_text_density", "needs_external_refinery")
+		ir.DocMeta.Warnings = append(ir.DocMeta.Warnings,
+			"PDF contains no readable pages in Tier-0 probe; route to external kreuzberg/docling-serve refinery")
+		return ir, false, nil
+	}
+
+	ir.DocMeta.PageCount = numPages
+	pagesToScan := numPages
+	pageLimitExceeded := false
+	if pagesToScan > maxPDFTier0Pages {
+		pagesToScan = maxPDFTier0Pages
+		pageLimitExceeded = true
+	}
+
+	ir.Pages = make([]IRPage, 0, pagesToScan)
+	totalRunes := 0
+	blockSeq := 0
+	var allText strings.Builder
+	pagePanicked := false
+
+	for pageNo := 1; pageNo <= pagesToScan; pageNo++ {
 		if err := ctx.Err(); err != nil {
 			return nil, false, err
 		}
-		if len(sm) < 2 {
-			continue
+		txt, _, pPanic := extractPDFPageTextSafe(reader, pageNo)
+		if pPanic {
+			pagePanicked = true
 		}
-		rawStream := sm[1]
-		decoded := rawStream
-		if zr, zErr := zlib.NewReader(bytes.NewReader(rawStream)); zErr == nil {
-			if out, rErr := io.ReadAll(io.LimitReader(zr, maxPDFStreamDecodedBytes)); rErr == nil && len(out) > 0 {
-				decoded = out
-			}
-			_ = zr.Close()
-		}
-		if txt := extractPDFContentStreamText(decoded); txt != "" {
-			pageTexts = append(pageTexts, txt)
-		}
-	}
-
-	// Also check inline BT...ET blocks outside explicit stream wrappers (minimal PDFs).
-	if len(pageTexts) == 0 {
-		if txt := extractPDFContentStreamText(data); txt != "" {
-			pageTexts = append(pageTexts, txt)
-		}
-	}
-
-	if len(pageTexts) > pageCount {
-		pageCount = len(pageTexts)
-		ir.DocMeta.PageCount = pageCount
-	}
-
-	totalRunes := 0
-	blockSeq := 0
-	for pIdx := 0; pIdx < pageCount; pIdx++ {
-		pageNo := pIdx + 1
-		txt := ""
-		if pIdx < len(pageTexts) {
-			txt = strings.TrimSpace(pageTexts[pIdx])
-		}
+		txt = strings.TrimSpace(txt)
 		rc := utf8.RuneCountInString(txt)
 		totalRunes += rc
 		pageNeedsOCR := float64(rc) < pdfScannedCharsPerPageThreshold
@@ -895,6 +855,10 @@ func extractPDFIR(ctx context.Context, req ParseRequest, profileHash string) (*C
 			NeedsOCR:  pageNeedsOCR,
 		})
 		if txt != "" {
+			if allText.Len() > 0 {
+				allText.WriteByte('\n')
+			}
+			allText.WriteString(txt)
 			blockSeq++
 			ir.Blocks = append(ir.Blocks, IRBlock{
 				ID:          fmt.Sprintf("b%04d", blockSeq),
@@ -909,177 +873,106 @@ func extractPDFIR(ctx context.Context, req ParseRequest, profileHash string) (*C
 		}
 	}
 
-	charsPerPage := float64(totalRunes) / float64(max(1, pageCount))
+	if pageLimitExceeded {
+		ir.DocMeta.NeedsOCR = true
+		ir.DocMeta.QualityFlags = append(ir.DocMeta.QualityFlags, "pdf_page_limit_exceeded", "needs_external_refinery")
+		ir.DocMeta.Warnings = append(ir.DocMeta.Warnings,
+			fmt.Sprintf("PDF has %d pages exceeding Tier-0 probe cap (%d); route to external kreuzberg/docling-serve refinery for full indexing",
+				numPages, maxPDFTier0Pages))
+	}
+	if pagePanicked {
+		ir.DocMeta.NeedsOCR = true
+		ir.DocMeta.QualityFlags = append(ir.DocMeta.QualityFlags, "pdf_parse_recovered", "needs_external_refinery")
+		ir.DocMeta.Warnings = append(ir.DocMeta.Warnings,
+			"One or more PDF pages triggered parser panic (safely recovered); route to external kreuzberg/docling-serve refinery")
+	}
+
+	charsPerPage := float64(totalRunes) / float64(max(1, pagesToScan))
 	if charsPerPage < pdfScannedCharsPerPageThreshold {
 		ir.DocMeta.NeedsOCR = true
-		ir.DocMeta.QualityFlags = append(ir.DocMeta.QualityFlags, "scanned_or_low_text_density")
+		ir.DocMeta.QualityFlags = append(ir.DocMeta.QualityFlags, "scanned_or_low_text_density", "needs_external_refinery")
 		ir.DocMeta.Warnings = append(ir.DocMeta.Warnings,
-			fmt.Sprintf("PDF appears to be scanned or low text density (%.1f chars/page < %.0f); configure external Refinery/OCR sidecar for full extraction",
+			fmt.Sprintf("PDF appears to be scanned or low text density (%.1f chars/page < %.0f); configure external kreuzberg/docling-serve refinery for full extraction",
 				charsPerPage, pdfScannedCharsPerPageThreshold))
+	}
+
+	garbled, badRatio, readableRatio := detectPDFTextGarbledOrUnreadable(allText.String())
+	if garbled {
+		ir.DocMeta.NeedsOCR = true
+		ir.DocMeta.QualityFlags = append(ir.DocMeta.QualityFlags, "cjk_garbled_or_low_readability", "needs_external_refinery")
+		ir.DocMeta.Warnings = append(ir.DocMeta.Warnings,
+			fmt.Sprintf("PDF text appears garbled or low readability (bad=%.0f%%, readable=%.0f%%); route to external kreuzberg/docling-serve refinery",
+				badRatio*100, readableRatio*100))
+		// Avoid polluting KB chunks with unreadable CJK/CID mojibake.
+		ir.Blocks = nil
+		return ir, false, nil
 	}
 
 	hasText := totalRunes > 0
 	return ir, hasText, nil
 }
 
-func extractPDFContentStreamText(content []byte) string {
-	btMatches := rePDFBTET.FindAllSubmatch(content, -1)
-	if len(btMatches) == 0 {
-		return ""
-	}
-	var lines []string
-	for _, m := range btMatches {
-		if len(m) < 2 {
-			continue
+func openPDFReaderSafe(data []byte) (reader *pdf.Reader, err error, panicked bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			reader = nil
+			err = fmt.Errorf("pdf reader panic: %v", r)
+			panicked = true
 		}
-		block := m[1]
-		var line strings.Builder
-		i := 0
-		for i < len(block) {
-			switch block[i] {
-			case '(':
-				str, next := readPDFLiteralString(block, i)
-				if str != "" {
-					line.WriteString(str)
-				}
-				i = next
-			case '<':
-				if i+1 < len(block) && block[i+1] == '<' {
-					i += 2
-					continue
-				}
-				str, next := readPDFHexString(block, i)
-				if str != "" {
-					line.WriteString(str)
-				}
-				i = next
-			case 'T':
-				if i+1 < len(block) && (block[i+1] == 'd' || block[i+1] == 'D' || block[i+1] == '*') {
-					if line.Len() > 0 && !strings.HasSuffix(line.String(), "\n") {
-						line.WriteByte('\n')
-					}
-					i += 2
-					continue
-				}
-				i++
-			default:
-				i++
-			}
-		}
-		if cleaned := strings.TrimSpace(line.String()); cleaned != "" {
-			lines = append(lines, cleaned)
-		}
-	}
-	return strings.TrimSpace(strings.Join(lines, "\n"))
+	}()
+	reader, err = pdf.NewReader(bytes.NewReader(data), int64(len(data)))
+	return reader, err, false
 }
 
-func readPDFLiteralString(b []byte, start int) (string, int) {
-	if start >= len(b) || b[start] != '(' {
-		return "", start + 1
+func extractPDFPageTextSafe(reader *pdf.Reader, pageNo int) (text string, err error, panicked bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			text = ""
+			err = fmt.Errorf("pdf page %d panic: %v", pageNo, r)
+			panicked = true
+		}
+	}()
+	p := reader.Page(pageNo)
+	if p.V.IsNull() {
+		return "", nil, false
 	}
-	var out []byte
-	depth := 1
-	i := start + 1
-	for i < len(b) && depth > 0 {
-		ch := b[i]
-		if ch == '\\' && i+1 < len(b) {
-			next := b[i+1]
-			switch next {
-			case 'n':
-				out = append(out, '\n')
-			case 'r':
-				out = append(out, '\r')
-			case 't':
-				out = append(out, '\t')
-			case 'b':
-				out = append(out, '\b')
-			case 'f':
-				out = append(out, '\f')
-			case '(', ')', '\\':
-				out = append(out, next)
-			default:
-				if next >= '0' && next <= '7' {
-					val := int(next - '0')
-					consumed := 2
-					for k := 0; k < 2 && i+consumed < len(b); k++ {
-						d := b[i+consumed]
-						if d < '0' || d > '7' {
-							break
-						}
-						val = val*8 + int(d-'0')
-						consumed++
-					}
-					out = append(out, byte(val))
-					i += consumed
-					continue
-				}
-				out = append(out, next)
-			}
-			i += 2
-			continue
-		}
-		if ch == '(' {
-			depth++
-			out = append(out, ch)
-			i++
-			continue
-		}
-		if ch == ')' {
-			depth--
-			if depth > 0 {
-				out = append(out, ch)
-			}
-			i++
-			continue
-		}
-		out = append(out, ch)
-		i++
-	}
-	return decodePDFStringBytes(out), i
+	text, err = p.GetPlainText(nil)
+	return text, err, false
 }
 
-func readPDFHexString(b []byte, start int) (string, int) {
-	if start >= len(b) || b[start] != '<' {
-		return "", start + 1
-	}
-	end := bytes.IndexByte(b[start+1:], '>')
-	if end < 0 {
-		return "", len(b)
-	}
-	rawHex := strings.Map(func(r rune) rune {
-		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F') {
-			return r
+// detectPDFTextGarbledOrUnreadable checks whether extracted PDF text contains high ratios of
+// replacement characters, Private Use Area glyphs, control/mojibake bytes (common when CJK
+// CID fonts lack ToUnicode CMaps in pure-Go PDF extraction), or low readable character density.
+func detectPDFTextGarbledOrUnreadable(text string) (garbled bool, badRatio, readableRatio float64) {
+	var nonSpace, bad, meaningful int
+	for _, r := range text {
+		if unicode.IsSpace(r) {
+			continue
 		}
-		return -1
-	}, string(b[start+1:start+1+end]))
-	if len(rawHex)%2 == 1 {
-		rawHex += "0"
-	}
-	decoded, err := hex.DecodeString(rawHex)
-	if err != nil {
-		return "", start + end + 2
-	}
-	return decodePDFStringBytes(decoded), start + end + 2
-}
+		nonSpace++
 
-func decodePDFStringBytes(b []byte) string {
-	if len(b) >= 2 && b[0] == 0xFE && b[1] == 0xFF {
-		u16 := make([]uint16, 0, (len(b)-2)/2)
-		for i := 2; i+1 < len(b); i += 2 {
-			u16 = append(u16, uint16(b[i])<<8|uint16(b[i+1]))
+		isPUA := (r >= 0xE000 && r <= 0xF8FF) || (r >= 0xF0000 && r <= 0xFFFFD) || (r >= 0x100000 && r <= 0x10FFFD)
+		isControl := (r < 0x20 && r != '\n' && r != '\r' && r != '\t') || (r >= 0x7F && r <= 0x9F)
+		isMojibakeBlock := r >= 0x0080 && r <= 0x00BF
+		if r == utf8.RuneError || isPUA || isControl || isMojibakeBlock {
+			bad++
+			continue
 		}
-		return string(utf16.Decode(u16))
-	}
-	if utf8.Valid(b) {
-		return string(b)
-	}
-	var sb strings.Builder
-	for _, c := range b {
-		if c >= 32 || c == '\n' || c == '\t' {
-			sb.WriteRune(rune(c))
+
+		isASCIIPrintable := r >= 0x21 && r <= 0x7E
+		isCJK := unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul) ||
+			(r >= 0x3000 && r <= 0x303F) || (r >= 0xFF00 && r <= 0xFFEF)
+		if isASCIIPrintable || isCJK || unicode.IsLetter(r) || unicode.IsDigit(r) {
+			meaningful++
 		}
 	}
-	return sb.String()
+	if nonSpace < pdfMinRunesForGarbleCheck {
+		return false, 0, 1.0
+	}
+	badRatio = float64(bad) / float64(nonSpace)
+	readableRatio = float64(meaningful) / float64(nonSpace)
+	garbled = badRatio >= pdfGarbledBadRuneRatioThreshold || readableRatio < pdfReadableRuneRatioThreshold
+	return garbled, badRatio, readableRatio
 }
 
 func renderRowsToMarkdownTable(rows [][]string) string {

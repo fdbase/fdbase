@@ -7,7 +7,6 @@ import (
 	"crypto/md5"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -16,11 +15,17 @@ import (
 	"net/netip"
 	"net/url"
 	"path"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awsmiddleware "github.com/aws/aws-sdk-go-v2/aws/middleware"
+	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 
 	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
 )
@@ -151,10 +156,7 @@ func validateEndpointURL(rawURL string, opts endpointSSRFOptions) (*url.URL, err
 	return parsed, nil
 }
 
-func newSSRFSafeHTTPClient(timeout time.Duration, opts endpointSSRFOptions) *http.Client {
-	if timeout <= 0 {
-		timeout = 30 * time.Second
-	}
+func newSSRFSafeTransport(opts endpointSSRFOptions) *http.Transport {
 	policy := opts.toNetsecPolicy()
 	tr := netsec.NewSafeTransport(policy)
 	tr.MaxIdleConns = 32
@@ -167,9 +169,16 @@ func newSSRFSafeHTTPClient(timeout time.Duration, opts endpointSSRFOptions) *htt
 		}
 		return conn, err
 	}
+	return tr
+}
+
+func newSSRFSafeHTTPClient(timeout time.Duration, opts endpointSSRFOptions) *http.Client {
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
 	return &http.Client{
 		Timeout:   timeout,
-		Transport: tr,
+		Transport: newSSRFSafeTransport(opts),
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {
 				return errors.New("cloudassets: stopped after 5 redirects")
@@ -183,7 +192,7 @@ func newSSRFSafeHTTPClient(timeout time.Duration, opts endpointSSRFOptions) *htt
 }
 
 // ============================================================================
-// Pure Go S3 / RustFS / SeaweedFS / MinIO SigV4 Adapter
+// AWS SDK Go v2 S3 / RustFS / SeaweedFS / MinIO / R2 / COS / OSS Adapter
 // ============================================================================
 
 const (
@@ -191,7 +200,7 @@ const (
 	s3ServiceName      = "s3"
 )
 
-// S3Config configures the pure Go S3/MinIO/RustFS/SeaweedFS SigV4 adapter.
+// S3Config configures the S3-compatible ProviderAdapter backed by aws-sdk-go-v2/service/s3.
 type S3Config struct {
 	Endpoint        string           `json:"endpoint"`
 	Region          string           `json:"region,omitempty"`
@@ -221,13 +230,15 @@ type s3UploadSession struct {
 	buf        []byte
 }
 
-// S3Adapter implements ProviderAdapter and ConnectionTester using pure Go AWS Signature Version 4.
-// Compatible with AWS S3, RustFS, MinIO, SeaweedFS, and Cloudflare R2.
+// S3Adapter implements ProviderAdapter and ConnectionTester using aws-sdk-go-v2/service/s3
+// with static credentials and an SSRF-safe netsec HTTPClient.
+// Compatible with AWS S3, RustFS, MinIO, SeaweedFS, Cloudflare R2, Tencent COS, and Aliyun OSS.
 type S3Adapter struct {
 	cfg          S3Config
 	baseURL      *url.URL
 	usePathStyle bool
 	httpClient   *http.Client
+	s3Client     *s3.Client
 	nowFn        func() time.Time
 
 	mu       sync.Mutex
@@ -272,11 +283,24 @@ func NewS3Adapter(cfg S3Config) (*S3Adapter, error) {
 		nowFn = func() time.Time { return time.Now().UTC() }
 	}
 
+	baseEndpoint := strings.TrimRight(parsedURL.String(), "/")
+	s3Client := s3.New(s3.Options{
+		Region:                     cfg.Region,
+		BaseEndpoint:               aws.String(baseEndpoint),
+		UsePathStyle:               usePathStyle,
+		Credentials:                credentials.NewStaticCredentialsProvider(cfg.AccessKeyID, cfg.SecretAccessKey, cfg.SessionToken),
+		HTTPClient:                 client,
+		RetryMaxAttempts:           1,
+		RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired,
+		ResponseChecksumValidation: aws.ResponseChecksumValidationWhenRequired,
+	})
+
 	return &S3Adapter{
 		cfg:          cfg,
 		baseURL:      parsedURL,
 		usePathStyle: usePathStyle,
 		httpClient:   client,
+		s3Client:     s3Client,
 		nowFn:        nowFn,
 		sessions:     make(map[string]*s3UploadSession),
 	}, nil
@@ -300,34 +324,12 @@ func (a *S3Adapter) TestConnection(ctx context.Context, rootRef string) (*Connec
 		}, err
 	}
 
-	targetURL, err := a.buildObjectURL(bucket, "", nil)
-	if err != nil {
-		return nil, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodHead, targetURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	a.signRequest(req, nil)
-
-	resp, err := a.httpClient.Do(req)
+	_, err = a.s3Client.HeadBucket(ctx, &s3.HeadBucketInput{
+		Bucket: aws.String(bucket),
+	})
 	latency := time.Since(started).Milliseconds()
 	checkedAt := time.Now().UTC()
-	if err != nil {
-		return &ConnectionTestResult{
-			Provider:  ProviderS3,
-			OK:        false,
-			LatencyMS: latency,
-			Endpoint:  sanitizeEndpoint(a.baseURL),
-			Message:   fmt.Sprintf("s3 head bucket request failed: %v", err),
-			CheckedAt: checkedAt,
-		}, err
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-
-	switch {
-	case resp.StatusCode >= 200 && resp.StatusCode < 300:
+	if err == nil {
 		return &ConnectionTestResult{
 			Provider:  ProviderS3,
 			OK:        true,
@@ -336,131 +338,67 @@ func (a *S3Adapter) TestConnection(ctx context.Context, rootRef string) (*Connec
 			Message:   fmt.Sprintf("connected to s3 bucket %q", bucket),
 			CheckedAt: checkedAt,
 		}, nil
-	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		err := fmt.Errorf("%w: s3 bucket %q returned HTTP %d", ErrAuthFailed, bucket, resp.StatusCode)
-		return &ConnectionTestResult{
-			Provider:  ProviderS3,
-			OK:        false,
-			LatencyMS: latency,
-			Endpoint:  sanitizeEndpoint(a.baseURL),
-			Message:   err.Error(),
-			CheckedAt: checkedAt,
-		}, err
-	case resp.StatusCode == http.StatusNotFound:
-		err := fmt.Errorf("%w: s3 bucket %q not found", ErrNotFound, bucket)
-		return &ConnectionTestResult{
-			Provider:  ProviderS3,
-			OK:        false,
-			LatencyMS: latency,
-			Endpoint:  sanitizeEndpoint(a.baseURL),
-			Message:   err.Error(),
-			CheckedAt: checkedAt,
-		}, err
-	default:
-		err := fmt.Errorf("cloudassets: s3 head bucket returned HTTP %d", resp.StatusCode)
-		return &ConnectionTestResult{
-			Provider:  ProviderS3,
-			OK:        false,
-			LatencyMS: latency,
-			Endpoint:  sanitizeEndpoint(a.baseURL),
-			Message:   err.Error(),
-			CheckedAt: checkedAt,
-		}, err
 	}
+
+	mappedErr := mapS3Error("s3 head bucket", bucket, err)
+	return &ConnectionTestResult{
+		Provider:  ProviderS3,
+		OK:        false,
+		LatencyMS: latency,
+		Endpoint:  sanitizeEndpoint(a.baseURL),
+		Message:   mappedErr.Error(),
+		CheckedAt: checkedAt,
+	}, mappedErr
 }
 
-type s3ListBucketResult struct {
-	XMLName               xml.Name       `xml:"ListBucketResult"`
-	Name                  string         `xml:"Name"`
-	Prefix                string         `xml:"Prefix"`
-	KeyCount              int            `xml:"KeyCount"`
-	IsTruncated           bool           `xml:"IsTruncated"`
-	NextContinuationToken string         `xml:"NextContinuationToken"`
-	Contents              []s3ObjectItem `xml:"Contents"`
-}
-
-type s3ObjectItem struct {
-	Key          string `xml:"Key"`
-	LastModified string `xml:"LastModified"`
-	ETag         string `xml:"ETag"`
-	Size         int64  `xml:"Size"`
-}
-
-// ListDelta lists objects via S3 ListObjectsV2 (`GET /<bucket>?list-type=2&prefix=...`)
-// with continuation-token pagination support.
+// ListDelta lists objects via S3 ListObjectsV2 with continuation-token pagination support.
 func (a *S3Adapter) ListDelta(ctx context.Context, rootRef string, cursor map[string]any) (DeltaPage, error) {
 	bucket, prefix, err := a.resolveBucketAndPrefix(rootRef)
 	if err != nil {
 		return DeltaPage{}, err
 	}
 
-	q := url.Values{}
-	q.Set("list-type", "2")
-	q.Set("max-keys", "1000")
+	input := &s3.ListObjectsV2Input{
+		Bucket:  aws.String(bucket),
+		MaxKeys: aws.Int32(1000),
+	}
 	if prefix != "" {
-		q.Set("prefix", prefix)
+		input.Prefix = aws.String(prefix)
 	}
 	if cursor != nil {
 		if token := strings.TrimSpace(stringFromMap(cursor, "continuation_token")); token != "" {
-			q.Set("continuation-token", token)
+			input.ContinuationToken = aws.String(token)
 		}
 	}
 
-	targetURL, err := a.buildObjectURL(bucket, "", q)
+	out, err := a.s3Client.ListObjectsV2(ctx, input)
 	if err != nil {
-		return DeltaPage{}, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
-	if err != nil {
-		return DeltaPage{}, err
-	}
-	a.signRequest(req, nil)
-
-	resp, err := a.httpClient.Do(req)
-	if err != nil {
-		return DeltaPage{}, fmt.Errorf("cloudassets: s3 list objects: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 16*1024*1024))
-	if err != nil {
-		return DeltaPage{}, fmt.Errorf("cloudassets: s3 read list response: %w", err)
-	}
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return DeltaPage{}, fmt.Errorf("%w: s3 list returned HTTP %d", ErrAuthFailed, resp.StatusCode)
-	}
-	if resp.StatusCode == http.StatusNotFound {
-		return DeltaPage{}, fmt.Errorf("%w: s3 bucket %q", ErrNotFound, bucket)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return DeltaPage{}, fmt.Errorf("cloudassets: s3 list returned HTTP %d", resp.StatusCode)
+		return DeltaPage{}, mapS3Error("s3 list", bucket, err)
 	}
 
-	var parsed s3ListBucketResult
-	if err := xml.Unmarshal(body, &parsed); err != nil {
-		return DeltaPage{}, fmt.Errorf("cloudassets: s3 parse ListBucketResult XML: %w", err)
-	}
-
-	items := make([]RemoteItem, 0, len(parsed.Contents))
+	items := make([]RemoteItem, 0, len(out.Contents))
 	var maxMod time.Time
-	for _, obj := range parsed.Contents {
-		key := obj.Key
+	for _, obj := range out.Contents {
+		key := aws.ToString(obj.Key)
 		isDir := strings.HasSuffix(key, "/")
 		rel := strings.TrimPrefix(key, prefix)
 		rel = strings.TrimPrefix(rel, "/")
 		if rel == "" && isDir {
 			continue
 		}
-		modTime := parseRemoteTime(obj.LastModified)
-		if modTime.After(maxMod) {
-			maxMod = modTime
+		var modTime time.Time
+		if obj.LastModified != nil {
+			modTime = obj.LastModified.UTC()
+			if modTime.After(maxMod) {
+				maxMod = modTime
+			}
 		}
-		etag := cleanETag(obj.ETag)
+		etag := cleanETag(aws.ToString(obj.ETag))
 		items = append(items, RemoteItem{
 			ExternalID:  key,
 			ExternalRev: etag,
 			RelPath:     strings.TrimSuffix(rel, "/"),
-			SizeBytes:   obj.Size,
+			SizeBytes:   aws.ToInt64(obj.Size),
 			IsDir:       isDir,
 			ModifiedAt:  modTime,
 			Metadata: map[string]any{
@@ -478,9 +416,10 @@ func (a *S3Adapter) ListDelta(ctx context.Context, rootRef string, cursor map[st
 	if !maxMod.IsZero() {
 		nextCursor["max_last_modified"] = maxMod.UTC().Format(time.RFC3339Nano)
 	}
-	hasMore := parsed.IsTruncated && strings.TrimSpace(parsed.NextContinuationToken) != ""
+	nextToken := strings.TrimSpace(aws.ToString(out.NextContinuationToken))
+	hasMore := aws.ToBool(out.IsTruncated) && nextToken != ""
 	if hasMore {
-		nextCursor["continuation_token"] = strings.TrimSpace(parsed.NextContinuationToken)
+		nextCursor["continuation_token"] = nextToken
 	}
 
 	return DeltaPage{
@@ -501,37 +440,23 @@ func (a *S3Adapter) Stat(ctx context.Context, rootRef, externalID string) (Remot
 		return RemoteItem{}, fmt.Errorf("%w: external_id is required", ErrInvalidInput)
 	}
 
-	targetURL, err := a.buildObjectURL(bucket, key, nil)
+	out, err := a.s3Client.HeadObject(ctx, &s3.HeadObjectInput{
+		Bucket: aws.String(bucket),
+		Key:    aws.String(key),
+	})
 	if err != nil {
-		return RemoteItem{}, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodHead, targetURL, nil)
-	if err != nil {
-		return RemoteItem{}, err
-	}
-	a.signRequest(req, nil)
-
-	resp, err := a.httpClient.Do(req)
-	if err != nil {
-		return RemoteItem{}, fmt.Errorf("cloudassets: s3 head object: %w", err)
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-
-	if resp.StatusCode == http.StatusNotFound {
-		return RemoteItem{}, ErrNotFound
-	}
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return RemoteItem{}, fmt.Errorf("%w: s3 stat returned HTTP %d", ErrAuthFailed, resp.StatusCode)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return RemoteItem{}, fmt.Errorf("cloudassets: s3 stat returned HTTP %d", resp.StatusCode)
+		if status, ok := s3HTTPStatus(err); ok && status == http.StatusNotFound {
+			return RemoteItem{}, ErrNotFound
+		}
+		return RemoteItem{}, mapS3Error("s3 stat", bucket, err)
 	}
 
-	sizeBytes, _ := strconv.ParseInt(resp.Header.Get("Content-Length"), 10, 64)
-	etag := cleanETag(resp.Header.Get("ETag"))
-	modTime := parseRemoteTime(resp.Header.Get("Last-Modified"))
-	mimeType := strings.TrimSpace(resp.Header.Get("Content-Type"))
+	etag := cleanETag(aws.ToString(out.ETag))
+	var modTime time.Time
+	if out.LastModified != nil {
+		modTime = out.LastModified.UTC()
+	}
+	mimeType := strings.TrimSpace(aws.ToString(out.ContentType))
 	if mimeType == "" {
 		mimeType = "application/octet-stream"
 	}
@@ -541,8 +466,8 @@ func (a *S3Adapter) Stat(ctx context.Context, rootRef, externalID string) (Remot
 		ExternalID:  key,
 		ExternalRev: etag,
 		RelPath:     rel,
-		SizeBytes:   sizeBytes,
-		SHA256:      strings.TrimSpace(resp.Header.Get("X-Amz-Checksum-Sha256")),
+		SizeBytes:   aws.ToInt64(out.ContentLength),
+		SHA256:      strings.TrimSpace(aws.ToString(out.ChecksumSHA256)),
 		MimeType:    mimeType,
 		ModifiedAt:  modTime,
 		Metadata: map[string]any{
@@ -553,7 +478,7 @@ func (a *S3Adapter) Stat(ctx context.Context, rootRef, externalID string) (Remot
 	}, nil
 }
 
-// RangeRead performs a SigV4-signed GET request with `Range: bytes=start-end`.
+// RangeRead performs a SigV4-signed GET request with optional Range header (`bytes=start-end`).
 func (a *S3Adapter) RangeRead(ctx context.Context, rootRef, externalID string, offset, length int64) ([]byte, error) {
 	if offset < 0 {
 		return nil, fmt.Errorf("%w: offset must be >= 0", ErrInvalidInput)
@@ -567,51 +492,46 @@ func (a *S3Adapter) RangeRead(ctx context.Context, rootRef, externalID string, o
 		return nil, fmt.Errorf("%w: external_id is required", ErrInvalidInput)
 	}
 
-	targetURL, err := a.buildObjectURL(bucket, key, nil)
-	if err != nil {
-		return nil, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
-	if err != nil {
-		return nil, err
+	input := &s3.GetObjectInput{
+		Bucket: aws.String(bucket),
+		Key:    aws.String(key),
 	}
 	if length > 0 {
-		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", offset, offset+length-1))
+		input.Range = aws.String(fmt.Sprintf("bytes=%d-%d", offset, offset+length-1))
 	} else if offset > 0 {
-		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
+		input.Range = aws.String(fmt.Sprintf("bytes=%d-", offset))
 	}
-	a.signRequest(req, nil)
 
-	resp, err := a.httpClient.Do(req)
+	out, err := a.s3Client.GetObject(ctx, input)
 	if err != nil {
-		return nil, fmt.Errorf("cloudassets: s3 range read: %w", err)
+		if status, ok := s3HTTPStatus(err); ok {
+			switch status {
+			case http.StatusNotFound:
+				return nil, ErrNotFound
+			case http.StatusRequestedRangeNotSatisfiable:
+				return []byte{}, nil
+			}
+		}
+		return nil, mapS3Error("s3 get", bucket, err)
 	}
-	defer resp.Body.Close()
+	defer out.Body.Close()
 
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, ErrNotFound
-	}
-	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
-		return []byte{}, nil
-	}
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return nil, fmt.Errorf("%w: s3 get returned HTTP %d", ErrAuthFailed, resp.StatusCode)
-	}
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
-		return nil, fmt.Errorf("cloudassets: s3 get returned HTTP %d", resp.StatusCode)
-	}
-
-	data, err := io.ReadAll(resp.Body)
+	data, err := io.ReadAll(out.Body)
 	if err != nil {
 		return nil, fmt.Errorf("cloudassets: s3 read body: %w", err)
 	}
-	if resp.StatusCode == http.StatusOK && (offset > 0 || length > 0) {
+
+	statusCode := http.StatusOK
+	if rawResp, ok := awsmiddleware.GetRawResponse(out.ResultMetadata).(*smithyhttp.Response); ok && rawResp != nil {
+		statusCode = rawResp.StatusCode
+	}
+	if statusCode == http.StatusOK && (offset > 0 || length > 0) {
 		return sliceRangeBytes(data, offset, length), nil
 	}
 	return data, nil
 }
 
-// ResumableWrite buffers chunks per upload session and commits via SigV4 PUT with ETag verification when Final=true.
+// ResumableWrite buffers chunks per upload session and commits via SigV4 PutObject with ETag verification when Final=true.
 func (a *S3Adapter) ResumableWrite(ctx context.Context, rootRef string, req ResumableWriteRequest) (ResumableWriteResult, error) {
 	if strings.TrimSpace(req.RelPath) == "" {
 		return ResumableWriteResult{}, fmt.Errorf("%w: rel_path is required", ErrInvalidInput)
@@ -695,36 +615,21 @@ func (a *S3Adapter) ResumableWrite(ctx context.Context, rootRef string, req Resu
 	delete(a.sessions, sessID)
 	a.mu.Unlock()
 
-	targetURL, err := a.buildObjectURL(bucket, key, nil)
+	out, err := a.s3Client.PutObject(ctx, &s3.PutObjectInput{
+		Bucket:        aws.String(bucket),
+		Key:           aws.String(key),
+		Body:          bytes.NewReader(finalData),
+		ContentLength: aws.Int64(int64(len(finalData))),
+		ContentType:   aws.String(mimeType),
+	})
 	if err != nil {
-		return ResumableWriteResult{}, err
-	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPut, targetURL, bytes.NewReader(finalData))
-	if err != nil {
-		return ResumableWriteResult{}, err
-	}
-	httpReq.ContentLength = int64(len(finalData))
-	httpReq.Header.Set("Content-Type", mimeType)
-	a.signRequest(httpReq, finalData)
-
-	resp, err := a.httpClient.Do(httpReq)
-	if err != nil {
-		return ResumableWriteResult{}, fmt.Errorf("cloudassets: s3 put object: %w", err)
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return ResumableWriteResult{}, fmt.Errorf("%w: s3 put returned HTTP %d", ErrAuthFailed, resp.StatusCode)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return ResumableWriteResult{}, fmt.Errorf("cloudassets: s3 put returned HTTP %d", resp.StatusCode)
+		return ResumableWriteResult{}, mapS3Error("s3 put", bucket, err)
 	}
 
 	// Verify single-part MD5 ETag when returned by S3-compatible server.
 	expectedMD5 := md5.Sum(finalData)
 	expectedMD5Hex := hex.EncodeToString(expectedMD5[:])
-	etag := cleanETag(resp.Header.Get("ETag"))
+	etag := cleanETag(aws.ToString(out.ETag))
 	if etag != "" && len(etag) == 32 && isLowerHex(strings.ToLower(etag)) {
 		if !strings.EqualFold(etag, expectedMD5Hex) {
 			return ResumableWriteResult{}, fmt.Errorf("cloudassets: s3 put ETag mismatch: got %q, want %q", etag, expectedMD5Hex)
@@ -751,58 +656,41 @@ func (a *S3Adapter) ExportNative(_ context.Context, _, _, targetFormat string) (
 	return ExportResult{}, fmt.Errorf("%w: s3 does not support native document export (%q)", ErrUnsupportedExport, targetFormat)
 }
 
-// ============================================================================
-// AWS Signature Version 4 Implementation & Verification Helpers
-// ============================================================================
-
-// SignS3Request signs an HTTP request in-place using AWS Signature Version 4 for S3.
-func SignS3Request(req *http.Request, payload []byte, accessKey, secretKey, sessionToken, region string, now time.Time) {
-	if region == "" {
-		region = "us-east-1"
+func s3HTTPStatus(err error) (int, bool) {
+	var respErr *smithyhttp.ResponseError
+	if errors.As(err, &respErr) {
+		return respErr.HTTPStatusCode(), true
 	}
-	amzDate := now.UTC().Format("20060102T150405Z")
-	dateStamp := amzDate[:8]
-
-	payloadHash := emptyPayloadSHA256
-	if len(payload) > 0 {
-		sum := sha256.Sum256(payload)
-		payloadHash = hex.EncodeToString(sum[:])
-	}
-
-	if req.Host == "" && req.URL != nil {
-		req.Host = req.URL.Host
-	}
-	req.Header.Set("X-Amz-Date", amzDate)
-	req.Header.Set("X-Amz-Content-Sha256", payloadHash)
-	if sessionToken != "" {
-		req.Header.Set("X-Amz-Security-Token", sessionToken)
-	}
-
-	canonicalReq, signedHeaders := buildS3CanonicalRequest(req, payloadHash)
-	credentialScope := fmt.Sprintf("%s/%s/%s/aws4_request", dateStamp, region, s3ServiceName)
-	reqHash := sha256.Sum256([]byte(canonicalReq))
-	stringToSign := fmt.Sprintf("AWS4-HMAC-SHA256\n%s\n%s\n%s",
-		amzDate,
-		credentialScope,
-		hex.EncodeToString(reqHash[:]),
-	)
-
-	signingKey := deriveAWS4SigningKey(secretKey, dateStamp, region, s3ServiceName)
-	sig := hex.EncodeToString(hmacSHA256(signingKey, []byte(stringToSign)))
-
-	authHeader := fmt.Sprintf("AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s",
-		accessKey, credentialScope, signedHeaders, sig)
-	req.Header.Set("Authorization", authHeader)
+	return 0, false
 }
 
-// VerifyS3SigV4 verifies the AWS4-HMAC-SHA256 Authorization header on an incoming HTTP request.
+func mapS3Error(op, bucket string, err error) error {
+	if errors.Is(err, ErrSSRFBlocked) || errors.Is(err, netsec.ErrSSRFBlocked) {
+		return fmt.Errorf("%w: %v", ErrSSRFBlocked, err)
+	}
+	if status, ok := s3HTTPStatus(err); ok {
+		switch status {
+		case http.StatusUnauthorized, http.StatusForbidden:
+			return fmt.Errorf("%w: %s bucket %q returned HTTP %d", ErrAuthFailed, op, bucket, status)
+		case http.StatusNotFound:
+			return fmt.Errorf("%w: %s bucket %q not found", ErrNotFound, op, bucket)
+		default:
+			return fmt.Errorf("cloudassets: %s returned HTTP %d", op, status)
+		}
+	}
+	return fmt.Errorf("cloudassets: %s: %w", op, err)
+}
+
+// VerifyS3SigV4 verifies the AWS4-HMAC-SHA256 Authorization header on an incoming HTTP request
+// by delegating canonical signing to aws-sdk-go-v2/aws/signer/v4.
 func VerifyS3SigV4(req *http.Request, payload []byte, accessKey, secretKey, region string) error {
 	auth := strings.TrimSpace(req.Header.Get("Authorization"))
 	if !strings.HasPrefix(auth, "AWS4-HMAC-SHA256 ") {
 		return fmt.Errorf("%w: missing AWS4-HMAC-SHA256 Authorization header", ErrAuthFailed)
 	}
 	amzDate := strings.TrimSpace(req.Header.Get("X-Amz-Date"))
-	if len(amzDate) != 16 {
+	signTime, err := time.Parse("20060102T150405Z", amzDate)
+	if err != nil {
 		return fmt.Errorf("%w: invalid X-Amz-Date header", ErrAuthFailed)
 	}
 	dateStamp := amzDate[:8]
@@ -812,188 +700,73 @@ func VerifyS3SigV4(req *http.Request, payload []byte, accessKey, secretKey, regi
 		sum := sha256.Sum256(payload)
 		payloadHash = hex.EncodeToString(sum[:])
 	}
-	if gotHash := strings.TrimSpace(req.Header.Get("X-Amz-Content-Sha256")); gotHash != "" && gotHash != payloadHash {
-		return fmt.Errorf("%w: X-Amz-Content-Sha256 mismatch", ErrAuthFailed)
-	}
-
-	parts := strings.Split(strings.TrimPrefix(auth, "AWS4-HMAC-SHA256 "), ",")
-	kv := make(map[string]string, len(parts))
-	for _, p := range parts {
-		k, v, ok := strings.Cut(strings.TrimSpace(p), "=")
-		if ok {
-			kv[strings.TrimSpace(k)] = strings.TrimSpace(v)
+	signedPayloadHash := payloadHash
+	if gotHash := strings.TrimSpace(req.Header.Get("X-Amz-Content-Sha256")); gotHash != "" {
+		if gotHash == "UNSIGNED-PAYLOAD" {
+			signedPayloadHash = gotHash
+		} else if gotHash != payloadHash {
+			return fmt.Errorf("%w: X-Amz-Content-Sha256 mismatch", ErrAuthFailed)
 		}
 	}
+
+	kv := parseSigV4AuthParams(strings.TrimPrefix(auth, "AWS4-HMAC-SHA256 "))
 	expectedScope := fmt.Sprintf("%s/%s/%s/aws4_request", dateStamp, region, s3ServiceName)
 	expectedCred := accessKey + "/" + expectedScope
 	if kv["Credential"] != expectedCred {
 		return fmt.Errorf("%w: credential mismatch: got %q, want %q", ErrAuthFailed, kv["Credential"], expectedCred)
 	}
 
-	signedHeaderList := strings.Split(kv["SignedHeaders"], ";")
-	canonicalReq := buildS3CanonicalRequestWithHeaders(req, payloadHash, signedHeaderList)
-	reqHash := sha256.Sum256([]byte(canonicalReq))
-	stringToSign := fmt.Sprintf("AWS4-HMAC-SHA256\n%s\n%s\n%s",
-		amzDate,
-		expectedScope,
-		hex.EncodeToString(reqHash[:]),
-	)
-	signingKey := deriveAWS4SigningKey(secretKey, dateStamp, region, s3ServiceName)
-	expectedSig := hex.EncodeToString(hmacSHA256(signingKey, []byte(stringToSign)))
-	if !hmac.Equal([]byte(kv["Signature"]), []byte(expectedSig)) {
+	cloneURL := *req.URL
+	clone := &http.Request{
+		Method: req.Method,
+		URL:    &cloneURL,
+		Host:   req.Host,
+		Header: make(http.Header),
+	}
+	if clone.Host == "" && req.URL != nil {
+		clone.Host = req.URL.Host
+	}
+	for _, h := range strings.Split(kv["SignedHeaders"], ";") {
+		lh := strings.ToLower(strings.TrimSpace(h))
+		if lh == "" || lh == "host" {
+			continue
+		}
+		if lh == "content-length" {
+			clone.ContentLength = req.ContentLength
+		}
+		for _, v := range req.Header.Values(lh) {
+			clone.Header.Add(lh, v)
+		}
+	}
+
+	signer := v4.NewSigner(func(o *v4.SignerOptions) {
+		o.DisableURIPathEscaping = true
+	})
+	creds := aws.Credentials{
+		AccessKeyID:     accessKey,
+		SecretAccessKey: secretKey,
+		SessionToken:    req.Header.Get("X-Amz-Security-Token"),
+	}
+	if err := signer.SignHTTP(context.Background(), creds, clone, signedPayloadHash, s3ServiceName, region, signTime); err != nil {
+		return fmt.Errorf("%w: sigv4 verify sign failed: %v", ErrAuthFailed, err)
+	}
+
+	expectedKV := parseSigV4AuthParams(strings.TrimPrefix(clone.Header.Get("Authorization"), "AWS4-HMAC-SHA256 "))
+	if !hmac.Equal([]byte(kv["Signature"]), []byte(expectedKV["Signature"])) {
 		return fmt.Errorf("%w: sigv4 signature mismatch", ErrAuthFailed)
 	}
 	return nil
 }
 
-func (a *S3Adapter) signRequest(req *http.Request, payload []byte) {
-	SignS3Request(req, payload, a.cfg.AccessKeyID, a.cfg.SecretAccessKey, a.cfg.SessionToken, a.cfg.Region, a.nowFn())
-}
-
-func buildS3CanonicalRequest(req *http.Request, payloadHash string) (string, string) {
-	headerNames := []string{"host", "x-amz-content-sha256", "x-amz-date"}
-	if req.Header.Get("X-Amz-Security-Token") != "" {
-		headerNames = append(headerNames, "x-amz-security-token")
-	}
-	if req.Header.Get("Content-Type") != "" {
-		headerNames = append(headerNames, "content-type")
-	}
-	if req.Header.Get("Range") != "" {
-		headerNames = append(headerNames, "range")
-	}
-	sort.Strings(headerNames)
-	return buildS3CanonicalRequestWithHeaders(req, payloadHash, headerNames), strings.Join(headerNames, ";")
-}
-
-func buildS3CanonicalRequestWithHeaders(req *http.Request, payloadHash string, signedHeaders []string) string {
-	canonicalURI := awsCanonicalURI(req.URL.Path)
-	canonicalQuery := awsCanonicalQuery(req.URL.Query())
-
-	var canonicalHeaders strings.Builder
-	for _, h := range signedHeaders {
-		lh := strings.ToLower(strings.TrimSpace(h))
-		var val string
-		if lh == "host" {
-			val = req.Host
-			if val == "" && req.URL != nil {
-				val = req.URL.Host
-			}
-		} else {
-			vals := req.Header.Values(lh)
-			cleaned := make([]string, 0, len(vals))
-			for _, v := range vals {
-				cleaned = append(cleaned, collapseSpaces(strings.TrimSpace(v)))
-			}
-			val = strings.Join(cleaned, ",")
-		}
-		canonicalHeaders.WriteString(lh)
-		canonicalHeaders.WriteByte(':')
-		canonicalHeaders.WriteString(strings.TrimSpace(val))
-		canonicalHeaders.WriteByte('\n')
-	}
-
-	return fmt.Sprintf("%s\n%s\n%s\n%s\n%s\n%s",
-		req.Method,
-		canonicalURI,
-		canonicalQuery,
-		canonicalHeaders.String(),
-		strings.Join(signedHeaders, ";"),
-		payloadHash,
-	)
-}
-
-func deriveAWS4SigningKey(secretKey, dateStamp, region, service string) []byte {
-	kDate := hmacSHA256([]byte("AWS4"+secretKey), []byte(dateStamp))
-	kRegion := hmacSHA256(kDate, []byte(region))
-	kService := hmacSHA256(kRegion, []byte(service))
-	return hmacSHA256(kService, []byte("aws4_request"))
-}
-
-func hmacSHA256(key, data []byte) []byte {
-	mac := hmac.New(sha256.New, key)
-	mac.Write(data)
-	return mac.Sum(nil)
-}
-
-func awsCanonicalURI(rawPath string) string {
-	if rawPath == "" {
-		return "/"
-	}
-	segs := strings.Split(rawPath, "/")
-	for i, seg := range segs {
-		segs[i] = awsURIEncode(seg, false)
-	}
-	out := strings.Join(segs, "/")
-	if !strings.HasPrefix(out, "/") {
-		out = "/" + out
-	}
-	return out
-}
-
-func awsCanonicalQuery(q url.Values) string {
-	if len(q) == 0 {
-		return ""
-	}
-	type pair struct{ k, v string }
-	pairs := make([]pair, 0, len(q))
-	for k, vals := range q {
-		ek := awsURIEncode(k, true)
-		if len(vals) == 0 {
-			pairs = append(pairs, pair{ek, ""})
-			continue
-		}
-		for _, v := range vals {
-			pairs = append(pairs, pair{ek, awsURIEncode(v, true)})
+func parseSigV4AuthParams(raw string) map[string]string {
+	parts := strings.Split(raw, ",")
+	kv := make(map[string]string, len(parts))
+	for _, p := range parts {
+		if k, v, ok := strings.Cut(strings.TrimSpace(p), "="); ok {
+			kv[strings.TrimSpace(k)] = strings.TrimSpace(v)
 		}
 	}
-	sort.Slice(pairs, func(i, j int) bool {
-		if pairs[i].k != pairs[j].k {
-			return pairs[i].k < pairs[j].k
-		}
-		return pairs[i].v < pairs[j].v
-	})
-	var b strings.Builder
-	for i, p := range pairs {
-		if i > 0 {
-			b.WriteByte('&')
-		}
-		b.WriteString(p.k)
-		b.WriteByte('=')
-		b.WriteString(p.v)
-	}
-	return b.String()
-}
-
-func awsURIEncode(s string, encodeSlash bool) string {
-	var b strings.Builder
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		isUnreserved := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
-			c == '-' || c == '_' || c == '.' || c == '~'
-		if isUnreserved || (!encodeSlash && c == '/') {
-			b.WriteByte(c)
-		} else {
-			fmt.Fprintf(&b, "%%%02X", c)
-		}
-	}
-	return b.String()
-}
-
-func collapseSpaces(s string) string {
-	var b strings.Builder
-	inSpace := false
-	for i := 0; i < len(s); i++ {
-		if s[i] == ' ' || s[i] == '\t' {
-			if !inSpace {
-				b.WriteByte(' ')
-				inSpace = true
-			}
-			continue
-		}
-		inSpace = false
-		b.WriteByte(s[i])
-	}
-	return b.String()
+	return kv
 }
 
 func (a *S3Adapter) resolveBucketAndPrefix(rootRef string) (string, string, error) {
@@ -1016,7 +789,6 @@ func (a *S3Adapter) resolveBucketAndPrefix(rootRef string) (string, string, erro
 				bucket = ref
 			}
 		} else {
-			// If rootRef begins with "<bucket>/...", strip the redundant bucket prefix.
 			if ref == bucket {
 				// bucket already matches
 			} else if strings.HasPrefix(ref, bucket+"/") {
@@ -1048,41 +820,6 @@ func (a *S3Adapter) resolveObjectKey(prefix, externalID string) string {
 		return prefix + key
 	}
 	return key
-}
-
-func (a *S3Adapter) buildObjectURL(bucket, key string, query url.Values) (string, error) {
-	u := *a.baseURL
-	basePath := strings.TrimRight(u.Path, "/")
-	cleanKey := strings.TrimPrefix(key, "/")
-
-	if a.usePathStyle {
-		if cleanKey != "" {
-			u.Path = basePath + "/" + bucket + "/" + cleanKey
-		} else {
-			u.Path = basePath + "/" + bucket
-		}
-	} else {
-		host := u.Hostname()
-		port := u.Port()
-		vhost := bucket + "." + host
-		if port != "" {
-			u.Host = net.JoinHostPort(vhost, port)
-		} else {
-			u.Host = vhost
-		}
-		if cleanKey != "" {
-			u.Path = basePath + "/" + cleanKey
-		} else {
-			u.Path = basePath + "/"
-		}
-	}
-
-	if len(query) > 0 {
-		u.RawQuery = query.Encode()
-	} else {
-		u.RawQuery = ""
-	}
-	return u.String(), nil
 }
 
 // ============================================================================

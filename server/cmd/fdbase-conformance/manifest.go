@@ -480,13 +480,22 @@ func checkManifestChannelTokenLimit(m *extsdk.Manifest) CheckResult {
 		}
 	}
 
-	// Verify AbstractCardIR contract invariant.
+	// Verify AbstractCardIR contract invariant and Reverse WS JSON-RPC 2.0 contract when applicable.
 	cardCheck := runCardIRContractCheck()
 	if cardCheck.Status != StatusPass {
 		res.Status = StatusFail
 		res.Detail = cardCheck.Detail
 		res.DurationMS = time.Since(start).Milliseconds()
 		return res
+	}
+	if m.Runtime.Transport == extsdk.TransportReverseWS && len(m.Contributes.Channels) > 0 {
+		rpcCheck := runReverseWSJSONRPCContractCheck()
+		if rpcCheck.Status != StatusPass {
+			res.Status = StatusFail
+			res.Detail = rpcCheck.Detail
+			res.DurationMS = time.Since(start).Milliseconds()
+			return res
+		}
 	}
 
 	res.Status = StatusPass
@@ -565,6 +574,18 @@ func checkGoldOperationalReadiness(m *extsdk.Manifest) CheckResult {
 	}
 	if (m.Runtime.Tier == extsdk.TierSidecar || m.Runtime.Tier == extsdk.TierContainer) && strings.TrimSpace(m.Runtime.Healthcheck) == "" {
 		warnings = append(warnings, "sidecar/container extensions should declare runtime.healthcheck (e.g. /healthz)")
+	}
+	if m.Runtime.Transport == extsdk.TransportReverseWS && len(m.Contributes.Channels) > 0 {
+		ep := strings.TrimSpace(m.Runtime.Endpoint)
+		expectedSuffix := "/api/v1/ext/channels/" + m.Slug + "/ws"
+		switch {
+		case ep == "":
+			warnings = append(warnings, fmt.Sprintf("reverse_ws channel plugin should declare runtime.endpoint targeting %s", expectedSuffix))
+		case strings.Contains(ep, "/api/v1/channels/plugins/"):
+			warnings = append(warnings, fmt.Sprintf("runtime.endpoint %q uses legacy path; migrate to unified %s", ep, expectedSuffix))
+		case !strings.HasSuffix(ep, expectedSuffix):
+			warnings = append(warnings, fmt.Sprintf("reverse_ws channel endpoint %q should end with %s", ep, expectedSuffix))
+		}
 	}
 	for _, ch := range m.Contributes.Channels {
 		if ch.Unofficial {

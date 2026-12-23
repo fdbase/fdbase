@@ -3,19 +3,32 @@ package kb
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/memory"
 )
 
-const defaultSnippetMaxRunes = 320
+const (
+	defaultSnippetMaxRunes = 320
+	// hnswDocumentChunksAdvisoryLockKey serializes CONCURRENTLY HNSW index DDL on
+	// document_chunks across processes ("FDB_HNSW" in ASCII). PostgreSQL forbids
+	// concurrent CREATE/DROP INDEX CONCURRENTLY on the same table (SQLSTATE 40P01).
+	hnswDocumentChunksAdvisoryLockKey int64 = 0x4644425F484E5357
+)
+
+// hnswIndexDDLSem serializes in-process HNSW index DDL across all SearchService
+// instances (including asynchronous refinery triggers and synchronous callers).
+var hnswIndexDDLSem = make(chan struct{}, 1)
 
 // SearchService executes permission-first dual-track FTS and RRF hybrid search
 // over PostgreSQL 17 polymorphic document_chunks.
@@ -325,6 +338,12 @@ ORDER BY r.rrf_score DESC LIMIT $4`,
 
 // EnsureHNSWIndex creates a model- and dimension-isolated partial HNSW index concurrently
 // using dynamic maintenance_work_mem from the memory admission controller.
+//
+// PostgreSQL forbids multiple concurrent CREATE/DROP INDEX CONCURRENTLY statements
+// against the same table (deadlock SQLSTATE 40P01). EnsureHNSWIndex therefore
+// serializes DDL on document_chunks with both a context-aware in-process semaphore
+// and a cross-process PostgreSQL session advisory lock, plus a bounded retry
+// fallback on SQLSTATE 40P01 in case an external process executes concurrent DDL.
 func (s *SearchService) EnsureHNSWIndex(ctx context.Context, indexName, embeddingModel string, embeddingDim int, admission *memory.Admission) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -336,6 +355,13 @@ func (s *SearchService) EnsureHNSWIndex(ctx context.Context, indexName, embeddin
 	})
 	if err != nil {
 		return err
+	}
+
+	select {
+	case hnswIndexDDLSem <- struct{}{}:
+		defer func() { <-hnswIndexDDLSem }()
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 
 	maintMem := "256MB"
@@ -354,6 +380,23 @@ func (s *SearchService) EnsureHNSWIndex(ctx context.Context, indexName, embeddin
 	}
 	defer conn.Release()
 
+	// Acquire cross-process session advisory lock BEFORE applying lock_timeout
+	// so waiting behind another legitimate HNSW build respects ctx rather than 5s.
+	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1)", hnswDocumentChunksAdvisoryLockKey); err != nil {
+		return fmt.Errorf("kb: acquire HNSW DDL advisory lock: %w", err)
+	}
+	defer func() {
+		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = conn.Exec(unlockCtx, "RESET lock_timeout")
+		_, _ = conn.Exec(unlockCtx, "RESET maintenance_work_mem")
+		if _, unlockErr := conn.Exec(unlockCtx, "SELECT pg_advisory_unlock($1)", hnswDocumentChunksAdvisoryLockKey); unlockErr != nil {
+			// Close the underlying connection if unlock failed so a stale session
+			// advisory lock can never leak back into the pool.
+			_ = conn.Conn().Close(unlockCtx)
+		}
+	}()
+
 	// CREATE INDEX CONCURRENTLY cannot run inside a transaction block.
 	if _, err := conn.Exec(ctx, "SET maintenance_work_mem = '"+maintMem+"'"); err != nil {
 		return fmt.Errorf("kb: set maintenance_work_mem: %w", err)
@@ -361,10 +404,47 @@ func (s *SearchService) EnsureHNSWIndex(ctx context.Context, indexName, embeddin
 	if _, err := conn.Exec(ctx, "SET lock_timeout = '5s'"); err != nil {
 		return fmt.Errorf("kb: set lock_timeout: %w", err)
 	}
-	if _, err := conn.Exec(ctx, ddl); err != nil {
-		return fmt.Errorf("kb: build HNSW index %s: %w", indexName, err)
+
+	const maxAttempts = 3
+	var lastErr error
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		if _, err := conn.Exec(ctx, ddl); err != nil {
+			lastErr = err
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "40P01" && attempt < maxAttempts {
+				// Clean up any INVALID index remnant left by an aborted CONCURRENTLY build
+				// before retrying with backoff.
+				dropInvalidIndexIfPresent(ctx, conn, indexName)
+				backoff := time.Duration(attempt) * 100 * time.Millisecond
+				select {
+				case <-time.After(backoff):
+					continue
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			return fmt.Errorf("kb: build HNSW index %s: %w", indexName, err)
+		}
+		return nil
 	}
-	return nil
+	return fmt.Errorf("kb: build HNSW index %s: %w", indexName, lastErr)
+}
+
+func dropInvalidIndexIfPresent(ctx context.Context, conn *pgxpool.Conn, indexName string) {
+	if err := db.ValidateIdentifier(indexName); err != nil {
+		return
+	}
+	var isValid bool
+	err := conn.QueryRow(ctx, `
+		SELECT i.indisvalid
+		FROM pg_index i
+		JOIN pg_class c ON c.oid = i.indexrelid
+		JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE c.relname = $1 AND n.nspname = current_schema()
+	`, indexName).Scan(&isValid)
+	if err == nil && !isValid {
+		_, _ = conn.Exec(ctx, "DROP INDEX IF EXISTS "+indexName)
+	}
 }
 
 func scanSearchHits(rows pgx.Rows, rawQuery string) ([]SearchHit, error) {

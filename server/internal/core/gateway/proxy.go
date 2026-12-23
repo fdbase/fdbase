@@ -12,8 +12,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
 )
 
 const (
@@ -139,7 +137,7 @@ func WithLocalLLMNodeProxy(p LocalLLMNodeProxy) ProxyOption {
 func WithHTTPClient(c *http.Client) ProxyOption {
 	return func(h *ProxyHandler) {
 		if c != nil {
-			h.customClient = c
+			h.httpPool.custom = c
 		}
 	}
 }
@@ -166,17 +164,15 @@ func WithLogger(l *slog.Logger) ProxyOption {
 // RPM/TPM rate limiting, budget enforcement, and L0 pure-Go PII Guard.
 // Mount it directly on chi outside any 60s request timeout or compression middleware.
 type ProxyHandler struct {
-	tokens       *RunTokenManager
-	backend      ProxyBackend
-	cfg          ProxyConfig
-	customClient *http.Client
-	remoteClient  *http.Client
-	localClient   *http.Client
+	tokens        *RunTokenManager
+	backend       ProxyBackend
+	cfg           ProxyConfig
+	httpPool      safeHTTPClientPool
 	localLLMProxy LocalLLMNodeProxy
 	failover      *FailoverManager
-	syncUsage    bool
-	logger       *slog.Logger
-	wg           sync.WaitGroup
+	syncUsage     bool
+	logger        *slog.Logger
+	wg            sync.WaitGroup
 }
 
 // NewProxyHandler constructs a ProxyHandler backed by netsec.NewSafeTransport with zero total timeout.
@@ -203,30 +199,9 @@ func NewProxyHandler(tokens *RunTokenManager, backend ProxyBackend, opts ...Prox
 }
 
 func (h *ProxyHandler) rebuildSafeClients() {
-	build := func(isLocal bool) *http.Client {
-		policy := netsec.PolicyForProvider(isLocal, h.cfg.AllowPrivateLAN, h.cfg.BlockedPorts...)
-		tr := netsec.NewSafeTransport(policy)
-		tr.ResponseHeaderTimeout = 120 * time.Second
-		// Disable automatic gzip so SSE chunks stream immediately without decompression buffering.
-		tr.DisableCompression = true
-		return &http.Client{
-			Transport:     tr,
-			Timeout:       0, // Never impose an overall 60s timeout on streaming reasoning models.
-			CheckRedirect: netsec.SameOriginCheckRedirect(netsec.DefaultMaxRedirects),
-		}
-	}
-	h.remoteClient = build(false)
-	h.localClient = build(true)
-}
-
-func (h *ProxyHandler) clientFor(isLocal bool) *http.Client {
-	if h.customClient != nil {
-		return h.customClient
-	}
-	if isLocal {
-		return h.localClient
-	}
-	return h.remoteClient
+	h.httpPool.allowPrivateLAN = h.cfg.AllowPrivateLAN
+	h.httpPool.blockedPorts = h.cfg.BlockedPorts
+	h.httpPool.rebuild()
 }
 
 // Wait blocks until all asynchronous usage ledger writes have completed.
@@ -303,7 +278,8 @@ func (h *ProxyHandler) serveProtocol(w http.ResponseWriter, r *http.Request, cli
 		return
 	}
 
-	// 2. Read request body (bounded) and determine requested model/alias.
+	// 2. Read request body (bounded) and parse JSON ONCE for model extraction, PII Guard,
+	//    compat rewriting, and cross-protocol translation.
 	var body []byte
 	if r.Body != nil {
 		limited := io.LimitReader(r.Body, maxProxyRequestBodyBytes+1)
@@ -318,7 +294,8 @@ func (h *ProxyHandler) serveProtocol(w http.ResponseWriter, r *http.Request, cli
 		}
 	}
 
-	requestedModel := extractModelFromRequest(body, r, clientProtocol, suffix)
+	parsedReq := parseRequestBodyOnce(body)
+	requestedModel := parsedReq.extractModel(r, clientProtocol, suffix)
 
 	// 3. Resolve candidate list (primary + fallback_chain) with decrypted secrets in memory only.
 	candidates, err := h.resolveCandidates(r.Context(), claims.OrgID, clientProtocol, requestedModel)
@@ -375,17 +352,15 @@ func (h *ProxyHandler) serveProtocol(w http.ResponseWriter, r *http.Request, cli
 		}
 	}
 
-	// 7. L0 Pure-Go PII Guard (block / redact / route_local).
+	// 7. L0 Pure-Go PII Guard (block / redact / route_local) operating on the single-pass parsed JSON AST.
 	piiPolicy := h.resolvePIIPolicy(r.Context(), claims.SpaceID)
-	workingBody := body
 	var restoreMap map[string]string
-	if piiPolicy != PIIPolicyOff && len(bytes.TrimSpace(workingBody)) > 0 {
-		scannedBody, _, rm, routeLocal, piiErr := ApplyPIIGuard(workingBody, piiPolicy)
+	if piiPolicy != PIIPolicyOff && len(bytes.TrimSpace(body)) > 0 {
+		_, rm, routeLocal, piiErr := parsedReq.applyPIIGuard(piiPolicy)
 		if piiErr != nil {
 			writeProxyError(w, http.StatusUnprocessableEntity, "policy_error", ErrCodePIIBlocked, piiErr.Error())
 			return
 		}
-		workingBody = scannedBody
 		restoreMap = rm
 		if routeLocal {
 			localOnly = true
@@ -401,6 +376,7 @@ func (h *ProxyHandler) serveProtocol(w http.ResponseWriter, r *http.Request, cli
 	//    HARD INVARIANT: retries & fallback switching ONLY occur BEFORE the first chunk/header
 	//    is flushed to the client. Once flushed, we NEVER switch models mid-stream.
 	ordered := h.failover.OrderCandidates(candidates, primary.RoutingStrategy)
+	multiCand := len(ordered) > 1
 
 	var (
 		lastStatus     int
@@ -420,12 +396,22 @@ func (h *ProxyHandler) serveProtocol(w http.ResponseWriter, r *http.Request, cli
 			continue
 		}
 
+		// Transform payload ONCE per candidate (reused across all keys in cand's key pool).
+		prep, prepErr := parsedReq.prepareOutbound(cand, clientProtocol, suffix, r.URL.RawQuery, multiCand, isNodeTunnel)
+		if prepErr != nil {
+			lastStatus = http.StatusBadRequest
+			lastErrType = "invalid_request_error"
+			lastErrCode = "request_build_failed"
+			lastErrMsg = prepErr.Error()
+			continue
+		}
+
 		if isNodeTunnel {
 			attemptStart := time.Now()
-			resp, outboundBody, transMode, nodeErr := h.invokeLocalLLMNode(r, cand, nodeSlug, nodeEngine, nodeBasePath, clientProtocol, suffix, workingBody)
+			resp, reqBodyLen, nodeErr := h.invokeLocalLLMNode(r, nodeSlug, nodeEngine, nodeBasePath, &prep)
 			if nodeErr != nil {
 				if r.Context().Err() != nil {
-					h.persistUsageMetrics(r.Context(), claims, cand, len(workingBody), UsageMetrics{}, true, start, false)
+					h.persistUsageMetrics(r.Context(), claims, cand, len(body), UsageMetrics{}, true, start, false)
 					return
 				}
 				h.failover.ReportProviderFailure(cand.Provider.ID, http.StatusBadGateway)
@@ -450,27 +436,45 @@ func (h *ProxyHandler) serveProtocol(w http.ResponseWriter, r *http.Request, cli
 			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 				h.failover.ReportProviderSuccess(cand.Provider.ID, float64(time.Since(attemptStart).Milliseconds()))
 			}
-			h.streamCommittedResponse(w, r, resp, claims, cand, outboundBody, transMode, restoreMap, start)
+			h.streamCommittedResponse(w, r, resp, claims, cand, reqBodyLen, prep.transMode, restoreMap, start)
 			return
+		}
+
+		outboundBody, encErr := prep.bytes()
+		if encErr != nil {
+			lastStatus = http.StatusBadRequest
+			lastErrType = "invalid_request_error"
+			lastErrCode = "request_build_failed"
+			lastErrMsg = encErr.Error()
+			continue
+		}
+
+		targetURL := buildProviderEndpointURL(cand.Provider.BaseURL, prep.targetProtocol, prep.targetSuffix, prep.rawQuery)
+		if ssrfErr := h.httpPool.validateTargetURL(targetURL, cand.Provider.IsLocal); ssrfErr != nil {
+			ge, _ := AsGatewayError(ssrfErr)
+			if ge != nil && ge.Code == ErrCodeSSRFBlocked {
+				lastStatus = http.StatusForbidden
+				lastErrType = "security_error"
+				lastErrCode = ErrCodeSSRFBlocked
+				lastErrMsg = ge.Message
+			} else {
+				lastStatus = http.StatusBadRequest
+				lastErrType = "invalid_request_error"
+				lastErrCode = "request_build_failed"
+				lastErrMsg = ssrfErr.Error()
+			}
+			continue
 		}
 
 		keysToTry := h.failover.PickKeys(cand.Provider.ID, cand.APIKey)
 		for _, activeKey := range keysToTry {
 			if r.Context().Err() != nil {
-				h.persistUsageMetrics(r.Context(), claims, cand, len(workingBody), UsageMetrics{}, true, start, false)
+				h.persistUsageMetrics(r.Context(), claims, cand, len(outboundBody), UsageMetrics{}, true, start, false)
 				return
 			}
 
-			upReq, outboundBody, transMode, buildErr := h.buildOutboundRequest(r, cand, activeKey, clientProtocol, suffix, workingBody)
+			upReq, buildErr := buildProxyHTTPRequest(r, cand, activeKey, prep.targetProtocol, targetURL, outboundBody)
 			if buildErr != nil {
-				ge, _ := AsGatewayError(buildErr)
-				if ge != nil && ge.Code == ErrCodeSSRFBlocked {
-					lastStatus = http.StatusForbidden
-					lastErrType = "security_error"
-					lastErrCode = ErrCodeSSRFBlocked
-					lastErrMsg = ge.Message
-					break // SSRF on provider URL won't be fixed by rotating keys
-				}
 				lastStatus = http.StatusBadRequest
 				lastErrType = "invalid_request_error"
 				lastErrCode = "request_build_failed"
@@ -479,35 +483,19 @@ func (h *ProxyHandler) serveProtocol(w http.ResponseWriter, r *http.Request, cli
 			}
 
 			attemptStart := time.Now()
-			resp, doErr := h.clientFor(cand.Provider.IsLocal).Do(upReq)
+			resp, doErr := h.httpPool.clientFor(cand.Provider.IsLocal).Do(upReq)
 			if doErr != nil {
 				if r.Context().Err() != nil {
 					h.persistUsageMetrics(r.Context(), claims, cand, len(outboundBody), UsageMetrics{}, true, start, false)
 					return
 				}
-				if netsec.IsSSRFBlocked(doErr) {
-					lastStatus = http.StatusForbidden
-					lastErrType = "security_error"
-					lastErrCode = ErrCodeSSRFBlocked
-					lastErrMsg = "upstream target blocked by SSRF policy"
-					lastRawBody = nil
-					break
-				}
-				if errors.Is(doErr, netsec.ErrCrossOriginRedirect) || errors.Is(doErr, netsec.ErrTooManyRedirects) {
-					lastStatus = http.StatusBadGateway
-					lastErrType = "security_error"
-					lastErrCode = ErrCodeProbeRedirect
-					lastErrMsg = doErr.Error()
-					lastRawBody = nil
+				status, errType, errCode, errMsg, fatal := classifyProxyTransportError(doErr)
+				lastStatus, lastErrType, lastErrCode, lastErrMsg, lastRawBody = status, errType, errCode, errMsg, nil
+				if fatal {
 					break
 				}
 				h.failover.ReportKeyError(cand.Provider.ID, activeKey, http.StatusBadGateway, 0)
 				h.failover.ReportProviderFailure(cand.Provider.ID, http.StatusBadGateway)
-				lastStatus = http.StatusBadGateway
-				lastErrType = "upstream_error"
-				lastErrCode = "upstream_unreachable"
-				lastErrMsg = doErr.Error()
-				lastRawBody = nil
 				continue
 			}
 
@@ -536,7 +524,7 @@ func (h *ProxyHandler) serveProtocol(w http.ResponseWriter, r *http.Request, cli
 				h.failover.ReportProviderSuccess(cand.Provider.ID, float64(time.Since(attemptStart).Milliseconds()))
 			}
 
-			h.streamCommittedResponse(w, r, resp, claims, cand, outboundBody, transMode, restoreMap, start)
+			h.streamCommittedResponse(w, r, resp, claims, cand, len(outboundBody), prep.transMode, restoreMap, start)
 			return
 		}
 	}
@@ -572,120 +560,19 @@ const (
 	translateGeminiToOpenAIChat
 )
 
-func (h *ProxyHandler) buildOutboundRequest(
+func buildProxyHTTPRequest(
 	r *http.Request,
 	cand *ResolvedModel,
-	activeKey string,
-	clientProtocol, suffix string,
-	body []byte,
-) (*http.Request, []byte, translationMode, error) {
-	targetProtocol := NormalizeProtocol(cand.Provider.Protocol)
-	if targetProtocol == "" {
-		targetProtocol = clientProtocol
-	}
-
-	outboundBody := body
-	targetSuffix := suffix
-	rawQuery := r.URL.RawQuery
-	transMode := translateNone
-
-	// Determine whether cross-protocol translation is required.
-	isChatCompletions := clientProtocol == ProtocolOpenAI &&
-		(suffix == "/chat/completions" || strings.HasSuffix(suffix, "/chat/completions"))
-	isAnthropicMessages := clientProtocol == ProtocolAnthropic &&
-		(suffix == "/messages" || strings.HasSuffix(suffix, "/messages"))
-
-	switch {
-	case isChatCompletions && targetProtocol == ProtocolAnthropic:
-		// OpenAI Chat Completions -> Anthropic Messages (Fixes P0-3!)
-		translated, _, err := TranslateOpenAIChatToAnthropic(outboundBody, cand.UpstreamModel)
-		if err != nil {
-			return nil, nil, translateNone, err
-		}
-		outboundBody = translated
-		targetSuffix = "/messages"
-		transMode = translateAnthropicToOpenAIChat
-
-	case isAnthropicMessages && targetProtocol == ProtocolOpenAI:
-		// Anthropic Messages -> OpenAI Chat Completions
-		translated, _, err := TranslateAnthropicToOpenAIChat(outboundBody, cand.UpstreamModel)
-		if err != nil {
-			return nil, nil, translateNone, err
-		}
-		outboundBody = translated
-		targetSuffix = "/chat/completions"
-		transMode = translateOpenAIChatToAnthropic
-
-	case isChatCompletions && targetProtocol == ProtocolOpenAIResponses:
-		// OpenAI Chat Completions -> OpenAI Responses
-		translated, _, err := TranslateOpenAIChatToResponses(outboundBody, cand.UpstreamModel)
-		if err != nil {
-			return nil, nil, translateNone, err
-		}
-		outboundBody = translated
-		targetSuffix = "/responses"
-		transMode = translateResponsesToOpenAIChat
-
-	case isChatCompletions && targetProtocol == ProtocolGemini:
-		// OpenAI Chat Completions -> Native Gemini
-		translated, stream, err := TranslateOpenAIChatToGemini(outboundBody, cand.UpstreamModel)
-		if err != nil {
-			return nil, nil, translateNone, err
-		}
-		outboundBody = translated
-		cleanModel := strings.TrimPrefix(cand.UpstreamModel, "models/")
-		if stream {
-			targetSuffix = "/models/" + cleanModel + ":streamGenerateContent"
-			if rawQuery == "" {
-				rawQuery = "alt=sse"
-			} else if !strings.Contains(rawQuery, "alt=") {
-				rawQuery += "&alt=sse"
-			}
-		} else {
-			targetSuffix = "/models/" + cleanModel + ":generateContent"
-		}
-		transMode = translateGeminiToOpenAIChat
-
-	default:
-		// Same-protocol native passthrough (preserves anthropic-beta, thinking signatures, cache_control, etc.)
-		if len(bytes.TrimSpace(outboundBody)) > 0 {
-			if cand.UpstreamModel != "" && targetProtocol != ProtocolGemini {
-				if replaced, rerr := replaceModelInBody(outboundBody, cand.UpstreamModel); rerr == nil {
-					outboundBody = replaced
-				}
-			}
-			if cand.Provider.GatewayRewriteProfile != "" {
-				rewritten, rerr := RewriteRequest(cand.Provider.GatewayRewriteProfile, outboundBody)
-				if rerr != nil {
-					return nil, nil, translateNone, rerr
-				}
-				outboundBody = rewritten
-			}
-			if len(cand.Provider.CompatFlags) > 0 {
-				if rewritten, rerr := ApplyCompatFlags(targetProtocol, cand.Provider.CompatFlags, outboundBody); rerr == nil {
-					outboundBody = rewritten
-				}
-			}
-		}
-	}
-
-	targetURL := buildProviderEndpointURL(cand.Provider.BaseURL, targetProtocol, targetSuffix, rawQuery)
-
-	// Pre-flight SSRF validation when using default safe clients (skip only when test injected customClient).
-	if h.customClient == nil {
-		policy := netsec.PolicyForProvider(cand.Provider.IsLocal, h.cfg.AllowPrivateLAN, h.cfg.BlockedPorts...)
-		if _, err := policy.ValidateURL(targetURL); err != nil {
-			return nil, nil, translateNone, mapNetsecError(err, false)
-		}
-	}
-
+	activeKey, targetProtocol, targetURL string,
+	outboundBody []byte,
+) (*http.Request, error) {
 	var bodyReader io.Reader
 	if len(outboundBody) > 0 {
 		bodyReader = bytes.NewReader(outboundBody)
 	}
 	upReq, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL, bodyReader)
 	if err != nil {
-		return nil, nil, translateNone, err
+		return nil, err
 	}
 	copySafeRequestHeaders(upReq.Header, r.Header)
 	if len(outboundBody) > 0 && upReq.Header.Get("Content-Type") == "" {
@@ -694,8 +581,7 @@ func (h *ProxyHandler) buildOutboundRequest(
 	upReq.Header.Set("Accept-Encoding", "identity")
 	applyExtraHeaders(upReq.Header, cand.ExtraHeaders)
 	applyUpstreamAuthHeaders(upReq.Header, targetProtocol, cand.Provider.AuthMode, activeKey)
-
-	return upReq, outboundBody, transMode, nil
+	return upReq, nil
 }
 
 func (h *ProxyHandler) streamCommittedResponse(
@@ -704,7 +590,7 @@ func (h *ProxyHandler) streamCommittedResponse(
 	resp *http.Response,
 	claims RunTokenClaims,
 	cand *ResolvedModel,
-	outboundBody []byte,
+	outboundBodyLen int,
 	transMode translationMode,
 	restoreMap map[string]string,
 	start time.Time,
@@ -763,7 +649,7 @@ func (h *ProxyHandler) streamCommittedResponse(
 				metrics = tracker.Metrics()
 			}
 			aborted := r.Context().Err() != nil || (sErr != nil && !errors.Is(sErr, io.EOF))
-			h.persistUsageMetrics(r.Context(), claims, cand, len(outboundBody), metrics, aborted, start, false)
+			h.persistUsageMetrics(r.Context(), claims, cand, outboundBodyLen, metrics, aborted, start, false)
 			return
 		}
 
@@ -798,7 +684,7 @@ func (h *ProxyHandler) streamCommittedResponse(
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(resp.StatusCode)
 		_, _ = w.Write(translated)
-		h.persistUsageMetrics(r.Context(), claims, cand, len(outboundBody), metrics, false, start, false)
+		h.persistUsageMetrics(r.Context(), claims, cand, outboundBodyLen, metrics, false, start, false)
 		return
 	}
 
@@ -849,7 +735,7 @@ func (h *ProxyHandler) streamCommittedResponse(
 	tracker.Finish()
 
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		h.persistUsageMetrics(r.Context(), claims, cand, len(outboundBody), tracker.Metrics(), aborted, start, targetProtocol == ProtocolAnthropic)
+		h.persistUsageMetrics(r.Context(), claims, cand, outboundBodyLen, tracker.Metrics(), aborted, start, targetProtocol == ProtocolAnthropic)
 	}
 }
 
@@ -922,68 +808,23 @@ func (h *ProxyHandler) persistUsageMetrics(
 	start time.Time,
 	promptIncludesCacheCompat bool,
 ) {
-	promptTokens := metrics.PromptTokens
-	completionTokens := metrics.CompletionTokens
-	cachedTokens := metrics.CachedTokens
-	isEstimated := aborted || !metrics.Exact
-	if isEstimated {
-		if promptTokens == 0 && requestBodyLen > 0 {
-			promptTokens = max(1, (requestBodyLen+3)/4)
-		}
-		estOut := metrics.EstimatedOutputTokens()
-		if completionTokens < estOut {
-			completionTokens = estOut
-		}
-	}
-
-	modelName := resolved.UpstreamModel
-	if modelName == "" {
-		modelName = resolved.Alias
-	}
-	currency := resolved.PricingCurrency
-	if currency == "" {
-		currency = resolved.Provider.PricingCurrency
-	}
-
-	rec := UsageRecord{
-		OrgID:                      claims.OrgID,
-		UserID:                     claims.UserID,
-		SpaceID:                    claims.SpaceID,
-		ConversationID:             claims.ConversationID,
-		RunID:                      claims.RunID,
-		ProviderID:                 resolved.Provider.ID,
-		Model:                      modelName,
-		Source:                     "gateway",
-		Protocol:                   resolved.Provider.Protocol,
-		PromptTokens:               promptTokens,
-		CompletionTokens:           completionTokens,
-		CachedTokens:               cachedTokens,
-		ReasoningTokens:            metrics.ReasoningTokens,
-		CacheWrite5mTokens:         metrics.CacheWrite5mTokens,
-		CacheWrite1hTokens:         metrics.CacheWrite1hTokens,
-		PromptExcludesCache:        metrics.PromptExcludesCache && !promptIncludesCacheCompat,
-		PromptIncludesCache:        promptIncludesCacheCompat,
-		OriginalCurrency:           currency,
-		InputPricePer1MCents:       resolved.InputPricePer1MCents,
-		OutputPricePer1MCents:      resolved.OutputPricePer1MCents,
-		CachedInputPricePer1MCents: resolved.CachedInputPricePer1MCents,
-		PricingOverrides:           resolved.PricingOverrides,
-		IsEstimated:                isEstimated,
-		LatencyMS:                  int(time.Since(start).Milliseconds()),
-		CreatedAt:                  time.Now().UTC(),
-	}
+	rec := buildUsageRecord(usageLedgerInput{
+		OrgID:                     claims.OrgID,
+		UserID:                    claims.UserID,
+		SpaceID:                   claims.SpaceID,
+		ConversationID:            claims.ConversationID,
+		RunID:                     claims.RunID,
+		Source:                    "gateway",
+		Resolved:                  resolved,
+		RequestBodyLen:            requestBodyLen,
+		Metrics:                   metrics,
+		Aborted:                   aborted,
+		Latency:                   time.Since(start),
+		PromptIncludesCacheCompat: promptIncludesCacheCompat,
+	})
 
 	writeFn := func() {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(reqCtx), detachedUsageWriteTimeout)
-		defer cancel()
-		if err := h.backend.RecordUsage(ctx, rec); err != nil && h.logger != nil {
-			h.logger.Warn("gateway failed to record llm usage",
-				"org_id", rec.OrgID,
-				"model", rec.Model,
-				"is_estimated", rec.IsEstimated,
-				"error", err,
-			)
-		}
+		recordUsageDetached(reqCtx, h.backend, h.logger, rec, "gateway failed to record llm usage")
 	}
 
 	if h.syncUsage {
@@ -1010,31 +851,6 @@ func extractRunToken(r *http.Request) string {
 		return googKey
 	}
 	return ""
-}
-
-func extractModelFromRequest(body []byte, r *http.Request, protocol, suffix string) string {
-	if len(bytes.TrimSpace(body)) > 0 {
-		var envelope struct {
-			Model string `json:"model"`
-		}
-		if err := json.Unmarshal(body, &envelope); err == nil && strings.TrimSpace(envelope.Model) != "" {
-			return strings.TrimSpace(envelope.Model)
-		}
-	}
-	if protocol == ProtocolGemini {
-		// Extract model from /models/<model>:generateContent
-		if idx := strings.Index(suffix, "/models/"); idx >= 0 {
-			rest := suffix[idx+len("/models/"):]
-			if colon := strings.IndexByte(rest, ':'); colon > 0 {
-				return strings.TrimSpace(rest[:colon])
-			}
-		}
-	}
-	return strings.TrimSpace(r.Header.Get("X-FDBase-Model"))
-}
-
-func buildUpstreamURL(baseURL, protocol, suffix, rawQuery string) string {
-	return buildProviderEndpointURL(baseURL, protocol, suffix, rawQuery)
 }
 
 var hopByHopHeaders = map[string]struct{}{
@@ -1091,346 +907,6 @@ func writeProxyError(w http.ResponseWriter, status int, errType, code, msg strin
 	})
 }
 
-// usageTracker side-channel parses OpenAI, Responses, Anthropic, and Gemini SSE or JSON payloads
-// for 6-dimensional token usage without buffering or delaying response chunks.
-type usageTracker struct {
-	protocol string
-	isSSE    bool
-
-	lineBuf      bytes.Buffer
-	jsonBuf      bytes.Buffer
-	currentEvent string
-
-	// OpenAI / Responses / Gemini extracted counters
-	openaiPrompt     int
-	openaiCompletion int
-	openaiCached     int
-	openaiReasoning  int
-	openaiSawUsage   bool
-
-	// Anthropic extracted counters
-	anthroInput        int
-	anthroCacheWrite5m int
-	anthroCacheWrite1h int
-	anthroCacheRead    int
-	anthroOutput       int
-	anthroSawStart     bool
-	anthroSawDelta     bool
-
-	outputBytes int
-}
-
-func newUsageTracker(protocol string, isSSE bool) *usageTracker {
-	return &usageTracker{
-		protocol: NormalizeProtocol(protocol),
-		isSSE:    isSSE,
-	}
-}
-
-func (u *usageTracker) Write(p []byte) {
-	if !u.isSSE {
-		if u.jsonBuf.Len() < maxJSONUsageCaptureBytes {
-			remain := maxJSONUsageCaptureBytes - u.jsonBuf.Len()
-			if len(p) > remain {
-				u.jsonBuf.Write(p[:remain])
-			} else {
-				u.jsonBuf.Write(p)
-			}
-		}
-		return
-	}
-
-	u.lineBuf.Write(p)
-	for {
-		data := u.lineBuf.Bytes()
-		idx := bytes.IndexByte(data, '\n')
-		if idx < 0 {
-			break
-		}
-		line := string(bytes.TrimRight(data[:idx], "\r"))
-		u.lineBuf.Next(idx + 1)
-		u.processSSELine(line)
-	}
-}
-
-func (u *usageTracker) Finish() {
-	if u.isSSE {
-		if u.lineBuf.Len() > 0 {
-			line := string(bytes.TrimRight(u.lineBuf.Bytes(), "\r\n"))
-			u.lineBuf.Reset()
-			u.processSSELine(line)
-		}
-		return
-	}
-	if u.jsonBuf.Len() > 0 {
-		u.parseJSONPayload(u.jsonBuf.Bytes())
-	}
-}
-
-func (u *usageTracker) processSSELine(line string) {
-	if line == "" {
-		u.currentEvent = ""
-		return
-	}
-	if strings.HasPrefix(line, ":") {
-		return
-	}
-	if strings.HasPrefix(line, "event:") {
-		u.currentEvent = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
-		return
-	}
-	if !strings.HasPrefix(line, "data:") {
-		return
-	}
-	raw := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-	if raw == "" || raw == "[DONE]" {
-		return
-	}
-	u.parseJSONPayload([]byte(raw))
-}
-
-func (u *usageTracker) parseJSONPayload(raw []byte) {
-	var msg struct {
-		Type string `json:"type"`
-
-		Usage *struct {
-			PromptTokens             int `json:"prompt_tokens"`
-			CompletionTokens         int `json:"completion_tokens"`
-			PromptCacheHitTokens     int `json:"prompt_cache_hit_tokens"`
-			InputTokens              int `json:"input_tokens"`
-			OutputTokens             int `json:"output_tokens"`
-			CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
-			CacheReadInputTokens     int `json:"cache_read_input_tokens"`
-			CacheCreation            *struct {
-				Ephemeral5mInputTokens int `json:"ephemeral_5m_input_tokens"`
-				Ephemeral1hInputTokens int `json:"ephemeral_1h_input_tokens"`
-			} `json:"cache_creation"`
-			PromptTokensDetails *struct {
-				CachedTokens int `json:"cached_tokens"`
-			} `json:"prompt_tokens_details"`
-			CompletionTokensDetails *struct {
-				ReasoningTokens int `json:"reasoning_tokens"`
-			} `json:"completion_tokens_details"`
-			InputTokensDetails *struct {
-				CachedTokens int `json:"cached_tokens"`
-			} `json:"input_tokens_details"`
-			OutputTokensDetails *struct {
-				ReasoningTokens int `json:"reasoning_tokens"`
-			} `json:"output_tokens_details"`
-		} `json:"usage"`
-
-		UsageMetadata *struct {
-			PromptTokenCount        int `json:"promptTokenCount"`
-			CandidatesTokenCount    int `json:"candidatesTokenCount"`
-			CachedContentTokenCount int `json:"cachedContentTokenCount"`
-			ThoughtsTokenCount      int `json:"thoughtsTokenCount"`
-		} `json:"usageMetadata"`
-
-		Response *struct {
-			Usage *struct {
-				InputTokens         int `json:"input_tokens"`
-				OutputTokens        int `json:"output_tokens"`
-				InputTokensDetails  *struct{ CachedTokens int `json:"cached_tokens"` } `json:"input_tokens_details"`
-				OutputTokensDetails *struct{ ReasoningTokens int `json:"reasoning_tokens"` } `json:"output_tokens_details"`
-			} `json:"usage"`
-		} `json:"response"`
-
-		Choices []struct {
-			Delta struct {
-				Content          string `json:"content"`
-				ReasoningContent string `json:"reasoning_content"`
-				Reasoning        string `json:"reasoning"`
-				ToolCalls        []struct {
-					Function struct {
-						Arguments string `json:"arguments"`
-					} `json:"function"`
-				} `json:"tool_calls"`
-			} `json:"delta"`
-		} `json:"choices"`
-
-		Message *struct {
-			Usage *struct {
-				InputTokens              int `json:"input_tokens"`
-				OutputTokens             int `json:"output_tokens"`
-				CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
-				CacheReadInputTokens     int `json:"cache_read_input_tokens"`
-				CacheCreation            *struct {
-					Ephemeral5mInputTokens int `json:"ephemeral_5m_input_tokens"`
-					Ephemeral1hInputTokens int `json:"ephemeral_1h_input_tokens"`
-				} `json:"cache_creation"`
-			} `json:"usage"`
-		} `json:"message"`
-
-		Delta json.RawMessage `json:"delta"`
-	}
-
-	if err := json.Unmarshal(raw, &msg); err != nil {
-		return
-	}
-
-	for _, ch := range msg.Choices {
-		u.outputBytes += len(ch.Delta.Content) + len(ch.Delta.ReasoningContent) + len(ch.Delta.Reasoning)
-		for _, tc := range ch.Delta.ToolCalls {
-			u.outputBytes += len(tc.Function.Arguments)
-		}
-	}
-	if len(msg.Delta) > 0 {
-		var strDelta string
-		if err := json.Unmarshal(msg.Delta, &strDelta); err == nil {
-			u.outputBytes += len(strDelta)
-		} else {
-			var objDelta struct {
-				Text        string `json:"text"`
-				Thinking    string `json:"thinking"`
-				PartialJSON string `json:"partial_json"`
-			}
-			if err := json.Unmarshal(msg.Delta, &objDelta); err == nil {
-				u.outputBytes += len(objDelta.Text) + len(objDelta.Thinking) + len(objDelta.PartialJSON)
-			}
-		}
-	}
-
-	// Gemini usageMetadata
-	if msg.UsageMetadata != nil {
-		u.openaiPrompt = msg.UsageMetadata.PromptTokenCount
-		u.openaiCompletion = msg.UsageMetadata.CandidatesTokenCount
-		u.openaiCached = msg.UsageMetadata.CachedContentTokenCount
-		u.openaiReasoning = msg.UsageMetadata.ThoughtsTokenCount
-		u.openaiSawUsage = true
-		return
-	}
-
-	evType := msg.Type
-	if evType == "" {
-		evType = u.currentEvent
-	}
-
-	if evType == "message_start" && msg.Message != nil && msg.Message.Usage != nil {
-		mu := msg.Message.Usage
-		u.anthroInput = mu.InputTokens
-		var e5, e1 int
-		if mu.CacheCreation != nil {
-			e5 = mu.CacheCreation.Ephemeral5mInputTokens
-			e1 = mu.CacheCreation.Ephemeral1hInputTokens
-		}
-		u.anthroCacheWrite5m, u.anthroCacheWrite1h = splitAnthropicCacheWrite(mu.CacheCreationInputTokens, mu.CacheCreation != nil, e5, e1)
-		u.anthroCacheRead = mu.CacheReadInputTokens
-		if mu.OutputTokens > u.anthroOutput {
-			u.anthroOutput = mu.OutputTokens
-		}
-		u.anthroSawStart = true
-		return
-	}
-	if evType == "message_delta" && msg.Usage != nil {
-		if msg.Usage.OutputTokens > 0 {
-			u.anthroOutput = msg.Usage.OutputTokens
-		}
-		if msg.Usage.InputTokens > 0 {
-			u.anthroInput = msg.Usage.InputTokens
-		}
-		if msg.Usage.CacheCreationInputTokens > 0 && u.anthroCacheWrite5m == 0 && u.anthroCacheWrite1h == 0 {
-			u.anthroCacheWrite5m = msg.Usage.CacheCreationInputTokens
-		}
-		if msg.Usage.CacheReadInputTokens > 0 {
-			u.anthroCacheRead = msg.Usage.CacheReadInputTokens
-		}
-		u.anthroSawDelta = true
-		return
-	}
-
-	if msg.Response != nil && msg.Response.Usage != nil {
-		ru := msg.Response.Usage
-		u.openaiPrompt = ru.InputTokens
-		u.openaiCompletion = ru.OutputTokens
-		if ru.InputTokensDetails != nil && ru.InputTokensDetails.CachedTokens > u.openaiCached {
-			u.openaiCached = ru.InputTokensDetails.CachedTokens
-		}
-		if ru.OutputTokensDetails != nil && ru.OutputTokensDetails.ReasoningTokens > u.openaiReasoning {
-			u.openaiReasoning = ru.OutputTokensDetails.ReasoningTokens
-		}
-		u.openaiSawUsage = true
-		return
-	}
-
-	if msg.Usage != nil {
-		if u.protocol == ProtocolAnthropic && !u.isSSE {
-			u.anthroInput = msg.Usage.InputTokens
-			var e5, e1 int
-			if msg.Usage.CacheCreation != nil {
-				e5 = msg.Usage.CacheCreation.Ephemeral5mInputTokens
-				e1 = msg.Usage.CacheCreation.Ephemeral1hInputTokens
-			}
-			u.anthroCacheWrite5m, u.anthroCacheWrite1h = splitAnthropicCacheWrite(msg.Usage.CacheCreationInputTokens, msg.Usage.CacheCreation != nil, e5, e1)
-			u.anthroCacheRead = msg.Usage.CacheReadInputTokens
-			u.anthroOutput = msg.Usage.OutputTokens
-			u.anthroSawStart = true
-			u.anthroSawDelta = true
-			return
-		}
-		if msg.Usage.PromptTokens > 0 || msg.Usage.CompletionTokens > 0 {
-			u.openaiPrompt = msg.Usage.PromptTokens
-			u.openaiCompletion = msg.Usage.CompletionTokens
-			cached := msg.Usage.PromptCacheHitTokens
-			if msg.Usage.PromptTokensDetails != nil && msg.Usage.PromptTokensDetails.CachedTokens > cached {
-				cached = msg.Usage.PromptTokensDetails.CachedTokens
-			}
-			u.openaiCached = cached
-			if msg.Usage.CompletionTokensDetails != nil {
-				u.openaiReasoning = msg.Usage.CompletionTokensDetails.ReasoningTokens
-			}
-			u.openaiSawUsage = true
-		} else if msg.Usage.InputTokens > 0 || msg.Usage.OutputTokens > 0 {
-			u.openaiPrompt = msg.Usage.InputTokens
-			u.openaiCompletion = msg.Usage.OutputTokens
-			if msg.Usage.InputTokensDetails != nil {
-				u.openaiCached = msg.Usage.InputTokensDetails.CachedTokens
-			}
-			if msg.Usage.OutputTokensDetails != nil {
-				u.openaiReasoning = msg.Usage.OutputTokensDetails.ReasoningTokens
-			}
-			u.openaiSawUsage = true
-		}
-	}
-}
-
-// Metrics returns unified 6-dimensional usage counters.
-func (u *usageTracker) Metrics() UsageMetrics {
-	if u.protocol == ProtocolAnthropic {
-		totalPrompt := u.anthroInput + u.anthroCacheWrite5m + u.anthroCacheWrite1h + u.anthroCacheRead
-		return UsageMetrics{
-			PromptTokens:       totalPrompt,
-			CompletionTokens:   u.anthroOutput,
-			CachedTokens:       u.anthroCacheRead,
-			CacheWrite5mTokens: u.anthroCacheWrite5m,
-			CacheWrite1hTokens: u.anthroCacheWrite1h,
-			Exact:              u.anthroSawStart && u.anthroSawDelta,
-			OutputBytes:        u.outputBytes,
-		}
-	}
-	return UsageMetrics{
-		PromptTokens:     u.openaiPrompt,
-		CompletionTokens: u.openaiCompletion,
-		CachedTokens:     u.openaiCached,
-		ReasoningTokens:  u.openaiReasoning,
-		Exact:            u.openaiSawUsage,
-		OutputBytes:      u.outputBytes,
-	}
-}
-
-// Usage returns parsed token counts and whether exact terminal usage was observed from upstream.
-func (u *usageTracker) Usage() (promptTokens, completionTokens, cachedTokens int, exact bool) {
-	m := u.Metrics()
-	return m.PromptTokens, m.CompletionTokens, m.CachedTokens, m.Exact
-}
-
-// EstimatedOutputTokens returns a conservative token estimate derived from streamed output bytes.
-func (u *usageTracker) EstimatedOutputTokens() int {
-	if u.outputBytes <= 0 {
-		return 0
-	}
-	return max(1, (u.outputBytes+3)/4)
-}
-
 // parseComputeNodeTarget parses `compute-node://<slug>/<engine>[/optional-base-path]`
 // (or `node://<slug>/<engine>[/optional-base-path]`) provider URLs.
 func parseComputeNodeTarget(raw string) (nodeSlug, engine, basePath string, ok bool) {
@@ -1461,63 +937,27 @@ func parseComputeNodeTarget(raw string) (nodeSlug, engine, basePath string, ok b
 
 func (h *ProxyHandler) invokeLocalLLMNode(
 	r *http.Request,
-	cand *ResolvedModel,
 	nodeSlug, nodeEngine, nodeBasePath string,
-	clientProtocol, suffix string,
-	workingBody []byte,
-) (*http.Response, []byte, translationMode, error) {
+	prep *preparedOutbound,
+) (*http.Response, int, error) {
 	if h.localLLMProxy == nil {
-		return nil, nil, translateNone, errors.New("compute-node local LLM tunnel bridge is not configured")
+		return nil, 0, errors.New("compute-node local LLM tunnel bridge is not configured")
 	}
 
-	targetProtocol := NormalizeProtocol(cand.Provider.Protocol)
-	if targetProtocol == "" {
-		targetProtocol = clientProtocol
+	parsedBody, err := prep.bodyAny()
+	if err != nil {
+		return nil, 0, err
 	}
-	outboundBody := workingBody
-	targetSuffix := suffix
-	transMode := translateNone
-
-	isChatCompletions := clientProtocol == ProtocolOpenAI &&
-		(suffix == "/chat/completions" || strings.HasSuffix(suffix, "/chat/completions"))
-	isAnthropicMessages := clientProtocol == ProtocolAnthropic &&
-		(suffix == "/messages" || strings.HasSuffix(suffix, "/messages"))
-
-	switch {
-	case isChatCompletions && targetProtocol == ProtocolAnthropic:
-		translated, _, err := TranslateOpenAIChatToAnthropic(outboundBody, cand.UpstreamModel)
-		if err != nil {
-			return nil, nil, translateNone, err
-		}
-		outboundBody = translated
-		targetSuffix = "/messages"
-		transMode = translateAnthropicToOpenAIChat
-	case isAnthropicMessages && targetProtocol == ProtocolOpenAI:
-		translated, _, err := TranslateAnthropicToOpenAIChat(outboundBody, cand.UpstreamModel)
-		if err != nil {
-			return nil, nil, translateNone, err
-		}
-		outboundBody = translated
-		targetSuffix = "/chat/completions"
-		transMode = translateOpenAIChatToAnthropic
-	default:
-		if len(bytes.TrimSpace(outboundBody)) > 0 && cand.UpstreamModel != "" && targetProtocol != ProtocolGemini {
-			if replaced, rerr := replaceModelInBody(outboundBody, cand.UpstreamModel); rerr == nil {
-				outboundBody = replaced
-			}
+	reqBodyLen := len(prep.rawBytes)
+	if reqBodyLen == 0 && parsedBody != nil {
+		if b, bErr := prep.bytes(); bErr == nil {
+			reqBodyLen = len(b)
 		}
 	}
 
-	var parsedBody any
-	if len(bytes.TrimSpace(outboundBody)) > 0 {
-		if err := json.Unmarshal(outboundBody, &parsedBody); err != nil {
-			return nil, nil, translateNone, err
-		}
-	}
-
-	reqPath := targetSuffix
+	reqPath := prep.targetSuffix
 	if nodeBasePath != "" {
-		reqPath = nodeBasePath + targetSuffix
+		reqPath = nodeBasePath + prep.targetSuffix
 	}
 	if !strings.HasPrefix(reqPath, "/") {
 		reqPath = "/" + reqPath
@@ -1531,7 +971,7 @@ func (h *ProxyHandler) invokeLocalLLMNode(
 		TimeoutMs: 120_000,
 	})
 	if err != nil {
-		return nil, nil, translateNone, err
+		return nil, 0, err
 	}
 
 	status := tunnelResp.Status
@@ -1553,5 +993,5 @@ func (h *ProxyHandler) invokeLocalLLMNode(
 		Status:     http.StatusText(status),
 		Header:     hdr,
 		Body:       io.NopCloser(bytes.NewReader(rawBody)),
-	}, outboundBody, transMode, nil
+	}, reqBodyLen, nil
 }

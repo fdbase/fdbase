@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -61,7 +60,15 @@ func TranslateOpenAIChatToAnthropic(body []byte, upstreamModel string) ([]byte, 
 	if err != nil {
 		return nil, false, NewGatewayError(ErrCodeInvalidAPI, "invalid OpenAI chat request JSON").WithCause(err)
 	}
+	out, stream := translateOpenAIChatToAnthropicMap(src, upstreamModel)
+	encoded, err := json.Marshal(out)
+	if err != nil {
+		return nil, stream, err
+	}
+	return encoded, stream, nil
+}
 
+func translateOpenAIChatToAnthropicMap(src map[string]any, upstreamModel string) (map[string]any, bool) {
 	model := strings.TrimSpace(upstreamModel)
 	if model == "" {
 		if m, ok := src["model"].(string); ok {
@@ -197,11 +204,7 @@ func TranslateOpenAIChatToAnthropic(body []byte, upstreamModel string) ([]byte, 
 		}
 	}
 
-	encoded, err := json.Marshal(out)
-	if err != nil {
-		return nil, stream, err
-	}
-	return encoded, stream, nil
+	return out, stream
 }
 
 // TranslateAnthropicResponseToOpenAIChat converts a non-streaming Anthropic Messages JSON
@@ -219,16 +222,7 @@ func TranslateAnthropicResponseToOpenAIChat(body []byte, model string) ([]byte, 
 			Name     string          `json:"name"`
 			Input    json.RawMessage `json:"input"`
 		} `json:"content"`
-		Usage struct {
-			InputTokens              int `json:"input_tokens"`
-			OutputTokens             int `json:"output_tokens"`
-			CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
-			CacheReadInputTokens     int `json:"cache_read_input_tokens"`
-			CacheCreation            *struct {
-				Ephemeral5mInputTokens int `json:"ephemeral_5m_input_tokens"`
-				Ephemeral1hInputTokens int `json:"ephemeral_1h_input_tokens"`
-			} `json:"cache_creation"`
-		} `json:"usage"`
+		Usage rawAnthropicUsage `json:"usage"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return nil, UsageMetrics{}, fmt.Errorf("gateway: decode anthropic response: %w", err)
@@ -258,33 +252,11 @@ func TranslateAnthropicResponseToOpenAIChat(body []byte, model string) ([]byte, 
 		}
 	}
 
-	w5m, w1h := splitAnthropicCacheWrite(
-		parsed.Usage.CacheCreationInputTokens,
-		parsed.Usage.CacheCreation != nil,
-		func() int {
-			if parsed.Usage.CacheCreation != nil {
-				return parsed.Usage.CacheCreation.Ephemeral5mInputTokens
-			}
-			return 0
-		}(),
-		func() int {
-			if parsed.Usage.CacheCreation != nil {
-				return parsed.Usage.CacheCreation.Ephemeral1hInputTokens
-			}
-			return 0
-		}(),
-	)
-
-	metrics := UsageMetrics{
-		PromptTokens:        parsed.Usage.InputTokens,
-		CompletionTokens:    parsed.Usage.OutputTokens,
-		CachedTokens:        parsed.Usage.CacheReadInputTokens,
-		CacheWrite5mTokens:  w5m,
-		CacheWrite1hTokens:  w1h,
-		Exact:               true,
-		PromptExcludesCache: true,
-		OutputBytes:         textBuf.Len() + thinkBuf.Len(),
-	}
+	var metrics UsageMetrics
+	parsed.Usage.applyStartTo(&metrics)
+	metrics.CompletionTokens = parsed.Usage.OutputTokens
+	metrics.Exact = true
+	metrics.OutputBytes = textBuf.Len() + thinkBuf.Len()
 
 	respID := parsed.ID
 	if respID == "" {
@@ -343,12 +315,8 @@ func StreamAnthropicToOpenAIChat(
 	restoreMap map[string]string,
 	onFirstChunk func(),
 ) (UsageMetrics, error) {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 64*1024), maxClientSSELineBytes)
-
 	var (
 		metrics        UsageMetrics
-		currentEvent   string
 		msgID          = fmt.Sprintf("chatcmpl-%d", time.Now().UnixNano())
 		respModel      = model
 		created        = time.Now().Unix()
@@ -381,40 +349,14 @@ func StreamAnthropicToOpenAIChat(
 		return nil
 	}
 
-	for scanner.Scan() {
-		line := strings.TrimRight(scanner.Text(), "\r")
-		if line == "" {
-			currentEvent = ""
-			continue
-		}
-		if strings.HasPrefix(line, "event:") {
-			currentEvent = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
-			continue
-		}
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if data == "" || data == "[DONE]" {
-			continue
-		}
-
+	err := scanSSEEvents(nil, r, func(currentEvent, data string) (bool, error) {
 		var ev struct {
 			Type    string `json:"type"`
 			Index   int    `json:"index"`
 			Message *struct {
-				ID    string `json:"id"`
-				Model string `json:"model"`
-				Usage *struct {
-					InputTokens              int `json:"input_tokens"`
-					OutputTokens             int `json:"output_tokens"`
-					CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
-					CacheReadInputTokens     int `json:"cache_read_input_tokens"`
-					CacheCreation            *struct {
-						Ephemeral5mInputTokens int `json:"ephemeral_5m_input_tokens"`
-						Ephemeral1hInputTokens int `json:"ephemeral_1h_input_tokens"`
-					} `json:"cache_creation"`
-				} `json:"usage"`
+				ID    string             `json:"id"`
+				Model string             `json:"model"`
+				Usage *rawAnthropicUsage `json:"usage"`
 			} `json:"message"`
 			ContentBlock *struct {
 				Type  string          `json:"type"`
@@ -429,15 +371,10 @@ func StreamAnthropicToOpenAIChat(
 				PartialJSON string `json:"partial_json"`
 				StopReason  string `json:"stop_reason"`
 			} `json:"delta"`
-			Usage *struct {
-				InputTokens              int `json:"input_tokens"`
-				OutputTokens             int `json:"output_tokens"`
-				CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
-				CacheReadInputTokens     int `json:"cache_read_input_tokens"`
-			} `json:"usage"`
+			Usage *rawAnthropicUsage `json:"usage"`
 		}
 		if err := json.Unmarshal([]byte(data), &ev); err != nil {
-			continue
+			return false, nil
 		}
 		evType := ev.Type
 		if evType == "" {
@@ -454,20 +391,7 @@ func StreamAnthropicToOpenAIChat(
 					respModel = ev.Message.Model
 				}
 				if ev.Message.Usage != nil {
-					u := ev.Message.Usage
-					metrics.PromptTokens = u.InputTokens
-					metrics.CachedTokens = u.CacheReadInputTokens
-					var e5, e1 int
-					if u.CacheCreation != nil {
-						e5 = u.CacheCreation.Ephemeral5mInputTokens
-						e1 = u.CacheCreation.Ephemeral1hInputTokens
-					}
-					metrics.CacheWrite5mTokens, metrics.CacheWrite1hTokens = splitAnthropicCacheWrite(
-						u.CacheCreationInputTokens, u.CacheCreation != nil, e5, e1,
-					)
-					if u.OutputTokens > metrics.CompletionTokens {
-						metrics.CompletionTokens = u.OutputTokens
-					}
+					ev.Message.Usage.applyStartTo(&metrics)
 					sawStart = true
 				}
 			}
@@ -481,7 +405,7 @@ func StreamAnthropicToOpenAIChat(
 					{"index": 0, "delta": map[string]any{"role": "assistant"}, "finish_reason": nil},
 				},
 			}); err != nil {
-				return metrics, err
+				return false, err
 			}
 
 		case "content_block_start":
@@ -519,19 +443,19 @@ func StreamAnthropicToOpenAIChat(
 						},
 					},
 				}); err != nil {
-					return metrics, err
+					return false, err
 				}
 			}
 
 		case "content_block_delta":
 			if ev.Delta == nil {
-				continue
+				return false, nil
 			}
 			switch ev.Delta.Type {
 			case "text_delta":
 				txt := RestoreRedactedText(ev.Delta.Text, restoreMap)
 				if txt == "" {
-					continue
+					return false, nil
 				}
 				metrics.OutputBytes += len(txt)
 				if err := writeChunk(map[string]any{
@@ -543,12 +467,12 @@ func StreamAnthropicToOpenAIChat(
 						{"index": 0, "delta": map[string]any{"content": txt}, "finish_reason": nil},
 					},
 				}); err != nil {
-					return metrics, err
+					return false, err
 				}
 			case "thinking_delta":
 				think := ev.Delta.Thinking
 				if think == "" {
-					continue
+					return false, nil
 				}
 				metrics.OutputBytes += len(think)
 				if err := writeChunk(map[string]any{
@@ -560,12 +484,12 @@ func StreamAnthropicToOpenAIChat(
 						{"index": 0, "delta": map[string]any{"reasoning_content": think}, "finish_reason": nil},
 					},
 				}); err != nil {
-					return metrics, err
+					return false, err
 				}
 			case "input_json_delta":
 				pj := ev.Delta.PartialJSON
 				if pj == "" {
-					continue
+					return false, nil
 				}
 				metrics.OutputBytes += len(pj)
 				tIdx := toolIndexByBlk[ev.Index]
@@ -591,7 +515,7 @@ func StreamAnthropicToOpenAIChat(
 						},
 					},
 				}); err != nil {
-					return metrics, err
+					return false, err
 				}
 			}
 
@@ -600,24 +524,13 @@ func StreamAnthropicToOpenAIChat(
 				finishReason = mapAnthropicStopReason(ev.Delta.StopReason)
 			}
 			if ev.Usage != nil {
-				if ev.Usage.OutputTokens > 0 {
-					metrics.CompletionTokens = ev.Usage.OutputTokens
-				}
-				if ev.Usage.InputTokens > 0 {
-					metrics.PromptTokens = ev.Usage.InputTokens
-				}
-				if ev.Usage.CacheReadInputTokens > 0 {
-					metrics.CachedTokens = ev.Usage.CacheReadInputTokens
-				}
-				if ev.Usage.CacheCreationInputTokens > 0 && metrics.CacheWrite5mTokens == 0 && metrics.CacheWrite1hTokens == 0 {
-					metrics.CacheWrite5mTokens = ev.Usage.CacheCreationInputTokens
-				}
+				ev.Usage.applyDeltaTo(&metrics)
 				sawDelta = true
 			}
 		}
-	}
-
-	if err := scanner.Err(); err != nil {
+		return false, nil
+	})
+	if err != nil {
 		return metrics, err
 	}
 
@@ -662,6 +575,12 @@ func TranslateAnthropicToOpenAIChat(body []byte, upstreamModel string) ([]byte, 
 	if err != nil {
 		return nil, false, NewGatewayError(ErrCodeInvalidAPI, "invalid Anthropic request JSON").WithCause(err)
 	}
+	out, stream := translateAnthropicToOpenAIChatMap(src, upstreamModel)
+	encoded, err := json.Marshal(out)
+	return encoded, stream, err
+}
+
+func translateAnthropicToOpenAIChatMap(src map[string]any, upstreamModel string) (map[string]any, bool) {
 	model := strings.TrimSpace(upstreamModel)
 	if model == "" {
 		if m, ok := src["model"].(string); ok {
@@ -797,8 +716,7 @@ func TranslateAnthropicToOpenAIChat(body []byte, upstreamModel string) ([]byte, 
 		}
 	}
 
-	encoded, err := json.Marshal(out)
-	return encoded, stream, err
+	return out, stream
 }
 
 // TranslateOpenAIChatResponseToAnthropic converts a non-streaming OpenAI Chat Completions JSON
@@ -815,13 +733,7 @@ func TranslateOpenAIChatResponseToAnthropic(body []byte, model string) ([]byte, 
 				ToolCalls        []ChatToolCall `json:"tool_calls"`
 			} `json:"message"`
 		} `json:"choices"`
-		Usage *struct {
-			PromptTokens            int `json:"prompt_tokens"`
-			CompletionTokens        int `json:"completion_tokens"`
-			PromptCacheHitTokens    int `json:"prompt_cache_hit_tokens"`
-			PromptTokensDetails     *struct{ CachedTokens int `json:"cached_tokens"` } `json:"prompt_tokens_details"`
-			CompletionTokensDetails *struct{ ReasoningTokens int `json:"reasoning_tokens"` } `json:"completion_tokens_details"`
-		} `json:"usage"`
+		Usage *rawOpenAIUsage `json:"usage"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return nil, UsageMetrics{}, fmt.Errorf("gateway: decode openai response: %w", err)
@@ -860,19 +772,7 @@ func TranslateOpenAIChatResponseToAnthropic(body []byte, model string) ([]byte, 
 
 	var metrics UsageMetrics
 	metrics.OutputBytes = outBytes
-	if parsed.Usage != nil {
-		metrics.PromptTokens = parsed.Usage.PromptTokens
-		metrics.CompletionTokens = parsed.Usage.CompletionTokens
-		cached := parsed.Usage.PromptCacheHitTokens
-		if parsed.Usage.PromptTokensDetails != nil && parsed.Usage.PromptTokensDetails.CachedTokens > cached {
-			cached = parsed.Usage.PromptTokensDetails.CachedTokens
-		}
-		metrics.CachedTokens = cached
-		if parsed.Usage.CompletionTokensDetails != nil {
-			metrics.ReasoningTokens = parsed.Usage.CompletionTokensDetails.ReasoningTokens
-		}
-		metrics.Exact = true
-	}
+	parsed.Usage.applyTo(&metrics)
 
 	respID := parsed.ID
 	if respID == "" {
@@ -910,9 +810,6 @@ func StreamOpenAIChatToAnthropic(
 	restoreMap map[string]string,
 	onFirstChunk func(),
 ) (UsageMetrics, error) {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 64*1024), maxClientSSELineBytes)
-
 	var (
 		metrics      UsageMetrics
 		msgID        = fmt.Sprintf("msg_%d", time.Now().UnixNano())
@@ -965,15 +862,7 @@ func StreamOpenAIChatToAnthropic(
 		})
 	}
 
-	for scanner.Scan() {
-		line := strings.TrimRight(scanner.Text(), "\r")
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if data == "" || data == "[DONE]" {
-			continue
-		}
+	err := scanSSEEvents(nil, r, func(_, data string) (bool, error) {
 		var chunk struct {
 			ID      string `json:"id"`
 			Model   string `json:"model"`
@@ -992,16 +881,10 @@ func StreamOpenAIChatToAnthropic(
 					} `json:"tool_calls"`
 				} `json:"delta"`
 			} `json:"choices"`
-			Usage *struct {
-				PromptTokens            int `json:"prompt_tokens"`
-				CompletionTokens        int `json:"completion_tokens"`
-				PromptCacheHitTokens    int `json:"prompt_cache_hit_tokens"`
-				PromptTokensDetails     *struct{ CachedTokens int `json:"cached_tokens"` } `json:"prompt_tokens_details"`
-				CompletionTokensDetails *struct{ ReasoningTokens int `json:"reasoning_tokens"` } `json:"completion_tokens_details"`
-			} `json:"usage"`
+			Usage *rawOpenAIUsage `json:"usage"`
 		}
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
-			continue
+			return false, nil
 		}
 		if chunk.ID != "" {
 			msgID = chunk.ID
@@ -1009,19 +892,7 @@ func StreamOpenAIChatToAnthropic(
 		if chunk.Model != "" {
 			respModel = chunk.Model
 		}
-		if chunk.Usage != nil {
-			metrics.PromptTokens = chunk.Usage.PromptTokens
-			metrics.CompletionTokens = chunk.Usage.CompletionTokens
-			cached := chunk.Usage.PromptCacheHitTokens
-			if chunk.Usage.PromptTokensDetails != nil && chunk.Usage.PromptTokensDetails.CachedTokens > cached {
-				cached = chunk.Usage.PromptTokensDetails.CachedTokens
-			}
-			metrics.CachedTokens = cached
-			if chunk.Usage.CompletionTokensDetails != nil {
-				metrics.ReasoningTokens = chunk.Usage.CompletionTokensDetails.ReasoningTokens
-			}
-			metrics.Exact = true
-		}
+		chunk.Usage.applyTo(&metrics)
 
 		for _, ch := range chunk.Choices {
 			if ch.FinishReason != "" {
@@ -1029,7 +900,7 @@ func StreamOpenAIChatToAnthropic(
 			}
 			if ch.Delta.Content != "" {
 				if err := ensureMessageStart(); err != nil {
-					return metrics, err
+					return false, err
 				}
 				if !textOpen {
 					textIdx = nextIdx
@@ -1040,7 +911,7 @@ func StreamOpenAIChatToAnthropic(
 						"index":         textIdx,
 						"content_block": map[string]any{"type": "text", "text": ""},
 					}); err != nil {
-						return metrics, err
+						return false, err
 					}
 				}
 				txt := RestoreRedactedText(ch.Delta.Content, restoreMap)
@@ -1050,12 +921,12 @@ func StreamOpenAIChatToAnthropic(
 					"index": textIdx,
 					"delta": map[string]any{"type": "text_delta", "text": txt},
 				}); err != nil {
-					return metrics, err
+					return false, err
 				}
 			}
 			for _, tc := range ch.Delta.ToolCalls {
 				if err := ensureMessageStart(); err != nil {
-					return metrics, err
+					return false, err
 				}
 				blkIdx, exists := toolIdxMap[tc.Index]
 				if !exists {
@@ -1080,7 +951,7 @@ func StreamOpenAIChatToAnthropic(
 							"input": map[string]any{},
 						},
 					}); err != nil {
-						return metrics, err
+						return false, err
 					}
 				}
 				if tc.Function.Arguments != "" {
@@ -1090,13 +961,14 @@ func StreamOpenAIChatToAnthropic(
 						"index": blkIdx,
 						"delta": map[string]any{"type": "input_json_delta", "partial_json": tc.Function.Arguments},
 					}); err != nil {
-						return metrics, err
+						return false, err
 					}
 				}
 			}
 		}
-	}
-	if err := scanner.Err(); err != nil {
+		return false, nil
+	})
+	if err != nil {
 		return metrics, err
 	}
 
@@ -1127,6 +999,12 @@ func TranslateOpenAIChatToResponses(body []byte, upstreamModel string) ([]byte, 
 	if err != nil {
 		return nil, false, NewGatewayError(ErrCodeInvalidAPI, "invalid OpenAI chat JSON").WithCause(err)
 	}
+	out, stream := translateOpenAIChatToResponsesMap(src, upstreamModel)
+	encoded, err := json.Marshal(out)
+	return encoded, stream, err
+}
+
+func translateOpenAIChatToResponsesMap(src map[string]any, upstreamModel string) (map[string]any, bool) {
 	model := strings.TrimSpace(upstreamModel)
 	if model == "" {
 		if m, ok := src["model"].(string); ok {
@@ -1178,8 +1056,7 @@ func TranslateOpenAIChatToResponses(body []byte, upstreamModel string) ([]byte, 
 	if temp, ok := src["temperature"]; ok && temp != nil {
 		out["temperature"] = temp
 	}
-	encoded, err := json.Marshal(out)
-	return encoded, stream, err
+	return out, stream
 }
 
 // TranslateResponsesResponseToOpenAIChat converts a non-streaming OpenAI Responses JSON payload
@@ -1197,10 +1074,14 @@ func TranslateResponsesResponseToOpenAIChat(body []byte, model string) ([]byte, 
 			} `json:"content"`
 		} `json:"output"`
 		Usage *struct {
-			InputTokens         int `json:"input_tokens"`
-			OutputTokens        int `json:"output_tokens"`
-			InputTokensDetails  *struct{ CachedTokens int `json:"cached_tokens"` } `json:"input_tokens_details"`
-			OutputTokensDetails *struct{ ReasoningTokens int `json:"reasoning_tokens"` } `json:"output_tokens_details"`
+			InputTokens        int `json:"input_tokens"`
+			OutputTokens       int `json:"output_tokens"`
+			InputTokensDetails *struct {
+				CachedTokens int `json:"cached_tokens"`
+			} `json:"input_tokens_details"`
+			OutputTokensDetails *struct {
+				ReasoningTokens int `json:"reasoning_tokens"`
+			} `json:"output_tokens_details"`
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
@@ -1267,6 +1148,12 @@ func TranslateOpenAIChatToGemini(body []byte, upstreamModel string) ([]byte, boo
 	if err != nil {
 		return nil, false, NewGatewayError(ErrCodeInvalidAPI, "invalid OpenAI chat JSON").WithCause(err)
 	}
+	out, stream := translateOpenAIChatToGeminiMap(src, upstreamModel)
+	encoded, err := json.Marshal(out)
+	return encoded, stream, err
+}
+
+func translateOpenAIChatToGeminiMap(src map[string]any, _ string) (map[string]any, bool) {
 	stream, _ := src["stream"].(bool)
 
 	var sysParts []string
@@ -1322,8 +1209,7 @@ func TranslateOpenAIChatToGemini(body []byte, upstreamModel string) ([]byte, boo
 		out["generationConfig"] = genCfg
 	}
 
-	encoded, err := json.Marshal(out)
-	return encoded, stream, err
+	return out, stream
 }
 
 // TranslateGeminiResponseToOpenAIChat converts a native Gemini generateContent JSON response
@@ -1415,12 +1301,8 @@ func StreamResponsesToOpenAIChat(
 	restoreMap map[string]string,
 	onFirstChunk func(),
 ) (UsageMetrics, error) {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 64*1024), maxClientSSELineBytes)
-
 	var (
 		metrics      UsageMetrics
-		currentEvent string
 		msgID        = fmt.Sprintf("chatcmpl-resp-%d", time.Now().UnixNano())
 		respModel    = model
 		created      = time.Now().Unix()
@@ -1516,30 +1398,10 @@ func StreamResponsesToOpenAIChat(
 		return nil
 	}
 
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			currentEvent = ""
-			continue
-		}
-		if strings.HasPrefix(line, "event:") {
-			currentEvent = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
-			continue
-		}
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		rawData := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if rawData == "" {
-			continue
-		}
-		if rawData == "[DONE]" {
-			break
-		}
-
+	err := scanSSEEvents(nil, r, func(currentEvent, rawData string) (bool, error) {
 		var ev map[string]any
 		if err := json.Unmarshal([]byte(rawData), &ev); err != nil {
-			continue
+			return false, nil
 		}
 		evType := currentEvent
 		if evType == "" {
@@ -1559,18 +1421,18 @@ func StreamResponsesToOpenAIChat(
 				}
 			}
 			if err := emitRoleIfNeeded(); err != nil {
-				return metrics, err
+				return false, err
 			}
 
 		case "response.output_text.delta":
 			delta, _ := ev["delta"].(string)
 			if delta == "" {
-				continue
+				return false, nil
 			}
 			delta = RestoreRedactedText(delta, restoreMap)
 			metrics.OutputBytes += len(delta)
 			if err := emitRoleIfNeeded(); err != nil {
-				return metrics, err
+				return false, err
 			}
 			if err := writeChunk(map[string]any{
 				"id":      msgID,
@@ -1583,18 +1445,18 @@ func StreamResponsesToOpenAIChat(
 					"finish_reason": nil,
 				}},
 			}); err != nil {
-				return metrics, err
+				return false, err
 			}
 
 		case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
 			delta, _ := ev["delta"].(string)
 			if delta == "" {
-				continue
+				return false, nil
 			}
 			delta = RestoreRedactedText(delta, restoreMap)
 			metrics.OutputBytes += len(delta)
 			if err := emitRoleIfNeeded(); err != nil {
-				return metrics, err
+				return false, err
 			}
 			if err := writeChunk(map[string]any{
 				"id":      msgID,
@@ -1607,7 +1469,7 @@ func StreamResponsesToOpenAIChat(
 					"finish_reason": nil,
 				}},
 			}); err != nil {
-				return metrics, err
+				return false, err
 			}
 
 		case "response.completed", "response.incomplete":
@@ -1637,9 +1499,9 @@ func StreamResponsesToOpenAIChat(
 				}
 			}
 			if err := emitFinish(); err != nil {
-				return metrics, err
+				return false, err
 			}
-			return metrics, nil
+			return true, nil
 
 		case "response.failed", "error":
 			msg := "upstream responses stream error"
@@ -1654,11 +1516,11 @@ func StreamResponsesToOpenAIChat(
 					}
 				}
 			}
-			return metrics, errors.New(msg)
+			return false, errors.New(msg)
 		}
-	}
-
-	if err := scanner.Err(); err != nil {
+		return false, nil
+	})
+	if err != nil {
 		return metrics, err
 	}
 	if !finishSent {
@@ -1680,9 +1542,6 @@ func StreamGeminiToOpenAIChat(
 	restoreMap map[string]string,
 	onFirstChunk func(),
 ) (UsageMetrics, error) {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 64*1024), maxClientSSELineBytes)
-
 	var (
 		metrics      UsageMetrics
 		msgID        = fmt.Sprintf("chatcmpl-gem-%d", time.Now().UnixNano())
@@ -1729,19 +1588,7 @@ func StreamGeminiToOpenAIChat(
 		})
 	}
 
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		rawData := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if rawData == "" {
-			continue
-		}
-		if rawData == "[DONE]" {
-			break
-		}
-
+	err := scanSSEEvents(nil, r, func(_, rawData string) (bool, error) {
 		var chunk struct {
 			Candidates []struct {
 				FinishReason string `json:"finishReason"`
@@ -1763,10 +1610,10 @@ func StreamGeminiToOpenAIChat(
 			} `json:"error"`
 		}
 		if err := json.Unmarshal([]byte(rawData), &chunk); err != nil {
-			continue
+			return false, nil
 		}
 		if chunk.Error != nil && strings.TrimSpace(chunk.Error.Message) != "" {
-			return metrics, errors.New(strings.TrimSpace(chunk.Error.Message))
+			return false, errors.New(strings.TrimSpace(chunk.Error.Message))
 		}
 
 		if chunk.UsageMetadata != nil {
@@ -1791,7 +1638,7 @@ func StreamGeminiToOpenAIChat(
 				txt := RestoreRedactedText(p.Text, restoreMap)
 				metrics.OutputBytes += len(txt)
 				if err := emitRoleIfNeeded(); err != nil {
-					return metrics, err
+					return false, err
 				}
 				delta := map[string]any{}
 				if p.Thought {
@@ -1810,13 +1657,13 @@ func StreamGeminiToOpenAIChat(
 						"finish_reason": nil,
 					}},
 				}); err != nil {
-					return metrics, err
+					return false, err
 				}
 			}
 		}
-	}
-
-	if err := scanner.Err(); err != nil {
+		return false, nil
+	})
+	if err != nil {
 		return metrics, err
 	}
 	if err := emitRoleIfNeeded(); err != nil {

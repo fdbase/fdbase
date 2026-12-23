@@ -189,7 +189,7 @@ func TestPlatformWorkflowsStudioE2E(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = devMod.Stop(context.Background()) })
 
-	r, _ := server.NewRouter(server.Dependencies{
+	r, _ := server.NewTestRouter(server.TestDeps{
 		Config:        config.Config{Port: "8080", DataDir: dir, PublicURL: "http://example.com"},
 		DBPool:        pool,
 		Store:         storage.NewPostgresStore(pool),

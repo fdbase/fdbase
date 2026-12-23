@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/realchendahuang/fdbase/server/internal/platform/textutil"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
@@ -104,33 +105,7 @@ var sectionKeepPriority = map[string]int{
 // EstimateTokens computes a conservative UTF-8-aware token estimate for mixed ASCII/English and CJK text.
 // Never splits multi-byte runes and always returns >= 1 for non-empty strings.
 func EstimateTokens(text string) int {
-	if text == "" {
-		return 0
-	}
-	trimmed := strings.TrimSpace(text)
-	if trimmed == "" {
-		return 0
-	}
-
-	var asciiCount int
-	var nonASCIICount int
-	for _, r := range trimmed {
-		if r < 0x80 {
-			asciiCount++
-		} else {
-			nonASCIICount++
-		}
-	}
-	// Conservative estimate:
-	// - ASCII/Latin: ~1 token per 3 chars (ceiling)
-	// - CJK / multi-byte UTF-8: ~1.5 tokens per rune (ceiling)
-	asciiTokens := (asciiCount + 2) / 3
-	cjkTokens := (nonASCIICount*3 + 1) / 2
-	total := asciiTokens + cjkTokens
-	if total < 1 {
-		return 1
-	}
-	return total
+	return textutil.EstimateTokens(text)
 }
 
 // TruncateToTokens truncates text along valid UTF-8 rune boundaries so EstimateTokens(result) <= maxTokens.

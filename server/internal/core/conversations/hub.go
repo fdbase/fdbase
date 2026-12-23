@@ -28,6 +28,7 @@ type bufferedEvent struct {
 }
 
 type convStream struct {
+	mu       sync.Mutex // protects seq, buf, bufBytes, subs, and subscriber lifecycle for this conversation
 	seq      int64
 	buf      []bufferedEvent
 	bufBytes int
@@ -37,8 +38,9 @@ type convStream struct {
 type subscriber struct {
 	convID string
 	userID string
+	stream *convStream
 	ch     chan StreamEvent
-	closed bool
+	closed bool // protected by stream.mu
 }
 
 // SubscribeOption configures a Hub.Subscribe call.
@@ -59,12 +61,19 @@ func WithUserID(userID string) SubscribeOption {
 // Hub is the in-process SSE event broadcast center maintaining per-conversation
 // monotonic sequence numbers, a 256 KB ring replay buffer for Last-Event-ID resumption,
 // and user-indexed active stream tracking for immediate auth_revoked kickout.
+//
+// Locking discipline (no nested locks anywhere):
+//   - mu (sync.RWMutex) ONLY protects lookups/insertions on the streams map.
+//   - convStream.mu (sync.Mutex) protects per-conversation seq, replay buffer, subscribers, and channel sends/closes.
+//   - userMu (sync.Mutex) ONLY protects the userSubs index map.
 type Hub struct {
 	maxBufferBytes int
 	heartbeat      time.Duration
 
-	mu       sync.Mutex
-	streams  map[string]*convStream
+	mu      sync.RWMutex
+	streams map[string]*convStream
+
+	userMu   sync.Mutex
 	userSubs map[string]map[*subscriber]struct{}
 }
 
@@ -114,8 +123,9 @@ func (h *Hub) Publish(convID, eventType string, payload any) StreamEvent {
 		}
 	}
 
-	h.mu.Lock()
-	st := h.getOrCreateStreamLocked(convID)
+	st := h.getOrCreateStream(convID)
+
+	st.mu.Lock()
 	st.seq++
 	ev := StreamEvent{
 		Seq:            st.seq,
@@ -156,7 +166,7 @@ func (h *Hub) Publish(convID, eventType string, payload any) StreamEvent {
 			// Slow subscribers recover via Last-Event-ID replay buffer.
 		}
 	}
-	h.mu.Unlock()
+	st.mu.Unlock()
 
 	return ev
 }
@@ -172,14 +182,15 @@ func (h *Hub) Subscribe(convID string, lastEventID int64, opts ...SubscribeOptio
 		}
 	}
 
+	st := h.getOrCreateStream(convID)
 	sub := &subscriber{
 		convID: convID,
 		userID: cfg.userID,
+		stream: st,
 		ch:     make(chan StreamEvent, DefaultSubscriberQueueSize),
 	}
 
-	h.mu.Lock()
-	st := h.getOrCreateStreamLocked(convID)
+	st.mu.Lock()
 	missed := make([]StreamEvent, 0)
 	for _, item := range st.buf {
 		if item.event.Seq > lastEventID {
@@ -187,24 +198,38 @@ func (h *Hub) Subscribe(convID string, lastEventID int64, opts ...SubscribeOptio
 		}
 	}
 	st.subs[sub] = struct{}{}
+	st.mu.Unlock()
+
 	if sub.userID != "" {
+		h.userMu.Lock()
 		if h.userSubs[sub.userID] == nil {
 			h.userSubs[sub.userID] = make(map[*subscriber]struct{})
 		}
 		h.userSubs[sub.userID][sub] = struct{}{}
+		h.userMu.Unlock()
 	}
-	h.mu.Unlock()
 
 	var once sync.Once
 	cancel := func() {
 		once.Do(func() {
-			h.mu.Lock()
-			h.removeSubscriberLocked(sub)
+			if sub.userID != "" {
+				h.userMu.Lock()
+				if set := h.userSubs[sub.userID]; set != nil {
+					delete(set, sub)
+					if len(set) == 0 {
+						delete(h.userSubs, sub.userID)
+					}
+				}
+				h.userMu.Unlock()
+			}
+
+			st.mu.Lock()
+			delete(st.subs, sub)
 			if !sub.closed {
 				sub.closed = true
 				close(sub.ch)
 			}
-			h.mu.Unlock()
+			st.mu.Unlock()
 		})
 	}
 
@@ -231,27 +256,25 @@ func (h *Hub) BroadcastAuthRevoked(userID string) int {
 	})
 	now := time.Now().UTC()
 
-	h.mu.Lock()
-	defer h.mu.Unlock()
-
+	h.userMu.Lock()
 	subsMap := h.userSubs[userID]
 	if len(subsMap) == 0 {
+		h.userMu.Unlock()
 		return 0
 	}
+	delete(h.userSubs, userID)
+	h.userMu.Unlock()
 
 	disconnected := 0
 	for sub := range subsMap {
+		st := sub.stream
+		st.mu.Lock()
 		if sub.closed {
-			delete(subsMap, sub)
+			st.mu.Unlock()
 			continue
 		}
-		st := h.streams[sub.convID]
-		var seq int64
-		if st != nil {
-			delete(st.subs, sub)
-			seq = st.seq
-		}
-		delete(subsMap, sub)
+		delete(st.subs, sub)
+		seq := st.seq
 
 		revokedEv := StreamEvent{
 			Seq:            seq,
@@ -278,39 +301,45 @@ func (h *Hub) BroadcastAuthRevoked(userID string) int {
 		sub.closed = true
 		close(sub.ch)
 		disconnected++
+		st.mu.Unlock()
 	}
-	delete(h.userSubs, userID)
 	return disconnected
 }
 
 // LastSeq returns the highest published SSE sequence number for convID (0 if none).
 func (h *Hub) LastSeq(convID string) int64 {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if st := h.streams[convID]; st != nil {
-		return st.seq
+	st := h.getStream(convID)
+	if st == nil {
+		return 0
 	}
-	return 0
+	st.mu.Lock()
+	seq := st.seq
+	st.mu.Unlock()
+	return seq
 }
 
 // BufferBytes returns the current byte size of convID's replay ring buffer.
 func (h *Hub) BufferBytes(convID string) int {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if st := h.streams[convID]; st != nil {
-		return st.bufBytes
+	st := h.getStream(convID)
+	if st == nil {
+		return 0
 	}
-	return 0
+	st.mu.Lock()
+	n := st.bufBytes
+	st.mu.Unlock()
+	return n
 }
 
 // ActiveSubscribers returns the number of live SSE subscribers attached to convID.
 func (h *Hub) ActiveSubscribers(convID string) int {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if st := h.streams[convID]; st != nil {
-		return len(st.subs)
+	st := h.getStream(convID)
+	if st == nil {
+		return 0
 	}
-	return 0
+	st.mu.Lock()
+	n := len(st.subs)
+	st.mu.Unlock()
+	return n
 }
 
 // ParseLastEventID parses an SSE Last-Event-ID header or query value (non-negative int64).
@@ -395,29 +424,31 @@ func (h *Hub) ServeSSE(w http.ResponseWriter, r *http.Request, convID, userID st
 	}
 }
 
-func (h *Hub) getOrCreateStreamLocked(convID string) *convStream {
+func (h *Hub) getStream(convID string) *convStream {
+	h.mu.RLock()
 	st := h.streams[convID]
+	h.mu.RUnlock()
+	return st
+}
+
+func (h *Hub) getOrCreateStream(convID string) *convStream {
+	h.mu.RLock()
+	st := h.streams[convID]
+	h.mu.RUnlock()
+	if st != nil {
+		return st
+	}
+
+	h.mu.Lock()
+	st = h.streams[convID]
 	if st == nil {
 		st = &convStream{
 			subs: make(map[*subscriber]struct{}),
 		}
 		h.streams[convID] = st
 	}
+	h.mu.Unlock()
 	return st
-}
-
-func (h *Hub) removeSubscriberLocked(sub *subscriber) {
-	if st := h.streams[sub.convID]; st != nil {
-		delete(st.subs, sub)
-	}
-	if sub.userID != "" {
-		if set := h.userSubs[sub.userID]; set != nil {
-			delete(set, sub)
-			if len(set) == 0 {
-				delete(h.userSubs, sub.userID)
-			}
-		}
-	}
 }
 
 func estimateEventBytes(ev StreamEvent) int {

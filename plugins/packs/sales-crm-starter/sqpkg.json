@@ -2,7 +2,7 @@
   "schema_version": "fdbase.sqpkg/v1",
   "slug": "sales-crm-starter",
   "name": "SMB 销售线索与商机漏斗套件 (SMB Sales Leads & Pipeline CRM Starter)",
-  "version": "1.0.0",
+  "version": "0.3.0",
   "description": "Pure-declarative SMB sales CRM pack with immutable fld_* opportunity schemas, Kanban pipeline board, SVG funnel visualization, and HITL discount approval.",
   "author": "FDBase Official",
   "license": "Apache-2.0",

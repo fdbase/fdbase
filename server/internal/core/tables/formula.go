@@ -2,6 +2,8 @@ package tables
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +11,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -18,9 +22,33 @@ import (
 	"github.com/expr-lang/expr/vm"
 )
 
-// FormulaEngine compiles and evaluates table formulas inside a strict expr-lang/expr sandbox.
+const (
+	// DefaultFormulaCacheSize bounds the in-memory (table_id, schema_version) compiled program cache.
+	DefaultFormulaCacheSize = 256
+	recalcUpdateChunkSize   = 1000
+)
+
+type formulaCacheKey struct {
+	tableID       string
+	schemaVersion string
+}
+
+type compiledSchemaEntry struct {
+	sortedComputed []Field
+	programs       map[string]*vm.Program
+	lastUsed       atomic.Int64
+}
+
+// FormulaEngine compiles and evaluates table formulas inside a strict expr-lang/expr sandbox,
+// caching compiled *vm.Program sets by (table_id, schema_version) with bounded LRU eviction.
 type FormulaEngine struct {
-	fx FXRateProvider
+	fx        FXRateProvider
+	cacheMu   sync.RWMutex
+	cache     map[formulaCacheKey]*compiledSchemaEntry
+	cacheMax  int
+	cacheSeq  atomic.Int64
+	cacheHits atomic.Int64
+	cacheMiss atomic.Int64
 }
 
 // NewFormulaEngine constructs a sandboxed FormulaEngine. When fx is nil, DefaultFXProvider() is used.
@@ -28,7 +56,150 @@ func NewFormulaEngine(fx FXRateProvider) *FormulaEngine {
 	if fx == nil {
 		fx = DefaultFXProvider()
 	}
-	return &FormulaEngine{fx: fx}
+	return &FormulaEngine{
+		fx:       fx,
+		cache:    make(map[formulaCacheKey]*compiledSchemaEntry),
+		cacheMax: DefaultFormulaCacheSize,
+	}
+}
+
+// SetCacheSize configures the maximum number of (table_id, schema_version) entries retained in memory.
+func (e *FormulaEngine) SetCacheSize(maxEntries int) {
+	if maxEntries <= 0 {
+		maxEntries = DefaultFormulaCacheSize
+	}
+	e.cacheMu.Lock()
+	defer e.cacheMu.Unlock()
+	e.cacheMax = maxEntries
+	for len(e.cache) > e.cacheMax {
+		e.evictOldestLocked()
+	}
+}
+
+// InvalidateTable purges all cached compiled formula programs for tableID.
+func (e *FormulaEngine) InvalidateTable(tableID string) {
+	if tableID == "" {
+		return
+	}
+	e.cacheMu.Lock()
+	defer e.cacheMu.Unlock()
+	for k := range e.cache {
+		if k.tableID == tableID {
+			delete(e.cache, k)
+		}
+	}
+}
+
+// CacheLen returns the current number of cached (table_id, schema_version) program sets.
+func (e *FormulaEngine) CacheLen() int {
+	e.cacheMu.RLock()
+	defer e.cacheMu.RUnlock()
+	return len(e.cache)
+}
+
+// CacheStats returns cumulative (hits, misses) for compiled schema lookups.
+func (e *FormulaEngine) CacheStats() (hits, misses int64) {
+	return e.cacheHits.Load(), e.cacheMiss.Load()
+}
+
+func (e *FormulaEngine) evictOldestLocked() {
+	var oldestKey formulaCacheKey
+	var oldestSeq int64
+	first := true
+	for k, entry := range e.cache {
+		seq := entry.lastUsed.Load()
+		if first || seq < oldestSeq {
+			oldestKey = k
+			oldestSeq = seq
+			first = false
+		}
+	}
+	if !first {
+		delete(e.cache, oldestKey)
+	}
+}
+
+// ComputeSchemaVersion derives a deterministic version fingerprint from the table's field
+// definitions so any formula, field rename, or lookup/rollup change immediately invalidates cache.
+func ComputeSchemaVersion(fields []Field) string {
+	h := sha256.New()
+	for _, f := range fields {
+		_, _ = fmt.Fprintf(h, "%s|%s|%s|%s|", f.FieldKey, f.Name, f.Type, GetFormulaExpression(f))
+		if f.Options != nil {
+			for _, k := range []string{"link_field_key", "source_field_key", "target_field_key", "aggregation"} {
+				if v, ok := f.Options[k].(string); ok && v != "" {
+					_, _ = fmt.Fprintf(h, "%s=%s;", k, v)
+				}
+			}
+		}
+		_, _ = h.Write([]byte{'\n'})
+	}
+	return hex.EncodeToString(h.Sum(nil)[:12])
+}
+
+// ValidateAndSortComputedFieldsCached looks up or compiles and caches topologically sorted
+// computed fields and *vm.Program instances keyed by (tableID, schemaVersion).
+func (e *FormulaEngine) ValidateAndSortComputedFieldsCached(
+	tableID string,
+	schemaVersion string,
+	fields []Field,
+) ([]Field, map[string]*vm.Program, error) {
+	if tableID == "" {
+		return e.ValidateAndSortComputedFields(fields)
+	}
+	if schemaVersion == "" {
+		schemaVersion = ComputeSchemaVersion(fields)
+	}
+	key := formulaCacheKey{tableID: tableID, schemaVersion: schemaVersion}
+
+	e.cacheMu.RLock()
+	if entry, ok := e.cache[key]; ok {
+		entry.lastUsed.Store(e.cacheSeq.Add(1))
+		sortedCopy := append([]Field(nil), entry.sortedComputed...)
+		progsCopy := make(map[string]*vm.Program, len(entry.programs))
+		for k, v := range entry.programs {
+			progsCopy[k] = v
+		}
+		e.cacheMu.RUnlock()
+		e.cacheHits.Add(1)
+		return sortedCopy, progsCopy, nil
+	}
+	e.cacheMu.RUnlock()
+
+	e.cacheMiss.Add(1)
+	sorted, programs, err := e.ValidateAndSortComputedFields(fields)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	e.cacheMu.Lock()
+	if e.cache == nil {
+		e.cache = make(map[formulaCacheKey]*compiledSchemaEntry)
+	}
+	if e.cacheMax <= 0 {
+		e.cacheMax = DefaultFormulaCacheSize
+	}
+	if existing, ok := e.cache[key]; ok {
+		existing.lastUsed.Store(e.cacheSeq.Add(1))
+	} else {
+		for len(e.cache) >= e.cacheMax {
+			e.evictOldestLocked()
+		}
+		storedSorted := append([]Field(nil), sorted...)
+		storedProgs := make(map[string]*vm.Program, len(programs))
+		for k, v := range programs {
+			storedProgs[k] = v
+		}
+		entry := &compiledSchemaEntry{
+			sortedComputed: storedSorted,
+			programs:       storedProgs,
+		}
+		entry.lastUsed.Store(e.cacheSeq.Add(1))
+		e.cache[key] = entry
+	}
+	e.cacheMu.Unlock()
+
+	return sorted, programs, nil
 }
 
 // FXProvider returns the underlying FXRateProvider.
@@ -1197,7 +1368,11 @@ func (s *Store) RecalculateRecords(ctx context.Context, tableID string, recordID
 		return 0, err
 	}
 
-	sortedComputed, programs, err := s.formula.ValidateAndSortComputedFields(schema.Fields)
+	sortedComputed, programs, err := s.formula.ValidateAndSortComputedFieldsCached(
+		schema.Table.ID,
+		ComputeSchemaVersion(schema.Fields),
+		schema.Fields,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -1256,20 +1431,20 @@ func (s *Store) RecalculateRecords(ctx context.Context, tableID string, recordID
 		return 0, err
 	}
 
+	if len(recs) == 0 {
+		resetIdle = false
+		return 0, nil
+	}
+
 	// Preload linked target values for any lookup/rollup fields.
 	lookupByRecord, err := s.loadLookupValues(ctx, tableID, schema.Fields, recordIDs)
 	if err != nil {
 		return 0, err
 	}
 
-	tx, err := s.pooled.Begin(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("begin recalc tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	updated := 0
-	for _, r := range recs {
+	ids := make([]string, len(recs))
+	compJSONs := make([]string, len(recs))
+	for i, r := range recs {
 		computed, _ := s.formula.EvaluateRecordComputed(
 			schema.Fields,
 			sortedComputed,
@@ -1282,15 +1457,37 @@ func (s *Store) RecalculateRecords(ctx context.Context, tableID string, recordID
 		if err != nil {
 			return 0, err
 		}
-		// Explicitly do NOT increment data_version!
-		if _, err := tx.Exec(ctx, `
-			UPDATE table_records
-			SET computed = $1::jsonb, recalc_status = $2, updated_at = now()
-			WHERE id = $3::uuid AND table_id = $4::uuid
-		`, compJSON, RecalcStatusIdle, r.id, tableID); err != nil {
+		ids[i] = r.id
+		compJSONs[i] = string(compJSON)
+	}
+
+	tx, err := s.pooled.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("begin recalc tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Batch UPDATE via PG17 unnest(...) instead of N+1 per-row UPDATE statements.
+	// Explicitly do NOT increment data_version!
+	updated := 0
+	for start := 0; start < len(ids); start += recalcUpdateChunkSize {
+		end := start + recalcUpdateChunkSize
+		if end > len(ids) {
+			end = len(ids)
+		}
+		tag, err := tx.Exec(ctx, `
+			UPDATE table_records AS tr
+			SET computed = v.computed,
+			    recalc_status = $1,
+			    updated_at = now()
+			FROM unnest($2::uuid[], $3::jsonb[]) AS v(id, computed)
+			WHERE tr.id = v.id
+			  AND tr.table_id = $4::uuid
+		`, RecalcStatusIdle, ids[start:end], compJSONs[start:end], tableID)
+		if err != nil {
 			return 0, mapPGError(err)
 		}
-		updated++
+		updated += int(tag.RowsAffected())
 	}
 
 	if err := tx.Commit(ctx); err != nil {

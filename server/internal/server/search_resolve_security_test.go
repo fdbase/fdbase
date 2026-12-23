@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/realchendahuang/fdbase/server/internal/compose"
 	"github.com/realchendahuang/fdbase/server/internal/config"
 	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
@@ -30,7 +31,7 @@ import (
 
 func TestGlobalSearchAndResourceResolveHelpers(t *testing.T) {
 	dir := t.TempDir()
-	router, _ := NewRouter(Dependencies{
+	router, _ := NewTestRouter(TestDeps{
 		Config: config.Config{DataDir: dir},
 	})
 
@@ -45,7 +46,7 @@ func TestGlobalSearchAndResourceResolveHelpers(t *testing.T) {
 		Query  string             `json:"query"`
 		Total  int                `json:"total"`
 		Counts map[string]int     `json:"counts"`
-		Items  []GlobalSearchItem `json:"items"`
+		Items  []compose.GlobalSearchItem `json:"items"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &searchResp); err != nil {
 		t.Fatalf("decode search response: %v", err)
@@ -64,26 +65,26 @@ func TestGlobalSearchAndResourceResolveHelpers(t *testing.T) {
 
 	// 3. stripMarkdown removes headings (both line-start & mid-line), bold, inline code, links,
 	//    italic underscores, and Granola template metadata markers cleanly.
-	got := stripMarkdown("_Template: Granola Standard Co-Write_\n## **Q4 Margin** — see [Report](https://example.com) and `SKU-1` _draft_ ### Next Steps")
+	got := compose.StripMarkdown("_Template: Granola Standard Co-Write_\n## **Q4 Margin** — see [Report](https://example.com) and `SKU-1` _draft_ ### Next Steps")
 	if strings.ContainsAny(got, "#*`[") || strings.Contains(got, "Template:") || strings.Contains(got, "_draft_") || !strings.Contains(got, "Q4 Margin") || !strings.Contains(got, "Next Steps") || !strings.Contains(got, "draft") {
 		t.Fatalf("stripMarkdown did not clean markdown properly: %q", got)
 	}
 
 	// 4. parseSearchTypes includes approvals by default and supports explicit approval filter.
-	allTypes := parseSearchTypes("")
+	allTypes := compose.ParseSearchTypes("")
 	if !allTypes["approvals"] {
 		t.Fatalf("expected parseSearchTypes(\"\") to include approvals: %+v", allTypes)
 	}
-	onlyApv := parseSearchTypes("approval")
+	onlyApv := compose.ParseSearchTypes("approval")
 	if !onlyApv["approvals"] || onlyApv["documents"] {
 		t.Fatalf("expected parseSearchTypes(\"approval\") to enable only approvals: %+v", onlyApv)
 	}
 
 	// 5. Meeting/document dedupe helpers recognize internal .meetings/ files and strip anchors.
-	if !isInternalMeetingPath(".meetings/abc/notes.md") || isInternalMeetingPath("docs/meeting-notes.md") {
+	if !compose.IsInternalMeetingPath(".meetings/abc/notes.md") || compose.IsInternalMeetingPath("docs/meeting-notes.md") {
 		t.Fatalf("isInternalMeetingPath mismatch")
 	}
-	if documentDedupeKey("sp1", "", "fdb://org-all/vfs/file/a.md#p=1") != documentDedupeKey("sp1", "", "fdb://org-all/vfs/file/a.md#p=2") {
+	if compose.DocumentDedupeKey("sp1", "", "fdb://org-all/vfs/file/a.md#p=1") != compose.DocumentDedupeKey("sp1", "", "fdb://org-all/vfs/file/a.md#p=2") {
 		t.Fatalf("expected documentDedupeKey to strip fragment anchors")
 	}
 }
@@ -163,7 +164,7 @@ func TestB3SecurityAndOverhaulEndpoints_PG17(t *testing.T) {
 	}
 	devSvc := devMod.Service()
 
-	r, _ := NewRouter(Dependencies{
+	r, _ := NewTestRouter(TestDeps{
 		Config:        config.Config{DataDir: dir, PublicURL: "http://example.com"},
 		DBPool:        pool,
 		Store:         pgStore,

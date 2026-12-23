@@ -72,7 +72,7 @@ func TestDesktopBearerTokenAndWebSessionTicket_PG17(t *testing.T) {
 	bus := drivers.NewMemoryEventBus()
 	t.Cleanup(func() { _ = bus.Close() })
 	authSvc := auth.NewService(pool, bus)
-	router, _ := server.NewRouter(server.Dependencies{
+	router, _ := server.NewTestRouter(server.TestDeps{
 		Config:   config.Config{DataDir: t.TempDir(), PublicURL: "http://example.com"},
 		DBPool:   pool,
 		Store:    storage.NewPostgresStore(pool),

@@ -2,7 +2,7 @@
   "schemaVersion": "fdbase.ext/v1",
   "id": "fdbase.pack-trade-quote-starter",
   "slug": "trade-quote-starter",
-  "version": "1.0.0",
+  "version": "0.3.0",
   "name": {
     "en": "Trade Quote & Export Docs Starter Pack",
     "zh-CN": "外贸全链路报价与单证套件"

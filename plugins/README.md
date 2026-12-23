@@ -16,14 +16,21 @@ Every manifest in this directory (**9/9**: 7 official out-of-process Channel Plu
 | [`channel-whatsapp-cloud`](channel-whatsapp-cloud/fdbase-extension.json) | `whatsapp_cloud` | Tier 2 Inline (`whatsapp_interactive_buttons`: Interactive Reply Buttons) | `<= 32B` | Official Meta Graph Cloud API Only (Zero Unofficial Libraries) |
 | [`channel-teams`](channel-teams/fdbase-extension.json) | `teams` | Tier 1 Native (`teams_adaptive_card_1_5`: Bot Framework + Adaptive Card 1.5) | `<= 32B` | Official Bot Framework API (`Apache-2.0`) |
 
-## 2. Out-of-Process Sidecar Runtime (`cmd/fdbase-channel-plugin`)
+## 2. Out-of-Process Reverse WebSocket Runtime (`cmd/fdbase-channel-plugin`)
 
-Implements JSON-RPC 2.0 over stdio (`channel.init`, `channel.health`, `channel.render_card`, `channel.send`, `channel.parse_webhook`, `channel.shutdown`) and reuses `github.com/realchendahuang/fdbase/server/pkg/extsdk`:
+Implements **JSON-RPC 2.0 over Reverse WebSocket** (`github.com/coder/websocket`, `CGO_ENABLED=0`) against `GET /api/v1/ext/channels/{slug}/ws`:
+- Plugin → Control Plane: `channel.register`, `channel.inbound`, `channel.ping`
+- Control Plane → Plugin: `channel.outbound`, `channel.health`
+- Mode B HMAC Webhook: `X-FDBase-Signature: sha256=<hex>` + `X-FDBase-Timestamp`
 
 ```bash
 cd plugins
-go test -race -v ./...
-go run ./cmd/fdbase-channel-plugin --provider slack
+CGO_ENABLED=0 go vet ./... && go test -race -count=1 ./...
+go run ./cmd/fdbase-channel-plugin \
+  --server-url http://127.0.0.1:8080 \
+  --token "$FDBASE_PLUGIN_TOKEN" \
+  --adapter slack \
+  --webhook-listen 127.0.0.1:8095
 ```
 
 ## 3. Official Declarative Industry SQPKG Packs (Tier A Declarative)

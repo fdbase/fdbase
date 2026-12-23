@@ -7051,13 +7051,13 @@
         ],
         "type": "object"
       },
-      "DashboardOverviewOutputBody": {
+      "DashboardOverview": {
         "additionalProperties": false,
         "properties": {
           "$schema": {
             "description": "A URL to the JSON Schema for this object.",
             "examples": [
-              "https://example.com/schemas/DashboardOverviewOutputBody.json"
+              "https://example.com/schemas/DashboardOverview.json"
             ],
             "format": "uri",
             "readOnly": true,
@@ -8230,6 +8230,9 @@
       "EntrySnapshot": {
         "additionalProperties": false,
         "properties": {
+          "external": {
+            "type": "boolean"
+          },
           "health": {
             "$ref": "#/components/schemas/HealthStatus"
           },
@@ -8258,6 +8261,9 @@
           "tier": {
             "type": "string"
           },
+          "transport": {
+            "type": "string"
+          },
           "version": {
             "type": "string"
           }
@@ -8267,6 +8273,7 @@
           "id",
           "version",
           "tier",
+          "external",
           "slots",
           "manifest",
           "health",
@@ -13648,13 +13655,13 @@
         ],
         "type": "object"
       },
-      "MCPCatalogOutputBody": {
+      "MCPCatalog": {
         "additionalProperties": false,
         "properties": {
           "$schema": {
             "description": "A URL to the JSON Schema for this object.",
             "examples": [
-              "https://example.com/schemas/MCPCatalogOutputBody.json"
+              "https://example.com/schemas/MCPCatalog.json"
             ],
             "format": "uri",
             "readOnly": true,
@@ -13684,7 +13691,7 @@
           },
           "resources": {
             "items": {
-              "$ref": "#/components/schemas/McpResourceItem"
+              "$ref": "#/components/schemas/MCPResourceItem"
             },
             "type": [
               "array",
@@ -13699,7 +13706,7 @@
           },
           "tools": {
             "items": {
-              "$ref": "#/components/schemas/McpToolDef"
+              "$ref": "#/components/schemas/MCPToolDef"
             },
             "type": [
               "array",
@@ -13789,6 +13796,28 @@
         ],
         "type": "object"
       },
+      "MCPResourceItem": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "mimeType": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "uri",
+          "name"
+        ],
+        "type": "object"
+      },
       "MCPServer": {
         "additionalProperties": false,
         "properties": {
@@ -13852,6 +13881,27 @@
           "enabled",
           "created_at",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "MCPToolDef": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "inputSchema": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "description",
+          "inputSchema"
         ],
         "type": "object"
       },
@@ -13932,49 +13982,6 @@
           "name",
           "license",
           "runtime"
-        ],
-        "type": "object"
-      },
-      "McpResourceItem": {
-        "additionalProperties": false,
-        "properties": {
-          "description": {
-            "type": "string"
-          },
-          "mimeType": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "uri": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "uri",
-          "name"
-        ],
-        "type": "object"
-      },
-      "McpToolDef": {
-        "additionalProperties": false,
-        "properties": {
-          "description": {
-            "type": "string"
-          },
-          "inputSchema": {
-            "additionalProperties": {},
-            "type": "object"
-          },
-          "name": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "name",
-          "description",
-          "inputSchema"
         ],
         "type": "object"
       },
@@ -15295,9 +15302,7 @@
             "format": "date-time",
             "type": "string"
           },
-          "node": {
-            "$ref": "#/components/schemas/ComputeNode"
-          },
+          "node": {},
           "node_token": {
             "type": "string"
           },
@@ -21963,6 +21968,39 @@
         },
         "type": "object"
       },
+      "UpdateEndpointInput": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/UpdateEndpointInput.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "events": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "UpdateFieldInput": {
         "additionalProperties": false,
         "properties": {
@@ -22619,39 +22657,6 @@
           "position": {
             "format": "int64",
             "type": "integer"
-          }
-        },
-        "type": "object"
-      },
-      "UpdateWebhookEndpointInput": {
-        "additionalProperties": false,
-        "properties": {
-          "$schema": {
-            "description": "A URL to the JSON Schema for this object.",
-            "examples": [
-              "https://example.com/schemas/UpdateWebhookEndpointInput.json"
-            ],
-            "format": "uri",
-            "readOnly": true,
-            "type": "string"
-          },
-          "description": {
-            "type": "string"
-          },
-          "enabled": {
-            "type": "boolean"
-          },
-          "events": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "name": {
-            "type": "string"
-          },
-          "url": {
-            "type": "string"
           }
         },
         "type": "object"
@@ -28605,7 +28610,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DashboardOverviewOutputBody"
+                  "$ref": "#/components/schemas/DashboardOverview"
                 }
               }
             },
@@ -29014,7 +29019,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/UpdateWebhookEndpointInput"
+                "$ref": "#/components/schemas/UpdateEndpointInput"
               }
             }
           },
@@ -31372,7 +31377,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/MCPCatalogOutputBody"
+                  "$ref": "#/components/schemas/MCPCatalog"
                 }
               }
             },

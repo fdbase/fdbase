@@ -146,7 +146,7 @@ func TestKBUpgradeHTTPContractsPG17(t *testing.T) {
 	}
 	defer kbRefinery.Close()
 
-	router, _ := server.NewRouter(server.Dependencies{
+	router, _ := server.NewTestRouter(server.TestDeps{
 		Config:     config.Config{DataDir: dataDir, PublicURL: "http://example.com"},
 		DBPool:     pool,
 		Store:      store,

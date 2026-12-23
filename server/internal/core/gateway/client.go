@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -14,8 +13,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-
-	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
 )
 
 // ErrNoUsableModel indicates no enabled model provider with credentials (or local runtime)
@@ -155,7 +152,7 @@ func WithClientBlockedPorts(ports ...int) ClientOption {
 func WithClientHTTP(c *http.Client) ClientOption {
 	return func(cl *Client) {
 		if c != nil {
-			cl.customHTTPClient = c
+			cl.httpPool.custom = c
 		}
 	}
 }
@@ -173,19 +170,20 @@ func WithClientLogger(l *slog.Logger) ClientOption {
 // embeddings using decrypted organization credentials resolved from the Model Gateway backend.
 // Decrypted keys never leave control-plane memory and all outbound traffic is SSRF-guarded via netsec.
 type Client struct {
-	backend          ProxyBackend
-	cfg              ClientConfig
-	customHTTPClient *http.Client
-	remoteHTTPClient *http.Client
-	localHTTPClient  *http.Client
-	logger           *slog.Logger
+	backend  ProxyBackend
+	cfg      ClientConfig
+	httpPool safeHTTPClientPool
+	logger   *slog.Logger
 }
 
 // NewClient constructs a control-plane Gateway Client backed by netsec.NewSafeTransport.
 func NewClient(backend ProxyBackend, opts ...ClientOption) *Client {
 	cl := &Client{
 		backend: backend,
-		logger:  slog.Default(),
+		httpPool: safeHTTPClientPool{
+			maxIdleConns: 64,
+		},
+		logger: slog.Default(),
 	}
 	cl.rebuildSafeClients()
 	for _, opt := range opts {
@@ -197,30 +195,9 @@ func NewClient(backend ProxyBackend, opts ...ClientOption) *Client {
 }
 
 func (c *Client) rebuildSafeClients() {
-	build := func(isLocal bool) *http.Client {
-		policy := netsec.PolicyForProvider(isLocal, c.cfg.AllowPrivateLAN, c.cfg.BlockedPorts...)
-		tr := netsec.NewSafeTransport(policy)
-		tr.MaxIdleConns = 64
-		tr.ResponseHeaderTimeout = 120 * time.Second
-		tr.DisableCompression = true
-		return &http.Client{
-			Transport:     tr,
-			Timeout:       0, // Rely on caller ctx for long reasoning streams.
-			CheckRedirect: netsec.SameOriginCheckRedirect(netsec.DefaultMaxRedirects),
-		}
-	}
-	c.remoteHTTPClient = build(false)
-	c.localHTTPClient = build(true)
-}
-
-func (c *Client) httpClientFor(isLocal bool) *http.Client {
-	if c.customHTTPClient != nil {
-		return c.customHTTPClient
-	}
-	if isLocal {
-		return c.localHTTPClient
-	}
-	return c.remoteHTTPClient
+	c.httpPool.allowPrivateLAN = c.cfg.AllowPrivateLAN
+	c.httpPool.blockedPorts = c.cfg.BlockedPorts
+	c.httpPool.rebuild()
 }
 
 // ResolveUsableModel resolves an enabled provider and model respecting space local_only policy
@@ -277,7 +254,7 @@ func (c *Client) ChatCompletion(ctx context.Context, req ChatRequest) (ChatRespo
 
 // StreamChatCompletion resolves the target provider, streams chat completion tokens via onDelta,
 // handles both OpenAI-compatible and Anthropic protocols, applies compat request rewriting,
-// and records usage in the gateway ledger.
+// and records 6-dimensional usage in the gateway ledger.
 func (c *Client) StreamChatCompletion(ctx context.Context, req ChatRequest, onDelta func(ChatDelta)) (ChatResponse, error) {
 	if c == nil {
 		return ChatResponse{}, ErrNoUsableModel
@@ -293,22 +270,34 @@ func (c *Client) StreamChatCompletion(ctx context.Context, req ChatRequest, onDe
 
 	stream := req.Stream || onDelta != nil
 	start := time.Now()
-	var resp ChatResponse
+	var (
+		resp    ChatResponse
+		metrics UsageMetrics
+	)
 	if strings.EqualFold(strings.TrimSpace(resolved.Provider.Protocol), ProtocolAnthropic) {
-		resp, err = c.doAnthropicChat(ctx, resolved, req, stream, onDelta)
+		resp, metrics, err = c.doAnthropicChat(ctx, resolved, req, stream, onDelta)
 	} else {
-		resp, err = c.doOpenAIChat(ctx, resolved, req, stream, onDelta)
+		resp, metrics, err = c.doOpenAIChat(ctx, resolved, req, stream, onDelta)
 	}
 	if err != nil {
 		return ChatResponse{}, err
 	}
 
-	resp.Usage.Model = resolved.UpstreamModel
-	resp.Usage.ProviderSlug = resolved.Provider.Slug
-	resp.Usage.TotalTokens = resp.Usage.PromptTokens + resp.Usage.CompletionTokens
-	resp.Usage.EstimatedCostCents = estimateCostCents(resolved, resp.Usage.PromptTokens, resp.Usage.CompletionTokens, resp.Usage.CachedTokens)
+	totalPrompt := metrics.PromptTokens
+	if metrics.PromptExcludesCache {
+		totalPrompt += metrics.CacheWrite5mTokens + metrics.CacheWrite1hTokens + metrics.CachedTokens
+	}
+	resp.Usage = ChatUsage{
+		PromptTokens:       totalPrompt,
+		CompletionTokens:   metrics.CompletionTokens,
+		CachedTokens:       metrics.CachedTokens,
+		TotalTokens:        totalPrompt + metrics.CompletionTokens,
+		EstimatedCostCents: estimateCostCents(resolved, totalPrompt, metrics.CompletionTokens, metrics.CachedTokens),
+		Model:              resolved.UpstreamModel,
+		ProviderSlug:       resolved.Provider.Slug,
+	}
 
-	c.recordUsageBestEffort(ctx, req, resolved, resp.Usage, time.Since(start))
+	c.recordUsageBestEffort(ctx, req, resolved, metrics, time.Since(start))
 	return resp, nil
 }
 
@@ -362,34 +351,25 @@ func (c *Client) Embed(ctx context.Context, req EmbedRequest) (EmbedResponse, er
 		return EmbedResponse{}, fmt.Errorf("gateway: marshal embedding request: %w", err)
 	}
 
-	targetURL := buildUpstreamURL(resolved.Provider.BaseURL, ProtocolOpenAI, "/embeddings", "")
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(bodyBytes))
-	if err != nil {
-		return EmbedResponse{}, fmt.Errorf("gateway: build embedding request: %w", err)
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Accept", "application/json")
-	applyExtraHeaders(httpReq.Header, resolved.ExtraHeaders)
-	if key := firstAPIKey(resolved.APIKey); key != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+key)
-	}
-
 	start := time.Now()
-	httpResp, err := c.httpClientFor(resolved.Provider.IsLocal).Do(httpReq)
+	httpResp, err := c.httpPool.doUpstreamJSON(ctx, upstreamJSONCall{
+		Protocol:     ProtocolOpenAI,
+		Suffix:       "/embeddings",
+		Body:         bodyBytes,
+		Stream:       false,
+		ErrorPrefix:  "embedding",
+		Resolved:     resolved,
+		APIKey:       firstAPIKey(resolved.APIKey),
+		ExtraHeaders: resolved.ExtraHeaders,
+	})
 	if err != nil {
-		if netsec.IsSSRFBlocked(err) {
-			return EmbedResponse{}, mapNetsecError(err, false)
-		}
-		return EmbedResponse{}, fmt.Errorf("gateway: embedding request failed: %w", err)
+		return EmbedResponse{}, err
 	}
 	defer httpResp.Body.Close()
 
 	respBytes, err := io.ReadAll(io.LimitReader(httpResp.Body, maxClientEmbeddingRespSize))
 	if err != nil {
 		return EmbedResponse{}, fmt.Errorf("gateway: read embedding response: %w", err)
-	}
-	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
-		return EmbedResponse{}, formatUpstreamHTTPError(httpResp.StatusCode, respBytes)
 	}
 
 	var parsed struct {
@@ -433,20 +413,24 @@ func (c *Client) Embed(ctx context.Context, req EmbedRequest) (EmbedResponse, er
 		outModel = modelName
 	}
 
+	promptTokens := parsed.Usage.PromptTokens
+	if promptTokens == 0 && parsed.Usage.TotalTokens > 0 {
+		promptTokens = parsed.Usage.TotalTokens
+	}
 	usage := ChatUsage{
-		PromptTokens: parsed.Usage.PromptTokens,
+		PromptTokens: promptTokens,
 		TotalTokens:  parsed.Usage.TotalTokens,
 		Model:        outModel,
 		ProviderSlug: resolved.Provider.Slug,
-	}
-	if usage.PromptTokens == 0 && usage.TotalTokens > 0 {
-		usage.PromptTokens = usage.TotalTokens
 	}
 	c.recordUsageBestEffort(ctx, ChatRequest{
 		OrgID:   req.OrgID,
 		SpaceID: req.SpaceID,
 		Source:  "kb_embedder",
-	}, resolved, usage, time.Since(start))
+	}, resolved, UsageMetrics{
+		PromptTokens: promptTokens,
+		Exact:        promptTokens > 0,
+	}, time.Since(start))
 
 	return EmbedResponse{
 		Embeddings: vectors,
@@ -462,8 +446,8 @@ func (c *Client) doOpenAIChat(
 	req ChatRequest,
 	stream bool,
 	onDelta func(ChatDelta),
-) (ChatResponse, error) {
-	messages := make([]map[string]any, 0, len(req.Messages))
+) (ChatResponse, UsageMetrics, error) {
+	messages := make([]any, 0, len(req.Messages))
 	for _, m := range req.Messages {
 		entry := map[string]any{
 			"role": m.Role,
@@ -501,7 +485,7 @@ func (c *Client) doOpenAIChat(
 		payload["temperature"] = *req.Temperature
 	}
 	if len(req.Tools) > 0 {
-		tools := make([]map[string]any, 0, len(req.Tools))
+		tools := make([]any, 0, len(req.Tools))
 		for _, t := range req.Tools {
 			params := t.Parameters
 			if len(bytes.TrimSpace(params)) == 0 || !json.Valid(params) {
@@ -520,46 +504,30 @@ func (c *Client) doOpenAIChat(
 		payload["tool_choice"] = "auto"
 	}
 
+	// Single-pass rewrite directly on payload map before marshaling once.
+	if resolved.Provider.GatewayRewriteProfile != "" {
+		rewriteProfileMap(resolved.Provider.GatewayRewriteProfile, payload, RewriteOptions{})
+	}
+
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
-		return ChatResponse{}, fmt.Errorf("gateway: marshal openai request: %w", err)
-	}
-	if resolved.Provider.GatewayRewriteProfile != "" {
-		if rewritten, rErr := RewriteRequest(resolved.Provider.GatewayRewriteProfile, bodyBytes); rErr == nil {
-			bodyBytes = rewritten
-		}
+		return ChatResponse{}, UsageMetrics{}, fmt.Errorf("gateway: marshal openai request: %w", err)
 	}
 
-	targetURL := buildUpstreamURL(resolved.Provider.BaseURL, ProtocolOpenAI, "/chat/completions", "")
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(bodyBytes))
+	httpResp, err := c.httpPool.doUpstreamJSON(ctx, upstreamJSONCall{
+		Protocol:     ProtocolOpenAI,
+		Suffix:       "/chat/completions",
+		Body:         bodyBytes,
+		Stream:       stream,
+		ErrorPrefix:  "openai",
+		Resolved:     resolved,
+		APIKey:       firstAPIKey(resolved.APIKey),
+		ExtraHeaders: resolved.ExtraHeaders,
+	})
 	if err != nil {
-		return ChatResponse{}, fmt.Errorf("gateway: build openai request: %w", err)
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	if stream {
-		httpReq.Header.Set("Accept", "text/event-stream")
-	} else {
-		httpReq.Header.Set("Accept", "application/json")
-	}
-	httpReq.Header.Set("Accept-Encoding", "identity")
-	applyExtraHeaders(httpReq.Header, resolved.ExtraHeaders)
-	if key := firstAPIKey(resolved.APIKey); key != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+key)
-	}
-
-	httpResp, err := c.httpClientFor(resolved.Provider.IsLocal).Do(httpReq)
-	if err != nil {
-		if netsec.IsSSRFBlocked(err) {
-			return ChatResponse{}, mapNetsecError(err, false)
-		}
-		return ChatResponse{}, fmt.Errorf("gateway: openai request failed: %w", err)
+		return ChatResponse{}, UsageMetrics{}, err
 	}
 	defer httpResp.Body.Close()
-
-	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
-		errBody, _ := io.ReadAll(io.LimitReader(httpResp.Body, maxClientErrorBodyBytes))
-		return ChatResponse{}, formatUpstreamHTTPError(httpResp.StatusCode, errBody)
-	}
 
 	ct := strings.ToLower(httpResp.Header.Get("Content-Type"))
 	if !stream || (strings.Contains(ct, "application/json") && !strings.Contains(ct, "text/event-stream")) {
@@ -568,10 +536,10 @@ func (c *Client) doOpenAIChat(
 	return parseOpenAIStreamResponse(ctx, httpResp.Body, onDelta)
 }
 
-func parseOpenAINonStreamResponse(r io.Reader, onDelta func(ChatDelta)) (ChatResponse, error) {
+func parseOpenAINonStreamResponse(r io.Reader, onDelta func(ChatDelta)) (ChatResponse, UsageMetrics, error) {
 	raw, err := io.ReadAll(io.LimitReader(r, maxJSONUsageCaptureBytes))
 	if err != nil {
-		return ChatResponse{}, fmt.Errorf("gateway: read openai response: %w", err)
+		return ChatResponse{}, UsageMetrics{}, fmt.Errorf("gateway: read openai response: %w", err)
 	}
 	var parsed struct {
 		Choices []struct {
@@ -583,20 +551,16 @@ func parseOpenAINonStreamResponse(r io.Reader, onDelta func(ChatDelta)) (ChatRes
 				ToolCalls        []ChatToolCall `json:"tool_calls"`
 			} `json:"message"`
 		} `json:"choices"`
-		Usage *struct {
-			PromptTokens         int `json:"prompt_tokens"`
-			CompletionTokens     int `json:"completion_tokens"`
-			PromptCacheHitTokens int `json:"prompt_cache_hit_tokens"`
-			PromptTokensDetails  *struct {
-				CachedTokens int `json:"cached_tokens"`
-			} `json:"prompt_tokens_details"`
-		} `json:"usage"`
+		Usage *rawOpenAIUsage `json:"usage"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return ChatResponse{}, fmt.Errorf("gateway: decode openai response: %w", err)
+		return ChatResponse{}, UsageMetrics{}, fmt.Errorf("gateway: decode openai response: %w", err)
 	}
 
-	var out ChatResponse
+	var (
+		out     ChatResponse
+		metrics UsageMetrics
+	)
 	if len(parsed.Choices) > 0 {
 		ch := parsed.Choices[0]
 		out.Content = ch.Message.Content
@@ -606,16 +570,10 @@ func parseOpenAINonStreamResponse(r io.Reader, onDelta func(ChatDelta)) (ChatRes
 		}
 		out.ToolCalls = ch.Message.ToolCalls
 		out.FinishReason = ch.FinishReason
+		metrics.OutputBytes = len(out.Content) + len(out.ReasoningContent)
 	}
-	if parsed.Usage != nil {
-		out.Usage.PromptTokens = parsed.Usage.PromptTokens
-		out.Usage.CompletionTokens = parsed.Usage.CompletionTokens
-		cached := parsed.Usage.PromptCacheHitTokens
-		if parsed.Usage.PromptTokensDetails != nil && parsed.Usage.PromptTokensDetails.CachedTokens > cached {
-			cached = parsed.Usage.PromptTokensDetails.CachedTokens
-		}
-		out.Usage.CachedTokens = cached
-	}
+	parsed.Usage.applyTo(&metrics)
+
 	if onDelta != nil {
 		if out.ReasoningContent != "" {
 			onDelta(ChatDelta{ThinkingDelta: out.ReasoningContent})
@@ -624,18 +582,15 @@ func parseOpenAINonStreamResponse(r io.Reader, onDelta func(ChatDelta)) (ChatRes
 			onDelta(ChatDelta{TextDelta: out.Content})
 		}
 	}
-	return out, nil
+	return out, metrics, nil
 }
 
-func parseOpenAIStreamResponse(ctx context.Context, r io.Reader, onDelta func(ChatDelta)) (ChatResponse, error) {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 64*1024), maxClientSSELineBytes)
-
+func parseOpenAIStreamResponse(ctx context.Context, r io.Reader, onDelta func(ChatDelta)) (ChatResponse, UsageMetrics, error) {
 	var (
 		contentBuf   strings.Builder
 		reasoningBuf strings.Builder
 		finishReason string
-		usage        ChatUsage
+		metrics      UsageMetrics
 	)
 	type partialTC struct {
 		id   string
@@ -645,22 +600,7 @@ func parseOpenAIStreamResponse(ctx context.Context, r io.Reader, onDelta func(Ch
 	}
 	toolCallMap := make(map[int]*partialTC)
 
-	for scanner.Scan() {
-		if err := ctx.Err(); err != nil {
-			return ChatResponse{}, err
-		}
-		line := strings.TrimRight(scanner.Text(), "\r")
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if data == "" {
-			continue
-		}
-		if data == "[DONE]" {
-			break
-		}
-
+	err := scanSSEEvents(ctx, r, func(_, data string) (bool, error) {
 		var chunk struct {
 			Choices []struct {
 				FinishReason string `json:"finish_reason"`
@@ -679,28 +619,13 @@ func parseOpenAIStreamResponse(ctx context.Context, r io.Reader, onDelta func(Ch
 					} `json:"tool_calls"`
 				} `json:"delta"`
 			} `json:"choices"`
-			Usage *struct {
-				PromptTokens         int `json:"prompt_tokens"`
-				CompletionTokens     int `json:"completion_tokens"`
-				PromptCacheHitTokens int `json:"prompt_cache_hit_tokens"`
-				PromptTokensDetails  *struct {
-					CachedTokens int `json:"cached_tokens"`
-				} `json:"prompt_tokens_details"`
-			} `json:"usage"`
+			Usage *rawOpenAIUsage `json:"usage"`
 		}
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
-			continue
+			return false, nil
 		}
 
-		if chunk.Usage != nil {
-			usage.PromptTokens = chunk.Usage.PromptTokens
-			usage.CompletionTokens = chunk.Usage.CompletionTokens
-			cached := chunk.Usage.PromptCacheHitTokens
-			if chunk.Usage.PromptTokensDetails != nil && chunk.Usage.PromptTokensDetails.CachedTokens > cached {
-				cached = chunk.Usage.PromptTokensDetails.CachedTokens
-			}
-			usage.CachedTokens = cached
-		}
+		chunk.Usage.applyTo(&metrics)
 
 		for _, ch := range chunk.Choices {
 			if ch.FinishReason != "" {
@@ -712,12 +637,14 @@ func parseOpenAIStreamResponse(ctx context.Context, r io.Reader, onDelta func(Ch
 			}
 			if think != "" {
 				reasoningBuf.WriteString(think)
+				metrics.OutputBytes += len(think)
 				if onDelta != nil {
 					onDelta(ChatDelta{ThinkingDelta: think})
 				}
 			}
 			if ch.Delta.Content != "" {
 				contentBuf.WriteString(ch.Delta.Content)
+				metrics.OutputBytes += len(ch.Delta.Content)
 				if onDelta != nil {
 					onDelta(ChatDelta{TextDelta: ch.Delta.Content})
 				}
@@ -739,15 +666,17 @@ func parseOpenAIStreamResponse(ctx context.Context, r io.Reader, onDelta func(Ch
 				}
 				if tc.Function.Arguments != "" {
 					acc.args.WriteString(tc.Function.Arguments)
+					metrics.OutputBytes += len(tc.Function.Arguments)
 				}
 			}
 		}
-	}
-	if err := scanner.Err(); err != nil {
+		return false, nil
+	})
+	if err != nil {
 		if ctx.Err() != nil {
-			return ChatResponse{}, ctx.Err()
+			return ChatResponse{}, UsageMetrics{}, ctx.Err()
 		}
-		return ChatResponse{}, fmt.Errorf("gateway: read openai stream: %w", err)
+		return ChatResponse{}, UsageMetrics{}, fmt.Errorf("gateway: read openai stream: %w", err)
 	}
 
 	var toolCalls []ChatToolCall
@@ -788,8 +717,7 @@ func parseOpenAIStreamResponse(ctx context.Context, r io.Reader, onDelta func(Ch
 		ReasoningContent: reasoningBuf.String(),
 		ToolCalls:        toolCalls,
 		FinishReason:     finishReason,
-		Usage:            usage,
-	}, nil
+	}, metrics, nil
 }
 
 func (c *Client) doAnthropicChat(
@@ -798,7 +726,7 @@ func (c *Client) doAnthropicChat(
 	req ChatRequest,
 	stream bool,
 	onDelta func(ChatDelta),
-) (ChatResponse, error) {
+) (ChatResponse, UsageMetrics, error) {
 	var systemParts []string
 	anthroMsgs := make([]map[string]any, 0, len(req.Messages))
 
@@ -901,40 +829,23 @@ func (c *Client) doAnthropicChat(
 
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
-		return ChatResponse{}, fmt.Errorf("gateway: marshal anthropic request: %w", err)
+		return ChatResponse{}, UsageMetrics{}, fmt.Errorf("gateway: marshal anthropic request: %w", err)
 	}
 
-	targetURL := buildUpstreamURL(resolved.Provider.BaseURL, ProtocolAnthropic, "/messages", "")
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(bodyBytes))
+	httpResp, err := c.httpPool.doUpstreamJSON(ctx, upstreamJSONCall{
+		Protocol:     ProtocolAnthropic,
+		Suffix:       "/messages",
+		Body:         bodyBytes,
+		Stream:       stream,
+		ErrorPrefix:  "anthropic",
+		Resolved:     resolved,
+		APIKey:       firstAPIKey(resolved.APIKey),
+		ExtraHeaders: resolved.ExtraHeaders,
+	})
 	if err != nil {
-		return ChatResponse{}, fmt.Errorf("gateway: build anthropic request: %w", err)
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("anthropic-version", defaultAnthropicVersion)
-	httpReq.Header.Set("Accept-Encoding", "identity")
-	if stream {
-		httpReq.Header.Set("Accept", "text/event-stream")
-	} else {
-		httpReq.Header.Set("Accept", "application/json")
-	}
-	applyExtraHeaders(httpReq.Header, resolved.ExtraHeaders)
-	if key := firstAPIKey(resolved.APIKey); key != "" {
-		httpReq.Header.Set("x-api-key", key)
-	}
-
-	httpResp, err := c.httpClientFor(resolved.Provider.IsLocal).Do(httpReq)
-	if err != nil {
-		if netsec.IsSSRFBlocked(err) {
-			return ChatResponse{}, mapNetsecError(err, false)
-		}
-		return ChatResponse{}, fmt.Errorf("gateway: anthropic request failed: %w", err)
+		return ChatResponse{}, UsageMetrics{}, err
 	}
 	defer httpResp.Body.Close()
-
-	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
-		errBody, _ := io.ReadAll(io.LimitReader(httpResp.Body, maxClientErrorBodyBytes))
-		return ChatResponse{}, formatUpstreamHTTPError(httpResp.StatusCode, errBody)
-	}
 
 	ct := strings.ToLower(httpResp.Header.Get("Content-Type"))
 	if !stream || (strings.Contains(ct, "application/json") && !strings.Contains(ct, "text/event-stream")) {
@@ -943,10 +854,10 @@ func (c *Client) doAnthropicChat(
 	return parseAnthropicStreamResponse(ctx, httpResp.Body, onDelta)
 }
 
-func parseAnthropicNonStreamResponse(r io.Reader, onDelta func(ChatDelta)) (ChatResponse, error) {
+func parseAnthropicNonStreamResponse(r io.Reader, onDelta func(ChatDelta)) (ChatResponse, UsageMetrics, error) {
 	raw, err := io.ReadAll(io.LimitReader(r, maxJSONUsageCaptureBytes))
 	if err != nil {
-		return ChatResponse{}, fmt.Errorf("gateway: read anthropic response: %w", err)
+		return ChatResponse{}, UsageMetrics{}, fmt.Errorf("gateway: read anthropic response: %w", err)
 	}
 	var parsed struct {
 		StopReason string `json:"stop_reason"`
@@ -958,15 +869,10 @@ func parseAnthropicNonStreamResponse(r io.Reader, onDelta func(ChatDelta)) (Chat
 			Name     string          `json:"name"`
 			Input    json.RawMessage `json:"input"`
 		} `json:"content"`
-		Usage struct {
-			InputTokens              int `json:"input_tokens"`
-			OutputTokens             int `json:"output_tokens"`
-			CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
-			CacheReadInputTokens     int `json:"cache_read_input_tokens"`
-		} `json:"usage"`
+		Usage rawAnthropicUsage `json:"usage"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return ChatResponse{}, fmt.Errorf("gateway: decode anthropic response: %w", err)
+		return ChatResponse{}, UsageMetrics{}, fmt.Errorf("gateway: decode anthropic response: %w", err)
 	}
 
 	var contentBuf, thinkBuf strings.Builder
@@ -993,16 +899,17 @@ func parseAnthropicNonStreamResponse(r io.Reader, onDelta func(ChatDelta)) (Chat
 		}
 	}
 
+	var metrics UsageMetrics
+	parsed.Usage.applyStartTo(&metrics)
+	metrics.CompletionTokens = parsed.Usage.OutputTokens
+	metrics.Exact = parsed.Usage.InputTokens > 0 || parsed.Usage.OutputTokens > 0 || parsed.Usage.CacheReadInputTokens > 0 || parsed.Usage.CacheCreationInputTokens > 0
+	metrics.OutputBytes = contentBuf.Len() + thinkBuf.Len()
+
 	out := ChatResponse{
 		Content:          contentBuf.String(),
 		ReasoningContent: thinkBuf.String(),
 		ToolCalls:        toolCalls,
 		FinishReason:     parsed.StopReason,
-		Usage: ChatUsage{
-			PromptTokens:     parsed.Usage.InputTokens + parsed.Usage.CacheCreationInputTokens + parsed.Usage.CacheReadInputTokens,
-			CompletionTokens: parsed.Usage.OutputTokens,
-			CachedTokens:     parsed.Usage.CacheReadInputTokens,
-		},
 	}
 	if onDelta != nil {
 		if out.ReasoningContent != "" {
@@ -1012,20 +919,20 @@ func parseAnthropicNonStreamResponse(r io.Reader, onDelta func(ChatDelta)) (Chat
 			onDelta(ChatDelta{TextDelta: out.Content})
 		}
 	}
-	return out, nil
+	return out, metrics, nil
 }
 
-func parseAnthropicStreamResponse(ctx context.Context, r io.Reader, onDelta func(ChatDelta)) (ChatResponse, error) {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 64*1024), maxClientSSELineBytes)
-
+func parseAnthropicStreamResponse(ctx context.Context, r io.Reader, onDelta func(ChatDelta)) (ChatResponse, UsageMetrics, error) {
 	var (
 		contentBuf   strings.Builder
 		thinkBuf     strings.Builder
 		finishReason string
-		usage        ChatUsage
-		currentEvent string
+		metrics      UsageMetrics
+		sawStart     bool
+		sawDelta     bool
 	)
+	metrics.PromptExcludesCache = true
+
 	type anthroBlock struct {
 		typ  string
 		id   string
@@ -1034,37 +941,12 @@ func parseAnthropicStreamResponse(ctx context.Context, r io.Reader, onDelta func
 	}
 	blocks := make(map[int]*anthroBlock)
 
-	for scanner.Scan() {
-		if err := ctx.Err(); err != nil {
-			return ChatResponse{}, err
-		}
-		line := strings.TrimRight(scanner.Text(), "\r")
-		if line == "" {
-			currentEvent = ""
-			continue
-		}
-		if strings.HasPrefix(line, "event:") {
-			currentEvent = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
-			continue
-		}
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if data == "" || data == "[DONE]" {
-			continue
-		}
-
+	err := scanSSEEvents(ctx, r, func(currentEvent, data string) (bool, error) {
 		var ev struct {
 			Type    string `json:"type"`
 			Index   int    `json:"index"`
 			Message *struct {
-				Usage *struct {
-					InputTokens              int `json:"input_tokens"`
-					OutputTokens             int `json:"output_tokens"`
-					CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
-					CacheReadInputTokens     int `json:"cache_read_input_tokens"`
-				} `json:"usage"`
+				Usage *rawAnthropicUsage `json:"usage"`
 			} `json:"message"`
 			ContentBlock *struct {
 				Type  string          `json:"type"`
@@ -1079,13 +961,10 @@ func parseAnthropicStreamResponse(ctx context.Context, r io.Reader, onDelta func
 				PartialJSON string `json:"partial_json"`
 				StopReason  string `json:"stop_reason"`
 			} `json:"delta"`
-			Usage *struct {
-				InputTokens  int `json:"input_tokens"`
-				OutputTokens int `json:"output_tokens"`
-			} `json:"usage"`
+			Usage *rawAnthropicUsage `json:"usage"`
 		}
 		if err := json.Unmarshal([]byte(data), &ev); err != nil {
-			continue
+			return false, nil
 		}
 		evType := ev.Type
 		if evType == "" {
@@ -1095,12 +974,8 @@ func parseAnthropicStreamResponse(ctx context.Context, r io.Reader, onDelta func
 		switch evType {
 		case "message_start":
 			if ev.Message != nil && ev.Message.Usage != nil {
-				u := ev.Message.Usage
-				usage.PromptTokens = u.InputTokens + u.CacheCreationInputTokens + u.CacheReadInputTokens
-				usage.CachedTokens = u.CacheReadInputTokens
-				if u.OutputTokens > usage.CompletionTokens {
-					usage.CompletionTokens = u.OutputTokens
-				}
+				ev.Message.Usage.applyStartTo(&metrics)
+				sawStart = true
 			}
 		case "content_block_start":
 			if ev.ContentBlock != nil {
@@ -1116,12 +991,13 @@ func parseAnthropicStreamResponse(ctx context.Context, r io.Reader, onDelta func
 			}
 		case "content_block_delta":
 			if ev.Delta == nil {
-				continue
+				return false, nil
 			}
 			switch ev.Delta.Type {
 			case "text_delta":
 				if ev.Delta.Text != "" {
 					contentBuf.WriteString(ev.Delta.Text)
+					metrics.OutputBytes += len(ev.Delta.Text)
 					if onDelta != nil {
 						onDelta(ChatDelta{TextDelta: ev.Delta.Text})
 					}
@@ -1129,6 +1005,7 @@ func parseAnthropicStreamResponse(ctx context.Context, r io.Reader, onDelta func
 			case "thinking_delta":
 				if ev.Delta.Thinking != "" {
 					thinkBuf.WriteString(ev.Delta.Thinking)
+					metrics.OutputBytes += len(ev.Delta.Thinking)
 					if onDelta != nil {
 						onDelta(ChatDelta{ThinkingDelta: ev.Delta.Thinking})
 					}
@@ -1136,23 +1013,27 @@ func parseAnthropicStreamResponse(ctx context.Context, r io.Reader, onDelta func
 			case "input_json_delta":
 				if blk := blocks[ev.Index]; blk != nil {
 					blk.args.WriteString(ev.Delta.PartialJSON)
+					metrics.OutputBytes += len(ev.Delta.PartialJSON)
 				}
 			}
 		case "message_delta":
 			if ev.Delta != nil && ev.Delta.StopReason != "" {
 				finishReason = ev.Delta.StopReason
 			}
-			if ev.Usage != nil && ev.Usage.OutputTokens > 0 {
-				usage.CompletionTokens = ev.Usage.OutputTokens
+			if ev.Usage != nil {
+				ev.Usage.applyDeltaTo(&metrics)
+				sawDelta = true
 			}
 		}
-	}
-	if err := scanner.Err(); err != nil {
+		return false, nil
+	})
+	if err != nil {
 		if ctx.Err() != nil {
-			return ChatResponse{}, ctx.Err()
+			return ChatResponse{}, UsageMetrics{}, ctx.Err()
 		}
-		return ChatResponse{}, fmt.Errorf("gateway: read anthropic stream: %w", err)
+		return ChatResponse{}, UsageMetrics{}, fmt.Errorf("gateway: read anthropic stream: %w", err)
 	}
+	metrics.Exact = sawStart && sawDelta
 
 	var toolCalls []ChatToolCall
 	if len(blocks) > 0 {
@@ -1186,11 +1067,10 @@ func parseAnthropicStreamResponse(ctx context.Context, r io.Reader, onDelta func
 		ReasoningContent: thinkBuf.String(),
 		ToolCalls:        toolCalls,
 		FinishReason:     finishReason,
-		Usage:            usage,
-	}, nil
+	}, metrics, nil
 }
 
-func (c *Client) recordUsageBestEffort(ctx context.Context, req ChatRequest, resolved *ResolvedModel, usage ChatUsage, latency time.Duration) {
+func (c *Client) recordUsageBestEffort(ctx context.Context, req ChatRequest, resolved *ResolvedModel, metrics UsageMetrics, latency time.Duration) {
 	if c.backend == nil || strings.TrimSpace(req.OrgID) == "" || resolved == nil || strings.TrimSpace(resolved.Provider.ID) == "" {
 		return
 	}
@@ -1198,31 +1078,19 @@ func (c *Client) recordUsageBestEffort(ctx context.Context, req ChatRequest, res
 	if source == "" {
 		source = "gateway_runner"
 	}
-	rec := UsageRecord{
-		OrgID:                      req.OrgID,
-		UserID:                     req.UserID,
-		SpaceID:                    req.SpaceID,
-		ConversationID:             req.ConversationID,
-		RunID:                      req.RunID,
-		ProviderID:                 resolved.Provider.ID,
-		Model:                      resolved.UpstreamModel,
-		Source:                     source,
-		PromptTokens:               usage.PromptTokens,
-		CompletionTokens:           usage.CompletionTokens,
-		CachedTokens:               usage.CachedTokens,
-		OriginalCurrency:           resolved.Provider.PricingCurrency,
-		InputPricePer1MCents:       resolved.InputPricePer1MCents,
-		OutputPricePer1MCents:      resolved.OutputPricePer1MCents,
-		CachedInputPricePer1MCents: resolved.CachedInputPricePer1MCents,
-		IsEstimated:                usage.PromptTokens == 0 && usage.CompletionTokens == 0,
-		LatencyMS:                  int(latency.Milliseconds()),
-		CreatedAt:                  time.Now().UTC(),
-	}
-	uCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), detachedUsageWriteTimeout)
-	defer cancel()
-	if err := c.backend.RecordUsage(uCtx, rec); err != nil && c.logger != nil {
-		c.logger.Warn("gateway client failed to record usage", "org_id", rec.OrgID, "model", rec.Model, "error", err)
-	}
+	rec := buildUsageRecord(usageLedgerInput{
+		OrgID:                     req.OrgID,
+		UserID:                    req.UserID,
+		SpaceID:                   req.SpaceID,
+		ConversationID:            req.ConversationID,
+		RunID:                     req.RunID,
+		Source:                    source,
+		Resolved:                  resolved,
+		Metrics:                   metrics,
+		Latency:                   latency,
+		PromptIncludesCacheCompat: false,
+	})
+	recordUsageDetached(ctx, c.backend, c.logger, rec, "gateway client failed to record usage")
 }
 
 func normalizeResolvedModelName(resolved *ResolvedModel, requested string) string {

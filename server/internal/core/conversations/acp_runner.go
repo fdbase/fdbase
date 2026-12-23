@@ -1,38 +1,37 @@
 package conversations
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	acp "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
 
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 )
 
 const (
-	defaultACPInitTimeout  = 15 * time.Second
-	defaultACPMaxLineBytes = 4 << 20 // 4 MiB max NDJSON line
-	defaultACPStopWait     = 250 * time.Millisecond
-	maxACPStepStderrBytes  = 16 * 1024
+	defaultACPInitTimeout = 15 * time.Second
+	defaultACPStopWait    = 250 * time.Millisecond
+	maxACPStepStderrBytes = 16 * 1024
 )
 
 // ACPMCPServerConfig describes an MCP server injected into an ACP agent during `session/new`.
 type ACPMCPServerConfig struct {
 	Name    string            `json:"name"`
-	Type    string            `json:"type,omitempty"` // "http" | "stdio"
+	Type    string            `json:"type,omitempty"` // "http" | "sse" | "stdio"
 	URL     string            `json:"url,omitempty"`
 	Command string            `json:"command,omitempty"`
 	Args    []string          `json:"args,omitempty"`
@@ -158,7 +157,7 @@ var DefaultLocalCLIAgentSpecs = []LocalCLIAgentSpec{
 	},
 }
 
-// ACPRunnerConfig configures a pure-Go stdlib JSON-RPC 2.0 over stdio ACP driver.
+// ACPRunnerConfig configures an ACP JSON-RPC 2.0 over stdio driver backed by github.com/coder/acp-go-sdk.
 type ACPRunnerConfig struct {
 	Driver            drivers.RuntimeDriver
 	Engine            string // e.g. "acp:opencode", "acp:dsh", "acp:goose"
@@ -182,9 +181,9 @@ type ACPRunnerConfig struct {
 	DefaultMemoryMB   int
 }
 
-// ACPRunner implements AgentRunner using pure Go stdlib JSON-RPC 2.0 over NDJSON stdio
-// (Agent Client Protocol: initialize -> session/new -> session/prompt -> session/update &
-// session/request_permission -> session/cancel + KillTree).
+// ACPRunner implements AgentRunner using the official github.com/coder/acp-go-sdk client
+// connection over NDJSON stdio (initialize -> session/new -> session/prompt -> session/update
+// & session/request_permission -> session/cancel + KillTree).
 type ACPRunner struct {
 	cfg ACPRunnerConfig
 }
@@ -352,42 +351,22 @@ func DiscoverLocalCLIAgents(ctx context.Context) []ProbeResult {
 	return results
 }
 
-type acpRPCMessage struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id,omitempty"`
-	Method  string          `json:"method,omitempty"`
-	Params  json.RawMessage `json:"params,omitempty"`
-	Result  json.RawMessage `json:"result,omitempty"`
-	Error   *acpRPCError    `json:"error,omitempty"`
-}
-
-type acpRPCError struct {
-	Code    int             `json:"code"`
-	Message string          `json:"message"`
-	Data    json.RawMessage `json:"data,omitempty"`
-}
-
 type acpSession struct {
 	runner    *ACPRunner
+	runCtx    context.Context
 	req       RunRequest
 	runID     string
-	handle    drivers.ProcessHandle
 	emit      func(RunEvent)
 	approve   HITLApprovalFunc
-	sessionID atomic.Value // string
-
-	writeMu   sync.Mutex
-	nextID    atomic.Int64
-	pendingMu sync.Mutex
-	pending   map[string]chan acpRPCMessage
-	closedCh  chan struct{}
-	closeOnce sync.Once
+	sessionID atomic.Value // acp.SessionId
 
 	stateMu    sync.Mutex
 	content    strings.Builder
 	toolCalls  []piTrackedToolCall
 	tokenUsage json.RawMessage
 }
+
+var _ acp.Client = (*acpSession)(nil)
 
 // Run executes a single turn over JSON-RPC 2.0 ACP stdio with strict local_only enforcement,
 // process isolation via drivers.RuntimeDriver, HITL permission callbacks with 5m auto-deny,
@@ -440,26 +419,34 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest, emit func(RunEvent)
 	}
 
 	sess := &acpSession{
-		runner:   r,
-		req:      req,
-		runID:    runID,
-		handle:   handle,
-		emit:     emit,
-		approve:  resolveHITLApproval(ctx, req, r.cfg.HITLApproval),
-		pending:  make(map[string]chan acpRPCMessage),
-		closedCh: make(chan struct{}),
+		runner:  r,
+		runCtx:  ctx,
+		req:     req,
+		runID:   runID,
+		emit:    emit,
+		approve: resolveHITLApproval(ctx, req, r.cfg.HITLApproval),
 	}
+
+	conn := acp.NewClientSideConnection(sess, handle.Stdin(), handle.Stdout())
+	conn.SetLogger(slog.New(slog.DiscardHandler))
 
 	var (
 		canceledByCtx atomic.Bool
 		killOnce      sync.Once
 		runDone       = make(chan struct{})
 		stderrBuf     = newBoundedBuffer(maxACPStepStderrBytes)
+		stderrWG      sync.WaitGroup
 	)
+	stderrWG.Add(1)
+	go func() {
+		defer stderrWG.Done()
+		_, _ = io.Copy(stderrBuf, handle.Stderr())
+	}()
+
 	terminateTree := func() {
 		killOnce.Do(func() {
-			if sid, ok := sess.sessionID.Load().(string); ok && sid != "" {
-				_ = sess.sendNotification("session/cancel", map[string]any{"sessionId": sid})
+			if sid, ok := sess.sessionID.Load().(acp.SessionId); ok && sid != "" {
+				_ = conn.Cancel(context.Background(), acp.CancelNotification{SessionId: sid})
 			}
 			_ = handle.KillTree()
 			_ = handle.Stdin().Close()
@@ -476,38 +463,32 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest, emit func(RunEvent)
 		}
 	}()
 
-	var ioWG sync.WaitGroup
-	ioWG.Add(2)
-	go func() {
-		defer ioWG.Done()
-		_, _ = io.Copy(stderrBuf, handle.Stderr())
-	}()
-	go func() {
-		defer ioWG.Done()
-		sess.readLoop(ctx)
-	}()
+	abortCleanup := func() {
+		close(runDone)
+		terminateTree()
+		<-conn.Done()
+		stderrWG.Wait()
+		_ = handle.Wait()
+	}
 
 	// Step 1: ACP initialize handshake.
 	initCtx, initCancel := context.WithTimeout(ctx, r.cfg.InitTimeout)
-	_, err = sess.call(initCtx, "initialize", map[string]any{
-		"protocolVersion": 1,
-		"clientInfo": map[string]any{
-			"name":    "fdbase",
-			"version": "0.2.0",
+	_, err = conn.Initialize(initCtx, acp.InitializeRequest{
+		ProtocolVersion: acp.ProtocolVersionNumber,
+		ClientInfo: &acp.Implementation{
+			Name:    "fdbase",
+			Version: "0.2.0",
 		},
-		"clientCapabilities": map[string]any{
-			"fs": map[string]any{
-				"readTextFile":  false,
-				"writeTextFile": false,
+		ClientCapabilities: acp.ClientCapabilities{
+			Fs: acp.FileSystemCapabilities{
+				ReadTextFile:  false,
+				WriteTextFile: false,
 			},
 		},
 	})
 	initCancel()
 	if err != nil {
-		close(runDone)
-		terminateTree()
-		ioWG.Wait()
-		_ = handle.Wait()
+		abortCleanup()
 		if canceledByCtx.Load() || ctx.Err() != nil {
 			return RunResult{}, ctx.Err()
 		}
@@ -516,34 +497,22 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest, emit func(RunEvent)
 
 	// Step 2: ACP session/new.
 	newCtx, newCancel := context.WithTimeout(ctx, r.cfg.InitTimeout)
-	mcpServers := r.cfg.MCPServers
-	if mcpServers == nil {
-		mcpServers = []ACPMCPServerConfig{}
-	}
-	newRaw, err := sess.call(newCtx, "session/new", map[string]any{
-		"cwd":        workDir,
-		"mcpServers": mcpServers,
+	newResp, err := conn.NewSession(newCtx, acp.NewSessionRequest{
+		Cwd:        workDir,
+		McpServers: toACPMCPServers(r.cfg.MCPServers),
 	})
 	newCancel()
 	if err != nil {
-		close(runDone)
-		terminateTree()
-		ioWG.Wait()
-		_ = handle.Wait()
+		abortCleanup()
 		if canceledByCtx.Load() || ctx.Err() != nil {
 			return RunResult{}, ctx.Err()
 		}
 		return RunResult{}, fmt.Errorf("conversations: acp session/new failed: %w%s", err, formatStderrSuffix(stderrBuf.String()))
 	}
 
-	var newResp struct {
-		SessionID      string `json:"sessionId"`
-		SessionIDSnake string `json:"session_id"`
-	}
-	_ = json.Unmarshal(newRaw, &newResp)
-	sessionID := defaultIfEmpty(strings.TrimSpace(newResp.SessionID), strings.TrimSpace(newResp.SessionIDSnake))
+	sessionID := acp.SessionId(strings.TrimSpace(string(newResp.SessionId)))
 	if sessionID == "" {
-		sessionID = runID
+		sessionID = acp.SessionId(runID)
 	}
 	sess.sessionID.Store(sessionID)
 
@@ -552,14 +521,9 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest, emit func(RunEvent)
 	if header := BuildCompactPersonaSkillsHeader(req.AgentPolicy, nil); header != "" {
 		promptText = header + "\n\n---\n\n" + promptText
 	}
-	promptRaw, promptErr := sess.call(ctx, "session/prompt", map[string]any{
-		"sessionId": sessionID,
-		"prompt": []map[string]any{
-			{
-				"type": "text",
-				"text": promptText,
-			},
-		},
+	promptResp, promptErr := conn.Prompt(ctx, acp.PromptRequest{
+		SessionId: sessionID,
+		Prompt:    []acp.ContentBlock{acp.TextBlock(promptText)},
 	})
 
 	// Clean teardown: close stdin and wait briefly before KillTree.
@@ -567,7 +531,8 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest, emit func(RunEvent)
 	_ = handle.Stdin().Close()
 	waitCh := make(chan error, 1)
 	go func() {
-		ioWG.Wait()
+		<-conn.Done()
+		stderrWG.Wait()
 		waitCh <- handle.Wait()
 	}()
 
@@ -585,126 +550,35 @@ func (r *ACPRunner) Run(ctx context.Context, req RunRequest, emit func(RunEvent)
 		return RunResult{}, fmt.Errorf("conversations: acp session/prompt failed: %w%s", promptErr, formatStderrSuffix(stderrBuf.String()))
 	}
 
-	return sess.buildResult(promptRaw, workDir), nil
+	return sess.buildResult(promptResp, workDir), nil
 }
 
-func (s *acpSession) readLoop(ctx context.Context) {
-	defer func() {
-		s.closeOnce.Do(func() { close(s.closedCh) })
-		s.pendingMu.Lock()
-		for id, ch := range s.pending {
-			close(ch)
-			delete(s.pending, id)
-		}
-		s.pendingMu.Unlock()
-	}()
-
-	reader := bufio.NewReaderSize(s.handle.Stdout(), 64*1024)
-	for {
-		line, err := readBoundedLine(reader, defaultACPMaxLineBytes)
-		if len(line) > 0 {
-			var msg acpRPCMessage
-			if uErr := json.Unmarshal(line, &msg); uErr == nil {
-				s.handleMessage(ctx, msg)
-			}
-		}
-		if err != nil {
-			return
-		}
-	}
-}
-
-func (s *acpSession) handleMessage(ctx context.Context, msg acpRPCMessage) {
-	hasMethod := strings.TrimSpace(msg.Method) != ""
-	hasID := len(bytes.TrimSpace(msg.ID)) > 0 && string(bytes.TrimSpace(msg.ID)) != "null"
-
-	if hasMethod && !hasID {
-		if msg.Method == "session/update" {
-			s.handleSessionUpdate(msg.Params)
-		}
-		return
-	}
-	if hasMethod && hasID {
-		switch msg.Method {
-		case "session/request_permission":
-			go s.handlePermissionRequest(ctx, msg.ID, msg.Params)
-		default:
-			_ = s.sendErrorResponse(msg.ID, -32601, fmt.Sprintf("unsupported client method %q", msg.Method))
-		}
-		return
-	}
-	if hasID {
-		key := canonicalRPCID(msg.ID)
-		s.pendingMu.Lock()
-		ch, ok := s.pending[key]
-		if ok {
-			delete(s.pending, key)
-		}
-		s.pendingMu.Unlock()
-		if ok {
-			ch <- msg
-			close(ch)
-		}
-	}
-}
-
-func (s *acpSession) handleSessionUpdate(params json.RawMessage) {
-	if len(params) == 0 {
-		return
-	}
-	var env struct {
-		Update map[string]any `json:"update"`
-		Type   string         `json:"type"`
-		Kind   string         `json:"kind"`
-		Text   string         `json:"text"`
-		Delta  string         `json:"delta"`
-	}
-	if err := json.Unmarshal(params, &env); err != nil {
-		return
-	}
-
-	upd := env.Update
-	if upd == nil {
-		var flat map[string]any
-		if json.Unmarshal(params, &flat) == nil {
-			upd = flat
-		}
-	}
-	if upd == nil {
-		return
-	}
-
-	kind := firstNonEmptyString(
-		strField(upd, "sessionUpdate"),
-		strField(upd, "type"),
-		strField(upd, "kind"),
-		env.Type,
-		env.Kind,
-	)
-
-	switch kind {
-	case "agent_message_chunk", "text_delta", "message":
-		delta := extractACPUpdateText(upd)
-		if delta == "" {
-			delta = firstNonEmptyString(env.Delta, env.Text)
-		}
-		if delta != "" {
+// SessionUpdate implements acp.Client, mapping ACP session/update notifications to normalized RunEvents.
+func (s *acpSession) SessionUpdate(_ context.Context, params acp.SessionNotification) error {
+	u := params.Update
+	switch {
+	case u.AgentMessageChunk != nil:
+		if delta := extractACPContentBlockText(u.AgentMessageChunk.Content); delta != "" {
 			s.stateMu.Lock()
 			s.content.WriteString(delta)
 			s.stateMu.Unlock()
 			s.emit(RunEvent{Type: RunEventTextDelta, Delta: delta})
 		}
 
-	case "agent_thought_chunk", "thinking_delta", "thought":
-		delta := extractACPUpdateText(upd)
-		if delta != "" {
+	case u.AgentThoughtChunk != nil:
+		if delta := extractACPContentBlockText(u.AgentThoughtChunk.Content); delta != "" {
 			s.emit(RunEvent{Type: RunEventThinkingDelta, Delta: delta})
 		}
 
-	case "tool_call", "tool_start":
-		callID := firstNonEmptyString(strField(upd, "toolCallId"), strField(upd, "tool_call_id"), strField(upd, "id"))
-		name := firstNonEmptyString(strField(upd, "title"), strField(upd, "name"), strField(upd, "tool_name"), "tool")
-		rawPayload, _ := json.Marshal(upd)
+	case u.ToolCall != nil:
+		tc := u.ToolCall
+		callID := string(tc.ToolCallId)
+		var toolName string
+		if tc.Name != nil {
+			toolName = *tc.Name
+		}
+		name := firstNonEmptyString(tc.Title, toolName, "tool")
+		rawPayload, _ := json.Marshal(tc)
 		s.stateMu.Lock()
 		s.toolCalls = append(s.toolCalls, piTrackedToolCall{
 			ToolCallID: callID,
@@ -720,14 +594,18 @@ func (s *acpSession) handleSessionUpdate(params json.RawMessage) {
 			Payload:    rawPayload,
 		})
 
-	case "tool_call_update", "tool_update", "tool_result", "tool_end":
-		callID := firstNonEmptyString(strField(upd, "toolCallId"), strField(upd, "tool_call_id"), strField(upd, "id"))
-		name := firstNonEmptyString(strField(upd, "title"), strField(upd, "name"), strField(upd, "tool_name"))
-		status := strings.ToLower(strField(upd, "status"))
-		rawPayload, _ := json.Marshal(upd)
+	case u.ToolCallUpdate != nil:
+		tu := u.ToolCallUpdate
+		callID := string(tu.ToolCallId)
+		title, _ := tu.Title.Value()
+		toolName, _ := tu.Name.Value()
+		name := firstNonEmptyString(title, toolName)
+		stVal, _ := tu.Status.Value()
+		status := strings.ToLower(string(stVal))
+		rawPayload, _ := json.Marshal(tu)
 
 		evType := RunEventToolUpdate
-		if kind == "tool_result" || kind == "tool_end" || status == "completed" || status == "failed" || status == "error" {
+		if status == "completed" || status == "failed" || status == "error" {
 			evType = RunEventToolEnd
 			s.stateMu.Lock()
 			for i := range s.toolCalls {
@@ -747,70 +625,70 @@ func (s *acpSession) handleSessionUpdate(params json.RawMessage) {
 			Payload:    rawPayload,
 		})
 
-	case "usage":
-		rawPayload, _ := json.Marshal(upd)
+	case u.UsageUpdate != nil:
+		rawPayload, _ := json.Marshal(u.UsageUpdate)
 		s.stateMu.Lock()
 		s.tokenUsage = rawPayload
 		s.stateMu.Unlock()
 		s.emit(RunEvent{Type: RunEventUsage, Payload: rawPayload})
 
 	default:
-		rawPayload, _ := json.Marshal(upd)
+		rawPayload, _ := json.Marshal(u)
 		s.emit(RunEvent{Type: RunEventStatus, Payload: rawPayload})
 	}
+	return nil
 }
 
-func (s *acpSession) handlePermissionRequest(ctx context.Context, id json.RawMessage, params json.RawMessage) {
-	var parsed struct {
-		ToolCall struct {
-			Title string `json:"title"`
-			Kind  string `json:"kind"`
-		} `json:"toolCall"`
-		ToolName string `json:"tool_name"`
-		Summary  string `json:"summary"`
-		Options  []struct {
-			OptionID string `json:"optionId"`
-			ID       string `json:"id"`
-			Kind     string `json:"kind"`
-		} `json:"options"`
-	}
-	_ = json.Unmarshal(params, &parsed)
+// RequestPermission implements acp.Client, delegating to the configured HITL approval callback
+// with a hard ceiling timeout and automatic deny/cancel on timeout or rejection.
+func (s *acpSession) RequestPermission(ctx context.Context, params acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
+	title, _ := params.ToolCall.Title.Value()
+	name, _ := params.ToolCall.Name.Value()
+	kind, _ := params.ToolCall.Kind.Value()
 
-	toolName := firstNonEmptyString(parsed.ToolName, parsed.ToolCall.Title, parsed.ToolCall.Kind, "acp_tool")
-	summary := firstNonEmptyString(parsed.Summary, parsed.ToolCall.Title, "Permission requested by ACP agent")
+	toolName := firstNonEmptyString(name, title, string(kind), "acp_tool")
+	summary := firstNonEmptyString(title, name, "Permission requested by ACP agent")
 
-	allowOptionID := "allow_once"
-	for _, opt := range parsed.Options {
-		k := strings.ToLower(opt.Kind)
-		if strings.HasPrefix(k, "allow") {
-			allowOptionID = firstNonEmptyString(opt.OptionID, opt.ID, allowOptionID)
+	allowOptionID := acp.PermissionOptionId("allow_once")
+	for _, opt := range params.Options {
+		if strings.HasPrefix(strings.ToLower(string(opt.Kind)), "allow") {
+			if opt.OptionId != "" {
+				allowOptionID = opt.OptionId
+			}
 			break
 		}
 	}
 
 	if s.approve == nil {
-		_ = s.sendResultResponse(id, map[string]any{
-			"outcome":  map[string]any{"outcome": "cancelled"},
+		meta, _ := acp.NewMeta(map[string]any{
 			"approved": false,
 			"reason":   "no HITL approval handler configured",
 		})
-		return
+		return acp.RequestPermissionResponse{
+			Outcome: acp.NewRequestPermissionOutcomeCancelled(),
+			Meta:    meta,
+		}, nil
 	}
 
 	timeout := s.runner.cfg.HITLTimeout
 	if timeout <= 0 || timeout > DefaultACPHITLTimeout {
 		timeout = DefaultACPHITLTimeout
 	}
-	hctx, cancel := context.WithTimeout(ctx, timeout)
+	parentCtx := s.runCtx
+	if parentCtx == nil {
+		parentCtx = ctx
+	}
+	hctx, cancel := context.WithTimeout(parentCtx, timeout)
 	defer cancel()
 
+	rawParams, _ := json.Marshal(params)
 	hitlReq := HITLPermissionRequest{
 		RunID:          s.runID,
 		ConversationID: s.req.Conversation.ID,
 		SpaceID:        s.req.SpaceID,
 		ToolName:       toolName,
 		Summary:        summary,
-		Payload:        cloneRawJSON(params),
+		Payload:        rawParams,
 	}
 
 	decisionCh := make(chan struct {
@@ -834,6 +712,8 @@ func (s *acpSession) handlePermissionRequest(ctx context.Context, id json.RawMes
 		dec, err = res.dec, res.err
 	case <-hctx.Done():
 		err = ErrHITLTimeout
+	case <-ctx.Done():
+		err = ctx.Err()
 	}
 
 	if err != nil || !dec.Approved {
@@ -847,143 +727,67 @@ func (s *acpSession) handlePermissionRequest(ctx context.Context, id json.RawMes
 				reason = "denied by user"
 			}
 		}
-		_ = s.sendResultResponse(id, map[string]any{
-			"outcome":     map[string]any{"outcome": "cancelled"},
+		meta, _ := acp.NewMeta(map[string]any{
 			"approved":    false,
 			"approval_id": dec.ApprovalID,
 			"reason":      reason,
 		})
-		return
+		return acp.RequestPermissionResponse{
+			Outcome: acp.NewRequestPermissionOutcomeCancelled(),
+			Meta:    meta,
+		}, nil
 	}
 
-	_ = s.sendResultResponse(id, map[string]any{
-		"outcome": map[string]any{
-			"outcome":  "selected",
-			"optionId": allowOptionID,
-		},
+	meta, _ := acp.NewMeta(map[string]any{
 		"approved":    true,
 		"approval_id": dec.ApprovalID,
 		"note":        dec.Note,
 	})
+	return acp.RequestPermissionResponse{
+		Outcome: acp.NewRequestPermissionOutcomeSelected(allowOptionID),
+		Meta:    meta,
+	}, nil
 }
 
-func (s *acpSession) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
-	idNum := s.nextID.Add(1)
-	idRaw := json.RawMessage(strconv.FormatInt(idNum, 10))
-	key := canonicalRPCID(idRaw)
-
-	respCh := make(chan acpRPCMessage, 1)
-	s.pendingMu.Lock()
-	select {
-	case <-s.closedCh:
-		s.pendingMu.Unlock()
-		return nil, io.EOF
-	default:
-		s.pending[key] = respCh
-	}
-	s.pendingMu.Unlock()
-
-	paramsRaw, err := json.Marshal(params)
-	if err != nil {
-		s.removePending(key)
-		return nil, err
-	}
-	if err := s.writeFrame(acpRPCMessage{
-		JSONRPC: "2.0",
-		ID:      idRaw,
-		Method:  method,
-		Params:  paramsRaw,
-	}); err != nil {
-		s.removePending(key)
-		return nil, err
-	}
-
-	select {
-	case msg, ok := <-respCh:
-		if !ok {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			return nil, fmt.Errorf("acp stream closed while waiting for %s", method)
-		}
-		if msg.Error != nil {
-			return nil, fmt.Errorf("acp rpc error %d: %s", msg.Error.Code, msg.Error.Message)
-		}
-		return msg.Result, nil
-	case <-ctx.Done():
-		s.removePending(key)
-		return nil, ctx.Err()
-	}
+// Unsupported client-side capabilities (not advertised in InitializeRequest.ClientCapabilities).
+func (s *acpSession) ReadTextFile(_ context.Context, _ acp.ReadTextFileRequest) (acp.ReadTextFileResponse, error) {
+	return acp.ReadTextFileResponse{}, acp.NewMethodNotFound(acp.ClientMethodFsReadTextFile)
+}
+func (s *acpSession) WriteTextFile(_ context.Context, _ acp.WriteTextFileRequest) (acp.WriteTextFileResponse, error) {
+	return acp.WriteTextFileResponse{}, acp.NewMethodNotFound(acp.ClientMethodFsWriteTextFile)
+}
+func (s *acpSession) CreateTerminal(_ context.Context, _ acp.CreateTerminalRequest) (acp.CreateTerminalResponse, error) {
+	return acp.CreateTerminalResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalCreate)
+}
+func (s *acpSession) KillTerminal(_ context.Context, _ acp.KillTerminalRequest) (acp.KillTerminalResponse, error) {
+	return acp.KillTerminalResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalKill)
+}
+func (s *acpSession) TerminalOutput(_ context.Context, _ acp.TerminalOutputRequest) (acp.TerminalOutputResponse, error) {
+	return acp.TerminalOutputResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalOutput)
+}
+func (s *acpSession) ReleaseTerminal(_ context.Context, _ acp.ReleaseTerminalRequest) (acp.ReleaseTerminalResponse, error) {
+	return acp.ReleaseTerminalResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalRelease)
+}
+func (s *acpSession) WaitForTerminalExit(_ context.Context, _ acp.WaitForTerminalExitRequest) (acp.WaitForTerminalExitResponse, error) {
+	return acp.WaitForTerminalExitResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalWaitForExit)
+}
+func (s *acpSession) CreateElicitation(_ context.Context, _ acp.CreateElicitationRequest) (acp.CreateElicitationResponse, error) {
+	return acp.CreateElicitationResponse{}, acp.NewMethodNotFound(acp.ClientMethodElicitationCreate)
+}
+func (s *acpSession) CompleteElicitation(_ context.Context, _ acp.CompleteElicitationNotification) error {
+	return nil
 }
 
-func (s *acpSession) removePending(key string) {
-	s.pendingMu.Lock()
-	delete(s.pending, key)
-	s.pendingMu.Unlock()
-}
-
-func (s *acpSession) sendNotification(method string, params any) error {
-	paramsRaw, err := json.Marshal(params)
-	if err != nil {
-		return err
-	}
-	return s.writeFrame(acpRPCMessage{
-		JSONRPC: "2.0",
-		Method:  method,
-		Params:  paramsRaw,
-	})
-}
-
-func (s *acpSession) sendResultResponse(id json.RawMessage, result any) error {
-	resRaw, err := json.Marshal(result)
-	if err != nil {
-		return err
-	}
-	return s.writeFrame(acpRPCMessage{
-		JSONRPC: "2.0",
-		ID:      id,
-		Result:  resRaw,
-	})
-}
-
-func (s *acpSession) sendErrorResponse(id json.RawMessage, code int, msg string) error {
-	return s.writeFrame(acpRPCMessage{
-		JSONRPC: "2.0",
-		ID:      id,
-		Error:   &acpRPCError{Code: code, Message: msg},
-	})
-}
-
-func (s *acpSession) writeFrame(msg acpRPCMessage) error {
-	b, err := json.Marshal(msg)
-	if err != nil {
-		return err
-	}
-	b = append(b, '\n')
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	_, err = s.handle.Stdin().Write(b)
-	return err
-}
-
-func (s *acpSession) buildResult(promptRaw json.RawMessage, workDir string) RunResult {
+func (s *acpSession) buildResult(promptResp acp.PromptResponse, workDir string) RunResult {
 	s.stateMu.Lock()
 	content := s.content.String()
 	toolCalls := append([]piTrackedToolCall(nil), s.toolCalls...)
 	usage := cloneRawJSON(s.tokenUsage)
 	s.stateMu.Unlock()
 
-	if content == "" && len(promptRaw) > 0 {
-		var resp struct {
-			ContentMD string          `json:"content_md"`
-			Text      string          `json:"text"`
-			Usage     json.RawMessage `json:"usage"`
-		}
-		if json.Unmarshal(promptRaw, &resp) == nil {
-			content = firstNonEmptyString(resp.ContentMD, resp.Text)
-			if len(usage) == 0 && len(resp.Usage) > 0 && string(resp.Usage) != "null" {
-				usage = cloneRawJSON(resp.Usage)
-			}
+	if len(usage) == 0 && promptResp.Usage != nil {
+		if rawUsage, err := json.Marshal(promptResp.Usage); err == nil {
+			usage = rawUsage
 		}
 	}
 
@@ -1074,62 +878,62 @@ func isAllowedACPBinary(binary string, extraAllowed []string) bool {
 	return false
 }
 
-func canonicalRPCID(raw json.RawMessage) string {
-	trimmed := strings.TrimSpace(string(raw))
-	var s string
-	if json.Unmarshal([]byte(trimmed), &s) == nil {
-		return "s:" + s
-	}
-	return "n:" + trimmed
-}
-
-func readBoundedLine(r *bufio.Reader, maxBytes int) ([]byte, error) {
-	var buf bytes.Buffer
-	for {
-		chunk, isPrefix, err := r.ReadLine()
-		if len(chunk) > 0 {
-			if buf.Len()+len(chunk) > maxBytes {
-				// Drain rest of oversized line to keep framing intact.
-				for isPrefix && err == nil {
-					_, isPrefix, err = r.ReadLine()
-				}
-				return nil, err
+func toACPMCPServers(cfgs []ACPMCPServerConfig) []acp.McpServer {
+	out := make([]acp.McpServer, 0, len(cfgs))
+	for _, c := range cfgs {
+		hdrs := make([]acp.HttpHeader, 0, len(c.Headers))
+		if len(c.Headers) > 0 {
+			keys := make([]string, 0, len(c.Headers))
+			for k := range c.Headers {
+				keys = append(keys, k)
 			}
-			buf.Write(chunk)
+			sort.Strings(keys)
+			for _, k := range keys {
+				hdrs = append(hdrs, acp.HttpHeader{Name: k, Value: c.Headers[k]})
+			}
 		}
-		if err != nil {
-			return bytes.TrimSpace(buf.Bytes()), err
-		}
-		if !isPrefix {
-			return bytes.TrimSpace(buf.Bytes()), nil
+
+		typ := strings.ToLower(strings.TrimSpace(c.Type))
+		switch {
+		case typ == "http" || (typ == "" && c.URL != ""):
+			out = append(out, acp.McpServer{
+				Http: &acp.McpServerHttpInline{
+					Type:    "http",
+					Name:    c.Name,
+					Url:     c.URL,
+					Headers: hdrs,
+				},
+			})
+		case typ == "sse":
+			out = append(out, acp.McpServer{
+				Sse: &acp.McpServerSseInline{
+					Type:    "sse",
+					Name:    c.Name,
+					Url:     c.URL,
+					Headers: hdrs,
+				},
+			})
+		default:
+			args := c.Args
+			if args == nil {
+				args = []string{}
+			}
+			out = append(out, acp.McpServer{
+				Stdio: &acp.McpServerStdio{
+					Name:    c.Name,
+					Command: c.Command,
+					Args:    args,
+					Env:     []acp.EnvVariable{},
+				},
+			})
 		}
 	}
+	return out
 }
 
-func extractACPUpdateText(upd map[string]any) string {
-	if t := strField(upd, "delta"); t != "" {
-		return t
-	}
-	if t := strField(upd, "text"); t != "" {
-		return t
-	}
-	if content, ok := upd["content"].(map[string]any); ok {
-		if t := strField(content, "text"); t != "" {
-			return t
-		}
-	}
-	if content, ok := upd["content"].(string); ok {
-		return content
-	}
-	return ""
-}
-
-func strField(m map[string]any, key string) string {
-	if m == nil {
-		return ""
-	}
-	if v, ok := m[key].(string); ok {
-		return v
+func extractACPContentBlockText(block acp.ContentBlock) string {
+	if block.Text != nil {
+		return block.Text.Text
 	}
 	return ""
 }

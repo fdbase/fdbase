@@ -1,11 +1,13 @@
 package gitkb
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -592,6 +594,164 @@ func (g *GitExecutor) ReadBlobWithLimit(ctx context.Context, mirrorDir, ref, fil
 		return nil, fmt.Errorf("%w: cat-file %s: %s (%v)", ErrGitCommand, spec, sanitizeGitStderr(stderr), err)
 	}
 	return out, nil
+}
+
+// BatchBlobReader streams blob contents from a bare Git mirror through a single long-lived
+// `git cat-file --batch` subprocess, eliminating per-file process fork overhead during indexing.
+type BatchBlobReader struct {
+	cmd    *exec.Cmd
+	cancel context.CancelFunc
+	stdin  io.WriteCloser
+	stdout *bufio.Reader
+	stderr bytes.Buffer
+	broken bool
+	closed bool
+}
+
+// OpenBatchBlobReader starts a long-lived `git --git-dir <mirrorDir> cat-file --batch` pipe
+// with the executor's security flags and timeout/cancellation wiring. Callers must call Close().
+func (g *GitExecutor) OpenBatchBlobReader(ctx context.Context, mirrorDir string) (*BatchBlobReader, error) {
+	if strings.TrimSpace(mirrorDir) == "" {
+		return nil, fmt.Errorf("%w: mirrorDir is required", ErrInvalidInput)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	runCtx, cancel := context.WithTimeout(ctx, g.timeout())
+	fullArgs := append(g.BuildBaseArgs(), "--git-dir", mirrorDir, "cat-file", "--batch")
+	cmd := exec.CommandContext(runCtx, g.gitBin(), fullArgs...)
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + os.TempDir(),
+		"LC_ALL=C",
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_ASKPASS=",
+		"SSH_ASKPASS=",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+	}
+
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		cancel()
+		return nil, fmt.Errorf("%w: cat-file --batch stdin pipe: %v", ErrGitCommand, err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = stdin.Close()
+		cancel()
+		return nil, fmt.Errorf("%w: cat-file --batch stdout pipe: %v", ErrGitCommand, err)
+	}
+
+	r := &BatchBlobReader{
+		cmd:    cmd,
+		cancel: cancel,
+		stdin:  stdin,
+		stdout: bufio.NewReaderSize(stdout, 64*1024),
+	}
+	cmd.Stderr = &r.stderr
+
+	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		cancel()
+		return nil, fmt.Errorf("%w: start cat-file --batch: %v", ErrGitCommand, err)
+	}
+	return r, nil
+}
+
+// ReadBlob fetches a single blob object (by SHA or ref:path) over the persistent batch pipe.
+// Non-blob objects or blobs larger than maxBytes are safely drained to io.Discard without
+// allocating them in memory, keeping the pipe synchronized for subsequent reads.
+func (r *BatchBlobReader) ReadBlob(ctx context.Context, objectSpec string, maxBytes int64) ([]byte, error) {
+	if r == nil || r.closed {
+		return nil, fmt.Errorf("%w: batch blob reader is closed", ErrGitCommand)
+	}
+	if r.broken {
+		return nil, fmt.Errorf("%w: batch blob reader stream is broken", ErrGitCommand)
+	}
+	if err := ctx.Err(); err != nil {
+		r.broken = true
+		r.cancel()
+		return nil, err
+	}
+	if objectSpec == "" || strings.ContainsAny(objectSpec, "\n\r\x00") {
+		return nil, fmt.Errorf("%w: invalid git object spec %q", ErrInvalidInput, objectSpec)
+	}
+	if maxBytes <= 0 {
+		maxBytes = defaultReadBlobMaxSize
+	}
+
+	if _, err := io.WriteString(r.stdin, objectSpec+"\n"); err != nil {
+		r.broken = true
+		return nil, fmt.Errorf("%w: write cat-file request %s: %v", ErrGitCommand, objectSpec, err)
+	}
+
+	headerLine, err := r.stdout.ReadString('\n')
+	if err != nil {
+		r.broken = true
+		return nil, fmt.Errorf("%w: read cat-file header for %s: %s (%v)", ErrGitCommand, objectSpec, sanitizeGitStderr(r.stderr.Bytes()), err)
+	}
+	header := strings.TrimRight(headerLine, "\r\n")
+	if strings.HasSuffix(header, " missing") || strings.HasSuffix(header, " ambiguous") {
+		return nil, fmt.Errorf("%w: blob %s", ErrNotFound, objectSpec)
+	}
+
+	parts := strings.Fields(header)
+	if len(parts) < 3 {
+		r.broken = true
+		return nil, fmt.Errorf("%w: malformed cat-file header %q for %s", ErrGitCommand, header, objectSpec)
+	}
+	objType := parts[1]
+	size, parseErr := strconv.ParseInt(parts[2], 10, 64)
+	if parseErr != nil || size < 0 {
+		r.broken = true
+		return nil, fmt.Errorf("%w: invalid cat-file size %q for %s", ErrGitCommand, parts[2], objectSpec)
+	}
+
+	// Enforce type and size ceiling BEFORE allocating to prevent OOM on giant blobs.
+	// Drain payload + trailing LF so the batch pipe stays aligned for subsequent objects.
+	if objType != "blob" || size > maxBytes {
+		if _, drainErr := io.CopyN(io.Discard, r.stdout, size+1); drainErr != nil {
+			r.broken = true
+			return nil, fmt.Errorf("%w: drain oversized/non-blob object %s: %v", ErrGitCommand, objectSpec, drainErr)
+		}
+		if objType != "blob" {
+			return nil, fmt.Errorf("%w: object %q is not a blob (type=%s)", ErrInvalidInput, objectSpec, objType)
+		}
+		return nil, fmt.Errorf("%w: blob %q size %d exceeds limit %d", ErrInvalidInput, objectSpec, size, maxBytes)
+	}
+
+	buf := make([]byte, size)
+	if size > 0 {
+		if _, err := io.ReadFull(r.stdout, buf); err != nil {
+			r.broken = true
+			return nil, fmt.Errorf("%w: read cat-file payload for %s: %v", ErrGitCommand, objectSpec, err)
+		}
+	}
+	nl, err := r.stdout.ReadByte()
+	if err != nil || nl != '\n' {
+		r.broken = true
+		return nil, fmt.Errorf("%w: missing trailing newline after %s (%v)", ErrGitCommand, objectSpec, err)
+	}
+	return buf, nil
+}
+
+// Close closes stdin, cleans up the subprocess, and releases context resources. Safe to call repeatedly.
+func (r *BatchBlobReader) Close() error {
+	if r == nil || r.closed {
+		return nil
+	}
+	r.closed = true
+	if r.stdin != nil {
+		_ = r.stdin.Close()
+	}
+	if r.broken {
+		r.cancel()
+	}
+	err := r.cmd.Wait()
+	r.cancel()
+	return err
 }
 
 // Log returns recent commits on ref directly from the bare mirror.

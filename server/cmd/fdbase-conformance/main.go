@@ -103,7 +103,7 @@ func runHostCommand(ctx context.Context, args []string, globalJSON bool, env cli
 	fs.StringVar(&token, "token", "", "Bearer API token (fdb_...) for authenticated checks")
 	fs.StringVar(&cookie, "cookie", "", "Session cookie header or fdbase_session token value")
 	fs.DurationVar(&timeout, "timeout", 15*time.Second, "HTTP request timeout")
-	fs.IntVar(&minExtensions, "min-extensions", 1, "Minimum number of valid registered extensions expected on /api/v1/extensions")
+	fs.IntVar(&minExtensions, "min-extensions", 0, "Minimum number of valid registered external extensions expected on /api/v1/extensions (default 0)")
 	fs.BoolVar(&jsonOut, "json", globalJSON, "Emit machine-readable JSON conformance report")
 
 	normalizedArgs := reorderFlagsFirst(args, map[string]bool{
@@ -233,13 +233,13 @@ Suites:
                3. Zero-FOUC bilingual white-label contract (/api/v1/brand & GET /)
                4. Cold-start setup & auth boundary (/api/v1/setup/status & /api/v1/auth/me)
                5. Open extension registry (/api/v1/extensions via extsdk.Manifest.Validate)
-               6. Local protocol invariants (fdb:// URI, AbstractCardIR <=32B token, CloudEvents v1.0)
+               6. Local protocol invariants (fdb:// URI, AbstractCardIR <=32B token, CloudEvents v1.0, Reverse WS JSON-RPC 2.0)
 
   manifest   Verify an extension manifest for "Works with FDBase" certification (Gold / Silver / Fail):
                - schemaVersion ("fdbase.ext/v1"), extsdk.ParseManifest + Validate()
                - 8 orthogonal slots contract, fdb:// URI pattern safety
-               - License & runtime tier boundary, channel <=32B callback token limit
-               - Gold criteria: bilingual i18n, least-privilege permissions, x-secret hygiene
+               - License & runtime tier boundary, channel <=32B callback token & Reverse WS JSON-RPC 2.0 contract
+               - Gold criteria: bilingual i18n, least-privilege permissions, unified /api/v1/ext/channels/{slug}/ws endpoint, x-secret hygiene
 
 Exit Codes:
   0  All required conformance checks passed

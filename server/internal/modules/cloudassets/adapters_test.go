@@ -273,27 +273,51 @@ func TestS3Adapter_SigV4_ListDelta_Stat_RangeRead_ResumableWrite_TestConnection(
 		t.Fatalf("expected ErrUnsupportedExport for S3, got %v", err)
 	}
 
-	// 6. Verify virtual-hosted-style URL generation & SigV4 signing.
+	// 6. Verify virtual-hosted-style URL generation & SigV4 signing via aws-sdk-go-v2.
 	vhostStyle := false
+	var capturedVHostReq *http.Request
+	vhostClient := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			capturedVHostReq = req.Clone(req.Context())
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader("ok")),
+				Request:    req,
+			}, nil
+		}),
+	}
 	vhostAdapter, err := NewS3Adapter(S3Config{
 		Endpoint:        "https://s3.us-east-1.amazonaws.com",
 		Region:          region,
 		AccessKeyID:     accessKey,
 		SecretAccessKey: secretKey,
 		UsePathStyle:    &vhostStyle,
+		HTTPClient:      vhostClient,
 	})
 	if err != nil {
 		t.Fatalf("NewS3Adapter vhost failed: %v", err)
 	}
-	vhostURL, err := vhostAdapter.buildObjectURL("my-bucket", "dir/file.txt", nil)
-	if err != nil || vhostURL != "https://my-bucket.s3.us-east-1.amazonaws.com/dir/file.txt" {
-		t.Fatalf("unexpected vhost URL: %q err=%v", vhostURL, err)
+	if _, err := vhostAdapter.Stat(ctx, "my-bucket", "dir/file.txt"); err != nil {
+		t.Fatalf("vhostAdapter Stat failed: %v", err)
+	}
+	if capturedVHostReq == nil || capturedVHostReq.URL.Scheme != "https" ||
+		capturedVHostReq.URL.Host != "my-bucket.s3.us-east-1.amazonaws.com" ||
+		capturedVHostReq.URL.Path != "/dir/file.txt" {
+		t.Fatalf("unexpected vhost request URL: %v", capturedVHostReq)
+	}
+	if err := VerifyS3SigV4(capturedVHostReq, nil, accessKey, secretKey, region); err != nil {
+		t.Fatalf("vhost SigV4 verification failed: %v", err)
 	}
 
 	if sigVerifiedCount.Load() < 6 {
 		t.Fatalf("expected >= 6 SigV4-verified requests, got %d", sigVerifiedCount.Load())
 	}
 }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestWebDAVAdapter_PROPFIND_Stat_RangeRead_Put_TestConnection(t *testing.T) {
 	const (
@@ -319,17 +343,45 @@ func TestWebDAVAdapter_PROPFIND_Stat_RangeRead_Put_TestConnection(t *testing.T) 
 		case "PROPFIND":
 			depth := r.Header.Get("Depth")
 			w.Header().Set("Content-Type", "application/xml; charset=utf-8")
-			w.WriteHeader(http.StatusMultiStatus)
 			if depth == "0" {
-				_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
+				if r.URL.Path == "/dav/team/" || r.URL.Path == "/dav/team" {
+					w.WriteHeader(http.StatusMultiStatus)
+					_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
 <D:multistatus xmlns:D="DAV:">
   <D:response>
     <D:href>/dav/team/</D:href>
     <D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>
   </D:response>
 </D:multistatus>`))
+					return
+				}
+				mu.Lock()
+				data, exists := files[r.URL.Path]
+				mu.Unlock()
+				if !exists {
+					http.NotFound(w, r)
+					return
+				}
+				w.WriteHeader(http.StatusMultiStatus)
+				fmt.Fprintf(w, `<?xml version="1.0" encoding="utf-8"?>
+<d:multistatus xmlns:d="DAV:">
+  <d:response>
+    <d:href>%s</d:href>
+    <d:propstat>
+      <d:prop>
+        <d:getetag>"dav-etag-1"</d:getetag>
+        <d:getcontentlength>%d</d:getcontentlength>
+        <d:getlastmodified>Thu, 17 Dec 2026 07:05:00 GMT</d:getlastmodified>
+        <d:getcontenttype>text/plain</d:getcontenttype>
+        <d:resourcetype/>
+      </d:prop>
+      <d:status>HTTP/1.1 200 OK</d:status>
+    </d:propstat>
+  </d:response>
+</d:multistatus>`, r.URL.Path, len(data))
 				return
 			}
+			w.WriteHeader(http.StatusMultiStatus)
 			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
 <d:multistatus xmlns:d="DAV:">
   <d:response>
@@ -410,6 +462,15 @@ func TestWebDAVAdapter_PROPFIND_Stat_RangeRead_Put_TestConnection(t *testing.T) 
 	}))
 	defer srv.Close()
 
+	// Verify SSRF rejects loopback when AllowLoopback=false.
+	if _, err := NewWebDAVAdapter(WebDAVConfig{
+		Endpoint: srv.URL + "/dav",
+		Username: davUser,
+		Password: davPass,
+	}); !errors.Is(err, ErrSSRFBlocked) {
+		t.Fatalf("expected ErrSSRFBlocked for WebDAV loopback without AllowLoopback, got %v", err)
+	}
+
 	adapter, err := NewWebDAVAdapter(WebDAVConfig{
 		Endpoint:      srv.URL + "/dav",
 		Username:      davUser,
@@ -468,6 +529,32 @@ func TestWebDAVAdapter_PROPFIND_Stat_RangeRead_Put_TestConnection(t *testing.T) 
 	readBack, err := adapter.RangeRead(ctx, "/team", "notes/new.md", 0, 0)
 	if err != nil || string(readBack) != "# WebDAV Upload" {
 		t.Fatalf("WebDAV read-back failed: %q err=%v", string(readBack), err)
+	}
+
+	// Verify multi-chunk disk-spooled WriteStream upload (no whole-file RAM buffering).
+	c1, err := adapter.ResumableWrite(ctx, "/team", ResumableWriteRequest{
+		RelPath:     "stream/chunked.bin",
+		MimeType:    "application/octet-stream",
+		ChunkOffset: 0,
+		Data:        []byte("streamed-part-1|"),
+		Final:       false,
+	})
+	if err != nil || c1.Completed || c1.SizeBytes != 16 {
+		t.Fatalf("WebDAV chunk 1 failed: c1=%+v err=%v", c1, err)
+	}
+	c2, err := adapter.ResumableWrite(ctx, "/team", ResumableWriteRequest{
+		UploadSessionID: c1.UploadSessionID,
+		RelPath:         "stream/chunked.bin",
+		ChunkOffset:     16,
+		Data:            []byte("streamed-part-2"),
+		Final:           true,
+	})
+	if err != nil || !c2.Completed || c2.SizeBytes != 31 || c2.ExternalRev != "dav-put-rev2" {
+		t.Fatalf("WebDAV chunk 2 failed: c2=%+v err=%v", c2, err)
+	}
+	chunkedBack, err := adapter.RangeRead(ctx, "/team", "stream/chunked.bin", 0, 0)
+	if err != nil || string(chunkedBack) != "streamed-part-1|streamed-part-2" {
+		t.Fatalf("WebDAV chunked read-back failed: %q err=%v", string(chunkedBack), err)
 	}
 }
 

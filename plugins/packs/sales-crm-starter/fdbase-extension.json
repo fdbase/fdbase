@@ -2,7 +2,7 @@
   "schemaVersion": "fdbase.ext/v1",
   "id": "fdbase.pack-sales-crm-starter",
   "slug": "sales-crm-starter",
-  "version": "1.0.0",
+  "version": "0.3.0",
   "name": {
     "en": "SMB Sales Leads & Pipeline CRM Starter Pack",
     "zh-CN": "SMB 销售线索与商机漏斗套件"

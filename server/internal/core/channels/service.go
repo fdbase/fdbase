@@ -26,6 +26,11 @@ import (
 const (
 	defaultIdempotencyTTL = 15 * time.Minute
 	eventSourceChannels   = "fdbase/core/channels"
+
+	// Canonical normalized channel event types used by Mode B HMAC webhooks and builtin drivers.
+	EventTypeInboundMessage = "inbound_message"
+	EventTypeCardAction     = "card_action"
+	EventTypeSendCard       = "send_card"
 )
 
 var (
@@ -209,7 +214,7 @@ func NewService(cfg ServiceConfig) *Service {
 		cardDeliveries:  make(map[string][]cardDeliveryRef),
 	}
 
-	s.hub.SetFrameHandler(s.handleReverseWSFrame)
+	s.hub.SetInboundHandler(s.handleReverseWSInbound)
 	return s
 }
 
@@ -378,87 +383,68 @@ func (s *Service) HandlePluginEvent(ctx context.Context, slug string, ev PluginE
 	return ack, err
 }
 
-func (s *Service) handleReverseWSFrame(ctx context.Context, slug string, frame bridge.WSFrame) (*bridge.AckPayload, func(), error) {
-	started := time.Now()
-	switch frame.Type {
-	case bridge.FrameHello, bridge.FrameManifest:
-		return &bridge.AckPayload{
-			RefID:        frame.ID,
-			OK:           true,
-			Status:       "registered",
-			ProcessingMS: time.Since(started).Milliseconds(),
-		}, nil, nil
-
-	case bridge.FrameCardAction:
-		var p bridge.CardActionPayload
-		if err := json.Unmarshal(frame.Payload, &p); err != nil {
-			return nil, nil, fmt.Errorf("invalid card_action payload: %w", err)
-		}
-		ev := PluginEvent{
-			DeliveryID:        firstNonEmpty(p.DeliveryID, frame.ID),
-			Type:              bridge.FrameCardAction,
-			CardID:            p.CardID,
-			ActionID:          p.ActionID,
-			CallbackToken:     p.CallbackToken,
-			SenderHandle:      p.ActorHandle,
-			SenderName:        p.ActorName,
-			ExternalThreadKey: p.ExternalThreadKey,
-			ExternalMessageID: p.ExternalMessageID,
-			Note:              p.Note,
-			OccurredAt:        p.OccurredAt,
-		}
-		ack, postAck, err := s.handlePluginEventInternal(ctx, slug, ev)
-		if err != nil {
-			return nil, nil, err
-		}
-		return &bridge.AckPayload{
-			RefID:        frame.ID,
-			OK:           ack.OK,
-			Status:       ack.Status,
-			Message:      ack.Message,
-			ProcessingMS: ack.ProcessingMS,
-		}, postAck, nil
-
-	case bridge.FrameInboundMessage:
-		var p bridge.InboundMessagePayload
-		if err := json.Unmarshal(frame.Payload, &p); err != nil {
-			return nil, nil, fmt.Errorf("invalid inbound_message payload: %w", err)
-		}
-		ev := PluginEvent{
-			DeliveryID:        firstNonEmpty(p.DeliveryID, frame.ID),
-			Type:              bridge.FrameInboundMessage,
-			SourceDriver:      p.SourceDriver,
-			SpaceSlug:         p.SpaceSlug,
-			ExternalThreadKey: p.ExternalThreadKey,
-			ExternalMessageID: p.ExternalMessageID,
-			SenderHandle:      p.SenderHandle,
-			SenderName:        p.SenderName,
-			IsGroup:           p.IsGroup,
-			GroupSpaceID:      p.GroupSpaceID,
-			ContentMarkdown:   p.ContentMarkdown,
-			Attachments:       p.Attachments,
-			OccurredAt:        p.SentAt,
-		}
-		ack, postAck, err := s.handlePluginEventInternal(ctx, slug, ev)
-		if err != nil {
-			return nil, nil, err
-		}
-		return &bridge.AckPayload{
-			RefID:        frame.ID,
-			OK:           ack.OK,
-			Status:       ack.Status,
-			Message:      ack.Message,
-			ProcessingMS: ack.ProcessingMS,
-		}, postAck, nil
-
-	default:
-		return &bridge.AckPayload{
-			RefID:        frame.ID,
-			OK:           true,
-			Status:       "ignored",
-			ProcessingMS: time.Since(started).Milliseconds(),
-		}, nil, nil
+func (s *Service) handleReverseWSInbound(ctx context.Context, slug string, params bridge.ChannelInboundParams) (bridge.ChannelInboundResult, error) {
+	var rawMeta struct {
+		EventType         string `json:"event_type"`
+		Type              string `json:"type"`
+		Adapter           string `json:"adapter"`
+		DeliveryID        string `json:"delivery_id"`
+		SpaceSlug         string `json:"space_slug"`
+		ExternalMessageID string `json:"external_message_id"`
+		IsGroup           bool   `json:"is_group"`
+		GroupSpaceID      string `json:"group_space_id"`
+		CardID            string `json:"card_id"`
+		ActionID          string `json:"action_id"`
+		CallbackToken     string `json:"callback_token"`
+		Note              string `json:"note"`
 	}
+	if len(params.RawEvent) > 0 && string(params.RawEvent) != "null" {
+		_ = json.Unmarshal(params.RawEvent, &rawMeta)
+	}
+
+	evType := EventTypeInboundMessage
+	if strings.TrimSpace(rawMeta.CallbackToken) != "" ||
+		strings.EqualFold(strings.TrimSpace(rawMeta.EventType), EventTypeCardAction) ||
+		strings.EqualFold(strings.TrimSpace(rawMeta.Type), EventTypeCardAction) {
+		evType = EventTypeCardAction
+	}
+
+	ev := PluginEvent{
+		DeliveryID:        strings.TrimSpace(rawMeta.DeliveryID),
+		Type:              evType,
+		SourceDriver:      firstNonEmpty(rawMeta.Adapter, "plugin:"+slug),
+		SpaceSlug:         strings.TrimSpace(rawMeta.SpaceSlug),
+		ExternalThreadKey: strings.TrimSpace(params.ExternalThreadID),
+		ExternalMessageID: strings.TrimSpace(rawMeta.ExternalMessageID),
+		SenderHandle:      strings.TrimSpace(params.ExternalUserID),
+		SenderName:        strings.TrimSpace(params.SenderName),
+		IsGroup:           rawMeta.IsGroup,
+		GroupSpaceID:      strings.TrimSpace(rawMeta.GroupSpaceID),
+		ContentMarkdown:   params.Text,
+		Attachments:       params.Attachments,
+		CardID:            strings.TrimSpace(rawMeta.CardID),
+		ActionID:          strings.TrimSpace(rawMeta.ActionID),
+		CallbackToken:     strings.TrimSpace(rawMeta.CallbackToken),
+		Note:              strings.TrimSpace(rawMeta.Note),
+		OccurredAt:        time.Now().UTC(),
+	}
+
+	ack, postAck, err := s.handlePluginEventInternal(ctx, slug, ev)
+	if err != nil {
+		return bridge.ChannelInboundResult{}, err
+	}
+	return bridge.ChannelInboundResult{
+		OK:             ack.OK,
+		Status:         ack.Status,
+		Message:        ack.Message,
+		ConversationID: ack.ConversationID,
+		MessageSeq:     ack.MessageSeq,
+		ApprovalID:     ack.ApprovalID,
+		Decision:       ack.Decision,
+		AttachmentURIs: ack.AttachmentURIs,
+		ProcessingMS:   ack.ProcessingMS,
+		AfterRespond:   postAck,
+	}, nil
 }
 
 func (s *Service) handlePluginEventInternal(ctx context.Context, slug string, ev PluginEvent) (HandleEventAck, func(), error) {
@@ -488,7 +474,7 @@ func (s *Service) handlePluginEventInternal(ctx context.Context, slug string, ev
 	}
 
 	switch ev.Type {
-	case bridge.FrameCardAction:
+	case EventTypeCardAction:
 		decision, shortID, ok := parseActionCallbackToken(ev.CallbackToken)
 		if !ok {
 			releaseOnError()
@@ -533,7 +519,7 @@ func (s *Service) handlePluginEventInternal(ctx context.Context, slug string, ev
 			ProcessingMS: time.Since(started).Milliseconds(),
 		}, postAck, nil
 
-	case bridge.FrameInboundMessage:
+	case EventTypeInboundMessage:
 		// Check for plaintext approval commands (/批准 <shortID> / /驳回 <shortID> / /approve / /reject).
 		if decision, shortID, cmdNote, isCmd := bridge.ParsePlaintextCommand(ev.ContentMarkdown); isCmd {
 			s.mu.RLock()
@@ -739,10 +725,12 @@ func (s *Service) BroadcastApprovalCard(ctx context.Context, card *extsdk.Abstra
 				return
 			}
 
-			frame, err := bridge.NewWSFrame(bridge.FrameSendCard, t.slug, bridge.SendCardPayload{
-				ThreadKey: t.threadKey,
-				Card:      card,
-				Rendered:  rendered,
+			dlvID := uuid.NewString()
+			outRes, err := s.hub.SendOutbound(ctx, t.slug, bridge.ChannelOutboundParams{
+				DeliveryID: dlvID,
+				Target:     t.threadKey,
+				Text:       rendered.Text,
+				Card:       card,
 			})
 			if err != nil {
 				results[idx] = BroadcastResult{
@@ -754,27 +742,18 @@ func (s *Service) BroadcastApprovalCard(ctx context.Context, card *extsdk.Abstra
 				}
 				return
 			}
-			if err := s.hub.SendToPlugin(ctx, t.slug, frame); err != nil {
-				results[idx] = BroadcastResult{
-					Slug:      t.slug,
-					Transport: TransportReverseWS,
-					Tier:      rendered.Tier,
-					OK:        false,
-					Error:     err.Error(),
-				}
-				return
-			}
+			extMsgID := firstNonEmpty(outRes.ExternalMessageID, dlvID)
 			s.recordCardDelivery(shortID, cardDeliveryRef{
 				slug:          t.slug,
 				isBuiltin:     false,
 				threadKey:     t.threadKey,
-				externalMsgID: frame.ID,
+				externalMsgID: extMsgID,
 			})
 			results[idx] = BroadcastResult{
 				Slug:          t.slug,
 				Transport:     TransportReverseWS,
 				Tier:          rendered.Tier,
-				ExternalMsgID: frame.ID,
+				ExternalMsgID: extMsgID,
 				OK:            true,
 			}
 		}(i, tgt)
@@ -849,28 +828,28 @@ func (s *Service) SendCardToChannel(ctx context.Context, orgID, channelSlug, thr
 			return BroadcastResult{Slug: slug, Transport: TransportReverseWS, Tier: cap.ResolveTier(), OK: false, Error: err.Error()}, nil
 		}
 		effThread := firstNonEmpty(threadKey, defaultThread)
-		frame, err := bridge.NewWSFrame(bridge.FrameSendCard, slug, bridge.SendCardPayload{
-			ThreadKey: effThread,
-			Card:      card,
-			Rendered:  rendered,
+		dlvID := uuid.NewString()
+		outRes, err := s.hub.SendOutbound(ctx, slug, bridge.ChannelOutboundParams{
+			DeliveryID: dlvID,
+			Target:     effThread,
+			Text:       rendered.Text,
+			Card:       card,
 		})
 		if err != nil {
 			return BroadcastResult{Slug: slug, Transport: TransportReverseWS, Tier: rendered.Tier, OK: false, Error: err.Error()}, nil
 		}
-		if err := s.hub.SendToPlugin(ctx, slug, frame); err != nil {
-			return BroadcastResult{Slug: slug, Transport: TransportReverseWS, Tier: rendered.Tier, OK: false, Error: err.Error()}, nil
-		}
+		extMsgID := firstNonEmpty(outRes.ExternalMessageID, dlvID)
 		s.recordCardDelivery(shortID, cardDeliveryRef{
 			slug:          slug,
 			isBuiltin:     false,
 			threadKey:     effThread,
-			externalMsgID: frame.ID,
+			externalMsgID: extMsgID,
 		})
 		return BroadcastResult{
 			Slug:          slug,
 			Transport:     TransportReverseWS,
 			Tier:          rendered.Tier,
-			ExternalMsgID: frame.ID,
+			ExternalMsgID: extMsgID,
 			OK:            true,
 		}, nil
 	}
@@ -935,7 +914,7 @@ func (s *Service) SendCardToChannel(ctx context.Context, orgID, channelSlug, thr
 			return BroadcastResult{Slug: ch.Slug, Transport: TransportWebhook, Tier: cap.ResolveTier(), OK: false, Error: rErr.Error()}, nil
 		}
 		bodyBytes, _ := json.Marshal(map[string]any{
-			"type":       bridge.FrameSendCard,
+			"type":       EventTypeSendCard,
 			"slug":       ch.Slug,
 			"thread_key": firstNonEmpty(threadKey, defaultThread),
 			"card":       card,
@@ -1075,16 +1054,17 @@ func (s *Service) sendSingleCardUpdate(ctx context.Context, ref cardDeliveryRef,
 	cap, _ := s.hub.PluginCapability(ref.slug)
 	cap = s.enrichCapability(cap)
 	rendered, _ := bridge.RenderCard(card, cap)
-	frame, err := bridge.NewWSFrame(bridge.FrameUpdateCard, ref.slug, bridge.UpdateCardPayload{
-		ThreadKey:         ref.threadKey,
-		ExternalMessageID: ref.externalMsgID,
-		Card:              card,
-		Rendered:          rendered,
-	})
-	if err != nil {
-		return
+	text := card.Title
+	if rendered != nil && strings.TrimSpace(rendered.Text) != "" {
+		text = rendered.Text
 	}
-	_ = s.hub.SendToPlugin(ctx, ref.slug, frame)
+	_, _ = s.hub.SendOutbound(ctx, ref.slug, bridge.ChannelOutboundParams{
+		DeliveryID: uuid.NewString(),
+		Target:     ref.threadKey,
+		Text:       text,
+		Card:       card,
+		ReplyTo:    ref.externalMsgID,
+	})
 }
 
 func (s *Service) enrichCapability(cap bridge.CardCapability) bridge.CardCapability {
@@ -1278,12 +1258,7 @@ func extractBearerOrPluginToken(r *http.Request) string {
 	if r == nil {
 		return ""
 	}
-	if auth := strings.TrimSpace(r.Header.Get("Authorization")); auth != "" {
-		if len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
-			return strings.TrimSpace(auth[7:])
-		}
-	}
-	if tok := strings.TrimSpace(r.Header.Get("X-FDBase-Plugin-Token")); tok != "" {
+	if tok := bridge.ExtractPluginToken(r); tok != "" {
 		return tok
 	}
 	return strings.TrimSpace(r.URL.Query().Get("token"))
@@ -1359,16 +1334,40 @@ func (s *Service) TestChannel(ctx context.Context, orgID, id string) (ChannelTes
 		res.Checks = append(res.Checks, ChannelDiagnosticCheck{
 			Key:    "reverse_ws",
 			OK:     connected,
-			Detail: map[bool]string{true: "Reverse WS tunnel active", false: fmt.Sprintf("Awaiting sidecar on /api/v1/channels/plugins/%s/ws", ch.Slug)}[connected],
+			Detail: map[bool]string{true: "Reverse WS tunnel active", false: fmt.Sprintf("Awaiting sidecar on /api/v1/ext/channels/%s/ws", ch.Slug)}[connected],
 		})
 		if connected {
-			res.OK = true
-			res.Status = "connected"
-			res.Detail = "Reverse WebSocket sidecar connected"
+			healthCtx, hCancel := context.WithTimeout(ctx, 3*time.Second)
+			hRes, hErr := s.hub.CheckHealth(healthCtx, ch.Slug)
+			hCancel()
+			if hErr != nil {
+				res.Checks = append(res.Checks, ChannelDiagnosticCheck{
+					Key:    "channel_health",
+					OK:     false,
+					Detail: fmt.Sprintf("channel.health RPC failed: %v", hErr),
+				})
+				res.OK = false
+				res.Status = "unhealthy"
+				res.Detail = fmt.Sprintf("Reverse WS connected, but channel.health failed: %v", hErr)
+				return recordAndReturn(res)
+			}
+			res.Checks = append(res.Checks, ChannelDiagnosticCheck{
+				Key:    "channel_health",
+				OK:     hRes.OK,
+				Detail: fmt.Sprintf("channel.health ok=%v slug=%s version=%s", hRes.OK, firstNonEmpty(hRes.Slug, ch.Slug), hRes.Version),
+			})
+			res.OK = hRes.OK
+			if hRes.OK {
+				res.Status = "connected"
+				res.Detail = "Reverse WebSocket sidecar connected and healthy"
+			} else {
+				res.Status = "unhealthy"
+				res.Detail = "Reverse WebSocket sidecar reported unhealthy"
+			}
 		} else {
 			res.OK = false
 			res.Status = "waiting_connection"
-			res.Detail = fmt.Sprintf("Waiting for sidecar Reverse WS connection on /api/v1/channels/plugins/%s/ws", ch.Slug)
+			res.Detail = fmt.Sprintf("Waiting for sidecar Reverse WS connection on /api/v1/ext/channels/%s/ws", ch.Slug)
 		}
 		return recordAndReturn(res)
 

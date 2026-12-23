@@ -169,7 +169,7 @@ func setupP2TestEnv(t *testing.T) *p2TestEnv {
 		AppsDir: appsDir,
 	}
 
-	router, _ := server.NewRouter(server.Dependencies{
+	router, _ := server.NewTestRouter(server.TestDeps{
 		Config:    cfg,
 		DBPool:    pool,
 		Store:     pgStore,

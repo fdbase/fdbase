@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/internal/server"
+	apiext "github.com/realchendahuang/fdbase/server/internal/api/extensions"
 )
 
 func TestExtensionsValidateManifestAndCatalogEndpoints(t *testing.T) {
@@ -54,7 +54,7 @@ func TestExtensionsValidateManifestAndCatalogEndpoints(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("expected 200 OK, got %d: %s", rec.Code, rec.Body.String())
 		}
-		var out server.ValidateExtensionManifestResult
+		var out apiext.ValidateExtensionManifestResult
 		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 			t.Fatalf("decode response: %v", err)
 		}
@@ -79,7 +79,7 @@ func TestExtensionsValidateManifestAndCatalogEndpoints(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("expected 200 OK with valid=false, got %d: %s", rec.Code, rec.Body.String())
 		}
-		var out server.ValidateExtensionManifestResult
+		var out apiext.ValidateExtensionManifestResult
 		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 			t.Fatalf("decode response: %v", err)
 		}
@@ -97,10 +97,10 @@ func TestExtensionsValidateManifestAndCatalogEndpoints(t *testing.T) {
 			t.Fatalf("expected 200 OK, got %d: %s", rec.Code, rec.Body.String())
 		}
 		var out struct {
-			Items    []server.ExtensionCatalogItem  `json:"items"`
-			Channels []server.ExtensionCatalogItem  `json:"channels"`
-			Packs    []server.ExtensionCatalogItem  `json:"packs"`
-			Summary  server.ExtensionCatalogSummary `json:"summary"`
+			Items    []apiext.ExtensionCatalogItem  `json:"items"`
+			Channels []apiext.ExtensionCatalogItem  `json:"channels"`
+			Packs    []apiext.ExtensionCatalogItem  `json:"packs"`
+			Summary  apiext.ExtensionCatalogSummary `json:"summary"`
 		}
 		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 			t.Fatalf("decode catalog: %v", err)

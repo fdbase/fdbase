@@ -179,7 +179,7 @@ func setupHATwoNodeCluster(t *testing.T, runnerA, runnerB conversations.Runner) 
 		})
 		approvalSvc := approvals.NewService(pool, evBus)
 
-		r, _ := server.NewRouter(server.Dependencies{
+		r, _ := server.NewTestRouter(server.TestDeps{
 			Config: config.Config{
 				DataDir:        sharedDir,
 				DatabaseURL:    testDSN,

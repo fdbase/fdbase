@@ -223,18 +223,6 @@ type mockFeishuTransport struct {
 	mu           sync.Mutex
 	sentCards    []json.RawMessage
 	patchedCards []json.RawMessage
-	emitCh       chan []byte
-}
-
-func (m *mockFeishuTransport) Connect(ctx context.Context, onRawEvent func(ctx context.Context, raw []byte)) error {
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case raw := <-m.emitCh:
-			onRawEvent(ctx, raw)
-		}
-	}
 }
 
 func (m *mockFeishuTransport) SendInteractiveCard(_ context.Context, _ string, cardJSON json.RawMessage) (string, error) {
@@ -257,11 +245,6 @@ type mockWeComTransport struct {
 	updatedCards []json.RawMessage
 }
 
-func (m *mockWeComTransport) Connect(ctx context.Context, _ func(ctx context.Context, raw []byte)) error {
-	<-ctx.Done()
-	return ctx.Err()
-}
-
 func (m *mockWeComTransport) SendTemplateCard(_ context.Context, _ string, cardJSON json.RawMessage) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -278,19 +261,10 @@ func (m *mockWeComTransport) UpdateTemplateCard(_ context.Context, _ string, car
 
 type mockEmailTransport struct {
 	mu       sync.Mutex
-	unread   [][]byte
 	sentTo   []string
 	sentSubj []string
 	sentText []string
 	sentHTML []string
-}
-
-func (m *mockEmailTransport) FetchUnread(_ context.Context) ([][]byte, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	out := m.unread
-	m.unread = nil
-	return out, nil
 }
 
 func (m *mockEmailTransport) SendMail(_ context.Context, to, subject, plainBody, htmlBody string) (string, error) {
@@ -335,7 +309,7 @@ func TestBuiltinDrivers_Feishu_WeComLeaderLock_Email_AndPanicRecovery(t *testing
 	if err != nil {
 		t.Fatalf("ParseFeishuEvent failed: %v", err)
 	}
-	if fsEv.Type != bridge.FrameCardAction || fsEv.CallbackToken != "apv:ok:112233445566" || fsEv.SenderHandle != "ou_alice" {
+	if fsEv.Type != EventTypeCardAction || fsEv.CallbackToken != "apv:ok:112233445566" || fsEv.SenderHandle != "ou_alice" {
 		t.Fatalf("unexpected feishu parsed event: %+v", fsEv)
 	}
 
@@ -403,7 +377,7 @@ func TestBuiltinDrivers_Feishu_WeComLeaderLock_Email_AndPanicRecovery(t *testing
 
 	// WeCom template_card_event parser check.
 	wcEv, err := ParseWeComEvent([]byte(`{"msgid":"m1","msgtype":"event","event":"template_card_event","event_key":"apv:no:112233445566","task_id":"apv_112233445566","from_user":"zhangsan"}`))
-	if err != nil || wcEv.Type != bridge.FrameCardAction || wcEv.CallbackToken != "apv:no:112233445566" {
+	if err != nil || wcEv.Type != EventTypeCardAction || wcEv.CallbackToken != "apv:no:112233445566" {
 		t.Fatalf("unexpected ParseWeComEvent result: ev=%+v err=%v", wcEv, err)
 	}
 
@@ -532,7 +506,7 @@ func TestService_EndToEnd_Broadcast_ReverseWS_500msAck_UpdateCard_AndWebhook(t *
 	// Seed an enabled Mode A Reverse WS plugin + Mode B Webhook plugin in PG17.
 	const tgSecret = "whsec_telegram_plugin_live_001"
 	const slackSecret = "whsec_slack_webhook_live_002"
-	_, err := fx.store.Create(ctx, CreateChannelInput{
+	tgCh, err := fx.store.Create(ctx, CreateChannelInput{
 		OrgID:         fx.orgID,
 		Kind:          KindOfficialPlugin,
 		Driver:        DriverPlugin,
@@ -576,7 +550,7 @@ func TestService_EndToEnd_Broadcast_ReverseWS_500msAck_UpdateCard_AndWebhook(t *
 	defer func() { _ = svc.Hub().Close() }()
 
 	// Register 2 builtin drivers (Feishu Native + Email PlaintextCommand) alongside the Reverse WS plugin.
-	fsTransport := &mockFeishuTransport{emitCh: make(chan []byte, 4)}
+	fsTransport := &mockFeishuTransport{}
 	fsDrv, err := NewFeishuLarkWSDriver(FeishuConfig{AppID: "cli_a", AppSecret: "sec_a", DefaultReceiveID: "oc_sales"}, fsTransport)
 	if err != nil {
 		t.Fatalf("NewFeishuLarkWSDriver: %v", err)
@@ -598,38 +572,58 @@ func TestService_EndToEnd_Broadcast_ReverseWS_500msAck_UpdateCard_AndWebhook(t *
 	svc.RegisterBuiltin("feishu", fsDrv, "oc_sales")
 	svc.RegisterBuiltin("email", mailDrv, "ceo@corp.local")
 
-	// Start real HTTP server hosting Service.AcceptPluginWS.
+	// Start real HTTP server hosting Service.AcceptPluginWS on unified /api/v1/ext/channels/{slug}/ws.
 	wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		slug := strings.TrimPrefix(r.URL.Path, "/api/v1/channels/plugins/")
+		slug := strings.TrimPrefix(r.URL.Path, "/api/v1/ext/channels/")
 		slug = strings.TrimSuffix(slug, "/ws")
 		_ = svc.AcceptPluginWS(w, r, slug)
 	}))
 	defer wsServer.Close()
 
-	// Connect real external Reverse WS plugin using encrypted DB webhook_secret as bearer token.
-	client, err := bridge.DialTestPluginClient(ctx, wsServer.URL+"/api/v1/channels/plugins/telegram-bot/ws", http.Header{
-		"Authorization": []string{"Bearer " + tgSecret},
+	// Connect real external Reverse WS plugin using encrypted DB webhook_secret via X-FDBase-Plugin-Token.
+	client, err := bridge.DialTestPluginClient(ctx, wsServer.URL+"/api/v1/ext/channels/telegram-bot/ws", http.Header{
+		bridge.HeaderPluginToken: []string{tgSecret},
 	})
 	if err != nil {
 		t.Fatalf("DialTestPluginClient failed: %v", err)
 	}
 	defer func() { _ = client.Close() }()
 
-	// Plugin announces hello + InlineButtons capability.
-	hello, _ := bridge.NewWSFrame(bridge.FrameHello, "telegram-bot", bridge.HelloPayload{
-		ProtocolVersion: "1.0",
-		Slug:            "telegram-bot",
-		Capabilities: bridge.CardCapability{
-			Tier:                  bridge.TierInlineButtons,
-			SupportsInlineButtons: true,
-			SupportsUpdate:        true,
-		},
+	// Plugin announces channel.register with InlineButtons + Update capabilities.
+	regResp, err := client.CallRPC(ctx, "reg-1", bridge.MethodChannelRegister, bridge.ChannelRegisterParams{
+		Slug:         "telegram-bot",
+		Version:      "0.3.0",
+		Capabilities: []string{"reverse_ws", "jsonrpc_2_0", "inline_buttons", "buttons", "update"},
+		Adapters:     []string{"telegram"},
 	})
-	if err := client.SendFrame(ctx, hello); err != nil {
-		t.Fatalf("send hello: %v", err)
+	if err != nil || regResp.Error != nil {
+		t.Fatalf("expected channel.register OK, got resp=%+v err=%v", regResp, err)
 	}
-	if ack, err := client.ReadFrame(ctx); err != nil || ack.Type != bridge.FrameAck {
-		t.Fatalf("expected hello ack, got frame=%+v err=%v", ack, err)
+
+	// Verify TestChannel probes live channel.health over Reverse WS.
+	healthDone := make(chan ChannelTestResult, 1)
+	healthErrCh := make(chan error, 1)
+	go func() {
+		r, e := svc.TestChannel(ctx, fx.orgID, tgCh.ID)
+		healthDone <- r
+		healthErrCh <- e
+	}()
+	hReq, err := client.ReadRPC(ctx)
+	if err != nil || hReq.Method != bridge.MethodChannelHealth {
+		t.Fatalf("expected channel.health RPC during TestChannel, got %+v err=%v", hReq, err)
+	}
+	if err := client.RespondResult(ctx, hReq.ID, bridge.ChannelHealthResult{
+		OK:      true,
+		Slug:    "telegram-bot",
+		Version: "0.3.0",
+	}); err != nil {
+		t.Fatalf("respond channel.health: %v", err)
+	}
+	if err := <-healthErrCh; err != nil {
+		t.Fatalf("TestChannel failed: %v", err)
+	}
+	if hRes := <-healthDone; !hRes.OK || !hRes.Connected || hRes.Status != "connected" {
+		t.Fatalf("expected healthy connected TestChannel result, got %+v", hRes)
 	}
 
 	// Broadcast approval card across Feishu (NativeCard), Email (PlaintextCommand), and Telegram Reverse WS (InlineButtons)!
@@ -645,10 +639,32 @@ func TestService_EndToEnd_Broadcast_ReverseWS_500msAck_UpdateCard_AndWebhook(t *
 		FallbackText: "Approve PO-9988? Reply /批准 " + shortID,
 		FallbackURL:  "https://fdbase.local/approvals/" + shortID,
 	}
-	results, err := svc.BroadcastApprovalCard(ctx, card)
-	if err != nil {
+
+	// Run BroadcastApprovalCard concurrently while Reverse WS plugin answers channel.outbound.
+	bcastResCh := make(chan []BroadcastResult, 1)
+	bcastErrCh := make(chan error, 1)
+	go func() {
+		r, e := svc.BroadcastApprovalCard(ctx, card)
+		bcastResCh <- r
+		bcastErrCh <- e
+	}()
+
+	// Reverse WS plugin receives channel.outbound and responds with external_message_id.
+	outReq, err := client.ReadRPC(ctx)
+	if err != nil || outReq.Method != bridge.MethodChannelOutbound {
+		t.Fatalf("expected channel.outbound on Reverse WS, got %+v err=%v", outReq, err)
+	}
+	if err := client.RespondResult(ctx, outReq.ID, bridge.ChannelOutboundResult{
+		OK:                true,
+		ExternalMessageID: "tg-msg-88",
+	}); err != nil {
+		t.Fatalf("respond channel.outbound: %v", err)
+	}
+
+	if err := <-bcastErrCh; err != nil {
 		t.Fatalf("BroadcastApprovalCard failed: %v", err)
 	}
+	results := <-bcastResCh
 	if len(results) != 3 {
 		t.Fatalf("expected 3 broadcast targets (email, feishu, telegram-bot), got %+v", results)
 	}
@@ -668,55 +684,57 @@ func TestService_EndToEnd_Broadcast_ReverseWS_500msAck_UpdateCard_AndWebhook(t *
 		t.Fatalf("expected email approval with /批准 and signed PWA URL, got %+v", mailTransport.sentText)
 	}
 
-	// Reverse WS plugin receives send_card.
-	sentFrame, err := client.ReadFrame(ctx)
-	if err != nil || sentFrame.Type != bridge.FrameSendCard {
-		t.Fatalf("expected send_card frame on Reverse WS, got %+v err=%v", sentFrame, err)
-	}
-
-	// Reverse WS plugin clicks Approve -> MUST get ACK < 500ms AND receive terminal update_card!
+	// Reverse WS plugin sends channel.inbound (button click) -> MUST get JSON-RPC result < 500ms AND receive terminal channel.outbound!
 	clickStart := time.Now()
-	cbFrame, _ := bridge.NewWSFrame(bridge.FrameCardAction, "telegram-bot", bridge.CardActionPayload{
-		DeliveryID:        "tg-approve-1",
-		CardID:            card.CardID,
-		ActionID:          "approve",
-		CallbackToken:     "apv:ok:" + shortID,
-		ActorHandle:       "tg:boss_01",
-		ExternalThreadKey: "tg-dm-boss",
-		ExternalMessageID: "tg-msg-88",
-		Note:              "LGTM from mobile",
+	rawClick, _ := json.Marshal(map[string]any{
+		"event_type":          EventTypeCardAction,
+		"adapter":             "telegram",
+		"delivery_id":         "tg-approve-1",
+		"card_id":             card.CardID,
+		"action_id":           "approve",
+		"callback_token":      "apv:ok:" + shortID,
+		"external_message_id": "tg-msg-88",
+		"note":                "LGTM from mobile",
 	})
-	if err := client.SendFrame(ctx, cbFrame); err != nil {
-		t.Fatalf("send card_action: %v", err)
+	if err := client.SendRequest(ctx, "in-click-1", bridge.MethodChannelInbound, bridge.ChannelInboundParams{
+		ChannelID:        tgCh.ID,
+		ExternalThreadID: "tg-dm-boss",
+		ExternalUserID:   "tg:boss_01",
+		SenderName:       "Boss",
+		Text:             "approve",
+		RawEvent:         rawClick,
+	}); err != nil {
+		t.Fatalf("send channel.inbound card action: %v", err)
 	}
 
-	ackFrame, err := client.ReadFrame(ctx)
+	inResp, err := client.ReadRPC(ctx)
 	if err != nil {
-		t.Fatalf("read card_action ack: %v", err)
+		t.Fatalf("read channel.inbound response: %v", err)
 	}
 	elapsed := time.Since(clickStart)
-	if ackFrame.Type != bridge.FrameAck {
-		t.Fatalf("expected ack frame first, got %s", ackFrame.Type)
+	if inResp.Error != nil {
+		t.Fatalf("unexpected channel.inbound RPC error: %v", inResp.Error)
 	}
 	if elapsed > 500*time.Millisecond {
-		t.Fatalf("ACK exceeded 500ms SLA: %s", elapsed)
+		t.Fatalf("channel.inbound response exceeded 500ms SLA: %s", elapsed)
 	}
-	var ackPayload bridge.AckPayload
-	_ = json.Unmarshal(ackFrame.Payload, &ackPayload)
-	if !ackPayload.OK || ackPayload.Status != "decided" {
-		t.Fatalf("expected decided ACK, got %+v", ackPayload)
+	var inRes bridge.ChannelInboundResult
+	_ = json.Unmarshal(inResp.Result, &inRes)
+	if !inRes.OK || inRes.Status != "decided" {
+		t.Fatalf("expected decided channel.inbound result, got %+v", inRes)
 	}
 
-	// Terminal update_card must arrive on Reverse WS AND patch Feishu native card!
-	updFrame, err := client.ReadFrame(ctx)
-	if err != nil || updFrame.Type != bridge.FrameUpdateCard {
-		t.Fatalf("expected update_card frame after ACK, got %+v err=%v", updFrame, err)
+	// Terminal card update must arrive via channel.outbound on Reverse WS AND patch Feishu native card!
+	updReq, err := client.ReadRPC(ctx)
+	if err != nil || updReq.Method != bridge.MethodChannelOutbound {
+		t.Fatalf("expected terminal channel.outbound after inbound ack, got %+v err=%v", updReq, err)
 	}
-	var updPayload bridge.UpdateCardPayload
-	_ = json.Unmarshal(updFrame.Payload, &updPayload)
-	if updPayload.Card == nil || len(updPayload.Card.Actions) != 0 {
-		t.Fatalf("expected terminal card with zero buttons, got %+v", updPayload.Card)
+	var updParams bridge.ChannelOutboundParams
+	_ = json.Unmarshal(updReq.Params, &updParams)
+	if updParams.Card == nil || len(updParams.Card.Actions) != 0 || updParams.ReplyTo != "tg-msg-88" {
+		t.Fatalf("expected terminal card with zero buttons and reply_to=tg-msg-88, got %+v", updParams)
 	}
+	_ = client.RespondResult(ctx, updReq.ID, bridge.ChannelOutboundResult{OK: true, ExternalMessageID: "tg-msg-89"})
 
 	// Verify decider recorded the exact approval decision.
 	decider.mu.Lock()
@@ -728,7 +746,7 @@ func TestService_EndToEnd_Broadcast_ReverseWS_500msAck_UpdateCard_AndWebhook(t *
 	// Mode B HMAC Webhook: inbound plaintext command "/驳回 <shortID>" + inbound file attachment!
 	rejectBody, _ := json.Marshal(PluginEvent{
 		DeliveryID:        "slack-dlv-1",
-		Type:              bridge.FrameInboundMessage,
+		Type:              EventTypeInboundMessage,
 		ExternalThreadKey: "C01SALES",
 		SenderHandle:      "U_FINANCE",
 		ContentMarkdown:   "/驳回 ffff11112222 超出预算",
@@ -749,7 +767,7 @@ func TestService_EndToEnd_Broadcast_ReverseWS_500msAck_UpdateCard_AndWebhook(t *
 	// Seamless inbound message + attachment into Space VFS & unified conversations.
 	inboundBody, _ := json.Marshal(PluginEvent{
 		DeliveryID:        "slack-dlv-2",
-		Type:              bridge.FrameInboundMessage,
+		Type:              EventTypeInboundMessage,
 		SpaceSlug:         "sales-ops",
 		ExternalThreadKey: "C01SALES",
 		ExternalMessageID: "17340001.0001",

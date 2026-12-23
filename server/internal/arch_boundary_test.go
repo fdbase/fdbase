@@ -15,7 +15,7 @@ import (
 const modulePrefix = "github.com/realchendahuang/fdbase/server/"
 
 // TestArchitectureBoundaryScan enforces FDBase microkernel unidirectional dependency rules
-// defined in EXTENSION_ARCHITECTURE.md §6 using Go AST (go/parser) scanning.
+// defined in EXTENSION_ARCHITECTURE.md §6 + Wave 2 Rule 8 using Go AST (go/parser) scanning.
 func TestArchitectureBoundaryScan(t *testing.T) {
 	serverRoot, err := filepath.Abs("..")
 	if err != nil {
@@ -101,41 +101,67 @@ func checkImportViolation(srcPkg, importPath string) string {
 		}
 	}
 
-	// Rule 2: internal/platform/* must NEVER import internal/core/*, internal/ext/*, internal/modules/*, or internal/server/*.
+	// Rule 2: internal/platform/* must NEVER import internal/core/*, internal/ext/*, internal/modules/*, internal/compose/*, internal/api/*, or internal/server/*.
 	if srcPkg == "internal/platform" || strings.HasPrefix(srcPkg, "internal/platform/") {
 		if isInternalModuleImport {
-			for _, forbidden := range []string{"internal/core", "internal/ext", "internal/modules", "internal/server"} {
+			for _, forbidden := range []string{"internal/core", "internal/ext", "internal/modules", "internal/compose", "internal/api", "internal/server"} {
 				if relImport == forbidden || strings.HasPrefix(relImport, forbidden+"/") {
 					return fmt.Sprintf("internal/platform/* must not depend on %s/*", forbidden)
 				}
 			}
 		}
+		if isHTTPFrameworkImport(importPath) {
+			return "internal/platform/* must not depend on huma/chi HTTP routing frameworks"
+		}
 	}
 
-	// Rule 3: internal/core/* must NEVER import internal/modules/* or internal/server/*.
+	// Rule 3: internal/core/* must NEVER import internal/modules/*, internal/compose/*, internal/api/*, internal/server/*, or huma/chi.
 	if srcPkg == "internal/core" || strings.HasPrefix(srcPkg, "internal/core/") {
 		if isInternalModuleImport {
-			for _, forbidden := range []string{"internal/modules", "internal/server"} {
+			for _, forbidden := range []string{"internal/modules", "internal/compose", "internal/api", "internal/server"} {
 				if relImport == forbidden || strings.HasPrefix(relImport, forbidden+"/") {
 					return fmt.Sprintf("internal/core/* must not depend on %s/*", forbidden)
 				}
 			}
 		}
-	}
-
-	// Rule 4: internal/ext/* must NEVER import internal/modules/*.
-	if srcPkg == "internal/ext" || strings.HasPrefix(srcPkg, "internal/ext/") {
-		if isInternalModuleImport && (relImport == "internal/modules" || strings.HasPrefix(relImport, "internal/modules/")) {
-			return "internal/ext/* must not depend on internal/modules/*"
+		if isHTTPFrameworkImport(importPath) {
+			return "internal/core/* must not depend on huma/chi HTTP routing frameworks"
 		}
 	}
 
-	// Rule 5: internal/modules/<modA>/* must NEVER directly import internal/modules/<modB>/* (modA != modB).
-	if strings.HasPrefix(srcPkg, "internal/modules/") && isInternalModuleImport && strings.HasPrefix(relImport, "internal/modules/") {
-		srcMod := firstPathSegment(strings.TrimPrefix(srcPkg, "internal/modules/"))
-		impMod := firstPathSegment(strings.TrimPrefix(relImport, "internal/modules/"))
-		if srcMod != "" && impMod != "" && srcMod != impMod {
-			return fmt.Sprintf("cross-module direct import forbidden: module %q cannot import module %q (use internal/ext events or contracts)", srcMod, impMod)
+	// Rule 4: internal/ext/* must NEVER import internal/modules/*, internal/compose/*, internal/api/*, internal/server/*, or huma/chi.
+	if srcPkg == "internal/ext" || strings.HasPrefix(srcPkg, "internal/ext/") {
+		if isInternalModuleImport {
+			for _, forbidden := range []string{"internal/modules", "internal/compose", "internal/api", "internal/server"} {
+				if relImport == forbidden || strings.HasPrefix(relImport, forbidden+"/") {
+					return fmt.Sprintf("internal/ext/* must not depend on %s/*", forbidden)
+				}
+			}
+		}
+		if isHTTPFrameworkImport(importPath) {
+			return "internal/ext/* must not depend on huma/chi HTTP routing frameworks"
+		}
+	}
+
+	// Rule 5: internal/modules/<modA>/* must NEVER directly import internal/modules/<modB>/* (modA != modB),
+	// internal/compose/*, internal/api/*, internal/server/*, or huma/chi.
+	if srcPkg == "internal/modules" || strings.HasPrefix(srcPkg, "internal/modules/") {
+		if isInternalModuleImport {
+			if strings.HasPrefix(relImport, "internal/modules/") {
+				srcMod := firstPathSegment(strings.TrimPrefix(srcPkg, "internal/modules/"))
+				impMod := firstPathSegment(strings.TrimPrefix(relImport, "internal/modules/"))
+				if srcMod != "" && impMod != "" && srcMod != impMod {
+					return fmt.Sprintf("cross-module direct import forbidden: module %q cannot import module %q (use internal/ext events or contracts)", srcMod, impMod)
+				}
+			}
+			for _, forbidden := range []string{"internal/compose", "internal/api", "internal/server"} {
+				if relImport == forbidden || strings.HasPrefix(relImport, forbidden+"/") {
+					return fmt.Sprintf("internal/modules/* must not depend on %s/*", forbidden)
+				}
+			}
+		}
+		if isHTTPFrameworkImport(importPath) {
+			return "internal/modules/* must not depend on huma/chi HTTP routing frameworks"
 		}
 	}
 
@@ -157,7 +183,48 @@ func checkImportViolation(srcPkg, importPath string) string {
 		}
 	}
 
+	// Rule 8: Presentation & composition boundary:
+	// - internal/server/*, internal/compose/*, and internal/api/* must NEVER import pgx/pgxpool to execute direct SQL.
+	// - internal/server/* must NEVER import internal/modules/* (keeps router shell decoupled & < 2.5k LOC).
+	// - internal/compose/* must NEVER import huma/chi or internal/server/* or internal/api/*.
+	if srcPkg == "internal/server" || strings.HasPrefix(srcPkg, "internal/server/") {
+		if strings.HasPrefix(importPath, "github.com/jackc/pgx") {
+			return "Rule 8: internal/server must not import pgx/pgxpool for direct SQL"
+		}
+		if isInternalModuleImport && (relImport == "internal/modules" || strings.HasPrefix(relImport, "internal/modules/")) {
+			return "Rule 8: internal/server shell must not directly import internal/modules/*"
+		}
+	}
+	if srcPkg == "internal/compose" || strings.HasPrefix(srcPkg, "internal/compose/") {
+		if strings.HasPrefix(importPath, "github.com/jackc/pgx") {
+			return "Rule 8: internal/compose must not import pgx/pgxpool for direct SQL"
+		}
+		if isHTTPFrameworkImport(importPath) {
+			return "Rule 8: internal/compose must not depend on huma/chi HTTP routing frameworks"
+		}
+		if isInternalModuleImport {
+			for _, forbidden := range []string{"internal/server", "internal/api"} {
+				if relImport == forbidden || strings.HasPrefix(relImport, forbidden+"/") {
+					return fmt.Sprintf("Rule 8: internal/compose must not depend on %s/*", forbidden)
+				}
+			}
+		}
+	}
+	if srcPkg == "internal/api" || strings.HasPrefix(srcPkg, "internal/api/") {
+		if strings.HasPrefix(importPath, "github.com/jackc/pgx") {
+			return "Rule 8: internal/api/* must not import pgx/pgxpool for direct SQL"
+		}
+		if isInternalModuleImport && (relImport == "internal/server" || strings.HasPrefix(relImport, "internal/server/")) {
+			return "Rule 8: internal/api/* must not depend on internal/server/*"
+		}
+	}
+
 	return ""
+}
+
+func isHTTPFrameworkImport(importPath string) bool {
+	return strings.HasPrefix(importPath, "github.com/danielgtaylor/huma") ||
+		strings.HasPrefix(importPath, "github.com/go-chi/chi")
 }
 
 func firstPathSegment(p string) string {
@@ -178,8 +245,12 @@ func TestArchitectureBoundaryRulesCatchViolations(t *testing.T) {
 		imp    string
 	}{
 		{"core imports modules", "internal/core/auth", modulePrefix + "internal/modules/gitkb"},
+		{"core imports compose", "internal/core/kb", modulePrefix + "internal/compose"},
+		{"core imports huma", "internal/core/tables", "github.com/danielgtaylor/huma/v2"},
+		{"core imports chi", "internal/core/ops", "github.com/go-chi/chi/v5"},
 		{"platform imports modules", "internal/platform/db", modulePrefix + "internal/modules/projects"},
 		{"platform imports core", "internal/platform/crypto", modulePrefix + "internal/core/auth"},
+		{"platform imports compose", "internal/platform/webhooks", modulePrefix + "internal/compose"},
 		{"platform ha imports core", "internal/platform/ha", modulePrefix + "internal/core/conversations"},
 		{"platform ha imports server", "internal/platform/ha", modulePrefix + "internal/server"},
 		{"platform jobs imports core", "internal/platform/jobs", modulePrefix + "internal/core/approvals"},
@@ -188,12 +259,21 @@ func TestArchitectureBoundaryRulesCatchViolations(t *testing.T) {
 		{"platform jobs imports ext", "internal/platform/jobs", modulePrefix + "internal/ext/registry"},
 		{"platform imports ext", "internal/platform/drivers", modulePrefix + "internal/ext/registry"},
 		{"ext imports modules", "internal/ext/registry", modulePrefix + "internal/modules/workflows"},
+		{"ext imports compose", "internal/ext/bridge", modulePrefix + "internal/compose"},
 		{"extsdk imports internal", "pkg/extsdk", modulePrefix + "internal/ext/manifest"},
 		{"module imports sibling module", "internal/modules/projects/service", modulePrefix + "internal/modules/gitkb"},
+		{"module imports compose", "internal/modules/devstudio", modulePrefix + "internal/compose"},
+		{"module imports huma", "internal/modules/workflows", "github.com/danielgtaylor/huma/v2"},
 		{"cli imports pgx", "cmd/fdbase", "github.com/jackc/pgx/v5/pgxpool"},
 		{"cli imports internal/storage", "cmd/fdbase", modulePrefix + "internal/storage"},
 		{"conformance imports internal", "cmd/fdbase-conformance", modulePrefix + "internal/ext/registry"},
 		{"conformance imports pgx", "cmd/fdbase-conformance", "github.com/jackc/pgx/v5/pgxpool"},
+		{"Rule 8: server imports pgxpool", "internal/server", "github.com/jackc/pgx/v5/pgxpool"},
+		{"Rule 8: server imports modules", "internal/server", modulePrefix + "internal/modules/devstudio"},
+		{"Rule 8: compose imports pgxpool", "internal/compose", "github.com/jackc/pgx/v5/pgxpool"},
+		{"Rule 8: compose imports huma", "internal/compose", "github.com/danielgtaylor/huma/v2"},
+		{"Rule 8: api imports pgxpool", "internal/api/tables", "github.com/jackc/pgx/v5/pgxpool"},
+		{"Rule 8: api imports server", "internal/api/auth", modulePrefix + "internal/server"},
 	}
 
 	for _, tc := range forbiddenCases {
@@ -213,7 +293,11 @@ func TestArchitectureBoundaryRulesCatchViolations(t *testing.T) {
 		{"ext imports core", "internal/ext/bridge", modulePrefix + "internal/core/auth"},
 		{"ext imports platform", "internal/ext/bridge", modulePrefix + "internal/platform/crypto"},
 		{"core imports platform", "internal/core/kb", modulePrefix + "internal/platform/drivers"},
-		{"server imports platform jobs", "internal/server", modulePrefix + "internal/platform/jobs"},
+		{"compose imports core", "internal/compose", modulePrefix + "internal/core/tables"},
+		{"compose imports modules", "internal/compose", modulePrefix + "internal/modules/projects"},
+		{"api imports compose", "internal/api/search", modulePrefix + "internal/compose"},
+		{"api imports httpx", "internal/api/tables", modulePrefix + "internal/api/httpx"},
+		{"server imports api httpx", "internal/server", modulePrefix + "internal/api/httpx"},
 		{"extsdk imports stdlib", "pkg/extsdk", "encoding/json"},
 		{"cli imports stdlib", "cmd/fdbase", "net/http"},
 		{"conformance imports extsdk", "cmd/fdbase-conformance", modulePrefix + "pkg/extsdk"},

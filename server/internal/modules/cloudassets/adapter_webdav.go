@@ -5,16 +5,20 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/studio-b12/gowebdav"
+
+	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
 )
 
 // WebDAVConfig configures the real HTTP WebDAV ProviderAdapter.
@@ -40,16 +44,22 @@ type webdavUploadSession struct {
 	relPath    string
 	externalID string
 	mimeType   string
-	buf        []byte
+	tmpFile    *os.File
+	tmpPath    string
+	size       int64
 }
 
-// WebDAVAdapter implements ProviderAdapter and ConnectionTester over standard RFC 4918 WebDAV HTTP
-// (`PROPFIND`, `HEAD`, `GET` Range, `PUT`, `OPTIONS`) with Basic / Bearer auth and SSRF protection.
+// WebDAVAdapter implements ProviderAdapter and ConnectionTester over standard RFC 4918 WebDAV
+// using github.com/studio-b12/gowebdav backed by a netsec SSRF-safe http.Transport and
+// disk-spooled streaming uploads (WriteStream) with zero whole-file RAM buffering.
 type WebDAVAdapter struct {
-	cfg        WebDAVConfig
-	baseURL    *url.URL
-	httpClient *http.Client
-	nowFn      func() time.Time
+	cfg           WebDAVConfig
+	baseURL       *url.URL
+	ssrfOpts      endpointSSRFOptions
+	baseTransport http.RoundTripper
+	timeout       time.Duration
+	customClient  bool
+	nowFn         func() time.Time
 
 	mu       sync.Mutex
 	seq      int64
@@ -67,255 +77,223 @@ func NewWebDAVAdapter(cfg WebDAVConfig) (*WebDAVAdapter, error) {
 		return nil, err
 	}
 
-	client := cfg.HTTPClient
-	if client == nil {
-		client = newSSRFSafeHTTPClient(30*time.Second, ssrfOpts)
+	timeout := 30 * time.Second
+	var baseTransport http.RoundTripper
+	customClient := false
+	if cfg.HTTPClient != nil {
+		customClient = true
+		if cfg.HTTPClient.Timeout > 0 {
+			timeout = cfg.HTTPClient.Timeout
+		}
+		if cfg.HTTPClient.Transport != nil {
+			baseTransport = cfg.HTTPClient.Transport
+		} else {
+			baseTransport = http.DefaultTransport
+		}
+	} else {
+		baseTransport = newSSRFSafeTransport(ssrfOpts)
 	}
+
 	nowFn := cfg.Now
 	if nowFn == nil {
 		nowFn = func() time.Time { return time.Now().UTC() }
 	}
 
 	return &WebDAVAdapter{
-		cfg:        cfg,
-		baseURL:    parsedURL,
-		httpClient: client,
-		nowFn:      nowFn,
-		sessions:   make(map[string]*webdavUploadSession),
+		cfg:           cfg,
+		baseURL:       parsedURL,
+		ssrfOpts:      ssrfOpts,
+		baseTransport: baseTransport,
+		timeout:       timeout,
+		customClient:  customClient,
+		nowFn:         nowFn,
+		sessions:      make(map[string]*webdavUploadSession),
 	}, nil
 }
 
 // Provider returns ProviderWebDAV ("webdav").
 func (a *WebDAVAdapter) Provider() string { return ProviderWebDAV }
 
-const webdavPropfindBody = `<?xml version="1.0" encoding="utf-8"?>` +
-	`<d:propfind xmlns:d="DAV:"><d:prop>` +
-	`<d:getetag/><d:getcontentlength/><d:getlastmodified/><d:getcontenttype/><d:resourcetype/>` +
-	`</d:prop></d:propfind>`
+// webdavStaticAuth implements gowebdav.Authenticator for preemptive Bearer / Basic auth
+// without extra round-trips or body buffering.
+type webdavStaticAuth struct {
+	bearer   string
+	username string
+	password string
+}
 
-const webdavProbeBody = `<?xml version="1.0" encoding="utf-8"?>` +
-	`<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>`
+func (auth *webdavStaticAuth) Authorize(_ *http.Client, rq *http.Request, _ string) error {
+	if auth.bearer != "" {
+		rq.Header.Set("Authorization", "Bearer "+auth.bearer)
+		return nil
+	}
+	if auth.username != "" {
+		rq.SetBasicAuth(auth.username, auth.password)
+	}
+	return nil
+}
+
+func (auth *webdavStaticAuth) Verify(_ *http.Client, rs *http.Response, itemPath string) (bool, error) {
+	if rs.StatusCode == http.StatusUnauthorized || rs.StatusCode == http.StatusForbidden {
+		return false, gowebdav.NewPathError("Authorize", itemPath, rs.StatusCode)
+	}
+	return false, nil
+}
+
+func (auth *webdavStaticAuth) Clone() gowebdav.Authenticator { return auth }
+func (auth *webdavStaticAuth) Close() error                  { return nil }
+
+// webdavRoundTripper attaches request context, enforces SSRF checks on redirects, injects
+// per-request Content-Type on PUT, and captures response metadata (ETag / StatusCode).
+type webdavRoundTripper struct {
+	ctx             context.Context
+	base            http.RoundTripper
+	ssrfOpts        endpointSSRFOptions
+	enforceRedirect bool
+	putContentType  string
+
+	mu         sync.Mutex
+	lastETag   string
+	lastStatus int
+}
+
+func (rt *webdavRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if rt.enforceRedirect && req.URL != nil {
+		if _, err := validateEndpointURL(req.URL.String(), rt.ssrfOpts); err != nil {
+			return nil, err
+		}
+	}
+	r := req.Clone(rt.ctx)
+	if r.Method == http.MethodPut && rt.putContentType != "" && r.Header.Get("Content-Type") == "" {
+		r.Header.Set("Content-Type", rt.putContentType)
+	}
+	resp, err := rt.base.RoundTrip(r)
+	if err != nil {
+		if errors.Is(err, netsec.ErrSSRFBlocked) {
+			return nil, fmt.Errorf("%w: %v", ErrSSRFBlocked, err)
+		}
+		return nil, err
+	}
+	rt.mu.Lock()
+	rt.lastStatus = resp.StatusCode
+	if et := resp.Header.Get("ETag"); et != "" {
+		rt.lastETag = et
+	}
+	rt.mu.Unlock()
+	return resp, nil
+}
+
+func (rt *webdavRoundTripper) capturedMeta() (etag string, status int) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return rt.lastETag, rt.lastStatus
+}
+
+func (a *WebDAVAdapter) newDAVClient(ctx context.Context, rootRef, putContentType string) (*gowebdav.Client, *webdavRoundTripper, string) {
+	rootURL := a.resolveRootURL(rootRef)
+	auth := &webdavStaticAuth{
+		bearer:   strings.TrimSpace(a.cfg.BearerToken),
+		username: strings.TrimSpace(a.cfg.Username),
+		password: a.cfg.Password,
+	}
+	client := gowebdav.NewAuthClient(rootURL, gowebdav.NewPreemptiveAuth(auth))
+	client.SetTimeout(a.timeout)
+
+	rt := &webdavRoundTripper{
+		ctx:             ctx,
+		base:            a.baseTransport,
+		ssrfOpts:        a.ssrfOpts,
+		enforceRedirect: !a.customClient,
+		putContentType:  putContentType,
+	}
+	client.SetTransport(rt)
+	return client, rt, rootURL
+}
 
 // TestConnection probes the WebDAV root via PROPFIND Depth:0 (with fallback to OPTIONS).
 func (a *WebDAVAdapter) TestConnection(ctx context.Context, rootRef string) (*ConnectionTestResult, error) {
 	started := time.Now()
-	targetURL := a.resolveRootURL(rootRef)
+	client, rt, _ := a.newDAVClient(ctx, rootRef, "")
 
-	req, err := http.NewRequestWithContext(ctx, "PROPFIND", targetURL, strings.NewReader(webdavProbeBody))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Depth", "0")
-	req.Header.Set("Content-Type", "application/xml; charset=utf-8")
-	a.applyAuth(req)
-
-	resp, err := a.httpClient.Do(req)
-	if err != nil {
-		latency := time.Since(started).Milliseconds()
-		return &ConnectionTestResult{
-			Provider:  ProviderWebDAV,
-			OK:        false,
-			LatencyMS: latency,
-			Endpoint:  sanitizeEndpoint(a.baseURL),
-			Message:   fmt.Sprintf("webdav probe failed: %v", err),
-			CheckedAt: time.Now().UTC(),
-		}, err
-	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-	_ = resp.Body.Close()
-
-	// Fallback to OPTIONS if server restricts PROPFIND on root.
-	if resp.StatusCode == http.StatusMethodNotAllowed {
-		optReq, optErr := http.NewRequestWithContext(ctx, http.MethodOptions, targetURL, nil)
-		if optErr != nil {
-			return nil, optErr
-		}
-		a.applyAuth(optReq)
-		resp, err = a.httpClient.Do(optReq)
-		if err != nil {
-			return &ConnectionTestResult{
-				Provider:  ProviderWebDAV,
-				OK:        false,
-				LatencyMS: time.Since(started).Milliseconds(),
-				Endpoint:  sanitizeEndpoint(a.baseURL),
-				Message:   fmt.Sprintf("webdav OPTIONS probe failed: %v", err),
-				CheckedAt: time.Now().UTC(),
-			}, err
-		}
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		_ = resp.Body.Close()
+	_, err := client.Stat("/")
+	if err != nil && gowebdav.IsErrCode(err, http.StatusMethodNotAllowed) {
+		err = client.Connect()
 	}
 
 	latency := time.Since(started).Milliseconds()
 	checkedAt := time.Now().UTC()
+	_, statusCode := rt.capturedMeta()
 
-	switch {
-	case resp.StatusCode == http.StatusMultiStatus || (resp.StatusCode >= 200 && resp.StatusCode < 300):
+	if err == nil {
+		if statusCode == 0 {
+			statusCode = http.StatusMultiStatus
+		}
 		return &ConnectionTestResult{
 			Provider:  ProviderWebDAV,
 			OK:        true,
 			LatencyMS: latency,
 			Endpoint:  sanitizeEndpoint(a.baseURL),
-			Message:   fmt.Sprintf("webdav endpoint ready (HTTP %d)", resp.StatusCode),
+			Message:   fmt.Sprintf("webdav endpoint ready (HTTP %d)", statusCode),
 			CheckedAt: checkedAt,
 		}, nil
-	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		authErr := fmt.Errorf("%w: webdav returned HTTP %d", ErrAuthFailed, resp.StatusCode)
-		return &ConnectionTestResult{
-			Provider:  ProviderWebDAV,
-			OK:        false,
-			LatencyMS: latency,
-			Endpoint:  sanitizeEndpoint(a.baseURL),
-			Message:   authErr.Error(),
-			CheckedAt: checkedAt,
-		}, authErr
-	case resp.StatusCode == http.StatusNotFound:
-		nfErr := fmt.Errorf("%w: webdav path not found", ErrNotFound)
-		return &ConnectionTestResult{
-			Provider:  ProviderWebDAV,
-			OK:        false,
-			LatencyMS: latency,
-			Endpoint:  sanitizeEndpoint(a.baseURL),
-			Message:   nfErr.Error(),
-			CheckedAt: checkedAt,
-		}, nfErr
-	default:
-		statusErr := fmt.Errorf("cloudassets: webdav probe returned HTTP %d", resp.StatusCode)
-		return &ConnectionTestResult{
-			Provider:  ProviderWebDAV,
-			OK:        false,
-			LatencyMS: latency,
-			Endpoint:  sanitizeEndpoint(a.baseURL),
-			Message:   statusErr.Error(),
-			CheckedAt: checkedAt,
-		}, statusErr
 	}
+
+	mapped := mapWebDAVError("webdav probe", err)
+	return &ConnectionTestResult{
+		Provider:  ProviderWebDAV,
+		OK:        false,
+		LatencyMS: latency,
+		Endpoint:  sanitizeEndpoint(a.baseURL),
+		Message:   mapped.Error(),
+		CheckedAt: checkedAt,
+	}, mapped
 }
 
-type davMultistatus struct {
-	XMLName   xml.Name      `xml:"multistatus"`
-	Responses []davResponse `xml:"response"`
-}
-
-type davResponse struct {
-	Href     string        `xml:"href"`
-	Propstat []davPropstat `xml:"propstat"`
-}
-
-type davPropstat struct {
-	Prop   davProp `xml:"prop"`
-	Status string  `xml:"status"`
-}
-
-type davProp struct {
-	ETag          string          `xml:"getetag"`
-	ContentLength string          `xml:"getcontentlength"`
-	LastModified  string          `xml:"getlastmodified"`
-	ContentType   string          `xml:"getcontenttype"`
-	ResourceType  davResourceType `xml:"resourcetype"`
-}
-
-type davResourceType struct {
-	Collection *struct{} `xml:"collection"`
-}
-
-// ListDelta issues a `PROPFIND` with `Depth: 1` and parses standard DAV `multistatus/response/propstat` XML.
+// ListDelta issues a PROPFIND Depth:1 via gowebdav.Client.ReadDir and maps entries to RemoteItems.
 func (a *WebDAVAdapter) ListDelta(ctx context.Context, rootRef string, _ map[string]any) (DeltaPage, error) {
-	targetURL := a.resolveRootURL(rootRef)
-	parsedTarget, err := url.Parse(targetURL)
+	client, _, rootURL := a.newDAVClient(ctx, rootRef, "")
+	parsedRoot, err := url.Parse(rootURL)
 	if err != nil {
 		return DeltaPage{}, fmt.Errorf("%w: invalid webdav root URL: %v", ErrInvalidInput, err)
 	}
-	rootPath := cleanWebDAVPath(parsedTarget.Path)
+	rootPath := cleanWebDAVPath(parsedRoot.Path)
 
-	req, err := http.NewRequestWithContext(ctx, "PROPFIND", targetURL, strings.NewReader(webdavPropfindBody))
+	entries, err := client.ReadDir("/")
 	if err != nil {
-		return DeltaPage{}, err
-	}
-	req.Header.Set("Depth", "1")
-	req.Header.Set("Content-Type", "application/xml; charset=utf-8")
-	a.applyAuth(req)
-
-	resp, err := a.httpClient.Do(req)
-	if err != nil {
-		return DeltaPage{}, fmt.Errorf("cloudassets: webdav propfind: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 16*1024*1024))
-	if err != nil {
-		return DeltaPage{}, fmt.Errorf("cloudassets: webdav read propfind: %w", err)
-	}
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return DeltaPage{}, fmt.Errorf("%w: webdav propfind returned HTTP %d", ErrAuthFailed, resp.StatusCode)
-	}
-	if resp.StatusCode == http.StatusNotFound {
-		return DeltaPage{}, ErrNotFound
-	}
-	if resp.StatusCode != http.StatusMultiStatus && (resp.StatusCode < 200 || resp.StatusCode >= 300) {
-		return DeltaPage{}, fmt.Errorf("cloudassets: webdav propfind returned HTTP %d", resp.StatusCode)
+		return DeltaPage{}, mapWebDAVError("webdav propfind", err)
 	}
 
-	var ms davMultistatus
-	if err := xml.Unmarshal(body, &ms); err != nil {
-		return DeltaPage{}, fmt.Errorf("cloudassets: webdav parse multistatus XML: %w", err)
-	}
-
-	items := make([]RemoteItem, 0, len(ms.Responses))
-	for _, r := range ms.Responses {
-		rawHref := strings.TrimSpace(r.Href)
-		if rawHref == "" {
+	items := make([]RemoteItem, 0, len(entries))
+	for _, fi := range entries {
+		name := strings.Trim(strings.TrimSpace(fi.Name()), "/")
+		if name == "" {
 			continue
 		}
-		hrefPath := extractHrefPath(rawHref)
-		cleanHref := cleanWebDAVPath(hrefPath)
-
-		// Skip the directory root entry itself.
-		if cleanHref == rootPath {
-			continue
+		isDir := fi.IsDir()
+		sizeBytes := fi.Size()
+		modTime := fi.ModTime()
+		if !modTime.IsZero() {
+			modTime = modTime.UTC()
 		}
-
-		var okProp *davProp
-		for i := range r.Propstat {
-			st := strings.TrimSpace(r.Propstat[i].Status)
-			if st == "" || strings.Contains(st, " 200 ") || strings.HasSuffix(st, " 200") {
-				okProp = &r.Propstat[i].Prop
-				break
-			}
-		}
-		if okProp == nil {
-			continue
-		}
-
-		rel := strings.TrimPrefix(cleanHref, rootPath)
-		rel = strings.TrimPrefix(rel, "/")
-		if rel == "" {
-			continue
-		}
-
-		isDir := okProp.ResourceType.Collection != nil || strings.HasSuffix(rawHref, "/")
-		sizeBytes, _ := strconv.ParseInt(strings.TrimSpace(okProp.ContentLength), 10, 64)
-		modTime := parseRemoteTime(okProp.LastModified)
-		etag := cleanETag(okProp.ETag)
+		etag, mimeType := davFileMeta(fi)
 		if etag == "" && !modTime.IsZero() {
 			etag = fmt.Sprintf("mtime-%d-%d", modTime.Unix(), sizeBytes)
 		}
-		mimeType := strings.TrimSpace(okProp.ContentType)
 		if mimeType == "" && !isDir {
 			mimeType = "application/octet-stream"
 		}
-
+		href := cleanWebDAVPath(path.Join(rootPath, name))
 		items = append(items, RemoteItem{
-			ExternalID:  rel,
+			ExternalID:  name,
 			ExternalRev: etag,
-			RelPath:     rel,
+			RelPath:     name,
 			SizeBytes:   sizeBytes,
 			MimeType:    mimeType,
 			IsDir:       isDir,
 			ModifiedAt:  modTime,
 			Metadata: map[string]any{
 				"provider": ProviderWebDAV,
-				"href":     cleanHref,
+				"href":     href,
 			},
 		})
 	}
@@ -331,51 +309,37 @@ func (a *WebDAVAdapter) ListDelta(ctx context.Context, rootRef string, _ map[str
 	}, nil
 }
 
-// Stat issues a HEAD request for externalID under rootRef.
+// Stat fetches metadata for externalID under rootRef via gowebdav PROPFIND Depth:0.
 func (a *WebDAVAdapter) Stat(ctx context.Context, rootRef, externalID string) (RemoteItem, error) {
 	rel, err := normalizeRelPath(externalID)
 	if err != nil {
 		return RemoteItem{}, err
 	}
-	targetURL := a.resolveObjectURL(rootRef, rel)
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodHead, targetURL, nil)
+	client, _, _ := a.newDAVClient(ctx, rootRef, "")
+	fi, err := client.Stat(rel)
 	if err != nil {
-		return RemoteItem{}, err
+		return RemoteItem{}, mapWebDAVError("webdav stat", err)
 	}
-	a.applyAuth(req)
-
-	resp, err := a.httpClient.Do(req)
-	if err != nil {
-		return RemoteItem{}, fmt.Errorf("cloudassets: webdav head: %w", err)
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-
-	if resp.StatusCode == http.StatusNotFound {
+	if fi == nil {
 		return RemoteItem{}, ErrNotFound
 	}
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return RemoteItem{}, fmt.Errorf("%w: webdav head returned HTTP %d", ErrAuthFailed, resp.StatusCode)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return RemoteItem{}, fmt.Errorf("cloudassets: webdav head returned HTTP %d", resp.StatusCode)
-	}
 
-	sizeBytes, _ := strconv.ParseInt(resp.Header.Get("Content-Length"), 10, 64)
-	etag := cleanETag(resp.Header.Get("ETag"))
-	modTime := parseRemoteTime(resp.Header.Get("Last-Modified"))
-	mimeType := strings.TrimSpace(resp.Header.Get("Content-Type"))
-	if mimeType == "" {
+	etag, mimeType := davFileMeta(fi)
+	if mimeType == "" && !fi.IsDir() {
 		mimeType = "application/octet-stream"
+	}
+	modTime := fi.ModTime()
+	if !modTime.IsZero() {
+		modTime = modTime.UTC()
 	}
 
 	return RemoteItem{
 		ExternalID:  rel,
 		ExternalRev: etag,
 		RelPath:     rel,
-		SizeBytes:   sizeBytes,
+		SizeBytes:   fi.Size(),
 		MimeType:    mimeType,
+		IsDir:       fi.IsDir(),
 		ModifiedAt:  modTime,
 		Metadata: map[string]any{
 			"provider": ProviderWebDAV,
@@ -383,7 +347,7 @@ func (a *WebDAVAdapter) Stat(ctx context.Context, rootRef, externalID string) (R
 	}, nil
 }
 
-// RangeRead performs an HTTP GET request with optional Range header (`bytes=start-end`).
+// RangeRead streams a full or byte-ranged resource via gowebdav ReadStream / ReadStreamRange.
 func (a *WebDAVAdapter) RangeRead(ctx context.Context, rootRef, externalID string, offset, length int64) ([]byte, error) {
 	if offset < 0 {
 		return nil, fmt.Errorf("%w: offset must be >= 0", ErrInvalidInput)
@@ -392,49 +356,31 @@ func (a *WebDAVAdapter) RangeRead(ctx context.Context, rootRef, externalID strin
 	if err != nil {
 		return nil, err
 	}
-	targetURL := a.resolveObjectURL(rootRef, rel)
+	client, _, _ := a.newDAVClient(ctx, rootRef, "")
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	var rc io.ReadCloser
+	if offset == 0 && length == 0 {
+		rc, err = client.ReadStream(rel)
+	} else {
+		rc, err = client.ReadStreamRange(rel, offset, length)
+	}
 	if err != nil {
-		return nil, err
+		if gowebdav.IsErrCode(err, http.StatusRequestedRangeNotSatisfiable) {
+			return []byte{}, nil
+		}
+		return nil, mapWebDAVError("webdav get", err)
 	}
-	if length > 0 {
-		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", offset, offset+length-1))
-	} else if offset > 0 {
-		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
-	}
-	a.applyAuth(req)
+	defer rc.Close()
 
-	resp, err := a.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("cloudassets: webdav get: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, ErrNotFound
-	}
-	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
-		return []byte{}, nil
-	}
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return nil, fmt.Errorf("%w: webdav get returned HTTP %d", ErrAuthFailed, resp.StatusCode)
-	}
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
-		return nil, fmt.Errorf("cloudassets: webdav get returned HTTP %d", resp.StatusCode)
-	}
-
-	data, err := io.ReadAll(resp.Body)
+	data, err := io.ReadAll(rc)
 	if err != nil {
 		return nil, fmt.Errorf("cloudassets: webdav read body: %w", err)
-	}
-	if resp.StatusCode == http.StatusOK && (offset > 0 || length > 0) {
-		return sliceRangeBytes(data, offset, length), nil
 	}
 	return data, nil
 }
 
-// ResumableWrite buffers chunks and commits the final payload via HTTP PUT to the WebDAV server.
+// ResumableWrite spools multi-chunk uploads to a temporary file on disk and streams directly
+// to the WebDAV server via gowebdav.Client.WriteStream without buffering the whole file in RAM.
 func (a *WebDAVAdapter) ResumableWrite(ctx context.Context, rootRef string, req ResumableWriteRequest) (ResumableWriteResult, error) {
 	if strings.TrimSpace(req.RelPath) == "" {
 		return ResumableWriteResult{}, fmt.Errorf("%w: rel_path is required", ErrInvalidInput)
@@ -447,12 +393,47 @@ func (a *WebDAVAdapter) ResumableWrite(ctx context.Context, rootRef string, req 
 		return ResumableWriteResult{}, err
 	}
 
-	var finalData []byte
-	var sessID, mimeType, extID string
 	now := a.nowFn().UTC()
 
+	// Fast path for single-shot uploads: stream directly from req.Data without temp-file overhead.
+	if req.Final && strings.TrimSpace(req.UploadSessionID) == "" && req.ChunkOffset == 0 {
+		extID := cleanRel
+		if strings.TrimSpace(req.ExternalID) != "" {
+			if norm, normErr := normalizeRelPath(req.ExternalID); normErr == nil {
+				extID = norm
+			}
+		}
+		mimeType := strings.TrimSpace(req.MimeType)
+		if mimeType == "" {
+			mimeType = "application/octet-stream"
+		}
+		a.mu.Lock()
+		a.seq++
+		sessID := fmt.Sprintf("up-webdav-%d", a.seq)
+		a.mu.Unlock()
+
+		sum := sha256.Sum256(req.Data)
+		shaHex := hex.EncodeToString(sum[:])
+		etag, putErr := a.streamUpload(ctx, rootRef, extID, mimeType, bytes.NewReader(req.Data))
+		if putErr != nil {
+			return ResumableWriteResult{}, putErr
+		}
+		if etag == "" {
+			etag = shaHex[:16]
+		}
+		return ResumableWriteResult{
+			UploadSessionID: sessID,
+			ExternalID:      extID,
+			ExternalRev:     etag,
+			SizeBytes:       int64(len(req.Data)),
+			SHA256:          shaHex,
+			Completed:       true,
+			UpdatedAt:       a.nowFn().UTC(),
+		}, nil
+	}
+
 	a.mu.Lock()
-	sessID = strings.TrimSpace(req.UploadSessionID)
+	sessID := strings.TrimSpace(req.UploadSessionID)
 	var sess *webdavUploadSession
 	if sessID != "" {
 		sess = a.sessions[sessID]
@@ -462,38 +443,45 @@ func (a *WebDAVAdapter) ResumableWrite(ctx context.Context, rootRef string, req 
 		if sessID == "" {
 			sessID = fmt.Sprintf("up-webdav-%d", a.seq)
 		}
-		extID = cleanRel
+		extID := cleanRel
 		if strings.TrimSpace(req.ExternalID) != "" {
 			if norm, normErr := normalizeRelPath(req.ExternalID); normErr == nil {
 				extID = norm
 			}
 		}
-		mimeType = strings.TrimSpace(req.MimeType)
+		mimeType := strings.TrimSpace(req.MimeType)
 		if mimeType == "" {
 			mimeType = "application/octet-stream"
+		}
+		tmpFile, tmpErr := os.CreateTemp("", "fdbase-webdav-upload-*")
+		if tmpErr != nil {
+			a.mu.Unlock()
+			return ResumableWriteResult{}, fmt.Errorf("cloudassets: webdav create upload spool: %w", tmpErr)
 		}
 		sess = &webdavUploadSession{
 			id:         sessID,
 			relPath:    cleanRel,
 			externalID: extID,
 			mimeType:   mimeType,
+			tmpFile:    tmpFile,
+			tmpPath:    tmpFile.Name(),
 		}
 		a.sessions[sessID] = sess
-	} else {
-		extID = sess.externalID
-		mimeType = sess.mimeType
 	}
 
-	end := int(req.ChunkOffset) + len(req.Data)
-	if end > len(sess.buf) {
-		grown := make([]byte, end)
-		copy(grown, sess.buf)
-		sess.buf = grown
+	if len(req.Data) > 0 {
+		if _, wErr := sess.tmpFile.WriteAt(req.Data, req.ChunkOffset); wErr != nil {
+			a.mu.Unlock()
+			return ResumableWriteResult{}, fmt.Errorf("cloudassets: webdav spool chunk: %w", wErr)
+		}
 	}
-	copy(sess.buf[req.ChunkOffset:], req.Data)
+	if end := req.ChunkOffset + int64(len(req.Data)); end > sess.size {
+		sess.size = end
+	}
 
 	if !req.Final {
-		sizeSoFar := int64(len(sess.buf))
+		sizeSoFar := sess.size
+		extID := sess.externalID
 		a.mu.Unlock()
 		return ResumableWriteResult{
 			UploadSessionID: sessID,
@@ -504,36 +492,37 @@ func (a *WebDAVAdapter) ResumableWrite(ctx context.Context, rootRef string, req 
 		}, nil
 	}
 
-	finalData = append([]byte(nil), sess.buf...)
 	delete(a.sessions, sessID)
+	tmpFile := sess.tmpFile
+	tmpPath := sess.tmpPath
+	extID := sess.externalID
+	mimeType := sess.mimeType
+	totalSize := sess.size
 	a.mu.Unlock()
 
-	targetURL := a.resolveObjectURL(rootRef, extID)
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPut, targetURL, bytes.NewReader(finalData))
+	defer func() {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+	}()
+
+	// Stream SHA-256 directly from disk without loading the file into RAM.
+	if _, err := tmpFile.Seek(0, io.SeekStart); err != nil {
+		return ResumableWriteResult{}, fmt.Errorf("cloudassets: webdav seek spool: %w", err)
+	}
+	hasher := sha256.New()
+	if _, err := io.Copy(hasher, tmpFile); err != nil {
+		return ResumableWriteResult{}, fmt.Errorf("cloudassets: webdav hash spool: %w", err)
+	}
+	shaHex := hex.EncodeToString(hasher.Sum(nil))
+
+	if _, err := tmpFile.Seek(0, io.SeekStart); err != nil {
+		return ResumableWriteResult{}, fmt.Errorf("cloudassets: webdav rewind spool: %w", err)
+	}
+	// *os.File implements io.Seeker so gowebdav.WriteStream streams directly without RAM buffering.
+	etag, err := a.streamUpload(ctx, rootRef, extID, mimeType, tmpFile)
 	if err != nil {
 		return ResumableWriteResult{}, err
 	}
-	httpReq.ContentLength = int64(len(finalData))
-	httpReq.Header.Set("Content-Type", mimeType)
-	a.applyAuth(httpReq)
-
-	resp, err := a.httpClient.Do(httpReq)
-	if err != nil {
-		return ResumableWriteResult{}, fmt.Errorf("cloudassets: webdav put: %w", err)
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return ResumableWriteResult{}, fmt.Errorf("%w: webdav put returned HTTP %d", ErrAuthFailed, resp.StatusCode)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return ResumableWriteResult{}, fmt.Errorf("cloudassets: webdav put returned HTTP %d", resp.StatusCode)
-	}
-
-	shaSum := sha256.Sum256(finalData)
-	shaHex := hex.EncodeToString(shaSum[:])
-	etag := cleanETag(resp.Header.Get("ETag"))
 	if etag == "" {
 		etag = shaHex[:16]
 	}
@@ -542,11 +531,20 @@ func (a *WebDAVAdapter) ResumableWrite(ctx context.Context, rootRef string, req 
 		UploadSessionID: sessID,
 		ExternalID:      extID,
 		ExternalRev:     etag,
-		SizeBytes:       int64(len(finalData)),
+		SizeBytes:       totalSize,
 		SHA256:          shaHex,
 		Completed:       true,
 		UpdatedAt:       a.nowFn().UTC(),
 	}, nil
+}
+
+func (a *WebDAVAdapter) streamUpload(ctx context.Context, rootRef, extID, mimeType string, stream io.Reader) (string, error) {
+	client, rt, _ := a.newDAVClient(ctx, rootRef, mimeType)
+	if err := client.WriteStream(extID, stream, 0o644); err != nil {
+		return "", mapWebDAVError("webdav put", err)
+	}
+	rawETag, _ := rt.capturedMeta()
+	return cleanETag(rawETag), nil
 }
 
 // ExportNative is not supported on WebDAV file stores.
@@ -554,14 +552,36 @@ func (a *WebDAVAdapter) ExportNative(_ context.Context, _, _, targetFormat strin
 	return ExportResult{}, fmt.Errorf("%w: webdav does not support native document export (%q)", ErrUnsupportedExport, targetFormat)
 }
 
-func (a *WebDAVAdapter) applyAuth(req *http.Request) {
-	if token := strings.TrimSpace(a.cfg.BearerToken); token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-		return
+func davFileMeta(fi os.FileInfo) (etag, contentType string) {
+	switch v := fi.(type) {
+	case gowebdav.File:
+		return cleanETag(v.ETag()), strings.TrimSpace(v.ContentType())
+	case *gowebdav.File:
+		if v != nil {
+			return cleanETag(v.ETag()), strings.TrimSpace(v.ContentType())
+		}
 	}
-	if strings.TrimSpace(a.cfg.Username) != "" {
-		req.SetBasicAuth(a.cfg.Username, a.cfg.Password)
+	return "", ""
+}
+
+func mapWebDAVError(op string, err error) error {
+	if errors.Is(err, ErrSSRFBlocked) || errors.Is(err, netsec.ErrSSRFBlocked) {
+		return fmt.Errorf("%w: %v", ErrSSRFBlocked, err)
 	}
+	var pe *os.PathError
+	if errors.As(err, &pe) {
+		if se, ok := pe.Err.(gowebdav.StatusError); ok {
+			switch se.Status {
+			case http.StatusUnauthorized, http.StatusForbidden:
+				return fmt.Errorf("%w: %s returned HTTP %d", ErrAuthFailed, op, se.Status)
+			case http.StatusNotFound:
+				return fmt.Errorf("%w: %s path not found", ErrNotFound, op)
+			default:
+				return fmt.Errorf("cloudassets: %s returned HTTP %d", op, se.Status)
+			}
+		}
+	}
+	return fmt.Errorf("cloudassets: %s: %w", op, err)
 }
 
 func (a *WebDAVAdapter) resolveRootURL(rootRef string) string {
@@ -570,11 +590,9 @@ func (a *WebDAVAdapter) resolveRootURL(rootRef string) string {
 	ref := strings.TrimSpace(rootRef)
 	if ref != "" {
 		if parsedRef, err := url.Parse(ref); err == nil && (parsedRef.Scheme == "http" || parsedRef.Scheme == "https") {
-			// Use path component from rootRef if it's a full URL on the same endpoint.
 			ref = parsedRef.Path
 		}
 		if ref != "" && ref != "/" {
-			// Avoid duplicating base URL path if rootRef already starts with it.
 			baseP := strings.Trim(u.Path, "/")
 			refTrim := strings.Trim(ref, "/")
 			if baseP != "" && (refTrim == baseP || strings.HasPrefix(refTrim, baseP+"/")) {
@@ -592,27 +610,6 @@ func (a *WebDAVAdapter) resolveRootURL(rootRef string) string {
 		u.Path = "/" + joined + "/"
 	}
 	return u.String()
-}
-
-func (a *WebDAVAdapter) resolveObjectURL(rootRef, relPath string) string {
-	rootURL := strings.TrimRight(a.resolveRootURL(rootRef), "/")
-	segs := strings.Split(strings.TrimPrefix(relPath, "/"), "/")
-	for i, s := range segs {
-		segs[i] = url.PathEscape(s)
-	}
-	return rootURL + "/" + strings.Join(segs, "/")
-}
-
-func extractHrefPath(rawHref string) string {
-	if strings.HasPrefix(rawHref, "http://") || strings.HasPrefix(rawHref, "https://") {
-		if u, err := url.Parse(rawHref); err == nil {
-			return u.Path
-		}
-	}
-	if unescaped, err := url.PathUnescape(rawHref); err == nil {
-		return unescaped
-	}
-	return rawHref
 }
 
 func cleanWebDAVPath(p string) string {

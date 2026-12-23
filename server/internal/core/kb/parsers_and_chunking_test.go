@@ -72,24 +72,66 @@ func buildMinimalPPTXBytes(t *testing.T, slides map[int]string, notes map[int]st
 
 func buildMinimalPDFBytes(t *testing.T, pages []string, flateCompress bool) []byte {
 	t.Helper()
+	// Build a valid PDF 1.4 document with Catalog, Pages, Font (Helvetica), Page(s), Contents, xref, and trailer.
 	var sb bytes.Buffer
-	sb.WriteString("%PDF-1.7\n")
+	sb.WriteString("%PDF-1.4\n")
+
+	offsets := make([]int, 0, 4+len(pages)*2)
+	writeObj := func(objNum int, body []byte) {
+		offsets = append(offsets, sb.Len())
+		fmt.Fprintf(&sb, "%d 0 obj\n", objNum)
+		sb.Write(body)
+		sb.WriteString("\nendobj\n")
+	}
+
+	// 1: Catalog, 2: Pages, 3: Font (Helvetica)
+	writeObj(1, []byte("<< /Type /Catalog /Pages 2 0 R >>"))
+
+	var kids strings.Builder
+	for i := range pages {
+		pageObjNum := 4 + i*2
+		if i > 0 {
+			kids.WriteByte(' ')
+		}
+		fmt.Fprintf(&kids, "%d 0 R", pageObjNum)
+	}
+	writeObj(2, []byte(fmt.Sprintf("<< /Type /Pages /Kids [ %s ] /Count %d >>", kids.String(), len(pages))))
+	writeObj(3, []byte("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"))
+
 	for i, pageText := range pages {
-		fmt.Fprintf(&sb, "%d 0 obj\n<< /Type /Page /Contents %d 0 R >>\nendobj\n", i*2+1, i*2+2)
-		streamBody := fmt.Sprintf("BT\n/F1 12 Tf\n(%s) Tj\nET\n", pageText)
+		pageObjNum := 4 + i*2
+		contentObjNum := pageObjNum + 1
+		writeObj(pageObjNum, []byte(fmt.Sprintf(
+			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents %d 0 R >>",
+			contentObjNum,
+		)))
+
+		escaped := strings.NewReplacer(`\`, `\\`, `(`, `\(`, `)`, `\)`).Replace(pageText)
+		streamBody := fmt.Sprintf("BT\n/F1 12 Tf\n72 720 Td\n(%s) Tj\nET\n", escaped)
 		rawStream := []byte(streamBody)
+		filter := ""
 		if flateCompress {
 			var zbuf bytes.Buffer
 			zw := zlib.NewWriter(&zbuf)
 			_, _ = zw.Write(rawStream)
 			_ = zw.Close()
 			rawStream = zbuf.Bytes()
+			filter = " /Filter /FlateDecode"
 		}
-		fmt.Fprintf(&sb, "%d 0 obj\n<< /Length %d >>\nstream\n", i*2+2, len(rawStream))
-		sb.Write(rawStream)
-		sb.WriteString("\nendstream\nendobj\n")
+		var objBuf bytes.Buffer
+		fmt.Fprintf(&objBuf, "<< /Length %d%s >>\nstream\n", len(rawStream), filter)
+		objBuf.Write(rawStream)
+		objBuf.WriteString("\nendstream")
+		writeObj(contentObjNum, objBuf.Bytes())
 	}
-	sb.WriteString("%%EOF\n")
+
+	xrefOffset := sb.Len()
+	fmt.Fprintf(&sb, "xref\n0 %d\n", len(offsets)+1)
+	sb.WriteString("0000000000 65535 f \n")
+	for _, off := range offsets {
+		fmt.Fprintf(&sb, "%010d 00000 n \n", off)
+	}
+	fmt.Fprintf(&sb, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(offsets)+1, xrefOffset)
 	return sb.Bytes()
 }
 
@@ -243,6 +285,68 @@ func TestTier0PureGoExtractorsAndCanonicalIRCache(t *testing.T) {
 	}
 	if !scanRes.NeedsOCR || scanRes.RefineryStatus != RefineryStatusPartial || len(scanRes.Warnings) == 0 {
 		t.Fatalf("expected scanned pdf to set needs_ocr=true status=partial with warning, got %+v", scanRes)
+	}
+}
+
+func TestTier0PDFProbeGuardsAndHTMLToMarkdown(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Malformed / truncated PDF must never panic and must flag needs_external_refinery + NeedsOCR.
+	malformed := []byte("%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 999 0 R >>\nendobj\nxref\n0 2\n0000000000 65535 f \n9999999999 00000 n \ntrailer\n<< /Size 2 /Root 1 0 R >>\nstartxref\n10\n%%EOF\n")
+	ir, hasText, err := extractPDFIR(ctx, ParseRequest{
+		RelPath:  "bad/malformed.pdf",
+		MimeType: "application/pdf",
+		Data:     malformed,
+	}, "test")
+	if err != nil || hasText || ir == nil || !ir.DocMeta.NeedsOCR {
+		t.Fatalf("expected graceful NeedsOCR fallback for malformed PDF, got ir=%+v hasText=%v err=%v", ir, hasText, err)
+	}
+
+	// 2. Encrypted PDF is detected and flagged for external refinery.
+	encIR, encHasText, encErr := extractPDFIR(ctx, ParseRequest{
+		RelPath:  "bad/encrypted.pdf",
+		MimeType: "application/pdf",
+		Data:     []byte("%PDF-1.7\n1 0 obj << /Encrypt 2 0 R >> endobj\n%%EOF\n"),
+	}, "test")
+	if encErr != nil || encHasText || encIR == nil || !encIR.DocMeta.NeedsOCR {
+		t.Fatalf("expected NeedsOCR for encrypted PDF, got ir=%+v hasText=%v err=%v", encIR, encHasText, encErr)
+	}
+
+	// 3. Garbled CJK / PUA / replacement-rune text detection flags external kreuzberg/docling-serve.
+	garbledText := strings.Repeat("\uFFFD\uE001\uE002\u0085\u00A4", 10)
+	if garbled, _, _ := detectPDFTextGarbledOrUnreadable(garbledText); !garbled {
+		t.Fatalf("expected PUA/replacement text to be detected as garbled")
+	}
+	validCJK := "这是一份正常的中文企业合同文档，包含明确的条款与价格说明，总金额为 128000 元。"
+	if garbled, badR, readR := detectPDFTextGarbledOrUnreadable(validCJK); garbled {
+		t.Fatalf("expected valid CJK text not to be flagged garbled (bad=%.2f readable=%.2f)", badR, readR)
+	}
+	// End-to-end garbled PDF via extractPDFIR (Latin-1 mojibake bytes inside PDF stream).
+	mojibakePDF := buildMinimalPDFBytes(t, []string{strings.Repeat("\x80\x85\x91\x9f\xa4\xb6\xbb\xbf", 10)}, false)
+	garbleIR, garbleHasText, garbleErr := extractPDFIR(ctx, ParseRequest{
+		RelPath:  "pdfs/garbled-cjk.pdf",
+		MimeType: "application/pdf",
+		Data:     mojibakePDF,
+	}, "test")
+	if garbleErr != nil || garbleHasText || garbleIR == nil || !garbleIR.DocMeta.NeedsOCR {
+		t.Fatalf("expected garbled PDF to flag NeedsOCR and skip mojibake blocks, got ir=%+v hasText=%v err=%v", garbleIR, garbleHasText, garbleErr)
+	}
+
+	// 4. HTML to Markdown (html-to-markdown/v2) strips script/style/svg and converts tables + lists + code.
+	htmlDoc := `<html><head><title>Ignored</title><style>.x{display:none}</style></head><body>` +
+		`<script>window.evil()</script><svg><path d="M0 0"/></svg>` +
+		`<h1>API Guide</h1><p>Use <strong>Bearer</strong> auth.</p>` +
+		`<ul><li>Fast</li><li>Safe</li></ul>` +
+		`<table><thead><tr><th>Field</th><th>Type</th></tr></thead><tbody><tr><td>id</td><td>uuid</td></tr></tbody></table>` +
+		`<pre><code>curl -I https://example.com</code></pre></body></html>`
+	md := extractHTMLToMarkdown(htmlDoc)
+	if strings.Contains(md, "window.evil") || strings.Contains(md, "display:none") || strings.Contains(md, "M0 0") {
+		t.Fatalf("expected script/style/svg stripped from HTML markdown:\n%s", md)
+	}
+	for _, want := range []string{"# API Guide", "**Bearer**", "Fast", "| Field | Type |", "curl -I https://example.com"} {
+		if !strings.Contains(md, want) {
+			t.Fatalf("expected %q in converted HTML markdown:\n%s", want, md)
+		}
 	}
 }
 

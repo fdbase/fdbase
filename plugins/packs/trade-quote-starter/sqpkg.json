@@ -2,7 +2,7 @@
   "schema_version": "fdbase.sqpkg/v1",
   "slug": "trade-quote-starter",
   "name": "外贸全链路报价与单证套件 (Trade Quote & Export Docs Starter)",
-  "version": "1.0.0",
+  "version": "0.3.0",
   "description": "Pure-declarative foreign trade quotation, HS tariff reference, Proforma Invoice export, and margin-guarded HITL approval workflow.",
   "author": "FDBase Official",
   "license": "Apache-2.0",

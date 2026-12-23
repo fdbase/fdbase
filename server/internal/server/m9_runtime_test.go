@@ -256,7 +256,7 @@ func setupM9TestEnv(t *testing.T, customRunner func(srvURL string, runTokens *ga
 		_ = convSvc.Close(cCtx)
 	})
 
-	r, _ := server.NewRouter(server.Dependencies{
+	r, _ := server.NewTestRouter(server.TestDeps{
 		Config: config.Config{
 			DataDir:     dataDir,
 			DatabaseURL: testDSN,

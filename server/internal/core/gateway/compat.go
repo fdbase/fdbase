@@ -31,19 +31,7 @@ func RewriteRequestWithOptions(profile string, body []byte, opts RewriteOptions)
 	if err != nil {
 		return nil, fmt.Errorf("gateway: compat decode request body: %w", err)
 	}
-
-	switch normProfile {
-	case "deepseek":
-		rewriteDeepSeek(payload)
-	case "qwen":
-		rewriteQwen(payload)
-	case "zai":
-		rewriteZai(payload)
-	case "kimi":
-		rewriteKimi(payload)
-	case "ollama":
-		rewriteOllama(payload, opts)
-	default:
+	if !rewriteProfileMap(normProfile, payload, opts) {
 		return body, nil
 	}
 
@@ -54,21 +42,43 @@ func RewriteRequestWithOptions(profile string, body []byte, opts RewriteOptions)
 	return out, nil
 }
 
-// replaceModelInBody replaces the top-level "model" field in a JSON request body when
-// upstreamModel differs from the incoming alias/model name.
-func replaceModelInBody(body []byte, upstreamModel string) ([]byte, error) {
-	if upstreamModel == "" || len(bytes.TrimSpace(body)) == 0 {
-		return body, nil
+// rewriteProfileMap applies a vendor rewrite profile directly to an already-decoded JSON map.
+// Returns true if profile matched a supported rewriter.
+func rewriteProfileMap(profile string, payload map[string]any, opts RewriteOptions) bool {
+	if payload == nil {
+		return false
 	}
-	payload, err := decodeJSONMap(body)
-	if err != nil {
-		return body, nil
+	switch normalizeRewriteProfile(profile) {
+	case "deepseek":
+		rewriteDeepSeek(payload)
+		return true
+	case "qwen":
+		rewriteQwen(payload)
+		return true
+	case "zai":
+		rewriteZai(payload)
+		return true
+	case "kimi":
+		rewriteKimi(payload)
+		return true
+	case "ollama":
+		rewriteOllama(payload, opts)
+		return true
+	default:
+		return false
+	}
+}
+
+// replaceModelInMap replaces the top-level "model" field in an already-decoded JSON map.
+func replaceModelInMap(payload map[string]any, upstreamModel string) bool {
+	if payload == nil || upstreamModel == "" {
+		return false
 	}
 	if cur, ok := payload["model"].(string); ok && cur == upstreamModel {
-		return body, nil
+		return false
 	}
 	payload["model"] = upstreamModel
-	return json.Marshal(payload)
+	return true
 }
 
 func normalizeRewriteProfile(profile string) string {
@@ -324,25 +334,25 @@ func rewriteOllama(m map[string]any, opts RewriteOptions) {
 // (19 OpenAI Chat Completions + 4 OpenAI Responses + 7 Anthropic Messages = 30 flags).
 var compatFlagsByProtocol = map[string]map[string]struct{}{
 	ProtocolOpenAI: {
-		"supportsStore":                  {},
-		"supportsDeveloperRole":          {},
-		"supportsReasoningEffort":        {},
-		"supportsUsageInStreaming":       {},
-		"maxTokensField":                 {},
-		"requiresToolResultName":         {},
-		"requiresAssistantAfterTool":     {},
-		"requiresThinkingAsText":         {},
-		"requiresMistralToolIds":         {},
-		"thinkingFormat":                 {},
-		"openRouterRouting":              {},
-		"vercelGatewayRouting":           {},
-		"supportsStrictMode":             {},
-		"preserveReasoningContent":       {},
-		"stripReasoningEffort":           {},
-		"chatTemplateKwargs":             {},
-		"enableThinkingField":            {},
-		"toolStream":                     {},
-		"stripSystemRole":                {},
+		"supportsStore":              {},
+		"supportsDeveloperRole":      {},
+		"supportsReasoningEffort":    {},
+		"supportsUsageInStreaming":   {},
+		"maxTokensField":             {},
+		"requiresToolResultName":     {},
+		"requiresAssistantAfterTool": {},
+		"requiresThinkingAsText":     {},
+		"requiresMistralToolIds":     {},
+		"thinkingFormat":             {},
+		"openRouterRouting":          {},
+		"vercelGatewayRouting":       {},
+		"supportsStrictMode":         {},
+		"preserveReasoningContent":   {},
+		"stripReasoningEffort":       {},
+		"chatTemplateKwargs":         {},
+		"enableThinkingField":        {},
+		"toolStream":                 {},
+		"stripSystemRole":            {},
 	},
 	ProtocolOpenAIResponses: {
 		"supportsStore":           {},
@@ -351,13 +361,13 @@ var compatFlagsByProtocol = map[string]map[string]struct{}{
 		"supportsTruncation":      {},
 	},
 	ProtocolAnthropic: {
-		"cacheControlFormat":        {},
-		"supportsExtendedThinking":  {},
-		"supportsInterleavedThink":  {},
-		"supportsPromptCaching":     {},
-		"supportsTokenEfficient":    {},
-		"anthropicBetaHeaders":      {},
-		"stripThinkingSignature":    {},
+		"cacheControlFormat":       {},
+		"supportsExtendedThinking": {},
+		"supportsInterleavedThink": {},
+		"supportsPromptCaching":    {},
+		"supportsTokenEfficient":   {},
+		"anthropicBetaHeaders":     {},
+		"stripThinkingSignature":   {},
 	},
 }
 
@@ -389,6 +399,17 @@ func ApplyCompatFlags(protocol string, flags map[string]any, body []byte) ([]byt
 	m, err := decodeJSONMap(body)
 	if err != nil {
 		return body, nil
+	}
+	if !applyCompatFlagsMap(protocol, flags, m) {
+		return body, nil
+	}
+	return json.Marshal(m)
+}
+
+// applyCompatFlagsMap applies per-provider compat_flags overrides directly to an already-decoded JSON map.
+func applyCompatFlagsMap(protocol string, flags map[string]any, m map[string]any) bool {
+	if len(flags) == 0 || m == nil {
+		return false
 	}
 	normProto := NormalizeProtocol(protocol)
 	changed := false
@@ -448,8 +469,5 @@ func ApplyCompatFlags(protocol string, flags map[string]any, body []byte) ([]byt
 		}
 	}
 
-	if !changed {
-		return body, nil
-	}
-	return json.Marshal(m)
+	return changed
 }

@@ -216,7 +216,7 @@ func TestMeetingsFullE2E_PG17(t *testing.T) {
 	t.Cleanup(func() { _ = meetingsMod.Stop(context.Background()) })
 	meetingsSvc := meetingsMod.Service()
 
-	r, _ := server.NewRouter(server.Dependencies{
+	r, _ := server.NewTestRouter(server.TestDeps{
 		Config:      config.Config{Port: "8080", DataDir: dir, PublicURL: "http://example.com"},
 		DBPool:      pool,
 		Store:       storage.NewPostgresStore(pool),

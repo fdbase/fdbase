@@ -328,12 +328,35 @@ func TestHostConformanceAuthDisabled(t *testing.T) {
 	}
 }
 
+func TestHostConformanceEmptyExtensionsDefaultPass(t *testing.T) {
+	opts := defaultMockHostOptions()
+	opts.extensionsPayload = map[string]any{"items": []any{}}
+	srv := startMockHost(t, opts)
+
+	var stdout, stderr bytes.Buffer
+	code := run(context.Background(), []string{
+		"host", "--url", srv.URL, "--token", opts.validToken, "--json",
+	}, cliEnv{stdout: &stdout, stderr: &stderr, httpClient: srv.Client()})
+	if code != exitPass {
+		t.Fatalf("expected exit 0 with default --min-extensions 0 and empty registry, got %d; stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+	}
+
+	var rep Report
+	if err := json.Unmarshal(stdout.Bytes(), &rep); err != nil {
+		t.Fatalf("decode report: %v", err)
+	}
+	if !rep.Passed {
+		t.Fatalf("expected passed report for empty registry under default --min-extensions 0, got %+v", rep)
+	}
+}
+
 func TestHostConformanceNegativeCases(t *testing.T) {
 	cases := []struct {
-		name        string
-		mutate      func(*mockHostOptions)
-		wantFailID  string
-		passToken   bool
+		name       string
+		mutate     func(*mockHostOptions)
+		wantFailID string
+		passToken  bool
+		extraArgs  []string
 	}{
 		{
 			name:       "healthz returns 503",
@@ -415,12 +438,13 @@ func TestHostConformanceNegativeCases(t *testing.T) {
 			passToken:  true,
 		},
 		{
-			name: "extensions registry returns empty list",
+			name: "extensions registry below --min-extensions threshold",
 			mutate: func(o *mockHostOptions) {
 				o.extensionsPayload = map[string]any{"items": []any{}}
 			},
 			wantFailID: "extensions.registry",
 			passToken:  true,
+			extraArgs:  []string{"--min-extensions", "1"},
 		},
 		{
 			name: "extensions registry contains invalid manifest",
@@ -473,6 +497,7 @@ func TestHostConformanceNegativeCases(t *testing.T) {
 			if tc.passToken {
 				args = append(args, "--token", opts.validToken)
 			}
+			args = append(args, tc.extraArgs...)
 
 			var stdout, stderr bytes.Buffer
 			code := run(context.Background(), args, cliEnv{
@@ -585,6 +610,61 @@ func TestManifestConformanceGoldAndSilver(t *testing.T) {
 	code = run(context.Background(), []string{"manifest", goldPath}, cliEnv{stdout: &stdout, stderr: &stderr})
 	if code != exitPass || !strings.Contains(stdout.String(), "Works with FDBase (Gold)") {
 		t.Fatalf("unexpected human table output (code=%d):\n%s", code, stdout.String())
+	}
+
+	// 3. Reverse WS channel plugin manifest with unified /api/v1/ext/channels/{slug}/ws endpoint -> Gold.
+	wsChannel := &extsdk.Manifest{
+		SchemaVersion: extsdk.SchemaVersionV1,
+		ID:            "fdbase.channel-telegram",
+		Slug:          "channel-telegram",
+		Version:       "0.3.0",
+		Name:          map[string]string{"en": "Telegram Channel Plugin", "zh-CN": "Telegram 通道插件"},
+		Description:   map[string]string{"en": "JSON-RPC 2.0 Reverse WS channel plugin.", "zh-CN": "JSON-RPC 2.0 Reverse WS 通道插件。"},
+		License:       "Apache-2.0",
+		Runtime: extsdk.RuntimeSpec{
+			Tier:        extsdk.TierSidecar,
+			Transport:   extsdk.TransportReverseWS,
+			Endpoint:    "ws://127.0.0.1:8080/api/v1/ext/channels/channel-telegram/ws",
+			Healthcheck: "/healthz",
+		},
+		ConfigSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"bot_token": map[string]any{"type": "string", "x-secret": true},
+			},
+		},
+		Contributes: extsdk.Contributes{
+			Channels: []extsdk.ChannelContribution{
+				{Driver: "telegram", SupportsButtons: true, MaxCallbackTokenBytes: 32},
+			},
+		},
+		Permissions: extsdk.Permissions{
+			RequiredRole: extsdk.RoleMember,
+			Scopes:       []string{"channel:send", "channel:receive"},
+		},
+	}
+	wsGoldPath := writeTempManifest(t, wsChannel)
+	stdout.Reset()
+	stderr.Reset()
+	if code := run(context.Background(), []string{"manifest", wsGoldPath, "--json"}, cliEnv{stdout: &stdout, stderr: &stderr}); code != exitPass {
+		t.Fatalf("expected exit 0 for Reverse WS channel Gold manifest, got %d; stdout=%s", code, stdout.String())
+	}
+	var wsGoldRep Report
+	if err := json.Unmarshal(stdout.Bytes(), &wsGoldRep); err != nil || wsGoldRep.Certification != TierGold {
+		t.Fatalf("expected Gold verdict for unified Reverse WS channel manifest, got %+v err=%v", wsGoldRep, err)
+	}
+
+	// Legacy /api/v1/channels/plugins/{slug}/ws endpoint should warn and cap at Silver.
+	wsChannel.Runtime.Endpoint = "ws://127.0.0.1:8080/api/v1/channels/plugins/channel-telegram/ws"
+	wsLegacyPath := writeTempManifest(t, wsChannel)
+	stdout.Reset()
+	stderr.Reset()
+	if code := run(context.Background(), []string{"manifest", wsLegacyPath, "--json"}, cliEnv{stdout: &stdout, stderr: &stderr}); code != exitPass {
+		t.Fatalf("expected exit 0 (Silver) for legacy endpoint manifest, got %d; stdout=%s", code, stdout.String())
+	}
+	var wsLegacyRep Report
+	if err := json.Unmarshal(stdout.Bytes(), &wsLegacyRep); err != nil || wsLegacyRep.Certification != TierSilver {
+		t.Fatalf("expected Silver verdict for legacy Reverse WS path, got %+v err=%v", wsLegacyRep, err)
 	}
 }
 

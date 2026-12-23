@@ -1,0 +1,269 @@
+package httpx
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"sync"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
+	"github.com/realchendahuang/fdbase/server/internal/core/auth"
+	"github.com/realchendahuang/fdbase/server/internal/core/channels"
+	"github.com/realchendahuang/fdbase/server/internal/core/conversations"
+	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
+	"github.com/realchendahuang/fdbase/server/internal/core/kb"
+	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
+	"github.com/realchendahuang/fdbase/server/internal/core/samples"
+	"github.com/realchendahuang/fdbase/server/internal/core/tables"
+	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
+	platformjobs "github.com/realchendahuang/fdbase/server/internal/platform/jobs"
+	"github.com/realchendahuang/fdbase/server/internal/storage"
+)
+
+// ErrorStatusMapper returns an HTTP status code (>0) for module-specific sentinel errors,
+// or 0 if the error is not recognized by this mapper.
+type ErrorStatusMapper func(err error) int
+
+var (
+	errMappersMu sync.RWMutex
+	errMappers   []ErrorStatusMapper
+)
+
+// RegisterErrorMapper registers a module-specific error-to-HTTP-status mapper.
+// Each internal/api/<module> package calls this from init() so httpx and internal/server
+// never need to import optional modules directly.
+func RegisterErrorMapper(fn ErrorStatusMapper) {
+	if fn == nil {
+		return
+	}
+	errMappersMu.Lock()
+	errMappers = append(errMappers, fn)
+	errMappersMu.Unlock()
+}
+
+// MapErrStatus maps core, platform, and registered module sentinel errors to HTTP status codes.
+func MapErrStatus(err error) int {
+	if err == nil {
+		return http.StatusOK
+	}
+	var ge *gateway.GatewayError
+	if errors.As(err, &ge) && ge != nil {
+		return ge.HTTPStatus()
+	}
+	switch {
+	case errors.Is(err, auth.ErrAlreadyInitialized):
+		return http.StatusGone
+	case errors.Is(err, auth.ErrInvalidCredentials),
+		errors.Is(err, auth.ErrUserDisabled),
+		errors.Is(err, auth.ErrUnauthorized),
+		errors.Is(err, auth.ErrInvalidChallenge),
+		errors.Is(err, auth.ErrOIDCInvalidToken),
+		errors.Is(err, gateway.ErrRunTokenInvalid),
+		errors.Is(err, gateway.ErrRunTokenExpired),
+		errors.Is(err, gateway.ErrRunTokenRevoked),
+		errors.Is(err, bridge.ErrInvalidSignature),
+		errors.Is(err, bridge.ErrTimestampOutOfWindow):
+		return http.StatusUnauthorized
+	case errors.Is(err, auth.ErrForbidden),
+		errors.Is(err, auth.ErrCSRFMismatch),
+		errors.Is(err, auth.ErrPasswordChangeRequired),
+		errors.Is(err, auth.ErrOIDCProviderDisabled),
+		errors.Is(err, auth.ErrOIDCProvisionDisabled),
+		errors.Is(err, gateway.ErrLocalOnlyViolation),
+		errors.Is(err, gateway.ErrSSRFBlocked),
+		errors.Is(err, conversations.ErrLocalOnlyViolation),
+		errors.Is(err, tables.ErrForbidden):
+		return http.StatusForbidden
+	case errors.Is(err, gateway.ErrQuotaExceeded):
+		return http.StatusPaymentRequired
+	case errors.Is(err, gateway.ErrPIIBlocked):
+		return http.StatusUnprocessableEntity
+	case errors.Is(err, gateway.ErrRateLimited),
+		errors.Is(err, auth.ErrRateLimited):
+		return http.StatusTooManyRequests
+	case errors.Is(err, conversations.ErrHITLTimeout):
+		return http.StatusGatewayTimeout
+	case errors.Is(err, storage.ErrNotFound),
+		errors.Is(err, os.ErrNotExist),
+		errors.Is(err, auth.ErrNotFound),
+		errors.Is(err, gateway.ErrNotFound),
+		errors.Is(err, gateway.ErrModelNotFound),
+		errors.Is(err, conversations.ErrNotFound),
+		errors.Is(err, kb.ErrSpaceNotFound),
+		errors.Is(err, kb.ErrFileNotFound),
+		errors.Is(err, kb.ErrUploadNotFound),
+		errors.Is(err, kb.ErrSheetNotFound),
+		errors.Is(err, tables.ErrNotFound),
+		errors.Is(err, approvals.ErrNotFound),
+		errors.Is(err, samples.ErrUnknownKit),
+		errors.Is(err, channels.ErrNotFound),
+		errors.Is(err, coreops.ErrNotFound),
+		errors.Is(err, platformjobs.ErrJobNotFound):
+		return http.StatusNotFound
+	case errors.Is(err, storage.ErrConflict),
+		errors.Is(err, auth.ErrConflict),
+		errors.Is(err, gateway.ErrConflict),
+		errors.Is(err, gateway.ErrSettingsConflict),
+		errors.Is(err, conversations.ErrConflict),
+		errors.Is(err, kb.ErrPathConflict),
+		errors.Is(err, tables.ErrConflict),
+		errors.Is(err, tables.ErrVersionConflict),
+		errors.Is(err, tables.ErrFieldHasDependents),
+		errors.Is(err, tables.ErrIndexLimitExceeded),
+		errors.Is(err, tables.ErrRecordLocked),
+		errors.Is(err, approvals.ErrAlreadyDecided),
+		errors.Is(err, approvals.ErrExpired),
+		errors.Is(err, channels.ErrConflict),
+		errors.Is(err, bridge.ErrDuplicateDelivery),
+		errors.Is(err, platformjobs.ErrNotDiscarded),
+		errors.Is(err, platformjobs.ErrDuplicateJob):
+		return http.StatusConflict
+	case errors.Is(err, kb.ErrDiskFull),
+		errors.Is(err, kb.ErrQuotaExceeded):
+		return http.StatusInsufficientStorage
+	case errors.Is(err, storage.ErrInvalid),
+		errors.Is(err, kb.ErrPathEscape),
+		errors.Is(err, kb.ErrIsDir),
+		errors.Is(err, kb.ErrTooLarge),
+		errors.Is(err, auth.ErrInvalidInput),
+		errors.Is(err, auth.ErrPasswordNotConfigured),
+		errors.Is(err, auth.ErrOIDCInvalidState),
+		errors.Is(err, gateway.ErrInvalid),
+		errors.Is(err, conversations.ErrInvalid),
+		errors.Is(err, kb.ErrInvalidPath),
+		errors.Is(err, kb.ErrInvalidSpaceSlug),
+		errors.Is(err, kb.ErrInvalidPartIndex),
+		errors.Is(err, kb.ErrInvalidInput),
+		errors.Is(err, kb.ErrUploadIncomplete),
+		errors.Is(err, kb.ErrUploadSizeMismatch),
+		errors.Is(err, kb.ErrPartTooLarge),
+		errors.Is(err, kb.ErrUnsupportedFormat),
+		errors.Is(err, kb.ErrUnsafeRefineryURL),
+		errors.Is(err, tables.ErrInvalid),
+		errors.Is(err, tables.ErrCellValueTooLarge),
+		errors.Is(err, tables.ErrCyclicFormula),
+		errors.Is(err, tables.ErrFormulaInvalid),
+		errors.Is(err, tables.ErrFormulaTooComplex),
+		errors.Is(err, approvals.ErrInvalidInput),
+		errors.Is(err, samples.ErrInvalidInput),
+		errors.Is(err, channels.ErrInvalidInput),
+		errors.Is(err, channels.ErrRiskAckRequired),
+		errors.Is(err, coreops.ErrInvalidInput),
+		errors.Is(err, platformjobs.ErrInvalidInput),
+		errors.Is(err, platformjobs.ErrInvalidChannel):
+		return http.StatusBadRequest
+	case errors.Is(err, kb.ErrExternalRefineryFailed):
+		return http.StatusBadGateway
+	case errors.Is(err, conversations.ErrAdmissionDenied),
+		errors.Is(err, auth.ErrOIDCVaultRequired),
+		errors.Is(err, channels.ErrVaultRequired),
+		errors.Is(err, coreops.ErrDatabaseRequired),
+		errors.Is(err, platformjobs.ErrNilPool),
+		errors.Is(err, platformjobs.ErrNilTx),
+		errors.Is(err, platformjobs.ErrPoolClosed):
+		return http.StatusServiceUnavailable
+	}
+
+	errMappersMu.RLock()
+	mappers := errMappers
+	errMappersMu.RUnlock()
+	for _, fn := range mappers {
+		if status := fn(err); status > 0 {
+			return status
+		}
+	}
+	return http.StatusInternalServerError
+}
+
+// gatewayStatusError implements huma.StatusError + huma.ContentTypeFilter so Huma serializes
+// gateway errors into the frozen JSON envelope {ok:false, code, message, params, detail}.
+type gatewayStatusError struct {
+	OK      bool           `json:"ok"`
+	Code    string         `json:"code"`
+	Message string         `json:"message"`
+	Params  map[string]any `json:"params,omitempty"`
+	Detail  string         `json:"detail,omitempty"`
+
+	status int
+}
+
+func (e *gatewayStatusError) GetStatus() int {
+	if e == nil || e.status <= 0 {
+		return http.StatusInternalServerError
+	}
+	return e.status
+}
+
+func (e *gatewayStatusError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return e.Message
+}
+
+func (e *gatewayStatusError) ContentType(_ string) string {
+	return "application/json"
+}
+
+func GatewayErrorToHuma(ge *gateway.GatewayError) error {
+	if ge == nil {
+		return nil
+	}
+	return &gatewayStatusError{
+		OK:      false,
+		Code:    ge.Code,
+		Message: ge.Message,
+		Params:  ge.Params,
+		Detail:  ge.Detail,
+		status:  ge.HTTPStatus(),
+	}
+}
+
+func MapErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	var ge *gateway.GatewayError
+	if errors.As(err, &ge) && ge != nil {
+		return GatewayErrorToHuma(ge)
+	}
+	status := MapErrStatus(err)
+	return huma.NewError(status, err.Error())
+}
+
+func MapGatewayErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	if ge, ok := gateway.AsGatewayError(err); ok {
+		return GatewayErrorToHuma(ge)
+	}
+	return MapErr(err)
+}
+
+func WriteRawErr(w http.ResponseWriter, err error) {
+	status := MapErrStatus(err)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+}
+
+func WriteHumaOrPlainErr(w http.ResponseWriter, err error) {
+	var se huma.StatusError
+	status := http.StatusInternalServerError
+	if errors.As(err, &se) {
+		status = se.GetStatus()
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+}
+
+func WriteJSONStatusError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg, "detail": msg})
+}

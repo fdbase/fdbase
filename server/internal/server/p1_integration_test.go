@@ -186,7 +186,7 @@ func setupP1TestEnv(t *testing.T, extRefinery *kb.ExternalRefineryClient, asrCli
 		DataDir:   dataDir,
 		PublicURL: "http://127.0.0.1",
 	}
-	router, _ := server.NewRouter(server.Dependencies{
+	router, _ := server.NewTestRouter(server.TestDeps{
 		Config:      cfg,
 		Store:       pgStore,
 		Auth:        authSvc,

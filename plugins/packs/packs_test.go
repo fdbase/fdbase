@@ -600,8 +600,20 @@ func TestAllNineOfficialManifests_ExtSDKGoldBaseline(t *testing.T) {
 			if m.Description["en"] == "" || m.Description["zh-CN"] == "" {
 				t.Fatalf("manifest %s missing bilingual en + zh-CN description", m.ID)
 			}
-			if m.Runtime.Tier == extsdk.TierSidecar && m.Runtime.Healthcheck == "" {
-				t.Fatalf("sidecar manifest %s missing runtime.healthcheck", m.ID)
+			if m.Version != "0.3.0" {
+				t.Fatalf("manifest %s expected version 0.3.0, got %q", m.ID, m.Version)
+			}
+			if m.Runtime.Tier == extsdk.TierSidecar {
+				if m.Runtime.Healthcheck == "" {
+					t.Fatalf("sidecar manifest %s missing runtime.healthcheck", m.ID)
+				}
+				if m.Runtime.Transport != extsdk.TransportReverseWS {
+					t.Fatalf("sidecar manifest %s expected transport reverse_ws, got %q", m.ID, m.Runtime.Transport)
+				}
+				expectedEndpoint := "ws://127.0.0.1:8080/api/v1/ext/channels/" + m.Slug + "/ws"
+				if m.Runtime.Endpoint != expectedEndpoint {
+					t.Fatalf("sidecar manifest %s expected endpoint %q, got %q", m.ID, expectedEndpoint, m.Runtime.Endpoint)
+				}
 			}
 			for _, ch := range m.Contributes.Channels {
 				if ch.Unofficial {

@@ -100,7 +100,7 @@ func TestFabricCatalogPasteDraftProbeDiscoverAndStaticIcons(t *testing.T) {
 	)
 	_ = reg.Register(stubFabricRunner{engine: "pi", supportsLocalOnly: true})
 
-	r, _ := server.NewRouter(server.Dependencies{
+	r, _ := server.NewTestRouter(server.TestDeps{
 		Config:         config.Config{Port: "18080", DataDir: dir, WebDistDir: distDir},
 		RunnerRegistry: reg,
 		LocalModelProbe: func(context.Context) []conversations.RemoteLocalModel {
@@ -440,7 +440,7 @@ func TestFabricFullStackPG17_GatewayOptimisticLockAliasDeleteRuntimesAndReverseW
 	}))
 	defer mockUpstream.Close()
 
-	router, _ := server.NewRouter(server.Dependencies{
+	router, _ := server.NewTestRouter(server.TestDeps{
 		Config:         config.Config{Port: "18080", DataDir: dir},
 		DBPool:         pool,
 		Store:          storage.NewPostgresStore(pool),

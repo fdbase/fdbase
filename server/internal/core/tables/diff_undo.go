@@ -34,7 +34,11 @@ func (s *Store) ProposeUpsertBatch(
 		return BatchProposal{}, err
 	}
 
-	sortedComputed, programs, err := s.formula.ValidateAndSortComputedFields(schema.Fields)
+	sortedComputed, programs, err := s.formula.ValidateAndSortComputedFieldsCached(
+		schema.Table.ID,
+		ComputeSchemaVersion(schema.Fields),
+		schema.Fields,
+	)
 	if err != nil {
 		return BatchProposal{}, err
 	}

@@ -654,6 +654,7 @@ func (s *Store) AddField(ctx context.Context, tableID string, in AddFieldInput) 
 	if err := tx.Commit(ctx); err != nil {
 		return Field{}, fmt.Errorf("commit add field tx: %w", err)
 	}
+	s.formula.InvalidateTable(tableID)
 	if IsComputedFieldType(newField.Type) {
 		_, _ = s.RecalculateTable(ctx, tableID)
 	}
@@ -936,6 +937,7 @@ func (s *Store) UpdateField(ctx context.Context, tableID, fieldID string, in Upd
 	if err := tx.Commit(ctx); err != nil {
 		return Field{}, fmt.Errorf("commit update field tx: %w", err)
 	}
+	s.formula.InvalidateTable(tableID)
 	if IsComputedFieldType(out.Type) || IsComputedFieldType(curr.Type) {
 		_, _ = s.RecalculateTable(ctx, tableID)
 	}
@@ -985,6 +987,7 @@ func (s *Store) DeleteField(ctx context.Context, tableID, fieldID string, force 
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("%w: field %s", ErrNotFound, fieldID)
 	}
+	s.formula.InvalidateTable(tableID)
 	return nil
 }
 

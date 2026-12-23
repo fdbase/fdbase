@@ -51,34 +51,6 @@ const (
 	MinERPTimeout      = 100
 	MaxERPTimeout      = 60000
 
-	// Compute node kinds, runtime drivers, and statuses.
-	NodeKindEmbedded      = "embedded"
-	NodeKindServer        = "server"
-	NodeKindDesktopLocal = "desktop_local"
-	NodeKindRemoteGPU     = "remote_gpu"
-	NodeKindK8s           = "k8s"
-
-	RuntimeDriverProcess = "process"
-	RuntimeDriverDocker  = "docker"
-	RuntimeDriverPodman  = "podman"
-	RuntimeDriverRunsc   = "runsc"
-	RuntimeDriverK8s     = "k8s"
-
-	NodeStatusOnline   = "online"
-	NodeStatusDraining = "draining"
-	NodeStatusOffline  = "offline"
-
-	// Compute node transport modes matching 0002_mod_dev_studio_fabric.sql CHECK constraint.
-	NodeTransportHeartbeatOnly = "heartbeat_only"
-	NodeTransportReverseWS     = "reverse_ws"
-	NodeTransportNetmeshHTTP   = "netmesh_http"
-
-	// NodeTokenPrefix is the canonical prefix for per-node authentication tokens (`fdbnode_...`).
-	NodeTokenPrefix = "fdbnode_"
-
-	// DefaultComputeLeaseTTL is the default heartbeat lease duration for compute nodes.
-	DefaultComputeLeaseTTL = 30 * time.Second
-
 	// DefaultAppPGConnLimit and DefaultAppPGStmtTimeoutSec are safe defaults for isolated PG roles.
 	DefaultAppPGConnLimit      = 10
 	DefaultAppPGStmtTimeoutSec = 30
@@ -253,55 +225,6 @@ type ERPQueryResult struct {
 	DurationMS       int64            `json:"duration_ms"`
 }
 
-// InstalledAgentInfo describes a compliant BYOS/BYOK CLI agent discovered on a compute node.
-type InstalledAgentInfo struct {
-	ID           string   `json:"id"`
-	DisplayName  string   `json:"display_name,omitempty"`
-	Binary       string   `json:"binary,omitempty"`
-	Available    bool     `json:"available"`
-	Version      string   `json:"version,omitempty"`
-	Protocol     string   `json:"protocol,omitempty"`
-	AuthReady    bool     `json:"auth_ready"`
-	Capabilities []string `json:"capabilities,omitempty"`
-}
-
-// LocalModelServerInfo describes a loopback inference engine (Ollama / LM Studio / MLX / vLLM)
-// reported by a compute node.
-type LocalModelServerInfo struct {
-	Engine    string   `json:"engine"`
-	BaseURL   string   `json:"base_url,omitempty"`
-	ProbeURL  string   `json:"probe_url,omitempty"`
-	Protocol  string   `json:"protocol,omitempty"`
-	Status    string   `json:"status"`
-	LatencyMs int64    `json:"latency_ms,omitempty"`
-	Models    []string `json:"models"`
-}
-
-// ComputeNode represents a registered heterogeneous compute node in `compute_nodes`.
-type ComputeNode struct {
-	ID              string                 `json:"id"`
-	OrgID           string                 `json:"org_id"`
-	OwnerUserID     string                 `json:"owner_user_id,omitempty"`
-	Slug            string                 `json:"slug"`
-	Name            string                 `json:"name"`
-	Kind            string                 `json:"kind"`
-	RuntimeDriver   string                 `json:"runtime_driver"`
-	Transport       string                 `json:"transport"`
-	HasNodeToken    bool                   `json:"has_node_token"`
-	Labels          map[string]any         `json:"labels"`
-	Capabilities    map[string]any         `json:"capabilities"`
-	InstalledAgents []InstalledAgentInfo   `json:"installed_agents"`
-	LocalModels     []LocalModelServerInfo `json:"local_models"`
-	MaxSlots        int                    `json:"max_slots"`
-	ActiveSlots     int                    `json:"active_slots"`
-	EndpointURL     string                 `json:"endpoint_url,omitempty"`
-	Status          string                 `json:"status"`
-	LeaseExpiresAt  time.Time              `json:"lease_expires_at"`
-	LastHeartbeatAt time.Time              `json:"last_heartbeat_at"`
-	CreatedAt       time.Time              `json:"created_at"`
-	UpdatedAt       time.Time              `json:"updated_at"`
-}
-
 // IsValidAppKind checks whether kind is a supported apps.kind value.
 func IsValidAppKind(kind string) bool {
 	switch kind {
@@ -336,46 +259,6 @@ func IsValidDevWorkKind(kind string) bool {
 func IsValidDevWorkStatus(status string) bool {
 	switch status {
 	case DevWorkStatusDraft, DevWorkStatusTesting, DevWorkStatusPendingReview, DevWorkStatusPublished, DevWorkStatusArchived:
-		return true
-	default:
-		return false
-	}
-}
-
-// IsValidNodeKind checks whether kind is a supported compute_nodes.kind value.
-func IsValidNodeKind(kind string) bool {
-	switch kind {
-	case NodeKindEmbedded, NodeKindServer, NodeKindDesktopLocal, NodeKindRemoteGPU, NodeKindK8s:
-		return true
-	default:
-		return false
-	}
-}
-
-// IsValidRuntimeDriver checks whether driver is a supported compute_nodes.runtime_driver value.
-func IsValidRuntimeDriver(driver string) bool {
-	switch driver {
-	case RuntimeDriverProcess, RuntimeDriverDocker, RuntimeDriverPodman, RuntimeDriverRunsc, RuntimeDriverK8s:
-		return true
-	default:
-		return false
-	}
-}
-
-// IsValidNodeStatus checks whether status is a supported compute_nodes.status value.
-func IsValidNodeStatus(status string) bool {
-	switch status {
-	case NodeStatusOnline, NodeStatusDraining, NodeStatusOffline:
-		return true
-	default:
-		return false
-	}
-}
-
-// IsValidNodeTransport checks whether transport is a supported compute_nodes.transport value.
-func IsValidNodeTransport(transport string) bool {
-	switch transport {
-	case NodeTransportHeartbeatOnly, NodeTransportReverseWS, NodeTransportNetmeshHTTP:
 		return true
 	default:
 		return false

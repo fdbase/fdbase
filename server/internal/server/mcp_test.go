@@ -27,7 +27,7 @@ import (
 )
 
 func TestMCP_InitializeToolsListAndNotification(t *testing.T) {
-	handler, _ := server.NewRouter(server.Dependencies{})
+	handler, _ := server.NewTestRouter(server.TestDeps{})
 
 	// 1. initialize -> returns protocolVersion + Mcp-Session-Id
 	initBody := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","clientInfo":{"name":"test"}}}`
@@ -210,7 +210,7 @@ func TestMCP_SensitiveStripAndPendingApproval_PG17(t *testing.T) {
 		t.Fatalf("seed record: %v", err)
 	}
 
-	handler, _ := server.NewRouter(server.Dependencies{
+	handler, _ := server.NewTestRouter(server.TestDeps{
 		Auth:      authSvc,
 		Store:     store,
 		Tables:    tblStore,

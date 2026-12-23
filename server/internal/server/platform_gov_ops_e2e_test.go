@@ -123,7 +123,7 @@ func TestPlatformGovOpsE2E(t *testing.T) {
 		t.Fatalf("devstudio.NewService: %v", err)
 	}
 
-	router, _ := server.NewRouter(server.Dependencies{
+	router, _ := server.NewTestRouter(server.TestDeps{
 		Config:     config.Config{Port: "8080", DataDir: dir, PublicURL: "http://example.com"},
 		DBPool:     pool,
 		Store:      storage.NewPostgresStore(pool),

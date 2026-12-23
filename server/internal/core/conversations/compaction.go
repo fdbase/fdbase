@@ -4,7 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"unicode"
+
+	"github.com/realchendahuang/fdbase/server/internal/platform/textutil"
 )
 
 const (
@@ -32,31 +33,9 @@ type CompactionOutcome struct {
 }
 
 // EstimateTokens computes a fast, deterministic token estimate supporting both
-// CJK scripts (~1.5 runes/token) and ASCII/Latin text (~4 bytes/token).
+// CJK scripts and ASCII/Latin text, delegating to internal/platform/textutil.EstimateTokens.
 func EstimateTokens(text string) int {
-	if text == "" {
-		return 0
-	}
-	var cjkRunes, otherRunes int
-	for _, r := range text {
-		if isCJKRune(r) {
-			cjkRunes++
-		} else {
-			otherRunes++
-		}
-	}
-	tokens := (cjkRunes*2+2)/3 + (otherRunes+3)/4
-	if tokens < 1 {
-		tokens = 1
-	}
-	return tokens
-}
-
-func isCJKRune(r rune) bool {
-	return unicode.Is(unicode.Han, r) ||
-		unicode.Is(unicode.Hiragana, r) ||
-		unicode.Is(unicode.Katakana, r) ||
-		unicode.Is(unicode.Hangul, r)
+	return textutil.EstimateTokens(text)
 }
 
 // ResolveContextBudgetTokens resolves the active token budget in precedence order:

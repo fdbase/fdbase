@@ -217,6 +217,17 @@ export interface DesktopDeepLinkPayload {
   uri?: string;
 }
 
+type AudioMode = "mic" | "system_and_mic";
+
+export interface DesktopRecordingLevelFrame {
+  sessionId: string;
+  rmsLinear: number;
+  rmsDbfs: number;
+  peakLinear: number;
+  speechDetected: boolean;
+  tccPermissionSuspected: boolean;
+}
+
 export interface DesktopSpooledAudioEntry {
   id: string;
   serverId: string;
@@ -226,7 +237,7 @@ export interface DesktopSpooledAudioEntry {
   filename: string;
   sizeBytes: number;
   durationMs?: number;
-  captureMode: "mic" | "system_and_mic";
+  captureMode: AudioMode;
   createdAt: string;
 }
 
@@ -279,15 +290,23 @@ export interface FDBaseDesktopBridge {
     cacheDir: string;
   }>;
   clearFileCache?: () => Promise<{ ok: boolean; clearedFiles: number; freedBytes: number }>;
-  spoolMeetingAudio?: (i: {
-    id?: string;
-    title: string;
+  getAudioDevices?: () => Promise<readonly { id: string; name: string; kind: string }[]>;
+  startNativeRecording?: (i?: {
+    title?: string;
     spaceSlug?: string;
-    mimeType: string;
-    audioBase64: string;
-    durationMs?: number;
-    captureMode?: "mic" | "system_and_mic";
-  }) => Promise<DesktopSpooledAudioEntry>;
+    deviceName?: string;
+    captureMode?: AudioMode;
+    encodeFlac?: boolean;
+  }) => Promise<{ active: boolean; sessionId?: string; tccPermissionSuspected: boolean }>;
+  stopNativeRecording?: () => Promise<{
+    sessionId: string;
+    wavPath: string;
+    flacPath?: string;
+    durationMs: number;
+    sizeBytes: number;
+    tccPermissionSuspected: boolean;
+  }>;
+  onRecordingLevel?: (fn: (f: DesktopRecordingLevelFrame) => void) => Unsub;
   listSpooledAudio?: () => Promise<readonly DesktopSpooledAudioEntry[]>;
   retrySpooledAudio?: (
     id: string,

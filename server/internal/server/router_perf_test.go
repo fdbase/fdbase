@@ -29,7 +29,7 @@ func TestRouterHTTPPerf_CompressionAndImmutableAssets(t *testing.T) {
 		t.Fatalf("write js asset: %v", err)
 	}
 
-	router, _ := NewRouter(Dependencies{
+	router, _ := NewTestRouter(TestDeps{
 		Config: config.Config{WebDistDir: distDir},
 	})
 

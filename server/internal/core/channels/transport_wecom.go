@@ -74,12 +74,6 @@ func (t *HTTPWeComTransport) InvalidateToken() {
 	t.tokenMu.Unlock()
 }
 
-// Connect blocks until ctx is canceled (HTTP callback / outbound mode).
-func (t *HTTPWeComTransport) Connect(ctx context.Context, _ func(ctx context.Context, raw []byte)) error {
-	<-ctx.Done()
-	return ctx.Err()
-}
-
 func (t *HTTPWeComTransport) apiURL(subpath string) string {
 	base := strings.TrimRight(strings.TrimSpace(t.cfg.APIBaseURL), "/")
 	if base == "" {

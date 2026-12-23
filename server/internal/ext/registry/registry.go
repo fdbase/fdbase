@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,59 +23,42 @@ var (
 	ErrNotFound = errors.New("extension not found")
 )
 
-// EntrySnapshot is a concurrency-safe read-only view of a registered extension.
-type EntrySnapshot struct {
-	Slug         string              `json:"slug"`
-	ID           string              `json:"id"`
-	Version      string              `json:"version"`
-	Tier         extsdk.RuntimeTier  `json:"tier"`
-	Slots        []extsdk.SlotType   `json:"slots"`
-	Manifest     *extsdk.Manifest    `json:"manifest"`
-	Health       extsdk.HealthStatus `json:"health"`
-	RegisteredAt time.Time           `json:"registered_at"`
-}
+// HealthProbe dynamically queries the live health status of a standalone plugin
+// (for example, invoking ReverseWSHub.CheckHealth for a sidecar channel plugin).
+type HealthProbe func(ctx context.Context) extsdk.HealthStatus
 
-// RegisteredStorage binds a storage contribution to its owning extension.
-type RegisteredStorage struct {
-	Slug         string
-	Contribution extsdk.StorageContribution
-	Extension    extsdk.Extension
-	Impl         extsdk.StorageExtension // nil if declarative/non-Go-impl
+// EntrySnapshot is a concurrency-safe read-only view of a registered plugin/extension.
+type EntrySnapshot struct {
+	Slug         string               `json:"slug"`
+	ID           string               `json:"id"`
+	Version      string               `json:"version"`
+	Tier         extsdk.RuntimeTier   `json:"tier"`
+	Transport    extsdk.TransportType `json:"transport,omitempty"`
+	External     bool                 `json:"external"`
+	Slots        []extsdk.SlotType    `json:"slots"`
+	Manifest     *extsdk.Manifest     `json:"manifest"`
+	Health       extsdk.HealthStatus  `json:"health"`
+	RegisteredAt time.Time            `json:"registered_at"`
 }
 
 // RegisteredSource binds a knowledge source contribution to its owning extension.
 type RegisteredSource struct {
 	Slug         string
 	Contribution extsdk.SourceContribution
-	Extension    extsdk.Extension
-	Impl         extsdk.SourceExtension
+	Extension    extsdk.Extension       // nil for manifest-only external plugins
+	Impl         extsdk.SourceExtension // nil if non-Go external plugin
 }
 
-// RegisteredOperator binds an operator contribution to its owning extension.
-type RegisteredOperator struct {
-	Slug         string
-	Contribution extsdk.OperatorContribution
-	Extension    extsdk.Extension
-	Impl         extsdk.OperatorExtension
-}
-
-// RegisteredChannel binds a channel contribution to its owning extension.
+// RegisteredChannel binds a channel contribution to its owning plugin.
 type RegisteredChannel struct {
 	Slug         string
+	Transport    extsdk.TransportType
 	Contribution extsdk.ChannelContribution
 	Extension    extsdk.Extension
 	Impl         extsdk.ChannelExtension
 }
 
-// RegisteredHarness binds an agent harness contribution to its owning extension.
-type RegisteredHarness struct {
-	Slug         string
-	Contribution extsdk.HarnessContribution
-	Extension    extsdk.Extension
-	Impl         extsdk.HarnessExtension
-}
-
-// RegisteredTool binds a tool/MCP/skill contribution to its owning extension.
+// RegisteredTool binds a tool/MCP/skill contribution to its owning plugin.
 type RegisteredTool struct {
 	Slug         string
 	Contribution extsdk.ToolContribution
@@ -115,11 +99,14 @@ type EventSubscriber struct {
 type entry struct {
 	manifest     *extsdk.Manifest
 	ext          extsdk.Extension
+	probe        HealthProbe
 	health       extsdk.HealthStatus
 	registeredAt time.Time
 }
 
-// Registry is a concurrency-safe 8-slot extension registry and lifecycle health tracker.
+// Registry is a concurrency-safe manifest, capability-slot, and lifecycle health registry
+// focused on the standalone FDBase plugin ecosystem (sidecar, container, and declarative packs),
+// while retaining compatibility with Go extsdk.Extension registrations.
 type Registry struct {
 	mu              sync.RWMutex
 	bySlug          map[string]*entry
@@ -127,7 +114,7 @@ type Registry struct {
 	sourceProviders map[string]string // provider -> slug
 }
 
-// New creates an empty 8-slot Registry.
+// New creates an empty Registry.
 func New() *Registry {
 	return &Registry{
 		bySlug:          make(map[string]*entry),
@@ -136,13 +123,29 @@ func New() *Registry {
 	}
 }
 
-// Register validates and registers an Extension across all slots it declares.
+// RegisterManifest validates and registers a standalone external plugin (sidecar, container,
+// or declarative pack) directly from its fdbase-extension.json manifest without requiring an
+// in-process Go extsdk.Extension wrapper.
+func (r *Registry) RegisterManifest(manifest *extsdk.Manifest, probe HealthProbe) error {
+	return r.registerEntry(manifest, nil, probe, false)
+}
+
+// UpsertManifest registers a standalone plugin manifest or atomically replaces an existing
+// registration with the same slug (e.g., when a Reverse WS sidecar reconnects with a new version).
+func (r *Registry) UpsertManifest(manifest *extsdk.Manifest, probe HealthProbe) error {
+	return r.registerEntry(manifest, nil, probe, true)
+}
+
+// Register validates and registers a Go extsdk.Extension across all slots declared in its manifest.
 // Duplicate slugs, IDs, or source providers are rejected atomically.
 func (r *Registry) Register(ext extsdk.Extension) error {
 	if ext == nil {
 		return errors.New("cannot register nil extension")
 	}
-	m := ext.Manifest()
+	return r.registerEntry(ext.Manifest(), ext, nil, false)
+}
+
+func (r *Registry) registerEntry(m *extsdk.Manifest, ext extsdk.Extension, probe HealthProbe, replace bool) error {
 	if m == nil {
 		return errors.New("extension manifest is nil")
 	}
@@ -153,15 +156,25 @@ func (r *Registry) Register(ext extsdk.Extension) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if _, exists := r.bySlug[m.Slug]; exists {
+	prev, exists := r.bySlug[m.Slug]
+	if exists && !replace {
 		return fmt.Errorf("%w: %q", ErrDuplicateSlug, m.Slug)
 	}
-	if existingSlug, exists := r.byID[m.ID]; exists {
+	if existingSlug, idExists := r.byID[m.ID]; idExists && (!replace || existingSlug != m.Slug) {
 		return fmt.Errorf("%w: %q (owned by %q)", ErrDuplicateID, m.ID, existingSlug)
 	}
 	for _, src := range m.Contributes.Sources {
-		if owner, exists := r.sourceProviders[src.Provider]; exists {
+		if owner, provExists := r.sourceProviders[src.Provider]; provExists && (!replace || owner != m.Slug) {
 			return fmt.Errorf("%w: %q (owned by %q)", ErrDuplicateSourceProvider, src.Provider, owner)
+		}
+	}
+
+	if exists && replace {
+		delete(r.byID, prev.manifest.ID)
+		for _, src := range prev.manifest.Contributes.Sources {
+			if r.sourceProviders[src.Provider] == m.Slug {
+				delete(r.sourceProviders, src.Provider)
+			}
 		}
 	}
 
@@ -169,6 +182,7 @@ func (r *Registry) Register(ext extsdk.Extension) error {
 	r.bySlug[m.Slug] = &entry{
 		manifest: m,
 		ext:      ext,
+		probe:    probe,
 		health: extsdk.HealthStatus{
 			Healthy:   true,
 			State:     "registered",
@@ -183,7 +197,7 @@ func (r *Registry) Register(ext extsdk.Extension) error {
 	return nil
 }
 
-// Unregister removes an extension by slug from the registry and all slot indices.
+// Unregister removes a plugin/extension by slug from the registry and all slot indices.
 func (r *Registry) Unregister(slug string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -202,7 +216,7 @@ func (r *Registry) Unregister(slug string) error {
 	return nil
 }
 
-// Get returns a snapshot and the Extension handle for the given slug.
+// Get returns a snapshot and the optional Go Extension handle (nil for manifest-registered external plugins).
 func (r *Registry) Get(slug string) (EntrySnapshot, extsdk.Extension, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -214,7 +228,7 @@ func (r *Registry) Get(slug string) (EntrySnapshot, extsdk.Extension, bool) {
 	return snapshotOf(e), e.ext, true
 }
 
-// List returns snapshots of all registered extensions sorted deterministically by slug.
+// List returns snapshots of all registered entries sorted deterministically by slug.
 func (r *Registry) List() []EntrySnapshot {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -223,13 +237,43 @@ func (r *Registry) List() []EntrySnapshot {
 	for _, e := range r.bySlug {
 		out = append(out, snapshotOf(e))
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].Slug < out[j].Slug
-	})
+	sortSnapshots(out)
 	return out
 }
 
-// BySlot returns snapshots of all extensions contributing to the requested orthogonal slot.
+// ListExternal returns snapshots of standalone external plugins (sidecar, container, declarative),
+// excluding in-process builtin modules.
+func (r *Registry) ListExternal() []EntrySnapshot {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	out := make([]EntrySnapshot, 0, len(r.bySlug))
+	for _, e := range r.bySlug {
+		if e.manifest.Runtime.Tier == extsdk.TierInProcess {
+			continue
+		}
+		out = append(out, snapshotOf(e))
+	}
+	sortSnapshots(out)
+	return out
+}
+
+// ListByTier returns snapshots of all entries matching the requested RuntimeTier.
+func (r *Registry) ListByTier(tier extsdk.RuntimeTier) []EntrySnapshot {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	var out []EntrySnapshot
+	for _, e := range r.bySlug {
+		if e.manifest.Runtime.Tier == tier {
+			out = append(out, snapshotOf(e))
+		}
+	}
+	sortSnapshots(out)
+	return out
+}
+
+// BySlot returns snapshots of all registered entries contributing to the requested orthogonal slot.
 func (r *Registry) BySlot(slot extsdk.SlotType) []EntrySnapshot {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -243,25 +287,7 @@ func (r *Registry) BySlot(slot extsdk.SlotType) []EntrySnapshot {
 			}
 		}
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].Slug < out[j].Slug
-	})
-	return out
-}
-
-// Storages returns all contributions in the "storage" slot.
-func (r *Registry) Storages() []RegisteredStorage {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	var out []RegisteredStorage
-	for _, slug := range r.sortedSlugsLocked() {
-		e := r.bySlug[slug]
-		impl, _ := e.ext.(extsdk.StorageExtension)
-		for _, c := range e.manifest.Contributes.Storages {
-			out = append(out, RegisteredStorage{Slug: slug, Contribution: c, Extension: e.ext, Impl: impl})
-		}
-	}
+	sortSnapshots(out)
 	return out
 }
 
@@ -303,22 +329,6 @@ func (r *Registry) SourceByProvider(provider string) (RegisteredSource, bool) {
 	return RegisteredSource{}, false
 }
 
-// Operators returns all contributions in the "operator" slot.
-func (r *Registry) Operators() []RegisteredOperator {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	var out []RegisteredOperator
-	for _, slug := range r.sortedSlugsLocked() {
-		e := r.bySlug[slug]
-		impl, _ := e.ext.(extsdk.OperatorExtension)
-		for _, c := range e.manifest.Contributes.Operators {
-			out = append(out, RegisteredOperator{Slug: slug, Contribution: c, Extension: e.ext, Impl: impl})
-		}
-	}
-	return out
-}
-
 // Channels returns all contributions in the "channel" slot.
 func (r *Registry) Channels() []RegisteredChannel {
 	r.mu.RLock()
@@ -329,26 +339,43 @@ func (r *Registry) Channels() []RegisteredChannel {
 		e := r.bySlug[slug]
 		impl, _ := e.ext.(extsdk.ChannelExtension)
 		for _, c := range e.manifest.Contributes.Channels {
-			out = append(out, RegisteredChannel{Slug: slug, Contribution: c, Extension: e.ext, Impl: impl})
+			out = append(out, RegisteredChannel{
+				Slug:         slug,
+				Transport:    e.manifest.Runtime.Transport,
+				Contribution: c,
+				Extension:    e.ext,
+				Impl:         impl,
+			})
 		}
 	}
 	return out
 }
 
-// Harnesses returns all contributions in the "harness" slot.
-func (r *Registry) Harnesses() []RegisteredHarness {
+// ChannelByDriver finds the first registered channel contribution matching driver (case-insensitive).
+func (r *Registry) ChannelByDriver(driver string) (RegisteredChannel, bool) {
+	driver = strings.TrimSpace(driver)
+	if driver == "" {
+		return RegisteredChannel{}, false
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	var out []RegisteredHarness
 	for _, slug := range r.sortedSlugsLocked() {
 		e := r.bySlug[slug]
-		impl, _ := e.ext.(extsdk.HarnessExtension)
-		for _, c := range e.manifest.Contributes.Harnesses {
-			out = append(out, RegisteredHarness{Slug: slug, Contribution: c, Extension: e.ext, Impl: impl})
+		impl, _ := e.ext.(extsdk.ChannelExtension)
+		for _, c := range e.manifest.Contributes.Channels {
+			if strings.EqualFold(c.Driver, driver) {
+				return RegisteredChannel{
+					Slug:         slug,
+					Transport:    e.manifest.Runtime.Transport,
+					Contribution: c,
+					Extension:    e.ext,
+					Impl:         impl,
+				}, true
+			}
 		}
 	}
-	return out
+	return RegisteredChannel{}, false
 }
 
 // Tools returns all contributions in the "tool" slot.
@@ -483,8 +510,8 @@ func (r *Registry) SubscribersForEvent(eventType string) []EventSubscriber {
 	return out
 }
 
-// CheckHealth probes an extension's Health(ctx) without holding the registry lock during the probe,
-// then stores and returns the latest HealthStatus.
+// CheckHealth probes an extension's HealthProbe (for standalone plugins) or ext.Health(ctx)
+// without holding the registry lock during the probe, then stores and returns the latest HealthStatus.
 func (r *Registry) CheckHealth(ctx context.Context, slug string) (extsdk.HealthStatus, error) {
 	r.mu.RLock()
 	e, ok := r.bySlug[slug]
@@ -492,23 +519,22 @@ func (r *Registry) CheckHealth(ctx context.Context, slug string) (extsdk.HealthS
 		r.mu.RUnlock()
 		return extsdk.HealthStatus{}, fmt.Errorf("%w: %q", ErrNotFound, slug)
 	}
+	probe := e.probe
 	ext := e.ext
+	cached := e.health
 	r.mu.RUnlock()
 
-	status := ext.Health(ctx)
-	if status.CheckedAt.IsZero() {
-		status.CheckedAt = time.Now().UTC()
-	}
+	status := probeEntryHealth(ctx, probe, ext, cached)
 
 	r.mu.Lock()
-	if current, exists := r.bySlug[slug]; exists && current.ext == ext {
+	if current, exists := r.bySlug[slug]; exists && current == e {
 		current.health = status
 	}
 	r.mu.Unlock()
 	return status, nil
 }
 
-// SetHealth updates the tracked health status for an extension (e.g., from sidecar heartbeats).
+// SetHealth updates the tracked health status for an extension (e.g., from Reverse WS heartbeats).
 func (r *Registry) SetHealth(slug string, status extsdk.HealthStatus) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -526,25 +552,28 @@ func (r *Registry) SetHealth(slug string, status extsdk.HealthStatus) error {
 
 // CheckAllHealth probes every registered extension and returns a slug -> HealthStatus map.
 func (r *Registry) CheckAllHealth(ctx context.Context) map[string]extsdk.HealthStatus {
+	type target struct {
+		ref    *entry
+		probe  HealthProbe
+		ext    extsdk.Extension
+		cached extsdk.HealthStatus
+	}
+
 	r.mu.RLock()
-	targets := make(map[string]extsdk.Extension, len(r.bySlug))
+	targets := make(map[string]target, len(r.bySlug))
 	for slug, e := range r.bySlug {
-		targets[slug] = e.ext
+		targets[slug] = target{ref: e, probe: e.probe, ext: e.ext, cached: e.health}
 	}
 	r.mu.RUnlock()
 
 	results := make(map[string]extsdk.HealthStatus, len(targets))
-	for slug, ext := range targets {
-		status := ext.Health(ctx)
-		if status.CheckedAt.IsZero() {
-			status.CheckedAt = time.Now().UTC()
-		}
-		results[slug] = status
+	for slug, t := range targets {
+		results[slug] = probeEntryHealth(ctx, t.probe, t.ext, t.cached)
 	}
 
 	r.mu.Lock()
 	for slug, status := range results {
-		if current, ok := r.bySlug[slug]; ok && current.ext == targets[slug] {
+		if current, ok := r.bySlug[slug]; ok && current == targets[slug].ref {
 			current.health = status
 		}
 	}
@@ -564,6 +593,22 @@ func (r *Registry) HealthSnapshot() map[string]extsdk.HealthStatus {
 	return out
 }
 
+func probeEntryHealth(ctx context.Context, probe HealthProbe, ext extsdk.Extension, cached extsdk.HealthStatus) extsdk.HealthStatus {
+	var status extsdk.HealthStatus
+	switch {
+	case probe != nil:
+		status = probe(ctx)
+	case ext != nil:
+		status = ext.Health(ctx)
+	default:
+		status = cached
+	}
+	if status.CheckedAt.IsZero() {
+		status.CheckedAt = time.Now().UTC()
+	}
+	return status
+}
+
 func (r *Registry) sortedSlugsLocked() []string {
 	slugs := make([]string, 0, len(r.bySlug))
 	for slug := range r.bySlug {
@@ -573,12 +618,20 @@ func (r *Registry) sortedSlugsLocked() []string {
 	return slugs
 }
 
+func sortSnapshots(out []EntrySnapshot) {
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].Slug < out[j].Slug
+	})
+}
+
 func snapshotOf(e *entry) EntrySnapshot {
 	return EntrySnapshot{
 		Slug:         e.manifest.Slug,
 		ID:           e.manifest.ID,
 		Version:      e.manifest.Version,
 		Tier:         e.manifest.Runtime.Tier,
+		Transport:    e.manifest.Runtime.Transport,
+		External:     e.manifest.Runtime.Tier != extsdk.TierInProcess,
 		Slots:        e.manifest.ContributedSlots(),
 		Manifest:     e.manifest,
 		Health:       e.health,
