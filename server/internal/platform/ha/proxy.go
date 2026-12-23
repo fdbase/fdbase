@@ -92,7 +92,9 @@ func NewSSEPeerProxy(
 			}
 			pr.Out.Header.Set("Accept", "text/event-stream")
 			// Prevent downstream compression or proxy buffering on the peer hop.
-			pr.Out.Header.Del("Accept-Encoding")
+			// Use explicit "identity" rather than deleting Accept-Encoding so Go's
+			// http.DefaultTransport (DisableCompression=false) does not re-inject gzip.
+			pr.Out.Header.Set("Accept-Encoding", "identity")
 			// Tag outbound request so the receiving node detects any routing loop immediately.
 			if currentNodeID != "" {
 				existing := strings.TrimSpace(pr.In.Header.Get(HeaderProxiedFrom))

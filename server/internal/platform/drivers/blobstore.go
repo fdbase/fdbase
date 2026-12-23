@@ -183,6 +183,9 @@ func (s *LocalCASBlobStore) Put(ctx context.Context, key string, r io.Reader, _ 
 	if s == nil || s.root == nil {
 		return BlobInfo{}, ErrStorageClosed
 	}
+	if r == nil {
+		return BlobInfo{}, errors.New("blobstore: nil reader")
+	}
 	clean, err := sanitizeRelPath(key, false)
 	if err != nil {
 		return BlobInfo{}, err
@@ -586,6 +589,9 @@ func (s *S3BlobStore) EnsureReady(ctx context.Context) error {
 // within partSizeBytes, otherwise promotes automatically to S3 Multipart Upload with dynamic
 // part sizing (>50 GiB safe) and automatic AbortMultipartUpload on failure.
 func (s *S3BlobStore) Put(ctx context.Context, key string, r io.Reader, size int64, contentType string) (BlobInfo, error) {
+	if r == nil {
+		return BlobInfo{}, errors.New("blobstore: nil reader")
+	}
 	fullKey, err := s.fullKey(key)
 	if err != nil {
 		return BlobInfo{}, err

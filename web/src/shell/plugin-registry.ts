@@ -276,6 +276,7 @@ export class ShellPluginRegistry {
 
   private manifestLoaded = false;
   private profile = "";
+  private baseCapabilitiesMap: Record<string, boolean> = {};
   private capabilitiesMap: Record<string, boolean> = {};
   private enabledExtensions = new Set<string>();
   private disabledExtensions = new Set<string>();
@@ -666,6 +667,7 @@ export class ShellPluginRegistry {
 
   applyCapabilities(raw?: Record<string, boolean> | string[] | null): void {
     const normalized = normalizeCapabilities(raw);
+    this.baseCapabilitiesMap = { ...this.baseCapabilitiesMap, ...normalized };
     this.capabilitiesMap = { ...this.capabilitiesMap, ...normalized };
     this.emit();
   }
@@ -680,6 +682,7 @@ export class ShellPluginRegistry {
     if (!manifest) {
       this.manifestLoaded = false;
       this.profile = "";
+      this.capabilitiesMap = { ...this.baseCapabilitiesMap };
       this.enabledExtensions = new Set();
       this.disabledExtensions = new Set();
       this.manifestHasExtensionsList = false;
@@ -692,7 +695,7 @@ export class ShellPluginRegistry {
     this.profile =
       typeof manifest.profile === "string" ? manifest.profile.trim().toLowerCase() : "";
     this.capabilitiesMap = {
-      ...this.capabilitiesMap,
+      ...this.baseCapabilitiesMap,
       ...normalizeCapabilities(manifest.capabilities),
     };
 
@@ -898,6 +901,7 @@ export class ShellPluginRegistry {
     this.manifestScope = null;
     this.manifestLoaded = false;
     this.profile = "";
+    this.baseCapabilitiesMap = {};
     this.capabilitiesMap = {};
     this.enabledExtensions = new Set();
     this.disabledExtensions = new Set();
