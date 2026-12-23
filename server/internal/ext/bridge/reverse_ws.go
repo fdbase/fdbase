@@ -193,8 +193,9 @@ type ChannelHealthResult struct {
 	Slug      string   `json:"slug,omitempty"`
 	Version   string   `json:"version,omitempty"`
 	Adapters  []string `json:"adapters,omitempty"`
-	Connected bool     `json:"connected,omitempty"`
+	Connected bool     `json:"connected"`
 	UptimeMS  int64    `json:"uptime_ms,omitempty"`
+	PingCount int64    `json:"ping_count,omitempty"`
 }
 
 // ConnectedPluginInfo is a concurrency-safe snapshot of an active channel plugin Reverse WS session.
@@ -258,6 +259,67 @@ func ResolveCardCapabilityFromTags(tags []string) CardCapability {
 		}
 	}
 	return cap
+}
+
+// NormalizeAdapterRouteKey normalizes a channel slug or adapter identifier (e.g.
+// "channel-wechat-clawbot", "wechat_clawbot", "ms_teams") into its canonical adapter key.
+func NormalizeAdapterRouteKey(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	s = strings.TrimPrefix(s, "channel-")
+	switch s {
+	case "dingtalk":
+		return "dingtalk"
+	case "discord":
+		return "discord"
+	case "slack":
+		return "slack"
+	case "teams", "ms_teams", "ms-teams", "msteams":
+		return "teams"
+	case "telegram":
+		return "telegram"
+	case "wechat-clawbot", "wechat_clawbot":
+		return "wechat-clawbot"
+	case "whatsapp-cloud", "whatsapp_cloud":
+		return "whatsapp-cloud"
+	default:
+		return s
+	}
+}
+
+// ResolveAdapterCardCapability returns the canonical 3-tier CardCapability for a known official
+// channel adapter key (used when routing per-adapter traffic through a multi-adapter sidecar).
+func ResolveAdapterCardCapability(adapter string) (CardCapability, bool) {
+	switch NormalizeAdapterRouteKey(adapter) {
+	case "slack", "dingtalk", "discord", "teams":
+		return CardCapability{
+			Tier:                  TierNativeCard,
+			SupportsNativeCard:    true,
+			SupportsInlineButtons: true,
+			SupportsUpdate:        true,
+			MaxCallbackBytes:      extsdk.MaxCallbackTokenBytes,
+		}, true
+	case "telegram":
+		return CardCapability{
+			Tier:                  TierInlineButtons,
+			SupportsInlineButtons: true,
+			SupportsUpdate:        true,
+			MaxCallbackBytes:      extsdk.MaxCallbackTokenBytes,
+		}, true
+	case "whatsapp-cloud":
+		return CardCapability{
+			Tier:                  TierInlineButtons,
+			SupportsInlineButtons: true,
+			SupportsUpdate:        false,
+			MaxCallbackBytes:      extsdk.MaxCallbackTokenBytes,
+		}, true
+	case "wechat-clawbot":
+		return CardCapability{
+			Tier:             TierPlaintextCommand,
+			MaxCallbackBytes: extsdk.MaxCallbackTokenBytes,
+		}, true
+	default:
+		return CardCapability{}, false
+	}
 }
 
 // PluginAuthVerifier authenticates an incoming Reverse WebSocket upgrade request before upgrading.
@@ -635,7 +697,6 @@ func (h *ReverseWSHub) AcceptPlugin(w http.ResponseWriter, r *http.Request, slug
 	// Writer goroutine.
 	go func() {
 		defer wg.Done()
-		defer cancel()
 		for {
 			select {
 			case <-loopCtx.Done():
@@ -651,6 +712,7 @@ func (h *ReverseWSHub) AcceptPlugin(w http.ResponseWriter, r *http.Request, slug
 				err = conn.Write(wctx, websocket.MessageText, raw)
 				wcancel()
 				if err != nil {
+					cancel()
 					return
 				}
 			}
@@ -815,6 +877,17 @@ func (h *ReverseWSHub) handleChannelRegister(ctx context.Context, pc *pluginConn
 	pc.metaMu.Unlock()
 
 	snap := pc.snapshot()
+
+	h.mu.RLock()
+	onRegister := h.onRegister
+	h.mu.RUnlock()
+	if onRegister != nil {
+		func() {
+			defer func() { _ = recover() }()
+			onRegister(ctx, snap)
+		}()
+	}
+
 	if hasID {
 		resRaw, _ := json.Marshal(ChannelRegisterResult{
 			OK:   true,
@@ -825,16 +898,6 @@ func (h *ReverseWSHub) handleChannelRegister(ctx context.Context, pc *pluginConn
 			ID:      id,
 			Result:  resRaw,
 		})
-	}
-
-	h.mu.RLock()
-	onRegister := h.onRegister
-	h.mu.RUnlock()
-	if onRegister != nil {
-		go func() {
-			defer func() { _ = recover() }()
-			onRegister(ctx, snap)
-		}()
 	}
 }
 
@@ -946,6 +1009,9 @@ func (h *ReverseWSHub) SendOutbound(ctx context.Context, slug string, params Cha
 	if strings.TrimSpace(params.DeliveryID) == "" {
 		params.DeliveryID = uuid.NewString()
 	}
+	if strings.TrimSpace(params.ChannelID) == "" {
+		params.ChannelID = strings.TrimSpace(slug)
+	}
 
 	callCtx, cancel := h.withRPCTimeout(ctx)
 	defer cancel()
@@ -1034,12 +1100,20 @@ func (h *ReverseWSHub) IsConnected(slug string) bool {
 }
 
 // PluginCapability returns the CardCapability derived from the plugin's `channel.register` capabilities.
+// When slug resolves through a multi-adapter sidecar (e.g. `channel-all`), it returns the target
+// adapter's specific 3-tier capability rather than the union of all adapters.
 func (h *ReverseWSHub) PluginCapability(slug string) (CardCapability, bool) {
 	pc, err := h.getLiveConn(slug)
 	if err != nil {
 		return CardCapability{}, false
 	}
-	return pc.snapshot().CardCap, true
+	snap := pc.snapshot()
+	if !strings.EqualFold(snap.Slug, strings.TrimSpace(slug)) && len(snap.Adapters) > 1 {
+		if cap, ok := ResolveAdapterCardCapability(slug); ok {
+			return cap, true
+		}
+	}
+	return snap.CardCap, true
 }
 
 // PluginInfo returns a concurrency-safe snapshot of a connected plugin's registration metadata.
@@ -1098,7 +1172,7 @@ func (h *ReverseWSHub) DisconnectPlugin(slug string, closeCode int, reason strin
 	if !ok || pc == nil {
 		return false
 	}
-	pc.close(code, reason)
+	go pc.close(code, reason)
 	return true
 }
 
@@ -1133,14 +1207,50 @@ func (h *ReverseWSHub) getLiveConn(slug string) (*pluginConn, error) {
 		return nil, ErrHubClosed
 	}
 	pc, ok := h.conns[slug]
-	h.mu.RUnlock()
 	if !ok {
-		return nil, fmt.Errorf("%w: %s", ErrPluginNotConnected, slug)
+		lower := strings.ToLower(slug)
+		if lower != slug {
+			pc, ok = h.conns[lower]
+		}
 	}
-	if time.Since(pc.lastSeen()) > h.staleTimeout {
-		return nil, fmt.Errorf("%w: %s", ErrPluginStale, slug)
+	var candidates []*pluginConn
+	if !ok && len(h.conns) > 0 {
+		keys := make([]string, 0, len(h.conns))
+		for k := range h.conns {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		candidates = make([]*pluginConn, 0, len(keys))
+		for _, k := range keys {
+			candidates = append(candidates, h.conns[k])
+		}
 	}
-	return pc, nil
+	h.mu.RUnlock()
+
+	if ok {
+		if time.Since(pc.lastSeen()) > h.staleTimeout {
+			return nil, fmt.Errorf("%w: %s", ErrPluginStale, slug)
+		}
+		return pc, nil
+	}
+
+	targetKey := NormalizeAdapterRouteKey(slug)
+	if targetKey != "" {
+		now := time.Now().UTC()
+		for _, cand := range candidates {
+			if now.Sub(cand.lastSeen()) > h.staleTimeout {
+				continue
+			}
+			snap := cand.snapshot()
+			for _, adp := range snap.Adapters {
+				if NormalizeAdapterRouteKey(adp) == targetKey {
+					return cand, nil
+				}
+			}
+		}
+	}
+
+	return nil, fmt.Errorf("%w: %s", ErrPluginNotConnected, slug)
 }
 
 func (h *ReverseWSHub) withRPCTimeout(ctx context.Context) (context.Context, context.CancelFunc) {

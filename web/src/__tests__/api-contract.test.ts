@@ -686,46 +686,34 @@ describe("api.ts client contract & M6 endpoints", () => {
     assert.deepEqual(dryRun.warnings, []);
   });
 
-  it("handles P2 lazy NetMesh status & PUT configuration without echoing auth_key", async () => {
-    const calls = mockFetch((url, init) => {
-      if (url === "/api/v1/ops/netmesh" && !init?.method) {
-        return jsonResponse({});
-      }
-      if (url === "/api/v1/ops/netmesh" && init?.method === "PUT") {
-        return jsonResponse({
-          enabled: true,
-          state: "connected",
-          control_url: "https://headscale.corp.internal",
-          hostname: "fdbase-hq",
-          magic_dns: "fdbase-hq.tailnet.ts.net",
-          tailnet_ips: ["100.64.0.10"],
-          has_auth_key: true,
-        });
-      }
-      return jsonResponse({});
-    });
-
-    const initial = await api.getNetMeshStatus();
-    assert.equal(calls[0].url, "/api/v1/ops/netmesh");
-    assert.equal(initial.enabled, false);
-    assert.equal(initial.status, "disabled");
-    assert.equal(initial.has_auth_key, false);
-    assert.equal(initial.zero_overhead, true);
-
-    const configured = await api.configureNetMesh({
-      enabled: true,
-      control_url: "https://headscale.corp.internal",
-      hostname: "fdbase-hq",
-      auth_key: "tskey-auth-secret",
-    });
-    assert.equal(calls[1].url, "/api/v1/ops/netmesh");
-    assert.equal(calls[1].init?.method, "PUT");
-    assert.equal(calls[1].init?.credentials, "include");
-    assert.equal(configured.enabled, true);
-    assert.equal(configured.status, "connected");
-    assert.equal(configured.magic_dns, "fdbase-hq.tailnet.ts.net");
-    assert.equal(configured.tailscale_ip, "100.64.0.10");
-    assert.equal(configured.has_auth_key, true);
+  it("enforces removal of deleted /api/v1/ops/netmesh route and surfaces Kreuzberg Refinery status in SettingsOpsTab", async () => {
+    const fs = await import("node:fs");
+    const { fileURLToPath } = await import("node:url");
+    const apiSrc = fs.readFileSync(fileURLToPath(new URL("../api.ts", import.meta.url)), "utf8");
+    const opsTabSrc = fs.readFileSync(
+      fileURLToPath(new URL("../components/SettingsOpsTab.tsx", import.meta.url)),
+      "utf8",
+    );
+    assert.equal(
+      apiSrc.includes("/api/v1/ops/netmesh"),
+      false,
+      "api.ts must not call deleted /api/v1/ops/netmesh",
+    );
+    assert.equal(
+      opsTabSrc.includes("getNetMeshStatus"),
+      false,
+      "SettingsOpsTab must not invoke deleted getNetMeshStatus",
+    );
+    assert.equal(
+      opsTabSrc.includes("getRefineryStatus"),
+      true,
+      "SettingsOpsTab should surface Refinery/Kreuzberg status via apiKb.getRefineryStatus",
+    );
+    assert.equal(
+      /kreuzberg/i.test(opsTabSrc),
+      true,
+      "SettingsOpsTab should document Kreuzberg Refinery configuration",
+    );
   });
 
   it("handles Unified Intelligence Fabric gateway catalog, parse-paste, probe, discover, patch, alias delete, runtimes, enroll, and frozen error envelopes", async () => {

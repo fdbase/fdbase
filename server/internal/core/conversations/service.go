@@ -129,6 +129,15 @@ func (s *Service) CreateConversation(ctx context.Context, in CreateConversationI
 	return s.store.CreateConversation(ctx, in)
 }
 
+// EnsureExternalThreadConversation atomically reuses an existing channel thread conversation
+// keyed by (space_id, source_driver, external_thread_key) or creates a new one if absent.
+func (s *Service) EnsureExternalThreadConversation(ctx context.Context, in CreateConversationInput) (Conversation, error) {
+	if es, ok := s.store.(ExternalThreadStore); ok {
+		return es.EnsureExternalThreadConversation(ctx, in)
+	}
+	return s.store.CreateConversation(ctx, in)
+}
+
 // ListConversations delegates filtered listing to the store.
 func (s *Service) ListConversations(ctx context.Context, filter ListConversationsFilter) ([]Conversation, error) {
 	return s.store.ListConversations(ctx, filter)

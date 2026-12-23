@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -693,6 +694,30 @@ func (h *ProxyHandler) streamCommittedResponse(
 	if isSSE {
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("X-Accel-Buffering", "no")
+	}
+
+	// When L0 PII restore rewrites placeholders back to original values, the response byte length
+	// can change relative to the upstream Content-Length header. Strip Content-Length before
+	// writing headers so HTTP/1.1 clients never observe truncated or IncompleteRead responses.
+	if len(restoreMap) > 0 {
+		w.Header().Del("Content-Length")
+		if !isSSE {
+			rawResp, readErr := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+			tracker := newUsageTracker(targetProtocol, false)
+			if len(rawResp) > 0 {
+				tracker.Write(rawResp)
+			}
+			tracker.Finish()
+			restored := []byte(RestoreRedactedText(string(rawResp), restoreMap))
+			w.Header().Set("Content-Length", strconv.Itoa(len(restored)))
+			w.WriteHeader(resp.StatusCode)
+			_, writeErr := w.Write(restored)
+			aborted := readErr != nil || writeErr != nil || r.Context().Err() != nil
+			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				h.persistUsageMetrics(r.Context(), claims, cand, outboundBodyLen, tracker.Metrics(), aborted, start, targetProtocol == ProtocolAnthropic)
+			}
+			return
+		}
 	}
 
 	w.WriteHeader(resp.StatusCode)

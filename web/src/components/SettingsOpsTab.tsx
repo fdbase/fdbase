@@ -9,7 +9,6 @@ import {
   FileJson,
   HardDrive,
   Play,
-  Power,
   RotateCcw,
   ShieldCheck,
   Trash2,
@@ -22,10 +21,9 @@ import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge, type ToneBadgeTone } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCallout } from "@/components/ui/callout";
-import { ToneCollapsible } from "@/components/ui/collapsible";
 import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ToneCopyButton } from "@/components/ui/copy-button";
-import { type ToneDescriptionItem, ToneDescriptions } from "@/components/ui/descriptions";
+import { ToneDescriptions } from "@/components/ui/descriptions";
 import { ToneDialog } from "@/components/ui/dialog";
 import { ToneField } from "@/components/ui/field";
 import { ToneSlideToConfirm } from "@/components/ui/glass";
@@ -45,6 +43,7 @@ import {
   ToneTableRow,
 } from "@/components/ui/table";
 import { toneToast } from "@/components/ui/toaster";
+import { apiKb, type KBRefineryStatusResponse } from "@/lib/api-kb";
 import { apiOps, type ClusterStatusSnapshot, type OrgUserItem, useOpsT } from "@/lib/api-ops";
 import {
   apiSettingsOps,
@@ -53,7 +52,6 @@ import {
   type OpsHealthOverview,
 } from "@/lib/api-settings-ops";
 import { useI18n } from "@/lib/i18n";
-import type { TranslationKey } from "@/lib/locales/zh-CN";
 import type {
   AuthMeResponse,
   BackupDryRunResult,
@@ -61,16 +59,17 @@ import type {
   BackupVerifyResult,
   DSAREraseResponse,
   DSARExportResponse,
-  NetMeshStatus,
+  SpaceSummary,
 } from "@/types";
 
 export interface SettingsOpsTabProps {
   auth: AuthMeResponse | null;
   authDisabled?: boolean;
+  spaces?: SpaceSummary[];
   refreshTick?: number;
 }
 
-type OpsSection = "health" | "backups" | "jobs" | "netmesh" | "diagnostics";
+type OpsSection = "health" | "backups" | "jobs" | "diagnostics";
 
 const METRIC_HIGHLIGHTS = [
   "fdbase_http_requests_total",
@@ -86,20 +85,6 @@ function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-}
-
-function netMeshStatusTone(status: string): ToneBadgeTone {
-  if (status === "connected") return "success";
-  if (status === "connecting") return "info";
-  if (status === "error") return "destructive";
-  return "neutral";
-}
-
-function netMeshStatusKey(status: string): TranslationKey {
-  if (status === "connected") return "settings.ops.netmesh.status.connected";
-  if (status === "connecting") return "settings.ops.netmesh.status.connecting";
-  if (status === "error") return "settings.ops.netmesh.status.error";
-  return "settings.ops.netmesh.status.disabled";
 }
 
 function triggerJsonDownload(data: DSARExportResponse) {
@@ -120,6 +105,7 @@ function triggerJsonDownload(data: DSARExportResponse) {
 export function SettingsOpsTab({
   auth,
   authDisabled = false,
+  spaces,
   refreshTick = 0,
 }: SettingsOpsTabProps) {
   const { locale, toneLocale, t } = useI18n();
@@ -157,19 +143,9 @@ export function SettingsOpsTab({
   const [deleteBackupTarget, setDeleteBackupTarget] = useState<BackupRecord | null>(null);
   const [deletingBackup, setDeletingBackup] = useState(false);
 
-  // NetMesh
-  const [netMesh, setNetMesh] = useState<NetMeshStatus>({
-    enabled: false,
-    status: "disabled",
-    has_auth_key: false,
-    zero_overhead: true,
-  });
-  const [meshControlUrl, setMeshControlUrl] = useState("");
-  const [meshHostname, setMeshHostname] = useState("");
-  const [meshAuthKey, setMeshAuthKey] = useState("");
-  const [meshAdvancedOpen, setMeshAdvancedOpen] = useState(false);
-  const [disableMeshConfirmOpen, setDisableMeshConfirmOpen] = useState(false);
-  const [savingMesh, setSavingMesh] = useState(false);
+  // Document Refinery (Kreuzberg / Tier-0 Builtin) status
+  const [refineryStatus, setRefineryStatus] = useState<KBRefineryStatusResponse | null>(null);
+  const refinerySpaceSlug = spaces?.[0]?.slug || "org-all";
 
   // Ops Jobs Queue & HA Cluster
   const [jobsSnapshot, setJobsSnapshot] = useState<NormalizedOpsJobsSnapshot | null>(null);
@@ -189,38 +165,11 @@ export function SettingsOpsTab({
         { value: "health", label: isZh ? "系统体检" : "Health" },
         { value: "backups", label: tOps("ops.settings.ops.navBackups") },
         { value: "jobs", label: tOps("ops.settings.ops.navJobs") },
-        { value: "netmesh", label: tOps("ops.settings.ops.navNetmesh") },
       );
     }
     items.push({ value: "diagnostics", label: tOps("ops.settings.ops.navDiagnostics") });
     return items;
   }, [isAdmin, isZh, tOps]);
-
-  const netMeshItems = useMemo<ReadonlyArray<ToneDescriptionItem>>(() => {
-    const items: ToneDescriptionItem[] = [];
-    if (netMesh.magic_dns) {
-      items.push({
-        id: "magic-dns",
-        label: "MagicDNS",
-        value: netMesh.magic_dns,
-        mono: true,
-      });
-    }
-    if (netMesh.tailscale_ip) {
-      items.push({ id: "ip", label: "IP", value: netMesh.tailscale_ip, mono: true });
-    }
-    if (netMesh.backend) {
-      items.push({ id: "backend", label: "Backend", value: netMesh.backend, mono: true });
-    }
-    if (netMesh.has_auth_key) {
-      items.push({
-        id: "auth-key",
-        label: t("settings.ops.netmesh.authKey"),
-        value: t("settings.ops.netmesh.authKeySaved"),
-      });
-    }
-    return items;
-  }, [netMesh, t]);
 
   const resolvedUserId = targetUserId.trim() || auth?.user.id || "";
   const totalBackupBytes = useMemo(
@@ -276,23 +225,17 @@ export function SettingsOpsTab({
     const tick = effectiveRefreshTick;
     void Promise.allSettled([
       isAdmin ? api.listBackups() : Promise.resolve([]),
-      isAdmin ? api.getNetMeshStatus() : Promise.resolve(null),
       isAdmin ? apiSettingsOps.listOpsJobsNormalized({ limit: 100 }) : Promise.resolve(null),
       isAdmin ? apiOps.getClusterStatus() : Promise.resolve(null),
       isAdmin ? apiOps.listUsers().catch(() => []) : Promise.resolve([]),
       isAdmin ? apiSettingsOps.getOpsHealthOverview().catch(() => null) : Promise.resolve(null),
+      isAdmin
+        ? apiKb.getRefineryStatus(refinerySpaceSlug).catch(() => null)
+        : Promise.resolve(null),
     ])
-      .then(([backupRes, meshRes, jobsRes, clusterRes, usersRes, healthRes]) => {
+      .then(([backupRes, jobsRes, clusterRes, usersRes, healthRes, refineryRes]) => {
         if (!active) return;
         if (backupRes.status === "fulfilled") setBackups(backupRes.value);
-        if (meshRes.status === "fulfilled" && meshRes.value) {
-          setNetMesh(meshRes.value);
-          const nextControl = meshRes.value.control_url ?? "";
-          const nextHost = meshRes.value.hostname ?? "";
-          setMeshControlUrl(nextControl);
-          setMeshHostname(nextHost);
-          if (nextControl || nextHost) setMeshAdvancedOpen(true);
-        }
         if (jobsRes.status === "fulfilled" && jobsRes.value) setJobsSnapshot(jobsRes.value);
         if (clusterRes.status === "fulfilled" && clusterRes.value) {
           setClusterStatus(clusterRes.value);
@@ -303,7 +246,10 @@ export function SettingsOpsTab({
         if (healthRes.status === "fulfilled" && healthRes.value) {
           setHealthOverview(healthRes.value);
         }
-        const firstRejected = [backupRes, meshRes, jobsRes, clusterRes].find(
+        if (refineryRes.status === "fulfilled" && refineryRes.value) {
+          setRefineryStatus(refineryRes.value);
+        }
+        const firstRejected = [backupRes, jobsRes, clusterRes].find(
           (r): r is PromiseRejectedResult => r.status === "rejected",
         );
         if (firstRejected) {
@@ -320,7 +266,7 @@ export function SettingsOpsTab({
     return () => {
       active = false;
     };
-  }, [isAdmin, effectiveRefreshTick]);
+  }, [isAdmin, effectiveRefreshTick, refinerySpaceSlug]);
 
   async function handleRetryJob(jobId: string) {
     if (retryingJobId) return;
@@ -515,62 +461,10 @@ export function SettingsOpsTab({
     }
   }
 
-  // --- NetMesh handlers ---
-
-  async function handleConfigureNetMesh(nextEnabled: boolean) {
-    if (savingMesh) return;
-    const trimmedControl = meshControlUrl.trim();
-    if (trimmedControl) {
-      try {
-        const parsed = new URL(trimmedControl);
-        if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-          setError(tOps("ops.settings.ops.netmeshInvalidUrl"));
-          return;
-        }
-      } catch {
-        setError(tOps("ops.settings.ops.netmeshInvalidUrl"));
-        return;
-      }
-    }
-    if (nextEnabled && !netMesh.has_auth_key && !meshAuthKey.trim()) {
-      setError(tOps("ops.settings.ops.netmeshAuthKeyRequired"));
-      return;
-    }
-    setSavingMesh(true);
-    setError(null);
-    try {
-      const status = await api.configureNetMesh({
-        enabled: nextEnabled,
-        control_url: trimmedControl || undefined,
-        hostname: meshHostname.trim() || undefined,
-        ...(meshAuthKey.trim() ? { auth_key: meshAuthKey.trim() } : {}),
-      });
-      setNetMesh(status);
-      setMeshAuthKey("");
-      setDisableMeshConfirmOpen(false);
-      toneToast.success(
-        t("settings.ops.netmesh.savedToast", {
-          status: t(netMeshStatusKey(status.status)),
-        }),
-      );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSavingMesh(false);
-    }
-  }
-
   function handleBackupKeyDown(e: KeyboardEvent<HTMLInputElement>) {
     if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
       e.preventDefault();
       void handleCreateBackup();
-    }
-  }
-
-  function handleNetMeshKeyDown(e: KeyboardEvent<HTMLInputElement>) {
-    if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-      e.preventDefault();
-      void handleConfigureNetMesh(true);
     }
   }
 
@@ -816,6 +710,72 @@ export function SettingsOpsTab({
               </div>
             </ToneSettingsSection>
           )}
+
+          {/* Document Refinery (Kreuzberg MIT / Tier-0 Builtin) */}
+          <ToneSettingsSection
+            title={isZh ? "文档精炼引擎 (Refinery · Kreuzberg)" : "Document Refinery (Kreuzberg)"}
+            hint={
+              isZh
+                ? "默认内置纯 Go Tier-0 文本/HTML/PDF 提取；可选配无状态 Kreuzberg MIT 边车（FDBASE_REFINERY_ENGINE=kreuzberg / FDBASE_REFINERY_URL）开启高精度 OCR 与版面解析。"
+                : "Uses built-in pure-Go Tier-0 extraction by default; configure stateless Kreuzberg MIT sidecar (FDBASE_REFINERY_ENGINE=kreuzberg, FDBASE_REFINERY_URL) for high-precision OCR & layout parsing."
+            }
+            status={
+              refineryStatus ? (
+                <ToneBadge
+                  tone={
+                    refineryStatus.sidecar_configured
+                      ? refineryStatus.sidecar_healthy
+                        ? "success"
+                        : "warning"
+                      : "neutral"
+                  }
+                >
+                  {refineryStatus.sidecar_configured
+                    ? refineryStatus.sidecar_healthy
+                      ? isZh
+                        ? "Kreuzberg 边车在线"
+                        : "Kreuzberg Sidecar Online"
+                      : isZh
+                        ? "Kreuzberg 边车降级"
+                        : "Kreuzberg Sidecar Degraded"
+                    : isZh
+                      ? "Tier-0 内置模式"
+                      : "Tier-0 Built-in"}
+                </ToneBadge>
+              ) : undefined
+            }
+          >
+            <ToneDescriptions
+              bordered={false}
+              columns={4}
+              items={[
+                {
+                  id: "refinery-engine",
+                  label: isZh ? "推荐边车引擎" : "Default Sidecar",
+                  value: "kreuzberg (MIT)",
+                  mono: true,
+                },
+                {
+                  id: "refinery-env",
+                  label: isZh ? "配置环境变量" : "Config Env",
+                  value: "FDBASE_REFINERY_URL",
+                  mono: true,
+                },
+                {
+                  id: "refinery-indexed",
+                  label: isZh ? "已索引文件" : "Indexed Files",
+                  value: String(refineryStatus?.counts.indexed ?? 0),
+                  mono: true,
+                },
+                {
+                  id: "refinery-pending",
+                  label: isZh ? "排队 / 异常" : "Queued / Failed",
+                  value: `${(refineryStatus?.counts.queued ?? 0) + (refineryStatus?.counts.parsing ?? 0)} / ${refineryStatus?.counts.failed ?? 0}`,
+                  mono: true,
+                },
+              ]}
+            />
+          </ToneSettingsSection>
         </div>
       )}
 
@@ -980,131 +940,6 @@ export function SettingsOpsTab({
                 </div>
               </>
             )}
-          </div>
-        </ToneSettingsSection>
-      )}
-
-      {/* SECTION 3: NetMesh */}
-      {section === "netmesh" && isAdmin && (
-        <ToneSettingsSection
-          title={t("settings.ops.netmesh.title")}
-          hint={!netMesh.enabled ? t("settings.ops.netmesh.zeroOverhead") : undefined}
-          status={
-            <ToneBadge tone={netMeshStatusTone(netMesh.status)}>
-              {t(netMeshStatusKey(netMesh.status))}
-            </ToneBadge>
-          }
-          footer={
-            <div className="flex w-full flex-wrap items-center justify-end gap-2">
-              {!netMesh.enabled ? (
-                <ToneButton
-                  variant="primary"
-                  size="sm"
-                  loading={savingMesh}
-                  onClick={() => void handleConfigureNetMesh(true)}
-                >
-                  <Power
-                    className="h-3.5 w-3.5"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                  {t("settings.ops.netmesh.enableBtn")}
-                </ToneButton>
-              ) : (
-                <>
-                  <ToneButton
-                    variant="secondary"
-                    size="sm"
-                    loading={savingMesh}
-                    onClick={() => setDisableMeshConfirmOpen(true)}
-                  >
-                    <Power
-                      className="h-3.5 w-3.5"
-                      strokeWidth={TONE_ICON_STROKE}
-                      absoluteStrokeWidth
-                    />
-                    {t("settings.ops.netmesh.disableBtn")}
-                  </ToneButton>
-                  <ToneButton
-                    variant="primary"
-                    size="sm"
-                    loading={savingMesh}
-                    onClick={() => void handleConfigureNetMesh(true)}
-                  >
-                    {t("settings.ops.netmesh.saveBtn")}
-                  </ToneButton>
-                </>
-              )}
-            </div>
-          }
-        >
-          <div className="space-y-4">
-            {netMesh.enabled && netMeshItems.length > 0 && (
-              <ToneDescriptions bordered={false} columns={4} items={netMeshItems} />
-            )}
-
-            {netMesh.last_error && (
-              <ToneCallout tone="warning" title={null} locale={toneLocale}>
-                {netMesh.last_error}
-              </ToneCallout>
-            )}
-
-            <ToneField controlId="netmesh-authkey" label={t("settings.ops.netmesh.authKey")}>
-              <ToneInput
-                id="netmesh-authkey"
-                size="sm"
-                type="password"
-                togglePassword
-                value={meshAuthKey}
-                onChange={(e) => setMeshAuthKey(e.target.value)}
-                onKeyDown={handleNetMeshKeyDown}
-                placeholder={t("settings.ops.netmesh.authKeyPlaceholder")}
-                className="font-mono"
-              />
-            </ToneField>
-
-            <ToneCollapsible
-              open={meshAdvancedOpen}
-              onOpenChange={setMeshAdvancedOpen}
-              trigger={
-                <span className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
-                  {tOps("ops.settings.ops.netmeshAdvanced")}
-                </span>
-              }
-            >
-              <div className="grid gap-3 pt-1 sm:grid-cols-2">
-                <ToneField
-                  controlId="netmesh-control-url"
-                  label={t("settings.ops.netmesh.controlUrl")}
-                  optionalLabel={t("common.optional")}
-                >
-                  <ToneInput
-                    id="netmesh-control-url"
-                    size="sm"
-                    value={meshControlUrl}
-                    onChange={(e) => setMeshControlUrl(e.target.value)}
-                    onKeyDown={handleNetMeshKeyDown}
-                    placeholder={t("settings.ops.netmesh.controlUrlPlaceholder")}
-                    className="font-mono"
-                  />
-                </ToneField>
-                <ToneField
-                  controlId="netmesh-hostname"
-                  label={t("settings.ops.netmesh.hostname")}
-                  optionalLabel={t("common.optional")}
-                >
-                  <ToneInput
-                    id="netmesh-hostname"
-                    size="sm"
-                    value={meshHostname}
-                    onChange={(e) => setMeshHostname(e.target.value)}
-                    onKeyDown={handleNetMeshKeyDown}
-                    placeholder={t("settings.ops.netmesh.hostnamePlaceholder")}
-                    className="font-mono"
-                  />
-                </ToneField>
-              </div>
-            </ToneCollapsible>
           </div>
         </ToneSettingsSection>
       )}
@@ -1590,21 +1425,6 @@ export function SettingsOpsTab({
           />
         </div>
       </ToneDialog>
-
-      <ToneConfirmDialog
-        open={disableMeshConfirmOpen}
-        onClose={() => {
-          if (!savingMesh) setDisableMeshConfirmOpen(false);
-        }}
-        onConfirm={() => void handleConfigureNetMesh(false)}
-        title={tOps("ops.settings.ops.netmeshDisableTitle")}
-        message={tOps("ops.settings.ops.netmeshDisableConfirm")}
-        confirmLabel={t("settings.ops.netmesh.disableBtn")}
-        cancelLabel={t("common.cancel")}
-        destructive
-        loading={savingMesh}
-        locale={toneLocale}
-      />
 
       <ToneConfirmDialog
         open={deleteBackupTarget !== null}

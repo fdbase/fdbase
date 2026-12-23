@@ -96,6 +96,7 @@ type ApprovalDecider interface {
 type PluginEvent struct {
 	DeliveryID        string                     `json:"delivery_id,omitempty"`
 	Type              string                     `json:"type"` // "inbound_message" | "card_action" | "hello" | "manifest"
+	ChannelHint       string                     `json:"channel_hint,omitempty"`
 	SourceDriver      string                     `json:"source_driver,omitempty"`
 	SpaceSlug         string                     `json:"space_slug,omitempty"`
 	ExternalThreadKey string                     `json:"external_thread_key,omitempty"`
@@ -153,6 +154,7 @@ type ServiceConfig struct {
 
 type cardDeliveryRef struct {
 	slug          string
+	channelID     string
 	isBuiltin     bool
 	threadKey     string
 	externalMsgID string
@@ -409,13 +411,15 @@ func (s *Service) handleReverseWSInbound(ctx context.Context, slug string, param
 		evType = EventTypeCardAction
 	}
 
+	channelHint := firstNonEmpty(params.ChannelID, rawMeta.Adapter, slug)
 	ev := PluginEvent{
 		DeliveryID:        strings.TrimSpace(rawMeta.DeliveryID),
 		Type:              evType,
-		SourceDriver:      firstNonEmpty(rawMeta.Adapter, "plugin:"+slug),
+		ChannelHint:       channelHint,
+		SourceDriver:      normalizeConversationSourceDriver(firstNonEmpty(rawMeta.Adapter, params.ChannelID), slug),
 		SpaceSlug:         strings.TrimSpace(rawMeta.SpaceSlug),
 		ExternalThreadKey: strings.TrimSpace(params.ExternalThreadID),
-		ExternalMessageID: strings.TrimSpace(rawMeta.ExternalMessageID),
+		ExternalMessageID: firstNonEmpty(rawMeta.ExternalMessageID, rawMeta.DeliveryID),
 		SenderHandle:      strings.TrimSpace(params.ExternalUserID),
 		SenderName:        strings.TrimSpace(params.SenderName),
 		IsGroup:           rawMeta.IsGroup,
@@ -496,10 +500,11 @@ func (s *Service) handlePluginEventInternal(ctx context.Context, slug string, ev
 		}
 
 		terminalCard := buildTerminalCard(shortID, ev.CardID, res)
+		originHint := firstNonEmpty(ev.ChannelHint, ev.SourceDriver, slug)
 		postAck := func() {
 			updCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			s.pushTerminalCardUpdate(updCtx, slug, shortID, ev.ExternalThreadKey, ev.ExternalMessageID, terminalCard)
+			s.pushTerminalCardUpdate(updCtx, slug, originHint, shortID, ev.ExternalThreadKey, ev.ExternalMessageID, terminalCard)
 		}
 
 		s.publishChannelEvent(ctx, "channel.card_action.decided", slug, map[string]any{
@@ -533,10 +538,11 @@ func (s *Service) handlePluginEventInternal(ctx context.Context, slug string, ev
 					return HandleEventAck{}, nil, err
 				}
 				terminalCard := buildTerminalCard(shortID, ev.CardID, res)
+				originHint := firstNonEmpty(ev.ChannelHint, ev.SourceDriver, slug)
 				postAck := func() {
 					updCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 					defer cancel()
-					s.pushTerminalCardUpdate(updCtx, slug, shortID, ev.ExternalThreadKey, ev.ExternalMessageID, terminalCard)
+					s.pushTerminalCardUpdate(updCtx, slug, originHint, shortID, ev.ExternalThreadKey, ev.ExternalMessageID, terminalCard)
 				}
 				return HandleEventAck{
 					OK:           true,
@@ -571,13 +577,16 @@ func (s *Service) handlePluginEventInternal(ctx context.Context, slug string, ev
 			if sentAt.IsZero() {
 				sentAt = time.Now().UTC()
 			}
-			sourceDriver := firstNonEmpty(ev.SourceDriver, "plugin:"+slug)
+			sourceDriver := normalizeConversationSourceDriver(ev.SourceDriver, slug)
+			orgID, channelID := s.resolveInboundChannelMeta(ctx, slug, ev.ChannelHint, sourceDriver)
 			rec, err := sink.RecordInbound(ctx, InboundRecordInput{
+				OrgID:             orgID,
 				SpaceSlug:         firstNonEmpty(ev.SpaceSlug, defaultSpace),
+				ChannelID:         channelID,
 				ChannelSlug:       slug,
 				SourceDriver:      sourceDriver,
 				ExternalThreadKey: firstNonEmpty(ev.ExternalThreadKey, ev.SenderHandle, slug),
-				ExternalMessageID: ev.ExternalMessageID,
+				ExternalMessageID: firstNonEmpty(ev.ExternalMessageID, ev.DeliveryID),
 				SenderHandle:      ev.SenderHandle,
 				SenderName:        ev.SenderName,
 				IsGroup:           ev.IsGroup,
@@ -625,11 +634,13 @@ func (s *Service) BroadcastApprovalCard(ctx context.Context, card *extsdk.Abstra
 	}
 
 	type target struct {
-		slug      string
-		isBuiltin bool
-		driver    BuiltinDriver
-		threadKey string
-		cap       bridge.CardCapability
+		slug       string
+		resultSlug string
+		channelID  string
+		isBuiltin  bool
+		driver     BuiltinDriver
+		threadKey  string
+		cap        bridge.CardCapability
 	}
 
 	s.mu.RLock()
@@ -637,11 +648,13 @@ func (s *Service) BroadcastApprovalCard(ctx context.Context, card *extsdk.Abstra
 	for slug, sd := range s.builtins {
 		cap := s.enrichCapability(sd.Driver().Capability())
 		targets = append(targets, target{
-			slug:      slug,
-			isBuiltin: true,
-			driver:    sd.Driver(),
-			threadKey: s.defaultThreads[slug],
-			cap:       cap,
+			slug:       slug,
+			resultSlug: slug,
+			channelID:  slug,
+			isBuiltin:  true,
+			driver:     sd.Driver(),
+			threadKey:  s.defaultThreads[slug],
+			cap:        cap,
 		})
 	}
 	defaultThreadsSnap := make(map[string]string, len(s.defaultThreads))
@@ -650,14 +663,52 @@ func (s *Service) BroadcastApprovalCard(ctx context.Context, card *extsdk.Abstra
 	}
 	s.mu.RUnlock()
 
-	for _, slug := range s.hub.ConnectedSlugs() {
+	connectedSlugs := s.hub.ConnectedSlugs()
+	dedicatedAdapters := make(map[string]bool, len(connectedSlugs))
+	for _, slug := range connectedSlugs {
+		info, ok := s.hub.PluginInfo(slug)
+		if !ok || len(info.Adapters) <= 1 {
+			dedicatedAdapters[bridge.NormalizeAdapterRouteKey(slug)] = true
+			if ok && len(info.Adapters) == 1 {
+				dedicatedAdapters[bridge.NormalizeAdapterRouteKey(info.Adapters[0])] = true
+			}
+		}
+	}
+
+	for _, slug := range connectedSlugs {
+		info, hasInfo := s.hub.PluginInfo(slug)
+		if hasInfo && len(info.Adapters) > 1 {
+			for _, adp := range info.Adapters {
+				norm := bridge.NormalizeAdapterRouteKey(adp)
+				if dedicatedAdapters[norm] {
+					continue
+				}
+				adpCap, ok := bridge.ResolveAdapterCardCapability(adp)
+				if !ok {
+					adpCap = info.CardCap
+				}
+				adpCap = s.enrichCapability(adpCap)
+				adpSlug := "channel-" + norm
+				targets = append(targets, target{
+					slug:       slug,
+					resultSlug: adpSlug,
+					channelID:  adp,
+					isBuiltin:  false,
+					threadKey:  firstNonEmpty(defaultThreadsSnap[adpSlug], defaultThreadsSnap[norm], defaultThreadsSnap[adp], defaultThreadsSnap[slug]),
+					cap:        adpCap,
+				})
+			}
+			continue
+		}
 		cap, _ := s.hub.PluginCapability(slug)
 		cap = s.enrichCapability(cap)
 		targets = append(targets, target{
-			slug:      slug,
-			isBuiltin: false,
-			threadKey: defaultThreadsSnap[slug],
-			cap:       cap,
+			slug:       slug,
+			resultSlug: slug,
+			channelID:  slug,
+			isBuiltin:  false,
+			threadKey:  defaultThreadsSnap[slug],
+			cap:        cap,
 		})
 	}
 
@@ -676,7 +727,7 @@ func (s *Service) BroadcastApprovalCard(ctx context.Context, card *extsdk.Abstra
 			defer func() {
 				if r := recover(); r != nil {
 					results[idx] = BroadcastResult{
-						Slug:      t.slug,
+						Slug:      t.resultSlug,
 						Transport: transportLabel(t.isBuiltin),
 						Tier:      t.cap.ResolveTier(),
 						OK:        false,
@@ -688,7 +739,7 @@ func (s *Service) BroadcastApprovalCard(ctx context.Context, card *extsdk.Abstra
 			rendered, err := bridge.RenderCard(card, t.cap)
 			if err != nil {
 				results[idx] = BroadcastResult{
-					Slug:      t.slug,
+					Slug:      t.resultSlug,
 					Transport: transportLabel(t.isBuiltin),
 					Tier:      t.cap.ResolveTier(),
 					OK:        false,
@@ -701,7 +752,7 @@ func (s *Service) BroadcastApprovalCard(ctx context.Context, card *extsdk.Abstra
 				extMsgID, err := t.driver.SendCard(ctx, t.threadKey, card)
 				if err != nil {
 					results[idx] = BroadcastResult{
-						Slug:      t.slug,
+						Slug:      t.resultSlug,
 						Transport: TransportBuiltin,
 						Tier:      rendered.Tier,
 						OK:        false,
@@ -711,12 +762,13 @@ func (s *Service) BroadcastApprovalCard(ctx context.Context, card *extsdk.Abstra
 				}
 				s.recordCardDelivery(shortID, cardDeliveryRef{
 					slug:          t.slug,
+					channelID:     t.channelID,
 					isBuiltin:     true,
 					threadKey:     t.threadKey,
 					externalMsgID: extMsgID,
 				})
 				results[idx] = BroadcastResult{
-					Slug:          t.slug,
+					Slug:          t.resultSlug,
 					Transport:     TransportBuiltin,
 					Tier:          rendered.Tier,
 					ExternalMsgID: extMsgID,
@@ -728,13 +780,14 @@ func (s *Service) BroadcastApprovalCard(ctx context.Context, card *extsdk.Abstra
 			dlvID := uuid.NewString()
 			outRes, err := s.hub.SendOutbound(ctx, t.slug, bridge.ChannelOutboundParams{
 				DeliveryID: dlvID,
+				ChannelID:  t.channelID,
 				Target:     t.threadKey,
 				Text:       rendered.Text,
 				Card:       card,
 			})
 			if err != nil {
 				results[idx] = BroadcastResult{
-					Slug:      t.slug,
+					Slug:      t.resultSlug,
 					Transport: TransportReverseWS,
 					Tier:      rendered.Tier,
 					OK:        false,
@@ -745,12 +798,13 @@ func (s *Service) BroadcastApprovalCard(ctx context.Context, card *extsdk.Abstra
 			extMsgID := firstNonEmpty(outRes.ExternalMessageID, dlvID)
 			s.recordCardDelivery(shortID, cardDeliveryRef{
 				slug:          t.slug,
+				channelID:     t.channelID,
 				isBuiltin:     false,
 				threadKey:     t.threadKey,
 				externalMsgID: extMsgID,
 			})
 			results[idx] = BroadcastResult{
-				Slug:          t.slug,
+				Slug:          t.resultSlug,
 				Transport:     TransportReverseWS,
 				Tier:          rendered.Tier,
 				ExternalMsgID: extMsgID,
@@ -831,6 +885,7 @@ func (s *Service) SendCardToChannel(ctx context.Context, orgID, channelSlug, thr
 		dlvID := uuid.NewString()
 		outRes, err := s.hub.SendOutbound(ctx, slug, bridge.ChannelOutboundParams{
 			DeliveryID: dlvID,
+			ChannelID:  slug,
 			Target:     effThread,
 			Text:       rendered.Text,
 			Card:       card,
@@ -841,6 +896,7 @@ func (s *Service) SendCardToChannel(ctx context.Context, orgID, channelSlug, thr
 		extMsgID := firstNonEmpty(outRes.ExternalMessageID, dlvID)
 		s.recordCardDelivery(shortID, cardDeliveryRef{
 			slug:          slug,
+			channelID:     slug,
 			isBuiltin:     false,
 			threadKey:     effThread,
 			externalMsgID: extMsgID,
@@ -1011,7 +1067,7 @@ func (s *Service) SendCardToChannel(ctx context.Context, orgID, channelSlug, thr
 	}
 }
 
-func (s *Service) pushTerminalCardUpdate(ctx context.Context, originSlug, shortID, threadKey, externalMsgID string, card *extsdk.AbstractCardIR) {
+func (s *Service) pushTerminalCardUpdate(ctx context.Context, originSlug, originChannelHint, shortID, threadKey, externalMsgID string, card *extsdk.AbstractCardIR) {
 	if card == nil {
 		return
 	}
@@ -1019,7 +1075,8 @@ func (s *Service) pushTerminalCardUpdate(ctx context.Context, originSlug, shortI
 	refs := s.consumeCardDeliveries(shortID)
 	seenOrigin := false
 	for _, ref := range refs {
-		if ref.slug == originSlug {
+		if ref.slug == originSlug && (originChannelHint == "" || ref.channelID == "" ||
+			bridge.NormalizeAdapterRouteKey(ref.channelID) == bridge.NormalizeAdapterRouteKey(originChannelHint)) {
 			seenOrigin = true
 		}
 		s.sendSingleCardUpdate(ctx, ref, card)
@@ -1031,6 +1088,7 @@ func (s *Service) pushTerminalCardUpdate(ctx context.Context, originSlug, shortI
 		s.mu.RUnlock()
 		s.sendSingleCardUpdate(ctx, cardDeliveryRef{
 			slug:          originSlug,
+			channelID:     firstNonEmpty(originChannelHint, originSlug),
 			isBuiltin:     isBuiltin,
 			threadKey:     threadKey,
 			externalMsgID: externalMsgID,
@@ -1051,7 +1109,11 @@ func (s *Service) sendSingleCardUpdate(ctx context.Context, ref cardDeliveryRef,
 	if !s.hub.IsConnected(ref.slug) {
 		return
 	}
-	cap, _ := s.hub.PluginCapability(ref.slug)
+	capSlug := firstNonEmpty(ref.channelID, ref.slug)
+	cap, ok := s.hub.PluginCapability(capSlug)
+	if !ok {
+		cap, _ = s.hub.PluginCapability(ref.slug)
+	}
 	cap = s.enrichCapability(cap)
 	rendered, _ := bridge.RenderCard(card, cap)
 	text := card.Title
@@ -1060,6 +1122,7 @@ func (s *Service) sendSingleCardUpdate(ctx context.Context, ref cardDeliveryRef,
 	}
 	_, _ = s.hub.SendOutbound(ctx, ref.slug, bridge.ChannelOutboundParams{
 		DeliveryID: uuid.NewString(),
+		ChannelID:  firstNonEmpty(ref.channelID, ref.slug),
 		Target:     ref.threadKey,
 		Text:       text,
 		Card:       card,
@@ -1524,4 +1587,66 @@ func transportLabel(isBuiltin bool) string {
 		return TransportBuiltin
 	}
 	return TransportReverseWS
+}
+
+// normalizeConversationSourceDriver maps plugin adapter/channel hints onto values permitted by
+// PG17 conversations_source_driver_check (official IM names or "plugin:<slug>").
+func normalizeConversationSourceDriver(raw, slug string) string {
+	cand := strings.ToLower(strings.TrimSpace(raw))
+	if cand == "" {
+		cand = strings.ToLower(strings.TrimSpace(slug))
+	}
+	if strings.HasPrefix(cand, "plugin:") {
+		return cand
+	}
+	stripped := strings.TrimPrefix(cand, "channel-")
+	switch stripped {
+	case "fdbase", "feishu", "wecom", "dingtalk", "slack", "telegram", "discord",
+		"email_imap", "email_oauth2", "file_import":
+		return stripped
+	case "wechat-clawbot", "wechat_clawbot":
+		return "wechat_clawbot"
+	case "whatsapp-cloud", "whatsapp_cloud":
+		return "whatsapp_cloud"
+	case "teams", "ms_teams", "ms-teams", "msteams":
+		return "ms_teams"
+	case "":
+		return "plugin:unknown"
+	default:
+		return "plugin:" + stripped
+	}
+}
+
+func (s *Service) resolveInboundChannelMeta(ctx context.Context, slug, channelHint, sourceDriver string) (orgID, channelID string) {
+	if s.store == nil {
+		return "", ""
+	}
+	seen := make(map[string]bool, 6)
+	candidates := make([]string, 0, 6)
+	addCand := func(c string) {
+		c = strings.ToLower(strings.TrimSpace(c))
+		if c == "" || seen[c] {
+			return
+		}
+		seen[c] = true
+		candidates = append(candidates, c)
+	}
+
+	if norm := bridge.NormalizeAdapterRouteKey(channelHint); norm != "" {
+		addCand("channel-" + norm)
+		addCand(norm)
+	}
+	addCand(channelHint)
+	if norm := bridge.NormalizeAdapterRouteKey(sourceDriver); norm != "" {
+		addCand("channel-" + norm)
+		addCand(norm)
+	}
+	addCand(slug)
+
+	for _, c := range candidates {
+		if ch, err := s.store.FindBySlugAnyOrg(ctx, c); err == nil {
+			return ch.OrgID, ch.ID
+		}
+	}
+	return "", ""
 }

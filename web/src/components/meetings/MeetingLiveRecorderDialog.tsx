@@ -35,7 +35,12 @@ import type {
   MeetingTemplateKey,
 } from "@/types";
 
-import { formatByteSize, formatMsToTimecode, MEETING_PRESET_TEMPLATES } from "./meeting-utils";
+import {
+  formatByteSize,
+  formatMsToTimecode,
+  MEETING_PRESET_TEMPLATES,
+  resolveAsrUnconfiguredHint,
+} from "./meeting-utils";
 
 interface MeetingLiveRecorderDialogProps {
   open: boolean;
@@ -727,7 +732,7 @@ export function MeetingLiveRecorderDialog({
 
         {asrStatus && !asrStatus.configured && (
           <ToneCallout tone="info" title={null}>
-            {asrStatus.hint || td("meetings.ext.audioOnlyNotice")}
+            {resolveAsrUnconfiguredHint(asrStatus.hint, isZh, td("meetings.ext.audioOnlyNotice"))}
           </ToneCallout>
         )}
 

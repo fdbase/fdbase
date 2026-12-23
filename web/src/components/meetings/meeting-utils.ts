@@ -628,3 +628,19 @@ export function triggerBlobDownload(content: string, filename: string, mimeType:
   document.body.removeChild(a);
   window.setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
+
+/**
+ * Prevents backend default Chinese ASR hint strings from leaking into non-Chinese UI locales.
+ */
+export function resolveAsrUnconfiguredHint(
+  hint: string | undefined,
+  isZh: boolean,
+  localizedFallback: string,
+): string {
+  const trimmed = hint?.trim();
+  if (!trimmed) return localizedFallback;
+  if (!isZh && /[\u4e00-\u9fff]/.test(trimmed)) {
+    return localizedFallback;
+  }
+  return trimmed;
+}

@@ -240,3 +240,156 @@ func TestReverseWSHub_All5Methods_AuthModes_Timeout_AndDisconnectCleanup(t *test
 		t.Fatalf("expected register=1 inbound=1 disconnect>=1, got reg=%d in=%d disc=%d", gotReg, gotIn, gotDisc)
 	}
 }
+
+func TestReverseWSHub_MultiAdapterRouting_AuthModes_4401_AndSyncRegister(t *testing.T) {
+	const token = "multi-adapter-secret-token"
+
+	var (
+		regMu       sync.Mutex
+		regObserved bool
+	)
+
+	hub := NewReverseWSHub(
+		WithHeartbeatInterval(500*time.Millisecond),
+		WithStaleTimeout(3*time.Second),
+		WithRPCTimeout(2*time.Second),
+		WithOnPluginRegister(func(_ context.Context, info ConnectedPluginInfo) {
+			regMu.Lock()
+			if info.Slug == "channel-all" && len(info.Adapters) == 7 {
+				regObserved = true
+			}
+			regMu.Unlock()
+		}),
+	)
+	defer func() { _ = hub.Close() }()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		slug := strings.TrimPrefix(r.URL.Path, "/api/v1/ext/channels/")
+		slug = strings.TrimSuffix(slug, "/ws")
+		_ = hub.AcceptPlugin(w, r, slug, func(_ context.Context, _ string, req *http.Request) error {
+			if ExtractPluginToken(req) != token {
+				return errors.New("invalid token")
+			}
+			return nil
+		})
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// 1. Invalid token must be rejected with HTTP 401.
+	wsBase := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/api/v1/ext/channels/"
+	if _, resp, err := websocket.Dial(ctx, wsBase+"channel-all/ws", &websocket.DialOptions{
+		HTTPHeader: http.Header{HeaderPluginToken: []string{"wrong-token"}},
+	}); err == nil || resp == nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected HTTP 401 for wrong token, got resp=%v err=%v", resp, err)
+	}
+
+	// 2. Connect channel-all using X-FDBase-Plugin-Token header only.
+	conn, _, err := websocket.Dial(ctx, wsBase+"channel-all/ws", &websocket.DialOptions{
+		HTTPHeader: http.Header{HeaderPluginToken: []string{token}},
+	})
+	if err != nil {
+		t.Fatalf("dial channel-all with header token failed: %v", err)
+	}
+	client := &TestPluginClient{conn: conn}
+	defer func() { _ = client.Close() }()
+
+	allAdapters := []string{"dingtalk", "discord", "slack", "teams", "telegram", "wechat-clawbot", "whatsapp-cloud"}
+	regResp, err := client.CallRPC(ctx, "reg-all", MethodChannelRegister, ChannelRegisterParams{
+		Slug:         "channel-all",
+		Version:      "0.3.0",
+		Capabilities: []string{"reverse_ws", "jsonrpc_2_0", "native_card", "inline_buttons", "plaintext_command", "buttons", "update"},
+		Adapters:     allAdapters,
+	})
+	if err != nil || regResp.Error != nil {
+		t.Fatalf("channel.register(channel-all) failed: resp=%+v err=%v", regResp, err)
+	}
+
+	// onRegister must already have completed synchronously before channel.register returned!
+	regMu.Lock()
+	observed := regObserved
+	regMu.Unlock()
+	if !observed {
+		t.Fatalf("expected OnPluginRegister observer to run synchronously before channel.register ack")
+	}
+
+	// 3. Multi-adapter resolution: IsConnected & per-adapter 3-tier PluginCapability!
+	tierExpect := map[string]CardTier{
+		"channel-dingtalk":       TierNativeCard,
+		"channel-discord":        TierNativeCard,
+		"channel-slack":          TierNativeCard,
+		"channel-teams":          TierNativeCard,
+		"ms_teams":               TierNativeCard,
+		"channel-telegram":       TierInlineButtons,
+		"channel-whatsapp-cloud": TierInlineButtons,
+		"whatsapp_cloud":         TierInlineButtons,
+		"channel-wechat-clawbot": TierPlaintextCommand,
+		"wechat_clawbot":         TierPlaintextCommand,
+	}
+	for slug, wantTier := range tierExpect {
+		if !hub.IsConnected(slug) {
+			t.Fatalf("expected IsConnected(%q)=true via channel-all", slug)
+		}
+		cap, ok := hub.PluginCapability(slug)
+		if !ok || cap.ResolveTier() != wantTier {
+			t.Fatalf("PluginCapability(%q) = ok=%v tier=%s, want %s", slug, ok, cap.ResolveTier(), wantTier)
+		}
+	}
+
+	// 4. SendOutbound to "channel-slack" routes over channel-all and auto-populates ChannelID.
+	outDone := make(chan error, 1)
+	go func() {
+		res, err := hub.SendOutbound(ctx, "channel-slack", ChannelOutboundParams{
+			Target: "C01ENG",
+			Text:   "routed via channel-all",
+		})
+		if err != nil {
+			outDone <- err
+			return
+		}
+		if !res.OK || res.Adapter != "slack" {
+			outDone <- errors.New("unexpected outbound result")
+			return
+		}
+		outDone <- nil
+	}()
+
+	reqFrame, err := client.ReadRPC(ctx)
+	if err != nil || reqFrame.Method != MethodChannelOutbound {
+		t.Fatalf("expected channel.outbound frame, got %+v err=%v", reqFrame, err)
+	}
+	var gotParams ChannelOutboundParams
+	if err := json.Unmarshal(reqFrame.Params, &gotParams); err != nil {
+		t.Fatalf("unmarshal outbound params: %v", err)
+	}
+	if gotParams.ChannelID != "channel-slack" || gotParams.Target != "C01ENG" {
+		t.Fatalf("expected auto-populated ChannelID=channel-slack, got %+v", gotParams)
+	}
+	if err := client.RespondResult(ctx, reqFrame.ID, ChannelOutboundResult{
+		OK:                true,
+		ExternalMessageID: "slack-msg-1",
+		Adapter:           "slack",
+	}); err != nil {
+		t.Fatalf("respond outbound: %v", err)
+	}
+	if err := <-outDone; err != nil {
+		t.Fatalf("SendOutbound via channel-all failed: %v", err)
+	}
+
+	// 5. Disconnecting an alias ("channel-slack") must NOT drop channel-all; disconnecting "channel-all" with 4401 closes with 4401.
+	if hub.DisconnectPlugin("channel-slack", 4401, "noop") {
+		t.Fatalf("expected DisconnectPlugin(channel-slack) to return false when only channel-all is registered")
+	}
+	if !hub.IsConnected("channel-all") {
+		t.Fatalf("channel-all should still be connected")
+	}
+	if !hub.DisconnectPlugin("channel-all", 4401, "auth revoked") {
+		t.Fatalf("expected DisconnectPlugin(channel-all, 4401) to succeed")
+	}
+	_, readErr := client.ReadRPC(ctx)
+	if gotCode := websocket.CloseStatus(readErr); gotCode != websocket.StatusCode(4401) {
+		t.Fatalf("expected close code 4401 on client, got %d (err=%v)", gotCode, readErr)
+	}
+}

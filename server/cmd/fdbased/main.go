@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -580,29 +581,55 @@ func main() {
 			if extRegistry == nil || strings.TrimSpace(info.Slug) == "" {
 				return
 			}
+			slug := strings.TrimSpace(info.Slug)
 			ver := strings.TrimSpace(info.Version)
 			if ver == "" {
 				ver = config.Version
 			}
+			channelContribs := make([]extsdk.ChannelContribution, 0, len(info.Adapters)+1)
+			seenAdapters := make(map[string]struct{}, len(info.Adapters)+1)
+			supportsCards := info.CardCap.SupportsNativeCard || info.CardCap.Tier == ""
+			supportsButtons := info.CardCap.SupportsInlineButtons || info.CardCap.SupportsNativeCard || info.CardCap.Tier == ""
+			for _, adapter := range info.Adapters {
+				drv := strings.TrimSpace(adapter)
+				if drv == "" {
+					continue
+				}
+				if _, dup := seenAdapters[drv]; dup {
+					continue
+				}
+				seenAdapters[drv] = struct{}{}
+				channelContribs = append(channelContribs, extsdk.ChannelContribution{
+					Driver:          drv,
+					SupportsCards:   supportsCards,
+					SupportsButtons: supportsButtons,
+				})
+			}
+			if len(channelContribs) == 0 {
+				channelContribs = append(channelContribs, extsdk.ChannelContribution{
+					Driver:          slug,
+					SupportsCards:   supportsCards,
+					SupportsButtons: supportsButtons,
+				})
+			}
 			m := &extsdk.Manifest{
 				SchemaVersion: extsdk.SchemaVersionV1,
-				ID:            "ext.channel." + info.Slug,
-				Slug:          info.Slug,
+				ID:            "ext.channel." + slug,
+				Slug:          slug,
 				Version:       ver,
-				Name:          map[string]string{"en": info.Slug, "zh-CN": info.Slug},
+				Name:          map[string]string{"en": slug, "zh-CN": slug},
 				Description:   map[string]string{"en": "Connected Reverse WebSocket JSON-RPC 2.0 channel plugin"},
 				License:       "Apache-2.0",
 				Runtime: extsdk.RuntimeSpec{
 					Tier:      extsdk.TierSidecar,
 					Transport: extsdk.TransportReverseWS,
-					Endpoint:  "/api/v1/ext/channels/" + info.Slug + "/ws",
+					Endpoint:  buildReverseWSEndpointURL(cfg, slug),
 				},
 				Contributes: extsdk.Contributes{
-					Channels: []extsdk.ChannelContribution{{Driver: info.Slug, SupportsCards: true, SupportsButtons: true}},
+					Channels: channelContribs,
 				},
 			}
-			slug := info.Slug
-			_ = extRegistry.UpsertManifest(m, func(hCtx context.Context) extsdk.HealthStatus {
+			if err := extRegistry.UpsertManifest(m, func(hCtx context.Context) extsdk.HealthStatus {
 				res, err := wsHub.CheckHealth(hCtx, slug)
 				if err != nil || !res.OK {
 					msg := "unhealthy"
@@ -612,7 +639,21 @@ func main() {
 					return extsdk.HealthStatus{Healthy: false, State: "degraded", Message: msg, CheckedAt: time.Now().UTC()}
 				}
 				return extsdk.HealthStatus{Healthy: true, State: "ready", Message: "connected", CheckedAt: time.Now().UTC()}
-			})
+			}); err != nil {
+				slog.Warn("failed to register connected channel plugin in extRegistry", "slug", slug, "endpoint", m.Runtime.Endpoint, "error", err)
+			}
+		})
+		wsHub.SetOnPluginDisconnect(func(slug, reason string) {
+			if extRegistry == nil || strings.TrimSpace(slug) == "" {
+				return
+			}
+			// Guard against racing with a newer replacement connection for the same slug.
+			if _, stillConnected := wsHub.PluginInfo(slug); stillConnected {
+				return
+			}
+			if err := extRegistry.Unregister(slug); err != nil && !errors.Is(err, registry.ErrNotFound) {
+				slog.Warn("failed to unregister disconnected channel plugin", "slug", slug, "reason", reason, "error", err)
+			}
 		})
 		chStore := channels.NewStore(dbMgr.Pooled(), vault)
 		locker := drivers.NewMemoryLocker()
@@ -769,6 +810,7 @@ func main() {
 			os.Exit(1)
 		}
 		wfSvc = wfModule.Service()
+		wfSvc.SetVault(vault)
 
 		// Initialize built-in module #2: mod-projects
 		// Subscribes to vfs.file.upserted & kb.source.indexed for automatic stale marking.
@@ -1658,7 +1700,7 @@ func (s *channelInboundAdapter) RecordInbound(ctx context.Context, in channels.I
 	if title == "" {
 		title = "Channel Thread"
 	}
-	conv, err := s.convs.CreateConversation(ctx, conversations.CreateConversationInput{
+	conv, err := s.convs.EnsureExternalThreadConversation(ctx, conversations.CreateConversationInput{
 		OrgID:             in.OrgID,
 		SpaceSlug:         spaceSlug,
 		Origin:            conversations.OriginChannel,
@@ -1675,17 +1717,45 @@ func (s *channelInboundAdapter) RecordInbound(ctx context.Context, in channels.I
 	}
 	res.ConversationID = conv.ID
 	if strings.TrimSpace(in.ContentMarkdown) != "" {
+		actorOrgID := strings.TrimSpace(in.OrgID)
+		if actorOrgID == "" {
+			actorOrgID = conv.OrgID
+		}
 		sendRes, sendErr := s.convs.SendUserMessage(ctx, conversations.Actor{
-			OrgID:             in.OrgID,
+			OrgID:             actorOrgID,
 			DisplayName:       in.SenderName,
 			ExternalMessageID: in.ExternalMessageID,
 		}, conv.ID, in.ContentMarkdown, conversations.RunModeExecute)
-		if sendErr == nil {
-			res.MessageSeq = sendRes.UserMessage.Seq
-			res.Deduplicated = sendRes.UserMessage.Deduplicated
+		if sendErr != nil {
+			return res, sendErr
 		}
+		res.MessageSeq = sendRes.UserMessage.Seq
+		res.Deduplicated = sendRes.UserMessage.Deduplicated
 	}
 	return res, nil
+}
+
+func buildReverseWSEndpointURL(cfg config.Config, slug string) string {
+	path := "/api/v1/ext/channels/" + url.PathEscape(slug) + "/ws"
+	if raw := strings.TrimSpace(cfg.PublicURL); raw != "" {
+		if u, err := url.Parse(raw); err == nil && u.Host != "" {
+			switch strings.ToLower(u.Scheme) {
+			case "https", "wss":
+				u.Scheme = "wss"
+			default:
+				u.Scheme = "ws"
+			}
+			u.Path = strings.TrimRight(u.Path, "/") + path
+			u.RawQuery = ""
+			u.Fragment = ""
+			return u.String()
+		}
+	}
+	port := strings.TrimSpace(cfg.Port)
+	if port == "" {
+		port = "8080"
+	}
+	return fmt.Sprintf("ws://127.0.0.1:%s%s", port, path)
 }
 
 func parseEnvBool(key string) bool {

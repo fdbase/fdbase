@@ -406,6 +406,32 @@ func (s *Store) GetSecretsBySlug(ctx context.Context, slug string) (ChannelSecre
 	return s.scanChannelSecrets(row)
 }
 
+// FindBySlugAnyOrg looks up a masked channel row by slug across organizations (preferring enabled rows)
+// without decrypting stored secrets. Used to resolve org_id and channel_id UUIDs for inbound messages.
+func (s *Store) FindBySlugAnyOrg(ctx context.Context, slug string) (Channel, error) {
+	slug = strings.ToLower(strings.TrimSpace(slug))
+	if slug == "" {
+		return Channel{}, fmt.Errorf("%w: slug is required", ErrInvalidInput)
+	}
+
+	row := s.pool.QueryRow(ctx, `
+		SELECT
+			id::text, org_id::text, kind, driver, transport, slug, name, plugin_endpoint_url,
+			manifest_json, credentials_enc, webhook_secret_enc, risk_level, enabled, risk_ack_at,
+			created_at, updated_at
+		FROM im_channels
+		WHERE slug = $1
+		ORDER BY enabled DESC, updated_at DESC
+		LIMIT 1
+	`, slug)
+
+	ch, _, _, err := s.scanChannelRow(row, false)
+	if err != nil {
+		return Channel{}, mapPGError(err)
+	}
+	return ch, nil
+}
+
 // List returns all masked channels belonging to orgID ordered by created_at ASC.
 func (s *Store) List(ctx context.Context, orgID string) ([]Channel, error) {
 	if _, err := uuid.Parse(strings.TrimSpace(orgID)); err != nil {

@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -789,5 +790,206 @@ func TestService_EndToEnd_Broadcast_ReverseWS_500msAck_UpdateCard_AndWebhook(t *
 	}
 	if !inAck.OK || inAck.Status != "recorded" || len(inAck.AttachmentURIs) != 1 || inAck.AttachmentURIs[0] != "fdb://sales-ops/vfs/file/rfq.xlsx" {
 		t.Fatalf("unexpected inbound recorded ACK: %+v", inAck)
+	}
+}
+
+func TestService_MultiAdapterBroadcast_3TierDegradation_AndSourceDriverNormalization(t *testing.T) {
+	// 1. Source driver normalization covers all 7 official adapters + custom plugin fallback.
+	normCases := map[string]string{
+		"dingtalk":               "dingtalk",
+		"discord":                "discord",
+		"slack":                  "slack",
+		"telegram":               "telegram",
+		"teams":                  "ms_teams",
+		"ms-teams":               "ms_teams",
+		"ms_teams":               "ms_teams",
+		"channel-teams":          "ms_teams",
+		"wechat-clawbot":         "wechat_clawbot",
+		"channel-wechat-clawbot": "wechat_clawbot",
+		"whatsapp-cloud":         "whatsapp_cloud",
+		"channel-whatsapp-cloud": "whatsapp_cloud",
+		"my-custom-im":           "plugin:my-custom-im",
+	}
+	for raw, want := range normCases {
+		if got := normalizeConversationSourceDriver(raw, "channel-all"); got != want {
+			t.Fatalf("normalizeConversationSourceDriver(%q) = %q, want %q", raw, got, want)
+		}
+	}
+
+	// 2. Live multi-adapter (--adapter all) fan-out with per-adapter 3-tier degradation + inbound normalization.
+	sink := &stubInboundSink{}
+	decider := &stubDecider{}
+	hub := bridge.NewReverseWSHub()
+	defer func() { _ = hub.Close() }()
+
+	svc := NewService(ServiceConfig{
+		Hub:             hub,
+		InboundSink:     sink,
+		ApprovalDecider: decider,
+		PublicBaseURL:   "https://fdbase.example.com",
+		PWASignSecret:   "pwa-sign-key-multi-adapter",
+		DefaultSpace:    "org-all",
+	})
+
+	wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		slug := strings.TrimPrefix(r.URL.Path, "/api/v1/ext/channels/")
+		slug = strings.TrimSuffix(slug, "/ws")
+		_ = svc.AcceptPluginWS(w, r, slug)
+	}))
+	defer wsServer.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	client, err := bridge.DialTestPluginClient(ctx, wsServer.URL+"/api/v1/ext/channels/channel-all/ws", nil)
+	if err != nil {
+		t.Fatalf("dial channel-all: %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	allAdapters := []string{"dingtalk", "discord", "slack", "teams", "telegram", "wechat-clawbot", "whatsapp-cloud"}
+	regResp, err := client.CallRPC(ctx, "reg-all", bridge.MethodChannelRegister, bridge.ChannelRegisterParams{
+		Slug:         "channel-all",
+		Version:      "0.3.0",
+		Capabilities: []string{"reverse_ws", "jsonrpc_2_0", "native_card", "inline_buttons", "plaintext_command", "buttons", "update"},
+		Adapters:     allAdapters,
+	})
+	if err != nil || regResp.Error != nil {
+		t.Fatalf("register channel-all failed: resp=%+v err=%v", regResp, err)
+	}
+
+	const shortID = "123456abcdef"
+	card := &extsdk.AbstractCardIR{
+		CardID:  "apv_" + shortID,
+		Title:   "Approve Multi-Adapter Test",
+		Summary: "Check 7-adapter fan-out",
+		Actions: []extsdk.CardAction{
+			{ID: "approve", Label: "Approve", Style: "primary", CallbackToken: "apv:ok:" + shortID},
+			{ID: "reject", Label: "Reject", Style: "danger", CallbackToken: "apv:no:" + shortID},
+		},
+		FallbackText: "Approve multi-adapter test",
+	}
+
+	bcastResCh := make(chan []BroadcastResult, 1)
+	bcastErrCh := make(chan error, 1)
+	go func() {
+		res, err := svc.BroadcastApprovalCard(ctx, card)
+		bcastResCh <- res
+		bcastErrCh <- err
+	}()
+
+	seenChannelIDs := make(map[string]bool)
+	for i := 0; i < len(allAdapters); i++ {
+		req, err := client.ReadRPC(ctx)
+		if err != nil || req.Method != bridge.MethodChannelOutbound {
+			t.Fatalf("read outbound #%d: frame=%+v err=%v", i, req, err)
+		}
+		var p bridge.ChannelOutboundParams
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			t.Fatalf("unmarshal outbound #%d: %v", i, err)
+		}
+		if p.ChannelID == "" {
+			t.Fatalf("outbound #%d missing ChannelID for multi-adapter routing", i)
+		}
+		seenChannelIDs[p.ChannelID] = true
+		if err := client.RespondResult(ctx, req.ID, bridge.ChannelOutboundResult{
+			OK:                true,
+			ExternalMessageID: "ext-" + p.ChannelID,
+			Adapter:           p.ChannelID,
+		}); err != nil {
+			t.Fatalf("respond outbound #%d: %v", i, err)
+		}
+	}
+
+	if err := <-bcastErrCh; err != nil {
+		t.Fatalf("BroadcastApprovalCard failed: %v", err)
+	}
+	results := <-bcastResCh
+	if len(results) != 7 {
+		t.Fatalf("expected 7 broadcast results from channel-all, got %d: %+v", len(results), results)
+	}
+	tierBySlug := make(map[string]bridge.CardTier, len(results))
+	for _, r := range results {
+		if !r.OK {
+			t.Fatalf("broadcast target %s failed: %s", r.Slug, r.Error)
+		}
+		tierBySlug[r.Slug] = r.Tier
+	}
+	if tierBySlug["channel-slack"] != bridge.TierNativeCard ||
+		tierBySlug["channel-telegram"] != bridge.TierInlineButtons ||
+		tierBySlug["channel-whatsapp-cloud"] != bridge.TierInlineButtons ||
+		tierBySlug["channel-wechat-clawbot"] != bridge.TierPlaintextCommand {
+		t.Fatalf("unexpected 3-tier mapping across channel-all: %+v", tierBySlug)
+	}
+	for _, adp := range allAdapters {
+		if !seenChannelIDs[adp] {
+			t.Fatalf("expected outbound ChannelID=%q to be dispatched, got %+v", adp, seenChannelIDs)
+		}
+	}
+
+	// 3. Targeted SendCardToChannel("channel-whatsapp-cloud") routes via channel-all with ChannelID set.
+	targetErrCh := make(chan error, 1)
+	go func() {
+		res, err := svc.SendCardToChannel(ctx, "", "channel-whatsapp-cloud", "8613800138000", card)
+		if err != nil {
+			targetErrCh <- err
+			return
+		}
+		if !res.OK || res.Tier != bridge.TierInlineButtons {
+			targetErrCh <- fmt.Errorf("unexpected targeted result: %+v", res)
+			return
+		}
+		targetErrCh <- nil
+	}()
+	tReq, err := client.ReadRPC(ctx)
+	if err != nil || tReq.Method != bridge.MethodChannelOutbound {
+		t.Fatalf("expected targeted outbound, got %+v err=%v", tReq, err)
+	}
+	var tp bridge.ChannelOutboundParams
+	_ = json.Unmarshal(tReq.Params, &tp)
+	if tp.ChannelID != "channel-whatsapp-cloud" || tp.Target != "8613800138000" {
+		t.Fatalf("unexpected targeted outbound params: %+v", tp)
+	}
+	_ = client.RespondResult(ctx, tReq.ID, bridge.ChannelOutboundResult{OK: true, ExternalMessageID: "wamid-targeted"})
+	if err := <-targetErrCh; err != nil {
+		t.Fatalf("SendCardToChannel via channel-all failed: %v", err)
+	}
+
+	// 4. Inbound messages from wechat-clawbot, whatsapp-cloud, teams normalize SourceDriver cleanly for PG17 CHECK.
+	for idx, tc := range []struct {
+		adapter    string
+		wantDriver string
+	}{
+		{"wechat-clawbot", "wechat_clawbot"},
+		{"whatsapp-cloud", "whatsapp_cloud"},
+		{"teams", "ms_teams"},
+	} {
+		rawEv, _ := json.Marshal(map[string]any{
+			"event_type":  EventTypeInboundMessage,
+			"adapter":     tc.adapter,
+			"delivery_id": fmt.Sprintf("dlv-norm-%d", idx),
+		})
+		resp, err := client.CallRPC(ctx, fmt.Sprintf("in-norm-%d", idx), bridge.MethodChannelInbound, bridge.ChannelInboundParams{
+			ChannelID:        tc.adapter,
+			ExternalThreadID: "thread-" + tc.adapter,
+			ExternalUserID:   tc.adapter + ":u1",
+			SenderName:       "User " + tc.adapter,
+			Text:             "hello from " + tc.adapter,
+			RawEvent:         rawEv,
+		})
+		if err != nil || resp.Error != nil {
+			t.Fatalf("inbound %s failed: resp=%+v err=%v", tc.adapter, resp, err)
+		}
+	}
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	if len(sink.records) != 3 {
+		t.Fatalf("expected 3 inbound records, got %d", len(sink.records))
+	}
+	if sink.records[0].SourceDriver != "wechat_clawbot" ||
+		sink.records[1].SourceDriver != "whatsapp_cloud" ||
+		sink.records[2].SourceDriver != "ms_teams" {
+		t.Fatalf("unexpected normalized SourceDrivers: %q, %q, %q",
+			sink.records[0].SourceDriver, sink.records[1].SourceDriver, sink.records[2].SourceDriver)
 	}
 }

@@ -719,6 +719,7 @@ export function SettingsView({
                 <LazySettingsOpsTab
                   auth={auth}
                   authDisabled={authDisabled}
+                  spaces={sharedSpaces}
                   refreshTick={opsRefreshTick}
                 />
               </Suspense>

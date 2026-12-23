@@ -197,6 +197,173 @@ func (s *PGStore) CreateConversation(ctx context.Context, in CreateConversationI
 	return conv, nil
 }
 
+// EnsureExternalThreadConversation atomically finds an existing conversation for
+// (space_id, source_driver, external_thread_key) or creates one if absent, avoiding
+// uq_conversations_external_thread conflicts across repeated inbound IM messages.
+func (s *PGStore) EnsureExternalThreadConversation(ctx context.Context, in CreateConversationInput) (Conversation, error) {
+	extKey := strings.TrimSpace(in.ExternalThreadKey)
+	sourceDriver := strings.TrimSpace(in.SourceDriver)
+	if extKey == "" || sourceDriver == "" {
+		return s.CreateConversation(ctx, in)
+	}
+
+	title := strings.TrimSpace(in.Title)
+	if title == "" {
+		title = "Channel Thread"
+	}
+	kind := defaultIfEmpty(strings.TrimSpace(in.Kind), KindChannel)
+	mode := defaultIfEmpty(strings.TrimSpace(in.Mode), ModeDirect)
+	origin := defaultIfEmpty(strings.TrimSpace(in.Origin), OriginChannel)
+	visibility := defaultIfEmpty(strings.TrimSpace(in.Visibility), VisibilitySpace)
+	status := defaultIfEmpty(strings.TrimSpace(in.Status), StatusActive)
+	policy := in.Policy
+	if len(policy) == 0 {
+		policy = json.RawMessage(DefaultConversationPolicyJSON)
+	} else if !json.Valid(policy) {
+		return Conversation{}, fmt.Errorf("%w: policy must be valid JSON", ErrInvalid)
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Conversation{}, mapPGError(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	spaceID := strings.TrimSpace(in.SpaceID)
+	spaceSlug := strings.TrimSpace(in.SpaceSlug)
+	orgID := strings.TrimSpace(in.OrgID)
+
+	switch {
+	case spaceID != "":
+		var resolvedSlug, resolvedOrg string
+		err := tx.QueryRow(ctx, `
+			SELECT slug, org_id::text FROM spaces WHERE id = $1::uuid LIMIT 1
+		`, spaceID).Scan(&resolvedSlug, &resolvedOrg)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Conversation{}, fmt.Errorf("%w: space %s", ErrNotFound, spaceID)
+		}
+		if err != nil {
+			return Conversation{}, mapPGError(err)
+		}
+		if orgID == "" {
+			orgID = resolvedOrg
+		}
+		spaceSlug = resolvedSlug
+	case spaceSlug != "":
+		var resolvedID, resolvedOrg string
+		err := tx.QueryRow(ctx, `
+			SELECT id::text, org_id::text FROM spaces WHERE slug = $1 LIMIT 1
+		`, spaceSlug).Scan(&resolvedID, &resolvedOrg)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Conversation{}, fmt.Errorf("%w: space slug %s", ErrNotFound, spaceSlug)
+		}
+		if err != nil {
+			return Conversation{}, mapPGError(err)
+		}
+		spaceID = resolvedID
+		if orgID == "" {
+			orgID = resolvedOrg
+		}
+	default:
+		return Conversation{}, fmt.Errorf("%w: space_id or space_slug is required", ErrInvalid)
+	}
+
+	// Fast path: reuse existing conversation for the same (space_id, source_driver, external_thread_key).
+	existing, selErr := scanConversation(tx.QueryRow(ctx, `
+		SELECT
+			id::text, org_id::text, space_id::text, COALESCE(project_id::text, ''),
+			origin, source_driver, COALESCE(channel_id::text, ''),
+			COALESCE(external_thread_key, ''), COALESCE(contact_key, ''),
+			slug, title, kind, mode, visibility, status,
+			COALESCE(owner_id::text, ''), pinned, policy, memory_md, memory_version,
+			COALESCE(summary_text, ''), COALESCE(pinned_message_ids, '{}'),
+			ingest_state, last_message_at, last_seq, created_at, updated_at
+		FROM conversations
+		WHERE space_id = $1::uuid AND source_driver = $2 AND external_thread_key = $3
+		LIMIT 1
+	`, spaceID, sourceDriver, extKey))
+	if selErr == nil {
+		existing.SpaceSlug = spaceSlug
+		if err := tx.Commit(ctx); err != nil {
+			return Conversation{}, fmt.Errorf("commit ensure conversation: %w", err)
+		}
+		return existing, nil
+	}
+	if !errors.Is(selErr, pgx.ErrNoRows) {
+		return Conversation{}, mapPGError(selErr)
+	}
+
+	slug := strings.TrimSpace(in.Slug)
+	if slug == "" {
+		slug = "conv-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+	}
+
+	conv, err := scanConversation(tx.QueryRow(ctx, `
+		INSERT INTO conversations (
+			org_id, space_id, project_id, origin, source_driver, channel_id,
+			external_thread_key, contact_key, slug, title, kind, mode,
+			visibility, status, owner_id, pinned, policy
+		)
+		VALUES (
+			$1::uuid, $2::uuid, $3::uuid, $4, $5, $6::uuid,
+			$7, $8, $9, $10, $11, $12,
+			$13, $14, $15::uuid, $16, $17::jsonb
+		)
+		ON CONFLICT (space_id, source_driver, external_thread_key)
+		WHERE external_thread_key IS NOT NULL
+		DO UPDATE SET updated_at = NOW()
+		RETURNING
+			id::text, org_id::text, space_id::text, COALESCE(project_id::text, ''),
+			origin, source_driver, COALESCE(channel_id::text, ''),
+			COALESCE(external_thread_key, ''), COALESCE(contact_key, ''),
+			slug, title, kind, mode, visibility, status,
+			COALESCE(owner_id::text, ''), pinned, policy, memory_md, memory_version,
+			COALESCE(summary_text, ''), COALESCE(pinned_message_ids, '{}'),
+			ingest_state, last_message_at, last_seq, created_at, updated_at
+	`,
+		orgID,
+		spaceID,
+		nullableString(in.ProjectID),
+		origin,
+		sourceDriver,
+		nullableString(in.ChannelID),
+		extKey,
+		nullableString(in.ContactKey),
+		slug,
+		title,
+		kind,
+		mode,
+		visibility,
+		status,
+		nullableString(in.OwnerID),
+		in.Pinned,
+		string(policy),
+	))
+	if err != nil {
+		return Conversation{}, mapPGError(err)
+	}
+	conv.SpaceSlug = spaceSlug
+
+	if !in.SkipDefaultAgent {
+		agentID := defaultIfEmpty(strings.TrimSpace(in.AgentID), DefaultInternalAgentID)
+		agentName := defaultIfEmpty(strings.TrimSpace(in.AgentDisplayName), DefaultInternalAgentName)
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO conversation_participants (
+				conversation_id, subject_type, subject_id, role, status, display_name, meta
+			)
+			VALUES ($1::uuid, $2, $3::uuid, $4, $5, $6, '{"engine":"pi","builtin":true}'::jsonb)
+			ON CONFLICT (conversation_id, subject_type, subject_id) DO NOTHING
+		`, conv.ID, SubjectAgent, agentID, ParticipantRoleMember, ParticipantStatusActive, agentName); err != nil {
+			return Conversation{}, mapPGError(err)
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return Conversation{}, fmt.Errorf("commit ensure conversation: %w", err)
+	}
+	return conv, nil
+}
+
 // ListConversations queries conversations filtered by space_id/kind/origin/owner_id
 // ordered by pinned DESC, COALESCE(last_message_at, created_at) DESC.
 // Always returns a non-nil slice (JSON `[]` when empty).

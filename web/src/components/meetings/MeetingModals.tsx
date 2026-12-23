@@ -46,7 +46,12 @@ import type {
   TableSummary,
 } from "@/types";
 
-import { detectTranscriptFormat, formatByteSize, MEETING_PRESET_TEMPLATES } from "./meeting-utils";
+import {
+  detectTranscriptFormat,
+  formatByteSize,
+  MEETING_PRESET_TEMPLATES,
+  resolveAsrUnconfiguredHint,
+} from "./meeting-utils";
 
 export interface MeetingModalsProps {
   spaceSlug: string;
@@ -938,7 +943,11 @@ export function MeetingModals({
         <div className="space-y-4">
           {asrStatus && !asrStatus.configured && (
             <ToneCallout tone="info" title={null}>
-              {asrStatus.hint || td("meetings.ext.audioOnlyNotice")}
+              {resolveAsrUnconfiguredHint(
+                asrStatus.hint,
+                toneLocale === "zh",
+                td("meetings.ext.audioOnlyNotice"),
+              )}
             </ToneCallout>
           )}
 

@@ -35,7 +35,6 @@ import type {
   ComputeNodeEnrollRequest,
   ComputeNodeEnrollResponse,
   ComputeNodeItem,
-  ConfigureNetMeshRequest,
   ContextPackResponse,
   ConversationImportRequest,
   ConversationImportResponse,
@@ -91,7 +90,6 @@ import type {
   MeetingSpeakerStat,
   ModelAlias,
   ModelProvider,
-  NetMeshStatus,
   OIDCProviderItem,
   PairCodeResponse,
   PasteParseResult,
@@ -3070,66 +3068,6 @@ export const api = {
       summary: res.summary ?? res.master_key_notice,
       checked_at: res.checked_at,
       error: res.error,
-    };
-  },
-
-  // --- P2: Lazy NetMesh (Tailscale / Headscale) ---
-
-  async getNetMeshStatus(): Promise<NetMeshStatus> {
-    type RawNetMesh = Partial<NetMeshStatus> & {
-      state?: string;
-      tailnet_ips?: string[];
-    };
-    const raw = await requestJSON<{ netmesh?: RawNetMesh } & RawNetMesh>("/api/v1/ops/netmesh");
-    const data = raw?.netmesh ?? raw ?? {};
-    const enabled = Boolean(data.enabled);
-    return {
-      enabled,
-      status: data.status || data.state || (enabled ? "connecting" : "disabled"),
-      backend: data.backend,
-      control_url: data.control_url ?? "",
-      hostname: data.hostname ?? "",
-      magic_dns: data.magic_dns,
-      tailscale_ip:
-        data.tailscale_ip || (Array.isArray(data.tailnet_ips) ? data.tailnet_ips[0] : undefined),
-      advertise_port: typeof data.advertise_port === "number" ? data.advertise_port : undefined,
-      has_auth_key: Boolean(data.has_auth_key),
-      goroutines_active:
-        typeof data.goroutines_active === "number" ? data.goroutines_active : undefined,
-      zero_overhead: data.zero_overhead ?? !enabled,
-      last_error: data.last_error,
-      updated_at: data.updated_at,
-    };
-  },
-
-  async configureNetMesh(payload: ConfigureNetMeshRequest): Promise<NetMeshStatus> {
-    type RawNetMesh = Partial<NetMeshStatus> & {
-      state?: string;
-      tailnet_ips?: string[];
-    };
-    const raw = await requestJSON<{ netmesh?: RawNetMesh } & RawNetMesh>("/api/v1/ops/netmesh", {
-      method: "PUT",
-      body: JSON.stringify(payload),
-    });
-    const data = raw?.netmesh ?? raw ?? {};
-    const enabled = data.enabled ?? payload.enabled;
-    return {
-      enabled,
-      status: data.status || data.state || (enabled ? "connecting" : "disabled"),
-      backend: data.backend,
-      control_url: data.control_url ?? payload.control_url ?? "",
-      hostname: data.hostname ?? payload.hostname ?? "",
-      magic_dns: data.magic_dns,
-      tailscale_ip:
-        data.tailscale_ip || (Array.isArray(data.tailnet_ips) ? data.tailnet_ips[0] : undefined),
-      advertise_port:
-        typeof data.advertise_port === "number" ? data.advertise_port : payload.advertise_port,
-      has_auth_key: data.has_auth_key ?? Boolean(payload.auth_key),
-      goroutines_active:
-        typeof data.goroutines_active === "number" ? data.goroutines_active : undefined,
-      zero_overhead: data.zero_overhead ?? !enabled,
-      last_error: data.last_error,
-      updated_at: data.updated_at,
     };
   },
 };

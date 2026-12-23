@@ -593,3 +593,9 @@ type ConversationMetaStore interface {
 type RunManifestStore interface {
 	UpdateRunContextManifest(ctx context.Context, runID string, manifest json.RawMessage) error
 }
+
+// ExternalThreadStore is an optional Store extension implemented by PGStore for atomically
+// finding or creating a channel conversation keyed by (space_id, source_driver, external_thread_key).
+type ExternalThreadStore interface {
+	EnsureExternalThreadConversation(ctx context.Context, in CreateConversationInput) (Conversation, error)
+}

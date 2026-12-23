@@ -15,6 +15,7 @@ import {
   formatMsToTimecode,
   normalizeTranscriptSegments,
   parseTimestampToMs,
+  resolveAsrUnconfiguredHint,
   splitHighlightParts,
   stripActionItemsMarkdownSection,
   stripAnchorComments,
@@ -155,5 +156,14 @@ describe("meetings utilities (timecodes, segments, speakers, search, export)", (
     assert.ok(md.includes("- [ ] 输出原型 @李四 (2026-05-01)"));
     assert.ok(md.includes("补充手记"));
     assert.ok(md.includes("[00:05] **李四**: 本周五前交付。"));
+  });
+
+  it("localizes unconfigured ASR hint cleanly without leaking CJK into English UI", () => {
+    const zhHint = "未检测到语音转写服务（FDBASE_ASR_URL 或兼容模型网关）。";
+    const enFallback = "ASR is not configured. Audio is saved safely for playback.";
+    assert.equal(resolveAsrUnconfiguredHint(zhHint, true, enFallback), zhHint);
+    assert.equal(resolveAsrUnconfiguredHint(zhHint, false, enFallback), enFallback);
+    assert.equal(resolveAsrUnconfiguredHint("Custom EN hint", false, enFallback), "Custom EN hint");
+    assert.equal(resolveAsrUnconfiguredHint(undefined, true, enFallback), enFallback);
   });
 });

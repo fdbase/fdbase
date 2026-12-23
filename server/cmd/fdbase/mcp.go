@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -28,6 +29,7 @@ func cmdMCP(ctx context.Context, env cliEnv, opts cliOptions, args []string) int
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	fs.SetOutput(env.stderr)
 	endpointOverride := fs.String("endpoint", "", "Full MCP endpoint URL (defaults to <url>/api/v1/mcp)")
+	urlFlag := fs.String("url", "", "Override FDBase gateway base URL")
 	serverFlag := fs.String("server", "", "Alias for --url")
 	tokenFlag := fs.String("token", "", "Override bearer API/run token")
 	if err := fs.Parse(args); err != nil {
@@ -35,6 +37,9 @@ func cmdMCP(ctx context.Context, env cliEnv, opts cliOptions, args []string) int
 	}
 
 	baseURLOverride := opts.gatewayURL
+	if strings.TrimSpace(*urlFlag) != "" {
+		baseURLOverride = *urlFlag
+	}
 	if strings.TrimSpace(*serverFlag) != "" {
 		baseURLOverride = *serverFlag
 	}
@@ -59,7 +64,11 @@ func cmdMCP(ctx context.Context, env cliEnv, opts cliOptions, args []string) int
 		client = &http.Client{Timeout: 6 * time.Minute}
 	}
 
-	return runMCPStdioBridge(ctx, os.Stdin, env.stdout, env.stderr, client, endpoint, token)
+	stdin := env.stdin
+	if stdin == nil {
+		stdin = os.Stdin
+	}
+	return runMCPStdioBridge(ctx, stdin, env.stdout, env.stderr, client, endpoint, token)
 }
 
 type nopWriteCloser struct {
@@ -133,6 +142,43 @@ func runMCPStdioBridge(
 	bridgeCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	// Track in-flight JSON-RPC requests (those with a valid ID expecting a response) so
+	// piped/non-interactive stdin EOF never closes remoteConn before queued responses are
+	// flushed to stdout.
+	var (
+		pendingMu sync.Mutex
+		pending   = make(map[jsonrpc.ID]int)
+		drainedCh = make(chan struct{}, 1)
+	)
+	signalDrainedIfEmpty := func() {
+		if len(pending) == 0 {
+			select {
+			case drainedCh <- struct{}{}:
+			default:
+			}
+		}
+	}
+	markPending := func(id jsonrpc.ID) {
+		pendingMu.Lock()
+		pending[id]++
+		pendingMu.Unlock()
+	}
+	markResolved := func(id jsonrpc.ID) {
+		pendingMu.Lock()
+		if n := pending[id]; n <= 1 {
+			delete(pending, id)
+		} else {
+			pending[id] = n - 1
+		}
+		signalDrainedIfEmpty()
+		pendingMu.Unlock()
+	}
+	hasPending := func() bool {
+		pendingMu.Lock()
+		defer pendingMu.Unlock()
+		return len(pending) > 0
+	}
+
 	// Forward upstream responses/notifications back to stdout.
 	remoteDone := make(chan error, 1)
 	go func() {
@@ -142,7 +188,11 @@ func runMCPStdioBridge(
 				remoteDone <- rErr
 				return
 			}
-			if wErr := localConn.Write(bridgeCtx, msg); wErr != nil {
+			wErr := localConn.Write(bridgeCtx, msg)
+			if resp, ok := msg.(*jsonrpc.Response); ok && resp.ID.IsValid() {
+				markResolved(resp.ID)
+			}
+			if wErr != nil {
 				remoteDone <- wErr
 				return
 			}
@@ -159,11 +209,19 @@ func runMCPStdioBridge(
 			fmt.Fprintf(errOut, "fdbase mcp: read stdin: %v\n", rErr)
 			return ExitBadArgs
 		}
+		req, isReq := msg.(*jsonrpc.Request)
+		trackID := isReq && req.ID.IsValid()
+		if trackID {
+			markPending(req.ID)
+		}
 		if wErr := remoteConn.Write(bridgeCtx, msg); wErr != nil {
 			if ctx.Err() != nil {
+				if trackID {
+					markResolved(req.ID)
+				}
 				break
 			}
-			if req, ok := msg.(*jsonrpc.Request); ok && req.ID.IsValid() {
+			if trackID {
 				_ = localConn.Write(bridgeCtx, &jsonrpc.Response{
 					ID: req.ID,
 					Error: &jsonrpc.Error{
@@ -171,13 +229,33 @@ func runMCPStdioBridge(
 						Message: fmt.Sprintf("mcp upstream error: %v", wErr),
 					},
 				})
+				markResolved(req.ID)
 				continue
 			}
 			fmt.Fprintf(errOut, "fdbase mcp: upstream write: %v\n", wErr)
 		}
 	}
 
-	// Drain any remaining in-flight responses already queued in remoteConn before closing.
+	// Wait for all in-flight request responses to be flushed to stdout before closing remoteConn.
+	if hasPending() {
+		timer := time.NewTimer(5 * time.Second)
+		for hasPending() {
+			select {
+			case <-drainedCh:
+			case <-remoteDone:
+				timer.Stop()
+				return ExitOK
+			case <-timer.C:
+				goto closeRemote
+			case <-ctx.Done():
+				timer.Stop()
+				goto closeRemote
+			}
+		}
+		timer.Stop()
+	}
+
+closeRemote:
 	_ = remoteConn.Close()
 	select {
 	case <-remoteDone:

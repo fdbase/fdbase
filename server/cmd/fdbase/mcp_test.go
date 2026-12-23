@@ -68,3 +68,36 @@ func TestMCPStdioBridgeRoundTrip(t *testing.T) {
 		t.Fatalf("expected Mcp-Session-Id propagated, got %+v", gotSids)
 	}
 }
+
+func TestCmdMCP_UsesEnvStdinAndURLFlag(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/mcp" {
+			t.Errorf("unexpected path %q", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer fdb_cli_url_flag" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}`))
+	}))
+	defer srv.Close()
+
+	var stdout, stderr bytes.Buffer
+	env := cliEnv{
+		getenv:     func(string) string { return "" },
+		stdin:      strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize"}` + "\n"),
+		stdout:     &stdout,
+		stderr:     &stderr,
+		httpClient: srv.Client(),
+	}
+	code := run(context.Background(), []string{"mcp", "--url", srv.URL, "--token", "fdb_cli_url_flag"}, env)
+	if code != ExitOK {
+		t.Fatalf("expected ExitOK, got %d (stderr=%s)", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), `"protocolVersion":"2025-03-26"`) {
+		t.Fatalf("unexpected stdout: %q", stdout.String())
+	}
+}

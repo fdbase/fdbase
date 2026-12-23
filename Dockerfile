@@ -40,6 +40,7 @@ COPY plugins/ /app/plugins/
 RUN set -eu; \
     VER="${VERSION:-$(tr -d '[:space:]' < /app/VERSION)}"; \
     LDFLAGS="-s -w -X github.com/realchendahuang/fdbase/server/internal/config.Version=${VER}"; \
+    PLUGIN_LDFLAGS="-s -w -X main.Version=${VER}"; \
     TARGET_OS="${TARGETOS:-linux}"; \
     TARGET_ARCH="${TARGETARCH:-$(go env GOARCH)}"; \
     mkdir -p /out; \
@@ -48,7 +49,8 @@ RUN set -eu; \
     CGO_ENABLED=0 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" go build -ldflags="${LDFLAGS}" -o /out/fdbase ./cmd/fdbase; \
     CGO_ENABLED=0 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" go build -ldflags="${LDFLAGS}" -o /out/fdbase-conformance ./cmd/fdbase-conformance; \
     cd /app/plugins; \
-    CGO_ENABLED=0 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" go build -ldflags="${LDFLAGS}" -o /out/fdbase-channel-plugin ./cmd/fdbase-channel-plugin
+    CGO_ENABLED=0 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" go build -ldflags="${PLUGIN_LDFLAGS}" -o /out/fdbase-channel-plugin ./cmd/fdbase-channel-plugin; \
+    chmod 0755 /out/fdbased /out/fdbase /out/fdbase-channel-plugin /out/fdbase-conformance
 
 # 3a. Lightweight runtime image (debian:bookworm-slim, no Node 22 / pi harness)
 FROM debian:bookworm-slim AS runtime-slim
@@ -77,11 +79,10 @@ RUN groupadd --gid ${FDBASED_GID} fdbased \
     && useradd --uid ${FDBASE_AGENT_UID} --gid ${FDBASE_AGENT_GID} --home-dir /data/runtime --shell /bin/bash --no-create-home fdbase-agent
 
 WORKDIR /app
-COPY --from=go-builder /out/fdbased /usr/local/bin/fdbased
-COPY --from=go-builder /out/fdbase /usr/local/bin/fdbase
-COPY --from=go-builder /out/fdbase-channel-plugin /usr/local/bin/fdbase-channel-plugin
+COPY --chmod=0755 --from=go-builder /out/fdbased /usr/local/bin/fdbased
+COPY --chmod=0755 --from=go-builder /out/fdbase /usr/local/bin/fdbase
+COPY --chmod=0755 --from=go-builder /out/fdbase-channel-plugin /usr/local/bin/fdbase-channel-plugin
 COPY --from=web-builder /app/web/dist /app/web/dist
-RUN chmod 0755 /usr/local/bin/fdbased /usr/local/bin/fdbase /usr/local/bin/fdbase-channel-plugin
 
 # Initialize StandardDataDirs via fdbased --init-dirs and apply least-privilege Dual-UID ownership
 RUN /usr/local/bin/fdbased --init-dirs --data-dir /data \
@@ -141,11 +142,10 @@ RUN groupadd --gid ${FDBASED_GID} fdbased \
     && useradd --uid ${FDBASE_AGENT_UID} --gid ${FDBASE_AGENT_GID} --home-dir /data/runtime --shell /bin/bash --no-create-home fdbase-agent
 
 WORKDIR /app
-COPY --from=go-builder /out/fdbased /usr/local/bin/fdbased
-COPY --from=go-builder /out/fdbase /usr/local/bin/fdbase
-COPY --from=go-builder /out/fdbase-channel-plugin /usr/local/bin/fdbase-channel-plugin
+COPY --chmod=0755 --from=go-builder /out/fdbased /usr/local/bin/fdbased
+COPY --chmod=0755 --from=go-builder /out/fdbase /usr/local/bin/fdbase
+COPY --chmod=0755 --from=go-builder /out/fdbase-channel-plugin /usr/local/bin/fdbase-channel-plugin
 COPY --from=web-builder /app/web/dist /app/web/dist
-RUN chmod 0755 /usr/local/bin/fdbased /usr/local/bin/fdbase /usr/local/bin/fdbase-channel-plugin
 
 # Initialize StandardDataDirs via fdbased --init-dirs and apply least-privilege Dual-UID ownership
 RUN /usr/local/bin/fdbased --init-dirs --data-dir /data \
