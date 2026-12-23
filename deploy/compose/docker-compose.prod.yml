@@ -48,6 +48,16 @@ x-fdbase-env: &fdbase-env
   # Pooled + Direct dual DSN (defaults to bundled PG17; point to Pigsty PgBouncer:6432 + Direct:5432 for HA)
   FDBASE_DATABASE_URL: ${FDBASE_DATABASE_URL:-postgres://${POSTGRES_USER:-fdbase}:${POSTGRES_PASSWORD:-change_me_strong_password}@postgres:5432/${POSTGRES_DB:-fdbase}?sslmode=disable}
   FDBASE_DATABASE_DIRECT_URL: ${FDBASE_DATABASE_DIRECT_URL:-postgres://${POSTGRES_USER:-fdbase}:${POSTGRES_PASSWORD:-change_me_strong_password}@postgres:5432/${POSTGRES_DB:-fdbase}?sslmode=disable}
+  # Protocol-neutral BlobStore (ADR-0001: defaults to bundled internal Apache-2.0 RustFS; swap via FDBASE_S3_* or set local)
+  FDBASE_STORAGE_BACKEND: ${FDBASE_STORAGE_BACKEND:-s3}
+  FDBASE_S3_ENDPOINT: ${FDBASE_S3_ENDPOINT:-http://rustfs:9000}
+  FDBASE_S3_PUBLIC_ENDPOINT: ${FDBASE_S3_PUBLIC_ENDPOINT:-}
+  FDBASE_S3_REGION: ${FDBASE_S3_REGION:-us-east-1}
+  FDBASE_S3_BUCKET: ${FDBASE_S3_BUCKET:-fdbase}
+  FDBASE_S3_PREFIX: ${FDBASE_S3_PREFIX:-}
+  FDBASE_S3_ACCESS_KEY: ${FDBASE_S3_ACCESS_KEY:-${RUSTFS_ACCESS_KEY:-fdbase_rustfs}}
+  FDBASE_S3_SECRET_KEY: ${FDBASE_S3_SECRET_KEY:-${RUSTFS_SECRET_KEY:-change_me_strong_rustfs_secret}}
+  FDBASE_S3_USE_PATH_STYLE: ${FDBASE_S3_USE_PATH_STYLE:-true}
   FDBASE_MASTER_KEY: ${FDBASE_MASTER_KEY:-}
   FDBASE_MASTER_KEY_PREV: ${FDBASE_MASTER_KEY_PREV:-}
   FDBASE_HOST_MEMORY_LIMIT_MB: ${FDBASE_HOST_MEMORY_LIMIT_MB:-0}
@@ -107,12 +117,46 @@ services:
         max-file: "5"
 
   # ----------------------------------------------------------------------------
+  # Default Out-of-the-Box Object Storage: Apache-2.0 RustFS (ADR-0001)
+  # Internal-only by default (zero public port exposure); fdbased auto-creates
+  # the configured bucket on boot. Override FDBASE_S3_* to use external S3/R2/OSS/COS.
+  # ----------------------------------------------------------------------------
+  rustfs:
+    image: ${FDBASE_RUSTFS_IMAGE:-rustfs/rustfs:latest}
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ENABLE: ${RUSTFS_CONSOLE_ENABLE:-false}
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-fdbase_rustfs}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:-change_me_strong_rustfs_secret}
+    volumes:
+      - fdbase_rustfs:/data
+    networks:
+      - fdbase-internal
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9000/health >/dev/null 2>&1 || curl -fsS http://127.0.0.1:9000/health >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  # ----------------------------------------------------------------------------
   # Default Standalone Control Plane (fdbased + embedded Web OS + fdbase CLI)
   # ----------------------------------------------------------------------------
   fdbase:
     <<: *fdbase-common
     depends_on:
       postgres:
+        condition: service_healthy
+      rustfs:
         condition: service_healthy
     environment:
       <<: *fdbase-env
@@ -203,6 +247,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      rustfs:
+        condition: service_healthy
     environment:
       <<: *fdbase-env
       FDBASE_NODE_ID: fdbase-a
@@ -219,6 +265,8 @@ services:
     profiles: ["ha"]
     depends_on:
       postgres:
+        condition: service_healthy
+      rustfs:
         condition: service_healthy
     environment:
       <<: *fdbase-env
@@ -263,6 +311,7 @@ networks:
 
 volumes:
   fdbase_pgdata:
+  fdbase_rustfs:
   fdbase_data:
   fdbase_prometheus:
   fdbase_caddy_data:

@@ -236,6 +236,8 @@ required_compose_tokens = [
     "/api/v1/healthz",
     "FDBASE_DATABASE_URL",
     "FDBASE_DATABASE_DIRECT_URL",
+    "FDBASE_STORAGE_BACKEND",
+    "FDBASE_S3_ENDPOINT",
     "FDBASE_REFINERY_URL",
     "FDBASE_REFINERY_ENGINE",
     "FDBASE_REFINERY_API_KEY",

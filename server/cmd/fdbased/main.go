@@ -429,11 +429,40 @@ func main() {
 			gateway.WithClientBlockedPorts(blockedGatewayPorts...),
 		)
 
+		var blobStore drivers.BlobStore
+		if cfg.StorageBackend == config.StorageBackendS3 {
+			s3Store, bErr := drivers.NewS3BlobStore(drivers.S3BlobStoreConfig{
+				Endpoint:        cfg.S3Endpoint,
+				PublicEndpoint:  cfg.S3PublicEndpoint,
+				Region:          cfg.S3Region,
+				Bucket:          cfg.S3Bucket,
+				Prefix:          cfg.S3Prefix,
+				AccessKeyID:     cfg.S3AccessKeyID,
+				SecretAccessKey: cfg.S3SecretAccessKey,
+				UsePathStyle:    cfg.S3UsePathStyle,
+			})
+			if bErr != nil {
+				slog.Error("failed to configure s3 blob store", "endpoint", cfg.S3Endpoint, "bucket", cfg.S3Bucket, "error", bErr)
+				os.Exit(1)
+			}
+			ensureCtx, cancelEnsure := context.WithTimeout(ctx, 15*time.Second)
+			ensureErr := s3Store.EnsureReady(ensureCtx)
+			cancelEnsure()
+			if ensureErr != nil {
+				slog.Error("failed to ensure s3 blob store bucket ready", "endpoint", cfg.S3Endpoint, "bucket", cfg.S3Bucket, "error", ensureErr)
+				os.Exit(1)
+			}
+			blobStore = s3Store
+			defer func() { _ = blobStore.Close() }()
+			slog.Info("s3 blob store ready", "endpoint", cfg.S3Endpoint, "bucket", cfg.S3Bucket, "path_style", cfg.S3UsePathStyle)
+		}
+
 		kbVFS, err = kb.NewVFSService(kb.VFSConfig{
 			DataDir:   cfg.DataDir,
 			Pool:      dbMgr.Pooled(),
 			EventBus:  eventBus,
 			Admission: memAdmission,
+			BlobStore: blobStore,
 		})
 		if err != nil {
 			slog.Error("failed to initialize kb vfs service", "error", err)

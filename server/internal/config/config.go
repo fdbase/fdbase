@@ -66,6 +66,9 @@ const (
 	ProfileMinimal    = "minimal"
 	ProfileWorkspace  = "workspace"
 	ProfileEnterprise = "enterprise"
+
+	StorageBackendLocal = "local"
+	StorageBackendS3    = "s3"
 )
 
 // DetectDeployMode identifies the active runtime deployment topology.
@@ -149,6 +152,17 @@ func NormalizeProfile(raw string) string {
 	}
 }
 
+// NormalizeStorageBackend validates and normalizes FDBASE_STORAGE_BACKEND to local or s3.
+// Defaults to local for zero-dependency bare-metal & local-dev backwards compatibility.
+func NormalizeStorageBackend(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case StorageBackendS3, "rustfs", "minio", "r2", "oss", "cos":
+		return StorageBackendS3
+	default:
+		return StorageBackendLocal
+	}
+}
+
 const (
 	// DefaultAgentUID is the dedicated unprivileged UID for agent subprocesses (fdbase-agent).
 	DefaultAgentUID = 10002
@@ -160,10 +174,12 @@ const (
 // per ARCHITECTURE.md §7.
 var StandardDataDirs = []string{
 	"brand",
+	"blobs",
 	"spaces",
 	"git",
 	"cache",
 	"cache/assets",
+	"cache/blobs",
 	"cache/updates",
 	"refinery",
 	"refinery/.cache",
@@ -250,6 +266,17 @@ type Config struct {
 	// Cordis declarative profile & patch overlay (minimal | workspace | enterprise).
 	Profile   string
 	PatchFile string
+
+	// Protocol-neutral BlobStore settings (ADR-0001: local | s3; default RustFS best practice in Compose/Helm).
+	StorageBackend    string
+	S3Endpoint        string
+	S3PublicEndpoint  string
+	S3Region          string
+	S3Bucket          string
+	S3Prefix          string
+	S3AccessKeyID     string
+	S3SecretAccessKey string
+	S3UsePathStyle    bool
 }
 
 // Load reads configuration from FDBASE_* environment variables with Docker and local-dev defaults.
@@ -311,6 +338,15 @@ func Load() Config {
 		UpdaterSocketPath:      envFirstOrDefault(DefaultUpdaterSocketPath, "FDBASE_UPDATER_SOCKET"),
 		Profile:                NormalizeProfile(envFirstOrDefault(ProfileEnterprise, "FDBASE_PROFILE")),
 		PatchFile:              envFirstNonEmpty("FDBASE_PATCH_FILE"),
+		StorageBackend:         NormalizeStorageBackend(envFirstOrDefault(StorageBackendLocal, "FDBASE_STORAGE_BACKEND")),
+		S3Endpoint:             envFirstNonEmpty("FDBASE_S3_ENDPOINT"),
+		S3PublicEndpoint:       envFirstNonEmpty("FDBASE_S3_PUBLIC_ENDPOINT"),
+		S3Region:               envFirstOrDefault("us-east-1", "FDBASE_S3_REGION"),
+		S3Bucket:               envFirstOrDefault("fdbase", "FDBASE_S3_BUCKET"),
+		S3Prefix:               envFirstNonEmpty("FDBASE_S3_PREFIX"),
+		S3AccessKeyID:          envFirstNonEmpty("FDBASE_S3_ACCESS_KEY", "FDBASE_S3_ACCESS_KEY_ID"),
+		S3SecretAccessKey:      envFirstNonEmpty("FDBASE_S3_SECRET_KEY", "FDBASE_S3_SECRET_ACCESS_KEY"),
+		S3UsePathStyle:         envBoolOrDefaultFirst(true, "FDBASE_S3_USE_PATH_STYLE"),
 	}
 }
 

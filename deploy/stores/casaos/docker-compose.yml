@@ -41,6 +41,30 @@ services:
             en_us: PostgreSQL 17 + pgvector persistent data directory
             zh_cn: PostgreSQL 17 + pgvector 数据库持久化目录
 
+  rustfs:
+    image: ${FDBASE_RUSTFS_IMAGE:-rustfs/rustfs:latest}
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ENABLE: "false"
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-fdbase_rustfs}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:-fdbase_casaos_rustfs_change_me}
+    volumes:
+      - type: bind
+        source: /DATA/AppData/fdbase/rustfs
+        target: /data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9000/health >/dev/null 2>&1 || curl -fsS http://127.0.0.1:9000/health >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - fdbase-internal
+
   fdbase:
     image: ghcr.io/realchendahuang/fdbase:${FDBASE_VERSION:-0.3.0}
     restart: unless-stopped
@@ -52,6 +76,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      rustfs:
+        condition: service_healthy
     environment:
       FDBASE_PORT: "8080"
       FDBASE_DATA_DIR: /data
@@ -61,6 +87,14 @@ services:
       FDBASE_GATEWAY_URL: http://127.0.0.1:8080
       FDBASE_DATABASE_URL: postgres://${POSTGRES_USER:-fdbase}:${POSTGRES_PASSWORD:-fdbase_casaos_change_me}@postgres:5432/${POSTGRES_DB:-fdbase}?sslmode=disable
       FDBASE_DATABASE_DIRECT_URL: postgres://${POSTGRES_USER:-fdbase}:${POSTGRES_PASSWORD:-fdbase_casaos_change_me}@postgres:5432/${POSTGRES_DB:-fdbase}?sslmode=disable
+      FDBASE_STORAGE_BACKEND: ${FDBASE_STORAGE_BACKEND:-s3}
+      FDBASE_S3_ENDPOINT: ${FDBASE_S3_ENDPOINT:-http://rustfs:9000}
+      FDBASE_S3_PUBLIC_ENDPOINT: ${FDBASE_S3_PUBLIC_ENDPOINT:-}
+      FDBASE_S3_REGION: ${FDBASE_S3_REGION:-us-east-1}
+      FDBASE_S3_BUCKET: ${FDBASE_S3_BUCKET:-fdbase}
+      FDBASE_S3_ACCESS_KEY: ${FDBASE_S3_ACCESS_KEY:-${RUSTFS_ACCESS_KEY:-fdbase_rustfs}}
+      FDBASE_S3_SECRET_KEY: ${FDBASE_S3_SECRET_KEY:-${RUSTFS_SECRET_KEY:-fdbase_casaos_rustfs_change_me}}
+      FDBASE_S3_USE_PATH_STYLE: ${FDBASE_S3_USE_PATH_STYLE:-true}
       FDBASE_MASTER_KEY: ${FDBASE_MASTER_KEY:-}
       FDBASE_AGENT_UID: "10002"
       FDBASE_AGENT_GID: "10002"

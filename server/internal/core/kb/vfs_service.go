@@ -61,6 +61,9 @@ type VFSConfig struct {
 	AssetCacheMaxBytes int64
 	// CloudFetcher optionally resolves externally mounted cloud asset bytes (e.g. mod-cloud-assets).
 	CloudFetcher CloudAssetFetcher
+	// BlobStore optionally backs file payloads and version snapshots with a protocol-neutral
+	// object store (ADR-0001: S3/RustFS or LocalCASBlobStore). When nil, VFS uses local os.Root only.
+	BlobStore drivers.BlobStore
 	// Now optionally overrides wall-clock time (primarily for deterministic TTL/LRU testing).
 	Now func() time.Time
 }
@@ -115,6 +118,10 @@ type VFSService struct {
 
 	cloudFetcherMu sync.RWMutex
 	cloudFetcher   CloudAssetFetcher
+	blobStore      drivers.BlobStore
+	blobColMu      sync.RWMutex
+	blobColChecked time.Time
+	hasBlobKeyCol  bool
 	assetCache     *AssetCache
 	nowFn          func() time.Time
 }
@@ -176,6 +183,7 @@ func NewVFSService(cfg VFSConfig) (*VFSService, error) {
 		chunkIndex:    cfg.ChunkIndex,
 		chunkIndexSet: cfg.ChunkIndex != nil,
 		cloudFetcher:  cfg.CloudFetcher,
+		blobStore:     cfg.BlobStore,
 		assetCache:    assetCache,
 		nowFn:         nowFn,
 	}, nil
@@ -247,6 +255,14 @@ func (s *VFSService) AssetCache() *AssetCache {
 		return nil
 	}
 	return s.assetCache
+}
+
+// BlobStore returns the configured protocol-neutral BlobStore (nil when running local POSIX only).
+func (s *VFSService) BlobStore() drivers.BlobStore {
+	if s == nil {
+		return nil
+	}
+	return s.blobStore
 }
 
 func (s *VFSService) now() time.Time {
@@ -716,7 +732,21 @@ func (s *VFSService) CompleteUpload(ctx context.Context, uploadID string, actorI
 	}
 
 	digest := hex.EncodeToString(hasher.Sum(nil))
-	sf, err := s.recordFileUpsert(ctx, space, sess.RelPath, totalWritten, sess.MimeType, digest, actorID, "chunked_upload")
+	var blobKey string
+	if s.blobStore != nil {
+		blobKey = drivers.CASBlobKey(space.OrgID, digest)
+		if rf, oErr := handle.root.Open(sess.RelPath); oErr == nil {
+			_, putErr := s.blobStore.Put(ctx, blobKey, rf, totalWritten, sess.MimeType)
+			_ = rf.Close()
+			if putErr != nil {
+				return nil, fmt.Errorf("kb: store merged blob %s: %w", blobKey, putErr)
+			}
+		} else {
+			return nil, fmt.Errorf("kb: reopen merged file for blob store: %w", oErr)
+		}
+	}
+
+	sf, err := s.recordFileUpsert(ctx, space, sess.RelPath, totalWritten, sess.MimeType, digest, blobKey, actorID, "chunked_upload")
 	if err != nil {
 		return nil, err
 	}
@@ -794,7 +824,18 @@ func (s *VFSService) WriteFile(ctx context.Context, spaceSlug, relPath string, d
 	sum := sha256.Sum256(data)
 	digest := hex.EncodeToString(sum[:])
 
-	sf, err := s.recordFileUpsert(ctx, space, cleanPath, sizeBytes, mimeType, digest, actorID, "direct_write")
+	var blobKey string
+	if s.blobStore != nil {
+		blobKey = drivers.CASBlobKey(space.OrgID, digest)
+		if _, putErr := s.blobStore.Put(ctx, blobKey, bytes.NewReader(data), sizeBytes, mimeType); putErr != nil {
+			return nil, fmt.Errorf("kb: store blob %s: %w", blobKey, putErr)
+		}
+		if s.assetCache != nil {
+			_, _, _ = s.assetCache.Put(s.assetCache.CacheKey("blobstore", blobKey, ""), data)
+		}
+	}
+
+	sf, err := s.recordFileUpsert(ctx, space, cleanPath, sizeBytes, mimeType, digest, blobKey, actorID, "direct_write")
 	if err != nil {
 		return nil, err
 	}
@@ -832,6 +873,13 @@ func (s *VFSService) ReadFile(ctx context.Context, spaceSlug, relPath string) ([
 	data, err := handle.storage.Read(ctx, cleanPath)
 	if err != nil {
 		if os.IsNotExist(err) {
+			if meta != nil && meta.BlobKey != "" && s.blobStore != nil {
+				blobBytes, bErr := s.fetchBlobStoreBytes(ctx, meta.BlobKey)
+				if bErr != nil {
+					return nil, nil, bErr
+				}
+				return blobBytes, meta, nil
+			}
 			if meta != nil && meta.StorageID != "" && meta.ExternalID != "" {
 				cloudBytes, cErr := s.fetchCloudAssetBytes(ctx, meta)
 				if cErr != nil {
@@ -948,7 +996,20 @@ func (s *VFSService) ServeDownload(w http.ResponseWriter, r *http.Request, space
 
 	f, err := handle.root.Open(cleanPath)
 	if err != nil {
-		if os.IsNotExist(err) && meta != nil && meta.StorageID != "" && meta.ExternalID != "" {
+		if os.IsNotExist(err) && meta != nil && meta.BlobKey != "" && s.blobStore != nil {
+			bf, bfInfo, memData, bErr := s.openBlobStoreAsset(ctx, meta.BlobKey)
+			if bErr != nil {
+				return bErr
+			}
+			if bf != nil {
+				contentReader = bf
+				modTime = bfInfo.ModTime()
+				closeFn = func() { _ = bf.Close() }
+			} else {
+				contentReader = bytes.NewReader(memData)
+				modTime = meta.UpdatedAt
+			}
+		} else if os.IsNotExist(err) && meta != nil && meta.StorageID != "" && meta.ExternalID != "" {
 			cf, cfInfo, memData, cErr := s.openCloudAsset(ctx, meta)
 			if cErr != nil {
 				return cErr
@@ -1191,6 +1252,7 @@ type FileVersion struct {
 	SizeBytes    int64     `json:"size_bytes"`
 	Note         string    `json:"note"`
 	SnapshotPath string    `json:"snapshot_path,omitempty"`
+	BlobKey      string    `json:"blob_key,omitempty"`
 	CreatedBy    string    `json:"created_by,omitempty"`
 	CreatedAt    time.Time `json:"created_at"`
 }
@@ -1418,14 +1480,26 @@ func (s *VFSService) RestoreFileVersion(ctx context.Context, spaceSlug, versionI
 		versionNo    int
 		versionSHA   string
 		snapshotPath string
+		versionBlob  string
 	)
-	err = s.pool.QueryRow(ctx, `
-		SELECT f.id::text, f.rel_path, COALESCE(f.mime_type, ''), COALESCE(f.sha256, ''),
-		       v.version_no, COALESCE(v.sha256, ''), COALESCE(v.snapshot_path, '')
-		FROM space_file_versions v
-		JOIN space_files f ON f.id = v.file_id
-		WHERE v.id = $1::uuid AND f.space_id = $2::uuid
-	`, vid, space.ID).Scan(&fileID, &relPath, &mimeType, &currentSHA, &versionNo, &versionSHA, &snapshotPath)
+	if s.hasBlobKeyColumn(ctx) {
+		err = s.pool.QueryRow(ctx, `
+			SELECT f.id::text, f.rel_path, COALESCE(f.mime_type, ''), COALESCE(f.sha256, ''),
+			       v.version_no, COALESCE(v.sha256, ''), COALESCE(v.snapshot_path, ''),
+			       COALESCE(v.blob_key, '')
+			FROM space_file_versions v
+			JOIN space_files f ON f.id = v.file_id
+			WHERE v.id = $1::uuid AND f.space_id = $2::uuid
+		`, vid, space.ID).Scan(&fileID, &relPath, &mimeType, &currentSHA, &versionNo, &versionSHA, &snapshotPath, &versionBlob)
+	} else {
+		err = s.pool.QueryRow(ctx, `
+			SELECT f.id::text, f.rel_path, COALESCE(f.mime_type, ''), COALESCE(f.sha256, ''),
+			       v.version_no, COALESCE(v.sha256, ''), COALESCE(v.snapshot_path, '')
+			FROM space_file_versions v
+			JOIN space_files f ON f.id = v.file_id
+			WHERE v.id = $1::uuid AND f.space_id = $2::uuid
+		`, vid, space.ID).Scan(&fileID, &relPath, &mimeType, &currentSHA, &versionNo, &versionSHA, &snapshotPath)
+	}
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, fmt.Errorf("%w: version %s", ErrFileNotFound, vid)
@@ -1445,7 +1519,13 @@ func (s *VFSService) RestoreFileVersion(ctx context.Context, spaceSlug, versionI
 	}
 
 	var data []byte
-	if snapshotPath != "" {
+	if versionBlob != "" && s.blobStore != nil {
+		raw, bErr := s.fetchBlobStoreBytes(ctx, versionBlob)
+		if bErr != nil {
+			return nil, bErr
+		}
+		data = raw
+	} else if snapshotPath != "" {
 		f, openErr := handle.root.Open(snapshotPath)
 		if openErr != nil {
 			if os.IsNotExist(openErr) {
@@ -1523,7 +1603,18 @@ func (s *VFSService) PreviewSheet(ctx context.Context, spaceSlug, relPath, sheet
 	var workbookReader io.Reader
 	f, err := handle.root.Open(cleanPath)
 	if err != nil {
-		if os.IsNotExist(err) && meta != nil && meta.StorageID != "" && meta.ExternalID != "" {
+		if os.IsNotExist(err) && meta != nil && meta.BlobKey != "" && s.blobStore != nil {
+			bf, _, memData, bErr := s.openBlobStoreAsset(ctx, meta.BlobKey)
+			if bErr != nil {
+				return nil, bErr
+			}
+			if bf != nil {
+				defer bf.Close()
+				workbookReader = bf
+			} else {
+				workbookReader = bytes.NewReader(memData)
+			}
+		} else if os.IsNotExist(err) && meta != nil && meta.StorageID != "" && meta.ExternalID != "" {
 			cf, _, memData, cErr := s.openCloudAsset(ctx, meta)
 			if cErr != nil {
 				return nil, cErr
@@ -1643,7 +1734,7 @@ func (s *VFSService) PreviewSheet(ctx context.Context, spaceSlug, relPath, sheet
 	}, nil
 }
 
-func (s *VFSService) recordFileUpsert(ctx context.Context, space spaceRecord, relPath string, sizeBytes int64, mimeType, sha256Hex, actorID, note string) (*SpaceFile, error) {
+func (s *VFSService) recordFileUpsert(ctx context.Context, space spaceRecord, relPath string, sizeBytes int64, mimeType, sha256Hex, blobKey, actorID, note string) (*SpaceFile, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("kb: begin upsert tx: %w", err)
@@ -1698,8 +1789,18 @@ func (s *VFSService) recordFileUpsert(ctx context.Context, space spaceRecord, re
 	}
 	sf.VersionNo = versionNo
 
-	// Persist an immutable snapshot copy for files <= 10 MiB so historical version rollback works.
-	if sizeBytes >= 0 && sizeBytes <= maxVersionSnapshotBytes {
+	if strings.TrimSpace(blobKey) != "" && s.hasBlobKeyColumn(ctx) {
+		if _, bkErr := tx.Exec(ctx, `UPDATE space_files SET blob_key = $2 WHERE id = $1::uuid`, sf.ID, blobKey); bkErr != nil {
+			return nil, fmt.Errorf("kb: update space_files blob_key: %w", bkErr)
+		}
+		if _, vkErr := tx.Exec(ctx, `UPDATE space_file_versions SET blob_key = $3 WHERE file_id = $1::uuid AND version_no = $2`, sf.ID, versionNo, blobKey); vkErr != nil {
+			return nil, fmt.Errorf("kb: update space_file_versions blob_key: %w", vkErr)
+		}
+		sf.BlobKey = blobKey
+	}
+
+	// Persist an immutable local snapshot copy for files <= 10 MiB when not backed by BlobStore.
+	if strings.TrimSpace(blobKey) == "" && sizeBytes >= 0 && sizeBytes <= maxVersionSnapshotBytes {
 		if handle, hErr := s.getSpaceHandle(space.Slug); hErr == nil {
 			if srcFile, oErr := handle.root.Open(relPath); oErr == nil {
 				snapDir := versionsDirName + "/" + sf.ID
@@ -1757,6 +1858,12 @@ func (s *VFSService) lookupFileMeta(ctx context.Context, space spaceRecord, relP
 		`, space.ID, relPath), space.Slug)
 	}
 	if err == nil {
+		if s.hasBlobKeyColumn(ctx) && sf != nil && sf.ID != "" {
+			var bk string
+			if bkErr := s.pool.QueryRow(ctx, `SELECT COALESCE(blob_key, '') FROM space_files WHERE id = $1::uuid`, sf.ID).Scan(&bk); bkErr == nil {
+				sf.BlobKey = bk
+			}
+		}
 		return sf, false, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
@@ -1773,6 +1880,80 @@ func (s *VFSService) lookupFileMeta(ctx context.Context, space spaceRecord, relP
 		return nil, false, fmt.Errorf("kb: check deleted status: %w", err)
 	}
 	return nil, hasDeleted, nil
+}
+
+func (s *VFSService) hasBlobKeyColumn(ctx context.Context) bool {
+	if s == nil || s.pool == nil {
+		return false
+	}
+	s.blobColMu.RLock()
+	if !s.blobColChecked.IsZero() && (s.hasBlobKeyCol || time.Since(s.blobColChecked) < 30*time.Second) {
+		val := s.hasBlobKeyCol
+		s.blobColMu.RUnlock()
+		return val
+	}
+	s.blobColMu.RUnlock()
+
+	var exists bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1
+			FROM information_schema.columns
+			WHERE table_schema = current_schema()
+			  AND table_name = 'space_files'
+			  AND column_name = 'blob_key'
+		)
+	`).Scan(&exists)
+	if err != nil {
+		return false
+	}
+	s.blobColMu.Lock()
+	s.hasBlobKeyCol = exists
+	s.blobColChecked = time.Now()
+	s.blobColMu.Unlock()
+	return exists
+}
+
+func (s *VFSService) fetchBlobStoreBytes(ctx context.Context, blobKey string) ([]byte, error) {
+	if s == nil || s.blobStore == nil || strings.TrimSpace(blobKey) == "" {
+		return nil, ErrFileNotFound
+	}
+	cacheKey := s.assetCache.CacheKey("blobstore", blobKey, "")
+	if data, ok, err := s.assetCache.Get(cacheKey); err == nil && ok {
+		return data, nil
+	}
+	rc, _, err := s.blobStore.Get(ctx, blobKey)
+	if err != nil {
+		if errors.Is(err, drivers.ErrBlobNotFound) {
+			return nil, fmt.Errorf("%w: %s", ErrFileNotFound, blobKey)
+		}
+		return nil, fmt.Errorf("kb: read blob %s: %w", blobKey, err)
+	}
+	defer rc.Close()
+	data, err := io.ReadAll(rc)
+	if err != nil {
+		return nil, fmt.Errorf("kb: stream blob %s: %w", blobKey, err)
+	}
+	_, _, _ = s.assetCache.Put(cacheKey, data)
+	return data, nil
+}
+
+func (s *VFSService) openBlobStoreAsset(ctx context.Context, blobKey string) (*os.File, os.FileInfo, []byte, error) {
+	if s == nil || s.blobStore == nil || strings.TrimSpace(blobKey) == "" {
+		return nil, nil, nil, ErrFileNotFound
+	}
+	cacheKey := s.assetCache.CacheKey("blobstore", blobKey, "")
+	if f, info, ok, err := s.assetCache.Open(cacheKey); err == nil && ok {
+		return f, info, nil, nil
+	}
+	data, err := s.fetchBlobStoreBytes(ctx, blobKey)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if f, info, ok, err := s.assetCache.Open(cacheKey); err == nil && ok {
+		return f, info, nil, nil
+	}
+	return nil, nil, data, nil
 }
 
 func (s *VFSService) fetchCloudAssetBytes(ctx context.Context, meta *SpaceFile) ([]byte, error) {

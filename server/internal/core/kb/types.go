@@ -139,6 +139,7 @@ type SpaceFile struct {
 	ExternalID          string         `json:"external_id,omitempty"`
 	ExternalRev         string         `json:"external_rev,omitempty"`
 	CacheState          string         `json:"cache_state,omitempty"`
+	BlobKey             string         `json:"blob_key,omitempty"`
 }
 
 // SpaceFolder represents a first-class directory entity in space_folders.

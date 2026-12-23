@@ -1,6 +1,6 @@
 # ADR-0001: 中立 BlobStore 存储抽象与 RustFS 默认开箱即用对象存储最佳实践
 
-- **状态**：`Proposed`
+- **状态**：`Accepted`
 - **日期**：2026-12-23
 - **决策索引**：[docs/DECISIONS.md](../DECISIONS.md) #8
 - **影响范围**：`server/internal/platform/drivers/` · `server/internal/core/kb/` · `server/internal/modules/cloudassets/` · `server/internal/modules/meetings/` · `server/internal/core/ops/` · `server/internal/config/` · `docker-compose.yml` · `deploy/**`

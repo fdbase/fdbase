@@ -1,0 +1,98 @@
+{{- if and (eq (.Values.storage.backend | default "local") "s3") .Values.storage.rustfs.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "fdbase.fullname" . }}-rustfs
+  labels:
+    {{- include "fdbase.labels" . | nindent 4 }}
+    app.kubernetes.io/component: rustfs
+spec:
+  accessModes:
+    - ReadWriteOnce
+  {{- if .Values.storage.rustfs.storageClass }}
+  storageClassName: {{ .Values.storage.rustfs.storageClass | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.storage.rustfs.size | default "50Gi" | quote }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "fdbase.fullname" . }}-rustfs
+  labels:
+    {{- include "fdbase.labels" . | nindent 4 }}
+    app.kubernetes.io/component: rustfs
+spec:
+  type: ClusterIP
+  ports:
+    - name: s3
+      port: {{ .Values.storage.rustfs.port | default 9000 }}
+      targetPort: s3
+      protocol: TCP
+  selector:
+    {{- include "fdbase.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: rustfs
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "fdbase.fullname" . }}-rustfs
+  labels:
+    {{- include "fdbase.labels" . | nindent 4 }}
+    app.kubernetes.io/component: rustfs
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "fdbase.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: rustfs
+  template:
+    metadata:
+      labels:
+        {{- include "fdbase.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: rustfs
+    spec:
+      containers:
+        - name: rustfs
+          image: {{ .Values.storage.rustfs.image | default "rustfs/rustfs:latest" | quote }}
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+          ports:
+            - name: s3
+              containerPort: 9000
+              protocol: TCP
+          env:
+            - name: RUSTFS_VOLUMES
+              value: "/data"
+            - name: RUSTFS_ADDRESS
+              value: "0.0.0.0:9000"
+            - name: RUSTFS_CONSOLE_ENABLE
+              value: "false"
+            - name: RUSTFS_ACCESS_KEY
+              value: {{ .Values.storage.rustfs.accessKey | default "fdbase_rustfs" | quote }}
+            - name: RUSTFS_SECRET_KEY
+              value: {{ .Values.storage.rustfs.secretKey | quote }}
+          volumeMounts:
+            - name: rustfs-data
+              mountPath: /data
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: s3
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: s3
+            initialDelaySeconds: 15
+            periodSeconds: 20
+      volumes:
+        - name: rustfs-data
+          persistentVolumeClaim:
+            claimName: {{ include "fdbase.fullname" . }}-rustfs
+{{- end }}

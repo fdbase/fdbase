@@ -27,6 +27,19 @@ data:
   {{- if .Values.config.refineryEngine }}
   FDBASE_REFINERY_ENGINE: {{ .Values.config.refineryEngine | quote }}
   {{- end }}
+  FDBASE_STORAGE_BACKEND: {{ .Values.storage.backend | default "local" | quote }}
+  {{- if eq (.Values.storage.backend | default "local") "s3" }}
+  FDBASE_S3_ENDPOINT: {{ .Values.storage.s3.endpoint | default (printf "http://%s-rustfs:%v" (include "fdbase.fullname" .) (.Values.storage.rustfs.port | default 9000)) | quote }}
+  {{- if .Values.storage.s3.publicEndpoint }}
+  FDBASE_S3_PUBLIC_ENDPOINT: {{ .Values.storage.s3.publicEndpoint | quote }}
+  {{- end }}
+  FDBASE_S3_REGION: {{ .Values.storage.s3.region | default "us-east-1" | quote }}
+  FDBASE_S3_BUCKET: {{ .Values.storage.s3.bucket | default "fdbase" | quote }}
+  {{- if .Values.storage.s3.prefix }}
+  FDBASE_S3_PREFIX: {{ .Values.storage.s3.prefix | quote }}
+  {{- end }}
+  FDBASE_S3_USE_PATH_STYLE: {{ if hasKey .Values.storage.s3 "usePathStyle" }}{{ .Values.storage.s3.usePathStyle | quote }}{{ else }}"true"{{ end }}
+  {{- end }}
   FDBASE_DEPLOY_MODE: {{ .Values.config.deployMode | default "kubernetes" | quote }}
   FDBASE_OFFLINE_MODE: {{ .Values.config.offlineMode | default false | quote }}
   FDBASE_UPDATE_CHECK_ENABLED: {{ if hasKey .Values.config "updateCheckEnabled" }}{{ .Values.config.updateCheckEnabled | quote }}{{ else }}"true"{{ end }}

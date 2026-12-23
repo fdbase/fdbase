@@ -120,6 +120,25 @@ spec:
                   key: {{ .Values.refinery.apiKeyKey | quote }}
                   optional: true
             {{- end }}
+            {{- if eq (.Values.storage.backend | default "local") "s3" }}
+            {{- if .Values.storage.s3.existingSecret }}
+            - name: FDBASE_S3_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.storage.s3.existingSecret | quote }}
+                  key: {{ .Values.storage.s3.accessKeyKey | default "FDBASE_S3_ACCESS_KEY" | quote }}
+            - name: FDBASE_S3_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.storage.s3.existingSecret | quote }}
+                  key: {{ .Values.storage.s3.secretKeyKey | default "FDBASE_S3_SECRET_KEY" | quote }}
+            {{- else if .Values.storage.rustfs.enabled }}
+            - name: FDBASE_S3_ACCESS_KEY
+              value: {{ .Values.storage.rustfs.accessKey | default "fdbase_rustfs" | quote }}
+            - name: FDBASE_S3_SECRET_KEY
+              value: {{ .Values.storage.rustfs.secretKey | quote }}
+            {{- end }}
+            {{- end }}
             {{- if and .Values.ha.enabled .Values.ha.existingSecret }}
             - name: FDBASE_CLUSTER_SECRET
               valueFrom:
