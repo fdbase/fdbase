@@ -13,6 +13,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -948,13 +949,187 @@ func (e *Engine) defaultBackup(ctx context.Context, targetVersion string) error 
 		return err
 	}
 	outFile := filepath.Join(backupDir, fmt.Sprintf("pre-upgrade-%s-%s.sql", targetVersion, e.nowFn().Format("20060102T150405Z")))
-	cmd := exec.CommandContext(ctx, "pg_dump", "--no-owner", "--no-privileges", "-f", outFile, dsn)
+	cmd, cleanupCreds, err := buildUpdaterPgDumpCommand(ctx, "pg_dump", backupDir, outFile, dsn, e.cfg.FDBasedUID, e.cfg.FDBasedGID)
+	if err != nil {
+		return err
+	}
+	defer cleanupCreds()
 	dropPrivileges(cmd, e.cfg.FDBasedUID, e.cfg.FDBasedGID)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("pg_dump failed: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	chownForFDBased(outFile, int(e.cfg.FDBasedUID), int(e.cfg.FDBasedGID))
 	return nil
+}
+
+// buildUpdaterPgDumpCommand constructs a pg_dump command with zero passwords or DSN
+// credentials in argv (/proc/<pid>/cmdline). Password material is written to a 0600
+// ephemeral PGPASSFILE chowned to the target fdbased UID/GID and removed on cleanup.
+func buildUpdaterPgDumpCommand(ctx context.Context, binPath, scratchDir, outFile, rawDSN string, uid, gid uint32) (*exec.Cmd, func(), error) {
+	safeConn, user, password, err := scrubUpdaterPgDSN(rawDSN)
+	if err != nil {
+		return nil, func() {}, fmt.Errorf("parse direct dsn for pg_dump: %w", err)
+	}
+
+	env := make([]string, 0, 12)
+	for _, k := range []string{"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TZ", "SSL_CERT_FILE", "SSL_CERT_DIR"} {
+		if v, ok := os.LookupEnv(k); ok {
+			env = append(env, k+"="+v)
+		}
+	}
+	if safeConn != "" {
+		env = append(env, "PGDATABASE="+safeConn)
+	}
+	if user != "" {
+		env = append(env, "PGUSER="+user)
+	}
+
+	var cleanupOnce sync.Once
+	cleanup := func() {}
+	if password != "" {
+		if !strings.ContainsAny(password, "\r\n") {
+			passFile, createErr := os.CreateTemp(scratchDir, ".pgpass-*")
+			if createErr != nil {
+				return nil, func() {}, fmt.Errorf("create ephemeral pgpass file: %w", createErr)
+			}
+			passPath := passFile.Name()
+			if chmodErr := passFile.Chmod(0o600); chmodErr != nil {
+				_ = passFile.Close()
+				_ = os.Remove(passPath)
+				return nil, func() {}, fmt.Errorf("chmod pgpass file: %w", chmodErr)
+			}
+			escPass := strings.ReplaceAll(password, `\`, `\\`)
+			escPass = strings.ReplaceAll(escPass, `:`, `\:`)
+			if _, wErr := passFile.WriteString("*:*:*:*:" + escPass + "\n"); wErr != nil {
+				_ = passFile.Close()
+				_ = os.Remove(passPath)
+				return nil, func() {}, fmt.Errorf("write pgpass file: %w", wErr)
+			}
+			if closeErr := passFile.Close(); closeErr != nil {
+				_ = os.Remove(passPath)
+				return nil, func() {}, fmt.Errorf("close pgpass file: %w", closeErr)
+			}
+			if chmodErr := os.Chmod(passPath, 0o600); chmodErr != nil {
+				_ = os.Remove(passPath)
+				return nil, func() {}, fmt.Errorf("enforce 0600 on pgpass file: %w", chmodErr)
+			}
+			chownForFDBased(passPath, int(uid), int(gid))
+			env = append(env, "PGPASSFILE="+passPath)
+			cleanup = func() {
+				cleanupOnce.Do(func() {
+					_ = os.Remove(passPath)
+				})
+			}
+		} else {
+			env = append(env, "PGPASSWORD="+password)
+		}
+	}
+
+	cmd := exec.CommandContext(ctx, binPath, "--no-owner", "--no-privileges", "-f", outFile)
+	cmd.Env = env
+	return cmd, cleanup, nil
+}
+
+func scrubUpdaterPgDSN(rawDSN string) (safeConn, user, password string, err error) {
+	trimmed := strings.TrimSpace(rawDSN)
+	if trimmed == "" {
+		return "", "", "", errors.New("empty direct DSN")
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "postgres://") || strings.HasPrefix(lower, "postgresql://") {
+		u, parseErr := url.Parse(trimmed)
+		if parseErr != nil {
+			return "", "", "", parseErr
+		}
+		if u.User != nil {
+			user = u.User.Username()
+			if pw, hasPW := u.User.Password(); hasPW {
+				password = pw
+			}
+			u.User = nil
+		}
+		q := u.Query()
+		for k, vals := range q {
+			if strings.EqualFold(k, "password") {
+				if password == "" && len(vals) > 0 {
+					password = vals[0]
+				}
+				q.Del(k)
+			} else if strings.EqualFold(k, "user") {
+				if user == "" && len(vals) > 0 {
+					user = vals[0]
+				}
+				q.Del(k)
+			}
+		}
+		u.RawQuery = q.Encode()
+		return u.String(), user, password, nil
+	}
+
+	// Keyword/value libpq connection string.
+	var kept []string
+	i, n := 0, len(trimmed)
+	for i < n {
+		for i < n && (trimmed[i] == ' ' || trimmed[i] == '\t' || trimmed[i] == '\n' || trimmed[i] == '\r') {
+			i++
+		}
+		if i >= n {
+			break
+		}
+		kStart := i
+		for i < n && trimmed[i] != '=' && trimmed[i] != ' ' && trimmed[i] != '\t' {
+			i++
+		}
+		key := trimmed[kStart:i]
+		for i < n && (trimmed[i] == ' ' || trimmed[i] == '\t') {
+			i++
+		}
+		if i >= n || trimmed[i] != '=' {
+			break
+		}
+		i++
+		for i < n && (trimmed[i] == ' ' || trimmed[i] == '\t') {
+			i++
+		}
+		var val strings.Builder
+		if i < n && trimmed[i] == '\'' {
+			i++
+			for i < n && trimmed[i] != '\'' {
+				if trimmed[i] == '\\' && i+1 < n {
+					i++
+				}
+				val.WriteByte(trimmed[i])
+				i++
+			}
+			if i < n && trimmed[i] == '\'' {
+				i++
+			}
+		} else {
+			for i < n && trimmed[i] != ' ' && trimmed[i] != '\t' && trimmed[i] != '\n' && trimmed[i] != '\r' {
+				if trimmed[i] == '\\' && i+1 < n {
+					i++
+				}
+				val.WriteByte(trimmed[i])
+				i++
+			}
+		}
+		v := val.String()
+		switch strings.ToLower(key) {
+		case "password":
+			password = v
+		case "user":
+			user = v
+		default:
+			if strings.ContainsAny(v, " \t\n\r'\\") || v == "" {
+				esc := strings.ReplaceAll(v, `\`, `\\`)
+				esc = strings.ReplaceAll(esc, `'`, `\'`)
+				kept = append(kept, key+"='"+esc+"'")
+			} else {
+				kept = append(kept, key+"="+v)
+			}
+		}
+	}
+	return strings.Join(kept, " "), user, password, nil
 }
 
 func (e *Engine) defaultMigrate(ctx context.Context, releaseDir string) error {
