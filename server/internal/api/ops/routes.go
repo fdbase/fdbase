@@ -376,6 +376,23 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
+		h.Audit.Record(ctx, coreops.AuditWriteInput{
+			OrgID:      httpx.CurrentOrgID(ctx),
+			ActorType:  "user",
+			ActorID:    callerID,
+			Action:     "gdpr.dsar.export",
+			TargetType: "user",
+			TargetID:   targetUserID,
+			Detail: map[string]any{
+				"subject_id":          targetUserID,
+				"self_request":        targetUserID == callerID,
+				"conversations_count": len(exp.Conversations),
+				"messages_count":      len(exp.Messages),
+				"approvals_count":     len(exp.Approvals),
+				"audit_logs_count":    len(exp.AuditLogs),
+			},
+			IPAddr: httpx.MetaFromContext(ctx).ClientIP,
+		})
 		return &DSARExportOutput{Body: *exp}, nil
 	})
 

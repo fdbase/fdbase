@@ -140,6 +140,7 @@ func MapErrStatus(err error) int {
 		errors.Is(err, auth.ErrPasswordChangeRequired),
 		errors.Is(err, auth.ErrOIDCProviderDisabled),
 		errors.Is(err, auth.ErrOIDCProvisionDisabled),
+		errors.Is(err, approvals.ErrSelfApprovalForbidden),
 		errors.Is(err, gateway.ErrLocalOnlyViolation),
 		errors.Is(err, gateway.ErrSSRFBlocked):
 		return http.StatusForbidden
@@ -305,6 +306,8 @@ func MapErrCode(err error) string {
 	case errors.Is(err, auth.ErrOIDCProviderDisabled),
 		errors.Is(err, auth.ErrOIDCProvisionDisabled):
 		return "AUTH_OIDC_DISABLED"
+	case errors.Is(err, approvals.ErrSelfApprovalForbidden):
+		return "APPROVAL_SELF_APPROVAL_FORBIDDEN"
 	case errors.Is(err, auth.ErrForbidden),
 		errors.Is(err, gateway.ErrLocalOnlyViolation),
 		errors.Is(err, gateway.ErrSSRFBlocked):

@@ -352,6 +352,7 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 			Auth:            d.Auth,
 			Store:           d.Store,
 			Gateway:         d.Gateway,
+			Audit:           auditSvc,
 			Compute:         computeSvc,
 			RunnerRegistry:  d.RunnerRegistry,
 			ComputeNodeHub:  d.ComputeNodeHub,
@@ -362,6 +363,7 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 			Auth:          d.Auth,
 			Store:         d.Store,
 			Gateway:       d.Gateway,
+			Audit:         auditSvc,
 			Conversations: d.Conversations,
 			AgentRooms:    d.AgentRooms,
 			Compute:       computeSvc,
@@ -379,6 +381,7 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 		&apispaces.Handler{
 			Auth:                d.Auth,
 			Store:               d.Store,
+			Audit:               auditSvc,
 			KBVFS:               d.KBVFS,
 			KBRefinery:          d.KBRefinery,
 			KBSearch:            d.KBSearch,

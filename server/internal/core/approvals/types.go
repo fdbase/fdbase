@@ -68,6 +68,8 @@ var (
 	ErrAlreadyDecided = errors.New("approvals: request already decided or no longer pending")
 	// ErrExpired is returned when deciding a pending request whose expires_at has already passed (HTTP 409/410).
 	ErrExpired = errors.New("approvals: request has expired")
+	// ErrSelfApprovalForbidden is returned when the requester attempts to self-approve a high/critical-risk request (HTTP 403).
+	ErrSelfApprovalForbidden = errors.New("approvals: requester cannot self-approve high-risk request")
 )
 
 // IsValidKind reports whether kind is one of the 5 microkernel HITL approval kinds.
@@ -171,17 +173,19 @@ type CreateInput struct {
 
 // ListFilter filters approval requests returned by Service.List.
 type ListFilter struct {
-	OrgID     string
-	SpaceID   string
-	SpaceSlug string
-	Status    string
-	Kind      string
-	Risk      string
-	Query     string
-	Sort      string // created_desc (default) | sla_asc | risk_desc
-	RunID     string
-	Limit     int
-	Offset    int
+	OrgID               string
+	SpaceID             string
+	SpaceSlug           string
+	AllowedSpaceIDs     []string // Optional SQL space allowlist (`a.space_id = ANY($N::uuid[])`)
+	RestrictSpaceAccess bool     // When true, an empty AllowedSpaceIDs fails closed (returns 0 items/counts)
+	Status              string
+	Kind                string
+	Risk                string
+	Query               string
+	Sort                string // created_desc (default) | sla_asc | risk_desc
+	RunID               string
+	Limit               int
+	Offset              int
 }
 
 // AuditEntry describes an event to record into the partitioned `audit_logs` ledger.

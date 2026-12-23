@@ -18,6 +18,7 @@ import (
 
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
+	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 	platformjobs "github.com/realchendahuang/fdbase/server/internal/platform/jobs"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
@@ -63,6 +64,7 @@ func init() {
 type Handler struct {
 	Auth                *auth.Service
 	Store               storage.Store
+	Audit               *coreops.AuditService
 	KBVFS               *kb.VFSService
 	KBRefinery          *kb.RefineryService
 	KBSearch            *kb.SearchService
@@ -843,16 +845,34 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
+		modelPolicy := "any"
 		if mp := strings.TrimSpace(in.Body.ModelPolicy); mp == "local_only" && h.SetSpaceModelPolicy != nil {
 			if err := h.SetSpaceModelPolicy(ctx, sp.ID, mp); err != nil {
 				return nil, httpx.MapErr(err)
 			}
+			modelPolicy = mp
 		}
 		if h.KBVFS != nil {
 			if _, err := h.KBVFS.EnsureSpaceRootForMount(sp.MountPath, sp.OrgID, sp.ID, sp.Slug, sp.Name, sp.Description); err != nil {
 				return nil, httpx.NewCodedError(http.StatusInternalServerError, "INTERNAL_ERROR", "failed to initialize space directory: "+err.Error())
 			}
 		}
+		h.Audit.Record(ctx, coreops.AuditWriteInput{
+			OrgID:      sp.OrgID,
+			SpaceID:    sp.ID,
+			ActorType:  "user",
+			ActorID:    p.User.ID,
+			Action:     "space.created",
+			TargetType: "space",
+			TargetID:   sp.ID,
+			Detail: map[string]any{
+				"slug":         sp.Slug,
+				"name":         sp.Name,
+				"kind":         sp.Kind,
+				"model_policy": modelPolicy,
+			},
+			IPAddr: httpx.MetaFromContext(ctx).ClientIP,
+		})
 		return &SpaceOutput{Body: sp}, nil
 	})
 
@@ -907,6 +927,10 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		if !ok {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "space update requires PostgreSQL backend")
 		}
+		prevPolicy := ""
+		if prevDetail, pErr := ext.GetSpaceDetail(ctx, sp.ID); pErr == nil {
+			prevPolicy = prevDetail.ModelPolicy
+		}
 		detail, err := ext.UpdateSpace(ctx, sp.ID, storage.UpdateSpaceInput{
 			Name:          in.Body.Name,
 			Description:   in.Body.Description,
@@ -916,6 +940,27 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
+		auditAction := "space.updated"
+		if in.Body.ModelPolicy != nil && strings.TrimSpace(*in.Body.ModelPolicy) != "" {
+			auditAction = "space.model_policy_updated"
+		}
+		h.Audit.Record(ctx, coreops.AuditWriteInput{
+			OrgID:      httpx.CurrentOrgID(ctx),
+			SpaceID:    detail.ID,
+			ActorType:  "user",
+			ActorID:    httpx.CurrentUserID(ctx),
+			Action:     auditAction,
+			TargetType: "space",
+			TargetID:   detail.ID,
+			Detail: map[string]any{
+				"slug":                  detail.Slug,
+				"name":                  detail.Name,
+				"previous_model_policy": prevPolicy,
+				"model_policy":          detail.ModelPolicy,
+				"allow_cross_ref":       detail.AllowCrossRef,
+			},
+			IPAddr: httpx.MetaFromContext(ctx).ClientIP,
+		})
 		view := SpaceDetailView{
 			ID:            detail.ID,
 			Slug:          detail.Slug,
@@ -965,6 +1010,20 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		if h.Auth != nil {
 			h.Auth.InvalidateSpace(sp.ID)
 		}
+		h.Audit.Record(ctx, coreops.AuditWriteInput{
+			OrgID:      orgID,
+			SpaceID:    sp.ID,
+			ActorType:  "user",
+			ActorID:    httpx.CurrentUserID(ctx),
+			Action:     "space.deleted",
+			TargetType: "space",
+			TargetID:   sp.ID,
+			Detail: map[string]any{
+				"slug": sp.Slug,
+				"name": sp.Name,
+			},
+			IPAddr: httpx.MetaFromContext(ctx).ClientIP,
+		})
 		out := &httpx.DeletedOutput{}
 		out.Body.Deleted = sp.Slug
 		return out, nil

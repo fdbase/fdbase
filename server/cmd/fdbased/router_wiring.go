@@ -305,6 +305,7 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 			Auth:           rt.authSvc,
 			Store:          rt.store,
 			Gateway:        rt.gwStore,
+			Audit:          auditSvc,
 			Compute:        computeSvc,
 			RunnerRegistry: rt.runnerRegistry,
 			ComputeNodeHub: rt.computeNodeHub,
@@ -314,6 +315,7 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 			Auth:          rt.authSvc,
 			Store:         rt.store,
 			Gateway:       rt.gwStore,
+			Audit:         auditSvc,
 			Conversations: rt.convSvc,
 			AgentRooms:    rt.agentRoomsSvc,
 			Compute:       computeSvc,
@@ -325,6 +327,7 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 		&apispaces.Handler{
 			Auth:                rt.authSvc,
 			Store:               rt.store,
+			Audit:               auditSvc,
 			KBVFS:               rt.kbVFS,
 			KBRefinery:          rt.kbRefinery,
 			KBSearch:            rt.kbSearch,
