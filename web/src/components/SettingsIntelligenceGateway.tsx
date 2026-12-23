@@ -1779,7 +1779,8 @@ function ProviderDetailEditor({
           </div>
         </div>
 
-        {matrixModels.length > 0 && (
+        {(matrixModels.length > 1 ||
+          matrixModels.some((m) => m.status !== "idle" || m.latencyMs != null)) && (
           <div className="flex min-w-0 max-w-full items-center overflow-x-auto pb-0.5">
             <ModelMatrixStrip models={matrixModels} />
           </div>

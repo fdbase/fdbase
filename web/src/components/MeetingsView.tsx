@@ -1254,13 +1254,14 @@ export function MeetingsView({
               filteredMeetings.map((meeting) => {
                 const selected = meeting.id === selectedId;
                 const sourceKey = getSourceTranslationKey(meeting.source);
-                const sourceLabel = sourceKey ? t(sourceKey) : meeting.source;
+                const sourceLabel = sourceKey ? t(sourceKey) : meeting.source || "";
                 const dateLabel = meeting.created_at
                   ? new Date(meeting.created_at).toLocaleDateString(
                       toneLocale === "zh" ? "zh-CN" : "en-US",
                       { month: "short", day: "numeric" },
                     )
                   : null;
+                const metaLine = [sourceLabel, dateLabel].filter(Boolean).join(" · ");
                 const st = meeting.status || "ready";
 
                 return (
@@ -1268,9 +1269,7 @@ export function MeetingsView({
                     key={meeting.id}
                     title={meeting.title}
                     description={
-                      <span className="tone-tabular">
-                        {dateLabel ? `${sourceLabel} · ${dateLabel}` : sourceLabel}
-                      </span>
+                      metaLine ? <span className="tone-tabular">{metaLine}</span> : undefined
                     }
                     showChevron={false}
                     trailing={

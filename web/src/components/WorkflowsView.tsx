@@ -693,34 +693,36 @@ export function WorkflowsView({
                         </div>
 
                         {/* Responsive Wrapped Step Pipeline (375px/390px-safe, zero horizontal clipping) */}
-                        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2">
-                          {(wf.steps || []).map((st, idx) => {
-                            const meta = STEP_TYPE_META[st.type];
-                            return (
-                              <div
-                                key={`${wf.id}-step-${idx}`}
-                                className="inline-flex max-w-full items-center gap-1.5"
-                              >
-                                <span className="inline-flex max-w-full items-center gap-1 rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-surface)] px-2 py-0.5 text-xs font-medium text-[var(--tone-ink)]">
-                                  <span className="shrink-0 font-mono text-xs text-[var(--tone-ink-muted)]">
-                                    {idx + 1}.
+                        {(wf.steps?.length ?? 0) > 0 && (
+                          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2">
+                            {(wf.steps || []).map((st, idx) => {
+                              const meta = STEP_TYPE_META[st.type];
+                              return (
+                                <div
+                                  key={`${wf.id}-step-${idx}`}
+                                  className="inline-flex max-w-full items-center gap-1.5"
+                                >
+                                  <span className="inline-flex max-w-full items-center gap-1 rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-surface)] px-2 py-0.5 text-xs font-medium text-[var(--tone-ink)]">
+                                    <span className="shrink-0 font-mono text-xs text-[var(--tone-ink-muted)]">
+                                      {idx + 1}.
+                                    </span>
+                                    <span className="break-words">
+                                      {st.name ||
+                                        (meta ? (isZh ? meta.labelZh : meta.labelEn) : st.type)}
+                                    </span>
                                   </span>
-                                  <span className="break-words">
-                                    {st.name ||
-                                      (meta ? (isZh ? meta.labelZh : meta.labelEn) : st.type)}
-                                  </span>
-                                </span>
-                                {idx < wf.steps.length - 1 && (
-                                  <ArrowRight
-                                    className="h-3 w-3 shrink-0 text-[var(--tone-ink-muted)]"
-                                    strokeWidth={TONE_ICON_STROKE}
-                                    absoluteStrokeWidth
-                                  />
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
+                                  {idx < wf.steps.length - 1 && (
+                                    <ArrowRight
+                                      className="h-3 w-3 shrink-0 text-[var(--tone-ink-muted)]"
+                                      strokeWidth={TONE_ICON_STROKE}
+                                      absoluteStrokeWidth
+                                    />
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
 
                         {/* Footer: Latest Run Summary + Actions */}
                         <div className="flex flex-col gap-2.5 border-t border-[var(--tone-border-subtle)] pt-2.5 sm:flex-row sm:items-center sm:justify-between">
@@ -775,7 +777,7 @@ export function WorkflowsView({
                             </ToneButton>
                             <ToneButton
                               size="sm"
-                              variant="secondary"
+                              variant="ghost"
                               className="min-h-[44px] flex-1 sm:min-h-0 sm:flex-initial"
                               onClick={() => setTraceTarget(wf)}
                             >
@@ -787,7 +789,7 @@ export function WorkflowsView({
                             </ToneButton>
                             <ToneButton
                               size="sm"
-                              variant="secondary"
+                              variant="ghost"
                               className="min-h-[44px] flex-1 sm:min-h-0 sm:flex-initial"
                               onClick={() => openEditor(workflowToDraft(wf))}
                             >

@@ -26,6 +26,7 @@ import { ToneEmptyState } from "@/components/ui/empty-state";
 import { ToneField } from "@/components/ui/field";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
+import { ToneSegmentedControl } from "@/components/ui/segmented-control";
 import { ToneSelect } from "@/components/ui/select";
 import { ToneSpinner } from "@/components/ui/spinner";
 import { ToneTextarea } from "@/components/ui/textarea";
@@ -575,19 +576,24 @@ export function PluginCenterTab({
 
       {/* Category Filter Pills & Search */}
       <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          {filterChips.map((chip) => (
-            <ToneButton
-              key={chip.id}
-              variant={category === chip.id ? "secondary" : "ghost"}
-              size="xs"
-              className="tone-touch-target"
-              onClick={() => setCategory(chip.id)}
-            >
-              <span>{chip.label}</span>
-              <span className="tone-tabular text-[var(--tone-ink-muted)]">{chip.count}</span>
-            </ToneButton>
-          ))}
+        <div className="max-w-full overflow-x-auto pb-0.5">
+          <ToneSegmentedControl
+            size="sm"
+            locale={toneLocale}
+            aria-label={toneLocale === "zh" ? "按扩展类型筛选" : "Filter by extension category"}
+            value={category}
+            onChange={setCategory}
+            options={filterChips.map((chip) => ({
+              value: chip.id,
+              label: (
+                <span className="inline-flex items-center gap-1.5">
+                  <span>{chip.label}</span>
+                  <span className="tone-tabular text-[var(--tone-ink-muted)]">{chip.count}</span>
+                </span>
+              ),
+            }))}
+            className="w-max"
+          />
         </div>
 
         <div className="relative w-full sm:w-64">

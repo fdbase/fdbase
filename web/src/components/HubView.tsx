@@ -4559,30 +4559,72 @@ export function HubView({
               </ToneButton>
               <div
                 className={toneCn(
-                  "min-w-0 max-w-full sm:w-48",
-                  activeChat ? "hidden md:block" : "w-36 flex-1 sm:flex-none",
+                  "min-w-0 shrink-0",
+                  activeChat ? "hidden md:block" : "max-w-[55vw] sm:max-w-[220px]",
                 )}
               >
-                <ToneSelect
-                  size="sm"
-                  value={selectedSpaceSlug}
-                  onValueChange={(val) => {
-                    onSelectSpace(val);
-                    setActiveChat(null);
-                    setActiveProjectId(null);
-                    onActiveConversationChange?.(null);
-                    closeStreamRef.current?.();
-                    setStreamState("open");
-                  }}
-                  options={spaceOptions}
-                  placeholder={t("hub.selectSpace")}
-                  aria-label={t("hub.selectSpace")}
-                  disabled={spaceOptions.length === 0}
+                <ToneDropdownMenu
+                  side="bottom"
+                  align="start"
+                  mobileSheet
+                  mobileTitle={t("hub.selectSpace")}
+                  locale={toneLocale}
+                  items={[
+                    {
+                      type: "radio-group",
+                      id: "hub-space-select",
+                      label: t("hub.selectSpace"),
+                      value: selectedSpaceSlug,
+                      onValueChange: (val) => {
+                        onSelectSpace(val);
+                        setActiveChat(null);
+                        setActiveProjectId(null);
+                        onActiveConversationChange?.(null);
+                        closeStreamRef.current?.();
+                        setStreamState("open");
+                      },
+                      options: spaceOptions.map((opt) => ({
+                        value: opt.value,
+                        label: opt.label,
+                      })),
+                    },
+                  ]}
+                  trigger={
+                    <ToneButton
+                      variant="ghost"
+                      size="sm"
+                      disabled={spaceOptions.length === 0}
+                      aria-label={t("hub.selectSpace")}
+                      className="tone-touch-target max-w-full gap-1.5 px-2 font-medium text-[var(--tone-ink)]"
+                    >
+                      <Folder
+                        aria-hidden="true"
+                        size={14}
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                        className="shrink-0 text-[var(--tone-ink-muted)]"
+                      />
+                      <span className="truncate">
+                        {selectedSpace?.name ?? (selectedSpaceSlug || t("hub.selectSpace"))}
+                      </span>
+                      <ChevronDown
+                        aria-hidden="true"
+                        size={12}
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                        className="shrink-0 text-[var(--tone-ink-faint)]"
+                      />
+                    </ToneButton>
+                  }
                 />
               </div>
 
               {activeChat && (
-                <div className="flex min-w-0 items-center gap-2">
+                <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <span
+                    aria-hidden="true"
+                    className="hidden h-3.5 w-px shrink-0 bg-[var(--tone-border)] md:inline-block"
+                  />
                   {activeChat.backend === "conversations" ? (
                     <ToneInlineEdit
                       value={activeChat.title}
@@ -4680,69 +4722,91 @@ export function HubView({
               ) : (
                 !activeChat &&
                 spaceProjects.length > 0 && (
-                  <div className="w-36 max-w-full sm:w-44">
-                    <ToneSelect
-                      size="sm"
-                      value={activeProjectId ?? "__none__"}
-                      onValueChange={(val) => setActiveProjectId(val === "__none__" ? null : val)}
-                      placeholder={td("projects.ext.hubSelectProject")}
-                      aria-label={td("projects.ext.hubSelectProject")}
-                      options={[
-                        { value: "__none__", label: td("projects.ext.hubNoProject") },
-                        ...spaceProjects.map((p) => ({
-                          value: p.id,
-                          label: p.name,
-                          description: p.slug,
-                        })),
-                      ]}
-                    />
-                  </div>
+                  <ToneDropdownMenu
+                    side="bottom"
+                    align="start"
+                    mobileSheet
+                    mobileTitle={td("projects.ext.hubSelectProject")}
+                    locale={toneLocale}
+                    items={[
+                      {
+                        type: "radio-group",
+                        id: "hub-project-select",
+                        label: td("projects.ext.hubSelectProject"),
+                        value: activeProjectId ?? "__none__",
+                        onValueChange: (val) => setActiveProjectId(val === "__none__" ? null : val),
+                        options: [
+                          { value: "__none__", label: td("projects.ext.hubNoProject") },
+                          ...spaceProjects.map((p) => ({
+                            value: p.id,
+                            label: p.name,
+                          })),
+                        ],
+                      },
+                    ]}
+                    trigger={
+                      <ToneButton
+                        variant="ghost"
+                        size="sm"
+                        aria-label={td("projects.ext.hubSelectProject")}
+                        className="tone-touch-target max-w-[180px] gap-1 px-2 text-[var(--tone-ink-secondary)] hover:text-[var(--tone-ink)]"
+                      >
+                        <Briefcase
+                          aria-hidden="true"
+                          size={13}
+                          strokeWidth={TONE_ICON_STROKE}
+                          absoluteStrokeWidth
+                          className="shrink-0 text-[var(--tone-ink-muted)]"
+                        />
+                        <span className="truncate">{td("projects.ext.hubNoProject")}</span>
+                        <ChevronDown
+                          aria-hidden="true"
+                          size={12}
+                          strokeWidth={TONE_ICON_STROKE}
+                          absoluteStrokeWidth
+                          className="shrink-0 text-[var(--tone-ink-faint)]"
+                        />
+                      </ToneButton>
+                    }
+                  />
                 )
               )}
             </div>
 
-            <ToneToolbar
-              ariaLabel={t("hub.currentConversation")}
-              locale={toneLocale}
-              className="max-w-full shrink-0"
-            >
-              {activeChat && activeChat.messages.length > 0 && (
-                <>
-                  <ToneToolbarButton
-                    active={threadSearchOpen}
-                    aria-pressed={threadSearchOpen}
-                    aria-label={t("hub.threadSearch.toggle")}
-                    onClick={() => {
-                      setThreadSearchOpen((v) => {
-                        if (v) setThreadSearchQuery("");
-                        return !v;
-                      });
-                    }}
-                  >
-                    <Search
-                      aria-hidden="true"
-                      className="h-3.5 w-3.5"
-                      strokeWidth={TONE_ICON_STROKE}
-                      absoluteStrokeWidth
-                    />
-                  </ToneToolbarButton>
-                  <ToneToolbarButton
-                    aria-label={t("hub.export.btn")}
-                    onClick={handleExportMarkdown}
-                  >
-                    <Download
-                      aria-hidden="true"
-                      className="h-3.5 w-3.5"
-                      strokeWidth={TONE_ICON_STROKE}
-                      absoluteStrokeWidth
-                    />
-                    <span className="hidden xl:inline">{t("hub.export.btn")}</span>
-                  </ToneToolbarButton>
-                </>
-              )}
-              {activeChat &&
-                activeChat.backend === "conversations" &&
-                activeChat.messages.length >= 4 && (
+            {activeChat && activeChat.messages.length > 0 ? (
+              <ToneToolbar
+                ariaLabel={t("hub.currentConversation")}
+                locale={toneLocale}
+                className="max-w-full shrink-0"
+              >
+                <ToneToolbarButton
+                  active={threadSearchOpen}
+                  aria-pressed={threadSearchOpen}
+                  aria-label={t("hub.threadSearch.toggle")}
+                  onClick={() => {
+                    setThreadSearchOpen((v) => {
+                      if (v) setThreadSearchQuery("");
+                      return !v;
+                    });
+                  }}
+                >
+                  <Search
+                    aria-hidden="true"
+                    className="h-3.5 w-3.5"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                </ToneToolbarButton>
+                <ToneToolbarButton aria-label={t("hub.export.btn")} onClick={handleExportMarkdown}>
+                  <Download
+                    aria-hidden="true"
+                    className="h-3.5 w-3.5"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                  <span className="hidden xl:inline">{t("hub.export.btn")}</span>
+                </ToneToolbarButton>
+                {activeChat.backend === "conversations" && activeChat.messages.length >= 4 && (
                   <ToneToolbarButton
                     disabled={compacting || isRunning}
                     aria-label={t("hub.compact.btn")}
@@ -4761,9 +4825,7 @@ export function HubView({
                     <span className="hidden xl:inline">{t("hub.compact.btn")}</span>
                   </ToneToolbarButton>
                 )}
-              {activeChat &&
-                activeChat.backend === "conversations" &&
-                activeChat.messages.length > 0 && (
+                {activeChat.backend === "conversations" && (
                   <>
                     <ToneToolbarButton
                       disabled={promotingTarget === "all"}
@@ -4785,11 +4847,34 @@ export function HubView({
                     <ToneToolbarSeparator />
                   </>
                 )}
-              <ToneToolbarButton
-                active={roomPanelOpen}
+                <ToneToolbarButton
+                  active={roomPanelOpen}
+                  aria-pressed={roomPanelOpen}
+                  aria-label={t("hub.room.toggle")}
+                  onClick={() => setRoomPanelOpen((prev) => !prev)}
+                >
+                  <Users
+                    aria-hidden="true"
+                    className="h-3.5 w-3.5"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                  <span className="hidden sm:inline">{t("hub.room.toggle")}</span>
+                  {selectedAgentSlugs.length > 0 && (
+                    <ToneBadge tone="ai" className="tone-tabular">
+                      {selectedAgentSlugs.length}
+                    </ToneBadge>
+                  )}
+                </ToneToolbarButton>
+              </ToneToolbar>
+            ) : (
+              <ToneButton
+                variant={roomPanelOpen ? "secondary" : "ghost"}
+                size="sm"
                 aria-pressed={roomPanelOpen}
                 aria-label={t("hub.room.toggle")}
                 onClick={() => setRoomPanelOpen((prev) => !prev)}
+                className="tone-touch-target shrink-0 gap-1.5"
               >
                 <Users
                   aria-hidden="true"
@@ -4803,8 +4888,8 @@ export function HubView({
                     {selectedAgentSlugs.length}
                   </ToneBadge>
                 )}
-              </ToneToolbarButton>
-            </ToneToolbar>
+              </ToneButton>
+            )}
           </div>
 
           {threadSearchOpen && activeChat && (
@@ -4943,10 +5028,10 @@ export function HubView({
                         {starterPrompts.map((starter) => (
                           <ToneButton
                             key={starter}
-                            variant="secondary"
+                            variant="ghost"
                             size="md"
                             onClick={() => void handleSubmit(starter)}
-                            className="h-auto justify-start whitespace-normal px-3.5 py-2.5 text-left text-[length:var(--tone-text-sm)] font-medium"
+                            className="h-auto justify-start whitespace-normal rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-3.5 py-2.5 text-left text-[length:var(--tone-text-sm)] font-normal text-[var(--tone-ink-secondary)] shadow-none hover:border-[var(--tone-border-strong)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
                           >
                             {starter}
                           </ToneButton>
@@ -4974,7 +5059,7 @@ export function HubView({
                               return (
                                 <ToneButton
                                   key={skill.id}
-                                  variant="secondary"
+                                  variant="ghost"
                                   size="md"
                                   onClick={() => {
                                     setPrompt(
@@ -4989,7 +5074,7 @@ export function HubView({
                                         ?.focus();
                                     });
                                   }}
-                                  className="h-auto flex-col items-start gap-1 whitespace-normal rounded-[var(--tone-radius-lg)] px-3 py-2.5 text-left font-normal"
+                                  className="h-auto flex-col items-start gap-1 whitespace-normal rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-3.5 py-2.5 text-left font-normal shadow-none hover:border-[var(--tone-border-strong)] hover:bg-[var(--tone-bg-hover)]"
                                 >
                                   <span className="flex items-center gap-1.5 font-mono text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink)]">
                                     <Cpu
