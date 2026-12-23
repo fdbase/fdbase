@@ -331,7 +331,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 			SpaceSlug: strings.TrimSpace(in.Space),
 		}
 		if filter.SpaceSlug != "" {
-			sp, err := h.Store.GetSpaceBySlug(ctx, filter.SpaceSlug)
+			sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), filter.SpaceSlug)
 			if err != nil {
 				return nil, httpx.MapErr(err)
 			}
@@ -364,7 +364,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 			out.Body.Items = []coretables.Table{}
 			return out, nil
 		}
-		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
+		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -397,7 +397,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		if h.Tables == nil {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "tables service requires PostgreSQL backend")
 		}
-		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
+		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}

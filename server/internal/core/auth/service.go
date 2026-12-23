@@ -646,6 +646,11 @@ func (s *Service) LoginWithUserAgent(ctx context.Context, username, password, ip
 		return LoginResult{}, fmt.Errorf("auth: lookup user for login: %w", err)
 	}
 
+	if !orgAllowsPasswordLogin(org) {
+		_, _ = s.verifyPassword(ctx, password, dummyArgon2PHC)
+		return LoginResult{}, ErrPasswordLoginDisabled
+	}
+
 	if passwordHash == nil || *passwordHash == "" {
 		_, _ = s.verifyPassword(ctx, password, dummyArgon2PHC)
 		if s.rateLimiter != nil {
@@ -1013,12 +1018,18 @@ func (s *Service) ListAPITokens(ctx context.Context, userID string) ([]APIToken,
 }
 
 // RevokeAPIToken revokes an API token by ID if owned by actor or if actor is owner/admin.
+// Admin cannot revoke an owner's API token.
 func (s *Service) RevokeAPIToken(ctx context.Context, actor User, tokenID string) error {
 	if _, err := uuid.Parse(tokenID); err != nil {
 		return fmt.Errorf("%w: invalid token_id", ErrInvalidInput)
 	}
-	var ownerID, orgID string
-	err := s.pool.QueryRow(ctx, `SELECT user_id::text, org_id::text FROM api_tokens WHERE id = $1`, tokenID).Scan(&ownerID, &orgID)
+	var ownerID, orgID, ownerRole string
+	err := s.pool.QueryRow(ctx, `
+		SELECT t.user_id::text, t.org_id::text, u.role
+		FROM api_tokens t
+		JOIN users u ON u.id = t.user_id
+		WHERE t.id = $1
+	`, tokenID).Scan(&ownerID, &orgID, &ownerRole)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
@@ -1028,8 +1039,13 @@ func (s *Service) RevokeAPIToken(ctx context.Context, actor User, tokenID string
 	if orgID != actor.OrgID {
 		return ErrForbidden
 	}
-	if ownerID != actor.ID && actor.Role != RoleOwner && actor.Role != RoleAdmin {
-		return ErrForbidden
+	if ownerID != actor.ID {
+		if actor.Role != RoleOwner && actor.Role != RoleAdmin {
+			return ErrForbidden
+		}
+		if ownerRole == RoleOwner && actor.Role != RoleOwner {
+			return fmt.Errorf("%w: admin cannot revoke owner api token", ErrForbidden)
+		}
 	}
 	if _, err := s.pool.Exec(ctx, `UPDATE api_tokens SET revoked_at = $2 WHERE id = $1 AND revoked_at IS NULL`, tokenID, s.now()); err != nil {
 		return fmt.Errorf("auth: revoke api token: %w", err)
@@ -1081,8 +1097,8 @@ func (s *Service) RotateAPIToken(ctx context.Context, actor User, tokenID string
 	if orgID != actor.OrgID {
 		return CreatedAPIToken{}, ErrForbidden
 	}
-	if ownerID != actor.ID && actor.Role != RoleOwner && actor.Role != RoleAdmin {
-		return CreatedAPIToken{}, ErrForbidden
+	if ownerID != actor.ID {
+		return CreatedAPIToken{}, fmt.Errorf("%w: only the token owner may rotate an api token", ErrForbidden)
 	}
 	if revokedAt != nil {
 		return CreatedAPIToken{}, fmt.Errorf("%w: cannot rotate a revoked token", ErrInvalidInput)
@@ -1155,16 +1171,18 @@ func provisionPersonalSpaceTx(ctx context.Context, tx pgx.Tx, orgID string, user
 		spaceName = user.DisplayName + " 的个人空间"
 	}
 
+	newSpaceID := uuid.NewString()
+	mountPath := "spaces/" + orgID + "/" + newSpaceID
 	var spaceID string
 	if err := tx.QueryRow(ctx, `
-		INSERT INTO spaces (org_id, owner_id, kind, slug, name, description, mount_path, updated_at)
-		VALUES ($1, $2, 'personal', $3, $4, 'Personal isolated workspace', $3, $5)
+		INSERT INTO spaces (id, org_id, owner_id, kind, slug, name, description, mount_path, updated_at)
+		VALUES ($1::uuid, $2, $3, 'personal', $4, $5, 'Personal isolated workspace', $6, $7)
 		ON CONFLICT (org_id, slug) DO UPDATE SET
 			owner_id = EXCLUDED.owner_id,
 			name = EXCLUDED.name,
 			updated_at = EXCLUDED.updated_at
 		RETURNING id::text
-	`, orgID, user.ID, slug, spaceName, now).Scan(&spaceID); err != nil {
+	`, newSpaceID, orgID, user.ID, slug, spaceName, mountPath, now).Scan(&spaceID); err != nil {
 		return "", "", fmt.Errorf("auth: provision personal space: %w", err)
 	}
 

@@ -337,7 +337,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			spaceSlug = "org-all"
 		}
 		if spaceID == "" && spaceSlug != "" && h.Store != nil {
-			if sp, err := h.Store.GetSpaceBySlug(ctx, spaceSlug); err == nil {
+			if sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), spaceSlug); err == nil {
 				spaceID = sp.ID
 			}
 		}

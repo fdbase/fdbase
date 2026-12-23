@@ -514,19 +514,19 @@ func (s *Service) ListSessions(ctx context.Context, userID, currentSessionID str
 	return items, rows.Err()
 }
 
-// RevokeSession revokes a single session owned by actor (or any user in actor's org for owner/admin).
-// Returns the owner userID of the revoked session.
+// RevokeSession revokes a single session owned by actor (or any non-owner user in actor's org for admin,
+// or any user in actor's org for owner). Returns the owner userID of the revoked session.
 func (s *Service) RevokeSession(ctx context.Context, actor User, sessionID string) (string, error) {
 	if _, err := uuid.Parse(sessionID); err != nil {
 		return "", fmt.Errorf("%w: invalid session_id", ErrInvalidInput)
 	}
-	var ownerID, orgID string
+	var ownerID, orgID, ownerRole string
 	err := s.pool.QueryRow(ctx, `
-		SELECT s.user_id::text, u.org_id::text
+		SELECT s.user_id::text, u.org_id::text, u.role
 		FROM auth_sessions s
 		JOIN users u ON u.id = s.user_id
 		WHERE s.id = $1
-	`, sessionID).Scan(&ownerID, &orgID)
+	`, sessionID).Scan(&ownerID, &orgID, &ownerRole)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", ErrNotFound
@@ -536,8 +536,13 @@ func (s *Service) RevokeSession(ctx context.Context, actor User, sessionID strin
 	if orgID != actor.OrgID {
 		return "", ErrForbidden
 	}
-	if ownerID != actor.ID && actor.Role != RoleOwner && actor.Role != RoleAdmin {
-		return "", ErrForbidden
+	if ownerID != actor.ID {
+		if actor.Role != RoleOwner && actor.Role != RoleAdmin {
+			return "", ErrForbidden
+		}
+		if ownerRole == RoleOwner && actor.Role != RoleOwner {
+			return "", fmt.Errorf("%w: admin cannot revoke owner session", ErrForbidden)
+		}
 	}
 	if _, err := s.pool.Exec(ctx, `
 		UPDATE auth_sessions
@@ -813,6 +818,20 @@ func (s *Service) RedeemPairCode(ctx context.Context, rawCode, ip, userAgent str
 		return LoginResult{}, ErrInvalidChallenge
 	}
 	return s.CreateSessionForUser(ctx, ch.UserID, ip, userAgent)
+}
+
+func orgAllowsPasswordLogin(org Organization) bool {
+	if len(org.Settings) == 0 {
+		return true
+	}
+	var settings map[string]any
+	if json.Unmarshal(org.Settings, &settings) != nil {
+		return true
+	}
+	if v, ok := settings["allow_password_login"].(bool); ok {
+		return v
+	}
+	return true
 }
 
 // PasswordLoginEnabled reports whether password login is enabled for the default organization.

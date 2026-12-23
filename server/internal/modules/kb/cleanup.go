@@ -121,12 +121,12 @@ func (s *VFSService) CleanupExpiredTrash(ctx context.Context, retention time.Dur
 	var report TrashCleanupReport
 
 	type expiredFile struct {
-		id        string
-		spaceSlug string
+		id    string
+		space spaceRecord
 	}
 
 	rows, err := s.pool.Query(ctx, `
-		SELECT sf.id::text, sp.slug
+		SELECT sf.id::text, sp.id::text, sp.org_id::text, sp.slug, COALESCE(sp.mount_path, '')
 		FROM space_files sf
 		JOIN spaces sp ON sp.id = sf.space_id
 		WHERE sf.deleted_at IS NOT NULL
@@ -140,7 +140,7 @@ func (s *VFSService) CleanupExpiredTrash(ctx context.Context, retention time.Dur
 	var candidates []expiredFile
 	for rows.Next() {
 		var ef expiredFile
-		if scanErr := rows.Scan(&ef.id, &ef.spaceSlug); scanErr != nil {
+		if scanErr := rows.Scan(&ef.id, &ef.space.ID, &ef.space.OrgID, &ef.space.Slug, &ef.space.MountPath); scanErr != nil {
 			rows.Close()
 			return report, fmt.Errorf("kb: scan expired trash file: %w", scanErr)
 		}
@@ -159,7 +159,7 @@ func (s *VFSService) CleanupExpiredTrash(ctx context.Context, retention time.Dur
 		if _, parseErr := uuid.Parse(ef.id); parseErr != nil {
 			continue
 		}
-		if handle, hErr := s.getSpaceHandle(ef.spaceSlug); hErr == nil {
+		if handle, hErr := s.getSpaceHandleForSpace(ef.space); hErr == nil {
 			trashRel := trashDirName + "/" + ef.id
 			if info, statErr := handle.root.Lstat(trashRel); statErr == nil && !info.IsDir() {
 				if rmErr := handle.root.Remove(trashRel); rmErr == nil {

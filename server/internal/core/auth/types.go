@@ -3,6 +3,7 @@ package auth
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -85,6 +86,8 @@ var (
 	ErrPasswordNotConfigured = errors.New("auth: local password is not configured for this account")
 	// ErrPasswordChangeRequired is returned when an account with must_change_password=true calls restricted APIs (HTTP 403).
 	ErrPasswordChangeRequired = errors.New("auth: password change required")
+	// ErrPasswordLoginDisabled is returned when password login is disabled for the user's organization (HTTP 403).
+	ErrPasswordLoginDisabled = fmt.Errorf("%w: password login is disabled for this organization", ErrForbidden)
 	// ErrInvalidChallenge is returned when a one-time auth challenge code is missing, expired, or already consumed (HTTP 401).
 	ErrInvalidChallenge = errors.New("auth: invalid or expired challenge code")
 )

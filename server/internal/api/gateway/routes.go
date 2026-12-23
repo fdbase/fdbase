@@ -806,7 +806,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 
 		spaceID := strings.TrimSpace(in.Body.SpaceID)
 		if spaceID == "" && strings.TrimSpace(in.Body.SpaceSlug) != "" && h.Store != nil {
-			sp, err := h.Store.GetSpaceBySlug(ctx, strings.TrimSpace(in.Body.SpaceSlug))
+			sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), strings.TrimSpace(in.Body.SpaceSlug))
 			if err != nil {
 				return nil, httpx.MapErr(err)
 			}

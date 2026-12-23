@@ -301,6 +301,7 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 		&apiauth.Handler{
 			SetupToken:        d.Config.SetupToken,
 			PublicURL:         d.Config.PublicURL,
+			TrustedProxies:    d.Config.TrustedProxies,
 			Auth:              d.Auth,
 			AuthEvents:        authEvents,
 			OIDC:              d.OIDC,
@@ -311,7 +312,17 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 			Audit:             auditSvc,
 			OnRevokeUser:      revokeUserCascade,
 			OnRevokeUserNodes: revokeUserNodes,
-			EnrollPairNode:    enrollPairNode,
+			OnRoleUpdated: func(ctx context.Context, orgID, userID, _ string) {
+				if d.HA != nil && strings.TrimSpace(userID) != "" {
+					_ = d.HA.Publish(ctx, ha.ControlSignal{
+						Type:   ha.EventAuthRevoked,
+						OrgID:  orgID,
+						UserID: userID,
+						Reason: "role_updated",
+					})
+				}
+			},
+			EnrollPairNode: enrollPairNode,
 		},
 		&apigateway.Handler{
 			Auth:            d.Auth,
@@ -451,8 +462,9 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 			RefineryEnabled: d.RefineryEnabled,
 		},
 		&apidevstudio.Handler{
-			PublicURL: d.Config.PublicURL,
-			Auth:      d.Auth,
+			PublicURL:      d.Config.PublicURL,
+			TrustedProxies: d.Config.TrustedProxies,
+			Auth:           d.Auth,
 			Store:     d.Store,
 			DevStudio: d.DevStudio,
 			Tables:    d.Tables,
@@ -501,6 +513,12 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 		RefineryEnabled: d.RefineryEnabled,
 		HACallbacks: HACallbacks{
 			OnAuthRevoked: func(sig ha.ControlSignal) {
+				if d.Auth != nil {
+					d.Auth.InvalidateUser(sig.UserID)
+				}
+				if sig.Reason == "role_updated" {
+					return
+				}
 				if d.RunTokens != nil {
 					d.RunTokens.RevokeUser(sig.UserID)
 				}

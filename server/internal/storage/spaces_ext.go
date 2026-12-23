@@ -741,7 +741,7 @@ func (s *PostgresStore) ListAccessibleSpaces(
 	}
 	if isAdminOrOwner {
 		rows, err := s.pool.Query(ctx, `
-			SELECT id::text, slug, name, kind, COALESCE(description, ''), COALESCE(mount_path, ''), created_at
+			SELECT id::text, org_id::text, slug, name, kind, COALESCE(description, ''), COALESCE(mount_path, ''), created_at
 			FROM spaces
 			WHERE org_id = $1::uuid
 			ORDER BY created_at ASC
@@ -753,7 +753,7 @@ func (s *PostgresStore) ListAccessibleSpaces(
 		var out []Space
 		for rows.Next() {
 			var sp Space
-			if err := rows.Scan(&sp.ID, &sp.Slug, &sp.Name, &sp.Kind, &sp.Description, &sp.MountPath, &sp.CreatedAt); err != nil {
+			if err := rows.Scan(&sp.ID, &sp.OrgID, &sp.Slug, &sp.Name, &sp.Kind, &sp.Description, &sp.MountPath, &sp.CreatedAt); err != nil {
 				return nil, err
 			}
 			out = append(out, sp)
@@ -766,7 +766,7 @@ func (s *PostgresStore) ListAccessibleSpaces(
 		deptArg = *deptID
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT s.id::text, s.slug, s.name, s.kind, COALESCE(s.description, ''), COALESCE(s.mount_path, ''), s.created_at
+		SELECT s.id::text, s.org_id::text, s.slug, s.name, s.kind, COALESCE(s.description, ''), COALESCE(s.mount_path, ''), s.created_at
 		FROM spaces s
 		WHERE s.org_id = $1::uuid
 		  AND EXISTS (
@@ -796,7 +796,7 @@ func (s *PostgresStore) ListAccessibleSpaces(
 	var out []Space
 	for rows.Next() {
 		var sp Space
-		if err := rows.Scan(&sp.ID, &sp.Slug, &sp.Name, &sp.Kind, &sp.Description, &sp.MountPath, &sp.CreatedAt); err != nil {
+		if err := rows.Scan(&sp.ID, &sp.OrgID, &sp.Slug, &sp.Name, &sp.Kind, &sp.Description, &sp.MountPath, &sp.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, sp)

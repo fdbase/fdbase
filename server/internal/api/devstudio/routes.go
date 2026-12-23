@@ -58,7 +58,8 @@ func init() {
 
 // Handler exposes Dev Studio Apps, Releases, Skills, MCP Servers, ERP Connectors, Webhooks, Compute Nodes, SQPKG & L2 Sandbox Hosting HTTP endpoints.
 type Handler struct {
-	PublicURL string
+	PublicURL      string
+	TrustedProxies []string
 	Auth      *auth.Service
 	Store     storage.Store
 	DevStudio *moddevstudio.Service
@@ -72,8 +73,8 @@ var _ httpx.RouteRegistrar = (*Handler)(nil)
 func (h *Handler) RegisterRaw(r chi.Router, mountStreaming httpx.StreamingMounter) {
 	appAssetTokens := newAppAssetTokenSigner()
 	if h.Auth != nil {
-		r.With(auth.OptionalAuth(h.Auth, h.PublicURL)).Get("/apps/{slug}", h.handleAppSandboxAsset(appAssetTokens))
-		r.With(auth.OptionalAuth(h.Auth, h.PublicURL)).Get("/apps/{slug}/*", h.handleAppSandboxAsset(appAssetTokens))
+		r.With(auth.OptionalAuth(h.Auth, h.PublicURL, h.TrustedProxies...)).Get("/apps/{slug}", h.handleAppSandboxAsset(appAssetTokens))
+		r.With(auth.OptionalAuth(h.Auth, h.PublicURL, h.TrustedProxies...)).Get("/apps/{slug}/*", h.handleAppSandboxAsset(appAssetTokens))
 	} else {
 		r.Get("/apps/{slug}", h.handleAppSandboxAsset(appAssetTokens))
 		r.Get("/apps/{slug}/*", h.handleAppSandboxAsset(appAssetTokens))
@@ -1396,7 +1397,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if h.DevStudio == nil {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "dev-studio module unavailable")
 		}
-		sp, err := h.Store.GetSpaceBySlug(ctx, in.Slug)
+		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}

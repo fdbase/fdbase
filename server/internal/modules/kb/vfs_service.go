@@ -84,6 +84,7 @@ type spaceRecord struct {
 	ID                string
 	OrgID             string
 	Slug              string
+	MountPath         string
 	StorageQuotaBytes *int64
 }
 
@@ -342,9 +343,35 @@ func (s *VFSService) getSpaceHandle(spaceSlug string) (*spaceHandle, error) {
 	if err := validateSpaceSlug(spaceSlug); err != nil {
 		return nil, err
 	}
+	spaceDir, err := SpaceDir(s.dataDir, spaceSlug)
+	if err != nil {
+		return nil, err
+	}
+	return s.openSpaceHandleDir(spaceDir, spaceSlug)
+}
 
+func (s *VFSService) getSpaceHandleForSpace(space spaceRecord) (*spaceHandle, error) {
+	spaceDir, err := SpaceDirForMount(s.dataDir, space.MountPath, space.OrgID, space.ID, space.Slug)
+	if err != nil {
+		return nil, err
+	}
+	return s.openSpaceHandleDir(spaceDir, space.Slug)
+}
+
+func (s *VFSService) getSpaceHandleForContext(ctx context.Context, spaceSlug string) (*spaceHandle, error) {
+	if s.pool != nil {
+		space, err := s.lookupSpace(ctx, spaceSlug)
+		if err != nil {
+			return nil, err
+		}
+		return s.getSpaceHandleForSpace(space)
+	}
+	return s.getSpaceHandle(spaceSlug)
+}
+
+func (s *VFSService) openSpaceHandleDir(spaceDir, label string) (*spaceHandle, error) {
 	s.handlesMu.RLock()
-	if h, ok := s.handles[spaceSlug]; ok {
+	if h, ok := s.handles[spaceDir]; ok {
 		s.handlesMu.RUnlock()
 		return h, nil
 	}
@@ -352,17 +379,16 @@ func (s *VFSService) getSpaceHandle(spaceSlug string) (*spaceHandle, error) {
 
 	s.handlesMu.Lock()
 	defer s.handlesMu.Unlock()
-	if h, ok := s.handles[spaceSlug]; ok {
+	if h, ok := s.handles[spaceDir]; ok {
 		return h, nil
 	}
 
-	spaceDir := filepath.Join(s.dataDir, "spaces", spaceSlug)
 	st, err := drivers.NewLocalRootStorage(spaceDir)
 	if err != nil {
-		return nil, fmt.Errorf("kb: open LocalRootStorage for %s: %w", spaceSlug, err)
+		return nil, fmt.Errorf("kb: open LocalRootStorage for %s: %w", label, err)
 	}
 	h := &spaceHandle{storage: st, root: st.Root()}
-	s.handles[spaceSlug] = h
+	s.handles[spaceDir] = h
 	return h, nil
 }
 
@@ -372,17 +398,54 @@ func (s *VFSService) lookupSpace(ctx context.Context, spaceSlug string) (spaceRe
 	}
 	var rec spaceRecord
 	var quota sql.NullInt64
-	err := s.pool.QueryRow(ctx, `
-		SELECT id::text, org_id::text, slug, storage_quota_bytes
-		FROM spaces
-		WHERE slug = $1
-		LIMIT 1
-	`, spaceSlug).Scan(&rec.ID, &rec.OrgID, &rec.Slug, &quota)
+	var err error
+	if orgID := orgIDFromContext(ctx); orgID != "" {
+		err = s.pool.QueryRow(ctx, `
+			SELECT id::text, org_id::text, slug, COALESCE(mount_path, ''), storage_quota_bytes
+			FROM spaces
+			WHERE org_id = $1::uuid AND slug = $2
+			LIMIT 1
+		`, orgID, spaceSlug).Scan(&rec.ID, &rec.OrgID, &rec.Slug, &rec.MountPath, &quota)
+	} else {
+		err = s.pool.QueryRow(ctx, `
+			SELECT id::text, org_id::text, slug, COALESCE(mount_path, ''), storage_quota_bytes
+			FROM spaces
+			WHERE slug = $1
+			ORDER BY (org_id = '00000000-0000-0000-0000-000000000010'::uuid) DESC, created_at ASC
+			LIMIT 1
+		`, spaceSlug).Scan(&rec.ID, &rec.OrgID, &rec.Slug, &rec.MountPath, &quota)
+	}
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return spaceRecord{}, fmt.Errorf("%w: %s", ErrSpaceNotFound, spaceSlug)
 		}
 		return spaceRecord{}, fmt.Errorf("kb: lookup space %s: %w", spaceSlug, err)
+	}
+	if quota.Valid {
+		v := quota.Int64
+		rec.StorageQuotaBytes = &v
+	}
+	return rec, nil
+}
+
+func (s *VFSService) lookupSpaceByID(ctx context.Context, spaceID string) (spaceRecord, error) {
+	spaceID = strings.TrimSpace(spaceID)
+	if _, err := uuid.Parse(spaceID); err != nil {
+		return spaceRecord{}, fmt.Errorf("%w: invalid space_id", ErrInvalidInput)
+	}
+	var rec spaceRecord
+	var quota sql.NullInt64
+	err := s.pool.QueryRow(ctx, `
+		SELECT id::text, org_id::text, slug, COALESCE(mount_path, ''), storage_quota_bytes
+		FROM spaces
+		WHERE id = $1::uuid
+		LIMIT 1
+	`, spaceID).Scan(&rec.ID, &rec.OrgID, &rec.Slug, &rec.MountPath, &quota)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return spaceRecord{}, fmt.Errorf("%w: %s", ErrSpaceNotFound, spaceID)
+		}
+		return spaceRecord{}, fmt.Errorf("kb: lookup space by id %s: %w", spaceID, err)
 	}
 	if quota.Valid {
 		v := quota.Int64
@@ -638,7 +701,12 @@ func (s *VFSService) CompleteUpload(ctx context.Context, uploadID string, actorI
 		return nil, fmt.Errorf("%w: sum=%d expected=%d", ErrUploadSizeMismatch, declaredPartsSum, sess.TotalSize)
 	}
 
-	space, err := s.lookupSpace(ctx, sess.SpaceSlug)
+	var space spaceRecord
+	if strings.TrimSpace(sess.SpaceID) != "" {
+		space, err = s.lookupSpaceByID(ctx, sess.SpaceID)
+	} else {
+		space, err = s.lookupSpace(ctx, sess.SpaceSlug)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -646,7 +714,7 @@ func (s *VFSService) CompleteUpload(ctx context.Context, uploadID string, actorI
 		return nil, err
 	}
 
-	handle, err := s.getSpaceHandle(sess.SpaceSlug)
+	handle, err := s.getSpaceHandleForSpace(space)
 	if err != nil {
 		return nil, err
 	}
@@ -813,7 +881,7 @@ func (s *VFSService) WriteFile(ctx context.Context, spaceSlug, relPath string, d
 		mimeType = detectMimeType(cleanPath)
 	}
 
-	handle, err := s.getSpaceHandle(spaceSlug)
+	handle, err := s.getSpaceHandleForSpace(space)
 	if err != nil {
 		return nil, err
 	}
@@ -866,7 +934,7 @@ func (s *VFSService) ReadFile(ctx context.Context, spaceSlug, relPath string) ([
 		return nil, nil, fmt.Errorf("%w: %s", ErrFileNotFound, cleanPath)
 	}
 
-	handle, err := s.getSpaceHandle(spaceSlug)
+	handle, err := s.getSpaceHandleForSpace(space)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -922,7 +990,7 @@ func (s *VFSService) ListFiles(ctx context.Context, spaceSlug, relDir string) ([
 	if err != nil {
 		return nil, err
 	}
-	handle, err := s.getSpaceHandle(spaceSlug)
+	handle, err := s.getSpaceHandleForContext(ctx, spaceSlug)
 	if err != nil {
 		return nil, err
 	}
@@ -984,7 +1052,7 @@ func (s *VFSService) ServeDownload(w http.ResponseWriter, r *http.Request, space
 		return fmt.Errorf("%w: %s", ErrFileNotFound, cleanPath)
 	}
 
-	handle, err := s.getSpaceHandle(spaceSlug)
+	handle, err := s.getSpaceHandleForSpace(space)
 	if err != nil {
 		return err
 	}
@@ -1125,7 +1193,7 @@ func (s *VFSService) SoftDeleteFile(ctx context.Context, spaceSlug, relPath stri
 
 	// Move physical file into .trash/<file_id> inside os.Root so re-uploading the same
 	// rel_path never clobbers the restorable trash copy.
-	handle, err := s.getSpaceHandle(spaceSlug)
+	handle, err := s.getSpaceHandleForSpace(space)
 	if err == nil {
 		if _, statErr := handle.root.Lstat(cleanPath); statErr == nil {
 			if mkErr := handle.root.MkdirAll(trashDirName, 0o755); mkErr == nil {
@@ -1216,7 +1284,7 @@ func (s *VFSService) RestoreFile(ctx context.Context, spaceSlug, fileIDOrPath st
 		return nil, fmt.Errorf("kb: restore space_files: %w", err)
 	}
 
-	handle, err := s.getSpaceHandle(spaceSlug)
+	handle, err := s.getSpaceHandleForSpace(space)
 	if err != nil {
 		return nil, err
 	}
@@ -1420,7 +1488,7 @@ func (s *VFSService) MoveFile(ctx context.Context, spaceSlug, fromPath, toPath, 
 		return nil, fmt.Errorf("kb: update space_files rel_path: %w", err)
 	}
 
-	handle, err := s.getSpaceHandle(spaceSlug)
+	handle, err := s.getSpaceHandleForSpace(space)
 	if err != nil {
 		return nil, err
 	}
@@ -1513,7 +1581,7 @@ func (s *VFSService) RestoreFileVersion(ctx context.Context, spaceSlug, versionI
 		}
 	}
 
-	handle, err := s.getSpaceHandle(spaceSlug)
+	handle, err := s.getSpaceHandleForSpace(space)
 	if err != nil {
 		return nil, err
 	}
@@ -1596,7 +1664,7 @@ func (s *VFSService) PreviewSheet(ctx context.Context, spaceSlug, relPath, sheet
 		return nil, fmt.Errorf("%w: %s", ErrFileNotFound, cleanPath)
 	}
 
-	handle, err := s.getSpaceHandle(spaceSlug)
+	handle, err := s.getSpaceHandleForSpace(space)
 	if err != nil {
 		return nil, err
 	}
@@ -1801,7 +1869,7 @@ func (s *VFSService) recordFileUpsert(ctx context.Context, space spaceRecord, re
 
 	// Persist an immutable local snapshot copy for files <= 10 MiB when not backed by BlobStore.
 	if strings.TrimSpace(blobKey) == "" && sizeBytes >= 0 && sizeBytes <= maxVersionSnapshotBytes {
-		if handle, hErr := s.getSpaceHandle(space.Slug); hErr == nil {
+		if handle, hErr := s.getSpaceHandleForSpace(space); hErr == nil {
 			if srcFile, oErr := handle.root.Open(relPath); oErr == nil {
 				snapDir := versionsDirName + "/" + sf.ID
 				snapPath := fmt.Sprintf("%s/v%d", snapDir, versionNo)

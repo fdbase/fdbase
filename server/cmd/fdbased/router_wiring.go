@@ -167,6 +167,21 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 		}
 	}
 
+	broadcastRoleUpdated := func(ctx context.Context, orgID, userID, _ string) {
+		userID = strings.TrimSpace(userID)
+		if userID == "" || rt.haBus == nil {
+			return
+		}
+		if pubErr := rt.haBus.Publish(ctx, ha.ControlSignal{
+			Type:   ha.EventAuthRevoked,
+			OrgID:  orgID,
+			UserID: userID,
+			Reason: "role_updated",
+		}); pubErr != nil {
+			slog.Warn("failed to broadcast role_updated control signal", "user_id", userID, "error", pubErr)
+		}
+	}
+
 	var enrollPairNode func(ctx context.Context, in apiauth.EnrollPairNodeInput) (*apiauth.EnrollPairNodeResult, error)
 	if computeSvc != nil {
 		enrollPairNode = func(ctx context.Context, in apiauth.EnrollPairNodeInput) (*apiauth.EnrollPairNodeResult, error) {
@@ -248,6 +263,7 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 		&apiauth.Handler{
 			SetupToken:        rt.cfg.SetupToken,
 			PublicURL:         rt.cfg.PublicURL,
+			TrustedProxies:    rt.cfg.TrustedProxies,
 			Auth:              rt.authSvc,
 			AuthEvents:        authEvents,
 			OIDC:              rt.oidcSvc,
@@ -258,6 +274,7 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 			Audit:             auditSvc,
 			OnRevokeUser:      revokeUserCascade,
 			OnRevokeUserNodes: revokeUserNodes,
+			OnRoleUpdated:     broadcastRoleUpdated,
 			EnrollPairNode:    enrollPairNode,
 		},
 		&apigateway.Handler{
@@ -416,6 +433,12 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 		RefineryEnabled:       rt.refineryEnabled,
 		HACallbacks: server.HACallbacks{
 			OnAuthRevoked: func(sig ha.ControlSignal) {
+				if rt.authSvc != nil {
+					rt.authSvc.InvalidateUser(sig.UserID)
+				}
+				if sig.Reason == "role_updated" {
+					return
+				}
 				if rt.runTokens != nil {
 					rt.runTokens.RevokeUser(sig.UserID)
 				}

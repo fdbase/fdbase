@@ -420,6 +420,9 @@ func (h *Handler) registerLifecycleRoutes(api huma.API) {
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
+		if h.OnRoleUpdated != nil {
+			h.OnRoleUpdated(ctx, p.Org.ID, updated.ID, updated.Role)
+		}
 		h.Audit.Record(ctx, coreops.AuditWriteInput{
 			OrgID:      p.Org.ID,
 			ActorType:  "user",
@@ -689,6 +692,9 @@ func (h *Handler) registerLifecycleRoutes(api huma.API) {
 		p, ok := coreauth.PrincipalFromContext(ctx)
 		if !ok {
 			return nil, httpx.NewCodedError(http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "authentication required")
+		}
+		if p.AuthMethod != coreauth.AuthMethodCookie && !(p.IsDesktopToken() && p.HasScope("desktop")) {
+			return nil, httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", "interactive session cookie or scoped desktop token required to mint web session ticket")
 		}
 		meta := httpx.MetaFromContext(ctx)
 		ticket, err := h.Auth.CreateWebSessionTicket(ctx, p.User, meta.Origin)
