@@ -1,5 +1,6 @@
 {
   "name": "fdbase-site",
+  "main": "./worker/index.ts",
   "compatibility_date": "2026-12-16",
   "routes": [
     {
@@ -13,7 +14,15 @@
   ],
   "assets": {
     "directory": "./dist",
+    "binding": "ASSETS",
     "html_handling": "drop-trailing-slash",
-    "not_found_handling": "single-page-application"
-  }
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/releases", "/releases/*"]
+  },
+  "services": [
+    {
+      "binding": "RELEASES_WORKER",
+      "service": "fdbase-releases-worker"
+    }
+  ]
 }

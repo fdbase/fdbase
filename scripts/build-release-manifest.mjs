@@ -411,15 +411,22 @@ function writeOutputs(outDir, manifest, sigEnvelope, dryRun) {
   return { manifestJson, sigJson, atomXml, securityAtomXml };
 }
 
+function loadKeyCert(rawInput) {
+  const input = resolveKeyInput(rawInput);
+  if (!input) return null;
+  const parsed = JSON.parse(input);
+  if (!parsed || typeof parsed !== "object" || !parsed.key_id || !parsed.root_key_id || !parsed.root_signature) {
+    throw new Error("Invalid release key certificate JSON (expected key_id, public_key, root_key_id, root_signature)");
+  }
+  return parsed;
+}
+
 function maybeSignManifest(manifest, args, signedAt) {
   const privKey = loadEd25519PrivateKey(args["private-key"] || process.env.FDBASE_RELEASE_ED25519_KEY);
   if (!privKey) {
     return null;
   }
-  let keyCert = null;
-  if (args["key-cert"] && fs.existsSync(args["key-cert"])) {
-    keyCert = JSON.parse(fs.readFileSync(args["key-cert"], "utf8"));
-  }
+  const keyCert = loadKeyCert(args["key-cert"] || process.env.FDBASE_RELEASE_KEY_CERT);
   const manifestBytes = Buffer.from(canonicalJson(manifest), "utf8");
   return signBytes(manifestBytes, privKey, manifest.signing_key_id, signedAt, keyCert);
 }

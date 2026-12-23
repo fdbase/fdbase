@@ -64,6 +64,7 @@ jobs:
           FDBASE_RELEASE_ED25519_KEY: ${{ secrets.FDBASE_RELEASE_ED25519_KEY }}
           FDBASE_RELEASE_ED25519_PUB: ${{ vars.FDBASE_RELEASE_ED25519_PUB || '' }}
           FDBASE_RELEASE_KEY_ID: ${{ vars.FDBASE_RELEASE_KEY_ID || 'fdbase-rel-2026-q1' }}
+          FDBASE_RELEASE_KEY_CERT: ${{ vars.FDBASE_RELEASE_KEY_CERT || '' }}
         run: |
           set -euo pipefail
           node scripts/build-release-manifest.mjs heartbeat \
@@ -99,21 +100,38 @@ jobs:
           CF_R2_ENDPOINT: ${{ secrets.CF_R2_ENDPOINT }}
           CF_R2_BUCKET: ${{ vars.CF_R2_BUCKET || 'fdbase-releases' }}
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CF_ZONE_ID: ${{ secrets.CF_ZONE_ID }}
         run: |
           set -euo pipefail
-          if [[ -z "${AWS_ACCESS_KEY_ID}" || -z "${AWS_SECRET_ACCESS_KEY}" || -z "${CF_R2_ENDPOINT}" ]]; then
+          if [[ -n "${AWS_ACCESS_KEY_ID}" && -n "${AWS_SECRET_ACCESS_KEY}" && -n "${CF_R2_ENDPOINT}" ]]; then
+            for f in manifest.json manifest.json.sig atom.xml security-atom.xml; do
+              if [[ -f "dist/manifest/${f}" ]]; then
+                aws s3 cp "dist/manifest/${f}" "s3://${CF_R2_BUCKET}/${f}" \
+                  --endpoint-url "${CF_R2_ENDPOINT}" \
+                  --cache-control "public, max-age=300, stale-while-revalidate=86400"
+              fi
+            done
+          elif [[ -n "${CLOUDFLARE_API_TOKEN}" && -n "${CLOUDFLARE_ACCOUNT_ID}" ]]; then
+            for f in manifest.json manifest.json.sig atom.xml security-atom.xml; do
+              if [[ -f "dist/manifest/${f}" ]]; then
+                CT="application/octet-stream"
+                case "${f}" in
+                  *.json|*.sig) CT="application/json; charset=utf-8" ;;
+                  *.xml) CT="application/atom+xml; charset=utf-8" ;;
+                esac
+                npx --yes wrangler@4.120.0 r2 object put "${CF_R2_BUCKET}/${f}" \
+                  --file "dist/manifest/${f}" \
+                  --content-type "${CT}" \
+                  --cache-control "public, max-age=300, stale-while-revalidate=86400" \
+                  --remote
+              fi
+            done
+          else
             echo "::notice::Cloudflare R2 credentials not configured; skipping R2 publish."
             exit 0
           fi
-
-          for f in manifest.json manifest.json.sig atom.xml security-atom.xml; do
-            if [[ -f "dist/manifest/${f}" ]]; then
-              aws s3 cp "dist/manifest/${f}" "s3://${CF_R2_BUCKET}/${f}" \
-                --endpoint-url "${CF_R2_ENDPOINT}" \
-                --cache-control "public, max-age=300, stale-while-revalidate=86400"
-            fi
-          done
 
           if [[ -n "${CF_API_TOKEN}" && -n "${CF_ZONE_ID}" ]]; then
             curl -fsS -X POST "https://api.cloudflare.com/client/v4/zones/${CF_ZONE_ID}/purge_cache" \

@@ -39,10 +39,10 @@ type RootKey struct {
 // DefaultRootKeys returns the compiled-in offline Ed25519 Root public keys.
 // Production releases sign short-lived CI release key certificates using these offline root keys.
 func DefaultRootKeys() []RootKey {
-	// Embedded FDBase v1 offline root public key placeholders (32-byte Ed25519 public keys).
+	// Embedded FDBase v1 production offline Ed25519 root public keys (32-byte hex).
 	// Operators/tests may override or append root keys via VerifierConfig.RootKeys.
-	k1, _ := hex.DecodeString("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
-	k2, _ := hex.DecodeString("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+	k1, _ := hex.DecodeString("3f3ca1221b09df4f3fff51bc1aeee9de6e1c2ba4ac955f0571778e15fc43adc4")
+	k2, _ := hex.DecodeString("7c7875767cc310245dfc9188404cdbae62d8e2594bc021626d27c51a4f2d9812")
 	return []RootKey{
 		{ID: "fdbase-root-2026-primary", PublicKey: ed25519.PublicKey(k1)},
 		{ID: "fdbase-root-2026-backup", PublicKey: ed25519.PublicKey(k2)},
