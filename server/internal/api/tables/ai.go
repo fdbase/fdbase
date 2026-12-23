@@ -71,7 +71,7 @@ func (h *Handler) registerAIRoutes(api huma.API) {
 		}
 
 		canSensitive := httpx.CanViewSensitiveColumns(ctx, h.Auth)
-		actor := httpx.CurrentTableActor(ctx)
+		actor := currentTableActor(ctx)
 		actor.Type = coretables.ActorAgent
 
 		extractIn := coretables.AIExtractInput{

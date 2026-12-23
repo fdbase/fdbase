@@ -23,6 +23,42 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
 
+func init() {
+	httpx.RegisterCodedErrorMapper(func(err error) (int, string) {
+		switch {
+		case errors.Is(err, kb.ErrSpaceNotFound),
+			errors.Is(err, kb.ErrFileNotFound),
+			errors.Is(err, kb.ErrUploadNotFound),
+			errors.Is(err, kb.ErrSheetNotFound):
+			return http.StatusNotFound, "NOT_FOUND"
+		case errors.Is(err, kb.ErrPathConflict):
+			return http.StatusConflict, "CONFLICT"
+		case errors.Is(err, kb.ErrDiskFull),
+			errors.Is(err, kb.ErrQuotaExceeded):
+			return http.StatusInsufficientStorage, "STORAGE_FULL"
+		case errors.Is(err, kb.ErrTooLarge),
+			errors.Is(err, kb.ErrPartTooLarge):
+			return http.StatusBadRequest, "PAYLOAD_TOO_LARGE"
+		case errors.Is(err, kb.ErrUnsupportedFormat):
+			return http.StatusBadRequest, "UNSUPPORTED_FORMAT"
+		case errors.Is(err, kb.ErrPathEscape),
+			errors.Is(err, kb.ErrIsDir),
+			errors.Is(err, kb.ErrInvalidPath),
+			errors.Is(err, kb.ErrInvalidSpaceSlug),
+			errors.Is(err, kb.ErrInvalidPartIndex),
+			errors.Is(err, kb.ErrInvalidInput),
+			errors.Is(err, kb.ErrUploadIncomplete),
+			errors.Is(err, kb.ErrUploadSizeMismatch),
+			errors.Is(err, kb.ErrUnsafeRefineryURL):
+			return http.StatusBadRequest, "INVALID_INPUT"
+		case errors.Is(err, kb.ErrExternalRefineryFailed):
+			return http.StatusBadGateway, "UPSTREAM_UNAVAILABLE"
+		default:
+			return 0, ""
+		}
+	})
+}
+
 // Handler exposes Spaces and KB VFS/Refinery/Search HTTP endpoints.
 type Handler struct {
 	Auth                *auth.Service

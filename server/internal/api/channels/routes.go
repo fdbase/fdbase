@@ -3,6 +3,7 @@ package channels
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -12,9 +13,28 @@ import (
 
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
-	corechannels "github.com/realchendahuang/fdbase/server/internal/modules/channels"
 	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
+	corechannels "github.com/realchendahuang/fdbase/server/internal/modules/channels"
 )
+
+func init() {
+	httpx.RegisterCodedErrorMapper(func(err error) (int, string) {
+		switch {
+		case errors.Is(err, corechannels.ErrNotFound):
+			return http.StatusNotFound, "NOT_FOUND"
+		case errors.Is(err, corechannels.ErrConflict):
+			return http.StatusConflict, "CONFLICT"
+		case errors.Is(err, corechannels.ErrRiskAckRequired):
+			return http.StatusBadRequest, "RISK_ACK_REQUIRED"
+		case errors.Is(err, corechannels.ErrInvalidInput):
+			return http.StatusBadRequest, "INVALID_INPUT"
+		case errors.Is(err, corechannels.ErrVaultRequired):
+			return http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE"
+		default:
+			return 0, ""
+		}
+	})
+}
 
 // Handler exposes Channels CRUD and unified Reverse WS / Mode B HMAC Webhook endpoints.
 type Handler struct {

@@ -3,6 +3,7 @@ package httpx_test
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,7 +11,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -21,9 +24,10 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
-	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
-	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
+	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
+	platformjobs "github.com/realchendahuang/fdbase/server/internal/platform/jobs"
+	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
 
 func captureSlogJSON(t *testing.T, fn func()) string {
@@ -163,38 +167,50 @@ func TestWriteRawErr_FallbackLogsWithoutMiddleware(t *testing.T) {
 
 func TestMapErrCode_CoreSentinelsAndStatusFallback(t *testing.T) {
 	cases := []struct {
-		name string
-		err  error
-		want string
+		name       string
+		err        error
+		wantStatus int
+		wantCode   string
 	}{
-		{"nil", nil, ""},
-		{"invalid_credentials", fmt.Errorf("login: %w", auth.ErrInvalidCredentials), "AUTH_INVALID_CREDENTIALS"},
-		{"user_disabled", auth.ErrUserDisabled, "AUTH_USER_DISABLED"},
-		{"unauthorized", auth.ErrUnauthorized, "AUTH_UNAUTHORIZED"},
-		{"forbidden", auth.ErrForbidden, "FORBIDDEN"},
-		{"rate_limited", auth.ErrRateLimited, "RATE_LIMITED"},
-		{"not_found", kb.ErrSpaceNotFound, "NOT_FOUND"},
-		{"version_conflict", tables.ErrVersionConflict, "VERSION_CONFLICT"},
-		{"record_locked", tables.ErrRecordLocked, "RECORD_LOCKED"},
-		{"approval_expired", approvals.ErrExpired, "APPROVAL_EXPIRED"},
-		{"storage_full", kb.ErrDiskFull, "STORAGE_FULL"},
-		{"payload_too_large", kb.ErrTooLarge, "PAYLOAD_TOO_LARGE"},
-		{"formula_invalid", tables.ErrCyclicFormula, "FORMULA_INVALID"},
-		{"invalid_input", kb.ErrInvalidSpaceSlug, "INVALID_INPUT"},
-		{"upstream_unavailable", kb.ErrExternalRefineryFailed, "UPSTREAM_UNAVAILABLE"},
-		{"database_required", coreops.ErrDatabaseRequired, "DATABASE_REQUIRED"},
-		{"gateway_error", &gateway.GatewayError{Code: "UPSTREAM_AUTH_FAILED", Message: "bad key"}, "UPSTREAM_AUTH_FAILED"},
-		{"unknown_internal", errors.New("unexpected failure"), "INTERNAL_ERROR"},
+		{"nil", nil, http.StatusOK, ""},
+		{"already_initialized", auth.ErrAlreadyInitialized, http.StatusGone, "ALREADY_INITIALIZED"},
+		{"invalid_credentials", fmt.Errorf("login: %w", auth.ErrInvalidCredentials), http.StatusUnauthorized, "AUTH_INVALID_CREDENTIALS"},
+		{"user_disabled", auth.ErrUserDisabled, http.StatusUnauthorized, "AUTH_USER_DISABLED"},
+		{"unauthorized", auth.ErrUnauthorized, http.StatusUnauthorized, "AUTH_UNAUTHORIZED"},
+		{"bridge_invalid_sig", bridge.ErrInvalidSignature, http.StatusUnauthorized, "AUTH_UNAUTHORIZED"},
+		{"forbidden", auth.ErrForbidden, http.StatusForbidden, "FORBIDDEN"},
+		{"csrf_mismatch", auth.ErrCSRFMismatch, http.StatusForbidden, "AUTH_CSRF_MISMATCH"},
+		{"password_change_required", auth.ErrPasswordChangeRequired, http.StatusForbidden, "AUTH_PASSWORD_CHANGE_REQUIRED"},
+		{"oidc_disabled", auth.ErrOIDCProviderDisabled, http.StatusForbidden, "AUTH_OIDC_DISABLED"},
+		{"quota_exceeded", gateway.ErrQuotaExceeded, http.StatusPaymentRequired, "QUOTA_EXCEEDED"},
+		{"pii_blocked", gateway.ErrPIIBlocked, http.StatusUnprocessableEntity, "PII_BLOCKED"},
+		{"rate_limited", auth.ErrRateLimited, http.StatusTooManyRequests, "RATE_LIMITED"},
+		{"storage_not_found", storage.ErrNotFound, http.StatusNotFound, "NOT_FOUND"},
+		{"os_not_exist", os.ErrNotExist, http.StatusNotFound, "NOT_FOUND"},
+		{"job_not_found", platformjobs.ErrJobNotFound, http.StatusNotFound, "NOT_FOUND"},
+		{"storage_conflict", storage.ErrConflict, http.StatusConflict, "CONFLICT"},
+		{"approval_already_decided", approvals.ErrAlreadyDecided, http.StatusConflict, "APPROVAL_ALREADY_DECIDED"},
+		{"approval_expired", approvals.ErrExpired, http.StatusConflict, "APPROVAL_EXPIRED"},
+		{"invalid_input", auth.ErrInvalidInput, http.StatusBadRequest, "INVALID_INPUT"},
+		{"password_not_configured", auth.ErrPasswordNotConfigured, http.StatusBadRequest, "AUTH_PASSWORD_NOT_CONFIGURED"},
+		{"database_required", coreops.ErrDatabaseRequired, http.StatusServiceUnavailable, "DATABASE_REQUIRED"},
+		{"oidc_vault_required", auth.ErrOIDCVaultRequired, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE"},
+		{"gateway_error_custom_code", &gateway.GatewayError{Code: "UPSTREAM_AUTH_FAILED", Message: "bad key"}, http.StatusInternalServerError, "UPSTREAM_AUTH_FAILED"},
+		{"gateway_error_with_status", (&gateway.GatewayError{Code: "UPSTREAM_AUTH_FAILED", Message: "bad key"}).WithStatus(http.StatusBadGateway), http.StatusBadGateway, "UPSTREAM_AUTH_FAILED"},
+		{"unknown_internal", errors.New("unexpected failure"), http.StatusInternalServerError, "INTERNAL_ERROR"},
 	}
 	for _, tc := range cases {
-		if got := httpx.MapErrCode(tc.err); got != tc.want {
-			t.Errorf("MapErrCode(%s) = %q, want %q", tc.name, got, tc.want)
+		if gotStatus := httpx.MapErrStatus(tc.err); gotStatus != tc.wantStatus {
+			t.Errorf("MapErrStatus(%s) = %d, want %d", tc.name, gotStatus, tc.wantStatus)
+		}
+		if gotCode := httpx.MapErrCode(tc.err); gotCode != tc.wantCode {
+			t.Errorf("MapErrCode(%s) = %q, want %q", tc.name, gotCode, tc.wantCode)
 		}
 	}
 }
 
 func TestMapErr_RFC9457ProblemWithCode(t *testing.T) {
-	err := httpx.MapErr(fmt.Errorf("space lookup: %w", kb.ErrSpaceNotFound))
+	err := httpx.MapErr(fmt.Errorf("space lookup: %w", storage.ErrNotFound))
 
 	var se huma.StatusError
 	if !errors.As(err, &se) {
@@ -235,8 +251,17 @@ func TestMapErr_RFC9457ProblemWithCode(t *testing.T) {
 }
 
 func TestWriteRawErr_IncludesStableCode(t *testing.T) {
+	errVersionConflict := errors.New("version conflict")
+	cleanup := httpx.RegisterCodedErrorMapper(func(err error) (int, string) {
+		if errors.Is(err, errVersionConflict) {
+			return http.StatusConflict, "VERSION_CONFLICT"
+		}
+		return 0, ""
+	})
+	t.Cleanup(cleanup)
+
 	rec := httptest.NewRecorder()
-	httpx.WriteRawErr(rec, tables.ErrVersionConflict)
+	httpx.WriteRawErr(rec, fmt.Errorf("update row: %w", errVersionConflict))
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("expected 409, got %d", rec.Code)
 	}
@@ -249,6 +274,207 @@ func TestWriteRawErr_IncludesStableCode(t *testing.T) {
 	}
 	if payload["error"] == "" {
 		t.Fatalf("expected backward-compatible error field to be populated")
+	}
+}
+
+type customTypedErr struct {
+	msg    string
+	status int
+	code   string
+}
+
+func (e *customTypedErr) Error() string     { return e.msg }
+func (e *customTypedErr) HTTPStatus() int   { return e.status }
+func (e *customTypedErr) ErrorCode() string { return e.code }
+
+func TestRegisterCodedErrorMapper_PriorityFallbackAndUnregister(t *testing.T) {
+	errFirst := errors.New("module first sentinel")
+	errShared := errors.New("module shared sentinel")
+	errStatusOnly := errors.New("module status only sentinel")
+	errStorageFull := errors.New("module storage full sentinel")
+
+	// Nil registration is a safe no-op.
+	httpx.RegisterErrorMapper(nil)
+	httpx.RegisterCodedErrorMapper(nil)()
+
+	// Before registration, unknown sentinels fall back to 500 / INTERNAL_ERROR.
+	if got := httpx.MapErrStatus(errFirst); got != http.StatusInternalServerError {
+		t.Fatalf("expected 500 before register, got %d", got)
+	}
+	if got := httpx.MapErrCode(errFirst); got != "INTERNAL_ERROR" {
+		t.Fatalf("expected INTERNAL_ERROR before register, got %q", got)
+	}
+
+	// Register mapper 1 (higher priority) and mapper 2 (lower priority).
+	unreg1 := httpx.RegisterCodedErrorMapper(func(err error) (int, string) {
+		switch {
+		case errors.Is(err, auth.ErrNotFound):
+			// Attempt to override a built-in core sentinel; core sentinel must still win.
+			return http.StatusTeapot, "SHOULD_NOT_OVERRIDE_CORE"
+		case errors.Is(err, errFirst):
+			return http.StatusConflict, "FIRST_CONFLICT"
+		case errors.Is(err, errShared):
+			return http.StatusBadRequest, "FIRST_WINS"
+		case errors.Is(err, errStatusOnly):
+			return http.StatusTooManyRequests, ""
+		case errors.Is(err, errStorageFull):
+			return http.StatusInsufficientStorage, ""
+		default:
+			return 0, ""
+		}
+	})
+	t.Cleanup(unreg1)
+
+	unreg2 := httpx.RegisterCodedErrorMapper(func(err error) (int, string) {
+		if errors.Is(err, errShared) {
+			return http.StatusConflict, "SECOND_WINS"
+		}
+		return 0, ""
+	})
+	t.Cleanup(unreg2)
+
+	// 1. Core sentinel takes priority over registered mappers.
+	if got := httpx.MapErrStatus(auth.ErrNotFound); got != http.StatusNotFound {
+		t.Errorf("core sentinel status = %d, want 404", got)
+	}
+	if got := httpx.MapErrCode(auth.ErrNotFound); got != "NOT_FOUND" {
+		t.Errorf("core sentinel code = %q, want NOT_FOUND", got)
+	}
+
+	// 2. First registered mapper wins for shared sentinel, including wrapped errors.
+	wrappedShared := fmt.Errorf("handler: %w", errShared)
+	if got := httpx.MapErrStatus(wrappedShared); got != http.StatusBadRequest {
+		t.Errorf("shared status = %d, want 400", got)
+	}
+	if got := httpx.MapErrCode(wrappedShared); got != "FIRST_WINS" {
+		t.Errorf("shared code = %q, want FIRST_WINS", got)
+	}
+
+	// 3. Status-only match falls back to status-derived error code.
+	if got := httpx.MapErrStatus(errStatusOnly); got != http.StatusTooManyRequests {
+		t.Errorf("status-only status = %d, want 429", got)
+	}
+	if got := httpx.MapErrCode(errStatusOnly); got != "RATE_LIMITED" {
+		t.Errorf("status-only fallback code = %q, want RATE_LIMITED", got)
+	}
+	if got := httpx.MapErrCode(errStorageFull); got != "STORAGE_FULL" {
+		t.Errorf("507 fallback code = %q, want STORAGE_FULL", got)
+	}
+
+	// 4. Legacy status-only RegisterErrorMapper maps status and derives stable code.
+	errLegacyStatusOnly := errors.New("legacy status-only sentinel")
+	httpx.RegisterErrorMapper(func(err error) int {
+		if errors.Is(err, errLegacyStatusOnly) {
+			return http.StatusNotFound
+		}
+		return 0
+	})
+	if got := httpx.MapErrStatus(errLegacyStatusOnly); got != http.StatusNotFound {
+		t.Errorf("legacy RegisterErrorMapper status = %d, want 404", got)
+	}
+	if got := httpx.MapErrCode(errLegacyStatusOnly); got != "NOT_FOUND" {
+		t.Errorf("legacy RegisterErrorMapper code = %q, want NOT_FOUND", got)
+	}
+
+	// 5. MapErr serializes custom mapped status and code into RFC 9457 ProblemError.
+	mappedProblem := httpx.MapErr(fmt.Errorf("save: %w", errFirst))
+	rawProblem, marshalErr := json.Marshal(mappedProblem)
+	if marshalErr != nil {
+		t.Fatalf("marshal custom ProblemError: %v", marshalErr)
+	}
+	var problemPayload map[string]any
+	if unmarshalErr := json.Unmarshal(rawProblem, &problemPayload); unmarshalErr != nil {
+		t.Fatalf("unmarshal custom ProblemError: %v", unmarshalErr)
+	}
+	if problemPayload["status"] != float64(http.StatusConflict) || problemPayload["code"] != "FIRST_CONFLICT" {
+		t.Errorf("unexpected custom ProblemError payload: %v", problemPayload)
+	}
+
+	// 6. Unregistering mapper 1 is idempotent and lets mapper 2 handle errShared,
+	// while errFirst falls back to 500 / INTERNAL_ERROR.
+	unreg1()
+	unreg1() // idempotent second call
+	if got := httpx.MapErrStatus(errShared); got != http.StatusConflict {
+		t.Errorf("after unreg1, shared status = %d, want 409", got)
+	}
+	if got := httpx.MapErrCode(errShared); got != "SECOND_WINS" {
+		t.Errorf("after unreg1, shared code = %q, want SECOND_WINS", got)
+	}
+	if got := httpx.MapErrStatus(errFirst); got != http.StatusInternalServerError {
+		t.Errorf("after unreg1, errFirst status = %d, want 500", got)
+	}
+	if got := httpx.MapErrCode(errFirst); got != "INTERNAL_ERROR" {
+		t.Errorf("after unreg1, errFirst code = %q, want INTERNAL_ERROR", got)
+	}
+}
+
+func TestSelfDescribingErrorInterfaces_HTTPStatusAndCode(t *testing.T) {
+	typed := &customTypedErr{
+		msg:    "custom domain limit hit",
+		status: http.StatusConflict,
+		code:   "CUSTOM_DOMAIN_CONFLICT",
+	}
+	wrapped := fmt.Errorf("wrap: %w", typed)
+	if got := httpx.MapErrStatus(wrapped); got != http.StatusConflict {
+		t.Fatalf("MapErrStatus(typed) = %d, want 409", got)
+	}
+	if got := httpx.MapErrCode(wrapped); got != "CUSTOM_DOMAIN_CONFLICT" {
+		t.Fatalf("MapErrCode(typed) = %q, want CUSTOM_DOMAIN_CONFLICT", got)
+	}
+
+	// Registered mapper takes precedence over self-describing interface when matched.
+	unreg := httpx.RegisterCodedErrorMapper(func(err error) (int, string) {
+		if errors.Is(err, typed) {
+			return http.StatusBadRequest, "MAPPER_OVERRIDE"
+		}
+		return 0, ""
+	})
+	defer unreg()
+	if got := httpx.MapErrStatus(wrapped); got != http.StatusBadRequest {
+		t.Fatalf("MapErrStatus(override) = %d, want 400", got)
+	}
+	if got := httpx.MapErrCode(wrapped); got != "MAPPER_OVERRIDE" {
+		t.Fatalf("MapErrCode(override) = %q, want MAPPER_OVERRIDE", got)
+	}
+}
+
+func TestRegisterCodedErrorMapper_ConcurrentRaceSafety(t *testing.T) {
+	sentinel := errors.New("concurrent sentinel")
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 25; j++ {
+				unreg := httpx.RegisterCodedErrorMapper(func(err error) (int, string) {
+					if errors.Is(err, sentinel) {
+						return http.StatusConflict, "CONCURRENT_CONFLICT"
+					}
+					return 0, ""
+				})
+				_ = httpx.MapErrStatus(sentinel)
+				_ = httpx.MapErrCode(sentinel)
+				unreg()
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func TestCurrentActor_AuthAndLocalFallback(t *testing.T) {
+	// Without principal in context -> local-dev fallback.
+	fallback := httpx.CurrentActor(context.Background())
+	if fallback.Type != httpx.ActorTypeUser || fallback.ID != httpx.DefaultLocalActorID {
+		t.Fatalf("fallback actor = %+v, want {Type:%q ID:%q}", fallback, httpx.ActorTypeUser, httpx.DefaultLocalActorID)
+	}
+
+	// With authenticated principal -> user ID preserved.
+	ctx := auth.WithPrincipal(context.Background(), auth.Principal{
+		User: auth.User{ID: "user-42"},
+	})
+	authed := httpx.CurrentActor(ctx)
+	if authed.Type != httpx.ActorTypeUser || authed.ID != "user-42" {
+		t.Fatalf("authed actor = %+v, want {Type:%q ID:%q}", authed, httpx.ActorTypeUser, "user-42")
 	}
 }
 

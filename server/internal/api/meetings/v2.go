@@ -19,9 +19,9 @@ import (
 
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
-	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
 	modmeetings "github.com/realchendahuang/fdbase/server/internal/modules/meetings"
 	modprojects "github.com/realchendahuang/fdbase/server/internal/modules/projects"
+	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
 )
 
 // --- Request / Response DTOs for Meetings v2 ---
@@ -589,7 +589,8 @@ func (h *Handler) registerMeetingV2Routes(api huma.API) {
 				cellSources[k] = cs
 			}
 
-			rec, uErr := h.Tables.UpsertRecord(ctx, tws.Table.ID, httpx.CurrentTableActor(ctx), tables.UpsertRecordInput{
+			actor := httpx.CurrentActor(ctx)
+			rec, uErr := h.Tables.UpsertRecord(ctx, tws.Table.ID, tables.Actor{Type: actor.Type, ID: actor.ID}, tables.UpsertRecordInput{
 				Data:        rowData,
 				CellSources: cellSources,
 			})

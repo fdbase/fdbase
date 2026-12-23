@@ -187,6 +187,7 @@ func checkImportViolation(srcPkg, importPath string) string {
 	// - internal/server/*, internal/compose/*, and internal/api/* must NEVER import pgx/pgxpool to execute direct SQL.
 	// - internal/server/* must NEVER import internal/modules/* (keeps router shell decoupled & < 2.5k LOC).
 	// - internal/compose/* must NEVER import huma/chi or internal/server/* or internal/api/*.
+	// - internal/api/httpx (and subpackages) must NEVER import internal/modules/* (keeps shared HTTP kernel decoupled from Layer 3).
 	if srcPkg == "internal/server" || strings.HasPrefix(srcPkg, "internal/server/") {
 		if strings.HasPrefix(importPath, "github.com/jackc/pgx") {
 			return "Rule 8: internal/server must not import pgx/pgxpool for direct SQL"
@@ -216,6 +217,11 @@ func checkImportViolation(srcPkg, importPath string) string {
 		}
 		if isInternalModuleImport && (relImport == "internal/server" || strings.HasPrefix(relImport, "internal/server/")) {
 			return "Rule 8: internal/api/* must not depend on internal/server/*"
+		}
+	}
+	if srcPkg == "internal/api/httpx" || strings.HasPrefix(srcPkg, "internal/api/httpx/") {
+		if isInternalModuleImport && (relImport == "internal/modules" || strings.HasPrefix(relImport, "internal/modules/")) {
+			return "Rule 8: internal/api/httpx must not import internal/modules/*"
 		}
 	}
 
@@ -338,6 +344,8 @@ func TestArchitectureBoundaryRulesCatchViolations(t *testing.T) {
 		{"Rule 8: compose imports huma", "internal/compose", "github.com/danielgtaylor/huma/v2"},
 		{"Rule 8: api imports pgxpool", "internal/api/tables", "github.com/jackc/pgx/v5/pgxpool"},
 		{"Rule 8: api imports server", "internal/api/auth", modulePrefix + "internal/server"},
+		{"Rule 8: api/httpx imports modules", "internal/api/httpx", modulePrefix + "internal/modules/tables"},
+		{"Rule 8: api/httpx subpackage imports modules", "internal/api/httpx/sub", modulePrefix + "internal/modules/kb"},
 		{"Rule 9: ext/runtime imports core/auth", "internal/ext/runtime", modulePrefix + "internal/core/auth"},
 		{"Rule 9: ext/runtime imports core/ops", "internal/ext/runtime", modulePrefix + "internal/core/ops"},
 		{"Rule 9: ext/runtime imports modules", "internal/ext/runtime", modulePrefix + "internal/modules/gitkb"},
@@ -375,6 +383,8 @@ func TestArchitectureBoundaryRulesCatchViolations(t *testing.T) {
 		{"compose imports modules", "internal/compose", modulePrefix + "internal/modules/projects"},
 		{"api imports compose", "internal/api/search", modulePrefix + "internal/compose"},
 		{"api imports httpx", "internal/api/tables", modulePrefix + "internal/api/httpx"},
+		{"api/httpx imports core auth", "internal/api/httpx", modulePrefix + "internal/core/auth"},
+		{"api/tables imports modules tables", "internal/api/tables", modulePrefix + "internal/modules/tables"},
 		{"server imports api httpx", "internal/server", modulePrefix + "internal/api/httpx"},
 		{"extsdk imports stdlib", "pkg/extsdk", "encoding/json"},
 		{"cli imports stdlib", "cmd/fdbase", "net/http"},

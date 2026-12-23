@@ -3,21 +3,62 @@ package tables
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"sort"
+	"strings"
+	"time"
+
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
+
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 	coretables "github.com/realchendahuang/fdbase/server/internal/modules/tables"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
-	"io"
-	"net/http"
-	"sort"
-	"strings"
-	"time"
 )
+
+func init() {
+	httpx.RegisterCodedErrorMapper(func(err error) (int, string) {
+		switch {
+		case errors.Is(err, coretables.ErrForbidden):
+			return http.StatusForbidden, "FORBIDDEN"
+		case errors.Is(err, coretables.ErrNotFound):
+			return http.StatusNotFound, "NOT_FOUND"
+		case errors.Is(err, coretables.ErrVersionConflict):
+			return http.StatusConflict, "VERSION_CONFLICT"
+		case errors.Is(err, coretables.ErrFieldHasDependents):
+			return http.StatusConflict, "FIELD_HAS_DEPENDENTS"
+		case errors.Is(err, coretables.ErrRecordLocked):
+			return http.StatusConflict, "RECORD_LOCKED"
+		case errors.Is(err, coretables.ErrConflict),
+			errors.Is(err, coretables.ErrIndexLimitExceeded):
+			return http.StatusConflict, "CONFLICT"
+		case errors.Is(err, coretables.ErrCellValueTooLarge):
+			return http.StatusBadRequest, "PAYLOAD_TOO_LARGE"
+		case errors.Is(err, coretables.ErrCyclicFormula),
+			errors.Is(err, coretables.ErrFormulaInvalid),
+			errors.Is(err, coretables.ErrFormulaTooComplex):
+			return http.StatusBadRequest, "FORMULA_INVALID"
+		case errors.Is(err, coretables.ErrInvalid):
+			return http.StatusBadRequest, "INVALID_INPUT"
+		default:
+			return 0, ""
+		}
+	})
+}
+
+func currentTableActor(ctx context.Context) coretables.Actor {
+	a := httpx.CurrentActor(ctx)
+	return coretables.Actor{
+		Type: a.Type,
+		ID:   a.ID,
+	}
+}
 
 type SpaceSlugPathInput struct {
 	Slug string `path:"slug"`
@@ -583,7 +624,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		if err := httpx.CheckSpacePermission(ctx, h.Auth, tws.Table.SpaceID, auth.PermWrite); err != nil {
 			return nil, err
 		}
-		rec, err := h.Tables.UpsertRecord(ctx, in.ID, httpx.CurrentTableActor(ctx), coretables.UpsertRecordInput{
+		rec, err := h.Tables.UpsertRecord(ctx, in.ID, currentTableActor(ctx), coretables.UpsertRecordInput{
 			Data:        in.Body.Data,
 			CellSources: in.Body.CellSources,
 		})
@@ -615,7 +656,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		if expectedVer == 0 {
 			expectedVer = in.Body.ExpectedVersion
 		}
-		rec, err := h.Tables.UpsertRecord(ctx, in.ID, httpx.CurrentTableActor(ctx), coretables.UpsertRecordInput{
+		rec, err := h.Tables.UpsertRecord(ctx, in.ID, currentTableActor(ctx), coretables.UpsertRecordInput{
 			RecordID:            in.RecordID,
 			Data:                in.Body.Data,
 			CellSources:         in.Body.CellSources,
@@ -651,7 +692,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		if len(rows) == 0 {
 			rows = in.Body.Operations
 		}
-		prop, err := h.Tables.ProposeUpsertBatch(ctx, in.ID, httpx.CurrentTableActor(ctx), rows)
+		prop, err := h.Tables.ProposeUpsertBatch(ctx, in.ID, currentTableActor(ctx), rows)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -699,7 +740,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 			for _, rec := range dbBatches {
 				prop := rec.Proposal
 				if len(prop.Rows) == 0 && len(rec.Rows) > 0 {
-					if rebuilt, pErr := h.Tables.ProposeUpsertBatch(ctx, in.ID, httpx.CurrentTableActor(ctx), rec.Rows); pErr == nil {
+					if rebuilt, pErr := h.Tables.ProposeUpsertBatch(ctx, in.ID, currentTableActor(ctx), rec.Rows); pErr == nil {
 						rebuilt.ProposalID = rec.ID
 						prop = rebuilt
 					}
@@ -790,7 +831,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 				rows = dbRec.Rows
 			}
 		}
-		res, err := h.Tables.CommitBatch(ctx, in.ID, httpx.CurrentTableActor(ctx), batchID, rows)
+		res, err := h.Tables.CommitBatch(ctx, in.ID, currentTableActor(ctx), batchID, rows)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -831,7 +872,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		if err := httpx.CheckSpacePermission(ctx, h.Auth, tws.Table.SpaceID, auth.PermWrite); err != nil {
 			return nil, err
 		}
-		res, err := h.Tables.UndoBatch(ctx, in.ID, httpx.CurrentTableActor(ctx), in.BatchID)
+		res, err := h.Tables.UndoBatch(ctx, in.ID, currentTableActor(ctx), in.BatchID)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -1107,7 +1148,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		if err := httpx.CheckSpacePermission(ctx, h.Auth, tws.Table.SpaceID, auth.PermWrite); err != nil {
 			return nil, err
 		}
-		if err := h.Tables.SoftDeleteRecord(ctx, in.ID, in.RecordID, httpx.CurrentTableActor(ctx)); err != nil {
+		if err := h.Tables.SoftDeleteRecord(ctx, in.ID, in.RecordID, currentTableActor(ctx)); err != nil {
 			return nil, httpx.MapErr(err)
 		}
 		out := &httpx.DeletedOutput{}
@@ -1132,7 +1173,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		if err := httpx.CheckSpacePermission(ctx, h.Auth, tws.Table.SpaceID, auth.PermWrite); err != nil {
 			return nil, err
 		}
-		res, err := h.Tables.BulkRecords(ctx, in.ID, httpx.CurrentTableActor(ctx), in.Body)
+		res, err := h.Tables.BulkRecords(ctx, in.ID, currentTableActor(ctx), in.Body)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -1158,7 +1199,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		if err := httpx.CheckSpacePermission(ctx, h.Auth, tws.Table.SpaceID, auth.PermWrite); err != nil {
 			return nil, err
 		}
-		rec, err := h.Tables.DuplicateRecord(ctx, in.ID, in.RecordID, httpx.CurrentTableActor(ctx))
+		rec, err := h.Tables.DuplicateRecord(ctx, in.ID, in.RecordID, currentTableActor(ctx))
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -1239,7 +1280,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		if err := httpx.CheckSpacePermission(ctx, h.Auth, tws.Table.SpaceID, auth.PermWrite); err != nil {
 			return nil, err
 		}
-		actor := httpx.CurrentTableActor(ctx)
+		actor := currentTableActor(ctx)
 		actor.Type = coretables.ActorImport
 		res, err := h.Tables.ImportCSV(ctx, in.ID, actor, strings.NewReader(in.Body.CSV))
 		if err != nil {
@@ -1580,7 +1621,7 @@ func (h *Handler) handleTableImportCommit() http.HandlerFunc {
 			return
 		}
 
-		actor := httpx.CurrentTableActor(r.Context())
+		actor := currentTableActor(r.Context())
 		actor.Type = coretables.ActorImport
 		res, err := h.Tables.CommitImport(r.Context(), tableID, actor, commitIn)
 		if err != nil {

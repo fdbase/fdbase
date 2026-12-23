@@ -17,13 +17,34 @@ import (
 
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
-	coreconv "github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
 	modagentrooms "github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
+	coreconv "github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	moddevstudio "github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
 	"github.com/realchendahuang/fdbase/server/internal/platform/ha"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
+
+func init() {
+	httpx.RegisterCodedErrorMapper(func(err error) (int, string) {
+		switch {
+		case errors.Is(err, coreconv.ErrLocalOnlyViolation):
+			return http.StatusForbidden, "FORBIDDEN"
+		case errors.Is(err, coreconv.ErrHITLTimeout):
+			return http.StatusGatewayTimeout, "APPROVAL_TIMEOUT"
+		case errors.Is(err, coreconv.ErrNotFound):
+			return http.StatusNotFound, "NOT_FOUND"
+		case errors.Is(err, coreconv.ErrConflict):
+			return http.StatusConflict, "CONFLICT"
+		case errors.Is(err, coreconv.ErrInvalid):
+			return http.StatusBadRequest, "INVALID_INPUT"
+		case errors.Is(err, coreconv.ErrAdmissionDenied):
+			return http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE"
+		default:
+			return 0, ""
+		}
+	})
+}
 
 // Handler exposes Unified Conversations, Run Sync, SSE Event Streams & HA Cross-Node Run Cancel endpoints.
 type Handler struct {

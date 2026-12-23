@@ -18,13 +18,8 @@ import (
 
 	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
-	"github.com/realchendahuang/fdbase/server/internal/modules/channels"
-	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
-	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
-	"github.com/realchendahuang/fdbase/server/internal/modules/samples"
-	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
 	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
 	platformjobs "github.com/realchendahuang/fdbase/server/internal/platform/jobs"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
@@ -34,9 +29,35 @@ import (
 // or 0 if the error is not recognized by this mapper.
 type ErrorStatusMapper func(err error) int
 
+// CodedErrorMapper maps a module-specific sentinel error to an HTTP status code (>0)
+// and an optional stable machine-readable error code.
+// Returning status <= 0 and an empty code indicates the error is not recognized.
+// When status > 0 and code is empty, MapErrCode falls back to the status-derived code.
+type CodedErrorMapper func(err error) (status int, code string)
+
+// HTTPStatusError is an optional interface that domain errors may implement to self-describe
+// their HTTP status code without coupling httpx to Layer 3 modules.
+type HTTPStatusError interface {
+	error
+	HTTPStatus() int
+}
+
+// CodedError is an optional interface that domain errors may implement to self-describe
+// their stable machine-readable error code without coupling httpx to Layer 3 modules.
+type CodedError interface {
+	error
+	ErrorCode() string
+}
+
+type registeredErrorMapper struct {
+	id uint64
+	fn CodedErrorMapper
+}
+
 var (
 	errMappersMu sync.RWMutex
-	errMappers   []ErrorStatusMapper
+	errMapperSeq uint64
+	errMappers   []registeredErrorMapper
 )
 
 // RegisterErrorMapper registers a module-specific error-to-HTTP-status mapper.
@@ -46,9 +67,49 @@ func RegisterErrorMapper(fn ErrorStatusMapper) {
 	if fn == nil {
 		return
 	}
+	RegisterCodedErrorMapper(func(err error) (int, string) {
+		return fn(err), ""
+	})
+}
+
+// RegisterCodedErrorMapper registers a module-specific error-to-(HTTP status, error code) mapper
+// and returns an idempotent unregister function.
+// Mappers are evaluated in registration order after built-in Layer 1/2 sentinels;
+// the first mapper recognizing an error wins.
+func RegisterCodedErrorMapper(fn CodedErrorMapper) func() {
+	if fn == nil {
+		return func() {}
+	}
 	errMappersMu.Lock()
-	errMappers = append(errMappers, fn)
+	errMapperSeq++
+	id := errMapperSeq
+	next := make([]registeredErrorMapper, len(errMappers)+1)
+	copy(next, errMappers)
+	next[len(errMappers)] = registeredErrorMapper{id: id, fn: fn}
+	errMappers = next
 	errMappersMu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			errMappersMu.Lock()
+			filtered := make([]registeredErrorMapper, 0, len(errMappers))
+			for _, m := range errMappers {
+				if m.id != id {
+					filtered = append(filtered, m)
+				}
+			}
+			errMappers = filtered
+			errMappersMu.Unlock()
+		})
+	}
+}
+
+func snapshotErrorMappers() []registeredErrorMapper {
+	errMappersMu.RLock()
+	mappers := errMappers
+	errMappersMu.RUnlock()
+	return mappers
 }
 
 // MapErrStatus maps core, platform, and registered module sentinel errors to HTTP status codes.
@@ -80,9 +141,7 @@ func MapErrStatus(err error) int {
 		errors.Is(err, auth.ErrOIDCProviderDisabled),
 		errors.Is(err, auth.ErrOIDCProvisionDisabled),
 		errors.Is(err, gateway.ErrLocalOnlyViolation),
-		errors.Is(err, gateway.ErrSSRFBlocked),
-		errors.Is(err, conversations.ErrLocalOnlyViolation),
-		errors.Is(err, tables.ErrForbidden):
+		errors.Is(err, gateway.ErrSSRFBlocked):
 		return http.StatusForbidden
 	case errors.Is(err, gateway.ErrQuotaExceeded):
 		return http.StatusPaymentRequired
@@ -91,22 +150,12 @@ func MapErrStatus(err error) int {
 	case errors.Is(err, gateway.ErrRateLimited),
 		errors.Is(err, auth.ErrRateLimited):
 		return http.StatusTooManyRequests
-	case errors.Is(err, conversations.ErrHITLTimeout):
-		return http.StatusGatewayTimeout
 	case errors.Is(err, storage.ErrNotFound),
 		errors.Is(err, os.ErrNotExist),
 		errors.Is(err, auth.ErrNotFound),
 		errors.Is(err, gateway.ErrNotFound),
 		errors.Is(err, gateway.ErrModelNotFound),
-		errors.Is(err, conversations.ErrNotFound),
-		errors.Is(err, kb.ErrSpaceNotFound),
-		errors.Is(err, kb.ErrFileNotFound),
-		errors.Is(err, kb.ErrUploadNotFound),
-		errors.Is(err, kb.ErrSheetNotFound),
-		errors.Is(err, tables.ErrNotFound),
 		errors.Is(err, approvals.ErrNotFound),
-		errors.Is(err, samples.ErrUnknownKit),
-		errors.Is(err, channels.ErrNotFound),
 		errors.Is(err, coreops.ErrNotFound),
 		errors.Is(err, platformjobs.ErrJobNotFound):
 		return http.StatusNotFound
@@ -114,59 +163,23 @@ func MapErrStatus(err error) int {
 		errors.Is(err, auth.ErrConflict),
 		errors.Is(err, gateway.ErrConflict),
 		errors.Is(err, gateway.ErrSettingsConflict),
-		errors.Is(err, conversations.ErrConflict),
-		errors.Is(err, kb.ErrPathConflict),
-		errors.Is(err, tables.ErrConflict),
-		errors.Is(err, tables.ErrVersionConflict),
-		errors.Is(err, tables.ErrFieldHasDependents),
-		errors.Is(err, tables.ErrIndexLimitExceeded),
-		errors.Is(err, tables.ErrRecordLocked),
 		errors.Is(err, approvals.ErrAlreadyDecided),
 		errors.Is(err, approvals.ErrExpired),
-		errors.Is(err, channels.ErrConflict),
 		errors.Is(err, bridge.ErrDuplicateDelivery),
 		errors.Is(err, platformjobs.ErrNotDiscarded),
 		errors.Is(err, platformjobs.ErrDuplicateJob):
 		return http.StatusConflict
-	case errors.Is(err, kb.ErrDiskFull),
-		errors.Is(err, kb.ErrQuotaExceeded):
-		return http.StatusInsufficientStorage
 	case errors.Is(err, storage.ErrInvalid),
-		errors.Is(err, kb.ErrPathEscape),
-		errors.Is(err, kb.ErrIsDir),
-		errors.Is(err, kb.ErrTooLarge),
 		errors.Is(err, auth.ErrInvalidInput),
 		errors.Is(err, auth.ErrPasswordNotConfigured),
 		errors.Is(err, auth.ErrOIDCInvalidState),
 		errors.Is(err, gateway.ErrInvalid),
-		errors.Is(err, conversations.ErrInvalid),
-		errors.Is(err, kb.ErrInvalidPath),
-		errors.Is(err, kb.ErrInvalidSpaceSlug),
-		errors.Is(err, kb.ErrInvalidPartIndex),
-		errors.Is(err, kb.ErrInvalidInput),
-		errors.Is(err, kb.ErrUploadIncomplete),
-		errors.Is(err, kb.ErrUploadSizeMismatch),
-		errors.Is(err, kb.ErrPartTooLarge),
-		errors.Is(err, kb.ErrUnsupportedFormat),
-		errors.Is(err, kb.ErrUnsafeRefineryURL),
-		errors.Is(err, tables.ErrInvalid),
-		errors.Is(err, tables.ErrCellValueTooLarge),
-		errors.Is(err, tables.ErrCyclicFormula),
-		errors.Is(err, tables.ErrFormulaInvalid),
-		errors.Is(err, tables.ErrFormulaTooComplex),
 		errors.Is(err, approvals.ErrInvalidInput),
-		errors.Is(err, samples.ErrInvalidInput),
-		errors.Is(err, channels.ErrInvalidInput),
-		errors.Is(err, channels.ErrRiskAckRequired),
 		errors.Is(err, coreops.ErrInvalidInput),
 		errors.Is(err, platformjobs.ErrInvalidInput),
 		errors.Is(err, platformjobs.ErrInvalidChannel):
 		return http.StatusBadRequest
-	case errors.Is(err, kb.ErrExternalRefineryFailed):
-		return http.StatusBadGateway
-	case errors.Is(err, conversations.ErrAdmissionDenied),
-		errors.Is(err, auth.ErrOIDCVaultRequired),
-		errors.Is(err, channels.ErrVaultRequired),
+	case errors.Is(err, auth.ErrOIDCVaultRequired),
 		errors.Is(err, coreops.ErrDatabaseRequired),
 		errors.Is(err, platformjobs.ErrNilPool),
 		errors.Is(err, platformjobs.ErrNilTx),
@@ -174,11 +187,14 @@ func MapErrStatus(err error) int {
 		return http.StatusServiceUnavailable
 	}
 
-	errMappersMu.RLock()
-	mappers := errMappers
-	errMappersMu.RUnlock()
-	for _, fn := range mappers {
-		if status := fn(err); status > 0 {
+	for _, m := range snapshotErrorMappers() {
+		if status, _ := m.fn(err); status > 0 {
+			return status
+		}
+	}
+	var hse HTTPStatusError
+	if errors.As(err, &hse) && hse != nil {
+		if status := hse.HTTPStatus(); status > 0 {
 			return status
 		}
 	}
@@ -257,7 +273,7 @@ func NewCodedError(status int, code string, detail string) error {
 	}
 }
 
-// MapErrCode maps core, platform, and gateway errors to stable machine-readable error codes.
+// MapErrCode maps core, platform, gateway, and registered module errors to stable machine-readable error codes.
 func MapErrCode(err error) string {
 	if err == nil {
 		return ""
@@ -291,9 +307,7 @@ func MapErrCode(err error) string {
 		return "AUTH_OIDC_DISABLED"
 	case errors.Is(err, auth.ErrForbidden),
 		errors.Is(err, gateway.ErrLocalOnlyViolation),
-		errors.Is(err, gateway.ErrSSRFBlocked),
-		errors.Is(err, conversations.ErrLocalOnlyViolation),
-		errors.Is(err, tables.ErrForbidden):
+		errors.Is(err, gateway.ErrSSRFBlocked):
 		return "FORBIDDEN"
 	case errors.Is(err, gateway.ErrQuotaExceeded):
 		return "QUOTA_EXCEEDED"
@@ -302,31 +316,15 @@ func MapErrCode(err error) string {
 	case errors.Is(err, gateway.ErrRateLimited),
 		errors.Is(err, auth.ErrRateLimited):
 		return "RATE_LIMITED"
-	case errors.Is(err, conversations.ErrHITLTimeout):
-		return "APPROVAL_TIMEOUT"
 	case errors.Is(err, storage.ErrNotFound),
 		errors.Is(err, os.ErrNotExist),
 		errors.Is(err, auth.ErrNotFound),
 		errors.Is(err, gateway.ErrNotFound),
 		errors.Is(err, gateway.ErrModelNotFound),
-		errors.Is(err, conversations.ErrNotFound),
-		errors.Is(err, kb.ErrSpaceNotFound),
-		errors.Is(err, kb.ErrFileNotFound),
-		errors.Is(err, kb.ErrUploadNotFound),
-		errors.Is(err, kb.ErrSheetNotFound),
-		errors.Is(err, tables.ErrNotFound),
 		errors.Is(err, approvals.ErrNotFound),
-		errors.Is(err, samples.ErrUnknownKit),
-		errors.Is(err, channels.ErrNotFound),
 		errors.Is(err, coreops.ErrNotFound),
 		errors.Is(err, platformjobs.ErrJobNotFound):
 		return "NOT_FOUND"
-	case errors.Is(err, tables.ErrVersionConflict):
-		return "VERSION_CONFLICT"
-	case errors.Is(err, tables.ErrFieldHasDependents):
-		return "FIELD_HAS_DEPENDENTS"
-	case errors.Is(err, tables.ErrRecordLocked):
-		return "RECORD_LOCKED"
 	case errors.Is(err, approvals.ErrAlreadyDecided):
 		return "APPROVAL_ALREADY_DECIDED"
 	case errors.Is(err, approvals.ErrExpired):
@@ -335,67 +333,46 @@ func MapErrCode(err error) string {
 		errors.Is(err, auth.ErrConflict),
 		errors.Is(err, gateway.ErrConflict),
 		errors.Is(err, gateway.ErrSettingsConflict),
-		errors.Is(err, conversations.ErrConflict),
-		errors.Is(err, kb.ErrPathConflict),
-		errors.Is(err, tables.ErrConflict),
-		errors.Is(err, tables.ErrIndexLimitExceeded),
-		errors.Is(err, channels.ErrConflict),
 		errors.Is(err, bridge.ErrDuplicateDelivery),
 		errors.Is(err, platformjobs.ErrNotDiscarded),
 		errors.Is(err, platformjobs.ErrDuplicateJob):
 		return "CONFLICT"
-	case errors.Is(err, kb.ErrDiskFull),
-		errors.Is(err, kb.ErrQuotaExceeded):
-		return "STORAGE_FULL"
-	case errors.Is(err, kb.ErrTooLarge),
-		errors.Is(err, kb.ErrPartTooLarge),
-		errors.Is(err, tables.ErrCellValueTooLarge):
-		return "PAYLOAD_TOO_LARGE"
-	case errors.Is(err, kb.ErrUnsupportedFormat):
-		return "UNSUPPORTED_FORMAT"
-	case errors.Is(err, tables.ErrCyclicFormula),
-		errors.Is(err, tables.ErrFormulaInvalid),
-		errors.Is(err, tables.ErrFormulaTooComplex):
-		return "FORMULA_INVALID"
-	case errors.Is(err, channels.ErrRiskAckRequired):
-		return "RISK_ACK_REQUIRED"
 	case errors.Is(err, auth.ErrPasswordNotConfigured):
 		return "AUTH_PASSWORD_NOT_CONFIGURED"
 	case errors.Is(err, storage.ErrInvalid),
-		errors.Is(err, kb.ErrPathEscape),
-		errors.Is(err, kb.ErrIsDir),
 		errors.Is(err, auth.ErrInvalidInput),
 		errors.Is(err, auth.ErrOIDCInvalidState),
 		errors.Is(err, gateway.ErrInvalid),
-		errors.Is(err, conversations.ErrInvalid),
-		errors.Is(err, kb.ErrInvalidPath),
-		errors.Is(err, kb.ErrInvalidSpaceSlug),
-		errors.Is(err, kb.ErrInvalidPartIndex),
-		errors.Is(err, kb.ErrInvalidInput),
-		errors.Is(err, kb.ErrUploadIncomplete),
-		errors.Is(err, kb.ErrUploadSizeMismatch),
-		errors.Is(err, kb.ErrUnsafeRefineryURL),
-		errors.Is(err, tables.ErrInvalid),
 		errors.Is(err, approvals.ErrInvalidInput),
-		errors.Is(err, samples.ErrInvalidInput),
-		errors.Is(err, channels.ErrInvalidInput),
 		errors.Is(err, coreops.ErrInvalidInput),
 		errors.Is(err, platformjobs.ErrInvalidInput),
 		errors.Is(err, platformjobs.ErrInvalidChannel):
 		return "INVALID_INPUT"
-	case errors.Is(err, kb.ErrExternalRefineryFailed):
-		return "UPSTREAM_UNAVAILABLE"
 	case errors.Is(err, coreops.ErrDatabaseRequired),
 		errors.Is(err, platformjobs.ErrNilPool),
 		errors.Is(err, platformjobs.ErrNilTx),
 		errors.Is(err, platformjobs.ErrPoolClosed):
 		return "DATABASE_REQUIRED"
-	case errors.Is(err, conversations.ErrAdmissionDenied),
-		errors.Is(err, auth.ErrOIDCVaultRequired),
-		errors.Is(err, channels.ErrVaultRequired):
+	case errors.Is(err, auth.ErrOIDCVaultRequired):
 		return "SERVICE_UNAVAILABLE"
 	}
 
+	for _, m := range snapshotErrorMappers() {
+		status, code := m.fn(err)
+		trimmed := strings.TrimSpace(code)
+		if trimmed != "" {
+			return trimmed
+		}
+		if status > 0 {
+			return mapStatusToErrCode(status)
+		}
+	}
+	var ce CodedError
+	if errors.As(err, &ce) && ce != nil {
+		if trimmed := strings.TrimSpace(ce.ErrorCode()); trimmed != "" {
+			return trimmed
+		}
+	}
 	return mapStatusToErrCode(MapErrStatus(err))
 }
 
@@ -419,6 +396,8 @@ func mapStatusToErrCode(status int) string {
 		return "UPSTREAM_UNAVAILABLE"
 	case http.StatusServiceUnavailable:
 		return "SERVICE_UNAVAILABLE"
+	case http.StatusInsufficientStorage:
+		return "STORAGE_FULL"
 	default:
 		return "INTERNAL_ERROR"
 	}

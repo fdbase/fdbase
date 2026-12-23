@@ -11,7 +11,6 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
-	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
 
@@ -173,16 +172,32 @@ func CanViewSensitiveColumns(ctx context.Context, authSvc *auth.Service) bool {
 	return p.User.Role == auth.RoleOwner || p.User.Role == auth.RoleAdmin
 }
 
-func CurrentTableActor(ctx context.Context) tables.Actor {
+const (
+	// ActorTypeUser identifies an interactive/authenticated human user actor.
+	ActorTypeUser = "user"
+	// DefaultLocalActorID is the fallback actor ID when authentication is disabled (local dev).
+	DefaultLocalActorID = "local-dev"
+)
+
+// Actor is a neutral Layer 1/2 identity descriptor for mutation and audit operations,
+// decoupled from Layer 3 business module types.
+type Actor struct {
+	Type string
+	ID   string
+}
+
+// CurrentActor returns the current authenticated user actor from ctx,
+// falling back to a local-dev user actor when no principal is attached.
+func CurrentActor(ctx context.Context) Actor {
 	if p, ok := auth.PrincipalFromContext(ctx); ok {
-		return tables.Actor{
-			Type: tables.ActorUser,
+		return Actor{
+			Type: ActorTypeUser,
 			ID:   p.User.ID,
 		}
 	}
-	return tables.Actor{
-		Type: tables.ActorUser,
-		ID:   "local-dev",
+	return Actor{
+		Type: ActorTypeUser,
+		ID:   DefaultLocalActorID,
 	}
 }
 

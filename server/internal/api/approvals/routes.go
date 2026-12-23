@@ -25,6 +25,19 @@ import (
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
+func init() {
+	httpx.RegisterCodedErrorMapper(func(err error) (int, string) {
+		switch {
+		case errors.Is(err, samples.ErrUnknownKit):
+			return http.StatusNotFound, "NOT_FOUND"
+		case errors.Is(err, samples.ErrInvalidInput):
+			return http.StatusBadRequest, "INVALID_INPUT"
+		default:
+			return 0, ""
+		}
+	})
+}
+
 // Handler exposes Approvals & Sample Kits HTTP endpoints.
 type Handler struct {
 	PublicURL  string
