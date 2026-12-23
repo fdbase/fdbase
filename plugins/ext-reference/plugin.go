@@ -51,6 +51,9 @@ type wireRPCError struct {
 }
 
 func (e *wireRPCError) Error() string {
+	if e == nil {
+		return ""
+	}
 	return fmt.Sprintf("wire rpc error %d: %s", e.Code, e.Message)
 }
 
@@ -446,6 +449,9 @@ func (p *ReferencePlugin) Run(ctx context.Context) error {
 			}
 			return resp.Result, nil
 		case <-sessCtx.Done():
+			p.pendingMu.Lock()
+			delete(p.pending, id)
+			p.pendingMu.Unlock()
 			return nil, sessCtx.Err()
 		case <-callCtx.Done():
 			p.pendingMu.Lock()

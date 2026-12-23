@@ -20,12 +20,16 @@ var (
 
 // wsTransport implements Framed JSON-RPC 2.0 over Reverse WebSocket (for NAT/container/remote plugins).
 type wsTransport struct {
-	conn *websocket.Conn
+	conn     *websocket.Conn
+	maxBytes uint32
 }
 
-func newWSTransport(conn *websocket.Conn) *wsTransport {
-	conn.SetReadLimit(DefaultMaxFrameBytes)
-	return &wsTransport{conn: conn}
+func newWSTransport(conn *websocket.Conn, maxBytes uint32) *wsTransport {
+	if maxBytes == 0 {
+		maxBytes = DefaultMaxFrameBytes
+	}
+	conn.SetReadLimit(int64(maxBytes))
+	return &wsTransport{conn: conn, maxBytes: maxBytes}
 }
 
 func (t *wsTransport) Kind() extsdk.TransportType {
@@ -41,6 +45,9 @@ func (t *wsTransport) ReadFrame(ctx context.Context) ([]byte, error) {
 }
 
 func (t *wsTransport) WriteFrame(ctx context.Context, payload []byte) error {
+	if uint32(len(payload)) > t.maxBytes {
+		return fmt.Errorf("wire/ws: frame exceeds max bytes (%d > %d)", len(payload), t.maxBytes)
+	}
 	return t.conn.Write(ctx, websocket.MessageText, payload)
 }
 
@@ -91,7 +98,7 @@ func WSHandler(hub *Hub, auth WSAuthFunc, opts PeerOptions) http.Handler {
 		if err != nil {
 			return
 		}
-		peer := hub.AttachTransport(newWSTransport(conn), peerOpts)
+		peer := hub.AttachTransport(newWSTransport(conn, peerOpts.MaxFrameBytes), peerOpts)
 		<-peer.Closed()
 	})
 }
@@ -114,5 +121,5 @@ func DialWS(ctx context.Context, wsURL string, pluginToken string, opts PeerOpti
 	if err != nil {
 		return nil, fmt.Errorf("wire/ws: dial %q: %w", wsURL, err)
 	}
-	return NewPeer(newWSTransport(conn), opts), nil
+	return NewPeer(newWSTransport(conn, opts.MaxFrameBytes), opts), nil
 }

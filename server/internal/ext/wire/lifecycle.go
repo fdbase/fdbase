@@ -359,6 +359,15 @@ func (h *Hub) DeliverEvent(ctx context.Context, slug string, evt *extsdk.DomainE
 	return deliverPeerEvent(ctx, p, evt)
 }
 
+// InvokeHTTP invokes a plugin-exposed HTTP route on slug via `http.invoke`.
+func (h *Hub) InvokeHTTP(ctx context.Context, slug string, params HTTPInvokeParams) (*HTTPInvokeResult, error) {
+	p, ok := h.GetPeer(slug)
+	if !ok {
+		return nil, fmt.Errorf("%w: %q", ErrPluginOffline, slug)
+	}
+	return invokePeerHTTP(ctx, p, params)
+}
+
 // RemoteSearchProvider adapts a wire v2 Peer into an extsdk.SearchProvider.
 type RemoteSearchProvider struct {
 	name string
@@ -474,6 +483,24 @@ func deliverPeerEvent(ctx context.Context, peer *Peer, evt *extsdk.DomainEvent) 
 	}
 	_, _, err = peer.Call(ctx, MethodEventDeliver, payload)
 	return err
+}
+
+func invokePeerHTTP(ctx context.Context, peer *Peer, params HTTPInvokeParams) (*HTTPInvokeResult, error) {
+	payload, err := json.Marshal(params)
+	if err != nil {
+		return nil, fmt.Errorf("wire: marshal http.invoke: %w", err)
+	}
+	raw, _, err := peer.Call(ctx, MethodHTTPInvoke, payload)
+	if err != nil {
+		return nil, err
+	}
+	var res HTTPInvokeResult
+	if len(raw) > 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &res); err != nil {
+			return nil, fmt.Errorf("wire: decode http.invoke result: %w", err)
+		}
+	}
+	return &res, nil
 }
 
 func checkPeerHealth(ctx context.Context, peer *Peer) extsdk.HealthStatus {
