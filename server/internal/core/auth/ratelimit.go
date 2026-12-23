@@ -34,7 +34,8 @@ type RateLimitConfig struct {
 }
 
 type ipBucket struct {
-	hits []time.Time
+	hits   []time.Time
+	sorted bool
 }
 
 type accountBucket struct {
@@ -117,23 +118,44 @@ func (l *LoginRateLimiter) Allow(ip, account string) (bool, time.Duration) {
 	if normIP != "" {
 		b, ok := l.ips[normIP]
 		if !ok {
-			b = &ipBucket{}
+			b = &ipBucket{
+				hits:   make([]time.Time, 0, min(l.cfg.IPMaxAttempts, 32)),
+				sorted: true,
+			}
 			l.ips[normIP] = b
 		}
 		cutoff := now.Add(-l.cfg.IPWindow)
-		keep := b.hits[:0]
-		for _, ts := range b.hits {
-			if ts.After(cutoff) {
-				keep = append(keep, ts)
+		if b.sorted {
+			if len(b.hits) > 0 && !b.hits[0].After(cutoff) {
+				first := 1
+				for first < len(b.hits) && !b.hits[first].After(cutoff) {
+					first++
+				}
+				if first >= len(b.hits) {
+					b.hits = b.hits[:0]
+				} else {
+					n := copy(b.hits, b.hits[first:])
+					b.hits = b.hits[:n]
+				}
 			}
+		} else {
+			keep := b.hits[:0]
+			for _, ts := range b.hits {
+				if ts.After(cutoff) {
+					keep = append(keep, ts)
+				}
+			}
+			b.hits = keep
 		}
-		b.hits = keep
 		if len(b.hits) >= l.cfg.IPMaxAttempts {
 			retryAfter := b.hits[0].Add(l.cfg.IPWindow).Sub(now)
 			if retryAfter < time.Second {
 				retryAfter = time.Second
 			}
 			return false, retryAfter
+		}
+		if len(b.hits) > 0 && now.Before(b.hits[len(b.hits)-1]) {
+			b.sorted = false
 		}
 		b.hits = append(b.hits, now)
 	}
@@ -231,21 +253,106 @@ func (l *LoginRateLimiter) maybeGCLocked(now time.Time) {
 	}
 }
 
-func normalizeRateLimitIP(raw string) string {
+// parseRateLimitAddr extracts a stripped host string and parsed netip.Addr without
+// allocating net.AddrError on bare IPs. When ok is true, addr is valid and caller can
+// format addr.String() only if needed.
+func parseRateLimitAddr(raw string) (host string, addr netip.Addr, ok bool) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return ""
+		return "", netip.Addr{}, false
 	}
-	if host, _, err := net.SplitHostPort(s); err == nil {
-		s = host
+	if strings.IndexByte(s, '%') < 0 {
+		if a, err := netip.ParseAddr(s); err == nil {
+			return s, a, true
+		}
+		if ap, err := netip.ParseAddrPort(s); err == nil {
+			return s, ap.Addr(), true
+		}
+	}
+	if h, _, err := net.SplitHostPort(s); err == nil {
+		s = h
 	}
 	if idx := strings.IndexByte(s, '%'); idx >= 0 {
 		s = s[:idx]
 	}
-	if addr, err := netip.ParseAddr(s); err == nil {
-		return addr.String()
+	if a, err := netip.ParseAddr(s); err == nil {
+		return s, a, true
 	}
-	return s
+	return s, netip.Addr{}, false
+}
+
+func normalizeRateLimitIP(raw string) string {
+	host, addr, ok := parseRateLimitAddr(raw)
+	if !ok {
+		return host
+	}
+	return addr.String()
+}
+
+type trustedProxyMatcher struct {
+	hasWildcard bool
+	prefixes    []netip.Prefix
+	addrs       []netip.Addr
+}
+
+func newTrustedProxyMatcher(entries []string) trustedProxyMatcher {
+	var m trustedProxyMatcher
+	for _, raw := range entries {
+		e := strings.TrimSpace(raw)
+		if e == "" {
+			continue
+		}
+		if e == "*" {
+			m.hasWildcard = true
+			continue
+		}
+		if strings.IndexByte(e, '/') >= 0 {
+			if prefix, err := netip.ParsePrefix(e); err == nil {
+				m.prefixes = append(m.prefixes, prefix)
+			}
+			continue
+		}
+		if ip, err := netip.ParseAddr(e); err == nil {
+			m.addrs = append(m.addrs, ip)
+		}
+	}
+	return m
+}
+
+func (m *trustedProxyMatcher) empty() bool {
+	return !m.hasWildcard && len(m.prefixes) == 0 && len(m.addrs) == 0
+}
+
+func (m *trustedProxyMatcher) matchesPeer(addr netip.Addr) bool {
+	if m.hasWildcard {
+		return true
+	}
+	return m.matchesExplicit(addr)
+}
+
+func (m *trustedProxyMatcher) matchesExplicit(addr netip.Addr) bool {
+	for _, ip := range m.addrs {
+		if ip == addr {
+			return true
+		}
+	}
+	for _, prefix := range m.prefixes {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *trustedProxyMatcher) isTrustedRequest(r *http.Request) bool {
+	if r == nil || m.empty() {
+		return false
+	}
+	_, peerAddr, ok := parseRateLimitAddr(r.RemoteAddr)
+	if !ok {
+		return false
+	}
+	return m.matchesPeer(peerAddr)
 }
 
 // IsTrustedProxyRequest reports whether the direct peer IP of r matches trustedProxies.
@@ -253,12 +360,8 @@ func IsTrustedProxyRequest(r *http.Request, trustedProxies []string) bool {
 	if r == nil || len(trustedProxies) == 0 {
 		return false
 	}
-	peerIP := normalizeRateLimitIP(r.RemoteAddr)
-	if peerIP == "" {
-		return false
-	}
-	peerAddr, err := netip.ParseAddr(peerIP)
-	if err != nil {
+	_, peerAddr, ok := parseRateLimitAddr(r.RemoteAddr)
+	if !ok {
 		return false
 	}
 	return ipInTrustedProxies(peerAddr, trustedProxies)
@@ -272,41 +375,60 @@ func TrustedClientIP(r *http.Request, trustedProxies []string) string {
 	if r == nil {
 		return ""
 	}
-	peerIP := normalizeRateLimitIP(r.RemoteAddr)
-	if !IsTrustedProxyRequest(r, trustedProxies) {
-		return peerIP
-	}
-	var allParts []string
-	for _, hdr := range r.Header.Values("X-Forwarded-For") {
-		if strings.TrimSpace(hdr) == "" {
-			continue
+	peerHost, peerAddr, peerValid := parseRateLimitAddr(r.RemoteAddr)
+	if len(trustedProxies) == 0 || !peerValid || !ipInTrustedProxies(peerAddr, trustedProxies) {
+		if peerValid {
+			return peerAddr.String()
 		}
-		allParts = append(allParts, strings.Split(hdr, ",")...)
+		return peerHost
 	}
-	if len(allParts) > 0 {
-		lastValid := ""
-		for i := len(allParts) - 1; i >= 0; i-- {
-			cand := normalizeRateLimitIP(allParts[i])
-			if cand == "" {
-				continue
-			}
-			lastValid = cand
-			addr, err := netip.ParseAddr(cand)
-			if err != nil {
-				return cand
-			}
-			if !ipInExplicitTrustedProxies(addr, trustedProxies) {
-				return cand
+
+	xffHeaders := r.Header.Values("X-Forwarded-For")
+	if len(xffHeaders) > 0 {
+		var (
+			hasLastValid bool
+			lastValidStr string
+			lastValidIP  netip.Addr
+			lastIsAddr   bool
+		)
+		for hi := len(xffHeaders) - 1; hi >= 0; hi-- {
+			hdr := xffHeaders[hi]
+			for hdr != "" {
+				var part string
+				if comma := strings.LastIndexByte(hdr, ','); comma >= 0 {
+					part = hdr[comma+1:]
+					hdr = hdr[:comma]
+				} else {
+					part = hdr
+					hdr = ""
+				}
+				candHost, candAddr, candValid := parseRateLimitAddr(part)
+				if candHost == "" {
+					continue
+				}
+				if !candValid {
+					return candHost
+				}
+				hasLastValid = true
+				lastValidIP = candAddr
+				lastIsAddr = true
+				lastValidStr = ""
+				if !ipInExplicitTrustedProxies(candAddr, trustedProxies) {
+					return candAddr.String()
+				}
 			}
 		}
-		if lastValid != "" {
-			return lastValid
+		if hasLastValid {
+			if lastIsAddr {
+				return lastValidIP.String()
+			}
+			return lastValidStr
 		}
 	}
 	if xri := normalizeRateLimitIP(r.Header.Get("X-Real-IP")); xri != "" {
 		return xri
 	}
-	return peerIP
+	return peerAddr.String()
 }
 
 func ipInTrustedProxies(addr netip.Addr, entries []string) bool {
@@ -318,8 +440,8 @@ func ipInTrustedProxies(addr netip.Addr, entries []string) bool {
 		if e == "*" {
 			return true
 		}
-		if prefix, err := netip.ParsePrefix(e); err == nil {
-			if prefix.Contains(addr) {
+		if strings.IndexByte(e, '/') >= 0 {
+			if prefix, err := netip.ParsePrefix(e); err == nil && prefix.Contains(addr) {
 				return true
 			}
 			continue
@@ -337,8 +459,8 @@ func ipInExplicitTrustedProxies(addr netip.Addr, entries []string) bool {
 		if e == "" || e == "*" {
 			continue
 		}
-		if prefix, err := netip.ParsePrefix(e); err == nil {
-			if prefix.Contains(addr) {
+		if strings.IndexByte(e, '/') >= 0 {
+			if prefix, err := netip.ParsePrefix(e); err == nil && prefix.Contains(addr) {
 				return true
 			}
 			continue

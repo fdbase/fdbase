@@ -253,23 +253,54 @@ func (m *RunTokenManager) Issue(claims RunTokenClaims, ttl time.Duration) (strin
 // Verify validates signature, expiration, and immediate run_id/user_id revocations.
 func (m *RunTokenManager) Verify(token string) (RunTokenClaims, error) {
 	token = strings.TrimSpace(token)
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 || parts[0] != runTokenPrefix || parts[1] == "" || parts[2] == "" {
+	dot1 := strings.IndexByte(token, '.')
+	if dot1 != len(runTokenPrefix) || token[:dot1] != runTokenPrefix {
+		return RunTokenClaims{}, ErrRunTokenInvalid
+	}
+	dot2 := strings.LastIndexByte(token, '.')
+	if dot2 <= dot1+1 || dot2 >= len(token)-1 {
+		return RunTokenClaims{}, ErrRunTokenInvalid
+	}
+	payloadB64 := token[dot1+1 : dot2]
+	if strings.IndexByte(payloadB64, '.') >= 0 {
+		return RunTokenClaims{}, ErrRunTokenInvalid
+	}
+	sigB64 := token[dot2+1:]
+
+	var sigBuf [64]byte
+	var sig []byte
+	if decLen := base64.RawURLEncoding.DecodedLen(len(sigB64)); decLen <= len(sigBuf) {
+		n, err := base64.RawURLEncoding.Decode(sigBuf[:decLen], []byte(sigB64))
+		if err != nil {
+			return RunTokenClaims{}, ErrRunTokenInvalid
+		}
+		sig = sigBuf[:n]
+	} else {
+		var err error
+		sig, err = base64.RawURLEncoding.DecodeString(sigB64)
+		if err != nil {
+			return RunTokenClaims{}, ErrRunTokenInvalid
+		}
+	}
+
+	if !m.vault.HMACVerify(platformcrypto.DomainRunToken, []byte(token[:dot2]), sig) {
 		return RunTokenClaims{}, ErrRunTokenInvalid
 	}
 
-	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
-	if err != nil {
-		return RunTokenClaims{}, ErrRunTokenInvalid
-	}
-	signingInput := parts[0] + "." + parts[1]
-	if !m.vault.HMACVerify(platformcrypto.DomainRunToken, []byte(signingInput), sig) {
-		return RunTokenClaims{}, ErrRunTokenInvalid
-	}
-
-	payloadJSON, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return RunTokenClaims{}, ErrRunTokenInvalid
+	var payloadBuf [512]byte
+	var payloadJSON []byte
+	if decLen := base64.RawURLEncoding.DecodedLen(len(payloadB64)); decLen <= len(payloadBuf) {
+		n, err := base64.RawURLEncoding.Decode(payloadBuf[:decLen], []byte(payloadB64))
+		if err != nil {
+			return RunTokenClaims{}, ErrRunTokenInvalid
+		}
+		payloadJSON = payloadBuf[:n]
+	} else {
+		var err error
+		payloadJSON, err = base64.RawURLEncoding.DecodeString(payloadB64)
+		if err != nil {
+			return RunTokenClaims{}, ErrRunTokenInvalid
+		}
 	}
 
 	var claims RunTokenClaims
@@ -285,8 +316,18 @@ func (m *RunTokenManager) Verify(token string) (RunTokenClaims, error) {
 
 	m.mu.RLock()
 	now := m.now().UTC()
-	runUntil, runRevoked := m.revokedRuns[claims.RunID]
-	userEntry, userRevoked := m.revokedUsers[claims.UserID]
+	var (
+		runUntil    time.Time
+		runRevoked  bool
+		userEntry   userRevocationEntry
+		userRevoked bool
+	)
+	if len(m.revokedRuns) > 0 {
+		runUntil, runRevoked = m.revokedRuns[claims.RunID]
+	}
+	if len(m.revokedUsers) > 0 && claims.UserID != "" {
+		userEntry, userRevoked = m.revokedUsers[claims.UserID]
+	}
 	m.mu.RUnlock()
 
 	if claims.ExpiresAt <= now.Unix() {

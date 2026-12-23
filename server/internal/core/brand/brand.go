@@ -91,6 +91,20 @@ type InjectedBrand struct {
 	ActiveTagline   string `json:"activeTagline"`
 }
 
+var defaultPalette = Palette{
+	Mode:            "neutral-cobalt",
+	CanvasLight:     "#ffffff",
+	CanvasDark:      "#0a0a0b",
+	SurfaceLight:    "#ffffff",
+	SurfaceDark:     "#171719",
+	BorderLight:     "#e8e8eb",
+	BorderDark:      "#262629",
+	AccentColor:     "#006fca",
+	AccentColorDark: "#0068c0",
+	InkMutedLight:   "#505056",
+	InkMutedDark:    "#b4b4ba",
+}
+
 // DefaultConfig returns a deep copy of the embedded FDBase V5 bilingual default brand configuration.
 func DefaultConfig() Config {
 	return Config{
@@ -120,19 +134,7 @@ func DefaultConfig() Config {
 			FontPreset:   "misans",
 			Density:      "default",
 		},
-		Palette: Palette{
-			Mode:            "neutral-cobalt",
-			CanvasLight:     "#ffffff",
-			CanvasDark:      "#0a0a0b",
-			SurfaceLight:    "#ffffff",
-			SurfaceDark:     "#171719",
-			BorderLight:     "#e8e8eb",
-			BorderDark:      "#262629",
-			AccentColor:     "#006fca",
-			AccentColorDark: "#0068c0",
-			InkMutedLight:   "#505056",
-			InkMutedDark:    "#b4b4ba",
-		},
+		Palette: defaultPalette,
 		Assets: Assets{
 			IconLight:      "./fdbase-icon-light.svg",
 			IconDark:       "./fdbase-icon-dark.svg",
@@ -297,9 +299,9 @@ func LocaleFromAcceptLanguage(header string) string {
 	if header == "" {
 		return ""
 	}
-	first := strings.Split(header, ",")[0]
-	tag := strings.TrimSpace(strings.Split(first, ";")[0])
-	return normalizeLocaleTag(tag)
+	first, _, _ := strings.Cut(header, ",")
+	tag, _, _ := strings.Cut(first, ";")
+	return normalizeLocaleTag(strings.TrimSpace(tag))
 }
 
 func normalizeLocaleTag(raw string) string {

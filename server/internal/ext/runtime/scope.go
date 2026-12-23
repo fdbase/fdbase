@@ -712,6 +712,39 @@ func Provide[T any](s *Scope, tok Token[T], impl T) extsdk.Disposer {
 	return disp
 }
 
+type capTokenKey struct {
+	id      string
+	version string
+}
+
+func tokenMapKey[T any](tok Token[T]) capTokenKey {
+	v := tok.Version
+	if v == "" {
+		v = "v2"
+	}
+	return capTokenKey{id: tok.ID, version: v}
+}
+
+func parseCapTokenKey(key string) capTokenKey {
+	if id, ver, ok := strings.Cut(key, "@"); ok {
+		return capTokenKey{id: id, version: ver}
+	}
+	return capTokenKey{id: key, version: "v2"}
+}
+
+func (c *Container) rebuildCapSnapLocked() {
+	snap := make(map[capTokenKey][]*capProviderEntry, len(c.capProviders))
+	for k, list := range c.capProviders {
+		if len(list) == 0 {
+			continue
+		}
+		cp := make([]*capProviderEntry, len(list))
+		copy(cp, list)
+		snap[parseCapTokenKey(k)] = cp
+	}
+	c.capSnap.Store(&snap)
+}
+
 // ProvideE is like Provide but returns any namespace reservation error directly.
 func ProvideE[T any](s *Scope, tok Token[T], impl T) (extsdk.Disposer, error) {
 	if s == nil || s.container == nil {
@@ -740,6 +773,7 @@ func ProvideE[T any](s *Scope, tok Token[T], impl T) (extsdk.Disposer, error) {
 		boundScopes: make(map[uint64]*Scope),
 	}
 	c.capProviders[key] = append(c.capProviders[key], prov)
+	c.rebuildCapSnapLocked()
 
 	watchers := make([]*capWatcherEntry, len(c.capWatchers[key]))
 	copy(watchers, c.capWatchers[key])
@@ -758,6 +792,7 @@ func ProvideE[T any](s *Scope, tok Token[T], impl T) (extsdk.Disposer, error) {
 					break
 				}
 			}
+			c.rebuildCapSnapLocked()
 			for _, sc := range prov.boundScopes {
 				if sc != nil {
 					toDispose = append(toDispose, sc)
@@ -872,34 +907,36 @@ func Inject[T any](s *Scope, tok Token[T], fn func(child *Scope, svc T) error) e
 	return dispose
 }
 
-// Lookup returns all currently provided implementations for Token[T] without reflection.
+// Lookup returns all currently provided implementations for Token[T] without reflection or locks.
 func Lookup[T any](c *Container, tok Token[T]) []T {
 	if c == nil {
 		return nil
 	}
-	key := tok.Key()
-	c.capMu.RLock()
-	entries := c.capProviders[key]
+	snapPtr := c.capSnap.Load()
+	if snapPtr == nil {
+		return nil
+	}
+	entries := (*snapPtr)[tokenMapKey(tok)]
 	out := make([]T, 0, len(entries))
 	for _, e := range entries {
 		if v, ok := e.val.(T); ok {
 			out = append(out, v)
 		}
 	}
-	c.capMu.RUnlock()
 	return out
 }
 
-// LookupOne returns the first active implementation of Token[T], if any.
+// LookupOne returns the first active implementation of Token[T], if any, lock-free.
 func LookupOne[T any](c *Container, tok Token[T]) (T, bool) {
 	var zero T
 	if c == nil {
 		return zero, false
 	}
-	key := tok.Key()
-	c.capMu.RLock()
-	defer c.capMu.RUnlock()
-	for _, e := range c.capProviders[key] {
+	snapPtr := c.capSnap.Load()
+	if snapPtr == nil {
+		return zero, false
+	}
+	for _, e := range (*snapPtr)[tokenMapKey(tok)] {
 		if v, ok := e.val.(T); ok {
 			return v, true
 		}

@@ -671,12 +671,19 @@ func ListAuditLogs(ctx context.Context, pool *pgxpool.Pool, filter AuditListFilt
 
 // SanitizeCSVCell neutralizes spreadsheet formula injection (CWE-1236) on exported CSV fields.
 func SanitizeCSVCell(s string) string {
-	if len(s) > 0 && (s[0] == '\t' || s[0] == '\r') {
+	n := len(s)
+	if n == 0 {
+		return s
+	}
+	if s[0] == '\t' || s[0] == '\r' {
 		return "'" + s
 	}
-	trimmed := strings.TrimLeft(s, " \t\r\n")
-	if len(trimmed) > 0 {
-		switch trimmed[0] {
+	i := 0
+	for i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n') {
+		i++
+	}
+	if i < n {
+		switch s[i] {
 		case '=', '+', '-', '@':
 			return "'" + s
 		}

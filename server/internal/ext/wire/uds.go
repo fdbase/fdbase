@@ -64,10 +64,12 @@ func (t *udsTransport) ReadFrame(ctx context.Context) ([]byte, error) {
 	t.readMu.Lock()
 	defer t.readMu.Unlock()
 
-	stopCancel := context.AfterFunc(ctx, func() {
-		_ = t.conn.SetReadDeadline(time.Now())
-	})
-	defer stopCancel()
+	if ctx.Done() != nil {
+		stopCancel := context.AfterFunc(ctx, func() {
+			_ = t.conn.SetReadDeadline(time.Now())
+		})
+		defer stopCancel()
+	}
 
 	// Wait for the 4-byte length header honoring ctx deadline/cancellation.
 	if dl, ok := ctx.Deadline(); ok {
@@ -106,7 +108,9 @@ func (t *udsTransport) ReadFrame(ctx context.Context) ([]byte, error) {
 	}
 
 	// Large frames: read incrementally so a forged 16 MiB header cannot pin 16 MiB before data arrives.
+	// Pre-grow only to the bounded 64 KiB inline threshold to eliminate 8 tiny doublings (512B..64KB).
 	var buf bytes.Buffer
+	buf.Grow(udsInlineAllocThreshold)
 	if _, err := io.CopyN(&buf, t.r, int64(size)); err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()

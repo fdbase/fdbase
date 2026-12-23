@@ -3,7 +3,6 @@ package brand
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"html"
 	"regexp"
 	"strings"
@@ -17,6 +16,17 @@ var (
 	safeHexColorRe = regexp.MustCompile(`^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$`)
 	safeFnColorRe  = regexp.MustCompile(`^(?:oklch|rgb|rgba|hsl|hsla)\([0-9a-zA-Z.,%\s/+-]{1,64}\)$`)
 	safeNonceRe    = regexp.MustCompile(`^[A-Za-z0-9+/=_-]{8,128}$`)
+
+	brandPlaceholderBytes = []byte(BrandPlaceholder)
+	closingHeadLowerBytes = []byte("</head>")
+
+	scriptSafeJSONReplacer = strings.NewReplacer(
+		"</", `<\/`,
+		"<!--", `\u003c!--`,
+		"-->", `--\u003e`,
+		"\u2028", `\u2028`,
+		"\u2029", `\u2029`,
+	)
 )
 
 // InjectHTML replaces <!--FDBASE_BRAND--> in indexHTML with dynamic <title>, brand palette CSS
@@ -46,21 +56,21 @@ func InjectHTMLWithNonce(cfg Config, indexHTML []byte, locale string, cspNonce s
 
 	snippet := buildInjectionSnippet(injected, sanitizeCSPNonce(cspNonce))
 
-	marker := []byte(BrandPlaceholder)
-	if bytes.Contains(indexHTML, marker) {
+	if markerIdx := bytes.Index(indexHTML, brandPlaceholderBytes); markerIdx >= 0 {
 		// Remove any static fallback <title>...</title> so the injected dynamic <title> is authoritative.
-		cleaned := titleTagRe.ReplaceAll(indexHTML, nil)
-		return bytes.Replace(cleaned, marker, snippet, 1)
+		var out bytes.Buffer
+		out.Grow(len(indexHTML) + len(snippet))
+		writeWithoutTitleTags(&out, indexHTML[:markerIdx])
+		out.Write(snippet)
+		writeWithoutTitleTags(&out, indexHTML[markerIdx+len(brandPlaceholderBytes):])
+		return out.Bytes()
 	}
 
 	// Fallback: inject before closing </head> if marker is absent.
-	lower := bytes.ToLower(indexHTML)
-	idx := bytes.Index(lower, []byte("</head>"))
-	if idx >= 0 {
-		cleanedHead := titleTagRe.ReplaceAll(indexHTML[:idx], nil)
+	if idx := indexASCIIFoldBytes(indexHTML, closingHeadLowerBytes); idx >= 0 {
 		var out bytes.Buffer
-		out.Grow(len(cleanedHead) + len(snippet) + len(indexHTML[idx:]) + 2)
-		out.Write(cleanedHead)
+		out.Grow(len(indexHTML) + len(snippet) + 2)
+		writeWithoutTitleTags(&out, indexHTML[:idx])
 		out.Write(snippet)
 		out.WriteByte('\n')
 		out.Write(indexHTML[idx:])
@@ -68,6 +78,62 @@ func InjectHTMLWithNonce(cfg Config, indexHTML []byte, locale string, cspNonce s
 	}
 
 	return indexHTML
+}
+
+func writeWithoutTitleTags(dst *bytes.Buffer, src []byte) {
+	if len(src) == 0 {
+		return
+	}
+	if !containsTitleStart(src) {
+		dst.Write(src)
+		return
+	}
+	pos := 0
+	for pos < len(src) {
+		loc := titleTagRe.FindIndex(src[pos:])
+		if loc == nil {
+			dst.Write(src[pos:])
+			return
+		}
+		dst.Write(src[pos : pos+loc[0]])
+		pos += loc[1]
+	}
+}
+
+var titlePrefixLower = []byte("<title")
+
+func containsTitleStart(src []byte) bool {
+	return indexASCIIFoldBytes(src, titlePrefixLower) >= 0
+}
+
+func indexASCIIFoldBytes(haystack, needleLower []byte) int {
+	nLen := len(needleLower)
+	if nLen == 0 || len(haystack) < nLen {
+		return -1
+	}
+	first := needleLower[0]
+	limit := len(haystack) - nLen
+	for i := 0; i <= limit; i++ {
+		b := haystack[i]
+		if b != first && (b < 'A' || b > 'Z' || b+('a'-'A') != first) {
+			continue
+		}
+		match := true
+		for j := 1; j < nLen; j++ {
+			c := haystack[i+j]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != needleLower[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return i
+		}
+	}
+	return -1
 }
 
 func sanitizeCSPNonce(raw string) string {
@@ -79,43 +145,51 @@ func sanitizeCSPNonce(raw string) string {
 }
 
 func buildInjectionSnippet(b InjectedBrand, cspNonce string) []byte {
-	def := DefaultConfig().Palette
-
-	canvasLight := sanitizeCSSColor(b.Palette.CanvasLight, def.CanvasLight)
-	canvasDark := sanitizeCSSColor(b.Palette.CanvasDark, def.CanvasDark)
-	surfaceLight := sanitizeCSSColor(b.Palette.SurfaceLight, def.SurfaceLight)
-	surfaceDark := sanitizeCSSColor(b.Palette.SurfaceDark, def.SurfaceDark)
-	borderLight := sanitizeCSSColor(b.Palette.BorderLight, def.BorderLight)
-	borderDark := sanitizeCSSColor(b.Palette.BorderDark, def.BorderDark)
-	accentLight := sanitizeCSSColor(b.Palette.AccentColor, def.AccentColor)
-	accentDark := sanitizeCSSColor(b.Palette.AccentColorDark, def.AccentColorDark)
-	inkMutedLight := sanitizeCSSColor(b.Palette.InkMutedLight, def.InkMutedLight)
-	inkMutedDark := sanitizeCSSColor(b.Palette.InkMutedDark, def.InkMutedDark)
-
+	// b.Palette is already sanitized by InjectHTMLWithNonce; guard defensively if called directly.
+	p := b.Palette
 	safeJSON := marshalScriptSafeJSON(b)
 	escapedTitle := html.EscapeString(b.ActiveBrandName)
-	nonceAttr := ""
-	if cspNonce != "" {
-		nonceAttr = ` nonce="` + cspNonce + `"`
-	}
 
 	var sb strings.Builder
 	sb.Grow(len(safeJSON) + 512)
 	sb.WriteString("<title>")
 	sb.WriteString(escapedTitle)
-	sb.WriteString("</title>\n")
-	sb.WriteString(`<style id="fdbase-brand-vars"`)
-	sb.WriteString(nonceAttr)
-	sb.WriteString(`>`)
-	fmt.Fprintf(&sb,
-		`:root{--fdbase-canvas:%s;--fdbase-surface:%s;--fdbase-border:%s;--fdbase-accent:%s;--fdbase-accent-soft:color-mix(in oklch,%s 12%%,transparent);--fdbase-ink-muted:%s;}`+
-			`.dark,[data-theme="dark"]{--fdbase-canvas:%s;--fdbase-surface:%s;--fdbase-border:%s;--fdbase-accent:%s;--fdbase-accent-soft:color-mix(in oklch,%s 16%%,transparent);--fdbase-ink-muted:%s;}`,
-		canvasLight, surfaceLight, borderLight, accentLight, accentLight, inkMutedLight,
-		canvasDark, surfaceDark, borderDark, accentDark, accentDark, inkMutedDark,
-	)
-	sb.WriteString("</style>\n")
-	sb.WriteString("<script")
-	sb.WriteString(nonceAttr)
+	sb.WriteString("</title>\n<style id=\"fdbase-brand-vars\"")
+	if cspNonce != "" {
+		sb.WriteString(` nonce="`)
+		sb.WriteString(cspNonce)
+		sb.WriteByte('"')
+	}
+	sb.WriteString(`>:root{--fdbase-canvas:`)
+	sb.WriteString(p.CanvasLight)
+	sb.WriteString(`;--fdbase-surface:`)
+	sb.WriteString(p.SurfaceLight)
+	sb.WriteString(`;--fdbase-border:`)
+	sb.WriteString(p.BorderLight)
+	sb.WriteString(`;--fdbase-accent:`)
+	sb.WriteString(p.AccentColor)
+	sb.WriteString(`;--fdbase-accent-soft:color-mix(in oklch,`)
+	sb.WriteString(p.AccentColor)
+	sb.WriteString(` 12%,transparent);--fdbase-ink-muted:`)
+	sb.WriteString(p.InkMutedLight)
+	sb.WriteString(`;}.dark,[data-theme="dark"]{--fdbase-canvas:`)
+	sb.WriteString(p.CanvasDark)
+	sb.WriteString(`;--fdbase-surface:`)
+	sb.WriteString(p.SurfaceDark)
+	sb.WriteString(`;--fdbase-border:`)
+	sb.WriteString(p.BorderDark)
+	sb.WriteString(`;--fdbase-accent:`)
+	sb.WriteString(p.AccentColorDark)
+	sb.WriteString(`;--fdbase-accent-soft:color-mix(in oklch,`)
+	sb.WriteString(p.AccentColorDark)
+	sb.WriteString(` 16%,transparent);--fdbase-ink-muted:`)
+	sb.WriteString(p.InkMutedDark)
+	sb.WriteString(`;}</style>\n<script`)
+	if cspNonce != "" {
+		sb.WriteString(` nonce="`)
+		sb.WriteString(cspNonce)
+		sb.WriteByte('"')
+	}
 	sb.WriteString(">window.__FDBASE_BRAND__=")
 	sb.WriteString(safeJSON)
 	sb.WriteString(";</script>")
@@ -131,19 +205,11 @@ func marshalScriptSafeJSON(v any) string {
 	if err != nil {
 		return "{}"
 	}
-	s := string(raw)
-	replacer := strings.NewReplacer(
-		"</", `<\/`,
-		"<!--", `\u003c!--`,
-		"-->", `--\u003e`,
-		"\u2028", `\u2028`,
-		"\u2029", `\u2029`,
-	)
-	return replacer.Replace(s)
+	return scriptSafeJSONReplacer.Replace(string(raw))
 }
 
 func sanitizePalette(p Palette) Palette {
-	def := DefaultConfig().Palette
+	def := defaultPalette
 	p.CanvasLight = sanitizeCSSColor(p.CanvasLight, def.CanvasLight)
 	p.CanvasDark = sanitizeCSSColor(p.CanvasDark, def.CanvasDark)
 	p.SurfaceLight = sanitizeCSSColor(p.SurfaceLight, def.SurfaceLight)

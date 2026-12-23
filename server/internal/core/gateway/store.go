@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"math/bits"
 	"net/url"
 	"regexp"
 	"sort"
@@ -1690,8 +1691,21 @@ func (s *Store) CheckBudgetLimit(ctx context.Context, orgID, spaceID, userID, mo
 		if _, err := uuid.Parse(spID); err != nil {
 			return fmt.Errorf("%w: invalid space_id", ErrInvalid)
 		}
-		var budgetCents *int64
-		if err := s.pool.QueryRow(ctx, `SELECT monthly_budget_cents FROM spaces WHERE id = $1 AND org_id = $2`, spID, orgID).Scan(&budgetCents); err != nil {
+		var (
+			budgetCents *int64
+			spentMicros int64
+		)
+		if err := s.pool.QueryRow(ctx, `
+			SELECT s.monthly_budget_cents,
+			       CASE WHEN s.monthly_budget_cents IS NOT NULL AND s.monthly_budget_cents > 0 THEN (
+			           SELECT COALESCE(SUM(cost_micros), 0)::bigint
+			           FROM llm_usage_logs
+			           WHERE org_id = $2 AND space_id = $1
+			             AND created_at >= date_trunc('month', now())
+			       ) ELSE 0::bigint END
+			FROM spaces s
+			WHERE s.id = $1 AND s.org_id = $2
+		`, spID, orgID).Scan(&budgetCents, &spentMicros); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return fmt.Errorf("%w: space not found in organization", ErrNotFound)
 			}
@@ -1699,15 +1713,6 @@ func (s *Store) CheckBudgetLimit(ctx context.Context, orgID, spaceID, userID, mo
 		}
 		if budgetCents != nil && *budgetCents > 0 {
 			budgetMicros := *budgetCents * 10_000
-			var spentMicros int64
-			if err := s.pool.QueryRow(ctx, `
-				SELECT COALESCE(SUM(cost_micros), 0)::bigint
-				FROM llm_usage_logs
-				WHERE org_id = $1 AND space_id = $2
-				  AND created_at >= date_trunc('month', now())
-			`, orgID, spID).Scan(&spentMicros); err != nil {
-				return fmt.Errorf("gateway: query space monthly spend: %w", err)
-			}
 			if spentMicros >= budgetMicros {
 				return NewGatewayError(ErrCodeQuotaExceeded, "space monthly LLM budget exceeded").
 					WithParams(map[string]any{
@@ -1725,8 +1730,21 @@ func (s *Store) CheckBudgetLimit(ctx context.Context, orgID, spaceID, userID, mo
 		if _, err := uuid.Parse(uID); err != nil {
 			return fmt.Errorf("%w: invalid user_id", ErrInvalid)
 		}
-		var budgetCents *int64
-		if err := s.pool.QueryRow(ctx, `SELECT monthly_budget_cents FROM users WHERE id = $1 AND org_id = $2`, uID, orgID).Scan(&budgetCents); err != nil {
+		var (
+			budgetCents *int64
+			spentMicros int64
+		)
+		if err := s.pool.QueryRow(ctx, `
+			SELECT u.monthly_budget_cents,
+			       CASE WHEN u.monthly_budget_cents IS NOT NULL AND u.monthly_budget_cents > 0 THEN (
+			           SELECT COALESCE(SUM(cost_micros), 0)::bigint
+			           FROM llm_usage_logs
+			           WHERE org_id = $2 AND user_id = $1
+			             AND created_at >= date_trunc('month', now())
+			       ) ELSE 0::bigint END
+			FROM users u
+			WHERE u.id = $1 AND u.org_id = $2
+		`, uID, orgID).Scan(&budgetCents, &spentMicros); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return fmt.Errorf("%w: user not found in organization", ErrNotFound)
 			}
@@ -1734,15 +1752,6 @@ func (s *Store) CheckBudgetLimit(ctx context.Context, orgID, spaceID, userID, mo
 		}
 		if budgetCents != nil && *budgetCents > 0 {
 			budgetMicros := *budgetCents * 10_000
-			var spentMicros int64
-			if err := s.pool.QueryRow(ctx, `
-				SELECT COALESCE(SUM(cost_micros), 0)::bigint
-				FROM llm_usage_logs
-				WHERE org_id = $1 AND user_id = $2
-				  AND created_at >= date_trunc('month', now())
-			`, orgID, uID).Scan(&spentMicros); err != nil {
-				return fmt.Errorf("gateway: query user monthly spend: %w", err)
-			}
 			if spentMicros >= budgetMicros {
 				return NewGatewayError(ErrCodeQuotaExceeded, "user monthly LLM budget exceeded").
 					WithParams(map[string]any{
@@ -1828,13 +1837,30 @@ func CalculateCostMicros(rec UsageRecord, fxRate float64) (costMicros int64, cos
 	isAnthropicFormula := strings.EqualFold(strings.TrimSpace(rec.Protocol), ProtocolAnthropic) ||
 		rec.PromptExcludesCache || cacheWrite5m > 0 || cacheWrite1h > 0
 
-	totalWeighted := new(big.Int)
+	var (
+		totalHi, totalLo uint64
+		overflow128      bool
+		totalBig         *big.Int
+	)
 	addTerm := func(tokens, rate int64) {
 		if tokens <= 0 || rate <= 0 {
 			return
 		}
+		if !overflow128 {
+			hi, lo := bits.Mul64(uint64(tokens), uint64(rate))
+			newLo, c1 := bits.Add64(totalLo, lo, 0)
+			newHi, c2 := bits.Add64(totalHi, hi, c1)
+			if c2 == 0 {
+				totalHi, totalLo = newHi, newLo
+				return
+			}
+			overflow128 = true
+			totalBig = new(big.Int).SetUint64(totalHi)
+			totalBig.Lsh(totalBig, 64)
+			totalBig.Or(totalBig, new(big.Int).SetUint64(totalLo))
+		}
 		term := new(big.Int).Mul(big.NewInt(tokens), big.NewInt(rate))
-		totalWeighted.Add(totalWeighted, term)
+		totalBig.Add(totalBig, term)
 	}
 
 	if isAnthropicFormula {
@@ -1874,21 +1900,54 @@ func CalculateCostMicros(rec UsageRecord, fxRate float64) (costMicros int64, cos
 	}
 
 	// origMicros = round(totalWeighted / 1_000_000)
-	denom := big.NewInt(1_000_000)
-	halfDenom := big.NewInt(500_000)
-	origMicrosBig := new(big.Int).Add(totalWeighted, halfDenom)
-	origMicrosBig.Quo(origMicrosBig, denom)
-	origMicros := origMicrosBig.Int64()
+	const microDenom = uint64(1_000_000)
+	var origMicros int64
+	if !overflow128 {
+		sumLo, c := bits.Add64(totalLo, microDenom/2, 0)
+		sumHi, c2 := bits.Add64(totalHi, 0, c)
+		if c2 == 0 && sumHi < microDenom {
+			q, _ := bits.Div64(sumHi, sumLo, microDenom)
+			origMicros = int64(q)
+		} else {
+			totalBig = new(big.Int).SetUint64(totalHi)
+			totalBig.Lsh(totalBig, 64)
+			totalBig.Or(totalBig, new(big.Int).SetUint64(totalLo))
+			overflow128 = true
+		}
+	}
+	if overflow128 {
+		denom := big.NewInt(1_000_000)
+		halfDenom := big.NewInt(500_000)
+		origMicrosBig := new(big.Int).Add(totalBig, halfDenom)
+		origMicrosBig.Quo(origMicrosBig, denom)
+		origMicros = origMicrosBig.Int64()
+	}
 
 	// Apply FX rate cleanly via scaled integer arithmetic (1e8 precision matching NUMERIC(18,8)).
 	if fxRate == 1.0 {
 		costMicros = origMicros
 	} else {
+		const fxDenom = uint64(100_000_000)
 		fxScaled := int64(math.Round(fxRate * 100_000_000.0))
-		prod := new(big.Int).Mul(big.NewInt(origMicros), big.NewInt(fxScaled))
-		prod.Add(prod, big.NewInt(50_000_000))
-		prod.Quo(prod, big.NewInt(100_000_000))
-		costMicros = prod.Int64()
+		if origMicros >= 0 && fxScaled >= 0 {
+			hi, lo := bits.Mul64(uint64(origMicros), uint64(fxScaled))
+			sumLo, c := bits.Add64(lo, fxDenom/2, 0)
+			sumHi, c2 := bits.Add64(hi, 0, c)
+			if c2 == 0 && sumHi < fxDenom {
+				q, _ := bits.Div64(sumHi, sumLo, fxDenom)
+				costMicros = int64(q)
+			} else {
+				prod := new(big.Int).Mul(big.NewInt(origMicros), big.NewInt(fxScaled))
+				prod.Add(prod, big.NewInt(50_000_000))
+				prod.Quo(prod, big.NewInt(100_000_000))
+				costMicros = prod.Int64()
+			}
+		} else {
+			prod := new(big.Int).Mul(big.NewInt(origMicros), big.NewInt(fxScaled))
+			prod.Add(prod, big.NewInt(50_000_000))
+			prod.Quo(prod, big.NewInt(100_000_000))
+			costMicros = prod.Int64()
+		}
 	}
 
 	costCents = roundDivInt64(costMicros, 10_000)

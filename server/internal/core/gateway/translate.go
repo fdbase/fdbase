@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,9 +53,15 @@ func RestoreRedactedText(s string, restoreMap map[string]string) string {
 // stream chunk boundaries using a minimal overlap tail buffer (only holding bytes when the
 // chunk tail is a proper prefix of a known placeholder, preserving zero-buffer streaming latency).
 type streamingPIIRestorer struct {
-	restoreMap map[string]string
-	maxKeyLen  int
-	pending    string
+	restoreMap        map[string]string
+	keys              []string
+	replacer          *strings.Replacer
+	firstBytes        [256]bool
+	singleFirstByte   byte
+	commonPrefix      string
+	commonPrefixBytes []byte
+	maxKeyLen         int
+	pending           string
 }
 
 func newStreamingPIIRestorer(restoreMap map[string]string) *streamingPIIRestorer {
@@ -62,17 +69,58 @@ func newStreamingPIIRestorer(restoreMap map[string]string) *streamingPIIRestorer
 		return nil
 	}
 	maxLen := 0
-	for k := range restoreMap {
+	keys := make([]string, 0, len(restoreMap))
+	pairs := make([]string, 0, len(restoreMap)*2)
+	var firstBytes [256]bool
+	var single byte
+	distinctFirst := 0
+	commonPrefix := ""
+	firstKey := true
+	for k, v := range restoreMap {
 		if len(k) > maxLen {
 			maxLen = len(k)
+		}
+		if len(k) > 0 {
+			keys = append(keys, k)
+			pairs = append(pairs, k, v)
+			b := k[0]
+			if !firstBytes[b] {
+				firstBytes[b] = true
+				single = b
+				distinctFirst++
+			}
+			if firstKey {
+				commonPrefix = k
+				firstKey = false
+			} else {
+				n := min(len(commonPrefix), len(k))
+				i := 0
+				for i < n && commonPrefix[i] == k[i] {
+					i++
+				}
+				commonPrefix = commonPrefix[:i]
+			}
 		}
 	}
 	if maxLen <= 1 {
 		return nil
 	}
+	if distinctFirst != 1 {
+		single = 0
+	}
+	var cpBytes []byte
+	if len(commonPrefix) >= 2 {
+		cpBytes = []byte(commonPrefix)
+	}
 	return &streamingPIIRestorer{
-		restoreMap: restoreMap,
-		maxKeyLen:  maxLen,
+		restoreMap:        restoreMap,
+		keys:              keys,
+		replacer:          strings.NewReplacer(pairs...),
+		firstBytes:        firstBytes,
+		singleFirstByte:   single,
+		commonPrefix:      commonPrefix,
+		commonPrefixBytes: cpBytes,
+		maxKeyLen:         maxLen,
 	}
 }
 
@@ -80,8 +128,27 @@ func (r *streamingPIIRestorer) WriteString(chunk string) string {
 	if r == nil || chunk == "" {
 		return chunk
 	}
-	combined := RestoreRedactedText(r.pending+chunk, r.restoreMap)
-	r.pending = ""
+	if r.pending == "" {
+		if len(r.commonPrefix) >= 2 {
+			if !strings.Contains(chunk, r.commonPrefix) {
+				tailStart := len(chunk) - (len(r.commonPrefix) - 1)
+				if tailStart < 0 {
+					tailStart = 0
+				}
+				if strings.IndexByte(chunk[tailStart:], r.commonPrefix[0]) < 0 {
+					return chunk
+				}
+			}
+		} else if r.singleFirstByte != 0 && strings.IndexByte(chunk, r.singleFirstByte) < 0 {
+			return chunk
+		}
+	}
+	src := chunk
+	if r.pending != "" {
+		src = r.pending + chunk
+		r.pending = ""
+	}
+	combined := r.replacer.Replace(src)
 
 	// Inspect at most the last (maxKeyLen - 1) bytes for any partial placeholder prefix.
 	start := len(combined) - (r.maxKeyLen - 1)
@@ -89,8 +156,11 @@ func (r *streamingPIIRestorer) WriteString(chunk string) string {
 		start = 0
 	}
 	for i := start; i < len(combined); i++ {
+		if !r.firstBytes[combined[i]] {
+			continue
+		}
 		tail := combined[i:]
-		for k := range r.restoreMap {
+		for _, k := range r.keys {
 			if len(tail) < len(k) && strings.HasPrefix(k, tail) {
 				r.pending = tail
 				return combined[:i]
@@ -104,6 +174,21 @@ func (r *streamingPIIRestorer) Write(chunk []byte) []byte {
 	if r == nil || len(chunk) == 0 {
 		return chunk
 	}
+	if r.pending == "" {
+		if len(r.commonPrefixBytes) >= 2 {
+			if !bytes.Contains(chunk, r.commonPrefixBytes) {
+				tailStart := len(chunk) - (len(r.commonPrefixBytes) - 1)
+				if tailStart < 0 {
+					tailStart = 0
+				}
+				if bytes.IndexByte(chunk[tailStart:], r.commonPrefixBytes[0]) < 0 {
+					return chunk
+				}
+			}
+		} else if r.singleFirstByte != 0 && bytes.IndexByte(chunk, r.singleFirstByte) < 0 {
+			return chunk
+		}
+	}
 	out := r.WriteString(string(chunk))
 	if out == "" {
 		return nil
@@ -115,7 +200,7 @@ func (r *streamingPIIRestorer) FlushString() string {
 	if r == nil || r.pending == "" {
 		return ""
 	}
-	out := RestoreRedactedText(r.pending, r.restoreMap)
+	out := r.replacer.Replace(r.pending)
 	r.pending = ""
 	return out
 }
@@ -385,6 +470,56 @@ func TranslateAnthropicResponseToOpenAIChat(body []byte, model string) ([]byte, 
 	return encoded, metrics, err
 }
 
+type openAIStreamToolFunc struct {
+	Name      string `json:"name,omitempty"`
+	Arguments string `json:"arguments"`
+}
+
+type openAIStreamToolCall struct {
+	Index    int                  `json:"index"`
+	ID       string               `json:"id,omitempty"`
+	Type     string               `json:"type,omitempty"`
+	Function openAIStreamToolFunc `json:"function"`
+}
+
+type openAIStreamDelta struct {
+	Role             string                 `json:"role,omitempty"`
+	Content          *string                `json:"content,omitempty"`
+	ReasoningContent string                 `json:"reasoning_content,omitempty"`
+	ToolCalls        []openAIStreamToolCall `json:"tool_calls,omitempty"`
+}
+
+type openAIStreamChoice struct {
+	Index        int               `json:"index"`
+	Delta        openAIStreamDelta `json:"delta"`
+	FinishReason *string           `json:"finish_reason"`
+}
+
+type openAIStreamPromptDetails struct {
+	CachedTokens int `json:"cached_tokens"`
+}
+
+type openAIStreamCompletionDetails struct {
+	ReasoningTokens int `json:"reasoning_tokens"`
+}
+
+type openAIStreamUsage struct {
+	PromptTokens            int                            `json:"prompt_tokens"`
+	CompletionTokens        int                            `json:"completion_tokens"`
+	TotalTokens             int                            `json:"total_tokens"`
+	PromptTokensDetails     *openAIStreamPromptDetails     `json:"prompt_tokens_details,omitempty"`
+	CompletionTokensDetails *openAIStreamCompletionDetails `json:"completion_tokens_details,omitempty"`
+}
+
+type openAIStreamChunk struct {
+	ID      string               `json:"id"`
+	Object  string               `json:"object"`
+	Created int64                `json:"created"`
+	Model   string               `json:"model"`
+	Choices []openAIStreamChoice `json:"choices"`
+	Usage   *openAIStreamUsage   `json:"usage,omitempty"`
+}
+
 // StreamAnthropicToOpenAIChat translates an Anthropic SSE stream frame-by-frame into an
 // OpenAI Chat Completions SSE stream with zero whole-response buffering.
 func StreamAnthropicToOpenAIChat(
@@ -406,21 +541,27 @@ func StreamAnthropicToOpenAIChat(
 		finishReason   string
 		toolIndexByBlk = make(map[int]int)
 		nextToolIdx    int
+		writeBuf       bytes.Buffer
+		chunkChoices   [1]openAIStreamChoice
 	)
 	metrics.PromptExcludesCache = true
+	writeBuf.Grow(256)
+	enc := json.NewEncoder(&writeBuf)
 
-	writeChunk := func(payload map[string]any) error {
-		b, err := json.Marshal(payload)
-		if err != nil {
+	writeChunk := func(chunk *openAIStreamChunk) error {
+		writeBuf.Reset()
+		writeBuf.WriteString("data: ")
+		if err := enc.Encode(chunk); err != nil {
 			return err
 		}
+		writeBuf.WriteByte('\n')
 		if !firstSent {
 			firstSent = true
 			if onFirstChunk != nil {
 				onFirstChunk()
 			}
 		}
-		if _, err := fmt.Fprintf(w, "data: %s\n\n", b); err != nil {
+		if _, err := w.Write(writeBuf.Bytes()); err != nil {
 			return err
 		}
 		if flusher != nil {
@@ -429,30 +570,32 @@ func StreamAnthropicToOpenAIChat(
 		return nil
 	}
 
-	err := scanSSEEvents(nil, r, func(currentEvent, data string) (bool, error) {
-		var ev struct {
-			Type    string `json:"type"`
-			Index   int    `json:"index"`
-			Message *struct {
-				ID    string             `json:"id"`
-				Model string             `json:"model"`
-				Usage *rawAnthropicUsage `json:"usage"`
-			} `json:"message"`
-			ContentBlock *struct {
-				Type  string          `json:"type"`
-				ID    string          `json:"id"`
-				Name  string          `json:"name"`
-				Input json.RawMessage `json:"input"`
-			} `json:"content_block"`
-			Delta *struct {
-				Type        string `json:"type"`
-				Text        string `json:"text"`
-				Thinking    string `json:"thinking"`
-				PartialJSON string `json:"partial_json"`
-				StopReason  string `json:"stop_reason"`
-			} `json:"delta"`
+	type anthropicSSEEvent struct {
+		Type    string `json:"type"`
+		Index   int    `json:"index"`
+		Message *struct {
+			ID    string             `json:"id"`
+			Model string             `json:"model"`
 			Usage *rawAnthropicUsage `json:"usage"`
-		}
+		} `json:"message"`
+		ContentBlock *struct {
+			Type  string          `json:"type"`
+			ID    string          `json:"id"`
+			Name  string          `json:"name"`
+			Input json.RawMessage `json:"input"`
+		} `json:"content_block"`
+		Delta *struct {
+			Type        string `json:"type"`
+			Text        string `json:"text"`
+			Thinking    string `json:"thinking"`
+			PartialJSON string `json:"partial_json"`
+			StopReason  string `json:"stop_reason"`
+		} `json:"delta"`
+		Usage *rawAnthropicUsage `json:"usage"`
+	}
+
+	err := scanSSEEvents(nil, r, func(currentEvent, data string) (bool, error) {
+		var ev anthropicSSEEvent
 		if err := json.Unmarshal([]byte(data), &ev); err != nil {
 			return false, nil
 		}
@@ -476,14 +619,16 @@ func StreamAnthropicToOpenAIChat(
 				}
 			}
 			// Emit initial assistant role chunk.
-			if err := writeChunk(map[string]any{
-				"id":      msgID,
-				"object":  "chat.completion.chunk",
-				"created": created,
-				"model":   respModel,
-				"choices": []map[string]any{
-					{"index": 0, "delta": map[string]any{"role": "assistant"}, "finish_reason": nil},
-				},
+			chunkChoices[0] = openAIStreamChoice{
+				Index: 0,
+				Delta: openAIStreamDelta{Role: "assistant"},
+			}
+			if err := writeChunk(&openAIStreamChunk{
+				ID:      msgID,
+				Object:  "chat.completion.chunk",
+				Created: created,
+				Model:   respModel,
+				Choices: chunkChoices[:],
 			}); err != nil {
 				return false, err
 			}
@@ -498,30 +643,25 @@ func StreamAnthropicToOpenAIChat(
 				if trimmedInput != "" && trimmedInput != "{}" {
 					initArgs = trimmedInput
 				}
-				if err := writeChunk(map[string]any{
-					"id":      msgID,
-					"object":  "chat.completion.chunk",
-					"created": created,
-					"model":   respModel,
-					"choices": []map[string]any{
-						{
-							"index": 0,
-							"delta": map[string]any{
-								"tool_calls": []map[string]any{
-									{
-										"index": tIdx,
-										"id":    ev.ContentBlock.ID,
-										"type":  "function",
-										"function": map[string]any{
-											"name":      ev.ContentBlock.Name,
-											"arguments": initArgs,
-										},
-									},
-								},
-							},
-							"finish_reason": nil,
-						},
+				tc := [1]openAIStreamToolCall{{
+					Index: tIdx,
+					ID:    ev.ContentBlock.ID,
+					Type:  "function",
+					Function: openAIStreamToolFunc{
+						Name:      ev.ContentBlock.Name,
+						Arguments: initArgs,
 					},
+				}}
+				chunkChoices[0] = openAIStreamChoice{
+					Index: 0,
+					Delta: openAIStreamDelta{ToolCalls: tc[:]},
+				}
+				if err := writeChunk(&openAIStreamChunk{
+					ID:      msgID,
+					Object:  "chat.completion.chunk",
+					Created: created,
+					Model:   respModel,
+					Choices: chunkChoices[:],
 				}); err != nil {
 					return false, err
 				}
@@ -538,14 +678,16 @@ func StreamAnthropicToOpenAIChat(
 					return false, nil
 				}
 				metrics.OutputBytes += len(txt)
-				if err := writeChunk(map[string]any{
-					"id":      msgID,
-					"object":  "chat.completion.chunk",
-					"created": created,
-					"model":   respModel,
-					"choices": []map[string]any{
-						{"index": 0, "delta": map[string]any{"content": txt}, "finish_reason": nil},
-					},
+				chunkChoices[0] = openAIStreamChoice{
+					Index: 0,
+					Delta: openAIStreamDelta{Content: &txt},
+				}
+				if err := writeChunk(&openAIStreamChunk{
+					ID:      msgID,
+					Object:  "chat.completion.chunk",
+					Created: created,
+					Model:   respModel,
+					Choices: chunkChoices[:],
 				}); err != nil {
 					return false, err
 				}
@@ -555,14 +697,16 @@ func StreamAnthropicToOpenAIChat(
 					return false, nil
 				}
 				metrics.OutputBytes += len(think)
-				if err := writeChunk(map[string]any{
-					"id":      msgID,
-					"object":  "chat.completion.chunk",
-					"created": created,
-					"model":   respModel,
-					"choices": []map[string]any{
-						{"index": 0, "delta": map[string]any{"reasoning_content": think}, "finish_reason": nil},
-					},
+				chunkChoices[0] = openAIStreamChoice{
+					Index: 0,
+					Delta: openAIStreamDelta{ReasoningContent: think},
+				}
+				if err := writeChunk(&openAIStreamChunk{
+					ID:      msgID,
+					Object:  "chat.completion.chunk",
+					Created: created,
+					Model:   respModel,
+					Choices: chunkChoices[:],
 				}); err != nil {
 					return false, err
 				}
@@ -573,27 +717,20 @@ func StreamAnthropicToOpenAIChat(
 				}
 				metrics.OutputBytes += len(pj)
 				tIdx := toolIndexByBlk[ev.Index]
-				if err := writeChunk(map[string]any{
-					"id":      msgID,
-					"object":  "chat.completion.chunk",
-					"created": created,
-					"model":   respModel,
-					"choices": []map[string]any{
-						{
-							"index": 0,
-							"delta": map[string]any{
-								"tool_calls": []map[string]any{
-									{
-										"index": tIdx,
-										"function": map[string]any{
-											"arguments": pj,
-										},
-									},
-								},
-							},
-							"finish_reason": nil,
-						},
-					},
+				tc := [1]openAIStreamToolCall{{
+					Index:    tIdx,
+					Function: openAIStreamToolFunc{Arguments: pj},
+				}}
+				chunkChoices[0] = openAIStreamChoice{
+					Index: 0,
+					Delta: openAIStreamDelta{ToolCalls: tc[:]},
+				}
+				if err := writeChunk(&openAIStreamChunk{
+					ID:      msgID,
+					Object:  "chat.completion.chunk",
+					Created: created,
+					Model:   respModel,
+					Choices: chunkChoices[:],
 				}); err != nil {
 					return false, err
 				}
@@ -620,20 +757,22 @@ func StreamAnthropicToOpenAIChat(
 	}
 
 	totalPromptForClient := metrics.PromptTokens + metrics.CacheWrite5mTokens + metrics.CacheWrite1hTokens + metrics.CachedTokens
-	_ = writeChunk(map[string]any{
-		"id":      msgID,
-		"object":  "chat.completion.chunk",
-		"created": created,
-		"model":   respModel,
-		"choices": []map[string]any{
-			{"index": 0, "delta": map[string]any{}, "finish_reason": finishReason},
-		},
-		"usage": map[string]any{
-			"prompt_tokens":     totalPromptForClient,
-			"completion_tokens": metrics.CompletionTokens,
-			"total_tokens":      totalPromptForClient + metrics.CompletionTokens,
-			"prompt_tokens_details": map[string]any{
-				"cached_tokens": metrics.CachedTokens,
+	chunkChoices[0] = openAIStreamChoice{
+		Index:        0,
+		FinishReason: &finishReason,
+	}
+	_ = writeChunk(&openAIStreamChunk{
+		ID:      msgID,
+		Object:  "chat.completion.chunk",
+		Created: created,
+		Model:   respModel,
+		Choices: chunkChoices[:],
+		Usage: &openAIStreamUsage{
+			PromptTokens:     totalPromptForClient,
+			CompletionTokens: metrics.CompletionTokens,
+			TotalTokens:      totalPromptForClient + metrics.CompletionTokens,
+			PromptTokensDetails: &openAIStreamPromptDetails{
+				CachedTokens: metrics.CachedTokens,
 			},
 		},
 	})
