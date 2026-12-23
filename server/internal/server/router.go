@@ -285,7 +285,7 @@ func NewRouter(cfg ShellConfig, registrars ...httpx.RouteRegistrar) (chi.Router,
 	if cfg.Container != nil {
 		var extHandler http.Handler = cfg.Container.Router()
 		if cfg.Auth != nil {
-			extHandler = auth.RequireAuth(cfg.Auth, cfg.Config.PublicURL)(extHandler)
+			extHandler = auth.RequireAuth(cfg.Auth, cfg.Config.PublicURL, cfg.Config.TrustedProxies...)(extHandler)
 		}
 		r.Handle("/api/v1/ext/routes/*", extHandler)
 	}

@@ -1,4 +1,4 @@
--- 0005_gateway_hardening.sql: Enforce org-scoped composite FKs on model_aliases
+-- 0006_gateway_hardening.sql: Enforce org-scoped composite FKs on model_aliases
 -- and persist RunToken revocation watermarks across control-plane restarts.
 -- fdbase:risk=safe
 
