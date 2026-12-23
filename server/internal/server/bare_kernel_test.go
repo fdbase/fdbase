@@ -43,6 +43,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
 	extwire "github.com/realchendahuang/fdbase/server/internal/ext/wire"
+	"github.com/realchendahuang/fdbase/server/internal/platform/compute"
 	platformcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
 	platformdb "github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
@@ -75,6 +76,7 @@ type bareKernelEnv struct {
 	auditSvc       *coreops.AuditService
 	container      *extruntime.Container
 	extRegistry    *registry.Registry
+	computeSvc     *compute.Service
 	computeNodeHub *bridge.ComputeNodeWSHub
 }
 
@@ -321,7 +323,32 @@ func bootBareKernel(t *testing.T, baseDSN string, oidcHTTPClient *http.Client) *
 	extRegistry := registry.New()
 	wireHub := extwire.NewHub(extwire.HubOptions{})
 	t.Cleanup(func() { _ = wireHub.Close() })
+	computeSvc := compute.NewService(compute.Config{
+		Pool:     pool,
+		EventBus: bus,
+	})
 	computeNodeHub := bridge.NewComputeNodeWSHub()
+
+	enrollPairNode := func(eCtx context.Context, in apiauth.EnrollPairNodeInput) (*apiauth.EnrollPairNodeResult, error) {
+		res, eErr := computeSvc.EnrollComputeNode(eCtx, compute.EnrollComputeNodeInput{
+			OrgID:        in.OrgID,
+			ActorUserID:  in.ActorUserID,
+			ActorRole:    in.ActorRole,
+			Scope:        compute.NodeScopePersonal,
+			Slug:         in.Slug,
+			Name:         in.Name,
+			Kind:         compute.NodeKindDesktopLocal,
+			Transport:    compute.NodeTransportReverseWS,
+			Capabilities: in.Capabilities,
+		})
+		if eErr != nil {
+			return nil, eErr
+		}
+		return &apiauth.EnrollPairNodeResult{
+			Node:      res.Node,
+			NodeToken: res.NodeToken,
+		}, nil
+	}
 
 	var ts *httptest.Server
 	cfg := config.Config{
@@ -337,14 +364,15 @@ func bootBareKernel(t *testing.T, baseDSN string, oidcHTTPClient *http.Client) *
 	// devstudio, agentrooms, collab, cloudassets, or kb/vfs services).
 	coreRegistrars := []httpx.RouteRegistrar{
 		&apiauth.Handler{
-			SetupToken: bareKernelSetupToken,
-			Auth:       authSvc,
-			AuthEvents: authEvents,
-			OIDC:       oidcSvc,
-			Brand:      brandMgr,
-			Store:      pgStore,
-			Gateway:    gwStore,
-			Audit:      auditSvc,
+			SetupToken:     bareKernelSetupToken,
+			Auth:           authSvc,
+			AuthEvents:     authEvents,
+			OIDC:           oidcSvc,
+			Brand:          brandMgr,
+			Store:          pgStore,
+			Gateway:        gwStore,
+			Audit:          auditSvc,
+			EnrollPairNode: enrollPairNode,
 		},
 		&apispaces.Handler{
 			Auth:  authSvc,
@@ -390,6 +418,7 @@ func bootBareKernel(t *testing.T, baseDSN string, oidcHTTPClient *http.Client) *
 			Auth:           authSvc,
 			Store:          pgStore,
 			Gateway:        gwStore,
+			Compute:        computeSvc,
 			ComputeNodeHub: computeNodeHub,
 		},
 	}
@@ -430,6 +459,7 @@ func bootBareKernel(t *testing.T, baseDSN string, oidcHTTPClient *http.Client) *
 		auditSvc:       auditSvc,
 		container:      container,
 		extRegistry:    extRegistry,
+		computeSvc:     computeSvc,
 		computeNodeHub: computeNodeHub,
 	}
 }
