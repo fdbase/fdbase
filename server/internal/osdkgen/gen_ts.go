@@ -69,7 +69,8 @@ export class FDBaseApprovalPendingError extends FDBaseError {
 }
 
 export interface ActionResult<T = Record<string, unknown>> {
-  status: "committed" | "pending_approval";
+  status: "succeeded" | "committed" | "dry_run" | "pending_approval";
+  executionId?: string;
   approvalId?: string;
   approverRoles?: string[];
   data?: T;
@@ -84,8 +85,18 @@ export interface ActionExecuteOptions {
 interface RequestConfig {
   baseUrl: string;
   token?: string;
-  spaceSlug?: string;
+  spaceSlug: string;
   fetchImpl: typeof fetch;
+}
+
+function unwrapObjectInstance<T>(raw: unknown): T {
+  if (raw && typeof raw === "object") {
+    const rec = raw as Record<string, unknown>;
+    if (rec["properties"] && typeof rec["properties"] === "object" && !Array.isArray(rec["properties"])) {
+      return rec["properties"] as T;
+    }
+  }
+  return raw as T;
 }
 
 async function requestJson<T>(
@@ -217,28 +228,46 @@ export class ObjectQueryBuilder<
   }
 
   public async list(): Promise<TObject[]> {
-    const body: Record<string, unknown> = {
-      where: this.filters,
-      include: this.includes,
-    };
+    const filterClauses = Object.keys(this.filters)
+      .sort()
+      .map((property) => ({ property, op: "eq", value: this.filters[property] }));
+    const body: Record<string, unknown> = {};
+    if (filterClauses.length > 0) {
+      body["filters"] = filterClauses;
+    }
     if (this.limitValue !== undefined) {
       body["limit"] = this.limitValue;
     }
     if (this.offsetValue !== undefined) {
       body["offset"] = this.offsetValue;
     }
-    const path = "/api/v1/ontology/" + encodeURIComponent(this.namespace) + "/objects/" + encodeURIComponent(this.objectType) + "/query";
-    const { data } = await requestJson<{ items?: TObject[]; data?: TObject[] } | TObject[]>(this.cfg, "POST", path, body);
-    if (Array.isArray(data)) {
-      return data;
+    const basePrefix =
+      "/api/v1/ontology/spaces/" +
+      encodeURIComponent(this.cfg.spaceSlug) +
+      "/namespaces/" +
+      encodeURIComponent(this.namespace);
+    const path = basePrefix + "/objects/" + encodeURIComponent(this.objectType) + "/query";
+    const { data } = await requestJson<{ items?: unknown[]; data?: unknown[] } | unknown[]>(this.cfg, "POST", path, body);
+    const rawItems = Array.isArray(data)
+      ? data
+      : Array.isArray(data.items)
+        ? data.items
+        : Array.isArray(data.data)
+          ? data.data
+          : [];
+    const items = rawItems.map((it) => unwrapObjectInstance<TObject>(it));
+    if (this.includes.length > 0 && rawItems.length > 0) {
+      const fromIds = rawItems
+        .map((it) => (it && typeof it === "object" && typeof (it as Record<string, unknown>)["id"] === "string" ? String((it as Record<string, unknown>)["id"]) : ""))
+        .filter((id) => id !== "");
+      if (fromIds.length > 0) {
+        for (const linkType of this.includes) {
+          const linkPath = basePrefix + "/links/" + encodeURIComponent(linkType) + "/traverse";
+          await requestJson<unknown>(this.cfg, "POST", linkPath, { from_ids: fromIds });
+        }
+      }
     }
-    if (Array.isArray(data.items)) {
-      return data.items;
-    }
-    if (Array.isArray(data.data)) {
-      return data.data;
-    }
-    return [];
+    return items;
   }
 
   public async first(): Promise<TObject | null> {
@@ -247,15 +276,23 @@ export class ObjectQueryBuilder<
   }
 
   public async get(id: string): Promise<TObject> {
-    const path = "/api/v1/ontology/" + encodeURIComponent(this.namespace) + "/objects/" + encodeURIComponent(this.objectType) + "/" + encodeURIComponent(id);
-    const { data } = await requestJson<{ item?: TObject; data?: TObject } & TObject>(this.cfg, "GET", path);
-    if (data && typeof data === "object" && "item" in data && data.item) {
-      return data.item;
+    const path =
+      "/api/v1/ontology/spaces/" +
+      encodeURIComponent(this.cfg.spaceSlug) +
+      "/namespaces/" +
+      encodeURIComponent(this.namespace) +
+      "/objects/" +
+      encodeURIComponent(this.objectType) +
+      "/" +
+      encodeURIComponent(id);
+    const { data } = await requestJson<Record<string, unknown>>(this.cfg, "GET", path);
+    if (data && typeof data === "object" && "item" in data && data["item"]) {
+      return unwrapObjectInstance<TObject>(data["item"]);
     }
-    if (data && typeof data === "object" && "data" in data && data.data) {
-      return data.data;
+    if (data && typeof data === "object" && "data" in data && data["data"]) {
+      return unwrapObjectInstance<TObject>(data["data"]);
     }
-    return data as TObject;
+    return unwrapObjectInstance<TObject>(data);
   }
 }
 
@@ -337,7 +374,7 @@ export class ObjectQueryBuilder<
 	fmt.Fprintf(&b, "  const cfg: RequestConfig = {\n")
 	fmt.Fprintf(&b, "    baseUrl: options.baseUrl,\n")
 	fmt.Fprintf(&b, "    token: options.token,\n")
-	fmt.Fprintf(&b, "    spaceSlug: options.spaceSlug,\n")
+	fmt.Fprintf(&b, "    spaceSlug: (options.spaceSlug ?? \"default\").trim() || \"default\",\n")
 	fmt.Fprintf(&b, "    fetchImpl: options.fetchImpl ?? globalThis.fetch.bind(globalThis),\n")
 	fmt.Fprintf(&b, "  };\n")
 	fmt.Fprintf(&b, "  const namespace = %q as const;\n\n", s.Namespace)
@@ -360,22 +397,25 @@ export class ObjectQueryBuilder<
 			camel := toCamelCase(p.Name)
 			fmt.Fprintf(&b, "      if (params.%s !== undefined) { wireParams[%q] = params.%s; }\n", camel, p.Name, camel)
 		}
-		fmt.Fprintf(&b, "      const path = \"/api/v1/ontology/\" + encodeURIComponent(namespace) + \"/actions/\" + encodeURIComponent(%q) + \"/execute\";\n", act.ID)
+		fmt.Fprintf(&b, "      const path = \"/api/v1/ontology/spaces/\" + encodeURIComponent(cfg.spaceSlug) + \"/namespaces/\" + encodeURIComponent(namespace) + \"/actions/\" + encodeURIComponent(%q) + \"/execute\";\n", act.ID)
 		fmt.Fprintf(&b, "      const { status, data } = await requestJson<Record<string, unknown>>(cfg, \"POST\", path, {\n")
-		fmt.Fprintf(&b, "        params: wireParams,\n")
+		fmt.Fprintf(&b, "        parameters: wireParams,\n")
 		fmt.Fprintf(&b, "        dry_run: Boolean(options?.dryRun),\n")
 		fmt.Fprintf(&b, "      });\n")
-		fmt.Fprintf(&b, "      const rawStatus = String(data[\"status\"] ?? (status === 202 ? \"pending_approval\" : \"committed\"));\n")
+		fmt.Fprintf(&b, "      const rawStatus = String(data[\"status\"] ?? (status === 202 ? \"pending_approval\" : (options?.dryRun ? \"dry_run\" : \"succeeded\")));\n")
+		fmt.Fprintf(&b, "      const executionId = typeof data[\"execution_id\"] === \"string\" ? data[\"execution_id\"] : undefined;\n")
 		fmt.Fprintf(&b, "      const approvalId = typeof data[\"approval_id\"] === \"string\" ? data[\"approval_id\"] : (typeof data[\"approvalId\"] === \"string\" ? data[\"approvalId\"] : undefined);\n")
 		fmt.Fprintf(&b, "      const approverRoles = Array.isArray(data[\"approver_roles\"]) ? (data[\"approver_roles\"] as string[]) : (Array.isArray(data[\"approverRoles\"]) ? (data[\"approverRoles\"] as string[]) : undefined);\n")
 		fmt.Fprintf(&b, "      if (status === 202 || rawStatus === \"pending_approval\") {\n")
 		fmt.Fprintf(&b, "        if (options?.throwOnPendingApproval) {\n")
 		fmt.Fprintf(&b, "          throw new FDBaseApprovalPendingError(\"Action requires HITL approval\", approvalId ?? \"\", approverRoles ?? [], data);\n")
 		fmt.Fprintf(&b, "        }\n")
-		fmt.Fprintf(&b, "        return { status: \"pending_approval\", approvalId, approverRoles, data };\n")
+		fmt.Fprintf(&b, "        return { status: \"pending_approval\", executionId, approvalId, approverRoles, data };\n")
 		fmt.Fprintf(&b, "      }\n")
+		fmt.Fprintf(&b, "      const normalizedStatus = rawStatus === \"dry_run\" ? \"dry_run\" : (rawStatus === \"committed\" ? \"committed\" : \"succeeded\");\n")
 		fmt.Fprintf(&b, "      return {\n")
-		fmt.Fprintf(&b, "        status: \"committed\",\n")
+		fmt.Fprintf(&b, "        status: normalizedStatus,\n")
+		fmt.Fprintf(&b, "        executionId,\n")
 		fmt.Fprintf(&b, "        data: (typeof data[\"data\"] === \"object\" && data[\"data\"] !== null ? (data[\"data\"] as Record<string, unknown>) : data),\n")
 		fmt.Fprintf(&b, "        effects: Array.isArray(data[\"effects\"]) ? (data[\"effects\"] as Record<string, unknown>[]) : undefined,\n")
 		fmt.Fprintf(&b, "      };\n")

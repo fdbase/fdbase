@@ -177,18 +177,33 @@ import (
 func TestGeneratedGoClient(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/ontology/foreign_trade/objects/sales_order/query":
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"items": []map[string]any{
-					{"fld_order_id": "ORD-1", "fld_order_code": "SO-1001", "fld_status": "open", "fld_total_amount": 120000.0},
-				},
-			})
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/ontology/foreign_trade/actions/request_special_discount/execute":
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/ontology/spaces/trade-hq/namespaces/foreign_trade/objects/sales_order/query":
 			var body struct {
-				Params map[string]any ` + "`json:\"params\"`" + `
+				Filters []map[string]any ` + "`json:\"filters\"`" + `
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			pct, _ := body.Params["discount_pct"].(float64)
+			if len(body.Filters) != 1 || body.Filters[0]["property"] != "fld_status" || body.Filters[0]["op"] != "eq" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"items": []map[string]any{
+					{
+						"id": "ORD-1",
+						"properties": map[string]any{
+							"fld_order_id": "ORD-1", "fld_order_code": "SO-1001", "fld_status": "open", "fld_total_amount": 120000.0,
+						},
+					},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/ontology/spaces/trade-hq/namespaces/foreign_trade/links/customer_orders/traverse":
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}, "edges": []any{}})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/ontology/spaces/trade-hq/namespaces/foreign_trade/actions/request_special_discount/execute":
+			var body struct {
+				Parameters map[string]any ` + "`json:\"parameters\"`" + `
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			pct, _ := body.Parameters["discount_pct"].(float64)
 			if pct > 50 {
 				w.WriteHeader(http.StatusUnprocessableEntity)
 				_ = json.NewEncoder(w).Encode(map[string]any{"detail": "Discount exceeds 50%"})
@@ -204,7 +219,7 @@ func TestGeneratedGoClient(t *testing.T) {
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"status": "committed",
+				"status": "succeeded",
 				"data":   map[string]any{"fld_discount_pct": pct},
 			})
 		default:
@@ -275,19 +290,23 @@ sys.path.insert(0, sys.argv[1])
 from trade_sdk import FDBaseClient, FDBaseValidationError
 
 def mock_transport(method, url, headers, body, timeout):
-    if url.endswith("/objects/sales_order/query"):
-        return 200, json.dumps({"items": [{"fld_order_id": "ORD-1", "fld_order_code": "SO-1", "fld_status": "open", "fld_total_amount": 50000}]}).encode()
-    if url.endswith("/actions/request_special_discount/execute"):
+    if url.endswith("/spaces/trade-hq/namespaces/foreign_trade/objects/sales_order/query"):
         req = json.loads(body.decode())
-        pct = req["params"]["discount_pct"]
+        assert req["filters"] == [{"property": "fld_status", "op": "eq", "value": "open"}], req
+        return 200, json.dumps({"items": [{"id": "ORD-1", "properties": {"fld_order_id": "ORD-1", "fld_order_code": "SO-1", "fld_status": "open", "fld_total_amount": 50000}}]}).encode()
+    if url.endswith("/spaces/trade-hq/namespaces/foreign_trade/links/customer_orders/traverse"):
+        return 200, json.dumps({"items": [], "edges": []}).encode()
+    if url.endswith("/spaces/trade-hq/namespaces/foreign_trade/actions/request_special_discount/execute"):
+        req = json.loads(body.decode())
+        pct = req["parameters"]["discount_pct"]
         if pct > 50:
             return 422, json.dumps({"detail": "Discount too high"}).encode()
         if pct > 10:
             return 202, json.dumps({"status": "pending_approval", "approval_id": "apr_py_1", "approver_roles": ["finance_director"]}).encode()
-        return 200, json.dumps({"status": "committed", "data": {"fld_discount_pct": pct}}).encode()
+        return 200, json.dumps({"status": "succeeded", "data": {"fld_discount_pct": pct}}).encode()
     return 404, b"{}"
 
-fdb = FDBaseClient("http://localhost:8080", token="tok", transport=mock_transport)
+fdb = FDBaseClient("http://localhost:8080", token="tok", space_slug="trade-hq", transport=mock_transport)
 rows = fdb.objects.sales_order.where(fld_status="open").include("customer_orders").limit(5).list()
 assert len(rows) == 1 and rows[0].fld_order_id == "ORD-1", rows
 

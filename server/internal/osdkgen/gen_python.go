@@ -65,6 +65,7 @@ class FDBaseApprovalPendingError(FDBaseError):
 @dataclass
 class ActionResult:
     status: str
+    execution_id: Optional[str] = None
     approval_id: Optional[str] = None
     approver_roles: List[str] = field(default_factory=list)
     data: Dict[str, Any] = field(default_factory=dict)
@@ -73,6 +74,13 @@ class ActionResult:
     @property
     def pending_approval(self) -> bool:
         return self.status == "pending_approval"
+
+
+def _unwrap_object_instance(raw: Dict[str, Any]) -> Dict[str, Any]:
+    props = raw.get("properties")
+    if isinstance(props, dict):
+        return props
+    return raw
 
 
 def _default_transport(
@@ -95,13 +103,13 @@ class _HTTPTransport:
         self,
         base_url: str,
         token: str = "",
-        space_slug: str = "",
+        space_slug: str = "default",
         timeout: float = 30.0,
         transport: Optional[TransportFunc] = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.token = token
-        self.space_slug = space_slug
+        self.space_slug = space_slug.strip() or "default"
         self.timeout = timeout
         self.transport = transport or _default_transport
 
@@ -218,17 +226,20 @@ class ObjectQueryBuilder(Generic[T]):
         )
 
     def list(self) -> List[T]:
-        body: Dict[str, Any] = {
-            "where": self._filters,
-            "include": self._includes,
-        }
+        body: Dict[str, Any] = {}
+        if self._filters:
+            body["filters"] = [
+                {"property": k, "op": "eq", "value": self._filters[k]}
+                for k in sorted(self._filters.keys())
+            ]
         if self._limit is not None:
             body["limit"] = self._limit
         if self._offset is not None:
             body["offset"] = self._offset
+        sp = urlparse.quote(self._http.space_slug, safe="")
         ns = urlparse.quote(self._namespace, safe="")
         ot = urlparse.quote(self._object_type, safe="")
-        _, parsed = self._http.request_json("POST", f"/api/v1/ontology/{ns}/objects/{ot}/query", body)
+        _, parsed = self._http.request_json("POST", f"/api/v1/ontology/spaces/{sp}/namespaces/{ns}/objects/{ot}/query", body)
         rows: List[Any]
         if isinstance(parsed, list):
             rows = parsed
@@ -238,23 +249,34 @@ class ObjectQueryBuilder(Generic[T]):
             rows = parsed["data"]
         else:
             rows = []
-        return [self._factory(r) for r in rows if isinstance(r, dict)]
+        if self._includes and rows:
+            from_ids = [str(r["id"]) for r in rows if isinstance(r, dict) and r.get("id")]
+            if from_ids:
+                for lk in self._includes:
+                    lk_enc = urlparse.quote(lk, safe="")
+                    self._http.request_json(
+                        "POST",
+                        f"/api/v1/ontology/spaces/{sp}/namespaces/{ns}/links/{lk_enc}/traverse",
+                        {"from_ids": from_ids},
+                    )
+        return [self._factory(_unwrap_object_instance(r)) for r in rows if isinstance(r, dict)]
 
     def first(self) -> Optional[T]:
         rows = self.limit(1).list()
         return rows[0] if rows else None
 
     def get(self, object_id: str) -> T:
+        sp = urlparse.quote(self._http.space_slug, safe="")
         ns = urlparse.quote(self._namespace, safe="")
         ot = urlparse.quote(self._object_type, safe="")
         oid = urlparse.quote(object_id, safe="")
-        _, parsed = self._http.request_json("GET", f"/api/v1/ontology/{ns}/objects/{ot}/{oid}")
+        _, parsed = self._http.request_json("GET", f"/api/v1/ontology/spaces/{sp}/namespaces/{ns}/objects/{ot}/{oid}")
         if isinstance(parsed, dict):
             if isinstance(parsed.get("item"), dict):
-                return self._factory(parsed["item"])
+                return self._factory(_unwrap_object_instance(parsed["item"]))
             if isinstance(parsed.get("data"), dict):
-                return self._factory(parsed["data"])
-            return self._factory(parsed)
+                return self._factory(_unwrap_object_instance(parsed["data"]))
+            return self._factory(_unwrap_object_instance(parsed))
         return self._factory({})
 
 `)
@@ -318,24 +340,26 @@ class ObjectQueryBuilder(Generic[T]):
 			pIdent := safePythonIdent(p.Name)
 			fmt.Fprintf(&b, "        if %s is not None:\n            params[%q] = %s\n", pIdent, p.Name, pIdent)
 		}
+		fmt.Fprintf(&b, "        sp = urlparse.quote(self._http.space_slug, safe=\"\")\n")
 		fmt.Fprintf(&b, "        ns = urlparse.quote(self._namespace, safe=\"\")\n")
 		fmt.Fprintf(&b, "        act_id = urlparse.quote(%q, safe=\"\")\n", act.ID)
 		fmt.Fprintf(&b, "        status, parsed = self._http.request_json(\n")
 		fmt.Fprintf(&b, "            \"POST\",\n")
-		fmt.Fprintf(&b, "            f\"/api/v1/ontology/{ns}/actions/{act_id}/execute\",\n")
-		fmt.Fprintf(&b, "            {\"params\": params, \"dry_run\": _dry_run},\n")
+		fmt.Fprintf(&b, "            f\"/api/v1/ontology/spaces/{sp}/namespaces/{ns}/actions/{act_id}/execute\",\n")
+		fmt.Fprintf(&b, "            {\"parameters\": params, \"dry_run\": _dry_run},\n")
 		fmt.Fprintf(&b, "        )\n")
 		fmt.Fprintf(&b, "        body = parsed if isinstance(parsed, dict) else {}\n")
-		fmt.Fprintf(&b, "        raw_status = str(body.get(\"status\") or (\"pending_approval\" if status == 202 else \"committed\"))\n")
+		fmt.Fprintf(&b, "        raw_status = str(body.get(\"status\") or (\"pending_approval\" if status == 202 else (\"dry_run\" if _dry_run else \"succeeded\")))\n")
+		fmt.Fprintf(&b, "        execution_id = body.get(\"execution_id\")\n")
 		fmt.Fprintf(&b, "        approval_id = body.get(\"approval_id\") or body.get(\"approvalId\")\n")
 		fmt.Fprintf(&b, "        approver_roles = list(body.get(\"approver_roles\") or body.get(\"approverRoles\") or [])\n")
 		fmt.Fprintf(&b, "        if status == 202 or raw_status == \"pending_approval\":\n")
 		fmt.Fprintf(&b, "            if _raise_on_pending_approval:\n")
 		fmt.Fprintf(&b, "                raise FDBaseApprovalPendingError(\"Action requires HITL approval\", str(approval_id or \"\"), approver_roles, body)\n")
-		fmt.Fprintf(&b, "            return ActionResult(status=\"pending_approval\", approval_id=str(approval_id) if approval_id else None, approver_roles=approver_roles, data=body)\n")
+		fmt.Fprintf(&b, "            return ActionResult(status=\"pending_approval\", execution_id=str(execution_id) if execution_id else None, approval_id=str(approval_id) if approval_id else None, approver_roles=approver_roles, data=body)\n")
 		fmt.Fprintf(&b, "        data_obj = body.get(\"data\") if isinstance(body.get(\"data\"), dict) else body\n")
 		fmt.Fprintf(&b, "        effects = list(body.get(\"effects\") or []) if isinstance(body.get(\"effects\"), list) else []\n")
-		fmt.Fprintf(&b, "        return ActionResult(status=\"committed\", data=data_obj, effects=effects)\n")
+		fmt.Fprintf(&b, "        return ActionResult(status=raw_status, execution_id=str(execution_id) if execution_id else None, data=data_obj, effects=effects)\n")
 	}
 
 	// Top-level client
@@ -345,7 +369,7 @@ class ObjectQueryBuilder(Generic[T]):
         self,
         base_url: str,
         token: str = "",
-        space_slug: str = "",
+        space_slug: str = "default",
         timeout: float = 30.0,
         transport: Optional[TransportFunc] = None,
     ) -> None:

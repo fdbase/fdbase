@@ -25,6 +25,7 @@ func generateGo(s *normalizedSchema, opts Options) (map[string][]byte, error) {
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 )
@@ -62,6 +63,7 @@ func (e *APIError) IsNotFound() bool {
 // ActionResult represents the outcome of invoking a Kinetic ActionType.
 type ActionResult struct {
 	Status        string           ` + "`json:\"status\"`" + `
+	ExecutionID   string           ` + "`json:\"execution_id,omitempty\"`" + `
 	ApprovalID    string           ` + "`json:\"approval_id,omitempty\"`" + `
 	ApproverRoles []string         ` + "`json:\"approver_roles,omitempty\"`" + `
 	Data          map[string]any   ` + "`json:\"data,omitempty\"`" + `
@@ -103,6 +105,7 @@ func NewClient(baseURL, token string, opts ...ClientOption) *Client {
 	c := &Client{
 		baseURL:    strings.TrimRight(strings.TrimSpace(baseURL), "/"),
 		token:      strings.TrimSpace(token),
+		spaceSlug:  "default",
 		httpClient: &http.Client{Timeout: 30 * time.Second},
 	}
 	for _, opt := range opts {
@@ -110,7 +113,33 @@ func NewClient(baseURL, token string, opts ...ClientOption) *Client {
 			opt(c)
 		}
 	}
+	if strings.TrimSpace(c.spaceSlug) == "" {
+		c.spaceSlug = "default"
+	}
 	return c
+}
+
+func (c *Client) ontologyBasePath() string {
+	return fmt.Sprintf("/api/v1/ontology/spaces/%s/namespaces/%s", url.PathEscape(c.spaceSlug), url.PathEscape(Namespace))
+}
+
+func decodeObjectInstance[T any](raw json.RawMessage) (T, error) {
+	var zero T
+	var env struct {
+		Properties json.RawMessage ` + "`json:\"properties\"`" + `
+	}
+	if err := json.Unmarshal(raw, &env); err == nil && len(env.Properties) > 0 && string(env.Properties) != "null" {
+		var out T
+		if err := json.Unmarshal(env.Properties, &out); err != nil {
+			return zero, err
+		}
+		return out, nil
+	}
+	var direct T
+	if err := json.Unmarshal(raw, &direct); err != nil {
+		return zero, err
+	}
+	return direct, nil
 }
 
 // Objects returns the strongly-typed object query namespace.
@@ -253,9 +282,22 @@ func (q *QueryBuilder[T]) Offset(n int) *QueryBuilder[T] {
 
 // List executes the typed Ontology query and returns matching objects.
 func (q *QueryBuilder[T]) List(ctx context.Context) ([]T, error) {
-	body := map[string]any{
-		"where":   q.filters,
-		"include": q.includes,
+	body := map[string]any{}
+	if len(q.filters) > 0 {
+		keys := make([]string, 0, len(q.filters))
+		for k := range q.filters {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		clauses := make([]map[string]any, 0, len(keys))
+		for _, k := range keys {
+			clauses = append(clauses, map[string]any{
+				"property": k,
+				"op":       "eq",
+				"value":    q.filters[k],
+			})
+		}
+		body["filters"] = clauses
 	}
 	if q.limitVal > 0 {
 		body["limit"] = q.limitVal
@@ -263,28 +305,53 @@ func (q *QueryBuilder[T]) List(ctx context.Context) ([]T, error) {
 	if q.offsetVal > 0 {
 		body["offset"] = q.offsetVal
 	}
-	reqPath := fmt.Sprintf("/api/v1/ontology/%s/objects/%s/query", url.PathEscape(Namespace), url.PathEscape(q.objectType))
+	reqPath := fmt.Sprintf("%s/objects/%s/query", q.client.ontologyBasePath(), url.PathEscape(q.objectType))
 	_, raw, err := q.client.doJSON(ctx, http.MethodPost, reqPath, body)
 	if err != nil {
 		return nil, err
 	}
 	var env struct {
-		Items []T ` + "`json:\"items\"`" + `
-		Data  []T ` + "`json:\"data\"`" + `
+		Items []json.RawMessage ` + "`json:\"items\"`" + `
+		Data  []json.RawMessage ` + "`json:\"data\"`" + `
 	}
-	if err := json.Unmarshal(raw, &env); err == nil {
+	var rawItems []json.RawMessage
+	if err := json.Unmarshal(raw, &env); err == nil && (env.Items != nil || env.Data != nil) {
 		if env.Items != nil {
-			return env.Items, nil
+			rawItems = env.Items
+		} else {
+			rawItems = env.Data
 		}
-		if env.Data != nil {
-			return env.Data, nil
+	} else {
+		if err := json.Unmarshal(raw, &rawItems); err != nil {
+			return nil, fmt.Errorf("decode object list: %w", err)
 		}
 	}
-	var direct []T
-	if err := json.Unmarshal(raw, &direct); err != nil {
-		return nil, fmt.Errorf("decode object list: %w", err)
+
+	items := make([]T, 0, len(rawItems))
+	fromIDs := make([]string, 0, len(rawItems))
+	for _, rm := range rawItems {
+		obj, err := decodeObjectInstance[T](rm)
+		if err != nil {
+			return nil, fmt.Errorf("decode object item: %w", err)
+		}
+		items = append(items, obj)
+		var idHolder struct {
+			ID string ` + "`json:\"id\"`" + `
+		}
+		if json.Unmarshal(rm, &idHolder) == nil && idHolder.ID != "" {
+			fromIDs = append(fromIDs, idHolder.ID)
+		}
 	}
-	return direct, nil
+
+	if len(q.includes) > 0 && len(fromIDs) > 0 {
+		for _, lt := range q.includes {
+			linkPath := fmt.Sprintf("%s/links/%s/traverse", q.client.ontologyBasePath(), url.PathEscape(lt))
+			if _, _, err := q.client.doJSON(ctx, http.MethodPost, linkPath, map[string]any{"from_ids": fromIDs}); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return items, nil
 }
 
 // First returns the first matching object or nil if none match.
@@ -302,28 +369,36 @@ func (q *QueryBuilder[T]) First(ctx context.Context) (*T, error) {
 
 // Get fetches a single object by primary key ID.
 func (q *QueryBuilder[T]) Get(ctx context.Context, id string) (*T, error) {
-	reqPath := fmt.Sprintf("/api/v1/ontology/%s/objects/%s/%s", url.PathEscape(Namespace), url.PathEscape(q.objectType), url.PathEscape(id))
+	reqPath := fmt.Sprintf("%s/objects/%s/%s", q.client.ontologyBasePath(), url.PathEscape(q.objectType), url.PathEscape(id))
 	_, raw, err := q.client.doJSON(ctx, http.MethodGet, reqPath, nil)
 	if err != nil {
 		return nil, err
 	}
 	var env struct {
-		Item *T ` + "`json:\"item\"`" + `
-		Data *T ` + "`json:\"data\"`" + `
+		Item json.RawMessage ` + "`json:\"item\"`" + `
+		Data json.RawMessage ` + "`json:\"data\"`" + `
 	}
 	if err := json.Unmarshal(raw, &env); err == nil {
-		if env.Item != nil {
-			return env.Item, nil
+		if len(env.Item) > 0 && string(env.Item) != "null" {
+			obj, err := decodeObjectInstance[T](env.Item)
+			if err != nil {
+				return nil, fmt.Errorf("decode object: %w", err)
+			}
+			return &obj, nil
 		}
-		if env.Data != nil {
-			return env.Data, nil
+		if len(env.Data) > 0 && string(env.Data) != "null" {
+			obj, err := decodeObjectInstance[T](env.Data)
+			if err != nil {
+				return nil, fmt.Errorf("decode object: %w", err)
+			}
+			return &obj, nil
 		}
 	}
-	var direct T
-	if err := json.Unmarshal(raw, &direct); err != nil {
+	obj, err := decodeObjectInstance[T](json.RawMessage(raw))
+	if err != nil {
 		return nil, fmt.Errorf("decode object: %w", err)
 	}
-	return &direct, nil
+	return &obj, nil
 }
 
 `)
@@ -390,16 +465,16 @@ type ActionsClient struct{ client *Client }
 		fmt.Fprintf(&b, "func (a *ActionsClient) %s(ctx context.Context, input %s, opts ...ActionOption) (*ActionResult, error) {\n", methodName, inputType)
 		fmt.Fprintf(&b, "\tvar cfg actionCallConfig\n")
 		fmt.Fprintf(&b, "\tfor _, opt := range opts {\n\t\tif opt != nil {\n\t\t\topt(&cfg)\n\t\t}\n\t}\n")
-		fmt.Fprintf(&b, "\treqPath := fmt.Sprintf(\"/api/v1/ontology/%%s/actions/%%s/execute\", url.PathEscape(Namespace), url.PathEscape(%q))\n", act.ID)
+		fmt.Fprintf(&b, "\treqPath := fmt.Sprintf(\"%%s/actions/%%s/execute\", a.client.ontologyBasePath(), url.PathEscape(%q))\n", act.ID)
 		fmt.Fprintf(&b, "\tstatus, raw, err := a.client.doJSON(ctx, http.MethodPost, reqPath, map[string]any{\n")
-		fmt.Fprintf(&b, "\t\t\"params\":  input,\n")
-		fmt.Fprintf(&b, "\t\t\"dry_run\": cfg.dryRun,\n")
+		fmt.Fprintf(&b, "\t\t\"parameters\": input,\n")
+		fmt.Fprintf(&b, "\t\t\"dry_run\":    cfg.dryRun,\n")
 		fmt.Fprintf(&b, "\t})\n")
 		fmt.Fprintf(&b, "\tif err != nil {\n\t\treturn nil, err\n\t}\n")
 		fmt.Fprintf(&b, "\tvar res ActionResult\n")
 		fmt.Fprintf(&b, "\tif err := json.Unmarshal(raw, &res); err != nil {\n\t\treturn nil, fmt.Errorf(\"decode action result: %%w\", err)\n\t}\n")
 		fmt.Fprintf(&b, "\tif res.Status == \"\" {\n")
-		fmt.Fprintf(&b, "\t\tif status == http.StatusAccepted {\n\t\t\tres.Status = \"pending_approval\"\n\t\t} else {\n\t\t\tres.Status = \"committed\"\n\t\t}\n")
+		fmt.Fprintf(&b, "\t\tswitch {\n\t\tcase status == http.StatusAccepted:\n\t\t\tres.Status = \"pending_approval\"\n\t\tcase cfg.dryRun:\n\t\t\tres.Status = \"dry_run\"\n\t\tdefault:\n\t\t\tres.Status = \"succeeded\"\n\t\t}\n")
 		fmt.Fprintf(&b, "\t}\n")
 		fmt.Fprintf(&b, "\treturn &res, nil\n")
 		fmt.Fprintf(&b, "}\n\n")

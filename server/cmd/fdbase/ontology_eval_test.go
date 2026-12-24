@@ -184,15 +184,15 @@ func TestCLIOntology_ValidatePlanApplyCodegen(t *testing.T) {
 		t.Fatalf("unexpected local plan output: %s", out.String())
 	}
 
-	// 4. server plan & apply
+	// 4. server plan (POST) & apply (PUT) on canonical space-scoped Sub-B routes
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/v1/ontology/plan":
-			_ = json.NewEncoder(w).Encode(map[string]any{"status": "planned", "namespace": "trade_cli"})
-		case "/api/v1/ontology/apply":
-			_ = json.NewEncoder(w).Encode(map[string]any{"status": "applied", "namespace": "trade_cli", "revision": 2})
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/ontology/spaces/trade-hq/schemas/plan":
+			_ = json.NewEncoder(w).Encode(map[string]any{"diff": map[string]any{"namespace": "trade_cli"}, "status": "planned"})
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/ontology/spaces/trade-hq/schemas":
+			_ = json.NewEncoder(w).Encode(map[string]any{"record": map[string]any{"namespace": "trade_cli", "version": 2}, "status": "applied"})
 		default:
-			w.WriteHeader(http.StatusNotFound)
+			w.WriteHeader(http.StatusMethodNotAllowed)
 		}
 	}))
 	defer srv.Close()

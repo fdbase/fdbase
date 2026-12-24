@@ -249,16 +249,22 @@ func cmdOntologyPlan(ctx context.Context, env cliEnv, opts cliOptions, args []st
 	}
 
 	payload, err := json.Marshal(map[string]any{
-		"space_slug": strings.TrimSpace(*spaceFlag),
-		"namespace":  incomingSchema.Namespace,
-		"schema":     incomingSchema,
-		"raw_yaml":   string(rawIncoming),
+		"schema": incomingSchema,
+		"raw":    string(rawIncoming),
 	})
 	if err != nil {
 		writeErrJSON(env.stderr, err.Error())
 		return ExitServerError
 	}
-	targetURL := opts.gatewayURL + "/api/v1/ontology/plan"
+	spaceSlug := strings.TrimSpace(*spaceFlag)
+	if spaceSlug == "" {
+		spaceSlug = strings.TrimSpace(env.getenv("FDBASE_SPACE"))
+	}
+	if spaceSlug == "" {
+		writeErrJSON(env.stderr, "usage: fdbase ontology plan <file> --space <slug> [--server <url>] (or use --local/--current for offline diff)")
+		return ExitBadArgs
+	}
+	targetURL := opts.gatewayURL + "/api/v1/ontology/spaces/" + urlPathEscapeSegment(spaceSlug) + "/schemas/plan"
 	return doGatewayFormatted(ctx, env, opts, "json", http.MethodPost, targetURL, payload, nil)
 }
 
@@ -315,22 +321,33 @@ func cmdOntologyApply(ctx context.Context, env cliEnv, opts cliOptions, args []s
 	}
 
 	payload, err := json.Marshal(map[string]any{
-		"space_slug": strings.TrimSpace(*spaceFlag),
-		"namespace":  incomingSchema.Namespace,
-		"schema":     incomingSchema,
-		"raw_yaml":   string(rawIncoming),
-		"dry_run":    *dryRunFlag,
+		"schema": incomingSchema,
+		"raw":    string(rawIncoming),
 	})
 	if err != nil {
 		writeErrJSON(env.stderr, err.Error())
 		return ExitServerError
 	}
-
-	endpoint := "/api/v1/ontology/apply"
-	if *dryRunFlag {
-		endpoint = "/api/v1/ontology/plan"
+	spaceSlug := strings.TrimSpace(*spaceFlag)
+	if spaceSlug == "" {
+		spaceSlug = strings.TrimSpace(env.getenv("FDBASE_SPACE"))
 	}
-	return doGatewayFormatted(ctx, env, opts, "json", http.MethodPost, opts.gatewayURL+endpoint, payload, nil)
+	if spaceSlug == "" {
+		writeErrJSON(env.stderr, "usage: fdbase ontology apply <file> --space <slug> [--server <url>] [--dry-run]")
+		return ExitBadArgs
+	}
+
+	method := http.MethodPut
+	endpoint := "/api/v1/ontology/spaces/" + urlPathEscapeSegment(spaceSlug) + "/schemas"
+	if *dryRunFlag {
+		method = http.MethodPost
+		endpoint += "/plan"
+	}
+	return doGatewayFormatted(ctx, env, opts, "json", method, opts.gatewayURL+endpoint, payload, nil)
+}
+
+func urlPathEscapeSegment(seg string) string {
+	return strings.NewReplacer("/", "%2F", "?", "%3F", "#", "%23", " ", "%20").Replace(seg)
 }
 
 func cmdOntologyCodegen(env cliEnv, opts cliOptions, args []string) int {
