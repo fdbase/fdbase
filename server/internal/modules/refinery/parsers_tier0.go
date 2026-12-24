@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -148,24 +149,26 @@ func extractDOCXIR(ctx context.Context, req ParseRequest, profileHash string) (*
 			PageCount:   1,
 		},
 		Pages:  []IRPage{},
-		Blocks: []IRBlock{},
+		Blocks: make([]IRBlock, 0, 32),
 	}
 
 	dec := xml.NewDecoder(bytes.NewReader(xmlBytes))
 	var (
-		headingStack []string
-		blockSeq     int
-		inTable      bool
-		tableRows    [][]string
-		inRow        bool
-		curRow       []string
-		inCell       bool
-		curCell      strings.Builder
-		inPara       bool
-		curPara      strings.Builder
-		curParaStyle string
-		inText       bool
-		totalChars   int
+		headingStack    []string
+		curHeadingPath  string
+		blockSeq        int
+		inTable         bool
+		tableRows       [][]string
+		inRow           bool
+		curRow          []string
+		inCell          bool
+		curCell         strings.Builder
+		curCellEndSpace bool
+		inPara          bool
+		curPara         strings.Builder
+		curParaStyle    string
+		inText          bool
+		totalChars      int
 	)
 
 	addBlock := func(bType, md string) {
@@ -175,9 +178,9 @@ func extractDOCXIR(ctx context.Context, req ParseRequest, profileHash string) (*
 		}
 		blockSeq++
 		ir.Blocks = append(ir.Blocks, IRBlock{
-			ID:          fmt.Sprintf("b%04d", blockSeq),
+			ID:          formatBlockID(blockSeq),
 			Type:        bType,
-			HeadingPath: strings.Join(headingStack, " > "),
+			HeadingPath: curHeadingPath,
 			Markdown:    md,
 			Anchor:      AnchorMeta{RelPath: req.RelPath},
 		})
@@ -208,6 +211,7 @@ func extractDOCXIR(ctx context.Context, req ParseRequest, profileHash string) (*
 				if inRow {
 					inCell = true
 					curCell.Reset()
+					curCellEndSpace = false
 				}
 			case "p":
 				inPara = true
@@ -225,22 +229,25 @@ func extractDOCXIR(ctx context.Context, req ParseRequest, profileHash string) (*
 				inText = true
 			case "tab":
 				if inCell {
-					curCell.WriteString(" ")
+					curCell.WriteByte(' ')
+					curCellEndSpace = true
 				} else if inPara {
-					curPara.WriteString("\t")
+					curPara.WriteByte('\t')
 				}
 			case "br", "cr":
 				if inCell {
-					curCell.WriteString(" ")
+					curCell.WriteByte(' ')
+					curCellEndSpace = true
 				} else if inPara {
-					curPara.WriteString("\n")
+					curPara.WriteByte('\n')
 				}
 			}
 
 		case xml.CharData:
-			if inText {
+			if inText && len(t) > 0 {
 				if inCell {
 					curCell.Write(t)
+					curCellEndSpace = t[len(t)-1] == ' '
 				} else if inPara {
 					curPara.Write(t)
 				}
@@ -252,8 +259,9 @@ func extractDOCXIR(ctx context.Context, req ParseRequest, profileHash string) (*
 				inText = false
 			case "p":
 				if inCell {
-					if curCell.Len() > 0 && !strings.HasSuffix(curCell.String(), " ") {
-						curCell.WriteString(" ")
+					if curCell.Len() > 0 && !curCellEndSpace {
+						curCell.WriteByte(' ')
+						curCellEndSpace = true
 					}
 				} else if inPara {
 					text := strings.TrimSpace(curPara.String())
@@ -263,7 +271,8 @@ func extractDOCXIR(ctx context.Context, req ParseRequest, profileHash string) (*
 								headingStack = headingStack[:lvl-1]
 							}
 							headingStack = append(headingStack, text)
-							addBlock(BlockTypeHeading, strings.Repeat("#", lvl)+" "+text)
+							curHeadingPath = strings.Join(headingStack, " > ")
+							addBlock(BlockTypeHeading, headingPrefix(lvl)+text)
 						} else {
 							addBlock(BlockTypeParagraph, text)
 						}
@@ -276,6 +285,7 @@ func extractDOCXIR(ctx context.Context, req ParseRequest, profileHash string) (*
 				if inRow && inCell {
 					curRow = append(curRow, strings.TrimSpace(curCell.String()))
 					curCell.Reset()
+					curCellEndSpace = false
 					inCell = false
 				}
 			case "tr":
@@ -326,10 +336,43 @@ func docxStyleHeadingLevel(style string) int {
 	return 0
 }
 
-var (
-	rePPTXSlide = regexp.MustCompile(`^ppt/slides/slide(\d+)\.xml$`)
-	rePPTXNotes = regexp.MustCompile(`^ppt/notesSlides/notesSlide(\d+)\.xml$`)
-)
+func headingPrefix(lvl int) string {
+	switch lvl {
+	case 1:
+		return "# "
+	case 2:
+		return "## "
+	case 3:
+		return "### "
+	case 4:
+		return "#### "
+	case 5:
+		return "##### "
+	case 6:
+		return "###### "
+	default:
+		return strings.Repeat("#", lvl) + " "
+	}
+}
+
+func parsePPTXNumberedXML(name, prefix, suffix string) (int, bool) {
+	if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, suffix) {
+		return 0, false
+	}
+	numStr := name[len(prefix) : len(name)-len(suffix)]
+	if numStr == "" {
+		return 0, false
+	}
+	n := 0
+	for i := 0; i < len(numStr); i++ {
+		c := numStr[i]
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n, true
+}
 
 // extractPPTXIR parses a .pptx presentation using pure Go stdlib (archive/zip + encoding/xml)
 // with zip-bomb guards, extracting slide text, tables, and speaker notes with slide anchors.
@@ -350,14 +393,10 @@ func extractPPTXIR(ctx context.Context, req ParseRequest, profileHash string) (*
 	notesByNum := make(map[int]*zip.File)
 
 	for _, f := range zr.File {
-		if m := rePPTXSlide.FindStringSubmatch(f.Name); len(m) == 2 {
-			if n, convErr := strconv.Atoi(m[1]); convErr == nil {
-				slides = append(slides, slideEntry{num: n, file: f})
-			}
-		} else if m := rePPTXNotes.FindStringSubmatch(f.Name); len(m) == 2 {
-			if n, convErr := strconv.Atoi(m[1]); convErr == nil {
-				notesByNum[n] = f
-			}
+		if n, ok := parsePPTXNumberedXML(f.Name, "ppt/slides/slide", ".xml"); ok {
+			slides = append(slides, slideEntry{num: n, file: f})
+		} else if n, ok := parsePPTXNumberedXML(f.Name, "ppt/notesSlides/notesSlide", ".xml"); ok {
+			notesByNum[n] = f
 		}
 	}
 	sort.Slice(slides, func(i, j int) bool { return slides[i].num < slides[j].num })
@@ -477,15 +516,16 @@ func extractPPTXIR(ctx context.Context, req ParseRequest, profileHash string) (*
 func extractDrawingMLContent(xmlBytes []byte) (paragraphs []string, tables [][][]string) {
 	dec := xml.NewDecoder(bytes.NewReader(xmlBytes))
 	var (
-		inTable bool
-		curTbl  [][]string
-		inRow   bool
-		curRow  []string
-		inCell  bool
-		curCell strings.Builder
-		inPara  bool
-		curPara strings.Builder
-		inText  bool
+		inTable         bool
+		curTbl          [][]string
+		inRow           bool
+		curRow          []string
+		inCell          bool
+		curCell         strings.Builder
+		curCellEndSpace bool
+		inPara          bool
+		curPara         strings.Builder
+		inText          bool
 	)
 	for {
 		tok, err := dec.Token()
@@ -507,6 +547,7 @@ func extractDrawingMLContent(xmlBytes []byte) (paragraphs []string, tables [][][
 				if inRow {
 					inCell = true
 					curCell.Reset()
+					curCellEndSpace = false
 				}
 			case "p":
 				inPara = true
@@ -515,15 +556,17 @@ func extractDrawingMLContent(xmlBytes []byte) (paragraphs []string, tables [][][
 				inText = true
 			case "br":
 				if inCell {
-					curCell.WriteString(" ")
+					curCell.WriteByte(' ')
+					curCellEndSpace = true
 				} else if inPara {
-					curPara.WriteString("\n")
+					curPara.WriteByte('\n')
 				}
 			}
 		case xml.CharData:
-			if inText {
+			if inText && len(t) > 0 {
 				if inCell {
 					curCell.Write(t)
+					curCellEndSpace = t[len(t)-1] == ' '
 				} else if inPara {
 					curPara.Write(t)
 				}
@@ -534,8 +577,9 @@ func extractDrawingMLContent(xmlBytes []byte) (paragraphs []string, tables [][][
 				inText = false
 			case "p":
 				if inCell {
-					if curCell.Len() > 0 && !strings.HasSuffix(curCell.String(), " ") {
-						curCell.WriteString(" ")
+					if curCell.Len() > 0 && !curCellEndSpace {
+						curCell.WriteByte(' ')
+						curCellEndSpace = true
 					}
 				} else if inPara {
 					if s := strings.TrimSpace(curPara.String()); s != "" {
@@ -548,6 +592,7 @@ func extractDrawingMLContent(xmlBytes []byte) (paragraphs []string, tables [][][
 				if inRow && inCell {
 					curRow = append(curRow, strings.TrimSpace(curCell.String()))
 					curCell.Reset()
+					curCellEndSpace = false
 					inCell = false
 				}
 			case "tr":
@@ -572,22 +617,30 @@ func extractDrawingMLContent(xmlBytes []byte) (paragraphs []string, tables [][][
 	return paragraphs, tables
 }
 
+var htmlConverterPool = sync.Pool{
+	New: func() any {
+		conv := converter.NewConverter(
+			converter.WithPlugins(
+				base.NewBasePlugin(),
+				commonmark.NewCommonmarkPlugin(),
+				table.NewTablePlugin(),
+			),
+		)
+		conv.Register.TagType("svg", converter.TagTypeRemove, converter.PriorityStandard)
+		return conv
+	},
+}
+
 // extractHTMLToMarkdown converts raw HTML into clean CommonMark + GFM table Markdown
 // using github.com/JohannesKaufmann/html-to-markdown/v2 (real HTML5 DOM parser).
 func extractHTMLToMarkdown(raw string) string {
 	if strings.TrimSpace(raw) == "" {
 		return ""
 	}
-	conv := converter.NewConverter(
-		converter.WithPlugins(
-			base.NewBasePlugin(),
-			commonmark.NewCommonmarkPlugin(),
-			table.NewTablePlugin(),
-		),
-	)
-	conv.Register.TagType("svg", converter.TagTypeRemove, converter.PriorityStandard)
-
-	if md, err := conv.ConvertString(raw); err == nil {
+	conv := htmlConverterPool.Get().(*converter.Converter)
+	md, err := conv.ConvertString(raw)
+	htmlConverterPool.Put(conv)
+	if err == nil {
 		return strings.TrimSpace(md)
 	}
 	if md, err := htmltomarkdown.ConvertString(raw); err == nil {
@@ -723,14 +776,15 @@ func extractEMLBodyParts(contentType, transferEnc string, body io.Reader) (plain
 func decodeTransferEncoding(raw []byte, enc string) string {
 	switch strings.ToLower(strings.TrimSpace(enc)) {
 	case "base64":
-		cleaned := strings.Map(func(r rune) rune {
-			if r == '\r' || r == '\n' || r == ' ' || r == '\t' {
-				return -1
+		cleaned := make([]byte, 0, len(raw))
+		for _, b := range raw {
+			if b != '\r' && b != '\n' && b != ' ' && b != '\t' {
+				cleaned = append(cleaned, b)
 			}
-			return r
-		}, string(raw))
-		if decoded, err := base64.StdEncoding.DecodeString(cleaned); err == nil {
-			return string(decoded)
+		}
+		dst := make([]byte, base64.StdEncoding.DecodedLen(len(cleaned)))
+		if n, err := base64.StdEncoding.Decode(dst, cleaned); err == nil {
+			return string(dst[:n])
 		}
 	case "quoted-printable":
 		if decoded, err := io.ReadAll(quotedprintable.NewReader(bytes.NewReader(raw))); err == nil {
@@ -945,24 +999,44 @@ func extractPDFPageTextSafe(reader *pdf.Reader, pageNo int) (text string, err er
 // CID fonts lack ToUnicode CMaps in pure-Go PDF extraction), or low readable character density.
 func detectPDFTextGarbledOrUnreadable(text string) (garbled bool, badRatio, readableRatio float64) {
 	var nonSpace, bad, meaningful int
-	for _, r := range text {
+	for i := 0; i < len(text); {
+		b := text[i]
+		if b < utf8.RuneSelf {
+			i++
+			switch b {
+			case ' ', '\t', '\n', '\r', '\v', '\f':
+				continue
+			}
+			nonSpace++
+			if b >= 0x21 && b <= 0x7E {
+				meaningful++
+			} else {
+				// ASCII control byte (<0x20 excluding \n,\r,\t handled above) or 0x7F.
+				bad++
+			}
+			continue
+		}
+
+		r, sz := utf8.DecodeRuneInString(text[i:])
+		i += sz
 		if unicode.IsSpace(r) {
 			continue
 		}
 		nonSpace++
 
 		isPUA := (r >= 0xE000 && r <= 0xF8FF) || (r >= 0xF0000 && r <= 0xFFFFD) || (r >= 0x100000 && r <= 0x10FFFD)
-		isControl := (r < 0x20 && r != '\n' && r != '\r' && r != '\t') || (r >= 0x7F && r <= 0x9F)
+		isControl := r >= 0x7F && r <= 0x9F
 		isMojibakeBlock := r >= 0x0080 && r <= 0x00BF
 		if r == utf8.RuneError || isPUA || isControl || isMojibakeBlock {
 			bad++
 			continue
 		}
 
-		isASCIIPrintable := r >= 0x21 && r <= 0x7E
-		isCJK := unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul) ||
-			(r >= 0x3000 && r <= 0x303F) || (r >= 0xFF00 && r <= 0xFFEF)
-		if isASCIIPrintable || isCJK || unicode.IsLetter(r) || unicode.IsDigit(r) {
+		isCJK := (r >= 0x4E00 && r <= 0x9FFF) ||
+			(r >= 0x3000 && r <= 0x30FF) ||
+			(r >= 0xFF00 && r <= 0xFFEF) ||
+			unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul)
+		if isCJK || unicode.IsLetter(r) || unicode.IsDigit(r) {
 			meaningful++
 		}
 	}
@@ -980,21 +1054,22 @@ func renderRowsToMarkdownTable(rows [][]string) string {
 		return ""
 	}
 	width := 0
+	estBytes := 0
 	for _, r := range rows {
 		if len(r) > width {
 			width = len(r)
+		}
+		for _, c := range r {
+			estBytes += len(c) + 4
 		}
 	}
 	if width == 0 {
 		return ""
 	}
 	var sb strings.Builder
+	sb.Grow(estBytes + width*6 + 8)
 	writeMarkdownTableRow(&sb, rows[0], width)
-	sep := make([]string, width)
-	for i := range sep {
-		sep[i] = "---"
-	}
-	writeMarkdownTableRow(&sb, sep, width)
+	writeMarkdownTableSeparator(&sb, width)
 	for _, r := range rows[1:] {
 		writeMarkdownTableRow(&sb, r, width)
 	}
@@ -1002,5 +1077,20 @@ func renderRowsToMarkdownTable(rows [][]string) string {
 }
 
 func collapseInlineWhitespace(s string) string {
-	return strings.Join(strings.Fields(s), " ")
+	var sb strings.Builder
+	inSpace := false
+	wrote := false
+	for _, r := range s {
+		if unicode.IsSpace(r) {
+			inSpace = true
+			continue
+		}
+		if inSpace && wrote {
+			sb.WriteByte(' ')
+		}
+		sb.WriteRune(r)
+		inSpace = false
+		wrote = true
+	}
+	return sb.String()
 }

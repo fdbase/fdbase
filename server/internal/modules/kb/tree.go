@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"path"
-	"sort"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -16,10 +18,44 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 )
 
+var likePrefixReplacer = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
 // normalizeParentPath normalizes a directory path for tree listing:
 // "" or "." or "/" -> "", "a/b/" -> "a/b".
 func normalizeParentPath(raw string) (string, error) {
-	trimmed := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
+	// Zero-allocation fast path for clean relative ASCII/UTF-8 paths without backslashes,
+	// control characters, duplicate slashes, dot segments, or reserved internal prefixes.
+	start, end := 0, len(raw)
+	for start < end && isASCIIWhitespace(raw[start]) {
+		start++
+	}
+	for end > start && isASCIIWhitespace(raw[end-1]) {
+		end--
+	}
+	s := raw[start:end]
+	if s == "" {
+		return "", nil
+	}
+	// If leading/trailing byte is non-ASCII, fall back so unicode.IsSpace trimming stays exact.
+	if s[0] < utf8.RuneSelf && s[len(s)-1] < utf8.RuneSelf {
+		if s[len(s)-1] == '/' {
+			s = s[:len(s)-1]
+		}
+		if s == "" || s == "." {
+			return "", nil
+		}
+		if s[0] != '/' && isCleanRelPathFast(s) {
+			return s, nil
+		}
+	}
+
+	var replaced string
+	if strings.IndexByte(raw, '\\') >= 0 {
+		replaced = strings.ReplaceAll(raw, "\\", "/")
+	} else {
+		replaced = raw
+	}
+	trimmed := strings.TrimSpace(replaced)
 	trimmed = strings.TrimSuffix(trimmed, "/")
 	if trimmed == "" || trimmed == "." {
 		return "", nil
@@ -34,6 +70,38 @@ func normalizeParentPath(raw string) (string, error) {
 	return clean, nil
 }
 
+func isASCIIWhitespace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\v' || b == '\f'
+}
+
+// isCleanRelPathFast returns true iff s requires zero normalization by sanitizeRelPath/path.Clean
+// and contains no forbidden bytes, dot segments, or reserved path segments.
+func isCleanRelPathFast(s string) bool {
+	if s == "" || s[0] == '/' || s[len(s)-1] == '/' {
+		return false
+	}
+	segStart := 0
+	for i := 0; i <= len(s); i++ {
+		if i < len(s) {
+			b := s[i]
+			if b == 0 || b == '\\' {
+				return false
+			}
+			if b != '/' {
+				continue
+			}
+		}
+		seg := s[segStart:i]
+		if seg == "" || seg == "." || seg == ".." ||
+			seg == trashDirName || seg == versionsDirName ||
+			strings.HasPrefix(seg, ".fdbase-tmp-") {
+			return false
+		}
+		segStart = i + 1
+	}
+	return true
+}
+
 func parentOfRelPath(relPath string) string {
 	idx := strings.LastIndexByte(relPath, '/')
 	if idx < 0 {
@@ -43,20 +111,27 @@ func parentOfRelPath(relPath string) string {
 }
 
 func ancestorPaths(relPath string) []string {
-	parts := strings.Split(relPath, "/")
-	if len(parts) <= 1 {
+	slashes := strings.Count(relPath, "/")
+	if slashes == 0 {
 		return nil
 	}
-	out := make([]string, 0, len(parts)-1)
-	for i := 1; i < len(parts); i++ {
-		out = append(out, strings.Join(parts[:i], "/"))
+	out := make([]string, 0, slashes)
+	for i := 0; i < len(relPath); i++ {
+		if relPath[i] == '/' {
+			out = append(out, relPath[:i])
+		}
 	}
 	return out
 }
 
 func escapeLikePrefix(p string) string {
-	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
-	return r.Replace(p)
+	for i := 0; i < len(p); i++ {
+		switch p[i] {
+		case '\\', '%', '_':
+			return likePrefixReplacer.Replace(p)
+		}
+	}
+	return p
 }
 
 func ensureAncestorFoldersTx(ctx context.Context, tx pgx.Tx, spaceID, relPath string) error {
@@ -247,12 +322,8 @@ func (s *VFSService) hasCloudAssetColumns(ctx context.Context) bool {
 	return hasAll
 }
 
-func buildDirectTreeBatchSQL(hasCloudCols bool) string {
-	cloudColsSelect := "'' AS storage_id, '' AS sync_state, '' AS cache_state"
-	if hasCloudCols {
-		cloudColsSelect = "COALESCE(sf.storage_id::text, '') AS storage_id, COALESCE(sf.sync_state, '') AS sync_state, COALESCE(sf.cache_state, '') AS cache_state"
-	}
-	return fmt.Sprintf(`
+const (
+	directTreeBatchSQLNoCloud = `
 		SELECT 'folder' AS kind, id::text, rel_path, parent_path, 0::bigint AS size_bytes,
 		       '' AS mime_type, pinned, '' AS refinery_tier, '' AS refinery_status,
 		       '' AS refinery_engine, '' AS refinery_error, 0 AS chunks_count,
@@ -263,13 +334,47 @@ func buildDirectTreeBatchSQL(hasCloudCols bool) string {
 		SELECT 'file' AS kind, sf.id::text, sf.rel_path, sf.parent_path, sf.size_bytes,
 		       COALESCE(sf.mime_type, ''), sf.pinned, sf.refinery_tier, sf.refinery_status,
 		       COALESCE(sf.refinery_engine, ''), COALESCE(sf.refinery_error, ''), sf.chunks_count,
-		       %s, sf.updated_at
+		       '' AS storage_id, '' AS sync_state, '' AS cache_state, sf.updated_at
 		FROM space_files sf
 		WHERE sf.space_id = $1::uuid AND sf.parent_path = ANY($2::text[]) AND sf.deleted_at IS NULL
-	`, cloudColsSelect)
+	`
+	directTreeBatchSQLWithCloud = `
+		SELECT 'folder' AS kind, id::text, rel_path, parent_path, 0::bigint AS size_bytes,
+		       '' AS mime_type, pinned, '' AS refinery_tier, '' AS refinery_status,
+		       '' AS refinery_engine, '' AS refinery_error, 0 AS chunks_count,
+		       '' AS storage_id, '' AS sync_state, '' AS cache_state, updated_at
+		FROM space_folders
+		WHERE space_id = $1::uuid AND parent_path = ANY($2::text[]) AND deleted_at IS NULL
+		UNION ALL
+		SELECT 'file' AS kind, sf.id::text, sf.rel_path, sf.parent_path, sf.size_bytes,
+		       COALESCE(sf.mime_type, ''), sf.pinned, sf.refinery_tier, sf.refinery_status,
+		       COALESCE(sf.refinery_engine, ''), COALESCE(sf.refinery_error, ''), sf.chunks_count,
+		       COALESCE(sf.storage_id::text, '') AS storage_id, COALESCE(sf.sync_state, '') AS sync_state, COALESCE(sf.cache_state, '') AS cache_state, sf.updated_at
+		FROM space_files sf
+		WHERE sf.space_id = $1::uuid AND sf.parent_path = ANY($2::text[]) AND sf.deleted_at IS NULL
+	`
+)
+
+func buildDirectTreeBatchSQL(hasCloudCols bool) string {
+	if hasCloudCols {
+		return directTreeBatchSQLWithCloud
+	}
+	return directTreeBatchSQLNoCloud
 }
 
+var (
+	implicitAndCountsBatchSQLNoCloud   = formatImplicitAndCountsBatchSQL(false)
+	implicitAndCountsBatchSQLWithCloud = formatImplicitAndCountsBatchSQL(true)
+)
+
 func buildImplicitAndCountsBatchSQL(hasCloudCols bool) string {
+	if hasCloudCols {
+		return implicitAndCountsBatchSQLWithCloud
+	}
+	return implicitAndCountsBatchSQLNoCloud
+}
+
+func formatImplicitAndCountsBatchSQL(hasCloudCols bool) string {
 	isCloudExpr := "FALSE"
 	syncErrExpr := ""
 	if hasCloudCols {
@@ -1624,12 +1729,58 @@ func (s *VFSService) publishEntryMovedEvent(ctx context.Context, space spaceReco
 	})
 }
 
-func sortTreeEntries(entries []TreeEntry) {
-	sort.Slice(entries, func(i, j int) bool {
-		if entries[i].IsDir != entries[j].IsDir {
-			return entries[i].IsDir
+func compareLowerCase(a, b string) int {
+	i, j := 0, 0
+	for i < len(a) && j < len(b) {
+		ba, bb := a[i], b[j]
+		if ba < utf8.RuneSelf && bb < utf8.RuneSelf {
+			if ba >= 'A' && ba <= 'Z' {
+				ba += 'a' - 'A'
+			}
+			if bb >= 'A' && bb <= 'Z' {
+				bb += 'a' - 'A'
+			}
+			if ba != bb {
+				if ba < bb {
+					return -1
+				}
+				return 1
+			}
+			i++
+			j++
+			continue
 		}
-		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
+		ra, sa := utf8.DecodeRuneInString(a[i:])
+		rb, sb := utf8.DecodeRuneInString(b[j:])
+		la := unicode.ToLower(ra)
+		lb := unicode.ToLower(rb)
+		if la != lb {
+			if la < lb {
+				return -1
+			}
+			return 1
+		}
+		i += sa
+		j += sb
+	}
+	if i < len(a) {
+		return 1
+	}
+	if j < len(b) {
+		return -1
+	}
+	return 0
+}
+
+func sortTreeEntries(entries []TreeEntry) {
+	slices.SortFunc(entries, func(a, b TreeEntry) int {
+		if a.IsDir != b.IsDir {
+			if a.IsDir {
+				return -1
+			}
+			return 1
+		}
+		return compareLowerCase(a.Name, b.Name)
 	})
 }
 
