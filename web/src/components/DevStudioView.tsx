@@ -48,7 +48,6 @@ import { useOpsT } from "@/lib/api-ops";
 import { apiWorkflowsStudio, type AppReleaseItem } from "@/lib/api-workflows-studio";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
-import type { TranslationKey } from "@/lib/locales/zh-CN";
 import type { FdbNavigateHandler } from "@/lib/navigation";
 import type {
   ComputeNodeItem,
@@ -61,11 +60,20 @@ import type {
 } from "@/types";
 
 import type { WorkbenchMode } from "./DevStudioL2L3Drawer";
-import { ErpComputeTab } from "./dev-studio/ErpComputeTab";
+import {
+  EXTENSIONS_TABS,
+  STUDIO_TAB_ORDER,
+  TAB_REQUIRED_SLICES,
+  type StudioScope,
+  type StudioSlice,
+  type StudioTab,
+  appKindLabelKey,
+  extractL1DocFromApp,
+  nextSemver,
+  resolveScopeForTab,
+} from "./dev-studio/devstudio-view-helpers";
 import type { ToneBlocksDocument } from "./dev-studio/L1BlockComposer";
 import { PluginCenterTab } from "./dev-studio/PluginCenterTab";
-import { SkillsMcpTab } from "./dev-studio/SkillsMcpTab";
-import { SqpkgTab } from "./dev-studio/SqpkgTab";
 
 const LazyDevStudioL2L3Drawer = lazy(() =>
   import("./DevStudioL2L3Drawer").then((mod) => ({ default: mod.DevStudioL2L3Drawer })),
@@ -82,6 +90,15 @@ const LazyApiMcpPlaygroundTab = lazy(() =>
 const LazyWebhooksTab = lazy(() =>
   import("./dev-studio/WebhooksTab").then((mod) => ({ default: mod.WebhooksTab })),
 );
+const LazySkillsMcpTab = lazy(() =>
+  import("./dev-studio/SkillsMcpTab").then((mod) => ({ default: mod.SkillsMcpTab })),
+);
+const LazyErpComputeTab = lazy(() =>
+  import("./dev-studio/ErpComputeTab").then((mod) => ({ default: mod.ErpComputeTab })),
+);
+const LazySqpkgTab = lazy(() =>
+  import("./dev-studio/SqpkgTab").then((mod) => ({ default: mod.SqpkgTab })),
+);
 
 export interface DevStudioViewProps {
   spaces: SpaceSummary[];
@@ -90,95 +107,6 @@ export interface DevStudioViewProps {
   onWorkspaceChanged?: () => void;
   onNavigateUri?: FdbNavigateHandler;
   initialTargetId?: string;
-}
-
-type StudioTab =
-  | "access"
-  | "playground"
-  | "webhooks"
-  | "plugins"
-  | "apps"
-  | "skills_mcp"
-  | "erp_compute"
-  | "sqpkg";
-
-function nextSemver(current?: string): string {
-  const clean = (current || "v1.0.0").trim();
-  const match = clean.match(/^v?(\d+)\.(\d+)\.(\d+)$/);
-  if (!match) return "v1.1.0";
-  const prefix = clean.startsWith("v") ? "v" : "";
-  return `${prefix}${match[1]}.${Number(match[2]) + 1}.0`;
-}
-
-function appKindLabelKey(kind: DevAppKind): TranslationKey {
-  switch (kind) {
-    case "static_microapp":
-      return "devStudio.apps.kind.static_microapp";
-    case "container":
-    case "container_fullstack":
-      return "devStudio.apps.kind.container";
-    case "first_party":
-      return "devStudio.apps.kind.first_party";
-    default:
-      return "devStudio.apps.kind.view_app";
-  }
-}
-
-function extractL1DocFromApp(app: DevAppItem): ToneBlocksDocument {
-  const releases = Array.isArray(app.releases)
-    ? (app.releases as Array<{
-        version?: string;
-        artifact_payload?: Record<string, unknown>;
-      }>)
-    : [];
-  const activeVer =
-    (app as DevAppItem & { active_release_version?: string }).active_release_version ||
-    app.current_version ||
-    "";
-  const activeRelease =
-    (activeVer ? releases.find((r) => r.version === activeVer) : undefined) ??
-    releases[releases.length - 1];
-
-  const candidates: unknown[] = [
-    activeRelease?.artifact_payload?.manifest_json,
-    app.manifest_json,
-    app.manifest_json?.tone_blocks,
-  ];
-  for (const cand of candidates) {
-    if (cand && typeof cand === "object" && !Array.isArray(cand)) {
-      const obj = cand as Record<string, unknown>;
-      if (Array.isArray(obj.blocks)) {
-        return {
-          schemaVersion: typeof obj.schemaVersion === "string" ? obj.schemaVersion : "1.0",
-          title: typeof obj.title === "string" && obj.title.trim() ? obj.title : app.name,
-          blocks: obj.blocks as ToneBlocksDocument["blocks"],
-        };
-      }
-    }
-  }
-  return {
-    schemaVersion: "1.0",
-    title: app.name,
-    blocks: [],
-  };
-}
-
-type StudioScope = "extensions" | "developer";
-
-const EXTENSIONS_TABS: ReadonlyArray<StudioTab> = ["plugins", "skills_mcp"];
-const DEVELOPER_TABS: ReadonlyArray<StudioTab> = [
-  "apps",
-  "access",
-  "playground",
-  "webhooks",
-  "erp_compute",
-  "sqpkg",
-];
-
-const STUDIO_TAB_ORDER: ReadonlyArray<StudioTab> = [...EXTENSIONS_TABS, ...DEVELOPER_TABS];
-
-function resolveScopeForTab(t: StudioTab): StudioScope {
-  return EXTENSIONS_TABS.includes(t) ? "extensions" : "developer";
 }
 
 export function DevStudioView({
@@ -229,11 +157,14 @@ export function DevStudioView({
   const [dismissedTargetId, setDismissedTargetId] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
   const [drawerSyncTick, setDrawerSyncTick] = useState(0);
-  const [loadedTick, setLoadedTick] = useState(-1);
+  const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<{ summary: string; technicalDetail?: string } | null>(
     null,
   );
-  const loading = loadedTick !== refreshTick;
+  const loadedSlicesRef = useRef<{ tick: number; slices: Set<string> }>({
+    tick: -1,
+    slices: new Set(),
+  });
 
   // Data state
   const [apps, setApps] = useState<DevAppItem[]>([]);
@@ -293,42 +224,65 @@ export function DevStudioView({
   }, []);
 
   useEffect(() => {
+    const requiredSlices = TAB_REQUIRED_SLICES[tab] ?? [];
+    if (loadedSlicesRef.current.tick !== refreshTick) {
+      loadedSlicesRef.current = { tick: refreshTick, slices: new Set() };
+    }
+    const pending = requiredSlices.filter((s) => !loadedSlicesRef.current.slices.has(s));
+    if (pending.length === 0) {
+      setLoading(false);
+      return;
+    }
+
     let active = true;
-    const tick = refreshTick;
-    Promise.allSettled([
-      api.listApps(),
-      api.listSkills(),
-      api.listMCPServers(),
-      api.listERPConnectors(),
-      api.listComputeNodes(),
-    ])
-      .then(([appRes, skillRes, mcpRes, erpRes, nodeRes]) => {
+    setLoading(true);
+    const loaders: Record<StudioSlice, () => Promise<void>> = {
+      apps: async () => {
+        const val = await api.listApps();
+        if (active) setApps(val);
+      },
+      skills: async () => {
+        const val = await api.listSkills();
+        if (active) setSkills(val);
+      },
+      mcp: async () => {
+        const val = await api.listMCPServers();
+        if (active) setMcpServers(val);
+      },
+      erp: async () => {
+        const val = await api.listERPConnectors();
+        if (active) setErpConnectors(val);
+      },
+      nodes: async () => {
+        const val = await api.listComputeNodes();
+        if (active) setComputeNodes(val);
+      },
+    };
+
+    void Promise.allSettled(pending.map((s) => loaders[s]().then(() => s)))
+      .then((results) => {
         if (!active) return;
-        if (appRes.status === "fulfilled") setApps(appRes.value);
-        if (skillRes.status === "fulfilled") setSkills(skillRes.value);
-        if (mcpRes.status === "fulfilled") setMcpServers(mcpRes.value);
-        if (erpRes.status === "fulfilled") setErpConnectors(erpRes.value);
-        if (nodeRes.status === "fulfilled") setComputeNodes(nodeRes.value);
-        const firstRejected = [appRes, skillRes, mcpRes, erpRes, nodeRes].find(
+        for (const r of results) {
+          if (r.status === "fulfilled") loadedSlicesRef.current.slices.add(r.value);
+        }
+        const firstRejected = results.find(
           (r): r is PromiseRejectedResult => r.status === "rejected",
         );
         if (firstRejected) {
           const presented = formatHumanError(firstRejected.reason, tRef.current);
-          setLoadError({
-            summary: presented.message,
-            technicalDetail: presented.technicalDetail,
-          });
+          setLoadError({ summary: presented.message, technicalDetail: presented.technicalDetail });
         } else {
           setLoadError(null);
         }
       })
       .finally(() => {
-        if (active) setLoadedTick(tick);
+        if (active) setLoading(false);
       });
+
     return () => {
       active = false;
     };
-  }, [refreshTick]);
+  }, [refreshTick, tab]);
 
   const scopeOptions = useMemo<ReadonlyArray<ToneSegmentedOption<StudioScope>>>(
     () => [
@@ -568,6 +522,12 @@ export function DevStudioView({
     }
   }
 
+  const tabFallback = (
+    <div className="flex min-h-[160px] items-center justify-center">
+      <ToneSpinner size="sm" label={t("common.loading")} />
+    </div>
+  );
+
   return (
     <div className="min-w-0 max-w-full space-y-5">
       <TonePageHeader
@@ -668,39 +628,21 @@ export function DevStudioView({
       <ToneTransitionPanel activeKey={tab} direction={tabDirection}>
         {/* TAB: API Keys & PAT */}
         {tab === "access" && (
-          <Suspense
-            fallback={
-              <div className="flex min-h-[160px] items-center justify-center">
-                <ToneSpinner size="sm" label={t("common.loading")} />
-              </div>
-            }
-          >
+          <Suspense fallback={tabFallback}>
             <LazyApiKeysTab />
           </Suspense>
         )}
 
         {/* TAB: Live API & MCP Playground */}
         {tab === "playground" && (
-          <Suspense
-            fallback={
-              <div className="flex min-h-[160px] items-center justify-center">
-                <ToneSpinner size="sm" label={t("common.loading")} />
-              </div>
-            }
-          >
+          <Suspense fallback={tabFallback}>
             <LazyApiMcpPlaygroundTab mcpServers={mcpServers} initialServerId={playgroundServerId} />
           </Suspense>
         )}
 
         {/* TAB: Outbound Webhooks & Delivery Audit */}
         {tab === "webhooks" && (
-          <Suspense
-            fallback={
-              <div className="flex min-h-[160px] items-center justify-center">
-                <ToneSpinner size="sm" label={t("common.loading")} />
-              </div>
-            }
-          >
+          <Suspense fallback={tabFallback}>
             <LazyWebhooksTab />
           </Suspense>
         )}
@@ -969,36 +911,42 @@ export function DevStudioView({
 
         {/* TAB 2: Skills & MCP */}
         {tab === "skills_mcp" && (
-          <SkillsMcpTab
-            skills={skills}
-            mcpServers={mcpServers}
-            onSkillsChange={setSkills}
-            onMcpServersChange={setMcpServers}
-            onTestInPlayground={(serverId) => {
-              setPlaygroundServerId(serverId);
-              handleTabChange("playground");
-            }}
-          />
+          <Suspense fallback={tabFallback}>
+            <LazySkillsMcpTab
+              skills={skills}
+              mcpServers={mcpServers}
+              onSkillsChange={setSkills}
+              onMcpServersChange={setMcpServers}
+              onTestInPlayground={(serverId) => {
+                setPlaygroundServerId(serverId);
+                handleTabChange("playground");
+              }}
+            />
+          </Suspense>
         )}
 
         {/* TAB 3: Read-Only ERP & Compute Nodes */}
         {tab === "erp_compute" && (
-          <ErpComputeTab
-            erpConnectors={erpConnectors}
-            computeNodes={computeNodes}
-            onErpConnectorsChange={setErpConnectors}
-          />
+          <Suspense fallback={tabFallback}>
+            <LazyErpComputeTab
+              erpConnectors={erpConnectors}
+              computeNodes={computeNodes}
+              onErpConnectorsChange={setErpConnectors}
+            />
+          </Suspense>
         )}
 
         {/* TAB 4: Industry Kits (.sqpkg.zip) */}
         {tab === "sqpkg" && (
-          <SqpkgTab
-            spaces={spaces}
-            selectedSpaceSlug={selectedSpaceSlug}
-            onSelectSpace={onSelectSpace}
-            onImported={triggerReload}
-            onWorkspaceChanged={onWorkspaceChanged}
-          />
+          <Suspense fallback={tabFallback}>
+            <LazySqpkgTab
+              spaces={spaces}
+              selectedSpaceSlug={selectedSpaceSlug}
+              onSelectSpace={onSelectSpace}
+              onImported={triggerReload}
+              onWorkspaceChanged={onWorkspaceChanged}
+            />
+          </Suspense>
         )}
       </ToneTransitionPanel>
 

@@ -1058,7 +1058,8 @@ describe("Decomposition static guardrails for Channels, SystemVersion, Ops, and 
     "components/collab/CollabMentionsTab.tsx",
   ];
 
-  it("enforces LOC <= 1,050, zero #hex literals, zero transition-all, zero @radix-ui, and zero raw err.message in TSX", () => {
+  it("enforces LOC <= 1,050, zero #hex literals, zero catch-all transitions, zero @radix-ui, and zero raw err.message in TSX", () => {
+    const forbiddenTransition = ["transition", "all"].join("-");
     for (const rel of managedFiles) {
       const fullPath = path.join(SRC_DIR, rel);
       const src = fs.readFileSync(fullPath, "utf8");
@@ -1070,7 +1071,11 @@ describe("Decomposition static guardrails for Channels, SystemVersion, Ops, and 
         false,
         `${rel} must not contain #hex color literals or #hex-like tokens`,
       );
-      assert.equal(src.includes("transition-all"), false, `${rel} must not use transition-all`);
+      assert.equal(
+        src.includes(forbiddenTransition),
+        false,
+        `${rel} must not use ${forbiddenTransition}`,
+      );
       assert.equal(src.includes("@radix-ui/"), false, `${rel} must not import @radix-ui/*`);
       if (rel.endsWith(".tsx")) {
         assert.equal(

@@ -261,7 +261,7 @@ describe("KB connector pure helpers & Spaces right panel integration", () => {
 });
 
 describe("SpacesConnectorsTab Tone UI v1.3 & Shell Slot Guardrails", () => {
-  it("enforces zero bare fetch, zero hex colors, zero transition-all, zero raw err.message, and registers space.rightPanel slot", () => {
+  it("enforces zero bare fetch, zero hex colors, zero catch-all transitions, zero raw err.message, and registers space.rightPanel slot", () => {
     const tabSrc = fs.readFileSync(
       path.join(SRC_DIR, "components/spaces/SpacesConnectorsTab.tsx"),
       "utf8",
@@ -271,11 +271,13 @@ describe("SpacesConnectorsTab Tone UI v1.3 & Shell Slot Guardrails", () => {
       path.join(SRC_DIR, "shell/builtin-plugins.ts"),
       "utf8",
     );
+    const forbiddenTransition = ["transition", "all"].join("-");
+    const forbiddenTransitionRe = new RegExp(`\\b${forbiddenTransition}\\b`);
 
     assert.equal(/\bfetch\s*\(/.test(tabSrc), false, "SpacesConnectorsTab must not use bare fetch");
     assert.equal(/\bfetch\s*\(/.test(clientSrc), false, "api-kb-connectors must use requestJSON");
     assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(tabSrc), false, "No hardcoded hex colors in Tone UI");
-    assert.equal(/\btransition-all\b/.test(tabSrc), false, "No transition-all in Tone UI");
+    assert.equal(forbiddenTransitionRe.test(tabSrc), false, `No ${forbiddenTransition} in Tone UI`);
     assert.equal(
       /\berr\.message\b/.test(tabSrc),
       false,

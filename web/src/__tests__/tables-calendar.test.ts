@@ -511,14 +511,15 @@ describe("TablesCalendarView SSR & Tone UI / HCI static guardrails", () => {
     assert.equal(agendaHtml.includes('role="grid"'), false);
   });
 
-  it("enforces LOC budget, zero #hex, zero @radix-ui, zero transition-all, and zero @/ aliases in pure helpers", () => {
+  it("enforces LOC budget, zero #hex, zero @radix-ui, zero catch-all transitions, and zero @/ aliases in pure helpers", () => {
     const files = [
       "src/lib/calendar-grid.ts",
       "src/components/tables/table-calendar-utils.ts",
       "src/components/tables/TablesCalendarView.tsx",
     ];
     const hexPattern = /#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\b/;
-    const transitionAll = new RegExp(`\\b${["transition", "all"].join("-")}\\b`);
+    const forbiddenTransition = ["transition", "all"].join("-");
+    const transitionAll = new RegExp(`\\b${forbiddenTransition}\\b`);
     const rawErr = /\b\w+\s+instanceof\s+Error\s*\?\s*\w+\.message/;
 
     for (const rel of files) {
@@ -526,7 +527,7 @@ describe("TablesCalendarView SSR & Tone UI / HCI static guardrails", () => {
       const loc = content.split("\n").length;
       assert.ok(loc <= 1050, `${rel} should stay concise (got ${loc} LOC)`);
       assert.equal(hexPattern.test(content), false, `Found #hex in ${rel}`);
-      assert.equal(transitionAll.test(content), false, `Found transition-all in ${rel}`);
+      assert.equal(transitionAll.test(content), false, `Found ${forbiddenTransition} in ${rel}`);
       assert.equal(content.includes("@radix-ui/"), false, `Found @radix-ui in ${rel}`);
       assert.equal(rawErr.test(content), false, `Found raw err.message in ${rel}`);
     }

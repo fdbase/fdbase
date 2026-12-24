@@ -2,9 +2,11 @@ import { RotateCcw } from "lucide-react";
 import { Component, Suspense, lazy, type ErrorInfo, type ReactNode } from "react";
 
 import { TONE_ICON_STROKE } from "@/components/ui/icon-constants";
-import { ToneStatusView } from "@/components/ui/status-view";
 import type { ToneLocale } from "@/lib/tone-format";
 
+const LazyToneStatusView = lazy(() =>
+  import("@/components/ui/status-view").then((m) => ({ default: m.ToneStatusView })),
+);
 const LazyToneL2Disclosure = lazy(() =>
   import("@/components/ui/l2-disclosure").then((m) => ({ default: m.ToneL2Disclosure })),
 );
@@ -68,38 +70,81 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     const errorDetail = [error.name, error.message].filter(Boolean).join(": ") || String(error);
     const diagnosticText = error.stack ? `${errorDetail}\n\n${error.stack}` : errorDetail;
 
+    const minimalFallback = (
+      <div
+        role="alert"
+        className="space-y-3 rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-6 text-center"
+      >
+        <h2 className="text-[length:var(--tone-text-base)] font-semibold text-[var(--tone-ink)]">
+          {title}
+        </h2>
+        <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
+          {description}
+        </p>
+        <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+          <button
+            type="button"
+            onClick={this.handleReset}
+            className="tone-focus inline-flex items-center gap-1.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-accent-solid)] px-3 py-1.5 text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink-on-accent)]"
+          >
+            <RotateCcw
+              className="h-3.5 w-3.5"
+              strokeWidth={TONE_ICON_STROKE}
+              absoluteStrokeWidth
+              aria-hidden="true"
+            />
+            {retryLabel}
+          </button>
+          {onGoHome && (
+            <button
+              type="button"
+              onClick={() => {
+                this.setState({ error: null });
+                onGoHome();
+              }}
+              className="tone-focus inline-flex items-center rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] px-3 py-1.5 text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]"
+            >
+              {homeLabel}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+
     return (
       <div className="mx-auto my-8 max-w-lg space-y-3">
-        <ToneStatusView
-          status="500"
-          code=""
-          locale={locale}
-          title={title}
-          description={description}
-          primaryAction={{
-            label: retryLabel,
-            onClick: this.handleReset,
-            icon: (
-              <RotateCcw
-                className="h-3.5 w-3.5"
-                strokeWidth={TONE_ICON_STROKE}
-                absoluteStrokeWidth
-                aria-hidden="true"
-              />
-            ),
-          }}
-          secondaryAction={
-            onGoHome
-              ? {
-                  label: homeLabel,
-                  onClick: () => {
-                    this.setState({ error: null });
-                    onGoHome();
-                  },
-                }
-              : undefined
-          }
-        />
+        <Suspense fallback={minimalFallback}>
+          <LazyToneStatusView
+            status="500"
+            code=""
+            locale={locale}
+            title={title}
+            description={description}
+            primaryAction={{
+              label: retryLabel,
+              onClick: this.handleReset,
+              icon: (
+                <RotateCcw
+                  className="h-3.5 w-3.5"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                  aria-hidden="true"
+                />
+              ),
+            }}
+            secondaryAction={
+              onGoHome
+                ? {
+                    label: homeLabel,
+                    onClick: () => {
+                      this.setState({ error: null });
+                      onGoHome();
+                    },
+                  }
+                : undefined
+            }
+          />
+        </Suspense>
         {errorDetail && (
           <Suspense fallback={null}>
             <LazyToneL2Disclosure

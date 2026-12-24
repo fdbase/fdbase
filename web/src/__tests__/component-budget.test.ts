@@ -151,7 +151,7 @@ describe("Web component size budget & Tone UI ratchet (Issue #67)", () => {
     );
   });
 
-  it("enforces ZERO #hex color literals and ZERO transition-all across App.tsx, components/, hooks/, lib/, and shell/", () => {
+  it("enforces ZERO #hex color literals and ZERO catch-all transition utilities across App.tsx, components/, hooks/, lib/, and shell/", () => {
     const targetFiles = [
       path.join(SRC_DIR, "App.tsx"),
       ...collectFiles(path.join(SRC_DIR, "components"), [".ts", ".tsx"]),

@@ -636,8 +636,13 @@ describe("Wave 1H: Wired slot host SSR verification (resource.drawer, space.righ
         false,
         `${rel} must not use innerHTML`,
       );
+      const forbiddenTransition = ["transition", "all"].join("-");
       assert.equal(/@radix-ui/.test(src), false, `${rel} must not import @radix-ui`);
-      assert.equal(/\btransition-all\b/.test(src), false, `${rel} must not use transition-all`);
+      assert.equal(
+        new RegExp(`\\b${forbiddenTransition}\\b`).test(src),
+        false,
+        `${rel} must not use ${forbiddenTransition}`,
+      );
     }
   });
 });

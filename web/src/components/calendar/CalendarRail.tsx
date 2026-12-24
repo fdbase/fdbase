@@ -72,7 +72,7 @@ export function CalendarRail({
       )}
 
       <div className="flex items-center justify-between gap-2">
-        <h2 className="text-[length:var(--tone-text-xs)] font-semibold tracking-wide text-[var(--tone-ink-muted)] uppercase">
+        <h2 className="text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink-secondary)]">
           {t("calendar.calendarsHeading")}
         </h2>
         <ToneButton

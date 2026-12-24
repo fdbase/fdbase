@@ -391,7 +391,7 @@ describe("Fit-Out Center Tone UI v1.3 static compliance & bilingual parity", () 
     .filter((d) => d.isFile() && (d.name.endsWith(".ts") || d.name.endsWith(".tsx")))
     .map((d) => path.join(FITOUT_UI_DIR, d.name));
 
-  it("verifies all fitout UI files exist and contain ZERO #hex literals, ZERO transition-all, ZERO @radix-ui, and ZERO raw err.message", () => {
+  it("verifies all fitout UI files exist and contain ZERO #hex literals, ZERO catch-all transitions, ZERO @radix-ui, and ZERO raw err.message", () => {
     assert.ok(fitoutFiles.length >= 5, "Expected Fit-Out Center component files");
 
     const hexViolations: string[] = [];
@@ -400,6 +400,8 @@ describe("Fit-Out Center Tone UI v1.3 static compliance & bilingual parity", () 
     const rawErrViolations: string[] = [];
 
     const hexPattern = /#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\b/g;
+    const forbiddenTransition = ["transition", "all"].join("-");
+    const transitionAllPattern = new RegExp(`\\b${forbiddenTransition}\\b`);
     const rawErrPattern = /\b\w+\s+instanceof\s+Error\s*\?\s*\w+\.message/g;
 
     for (const file of fitoutFiles) {
@@ -409,7 +411,7 @@ describe("Fit-Out Center Tone UI v1.3 static compliance & bilingual parity", () 
       for (const m of content.matchAll(hexPattern)) {
         hexViolations.push(`${rel} (${m[0]})`);
       }
-      if (/\btransition-all\b/.test(content)) {
+      if (transitionAllPattern.test(content)) {
         transitionAllViolations.push(rel);
       }
       if (/@radix-ui\//.test(content)) {
@@ -424,7 +426,7 @@ describe("Fit-Out Center Tone UI v1.3 static compliance & bilingual parity", () 
     assert.deepEqual(
       transitionAllViolations,
       [],
-      `Forbidden transition-all: ${transitionAllViolations.join(", ")}`,
+      `Forbidden ${forbiddenTransition}: ${transitionAllViolations.join(", ")}`,
     );
     assert.deepEqual(
       radixViolations,

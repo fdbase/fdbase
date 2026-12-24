@@ -52,7 +52,14 @@ export default defineConfig({
             return "markdown-highlight";
           }
           if (id.includes("/katex/")) return "markdown-math";
-          if (id.includes("/mermaid/") || id.includes("@mermaid-js/")) return "markdown-mermaid";
+          // Keep Mermaid's entry module in a named chunk (avoiding `index-*.js` collision) while
+          // letting Rollup preserve Mermaid v13's dynamic `@mermaid-js/*` sub-chunk splits.
+          if (
+            id.includes("/node_modules/mermaid/") ||
+            /@mermaid-js\/core\/dist\/index\./.test(id)
+          ) {
+            return "markdown-mermaid-core";
+          }
           if (id.includes("/@lexical/") || id.includes("/lexical/")) {
             return "wiki-editor";
           }

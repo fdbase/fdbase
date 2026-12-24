@@ -353,7 +353,7 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="space-y-0.5">
-          <p className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+          <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
             {isZh
               ? "连接飞书文档、Notion、Confluence 等外部企业知识库，自动同步增量内容并继承文档级权限。"
               : "Connect Feishu Docs, Notion, and Confluence with incremental delta sync and document-level ACL mirroring."}
@@ -433,7 +433,7 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
                         </ToneBadge>
                       )}
                     </div>
-                    <p className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                    <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
                       {preset ? (isZh ? preset.labelZh : preset.labelEn) : item.plugin_slug}
                       {" · "}
                       {syncModeLabel(item.sync_mode, isZh)}
@@ -504,7 +504,7 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
                 </div>
 
                 {probe && (
-                  <p className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                  <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
                     {probe.message || (probe.ok ? (isZh ? "连接正常" : "Healthy") : "")}
                   </p>
                 )}
@@ -616,7 +616,7 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
               </span>
             }
           >
-            <div className="mt-2 space-y-3 rounded-md border border-[var(--tone-border)] bg-[var(--tone-surface-subtle)] p-3">
+            <div className="mt-2 space-y-3 rounded-md border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-3">
               {(pluginSlug === "ext-conn-feishu-docs" || pluginSlug === "ext-conn-confluence") && (
                 <div className="space-y-1.5">
                   <ToneLabel>

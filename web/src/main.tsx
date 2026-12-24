@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { ToneMotionRoot } from "@/components/ui/motion-root";
 import { ToneToaster } from "@/components/ui/toaster";
 import { ToneTooltipProvider } from "@/components/ui/tooltip";
@@ -11,12 +12,25 @@ import { App } from "./App";
 import "./index.css";
 
 function LocalizedToneRoot() {
-  const { toneLocale } = useI18n();
+  const { toneLocale, t } = useI18n();
   return (
     <ToneLocaleProvider locale={toneLocale}>
       <ToneTooltipProvider>
         <ToneToaster position="bottom-right" locale={toneLocale}>
-          <App />
+          <ErrorBoundary
+            locale={toneLocale}
+            title={t("errorBoundary.title")}
+            retryLabel={t("errorBoundary.retry")}
+            homeLabel={t("errorBoundary.goHome")}
+            onGoHome={() => {
+              if (typeof window !== "undefined") {
+                window.location.hash = "";
+                window.location.reload();
+              }
+            }}
+          >
+            <App />
+          </ErrorBoundary>
         </ToneToaster>
       </ToneTooltipProvider>
     </ToneLocaleProvider>

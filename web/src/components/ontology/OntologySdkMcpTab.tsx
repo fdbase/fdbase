@@ -69,7 +69,7 @@ export function OntologySdkMcpTab({
         <h2 className="text-[length:var(--tone-text-base)] font-semibold text-[var(--tone-ink)]">
           {t("ontology.dev.title")}
         </h2>
-        <p className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
+        <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-secondary)]">
           {t("ontology.dev.subtitle")}
         </p>
       </div>

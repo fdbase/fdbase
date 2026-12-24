@@ -210,7 +210,7 @@ export function OntologyActionsTab({
                     {pickLocalizedName(activeAction.displayName, activeAction.id, locale)}
                   </h2>
                   {activeAction.description && (
-                    <p className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
+                    <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-secondary)]">
                       {activeAction.description}
                     </p>
                   )}
@@ -302,7 +302,7 @@ export function OntologyActionsTab({
               </h3>
 
               {(activeAction.parameters?.length ?? 0) === 0 ? (
-                <p className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
                   {t("ontology.actions.noParams")}
                 </p>
               ) : (

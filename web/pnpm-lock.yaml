@@ -26,9 +26,6 @@ importers:
       '@lexical/code':
         specifier: ^0.54.0
         version: 0.54.0(typescript@5.9.3)
-      '@lexical/history':
-        specifier: ^0.54.0
-        version: 0.54.0(typescript@5.9.3)
       '@lexical/link':
         specifier: ^0.54.0
         version: 0.54.0(typescript@5.9.3)
@@ -48,9 +45,6 @@ importers:
         specifier: ^0.54.0
         version: 0.54.0(typescript@5.9.3)
       '@lexical/table':
-        specifier: ^0.54.0
-        version: 0.54.0(typescript@5.9.3)
-      '@lexical/utils':
         specifier: ^0.54.0
         version: 0.54.0(typescript@5.9.3)
       '@luzixu/mi-sans':
