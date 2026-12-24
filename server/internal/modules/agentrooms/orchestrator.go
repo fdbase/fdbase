@@ -14,7 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/db"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 )
 
 // Canonical step roles emitted by the room orchestrator and consumed by TurnExecutor implementations.
@@ -83,19 +83,19 @@ type ConversationBridge interface {
 
 // AgentOutput records a single agent's reply and accounting inside a room turn.
 type AgentOutput struct {
-	Round            int          `json:"round"`
-	StepRole         string       `json:"step_role"`
-	AgentID          string       `json:"agent_id"`
-	AgentSlug        string       `json:"agent_slug"`
-	AgentName        string       `json:"agent_name"`
-	Message          RoomMessage  `json:"message"`
-	ContentMD        string       `json:"content_md"`
-	PromptTokens     int64        `json:"prompt_tokens,omitempty"`
-	CompletionTokens int64        `json:"completion_tokens,omitempty"`
-	CostCents        int64        `json:"cost_cents,omitempty"`
-	Mentions         []string     `json:"mentions"`
-	AssignedAgents   []string     `json:"assigned_agents,omitempty"`
-	RunID            string       `json:"run_id,omitempty"`
+	Round            int         `json:"round"`
+	StepRole         string      `json:"step_role"`
+	AgentID          string      `json:"agent_id"`
+	AgentSlug        string      `json:"agent_slug"`
+	AgentName        string      `json:"agent_name"`
+	Message          RoomMessage `json:"message"`
+	ContentMD        string      `json:"content_md"`
+	PromptTokens     int64       `json:"prompt_tokens,omitempty"`
+	CompletionTokens int64       `json:"completion_tokens,omitempty"`
+	CostCents        int64       `json:"cost_cents,omitempty"`
+	Mentions         []string    `json:"mentions"`
+	AssignedAgents   []string    `json:"assigned_agents,omitempty"`
+	RunID            string      `json:"run_id,omitempty"`
 }
 
 // AgentTurnRequest is handed to TurnExecutor for executing a single agent turn.
@@ -999,20 +999,20 @@ func (DeterministicTurnExecutor) ExecuteTurn(ctx context.Context, req AgentTurnR
 }
 
 // PGConversationBridge implements ConversationBridge by delegating persistence to the
-// Layer 2 db.ConversationRoomBridge SPI implemented by ext-conversations (0 direct SQL in agentrooms).
+// Layer 2 contracts.ConversationRoomBridge SPI implemented by ext-conversations (0 direct SQL in agentrooms).
 type PGConversationBridge struct {
 	mu                sync.RWMutex
-	spi               db.ConversationRoomBridge
+	spi               contracts.ConversationRoomBridge
 	onMessageAppended MessageObserver
 }
 
 // NewPGConversationBridge constructs a PGConversationBridge backed by a Layer 2 ConversationRoomBridge SPI.
-func NewPGConversationBridge(spi db.ConversationRoomBridge) *PGConversationBridge {
+func NewPGConversationBridge(spi contracts.ConversationRoomBridge) *PGConversationBridge {
 	return &PGConversationBridge{spi: spi}
 }
 
 // SetRoomBridge updates the underlying Layer 2 ConversationRoomBridge SPI.
-func (b *PGConversationBridge) SetRoomBridge(spi db.ConversationRoomBridge) {
+func (b *PGConversationBridge) SetRoomBridge(spi contracts.ConversationRoomBridge) {
 	if b == nil {
 		return
 	}
@@ -1021,7 +1021,7 @@ func (b *PGConversationBridge) SetRoomBridge(spi db.ConversationRoomBridge) {
 	b.mu.Unlock()
 }
 
-func (b *PGConversationBridge) getSPI() db.ConversationRoomBridge {
+func (b *PGConversationBridge) getSPI() contracts.ConversationRoomBridge {
 	if b == nil {
 		return nil
 	}
@@ -1058,7 +1058,7 @@ func (b *PGConversationBridge) AppendMessage(ctx context.Context, in AppendRoomM
 		return RoomMessage{}, fmt.Errorf("%w: conversation room bridge not configured", ErrInvalidInput)
 	}
 
-	persisted, err := spi.AppendRoomMessage(ctx, db.AppendRoomBridgeMessageInput{
+	persisted, err := spi.AppendRoomMessage(ctx, contracts.AppendRoomBridgeMessageInput{
 		ConversationID:      convID,
 		SenderParticipantID: in.SenderParticipantID,
 		SenderType:          in.SenderType,
@@ -1121,7 +1121,7 @@ func (b *PGConversationBridge) UpdateLastSeq(ctx context.Context, convID string,
 	return mapRoomBridgeError(spi.UpdateRoomLastSeq(ctx, convID, lastSeq))
 }
 
-func fromRoomBridgeMessage(m db.RoomBridgeMessage) RoomMessage {
+func fromRoomBridgeMessage(m contracts.RoomBridgeMessage) RoomMessage {
 	mentions := m.Mentions
 	if mentions == nil {
 		mentions = []string{}

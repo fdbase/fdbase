@@ -9,15 +9,15 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	platformdb "github.com/realchendahuang/fdbase/server/internal/platform/db"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 )
 
 var (
-	_ platformdb.ProjectVFSBridge = (*PGProjectVFSBridge)(nil)
-	_ platformdb.ProjectVFSBridge = (*VFSService)(nil)
+	_ contracts.ProjectVFSBridge = (*PGProjectVFSBridge)(nil)
+	_ contracts.ProjectVFSBridge = (*VFSService)(nil)
 )
 
-// PGProjectVFSBridge implements platformdb.ProjectVFSBridge against ext-vfs (`space_files`)
+// PGProjectVFSBridge implements contracts.ProjectVFSBridge against ext-vfs (`space_files`)
 // so `internal/modules/projects` resolves path<->UUID VFS metadata with zero cross-brick SQL.
 type PGProjectVFSBridge struct {
 	pool *pgxpool.Pool
@@ -97,7 +97,7 @@ func (b *PGProjectVFSBridge) LookupVFSFileRelPathByID(ctx context.Context, fileI
 	return strings.TrimSpace(relPath), strings.TrimSpace(spaceSlug), true, nil
 }
 
-// ResolveVFSFileIDsByRelPaths satisfies platformdb.ProjectVFSBridge directly on VFSService.
+// ResolveVFSFileIDsByRelPaths satisfies contracts.ProjectVFSBridge directly on VFSService.
 func (s *VFSService) ResolveVFSFileIDsByRelPaths(ctx context.Context, spaceID string, relPaths []string) (map[string]string, error) {
 	if s == nil || s.pool == nil {
 		return map[string]string{}, nil
@@ -105,7 +105,7 @@ func (s *VFSService) ResolveVFSFileIDsByRelPaths(ctx context.Context, spaceID st
 	return NewPGProjectVFSBridge(s.pool).ResolveVFSFileIDsByRelPaths(ctx, spaceID, relPaths)
 }
 
-// LookupVFSFileRelPathByID satisfies platformdb.ProjectVFSBridge directly on VFSService.
+// LookupVFSFileRelPathByID satisfies contracts.ProjectVFSBridge directly on VFSService.
 func (s *VFSService) LookupVFSFileRelPathByID(ctx context.Context, fileID string) (string, string, bool, error) {
 	if s == nil || s.pool == nil {
 		return "", "", false, nil

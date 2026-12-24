@@ -21,7 +21,7 @@ import (
 	"github.com/xuri/excelize/v2"
 
 	coreauth "github.com/realchendahuang/fdbase/server/internal/core/auth"
-	"github.com/realchendahuang/fdbase/server/internal/platform/db"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/testkernel"
 )
@@ -59,21 +59,21 @@ func newIsolatedKBEnv(t *testing.T, opts ...func(*VFSConfig)) (*testkernel.TestK
 type stubChunkIndex struct {
 	mu          sync.Mutex
 	hasPGVector bool
-	chunks      map[string][]db.ChunkRecord // key: spaceID|provider|uri
+	chunks      map[string][]contracts.ChunkRecord // key: spaceID|provider|uri
 	rewrites    []string
 	deletedURIs []string
 	hnswCalls   []string
-	searchHits  []db.ChunkSearchHit
+	searchHits  []contracts.ChunkSearchHit
 	searchErr   error
 }
 
 func newStubChunkIndex() *stubChunkIndex {
 	return &stubChunkIndex{
-		chunks: make(map[string][]db.ChunkRecord),
+		chunks: make(map[string][]contracts.ChunkRecord),
 	}
 }
 
-var _ db.ChunkIndexStore = (*stubChunkIndex)(nil)
+var _ contracts.ChunkIndexStore = (*stubChunkIndex)(nil)
 
 func (s *stubChunkIndex) HasPGVector(context.Context) bool {
 	s.mu.Lock()
@@ -87,11 +87,11 @@ func (s *stubChunkIndex) SetPGVectorAvailable(avail bool) {
 	s.hasPGVector = avail
 }
 
-func (s *stubChunkIndex) ReplaceSourceChunks(_ context.Context, spaceID, provider, sourceURI string, chunks []db.ChunkRecord) (int, error) {
+func (s *stubChunkIndex) ReplaceSourceChunks(_ context.Context, spaceID, provider, sourceURI string, chunks []contracts.ChunkRecord) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	key := spaceID + "|" + provider + "|" + sourceURI
-	cp := make([]db.ChunkRecord, len(chunks))
+	cp := make([]contracts.ChunkRecord, len(chunks))
 	for i, ch := range chunks {
 		if ch.ID == "" {
 			ch.ID = uuid.NewString()
@@ -102,7 +102,7 @@ func (s *stubChunkIndex) ReplaceSourceChunks(_ context.Context, spaceID, provide
 	return len(cp), nil
 }
 
-func (s *stubChunkIndex) UpsertChunk(_ context.Context, chunk db.ChunkRecord) (string, error) {
+func (s *stubChunkIndex) UpsertChunk(_ context.Context, chunk contracts.ChunkRecord) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if chunk.ID == "" {
@@ -113,7 +113,7 @@ func (s *stubChunkIndex) UpsertChunk(_ context.Context, chunk db.ChunkRecord) (s
 	return chunk.ID, nil
 }
 
-func (s *stubChunkIndex) BulkReplaceChunks(_ context.Context, spaceID, provider string, deleteURIs []string, chunks []db.ChunkRecord) (int, error) {
+func (s *stubChunkIndex) BulkReplaceChunks(_ context.Context, spaceID, provider string, deleteURIs []string, chunks []contracts.ChunkRecord) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, u := range deleteURIs {
@@ -142,7 +142,7 @@ func (s *stubChunkIndex) DeleteByURIs(_ context.Context, spaceID, sourceProvider
 }
 
 func (s *stubChunkIndex) DeleteByURIPrefix(_ context.Context, _, _, _, _ string) error { return nil }
-func (s *stubChunkIndex) DeleteByProvider(_ context.Context, _, _ string) error      { return nil }
+func (s *stubChunkIndex) DeleteByProvider(_ context.Context, _, _ string) error        { return nil }
 func (s *stubChunkIndex) DeleteByMeta(_ context.Context, _, _ string, _ []string, _, _ string) error {
 	return nil
 }
@@ -161,14 +161,14 @@ func (s *stubChunkIndex) RewriteRelPathSubtree(_ context.Context, _, _, oldPrefi
 	return nil
 }
 
-func (s *stubChunkIndex) ListSourceChunks(_ context.Context, spaceID, sourceProvider, sourceURI string) ([]db.ChunkRecord, error) {
+func (s *stubChunkIndex) ListSourceChunks(_ context.Context, spaceID, sourceProvider, sourceURI string) ([]contracts.ChunkRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	key := spaceID + "|" + sourceProvider + "|" + sourceURI
-	return append([]db.ChunkRecord(nil), s.chunks[key]...), nil
+	return append([]contracts.ChunkRecord(nil), s.chunks[key]...), nil
 }
 
-func (s *stubChunkIndex) LookupFirstByURIs(_ context.Context, spaceID string, uris []string) (db.ChunkRecord, bool) {
+func (s *stubChunkIndex) LookupFirstByURIs(_ context.Context, spaceID string, uris []string) (contracts.ChunkRecord, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, u := range uris {
@@ -178,30 +178,30 @@ func (s *stubChunkIndex) LookupFirstByURIs(_ context.Context, spaceID string, ur
 			}
 		}
 	}
-	return db.ChunkRecord{}, false
+	return contracts.ChunkRecord{}, false
 }
 
-func (s *stubChunkIndex) ListByURIs(_ context.Context, spaceID string, uris []string, limit int) ([]db.ChunkRecord, error) {
-	return []db.ChunkRecord{}, nil
+func (s *stubChunkIndex) ListByURIs(_ context.Context, spaceID string, uris []string, limit int) ([]contracts.ChunkRecord, error) {
+	return []contracts.ChunkRecord{}, nil
 }
 
-func (s *stubChunkIndex) ListVFSFileChunks(_ context.Context, _, _, _ string, _ int) ([]db.ChunkRecord, error) {
-	return []db.ChunkRecord{}, nil
+func (s *stubChunkIndex) ListVFSFileChunks(_ context.Context, _, _, _ string, _ int) ([]contracts.ChunkRecord, error) {
+	return []contracts.ChunkRecord{}, nil
 }
 
-func (s *stubChunkIndex) Search(_ context.Context, q db.ChunkSearchQuery) ([]db.ChunkSearchHit, error) {
+func (s *stubChunkIndex) Search(_ context.Context, q contracts.ChunkSearchQuery) ([]contracts.ChunkSearchHit, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.searchErr != nil {
 		return nil, s.searchErr
 	}
 	if s.searchHits != nil {
-		return append([]db.ChunkSearchHit(nil), s.searchHits...), nil
+		return append([]contracts.ChunkSearchHit(nil), s.searchHits...), nil
 	}
-	return []db.ChunkSearchHit{}, nil
+	return []contracts.ChunkSearchHit{}, nil
 }
 
-func (s *stubChunkIndex) EnsureHNSWIndex(ctx context.Context, indexName, embeddingModel string, embeddingDim int, lease db.MemoryLeaseFunc) error {
+func (s *stubChunkIndex) EnsureHNSWIndex(ctx context.Context, indexName, embeddingModel string, embeddingDim int, lease contracts.MemoryLeaseFunc) error {
 	if lease != nil {
 		release, err := lease(ctx, 0)
 		if err != nil {
@@ -887,7 +887,7 @@ func TestPGCloudFileWriterFullLifecycle(t *testing.T) {
 	if list, err := nilWriter.ListCloudEntries(ctx, "", 10); err != nil || len(list) != 0 {
 		t.Fatalf("nil ListCloudEntries = (%v, %v)", list, err)
 	}
-	if _, err := nilWriter.StatCloudEntry(ctx, "x"); !errors.Is(err, db.ErrCloudFileNotFound) {
+	if _, err := nilWriter.StatCloudEntry(ctx, "x"); !errors.Is(err, contracts.ErrCloudFileNotFound) {
 		t.Fatalf("nil StatCloudEntry = %v", err)
 	}
 
@@ -994,7 +994,7 @@ func TestPGCloudFileWriterFullLifecycle(t *testing.T) {
 	if err != nil || stat.RelPath != newPath || stat.SizeBytes != 4096 {
 		t.Fatalf("StatCloudEntry = (%+v, %v)", stat, err)
 	}
-	if _, err := w.StatCloudEntry(ctx, "missing-ext-id"); !errors.Is(err, db.ErrCloudFileNotFound) {
+	if _, err := w.StatCloudEntry(ctx, "missing-ext-id"); !errors.Is(err, contracts.ErrCloudFileNotFound) {
 		t.Fatalf("StatCloudEntry missing = %v", err)
 	}
 
@@ -1010,7 +1010,7 @@ func TestPGCloudFileWriterFullLifecycle(t *testing.T) {
 	if err := tx2.Commit(ctx); err != nil {
 		t.Fatalf("commit tx2: %v", err)
 	}
-	if _, err := w.StatCloudEntry(ctx, "gdrive-001"); !errors.Is(err, db.ErrCloudFileNotFound) {
+	if _, err := w.StatCloudEntry(ctx, "gdrive-001"); !errors.Is(err, contracts.ErrCloudFileNotFound) {
 		t.Fatalf("StatCloudEntry after SoftDeleteFileTx = %v, want ErrCloudFileNotFound", err)
 	}
 }
@@ -1023,10 +1023,10 @@ func TestDashboardMetricsCollector(t *testing.T) {
 		t.Fatalf("CollectorName = %q, want vfs", vfs.CollectorName())
 	}
 	var nilVFS *VFSService
-	if snap, err := nilVFS.CollectDashboardMetrics(ctx, db.MetricScope{OrgID: tk.Org.ID}); err != nil || snap.DocumentsProcessed != 0 {
+	if snap, err := nilVFS.CollectDashboardMetrics(ctx, contracts.MetricScope{OrgID: tk.Org.ID}); err != nil || snap.DocumentsProcessed != 0 {
 		t.Fatalf("nil CollectDashboardMetrics = (%+v, %v)", snap, err)
 	}
-	if snap, err := vfs.CollectDashboardMetrics(ctx, db.MetricScope{}); err != nil || snap.DocumentsProcessed != 0 {
+	if snap, err := vfs.CollectDashboardMetrics(ctx, contracts.MetricScope{}); err != nil || snap.DocumentsProcessed != 0 {
 		t.Fatalf("empty org CollectDashboardMetrics = (%+v, %v)", snap, err)
 	}
 
@@ -1039,7 +1039,7 @@ func TestDashboardMetricsCollector(t *testing.T) {
 	}
 
 	// Open-ended Until (Until.IsZero() == true).
-	snap1, err := vfs.CollectDashboardMetrics(ctx, db.MetricScope{
+	snap1, err := vfs.CollectDashboardMetrics(ctx, contracts.MetricScope{
 		OrgID:   tk.Org.ID,
 		SpaceID: spaceID,
 		Since:   since,
@@ -1049,7 +1049,7 @@ func TestDashboardMetricsCollector(t *testing.T) {
 	}
 
 	// Bounded Until (Until.IsZero() == false).
-	snap2, err := vfs.CollectDashboardMetrics(ctx, db.MetricScope{
+	snap2, err := vfs.CollectDashboardMetrics(ctx, contracts.MetricScope{
 		OrgID: tk.Org.ID,
 		Since: since,
 		Until: time.Now().UTC().Add(time.Minute),
@@ -1185,19 +1185,19 @@ func TestMoveEntryFileDiskOnlyAndPathMimeHelpers(t *testing.T) {
 
 	// 5. detectMimeType, sanitizeRelPath, isUnsafeInlineMime, formatAttachmentDisposition edge cases.
 	for ext, wantSub := range map[string]string{
-		"a.md":   "text/markdown",
-		"a.txt":  "text/plain",
-		"a.csv":  "text/csv",
-		"a.tsv":  "text/tab-separated-values",
-		"a.json": "application/json",
-		"a.svg":  "image/svg+xml",
-		"a.html": "text/html",
-		"a.xml":  "application/xml",
-		"a.xlsx": "spreadsheetml",
-		"a.docx": "wordprocessingml",
-		"a.pptx": "presentationml",
-		"a.eml":  "message/rfc822",
-		"a.pdf":  "application/pdf",
+		"a.md":            "text/markdown",
+		"a.txt":           "text/plain",
+		"a.csv":           "text/csv",
+		"a.tsv":           "text/tab-separated-values",
+		"a.json":          "application/json",
+		"a.svg":           "image/svg+xml",
+		"a.html":          "text/html",
+		"a.xml":           "application/xml",
+		"a.xlsx":          "spreadsheetml",
+		"a.docx":          "wordprocessingml",
+		"a.pptx":          "presentationml",
+		"a.eml":           "message/rfc822",
+		"a.pdf":           "application/pdf",
 		"a.unknownext999": "application/octet-stream",
 	} {
 		if got := detectMimeType(ext); !strings.Contains(got, wantSub) {

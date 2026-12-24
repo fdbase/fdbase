@@ -215,7 +215,7 @@ func ResolveCardCapabilityFromTags(tags []string) CardCapability {
 			cap.SupportsUpdate = true
 		default:
 			if d := CardDialect(tag); d != "" {
-				if _, registered := defaultCardDialectRegistry.Lookup(d); registered {
+				if _, registered := DefaultCardDialectRegistry().Lookup(d); registered {
 					cap.Dialect = d
 				}
 			}

@@ -14,10 +14,10 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
 	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
-	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 	"github.com/realchendahuang/fdbase/server/internal/testkernel"
@@ -25,14 +25,14 @@ import (
 )
 
 type stubChunkIndex struct {
-	db.ChunkIndexStore
-	records    []db.ChunkRecord
-	lastURIs   []string
-	lastSpace  string
-	returnErr  error
+	contracts.ChunkIndexStore
+	records   []contracts.ChunkRecord
+	lastURIs  []string
+	lastSpace string
+	returnErr error
 }
 
-func (s *stubChunkIndex) ListByURIs(_ context.Context, spaceID string, uris []string, _ int) ([]db.ChunkRecord, error) {
+func (s *stubChunkIndex) ListByURIs(_ context.Context, spaceID string, uris []string, _ int) ([]contracts.ChunkRecord, error) {
 	s.lastSpace = spaceID
 	s.lastURIs = append([]string(nil), uris...)
 	if s.returnErr != nil {
@@ -959,7 +959,7 @@ func TestContextPackCrossTableJoinsWhiteBoxMemoryAndMoveEvents(t *testing.T) {
 
 	// Attach stub ChunkIndexStore keyed by canonical UUID URIs (verifying space_files path -> UUID resolution!).
 	chunkStub := &stubChunkIndex{
-		records: []db.ChunkRecord{
+		records: []contracts.ChunkRecord{
 			{
 				SourceURI:   "fdb://" + sp.Slug + "/vfs/file/" + memFileID,
 				SourceRev:   "sha256:wb-mem-rev1",

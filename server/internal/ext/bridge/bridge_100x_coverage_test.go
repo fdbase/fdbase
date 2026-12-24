@@ -6,8 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -280,26 +278,6 @@ func TestBridge100x_WSRPCAndHubErrorBranches(t *testing.T) {
 	if err := hub2.CancelRun(context.Background(), "node-live", "r1", "stop"); err == nil || !strings.Contains(err.Error(), "cancel denied") {
 		t.Fatalf("expected NodeRPCError from CancelRun, got %v", err)
 	}
-
-	// AdapterRegistry & CardDegrade & CardDialects edge cases.
-	tmpDir := t.TempDir()
-	plugDir := filepath.Join(tmpDir, "plug-demo")
-	if err := os.MkdirAll(plugDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(plugDir, "fdbase-extension.json"), []byte(`{
-		"schema_version":"1.0",
-		"id":"fdbase.demo-alias",
-		"slug":"lark",
-		"version":"1.0.0",
-		"name":"Lark Demo",
-		"contributes":{"channels":[{"driver":"lark","supports_cards":true,"supports_buttons":true,"supports_streaming":false,"max_text_bytes":4096}]}
-	}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("FDBASE_PLUGINS_DIR", tmpDir)
-	reg := newAdapterRegistry()
-	reg.ensureManifestDefaults()
 
 	// ReverseWSHub closed / empty / non-upgrade branches.
 	rhub := NewReverseWSHub(WithStaleTimeout(50 * time.Millisecond))

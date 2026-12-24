@@ -26,6 +26,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/compose/toolproviders"
 	"github.com/realchendahuang/fdbase/server/internal/compose/workflowexec"
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
 	"github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
 	"github.com/realchendahuang/fdbase/server/internal/modules/cloudassets"
@@ -35,7 +36,6 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
 	"github.com/realchendahuang/fdbase/server/internal/modules/projects"
 	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
-	platformdb "github.com/realchendahuang/fdbase/server/internal/platform/db"
 	platformjobs "github.com/realchendahuang/fdbase/server/internal/platform/jobs"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
@@ -57,12 +57,12 @@ func sliceAgentRooms() BuiltinSlice {
 				return err
 			}
 			svc := mod.Service()
-			extruntime.Inject(s, CapConversationRoomBridge, func(child *extruntime.Scope, rb platformdb.ConversationRoomBridge) error {
+			extruntime.Inject(s, CapConversationRoomBridge, func(child *extruntime.Scope, rb contracts.ConversationRoomBridge) error {
 				svc.SetConversationRoomBridge(rb)
 				child.Defer(func(context.Context) error { svc.SetConversationRoomBridge(nil); return nil })
 				return nil
 			})
-			extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci platformdb.ChunkIndexStore) error {
+			extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci contracts.ChunkIndexStore) error {
 				svc.SetChunkIndex(ci)
 				child.Defer(func(context.Context) error { svc.SetChunkIndex(nil); return nil })
 				return nil
@@ -103,7 +103,7 @@ func sliceWorkflows() BuiltinSlice {
 			}
 			svc := mod.Service()
 			svc.SetVault(st.Vault)
-			extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci platformdb.ChunkIndexStore) error {
+			extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci contracts.ChunkIndexStore) error {
 				svc.SetChunkIndex(ci)
 				child.Defer(func(context.Context) error { svc.SetChunkIndex(nil); return nil })
 				return nil
@@ -178,17 +178,17 @@ func sliceProjects() BuiltinSlice {
 				svc.SetResolverRegistry(st.Container.Resolvers())
 				s.Defer(func(context.Context) error { svc.SetResolverRegistry(nil); return nil })
 			}
-			extruntime.Inject(s, CapProjectVFSBridge, func(child *extruntime.Scope, vb platformdb.ProjectVFSBridge) error {
+			extruntime.Inject(s, CapProjectVFSBridge, func(child *extruntime.Scope, vb contracts.ProjectVFSBridge) error {
 				svc.SetVFSBridge(vb)
 				child.Defer(func(context.Context) error { svc.SetVFSBridge(nil); return nil })
 				return nil
 			})
-			extruntime.Inject(s, CapProjectConversationBridge, func(child *extruntime.Scope, cb platformdb.ProjectConversationBridge) error {
+			extruntime.Inject(s, CapProjectConversationBridge, func(child *extruntime.Scope, cb contracts.ProjectConversationBridge) error {
 				svc.SetConversationBridge(cb)
 				child.Defer(func(context.Context) error { svc.SetConversationBridge(nil); return nil })
 				return nil
 			})
-			extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci platformdb.ChunkIndexStore) error {
+			extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci contracts.ChunkIndexStore) error {
 				svc.SetChunkIndex(ci)
 				child.Defer(func(context.Context) error { svc.SetChunkIndex(nil); return nil })
 				return nil
@@ -205,7 +205,7 @@ func sliceProjects() BuiltinSlice {
 					ResolveSpaceSlug: resolveToolSpaceSlug(st),
 				})
 			}
-			var qEmb platformdb.QueryEmbedder
+			var qEmb contracts.QueryEmbedder
 			if emb := resolveService(st, CapKBEmbedder); emb != nil {
 				qEmb = emb
 			}
@@ -244,7 +244,7 @@ func sliceGitKB() BuiltinSlice {
 				return err
 			}
 			svc := mod.Service()
-			extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci platformdb.ChunkIndexStore) error {
+			extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci contracts.ChunkIndexStore) error {
 				svc.SetChunkIndex(ci)
 				child.Defer(func(context.Context) error { svc.SetChunkIndex(nil); return nil })
 				return nil
@@ -311,7 +311,7 @@ func sliceMeetings() BuiltinSlice {
 				return err
 			}
 			svc := mod.Service()
-			extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci platformdb.ChunkIndexStore) error {
+			extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci contracts.ChunkIndexStore) error {
 				svc.SetChunkIndex(ci)
 				child.Defer(func(context.Context) error { svc.SetChunkIndex(nil); return nil })
 				return nil
@@ -455,7 +455,7 @@ func sliceCloudAssets() BuiltinSlice {
 			}
 			svc := mod.Service()
 			extruntime.Provide(s, CapCloudAssetsService, svc)
-			extruntime.Inject(s, CapCloudFileWriter, func(child *extruntime.Scope, w platformdb.CloudFileWriter) error {
+			extruntime.Inject(s, CapCloudFileWriter, func(child *extruntime.Scope, w contracts.CloudFileWriter) error {
 				svc.SetVFSFileWriter(w)
 				child.Defer(func(context.Context) error { svc.SetVFSFileWriter(nil); return nil })
 				return nil

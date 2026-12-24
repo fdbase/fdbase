@@ -10,10 +10,10 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
-	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/testkernel"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
@@ -21,14 +21,14 @@ import (
 
 // stubChunkIndex captures chunk indexing & deletion calls without needing pgvector installed.
 type stubChunkIndex struct {
-	db.ChunkIndexStore
+	contracts.ChunkIndexStore
 	mu               sync.Mutex
 	replacedURIs     []string
 	deletedURIs      []string
 	deletedProviders []string
 }
 
-func (s *stubChunkIndex) ReplaceSourceChunks(_ context.Context, _ string, _ string, sourceURI string, chunks []db.ChunkRecord) (int, error) {
+func (s *stubChunkIndex) ReplaceSourceChunks(_ context.Context, _ string, _ string, sourceURI string, chunks []contracts.ChunkRecord) (int, error) {
 	s.mu.Lock()
 	s.replacedURIs = append(s.replacedURIs, sourceURI)
 	s.mu.Unlock()
@@ -289,15 +289,15 @@ func TestTestKernel_MeetingsFKCharacterizationAndModuleLifecycle(t *testing.T) {
 	}
 	since := time.Now().UTC().Add(-1 * time.Hour)
 	until := time.Now().UTC().Add(1 * time.Hour)
-	snap1, err := svc.CollectDashboardMetrics(ctx, db.MetricScope{OrgID: k.Org.ID, Since: since})
+	snap1, err := svc.CollectDashboardMetrics(ctx, contracts.MetricScope{OrgID: k.Org.ID, Since: since})
 	if err != nil || snap1.DocumentsProcessed != 2 {
 		t.Fatalf("expected 2 docs processed unbounded, got %+v err=%v", snap1, err)
 	}
-	snap2, err := svc.CollectDashboardMetrics(ctx, db.MetricScope{OrgID: k.Org.ID, SpaceID: sp.ID, Since: since, Until: until})
+	snap2, err := svc.CollectDashboardMetrics(ctx, contracts.MetricScope{OrgID: k.Org.ID, SpaceID: sp.ID, Since: since, Until: until})
 	if err != nil || snap2.DocumentsProcessed != 2 {
 		t.Fatalf("expected 2 docs processed bounded, got %+v err=%v", snap2, err)
 	}
-	snapEmpty, err := svc.CollectDashboardMetrics(ctx, db.MetricScope{})
+	snapEmpty, err := svc.CollectDashboardMetrics(ctx, contracts.MetricScope{})
 	if err != nil || snapEmpty.DocumentsProcessed != 0 {
 		t.Fatalf("expected 0 for empty OrgID, got %+v err=%v", snapEmpty, err)
 	}

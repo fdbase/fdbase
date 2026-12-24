@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/xuri/excelize/v2"
 
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	"github.com/realchendahuang/fdbase/server/internal/modules/ragpgvector"
 	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
@@ -441,7 +442,7 @@ func TestVFSSoftDeleteSamePathReuploadAndRestore(t *testing.T) {
 		t.Fatalf("WriteFile v1: %v", err)
 	}
 	partsV1 := db.SplitSearchQuery("Quote V1 quotes/alpha.md UniqueSoftDeleteTokenAlpha")
-	if _, err := chunkIdx.ReplaceSourceChunks(ctx, spaceID, SourceProviderVFS, BuildFileSourceURI(slug, f1.ID), []db.ChunkRecord{{
+	if _, err := chunkIdx.ReplaceSourceChunks(ctx, spaceID, SourceProviderVFS, BuildFileSourceURI(slug, f1.ID), []contracts.ChunkRecord{{
 		SpaceID:          spaceID,
 		SourceProvider:   SourceProviderVFS,
 		SourceKind:       SourceKindFile,
@@ -647,7 +648,7 @@ func TestSearchPermissionFirstBilingualFTSAndHybridRRF(t *testing.T) {
 		}
 		uri := BuildFileSourceURI(spSlug, f.ID)
 		parts := db.SplitSearchQuery(heading + " " + relPath + " " + content)
-		if _, iErr := chunkIdx.ReplaceSourceChunks(ctx, spID, SourceProviderVFS, uri, []db.ChunkRecord{{
+		if _, iErr := chunkIdx.ReplaceSourceChunks(ctx, spID, SourceProviderVFS, uri, []contracts.ChunkRecord{{
 			SpaceID:          spID,
 			SourceProvider:   SourceProviderVFS,
 			SourceKind:       SourceKindFile,
@@ -685,7 +686,7 @@ func TestSearchPermissionFirstBilingualFTSAndHybridRRF(t *testing.T) {
 	// Also seed a non-VFS polymorphic chunk in Space A with a DIFFERENT embedding_model to test provider & model isolation.
 	gitURI := fmt.Sprintf("fdb://%s/ext:git-kb/code/repo1@main:margin.go", slugA)
 	gitParts := db.SplitSearchQuery("func getUserMargin margin.go func getUserMargin() float64 { return 0.28 } // SolarLamp")
-	if _, err := chunkIdx.ReplaceSourceChunks(ctx, spaceA, "ext:git-kb", gitURI, []db.ChunkRecord{{
+	if _, err := chunkIdx.ReplaceSourceChunks(ctx, spaceA, "ext:git-kb", gitURI, []contracts.ChunkRecord{{
 		SpaceID:          spaceA,
 		SourceProvider:   "ext:git-kb",
 		SourceKind:       "code",

@@ -7,8 +7,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
-	platformdb "github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
@@ -19,8 +19,8 @@ var (
 	CapHub                       = extruntime.NewToken[*Hub]("mod.svc.conversations_hub", "v2")
 	CapRunnerRegistry            = extruntime.NewToken[*RunnerRegistry]("mod.svc.runner_registry", "v2")
 	CapRuntimeLister             = extruntime.NewToken[drivers.RuntimeLister]("mod.svc.runtime_lister", "v2")
-	CapConversationRoomBridge    = extruntime.NewToken[platformdb.ConversationRoomBridge]("mod.svc.conversation_room_bridge", "v2")
-	CapProjectConversationBridge = extruntime.NewToken[platformdb.ProjectConversationBridge]("mod.svc.project_conversation_bridge", "v2")
+	CapConversationRoomBridge    = extruntime.NewToken[contracts.ConversationRoomBridge]("mod.svc.conversation_room_bridge", "v2")
+	CapProjectConversationBridge = extruntime.NewToken[contracts.ProjectConversationBridge]("mod.svc.project_conversation_bridge", "v2")
 )
 
 // Manifest returns the authoritative v1 extension manifest for mod-conversations.
@@ -113,8 +113,8 @@ func (p *Plugin) Apply(s *extruntime.Scope) error {
 		extruntime.Provide(s, CapRuntimeLister, drivers.RuntimeLister(p.cfg.RunnerRegistry))
 	}
 	if p.cfg.Pool != nil {
-		extruntime.Provide(s, CapConversationRoomBridge, platformdb.ConversationRoomBridge(NewPGRoomBridge(p.cfg.Pool)))
-		extruntime.Provide(s, CapProjectConversationBridge, platformdb.ProjectConversationBridge(NewPGProjectConversationBridge(p.cfg.Pool)))
+		extruntime.Provide(s, CapConversationRoomBridge, contracts.ConversationRoomBridge(NewPGRoomBridge(p.cfg.Pool)))
+		extruntime.Provide(s, CapProjectConversationBridge, contracts.ProjectConversationBridge(NewPGProjectConversationBridge(p.cfg.Pool)))
 	}
 	if p.cfg.MountExtra != nil {
 		if err := p.cfg.MountExtra(s, p.cfg.Service, p.cfg.RunnerRegistry); err != nil {

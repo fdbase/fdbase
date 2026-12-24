@@ -17,9 +17,9 @@ import (
 
 	apitables "github.com/realchendahuang/fdbase/server/internal/api/tables"
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 	coretables "github.com/realchendahuang/fdbase/server/internal/modules/tables"
-	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/testkernel"
 )
 
@@ -515,7 +515,7 @@ func TestTablesHTTP_IsolatedBrickFullContract(t *testing.T) {
 		t.Fatalf("import commit stage_only failed: %d %s", resp.StatusCode, raw)
 	}
 	mpCommitBody, mpCommitCT := buildMultipart(t, map[string]string{
-		"column_mapping": `{"Title":"title","Amount":"amount"}`,
+		"column_mapping":   `{"Title":"title","Amount":"amount"}`,
 		"upsert_key_field": "title",
 	}, "file", "deals.xlsx", xlsxBytes)
 	resp, raw = doRawRequest(t, tk, tk.Owner, http.MethodPost, "/api/v1/tables/"+dealsID+"/import/commit", mpCommitCT, mpCommitBody)
@@ -563,9 +563,9 @@ func TestTablesHTTP_IsolatedBrickFullContract(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"id":      "chatcmpl-test",
-			"object":  "chat.completion",
-			"model":   "mock-llm",
+			"id":     "chatcmpl-test",
+			"object": "chat.completion",
+			"model":  "mock-llm",
 			"choices": []map[string]any{
 				{
 					"index": 0,
@@ -817,11 +817,11 @@ func TestTablesHTTP_NilTablesServiceUnavailable(t *testing.T) {
 }
 
 type apiStubChunkIndex struct {
-	db.ChunkIndexStore
-	hits []db.ChunkSearchHit
+	contracts.ChunkIndexStore
+	hits []contracts.ChunkSearchHit
 }
 
-func (s *apiStubChunkIndex) Search(_ context.Context, _ db.ChunkSearchQuery) ([]db.ChunkSearchHit, error) {
+func (s *apiStubChunkIndex) Search(_ context.Context, _ contracts.ChunkSearchQuery) ([]contracts.ChunkSearchHit, error) {
 	return s.hits, nil
 }
 
@@ -853,7 +853,7 @@ func TestTablesHTTP_AIExtractWithKBVFSAndSearch(t *testing.T) {
 	}
 
 	chunkIdx := &apiStubChunkIndex{
-		hits: []db.ChunkSearchHit{
+		hits: []contracts.ChunkSearchHit{
 			{
 				ID:          uuid.NewString(),
 				SpaceID:     sp.ID,

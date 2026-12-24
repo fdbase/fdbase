@@ -12,9 +12,9 @@ import (
 
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 	modprojects "github.com/realchendahuang/fdbase/server/internal/modules/projects"
-	platformdb "github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
@@ -43,7 +43,7 @@ type Handler struct {
 	Store      storage.Store
 	Projects   *modprojects.Service
 	KBSearch   *kb.SearchService
-	KBEmbedder platformdb.QueryEmbedder
+	KBEmbedder contracts.QueryEmbedder
 }
 
 var _ httpx.RouteRegistrar = (*Handler)(nil)

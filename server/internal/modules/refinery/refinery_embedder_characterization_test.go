@@ -15,8 +15,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
+	extcontracts "github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
-	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/memory"
 )
 
@@ -597,7 +597,7 @@ func TestSearchServiceNativeFallbackAndDelegation(t *testing.T) {
 	longContent := strings.Repeat("filler words before target section ", 20) +
 		"CRITICAL_NEEDLE_TERM appears right here in the middle of a long document " +
 		strings.Repeat("trailing context words after match ", 20)
-	ci.searchHits = []db.ChunkSearchHit{
+	ci.searchHits = []extcontracts.ChunkSearchHit{
 		{
 			ID:             uuid.NewString(),
 			SpaceID:        spaceID,

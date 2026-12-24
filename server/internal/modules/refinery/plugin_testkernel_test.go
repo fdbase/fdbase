@@ -19,10 +19,10 @@ import (
 	apikb "github.com/realchendahuang/fdbase/server/internal/api/kb"
 	apirefinery "github.com/realchendahuang/fdbase/server/internal/api/refinery"
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
+	extcontracts "github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 	"github.com/realchendahuang/fdbase/server/internal/modules/refinery"
-	platformdb "github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/testkernel"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
@@ -249,12 +249,12 @@ func TestExtVFSAndExtRefinery_NewTestKernel_CombinedFlowAndUnmountLeavesVFSHealt
 			kbHandler.Audit = tk.Audit
 			kbHandler.KBVFS = vfs
 			kbHandler.KBSearch = search
-			extruntime.Inject(s, kb.CapRefineryTrigger, func(child *extruntime.Scope, trig platformdb.RefineryTrigger) error {
+			extruntime.Inject(s, kb.CapRefineryTrigger, func(child *extruntime.Scope, trig extcontracts.RefineryTrigger) error {
 				kbHandler.SetRefineryTrigger(trig)
 				child.Defer(func(context.Context) error { kbHandler.SetRefineryTrigger(nil); return nil })
 				return nil
 			})
-			extruntime.Inject(s, kb.CapQueryEmbedder, func(child *extruntime.Scope, emb platformdb.QueryEmbedder) error {
+			extruntime.Inject(s, kb.CapQueryEmbedder, func(child *extruntime.Scope, emb extcontracts.QueryEmbedder) error {
 				kbHandler.SetQueryEmbedder(emb)
 				child.Defer(func(context.Context) error { kbHandler.SetQueryEmbedder(nil); return nil })
 				return nil
@@ -277,7 +277,7 @@ func TestExtVFSAndExtRefinery_NewTestKernel_CombinedFlowAndUnmountLeavesVFSHealt
 			Client:       stubEmbedderClient{},
 			DefaultOrgID: tk.Org.ID,
 		}),
-		MountHTTP: func(s *extruntime.Scope, svc *refinery.RefineryService, _ platformdb.QueryEmbedder) error {
+		MountHTTP: func(s *extruntime.Scope, svc *refinery.RefineryService, _ extcontracts.QueryEmbedder) error {
 			refHandler.Auth = tk.Auth
 			refHandler.Store = tk.Store
 			refHandler.SetRefinery(svc)

@@ -7,12 +7,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	platformdb "github.com/realchendahuang/fdbase/server/internal/platform/db"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 )
 
-var _ platformdb.ProjectConversationBridge = (*PGProjectConversationBridge)(nil)
+var _ contracts.ProjectConversationBridge = (*PGProjectConversationBridge)(nil)
 
-// PGProjectConversationBridge implements platformdb.ProjectConversationBridge against
+// PGProjectConversationBridge implements contracts.ProjectConversationBridge against
 // the `conversations` table owned by `internal/modules/conversations`.
 type PGProjectConversationBridge struct {
 	pool *pgxpool.Pool
@@ -28,17 +28,17 @@ func (b *PGProjectConversationBridge) ListProjectSessionSummaries(
 	ctx context.Context,
 	projectID, spaceID string,
 	recencyDays, limit int,
-) ([]platformdb.ProjectSessionSummary, error) {
+) ([]contracts.ProjectSessionSummary, error) {
 	if b == nil || b.pool == nil {
-		return []platformdb.ProjectSessionSummary{}, nil
+		return []contracts.ProjectSessionSummary{}, nil
 	}
 	projectID = strings.TrimSpace(projectID)
 	spaceID = strings.TrimSpace(spaceID)
 	if _, err := uuid.Parse(projectID); err != nil {
-		return []platformdb.ProjectSessionSummary{}, nil
+		return []contracts.ProjectSessionSummary{}, nil
 	}
 	if _, err := uuid.Parse(spaceID); err != nil {
-		return []platformdb.ProjectSessionSummary{}, nil
+		return []contracts.ProjectSessionSummary{}, nil
 	}
 	if recencyDays <= 0 {
 		recencyDays = 90
@@ -63,9 +63,9 @@ func (b *PGProjectConversationBridge) ListProjectSessionSummaries(
 	}
 	defer rows.Close()
 
-	out := make([]platformdb.ProjectSessionSummary, 0)
+	out := make([]contracts.ProjectSessionSummary, 0)
 	for rows.Next() {
-		var item platformdb.ProjectSessionSummary
+		var item contracts.ProjectSessionSummary
 		if err := rows.Scan(&item.ID, &item.Title, &item.SummaryText, &item.MemoryVersion); err != nil {
 			continue
 		}

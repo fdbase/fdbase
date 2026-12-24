@@ -14,18 +14,18 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
 	apiprojects "github.com/realchendahuang/fdbase/server/internal/api/projects"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 	modprojects "github.com/realchendahuang/fdbase/server/internal/modules/projects"
-	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/testkernel"
 )
 
 type stubKBChunkIndex struct {
-	db.ChunkIndexStore
-	hits []db.ChunkSearchHit
+	contracts.ChunkIndexStore
+	hits []contracts.ChunkSearchHit
 }
 
-func (s *stubKBChunkIndex) Search(_ context.Context, _ db.ChunkSearchQuery) ([]db.ChunkSearchHit, error) {
+func (s *stubKBChunkIndex) Search(_ context.Context, _ contracts.ChunkSearchQuery) ([]contracts.ChunkSearchHit, error) {
 	return s.hits, nil
 }
 
@@ -690,7 +690,7 @@ func TestProjectsHTTPErrorMappingsAndKBSearchEvidence(t *testing.T) {
 
 	// Wire KBSearch with stub ChunkIndexStore -> verify EvidenceFetcher hits enter Context Pack sources!
 	stubIdx := &stubKBChunkIndex{
-		hits: []db.ChunkSearchHit{
+		hits: []contracts.ChunkSearchHit{
 			{
 				ID:          "chunk-1",
 				SourceKind:  "markdown",

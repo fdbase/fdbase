@@ -11,28 +11,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func TestDashboardMetricCollectorAndManagerAndSQLKitCoverage(t *testing.T) {
+func TestManagerAndSQLKitCoverage(t *testing.T) {
 	ctx := context.Background()
 
-	// 1. DashboardMetricCollectorFunc (nil Fn & non-nil Fn).
-	nilCol := DashboardMetricCollectorFunc{Name: "empty"}
-	if nilCol.CollectorName() != "empty" {
-		t.Fatalf("unexpected CollectorName: %q", nilCol.CollectorName())
-	}
-	if snap, err := nilCol.CollectDashboardMetrics(ctx, MetricScope{OrgID: "o1"}); err != nil || snap.DocumentsProcessed != 0 {
-		t.Fatalf("nil Fn CollectDashboardMetrics = (%+v, %v)", snap, err)
-	}
-	liveCol := DashboardMetricCollectorFunc{
-		Name: "docs",
-		Fn: func(context.Context, MetricScope) (ModuleMetricSnapshot, error) {
-			return ModuleMetricSnapshot{DocumentsProcessed: 42, ExtraHoursSaved: 3.5}, nil
-		},
-	}
-	if snap, err := liveCol.CollectDashboardMetrics(ctx, MetricScope{OrgID: "o1"}); err != nil || snap.DocumentsProcessed != 42 {
-		t.Fatalf("live Fn CollectDashboardMetrics = (%+v, %v)", snap, err)
-	}
-
-	// 2. NewManagerFromPools, nil Manager Ping/Close, hasExplicitQueryExecMode, firstNonEmpty.
+	// 1. NewManagerFromPools, nil Manager Ping/Close, hasExplicitQueryExecMode, firstNonEmpty.
 	if _, err := NewManagerFromPools(nil, nil); err == nil {
 		t.Fatalf("NewManagerFromPools(nil, nil) must fail")
 	}

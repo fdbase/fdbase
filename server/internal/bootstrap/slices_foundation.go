@@ -19,6 +19,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/compose"
 	"github.com/realchendahuang/fdbase/server/internal/compose/providers"
 	"github.com/realchendahuang/fdbase/server/internal/config"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
 	"github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
 	"github.com/realchendahuang/fdbase/server/internal/modules/channels"
@@ -26,7 +27,6 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 	"github.com/realchendahuang/fdbase/server/internal/modules/samples"
 	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
-	platformdb "github.com/realchendahuang/fdbase/server/internal/platform/db"
 )
 
 func sliceKB() BuiltinSlice {
@@ -40,7 +40,7 @@ func sliceKB() BuiltinSlice {
 				kbPool = st.DBMgr.Pooled()
 				kbDirectPool = st.DBMgr.Direct()
 			}
-			var kbMetricRegs []func(platformdb.DashboardMetricCollector) func()
+			var kbMetricRegs []func(contracts.DashboardMetricCollector) func()
 			if st.DualLedgerSvc != nil {
 				kbMetricRegs = append(kbMetricRegs, st.DualLedgerSvc.RegisterMetricCollector)
 			}
@@ -48,7 +48,7 @@ func sliceKB() BuiltinSlice {
 				kbMetricRegs = append(kbMetricRegs, st.ApprovalSvc.RegisterMetricCollector)
 			}
 			kbEmbedder, _ := GetService(st.Services, CapKBEmbedder)
-			var staticQueryEmb platformdb.QueryEmbedder
+			var staticQueryEmb contracts.QueryEmbedder
 			if kbEmbedder != nil {
 				staticQueryEmb = kbEmbedder
 			}
@@ -93,12 +93,12 @@ func sliceKB() BuiltinSlice {
 						KBEmbedder: staticQueryEmb,
 						Jobs:       st.JobPool,
 					}
-					extruntime.Inject(s, CapRefineryTrigger, func(child *extruntime.Scope, trig platformdb.RefineryTrigger) error {
+					extruntime.Inject(s, CapRefineryTrigger, func(child *extruntime.Scope, trig contracts.RefineryTrigger) error {
 						kbHandler.SetRefineryTrigger(trig)
 						child.Defer(func(context.Context) error { kbHandler.SetRefineryTrigger(nil); return nil })
 						return nil
 					})
-					extruntime.Inject(s, CapQueryEmbedder, func(child *extruntime.Scope, emb platformdb.QueryEmbedder) error {
+					extruntime.Inject(s, CapQueryEmbedder, func(child *extruntime.Scope, emb contracts.QueryEmbedder) error {
 						kbHandler.SetQueryEmbedder(emb)
 						child.Defer(func(context.Context) error { kbHandler.SetQueryEmbedder(staticQueryEmb); return nil })
 						return nil
@@ -132,7 +132,7 @@ func sliceTables() BuiltinSlice {
 					Approvals: st.ApprovalSvc,
 				})
 				extruntime.Provide(s, CapStagedBatchLister, buildStagedBatchLister(tblStore))
-				extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci platformdb.ChunkIndexStore) error {
+				extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci contracts.ChunkIndexStore) error {
 					tblStore.SetChunkIndex(ci)
 					child.Defer(func(context.Context) error { tblStore.SetChunkIndex(nil); return nil })
 					return nil
@@ -282,7 +282,7 @@ func sliceSamples() BuiltinSlice {
 				Tables:    resolveService(st, CapTablesStore),
 				KBVFS:     resolveService(st, CapKBVFS),
 			}
-			extruntime.Inject(s, CapRefineryTrigger, func(child *extruntime.Scope, trig platformdb.RefineryTrigger) error {
+			extruntime.Inject(s, CapRefineryTrigger, func(child *extruntime.Scope, trig contracts.RefineryTrigger) error {
 				samplesHandler.KBRefinery = trig
 				child.Defer(func(context.Context) error { samplesHandler.KBRefinery = nil; return nil })
 				return nil

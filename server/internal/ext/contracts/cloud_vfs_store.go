@@ -1,4 +1,4 @@
-package db
+package contracts
 
 import (
 	"context"
@@ -9,7 +9,7 @@ import (
 )
 
 // ErrCloudFileNotFound is returned when a cloud-synchronized file record cannot be located.
-var ErrCloudFileNotFound = errors.New("db: cloud file not found")
+var ErrCloudFileNotFound = errors.New("contracts: cloud file not found")
 
 // CloudFileRow represents a cloud-synchronized file record managed by the VFS/KB module.
 type CloudFileRow struct {
@@ -70,7 +70,7 @@ type CloudStorageEntry struct {
 	ModifiedAt  time.Time
 }
 
-// CloudFileWriter is the pure SPI contract implemented by Layer 3 `internal/modules/kb`
+// CloudFileWriter is the pure L2 SPI contract implemented by Layer 3 `internal/modules/kb`
 // and injected into sibling modules (such as `mod-cloud-assets`) via Cordis Scope so
 // neither `internal/platform/db` nor `internal/modules/cloudassets` executes SQL against KB tables.
 type CloudFileWriter interface {

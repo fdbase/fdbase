@@ -18,8 +18,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	platformcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
-	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
@@ -153,11 +153,11 @@ func openIsolatedWorkflowsPG(t *testing.T) isolatedPGFixture {
 }
 
 type fakeChunkIndex struct {
-	db.ChunkIndexStore
-	searchFn func(ctx context.Context, q db.ChunkSearchQuery) ([]db.ChunkSearchHit, error)
+	contracts.ChunkIndexStore
+	searchFn func(ctx context.Context, q contracts.ChunkSearchQuery) ([]contracts.ChunkSearchHit, error)
 }
 
-func (f *fakeChunkIndex) Search(ctx context.Context, q db.ChunkSearchQuery) ([]db.ChunkSearchHit, error) {
+func (f *fakeChunkIndex) Search(ctx context.Context, q contracts.ChunkSearchQuery) ([]contracts.ChunkSearchHit, error) {
 	return f.searchFn(ctx, q)
 }
 
@@ -319,8 +319,8 @@ func TestPG17Isolated_WebhookRotateVerifyReplayAndDryRunRetry(t *testing.T) {
 	// DryRunWorkflow on saved workflow with live ChunkIndexStore for kb_search, without invoking real Notify!
 	beforeNotify := notifyCalls.Load()
 	svc.SetChunkIndex(&fakeChunkIndex{
-		searchFn: func(_ context.Context, q db.ChunkSearchQuery) ([]db.ChunkSearchHit, error) {
-			return []db.ChunkSearchHit{{
+		searchFn: func(_ context.Context, q contracts.ChunkSearchQuery) ([]contracts.ChunkSearchHit, error) {
+			return []contracts.ChunkSearchHit{{
 				ID: "c1", SourceProvider: "vfs", SourceKind: "doc",
 				SourceURI: "fdb://wf-iso-space/doc/runbook.md", Content: strings.Repeat("Z", 350), Score: 0.91,
 			}}, nil
@@ -581,7 +581,7 @@ func TestPG17Isolated_ExecutionEngineBranchesKBSearchDigestEventsMetricsAndHooks
 		t.Fatalf("nil chunk index expected rag_disabled, got %+v err=%v", r, err)
 	}
 	svc.SetChunkIndex(&fakeChunkIndex{
-		searchFn: func(context.Context, db.ChunkSearchQuery) ([]db.ChunkSearchHit, error) {
+		searchFn: func(context.Context, contracts.ChunkSearchQuery) ([]contracts.ChunkSearchHit, error) {
 			return nil, errors.New("index offline")
 		},
 	})
@@ -644,16 +644,16 @@ func TestPG17Isolated_ExecutionEngineBranchesKBSearchDigestEventsMetricsAndHooks
 	if svc.CollectorName() != "workflows" {
 		t.Fatalf("unexpected CollectorName: %s", svc.CollectorName())
 	}
-	if snap, err := svc.CollectDashboardMetrics(ctx, db.MetricScope{}); err != nil || snap.WorkflowsSucceeded != 0 {
+	if snap, err := svc.CollectDashboardMetrics(ctx, contracts.MetricScope{}); err != nil || snap.WorkflowsSucceeded != 0 {
 		t.Fatalf("empty org metric scope should return zero snapshot, got %+v err=%v", snap, err)
 	}
 	since := time.Now().UTC().Add(-1 * time.Hour)
 	until := time.Now().UTC().Add(1 * time.Hour)
-	snapBounded, err := svc.CollectDashboardMetrics(ctx, db.MetricScope{OrgID: fx.orgID, SpaceID: fx.spaceID, Since: since, Until: until})
+	snapBounded, err := svc.CollectDashboardMetrics(ctx, contracts.MetricScope{OrgID: fx.orgID, SpaceID: fx.spaceID, Since: since, Until: until})
 	if err != nil || snapBounded.WorkflowsSucceeded < 3 || snapBounded.FailedWorkflowRuns24h < 4 {
 		t.Fatalf("unexpected bounded metrics snapshot: %+v err=%v", snapBounded, err)
 	}
-	snapOpen, err := svc.CollectDashboardMetrics(ctx, db.MetricScope{OrgID: fx.orgID, Since: since})
+	snapOpen, err := svc.CollectDashboardMetrics(ctx, contracts.MetricScope{OrgID: fx.orgID, Since: since})
 	if err != nil || snapOpen.WorkflowsSucceeded < 3 {
 		t.Fatalf("unexpected open-ended metrics snapshot: %+v err=%v", snapOpen, err)
 	}

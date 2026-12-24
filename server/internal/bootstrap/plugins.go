@@ -25,6 +25,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
 	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
 	"github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
@@ -56,7 +57,7 @@ import (
 // Modules disabled in Profile/Patch never activate and never provide these tokens (HTTP routes return 404).
 var (
 	CapRouteRegistrar            = extruntime.NewToken[httpx.RouteRegistrar]("mod.http.route_registrar", "v2")
-	CapChunkIndex                = extruntime.NewToken[platformdb.ChunkIndexStore]("mod.svc.chunk_index", "v2")
+	CapChunkIndex                = extruntime.NewToken[contracts.ChunkIndexStore]("mod.svc.chunk_index", "v2")
 	CapCloudFileWriter           = kb.CapCloudFileWriter
 	CapConversationRoomBridge    = conversations.CapConversationRoomBridge
 	CapProjectVFSBridge          = kb.CapProjectVFSBridge
@@ -309,7 +310,7 @@ func RegisterDashboardCollectorInScope(
 	s *extruntime.Scope,
 	dualLedger *coreops.DualLedgerService,
 	approvalSvc *approvals.Service,
-	collector platformdb.DashboardMetricCollector,
+	collector contracts.DashboardMetricCollector,
 ) {
 	if s == nil || collector == nil {
 		return
@@ -377,7 +378,7 @@ func ActivateRAGPluginIfEnabled(ctx context.Context, st *BuiltinBootstrapState) 
 			s.MountRoute("/api/v1/ext/routes/"+ragpgvector.ModuleSlug, PluginStatusHandler(ragpgvector.ModuleSlug))
 
 			chunkStore := mod.Store()
-			extruntime.Provide(s, CapChunkIndex, platformdb.ChunkIndexStore(chunkStore))
+			extruntime.Provide(s, CapChunkIndex, contracts.ChunkIndexStore(chunkStore))
 			if st.Store != nil {
 				s.RegisterResolver(nil, &providers.DocumentChunkFallbackResolver{Store: st.Store, ChunkIndex: chunkStore})
 			}
@@ -402,12 +403,12 @@ func ActivateRefineryPluginIfEnabled(ctx context.Context, st *BuiltinBootstrapSt
 		return nil
 	}
 	kbEmbedder, _ := GetService(st.Services, CapKBEmbedder)
-	var qEmb platformdb.QueryEmbedder
+	var qEmb contracts.QueryEmbedder
 	if kbEmbedder != nil {
 		qEmb = kbEmbedder
 	}
 	kbVFS, _ := GetService(st.Services, CapKBVFS)
-	var vfsBridge platformdb.VFSRefineryBridge
+	var vfsBridge contracts.VFSRefineryBridge
 	if kbVFS != nil {
 		vfsBridge = kbVFS
 	}
@@ -420,7 +421,7 @@ func ActivateRefineryPluginIfEnabled(ctx context.Context, st *BuiltinBootstrapSt
 		Embedder:      kbEmbedder,
 		QueryEmbedder: qEmb,
 		Service:       kbRefinery,
-		MountHTTP: func(s *extruntime.Scope, svc *refinery.RefineryService, _ platformdb.QueryEmbedder) error {
+		MountHTTP: func(s *extruntime.Scope, svc *refinery.RefineryService, _ contracts.QueryEmbedder) error {
 			h := &apirefinery.Handler{
 				Auth:     st.AuthSvc,
 				Store:    st.Store,

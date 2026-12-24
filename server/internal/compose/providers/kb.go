@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
-	platformdb "github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
@@ -18,7 +18,7 @@ import (
 // into a Cordis SearchProvider.
 type KBSearchProvider struct {
 	KBSearch *kb.SearchService
-	Embedder platformdb.QueryEmbedder
+	Embedder contracts.QueryEmbedder
 }
 
 func (p *KBSearchProvider) SearchProviderName() string { return "documents" }
@@ -186,7 +186,7 @@ func (r *VFSFileResolver) ResolveResource(ctx context.Context, _ extsdk.Principa
 // when the optional ext-rag-pgvector ChunkIndexStore is active.
 type DocumentChunkFallbackResolver struct {
 	Store      storage.Store
-	ChunkIndex platformdb.ChunkIndexStore
+	ChunkIndex contracts.ChunkIndexStore
 }
 
 func (r *DocumentChunkFallbackResolver) CanResolve(_ extsdk.ResourceURI) bool {

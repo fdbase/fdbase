@@ -20,29 +20,29 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/studio-b12/gowebdav"
 
-	platformdb "github.com/realchendahuang/fdbase/server/internal/platform/db"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
 
-// memCloudFileWriter is a clean, self-contained in-memory platformdb.CloudFileWriter
+// memCloudFileWriter is a clean, self-contained in-memory contracts.CloudFileWriter
 // used to test mod-cloud-assets service & conflict governance without cross-module imports.
 type memCloudFileWriter struct {
 	mu       sync.Mutex
-	files    map[string]*platformdb.CloudFileRow
+	files    map[string]*contracts.CloudFileRow
 	deleted  map[string]time.Time
 	versions map[string]int
 }
 
 func newMemCloudFileWriter() *memCloudFileWriter {
 	return &memCloudFileWriter{
-		files:    make(map[string]*platformdb.CloudFileRow),
+		files:    make(map[string]*contracts.CloudFileRow),
 		deleted:  make(map[string]time.Time),
 		versions: make(map[string]int),
 	}
 }
 
-func (m *memCloudFileWriter) seedFile(row platformdb.CloudFileRow) {
+func (m *memCloudFileWriter) seedFile(row contracts.CloudFileRow) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	cp := row
@@ -52,7 +52,7 @@ func (m *memCloudFileWriter) seedFile(row platformdb.CloudFileRow) {
 	m.files[cp.ID] = &cp
 }
 
-func (m *memCloudFileWriter) cloneRow(r *platformdb.CloudFileRow) platformdb.CloudFileRow {
+func (m *memCloudFileWriter) cloneRow(r *contracts.CloudFileRow) contracts.CloudFileRow {
 	cp := *r
 	cp.ReplicaState = cloneMap(r.ReplicaState)
 	return cp
@@ -78,7 +78,7 @@ func (m *memCloudFileWriter) MarkLocalModified(_ context.Context, fileID, newSHA
 	return true, nil
 }
 
-func (m *memCloudFileWriter) LookupByExternalTx(_ context.Context, _ pgx.Tx, storeID, externalID string) (platformdb.CloudFileRow, bool, error) {
+func (m *memCloudFileWriter) LookupByExternalTx(_ context.Context, _ pgx.Tx, storeID, externalID string) (contracts.CloudFileRow, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for id, r := range m.files {
@@ -89,10 +89,10 @@ func (m *memCloudFileWriter) LookupByExternalTx(_ context.Context, _ pgx.Tx, sto
 			return m.cloneRow(r), true, nil
 		}
 	}
-	return platformdb.CloudFileRow{}, false, nil
+	return contracts.CloudFileRow{}, false, nil
 }
 
-func (m *memCloudFileWriter) LookupByPathTx(_ context.Context, _ pgx.Tx, spaceID, relPath string) (platformdb.CloudFileRow, bool, error) {
+func (m *memCloudFileWriter) LookupByPathTx(_ context.Context, _ pgx.Tx, spaceID, relPath string) (contracts.CloudFileRow, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for id, r := range m.files {
@@ -103,18 +103,18 @@ func (m *memCloudFileWriter) LookupByPathTx(_ context.Context, _ pgx.Tx, spaceID
 			return m.cloneRow(r), true, nil
 		}
 	}
-	return platformdb.CloudFileRow{}, false, nil
+	return contracts.CloudFileRow{}, false, nil
 }
 
-func (m *memCloudFileWriter) LookupByIDTx(_ context.Context, _ pgx.Tx, fileID string) (platformdb.CloudFileRow, bool, error) {
+func (m *memCloudFileWriter) LookupByIDTx(_ context.Context, _ pgx.Tx, fileID string) (contracts.CloudFileRow, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	r, ok := m.files[fileID]
 	if !ok {
-		return platformdb.CloudFileRow{}, false, nil
+		return contracts.CloudFileRow{}, false, nil
 	}
 	if _, del := m.deleted[fileID]; del {
-		return platformdb.CloudFileRow{}, false, nil
+		return contracts.CloudFileRow{}, false, nil
 	}
 	return m.cloneRow(r), true, nil
 }
@@ -133,10 +133,10 @@ func (m *memCloudFileWriter) PathExistsTx(_ context.Context, _ pgx.Tx, spaceID, 
 	return false, nil
 }
 
-func (m *memCloudFileWriter) InsertCloudFileTx(_ context.Context, _ pgx.Tx, in platformdb.CloudFileInsert) error {
+func (m *memCloudFileWriter) InsertCloudFileTx(_ context.Context, _ pgx.Tx, in contracts.CloudFileInsert) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.files[in.ID] = &platformdb.CloudFileRow{
+	m.files[in.ID] = &contracts.CloudFileRow{
 		ID:           in.ID,
 		SpaceID:      in.SpaceID,
 		StorageID:    in.StorageID,
@@ -154,12 +154,12 @@ func (m *memCloudFileWriter) InsertCloudFileTx(_ context.Context, _ pgx.Tx, in p
 	return nil
 }
 
-func (m *memCloudFileWriter) UpdateCloudFileTx(_ context.Context, _ pgx.Tx, in platformdb.CloudFileUpdate) error {
+func (m *memCloudFileWriter) UpdateCloudFileTx(_ context.Context, _ pgx.Tx, in contracts.CloudFileUpdate) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	r, ok := m.files[in.ID]
 	if !ok {
-		return platformdb.ErrCloudFileNotFound
+		return contracts.ErrCloudFileNotFound
 	}
 	if in.RelPath != nil {
 		r.RelPath = *in.RelPath
@@ -198,7 +198,7 @@ func (m *memCloudFileWriter) MarkConflictedTx(_ context.Context, _ pgx.Tx, fileI
 	defer m.mu.Unlock()
 	r, ok := m.files[fileID]
 	if !ok {
-		return platformdb.ErrCloudFileNotFound
+		return contracts.ErrCloudFileNotFound
 	}
 	r.SyncState = syncState
 	r.ReplicaState = decodeJSONMap(replicaState)
@@ -227,10 +227,10 @@ func (m *memCloudFileWriter) SumStoreBytesTx(_ context.Context, _ pgx.Tx, storeI
 	return sum, nil
 }
 
-func (m *memCloudFileWriter) ListConflictedFiles(_ context.Context, spaceID, syncState string) ([]platformdb.CloudFileRow, error) {
+func (m *memCloudFileWriter) ListConflictedFiles(_ context.Context, spaceID, syncState string) ([]contracts.CloudFileRow, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	out := make([]platformdb.CloudFileRow, 0)
+	out := make([]contracts.CloudFileRow, 0)
 	for id, r := range m.files {
 		if _, del := m.deleted[id]; del {
 			continue
@@ -242,16 +242,16 @@ func (m *memCloudFileWriter) ListConflictedFiles(_ context.Context, spaceID, syn
 	return out, nil
 }
 
-func (m *memCloudFileWriter) ListCloudEntries(_ context.Context, prefix string, limit int) ([]platformdb.CloudStorageEntry, error) {
+func (m *memCloudFileWriter) ListCloudEntries(_ context.Context, prefix string, limit int) ([]contracts.CloudStorageEntry, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	out := make([]platformdb.CloudStorageEntry, 0)
+	out := make([]contracts.CloudStorageEntry, 0)
 	for id, r := range m.files {
 		if _, del := m.deleted[id]; del {
 			continue
 		}
 		if prefix == "" || strings.HasPrefix(r.RelPath, prefix) {
-			out = append(out, platformdb.CloudStorageEntry{
+			out = append(out, contracts.CloudStorageEntry{
 				ExternalID:  r.ExternalID,
 				ExternalRev: r.ExternalRev,
 				RelPath:     r.RelPath,
@@ -268,7 +268,7 @@ func (m *memCloudFileWriter) ListCloudEntries(_ context.Context, prefix string, 
 	return out, nil
 }
 
-func (m *memCloudFileWriter) StatCloudEntry(_ context.Context, externalID string) (*platformdb.CloudStorageEntry, error) {
+func (m *memCloudFileWriter) StatCloudEntry(_ context.Context, externalID string) (*contracts.CloudStorageEntry, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for id, r := range m.files {
@@ -276,7 +276,7 @@ func (m *memCloudFileWriter) StatCloudEntry(_ context.Context, externalID string
 			continue
 		}
 		if r.ExternalID == externalID {
-			return &platformdb.CloudStorageEntry{
+			return &contracts.CloudStorageEntry{
 				ExternalID:  r.ExternalID,
 				ExternalRev: r.ExternalRev,
 				RelPath:     r.RelPath,
@@ -287,18 +287,18 @@ func (m *memCloudFileWriter) StatCloudEntry(_ context.Context, externalID string
 			}, nil
 		}
 	}
-	return nil, platformdb.ErrCloudFileNotFound
+	return nil, contracts.ErrCloudFileNotFound
 }
 
 // failingAdapter is a test ProviderAdapter that returns configured errors on ListDelta & TestConnection.
 type failingAdapter struct {
-	provider   string
-	listErr    error
-	testRes    *ConnectionTestResult
-	testErr    error
-	hasTester  bool
-	readData   []byte
-	readErr    error
+	provider  string
+	listErr   error
+	testRes   *ConnectionTestResult
+	testErr   error
+	hasTester bool
+	readData  []byte
+	readErr   error
 }
 
 func (f *failingAdapter) Provider() string { return f.provider }
@@ -754,7 +754,7 @@ func TestServiceBindingValidationAdaptersTestConnFetchAndSyncFailures_PG17(t *te
 	fixedNow := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
 	// Seed a pre-existing local file at "shared/doc.md" (no external_id) and another at "shared/other.md"
 	localDocID := uuid.NewString()
-	writer.seedFile(platformdb.CloudFileRow{
+	writer.seedFile(contracts.CloudFileRow{
 		ID:        localDocID,
 		SpaceID:   fx.spaceID,
 		RelPath:   "shared/doc.md",
@@ -949,13 +949,13 @@ func TestCloudAssetsProviderTypesAndHelpersUnit(t *testing.T) {
 		t.Fatalf("decodeJSONMap invalid unexpected: %+v", m)
 	}
 	t0 := time.Now().UTC()
-	if !isFileLocallyModified(platformdb.CloudFileRow{SyncState: SyncStateUploading}) {
+	if !isFileLocallyModified(contracts.CloudFileRow{SyncState: SyncStateUploading}) {
 		t.Fatalf("expected uploading file to be locally modified")
 	}
-	if !isFileLocallyModified(platformdb.CloudFileRow{SHA256: "new", ReplicaState: map[string]any{"synced_sha256": "old"}}) {
+	if !isFileLocallyModified(contracts.CloudFileRow{SHA256: "new", ReplicaState: map[string]any{"synced_sha256": "old"}}) {
 		t.Fatalf("expected sha mismatch to be locally modified")
 	}
-	if !isFileLocallyModified(platformdb.CloudFileRow{LastVerifiedAt: &t0, UpdatedAt: t0.Add(time.Second)}) {
+	if !isFileLocallyModified(contracts.CloudFileRow{LastVerifiedAt: &t0, UpdatedAt: t0.Add(time.Second)}) {
 		t.Fatalf("expected updated_at > last_verified_at to be locally modified")
 	}
 	// mapPGError branches

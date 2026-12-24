@@ -11,19 +11,19 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/db"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 )
 
 // Re-export platform/db cloud VFS SPI types for ergonomic callers in kb and Cordis wiring.
 type (
-	CloudFileRow      = db.CloudFileRow
-	CloudFileInsert   = db.CloudFileInsert
-	CloudFileUpdate   = db.CloudFileUpdate
-	CloudStorageEntry = db.CloudStorageEntry
-	CloudFileWriter   = db.CloudFileWriter
+	CloudFileRow      = contracts.CloudFileRow
+	CloudFileInsert   = contracts.CloudFileInsert
+	CloudFileUpdate   = contracts.CloudFileUpdate
+	CloudStorageEntry = contracts.CloudStorageEntry
+	CloudFileWriter   = contracts.CloudFileWriter
 )
 
-// PGCloudFileWriter is the PostgreSQL 17 implementation of db.CloudFileWriter,
+// PGCloudFileWriter is the PostgreSQL 17 implementation of contracts.CloudFileWriter,
 // owned exclusively by internal/modules/kb (the canonical owner of space_files & space_file_versions).
 type PGCloudFileWriter struct {
 	pool *pgxpool.Pool
@@ -34,7 +34,7 @@ func NewPGCloudFileWriter(pool *pgxpool.Pool) *PGCloudFileWriter {
 	return &PGCloudFileWriter{pool: pool}
 }
 
-var _ db.CloudFileWriter = (*PGCloudFileWriter)(nil)
+var _ contracts.CloudFileWriter = (*PGCloudFileWriter)(nil)
 
 func (w *PGCloudFileWriter) MarkLocalModified(ctx context.Context, fileID, newSHA256 string, newSizeBytes int64) (bool, error) {
 	if w == nil || w.pool == nil {
@@ -293,7 +293,7 @@ func (w *PGCloudFileWriter) ListCloudEntries(ctx context.Context, prefix string,
 
 func (w *PGCloudFileWriter) StatCloudEntry(ctx context.Context, externalID string) (*CloudStorageEntry, error) {
 	if w == nil || w.pool == nil {
-		return nil, db.ErrCloudFileNotFound
+		return nil, contracts.ErrCloudFileNotFound
 	}
 	var e CloudStorageEntry
 	err := w.pool.QueryRow(ctx, `
@@ -306,7 +306,7 @@ func (w *PGCloudFileWriter) StatCloudEntry(ctx context.Context, externalID strin
 	`, externalID).Scan(&e.ExternalID, &e.ExternalRev, &e.RelPath, &e.SizeBytes, &e.SHA256, &e.MimeType, &e.ModifiedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, db.ErrCloudFileNotFound
+			return nil, contracts.ErrCloudFileNotFound
 		}
 		return nil, err
 	}

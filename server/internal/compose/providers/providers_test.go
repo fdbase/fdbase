@@ -11,6 +11,7 @@ import (
 
 	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
 	"github.com/realchendahuang/fdbase/server/internal/modules/collab"
 	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
@@ -20,7 +21,6 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/projects"
 	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
 	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
-	platformdb "github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 	"github.com/realchendahuang/fdbase/server/internal/testkernel"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
@@ -35,17 +35,17 @@ func actorCtx(actor testkernel.TestActor, org auth.Organization) context.Context
 }
 
 type stubChunkIndex struct {
-	searchHits []platformdb.ChunkSearchHit
-	byURI      map[string]platformdb.ChunkRecord
+	searchHits []contracts.ChunkSearchHit
+	byURI      map[string]contracts.ChunkRecord
 }
 
-func (s *stubChunkIndex) ReplaceSourceChunks(context.Context, string, string, string, []platformdb.ChunkRecord) (int, error) {
+func (s *stubChunkIndex) ReplaceSourceChunks(context.Context, string, string, string, []contracts.ChunkRecord) (int, error) {
 	return 0, nil
 }
-func (s *stubChunkIndex) UpsertChunk(context.Context, platformdb.ChunkRecord) (string, error) {
+func (s *stubChunkIndex) UpsertChunk(context.Context, contracts.ChunkRecord) (string, error) {
 	return "", nil
 }
-func (s *stubChunkIndex) BulkReplaceChunks(context.Context, string, string, []string, []platformdb.ChunkRecord) (int, error) {
+func (s *stubChunkIndex) BulkReplaceChunks(context.Context, string, string, []string, []contracts.ChunkRecord) (int, error) {
 	return 0, nil
 }
 func (s *stubChunkIndex) DeleteByURIs(context.Context, string, string, []string) (int, error) {
@@ -64,29 +64,29 @@ func (s *stubChunkIndex) RewriteRelPath(context.Context, string, string, string,
 func (s *stubChunkIndex) RewriteRelPathSubtree(context.Context, string, string, string, string) error {
 	return nil
 }
-func (s *stubChunkIndex) ListSourceChunks(context.Context, string, string, string) ([]platformdb.ChunkRecord, error) {
+func (s *stubChunkIndex) ListSourceChunks(context.Context, string, string, string) ([]contracts.ChunkRecord, error) {
 	return nil, nil
 }
-func (s *stubChunkIndex) LookupFirstByURIs(_ context.Context, _ string, uris []string) (platformdb.ChunkRecord, bool) {
+func (s *stubChunkIndex) LookupFirstByURIs(_ context.Context, _ string, uris []string) (contracts.ChunkRecord, bool) {
 	for _, u := range uris {
 		if rec, ok := s.byURI[u]; ok {
 			return rec, true
 		}
 	}
-	return platformdb.ChunkRecord{}, false
+	return contracts.ChunkRecord{}, false
 }
-func (s *stubChunkIndex) ListByURIs(context.Context, string, []string, int) ([]platformdb.ChunkRecord, error) {
+func (s *stubChunkIndex) ListByURIs(context.Context, string, []string, int) ([]contracts.ChunkRecord, error) {
 	return nil, nil
 }
-func (s *stubChunkIndex) ListVFSFileChunks(context.Context, string, string, string, int) ([]platformdb.ChunkRecord, error) {
+func (s *stubChunkIndex) ListVFSFileChunks(context.Context, string, string, string, int) ([]contracts.ChunkRecord, error) {
 	return nil, nil
 }
-func (s *stubChunkIndex) Search(_ context.Context, _ platformdb.ChunkSearchQuery) ([]platformdb.ChunkSearchHit, error) {
+func (s *stubChunkIndex) Search(_ context.Context, _ contracts.ChunkSearchQuery) ([]contracts.ChunkSearchHit, error) {
 	return s.searchHits, nil
 }
 func (s *stubChunkIndex) HasPGVector(context.Context) bool { return false }
 func (s *stubChunkIndex) SetPGVectorAvailable(bool)        {}
-func (s *stubChunkIndex) EnsureHNSWIndex(context.Context, string, string, int, platformdb.MemoryLeaseFunc) error {
+func (s *stubChunkIndex) EnsureHNSWIndex(context.Context, string, string, int, contracts.MemoryLeaseFunc) error {
 	return nil
 }
 
@@ -282,7 +282,7 @@ func TestProviders_AllDomains_SearchResolveAndMCPBuiltin_PG17(t *testing.T) {
 
 	// Build real module services backed by TestKernel PG17.
 	chunkIdx := &stubChunkIndex{
-		byURI: map[string]platformdb.ChunkRecord{
+		byURI: map[string]contracts.ChunkRecord{
 			"fdb://prov-a/custom/doc/chunk-1": {
 				SpaceID:    spA.ID,
 				SourceURI:  "fdb://prov-a/custom/doc/chunk-1",
@@ -290,7 +290,7 @@ func TestProviders_AllDomains_SearchResolveAndMCPBuiltin_PG17(t *testing.T) {
 				AnchorMeta: map[string]any{"page": 2},
 			},
 		},
-		searchHits: []platformdb.ChunkSearchHit{{
+		searchHits: []contracts.ChunkSearchHit{{
 			ID:             "chk-1",
 			SpaceID:        spA.ID,
 			SourceProvider: "vfs",

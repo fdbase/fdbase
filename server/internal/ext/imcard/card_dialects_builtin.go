@@ -1,4 +1,4 @@
-package bridge
+package imcard
 
 import (
 	"encoding/json"
@@ -73,7 +73,7 @@ func renderFeishuCard(card *extsdk.AbstractCardIR, pwaURL string) (json.RawMessa
 		"body": map[string]any{"elements": elements},
 	})
 	if err != nil {
-		return nil, fmt.Errorf("bridge: marshal feishu card: %w", err)
+		return nil, fmt.Errorf("imcard: marshal feishu card: %w", err)
 	}
 	return raw, nil
 }
@@ -108,7 +108,7 @@ func renderWeComCard(card *extsdk.AbstractCardIR, pwaURL string) (json.RawMessag
 	}
 	raw, err := json.Marshal(map[string]any{"msgtype": "template_card", "template_card": templateCard})
 	if err != nil {
-		return nil, fmt.Errorf("bridge: marshal wecom template_card: %w", err)
+		return nil, fmt.Errorf("imcard: marshal wecom template_card: %w", err)
 	}
 	return raw, nil
 }

@@ -28,6 +28,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
 	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
 	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
 	"github.com/realchendahuang/fdbase/server/internal/modules/channels"
@@ -387,7 +388,7 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 	if enabledModules[channels.ModuleSlug] {
 		wsHub = buildChannelReverseWSHub(cfg, extRegistry)
 		pwaKey, _ := vault.DeriveKey(platformcrypto.DomainAppHMAC, 32)
-		var inboundRefTrigger platformdb.RefineryTrigger
+		var inboundRefTrigger contracts.RefineryTrigger
 		if kbRefinery != nil {
 			inboundRefTrigger = kbRefinery
 		}

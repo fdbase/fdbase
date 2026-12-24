@@ -8,7 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/db"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/testkernel"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
@@ -44,7 +44,7 @@ func TestRAGPGVector_VFSFolderAndEntrySoftDeletePurgesChunks_PG17(t *testing.T) 
 	uri3 := "fdb://" + sp.Slug + "/vfs/file/" + f3ID
 	uriKeep := "fdb://" + sp.Slug + "/vfs/file/" + fKeepID
 
-	chunks := []db.ChunkRecord{
+	chunks := []contracts.ChunkRecord{
 		{SpaceID: sp.ID, SourceProvider: "vfs", SourceKind: "file", SourceURI: uri1, SourceRev: "r1", ChunkIndex: 0, Content: "alpha content", AnchorMeta: map[string]any{"rel_path": "docs/sub/alpha.md"}},
 		{SpaceID: sp.ID, SourceProvider: "vfs", SourceKind: "file", SourceURI: uri2, SourceRev: "r1", ChunkIndex: 0, Content: "beta content", AnchorMeta: map[string]any{"rel_path": "docs/sub/beta.md"}},
 		{SpaceID: sp.ID, SourceProvider: "vfs", SourceKind: "file", SourceURI: uri3, SourceRev: "r1", ChunkIndex: 0, Content: "legacy folder content", AnchorMeta: map[string]any{"rel_path": "legacy/nested/doc.md"}},

@@ -14,8 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	extcontracts "github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
-	platformdb "github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/platform/memory"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
@@ -26,12 +26,12 @@ import (
 var (
 	CapVFSService        = extruntime.NewToken[*VFSService]("mod.svc.vfs", "v2")
 	CapSearchService     = extruntime.NewToken[*SearchService]("mod.svc.kb_search", "v2")
-	CapVFSRefineryBridge = extruntime.NewToken[platformdb.VFSRefineryBridge]("mod.svc.vfs_refinery_bridge", "v2")
-	CapProjectVFSBridge  = extruntime.NewToken[platformdb.ProjectVFSBridge]("mod.svc.project_vfs_bridge", "v2")
-	CapCloudFileWriter   = extruntime.NewToken[platformdb.CloudFileWriter]("mod.svc.cloud_file_writer", "v2")
-	CapChunkIndex        = extruntime.NewToken[platformdb.ChunkIndexStore]("mod.svc.chunk_index", "v2")
-	CapQueryEmbedder     = extruntime.NewToken[platformdb.QueryEmbedder]("mod.svc.query_embedder", "v2")
-	CapRefineryTrigger   = extruntime.NewToken[platformdb.RefineryTrigger]("mod.svc.refinery_trigger", "v2")
+	CapVFSRefineryBridge = extruntime.NewToken[extcontracts.VFSRefineryBridge]("mod.svc.vfs_refinery_bridge", "v2")
+	CapProjectVFSBridge  = extruntime.NewToken[extcontracts.ProjectVFSBridge]("mod.svc.project_vfs_bridge", "v2")
+	CapCloudFileWriter   = extruntime.NewToken[extcontracts.CloudFileWriter]("mod.svc.cloud_file_writer", "v2")
+	CapChunkIndex        = extruntime.NewToken[extcontracts.ChunkIndexStore]("mod.svc.chunk_index", "v2")
+	CapQueryEmbedder     = extruntime.NewToken[extcontracts.QueryEmbedder]("mod.svc.query_embedder", "v2")
+	CapRefineryTrigger   = extruntime.NewToken[extcontracts.RefineryTrigger]("mod.svc.refinery_trigger", "v2")
 )
 
 // PluginConfig configures the self-contained vertical ext-vfs (`kb`) Cordis plugin.
@@ -57,11 +57,11 @@ type PluginConfig struct {
 	Search *SearchService
 
 	// Optional static query embedder (also reactively injected from CapQueryEmbedder when ext-refinery mounts).
-	Embedder platformdb.QueryEmbedder
+	Embedder extcontracts.QueryEmbedder
 
 	// Optional dashboard metric collector registrars (e.g. DualLedgerService, ApprovalsService).
 	// Each callback returns an unsubscribe function invoked automatically on Scope LIFO disposal.
-	MetricRegistrars []func(platformdb.DashboardMetricCollector) func()
+	MetricRegistrars []func(extcontracts.DashboardMetricCollector) func()
 
 	// DisableDefaultSearchProvider / DisableDefaultResolver allow host composition roots
 	// to supply custom search/resolver adapters while keeping all other vertical slice bindings.
@@ -217,12 +217,12 @@ func (p *Plugin) Apply(s *extruntime.Scope) error {
 
 	// 1. Provide typed services and narrow Layer 2 SPI contracts (zero cross-module imports).
 	if p.cfg.Pool != nil {
-		extruntime.Provide(s, CapCloudFileWriter, platformdb.CloudFileWriter(NewPGCloudFileWriter(p.cfg.Pool)))
-		extruntime.Provide(s, CapProjectVFSBridge, platformdb.ProjectVFSBridge(NewPGProjectVFSBridge(p.cfg.Pool)))
+		extruntime.Provide(s, CapCloudFileWriter, extcontracts.CloudFileWriter(NewPGCloudFileWriter(p.cfg.Pool)))
+		extruntime.Provide(s, CapProjectVFSBridge, extcontracts.ProjectVFSBridge(NewPGProjectVFSBridge(p.cfg.Pool)))
 	}
 	if vfsSvc != nil {
 		extruntime.Provide(s, CapVFSService, vfsSvc)
-		extruntime.Provide(s, CapVFSRefineryBridge, platformdb.VFSRefineryBridge(vfsSvc))
+		extruntime.Provide(s, CapVFSRefineryBridge, extcontracts.VFSRefineryBridge(vfsSvc))
 	}
 	if searchSvc != nil {
 		extruntime.Provide(s, CapSearchService, searchSvc)
@@ -230,7 +230,7 @@ func (p *Plugin) Apply(s *extruntime.Scope) error {
 
 	// 2. Reactive optional ChunkIndexStore injection (ext-rag-pgvector).
 	if vfsSvc != nil || searchSvc != nil {
-		extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci platformdb.ChunkIndexStore) error {
+		extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci extcontracts.ChunkIndexStore) error {
 			if vfsSvc != nil {
 				vfsSvc.SetChunkIndex(ci)
 			}
@@ -317,12 +317,12 @@ func (p *Plugin) Apply(s *extruntime.Scope) error {
 	// 6. Built-in self-contained SearchProvider (native PG17 space_files + optional RAG/QueryEmbedder).
 	var embedMu sync.RWMutex
 	activeEmbedder := p.cfg.Embedder
-	getEmbedder := func() platformdb.QueryEmbedder {
+	getEmbedder := func() extcontracts.QueryEmbedder {
 		embedMu.RLock()
 		defer embedMu.RUnlock()
 		return activeEmbedder
 	}
-	extruntime.Inject(s, CapQueryEmbedder, func(child *extruntime.Scope, emb platformdb.QueryEmbedder) error {
+	extruntime.Inject(s, CapQueryEmbedder, func(child *extruntime.Scope, emb extcontracts.QueryEmbedder) error {
 		embedMu.Lock()
 		activeEmbedder = emb
 		embedMu.Unlock()
@@ -386,7 +386,7 @@ func (p *Plugin) registerTools(
 	s *extruntime.Scope,
 	vfsSvc *VFSService,
 	searchSvc *SearchService,
-	getEmbedder func() platformdb.QueryEmbedder,
+	getEmbedder func() extcontracts.QueryEmbedder,
 ) {
 	if vfsSvc != nil {
 		s.RegisterTool(extsdk.ToolSpec{
@@ -617,7 +617,7 @@ func (r *vfsFileResolver) ResolveResource(ctx context.Context, principal extsdk.
 type vfsSearchProvider struct {
 	store       storage.Store
 	search      *SearchService
-	getEmbedder func() platformdb.QueryEmbedder
+	getEmbedder func() extcontracts.QueryEmbedder
 }
 
 func (p *vfsSearchProvider) SearchProviderName() string { return "documents" }

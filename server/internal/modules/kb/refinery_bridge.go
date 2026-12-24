@@ -9,14 +9,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/db"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 )
 
-var _ db.VFSRefineryBridge = (*VFSService)(nil)
+var _ contracts.VFSRefineryBridge = (*VFSService)(nil)
 
-// ReadVFSFileForRefinery implements db.VFSRefineryBridge by reading raw bytes and metadata
+// ReadVFSFileForRefinery implements contracts.VFSRefineryBridge by reading raw bytes and metadata
 // from the space VFS without exposing internal/modules/kb types or SQL to ext-refinery.
-func (s *VFSService) ReadVFSFileForRefinery(ctx context.Context, spaceSlug, relPath string) ([]byte, *db.VFSFileRef, error) {
+func (s *VFSService) ReadVFSFileForRefinery(ctx context.Context, spaceSlug, relPath string) ([]byte, *contracts.VFSFileRef, error) {
 	if s == nil {
 		return nil, nil, fmt.Errorf("%w: VFSService is nil", ErrInvalidInput)
 	}
@@ -27,8 +27,8 @@ func (s *VFSService) ReadVFSFileForRefinery(ctx context.Context, spaceSlug, relP
 	return raw, spaceFileToRefineryRef(sf), nil
 }
 
-// LookupVFSFileRefineryMeta implements db.VFSRefineryBridge for GET /files/refined metadata reads.
-func (s *VFSService) LookupVFSFileRefineryMeta(ctx context.Context, spaceSlug, relPath string) (*db.VFSFileRef, error) {
+// LookupVFSFileRefineryMeta implements contracts.VFSRefineryBridge for GET /files/refined metadata reads.
+func (s *VFSService) LookupVFSFileRefineryMeta(ctx context.Context, spaceSlug, relPath string) (*contracts.VFSFileRef, error) {
 	if s == nil {
 		return nil, fmt.Errorf("%w: VFSService is nil", ErrInvalidInput)
 	}
@@ -41,7 +41,7 @@ func (s *VFSService) LookupVFSFileRefineryMeta(ctx context.Context, spaceSlug, r
 		return nil, err
 	}
 
-	ref := &db.VFSFileRef{
+	ref := &contracts.VFSFileRef{
 		SpaceID:          space.ID,
 		SpaceSlug:        space.Slug,
 		RelPath:          cleanPath,
@@ -92,7 +92,7 @@ func (s *VFSService) LookupVFSFileRefineryMeta(ctx context.Context, spaceSlug, r
 	return ref, nil
 }
 
-// MarkVFSFileRefineryQueued implements db.VFSRefineryBridge.
+// MarkVFSFileRefineryQueued implements contracts.VFSRefineryBridge.
 func (s *VFSService) MarkVFSFileRefineryQueued(ctx context.Context, spaceSlug, relPath, jobID string) error {
 	if s == nil || s.pool == nil {
 		return nil
@@ -116,7 +116,7 @@ func (s *VFSService) MarkVFSFileRefineryQueued(ctx context.Context, spaceSlug, r
 	return err
 }
 
-// MarkVFSFileRefineryParsing implements db.VFSRefineryBridge.
+// MarkVFSFileRefineryParsing implements contracts.VFSRefineryBridge.
 func (s *VFSService) MarkVFSFileRefineryParsing(ctx context.Context, fileID, jobID string) error {
 	if s == nil || s.pool == nil || strings.TrimSpace(fileID) == "" {
 		return nil
@@ -132,8 +132,8 @@ func (s *VFSService) MarkVFSFileRefineryParsing(ctx context.Context, fileID, job
 	return err
 }
 
-// UpdateVFSFileRefineryResult implements db.VFSRefineryBridge.
-func (s *VFSService) UpdateVFSFileRefineryResult(ctx context.Context, fileID string, upd db.VFSRefineryStatusUpdate) error {
+// UpdateVFSFileRefineryResult implements contracts.VFSRefineryBridge.
+func (s *VFSService) UpdateVFSFileRefineryResult(ctx context.Context, fileID string, upd contracts.VFSRefineryStatusUpdate) error {
 	if s == nil || s.pool == nil || strings.TrimSpace(fileID) == "" {
 		return nil
 	}
@@ -167,7 +167,7 @@ func (s *VFSService) UpdateVFSFileRefineryResult(ctx context.Context, fileID str
 	return nil
 }
 
-// MarkVFSFileRefineryFailed implements db.VFSRefineryBridge.
+// MarkVFSFileRefineryFailed implements contracts.VFSRefineryBridge.
 func (s *VFSService) MarkVFSFileRefineryFailed(ctx context.Context, fileID, errMsg string) error {
 	if s == nil || s.pool == nil || strings.TrimSpace(fileID) == "" {
 		return nil
@@ -186,16 +186,16 @@ func (s *VFSService) MarkVFSFileRefineryFailed(ctx context.Context, fileID, errM
 	return err
 }
 
-// CountVFSRefineryStatuses implements db.VFSRefineryBridge.
-func (s *VFSService) CountVFSRefineryStatuses(ctx context.Context, spaceSlug string) (string, string, db.VFSRefineryStatusCounts, error) {
+// CountVFSRefineryStatuses implements contracts.VFSRefineryBridge.
+func (s *VFSService) CountVFSRefineryStatuses(ctx context.Context, spaceSlug string) (string, string, contracts.VFSRefineryStatusCounts, error) {
 	if s == nil {
-		return "", "", db.VFSRefineryStatusCounts{}, fmt.Errorf("%w: VFSService is nil", ErrInvalidInput)
+		return "", "", contracts.VFSRefineryStatusCounts{}, fmt.Errorf("%w: VFSService is nil", ErrInvalidInput)
 	}
 	space, err := s.lookupSpace(ctx, spaceSlug)
 	if err != nil {
-		return "", "", db.VFSRefineryStatusCounts{}, err
+		return "", "", contracts.VFSRefineryStatusCounts{}, err
 	}
-	var counts db.VFSRefineryStatusCounts
+	var counts contracts.VFSRefineryStatusCounts
 	if space.ID != "" && s.pool != nil {
 		rows, qErr := s.pool.Query(ctx, `
 			SELECT refinery_status, COUNT(*)::int
@@ -270,11 +270,11 @@ func (s *VFSService) OnSpaceDelete(ctx context.Context, spaceID string) error {
 	return nil
 }
 
-func spaceFileToRefineryRef(sf *SpaceFile) *db.VFSFileRef {
+func spaceFileToRefineryRef(sf *SpaceFile) *contracts.VFSFileRef {
 	if sf == nil {
 		return nil
 	}
-	return &db.VFSFileRef{
+	return &contracts.VFSFileRef{
 		ID:                  sf.ID,
 		SpaceID:             sf.SpaceID,
 		SpaceSlug:           sf.SpaceSlug,

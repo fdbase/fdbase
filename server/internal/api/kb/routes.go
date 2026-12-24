@@ -20,8 +20,8 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
 	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	modkb "github.com/realchendahuang/fdbase/server/internal/modules/kb"
-	platformdb "github.com/realchendahuang/fdbase/server/internal/platform/db"
 	platformjobs "github.com/realchendahuang/fdbase/server/internal/platform/jobs"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
@@ -65,16 +65,16 @@ type Handler struct {
 	Store           storage.Store
 	Audit           *coreops.AuditService
 	KBVFS           *modkb.VFSService
-	RefineryTrigger platformdb.RefineryTrigger
+	RefineryTrigger contracts.RefineryTrigger
 	KBSearch        *modkb.SearchService
-	KBEmbedder      platformdb.QueryEmbedder
+	KBEmbedder      contracts.QueryEmbedder
 	Jobs            *platformjobs.WorkerPool
 
 	mu sync.RWMutex
 }
 
 // SetRefineryTrigger safely attaches or detaches the optional ext-refinery trigger callback.
-func (h *Handler) SetRefineryTrigger(t platformdb.RefineryTrigger) {
+func (h *Handler) SetRefineryTrigger(t contracts.RefineryTrigger) {
 	if h == nil {
 		return
 	}
@@ -83,7 +83,7 @@ func (h *Handler) SetRefineryTrigger(t platformdb.RefineryTrigger) {
 	h.mu.Unlock()
 }
 
-func (h *Handler) refineryTrigger() platformdb.RefineryTrigger {
+func (h *Handler) refineryTrigger() contracts.RefineryTrigger {
 	if h == nil {
 		return nil
 	}
@@ -94,7 +94,7 @@ func (h *Handler) refineryTrigger() platformdb.RefineryTrigger {
 }
 
 // SetQueryEmbedder safely attaches or detaches the optional query embedder.
-func (h *Handler) SetQueryEmbedder(e platformdb.QueryEmbedder) {
+func (h *Handler) SetQueryEmbedder(e contracts.QueryEmbedder) {
 	if h == nil {
 		return
 	}
@@ -103,7 +103,7 @@ func (h *Handler) SetQueryEmbedder(e platformdb.QueryEmbedder) {
 	h.mu.Unlock()
 }
 
-func (h *Handler) queryEmbedder() platformdb.QueryEmbedder {
+func (h *Handler) queryEmbedder() contracts.QueryEmbedder {
 	if h == nil {
 		return nil
 	}
@@ -157,13 +157,13 @@ type UploadCompleteInput struct {
 type UploadCompleteOutput struct {
 	Body struct {
 		File            *modkb.SpaceFile `json:"file"`
-		RelPath         string        `json:"rel_path"`
-		Name            string        `json:"name"`
-		SizeBytes       int64         `json:"size_bytes"`
-		SHA256          string        `json:"sha256"`
-		RefineryStatus  string        `json:"refinery_status,omitempty"`
-		RefineryWarning string        `json:"refinery_warning,omitempty"`
-		ChunksIndexed   int           `json:"chunks_indexed,omitempty"`
+		RelPath         string           `json:"rel_path"`
+		Name            string           `json:"name"`
+		SizeBytes       int64            `json:"size_bytes"`
+		SHA256          string           `json:"sha256"`
+		RefineryStatus  string           `json:"refinery_status,omitempty"`
+		RefineryWarning string           `json:"refinery_warning,omitempty"`
+		ChunksIndexed   int              `json:"chunks_indexed,omitempty"`
 	}
 }
 
@@ -211,7 +211,7 @@ type GlobalKBSearchInput struct {
 
 type KBSearchOutput struct {
 	Body struct {
-		Query string         `json:"query"`
+		Query string            `json:"query"`
 		Items []modkb.SearchHit `json:"items"`
 	}
 }
@@ -271,8 +271,8 @@ type ListSpaceFilesInput struct {
 
 type ListSpaceFilesOutput struct {
 	Body struct {
-		Space string         `json:"space"`
-		Path  string         `json:"path"`
+		Space string            `json:"space"`
+		Path  string            `json:"path"`
 		Items []modkb.FileEntry `json:"items"`
 	}
 }

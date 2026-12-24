@@ -261,11 +261,17 @@ func checkImportViolation(srcPkg, importPath string) string {
 		}
 	}
 
-	// Rule 9: Cordis runtime (internal/ext/runtime/*) and unified wire v2 (internal/ext/wire/*)
+	// Rule 9: Cordis runtime (internal/ext/runtime/*), unified wire v2 (internal/ext/wire/*),
+	// and Rule 9b pure L2 contracts (internal/ext/contracts/*)
 	// must NEVER import ANY internal/core/*, internal/modules/*, internal/compose/*,
-	// internal/api/*, internal/server/*, internal/storage/*, or huma/chi.
+	// internal/api/*, internal/server/*, internal/storage/*, internal/bootstrap/*, or huma/chi.
 	if srcPkg == "internal/ext/runtime" || strings.HasPrefix(srcPkg, "internal/ext/runtime/") ||
-		srcPkg == "internal/ext/wire" || strings.HasPrefix(srcPkg, "internal/ext/wire/") {
+		srcPkg == "internal/ext/wire" || strings.HasPrefix(srcPkg, "internal/ext/wire/") ||
+		srcPkg == "internal/ext/contracts" || strings.HasPrefix(srcPkg, "internal/ext/contracts/") {
+		ruleLabel := "Rule 9"
+		if srcPkg == "internal/ext/contracts" || strings.HasPrefix(srcPkg, "internal/ext/contracts/") {
+			ruleLabel = "Rule 9b"
+		}
 		if isInternalModuleImport {
 			for _, forbidden := range []string{
 				"internal/core",
@@ -277,12 +283,12 @@ func checkImportViolation(srcPkg, importPath string) string {
 				"internal/bootstrap",
 			} {
 				if relImport == forbidden || strings.HasPrefix(relImport, forbidden+"/") {
-					return fmt.Sprintf("Rule 9: %s must never depend on %s/*", srcPkg, forbidden)
+					return fmt.Sprintf("%s: %s must never depend on %s/*", ruleLabel, srcPkg, forbidden)
 				}
 			}
 		}
 		if isHTTPFrameworkImport(importPath) {
-			return fmt.Sprintf("Rule 9: %s must not depend on huma/chi HTTP routing frameworks", srcPkg)
+			return fmt.Sprintf("%s: %s must not depend on huma/chi HTTP routing frameworks", ruleLabel, srcPkg)
 		}
 	}
 
@@ -324,6 +330,203 @@ func TestCoreSubpackageAllowlist(t *testing.T) {
 	}
 	if len(unexpected) > 0 {
 		t.Fatalf("forbidden new subpackages under internal/core/ (allowlist is shrink-only): %v", unexpected)
+	}
+}
+
+// platformDBPureInfraAllowlist permanently locks Layer 0 server/internal/platform/db/
+// to pure PostgreSQL connection management & SQL kit infrastructure files.
+// All Layer 2/3 domain SPI contracts belong in server/internal/ext/contracts/.
+var platformDBPureInfraAllowlist = map[string]bool{
+	"manager.go": true,
+	"sqlkit.go":  true,
+}
+
+// TestPlatformDBPureInfraOnly enforces that server/internal/platform/db contains ONLY
+// pure DB infrastructure files and zero business SPI files (*_bridge.go, cloud_vfs_store.go,
+// chunk_index.go, dashboard_metrics.go, etc.).
+func TestPlatformDBPureInfraOnly(t *testing.T) {
+	serverRoot, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatalf("resolve server root: %v", err)
+	}
+	dbDir := filepath.Join(serverRoot, "internal", "platform", "db")
+	entries, err := os.ReadDir(dbDir)
+	if err != nil {
+		t.Fatalf("read %s: %v", dbDir, err)
+	}
+	var (
+		found      = map[string]bool{}
+		unexpected []string
+	)
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") || strings.HasSuffix(entry.Name(), "_test.go") {
+			continue
+		}
+		if !platformDBPureInfraAllowlist[entry.Name()] {
+			unexpected = append(unexpected, entry.Name())
+			continue
+		}
+		found[entry.Name()] = true
+	}
+	if len(unexpected) > 0 {
+		t.Fatalf("forbidden non-infrastructure Go files in internal/platform/db (move SPI contracts to internal/ext/contracts): %v", unexpected)
+	}
+	for req := range platformDBPureInfraAllowlist {
+		if !found[req] {
+			t.Fatalf("expected pure DB infra file %q in internal/platform/db", req)
+		}
+	}
+}
+
+// l3APICrossModuleImportAllowlist is a strict shrink-only ratchet of existing L3 HTTP adapter
+// cross-module edges (internal/api/<modA> -> internal/modules/<modB> or internal/api/<modB>
+// where modA != modB and modB != "httpx"). NEVER add new entries; remove entries as adapters decouple.
+var l3APICrossModuleImportAllowlist = map[string]bool{
+	"internal/api/agentrooms -> internal/modules/conversations": true,
+	"internal/api/collab -> internal/modules/conversations":     true,
+	"internal/api/collab -> internal/modules/tables":            true,
+	"internal/api/conversations -> internal/modules/agentrooms": true,
+	"internal/api/devstudio -> internal/modules/kb":             true,
+	"internal/api/devstudio -> internal/modules/tables":         true,
+	"internal/api/devstudio -> internal/modules/workflows":      true,
+	"internal/api/meetings -> internal/api/projects":            true,
+	"internal/api/meetings -> internal/modules/kb":              true,
+	"internal/api/meetings -> internal/modules/projects":        true,
+	"internal/api/meetings -> internal/modules/tables":          true,
+	"internal/api/projects -> internal/modules/kb":              true,
+	"internal/api/samples -> internal/modules/kb":               true,
+	"internal/api/samples -> internal/modules/tables":           true,
+	"internal/api/tables -> internal/modules/kb":                true,
+	"internal/api/workflows -> internal/modules/devstudio":      true,
+}
+
+func checkL3APICrossModuleImport(srcPkg, importPath string) string {
+	srcPkg = filepath.ToSlash(strings.Trim(srcPkg, "/"))
+	if !strings.HasPrefix(srcPkg, "internal/api/") || !strings.HasPrefix(importPath, modulePrefix) {
+		return ""
+	}
+	srcMod := firstPathSegment(strings.TrimPrefix(srcPkg, "internal/api/"))
+	if srcMod == "" {
+		return ""
+	}
+	relImport := strings.TrimPrefix(importPath, modulePrefix)
+
+	var edge string
+	switch {
+	case strings.HasPrefix(relImport, "internal/modules/"):
+		impMod := firstPathSegment(strings.TrimPrefix(relImport, "internal/modules/"))
+		if impMod == "" || impMod == srcMod {
+			return ""
+		}
+		edge = fmt.Sprintf("internal/api/%s -> internal/modules/%s", srcMod, impMod)
+	case strings.HasPrefix(relImport, "internal/api/"):
+		impMod := firstPathSegment(strings.TrimPrefix(relImport, "internal/api/"))
+		if impMod == "" || impMod == srcMod || impMod == "httpx" {
+			return ""
+		}
+		edge = fmt.Sprintf("internal/api/%s -> internal/api/%s", srcMod, impMod)
+	default:
+		return ""
+	}
+
+	if l3APICrossModuleImportAllowlist[edge] {
+		return ""
+	}
+	return fmt.Sprintf("Rule 8 ratchet: new cross-module L3 API import %q is forbidden (allowlist is shrink-only; route through internal/ext/contracts or internal/compose)", edge)
+}
+
+// TestL3APICrossModuleImportRatchet enforces that L3 HTTP adapters under internal/api/*
+// never grow new cross-module imports into sibling internal/modules/<modB> or internal/api/<modB> packages.
+func TestL3APICrossModuleImportRatchet(t *testing.T) {
+	serverRoot, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatalf("resolve server root: %v", err)
+	}
+	apiRoot := filepath.Join(serverRoot, "internal", "api")
+	fset := token.NewFileSet()
+	var violations []string
+	var filesScanned int
+
+	err = filepath.WalkDir(apiRoot, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			if strings.HasPrefix(d.Name(), ".") || d.Name() == "testdata" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
+			return nil
+		}
+		relFile, err := filepath.Rel(serverRoot, path)
+		if err != nil {
+			return err
+		}
+		relPkg := filepath.ToSlash(filepath.Dir(relFile))
+		f, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+		if err != nil {
+			return fmt.Errorf("parse %s: %w", relFile, err)
+		}
+		filesScanned++
+		for _, imp := range f.Imports {
+			impPath, err := strconv.Unquote(imp.Path.Value)
+			if err != nil {
+				return fmt.Errorf("unquote import in %s: %w", relFile, err)
+			}
+			if reason := checkL3APICrossModuleImport(relPkg, impPath); reason != "" {
+				violations = append(violations, fmt.Sprintf("%s imports %q: %s", filepath.ToSlash(relFile), impPath, reason))
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v", apiRoot, err)
+	}
+	if filesScanned == 0 {
+		t.Fatalf("expected non-test Go files under %s, scanned 0", apiRoot)
+	}
+	if len(violations) > 0 {
+		t.Fatalf("L3 API cross-module import ratchet violations (%d):\n  - %s", len(violations), strings.Join(violations, "\n  - "))
+	}
+
+	// Negative self-tests: verify any new cross-module L3 API edge is caught immediately.
+	forbiddenNewEdges := []struct {
+		name   string
+		srcPkg string
+		imp    string
+	}{
+		{"new api->module edge (kb -> tables)", "internal/api/kb", modulePrefix + "internal/modules/tables"},
+		{"new api->module edge (tables -> projects)", "internal/api/tables", modulePrefix + "internal/modules/projects"},
+		{"new api->module subpkg edge (channels -> conversations/sub)", "internal/api/channels", modulePrefix + "internal/modules/conversations/sub"},
+		{"new api->api sibling edge (projects -> tables)", "internal/api/projects", modulePrefix + "internal/api/tables"},
+		{"new api->api sibling edge (channels -> conversations)", "internal/api/channels", modulePrefix + "internal/api/conversations"},
+		{"new api->api edge from httpx (httpx -> projects)", "internal/api/httpx", modulePrefix + "internal/api/projects"},
+	}
+	for _, tc := range forbiddenNewEdges {
+		if reason := checkL3APICrossModuleImport(tc.srcPkg, tc.imp); reason == "" {
+			t.Errorf("%s: expected ratchet violation for %s -> %s, got none", tc.name, tc.srcPkg, tc.imp)
+		}
+	}
+
+	// Positive self-tests: own module, httpx, L2 contracts, and currently allowlisted legacy edges pass.
+	allowedEdges := []struct {
+		name   string
+		srcPkg string
+		imp    string
+	}{
+		{"own module import", "internal/api/kb", modulePrefix + "internal/modules/kb"},
+		{"own module subpkg import", "internal/api/gitkb", modulePrefix + "internal/modules/gitkb/sync"},
+		{"shared httpx import", "internal/api/kb", modulePrefix + "internal/api/httpx"},
+		{"L2 ext/contracts import", "internal/api/kb", modulePrefix + "internal/ext/contracts"},
+		{"allowlisted legacy api->api edge", "internal/api/meetings", modulePrefix + "internal/api/projects"},
+		{"allowlisted legacy api->module edge", "internal/api/projects", modulePrefix + "internal/modules/kb"},
+	}
+	for _, tc := range allowedEdges {
+		if reason := checkL3APICrossModuleImport(tc.srcPkg, tc.imp); reason != "" {
+			t.Errorf("%s: expected allowed edge %s -> %s, got violation: %s", tc.name, tc.srcPkg, tc.imp, reason)
+		}
 	}
 }
 
@@ -419,6 +622,18 @@ func TestArchitectureBoundaryRulesCatchViolations(t *testing.T) {
 		{"Rule 8: api imports bootstrap", "internal/api/auth", modulePrefix + "internal/bootstrap"},
 		{"Rule 9: ext/runtime imports bootstrap", "internal/ext/runtime", modulePrefix + "internal/bootstrap"},
 		{"Rule 9: ext/wire imports bootstrap", "internal/ext/wire", modulePrefix + "internal/bootstrap"},
+		{"Rule 9b: ext/contracts imports core/auth", "internal/ext/contracts", modulePrefix + "internal/core/auth"},
+		{"Rule 9b: ext/contracts imports core/ops", "internal/ext/contracts", modulePrefix + "internal/core/ops"},
+		{"Rule 9b: ext/contracts imports modules/kb", "internal/ext/contracts", modulePrefix + "internal/modules/kb"},
+		{"Rule 9b: ext/contracts imports compose", "internal/ext/contracts", modulePrefix + "internal/compose"},
+		{"Rule 9b: ext/contracts imports api", "internal/ext/contracts", modulePrefix + "internal/api/kb"},
+		{"Rule 9b: ext/contracts imports server", "internal/ext/contracts", modulePrefix + "internal/server"},
+		{"Rule 9b: ext/contracts imports storage", "internal/ext/contracts", modulePrefix + "internal/storage"},
+		{"Rule 9b: ext/contracts imports bootstrap", "internal/ext/contracts", modulePrefix + "internal/bootstrap"},
+		{"Rule 9b: ext/contracts imports huma", "internal/ext/contracts", "github.com/danielgtaylor/huma/v2"},
+		{"Rule 9b: ext/contracts imports chi", "internal/ext/contracts", "github.com/go-chi/chi/v5"},
+		{"Rule 4: ext/imcard imports modules", "internal/ext/imcard", modulePrefix + "internal/modules/channels"},
+		{"Rule 4: ext/imcard imports compose", "internal/ext/imcard", modulePrefix + "internal/compose"},
 	}
 
 	for _, tc := range forbiddenCases {
@@ -454,6 +669,13 @@ func TestArchitectureBoundaryRulesCatchViolations(t *testing.T) {
 		{"ext/wire imports extsdk", "internal/ext/wire", modulePrefix + "pkg/extsdk"},
 		{"ext/wire imports websocket", "internal/ext/wire", "github.com/coder/websocket"},
 		{"ext/registry imports ext/runtime", "internal/ext/registry", modulePrefix + "internal/ext/runtime"},
+		{"core/ops imports ext/contracts", "internal/core/ops", modulePrefix + "internal/ext/contracts"},
+		{"core/approvals imports ext/contracts", "internal/core/approvals", modulePrefix + "internal/ext/contracts"},
+		{"modules/projects imports ext/contracts", "internal/modules/projects", modulePrefix + "internal/ext/contracts"},
+		{"ext/contracts imports stdlib", "internal/ext/contracts", "context"},
+		{"ext/contracts imports pgx", "internal/ext/contracts", "github.com/jackc/pgx/v5"},
+		{"ext/imcard imports extsdk", "internal/ext/imcard", modulePrefix + "pkg/extsdk"},
+		{"ext/imcard imports platform/crypto", "internal/ext/imcard", modulePrefix + "internal/platform/crypto"},
 	}
 
 	for _, tc := range allowedCases {
