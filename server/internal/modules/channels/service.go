@@ -20,13 +20,23 @@ import (
 
 	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
+	"github.com/realchendahuang/fdbase/server/internal/platform/ha"
 	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
 const (
-	defaultIdempotencyTTL = 15 * time.Minute
-	eventSourceChannels   = "fdbase/core/channels"
+	defaultIdempotencyTTL    = 15 * time.Minute
+	defaultMaxSeenDeliveries = 10000
+	defaultCardDeliveryTTL   = 7 * 24 * time.Hour
+	defaultMaxCardDeliveries = 10000
+	defaultSeenNoticeTTL     = 24 * time.Hour
+	defaultMaxSeenNotices    = 4096
+	eventSourceChannels      = "fdbase/core/channels"
+
+	// EventChannelCardUpdated is the low-frequency platform/ha ControlSignal type broadcast
+	// across replicas when a terminal approval card update should be applied on peer channels.
+	EventChannelCardUpdated = "channel_card_updated"
 
 	// Canonical normalized channel event types used by Mode B HMAC webhooks and builtin drivers.
 	EventTypeInboundMessage = "inbound_message"
@@ -138,6 +148,29 @@ type BroadcastResult struct {
 	Error         string          `json:"error,omitempty"`
 }
 
+// CardDeliveryRef identifies a delivered interactive card message on a channel so
+// terminal approval updates can patch or replace the original message.
+type CardDeliveryRef struct {
+	Slug          string `json:"slug"`
+	ChannelID     string `json:"channel_id,omitempty"`
+	IsBuiltin     bool   `json:"is_builtin"`
+	ThreadKey     string `json:"thread_key,omitempty"`
+	ExternalMsgID string `json:"external_msg_id,omitempty"`
+}
+
+// CardDeliveryStore optionally persists interactive card delivery references across replicas.
+type CardDeliveryStore interface {
+	RecordCardDelivery(ctx context.Context, shortID string, ref CardDeliveryRef, ttl time.Duration) error
+	ConsumeCardDeliveries(ctx context.Context, shortID string) ([]CardDeliveryRef, error)
+}
+
+// ControlBus is the minimal platform/ha.ControlBus subset required for multi-replica
+// terminal card update fan-out.
+type ControlBus interface {
+	Publish(ctx context.Context, sig ha.ControlSignal) error
+	Subscribe(eventType string, handler ha.SignalHandler) func()
+}
+
 // ServiceConfig configures the unified channels.Service dispatcher.
 type ServiceConfig struct {
 	Store             *Store
@@ -151,39 +184,58 @@ type ServiceConfig struct {
 	PWASignSecret     string
 	DefaultSpace      string
 	IdempotencyTTL    time.Duration
+	MaxSeenDeliveries int
+	CardDeliveryTTL   time.Duration
+	MaxCardDeliveries int
+	SeenNoticeTTL     time.Duration
+	MaxSeenNotices    int
+	CardDeliveryStore CardDeliveryStore
+	HABus             ControlBus
 	OutboundNetPolicy *netsec.Policy
 }
 
-type cardDeliveryRef struct {
-	slug          string
-	channelID     string
-	isBuiltin     bool
-	threadKey     string
-	externalMsgID string
+type cardDeliveryEntry struct {
+	refs      []CardDeliveryRef
+	updatedAt time.Time
+	expiresAt time.Time
+}
+
+type haCardUpdatePayload struct {
+	ShortID string                 `json:"short_id"`
+	Card    *extsdk.AbstractCardIR `json:"card"`
 }
 
 // Service coordinates the 3 official builtin drivers, Mode A Reverse WS plugins, Mode B HMAC Webhooks,
 // seamless inbound Space VFS/conversation recording, and 0-memory HITL approval card broadcasting & callbacks.
 type Service struct {
-	store           *Store
-	hub             *bridge.ReverseWSHub
-	webhookVerifier *bridge.WebhookVerifier
-	bus             drivers.EventBus
-	locker          drivers.Locker
-	inboundSink     InboundSink
-	decider         ApprovalDecider
-	publicBaseURL   string
-	pwaSignSecret   string
-	defaultSpace    string
-	idempotencyTTL  time.Duration
-	outboundPolicy  netsec.Policy
+	store             *Store
+	hub               *bridge.ReverseWSHub
+	webhookVerifier   *bridge.WebhookVerifier
+	bus               drivers.EventBus
+	locker            drivers.Locker
+	inboundSink       InboundSink
+	decider           ApprovalDecider
+	publicBaseURL     string
+	pwaSignSecret     string
+	defaultSpace      string
+	idempotencyTTL    time.Duration
+	maxSeenDeliveries int
+	cardDeliveryTTL   time.Duration
+	maxCardDeliveries int
+	seenNoticeTTL     time.Duration
+	maxSeenNotices    int
+	outboundPolicy    netsec.Policy
+	nowFn             func() time.Time
 
-	mu             sync.RWMutex
-	builtins       map[string]*SupervisedDriver
-	defaultThreads map[string]string
-	seenDeliveries map[string]time.Time
-	cardDeliveries map[string][]cardDeliveryRef
-	seenNotices    map[string]time.Time
+	mu                sync.RWMutex
+	builtins          map[string]*SupervisedDriver
+	defaultThreads    map[string]string
+	seenDeliveries    map[string]time.Time
+	cardDeliveries    map[string]cardDeliveryEntry
+	seenNotices       map[string]time.Time
+	cardDeliveryStore CardDeliveryStore
+	haBus             ControlBus
+	haUnsub           func()
 }
 
 // NewService constructs a unified channel Service and automatically binds itself as the frame handler
@@ -201,6 +253,26 @@ func NewService(cfg ServiceConfig) *Service {
 	if ttl <= 0 {
 		ttl = defaultIdempotencyTTL
 	}
+	maxSeen := cfg.MaxSeenDeliveries
+	if maxSeen <= 0 {
+		maxSeen = defaultMaxSeenDeliveries
+	}
+	cardTTL := cfg.CardDeliveryTTL
+	if cardTTL <= 0 {
+		cardTTL = defaultCardDeliveryTTL
+	}
+	maxCards := cfg.MaxCardDeliveries
+	if maxCards <= 0 {
+		maxCards = defaultMaxCardDeliveries
+	}
+	noticeTTL := cfg.SeenNoticeTTL
+	if noticeTTL <= 0 {
+		noticeTTL = defaultSeenNoticeTTL
+	}
+	maxNotices := cfg.MaxSeenNotices
+	if maxNotices <= 0 {
+		maxNotices = defaultMaxSeenNotices
+	}
 	outboundPolicy := defaultChannelOutboundPolicy()
 	if cfg.OutboundNetPolicy != nil {
 		outboundPolicy = *cfg.OutboundNetPolicy
@@ -208,27 +280,135 @@ func NewService(cfg ServiceConfig) *Service {
 	}
 
 	s := &Service{
-		store:           cfg.Store,
-		hub:             hub,
-		webhookVerifier: verifier,
-		bus:             cfg.EventBus,
-		locker:          cfg.Locker,
-		inboundSink:     cfg.InboundSink,
-		decider:         cfg.ApprovalDecider,
-		publicBaseURL:   strings.TrimRight(strings.TrimSpace(cfg.PublicBaseURL), "/"),
-		pwaSignSecret:   strings.TrimSpace(cfg.PWASignSecret),
-		defaultSpace:    strings.TrimSpace(cfg.DefaultSpace),
-		idempotencyTTL:  ttl,
-		outboundPolicy:  outboundPolicy,
-		builtins:        make(map[string]*SupervisedDriver),
-		defaultThreads:  make(map[string]string),
-		seenDeliveries:  make(map[string]time.Time),
-		cardDeliveries:  make(map[string][]cardDeliveryRef),
-		seenNotices:     make(map[string]time.Time),
+		store:             cfg.Store,
+		hub:               hub,
+		webhookVerifier:   verifier,
+		bus:               cfg.EventBus,
+		locker:            cfg.Locker,
+		inboundSink:       cfg.InboundSink,
+		decider:           cfg.ApprovalDecider,
+		publicBaseURL:     strings.TrimRight(strings.TrimSpace(cfg.PublicBaseURL), "/"),
+		pwaSignSecret:     strings.TrimSpace(cfg.PWASignSecret),
+		defaultSpace:      strings.TrimSpace(cfg.DefaultSpace),
+		idempotencyTTL:    ttl,
+		maxSeenDeliveries: maxSeen,
+		cardDeliveryTTL:   cardTTL,
+		maxCardDeliveries: maxCards,
+		seenNoticeTTL:     noticeTTL,
+		maxSeenNotices:    maxNotices,
+		outboundPolicy:    outboundPolicy,
+		nowFn:             func() time.Time { return time.Now().UTC() },
+		builtins:          make(map[string]*SupervisedDriver),
+		defaultThreads:    make(map[string]string),
+		seenDeliveries:    make(map[string]time.Time),
+		cardDeliveries:    make(map[string]cardDeliveryEntry),
+		seenNotices:       make(map[string]time.Time),
+		cardDeliveryStore: cfg.CardDeliveryStore,
 	}
 
 	s.hub.SetInboundHandler(s.handleReverseWSInbound)
+	if cfg.HABus != nil {
+		s.AttachHABus(cfg.HABus)
+	}
 	return s
+}
+
+func (s *Service) now() time.Time {
+	if s != nil && s.nowFn != nil {
+		return s.nowFn().UTC()
+	}
+	return time.Now().UTC()
+}
+
+// SetCardDeliveryStore attaches (or detaches when nil) a shared multi-replica CardDeliveryStore.
+func (s *Service) SetCardDeliveryStore(store CardDeliveryStore) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.cardDeliveryStore = store
+	s.mu.Unlock()
+}
+
+// AttachHABus wires a platform/ha ControlBus so terminal approval card updates fan out
+// to peer replicas that own the target channel drivers. Returns an idempotent detach func.
+func (s *Service) AttachHABus(bus ControlBus) func() {
+	if s == nil {
+		return func() {}
+	}
+	s.mu.Lock()
+	if s.haUnsub != nil {
+		prev := s.haUnsub
+		s.haUnsub = nil
+		s.haBus = nil
+		s.mu.Unlock()
+		prev()
+		s.mu.Lock()
+	}
+	if bus == nil {
+		s.mu.Unlock()
+		return func() {}
+	}
+	s.haBus = bus
+	unsub := bus.Subscribe(EventChannelCardUpdated, s.handleRemoteCardUpdateSignal)
+	s.haUnsub = unsub
+	s.mu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			if unsub != nil {
+				unsub()
+			}
+			s.mu.Lock()
+			if s.haBus == bus {
+				s.haBus = nil
+				s.haUnsub = nil
+			}
+			s.mu.Unlock()
+		})
+	}
+}
+
+func (s *Service) handleRemoteCardUpdateSignal(ctx context.Context, sig ha.ControlSignal) {
+	if len(sig.Data) == 0 {
+		return
+	}
+	var payload haCardUpdatePayload
+	if err := json.Unmarshal(sig.Data, &payload); err != nil {
+		return
+	}
+	shortID := strings.TrimSpace(payload.ShortID)
+	if shortID == "" {
+		shortID = strings.TrimSpace(sig.ApprovalID)
+	}
+	if shortID == "" || payload.Card == nil {
+		return
+	}
+	refs := s.consumeLocalCardDeliveries(shortID)
+	for _, ref := range refs {
+		s.sendSingleCardUpdate(ctx, ref, payload.Card)
+	}
+}
+
+// SweepExpiredState purges expired entries and enforces configured capacity ceilings across
+// seenDeliveries, cardDeliveries, and seenNotices. Returns the number of evicted map keys.
+func (s *Service) SweepExpiredState(now time.Time) int {
+	if s == nil {
+		return 0
+	}
+	if now.IsZero() {
+		now = s.now()
+	} else {
+		now = now.UTC()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	evicted := 0
+	evicted += s.sweepSeenDeliveriesLocked(now, s.maxSeenDeliveries)
+	evicted += s.sweepCardDeliveriesLocked(now, s.maxCardDeliveries)
+	evicted += s.sweepSeenNoticesLocked(now, s.maxSeenNotices)
+	return evicted
 }
 
 func defaultChannelOutboundPolicy() netsec.Policy {
@@ -664,6 +844,10 @@ func (s *Service) BroadcastApprovalCard(ctx context.Context, card *extsdk.Abstra
 		return nil, err
 	}
 
+	s.mu.Lock()
+	s.sweepSeenNoticesLocked(s.now(), s.maxSeenNotices)
+	s.mu.Unlock()
+
 	type target struct {
 		slug       string
 		resultSlug string
@@ -791,12 +975,12 @@ func (s *Service) BroadcastApprovalCard(ctx context.Context, card *extsdk.Abstra
 					}
 					return
 				}
-				s.recordCardDelivery(shortID, cardDeliveryRef{
-					slug:          t.slug,
-					channelID:     t.channelID,
-					isBuiltin:     true,
-					threadKey:     t.threadKey,
-					externalMsgID: extMsgID,
+				s.recordCardDelivery(shortID, CardDeliveryRef{
+					Slug:          t.slug,
+					ChannelID:     t.channelID,
+					IsBuiltin:     true,
+					ThreadKey:     t.threadKey,
+					ExternalMsgID: extMsgID,
 				})
 				results[idx] = BroadcastResult{
 					Slug:          t.resultSlug,
@@ -827,12 +1011,12 @@ func (s *Service) BroadcastApprovalCard(ctx context.Context, card *extsdk.Abstra
 				return
 			}
 			extMsgID := firstNonEmpty(outRes.ExternalMessageID, dlvID)
-			s.recordCardDelivery(shortID, cardDeliveryRef{
-				slug:          t.slug,
-				channelID:     t.channelID,
-				isBuiltin:     false,
-				threadKey:     t.threadKey,
-				externalMsgID: extMsgID,
+			s.recordCardDelivery(shortID, CardDeliveryRef{
+				Slug:          t.slug,
+				ChannelID:     t.channelID,
+				IsBuiltin:     false,
+				ThreadKey:     t.threadKey,
+				ExternalMsgID: extMsgID,
 			})
 			results[idx] = BroadcastResult{
 				Slug:          t.resultSlug,
@@ -889,11 +1073,11 @@ func (s *Service) SendCardToChannel(ctx context.Context, orgID, channelSlug, thr
 		if err != nil {
 			return BroadcastResult{Slug: slug, Transport: TransportBuiltin, Tier: rendered.Tier, OK: false, Error: err.Error()}, nil
 		}
-		s.recordCardDelivery(shortID, cardDeliveryRef{
-			slug:          slug,
-			isBuiltin:     true,
-			threadKey:     effThread,
-			externalMsgID: extMsgID,
+		s.recordCardDelivery(shortID, CardDeliveryRef{
+			Slug:          slug,
+			IsBuiltin:     true,
+			ThreadKey:     effThread,
+			ExternalMsgID: extMsgID,
 		})
 		return BroadcastResult{
 			Slug:          slug,
@@ -925,12 +1109,12 @@ func (s *Service) SendCardToChannel(ctx context.Context, orgID, channelSlug, thr
 			return BroadcastResult{Slug: slug, Transport: TransportReverseWS, Tier: rendered.Tier, OK: false, Error: err.Error()}, nil
 		}
 		extMsgID := firstNonEmpty(outRes.ExternalMessageID, dlvID)
-		s.recordCardDelivery(shortID, cardDeliveryRef{
-			slug:          slug,
-			channelID:     slug,
-			isBuiltin:     false,
-			threadKey:     effThread,
-			externalMsgID: extMsgID,
+		s.recordCardDelivery(shortID, CardDeliveryRef{
+			Slug:          slug,
+			ChannelID:     slug,
+			IsBuiltin:     false,
+			ThreadKey:     effThread,
+			ExternalMsgID: extMsgID,
 		})
 		return BroadcastResult{
 			Slug:          slug,
@@ -1107,11 +1291,11 @@ func (s *Service) pushTerminalCardUpdate(ctx context.Context, originSlug, origin
 		return
 	}
 
-	refs := s.consumeCardDeliveries(shortID)
+	refs := s.consumeCardDeliveries(ctx, shortID)
 	seenOrigin := false
 	for _, ref := range refs {
-		if ref.slug == originSlug && (originChannelHint == "" || ref.channelID == "" ||
-			bridge.NormalizeAdapterRouteKey(ref.channelID) == bridge.NormalizeAdapterRouteKey(originChannelHint)) {
+		if ref.Slug == originSlug && (originChannelHint == "" || ref.ChannelID == "" ||
+			bridge.NormalizeAdapterRouteKey(ref.ChannelID) == bridge.NormalizeAdapterRouteKey(originChannelHint)) {
 			seenOrigin = true
 		}
 		s.sendSingleCardUpdate(ctx, ref, card)
@@ -1121,33 +1305,52 @@ func (s *Service) pushTerminalCardUpdate(ctx context.Context, originSlug, origin
 		s.mu.RLock()
 		_, isBuiltin := s.builtins[originSlug]
 		s.mu.RUnlock()
-		s.sendSingleCardUpdate(ctx, cardDeliveryRef{
-			slug:          originSlug,
-			channelID:     firstNonEmpty(originChannelHint, originSlug),
-			isBuiltin:     isBuiltin,
-			threadKey:     threadKey,
-			externalMsgID: externalMsgID,
+		s.sendSingleCardUpdate(ctx, CardDeliveryRef{
+			Slug:          originSlug,
+			ChannelID:     firstNonEmpty(originChannelHint, originSlug),
+			IsBuiltin:     isBuiltin,
+			ThreadKey:     threadKey,
+			ExternalMsgID: externalMsgID,
 		}, card)
+	}
+
+	// Fan out terminal card updates to peer replicas over platform/ha ControlBus (best-effort).
+	s.mu.RLock()
+	haBus := s.haBus
+	s.mu.RUnlock()
+	if haBus != nil && strings.TrimSpace(shortID) != "" {
+		if raw, err := json.Marshal(haCardUpdatePayload{
+			ShortID: strings.TrimSpace(shortID),
+			Card:    card,
+		}); err == nil {
+			pubCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			_ = haBus.Publish(pubCtx, ha.ControlSignal{
+				Type:       EventChannelCardUpdated,
+				ApprovalID: strings.TrimSpace(shortID),
+				Data:       raw,
+			})
+			cancel()
+		}
 	}
 }
 
-func (s *Service) sendSingleCardUpdate(ctx context.Context, ref cardDeliveryRef, card *extsdk.AbstractCardIR) {
-	if ref.isBuiltin {
+func (s *Service) sendSingleCardUpdate(ctx context.Context, ref CardDeliveryRef, card *extsdk.AbstractCardIR) {
+	if ref.IsBuiltin {
 		s.mu.RLock()
-		sd := s.builtins[ref.slug]
+		sd := s.builtins[ref.Slug]
 		s.mu.RUnlock()
 		if sd != nil {
-			_ = sd.Driver().UpdateCard(ctx, ref.threadKey, ref.externalMsgID, card)
+			_ = sd.Driver().UpdateCard(ctx, ref.ThreadKey, ref.ExternalMsgID, card)
 		}
 		return
 	}
-	if !s.hub.IsConnected(ref.slug) {
+	if !s.hub.IsConnected(ref.Slug) {
 		return
 	}
-	capSlug := firstNonEmpty(ref.channelID, ref.slug)
+	capSlug := firstNonEmpty(ref.ChannelID, ref.Slug)
 	cap, ok := s.hub.PluginCapability(capSlug)
 	if !ok {
-		cap, _ = s.hub.PluginCapability(ref.slug)
+		cap, _ = s.hub.PluginCapability(ref.Slug)
 	}
 	cap = s.enrichCapability(cap)
 	rendered, _ := bridge.RenderCard(card, cap)
@@ -1155,13 +1358,13 @@ func (s *Service) sendSingleCardUpdate(ctx context.Context, ref cardDeliveryRef,
 	if rendered != nil && strings.TrimSpace(rendered.Text) != "" {
 		text = rendered.Text
 	}
-	_, _ = s.hub.SendOutbound(ctx, ref.slug, bridge.ChannelOutboundParams{
+	_, _ = s.hub.SendOutbound(ctx, ref.Slug, bridge.ChannelOutboundParams{
 		DeliveryID: uuid.NewString(),
-		ChannelID:  firstNonEmpty(ref.channelID, ref.slug),
-		Target:     ref.threadKey,
+		ChannelID:  firstNonEmpty(ref.ChannelID, ref.Slug),
+		Target:     ref.ThreadKey,
 		Text:       text,
 		Card:       card,
-		ReplyTo:    ref.externalMsgID,
+		ReplyTo:    ref.ExternalMsgID,
 	})
 }
 
@@ -1187,12 +1390,12 @@ func (s *Service) claimDelivery(key string, now time.Time) bool {
 		}
 		delete(s.seenDeliveries, key)
 	}
-	if len(s.seenDeliveries) > 10000 {
-		for k, exp := range s.seenDeliveries {
-			if !now.Before(exp) {
-				delete(s.seenDeliveries, k)
-			}
-		}
+	maxCap := s.maxSeenDeliveries
+	if maxCap <= 0 {
+		maxCap = defaultMaxSeenDeliveries
+	}
+	if len(s.seenDeliveries) >= maxCap {
+		s.sweepSeenDeliveriesLocked(now, maxCap-1)
 	}
 	s.seenDeliveries[key] = now.Add(s.idempotencyTTL)
 	return true
@@ -1204,24 +1407,205 @@ func (s *Service) releaseDelivery(key string) {
 	s.mu.Unlock()
 }
 
-func (s *Service) recordCardDelivery(shortID string, ref cardDeliveryRef) {
+func (s *Service) recordCardDelivery(shortID string, ref CardDeliveryRef) {
 	if shortID == "" {
 		return
 	}
+	now := s.now()
+	ttl := s.cardDeliveryTTL
+	if ttl <= 0 {
+		ttl = defaultCardDeliveryTTL
+	}
+	maxCap := s.maxCardDeliveries
+	if maxCap <= 0 {
+		maxCap = defaultMaxCardDeliveries
+	}
+
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.cardDeliveries[shortID] = append(s.cardDeliveries[shortID], ref)
+	if _, exists := s.cardDeliveries[shortID]; !exists && len(s.cardDeliveries) >= maxCap {
+		s.sweepCardDeliveriesLocked(now, maxCap-1)
+	}
+	entry := s.cardDeliveries[shortID]
+	if !entry.expiresAt.IsZero() && !now.Before(entry.expiresAt) {
+		entry.refs = nil
+	}
+	entry.refs = append(entry.refs, ref)
+	entry.updatedAt = now
+	entry.expiresAt = now.Add(ttl)
+	s.cardDeliveries[shortID] = entry
+	sharedStore := s.cardDeliveryStore
+	s.mu.Unlock()
+
+	if sharedStore != nil {
+		storeCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = sharedStore.RecordCardDelivery(storeCtx, shortID, ref, ttl)
+		cancel()
+	}
 }
 
-func (s *Service) consumeCardDeliveries(shortID string) []cardDeliveryRef {
+func (s *Service) consumeLocalCardDeliveries(shortID string) []CardDeliveryRef {
 	if shortID == "" {
 		return nil
 	}
+	now := s.now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	refs := s.cardDeliveries[shortID]
+	entry, ok := s.cardDeliveries[shortID]
+	if !ok {
+		return nil
+	}
 	delete(s.cardDeliveries, shortID)
-	return refs
+	if !entry.expiresAt.IsZero() && !now.Before(entry.expiresAt) {
+		return nil
+	}
+	return append([]CardDeliveryRef(nil), entry.refs...)
+}
+
+func (s *Service) consumeCardDeliveries(ctx context.Context, shortID string) []CardDeliveryRef {
+	if shortID == "" {
+		return nil
+	}
+	localRefs := s.consumeLocalCardDeliveries(shortID)
+
+	s.mu.RLock()
+	sharedStore := s.cardDeliveryStore
+	s.mu.RUnlock()
+	if sharedStore == nil {
+		return localRefs
+	}
+
+	storeRefs, err := sharedStore.ConsumeCardDeliveries(ctx, shortID)
+	if err != nil || len(storeRefs) == 0 {
+		return localRefs
+	}
+
+	merged := make([]CardDeliveryRef, 0, len(localRefs)+len(storeRefs))
+	seen := make(map[CardDeliveryRef]struct{}, len(localRefs)+len(storeRefs))
+	for _, r := range localRefs {
+		if _, dup := seen[r]; !dup {
+			seen[r] = struct{}{}
+			merged = append(merged, r)
+		}
+	}
+	for _, r := range storeRefs {
+		if _, dup := seen[r]; !dup {
+			seen[r] = struct{}{}
+			merged = append(merged, r)
+		}
+	}
+	return merged
+}
+
+func (s *Service) sweepSeenDeliveriesLocked(now time.Time, maxLen int) int {
+	evicted := 0
+	for k, exp := range s.seenDeliveries {
+		if !now.Before(exp) {
+			delete(s.seenDeliveries, k)
+			evicted++
+		}
+	}
+	if maxLen < 0 {
+		maxLen = 0
+	}
+	if len(s.seenDeliveries) <= maxLen {
+		return evicted
+	}
+	type item struct {
+		key string
+		exp time.Time
+	}
+	items := make([]item, 0, len(s.seenDeliveries))
+	for k, exp := range s.seenDeliveries {
+		items = append(items, item{key: k, exp: exp})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].exp.Equal(items[j].exp) {
+			return items[i].key < items[j].key
+		}
+		return items[i].exp.Before(items[j].exp)
+	})
+	toEvict := len(items) - maxLen
+	for i := 0; i < toEvict; i++ {
+		delete(s.seenDeliveries, items[i].key)
+		evicted++
+	}
+	return evicted
+}
+
+func (s *Service) sweepCardDeliveriesLocked(now time.Time, maxLen int) int {
+	evicted := 0
+	for k, entry := range s.cardDeliveries {
+		if !entry.expiresAt.IsZero() && !now.Before(entry.expiresAt) {
+			delete(s.cardDeliveries, k)
+			evicted++
+		}
+	}
+	if maxLen < 0 {
+		maxLen = 0
+	}
+	if len(s.cardDeliveries) <= maxLen {
+		return evicted
+	}
+	type item struct {
+		key       string
+		updatedAt time.Time
+	}
+	items := make([]item, 0, len(s.cardDeliveries))
+	for k, entry := range s.cardDeliveries {
+		items = append(items, item{key: k, updatedAt: entry.updatedAt})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].updatedAt.Equal(items[j].updatedAt) {
+			return items[i].key < items[j].key
+		}
+		return items[i].updatedAt.Before(items[j].updatedAt)
+	})
+	toEvict := len(items) - maxLen
+	for i := 0; i < toEvict; i++ {
+		delete(s.cardDeliveries, items[i].key)
+		evicted++
+	}
+	return evicted
+}
+
+func (s *Service) sweepSeenNoticesLocked(now time.Time, maxLen int) int {
+	ttl := s.seenNoticeTTL
+	if ttl <= 0 {
+		ttl = defaultSeenNoticeTTL
+	}
+	evicted := 0
+	for k, recordedAt := range s.seenNotices {
+		if !recordedAt.IsZero() && now.Sub(recordedAt) >= ttl {
+			delete(s.seenNotices, k)
+			evicted++
+		}
+	}
+	if maxLen < 0 {
+		maxLen = 0
+	}
+	if len(s.seenNotices) <= maxLen {
+		return evicted
+	}
+	type item struct {
+		key        string
+		recordedAt time.Time
+	}
+	items := make([]item, 0, len(s.seenNotices))
+	for k, recordedAt := range s.seenNotices {
+		items = append(items, item{key: k, recordedAt: recordedAt})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].recordedAt.Equal(items[j].recordedAt) {
+			return items[i].key < items[j].key
+		}
+		return items[i].recordedAt.Before(items[j].recordedAt)
+	})
+	toEvict := len(items) - maxLen
+	for i := 0; i < toEvict; i++ {
+		delete(s.seenNotices, items[i].key)
+		evicted++
+	}
+	return evicted
 }
 
 func (s *Service) publishChannelEvent(ctx context.Context, evtType, slug string, data map[string]any) {

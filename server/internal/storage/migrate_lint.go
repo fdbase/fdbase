@@ -94,7 +94,7 @@ func LintMigrationSQL(filename, sql string) []MigrationLintViolation {
 			})
 		}
 
-		if loc := reTruncate.FindStringIndex(stmt); loc != nil {
+		if hasDestructiveTruncate(stmt) {
 			violations = append(violations, MigrationLintViolation{
 				File:    filename,
 				Rule:    "FORBIDDEN_TRUNCATE",
@@ -171,8 +171,11 @@ func splitTopLevelCommas(s string) []string {
 }
 
 // stripSQLCommentsAndLiterals removes `--` comments and `/* ... */` block comments and
-// replaces single-quoted and dollar-quoted string contents with empty `''` literals so
+// replaces single-quoted and benign dollar-quoted string constants with empty `''` literals so
 // keywords inside comments or string constants never trigger false-positive lint matches.
+// Executable DO [LANGUAGE <lang>] $tag$...$tag$ and EXECUTE $tag$...$tag$ blocks are
+// recursively unwrapped and stripped so destructive DDL hidden inside anonymous code blocks
+// is still inspected by LintMigrationSQL and core migration purity checks.
 func stripSQLCommentsAndLiterals(sql string) string {
 	var b strings.Builder
 	b.Grow(len(sql))
@@ -250,17 +253,27 @@ func stripSQLCommentsAndLiterals(sql string) string {
 			continue
 		}
 
-		// Dollar-quoted literal -> ''
+		// Dollar-quoted block: unwrap executable DO / EXECUTE blocks so destructive DDL
+		// inside them is inspected; replace benign string literals (e.g. DEFAULT $$...$$) with ''.
 		if ch == '$' {
 			if tag, ok := matchDollarTag(sql[i:]); ok {
-				i += len(tag)
-				endIdx := strings.Index(sql[i:], tag)
+				bodyStart := i + len(tag)
+				endIdx := strings.Index(sql[bodyStart:], tag)
+				var body string
 				if endIdx < 0 {
+					body = sql[bodyStart:]
 					i = n
 				} else {
-					i += endIdx + len(tag)
+					body = sql[bodyStart : bodyStart+endIdx]
+					i = bodyStart + endIdx + len(tag)
 				}
-				b.WriteString("''")
+				if isExecutableDollarQuote(b.String()) {
+					b.WriteByte(' ')
+					b.WriteString(stripSQLCommentsAndLiterals(body))
+					b.WriteByte(' ')
+				} else {
+					b.WriteString("''")
+				}
 				continue
 			}
 		}
@@ -280,4 +293,79 @@ func snippetAround(s string, maxLen int) string {
 		return s
 	}
 	return s[:maxLen] + "..."
+}
+
+func isExecutableDollarQuote(prefix string) bool {
+	tok1, rest1 := popTrailingSQLToken(prefix)
+	if tok1 == "" {
+		return false
+	}
+	if strings.EqualFold(tok1, "DO") || strings.EqualFold(tok1, "EXECUTE") {
+		return true
+	}
+	tok2, rest2 := popTrailingSQLToken(rest1)
+	if strings.EqualFold(tok2, "LANGUAGE") {
+		tok3, _ := popTrailingSQLToken(rest2)
+		if strings.EqualFold(tok3, "DO") {
+			return true
+		}
+	}
+	return false
+}
+
+func popTrailingSQLToken(s string) (string, string) {
+	end := len(s)
+	for end > 0 && isSQLSpace(s[end-1]) {
+		end--
+	}
+	if end == 0 {
+		return "", ""
+	}
+	if s[end-1] == '"' {
+		start := end - 2
+		for start >= 0 {
+			if s[start] == '"' {
+				if start > 0 && s[start-1] == '"' {
+					start -= 2
+					continue
+				}
+				return s[start:end], s[:start]
+			}
+			start--
+		}
+		return "", s[:end]
+	}
+	start := end
+	for start > 0 && isSQLIdentByte(s[start-1]) {
+		start--
+	}
+	if start == end {
+		return "", s[:end]
+	}
+	return s[start:end], s[:start]
+}
+
+func isSQLSpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f' || b == '\v'
+}
+
+func isSQLIdentByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '$'
+}
+
+func hasDestructiveTruncate(stmt string) bool {
+	locs := reTruncate.FindAllStringIndex(stmt, -1)
+	for _, loc := range locs {
+		prev, _ := popTrailingSQLToken(stmt[:loc[0]])
+		if strings.EqualFold(prev, "BEFORE") || strings.EqualFold(prev, "AFTER") ||
+			strings.EqualFold(prev, "OR") || strings.EqualFold(prev, "OF") {
+			continue
+		}
+		fields := strings.Fields(stmt[loc[0]:loc[1]])
+		if len(fields) >= 2 && strings.EqualFold(fields[1], "ON") {
+			continue
+		}
+		return true
+	}
+	return false
 }

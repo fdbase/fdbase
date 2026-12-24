@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -63,6 +64,11 @@ func WithChunkIndex(store db.ChunkIndexStore) ServiceOption {
 	}
 }
 
+const (
+	defaultPurgeRawBatchLimit = 100
+	maxPurgeRawBatchLimit     = 500
+)
+
 // Service implements mod-meetings business logic: Audio & Context Ingest, dual-ink co-writing,
 // scene templates, intelligent chapters/keywords, speaker analytics, attachments, cross-meeting Recipes,
 // compliance burn_24h/burn_7d raw purging, and optional RAG KB indexing.
@@ -70,14 +76,15 @@ type Service struct {
 	pool *pgxpool.Pool
 	bus  drivers.EventBus
 
-	mu            sync.RWMutex
-	enhancer      Enhancer
-	audioDeleter  AudioDeleter
-	asrClient     ASRClient
-	asrResolver   ASRResolver
-	chunkIndex    db.ChunkIndexStore
-	chunkIndexSet bool
-	resolvers     *extruntime.ResolverRegistry
+	mu              sync.RWMutex
+	enhancer        Enhancer
+	audioDeleter    AudioDeleter
+	asrClient       ASRClient
+	asrResolver     ASRResolver
+	chunkIndex      db.ChunkIndexStore
+	chunkIndexSet   bool
+	resolvers       *extruntime.ResolverRegistry
+	purgeBatchLimit int
 }
 
 // NewService constructs a mod-meetings Service backed by PG17 pgxpool and optional EventBus.
@@ -131,6 +138,16 @@ func (s *Service) SetAudioDeleter(fn AudioDeleter) {
 	}
 	s.mu.Lock()
 	s.audioDeleter = fn
+	s.mu.Unlock()
+}
+
+// SetPurgeBatchLimit overrides the per-batch SQL LIMIT used by PurgeExpiredRaw (default 100, max 500).
+func (s *Service) SetPurgeBatchLimit(limit int) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.purgeBatchLimit = limit
 	s.mu.Unlock()
 }
 
@@ -1039,10 +1056,14 @@ func (s *Service) RunRecipe(ctx context.Context, recipeID string, meetingIDs []s
 }
 
 // PurgeExpiredRaw enforces `burn_24h` and `burn_7d` retention compliance:
-// scans meetings with `purge_raw_at <= now AND raw_purged_at IS NULL`, deletes raw audio files
-// via the optional AudioDeleter callback, hard-clears `transcript_md`/`segments_json`/`audio_file_id`,
-// sets `raw_purged_at = now`, and re-indexes meeting projections so zero raw transcript remains,
-// while preserving `user_notes_md`, `enhanced_md`, `summary_json`, `chapters_json`, and `action_items`.
+// scans meetings with `purge_raw_at <= now AND raw_purged_at IS NULL` in bounded keyset batches,
+// deletes raw audio files via the optional AudioDeleter callback, atomically hard-clears
+// `transcript_md`/`segments_json`/`audio_file_id`, sets `raw_purged_at = now`, and re-indexes
+// meeting projections so zero raw transcript remains, while preserving `user_notes_md`,
+// `enhanced_md`, `summary_json`, `chapters_json`, and `action_items`.
+// Errors on individual meetings (such as a failed audio blob deletion) are collected via
+// errors.Join without aborting the remaining sweep; both the partial PurgeResult and any
+// aggregated error are returned.
 func (s *Service) PurgeExpiredRaw(ctx context.Context, now time.Time) (*PurgeResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -1053,101 +1074,186 @@ func (s *Service) PurgeExpiredRaw(ctx context.Context, now time.Time) (*PurgeRes
 		now = now.UTC()
 	}
 
-	rows, err := s.pool.Query(ctx, `
-		SELECT id::text, org_id::text, space_id::text, audio_file_id::text
-		FROM meetings
-		WHERE purge_raw_at IS NOT NULL
-		  AND purge_raw_at <= $1
-		  AND raw_purged_at IS NULL
-		ORDER BY purge_raw_at ASC
-	`, now)
-	if err != nil {
-		return nil, fmt.Errorf("meetings: query expired raw meetings: %w", err)
+	s.mu.RLock()
+	audioDeleter := s.audioDeleter
+	batchLimit := s.purgeBatchLimit
+	s.mu.RUnlock()
+	if batchLimit <= 0 {
+		batchLimit = defaultPurgeRawBatchLimit
 	}
-	defer rows.Close()
+	if batchLimit > maxPurgeRawBatchLimit {
+		batchLimit = maxPurgeRawBatchLimit
+	}
 
 	type candidate struct {
 		id          string
 		orgID       string
 		spaceID     string
 		audioFileID string
-	}
-	var candidates []candidate
-	for rows.Next() {
-		var c candidate
-		var audioPtr *string
-		if err := rows.Scan(&c.id, &c.orgID, &c.spaceID, &audioPtr); err != nil {
-			return nil, fmt.Errorf("meetings: scan expired meeting: %w", err)
-		}
-		if audioPtr != nil {
-			c.audioFileID = *audioPtr
-		}
-		candidates = append(candidates, c)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("meetings: iterate expired meetings: %w", err)
+		purgeRawAt  time.Time
 	}
 
 	res := &PurgeResult{
-		PurgedMeetingIDs: make([]string, 0, len(candidates)),
+		PurgedMeetingIDs: make([]string, 0),
 	}
+	var (
+		errs          []error
+		hasCursor     bool
+		cursorPurgeAt time.Time
+		cursorID      string
+	)
 
-	s.mu.RLock()
-	audioDeleter := s.audioDeleter
-	s.mu.RUnlock()
+	for {
+		if err := ctx.Err(); err != nil {
+			errs = append(errs, err)
+			return res, errors.Join(errs...)
+		}
 
-	for _, c := range candidates {
-		if c.audioFileID != "" && audioDeleter != nil {
-			if err := audioDeleter(ctx, c.spaceID, c.audioFileID); err != nil {
-				return nil, fmt.Errorf("meetings: delete audio file %s for meeting %s: %w", c.audioFileID, c.id, err)
+		var (
+			rows pgx.Rows
+			err  error
+		)
+		if !hasCursor {
+			rows, err = s.pool.Query(ctx, `
+				SELECT id::text, org_id::text, space_id::text, audio_file_id::text, purge_raw_at
+				FROM meetings
+				WHERE purge_raw_at IS NOT NULL
+				  AND purge_raw_at <= $1
+				  AND raw_purged_at IS NULL
+				ORDER BY purge_raw_at ASC, id ASC
+				LIMIT $2
+			`, now, batchLimit)
+		} else {
+			rows, err = s.pool.Query(ctx, `
+				SELECT id::text, org_id::text, space_id::text, audio_file_id::text, purge_raw_at
+				FROM meetings
+				WHERE purge_raw_at IS NOT NULL
+				  AND purge_raw_at <= $1
+				  AND raw_purged_at IS NULL
+				  AND (purge_raw_at > $3 OR (purge_raw_at = $3 AND id > $4::uuid))
+				ORDER BY purge_raw_at ASC, id ASC
+				LIMIT $2
+			`, now, batchLimit, cursorPurgeAt, cursorID)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("meetings: query expired raw meetings: %w", err))
+			return res, errors.Join(errs...)
+		}
+
+		candidates := make([]candidate, 0, batchLimit)
+		scanErr := error(nil)
+		for rows.Next() {
+			var c candidate
+			var audioPtr *string
+			if err := rows.Scan(&c.id, &c.orgID, &c.spaceID, &audioPtr, &c.purgeRawAt); err != nil {
+				scanErr = fmt.Errorf("meetings: scan expired meeting: %w", err)
+				break
 			}
-			res.AudioFilesDeleted++
+			if audioPtr != nil {
+				c.audioFileID = *audioPtr
+			}
+			candidates = append(candidates, c)
+		}
+		rowsErr := rows.Err()
+		rows.Close()
+		if scanErr != nil {
+			errs = append(errs, scanErr)
+			return res, errors.Join(errs...)
+		}
+		if rowsErr != nil {
+			errs = append(errs, fmt.Errorf("meetings: iterate expired meetings: %w", rowsErr))
+			return res, errors.Join(errs...)
+		}
+		if len(candidates) == 0 {
+			break
 		}
 
-		// Hard-clear raw transcript, structured segments, verbatim chapters/keywords & audio reference;
-		// preserve structured summary, action_items, user_notes_md, and enhanced_md.
-		tag, err := s.pool.Exec(ctx, `
-			UPDATE meetings
-			SET transcript_md = '',
-			    transcript_md_path = '',
-			    segments_json = '[]'::jsonb,
-			    chapters_json = '[]'::jsonb,
-			    keywords_json = '[]'::jsonb,
-			    audio_file_id = NULL,
-			    audio_file_uri = NULL,
-			    audio_filename = '',
-			    audio_mime_type = '',
-			    audio_size_bytes = 0,
-			    raw_purged_at = $2,
-			    updated_at = $2
-			WHERE id = $1::uuid AND raw_purged_at IS NULL
-		`, c.id, now)
-		if err != nil {
-			return nil, fmt.Errorf("meetings: purge raw meeting %s: %w", c.id, err)
-		}
-		if tag.RowsAffected() == 0 {
-			continue
+		for _, c := range candidates {
+			if err := ctx.Err(); err != nil {
+				errs = append(errs, err)
+				return res, errors.Join(errs...)
+			}
+
+			if c.audioFileID != "" && audioDeleter != nil {
+				if err := audioDeleter(ctx, c.spaceID, c.audioFileID); err != nil {
+					errs = append(errs, fmt.Errorf("meetings: delete audio file %s for meeting %s: %w", c.audioFileID, c.id, err))
+					continue
+				}
+				res.AudioFilesDeleted++
+			}
+
+			purged, err := s.purgeMeetingRawMetadataTx(ctx, c.id, now)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			if !purged {
+				continue
+			}
+
+			res.PurgedCount++
+			res.PurgedMeetingIDs = append(res.PurgedMeetingIDs, c.id)
+
+			m, err := s.GetMeeting(ctx, c.id)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("meetings: reload purged meeting %s: %w", c.id, err))
+				continue
+			}
+			if err := s.indexMeetingChunks(ctx, m); err != nil {
+				errs = append(errs, fmt.Errorf("meetings: reindex purged meeting %s: %w", c.id, err))
+			}
+
+			s.publishEvent(ctx, "ext.meetings.raw_purged", c.orgID, c.spaceID, m.SourceURI, map[string]any{
+				"meeting_id":         c.id,
+				"audio_file_deleted": c.audioFileID != "",
+				"raw_purged_at":      now.Format(time.RFC3339),
+			})
 		}
 
-		m, err := s.GetMeeting(ctx, c.id)
-		if err != nil {
-			return nil, err
+		if len(candidates) < batchLimit {
+			break
 		}
-		if err := s.indexMeetingChunks(ctx, m); err != nil {
-			return nil, err
-		}
-
-		res.PurgedCount++
-		res.PurgedMeetingIDs = append(res.PurgedMeetingIDs, c.id)
-
-		s.publishEvent(ctx, "ext.meetings.raw_purged", c.orgID, c.spaceID, m.SourceURI, map[string]any{
-			"meeting_id":         c.id,
-			"audio_file_deleted": c.audioFileID != "",
-			"raw_purged_at":      now.Format(time.RFC3339),
-		})
+		last := candidates[len(candidates)-1]
+		hasCursor = true
+		cursorPurgeAt = last.purgeRawAt
+		cursorID = last.id
 	}
 
-	return res, nil
+	return res, errors.Join(errs...)
+}
+
+func (s *Service) purgeMeetingRawMetadataTx(ctx context.Context, meetingID string, now time.Time) (bool, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return false, fmt.Errorf("meetings: begin purge raw tx %s: %w", meetingID, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Hard-clear raw transcript, structured segments, verbatim chapters/keywords & audio reference;
+	// preserve structured summary, action_items, user_notes_md, and enhanced_md.
+	tag, err := tx.Exec(ctx, `
+		UPDATE meetings
+		SET transcript_md = '',
+		    transcript_md_path = '',
+		    segments_json = '[]'::jsonb,
+		    chapters_json = '[]'::jsonb,
+		    keywords_json = '[]'::jsonb,
+		    audio_file_id = NULL,
+		    audio_file_uri = NULL,
+		    audio_filename = '',
+		    audio_mime_type = '',
+		    audio_size_bytes = 0,
+		    raw_purged_at = $2,
+		    updated_at = $2
+		WHERE id = $1::uuid AND raw_purged_at IS NULL
+	`, meetingID, now)
+	if err != nil {
+		return false, fmt.Errorf("meetings: purge raw meeting %s: %w", meetingID, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, fmt.Errorf("meetings: commit purge raw tx %s: %w", meetingID, err)
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 // CreateRule creates a meeting `template` or cross-meeting `recipe` rule in `meeting_rules`.

@@ -11,19 +11,14 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
 )
 
 const (
 	defaultDualLedgerDays = 7
 	maxDualLedgerDays     = 365
 	topBreakdownLimit     = 10
-
-	// Default Impact time-saved weights matching approvals.Service conventions.
-	impactHoursPerDocument    = 0.35
-	impactHoursPerRiskBlocked = 0.50
-	impactHoursPerApproval    = 0.25
-	impactHoursPerDraftAccept = 0.20
-	impactHoursPerWorkflowRun = 0.25
 )
 
 // SpaceCostItem summarizes LLM cost and token usage for a single workspace.
@@ -441,6 +436,7 @@ func (s *DualLedgerService) GetDualLedgerFiltered(ctx context.Context, orgID str
 	}
 
 	// 2. Single-scan security audit events + business outcome Impact ledger from audit_logs.
+	weights := approvals.DefaultImpactWeights()
 	var (
 		hoursSaved            float64
 		blockedSecurityEvents int64
@@ -503,10 +499,10 @@ func (s *DualLedgerService) GetDualLedgerFiltered(ctx context.Context, orgID str
 	`,
 		orgID,
 		since,
-		impactHoursPerDocument,
-		impactHoursPerRiskBlocked,
-		impactHoursPerApproval,
-		impactHoursPerDraftAccept,
+		weights.HoursPerDocument,
+		weights.HoursPerRiskBlocked,
+		weights.HoursPerApproval,
+		weights.HoursPerDraftAccept,
 		spaceParam,
 	).Scan(
 		&report.CostLedger.SecurityEvents,
@@ -549,48 +545,42 @@ func (s *DualLedgerService) GetDualLedgerFiltered(ctx context.Context, orgID str
 		return DualLedgerReport{}, fmt.Errorf("ops: aggregate approval_requests for impact: %w", err)
 	}
 
-	report.ImpactLedger.PendingApprovals = tblPending
 	report.ImpactLedger.ExpiringSoonApprovals = tblExpiringSoon
 	report.ImpactLedger.OverdueApprovals = tblOverdue
 	report.ImpactLedger.AvgApprovalLatencyMin = math.Round(avgLatencyMin*10) / 10
-	if tblCreated > report.ImpactLedger.ApprovalsCreated {
-		report.ImpactLedger.ApprovalsCreated = tblCreated
-	}
-	if tblApproved > report.ImpactLedger.ApprovalsApproved {
-		report.ImpactLedger.ApprovalsApproved = tblApproved
-	}
-	if tblRejected > report.ImpactLedger.ApprovalsRejected {
-		report.ImpactLedger.ApprovalsRejected = tblRejected
-	}
-	tblDecided := tblApproved + tblRejected
-	if tblDecided > report.ImpactLedger.ApprovalsDecided {
-		delta := tblDecided - report.ImpactLedger.ApprovalsDecided
-		report.ImpactLedger.ApprovalsDecided = tblDecided
-		hoursSaved += float64(delta) * impactHoursPerApproval
-	}
-	tblRisksBlocked := tblRejected + blockedSecurityEvents
-	if tblRisksBlocked > report.ImpactLedger.RisksBlocked {
-		delta := tblRisksBlocked - report.ImpactLedger.RisksBlocked
-		report.ImpactLedger.RisksBlocked = tblRisksBlocked
-		hoursSaved += float64(delta) * impactHoursPerRiskBlocked
-	}
 
 	modSnap := s.collectModuleMetrics(ctx, MetricScope{
 		OrgID:   orgID,
 		SpaceID: spaceID,
 		Since:   since,
 	})
-	if modSnap.DocumentsProcessed > report.ImpactLedger.DocumentsProcessed {
-		delta := modSnap.DocumentsProcessed - report.ImpactLedger.DocumentsProcessed
-		report.ImpactLedger.DocumentsProcessed = modSnap.DocumentsProcessed
-		hoursSaved += float64(delta) * impactHoursPerDocument
-	}
-	if modSnap.WorkflowsSucceeded > auditWorkflowsDone {
-		hoursSaved += float64(modSnap.WorkflowsSucceeded-auditWorkflowsDone) * impactHoursPerWorkflowRun
-	}
-	hoursSaved += modSnap.ExtraHoursSaved
+	reconciled := approvals.ReconcileImpactMetrics(approvals.ImpactReconcileInput{
+		AuditDocumentsProcessed:  report.ImpactLedger.DocumentsProcessed,
+		AuditRisksBlocked:        report.ImpactLedger.RisksBlocked,
+		AuditApprovalsCreated:    report.ImpactLedger.ApprovalsCreated,
+		AuditApprovalsDecided:    report.ImpactLedger.ApprovalsDecided,
+		AuditApprovalsApproved:   report.ImpactLedger.ApprovalsApproved,
+		AuditApprovalsRejected:   report.ImpactLedger.ApprovalsRejected,
+		AuditWorkflowsDone:       auditWorkflowsDone,
+		AuditBlockedSecurity:     blockedSecurityEvents,
+		AuditHoursSaved:          hoursSaved,
+		TablePending:             tblPending,
+		TableCreated:             tblCreated,
+		TableApproved:            tblApproved,
+		TableRejected:            tblRejected,
+		ModuleDocumentsProcessed: modSnap.DocumentsProcessed,
+		ModuleWorkflowsSucceeded: modSnap.WorkflowsSucceeded,
+		ModuleExtraHoursSaved:    modSnap.ExtraHoursSaved,
+	}, weights)
 
-	report.ImpactLedger.EstimatedHoursSaved = math.Round(hoursSaved*100) / 100
+	report.ImpactLedger.DocumentsProcessed = reconciled.DocumentsProcessed
+	report.ImpactLedger.RisksBlocked = reconciled.RisksBlocked
+	report.ImpactLedger.ApprovalsCreated = reconciled.ApprovalsCreated
+	report.ImpactLedger.ApprovalsDecided = reconciled.ApprovalsDecided
+	report.ImpactLedger.ApprovalsApproved = reconciled.ApprovalsApproved
+	report.ImpactLedger.ApprovalsRejected = reconciled.ApprovalsRejected
+	report.ImpactLedger.PendingApprovals = reconciled.PendingApprovals
+	report.ImpactLedger.EstimatedHoursSaved = reconciled.EstimatedHoursSaved
 
 	// 4. Previous-period comparison + period-over-period percentage deltas.
 	prev := s.aggregatePreviousPeriod(ctx, orgID, spaceID, prevSince, since, spaceParam)
@@ -715,11 +705,17 @@ func (s *DualLedgerService) aggregatePreviousPeriod(
 		prev.DocumentsProcessed = prevModSnap.DocumentsProcessed
 	}
 	if prevHours == 0 {
-		prevHours = float64(prev.DocumentsProcessed)*impactHoursPerDocument +
-			float64(prev.RisksBlocked)*impactHoursPerRiskBlocked +
-			float64(prev.ApprovalsDecided)*impactHoursPerApproval
+		prev.EstimatedHoursSaved = approvals.EstimateImpactHours(
+			prev.DocumentsProcessed,
+			prev.RisksBlocked,
+			prev.ApprovalsDecided,
+			0,
+			0,
+			approvals.DefaultImpactWeights(),
+		)
+	} else {
+		prev.EstimatedHoursSaved = approvals.RoundHoursSaved(prevHours)
 	}
-	prev.EstimatedHoursSaved = math.Round(prevHours*100) / 100
 	return prev
 }
 
