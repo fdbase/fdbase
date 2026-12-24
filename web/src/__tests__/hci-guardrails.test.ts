@@ -324,22 +324,8 @@ describe("Human-Format Semantic Formatters (lib/human-format.ts)", () => {
 });
 
 describe("HCI Progressive Disclosure & Zero-Jargon Static Guardrails", () => {
-  const L0_NAMESPACES = [
-    "errorBoundary.",
-    "nav.",
-    "space.dialog.",
-    "setup.mode.",
-    "login.",
-    "capture.",
-    "dashboard.",
-    "collab.",
-    "vault.collab",
-    "hub.model.",
-    "hub.compact.",
-    "desktop.harness.",
-    "desktop.companion.",
-  ];
-
+  // Explicit L2/Ops/Dev namespaces and subkeys allowed to retain technical diagnostics terminology.
+  const L2_NAMESPACE_PREFIXES = ["ops.", "l2.", "devStudio."];
   const L2_ALLOWLIST = [".l2.", ".advanced.", ".dev.", ".ops."];
 
   const FORBIDDEN_L0_JARGON = [
@@ -359,7 +345,13 @@ describe("HCI Progressive Disclosure & Zero-Jargon Static Guardrails", () => {
     { name: "视图渲染", pattern: /视图渲染/ },
   ];
 
-  it("enforces zero forbidden L0 technical jargon in S0/S1 i18n namespaces (zh-CN & en)", () => {
+  it("enforces zero forbidden L0 technical jargon across ALL 30+ top-level i18n namespaces (zh-CN & en)", () => {
+    const topLevelNamespaces = new Set(Object.keys(zhCN).map((k) => k.split(".")[0]));
+    assert.ok(
+      topLevelNamespaces.size >= 30,
+      `Expected >= 30 top-level locale namespaces, got ${topLevelNamespaces.size}`,
+    );
+
     const violations: string[] = [];
 
     for (const [localeName, dict] of [
@@ -367,7 +359,7 @@ describe("HCI Progressive Disclosure & Zero-Jargon Static Guardrails", () => {
       ["en", en],
     ] as const) {
       for (const [key, val] of Object.entries(dict)) {
-        if (!L0_NAMESPACES.some((prefix) => key.startsWith(prefix))) continue;
+        if (L2_NAMESPACE_PREFIXES.some((prefix) => key.startsWith(prefix))) continue;
         if (L2_ALLOWLIST.some((allow) => key.includes(allow))) continue;
         for (const rule of FORBIDDEN_L0_JARGON) {
           if (rule.pattern.test(val)) {
@@ -380,7 +372,7 @@ describe("HCI Progressive Disclosure & Zero-Jargon Static Guardrails", () => {
     assert.deepEqual(
       violations,
       [],
-      `Forbidden L0 jargon found in ordinary-user i18n namespaces:\n${violations.join("\n")}`,
+      `Forbidden L0 jargon found across ordinary-user i18n namespaces:\n${violations.join("\n")}`,
     );
   });
 
@@ -435,20 +427,32 @@ describe("HCI Progressive Disclosure & Zero-Jargon Static Guardrails", () => {
     assert.equal(/视图渲染/.test(i18nSrc), false);
   });
 
-  it("enforces zero raw err.message passthroughs across web/src/**/*.tsx (ratchet locked at 0)", () => {
-    const rawErrPattern = /\b\w+\s+instanceof\s+Error\s*\?\s*\w+\.message/g;
+  it("enforces zero raw err.message passthroughs (ternary, logical-AND, and JSX) across web/src/**/*.tsx (ratchet locked at 0)", () => {
+    const rawErrPattern =
+      /\b\w+\s+instanceof\s+Error\s*(?:&&\s*\w+\.message\s*)?\?\s*\w+\.message|\b(?:err|error)\s+instanceof\s+Error\s*&&\s*(?:err|error)\.message|\{\s*(?:err|error)\s*(?:\?\.\s*message|\.\s*message|&&\s*(?:err|error)\.message)\s*\}/g;
+
+    // Positive sample verification: all three raw leak patterns must be caught
+    assert.ok(rawErrPattern.test("err instanceof Error ? err.message : ''"));
+    rawErrPattern.lastIndex = 0;
+    assert.ok(rawErrPattern.test("err instanceof Error && err.message ? err.message : 'fail'"));
+    rawErrPattern.lastIndex = 0;
+    assert.ok(rawErrPattern.test("<div>{error.message}</div>"));
+    rawErrPattern.lastIndex = 0;
+    assert.ok(rawErrPattern.test("<span>{error && error.message}</span>"));
+    rawErrPattern.lastIndex = 0;
+
     const leaks: string[] = [];
     for (const file of collectTsxFiles(SRC_DIR)) {
       const src = fs.readFileSync(file, "utf8");
       const matches = src.match(rawErrPattern);
       if (matches && matches.length > 0) {
-        leaks.push(`${path.relative(SRC_DIR, file)}: ${matches.length}`);
+        leaks.push(`${path.relative(SRC_DIR, file)}: ${matches.length} (${matches[0]})`);
       }
     }
     assert.deepEqual(
       leaks,
       [],
-      `Raw err.message passthrough ratchet is locked at 0. Use formatHumanError() from @/lib/human-error:\n${leaks.join("\n")}`,
+      `Raw err.message passthrough ratchet is locked at 0. Use formatHumanError()/classifyHumanError() from @/lib/human-error:\n${leaks.join("\n")}`,
     );
   });
 

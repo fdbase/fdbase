@@ -308,12 +308,28 @@ function detectDarkMode(): boolean {
   );
 }
 
+function resolveToneSandboxThemeVars(): string {
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    return "color-scheme:light dark;";
+  }
+  const style = window.getComputedStyle(document.documentElement);
+  const bg = style.getPropertyValue("--tone-bg-surface").trim();
+  const ink = style.getPropertyValue("--tone-ink").trim();
+  const font = style.getPropertyValue("--tone-font-sans").trim();
+  const parts = [`color-scheme:${detectDarkMode() ? "dark" : "light"};`];
+  if (bg) parts.push(`--tone-bg-surface:${bg};`);
+  if (ink) parts.push(`--tone-ink:${ink};`);
+  if (font) parts.push(`--tone-font-sans:${font};`);
+  return parts.join("");
+}
+
 function buildSandboxedHtmlSrcDoc(kind: "html" | "svg", code: string): string {
   const body =
     kind === "svg"
       ? `<div style="display:flex;align-items:center;justify-content:center;min-height:100vh;padding:16px;box-sizing:border-box;">${code}</div>`
       : code;
-  return `<!doctype html><html><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><style>html,body{margin:0;padding:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#ffffff;color:#09090b;}svg{max-width:100%;height:auto;}</style></head><body>${body}</body></html>`;
+  const rootVars = resolveToneSandboxThemeVars();
+  return `<!doctype html><html><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><style>:root{${rootVars}}html,body{margin:0;padding:0;font-family:var(--tone-font-sans,system-ui,sans-serif);background:var(--tone-bg-surface,Canvas);color:var(--tone-ink,CanvasText);}svg{max-width:100%;height:auto;}</style></head><body>${body}</body></html>`;
 }
 
 export interface ArtifactCodeBlockProps {

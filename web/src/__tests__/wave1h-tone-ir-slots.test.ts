@@ -288,7 +288,7 @@ describe("Wave 1H: Wired slot host SSR verification (resource.drawer, space.righ
   it("renders ResourceDrawerPluginContent, SpacesRightCanvas (space.rightPanel), and SpacesTreeRow (space.fileBadge) dynamically", async () => {
     const [
       { I18nProvider },
-      { ResourceDrawerPluginContent, ShellResourceDrawerHost },
+      { ResourceDrawerPluginContent, ResourceDrawerSlotErrorBoundary, ShellResourceDrawerHost },
       { SpacesRightCanvas },
       { SpacesTreeRow },
       registryMod,
@@ -479,6 +479,42 @@ describe("Wave 1H: Wired slot host SSR verification (resource.drawer, space.righ
       assert.match(pdfRowHtml, /data-slot-id="badge\.pdf-verified"/);
       assert.match(pdfRowHtml, /Verified/);
 
+      // 3b. SpacesTreeRow reuses caller-provided fileBadgeSlots without subscribing to registry
+      const providedEmptyRowHtml = wrap(
+        React.createElement(SpacesTreeRow, {
+          ...rowPropsBase,
+          fileBadgeSlots: [],
+          row: {
+            rowKey: "quote.pdf",
+            relPath: "quote.pdf",
+            parentPath: "",
+            displayName: "quote.pdf",
+            compactSegments: [],
+            depth: 0,
+            isDir: false,
+            isExpanded: false,
+            hasChildren: false,
+            posInSet: 1,
+            setSize: 1,
+            guideColumns: [],
+            entry: {
+              name: "quote.pdf",
+              rel_path: "quote.pdf",
+              kind: "file",
+              is_dir: false,
+              size_bytes: 1024,
+              mime_type: "application/pdf",
+              updated_at: "2026-01-01T00:00:00Z",
+            },
+          },
+        }),
+      );
+      assert.equal(
+        providedEmptyRowHtml.includes("badge.pdf-verified"),
+        false,
+        "SpacesTreeRow must honor caller-supplied fileBadgeSlots without falling back to registry",
+      );
+
       // 4. ResourceDrawerPluginContent renders custom & invalid L1 Tone IR safely, and ShellResourceDrawerHost stays empty when closed
       const closedHostHtml = wrap(
         React.createElement(ShellResourceDrawerHost, { fallbackSpaceSlug: "sales" }),
@@ -526,6 +562,21 @@ describe("Wave 1H: Wired slot host SSR verification (resource.drawer, space.righ
         }),
       );
       assert.match(invalidL1Html, /role="alert"/);
+
+      // 4b. ResourceDrawerSlotErrorBoundary isolates crashing plugin renderers cleanly
+      assert.deepEqual(ResourceDrawerSlotErrorBoundary.getDerivedStateFromError(), {
+        hasError: true,
+      });
+      const errBoundaryInst = new ResourceDrawerSlotErrorBoundary({
+        slotId: "drawer.crashing",
+        isZh: false,
+        children: React.createElement("div", null, "ok"),
+      });
+      errBoundaryInst.state = { hasError: true };
+      const fallbackHtml = renderToStaticMarkup(errBoundaryInst.render() as React.ReactElement);
+      assert.match(fallbackHtml, /data-slot-error="true"/);
+      assert.match(fallbackHtml, /role="alert"/);
+      assert.match(fallbackHtml, /isolated safely/);
     } finally {
       reg.reset();
     }
@@ -556,6 +607,14 @@ describe("Wave 1H: Wired slot host SSR verification (resource.drawer, space.righ
     );
     assert.ok(
       treeRowSrc.includes('useVisibleShellSlots<SpaceFileBadgePayload>("space.fileBadge")'),
+    );
+    assert.ok(
+      treeRowSrc.includes("if (props.fileBadgeSlots !== undefined)"),
+      "SpacesTreeRow must bypass per-row useVisibleShellSlots subscription when fileBadgeSlots is passed",
+    );
+    assert.ok(
+      resourceHostSrc.includes("ResourceDrawerSlotErrorBoundary"),
+      "ResourceDrawerHost must wrap third-party plugin slot output in a local ErrorBoundary",
     );
 
     const paletteSrc = fs.readFileSync(path.join(SRC_DIR, "components/CommandPalette.tsx"), "utf8");

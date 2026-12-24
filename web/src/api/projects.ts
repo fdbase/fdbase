@@ -309,15 +309,27 @@ export const projectsApi = {
     };
   },
 
+  fetchSpaceBacklinksRaw<T = Partial<BacklinksResponse>>(
+    slug: string,
+    uri: string,
+    options?: ApiRequestOptions,
+  ): Promise<T> {
+    const qs = new URLSearchParams();
+    if (uri) qs.set("uri", uri);
+    return requestJSON<T>(
+      `/api/v1/spaces/${encodeURIComponent(slug)}/backlinks?${qs.toString()}`,
+      signalInit(options),
+    );
+  },
+
   async listBacklinks(
     slug: string,
     uri: string,
     options?: ApiRequestOptions,
   ): Promise<BacklinksResponse> {
-    const qs = new URLSearchParams({ uri });
-    const data = await requestJSON<
+    const data = await this.fetchSpaceBacklinksRaw<
       Partial<BacklinksResponse> & { items?: BacklinkItem[]; links?: BacklinkItem[] }
-    >(`/api/v1/spaces/${encodeURIComponent(slug)}/backlinks?${qs.toString()}`, signalInit(options));
+    >(slug, uri, options);
 
     if (Array.isArray(data.inbound) || Array.isArray(data.outbound)) {
       return {
@@ -353,7 +365,8 @@ export const projectsApi = {
     uri: string,
     options?: ApiRequestOptions,
   ): Promise<CommentItem[]> {
-    const qs = new URLSearchParams({ uri });
+    const qs = new URLSearchParams();
+    if (uri) qs.set("uri", uri);
     const data = await requestJSON<{ items?: CommentItem[] } | CommentItem[]>(
       `/api/v1/spaces/${encodeURIComponent(slug)}/comments?${qs.toString()}`,
       signalInit(options),
@@ -364,7 +377,10 @@ export const projectsApi = {
     }));
   },
 
-  async createComment(slug: string, input: CreateCommentRequest): Promise<CommentItem> {
+  async createComment(
+    slug: string,
+    input: CreateCommentRequest & { parent_id?: string },
+  ): Promise<CommentItem> {
     const data = await requestJSON<{ comment?: CommentItem } & Partial<CommentItem>>(
       `/api/v1/spaces/${encodeURIComponent(slug)}/comments`,
       {
@@ -377,6 +393,16 @@ export const projectsApi = {
       ...comment,
       mentions: comment.mentions ?? [],
     };
+  },
+
+  patchComment<T = CommentItem>(
+    id: string,
+    patch: { body?: string; resolved?: boolean },
+  ): Promise<T> {
+    return requestJSON<T>(`/api/v1/comments/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    });
   },
 
   async resolveComment(id: string): Promise<CommentItem> {

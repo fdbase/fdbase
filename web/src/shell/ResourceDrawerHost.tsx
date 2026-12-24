@@ -1,4 +1,13 @@
-import { type ReactNode, Suspense, lazy, useEffect, useMemo, useState } from "react";
+import {
+  Component,
+  type ErrorInfo,
+  type ReactNode,
+  Suspense,
+  lazy,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 
 import { useI18n } from "@/lib/i18n";
 import type { FdbNavigateHandler } from "@/lib/navigation";
@@ -39,6 +48,73 @@ export interface ShellResourceDrawerHostProps {
   onNavigateUri?: FdbNavigateHandler;
 }
 
+interface ResourceDrawerSlotErrorBoundaryProps {
+  slotId: string;
+  isZh: boolean;
+  children: ReactNode;
+}
+
+interface ResourceDrawerSlotErrorBoundaryState {
+  hasError: boolean;
+}
+
+/**
+ * Local fault-isolation boundary so a crashing third-party plugin drawer renderer
+ * (`slot.render` or `slot.component`) cannot take down the surrounding ResourceDrawerHost.
+ */
+export class ResourceDrawerSlotErrorBoundary extends Component<
+  ResourceDrawerSlotErrorBoundaryProps,
+  ResourceDrawerSlotErrorBoundaryState
+> {
+  override state: ResourceDrawerSlotErrorBoundaryState = { hasError: false };
+
+  static getDerivedStateFromError(): ResourceDrawerSlotErrorBoundaryState {
+    return { hasError: true };
+  }
+
+  override componentDidCatch(_error: Error, _info: ErrorInfo): void {
+    // Error is intentionally isolated to this drawer plugin slot.
+  }
+
+  override render(): ReactNode {
+    if (this.state.hasError) {
+      return (
+        <div
+          data-shell-slot="resource.drawer"
+          data-slot-id={this.props.slotId}
+          data-slot-error="true"
+          role="alert"
+          className="space-y-2 rounded-[var(--tone-radius-md)] border border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)] p-3 text-[length:var(--tone-text-sm)] text-[var(--tone-danger-ink)]"
+        >
+          <div>
+            {this.props.isZh
+              ? "扩展抽屉面板出现异常，已自动隔离，不影响主界面使用。"
+              : "This extension drawer panel ran into an error and was isolated safely."}
+          </div>
+          <button
+            type="button"
+            onClick={() => this.setState({ hasError: false })}
+            className="tone-focus inline-flex cursor-pointer items-center rounded-[var(--tone-radius-sm)] border border-[var(--tone-danger-border)] bg-[var(--tone-bg-surface)] px-2.5 py-1 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink)] transition-colors duration-150 hover:bg-[var(--tone-bg-hover)]"
+          >
+            {this.props.isZh ? "重试加载" : "Retry"}
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+function SlotRenderRunner({
+  render,
+  payload,
+}: {
+  render: (payload: ResourceDrawerSlotPayload) => ReactNode;
+  payload: ResourceDrawerSlotPayload;
+}) {
+  return <>{render(payload)}</>;
+}
+
 export function ResourceDrawerPluginContent({
   slot,
   payload,
@@ -50,18 +126,22 @@ export function ResourceDrawerPluginContent({
 
   if (typeof slot.render === "function") {
     return (
-      <div data-shell-slot="resource.drawer" data-slot-id={slot.id}>
-        {slot.render(payload)}
-      </div>
+      <ResourceDrawerSlotErrorBoundary key={slot.id} slotId={slot.id} isZh={payload.isZh}>
+        <div data-shell-slot="resource.drawer" data-slot-id={slot.id}>
+          <SlotRenderRunner render={slot.render} payload={payload} />
+        </div>
+      </ResourceDrawerSlotErrorBoundary>
     );
   }
 
   if (slot.component) {
     const SlotComponent = slot.component;
     return (
-      <div data-shell-slot="resource.drawer" data-slot-id={slot.id}>
-        <SlotComponent />
-      </div>
+      <ResourceDrawerSlotErrorBoundary key={slot.id} slotId={slot.id} isZh={payload.isZh}>
+        <div data-shell-slot="resource.drawer" data-slot-id={slot.id}>
+          <SlotComponent />
+        </div>
+      </ResourceDrawerSlotErrorBoundary>
     );
   }
 

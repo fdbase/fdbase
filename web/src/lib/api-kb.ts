@@ -124,7 +124,7 @@ export interface KBRefinedResponse {
 
 export interface KBReindexRequest {
   path: string;
-  tier: "auto" | "tier0_builtin" | "tier1_sidecar" | "tier2_vlm";
+  tier?: "auto" | "tier0_builtin" | "tier1_sidecar" | "tier2_vlm";
   force?: boolean;
   ocr?: boolean;
 }
@@ -352,14 +352,11 @@ export const apiKb = {
     };
   },
 
-  reindexFile(slug: string, body: KBReindexRequest): Promise<KBReindexResponse> {
-    return requestJSON<KBReindexResponse>(
-      `/api/v1/spaces/${encodeURIComponent(slug)}/files/reindex`,
-      {
-        method: "POST",
-        body: JSON.stringify(body),
-      },
-    );
+  reindexFile<T = KBReindexResponse>(slug: string, body: KBReindexRequest): Promise<T> {
+    return requestJSON<T>(`/api/v1/spaces/${encodeURIComponent(slug)}/files/reindex`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
   },
 
   getRefineryStatus(slug: string, opts?: ApiRequestOptions): Promise<KBRefineryStatusResponse> {

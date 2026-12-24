@@ -1,6 +1,7 @@
 import { useCallback } from "react";
 
 import { api } from "@/api";
+import { settingsApi } from "../api/settings.ts";
 import { useI18n } from "@/lib/i18n";
 import { type ExtraOpsKey, formatOpsText } from "@/lib/locales/extra-ops";
 import type {
@@ -460,47 +461,27 @@ export const apiOps = {
   },
 
   async enableUser(id: string): Promise<OrgUserItem> {
-    const res = await requestJSON<{ ok?: boolean; enabled?: boolean; user?: OrgUserItem }>(
-      `/api/v1/users/${encodeURIComponent(id)}/enable`,
-      { method: "POST" },
-    );
-    return res.user ?? ({ id, status: "active" } as OrgUserItem);
+    const res = await settingsApi.enableUser(id);
+    return (res.user as OrgUserItem | undefined) ?? ({ id, status: "active" } as OrgUserItem);
   },
 
   adminResetUserPassword(
     id: string,
     input: AdminResetPasswordRequest = {},
   ): Promise<AdminResetPasswordResponse> {
-    return requestJSON<AdminResetPasswordResponse>(
-      `/api/v1/users/${encodeURIComponent(id)}/password`,
-      {
-        method: "POST",
-        body: JSON.stringify(input),
-      },
-    );
+    return settingsApi.adminResetUserPassword(id, input);
   },
 
-  async listSessions(): Promise<AuthSessionItem[]> {
-    const res = await requestJSON<
-      { items?: AuthSessionItem[]; sessions?: AuthSessionItem[] } | AuthSessionItem[]
-    >("/api/v1/auth/sessions");
-    if (Array.isArray(res)) return res;
-    return Array.isArray(res?.items) ? res.items : Array.isArray(res?.sessions) ? res.sessions : [];
+  listSessions(): Promise<AuthSessionItem[]> {
+    return settingsApi.listAuthSessions();
   },
 
   revokeSession(id: string): Promise<void> {
-    return requestJSON<void>(`/api/v1/auth/sessions/${encodeURIComponent(id)}`, {
-      method: "DELETE",
-    });
+    return settingsApi.revokeSession(id);
   },
 
   revokeOtherSessions(): Promise<{ ok?: boolean; revoked_sessions?: number; revoked?: number }> {
-    return requestJSON<{ ok?: boolean; revoked_sessions?: number; revoked?: number }>(
-      "/api/v1/auth/sessions/revoke-others",
-      {
-        method: "POST",
-      },
-    );
+    return settingsApi.revokeOtherSessions();
   },
 
   async listSpaceGrants(spaceSlug: string): Promise<SpaceGrantItem[]> {
@@ -540,8 +521,21 @@ export const apiOps = {
   },
 
   // --- Ops Jobs Queue & HA Cluster ---
+  fetchOpsJobsRaw(params?: {
+    queue?: string;
+    state?: string;
+    limit?: number;
+  }): Promise<Record<string, unknown>> {
+    const qs = new URLSearchParams();
+    if (params?.queue) qs.set("queue", params.queue);
+    if (params?.state) qs.set("state", params.state);
+    if (params?.limit) qs.set("limit", String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return requestJSON<Record<string, unknown>>(`/api/v1/ops/jobs${suffix}`);
+  },
+
   async listOpsJobs(): Promise<OpsJobsSnapshot> {
-    const res = await requestJSON<Partial<OpsJobsSnapshot>>("/api/v1/ops/jobs");
+    const res = (await this.fetchOpsJobsRaw()) as Partial<OpsJobsSnapshot>;
     return {
       connected: Boolean(res.connected),
       worker_id: res.worker_id,
