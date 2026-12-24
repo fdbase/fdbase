@@ -27,7 +27,7 @@ func sliceOntology() BuiltinSlice {
 				Spaces:      &ontologywire.SpaceStoreAdapter{Store: st.Store, Auth: st.AuthSvc},
 				WireActions: &ontologywire.WireAdapter{Hub: wireHub},
 				MountHTTP: func(s *extruntime.Scope, svc *ontology.Service) error {
-					ontologywire.BindScopeBackends(s, svc, CapTablesStore, CapKBVFS, CapCollabService)
+					ontologywire.BindScopeBackends(s, svc, CapTablesStore, CapKBVFS, CapCollabService, st.Store, st.ApprovalSvc)
 					RegisterSpaceInUseGuardInScope(s, st.Store, ontology.ModuleSlug, svc.HasSpaceSchemas)
 					RegisterSpaceDeleteHookInScope(s, st.Store, ontology.ModuleSlug, svc.OnSpaceDelete)
 					extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(&apiontology.Handler{Auth: st.AuthSvc, Store: st.Store, Ontology: svc}))

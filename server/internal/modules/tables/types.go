@@ -472,6 +472,8 @@ type QueryRecordsInput struct {
 	CanViewSensitive  bool          `json:"can_view_sensitive,omitempty"`
 	IncludeDeleted    bool          `json:"include_deleted,omitempty"`
 	SkipTotal         bool          `json:"skip_total,omitempty"` // skip SELECT COUNT(*) for fast cursor/keyset pagination
+	ExtraWhereSQL     string        `json:"-"`                    // internal parameterized predicate (e.g. Ontology OSP pushdown); never exposed via JSON/OpenAPI
+	ExtraWhereArgs    []any         `json:"-"`                    // positional args ($1..$N) bound to ExtraWhereSQL
 }
 
 // BulkRowValue describes a single row mutation in BulkRecordsInput.ValuesList (e.g. multi-cell paste).

@@ -4,9 +4,14 @@ package ontologywire
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path"
 	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
@@ -38,32 +43,46 @@ func (a *TablesAdapter) QueryTableRows(ctx context.Context, spaceID, tableSlug s
 	if spaceSeg == "" {
 		spaceSeg = spaceID
 	}
-	// Paginate across cursor pages so tables with >500 rows never silently drop OSP-authorized rows.
+	// Push OSP rowFilter down to PostgreSQL 17 via strictly validated ExtraWhereSQL/ExtraWhereArgs
+	// so tables with >5,000 raw rows never silently drop authorized rows or scan unauthorized pages.
 	const (
 		pageSize = 500
-		maxScan  = 5000
+		maxScan  = 50000
 	)
+	scanCap := maxScan
+	if req.Limit > 0 {
+		want := req.Offset + req.Limit
+		if want > 0 && want < scanCap {
+			scanCap = want
+		}
+	}
 	var (
 		out    []ontology.BackingRecord
 		cursor string
 	)
-	for len(out) < maxScan {
+	for len(out) < scanCap {
+		batchLimit := pageSize
+		if rem := scanCap - len(out); rem < batchLimit {
+			batchLimit = rem
+		}
 		res, err := a.Store.QueryRecords(ctx, tws.Table.ID, tables.QueryRecordsInput{
-			Limit:            pageSize,
+			Limit:            batchLimit,
 			Cursor:           cursor,
 			CanViewSensitive: true, // PSP enforcement happens deterministically inside modules/ontology
 			SkipTotal:        true,
+			ExtraWhereSQL:    req.OSPWhereSQL,
+			ExtraWhereArgs:   req.OSPWhereArgs,
 		})
 		if err != nil {
 			return nil, err
 		}
 		for _, r := range res.Items {
 			out = append(out, tableRecordToBacking(spaceSeg, tws.Table.ID, r))
-			if len(out) >= maxScan {
+			if len(out) >= scanCap {
 				break
 			}
 		}
-		if res.NextCursor == "" || len(res.Items) < pageSize {
+		if res.NextCursor == "" || len(res.Items) < batchLimit {
 			break
 		}
 		cursor = res.NextCursor
@@ -356,20 +375,45 @@ type SpaceStoreAdapter struct {
 	Auth  *auth.Service
 }
 
-func (a *SpaceStoreAdapter) ResolveSpaceSlug(ctx context.Context, spaceID string) (string, string, error) {
-	if a == nil || a.Store == nil {
+type spaceByIDGetter interface {
+	GetSpaceByID(ctx context.Context, spaceID string) (storage.Space, error)
+}
+
+func lookupSpaceByID(ctx context.Context, store storage.Store, spaceID string) (slug, orgID string, err error) {
+	if store == nil {
 		return "", "", ontology.ErrBackingUnavailable
 	}
-	spaces, err := a.Store.ListSpaces(ctx)
-	if err != nil {
-		return "", "", err
+	sid := strings.TrimSpace(spaceID)
+	if sid == "" {
+		return "", "", ontology.ErrNotFound
+	}
+	if getter, ok := store.(spaceByIDGetter); ok {
+		sp, gErr := getter.GetSpaceByID(ctx, sid)
+		if gErr != nil {
+			if errors.Is(gErr, storage.ErrNotFound) {
+				return "", "", ontology.ErrNotFound
+			}
+			return "", "", gErr
+		}
+		return sp.Slug, sp.OrgID, nil
+	}
+	spaces, lErr := store.ListSpaces(ctx)
+	if lErr != nil {
+		return "", "", lErr
 	}
 	for _, sp := range spaces {
-		if sp.ID == spaceID {
+		if sp.ID == sid {
 			return sp.Slug, sp.OrgID, nil
 		}
 	}
 	return "", "", ontology.ErrNotFound
+}
+
+func (a *SpaceStoreAdapter) ResolveSpaceSlug(ctx context.Context, spaceID string) (string, string, error) {
+	if a == nil || a.Store == nil {
+		return "", "", ontology.ErrBackingUnavailable
+	}
+	return lookupSpaceByID(ctx, a.Store, spaceID)
 }
 
 func (a *SpaceStoreAdapter) ResolveSpaceBySlug(ctx context.Context, orgID, spaceSlug string) (string, error) {
@@ -406,6 +450,235 @@ func (a *SpaceStoreAdapter) CheckSpacePermission(ctx context.Context, principal 
 	return nil
 }
 
+// ConnectorsAdapter bridges L2 Cordis tokens (CapConnectorProjectionReader &
+// CapConnectorWritebackEnqueuer) into ontology.ExternalProjectionBackend with zero
+// direct import of internal/modules/connectors.
+type ConnectorsAdapter struct {
+	mu        sync.RWMutex
+	reader    extsdk.ProjectionReader
+	enqueuer  extsdk.WritebackEnqueuer
+	store     storage.Store
+	approvals *approvals.Service
+}
+
+// NewConnectorsAdapter constructs an ExternalProjectionBackend adapter backed by L2 connector tokens.
+func NewConnectorsAdapter(store storage.Store, appSvc *approvals.Service) *ConnectorsAdapter {
+	return &ConnectorsAdapter{store: store, approvals: appSvc}
+}
+
+// SetReader updates the L2 ProjectionReader capability dynamically (LIFO-safe).
+func (a *ConnectorsAdapter) SetReader(r extsdk.ProjectionReader) {
+	a.mu.Lock()
+	a.reader = r
+	a.mu.Unlock()
+}
+
+// SetEnqueuer updates the L2 WritebackEnqueuer capability dynamically (LIFO-safe).
+func (a *ConnectorsAdapter) SetEnqueuer(e extsdk.WritebackEnqueuer) {
+	a.mu.Lock()
+	a.enqueuer = e
+	a.mu.Unlock()
+}
+
+func (a *ConnectorsAdapter) hasAnyBackend() bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.reader != nil || a.enqueuer != nil
+}
+
+func (a *ConnectorsAdapter) QueryProjections(
+	ctx context.Context,
+	spaceID, connectorSlug, sourceTable string,
+	req ontology.ProjectionQueryRequest,
+) ([]ontology.BackingRecord, error) {
+	a.mu.RLock()
+	reader := a.reader
+	a.mu.RUnlock()
+	if reader == nil {
+		return nil, fmt.Errorf("%w: connectors projection reader is not active", ontology.ErrBackingUnavailable)
+	}
+	var orgID, spaceSlug string
+	if a.store != nil && strings.TrimSpace(spaceID) != "" {
+		if sl, oid, lErr := lookupSpaceByID(ctx, a.store, spaceID); lErr == nil {
+			orgID = oid
+			spaceSlug = sl
+		}
+	}
+	spaceSeg := spaceSlug
+	if spaceSeg == "" {
+		spaceSeg = spaceID
+	}
+
+	const (
+		pageSize = 200
+		maxScan  = 50000
+	)
+	scanCap := maxScan
+	if req.Limit > 0 {
+		want := req.Offset + req.Limit
+		if want > 0 && want < scanCap {
+			scanCap = want
+		}
+	}
+
+	var out []ontology.BackingRecord
+	offset := 0
+	for len(out) < scanCap {
+		limit := pageSize
+		if rem := scanCap - len(out); rem < limit {
+			limit = rem
+		}
+		rows, _, err := reader.QueryProjections(ctx, extsdk.ProjectionQueryFilter{
+			OrgID:         orgID,
+			SpaceID:       spaceID,
+			ConnectorSlug: connectorSlug,
+			SourceTable:   sourceTable,
+			Limit:         limit,
+			Offset:        offset,
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			out = append(out, projectionRowToBacking(spaceSeg, r))
+			if len(out) >= scanCap {
+				break
+			}
+		}
+		if len(rows) < limit {
+			break
+		}
+		offset += len(rows)
+	}
+	return out, nil
+}
+
+func (a *ConnectorsAdapter) GetProjection(
+	ctx context.Context,
+	spaceID, connectorSlug, sourceTable, sourcePK string,
+) (*ontology.BackingRecord, error) {
+	a.mu.RLock()
+	reader := a.reader
+	a.mu.RUnlock()
+	if reader == nil {
+		return nil, fmt.Errorf("%w: connectors projection reader is not active", ontology.ErrBackingUnavailable)
+	}
+	var orgID, spaceSlug string
+	if a.store != nil && strings.TrimSpace(spaceID) != "" {
+		if sl, oid, lErr := lookupSpaceByID(ctx, a.store, spaceID); lErr == nil {
+			orgID = oid
+			spaceSlug = sl
+		}
+	}
+	row, err := reader.GetProjection(ctx, orgID, spaceID, connectorSlug, sourceTable, sourcePK)
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "not found") {
+			return nil, fmt.Errorf("%w: %v", ontology.ErrNotFound, err)
+		}
+		return nil, err
+	}
+	if row == nil {
+		return nil, ontology.ErrNotFound
+	}
+	spaceSeg := spaceSlug
+	if spaceSeg == "" {
+		spaceSeg = spaceID
+	}
+	br := projectionRowToBacking(spaceSeg, *row)
+	return &br, nil
+}
+
+func (a *ConnectorsAdapter) EnqueueWriteback(ctx context.Context, req extsdk.WritebackRequest) (*extsdk.WritebackResponse, error) {
+	a.mu.RLock()
+	enqueuer := a.enqueuer
+	a.mu.RUnlock()
+	if enqueuer == nil {
+		return nil, fmt.Errorf("%w: connectors writeback enqueuer is not active", ontology.ErrBackingUnavailable)
+	}
+	var orgID, spaceID string
+	if a.approvals != nil && strings.TrimSpace(req.ApprovalID) != "" {
+		if appReq, err := a.approvals.Get(ctx, strings.TrimSpace(req.ApprovalID)); err == nil && appReq.ID != "" {
+			orgID = appReq.OrgID
+			spaceID = appReq.SpaceID
+		}
+	}
+	if (orgID == "" || spaceID == "") && a.store != nil && strings.TrimSpace(req.SpaceSlug) != "" {
+		if spaces, err := a.store.ListSpaces(ctx); err == nil {
+			for _, sp := range spaces {
+				if strings.EqualFold(sp.Slug, strings.TrimSpace(req.SpaceSlug)) {
+					orgID = sp.OrgID
+					spaceID = sp.ID
+					break
+				}
+			}
+		}
+	}
+
+	in := extsdk.WritebackEnqueueInput{
+		OrgID:          orgID,
+		SpaceID:        spaceID,
+		SpaceSlug:      req.SpaceSlug,
+		IdempotencyKey: req.RequestID,
+		Operation:      req.Operation,
+		ApprovalID:     req.ApprovalID,
+		ActionID:       req.ActionID,
+		ActorID:        req.ActorID,
+		Payload:        req.Payload,
+	}
+	if _, err := uuid.Parse(strings.TrimSpace(req.ConnectorID)); err == nil {
+		in.ConnectorID = strings.TrimSpace(req.ConnectorID)
+	} else {
+		in.ConnectorSlug = strings.TrimSpace(req.ConnectorID)
+	}
+
+	item, err := enqueuer.EnqueueWriteback(ctx, in)
+	if err != nil {
+		return nil, err
+	}
+	resp := &extsdk.WritebackResponse{
+		RequestID:   req.RequestID,
+		Status:      extsdk.WritebackStatus(item.Status),
+		ExternalRef: item.ExternalRef,
+		Result:      item.Result,
+	}
+	if item.CompletedAt != nil {
+		resp.CompletedAt = *item.CompletedAt
+	}
+	return resp, nil
+}
+
+func projectionRowToBacking(spaceSlugOrID string, r extsdk.ProjectionRow) ontology.BackingRecord {
+	props := make(map[string]any, len(r.Payload)+1)
+	for k, v := range r.Payload {
+		props[k] = v
+	}
+	if _, exists := props["source_pk"]; !exists && r.SourcePK != "" {
+		props["source_pk"] = r.SourcePK
+	}
+	slug := r.ConnectorSlug
+	if slug == "" {
+		slug = r.ConnectorID
+	}
+	t := r.SyncedAt
+	if t.IsZero() {
+		t = time.Now().UTC()
+	}
+	return ontology.BackingRecord{
+		ID:         r.SourcePK,
+		BackingURI: fmt.Sprintf("fdb://%s/connectors/projection/%s:%s:%s", spaceSlugOrID, slug, r.SourceTable, r.SourcePK),
+		Properties: props,
+		Lineage: &extsdk.RecordLineage{
+			SourceSystem:   r.SourceSystem,
+			SourceTable:    r.SourceTable,
+			SourcePK:       r.SourcePK,
+			SyncedAt:       t,
+			SourceChecksum: r.SourceChecksum,
+			SyncRunID:      r.SyncRunID,
+		},
+		UpdatedAt: &t,
+	}
+}
+
 // BindScopeBackends wires optional L3 backing adapters into svc inside Cordis Scope s
 // with automatic LIFO disposal on child scope teardown.
 func BindScopeBackends(
@@ -414,6 +687,8 @@ func BindScopeBackends(
 	capTables extruntime.Token[*tables.Store],
 	capKBVFS extruntime.Token[*kb.VFSService],
 	capCollab extruntime.Token[*collab.Service],
+	store storage.Store,
+	appSvc *approvals.Service,
 ) {
 	extruntime.Inject(s, capTables, func(c *extruntime.Scope, ts *tables.Store) error {
 		svc.SetNativeTableBackend(&TablesAdapter{Store: ts})
@@ -428,6 +703,35 @@ func BindScopeBackends(
 	extruntime.Inject(s, capCollab, func(c *extruntime.Scope, cs *collab.Service) error {
 		svc.SetCollabLinkBackend(&CollabAdapter{Collab: cs})
 		c.Defer(func(context.Context) error { svc.SetCollabLinkBackend(nil); return nil })
+		return nil
+	})
+
+	connAdapter := NewConnectorsAdapter(store, appSvc)
+	syncConnBackend := func() {
+		if connAdapter.hasAnyBackend() {
+			svc.SetExternalProjectionBackend(connAdapter)
+		} else {
+			svc.SetExternalProjectionBackend(nil)
+		}
+	}
+	extruntime.Inject(s, extruntime.CapConnectorProjectionReader, func(c *extruntime.Scope, reader extsdk.ProjectionReader) error {
+		connAdapter.SetReader(reader)
+		syncConnBackend()
+		c.Defer(func(context.Context) error {
+			connAdapter.SetReader(nil)
+			syncConnBackend()
+			return nil
+		})
+		return nil
+	})
+	extruntime.Inject(s, extruntime.CapConnectorWritebackEnqueuer, func(c *extruntime.Scope, enq extsdk.WritebackEnqueuer) error {
+		connAdapter.SetEnqueuer(enq)
+		syncConnBackend()
+		c.Defer(func(context.Context) error {
+			connAdapter.SetEnqueuer(nil)
+			syncConnBackend()
+			return nil
+		})
 		return nil
 	})
 }

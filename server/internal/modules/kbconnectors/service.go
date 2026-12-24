@@ -1157,7 +1157,8 @@ func (s *Service) SearchMirroredDocuments(
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
-	pattern := "%" + strings.TrimSpace(q.Query) + "%"
+	escReplacer := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	pattern := "%" + escReplacer.Replace(strings.TrimSpace(q.Query)) + "%"
 
 	rows, err := s.pool.Query(ctx, `
 		SELECT d.external_id, d.title, d.rel_path, d.external_url, d.blob_key,
@@ -1169,7 +1170,7 @@ func (s *Service) SearchMirroredDocuments(
 		  AND d.org_id = $5::uuid
 		  AND d.allowed_principals && $1::text[]
 		  AND ($2::text[] IS NULL OR cardinality($2::text[]) = 0 OR sp.slug = ANY($2::text[]))
-		  AND ($3 = '%%' OR d.title ILIKE $3 OR d.rel_path ILIKE $3 OR d.external_id ILIKE $3)
+		  AND ($3 = '%%' OR d.title ILIKE $3 ESCAPE '\' OR d.rel_path ILIKE $3 ESCAPE '\' OR d.external_id ILIKE $3 ESCAPE '\')
 		ORDER BY d.synced_at DESC
 		LIMIT $4
 	`, callerPrincipals, q.SpaceSlugs, pattern, limit, orgID)

@@ -164,10 +164,10 @@ func TestBootstrapSlimmingRatchet(t *testing.T) {
 	}
 }
 
-// TestAll15FirstPartyModules_AuthoritativeManifestSSOT verifies every single first-party
+// TestAllFirstPartyModules_AuthoritativeManifestSSOT verifies every single first-party
 // module under server/internal/modules/* exposes valid, unique authoritative Manifest() and
 // ManifestV2() definitions and that DefaultModuleRegistrar loads them with zero drift.
-func TestAll15FirstPartyModules_AuthoritativeManifestSSOT(t *testing.T) {
+func TestAllFirstPartyModules_AuthoritativeManifestSSOT(t *testing.T) {
 	modules := []struct {
 		name string
 		v1   func() extsdk.Manifest
@@ -239,7 +239,7 @@ func TestAll15FirstPartyModules_AuthoritativeManifestSSOT(t *testing.T) {
 	for _, sl := range DefaultModuleRegistrar().Slices() {
 		want, ok := bySlug[sl.Slug]
 		if !ok {
-			t.Fatalf("registrar slice %q not found in authoritative 15-module set", sl.Slug)
+			t.Fatalf("registrar slice %q not found in authoritative first-party module set", sl.Slug)
 		}
 		got := sl.Manifest()
 		if err := got.Validate(); err != nil {
@@ -271,7 +271,7 @@ func TestProfiles_MinimalWorkspaceEnterprise_BootCleanlyWithAuthoritativeManifes
 		},
 		{
 			name:         config.ProfileEnterprise,
-			expectActive: []string{kb.ModuleSlug, tables.ModuleSlug, channels.ModuleSlug, conversations.ModuleSlug, samples.ModuleSlug, agentrooms.ModuleSlug, projects.ModuleSlug, devstudio.ModuleSlug, workflows.ModuleSlug, gitkb.ModuleSlug, meetings.ModuleSlug, calendar.ModuleSlug, collab.ModuleSlug, cloudassets.ModuleSlug, kbconnectors.ModuleSlug, connectors.ModuleSlug},
+			expectActive: []string{kb.ModuleSlug, tables.ModuleSlug, channels.ModuleSlug, conversations.ModuleSlug, samples.ModuleSlug, agentrooms.ModuleSlug, projects.ModuleSlug, devstudio.ModuleSlug, workflows.ModuleSlug, gitkb.ModuleSlug, meetings.ModuleSlug, calendar.ModuleSlug, collab.ModuleSlug, cloudassets.ModuleSlug, kbconnectors.ModuleSlug, connectors.ModuleSlug, ontology.ModuleSlug},
 		},
 	}
 
