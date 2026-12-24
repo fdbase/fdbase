@@ -19,7 +19,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       bash ca-certificates curl git jq gnupg lsb-release \
-      build-essential pkg-config libssl-dev \
+      build-essential pkg-config libssl-dev libasound2-dev \
       postgresql-client python3 python3-yaml unzip tar gzip sudo \
     && rm -rf /var/lib/apt/lists/*
 

@@ -124,7 +124,7 @@ jobs:
           if has_match '^(server/|plugins/|VERSION$|Makefile$|\.github/workflows/ci\.yml$)'; then server="true"; fi
           if has_match '^(web/|VERSION$|\.github/workflows/ci\.yml$)'; then web="true"; fi
           if has_match '^(desktop/|VERSION$|\.github/workflows/ci\.yml$)'; then desktop="true"; fi
-          if has_match '^(edge/|\.github/workflows/ci\.yml$)'; then edge="true"; fi
+          if has_match '^(edge/|desktop/|\.github/workflows/ci\.yml$)'; then edge="true"; fi
           if has_match '^(deploy/|scripts/|Dockerfile$|docker-compose.*\.yml$|VERSION$|Makefile$|\.github/workflows/)'; then deploy="true"; fi
 
           echo "server=${server}" >> "${GITHUB_OUTPUT}"
@@ -350,13 +350,24 @@ jobs:
 
   desktop:
     name: Desktop Thin Client
-    needs: [plan]
-    if: needs.plan.outputs.desktop == 'true'
+    needs: [plan, edge]
+    if: always() && needs.plan.outputs.desktop == 'true' && (needs.edge.result == 'success' || needs.edge.result == 'skipped')
     runs-on: ${{ fromJSON(needs.plan.outputs.runner_label) }}
     env:
       ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
     steps:
       - uses: actions/checkout@v4
+
+      - name: Download built fdbase-edge sidecar from edge job
+        if: needs.edge.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: fdbase-edge-release
+          path: edge/target/release
+
+      - name: Ensure fdbase-edge binary is executable
+        if: needs.edge.result == 'success'
+        run: chmod +x edge/target/release/fdbase-edge
 
       - uses: pnpm/action-setup@v4
         with:
@@ -409,7 +420,14 @@ jobs:
           restore-keys: |
             cargo-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Cargo test (fdbase-edge workspace)
+      - name: Install Linux audio dev headers (alsa) if missing
+        run: |
+          if ! pkg-config --exists alsa 2>/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq libasound2-dev pkg-config
+          fi
+
+      - name: Cargo test & build release sidecar (fdbase-edge workspace)
         working-directory: edge
         run: |
           set -euo pipefail
@@ -418,6 +436,14 @@ jobs:
             export PATH="$HOME/.cargo/bin:$PATH"
           fi
           cargo test --workspace
+          cargo build --release --bin fdbase-edge
+
+      - name: Upload fdbase-edge release binary for Desktop E2E tests
+        uses: actions/upload-artifact@v4
+        with:
+          name: fdbase-edge-release
+          path: edge/target/release/fdbase-edge
+          retention-days: 1
 
   deploy:
     name: Deploy & Packaging Gates
