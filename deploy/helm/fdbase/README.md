@@ -68,7 +68,7 @@ helm upgrade --install fdbase ./deploy/helm/fdbase \
 | Parameter | Description | Default |
 | :--- | :--- | :--- |
 | `replicaCount` | Number of `fdbased` pods | `1` |
-| `image.repository` | Container image repository | `ghcr.io/realchendahuang/fdbase` |
+| `image.repository` | Container image repository | `ghcr.io/fdbase/fdbase` |
 | `image.tag` | Image tag (defaults to `Chart.appVersion`; append `-slim` for lightweight image without Node/`pi`) | `""` |
 | `config.refineryUrl` | Optional external stateless refinery URL (e.g. Kreuzberg `http://kreuzberg:8000`) | `""` |
 | `config.refineryEngine` | Refinery engine (`auto` \| `kreuzberg` \| `docling`) | `"auto"` |
@@ -88,6 +88,8 @@ helm upgrade --install fdbase ./deploy/helm/fdbase \
 | `config.offlineMode` | Hard air-gapped offline mode (`FDBASE_OFFLINE_MODE`, zero outbound update checks) | `false` |
 | `config.updateChannel` | Release channel (`stable` \| `beta` \| `lts`) | `"stable"` |
 | `config.externalDbBackup` | Acknowledge external PITR backup management (CNPG / Pigsty / RDS) | `false` |
+| `storage.rustfs.existingSecret` | Existing Secret holding `RUSTFS_ACCESS_KEY` / `RUSTFS_SECRET_KEY` (auto-generates random K8s Secret when empty) | `""` |
+| `networkPolicy.enabled` | Enforce egress `NetworkPolicy` blocking cloud IMDS (`169.254.169.254/32`, `fd00:ec2::254/128`) | `true` |
 
 ## Validation
 

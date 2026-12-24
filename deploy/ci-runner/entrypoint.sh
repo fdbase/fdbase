@@ -32,15 +32,13 @@ REG_TOKEN="$(curl -fsSL -X POST \
   "${TOKEN_URL}" | jq -r '.token // empty')"
 
 if [[ -z "${REG_TOKEN}" ]]; then
+  unset GITHUB_ADMIN_TOKEN
   echo "ERROR: failed to obtain GitHub Actions runner registration token from ${TOKEN_URL}" >&2
   exit 1
 fi
 
-cleanup() {
-  echo "==> Cleaning up ephemeral runner registration (${RUNNER_NAME})..."
-  ./config.sh remove --token "${REG_TOKEN}" >/dev/null 2>&1 || true
-}
-trap cleanup EXIT INT TERM
+# Scrub the admin PAT immediately once the short-lived registration token is minted.
+unset GITHUB_ADMIN_TOKEN
 
 ./config.sh \
   --unattended \
@@ -53,6 +51,11 @@ trap cleanup EXIT INT TERM
   --runnergroup "${RUNNER_GROUP}" \
   --work "_work"
 
-./run.sh &
-RUNNER_PID=$!
-wait "${RUNNER_PID}"
+# Scrub registration secrets and replace PID 1 via exec so neither child CI jobs
+# nor /proc/1/environ can read GITHUB_ADMIN_TOKEN or REG_TOKEN.
+# Because the runner is registered with --ephemeral, GitHub automatically deregisters
+# it on job completion, and ./run.sh handles SIGTERM directly as PID 1 without keeping
+# any token in shell memory or environment.
+unset GITHUB_ADMIN_TOKEN
+unset REG_TOKEN
+exec env -u GITHUB_ADMIN_TOKEN -u REG_TOKEN ./run.sh

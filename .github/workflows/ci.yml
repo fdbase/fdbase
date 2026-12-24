@@ -27,6 +27,7 @@ jobs:
       web: ${{ steps.plan.outputs.web }}
       desktop: ${{ steps.plan.outputs.desktop }}
       edge: ${{ steps.plan.outputs.edge }}
+      sdk: ${{ steps.plan.outputs.sdk }}
       deploy: ${{ steps.plan.outputs.deploy }}
     steps:
       - uses: actions/checkout@v4
@@ -108,6 +109,7 @@ jobs:
             echo "web=true" >> "${GITHUB_OUTPUT}"
             echo "desktop=true" >> "${GITHUB_OUTPUT}"
             echo "edge=true" >> "${GITHUB_OUTPUT}"
+            echo "sdk=true" >> "${GITHUB_OUTPUT}"
             echo "deploy=true" >> "${GITHUB_OUTPUT}"
             exit 0
           fi
@@ -122,17 +124,19 @@ jobs:
             echo "${changed}" | grep -qE "${re}"
           }
 
-          server="false"; web="false"; desktop="false"; edge="false"; deploy="false"
+          server="false"; web="false"; desktop="false"; edge="false"; sdk="false"; deploy="false"
           if has_match '^(server/|plugins/|VERSION$|Makefile$|\.github/workflows/ci\.yml$)'; then server="true"; fi
           if has_match '^(web/|VERSION$|\.github/workflows/ci\.yml$)'; then web="true"; fi
           if has_match '^(desktop/|VERSION$|\.github/workflows/ci\.yml$)'; then desktop="true"; fi
           if has_match '^(edge/|desktop/|\.github/workflows/ci\.yml$)'; then edge="true"; fi
-          if has_match '^(deploy/|scripts/|Dockerfile$|docker-compose.*\.yml$|VERSION$|Makefile$|\.github/workflows/)'; then deploy="true"; fi
+          if has_match '^(sdk/|server/internal/ext/wire/|VERSION$|\.github/workflows/ci\.yml$)'; then sdk="true"; fi
+          if has_match '^(deploy/|scripts/|Dockerfile$|docker-compose.*\.yml$|\.env\.example$|\.dockerignore$|VERSION$|Makefile$|\.github/workflows/)'; then deploy="true"; fi
 
           echo "server=${server}" >> "${GITHUB_OUTPUT}"
           echo "web=${web}" >> "${GITHUB_OUTPUT}"
           echo "desktop=${desktop}" >> "${GITHUB_OUTPUT}"
           echo "edge=${edge}" >> "${GITHUB_OUTPUT}"
+          echo "sdk=${sdk}" >> "${GITHUB_OUTPUT}"
           echo "deploy=${deploy}" >> "${GITHUB_OUTPUT}"
 
   server:
@@ -204,6 +208,10 @@ jobs:
       - name: Go race test suite (PG17 + HA + AST architecture boundary guard)
         working-directory: server
         run: go test -p 1 -race -count=1 ./...
+
+      - name: Compiled-binary E2E suites (fitout, Layer 3 bricks, Layer 4 lifecycle)
+        working-directory: server
+        run: go test -tags e2e -p 1 -count=1 -timeout 12m ./tests/e2e/...
 
       - name: Build static binaries (fast host arch on PR; multi-arch on merge_group/main)
         working-directory: server
@@ -328,7 +336,7 @@ jobs:
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
 
-      - run: pnpm install --frozen-lockfile || pnpm install
+      - run: pnpm install --frozen-lockfile
 
       - name: Typecheck, lint & format check
         run: pnpm check
@@ -407,7 +415,7 @@ jobs:
             exit 0
           fi
           cd desktop
-          pnpm install --frozen-lockfile || pnpm install
+          pnpm install --frozen-lockfile
           pnpm run typecheck
           pnpm test
 
@@ -468,6 +476,27 @@ jobs:
           path: edge/target/release/fdbase-edge
           retention-days: 1
 
+  sdk:
+    name: Official SDKs (TypeScript & Python)
+    needs: [plan]
+    if: needs.plan.outputs.sdk == 'true'
+    runs-on: ${{ fromJSON(needs.plan.outputs.runner_label) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        if: needs.plan.outputs.use_self_hosted != 'true'
+        with:
+          node-version: 22
+
+      - name: Run TypeScript WireClient SDK tests (sdk/ts)
+        working-directory: sdk/ts
+        run: node --test test/*.test.ts
+
+      - name: Run Python WireClient SDK tests (sdk/python)
+        working-directory: sdk/python
+        run: python3 -m unittest discover -s tests -v
+
   deploy:
     name: Deploy & Packaging Gates
     needs: [plan]
@@ -498,24 +527,28 @@ jobs:
           docker compose -f docker-compose.yml --profile refinery config -q
           docker compose -f docker-compose.yml --profile observability config -q
           docker compose -f deploy/compose/docker-compose.prod.yml config -q
+          docker compose -f deploy/compose/docker-compose.prod.yml --profile standalone config -q
           docker compose -f deploy/compose/docker-compose.prod.yml --profile refinery config -q
           docker compose -f deploy/compose/docker-compose.prod.yml --profile observability config -q
           docker compose -f deploy/compose/docker-compose.prod.yml --profile ha config -q
-          docker compose -f deploy/stores/1panel/docker-compose.yml config -q
-          docker compose -f deploy/stores/casaos/docker-compose.yml config -q
+          RUSTFS_SECRET_KEY=ci-validate-placeholder docker compose -f deploy/stores/1panel/docker-compose.yml config -q
+          RUSTFS_SECRET_KEY=ci-validate-placeholder docker compose -f deploy/stores/casaos/docker-compose.yml config -q
           if [[ -f deploy/ci-runner/docker-compose.yml ]]; then
             docker compose -f deploy/ci-runner/docker-compose.yml config -q
           fi
 
-      - name: Validate shell scripts (bash -n & --dry-run smoke checks)
+      - name: Validate shell & release scripts (bash -n, --dry-run & manifest self-test)
         run: |
           set -euo pipefail
           while IFS= read -r script; do
             echo "==> bash -n ${script}"
             bash -n "${script}"
           done < <(find deploy scripts -type f -name '*.sh' | sort)
+          bash deploy/compose/upgrade-docker.sh --dry-run
           bash deploy/systemd/install.sh --dry-run
           bash deploy/oem/first-boot.sh --dry-run
+          node --check scripts/build-release-manifest.mjs
+          node scripts/build-release-manifest.mjs --self-test
 
       - name: Validate YAML files (CI, AI Audit, release, cloud-init, stores, observability, Helm values)
         run: |
@@ -562,7 +595,7 @@ jobs:
 
   ci-gate:
     name: CI Gate
-    needs: [plan, server, web, desktop, edge, deploy]
+    needs: [plan, server, web, desktop, edge, sdk, deploy]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -573,11 +606,12 @@ jobs:
           RES_WEB: ${{ needs.web.result }}
           RES_DESKTOP: ${{ needs.desktop.result }}
           RES_EDGE: ${{ needs.edge.result }}
+          RES_SDK: ${{ needs.sdk.result }}
           RES_DEPLOY: ${{ needs.deploy.result }}
         run: |
           set -euo pipefail
-          echo "plan=${RES_PLAN} server=${RES_SERVER} web=${RES_WEB} desktop=${RES_DESKTOP} edge=${RES_EDGE} deploy=${RES_DEPLOY}"
-          for pair in "plan:${RES_PLAN}" "server:${RES_SERVER}" "web:${RES_WEB}" "desktop:${RES_DESKTOP}" "edge:${RES_EDGE}" "deploy:${RES_DEPLOY}"; do
+          echo "plan=${RES_PLAN} server=${RES_SERVER} web=${RES_WEB} desktop=${RES_DESKTOP} edge=${RES_EDGE} sdk=${RES_SDK} deploy=${RES_DEPLOY}"
+          for pair in "plan:${RES_PLAN}" "server:${RES_SERVER}" "web:${RES_WEB}" "desktop:${RES_DESKTOP}" "edge:${RES_EDGE}" "sdk:${RES_SDK}" "deploy:${RES_DEPLOY}"; do
             name="${pair%%:*}"
             res="${pair#*:}"
             if [[ "${res}" != "success" && "${res}" != "skipped" ]]; then
