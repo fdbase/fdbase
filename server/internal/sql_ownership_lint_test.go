@@ -188,6 +188,12 @@ var knownDomainTables = map[string]string{
 	"ontology_deployments":       "internal/modules/ontology",
 	"ontology_action_executions": "internal/modules/ontology",
 	"ontology_links":             "internal/modules/ontology",
+
+	// Module: connectors
+	"connector_sources":          "internal/modules/connectors",
+	"connector_projections":      "internal/modules/connectors",
+	"connector_sync_runs":        "internal/modules/connectors",
+	"connector_writeback_outbox": "internal/modules/connectors",
 }
 
 // crossTableReadAllowlist is a strict shrink-only allowlist of legitimate cross-package SQL

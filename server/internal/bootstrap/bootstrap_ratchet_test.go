@@ -19,6 +19,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/channels"
 	"github.com/realchendahuang/fdbase/server/internal/modules/cloudassets"
 	"github.com/realchendahuang/fdbase/server/internal/modules/collab"
+	"github.com/realchendahuang/fdbase/server/internal/modules/connectors"
 	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
 	"github.com/realchendahuang/fdbase/server/internal/modules/gitkb"
@@ -177,6 +178,7 @@ func TestAll15FirstPartyModules_AuthoritativeManifestSSOT(t *testing.T) {
 		{"channels", channels.Manifest, channels.ManifestV2},
 		{"cloudassets", cloudassets.Manifest, cloudassets.ManifestV2},
 		{"collab", collab.Manifest, collab.ManifestV2},
+		{"connectors", connectors.Manifest, connectors.ManifestV2},
 		{"conversations", conversations.Manifest, conversations.ManifestV2},
 		{"devstudio", devstudio.Manifest, devstudio.ManifestV2},
 		{"gitkb", gitkb.Manifest, gitkb.ManifestV2},
@@ -269,7 +271,7 @@ func TestProfiles_MinimalWorkspaceEnterprise_BootCleanlyWithAuthoritativeManifes
 		},
 		{
 			name:         config.ProfileEnterprise,
-			expectActive: []string{kb.ModuleSlug, tables.ModuleSlug, channels.ModuleSlug, conversations.ModuleSlug, samples.ModuleSlug, agentrooms.ModuleSlug, projects.ModuleSlug, devstudio.ModuleSlug, workflows.ModuleSlug, gitkb.ModuleSlug, meetings.ModuleSlug, calendar.ModuleSlug, collab.ModuleSlug, cloudassets.ModuleSlug, kbconnectors.ModuleSlug},
+			expectActive: []string{kb.ModuleSlug, tables.ModuleSlug, channels.ModuleSlug, conversations.ModuleSlug, samples.ModuleSlug, agentrooms.ModuleSlug, projects.ModuleSlug, devstudio.ModuleSlug, workflows.ModuleSlug, gitkb.ModuleSlug, meetings.ModuleSlug, calendar.ModuleSlug, collab.ModuleSlug, cloudassets.ModuleSlug, kbconnectors.ModuleSlug, connectors.ModuleSlug},
 		},
 	}
 

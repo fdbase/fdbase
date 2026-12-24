@@ -13,6 +13,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/channels"
 	"github.com/realchendahuang/fdbase/server/internal/modules/cloudassets"
 	"github.com/realchendahuang/fdbase/server/internal/modules/collab"
+	"github.com/realchendahuang/fdbase/server/internal/modules/connectors"
 	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
 	"github.com/realchendahuang/fdbase/server/internal/modules/gitkb"
@@ -40,6 +41,7 @@ func KnownBuiltinModuleMigrations() map[string][]string {
 		cloudassets.ModuleSlug:   cloudassets.EmbeddedMigrations(),
 		kbconnectors.ModuleSlug:  kbconnectors.EmbeddedMigrations(),
 		collab.ModuleSlug:        collab.EmbeddedMigrations(),
+		connectors.ModuleSlug:    connectors.EmbeddedMigrations(),
 		devstudio.ModuleSlug:     devstudio.EmbeddedMigrations(),
 		gitkb.ModuleSlug:         gitkb.EmbeddedMigrations(),
 		meetings.ModuleSlug:      meetings.EmbeddedMigrations(),
@@ -102,6 +104,7 @@ func ResolveEnabledBuiltinModules(cfg config.Config) (map[string]bool, error) {
 		collab.ModuleSlug:        {"ext-collab", collab.ModuleSlug},
 		cloudassets.ModuleSlug:   {"ext-cloudassets", cloudassets.ModuleSlug},
 		kbconnectors.ModuleSlug:  {"ext-kb-connectors", "kbconnectors", kbconnectors.ModuleSlug},
+		connectors.ModuleSlug:    {"ext-connectors", connectors.ModuleSlug},
 		devstudio.ModuleSlug:     {"ext-devstudio", devstudio.ModuleSlug},
 		ontology.ModuleSlug:      {"ext-ontology", ontology.ModuleSlug},
 	}
@@ -124,6 +127,9 @@ func ResolveEnabledBuiltinModules(cfg config.Config) (map[string]bool, error) {
 		if !disabledSet["ext-ontology"] && !disabledSet[ontology.ModuleSlug] {
 			out[ontology.ModuleSlug] = true
 		}
+	}
+	if patch.Profile == extsdk.ProfileEnterprise && !disabledSet["ext-connectors"] && !disabledSet[connectors.ModuleSlug] {
+		out[connectors.ModuleSlug] = true
 	}
 	return out, nil
 }

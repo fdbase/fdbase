@@ -18,6 +18,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/channels"
 	"github.com/realchendahuang/fdbase/server/internal/modules/cloudassets"
 	"github.com/realchendahuang/fdbase/server/internal/modules/collab"
+	"github.com/realchendahuang/fdbase/server/internal/modules/connectors"
 	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
 	"github.com/realchendahuang/fdbase/server/internal/modules/gitkb"
@@ -106,6 +107,7 @@ func RunAllMigrationsLocked(ctx context.Context, directPool *pgxpool.Pool, enabl
 			{collab.ModuleSlug, collab.Migrate},
 			{cloudassets.ModuleSlug, cloudassets.Migrate},
 			{kbconnectors.ModuleSlug, kbconnectors.Migrate},
+			{connectors.ModuleSlug, connectors.Migrate},
 			{devstudio.ModuleSlug, devstudio.Migrate},
 			{ontology.ModuleSlug, ontology.Migrate},
 		}

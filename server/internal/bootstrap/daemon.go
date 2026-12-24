@@ -32,6 +32,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
 	"github.com/realchendahuang/fdbase/server/internal/modules/channels"
+	"github.com/realchendahuang/fdbase/server/internal/modules/connectors"
 	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
@@ -258,6 +259,7 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 		Queues: map[string]platformjobs.QueueConfig{
 			platformjobs.QueueRefinery: {MaxWorkers: 1}, "refinery_fast": {MaxWorkers: 2}, "refinery_heavy": {MaxWorkers: 1},
 			platformjobs.QueueTableRecalc: {MaxWorkers: 2}, platformjobs.QueueHITLResume: {MaxWorkers: 4}, platformjobs.QueueWorkflowAsync: {MaxWorkers: 2},
+			connectors.QueueConnectorSync: {MaxWorkers: 2},
 		},
 	})
 	if err != nil {
