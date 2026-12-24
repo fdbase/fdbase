@@ -455,10 +455,10 @@ func TestFullMode_MigrationsIdempotent_And_CordisDSARSupportBundleHooks_PG17(t *
 	if err != nil {
 		t.Fatalf("bootstrap.ResolveEnabledBuiltinModules(enterprise): %v", err)
 	}
-	// Include optional rag-pgvector alongside enterprise modules to verify all 13 L3 module migrations.
+	// Include optional rag-pgvector alongside enterprise modules to verify all 17 L3 module migrations.
 	enabledModules[ragpgvector.ModuleSlug] = true
 
-	// Run full migrations twice to verify 100% idempotency across core + all 13 L3 modules.
+	// Run full migrations twice to verify 100% idempotency across core + all 17 L3 modules.
 	if err := bootstrap.RunAllMigrationsLocked(ctx, pool, enabledModules); err != nil {
 		t.Fatalf("first bootstrap.RunAllMigrationsLocked(enterprise) failed: %v", err)
 	}
@@ -470,8 +470,8 @@ func TestFullMode_MigrationsIdempotent_And_CordisDSARSupportBundleHooks_PG17(t *
 	if err := pool.QueryRow(ctx, `SELECT COUNT(DISTINCT module_slug) FROM module_schema_migrations`).Scan(&distinctMods); err != nil {
 		t.Fatalf("count module_schema_migrations: %v", err)
 	}
-	if distinctMods != 13 {
-		t.Fatalf("enterprise profile expected 13 distinct migrated modules, got %d", distinctMods)
+	if distinctMods != 17 {
+		t.Fatalf("enterprise profile expected 17 distinct migrated modules, got %d", distinctMods)
 	}
 
 	var orgID, spaceID string
