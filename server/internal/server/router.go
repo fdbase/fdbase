@@ -7,12 +7,15 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -321,7 +324,7 @@ func NewRouter(cfg ShellConfig, registrars ...httpx.RouteRegistrar) (chi.Router,
 
 	mountProviderIcons(r, cfg.Config.WebDistDir)
 	if cfg.Config.WebDistDir != "" {
-		mountSPA(r, cfg.Config.WebDistDir, cfg.Brand)
+		mountSPA(r, cfg.Config.WebDistDir, cfg.Brand, cfg.AllowedEntryOrigins)
 	}
 
 	return r, api
@@ -1045,7 +1048,123 @@ func mountProviderIcons(r chi.Router, distDir string) {
 	})
 }
 
-func mountSPA(r chi.Router, distDir string, brandMgr *brand.Manager) {
+func validateCSPFrameOrigin(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(trimmed) > 255 {
+		return "", false
+	}
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		if c <= 0x20 || c >= 0x7f {
+			return "", false
+		}
+		switch c {
+		case ';', ',', '*', '\'', '"', '\\', '`', '<', '>', '?', '#', '%':
+			return "", false
+		}
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.User != nil || u.Opaque != "" {
+		return "", false
+	}
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return "", false
+	}
+	if u.Path != "" && u.Path != "/" {
+		return "", false
+	}
+	if u.Host == "" || strings.HasSuffix(u.Host, ":") {
+		return "", false
+	}
+	host := strings.ToLower(u.Hostname())
+	if strings.ContainsAny(u.Host, "[]") {
+		ip := net.ParseIP(host)
+		if ip == nil || strings.IndexByte(host, ':') < 0 {
+			return "", false
+		}
+	}
+	if !isValidCSPOriginHost(host) {
+		return "", false
+	}
+	port := u.Port()
+	if port != "" {
+		p, err := strconv.Atoi(port)
+		if err != nil || p < 1 || p > 65535 || strconv.Itoa(p) != port {
+			return "", false
+		}
+		if p == 443 {
+			port = ""
+		}
+	}
+	formattedHost := host
+	if strings.IndexByte(host, ':') >= 0 {
+		formattedHost = "[" + host + "]"
+	}
+	if port != "" {
+		return "https://" + formattedHost + ":" + port, true
+	}
+	return "https://" + formattedHost, true
+}
+
+func isValidCSPOriginHost(host string) bool {
+	if host == "" || len(host) > 253 {
+		return false
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return true
+	}
+	if strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") {
+		return false
+	}
+	labels := strings.Split(host, ".")
+	for _, label := range labels {
+		if len(label) == 0 || len(label) > 63 {
+			return false
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func buildSPAFrameSrcDirective(configured []string) string {
+	var rawCandidates []string
+	if len(configured) > 0 {
+		rawCandidates = configured
+	} else if rawEnv := strings.TrimSpace(os.Getenv("FDBASE_ALLOWED_UI_ENTRY_ORIGINS")); rawEnv != "" {
+		rawCandidates = strings.Split(rawEnv, ",")
+	}
+	if len(rawCandidates) == 0 {
+		return "frame-src 'self'"
+	}
+	seen := make(map[string]struct{}, len(rawCandidates))
+	origins := make([]string, 0, len(rawCandidates))
+	for _, raw := range rawCandidates {
+		norm, ok := validateCSPFrameOrigin(raw)
+		if !ok {
+			continue
+		}
+		if _, dup := seen[norm]; dup {
+			continue
+		}
+		seen[norm] = struct{}{}
+		origins = append(origins, norm)
+	}
+	if len(origins) == 0 {
+		return "frame-src 'self'"
+	}
+	sort.Strings(origins)
+	return "frame-src 'self' " + strings.Join(origins, " ")
+}
+
+func mountSPA(r chi.Router, distDir string, brandMgr *brand.Manager, allowedEntryOrigins []string) {
 	absDist, err := filepath.Abs(distDir)
 	if err != nil {
 		return
@@ -1104,8 +1223,10 @@ func mountSPA(r chi.Router, distDir string, brandMgr *brand.Manager) {
 	const (
 		spaCSPPrefix = "default-src 'self'; script-src 'self' 'nonce-"
 		spaCSPMid    = "'; style-src 'self' 'nonce-"
-		spaCSPSuffix = "'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss:; media-src 'self' blob:; frame-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
 	)
+	spaCSPSuffix := "'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss:; media-src 'self' blob:; " +
+		buildSPAFrameSrcDirective(allowedEntryOrigins) +
+		"; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
 	setSPASecurityHeaders := func(w http.ResponseWriter, nonce string) {
 		h := w.Header()
 		h.Set("X-Frame-Options", "DENY")

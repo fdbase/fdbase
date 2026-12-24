@@ -1,5 +1,6 @@
 export const IFRAME_SANDBOX_ATTR = "allow-scripts allow-forms";
 export const IFRAME_RPC_CHANNEL = "fdbase.shell.rpc";
+export const IFRAME_RPC_INIT_TYPE = "fdbase:rpc-init";
 
 function hasControlOrSpaceChar(value: string): boolean {
   for (let i = 0; i < value.length; i++) {
@@ -165,17 +166,61 @@ export interface IframeRpcMessageEventLike {
   readonly data: unknown;
 }
 
-export interface IframeRpcHostOptions {
-  readonly iframeWindow: Window | null;
-  readonly expectedOrigin: string | null;
+export interface IframeRpcContextSnapshot {
   readonly locale?: string;
   readonly spaceSlug?: string;
   readonly onNavigateUri?: (uri: string) => void;
 }
 
+export interface IframeRpcHostOptions extends IframeRpcContextSnapshot {
+  readonly iframeWindow: Window | null;
+  readonly expectedOrigin: string | null;
+}
+
 export interface IframeRpcDispatchResult {
   readonly accepted: boolean;
   readonly reason?: string;
+}
+
+export interface IframeRpcMessagePortLike {
+  onmessage: ((event: MessageEvent) => unknown) | null;
+  postMessage(message: unknown): void;
+  close(): void;
+  start?: () => void;
+}
+
+export interface IframeRpcMessageChannelLike {
+  readonly port1: IframeRpcMessagePortLike;
+  readonly port2: unknown;
+}
+
+export interface IframeRpcChannelHostOptions {
+  readonly getContext: () => IframeRpcContextSnapshot;
+  /**
+   * Optional targetOrigin for the one-time `fdbase:rpc-init` MessagePort transfer.
+   * Defaults to `"*"`, which is required by the HTML standard for opaque-origin
+   * (`sandbox="allow-scripts allow-forms"`) iframes.
+   */
+  readonly handshakeTargetOrigin?: string;
+  /** Optional MessageChannel factory for deterministic unit tests. */
+  readonly createChannel?: () => IframeRpcMessageChannelLike;
+  /** Optional observer invoked after each port message is dispatched. */
+  readonly onDispatchResult?: (result: IframeRpcDispatchResult) => void;
+}
+
+export interface IframeRpcChannelHost {
+  /**
+   * Handles the mounted iframe's `load` event.
+   * - On first load (`pending`): creates a per-mount `MessageChannel`, binds `port1.onmessage`,
+   *   and transfers `port2` once via `fdbase:rpc-init`.
+   * - On any subsequent load (navigation/reload): immediately tears down the active `MessagePort`
+   *   and refuses to transfer a new port.
+   */
+  handleIframeLoad(iframeWindow: Window | null): boolean;
+  /** Permanently closes the bound `MessagePort` and detaches handlers. */
+  dispose(): void;
+  /** Current lifecycle state of this per-mount RPC channel. */
+  getState(): "pending" | "bound" | "closed";
 }
 
 interface IframeRpcEnvelope {
@@ -186,56 +231,43 @@ interface IframeRpcEnvelope {
   readonly params?: unknown;
 }
 
+interface IframeRpcReplyEnvelope {
+  readonly channel: typeof IFRAME_RPC_CHANNEL;
+  readonly version: 1;
+  readonly id: string | number;
+  readonly ok: boolean;
+  readonly result?: unknown;
+  readonly error?: string;
+}
+
 const RPC_ACCEPTED: IframeRpcDispatchResult = Object.freeze({ accepted: true });
 const rpcReject = (reason: string): IframeRpcDispatchResult => ({ accepted: false, reason });
 
-/**
- * Origin- and source-pinned `postMessage` RPC host for sandboxed L2/L3 plugin iframes.
- * Rejects any message from a different source window or unpinned cross-origin sender.
- */
-export function dispatchIframeRpcMessage(
-  event: IframeRpcMessageEventLike,
-  opts: IframeRpcHostOptions,
+function handleIframeRpcPayload(
+  data: unknown,
+  opts: IframeRpcContextSnapshot,
+  sendReply: (payload: IframeRpcReplyEnvelope) => void,
 ): IframeRpcDispatchResult {
-  if (!opts.iframeWindow || event.source !== opts.iframeWindow) {
-    return rpcReject("source_mismatch");
-  }
-  if (!event.origin || event.origin === "*") {
-    return rpcReject("invalid_origin");
-  }
-  // Sandboxed iframes without allow-same-origin carry opaque origin "null" (bound above to exact iframeWindow).
-  // Any non-opaque origin MUST strictly match the pinned expectedOrigin.
-  const originMatches =
-    event.origin === "null" ||
-    (Boolean(opts.expectedOrigin) && event.origin === opts.expectedOrigin);
-  if (!originMatches) {
-    return rpcReject("origin_mismatch");
-  }
-
-  if (!event.data || typeof event.data !== "object" || Array.isArray(event.data)) {
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
     return rpcReject("invalid_payload");
   }
-  const msg = event.data as IframeRpcEnvelope;
+  const msg = data as IframeRpcEnvelope;
   if (msg.channel !== IFRAME_RPC_CHANNEL || msg.version !== 1 || typeof msg.method !== "string") {
     return rpcReject("invalid_envelope");
   }
 
-  const replyTargetOrigin = event.origin === "null" ? "*" : event.origin;
   const reply = (ok: boolean, result?: unknown, error?: string) => {
     if (typeof msg.id !== "string" && typeof msg.id !== "number") return;
     try {
-      opts.iframeWindow?.postMessage(
-        {
-          channel: IFRAME_RPC_CHANNEL,
-          version: 1,
-          id: msg.id,
-          ok,
-          ...(ok ? { result } : { error }),
-        },
-        replyTargetOrigin,
-      );
+      sendReply({
+        channel: IFRAME_RPC_CHANNEL,
+        version: 1,
+        id: msg.id,
+        ok,
+        ...(ok ? { result } : { error }),
+      });
     } catch {
-      // Ignore detached iframe postMessage failures
+      // Ignore detached iframe or closed MessagePort failures
     }
   };
 
@@ -266,4 +298,156 @@ export function dispatchIframeRpcMessage(
 
   reply(false, undefined, "UNSUPPORTED_METHOD");
   return rpcReject("unsupported_method");
+}
+
+/**
+ * Dispatches an RPC envelope received over a bound per-mount `MessageChannel` port.
+ * Replies travel strictly back through the bound `MessagePort` (never broadcast with `"*"`).
+ */
+export function dispatchIframeRpcPortMessage(
+  data: unknown,
+  port: Pick<IframeRpcMessagePortLike, "postMessage"> | null,
+  opts: IframeRpcContextSnapshot,
+): IframeRpcDispatchResult {
+  if (!port) {
+    return rpcReject("port_detached");
+  }
+  return handleIframeRpcPayload(data, opts, (payload) => {
+    port.postMessage(payload);
+  });
+}
+
+/**
+ * Creates a per-mount `MessageChannel` RPC host for a sandboxed L2/L3 iframe.
+ * Transfers `port2` at most once on initial load, processes RPC strictly on `port1.onmessage`,
+ * and immediately tears down the port on any subsequent load (navigation/reload) or unmount.
+ */
+export function createIframeRpcChannelHost(
+  opts: IframeRpcChannelHostOptions,
+): IframeRpcChannelHost {
+  let state: "pending" | "bound" | "closed" = "pending";
+  let activePort: IframeRpcMessagePortLike | null = null;
+
+  const dispose = () => {
+    state = "closed";
+    if (activePort) {
+      activePort.onmessage = null;
+      try {
+        activePort.close();
+      } catch {
+        // Ignore already-closed MessagePort errors
+      }
+      activePort = null;
+    }
+  };
+
+  return {
+    handleIframeLoad(iframeWindow: Window | null): boolean {
+      if (state === "closed") {
+        return false;
+      }
+      if (state === "bound") {
+        // Subsequent load indicates navigation or reload inside the iframe; revoke the channel.
+        dispose();
+        return false;
+      }
+      if (!iframeWindow) {
+        return false;
+      }
+
+      let channel: IframeRpcMessageChannelLike;
+      if (opts.createChannel) {
+        channel = opts.createChannel();
+      } else if (typeof MessageChannel !== "undefined") {
+        channel = new MessageChannel();
+      } else {
+        return false;
+      }
+
+      const port1 = channel.port1;
+      activePort = port1;
+      state = "bound";
+      port1.onmessage = (event) => {
+        if (state !== "bound" || activePort !== port1) return;
+        const result = dispatchIframeRpcPortMessage(event.data, port1, opts.getContext());
+        opts.onDispatchResult?.(result);
+      };
+      port1.start?.();
+
+      const targetOrigin =
+        opts.handshakeTargetOrigin && opts.handshakeTargetOrigin !== "null"
+          ? opts.handshakeTargetOrigin
+          : "*";
+      try {
+        iframeWindow.postMessage(
+          {
+            type: IFRAME_RPC_INIT_TYPE,
+            channel: IFRAME_RPC_CHANNEL,
+            version: 1,
+          },
+          targetOrigin,
+          [channel.port2 as Transferable],
+        );
+        return true;
+      } catch {
+        const port2 = channel.port2 as { close?: () => void } | null | undefined;
+        try {
+          port2?.close?.();
+        } catch {
+          // Ignore close errors
+        }
+        dispose();
+        return false;
+      }
+    },
+    dispose,
+    getState() {
+      return state;
+    },
+  };
+}
+
+function isCanonicalHttpsOrigin(origin: string | null | undefined): origin is string {
+  if (!origin || origin === "null" || origin === "*") return false;
+  try {
+    const parsed = new URL(origin);
+    return (
+      parsed.protocol === "https:" &&
+      !parsed.username &&
+      !parsed.password &&
+      Boolean(parsed.hostname) &&
+      parsed.origin === origin
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Origin- and source-pinned `window.message` RPC host for explicit HTTPS allowlisted origins.
+ * Strictly rejects opaque `"null"` origins (which must use the per-mount `MessageChannel` port),
+ * non-HTTPS origins, wildcard origins, mismatched origins, and untrusted source windows.
+ */
+export function dispatchIframeRpcMessage(
+  event: IframeRpcMessageEventLike,
+  opts: IframeRpcHostOptions,
+): IframeRpcDispatchResult {
+  if (!opts.iframeWindow || event.source !== opts.iframeWindow) {
+    return rpcReject("source_mismatch");
+  }
+  if (!event.origin || event.origin === "*") {
+    return rpcReject("invalid_origin");
+  }
+  // Opaque sandboxed origins ("null") MUST use the one-time MessageChannel port bound at mount;
+  // ambient window.message events with origin "null" remain spoofable after iframe navigation.
+  if (event.origin === "null") {
+    return rpcReject("opaque_origin_rejected");
+  }
+  if (!isCanonicalHttpsOrigin(opts.expectedOrigin) || event.origin !== opts.expectedOrigin) {
+    return rpcReject("origin_mismatch");
+  }
+
+  return handleIframeRpcPayload(event.data, opts, (payload) => {
+    opts.iframeWindow?.postMessage(payload, event.origin);
+  });
 }

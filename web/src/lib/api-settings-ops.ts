@@ -1,40 +1,4 @@
-import { ApiError } from "@/lib/http";
-
-async function requestControlPlaneJSON<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    credentials: "include",
-    ...init,
-    headers: {
-      ...(init?.body ? { "Content-Type": "application/json" } : {}),
-      ...init?.headers,
-    },
-  });
-
-  if (!res.ok) {
-    const rawText = await res.text().catch(() => "");
-    let message = rawText.trim() || `HTTP ${res.status}`;
-    let detail: string | undefined;
-    try {
-      const parsed = JSON.parse(rawText) as {
-        detail?: string;
-        title?: string;
-        message?: string;
-        error?: string;
-        errors?: Array<{ message?: string }>;
-      };
-      detail = parsed.detail || parsed.errors?.[0]?.message || parsed.message || parsed.error;
-      message = detail || parsed.title || `HTTP ${res.status}`;
-    } catch {
-      // Keep raw text fallback
-    }
-    throw new ApiError(res.status, message, detail);
-  }
-
-  if (res.status === 204) return undefined as T;
-  const text = await res.text();
-  if (!text.trim()) return undefined as T;
-  return JSON.parse(text) as T;
-}
+import { requestJSON, requestResponse } from "./http.ts";
 
 // --- Gateway Provider Test, Alias Probe, ASR Test & Usage ---
 
@@ -401,27 +365,27 @@ function buildAuditQueryString(params: AuditLogQueryParams): string {
 
 export const apiSettingsOps = {
   testGatewayProvider(providerId: string): Promise<ProviderTestResult> {
-    return requestControlPlaneJSON<ProviderTestResult>(
+    return requestJSON<ProviderTestResult>(
       `/api/v1/gateway/providers/${encodeURIComponent(providerId)}/test`,
       { method: "POST" },
     );
   },
 
   probeGatewayAlias(alias: string): Promise<ProbeAliasResult> {
-    return requestControlPlaneJSON<ProbeAliasResult>(
+    return requestJSON<ProbeAliasResult>(
       `/api/v1/gateway/aliases/${encodeURIComponent(alias)}/probe`,
       { method: "POST" },
     );
   },
 
   testMeetingASR(): Promise<MeetingASRTestResult> {
-    return requestControlPlaneJSON<MeetingASRTestResult>("/api/v1/meetings/asr/test", {
+    return requestJSON<MeetingASRTestResult>("/api/v1/meetings/asr/test", {
       method: "POST",
     });
   },
 
   getUsageSummaryExtended(days: number): Promise<UsageSummaryExtended> {
-    return requestControlPlaneJSON<UsageSummaryExtended>(
+    return requestJSON<UsageSummaryExtended>(
       `/api/v1/gateway/usage/summary?days=${encodeURIComponent(String(days))}`,
     );
   },
@@ -430,21 +394,21 @@ export const apiSettingsOps = {
     userId: string,
     role: "owner" | "admin" | "fde" | "member",
   ): Promise<{ ok: boolean; user: { id: string; role: string } }> {
-    return requestControlPlaneJSON(`/api/v1/users/${encodeURIComponent(userId)}/role`, {
+    return requestJSON(`/api/v1/users/${encodeURIComponent(userId)}/role`, {
       method: "PATCH",
       body: JSON.stringify({ role }),
     });
   },
 
   async listUserSessions(userId: string): Promise<OrgSessionItem[]> {
-    const res = await requestControlPlaneJSON<{ items?: OrgSessionItem[] }>(
+    const res = await requestJSON<{ items?: OrgSessionItem[] }>(
       `/api/v1/users/${encodeURIComponent(userId)}/sessions`,
     );
     return Array.isArray(res?.items) ? res.items : [];
   },
 
   async listOrgSessions(limit = 100): Promise<OrgSessionItem[]> {
-    const res = await requestControlPlaneJSON<{ items?: OrgSessionItem[] }>(
+    const res = await requestJSON<{ items?: OrgSessionItem[] }>(
       `/api/v1/ops/sessions?limit=${encodeURIComponent(String(limit))}`,
     );
     return Array.isArray(res?.items) ? res.items : [];
@@ -454,13 +418,10 @@ export const apiSettingsOps = {
     userId: string,
     revokeTokensAndNodes = false,
   ): Promise<{ ok: boolean; revoked_sessions: number }> {
-    return requestControlPlaneJSON(
-      `/api/v1/users/${encodeURIComponent(userId)}/sessions/revoke-all`,
-      {
-        method: "POST",
-        body: JSON.stringify({ revoke_tokens_and_nodes: revokeTokensAndNodes }),
-      },
-    );
+    return requestJSON(`/api/v1/users/${encodeURIComponent(userId)}/sessions/revoke-all`, {
+      method: "POST",
+      body: JSON.stringify({ revoke_tokens_and_nodes: revokeTokensAndNodes }),
+    });
   },
 
   deleteSpaceGrant(spaceSlug: string, subjectType: string, subjectId: string): Promise<void> {
@@ -468,21 +429,21 @@ export const apiSettingsOps = {
       subject_type: subjectType || "user",
       subject_id: subjectId,
     });
-    return requestControlPlaneJSON<void>(
+    return requestJSON<void>(
       `/api/v1/spaces/${encodeURIComponent(spaceSlug)}/grants?${qs.toString()}`,
       { method: "DELETE" },
     );
   },
 
   testOIDCProvider(issuerUrl: string): Promise<OIDCDiscoveryTestResult> {
-    return requestControlPlaneJSON<OIDCDiscoveryTestResult>("/api/v1/auth/oidc/providers/test", {
+    return requestJSON<OIDCDiscoveryTestResult>("/api/v1/auth/oidc/providers/test", {
       method: "POST",
       body: JSON.stringify({ issuer_url: issuerUrl }),
     });
   },
 
   async listAPITokenScopes(): Promise<APITokenScopeItem[]> {
-    const res = await requestControlPlaneJSON<{ items?: APITokenScopeItem[] }>(
+    const res = await requestJSON<{ items?: APITokenScopeItem[] }>(
       "/api/v1/auth/api-tokens/scopes",
     );
     return Array.isArray(res?.items) ? res.items : [];
@@ -503,13 +464,10 @@ export const apiSettingsOps = {
     };
     raw_token: string;
   }> {
-    return requestControlPlaneJSON(
-      `/api/v1/auth/api-tokens/${encodeURIComponent(tokenId)}/rotate`,
-      {
-        method: "POST",
-        body: JSON.stringify(expiresInDays ? { expires_in_days: expiresInDays } : {}),
-      },
-    );
+    return requestJSON(`/api/v1/auth/api-tokens/${encodeURIComponent(tokenId)}/rotate`, {
+      method: "POST",
+      body: JSON.stringify(expiresInDays ? { expires_in_days: expiresInDays } : {}),
+    });
   },
 
   async listOpsJobsNormalized(params?: {
@@ -522,7 +480,7 @@ export const apiSettingsOps = {
     if (params?.state) qs.set("state", params.state);
     if (params?.limit) qs.set("limit", String(params.limit));
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
-    const raw = await requestControlPlaneJSON<Record<string, unknown>>(`/api/v1/ops/jobs${suffix}`);
+    const raw = await requestJSON<Record<string, unknown>>(`/api/v1/ops/jobs${suffix}`);
     const rawQueues =
       raw?.queues && typeof raw.queues === "object" ? (raw.queues as Record<string, unknown>) : {};
     const queues: Record<string, RawOpsQueueStats> = {};
@@ -543,15 +501,14 @@ export const apiSettingsOps = {
   },
 
   deleteBackup(backupId: string): Promise<{ deleted: string }> {
-    return requestControlPlaneJSON<{ deleted: string }>(
-      `/api/v1/ops/backups/${encodeURIComponent(backupId)}`,
-      { method: "DELETE" },
-    );
+    return requestJSON<{ deleted: string }>(`/api/v1/ops/backups/${encodeURIComponent(backupId)}`, {
+      method: "DELETE",
+    });
   },
 
   listAuditLogs(params: AuditLogQueryParams = {}): Promise<AuditLogListResult> {
     const q = buildAuditQueryString(params);
-    return requestControlPlaneJSON<AuditLogListResult>(`/api/v1/ops/audit-logs${q ? `?${q}` : ""}`);
+    return requestJSON<AuditLogListResult>(`/api/v1/ops/audit-logs${q ? `?${q}` : ""}`);
   },
 
   async exportAuditLogs(
@@ -560,13 +517,7 @@ export const apiSettingsOps = {
   ): Promise<{ blob: Blob; filename: string }> {
     const qs = new URLSearchParams(buildAuditQueryString(params));
     qs.set("format", format);
-    const res = await fetch(`/api/v1/ops/audit-logs/export?${qs.toString()}`, {
-      credentials: "include",
-    });
-    if (!res.ok) {
-      const text = await res.text().catch(() => "");
-      throw new ApiError(res.status, text || `HTTP ${res.status}`);
-    }
+    const res = await requestResponse(`/api/v1/ops/audit-logs/export?${qs.toString()}`);
     const cd = res.headers.get("Content-Disposition") || "";
     const match = /filename="?([^";]+)"?/i.exec(cd);
     const stamp = new Date().toISOString().slice(0, 10);
@@ -575,11 +526,11 @@ export const apiSettingsOps = {
   },
 
   getOpsHealthOverview(): Promise<OpsHealthOverview> {
-    return requestControlPlaneJSON<OpsHealthOverview>("/api/v1/ops/health-overview");
+    return requestJSON<OpsHealthOverview>("/api/v1/ops/health-overview");
   },
 
   getOpsDiagnosticsSnapshot(): Promise<Record<string, unknown>> {
-    return requestControlPlaneJSON<Record<string, unknown>>("/api/v1/ops/diagnostics-snapshot");
+    return requestJSON<Record<string, unknown>>("/api/v1/ops/diagnostics-snapshot");
   },
 };
 
