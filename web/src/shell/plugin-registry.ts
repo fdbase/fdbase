@@ -348,6 +348,7 @@ const OPTIONAL_BACKEND_MODULE_SLUGS = new Set<string>([
   ...[
     "projects",
     "meetings",
+    "calendar",
     "workflows",
     "dev-studio",
     "agent-rooms",

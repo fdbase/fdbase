@@ -1,3 +1,4 @@
+import { extraCalendarZh } from "./extra-calendar.ts";
 import { extraDataZh } from "./extra-data.ts";
 import { extraOpsZh } from "./extra-ops.ts";
 
@@ -43,6 +44,7 @@ export const zhCN = {
   "nav.projects": "项目空间",
   "nav.tables": "业务表",
   "nav.meetings": "会议中心",
+  "nav.calendar": "日历",
   "nav.approvals": "待我拍板",
   "nav.dashboard": "老板看板",
   "nav.automations": "自动流程",
@@ -2553,6 +2555,7 @@ export const zhCN = {
   "humanFormat.cron.weekly": "每{{day}} {{time}}",
   "humanFormat.cron.monthly": "每月 {{day}} 日 {{time}}",
   "humanFormat.cron.custom": "自定义定时规则",
+  ...extraCalendarZh,
   ...extraDataZh,
   ...extraOpsZh,
   "collab.ext.deleteBacklink": "移除关联",

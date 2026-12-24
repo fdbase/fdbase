@@ -15,6 +15,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/compose/aiwiring"
 	"github.com/realchendahuang/fdbase/server/internal/config"
 	"github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
+	"github.com/realchendahuang/fdbase/server/internal/modules/calendar"
 	"github.com/realchendahuang/fdbase/server/internal/modules/channels"
 	"github.com/realchendahuang/fdbase/server/internal/modules/cloudassets"
 	"github.com/realchendahuang/fdbase/server/internal/modules/collab"
@@ -171,6 +172,7 @@ func TestAll15FirstPartyModules_AuthoritativeManifestSSOT(t *testing.T) {
 		v2   func() extsdk.ManifestV2
 	}{
 		{"agentrooms", agentrooms.Manifest, agentrooms.ManifestV2},
+		{"calendar", calendar.Manifest, calendar.ManifestV2},
 		{"channels", channels.Manifest, channels.ManifestV2},
 		{"cloudassets", cloudassets.Manifest, cloudassets.ManifestV2},
 		{"collab", collab.Manifest, collab.ManifestV2},
@@ -256,16 +258,16 @@ func TestProfiles_MinimalWorkspaceEnterprise_BootCleanlyWithAuthoritativeManifes
 		{
 			name:           config.ProfileMinimal,
 			expectActive:   nil,
-			expectInactive: []string{kb.ModuleSlug, tables.ModuleSlug, conversations.ModuleSlug, projects.ModuleSlug, devstudio.ModuleSlug},
+			expectInactive: []string{kb.ModuleSlug, tables.ModuleSlug, conversations.ModuleSlug, projects.ModuleSlug, devstudio.ModuleSlug, calendar.ModuleSlug},
 		},
 		{
 			name:           config.ProfileWorkspace,
 			expectActive:   []string{kb.ModuleSlug, tables.ModuleSlug, channels.ModuleSlug, conversations.ModuleSlug, samples.ModuleSlug, projects.ModuleSlug, collab.ModuleSlug},
-			expectInactive: []string{devstudio.ModuleSlug, gitkb.ModuleSlug},
+			expectInactive: []string{devstudio.ModuleSlug, gitkb.ModuleSlug, calendar.ModuleSlug},
 		},
 		{
 			name:         config.ProfileEnterprise,
-			expectActive: []string{kb.ModuleSlug, tables.ModuleSlug, channels.ModuleSlug, conversations.ModuleSlug, samples.ModuleSlug, agentrooms.ModuleSlug, projects.ModuleSlug, devstudio.ModuleSlug, workflows.ModuleSlug, gitkb.ModuleSlug, meetings.ModuleSlug, collab.ModuleSlug, cloudassets.ModuleSlug, kbconnectors.ModuleSlug},
+			expectActive: []string{kb.ModuleSlug, tables.ModuleSlug, channels.ModuleSlug, conversations.ModuleSlug, samples.ModuleSlug, agentrooms.ModuleSlug, projects.ModuleSlug, devstudio.ModuleSlug, workflows.ModuleSlug, gitkb.ModuleSlug, meetings.ModuleSlug, calendar.ModuleSlug, collab.ModuleSlug, cloudassets.ModuleSlug, kbconnectors.ModuleSlug},
 		},
 	}
 

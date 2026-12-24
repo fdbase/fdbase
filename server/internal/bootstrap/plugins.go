@@ -31,6 +31,7 @@ import (
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
 	extwire "github.com/realchendahuang/fdbase/server/internal/ext/wire"
 	"github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
+	"github.com/realchendahuang/fdbase/server/internal/modules/calendar"
 	"github.com/realchendahuang/fdbase/server/internal/modules/channels"
 	"github.com/realchendahuang/fdbase/server/internal/modules/cloudassets"
 	"github.com/realchendahuang/fdbase/server/internal/modules/collab"
@@ -83,6 +84,7 @@ var (
 	CapProjectsService           = extruntime.NewToken[*projects.Service]("mod.svc.projects", "v2")
 	CapGitKBService              = extruntime.NewToken[*gitkb.Service]("mod.svc.gitkb", "v2")
 	CapMeetingsService           = extruntime.NewToken[*meetings.Service]("mod.svc.meetings", "v2")
+	CapCalendarService           = extruntime.NewToken[*calendar.Service]("mod.svc.calendar", "v2")
 	CapMeetingsASRClient         = extruntime.NewToken[meetings.ASRClient]("mod.svc.meetings_asr", "v2")
 	CapCollabService             = extruntime.NewToken[*collab.Service]("mod.svc.collab", "v2")
 	CapCloudAssetsService        = extruntime.NewToken[*cloudassets.Service]("mod.svc.cloudassets", "v2")
@@ -501,7 +503,7 @@ func OpenAPIRouteRegistrars() []httpx.RouteRegistrar {
 	return out
 }
 
-// DefaultModuleRegistrar returns the canonical ordered BuiltinSlice registry for all 13 profile-controlled
+// DefaultModuleRegistrar returns the canonical ordered BuiltinSlice registry for all 14 profile-controlled
 // first-party Layer 3 modules. Every slice loads its authoritative ManifestV2 directly from its own module.
 func DefaultModuleRegistrar() *ModuleRegistrar {
 	return NewModuleRegistrar(
@@ -516,6 +518,7 @@ func DefaultModuleRegistrar() *ModuleRegistrar {
 		sliceWorkflows(),
 		sliceGitKB(),
 		sliceMeetings(),
+		sliceCalendar(),
 		sliceCollab(),
 		sliceCloudAssets(),
 		sliceKBConnectors(),

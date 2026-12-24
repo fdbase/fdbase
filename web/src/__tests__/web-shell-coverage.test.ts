@@ -632,7 +632,7 @@ describe("Web Layer 1 ShellPluginRegistry & builtin-plugins edge cases", () => {
       assert.equal(registry.getSlots("space.fileBadge").length, 0);
 
       // Route/URI helpers & drawer no-op close
-      assert.equal(registry.getAllRouteEntries().length, 10);
+      assert.equal(registry.getAllRouteEntries().length, 11);
       assert.equal(registry.resolveNavFromSlug(""), null);
       assert.equal(registry.resolveNavFromSlug("dev_studio"), "dev_studio");
       assert.equal(registry.resolveNavFromSlug("nonexistent"), null);
@@ -689,7 +689,7 @@ describe("Web Layer 1 ShellPluginRegistry & builtin-plugins edge cases", () => {
     ensureBuiltinShellPlugins(registry);
     // Idempotent second call must not duplicate slots
     ensureBuiltinShellPlugins(registry);
-    assert.equal(registry.getAllRouteEntries().length, 10);
+    assert.equal(registry.getAllRouteEntries().length, 11);
 
     const { ctx, calls } = makeMockViewContext();
     const routes = registry.getAllRouteEntries();

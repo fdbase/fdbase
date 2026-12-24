@@ -22,6 +22,12 @@ var forbiddenCoreL3Tables = []string{
 	"meeting_rules",
 	"meeting_attachments",
 	"action_items",
+	// calendar (5)
+	"calendars",
+	"calendar_events",
+	"event_occurrences",
+	"calendar_sync_outbox",
+	"calendar_reminder_dispatches",
 	// workflows (5)
 	"workflows",
 	"workflow_runs",

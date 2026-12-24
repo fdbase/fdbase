@@ -3,6 +3,7 @@ import {
   Blocks,
   Bot,
   Briefcase,
+  CalendarDays,
   CheckSquare,
   FolderKanban,
   Mic,
@@ -42,6 +43,9 @@ const TablesView = lazy(() =>
 const MeetingsView = lazy(() =>
   import("../components/MeetingsView.tsx").then((m) => ({ default: m.MeetingsView })),
 );
+const CalendarView = lazy(() =>
+  import("../components/CalendarView.tsx").then((m) => ({ default: m.CalendarView })),
+);
 const ApprovalsView = lazy(() =>
   import("../components/ApprovalsView.tsx").then((m) => ({ default: m.ApprovalsView })),
 );
@@ -64,6 +68,7 @@ export const BUILTIN_SHELL_PLUGIN_IDS = [
   "builtin:projects",
   "builtin:tables",
   "builtin:meetings",
+  "builtin:calendar",
   "builtin:approvals",
   "builtin:workflows",
   "builtin:dev_studio",
@@ -324,6 +329,46 @@ function BuiltinMeetingsRouteView() {
     currentUserId,
     setSelectedSpaceSlug,
     routeTargetId,
+    routeQuery,
+    onNavigateUri,
+  });
+}
+
+function renderCalendarElement(
+  args: Pick<
+    ShellViewRenderContext,
+    | "spaces"
+    | "selectedSpaceSlug"
+    | "setSelectedSpaceSlug"
+    | "routeTargetId"
+    | "setRouteTargetId"
+    | "routeQuery"
+    | "onNavigateUri"
+  > & { currentUserId: string | undefined },
+) {
+  return createElement(CalendarView, {
+    spaces: args.spaces,
+    selectedSpaceSlug: args.selectedSpaceSlug,
+    currentUserId: args.currentUserId,
+    onSelectSpace: args.setSelectedSpaceSlug,
+    onNavigateUri: args.onNavigateUri,
+    initialTargetId: args.routeTargetId ?? args.routeQuery?.id ?? undefined,
+    initialOccurrence: args.routeQuery?.occurrence,
+    onInitialTargetHandled: () => args.setRouteTargetId(null),
+  });
+}
+
+function BuiltinCalendarRouteView() {
+  const { currentUserId } = useShellAuth();
+  const { spaces, selectedSpaceSlug, setSelectedSpaceSlug } = useShellSpace();
+  const { routeTargetId, setRouteTargetId, routeQuery, onNavigateUri } = useShellNavigation();
+  return renderCalendarElement({
+    spaces,
+    selectedSpaceSlug,
+    currentUserId,
+    setSelectedSpaceSlug,
+    routeTargetId,
+    setRouteTargetId,
     routeQuery,
     onNavigateUri,
   });
@@ -793,6 +838,69 @@ export const BUILTIN_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = [
         titleZh: "会议纪要",
         extensionSlug: "mod-meetings",
         extensionAliases: ["ext-meetings", "meetings"],
+        renderTier: "builtin",
+      });
+    },
+  },
+  {
+    id: "builtin:calendar",
+    setup(ctx) {
+      ctx.registerSlot({
+        id: "nav.calendar",
+        slot: "nav.workspace",
+        navKey: "calendar",
+        order: 55,
+        labelKey: "nav.calendar",
+        title: "Calendar",
+        titleZh: "日历",
+        icon: "calendar",
+        iconComponent: CalendarDays,
+        extensionSlug: "mod-calendar",
+        extensionAliases: ["ext-calendar", "calendar"],
+        renderTier: "builtin",
+      });
+      ctx.registerSlot({
+        id: "route.calendar",
+        slot: "view.route",
+        navKey: "calendar",
+        order: 55,
+        labelKey: "nav.calendar",
+        routeSlugs: ["calendar"],
+        hashFormat: "standard",
+        uriKinds: ["calendar", "event"],
+        uriProviders: ["calendar", "ext:calendar"],
+        extensionSlug: "mod-calendar",
+        extensionAliases: ["ext-calendar", "calendar"],
+        showHeaderSpaceContext: true,
+        keepNavOnSpaceSwitch: true,
+        renderTier: "builtin",
+        lazyComponent: CalendarView,
+        component: BuiltinCalendarRouteView,
+        renderView: (viewCtx: ShellViewRenderContext) =>
+          renderCalendarElement({ ...viewCtx, currentUserId: viewCtx.auth?.user?.id }),
+      });
+      ctx.registerSlot({
+        id: "cmd.calendar.new-event",
+        slot: "command.provider",
+        navKey: "calendar",
+        order: 20,
+        labelKey: "calendar.newEvent",
+        title: "New Calendar Event",
+        titleZh: "新建日程",
+        extensionSlug: "mod-calendar",
+        extensionAliases: ["ext-calendar", "calendar"],
+        renderTier: "builtin",
+      });
+      ctx.registerSlot({
+        id: "ctx.calendar.events",
+        slot: "hub.contextProvider",
+        navKey: "calendar",
+        order: 50,
+        labelKey: "nav.calendar",
+        title: "Calendar Schedule",
+        titleZh: "日程安排",
+        extensionSlug: "mod-calendar",
+        extensionAliases: ["ext-calendar", "calendar"],
         renderTier: "builtin",
       });
     },

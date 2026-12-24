@@ -987,13 +987,14 @@ func DefaultProfile(name ProfileName) (ProfileConfig, bool) {
 			OptionalPlugins: []string{
 				"ext-git",
 				"ext-meetings",
+				"ext-calendar",
 			},
 			RequirePGVector: false,
 		}, true
 	case ProfileEnterprise:
 		return ProfileConfig{
 			Name:        ProfileEnterprise,
-			Description: "Full workspace plus Git, Meetings, Workflows, AgentRooms, CloudAssets, DevStudio, and optional Refinery/RAG.",
+			Description: "Full workspace plus Git, Meetings, Calendar, Workflows, AgentRooms, CloudAssets, DevStudio, and optional Refinery/RAG.",
 			EnabledPlugins: []string{
 				"ext-vfs",
 				"ext-tables",
@@ -1002,6 +1003,7 @@ func DefaultProfile(name ProfileName) (ProfileConfig, bool) {
 				"ext-collab",
 				"ext-git",
 				"ext-meetings",
+				"ext-calendar",
 				"ext-workflows",
 				"ext-agentrooms",
 				"ext-cloudassets",
