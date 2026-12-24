@@ -32,11 +32,18 @@ func init() {
 		case errors.Is(err, modkb.ErrSpaceNotFound),
 			errors.Is(err, modkb.ErrFileNotFound),
 			errors.Is(err, modkb.ErrUploadNotFound),
-			errors.Is(err, modkb.ErrSheetNotFound):
+			errors.Is(err, modkb.ErrSheetNotFound),
+			errors.Is(err, modkb.ErrTermNotFound),
+			errors.Is(err, modkb.ErrPolicyNotFound):
 			return http.StatusNotFound, "NOT_FOUND"
+		case errors.Is(err, modkb.ErrACLForbidden):
+			return http.StatusForbidden, "FORBIDDEN"
 		case errors.Is(err, modkb.ErrPathConflict),
-			errors.Is(err, modkb.ErrVersionConflict):
+			errors.Is(err, modkb.ErrVersionConflict),
+			errors.Is(err, modkb.ErrGovernanceConflict):
 			return http.StatusConflict, "CONFLICT"
+		case errors.Is(err, modkb.ErrApprovalsUnavailable):
+			return http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE"
 		case errors.Is(err, modkb.ErrDiskFull),
 			errors.Is(err, modkb.ErrQuotaExceeded):
 			return http.StatusInsufficientStorage, "STORAGE_FULL"
@@ -294,6 +301,7 @@ type CreateFolderOutput struct {
 type SpaceFilePathInput struct {
 	Slug string `path:"slug"`
 	Path string `query:"path" minLength:"1"`
+	View string `query:"view,omitempty" doc:"Optional view mode: published or draft"`
 }
 
 type ReadSpaceFileOutput struct {
@@ -434,6 +442,7 @@ type SpaceFileOutput struct {
 func (h *Handler) RegisterHuma(api huma.API) {
 	h.registerKBRoutes(api)
 	h.registerSpaceRoutes(api)
+	h.registerGovernanceRoutes(api)
 }
 
 func (h *Handler) registerKBRoutes(api huma.API) {
@@ -453,6 +462,9 @@ func (h *Handler) registerKBRoutes(api huma.API) {
 			return nil, httpx.MapErr(err)
 		}
 		if err := httpx.CheckSpacePermission(ctx, h.Auth, sp.ID, auth.PermWrite); err != nil {
+			return nil, err
+		}
+		if _, err := h.enforcePathACL(ctx, sp.ID, in.Body.Path, false, auth.PermWrite); err != nil {
 			return nil, err
 		}
 		totalSize := in.Body.SizeBytes
@@ -589,6 +601,9 @@ func (h *Handler) registerKBRoutes(api huma.API) {
 		if err := httpx.CheckSpacePermission(ctx, h.Auth, sp.ID, auth.PermRead); err != nil {
 			return nil, err
 		}
+		if _, err := h.enforcePathACL(ctx, sp.ID, in.Path, false, auth.PermRead); err != nil {
+			return nil, err
+		}
 		prev, err := h.KBVFS.PreviewSheet(ctx, sp.Slug, in.Path, in.Sheet, in.Offset, in.Limit)
 		if err != nil {
 			return nil, httpx.MapErr(err)
@@ -653,6 +668,7 @@ func (h *Handler) registerKBRoutes(api huma.API) {
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
+		hits = h.filterSearchHitsForCaller(ctx, hits)
 		if hits == nil {
 			hits = []modkb.SearchHit{}
 		}
@@ -722,6 +738,7 @@ func (h *Handler) registerKBRoutes(api huma.API) {
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
+		hits = h.filterSearchHitsForCaller(ctx, hits)
 		if hits == nil {
 			hits = []modkb.SearchHit{}
 		}
@@ -801,7 +818,12 @@ func (h *Handler) handleSpaceDownload(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteHumaOrPlainErr(w, permErr)
 		return
 	}
-	if err := h.KBVFS.ServeDownload(w, r, sp.Slug, relPath); err != nil {
+	effPerm, aclErr := h.enforcePathACL(r.Context(), sp.ID, relPath, false, auth.PermRead)
+	if aclErr != nil {
+		httpx.WriteHumaOrPlainErr(w, aclErr)
+		return
+	}
+	if err := h.KBVFS.ServeDownloadForView(w, r, sp.Slug, relPath, effPerm); err != nil {
 		httpx.WriteRawErr(w, err)
 	}
 }
@@ -824,7 +846,8 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		if h.KBVFS == nil {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "kb vfs service unavailable")
 		}
-		listing, err := h.KBVFS.ListTreeChildren(ctx, sp.Slug, in.Path, false)
+		caller, l1Perm := h.callerAndSpacePerm(ctx, sp.ID)
+		listing, err := h.KBVFS.ListTreeChildrenForCaller(ctx, sp.Slug, in.Path, false, caller, l1Perm)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -867,7 +890,8 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		if strings.EqualFold(strings.TrimSpace(in.IncludeCounts), "false") || strings.TrimSpace(in.IncludeCounts) == "0" {
 			includeCounts = false
 		}
-		listing, err := h.KBVFS.ListTreeChildren(ctx, sp.Slug, in.Path, includeCounts)
+		caller, l1Perm := h.callerAndSpacePerm(ctx, sp.ID)
+		listing, err := h.KBVFS.ListTreeChildrenForCaller(ctx, sp.Slug, in.Path, includeCounts, caller, l1Perm)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -895,7 +919,8 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		if in.Body.IncludeCounts != nil {
 			includeCounts = *in.Body.IncludeCounts
 		}
-		res, err := h.KBVFS.ListTreeBatch(ctx, sp.Slug, in.Body.Paths, includeCounts)
+		caller, l1Perm := h.callerAndSpacePerm(ctx, sp.ID)
+		res, err := h.KBVFS.ListTreeBatchForCaller(ctx, sp.Slug, in.Body.Paths, includeCounts, caller, l1Perm)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -919,7 +944,15 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		if err := httpx.CheckSpacePermission(ctx, h.Auth, sp.ID, auth.PermWrite); err != nil {
 			return nil, err
 		}
-		res, err := h.KBVFS.MoveEntry(ctx, sp.Slug, strings.TrimSpace(in.Body.FromPath), strings.TrimSpace(in.Body.ToPath), httpx.CurrentUserID(ctx))
+		fromPath := strings.TrimSpace(in.Body.FromPath)
+		toPath := strings.TrimSpace(in.Body.ToPath)
+		if _, err := h.enforcePathACL(ctx, sp.ID, fromPath, false, auth.PermWrite); err != nil {
+			return nil, err
+		}
+		if _, err := h.enforcePathACL(ctx, sp.ID, toPath, false, auth.PermWrite); err != nil {
+			return nil, err
+		}
+		res, err := h.KBVFS.MoveEntry(ctx, sp.Slug, fromPath, toPath, httpx.CurrentUserID(ctx))
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -963,6 +996,10 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 			if p == "" {
 				continue
 			}
+			if _, aclErr := h.enforcePathACL(ctx, sp.ID, p, false, auth.PermWrite); aclErr != nil {
+				failed = append(failed, BatchEntryFailure{Path: p, Error: aclErr.Error()})
+				continue
+			}
 			var opErr error
 			switch action {
 			case "trash":
@@ -973,7 +1010,11 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 				if targetDir != "" {
 					dst = targetDir + "/" + base
 				}
-				_, opErr = h.KBVFS.MoveEntry(ctx, sp.Slug, p, dst, actorID)
+				if _, dstACLErr := h.enforcePathACL(ctx, sp.ID, dst, false, auth.PermWrite); dstACLErr != nil {
+					opErr = dstACLErr
+				} else {
+					_, opErr = h.KBVFS.MoveEntry(ctx, sp.Slug, p, dst, actorID)
+				}
 			case "pin":
 				_, _, opErr = h.KBVFS.SetEntryPinned(ctx, sp.Slug, p, "", true)
 			case "unpin":
@@ -1038,7 +1079,12 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		if err := httpx.CheckSpacePermission(ctx, h.Auth, sp.ID, auth.PermWrite); err != nil {
 			return nil, err
 		}
-		normPath, pinned, err := h.KBVFS.SetEntryPinned(ctx, sp.Slug, strings.TrimSpace(in.Body.Path), strings.TrimSpace(in.Body.Kind), in.Body.Pinned)
+		pinPath := strings.TrimSpace(in.Body.Path)
+		pinKind := strings.TrimSpace(in.Body.Kind)
+		if _, err := h.enforcePathACL(ctx, sp.ID, pinPath, strings.EqualFold(pinKind, "folder"), auth.PermWrite); err != nil {
+			return nil, err
+		}
+		normPath, pinned, err := h.KBVFS.SetEntryPinned(ctx, sp.Slug, pinPath, pinKind, in.Body.Pinned)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -1065,6 +1111,9 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		}
 		if h.KBVFS == nil {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "kb vfs service unavailable")
+		}
+		if _, err := h.enforcePathACL(ctx, sp.ID, in.Body.Path, true, auth.PermWrite); err != nil {
+			return nil, err
 		}
 		folder, err := h.KBVFS.CreateFolder(ctx, sp.Slug, in.Body.Path)
 		if err != nil {
@@ -1093,12 +1142,15 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 			return nil, err
 		}
 		reqPath := strings.TrimSpace(in.Path)
-		fc, err := h.KBVFS.ReadTextFile(ctx, sp.Slug, reqPath)
-		if err != nil {
-			if resolvedPath, found := h.KBVFS.ResolveSpaceFilePathByID(ctx, sp.ID, reqPath); found {
-				fc, err = h.KBVFS.ReadTextFile(ctx, sp.Slug, resolvedPath)
-			}
+		targetPath := reqPath
+		if resolvedPath, found := h.KBVFS.ResolveSpaceFilePathByID(ctx, sp.ID, reqPath); found {
+			targetPath = resolvedPath
 		}
+		effPerm, aclErr := h.enforcePathACL(ctx, sp.ID, targetPath, false, auth.PermRead)
+		if aclErr != nil {
+			return nil, aclErr
+		}
+		fc, err := h.KBVFS.ReadTextFileForView(ctx, sp.Slug, targetPath, effPerm, in.View)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -1120,6 +1172,9 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 			return nil, httpx.MapErr(err)
 		}
 		if err := httpx.CheckSpacePermission(ctx, h.Auth, sp.ID, auth.PermWrite); err != nil {
+			return nil, err
+		}
+		if _, err := h.enforcePathACL(ctx, sp.ID, in.Body.Path, false, auth.PermWrite); err != nil {
 			return nil, err
 		}
 		expectedSHA := strings.TrimSpace(in.Body.ExpectedSHA256)
@@ -1161,6 +1216,9 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		if err := httpx.CheckSpacePermission(ctx, h.Auth, sp.ID, auth.PermWrite); err != nil {
 			return nil, err
 		}
+		if _, err := h.enforcePathACL(ctx, sp.ID, in.Path, false, auth.PermWrite); err != nil {
+			return nil, err
+		}
 		res, err := h.KBVFS.SoftDeleteEntry(ctx, sp.Slug, in.Path, httpx.CurrentUserID(ctx))
 		if err != nil {
 			return nil, httpx.MapErr(err)
@@ -1188,6 +1246,9 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 			return nil, httpx.MapErr(err)
 		}
 		if err := httpx.CheckSpacePermission(ctx, h.Auth, sp.ID, auth.PermRead); err != nil {
+			return nil, err
+		}
+		if _, err := h.enforcePathACL(ctx, sp.ID, in.Path, false, auth.PermRead); err != nil {
 			return nil, err
 		}
 		items, err := h.KBVFS.ListFileVersions(ctx, sp.Slug, in.Path)
@@ -1220,8 +1281,14 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
+		visible := make([]modkb.SpaceFile, 0, len(items))
+		for _, item := range items {
+			if _, aclErr := h.enforcePathACL(ctx, sp.ID, item.RelPath, false, auth.PermRead); aclErr == nil {
+				visible = append(visible, item)
+			}
+		}
 		out := &ListSpaceTrashOutput{}
-		out.Body.Items = items
+		out.Body.Items = visible
 		return out, nil
 	})
 
@@ -1241,6 +1308,12 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		}
 		if err := httpx.CheckSpacePermission(ctx, h.Auth, sp.ID, auth.PermWrite); err != nil {
 			return nil, err
+		}
+		restoreTargets, _ := h.KBVFS.ResolveRestoreTargetPaths(ctx, sp.ID, in.Body.FileID, in.Body.Path, in.Body.VersionID, in.Body.TrashBatchID)
+		for _, targetPath := range restoreTargets {
+			if _, aclErr := h.enforcePathACL(ctx, sp.ID, targetPath, false, auth.PermWrite); aclErr != nil {
+				return nil, aclErr
+			}
 		}
 		var sf *modkb.SpaceFile
 		if batchID := strings.TrimSpace(in.Body.TrashBatchID); batchID != "" {
@@ -1315,6 +1388,12 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		}
 		if fromPath == "" || toPath == "" {
 			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_INPUT", "from_path and to_path are required")
+		}
+		if _, err := h.enforcePathACL(ctx, sp.ID, fromPath, false, auth.PermWrite); err != nil {
+			return nil, err
+		}
+		if _, err := h.enforcePathACL(ctx, sp.ID, toPath, false, auth.PermWrite); err != nil {
+			return nil, err
 		}
 		sf, err := h.KBVFS.MoveFile(ctx, sp.Slug, fromPath, toPath, httpx.CurrentUserID(ctx))
 		if err != nil {

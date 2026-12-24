@@ -65,8 +65,64 @@ const (
 	RefineryStatusPartial = "partial"
 	RefineryStatusFailed  = "failed"
 
-	// EventVFSFileMoved is published when a file or folder is moved/renamed.
+	// EventVFSEntryMoved is published when a file or folder is moved/renamed.
 	EventVFSEntryMoved = "vfs.entry.moved"
+
+	// Canonical enterprise KB governance CloudEvents (Issue #116).
+	EventKBDocDraftCreated    = "kb.doc.draft_created"
+	EventKBDocReviewRequested = "kb.doc.review_requested"
+	EventKBDocPublished       = "kb.doc.published"
+	EventKBDocDeprecated      = "kb.doc.deprecated"
+	EventKBDocACLChanged      = "kb.doc.acl_changed"
+	EventKBDocReviewDue       = "kb.doc.review_due"
+	EventKBDocReviewOverdue   = "kb.doc.review_overdue"
+
+	// Canonical L1 HITL approval kinds handled by ext-vfs ApprovalHook.
+	ApprovalKindDocPublish   = "kb:doc_publish"
+	ApprovalKindDocDeprecate = "kb:doc_deprecate"
+
+	// Document governance lifecycle states.
+	LifecycleDraft      = "draft"
+	LifecycleInReview   = "in_review"
+	LifecyclePublished  = "published"
+	LifecycleDeprecated = "deprecated"
+	LifecycleArchived   = "archived"
+
+	// Document review SLA states.
+	ReviewStateOK      = "ok"
+	ReviewStateDueSoon = "due_soon"
+	ReviewStateOverdue = "overdue"
+
+	// Document authority tiers.
+	AuthorityTierCanonical = "canonical"
+	AuthorityTierStandard  = "standard"
+	AuthorityTierReference = "reference"
+
+	// Publish policy options.
+	PublishPolicyDirect = "direct_publish"
+	PublishPolicyHITL   = "require_hitl_approval"
+
+	// Fine-grained ACL policy modes, target kinds, subjects, effects, permissions.
+	ACLModeInherit    = "inherit"
+	ACLModeRestricted = "restricted"
+
+	ACLTargetFolder = "folder"
+	ACLTargetFile   = "file"
+
+	ACLSubjectDepartment = "department"
+	ACLSubjectUser       = "user"
+
+	ACLEffectAllow = "allow"
+	ACLEffectDeny  = "deny"
+
+	ACLPermRead  = "read"
+	ACLPermWrite = "write"
+	ACLPermAdmin = "admin"
+
+	// DefaultReviewDueWindow is the pre-expiry window that transitions ok -> due_soon.
+	DefaultReviewDueWindow = 7 * 24 * time.Hour
+	MinReviewCycleDays     = 7
+	MaxReviewCycleDays     = 1095
 )
 
 var (
@@ -85,8 +141,13 @@ var (
 	ErrInvalidPartIndex   = errors.New("kb: invalid part index")
 	ErrSheetNotFound      = errors.New("kb: worksheet not found")
 	ErrUnsupportedFormat  = errors.New("kb: unsupported file format")
-	ErrInvalidInput       = errors.New("kb: invalid input")
-	ErrDatabaseRequired   = errors.New("kb: postgresql pool is required")
+	ErrInvalidInput         = errors.New("kb: invalid input")
+	ErrDatabaseRequired     = errors.New("kb: postgresql pool is required")
+	ErrACLForbidden         = errors.New("kb: access denied by document/folder ACL")
+	ErrGovernanceConflict   = errors.New("kb: invalid governance state transition")
+	ErrTermNotFound         = errors.New("kb: taxonomy term not found")
+	ErrPolicyNotFound       = errors.New("kb: acl policy not found")
+	ErrApprovalsUnavailable = errors.New("kb: HITL approvals service unavailable")
 )
 
 // DiskWatermark reports host filesystem utilization for disk self-protection (85% warn / 95% block).
@@ -167,9 +228,14 @@ type TreeEntry struct {
 	ChunksCount    int       `json:"chunks_count,omitempty"`
 	StorageID      string    `json:"storage_id,omitempty"`
 	SyncState      string    `json:"sync_state,omitempty"`
-	CacheState     string    `json:"cache_state,omitempty"`
-	Source         string    `json:"source,omitempty"` // "local" | "cloud"
-	UpdatedAt      time.Time `json:"updated_at"`
+	CacheState         string    `json:"cache_state,omitempty"`
+	Source             string    `json:"source,omitempty"` // "local" | "cloud"
+	LifecycleStatus    string    `json:"lifecycle_status,omitempty"`
+	ReviewState        string    `json:"review_state,omitempty"`
+	AuthorityTier      string    `json:"authority_tier,omitempty"`
+	PublishedVersionNo *int      `json:"published_version_no,omitempty"`
+	ACLRestricted      bool      `json:"acl_restricted,omitempty"`
+	UpdatedAt          time.Time `json:"updated_at"`
 }
 
 // SpaceQuota reports space storage consumption, configured limit, and recycle bin item count.

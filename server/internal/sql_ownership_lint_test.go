@@ -134,11 +134,18 @@ var knownDomainTables = map[string]string{
 	// Module: agentrooms (`mod_agent_rooms`)
 	"agent_profiles": "internal/modules/agentrooms",
 
-	// Module: kb (VFS & optional refinery)
+	// Module: kb (VFS, enterprise governance, taxonomy, ACL, native FTS & knowledge gaps)
 	"space_files":         "internal/modules/kb",
 	"space_folders":       "internal/modules/kb",
 	"space_file_versions": "internal/modules/kb",
 	"share_links":         "internal/modules/kb",
+	"kb_doc_governance":   "internal/modules/kb",
+	"kb_taxonomy_terms":   "internal/modules/kb",
+	"kb_file_tags":        "internal/modules/kb",
+	"kb_acl_policies":     "internal/modules/kb",
+	"kb_acl_entries":      "internal/modules/kb",
+	"space_file_fts":      "internal/modules/kb",
+	"kb_knowledge_gaps":   "internal/modules/kb",
 
 	// Module: tables
 	"tables":                 "internal/modules/tables",

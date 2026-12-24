@@ -22,15 +22,16 @@ import (
 )
 
 // KBSearchProvider adapts core/kb.SearchService (native PG FTS + optional pgvector hybrid RRF)
-// into a Cordis SearchProvider.
+// into a Cordis SearchProvider with fine-grained intersection path ACL enforcement.
 type KBSearchProvider struct {
 	KBSearch *kb.SearchService
+	VFS      *kb.VFSService
 	Embedder contracts.QueryEmbedder
 }
 
 func (p *KBSearchProvider) SearchProviderName() string { return "documents" }
 
-func (p *KBSearchProvider) Search(ctx context.Context, _ extsdk.Principal, q extsdk.SearchQuery) (*extsdk.SearchResponse, error) {
+func (p *KBSearchProvider) Search(ctx context.Context, principal extsdk.Principal, q extsdk.SearchQuery) (*extsdk.SearchResponse, error) {
 	if p == nil || p.KBSearch == nil || strings.TrimSpace(q.Query) == "" {
 		return &extsdk.SearchResponse{}, nil
 	}
@@ -72,6 +73,12 @@ func (p *KBSearchProvider) Search(ctx context.Context, _ extsdk.Principal, q ext
 		return &extsdk.SearchResponse{}, err
 	}
 
+	caller := kb.CallerIdentity{}
+	if p.VFS != nil {
+		caller = p.VFS.ResolveCallerIdentity(ctx, principal)
+	}
+	permBySpace := make(map[string]string, len(sc.AllowedSpaceIDs))
+
 	hits := make([]extsdk.SearchHit, 0, len(rawHits))
 	for _, h := range rawHits {
 		sp := sc.SpaceByID[h.SpaceID]
@@ -79,6 +86,25 @@ func (p *KBSearchProvider) Search(ctx context.Context, _ extsdk.Principal, q ext
 		if h.AnchorMeta != nil {
 			if rp, ok := h.AnchorMeta["rel_path"].(string); ok {
 				relPath = strings.TrimSpace(rp)
+			}
+		}
+		if p.VFS != nil {
+			if relPath == "" && h.SourceURI != "" {
+				if parsedURI, uErr := extsdk.ParseURI(h.SourceURI); uErr == nil {
+					if meta, ok := p.VFS.LookupSpaceFile(ctx, h.SpaceID, parsedURI.ResourceID); ok && meta != nil {
+						relPath = meta.RelPath
+					}
+				}
+			}
+			if relPath != "" {
+				l1Perm, cached := permBySpace[h.SpaceID]
+				if !cached {
+					l1Perm = p.resolveSpacePermForSearch(ctx, sp, caller, sc.IsAdminOrOwner)
+					permBySpace[h.SpaceID] = l1Perm
+				}
+				if _, aclErr := p.VFS.EnforcePathACL(ctx, h.SpaceID, relPath, false, caller, l1Perm, kb.ACLPermRead); aclErr != nil {
+					continue
+				}
 			}
 		}
 		meta := SetHitHints(map[string]any{
@@ -104,23 +130,76 @@ func (p *KBSearchProvider) Search(ctx context.Context, _ extsdk.Principal, q ext
 	return &extsdk.SearchResponse{Hits: hits}, nil
 }
 
-// VFSFileResolver resolves `fdb://<space>/(vfs|kb)/file/<id-or-path>` URIs.
+func (p *KBSearchProvider) resolveSpacePermForSearch(ctx context.Context, sp storage.Space, caller kb.CallerIdentity, isAdmin bool) string {
+	if p.VFS == nil {
+		return kb.ACLPermRead
+	}
+	if perm, err := p.VFS.ResolveCallerSpacePermByID(ctx, sp.ID, sp.OrgID, caller); err == nil && perm != "" {
+		return perm
+	}
+	if isAdmin {
+		return kb.ACLPermAdmin
+	}
+	return kb.ACLPermRead
+}
+
+// VFSFileResolver resolves `fdb://<space>/kb/doc/<file_id>[#v<ver>|#sec-<slug>]`,
+// `fdb://<space>/kb/collection/<term_or_folder_id>`, and legacy `fdb://<space>/(vfs|kb)/file/<id-or-path>` URIs.
 type VFSFileResolver struct {
 	Store storage.Store
 	VFS   *kb.VFSService
 }
 
 func (r *VFSFileResolver) CanResolve(uri extsdk.ResourceURI) bool {
-	return (uri.Provider == "vfs" || uri.Provider == "kb") && uri.Kind == "file"
+	if uri.Provider == "vfs" {
+		return uri.Kind == "file"
+	}
+	if uri.Provider == "kb" {
+		return uri.Kind == "file" || uri.Kind == "doc" || uri.Kind == "collection"
+	}
+	return false
 }
 
-func (r *VFSFileResolver) ResolveResource(ctx context.Context, _ extsdk.Principal, uri extsdk.ResourceURI) (*extsdk.ResolvedResource, error) {
+func (r *VFSFileResolver) ResolveResource(ctx context.Context, principal extsdk.Principal, uri extsdk.ResourceURI) (*extsdk.ResolvedResource, error) {
 	if r == nil {
 		return nil, nil
 	}
 	sp, ok := LookupSpaceForResolve(ctx, r.Store, uri.Space)
 	if !ok {
 		return nil, nil
+	}
+
+	if uri.Kind == "collection" && r.VFS != nil {
+		col, foundCol := r.VFS.LookupCollection(ctx, sp.ID, sp.Slug, uri.ResourceID)
+		if !foundCol || col == nil {
+			return nil, nil
+		}
+		if col.Kind == "folder" {
+			caller := r.VFS.ResolveCallerIdentity(ctx, principal)
+			l1Perm, pErr := r.VFS.ResolveCallerSpacePermByID(ctx, sp.ID, sp.OrgID, caller)
+			if pErr != nil {
+				return nil, nil
+			}
+			if _, aclErr := r.VFS.EnforcePathACL(ctx, sp.ID, col.SlugOrPath, true, caller, l1Perm, kb.ACLPermRead); aclErr != nil {
+				return nil, nil
+			}
+		}
+		route := fmt.Sprintf("/spaces/%s?collection=%s", sp.Slug, col.ID)
+		meta := SetResolveRouteHint(map[string]any{
+			"collection_id":   col.ID,
+			"collection_kind": col.Kind,
+			"slug_or_path":    col.SlugOrPath,
+			"canonical_uri":   col.URI,
+		}, route)
+		return &extsdk.ResolvedResource{
+			URI:       uri.Format(),
+			Title:     col.Name,
+			Kind:      "collection",
+			Provider:  uri.Provider,
+			SpaceSlug: sp.Slug,
+			Summary:   col.Description,
+			Metadata:  meta,
+		}, nil
 	}
 
 	var fileID, relPath, mimeType, sha, refStatus, snippet string
@@ -157,9 +236,24 @@ func (r *VFSFileResolver) ResolveResource(ctx context.Context, _ extsdk.Principa
 		return nil, nil
 	}
 
-	if snippet == "" && r.VFS != nil && strings.HasPrefix(mimeType, "text/") && sizeBytes <= 256*1024 {
-		if raw, _, err := r.VFS.ReadFile(ctx, sp.Slug, relPath); err == nil {
-			snippet = TruncateSnippet(string(raw), 240)
+	effPerm := kb.ACLPermAdmin
+	if r.VFS != nil {
+		caller := r.VFS.ResolveCallerIdentity(ctx, principal)
+		l1Perm, pErr := r.VFS.ResolveCallerSpacePermByID(ctx, sp.ID, sp.OrgID, caller)
+		if pErr != nil {
+			return nil, nil
+		}
+		eff, aclErr := r.VFS.EnforcePathACL(ctx, sp.ID, relPath, false, caller, l1Perm, kb.ACLPermRead)
+		if aclErr != nil {
+			return nil, nil
+		}
+		effPerm = eff
+	}
+
+	snippet = ""
+	if r.VFS != nil && strings.HasPrefix(mimeType, "text/") && sizeBytes <= 256*1024 {
+		if fc, err := r.VFS.ReadTextFileForView(ctx, sp.Slug, relPath, effPerm, ""); err == nil {
+			snippet = TruncateSnippet(fc.Content, 240)
 		}
 	}
 
@@ -167,7 +261,7 @@ func (r *VFSFileResolver) ResolveResource(ctx context.Context, _ extsdk.Principa
 	if uri.Anchor != "" {
 		route += "#" + uri.Anchor
 	}
-	meta := SetResolveRouteHint(map[string]any{
+	metaMap := map[string]any{
 		"file_id":         fileID,
 		"rel_path":        relPath,
 		"mime_type":       mimeType,
@@ -175,7 +269,11 @@ func (r *VFSFileResolver) ResolveResource(ctx context.Context, _ extsdk.Principa
 		"sha256":          sha,
 		"refinery_status": refStatus,
 		"anchor":          uri.Anchor,
-	}, route)
+	}
+	if fileID != "" {
+		metaMap["canonical_uri"] = kb.BuildDocSourceURI(sp.Slug, fileID)
+	}
+	meta := SetResolveRouteHint(metaMap, route)
 
 	return &extsdk.ResolvedResource{
 		URI:       uri.Format(),

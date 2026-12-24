@@ -289,6 +289,7 @@ func ActivateCoreCapabilities(st *BuiltinBootstrapState) {
 
 	if st.ApprovalSvc != nil {
 		approvalSvc := st.ApprovalSvc
+		providers.BindApprovalHooksBridge(coreScope, st.EventBus, approvalSvc, st.Container.ApprovalHooks())
 		coreScope.RegisterScheduler(extruntime.ScheduledJobSpec{
 			Name:        "approvals.expire",
 			Interval:    30 * time.Second,

@@ -2,6 +2,7 @@ package kb
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -291,6 +292,112 @@ func (s *VFSService) ListTreeBatch(ctx context.Context, spaceSlug string, paths 
 		Pinned:         pinned,
 		Quota:          quota,
 	}, nil
+}
+
+// ListTreeChildrenForCaller lists directory children while enforcing intersection ACL:
+// if parentPath itself is denied for caller, returns ErrACLForbidden; restricted child folders/files
+// and pinned entries inaccessible to caller are pruned.
+func (s *VFSService) ListTreeChildrenForCaller(ctx context.Context, spaceSlug, parentPath string, includeCounts bool, caller CallerIdentity, l1SpacePerm string) (*TreeListing, error) {
+	normParent, err := normalizeParentPath(parentPath)
+	if err != nil {
+		return nil, err
+	}
+	space, err := s.lookupSpace(ctx, spaceSlug)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.EnforcePathACL(ctx, space.ID, normParent, true, caller, l1SpacePerm, ACLPermRead); err != nil {
+		return nil, err
+	}
+	listing, err := s.ListTreeChildren(ctx, spaceSlug, normParent, includeCounts)
+	if err != nil {
+		return nil, err
+	}
+	listing.Entries, err = s.FilterTreeEntriesForCaller(ctx, space.ID, listing.Entries, caller, l1SpacePerm)
+	if err != nil {
+		return nil, err
+	}
+	listing.Pinned, err = s.FilterTreeEntriesForCaller(ctx, space.ID, listing.Pinned, caller, l1SpacePerm)
+	if err != nil {
+		return nil, err
+	}
+	s.enrichTreeEntriesGovernance(ctx, space.ID, listing.Entries)
+	s.enrichTreeEntriesGovernance(ctx, space.ID, listing.Pinned)
+	return listing, nil
+}
+
+// ListTreeBatchForCaller lists multiple directories while pruning restricted entries inaccessible to caller.
+func (s *VFSService) ListTreeBatchForCaller(ctx context.Context, spaceSlug string, paths []string, includeCounts bool, caller CallerIdentity, l1SpacePerm string) (*TreeBatchResult, error) {
+	space, err := s.lookupSpace(ctx, spaceSlug)
+	if err != nil {
+		return nil, err
+	}
+	batchRes, err := s.ListTreeBatch(ctx, spaceSlug, paths, includeCounts)
+	if err != nil {
+		return nil, err
+	}
+	for p, entries := range batchRes.ChildrenByPath {
+		if _, aErr := s.EnforcePathACL(ctx, space.ID, p, true, caller, l1SpacePerm, ACLPermRead); aErr != nil {
+			batchRes.ChildrenByPath[p] = []TreeEntry{}
+			continue
+		}
+		filtered, fErr := s.FilterTreeEntriesForCaller(ctx, space.ID, entries, caller, l1SpacePerm)
+		if fErr != nil {
+			return nil, fErr
+		}
+		s.enrichTreeEntriesGovernance(ctx, space.ID, filtered)
+		batchRes.ChildrenByPath[p] = filtered
+	}
+	batchRes.Pinned, err = s.FilterTreeEntriesForCaller(ctx, space.ID, batchRes.Pinned, caller, l1SpacePerm)
+	if err != nil {
+		return nil, err
+	}
+	s.enrichTreeEntriesGovernance(ctx, space.ID, batchRes.Pinned)
+	return batchRes, nil
+}
+
+func (s *VFSService) enrichTreeEntriesGovernance(ctx context.Context, spaceID string, entries []TreeEntry) {
+	if s == nil || s.pool == nil || len(entries) == 0 || !s.hasGovernanceTables(ctx) {
+		return
+	}
+	ids := make([]string, 0, len(entries))
+	idxByID := make(map[string]int, len(entries))
+	for i, e := range entries {
+		if !e.IsDir && e.ID != "" {
+			ids = append(ids, e.ID)
+			idxByID[e.ID] = i
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT file_id::text, lifecycle_status, review_state, authority_tier, published_version_no,
+		       (acl_scope_id IS NOT NULL) AS acl_restricted
+		FROM kb_doc_governance
+		WHERE space_id = $1::uuid AND file_id = ANY($2::uuid[])
+	`, spaceID, ids)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var fid, status, revState, tier string
+		var pubVer sql.NullInt32
+		var restricted bool
+		if err := rows.Scan(&fid, &status, &revState, &tier, &pubVer, &restricted); err != nil {
+			return
+		}
+		if idx, ok := idxByID[fid]; ok {
+			entries[idx].LifecycleStatus = status
+			entries[idx].ReviewState = revState
+			entries[idx].AuthorityTier = tier
+			entries[idx].PublishedVersionNo = nullableInt32Ptr(pubVer)
+			if restricted {
+				entries[idx].ACLRestricted = true
+			}
+		}
+	}
 }
 
 func (s *VFSService) hasCloudAssetColumns(ctx context.Context) bool {

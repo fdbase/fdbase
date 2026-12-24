@@ -1,0 +1,422 @@
+package kb_test
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	coreauth "github.com/realchendahuang/fdbase/server/internal/core/auth"
+	"github.com/realchendahuang/fdbase/server/internal/compose/providers"
+	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
+	"github.com/realchendahuang/fdbase/server/internal/storage"
+	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+)
+
+func TestACL_FineGrainedIntersection_TreePruning_AntiIDOR_AndPrincipalsProjection(t *testing.T) {
+	ctx := context.Background()
+	tk, vfsPlugin, _ := mountGovernanceTestKernel(t, nil)
+	getEvents := subscribeEvents(t, tk.EventBus, kb.EventKBDocACLChanged)
+
+	// 1. Seed two departments (Dept A & Dept B) + a second org for cross-tenant IDOR testing.
+	var deptAID, deptBID string
+	if err := tk.Pool.QueryRow(ctx, `
+		INSERT INTO departments (org_id, name) VALUES ($1::uuid, 'Dept-A-Finance') RETURNING id::text
+	`, tk.Org.ID).Scan(&deptAID); err != nil {
+		t.Fatalf("insert Dept A: %v", err)
+	}
+	if err := tk.Pool.QueryRow(ctx, `
+		INSERT INTO departments (org_id, name) VALUES ($1::uuid, 'Dept-B-Marketing') RETURNING id::text
+	`, tk.Org.ID).Scan(&deptBID); err != nil {
+		t.Fatalf("insert Dept B: %v", err)
+	}
+
+	userA := tk.CreateUser(t, "user-a-"+uuid.NewString()[:6], "usera@example.com", "StrongPass!123", coreauth.RoleMember)
+	userADenied := tk.CreateUser(t, "user-a-deny-"+uuid.NewString()[:6], "userad@example.com", "StrongPass!123", coreauth.RoleMember)
+	userB := tk.CreateUser(t, "user-b-"+uuid.NewString()[:6], "userb@example.com", "StrongPass!123", coreauth.RoleMember)
+	outsider := tk.CreateUser(t, "outsider-"+uuid.NewString()[:6], "outsider@example.com", "StrongPass!123", coreauth.RoleMember)
+
+	// Assign departments in DB and invalidate auth cache via PATCH /api/v1/users or SQL + re-login.
+	for _, assign := range []struct {
+		uid, did string
+	}{
+		{userA.User.ID, deptAID},
+		{userADenied.User.ID, deptAID},
+		{userB.User.ID, deptBID},
+	} {
+		if _, err := tk.Pool.Exec(ctx, `UPDATE users SET department_id = $2::uuid WHERE id = $1::uuid`, assign.uid, assign.did); err != nil {
+			t.Fatalf("assign dept %s -> %s: %v", assign.uid, assign.did, err)
+		}
+	}
+
+	// Create a cross-tenant organization & user to verify cross-tenant IDOR rejection.
+	var otherOrgID, otherUserID string
+	if err := tk.Pool.QueryRow(ctx, `
+		INSERT INTO organizations (slug, name) VALUES ($1, 'Other Corp') RETURNING id::text
+	`, "other-org-"+uuid.NewString()[:6]).Scan(&otherOrgID); err != nil {
+		t.Fatalf("insert other org: %v", err)
+	}
+	if err := tk.Pool.QueryRow(ctx, `
+		INSERT INTO users (org_id, username, display_name, password_hash, role, status)
+		VALUES ($1::uuid, $2, 'Cross Tenant User', 'x', 'member', 'active')
+		RETURNING id::text
+	`, otherOrgID, "xtenant-"+uuid.NewString()[:6]).Scan(&otherUserID); err != nil {
+		t.Fatalf("insert cross-tenant user: %v", err)
+	}
+
+	// Create space and grant BOTH Dept A and Dept B read access at L1 space_grants.
+	// Note: outsider has ZERO L1 space_grants!
+	sp := tk.CreateSpace(t, "acl-corp-"+uuid.NewString()[:6], "Corporate ACL Space")
+	for _, deptID := range []string{deptAID, deptBID} {
+		if _, err := tk.Auth.UpsertSpaceGrant(ctx, tk.Owner.User, coreauth.UpsertSpaceGrantInput{
+			SpaceID:     sp.ID,
+			SubjectType: coreauth.SubjectDepartment,
+			SubjectID:   deptID,
+			Permission:  coreauth.PermRead,
+		}); err != nil {
+			t.Fatalf("UpsertSpaceGrant dept %s: %v", deptID, err)
+		}
+	}
+
+	// Create public and finance folders/files as Owner.
+	for _, f := range []struct{ p, c string }{
+		{"public/welcome.md", "# Welcome\nCompany-wide handbook.\n"},
+		{"finance/payroll.md", "# Payroll\nConfidential executive compensation.\n"},
+		{"finance/2026/bonus.md", "# Bonus 2026\nConfidential bonus sheet.\n"},
+	} {
+		resp, raw := tk.AuthRequest(t, tk.Owner, http.MethodPut, "/api/v1/spaces/"+sp.Slug+"/file", map[string]any{
+			"path":    f.p,
+			"content": f.c,
+		})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("PUT %s expected 200, got %d: %s", f.p, resp.StatusCode, raw)
+		}
+	}
+
+	// Verify default inherit projection: allowed_principals == ['space:<space_id>'].
+	govBefore, err := vfsPlugin.VFS().GetFileGovernance(ctx, sp.Slug, "finance/payroll.md")
+	if err != nil {
+		t.Fatalf("GetFileGovernance before ACL: %v", err)
+	}
+	if !slices.Equal(govBefore.AllowedPrincipals, []string{"space:" + sp.ID}) {
+		t.Fatalf("inherit allowed_principals = %v, want [space:%s]", govBefore.AllowedPrincipals, sp.ID)
+	}
+
+	// 2. Configure restricted ACL on folder `finance` allowing ONLY Dept A (even granting ACL write to test non-amplification!).
+	resp, raw := tk.AuthRequest(t, tk.Owner, http.MethodPut, "/api/v1/spaces/"+sp.Slug+"/kb/acl", map[string]any{
+		"target_kind": "folder",
+		"target_path": "finance",
+		"mode":        "restricted",
+		"entries": []map[string]any{
+			{"subject_type": "department", "subject_id": deptAID, "effect": "allow", "permission": "write"},
+		},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /kb/acl expected 200, got %d: %s", resp.StatusCode, raw)
+	}
+	waitForEvent(t, getEvents, kb.EventKBDocACLChanged, 1)
+
+	// Verify allowed_principals projected to ['dept:<deptAID>'] for finance/* and unchanged for public/*.
+	var payrollPrincipals, publicPrincipals []string
+	if err := tk.Pool.QueryRow(ctx, `
+		SELECT allowed_principals FROM space_file_fts WHERE space_id = $1::uuid AND rel_path = 'finance/payroll.md'
+	`, sp.ID).Scan(&payrollPrincipals); err != nil {
+		t.Fatalf("query payroll allowed_principals: %v", err)
+	}
+	if !slices.Equal(payrollPrincipals, []string{"dept:" + deptAID}) {
+		t.Fatalf("payroll allowed_principals = %v, want [dept:%s]", payrollPrincipals, deptAID)
+	}
+	if err := tk.Pool.QueryRow(ctx, `
+		SELECT allowed_principals FROM space_file_fts WHERE space_id = $1::uuid AND rel_path = 'public/welcome.md'
+	`, sp.ID).Scan(&publicPrincipals); err != nil {
+		t.Fatalf("query public allowed_principals: %v", err)
+	}
+	if !slices.Equal(publicPrincipals, []string{"space:" + sp.ID}) {
+		t.Fatalf("public allowed_principals = %v, want [space:%s]", publicPrincipals, sp.ID)
+	}
+
+	// Decision #19 check: public channel principals ['space:<id>'] NEVER overlap restricted payroll principals ['dept:<deptAID>'].
+	pubChannelPrincipals := kb.BuildPublicChannelPrincipals(sp.ID)
+	if !slices.Equal(pubChannelPrincipals, []string{"space:" + sp.ID}) {
+		t.Fatalf("BuildPublicChannelPrincipals = %v, want [space:%s]", pubChannelPrincipals, sp.ID)
+	}
+	for _, p := range pubChannelPrincipals {
+		if slices.Contains(payrollPrincipals, p) {
+			t.Fatalf("DECISION #19 VIOLATION: public channel principal %q overlapped restricted doc %v", p, payrollPrincipals)
+		}
+	}
+
+	// 3. Dept A user: visible in GET /tree, 200 on GET /file & GET /download, BUT 403 on PUT /file (intersection min(L1 read, ACL write) == read!).
+	resp, raw = tk.AuthRequest(t, userA, http.MethodGet, "/api/v1/spaces/"+sp.Slug+"/tree", nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"finance"`) {
+		t.Fatalf("Dept A GET /tree should see finance, got %d: %s", resp.StatusCode, raw)
+	}
+	resp, raw = tk.AuthRequest(t, userA, http.MethodGet, "/api/v1/spaces/"+sp.Slug+"/file?path="+url.QueryEscape("finance/payroll.md"), nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), "Confidential executive compensation") {
+		t.Fatalf("Dept A GET /file expected 200, got %d: %s", resp.StatusCode, raw)
+	}
+	// Non-amplification: Dept A only has L1 PermRead -> PUT /file MUST fail 403 despite ACL entry saying write!
+	resp, _ = tk.AuthRequest(t, userA, http.MethodPut, "/api/v1/spaces/"+sp.Slug+"/file", map[string]any{
+		"path":    "finance/payroll.md",
+		"content": "tampered",
+	})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("SECURITY: ACL must never amplify L1 PermRead to PermWrite; got %d", resp.StatusCode)
+	}
+
+	// 4. Dept B user: `finance` MUST be pruned from GET /tree & POST /tree/batch, and direct GET /file, GET /download, GET /tree?path=finance MUST return 403!
+	resp, raw = tk.AuthRequest(t, userB, http.MethodGet, "/api/v1/spaces/"+sp.Slug+"/tree", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("Dept B GET /tree root expected 200, got %d: %s", resp.StatusCode, raw)
+	}
+	if strings.Contains(string(raw), "finance") {
+		t.Fatalf("SECURITY: restricted folder `finance` leaked into Dept B tree: %s", raw)
+	}
+	if !strings.Contains(string(raw), `"public"`) {
+		t.Fatalf("Dept B should still see public folder: %s", raw)
+	}
+
+	resp, _ = tk.AuthRequest(t, userB, http.MethodGet, "/api/v1/spaces/"+sp.Slug+"/tree?path=finance", nil)
+	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("SECURITY: Dept B probing /tree?path=finance expected 403/404, got %d", resp.StatusCode)
+	}
+
+	resp, _ = tk.AuthRequest(t, userB, http.MethodGet, "/api/v1/spaces/"+sp.Slug+"/file?path="+url.QueryEscape("finance/payroll.md"), nil)
+	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("SECURITY: Dept B direct GET /file expected 403/404, got %d", resp.StatusCode)
+	}
+	resp, _ = tk.AuthRequest(t, userB, http.MethodGet, "/api/v1/spaces/"+sp.Slug+"/file?path="+url.QueryEscape("finance/2026/bonus.md"), nil)
+	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("SECURITY: Dept B nested restricted GET /file expected 403/404, got %d", resp.StatusCode)
+	}
+
+	// Blocker 1 regression: unnormalized path variants MUST ALL return 403 (never bypass ACL)!
+	for _, tricky := range []string{
+		"./finance/payroll.md",
+		"/finance/payroll.md",
+		"finance//payroll.md",
+		"public/../finance/payroll.md",
+	} {
+		resp, _ = tk.AuthRequest(t, userB, http.MethodGet, "/api/v1/spaces/"+sp.Slug+"/file?path="+url.QueryEscape(tricky), nil)
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("SECURITY: path normalization bypass on GET /file?path=%q returned %d, want 403", tricky, resp.StatusCode)
+		}
+		dlTrickyReq, _ := http.NewRequest(http.MethodGet, tk.BaseURL+"/api/v1/spaces/"+sp.Slug+"/download?path="+url.QueryEscape(tricky), nil)
+		dlTrickyReq.Header.Set("Authorization", "Bearer "+userB.BearerToken)
+		dlTrickyResp, dlErr := http.DefaultClient.Do(dlTrickyReq)
+		if dlErr != nil {
+			t.Fatalf("download %q: %v", tricky, dlErr)
+		}
+		_ = dlTrickyResp.Body.Close()
+		if dlTrickyResp.StatusCode != http.StatusForbidden {
+			t.Fatalf("SECURITY: path normalization bypass on GET /download?path=%q returned %d, want 403", tricky, dlTrickyResp.StatusCode)
+		}
+	}
+
+	// Blocker 2 regression: federated resolver (both plugin vfsFileResolver & compose/providers VFSFileResolver)
+	// and search provider MUST enforce path ACL for Dept B!
+	payrollMeta, ok := vfsPlugin.VFS().LookupSpaceFile(ctx, sp.ID, "finance/payroll.md")
+	if !ok || payrollMeta == nil {
+		t.Fatalf("LookupSpaceFile finance/payroll.md failed")
+	}
+	payrollURI, err := extsdk.ParseURI("fdb://" + sp.Slug + "/kb/doc/" + payrollMeta.ID)
+	if err != nil {
+		t.Fatalf("ParseURI payroll: %v", err)
+	}
+	principalA := extsdk.Principal{UserID: userA.User.ID, OrgID: tk.Org.ID, Role: coreauth.RoleMember}
+	principalB := extsdk.Principal{UserID: userB.User.ID, OrgID: tk.Org.ID, Role: coreauth.RoleMember}
+
+	if resB, rErr := tk.Container.Resolvers().Resolve(ctx, principalB, payrollURI); resB != nil {
+		t.Fatalf("SECURITY: plugin Resolver leaked restricted doc to Dept B: res=%+v err=%v", resB, rErr)
+	}
+	if resA, rErr := tk.Container.Resolvers().Resolve(ctx, principalA, payrollURI); rErr != nil || resA == nil {
+		t.Fatalf("plugin Resolver should allow Dept A: res=%+v err=%v", resA, rErr)
+	}
+
+	provResolver := &providers.VFSFileResolver{Store: tk.Store, VFS: vfsPlugin.VFS()}
+	if resB, rErr := provResolver.ResolveResource(ctx, principalB, payrollURI); rErr != nil || resB != nil {
+		t.Fatalf("SECURITY: compose VFSFileResolver leaked restricted doc to Dept B: res=%+v err=%v", resB, rErr)
+	}
+	if resA, rErr := provResolver.ResolveResource(ctx, principalA, payrollURI); rErr != nil || resA == nil {
+		t.Fatalf("compose VFSFileResolver should allow Dept A: res=%+v err=%v", resA, rErr)
+	}
+
+	// Federated search providers (plugin vfsSearchProvider + compose KBSearchProvider) must prune finance/payroll.md for Dept B.
+	provSearch := &providers.KBSearchProvider{KBSearch: vfsPlugin.Search(), VFS: vfsPlugin.VFS()}
+	searchCtx := providers.WithSearchScope(ctx, &providers.SearchScope{
+		OrgID:           tk.Org.ID,
+		AllowedSpaceIDs: []string{sp.ID},
+		SpaceByID:       map[string]storage.Space{sp.ID: sp},
+		PerTypeLimit:    10,
+	})
+	if sResB, sErr := provSearch.Search(searchCtx, principalB, extsdk.SearchQuery{Query: "payroll", Limit: 10}); sErr != nil {
+		t.Fatalf("KBSearchProvider Dept B err: %v", sErr)
+	} else if len(sResB.Hits) != 0 {
+		t.Fatalf("SECURITY: KBSearchProvider leaked restricted doc to Dept B: %+v", sResB.Hits)
+	}
+	if sResA, sErr := provSearch.Search(searchCtx, principalA, extsdk.SearchQuery{Query: "payroll", Limit: 10}); sErr != nil || len(sResA.Hits) == 0 {
+		t.Fatalf("KBSearchProvider expected hit for Dept A, got (%+v, %v)", sResA, sErr)
+	}
+
+	// Blocker 2 regression: even if Dept B has L1 PermWrite on space, PATCH /entries/pin & POST /files/restore
+	// on restricted finance/payroll.md MUST return 403!
+	if _, err := tk.Auth.UpsertSpaceGrant(ctx, tk.Owner.User, coreauth.UpsertSpaceGrantInput{
+		SpaceID:     sp.ID,
+		SubjectType: coreauth.SubjectDepartment,
+		SubjectID:   deptBID,
+		Permission:  coreauth.PermWrite,
+	}); err != nil {
+		t.Fatalf("upgrade Dept B L1 perm to write: %v", err)
+	}
+	resp, _ = tk.AuthRequest(t, userB, http.MethodPatch, "/api/v1/spaces/"+sp.Slug+"/entries/pin", map[string]any{
+		"path":   "finance/payroll.md",
+		"kind":   "file",
+		"pinned": true,
+	})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("SECURITY: Dept B PATCH /entries/pin on restricted file returned %d, want 403", resp.StatusCode)
+	}
+	resp, _ = tk.AuthRequest(t, userB, http.MethodPost, "/api/v1/spaces/"+sp.Slug+"/files/restore", map[string]any{
+		"file_id": payrollMeta.ID,
+	})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("SECURITY: Dept B POST /files/restore by file_id on restricted file returned %d, want 403", resp.StatusCode)
+	}
+	// Restore Dept B back to PermRead for remaining assertions.
+	if _, err := tk.Auth.UpsertSpaceGrant(ctx, tk.Owner.User, coreauth.UpsertSpaceGrantInput{
+		SpaceID:     sp.ID,
+		SubjectType: coreauth.SubjectDepartment,
+		SubjectID:   deptBID,
+		Permission:  coreauth.PermRead,
+	}); err != nil {
+		t.Fatalf("restore Dept B L1 perm to read: %v", err)
+	}
+
+	dlReq, _ := http.NewRequest(http.MethodGet, tk.BaseURL+"/api/v1/spaces/"+sp.Slug+"/download?path="+url.QueryEscape("finance/payroll.md"), nil)
+	dlReq.Header.Set("Authorization", "Bearer "+userB.BearerToken)
+	dlResp, err := http.DefaultClient.Do(dlReq)
+	if err != nil {
+		t.Fatalf("Dept B download req: %v", err)
+	}
+	_ = dlResp.Body.Close()
+	if dlResp.StatusCode != http.StatusForbidden && dlResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("SECURITY: Dept B direct GET /download expected 403/404, got %d", dlResp.StatusCode)
+	}
+
+	// Governance listing also prunes restricted finance docs from Dept B.
+	resp, raw = tk.AuthRequest(t, userB, http.MethodGet, "/api/v1/spaces/"+sp.Slug+"/kb/governance", nil)
+	if resp.StatusCode != http.StatusOK || strings.Contains(string(raw), "finance/payroll.md") {
+		t.Fatalf("SECURITY: Dept B /kb/governance leaked restricted doc: %d %s", resp.StatusCode, raw)
+	}
+
+	// 5. Explicit deny overrides department allow AND excludes denied user from allowed_principals projection!
+	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodPut, "/api/v1/spaces/"+sp.Slug+"/kb/acl", map[string]any{
+		"target_kind": "folder",
+		"target_path": "finance",
+		"mode":        "restricted",
+		"entries": []map[string]any{
+			{"subject_type": "department", "subject_id": deptAID, "effect": "allow", "permission": "read"},
+			{"subject_type": "user", "subject_id": userADenied.User.ID, "effect": "deny", "permission": "read"},
+			{"subject_type": "user", "subject_id": outsider.User.ID, "effect": "allow", "permission": "admin"},
+		},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /kb/acl with deny + outsider expected 200, got %d: %s", resp.StatusCode, raw)
+	}
+	waitForEvent(t, getEvents, kb.EventKBDocACLChanged, 2)
+
+	// Denied Dept A user gets 403; non-denied Dept A user still gets 200!
+	resp, _ = tk.AuthRequest(t, userADenied, http.MethodGet, "/api/v1/spaces/"+sp.Slug+"/file?path="+url.QueryEscape("finance/payroll.md"), nil)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("SECURITY: explicit deny user in allowed dept expected 403, got %d", resp.StatusCode)
+	}
+	resp, _ = tk.AuthRequest(t, userA, http.MethodGet, "/api/v1/spaces/"+sp.Slug+"/file?path="+url.QueryEscape("finance/payroll.md"), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("non-denied Dept A user expected 200, got %d", resp.StatusCode)
+	}
+	var expandedPrincipals []string
+	if err := tk.Pool.QueryRow(ctx, `
+		SELECT allowed_principals FROM space_file_fts WHERE space_id = $1::uuid AND rel_path = 'finance/payroll.md'
+	`, sp.ID).Scan(&expandedPrincipals); err != nil {
+		t.Fatalf("query expanded principals: %v", err)
+	}
+	if slices.Contains(expandedPrincipals, "user:"+userADenied.User.ID) || slices.Contains(expandedPrincipals, "dept:"+deptAID) {
+		t.Fatalf("SECURITY: denied user must not remain reachable via dept/user principal, got %v", expandedPrincipals)
+	}
+	if !slices.Contains(expandedPrincipals, "user:"+userA.User.ID) {
+		t.Fatalf("expected non-denied Dept A member user:%s in %v", userA.User.ID, expandedPrincipals)
+	}
+
+	// 6. Outsider with NO L1 space_grants MUST NEVER bypass L1 even though explicitly listed as allow/admin in kb_acl_entries!
+	resp, _ = tk.AuthRequest(t, outsider, http.MethodGet, "/api/v1/spaces/"+sp.Slug+"/file?path="+url.QueryEscape("finance/payroll.md"), nil)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("SECURITY: outsider without L1 space_grants bypassed L1 via kb_acl_entries! got %d", resp.StatusCode)
+	}
+	if _, _, err := vfsPlugin.VFS().EvaluatePathACL(ctx, sp.ID, "finance/payroll.md", false, kb.CallerIdentity{
+		OrgID:  tk.Org.ID,
+		UserID: outsider.User.ID,
+	}, ""); !errors.Is(err, kb.ErrACLForbidden) {
+		t.Fatalf("SECURITY: EvaluatePathACL with empty L1 perm expected ErrACLForbidden, got %v", err)
+	}
+
+	// 7. Cross-tenant user MUST be rejected when configuring kb_acl_entries!
+	resp, _ = tk.AuthRequest(t, tk.Owner, http.MethodPut, "/api/v1/spaces/"+sp.Slug+"/kb/acl", map[string]any{
+		"target_kind": "folder",
+		"target_path": "finance",
+		"mode":        "restricted",
+		"entries": []map[string]any{
+			{"subject_type": "user", "subject_id": otherUserID, "effect": "allow", "permission": "read"},
+		},
+	})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("SECURITY: cross-tenant subject in kb_acl_entries expected 403, got %d", resp.StatusCode)
+	}
+
+	// 8. Delete ACL policy -> reverts to inherit -> allowed_principals returns to ['space:<id>'] & Dept B regains access.
+	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodDelete, "/api/v1/spaces/"+sp.Slug+"/kb/acl?target_kind=folder&target_path=finance", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE /kb/acl expected 200, got %d: %s", resp.StatusCode, raw)
+	}
+	waitForEvent(t, getEvents, kb.EventKBDocACLChanged, 3)
+
+	var restoredPrincipals []string
+	if err := tk.Pool.QueryRow(ctx, `
+		SELECT allowed_principals FROM space_file_fts WHERE space_id = $1::uuid AND rel_path = 'finance/payroll.md'
+	`, sp.ID).Scan(&restoredPrincipals); err != nil {
+		t.Fatalf("query restored principals: %v", err)
+	}
+	if !slices.Equal(restoredPrincipals, []string{"space:" + sp.ID}) {
+		t.Fatalf("restored allowed_principals = %v, want [space:%s]", restoredPrincipals, sp.ID)
+	}
+	resp, _ = tk.AuthRequest(t, userB, http.MethodGet, "/api/v1/spaces/"+sp.Slug+"/file?path="+url.QueryEscape("finance/payroll.md"), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("Dept B expected 200 after removing restriction, got %d", resp.StatusCode)
+	}
+
+	// Blocker 1 regression: root-level restricted policy (target_kind="folder", target_path="")
+	// MUST block Dept B even on GET /tree (root path "")!
+	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodPut, "/api/v1/spaces/"+sp.Slug+"/kb/acl", map[string]any{
+		"target_kind": "folder",
+		"target_path": "",
+		"mode":        "restricted",
+		"entries": []map[string]any{
+			{"subject_type": "department", "subject_id": deptAID, "effect": "allow", "permission": "read"},
+		},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT root /kb/acl expected 200, got %d: %s", resp.StatusCode, raw)
+	}
+	resp, _ = tk.AuthRequest(t, userB, http.MethodGet, "/api/v1/spaces/"+sp.Slug+"/tree", nil)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("SECURITY: Dept B GET /tree root under restricted root policy returned %d, want 403", resp.StatusCode)
+	}
+	resp, _ = tk.AuthRequest(t, userA, http.MethodGet, "/api/v1/spaces/"+sp.Slug+"/tree", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("Dept A GET /tree root under restricted root policy expected 200, got %d", resp.StatusCode)
+	}
+}
