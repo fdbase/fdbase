@@ -157,13 +157,7 @@ type VFSFileResolver struct {
 }
 
 func (r *VFSFileResolver) CanResolve(uri extsdk.ResourceURI) bool {
-	if uri.Provider == "vfs" {
-		return uri.Kind == "file"
-	}
-	if uri.Provider == "kb" {
-		return uri.Kind == "file" || uri.Kind == "doc" || uri.Kind == "collection"
-	}
-	return false
+	return (uri.Provider == "vfs" || uri.Provider == "kb") && uri.Kind == "file"
 }
 
 func (r *VFSFileResolver) ResolveResource(ctx context.Context, principal extsdk.Principal, uri extsdk.ResourceURI) (*extsdk.ResolvedResource, error) {
@@ -550,9 +544,23 @@ func (r *KBDocResolver) resolveDoc(ctx context.Context, principal extsdk.Princip
 		return nil, nil
 	}
 
+	effPerm := kb.ACLPermAdmin
+	if r.getPathACL() == nil && r.VFS != nil {
+		caller := r.VFS.ResolveCallerIdentity(ctx, principal)
+		l1Perm, pErr := r.VFS.ResolveCallerSpacePermByID(ctx, sp.ID, sp.OrgID, caller)
+		if pErr != nil {
+			return nil, nil
+		}
+		eff, aclErr := r.VFS.EnforcePathACL(ctx, sp.ID, relPath, false, caller, l1Perm, kb.ACLPermRead)
+		if aclErr != nil {
+			return nil, contracts.ErrSynergyForbidden
+		}
+		effPerm = eff
+	}
+
 	if snippet == "" && strings.HasPrefix(mimeType, "text/") && sizeBytes <= 256*1024 {
-		if raw, _, err := r.VFS.ReadFile(ctx, sp.Slug, relPath); err == nil {
-			snippet = TruncateSnippet(string(raw), 240)
+		if fc, err := r.VFS.ReadTextFileForView(ctx, sp.Slug, relPath, effPerm, ""); err == nil {
+			snippet = TruncateSnippet(fc.Content, 240)
 		}
 	}
 
