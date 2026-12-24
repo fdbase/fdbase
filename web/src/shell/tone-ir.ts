@@ -66,6 +66,8 @@ const PROPS_ARRAY_FIELD_KEYS: ReadonlySet<string> = new Set<string>([
   "context_fields",
 ]);
 const IMMUTABLE_FIELD_KEY_RE = /^fld_[a-zA-Z0-9_]{1,60}$/;
+const ONTOLOGY_URI_RE = /^ontology:\/\/[a-z][a-z0-9_]{0,63}\/[a-z][a-z0-9_]{0,63}$/;
+const ACTION_URI_RE = /^action:\/\/[a-z][a-z0-9_]{0,63}\/[a-z][a-z0-9_]{0,63}$/;
 const UNSAFE_PAYLOAD_RE = /<(?:script|iframe|svg|object|embed)|(?:java|vb)script:|data:text\/html/i;
 const INLINE_EVENT_HANDLER_RE = /(?:^|[\s"'</;])on[a-z]{2,24}\s*=/i;
 const hasOwn = Object.prototype.hasOwnProperty;
@@ -107,6 +109,14 @@ export function isValidToneChartType(chartType: unknown): chartType is Canonical
 
 export function isValidFieldKey(key: unknown): key is string {
   return typeof key === "string" && IMMUTABLE_FIELD_KEY_RE.test(key);
+}
+
+export function isValidOntologyUri(uri: unknown): uri is string {
+  return typeof uri === "string" && ONTOLOGY_URI_RE.test(uri);
+}
+
+export function isValidActionUri(uri: unknown): uri is string {
+  return typeof uri === "string" && ACTION_URI_RE.test(uri);
 }
 
 export function hasUnsafeToneIRPayload(value: string): boolean {
@@ -171,6 +181,30 @@ function validateBindings(obj: Record<string, unknown>): string | null {
           }
         }
       }
+    } else if (lk === "ontology_uri" || lk === "ontologyuri") {
+      if (typeof v !== "string" || (v !== "" && !isValidOntologyUri(v))) {
+        return `tone ir ${k} ${JSON.stringify(v)} must use canonical ontology://<ns>/<object_type> URI`;
+      }
+    } else if (lk === "action_uri" || lk === "actionuri") {
+      if (typeof v !== "string" || (v !== "" && !isValidActionUri(v))) {
+        return `tone ir ${k} ${JSON.stringify(v)} must use canonical action://<ns>/<action_type> URI`;
+      }
+    } else if (lk === "source" || lk === "data_source" || lk === "datasource") {
+      if (
+        typeof v === "string" &&
+        v.toLowerCase().startsWith("ontology://") &&
+        !isValidOntologyUri(v)
+      ) {
+        return `tone ir ${k} ${JSON.stringify(v)} must use canonical ontology://<ns>/<object_type> URI`;
+      }
+    } else if (lk === "target" || lk === "action_target" || lk === "actiontarget") {
+      if (
+        typeof v === "string" &&
+        v.toLowerCase().startsWith("action://") &&
+        !isValidActionUri(v)
+      ) {
+        return `tone ir ${k} ${JSON.stringify(v)} must use canonical action://<ns>/<action_type> URI`;
+      }
     } else if (BINDING_OBJECT_LIST_KEYS.has(lk)) {
       if (Array.isArray(v)) {
         for (let i = 0; i < v.length; i++) {
@@ -217,6 +251,18 @@ function validatePropsNested(prefix: string, value: unknown, depth: number): str
       if (lk === "chart_type" || lk === "charttype") {
         if (typeof child === "string" && child.trim() !== "" && !isValidToneChartType(child)) {
           return `tone ir props.${path} unsupported chart_type ${JSON.stringify(child)}`;
+        }
+        continue;
+      }
+      if (lk === "ontology_uri" || lk === "ontologyuri") {
+        if (!isValidOntologyUri(child)) {
+          return `tone ir props.${path} must use canonical ontology://<ns>/<object_type> URI`;
+        }
+        continue;
+      }
+      if (lk === "action_uri" || lk === "actionuri") {
+        if (!isValidActionUri(child)) {
+          return `tone ir props.${path} must use canonical action://<ns>/<action_type> URI`;
         }
         continue;
       }

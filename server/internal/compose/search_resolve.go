@@ -810,6 +810,7 @@ func extsdkPrincipalFromContext(ctx context.Context, authSvc *auth.Service) exts
 			OrgID:  p.Org.ID,
 			Role:   p.User.Role,
 			Scopes: append([]string(nil), p.Scopes...),
+			Attrs:  p.CloneAttrs(),
 		}
 	}
 	if authSvc == nil {

@@ -88,6 +88,8 @@ func run(ctx context.Context, args []string, env cliEnv) int {
 		return runFitoutCommand(ctx, subArgs, globalJSON, globalMD, env)
 	case "openapi":
 		return runOpenAPICommand(subArgs, globalJSON, globalMD, env)
+	case "ontology":
+		return runOntologyCommand(subArgs, globalJSON, globalMD, env)
 	default:
 		fmt.Fprintf(env.stderr, "error: unknown subcommand %q\n\n", subcmd)
 		printUsage(env.stderr)
@@ -365,6 +367,7 @@ Usage:
   fdbase-conformance manifest <path/to/fdbase-extension.json> [--json|--markdown]
   fdbase-conformance fitout <bundle-dir|bundle.fdbpkg|path/to/fdbase-extension.json> [--pubkey <path-or-b64>] [--require-signature] [--live-verify --url <host> --token <tok>] [--json|--markdown]
   fdbase-conformance openapi <path/to/openapi.json> [--profile core|flagship] [--json|--markdown]
+  fdbase-conformance ontology <path/to/ontology.yaml|dir> [--json|--markdown]
   fdbase-conformance version
 
 Suites:

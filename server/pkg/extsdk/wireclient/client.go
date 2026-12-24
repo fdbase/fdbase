@@ -25,9 +25,12 @@ type (
 	SearchHandler   func(ctx context.Context, principal extsdk.Principal, query extsdk.SearchQuery) (*extsdk.SearchResponse, error)
 	ResourceHandler func(ctx context.Context, principal extsdk.Principal, uri string) (*extsdk.ResolvedResource, error)
 	CommandHandler  func(ctx context.Context, req CommandInvokeParams) (CommandInvokeResult, error)
-	EventHandler    func(ctx context.Context, evt *extsdk.DomainEvent) error
-	HealthHandler   func(ctx context.Context) extsdk.HealthStatus
-	RawHandler      func(ctx context.Context, params json.RawMessage) (json.RawMessage, error)
+	EventHandler              func(ctx context.Context, evt *extsdk.DomainEvent) error
+	HealthHandler             func(ctx context.Context) extsdk.HealthStatus
+	ConnectorSyncBatchHandler func(ctx context.Context, principal extsdk.Principal, req extsdk.SyncBatchRequest) (*extsdk.SyncBatchResponse, error)
+	ConnectorWritebackHandler func(ctx context.Context, principal extsdk.Principal, req extsdk.WritebackRequest) (*extsdk.WritebackResponse, error)
+	ActionExecuteHandler      func(ctx context.Context, req extsdk.ActionExecuteRequest) (*extsdk.ActionExecuteResponse, error)
+	RawHandler                func(ctx context.Context, params json.RawMessage) (json.RawMessage, error)
 )
 
 // Config configures a wire v2 plugin Client.
@@ -103,9 +106,12 @@ type Client struct {
 	resourceProvs   []string
 	commandHandlers map[string]CommandHandler
 	defaultCommand  CommandHandler
-	eventHandler    EventHandler
-	healthHandler   HealthHandler
-	rawHandlers     map[string]RawHandler
+	eventHandler              EventHandler
+	healthHandler             HealthHandler
+	connectorSyncBatchHandler ConnectorSyncBatchHandler
+	connectorWritebackHandler ConnectorWritebackHandler
+	actionExecuteHandler      ActionExecuteHandler
+	rawHandlers               map[string]RawHandler
 
 	sessMu sync.RWMutex
 	sess   *activeSession
@@ -252,6 +258,30 @@ func (c *Client) HandleEvent(fn EventHandler) *Client {
 func (c *Client) HandleHealth(fn HealthHandler) *Client {
 	c.mu.Lock()
 	c.healthHandler = fn
+	c.mu.Unlock()
+	return c
+}
+
+// HandleConnectorSyncBatch registers a handler for `connector.sync_batch` incremental sync calls.
+func (c *Client) HandleConnectorSyncBatch(fn ConnectorSyncBatchHandler) *Client {
+	c.mu.Lock()
+	c.connectorSyncBatchHandler = fn
+	c.mu.Unlock()
+	return c
+}
+
+// HandleConnectorWriteback registers a handler for `connector.writeback` approval-gated writebacks.
+func (c *Client) HandleConnectorWriteback(fn ConnectorWritebackHandler) *Client {
+	c.mu.Lock()
+	c.connectorWritebackHandler = fn
+	c.mu.Unlock()
+	return c
+}
+
+// HandleActionExecute registers a handler for `action.execute` Function-Backed Action calls.
+func (c *Client) HandleActionExecute(fn ActionExecuteHandler) *Client {
+	c.mu.Lock()
+	c.actionExecuteHandler = fn
 	c.mu.Unlock()
 	return c
 }
@@ -790,6 +820,78 @@ func (c *Client) Dispatch(ctx context.Context, method string, params json.RawMes
 			return nil, &RPCError{Code: CodeInvalidParams, Message: "invalid resource.resolve params: " + err.Error()}
 		}
 		out, err := fn(ctx, rr.Principal, rr.URI)
+		if err != nil {
+			return nil, toRPCError(err)
+		}
+		b, err := json.Marshal(out)
+		if err != nil {
+			return nil, &RPCError{Code: CodeInternalError, Message: err.Error()}
+		}
+		return b, nil
+
+	case MethodConnectorSyncBatch:
+		c.mu.RLock()
+		fn := c.connectorSyncBatchHandler
+		c.mu.RUnlock()
+		if fn == nil {
+			return nil, &RPCError{Code: CodeMethodNotFound, Message: fmt.Sprintf("no handler registered for %q", method)}
+		}
+		var req ConnectorSyncBatchParams
+		if err := json.Unmarshal(params, &req); err != nil {
+			return nil, &RPCError{Code: CodeInvalidParams, Message: "invalid connector.sync_batch params: " + err.Error()}
+		}
+		if err := req.Request.Validate(); err != nil {
+			return nil, &RPCError{Code: CodeInvalidParams, Message: err.Error()}
+		}
+		out, err := fn(ctx, req.Principal, req.Request)
+		if err != nil {
+			return nil, toRPCError(err)
+		}
+		b, err := json.Marshal(out)
+		if err != nil {
+			return nil, &RPCError{Code: CodeInternalError, Message: err.Error()}
+		}
+		return b, nil
+
+	case MethodConnectorWriteback:
+		c.mu.RLock()
+		fn := c.connectorWritebackHandler
+		c.mu.RUnlock()
+		if fn == nil {
+			return nil, &RPCError{Code: CodeMethodNotFound, Message: fmt.Sprintf("no handler registered for %q", method)}
+		}
+		var req ConnectorWritebackParams
+		if err := json.Unmarshal(params, &req); err != nil {
+			return nil, &RPCError{Code: CodeInvalidParams, Message: "invalid connector.writeback params: " + err.Error()}
+		}
+		if err := req.Request.Validate(); err != nil {
+			return nil, &RPCError{Code: CodeInvalidParams, Message: err.Error()}
+		}
+		out, err := fn(ctx, req.Principal, req.Request)
+		if err != nil {
+			return nil, toRPCError(err)
+		}
+		b, err := json.Marshal(out)
+		if err != nil {
+			return nil, &RPCError{Code: CodeInternalError, Message: err.Error()}
+		}
+		return b, nil
+
+	case MethodActionExecute:
+		c.mu.RLock()
+		fn := c.actionExecuteHandler
+		c.mu.RUnlock()
+		if fn == nil {
+			return nil, &RPCError{Code: CodeMethodNotFound, Message: fmt.Sprintf("no handler registered for %q", method)}
+		}
+		var req ActionExecuteParams
+		if err := json.Unmarshal(params, &req); err != nil {
+			return nil, &RPCError{Code: CodeInvalidParams, Message: "invalid action.execute params: " + err.Error()}
+		}
+		if err := req.Request.Validate(); err != nil {
+			return nil, &RPCError{Code: CodeInvalidParams, Message: err.Error()}
+		}
+		out, err := fn(ctx, req.Request)
 		if err != nil {
 			return nil, toRPCError(err)
 		}

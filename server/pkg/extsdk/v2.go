@@ -134,6 +134,64 @@ type Principal struct {
 	Role       string            `json:"role,omitempty"`
 	Scopes     []string          `json:"scopes,omitempty"`
 	SpaceRoles map[string]string `json:"space_roles,omitempty"`
+	Attrs      map[string]any    `json:"attrs,omitempty"`
+}
+
+// Attr returns the named ABAC attribute from the principal's attribute envelope.
+func (p Principal) Attr(key string) (any, bool) {
+	if len(p.Attrs) == 0 {
+		return nil, false
+	}
+	v, ok := p.Attrs[key]
+	return v, ok
+}
+
+// CloneAttrs returns a deep copy of the principal's ABAC attributes so downstream
+// callers cannot mutate the principal envelope in place.
+func (p Principal) CloneAttrs() map[string]any {
+	if len(p.Attrs) == 0 {
+		return nil
+	}
+	return cloneSDKAttrMap(p.Attrs, 0)
+}
+
+func cloneSDKAttrMap(src map[string]any, depth int) map[string]any {
+	if src == nil || depth > 8 {
+		return nil
+	}
+	out := make(map[string]any, len(src))
+	for k, v := range src {
+		out[k] = cloneSDKAttrValue(v, depth+1)
+	}
+	return out
+}
+
+func cloneSDKAttrValue(v any, depth int) any {
+	switch x := v.(type) {
+	case map[string]any:
+		if depth > 8 {
+			return nil
+		}
+		return cloneSDKAttrMap(x, depth)
+	case []string:
+		if x == nil || depth > 8 {
+			return nil
+		}
+		cp := make([]string, len(x))
+		copy(cp, x)
+		return cp
+	case []any:
+		if x == nil || depth > 8 {
+			return nil
+		}
+		cp := make([]any, len(x))
+		for i, item := range x {
+			cp[i] = cloneSDKAttrValue(item, depth+1)
+		}
+		return cp
+	default:
+		return v
+	}
 }
 
 // roleRank returns a monotonic authority rank matching FDBase RBAC hierarchy.

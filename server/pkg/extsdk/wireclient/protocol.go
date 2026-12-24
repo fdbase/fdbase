@@ -50,9 +50,12 @@ const (
 	MethodResourceResolve = "resource.resolve"
 	MethodSearchQuery     = "search.query"
 	MethodEventDeliver    = "event.deliver"
-	MethodHTTPInvoke      = "http.invoke"
-	MethodCommandInvoke   = "command.invoke"
-	MethodRPCCancel       = "rpc.cancel"
+	MethodHTTPInvoke         = "http.invoke"
+	MethodCommandInvoke      = "command.invoke"
+	MethodConnectorSyncBatch = "connector.sync_batch"
+	MethodConnectorWriteback = "connector.writeback"
+	MethodActionExecute      = "action.execute"
+	MethodRPCCancel          = "rpc.cancel"
 )
 
 // Standard JSON-RPC 2.0 error codes plus wire v2 cancellation code.
@@ -210,4 +213,21 @@ type CommandInvokeResult struct {
 type CancelParams struct {
 	ID     uint64 `json:"id"`
 	Reason string `json:"reason,omitempty"`
+}
+
+// ConnectorSyncBatchParams is the wire v2 RPC payload for `connector.sync_batch`.
+type ConnectorSyncBatchParams struct {
+	Principal extsdk.Principal        `json:"principal,omitempty"`
+	Request   extsdk.SyncBatchRequest `json:"request"`
+}
+
+// ConnectorWritebackParams is the wire v2 RPC payload for `connector.writeback`.
+type ConnectorWritebackParams struct {
+	Principal extsdk.Principal        `json:"principal,omitempty"`
+	Request   extsdk.WritebackRequest `json:"request"`
+}
+
+// ActionExecuteParams is the wire v2 RPC payload for `action.execute`.
+type ActionExecuteParams struct {
+	Request extsdk.ActionExecuteRequest `json:"request"`
 }

@@ -1096,6 +1096,7 @@ func (f *tkKernelFacade) Authorize(ctx context.Context, spaceIDOrSlug string, re
 		OrgID:      p.User.OrgID,
 		Role:       p.User.Role,
 		SpaceRoles: spaceRoles,
+		Attrs:      p.CloneAttrs(),
 	}, nil
 }
 

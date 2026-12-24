@@ -635,6 +635,7 @@ func ExtsdkPrincipalFromAuth(p auth.Principal, authed bool, authEnabled bool) ex
 			OrgID:  p.Org.ID,
 			Role:   p.User.Role,
 			Scopes: scopes,
+			Attrs:  p.CloneAttrs(),
 		}
 	}
 	if !authEnabled {

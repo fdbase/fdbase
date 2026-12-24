@@ -23,6 +23,14 @@ type parityVectorSuite struct {
 		URI   string `json:"uri"`
 		Valid bool   `json:"valid"`
 	} `json:"fdb_uri_cases"`
+	OntologyURICases []struct {
+		URI   string `json:"uri"`
+		Valid bool   `json:"valid"`
+	} `json:"ontology_uri_cases"`
+	ActionURICases []struct {
+		URI   string `json:"uri"`
+		Valid bool   `json:"valid"`
+	} `json:"action_uri_cases"`
 	ToneIRCases []struct {
 		Name  string         `json:"name"`
 		Doc   map[string]any `json:"doc"`
@@ -94,10 +102,32 @@ func TestSharedGoTSParityVectors(t *testing.T) {
 		}
 	}
 
+	for _, tc := range suite.OntologyURICases {
+		_, err := extsdk.ParseOntologyURI(tc.URI)
+		if (err == nil) != tc.Valid || extsdk.IsValidOntologyURI(tc.URI) != tc.Valid {
+			t.Errorf("ParseOntologyURI(%q) valid=%v (err=%v), want %v", tc.URI, err == nil, err, tc.Valid)
+		}
+	}
+
+	for _, tc := range suite.ActionURICases {
+		_, err := extsdk.ParseActionURI(tc.URI)
+		if (err == nil) != tc.Valid || extsdk.IsValidActionURI(tc.URI) != tc.Valid {
+			t.Errorf("ParseActionURI(%q) valid=%v (err=%v), want %v", tc.URI, err == nil, err, tc.Valid)
+		}
+	}
+
 	for _, tc := range suite.ToneIRCases {
 		_, err := extsdk.ValidateToneIRProps(tc.Doc)
 		if (err == nil) != tc.Valid {
 			t.Errorf("ValidateToneIRProps(%s) valid=%v (err=%v), want %v", tc.Name, err == nil, err, tc.Valid)
+		}
+		rawDoc, mErr := json.Marshal(tc.Doc)
+		if mErr != nil {
+			t.Fatalf("marshal tone_ir_case %s: %v", tc.Name, mErr)
+		}
+		_, docErr := extsdk.ValidateToneIRDocument(rawDoc)
+		if (docErr == nil) != tc.Valid {
+			t.Errorf("ValidateToneIRDocument(%s) valid=%v (err=%v), want %v", tc.Name, docErr == nil, docErr, tc.Valid)
 		}
 	}
 }
