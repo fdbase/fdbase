@@ -54,12 +54,14 @@ func (f HumaOnlyRegistrar) RegisterRaw(chi.Router, StreamingMounter) {}
 
 // RequestMeta captures transport-level request metadata extracted by router middleware.
 type RequestMeta struct {
-	IsSecure      bool
-	ClientIP      string
-	UserAgent     string
-	SessionCookie string
-	BearerToken   string
-	Origin        string
+	IsSecure       bool
+	ClientIP       string
+	UserAgent      string
+	AcceptLanguage string
+	Locale         string
+	SessionCookie  string
+	BearerToken    string
+	Origin         string
 }
 
 type requestMetaKey struct{}
@@ -82,18 +84,20 @@ func CaptureRequestMeta(trustedProxies []string, publicURL string) func(http.Han
 			if c, err := r.Cookie(auth.SessionCookieName); err == nil {
 				cookieVal = strings.TrimSpace(c.Value)
 			}
-			isSecure := auth.IsRequestSecure(r, trustedProxies...)
+			isSecure := auth.IsRequestSecureWithPublicURL(r, publicURL, trustedProxies...)
 			origin := staticOrigin
 			if origin == "" {
 				origin = resolveOriginFromRequest(r, isSecure, trustedProxies)
 			}
 			meta := RequestMeta{
-				IsSecure:      isSecure,
-				ClientIP:      auth.TrustedClientIP(r, trustedProxies),
-				UserAgent:     r.UserAgent(),
-				SessionCookie: cookieVal,
-				BearerToken:   ExtractBearerToken(r),
-				Origin:        origin,
+				IsSecure:       isSecure,
+				ClientIP:       auth.TrustedClientIP(r, trustedProxies),
+				UserAgent:      r.UserAgent(),
+				AcceptLanguage: strings.TrimSpace(r.Header.Get("Accept-Language")),
+				Locale:         strings.TrimSpace(r.Header.Get("X-FDBase-Locale")),
+				SessionCookie:  cookieVal,
+				BearerToken:    ExtractBearerToken(r),
+				Origin:         origin,
 			}
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), requestMetaKey{}, meta)))
 		})

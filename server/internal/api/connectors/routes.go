@@ -8,6 +8,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 
 	"github.com/fdbase/fdbase/server/internal/api/httpx"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
@@ -56,8 +57,8 @@ func (h *Handler) RegisterRaw(chi.Router, httpx.StreamingMounter) {}
 // --- Request & Response Schemas ---
 
 type ListSourcesInput struct {
-	SpaceID   string `query:"space_id"`
-	SpaceSlug string `query:"space_slug"`
+	SpaceID   string `query:"space_id" doc:"Optional space ID filter; omit to list across all accessible spaces"`
+	SpaceSlug string `query:"space_slug" doc:"Optional space slug filter; omit to list across all accessible spaces"`
 }
 
 type ListSourcesOutput struct {
@@ -154,8 +155,8 @@ type ListSourceProjectionsInput struct {
 }
 
 type QueryProjectionsInput struct {
-	SpaceID        string `query:"space_id"`
-	SpaceSlug      string `query:"space_slug"`
+	SpaceID        string `query:"space_id" doc:"Optional space ID filter; omit to query across all accessible spaces"`
+	SpaceSlug      string `query:"space_slug" doc:"Optional space slug filter; omit to query across all accessible spaces"`
 	ConnectorID    string `query:"connector_id"`
 	ConnectorSlug  string `query:"connector_slug"`
 	SourceTable    string `query:"source_table"`
@@ -173,8 +174,8 @@ type ProjectionsOutput struct {
 }
 
 type ListWritebacksInput struct {
-	SpaceID     string `query:"space_id"`
-	SpaceSlug   string `query:"space_slug"`
+	SpaceID     string `query:"space_id" doc:"Optional space ID filter; omit to list across all accessible spaces"`
+	SpaceSlug   string `query:"space_slug" doc:"Optional space slug filter; omit to list across all accessible spaces"`
 	ConnectorID string `query:"connector_id"`
 	Status      string `query:"status"`
 	Limit       int    `query:"limit" default:"50"`
@@ -214,13 +215,75 @@ type RetryWritebackInput struct {
 	}
 }
 
+func (h *Handler) resolveSpaceFilterForRead(ctx context.Context, rawSpaceID, rawSpaceSlug string) (spaceID string, spaceIDs []string, empty bool, err error) {
+	rawSpaceID = strings.TrimSpace(rawSpaceID)
+	rawSpaceSlug = strings.TrimSpace(rawSpaceSlug)
+	if rawSpaceID != "" || rawSpaceSlug != "" {
+		if rawSpaceID != "" {
+			if _, parseErr := uuid.Parse(rawSpaceID); parseErr != nil {
+				return "", nil, false, httpx.NewCodedError(http.StatusBadRequest, "INVALID_INPUT", "invalid space_id")
+			}
+		}
+		resolved, rErr := httpx.ResolveSpaceID(ctx, h.Store, rawSpaceID, rawSpaceSlug)
+		if rErr != nil {
+			return "", nil, false, httpx.MapErr(rErr)
+		}
+		if resolved == "" {
+			return "", nil, false, httpx.NewCodedError(http.StatusBadRequest, "INVALID_INPUT", "space_id or space_slug is required")
+		}
+		if pErr := httpx.CheckSpacePermission(ctx, h.Auth, resolved, auth.PermRead); pErr != nil {
+			return "", nil, false, pErr
+		}
+		return resolved, nil, false, nil
+	}
+
+	spaces, lErr := httpx.ListAccessibleSpaces(ctx, h.Auth, h.Store, auth.PermRead)
+	if lErr != nil {
+		return "", nil, false, lErr
+	}
+	allowed := make([]string, 0, len(spaces))
+	for _, sp := range spaces {
+		if id := strings.TrimSpace(sp.ID); id != "" {
+			allowed = append(allowed, id)
+		}
+	}
+	if len(allowed) == 0 {
+		return "", nil, true, nil
+	}
+	return "", allowed, false, nil
+}
+
+func (h *Handler) resolveSpaceIDForWrite(ctx context.Context, rawSpaceID, rawSpaceSlug string) (string, error) {
+	rawSpaceID = strings.TrimSpace(rawSpaceID)
+	rawSpaceSlug = strings.TrimSpace(rawSpaceSlug)
+	if rawSpaceID == "" && rawSpaceSlug == "" {
+		return "", httpx.NewCodedError(http.StatusBadRequest, "INVALID_INPUT", "space_id or space_slug is required")
+	}
+	if rawSpaceID != "" {
+		if _, parseErr := uuid.Parse(rawSpaceID); parseErr != nil {
+			return "", httpx.NewCodedError(http.StatusBadRequest, "INVALID_INPUT", "invalid space_id")
+		}
+	}
+	spaceID, err := httpx.ResolveSpaceID(ctx, h.Store, rawSpaceID, rawSpaceSlug)
+	if err != nil {
+		return "", httpx.MapErr(err)
+	}
+	if spaceID == "" {
+		return "", httpx.NewCodedError(http.StatusBadRequest, "INVALID_INPUT", "space_id or space_slug is required")
+	}
+	if err := httpx.CheckSpacePermission(ctx, h.Auth, spaceID, auth.PermWrite); err != nil {
+		return "", err
+	}
+	return spaceID, nil
+}
+
 // RegisterHuma mounts all Enterprise Data Connectors routes onto the Huma v2 OpenAPI router.
 func (h *Handler) RegisterHuma(api huma.API) {
 	huma.Register(api, huma.Operation{
 		OperationID: "list-connector-sources",
 		Method:      http.MethodGet,
 		Path:        "/api/v1/connectors/sources",
-		Summary:     "List enterprise data connector sources in a space",
+		Summary:     "List enterprise data connector sources in a space or across all accessible spaces",
 		Tags:        []string{"Connectors"},
 	}, func(ctx context.Context, in *ListSourcesInput) (*ListSourcesOutput, error) {
 		if h.Connectors == nil {
@@ -228,14 +291,21 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			out.Body.Items = []modconnectors.ConnectorSource{}
 			return out, nil
 		}
-		spaceID, err := httpx.ResolveSpaceID(ctx, h.Store, in.SpaceID, in.SpaceSlug)
+		spaceID, spaceIDs, empty, err := h.resolveSpaceFilterForRead(ctx, in.SpaceID, in.SpaceSlug)
 		if err != nil {
 			return nil, err
 		}
-		if err := httpx.CheckSpacePermission(ctx, h.Auth, spaceID, auth.PermRead); err != nil {
-			return nil, err
+		if empty {
+			out := &ListSourcesOutput{}
+			out.Body.Items = []modconnectors.ConnectorSource{}
+			return out, nil
 		}
-		items, err := h.Connectors.ListSources(ctx, httpx.CurrentOrgID(ctx), spaceID)
+		var items []modconnectors.ConnectorSource
+		if spaceID != "" {
+			items, err = h.Connectors.ListSources(ctx, httpx.CurrentOrgID(ctx), spaceID)
+		} else {
+			items, err = h.Connectors.ListSourcesBySpaces(ctx, httpx.CurrentOrgID(ctx), spaceIDs)
+		}
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -258,11 +328,8 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if h.Connectors == nil {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "connectors module unavailable")
 		}
-		spaceID, err := httpx.ResolveSpaceID(ctx, h.Store, in.Body.SpaceID, in.Body.SpaceSlug)
+		spaceID, err := h.resolveSpaceIDForWrite(ctx, in.Body.SpaceID, in.Body.SpaceSlug)
 		if err != nil {
-			return nil, err
-		}
-		if err := httpx.CheckSpacePermission(ctx, h.Auth, spaceID, auth.PermWrite); err != nil {
 			return nil, err
 		}
 		src, err := h.Connectors.CreateSource(ctx, modconnectors.CreateSourceInput{
@@ -480,7 +547,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		OperationID: "query-connector-projections",
 		Method:      http.MethodGet,
 		Path:        "/api/v1/connectors/projections",
-		Summary:     "Query materialized external projection rows across connectors in a space",
+		Summary:     "Query materialized external projection rows across connectors in a space or across all accessible spaces",
 		Tags:        []string{"Connectors"},
 	}, func(ctx context.Context, in *QueryProjectionsInput) (*ProjectionsOutput, error) {
 		if h.Connectors == nil {
@@ -488,14 +555,16 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			out.Body.Items = []extsdk.ProjectionRow{}
 			return out, nil
 		}
-		spaceID, err := httpx.ResolveSpaceID(ctx, h.Store, in.SpaceID, in.SpaceSlug)
+		spaceID, spaceIDs, empty, err := h.resolveSpaceFilterForRead(ctx, in.SpaceID, in.SpaceSlug)
 		if err != nil {
 			return nil, err
 		}
-		if err := httpx.CheckSpacePermission(ctx, h.Auth, spaceID, auth.PermRead); err != nil {
-			return nil, err
+		if empty {
+			out := &ProjectionsOutput{}
+			out.Body.Items = []extsdk.ProjectionRow{}
+			return out, nil
 		}
-		items, total, err := h.Connectors.QueryProjections(ctx, extsdk.ProjectionQueryFilter{
+		filter := extsdk.ProjectionQueryFilter{
 			OrgID:          httpx.CurrentOrgID(ctx),
 			SpaceID:        spaceID,
 			ConnectorID:    in.ConnectorID,
@@ -505,7 +574,16 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			IncludeDeleted: in.IncludeDeleted,
 			Limit:          in.Limit,
 			Offset:         in.Offset,
-		})
+		}
+		var (
+			items []extsdk.ProjectionRow
+			total int64
+		)
+		if spaceID != "" {
+			items, total, err = h.Connectors.QueryProjections(ctx, filter)
+		} else {
+			items, total, err = h.Connectors.QueryProjectionsInSpaces(ctx, filter, spaceIDs)
+		}
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -519,7 +597,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		OperationID: "list-connector-writebacks",
 		Method:      http.MethodGet,
 		Path:        "/api/v1/connectors/writebacks",
-		Summary:     "Inspect transactional HITL-approved writeback outbox items in a space",
+		Summary:     "Inspect transactional HITL-approved writeback outbox items in a space or across all accessible spaces",
 		Tags:        []string{"Connectors"},
 	}, func(ctx context.Context, in *ListWritebacksInput) (*ListWritebacksOutput, error) {
 		if h.Connectors == nil {
@@ -527,16 +605,19 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			out.Body.Items = []extsdk.WritebackOutboxItem{}
 			return out, nil
 		}
-		spaceID, err := httpx.ResolveSpaceID(ctx, h.Store, in.SpaceID, in.SpaceSlug)
+		spaceID, spaceIDs, empty, err := h.resolveSpaceFilterForRead(ctx, in.SpaceID, in.SpaceSlug)
 		if err != nil {
 			return nil, err
 		}
-		if err := httpx.CheckSpacePermission(ctx, h.Auth, spaceID, auth.PermRead); err != nil {
-			return nil, err
+		if empty {
+			out := &ListWritebacksOutput{}
+			out.Body.Items = []extsdk.WritebackOutboxItem{}
+			return out, nil
 		}
 		items, err := h.Connectors.ListWritebacks(ctx, modconnectors.WritebackListFilter{
 			OrgID:       httpx.CurrentOrgID(ctx),
 			SpaceID:     spaceID,
+			SpaceIDs:    spaceIDs,
 			ConnectorID: in.ConnectorID,
 			Status:      strings.TrimSpace(in.Status),
 			Limit:       in.Limit,
@@ -564,11 +645,8 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if h.Connectors == nil {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "connectors module unavailable")
 		}
-		spaceID, err := httpx.ResolveSpaceID(ctx, h.Store, in.Body.SpaceID, in.Body.SpaceSlug)
+		spaceID, err := h.resolveSpaceIDForWrite(ctx, in.Body.SpaceID, in.Body.SpaceSlug)
 		if err != nil {
-			return nil, err
-		}
-		if err := httpx.CheckSpacePermission(ctx, h.Auth, spaceID, auth.PermWrite); err != nil {
 			return nil, err
 		}
 		item, err := h.Connectors.EnqueueWriteback(ctx, extsdk.WritebackEnqueueInput{

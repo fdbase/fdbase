@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
@@ -463,6 +464,8 @@ func (h *Handler) handleImportOfflineBundle(w http.ResponseWriter, r *http.Reque
 	})
 }
 
+const defaultUpgradeSSEHeartbeat = 20 * time.Second
+
 func (h *Handler) handleUpgradeEventsSSE(w http.ResponseWriter, r *http.Request) {
 	if _, err := httpx.RequireAdminOrOwner(r.Context(), h.Auth); err != nil {
 		httpx.WriteHumaOrPlainErr(w, err)
@@ -493,28 +496,78 @@ func (h *Handler) handleUpgradeEventsSSE(w http.ResponseWriter, r *http.Request)
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
+	// Emit immediate ready comment so clients and reverse proxies know the stream is established.
+	if _, err := fmt.Fprint(w, ": connected\n\n"); err != nil {
+		return
+	}
 	flusher.Flush()
 
+	ctx, cancel := context.WithCancel(r.Context())
 	eventsPath := h.Updates.EventsFilePath()
-	err := coreops.ReadUpgradeEvents(r.Context(), eventsPath, jobID, lastEventID, follow, func(ev coreops.UpgradeEvent) error {
-		raw, mErr := json.Marshal(ev)
-		if mErr != nil {
-			return mErr
-		}
-		if ev.ID != "" {
-			if _, wErr := fmt.Fprintf(w, "id: %s\n", ev.ID); wErr != nil {
-				return wErr
+	eventCh := make(chan coreops.UpgradeEvent, 16)
+	done := make(chan struct{})
+	var readErr error
+	go func() {
+		defer close(done)
+		defer close(eventCh)
+		readErr = coreops.ReadUpgradeEvents(ctx, eventsPath, jobID, lastEventID, follow, func(ev coreops.UpgradeEvent) error {
+			select {
+			case eventCh <- ev:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
 			}
+		})
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	heartbeat := h.UpgradeSSEHeartbeat
+	if heartbeat <= 0 {
+		heartbeat = defaultUpgradeSSEHeartbeat
+	}
+	var ticker *time.Ticker
+	var tickCh <-chan time.Time
+	if follow {
+		ticker = time.NewTicker(heartbeat)
+		defer ticker.Stop()
+		tickCh = ticker.C
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tickCh:
+			if _, wErr := fmt.Fprint(w, ": keepalive\n\n"); wErr != nil {
+				return
+			}
+			flusher.Flush()
+		case ev, open := <-eventCh:
+			if !open {
+				<-done
+				if readErr != nil && errors.Is(readErr, os.ErrNotExist) && !follow {
+					_, _ = fmt.Fprint(w, ": no upgrade events\n\n")
+					flusher.Flush()
+				}
+				return
+			}
+			raw, mErr := json.Marshal(ev)
+			if mErr != nil {
+				return
+			}
+			if ev.ID != "" {
+				if _, wErr := fmt.Fprintf(w, "id: %s\n", ev.ID); wErr != nil {
+					return
+				}
+			}
+			if _, wErr := fmt.Fprintf(w, "event: upgrade\ndata: %s\n\n", raw); wErr != nil {
+				return
+			}
+			flusher.Flush()
 		}
-		if _, wErr := fmt.Fprintf(w, "event: upgrade\ndata: %s\n\n", raw); wErr != nil {
-			return wErr
-		}
-		flusher.Flush()
-		return nil
-	})
-	if err != nil && errors.Is(err, os.ErrNotExist) && !follow {
-		_, _ = fmt.Fprint(w, ": no upgrade events\n\n")
-		flusher.Flush()
 	}
 }
 

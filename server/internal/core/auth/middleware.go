@@ -30,6 +30,13 @@ func PrincipalFromContext(ctx context.Context) (Principal, bool) {
 // SetSessionCookie writes the HttpOnly fdbase_session cookie with adaptive Secure flag
 // (true when served over TLS or behind a trusted proxy setting X-Forwarded-Proto: https; false for LAN HTTP).
 func SetSessionCookie(w http.ResponseWriter, r *http.Request, rawToken string, expiresAt time.Time, trustedProxies ...string) {
+	SetSessionCookieWithPublicURL(w, r, rawToken, expiresAt, "", trustedProxies...)
+}
+
+// SetSessionCookieWithPublicURL writes the HttpOnly fdbase_session cookie with adaptive Secure flag
+// (true when served over TLS, behind a trusted proxy setting X-Forwarded-Proto: https,
+// or when publicURL is configured with an https:// origin; false for plain HTTP local dev).
+func SetSessionCookieWithPublicURL(w http.ResponseWriter, r *http.Request, rawToken string, expiresAt time.Time, publicURL string, trustedProxies ...string) {
 	maxAge := int(time.Until(expiresAt).Seconds())
 	if maxAge < 0 {
 		maxAge = 0
@@ -40,7 +47,7 @@ func SetSessionCookie(w http.ResponseWriter, r *http.Request, rawToken string, e
 		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
-		Secure:   IsRequestSecure(r, trustedProxies...),
+		Secure:   IsRequestSecureWithPublicURL(r, publicURL, trustedProxies...),
 		Expires:  expiresAt.UTC(),
 		MaxAge:   maxAge,
 	})
@@ -48,16 +55,28 @@ func SetSessionCookie(w http.ResponseWriter, r *http.Request, rawToken string, e
 
 // ClearSessionCookie expires the fdbase_session cookie on the client.
 func ClearSessionCookie(w http.ResponseWriter, r *http.Request, trustedProxies ...string) {
+	ClearSessionCookieWithPublicURL(w, r, "", trustedProxies...)
+}
+
+// ClearSessionCookieWithPublicURL expires the fdbase_session cookie on the client,
+// matching the Secure attribute derived from TLS, trusted reverse proxies, or an https:// publicURL.
+func ClearSessionCookieWithPublicURL(w http.ResponseWriter, r *http.Request, publicURL string, trustedProxies ...string) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     SessionCookieName,
 		Value:    "",
 		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
-		Secure:   IsRequestSecure(r, trustedProxies...),
+		Secure:   IsRequestSecureWithPublicURL(r, publicURL, trustedProxies...),
 		Expires:  time.Unix(0, 0).UTC(),
 		MaxAge:   -1,
 	})
+}
+
+// IsHTTPSPublicURL returns true when publicURL parses cleanly as a valid https:// origin.
+func IsHTTPSPublicURL(publicURL string) bool {
+	pub := parsePublicOrigin(publicURL)
+	return pub.valid && pub.scheme == "https"
 }
 
 // IsRequestSecure returns true when the request arrived over TLS or via a trusted reverse proxy
@@ -73,6 +92,20 @@ func IsRequestSecure(r *http.Request, trustedProxies ...string) bool {
 		return false
 	}
 	return isForwardedHTTPS(r)
+}
+
+// IsRequestSecureWithPublicURL returns true when r is directly TLS, arrived via a trusted reverse
+// proxy setting X-Forwarded-Proto: https, or the deployment's canonical FDBASE_PUBLIC_URL is https://.
+// When publicURL is empty or http:// (such as http://localhost:8080), untrusted X-Forwarded-Proto
+// headers remain ignored.
+func IsRequestSecureWithPublicURL(r *http.Request, publicURL string, trustedProxies ...string) bool {
+	if r == nil {
+		return false
+	}
+	if IsRequestSecure(r, trustedProxies...) {
+		return true
+	}
+	return IsHTTPSPublicURL(publicURL)
 }
 
 func isForwardedHTTPS(r *http.Request) bool {

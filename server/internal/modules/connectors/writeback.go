@@ -240,6 +240,14 @@ func (s *Service) ListWritebacks(ctx context.Context, filter WritebackListFilter
 		conds = append(conds, fmt.Sprintf("o.space_id = $%d::uuid", pos))
 		args = append(args, spaceID)
 		pos++
+	} else if filter.SpaceIDs != nil {
+		cleanIDs := cleanUUIDSlice(filter.SpaceIDs)
+		if len(cleanIDs) == 0 {
+			return []extsdk.WritebackOutboxItem{}, nil
+		}
+		conds = append(conds, fmt.Sprintf("o.space_id = ANY($%d::uuid[])", pos))
+		args = append(args, cleanIDs)
+		pos++
 	}
 	if connID := strings.TrimSpace(filter.ConnectorID); connID != "" {
 		if _, err := uuid.Parse(connID); err != nil {

@@ -25174,6 +25174,9 @@
           "external_message_id": {
             "type": "string"
           },
+          "locale": {
+            "type": "string"
+          },
           "mentions": {
             "items": {
               "type": "string"
@@ -36031,18 +36034,22 @@
         "operationId": "query-connector-projections",
         "parameters": [
           {
+            "description": "Optional space ID filter; omit to query across all accessible spaces",
             "explode": false,
             "in": "query",
             "name": "space_id",
             "schema": {
+              "description": "Optional space ID filter; omit to query across all accessible spaces",
               "type": "string"
             }
           },
           {
+            "description": "Optional space slug filter; omit to query across all accessible spaces",
             "explode": false,
             "in": "query",
             "name": "space_slug",
             "schema": {
+              "description": "Optional space slug filter; omit to query across all accessible spaces",
               "type": "string"
             }
           },
@@ -36129,7 +36136,7 @@
             "description": "Error"
           }
         },
-        "summary": "Query materialized external projection rows across connectors in a space",
+        "summary": "Query materialized external projection rows across connectors in a space or across all accessible spaces",
         "tags": [
           "Connectors"
         ]
@@ -36140,18 +36147,22 @@
         "operationId": "list-connector-sources",
         "parameters": [
           {
+            "description": "Optional space ID filter; omit to list across all accessible spaces",
             "explode": false,
             "in": "query",
             "name": "space_id",
             "schema": {
+              "description": "Optional space ID filter; omit to list across all accessible spaces",
               "type": "string"
             }
           },
           {
+            "description": "Optional space slug filter; omit to list across all accessible spaces",
             "explode": false,
             "in": "query",
             "name": "space_slug",
             "schema": {
+              "description": "Optional space slug filter; omit to list across all accessible spaces",
               "type": "string"
             }
           }
@@ -36178,7 +36189,7 @@
             "description": "Error"
           }
         },
-        "summary": "List enterprise data connector sources in a space",
+        "summary": "List enterprise data connector sources in a space or across all accessible spaces",
         "tags": [
           "Connectors"
         ]
@@ -36544,18 +36555,22 @@
         "operationId": "list-connector-writebacks",
         "parameters": [
           {
+            "description": "Optional space ID filter; omit to list across all accessible spaces",
             "explode": false,
             "in": "query",
             "name": "space_id",
             "schema": {
+              "description": "Optional space ID filter; omit to list across all accessible spaces",
               "type": "string"
             }
           },
           {
+            "description": "Optional space slug filter; omit to list across all accessible spaces",
             "explode": false,
             "in": "query",
             "name": "space_slug",
             "schema": {
+              "description": "Optional space slug filter; omit to list across all accessible spaces",
               "type": "string"
             }
           },
@@ -36618,7 +36633,7 @@
             "description": "Error"
           }
         },
-        "summary": "Inspect transactional HITL-approved writeback outbox items in a space",
+        "summary": "Inspect transactional HITL-approved writeback outbox items in a space or across all accessible spaces",
         "tags": [
           "Connectors"
         ]

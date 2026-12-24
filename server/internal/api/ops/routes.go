@@ -64,8 +64,9 @@ type Handler struct {
 	Gateway       *gateway.Store
 	RunTokens     *gateway.RunTokenManager
 	OnAuthRevoked func(userID string)
-	ProbeChannels ChannelStatusProbe
-	ProbeASR      ASRStatusProbe
+	ProbeChannels       ChannelStatusProbe
+	ProbeASR            ASRStatusProbe
+	UpgradeSSEHeartbeat time.Duration
 }
 
 var _ httpx.RouteRegistrar = (*Handler)(nil)

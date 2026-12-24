@@ -2548,3 +2548,62 @@ func TestRouterM6CollabCloudAssetsDevStudioAnd55Tables_PG17(t *testing.T) {
 		t.Fatalf("expected 400 rejecting ELF binary inside .sqpkg.zip, got %d: %s", evilRec.Code, evilRec.Body.String())
 	}
 }
+
+func TestRouter_GlobalAPISecurityHeaders(t *testing.T) {
+	r, _ := server.NewRouter(server.ShellConfig{
+		Config: config.Config{DataDir: t.TempDir()},
+	})
+
+	// Register a synthetic /apps/demo/ route to verify sandboxed iframe preview framing exception.
+	r.Get("/apps/demo/", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("<html>sandbox</html>"))
+	})
+
+	for _, path := range []string{"/api/v1/health", "/api/v1/healthz", "/docs", "/openapi.json"} {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200", path, rec.Code)
+		}
+		if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+			t.Errorf("GET %s X-Content-Type-Options = %q, want nosniff", path, got)
+		}
+		if got := rec.Header().Get("X-Frame-Options"); got != "DENY" {
+			t.Errorf("GET %s X-Frame-Options = %q, want DENY", path, got)
+		}
+		if got := rec.Header().Get("Referrer-Policy"); got != "strict-origin-when-cross-origin" {
+			t.Errorf("GET %s Referrer-Policy = %q, want strict-origin-when-cross-origin", path, got)
+		}
+	}
+
+	// Authenticated-style /api/v1/auth/me (or 404 when auth registrar not mounted) still receives API security headers.
+	recMe := httptest.NewRecorder()
+	r.ServeHTTP(recMe, httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil))
+	if got := recMe.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Errorf("GET /api/v1/auth/me X-Content-Type-Options = %q, want nosniff", got)
+	}
+	if got := recMe.Header().Get("X-Frame-Options"); got != "DENY" {
+		t.Errorf("GET /api/v1/auth/me X-Frame-Options = %q, want DENY", got)
+	}
+	if got := recMe.Header().Get("Referrer-Policy"); got != "strict-origin-when-cross-origin" {
+		t.Errorf("GET /api/v1/auth/me Referrer-Policy = %q, want strict-origin-when-cross-origin", got)
+	}
+
+	// Sandboxed /apps/* route MUST NOT receive X-Frame-Options: DENY and preserves route-specific Referrer-Policy.
+	recApp := httptest.NewRecorder()
+	r.ServeHTTP(recApp, httptest.NewRequest(http.MethodGet, "/apps/demo/", nil))
+	if recApp.Code != http.StatusOK {
+		t.Fatalf("GET /apps/demo/ status = %d, want 200", recApp.Code)
+	}
+	if got := recApp.Header().Get("X-Frame-Options"); got != "" {
+		t.Errorf("GET /apps/demo/ X-Frame-Options = %q, want empty for iframe sandbox", got)
+	}
+	if got := recApp.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Errorf("GET /apps/demo/ X-Content-Type-Options = %q, want nosniff", got)
+	}
+	if got := recApp.Header().Get("Referrer-Policy"); got != "no-referrer" {
+		t.Errorf("GET /apps/demo/ Referrer-Policy = %q, want no-referrer", got)
+	}
+}
