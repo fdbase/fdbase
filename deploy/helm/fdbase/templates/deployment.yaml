@@ -44,7 +44,6 @@ spec:
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       terminationGracePeriodSeconds: 30
-      {{- if .Values.agentSupervisor.enabled }}
       initContainers:
         - name: init-dirs
           securityContext:
@@ -54,11 +53,51 @@ spec:
           command:
             - /bin/sh
             - -ec
-            - >
-              /usr/local/bin/fdbased --init-dirs --data-dir {{ .Values.config.dataDir | quote }} &&
-              mkdir -p /run/fdbase-agent/supervisor &&
-              chgrp {{ .Values.config.agentGid }} /run/fdbase-agent/supervisor &&
+            - |
+              DATA_DIR={{ .Values.config.dataDir | quote }}
+              AGENT_GID={{ .Values.config.agentGid | quote }}
+              /usr/local/bin/fdbased --init-dirs --data-dir "$DATA_DIR"
+              mkdir -p "$DATA_DIR/cache/updates"
+              chmod 0700 \
+                "$DATA_DIR/backups" \
+                "$DATA_DIR/blobs" \
+                "$DATA_DIR/meetings" \
+                "$DATA_DIR/agents" \
+                "$DATA_DIR/refinery" \
+                "$DATA_DIR/refinery/.cache" \
+                "$DATA_DIR/cache/assets" \
+                "$DATA_DIR/cache/blobs"
+              chmod 0750 \
+                "$DATA_DIR/cache" \
+                "$DATA_DIR/cache/updates" \
+                "$DATA_DIR/git" \
+                "$DATA_DIR/runtime" \
+                "$DATA_DIR/runtime/tokens" \
+                "$DATA_DIR/runtime/git" \
+                "$DATA_DIR/runtime/pids" \
+                "$DATA_DIR/shared-cache" \
+                "$DATA_DIR/skills" \
+                "$DATA_DIR/brand" \
+                "$DATA_DIR/apps"
+              chgrp "$AGENT_GID" \
+                "$DATA_DIR/spaces" \
+                "$DATA_DIR/sessions" \
+                "$DATA_DIR/runtime" \
+                "$DATA_DIR/runtime/sessions" \
+                "$DATA_DIR/runtime/supervisor" \
+                "$DATA_DIR/runtime/tokens" \
+                "$DATA_DIR/shared-cache" \
+                "$DATA_DIR/skills"
+              chmod 0770 \
+                "$DATA_DIR/spaces" \
+                "$DATA_DIR/sessions" \
+                "$DATA_DIR/runtime/sessions" \
+                "$DATA_DIR/runtime/supervisor"
+              {{- if .Values.agentSupervisor.enabled }}
+              mkdir -p /run/fdbase-agent/supervisor
+              chgrp "$AGENT_GID" /run/fdbase-agent/supervisor
               chmod 0770 /run/fdbase-agent/supervisor
+              {{- end }}
           env:
             - name: FDBASE_DATA_DIR
               value: {{ .Values.config.dataDir | quote }}
@@ -69,9 +108,10 @@ spec:
           volumeMounts:
             - name: data
               mountPath: {{ .Values.config.dataDir }}
+            {{- if .Values.agentSupervisor.enabled }}
             - name: agent-supervisor-run
               mountPath: /run/fdbase-agent
-      {{- end }}
+            {{- end }}
       containers:
         - name: fdbase
           securityContext:
@@ -162,9 +202,15 @@ spec:
                   key: {{ .Values.storage.s3.secretKeyKey | default "FDBASE_S3_SECRET_KEY" | quote }}
             {{- else if .Values.storage.rustfs.enabled }}
             - name: FDBASE_S3_ACCESS_KEY
-              value: {{ .Values.storage.rustfs.accessKey | default "fdbase_rustfs" | quote }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "fdbase.rustfsSecretName" . | quote }}
+                  key: {{ .Values.storage.rustfs.accessKeyKey | default "RUSTFS_ACCESS_KEY" | quote }}
             - name: FDBASE_S3_SECRET_KEY
-              value: {{ .Values.storage.rustfs.secretKey | quote }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "fdbase.rustfsSecretName" . | quote }}
+                  key: {{ .Values.storage.rustfs.secretKeyKey | default "RUSTFS_SECRET_KEY" | quote }}
             {{- end }}
             {{- end }}
             {{- if and .Values.ha.enabled .Values.ha.existingSecret }}

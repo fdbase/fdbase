@@ -1,6 +1,6 @@
 [Unit]
 Description=FDBase Agent Process Supervisor (UID 10002 Dual-UID Isolation)
-Documentation=https://github.com/realchendahuang/fdbase/tree/main/docs
+Documentation=https://github.com/fdbase/fdbase/tree/main/docs
 After=network-online.target
 Wants=network-online.target
 

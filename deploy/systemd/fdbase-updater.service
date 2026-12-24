@@ -1,6 +1,6 @@
 [Unit]
 Description=FDBase Privileged Updater Daemon (Ed25519 Verified A/B Atomic Switcher)
-Documentation=https://github.com/realchendahuang/fdbase/tree/main/docs
+Documentation=https://github.com/fdbase/fdbase/tree/main/docs
 Requires=fdbase-updater.socket
 After=network-online.target fdbase-updater.socket
 

@@ -16,7 +16,8 @@
 #   4. Execute `fdbased --migrate-only` in an ephemeral container with the new image
 #      before touching live serving containers.
 #   5. Atomically update env file & run `docker compose up -d --no-deps`
-#      (standalone `fdbase`, or node-by-node rolling `fdbase-a` -> `fdbase-b` with `--ha`).
+#      (standalone `fdbase` + `fdbase-agent-supervisor`, or node-by-node rolling
+#      `fdbase-a` + `fdbase-a-supervisor` -> `fdbase-b` + `fdbase-b-supervisor` with `--ha`).
 #   6. 60s `/api/v1/readyz` watchdog verifying HTTP 200, `version == target`,
 #      `migrating != true`, and `X-FDBase-Boot-Id` rotation.
 #   7. On any failure after cutover: automatically revert to previous image tag &
@@ -47,13 +48,13 @@ ENV_FILE=""
 HA_MODE=false
 DRY_RUN=false
 SKIP_BACKUP=false
-IMAGE_REPO="${FDBASE_IMAGE_REPO:-ghcr.io/realchendahuang/fdbase}"
+IMAGE_REPO="${FDBASE_IMAGE_REPO:-ghcr.io/fdbase/fdbase}"
 IMAGE_VARIANT=""
 EXPECTED_DIGEST="${FDBASE_IMAGE_DIGEST:-}"
 MANIFEST_FILE="${FDBASE_MANIFEST_FILE:-}"
 MANIFEST_SIG_FILE="${FDBASE_MANIFEST_SIG_FILE:-}"
 MANIFEST_URL="${FDBASE_MANIFEST_URL:-https://fdbase.com/releases/manifest.json}"
-MANIFEST_FALLBACK_URL="${FDBASE_MANIFEST_FALLBACK_URL:-https://github.com/realchendahuang/fdbase/releases/download/release-manifest/manifest.json}"
+MANIFEST_FALLBACK_URL="${FDBASE_MANIFEST_FALLBACK_URL:-https://github.com/fdbase/fdbase/releases/download/release-manifest/manifest.json}"
 ROOT_KEY_OVERRIDE="${FDBASE_ROOT_KEY:-}"
 VERIFY_MANIFEST_ONLY=false
 READYZ_URL="${FDBASE_READYZ_URL:-}"
@@ -267,7 +268,67 @@ build_compose_base_cmd() {
   fi
   if [[ "$HA_MODE" == "true" ]]; then
     COMPOSE_CMD+=(--profile ha)
+  elif grep -qE 'profiles:\s*\[.*"standalone".*\]' "$COMPOSE_FILE" 2>/dev/null; then
+    COMPOSE_CMD+=(--profile standalone)
   fi
+}
+
+supervisor_service_for() {
+  case "$1" in
+    fdbase) printf 'fdbase-agent-supervisor' ;;
+    fdbase-a) printf 'fdbase-a-supervisor' ;;
+    fdbase-b) printf 'fdbase-b-supervisor' ;;
+    *) printf '' ;;
+  esac
+}
+
+compose_has_service() {
+  local svc="$1"
+  [[ -n "$svc" ]] && grep -qE "^[[:space:]]+${svc}:" "$COMPOSE_FILE" 2>/dev/null
+}
+
+recreate_supervisor_for() {
+  local svc="$1"
+  local ver="$2"
+  local img="$3"
+  local sup_svc
+  sup_svc="$(supervisor_service_for "$svc")"
+  if ! compose_has_service "$sup_svc"; then
+    return 0
+  fi
+  log "Recreating paired agent supervisor ${sup_svc} -> ${img} (re-attaching to ${svc} netns)"
+  if [[ "$DRY_RUN" == "true" ]]; then
+    printf '[dry-run] FDBASE_VERSION=%s FDBASE_IMAGE=%s %s up -d --no-deps --force-recreate %s\n' \
+      "$ver" "$img" "${COMPOSE_CMD[*]}" "$sup_svc"
+    return 0
+  fi
+  FDBASE_VERSION="$ver" FDBASE_IMAGE="$img" \
+    "${COMPOSE_CMD[@]}" up -d --no-deps --force-recreate "$sup_svc"
+}
+
+poll_supervisor_for() {
+  local svc="$1"
+  local sup_svc
+  sup_svc="$(supervisor_service_for "$svc")"
+  if ! compose_has_service "$sup_svc"; then
+    return 0
+  fi
+  if [[ "$DRY_RUN" == "true" ]]; then
+    printf '[dry-run] watchdog: verify paired supervisor %s socket is active (timeout=%ss)\n' \
+      "$sup_svc" "$WATCHDOG_TIMEOUT"
+    return 0
+  fi
+  log "Watchdog verifying paired supervisor ${sup_svc} (timeout=${WATCHDOG_TIMEOUT}s)..."
+  local deadline=$(( $(date +%s) + WATCHDOG_TIMEOUT ))
+  while (( $(date +%s) <= deadline )); do
+    if "${COMPOSE_CMD[@]}" exec -T "$sup_svc" sh -c 'test -S "${FDBASE_AGENT_SUPERVISOR_SOCKET:-/data/runtime/supervisor/agent-supervisor.sock}"' >/dev/null 2>&1; then
+      log "Supervisor watchdog PASSED for ${sup_svc}"
+      return 0
+    fi
+    sleep 2
+  done
+  warn "Supervisor watchdog TIMEOUT (${WATCHDOG_TIMEOUT}s) for ${sup_svc}"
+  return 1
 }
 
 read_env_var() {
@@ -790,6 +851,12 @@ auto_rollback() {
   if [[ "$DRY_RUN" == "false" ]]; then
     warn "--- Recent logs from failed service (${failed_svc}) ---"
     "${COMPOSE_CMD[@]}" logs --tail=60 "$failed_svc" >&2 || true
+    local failed_sup
+    failed_sup="$(supervisor_service_for "$failed_svc")"
+    if compose_has_service "$failed_sup"; then
+      warn "--- Recent logs from paired supervisor (${failed_sup}) ---"
+      "${COMPOSE_CMD[@]}" logs --tail=30 "$failed_sup" >&2 || true
+    fi
   fi
 
   restore_env_file
@@ -806,8 +873,10 @@ auto_rollback() {
         FDBASE_VERSION="$PREV_VERSION" FDBASE_IMAGE="$PREV_IMAGE" \
           "${COMPOSE_CMD[@]}" up -d --no-deps "$svc" || true
       fi
+      recreate_supervisor_for "$svc" "$PREV_VERSION" "$PREV_IMAGE" || true
     done
     poll_readyz_service "${HA_SERVICES[0]}" "$prev_semver" "" || warn "Rollback health check did not reach 200 on ${HA_SERVICES[0]}"
+    poll_supervisor_for "${HA_SERVICES[0]}" || warn "Rollback supervisor check failed on ${HA_SERVICES[0]}"
   else
     if [[ "$DRY_RUN" == "true" ]]; then
       printf '[dry-run] FDBASE_VERSION=%s FDBASE_IMAGE=%s %s up -d --no-deps %s\n' \
@@ -816,7 +885,9 @@ auto_rollback() {
       FDBASE_VERSION="$PREV_VERSION" FDBASE_IMAGE="$PREV_IMAGE" \
         "${COMPOSE_CMD[@]}" up -d --no-deps "$STANDALONE_SERVICE" || true
     fi
+    recreate_supervisor_for "$STANDALONE_SERVICE" "$PREV_VERSION" "$PREV_IMAGE" || true
     poll_readyz_service "$STANDALONE_SERVICE" "$prev_semver" "" || warn "Rollback health check did not reach 200 on ${STANDALONE_SERVICE}"
+    poll_supervisor_for "$STANDALONE_SERVICE" || warn "Rollback supervisor check failed on ${STANDALONE_SERVICE}"
   fi
 
   warn "Automatic rollback finished. If database schema was incompatible, restore PG17 backup:"
@@ -830,7 +901,7 @@ deploy_and_verify() {
   atomic_update_env_file "$TARGET_TAG"
 
   if [[ "$HA_MODE" == "true" ]]; then
-    log "HA rolling mode enabled: upgrading nodes sequentially (${HA_SERVICES[*]})"
+    log "HA rolling mode enabled: upgrading nodes sequentially (${HA_SERVICES[*]}) with paired supervisors"
     for svc in "${HA_SERVICES[@]}"; do
       local prev_boot
       prev_boot="$(capture_boot_id "$svc")"
@@ -847,6 +918,12 @@ deploy_and_verify() {
       if ! poll_readyz_service "$svc" "$TARGET_SEMVER" "$prev_boot"; then
         auto_rollback "$svc"
       fi
+      if ! recreate_supervisor_for "$svc" "$TARGET_TAG" "$TARGET_IMAGE"; then
+        auto_rollback "$svc"
+      fi
+      if ! poll_supervisor_for "$svc"; then
+        auto_rollback "$svc"
+      fi
     done
   else
     local prev_boot
@@ -861,6 +938,12 @@ deploy_and_verify() {
       fi
     fi
     if ! poll_readyz_service "$STANDALONE_SERVICE" "$TARGET_SEMVER" "$prev_boot"; then
+      auto_rollback "$STANDALONE_SERVICE"
+    fi
+    if ! recreate_supervisor_for "$STANDALONE_SERVICE" "$TARGET_TAG" "$TARGET_IMAGE"; then
+      auto_rollback "$STANDALONE_SERVICE"
+    fi
+    if ! poll_supervisor_for "$STANDALONE_SERVICE"; then
       auto_rollback "$STANDALONE_SERVICE"
     fi
   fi

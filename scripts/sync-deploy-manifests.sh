@@ -70,7 +70,7 @@ if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", version):
 VERSION_RULES = [
     (
         "deploy/compose/docker-compose.prod.yml",
-        r"(ghcr\.io/realchendahuang/fdbase:\$\{FDBASE_VERSION:-)[^}]+(\})",
+        r"(ghcr\.io/fdbase/fdbase:\$\{FDBASE_VERSION:-)[^}]+(\})",
         rf"\g<1>{version}\g<2>",
         "prod compose default FDBASE_VERSION",
     ),
@@ -82,13 +82,13 @@ VERSION_RULES = [
     ),
     (
         "deploy/stores/1panel/docker-compose.yml",
-        r"(ghcr\.io/realchendahuang/fdbase:\$\{FDBASE_VERSION:-)[^}]+(\})",
+        r"(ghcr\.io/fdbase/fdbase:\$\{FDBASE_VERSION:-)[^}]+(\})",
         rf"\g<1>{version}\g<2>",
         "1Panel compose default FDBASE_VERSION",
     ),
     (
         "deploy/stores/casaos/docker-compose.yml",
-        r"(ghcr\.io/realchendahuang/fdbase:)(?:\$\{FDBASE_VERSION:-[^}]+\}|[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)",
+        r"(ghcr\.io/fdbase/fdbase:)(?:\$\{FDBASE_VERSION:-[^}]+\}|[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)",
         rf"\g<1>${{FDBASE_VERSION:-{version}}}",
         "CasaOS compose FDBASE_VERSION",
     ),
@@ -195,6 +195,7 @@ scan_files = [
     root / "Makefile",
     root / "docker-compose.yml",
     root / ".env.example",
+    root / "scripts" / "build-release-manifest.mjs",
 ]
 for directory in ("deploy", ".github/workflows"):
     d = root / directory
@@ -206,7 +207,8 @@ for directory in ("deploy", ".github/workflows"):
 forbidden_patterns = [
     (r"\bOTEL_EXPORTER_OTLP_ENDPOINT\b", "dead OTel env var"),
     (r"\botel-collector\b", "dead otel-collector sidecar"),
-    (r"ghcr\.io/realchendahuang/fdbase-refinery", "non-existent ghost refinery image"),
+    (r"ghcr\.io/realchendahuang\b", "stale ghcr.io/realchendahuang namespace (migrate to ghcr.io/fdbase)"),
+    (r"ghcr\.io/fdbase/fdbase-refinery", "non-existent ghost refinery image"),
     (r"\bFDBOX_[A-Z0-9_]+\b", "legacy FDBOX_* env prefix"),
     (r"\bSTELLQORE_[A-Z0-9_]+\b", "legacy STELLQORE_* env prefix"),
     (r"(?m)^(?:\s*(?:-\s+name:\s*)?DATABASE_URL(?:\s*[:=]|\s*$))", "redundant DATABASE_URL alias (use FDBASE_DATABASE_URL)"),
@@ -308,6 +310,29 @@ helm_values = (root / "deploy/helm/fdbase/values.yaml").read_text(encoding="utf-
 for tok in ("runAsUser: 10001", "agentUid: 10002", "/api/v1/healthz", "/api/v1/readyz", "refineryEngine:"):
     if tok not in helm_values:
         errors.append(f"deploy/helm/fdbase/values.yaml missing required token: {tok!r}")
+if re.search(r"(?m)^\s*fsGroup:\s*10001\b", helm_values):
+    errors.append("deploy/helm/fdbase/values.yaml must NOT set pod-level fsGroup: 10001 (leaks control-plane GID 10001 to UID 10002 agent-supervisor)")
+if "change_me_strong_rustfs_secret" in helm_values:
+    errors.append("deploy/helm/fdbase/values.yaml must NOT contain hardcoded plaintext RustFS secret")
+
+# 9b. App Store manifests must not hardcode weak RustFS default secrets
+for rel, weak_secret in (
+    ("deploy/stores/1panel/docker-compose.yml", "fdbase_rustfs_change_me"),
+    ("deploy/stores/casaos/docker-compose.yml", "fdbase_casaos_rustfs_change_me"),
+):
+    txt = (root / rel).read_text(encoding="utf-8")
+    if weak_secret in txt:
+        errors.append(f"{rel} must NOT hardcode weak RustFS secret {weak_secret!r}")
+
+# 9c. Helm NetworkPolicy template must exist and block cloud IMDS egress
+helm_netpol = root / "deploy/helm/fdbase/templates/networkpolicy.yaml"
+if not helm_netpol.is_file():
+    errors.append("Missing deploy/helm/fdbase/templates/networkpolicy.yaml (IMDS egress block)")
+else:
+    nptxt = helm_netpol.read_text(encoding="utf-8")
+    for tok in ("169.254.169.254/32", "fd00:ec2::254/128"):
+        if tok not in nptxt:
+            errors.append(f"deploy/helm/fdbase/templates/networkpolicy.yaml missing IMDS deny CIDR {tok!r}")
 
 # 10. Dual-UID agent-supervisor sidecar / systemd unit parity checks
 supervisor_unit = root / "deploy/systemd/fdbase-agent-supervisor.service"

@@ -35,31 +35,59 @@ jobs:
         with:
           node-version: 22
 
-      - name: Fetch existing manifest.json
+      - name: Fetch & Ed25519-verify existing manifest.json (anti-re-sign oracle)
         id: fetch
         run: |
           set -euo pipefail
           mkdir -p dist/prev
-          if curl -fsSL -H "Accept: application/json" "https://fdbase.com/releases/manifest.json" -o dist/prev/manifest.json 2>/dev/null; then
-            if python3 -c 'import json; d=json.load(open("dist/prev/manifest.json")); assert d.get("schema_version")==1' 2>/dev/null; then
-              echo "found=true" >> "${GITHUB_OUTPUT}"
-              echo "Loaded manifest from fdbase.com/releases/manifest.json"
-              exit 0
+
+          URLS=(
+            "https://fdbase.com/releases/manifest.json"
+            "https://github.com/${GITHUB_REPOSITORY}/releases/download/release-manifest/manifest.json"
+          )
+
+          NOT_FOUND_COUNT=0
+          for url in "${URLS[@]}"; do
+            rm -f dist/prev/manifest.json dist/prev/manifest.json.sig
+            http_code="$(curl -sSL -H "Accept: application/json" -w '%{http_code}' -o dist/prev/manifest.json "${url}" || echo "000")"
+            if [[ "${http_code}" == "404" ]]; then
+              rm -f dist/prev/manifest.json
+              NOT_FOUND_COUNT=$((NOT_FOUND_COUNT + 1))
+              echo "No prior manifest at ${url} (HTTP 404); checking next mirror..."
+              continue
             fi
-          fi
-          rm -f dist/prev/manifest.json
-          if curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/releases/download/release-manifest/manifest.json" -o dist/prev/manifest.json 2>/dev/null; then
+            if [[ "${http_code}" != "200" ]]; then
+              rm -f dist/prev/manifest.json
+              echo "::warning::Mirror ${url} returned HTTP ${http_code}; checking next mirror..."
+              continue
+            fi
+
+            # Fail-closed: verify detached Ed25519 signature BEFORE parsing or re-signing.
+            if ! curl -fsSL -H "Accept: application/json" "${url}.sig" -o dist/prev/manifest.json.sig; then
+              echo "ERROR: fetched ${url} (HTTP 200) but ${url}.sig was missing/unreachable (fail-closed against unsigned/tampered manifest)." >&2
+              exit 1
+            fi
+            node scripts/build-release-manifest.mjs verify \
+              --manifest dist/prev/manifest.json \
+              --sig dist/prev/manifest.json.sig
             echo "found=true" >> "${GITHUB_OUTPUT}"
-            echo "Loaded manifest from GitHub release-manifest tag"
+            echo "Verified existing Ed25519-signed manifest from ${url}"
+            exit 0
+          done
+
+          if (( NOT_FOUND_COUNT == ${#URLS[@]} )); then
+            echo "found=false" >> "${GITHUB_OUTPUT}"
+            echo "::notice::No published release manifest exists yet (all HTTP 404); skipping heartbeat until first release."
             exit 0
           fi
-          rm -f dist/prev/manifest.json
-          echo "found=false" >> "${GITHUB_OUTPUT}"
-          echo "::notice::No published release manifest exists yet; skipping heartbeat until first release."
+
+          echo "ERROR: could not fetch or verify existing manifest from any mirror (fail-closed)." >&2
+          exit 1
 
       - name: Renew expires_at (+ttl_days), increment seq & re-sign
         if: ${{ steps.fetch.outputs.found == 'true' }}
         env:
+          DRY_RUN: ${{ inputs.dry_run || false }}
           TTL_DAYS: ${{ inputs.ttl_days || '30' }}
           FDBASE_RELEASE_ED25519_KEY: ${{ secrets.FDBASE_RELEASE_ED25519_KEY }}
           FDBASE_RELEASE_ED25519_PUB: ${{ vars.FDBASE_RELEASE_ED25519_PUB || '' }}
@@ -67,17 +95,23 @@ jobs:
           FDBASE_RELEASE_KEY_CERT: ${{ vars.FDBASE_RELEASE_KEY_CERT || '' }}
         run: |
           set -euo pipefail
+          if [[ "${DRY_RUN}" != "true" && -z "${FDBASE_RELEASE_ED25519_KEY}" ]]; then
+            echo "ERROR: FDBASE_RELEASE_ED25519_KEY secret is required to publish renewed manifest (fail-closed)." >&2
+            exit 1
+          fi
           node scripts/build-release-manifest.mjs heartbeat \
             --existing dist/prev/manifest.json \
             --ttl-days "${TTL_DAYS}" \
             --key-id "${FDBASE_RELEASE_KEY_ID}" \
             --out-dir dist/manifest
 
-          VERIFY_ARGS=(--manifest dist/manifest/manifest.json --sig dist/manifest/manifest.json.sig)
-          if [[ -n "${FDBASE_RELEASE_ED25519_PUB}" ]]; then
-            VERIFY_ARGS+=(--public-key "${FDBASE_RELEASE_ED25519_PUB}")
+          if [[ "${DRY_RUN}" != "true" || -n "${FDBASE_RELEASE_ED25519_KEY}" ]]; then
+            VERIFY_ARGS=(--manifest dist/manifest/manifest.json --sig dist/manifest/manifest.json.sig)
+            if [[ -n "${FDBASE_RELEASE_ED25519_PUB}" ]]; then
+              VERIFY_ARGS+=(--public-key "${FDBASE_RELEASE_ED25519_PUB}")
+            fi
+            node scripts/build-release-manifest.mjs verify "${VERIFY_ARGS[@]}"
           fi
-          node scripts/build-release-manifest.mjs verify "${VERIFY_ARGS[@]}"
 
       - name: Upload renewed manifest artifact
         if: ${{ steps.fetch.outputs.found == 'true' }}
