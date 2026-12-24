@@ -64,6 +64,8 @@ func sliceKB() BuiltinSlice {
 				Store:                        st.Store,
 				EventBus:                     st.EventBus,
 				Admission:                    st.MemAdmission,
+				Approvals:                    st.ApprovalSvc,
+				Auth:                         st.AuthSvc,
 				SkipMigrate:                  true,
 				VFS:                          kbVFS,
 				Search:                       kbSearch,
@@ -78,7 +80,7 @@ func sliceKB() BuiltinSlice {
 						providers.RegisterKBDocResolverInScope(s, st.Store, st.AuthSvc, vfsSvc)
 					}
 					if searchSvc != nil {
-						s.RegisterSearchProvider(&providers.KBSearchProvider{KBSearch: searchSvc, Embedder: staticQueryEmb}, extruntime.WithSearchKinds("documents"), extruntime.WithSearchPriority(90))
+						s.RegisterSearchProvider(&providers.KBSearchProvider{KBSearch: searchSvc, VFS: vfsSvc, Embedder: staticQueryEmb}, extruntime.WithSearchKinds("documents"), extruntime.WithSearchPriority(90))
 						providers.RegisterMCPKBToolsInScope(s, providers.MCPBuiltinDeps{
 							Auth:     st.AuthSvc,
 							Store:    st.Store,

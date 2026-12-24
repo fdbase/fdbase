@@ -28,6 +28,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/xuri/excelize/v2"
 
+	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
+	coreauth "github.com/realchendahuang/fdbase/server/internal/core/auth"
 	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/platform/memory"
@@ -65,7 +67,11 @@ type VFSConfig struct {
 	// BlobStore optionally backs file payloads and version snapshots with a protocol-neutral
 	// object store (ADR-0001: S3/RustFS or LocalCASBlobStore). When nil, VFS uses local os.Root only.
 	BlobStore drivers.BlobStore
-	// Now optionally overrides wall-clock time (primarily for deterministic TTL/LRU testing).
+	// Approvals optionally wires L1 core/approvals for HITL kb:doc_publish / kb:doc_deprecate workflows.
+	Approvals *approvals.Service
+	// Auth optionally wires L1 core/auth for strict intersection ACL evaluation.
+	Auth *coreauth.Service
+	// Now optionally overrides wall-clock time (primarily for deterministic TTL/LRU/SLA testing).
 	Now func() time.Time
 }
 
@@ -85,6 +91,7 @@ type spaceRecord struct {
 	ID                string
 	OrgID             string
 	Slug              string
+	Kind              string
 	MountPath         string
 	StorageQuotaBytes *int64
 }
@@ -121,11 +128,17 @@ type VFSService struct {
 	cloudFetcherMu sync.RWMutex
 	cloudFetcher   CloudAssetFetcher
 	blobStore      drivers.BlobStore
-	blobColMu      sync.RWMutex
-	blobColChecked time.Time
-	hasBlobKeyCol  bool
-	assetCache     *AssetCache
-	nowFn          func() time.Time
+	blobColMu        sync.RWMutex
+	blobColChecked   time.Time
+	hasBlobKeyCol    bool
+	govTablesMu      sync.RWMutex
+	govTablesChecked time.Time
+	hasGovTables     bool
+	assetCache       *AssetCache
+	approvals        *approvals.Service
+	auth             *coreauth.Service
+	nowMu            sync.RWMutex
+	nowFn            func() time.Time
 }
 
 // NewVFSService constructs a production Space VFS service rooted at cfg.DataDir.
@@ -187,6 +200,8 @@ func NewVFSService(cfg VFSConfig) (*VFSService, error) {
 		cloudFetcher:  cfg.CloudFetcher,
 		blobStore:     cfg.BlobStore,
 		assetCache:    assetCache,
+		approvals:     cfg.Approvals,
+		auth:          cfg.Auth,
 		nowFn:         nowFn,
 	}, nil
 }
@@ -263,9 +278,45 @@ func (s *VFSService) BlobStore() drivers.BlobStore {
 	return s.blobStore
 }
 
+// SetApprovals attaches (or detaches when nil) the L1 HITL approvals service.
+func (s *VFSService) SetApprovals(svc *approvals.Service) {
+	if s == nil {
+		return
+	}
+	s.approvals = svc
+}
+
+// SetAuth attaches (or detaches when nil) the L1 auth service for intersection ACL checks.
+func (s *VFSService) SetAuth(svc *coreauth.Service) {
+	if s == nil {
+		return
+	}
+	s.auth = svc
+}
+
+// SetNow overrides the wall-clock provider (intended for deterministic SLA testing).
+func (s *VFSService) SetNow(fn func() time.Time) {
+	if s == nil {
+		return
+	}
+	s.nowMu.Lock()
+	if fn == nil {
+		s.nowFn = func() time.Time { return time.Now().UTC() }
+	} else {
+		s.nowFn = fn
+	}
+	s.nowMu.Unlock()
+}
+
 func (s *VFSService) now() time.Time {
-	if s != nil && s.nowFn != nil {
-		return s.nowFn().UTC()
+	if s == nil {
+		return time.Now().UTC()
+	}
+	s.nowMu.RLock()
+	fn := s.nowFn
+	s.nowMu.RUnlock()
+	if fn != nil {
+		return fn().UTC()
 	}
 	return time.Now().UTC()
 }
@@ -398,19 +449,19 @@ func (s *VFSService) lookupSpace(ctx context.Context, spaceSlug string) (spaceRe
 	var err error
 	if orgID := orgIDFromContext(ctx); orgID != "" {
 		err = s.pool.QueryRow(ctx, `
-			SELECT id::text, org_id::text, slug, COALESCE(mount_path, ''), storage_quota_bytes
+			SELECT id::text, org_id::text, slug, COALESCE(kind, ''), COALESCE(mount_path, ''), storage_quota_bytes
 			FROM spaces
 			WHERE org_id = $1::uuid AND slug = $2
 			LIMIT 1
-		`, orgID, spaceSlug).Scan(&rec.ID, &rec.OrgID, &rec.Slug, &rec.MountPath, &quota)
+		`, orgID, spaceSlug).Scan(&rec.ID, &rec.OrgID, &rec.Slug, &rec.Kind, &rec.MountPath, &quota)
 	} else {
 		err = s.pool.QueryRow(ctx, `
-			SELECT id::text, org_id::text, slug, COALESCE(mount_path, ''), storage_quota_bytes
+			SELECT id::text, org_id::text, slug, COALESCE(kind, ''), COALESCE(mount_path, ''), storage_quota_bytes
 			FROM spaces
 			WHERE slug = $1
 			ORDER BY (org_id = '00000000-0000-0000-0000-000000000010'::uuid) DESC, created_at ASC
 			LIMIT 1
-		`, spaceSlug).Scan(&rec.ID, &rec.OrgID, &rec.Slug, &rec.MountPath, &quota)
+		`, spaceSlug).Scan(&rec.ID, &rec.OrgID, &rec.Slug, &rec.Kind, &rec.MountPath, &quota)
 	}
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -433,11 +484,11 @@ func (s *VFSService) lookupSpaceByID(ctx context.Context, spaceID string) (space
 	var rec spaceRecord
 	var quota sql.NullInt64
 	err := s.pool.QueryRow(ctx, `
-		SELECT id::text, org_id::text, slug, COALESCE(mount_path, ''), storage_quota_bytes
+		SELECT id::text, org_id::text, slug, COALESCE(kind, ''), COALESCE(mount_path, ''), storage_quota_bytes
 		FROM spaces
 		WHERE id = $1::uuid
 		LIMIT 1
-	`, spaceID).Scan(&rec.ID, &rec.OrgID, &rec.Slug, &rec.MountPath, &quota)
+	`, spaceID).Scan(&rec.ID, &rec.OrgID, &rec.Slug, &rec.Kind, &rec.MountPath, &quota)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return spaceRecord{}, fmt.Errorf("%w: %s", ErrSpaceNotFound, spaceID)
@@ -811,11 +862,19 @@ func (s *VFSService) CompleteUpload(ctx context.Context, uploadID string, actorI
 		}
 	}
 
-	sf, err := s.recordFileUpsert(ctx, space, sess.RelPath, totalWritten, sess.MimeType, digest, blobKey, actorID, "chunked_upload")
+	sf, isNewFile, err := s.recordFileUpsert(ctx, space, sess.RelPath, totalWritten, sess.MimeType, digest, blobKey, actorID, "chunked_upload")
 	if err != nil {
 		return nil, err
 	}
 	sf.DiskWarning = wm.Warning || sess.DiskWarning
+
+	var ftsPreview []byte
+	if totalWritten <= MaxTextPreviewBytes {
+		if raw, _, rErr := s.ReadFile(ctx, space.Slug, sess.RelPath); rErr == nil {
+			ftsPreview = raw
+		}
+	}
+	s.syncGovernanceOnFileUpsert(ctx, space, sf, ftsPreview, actorID, isNewFile)
 
 	// Clean up upload staging directory and memory cache.
 	_ = uploadRoot.Close()
@@ -928,12 +987,13 @@ func (s *VFSService) WriteFileWithExpectedSHA256(ctx context.Context, spaceSlug,
 		}
 	}
 
-	sf, err := s.recordFileUpsert(ctx, space, cleanPath, sizeBytes, mimeType, digest, blobKey, actorID, "direct_write")
+	sf, isNewFile, err := s.recordFileUpsert(ctx, space, cleanPath, sizeBytes, mimeType, digest, blobKey, actorID, "direct_write")
 	if err != nil {
 		return nil, err
 	}
 	sf.DiskWarning = wm.Warning
 
+	s.syncGovernanceOnFileUpsert(ctx, space, sf, data, actorID, isNewFile)
 	var extractedURIs []string
 	if IsMarkdownFile(cleanPath, mimeType) {
 		extractedURIs = ExtractMarkdownLinks(string(data), space.Slug)
@@ -1092,6 +1152,32 @@ func (s *VFSService) ListFiles(ctx context.Context, spaceSlug, relDir string) ([
 		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
 	})
 	return out, nil
+}
+
+// ServeDownloadForView serves the published stable snapshot for read-only viewers when a published
+// version exists, falling back to ServeDownload for editors or unpublished files.
+func (s *VFSService) ServeDownloadForView(w http.ResponseWriter, r *http.Request, spaceSlug, relPath, effectivePerm string) error {
+	ctx := r.Context()
+	if raw, modTime, mimeType, ok, err := s.ReadPublishedSnapshotBytesIfNeeded(ctx, spaceSlug, relPath, effectivePerm); err != nil {
+		return err
+	} else if ok {
+		cleanPath, cErr := sanitizeRelPath(relPath, false)
+		if cErr != nil {
+			return cErr
+		}
+		baseName := path.Base(cleanPath)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Type", mimeType)
+		if isUnsafeInlineExtension(cleanPath) || isUnsafeInlineMime(mimeType) {
+			w.Header().Set("Content-Disposition", formatAttachmentDisposition(baseName))
+			w.Header().Set("Content-Security-Policy", "sandbox")
+		} else if r.URL != nil && r.URL.Query().Get("download") == "1" {
+			w.Header().Set("Content-Disposition", formatAttachmentDisposition(baseName))
+		}
+		http.ServeContent(w, r, baseName, modTime, bytes.NewReader(raw))
+		return nil
+	}
+	return s.ServeDownload(w, r, spaceSlug, relPath)
 }
 
 // ServeDownload streams a Space VFS file via os.Root with full HTTP Range support
@@ -1551,6 +1637,13 @@ func (s *VFSService) MoveFile(ctx context.Context, spaceSlug, fromPath, toPath, 
 		return nil, fmt.Errorf("kb: update space_files rel_path: %w", err)
 	}
 
+	if err := s.rewriteACLPoliciesForMoveTx(ctx, tx, space.ID, srcClean, dstClean, false); err != nil {
+		return nil, err
+	}
+	if err := s.rewriteFTSRelPathForMoveTx(ctx, tx, space.ID, srcClean, dstClean, false); err != nil {
+		return nil, err
+	}
+
 	handle, err := s.getSpaceHandleForSpace(space)
 	if err != nil {
 		return nil, err
@@ -1575,6 +1668,7 @@ func (s *VFSService) MoveFile(ctx context.Context, spaceSlug, fromPath, toPath, 
 		sourceURI := BuildFileSourceURI(space.Slug, sf.ID)
 		_ = ci.RewriteRelPath(ctx, space.ID, SourceProviderVFS, sourceURI, srcClean, dstClean)
 	}
+	_, _, _ = s.ReprojectACLForTarget(ctx, space, ACLTargetFile, dstClean)
 
 	s.publishFileEvent(ctx, "vfs.file.moved", space, sf, actorID)
 	s.publishEntryMovedEvent(ctx, space, &MoveEntryResult{
@@ -1683,6 +1777,51 @@ func (s *VFSService) RestoreFileVersion(ctx context.Context, spaceSlug, versionI
 	return s.WriteFile(ctx, spaceSlug, relPath, data, mimeType, actorID)
 }
 
+// PreviewSheetForView enforces dual-track snapshot isolation for Excel previews:
+// read-only callers (or explicit view="published") preview the published immutable snapshot
+// whenever published_version_no is set, never leaking unapproved working drafts.
+func (s *VFSService) PreviewSheetForView(ctx context.Context, spaceSlug, relPath, effectivePerm, requestedView, sheetName string, offset, limit int) (*SheetPreview, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	cleanPath, err := sanitizeRelPath(relPath, false)
+	if err != nil {
+		return nil, err
+	}
+	if !isExcelExtension(cleanPath) {
+		return nil, fmt.Errorf("%w: %s is not an xlsx workbook", ErrUnsupportedFormat, cleanPath)
+	}
+	wantPublished := strings.EqualFold(strings.TrimSpace(requestedView), "published") ||
+		aclPermRank(effectivePerm) == aclPermRank(ACLPermRead)
+	if wantPublished && s.pool != nil && s.hasGovernanceTables(ctx) {
+		space, sErr := s.lookupSpace(ctx, spaceSlug)
+		if sErr == nil {
+			sf, deletedOnly, mErr := s.lookupFileMeta(ctx, space, cleanPath)
+			if mErr == nil && !deletedOnly && sf != nil {
+				var pubVer sql.NullInt32
+				if gErr := s.pool.QueryRow(ctx, `
+					SELECT published_version_no
+					FROM kb_doc_governance
+					WHERE file_id = $1::uuid
+				`, sf.ID).Scan(&pubVer); gErr == nil && pubVer.Valid && pubVer.Int32 > 0 {
+					raw, vErr := s.ReadVersionBytes(ctx, space, sf.ID, sf.RelPath, int(pubVer.Int32))
+					if vErr == nil {
+						if s.admission != nil {
+							lease, aErr := s.admission.Acquire(ctx, memory.KindExcelize, 0)
+							if aErr != nil {
+								return nil, aErr
+							}
+							defer lease.Release()
+						}
+						return s.previewSheetFromReader(ctx, spaceSlug, cleanPath, sheetName, offset, limit, bytes.NewReader(raw))
+					}
+				}
+			}
+		}
+	}
+	return s.PreviewSheet(ctx, spaceSlug, cleanPath, sheetName, offset, limit)
+}
+
 // PreviewSheet streams an Excel workbook via os.Root + excelize/v2 Rows() (never GetRows())
 // with strict ZIP/XML bomb limits and RawCellValue=true, returning paginated JSON rows.
 func (s *VFSService) PreviewSheet(ctx context.Context, spaceSlug, relPath, sheetName string, offset, limit int) (*SheetPreview, error) {
@@ -1695,16 +1834,6 @@ func (s *VFSService) PreviewSheet(ctx context.Context, spaceSlug, relPath, sheet
 	}
 	if !isExcelExtension(cleanPath) {
 		return nil, fmt.Errorf("%w: %s is not an xlsx workbook", ErrUnsupportedFormat, cleanPath)
-	}
-
-	if offset < 0 {
-		offset = 0
-	}
-	if limit <= 0 {
-		limit = DefaultSheetPreviewLimit
-	}
-	if limit > MaxSheetPreviewLimit {
-		limit = MaxSheetPreviewLimit
 	}
 
 	if s.admission != nil {
@@ -1765,6 +1894,20 @@ func (s *VFSService) PreviewSheet(ctx context.Context, spaceSlug, relPath, sheet
 	} else {
 		defer f.Close()
 		workbookReader = f
+	}
+
+	return s.previewSheetFromReader(ctx, spaceSlug, cleanPath, sheetName, offset, limit, workbookReader)
+}
+
+func (s *VFSService) previewSheetFromReader(ctx context.Context, spaceSlug, cleanPath, sheetName string, offset, limit int, workbookReader io.Reader) (*SheetPreview, error) {
+	if offset < 0 {
+		offset = 0
+	}
+	if limit <= 0 {
+		limit = DefaultSheetPreviewLimit
+	}
+	if limit > MaxSheetPreviewLimit {
+		limit = MaxSheetPreviewLimit
 	}
 
 	wb, err := excelize.OpenReader(workbookReader, excelize.Options{
@@ -1865,20 +2008,23 @@ func (s *VFSService) PreviewSheet(ctx context.Context, spaceSlug, relPath, sheet
 	}, nil
 }
 
-func (s *VFSService) recordFileUpsert(ctx context.Context, space spaceRecord, relPath string, sizeBytes int64, mimeType, sha256Hex, blobKey, actorID, note string) (*SpaceFile, error) {
+func (s *VFSService) recordFileUpsert(ctx context.Context, space spaceRecord, relPath string, sizeBytes int64, mimeType, sha256Hex, blobKey, actorID, note string) (*SpaceFile, bool, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("kb: begin upsert tx: %w", err)
+		return nil, false, fmt.Errorf("kb: begin upsert tx: %w", err)
 	}
 	defer tx.Rollback(ctx)
 
 	actorArg := nullableUUID(actorID)
 
 	if err := ensureAncestorFoldersTx(ctx, tx, space.ID, relPath); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
-	sf, err := scanSpaceFileRow(tx.QueryRow(ctx, `
+	var isNewFile bool
+	var sf SpaceFile
+	var refinedAt, deletedAt sql.NullTime
+	err = tx.QueryRow(ctx, `
 		INSERT INTO space_files (
 			space_id, rel_path, size_bytes, mime_type, sha256,
 			updated_by, updated_at, refinery_tier, refinery_status
@@ -1897,11 +2043,28 @@ func (s *VFSService) recordFileUpsert(ctx context.Context, space spaceRecord, re
 			END
 		RETURNING id::text, space_id::text, rel_path, size_bytes, mime_type, COALESCE(sha256, ''),
 		          refinery_tier, refinery_status, COALESCE(refinery_cache_sha256, ''),
-		          refined_at, COALESCE(updated_by::text, ''), updated_at, created_at, deleted_at
-	`, space.ID, relPath, sizeBytes, mimeType, sha256Hex, actorArg), space.Slug)
+		          refined_at, COALESCE(updated_by::text, ''), updated_at, created_at, deleted_at,
+		          (xmax = 0) AS is_new
+	`, space.ID, relPath, sizeBytes, mimeType, sha256Hex, actorArg).Scan(
+		&sf.ID, &sf.SpaceID, &sf.RelPath, &sf.SizeBytes, &sf.MimeType, &sf.SHA256,
+		&sf.RefineryTier, &sf.RefineryStatus, &sf.RefineryCacheSHA256,
+		&refinedAt, &sf.UpdatedBy, &sf.UpdatedAt, &sf.CreatedAt, &deletedAt,
+		&isNewFile,
+	)
 	if err != nil {
-		return nil, fmt.Errorf("kb: upsert space_files: %w", err)
+		return nil, false, fmt.Errorf("kb: upsert space_files: %w", err)
 	}
+	sf.SpaceSlug = space.Slug
+	if refinedAt.Valid {
+		t := refinedAt.Time.UTC()
+		sf.RefinedAt = &t
+	}
+	if deletedAt.Valid {
+		t := deletedAt.Time.UTC()
+		sf.DeletedAt = &t
+	}
+	sf.UpdatedAt = sf.UpdatedAt.UTC()
+	sf.CreatedAt = sf.CreatedAt.UTC()
 
 	var versionNo int
 	err = tx.QueryRow(ctx, `
@@ -1916,16 +2079,16 @@ func (s *VFSService) recordFileUpsert(ctx context.Context, space spaceRecord, re
 		RETURNING version_no
 	`, sf.ID, sha256Hex, sizeBytes, note, actorArg).Scan(&versionNo)
 	if err != nil {
-		return nil, fmt.Errorf("kb: insert space_file_versions: %w", err)
+		return nil, false, fmt.Errorf("kb: insert space_file_versions: %w", err)
 	}
 	sf.VersionNo = versionNo
 
 	if strings.TrimSpace(blobKey) != "" && s.hasBlobKeyColumn(ctx) {
 		if _, bkErr := tx.Exec(ctx, `UPDATE space_files SET blob_key = $2 WHERE id = $1::uuid`, sf.ID, blobKey); bkErr != nil {
-			return nil, fmt.Errorf("kb: update space_files blob_key: %w", bkErr)
+			return nil, false, fmt.Errorf("kb: update space_files blob_key: %w", bkErr)
 		}
 		if _, vkErr := tx.Exec(ctx, `UPDATE space_file_versions SET blob_key = $3 WHERE file_id = $1::uuid AND version_no = $2`, sf.ID, versionNo, blobKey); vkErr != nil {
-			return nil, fmt.Errorf("kb: update space_file_versions blob_key: %w", vkErr)
+			return nil, false, fmt.Errorf("kb: update space_file_versions blob_key: %w", vkErr)
 		}
 		sf.BlobKey = blobKey
 	}
@@ -1957,9 +2120,9 @@ func (s *VFSService) recordFileUpsert(ctx context.Context, space spaceRecord, re
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return nil, fmt.Errorf("kb: commit file upsert: %w", err)
+		return nil, false, fmt.Errorf("kb: commit file upsert: %w", err)
 	}
-	return sf, nil
+	return &sf, isNewFile, nil
 }
 
 func (s *VFSService) lookupFileMeta(ctx context.Context, space spaceRecord, relPath string) (active *SpaceFile, deletedOnly bool, err error) {

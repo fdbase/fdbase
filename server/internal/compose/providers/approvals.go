@@ -4,9 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
+	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
+	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
@@ -171,4 +175,58 @@ func ExtractApprovalSearchText(apv approvals.ApprovalRequest) (title, snippet, f
 	}
 	fullText = strings.Join(allVals, " ")
 	return title, snippet, fullText
+}
+
+// BindApprovalHooksBridge subscribes the Cordis ApprovalHookRegistry to Layer 1
+// approval.decided CloudEvents on bus, with LIFO cleanup bound to scope.
+func BindApprovalHooksBridge(
+	scope *extruntime.Scope,
+	bus drivers.EventBus,
+	approvalSvc *approvals.Service,
+	hooks *extruntime.ApprovalHookRegistry,
+) {
+	if scope == nil || bus == nil || approvalSvc == nil || hooks == nil {
+		return
+	}
+	sub, err := bus.Subscribe(approvals.EventApprovalDecided, func(evtCtx context.Context, evt drivers.Event) {
+		if hooks.Count() == 0 {
+			return
+		}
+		var data approvals.ApprovalEventData
+		if uErr := json.Unmarshal(evt.Data, &data); uErr != nil || data.ApprovalID == "" {
+			return
+		}
+		hookEvt := extsdk.ApprovalEvent{
+			ApprovalID: data.ApprovalID,
+			Kind:       data.Kind,
+			SpaceID:    data.SpaceID,
+			SubjectURI: evt.SubjectURI,
+			Status:     data.Status,
+			ActorID:    data.DecidedBy,
+		}
+		if data.DecidedAt != nil {
+			hookEvt.DecidedAt = *data.DecidedAt
+		} else {
+			hookEvt.DecidedAt = time.Now().UTC()
+		}
+		if apv, gErr := approvalSvc.Get(evtCtx, data.ApprovalID); gErr == nil {
+			hookEvt.Payload = apv.Payload
+			if len(apv.ContextSummary) > 0 {
+				var summary map[string]any
+				if json.Unmarshal(apv.ContextSummary, &summary) == nil {
+					if uri, ok := summary["subject_uri"].(string); ok && uri != "" {
+						hookEvt.SubjectURI = uri
+					}
+				}
+			}
+		}
+		if dErr := hooks.Dispatch(evtCtx, hookEvt); dErr != nil {
+			slog.Warn("approval hook dispatch failed", "approval_id", data.ApprovalID, "kind", data.Kind, "error", dErr)
+		}
+	})
+	if err != nil {
+		slog.Warn("failed to subscribe ApprovalHooks bridge", "error", err)
+		return
+	}
+	scope.Defer(func(context.Context) error { sub.Unsubscribe(); return nil })
 }

@@ -6,6 +6,7 @@ import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneTransitionPanel } from "@/components/ui/transition-panel";
 import type { KBReindexRequest } from "@/lib/api-kb";
+import type { ACLTargetKind } from "@/lib/api-kb-governance";
 import type { FdbNavigateHandler } from "@/lib/navigation";
 import {
   type ShellSlotEntry,
@@ -15,6 +16,7 @@ import {
 import { resolveLocalizedSlotTitle } from "@/shell/slot-helpers";
 import { hasToneIRPayload, validateToneIRProps } from "@/shell/tone-ir";
 import type { FileEntry, SpaceSummary } from "@/types";
+import { DocGovernanceHeader } from "./DocGovernanceHeader";
 import { parseSpaceCollabFileUri, type RightPanelMode } from "./spaces-view-helpers";
 import { type ActiveFilePreview, SpacesFilePreview } from "./SpacesFilePreview";
 import type { SaveConflictState } from "./useSpacesFilePreview";
@@ -30,6 +32,9 @@ const LazyL1ToneBlockView = lazy(() =>
 );
 const SpacesConnectorsTab = lazy(() =>
   import("./SpacesConnectorsTab").then((m) => ({ default: m.SpacesConnectorsTab })),
+);
+const DocAclDialog = lazy(() =>
+  import("./DocAclDialog").then((m) => ({ default: m.DocAclDialog })),
 );
 
 export interface SpaceRightPanelPayload {
@@ -198,6 +203,14 @@ export function SpacesRightCanvas({
   const safePluginIdx =
     pluginPanels.length > 0 ? Math.min(selectedPluginIdx, pluginPanels.length - 1) : 0;
   const activePluginPanel = pluginPanels[safePluginIdx];
+  const [aclTarget, setAclTarget] = useState<{ kind: ACLTargetKind; path: string } | null>(null);
+  const [govRefreshTick, setGovRefreshTick] = useState(0);
+  const activeRelPath =
+    !preview || preview.kind === "git-blob"
+      ? null
+      : preview.kind === "text"
+        ? preview.file.rel_path
+        : preview.entry.rel_path;
 
   return (
     <ToneTransitionPanel
@@ -294,6 +307,15 @@ export function SpacesRightCanvas({
         </div>
       ) : (
         <div className="space-y-4">
+          {activeRelPath && (
+            <DocGovernanceHeader
+              key={`${space.slug}:${activeRelPath}:${govRefreshTick}`}
+              spaceSlug={space.slug}
+              relPath={activeRelPath}
+              isZh={isZh}
+              onOpenAcl={(kind, targetPath) => setAclTarget({ kind, path: targetPath })}
+            />
+          )}
           <SpacesFilePreview
             spaceSlug={space.slug}
             preview={preview}
@@ -382,6 +404,19 @@ export function SpacesRightCanvas({
               />
             </section>
           ) : null}
+          {aclTarget && (
+            <Suspense fallback={null}>
+              <DocAclDialog
+                open={true}
+                spaceSlug={space.slug}
+                targetKind={aclTarget.kind}
+                targetPath={aclTarget.path}
+                isZh={isZh}
+                onClose={() => setAclTarget(null)}
+                onSaved={() => setGovRefreshTick((n) => n + 1)}
+              />
+            </Suspense>
+          )}
         </div>
       )}
     </ToneTransitionPanel>
