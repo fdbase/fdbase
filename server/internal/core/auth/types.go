@@ -364,13 +364,71 @@ type WebSessionTicketResult struct {
 
 // Principal represents the authenticated actor attached to a request context.
 type Principal struct {
-	User        User         `json:"user"`
-	Org         Organization `json:"org"`
-	AuthMethod  string       `json:"auth_method"`
-	SessionID   string       `json:"session_id,omitempty"`
-	TokenID     string       `json:"token_id,omitempty"`
-	TokenPrefix string       `json:"token_prefix,omitempty"`
-	Scopes      []string     `json:"scopes,omitempty"`
+	User        User           `json:"user"`
+	Org         Organization   `json:"org"`
+	AuthMethod  string         `json:"auth_method"`
+	SessionID   string         `json:"session_id,omitempty"`
+	TokenID     string         `json:"token_id,omitempty"`
+	TokenPrefix string         `json:"token_prefix,omitempty"`
+	Scopes      []string       `json:"scopes,omitempty"`
+	Attrs       map[string]any `json:"attrs,omitempty"`
+}
+
+// Attr returns the named ABAC attribute from the principal's attribute envelope.
+func (p Principal) Attr(key string) (any, bool) {
+	if len(p.Attrs) == 0 {
+		return nil, false
+	}
+	v, ok := p.Attrs[key]
+	return v, ok
+}
+
+// CloneAttrs returns a deep-copied map of the principal's ABAC attributes so downstream
+// policy evaluators cannot mutate the authenticated Principal in place.
+func (p Principal) CloneAttrs() map[string]any {
+	if len(p.Attrs) == 0 {
+		return nil
+	}
+	return cloneAttrMap(p.Attrs, 0)
+}
+
+func cloneAttrMap(src map[string]any, depth int) map[string]any {
+	if src == nil || depth > 8 {
+		return nil
+	}
+	out := make(map[string]any, len(src))
+	for k, v := range src {
+		out[k] = cloneAttrValue(v, depth+1)
+	}
+	return out
+}
+
+func cloneAttrValue(v any, depth int) any {
+	if depth > 8 {
+		return v
+	}
+	switch x := v.(type) {
+	case map[string]any:
+		return cloneAttrMap(x, depth)
+	case []string:
+		if x == nil {
+			return nil
+		}
+		cp := make([]string, len(x))
+		copy(cp, x)
+		return cp
+	case []any:
+		if x == nil {
+			return nil
+		}
+		cp := make([]any, len(x))
+		for i, item := range x {
+			cp[i] = cloneAttrValue(item, depth+1)
+		}
+		return cp
+	default:
+		return v
+	}
 }
 
 // IsDesktopToken reports whether this principal authenticated using a scoped fdb_dt_ Desktop Bearer Token.

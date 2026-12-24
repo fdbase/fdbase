@@ -378,6 +378,24 @@ func validateToneIRBindings(obj map[string]any) error {
 					}
 				}
 			}
+		case equalFoldASCII(k, "ontology_uri") || equalFoldASCII(k, "ontologyuri"):
+			s, ok := v.(string)
+			if !ok || (s != "" && !IsValidOntologyURI(s)) {
+				return fmt.Errorf("tone ir %s %v must use canonical ontology://<ns>/<object_type> URI", k, v)
+			}
+		case equalFoldASCII(k, "action_uri") || equalFoldASCII(k, "actionuri"):
+			s, ok := v.(string)
+			if !ok || (s != "" && !IsValidActionURI(s)) {
+				return fmt.Errorf("tone ir %s %v must use canonical action://<ns>/<action_type> URI", k, v)
+			}
+		case equalFoldASCII(k, "source") || equalFoldASCII(k, "data_source") || equalFoldASCII(k, "datasource"):
+			if s, ok := v.(string); ok && hasPrefixFoldASCII(s, 0, OntologyURIScheme) && !IsValidOntologyURI(s) {
+				return fmt.Errorf("tone ir %s %q must use canonical ontology://<ns>/<object_type> URI", k, s)
+			}
+		case equalFoldASCII(k, "target") || equalFoldASCII(k, "action_target") || equalFoldASCII(k, "actiontarget"):
+			if s, ok := v.(string); ok && hasPrefixFoldASCII(s, 0, ActionURIScheme) && !IsValidActionURI(s) {
+				return fmt.Errorf("tone ir %s %q must use canonical action://<ns>/<action_type> URI", k, s)
+			}
 		case equalFoldASCII(k, "columns") || equalFoldASCII(k, "metrics") || equalFoldASCII(k, "form_fields"):
 			if arr, ok := v.([]any); ok {
 				for _, item := range arr {
@@ -431,6 +449,9 @@ func classifyTonePropKey[T byteSeq](k T) int {
 		if equalFoldASCII(k, "charttype") {
 			return 3
 		}
+		if equalFoldASCII(k, "actionuri") {
+			return 5
+		}
 	case 10:
 		if equalFoldASCII(k, "field_keys") {
 			return 2
@@ -438,9 +459,19 @@ func classifyTonePropKey[T byteSeq](k T) int {
 		if equalFoldASCII(k, "chart_type") {
 			return 3
 		}
+		if equalFoldASCII(k, "action_uri") {
+			return 5
+		}
 	case 11:
 		if equalFoldASCII(k, "x_field_key") || equalFoldASCII(k, "y_field_key") {
 			return 1
+		}
+		if equalFoldASCII(k, "ontologyuri") {
+			return 4
+		}
+	case 12:
+		if equalFoldASCII(k, "ontology_uri") {
+			return 4
 		}
 	case 13:
 		if equalFoldASCII(k, "filter_fields") {
@@ -492,6 +523,18 @@ func validateToneIRPropsNested(path []tonePropPathSeg, v any, depth int) error {
 			case 3:
 				if s, ok := child.(string); ok && strings.TrimSpace(s) != "" && !IsValidToneChartType(s) {
 					return fmt.Errorf("tone ir props.%s unsupported chart_type %q", formatTonePropPath(nextPath), s)
+				}
+				continue
+			case 4:
+				s, ok := child.(string)
+				if !ok || !IsValidOntologyURI(s) {
+					return fmt.Errorf("tone ir props.%s %v must use canonical ontology://<ns>/<object_type> URI", formatTonePropPath(nextPath), child)
+				}
+				continue
+			case 5:
+				s, ok := child.(string)
+				if !ok || !IsValidActionURI(s) {
+					return fmt.Errorf("tone ir props.%s %v must use canonical action://<ns>/<action_type> URI", formatTonePropPath(nextPath), child)
 				}
 				continue
 			}
@@ -1023,6 +1066,60 @@ func (p *toneIRJSONParser) validateBindingsObj(isAction bool, jsonDepth int) err
 				})
 				return err
 			}
+		case equalFoldASCII(k, "ontology_uri") || equalFoldASCII(k, "ontologyuri"):
+			if p.peek() == '"' {
+				sv, err := p.readSafeString(false)
+				if err != nil {
+					return err
+				}
+				if len(sv) > 0 && !isValidOntologyURISeq(sv) {
+					recordErr(fmt.Errorf("tone ir %s %q must use canonical ontology://<ns>/<object_type> URI", string(k), string(sv)))
+				}
+				return nil
+			}
+			if err := p.checkValueNoXSS(jsonDepth + 1); err != nil {
+				return err
+			}
+			recordErr(fmt.Errorf("tone ir %s must use canonical ontology://<ns>/<object_type> URI", string(k)))
+			return nil
+		case equalFoldASCII(k, "action_uri") || equalFoldASCII(k, "actionuri"):
+			if p.peek() == '"' {
+				sv, err := p.readSafeString(false)
+				if err != nil {
+					return err
+				}
+				if len(sv) > 0 && !isValidActionURISeq(sv) {
+					recordErr(fmt.Errorf("tone ir %s %q must use canonical action://<ns>/<action_type> URI", string(k), string(sv)))
+				}
+				return nil
+			}
+			if err := p.checkValueNoXSS(jsonDepth + 1); err != nil {
+				return err
+			}
+			recordErr(fmt.Errorf("tone ir %s must use canonical action://<ns>/<action_type> URI", string(k)))
+			return nil
+		case equalFoldASCII(k, "source") || equalFoldASCII(k, "data_source") || equalFoldASCII(k, "datasource"):
+			if p.peek() == '"' {
+				sv, err := p.readSafeString(false)
+				if err != nil {
+					return err
+				}
+				if hasPrefixFoldASCII(sv, 0, OntologyURIScheme) && !isValidOntologyURISeq(sv) {
+					recordErr(fmt.Errorf("tone ir %s %q must use canonical ontology://<ns>/<object_type> URI", string(k), string(sv)))
+				}
+				return nil
+			}
+		case equalFoldASCII(k, "target") || equalFoldASCII(k, "action_target") || equalFoldASCII(k, "actiontarget"):
+			if p.peek() == '"' {
+				sv, err := p.readSafeString(false)
+				if err != nil {
+					return err
+				}
+				if hasPrefixFoldASCII(sv, 0, ActionURIScheme) && !isValidActionURISeq(sv) {
+					recordErr(fmt.Errorf("tone ir %s %q must use canonical action://<ns>/<action_type> URI", string(k), string(sv)))
+				}
+				return nil
+			}
 		case equalFoldASCII(k, "columns") || equalFoldASCII(k, "metrics") || equalFoldASCII(k, "form_fields"):
 			if p.peek() == '[' {
 				_, err := p.walkArray(jsonDepth+1, func(_ int) error {
@@ -1160,6 +1257,38 @@ func (p *toneIRJSONParser) validatePropsValue(propsDepth, jsonDepth int) error {
 					return nil
 				}
 				return p.checkValueNoXSS(jsonDepth + 1)
+			case 4:
+				if p.peek() == '"' {
+					sv, err := p.readSafeString(false)
+					if err != nil {
+						return err
+					}
+					if !isValidOntologyURISeq(sv) {
+						recordErr(fmt.Errorf("tone ir props.%s %q must use canonical ontology://<ns>/<object_type> URI", string(k), string(sv)))
+					}
+					return nil
+				}
+				if err := p.checkValueNoXSS(jsonDepth + 1); err != nil {
+					return err
+				}
+				recordErr(fmt.Errorf("tone ir props.%s must use canonical ontology://<ns>/<object_type> URI", string(k)))
+				return nil
+			case 5:
+				if p.peek() == '"' {
+					sv, err := p.readSafeString(false)
+					if err != nil {
+						return err
+					}
+					if !isValidActionURISeq(sv) {
+						recordErr(fmt.Errorf("tone ir props.%s %q must use canonical action://<ns>/<action_type> URI", string(k), string(sv)))
+					}
+					return nil
+				}
+				if err := p.checkValueNoXSS(jsonDepth + 1); err != nil {
+					return err
+				}
+				recordErr(fmt.Errorf("tone ir props.%s must use canonical action://<ns>/<action_type> URI", string(k)))
+				return nil
 			default:
 				if err := p.validatePropsValue(propsDepth+1, jsonDepth+1); err != nil {
 					if err == errToneIRFallbackUnmarshal {

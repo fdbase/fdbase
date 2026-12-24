@@ -35,9 +35,12 @@ const (
 	MethodToolCall        = "tool.call"
 	MethodResourceResolve = "resource.resolve"
 	MethodSearchQuery     = "search.query"
-	MethodEventDeliver    = "event.deliver"
-	MethodHTTPInvoke      = "http.invoke"
-	MethodRPCCancel       = "rpc.cancel"
+	MethodEventDeliver       = "event.deliver"
+	MethodHTTPInvoke         = "http.invoke"
+	MethodConnectorSyncBatch = "connector.sync_batch"
+	MethodConnectorWriteback = "connector.writeback"
+	MethodActionExecute      = "action.execute"
+	MethodRPCCancel          = "rpc.cancel"
 )
 
 // Backward-compatible channel.* and node.* namespace methods supported natively on wire v2.
@@ -76,6 +79,9 @@ func CanonicalPrimitives() []string {
 		MethodSearchQuery,
 		MethodEventDeliver,
 		MethodHTTPInvoke,
+		MethodConnectorSyncBatch,
+		MethodConnectorWriteback,
+		MethodActionExecute,
 		MethodRPCCancel,
 	}
 }
@@ -93,6 +99,9 @@ func IsSupportedMethod(method string) bool {
 		MethodSearchQuery,
 		MethodEventDeliver,
 		MethodHTTPInvoke,
+		MethodConnectorSyncBatch,
+		MethodConnectorWriteback,
+		MethodActionExecute,
 		MethodRPCCancel:
 		return true
 	}
@@ -320,6 +329,12 @@ func internWireString(b []byte) string {
 		return MethodEventDeliver
 	case MethodHTTPInvoke:
 		return MethodHTTPInvoke
+	case MethodConnectorSyncBatch:
+		return MethodConnectorSyncBatch
+	case MethodConnectorWriteback:
+		return MethodConnectorWriteback
+	case MethodActionExecute:
+		return MethodActionExecute
 	case MethodRPCCancel:
 		return MethodRPCCancel
 	default:
@@ -638,4 +653,21 @@ type HealthAckResult struct {
 type CancelParams struct {
 	ID     uint64 `json:"id"`
 	Reason string `json:"reason,omitempty"`
+}
+
+// ConnectorSyncBatchParams is the wire v2 RPC payload for `connector.sync_batch`.
+type ConnectorSyncBatchParams struct {
+	Principal extsdk.Principal        `json:"principal,omitempty"`
+	Request   extsdk.SyncBatchRequest `json:"request"`
+}
+
+// ConnectorWritebackParams is the wire v2 RPC payload for `connector.writeback`.
+type ConnectorWritebackParams struct {
+	Principal extsdk.Principal        `json:"principal,omitempty"`
+	Request   extsdk.WritebackRequest `json:"request"`
+}
+
+// ActionExecuteParams is the wire v2 RPC payload for `action.execute`.
+type ActionExecuteParams struct {
+	Request extsdk.ActionExecuteRequest `json:"request"`
 }

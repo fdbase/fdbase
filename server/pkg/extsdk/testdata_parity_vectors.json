@@ -104,6 +104,32 @@
     { "uri": "javascript:alert(1)", "valid": false },
     { "uri": "fdb://sales/vfs/file/ok?q=1", "valid": false }
   ],
+  "ontology_uri_cases": [
+    { "uri": "ontology://foreign_trade/order", "valid": true },
+    { "uri": "ontology://core_v2/customer_1", "valid": true },
+    { "uri": "ontology://a/b", "valid": true },
+    { "uri": "", "valid": false },
+    { "uri": "ontology://foreign_trade", "valid": false },
+    { "uri": "ontology://foreign_trade/order/extra", "valid": false },
+    { "uri": "ontology://Foreign_Trade/order", "valid": false },
+    { "uri": "ontology://foreign_trade/../secret", "valid": false },
+    { "uri": "ontology://foreign_trade/order?x=1", "valid": false },
+    { "uri": "ontology://foreign_trade/order#frag", "valid": false },
+    { "uri": "action://foreign_trade/order", "valid": false },
+    { "uri": "https://example.com/order", "valid": false }
+  ],
+  "action_uri_cases": [
+    { "uri": "action://foreign_trade/request_special_discount", "valid": true },
+    { "uri": "action://ops/approve_v2", "valid": true },
+    { "uri": "action://a/b", "valid": true },
+    { "uri": "", "valid": false },
+    { "uri": "action://foreign_trade", "valid": false },
+    { "uri": "action://foreign_trade/a/b", "valid": false },
+    { "uri": "action://foreign_trade/BadAction", "valid": false },
+    { "uri": "action://foreign_trade/..%2fadmin", "valid": false },
+    { "uri": "ontology://foreign_trade/request_special_discount", "valid": false },
+    { "uri": "javascript:alert(1)", "valid": false }
+  ],
   "tone_ir_cases": [
     {
       "name": "valid_property_drawer_and_diff_review",
@@ -202,6 +228,110 @@
       "name": "reject_xss_json_key",
       "doc": {
         "blocks": [{ "type": "MetricStrip", "<script>x()</script>": "ok" }]
+      },
+      "valid": false
+    },
+    {
+      "name": "valid_ontology_and_action_bindings",
+      "doc": {
+        "schema_version": "tone.blocks/v1",
+        "title": "Trade Operations Workshop",
+        "root": {
+          "id": "root-ont",
+          "type": "AppPage",
+          "children": [
+            {
+              "id": "grid-1",
+              "type": "DataGridBlock",
+              "binding": {
+                "ontology_uri": "ontology://foreign_trade/order",
+                "source": "ontology://foreign_trade/order",
+                "field_keys": ["fld_order_no", "fld_status"]
+              }
+            },
+            {
+              "id": "act-1",
+              "type": "ApprovalActionCard",
+              "action": {
+                "action_uri": "action://foreign_trade/request_special_discount",
+                "target": "action://foreign_trade/request_special_discount",
+                "context_fields": ["fld_discount_pct"]
+              },
+              "props": {
+                "nested": {
+                  "ontology_uri": "ontology://foreign_trade/customer",
+                  "action_uri": "action://foreign_trade/request_special_discount"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "valid": true
+    },
+    {
+      "name": "reject_invalid_ontology_uri_traversal",
+      "doc": {
+        "root": {
+          "id": "g1",
+          "type": "DataGridBlock",
+          "binding": { "ontology_uri": "ontology://foreign_trade/../secret" }
+        }
+      },
+      "valid": false
+    },
+    {
+      "name": "reject_invalid_ontology_uri_source_scheme",
+      "doc": {
+        "root": {
+          "id": "g1",
+          "type": "DataGridBlock",
+          "binding": { "source": "ONTOLOGY://Foreign/order" }
+        }
+      },
+      "valid": false
+    },
+    {
+      "name": "reject_invalid_action_uri_format",
+      "doc": {
+        "root": {
+          "id": "a1",
+          "type": "ApprovalActionCard",
+          "action": { "action_uri": "action://foreign_trade/a/b" }
+        }
+      },
+      "valid": false
+    },
+    {
+      "name": "reject_invalid_action_target_uri",
+      "doc": {
+        "root": {
+          "id": "a1",
+          "type": "RunAgentButton",
+          "action": { "target": "action://foreign_trade/Bad_Action" }
+        }
+      },
+      "valid": false
+    },
+    {
+      "name": "reject_nested_props_invalid_ontology_uri",
+      "doc": {
+        "root": {
+          "id": "g1",
+          "type": "DataGridBlock",
+          "props": { "nested": { "ontology_uri": "https://evil.example/order" } }
+        }
+      },
+      "valid": false
+    },
+    {
+      "name": "reject_nested_props_invalid_action_uri",
+      "doc": {
+        "root": {
+          "id": "a1",
+          "type": "ApprovalActionCard",
+          "props": { "cta": { "action_uri": "action://Bad_NS/act" } }
+        }
       },
       "valid": false
     }

@@ -17,6 +17,8 @@ import {
   STANDARD_TONE_BLOCK_TYPES,
   STANDARD_TONE_CHART_TYPES,
   isAllowedToneBlockType,
+  isValidActionUri,
+  isValidOntologyUri,
   isValidToneChartType,
   validateToneIRProps,
 } from "../shell/tone-ir.ts";
@@ -34,6 +36,8 @@ interface ParityVectorSuite {
   allowed_entry_origins: string[];
   entry_url_cases: Array<{ url: string; valid: boolean }>;
   fdb_uri_cases: Array<{ uri: string; valid: boolean }>;
+  ontology_uri_cases: Array<{ uri: string; valid: boolean }>;
+  action_uri_cases: Array<{ uri: string; valid: boolean }>;
   tone_ir_cases: Array<{ name: string; doc: Record<string, unknown>; valid: boolean }>;
 }
 
@@ -130,6 +134,23 @@ describe("Issue #36: 100% Go<->TS Protocol Parity (12 Slots, 14 Tone IR Blocks, 
         `navigate_uri window RPC for ${JSON.stringify(tc.uri)} accepted=${rpcRes.accepted}, want ${tc.valid}`,
       );
       assert.equal(winNavigated.length, tc.valid ? 1 : 0);
+    }
+  });
+
+  it("matches Go extsdk.ParseOntologyURI & ParseActionURI on every shared ontology/action URI vector", () => {
+    for (const tc of vectors.ontology_uri_cases) {
+      assert.equal(
+        isValidOntologyUri(tc.uri),
+        tc.valid,
+        `isValidOntologyUri(${JSON.stringify(tc.uri)}) want ${tc.valid}`,
+      );
+    }
+    for (const tc of vectors.action_uri_cases) {
+      assert.equal(
+        isValidActionUri(tc.uri),
+        tc.valid,
+        `isValidActionUri(${JSON.stringify(tc.uri)}) want ${tc.valid}`,
+      );
     }
   });
 
