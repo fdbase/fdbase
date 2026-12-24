@@ -1,3 +1,7 @@
+import { kbApi } from "../api/kb.ts";
+import { settingsApi } from "../api/settings.ts";
+import { apiOps } from "./api-ops.ts";
+import { apiWorkflowsStudio } from "./api-workflows-studio.ts";
 import { requestJSON, requestResponse } from "./http.ts";
 
 // --- Gateway Provider Test, Alias Probe, ASR Test & Usage ---
@@ -385,9 +389,7 @@ export const apiSettingsOps = {
   },
 
   getUsageSummaryExtended(days: number): Promise<UsageSummaryExtended> {
-    return requestJSON<UsageSummaryExtended>(
-      `/api/v1/gateway/usage/summary?days=${encodeURIComponent(String(days))}`,
-    );
+    return settingsApi.getGatewayUsageSummary(days) as Promise<UsageSummaryExtended>;
   },
 
   updateUserRole(
@@ -425,13 +427,10 @@ export const apiSettingsOps = {
   },
 
   deleteSpaceGrant(spaceSlug: string, subjectType: string, subjectId: string): Promise<void> {
-    const qs = new URLSearchParams({
-      subject_type: subjectType || "user",
-      subject_id: subjectId,
-    });
-    return requestJSON<void>(
-      `/api/v1/spaces/${encodeURIComponent(spaceSlug)}/grants?${qs.toString()}`,
-      { method: "DELETE" },
+    return kbApi.deleteSpaceGrant(
+      spaceSlug,
+      subjectId,
+      (subjectType || "user") as "user" | "department" | "org",
     );
   },
 
@@ -443,10 +442,8 @@ export const apiSettingsOps = {
   },
 
   async listAPITokenScopes(): Promise<APITokenScopeItem[]> {
-    const res = await requestJSON<{ items?: APITokenScopeItem[] }>(
-      "/api/v1/auth/api-tokens/scopes",
-    );
-    return Array.isArray(res?.items) ? res.items : [];
+    const res = await apiWorkflowsStudio.fetchApiTokenScopesRaw();
+    return Array.isArray(res?.items) ? (res.items as APITokenScopeItem[]) : [];
   },
 
   rotateAPIToken(
@@ -464,10 +461,18 @@ export const apiSettingsOps = {
     };
     raw_token: string;
   }> {
-    return requestJSON(`/api/v1/auth/api-tokens/${encodeURIComponent(tokenId)}/rotate`, {
-      method: "POST",
-      body: JSON.stringify(expiresInDays ? { expires_in_days: expiresInDays } : {}),
-    });
+    return apiWorkflowsStudio.rotateApiToken<{
+      token: {
+        id: string;
+        name: string;
+        token_prefix: string;
+        scopes?: string[];
+        created_at?: string;
+        expires_at?: string | null;
+        last_used_at?: string | null;
+      };
+      raw_token: string;
+    }>(tokenId, expiresInDays);
   },
 
   async listOpsJobsNormalized(params?: {
@@ -475,12 +480,7 @@ export const apiSettingsOps = {
     state?: string;
     limit?: number;
   }): Promise<NormalizedOpsJobsSnapshot> {
-    const qs = new URLSearchParams();
-    if (params?.queue) qs.set("queue", params.queue);
-    if (params?.state) qs.set("state", params.state);
-    if (params?.limit) qs.set("limit", String(params.limit));
-    const suffix = qs.toString() ? `?${qs.toString()}` : "";
-    const raw = await requestJSON<Record<string, unknown>>(`/api/v1/ops/jobs${suffix}`);
+    const raw = await apiOps.fetchOpsJobsRaw(params);
     const rawQueues =
       raw?.queues && typeof raw.queues === "object" ? (raw.queues as Record<string, unknown>) : {};
     const queues: Record<string, RawOpsQueueStats> = {};

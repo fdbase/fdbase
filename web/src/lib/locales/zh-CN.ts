@@ -1739,7 +1739,7 @@ export const zhCN = {
   "hub.projectContextBadge": "项目上下文",
   "palette.resolveLoading": "正在解析 fdb:// 资源…",
   "palette.resolveNotFound": "未找到对应资源",
-  "palette.resolveStats": "{{backlinks}} 反链 · {{comments}} 评论",
+  "palette.resolveStats": "{{backlinks}} 关联引用 · {{comments}} 评论",
 
   // Unified Intelligence Fabric — 29 Frozen Machine Error Codes
   "gateway.err.INVALID_BASE_URL": "接口地址格式无效，请检查协议与域名。",
@@ -2268,7 +2268,7 @@ export const zhCN = {
   "update.notes.breaking": "破坏性变更与升级注意",
   "update.notes.empty": "该版本暂未附带详细更新摘要，可前往发布页查看完整记录。",
   "update.notes.openRelease": "打开发布页",
-  "update.backup.title": "升级前 PG17 全量备份",
+  "update.backup.title": "升级前数据库全量备份",
   "update.backup.hint":
     "强制执行真实 pg_dump 全量导出并校验 SHA-256，绝不接受无数据行的逻辑元数据快照。",
   "update.backup.externalNotice":
@@ -2294,7 +2294,7 @@ export const zhCN = {
     "升级守护进程将先执行磁盘与数据库预检、触发全量备份与迁移，随后原子切换软链并重启服务（约 2–5 秒短断）。若看门狗检测失败将自动回滚。",
   "update.console.confirmRollbackTitle": "确认回滚至上一运行版本？",
   "update.console.confirmRollbackMsg":
-    "仅在当前数据库 Schema 向后兼容时可安全切回上一槽位。如已执行破坏性迁移，请先通过 PG17 全量备份恢复数据库。",
+    "仅在当前数据库结构向后兼容时可安全切回上一版本。如已执行不可逆迁移，请先通过数据库全量备份恢复。",
   "update.console.progressLabel": "实时升级进度",
   "update.console.reconnecting":
     "服务正在重启，正通过 Last-Event-ID 自动重连（第 {{attempt}} 次）…",

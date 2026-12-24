@@ -277,15 +277,28 @@ export const hubApi = {
     );
   },
 
+  requestSearchRaw<T = unknown>(params: {
+    q: string;
+    types?: string;
+    space?: string;
+    limit?: number;
+    signal?: AbortSignal;
+  }): Promise<T> {
+    const qs = new URLSearchParams();
+    qs.set("q", params.q);
+    if (params.types && params.types !== "all") qs.set("types", params.types);
+    if (params.space && params.space !== "all") qs.set("space", params.space);
+    if (typeof params.limit === "number" && params.limit > 0) qs.set("limit", String(params.limit));
+    return requestJSON<T>(
+      `/api/v1/search?${qs.toString()}`,
+      params.signal ? { signal: params.signal } : undefined,
+    );
+  },
+
   async globalSearch(
     query: string,
     opts?: { types?: string[]; limit?: number; signal?: AbortSignal },
   ): Promise<GlobalSearchResponse> {
-    const qs = new URLSearchParams();
-    qs.set("q", query);
-    if (opts?.types && opts.types.length > 0) qs.set("types", opts.types.join(","));
-    if (typeof opts?.limit === "number" && opts.limit > 0) qs.set("limit", String(opts.limit));
-
     type RawHit = Partial<GlobalSearchHit> & {
       source_uri?: string;
       source_kind?: string;
@@ -295,7 +308,7 @@ export const hubApi = {
       rel_path?: string;
     };
     type RawGroup = { type?: string; kind?: string; items?: RawHit[] };
-    const raw = await requestJSON<
+    const raw = await this.requestSearchRaw<
       | {
           query?: string;
           items?: RawHit[];
@@ -304,7 +317,12 @@ export const hubApi = {
           total?: number;
         }
       | RawHit[]
-    >(`/api/v1/search?${qs.toString()}`, opts?.signal ? { signal: opts.signal } : undefined);
+    >({
+      q: query,
+      types: opts?.types && opts.types.length > 0 ? opts.types.join(",") : undefined,
+      limit: opts?.limit,
+      signal: opts?.signal,
+    });
 
     const normalizeHit = (item: RawHit, fallbackType = "file"): GlobalSearchHit => ({
       id: item.id,

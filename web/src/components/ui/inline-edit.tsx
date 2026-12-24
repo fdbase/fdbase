@@ -5,6 +5,7 @@ import { Check, Pencil, X } from "lucide-react";
 import { AnimatePresence, m as motion } from "motion/react";
 import * as React from "react";
 import { toneCn } from "@/lib/tone-cn";
+import { classifyHumanError } from "@/lib/human-error";
 import { isToneZhLocale, type ToneLocale, triggerToneSound } from "@/lib/tone-format";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import {
@@ -103,6 +104,50 @@ const INLINE_EDIT_ICON_SIZE: Record<ToneInlineEditSize, number> = {
  * - Active state matches exact typography & padding metrics, with full CJK IME composition guards
  * - Supports single-line and multi-line editing, sync/async save, validation, and optional confirm/cancel buttons
  */
+const INLINE_ERROR_COPY: Readonly<Record<string, readonly [zh: string, en: string]>> = {
+  "humanError.unauthorized": [
+    "登录状态已失效，请重新登录后再试",
+    "Session expired. Please sign in again.",
+  ],
+  "humanError.forbidden": [
+    "当前账号无权执行此修改",
+    "You do not have permission to make this change.",
+  ],
+  "humanError.notFound": ["目标内容不存在或已被移除", "This item no longer exists."],
+  "humanError.conflict": [
+    "内容与现有记录冲突，请刷新后重试",
+    "Conflict detected. Please refresh and try again.",
+  ],
+  "humanError.code.versionConflict": [
+    "内容已被他人更新，请刷新后重试",
+    "Updated by someone else. Please refresh and try again.",
+  ],
+  "humanError.rateLimited": [
+    "操作过于频繁，请稍后重试",
+    "Too many requests. Please try again shortly.",
+  ],
+  "humanError.offline": [
+    "网络连接已断开，请检查网络后重试",
+    "You appear to be offline. Check your connection and retry.",
+  ],
+  "humanError.timeout": ["请求超时，请稍后重试", "Request timed out. Please try again."],
+  "humanError.serverBusy": [
+    "服务暂时繁忙，请稍后重试",
+    "Service is temporarily busy. Please try again shortly.",
+  ],
+  "humanError.validation.generic": [
+    "输入格式不符合要求，请检查后重试",
+    "Input format is invalid. Please review and try again.",
+  ],
+};
+
+function humanizeInlineEditError(err: unknown, isZh: boolean): string {
+  const classified = classifyHumanError(err);
+  const entry = INLINE_ERROR_COPY[classified.summaryKey];
+  if (entry) return isZh ? entry[0] : entry[1];
+  return isZh ? "保存失败，请重试" : "Failed to save";
+}
+
 export const ToneInlineEdit = React.forwardRef<HTMLDivElement, ToneInlineEditProps>(
   function ToneInlineEdit(
     {
@@ -284,13 +329,7 @@ export const ToneInlineEdit = React.forwardRef<HTMLDivElement, ToneInlineEditPro
           }
           focusTriggerLater();
         } catch (err) {
-          const msg =
-            err instanceof Error && err.message
-              ? err.message
-              : isZh
-                ? "保存失败，请重试"
-                : "Failed to save";
-          setErrorMessage(msg);
+          setErrorMessage(humanizeInlineEditError(err, isZh));
         } finally {
           setSaving(false);
         }

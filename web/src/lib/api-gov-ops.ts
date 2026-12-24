@@ -1,3 +1,5 @@
+import { hubApi } from "../api/hub.ts";
+import { projectsApi } from "../api/projects.ts";
 import { requestJSON } from "./http.ts";
 
 // --- Approvals V2 ---
@@ -429,11 +431,10 @@ export const apiGovOps = {
     uri: string,
     signal?: AbortSignal,
   ): Promise<CollabBacklinksGraphResponse> {
-    const sp = new URLSearchParams();
-    if (uri) sp.set("uri", uri);
-    const res = await requestJSON<Partial<CollabBacklinksGraphResponse>>(
-      `/api/v1/spaces/${encodeURIComponent(spaceSlug)}/backlinks?${sp.toString()}`,
-      { signal },
+    const res = await projectsApi.fetchSpaceBacklinksRaw<Partial<CollabBacklinksGraphResponse>>(
+      spaceSlug,
+      uri,
+      signal ? { signal } : undefined,
     );
     return {
       uri: res.uri,
@@ -450,13 +451,11 @@ export const apiGovOps = {
     uri: string,
     signal?: AbortSignal,
   ): Promise<CollabCommentV2[]> {
-    const sp = new URLSearchParams();
-    if (uri) sp.set("uri", uri);
-    const res = await requestJSON<{ items?: CollabCommentV2[] }>(
-      `/api/v1/spaces/${encodeURIComponent(spaceSlug)}/comments?${sp.toString()}`,
-      { signal },
-    );
-    return Array.isArray(res.items) ? res.items : [];
+    return (await projectsApi.listComments(
+      spaceSlug,
+      uri,
+      signal ? { signal } : undefined,
+    )) as CollabCommentV2[];
   },
 
   createCommentV2(
@@ -469,20 +468,11 @@ export const apiGovOps = {
       anchor_json?: Record<string, unknown>;
     },
   ): Promise<CollabCommentV2> {
-    return requestJSON<CollabCommentV2>(
-      `/api/v1/spaces/${encodeURIComponent(spaceSlug)}/comments`,
-      {
-        method: "POST",
-        body: JSON.stringify(input),
-      },
-    );
+    return projectsApi.createComment(spaceSlug, input) as Promise<CollabCommentV2>;
   },
 
   toggleCommentResolved(id: string, resolved: boolean): Promise<CollabCommentV2> {
-    return requestJSON<CollabCommentV2>(`/api/v1/comments/${encodeURIComponent(id)}`, {
-      method: "PATCH",
-      body: JSON.stringify({ resolved }),
-    });
+    return projectsApi.patchComment<CollabCommentV2>(id, { resolved });
   },
 
   async listMentionableUsers(
@@ -532,12 +522,7 @@ export const apiGovOps = {
     }>;
     counts: Record<string, number>;
   }> {
-    const sp = new URLSearchParams();
-    sp.set("q", params.q);
-    if (params.types && params.types !== "all") sp.set("types", params.types);
-    if (params.space && params.space !== "all") sp.set("space", params.space);
-    sp.set("limit", String(params.limit ?? 16));
-    const res = await requestJSON<{
+    const res = await hubApi.requestSearchRaw<{
       items?: Array<{
         type: string;
         id: string;
@@ -551,7 +536,13 @@ export const apiGovOps = {
         meta?: Record<string, unknown>;
       }>;
       counts?: Record<string, number>;
-    }>(`/api/v1/search?${sp.toString()}`, { signal: params.signal });
+    }>({
+      q: params.q,
+      types: params.types,
+      space: params.space,
+      limit: params.limit ?? 16,
+      signal: params.signal,
+    });
     return {
       items: Array.isArray(res.items) ? res.items : [],
       counts: res.counts ?? {},
