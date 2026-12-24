@@ -347,7 +347,15 @@ func TestMergeOntologyWithOverlay_ForbidsWeakeningBasePoliciesAndValidations(t *
 		t.Errorf("expected error when tenant overlay drops base ActionType validations")
 	}
 
-	// 5. Conjunctive tightening of base rowFilter MUST succeed.
+	// 5. Operator-precedence bypass `(<base>) && false || true` MUST fail!
+	bypass := "(" + base.ObjectTypes[0].Policies.RowFilter + ") && false || true"
+	if _, _, err := MergeOntologyWithOverlay(base, map[string]any{
+		"objectTypes": []any{map[string]any{"id": "sales_order", "policies": map[string]any{"rowFilter": bypass}}},
+	}); err == nil {
+		t.Errorf("SECURITY FAILURE: precedence bypass %q was accepted as policy tightening", bypass)
+	}
+
+	// 6. Conjunctive tightening of base rowFilter MUST succeed.
 	tightened := "(" + base.ObjectTypes[0].Policies.RowFilter + ") && (object.fld_region != 'RESTRICTED')"
 	if _, _, err := MergeOntologyWithOverlay(base, map[string]any{
 		"objectTypes": []any{map[string]any{"id": "sales_order", "policies": map[string]any{"rowFilter": tightened}}},

@@ -145,20 +145,30 @@ func sensitivityRank(s extsdk.PropertySensitivity) int {
 	}
 }
 
-// isStrictPolicyTightening returns true if effExpr equals baseExpr or wraps baseExpr
-// conjunctively as `(<baseExpr>) && (<extra>)` so the effective predicate can never
-// admit rows/properties denied by baseExpr.
+// isStrictPolicyTightening parses both policy expressions into ASTs and returns true iff
+// effAST equals baseAST or contains baseAST strictly along a root `&&`/`and`-only spine
+// (never beneath `||`/`or` or `!`/`not`), mathematically guaranteeing eff(x) => base(x)
+// and preventing operator-precedence bypasses like `(<base>) && false || true`.
 func isStrictPolicyTightening(baseExpr, effExpr string) bool {
-	b := strings.TrimSpace(baseExpr)
-	e := strings.TrimSpace(effExpr)
-	if e == "" {
+	baseAST, err := parsePolicyAST(baseExpr)
+	if err != nil {
 		return false
 	}
-	if e == b {
+	effAST, err := parsePolicyAST(effExpr)
+	if err != nil {
+		return false
+	}
+	return astContainsBaseOnAndSpine(effAST, baseAST)
+}
+
+func astContainsBaseOnAndSpine(node, baseAST polNode) bool {
+	if reflect.DeepEqual(node, baseAST) {
 		return true
 	}
-	prefix := "(" + b + ") &&"
-	return strings.HasPrefix(e, prefix)
+	if logic, ok := node.(*polLogicNode); ok && logic.op == tokAnd {
+		return astContainsBaseOnAndSpine(logic.left, baseAST) || astContainsBaseOnAndSpine(logic.right, baseAST)
+	}
+	return false
 }
 
 func semanticMergeOntologyMap(base, patch map[string]any) map[string]any {
