@@ -57,6 +57,18 @@ func (m *Module) Service() *Service {
 }
 
 // Manifest declares the canonical fdbase-extension.json v1.0 manifest for mod-projects.
+// Manifest returns the authoritative v1 extension manifest for mod-projects.
+func Manifest() extsdk.Manifest {
+	return *(&Module{}).Manifest()
+}
+
+// ManifestV2 returns the authoritative Cordis v2 manifest for mod-projects.
+func ManifestV2() extsdk.ManifestV2 {
+	v2 := *extsdk.FromManifestV1((&Module{}).Manifest())
+	v2.Provides = append(v2.Provides, "cap.projects")
+	return v2
+}
+
 func (m *Module) Manifest() *extsdk.Manifest {
 	return &extsdk.Manifest{
 		SchemaVersion: extsdk.SchemaVersionV1,

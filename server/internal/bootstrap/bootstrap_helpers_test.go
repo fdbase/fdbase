@@ -322,6 +322,14 @@ func TestRuntimeHelpersAndBootstrapWiringPG17(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = kbRef.Close() })
 
+	bag := NewServiceBag()
+	SetService(bag, CapConversationsService, convSvc)
+	SetService(bag, CapConversationsHub, convHub)
+	SetService(bag, CapRunnerRegistry, runnerReg)
+	SetService(bag, CapKBVFS, vfs)
+	SetService(bag, CapRefineryService, kbRef)
+	SetService(bag, CapTablesStore, tblStore)
+
 	st := &BuiltinBootstrapState{
 		Cfg:            config.Config{DataDir: tk.DataDir, Profile: "minimal"},
 		DBMgr:          dbMgr,
@@ -332,19 +340,14 @@ func TestRuntimeHelpersAndBootstrapWiringPG17(t *testing.T) {
 		Container:      tk.Container,
 		AuthSvc:        tk.Auth,
 		GWStore:        tk.GatewayStore,
-		ConvSvc:        convSvc,
-		ConvHub:        convHub,
-		RunnerRegistry: runnerReg,
 		ComputeSvc:     tk.Compute,
-		KBVFS:          vfs,
-		KBRefinery:     kbRef,
-		TablesStore:    tblStore,
 		ApprovalSvc:    tk.Approvals,
 		DualLedgerSvc:  tk.DualLedger,
 		GDPRSvc:        tk.GDPR,
 		AuditSvc:       tk.Audit,
 		JobPool:        jobPool,
 		MemAdmission:   memAdm,
+		Services:       bag,
 		RefineryActive: true,
 	}
 	ActivateCoreCapabilities(st)
@@ -386,13 +389,8 @@ func TestRuntimeHelpersAndBootstrapWiringPG17(t *testing.T) {
 		AuthSvc:         tk.Auth,
 		GWStore:         tk.GatewayStore,
 		RunTokens:       tk.RunTokens,
-		ConvSvc:         convSvc,
-		RunnerRegistry:  runnerReg,
 		ComputeSvc:      tk.Compute,
 		ComputeNodeHub:  tk.ComputeNodeHub,
-		KBVFS:           vfs,
-		KBRefinery:      kbRef,
-		TablesStore:     tblStore,
 		ApprovalSvc:     tk.Approvals,
 		ExtRegistry:     tk.ExtRegistry,
 		CordisContainer: tk.Container,
@@ -489,6 +487,15 @@ func TestEnterpriseProfile_AllBuiltinModulesActivateCleanlyInCordisPG17(t *testi
 	}
 	toolReg := aiwiring.BuildToolRegistry(aiDeps)
 
+	bag := NewServiceBag()
+	SetService(bag, CapConversationsService, convSvc)
+	SetService(bag, CapConversationsHub, convHub)
+	SetService(bag, CapKBVFS, vfs)
+	SetService(bag, CapRefineryService, kbRef)
+	SetService(bag, CapKBSearch, kbSearch)
+	SetService(bag, CapTablesStore, tblStore)
+	SetService(bag, CapDevLogHub, devstudio.NewLogHub(16))
+
 	st := &BuiltinBootstrapState{
 		Cfg:            cfg,
 		DBMgr:          dbMgr,
@@ -499,21 +506,15 @@ func TestEnterpriseProfile_AllBuiltinModulesActivateCleanlyInCordisPG17(t *testi
 		Container:      tk.Container,
 		AuthSvc:        tk.Auth,
 		GWStore:        tk.GatewayStore,
-		ConvSvc:        convSvc,
-		ConvHub:        convHub,
 		ComputeSvc:     tk.Compute,
-		KBVFS:          vfs,
-		KBRefinery:     kbRef,
-		KBSearch:       kbSearch,
-		TablesStore:    tblStore,
 		ApprovalSvc:    tk.Approvals,
 		DualLedgerSvc:  tk.DualLedger,
 		GDPRSvc:        tk.GDPR,
 		AuditSvc:       tk.Audit,
 		MemAdmission:   memAdm,
-		DevLogHub:      devstudio.NewLogHub(16),
 		AIDeps:         aiDeps,
 		ToolRegistry:   toolReg,
+		Services:       bag,
 		RAGEnabled:     true,
 		RefineryActive: true,
 	}

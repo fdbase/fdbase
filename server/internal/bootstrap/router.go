@@ -3,7 +3,6 @@ package bootstrap
 import (
 	"context"
 	"crypto/ed25519"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -14,30 +13,16 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	apiagentrooms "github.com/realchendahuang/fdbase/server/internal/api/agentrooms"
 	apiapprovals "github.com/realchendahuang/fdbase/server/internal/api/approvals"
 	apiauth "github.com/realchendahuang/fdbase/server/internal/api/auth"
-	apichannels "github.com/realchendahuang/fdbase/server/internal/api/channels"
-	apicloudassets "github.com/realchendahuang/fdbase/server/internal/api/cloudassets"
-	apicollab "github.com/realchendahuang/fdbase/server/internal/api/collab"
-	apiconv "github.com/realchendahuang/fdbase/server/internal/api/conversations"
-	apidevstudio "github.com/realchendahuang/fdbase/server/internal/api/devstudio"
 	apiext "github.com/realchendahuang/fdbase/server/internal/api/extensions"
 	apifabric "github.com/realchendahuang/fdbase/server/internal/api/fabric"
 	apigateway "github.com/realchendahuang/fdbase/server/internal/api/gateway"
-	apigitkb "github.com/realchendahuang/fdbase/server/internal/api/gitkb"
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
-	apikb "github.com/realchendahuang/fdbase/server/internal/api/kb"
 	apimcp "github.com/realchendahuang/fdbase/server/internal/api/mcp"
-	apimeetings "github.com/realchendahuang/fdbase/server/internal/api/meetings"
 	apiops "github.com/realchendahuang/fdbase/server/internal/api/ops"
-	apiprojects "github.com/realchendahuang/fdbase/server/internal/api/projects"
-	apirefinery "github.com/realchendahuang/fdbase/server/internal/api/refinery"
-	apisamples "github.com/realchendahuang/fdbase/server/internal/api/samples"
 	apisearch "github.com/realchendahuang/fdbase/server/internal/api/search"
 	apispaces "github.com/realchendahuang/fdbase/server/internal/api/spaces"
-	apitables "github.com/realchendahuang/fdbase/server/internal/api/tables"
-	apiworkflows "github.com/realchendahuang/fdbase/server/internal/api/workflows"
 	"github.com/realchendahuang/fdbase/server/internal/compose"
 	"github.com/realchendahuang/fdbase/server/internal/config"
 	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
@@ -51,19 +36,6 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
 	extwire "github.com/realchendahuang/fdbase/server/internal/ext/wire"
-	"github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
-	"github.com/realchendahuang/fdbase/server/internal/modules/channels"
-	"github.com/realchendahuang/fdbase/server/internal/modules/cloudassets"
-	"github.com/realchendahuang/fdbase/server/internal/modules/collab"
-	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
-	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
-	"github.com/realchendahuang/fdbase/server/internal/modules/gitkb"
-	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
-	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
-	"github.com/realchendahuang/fdbase/server/internal/modules/projects"
-	"github.com/realchendahuang/fdbase/server/internal/modules/refinery"
-	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
-	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
 	"github.com/realchendahuang/fdbase/server/internal/platform/compute"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/platform/ha"
@@ -72,7 +44,9 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
 
-// ControlPlaneRuntime aggregates the active services passed to BuildControlPlaneRouter.
+// ControlPlaneRuntime aggregates ONLY Layer 1/2 microkernel dependencies passed to
+// BuildControlPlaneRouter. All active Layer 3 modules and hooks are discovered dynamically
+// through CordisContainer capability tokens (zero concrete L3 module fields).
 type ControlPlaneRuntime struct {
 	Cfg                  config.Config
 	Pool                 *pgxpool.Pool
@@ -85,30 +59,14 @@ type ControlPlaneRuntime struct {
 	GWStore              *gateway.Store
 	RunTokens            *gateway.RunTokenManager
 	GWProxy              http.Handler
-	ConvSvc              *conversations.Service
-	RunnerRegistry       *conversations.RunnerRegistry
 	ComputeSvc           *compute.Service
 	ComputeNodeHub       *bridge.ComputeNodeWSHub
-	KBVFS                *kb.VFSService
-	KBRefinery           *refinery.RefineryService
-	KBSearch             *kb.SearchService
-	KBEmbedder           *refinery.GatewayEmbedder
-	TablesStore          *tables.Store
 	ApprovalSvc          *approvals.Service
-	WFSvc                *workflows.Service
-	ProjectsSvc          *projects.Service
-	AgentRoomsSvc        *agentrooms.Service
-	GitKBSvc             *gitkb.Service
-	MeetingsSvc          *meetings.Service
 	ExtRegistry          *registry.Registry
 	CordisContainer      *extruntime.Container
 	WireHub              *extwire.Hub
 	HasPGVector          bool
 	RefineryEnabled      bool
-	CollabSvc            *collab.Service
-	CloudAssetsSvc       *cloudassets.Service
-	DevStudioSvc         *devstudio.Service
-	ChannelsSvc          *channels.Service
 	Metrics              *coreops.MetricsCollector
 	DualLedger           *coreops.DualLedgerService
 	SupportBundle        *coreops.SupportBundleService
@@ -131,8 +89,10 @@ func BuildControlPlaneRouter(rt ControlPlaneRuntime) (chi.Router, huma.API) {
 	auditSvc := coreops.NewAuditService(rt.Pool)
 
 	computeSvc := rt.ComputeSvc
-	if computeSvc == nil && rt.DevStudioSvc != nil {
-		computeSvc = rt.DevStudioSvc.Compute()
+	if computeSvc == nil && rt.CordisContainer != nil {
+		if getCompute, ok := extruntime.LookupOne(rt.CordisContainer, CapDevStudioComputeSource); ok && getCompute != nil {
+			computeSvc = getCompute()
+		}
 	}
 	if computeSvc == nil && rt.Pool != nil {
 		computeSvc = compute.NewService(compute.Config{Pool: rt.Pool, EventBus: rt.EventBus})
@@ -162,8 +122,8 @@ func BuildControlPlaneRouter(rt ControlPlaneRuntime) (chi.Router, huma.API) {
 			return
 		}
 		revokeUserNodes(ctx, orgID, userID, reason, closeCode)
-		if rt.ConvSvc != nil {
-			rt.ConvSvc.BroadcastAuthRevoked(userID)
+		if err := PublishCoreUserRevoked(ctx, rt.CordisContainer, rt.EventBus, orgID, userID, reason); err != nil {
+			slog.Warn("core.auth.user_revoked fanout reported error", "user_id", userID, "error", err)
 		}
 		authEvents.BroadcastAuthRevoked(userID, reason)
 		if rt.HABus != nil {
@@ -223,10 +183,7 @@ func BuildControlPlaneRouter(rt ControlPlaneRuntime) (chi.Router, huma.API) {
 					})
 				}
 			}
-			return &apiauth.EnrollPairNodeResult{
-				Node:      res.Node,
-				NodeToken: res.NodeToken,
-			}, nil
+			return &apiauth.EnrollPairNodeResult{Node: res.Node, NodeToken: res.NodeToken}, nil
 		}
 	}
 
@@ -239,31 +196,59 @@ func BuildControlPlaneRouter(rt ControlPlaneRuntime) (chi.Router, huma.API) {
 		Container:  rt.CordisContainer,
 	}
 	searchSvc := &compose.SearchService{
-		Auth:          rt.AuthSvc,
-		Store:         rt.Store,
-		Collab:        rt.CollabSvc,
-		Meetings:      rt.MeetingsSvc,
-		Conversations: rt.ConvSvc,
-		ExtRegistry:   rt.ExtRegistry,
-		Container:     rt.CordisContainer,
+		Auth:        rt.AuthSvc,
+		Store:       rt.Store,
+		ExtRegistry: rt.ExtRegistry,
+		Container:   rt.CordisContainer,
 	}
-	var toolReg *extruntime.ToolRegistry
-	var resolverReg *extruntime.ResolverRegistry
+	var (
+		toolReg           *extruntime.ToolRegistry
+		resolverReg       *extruntime.ResolverRegistry
+		runtimeLister     drivers.RuntimeLister
+		probeASR          apiops.ASRStatusProbe
+		probeChannels     apiops.ChannelStatusProbe
+		listExtChannels   func(ctx context.Context, orgID string) ([]apiext.ChannelCatalogEntry, error)
+		listExtDevStudio  func(ctx context.Context, orgID string) (apiext.DevStudioCatalogSnapshot, error)
+		listStagedBatches apiapprovals.StagedBatchLister
+		onSpaceProvision  func(ctx context.Context, mountPath, orgID, spaceID, slug, name, description string)
+		onSpaceCreated    func(ctx context.Context, sp storage.Space) error
+	)
 	if rt.CordisContainer != nil {
 		toolReg = rt.CordisContainer.Tools()
 		resolverReg = rt.CordisContainer.Resolvers()
+		for _, enrich := range extruntime.Lookup(rt.CordisContainer, CapSearchEnricher) {
+			if enrich != nil {
+				enrich(searchSvc)
+			}
+		}
+		runtimeLister, _ = extruntime.LookupOne(rt.CordisContainer, CapRuntimeLister)
+		probeASR, _ = extruntime.LookupOne(rt.CordisContainer, CapASRStatusProbe)
+		probeChannels, _ = extruntime.LookupOne(rt.CordisContainer, CapChannelStatusProbe)
+		listExtChannels, _ = extruntime.LookupOne(rt.CordisContainer, CapExtChannelLister)
+		listExtDevStudio, _ = extruntime.LookupOne(rt.CordisContainer, CapExtDevStudioLister)
+		listStagedBatches, _ = extruntime.LookupOne(rt.CordisContainer, CapStagedBatchLister)
+		if ensurer, ok := extruntime.LookupOne(rt.CordisContainer, CapSpaceRootEnsurer); ok && ensurer != nil {
+			onSpaceProvision = func(_ context.Context, mountPath, orgID, spaceID, slug, name, description string) {
+				_, _ = ensurer.EnsureSpaceRootForMount(mountPath, orgID, spaceID, slug, name, description)
+			}
+			onSpaceCreated = func(_ context.Context, sp storage.Space) error {
+				_, err := ensurer.EnsureSpaceRootForMount(sp.MountPath, sp.OrgID, sp.ID, sp.Slug, sp.Name, sp.Description)
+				return err
+			}
+		}
 	}
+
+	mcpTables, _ := extruntime.LookupOne(rt.CordisContainer, CapTablesStore)
 	mcpSvc := compose.NewMCPService(compose.MCPService{
 		Auth:             rt.AuthSvc,
 		Store:            rt.Store,
 		Gateway:          rt.GWStore,
-		KBSearch:         rt.KBSearch,
-		Tables:           rt.TablesStore,
+		Tables:           mcpTables,
 		Approvals:        rt.ApprovalSvc,
-		RunnerRegistry:   rt.RunnerRegistry,
 		ToolRegistry:     toolReg,
 		ResolverRegistry: resolverReg,
 		Container:        rt.CordisContainer,
+		CoreToolsOnly:    rt.CordisContainer != nil,
 	})
 	if rt.CordisContainer != nil {
 		rt.CordisContainer.RootScope().Defer(func(context.Context) error {
@@ -272,182 +257,8 @@ func BuildControlPlaneRouter(rt ControlPlaneRuntime) (chi.Router, huma.API) {
 		})
 	}
 
-	var probeASR apiops.ASRStatusProbe
-	if rt.MeetingsSvc != nil {
-		probeASR = func(ctx context.Context, orgID string) (bool, string, string) {
-			_, st := rt.MeetingsSvc.ResolveASR(ctx, orgID)
-			return st.Configured, st.Source, st.Model
-		}
-	}
-	var onSpaceProvisioned func(ctx context.Context, mountPath, orgID, spaceID, slug, name, description string)
-	var onSpaceCreated func(ctx context.Context, sp storage.Space) error
-	if rt.KBVFS != nil {
-		vfs := rt.KBVFS
-		onSpaceProvisioned = func(_ context.Context, mountPath, orgID, spaceID, slug, name, description string) {
-			_, _ = vfs.EnsureSpaceRootForMount(mountPath, orgID, spaceID, slug, name, description)
-		}
-		onSpaceCreated = func(_ context.Context, sp storage.Space) error {
-			_, err := vfs.EnsureSpaceRootForMount(sp.MountPath, sp.OrgID, sp.ID, sp.Slug, sp.Name, sp.Description)
-			return err
-		}
-	}
-	var listStagedBatches apiapprovals.StagedBatchLister
-	if rt.TablesStore != nil {
-		tblStore := rt.TablesStore
-		listStagedBatches = func(ctx context.Context, orgID string, spaceByID map[string]string, limit int) []apiapprovals.StagedBatchInboxItem {
-			if limit <= 0 {
-				limit = 20
-			}
-			var items []apiapprovals.StagedBatchInboxItem
-			tbls, err := tblStore.ListTables(ctx, tables.ListTablesFilter{OrgID: orgID})
-			if err != nil {
-				return nil
-			}
-			for _, tbl := range tbls {
-				spSlug, ok := spaceByID[tbl.SpaceID]
-				if !ok {
-					continue
-				}
-				batches, bErr := tblStore.ListStagedBatches(ctx, tbl.ID)
-				if bErr != nil {
-					continue
-				}
-				for _, b := range batches {
-					items = append(items, apiapprovals.StagedBatchInboxItem{
-						ID:          b.ID,
-						TableID:     tbl.ID,
-						TableName:   tbl.Name,
-						TableSlug:   tbl.Slug,
-						SpaceID:     tbl.SpaceID,
-						SpaceSlug:   spSlug,
-						SummaryText: b.SummaryText,
-						ExtractMode: b.ExtractMode,
-						RowCount:    len(b.Rows),
-						CreatedAt:   b.CreatedAt,
-						ExpiresAt:   b.ExpiresAt,
-						URI:         fmt.Sprintf("fdb://%s/tables/table/%s", spSlug, tbl.ID),
-					})
-					if len(items) >= limit {
-						return items
-					}
-				}
-			}
-			return items
-		}
-	}
-	var onOpsAuthRevoked func(userID string)
-	if rt.ConvSvc != nil {
-		cs := rt.ConvSvc
-		onOpsAuthRevoked = func(userID string) { _ = cs.BroadcastAuthRevoked(userID) }
-	}
-	var probeChannels apiops.ChannelStatusProbe
-	var listExtChannels func(ctx context.Context, orgID string) ([]apiext.ChannelCatalogEntry, error)
-	if rt.ChannelsSvc != nil && rt.ChannelsSvc.Store() != nil {
-		chSvc := rt.ChannelsSvc
-		probeChannels = func(ctx context.Context, orgID string) ([]apiops.ChannelDiagSummary, error) {
-			chs, err := chSvc.Store().List(ctx, orgID)
-			if err != nil {
-				return nil, err
-			}
-			hub := chSvc.Hub()
-			out := make([]apiops.ChannelDiagSummary, 0, len(chs))
-			for _, ch := range chs {
-				connected := hub != nil && hub.IsConnected(ch.Slug)
-				out = append(out, apiops.ChannelDiagSummary{
-					Slug:           ch.Slug,
-					Driver:         ch.Driver,
-					Transport:      ch.Transport,
-					Enabled:        ch.Enabled,
-					HasCredentials: ch.HasCredentials,
-					Connected:      connected,
-					LastCheck:      ch.LastCheck,
-				})
-			}
-			return out, nil
-		}
-		listExtChannels = func(ctx context.Context, orgID string) ([]apiext.ChannelCatalogEntry, error) {
-			chs, err := chSvc.Store().List(ctx, orgID)
-			if err != nil {
-				return nil, err
-			}
-			hub := chSvc.Hub()
-			out := make([]apiext.ChannelCatalogEntry, 0, len(chs))
-			for _, ch := range chs {
-				out = append(out, apiext.ChannelCatalogEntry{
-					Slug:         ch.Slug,
-					Enabled:      ch.Enabled,
-					Connected:    hub != nil && hub.IsConnected(ch.Slug),
-					ManifestJSON: ch.ManifestJSON,
-				})
-			}
-			return out, nil
-		}
-	}
-	var listExtDevStudio func(ctx context.Context, orgID string) (apiext.DevStudioCatalogSnapshot, error)
-	if rt.DevStudioSvc != nil {
-		ds := rt.DevStudioSvc
-		listExtDevStudio = func(ctx context.Context, orgID string) (apiext.DevStudioCatalogSnapshot, error) {
-			var snap apiext.DevStudioCatalogSnapshot
-			if skList, err := ds.ListSkills(ctx, devstudio.ListSkillsFilter{OrgID: orgID, Limit: 200}); err == nil {
-				snap.SkillsCount = len(skList)
-				for _, sk := range skList {
-					if sk.Enabled {
-						snap.SkillsEnabled++
-					}
-					name := strings.TrimSpace(sk.Name)
-					if name == "" {
-						name = sk.Slug
-					}
-					snap.Items = append(snap.Items, apiext.ExtensionCatalogItem{
-						Slug:         sk.Slug,
-						ID:           sk.ID,
-						Name:         name,
-						NameZH:       name,
-						Description:  sk.Description,
-						Version:      sk.Version,
-						Category:     "skill",
-						Tier:         "declarative",
-						Slots:        []string{"tool"},
-						Permissions:  []string{},
-						SecretFields: []string{},
-						Installed:    true,
-						Enabled:      sk.Enabled,
-					})
-				}
-			}
-			if mcpList, err := ds.ListMCPServers(ctx, devstudio.ListMCPServersFilter{OrgID: orgID, Limit: 200}); err == nil {
-				snap.MCPCount = len(mcpList)
-				for _, srv := range mcpList {
-					if srv.Enabled {
-						snap.MCPEnabled++
-					}
-					name := strings.TrimSpace(srv.Name)
-					if name == "" {
-						name = srv.Slug
-					}
-					snap.Items = append(snap.Items, apiext.ExtensionCatalogItem{
-						Slug:         srv.Slug,
-						ID:           srv.ID,
-						Name:         name,
-						NameZH:       name,
-						Description:  srv.EndpointURL,
-						Version:      "1.0.0",
-						Category:     "mcp",
-						Tier:         "sidecar",
-						Transport:    srv.Transport,
-						Slots:        []string{"tool"},
-						Permissions:  []string{},
-						SecretFields: []string{},
-						Installed:    true,
-						Enabled:      srv.Enabled,
-					})
-				}
-			}
-			if appList, err := ds.ListApps(ctx, devstudio.ListAppsFilter{OrgID: orgID}); err == nil {
-				snap.AppsCount = len(appList)
-			}
-			return snap, nil
-		}
+	onOpsAuthRevoked := func(userID string) {
+		_ = PublishCoreUserRevoked(context.Background(), rt.CordisContainer, rt.EventBus, "", userID, "ops_revoked")
 	}
 
 	registrars := []httpx.RouteRegistrar{
@@ -460,7 +271,7 @@ func BuildControlPlaneRouter(rt ControlPlaneRuntime) (chi.Router, huma.API) {
 			OIDC:               rt.OIDCSvc,
 			Brand:              rt.BrandMgr,
 			Store:              rt.Store,
-			OnSpaceProvisioned: onSpaceProvisioned,
+			OnSpaceProvisioned: onSpaceProvision,
 			Gateway:            rt.GWStore,
 			Audit:              auditSvc,
 			OnRevokeUser:       revokeUserCascade,
@@ -485,7 +296,7 @@ func BuildControlPlaneRouter(rt ControlPlaneRuntime) (chi.Router, huma.API) {
 			Gateway:        rt.GWStore,
 			Audit:          auditSvc,
 			Compute:        computeSvc,
-			RunnerRegistry: rt.RunnerRegistry,
+			RunnerRegistry: runtimeLister,
 			ComputeNodeHub: rt.ComputeNodeHub,
 			HA:             rt.HABus,
 		},
@@ -505,36 +316,7 @@ func BuildControlPlaneRouter(rt ControlPlaneRuntime) (chi.Router, huma.API) {
 			HA:                rt.HABus,
 			Jobs:              rt.JobPool,
 		},
-		func() *apiext.Handler {
-			ovStore := overlay.NewStore(rt.Pool)
-			var trustedKeys []ed25519.PublicKey
-			for _, raw := range strings.Split(strings.TrimSpace(os.Getenv("FDBASE_FITOUT_TRUSTED_PUBKEYS")), ",") {
-				raw = strings.TrimSpace(raw)
-				if raw == "" {
-					continue
-				}
-				if pub, err := fitout.ParsePublicKeyBase64(raw); err == nil {
-					trustedKeys = append(trustedKeys, pub)
-				} else {
-					slog.Warn("ignoring invalid FDBASE_FITOUT_TRUSTED_PUBKEYS entry", "err", err)
-				}
-			}
-			return &apiext.Handler{
-				Auth:                    rt.AuthSvc,
-				ExtRegistry:             rt.ExtRegistry,
-				Container:               rt.CordisContainer,
-				WireHub:                 rt.WireHub,
-				OverlayStore:            ovStore,
-				FitoutLifecycle:         fitout.NewLifecycleStore(rt.Pool, ovStore),
-				FitoutTrustedPublicKeys: trustedKeys,
-				DatabaseURL:             rt.Cfg.DatabaseURL,
-				ListChannels:            listExtChannels,
-				ListDevStudio:   listExtDevStudio,
-				Profile:         rt.Cfg.Profile,
-				HasPGVector:     rt.HasPGVector,
-				RefineryEnabled: rt.RefineryEnabled,
-			}
-		}(),
+		buildExtensionsHandler(rt, listExtChannels, listExtDevStudio),
 		&apiops.Handler{
 			DataDir:       rt.Cfg.DataDir,
 			Auth:          rt.AuthSvc,
@@ -560,22 +342,7 @@ func BuildControlPlaneRouter(rt ControlPlaneRuntime) (chi.Router, huma.API) {
 	if rt.CordisContainer != nil {
 		registrars = append(registrars, extruntime.Lookup(rt.CordisContainer, CapRouteRegistrar)...)
 	} else if rt.IncludeAllForOpenAPI {
-		registrars = append(registrars,
-			&apikb.Handler{},
-			&apirefinery.Handler{},
-			&apitables.Handler{},
-			&apiconv.Handler{},
-			&apichannels.Handler{},
-			&apisamples.Handler{},
-			&apiagentrooms.Handler{},
-			&apigitkb.Handler{},
-			&apicloudassets.Handler{},
-			&apiworkflows.Handler{},
-			&apiprojects.Handler{},
-			&apimeetings.Handler{},
-			&apicollab.Handler{},
-			&apidevstudio.Handler{},
-		)
+		registrars = append(registrars, OpenAPIRouteRegistrars()...)
 	}
 
 	var countPendingApprovals func(ctx context.Context, orgID string, allowedSpaceIDs []string, isAdmin bool) (int64, error)
@@ -601,72 +368,111 @@ func BuildControlPlaneRouter(rt ControlPlaneRuntime) (chi.Router, huma.API) {
 		CountPendingApprovals: countPendingApprovals,
 		HasPGVector:           rt.HasPGVector,
 		RefineryEnabled:       rt.RefineryEnabled,
-		HACallbacks: server.HACallbacks{
-			OnAuthRevoked: func(sig ha.ControlSignal) {
-				if rt.AuthSvc != nil {
-					rt.AuthSvc.InvalidateUser(sig.UserID)
-				}
-				if sig.Reason == "role_updated" {
-					return
-				}
-				if rt.RunTokens != nil {
-					rt.RunTokens.RevokeUser(sig.UserID)
-				}
-				if rt.ConvSvc != nil {
-					rt.ConvSvc.BroadcastAuthRevoked(sig.UserID)
-				}
-				authEvents.BroadcastAuthRevoked(sig.UserID, sig.Reason)
-				if computeSvc != nil {
-					go func(orgID, userID string) {
-						rCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-						defer cancel()
-						_, _ = computeSvc.RevokeNodesByOwner(rCtx, orgID, userID)
-					}(sig.OrgID, sig.UserID)
-				}
-				if rt.ComputeNodeHub != nil {
-					closeCode := int(bridge.StatusCodeAuthRevoked)
-					if sig.Reason == "user_disabled" {
-						closeCode = int(bridge.StatusCodeUserDisabled)
-					}
-					rt.ComputeNodeHub.DisconnectUser(sig.UserID, closeCode, sig.Reason)
-				}
-			},
-			OnNodeRevoked: func(sig ha.ControlSignal) {
-				if rt.ComputeNodeHub != nil {
-					rt.ComputeNodeHub.DisconnectNode(sig.NodeSlug, int(bridge.StatusCodeAuthRevoked), sig.Reason)
-				}
-			},
-			OnRunRevoked: func(sig ha.ControlSignal) {
-				if rt.RunTokens != nil {
-					rt.RunTokens.RevokeRunLocal(sig.RunID)
-				}
-			},
-			OnRunCancel: func(sig ha.ControlSignal) {
-				if rt.ConvSvc == nil {
-					return
-				}
-				go func(convID string) {
-					abortCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-					defer cancel()
-					if err := rt.ConvSvc.AbortConversation(abortCtx, convID); err != nil {
-						slog.Warn("ha remote run_cancel local abort failed", "conversation_id", convID, "error", err)
-					}
-				}(sig.ConvID)
-			},
-			OnKillSwitch: func(sig ha.ControlSignal) {
-				if rt.ConvSvc == nil {
-					return
-				}
-				go func(orgID string) {
-					ksCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-					defer cancel()
-					if _, err := rt.ConvSvc.KillSwitchAll(ksCtx, orgID); err != nil {
-						slog.Warn("ha remote kill_switch local execution failed", "org_id", orgID, "error", err)
-					}
-				}(sig.OrgID)
-			},
-		},
+		HACallbacks:           buildHACallbacks(rt, authEvents, computeSvc),
 	}
 
 	return server.NewRouter(shellCfg, registrars...)
+}
+
+func buildExtensionsHandler(
+	rt ControlPlaneRuntime,
+	listExtChannels func(ctx context.Context, orgID string) ([]apiext.ChannelCatalogEntry, error),
+	listExtDevStudio func(ctx context.Context, orgID string) (apiext.DevStudioCatalogSnapshot, error),
+) *apiext.Handler {
+	ovStore := overlay.NewStore(rt.Pool)
+	var trustedKeys []ed25519.PublicKey
+	for _, raw := range strings.Split(strings.TrimSpace(os.Getenv("FDBASE_FITOUT_TRUSTED_PUBKEYS")), ",") {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		if pub, err := fitout.ParsePublicKeyBase64(raw); err == nil {
+			trustedKeys = append(trustedKeys, pub)
+		} else {
+			slog.Warn("ignoring invalid FDBASE_FITOUT_TRUSTED_PUBKEYS entry", "err", err)
+		}
+	}
+	return &apiext.Handler{
+		Auth:                    rt.AuthSvc,
+		ExtRegistry:             rt.ExtRegistry,
+		Container:               rt.CordisContainer,
+		WireHub:                 rt.WireHub,
+		OverlayStore:            ovStore,
+		FitoutLifecycle:         fitout.NewLifecycleStore(rt.Pool, ovStore),
+		FitoutTrustedPublicKeys: trustedKeys,
+		DatabaseURL:             rt.Cfg.DatabaseURL,
+		ListChannels:            listExtChannels,
+		ListDevStudio:           listExtDevStudio,
+		Profile:                 rt.Cfg.Profile,
+		HasPGVector:             rt.HasPGVector,
+		RefineryEnabled:         rt.RefineryEnabled,
+	}
+}
+
+func buildHACallbacks(rt ControlPlaneRuntime, authEvents *auth.EventHub, computeSvc *compute.Service) server.HACallbacks {
+	return server.HACallbacks{
+		OnAuthRevoked: func(sig ha.ControlSignal) {
+			if rt.AuthSvc != nil {
+				rt.AuthSvc.InvalidateUser(sig.UserID)
+			}
+			if sig.Reason == "role_updated" {
+				return
+			}
+			if rt.RunTokens != nil {
+				rt.RunTokens.RevokeUser(sig.UserID)
+			}
+			_ = PublishCoreUserRevoked(context.Background(), rt.CordisContainer, nil, sig.OrgID, sig.UserID, sig.Reason)
+			authEvents.BroadcastAuthRevoked(sig.UserID, sig.Reason)
+			if computeSvc != nil {
+				go func(orgID, userID string) {
+					rCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+					defer cancel()
+					_, _ = computeSvc.RevokeNodesByOwner(rCtx, orgID, userID)
+				}(sig.OrgID, sig.UserID)
+			}
+			if rt.ComputeNodeHub != nil {
+				closeCode := int(bridge.StatusCodeAuthRevoked)
+				if sig.Reason == "user_disabled" {
+					closeCode = int(bridge.StatusCodeUserDisabled)
+				}
+				rt.ComputeNodeHub.DisconnectUser(sig.UserID, closeCode, sig.Reason)
+			}
+		},
+		OnNodeRevoked: func(sig ha.ControlSignal) {
+			if rt.ComputeNodeHub != nil {
+				rt.ComputeNodeHub.DisconnectNode(sig.NodeSlug, int(bridge.StatusCodeAuthRevoked), sig.Reason)
+			}
+		},
+		OnRunRevoked: func(sig ha.ControlSignal) {
+			if rt.RunTokens != nil {
+				rt.RunTokens.RevokeRunLocal(sig.RunID)
+			}
+		},
+		OnRunCancel: func(sig ha.ControlSignal) {
+			ctrl, ok := extruntime.LookupOne(rt.CordisContainer, CapConversationsRunCtrl)
+			if !ok || ctrl == nil {
+				return
+			}
+			go func(convID string) {
+				abortCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				if err := ctrl.AbortConversation(abortCtx, convID); err != nil {
+					slog.Warn("ha remote run_cancel local abort failed", "conversation_id", convID, "error", err)
+				}
+			}(sig.ConvID)
+		},
+		OnKillSwitch: func(sig ha.ControlSignal) {
+			ctrl, ok := extruntime.LookupOne(rt.CordisContainer, CapConversationsRunCtrl)
+			if !ok || ctrl == nil {
+				return
+			}
+			go func(orgID string) {
+				ksCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				if err := ctrl.KillSwitchAll(ksCtx, orgID); err != nil {
+					slog.Warn("ha remote kill_switch local execution failed", "org_id", orgID, "error", err)
+				}
+			}(sig.OrgID)
+		},
+	}
 }

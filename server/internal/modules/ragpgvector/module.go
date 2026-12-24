@@ -67,6 +67,18 @@ func (m *Module) Store() *Store {
 	return m.store
 }
 
+// Manifest returns the authoritative v1 extension manifest for ext-rag-pgvector.
+func Manifest() extsdk.Manifest {
+	return *(&Module{}).Manifest()
+}
+
+// ManifestV2 returns the authoritative Cordis v2 manifest for ext-rag-pgvector.
+func ManifestV2() extsdk.ManifestV2 {
+	v2 := *extsdk.FromManifestV1((&Module{}).Manifest())
+	v2.Provides = append(v2.Provides, "cap.rag.pgvector", "cap.chunk_index")
+	return v2
+}
+
 // Manifest declares the canonical fdbase-extension.json manifest for ext-rag-pgvector.
 func (m *Module) Manifest() *extsdk.Manifest {
 	return &extsdk.Manifest{

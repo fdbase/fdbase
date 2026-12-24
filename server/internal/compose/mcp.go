@@ -89,6 +89,7 @@ type MCPService struct {
 	ToolRegistry     *extruntime.ToolRegistry
 	ResolverRegistry *extruntime.ResolverRegistry
 	Container        *extruntime.Container
+	CoreToolsOnly    bool
 
 	state *mcpRuntimeState
 }
@@ -250,16 +251,23 @@ func (s *MCPService) buildSingletonSDKServer() *mcp.Server {
 		},
 	)
 
-	// Ensure the 8 built-in `fdbase_*` tools are registered in the unified ToolRegistry (idempotent).
-	providers.RegisterMCPBuiltinTools(s.ToolRegistry, providers.MCPBuiltinDeps{
-		Auth:           s.Auth,
-		Store:          s.Store,
-		Gateway:        s.Gateway,
-		KBSearch:       s.KBSearch,
-		Tables:         s.Tables,
-		Approvals:      s.Approvals,
-		RunnerRegistry: s.RunnerRegistry,
-	})
+	if s.CoreToolsOnly {
+		providers.RegisterMCPCoreTools(s.ToolRegistry, providers.MCPCoreDeps{
+			Auth:      s.Auth,
+			Store:     s.Store,
+			Approvals: s.Approvals,
+		})
+	} else {
+		providers.RegisterMCPBuiltinTools(s.ToolRegistry, providers.MCPBuiltinDeps{
+			Auth:           s.Auth,
+			Store:          s.Store,
+			Gateway:        s.Gateway,
+			KBSearch:       s.KBSearch,
+			Tables:         s.Tables,
+			Approvals:      s.Approvals,
+			RunnerRegistry: s.RunnerRegistry,
+		})
+	}
 
 	// Initial projection + live reactive sync for notifications/tools/list_changed.
 	s.syncToolsToServer(srv, s.ToolRegistry.List())

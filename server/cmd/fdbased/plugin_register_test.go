@@ -454,11 +454,13 @@ func TestRefineryPluginActivation_MinimalVsEnterpriseAndReactiveChunkIndex(t *te
 	t.Cleanup(func() { _ = refSvc.Close() })
 
 	// 1. Minimal profile (refineryActive=false) must NOT activate ext-refinery or provide bootstrap.CapRefineryService.
+	minBag := bootstrap.NewServiceBag()
+	bootstrap.SetService(minBag, bootstrap.CapRefineryService, refSvc)
 	minContainer := extruntime.NewContainer()
 	defer func() { _ = minContainer.Shutdown(ctx) }()
 	if err := bootstrap.ActivateRefineryPluginIfEnabled(ctx, &bootstrap.BuiltinBootstrapState{
 		Container:      minContainer,
-		KBRefinery:     refSvc,
+		Services:       minBag,
 		RefineryActive: false,
 	}); err != nil {
 		t.Fatalf("minimal activateRefineryPluginIfEnabled: %v", err)
@@ -468,11 +470,13 @@ func TestRefineryPluginActivation_MinimalVsEnterpriseAndReactiveChunkIndex(t *te
 	}
 
 	// 2. Enterprise profile activates ext-refinery, provides bootstrap.CapRefineryService, and reactively binds bootstrap.CapChunkIndex.
+	entBag := bootstrap.NewServiceBag()
+	bootstrap.SetService(entBag, bootstrap.CapRefineryService, refSvc)
 	entContainer := extruntime.NewContainer()
 	defer func() { _ = entContainer.Shutdown(ctx) }()
 	if err := bootstrap.ActivateRefineryPluginIfEnabled(ctx, &bootstrap.BuiltinBootstrapState{
 		Container:      entContainer,
-		KBRefinery:     refSvc,
+		Services:       entBag,
 		RefineryActive: true,
 	}); err != nil {
 		t.Fatalf("enterprise activateRefineryPluginIfEnabled: %v", err)
