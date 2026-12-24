@@ -26,6 +26,12 @@ import { ToneInput } from "@/components/ui/input";
 import type { KBTreeEntry } from "@/lib/api-kb";
 import { toneCn } from "@/lib/tone-cn";
 import { isImeComposing } from "@/lib/tone-runtime";
+import { type ShellSlotEntry, useVisibleShellSlots } from "@/shell/plugin-registry";
+import {
+  type SlotBadgeTone,
+  type SpaceFileBadgePayload,
+  resolveDeclarativeFileBadge,
+} from "@/shell/slot-helpers";
 import {
   type FlattenedTreeRow,
   getRenameSelectionEnd,
@@ -139,7 +145,24 @@ export function TreeInlineInput({
   );
 }
 
+const FILE_BADGE_TONE_CLASS: Readonly<Record<SlotBadgeTone, string>> = Object.freeze({
+  neutral:
+    "border-[var(--tone-border)] bg-[var(--tone-bg-elevated)] text-[var(--tone-ink-secondary)]",
+  accent:
+    "border-[var(--tone-accent-border)] bg-[var(--tone-accent-soft)] text-[var(--tone-accent-ink)]",
+  info: "border-[var(--tone-info-border)] bg-[var(--tone-info-soft)] text-[var(--tone-info-ink)]",
+  success:
+    "border-[var(--tone-success-border)] bg-[var(--tone-success-soft)] text-[var(--tone-success-ink)]",
+  warning:
+    "border-[var(--tone-warning-border)] bg-[var(--tone-warning-soft)] text-[var(--tone-warning-ink)]",
+  destructive:
+    "border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)] text-[var(--tone-danger-ink)]",
+  ai: "border-[var(--tone-ai-border)] bg-[var(--tone-ai-soft)] text-[var(--tone-ai-ink)]",
+});
+
 export interface SpacesTreeRowProps {
+  spaceSlug?: string;
+  fileBadgeSlots?: ReadonlyArray<ShellSlotEntry<SpaceFileBadgePayload>>;
   row: FlattenedTreeRow<KBTreeEntry>;
   globalIdx: number;
   rowHeight: number;
@@ -175,6 +198,8 @@ export interface SpacesTreeRowProps {
 }
 
 export function SpacesTreeRow({
+  spaceSlug,
+  fileBadgeSlots,
   row,
   globalIdx,
   rowHeight,
@@ -208,12 +233,20 @@ export function SpacesTreeRow({
   onFolderDragOver,
   onFolderDrop,
 }: SpacesTreeRowProps) {
+  const registryFileBadgeSlots = useVisibleShellSlots<SpaceFileBadgePayload>("space.fileBadge");
+  const activeFileBadgeSlots = fileBadgeSlots ?? registryFileBadgeSlots;
   const folderVariant = row.isDir
     ? resolveEntryFolderVariant(row.entry, row.isExpanded, loadedChildren?.length)
     : undefined;
   const fileStatus = row.isDir
     ? null
     : resolveEntryFileStatus(row.entry, { includeRefinery: refineryEnabled });
+  const fileBadgePayload: SpaceFileBadgePayload = {
+    spaceSlug,
+    entry: row.entry,
+    relPath: row.relPath,
+    isDir: row.isDir,
+  };
 
   const contextItems: ToneDropdownMenuItem[] = [
     {
@@ -493,6 +526,40 @@ export function SpacesTreeRow({
           </span>
         ) : (
           <div className="flex shrink-0 items-center gap-1.5">
+            {activeFileBadgeSlots.length > 0
+              ? activeFileBadgeSlots.map((slot) => {
+                  if (typeof slot.render === "function") {
+                    const customBadge = slot.render(fileBadgePayload);
+                    if (!customBadge) return null;
+                    return (
+                      <span
+                        key={slot.id}
+                        data-shell-slot="space.fileBadge"
+                        data-slot-id={slot.id}
+                        className="shrink-0"
+                      >
+                        {customBadge}
+                      </span>
+                    );
+                  }
+                  const badge = resolveDeclarativeFileBadge(slot, fileBadgePayload, isZh);
+                  if (!badge) return null;
+                  return (
+                    <span
+                      key={slot.id}
+                      data-shell-slot="space.fileBadge"
+                      data-slot-id={slot.id}
+                      title={badge.tooltip}
+                      className={toneCn(
+                        "inline-flex shrink-0 items-center rounded-[var(--tone-radius-sm)] border px-1.5 py-0.5 text-[length:var(--tone-text-xs)] leading-none font-medium",
+                        FILE_BADGE_TONE_CLASS[badge.tone],
+                      )}
+                    >
+                      {badge.label}
+                    </span>
+                  );
+                })
+              : null}
             {row.isDir && row.entry.has_error && (
               <span
                 className="h-1.5 w-1.5 rounded-full bg-[var(--tone-danger)]"

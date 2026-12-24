@@ -1,5 +1,5 @@
 import { RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, isAbortError } from "@/api";
 import { ToneAlert } from "@/components/ui/alert";
@@ -50,6 +50,7 @@ export interface CollabDrawerProps {
   onOpenUri?: (uri: string) => void;
   onNavigateUri?: FdbNavigateHandler;
   currentUserId?: string;
+  slotSwitcher?: ReactNode;
 }
 
 export function CollabDrawer({
@@ -61,6 +62,7 @@ export function CollabDrawer({
   onOpenUri,
   onNavigateUri,
   currentUserId,
+  slotSwitcher,
 }: CollabDrawerProps) {
   const { locale, toneLocale, t } = useI18n();
   const isZh = locale === "zh-CN";
@@ -418,6 +420,7 @@ export function CollabDrawer({
       locale={toneLocale}
     >
       <div className="space-y-4">
+        {slotSwitcher}
         <div className="space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <span className="min-w-0 flex-1 truncate text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]">

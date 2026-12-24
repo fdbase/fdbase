@@ -34,6 +34,19 @@ type L1ToneBlockViewComponent = React.ComponentType<{
   doc: ValidatedToneIRDocument;
   title?: string;
   locale?: string;
+  datasets?: Record<string, ReadonlyArray<Record<string, unknown>>>;
+  resolveDataset?: (source: string) => ReadonlyArray<Record<string, unknown>> | undefined;
+  onSubmitForm?: (
+    formId: string,
+    values: Record<string, unknown>,
+    node: ToneIRNode,
+  ) => void | Promise<void>;
+  onApprovalDecision?: (
+    decision: "approve" | "reject",
+    node: ToneIRNode,
+    note?: string,
+  ) => void | Promise<void>;
+  onAction?: (actionType: "export_doc" | "run_agent", node: ToneIRNode) => void | Promise<void>;
 }>;
 
 describe("Web Layer 2 Tone IR validator (tone-ir.ts)", () => {
@@ -388,25 +401,10 @@ describe("Web Layer 2 L1ToneBlockView SSR rendering (L1ToneBlockView.tsx)", () =
                     ],
                   },
                   {
-                    id: "chart-1",
-                    type: "ChartBlock",
-                    title: "Revenue Trend",
-                    chart: { chart_type: "LineArea" },
-                    binding: { x_field_key: "fld_month", y_field_key: "fld_revenue" },
-                    items: [
-                      { label: "Jan", value: 120 },
-                      { name: "Feb", value: null },
-                    ],
-                  },
-                  {
-                    id: "grid-1",
-                    type: "DataGridBlock",
-                    title: "Pending Quotes",
-                    columns: ["Quote ID", { label: "Amount" }, { field_key: "fld_approved" }],
-                    rows: [
-                      ["QT-01", 148500, true],
-                      ["QT-02", null, false],
-                    ],
+                    id: "hidden-tab-1",
+                    type: "PropertyDrawer",
+                    title: "Hidden Tab Panel",
+                    items: [{ label: "HiddenOnly", value: "ShouldNotDumpFlat" }],
                   },
                 ],
               },
@@ -432,6 +430,27 @@ describe("Web Layer 2 L1ToneBlockView SSR rendering (L1ToneBlockView.tsx)", () =
                   },
                 ],
               },
+            ],
+          },
+          {
+            id: "chart-1",
+            type: "ChartBlock",
+            title: "Revenue Trend",
+            chart: { chart_type: "LineArea" },
+            binding: { x_field_key: "fld_month", y_field_key: "fld_revenue" },
+            items: [
+              { label: "Jan", value: 120 },
+              { name: "Feb", value: 185 },
+            ],
+          },
+          {
+            id: "grid-1",
+            type: "DataGridBlock",
+            title: "Pending Quotes",
+            columns: ["Quote ID", { label: "Amount" }, { field_key: "fld_approved" }],
+            rows: [
+              ["QT-01", 148500, true],
+              ["QT-02", null, false],
             ],
           },
           {
@@ -502,13 +521,281 @@ describe("Web Layer 2 L1ToneBlockView SSR rendering (L1ToneBlockView.tsx)", () =
     // Verify SplitMasterDetail did NOT double-render its children
     const tabMatches = html.match(/data-tone-block="TabsContainer"/g) ?? [];
     assert.equal(tabMatches.length, 1, "SplitMasterDetail must render each child exactly once");
+    // Verify TabsContainer renders ONLY active tab panel and does not dump inactive tab content flat
+    assert.match(html, /role="tablist"/);
+    assert.match(html, /<button[^>]*role="tab"[^>]*aria-selected="true"/);
+    assert.match(html, /<button[^>]*role="tab"[^>]*aria-selected="false"/);
+    assert.match(html, /role="tabpanel"/);
+    assert.equal(
+      html.includes("ShouldNotDumpFlat"),
+      false,
+      "TabsContainer must only render the active tab panel",
+    );
     assert.match(html, /LineArea/);
+    assert.match(html, /<svg[^>]*role="img"/);
+    assert.match(html, /<form[^>]*data-tone-form-id="form-1"/);
+    assert.match(html, /data-approval-action="approve"/);
+    assert.match(html, /data-approval-action="reject"/);
     assert.match(html, /Export PDF Quote/);
     assert.match(html, /Run Margin Audit Agent/);
     assert.match(html, /Approve Margin Exception/);
     assert.match(html, /Unit Price/);
     assert.equal(html.includes("#"), false, "Rendered Tone UI markup must not inject hex colors");
     assert.equal(html.includes("transition-all"), false);
+  });
+
+  it("renders interactive SVG charts (bar/line/donut), controlled forms, enabled actions, and live dataset bindings", () => {
+    const datasets: Record<string, ReadonlyArray<Record<string, unknown>>> = {
+      sales_monthly: [
+        { fld_month: "Jan", fld_rev: 120 },
+        { fld_month: "Feb", fld_rev: 240 },
+        { fld_month: "Mar", fld_rev: 180 },
+      ],
+      quotes_live: [
+        { fld_quote: "QT-101", fld_amount: 50000, fld_owner: "Alice" },
+        { fld_quote: "QT-102", fld_amount: 75000, fld_owner: "Bob" },
+      ],
+    };
+
+    const interactiveDoc: ValidatedToneIRDocument = {
+      schemaVersion: TONE_BLOCKS_SCHEMA_VERSION_V1,
+      title: "Interactive Workbench",
+      description: "",
+      blockCount: 9,
+      nodes: [
+        {
+          id: "tabs-default-second",
+          type: "TabsContainer",
+          title: "Switchable Tabs",
+          props: { defaultActiveTab: 1 },
+          children: [
+            { id: "tab-0", type: "ExportDocButton", title: "FirstTabHidden" },
+            { id: "tab-1", type: "RunAgentButton", title: "SecondTabVisible" },
+          ],
+        },
+        {
+          id: "chart-bar",
+          type: "ChartBlock",
+          title: "Monthly Revenue Bar",
+          chart: { chart_type: "Bar" },
+          binding: {
+            dataSource: "sales_monthly",
+            x_field_key: "fld_month",
+            y_field_key: "fld_rev",
+          },
+        },
+        {
+          id: "chart-line",
+          type: "ChartBlock",
+          title: "Monthly Revenue Line",
+          chart: { chart_type: "LineArea" },
+          binding: { source: "sales_monthly", x_field_key: "fld_month", y_field_key: "fld_rev" },
+        },
+        {
+          id: "chart-donut",
+          type: "ChartBlock",
+          title: "Revenue Share Donut",
+          chart: { chart_type: "Donut" },
+          items: [
+            { label: "Direct", value: 60 },
+            { label: "Partner", value: 40 },
+          ],
+        },
+        {
+          id: "form-full",
+          type: "FormBlock",
+          title: "Deal Intake",
+          binding: {
+            form_fields: [
+              { field_key: "fld_name", label: "Customer", type: "text", required: true },
+              { field_key: "fld_amount", label: "Amount", type: "number", value: 1000 },
+              {
+                field_key: "fld_tier",
+                label: "Tier",
+                type: "select",
+                options: ["Enterprise", "Growth"],
+              },
+              { field_key: "fld_notes", label: "Notes", type: "textarea" },
+              { field_key: "fld_rush", label: "Rush Order", type: "checkbox", value: true },
+              { field_key: "fld_due", label: "Due Date", type: "date" },
+            ],
+          },
+        },
+        {
+          id: "approval-live",
+          type: "ApprovalActionCard",
+          title: "Release Discount",
+          riskLevel: "medium",
+          scope: ["deal:101"],
+        },
+        {
+          id: "export-live",
+          type: "ExportDocButton",
+          title: "Export Proposal",
+          action: { paper_size: "A4", format: "pdf" },
+        },
+        {
+          id: "agent-live",
+          type: "RunAgentButton",
+          title: "Audit Pricing",
+          action: { context_fields: ["fld_amount"] },
+        },
+        {
+          id: "grid-live",
+          type: "DataGridBlock",
+          title: "Live Quotes",
+          binding: {
+            table: "quotes_live",
+            columns: [
+              { field_key: "fld_quote", label: "Quote" },
+              { field_key: "fld_amount", label: "Amount" },
+              { field_key: "fld_owner", label: "Owner" },
+            ],
+          },
+        },
+        {
+          id: "kpi-live",
+          type: "MetricStrip",
+          title: "Live Metrics",
+          binding: {
+            dataSource: "quotes_live",
+            metrics: [
+              { label: "Quote Count", field_key: "fld_quote", aggregate: "count" },
+              { label: "Pipeline Sum", field_key: "fld_amount", aggregate: "sum" },
+            ],
+          },
+        },
+      ],
+    };
+
+    const html = renderToStaticMarkup(
+      React.createElement(L1ToneBlockView, {
+        doc: interactiveDoc,
+        locale: "en",
+        datasets,
+        onSubmitForm: () => {},
+        onApprovalDecision: () => {},
+        onAction: () => {},
+      }),
+    );
+
+    // TabsContainer honors defaultActiveTab=1 and omits tab 0 content
+    assert.equal(html.includes("FirstTabHidden"), true); // tab button label visible
+    assert.equal(html.includes('data-tone-block="ExportDocButton"'), true); // from export-live
+    assert.match(html, /SecondTabVisible/);
+
+    // ChartBlock SVG variants rendered cleanly with Tone CSS tokens and zero #hex
+    assert.match(html, /data-chart-variant="bar"/);
+    assert.match(html, /<rect[^>]*fill="var\(--tone-accent\)"/);
+    assert.match(html, /data-chart-variant="line"/);
+    assert.match(html, /<polyline[^>]*stroke="var\(--tone-accent\)"/);
+    assert.match(html, /data-chart-variant="donut"/);
+    assert.match(html, /stroke-dasharray="/);
+    assert.equal(
+      html.includes("#"),
+      false,
+      "Interactive SVG charts must contain zero #hex literals",
+    );
+
+    // FormBlock controlled field types (order-independent tag checks)
+    assert.match(html, /<form[^>]*data-tone-form-id="form-full"/);
+    const nameInputTag = html.match(/<input\b[^>]*name="fld_name"[^>]*>/)?.[0] ?? "";
+    assert.match(nameInputTag, /type="text"/);
+    assert.match(nameInputTag, /\brequired/);
+    const amountInputTag = html.match(/<input\b[^>]*name="fld_amount"[^>]*>/)?.[0] ?? "";
+    assert.match(amountInputTag, /type="number"/);
+    assert.match(html, /<select[^>]*name="fld_tier"/);
+    assert.match(html, /<option value="Enterprise">Enterprise<\/option>/);
+    assert.match(html, /<textarea[^>]*name="fld_notes"/);
+    const rushInputTag = html.match(/<input\b[^>]*name="fld_rush"[^>]*>/)?.[0] ?? "";
+    assert.match(rushInputTag, /type="checkbox"/);
+    assert.match(rushInputTag, /\bchecked/);
+    const dueInputTag = html.match(/<input\b[^>]*name="fld_due"[^>]*>/)?.[0] ?? "";
+    assert.match(dueInputTag, /type="date"/);
+    assert.match(html, /<button type="submit"/);
+
+    // ApprovalActionCard & ExportDocButton & RunAgentButton enabled when handlers provided
+    assert.match(
+      html,
+      /<button type="button" data-approval-action="approve"[^>]*aria-disabled="false"/,
+    );
+    assert.match(
+      html,
+      /<button type="button" data-approval-action="reject"[^>]*aria-disabled="false"/,
+    );
+    assert.match(
+      html,
+      /<button type="button" data-tone-action="export_doc"[^>]*aria-disabled="false"/,
+    );
+    assert.match(
+      html,
+      /<button type="button" data-tone-action="run_agent"[^>]*aria-disabled="false"/,
+    );
+    const exportBtnTag = html.match(/<button\b[^>]*data-tone-action="export_doc"[^>]*>/)?.[0] ?? "";
+    const agentBtnTag = html.match(/<button\b[^>]*data-tone-action="run_agent"[^>]*>/)?.[0] ?? "";
+    assert.equal(
+      /\sdisabled(?:=""|(?=\s|>))/.test(exportBtnTag),
+      false,
+      "ExportDocButton must not be disabled when onAction is provided",
+    );
+    assert.equal(
+      /\sdisabled(?:=""|(?=\s|>))/.test(agentBtnTag),
+      false,
+      "RunAgentButton must not be disabled when onAction is provided",
+    );
+
+    // DataGridBlock & MetricStrip live dataset binding
+    assert.match(html, /QT-101/);
+    assert.match(html, /75000/);
+    assert.match(html, /aria-sort="none"/);
+    assert.match(html, /type="search"/);
+    assert.match(html, />125000</);
+    assert.match(html, />2</);
+
+    // Verify disabled tooltip & reason when onAction / onApprovalDecision are omitted
+    const previewOnlyHtml = renderToStaticMarkup(
+      React.createElement(L1ToneBlockView, {
+        doc: {
+          schemaVersion: TONE_BLOCKS_SCHEMA_VERSION_V1,
+          title: "Preview Only",
+          description: "",
+          blockCount: 2,
+          nodes: [
+            { id: "e1", type: "ExportDocButton", title: "Export Only" },
+            { id: "a1", type: "ApprovalActionCard", title: "Review Only" },
+          ],
+        },
+        locale: "en",
+      }),
+    );
+    assert.match(previewOnlyHtml, /data-tone-action="export_doc"[^>]*disabled/);
+    assert.match(previewOnlyHtml, /aria-disabled="true"/);
+    assert.match(previewOnlyHtml, /Action handler is not connected in preview/);
+    assert.match(previewOnlyHtml, /Approval handler is not bound in preview/);
+
+    // Verify resolveDataset callback resolution
+    const viaResolverHtml = renderToStaticMarkup(
+      React.createElement(L1ToneBlockView, {
+        doc: {
+          schemaVersion: TONE_BLOCKS_SCHEMA_VERSION_V1,
+          title: "Resolver Bound",
+          description: "",
+          blockCount: 1,
+          nodes: [
+            {
+              id: "g-res",
+              type: "DataGridBlock",
+              title: "Resolved Table",
+              binding: { source: "dynamic_orders" },
+            },
+          ],
+        },
+        resolveDataset: (src) =>
+          src === "dynamic_orders" ? [{ order: "ORD-99", total: 420 }] : undefined,
+      }),
+    );
+    assert.match(viaResolverHtml, /ORD-99/);
+    assert.match(viaResolverHtml, /420/);
   });
 
   it("handles minimal optional branches, fallback props, HTML escaping, and runtime limits safely", () => {

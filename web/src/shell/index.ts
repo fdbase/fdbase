@@ -6,6 +6,7 @@ export {
   resolveSlotLabel,
 } from "./builtin-plugins.ts";
 export {
+  STANDARD_UI_SLOT_METADATA,
   STANDARD_UI_SLOTS,
   ShellPluginRegistry,
   ShellRegistryContext,
@@ -19,6 +20,9 @@ export {
   type ShellPluginDefinition,
   type ShellSlotEntry,
   type ShellSlotKind,
+  type ShellSlotLifecycleStatus,
+  type ShellSlotMetadata,
+  type ShellSlotWiringMode,
   type ShellViewRenderContext,
   type UseShellCapabilitiesOptions,
 } from "./plugin-registry.ts";
