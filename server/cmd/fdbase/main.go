@@ -287,6 +287,10 @@ func run(ctx context.Context, args []string, env cliEnv) int {
 		return cmdExt(ctx, env, opts, subArgs)
 	case "fitout":
 		return cmdFitout(ctx, env, opts, subArgs)
+	case "ontology":
+		return cmdOntology(ctx, env, opts, subArgs)
+	case "eval":
+		return cmdEval(ctx, env, opts, subArgs)
 	case "cluster":
 		return cmdCluster(ctx, env, opts, subArgs)
 	case "update":
@@ -355,6 +359,8 @@ Core Commands (M2/M3):
 Platform, Extension & Module Commands (M4-M8):
   ext list                                                List registered FDBase extensions and health
   fitout <init|keygen|pack|verify|list|plan|install|releases|rollback|uninstall>  Layer 4 Fit-Out toolchain & lifecycle
+  ontology <validate|plan|apply|codegen>                  Open Enterprise Ontology validation, diff, apply & OSDK codegen
+  eval run <suite.yaml|dir> [--ontology <file>]           Sandboxed AI Ontology evaluation runner (fdbase.eval/v1)
   cluster status                                          Inspect HA node ID, control bus, and peers
   update check [--cached] [--json|--table]                Check for signed FDBase updates (/api/v1/system/update)
   update plan [--target <ver>] [--json|--table]           Show multi-hop upgrade plan, risk, and commands

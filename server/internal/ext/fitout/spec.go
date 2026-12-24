@@ -109,7 +109,9 @@ type Spec struct {
 	SchemaName           string         `json:"schema_name,omitempty"`
 	DefaultsFile         string         `json:"defaults_file,omitempty"`
 	Defaults             map[string]any `json:"defaults,omitempty"`
-	Assets               FitoutAssets         `json:"assets,omitempty"`
+	Ontology             string         `json:"ontology,omitempty"`
+	Evals                []string       `json:"evals,omitempty"`
+	Assets               FitoutAssets   `json:"assets,omitempty"`
 }
 
 // ParseSpec parses and strictly validates a fitout.json descriptor.
@@ -187,6 +189,9 @@ func (s *Spec) Validate() error {
 			return fmt.Errorf("%w: defaults: %v", ErrInvalidSpec, err)
 		}
 		s.Defaults = norm
+	}
+	if err := validateOntologySpecFields(s); err != nil {
+		return err
 	}
 	return nil
 }

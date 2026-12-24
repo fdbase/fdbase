@@ -1,0 +1,30 @@
+{
+  "schema_version": "fdbase.overlay/v1",
+  "fitout_slug": "ontology-trade-starter",
+  "version": "v1.1",
+  "base_defaults": {
+    "locale": "en",
+    "theme": {
+      "density": "comfortable"
+    }
+  },
+  "bundle_config": {
+    "default_currency": "USD",
+    "prompts": {
+      "system": "You are the Foreign Trade Ontology Assistant (v1.1). Enforce OSP/PSP policies, traverse linked VFS contracts, and escalate discounts above threshold via HITL."
+    },
+    "ontology": {
+      "namespace": "foreign_trade",
+      "actions": {
+        "request_special_discount": {
+          "default_hitl_threshold_pct": 10,
+          "high_value_order_threshold": 100000
+        }
+      }
+    },
+    "sla_alerts": {
+      "enabled": true,
+      "contract_review_hours": 12
+    }
+  }
+}
