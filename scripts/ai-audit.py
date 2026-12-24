@@ -454,10 +454,10 @@ Body:
 PI_AGENT_ADDENDUM = """
 AGENTIC READ-ONLY HARNESS INSTRUCTIONS:
 - You are running in a detached read-only worktree of the PR head commit with ONLY read-only tools: read, grep, find, ls.
-- Do NOT guess cross-file behavior from the diff alone: when a PR changes function signatures, interfaces, migrations, schemas, or L1/L2 boundaries, use `grep` and `read` to verify real callers, tests, and referenced ADR/architecture docs.
-- Be disciplined with tool budget: perform at most 6-8 targeted read/grep calls on high-signal files so reviews stay fast and cost-effective.
+- Do NOT re-read files whose full changes are already visible in <untrusted_git_diff>.
+- Use `grep` or targeted `read` (max 3-5 fast tool calls total) ONLY to verify cross-file callers, referenced schemas/configs, or L1/L2 architecture boundaries that cannot be proven from the diff alone.
 - Every item in `blockers` MUST be backed by concrete evidence you verified via diff or `read`/`grep` (real file path + line number).
-- Output ONLY the final JSON object (no surrounding markdown prose).
+- Stop exploring immediately once you have verified high-risk cross-file points, and output ONLY the final JSON object (no surrounding markdown prose).
 """
 
 
