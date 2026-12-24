@@ -16,7 +16,7 @@ Enforces the 'Author AI never audits itself' invariant on Pull Requests:
   - Risk-tiered cross-file investigation budgets:
       * L3-standard : 3-6 targeted lookups (180s)
       * L2-protocol : 8-12 cross-file protocol/caller lookups (240s)
-      * L1-critical : unrestricted deep investigation (300s)
+      * L1-critical : focused deep investigation (420s, overridable via AI_AUDIT_TIMEOUT_L1)
   - On ESCALATE (2-round non-convergence or genuine security escalation), silently
     archives blockers back onto all linked GitHub Issues and applies `status:needs-human`.
 """
@@ -153,6 +153,12 @@ L2_PROTOCOL_PREFIXES = (
     "web/src/shell/",
 )
 
+TIER_TIMEOUT_ENV_VARS: dict[str, str] = {
+    "L1-critical": "AI_AUDIT_TIMEOUT_L1",
+    "L2-protocol": "AI_AUDIT_TIMEOUT_L2",
+    "L3-standard": "AI_AUDIT_TIMEOUT_L3",
+}
+
 TIER_POLICIES: dict[str, dict[str, Any]] = {
     "L3-standard": {
         "timeout_sec": 180,
@@ -172,12 +178,14 @@ TIER_POLICIES: dict[str, dict[str, Any]] = {
         ),
     },
     "L1-critical": {
-        "timeout_sec": 300,
-        "budget_label": "unrestricted deep investigation",
+        "timeout_sec": 420,
+        "budget_label": "focused deep investigation",
         "guidance": (
             "This is an L1-critical change touching core security microkernel, storage, governance, or CI supply chain. "
-            "There is NO cap on your read-only `read`/`grep`/`find`/`ls` lookups: thoroughly trace callers, auth/RBAC guards, "
-            "SQL/transaction invariants, workflow security, and referenced ADRs until you are 100% certain no P0/P1 defect exists."
+            "Perform focused deep verification on the changed files, their direct callers/callees, auth/RBAC guards, "
+            "SQL/transaction invariants, workflow security, and directly relevant tests or ADRs. "
+            "Do NOT perform unbounded repo-wide browsing or re-read files already completely shown in the diff; "
+            "stop investigating and output the JSON verdict as soon as the changed files and their direct boundaries are verified."
         ),
     },
 }
@@ -315,8 +323,29 @@ def touches_audit_infrastructure(changed_files: list[str]) -> bool:
     )
 
 
-def get_tier_policy(risk_tier: str) -> dict[str, Any]:
-    return dict(TIER_POLICIES.get(risk_tier, TIER_POLICIES["L3-standard"]))
+def resolve_tier_timeout_sec(
+    risk_tier: str,
+    env: Mapping[str, str] | None = None,
+) -> int:
+    """Resolve subprocess timeout for a risk tier (tier-specific env > AI_AUDIT_TIMEOUT_SEC > default)."""
+    source = os.environ if env is None else env
+    base_policy = TIER_POLICIES.get(risk_tier, TIER_POLICIES["L3-standard"])
+    tier_env_name = TIER_TIMEOUT_ENV_VARS.get(risk_tier, "")
+    for env_name in (tier_env_name, "AI_AUDIT_TIMEOUT_SEC"):
+        if not env_name:
+            continue
+        raw = (source.get(env_name) or "").strip()
+        if raw:
+            parsed = int(raw)
+            if parsed > 0:
+                return parsed
+    return int(base_policy["timeout_sec"])
+
+
+def get_tier_policy(risk_tier: str, env: Mapping[str, str] | None = None) -> dict[str, Any]:
+    policy = dict(TIER_POLICIES.get(risk_tier, TIER_POLICIES["L3-standard"]))
+    policy["timeout_sec"] = resolve_tier_timeout_sec(risk_tier, env=env)
+    return policy
 
 
 def prioritize_files(changed_files: list[str]) -> list[str]:
@@ -664,8 +693,7 @@ def call_pi_audit_agent(
 ) -> dict[str, Any]:
     """Run `pi` CLI in strict read-only tool mode inside an isolated detached worktree."""
     thinking = reasoning_effort if reasoning_effort in ("off", "minimal", "low", "medium", "high", "max") else "low"
-    policy = get_tier_policy(risk_tier)
-    timeout_sec = int(os.environ.get("AI_AUDIT_TIMEOUT_SEC", str(policy["timeout_sec"])))
+    timeout_sec = resolve_tier_timeout_sec(risk_tier)
     system_prompt = build_pi_system_prompt(risk_tier, nonce=prompt_nonce)
     runtime_secrets = collect_runtime_secrets(api_key=api_key)
 
@@ -673,6 +701,7 @@ def call_pi_audit_agent(
         prefix="fdbase-pi-wt-"
     ) as wt_parent:
         os.chmod(agent_dir, 0o700)
+        os.chmod(wt_parent, 0o700)
         models_path = Path(agent_dir) / "models.json"
         # Reference the provider key via env-var interpolation so plaintext secrets are never written to disk.
         models_path.write_text(
@@ -680,6 +709,15 @@ def call_pi_audit_agent(
             encoding="utf-8",
         )
         os.chmod(models_path, 0o600)
+
+        # Write prompts to private temp files outside the PR worktree to avoid Linux MAX_ARG_STRLEN (128 KiB) E2BIG.
+        system_prompt_path = Path(wt_parent) / "system-prompt.md"
+        system_prompt_path.write_text(system_prompt, encoding="utf-8")
+        os.chmod(system_prompt_path, 0o600)
+
+        prompt_path = Path(wt_parent) / "audit-prompt.md"
+        prompt_path.write_text(user_prompt, encoding="utf-8")
+        os.chmod(prompt_path, 0o600)
 
         wt_dir = Path(wt_parent) / "pr-head"
         subprocess.run(
@@ -712,9 +750,10 @@ def call_pi_audit_agent(
                 "--tools",
                 "read,grep,find,ls",
                 "--system-prompt",
-                system_prompt,
+                str(system_prompt_path),
                 "--",
-                user_prompt,
+                f"@{prompt_path}",
+                "Read the audit prompt file and output ONLY the required JSON verdict.",
             ]
             clean_env = build_pi_subprocess_env(
                 os.environ,

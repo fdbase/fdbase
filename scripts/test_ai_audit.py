@@ -38,15 +38,42 @@ class TestAIAuditGate(unittest.TestCase):
         self.assertEqual(ai_audit.classify_risk_tier(["web/src/components/fitout/Panel.tsx"]), "L3-standard")
 
     def test_tiered_investigation_policies(self) -> None:
-        l3 = ai_audit.get_tier_policy("L3-standard")
-        l2 = ai_audit.get_tier_policy("L2-protocol")
-        l1 = ai_audit.get_tier_policy("L1-critical")
+        clean_env: dict[str, str] = {}
+        l3 = ai_audit.get_tier_policy("L3-standard", env=clean_env)
+        l2 = ai_audit.get_tier_policy("L2-protocol", env=clean_env)
+        l1 = ai_audit.get_tier_policy("L1-critical", env=clean_env)
         self.assertEqual(l3["timeout_sec"], 180)
         self.assertEqual(l2["timeout_sec"], 240)
-        self.assertEqual(l1["timeout_sec"], 300)
-        self.assertIn("unrestricted", l1["budget_label"])
-        self.assertIn("NO cap", ai_audit.build_pi_system_prompt("L1-critical"))
+        self.assertEqual(l1["timeout_sec"], 420)
+        self.assertIn("focused deep investigation", l1["budget_label"])
+        l1_sys = ai_audit.build_pi_system_prompt("L1-critical")
+        self.assertIn("focused deep verification", l1_sys)
+        self.assertIn("Do NOT perform unbounded repo-wide browsing", l1_sys)
         self.assertIn("3-6", ai_audit.build_pi_system_prompt("L3-standard"))
+
+    def test_l1_timeout_honors_env_override_and_global_fallback(self) -> None:
+        self.assertEqual(ai_audit.resolve_tier_timeout_sec("L1-critical", env={}), 420)
+        self.assertEqual(
+            ai_audit.resolve_tier_timeout_sec(
+                "L1-critical",
+                env={"AI_AUDIT_TIMEOUT_L1": "540", "AI_AUDIT_TIMEOUT_SEC": "360"},
+            ),
+            540,
+        )
+        self.assertEqual(
+            ai_audit.resolve_tier_timeout_sec(
+                "L3-standard",
+                env={"AI_AUDIT_TIMEOUT_L1": "540", "AI_AUDIT_TIMEOUT_SEC": "360"},
+            ),
+            360,
+        )
+        self.assertEqual(
+            ai_audit.resolve_tier_timeout_sec(
+                "L1-critical",
+                env={"AI_AUDIT_TIMEOUT_SEC": "480"},
+            ),
+            480,
+        )
 
     def test_prioritize_files_places_l1_before_lockfiles(self) -> None:
         ordered = ai_audit.prioritize_files([
@@ -615,6 +642,12 @@ class TestAIAuditGate(unittest.TestCase):
             captured["env"] = kwargs.get("env")
             agent_dir = cmd[cmd.index("--agent-dir") + 1]
             captured["models_text"] = (Path(agent_dir) / "models.json").read_text(encoding="utf-8")
+            prompt_arg = cmd[cmd.index("--") + 1]
+            self.assertTrue(prompt_arg.startswith("@"))
+            captured["prompt_text"] = Path(prompt_arg[1:]).read_text(encoding="utf-8")
+            sys_prompt_arg = cmd[cmd.index("--system-prompt") + 1]
+            captured["sys_prompt_text"] = Path(sys_prompt_arg).read_text(encoding="utf-8")
+            captured["timeout"] = kwargs.get("timeout")
             leaked_json = json.dumps({
                 "verdict": "PASS",
                 "risk_tier": "L1-critical",
@@ -635,6 +668,8 @@ class TestAIAuditGate(unittest.TestCase):
                     "AI_AUDIT_API_KEY": api_key,
                     "CHERRYBOOK_API_KEY": api_key,
                     "ACTIONS_RUNTIME_TOKEN": "runtime_secret_token",
+                    "AI_AUDIT_TIMEOUT_L1": "",
+                    "AI_AUDIT_TIMEOUT_SEC": "",
                 },
                 clear=False,
             ),
@@ -671,7 +706,11 @@ class TestAIAuditGate(unittest.TestCase):
             "--",
         ):
             self.assertIn(flag, cmd)
-        self.assertEqual(cmd[-2:], ["--", "- prompt starting with dash"])
+        self.assertEqual(cmd[-3], "--")
+        self.assertTrue(cmd[-2].startswith("@"))
+        self.assertEqual(captured["prompt_text"], "- prompt starting with dash")
+        self.assertIn("abcdef0123456789", str(captured["sys_prompt_text"]))
+        self.assertEqual(captured["timeout"], 420)
 
         sub_env = dict(captured["env"])  # type: ignore[arg-type]
         self.assertEqual(sub_env.get(ai_audit.PI_PROVIDER_API_KEY_ENV), api_key)
@@ -680,6 +719,72 @@ class TestAIAuditGate(unittest.TestCase):
 
         self.assertNotIn(api_key, result["summary"])
         self.assertNotIn(fake_sk_echo, result["summary"])
+
+    def test_call_pi_audit_agent_passes_large_prompt_via_at_file_not_argv(self) -> None:
+        huge_prompt = "# Huge Audit Prompt\n" + ("A" * 220_000) + "\nEND_HUGE_PROMPT\n"
+        captured: dict[str, object] = {}
+
+        def fake_run(cmd, **kwargs):
+            if cmd[0] == "git":
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+            captured["cmd"] = list(cmd)
+            captured["timeout"] = kwargs.get("timeout")
+            captured["cwd"] = kwargs.get("cwd")
+            prompt_arg = cmd[cmd.index("--") + 1]
+            sys_arg = cmd[cmd.index("--system-prompt") + 1]
+            prompt_file = Path(prompt_arg[1:])
+            sys_file = Path(sys_arg)
+            captured["prompt_file"] = prompt_file
+            captured["sys_file"] = sys_file
+            captured["prompt_mode"] = prompt_file.stat().st_mode & 0o777
+            captured["sys_mode"] = sys_file.stat().st_mode & 0o777
+            captured["prompt_content"] = prompt_file.read_text(encoding="utf-8")
+            captured["sys_content"] = sys_file.read_text(encoding="utf-8")
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout=json.dumps({
+                    "verdict": "PASS",
+                    "risk_tier": "L1-critical",
+                    "summary": "Large diff audited cleanly",
+                    "blockers": [],
+                    "nits": [],
+                    "issue_ac_check": [],
+                }),
+                stderr="",
+            )
+
+        with (
+            mock.patch.dict(os.environ, {"AI_AUDIT_TIMEOUT_L1": "510"}, clear=False),
+            mock.patch.object(subprocess, "run", side_effect=fake_run),
+        ):
+            result = ai_audit.call_pi_audit_agent(
+                pi_bin="/usr/bin/pi",
+                repo_root=Path("."),
+                head_sha="abc123",
+                base_url="https://ai.cherrybook.cc/v1",
+                api_key="cb_dummy_key_123456",
+                model="deepseek-v4.1-flash",
+                api_mode="responses",
+                risk_tier="L1-critical",
+                user_prompt=huge_prompt,
+            )
+
+        self.assertEqual(result["verdict"], "PASS")
+        cmd = list(captured["cmd"])  # type: ignore[arg-type]
+        # No single argv element may exceed 32 KiB (prevents Linux 128 KiB MAX_ARG_STRLEN E2BIG)
+        max_arg_bytes = max(len(arg.encode("utf-8")) for arg in cmd)
+        self.assertLess(max_arg_bytes, 32_768)
+        self.assertEqual(captured["timeout"], 510)
+        self.assertEqual(captured["prompt_mode"], 0o600)
+        self.assertEqual(captured["sys_mode"], 0o600)
+        self.assertEqual(captured["prompt_content"], huge_prompt)
+        self.assertIn("focused deep verification", str(captured["sys_content"]))
+        # Temp prompt files must live outside the PR worktree and be cleaned up after exit
+        prompt_file = captured["prompt_file"]
+        assert isinstance(prompt_file, Path)
+        self.assertNotIn(str(captured["cwd"]), str(prompt_file))
+        self.assertFalse(prompt_file.exists())
 
     def test_collect_prioritized_diff_summarizes_go_sum_and_tracks_omitted(self) -> None:
         def fake_git_run(repo_root: Path, *args: str) -> str:

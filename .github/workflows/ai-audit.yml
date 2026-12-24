@@ -76,6 +76,7 @@ jobs:
           AI_AUDIT_MODEL: ${{ vars.AI_AUDIT_MODEL || 'deepseek-v4.1-flash' }}
           AI_AUDIT_API_MODE: ${{ vars.AI_AUDIT_API_MODE || 'responses' }}
           AI_AUDIT_MAX_ROUNDS: ${{ vars.AI_AUDIT_MAX_ROUNDS || '2' }}
+          AI_AUDIT_TIMEOUT_L1: ${{ vars.AI_AUDIT_TIMEOUT_L1 || '420' }}
           AI_AUDIT_PR_TITLE: ${{ github.event.pull_request.title }}
           AI_AUDIT_PR_BODY: ${{ github.event.pull_request.body }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
