@@ -486,6 +486,7 @@ type CreateConversationInput struct {
 	AgentID             string // Defaults to DefaultInternalAgentID (skipped for channel by default)
 	AgentDisplayName    string // Defaults to DefaultInternalAgentName
 	SkipDefaultAgent    bool   // Set true only when caller manages agent participants manually
+	IncludeDefaultAgent bool   // Explicit opt-in to attach DefaultInternalAgentID when Kind == KindChannel
 	ResidentAgentIDs    []string
 	InitialMemberIDs    []string
 	InitialParticipants []UpsertParticipantInput

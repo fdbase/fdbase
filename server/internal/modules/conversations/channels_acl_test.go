@@ -186,6 +186,51 @@ func TestChannelMigrationIdempotencyAndDMBackwardCompat_PG17(t *testing.T) {
 	if gotType != EventDomainChannelCreated || gotURI == "" {
 		t.Fatalf("expected emitted event %q with subject URI, got type=%q uri=%q", EventDomainChannelCreated, gotType, gotURI)
 	}
+
+	// 4. Verify explicit IncludeDefaultAgent=true attaches DefaultInternalAgentID on kind='channel'.
+	chWithAgent, err := store.CreateConversation(ctx, CreateConversationInput{
+		OrgID:               orgID,
+		SpaceID:             spaceID,
+		OwnerID:             userID,
+		Title:               "Channel With Explicit Default Agent",
+		Kind:                KindChannel,
+		Visibility:          VisibilitySpace,
+		IncludeDefaultAgent: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateConversation channel IncludeDefaultAgent=true: %v", err)
+	}
+	cleanupConversation(t, pool, chWithAgent.ID)
+	withAgentParts, err := store.ListParticipants(ctx, chWithAgent.ID)
+	if err != nil {
+		t.Fatalf("ListParticipants channel with agent: %v", err)
+	}
+	foundDefault := false
+	for _, p := range withAgentParts {
+		if p.SubjectType == SubjectAgent && p.SubjectID == DefaultInternalAgentID {
+			foundDefault = true
+		}
+	}
+	if !foundDefault {
+		t.Fatalf("expected DefaultInternalAgentID attached when IncludeDefaultAgent=true, got %+v", withAgentParts)
+	}
+
+	// 5. Verify cross-org CreateConversation fails closed with ErrNotFound for both space_id and space_slug.
+	fakeOrgID := uuid.NewString()
+	if _, err := store.CreateConversation(ctx, CreateConversationInput{
+		OrgID:   fakeOrgID,
+		SpaceID: spaceID,
+		Title:   "Cross-Org SpaceID Attack",
+	}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("cross-org CreateConversation by space_id expected ErrNotFound, got %v", err)
+	}
+	if _, err := store.CreateConversation(ctx, CreateConversationInput{
+		OrgID:     fakeOrgID,
+		SpaceSlug: "org-all",
+		Title:     "Cross-Org SpaceSlug Attack",
+	}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("cross-org CreateConversation by space_slug expected ErrNotFound, got %v", err)
+	}
 }
 
 func TestChannelGroups_Participants_AndStoreACL_PG17(t *testing.T) {

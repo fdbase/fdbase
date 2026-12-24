@@ -214,12 +214,14 @@ func TestChannelsAPI_AntiIDOR_CrossOrg_Archive_PostingPolicy_PG17(t *testing.T) 
 		t.Fatalf("outsider POST /join public channel expected 403, got %d", resp.StatusCode)
 	}
 
-	// 3. Cross-OrgID isolation: Owner from Org B is denied on ALL endpoints -> 404!
+	// 3. Cross-OrgID isolation: Owner from Org B is denied on ALL endpoints -> 404/403 (including POST /conversations by Org A space_slug or space_id)!
 	for _, tc := range []struct {
 		method string
 		path   string
 		body   any
 	}{
+		{http.MethodPost, "/api/v1/conversations", map[string]any{"space_slug": sp.Slug, "title": "Cross-Org Slug Hijack", "kind": "channel", "visibility": "space"}},
+		{http.MethodPost, "/api/v1/conversations", map[string]any{"space_id": sp.ID, "title": "Cross-Org SpaceID Hijack", "kind": "channel", "visibility": "space"}},
 		{http.MethodGet, "/api/v1/conversations/" + pubCh.ID, nil},
 		{http.MethodGet, "/api/v1/conversations/" + privCh.ID, nil},
 		{http.MethodGet, "/api/v1/conversations/" + pubCh.ID + "/messages", nil},
@@ -295,7 +297,7 @@ func TestChannelsAPI_AntiIDOR_CrossOrg_Archive_PostingPolicy_PG17(t *testing.T) 
 		t.Fatalf("moderator POST in moderators_only channel expected 202, got %d", resp.StatusCode)
 	}
 
-	// 6. Archive channel -> POST /messages returns 409 CONFLICT, GET /messages still 200 read-only!
+	// 6. Archive channel -> POST /messages, POST /join, and metadata PATCH all return 409 CONFLICT, GET /messages still 200 read-only!
 	resp, raw = tk.AuthRequest(t, alice, http.MethodPatch, "/api/v1/conversations/"+pubCh.ID, map[string]any{"status": "archived"})
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"archived_at"`) {
 		t.Fatalf("archive channel expected 200 with archived_at, got %d: %s", resp.StatusCode, raw)
@@ -304,6 +306,10 @@ func TestChannelsAPI_AntiIDOR_CrossOrg_Archive_PostingPolicy_PG17(t *testing.T) 
 	if resp.StatusCode != http.StatusConflict {
 		t.Fatalf("POST /messages on archived channel expected 409, got %d", resp.StatusCode)
 	}
+	resp, _ = tk.AuthRequest(t, bob, http.MethodPatch, "/api/v1/conversations/"+pubCh.ID, map[string]any{"title": "mutated while archived"})
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("PATCH metadata on archived channel expected 409, got %d", resp.StatusCode)
+	}
 	resp, _ = tk.AuthRequest(t, carol, http.MethodPost, "/api/v1/conversations/"+pubCh.ID+"/join", nil)
 	if resp.StatusCode != http.StatusConflict {
 		t.Fatalf("POST /join on archived channel expected 409, got %d", resp.StatusCode)
@@ -311,6 +317,29 @@ func TestChannelsAPI_AntiIDOR_CrossOrg_Archive_PostingPolicy_PG17(t *testing.T) 
 	resp, _ = tk.AuthRequest(t, bob, http.MethodGet, "/api/v1/conversations/"+pubCh.ID+"/messages", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /messages on archived channel expected 200, got %d", resp.StatusCode)
+	}
+	// Owner unarchives channel -> 200 and metadata edits work again.
+	resp, _ = tk.AuthRequest(t, alice, http.MethodPatch, "/api/v1/conversations/"+pubCh.ID, map[string]any{"status": "active", "title": "Announcements Reopened"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("unarchive channel expected 200, got %d", resp.StatusCode)
+	}
+
+	// 7. Explicit skip_default_agent=false on kind='channel' attaches DefaultInternalAgentID.
+	resp, raw = tk.AuthRequest(t, alice, http.MethodPost, "/api/v1/conversations", map[string]any{
+		"space_slug":         sp.Slug,
+		"title":              "Channel With Default Bot",
+		"kind":               "channel",
+		"visibility":         "space",
+		"skip_default_agent": false,
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create channel skip_default_agent=false expected 201, got %d: %s", resp.StatusCode, raw)
+	}
+	var botCh coreconv.Conversation
+	_ = json.Unmarshal(raw, &botCh)
+	resp, raw = tk.AuthRequest(t, alice, http.MethodGet, "/api/v1/conversations/"+botCh.ID+"/participants", nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), coreconv.DefaultInternalAgentID) {
+		t.Fatalf("expected DefaultInternalAgentID when skip_default_agent=false, got %d: %s", resp.StatusCode, raw)
 	}
 }
 

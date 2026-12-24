@@ -420,17 +420,40 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "conversations service requires PostgreSQL backend")
 		}
 		orgID := httpx.CurrentOrgID(ctx)
+		var ownerID, ownerName string
+		if h.Auth != nil {
+			p, ok := auth.PrincipalFromContext(ctx)
+			if !ok {
+				return nil, httpx.NewCodedError(http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "authentication required")
+			}
+			orgID = p.Org.ID
+			ownerID = p.User.ID
+			ownerName = p.User.DisplayName
+		} else if p, ok := auth.PrincipalFromContext(ctx); ok {
+			ownerID = p.User.ID
+			ownerName = p.User.DisplayName
+		}
+
 		spaceID := strings.TrimSpace(in.Body.SpaceID)
 		spaceSlug := strings.TrimSpace(in.Body.SpaceSlug)
 		if spaceID == "" && spaceSlug == "" {
 			spaceSlug = "org-all"
 		}
-		if spaceID == "" && spaceSlug != "" && h.Store != nil {
-			if sp, err := h.Store.GetSpaceBySlug(ctx, orgID, spaceSlug); err == nil {
+		if spaceID == "" && spaceSlug != "" {
+			if h.Store != nil {
+				sp, err := h.Store.GetSpaceBySlug(ctx, orgID, spaceSlug)
+				if err != nil {
+					return nil, httpx.MapErr(err)
+				}
 				spaceID = sp.ID
+			} else if h.Auth != nil {
+				return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "space not found")
 			}
 		}
-		if spaceID != "" {
+		if h.Auth != nil {
+			if spaceID == "" {
+				return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "space not found")
+			}
 			if err := httpx.CheckSpacePermission(ctx, h.Auth, spaceID, auth.PermWrite); err != nil {
 				return nil, err
 			}
@@ -440,12 +463,6 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			if err := h.checkProjectAccess(ctx, projectID, spaceID); err != nil {
 				return nil, err
 			}
-		}
-
-		var ownerID, ownerName string
-		if p, ok := auth.PrincipalFromContext(ctx); ok {
-			ownerID = p.User.ID
-			ownerName = p.User.DisplayName
 		}
 
 		kind := strings.TrimSpace(in.Body.Kind)
@@ -464,8 +481,10 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			convMode = normalizeConversationMode(rawMode)
 		}
 		skipDefaultAgent := kind == coreconv.KindChannel
+		includeDefaultAgent := false
 		if in.Body.SkipDefaultAgent != nil {
 			skipDefaultAgent = *in.Body.SkipDefaultAgent
+			includeDefaultAgent = !*in.Body.SkipDefaultAgent
 		}
 
 		var initialParticipants []coreconv.UpsertParticipantInput
@@ -515,6 +534,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			OwnerID:             ownerID,
 			OwnerDisplayName:    ownerName,
 			SkipDefaultAgent:    skipDefaultAgent,
+			IncludeDefaultAgent: includeDefaultAgent,
 			InitialParticipants: initialParticipants,
 		})
 		if err != nil {
@@ -564,6 +584,13 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		// Channel governance fields (posting_policy / status archive) require owner, moderator, or space/org admin.
 		if (in.Body.PostingPolicy != nil || in.Body.Status != nil) && !h.isChannelModeratorOrAdmin(ctx, access) {
 			return nil, httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", "only channel owners, moderators, or admins may change posting policy or archive status")
+		}
+		// Archived conversations are strictly read-only until explicitly unarchived via status != "archived".
+		if conv.Status == coreconv.StatusArchived || conv.ArchivedAt != nil {
+			unarchiving := in.Body.Status != nil && strings.TrimSpace(*in.Body.Status) != "" && strings.TrimSpace(*in.Body.Status) != coreconv.StatusArchived
+			if !unarchiving {
+				return nil, httpx.NewCodedError(http.StatusConflict, "CHANNEL_ARCHIVED", "archived conversation is read-only; unarchive it before editing")
+			}
 		}
 		updated, err := h.Conversations.UpdateConversation(ctx, conv.ID, coreconv.UpdateConversationInput{
 			Title:         in.Body.Title,

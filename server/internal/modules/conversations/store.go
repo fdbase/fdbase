@@ -90,6 +90,7 @@ func (s *PGStore) CreateConversation(ctx context.Context, in CreateConversationI
 	spaceSlug := strings.TrimSpace(in.SpaceSlug)
 
 	// Resolve space_id / org_id / space_slug from spaces when partially supplied.
+	// Enforce org_id parity (fail-closed) whenever caller supplies orgID.
 	switch {
 	case spaceID != "":
 		var resolvedOrg, resolvedSlug string
@@ -102,20 +103,30 @@ func (s *PGStore) CreateConversation(ctx context.Context, in CreateConversationI
 		if err != nil {
 			return Conversation{}, mapPGError(err)
 		}
+		if orgID != "" && resolvedOrg != orgID {
+			return Conversation{}, fmt.Errorf("%w: space %s", ErrNotFound, spaceID)
+		}
 		if orgID == "" {
 			orgID = resolvedOrg
 		}
 		spaceSlug = resolvedSlug
 	case spaceSlug != "":
 		var resolvedID, resolvedOrg string
-		err := tx.QueryRow(ctx, `
-			SELECT id::text, org_id::text FROM spaces WHERE slug = $1 LIMIT 1
-		`, spaceSlug).Scan(&resolvedID, &resolvedOrg)
-		if errors.Is(err, pgx.ErrNoRows) {
+		var qErr error
+		if orgID != "" {
+			qErr = tx.QueryRow(ctx, `
+				SELECT id::text, org_id::text FROM spaces WHERE slug = $1 AND org_id = $2::uuid LIMIT 1
+			`, spaceSlug, orgID).Scan(&resolvedID, &resolvedOrg)
+		} else {
+			qErr = tx.QueryRow(ctx, `
+				SELECT id::text, org_id::text FROM spaces WHERE slug = $1 LIMIT 1
+			`, spaceSlug).Scan(&resolvedID, &resolvedOrg)
+		}
+		if errors.Is(qErr, pgx.ErrNoRows) {
 			return Conversation{}, fmt.Errorf("%w: space slug %s", ErrNotFound, spaceSlug)
 		}
-		if err != nil {
-			return Conversation{}, mapPGError(err)
+		if qErr != nil {
+			return Conversation{}, mapPGError(qErr)
 		}
 		spaceID = resolvedID
 		if orgID == "" {
@@ -220,8 +231,8 @@ func (s *PGStore) CreateConversation(ctx context.Context, in CreateConversationI
 	}
 
 	// Automatically register default internal Agent participant unless skipped.
-	// Topic channels default to skip_default_agent=true unless an explicit AgentID is supplied.
-	skipDefaultAgent := in.SkipDefaultAgent || (kind == KindChannel && strings.TrimSpace(in.AgentID) == "")
+	// Topic channels default to skip_default_agent=true unless caller opts in (IncludeDefaultAgent or explicit AgentID).
+	skipDefaultAgent := in.SkipDefaultAgent || (kind == KindChannel && !in.IncludeDefaultAgent && strings.TrimSpace(in.AgentID) == "")
 	if !skipDefaultAgent {
 		agentID := defaultIfEmpty(strings.TrimSpace(in.AgentID), DefaultInternalAgentID)
 		agentName := defaultIfEmpty(strings.TrimSpace(in.AgentDisplayName), DefaultInternalAgentName)
@@ -380,20 +391,30 @@ func (s *PGStore) EnsureExternalThreadConversation(ctx context.Context, in Creat
 		if err != nil {
 			return Conversation{}, mapPGError(err)
 		}
+		if orgID != "" && resolvedOrg != orgID {
+			return Conversation{}, fmt.Errorf("%w: space %s", ErrNotFound, spaceID)
+		}
 		if orgID == "" {
 			orgID = resolvedOrg
 		}
 		spaceSlug = resolvedSlug
 	case spaceSlug != "":
 		var resolvedID, resolvedOrg string
-		err := tx.QueryRow(ctx, `
-			SELECT id::text, org_id::text FROM spaces WHERE slug = $1 LIMIT 1
-		`, spaceSlug).Scan(&resolvedID, &resolvedOrg)
-		if errors.Is(err, pgx.ErrNoRows) {
+		var qErr error
+		if orgID != "" {
+			qErr = tx.QueryRow(ctx, `
+				SELECT id::text, org_id::text FROM spaces WHERE slug = $1 AND org_id = $2::uuid LIMIT 1
+			`, spaceSlug, orgID).Scan(&resolvedID, &resolvedOrg)
+		} else {
+			qErr = tx.QueryRow(ctx, `
+				SELECT id::text, org_id::text FROM spaces WHERE slug = $1 LIMIT 1
+			`, spaceSlug).Scan(&resolvedID, &resolvedOrg)
+		}
+		if errors.Is(qErr, pgx.ErrNoRows) {
 			return Conversation{}, fmt.Errorf("%w: space slug %s", ErrNotFound, spaceSlug)
 		}
-		if err != nil {
-			return Conversation{}, mapPGError(err)
+		if qErr != nil {
+			return Conversation{}, mapPGError(qErr)
 		}
 		spaceID = resolvedID
 		if orgID == "" {
