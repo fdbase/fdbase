@@ -32,6 +32,7 @@ type TransitionPlan struct {
 	PreservedTenantOverrides   []string      `json:"preserved_tenant_overrides"`
 	ConflictingTenantOverrides []string      `json:"conflicting_tenant_overrides"`
 	AssetsSummary              AssetsSummary `json:"assets_summary"`
+	OntologyDiff               *OntologyDiff `json:"ontology_diff,omitempty"`
 }
 
 // PlanTransition computes a pure, side-effect-free diff comparing currentBundle's Layer 2

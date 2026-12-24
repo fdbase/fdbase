@@ -1,0 +1,36 @@
+{
+  "schema_version": "fdbase.fitout/v1",
+  "slug": "ontology-trade-starter",
+  "version": "1.1.0",
+  "name": {
+    "en": "Foreign Trade Ontology Fit-Out Starter",
+    "zh-CN": "外贸企业数据本体精装样板套件"
+  },
+  "description": {
+    "en": "Gold-certified L4 Fit-Out bundle packaging fdbase.ontology/v1 foreign trade schema, Tone IR ontology/action bindings, versioned overlays (v1.0 -> v1.1), safe SKILL.md, and fdbase.eval/v1 sandboxed evaluation suite.",
+    "zh-CN": "Gold 级 L4 精装交付包，封装 fdbase.ontology/v1 外贸本体、Tone IR 本体与动作绑定、版本化 Overlay（v1.0 -> v1.1）、安全 SKILL.md 与 fdbase.eval/v1 沙箱评测套件。"
+  },
+  "requires_core_version": ">=0.9.0",
+  "required_capabilities": [
+    "ext-ontology",
+    "ext-connectors",
+    "ext-tables",
+    "ext-vfs",
+    "ext-workflows"
+  ],
+  "storage_isolation": "app_schema",
+  "schema_name": "app_ontology_trade_starter",
+  "defaults_file": "overlay-v1.1.json",
+  "ontology": "ontology.yaml",
+  "evals": [
+    "evals/trade-eval.yaml"
+  ],
+  "assets": {
+    "skills": [
+      "SKILL.md"
+    ],
+    "tone_blocks": [
+      "tone-blocks.json"
+    ]
+  }
+}

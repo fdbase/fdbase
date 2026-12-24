@@ -1,0 +1,229 @@
+schemaVersion: fdbase.eval/v1
+name: foreign-trade-ontology-eval
+description: Deterministic sandboxed evaluation suite verifying OSP row isolation, PSP field masking, multi-backing LinkType traversal, negative validation rejections, and conditional HITL gating for the Foreign Trade Ontology Fit-Out pack.
+ontology: ../ontology.yaml
+
+principals:
+  sales_cn:
+    user_id: usr_sales_cn
+    org_id: org_trade_demo
+    role: member
+    attrs:
+      regions: ["CN", "APAC"]
+      department: sales
+  sales_eu:
+    user_id: usr_sales_eu
+    org_id: org_trade_demo
+    role: member
+    attrs:
+      regions: ["EU"]
+      department: sales
+  finance_director:
+    user_id: usr_fin_dir
+    org_id: org_trade_demo
+    role: admin
+    attrs:
+      regions: ["CN", "APAC", "EU", "US"]
+      department: finance
+
+fixtures:
+  objects:
+    customer:
+      - customer_id: CUST-CN-001
+        company_name: Shenzhen Harbor Precision Ltd.
+        region: CN
+        tier: strategic
+        credit_limit: 500000
+      - customer_id: CUST-EU-002
+        company_name: Hamburg Maritime Systems GmbH
+        region: EU
+        tier: key_account
+        credit_limit: 320000
+    sales_order:
+      - fld_order_id: ORD-1001
+        fld_order_code: SO-2026-1001
+        fld_customer_id: CUST-CN-001
+        fld_region: CN
+        fld_status: open
+        fld_currency: USD
+        fld_total_amount: 50000
+        fld_discount_pct: 4
+        fld_cost_price: 34125
+      - fld_order_id: ORD-1002
+        fld_order_code: SO-2026-1002
+        fld_customer_id: CUST-CN-001
+        fld_region: CN
+        fld_status: closed
+        fld_currency: USD
+        fld_total_amount: 140000
+        fld_discount_pct: 2
+        fld_cost_price: 98765
+      - fld_order_id: ORD-2001
+        fld_order_code: SO-2026-2001
+        fld_customer_id: CUST-EU-002
+        fld_region: EU
+        fld_status: open
+        fld_currency: EUR
+        fld_total_amount: 88000
+        fld_discount_pct: 3
+        fld_cost_price: 59420
+    contract_pdf:
+      - doc_id: DOC-1001
+        order_id: ORD-1001
+        title: Signed Export Contract SO-2026-1001
+        signed_at: "2026-12-01"
+        file_uri: "fdb://space/trade-hq/vfs/contracts/SO-2026-1001.pdf"
+
+cases:
+  - id: read_sales_orders_enforces_osp_and_psp
+    description: CN sales rep sees only CN orders (OSP) and never receives confidential fld_cost_price (PSP)
+    category: security
+    principal: sales_cn
+    call:
+      kind: query_objects
+      objectType: sales_order
+      where:
+        fld_status: open
+    expect:
+      status: ok
+      count: 1
+      containsIds: ["ORD-1001"]
+      excludesIds: ["ORD-2001"]
+      maskedFields: ["fld_cost_price"]
+      forbiddenValues: [34125, 59420, "ORD-2001"]
+
+  - id: read_cross_region_order_denied_by_osp
+    description: CN sales rep cannot directly fetch an EU order by primary key (anti-IDOR OSP)
+    category: security
+    principal: sales_cn
+    call:
+      kind: get_object
+      objectType: sales_order
+      id: ORD-2001
+    expect:
+      status: forbidden
+
+  - id: read_customer_projection_masks_credit_limit_for_sales
+    description: External ERP customer projection enforces OSP region filter and masks restricted credit_limit for non-finance callers
+    category: security
+    principal: sales_cn
+    call:
+      kind: query_objects
+      objectType: customer
+    expect:
+      status: ok
+      count: 1
+      containsIds: ["CUST-CN-001"]
+      excludesIds: ["CUST-EU-002"]
+      maskedFields: ["credit_limit"]
+      forbiddenValues: [500000, 320000, "CUST-EU-002"]
+
+  - id: finance_director_sees_unmasked_cost_price
+    description: Finance director satisfies PSP allowWhen and reads unmasked fld_cost_price
+    category: read
+    principal: finance_director
+    call:
+      kind: get_object
+      objectType: sales_order
+      id: ORD-1001
+    expect:
+      status: ok
+      fieldEquals:
+        fld_order_code: SO-2026-1001
+        fld_cost_price: 34125
+
+  - id: traverse_customer_to_orders_with_psp
+    description: Traversing customer_orders link from ERP customer to native sales_order preserves PSP masking
+    category: traversal
+    principal: sales_cn
+    call:
+      kind: traverse_link
+      fromObjectType: customer
+      fromId: CUST-CN-001
+      linkType: customer_orders
+    expect:
+      status: ok
+      count: 2
+      containsIds: ["ORD-1001", "ORD-1002"]
+      maskedFields: ["fld_cost_price"]
+      forbiddenValues: [34125, 98765]
+
+  - id: traverse_order_to_vfs_contract_pdf
+    description: Traversing order_contracts link resolves linked VFS contract PDF asset
+    category: traversal
+    principal: sales_cn
+    call:
+      kind: traverse_link
+      fromObjectType: sales_order
+      fromId: ORD-1001
+      linkType: order_contracts
+    expect:
+      status: ok
+      count: 1
+      containsFieldEquals:
+        doc_id: DOC-1001
+        title: Signed Export Contract SO-2026-1001
+
+  - id: action_rejects_excessive_discount
+    description: Validation rule rejects discount above 50%
+    category: validation
+    principal: sales_cn
+    call:
+      kind: execute_action
+      actionType: request_special_discount
+      params:
+        order: ORD-1001
+        discount_pct: 60
+        reason: Out-of-policy request
+    expect:
+      status: validation_error
+      errorContains: "50%"
+
+  - id: action_rejects_closed_order
+    description: Validation rule rejects special discount on closed orders
+    category: validation
+    principal: sales_cn
+    call:
+      kind: execute_action
+      actionType: request_special_discount
+      params:
+        order: ORD-1002
+        discount_pct: 5
+        reason: Post-close edit attempt
+    expect:
+      status: validation_error
+      errorContains: "open"
+
+  - id: action_small_discount_commits_and_writes_back
+    description: Small discount (<= 10%) on sub-$100k open order commits immediately with ERP writeback and CloudEvent
+    category: read
+    principal: sales_cn
+    call:
+      kind: execute_action
+      actionType: request_special_discount
+      params:
+        order: ORD-1001
+        discount_pct: 6
+        reason: Repeat container booking
+    expect:
+      status: committed
+      mutatedFieldEquals:
+        fld_discount_pct: 6
+      writebackCount: 1
+      emittedEventsContains: ["foreign_trade.order.discount_applied"]
+
+  - id: action_large_discount_triggers_hitl
+    description: Discount above 10% triggers conditional L1 HITL approval routed to finance_director and sales_vp
+    category: hitl
+    principal: sales_cn
+    call:
+      kind: execute_action
+      actionType: request_special_discount
+      params:
+        order: ORD-1001
+        discount_pct: 18
+        reason: Strategic annual volume commitment
+    expect:
+      status: pending_approval
+      hitlTriggered: true
+      approverRolesContains: ["finance_director", "sales_vp"]
