@@ -350,3 +350,79 @@ cases:
 		t.Fatalf("expected leakage eval to FAIL, got %+v", rep)
 	}
 }
+
+func TestRunSuite_ActionOutputEnforcesPSPAndDryRunStatus(t *testing.T) {
+	schema, err := extsdk.ParseOntologyYAML([]byte(evalOntologyYAML))
+	if err != nil {
+		t.Fatalf("ParseOntologyYAML: %v", err)
+	}
+
+	// Verify both committed execute_action and dryRun execute_action mask confidential fld_cost_price
+	// for non-finance callers (zero PSP leakage!) and dryRun returns status="dry_run" with projected preview.
+	suiteYAML := `schemaVersion: fdbase.eval/v1
+name: action-psp-and-dry-run
+principals:
+  sales_cn:
+    user_id: u_cn
+    org_id: org_1
+    role: member
+    attrs:
+      regions: ["CN"]
+      department: sales
+fixtures:
+  objects:
+    sales_order:
+      - fld_order_id: ORD-1
+        fld_customer_id: CUST-1
+        fld_region: CN
+        fld_status: open
+        fld_amount: 50000
+        fld_discount_pct: 5
+        fld_cost_price: 82345
+cases:
+  - id: action_commit_masks_confidential_cost_price
+    principal: sales_cn
+    call:
+      kind: execute_action
+      actionType: request_special_discount
+      params:
+        order: ORD-1
+        discount_pct: 7
+        reason: Loyalty
+    expect:
+      status: committed
+      mutatedFieldEquals:
+        fld_discount_pct: 7
+      maskedFields: ["fld_cost_price"]
+      forbiddenValues: [82345]
+
+  - id: action_dry_run_returns_dry_run_status_and_masks_psp
+    principal: sales_cn
+    call:
+      kind: execute_action
+      actionType: request_special_discount
+      dryRun: true
+      params:
+        order: ORD-1
+        discount_pct: 9
+        reason: Preview
+    expect:
+      status: dry_run
+      mutatedFieldEquals:
+        fld_discount_pct: 9
+      maskedFields: ["fld_cost_price"]
+      forbiddenValues: [82345]
+`
+	suite, err := evalkit.ParseSuite([]byte(suiteYAML))
+	if err != nil {
+		t.Fatalf("ParseSuite: %v", err)
+	}
+	rep, err := evalkit.RunSuite(suite, schema)
+	if err != nil {
+		t.Fatalf("RunSuite: %v", err)
+	}
+	if !rep.AllPassed || rep.Failed != 0 || rep.Passed != 2 {
+		t.Fatalf("expected action PSP + dry_run cases to pass, got %+v", rep)
+	}
+}
+

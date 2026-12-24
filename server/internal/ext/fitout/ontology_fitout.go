@@ -1,6 +1,7 @@
 package fitout
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"path"
@@ -332,19 +333,22 @@ func ApplyTenantOntologyOverlay(
 				if mErr != nil {
 					return nil, nil, fmt.Errorf("%w: marshal custom property %s.%s: %v", ErrInvalidSpec, objID, propKey, mErr)
 				}
+				dec := json.NewDecoder(bytes.NewReader(rawBytes))
+				dec.DisallowUnknownFields()
 				var propDef extsdk.PropertyDef
-				if uErr := json.Unmarshal(rawBytes, &propDef); uErr != nil {
+				if uErr := dec.Decode(&propDef); uErr != nil {
 					return nil, nil, fmt.Errorf("%w: parse custom property %s.%s: %v", ErrInvalidSpec, objID, propKey, uErr)
 				}
 				if strings.TrimSpace(propDef.Key) == "" {
 					propDef.Key = propKey
+				} else if propDef.Key != propKey {
+					return nil, nil, fmt.Errorf("%w: custom property %s.%s key mismatch %q", ErrInvalidSpec, objID, propKey, propDef.Key)
 				}
-				if pi, already := existingProps[propDef.Key]; already {
-					cloned.ObjectTypes[idx].Properties[pi] = propDef
-				} else {
-					cloned.ObjectTypes[idx].Properties = append(cloned.ObjectTypes[idx].Properties, propDef)
-					existingProps[propDef.Key] = len(cloned.ObjectTypes[idx].Properties) - 1
+				if _, already := existingProps[propDef.Key]; already {
+					return nil, nil, fmt.Errorf("%w: tenant overlay cannot overwrite base L4 property %s.%s", ErrInvalidSpec, objID, propDef.Key)
 				}
+				cloned.ObjectTypes[idx].Properties = append(cloned.ObjectTypes[idx].Properties, propDef)
+				existingProps[propDef.Key] = len(cloned.ObjectTypes[idx].Properties) - 1
 				preserved = append(preserved, fmt.Sprintf("ontology.objects.%s.custom_properties.%s", objID, propDef.Key))
 			}
 		}
@@ -363,31 +367,52 @@ func ApplyTenantOntologyOverlay(
 			}
 			cfg, ok := actOverrides[actID].(map[string]any)
 			if !ok {
+				return nil, nil, fmt.Errorf("%w: ontology.actions.%s must be an object", ErrInvalidSpec, actID)
+			}
+			hitlVal, hasHitl := cfg["hitl"]
+			if !hasHitl || hitlVal == nil {
 				continue
 			}
-			hitlRaw, ok := cfg["hitl"].(map[string]any)
-			if !ok || len(hitlRaw) == 0 {
+			hitlRaw, ok := hitlVal.(map[string]any)
+			if !ok {
+				return nil, nil, fmt.Errorf("%w: ontology.actions.%s.hitl must be an object", ErrInvalidSpec, actID)
+			}
+			if len(hitlRaw) == 0 {
 				continue
 			}
+			baseAlwaysRequire := cloned.ActionTypes[idx].HITL != nil && cloned.ActionTypes[idx].HITL.AlwaysRequire
 			if cloned.ActionTypes[idx].HITL == nil {
 				cloned.ActionTypes[idx].HITL = &extsdk.ActionHITLDef{}
 			}
-			if v, has := hitlRaw["alwaysRequire"]; has {
-				if b, ok := v.(bool); ok {
+			for _, fieldName := range sortedMapKeys(hitlRaw) {
+				v := hitlRaw[fieldName]
+				switch fieldName {
+				case "alwaysRequire":
+					b, ok := v.(bool)
+					if !ok {
+						return nil, nil, fmt.Errorf("%w: ontology.actions.%s.hitl.alwaysRequire must be boolean", ErrInvalidSpec, actID)
+					}
+					if baseAlwaysRequire && !b {
+						return nil, nil, fmt.Errorf("%w: tenant overlay cannot disable mandatory base alwaysRequire HITL on action %q", ErrInvalidSpec, actID)
+					}
 					cloned.ActionTypes[idx].HITL.AlwaysRequire = b
 					preserved = append(preserved, fmt.Sprintf("ontology.actions.%s.hitl.alwaysRequire", actID))
-				}
-			}
-			if v, has := hitlRaw["requireApprovalWhen"]; has {
-				if s, ok := v.(string); ok {
+				case "requireApprovalWhen":
+					s, ok := v.(string)
+					if !ok {
+						return nil, nil, fmt.Errorf("%w: ontology.actions.%s.hitl.requireApprovalWhen must be string", ErrInvalidSpec, actID)
+					}
 					cloned.ActionTypes[idx].HITL.RequireApprovalWhen = s
 					preserved = append(preserved, fmt.Sprintf("ontology.actions.%s.hitl.requireApprovalWhen", actID))
-				}
-			}
-			if v, has := hitlRaw["approverRoles"]; has {
-				if roles, ok := toStringSlice(v); ok {
+				case "approverRoles":
+					roles, ok := toStringSlice(v)
+					if !ok {
+						return nil, nil, fmt.Errorf("%w: ontology.actions.%s.hitl.approverRoles must be string array", ErrInvalidSpec, actID)
+					}
 					cloned.ActionTypes[idx].HITL.ApproverRoles = roles
 					preserved = append(preserved, fmt.Sprintf("ontology.actions.%s.hitl.approverRoles", actID))
+				default:
+					return nil, nil, fmt.Errorf("%w: unknown HITL override field %q on action %q", ErrInvalidSpec, fieldName, actID)
 				}
 			}
 		}

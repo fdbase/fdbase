@@ -267,14 +267,14 @@ class ObjectQueryBuilder(Generic[T]):
 			pyName := safePythonIdent(prop.Key)
 			fmt.Fprintf(&b, "    %s: Optional[%s] = None\n", pyName, pyTypeForProperty(prop))
 		}
-		fmt.Fprintf(&b, "    raw: Dict[str, Any] = field(default_factory=dict)\n\n")
+		fmt.Fprintf(&b, "    _raw: Dict[str, Any] = field(default_factory=dict, repr=False)\n\n")
 		fmt.Fprintf(&b, "    @classmethod\n    def from_dict(cls, data: Dict[str, Any]) -> %q:\n", clsName)
 		fmt.Fprintf(&b, "        return cls(\n")
 		for _, prop := range obj.Properties {
 			pyName := safePythonIdent(prop.Key)
 			fmt.Fprintf(&b, "            %s=data.get(%q),\n", pyName, prop.Key)
 		}
-		fmt.Fprintf(&b, "            raw=dict(data),\n")
+		fmt.Fprintf(&b, "            _raw=dict(data),\n")
 		fmt.Fprintf(&b, "        )\n")
 	}
 
@@ -310,8 +310,8 @@ class ObjectQueryBuilder(Generic[T]):
 				fmt.Fprintf(&b, "        %s: Optional[%s] = None,\n", pIdent, pType)
 			}
 		}
-		b.WriteString("        dry_run: bool = False,\n")
-		b.WriteString("        raise_on_pending_approval: bool = False,\n")
+		b.WriteString("        _dry_run: bool = False,\n")
+		b.WriteString("        _raise_on_pending_approval: bool = False,\n")
 		b.WriteString("    ) -> ActionResult:\n")
 		b.WriteString("        params: Dict[str, Any] = {}\n")
 		for _, p := range act.Parameters {
@@ -323,14 +323,14 @@ class ObjectQueryBuilder(Generic[T]):
 		fmt.Fprintf(&b, "        status, parsed = self._http.request_json(\n")
 		fmt.Fprintf(&b, "            \"POST\",\n")
 		fmt.Fprintf(&b, "            f\"/api/v1/ontology/{ns}/actions/{act_id}/execute\",\n")
-		fmt.Fprintf(&b, "            {\"params\": params, \"dry_run\": dry_run},\n")
+		fmt.Fprintf(&b, "            {\"params\": params, \"dry_run\": _dry_run},\n")
 		fmt.Fprintf(&b, "        )\n")
 		fmt.Fprintf(&b, "        body = parsed if isinstance(parsed, dict) else {}\n")
 		fmt.Fprintf(&b, "        raw_status = str(body.get(\"status\") or (\"pending_approval\" if status == 202 else \"committed\"))\n")
 		fmt.Fprintf(&b, "        approval_id = body.get(\"approval_id\") or body.get(\"approvalId\")\n")
 		fmt.Fprintf(&b, "        approver_roles = list(body.get(\"approver_roles\") or body.get(\"approverRoles\") or [])\n")
 		fmt.Fprintf(&b, "        if status == 202 or raw_status == \"pending_approval\":\n")
-		fmt.Fprintf(&b, "            if raise_on_pending_approval:\n")
+		fmt.Fprintf(&b, "            if _raise_on_pending_approval:\n")
 		fmt.Fprintf(&b, "                raise FDBaseApprovalPendingError(\"Action requires HITL approval\", str(approval_id or \"\"), approver_roles, body)\n")
 		fmt.Fprintf(&b, "            return ActionResult(status=\"pending_approval\", approval_id=str(approval_id) if approval_id else None, approver_roles=approver_roles, data=body)\n")
 		fmt.Fprintf(&b, "        data_obj = body.get(\"data\") if isinstance(body.get(\"data\"), dict) else body\n")

@@ -345,3 +345,85 @@ void demo;
 		t.Fatalf("tsc --noEmit --strict failed: %v\n%s", err, out)
 	}
 }
+
+func TestGenerate_IdentifierCollisionsCompileCleanly(t *testing.T) {
+	collisionYAML := `schemaVersion: fdbase.ontology/v1
+namespace: type
+objectTypes:
+  - id: payload
+    displayName: { en: Payload, zh-CN: 载荷 }
+    backing:
+      kind: native_table
+      tableSlug: payloads
+    primaryKey: id
+    properties:
+      - key: id
+        type: text
+        required: true
+      - key: raw
+        type: text
+        required: true
+actionTypes:
+  - id: simulate_run
+    riskLevel: L1
+    parameters:
+      - name: target_payload
+        type: object_ref
+        objectType: payload
+        required: true
+      - name: dry_run
+        type: boolean
+        required: true
+      - name: raise_on_pending_approval
+        type: boolean
+        required: false
+    effects:
+      - kind: mutate_object
+        target: target_payload
+        patch:
+          raw: "simulated"
+`
+	schema, err := extsdk.ParseOntologyYAML([]byte(collisionYAML))
+	if err != nil {
+		t.Fatalf("ParseOntologyYAML: %v", err)
+	}
+
+	// 1. Go: package name "type" (Go keyword) and param "dry_run" must not collide!
+	goDir := t.TempDir()
+	if _, err := osdkgen.Generate(schema, osdkgen.LangGo, goDir, osdkgen.Options{PackageName: "type"}); err != nil {
+		t.Fatalf("Generate Go collision: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(goDir, "go.mod"), []byte("module example.com/collision\n\ngo 1.22\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	vetCmd := exec.Command("go", "vet", "./...")
+	vetCmd.Dir = goDir
+	if out, err := vetCmd.CombinedOutput(); err != nil {
+		t.Fatalf("go vet collision SDK failed: %v\n%s", err, out)
+	}
+
+	// 2. Python: property "raw" and action params "dry_run"/"raise_on_pending_approval" must not collide!
+	if pyBin, err := exec.LookPath("python3"); err == nil {
+		pyDir := t.TempDir()
+		if _, err := osdkgen.Generate(schema, osdkgen.LangPython, pyDir, osdkgen.Options{}); err != nil {
+			t.Fatalf("Generate Python collision: %v", err)
+		}
+		pyCmd := exec.Command(pyBin, "-m", "py_compile", filepath.Join(pyDir, "__init__.py"), filepath.Join(pyDir, "client.py"))
+		if out, err := pyCmd.CombinedOutput(); err != nil {
+			t.Fatalf("py_compile collision SDK failed: %v\n%s", err, out)
+		}
+	}
+
+	// 3. TypeScript: compiles strictly without collisions!
+	if tscBin, err := exec.LookPath("tsc"); err == nil {
+		tsDir := t.TempDir()
+		if _, err := osdkgen.Generate(schema, osdkgen.LangTypeScript, tsDir, osdkgen.Options{}); err != nil {
+			t.Fatalf("Generate TS collision: %v", err)
+		}
+		tsCmd := exec.Command(tscBin, "--noEmit", "--strict", "--target", "ES2022", "--module", "ESNext", filepath.Join(tsDir, "index.ts"))
+		if out, err := tsCmd.CombinedOutput(); err != nil {
+			t.Fatalf("tsc collision SDK failed: %v\n%s", err, out)
+		}
+	}
+}
+

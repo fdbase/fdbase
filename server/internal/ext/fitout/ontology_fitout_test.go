@@ -328,6 +328,108 @@ func TestPlanOntologyTransition_And_L5TenantOverlayPreservationAcrossUpgradeAndR
 	if _, _, err := fitout.ApplyTenantOntologyOverlay(ontV11, unsafeOverlay); !errors.Is(err, fitout.ErrInvalidSpec) {
 		t.Fatalf("expected ErrInvalidSpec for unsafe HITL expression, got %v", err)
 	}
+
+	// 5. Reject L5 tenant overlay attempting to overwrite base L4 property, mismatch key, use unknown field, wrong HITL type, or disable mandatory AlwaysRequire.
+	strictBase, err := extsdk.ParseOntologyYAML([]byte(sampleOntologyV1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	strictBase.ActionTypes[0].HITL.AlwaysRequire = true
+
+	negativeOverlays := []struct {
+		name    string
+		overlay map[string]any
+	}{
+		{
+			name: "overwrite_base_l4_property",
+			overlay: map[string]any{
+				"ontology": map[string]any{
+					"objects": map[string]any{
+						"sales_order": map[string]any{
+							"custom_properties": map[string]any{
+								"fld_discount_pct": map[string]any{
+									"key":         "fld_discount_pct",
+									"type":        "text",
+									"sensitivity": "public",
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "custom_property_key_mismatch",
+			overlay: map[string]any{
+				"ontology": map[string]any{
+					"objects": map[string]any{
+						"sales_order": map[string]any{
+							"custom_properties": map[string]any{
+								"fld_custom_a": map[string]any{
+									"key":  "fld_custom_b",
+									"type": "text",
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "custom_property_unknown_field",
+			overlay: map[string]any{
+				"ontology": map[string]any{
+					"objects": map[string]any{
+						"sales_order": map[string]any{
+							"custom_properties": map[string]any{
+								"fld_custom_a": map[string]any{
+									"key":      "fld_custom_a",
+									"type":     "text",
+									"bogusKey": true,
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "wrong_typed_hitl_override",
+			overlay: map[string]any{
+				"ontology": map[string]any{
+					"actions": map[string]any{
+						"request_special_discount": map[string]any{
+							"hitl": map[string]any{
+								"requireApprovalWhen": 12345,
+							},
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "disable_mandatory_always_require_hitl",
+			overlay: map[string]any{
+				"ontology": map[string]any{
+					"actions": map[string]any{
+						"request_special_discount": map[string]any{
+							"hitl": map[string]any{
+								"alwaysRequire": false,
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	for _, tc := range negativeOverlays {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, _, err := fitout.ApplyTenantOntologyOverlay(strictBase, tc.overlay); !errors.Is(err, fitout.ErrInvalidSpec) {
+				t.Fatalf("%s: expected ErrInvalidSpec, got %v", tc.name, err)
+			}
+		})
+	}
 }
 
 func assertTenantOverlayPreserved(t *testing.T, schema *extsdk.OntologySchema, expectV11Field bool) {

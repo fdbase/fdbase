@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"go/token"
 	"os"
 	"path/filepath"
 	"sort"
@@ -216,10 +217,14 @@ func toGoPackageName(ns, override string) string {
 			b.WriteByte(c + ('a' - 'A'))
 		}
 	}
-	if b.Len() == 0 {
+	res := b.String()
+	if res == "" {
 		return "fdbasesdk"
 	}
-	return b.String()
+	if token.Lookup(res) != token.IDENT {
+		res += "sdk"
+	}
+	return res
 }
 
 func escapeStringLiteral(s string) string {

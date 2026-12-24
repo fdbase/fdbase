@@ -353,8 +353,22 @@ func (q *QueryBuilder[T]) Get(ctx context.Context, id string) (*T, error) {
 	}
 
 	// Emit Action input structs and ActionsClient methods.
-	b.WriteString("// ActionsClient exposes strongly-typed Kinetic ActionType callers.\n")
-	b.WriteString("type ActionsClient struct{ client *Client }\n\n")
+	b.WriteString(`// ActionOption configures a Kinetic ActionType invocation.
+type ActionOption func(*actionCallConfig)
+
+type actionCallConfig struct {
+	dryRun bool
+}
+
+// WithDryRun executes the ActionType in dry-run preview mode without committing side effects.
+func WithDryRun(dryRun bool) ActionOption {
+	return func(c *actionCallConfig) { c.dryRun = dryRun }
+}
+
+// ActionsClient exposes strongly-typed Kinetic ActionType callers.
+type ActionsClient struct{ client *Client }
+
+`)
 
 	for _, act := range s.ActionTypes {
 		methodName := toPascalCase(act.ID)
@@ -370,15 +384,16 @@ func (q *QueryBuilder[T]) Get(ctx context.Context, id string) (*T, error) {
 			}
 			fmt.Fprintf(&b, "\t%s %s `json:\"%s\"`\n", fieldName, goType, tag)
 		}
-		fmt.Fprintf(&b, "\tDryRun bool `json:\"-\"`\n")
 		fmt.Fprintf(&b, "}\n\n")
 
 		fmt.Fprintf(&b, "// %s invokes Kinetic ActionType %q (returning ActionResult with IsPendingApproval() on HTTP 202).\n", methodName, act.ID)
-		fmt.Fprintf(&b, "func (a *ActionsClient) %s(ctx context.Context, input %s) (*ActionResult, error) {\n", methodName, inputType)
+		fmt.Fprintf(&b, "func (a *ActionsClient) %s(ctx context.Context, input %s, opts ...ActionOption) (*ActionResult, error) {\n", methodName, inputType)
+		fmt.Fprintf(&b, "\tvar cfg actionCallConfig\n")
+		fmt.Fprintf(&b, "\tfor _, opt := range opts {\n\t\tif opt != nil {\n\t\t\topt(&cfg)\n\t\t}\n\t}\n")
 		fmt.Fprintf(&b, "\treqPath := fmt.Sprintf(\"/api/v1/ontology/%%s/actions/%%s/execute\", url.PathEscape(Namespace), url.PathEscape(%q))\n", act.ID)
 		fmt.Fprintf(&b, "\tstatus, raw, err := a.client.doJSON(ctx, http.MethodPost, reqPath, map[string]any{\n")
 		fmt.Fprintf(&b, "\t\t\"params\":  input,\n")
-		fmt.Fprintf(&b, "\t\t\"dry_run\": input.DryRun,\n")
+		fmt.Fprintf(&b, "\t\t\"dry_run\": cfg.dryRun,\n")
 		fmt.Fprintf(&b, "\t})\n")
 		fmt.Fprintf(&b, "\tif err != nil {\n\t\treturn nil, err\n\t}\n")
 		fmt.Fprintf(&b, "\tvar res ActionResult\n")

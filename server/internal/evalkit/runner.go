@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -47,7 +48,7 @@ type SuiteReport struct {
 
 // RunSuiteFile reads, validates, and executes an eval suite file against its ontology schema.
 func RunSuiteFile(suitePath string, opts RunOptions) (*SuiteReport, error) {
-	rawSuite, err := os.ReadFile(suitePath)
+	rawSuite, err := readBoundedFile(suitePath, MaxEvalSuiteRawBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read eval suite %q: %w", suitePath, err)
 	}
@@ -67,7 +68,7 @@ func RunSuiteFile(suitePath string, opts RunOptions) (*SuiteReport, error) {
 			ontPath = filepath.Join(filepath.Dir(suitePath), suite.Ontology)
 		}
 	}
-	rawOnt, err := os.ReadFile(ontPath)
+	rawOnt, err := readBoundedFile(ontPath, extsdk.MaxOntologyRawBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read ontology %q: %w", ontPath, err)
 	}
@@ -82,6 +83,32 @@ func RunSuiteFile(suitePath string, opts RunOptions) (*SuiteReport, error) {
 	}
 	rep.SuitePath = suitePath
 	return rep, nil
+}
+
+func readBoundedFile(path string, maxBytes int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%q is not a regular file", path)
+	}
+	if info.Size() > maxBytes {
+		return nil, fmt.Errorf("file %q size %d exceeds max %d bytes", path, info.Size(), maxBytes)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("file %q exceeds max %d bytes", path, maxBytes)
+	}
+	return data, nil
 }
 
 // RunSuite executes all cases in suite inside fresh, deterministic per-case sandboxes.
@@ -523,12 +550,14 @@ func (sb *sandbox) execAction(caseID string, call EvalCall, p PrincipalFixture) 
 		}
 	}
 
-	// 4. Commit effects inside isolated sandbox.
+	// 4. Dry-run preview (strictly PSP-sanitized, zero mutations committed) or commit inside isolated sandbox.
 	var mutated map[string]any
+	var mutatedDef *extsdk.ObjectTypeDef
+	var deniedAll []deniedSecret
 	var writebacks []map[string]any
 	var emittedEvents []string
 
-	if !call.DryRun {
+	if call.DryRun {
 		for _, eff := range actDef.Effects {
 			switch eff.Kind {
 			case extsdk.EffectMutateObject:
@@ -536,46 +565,27 @@ func (sb *sandbox) execAction(caseID string, call EvalCall, p PrincipalFixture) 
 				if !ok {
 					continue
 				}
-				for k, v := range eff.Patch {
-					tr.row[k] = interpolateEffectValue(v, params, targetMap, p)
+				if pm, ok := projectedMap[eff.Target].(map[string]any); ok {
+					sanitized, denied := sb.applyPSP(tr.objDef, p, pm)
+					deniedAll = append(deniedAll, denied...)
+					mutated = sanitized
+					od := tr.objDef
+					mutatedDef = &od
 				}
-				mutated = cloneMap(tr.row)
 			case extsdk.EffectCreateObject:
-				newRow := make(map[string]any, len(eff.Patch))
-				for k, v := range eff.Patch {
-					newRow[k] = interpolateEffectValue(v, params, targetMap, p)
-				}
-				sb.objects[eff.ObjectType] = append(sb.objects[eff.ObjectType], newRow)
-				mutated = cloneMap(newRow)
-			case extsdk.EffectDeleteObject:
-				tr, ok := targetRefs[eff.Target]
+				objDef, ok := sb.objDefs[eff.ObjectType]
 				if !ok {
 					continue
 				}
-				pk := objectPrimaryKeyValue(tr.objDef, tr.row)
-				rows := sb.objects[tr.objDef.ID]
-				kept := rows[:0]
-				for _, r := range rows {
-					if objectPrimaryKeyValue(tr.objDef, r) != pk {
-						kept = append(kept, r)
-					}
+				previewRow := make(map[string]any, len(eff.Patch))
+				for k, v := range eff.Patch {
+					previewRow[k] = interpolateEffectValue(v, params, targetMap, p)
 				}
-				sb.objects[tr.objDef.ID] = kept
-			case extsdk.EffectCreateLink:
-				fromVal := fmt.Sprint(interpolateEffectValue(eff.From, params, targetMap, p))
-				toVal := fmt.Sprint(interpolateEffectValue(eff.To, params, targetMap, p))
-				sb.links[eff.LinkType] = append(sb.links[eff.LinkType], LinkFixture{From: fromVal, To: toVal})
-			case extsdk.EffectDeleteLink:
-				fromVal := fmt.Sprint(interpolateEffectValue(eff.From, params, targetMap, p))
-				toVal := fmt.Sprint(interpolateEffectValue(eff.To, params, targetMap, p))
-				edges := sb.links[eff.LinkType]
-				kept := edges[:0]
-				for _, e := range edges {
-					if e.From != fromVal || e.To != toVal {
-						kept = append(kept, e)
-					}
-				}
-				sb.links[eff.LinkType] = kept
+				sanitized, denied := sb.applyPSP(objDef, p, previewRow)
+				deniedAll = append(deniedAll, denied...)
+				mutated = sanitized
+				od := objDef
+				mutatedDef = &od
 			case extsdk.EffectConnectorWriteback:
 				wbPayload := make(map[string]any, len(eff.Payload))
 				for k, v := range eff.Payload {
@@ -590,14 +600,109 @@ func (sb *sandbox) execAction(caseID string, call EvalCall, p PrincipalFixture) 
 				emittedEvents = append(emittedEvents, eff.Type)
 			}
 		}
+		var items []map[string]any
+		if mutated != nil {
+			items = []map[string]any{mutated}
+		}
+		return callOutcome{
+			Status:          "dry_run",
+			MutatedObject:   mutated,
+			Item:            mutated,
+			Items:           items,
+			Writebacks:      writebacks,
+			EmittedEvents:   emittedEvents,
+			DeniedSensitive: deniedAll,
+			TargetObjDef:    mutatedDef,
+		}
 	}
 
+	for _, eff := range actDef.Effects {
+		switch eff.Kind {
+		case extsdk.EffectMutateObject:
+			tr, ok := targetRefs[eff.Target]
+			if !ok {
+				continue
+			}
+			for k, v := range eff.Patch {
+				tr.row[k] = interpolateEffectValue(v, params, targetMap, p)
+			}
+			sanitized, denied := sb.applyPSP(tr.objDef, p, tr.row)
+			deniedAll = append(deniedAll, denied...)
+			mutated = sanitized
+			od := tr.objDef
+			mutatedDef = &od
+		case extsdk.EffectCreateObject:
+			newRow := make(map[string]any, len(eff.Patch))
+			for k, v := range eff.Patch {
+				newRow[k] = interpolateEffectValue(v, params, targetMap, p)
+			}
+			sb.objects[eff.ObjectType] = append(sb.objects[eff.ObjectType], newRow)
+			if objDef, ok := sb.objDefs[eff.ObjectType]; ok {
+				sanitized, denied := sb.applyPSP(objDef, p, newRow)
+				deniedAll = append(deniedAll, denied...)
+				mutated = sanitized
+				od := objDef
+				mutatedDef = &od
+			} else {
+				mutated = cloneMap(newRow)
+			}
+		case extsdk.EffectDeleteObject:
+			tr, ok := targetRefs[eff.Target]
+			if !ok {
+				continue
+			}
+			pk := objectPrimaryKeyValue(tr.objDef, tr.row)
+			rows := sb.objects[tr.objDef.ID]
+			kept := rows[:0]
+			for _, r := range rows {
+				if objectPrimaryKeyValue(tr.objDef, r) != pk {
+					kept = append(kept, r)
+				}
+			}
+			sb.objects[tr.objDef.ID] = kept
+		case extsdk.EffectCreateLink:
+			fromVal := fmt.Sprint(interpolateEffectValue(eff.From, params, targetMap, p))
+			toVal := fmt.Sprint(interpolateEffectValue(eff.To, params, targetMap, p))
+			sb.links[eff.LinkType] = append(sb.links[eff.LinkType], LinkFixture{From: fromVal, To: toVal})
+		case extsdk.EffectDeleteLink:
+			fromVal := fmt.Sprint(interpolateEffectValue(eff.From, params, targetMap, p))
+			toVal := fmt.Sprint(interpolateEffectValue(eff.To, params, targetMap, p))
+			edges := sb.links[eff.LinkType]
+			kept := edges[:0]
+			for _, e := range edges {
+				if e.From != fromVal || e.To != toVal {
+					kept = append(kept, e)
+				}
+			}
+			sb.links[eff.LinkType] = kept
+		case extsdk.EffectConnectorWriteback:
+			wbPayload := make(map[string]any, len(eff.Payload))
+			for k, v := range eff.Payload {
+				wbPayload[k] = interpolateEffectValue(v, params, targetMap, p)
+			}
+			writebacks = append(writebacks, map[string]any{
+				"connector": eff.Connector,
+				"operation": eff.Operation,
+				"payload":   wbPayload,
+			})
+		case extsdk.EffectEmitEvent:
+			emittedEvents = append(emittedEvents, eff.Type)
+		}
+	}
+
+	var items []map[string]any
+	if mutated != nil {
+		items = []map[string]any{mutated}
+	}
 	return callOutcome{
-		Status:        "committed",
-		MutatedObject: mutated,
-		Item:          mutated,
-		Writebacks:    writebacks,
-		EmittedEvents: emittedEvents,
+		Status:          "committed",
+		MutatedObject:   mutated,
+		Item:            mutated,
+		Items:           items,
+		Writebacks:      writebacks,
+		EmittedEvents:   emittedEvents,
+		DeniedSensitive: deniedAll,
+		TargetObjDef:    mutatedDef,
 	}
 }
 
@@ -686,7 +791,13 @@ func principalToMap(p PrincipalFixture) map[string]any {
 }
 
 func evalBoolExpr(expression string, env map[string]any) (bool, error) {
-	program, err := expr.Compile(expression, expr.Env(env), expr.AsBool())
+	program, err := expr.Compile(
+		expression,
+		expr.Env(env),
+		expr.AsBool(),
+		expr.DisableAllBuiltins(),
+		expr.MaxNodes(256),
+	)
 	if err != nil {
 		return false, err
 	}

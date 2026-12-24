@@ -221,8 +221,17 @@ func cmdOntologyPlan(ctx context.Context, env cliEnv, opts cliOptions, args []st
 			curSchema = cs
 		}
 		var tenantOverlay map[string]any
-		if strings.TrimSpace(*overlayFlag) != "" {
-			ovRaw, oErr := os.ReadFile(strings.TrimSpace(*overlayFlag))
+		if ovPath := strings.TrimSpace(*overlayFlag); ovPath != "" {
+			linfo, lErr := os.Lstat(ovPath)
+			if lErr != nil {
+				writeErrJSON(env.stderr, fmt.Sprintf("stat --overlay: %v", lErr))
+				return ExitBadArgs
+			}
+			if !linfo.Mode().IsRegular() {
+				writeErrJSON(env.stderr, fmt.Sprintf("--overlay %q is not a regular file", ovPath))
+				return ExitBadArgs
+			}
+			ovRaw, oErr := readBoundedRegularFile(ovPath, linfo, maxOntologyFileBytes)
 			if oErr != nil {
 				writeErrJSON(env.stderr, fmt.Sprintf("read --overlay: %v", oErr))
 				return ExitBadArgs
