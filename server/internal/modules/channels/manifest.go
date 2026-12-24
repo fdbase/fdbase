@@ -1,7 +1,7 @@
 package channels
 
 import (
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // Manifest returns the authoritative v1 extension manifest for mod-channels.

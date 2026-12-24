@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
-	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
+	"github.com/fdbase/fdbase/server/internal/platform/drivers"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 func TestEventBusBridge_BidirectionalLoopFreeAndZeroDuplicate(t *testing.T) {

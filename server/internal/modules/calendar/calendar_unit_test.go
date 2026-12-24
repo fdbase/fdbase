@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
+	"github.com/fdbase/fdbase/server/internal/platform/netsec"
 )
 
 func TestManifestV2_ValidAndCanonicalSlots(t *testing.T) {

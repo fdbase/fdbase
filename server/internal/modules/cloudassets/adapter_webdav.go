@@ -18,7 +18,7 @@ import (
 
 	"github.com/studio-b12/gowebdav"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
+	"github.com/fdbase/fdbase/server/internal/platform/netsec"
 )
 
 // WebDAVConfig configures the real HTTP WebDAV ProviderAdapter.

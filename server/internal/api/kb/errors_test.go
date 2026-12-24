@@ -5,9 +5,9 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
-	_ "github.com/realchendahuang/fdbase/server/internal/api/kb"
-	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
+	"github.com/fdbase/fdbase/server/internal/api/httpx"
+	_ "github.com/fdbase/fdbase/server/internal/api/kb"
+	"github.com/fdbase/fdbase/server/internal/modules/kb"
 )
 
 func TestKBErrorMappingRegistration(t *testing.T) {

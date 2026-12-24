@@ -18,8 +18,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/internal/platform/drivers"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 var likePrefixReplacer = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)

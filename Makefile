@@ -5,10 +5,10 @@ COMMIT ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
 BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 IMAGE_VARIANT ?= native
 GO_VERSION_LDFLAGS := \
-	-X github.com/realchendahuang/fdbase/server/internal/config.Version=$(VERSION) \
-	-X github.com/realchendahuang/fdbase/server/internal/config.Commit=$(COMMIT) \
-	-X github.com/realchendahuang/fdbase/server/internal/config.BuildTime=$(BUILD_TIME) \
-	-X github.com/realchendahuang/fdbase/server/internal/config.ImageVariant=$(IMAGE_VARIANT)
+	-X github.com/fdbase/fdbase/server/internal/config.Version=$(VERSION) \
+	-X github.com/fdbase/fdbase/server/internal/config.Commit=$(COMMIT) \
+	-X github.com/fdbase/fdbase/server/internal/config.BuildTime=$(BUILD_TIME) \
+	-X github.com/fdbase/fdbase/server/internal/config.ImageVariant=$(IMAGE_VARIANT)
 
 env-up:
 	@if [ ! -f .env ]; then cp .env.example .env && echo "Created .env from .env.example"; fi
@@ -63,6 +63,7 @@ build-web:
 build: build-web build-server build-cli build-conformance build-updater build-plugins
 
 test-server:
+	cd server/pkg/extsdk && go vet ./... && go test -v ./...
 	cd server && go vet ./... && go test -v ./...
 
 test-e2e:

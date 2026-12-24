@@ -23,8 +23,8 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
 
-	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
-	"github.com/realchendahuang/fdbase/server/internal/platform/updater"
+	coreops "github.com/fdbase/fdbase/server/internal/core/ops"
+	"github.com/fdbase/fdbase/server/internal/platform/updater"
 )
 
 type testManifestFetcher struct {

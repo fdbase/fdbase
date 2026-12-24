@@ -10,8 +10,8 @@ import (
 
 	"github.com/google/uuid"
 
-	platformjobs "github.com/realchendahuang/fdbase/server/internal/platform/jobs"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 type syncJobPayload struct {

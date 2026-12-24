@@ -12,8 +12,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/internal/ext/fitout"
-	"github.com/realchendahuang/fdbase/server/internal/testkernel"
+	"github.com/fdbase/fdbase/server/internal/ext/fitout"
+	"github.com/fdbase/fdbase/server/internal/testkernel"
 )
 
 func TestInspectAndExtract_VerifyBeforeParseAndTrailingGarbage(t *testing.T) {

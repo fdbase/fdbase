@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/realchendahuang/fdbase/server/internal/compose"
-	"github.com/realchendahuang/fdbase/server/internal/modules/collab"
-	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
+	"github.com/fdbase/fdbase/server/internal/compose"
+	"github.com/fdbase/fdbase/server/internal/modules/collab"
+	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 )
 
 // CollabProvider exposes native collaboration knowledge tools (`collab_list_comments`,

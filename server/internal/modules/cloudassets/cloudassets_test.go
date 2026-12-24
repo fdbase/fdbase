@@ -14,12 +14,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
-	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
-	platformcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
-	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
-	"github.com/realchendahuang/fdbase/server/internal/storage"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/internal/ext/registry"
+	"github.com/fdbase/fdbase/server/internal/modules/kb"
+	platformcrypto "github.com/fdbase/fdbase/server/internal/platform/crypto"
+	"github.com/fdbase/fdbase/server/internal/platform/drivers"
+	"github.com/fdbase/fdbase/server/internal/storage"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 type cloudPGFixture struct {

@@ -8,7 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/realchendahuang/fdbase/server/internal/ext/manifest"
+	"github.com/fdbase/fdbase/server/internal/ext/manifest"
 )
 
 // InstallSkillInput defines parameters for installing/updating a SKILL.md document.

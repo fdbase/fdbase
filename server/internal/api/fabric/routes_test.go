@@ -7,8 +7,8 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
-	"github.com/realchendahuang/fdbase/server/internal/platform/compute"
+	"github.com/fdbase/fdbase/server/internal/api/httpx"
+	"github.com/fdbase/fdbase/server/internal/platform/compute"
 )
 
 func TestComputeErrorMapperParity(t *testing.T) {

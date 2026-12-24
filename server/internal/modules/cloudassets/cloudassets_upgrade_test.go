@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
+	"github.com/fdbase/fdbase/server/internal/modules/kb"
 )
 
 func TestPG17CloudAssetsOnFileSyncedHook(t *testing.T) {

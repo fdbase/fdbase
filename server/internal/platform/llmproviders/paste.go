@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/llmproviders/catalogdata"
+	"github.com/fdbase/fdbase/server/internal/platform/llmproviders/catalogdata"
 )
 
 const maxPasteInputBytes = 128 * 1024 // 128 KiB hard ceiling for in-memory parsing

@@ -1,6 +1,6 @@
 package bootstrap
 
-import "github.com/realchendahuang/fdbase/server/internal/compose/cordisbridge"
+import "github.com/fdbase/fdbase/server/internal/compose/cordisbridge"
 
 var (
 	ErrKernelUnauthorized   = cordisbridge.ErrKernelUnauthorized

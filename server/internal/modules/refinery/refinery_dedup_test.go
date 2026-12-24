@@ -8,8 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
-	"github.com/realchendahuang/fdbase/server/internal/modules/ragpgvector"
+	"github.com/fdbase/fdbase/server/internal/modules/kb"
+	"github.com/fdbase/fdbase/server/internal/modules/ragpgvector"
 )
 
 type countingPDFParser struct {

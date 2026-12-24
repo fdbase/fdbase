@@ -8,10 +8,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
-	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
-	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
-	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
+	"github.com/fdbase/fdbase/server/internal/core/gateway"
+	"github.com/fdbase/fdbase/server/internal/modules/kb"
+	"github.com/fdbase/fdbase/server/internal/modules/meetings"
+	"github.com/fdbase/fdbase/server/internal/platform/netsec"
 )
 
 // BuildAudioDeleter returns a meetings.AudioDeleter backed by kb.VFSService

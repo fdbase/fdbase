@@ -23,9 +23,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
-	"github.com/realchendahuang/fdbase/server/internal/testkernel"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/internal/platform/netsec"
+	"github.com/fdbase/fdbase/server/internal/testkernel"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 func TestFeishuAPITransport_TokenCache_Retry_SendCard_AndSignatureVerify(t *testing.T) {

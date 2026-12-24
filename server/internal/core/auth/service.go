@@ -19,8 +19,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/crypto"
-	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
+	"github.com/fdbase/fdbase/server/internal/platform/crypto"
+	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 )
 
 const (

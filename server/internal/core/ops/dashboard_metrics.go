@@ -5,7 +5,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 )
 
 // MetricScope scopes a DashboardMetricCollector query to an org, optional space, and time window.

@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/crypto"
-	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
+	"github.com/fdbase/fdbase/server/internal/platform/crypto"
+	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 )
 
 func TestMatchesEventFilterAndSystemUpdateList(t *testing.T) {

@@ -17,9 +17,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/realchendahuang/fdbase/server/internal/config"
-	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
-	"github.com/realchendahuang/fdbase/server/internal/platform/memory"
+	"github.com/fdbase/fdbase/server/internal/config"
+	"github.com/fdbase/fdbase/server/internal/platform/drivers"
+	"github.com/fdbase/fdbase/server/internal/platform/memory"
 )
 
 const prometheusContentType = "text/plain; version=0.0.4; charset=utf-8"

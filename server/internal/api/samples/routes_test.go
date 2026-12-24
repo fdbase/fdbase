@@ -7,11 +7,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
-	modrefinery "github.com/realchendahuang/fdbase/server/internal/modules/refinery"
-	modsamples "github.com/realchendahuang/fdbase/server/internal/modules/samples"
-	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
-	"github.com/realchendahuang/fdbase/server/internal/testkernel"
+	"github.com/fdbase/fdbase/server/internal/modules/kb"
+	modrefinery "github.com/fdbase/fdbase/server/internal/modules/refinery"
+	modsamples "github.com/fdbase/fdbase/server/internal/modules/samples"
+	"github.com/fdbase/fdbase/server/internal/modules/tables"
+	"github.com/fdbase/fdbase/server/internal/testkernel"
 )
 
 func setupSamplesHandlerWithTestKernel(t *testing.T, withRefinery bool) (*testkernel.TestKernel, *Handler) {

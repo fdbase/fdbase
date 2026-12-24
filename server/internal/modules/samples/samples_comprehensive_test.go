@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
-	"github.com/realchendahuang/fdbase/server/internal/testkernel"
+	"github.com/fdbase/fdbase/server/internal/core/approvals"
+	"github.com/fdbase/fdbase/server/internal/testkernel"
 )
 
 type stubFileWriterFunc func(ctx context.Context, in FileWriteInput) (FileWriteResult, error)

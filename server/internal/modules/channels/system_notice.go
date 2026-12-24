@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // SystemNotice describes a structured system update, security advisory, or lifecycle notice

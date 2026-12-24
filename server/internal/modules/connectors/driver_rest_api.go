@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/internal/platform/netsec"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 const (

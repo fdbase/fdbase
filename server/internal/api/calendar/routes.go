@@ -12,10 +12,10 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
-	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
-	"github.com/realchendahuang/fdbase/server/internal/core/auth"
-	modcal "github.com/realchendahuang/fdbase/server/internal/modules/calendar"
-	"github.com/realchendahuang/fdbase/server/internal/storage"
+	"github.com/fdbase/fdbase/server/internal/api/httpx"
+	"github.com/fdbase/fdbase/server/internal/core/auth"
+	modcal "github.com/fdbase/fdbase/server/internal/modules/calendar"
+	"github.com/fdbase/fdbase/server/internal/storage"
 )
 
 func init() {

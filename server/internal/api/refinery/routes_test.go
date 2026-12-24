@@ -9,11 +9,11 @@ import (
 
 	"github.com/google/uuid"
 
-	apirefinery "github.com/realchendahuang/fdbase/server/internal/api/refinery"
-	modkb "github.com/realchendahuang/fdbase/server/internal/modules/kb"
-	modrefinery "github.com/realchendahuang/fdbase/server/internal/modules/refinery"
-	platformjobs "github.com/realchendahuang/fdbase/server/internal/platform/jobs"
-	"github.com/realchendahuang/fdbase/server/internal/testkernel"
+	apirefinery "github.com/fdbase/fdbase/server/internal/api/refinery"
+	modkb "github.com/fdbase/fdbase/server/internal/modules/kb"
+	modrefinery "github.com/fdbase/fdbase/server/internal/modules/refinery"
+	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
+	"github.com/fdbase/fdbase/server/internal/testkernel"
 )
 
 func TestRefineryAPI_NewTestKernel_RoutesRBACAndUnmount404(t *testing.T) {

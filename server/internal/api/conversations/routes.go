@@ -15,15 +15,15 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
-	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
-	"github.com/realchendahuang/fdbase/server/internal/core/auth"
-	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
-	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
-	modagentrooms "github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
-	coreconv "github.com/realchendahuang/fdbase/server/internal/modules/conversations"
-	"github.com/realchendahuang/fdbase/server/internal/platform/compute"
-	"github.com/realchendahuang/fdbase/server/internal/platform/ha"
-	"github.com/realchendahuang/fdbase/server/internal/storage"
+	"github.com/fdbase/fdbase/server/internal/api/httpx"
+	"github.com/fdbase/fdbase/server/internal/core/auth"
+	"github.com/fdbase/fdbase/server/internal/core/gateway"
+	coreops "github.com/fdbase/fdbase/server/internal/core/ops"
+	modagentrooms "github.com/fdbase/fdbase/server/internal/modules/agentrooms"
+	coreconv "github.com/fdbase/fdbase/server/internal/modules/conversations"
+	"github.com/fdbase/fdbase/server/internal/platform/compute"
+	"github.com/fdbase/fdbase/server/internal/platform/ha"
+	"github.com/fdbase/fdbase/server/internal/storage"
 )
 
 func init() {

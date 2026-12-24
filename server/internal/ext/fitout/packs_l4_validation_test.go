@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/internal/ext/fitout"
+	"github.com/fdbase/fdbase/server/internal/ext/fitout"
 )
 
 func TestStarterPacks_ZeroLegacySQPKG_And_CanonicalL4FdbpkgValidation(t *testing.T) {

@@ -13,10 +13,10 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
 
-	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
-	modagentrooms "github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
-	coreconv "github.com/realchendahuang/fdbase/server/internal/modules/conversations"
-	"github.com/realchendahuang/fdbase/server/internal/testkernel"
+	"github.com/fdbase/fdbase/server/internal/api/httpx"
+	modagentrooms "github.com/fdbase/fdbase/server/internal/modules/agentrooms"
+	coreconv "github.com/fdbase/fdbase/server/internal/modules/conversations"
+	"github.com/fdbase/fdbase/server/internal/testkernel"
 )
 
 func TestAgentRoomsErrorMappings_AndDefaultEngine(t *testing.T) {

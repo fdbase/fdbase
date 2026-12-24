@@ -10,7 +10,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
 
-	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
+	"github.com/fdbase/fdbase/server/internal/ext/bridge"
 )
 
 type channelTestRPCFrame struct {

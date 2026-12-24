@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/llmproviders/catalogdata"
+	"github.com/fdbase/fdbase/server/internal/platform/llmproviders/catalogdata"
 )
 
 func repoRoot(t *testing.T) string {

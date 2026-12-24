@@ -7,7 +7,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // AdapterRegistry dynamically resolves adapter route aliases and per-adapter CardCapabilities

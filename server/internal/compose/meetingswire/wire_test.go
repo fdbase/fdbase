@@ -10,11 +10,11 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
-	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
-	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
-	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
-	"github.com/realchendahuang/fdbase/server/internal/testkernel"
+	"github.com/fdbase/fdbase/server/internal/core/gateway"
+	"github.com/fdbase/fdbase/server/internal/modules/kb"
+	"github.com/fdbase/fdbase/server/internal/modules/meetings"
+	"github.com/fdbase/fdbase/server/internal/platform/netsec"
+	"github.com/fdbase/fdbase/server/internal/testkernel"
 )
 
 func boolPtr(v bool) *bool { return &v }

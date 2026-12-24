@@ -5,10 +5,10 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/internal/compose/synergy"
-	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
-	"github.com/realchendahuang/fdbase/server/internal/storage"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/internal/compose/synergy"
+	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
+	"github.com/fdbase/fdbase/server/internal/storage"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 func TestActivateCoreCapabilities_MountsHostSynergyRouter(t *testing.T) {

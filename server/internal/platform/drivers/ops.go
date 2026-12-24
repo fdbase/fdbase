@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/internal/config"
+	"github.com/fdbase/fdbase/server/internal/config"
 )
 
 // ProbeStatus represents the health state of a probe check or aggregated report.

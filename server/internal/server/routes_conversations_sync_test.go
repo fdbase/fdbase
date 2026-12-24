@@ -13,11 +13,11 @@ import (
 
 	"github.com/google/uuid"
 
-	apiconv "github.com/realchendahuang/fdbase/server/internal/api/conversations"
-	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
-	"github.com/realchendahuang/fdbase/server/internal/config"
-	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
-	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
+	apiconv "github.com/fdbase/fdbase/server/internal/api/conversations"
+	"github.com/fdbase/fdbase/server/internal/api/httpx"
+	"github.com/fdbase/fdbase/server/internal/config"
+	"github.com/fdbase/fdbase/server/internal/modules/conversations"
+	"github.com/fdbase/fdbase/server/internal/core/gateway"
 )
 
 type routeMemConvStore struct {

@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/internal/ext/imcard"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/internal/ext/imcard"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 func TestImcardCompatibilityAliases(t *testing.T) {

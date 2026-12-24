@@ -13,10 +13,10 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
 
-	apical "github.com/realchendahuang/fdbase/server/internal/api/calendar"
-	"github.com/realchendahuang/fdbase/server/internal/core/auth"
-	modcal "github.com/realchendahuang/fdbase/server/internal/modules/calendar"
-	"github.com/realchendahuang/fdbase/server/internal/testkernel"
+	apical "github.com/fdbase/fdbase/server/internal/api/calendar"
+	"github.com/fdbase/fdbase/server/internal/core/auth"
+	modcal "github.com/fdbase/fdbase/server/internal/modules/calendar"
+	"github.com/fdbase/fdbase/server/internal/testkernel"
 )
 
 func setupCalendarAPITest(t *testing.T, withAuth bool) (*testkernel.TestKernel, *chi.Mux, *modcal.Service) {

@@ -22,7 +22,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/updater"
+	"github.com/fdbase/fdbase/server/internal/platform/updater"
 )
 
 func buildSignedReleaseBundle(t *testing.T, dataDir, targetVer string, now time.Time) (bundlePath string, roots []updater.RootKey) {

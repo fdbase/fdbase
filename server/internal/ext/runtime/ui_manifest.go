@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // UIManifest is the dynamically assembled, RBAC-filtered UI slot catalog returned by

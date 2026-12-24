@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/realchendahuang/fdbase/server/internal/compose"
-	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
-	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
-	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/internal/compose"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
+	"github.com/fdbase/fdbase/server/internal/modules/conversations"
+	"github.com/fdbase/fdbase/server/internal/modules/kb"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // KBProvider exposes `kb_search` and `space_read_file` tools.

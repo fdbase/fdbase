@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/internal/ext/manifest"
+	"github.com/fdbase/fdbase/server/internal/ext/manifest"
 )
 
 func TestValidateBytesAndExtractSecrets(t *testing.T) {

@@ -8,11 +8,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
-	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
-	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
-	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
-	"github.com/realchendahuang/fdbase/server/internal/testkernel"
+	"github.com/fdbase/fdbase/server/internal/core/approvals"
+	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
+	"github.com/fdbase/fdbase/server/internal/modules/meetings"
+	"github.com/fdbase/fdbase/server/internal/modules/workflows"
+	"github.com/fdbase/fdbase/server/internal/testkernel"
 )
 
 func TestStartBackgroundSupervisor_IdempotentStopAndZeroLeak(t *testing.T) {

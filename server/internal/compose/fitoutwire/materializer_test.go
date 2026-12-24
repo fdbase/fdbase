@@ -9,13 +9,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/internal/compose/fitoutwire"
-	"github.com/realchendahuang/fdbase/server/internal/ext/fitout"
-	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
-	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
-	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
-	"github.com/realchendahuang/fdbase/server/internal/testkernel"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/internal/compose/fitoutwire"
+	"github.com/fdbase/fdbase/server/internal/ext/fitout"
+	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
+	"github.com/fdbase/fdbase/server/internal/modules/tables"
+	"github.com/fdbase/fdbase/server/internal/modules/workflows"
+	"github.com/fdbase/fdbase/server/internal/testkernel"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 func setupFitoutwireEnv(t *testing.T) (*testkernel.TestKernel, *tables.Store, *workflows.Service, *devstudio.Service, *fitoutwire.Materializer) {

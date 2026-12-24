@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/crypto"
+	"github.com/fdbase/fdbase/server/internal/platform/crypto"
 )
 
 // RegisterERPConnectorInput defines parameters for creating a read-only external ERP connector.

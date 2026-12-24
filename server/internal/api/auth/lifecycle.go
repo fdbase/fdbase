@@ -13,10 +13,10 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
-	coreauth "github.com/realchendahuang/fdbase/server/internal/core/auth"
-	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
-	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
+	"github.com/fdbase/fdbase/server/internal/api/httpx"
+	coreauth "github.com/fdbase/fdbase/server/internal/core/auth"
+	coreops "github.com/fdbase/fdbase/server/internal/core/ops"
+	"github.com/fdbase/fdbase/server/internal/ext/bridge"
 )
 
 // --- Password Lifecycle, Profile, Sessions, Desktop OIDC Exchange & Pair Code Schemas ---

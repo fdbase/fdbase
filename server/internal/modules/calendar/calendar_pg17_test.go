@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
-	"github.com/realchendahuang/fdbase/server/internal/testkernel"
+	"github.com/fdbase/fdbase/server/internal/platform/drivers"
+	"github.com/fdbase/fdbase/server/internal/testkernel"
 )
 
 func TestTestKernel_CalendarLifecycleCRUDRecurrenceFreeBusyRemindersAndICS(t *testing.T) {

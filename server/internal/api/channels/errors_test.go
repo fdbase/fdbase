@@ -5,9 +5,9 @@ import (
 	"net/http"
 	"testing"
 
-	_ "github.com/realchendahuang/fdbase/server/internal/api/channels"
-	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
-	modchannels "github.com/realchendahuang/fdbase/server/internal/modules/channels"
+	_ "github.com/fdbase/fdbase/server/internal/api/channels"
+	"github.com/fdbase/fdbase/server/internal/api/httpx"
+	modchannels "github.com/fdbase/fdbase/server/internal/modules/channels"
 )
 
 func TestChannelsErrorMappingRegistration(t *testing.T) {

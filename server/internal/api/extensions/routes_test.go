@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	coreauth "github.com/realchendahuang/fdbase/server/internal/core/auth"
-	extwire "github.com/realchendahuang/fdbase/server/internal/ext/wire"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	coreauth "github.com/fdbase/fdbase/server/internal/core/auth"
+	extwire "github.com/fdbase/fdbase/server/internal/ext/wire"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 func TestDynamicPluginCatalogDiscovery_SingleSourceOfTruth(t *testing.T) {

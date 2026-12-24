@@ -14,10 +14,10 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
 
-	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
-	corecloudassets "github.com/realchendahuang/fdbase/server/internal/modules/cloudassets"
-	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
-	"github.com/realchendahuang/fdbase/server/internal/testkernel"
+	"github.com/fdbase/fdbase/server/internal/api/httpx"
+	corecloudassets "github.com/fdbase/fdbase/server/internal/modules/cloudassets"
+	"github.com/fdbase/fdbase/server/internal/modules/kb"
+	"github.com/fdbase/fdbase/server/internal/testkernel"
 )
 
 func mountBareCloudAssetsRouter(h *Handler) chi.Router {

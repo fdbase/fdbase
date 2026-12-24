@@ -14,16 +14,16 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
 
-	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
-	"github.com/realchendahuang/fdbase/server/internal/core/auth"
-	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
-	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
-	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
-	"github.com/realchendahuang/fdbase/server/internal/platform/compute"
-	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
-	"github.com/realchendahuang/fdbase/server/internal/platform/ha"
-	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
-	"github.com/realchendahuang/fdbase/server/internal/storage"
+	"github.com/fdbase/fdbase/server/internal/api/httpx"
+	"github.com/fdbase/fdbase/server/internal/core/auth"
+	"github.com/fdbase/fdbase/server/internal/core/gateway"
+	coreops "github.com/fdbase/fdbase/server/internal/core/ops"
+	"github.com/fdbase/fdbase/server/internal/ext/bridge"
+	"github.com/fdbase/fdbase/server/internal/platform/compute"
+	"github.com/fdbase/fdbase/server/internal/platform/drivers"
+	"github.com/fdbase/fdbase/server/internal/platform/ha"
+	"github.com/fdbase/fdbase/server/internal/platform/netsec"
+	"github.com/fdbase/fdbase/server/internal/storage"
 )
 
 func init() {

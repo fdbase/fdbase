@@ -3,7 +3,7 @@ package registry
 import (
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 func TestRegistry_SnapshotSliceCloneAndTrimmedIndexKeys(t *testing.T) {

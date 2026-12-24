@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/webhooks"
+	"github.com/fdbase/fdbase/server/internal/platform/webhooks"
 )
 
 // Type aliases delegating Developer Portal outbound webhooks to internal/platform/webhooks

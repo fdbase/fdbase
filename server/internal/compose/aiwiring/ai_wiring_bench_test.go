@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
-	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
-	"github.com/realchendahuang/fdbase/server/internal/modules/projects"
+	"github.com/fdbase/fdbase/server/internal/modules/conversations"
+	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
+	"github.com/fdbase/fdbase/server/internal/modules/projects"
 )
 
 var (

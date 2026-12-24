@@ -17,7 +17,7 @@ const (
 	gatewayL1MaxNonTestLOC          = 11000
 	llmProvidersMaxFileNonTestLOC   = 1000
 	llmProvidersTranslateMaxFileLOC = 900
-	fdbaseServerModulePrefix        = "github.com/realchendahuang/fdbase/server/"
+	fdbaseServerModulePrefix        = "github.com/fdbase/fdbase/server/"
 )
 
 func serverInternalRoot(t *testing.T) string {

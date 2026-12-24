@@ -14,7 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 )
 
 // Canonical step roles emitted by the room orchestrator and consumed by TurnExecutor implementations.

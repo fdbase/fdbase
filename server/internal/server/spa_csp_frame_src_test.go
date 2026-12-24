@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/internal/config"
+	"github.com/fdbase/fdbase/server/internal/config"
 )
 
 func extractCSPDirective(csp, name string) string {

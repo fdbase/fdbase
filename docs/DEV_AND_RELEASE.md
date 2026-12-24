@@ -39,7 +39,7 @@ FDBase 坚持 **Docker 解耦、极薄不可变安全微核 + 无特权可组合
 所有开发、测试、部署清单必须共同遵守以下不可变基线：
 
 ### 1. 运行时与工具链基线
-- **版本单一真源**：根目录 [VERSION](../VERSION) 文件定义当前语义化版本（如 `0.3.0`）。所有 Go 二进制统一由 [Makefile](../Makefile) / [Dockerfile](../Dockerfile) / [release.yml](../.github/workflows/release.yml) 通过 `-ldflags "-X github.com/realchendahuang/fdbase/server/internal/config.Version=$(VERSION)"` 注入，部署清单由 [scripts/sync-deploy-manifests.sh](../scripts/sync-deploy-manifests.sh) 统一同步与校验。
+- **版本单一真源**：根目录 [VERSION](../VERSION) 文件定义当前语义化版本（如 `0.3.0`）。所有 Go 二进制统一由 [Makefile](../Makefile) / [Dockerfile](../Dockerfile) / [release.yml](../.github/workflows/release.yml) 通过 `-ldflags "-X github.com/fdbase/fdbase/server/internal/config.Version=$(VERSION)"` 注入，部署清单由 [scripts/sync-deploy-manifests.sh](../scripts/sync-deploy-manifests.sh) 统一同步与校验。
 - **Go**：`1.26+`（以 [server/go.mod](../server/go.mod) 为准），服务端、CLI、认证器与官方通道插件发布二进制统一 `CGO_ENABLED=0` 静态编译（`linux/amd64` + `linux/arm64`）。
 - **Node.js / pnpm**：`Node.js 22 LTS` + `pnpm 12+`（见 [Dockerfile](../Dockerfile) 与 [ci.yml](../.github/workflows/ci.yml)）。
 - **Database**：**当前 `v0.3.0` 现网运行依赖**为 `PostgreSQL 17` + `pgvector`（`pgvector/pgvector:pg17`），仅使用规范双 DSN 环境变量（不再注入冗余 `DATABASE_URL`）：
@@ -210,8 +210,8 @@ git push origin "v${VERSION}"
 [.github/workflows/release.yml](../.github/workflows/release.yml) 将自动执行：
 1. **版本与门禁校验**：验证 Git Tag `v${VERSION}` 与根目录 `VERSION` 完全一致，并执行 `make verify-deploy`。
 2. **多架构 GHCR 镜像推送 + Cosign/SLSA/SBOM 溯源（`linux/amd64,linux/arm64`）**：
-   - Full 默认镜像（`target: runtime-full`）：`ghcr.io/realchendahuang/fdbase:${VERSION}` + `latest`
-   - Slim 轻量镜像（`target: runtime-slim`）：`ghcr.io/realchendahuang/fdbase:${VERSION}-slim` + `slim`
+   - Full 默认镜像（`target: runtime-full`）：`ghcr.io/fdbase/fdbase:${VERSION}` + `latest`
+   - Slim 轻量镜像（`target: runtime-slim`）：`ghcr.io/fdbase/fdbase:${VERSION}-slim` + `slim`
    - 自动注入 `VERSION`/`COMMIT`/`BUILD_TIME`/`IMAGE_VARIANT`，执行 Sigstore Cosign 无密钥签名、SLSA 构建溯源与 SPDX SBOM。
 3. **OCI Helm Chart 自动打包推送与签名**：
    - 推送至 `oci://ghcr.io/realchendahuang/charts/fdbase` 并执行 Cosign 签名与 SLSA 溯源。
@@ -239,7 +239,7 @@ git push origin "v${VERSION}"
 3. 人工下载校验安装包并验证核心安全壳、`fdbase-edge` 录音侧车与远端 `/api/v1/capabilities` 兼容门禁正常后，再启用 `publish_release=true` 或手动挂载到对应 Release。
 
 ### 4. 发版后线上验收清单（Post-Release Verification）
-1. 拉取刚发布的镜像 `ghcr.io/realchendahuang/fdbase:${VERSION}`（及 `${VERSION}-slim`）启动全新空库实例，确认 `/api/v1/healthz` 与 `/api/v1/readyz` 返回 `200` 且版本号与 `VERSION` 一致。
+1. 拉取刚发布的镜像 `ghcr.io/fdbase/fdbase:${VERSION}`（及 `${VERSION}-slim`）启动全新空库实例，确认 `/api/v1/healthz` 与 `/api/v1/readyz` 返回 `200` 且版本号与 `VERSION` 一致。
 2. 在 Linux 节点验证 `deploy/systemd/install.sh --version ${VERSION} --dry-run` 及真实安装校验 `SHA256SUMS` 与 `fdbased --init-dirs`。
 3. 对运行中的发布实例执行宿主一致性认证：
    ```bash

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/internal/core/auth"
+	"github.com/fdbase/fdbase/server/internal/core/auth"
 )
 
 func TestLoginRateLimiter_IPAndAccountBackoff(t *testing.T) {

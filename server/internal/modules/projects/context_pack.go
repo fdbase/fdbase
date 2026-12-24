@@ -14,8 +14,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
-	"github.com/realchendahuang/fdbase/server/internal/platform/textutil"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/internal/platform/textutil"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // EvidenceFetcher optionally resolves live source evidence items for a project's linked URIs

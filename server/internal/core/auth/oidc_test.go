@@ -22,8 +22,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/realchendahuang/fdbase/server/internal/core/auth"
-	fdcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
+	"github.com/fdbase/fdbase/server/internal/core/auth"
+	fdcrypto "github.com/fdbase/fdbase/server/internal/platform/crypto"
 )
 
 type mockOIDCIdP struct {

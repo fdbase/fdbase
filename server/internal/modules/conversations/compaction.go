@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/textutil"
+	"github.com/fdbase/fdbase/server/internal/platform/textutil"
 )
 
 const (

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 func failContractCheck(res CheckResult, start time.Time, format string, args ...any) CheckResult {

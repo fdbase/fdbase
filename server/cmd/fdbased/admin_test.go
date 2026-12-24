@@ -15,9 +15,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/realchendahuang/fdbase/server/internal/core/auth"
-	platformha "github.com/realchendahuang/fdbase/server/internal/platform/ha"
-	"github.com/realchendahuang/fdbase/server/internal/storage"
+	"github.com/fdbase/fdbase/server/internal/core/auth"
+	platformha "github.com/fdbase/fdbase/server/internal/platform/ha"
+	"github.com/fdbase/fdbase/server/internal/storage"
 )
 
 func TestAdminCLI_ResetPasswordAndRevokeAll_PG17(t *testing.T) {

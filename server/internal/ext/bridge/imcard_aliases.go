@@ -3,13 +3,13 @@ package bridge
 import (
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/internal/ext/imcard"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/internal/ext/imcard"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // Compatibility re-exports for IM card degradation, dialects, adapter capability registry,
 // group permission intersection, and webhook HMAC verification extracted to internal/ext/imcard.
-// New callers should import github.com/realchendahuang/fdbase/server/internal/ext/imcard directly.
+// New callers should import github.com/fdbase/fdbase/server/internal/ext/imcard directly.
 
 type (
 	CardTier              = imcard.CardTier

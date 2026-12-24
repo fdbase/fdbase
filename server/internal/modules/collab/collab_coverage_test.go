@@ -11,7 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
+	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 )
 
 func TestEmbeddedMigrationsAndModuleLifecycleEdgeCases_PG17(t *testing.T) {

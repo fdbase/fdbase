@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	coreapprovals "github.com/realchendahuang/fdbase/server/internal/core/approvals"
-	"github.com/realchendahuang/fdbase/server/internal/core/auth"
+	coreapprovals "github.com/fdbase/fdbase/server/internal/core/approvals"
+	"github.com/fdbase/fdbase/server/internal/core/auth"
 )
 
 func TestOptimizedApprovalsHelpers(t *testing.T) {

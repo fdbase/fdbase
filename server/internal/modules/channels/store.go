@@ -16,7 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	platformcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
+	platformcrypto "github.com/fdbase/fdbase/server/internal/platform/crypto"
 )
 
 // Channel kinds matching 0003_kernel_core.sql im_channels CHECK constraint.

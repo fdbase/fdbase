@@ -9,8 +9,8 @@ import (
 	"strings"
 	"sync"
 
-	extmanifest "github.com/realchendahuang/fdbase/server/internal/ext/manifest"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	extmanifest "github.com/fdbase/fdbase/server/internal/ext/manifest"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // ExtensionCatalogSidecarItem describes a non-channel Tier C sidecar plugin discovered from plugins/.

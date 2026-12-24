@@ -14,9 +14,9 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	"github.com/realchendahuang/fdbase/server/internal/ext/fitout"
-	"github.com/realchendahuang/fdbase/server/internal/osdkgen"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/internal/ext/fitout"
+	"github.com/fdbase/fdbase/server/internal/osdkgen"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 const maxOntologyFileBytes int64 = 4 << 20 // 4 MiB bounded local ontology file read

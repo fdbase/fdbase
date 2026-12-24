@@ -10,8 +10,8 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/internal/platform/netsec"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // Driver executes projection batch reads and optional external writebacks for a ConnectorDriverKind.

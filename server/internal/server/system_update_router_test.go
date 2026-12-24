@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/internal/config"
-	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
-	"github.com/realchendahuang/fdbase/server/internal/platform/updater"
+	"github.com/fdbase/fdbase/server/internal/config"
+	coreops "github.com/fdbase/fdbase/server/internal/core/ops"
+	"github.com/fdbase/fdbase/server/internal/platform/updater"
 )
 
 type staticFetcher struct {

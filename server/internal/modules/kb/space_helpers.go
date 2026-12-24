@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	coreauth "github.com/realchendahuang/fdbase/server/internal/core/auth"
+	coreauth "github.com/fdbase/fdbase/server/internal/core/auth"
 )
 
 const (

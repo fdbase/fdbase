@@ -22,7 +22,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/realchendahuang/fdbase/server/internal/config"
+	"github.com/fdbase/fdbase/server/internal/config"
 )
 
 const (

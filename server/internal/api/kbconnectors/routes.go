@@ -10,10 +10,10 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
 
-	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
-	"github.com/realchendahuang/fdbase/server/internal/core/auth"
-	modkbconn "github.com/realchendahuang/fdbase/server/internal/modules/kbconnectors"
-	"github.com/realchendahuang/fdbase/server/internal/storage"
+	"github.com/fdbase/fdbase/server/internal/api/httpx"
+	"github.com/fdbase/fdbase/server/internal/core/auth"
+	modkbconn "github.com/fdbase/fdbase/server/internal/modules/kbconnectors"
+	"github.com/fdbase/fdbase/server/internal/storage"
 )
 
 func init() {

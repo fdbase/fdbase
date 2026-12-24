@@ -9,9 +9,9 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/internal/ext/fitout"
-	"github.com/realchendahuang/fdbase/server/internal/ext/overlay"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/internal/ext/fitout"
+	"github.com/fdbase/fdbase/server/internal/ext/overlay"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 const sampleOntologyV1 = `schemaVersion: fdbase.ontology/v1

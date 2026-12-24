@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // Space permission levels matching space_grants.permission.

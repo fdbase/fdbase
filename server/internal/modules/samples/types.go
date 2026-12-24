@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
+	"github.com/fdbase/fdbase/server/internal/core/approvals"
 )
 
 const (

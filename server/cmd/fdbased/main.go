@@ -12,10 +12,10 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/realchendahuang/fdbase/server/internal/bootstrap"
-	"github.com/realchendahuang/fdbase/server/internal/config"
-	"github.com/realchendahuang/fdbase/server/internal/core/brand"
-	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
+	"github.com/fdbase/fdbase/server/internal/bootstrap"
+	"github.com/fdbase/fdbase/server/internal/config"
+	"github.com/fdbase/fdbase/server/internal/core/brand"
+	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 )
 
 func main() {

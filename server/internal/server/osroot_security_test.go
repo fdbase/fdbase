@@ -10,7 +10,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/realchendahuang/fdbase/server/internal/config"
+	"github.com/fdbase/fdbase/server/internal/config"
 )
 
 func TestDesktopReleaseProxyRejectsSymlinkEscape(t *testing.T) {

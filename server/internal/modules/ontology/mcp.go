@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // AttachPluginScope binds the Cordis plugin Scope to Service so every active Ontology

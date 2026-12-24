@@ -9,12 +9,12 @@ import (
 
 	"github.com/google/uuid"
 
-	apiontology "github.com/realchendahuang/fdbase/server/internal/api/ontology"
-	"github.com/realchendahuang/fdbase/server/internal/compose/ontologywire"
-	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
-	modontology "github.com/realchendahuang/fdbase/server/internal/modules/ontology"
-	"github.com/realchendahuang/fdbase/server/internal/testkernel"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	apiontology "github.com/fdbase/fdbase/server/internal/api/ontology"
+	"github.com/fdbase/fdbase/server/internal/compose/ontologywire"
+	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
+	modontology "github.com/fdbase/fdbase/server/internal/modules/ontology"
+	"github.com/fdbase/fdbase/server/internal/testkernel"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 type stubTablesBackend struct {

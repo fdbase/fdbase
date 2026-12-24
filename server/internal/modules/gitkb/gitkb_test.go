@@ -22,13 +22,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
-	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
-	"github.com/realchendahuang/fdbase/server/internal/modules/ragpgvector"
-	platformcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
-	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
-	"github.com/realchendahuang/fdbase/server/internal/storage"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/internal/modules/kb"
+	"github.com/fdbase/fdbase/server/internal/ext/registry"
+	"github.com/fdbase/fdbase/server/internal/modules/ragpgvector"
+	platformcrypto "github.com/fdbase/fdbase/server/internal/platform/crypto"
+	"github.com/fdbase/fdbase/server/internal/platform/drivers"
+	"github.com/fdbase/fdbase/server/internal/storage"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 type testPGFixture struct {
@@ -232,7 +232,7 @@ func TestValidateRemoteURLSSRF(t *testing.T) {
 		"https://192.168.1.20/org/repo.git",
 		"https://[fc00::1]/org/repo.git",
 		"https://[fe80::1]/org/repo.git",
-		"http://github.com/realchendahuang/fdbase.git",
+		"http://github.com/fdbase/fdbase.git",
 		"file:///etc/passwd",
 		"ext::sh -c id",
 		"--upload-pack=evil",
@@ -282,8 +282,8 @@ func TestValidateRemoteURLSSRF(t *testing.T) {
 		},
 	}
 	for _, okURL := range []string{
-		"https://github.com/realchendahuang/fdbase.git",
-		"ssh://git@github.com/realchendahuang/fdbase.git",
+		"https://github.com/fdbase/fdbase.git",
+		"ssh://git@github.com/fdbase/fdbase.git",
 	} {
 		if err := ValidateRemoteURLWithOptions(okURL, publicOpts); err != nil {
 			t.Errorf("expected public URL %q allowed, got %v", okURL, err)

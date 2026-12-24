@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/ha"
+	"github.com/fdbase/fdbase/server/internal/platform/ha"
 )
 
 const (

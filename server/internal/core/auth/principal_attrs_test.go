@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/internal/core/auth"
+	"github.com/fdbase/fdbase/server/internal/core/auth"
 )
 
 func TestPrincipalAttrsJSONAndCloneIsolation(t *testing.T) {

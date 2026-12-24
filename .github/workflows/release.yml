@@ -366,7 +366,7 @@ jobs:
           CHANNEL: ${{ needs.prepare.outputs.channel }}
         run: |
           set -euo pipefail
-          GO_LDFLAGS="-s -w -X github.com/realchendahuang/fdbase/server/internal/config.Version=${VERSION} -X github.com/realchendahuang/fdbase/server/internal/config.Commit=${COMMIT} -X github.com/realchendahuang/fdbase/server/internal/config.BuildTime=${BUILD_TIME} -X github.com/realchendahuang/fdbase/server/internal/config.ImageVariant=native"
+          GO_LDFLAGS="-s -w -X github.com/fdbase/fdbase/server/internal/config.Version=${VERSION} -X github.com/fdbase/fdbase/server/internal/config.Commit=${COMMIT} -X github.com/fdbase/fdbase/server/internal/config.BuildTime=${BUILD_TIME} -X github.com/fdbase/fdbase/server/internal/config.ImageVariant=native"
           PLUGIN_LDFLAGS="-s -w -X main.Version=${VERSION}"
           OUT_DIR="${PWD}/dist/release"
           mkdir -p "${OUT_DIR}"

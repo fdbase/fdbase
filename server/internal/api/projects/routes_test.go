@@ -11,13 +11,13 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 
-	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
-	apiprojects "github.com/realchendahuang/fdbase/server/internal/api/projects"
-	"github.com/realchendahuang/fdbase/server/internal/core/auth"
-	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
-	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
-	modprojects "github.com/realchendahuang/fdbase/server/internal/modules/projects"
-	"github.com/realchendahuang/fdbase/server/internal/testkernel"
+	"github.com/fdbase/fdbase/server/internal/api/httpx"
+	apiprojects "github.com/fdbase/fdbase/server/internal/api/projects"
+	"github.com/fdbase/fdbase/server/internal/core/auth"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
+	"github.com/fdbase/fdbase/server/internal/modules/kb"
+	modprojects "github.com/fdbase/fdbase/server/internal/modules/projects"
+	"github.com/fdbase/fdbase/server/internal/testkernel"
 )
 
 type stubKBChunkIndex struct {

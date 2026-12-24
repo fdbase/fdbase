@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/internal/config"
+	"github.com/fdbase/fdbase/server/internal/config"
 )
 
 func cmdUpdate(ctx context.Context, env cliEnv, opts cliOptions, args []string) int {

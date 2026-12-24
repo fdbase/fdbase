@@ -8,7 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
+	coreops "github.com/fdbase/fdbase/server/internal/core/ops"
 )
 
 // DSARHook implements coreops.DSARSubjectHook for Layer 3 conversations & messages so

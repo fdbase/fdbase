@@ -21,12 +21,12 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
-	extwire "github.com/realchendahuang/fdbase/server/internal/ext/wire"
-	platformcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
-	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
-	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
+	extwire "github.com/fdbase/fdbase/server/internal/ext/wire"
+	platformcrypto "github.com/fdbase/fdbase/server/internal/platform/crypto"
+	"github.com/fdbase/fdbase/server/internal/platform/drivers"
+	"github.com/fdbase/fdbase/server/internal/platform/netsec"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 const (

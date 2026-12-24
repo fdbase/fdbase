@@ -4,9 +4,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/realchendahuang/fdbase/server/internal/ext/manifest"
-	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
-	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
+	"github.com/fdbase/fdbase/server/internal/ext/manifest"
+	"github.com/fdbase/fdbase/server/internal/modules/conversations"
+	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 )
 
 func resolveProgressiveSkills(

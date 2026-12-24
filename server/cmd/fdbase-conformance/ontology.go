@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 func runOntologyCommand(args []string, globalJSON, globalMD bool, env cliEnv) int {

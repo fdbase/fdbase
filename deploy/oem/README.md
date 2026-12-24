@@ -26,7 +26,7 @@ This directory contains the turnkey **OEM Appliance Delivery Kit** (Delivery Mod
 ```bash
 # For amd64 (or GOARCH=arm64 for RK3588 / Raspberry Pi 5 / ARM64 mini-PCs)
 VERSION="$(tr -d '[:space:]' < VERSION)"
-GO_LDFLAGS="-s -w -X github.com/realchendahuang/fdbase/server/internal/config.Version=${VERSION}"
+GO_LDFLAGS="-s -w -X github.com/fdbase/fdbase/server/internal/config.Version=${VERSION}"
 pnpm --dir web install && pnpm --dir web build
 mkdir -p dist
 (cd server && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="${GO_LDFLAGS}" -o ../dist/fdbased ./cmd/fdbased)

@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	platformcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
+	platformcrypto "github.com/fdbase/fdbase/server/internal/platform/crypto"
 )
 
 const (

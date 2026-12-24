@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
-	"github.com/realchendahuang/fdbase/server/internal/modules/ragpgvector"
-	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
+	"github.com/fdbase/fdbase/server/internal/modules/kb"
+	"github.com/fdbase/fdbase/server/internal/modules/ragpgvector"
+	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 )
 
 func TestOpenAICompatibleASRClientConfigAndParsing(t *testing.T) {

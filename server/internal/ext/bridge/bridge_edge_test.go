@@ -13,7 +13,7 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
+	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 )
 
 func TestComputeNodeHubEdgeCasesOptionsCancelDisconnectAndTruncation(t *testing.T) {

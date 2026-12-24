@@ -9,10 +9,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/realchendahuang/fdbase/server/internal/compose"
-	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
-	"github.com/realchendahuang/fdbase/server/internal/modules/calendar"
-	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
+	"github.com/fdbase/fdbase/server/internal/compose"
+	"github.com/fdbase/fdbase/server/internal/core/approvals"
+	"github.com/fdbase/fdbase/server/internal/modules/calendar"
+	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 )
 
 // CalendarProvider exposes L0-L3 calendar tools with strict RFC 3339 / IANA TZ validation,

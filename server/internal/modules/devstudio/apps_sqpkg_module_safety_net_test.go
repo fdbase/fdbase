@@ -15,8 +15,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/realchendahuang/fdbase/server/internal/ext/manifest"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/internal/ext/manifest"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 func TestAppsLifecycleDeleteReleasesAndServiceHelpers(t *testing.T) {

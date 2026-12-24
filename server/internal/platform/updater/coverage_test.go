@@ -845,7 +845,7 @@ func TestResolverSemVerSaltRolloutCyclesAndCommands(t *testing.T) {
 	artRel := &ReleaseInfo{
 		Artifacts: &ReleaseArtifacts{
 			Docker: map[string]DockerArtifact{
-				"slim": {Ref: "ghcr.io/realchendahuang/fdbase:1.0.0-slim", Digest: "sha256:abc"},
+				"slim": {Ref: "ghcr.io/fdbase/fdbase:1.0.0-slim", Digest: "sha256:abc"},
 			},
 			Helm: &HelmArtifact{ChartRef: "oci://custom/fdbase"},
 			LinuxTarball: map[string]FileArtifact{
@@ -859,7 +859,7 @@ func TestResolverSemVerSaltRolloutCyclesAndCommands(t *testing.T) {
 		wantSubstr          string
 	}{
 		{"docker", "slim", "amd64", true, "fdbase update import"},
-		{"docker", "slim", "amd64", false, "ghcr.io/realchendahuang/fdbase:1.0.0-slim@sha256:abc"},
+		{"docker", "slim", "amd64", false, "ghcr.io/fdbase/fdbase:1.0.0-slim@sha256:abc"},
 		{"1panel", "full", "amd64", false, "1Panel"},
 		{"casaos", "full", "amd64", false, "CasaOS"},
 		{"helm", "full", "amd64", false, "oci://custom/fdbase"},

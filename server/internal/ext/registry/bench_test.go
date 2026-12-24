@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/internal/ext/registry"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 func buildBenchRegistry(b *testing.B, n int) *registry.Registry {

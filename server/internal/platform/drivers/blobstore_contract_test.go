@@ -22,7 +22,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
+	"github.com/fdbase/fdbase/server/internal/platform/netsec"
 )
 
 // contractS3Object models an object stored in the in-memory RFC-compliant S3 mock server.

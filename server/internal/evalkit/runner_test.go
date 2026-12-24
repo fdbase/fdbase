@@ -3,8 +3,8 @@ package evalkit_test
 import (
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/internal/evalkit"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/internal/evalkit"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 const evalOntologyYAML = `schemaVersion: fdbase.ontology/v1

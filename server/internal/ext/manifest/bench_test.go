@@ -3,8 +3,8 @@ package manifest_test
 import (
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/internal/ext/manifest"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/internal/ext/manifest"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 func sampleBenchmarkManifest() *extsdk.Manifest {

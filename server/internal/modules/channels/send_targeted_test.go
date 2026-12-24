@@ -5,8 +5,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/internal/ext/bridge"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 type stubTargetedBuiltinDriver struct {

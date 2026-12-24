@@ -87,7 +87,7 @@ func sampleManifest(seq uint64, expiresAt time.Time, signingKeyID string) Manife
 				Channel:       "stable",
 				MigrationRisk: MigrationRiskBackupRecommended,
 				ReleaseNotes: &ReleaseNotes{
-					URL:          "https://github.com/realchendahuang/fdbase/releases/tag/v0.4.2",
+					URL:          "https://github.com/fdbase/fdbase/releases/tag/v0.4.2",
 					HighlightsZH: []string{"历史数据回填迁移"},
 					HighlightsEN: []string{"Required backfill migration"},
 				},
@@ -135,8 +135,8 @@ func sampleManifest(seq uint64, expiresAt time.Time, signingKeyID string) Manife
 				},
 				Artifacts: &ReleaseArtifacts{
 					Docker: map[string]DockerArtifact{
-						"full": {Ref: "ghcr.io/realchendahuang/fdbase:0.5.0", Digest: "sha256:aaaa"},
-						"slim": {Ref: "ghcr.io/realchendahuang/fdbase:0.5.0-slim", Digest: "sha256:bbbb"},
+						"full": {Ref: "ghcr.io/fdbase/fdbase:0.5.0", Digest: "sha256:aaaa"},
+						"slim": {Ref: "ghcr.io/fdbase/fdbase:0.5.0-slim", Digest: "sha256:bbbb"},
 					},
 					Helm: &HelmArtifact{ChartRef: "oci://ghcr.io/realchendahuang/charts/fdbase", Version: "0.5.0"},
 					LinuxTarball: map[string]FileArtifact{

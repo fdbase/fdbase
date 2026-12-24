@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
-	apiconnectors "github.com/realchendahuang/fdbase/server/internal/api/connectors"
-	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
-	modconnectors "github.com/realchendahuang/fdbase/server/internal/modules/connectors"
-	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
-	"github.com/realchendahuang/fdbase/server/internal/testkernel"
+	apiconnectors "github.com/fdbase/fdbase/server/internal/api/connectors"
+	"github.com/fdbase/fdbase/server/internal/core/approvals"
+	modconnectors "github.com/fdbase/fdbase/server/internal/modules/connectors"
+	"github.com/fdbase/fdbase/server/internal/platform/netsec"
+	"github.com/fdbase/fdbase/server/internal/testkernel"
 )
 
 func setupConnectorsAPI(t *testing.T) (*testkernel.TestKernel, *modconnectors.Service) {

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 func checkFitoutSkillFiles(bundleDir string, declaredScopes map[string]bool, mV1 *extsdk.Manifest) CheckResult {

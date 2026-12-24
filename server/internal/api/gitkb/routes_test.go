@@ -16,9 +16,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
-	coregitkb "github.com/realchendahuang/fdbase/server/internal/modules/gitkb"
-	"github.com/realchendahuang/fdbase/server/internal/testkernel"
+	"github.com/fdbase/fdbase/server/internal/api/httpx"
+	coregitkb "github.com/fdbase/fdbase/server/internal/modules/gitkb"
+	"github.com/fdbase/fdbase/server/internal/testkernel"
 )
 
 func runAPIGit(t *testing.T, dir string, args ...string) string {

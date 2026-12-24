@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/db"
+	"github.com/fdbase/fdbase/server/internal/platform/db"
 )
 
 // PGStore implements Store backed by PostgreSQL 17.

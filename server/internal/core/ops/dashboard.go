@@ -12,7 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
+	"github.com/fdbase/fdbase/server/internal/core/approvals"
 )
 
 const (

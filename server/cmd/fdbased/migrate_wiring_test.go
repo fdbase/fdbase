@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/internal/bootstrap"
-	"github.com/realchendahuang/fdbase/server/internal/config"
-	"github.com/realchendahuang/fdbase/server/internal/core/brand"
-	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
+	"github.com/fdbase/fdbase/server/internal/bootstrap"
+	"github.com/fdbase/fdbase/server/internal/config"
+	"github.com/fdbase/fdbase/server/internal/core/brand"
+	coreops "github.com/fdbase/fdbase/server/internal/core/ops"
 )
 
 func TestKnownBuiltinModuleMigrations_AllThirteenModulesRegistered(t *testing.T) {

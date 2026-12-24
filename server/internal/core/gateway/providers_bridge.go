@@ -6,7 +6,7 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/llmproviders"
+	"github.com/fdbase/fdbase/server/internal/platform/llmproviders"
 )
 
 // Re-exported L2 protocol, auth, health, routing, and policy constants from platform/llmproviders.
