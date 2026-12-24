@@ -2,6 +2,7 @@ package extensions
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -165,8 +166,9 @@ type Handler struct {
 	ExtRegistry         *registry.Registry
 	Container           *extruntime.Container
 	WireHub             *extwire.Hub
-	OverlayStore        *overlay.Store
-	FitoutLifecycle     *fitout.LifecycleStore
+	OverlayStore            *overlay.Store
+	FitoutLifecycle         *fitout.LifecycleStore
+	FitoutTrustedPublicKeys []ed25519.PublicKey
 	ListChannels        func(ctx context.Context, orgID string) ([]ChannelCatalogEntry, error)
 	ListDevStudio       func(ctx context.Context, orgID string) (DevStudioCatalogSnapshot, error)
 	Profile             string

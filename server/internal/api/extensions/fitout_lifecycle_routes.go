@@ -12,6 +12,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
+	coreauth "github.com/realchendahuang/fdbase/server/internal/core/auth"
 	"github.com/realchendahuang/fdbase/server/internal/ext/fitout"
 	"github.com/realchendahuang/fdbase/server/internal/ext/overlay"
 )
@@ -119,11 +120,12 @@ func (h *Handler) requireFitoutLifecycle() (*fitout.LifecycleStore, error) {
 
 func (h *Handler) registerFitoutLifecycleRoutes(api huma.API) {
 	huma.Register(api, huma.Operation{
-		OperationID: "import-fitout-archive",
-		Method:      http.MethodPost,
-		Path:        "/api/v1/extensions/fitouts/import",
-		Summary:     "Inspect, verify, dry-run plan, or atomically install/upgrade a signed .fdbpkg Fit-Out archive",
-		Tags:        []string{"Extensions"},
+		OperationID:  "import-fitout-archive",
+		Method:       http.MethodPost,
+		Path:         "/api/v1/extensions/fitouts/import",
+		Summary:      "Inspect, verify, dry-run plan, or atomically install/upgrade a signed .fdbpkg Fit-Out archive",
+		Tags:         []string{"Extensions"},
+		MaxBodyBytes: 16 << 20,
 	}, func(ctx context.Context, in *ImportFitoutArchiveInput) (*ImportFitoutArchiveOutput, error) {
 		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
 			return nil, err
@@ -132,19 +134,35 @@ func (h *Handler) registerFitoutLifecycleRoutes(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
+		spaceID := strings.TrimSpace(in.Body.SpaceID)
+		if spaceID != "" {
+			if err := httpx.CheckSpacePermission(ctx, h.Auth, spaceID, coreauth.PermRead); err != nil {
+				return nil, err
+			}
+		}
 
 		rawArchive, err := base64.StdEncoding.DecodeString(strings.TrimSpace(in.Body.ArchiveB64))
 		if err != nil || len(rawArchive) == 0 {
 			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_ARGUMENT", "archive_b64 must be a valid non-empty base64-encoded .fdbpkg archive")
 		}
 
+		// Server-configured trust root takes strict precedence; caller-supplied pubkey_b64
+		// can NEVER self-assert signature trust when require_signature=true.
 		var trustedKeys []ed25519.PublicKey
-		if pk := strings.TrimSpace(in.Body.PubKeyB64); pk != "" {
-			pub, err := fitout.ParsePublicKeyBase64(pk)
-			if err != nil {
-				return nil, mapFitoutErr(err)
+		usingServerTrustRoot := len(h.FitoutTrustedPublicKeys) > 0
+		if usingServerTrustRoot {
+			trustedKeys = h.FitoutTrustedPublicKeys
+		} else {
+			if in.Body.RequireSignature {
+				return nil, httpx.NewCodedError(http.StatusForbidden, "FITOUT_TRUST_ROOT_UNCONFIGURED", "signature verification requires server-configured FitoutTrustedPublicKeys")
 			}
-			trustedKeys = append(trustedKeys, pub)
+			if pk := strings.TrimSpace(in.Body.PubKeyB64); pk != "" {
+				pub, err := fitout.ParsePublicKeyBase64(pk)
+				if err != nil {
+					return nil, mapFitoutErr(err)
+				}
+				trustedKeys = append(trustedKeys, pub)
+			}
 		}
 
 		extracted, err := fitout.InspectAndExtract(bytes.NewReader(rawArchive), fitout.ExtractOptions{
@@ -161,16 +179,17 @@ func (h *Handler) registerFitoutLifecycleRoutes(api huma.API) {
 		}
 
 		orgID := httpx.CurrentOrgID(ctx)
-		spaceID := strings.TrimSpace(in.Body.SpaceID)
 		sigKeyID := ""
 		if extracted.Signature != nil {
 			sigKeyID = extracted.Signature.KeyID
 		}
+		// Only mark signature_verified=true in responses & audit ledger when backed by server trust root.
+		serverVerified := usingServerTrustRoot && extracted.SignatureVerified
 
 		out := &ImportFitoutArchiveOutput{}
 		out.Body.DryRun = in.Body.DryRun
 		out.Body.SHA256 = extracted.SHA256
-		out.Body.SignatureVerified = extracted.SignatureVerified
+		out.Body.SignatureVerified = serverVerified
 		out.Body.SignatureKeyID = sigKeyID
 		out.Body.Spec = *spec
 
@@ -195,7 +214,7 @@ func (h *Handler) registerFitoutLifecycleRoutes(api huma.API) {
 			Assets:            spec.Assets,
 			Manifest:          spec.ToMap(),
 			BundleSHA256:      extracted.SHA256,
-			SignatureVerified: extracted.SignatureVerified,
+			SignatureVerified: serverVerified,
 			SignatureKeyID:    sigKeyID,
 			ProvisionSchema:   provisionSchema,
 			Actor:             actor.ID,
@@ -223,8 +242,14 @@ func (h *Handler) registerFitoutLifecycleRoutes(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
+		spaceID := strings.TrimSpace(in.SpaceID)
+		if spaceID != "" {
+			if err := httpx.CheckSpacePermission(ctx, h.Auth, spaceID, coreauth.PermRead); err != nil {
+				return nil, err
+			}
+		}
 		orgID := httpx.CurrentOrgID(ctx)
-		plan, err := store.Plan(ctx, orgID, in.SpaceID, in.Slug, in.Body.Version, in.Body.Defaults, in.Body.Assets)
+		plan, err := store.Plan(ctx, orgID, spaceID, in.Slug, in.Body.Version, in.Body.Defaults, in.Body.Assets)
 		if err != nil {
 			return nil, mapFitoutErr(err)
 		}
@@ -265,9 +290,15 @@ func (h *Handler) registerFitoutLifecycleRoutes(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
+		spaceID := strings.TrimSpace(in.SpaceID)
+		if spaceID != "" {
+			if err := httpx.CheckSpacePermission(ctx, h.Auth, spaceID, coreauth.PermRead); err != nil {
+				return nil, err
+			}
+		}
 		orgID := httpx.CurrentOrgID(ctx)
 		actor := httpx.CurrentActor(ctx)
-		res, err := store.Rollback(ctx, orgID, in.SpaceID, in.Slug, in.Body.TargetRevision, actor.ID)
+		res, err := store.Rollback(ctx, orgID, spaceID, in.Slug, in.Body.TargetRevision, actor.ID)
 		if err != nil {
 			return nil, mapFitoutErr(err)
 		}

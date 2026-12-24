@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -769,5 +770,186 @@ func TestFitoutEdgeCasesAndGuards(t *testing.T) {
 	}
 	if _, err := nilStore.Uninstall(ctx, "org", "ok-slug", false, ""); !errors.Is(err, fitout.ErrInvalidInput) {
 		t.Fatalf("nilStore.Uninstall expected ErrInvalidInput, got %v", err)
+	}
+
+	// 6. FitoutAssets.ToMap, PackDir nonexistent dir & empty dir, ResolveArchiveSpec bad defaults_file
+	assetsMap := fitout.FitoutAssets{
+		Spaces: []string{"s1"},
+		Tables: []string{"t1"},
+		Brand:  map[string]any{"logo": "x.svg"},
+	}.ToMap()
+	if len(assetsMap) == 0 {
+		t.Fatalf("expected non-empty FitoutAssets.ToMap()")
+	}
+	if _, err := fitout.PackDir(filepath.Join(t.TempDir(), "does-not-exist"), &bytes.Buffer{}, fitout.PackOptions{}); err == nil {
+		t.Fatalf("expected error packing nonexistent dir")
+	}
+	if res, err := fitout.PackDir(t.TempDir(), &bytes.Buffer{}, fitout.PackOptions{}); err != nil || res.FileCount != 0 {
+		t.Fatalf("expected empty dir pack to succeed with 0 files, got res=%+v err=%v", res, err)
+	}
+	badDefSpec := fitout.Spec{
+		SchemaVersion: fitout.SpecSchemaVersion,
+		Slug:          "bad-def",
+		Version:       "1.0.0",
+		Name:          fitout.LocalizedText{EN: "Bad Def"},
+		DefaultsFile:  "missing.json",
+	}
+	badDefDir := buildSampleFitoutDir(t, badDefSpec, nil)
+	var badDefBuf bytes.Buffer
+	if _, err := fitout.PackDir(badDefDir, &badDefBuf, fitout.PackOptions{}); err != nil {
+		t.Fatalf("PackDir badDefDir: %v", err)
+	}
+	badDefExt, err := fitout.InspectAndExtract(bytes.NewReader(badDefBuf.Bytes()), fitout.ExtractOptions{})
+	if err != nil {
+		t.Fatalf("InspectAndExtract badDefDir: %v", err)
+	}
+	if _, _, err := fitout.ResolveArchiveSpec(badDefExt); !errors.Is(err, fitout.ErrInvalidSpec) {
+		t.Fatalf("expected ErrInvalidSpec for missing defaults_file, got %v", err)
+	}
+
+	// 7. Real PG17 store negative/edge guards & default targetRevision=0 rollback
+	tk := testkernel.NewTestKernel(t)
+	st := tk.FitoutLifecycle
+	if _, err := st.Plan(ctx, tk.Org.ID, "", "BAD SLUG", "1.0.0", nil, fitout.FitoutAssets{}); !errors.Is(err, fitout.ErrInvalidInput) {
+		t.Fatalf("Plan invalid slug expected ErrInvalidInput, got %v", err)
+	}
+	if _, err := st.Plan(ctx, tk.Org.ID, "", "ok-slug", "", nil, fitout.FitoutAssets{}); !errors.Is(err, fitout.ErrInvalidInput) {
+		t.Fatalf("Plan empty version expected ErrInvalidInput, got %v", err)
+	}
+	if _, err := st.InstallOrUpgrade(ctx, fitout.InstallInput{OrgID: tk.Org.ID, Slug: "BAD SLUG", Version: "1.0.0"}); !errors.Is(err, fitout.ErrInvalidInput) {
+		t.Fatalf("InstallOrUpgrade invalid slug expected ErrInvalidInput, got %v", err)
+	}
+	if _, err := st.InstallOrUpgrade(ctx, fitout.InstallInput{OrgID: tk.Org.ID, Slug: "ok-slug", Version: ""}); !errors.Is(err, fitout.ErrInvalidInput) {
+		t.Fatalf("InstallOrUpgrade empty version expected ErrInvalidInput, got %v", err)
+	}
+	if _, err := st.ListReleases(ctx, "BAD SLUG"); !errors.Is(err, fitout.ErrInvalidInput) {
+		t.Fatalf("ListReleases invalid slug expected ErrInvalidInput, got %v", err)
+	}
+	if _, err := st.Rollback(ctx, tk.Org.ID, "", "BAD SLUG", 0, ""); !errors.Is(err, fitout.ErrInvalidInput) {
+		t.Fatalf("Rollback invalid slug expected ErrInvalidInput, got %v", err)
+	}
+	if _, err := st.Uninstall(ctx, tk.Org.ID, "BAD SLUG", false, ""); !errors.Is(err, fitout.ErrInvalidInput) {
+		t.Fatalf("Uninstall invalid slug expected ErrInvalidInput, got %v", err)
+	}
+	unMissing, err := st.Uninstall(ctx, tk.Org.ID, "never-installed-slug", false, tk.Owner.User.ID)
+	if err != nil || unMissing.Removed {
+		t.Fatalf("Uninstall missing slug expected Removed=false, got %+v err=%v", unMissing, err)
+	}
+	const rbSlug = "rb-default-slug"
+	if _, err := st.InstallOrUpgrade(ctx, fitout.InstallInput{
+		OrgID: tk.Org.ID, Slug: rbSlug, Version: "1.0.0", Defaults: map[string]any{"k": "v1"}, Actor: tk.Owner.User.ID,
+	}); err != nil {
+		t.Fatalf("Install v1: %v", err)
+	}
+	if _, err := st.InstallOrUpgrade(ctx, fitout.InstallInput{
+		OrgID: tk.Org.ID, Slug: rbSlug, Version: "2.0.0", Defaults: map[string]any{"k": "v2"}, Actor: tk.Owner.User.ID,
+	}); err != nil {
+		t.Fatalf("Install v2: %v", err)
+	}
+	if _, err := st.Rollback(ctx, tk.Org.ID, "", rbSlug, 99, tk.Owner.User.ID); !errors.Is(err, fitout.ErrReleaseNotFound) {
+		t.Fatalf("Rollback rev 99 expected ErrReleaseNotFound, got %v", err)
+	}
+	rbAuto, err := st.Rollback(ctx, tk.Org.ID, "", rbSlug, 0, tk.Owner.User.ID)
+	if err != nil || rbAuto.TargetRevision != 1 || rbAuto.Bundle.Version != "1.0.0" {
+		t.Fatalf("Rollback targetRevision=0 expected rev 1 / 1.0.0, got %+v err=%v", rbAuto, err)
+	}
+}
+
+func TestLifecycleStorePG17_CrossTenantUninstallPreservationAndConcurrentAtomicity(t *testing.T) {
+	tk := testkernel.NewTestKernel(t)
+	ctx := context.Background()
+	ovStore := overlay.NewStore(tk.Pool)
+	lc := fitout.NewLifecycleStore(tk.Pool, ovStore)
+
+	orgA := tk.Org.ID
+	var orgB string
+	if err := tk.Pool.QueryRow(ctx, `INSERT INTO organizations (slug, name) VALUES ('org-b-l4-test', 'Org B L4') RETURNING id::text`).Scan(&orgB); err != nil {
+		t.Fatalf("seed orgB: %v", err)
+	}
+
+	const slug = "acme-multi-org-fitout"
+	if _, err := lc.InstallOrUpgrade(ctx, fitout.InstallInput{
+		OrgID:    orgA,
+		Slug:     slug,
+		Version:  "1.0.0",
+		Defaults: map[string]any{"theme": "blue"},
+	}); err != nil {
+		t.Fatalf("install v1.0.0: %v", err)
+	}
+
+	// Both Org A and Org B apply Layer 5 Tenant Overlays.
+	if _, err := ovStore.PutTenantOverlay(ctx, overlay.TenantOverlayInput{
+		OrgID: orgA, FitoutSlug: slug, Patch: map[string]any{"brand": "Org A Custom"},
+	}); err != nil {
+		t.Fatalf("put orgA overlay: %v", err)
+	}
+	if _, err := ovStore.PutTenantOverlay(ctx, overlay.TenantOverlayInput{
+		OrgID: orgB, FitoutSlug: slug, Patch: map[string]any{"brand": "Org B Custom"},
+	}); err != nil {
+		t.Fatalf("put orgB overlay: %v", err)
+	}
+
+	// 1. Uninstall with purgeTenantOverlay=false MUST preserve BOTH Org A & Org B overlays (no ON DELETE CASCADE!).
+	uninstKeep, err := lc.Uninstall(ctx, orgA, slug, false, "owner-a")
+	if err != nil || !uninstKeep.Removed || uninstKeep.OverlaysPurged != 0 {
+		t.Fatalf("uninstall keep overlays failed: res=%+v err=%v", uninstKeep, err)
+	}
+	if ovA, err := ovStore.GetTenantOverlay(ctx, orgA, "", slug); err != nil || ovA == nil || ovA.Patch["brand"] != "Org A Custom" {
+		t.Fatalf("orgA overlay lost after purge=false uninstall: ov=%+v err=%v", ovA, err)
+	}
+	if ovB, err := ovStore.GetTenantOverlay(ctx, orgB, "", slug); err != nil || ovB == nil || ovB.Patch["brand"] != "Org B Custom" {
+		t.Fatalf("orgB overlay lost after purge=false uninstall: ov=%+v err=%v", ovB, err)
+	}
+
+	// 2. Reinstall & Uninstall(orgA, purgeTenantOverlay=true): purges ONLY Org A, NEVER Org B!
+	if _, err := lc.InstallOrUpgrade(ctx, fitout.InstallInput{
+		OrgID:    orgA,
+		Slug:     slug,
+		Version:  "1.1.0",
+		Defaults: map[string]any{"theme": "green"},
+	}); err != nil {
+		t.Fatalf("reinstall v1.1.0: %v", err)
+	}
+	uninstPurgeA, err := lc.Uninstall(ctx, orgA, slug, true, "owner-a")
+	if err != nil || !uninstPurgeA.Removed || uninstPurgeA.OverlaysPurged != 1 {
+		t.Fatalf("uninstall purge orgA failed: res=%+v err=%v", uninstPurgeA, err)
+	}
+	if ovA, err := ovStore.GetTenantOverlay(ctx, orgA, "", slug); !errors.Is(err, overlay.ErrOverlayNotFound) || ovA != nil {
+		t.Fatalf("expected orgA overlay purged (ErrOverlayNotFound), got ov=%+v err=%v", ovA, err)
+	}
+	if ovB, err := ovStore.GetTenantOverlay(ctx, orgB, "", slug); err != nil || ovB == nil || ovB.Patch["brand"] != "Org B Custom" {
+		t.Fatalf("orgB overlay must survive orgA purge=true uninstall: ov=%+v err=%v", ovB, err)
+	}
+
+	// 3. Concurrent InstallOrUpgrade atomicity: live fitout_bundles.version MUST always equal latest fitout_releases.version.
+	const concSlug = "acme-concurrent-fitout"
+	errCh := make(chan error, 8)
+	for i := 0; i < 8; i++ {
+		i := i
+		go func() {
+			_, e := lc.InstallOrUpgrade(ctx, fitout.InstallInput{
+				OrgID:    orgA,
+				Slug:     concSlug,
+				Version:  fmt.Sprintf("1.%d.0", i),
+				Defaults: map[string]any{"seq": i},
+			})
+			errCh <- e
+		}()
+	}
+	for i := 0; i < 8; i++ {
+		if err := <-errCh; err != nil {
+			t.Fatalf("concurrent InstallOrUpgrade #%d failed: %v", i, err)
+		}
+	}
+	liveBundle, err := ovStore.GetBundle(ctx, concSlug)
+	if err != nil {
+		t.Fatalf("GetBundle after concurrent installs: %v", err)
+	}
+	rels, err := lc.ListReleases(ctx, concSlug)
+	if err != nil || len(rels) != 8 {
+		t.Fatalf("ListReleases after concurrent installs: len=%d err=%v", len(rels), err)
+	}
+	if liveBundle.Version != rels[0].Version {
+		t.Fatalf("atomic divergence: fitout_bundles.version=%q != latest fitout_releases.version=%q (rev=%d)", liveBundle.Version, rels[0].Version, rels[0].Revision)
 	}
 }

@@ -176,6 +176,7 @@ type TestKernel struct {
 	WireHub          *extwire.Hub
 	OverlayStore     *overlay.Store
 	FitoutLifecycle  *fitout.LifecycleStore
+	ExtHandler       *apiext.Handler
 	Container        *extruntime.Container
 	ExtRegistry      *registry.Registry
 	KernelFacade     extruntime.KernelFacade
@@ -403,6 +404,27 @@ func NewTestKernel(t testing.TB, opts ...Option) *TestKernel {
 	})
 	computeNodeHub := bridge.NewComputeNodeWSHub()
 
+	extHandler := &apiext.Handler{
+		Auth:            authSvc,
+		ExtRegistry:     extRegistry,
+		Container:       container,
+		WireHub:         wireHub,
+		OverlayStore:    overlayStore,
+		FitoutLifecycle: fitoutLifecycle,
+		Profile:         config.ProfileMinimal,
+		HasPGVector:     false,
+		RefineryEnabled: false,
+	}
+	for _, raw := range strings.Split(strings.TrimSpace(os.Getenv("FDBASE_FITOUT_TRUSTED_PUBKEYS")), ",") {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		if pub, err := fitout.ParsePublicKeyBase64(raw); err == nil {
+			extHandler.FitoutTrustedPublicKeys = append(extHandler.FitoutTrustedPublicKeys, pub)
+		}
+	}
+
 	coreRegistrars := []httpx.RouteRegistrar{
 		&apiauth.Handler{
 			SetupToken: cfg.setupToken,
@@ -449,17 +471,7 @@ func NewTestKernel(t testing.TB, opts ...Option) *TestKernel {
 			Gateway:       gwStore,
 			RunTokens:     runTokens,
 		},
-		&apiext.Handler{
-			Auth:            authSvc,
-			ExtRegistry:     extRegistry,
-			Container:       container,
-			WireHub:         wireHub,
-			OverlayStore:    overlayStore,
-			FitoutLifecycle: fitoutLifecycle,
-			Profile:         config.ProfileMinimal,
-			HasPGVector:     false,
-			RefineryEnabled: false,
-		},
+		extHandler,
 		&apifabric.Handler{
 			Auth:           authSvc,
 			Store:          pgStore,
@@ -520,6 +532,7 @@ func NewTestKernel(t testing.TB, opts ...Option) *TestKernel {
 		WireHub:         wireHub,
 		OverlayStore:    overlayStore,
 		FitoutLifecycle: fitoutLifecycle,
+		ExtHandler:      extHandler,
 		Container:      container,
 		ExtRegistry:    extRegistry,
 		KernelFacade:   facade,

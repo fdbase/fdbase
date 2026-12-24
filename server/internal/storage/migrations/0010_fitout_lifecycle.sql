@@ -22,3 +22,25 @@ CREATE TABLE IF NOT EXISTS fitout_releases (
 
 CREATE INDEX IF NOT EXISTS idx_fitout_releases_slug_rev
     ON fitout_releases (fitout_slug, revision DESC);
+
+-- Detach destructive ON DELETE CASCADE FK from fitout_tenant_overlays.fitout_slug -> fitout_bundles(slug)
+-- so uninstalling a Fit-Out bundle never cascade-destroys Layer 5 Tenant Overlays across organizations
+-- or when purge_overlays=false. Write-time bundle existence is enforced by overlay.Store.GetBundle.
+DO $fdbase_l4$
+DECLARE
+    con_rec RECORD;
+BEGIN
+    FOR con_rec IN
+        SELECT c.conname
+        FROM pg_constraint c
+        JOIN pg_class src ON src.oid = c.conrelid
+        JOIN pg_class dst ON dst.oid = c.confrelid
+        JOIN pg_namespace ns ON ns.oid = src.relnamespace
+        WHERE c.contype = 'f'
+          AND ns.nspname = current_schema()
+          AND src.relname = 'fitout_tenant_overlays'
+          AND dst.relname = 'fitout_bundles'
+    LOOP
+        EXECUTE format('ALTER TABLE %I.fitout_tenant_overlays DROP CONSTRAINT IF EXISTS %I', current_schema(), con_rec.conname);
+    END LOOP;
+END $fdbase_l4$;

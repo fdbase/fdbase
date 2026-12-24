@@ -94,6 +94,26 @@ func (s *Store) InstallOrUpgradeBundle(ctx context.Context, in BundleUpsertInput
 	if s == nil || s.pool == nil {
 		return nil, fmt.Errorf("%w: overlay store not initialized", ErrInvalidInput)
 	}
+	return s.upsertBundleWithQueryer(ctx, s.pool, in, "")
+}
+
+// InstallOrUpgradeBundleTx performs the Fit-Out Bundle upsert inside a caller-owned PostgreSQL
+// transaction so lifecycle revisions and active bundle state commit atomically.
+// When schema provisioning is needed, callers should invoke EnsureAppSchemaIsolation prior to
+// starting the transaction and pass the resulting preProvisionedSchema name here.
+func (s *Store) InstallOrUpgradeBundleTx(ctx context.Context, tx pgx.Tx, in BundleUpsertInput, preProvisionedSchema string) (*FitoutBundle, error) {
+	if s == nil || tx == nil {
+		return nil, fmt.Errorf("%w: overlay store or transaction not initialized", ErrInvalidInput)
+	}
+	in.ProvisionSchema = false
+	return s.upsertBundleWithQueryer(ctx, tx, in, preProvisionedSchema)
+}
+
+type bundleQueryRow interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+func (s *Store) upsertBundleWithQueryer(ctx context.Context, q bundleQueryRow, in BundleUpsertInput, preProvisionedSchema string) (*FitoutBundle, error) {
 	slug := strings.TrimSpace(in.Slug)
 	if err := ValidateFitoutSlug(slug); err != nil {
 		return nil, err
@@ -119,7 +139,7 @@ func (s *Store) InstallOrUpgradeBundle(ctx context.Context, in BundleUpsertInput
 		return nil, fmt.Errorf("overlay: marshal bundle_config: %w", err)
 	}
 
-	var schemaName string
+	schemaName := strings.TrimSpace(preProvisionedSchema)
 	if in.ProvisionSchema {
 		iso, err := EnsureAppSchemaIsolation(ctx, s.pool, slug)
 		if err != nil {
@@ -135,7 +155,7 @@ func (s *Store) InstallOrUpgradeBundle(ctx context.Context, in BundleUpsertInput
 
 	var out FitoutBundle
 	var outBaseRaw, outBundleRaw []byte
-	err = s.pool.QueryRow(ctx, `
+	err = q.QueryRow(ctx, `
 		INSERT INTO fitout_bundles (slug, version, display_name, base_defaults, bundle_config, schema_name)
 		VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6)
 		ON CONFLICT (slug) DO UPDATE SET
@@ -154,6 +174,33 @@ func (s *Store) InstallOrUpgradeBundle(ctx context.Context, in BundleUpsertInput
 	}
 	out.BaseDefaults = decodeJSONMap(outBaseRaw)
 	out.BundleConfig = decodeJSONMap(outBundleRaw)
+	return &out, nil
+}
+
+// GetBundleTx fetches a single Fit-Out Bundle by slug inside a caller-owned PostgreSQL transaction.
+func (s *Store) GetBundleTx(ctx context.Context, tx pgx.Tx, slug string) (*FitoutBundle, error) {
+	if s == nil || tx == nil {
+		return nil, fmt.Errorf("%w: overlay store or transaction not initialized", ErrInvalidInput)
+	}
+	slug = strings.TrimSpace(slug)
+	if err := ValidateFitoutSlug(slug); err != nil {
+		return nil, err
+	}
+	var out FitoutBundle
+	var baseRaw, bundleRaw []byte
+	err := tx.QueryRow(ctx, `
+		SELECT slug, version, display_name, base_defaults, bundle_config, schema_name, installed_at, updated_at
+		FROM fitout_bundles
+		WHERE slug = $1
+	`, slug).Scan(&out.Slug, &out.Version, &out.DisplayName, &baseRaw, &bundleRaw, &out.SchemaName, &out.InstalledAt, &out.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrBundleNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("overlay: select fitout_bundles %q: %w", slug, err)
+	}
+	out.BaseDefaults = decodeJSONMap(baseRaw)
+	out.BundleConfig = decodeJSONMap(bundleRaw)
 	return &out, nil
 }
 
@@ -231,6 +278,45 @@ func (s *Store) DeleteFitoutBundle(ctx context.Context, slug string) (bool, erro
 		return false, fmt.Errorf("overlay: delete fitout_bundles %q: %w", slug, err)
 	}
 	return tag.RowsAffected() > 0, nil
+}
+
+// DeleteFitoutBundleTx removes an installed Fit-Out Bundle inside a caller-owned PostgreSQL transaction.
+func (s *Store) DeleteFitoutBundleTx(ctx context.Context, tx pgx.Tx, slug string) (bool, error) {
+	if s == nil || tx == nil {
+		return false, fmt.Errorf("%w: overlay store or transaction not initialized", ErrInvalidInput)
+	}
+	slug = strings.TrimSpace(slug)
+	if err := ValidateFitoutSlug(slug); err != nil {
+		return false, err
+	}
+	tag, err := tx.Exec(ctx, `DELETE FROM fitout_bundles WHERE slug = $1`, slug)
+	if err != nil {
+		return false, fmt.Errorf("overlay: delete fitout_bundles %q: %w", slug, err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+// PurgeOrgTenantOverlaysTx deletes all Layer 5 Tenant Overlays for (orgID, slug) inside a caller-owned transaction.
+func (s *Store) PurgeOrgTenantOverlaysTx(ctx context.Context, tx pgx.Tx, orgID, slug string) (int64, error) {
+	if s == nil || tx == nil {
+		return 0, fmt.Errorf("%w: overlay store or transaction not initialized", ErrInvalidInput)
+	}
+	orgID = strings.TrimSpace(orgID)
+	if orgID == "" {
+		return 0, fmt.Errorf("%w: org_id is required", ErrInvalidInput)
+	}
+	slug = strings.TrimSpace(slug)
+	if err := ValidateFitoutSlug(slug); err != nil {
+		return 0, err
+	}
+	tag, err := tx.Exec(ctx, `
+		DELETE FROM fitout_tenant_overlays
+		WHERE org_id = $1::uuid AND fitout_slug = $2
+	`, orgID, slug)
+	if err != nil {
+		return 0, fmt.Errorf("overlay: purge fitout_tenant_overlays for %q: %w", slug, err)
+	}
+	return tag.RowsAffected(), nil
 }
 
 // PurgeOrgTenantOverlays deletes all Layer 3 Tenant Overlays for (orgID, slug) across all spaces

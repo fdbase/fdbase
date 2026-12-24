@@ -2,6 +2,7 @@ package extensions_test
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -97,7 +98,26 @@ func TestFitoutLifecycleHTTPAPI_FullLifecycleAndRBAC(t *testing.T) {
 		t.Fatalf("member delete expected 403, got %d", resp.StatusCode)
 	}
 
-	// 2. Invalid .fdbpkg archive -> 400; untrusted pubkey -> 400; rollback on missing release -> 404.
+	// 2. Fail-closed when require_signature=true and server trust root is unconfigured!
+	resp, _ = tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/extensions/fitouts/import", map[string]any{
+		"archive_b64":       v1ArchiveB64,
+		"pubkey_b64":        kp.PublicKeyB64,
+		"require_signature": true,
+	})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("require_signature=true without server trust root expected 403, got %d", resp.StatusCode)
+	}
+
+	// Configure server-side trusted Fit-Out public key (strict trust root).
+	tk.ExtHandler.FitoutTrustedPublicKeys = []ed25519.PublicKey{kp.PublicKey}
+
+	// Invalid .fdbpkg archive -> 400; attacker self-signed archive (even passing attacker pubkey_b64) -> 400; rollback on missing release -> 404.
+	untrustedArchiveB64 := packSignedArchiveB64(t, untrustedKP, fitout.Spec{
+		SchemaVersion: fitout.SpecSchemaVersion,
+		Slug:          slug,
+		Version:       "1.0.0",
+		Name:          fitout.LocalizedText{EN: "Attacker Self-Signed"},
+	})
 	resp, _ = tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/extensions/fitouts/import", map[string]any{
 		"archive_b64": base64.StdEncoding.EncodeToString([]byte("not-a-gzip-archive")),
 	})
@@ -105,16 +125,37 @@ func TestFitoutLifecycleHTTPAPI_FullLifecycleAndRBAC(t *testing.T) {
 		t.Fatalf("invalid archive expected 400, got %d", resp.StatusCode)
 	}
 	resp, _ = tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/extensions/fitouts/import", map[string]any{
-		"archive_b64":       v1ArchiveB64,
+		"archive_b64":       untrustedArchiveB64,
 		"pubkey_b64":        untrustedKP.PublicKeyB64,
 		"require_signature": true,
 	})
 	if resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("untrusted signature expected 400, got %d", resp.StatusCode)
+		t.Fatalf("attacker self-signed archive with server trust root expected 400, got %d", resp.StatusCode)
 	}
 	resp, _ = tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/extensions/fitouts/missing-slug/rollback", map[string]any{})
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("rollback missing release expected 404, got %d", resp.StatusCode)
+	}
+
+	// Space ACL enforcement: non-existent / cross-org space_id -> 403 on import, plan, rollback.
+	const badSpaceID = "00000000-0000-0000-0000-000000000099"
+	resp, _ = tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/extensions/fitouts/import", map[string]any{
+		"archive_b64": v1ArchiveB64,
+		"dry_run":     true,
+		"space_id":    badSpaceID,
+	})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("import with unauthorized space_id expected 403, got %d", resp.StatusCode)
+	}
+	resp, _ = tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/extensions/fitouts/"+slug+"/plan?space_id="+badSpaceID, map[string]any{
+		"version": "1.0.0",
+	})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("plan with unauthorized space_id expected 403, got %d", resp.StatusCode)
+	}
+	resp, _ = tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/extensions/fitouts/"+slug+"/rollback?space_id="+badSpaceID, map[string]any{})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("rollback with unauthorized space_id expected 403, got %d", resp.StatusCode)
 	}
 
 	// 3. Dry-Run import v1.0.0 with signature verification (zero DB mutation).

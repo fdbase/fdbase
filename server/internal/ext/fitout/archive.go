@@ -332,17 +332,19 @@ func InspectAndExtract(r io.Reader, opts ExtractOptions) (*ExtractedArchive, err
 
 	files := make(map[string][]byte)
 	var checksumsRaw []byte
+	var checksumsSeen bool
 	var sigRaw []byte
+	var sigSeen bool
 	var totalBytes int64
 	var fileCount int
 
 	for {
 		hdr, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
 		if limitedStream.N <= 0 {
 			return nil, fmt.Errorf("%w: decompressed stream exceeds cap (%d bytes)", ErrArchiveTooLarge, maxTotalBytes)
+		}
+		if errors.Is(err, io.EOF) {
+			break
 		}
 		if err != nil {
 			return nil, fmt.Errorf("%w: read tar header: %v", ErrInvalidArchive, err)
@@ -396,14 +398,16 @@ func InspectAndExtract(r io.Reader, opts ExtractOptions) (*ExtractedArchive, err
 		data := buf.Bytes()
 		switch normPath {
 		case ChecksumsFileName:
-			if checksumsRaw != nil {
+			if checksumsSeen {
 				return nil, fmt.Errorf("%w: duplicate %s entry", ErrInvalidArchive, ChecksumsFileName)
 			}
+			checksumsSeen = true
 			checksumsRaw = data
 		case SignatureFileName:
-			if sigRaw != nil {
+			if sigSeen {
 				return nil, fmt.Errorf("%w: duplicate %s entry", ErrInvalidArchive, SignatureFileName)
 			}
+			sigSeen = true
 			sigRaw = data
 		default:
 			if _, exists := files[normPath]; exists {

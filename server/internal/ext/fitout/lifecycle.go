@@ -159,19 +159,47 @@ func (s *LifecycleStore) InstallOrUpgrade(ctx context.Context, in InstallInput) 
 		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
 
-	plan, err := s.Plan(ctx, in.OrgID, in.SpaceID, slug, version, normDefaults, in.Assets)
-	if err != nil {
-		return nil, err
+	var preProvisionedSchema string
+	if in.ProvisionSchema {
+		iso, err := overlay.EnsureAppSchemaIsolation(ctx, s.pool, slug)
+		if err != nil {
+			return nil, err
+		}
+		preProvisionedSchema = iso.SchemaName
 	}
 
-	bundle, err := s.overlayStore.InstallOrUpgradeBundle(ctx, overlay.BundleUpsertInput{
-		Slug:            slug,
-		Version:         version,
-		DisplayName:     in.DisplayName,
-		BaseDefaults:    in.BaseDefaults,
-		BundleConfig:    normDefaults,
-		ProvisionSchema: in.ProvisionSchema,
-	})
+	var tenantPatch map[string]any
+	if strings.TrimSpace(in.OrgID) != "" {
+		if ov, ovErr := s.overlayStore.GetTenantOverlay(ctx, in.OrgID, in.SpaceID, slug); ovErr == nil && ov != nil {
+			tenantPatch = ov.Patch
+		}
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("fitout: begin install tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, "fitout_release:"+slug); err != nil {
+		return nil, fmt.Errorf("fitout: acquire release lock: %w", err)
+	}
+
+	var curBundle *overlay.FitoutBundle
+	if b, bErr := s.overlayStore.GetBundleTx(ctx, tx, slug); bErr == nil {
+		curBundle = b
+	} else if !errors.Is(bErr, overlay.ErrBundleNotFound) {
+		return nil, bErr
+	}
+	plan := PlanTransition(curBundle, version, normDefaults, tenantPatch, in.Assets.Summary())
+
+	bundle, err := s.overlayStore.InstallOrUpgradeBundleTx(ctx, tx, overlay.BundleUpsertInput{
+		Slug:         slug,
+		Version:      version,
+		DisplayName:  in.DisplayName,
+		BaseDefaults: in.BaseDefaults,
+		BundleConfig: normDefaults,
+	}, preProvisionedSchema)
 	if err != nil {
 		return nil, err
 	}
@@ -180,7 +208,7 @@ func (s *LifecycleStore) InstallOrUpgrade(ctx context.Context, in InstallInput) 
 	if action == ActionDowngrade || action == ActionReinstall {
 		action = ActionUpgrade
 	}
-	rel, err := s.appendRelease(ctx, releaseWriteInput{
+	rel, err := s.appendReleaseTx(ctx, tx, releaseWriteInput{
 		FitoutSlug:        slug,
 		Version:           bundle.Version,
 		Action:            action,
@@ -197,10 +225,14 @@ func (s *LifecycleStore) InstallOrUpgrade(ctx context.Context, in InstallInput) 
 		return nil, err
 	}
 
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("fitout: commit install tx: %w", err)
+	}
+
 	return &InstallResult{
 		Bundle:  *bundle,
 		Release: *rel,
-		Plan:    *plan,
+		Plan:    plan,
 	}, nil
 }
 
@@ -213,7 +245,15 @@ func (s *LifecycleStore) ListReleases(ctx context.Context, slug string) ([]Relea
 	if err := overlay.ValidateFitoutSlug(slug); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
-	rows, err := s.pool.Query(ctx, `
+	return listReleasesQuery(ctx, s.pool, slug)
+}
+
+type releaseQueryer interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+func listReleasesQuery(ctx context.Context, q releaseQueryer, slug string) ([]Release, error) {
+	rows, err := q.Query(ctx, `
 		SELECT id::text, fitout_slug, revision, version, action, bundle_sha256,
 		       defaults_json, assets_json, manifest_json, signature_verified,
 		       signature_key_id, schema_name, actor, created_at
@@ -241,7 +281,8 @@ func (s *LifecycleStore) ListReleases(ctx context.Context, slug string) ([]Relea
 }
 
 // Rollback restores a previous release's version and Layer 2 defaults via overlay.Store
-// and records a new action='rollback' revision in fitout_releases.
+// and records a new action='rollback' revision in fitout_releases atomically inside a single
+// advisory-locked PostgreSQL transaction.
 // Layer 5 Tenant Overlays in fitout_tenant_overlays are NEVER modified or deleted.
 // If targetRevision <= 0, the most recent prior non-uninstall revision is selected automatically.
 func (s *LifecycleStore) Rollback(ctx context.Context, orgID, spaceID, slug string, targetRevision int, actor string) (*RollbackResult, error) {
@@ -253,7 +294,24 @@ func (s *LifecycleStore) Rollback(ctx context.Context, orgID, spaceID, slug stri
 		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
 
-	releases, err := s.ListReleases(ctx, slug)
+	var tenantPatch map[string]any
+	if strings.TrimSpace(orgID) != "" {
+		if ov, ovErr := s.overlayStore.GetTenantOverlay(ctx, orgID, spaceID, slug); ovErr == nil && ov != nil {
+			tenantPatch = ov.Patch
+		}
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("fitout: begin rollback tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, "fitout_release:"+slug); err != nil {
+		return nil, fmt.Errorf("fitout: acquire release lock: %w", err)
+	}
+
+	releases, err := listReleasesQuery(ctx, tx, slug)
 	if err != nil {
 		return nil, err
 	}
@@ -300,32 +358,32 @@ func (s *LifecycleStore) Rollback(ctx context.Context, orgID, spaceID, slug stri
 		}
 	}
 
-	plan, err := s.Plan(ctx, orgID, spaceID, slug, target.Version, target.Defaults, assetsFromMap(target.Assets))
-	if err != nil {
-		return nil, err
-	}
-	plan.Action = ActionRollback
-
+	var curBundle *overlay.FitoutBundle
 	var baseDefaults map[string]any
 	var displayName string
-	if cur, bErr := s.overlayStore.GetBundle(ctx, slug); bErr == nil && cur != nil {
+	if cur, bErr := s.overlayStore.GetBundleTx(ctx, tx, slug); bErr == nil && cur != nil {
+		curBundle = cur
 		baseDefaults = cur.BaseDefaults
 		displayName = cur.DisplayName
+	} else if bErr != nil && !errors.Is(bErr, overlay.ErrBundleNotFound) {
+		return nil, bErr
 	}
 
-	bundle, err := s.overlayStore.InstallOrUpgradeBundle(ctx, overlay.BundleUpsertInput{
-		Slug:            slug,
-		Version:         target.Version,
-		DisplayName:     displayName,
-		BaseDefaults:    baseDefaults,
-		BundleConfig:    target.Defaults,
-		ProvisionSchema: false,
-	})
+	plan := PlanTransition(curBundle, target.Version, target.Defaults, tenantPatch, assetsFromMap(target.Assets).Summary())
+	plan.Action = ActionRollback
+
+	bundle, err := s.overlayStore.InstallOrUpgradeBundleTx(ctx, tx, overlay.BundleUpsertInput{
+		Slug:         slug,
+		Version:      target.Version,
+		DisplayName:  displayName,
+		BaseDefaults: baseDefaults,
+		BundleConfig: target.Defaults,
+	}, target.SchemaName)
 	if err != nil {
 		return nil, err
 	}
 
-	rel, err := s.appendRelease(ctx, releaseWriteInput{
+	rel, err := s.appendReleaseTx(ctx, tx, releaseWriteInput{
 		FitoutSlug:        slug,
 		Version:           target.Version,
 		Action:            ActionRollback,
@@ -342,16 +400,21 @@ func (s *LifecycleStore) Rollback(ctx context.Context, orgID, spaceID, slug stri
 		return nil, err
 	}
 
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("fitout: commit rollback tx: %w", err)
+	}
+
 	return &RollbackResult{
 		TargetRevision: target.Revision,
 		Bundle:         *bundle,
 		Release:        *rel,
-		Plan:           *plan,
+		Plan:           plan,
 	}, nil
 }
 
-// Uninstall removes the active Fit-Out bundle via overlay.Store, optionally purges org tenant
-// overlays first, and appends a clean uninstall audit record to fitout_releases when removed.
+// Uninstall removes the active Fit-Out bundle via overlay.Store atomically, optionally purges only
+// the calling org's tenant overlays (never affecting other organizations or purge_overlays=false),
+// and appends a clean uninstall audit record to fitout_releases when removed.
 func (s *LifecycleStore) Uninstall(ctx context.Context, orgID, slug string, purgeTenantOverlay bool, actor string) (*UninstallResult, error) {
 	if s == nil || s.pool == nil || s.overlayStore == nil {
 		return nil, fmt.Errorf("%w: lifecycle store not initialized", ErrInvalidInput)
@@ -361,30 +424,42 @@ func (s *LifecycleStore) Uninstall(ctx context.Context, orgID, slug string, purg
 		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
 
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("fitout: begin uninstall tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, "fitout_release:"+slug); err != nil {
+		return nil, fmt.Errorf("fitout: acquire release lock: %w", err)
+	}
+
 	var prevVersion string
 	var prevSchema string
-	if cur, err := s.overlayStore.GetBundle(ctx, slug); err == nil && cur != nil {
+	if cur, bErr := s.overlayStore.GetBundleTx(ctx, tx, slug); bErr == nil && cur != nil {
 		prevVersion = cur.Version
 		prevSchema = cur.SchemaName
+	} else if bErr != nil && !errors.Is(bErr, overlay.ErrBundleNotFound) {
+		return nil, bErr
 	}
 
 	var purged int64
 	if purgeTenantOverlay && strings.TrimSpace(orgID) != "" {
-		n, err := s.overlayStore.PurgeOrgTenantOverlays(ctx, orgID, slug)
+		n, err := s.overlayStore.PurgeOrgTenantOverlaysTx(ctx, tx, orgID, slug)
 		if err != nil {
 			return nil, err
 		}
 		purged = n
 	}
 
-	removed, err := s.overlayStore.DeleteFitoutBundle(ctx, slug)
+	removed, err := s.overlayStore.DeleteFitoutBundleTx(ctx, tx, slug)
 	if err != nil {
 		return nil, err
 	}
 
 	var rel *Release
 	if removed {
-		r, err := s.appendRelease(ctx, releaseWriteInput{
+		r, err := s.appendReleaseTx(ctx, tx, releaseWriteInput{
 			FitoutSlug: slug,
 			Version:    prevVersion,
 			Action:     ActionUninstall,
@@ -395,6 +470,10 @@ func (s *LifecycleStore) Uninstall(ctx context.Context, orgID, slug string, purg
 			return nil, err
 		}
 		rel = r
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("fitout: commit uninstall tx: %w", err)
 	}
 
 	return &UninstallResult{
@@ -419,7 +498,7 @@ type releaseWriteInput struct {
 	Actor             string
 }
 
-func (s *LifecycleStore) appendRelease(ctx context.Context, in releaseWriteInput) (*Release, error) {
+func (s *LifecycleStore) appendReleaseTx(ctx context.Context, tx pgx.Tx, in releaseWriteInput) (*Release, error) {
 	defaultsRaw, err := marshalMapOrEmpty(in.Defaults)
 	if err != nil {
 		return nil, fmt.Errorf("fitout: marshal release defaults: %w", err)
@@ -431,16 +510,6 @@ func (s *LifecycleStore) appendRelease(ctx context.Context, in releaseWriteInput
 	manifestRaw, err := marshalMapOrEmpty(in.Manifest)
 	if err != nil {
 		return nil, fmt.Errorf("fitout: marshal release manifest: %w", err)
-	}
-
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("fitout: begin release tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, "fitout_release:"+in.FitoutSlug); err != nil {
-		return nil, fmt.Errorf("fitout: acquire release lock: %w", err)
 	}
 
 	var nextRev int
@@ -466,14 +535,7 @@ func (s *LifecycleStore) appendRelease(ctx context.Context, in releaseWriteInput
 		defaultsRaw, assetsRaw, manifestRaw, in.SignatureVerified,
 		in.SignatureKeyID, in.SchemaName, in.Actor)
 
-	rel, err := scanReleaseRow(row)
-	if err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, fmt.Errorf("fitout: commit release tx: %w", err)
-	}
-	return rel, nil
+	return scanReleaseRow(row)
 }
 
 type rowScanner interface {
