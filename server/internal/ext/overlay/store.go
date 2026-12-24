@@ -263,9 +263,10 @@ func (s *Store) PutTenantOverlay(ctx context.Context, in TenantOverlayInput) (*T
 	return &out, nil
 }
 
-// PatchTenantOverlay applies an RFC 7396 merge patch onto the existing Layer 3 Tenant Overlay
-// for (orgID, spaceID, fitoutSlug). Explicit null values in the incoming patch are preserved
-// in the stored overlay patch so they continue to delete Layer 2 defaults during composition.
+// PatchTenantOverlay applies an RFC 7396 merge patch atomically onto the existing Layer 3 Tenant Overlay
+// for (orgID, spaceID, fitoutSlug) using a PostgreSQL row-level FOR UPDATE lock to prevent lost updates.
+// Explicit null values in the incoming patch are preserved in the stored overlay patch so they continue
+// to delete Layer 2 defaults during composition.
 func (s *Store) PatchTenantOverlay(ctx context.Context, in TenantOverlayInput) (*TenantOverlay, error) {
 	if s == nil || s.pool == nil {
 		return nil, fmt.Errorf("%w: overlay store not initialized", ErrInvalidInput)
@@ -281,26 +282,63 @@ func (s *Store) PatchTenantOverlay(ctx context.Context, in TenantOverlayInput) (
 	if _, err := s.GetBundle(ctx, slug); err != nil {
 		return nil, err
 	}
-	existing, err := s.GetTenantOverlay(ctx, orgID, in.SpaceID, slug)
-	if err != nil && !errors.Is(err, ErrOverlayNotFound) {
-		return nil, err
-	}
-	var basePatch map[string]any
-	if existing != nil {
-		basePatch = existing.Patch
-	}
 	incoming, err := NormalizeJSONMap(in.Patch)
 	if err != nil {
 		return nil, err
 	}
-	mergedPatch := mergeOverlayPatchDocuments(basePatch, incoming)
-	return s.PutTenantOverlay(ctx, TenantOverlayInput{
-		OrgID:      orgID,
-		SpaceID:    in.SpaceID,
-		FitoutSlug: slug,
-		Patch:      mergedPatch,
-		UpdatedBy:  in.UpdatedBy,
-	})
+	spaceID := strings.TrimSpace(in.SpaceID)
+	updatedBy := strings.TrimSpace(in.UpdatedBy)
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("overlay: begin patch tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO fitout_tenant_overlays (org_id, space_id, fitout_slug, patch_json, updated_by)
+		VALUES ($1::uuid, $2, $3, '{}'::jsonb, $4)
+		ON CONFLICT (org_id, space_id, fitout_slug) DO NOTHING
+	`, orgID, spaceID, slug, updatedBy); err != nil {
+		return nil, fmt.Errorf("overlay: seed fitout_tenant_overlays row: %w", err)
+	}
+
+	var existingRaw []byte
+	if err := tx.QueryRow(ctx, `
+		SELECT patch_json
+		FROM fitout_tenant_overlays
+		WHERE org_id = $1::uuid AND space_id = $2 AND fitout_slug = $3
+		FOR UPDATE
+	`, orgID, spaceID, slug).Scan(&existingRaw); err != nil {
+		return nil, fmt.Errorf("overlay: lock fitout_tenant_overlays row: %w", err)
+	}
+
+	mergedPatch := mergeOverlayPatchDocuments(decodeJSONMap(existingRaw), incoming)
+	mergedRaw, err := json.Marshal(mergedPatch)
+	if err != nil {
+		return nil, fmt.Errorf("overlay: marshal merged patch: %w", err)
+	}
+
+	var out TenantOverlay
+	var outPatchRaw []byte
+	if err := tx.QueryRow(ctx, `
+		UPDATE fitout_tenant_overlays
+		SET patch_json = $4::jsonb,
+		    updated_by = $5,
+		    updated_at = now()
+		WHERE org_id = $1::uuid AND space_id = $2 AND fitout_slug = $3
+		RETURNING id::text, org_id::text, space_id, fitout_slug, patch_json, updated_by, created_at, updated_at
+	`, orgID, spaceID, slug, string(mergedRaw), updatedBy).Scan(
+		&out.ID, &out.OrgID, &out.SpaceID, &out.FitoutSlug, &outPatchRaw, &out.UpdatedBy, &out.CreatedAt, &out.UpdatedAt,
+	); err != nil {
+		return nil, fmt.Errorf("overlay: update fitout_tenant_overlays: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("overlay: commit patch tx: %w", err)
+	}
+	out.Patch = decodeJSONMap(outPatchRaw)
+	return &out, nil
 }
 
 // mergeOverlayPatchDocuments combines two RFC 7396 patch documents while preserving explicit
@@ -401,7 +439,15 @@ func (s *Store) GetEffectiveConfig(ctx context.Context, orgID, spaceID, slug str
 		return nil, err
 	}
 
-	layer1 := MergePatch(hostBaseDefaults, bundle.BaseDefaults)
+	normHostBase := hostBaseDefaults
+	if len(hostBaseDefaults) > 0 {
+		var nErr error
+		normHostBase, nErr = NormalizeJSONMap(hostBaseDefaults)
+		if nErr != nil {
+			return nil, nErr
+		}
+	}
+	layer1 := MergePatch(normHostBase, bundle.BaseDefaults)
 
 	var tenantPatch map[string]any
 	var overlayUpdatedAt *time.Time

@@ -818,6 +818,25 @@ func hasCapTag(params *RegisterParams, targets ...string) bool {
 	return false
 }
 
+var (
+	proxyStrippedRequestHeaders = map[string]bool{
+		"authorization":         true,
+		"cookie":                true,
+		"x-fdbase-plugin-token": true,
+		"x-fdbase-setup-token":  true,
+		"x-fdbase-org-id":       true,
+		"x-fdbase-user-id":      true,
+		"x-fdbase-user-role":    true,
+	}
+	proxyStrippedResponseHeaders = map[string]bool{
+		"set-cookie":                       true,
+		"access-control-allow-origin":      true,
+		"access-control-allow-credentials": true,
+		"content-security-policy":          true,
+		"x-frame-options":                  true,
+	}
+)
+
 func newPeerHTTPProxy(routePrefix string, peer *Peer) http.Handler {
 	const maxProxyBodyBytes = 4 << 20
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -846,6 +865,10 @@ func newPeerHTTPProxy(routePrefix string, peer *Peer) http.Handler {
 		}
 		hdrs := make(map[string]string, len(r.Header))
 		for k, vals := range r.Header {
+			lk := strings.ToLower(strings.TrimSpace(k))
+			if lk == "" || hopByHopHeaders[lk] || proxyStrippedRequestHeaders[lk] {
+				continue
+			}
 			if len(vals) > 0 {
 				hdrs[k] = vals[0]
 			}
@@ -864,6 +887,10 @@ func newPeerHTTPProxy(routePrefix string, peer *Peer) http.Handler {
 			return
 		}
 		for k, v := range res.Headers {
+			lk := strings.ToLower(strings.TrimSpace(k))
+			if lk == "" || hopByHopHeaders[lk] || proxyStrippedResponseHeaders[lk] {
+				continue
+			}
 			w.Header().Set(k, v)
 		}
 		trimmedResBody := bytes.TrimSpace(res.Body)

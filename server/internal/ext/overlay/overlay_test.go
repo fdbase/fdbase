@@ -3,8 +3,10 @@ package overlay_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/realchendahuang/fdbase/server/internal/ext/overlay"
@@ -281,18 +283,41 @@ func TestEnsureAppSchemaIsolationPG17(t *testing.T) {
 		t.Fatalf("SET LOCAL search_path: %v", err)
 	}
 
-	// Core tables public.users and public.audit_logs MUST be blocked!
-	for _, coreTbl := range []string{"public.users", "public.audit_logs"} {
-		if _, err := tx.Exec(ctx, "SAVEPOINT sp_check"); err != nil {
-			t.Fatalf("savepoint: %v", err)
+	// Core tables MUST be denied for SELECT, INSERT, UPDATE, and DELETE!
+	coreTables := []struct {
+		name      string
+		insertSQL string
+		updateSQL string
+		deleteSQL string
+	}{
+		{"public.users", "INSERT INTO public.users DEFAULT VALUES", "UPDATE public.users SET id = id", "DELETE FROM public.users"},
+		{"public.audit_logs", "INSERT INTO public.audit_logs DEFAULT VALUES", "UPDATE public.audit_logs SET id = id", "DELETE FROM public.audit_logs"},
+		{"public.spaces", "INSERT INTO public.spaces DEFAULT VALUES", "UPDATE public.spaces SET id = id", "DELETE FROM public.spaces"},
+		{"public.organizations", "INSERT INTO public.organizations DEFAULT VALUES", "UPDATE public.organizations SET id = id", "DELETE FROM public.organizations"},
+		{"public.fitout_bundles", "INSERT INTO public.fitout_bundles DEFAULT VALUES", "UPDATE public.fitout_bundles SET slug = slug", "DELETE FROM public.fitout_bundles"},
+		{"public.fitout_tenant_overlays", "INSERT INTO public.fitout_tenant_overlays DEFAULT VALUES", "UPDATE public.fitout_tenant_overlays SET id = id", "DELETE FROM public.fitout_tenant_overlays"},
+	}
+	for _, coreTbl := range coreTables {
+		stmts := []struct {
+			op  string
+			sql string
+		}{
+			{"SELECT", "SELECT count(*) FROM " + coreTbl.name},
+			{"INSERT", coreTbl.insertSQL},
+			{"UPDATE", coreTbl.updateSQL},
+			{"DELETE", coreTbl.deleteSQL},
 		}
-		var cnt int
-		err := tx.QueryRow(ctx, "SELECT count(*) FROM "+coreTbl).Scan(&cnt)
-		if err == nil {
-			t.Fatalf("SECURITY VIOLATION: %s was readable by %s (count=%d)", coreTbl, iso.RoleName, cnt)
-		}
-		if _, rbErr := tx.Exec(ctx, "ROLLBACK TO SAVEPOINT sp_check"); rbErr != nil {
-			t.Fatalf("rollback savepoint: %v", rbErr)
+		for _, st := range stmts {
+			if _, err := tx.Exec(ctx, "SAVEPOINT sp_check"); err != nil {
+				t.Fatalf("savepoint: %v", err)
+			}
+			_, err := tx.Exec(ctx, st.sql)
+			if err == nil {
+				t.Fatalf("SECURITY VIOLATION: %s on %s succeeded for %s", st.op, coreTbl.name, iso.RoleName)
+			}
+			if _, rbErr := tx.Exec(ctx, "ROLLBACK TO SAVEPOINT sp_check"); rbErr != nil {
+				t.Fatalf("rollback savepoint: %v", rbErr)
+			}
 		}
 	}
 
@@ -313,5 +338,79 @@ func TestEnsureAppSchemaIsolationPG17(t *testing.T) {
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM acme_deals WHERE id = $1`, id); err != nil {
 		t.Fatalf("DELETE inside app_acme_fitout failed: %v", err)
+	}
+}
+
+func TestPatchTenantOverlayPG17_ConcurrentZeroLostUpdatesAndHostBaseNormalization(t *testing.T) {
+	tk := testkernel.NewTestKernel(t)
+	ctx := context.Background()
+	store := tk.OverlayStore
+
+	if _, err := store.InstallOrUpgradeBundle(ctx, overlay.BundleUpsertInput{
+		Slug:         "acme-concurrent",
+		Version:      "v1.0",
+		BaseDefaults: map[string]any{"base_only": true},
+		BundleConfig: map[string]any{"nested": map[string]any{"default_key": "keep"}},
+	}); err != nil {
+		t.Fatalf("InstallOrUpgradeBundle: %v", err)
+	}
+
+	const workers = 16
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			_, err := store.PatchTenantOverlay(ctx, overlay.TenantOverlayInput{
+				OrgID:      tk.Org.ID,
+				FitoutSlug: "acme-concurrent",
+				Patch: map[string]any{
+					fmt.Sprintf("top_%d", idx): idx,
+					"nested": map[string]any{
+						fmt.Sprintf("k_%d", idx): fmt.Sprintf("v_%d", idx),
+					},
+				},
+				UpdatedBy: tk.Owner.User.ID,
+			})
+			if err != nil {
+				errs <- err
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent PatchTenantOverlay failed: %v", err)
+	}
+
+	// Also verify hostBaseDefaults with typed Go slices/maps are normalized without aliasing.
+	hostSlice := []string{"en", "zh-CN"}
+	hostBase := map[string]any{"supported_locales": hostSlice}
+	eff, err := store.GetEffectiveConfig(ctx, tk.Org.ID, "", "acme-concurrent", hostBase)
+	if err != nil {
+		t.Fatalf("GetEffectiveConfig: %v", err)
+	}
+	hostSlice[0] = "mutated"
+	if gotLocales, ok := eff.Effective["supported_locales"].([]any); !ok || len(gotLocales) != 2 || gotLocales[0] != "en" {
+		t.Fatalf("hostBaseDefaults was not normalized/isolated: got %#v", eff.Effective["supported_locales"])
+	}
+
+	nested, ok := eff.Effective["nested"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected nested map in effective config, got %#v", eff.Effective["nested"])
+	}
+	if nested["default_key"] != "keep" {
+		t.Fatalf("expected nested.default_key=keep, got %#v", nested["default_key"])
+	}
+	for i := 0; i < workers; i++ {
+		topKey := fmt.Sprintf("top_%d", i)
+		if eff.Effective[topKey] != float64(i) {
+			t.Fatalf("LOST UPDATE on %s: got %#v", topKey, eff.Effective[topKey])
+		}
+		nk := fmt.Sprintf("k_%d", i)
+		if nested[nk] != fmt.Sprintf("v_%d", i) {
+			t.Fatalf("LOST UPDATE on nested.%s: got %#v", nk, nested[nk])
+		}
 	}
 }

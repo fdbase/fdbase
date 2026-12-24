@@ -102,6 +102,7 @@ func EnsureAppSchemaIsolation(ctx context.Context, pool *pgxpool.Pool, slug stri
 		fmt.Sprintf(`REVOKE ALL ON SCHEMA public FROM %s`, roleIdent),
 		fmt.Sprintf(`REVOKE ALL ON ALL TABLES IN SCHEMA public FROM %s`, roleIdent),
 		fmt.Sprintf(`REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM %s`, roleIdent),
+		fmt.Sprintf(`REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM %s`, roleIdent),
 		fmt.Sprintf(`GRANT USAGE, CREATE ON SCHEMA %s TO %s`, schemaIdent, roleIdent),
 		fmt.Sprintf(`GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA %s TO %s`, schemaIdent, roleIdent),
 		fmt.Sprintf(`GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA %s TO %s`, schemaIdent, roleIdent),
@@ -114,18 +115,31 @@ func EnsureAppSchemaIsolation(ctx context.Context, pool *pgxpool.Pool, slug stri
 		}
 	}
 
-	// Explicitly revoke core tables public.users and public.audit_logs if present in this database.
-	for _, coreTable := range []string{"users", "audit_logs"} {
-		var exists bool
-		if err := pool.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, "public."+coreTable).Scan(&exists); err != nil {
-			return nil, fmt.Errorf("overlay: inspect public.%s: %w", coreTable, err)
-		}
-		if exists {
-			revokeSQL := fmt.Sprintf(`REVOKE ALL ON TABLE %s FROM %s`, pgx.Identifier{"public", coreTable}.Sanitize(), roleIdent)
-			if _, err := pool.Exec(ctx, revokeSQL); err != nil {
-				return nil, fmt.Errorf("overlay: revoke public.%s from %s: %w", coreTable, roleName, err)
-			}
-		}
+	// Explicitly revoke core tables from PUBLIC and role_app_<slug> using an idempotent
+	// to_regclass-guarded DO block so bare DBs without optional tables never error.
+	revokeCoreDO := fmt.Sprintf(`
+		DO $fdbase_iso$
+		DECLARE
+			tbl TEXT;
+		BEGIN
+			FOREACH tbl IN ARRAY ARRAY[
+				'users',
+				'audit_logs',
+				'spaces',
+				'organizations',
+				'fitout_bundles',
+				'fitout_tenant_overlays'
+			] LOOP
+				IF to_regclass('public.' || quote_ident(tbl)) IS NOT NULL THEN
+					EXECUTE format('REVOKE ALL ON TABLE public.%%I FROM PUBLIC', tbl);
+					EXECUTE format('REVOKE ALL ON TABLE public.%%I FROM %s', tbl);
+				END IF;
+			END LOOP;
+		END
+		$fdbase_iso$;
+	`, roleIdent)
+	if _, err := pool.Exec(ctx, revokeCoreDO); err != nil {
+		return nil, fmt.Errorf("overlay: revoke core tables from PUBLIC and %s: %w", roleName, err)
 	}
 
 	return &SchemaIsolationResult{

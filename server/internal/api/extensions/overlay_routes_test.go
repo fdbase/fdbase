@@ -117,4 +117,35 @@ func TestFitoutOverlayHTTPAPI_LifecycleAndRBAC(t *testing.T) {
 	if resetOut.Effective.Effective["prompt"] != "Acme v1.1 prompt" {
 		t.Fatalf("expected prompt reverted to v1.1 default, got %#v", resetOut.Effective.Effective)
 	}
+
+	// 8. Space-scoped effective config enforces Space ACL (member without access to private space gets 403).
+	privSpace := tk.CreateSpace(t, "private-fitout-space", "Private Fit-Out Space")
+	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodPut,
+		"/api/v1/extensions/fitouts/acme-fitout/overlay?space_id="+privSpace.ID,
+		map[string]any{"patch": map[string]any{"prompt": "Private Space Prompt"}},
+	)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT space-scoped overlay expected 200, got %d: %s", resp.StatusCode, raw)
+	}
+
+	// Member without read permission on privSpace MUST get 403 Forbidden.
+	resp, raw = tk.AuthRequest(t, member, http.MethodGet,
+		"/api/v1/extensions/fitouts/acme-fitout/effective?space_id="+privSpace.ID, nil)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden for unauthorized member on private space effective config, got %d: %s", resp.StatusCode, raw)
+	}
+
+	// Owner (with access) succeeds and sees space-scoped overlay.
+	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodGet,
+		"/api/v1/extensions/fitouts/acme-fitout/effective?space_id="+privSpace.ID, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("owner GET space-scoped effective expected 200, got %d: %s", resp.StatusCode, raw)
+	}
+	var spaceEff overlay.EffectiveConfig
+	if err := json.Unmarshal(raw, &spaceEff); err != nil {
+		t.Fatalf("decode space effective: %v", err)
+	}
+	if spaceEff.Effective["prompt"] != "Private Space Prompt" {
+		t.Fatalf("expected private space overlay prompt, got %#v", spaceEff.Effective)
+	}
 }

@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
+	coreauth "github.com/realchendahuang/fdbase/server/internal/core/auth"
 	"github.com/realchendahuang/fdbase/server/internal/ext/overlay"
 )
 
@@ -146,8 +148,14 @@ func (h *Handler) registerFitoutOverlayRoutes(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
+		spaceID := strings.TrimSpace(in.SpaceID)
+		if spaceID != "" {
+			if err := httpx.CheckSpacePermission(ctx, h.Auth, spaceID, coreauth.PermRead); err != nil {
+				return nil, err
+			}
+		}
 		orgID := httpx.CurrentOrgID(ctx)
-		eff, err := store.GetEffectiveConfig(ctx, orgID, in.SpaceID, in.Slug, nil)
+		eff, err := store.GetEffectiveConfig(ctx, orgID, spaceID, in.Slug, nil)
 		if err != nil {
 			return nil, mapOverlayErr(err)
 		}
