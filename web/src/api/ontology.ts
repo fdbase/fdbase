@@ -201,13 +201,31 @@ export interface OntologyObjectRecord {
   };
 }
 
+export interface OntologyFilterClause {
+  property: string;
+  op: "eq" | "neq" | "gt" | "gte" | "lt" | "lte" | "in" | "contains";
+  value?: unknown;
+}
+
+export interface OntologySortClause {
+  property: string;
+  desc?: boolean;
+}
+
+export interface OntologyAggregateSpec {
+  alias: string;
+  op: "count" | "sum" | "avg" | "min" | "max";
+  property?: string;
+}
+
 export interface OntologyQueryRequest {
-  space_slug?: string;
+  space_slug: string;
   namespace: string;
   object_type: string;
-  search?: string;
+  filters?: OntologyFilterClause[];
   where?: Record<string, unknown>;
-  include?: string[];
+  sort?: OntologySortClause[];
+  aggregates?: OntologyAggregateSpec[];
   limit?: number;
   offset?: number;
 }
@@ -220,12 +238,11 @@ export interface OntologyQueryResponse {
 }
 
 export interface OntologyActionExecuteRequest {
-  space_slug?: string;
+  space_slug: string;
   namespace: string;
   action_type: string;
   params: Record<string, unknown>;
   dry_run?: boolean;
-  reason?: string;
 }
 
 export interface OntologyActionDiffEntry {
@@ -233,7 +250,9 @@ export interface OntologyActionDiffEntry {
   field?: string;
   before?: unknown;
   after?: unknown;
+  patch?: unknown;
   operation?: string;
+  summary?: string;
 }
 
 export interface OntologyActionExecuteResponse {
@@ -336,18 +355,24 @@ function normalizeObjectRecord(raw: unknown): OntologyObjectRecord {
   };
 }
 
+function isPlainRecord(v: unknown): v is Record<string, unknown> {
+  return Boolean(v) && typeof v === "object" && !Array.isArray(v);
+}
+
 function normalizeSchema(raw: unknown): OntologySchemaSummary | null {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const obj = raw as Record<string, unknown>;
-  const inner =
-    obj.schema && typeof obj.schema === "object" && !Array.isArray(obj.schema)
-      ? (obj.schema as Record<string, unknown>)
-      : obj;
+  if (!isPlainRecord(raw)) return null;
+  const inner = isPlainRecord(raw.effective_schema)
+    ? raw.effective_schema
+    : isPlainRecord(raw.base_schema)
+      ? raw.base_schema
+      : isPlainRecord(raw.schema)
+        ? raw.schema
+        : raw;
   const ns =
     typeof inner.namespace === "string"
       ? inner.namespace
-      : typeof obj.namespace === "string"
-        ? obj.namespace
+      : typeof raw.namespace === "string"
+        ? raw.namespace
         : "";
   if (!ns) return null;
   const objectTypes = Array.isArray(inner.objectTypes)
@@ -365,6 +390,12 @@ function normalizeSchema(raw: unknown): OntologySchemaSummary | null {
     : Array.isArray(inner.action_types)
       ? (inner.action_types as OntologyActionTypeDef[])
       : [];
+  const version =
+    typeof raw.version === "number"
+      ? raw.version
+      : typeof raw.revision === "number"
+        ? raw.revision
+        : undefined;
   return {
     schemaVersion:
       typeof inner.schemaVersion === "string"
@@ -374,10 +405,10 @@ function normalizeSchema(raw: unknown): OntologySchemaSummary | null {
           : "fdbase.ontology/v1",
     namespace: ns,
     description: typeof inner.description === "string" ? inner.description : undefined,
-    revision: typeof obj.revision === "number" ? obj.revision : undefined,
+    revision: version,
     updatedAt:
-      typeof obj.updated_at === "string"
-        ? obj.updated_at
+      typeof raw.updated_at === "string"
+        ? raw.updated_at
         : typeof inner.updatedAt === "string"
           ? inner.updatedAt
           : undefined,
@@ -387,13 +418,106 @@ function normalizeSchema(raw: unknown): OntologySchemaSummary | null {
   };
 }
 
+function normalizeActionDiff(rawDiff: unknown): OntologyActionDiffEntry[] | undefined {
+  if (!Array.isArray(rawDiff)) return undefined;
+  const out: OntologyActionDiffEntry[] = [];
+  for (const item of rawDiff) {
+    if (!isPlainRecord(item)) continue;
+    const objectType = typeof item.object_type === "string" ? item.object_type : undefined;
+    const objectId = typeof item.object_id === "string" ? item.object_id : undefined;
+    const derivedTarget =
+      typeof item.target === "string"
+        ? item.target
+        : objectType && objectId
+          ? `${objectType}/${objectId}`
+          : (objectType ?? objectId);
+    out.push({
+      target: derivedTarget,
+      field: typeof item.field === "string" ? item.field : undefined,
+      before: item.before,
+      after: item.after ?? item.patch,
+      patch: item.patch,
+      operation:
+        typeof item.operation === "string"
+          ? item.operation
+          : typeof item.kind === "string"
+            ? item.kind
+            : undefined,
+      summary: typeof item.summary === "string" ? item.summary : undefined,
+    });
+  }
+  return out;
+}
+
+function normalizeConnectorSource(raw: unknown): ConnectorSourceItem | null {
+  if (!isPlainRecord(raw)) return null;
+  const id = typeof raw.id === "string" ? raw.id : "";
+  if (!id) return null;
+  const cursorState = isPlainRecord(raw.cursor_state) ? raw.cursor_state : undefined;
+  const cfg = isPlainRecord(raw.config) ? raw.config : undefined;
+  return {
+    id,
+    slug: typeof raw.slug === "string" ? raw.slug : id,
+    name: typeof raw.name === "string" ? raw.name : typeof raw.slug === "string" ? raw.slug : id,
+    driver: (typeof raw.driver === "string" ? raw.driver : "rest_api") as ConnectorDriverKind,
+    sync_mode: (typeof raw.sync_mode === "string"
+      ? raw.sync_mode
+      : "incremental_cursor") as SyncMode,
+    status: typeof raw.status === "string" ? raw.status : "ready",
+    source_table:
+      typeof raw.source_table === "string"
+        ? raw.source_table
+        : typeof cfg?.source_table === "string"
+          ? cfg.source_table
+          : undefined,
+    cursor_column:
+      typeof raw.cursor_column === "string"
+        ? raw.cursor_column
+        : typeof cursorState?.column === "string"
+          ? cursorState.column
+          : undefined,
+    cursor_value:
+      typeof raw.cursor_value === "string"
+        ? raw.cursor_value
+        : typeof cursorState?.value === "string"
+          ? cursorState.value
+          : undefined,
+    rows_projected: typeof raw.rows_projected === "number" ? raw.rows_projected : undefined,
+    last_synced_at: typeof raw.last_synced_at === "string" ? raw.last_synced_at : undefined,
+    last_error: typeof raw.last_error === "string" ? raw.last_error : undefined,
+    supports_writeback:
+      typeof raw.supports_writeback === "boolean" ? raw.supports_writeback : undefined,
+  };
+}
+
+function buildCanonicalFilters(req: OntologyQueryRequest): OntologyFilterClause[] | undefined {
+  const clauses: OntologyFilterClause[] = [];
+  if (Array.isArray(req.filters)) {
+    for (const f of req.filters) {
+      if (f && typeof f.property === "string" && f.property.trim()) {
+        clauses.push(f);
+      }
+    }
+  }
+  if (req.where && isPlainRecord(req.where)) {
+    for (const [property, value] of Object.entries(req.where)) {
+      if (property && value !== undefined) {
+        clauses.push({ property, op: "eq", value });
+      }
+    }
+  }
+  return clauses.length > 0 ? clauses : undefined;
+}
+
 export const ontologyApi = {
   async listSchemas(
-    spaceSlug?: string,
+    spaceSlug: string,
     options?: ApiRequestOptions,
   ): Promise<OntologySchemaSummary[]> {
+    const slug = spaceSlug?.trim();
+    if (!slug) return [];
     const data = await requestJSON<{ items?: unknown[]; schemas?: unknown[] } | unknown[]>(
-      `/api/v1/ontology/schemas${buildSpaceQuery(spaceSlug)}`,
+      `/api/v1/ontology/spaces/${encodeURIComponent(slug)}/schemas`,
       signalInit(options),
     );
     const list = Array.isArray(data)
@@ -415,7 +539,12 @@ export const ontologyApi = {
     req: OntologyQueryRequest,
     options?: ApiRequestOptions,
   ): Promise<OntologyQueryResponse> {
-    const url = `/api/v1/ontology/${encodeURIComponent(req.namespace)}/objects/${encodeURIComponent(req.object_type)}/query${buildSpaceQuery(req.space_slug)}`;
+    const slug = req.space_slug?.trim();
+    if (!slug) {
+      return { items: [], total: 0 };
+    }
+    const url = `/api/v1/ontology/spaces/${encodeURIComponent(slug)}/namespaces/${encodeURIComponent(req.namespace)}/objects/${encodeURIComponent(req.object_type)}/query`;
+    const filters = buildCanonicalFilters(req);
     const data = await requestJSON<{
       items?: unknown[];
       objects?: unknown[];
@@ -425,9 +554,9 @@ export const ontologyApi = {
     }>(url, {
       method: "POST",
       body: JSON.stringify({
-        ...(req.search?.trim() ? { search: req.search.trim() } : {}),
-        ...(req.where ? { where: req.where } : {}),
-        ...(req.include && req.include.length > 0 ? { include: req.include } : {}),
+        ...(filters ? { filters } : {}),
+        ...(req.sort && req.sort.length > 0 ? { sort: req.sort } : {}),
+        ...(req.aggregates && req.aggregates.length > 0 ? { aggregates: req.aggregates } : {}),
         limit: req.limit ?? 25,
         offset: req.offset ?? 0,
       }),
@@ -451,25 +580,61 @@ export const ontologyApi = {
     req: OntologyActionExecuteRequest,
     options?: ApiRequestOptions,
   ): Promise<OntologyActionExecuteResponse> {
-    const url = `/api/v1/ontology/${encodeURIComponent(req.namespace)}/actions/${encodeURIComponent(req.action_type)}/execute${buildSpaceQuery(req.space_slug)}`;
-    const data = await requestJSON<OntologyActionExecuteResponse>(url, {
+    const slug = req.space_slug?.trim();
+    if (!slug) {
+      return { status: "failed", message: "space_slug is required" };
+    }
+    const url = `/api/v1/ontology/spaces/${encodeURIComponent(slug)}/namespaces/${encodeURIComponent(req.namespace)}/actions/${encodeURIComponent(req.action_type)}/execute`;
+    const data = await requestJSON<
+      OntologyActionExecuteResponse & {
+        execution_id?: string;
+        staging_diff?: unknown;
+        effects_result?: Record<string, unknown> | unknown[];
+        validation_errors?: Array<string | { expr?: string; message?: string }>;
+        error?: string;
+      }
+    >(url, {
       method: "POST",
       body: JSON.stringify({
-        params: req.params,
+        parameters: req.params,
         dry_run: Boolean(req.dry_run),
-        ...(req.reason?.trim() ? { reason: req.reason.trim() } : {}),
       }),
       ...signalInit(options),
     });
+    const validationMsg =
+      Array.isArray(data?.validation_errors) && data.validation_errors.length > 0
+        ? data.validation_errors
+            .map((v) =>
+              typeof v === "string"
+                ? v
+                : isPlainRecord(v) && typeof v.message === "string"
+                  ? v.message
+                  : "",
+            )
+            .filter(Boolean)
+            .join("; ") || undefined
+        : undefined;
+    const rawDiff = data?.staging_diff ?? data?.diff;
+    const effectsResult = isPlainRecord(data?.effects_result)
+      ? data.effects_result
+      : isPlainRecord(data?.result)
+        ? data.result
+        : undefined;
+    const effectsApplied =
+      typeof data?.effects_applied === "number"
+        ? data.effects_applied
+        : Array.isArray(data?.effects_result)
+          ? data.effects_result.length
+          : undefined;
     return {
       status: data?.status ?? (req.dry_run ? "dry_run" : "succeeded"),
       approval_id: data?.approval_id,
       approval_status: data?.approval_status,
-      audit_id: data?.audit_id,
-      message: data?.message,
-      diff: Array.isArray(data?.diff) ? data.diff : undefined,
-      effects_applied: data?.effects_applied,
-      result: data?.result,
+      audit_id: data?.audit_id ?? data?.execution_id,
+      message: data?.message ?? data?.error ?? validationMsg,
+      diff: normalizeActionDiff(rawDiff),
+      effects_applied: effectsApplied,
+      result: effectsResult,
     };
   },
 
@@ -477,24 +642,36 @@ export const ontologyApi = {
     spaceSlug?: string,
     options?: ApiRequestOptions,
   ): Promise<ConnectorSourceItem[]> {
-    const data = await requestJSON<{ items?: ConnectorSourceItem[] } | ConnectorSourceItem[]>(
-      `/api/v1/connectors${buildSpaceQuery(spaceSlug)}`,
+    const data = await requestJSON<{ items?: unknown[] } | unknown[]>(
+      `/api/v1/connectors/sources${buildSpaceQuery(spaceSlug)}`,
       signalInit(options),
     );
-    return unwrapItems(data);
+    const rawList = unwrapItems(data);
+    const out: ConnectorSourceItem[] = [];
+    for (const item of rawList) {
+      const normalized = normalizeConnectorSource(item);
+      if (normalized) out.push(normalized);
+    }
+    return out;
   },
 
   async triggerConnectorSync(
     connectorId: string,
     spaceSlug?: string,
   ): Promise<TriggerSyncResponse> {
-    return requestJSON<TriggerSyncResponse>(
-      `/api/v1/connectors/${encodeURIComponent(connectorId)}/sync${buildSpaceQuery(spaceSlug)}`,
+    const data = await requestJSON<TriggerSyncResponse & { id?: string }>(
+      `/api/v1/connectors/sources/${encodeURIComponent(connectorId)}/sync${buildSpaceQuery(spaceSlug)}`,
       {
         method: "POST",
         body: JSON.stringify({}),
       },
     );
+    return {
+      run_id: data?.run_id ?? data?.id,
+      status: data?.status ?? "succeeded",
+      rows_upserted: data?.rows_upserted,
+      rows_deleted: data?.rows_deleted,
+    };
   },
 
   async listConnectorRuns(
@@ -503,7 +680,7 @@ export const ontologyApi = {
     options?: ApiRequestOptions,
   ): Promise<ConnectorSyncRunItem[]> {
     const data = await requestJSON<{ items?: ConnectorSyncRunItem[] } | ConnectorSyncRunItem[]>(
-      `/api/v1/connectors/${encodeURIComponent(connectorId)}/runs${buildSpaceQuery(spaceSlug)}`,
+      `/api/v1/connectors/sources/${encodeURIComponent(connectorId)}/runs${buildSpaceQuery(spaceSlug)}`,
       signalInit(options),
     );
     return unwrapItems(data);
@@ -515,13 +692,13 @@ export const ontologyApi = {
   ): Promise<ConnectorWritebackOutboxItem[]> {
     const data = await requestJSON<
       { items?: ConnectorWritebackOutboxItem[] } | ConnectorWritebackOutboxItem[]
-    >(`/api/v1/connectors/outbox${buildSpaceQuery(spaceSlug)}`, signalInit(options));
+    >(`/api/v1/connectors/writebacks${buildSpaceQuery(spaceSlug)}`, signalInit(options));
     return unwrapItems(data);
   },
 
   async retryWritebackItem(outboxId: string, spaceSlug?: string): Promise<{ status?: string }> {
     return requestJSON<{ status?: string }>(
-      `/api/v1/connectors/outbox/${encodeURIComponent(outboxId)}/retry${buildSpaceQuery(spaceSlug)}`,
+      `/api/v1/connectors/writebacks/${encodeURIComponent(outboxId)}/retry${buildSpaceQuery(spaceSlug)}`,
       {
         method: "POST",
         body: JSON.stringify({}),

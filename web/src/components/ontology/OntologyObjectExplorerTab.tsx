@@ -93,7 +93,7 @@ export function OntologyObjectExplorerTab({
   }, [locale, objectTypes]);
 
   const handleRunPreview = useCallback(async () => {
-    if (!activeObject) return;
+    if (!activeObject || !spaceSlug.trim()) return;
     setQuerying(true);
     setPreviewState((prev) => ({
       scopeKey,
@@ -102,11 +102,19 @@ export function OntologyObjectExplorerTab({
       error: null,
     }));
     try {
+      const trimmedSearch = previewSearch.trim();
+      const filterProp =
+        activeObject.titleProperty ||
+        activeObject.properties.find((p) => p.type === "text")?.key ||
+        activeObject.primaryKey ||
+        activeObject.properties[0]?.key;
       const res = await ontologyApi.queryObjects({
         space_slug: spaceSlug,
         namespace,
         object_type: activeObject.id,
-        search: previewSearch,
+        ...(trimmedSearch && filterProp
+          ? { filters: [{ property: filterProp, op: "contains", value: trimmedSearch }] }
+          : {}),
         limit: 12,
       });
       setPreviewState((prev) => ({
@@ -135,6 +143,39 @@ export function OntologyObjectExplorerTab({
     if (!activeObject) return [];
     return activeObject.properties.slice(0, 6);
   }, [activeObject]);
+
+  const maskRuleByProp = useMemo(() => {
+    const map = new Map<string, { allowWhen: string; maskValue?: unknown }>();
+    for (const rule of activeObject?.policies?.propertyMasks ?? []) {
+      map.set(rule.property, rule);
+    }
+    return map;
+  }, [activeObject]);
+
+  const isCellMasked = useCallback(
+    (
+      propKey: string,
+      row: { properties: Record<string, unknown>; masked_properties?: string[] },
+      explicitMaskedFields?: ReadonlyArray<string>,
+    ): boolean => {
+      if (row.masked_properties?.includes(propKey) || explicitMaskedFields?.includes(propKey)) {
+        return true;
+      }
+      const rule = maskRuleByProp.get(propKey);
+      if (!rule) return false;
+      if (!(propKey in row.properties)) return true;
+      return rule.maskValue !== undefined && row.properties[propKey] === rule.maskValue;
+    },
+    [maskRuleByProp],
+  );
+
+  const hasMaskedPreviewCells = useMemo(() => {
+    if (!previewResult) return false;
+    if ((previewResult.masked_fields?.length ?? 0) > 0) return true;
+    return previewResult.items.some((row) =>
+      previewColumns.some((col) => isCellMasked(col.key, row, previewResult.masked_fields)),
+    );
+  }, [isCellMasked, previewColumns, previewResult]);
 
   return (
     <div className="grid gap-5 lg:grid-cols-12">
@@ -319,7 +360,7 @@ export function OntologyObjectExplorerTab({
                               <ToneBadge tone={sens.tone}>{t(sens.labelKey)}</ToneBadge>
                               {maskRule && (
                                 <ToneBadge tone="warning" icon={null}>
-                                  PSP
+                                  {t("ontology.objects.maskedRuleBadge")}
                                 </ToneBadge>
                               )}
                             </div>
@@ -465,7 +506,7 @@ export function OntologyObjectExplorerTab({
 
               {previewResult && (
                 <div className="space-y-2.5">
-                  {(previewResult.masked_fields?.length ?? 0) > 0 && (
+                  {hasMaskedPreviewCells && (
                     <ToneAlert
                       tone="info"
                       variant="outline"
@@ -493,9 +534,11 @@ export function OntologyObjectExplorerTab({
                             <tr key={row.id ?? row.uri ?? idx}>
                               {previewColumns.map((col) => {
                                 const rawVal = row.properties[col.key];
-                                const isMasked =
-                                  row.masked_properties?.includes(col.key) ||
-                                  previewResult.masked_fields?.includes(col.key);
+                                const isMasked = isCellMasked(
+                                  col.key,
+                                  row,
+                                  previewResult.masked_fields,
+                                );
                                 return (
                                   <td key={col.key} className="px-3 py-2 text-[var(--tone-ink)]">
                                     {isMasked

@@ -10,6 +10,7 @@ import { createServer, type ViteDevServer } from "vite";
 import { ApiError } from "../lib/http.ts";
 import { validateToneIRProps, type ToneIRNode } from "../shell/tone-ir.ts";
 import {
+  buildSafeApprovalUri,
   buildToneActionParams,
   classifyToneActionOutcome,
   collectToneIROntologyUris,
@@ -133,6 +134,31 @@ describe("Tone IR Ontology & Action Binding helpers (tone-ir-ontology.ts)", () =
     const zh422 = localizeToneRuntimeError(new ApiError(422, "raw expr failure"), true);
     assert.equal(zh422.message.includes("raw expr failure"), false);
     assert.match(zh422.message, /业务校验/);
+
+    // Rejects prototype-pollution keys in buildToneActionParams
+    const hostileActionParams = JSON.parse(
+      '{"__proto__":{"polluted":true},"constructor":"bad","prototype":"bad","safe":"ok"}',
+    ) as Record<string, unknown>;
+    const sanitized = buildToneActionParams({
+      type: "ApprovalActionCard",
+      action: { target: "action://trade/test", params: hostileActionParams },
+      parameters: [{ name: "__proto__", value: { polluted: true } }],
+    });
+    assert.equal(Object.hasOwn(sanitized, "__proto__"), false);
+    assert.equal(Object.hasOwn(sanitized, "constructor"), false);
+    assert.equal(Object.hasOwn(sanitized, "prototype"), false);
+    assert.equal(sanitized.safe, "ok");
+    assert.equal(({} as { polluted?: boolean }).polluted, undefined);
+
+    // Sanitizes approval navigation URIs against traversal & query injection
+    assert.equal(buildSafeApprovalUri("sales", "apr-42"), "fdb://sales/approvals/approval/apr-42");
+    assert.equal(buildSafeApprovalUri("sales", "../../admin"), "#/approvals");
+    assert.equal(buildSafeApprovalUri("sales", "apr-1?evil=1"), "#/approvals");
+    assert.equal(
+      buildSafeApprovalUri("bad/space", "apr-42"),
+      "fdb://org/approvals/approval/apr-42",
+    );
+    assert.equal(buildSafeApprovalUri("sales", ""), "#/approvals");
   });
 });
 

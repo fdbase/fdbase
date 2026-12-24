@@ -107,7 +107,15 @@ export function asStringList(value: unknown): ReadonlyArray<string> {
 
 function readSourceKey(obj?: Record<string, unknown>): string {
   if (!obj) return "";
-  for (const key of ["dataSource", "data_source", "table", "source", "dataset"]) {
+  for (const key of [
+    "ontology_uri",
+    "ontologyUri",
+    "dataSource",
+    "data_source",
+    "table",
+    "source",
+    "dataset",
+  ]) {
     const val = obj[key];
     if (typeof val === "string" && val.trim()) {
       return val.trim();

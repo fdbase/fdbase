@@ -25,6 +25,7 @@ import {
   type ValidatedToneIRDocument,
 } from "@/shell/tone-ir";
 import {
+  buildSafeApprovalUri,
   buildToneActionParams,
   extractNodeActionUri,
   extractNodeOntologyUri,
@@ -86,9 +87,7 @@ function renderActionStateFeedback(
             type="button"
             onClick={() =>
               ontologyRuntime.onNavigateUri?.(
-                state.approvalId
-                  ? `fdb://${ontologyRuntime.spaceSlug || "org"}/approvals/approval/${state.approvalId}`
-                  : "#/approvals",
+                buildSafeApprovalUri(ontologyRuntime.spaceSlug, state.approvalId),
               )
             }
             className={TONE_STYLES.actionButton}

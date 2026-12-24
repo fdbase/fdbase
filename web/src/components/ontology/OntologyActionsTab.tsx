@@ -19,6 +19,7 @@ import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { FdbNavigateHandler } from "@/lib/navigation";
 import { toneCn } from "@/lib/tone-cn";
+import { buildSafeApprovalUri } from "@/shell/tone-ir-ontology";
 
 import {
   actionEffectLabelKey,
@@ -26,6 +27,18 @@ import {
   pickLocalizedName,
   riskLevelMeta,
 } from "./ontology-helpers";
+
+function formatDiffValue(val: unknown): string {
+  if (val === null || val === undefined) return "—";
+  if (typeof val === "string" || typeof val === "number" || typeof val === "boolean") {
+    return String(val);
+  }
+  try {
+    return JSON.stringify(val);
+  } catch {
+    return "—";
+  }
+}
 
 export interface OntologyActionsTabProps {
   spaceSlug: string;
@@ -101,7 +114,6 @@ export function OntologyActionsTab({
           action_type: activeAction.id,
           params,
           dry_run: dryRun,
-          reason,
         });
         setFormState((prev) => ({
           scopeKey: actionScopeKey,
@@ -450,11 +462,7 @@ export function OntologyActionsTab({
                         size="sm"
                         variant="secondary"
                         onClick={() =>
-                          onNavigateUri(
-                            lastResult.approval_id
-                              ? `fdb://${spaceSlug || "org"}/approvals/approval/${lastResult.approval_id}`
-                              : "#/approvals",
-                          )
+                          onNavigateUri(buildSafeApprovalUri(spaceSlug, lastResult.approval_id))
                         }
                       >
                         {t("ontology.actions.openApprovals")}
@@ -490,8 +498,8 @@ export function OntologyActionsTab({
                           <span className="font-medium text-[var(--tone-ink)]">
                             {d.field || d.target || d.operation || `#${idx + 1}`}
                           </span>
-                          <span className="text-[var(--tone-ink-secondary)]">
-                            {String(d.before ?? "—")} → {String(d.after ?? "—")}
+                          <span className="break-all text-[var(--tone-ink-secondary)]">
+                            {formatDiffValue(d.before)} → {formatDiffValue(d.after)}
                           </span>
                         </div>
                       ))}

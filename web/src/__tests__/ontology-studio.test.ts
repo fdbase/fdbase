@@ -242,68 +242,114 @@ describe("Ontology REST API client contract (web/src/api/ontology.ts)", () => {
     globalThis.fetch = originalFetch;
   });
 
-  it("fetches schemas, queries objects, executes actions with HITL pending_approval, and manages connectors", async () => {
-    const seenUrls: string[] = [];
-    globalThis.fetch = (async (input: RequestInfo | URL) => {
+  it("hits canonical Sub-B & Sub-C routes, normalizes effective_schema/staging_diff/cursor_state, and guards empty spaceSlug", async () => {
+    const requests: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url =
         typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      seenUrls.push(url);
-      if (url.includes("/api/v1/ontology/schemas")) {
-        return new Response(JSON.stringify({ items: [SAMPLE_SCHEMA] }), { status: 200 });
-      }
-      if (url.includes("/objects/sales_order/query")) {
+      const method = init?.method ?? "GET";
+      const parsedBody =
+        typeof init?.body === "string"
+          ? (JSON.parse(init.body) as Record<string, unknown>)
+          : undefined;
+      requests.push({ url, method, body: parsedBody });
+
+      if (url === "/api/v1/ontology/spaces/sales/schemas") {
         return new Response(
           JSON.stringify({
-            items: [{ id: "ord-1", properties: { order_no: "SO-1001", cost_price: null } }],
+            items: [{ namespace: "trade", version: 3, effective_schema: SAMPLE_SCHEMA }],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === "/api/v1/ontology/spaces/sales/namespaces/trade/objects/sales_order/query") {
+        return new Response(
+          JSON.stringify({
+            items: [{ id: "ord-1", properties: { order_no: "SO-1001" } }],
             total: 1,
-            masked_fields: ["cost_price"],
             osp_applied: true,
           }),
           { status: 200 },
         );
       }
-      if (url.includes("/actions/request_special_discount/execute")) {
+      if (
+        url ===
+        "/api/v1/ontology/spaces/sales/namespaces/trade/actions/request_special_discount/execute"
+      ) {
         return new Response(
           JSON.stringify({
             status: "pending_approval",
             approval_id: "apr-2026",
-            message: "Requires manager sign-off",
+            execution_id: "exec-99",
+            staging_diff: [
+              {
+                kind: "mutate_object",
+                object_type: "sales_order",
+                object_id: "ord-1",
+                before: { discount_pct: 5 },
+                after: { discount_pct: 25 },
+              },
+            ],
+          }),
+          { status: 202 },
+        );
+      }
+      if (url.startsWith("/api/v1/connectors/sources/conn-erp-1/sync")) {
+        return new Response(
+          JSON.stringify({ id: "run-7", status: "succeeded", rows_upserted: 12 }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith("/api/v1/connectors/writebacks/wb-1/retry")) {
+        return new Response(JSON.stringify({ status: "pending" }), { status: 200 });
+      }
+      if (url.startsWith("/api/v1/connectors/writebacks")) {
+        return new Response(JSON.stringify({ items: SAMPLE_OUTBOX }), { status: 200 });
+      }
+      if (url.startsWith("/api/v1/connectors/sources")) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: "conn-erp-1",
+                slug: "erp_mock",
+                name: "ERP Customer Sync",
+                driver: "mock_erp",
+                sync_mode: "incremental_cursor",
+                status: "succeeded",
+                cursor_state: { column: "updated_at", value: "2026-12-24T12:00:00Z" },
+                rows_projected: 420,
+              },
+            ],
           }),
           { status: 200 },
         );
       }
-      if (url.includes("/api/v1/connectors/conn-erp-1/sync")) {
-        return new Response(
-          JSON.stringify({ run_id: "run-7", status: "succeeded", rows_upserted: 12 }),
-          {
-            status: 200,
-          },
-        );
-      }
-      if (url.includes("/api/v1/connectors/outbox/wb-1/retry")) {
-        return new Response(JSON.stringify({ status: "pending" }), { status: 200 });
-      }
-      if (url.includes("/api/v1/connectors/outbox")) {
-        return new Response(JSON.stringify({ items: SAMPLE_OUTBOX }), { status: 200 });
-      }
-      if (url.includes("/api/v1/connectors")) {
-        return new Response(JSON.stringify({ items: SAMPLE_CONNECTORS }), { status: 200 });
-      }
       return new Response("Not Found", { status: 404 });
     }) as typeof fetch;
+
+    // Empty spaceSlug must short-circuit without firing /spaces//schemas
+    assert.deepEqual(await ontologyApi.listSchemas("  "), []);
+    assert.equal(requests.length, 0);
 
     const schemas = await ontologyApi.listSchemas("sales");
     assert.equal(schemas.length, 1);
     assert.equal(schemas[0].namespace, "trade");
+    assert.equal(schemas[0].revision, 3);
+    assert.equal(schemas[0].objectTypes.length, 2);
 
     const queryRes = await ontologyApi.queryObjects({
       space_slug: "sales",
       namespace: "trade",
       object_type: "sales_order",
+      filters: [{ property: "order_no", op: "contains", value: "SO-" }],
       limit: 10,
     });
     assert.equal(queryRes.total, 1);
-    assert.deepEqual(queryRes.masked_fields, ["cost_price"]);
+    const queryReq = requests.find((r) => r.url.endsWith("/objects/sales_order/query"));
+    assert.deepEqual(queryReq?.body?.filters, [
+      { property: "order_no", op: "contains", value: "SO-" },
+    ]);
 
     const actRes = await ontologyApi.executeAction({
       space_slug: "sales",
@@ -314,17 +360,24 @@ describe("Ontology REST API client contract (web/src/api/ontology.ts)", () => {
     });
     assert.equal(actRes.status, "pending_approval");
     assert.equal(actRes.approval_id, "apr-2026");
+    assert.equal(actRes.audit_id, "exec-99");
+    assert.equal(actRes.diff?.[0]?.target, "sales_order/ord-1");
+    const actReq = requests.find((r) =>
+      r.url.endsWith("/actions/request_special_discount/execute"),
+    );
+    assert.deepEqual(actReq?.body, { parameters: { discount_pct: 25 }, dry_run: false });
 
     const conns = await ontologyApi.listConnectors("sales");
     assert.equal(conns.length, 1);
+    assert.equal(conns[0].cursor_value, "2026-12-24T12:00:00Z");
     const syncRes = await ontologyApi.triggerConnectorSync("conn-erp-1", "sales");
+    assert.equal(syncRes.run_id, "run-7");
     assert.equal(syncRes.rows_upserted, 12);
 
     const outbox = await ontologyApi.listWritebackOutbox("sales");
     assert.equal(outbox[0].status, "dead_letter");
     const retryRes = await ontologyApi.retryWritebackItem("wb-1", "sales");
     assert.equal(retryRes.status, "pending");
-    assert.ok(seenUrls.some((u) => u.includes("space_slug=sales")));
   });
 });
 

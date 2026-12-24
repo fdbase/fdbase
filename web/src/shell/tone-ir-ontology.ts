@@ -55,8 +55,31 @@ export interface ToneIROntologyRuntime {
 
 const ONTOLOGY_SCHEME = "ontology://";
 const ACTION_SCHEME = "action://";
+const SAFE_URI_SEGMENT_RE = /^[a-zA-Z0-9._-]{1,128}$/;
+const FORBIDDEN_PARAM_KEYS: ReadonlySet<string> = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+]);
 const EMPTY_BINDINGS: Readonly<Record<string, ToneOntologyBindingResult>> = Object.freeze({});
 const EMPTY_ACTION_STATES: Readonly<Record<string, ToneActionExecutionState>> = Object.freeze({});
+
+/**
+ * Constructs a safe navigation URI for an HITL approval item, rejecting unsafe segments
+ * (path traversal, query/fragment injection, whitespace) and falling back to `#/approvals`.
+ */
+export function buildSafeApprovalUri(spaceSlug?: string, approvalId?: string): string {
+  const safeId = typeof approvalId === "string" ? approvalId.trim() : "";
+  if (!safeId || safeId === "." || safeId === ".." || !SAFE_URI_SEGMENT_RE.test(safeId)) {
+    return "#/approvals";
+  }
+  const rawSpace = typeof spaceSlug === "string" ? spaceSlug.trim() : "";
+  const safeSpace =
+    rawSpace && rawSpace !== "." && rawSpace !== ".." && SAFE_URI_SEGMENT_RE.test(rawSpace)
+      ? rawSpace
+      : "org";
+  return `fdb://${encodeURIComponent(safeSpace)}/approvals/approval/${encodeURIComponent(safeId)}`;
+}
 
 export function parseOntologyUri(raw: unknown): ParsedOntologyUri | null {
   if (!isValidOntologyUri(raw)) return null;
@@ -137,6 +160,13 @@ export function collectToneIROntologyUris(
   return [...seen.values()];
 }
 
+function assignSafeEntries(target: Record<string, unknown>, source: Record<string, unknown>): void {
+  for (const [k, v] of Object.entries(source)) {
+    if (!k || FORBIDDEN_PARAM_KEYS.has(k)) continue;
+    target[k] = v;
+  }
+}
+
 export function buildToneActionParams(
   node: ToneIRNode,
   overrides?: Record<string, unknown>,
@@ -147,16 +177,29 @@ export function buildToneActionParams(
       if (!p || typeof p !== "object") continue;
       const key =
         typeof p.name === "string" ? p.name : typeof p.field_key === "string" ? p.field_key : "";
-      if (key && p.value !== undefined) {
+      if (key && !FORBIDDEN_PARAM_KEYS.has(key) && p.value !== undefined) {
         out[key] = p.value;
       }
     }
   }
-  if (node.action && typeof node.action.params === "object" && node.action.params !== null) {
-    Object.assign(out, node.action.params as Record<string, unknown>);
+  if (
+    node.action &&
+    typeof node.action.params === "object" &&
+    node.action.params !== null &&
+    !Array.isArray(node.action.params)
+  ) {
+    assignSafeEntries(out, node.action.params as Record<string, unknown>);
+  }
+  if (
+    node.action &&
+    typeof node.action.parameters === "object" &&
+    node.action.parameters !== null &&
+    !Array.isArray(node.action.parameters)
+  ) {
+    assignSafeEntries(out, node.action.parameters as Record<string, unknown>);
   }
   if (overrides) {
-    Object.assign(out, overrides);
+    assignSafeEntries(out, overrides);
   }
   return out;
 }
@@ -308,7 +351,7 @@ export function classifyToneActionOutcome(
 
 export async function runBoundOntologyAction(
   executor: (req: {
-    space_slug?: string;
+    space_slug: string;
     namespace: string;
     action_type: string;
     params: Record<string, unknown>;
@@ -318,9 +361,18 @@ export async function runBoundOntologyAction(
   params: Record<string, unknown>,
   opts: { spaceSlug?: string; dryRun?: boolean; isZh: boolean },
 ): Promise<ToneActionExecutionState> {
+  const spaceSlug = opts.spaceSlug?.trim() ?? "";
+  if (!spaceSlug) {
+    return {
+      status: "error",
+      message: opts.isZh
+        ? "请先选择空间后再执行操作。"
+        : "Select a space before running this action.",
+    };
+  }
   try {
     const res = await executor({
-      space_slug: opts.spaceSlug,
+      space_slug: spaceSlug,
       namespace: actionUri.namespace,
       action_type: actionUri.actionType,
       params,
@@ -350,17 +402,25 @@ export function useToneIROntologyRuntime(
   const isZh = Boolean(opts.locale?.toLowerCase().startsWith("zh"));
   const queryFn = opts.queryFn ?? ontologyApi.queryObjects;
   const executeFn = opts.executeFn ?? ontologyApi.executeAction;
+  const spaceSlug = opts.spaceSlug?.trim() ?? "";
   const uris = useMemo(() => collectToneIROntologyUris(nodes), [nodes]);
   const uriKey = useMemo(() => uris.map((u) => u.uri).join("|"), [uris]);
+  const scopeKey = spaceSlug && uriKey ? `${spaceSlug}::${uriKey}` : "";
 
-  const [bindingsByUri, setBindingsByUri] =
-    useState<Readonly<Record<string, ToneOntologyBindingResult>>>(EMPTY_BINDINGS);
+  const [bindingsState, setBindingsState] = useState<{
+    scopeKey: string;
+    entries: Readonly<Record<string, ToneOntologyBindingResult>>;
+  }>({ scopeKey: "", entries: EMPTY_BINDINGS });
   const [actionStates, setActionStates] =
     useState<Readonly<Record<string, ToneActionExecutionState>>>(EMPTY_ACTION_STATES);
   const abortRef = useRef(createAbortRegistry());
 
+  const bindingsByUri =
+    scopeKey && bindingsState.scopeKey === scopeKey ? bindingsState.entries : EMPTY_BINDINGS;
+
   useEffect(() => {
-    if (!opts.spaceSlug || uris.length === 0 || typeof window === "undefined") {
+    if (!spaceSlug || uris.length === 0 || typeof window === "undefined") {
+      abortRef.current.abort("tone-ir-ontology");
       return;
     }
     const signal = abortRef.current.next("tone-ir-ontology");
@@ -370,7 +430,7 @@ export function useToneIROntologyRuntime(
         try {
           const res: OntologyQueryResponse = await queryFn(
             {
-              space_slug: opts.spaceSlug,
+              space_slug: spaceSlug,
               namespace: u.namespace,
               object_type: u.objectType,
               limit: 20,
@@ -407,14 +467,14 @@ export function useToneIROntologyRuntime(
       for (const entry of entries) {
         if (entry) next[entry[0]] = entry[1];
       }
-      setBindingsByUri(next);
+      setBindingsState({ scopeKey, entries: next });
     });
 
     const reg = abortRef.current;
     return () => {
       reg.abort("tone-ir-ontology");
     };
-  }, [isZh, opts.spaceSlug, queryFn, uriKey, uris]);
+  }, [isZh, queryFn, scopeKey, spaceSlug, uriKey, uris]);
 
   const executeNodeAction = useCallback(
     async (

@@ -70,12 +70,15 @@ export function OntologyStudioView({
   const [selectedActionId, setSelectedActionId] = useState<string>(
     () => initialSchemas?.[0]?.actionTypes?.[0]?.id ?? "",
   );
-  const [loading, setLoading] = useState<boolean>(!initialSchemas);
+  const [loading, setLoading] = useState<boolean>(
+    !initialSchemas && Boolean(selectedSpaceSlug.trim()),
+  );
   const [loadError, setLoadError] = useState<{ message: string; diagnostic?: string } | null>(null);
   const abortRef = useRef(createAbortRegistry());
 
   const fetchStudioData = useCallback(
     async (signal: AbortSignal) => {
+      if (!selectedSpaceSlug.trim()) return;
       try {
         const [schemaRes, connRes, outboxRes] = await Promise.allSettled([
           ontologyApi.listSchemas(selectedSpaceSlug, { signal }),
@@ -126,14 +129,14 @@ export function OntologyStudioView({
   }, [fetchStudioData]);
 
   useEffect(() => {
-    if (initialSchemas) return;
+    if (initialSchemas || !selectedSpaceSlug.trim()) return;
     const reg = abortRef.current;
     const signal = reg.next("studio-load");
     void fetchStudioData(signal);
     return () => {
       reg.abortAll();
     };
-  }, [fetchStudioData, initialSchemas]);
+  }, [fetchStudioData, initialSchemas, selectedSpaceSlug]);
 
   const activeSchema = useMemo(
     () => schemas.find((s) => s.namespace === selectedNamespace) ?? schemas[0],
