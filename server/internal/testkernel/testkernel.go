@@ -21,8 +21,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -208,9 +210,11 @@ func NewTestKernel(t testing.TB, opts ...Option) *TestKernel {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 
-	pool, dbName := createTempPGDB(t, baseDSN, "fdbase_tk")
+	pool, dbName, fromTemplate, preBoot := createTempPGDB(t, baseDSN, "fdbase_tk", !cfg.skipBootstrap)
 	dbDSN := pool.Config().ConnString()
-	runCoreMigrations(t, ctx, pool)
+	if !fromTemplate {
+		runCoreMigrations(t, ctx, pool)
+	}
 
 	dataDir := t.TempDir()
 	appCfg := config.Config{
@@ -515,7 +519,12 @@ func NewTestKernel(t testing.TB, opts ...Option) *TestKernel {
 	t.Cleanup(tk.closeServer)
 
 	if !cfg.skipBootstrap {
-		tk.bootstrapDefaultOwner(t)
+		if preBoot != nil {
+			tk.Org = preBoot.org
+			tk.Owner = preBoot.cloneOwner()
+		} else {
+			tk.bootstrapDefaultOwner(t)
+		}
 	}
 	return tk
 }
@@ -1204,7 +1213,359 @@ func (f *tkKernelFacade) SpaceRoot(_ context.Context, spaceID string) (extsdk.Sa
 	return tkSafeFS{root: root}, nil
 }
 
-// --- PG17 Discovery & Isolated Temp DB Lifecycle ---
+// --- PG17 Discovery, Process-Scoped Template DB & Isolated Temp DB Lifecycle ---
+
+type preBootstrappedState struct {
+	org   auth.Organization
+	owner TestActor
+}
+
+func (p *preBootstrappedState) cloneOwner() TestActor {
+	o := p.owner
+	if o.Cookie != nil {
+		c := *o.Cookie
+		o.Cookie = &c
+	}
+	return o
+}
+
+type pgTemplateEntry struct {
+	serverKey string
+	baseDSN   string
+	adminPool *pgxpool.Pool
+
+	coreOnce sync.Once
+	coreErr  error
+	coreName string
+
+	bootOnce  sync.Once
+	bootErr   error
+	bootName  string
+	bootState *preBootstrappedState
+
+	// cloneMu serializes `CREATE DATABASE <db> TEMPLATE <tpl>` and teardown against this
+	// entry's template DBs so parallel NewTestKernel(t) boots never hit PG17 SQLSTATE 55006.
+	cloneMu sync.Mutex
+	dropped bool
+}
+
+type pgTemplateRegistry struct {
+	mu      sync.Mutex
+	entries map[string]*pgTemplateEntry
+	// forceTemplateFail is a test-only hook (guarded by mu) to exercise the clean fallback
+	// path when CREATE DATABASE ... TEMPLATE fails.
+	forceTemplateFail bool
+}
+
+var tkTemplates = &pgTemplateRegistry{
+	entries: make(map[string]*pgTemplateEntry),
+}
+
+// pgServerKey normalizes a PostgreSQL DSN to its server authority (scheme, userinfo, host,
+// query), ignoring the database path so callers passing WithDatabaseURL(probe.DSN) share
+// the same admin pool and process-scoped template databases on that PG17 instance.
+func pgServerKey(dsn string) string {
+	u, err := url.Parse(dsn)
+	if err != nil {
+		return dsn
+	}
+	u.Path = ""
+	u.RawPath = ""
+	return u.String()
+}
+
+// CleanupTemplates drops all process-scoped PG17 template databases created by NewTestKernel
+// and closes their pooled admin connections. It is safe to call multiple times or from TestMain
+// to guarantee zero orphaned fdbase_tk_tpl_* databases remain after a test binary exits.
+func CleanupTemplates() {
+	tkTemplates.mu.Lock()
+	entries := make([]*pgTemplateEntry, 0, len(tkTemplates.entries))
+	for k, e := range tkTemplates.entries {
+		entries = append(entries, e)
+		delete(tkTemplates.entries, k)
+	}
+	tkTemplates.mu.Unlock()
+
+	for _, e := range entries {
+		e.drop()
+	}
+}
+
+func (e *pgTemplateEntry) drop() {
+	e.cloneMu.Lock()
+	defer e.cloneMu.Unlock()
+	if e.dropped {
+		return
+	}
+	e.dropped = true
+	if e.adminPool != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		if e.bootName != "" {
+			_, _ = e.adminPool.Exec(ctx, fmt.Sprintf(`DROP DATABASE IF EXISTS %s WITH (FORCE)`, e.bootName))
+		}
+		if e.coreName != "" {
+			_, _ = e.adminPool.Exec(ctx, fmt.Sprintf(`DROP DATABASE IF EXISTS %s WITH (FORCE)`, e.coreName))
+		}
+		cancel()
+		e.adminPool.Close()
+		e.adminPool = nil
+	}
+}
+
+func (r *pgTemplateRegistry) getOrCreate(ctx context.Context, baseDSN string) (*pgTemplateEntry, error) {
+	key := pgServerKey(baseDSN)
+	r.mu.Lock()
+	if existing, ok := r.entries[key]; ok {
+		r.mu.Unlock()
+		return existing, nil
+	}
+	r.mu.Unlock()
+
+	poolCfg, err := pgxpool.ParseConfig(baseDSN)
+	if err != nil {
+		return nil, err
+	}
+	if poolCfg.MaxConns == 0 || poolCfg.MaxConns > 4 {
+		poolCfg.MaxConns = 4
+	}
+	adminPool, err := pgxpool.NewWithConfig(ctx, poolCfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := adminPool.Ping(ctx); err != nil {
+		adminPool.Close()
+		return nil, err
+	}
+
+	r.mu.Lock()
+	if existing, ok := r.entries[key]; ok {
+		r.mu.Unlock()
+		adminPool.Close()
+		return existing, nil
+	}
+	entry := &pgTemplateEntry{
+		serverKey: key,
+		baseDSN:   baseDSN,
+		adminPool: adminPool,
+	}
+	r.entries[key] = entry
+	r.mu.Unlock()
+	return entry, nil
+}
+
+func (r *pgTemplateRegistry) cachedPing(baseDSN string) (bool, error) {
+	key := pgServerKey(baseDSN)
+	r.mu.Lock()
+	entry, ok := r.entries[key]
+	r.mu.Unlock()
+	if !ok {
+		return false, nil
+	}
+	entry.cloneMu.Lock()
+	pool := entry.adminPool
+	dropped := entry.dropped
+	entry.cloneMu.Unlock()
+	if dropped || pool == nil {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return true, pool.Ping(ctx)
+}
+
+func (r *pgTemplateRegistry) shouldForceTemplateFail() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.forceTemplateFail
+}
+
+func connectDBPool(ctx context.Context, baseDSN, dbName string, maxConns int32) (*pgxpool.Pool, error) {
+	u, err := url.Parse(baseDSN)
+	if err != nil {
+		return nil, fmt.Errorf("parse base DSN: %w", err)
+	}
+	u.Path = "/" + dbName
+	poolCfg, err := pgxpool.ParseConfig(u.String())
+	if err != nil {
+		return nil, fmt.Errorf("parse db %s DSN: %w", dbName, err)
+	}
+	if maxConns > 0 && (poolCfg.MaxConns == 0 || poolCfg.MaxConns > maxConns) {
+		poolCfg.MaxConns = maxConns
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
+	if err != nil {
+		return nil, fmt.Errorf("connect db %s: %w", dbName, err)
+	}
+	return pool, nil
+}
+
+func (e *pgTemplateEntry) buildTemplateDB(ctx context.Context, tplName, createSQL string, populate func(*pgxpool.Pool) error) error {
+	e.cloneMu.Lock()
+	var createErr error
+	if e.dropped || e.adminPool == nil {
+		createErr = errors.New("admin pool closed")
+	} else {
+		_, createErr = e.adminPool.Exec(ctx, createSQL)
+	}
+	e.cloneMu.Unlock()
+	if createErr != nil {
+		return fmt.Errorf("create template db %s: %w", tplName, createErr)
+	}
+
+	tplPool, err := connectDBPool(ctx, e.baseDSN, tplName, 2)
+	if err != nil {
+		_, _ = e.adminPool.Exec(ctx, fmt.Sprintf(`DROP DATABASE IF EXISTS %s WITH (FORCE)`, tplName))
+		return err
+	}
+	popErr := populate(tplPool)
+	// Close all template connections BEFORE allowing any CREATE DATABASE ... TEMPLATE clone.
+	tplPool.Close()
+	if popErr != nil {
+		_, _ = e.adminPool.Exec(ctx, fmt.Sprintf(`DROP DATABASE IF EXISTS %s WITH (FORCE)`, tplName))
+		return fmt.Errorf("populate template db %s: %w", tplName, popErr)
+	}
+	return nil
+}
+
+func (e *pgTemplateEntry) ensureCoreTemplate(ctx context.Context) (string, error) {
+	e.coreOnce.Do(func() {
+		// Reap any stale template databases left behind by dead test processes (e.g. SIGKILL).
+		reapStaleTemplates(ctx, e.adminPool)
+
+		var rnd [6]byte
+		_, _ = rand.Read(rnd[:])
+		tplName := fmt.Sprintf("fdbase_tk_tpl_%d_%s", os.Getpid(), hex.EncodeToString(rnd[:]))
+
+		if err := e.buildTemplateDB(ctx, tplName, fmt.Sprintf(`CREATE DATABASE %s`, tplName), func(p *pgxpool.Pool) error {
+			return runCoreMigrationsErr(ctx, p)
+		}); err != nil {
+			e.coreErr = err
+			return
+		}
+		e.coreName = tplName
+	})
+	return e.coreName, e.coreErr
+}
+
+// ensureBootstrappedTemplate builds a process-scoped template DB cloned from the core-migrated
+// template with the default TestKernel owner/org/session/desktop-token seeded once via real
+// auth.Service (avoiding redundant Argon2id hashing on every subsequent NewTestKernel boot).
+func (e *pgTemplateEntry) ensureBootstrappedTemplate(ctx context.Context) (string, *preBootstrappedState, error) {
+	coreName, err := e.ensureCoreTemplate(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	e.bootOnce.Do(func() {
+		var rnd [6]byte
+		_, _ = rand.Read(rnd[:])
+		bootName := fmt.Sprintf("fdbase_tk_tpl_%d_b_%s", os.Getpid(), hex.EncodeToString(rnd[:]))
+
+		var state *preBootstrappedState
+		if err := e.buildTemplateDB(ctx, bootName, fmt.Sprintf(`CREATE DATABASE %s TEMPLATE %s`, bootName, coreName), func(p *pgxpool.Pool) error {
+			var seedErr error
+			state, seedErr = seedDefaultOwnerIntoDB(ctx, p)
+			return seedErr
+		}); err != nil {
+			e.bootErr = err
+			return
+		}
+		e.bootName = bootName
+		e.bootState = state
+	})
+	return e.bootName, e.bootState, e.bootErr
+}
+
+func seedDefaultOwnerIntoDB(ctx context.Context, pool *pgxpool.Pool) (*preBootstrappedState, error) {
+	const ownerPass = "TestKernelOwner!2026"
+	bus := drivers.NewMemoryEventBus()
+	defer func() { _ = bus.Close() }()
+
+	authSvc := auth.NewService(pool, bus)
+	defer func() { _ = authSvc.Close(context.Background()) }()
+
+	bootRes, err := authSvc.Bootstrap(ctx, auth.BootstrapInput{
+		OrgName:  "TestKernel Org",
+		Mode:     auth.ModeEnterprise,
+		Username: "tkowner",
+		Email:    "tkowner@testkernel.local",
+		Password: ownerPass,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("auth.Bootstrap: %w", err)
+	}
+	loginRes, err := authSvc.Login(ctx, bootRes.User.Username, ownerPass, "127.0.0.1")
+	if err != nil {
+		return nil, fmt.Errorf("auth.Login: %w", err)
+	}
+	dt, err := authSvc.CreateDesktopToken(ctx, loginRes.User, "testkernel", nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("auth.CreateDesktopToken: %w", err)
+	}
+	cookie := &http.Cookie{
+		Name:     auth.SessionCookieName,
+		Value:    loginRes.SessionToken,
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+	}
+	return &preBootstrappedState{
+		org: bootRes.Org,
+		owner: TestActor{
+			User:        loginRes.User,
+			Cookie:      cookie,
+			BearerToken: dt.RawToken,
+			Password:    ownerPass,
+		},
+	}, nil
+}
+
+func isProcessAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	if pid == os.Getpid() {
+		return true
+	}
+	proc, err := os.FindProcess(pid)
+	if err != nil {
+		return false
+	}
+	err = proc.Signal(syscall.Signal(0))
+	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
+func reapStaleTemplates(ctx context.Context, adminPool *pgxpool.Pool) {
+	if adminPool == nil {
+		return
+	}
+	rows, err := adminPool.Query(ctx, `SELECT datname FROM pg_catalog.pg_database WHERE datname LIKE 'fdbase_tk_tpl_%'`)
+	if err != nil {
+		return
+	}
+	var stale []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			continue
+		}
+		rest := strings.TrimPrefix(name, "fdbase_tk_tpl_")
+		pidStr, _, ok := strings.Cut(rest, "_")
+		if !ok {
+			continue
+		}
+		pid, err := strconv.Atoi(pidStr)
+		if err != nil || pid == os.Getpid() {
+			continue
+		}
+		if !isProcessAlive(pid) {
+			stale = append(stale, name)
+		}
+	}
+	rows.Close()
+	for _, name := range stale {
+		_, _ = adminPool.Exec(ctx, fmt.Sprintf(`DROP DATABASE IF EXISTS %s WITH (FORCE)`, name))
+	}
+}
 
 func resolvePGDSN(t testing.TB) string {
 	t.Helper()
@@ -1252,6 +1613,9 @@ func resolvePGDSN(t testing.TB) string {
 }
 
 func pingPG(dsn string) error {
+	if hit, err := tkTemplates.cachedPing(dsn); hit && err == nil {
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	pool, err := pgxpool.New(ctx, dsn)
@@ -1312,44 +1676,87 @@ func parseDotEnvDSN(path string) string {
 	return ""
 }
 
-func createTempPGDB(t testing.TB, baseDSN, prefix string) (*pgxpool.Pool, string) {
+func dropTempPGDB(entry *pgTemplateEntry, baseDSN, dbName string) {
+	cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cleanCancel()
+	if entry != nil {
+		entry.cloneMu.Lock()
+		pool := entry.adminPool
+		dropped := entry.dropped
+		entry.cloneMu.Unlock()
+		if !dropped && pool != nil {
+			if _, err := pool.Exec(cleanCtx, fmt.Sprintf(`DROP DATABASE IF EXISTS %s WITH (FORCE)`, dbName)); err == nil {
+				return
+			}
+		}
+	}
+	fallbackPool, err := pgxpool.New(cleanCtx, baseDSN)
+	if err != nil {
+		return
+	}
+	defer fallbackPool.Close()
+	_, _ = fallbackPool.Exec(cleanCtx, fmt.Sprintf(`DROP DATABASE IF EXISTS %s WITH (FORCE)`, dbName))
+}
+
+func createTempPGDB(t testing.TB, baseDSN, prefix string, withDefaultBootstrap bool) (*pgxpool.Pool, string, bool, *preBootstrappedState) {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	adminPool, err := pgxpool.New(ctx, baseDSN)
+	entry, err := tkTemplates.getOrCreate(ctx, baseDSN)
 	if err != nil {
 		t.Fatalf("connect admin PG17: %v", err)
 	}
 
 	var rnd [6]byte
-	if _, err := rand.Read(rnd[:]); err != nil {
-		adminPool.Close()
-		t.Fatalf("rand bytes for temp db: %v", err)
-	}
+	_, _ = rand.Read(rnd[:])
 	dbName := prefix + "_" + hex.EncodeToString(rnd[:])
 
-	if _, err := adminPool.Exec(ctx, fmt.Sprintf(`CREATE DATABASE %s`, dbName)); err != nil {
-		adminPool.Close()
-		t.Fatalf("create isolated test database %s: %v", dbName, err)
+	fromTemplate := false
+	var preBoot *preBootstrappedState
+	if !tkTemplates.shouldForceTemplateFail() {
+		var (
+			tplName string
+			tplErr  error
+			state   *preBootstrappedState
+		)
+		if withDefaultBootstrap {
+			tplName, state, tplErr = entry.ensureBootstrappedTemplate(ctx)
+		} else {
+			tplName, tplErr = entry.ensureCoreTemplate(ctx)
+		}
+		if tplErr == nil && tplName != "" {
+			entry.cloneMu.Lock()
+			if !entry.dropped && entry.adminPool != nil {
+				if _, cloneErr := entry.adminPool.Exec(ctx, fmt.Sprintf(`CREATE DATABASE %s TEMPLATE %s`, dbName, tplName)); cloneErr == nil {
+					fromTemplate = true
+					preBoot = state
+				}
+			}
+			entry.cloneMu.Unlock()
+		}
+	}
+
+	if !fromTemplate {
+		entry.cloneMu.Lock()
+		pool := entry.adminPool
+		dropped := entry.dropped
+		entry.cloneMu.Unlock()
+		if dropped || pool == nil {
+			t.Fatalf("create isolated test database %s: admin pool closed", dbName)
+		}
+		if _, err := pool.Exec(ctx, fmt.Sprintf(`CREATE DATABASE %s`, dbName)); err != nil {
+			t.Fatalf("create isolated test database %s: %v", dbName, err)
+		}
 	}
 
 	// Registered first so it executes LAST (after pool.Close()) via LIFO t.Cleanup.
 	t.Cleanup(func() {
-		defer adminPool.Close()
-		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cleanCancel()
-		_, _ = adminPool.Exec(cleanCtx, fmt.Sprintf(`DROP DATABASE IF EXISTS %s WITH (FORCE)`, dbName))
+		dropTempPGDB(entry, baseDSN, dbName)
 	})
 
-	u, err := url.Parse(baseDSN)
-	if err != nil {
-		t.Fatalf("parse base DSN: %v", err)
-	}
-	u.Path = "/" + dbName
-
-	pool, err := pgxpool.New(ctx, u.String())
+	pool, err := connectDBPool(ctx, baseDSN, dbName, 4)
 	if err != nil {
 		t.Fatalf("connect isolated db %s: %v", dbName, err)
 	}
@@ -1358,24 +1765,33 @@ func createTempPGDB(t testing.TB, baseDSN, prefix string) (*pgxpool.Pool, string
 	if err := pool.Ping(ctx); err != nil {
 		t.Fatalf("ping isolated db %s: %v", dbName, err)
 	}
-	return pool, dbName
+	return pool, dbName, fromTemplate, preBoot
+}
+
+func runCoreMigrationsErr(ctx context.Context, pool *pgxpool.Pool) error {
+	steps := []struct {
+		name string
+		fn   func(context.Context, *pgxpool.Pool) error
+	}{
+		{"storage.Migrate (core)", storage.Migrate},
+		{"auth.EnsureAuthChallengesSchema", auth.EnsureAuthChallengesSchema},
+		{"auth.EnsureOIDCSchema", auth.EnsureOIDCSchema},
+		{"platformjobs.EnsureSchema", platformjobs.EnsureSchema},
+		{"storage.RecordServerSchemaMetadata", func(c context.Context, p *pgxpool.Pool) error {
+			return storage.RecordServerSchemaMetadata(c, p, config.Version, "")
+		}},
+	}
+	for _, st := range steps {
+		if err := st.fn(ctx, pool); err != nil {
+			return fmt.Errorf("%s failed: %w", st.name, err)
+		}
+	}
+	return nil
 }
 
 func runCoreMigrations(t testing.TB, ctx context.Context, pool *pgxpool.Pool) {
 	t.Helper()
-	if err := storage.Migrate(ctx, pool); err != nil {
-		t.Fatalf("storage.Migrate (core) failed: %v", err)
-	}
-	if err := auth.EnsureAuthChallengesSchema(ctx, pool); err != nil {
-		t.Fatalf("auth.EnsureAuthChallengesSchema failed: %v", err)
-	}
-	if err := auth.EnsureOIDCSchema(ctx, pool); err != nil {
-		t.Fatalf("auth.EnsureOIDCSchema failed: %v", err)
-	}
-	if err := platformjobs.EnsureSchema(ctx, pool); err != nil {
-		t.Fatalf("platformjobs.EnsureSchema failed: %v", err)
-	}
-	if err := storage.RecordServerSchemaMetadata(ctx, pool, config.Version, ""); err != nil {
-		t.Fatalf("storage.RecordServerSchemaMetadata failed: %v", err)
+	if err := runCoreMigrationsErr(ctx, pool); err != nil {
+		t.Fatalf("%v", err)
 	}
 }

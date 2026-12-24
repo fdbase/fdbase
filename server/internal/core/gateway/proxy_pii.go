@@ -6,13 +6,185 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
+
+var jsonUnicodeEscapeBytes = []byte(`\u`)
+
+// keyNeedsJSONEscape reports whether k contains any byte that may be backslash-escaped
+// inside a JSON string literal (excluding \uXXXX which is checked separately).
+func keyNeedsJSONEscape(k string) bool {
+	for i := 0; i < len(k); i++ {
+		c := k[i]
+		if c < 0x20 || c == '"' || c == '\\' || c == '/' {
+			return true
+		}
+	}
+	return false
+}
+
+// bytesContainsString reports whether s appears as a literal byte subsequence in b
+// with zero heap allocations using stdlib SIMD bytes.IndexByte.
+func bytesContainsString(b []byte, s string) bool {
+	n := len(s)
+	if n == 0 {
+		return true
+	}
+	if n > len(b) {
+		return false
+	}
+	first := s[0]
+	if n == 1 {
+		return bytes.IndexByte(b, first) >= 0
+	}
+	second := s[1]
+	last := s[n-1]
+	off := 0
+	limit := len(b) - n
+	for off <= limit {
+		idx := bytes.IndexByte(b[off:limit+1], first)
+		if idx < 0 {
+			return false
+		}
+		pos := off + idx
+		if b[pos+1] == second && b[pos+n-1] == last {
+			match := true
+			for j := 2; j < n-1; j++ {
+				if b[pos+j] != s[j] {
+					match = false
+					break
+				}
+			}
+			if match {
+				return true
+			}
+		}
+		off = pos + 1
+	}
+	return false
+}
+
+// rawMayContainRestoreKey returns false ONLY when it is mathematically impossible for any
+// decoded JSON string (or nested stringified JSON) or plain text in raw to contain any
+// non-empty key in restoreMap. Performs zero heap allocations on clean inputs.
+func rawMayContainRestoreKey(raw []byte, restoreMap map[string]string) bool {
+	if bytes.Index(raw, jsonUnicodeEscapeBytes) >= 0 {
+		return true
+	}
+	hasBackslash := bytes.IndexByte(raw, '\\') >= 0
+	for k := range restoreMap {
+		if k == "" {
+			continue
+		}
+		if hasBackslash && keyNeedsJSONEscape(k) {
+			return true
+		}
+		if bytesContainsString(raw, k) {
+			return true
+		}
+	}
+	return false
+}
+
+// piiRestorePlan precomputes sorted keys, common prefix, and a single strings.Replacer
+// so recursive JSON restoration avoids re-sorting and rebuilding replacers per string field.
+type piiRestorePlan struct {
+	keys            []string
+	singleKey       string
+	singleVal       string
+	replacer        *strings.Replacer
+	commonPrefix    string
+	singleFirstByte byte
+}
+
+func newPIIRestorePlan(restoreMap map[string]string) *piiRestorePlan {
+	keys := sortedRestoreKeys(restoreMap)
+	if len(keys) == 0 {
+		return nil
+	}
+	p := &piiRestorePlan{
+		keys:         keys,
+		commonPrefix: keys[0],
+	}
+	if len(keys) == 1 {
+		p.singleKey = keys[0]
+		p.singleVal = restoreMap[keys[0]]
+		p.singleFirstByte = keys[0][0]
+		return p
+	}
+	pairs := make([]string, 0, len(keys)*2)
+	single := keys[0][0]
+	sameFirst := true
+	for idx, k := range keys {
+		pairs = append(pairs, k, restoreMap[k])
+		if k[0] != single {
+			sameFirst = false
+		}
+		if idx > 0 {
+			n := min(len(p.commonPrefix), len(k))
+			i := 0
+			for i < n && p.commonPrefix[i] == k[i] {
+				i++
+			}
+			p.commonPrefix = p.commonPrefix[:i]
+		}
+	}
+	if sameFirst {
+		p.singleFirstByte = single
+	}
+	p.replacer = strings.NewReplacer(pairs...)
+	return p
+}
+
+func (p *piiRestorePlan) mayContainString(s string) bool {
+	if p == nil || s == "" {
+		return false
+	}
+	if len(p.commonPrefix) >= 2 {
+		return strings.Contains(s, p.commonPrefix)
+	}
+	if p.singleFirstByte != 0 {
+		return strings.IndexByte(s, p.singleFirstByte) >= 0
+	}
+	for _, k := range p.keys {
+		if strings.Contains(s, k) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *piiRestorePlan) replace(s string) string {
+	if p == nil || s == "" || !p.mayContainString(s) {
+		return s
+	}
+	if len(p.keys) == 1 {
+		if !strings.Contains(s, p.singleKey) {
+			return s
+		}
+		return strings.ReplaceAll(s, p.singleKey, p.singleVal)
+	}
+	return p.replacer.Replace(s)
+}
 
 // jsonStringInterior returns the JSON-escaped interior of s (without surrounding quotes)
 // so restored secrets containing '"', '\\', '\n', '\r', '\t', or control chars never break
 // JSON or SSE framing when substituted into partial JSON string fragments.
 func jsonStringInterior(s string) string {
+	// Zero-alloc fast path for plain ASCII secrets without quotes, backslashes, or control chars.
+	needsEscape := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c == '"' || c == '\\' || c >= utf8.RuneSelf {
+			needsEscape = true
+			break
+		}
+	}
+	if !needsEscape {
+		return s
+	}
 	var buf bytes.Buffer
+	buf.Grow(len(s) + 16)
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(s); err != nil {
@@ -41,8 +213,11 @@ func jsonEscapedRestoreMap(restoreMap map[string]string) map[string]string {
 	return out
 }
 
-func marshalJSONNoEscape(v any) ([]byte, error) {
+func marshalJSONNoEscapeHint(v any, sizeHint int) ([]byte, error) {
 	var buf bytes.Buffer
+	if sizeHint > 0 {
+		buf.Grow(sizeHint)
+	}
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(v); err != nil {
@@ -63,20 +238,34 @@ func restoreRedactedJSON(raw []byte, restoreMap map[string]string) []byte {
 	if len(trimmed) == 0 {
 		return raw
 	}
+	// Zero-alloc fast path: if no placeholder key (nor a \u / JSON-escaped form) can exist
+	// in raw, skip json.Valid, json.Decoder, map/slice allocation, and re-marshaling entirely.
+	if !rawMayContainRestoreKey(trimmed, restoreMap) {
+		return raw
+	}
+	plan := newPIIRestorePlan(restoreMap)
+	if plan == nil {
+		return raw
+	}
 	if !json.Valid(trimmed) {
-		return []byte(RestoreRedactedText(string(raw), restoreMap))
+		rawStr := string(raw)
+		out := plan.replace(rawStr)
+		if out == rawStr {
+			return raw
+		}
+		return []byte(out)
 	}
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.UseNumber()
 	var doc any
 	if err := dec.Decode(&doc); err != nil {
-		return []byte(RestoreRedactedText(string(raw), restoreMap))
+		return []byte(plan.replace(string(raw)))
 	}
-	restored, changed := restoreJSONValue(doc, restoreMap)
+	restored, changed := restoreJSONValueWithPlan(doc, plan)
 	if !changed {
 		return raw
 	}
-	encoded, err := marshalJSONNoEscape(restored)
+	encoded, err := marshalJSONNoEscapeHint(restored, len(trimmed)+64)
 	if err != nil {
 		return raw
 	}
@@ -84,9 +273,17 @@ func restoreRedactedJSON(raw []byte, restoreMap map[string]string) []byte {
 }
 
 func restoreJSONValue(v any, restoreMap map[string]string) (any, bool) {
+	plan := newPIIRestorePlan(restoreMap)
+	if plan == nil {
+		return v, false
+	}
+	return restoreJSONValueWithPlan(v, plan)
+}
+
+func restoreJSONValueWithPlan(v any, plan *piiRestorePlan) (any, bool) {
 	switch tv := v.(type) {
 	case string:
-		if tv == "" {
+		if tv == "" || !plan.mayContainString(tv) {
 			return tv, false
 		}
 		trimmed := strings.TrimSpace(tv)
@@ -97,20 +294,20 @@ func restoreJSONValue(v any, restoreMap map[string]string) (any, bool) {
 			dec.UseNumber()
 			var inner any
 			if err := dec.Decode(&inner); err == nil {
-				if restoredInner, innerChanged := restoreJSONValue(inner, restoreMap); innerChanged {
-					if enc, err := marshalJSONNoEscape(restoredInner); err == nil {
+				if restoredInner, innerChanged := restoreJSONValueWithPlan(inner, plan); innerChanged {
+					if enc, err := marshalJSONNoEscapeHint(restoredInner, len(trimmed)+32); err == nil {
 						return string(enc), true
 					}
 				}
 				return tv, false
 			}
 		}
-		out := RestoreRedactedText(tv, restoreMap)
+		out := plan.replace(tv)
 		return out, out != tv
 	case []any:
 		changed := false
 		for i, item := range tv {
-			if next, ok := restoreJSONValue(item, restoreMap); ok {
+			if next, ok := restoreJSONValueWithPlan(item, plan); ok {
 				tv[i] = next
 				changed = true
 			}
@@ -119,7 +316,7 @@ func restoreJSONValue(v any, restoreMap map[string]string) (any, bool) {
 	case map[string]any:
 		changed := false
 		for k, val := range tv {
-			if next, ok := restoreJSONValue(val, restoreMap); ok {
+			if next, ok := restoreJSONValueWithPlan(val, plan); ok {
 				tv[k] = next
 				changed = true
 			}
@@ -130,6 +327,15 @@ func restoreJSONValue(v any, restoreMap map[string]string) (any, bool) {
 	}
 }
 
+type sseFastFilterMode uint8
+
+const (
+	sseFastNone sseFastFilterMode = iota
+	sseFastCommonPrefix2
+	sseFastSingleByte
+	sseFastKeyScan
+)
+
 // ssePassthroughPIIRestorer restores L0 PII placeholders in same-protocol SSE passthrough
 // streams without corrupting JSON/SSE framing and while handling placeholders split across
 // consecutive `data:` frames.
@@ -137,10 +343,20 @@ type ssePassthroughPIIRestorer struct {
 	protocol       string
 	restoreMap     map[string]string
 	jsonRestoreMap map[string]string
+	restorePlan    *piiRestorePlan
 	lineBuf        bytes.Buffer
 	pendingEvent   string
 
-	// Per-stream incremental restorers keyed by choice/block/tool index.
+	// Precomputed zero-alloc fast-path filter so clean SSE frames skip json.Decoder /
+	// map[string]any / json.Encoder completely.
+	fastMode        sseFastFilterMode
+	cp2             [2]byte
+	cp0Quote        [2]byte
+	cp0Slash        [2]byte
+	singleFirstByte byte
+	fastKeys        []string
+
+	// Per-stream incremental restorers keyed by choice/block/tool index (lazily allocated).
 	openAIText  map[int]*streamingPIIRestorer
 	openAIThink map[int]*streamingPIIRestorer
 	openAITool  map[string]*streamingPIIRestorer
@@ -165,39 +381,281 @@ func newSSEPassthroughPIIRestorer(protocol string, restoreMap map[string]string)
 	if len(restoreMap) == 0 {
 		return nil
 	}
-	return &ssePassthroughPIIRestorer{
-		protocol:       NormalizeProtocol(protocol),
-		restoreMap:     restoreMap,
-		jsonRestoreMap: jsonEscapedRestoreMap(restoreMap),
-		openAIText:     make(map[int]*streamingPIIRestorer),
-		openAIThink:    make(map[int]*streamingPIIRestorer),
-		openAITool:     make(map[string]*streamingPIIRestorer),
-		anthroText:     make(map[int]*streamingPIIRestorer),
-		anthroThink:    make(map[int]*streamingPIIRestorer),
-		anthroTool:     make(map[int]*streamingPIIRestorer),
-		respTool:       make(map[string]*streamingPIIRestorer),
+	s := &ssePassthroughPIIRestorer{
+		protocol:   NormalizeProtocol(protocol),
+		restoreMap: restoreMap,
 	}
+
+	// Compute fast-path filter with zero map/replacer allocations on construction.
+	var (
+		firstKey       string
+		commonPrefix   string
+		distinctFirst  int
+		singleFirst    byte
+		nonEmptyCount  int
+		allPlainKeys   = true
+		hasSingleByteK bool
+	)
+	for k := range restoreMap {
+		if k == "" {
+			continue
+		}
+		nonEmptyCount++
+		if keyNeedsJSONEscape(k) {
+			allPlainKeys = false
+		}
+		if len(k) == 1 {
+			hasSingleByteK = true
+		}
+		if firstKey == "" {
+			firstKey = k
+			commonPrefix = k
+			singleFirst = k[0]
+			distinctFirst = 1
+			continue
+		}
+		if k[0] != singleFirst {
+			distinctFirst = 2
+		}
+		n := min(len(commonPrefix), len(k))
+		i := 0
+		for i < n && commonPrefix[i] == k[i] {
+			i++
+		}
+		commonPrefix = commonPrefix[:i]
+	}
+	if nonEmptyCount == 0 {
+		return nil
+	}
+	if allPlainKeys {
+		if len(commonPrefix) >= 2 {
+			s.fastMode = sseFastCommonPrefix2
+			s.cp2 = [2]byte{commonPrefix[0], commonPrefix[1]}
+			s.cp0Quote = [2]byte{commonPrefix[0], '"'}
+			s.cp0Slash = [2]byte{commonPrefix[0], '\\'}
+		} else if distinctFirst == 1 {
+			s.fastMode = sseFastSingleByte
+			s.singleFirstByte = singleFirst
+		} else if nonEmptyCount <= 8 && !hasSingleByteK {
+			s.fastMode = sseFastKeyScan
+			s.fastKeys = make([]string, 0, nonEmptyCount)
+			for k := range restoreMap {
+				if k != "" {
+					s.fastKeys = append(s.fastKeys, k)
+				}
+			}
+		}
+	}
+	return s
+}
+
+func (s *ssePassthroughPIIRestorer) getJSONRestoreMap() map[string]string {
+	if s.jsonRestoreMap == nil {
+		s.jsonRestoreMap = jsonEscapedRestoreMap(s.restoreMap)
+	}
+	return s.jsonRestoreMap
+}
+
+func (s *ssePassthroughPIIRestorer) getRestorePlan() *piiRestorePlan {
+	if s.restorePlan == nil {
+		s.restorePlan = newPIIRestorePlan(s.restoreMap)
+	}
+	return s.restorePlan
+}
+
+func (s *ssePassthroughPIIRestorer) isKnownJSONProtocol() bool {
+	switch s.protocol {
+	case ProtocolOpenAI, ProtocolAnthropic, ProtocolOpenAIResponses, ProtocolGemini:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *ssePassthroughPIIRestorer) hasPending() bool {
+	switch s.protocol {
+	case ProtocolOpenAI:
+		for _, r := range s.openAIText {
+			if r.pending != "" {
+				return true
+			}
+		}
+		for _, r := range s.openAIThink {
+			if r.pending != "" {
+				return true
+			}
+		}
+		for _, r := range s.openAITool {
+			if r.pending != "" {
+				return true
+			}
+		}
+	case ProtocolAnthropic:
+		for _, r := range s.anthroText {
+			if r.pending != "" {
+				return true
+			}
+		}
+		for _, r := range s.anthroThink {
+			if r.pending != "" {
+				return true
+			}
+		}
+		for _, r := range s.anthroTool {
+			if r.pending != "" {
+				return true
+			}
+		}
+	case ProtocolOpenAIResponses:
+		if (s.respText != nil && s.respText.pending != "") || (s.respThink != nil && s.respThink.pending != "") {
+			return true
+		}
+		for _, r := range s.respTool {
+			if r.pending != "" {
+				return true
+			}
+		}
+	case ProtocolGemini:
+		return (s.geminiText != nil && s.geminiText.pending != "") || (s.geminiThink != nil && s.geminiThink.pending != "")
+	}
+	return false
+}
+
+// frameMayContainOrPrefix returns false ONLY when raw JSON bytes cannot possibly contain
+// any placeholder key OR any trailing proper prefix of a placeholder key at the end of a
+// JSON string value. Zero heap allocations.
+func (s *ssePassthroughPIIRestorer) frameMayContainOrPrefix(raw []byte) bool {
+	if s.fastMode == sseFastNone {
+		return true
+	}
+	if bytes.Index(raw, jsonUnicodeEscapeBytes) >= 0 {
+		return true
+	}
+	switch s.fastMode {
+	case sseFastCommonPrefix2:
+		if bytes.Index(raw, s.cp2[:]) >= 0 {
+			return true
+		}
+		if bytes.Index(raw, s.cp0Quote[:]) >= 0 {
+			return true
+		}
+		if bytes.Index(raw, s.cp0Slash[:]) >= 0 {
+			return true
+		}
+		return false
+	case sseFastSingleByte:
+		return bytes.IndexByte(raw, s.singleFirstByte) >= 0
+	case sseFastKeyScan:
+		var pair [2]byte
+		for _, k := range s.fastKeys {
+			pair[0], pair[1] = k[0], k[1]
+			if bytes.Index(raw, pair[:]) >= 0 {
+				return true
+			}
+			pair[1] = '"'
+			if bytes.Index(raw, pair[:]) >= 0 {
+				return true
+			}
+			pair[1] = '\\'
+			if bytes.Index(raw, pair[:]) >= 0 {
+				return true
+			}
+		}
+		return false
+	default:
+		return true
+	}
+}
+
+// canPassthroughWholeChunk returns true when an entire newline-terminated chunk can be
+// forwarded untouched with zero copies, zero allocations, and zero JSON decoding.
+func (s *ssePassthroughPIIRestorer) canPassthroughWholeChunk(chunk []byte) bool {
+	if !s.isKnownJSONProtocol() || s.fastMode == sseFastNone || s.pendingEvent != "" {
+		return false
+	}
+	if s.frameMayContainOrPrefix(chunk) {
+		return false
+	}
+	hasOpenEvent := false
+	rest := chunk
+	for len(rest) > 0 {
+		idx := bytes.IndexByte(rest, '\n')
+		if idx < 0 {
+			return false
+		}
+		line := rest[:idx]
+		rest = rest[idx+1:]
+		if len(line) > 0 && line[len(line)-1] == '\r' {
+			line = line[:len(line)-1]
+		}
+		if len(line) == 0 {
+			hasOpenEvent = false
+			continue
+		}
+		if bytes.HasPrefix(line, sseEventPrefixBytes) {
+			hasOpenEvent = true
+			continue
+		}
+		if bytes.HasPrefix(line, sseDataPrefixBytes) {
+			raw := bytes.TrimSpace(line[len(sseDataPrefixBytes):])
+			if len(raw) == 0 || bytes.Equal(raw, sseDoneBytes) {
+				continue
+			}
+			if raw[0] != '{' {
+				return false
+			}
+		}
+	}
+	return !hasOpenEvent
 }
 
 func (s *ssePassthroughPIIRestorer) Write(chunk []byte) []byte {
 	if s == nil || len(chunk) == 0 {
 		return chunk
 	}
-	s.lineBuf.Write(chunk)
+	// Whole-chunk zero-copy, zero-alloc fast path for clean SSE frames.
+	if s.lineBuf.Len() == 0 && chunk[len(chunk)-1] == '\n' && !s.hasPending() && s.canPassthroughWholeChunk(chunk) {
+		return chunk
+	}
+
 	var out bytes.Buffer
-	for {
-		data := s.lineBuf.Bytes()
-		idx := bytes.IndexByte(data, '\n')
-		if idx < 0 {
-			break
+	out.Grow(len(chunk))
+
+	if s.lineBuf.Len() == 0 {
+		// Scan chunk directly without copying complete lines through s.lineBuf.
+		rest := chunk
+		for {
+			idx := bytes.IndexByte(rest, '\n')
+			if idx < 0 {
+				if len(rest) > 0 {
+					s.lineBuf.Write(rest)
+				}
+				break
+			}
+			line := rest[:idx]
+			hasCR := len(line) > 0 && line[len(line)-1] == '\r'
+			if hasCR {
+				line = line[:len(line)-1]
+			}
+			s.processLine(line, hasCR, &out)
+			rest = rest[idx+1:]
 		}
-		line := data[:idx]
-		hasCR := len(line) > 0 && line[len(line)-1] == '\r'
-		if hasCR {
-			line = line[:len(line)-1]
+	} else {
+		s.lineBuf.Write(chunk)
+		for {
+			data := s.lineBuf.Bytes()
+			idx := bytes.IndexByte(data, '\n')
+			if idx < 0 {
+				break
+			}
+			line := data[:idx]
+			hasCR := len(line) > 0 && line[len(line)-1] == '\r'
+			if hasCR {
+				line = line[:len(line)-1]
+			}
+			s.processLine(line, hasCR, &out)
+			s.lineBuf.Next(idx + 1)
 		}
-		s.processLine(line, hasCR, &out)
-		s.lineBuf.Next(idx + 1)
 	}
 	if out.Len() == 0 {
 		return nil
@@ -207,6 +665,9 @@ func (s *ssePassthroughPIIRestorer) Write(chunk []byte) []byte {
 
 func (s *ssePassthroughPIIRestorer) Flush() []byte {
 	if s == nil {
+		return nil
+	}
+	if s.lineBuf.Len() == 0 && !s.hasPending() {
 		return nil
 	}
 	var out bytes.Buffer
@@ -261,6 +722,14 @@ func (s *ssePassthroughPIIRestorer) processLine(line []byte, hasCR bool, out *by
 		return
 	}
 
+	// Per-line zero-alloc fast path for clean JSON SSE frames when no placeholder tail is pending.
+	if raw[0] == '{' && s.isKnownJSONProtocol() && !s.hasPending() && !s.frameMayContainOrPrefix(raw) {
+		out.WriteString("data: ")
+		out.Write(raw)
+		s.writeLineEnding(out, hasCR)
+		return
+	}
+
 	var restored []byte
 	switch s.protocol {
 	case ProtocolOpenAI:
@@ -280,6 +749,9 @@ func (s *ssePassthroughPIIRestorer) processLine(line []byte, hasCR bool, out *by
 }
 
 func (s *ssePassthroughPIIRestorer) getOpenAIText(idx int) *streamingPIIRestorer {
+	if s.openAIText == nil {
+		s.openAIText = make(map[int]*streamingPIIRestorer, 1)
+	}
 	r := s.openAIText[idx]
 	if r == nil {
 		r = newStreamingPIIRestorer(s.restoreMap)
@@ -289,6 +761,9 @@ func (s *ssePassthroughPIIRestorer) getOpenAIText(idx int) *streamingPIIRestorer
 }
 
 func (s *ssePassthroughPIIRestorer) getOpenAIThink(idx int) *streamingPIIRestorer {
+	if s.openAIThink == nil {
+		s.openAIThink = make(map[int]*streamingPIIRestorer, 1)
+	}
 	r := s.openAIThink[idx]
 	if r == nil {
 		r = newStreamingPIIRestorer(s.restoreMap)
@@ -298,10 +773,13 @@ func (s *ssePassthroughPIIRestorer) getOpenAIThink(idx int) *streamingPIIRestore
 }
 
 func (s *ssePassthroughPIIRestorer) getOpenAITool(choiceIdx, toolIdx int) *streamingPIIRestorer {
+	if s.openAITool == nil {
+		s.openAITool = make(map[string]*streamingPIIRestorer, 1)
+	}
 	key := strconv.Itoa(choiceIdx) + ":" + strconv.Itoa(toolIdx)
 	r := s.openAITool[key]
 	if r == nil {
-		r = newStreamingPIIRestorer(s.jsonRestoreMap)
+		r = newStreamingPIIRestorer(s.getJSONRestoreMap())
 		s.openAITool[key] = r
 	}
 	return r
@@ -325,6 +803,7 @@ func (s *ssePassthroughPIIRestorer) processOpenAIFrame(raw []byte, out *bytes.Bu
 	if !ok {
 		return restoreRedactedJSON(raw, s.restoreMap)
 	}
+	changed := false
 	for i, chRaw := range choices {
 		ch, ok := chRaw.(map[string]any)
 		if !ok {
@@ -338,13 +817,25 @@ func (s *ssePassthroughPIIRestorer) processOpenAIFrame(raw []byte, out *bytes.Bu
 		}
 		if delta, ok := ch["delta"].(map[string]any); ok {
 			if txt, ok := delta["content"].(string); ok && txt != "" {
-				delta["content"] = s.getOpenAIText(choiceIdx).WriteString(txt)
+				next := s.getOpenAIText(choiceIdx).WriteString(txt)
+				if next != txt {
+					delta["content"] = next
+					changed = true
+				}
 			}
 			if think, ok := delta["reasoning_content"].(string); ok && think != "" {
-				delta["reasoning_content"] = s.getOpenAIThink(choiceIdx).WriteString(think)
+				next := s.getOpenAIThink(choiceIdx).WriteString(think)
+				if next != think {
+					delta["reasoning_content"] = next
+					changed = true
+				}
 			}
 			if think, ok := delta["reasoning"].(string); ok && think != "" {
-				delta["reasoning"] = s.getOpenAIThink(choiceIdx).WriteString(think)
+				next := s.getOpenAIThink(choiceIdx).WriteString(think)
+				if next != think {
+					delta["reasoning"] = next
+					changed = true
+				}
 			}
 			if tcs, ok := delta["tool_calls"].([]any); ok {
 				for j, tcRaw := range tcs {
@@ -360,7 +851,11 @@ func (s *ssePassthroughPIIRestorer) processOpenAIFrame(raw []byte, out *bytes.Bu
 					}
 					if fn, ok := tc["function"].(map[string]any); ok {
 						if args, ok := fn["arguments"].(string); ok && args != "" {
-							fn["arguments"] = s.getOpenAITool(choiceIdx, toolIdx).WriteString(args)
+							next := s.getOpenAITool(choiceIdx, toolIdx).WriteString(args)
+							if next != args {
+								fn["arguments"] = next
+								changed = true
+							}
 						}
 					}
 				}
@@ -371,7 +866,10 @@ func (s *ssePassthroughPIIRestorer) processOpenAIFrame(raw []byte, out *bytes.Bu
 			s.flushOpenAIChoice(choiceIdx, out)
 		}
 	}
-	enc, err := marshalJSONNoEscape(obj)
+	if !changed {
+		return raw
+	}
+	enc, err := marshalJSONNoEscapeHint(obj, len(raw)+64)
 	if err != nil {
 		return raw
 	}
@@ -390,26 +888,28 @@ func (s *ssePassthroughPIIRestorer) flushOpenAIChoice(choiceIdx int, out *bytes.
 			delta["content"] = tail
 		}
 	}
-	prefix := strconv.Itoa(choiceIdx) + ":"
-	var toolKeys []string
-	for k := range s.openAITool {
-		if strings.HasPrefix(k, prefix) {
-			toolKeys = append(toolKeys, k)
+	if len(s.openAITool) > 0 {
+		prefix := strconv.Itoa(choiceIdx) + ":"
+		var toolKeys []string
+		for k := range s.openAITool {
+			if strings.HasPrefix(k, prefix) {
+				toolKeys = append(toolKeys, k)
+			}
 		}
-	}
-	sort.Strings(toolKeys)
-	var toolDeltas []map[string]any
-	for _, k := range toolKeys {
-		if tail := s.openAITool[k].FlushString(); tail != "" {
-			tIdx, _ := strconv.Atoi(strings.TrimPrefix(k, prefix))
-			toolDeltas = append(toolDeltas, map[string]any{
-				"index":    tIdx,
-				"function": map[string]any{"arguments": tail},
-			})
+		sort.Strings(toolKeys)
+		var toolDeltas []map[string]any
+		for _, k := range toolKeys {
+			if tail := s.openAITool[k].FlushString(); tail != "" {
+				tIdx, _ := strconv.Atoi(strings.TrimPrefix(k, prefix))
+				toolDeltas = append(toolDeltas, map[string]any{
+					"index":    tIdx,
+					"function": map[string]any{"arguments": tail},
+				})
+			}
 		}
-	}
-	if len(toolDeltas) > 0 {
-		delta["tool_calls"] = toolDeltas
+		if len(toolDeltas) > 0 {
+			delta["tool_calls"] = toolDeltas
+		}
 	}
 	if len(delta) == 0 {
 		return
@@ -420,7 +920,7 @@ func (s *ssePassthroughPIIRestorer) flushOpenAIChoice(choiceIdx int, out *bytes.
 		"model":   s.openAILast.model,
 		"choices": []map[string]any{{"index": choiceIdx, "delta": delta, "finish_reason": nil}},
 	}
-	if enc, err := marshalJSONNoEscape(frame); err == nil {
+	if enc, err := marshalJSONNoEscapeHint(frame, 192); err == nil {
 		out.WriteString("data: ")
 		out.Write(enc)
 		out.WriteString("\n\n")
@@ -444,6 +944,7 @@ func (s *ssePassthroughPIIRestorer) processAnthropicFrame(raw []byte, out *bytes
 			blkIdx = int(n)
 		}
 	}
+	changed := false
 	switch evType {
 	case "content_block_delta":
 		if delta, ok := obj["delta"].(map[string]any); ok {
@@ -451,30 +952,48 @@ func (s *ssePassthroughPIIRestorer) processAnthropicFrame(raw []byte, out *bytes
 			switch dType {
 			case "text_delta":
 				if txt, ok := delta["text"].(string); ok && txt != "" {
+					if s.anthroText == nil {
+						s.anthroText = make(map[int]*streamingPIIRestorer, 1)
+					}
 					r := s.anthroText[blkIdx]
 					if r == nil {
 						r = newStreamingPIIRestorer(s.restoreMap)
 						s.anthroText[blkIdx] = r
 					}
-					delta["text"] = r.WriteString(txt)
+					if next := r.WriteString(txt); next != txt {
+						delta["text"] = next
+						changed = true
+					}
 				}
 			case "thinking_delta":
 				if think, ok := delta["thinking"].(string); ok && think != "" {
+					if s.anthroThink == nil {
+						s.anthroThink = make(map[int]*streamingPIIRestorer, 1)
+					}
 					r := s.anthroThink[blkIdx]
 					if r == nil {
 						r = newStreamingPIIRestorer(s.restoreMap)
 						s.anthroThink[blkIdx] = r
 					}
-					delta["thinking"] = r.WriteString(think)
+					if next := r.WriteString(think); next != think {
+						delta["thinking"] = next
+						changed = true
+					}
 				}
 			case "input_json_delta":
 				if pj, ok := delta["partial_json"].(string); ok && pj != "" {
+					if s.anthroTool == nil {
+						s.anthroTool = make(map[int]*streamingPIIRestorer, 1)
+					}
 					r := s.anthroTool[blkIdx]
 					if r == nil {
-						r = newStreamingPIIRestorer(s.jsonRestoreMap)
+						r = newStreamingPIIRestorer(s.getJSONRestoreMap())
 						s.anthroTool[blkIdx] = r
 					}
-					delta["partial_json"] = r.WriteString(pj)
+					if next := r.WriteString(pj); next != pj {
+						delta["partial_json"] = next
+						changed = true
+					}
 				}
 			}
 		}
@@ -483,13 +1002,17 @@ func (s *ssePassthroughPIIRestorer) processAnthropicFrame(raw []byte, out *bytes
 	case "message_delta", "message_stop":
 		s.flushAllAnthropic(out)
 	default:
-		if restored, changed := restoreJSONValue(obj, s.restoreMap); changed {
+		if restored, ok := restoreJSONValueWithPlan(obj, s.getRestorePlan()); ok {
 			if m, ok := restored.(map[string]any); ok {
 				obj = m
+				changed = true
 			}
 		}
 	}
-	enc, err := marshalJSONNoEscape(obj)
+	if !changed {
+		return raw
+	}
+	enc, err := marshalJSONNoEscapeHint(obj, len(raw)+64)
 	if err != nil {
 		return raw
 	}
@@ -503,7 +1026,7 @@ func (s *ssePassthroughPIIRestorer) flushAnthropicBlock(blkIdx int, out *bytes.B
 			"index": blkIdx,
 			"delta": delta,
 		}
-		if enc, err := marshalJSONNoEscape(frame); err == nil {
+		if enc, err := marshalJSONNoEscapeHint(frame, 160); err == nil {
 			out.WriteString("event: content_block_delta\ndata: ")
 			out.Write(enc)
 			out.WriteString("\n\n")
@@ -527,7 +1050,10 @@ func (s *ssePassthroughPIIRestorer) flushAnthropicBlock(blkIdx int, out *bytes.B
 }
 
 func (s *ssePassthroughPIIRestorer) flushAllAnthropic(out *bytes.Buffer) {
-	seen := make(map[int]struct{})
+	if len(s.anthroThink) == 0 && len(s.anthroText) == 0 && len(s.anthroTool) == 0 {
+		return
+	}
+	seen := make(map[int]struct{}, len(s.anthroThink)+len(s.anthroText)+len(s.anthroTool))
 	for k := range s.anthroThink {
 		seen[k] = struct{}{}
 	}
@@ -537,7 +1063,7 @@ func (s *ssePassthroughPIIRestorer) flushAllAnthropic(out *bytes.Buffer) {
 	for k := range s.anthroTool {
 		seen[k] = struct{}{}
 	}
-	var idxs []int
+	idxs := make([]int, 0, len(seen))
 	for k := range seen {
 		idxs = append(idxs, k)
 	}
@@ -558,46 +1084,64 @@ func (s *ssePassthroughPIIRestorer) processResponsesFrame(raw []byte, out *bytes
 	if evType == "" {
 		evType = s.pendingEvent
 	}
+	changed := false
 	switch evType {
 	case "response.output_text.delta":
 		if delta, ok := obj["delta"].(string); ok && delta != "" {
 			if s.respText == nil {
 				s.respText = newStreamingPIIRestorer(s.restoreMap)
 			}
-			obj["delta"] = s.respText.WriteString(delta)
+			if next := s.respText.WriteString(delta); next != delta {
+				obj["delta"] = next
+				changed = true
+			}
 		}
 	case "response.reasoning_text.delta", "response.reasoning_summary_text.delta":
 		if delta, ok := obj["delta"].(string); ok && delta != "" {
 			if s.respThink == nil {
 				s.respThink = newStreamingPIIRestorer(s.restoreMap)
 			}
-			obj["delta"] = s.respThink.WriteString(delta)
+			if next := s.respThink.WriteString(delta); next != delta {
+				obj["delta"] = next
+				changed = true
+			}
 		}
 	case "response.function_call_arguments.delta":
 		if delta, ok := obj["delta"].(string); ok && delta != "" {
+			if s.respTool == nil {
+				s.respTool = make(map[string]*streamingPIIRestorer, 1)
+			}
 			itemID, _ := obj["item_id"].(string)
 			r := s.respTool[itemID]
 			if r == nil {
-				r = newStreamingPIIRestorer(s.jsonRestoreMap)
+				r = newStreamingPIIRestorer(s.getJSONRestoreMap())
 				s.respTool[itemID] = r
 			}
-			obj["delta"] = r.WriteString(delta)
+			if next := r.WriteString(delta); next != delta {
+				obj["delta"] = next
+				changed = true
+			}
 		}
 	case "response.output_text.done", "response.function_call_arguments.done", "response.completed", "response.incomplete":
 		s.flushResponses(out)
-		if restored, changed := restoreJSONValue(obj, s.restoreMap); changed {
+		if restored, ok := restoreJSONValueWithPlan(obj, s.getRestorePlan()); ok {
 			if m, ok := restored.(map[string]any); ok {
 				obj = m
+				changed = true
 			}
 		}
 	default:
-		if restored, changed := restoreJSONValue(obj, s.restoreMap); changed {
+		if restored, ok := restoreJSONValueWithPlan(obj, s.getRestorePlan()); ok {
 			if m, ok := restored.(map[string]any); ok {
 				obj = m
+				changed = true
 			}
 		}
 	}
-	enc, err := marshalJSONNoEscape(obj)
+	if !changed {
+		return raw
+	}
+	enc, err := marshalJSONNoEscapeHint(obj, len(raw)+64)
 	if err != nil {
 		return raw
 	}
@@ -607,7 +1151,7 @@ func (s *ssePassthroughPIIRestorer) processResponsesFrame(raw []byte, out *bytes
 func (s *ssePassthroughPIIRestorer) flushResponses(out *bytes.Buffer) {
 	if s.respThink != nil {
 		if tail := s.respThink.FlushString(); tail != "" {
-			if enc, err := marshalJSONNoEscape(map[string]any{"type": "response.reasoning_text.delta", "delta": tail}); err == nil {
+			if enc, err := marshalJSONNoEscapeHint(map[string]any{"type": "response.reasoning_text.delta", "delta": tail}, 128); err == nil {
 				out.WriteString("event: response.reasoning_text.delta\ndata: ")
 				out.Write(enc)
 				out.WriteString("\n\n")
@@ -616,28 +1160,30 @@ func (s *ssePassthroughPIIRestorer) flushResponses(out *bytes.Buffer) {
 	}
 	if s.respText != nil {
 		if tail := s.respText.FlushString(); tail != "" {
-			if enc, err := marshalJSONNoEscape(map[string]any{"type": "response.output_text.delta", "delta": tail}); err == nil {
+			if enc, err := marshalJSONNoEscapeHint(map[string]any{"type": "response.output_text.delta", "delta": tail}, 128); err == nil {
 				out.WriteString("event: response.output_text.delta\ndata: ")
 				out.Write(enc)
 				out.WriteString("\n\n")
 			}
 		}
 	}
-	var keys []string
-	for k := range s.respTool {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, itemID := range keys {
-		if tail := s.respTool[itemID].FlushString(); tail != "" {
-			frame := map[string]any{"type": "response.function_call_arguments.delta", "delta": tail}
-			if itemID != "" {
-				frame["item_id"] = itemID
-			}
-			if enc, err := marshalJSONNoEscape(frame); err == nil {
-				out.WriteString("event: response.function_call_arguments.delta\ndata: ")
-				out.Write(enc)
-				out.WriteString("\n\n")
+	if len(s.respTool) > 0 {
+		keys := make([]string, 0, len(s.respTool))
+		for k := range s.respTool {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, itemID := range keys {
+			if tail := s.respTool[itemID].FlushString(); tail != "" {
+				frame := map[string]any{"type": "response.function_call_arguments.delta", "delta": tail}
+				if itemID != "" {
+					frame["item_id"] = itemID
+				}
+				if enc, err := marshalJSONNoEscapeHint(frame, 160); err == nil {
+					out.WriteString("event: response.function_call_arguments.delta\ndata: ")
+					out.Write(enc)
+					out.WriteString("\n\n")
+				}
 			}
 		}
 	}
@@ -655,6 +1201,7 @@ func (s *ssePassthroughPIIRestorer) processGeminiFrame(raw []byte, out *bytes.Bu
 		return restoreRedactedJSON(raw, s.restoreMap)
 	}
 	hasFinish := false
+	changed := false
 	for _, cRaw := range cands {
 		cand, ok := cRaw.(map[string]any)
 		if !ok {
@@ -677,8 +1224,9 @@ func (s *ssePassthroughPIIRestorer) processGeminiFrame(raw []byte, out *bytes.Bu
 				continue
 			}
 			if fc, ok := part["functionCall"].(map[string]any); ok {
-				if restored, changed := restoreJSONValue(fc, s.restoreMap); changed {
+				if restored, ok := restoreJSONValueWithPlan(fc, s.getRestorePlan()); ok {
 					part["functionCall"] = restored
+					changed = true
 				}
 				continue
 			}
@@ -690,19 +1238,28 @@ func (s *ssePassthroughPIIRestorer) processGeminiFrame(raw []byte, out *bytes.Bu
 				if s.geminiThink == nil {
 					s.geminiThink = newStreamingPIIRestorer(s.restoreMap)
 				}
-				part["text"] = s.geminiThink.WriteString(txt)
+				if next := s.geminiThink.WriteString(txt); next != txt {
+					part["text"] = next
+					changed = true
+				}
 			} else {
 				if s.geminiText == nil {
 					s.geminiText = newStreamingPIIRestorer(s.restoreMap)
 				}
-				part["text"] = s.geminiText.WriteString(txt)
+				if next := s.geminiText.WriteString(txt); next != txt {
+					part["text"] = next
+					changed = true
+				}
 			}
 		}
 	}
 	if hasFinish {
 		s.flushGemini(out)
 	}
-	enc, err := marshalJSONNoEscape(obj)
+	if !changed {
+		return raw
+	}
+	enc, err := marshalJSONNoEscapeHint(obj, len(raw)+64)
 	if err != nil {
 		return raw
 	}
@@ -729,7 +1286,7 @@ func (s *ssePassthroughPIIRestorer) flushGemini(out *bytes.Buffer) {
 			{"content": map[string]any{"role": "model", "parts": parts}},
 		},
 	}
-	if enc, err := marshalJSONNoEscape(frame); err == nil {
+	if enc, err := marshalJSONNoEscapeHint(frame, 192); err == nil {
 		out.WriteString("data: ")
 		out.Write(enc)
 		out.WriteString("\n\n")
@@ -739,7 +1296,10 @@ func (s *ssePassthroughPIIRestorer) flushGemini(out *bytes.Buffer) {
 func (s *ssePassthroughPIIRestorer) flushAllPending(out *bytes.Buffer) {
 	switch s.protocol {
 	case ProtocolOpenAI:
-		seen := make(map[int]struct{})
+		if len(s.openAIText) == 0 && len(s.openAIThink) == 0 && len(s.openAITool) == 0 {
+			return
+		}
+		seen := make(map[int]struct{}, len(s.openAIText)+len(s.openAIThink)+len(s.openAITool))
 		for k := range s.openAIText {
 			seen[k] = struct{}{}
 		}
@@ -753,7 +1313,7 @@ func (s *ssePassthroughPIIRestorer) flushAllPending(out *bytes.Buffer) {
 				}
 			}
 		}
-		var idxs []int
+		idxs := make([]int, 0, len(seen))
 		for k := range seen {
 			idxs = append(idxs, k)
 		}
