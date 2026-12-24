@@ -1,59 +1,38 @@
-import {
-  Activity,
-  Code2,
-  ExternalLink,
-  Hammer,
-  Maximize2,
-  Minimize2,
-  Radio,
-  RefreshCw,
-  Rocket,
-  ShieldCheck,
-  Terminal,
-  WrapText,
-} from "lucide-react";
 import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, isAbortError } from "@/api";
-import { ToneAlert } from "@/components/ui/alert";
-import { ToneBadge, type ToneBadgeTone } from "@/components/ui/badge";
+import { DevStudioL2Pane } from "@/components/dev-studio/DevStudioL2Pane";
+import { DevStudioL3Pane } from "@/components/dev-studio/DevStudioL3Pane";
+import {
+  buildL2StarterSource,
+  buildSandboxPreviewUrl,
+  detectBuiltL2Release,
+  type EditorFileTab,
+  L2_FILE_TAB_OPTIONS,
+  l2DraftStorageKey,
+  type L2SourceFiles,
+  type L2StarterKind,
+  mergeDeployLogs,
+  nextPatchSemver,
+  parseDeployLogEventPayload,
+  resolveInitialAppVersion,
+  resolveInitialL2SourceFromData,
+  type RichDevAppItem,
+  type RichDevAppRelease,
+  type WorkbenchMode,
+} from "@/components/dev-studio/devstudio-l2l3-helpers";
+import { ToneBadge } from "@/components/ui/badge";
 import { ToneBreadcrumb, type ToneBreadcrumbItem } from "@/components/ui/breadcrumb";
-import { ToneButton } from "@/components/ui/button";
-import { ToneCopyButton } from "@/components/ui/copy-button";
-import { ToneDescriptions } from "@/components/ui/descriptions";
-import { ToneEmptyState } from "@/components/ui/empty-state";
-import { ToneField } from "@/components/ui/field";
-import { TONE_ICON_STROKE } from "@/components/ui/icons";
-import { ToneInput } from "@/components/ui/input";
-import { ToneScrollArea } from "@/components/ui/scroll-area";
-import { ToneSeparator } from "@/components/ui/separator";
 import { ToneSheet } from "@/components/ui/sheet";
 import { type ToneTabItem, ToneTabs } from "@/components/ui/tabs";
-import { ToneTextarea } from "@/components/ui/textarea";
 import { toneToast } from "@/components/ui/toaster";
-import { ToneToggle } from "@/components/ui/toggle";
-import {
-  ToneToolbar,
-  ToneToolbarButton,
-  ToneToolbarLink,
-  ToneToolbarSeparator,
-} from "@/components/ui/toolbar";
 import { ToneTransitionPanel } from "@/components/ui/transition-panel";
-import { useOpsT } from "@/lib/api-ops";
 import { apiWorkflowsStudio, type ProbeL3HealthResult } from "@/lib/api-workflows-studio";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
-import { toneCn } from "@/lib/tone-cn";
-import type {
-  DeployLogEntry,
-  DevAppItem,
-  DevAppRelease,
-  L2BuildResult,
-  L3DeployResult,
-} from "@/types";
+import type { DeployLogEntry, DevAppItem, L2BuildResult, L3DeployResult } from "@/types";
 
-export type WorkbenchMode = "l2" | "l3";
-type EditorFileTab = "html" | "js" | "css";
+export type { WorkbenchMode };
 
 export interface DevStudioL2L3DrawerProps {
   app: DevAppItem | null;
@@ -61,149 +40,6 @@ export interface DevStudioL2L3DrawerProps {
   externalSyncTick?: number;
   onClose: () => void;
   onAppMutated: (appId: string, patch: Partial<DevAppItem>) => void;
-}
-
-interface L2SourceFiles {
-  entryHtml: string;
-  scriptJs: string;
-  stylesCss: string;
-}
-
-interface RichDevAppRelease extends DevAppRelease {
-  artifact_payload?: Record<string, unknown>;
-}
-
-interface RichDevAppItem extends DevAppItem {
-  active_release_version?: string;
-  releases?: RichDevAppRelease[];
-}
-
-function defaultL2Source(appName: string, locale: string): L2SourceFiles {
-  const safeTitle = appName.replace(/[<>&"]/g, "");
-  if (locale === "zh") {
-    return {
-      entryHtml: `<main class="app">
-  <header class="app-header">
-    <h1 id="title">${safeTitle || "FDBase L2 微应用"}</h1>
-    <span class="badge">隔离沙箱</span>
-  </header>
-  <p class="desc">独立静态微应用，运行于严格 CSP 与 iframe 沙箱环境中。</p>
-  <button id="action-btn" type="button">触发测试：0</button>
-</main>`,
-      scriptJs: `let count = 0;
-const btn = document.getElementById("action-btn");
-if (btn) {
-  btn.addEventListener("click", () => {
-    count += 1;
-    btn.textContent = "触发测试：" + count;
-  });
-}`,
-      stylesCss: `body {
-  margin: 0;
-  padding: 20px;
-  font-family: system-ui, -apple-system, sans-serif;
-  background: #fafaf9;
-  color: #1c1917;
-}
-.app {
-  max-width: 520px;
-  margin: 0 auto;
-  padding: 20px;
-  border-radius: 12px;
-  border: 1px solid #e7e5e4;
-  background: #ffffff;
-}
-.app-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-.badge {
-  font-size: 12px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: #f5f5f4;
-  border: 1px solid #d6d3d1;
-}
-.desc {
-  font-size: 14px;
-  color: #57534e;
-}
-button {
-  padding: 8px 14px;
-  border-radius: 8px;
-  border: 1px solid #1c1917;
-  background: #1c1917;
-  color: #ffffff;
-  font-size: 14px;
-  cursor: pointer;
-}`,
-    };
-  }
-  return {
-    entryHtml: `<main class="app">
-  <header class="app-header">
-    <h1 id="title">${safeTitle || "FDBase L2 Microapp"}</h1>
-    <span class="badge">Sandboxed</span>
-  </header>
-  <p class="desc">Self-contained microapp served with strict CSP & iframe sandbox.</p>
-  <button id="action-btn" type="button">Run action: 0</button>
-</main>`,
-    scriptJs: `let count = 0;
-const btn = document.getElementById("action-btn");
-if (btn) {
-  btn.addEventListener("click", () => {
-    count += 1;
-    btn.textContent = "Run action: " + count;
-  });
-}`,
-    stylesCss: `body {
-  margin: 0;
-  padding: 20px;
-  font-family: system-ui, -apple-system, sans-serif;
-  background: #fafaf9;
-  color: #1c1917;
-}
-.app {
-  max-width: 520px;
-  margin: 0 auto;
-  padding: 20px;
-  border-radius: 12px;
-  border: 1px solid #e7e5e4;
-  background: #ffffff;
-}
-.app-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-.badge {
-  font-size: 12px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: #f5f5f4;
-  border: 1px solid #d6d3d1;
-}
-.desc {
-  font-size: 14px;
-  color: #57534e;
-}
-button {
-  padding: 8px 14px;
-  border-radius: 8px;
-  border: 1px solid #1c1917;
-  background: #1c1917;
-  color: #ffffff;
-  font-size: 14px;
-  cursor: pointer;
-}`,
-  };
-}
-
-function l2DraftStorageKey(appId: string): string {
-  return `fdbase:devstudio:l2-draft:${appId}`;
 }
 
 function readLocalL2Draft(appId: string): L2SourceFiles | null {
@@ -232,125 +68,6 @@ function writeLocalL2Draft(appId: string, source: L2SourceFiles): void {
   } catch {
     // Ignore storage quota errors
   }
-}
-
-function extractSourceObject(raw: unknown): L2SourceFiles | null {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const obj = raw as Record<string, unknown>;
-  const html =
-    typeof obj.entry_html === "string"
-      ? obj.entry_html
-      : typeof obj.entryHtml === "string"
-        ? obj.entryHtml
-        : null;
-  if (html === null) return null;
-  return {
-    entryHtml: html,
-    scriptJs:
-      typeof obj.script_js === "string"
-        ? obj.script_js
-        : typeof obj.scriptJs === "string"
-          ? obj.scriptJs
-          : "",
-    stylesCss:
-      typeof obj.styles_css === "string"
-        ? obj.styles_css
-        : typeof obj.stylesCss === "string"
-          ? obj.stylesCss
-          : "",
-  };
-}
-
-function detectBuiltL2Release(app: DevAppItem): {
-  built: boolean;
-  activeRelease: RichDevAppRelease | null;
-} {
-  const rich = app as RichDevAppItem;
-  const releases = Array.isArray(rich.releases) ? rich.releases : [];
-  if (releases.length === 0) return { built: false, activeRelease: null };
-  const activeVer = (rich.active_release_version || "").trim();
-  const activeRelease =
-    (activeVer ? releases.find((r) => r.version === activeVer) : undefined) ??
-    releases[releases.length - 1] ??
-    null;
-  if (!activeRelease) return { built: false, activeRelease: null };
-  const payload = activeRelease.artifact_payload;
-  if (payload && typeof payload === "object") {
-    const isL2 =
-      payload.kind === "l2_static_microapp" ||
-      (typeof payload.entry_url === "string" && payload.entry_url.length > 0);
-    return { built: isL2, activeRelease };
-  }
-  return {
-    built: app.kind === "static_microapp" && Boolean(activeVer || releases.length > 0),
-    activeRelease,
-  };
-}
-
-function resolveInitialL2Source(
-  app: DevAppItem,
-  activeRelease: RichDevAppRelease | null,
-  locale: string,
-): { source: L2SourceFiles; hydratedFromPersisted: boolean } {
-  // 1. Prefer persisted release source snapshot from backend
-  const releaseSource = extractSourceObject(activeRelease?.artifact_payload?.source);
-  if (releaseSource) {
-    return { source: releaseSource, hydratedFromPersisted: true };
-  }
-  // 2. Fallback to manifest_json embedded source if present
-  const manifestSource =
-    extractSourceObject(app.manifest_json?.l2_source) ??
-    extractSourceObject(app.manifest_json?.source);
-  if (manifestSource) {
-    return { source: manifestSource, hydratedFromPersisted: true };
-  }
-  // 3. Fallback to saved local draft for this app
-  const localDraft = readLocalL2Draft(app.id);
-  if (localDraft) {
-    return { source: localDraft, hydratedFromPersisted: true };
-  }
-  return { source: defaultL2Source(app.name, locale), hydratedFromPersisted: false };
-}
-
-const FILE_TAB_OPTIONS: ReadonlyArray<ToneTabItem<EditorFileTab>> = [
-  { value: "html", label: "index.html" },
-  { value: "js", label: "app.js" },
-  { value: "css", label: "styles.css" },
-];
-
-function nextPatchSemver(current?: string): string {
-  const clean = (current || "v1.0.0").trim();
-  const match = clean.match(/^v?(\d+)\.(\d+)\.(\d+)$/);
-  if (!match) return "v1.0.1";
-  const prefix = clean.startsWith("v") ? "v" : "";
-  return `${prefix}${match[1]}.${match[2]}.${Number(match[3]) + 1}`;
-}
-
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
-
-function logLevelTone(level: string): ToneBadgeTone {
-  const lower = level.toLowerCase();
-  if (lower === "error" || lower === "fatal") return "destructive";
-  if (lower === "warn" || lower === "warning") return "warning";
-  return "neutral";
-}
-
-function mergeLogs(existing: DeployLogEntry[], incoming: DeployLogEntry[]): DeployLogEntry[] {
-  const byKey = new Map<string, DeployLogEntry>();
-  for (const item of existing) {
-    byKey.set(`${item.seq}:${item.timestamp}:${item.message}`, item);
-  }
-  for (const item of incoming) {
-    byKey.set(`${item.seq}:${item.timestamp}:${item.message}`, item);
-  }
-  return Array.from(byKey.values())
-    .sort((a, b) => a.seq - b.seq)
-    .slice(-200);
 }
 
 export function DevStudioL2L3Drawer({
@@ -393,23 +110,22 @@ function DevStudioL2L3WorkbenchBody({
   onAppMutated: (appId: string, patch: Partial<DevAppItem>) => void;
 }) {
   const { toneLocale, t } = useI18n();
-  const tOps = useOpsT();
   const appId = app.id;
   const appSlug = app.slug;
   const builtInfo = useMemo(() => detectBuiltL2Release(app), [app]);
-  const hasAnyRelease = (app.releases?.length ?? 0) > 0;
-  const plannedInitialVer =
-    typeof app.manifest_json?.initial_version === "string" &&
-    app.manifest_json.initial_version.trim()
-      ? app.manifest_json.initial_version.trim()
-      : "";
-  const appVersion = hasAnyRelease
-    ? app.current_version || app.version || "v1.0.0"
-    : plannedInitialVer || "v1.0.0";
-  const initialNextVer = hasAnyRelease ? nextPatchSemver(appVersion) : appVersion;
+  const { hasAnyRelease, appVersion, initialNextVer } = useMemo(
+    () => resolveInitialAppVersion(app),
+    [app],
+  );
 
   const initialSourceBundle = useMemo(
-    () => resolveInitialL2Source(app, builtInfo.activeRelease, toneLocale),
+    () =>
+      resolveInitialL2SourceFromData({
+        app,
+        activeRelease: builtInfo.activeRelease,
+        localDraft: readLocalL2Draft(app.id),
+        locale: toneLocale,
+      }),
     // Initialize once per mounted workbench body (keyed by app.id + initialMode)
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
@@ -495,80 +211,13 @@ function DevStudioL2L3WorkbenchBody({
     }
   }
 
-  function applyL2Starter(kind: "dashboard" | "form" | "widget") {
+  function applyL2Starter(kind: L2StarterKind) {
     userEditedSourceRef.current = true;
-    const safeTitle = (app.name || app.slug).replace(/[<>&"]/g, "");
-    if (kind === "dashboard") {
-      setEntryHtml(`<main class="dash">
-  <header><h1>${safeTitle}</h1><span class="pill">Live Metrics</span></header>
-  <section class="kpis">
-    <div class="kpi"><small>Active Tasks</small><strong id="kpi-1">24</strong></div>
-    <div class="kpi"><small>Completion Rate</small><strong id="kpi-2">92.4%</strong></div>
-    <div class="kpi"><small>SLA Latency</small><strong id="kpi-3">140ms</strong></div>
-  </section>
-  <button id="refresh-btn" type="button">Refresh Sample</button>
-</main>`);
-      setScriptJs(`const btn = document.getElementById("refresh-btn");
-if (btn) {
-  btn.addEventListener("click", () => {
-    const el = document.getElementById("kpi-1");
-    if (el) el.textContent = String(20 + Math.floor(Math.random() * 15));
-  });
-}`);
-      setStylesCss(`body{margin:0;padding:20px;font-family:system-ui,sans-serif;background:#fafaf9;color:#111827}
-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}
-.pill{font-size:12px;padding:3px 8px;border-radius:999px;background:#e0f2fe;color:#0369a1}
-.kpis{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:16px}
-.kpi{background:#fff;border:1px solid #e5e7eb;border-radius:10px;padding:12px}
-.kpi small{display:block;color:#6b7280;font-size:12px}
-.kpi strong{font-size:22px;font-variant-numeric:tabular-nums}
-button{padding:8px 14px;border-radius:8px;border:1px solid #111827;background:#111827;color:#fff;cursor:pointer}`);
-    } else if (kind === "form") {
-      setEntryHtml(`<main class="form-wrap">
-  <h1>${safeTitle}</h1>
-  <form id="intake-form">
-    <label>Title <input name="title" required placeholder="Request title" /></label>
-    <label>Priority <select name="priority"><option>normal</option><option>high</option></select></label>
-    <button type="submit">Submit Entry</button>
-  </form>
-  <pre id="out"></pre>
-</main>`);
-      setScriptJs(`const form = document.getElementById("intake-form");
-const out = document.getElementById("out");
-if (form && out) {
-  form.addEventListener("submit", (e) => {
-    e.preventDefault();
-    const data = Object.fromEntries(new FormData(form).entries());
-    out.textContent = JSON.stringify({ submitted_at: new Date().toISOString(), ...data }, null, 2);
-  });
-}`);
-      setStylesCss(`body{margin:0;padding:20px;font-family:system-ui,sans-serif;background:#fafaf9}
-form{display:grid;gap:12px;max-width:420px}
-label{display:grid;gap:4px;font-size:13px;font-weight:500}
-input,select{padding:8px;border:1px solid #d1d5db;border-radius:8px}
-button{padding:9px 14px;border:none;border-radius:8px;background:#111827;color:#fff;cursor:pointer}`);
-    } else {
-      setEntryHtml(`<main class="widget">
-  <h1>${safeTitle}</h1>
-  <p>Zero-dependency interactive AI companion widget inside CSP sandbox.</p>
-  <textarea id="prompt" rows="3" placeholder="Enter note to analyze..."></textarea>
-  <button id="run" type="button">Analyze Text</button>
-  <div id="result" class="card"></div>
-</main>`);
-      setScriptJs(`const btn = document.getElementById("run");
-if (btn) {
-  btn.addEventListener("click", () => {
-    const txt = (document.getElementById("prompt")?.value || "").trim();
-    const words = txt ? txt.split(/\\s+/).length : 0;
-    const res = document.getElementById("result");
-    if (res) res.textContent = "Characters: " + txt.length + " | Words: " + words;
-  });
-}`);
-      setStylesCss(`body{margin:0;padding:20px;font-family:system-ui,sans-serif;background:#fafaf9}
-textarea{width:100%;padding:10px;border:1px solid #d1d5db;border-radius:8px;box-sizing:border-box}
-button{margin-top:8px;padding:8px 14px;border:none;border-radius:8px;background:#111827;color:#fff;cursor:pointer}
-.card{margin-top:12px;padding:12px;background:#fff;border:1px solid #e5e7eb;border-radius:8px;font-size:13px}`);
-    }
+    const starter = buildL2StarterSource(kind, app.name || app.slug);
+    setEntryHtml(starter.entryHtml);
+    setScriptJs(starter.scriptJs);
+    setStylesCss(starter.stylesCss);
+    writeLocalL2Draft(app.id, starter);
     toneToast.success(toneLocale === "zh" ? "已加载 L2 样板模板" : "Loaded L2 starter template");
   }
 
@@ -597,7 +246,7 @@ button{margin-top:8px;padding:8px 14px;border:none;border-radius:8px;background:
       .getAppLogs(appId, { signal: controller.signal })
       .then((items) => {
         if (!active) return;
-        setLogs((prev) => mergeLogs(prev, items));
+        setLogs((prev) => mergeDeployLogs(prev, items));
         setLogError(null);
       })
       .catch((err: unknown) => {
@@ -626,28 +275,9 @@ button{margin-top:8px;padding:8px 14px;border:none;border-radius:8px;background:
     let currentEs: EventSource | null = null;
 
     const handleLogPayload = (rawData: string) => {
-      if (!rawData) return;
-      try {
-        const parsed = JSON.parse(rawData) as Partial<DeployLogEntry> & {
-          items?: DeployLogEntry[];
-        };
-        if (Array.isArray(parsed.items)) {
-          setLogs((prev) => mergeLogs(prev, parsed.items!));
-          return;
-        }
-        if (typeof parsed.message === "string") {
-          const entry: DeployLogEntry = {
-            seq: typeof parsed.seq === "number" ? parsed.seq : Date.now(),
-            app_id: parsed.app_id || appId,
-            level: parsed.level || "info",
-            stage: parsed.stage,
-            message: parsed.message,
-            timestamp: parsed.timestamp || new Date().toISOString(),
-          };
-          setLogs((prev) => mergeLogs(prev, [entry]));
-        }
-      } catch {
-        // Ignore keepalive / non-JSON lines
+      const entries = parseDeployLogEventPayload(rawData, appId);
+      if (entries && entries.length > 0) {
+        setLogs((prev) => mergeDeployLogs(prev, entries));
       }
     };
 
@@ -822,9 +452,7 @@ button{margin-top:8px;padding:8px 14px;border:none;border-radius:8px;background:
   }
 
   const sandboxBaseUrl = l2Result?.entry_url || (appSlug ? api.getAppSandboxUrl(appSlug) : "");
-  const sandboxPreviewUrl = sandboxBaseUrl
-    ? `${sandboxBaseUrl}${sandboxBaseUrl.includes("?") ? "&" : "?"}_v=${previewTick}`
-    : "";
+  const sandboxPreviewUrl = buildSandboxPreviewUrl(sandboxBaseUrl, previewTick);
   const showPreviewFrame = Boolean(sandboxBaseUrl && (l2Result !== null || builtInfo.built));
 
   const activeFileValue =
@@ -843,7 +471,7 @@ button{margin-top:8px;padding:8px 14px;border:none;border-radius:8px;background:
   };
 
   const activeFileLabel =
-    FILE_TAB_OPTIONS.find((item) => item.value === activeFile)?.label ?? activeFile;
+    L2_FILE_TAB_OPTIONS.find((item) => item.value === activeFile)?.label ?? activeFile;
   const activeLangLabel =
     activeFile === "html" ? "HTML" : activeFile === "js" ? "JavaScript" : "CSS";
   const activeLineCount = activeFileValue ? activeFileValue.split("\n").length : 0;
@@ -903,555 +531,72 @@ button{margin-top:8px;padding:8px 14px;border:none;border-radius:8px;background:
       </div>
 
       <ToneTransitionPanel activeKey={mode} direction={mode === "l3" ? 1 : -1}>
-        {/* MODE 1: L2 Single Tabbed Code Editor & Sandboxed Preview */}
         {mode === "l2" && (
-          <div className="space-y-4">
-            {l2Error && (
-              <ToneAlert
-                tone="destructive"
-                title={toneLocale === "zh" ? "L2 构建失败" : "L2 Build Failed"}
-                dismissible
-                onDismiss={() => setL2Error(null)}
-                action={
-                  <ToneButton variant="secondary" size="xs" onClick={() => void handleBuildL2()}>
-                    {t("common.retry")}
-                  </ToneButton>
-                }
-              >
-                {l2Error}
-              </ToneAlert>
-            )}
-
-            <div className="grid gap-3 sm:grid-cols-2">
-              <ToneField controlId="l2-build-version" label={t("devStudio.l2.version")}>
-                <ToneInput
-                  id="l2-build-version"
-                  size="sm"
-                  value={l2Version}
-                  onChange={(e) => setL2Version(e.target.value)}
-                  onKeyDown={handleL2InputKeyDown}
-                  placeholder="v1.0.1"
-                  className="font-mono"
-                />
-              </ToneField>
-              <ToneField
-                controlId="l2-build-notes"
-                label={t("devStudio.l2.notes")}
-                optionalLabel={t("common.optional")}
-              >
-                <ToneInput
-                  id="l2-build-notes"
-                  size="sm"
-                  value={l2Notes}
-                  onChange={(e) => setL2Notes(e.target.value)}
-                  onKeyDown={handleL2InputKeyDown}
-                  placeholder={t("devStudio.l2.notesPlaceholder")}
-                />
-              </ToneField>
-            </div>
-
-            {/* L2 Quick Starter Templates */}
-            <div className="flex flex-wrap items-center gap-1.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2 text-xs">
-              <span className="font-medium text-[var(--tone-ink-secondary)]">
-                {toneLocale === "zh" ? "快速起手模板：" : "Starter Templates:"}
-              </span>
-              <ToneButton variant="ghost" size="xs" onClick={() => applyL2Starter("dashboard")}>
-                {toneLocale === "zh" ? "数据看板" : "Dashboard"}
-              </ToneButton>
-              <ToneButton variant="ghost" size="xs" onClick={() => applyL2Starter("form")}>
-                {toneLocale === "zh" ? "表单收集器" : "Form Collector"}
-              </ToneButton>
-              <ToneButton variant="ghost" size="xs" onClick={() => applyL2Starter("widget")}>
-                {toneLocale === "zh" ? "AI 伴随微件" : "AI Widget"}
-              </ToneButton>
-            </div>
-
-            {/* Single Tabbed Code Editor */}
-            <div className="min-w-0 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="tone-no-scrollbar min-w-0 max-w-full overflow-x-auto">
-                  <ToneTabs
-                    size="sm"
-                    items={FILE_TAB_OPTIONS}
-                    value={activeFile}
-                    onChange={setActiveFile}
-                    aria-label={t("devStudio.l2.htmlLabel")}
-                    locale={toneLocale}
-                    rootClassName="max-w-full"
-                  />
-                </div>
-                <ToneButton
-                  variant="primary"
-                  size="sm"
-                  className="shrink-0"
-                  loading={buildingL2}
-                  disabled={!entryHtml.trim()}
-                  onClick={() => void handleBuildL2()}
-                >
-                  <Hammer
-                    className="h-3.5 w-3.5"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                  {buildingL2 ? t("devStudio.l2.building") : t("devStudio.l2.buildBtn")}
-                </ToneButton>
-              </div>
-
-              {/* Lightweight Code Header Bar (language, tabular line count, wrap toggle, copy) */}
-              <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-1.5">
-                <div className="flex min-w-0 items-center gap-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                  <span className="font-mono font-medium text-[var(--tone-ink)]">
-                    {activeLangLabel}
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-sans tone-tabular">
-                    {t("devStudio.l2.linesCount", { count: activeLineCount })}
-                  </span>
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <ToneToggle
-                    variant="outline"
-                    size="xs"
-                    className="tone-touch-target"
-                    pressed={codeWrap}
-                    onPressedChange={setCodeWrap}
-                  >
-                    <WrapText
-                      className="h-3.5 w-3.5"
-                      strokeWidth={TONE_ICON_STROKE}
-                      absoluteStrokeWidth
-                    />
-                    {t("devStudio.l2.wrapToggle")}
-                  </ToneToggle>
-                  <ToneCopyButton
-                    value={activeFileValue}
-                    label={t("settings.ops.copy")}
-                    copiedLabel={t("settings.ops.copied")}
-                    size="sm"
-                    locale={toneLocale}
-                  />
-                </div>
-              </div>
-
-              <ToneTextarea
-                id={`l2-editor-${activeFile}`}
-                rows={10}
-                wrap={codeWrap ? "soft" : "off"}
-                value={activeFileValue}
-                onChange={(e) => setActiveFileValue(e.target.value)}
-                className={toneCn(
-                  "tone-scrollbar min-w-0 max-w-full font-mono! leading-relaxed sm:text-[length:var(--tone-text-xs)]",
-                  !codeWrap && "overflow-x-auto whitespace-pre",
-                )}
-                aria-label={activeFileLabel}
-              />
-
-              {l2Result && (
-                <ToneDescriptions
-                  bordered={false}
-                  columns={3}
-                  items={[
-                    {
-                      id: "l2-ver",
-                      label: t("devStudio.l2.version"),
-                      value: (
-                        <ToneBadge tone="neutral" className="tone-tabular font-mono">
-                          {l2Result.version}
-                        </ToneBadge>
-                      ),
-                    },
-                    {
-                      id: "l2-builder",
-                      label: t("devStudio.l2.builderLabel"),
-                      value: (
-                        <span className="tone-tabular">
-                          {t("devStudio.l2.builderBadge", { builder: l2Result.builder })} ·{" "}
-                          {formatBytes(l2Result.size_bytes)}
-                        </span>
-                      ),
-                      mono: true,
-                    },
-                    ...(l2Result.sha256
-                      ? [
-                          {
-                            id: "l2-sha",
-                            label: "SHA-256",
-                            value: l2Result.sha256.slice(0, 12),
-                            mono: true,
-                          },
-                        ]
-                      : []),
-                  ]}
-                />
-              )}
-            </div>
-
-            <ToneSeparator />
-
-            {/* Clean Sandboxed Live Preview Pane */}
-            <div className="min-w-0 space-y-2.5">
-              <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
-                  <Code2
-                    className="h-4 w-4 text-[var(--tone-ink-secondary)]"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                  {t("devStudio.l2.previewTitle")}
-                </div>
-                {showPreviewFrame && sandboxBaseUrl && (
-                  <ToneToolbar
-                    wrap
-                    aria-label={t("devStudio.l2.previewTitle")}
-                    locale={toneLocale}
-                    className="max-w-full"
-                  >
-                    <ToneToolbarButton
-                      active={expandedPreview}
-                      onClick={() => setExpandedPreview((prev) => !prev)}
-                    >
-                      {expandedPreview ? (
-                        <Minimize2
-                          className="h-3.5 w-3.5"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                        />
-                      ) : (
-                        <Maximize2
-                          className="h-3.5 w-3.5"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                        />
-                      )}
-                      {expandedPreview
-                        ? tOps("ops.devStudio.l2.compactPreview")
-                        : tOps("ops.devStudio.l2.expandPreview")}
-                    </ToneToolbarButton>
-                    <ToneToolbarButton onClick={() => setPreviewTick((tick) => tick + 1)}>
-                      <RefreshCw
-                        className="h-3.5 w-3.5"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
-                      />
-                      {t("devStudio.l2.reloadPreview")}
-                    </ToneToolbarButton>
-                    <ToneToolbarSeparator />
-                    <ToneToolbarLink href={sandboxBaseUrl} target="_blank" rel="noreferrer">
-                      {t("devStudio.l2.openNewTab")}
-                      <ExternalLink
-                        className="h-3.5 w-3.5"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
-                      />
-                    </ToneToolbarLink>
-                  </ToneToolbar>
-                )}
-              </div>
-
-              {showPreviewFrame ? (
-                <div className="overflow-hidden rounded-[var(--tone-radius-md)] border border-[var(--tone-border)]">
-                  <iframe
-                    key={`${app.slug}-${previewTick}`}
-                    title={`${app.name} L2 Sandbox Preview`}
-                    src={sandboxPreviewUrl}
-                    sandbox="allow-scripts allow-forms"
-                    className={toneCn(
-                      "w-full border-0 bg-[var(--tone-bg-surface)]",
-                      expandedPreview ? "h-[460px] sm:h-[520px]" : "h-[260px] sm:h-[320px]",
-                    )}
-                  />
-                </div>
-              ) : (
-                <div className="rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] py-6">
-                  <ToneEmptyState
-                    compact
-                    illustration="empty"
-                    title={tOps("ops.devStudio.l2.unbuiltTitle")}
-                    description={tOps("ops.devStudio.l2.unbuiltDesc")}
-                    action={
-                      <ToneButton
-                        variant="primary"
-                        size="sm"
-                        loading={buildingL2}
-                        disabled={!entryHtml.trim()}
-                        onClick={() => void handleBuildL2()}
-                      >
-                        <Hammer
-                          className="h-3.5 w-3.5"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                        />
-                        {buildingL2
-                          ? t("devStudio.l2.building")
-                          : tOps("ops.devStudio.l2.buildNowBtn")}
-                      </ToneButton>
-                    }
-                  />
-                </div>
-              )}
-            </div>
-          </div>
+          <DevStudioL2Pane
+            app={app}
+            l2Version={l2Version}
+            onL2VersionChange={setL2Version}
+            l2Notes={l2Notes}
+            onL2NotesChange={setL2Notes}
+            entryHtml={entryHtml}
+            activeFile={activeFile}
+            onActiveFileChange={setActiveFile}
+            activeFileValue={activeFileValue}
+            onActiveFileValueChange={setActiveFileValue}
+            activeFileLabel={activeFileLabel}
+            activeLangLabel={activeLangLabel}
+            activeLineCount={activeLineCount}
+            codeWrap={codeWrap}
+            onCodeWrapChange={setCodeWrap}
+            buildingL2={buildingL2}
+            l2Error={l2Error}
+            onClearL2Error={() => setL2Error(null)}
+            l2Result={l2Result}
+            showPreviewFrame={showPreviewFrame}
+            sandboxBaseUrl={sandboxBaseUrl}
+            sandboxPreviewUrl={sandboxPreviewUrl}
+            previewTick={previewTick}
+            onReloadPreview={() => setPreviewTick((tick) => tick + 1)}
+            expandedPreview={expandedPreview}
+            onToggleExpandedPreview={() => setExpandedPreview((prev) => !prev)}
+            onApplyStarter={applyL2Starter}
+            onBuildL2={() => void handleBuildL2()}
+            onInputKeyDown={handleL2InputKeyDown}
+          />
         )}
 
-        {/* MODE 2: L3 Blue/Green Deployment & Live Logs */}
         {mode === "l3" && (
-          <div className="space-y-4">
-            {l3Error && (
-              <ToneAlert
-                tone="destructive"
-                title={toneLocale === "zh" ? "L3 部署或探活失败" : "L3 Deploy or Probe Failed"}
-                dismissible
-                onDismiss={() => setL3Error(null)}
-                action={
-                  <ToneButton variant="secondary" size="xs" onClick={() => void handleDeployL3()}>
-                    {t("common.retry")}
-                  </ToneButton>
-                }
-              >
-                {l3Error}
-              </ToneAlert>
-            )}
-
-            <div className="grid gap-3 sm:grid-cols-3">
-              <ToneField controlId="l3-version" label={t("devStudio.l3.version")} required>
-                <ToneInput
-                  id="l3-version"
-                  size="sm"
-                  value={l3Version}
-                  onChange={(e) => setL3Version(e.target.value)}
-                  onKeyDown={handleL3InputKeyDown}
-                  placeholder="v1.1.0"
-                  className="font-mono"
-                />
-              </ToneField>
-              <ToneField controlId="l3-image" label={t("devStudio.l3.image")}>
-                <ToneInput
-                  id="l3-image"
-                  size="sm"
-                  value={l3Image}
-                  onChange={(e) => setL3Image(e.target.value)}
-                  onKeyDown={handleL3InputKeyDown}
-                  placeholder={t("devStudio.l3.imagePlaceholder")}
-                  className="font-mono"
-                />
-              </ToneField>
-              <ToneField controlId="l3-health" label={t("devStudio.l3.healthPath")}>
-                <ToneInput
-                  id="l3-health"
-                  size="sm"
-                  value={l3HealthPath}
-                  onChange={(e) => setL3HealthPath(e.target.value)}
-                  onKeyDown={handleL3InputKeyDown}
-                  placeholder="/healthz"
-                  className="font-mono"
-                />
-              </ToneField>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <ToneButton
-                  variant="primary"
-                  size="sm"
-                  loading={deployingL3}
-                  disabled={!l3Version.trim()}
-                  onClick={() => void handleDeployL3()}
-                >
-                  <Rocket
-                    className="h-3.5 w-3.5"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                  {deployingL3 ? t("devStudio.l3.deploying") : t("devStudio.l3.deployBtn")}
-                </ToneButton>
-                <ToneButton
-                  variant="secondary"
-                  size="sm"
-                  loading={probingL3}
-                  onClick={() => void handleProbeL3()}
-                >
-                  <Activity
-                    className="h-3.5 w-3.5"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                  {toneLocale === "zh" ? "无损探活 (Probe)" : "Probe Health"}
-                </ToneButton>
-              </div>
-
-              {l3ProbeResult && (
-                <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                  <ToneBadge tone={l3ProbeResult.healthy ? "success" : "destructive"}>
-                    {l3ProbeResult.healthy
-                      ? `HTTP ${l3ProbeResult.status_code} · ${l3ProbeResult.latency_ms}ms`
-                      : l3ProbeResult.error || `HTTP ${l3ProbeResult.status_code}`}
-                  </ToneBadge>
-                </div>
-              )}
-
-              {l3Result && (
-                <div className="flex flex-wrap items-center gap-2">
-                  <ToneBadge
-                    tone={l3Result.slot === "green" ? "success" : "info"}
-                    className="tone-tabular font-mono"
-                  >
-                    {l3Result.slot === "green"
-                      ? t("devStudio.l3.slotGreen")
-                      : t("devStudio.l3.slotBlue")}{" "}
-                    · {l3Result.active_version || l3Result.version}
-                  </ToneBadge>
-                  <ToneBadge
-                    tone={
-                      l3Result.healthy === false || l3Result.status === "failed"
-                        ? "destructive"
-                        : "success"
-                    }
-                  >
-                    <ShieldCheck
-                      className="mr-1 inline h-3.5 w-3.5"
-                      strokeWidth={TONE_ICON_STROKE}
-                      absoluteStrokeWidth
-                    />
-                    {l3Result.healthy === false || l3Result.status === "failed"
-                      ? t("devStudio.l3.healthFail")
-                      : t("devStudio.l3.healthPass")}
-                  </ToneBadge>
-                  <span className="inline-flex items-center gap-1 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                    <Activity
-                      className="h-3.5 w-3.5"
-                      strokeWidth={TONE_ICON_STROKE}
-                      absoluteStrokeWidth
-                    />
-                    {l3Result.health_status || l3Result.status}
-                  </span>
-                </div>
-              )}
-            </div>
-
-            <ToneSeparator />
-
-            {/* Live Rolling Log Terminal */}
-            <div className="min-w-0 space-y-2.5">
-              <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                <div className="flex min-w-0 flex-wrap items-center gap-2 text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
-                  <Terminal
-                    className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                  <span>{t("devStudio.l3.logsTitle")}</span>
-                  <ToneBadge tone={effectiveStreamConnected ? "success" : "neutral"}>
-                    <Radio
-                      className="mr-1 inline h-3 w-3"
-                      strokeWidth={TONE_ICON_STROKE}
-                      absoluteStrokeWidth
-                    />
-                    {effectiveStreamConnected
-                      ? t("devStudio.l3.streamLive")
-                      : t("devStudio.l3.streamSnapshot")}
-                  </ToneBadge>
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <ToneButton
-                    variant="ghost"
-                    size="xs"
-                    className="tone-touch-target"
-                    onClick={() => setStreamEnabled((prev) => !prev)}
-                  >
-                    {t("devStudio.l3.toggleStream")}
-                  </ToneButton>
-                  <ToneButton
-                    variant="secondary"
-                    size="xs"
-                    className="tone-touch-target"
-                    loading={loadingLogs}
-                    onClick={triggerLogReload}
-                  >
-                    <RefreshCw
-                      className="h-3.5 w-3.5"
-                      strokeWidth={TONE_ICON_STROKE}
-                      absoluteStrokeWidth
-                    />
-                    {t("devStudio.l3.refreshLogs")}
-                  </ToneButton>
-                </div>
-              </div>
-
-              {streamDisconnected && shouldStream && (
-                <ToneAlert
-                  tone="warning"
-                  title={toneLocale === "zh" ? "实时日志流已断开" : "Log Stream Disconnected"}
-                  action={
-                    <ToneButton
-                      variant="secondary"
-                      size="xs"
-                      onClick={() => {
-                        setStreamDisconnected(false);
-                        setStreamReconnectTick((tick) => tick + 1);
-                      }}
-                    >
-                      {t("devStudio.l3.reconnectStream")}
-                    </ToneButton>
-                  }
-                >
-                  {t("devStudio.l3.streamDisconnected")}
-                </ToneAlert>
-              )}
-
-              {logError && (
-                <ToneAlert
-                  tone="destructive"
-                  title={toneLocale === "zh" ? "加载部署日志失败" : "Failed to Load Deploy Logs"}
-                  dismissible
-                  onDismiss={() => setLogError(null)}
-                  action={
-                    <ToneButton variant="secondary" size="xs" onClick={triggerLogReload}>
-                      {t("common.retry")}
-                    </ToneButton>
-                  }
-                >
-                  {logError}
-                </ToneAlert>
-              )}
-
-              <ToneScrollArea
-                maxHeight={320}
-                className="min-h-[180px] min-w-0 max-w-full rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)]"
-                viewportClassName="p-3 font-mono text-[length:var(--tone-text-xs)]"
-              >
-                {logs.length === 0 ? (
-                  <div className="py-8 text-center text-[var(--tone-ink-muted)]">
-                    {t("devStudio.l3.logsEmpty")}
-                  </div>
-                ) : (
-                  <div className="min-w-0 space-y-1.5">
-                    {logs.map((entry, idx) => (
-                      <div
-                        key={`${entry.seq}-${idx}`}
-                        className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 leading-relaxed sm:flex-nowrap sm:items-start"
-                      >
-                        <span className="shrink-0 text-[var(--tone-ink-muted)] tone-tabular">
-                          {entry.timestamp ? entry.timestamp.slice(11, 19) : `#${entry.seq}`}
-                        </span>
-                        <ToneBadge tone={logLevelTone(entry.level)} className="shrink-0 font-mono">
-                          {entry.level}
-                        </ToneBadge>
-                        {entry.stage && (
-                          <span className="shrink-0 text-[var(--tone-ink-secondary)]">
-                            [{entry.stage}]
-                          </span>
-                        )}
-                        <span className="min-w-0 flex-1 break-all text-[var(--tone-ink)] sm:break-words">
-                          {entry.message}
-                        </span>
-                      </div>
-                    ))}
-                    <div ref={logEndRef} />
-                  </div>
-                )}
-              </ToneScrollArea>
-            </div>
-          </div>
+          <DevStudioL3Pane
+            l3Version={l3Version}
+            onL3VersionChange={setL3Version}
+            l3Image={l3Image}
+            onL3ImageChange={setL3Image}
+            l3HealthPath={l3HealthPath}
+            onL3HealthPathChange={setL3HealthPath}
+            deployingL3={deployingL3}
+            l3Error={l3Error}
+            onClearL3Error={() => setL3Error(null)}
+            l3Result={l3Result}
+            probingL3={probingL3}
+            l3ProbeResult={l3ProbeResult}
+            onDeployL3={() => void handleDeployL3()}
+            onProbeL3={() => void handleProbeL3()}
+            onInputKeyDown={handleL3InputKeyDown}
+            logs={logs}
+            loadingLogs={loadingLogs}
+            logError={logError}
+            onClearLogError={() => setLogError(null)}
+            effectiveStreamConnected={effectiveStreamConnected}
+            streamDisconnected={streamDisconnected}
+            shouldStream={shouldStream}
+            onToggleStream={() => setStreamEnabled((prev) => !prev)}
+            onReconnectStream={() => {
+              setStreamDisconnected(false);
+              setStreamReconnectTick((tick) => tick + 1);
+            }}
+            onRefreshLogs={triggerLogReload}
+            logEndRef={logEndRef}
+          />
         )}
       </ToneTransitionPanel>
     </div>

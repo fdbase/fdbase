@@ -1,25 +1,4 @@
-import {
-  ArrowUpDown,
-  Briefcase,
-  ChevronDown,
-  ChevronRight,
-  Download,
-  ExternalLink,
-  FilePlus2,
-  FolderInput,
-  FolderPlus,
-  FoldVertical,
-  Link2,
-  Pencil,
-  Pin,
-  PinOff,
-  Plus,
-  RefreshCw,
-  Search,
-  Trash2,
-  Upload,
-  X,
-} from "lucide-react";
+import { ChevronDown, ChevronRight, FoldVertical } from "lucide-react";
 import {
   type DragEvent,
   type KeyboardEvent,
@@ -31,20 +10,11 @@ import {
   useState,
 } from "react";
 
-import { EcosystemLogo } from "@/components/ProviderLogo";
 import { ToneButton } from "@/components/ui/button";
-import { ToneContextMenu } from "@/components/ui/context-menu";
-import { ToneDropdownMenu, type ToneDropdownMenuItem } from "@/components/ui/dropdown-menu";
+import type { ToneDropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { ToneEmptyState } from "@/components/ui/empty-state";
-import { FileTypeIcon } from "@/components/ui/file-type-icon";
-import { ToneFloatingBar } from "@/components/ui/floating-bar";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
-import { ToneInput } from "@/components/ui/input";
-import { ToneInputGroup, ToneInputGroupAddon } from "@/components/ui/input-group";
-import { ToneCollapse } from "@/components/ui/presence";
-import { ToneScrollArea } from "@/components/ui/scroll-area";
 import { ToneSkeleton } from "@/components/ui/skeleton";
-import { ToneTooltip } from "@/components/ui/tooltip";
 import {
   SearchRadarIllustration,
   SpacesVaultIllustration,
@@ -52,20 +22,28 @@ import {
 import type { GitTreeEntry, KBQuota, KBTreeEntry } from "@/lib/api-kb";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
-import { isImeComposing } from "@/lib/tone-runtime";
 import { useShellCapabilities } from "@/shell/plugin-registry";
 import type { AssetStoreItem, GitRepository } from "@/types";
+import { type FlattenedTreeRow, type TreeSortBy, flattenVisibleTree } from "./kb-tree-utils";
 import {
-  type FlattenedTreeRow,
-  type TreeSortBy,
-  flattenVisibleTree,
-  getRenameSelectionEnd,
-  isDescendantOrSamePath,
-  resolveEntryFileStatus,
-  resolveEntryFolderVariant,
-  validateEntryName,
-} from "./kb-tree-utils";
-import { formatBytes } from "./space-utils";
+  type DragMode,
+  canDropInternalPaths,
+  computeRangeSelection,
+  computeToggleSelection,
+  deriveEffectivePinnedEntries,
+  findTypeaheadMatchIndex,
+  resolveActiveTargetDir,
+  resolveTreeKeyboardNavigation,
+} from "./spaces-tree-helpers";
+import { SpacesTreeRow } from "./SpacesTreeRow";
+import {
+  SpacesTreeBatchBar,
+  SpacesTreeCloudSection,
+  SpacesTreeFooter,
+  SpacesTreeGitSection,
+  SpacesTreePinnedSection,
+  SpacesTreeToolbar,
+} from "./SpacesTreeSections";
 import { useFixedVirtualList } from "./useFixedVirtualList";
 
 const ROW_HEIGHT = 32;
@@ -117,217 +95,6 @@ export interface SpacesTreeProps {
   onExpandGitSection?: () => void;
   onToggleGitFolder: (repo: GitRepository, dirPath: string) => void;
   onOpenGitBlob: (repo: GitRepository, filePath: string) => void;
-}
-
-type DragMode = "idle" | "internal" | "external";
-
-interface TreeInlineInputProps {
-  initialName: string;
-  isDir: boolean;
-  isZh: boolean;
-  onCommit: (nextName: string) => Promise<void>;
-  onCancel: () => void;
-}
-
-function TreeInlineInput({ initialName, isDir, isZh, onCommit, onCancel }: TreeInlineInputProps) {
-  const [value, setValue] = useState(initialName);
-  const [errMsg, setErrMsg] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const inputRef = useRef<HTMLInputElement | null>(null);
-  const committedRef = useRef(false);
-
-  useEffect(() => {
-    const el = inputRef.current;
-    if (!el) return;
-    el.focus();
-    const end = getRenameSelectionEnd(initialName, isDir);
-    el.setSelectionRange(0, end);
-  }, [initialName, isDir]);
-
-  const submit = async () => {
-    if (committedRef.current || submitting) return;
-    const trimmed = value.trim();
-    if (trimmed === initialName) {
-      committedRef.current = true;
-      onCancel();
-      return;
-    }
-    const check = validateEntryName(trimmed);
-    if (!check.valid) {
-      setErrMsg(
-        check.reason === "slash"
-          ? isZh
-            ? "名称不能包含斜杠"
-            : "Name cannot contain slashes"
-          : isZh
-            ? "名称无效"
-            : "Invalid name",
-      );
-      return;
-    }
-    committedRef.current = true;
-    setSubmitting(true);
-    try {
-      await onCommit(trimmed);
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  return (
-    <div
-      className="relative flex min-w-0 flex-1 items-center"
-      onClick={(e) => e.stopPropagation()}
-      onDoubleClick={(e) => e.stopPropagation()}
-    >
-      <ToneInput
-        ref={inputRef}
-        type="text"
-        size="sm"
-        value={value}
-        disabled={submitting}
-        aria-label={isZh ? "重命名" : "Rename"}
-        error={Boolean(errMsg)}
-        onChange={(e) => {
-          setValue(e.target.value);
-          if (errMsg) setErrMsg(null);
-        }}
-        onBlur={() => {
-          void submit();
-        }}
-        onKeyDown={(e) => {
-          e.stopPropagation();
-          if (isImeComposing(e)) return;
-          if (e.key === "Enter") {
-            e.preventDefault();
-            void submit();
-          } else if (e.key === "Escape") {
-            e.preventDefault();
-            committedRef.current = true;
-            onCancel();
-          }
-        }}
-        className="h-8 w-full min-w-0 px-1.5 sm:h-6 sm:text-[length:var(--tone-text-xs)]"
-      />
-      {errMsg && (
-        <span className="pointer-events-none absolute top-full left-0 z-20 mt-0.5 rounded-[var(--tone-radius-sm)] bg-[var(--tone-danger-solid)] px-1.5 py-0.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-on-danger)]">
-          {errMsg}
-        </span>
-      )}
-    </div>
-  );
-}
-
-interface GitSubtreeProps {
-  repo: GitRepository;
-  dirPath: string;
-  depth: number;
-  expandedGitKeys: ReadonlySet<string>;
-  gitTreeByKey: Record<string, GitTreeEntry[]>;
-  loadingGitKeys: ReadonlySet<string>;
-  activeGitKey: string | null;
-  onToggleFolder: (repo: GitRepository, dirPath: string) => void;
-  onOpenBlob: (repo: GitRepository, filePath: string) => void;
-}
-
-function GitSubtree({
-  repo,
-  dirPath,
-  depth,
-  expandedGitKeys,
-  gitTreeByKey,
-  loadingGitKeys,
-  activeGitKey,
-  onToggleFolder,
-  onOpenBlob,
-}: GitSubtreeProps) {
-  const key = `${repo.id}:${dirPath}`;
-  const items = gitTreeByKey[key] ?? [];
-  const loading = loadingGitKeys.has(key);
-
-  if (loading && items.length === 0) {
-    return (
-      <div className="py-1" style={{ paddingLeft: `${depth * 14 + 26}px` }}>
-        <ToneSkeleton className="h-3.5 w-24" />
-      </div>
-    );
-  }
-
-  const sorted = [...items].sort((a, b) => {
-    if (a.kind !== b.kind) return a.kind === "tree" ? -1 : 1;
-    return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
-  });
-
-  return (
-    <>
-      {sorted.map((entry) => {
-        const isDir = entry.kind === "tree";
-        const childKey = `${repo.id}:${entry.path}`;
-        const isExpanded = isDir && expandedGitKeys.has(childKey);
-        const isSelected = !isDir && activeGitKey === childKey;
-        return (
-          <div key={childKey}>
-            <ToneButton
-              variant="ghost"
-              size="xs"
-              onClick={() => {
-                if (isDir) {
-                  onToggleFolder(repo, entry.path);
-                } else {
-                  onOpenBlob(repo, entry.path);
-                }
-              }}
-              style={{ paddingLeft: `${depth * 14 + 10}px` }}
-              className={toneCn(
-                "h-7 w-full justify-start gap-1.5 pr-2 text-left text-[length:var(--tone-text-xs)]",
-                isSelected
-                  ? "bg-[var(--tone-bg-selected)] font-medium text-[var(--tone-ink)]"
-                  : "font-normal text-[var(--tone-ink-secondary)]",
-              )}
-            >
-              {isDir ? (
-                isExpanded ? (
-                  <ChevronDown
-                    className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                ) : (
-                  <ChevronRight
-                    className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                )
-              ) : (
-                <span className="w-3.5 shrink-0" />
-              )}
-              <FileTypeIcon
-                fileName={entry.name}
-                isDir={isDir}
-                folderVariant={isDir ? (isExpanded ? "open" : "closed") : undefined}
-                size="sm"
-              />
-              <span className="min-w-0 flex-1 truncate">{entry.name}</span>
-            </ToneButton>
-            {isExpanded && (
-              <GitSubtree
-                repo={repo}
-                dirPath={entry.path}
-                depth={depth + 1}
-                expandedGitKeys={expandedGitKeys}
-                gitTreeByKey={gitTreeByKey}
-                loadingGitKeys={loadingGitKeys}
-                activeGitKey={activeGitKey}
-                onToggleFolder={onToggleFolder}
-                onOpenBlob={onOpenBlob}
-              />
-            )}
-          </div>
-        );
-      })}
-    </>
-  );
 }
 
 export function SpacesTree({
@@ -424,21 +191,10 @@ export function SpacesTree({
     };
   }, []);
 
-  // Derive effective pinned list: server pinned + auto-promoted MEMORY.md & skills/ from root
-  const effectivePinned = useMemo(() => {
-    const map = new Map<string, KBTreeEntry>();
-    const rootItems = childrenByParent[""] ?? [];
-    for (const item of rootItems) {
-      const lower = item.rel_path.toLowerCase();
-      if (lower === "memory.md" || lower === "skills") {
-        map.set(item.rel_path, { ...item, pinned: true });
-      }
-    }
-    for (const p of pinnedEntries) {
-      map.set(p.rel_path, p);
-    }
-    return Array.from(map.values());
-  }, [childrenByParent, pinnedEntries]);
+  const effectivePinned = useMemo(
+    () => deriveEffectivePinnedEntries(childrenByParent[""] ?? [], pinnedEntries),
+    [childrenByParent, pinnedEntries],
+  );
 
   const flattenedRows = useMemo(
     () =>
@@ -514,183 +270,10 @@ export function SpacesTree({
     internalDraggedRef.current = [];
   }, [clearSpringTimer]);
 
-  const isInternalDropAllowed = useCallback((targetDir: string) => {
-    const dragged = internalDraggedRef.current;
-    if (dragged.length === 0) return false;
-    for (const src of dragged) {
-      if (isDescendantOrSamePath(src, targetDir)) return false;
-      const slash = src.lastIndexOf("/");
-      const srcParent = slash > 0 ? src.slice(0, slash) : "";
-      if (srcParent === targetDir) return false;
-    }
-    return true;
-  }, []);
-
-  const handleRowClick = (e: MouseEvent, row: FlattenedTreeRow<KBTreeEntry>, index: number) => {
-    if (renamingPath === row.relPath) return;
-    setFocusedPath(row.relPath);
-
-    if (e.shiftKey && lastClickedIndexRef.current !== null) {
-      const start = Math.min(lastClickedIndexRef.current, index);
-      const end = Math.max(lastClickedIndexRef.current, index);
-      const next = new Set(selectedPaths);
-      for (let i = start; i <= end; i += 1) {
-        const item = flattenedRows[i];
-        if (item) next.add(item.relPath);
-      }
-      setSelectedPaths(next);
-      return;
-    }
-
-    if (e.metaKey || e.ctrlKey) {
-      const next = new Set(selectedPaths);
-      if (next.has(row.relPath)) {
-        next.delete(row.relPath);
-      } else {
-        next.add(row.relPath);
-      }
-      setSelectedPaths(next);
-      lastClickedIndexRef.current = index;
-      return;
-    }
-
-    // Normal single click
-    if (selectedPaths.size > 0) {
-      setSelectedPaths(new Set());
-    }
-    lastClickedIndexRef.current = index;
-    if (row.isDir) {
-      onToggleDir(row.relPath);
-    } else {
-      onOpenFile(row.entry);
-    }
-  };
-
-  const handleTreeKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (renamingPath || flattenedRows.length === 0) return;
-
-    const currentIdx = Math.max(
-      0,
-      flattenedRows.findIndex((r) => r.relPath === focusedPath),
-    );
-    const currentRow = flattenedRows[currentIdx];
-
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a") {
-      e.preventDefault();
-      setSelectedPaths(new Set(flattenedRows.map((r) => r.relPath)));
-      return;
-    }
-
-    if (e.key === "Escape" && selectedPaths.size > 0) {
-      e.preventDefault();
-      setSelectedPaths(new Set());
-      return;
-    }
-
-    if (e.key === "ArrowDown") {
-      e.preventDefault();
-      const nextIdx = Math.min(flattenedRows.length - 1, currentIdx + 1);
-      setFocusedPath(flattenedRows[nextIdx].relPath);
-      virtual.scrollToIndex(nextIdx, "nearest");
-      return;
-    }
-
-    if (e.key === "ArrowUp") {
-      e.preventDefault();
-      const prevIdx = Math.max(0, currentIdx - 1);
-      setFocusedPath(flattenedRows[prevIdx].relPath);
-      virtual.scrollToIndex(prevIdx, "nearest");
-      return;
-    }
-
-    if (e.key === "Home") {
-      e.preventDefault();
-      setFocusedPath(flattenedRows[0].relPath);
-      virtual.scrollToIndex(0, "start");
-      return;
-    }
-
-    if (e.key === "End") {
-      e.preventDefault();
-      const last = flattenedRows.length - 1;
-      setFocusedPath(flattenedRows[last].relPath);
-      virtual.scrollToIndex(last, "nearest");
-      return;
-    }
-
-    if (e.key === "ArrowRight" && currentRow) {
-      e.preventDefault();
-      if (currentRow.isDir) {
-        if (!currentRow.isExpanded) {
-          onExpandDir(currentRow.relPath);
-        } else if (currentIdx + 1 < flattenedRows.length) {
-          const nextRow = flattenedRows[currentIdx + 1];
-          if (nextRow.depth > currentRow.depth) {
-            setFocusedPath(nextRow.relPath);
-            virtual.scrollToIndex(currentIdx + 1, "nearest");
-          }
-        }
-      }
-      return;
-    }
-
-    if (e.key === "ArrowLeft" && currentRow) {
-      e.preventDefault();
-      if (currentRow.isDir && currentRow.isExpanded) {
-        onToggleDir(currentRow.relPath);
-      } else if (currentRow.parentPath) {
-        const parentIdx = flattenedRows.findIndex((r) => r.relPath === currentRow.parentPath);
-        if (parentIdx >= 0) {
-          setFocusedPath(flattenedRows[parentIdx].relPath);
-          virtual.scrollToIndex(parentIdx, "nearest");
-        }
-      }
-      return;
-    }
-
-    if ((e.key === "Enter" || e.key === " ") && currentRow) {
-      e.preventDefault();
-      if (currentRow.isDir) {
-        onToggleDir(currentRow.relPath);
-      } else {
-        onOpenFile(currentRow.entry);
-      }
-      return;
-    }
-
-    if (e.key === "F2" && currentRow) {
-      e.preventDefault();
-      setRenamingPath(currentRow.relPath);
-      return;
-    }
-
-    if ((e.key === "Delete" || e.key === "Backspace") && currentRow) {
-      e.preventDefault();
-      if (selectedPaths.size > 1) {
-        void handleBatchTrashAction();
-      } else {
-        onDeleteSingle(currentRow.entry);
-      }
-      return;
-    }
-
-    // 500ms Typeahead prefix jump
-    if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
-      typeaheadBufRef.current += e.key.toLowerCase();
-      if (typeaheadTimerRef.current !== null) window.clearTimeout(typeaheadTimerRef.current);
-      typeaheadTimerRef.current = window.setTimeout(() => {
-        typeaheadBufRef.current = "";
-      }, TYPEAHEAD_RESET_MS);
-      const needle = typeaheadBufRef.current;
-      const matchIdx = flattenedRows.findIndex((r) =>
-        r.displayName.toLowerCase().startsWith(needle),
-      );
-      if (matchIdx >= 0) {
-        setFocusedPath(flattenedRows[matchIdx].relPath);
-        virtual.scrollToIndex(matchIdx, "nearest");
-      }
-    }
-  };
+  const isInternalDropAllowed = useCallback(
+    (targetDir: string) => canDropInternalPaths(internalDraggedRef.current, targetDir),
+    [],
+  );
 
   const handleBatchTrashAction = async () => {
     const paths = Array.from(selectedPaths);
@@ -714,6 +297,100 @@ export function SpacesTree({
       setSelectedPaths(new Set());
     } finally {
       setBatchBusy(false);
+    }
+  };
+
+  const handleRowClick = (e: MouseEvent, row: FlattenedTreeRow<KBTreeEntry>, index: number) => {
+    if (renamingPath === row.relPath) return;
+    setFocusedPath(row.relPath);
+
+    if (e.shiftKey && lastClickedIndexRef.current !== null) {
+      setSelectedPaths(
+        computeRangeSelection(flattenedRows, lastClickedIndexRef.current, index, selectedPaths),
+      );
+      return;
+    }
+
+    if (e.metaKey || e.ctrlKey) {
+      setSelectedPaths(computeToggleSelection(row.relPath, selectedPaths));
+      lastClickedIndexRef.current = index;
+      return;
+    }
+
+    if (selectedPaths.size > 0) {
+      setSelectedPaths(new Set());
+    }
+    lastClickedIndexRef.current = index;
+    if (row.isDir) {
+      onToggleDir(row.relPath);
+    } else {
+      onOpenFile(row.entry);
+    }
+  };
+
+  const handleTreeKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (renamingPath || flattenedRows.length === 0) return;
+
+    const action = resolveTreeKeyboardNavigation({
+      key: e.key,
+      metaKey: e.metaKey,
+      ctrlKey: e.ctrlKey,
+      altKey: e.altKey,
+      rows: flattenedRows,
+      focusedPath,
+      selectedCount: selectedPaths.size,
+    });
+
+    if (action.type === "none") return;
+
+    if (action.type === "typeahead") {
+      typeaheadBufRef.current += action.char;
+      if (typeaheadTimerRef.current !== null) window.clearTimeout(typeaheadTimerRef.current);
+      typeaheadTimerRef.current = window.setTimeout(() => {
+        typeaheadBufRef.current = "";
+      }, TYPEAHEAD_RESET_MS);
+      const matchIdx = findTypeaheadMatchIndex(flattenedRows, typeaheadBufRef.current);
+      if (matchIdx >= 0) {
+        setFocusedPath(flattenedRows[matchIdx].relPath);
+        virtual.scrollToIndex(matchIdx, "nearest");
+      }
+      return;
+    }
+
+    e.preventDefault();
+    switch (action.type) {
+      case "select-all":
+        setSelectedPaths(new Set(flattenedRows.map((r) => r.relPath)));
+        break;
+      case "clear-selection":
+        setSelectedPaths(new Set());
+        break;
+      case "focus":
+        setFocusedPath(action.relPath);
+        virtual.scrollToIndex(action.index, action.align);
+        break;
+      case "expand-dir":
+        onExpandDir(action.relPath);
+        break;
+      case "toggle-dir":
+        onToggleDir(action.relPath);
+        break;
+      case "open-file": {
+        const target = flattenedRows[action.index];
+        if (target) onOpenFile(target.entry);
+        break;
+      }
+      case "start-rename":
+        setRenamingPath(action.relPath);
+        break;
+      case "batch-trash":
+        void handleBatchTrashAction();
+        break;
+      case "delete-single": {
+        const target = flattenedRows[action.index];
+        if (target) onDeleteSingle(target.entry);
+        break;
+      }
     }
   };
 
@@ -815,12 +492,10 @@ export function SpacesTree({
     [compactFolders, isZh, onChangeSortBy, onToggleCompactFolders, sortBy],
   );
 
-  const activeTargetDir = useMemo(() => {
-    if (!focusedPath) return "";
-    const row = flattenedRows.find((r) => r.relPath === focusedPath);
-    if (!row) return "";
-    return row.isDir ? row.relPath : row.parentPath;
-  }, [flattenedRows, focusedPath]);
+  const activeTargetDir = useMemo(
+    () => resolveActiveTargetDir(flattenedRows, focusedPath),
+    [flattenedRows, focusedPath],
+  );
 
   const toggleGitExpand = (repo: GitRepository, dirPath: string) => {
     const key = `${repo.id}:${dirPath}`;
@@ -836,11 +511,6 @@ export function SpacesTree({
     });
   };
 
-  const quotaPercent =
-    quota.limit_bytes > 0
-      ? Math.min(100, Math.round((quota.used_bytes / quota.limit_bytes) * 100))
-      : 0;
-
   return (
     <div
       className="relative flex h-full min-h-[360px] min-w-0 max-w-full flex-col bg-[var(--tone-bg-surface)]"
@@ -850,197 +520,29 @@ export function SpacesTree({
         if (dragMode === "external") resetDragState();
       }}
     >
-      {/* Top Minimal Tree Toolbar */}
-      <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-[var(--tone-border)] px-2.5 py-2 sm:flex-nowrap">
-        <ToneInputGroup size="sm" className="min-w-0 flex-1 basis-[160px]">
-          <ToneInputGroupAddon align="inline-start">
-            <Search className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-          </ToneInputGroupAddon>
-          <ToneInput
-            size="sm"
-            value={filterQuery}
-            onChange={(e) => setFilterQuery(e.target.value)}
-            placeholder={isZh ? "过滤目录与文件…" : "Filter files…"}
-            aria-label={isZh ? "过滤目录与文件" : "Filter files"}
-            className="sm:h-7 sm:text-[length:var(--tone-text-xs)]"
-          />
-          {filterQuery && (
-            <ToneInputGroupAddon align="inline-end">
-              <ToneButton
-                variant="ghost"
-                size="icon-sm"
-                onClick={() => setFilterQuery("")}
-                aria-label={isZh ? "清除过滤" : "Clear filter"}
-                className="h-5 w-5 text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
-              >
-                <X className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-              </ToneButton>
-            </ToneInputGroupAddon>
-          )}
-        </ToneInputGroup>
+      <SpacesTreeToolbar
+        filterQuery={filterQuery}
+        isZh={isZh}
+        toneLocale={toneLocale}
+        activeTargetDir={activeTargetDir}
+        sortMenuItems={sortMenuItems}
+        onFilterChange={setFilterQuery}
+        onCreateInDir={onCreateInDir}
+        onOpenUploadDialog={onOpenUploadDialog}
+        onRefresh={onRefresh}
+      />
 
-        <div className="flex shrink-0 items-center gap-0.5">
-          <ToneTooltip content={isZh ? "新建文档" : "New Doc"}>
-            <ToneButton
-              variant="ghost"
-              size="icon-sm"
-              aria-label={isZh ? "新建文档" : "New Doc"}
-              onClick={() => onCreateInDir("file", activeTargetDir)}
-              className="h-7 w-7"
-            >
-              <FilePlus2
-                className="h-3.5 w-3.5"
-                strokeWidth={TONE_ICON_STROKE}
-                absoluteStrokeWidth
-              />
-            </ToneButton>
-          </ToneTooltip>
-          <ToneTooltip content={isZh ? "新建文件夹" : "New Folder"}>
-            <ToneButton
-              variant="ghost"
-              size="icon-sm"
-              aria-label={isZh ? "新建文件夹" : "New Folder"}
-              onClick={() => onCreateInDir("folder", activeTargetDir)}
-              className="h-7 w-7"
-            >
-              <FolderPlus
-                className="h-3.5 w-3.5"
-                strokeWidth={TONE_ICON_STROKE}
-                absoluteStrokeWidth
-              />
-            </ToneButton>
-          </ToneTooltip>
-          <ToneTooltip content={isZh ? "上传文件" : "Upload"}>
-            <ToneButton
-              variant="ghost"
-              size="icon-sm"
-              aria-label={isZh ? "上传文件" : "Upload"}
-              onClick={() => onOpenUploadDialog(activeTargetDir)}
-              className="h-7 w-7"
-            >
-              <Upload className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-            </ToneButton>
-          </ToneTooltip>
-          <ToneDropdownMenu
-            items={sortMenuItems}
-            locale={toneLocale}
-            align="end"
-            trigger={
-              <ToneButton
-                variant="ghost"
-                size="icon-sm"
-                aria-label={isZh ? "排序与视图选项" : "Sort & View Options"}
-                className="h-7 w-7"
-              >
-                <ArrowUpDown
-                  className="h-3.5 w-3.5"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-              </ToneButton>
-            }
-          />
-          <ToneTooltip content={isZh ? "刷新" : "Refresh"}>
-            <ToneButton
-              variant="ghost"
-              size="icon-sm"
-              aria-label={isZh ? "刷新" : "Refresh"}
-              onClick={onRefresh}
-              className="h-7 w-7"
-            >
-              <RefreshCw
-                className="h-3.5 w-3.5"
-                strokeWidth={TONE_ICON_STROKE}
-                absoluteStrokeWidth
-              />
-            </ToneButton>
-          </ToneTooltip>
-        </div>
-      </div>
-
-      {/* Section 1: Pinned / Quick Access */}
-      {effectivePinned.length > 0 && (
-        <div className="shrink-0 border-b border-[var(--tone-border-subtle)] px-2 py-1.5">
-          <ToneButton
-            variant="ghost"
-            size="xs"
-            aria-expanded={sectionOpen.pinned}
-            onClick={() => setSectionOpen((s) => ({ ...s, pinned: !s.pinned }))}
-            className="h-auto w-full justify-between px-1.5 py-1 text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-muted)] hover:bg-transparent hover:text-[var(--tone-ink)]"
-          >
-            <span className="flex items-center gap-1">
-              {sectionOpen.pinned ? (
-                <ChevronDown
-                  className="h-3 w-3"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-              ) : (
-                <ChevronRight
-                  className="h-3 w-3"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-              )}
-              {isZh ? "快捷入口" : "Pinned"}
-            </span>
-            <span className="tone-tabular">{effectivePinned.length}</span>
-          </ToneButton>
-          <ToneCollapse open={sectionOpen.pinned}>
-            <ToneScrollArea maxHeight="8rem" className="mt-0.5" viewportClassName="space-y-0.5">
-              {effectivePinned.map((item) => {
-                const isSelected = activePanel === "preview" && activeFilePath === item.rel_path;
-                const isDir = item.is_dir || item.kind === "folder";
-                return (
-                  <div
-                    key={`pinned:${item.rel_path}`}
-                    className={toneCn(
-                      "group flex h-7 items-center gap-1.5 rounded-[var(--tone-radius-sm)] px-2 transition-colors duration-[var(--tone-dur-instant)]",
-                      isSelected
-                        ? "bg-[var(--tone-bg-selected)] text-[var(--tone-ink)]"
-                        : "text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)]",
-                    )}
-                  >
-                    <ToneButton
-                      variant="ghost"
-                      size="xs"
-                      onClick={() => onOpenPinned(item)}
-                      className="h-full min-w-0 flex-1 justify-start gap-2 px-0 text-left text-[length:var(--tone-text-xs)] font-medium hover:bg-transparent"
-                    >
-                      <FileTypeIcon
-                        fileName={item.name}
-                        mimeType={item.mime_type}
-                        isDir={isDir}
-                        folderVariant={isDir ? "pinned" : undefined}
-                        status={
-                          isDir
-                            ? null
-                            : resolveEntryFileStatus(item, { includeRefinery: refineryEnabled })
-                        }
-                        size="sm"
-                      />
-                      <span className="truncate">{item.name}</span>
-                    </ToneButton>
-                    <ToneButton
-                      variant="ghost"
-                      size="icon-sm"
-                      onClick={() => onTogglePin(item)}
-                      aria-label={isZh ? "取消置顶" : "Unpin"}
-                      className="tone-hover-reveal h-5 w-5 text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
-                    >
-                      <PinOff
-                        className="h-3 w-3"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
-                      />
-                    </ToneButton>
-                  </div>
-                );
-              })}
-            </ToneScrollArea>
-          </ToneCollapse>
-        </div>
-      )}
+      <SpacesTreePinnedSection
+        entries={effectivePinned}
+        open={sectionOpen.pinned}
+        isZh={isZh}
+        refineryEnabled={refineryEnabled}
+        activePanel={activePanel}
+        activeFilePath={activeFilePath}
+        onToggleOpen={() => setSectionOpen((s) => ({ ...s, pinned: !s.pinned }))}
+        onOpenPinned={onOpenPinned}
+        onTogglePin={onTogglePin}
+      />
 
       {/* Section 2: Space Files (Virtualized Multi-Level Directory Tree) */}
       <div className="flex min-h-[160px] flex-1 flex-col border-b border-[var(--tone-border-subtle)]">
@@ -1085,7 +587,6 @@ export function SpacesTree({
                 "bg-[var(--tone-bg-selected)]/30 ring-1 ring-inset ring-[var(--tone-accent)]",
             )}
           >
-            {/* Root drop banner when dragging externally or moving to root */}
             {dropTargetDir === "" && dragMode !== "idle" && (
               <div className="tone-pulse-calm pointer-events-none sticky top-1 z-10 mx-1 mb-1 rounded-[var(--tone-radius-sm)] bg-[var(--tone-accent-soft)] px-2.5 py-1.5 text-center text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-accent-ink)] ring-1 ring-[var(--tone-accent)]">
                 {dragMode === "external"
@@ -1174,374 +675,47 @@ export function SpacesTree({
                       (selectedPaths.size === 0 &&
                         activePanel === "preview" &&
                         activeFilePath === row.relPath);
-                    const isFocused = focusedPath === row.relPath;
-                    const isLoadingThisDir = row.isDir && loadingDirs.has(row.relPath);
-                    const isRenaming = renamingPath === row.relPath;
-                    const isDropHighlight =
-                      dragMode !== "idle" && row.isDir && dropTargetDir === row.relPath;
-                    const loadedChildren = childrenByParent[row.relPath];
-                    const folderVariant = row.isDir
-                      ? resolveEntryFolderVariant(row.entry, row.isExpanded, loadedChildren?.length)
-                      : undefined;
-                    const fileStatus = row.isDir
-                      ? null
-                      : resolveEntryFileStatus(row.entry, { includeRefinery: refineryEnabled });
-
-                    const contextItems: ToneDropdownMenuItem[] = [
-                      {
-                        id: "open",
-                        label: row.isDir
-                          ? row.isExpanded
-                            ? isZh
-                              ? "折叠文件夹"
-                              : "Collapse Folder"
-                            : isZh
-                              ? "展开文件夹"
-                              : "Expand Folder"
-                          : isZh
-                            ? "打开预览"
-                            : "Open Preview",
-                        icon: (
-                          <ExternalLink
-                            className="h-3.5 w-3.5"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                        ),
-                        onSelect: () => {
-                          if (row.isDir) onToggleDir(row.relPath);
-                          else onOpenFile(row.entry);
-                        },
-                      },
-                      ...(row.isDir
-                        ? [
-                            {
-                              id: "new-file-here",
-                              label: isZh ? "在此新建文档" : "New Doc Here",
-                              icon: (
-                                <FilePlus2
-                                  className="h-3.5 w-3.5"
-                                  strokeWidth={TONE_ICON_STROKE}
-                                  absoluteStrokeWidth
-                                />
-                              ),
-                              onSelect: () => onCreateInDir("file", row.relPath),
-                            },
-                            {
-                              id: "new-folder-here",
-                              label: isZh ? "在此新建文件夹" : "New Folder Here",
-                              icon: (
-                                <FolderPlus
-                                  className="h-3.5 w-3.5"
-                                  strokeWidth={TONE_ICON_STROKE}
-                                  absoluteStrokeWidth
-                                />
-                              ),
-                              onSelect: () => onCreateInDir("folder", row.relPath),
-                            },
-                            {
-                              id: "upload-here",
-                              label: isZh ? "上传到此目录" : "Upload Here",
-                              icon: (
-                                <Upload
-                                  className="h-3.5 w-3.5"
-                                  strokeWidth={TONE_ICON_STROKE}
-                                  absoluteStrokeWidth
-                                />
-                              ),
-                              onSelect: () => onOpenUploadDialog(row.relPath),
-                            },
-                          ]
-                        : []),
-                      {
-                        id: "pin",
-                        label: row.entry.pinned
-                          ? isZh
-                            ? "取消置顶"
-                            : "Unpin"
-                          : isZh
-                            ? "置顶到快捷入口"
-                            : "Pin to Quick Access",
-                        icon: row.entry.pinned ? (
-                          <PinOff
-                            className="h-3.5 w-3.5"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                        ) : (
-                          <Pin
-                            className="h-3.5 w-3.5"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                        ),
-                        onSelect: () => onTogglePin(row.entry),
-                      },
-                      {
-                        id: "inline-rename",
-                        label: isZh ? "重命名 (F2)" : "Rename (F2)",
-                        icon: (
-                          <Pencil
-                            className="h-3.5 w-3.5"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                        ),
-                        onSelect: () => setRenamingPath(row.relPath),
-                      },
-                      {
-                        id: "move",
-                        label: isZh ? "移动到…" : "Move to…",
-                        icon: (
-                          <FolderInput
-                            className="h-3.5 w-3.5"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                        ),
-                        onSelect: () => onOpenMoveDialog([row.relPath]),
-                      },
-                      ...(!row.isDir
-                        ? [
-                            ...(refineryEnabled
-                              ? [
-                                  {
-                                    id: "reindex",
-                                    label: isZh ? "重新解析索引" : "Reindex",
-                                    icon: (
-                                      <RefreshCw
-                                        className="h-3.5 w-3.5"
-                                        strokeWidth={TONE_ICON_STROKE}
-                                        absoluteStrokeWidth
-                                      />
-                                    ),
-                                    onSelect: () => void onBatchReindex([row.relPath]),
-                                  },
-                                ]
-                              : []),
-                            {
-                              id: "download",
-                              label: isZh ? "下载" : "Download",
-                              icon: (
-                                <Download
-                                  className="h-3.5 w-3.5"
-                                  strokeWidth={TONE_ICON_STROKE}
-                                  absoluteStrokeWidth
-                                />
-                              ),
-                              onSelect: () => onDownloadFile(row.entry),
-                            },
-                            {
-                              id: "copy-uri",
-                              label: isZh ? "复制 fdb:// 引用" : "Copy fdb:// URI",
-                              icon: (
-                                <Link2
-                                  className="h-3.5 w-3.5"
-                                  strokeWidth={TONE_ICON_STROKE}
-                                  absoluteStrokeWidth
-                                />
-                              ),
-                              onSelect: () => onCopyUri(row.relPath),
-                            },
-                            ...(projectsEnabled
-                              ? [
-                                  {
-                                    id: "mount-project",
-                                    label: isZh ? "挂载到项目" : "Mount to Project",
-                                    icon: (
-                                      <Briefcase
-                                        className="h-3.5 w-3.5"
-                                        strokeWidth={TONE_ICON_STROKE}
-                                        absoluteStrokeWidth
-                                      />
-                                    ),
-                                    onSelect: () => onMountToProject(row.entry),
-                                  },
-                                ]
-                              : []),
-                          ]
-                        : []),
-                      { type: "separator" },
-                      {
-                        id: "delete",
-                        label: isZh ? "移入回收站" : "Move to Trash",
-                        destructive: true,
-                        icon: (
-                          <Trash2
-                            className="h-3.5 w-3.5"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                        ),
-                        onSelect: () => onDeleteSingle(row.entry),
-                      },
-                    ];
-
                     return (
-                      <ToneContextMenu
+                      <SpacesTreeRow
                         key={row.rowKey}
-                        items={contextItems}
-                        mobileTitle={row.displayName}
-                        locale={toneLocale}
-                      >
-                        <div
-                          role="treeitem"
-                          aria-level={row.depth + 1}
-                          aria-posinset={row.posInSet}
-                          aria-setsize={row.setSize}
-                          aria-expanded={row.isDir ? row.isExpanded : undefined}
-                          aria-selected={isSelected}
-                          tabIndex={isFocused ? 0 : -1}
-                          draggable={!isRenaming}
-                          onDragStart={(e) => handleRowDragStart(e, row)}
-                          onDragOver={(e) => {
-                            const target = row.isDir ? row.relPath : row.parentPath;
-                            handleFolderDragOver(e, target, row.isDir && !row.isExpanded);
-                          }}
-                          onDrop={(e) => {
-                            const target = row.isDir ? row.relPath : row.parentPath;
-                            handleFolderDrop(e, target);
-                          }}
-                          onClick={(e) => handleRowClick(e, row, globalIdx)}
-                          onDoubleClick={() => {
-                            if (!row.isDir) setRenamingPath(row.relPath);
-                          }}
-                          style={{ height: `${ROW_HEIGHT}px` }}
-                          className={toneCn(
-                            "group relative flex cursor-pointer select-none items-center gap-1.5 rounded-[var(--tone-radius-sm)] pr-2 text-[length:var(--tone-text-xs)] transition-colors duration-[var(--tone-dur-instant)]",
-                            isSelected
-                              ? "bg-[var(--tone-bg-selected)] text-[var(--tone-ink)]"
-                              : "text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)]",
-                            isFocused && "ring-1 ring-inset ring-[var(--tone-accent)]/45",
-                            isDropHighlight &&
-                              "bg-[var(--tone-accent-soft)] ring-1 ring-inset ring-[var(--tone-accent)]",
-                          )}
-                        >
-                          {/* Depth indent guides */}
-                          <span
-                            className="flex h-full shrink-0 items-center"
-                            style={{ width: `${row.depth * 14 + 4}px` }}
-                          >
-                            {row.guideColumns.map((drawLine, gIdx) => (
-                              <span
-                                key={gIdx}
-                                className={toneCn(
-                                  "inline-block h-full w-[14px] shrink-0",
-                                  drawLine && "border-l border-[var(--tone-border-subtle)]",
-                                )}
-                                style={{ marginLeft: gIdx === 0 ? "9px" : "0px" }}
-                              />
-                            ))}
-                          </span>
-
-                          {/* Expand/collapse chevron */}
-                          {row.isDir ? (
-                            <ToneButton
-                              variant="ghost"
-                              size="icon-sm"
-                              tabIndex={-1}
-                              aria-label={
-                                row.isExpanded
-                                  ? isZh
-                                    ? "折叠"
-                                    : "Collapse"
-                                  : isZh
-                                    ? "展开"
-                                    : "Expand"
-                              }
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onToggleDir(row.relPath);
-                              }}
-                              className="h-5 w-4 shrink-0 p-0 text-[var(--tone-ink-muted)] hover:bg-transparent hover:text-[var(--tone-ink)]"
-                            >
-                              {isLoadingThisDir ? (
-                                <RefreshCw
-                                  className="h-3 w-3 motion-safe:animate-spin"
-                                  strokeWidth={TONE_ICON_STROKE}
-                                  absoluteStrokeWidth
-                                />
-                              ) : row.isExpanded ? (
-                                <ChevronDown
-                                  className="h-3.5 w-3.5"
-                                  strokeWidth={TONE_ICON_STROKE}
-                                  absoluteStrokeWidth
-                                />
-                              ) : (
-                                <ChevronRight
-                                  className="h-3.5 w-3.5"
-                                  strokeWidth={TONE_ICON_STROKE}
-                                  absoluteStrokeWidth
-                                />
-                              )}
-                            </ToneButton>
-                          ) : (
-                            <span className="w-4 shrink-0" />
-                          )}
-
-                          {/* Tone Paper-Fold FileTypeIcon */}
-                          <FileTypeIcon
-                            fileName={row.entry.name}
-                            mimeType={row.entry.mime_type}
-                            isDir={row.isDir}
-                            folderVariant={folderVariant}
-                            status={fileStatus}
-                            size="sm"
-                          />
-
-                          {/* Name or Inline Rename Input */}
-                          {isRenaming ? (
-                            <TreeInlineInput
-                              initialName={row.entry.name}
-                              isDir={row.isDir}
-                              isZh={isZh}
-                              onCommit={async (nextName) => {
-                                await onRenameEntry(row.relPath, nextName);
-                                setRenamingPath(null);
-                              }}
-                              onCancel={() => setRenamingPath(null)}
-                            />
-                          ) : (
-                            <span
-                              className={toneCn(
-                                "min-w-0 flex-1 truncate",
-                                isSelected ? "font-medium text-[var(--tone-ink)]" : "font-normal",
-                              )}
-                              title={row.relPath}
-                            >
-                              {row.displayName}
-                            </span>
-                          )}
-
-                          {/* Drop hint or compact right-side metadata */}
-                          {isDropHighlight && dragMode === "external" ? (
-                            <span className="tone-pulse-calm shrink-0 rounded-[var(--tone-radius-sm)] bg-[var(--tone-accent)] px-1.5 py-0.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-on-accent)]">
-                              {isZh ? `上传至 ${row.entry.name}/` : `Upload to ${row.entry.name}/`}
-                            </span>
-                          ) : (
-                            <div className="flex shrink-0 items-center gap-1.5">
-                              {row.isDir && row.entry.has_error && (
-                                <span
-                                  className="h-1.5 w-1.5 rounded-full bg-[var(--tone-danger)]"
-                                  title={isZh ? "子目录包含解析或同步异常" : "Contains error"}
-                                />
-                              )}
-                              {row.isDir ? (
-                                typeof (loadedChildren?.length ?? row.entry.child_count) ===
-                                  "number" && (
-                                  <span className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-faint)]">
-                                    {loadedChildren?.length ?? row.entry.child_count}
-                                  </span>
-                                )
-                              ) : row.entry.size_bytes > 0 ? (
-                                <span className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-faint)]">
-                                  {formatBytes(row.entry.size_bytes)}
-                                </span>
-                              ) : null}
-                            </div>
-                          )}
-                        </div>
-                      </ToneContextMenu>
+                        row={row}
+                        globalIdx={globalIdx}
+                        rowHeight={ROW_HEIGHT}
+                        toneLocale={toneLocale}
+                        isZh={isZh}
+                        refineryEnabled={refineryEnabled}
+                        projectsEnabled={projectsEnabled}
+                        isSelected={isSelected}
+                        isFocused={focusedPath === row.relPath}
+                        isLoadingThisDir={row.isDir && loadingDirs.has(row.relPath)}
+                        isRenaming={renamingPath === row.relPath}
+                        isDropHighlight={
+                          dragMode !== "idle" && row.isDir && dropTargetDir === row.relPath
+                        }
+                        dragMode={dragMode}
+                        loadedChildren={childrenByParent[row.relPath]}
+                        onToggleDir={onToggleDir}
+                        onOpenFile={onOpenFile}
+                        onTogglePin={onTogglePin}
+                        onStartRename={setRenamingPath}
+                        onCommitRename={async (relPath, nextName) => {
+                          await onRenameEntry(relPath, nextName);
+                          setRenamingPath(null);
+                        }}
+                        onCancelRename={() => setRenamingPath(null)}
+                        onOpenMoveDialog={onOpenMoveDialog}
+                        onBatchReindex={onBatchReindex}
+                        onDeleteSingle={onDeleteSingle}
+                        onDownloadFile={onDownloadFile}
+                        onCopyUri={onCopyUri}
+                        onMountToProject={onMountToProject}
+                        onCreateInDir={onCreateInDir}
+                        onOpenUploadDialog={onOpenUploadDialog}
+                        onRowClick={handleRowClick}
+                        onRowDragStart={handleRowDragStart}
+                        onFolderDragOver={handleFolderDragOver}
+                        onFolderDrop={handleFolderDrop}
+                      />
                     );
                   })}
                 </div>
@@ -1551,377 +725,59 @@ export function SpacesTree({
         )}
       </div>
 
-      {/* Section 3: External Cloud Drives */}
       {cloudEnabled && (
-        <div className="shrink-0 border-b border-[var(--tone-border-subtle)] px-2 py-1.5">
-          <div className="flex items-center justify-between px-1.5 py-1">
-            <ToneButton
-              variant="ghost"
-              size="xs"
-              aria-expanded={sectionOpen.cloud}
-              onClick={() =>
-                setSectionOpen((s) => {
-                  const nextOpen = !s.cloud;
-                  if (nextOpen) onExpandCloudSection?.();
-                  return { ...s, cloud: nextOpen };
-                })
-              }
-              className="h-auto gap-1 px-0 py-0 text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-muted)] hover:bg-transparent hover:text-[var(--tone-ink)]"
-            >
-              {sectionOpen.cloud ? (
-                <ChevronDown
-                  className="h-3 w-3"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-              ) : (
-                <ChevronRight
-                  className="h-3 w-3"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-              )}
-              {isZh ? "外部云盘" : "Cloud Drives"}
-              {cloudStores.length > 0 && (
-                <span className="tone-tabular ml-1 font-normal text-[var(--tone-ink-faint)]">
-                  {cloudStores.length}
-                </span>
-              )}
-            </ToneButton>
-            <ToneTooltip content={isZh ? "管理云盘挂载" : "Manage Cloud Drives"}>
-              <ToneButton
-                variant="ghost"
-                size="icon-sm"
-                onClick={() => onOpenCloudPanel()}
-                aria-label={isZh ? "添加或管理云盘" : "Add or manage cloud drives"}
-                className="h-5 w-5 text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
-              >
-                <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-              </ToneButton>
-            </ToneTooltip>
-          </div>
-
-          <ToneCollapse open={sectionOpen.cloud}>
-            <ToneScrollArea maxHeight="7rem" className="mt-0.5" viewportClassName="space-y-0.5">
-              {cloudStores.length === 0 ? (
-                <ToneButton
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => onOpenCloudPanel()}
-                  className="h-7 w-full justify-start gap-2 px-2 font-normal text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
-                >
-                  <FileTypeIcon isDir folderVariant="cloud" size="sm" />
-                  <span className="truncate">
-                    {isZh ? "连接外部云盘…" : "Connect Cloud Drive…"}
-                  </span>
-                </ToneButton>
-              ) : (
-                cloudStores.map((store) => {
-                  const isSelected = activePanel === "cloud";
-                  const logoKey =
-                    store.provider === "s3" &&
-                    `${store.name} ${store.root_ref}`.toLowerCase().includes("r2")
-                      ? "r2"
-                      : store.provider === "feishu_drive"
-                        ? "feishu"
-                        : store.provider === "gdrive"
-                          ? "google"
-                          : store.provider === "onedrive" || store.provider === "sharepoint"
-                            ? "azure"
-                            : store.provider;
-                  return (
-                    <ToneButton
-                      key={store.id}
-                      variant="ghost"
-                      size="xs"
-                      onClick={() => onOpenCloudPanel(store.id)}
-                      className={toneCn(
-                        "h-7 w-full justify-start gap-2 px-2 text-left text-[length:var(--tone-text-xs)]",
-                        isSelected
-                          ? "bg-[var(--tone-bg-selected)] font-medium text-[var(--tone-ink)]"
-                          : "font-normal text-[var(--tone-ink-secondary)]",
-                      )}
-                    >
-                      <EcosystemLogo tool={logoKey} name={store.name} size={14} variant="duotone" />
-                      <span className="min-w-0 flex-1 truncate">{store.name}</span>
-                      <span className="shrink-0 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-faint)]">
-                        {store.provider}
-                      </span>
-                    </ToneButton>
-                  );
-                })
-              )}
-            </ToneScrollArea>
-          </ToneCollapse>
-        </div>
+        <SpacesTreeCloudSection
+          open={sectionOpen.cloud}
+          isZh={isZh}
+          activePanel={activePanel}
+          cloudStores={cloudStores}
+          onToggleOpen={() =>
+            setSectionOpen((s) => {
+              const nextOpen = !s.cloud;
+              if (nextOpen) onExpandCloudSection?.();
+              return { ...s, cloud: nextOpen };
+            })
+          }
+          onOpenCloudPanel={onOpenCloudPanel}
+        />
       )}
 
-      {/* Section 4: Git Knowledge Bases */}
       {gitEnabled && (
-        <div className="shrink-0 border-b border-[var(--tone-border-subtle)] px-2 py-1.5">
-          <div className="flex items-center justify-between px-1.5 py-1">
-            <ToneButton
-              variant="ghost"
-              size="xs"
-              aria-expanded={sectionOpen.git}
-              onClick={() =>
-                setSectionOpen((s) => {
-                  const nextOpen = !s.git;
-                  if (nextOpen) onExpandGitSection?.();
-                  return { ...s, git: nextOpen };
-                })
-              }
-              className="h-auto gap-1 px-0 py-0 text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-muted)] hover:bg-transparent hover:text-[var(--tone-ink)]"
-            >
-              {sectionOpen.git ? (
-                <ChevronDown
-                  className="h-3 w-3"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-              ) : (
-                <ChevronRight
-                  className="h-3 w-3"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-              )}
-              {isZh ? "Git 知识库" : "Git Knowledge"}
-              {gitRepos.length > 0 && (
-                <span className="tone-tabular ml-1 font-normal text-[var(--tone-ink-faint)]">
-                  {gitRepos.length}
-                </span>
-              )}
-            </ToneButton>
-            <ToneTooltip content={isZh ? "绑定或管理 Git 仓库" : "Bind or manage Git repos"}>
-              <ToneButton
-                variant="ghost"
-                size="icon-sm"
-                onClick={() => onOpenGitPanel()}
-                aria-label={isZh ? "绑定或管理 Git 仓库" : "Bind or manage Git repos"}
-                className="h-5 w-5 text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
-              >
-                <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-              </ToneButton>
-            </ToneTooltip>
-          </div>
-
-          <ToneCollapse open={sectionOpen.git}>
-            <ToneScrollArea maxHeight="10rem" className="mt-0.5" viewportClassName="space-y-0.5">
-              {gitRepos.length === 0 ? (
-                <ToneButton
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => onOpenGitPanel()}
-                  className="h-7 w-full justify-start gap-2 px-2 font-normal text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
-                >
-                  <FileTypeIcon isDir folderVariant="git" size="sm" />
-                  <span className="truncate">
-                    {isZh ? "绑定 Git 代码库…" : "Bind Git Repository…"}
-                  </span>
-                </ToneButton>
-              ) : (
-                gitRepos.map((repo) => {
-                  const rootKey = `${repo.id}:`;
-                  const isExpanded = expandedGitKeys.has(rootKey);
-                  const isLoading = loadingGitKeys.has(rootKey);
-                  const isSelected = activePanel === "git";
-                  return (
-                    <div key={repo.id}>
-                      <div
-                        className={toneCn(
-                          "flex h-7 items-center gap-1 rounded-[var(--tone-radius-sm)] px-1 text-[length:var(--tone-text-xs)] transition-colors duration-[var(--tone-dur-instant)]",
-                          isSelected
-                            ? "bg-[var(--tone-bg-selected)] font-medium text-[var(--tone-ink)]"
-                            : "text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)]",
-                        )}
-                      >
-                        <ToneButton
-                          variant="ghost"
-                          size="icon-sm"
-                          onClick={() => toggleGitExpand(repo, "")}
-                          aria-label={
-                            isExpanded
-                              ? isZh
-                                ? "折叠仓库"
-                                : "Collapse"
-                              : isZh
-                                ? "展开仓库"
-                                : "Expand"
-                          }
-                          className="h-5 w-4 shrink-0 p-0 text-[var(--tone-ink-muted)] hover:bg-transparent hover:text-[var(--tone-ink)]"
-                        >
-                          {isLoading ? (
-                            <RefreshCw
-                              className="h-3 w-3 motion-safe:animate-spin"
-                              strokeWidth={TONE_ICON_STROKE}
-                              absoluteStrokeWidth
-                            />
-                          ) : isExpanded ? (
-                            <ChevronDown
-                              className="h-3.5 w-3.5"
-                              strokeWidth={TONE_ICON_STROKE}
-                              absoluteStrokeWidth
-                            />
-                          ) : (
-                            <ChevronRight
-                              className="h-3.5 w-3.5"
-                              strokeWidth={TONE_ICON_STROKE}
-                              absoluteStrokeWidth
-                            />
-                          )}
-                        </ToneButton>
-                        <ToneButton
-                          variant="ghost"
-                          size="xs"
-                          onClick={() => onOpenGitPanel(repo.id)}
-                          className="h-full min-w-0 flex-1 justify-start gap-1.5 px-0 text-left font-normal hover:bg-transparent"
-                        >
-                          <EcosystemLogo
-                            tool={
-                              `${repo.provider} ${repo.remote_url}`.toLowerCase().includes("gitlab")
-                                ? "gitlab"
-                                : `${repo.provider} ${repo.remote_url}`
-                                      .toLowerCase()
-                                      .includes("gitea")
-                                  ? "gitea"
-                                  : repo.provider === "github" ||
-                                      repo.remote_url.toLowerCase().includes("github")
-                                    ? "github"
-                                    : "gitea"
-                            }
-                            name={repo.provider || repo.name}
-                            size={14}
-                            variant="duotone"
-                          />
-                          <span className="min-w-0 flex-1 truncate">{repo.name}</span>
-                          {repo.default_ref && (
-                            <span className="shrink-0 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-faint)]">
-                              {repo.default_ref}
-                            </span>
-                          )}
-                        </ToneButton>
-                      </div>
-                      {isExpanded && (
-                        <GitSubtree
-                          repo={repo}
-                          dirPath=""
-                          depth={1}
-                          expandedGitKeys={expandedGitKeys}
-                          gitTreeByKey={gitTreeByKey}
-                          loadingGitKeys={loadingGitKeys}
-                          activeGitKey={activeGitKey}
-                          onToggleFolder={toggleGitExpand}
-                          onOpenBlob={onOpenGitBlob}
-                        />
-                      )}
-                    </div>
-                  );
-                })
-              )}
-            </ToneScrollArea>
-          </ToneCollapse>
-        </div>
+        <SpacesTreeGitSection
+          open={sectionOpen.git}
+          isZh={isZh}
+          activePanel={activePanel}
+          gitRepos={gitRepos}
+          expandedGitKeys={expandedGitKeys}
+          gitTreeByKey={gitTreeByKey}
+          loadingGitKeys={loadingGitKeys}
+          activeGitKey={activeGitKey}
+          onToggleOpen={() =>
+            setSectionOpen((s) => {
+              const nextOpen = !s.git;
+              if (nextOpen) onExpandGitSection?.();
+              return { ...s, git: nextOpen };
+            })
+          }
+          onOpenGitPanel={onOpenGitPanel}
+          onToggleGitExpand={toggleGitExpand}
+          onOpenGitBlob={onOpenGitBlob}
+        />
       )}
 
-      {/* Multi-select Floating Batch Action Bar */}
-      {selectedPaths.size > 0 && (
-        <div className="pointer-events-none absolute inset-x-2 bottom-11 z-20 flex justify-center">
-          <div className="pointer-events-auto">
-            <ToneFloatingBar
-              open={selectedPaths.size > 0}
-              count={selectedPaths.size}
-              label={isZh ? "项已选" : "selected"}
-              onClear={() => setSelectedPaths(new Set())}
-              locale={toneLocale}
-            >
-              <ToneButton
-                variant="secondary"
-                size="xs"
-                disabled={batchBusy}
-                onClick={() => onOpenMoveDialog(Array.from(selectedPaths))}
-              >
-                <FolderInput
-                  className="h-3 w-3"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-                {isZh ? "移动" : "Move"}
-              </ToneButton>
-              {refineryEnabled && (
-                <ToneButton
-                  variant="secondary"
-                  size="xs"
-                  loading={batchBusy}
-                  onClick={() => void handleBatchReindexAction()}
-                >
-                  <RefreshCw
-                    className="h-3 w-3"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                  {isZh ? "重解析" : "Reindex"}
-                </ToneButton>
-              )}
-              <ToneButton
-                variant="destructive"
-                size="xs"
-                loading={batchBusy}
-                onClick={() => void handleBatchTrashAction()}
-              >
-                <Trash2 className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-                {isZh ? "删除" : "Trash"}
-              </ToneButton>
-            </ToneFloatingBar>
-          </div>
-        </div>
-      )}
+      <SpacesTreeBatchBar
+        selectedCount={selectedPaths.size}
+        batchBusy={batchBusy}
+        refineryEnabled={refineryEnabled}
+        isZh={isZh}
+        toneLocale={toneLocale}
+        onClear={() => setSelectedPaths(new Set())}
+        onMove={() => onOpenMoveDialog(Array.from(selectedPaths))}
+        onReindex={() => void handleBatchReindexAction()}
+        onTrash={() => void handleBatchTrashAction()}
+      />
 
-      {/* Bottom Pinned Footer: Trash Trigger + Quota Bar */}
-      <div className="flex shrink-0 items-center justify-between gap-2 px-3 py-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-        <ToneButton
-          variant="ghost"
-          size="xs"
-          onClick={onOpenTrash}
-          className="h-6 gap-1.5 px-1.5 font-normal text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
-        >
-          <Trash2 className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-          <span>{isZh ? "回收站" : "Trash"}</span>
-          {quota.trash_count > 0 && (
-            <span className="tone-tabular rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-1 font-medium text-[var(--tone-ink-secondary)]">
-              {quota.trash_count}
-            </span>
-          )}
-        </ToneButton>
-
-        <div className="flex min-w-0 items-center gap-2">
-          {quota.limit_bytes > 0 ? (
-            <>
-              <div
-                className="h-1.5 w-14 overflow-hidden rounded-full bg-[var(--tone-bg-subtle)]"
-                aria-hidden="true"
-              >
-                <div
-                  className={toneCn(
-                    "h-full rounded-full",
-                    quotaPercent >= 90
-                      ? "bg-[var(--tone-danger)]"
-                      : quotaPercent >= 75
-                        ? "bg-[var(--tone-warning)]"
-                        : "bg-[var(--tone-accent)]",
-                  )}
-                  style={{ width: `${quotaPercent}%` }}
-                />
-              </div>
-              <span className="tone-tabular shrink-0">
-                {formatBytes(quota.used_bytes)} / {formatBytes(quota.limit_bytes)}
-              </span>
-            </>
-          ) : quota.used_bytes > 0 ? (
-            <span className="tone-tabular shrink-0">{formatBytes(quota.used_bytes)}</span>
-          ) : null}
-        </div>
-      </div>
+      <SpacesTreeFooter quota={quota} isZh={isZh} onOpenTrash={onOpenTrash} />
     </div>
   );
 }

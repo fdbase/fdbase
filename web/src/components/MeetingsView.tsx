@@ -1,16 +1,10 @@
 import {
-  ArrowLeft,
   AudioLines,
-  Bot,
   Copy,
   Download,
-  Flame,
-  Link2,
   Mic,
-  MoreHorizontal,
   PenLine,
   RefreshCw,
-  ShieldCheck,
   SlidersHorizontal,
   Trash2,
   Upload,
@@ -19,54 +13,52 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 
 import { api, isAbortError } from "@/api";
 import { MeetingAnalysisTabs } from "@/components/meetings/MeetingAnalysisTabs";
-import { MeetingStageBanner } from "@/components/meetings/MeetingStageBanner";
+import { MeetingListRail } from "@/components/meetings/MeetingListRail";
 import { MeetingTranscriptPane } from "@/components/meetings/MeetingTranscriptPane";
+import { MeetingWorkbenchHeader } from "@/components/meetings/MeetingWorkbenchHeader";
 import {
-  buildExportMarkdown,
-  buildExportSrt,
-  buildExportVtt,
   computeSilenceRanges,
   findClosestSegmentIndex,
   normalizeTranscriptSegments,
   parseTimestampToMs,
-  triggerBlobDownload,
 } from "@/components/meetings/meeting-utils";
+import {
+  buildMeetingChapterMarkers,
+  buildMeetingResourceUri,
+  extractMeetingAudioPath,
+  extractRelPathFromRouteHint,
+  filterMeetingsByQuery,
+  isMeetingProcessing,
+  MEETING_UUID_PATTERN,
+  mergeMeetingListsPreservingDetail,
+  resolveMeetingAudioUrl,
+  resolveMeetingEnhanceTemplateValue,
+  resolveNextSelectedMeeting,
+} from "@/components/meetings/meeting-view-helpers";
+import { useMeetingMutations } from "@/components/meetings/useMeetingMutations";
 import { TonePageHeader } from "@/components/tone/page-header";
 import { ToneAlert } from "@/components/ui/alert";
-import {
-  ToneAudioPlayer,
-  type ToneAudioChapterMarker,
-  type ToneAudioPlayerHandle,
-} from "@/components/ui/audio-player";
+import type { ToneAudioChapterMarker, ToneAudioPlayerHandle } from "@/components/ui/audio-player";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCard } from "@/components/ui/card";
 import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
-import { ToneDropdownMenu, type ToneDropdownMenuItem } from "@/components/ui/dropdown-menu";
+import type { ToneDropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { ToneEmptyState } from "@/components/ui/empty-state";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
-import { ToneListCell, ToneListGroup } from "@/components/ui/list-cell";
-import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
+import type { ToneSegmentedOption } from "@/components/ui/segmented-control";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
-import { ToneSkeleton } from "@/components/ui/skeleton";
-import { toneToast } from "@/components/ui/toaster";
 import { ToneToolbar, ToneToolbarButton } from "@/components/ui/toolbar";
 import { ToneTooltip } from "@/components/ui/tooltip";
-import {
-  MeetingsWaveIllustration,
-  SearchRadarIllustration,
-} from "@/components/visuals/WorkspaceIllustrations";
+import { MeetingsWaveIllustration } from "@/components/visuals/WorkspaceIllustrations";
 import { useDataT } from "@/lib/api-data";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
-import { shellPluginRegistry } from "@/shell/plugin-registry";
-import type { TranslationKey } from "@/lib/locales/zh-CN";
 import type { FdbNavigateHandler } from "@/lib/navigation";
 import { toneCn } from "@/lib/tone-cn";
 import { isImeComposing } from "@/lib/tone-runtime";
 import type {
-  CreateMeetingActionItemRequest,
   MeetingActionItem,
   MeetingASRStatus,
   MeetingItem,
@@ -99,52 +91,12 @@ interface MeetingsViewProps {
   initialTimestamp?: string;
 }
 
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const PROCESSING_STATUSES = new Set(["uploaded", "transcribing", "analyzing"]);
-
-function getSourceTranslationKey(source: string): TranslationKey | null {
-  switch (source) {
-    case "upload":
-      return "meetings.source.upload";
-    case "im_import":
-      return "meetings.source.im_import";
-    case "audio_ingest":
-      return "meetings.source.audio_ingest";
-    case "desktop_dual_track":
-      return "meetings.source.desktop_dual_track";
-    default:
-      return null;
-  }
-}
-
-function extractAudioPath(meeting: MeetingItem | null): string | null {
-  if (!meeting?.summary_json) return null;
-  const raw =
-    meeting.summary_json.audio_rel_path ??
-    meeting.summary_json.media_path ??
-    meeting.summary_json.audio_path;
-  return typeof raw === "string" && raw.trim() ? raw.trim() : null;
-}
-
-function extractRelPathFromRouteHint(routeHint?: string): string | null {
-  if (!routeHint) return null;
-  const qIdx = routeHint.indexOf("?");
-  if (qIdx < 0) return null;
-  const queryPart = routeHint.slice(qIdx + 1).split("#")[0];
-  const fileParam = new URLSearchParams(queryPart).get("file");
-  return fileParam && fileParam.trim() ? fileParam.trim() : null;
-}
-
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName.toLowerCase();
   if (tag === "input" || tag === "textarea" || tag === "select") return true;
   if (target.isContentEditable) return true;
   return Boolean(target.closest("[contenteditable='true'], [role='dialog'], [role='textbox']"));
-}
-
-function safeFileSlug(title: string): string {
-  return title.replace(/[^\w\u4e00-\u9fa5-]+/g, "-") || "meeting";
 }
 
 export function MeetingsView({
@@ -178,13 +130,8 @@ export function MeetingsView({
 
   // Co-writing & AI analysis state
   const [notesDraft, setNotesDraft] = useState("");
-  const [savingNotes, setSavingNotes] = useState(false);
   const [selectedTemplateValue, setSelectedTemplateValue] = useState<string>("preset:general");
   const [includeAttachments, setIncludeAttachments] = useState(true);
-  const [enhancing, setEnhancing] = useState(false);
-  const [retryingTranscribe, setRetryingTranscribe] = useState(false);
-  const [uploadingAttachment, setUploadingAttachment] = useState(false);
-  const [updatingActionKey, setUpdatingActionKey] = useState<string | null>(null);
 
   // Audio-text sync state
   const audioPlayerRef = useRef<ToneAudioPlayerHandle | null>(null);
@@ -206,7 +153,6 @@ export function MeetingsView({
   const [renameOpen, setRenameOpen] = useState(false);
   const [pushActionTarget, setPushActionTarget] = useState<MeetingActionItem | null>(null);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
-  const [deletingMeeting, setDeletingMeeting] = useState(false);
   const [pendingSwitchMeeting, setPendingSwitchMeeting] = useState<MeetingItem | null>(null);
 
   const loading = loadedKey !== `${activeSpaceSlug}:${refreshTick}`;
@@ -249,33 +195,7 @@ export function MeetingsView({
     ])
       .then(([meetingList, ruleList, tableList, projectList, asr]) => {
         if (!active) return;
-        setMeetings((prev) => {
-          const prevById = new Map(prev.map((m) => [m.id, m]));
-          return meetingList.map((item) => {
-            const existing = prevById.get(item.id);
-            if (!existing) return item;
-            return {
-              ...item,
-              attachments:
-                item.attachments && item.attachments.length > 0
-                  ? item.attachments
-                  : (existing.attachments ?? []),
-              segments:
-                item.segments && item.segments.length > 0
-                  ? item.segments
-                  : (existing.segments ?? []),
-              chapters:
-                item.chapters && item.chapters.length > 0
-                  ? item.chapters
-                  : (existing.chapters ?? []),
-              keywords:
-                item.keywords && item.keywords.length > 0
-                  ? item.keywords
-                  : (existing.keywords ?? []),
-              transcript_md: item.transcript_md || existing.transcript_md,
-            };
-          });
-        });
+        setMeetings((prev) => mergeMeetingListsPreservingDetail(prev, meetingList));
         setRules(ruleList);
         setSpaceTables(tableList);
         setSpaceProjects(projectList);
@@ -284,19 +204,15 @@ export function MeetingsView({
         setRetryAction(null);
 
         const prevSelected = selectedIdRef.current;
-        let nextSelected: MeetingItem | null = null;
-        if (
-          initialTargetId &&
-          appliedInitialTargetRef.current !== initialTargetId &&
-          meetingList.some((m) => m.id === initialTargetId)
-        ) {
+        const { selected: nextSelected, matchedInitialTarget } = resolveNextSelectedMeeting({
+          meetingList,
+          prevSelectedId: prevSelected,
+          initialTargetId,
+          appliedInitialTarget: appliedInitialTargetRef.current,
+        });
+        if (matchedInitialTarget && initialTargetId) {
           appliedInitialTargetRef.current = initialTargetId;
-          nextSelected = meetingList.find((m) => m.id === initialTargetId) ?? null;
           setMobileDetailOpen(true);
-        } else if (prevSelected && meetingList.some((m) => m.id === prevSelected)) {
-          nextSelected = meetingList.find((m) => m.id === prevSelected) ?? null;
-        } else {
-          nextSelected = meetingList[0] ?? null;
         }
 
         const nextId = nextSelected?.id ?? null;
@@ -306,7 +222,7 @@ export function MeetingsView({
           savedNotesByIdRef.current[nextSelected.id] = initialNotes;
           setNotesDraft(initialNotes);
           if (nextSelected.template_key) {
-            setSelectedTemplateValue(`preset:${nextSelected.template_key}`);
+            setSelectedTemplateValue(resolveMeetingEnhanceTemplateValue(nextSelected.template_key));
           }
         }
       })
@@ -326,17 +242,10 @@ export function MeetingsView({
     };
   }, [activeSpaceSlug, initialTargetId, loadWorkspaceData, refreshTick]);
 
-  const filteredMeetings = useMemo(() => {
-    const q = meetingSearch.trim().toLowerCase();
-    if (!q) return meetings;
-    return meetings.filter(
-      (m) =>
-        m.title.toLowerCase().includes(q) ||
-        (m.user_notes_md ?? "").toLowerCase().includes(q) ||
-        (m.enhanced_md ?? "").toLowerCase().includes(q) ||
-        (m.transcript_md ?? "").toLowerCase().includes(q),
-    );
-  }, [meetingSearch, meetings]);
+  const filteredMeetings = useMemo(
+    () => filterMeetingsByQuery(meetings, meetingSearch),
+    [meetingSearch, meetings],
+  );
 
   const selectedMeeting = useMemo(
     () => meetings.find((m) => m.id === selectedId) ?? null,
@@ -374,7 +283,7 @@ export function MeetingsView({
           setNotesDraft(serverNotes);
         }
         if (merged.template_key) {
-          setSelectedTemplateValue(`preset:${merged.template_key}`);
+          setSelectedTemplateValue(resolveMeetingEnhanceTemplateValue(merged.template_key));
         }
         upsertMeeting(merged);
       })
@@ -388,7 +297,7 @@ export function MeetingsView({
   // Poll meeting detail while async transcription/analysis is in flight
   const selectedStatus = selectedMeeting?.status ?? "ready";
   useEffect(() => {
-    if (!selectedId || !PROCESSING_STATUSES.has(selectedStatus)) return;
+    if (!selectedId || !isMeetingProcessing(selectedStatus)) return;
     let active = true;
     const timer = window.setInterval(() => {
       api
@@ -408,12 +317,12 @@ export function MeetingsView({
   const meetingSpaceSlug = selectedMeeting?.space_slug || activeSpaceSlug;
   const selectedAudioFileId = selectedMeeting?.audio_file_id?.trim() || "";
   const audioCacheKey = selectedAudioFileId ? `${meetingSpaceSlug}:${selectedAudioFileId}` : "";
-  const summaryAudioPath = extractAudioPath(selectedMeeting);
+  const summaryAudioPath = extractMeetingAudioPath(selectedMeeting);
 
   // Fallback resolve legacy VFS UUID if dedicated audio_url isn't present
   useEffect(() => {
     if (!selectedAudioFileId || selectedMeeting?.audio_url || summaryAudioPath) return;
-    if (!UUID_PATTERN.test(selectedAudioFileId)) return;
+    if (!MEETING_UUID_PATTERN.test(selectedAudioFileId)) return;
     if (resolvedAudioPaths[audioCacheKey]) return;
 
     let active = true;
@@ -444,25 +353,17 @@ export function MeetingsView({
     summaryAudioPath,
   ]);
 
-  const audioUrl = useMemo(() => {
-    if (!selectedMeeting || selectedMeeting.raw_purged_at) return null;
-    if (selectedMeeting.audio_url) return selectedMeeting.audio_url;
-    if (selectedAudioFileId) {
-      return api.getMeetingAudioUrl(selectedMeeting.id);
-    }
-    if (summaryAudioPath) {
-      return api.getDownloadUrl(meetingSpaceSlug, summaryAudioPath);
-    }
-    const resolvedRel = resolvedAudioPaths[audioCacheKey];
-    return resolvedRel ? api.getDownloadUrl(meetingSpaceSlug, resolvedRel) : null;
-  }, [
-    audioCacheKey,
-    meetingSpaceSlug,
-    resolvedAudioPaths,
-    selectedAudioFileId,
-    selectedMeeting,
-    summaryAudioPath,
-  ]);
+  const audioUrl = useMemo(
+    () =>
+      resolveMeetingAudioUrl({
+        meeting: selectedMeeting,
+        spaceSlug: meetingSpaceSlug,
+        resolvedAudioPaths,
+        getMeetingAudioUrl: (id) => api.getMeetingAudioUrl(id),
+        getDownloadUrl: (slug, relPath) => api.getDownloadUrl(slug, relPath),
+      }),
+    [meetingSpaceSlug, resolvedAudioPaths, selectedMeeting],
+  );
 
   const normalizedSegments = useMemo(
     () => normalizeTranscriptSegments(selectedMeeting?.segments, selectedMeeting?.transcript_md),
@@ -475,12 +376,7 @@ export function MeetingsView({
   );
 
   const chapterMarkers = useMemo<ReadonlyArray<ToneAudioChapterMarker>>(
-    () =>
-      (selectedMeeting?.chapters ?? []).map((ch) => ({
-        id: ch.id,
-        title: ch.title,
-        seconds: Math.max(0, ch.start_ms / 1000),
-      })),
+    () => buildMeetingChapterMarkers(selectedMeeting?.chapters),
     [selectedMeeting?.chapters],
   );
 
@@ -543,6 +439,26 @@ export function MeetingsView({
     transcribeOpen,
   ]);
 
+  const mutations = useMeetingMutations({
+    meetings,
+    setMeetings,
+    selectedMeeting,
+    setSelectedId,
+    notesDraft,
+    setNotesDraft,
+    savedNotesByIdRef,
+    selectedTemplateValue,
+    includeAttachments,
+    normalizedSegments,
+    upsertMeeting,
+    setError,
+    setRetryAction,
+    setMobileDetailOpen,
+    setDeleteConfirmOpen,
+    t,
+    td,
+  });
+
   function commitSelectMeeting(meeting: MeetingItem) {
     setSelectedId(meeting.id);
     setMobileDetailOpen(true);
@@ -553,11 +469,7 @@ export function MeetingsView({
     setAudioPlaying(false);
     setPinnedSegmentId(null);
     setActiveKeyword(null);
-    if (meeting.template_key) {
-      setSelectedTemplateValue(`preset:${meeting.template_key}`);
-    } else {
-      setSelectedTemplateValue("preset:general");
-    }
+    setSelectedTemplateValue(resolveMeetingEnhanceTemplateValue(meeting.template_key));
   }
 
   function handleSelectMeeting(meeting: MeetingItem) {
@@ -588,306 +500,13 @@ export function MeetingsView({
     [normalizedSegments],
   );
 
-  async function handleSaveNotes() {
-    if (!selectedMeeting || savingNotes) return;
-    setSavingNotes(true);
-    setError(null);
-    setRetryAction(null);
-    try {
-      const updated = await api.updateMeetingNotes(selectedMeeting.id, notesDraft);
-      savedNotesByIdRef.current[updated.id] = updated.user_notes_md ?? notesDraft;
-      upsertMeeting(updated);
-      toneToast.success(t("meetings.notesSavedToast"));
-    } catch (err) {
-      setError(formatHumanError(err, t, "meetings.loadFailed").message);
-      setRetryAction(() => () => void handleSaveNotes());
-    } finally {
-      setSavingNotes(false);
-    }
-  }
-
-  async function handleEnhanceMeeting() {
-    if (!selectedMeeting || enhancing) return;
-    setEnhancing(true);
-    setError(null);
-    setRetryAction(null);
-    try {
-      if (notesDraft !== (selectedMeeting.user_notes_md ?? "")) {
-        await api.updateMeetingNotes(selectedMeeting.id, notesDraft);
-      }
-      const isCustomRule = selectedTemplateValue.startsWith("rule:");
-      const opts = isCustomRule
-        ? {
-            rule_id: selectedTemplateValue.slice(5),
-            template_id: selectedTemplateValue.slice(5),
-            include_attachments: includeAttachments,
-          }
-        : {
-            template_key: selectedTemplateValue.replace(/^preset:/, "") || "general",
-            include_attachments: includeAttachments,
-          };
-      const updated = await api.enhanceMeeting(selectedMeeting.id, opts);
-      const nextNotes = updated.user_notes_md ?? notesDraft;
-      savedNotesByIdRef.current[updated.id] = nextNotes;
-      upsertMeeting(updated);
-      setNotesDraft(nextNotes);
-      toneToast.success(t("meetings.enhancedToast"));
-    } catch (err) {
-      setError(formatHumanError(err, t, "meetings.loadFailed").message);
-      setRetryAction(() => () => void handleEnhanceMeeting());
-    } finally {
-      setEnhancing(false);
-    }
-  }
-
-  async function handleRetryTranscribe() {
-    if (!selectedMeeting || retryingTranscribe) return;
-    setRetryingTranscribe(true);
-    setError(null);
-    try {
-      const updated = await api.retryMeetingTranscribe(selectedMeeting.id, {
-        async: true,
-        auto_enhance: true,
-      });
-      upsertMeeting(updated);
-      toneToast.success(td("meetings.ext.retryStartedToast"));
-    } catch (err) {
-      setError(formatHumanError(err, t, "meetings.loadFailed").message);
-    } finally {
-      setRetryingTranscribe(false);
-    }
-  }
-
-  async function handleRenameSpeaker(input: { from: string; to: string; segmentIds?: string[] }) {
-    if (!selectedMeeting) return;
-    try {
-      const updated = await api.renameMeetingSpeaker(selectedMeeting.id, {
-        from: input.from,
-        to: input.to,
-        segment_ids: input.segmentIds,
-      });
-      upsertMeeting(updated);
-      toneToast.success(td("meetings.ext.speakerRenamedToast", { name: input.to }));
-    } catch (err) {
-      setError(formatHumanError(err, t, "meetings.loadFailed").message);
-    }
-  }
-
-  async function handleEditSegmentText(segmentId: string, nextText: string) {
-    if (!selectedMeeting) return;
-    try {
-      const updated = await api.updateMeetingSegment(selectedMeeting.id, segmentId, {
-        text: nextText,
-      });
-      upsertMeeting(updated);
-      toneToast.success(td("meetings.ext.segmentSavedToast"));
-    } catch (err) {
-      setError(formatHumanError(err, t, "meetings.loadFailed").message);
-      throw err;
-    }
-  }
-
-  async function handleToggleActionItem(item: MeetingActionItem, checked: boolean) {
-    if (!selectedMeeting || !item.id) return;
-    setUpdatingActionKey(item.id);
-    setError(null);
-    try {
-      const updated = await api.updateMeetingActionItem(selectedMeeting.id, item.id, {
-        status: checked ? "done" : "open",
-      });
-      upsertMeeting(updated);
-      toneToast.success(td("meetings.ext.actionUpdatedToast"));
-    } catch (err) {
-      setError(formatHumanError(err, t, "meetings.loadFailed").message);
-    } finally {
-      setUpdatingActionKey(null);
-    }
-  }
-
-  async function handleCreateActionItem(input: CreateMeetingActionItemRequest) {
-    if (!selectedMeeting) return;
-    try {
-      const updated = await api.createMeetingActionItem(selectedMeeting.id, input);
-      upsertMeeting(updated);
-      toneToast.success(td("meetings.ext.actionAddedToast"));
-    } catch (err) {
-      setError(formatHumanError(err, t, "meetings.loadFailed").message);
-      throw err;
-    }
-  }
-
-  async function handleUpdateActionItem(
-    itemId: string,
-    patch: { title?: string; owner?: string; due_date?: string; priority?: string },
-  ) {
-    if (!selectedMeeting) return;
-    try {
-      const updated = await api.updateMeetingActionItem(selectedMeeting.id, itemId, patch);
-      upsertMeeting(updated);
-      toneToast.success(td("meetings.ext.actionUpdatedToast"));
-    } catch (err) {
-      setError(formatHumanError(err, t, "meetings.loadFailed").message);
-      throw err;
-    }
-  }
-
-  async function handleDeleteActionItem(itemId: string) {
-    if (!selectedMeeting) return;
-    try {
-      const updated = await api.deleteMeetingActionItem(selectedMeeting.id, itemId);
-      upsertMeeting(updated);
-      toneToast.success(td("meetings.ext.actionDeletedToast"));
-    } catch (err) {
-      setError(formatHumanError(err, t, "meetings.loadFailed").message);
-    }
-  }
-
-  async function handleUploadAttachment(file: File, importAsTranscript: boolean) {
-    if (!selectedMeeting || uploadingAttachment) return;
-    setUploadingAttachment(true);
-    setError(null);
-    try {
-      const form = new FormData();
-      form.append("file", file, file.name);
-      if (importAsTranscript) form.append("import_as_transcript", "true");
-      const res = await api.uploadMeetingAttachment(selectedMeeting.id, form);
-      if (res.meeting) {
-        const refreshedAtts = await api
-          .listMeetingAttachments(selectedMeeting.id)
-          .catch(() => null);
-        upsertMeeting({
-          ...res.meeting,
-          attachments: refreshedAtts ?? res.meeting.attachments ?? [res.attachment],
-        });
-      } else {
-        const [refreshed, refreshedAtts] = await Promise.all([
-          api.getMeeting(selectedMeeting.id),
-          api.listMeetingAttachments(selectedMeeting.id).catch(() => null),
-        ]);
-        upsertMeeting({
-          ...refreshed,
-          attachments: refreshedAtts ?? refreshed.attachments ?? [res.attachment],
-        });
-      }
-      toneToast.success(td("meetings.ext.attachmentUploadedToast", { name: file.name }));
-    } catch (err) {
-      setError(formatHumanError(err, t, "meetings.loadFailed").message);
-    } finally {
-      setUploadingAttachment(false);
-    }
-  }
-
-  async function handleDeleteAttachment(attId: string) {
-    if (!selectedMeeting) return;
-    try {
-      await api.deleteMeetingAttachment(selectedMeeting.id, attId);
-      setMeetings((prev) =>
-        prev.map((m) =>
-          m.id === selectedMeeting.id
-            ? { ...m, attachments: (m.attachments ?? []).filter((a) => a.id !== attId) }
-            : m,
-        ),
-      );
-      toneToast.success(td("meetings.ext.attachmentDeletedToast"));
-    } catch (err) {
-      setError(formatHumanError(err, t, "meetings.loadFailed").message);
-    }
-  }
-
-  async function handleDeleteMeeting() {
-    if (!selectedMeeting || deletingMeeting) return;
-    setDeletingMeeting(true);
-    setError(null);
-    try {
-      const deletedId = selectedMeeting.id;
-      await api.deleteMeeting(deletedId);
-      const remaining = meetings.filter((m) => m.id !== deletedId);
-      setMeetings(remaining);
-      const next = remaining[0] ?? null;
-      setSelectedId(next?.id ?? null);
-      setNotesDraft(next?.user_notes_md ?? "");
-      setMobileDetailOpen(false);
-      setDeleteConfirmOpen(false);
-      toneToast.success(td("meetings.ext.deletedToast"));
-    } catch (err) {
-      setError(formatHumanError(err, t, "meetings.loadFailed").message);
-    } finally {
-      setDeletingMeeting(false);
-    }
-  }
-
-  async function handleExportFormat(format: "md" | "srt" | "vtt") {
-    if (!selectedMeeting) return;
-    const baseName = safeFileSlug(selectedMeeting.title);
-    try {
-      const res = await fetch(api.getMeetingExportUrl(selectedMeeting.id, format), {
-        credentials: "include",
-      });
-      if (res.ok) {
-        const text = await res.text();
-        const mime =
-          format === "md"
-            ? "text/markdown;charset=utf-8"
-            : format === "vtt"
-              ? "text/vtt;charset=utf-8"
-              : "application/x-subrip;charset=utf-8";
-        triggerBlobDownload(text, `${baseName}.${format}`, mime);
-        return;
-      }
-    } catch {
-      // Fallback to client-side export generator below
-    }
-
-    if (format === "srt") {
-      triggerBlobDownload(
-        buildExportSrt(normalizedSegments),
-        `${baseName}.srt`,
-        "application/x-subrip;charset=utf-8",
-      );
-    } else if (format === "vtt") {
-      triggerBlobDownload(
-        buildExportVtt(normalizedSegments),
-        `${baseName}.vtt`,
-        "text/vtt;charset=utf-8",
-      );
-    } else {
-      const md = buildExportMarkdown({
-        title: selectedMeeting.title,
-        chapters: selectedMeeting.chapters,
-        enhancedMd: selectedMeeting.enhanced_md,
-        actionItems: selectedMeeting.action_items,
-        notesMd: notesDraft,
-        segments: normalizedSegments,
-      });
-      triggerBlobDownload(md, `${baseName}.md`, "text/markdown;charset=utf-8");
-    }
-  }
-
-  async function handleCopyMarkdown() {
-    if (!selectedMeeting) return;
-    const md = buildExportMarkdown({
-      title: selectedMeeting.title,
-      chapters: selectedMeeting.chapters,
-      enhancedMd: selectedMeeting.enhanced_md,
-      actionItems: selectedMeeting.action_items,
-      notesMd: notesDraft,
-      segments: normalizedSegments,
-    });
-    try {
-      await navigator.clipboard.writeText(md);
-      toneToast.success(td("meetings.ext.copiedMarkdown"));
-    } catch {
-      // Ignore clipboard permission errors
-    }
-  }
-
   const exportMenuItems = useMemo<ReadonlyArray<ToneDropdownMenuItem>>(
     () => [
       {
         id: "copy-md",
         label: td("meetings.ext.copyMarkdown"),
         icon: <Copy className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
-        onSelect: () => void handleCopyMarkdown(),
+        onSelect: () => void mutations.handleCopyMarkdown(),
       },
       { type: "separator", id: "sep-exp" },
       {
@@ -896,7 +515,7 @@ export function MeetingsView({
         icon: (
           <Download className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
         ),
-        onSelect: () => void handleExportFormat("md"),
+        onSelect: () => void mutations.handleExportFormat("md"),
       },
       {
         id: "exp-srt",
@@ -904,7 +523,7 @@ export function MeetingsView({
         icon: (
           <Download className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
         ),
-        onSelect: () => void handleExportFormat("srt"),
+        onSelect: () => void mutations.handleExportFormat("srt"),
       },
       {
         id: "exp-vtt",
@@ -912,7 +531,7 @@ export function MeetingsView({
         icon: (
           <Download className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
         ),
-        onSelect: () => void handleExportFormat("vtt"),
+        onSelect: () => void mutations.handleExportFormat("vtt"),
       },
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -945,12 +564,7 @@ export function MeetingsView({
   );
 
   const spaceOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
-    () =>
-      spaces.map((sp) => ({
-        value: sp.slug,
-        label: sp.name,
-        description: sp.slug,
-      })),
+    () => spaces.map((sp) => ({ value: sp.slug, label: sp.name, description: sp.slug })),
     [spaces],
   );
 
@@ -998,7 +612,7 @@ export function MeetingsView({
   );
 
   const selectedMeetingUri = selectedMeeting
-    ? `fdb://${encodeURIComponent(meetingSpaceSlug)}/meetings/meeting/${encodeURIComponent(selectedMeeting.id)}`
+    ? buildMeetingResourceUri(meetingSpaceSlug, selectedMeeting.id)
     : "";
 
   return (
@@ -1166,152 +780,26 @@ export function MeetingsView({
 
       {/* Main Split: Sticky Left Meeting Rail + Dual-Column Audio/Transcript/Analysis Workbench */}
       <div className="grid gap-4 lg:grid-cols-12 lg:items-start">
-        {/* Left Meeting List Rail */}
-        <div
-          className={toneCn(
-            "lg:sticky lg:top-4 lg:col-span-3",
-            mobileDetailOpen && selectedMeeting ? "hidden lg:block" : "block",
-          )}
-        >
-          <ToneListGroup
-            variant="inset"
-            className="[&>[data-slot=card]]:tone-scrollbar [&>[data-slot=card]]:max-h-[calc(100vh-200px)] [&>[data-slot=card]]:min-h-[260px] [&>[data-slot=card]]:overflow-y-auto"
-          >
-            {loading && meetings.length === 0 ? (
-              <div className="space-y-4 p-4">
-                {[0, 1, 2, 3, 4].map((idx) => (
-                  <ToneSkeleton key={idx} variant="text" lines={2} />
-                ))}
-              </div>
-            ) : showLoadErrorEmpty ? (
-              <div className="p-4">
-                <ToneEmptyState
-                  compact
-                  illustration="error"
-                  title={t("meetings.loadFailed")}
-                  description={error ?? undefined}
-                  action={
-                    <ToneButton variant="primary" size="sm" onClick={loadWorkspaceData}>
-                      <RefreshCw
-                        aria-hidden="true"
-                        className="h-3.5 w-3.5"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
-                      />
-                      {t("common.retry")}
-                    </ToneButton>
-                  }
-                />
-              </div>
-            ) : filteredMeetings.length === 0 ? (
-              <div className="p-4">
-                {hasSearchFilter && meetings.length > 0 ? (
-                  <ToneEmptyState
-                    compact
-                    illustration={<SearchRadarIllustration size="sm" animated />}
-                    title={t("meetings.searchEmptyTitle")}
-                    description={t("meetings.searchEmptyDesc")}
-                    action={
-                      <ToneButton
-                        variant="secondary"
-                        size="sm"
-                        onClick={() => setMeetingSearch("")}
-                      >
-                        {t("common.clearSearch")}
-                      </ToneButton>
-                    }
-                  />
-                ) : (
-                  <ToneEmptyState
-                    compact
-                    illustration={<MeetingsWaveIllustration size="sm" animated />}
-                    title={t("meetings.emptyTitle")}
-                    description={t("meetings.emptyDesc")}
-                    action={
-                      <ToneButton
-                        variant="primary"
-                        size="sm"
-                        onClick={() => {
-                          setRecorderMounted(true);
-                          setRecorderOpen(true);
-                        }}
-                      >
-                        <Mic
-                          aria-hidden="true"
-                          className="h-3.5 w-3.5"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                        />
-                        {td("meetings.ext.recordBtn")}
-                      </ToneButton>
-                    }
-                  />
-                )}
-              </div>
-            ) : (
-              filteredMeetings.map((meeting) => {
-                const selected = meeting.id === selectedId;
-                const sourceKey = getSourceTranslationKey(meeting.source);
-                const sourceLabel = sourceKey ? t(sourceKey) : meeting.source || "";
-                const dateLabel = meeting.created_at
-                  ? new Date(meeting.created_at).toLocaleDateString(
-                      toneLocale === "zh" ? "zh-CN" : "en-US",
-                      { month: "short", day: "numeric" },
-                    )
-                  : null;
-                const metaLine = [sourceLabel, dateLabel].filter(Boolean).join(" · ");
-                const st = meeting.status || "ready";
-
-                return (
-                  <ToneListCell
-                    key={meeting.id}
-                    title={meeting.title}
-                    description={
-                      metaLine ? <span className="tone-tabular">{metaLine}</span> : undefined
-                    }
-                    showChevron={false}
-                    trailing={
-                      <span className="inline-flex shrink-0 items-center gap-1.5">
-                        {st !== "ready" && (
-                          <ToneBadge
-                            tone={
-                              st === "failed"
-                                ? "destructive"
-                                : st === "audio_only"
-                                  ? "warning"
-                                  : "info"
-                            }
-                          >
-                            {getStatusLabel(st)}
-                          </ToneBadge>
-                        )}
-                        {meeting.retention_policy !== "keep" && (
-                          <ToneTooltip
-                            content={t(`meetings.retention.${meeting.retention_policy}`)}
-                          >
-                            <span className="inline-flex items-center">
-                              <Flame
-                                aria-hidden="true"
-                                className="h-3.5 w-3.5 shrink-0 text-[var(--tone-warning-ink)]"
-                                strokeWidth={TONE_ICON_STROKE}
-                                absoluteStrokeWidth
-                              />
-                            </span>
-                          </ToneTooltip>
-                        )}
-                      </span>
-                    }
-                    onClick={() => handleSelectMeeting(meeting)}
-                    className={toneCn(
-                      "min-h-12 md:min-h-0",
-                      selected && "bg-[var(--tone-bg-selected)]",
-                    )}
-                  />
-                );
-              })
-            )}
-          </ToneListGroup>
-        </div>
+        <MeetingListRail
+          meetings={meetings}
+          filteredMeetings={filteredMeetings}
+          selectedId={selectedId}
+          selectedMeeting={selectedMeeting}
+          mobileDetailOpen={mobileDetailOpen}
+          loading={loading}
+          showLoadErrorEmpty={showLoadErrorEmpty}
+          error={error}
+          hasSearchFilter={hasSearchFilter}
+          toneLocale={toneLocale}
+          getStatusLabel={getStatusLabel}
+          onRetryLoad={loadWorkspaceData}
+          onClearSearch={() => setMeetingSearch("")}
+          onOpenRecorder={() => {
+            setRecorderMounted(true);
+            setRecorderOpen(true);
+          }}
+          onSelectMeeting={handleSelectMeeting}
+        />
 
         {/* Right Dual-Column Workbench */}
         <ToneCard
@@ -1332,204 +820,35 @@ export function MeetingsView({
             </div>
           ) : (
             <div className="flex h-full flex-col">
-              {/* Sticky Meeting Header + Audio Bar */}
-              <div className="sticky top-0 z-10 min-w-0 max-w-full space-y-3 border-b border-[var(--tone-border)] bg-[var(--tone-bg-surface)] px-3.5 py-3 sm:px-5 sm:py-3.5">
-                <div className="flex items-center justify-between gap-2 border-b border-[var(--tone-border-subtle)] pb-2 lg:hidden">
-                  <ToneButton
-                    variant="ghost"
-                    size="sm"
-                    className="tone-touch-target -ml-1.5 min-h-11 shrink-0 gap-1.5 px-2"
-                    aria-label={td("meetings.ext.backToList")}
-                    onClick={() => setMobileDetailOpen(false)}
-                  >
-                    <ArrowLeft
-                      aria-hidden="true"
-                      className="h-4 w-4 shrink-0"
-                      strokeWidth={TONE_ICON_STROKE}
-                      absoluteStrokeWidth
-                    />
-                    <span>{toneLocale === "zh" ? "返回列表" : td("meetings.ext.backToList")}</span>
-                  </ToneButton>
-                </div>
-                <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between">
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <h2 className="min-w-0 flex-1 truncate text-[length:var(--tone-text-lg)] font-semibold text-[var(--tone-ink)]">
-                        {selectedMeeting.title}
-                      </h2>
-                    </div>
-
-                    {(selectedMeeting.consent_ack_at ||
-                      selectedMeeting.retention_policy !== "keep" ||
-                      selectedMeeting.raw_purged_at) && (
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                        {selectedMeeting.consent_ack_at && (
-                          <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[var(--tone-success-ink)]">
-                            <ShieldCheck
-                              aria-hidden="true"
-                              className="h-3.5 w-3.5 shrink-0"
-                              strokeWidth={TONE_ICON_STROKE}
-                              absoluteStrokeWidth
-                            />
-                            {t("meetings.consentVerified")}
-                          </span>
-                        )}
-                        {selectedMeeting.consent_ack_at &&
-                          selectedMeeting.retention_policy !== "keep" && (
-                            <span aria-hidden="true">·</span>
-                          )}
-                        {selectedMeeting.retention_policy !== "keep" && (
-                          <span className="whitespace-nowrap">
-                            {t(`meetings.retention.${selectedMeeting.retention_policy}`)}
-                          </span>
-                        )}
-                        {selectedMeeting.raw_purged_at && (
-                          <ToneBadge tone="warning">{t("meetings.rawPurged")}</ToneBadge>
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Top-Right Collaboration, Ask AI & Export Bar */}
-                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                    {onNavigateUri && (
-                      <ToneButton
-                        variant="secondary"
-                        size="xs"
-                        onClick={() => {
-                          const prompt = td("meetings.ext.askAiMeetingPrompt", {
-                            meeting: selectedMeeting.title,
-                            uri: selectedMeetingUri,
-                          });
-                          onNavigateUri(
-                            `fdb://${encodeURIComponent(meetingSpaceSlug)}/conversation?prompt=${encodeURIComponent(prompt)}`,
-                          );
-                        }}
-                      >
-                        <Bot
-                          aria-hidden="true"
-                          className="h-3.5 w-3.5"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                        />
-                        {td("meetings.ext.askAiMeeting")}
-                      </ToneButton>
-                    )}
-
-                    <ToneButton
-                      variant="ghost"
-                      size="xs"
-                      onClick={() => {
-                        if (!selectedMeeting) return;
-                        shellPluginRegistry.openResourceDrawer({
-                          spaceSlug: meetingSpaceSlug,
-                          uri: selectedMeetingUri,
-                          title: selectedMeeting.title,
-                          currentUserId,
-                          onNavigateUri,
-                        });
-                      }}
-                    >
-                      <Link2
-                        aria-hidden="true"
-                        className="h-3.5 w-3.5"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
-                      />
-                      <span className="hidden sm:inline">{td("meetings.ext.collabBtn")}</span>
-                    </ToneButton>
-
-                    <ToneDropdownMenu
-                      items={exportMenuItems}
-                      locale={toneLocale}
-                      mobileTitle={td("meetings.ext.exportBtn")}
-                      trigger={
-                        <ToneButton variant="ghost" size="xs">
-                          <Download
-                            aria-hidden="true"
-                            className="h-3.5 w-3.5"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                          <span className="hidden sm:inline">{td("meetings.ext.exportBtn")}</span>
-                        </ToneButton>
-                      }
-                    />
-
-                    <ToneDropdownMenu
-                      items={moreMenuItems}
-                      locale={toneLocale}
-                      mobileTitle={td("meetings.ext.moreActions")}
-                      trigger={
-                        <ToneButton
-                          variant="ghost"
-                          size="icon-sm"
-                          className="tone-touch-target"
-                          aria-label={td("meetings.ext.moreActions")}
-                        >
-                          <MoreHorizontal
-                            aria-hidden="true"
-                            className="h-4 w-4"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                        </ToneButton>
-                      }
-                    />
-                  </div>
-                </div>
-
-                {/* Synchronized Audio Player */}
-                {audioUrl && (
-                  <div className="min-w-0 max-w-full">
-                    <ToneAudioPlayer
-                      key={audioUrl}
-                      playerRef={audioPlayerRef}
-                      src={audioUrl}
-                      duration={selectedMeeting.duration_sec || undefined}
-                      playbackRates={[0.75, 1, 1.25, 1.5, 2]}
-                      size="sm"
-                      tone="primary"
-                      showSkipControls
-                      showDurationInCompact
-                      showMute
-                      chapterMarkers={chapterMarkers}
-                      skipSilence={skipSilence}
-                      onSkipSilenceChange={setSkipSilence}
-                      silenceRanges={silenceRanges}
-                      initialSeekSeconds={initialSeekSeconds}
-                      onTimeUpdate={setAudioTimeSec}
-                      onPlayChange={setAudioPlaying}
-                      locale={toneLocale}
-                      aria-label={td("meetings.ext.audioPlayback")}
-                      className="max-w-full border-0 bg-[var(--tone-bg-subtle)] shadow-none"
-                    />
-                  </div>
-                )}
-
-                {/* Async Pipeline / Audio-Only / Error Banner */}
-                <MeetingStageBanner
-                  meeting={selectedMeeting}
-                  retrying={retryingTranscribe}
-                  toneLocale={toneLocale}
-                  onRetryTranscribe={() => void handleRetryTranscribe()}
-                  onOpenImportTranscript={() => {
-                    setModalsMounted(true);
-                    setImportOpen(true);
-                  }}
-                />
-
-                {/* Mobile & Tablet Pane Switcher (< xl) */}
-                <div className="xl:hidden">
-                  <ToneSegmentedControl
-                    size="sm"
-                    options={mobilePaneOptions}
-                    value={mobilePane}
-                    onChange={setMobilePane}
-                    aria-label={td("meetings.ext.transcriptTitle")}
-                  />
-                </div>
-              </div>
+              <MeetingWorkbenchHeader
+                selectedMeeting={selectedMeeting}
+                meetingSpaceSlug={meetingSpaceSlug}
+                selectedMeetingUri={selectedMeetingUri}
+                currentUserId={currentUserId}
+                toneLocale={toneLocale}
+                audioUrl={audioUrl}
+                audioPlayerRef={audioPlayerRef}
+                chapterMarkers={chapterMarkers}
+                skipSilence={skipSilence}
+                onSkipSilenceChange={setSkipSilence}
+                silenceRanges={silenceRanges}
+                initialSeekSeconds={initialSeekSeconds}
+                onAudioTimeUpdate={setAudioTimeSec}
+                onAudioPlayChange={setAudioPlaying}
+                retryingTranscribe={mutations.retryingTranscribe}
+                onRetryTranscribe={() => void mutations.handleRetryTranscribe()}
+                onOpenImportTranscript={() => {
+                  setModalsMounted(true);
+                  setImportOpen(true);
+                }}
+                exportMenuItems={exportMenuItems}
+                moreMenuItems={moreMenuItems}
+                mobilePane={mobilePane}
+                mobilePaneOptions={mobilePaneOptions}
+                onMobilePaneChange={setMobilePane}
+                onBackToList={() => setMobileDetailOpen(false)}
+                onNavigateUri={onNavigateUri}
+              />
 
               {/* Dual-Column Independent-Scroll Body */}
               <div className="grid min-h-0 flex-1 xl:grid-cols-12">
@@ -1551,8 +870,8 @@ export function MeetingsView({
                     toneLocale={toneLocale}
                     onClearKeywordFilter={() => setActiveKeyword(null)}
                     onSeekToMs={handleSeekToMs}
-                    onRenameSpeaker={handleRenameSpeaker}
-                    onEditSegmentText={handleEditSegmentText}
+                    onRenameSpeaker={mutations.handleRenameSpeaker}
+                    onEditSegmentText={mutations.handleEditSegmentText}
                   />
                 </div>
 
@@ -1570,23 +889,25 @@ export function MeetingsView({
                     onSelectTemplateValue={setSelectedTemplateValue}
                     includeAttachments={includeAttachments}
                     onIncludeAttachmentsChange={setIncludeAttachments}
-                    enhancing={enhancing}
-                    onEnhance={() => void handleEnhanceMeeting()}
+                    enhancing={mutations.enhancing}
+                    onEnhance={() => void mutations.handleEnhanceMeeting()}
                     notesDraft={notesDraft}
                     notesDirty={notesDirty}
-                    savingNotes={savingNotes}
+                    savingNotes={mutations.savingNotes}
                     onNotesDraftChange={setNotesDraft}
-                    onSaveNotes={() => void handleSaveNotes()}
+                    onSaveNotes={() => void mutations.handleSaveNotes()}
                     onOpenRecipe={() => {
                       setModalsMounted(true);
                       setRecipeOpen(true);
                     }}
                     hasRecipes={recipeRules.length > 0}
-                    updatingActionKey={updatingActionKey}
-                    onToggleAction={(item, checked) => void handleToggleActionItem(item, checked)}
-                    onCreateAction={handleCreateActionItem}
-                    onUpdateAction={handleUpdateActionItem}
-                    onDeleteAction={handleDeleteActionItem}
+                    updatingActionKey={mutations.updatingActionKey}
+                    onToggleAction={(item, checked) =>
+                      void mutations.handleToggleActionItem(item, checked)
+                    }
+                    onCreateAction={mutations.handleCreateActionItem}
+                    onUpdateAction={mutations.handleUpdateActionItem}
+                    onDeleteAction={mutations.handleDeleteActionItem}
                     onOpenPushAction={(item) => {
                       setModalsMounted(true);
                       setPushActionTarget(item);
@@ -1596,9 +917,9 @@ export function MeetingsView({
                       setActiveKeyword(kw);
                       if (kw) setMobilePane("transcript");
                     }}
-                    uploadingAttachment={uploadingAttachment}
-                    onUploadAttachment={handleUploadAttachment}
-                    onDeleteAttachment={handleDeleteAttachment}
+                    uploadingAttachment={mutations.uploadingAttachment}
+                    onUploadAttachment={mutations.handleUploadAttachment}
+                    onDeleteAttachment={mutations.handleDeleteAttachment}
                     onSeekToMs={handleSeekToMs}
                     onNavigateUri={onNavigateUri}
                     toneLocale={toneLocale}
@@ -1685,9 +1006,9 @@ export function MeetingsView({
       <ToneConfirmDialog
         open={deleteConfirmOpen && selectedMeeting !== null}
         onClose={() => {
-          if (!deletingMeeting) setDeleteConfirmOpen(false);
+          if (!mutations.deletingMeeting) setDeleteConfirmOpen(false);
         }}
-        onConfirm={() => void handleDeleteMeeting()}
+        onConfirm={() => void mutations.handleDeleteMeeting()}
         title={td("meetings.ext.deleteConfirmTitle")}
         message={td("meetings.ext.deleteConfirmMsg", { title: selectedMeeting?.title ?? "" })}
         confirmLabel={t("common.delete")}

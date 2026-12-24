@@ -1,0 +1,407 @@
+import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
+
+import { api, isAbortError } from "@/api";
+import { toneToast } from "@/components/ui/toaster";
+import { apiData } from "@/lib/api-data";
+import type { KBTreeEntry } from "@/lib/api-kb";
+import { formatHumanError } from "@/lib/human-error";
+import type { TranslationKey } from "@/lib/locales/zh-CN";
+import type { FileEntry, GitRepository } from "@/types";
+import { classifyFileKind } from "./space-utils";
+import {
+  type RightPanelMode,
+  SHEET_PAGE_LIMIT,
+  buildSyntheticFileInfo,
+  entryToFileEntry,
+  extractActivePreviewRelPath,
+} from "./spaces-view-helpers";
+import type { ActiveFilePreview } from "./SpacesFilePreview";
+
+type TranslateFn = (key: TranslationKey, vars?: Record<string, string | number>) => string;
+
+export interface UseSpacesFilePreviewOptions {
+  spaceSlug: string;
+  rightPanel: RightPanelMode;
+  normalizedInitialPanel: RightPanelMode | null;
+  initialFilePath?: string | null;
+  onInitialFileHandled?: () => void;
+  refineryEnabled: boolean;
+  childrenByParent: Record<string, KBTreeEntry[]>;
+  tRef: RefObject<TranslateFn>;
+  onSetRightPanel: (panel: RightPanelMode) => void;
+  onSetMobilePane: (pane: "tree" | "detail") => void;
+  onToggleDir: (relPath: string) => void;
+  onRevealPath: (relPath: string) => Promise<void>;
+  onRefreshTree: () => void;
+  onError: (msg: string | null) => void;
+}
+
+export function useSpacesFilePreview({
+  spaceSlug,
+  rightPanel,
+  normalizedInitialPanel,
+  initialFilePath,
+  onInitialFileHandled,
+  refineryEnabled,
+  childrenByParent,
+  tRef,
+  onSetRightPanel,
+  onSetMobilePane,
+  onToggleDir,
+  onRevealPath,
+  onRefreshTree,
+  onError,
+}: UseSpacesFilePreviewOptions) {
+  const previewAbortRef = useRef<AbortController | null>(null);
+  const [preview, setPreview] = useState<ActiveFilePreview | null>(null);
+  const [loadingPreview, setLoadingPreview] = useState(false);
+  const [draftContent, setDraftContent] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [autoEditPath, setAutoEditPath] = useState<string | null>(null);
+  const [pendingNavAction, setPendingNavAction] = useState<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      previewAbortRef.current?.abort();
+    };
+  }, []);
+
+  const loadSheetPage = useCallback(
+    async (
+      entry: FileEntry,
+      sheet?: string,
+      offset = 0,
+      sha256?: string,
+      refineryStatus?: string,
+    ) => {
+      previewAbortRef.current?.abort();
+      const controller = new AbortController();
+      previewAbortRef.current = controller;
+      setLoadingPreview(true);
+      onError(null);
+      try {
+        const data = await api.previewSheet(spaceSlug, entry.rel_path, {
+          sheet,
+          offset,
+          limit: SHEET_PAGE_LIMIT,
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        setPreview({ kind: "sheet", entry, data, offset, sha256, refineryStatus });
+      } catch (err) {
+        if (isAbortError(err) || controller.signal.aborted) return;
+        onError(formatHumanError(err, tRef.current, "vault.sheetLoadFailed").message);
+        setPreview({ kind: "binary", entry, sha256, refineryStatus });
+      } finally {
+        if (previewAbortRef.current === controller) {
+          setLoadingPreview(false);
+        }
+      }
+    },
+    [onError, spaceSlug, tRef],
+  );
+
+  const hasDirtyTextDraft = preview?.kind === "text" && draftContent !== preview.file.content;
+
+  const guardDirtyNavigation = useCallback(
+    (action: () => void) => {
+      if (hasDirtyTextDraft) {
+        setPendingNavAction(() => action);
+        return;
+      }
+      action();
+    },
+    [hasDirtyTextDraft],
+  );
+
+  const openEntryDirect = useCallback(
+    async (entry: KBTreeEntry) => {
+      if (entry.is_dir || entry.kind === "folder") {
+        onToggleDir(entry.rel_path);
+        return;
+      }
+      onSetRightPanel("preview");
+      onSetMobilePane("detail");
+      onError(null);
+      const fileEntry = entryToFileEntry(entry);
+      const kind = classifyFileKind(entry.rel_path, entry.mime_type);
+      const nextRefineryStatus = refineryEnabled ? entry.refinery_status : undefined;
+      if (kind === "sheet") {
+        await loadSheetPage(fileEntry, undefined, 0, entry.sha256, nextRefineryStatus);
+        return;
+      }
+      if (
+        kind === "image" ||
+        kind === "pdf" ||
+        kind === "audio" ||
+        kind === "video" ||
+        kind === "binary"
+      ) {
+        setPreview({
+          kind,
+          entry: fileEntry,
+          sha256: entry.sha256,
+          refineryStatus: nextRefineryStatus,
+        });
+        return;
+      }
+
+      previewAbortRef.current?.abort();
+      const controller = new AbortController();
+      previewAbortRef.current = controller;
+      setLoadingPreview(true);
+      try {
+        const fc = await api.readFile(spaceSlug, entry.rel_path, { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        setPreview({
+          kind: "text",
+          file: fc,
+          sha256: entry.sha256,
+          refineryStatus: nextRefineryStatus,
+        });
+        setDraftContent(fc.content);
+      } catch (err) {
+        if (isAbortError(err) || controller.signal.aborted) return;
+        setPreview({
+          kind: "binary",
+          entry: fileEntry,
+          sha256: entry.sha256,
+          refineryStatus: nextRefineryStatus,
+        });
+        onError(formatHumanError(err, tRef.current, "vault.readFileFailed").message);
+      } finally {
+        if (previewAbortRef.current === controller) {
+          setLoadingPreview(false);
+        }
+      }
+    },
+    [
+      loadSheetPage,
+      onError,
+      onSetMobilePane,
+      onSetRightPanel,
+      onToggleDir,
+      refineryEnabled,
+      spaceSlug,
+      tRef,
+    ],
+  );
+
+  const openEntry = useCallback(
+    (entry: KBTreeEntry) => {
+      const currentRel = extractActivePreviewRelPath(preview);
+      if (
+        !(entry.is_dir || entry.kind === "folder") &&
+        rightPanel === "preview" &&
+        currentRel === entry.rel_path
+      ) {
+        return;
+      }
+      guardDirtyNavigation(() => {
+        setAutoEditPath(null);
+        void openEntryDirect(entry);
+      });
+    },
+    [guardDirtyNavigation, openEntryDirect, preview, rightPanel],
+  );
+
+  const openByRelPath = useCallback(
+    async (rawRelPath: string, opts?: { enterEdit?: boolean; skipDirtyCheck?: boolean }) => {
+      const info = buildSyntheticFileInfo(rawRelPath);
+      if (!info) return;
+      const runOpen = async () => {
+        onSetRightPanel("preview");
+        setAutoEditPath(opts?.enterEdit ? info.normalized : null);
+        void onRevealPath(info.normalized);
+        const cached = childrenByParent[info.parentDir]?.find(
+          (item) => item.rel_path === info.normalized,
+        );
+        const synthetic: KBTreeEntry = cached ?? {
+          name: info.fileName,
+          rel_path: info.normalized,
+          kind: "file",
+          is_dir: false,
+          size_bytes: 0,
+          mime_type: info.mimeType,
+          updated_at: "",
+        };
+        await openEntryDirect(synthetic);
+      };
+      if (opts?.skipDirtyCheck) {
+        await runOpen();
+      } else {
+        guardDirtyNavigation(() => {
+          void runOpen();
+        });
+      }
+    },
+    [childrenByParent, guardDirtyNavigation, onRevealPath, onSetRightPanel, openEntryDirect],
+  );
+
+  // Initial deep-linked file opening
+  useEffect(() => {
+    if (!initialFilePath) return;
+    if (normalizedInitialPanel === "git") {
+      onInitialFileHandled?.();
+      return;
+    }
+    const info = buildSyntheticFileInfo(initialFilePath);
+    if (!info) return;
+    let active = true;
+    const controller = new AbortController();
+    const syntheticEntry: FileEntry = {
+      name: info.fileName,
+      rel_path: info.normalized,
+      is_dir: false,
+      size_bytes: 0,
+      mime_type: info.mimeType,
+      updated_at: "",
+    };
+
+    const loadInitial = async () => {
+      onSetRightPanel("preview");
+      onSetMobilePane("detail");
+      void onRevealPath(info.normalized);
+      const kind = classifyFileKind(info.normalized, syntheticEntry.mime_type);
+      if (kind === "sheet") {
+        try {
+          const data = await api.previewSheet(spaceSlug, info.normalized, {
+            offset: 0,
+            limit: SHEET_PAGE_LIMIT,
+            signal: controller.signal,
+          });
+          if (!active) return;
+          setPreview({ kind: "sheet", entry: syntheticEntry, data, offset: 0 });
+        } catch (err) {
+          if (!active || isAbortError(err)) return;
+          setPreview({ kind: "binary", entry: syntheticEntry });
+          onError(formatHumanError(err, tRef.current, "vault.sheetLoadFailed").message);
+        }
+      } else if (
+        kind === "image" ||
+        kind === "pdf" ||
+        kind === "audio" ||
+        kind === "video" ||
+        kind === "binary"
+      ) {
+        await Promise.resolve();
+        if (!active) return;
+        setPreview({ kind, entry: syntheticEntry });
+      } else {
+        try {
+          const fc = await api.readFile(spaceSlug, info.normalized, { signal: controller.signal });
+          if (!active) return;
+          setPreview({ kind: "text", file: fc });
+          setDraftContent(fc.content);
+        } catch (err) {
+          if (!active || isAbortError(err)) return;
+          setPreview({ kind: "binary", entry: syntheticEntry });
+          onError(formatHumanError(err, tRef.current, "vault.readFileFailed").message);
+        }
+      }
+      if (active) onInitialFileHandled?.();
+    };
+
+    void loadInitial();
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [
+    initialFilePath,
+    normalizedInitialPanel,
+    onError,
+    onInitialFileHandled,
+    onRevealPath,
+    onSetMobilePane,
+    onSetRightPanel,
+    spaceSlug,
+    tRef,
+  ]);
+
+  const handleOpenGitBlob = useCallback(
+    (repo: GitRepository, filePath: string) => {
+      guardDirtyNavigation(() => {
+        onSetRightPanel("preview");
+        onSetMobilePane("detail");
+        previewAbortRef.current?.abort();
+        const controller = new AbortController();
+        previewAbortRef.current = controller;
+        setLoadingPreview(true);
+        onError(null);
+        apiData
+          .readGitBlob(repo.id, filePath, repo.default_ref || undefined)
+          .then((blob) => {
+            if (controller.signal.aborted) return;
+            setPreview({ kind: "git-blob", repo, blob });
+          })
+          .catch((err: unknown) => {
+            if (controller.signal.aborted) return;
+            onError(formatHumanError(err, tRef.current, "vault.readFileFailed").message);
+          })
+          .finally(() => {
+            if (previewAbortRef.current === controller) {
+              setLoadingPreview(false);
+            }
+          });
+      });
+    },
+    [guardDirtyNavigation, onError, onSetMobilePane, onSetRightPanel, tRef],
+  );
+
+  const handleSaveFile = useCallback(async () => {
+    if (!preview || preview.kind !== "text") return;
+    const currentFile = preview.file;
+    const contentToSave = draftContent;
+    setSaving(true);
+    onError(null);
+    try {
+      const savedEntry = await api.writeFile(spaceSlug, currentFile.rel_path, contentToSave);
+      try {
+        const refreshed = await api.readFile(spaceSlug, currentFile.rel_path);
+        setPreview({
+          kind: "text",
+          file: refreshed,
+          sha256: preview.sha256,
+          refineryStatus: refineryEnabled ? preview.refineryStatus : undefined,
+        });
+        setDraftContent(refreshed.content);
+      } catch {
+        setPreview({
+          kind: "text",
+          file: {
+            ...currentFile,
+            content: contentToSave,
+            size_bytes: savedEntry?.size_bytes ?? contentToSave.length,
+          },
+          sha256: preview.sha256,
+          refineryStatus: refineryEnabled ? preview.refineryStatus : undefined,
+        });
+      }
+      onRefreshTree();
+      toneToast.success(tRef.current("vault.savedToast"));
+    } catch (err) {
+      onError(formatHumanError(err, tRef.current, "vault.saveFailed").message);
+    } finally {
+      setSaving(false);
+    }
+  }, [draftContent, onError, onRefreshTree, preview, refineryEnabled, spaceSlug, tRef]);
+
+  return {
+    preview,
+    setPreview,
+    loadingPreview,
+    draftContent,
+    setDraftContent,
+    saving,
+    autoEditPath,
+    hasDirtyTextDraft,
+    pendingNavAction,
+    setPendingNavAction,
+    loadSheetPage,
+    openEntry,
+    openByRelPath,
+    handleOpenGitBlob,
+    handleSaveFile,
+  };
+}
