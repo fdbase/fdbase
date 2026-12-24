@@ -84,8 +84,8 @@ export const ToneScrollArea = React.forwardRef<HTMLDivElement, ToneScrollAreaPro
     const horizontalMaskStyle: React.CSSProperties | undefined =
       fadeEdges && showHorizontal && (fadeX.start || fadeX.end)
         ? {
-            maskImage: `linear-gradient(to right, ${fadeX.start ? "transparent 0px, #000 18px" : "#000 0px"}, ${fadeX.end ? "#000 calc(100% - 18px), transparent 100%" : "#000 100%"})`,
-            WebkitMaskImage: `linear-gradient(to right, ${fadeX.start ? "transparent 0px, #000 18px" : "#000 0px"}, ${fadeX.end ? "#000 calc(100% - 18px), transparent 100%" : "#000 100%"})`,
+            maskImage: `linear-gradient(to right, ${fadeX.start ? "transparent 0px, black 18px" : "black 0px"}, ${fadeX.end ? "black calc(100% - 18px), transparent 100%" : "black 100%"})`,
+            WebkitMaskImage: `linear-gradient(to right, ${fadeX.start ? "transparent 0px, black 18px" : "black 0px"}, ${fadeX.end ? "black calc(100% - 18px), transparent 100%" : "black 100%"})`,
           }
         : undefined;
 

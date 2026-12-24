@@ -1,8 +1,6 @@
 import {
   Activity,
-  ArrowDown,
   ArrowLeft,
-  ArrowUp,
   ArrowUpRight,
   ChevronRight,
   Code2,
@@ -14,46 +12,59 @@ import {
   Search,
   Server,
   Trash2,
-  X,
   Zap,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { api } from "@/api";
 import { ProviderLogo } from "@/components/ProviderLogo";
-import {
-  type RoutingCircuitNode,
-  RoutingCircuitSvg,
-} from "@/components/fabric-visuals/RoutingCircuitSvg";
+import { RoutingCircuitSvg } from "@/components/fabric-visuals/RoutingCircuitSvg";
 import { ToneAlert } from "@/components/ui/alert";
-import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCallout } from "@/components/ui/callout";
 import { ToneCard } from "@/components/ui/card";
 import { ToneCollapsible } from "@/components/ui/collapsible";
-import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
-import { ToneDialog, ToneDialogAction } from "@/components/ui/dialog";
 import { ToneField } from "@/components/ui/field";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneListCell } from "@/components/ui/list-cell";
-import { ToneMeter } from "@/components/ui/meter";
-import { ToneNumberField } from "@/components/ui/number-field";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSeparator } from "@/components/ui/separator";
 import { ToneStatefulButton } from "@/components/ui/stateful-button";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneTransitionPanel } from "@/components/ui/transition-panel";
-import { useOpsT } from "@/lib/api-ops";
 import {
   type AliasTodayUsage,
   apiSettingsOps,
   type ProbeAliasResult,
 } from "@/lib/api-settings-ops";
-import { FALLBACK_GATEWAY_PRESETS, resolveGatewayErrorMessage } from "@/lib/gateway-presets";
+import { resolveGatewayErrorMessage } from "@/lib/gateway-presets";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
-import type { FallbackTarget, ModelAlias, ModelProvider, RoutingStrategy } from "@/types";
+import type { ModelAlias, ModelProvider, RoutingStrategy } from "@/types";
+
+import { RoutingDialogs } from "./settings/routing/RoutingDialogs";
+import { RoutingFallbackChainEditor } from "./settings/routing/RoutingFallbackChainEditor";
+import { RoutingLimitsSection } from "./settings/routing/RoutingLimitsSection";
+import { RoutingProbeResultCallout } from "./settings/routing/RoutingProbeResultCallout";
+import {
+  type AliasSlotDraft,
+  CUSTOM_MODEL_SENTINEL,
+  type RoutingSlotListItem,
+  STANDARD_SLOTS,
+  type SlotStatusTone,
+  type StandardSlot,
+  buildDraftFromAlias,
+  buildRoutingCircuitNodes,
+  buildSlotKeys,
+  buildUpsertAliasPayload,
+  countActiveLimits,
+  isDraftDirty,
+  isStandardSlot,
+  resolveModelsForProvider,
+  resolveSlotStatusTone,
+  sanitizeCustomAliasKey,
+} from "./settings/routing/routing-utils";
 
 export interface SettingsIntelligenceRoutingProps {
   providers: ModelProvider[];
@@ -62,11 +73,6 @@ export interface SettingsIntelligenceRoutingProps {
   onAliasesChanged: () => Promise<void>;
   onNavigateGateway?: () => void;
 }
-
-const STANDARD_SLOTS = ["default", "fast", "code", "vision", "embedding", "asr", "local"] as const;
-type StandardSlot = (typeof STANDARD_SLOTS)[number];
-
-const CUSTOM_MODEL_SENTINEL = "__custom__";
 
 const SLOT_ICONS: Record<StandardSlot, typeof Cpu> = {
   default: Cpu,
@@ -78,127 +84,6 @@ const SLOT_ICONS: Record<StandardSlot, typeof Cpu> = {
   local: Server,
 };
 
-interface AliasSlotDraft {
-  alias: string;
-  provider_id: string;
-  upstream_model: string;
-  routing_strategy: RoutingStrategy;
-  fallback_chain: FallbackTarget[];
-  rate_limit_rpm: string;
-  rate_limit_tpm: string;
-  daily_budget_units: string;
-  pricing_currency: string;
-}
-
-type SlotStatusTone = "unsaved" | "configured" | "unconfigured";
-
-function isStandardSlot(key: string): key is StandardSlot {
-  return (STANDARD_SLOTS as readonly string[]).includes(key);
-}
-
-function normalizeStrategy(raw?: string): RoutingStrategy {
-  if (
-    raw === "priority" ||
-    raw === "failover" ||
-    raw === "latency" ||
-    raw === "cost" ||
-    raw === "round_robin"
-  ) {
-    return raw;
-  }
-  return "priority";
-}
-
-function sanitizeCustomAliasKey(raw: string): string {
-  return raw
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]/g, "");
-}
-
-function buildDraftFromAlias(
-  aliasKey: string,
-  existing: ModelAlias | undefined,
-  defaultCurrency: string,
-  providers: ReadonlyArray<ModelProvider> = [],
-): AliasSlotDraft {
-  const resolveHopProviderId = (hop: FallbackTarget): string => {
-    if (hop.provider_id) return hop.provider_id;
-    if (hop.provider_slug) {
-      const matched = providers.find((p) => p.slug === hop.provider_slug);
-      if (matched) return matched.id;
-    }
-    return "";
-  };
-  const chain: FallbackTarget[] = Array.isArray(existing?.fallback_chain)
-    ? existing.fallback_chain.map((hop) => ({
-        provider_id: resolveHopProviderId(hop),
-        provider_slug: hop.provider_slug || "",
-        model: hop.model || "",
-      }))
-    : existing?.fallback_provider_id && existing?.fallback_model
-      ? [{ provider_id: existing.fallback_provider_id, model: existing.fallback_model }]
-      : [];
-
-  return {
-    alias: aliasKey,
-    provider_id: existing?.provider_id ?? "",
-    upstream_model: existing?.upstream_model ?? "",
-    routing_strategy: normalizeStrategy(existing?.routing_strategy),
-    fallback_chain: chain,
-    rate_limit_rpm:
-      typeof existing?.rate_limit_rpm === "number" && existing.rate_limit_rpm > 0
-        ? String(existing.rate_limit_rpm)
-        : "",
-    rate_limit_tpm:
-      typeof existing?.rate_limit_tpm === "number" && existing.rate_limit_tpm > 0
-        ? String(existing.rate_limit_tpm)
-        : "",
-    daily_budget_units:
-      typeof existing?.daily_budget_micros === "number" && existing.daily_budget_micros > 0
-        ? String(existing.daily_budget_micros / 1_000_000)
-        : "",
-    pricing_currency: existing?.pricing_currency || defaultCurrency || "USD",
-  };
-}
-
-function isDraftDirty(
-  draft: AliasSlotDraft,
-  persisted: ModelAlias | undefined,
-  defaultCurrency: string,
-  providers: ReadonlyArray<ModelProvider> = [],
-): boolean {
-  const baseline = buildDraftFromAlias(draft.alias, persisted, defaultCurrency, providers);
-  if (draft.provider_id !== baseline.provider_id) return true;
-  if (draft.upstream_model.trim() !== baseline.upstream_model.trim()) return true;
-  if (draft.routing_strategy !== baseline.routing_strategy) return true;
-  if (draft.rate_limit_rpm.trim() !== baseline.rate_limit_rpm.trim()) return true;
-  if (draft.rate_limit_tpm.trim() !== baseline.rate_limit_tpm.trim()) return true;
-  if (draft.daily_budget_units.trim() !== baseline.daily_budget_units.trim()) return true;
-  if (draft.pricing_currency !== baseline.pricing_currency) return true;
-  if (draft.fallback_chain.length !== baseline.fallback_chain.length) return true;
-  for (let i = 0; i < draft.fallback_chain.length; i += 1) {
-    const a = draft.fallback_chain[i];
-    const b = baseline.fallback_chain[i];
-    if (
-      (a.provider_id || "") !== (b.provider_id || "") ||
-      (a.provider_slug || "") !== (b.provider_slug || "") ||
-      a.model.trim() !== b.model.trim()
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function countActiveLimits(draft: AliasSlotDraft): number {
-  let count = 0;
-  if (draft.rate_limit_rpm.trim()) count += 1;
-  if (draft.rate_limit_tpm.trim()) count += 1;
-  if (draft.daily_budget_units.trim()) count += 1;
-  return count;
-}
-
 function statusRailClass(tone: SlotStatusTone): string {
   switch (tone) {
     case "unsaved":
@@ -208,13 +93,6 @@ function statusRailClass(tone: SlotStatusTone): string {
     case "unconfigured":
       return "bg-[var(--tone-border-strong)]";
   }
-}
-
-interface RoutingSlotListItem {
-  key: string;
-  label: string;
-  modelSummary: string;
-  status: SlotStatusTone;
 }
 
 interface RoutingSlotMasterListProps {
@@ -375,8 +253,6 @@ function RoutingSlotFocusEditor({
 }: RoutingSlotFocusEditorProps) {
   const { locale, toneLocale, t } = useI18n();
   const isZh = locale === "zh-CN";
-  const tOps = useOpsT();
-  const [fallbackCustomRows, setFallbackCustomRows] = useState<Record<number, boolean>>({});
 
   const SlotIcon = SLOT_ICONS[aliasKey as StandardSlot] ?? Cpu;
   const samples = modelsForProvider(draft.provider_id);
@@ -392,33 +268,11 @@ function RoutingSlotFocusEditor({
   const hasFallback = draft.fallback_chain.length > 0;
   const limitsCount = countActiveLimits(draft);
   const primaryModelLabel = draft.upstream_model.trim();
-  const hasPrimary = Boolean(draft.provider_id && primaryModelLabel);
-  const primaryProvider = hasPrimary ? providersById.get(draft.provider_id) : undefined;
-  const primaryCircuitNode: RoutingCircuitNode | null = hasPrimary
-    ? {
-        id: `${draft.provider_id}:${primaryModelLabel}`,
-        label: primaryModelLabel,
-        provider: primaryProvider?.name || primaryProvider?.slug,
-        healthy: primaryProvider ? primaryProvider.health_status !== "unhealthy" : true,
-      }
-    : null;
-  const fallbackCircuitNodes: RoutingCircuitNode[] = hasPrimary
-    ? draft.fallback_chain
-        .filter((hop) => hop.model.trim().length > 0)
-        .map((hop, idx) => {
-          const hopProvider = hop.provider_id
-            ? providersById.get(hop.provider_id)
-            : hop.provider_slug
-              ? providers.find((p) => p.slug === hop.provider_slug)
-              : undefined;
-          return {
-            id: `${hop.provider_id || hop.provider_slug || idx}:${hop.model.trim()}`,
-            label: hop.model.trim(),
-            provider: hopProvider?.name || hopProvider?.slug || hop.provider_slug,
-            healthy: hopProvider ? hopProvider.health_status !== "unhealthy" : true,
-          };
-        })
-    : [];
+  const { primaryProvider, primaryCircuitNode, fallbackCircuitNodes } = buildRoutingCircuitNodes(
+    draft,
+    providers,
+    providersById,
+  );
 
   const canDelete = Boolean(persisted) || !isStandardSlot(aliasKey);
   const canSave = dirty && Boolean(draft.provider_id && primaryModelLabel);
@@ -453,9 +307,9 @@ function RoutingSlotFocusEditor({
       {/* Focused Slot Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2.5">
-          {draft.provider_id && providers.some((p) => p.id === draft.provider_id) ? (
+          {draft.provider_id && providersById.has(draft.provider_id) ? (
             (() => {
-              const matched = providers.find((p) => p.id === draft.provider_id)!;
+              const matched = providersById.get(draft.provider_id)!;
               return (
                 <ProviderLogo
                   providerKey={matched.provider_preset || matched.slug}
@@ -529,30 +383,7 @@ function RoutingSlotFocusEditor({
         </div>
       )}
 
-      {routeProbeResult && (
-        <ToneCallout
-          tone={routeProbeResult.ok ? "success" : "warning"}
-          title={
-            isZh
-              ? `路由实测：${routeProbeResult.reachable_count}/${routeProbeResult.total_hops} 跳可达 (${routeProbeResult.total_latency_ms}ms)`
-              : `Route Probe: ${routeProbeResult.reachable_count}/${routeProbeResult.total_hops} hops reachable (${routeProbeResult.total_latency_ms}ms)`
-          }
-          locale={toneLocale}
-        >
-          <div className="mt-1 flex flex-wrap gap-2">
-            {routeProbeResult.hops.map((hop) => (
-              <ToneBadge
-                key={`${hop.hop_index}-${hop.model}`}
-                tone={hop.ok ? "success" : "destructive"}
-                className="tone-tabular font-mono"
-              >
-                {hop.role === "primary" ? (isZh ? "主" : "Primary") : `FB#${hop.hop_index}`} ·{" "}
-                {hop.model} · {hop.ok ? `${hop.latency_ms}ms` : hop.error_code || "ERR"}
-              </ToneBadge>
-            ))}
-          </div>
-        </ToneCallout>
-      )}
+      {routeProbeResult && <RoutingProbeResultCallout routeProbeResult={routeProbeResult} />}
 
       {/* Core Mapping: Provider + Model (strictly 2 fields) */}
       <div className="grid gap-3.5 sm:grid-cols-12">
@@ -671,174 +502,15 @@ function RoutingSlotFocusEditor({
             </ToneButton>
           </div>
 
-          <div className="space-y-2.5">
-            {draft.fallback_chain.map((hop, idx) => {
-              const hopModels = modelsForProvider(hop.provider_id || "");
-              const hopModelInSamples = Boolean(hop.model && hopModels.includes(hop.model));
-              const hopIsCustom =
-                hopModels.length === 0 ||
-                Boolean(fallbackCustomRows[idx]) ||
-                (Boolean(hop.model) && !hopModelInSamples);
-              const hopModelOptions: ToneSelectOption[] = [
-                ...hopModels.map((m) => ({ value: m, label: m })),
-                { value: CUSTOM_MODEL_SENTINEL, label: t("fabric.catalog.custom") },
-              ];
-              return (
-                <div
-                  key={`${aliasKey}-hop-${idx}`}
-                  className="flex flex-col gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-2 sm:grid sm:grid-cols-12 sm:items-center sm:bg-transparent sm:p-0"
-                >
-                  <div className="sm:col-span-4">
-                    <ToneSelect
-                      size="sm"
-                      value={hop.provider_id || ""}
-                      onValueChange={(val) => {
-                        const nextModels = modelsForProvider(val);
-                        setFallbackCustomRows((prev) => ({ ...prev, [idx]: false }));
-                        onUpdateDraft((prev) => ({
-                          ...prev,
-                          fallback_chain: prev.fallback_chain.map((item, i) =>
-                            i === idx
-                              ? {
-                                  ...item,
-                                  provider_id: val,
-                                  provider_slug: undefined,
-                                  model: nextModels[0] ?? "",
-                                }
-                              : item,
-                          ),
-                        }));
-                      }}
-                      options={providerOptions}
-                      placeholder={t("settings.aliases.selectProvider")}
-                      aria-label={t("settings.aliases.provider")}
-                    />
-                  </div>
-                  <div className="flex flex-col gap-1.5 sm:col-span-6 sm:flex-row sm:items-center">
-                    {hopModels.length > 0 && (
-                      <div
-                        className={hopIsCustom ? "w-full sm:w-28 sm:shrink-0" : "min-w-0 flex-1"}
-                      >
-                        <ToneSelect
-                          size="sm"
-                          value={hopIsCustom ? CUSTOM_MODEL_SENTINEL : hop.model}
-                          onValueChange={(val) => {
-                            if (val === CUSTOM_MODEL_SENTINEL) {
-                              setFallbackCustomRows((prev) => ({ ...prev, [idx]: true }));
-                            } else {
-                              setFallbackCustomRows((prev) => ({ ...prev, [idx]: false }));
-                              onUpdateDraft((prev) => ({
-                                ...prev,
-                                fallback_chain: prev.fallback_chain.map((item, i) =>
-                                  i === idx ? { ...item, model: val } : item,
-                                ),
-                              }));
-                            }
-                          }}
-                          options={hopModelOptions}
-                          placeholder={t("settings.aliases.modelPlaceholder")}
-                          aria-label={`${t("settings.aliases.model")} #${idx + 1}`}
-                        />
-                      </div>
-                    )}
-                    {hopIsCustom && (
-                      <div className="min-w-0 flex-1">
-                        <ToneInput
-                          size="sm"
-                          value={hop.model}
-                          onChange={(e) =>
-                            onUpdateDraft((prev) => ({
-                              ...prev,
-                              fallback_chain: prev.fallback_chain.map((item, i) =>
-                                i === idx ? { ...item, model: e.target.value } : item,
-                              ),
-                            }))
-                          }
-                          onKeyDown={(e) => {
-                            if (
-                              e.key === "Enter" &&
-                              !e.nativeEvent.isComposing &&
-                              e.keyCode !== 229 &&
-                              canSave
-                            ) {
-                              e.preventDefault();
-                              onSave();
-                            }
-                          }}
-                          aria-label={`${t("settings.aliases.model")} #${idx + 1}`}
-                          placeholder={t("settings.aliases.modelPlaceholder")}
-                          className="font-mono"
-                        />
-                      </div>
-                    )}
-                  </div>
-                  <div className="flex items-center justify-end gap-0.5 sm:col-span-2">
-                    <ToneButton
-                      variant="ghost"
-                      size="icon-sm"
-                      disabled={idx === 0}
-                      aria-label={t("fabric.routing.moveUp")}
-                      onClick={() =>
-                        onUpdateDraft((prev) => {
-                          const next = [...prev.fallback_chain];
-                          const tmp = next[idx - 1];
-                          next[idx - 1] = next[idx];
-                          next[idx] = tmp;
-                          return { ...prev, fallback_chain: next };
-                        })
-                      }
-                    >
-                      <ArrowUp
-                        className="h-3.5 w-3.5"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
-                      />
-                    </ToneButton>
-                    <ToneButton
-                      variant="ghost"
-                      size="icon-sm"
-                      disabled={idx === draft.fallback_chain.length - 1}
-                      aria-label={t("fabric.routing.moveDown")}
-                      onClick={() =>
-                        onUpdateDraft((prev) => {
-                          const next = [...prev.fallback_chain];
-                          const tmp = next[idx + 1];
-                          next[idx + 1] = next[idx];
-                          next[idx] = tmp;
-                          return { ...prev, fallback_chain: next };
-                        })
-                      }
-                    >
-                      <ArrowDown
-                        className="h-3.5 w-3.5"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
-                      />
-                    </ToneButton>
-                    <ToneButton
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={tOps("ops.settings.aliases.removeFallback", {
-                        index: idx + 1,
-                      })}
-                      onClick={() =>
-                        onUpdateDraft((prev) => ({
-                          ...prev,
-                          fallback_chain: prev.fallback_chain.filter((_, i) => i !== idx),
-                        }))
-                      }
-                    >
-                      <X
-                        className="h-3.5 w-3.5"
-                        strokeWidth={TONE_ICON_STROKE}
-                        absoluteStrokeWidth
-                      />
-                    </ToneButton>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+          <RoutingFallbackChainEditor
+            aliasKey={aliasKey}
+            fallbackChain={draft.fallback_chain}
+            providerOptions={providerOptions}
+            modelsForProvider={modelsForProvider}
+            canSave={canSave}
+            onUpdateDraft={onUpdateDraft}
+            onSave={onSave}
+          />
 
           <ToneField
             controlId={`route-strategy-${aliasKey}`}
@@ -876,92 +548,13 @@ function RoutingSlotFocusEditor({
           </span>
         }
       >
-        <div className="grid grid-cols-2 gap-3 pt-2 sm:grid-cols-4">
-          <ToneField controlId={`rpm-${aliasKey}`} label={t("fabric.routing.rateLimitRpm")}>
-            <ToneNumberField
-              id={`rpm-${aliasKey}`}
-              size="sm"
-              layout="stacked"
-              min={1}
-              step={10}
-              value={draft.rate_limit_rpm.trim() ? Number(draft.rate_limit_rpm) : null}
-              onValueChange={(val) =>
-                onUpdateDraft((prev) => ({
-                  ...prev,
-                  rate_limit_rpm: val === null ? "" : String(val),
-                }))
-              }
-              placeholder="60"
-              locale={toneLocale}
-            />
-          </ToneField>
-          <ToneField controlId={`tpm-${aliasKey}`} label={t("fabric.routing.rateLimitTpm")}>
-            <ToneNumberField
-              id={`tpm-${aliasKey}`}
-              size="sm"
-              layout="stacked"
-              min={1000}
-              step={10000}
-              value={draft.rate_limit_tpm.trim() ? Number(draft.rate_limit_tpm) : null}
-              onValueChange={(val) =>
-                onUpdateDraft((prev) => ({
-                  ...prev,
-                  rate_limit_tpm: val === null ? "" : String(val),
-                }))
-              }
-              placeholder="100000"
-              locale={toneLocale}
-            />
-          </ToneField>
-          <ToneField controlId={`budget-${aliasKey}`} label={t("fabric.routing.dailyBudget")}>
-            <ToneNumberField
-              id={`budget-${aliasKey}`}
-              size="sm"
-              layout="stacked"
-              min={0}
-              step={0.5}
-              value={draft.daily_budget_units.trim() ? Number(draft.daily_budget_units) : null}
-              onValueChange={(val) =>
-                onUpdateDraft((prev) => ({
-                  ...prev,
-                  daily_budget_units: val === null ? "" : String(val),
-                }))
-              }
-              placeholder="20"
-              locale={toneLocale}
-            />
-          </ToneField>
-          <ToneField controlId={`curr-${aliasKey}`} label={t("fabric.routing.currency")}>
-            <ToneSelect
-              id={`curr-${aliasKey}`}
-              size="sm"
-              value={draft.pricing_currency}
-              onValueChange={(val) => onUpdateDraft((prev) => ({ ...prev, pricing_currency: val }))}
-              options={currencyOptions}
-              aria-label={t("fabric.routing.currency")}
-            />
-          </ToneField>
-        </div>
-        {todayUsage && (todayUsage.daily_budget_micros ?? 0) > 0 && (
-          <div className="mt-3 border-t border-[var(--tone-border-subtle)] pt-3">
-            <ToneMeter
-              value={todayUsage.cost_micros}
-              min={0}
-              max={todayUsage.daily_budget_micros ?? 1}
-              tone="usage"
-              size="sm"
-              label={isZh ? "今日预算已消耗" : "Today's Budget Used"}
-              formatValue={() => {
-                const sym =
-                  (todayUsage.pricing_currency || draft.pricing_currency) === "CNY" ? "¥" : "$";
-                const used = (todayUsage.cost_micros / 1_000_000).toFixed(4);
-                const cap = ((todayUsage.daily_budget_micros ?? 0) / 1_000_000).toFixed(2);
-                return `${sym}${used} / ${sym}${cap}`;
-              }}
-              locale={toneLocale}
-            />
-          </div>
-        )}
+        <RoutingLimitsSection
+          aliasKey={aliasKey}
+          draft={draft}
+          currencyOptions={currencyOptions}
+          todayUsage={todayUsage}
+          onUpdateDraft={onUpdateDraft}
+        />
       </ToneCollapsible>
     </ToneCard>
   );
@@ -976,7 +569,6 @@ export function SettingsIntelligenceRouting({
 }: SettingsIntelligenceRoutingProps) {
   const { locale, toneLocale, t } = useI18n();
   const isZh = locale === "zh-CN";
-  const tOps = useOpsT();
 
   const [selectedSlot, setSelectedSlot] = useState<string>(STANDARD_SLOTS[0]);
   const [mobileView, setMobileView] = useState<"list" | "detail">("list");
@@ -1042,16 +634,7 @@ export function SettingsIntelligenceRouting({
   const aliasesByKey = useMemo(() => new Map(aliases.map((a) => [a.alias, a])), [aliases]);
   const providersById = useMemo(() => new Map(providers.map((p) => [p.id, p])), [providers]);
 
-  const slotKeys = useMemo(() => {
-    const keys: string[] = [...STANDARD_SLOTS];
-    for (const a of aliases) {
-      if (!keys.includes(a.alias)) keys.push(a.alias);
-    }
-    for (const k of customSlots) {
-      if (!keys.includes(k)) keys.push(k);
-    }
-    return keys;
-  }, [aliases, customSlots]);
+  const slotKeys = useMemo(() => buildSlotKeys(aliases, customSlots), [aliases, customSlots]);
 
   const effectiveSelectedSlot = useMemo(
     () => (slotKeys.includes(selectedSlot) ? selectedSlot : slotKeys[0]),
@@ -1066,11 +649,7 @@ export function SettingsIntelligenceRouting({
   );
 
   const providerOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
-    () =>
-      providers.map((p) => ({
-        value: p.id,
-        label: p.name || p.slug,
-      })),
+    () => providers.map((p) => ({ value: p.id, label: p.name || p.slug })),
     [providers],
   );
 
@@ -1094,24 +673,7 @@ export function SettingsIntelligenceRouting({
   );
 
   const modelsForProvider = useCallback(
-    (providerId: string): string[] => {
-      const provider = providers.find((p) => p.id === providerId);
-      if (!provider) return [];
-      const set = new Set<string>();
-      for (const m of provider.discovered_models ?? []) {
-        if (m.id) set.add(m.id);
-      }
-      const fallback = FALLBACK_GATEWAY_PRESETS.find(
-        (pr) =>
-          pr.slug === provider.provider_preset ||
-          pr.slug === provider.slug ||
-          provider.slug.startsWith(`${pr.slug}-`),
-      );
-      for (const id of fallback?.sample_models ?? []) {
-        set.add(id);
-      }
-      return [...set];
-    },
+    (providerId: string): string[] => resolveModelsForProvider(providerId, providers),
     [providers],
   );
 
@@ -1157,33 +719,7 @@ export function SettingsIntelligenceRouting({
     setSavingAlias(aliasKey);
     setError(null);
     try {
-      const rpm = Number(draft.rate_limit_rpm);
-      const tpm = Number(draft.rate_limit_tpm);
-      const budget = Number(draft.daily_budget_units);
-      const cleanChain: FallbackTarget[] = draft.fallback_chain
-        .filter((hop) => (hop.provider_id || hop.provider_slug) && hop.model.trim())
-        .map((hop) => ({
-          ...(hop.provider_id ? { provider_id: hop.provider_id } : {}),
-          ...(hop.provider_slug ? { provider_slug: hop.provider_slug } : {}),
-          model: hop.model.trim(),
-        }));
-
-      await api.upsertGatewayAlias({
-        alias: aliasKey,
-        provider_id: draft.provider_id,
-        upstream_model: draft.upstream_model.trim(),
-        fallback_chain: cleanChain,
-        routing_strategy: draft.routing_strategy,
-        rate_limit_rpm:
-          draft.rate_limit_rpm.trim() && Number.isFinite(rpm) && rpm > 0 ? Math.round(rpm) : null,
-        rate_limit_tpm:
-          draft.rate_limit_tpm.trim() && Number.isFinite(tpm) && tpm > 0 ? Math.round(tpm) : null,
-        daily_budget_micros:
-          draft.daily_budget_units.trim() && Number.isFinite(budget) && budget > 0
-            ? Math.round(budget * 1_000_000)
-            : null,
-        pricing_currency: draft.pricing_currency || "USD",
-      });
+      await api.upsertGatewayAlias(buildUpsertAliasPayload(aliasKey, draft));
       setDraftOverrides((prev) => {
         const next = { ...prev };
         delete next[aliasKey];
@@ -1269,17 +805,11 @@ export function SettingsIntelligenceRouting({
         const persisted = aliasesByKey.get(aliasKey);
         const draft = getDraft(aliasKey);
         const dirty = isDraftDirty(draft, persisted, defaultCurrency, providers);
-        const status: SlotStatusTone = dirty
-          ? "unsaved"
-          : persisted
-            ? "configured"
-            : "unconfigured";
-        const modelSummary = draft.upstream_model.trim();
         return {
           key: aliasKey,
           label: slotLabel(aliasKey),
-          modelSummary,
-          status,
+          modelSummary: draft.upstream_model.trim(),
+          status: resolveSlotStatusTone(dirty, persisted),
         };
       }),
     [aliasesByKey, defaultCurrency, getDraft, providers, slotKeys, slotLabel],
@@ -1383,72 +913,20 @@ export function SettingsIntelligenceRouting({
         </ToneTransitionPanel>
       </div>
 
-      {/* Lightweight Custom Alias Dialog */}
-      <ToneDialog
-        open={addAliasOpen}
-        onClose={() => setAddAliasOpen(false)}
-        title={t("fabric.routing.addCustomAlias")}
-        maxWidth="sm"
-        locale={toneLocale}
-        footer={
-          <>
-            <ToneDialogAction variant="secondary" size="sm" onClick={() => setAddAliasOpen(false)}>
-              {t("common.cancel")}
-            </ToneDialogAction>
-            <ToneDialogAction
-              variant="primary"
-              size="sm"
-              disabled={!sanitizedNewAlias}
-              onClick={handleAddCustomAlias}
-            >
-              {t("common.create")}
-            </ToneDialogAction>
-          </>
-        }
-      >
-        <ToneField
-          controlId="routing-custom-alias-input"
-          label={t("fabric.routing.customAliasLabel")}
-        >
-          <ToneInput
-            id="routing-custom-alias-input"
-            size="sm"
-            autoFocus
-            value={newAliasName}
-            onChange={(e) => setNewAliasName(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-                e.preventDefault();
-                handleAddCustomAlias();
-              }
-            }}
-            placeholder={t("fabric.routing.customAliasPlaceholder")}
-            className="font-mono"
-          />
-        </ToneField>
-      </ToneDialog>
-
-      {/* Delete Persisted Routing Rule Confirm */}
-      <ToneConfirmDialog
-        open={pendingDeleteAlias !== null}
-        onClose={() => {
+      <RoutingDialogs
+        addAliasOpen={addAliasOpen}
+        newAliasName={newAliasName}
+        sanitizedNewAlias={sanitizedNewAlias}
+        onNewAliasNameChange={setNewAliasName}
+        onCloseAddAlias={() => setAddAliasOpen(false)}
+        onConfirmAddAlias={handleAddCustomAlias}
+        pendingDeleteAlias={pendingDeleteAlias}
+        deletingAlias={deletingAlias}
+        slotLabel={slotLabel}
+        onCloseDeleteAlias={() => {
           if (!deletingAlias) setPendingDeleteAlias(null);
         }}
-        onConfirm={() => void handleConfirmDeleteSlot()}
-        title={t("fabric.routing.deleteAlias")}
-        message={
-          pendingDeleteAlias
-            ? tOps("ops.settings.aliases.deleteConfirm", {
-                label: slotLabel(pendingDeleteAlias),
-                alias: pendingDeleteAlias,
-              })
-            : undefined
-        }
-        confirmLabel={t("common.delete")}
-        cancelLabel={t("common.cancel")}
-        destructive
-        loading={deletingAlias !== null}
-        locale={toneLocale}
+        onConfirmDeleteAlias={() => void handleConfirmDeleteSlot()}
       />
     </div>
   );
