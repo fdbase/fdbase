@@ -261,6 +261,8 @@ type SyncBatchResponse struct {
 }
 
 // WritebackRequest requests an idempotent, audit-linked writeback to an external system (`connector.writeback`).
+// High-risk writeback ApprovalID verification against L1 core/approvals is enforced by L3 modules/connectors
+// before enqueuing or dispatching any writeback outbox item.
 type WritebackRequest struct {
 	RequestID   string         `json:"request_id"`
 	ConnectorID string         `json:"connector_id"`
@@ -327,6 +329,9 @@ func (r ActionExecuteRequest) Validate() error {
 	}
 	if !isValidSpaceSegment(r.SpaceSlug) {
 		return fmt.Errorf("action execute request has invalid space_slug %q", r.SpaceSlug)
+	}
+	if strings.TrimSpace(r.Principal.UserID) == "" {
+		return errors.New("action execute request requires authenticated principal.user_id")
 	}
 	return nil
 }

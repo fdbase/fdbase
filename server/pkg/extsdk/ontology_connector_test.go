@@ -42,6 +42,12 @@ objectTypes:
   - id: order
     displayName: { en: Sales Order, zh-CN: 外贸订单 }
     implements: [commercial_document]
+    interfaceMappings:
+      commercial_document:
+        doc_no: fld_order_no
+        total_amount: fld_total_amount
+        currency: fld_currency
+        status: fld_status
     backing:
       kind: native_table
       tableSlug: ft_orders
@@ -51,6 +57,7 @@ objectTypes:
       - { key: fld_order_no, type: text, required: true, indexed: true }
       - { key: fld_customer_id, type: text, indexed: true }
       - { key: fld_region, type: single_select, indexed: true }
+      - { key: fld_currency, type: text }
       - { key: fld_total_amount, type: currency }
       - { key: fld_discount_pct, type: percent }
       - { key: fld_cost_price, type: currency, sensitivity: confidential }
@@ -353,6 +360,121 @@ actionTypes:
 `,
 			wantErr: "invalid event type",
 		},
+		{
+			name: "trailing_multidoc_yaml_rejected",
+			yaml: `
+schemaVersion: fdbase.ontology/v1
+namespace: demo
+objectTypes:
+  - id: item
+    backing: { kind: native_table, tableSlug: items }
+    primaryKey: fld_id
+    properties: [{ key: fld_id, type: text }]
+---
+schemaVersion: fdbase.ontology/v1
+namespace: second
+`,
+			wantErr: "unexpected trailing document",
+		},
+		{
+			name: "duplicate_implements_rejected",
+			yaml: `
+schemaVersion: fdbase.ontology/v1
+namespace: demo
+interfaces:
+  - id: doc
+    properties: [fld_id]
+objectTypes:
+  - id: item
+    implements: [doc, doc]
+    backing: { kind: native_table, tableSlug: items }
+    primaryKey: fld_id
+    properties: [{ key: fld_id, type: text }]
+`,
+			wantErr: "duplicate implements",
+		},
+		{
+			name: "interface_mapping_not_in_implements_rejected",
+			yaml: `
+schemaVersion: fdbase.ontology/v1
+namespace: demo
+interfaces:
+  - id: doc
+    properties: [code]
+objectTypes:
+  - id: item
+    interfaceMappings:
+      doc: { code: fld_id }
+    backing: { kind: native_table, tableSlug: items }
+    primaryKey: fld_id
+    properties: [{ key: fld_id, type: text }]
+`,
+			wantErr: "not listed in implements",
+		},
+		{
+			name: "interface_missing_unmapped_property_rejected",
+			yaml: `
+schemaVersion: fdbase.ontology/v1
+namespace: demo
+interfaces:
+  - id: doc
+    properties: [code, amount]
+objectTypes:
+  - id: item
+    implements: [doc]
+    interfaceMappings:
+      doc: { code: fld_id }
+    backing: { kind: native_table, tableSlug: items }
+    primaryKey: fld_id
+    properties: [{ key: fld_id, type: text }]
+`,
+			wantErr: "does not provide or map property",
+		},
+		{
+			name: "create_link_unsafe_from_expr_rejected",
+			yaml: `
+schemaVersion: fdbase.ontology/v1
+namespace: demo
+objectTypes:
+  - id: a
+    backing: { kind: native_table, tableSlug: ta }
+    primaryKey: fld_id
+    properties: [{ key: fld_id, type: text }]
+  - id: b
+    backing: { kind: native_table, tableSlug: tb }
+    primaryKey: fld_id
+    properties: [{ key: fld_id, type: text }]
+linkTypes:
+  - id: ab
+    from: a
+    to: b
+    cardinality: one_to_many
+    storage: link_table
+actionTypes:
+  - id: link_ab
+    effects:
+      - kind: create_link
+        linkType: ab
+        from: "exec('whoami')"
+        to: "params.b_id"
+`,
+			wantErr: "invalid from expression",
+		},
+		{
+			name: "formula_sql_comment_rejected",
+			yaml: `
+schemaVersion: fdbase.ontology/v1
+namespace: demo
+objectTypes:
+  - id: item
+    backing: { kind: native_table, tableSlug: items }
+    primaryKey: fld_id
+    properties:
+      - { key: fld_id, type: text }
+      - { key: fld_bad, type: formula, expr: "fld_a -- drop table" }
+`,
+			wantErr: "SQL comment",
+		},
 	}
 
 	for _, tc := range cases {
@@ -366,6 +488,12 @@ actionTypes:
 			}
 		})
 	}
+
+	// Raw payload exceeding MaxOntologyRawBytes must be rejected before decoding.
+	oversized := make([]byte, extsdk.MaxOntologyRawBytes+1)
+	if _, err := extsdk.DecodeOntologyRaw(oversized); err == nil || !strings.Contains(err.Error(), "exceeds max") {
+		t.Fatalf("expected oversized document error, got %v", err)
+	}
 }
 
 func TestOntologyPolicyExprEdgeCases(t *testing.T) {
@@ -374,6 +502,8 @@ func TestOntologyPolicyExprEdgeCases(t *testing.T) {
 		"principal.role == 'admin' || object.fld_region in principal.attrs.regions",
 		"principal.role in ['admin', 'finance_director'] && object.fld_amount >= 100",
 		"!(object.fld_deleted == true)",
+		"not (object.fld_archived == true)",
+		"principal.role == 'admin' or (object.fld_region == 'eu' and object.fld_active == true)",
 	}
 	for _, expr := range valid {
 		if err := extsdk.ValidateOntologyPolicyExpr(expr); err != nil {
@@ -391,6 +521,11 @@ func TestOntologyPolicyExprEdgeCases(t *testing.T) {
 		"principal.attrs.__proto__ == 'x'",
 		"principal.role == '<script>alert(1)</script>'",
 		"object.fld_a + 1 == 2",
+		"principal.eval\n('x')",
+		"principal.foo\r\n()",
+		"exec\n('sh')",
+		"true()",
+		"in('a')",
 	}
 	for _, expr := range invalid {
 		if err := extsdk.ValidateOntologyPolicyExpr(expr); err == nil {

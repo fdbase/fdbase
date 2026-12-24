@@ -197,9 +197,14 @@ func TestHubOntologyAndConnectorRPCRoundTrip(t *testing.T) {
 		t.Fatalf("expected ErrPluginOffline for ExecuteConnectorWriteback, got %v", err)
 	}
 	if _, err := hub.ExecuteAction(ctx, "offline-plugin", extsdk.ActionExecuteRequest{
-		ExecutionID: "e1", Namespace: "trade", ActionType: "act_a", SpaceSlug: "trade",
+		ExecutionID: "e1", Namespace: "trade", ActionType: "act_a", SpaceSlug: "trade", Principal: principal,
 	}); !errors.Is(err, ErrPluginOffline) {
 		t.Fatalf("expected ErrPluginOffline for ExecuteAction, got %v", err)
+	}
+	if _, err := hub.ExecuteAction(ctx, "ext-erp-bridge", extsdk.ActionExecuteRequest{
+		ExecutionID: "e2", Namespace: "trade", ActionType: "act_a", SpaceSlug: "trade",
+	}); err == nil {
+		t.Fatalf("expected preflight validation error for missing Principal.UserID")
 	}
 	if _, err := hub.ExecuteAction(ctx, "ext-erp-bridge", extsdk.ActionExecuteRequest{}); err == nil {
 		t.Fatalf("expected preflight validation error for empty ActionExecuteRequest")

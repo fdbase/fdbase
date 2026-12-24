@@ -69,4 +69,25 @@ func TestPrincipalAttrsJSONAndCloneIsolation(t *testing.T) {
 	if got := p.Attrs["nested"].(map[string]any)["tiers"].([]any)[0]; got != "gold" {
 		t.Fatalf("original nested slice mutated: %v", got)
 	}
+
+	// 3. Deep nesting > 8 must return nil rather than leaking a live mutable slice/map reference.
+	leaf := []string{"secret"}
+	deep := map[string]any{"leaf": leaf}
+	for i := 0; i < 10; i++ {
+		deep = map[string]any{"next": deep}
+	}
+	deepP := auth.Principal{Attrs: deep}
+	clonedDeep := deepP.CloneAttrs()
+	cur := any(clonedDeep)
+	for i := 0; i < 10; i++ {
+		m, ok := cur.(map[string]any)
+		if !ok || m == nil {
+			cur = nil
+			break
+		}
+		cur = m["next"]
+	}
+	if cur != nil {
+		t.Fatalf("expected nil beyond max clone depth, got %T (%v)", cur, cur)
+	}
 }

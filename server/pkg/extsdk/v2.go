@@ -167,21 +167,21 @@ func cloneSDKAttrMap(src map[string]any, depth int) map[string]any {
 }
 
 func cloneSDKAttrValue(v any, depth int) any {
-	if depth > 8 {
-		return v
-	}
 	switch x := v.(type) {
 	case map[string]any:
+		if depth > 8 {
+			return nil
+		}
 		return cloneSDKAttrMap(x, depth)
 	case []string:
-		if x == nil {
+		if x == nil || depth > 8 {
 			return nil
 		}
 		cp := make([]string, len(x))
 		copy(cp, x)
 		return cp
 	case []any:
-		if x == nil {
+		if x == nil || depth > 8 {
 			return nil
 		}
 		cp := make([]any, len(x))

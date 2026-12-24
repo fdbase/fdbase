@@ -23,6 +23,7 @@ const (
 	ActionURIScheme = "action://"
 
 	// Limits to guard parsers and validators against resource-exhaustion payloads.
+	MaxOntologyRawBytes    = 1 << 20 // 1 MiB max raw YAML/JSON ontology document
 	MaxOntologyObjectTypes = 256
 	MaxOntologyLinkTypes   = 512
 	MaxOntologyActionTypes = 256
@@ -386,8 +387,12 @@ func isValidActionURISeq[T byteSeq](raw T) bool {
 }
 
 // DecodeOntologyRaw decodes JSON or YAML bytes into an OntologySchema without running Validate().
-// Strict unknown-field rejection is enforced for both JSON and YAML inputs.
+// Strict unknown-field rejection, size limits (MaxOntologyRawBytes), and single-document enforcement
+// are applied to both JSON and YAML inputs.
 func DecodeOntologyRaw(data []byte) (*OntologySchema, error) {
+	if len(data) > MaxOntologyRawBytes {
+		return nil, fmt.Errorf("ontology document size %d exceeds max %d bytes", len(data), MaxOntologyRawBytes)
+	}
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 {
 		return nil, errors.New("ontology document is empty")
@@ -411,6 +416,10 @@ func DecodeOntologyRaw(data []byte) (*OntologySchema, error) {
 	var s OntologySchema
 	if err := dec.Decode(&s); err != nil {
 		return nil, fmt.Errorf("parse ontology yaml: %w", err)
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return nil, errors.New("parse ontology yaml: unexpected trailing document")
 	}
 	return &s, nil
 }
@@ -538,16 +547,21 @@ func (s *OntologySchema) Validate() error {
 		if err := validateObjectBacking(obj.ID, obj.Backing); err != nil {
 			return err
 		}
+		implemented := make(map[string]struct{}, len(obj.Implements))
 		for _, ifaceID := range obj.Implements {
 			if _, ok := ifaceMap[ifaceID]; !ok {
 				return fmt.Errorf("objectType %q implements undeclared interface %q", obj.ID, ifaceID)
 			}
+			if _, dup := implemented[ifaceID]; dup {
+				return fmt.Errorf("objectType %q has duplicate implements entry %q", obj.ID, ifaceID)
+			}
+			implemented[ifaceID] = struct{}{}
 		}
 		for ifaceID, mapping := range obj.InterfaceMappings {
-			ifacePropSet, ok := ifaceMap[ifaceID]
-			if !ok {
-				return fmt.Errorf("objectType %q interfaceMappings references undeclared interface %q", obj.ID, ifaceID)
+			if _, ok := implemented[ifaceID]; !ok {
+				return fmt.Errorf("objectType %q interfaceMappings references interface %q not listed in implements", obj.ID, ifaceID)
 			}
+			ifacePropSet := ifaceMap[ifaceID]
 			for ifaceProp, objPropKey := range mapping {
 				if _, ok := ifacePropSet[ifaceProp]; !ok {
 					return fmt.Errorf("objectType %q interfaceMappings[%q] references unknown interface property %q", obj.ID, ifaceID, ifaceProp)
@@ -555,6 +569,22 @@ func (s *OntologySchema) Validate() error {
 				if _, ok := pmap[objPropKey]; !ok {
 					return fmt.Errorf("objectType %q interfaceMappings[%q][%q] references unknown property %q", obj.ID, ifaceID, ifaceProp, objPropKey)
 				}
+			}
+		}
+		// Every implemented interface's declared properties must exist directly on the ObjectType
+		// or be explicitly bound via interfaceMappings.
+		for _, ifaceID := range obj.Implements {
+			mapping := obj.InterfaceMappings[ifaceID]
+			for ifaceProp := range ifaceMap[ifaceID] {
+				if _, direct := pmap[ifaceProp]; direct {
+					continue
+				}
+				if mappedKey, mapped := mapping[ifaceProp]; mapped {
+					if _, exists := pmap[mappedKey]; exists {
+						continue
+					}
+				}
+				return fmt.Errorf("objectType %q implements interface %q but does not provide or map property %q", obj.ID, ifaceID, ifaceProp)
 			}
 		}
 
@@ -582,11 +612,8 @@ func (s *OntologySchema) Validate() error {
 				return fmt.Errorf("objectType %q property %q has invalid sensitivity %q", obj.ID, prop.Key, prop.Sensitivity)
 			}
 			if prop.Type == PropTypeFormula {
-				if strings.TrimSpace(prop.Expr) == "" {
-					return fmt.Errorf("objectType %q formula property %q requires expr", obj.ID, prop.Key)
-				}
-				if HasUnsafeToneIRPayload(prop.Expr) || len(prop.Expr) > MaxOntologyExprLength {
-					return fmt.Errorf("objectType %q formula property %q has unsafe or oversized expr", obj.ID, prop.Key)
+				if err := ValidateOntologyFormulaExpr(prop.Expr); err != nil {
+					return fmt.Errorf("objectType %q formula property %q: %w", obj.ID, prop.Key, err)
 				}
 			}
 			if prop.Type == PropTypeObjectRef {
@@ -869,8 +896,11 @@ func validateActionEffect(
 		if _, ok := linkMap[eff.LinkType]; !ok {
 			return fmt.Errorf("actionType %q effects[%d] %s references undeclared linkType %q", actionID, idx, eff.Kind, eff.LinkType)
 		}
-		if strings.TrimSpace(eff.From) == "" || strings.TrimSpace(eff.To) == "" {
-			return fmt.Errorf("actionType %q effects[%d] %s requires from and to expressions", actionID, idx, eff.Kind)
+		if err := ValidateOntologyActionExpr(eff.From); err != nil {
+			return fmt.Errorf("actionType %q effects[%d] %s invalid from expression: %w", actionID, idx, eff.Kind, err)
+		}
+		if err := ValidateOntologyActionExpr(eff.To); err != nil {
+			return fmt.Errorf("actionType %q effects[%d] %s invalid to expression: %w", actionID, idx, eff.Kind, err)
 		}
 	case EffectConnectorWriteback:
 		if !isValidSpaceSegment(eff.Connector) {
@@ -991,6 +1021,97 @@ func ValidateOntologyActionExpr(expr string) error {
 	}, true)
 }
 
+// ValidateOntologyFormulaExpr validates a PropTypeFormula arithmetic/logical expression.
+// Runtime evaluation runs inside the bounded expr sandbox (same budget as tables/formula.go);
+// this L2 static guard rejects empty/oversized formulas, control chars, XSS payloads,
+// SQL comment/statement terminators, prototype-pollution keys, and unbalanced delimiters.
+func ValidateOntologyFormulaExpr(expr string) error {
+	trimmed := strings.TrimSpace(expr)
+	if trimmed == "" {
+		return errors.New("requires expr")
+	}
+	if len(trimmed) > MaxOntologyExprLength {
+		return fmt.Errorf("expr length %d exceeds max %d", len(trimmed), MaxOntologyExprLength)
+	}
+	if HasUnsafeToneIRPayload(trimmed) {
+		return errors.New("expr contains disallowed XSS/script payload")
+	}
+	parenDepth := 0
+	bracketDepth := 0
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		if (c < 0x20 && c != '\t' && c != '\n' && c != '\r') || c == 0x7f {
+			return errors.New("expr contains control character")
+		}
+		if c == '\'' || c == '"' {
+			quote := c
+			i++
+			closed := false
+			for i < len(trimmed) {
+				if trimmed[i] == '\\' {
+					i += 2
+					continue
+				}
+				if trimmed[i] == quote {
+					closed = true
+					break
+				}
+				i++
+			}
+			if !closed {
+				return errors.New("expr has unterminated string literal")
+			}
+			continue
+		}
+		switch c {
+		case ';', '`', '$', '{', '}':
+			return fmt.Errorf("expr contains forbidden token %q", string(c))
+		case '-':
+			if i+1 < len(trimmed) && trimmed[i+1] == '-' {
+				return errors.New("expr contains forbidden SQL comment '--'")
+			}
+		case '/':
+			if i+1 < len(trimmed) && (trimmed[i+1] == '*' || trimmed[i+1] == '/') {
+				return errors.New("expr contains forbidden comment token")
+			}
+		case '*':
+			if i+1 < len(trimmed) && trimmed[i+1] == '/' {
+				return errors.New("expr contains forbidden comment token")
+			}
+		case '(':
+			parenDepth++
+			if parenDepth > 16 {
+				return errors.New("expr parenthesis nesting exceeds limit")
+			}
+		case ')':
+			parenDepth--
+			if parenDepth < 0 {
+				return errors.New("expr has unbalanced ')'")
+			}
+		case '[':
+			bracketDepth++
+			if bracketDepth > 8 {
+				return errors.New("expr bracket nesting exceeds limit")
+			}
+		case ']':
+			bracketDepth--
+			if bracketDepth < 0 {
+				return errors.New("expr has unbalanced ']'")
+			}
+		}
+	}
+	if parenDepth != 0 {
+		return errors.New("expr has unclosed '('")
+	}
+	if bracketDepth != 0 {
+		return errors.New("expr has unclosed '['")
+	}
+	if strings.Contains(trimmed, "__proto__") || strings.Contains(trimmed, "constructor") {
+		return errors.New("expr references forbidden prototype property")
+	}
+	return nil
+}
+
 var ontologyExprKeywords = map[string]bool{
 	"true":  true,
 	"false": true,
@@ -1000,6 +1121,12 @@ var ontologyExprKeywords = map[string]bool{
 	"not":   true,
 	"and":   true,
 	"or":    true,
+}
+
+var ontologyExprBoolOpKeywords = map[string]bool{
+	"not": true,
+	"and": true,
+	"or":  true,
 }
 
 func validateSafeOntologyExpr(expr string, allowedRoots map[string]bool, allowArithmetic bool) error {
@@ -1138,12 +1265,13 @@ func validateSafeOntologyExpr(expr string, allowedRoots map[string]bool, allowAr
 				break
 			}
 			ident := trimmed[start:i]
-			// Reject function calls (`ident(`) in both policy and action expressions.
+			// Reject function calls (`ident(`) across all whitespace including \r and \n.
+			// Grouping parentheses are only permitted directly after boolean operator keywords (`not`, `and`, `or`).
 			ws := i
-			for ws < n && (trimmed[ws] == ' ' || trimmed[ws] == '\t') {
+			for ws < n && (trimmed[ws] == ' ' || trimmed[ws] == '\t' || trimmed[ws] == '\n' || trimmed[ws] == '\r') {
 				ws++
 			}
-			if ws < n && trimmed[ws] == '(' {
+			if ws < n && trimmed[ws] == '(' && !ontologyExprBoolOpKeywords[ident] {
 				return fmt.Errorf("expression forbids function call %q", ident)
 			}
 			if strings.HasPrefix(ident, ".") || strings.HasSuffix(ident, ".") || strings.Contains(ident, "..") {

@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/realchendahuang/fdbase/server/internal/core/auth"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
 	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
@@ -420,6 +421,10 @@ func (r *CompositeToolRegistry) ExecuteTool(ctx context.Context, inv conversatio
 	// 2. O(1) lock-free dispatch to Cordis ext/runtime.ToolRegistry for third-party / wire v2 / scoped plugin tools.
 	if rt := r.RuntimeTools(); rt != nil {
 		if _, ok := rt.Lookup(inv.ToolName); ok {
+			var attrs map[string]any
+			if p, ok := auth.PrincipalFromContext(ctx); ok && (inv.UserID == "" || p.User.ID == inv.UserID) {
+				attrs = p.CloneAttrs()
+			}
 			res, err := rt.Execute(ctx, extsdk.ToolInvocation{
 				ToolName:  inv.ToolName,
 				Arguments: inv.Arguments,
@@ -428,6 +433,7 @@ func (r *CompositeToolRegistry) ExecuteTool(ctx context.Context, inv conversatio
 					UserID: inv.UserID,
 					OrgID:  inv.OrgID,
 					Role:   inv.UserRole,
+					Attrs:  attrs,
 				},
 			})
 			if err == nil && res != nil {
