@@ -36,6 +36,10 @@ var forbiddenCoreL3Tables = []string{
 	// cloudassets (2)
 	"asset_stores",
 	"asset_store_sync_runs",
+	// kbconnectors (3)
+	"kb_connector_bindings",
+	"kb_connector_documents",
+	"kb_connector_sync_runs",
 	// collab (3)
 	"comments",
 	"space_file_links",

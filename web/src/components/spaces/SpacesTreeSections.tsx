@@ -31,6 +31,7 @@ import { toneCn } from "@/lib/tone-cn";
 import type { AssetStoreItem, GitRepository } from "@/types";
 import { resolveEntryFileStatus } from "./kb-tree-utils";
 import { formatBytes } from "./space-utils";
+import type { RightPanelMode } from "./spaces-view-helpers";
 import {
   computeQuotaUsage,
   resolveCloudProviderLogoKey,
@@ -277,7 +278,7 @@ export interface SpacesTreePinnedSectionProps {
   open: boolean;
   isZh: boolean;
   refineryEnabled: boolean;
-  activePanel: "preview" | "git" | "cloud";
+  activePanel: RightPanelMode;
   activeFilePath: string | null;
   onToggleOpen: () => void;
   onOpenPinned: (entry: KBTreeEntry) => void;
@@ -371,7 +372,7 @@ export function SpacesTreePinnedSection({
 export interface SpacesTreeCloudSectionProps {
   open: boolean;
   isZh: boolean;
-  activePanel: "preview" | "git" | "cloud";
+  activePanel: RightPanelMode;
   cloudStores: AssetStoreItem[];
   onToggleOpen: () => void;
   onOpenCloudPanel: (storeId?: string) => void;
@@ -467,7 +468,7 @@ export function SpacesTreeCloudSection({
 export interface SpacesTreeGitSectionProps {
   open: boolean;
   isZh: boolean;
-  activePanel: "preview" | "git" | "cloud";
+  activePanel: RightPanelMode;
   gitRepos: GitRepository[];
   expandedGitKeys: ReadonlySet<string>;
   gitTreeByKey: Record<string, GitTreeEntry[]>;

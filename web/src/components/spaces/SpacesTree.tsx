@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, FoldVertical } from "lucide-react";
+import { ChevronDown, ChevronRight, FoldVertical, PlugZap } from "lucide-react";
 import {
   type DragEvent,
   type KeyboardEvent,
@@ -63,7 +63,7 @@ export interface SpacesTreeProps {
   compactFolders: boolean;
   activeFilePath: string | null;
   activeGitKey: string | null;
-  activePanel: "preview" | "git" | "cloud";
+  activePanel: "preview" | "git" | "cloud" | "connectors";
   gitRepos: GitRepository[];
   gitTreeByKey: Record<string, GitTreeEntry[]>;
   loadingGitKeys: ReadonlySet<string>;
@@ -92,6 +92,7 @@ export interface SpacesTreeProps {
   onOpenTrash: () => void;
   onOpenCloudPanel: (storeId?: string) => void;
   onOpenGitPanel: (repoId?: string) => void;
+  onOpenConnectorsPanel?: () => void;
   onExpandCloudSection?: () => void;
   onExpandGitSection?: () => void;
   onToggleGitFolder: (repo: GitRepository, dirPath: string) => void;
@@ -138,6 +139,7 @@ export function SpacesTree({
   onOpenTrash,
   onOpenCloudPanel,
   onOpenGitPanel,
+  onOpenConnectorsPanel,
   onExpandCloudSection,
   onExpandGitSection,
   onToggleGitFolder,
@@ -154,6 +156,10 @@ export function SpacesTree({
     "cloudassets",
   ]);
   const projectsEnabled = isExtensionEnabled("mod-projects", ["ext-projects", "projects"]);
+  const connectorsEnabled = isExtensionEnabled("kb-connectors", [
+    "ext-kb-connectors",
+    "kbconnectors",
+  ]);
 
   const [filterQuery, setFilterQuery] = useState("");
   const [sectionOpen, setSectionOpen] = useState({
@@ -767,6 +773,24 @@ export function SpacesTree({
           onToggleGitExpand={toggleGitExpand}
           onOpenGitBlob={onOpenGitBlob}
         />
+      )}
+
+      {connectorsEnabled && onOpenConnectorsPanel && (
+        <div className="border-t border-[var(--tone-border)] px-2 py-1.5">
+          <ToneButton
+            variant={activePanel === "connectors" ? "secondary" : "ghost"}
+            size="xs"
+            className="w-full justify-start gap-2 text-[length:var(--tone-text-xs)]"
+            onClick={onOpenConnectorsPanel}
+          >
+            <PlugZap
+              className="h-3.5 w-3.5 shrink-0"
+              strokeWidth={TONE_ICON_STROKE}
+              absoluteStrokeWidth
+            />
+            <span className="truncate">{isZh ? "外部知识库连接器" : "External KB Connectors"}</span>
+          </ToneButton>
+        </div>
       )}
 
       <SpacesTreeBatchBar

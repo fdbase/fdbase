@@ -307,6 +307,8 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 	}
 	bag := NewServiceBag()
 	SetService(bag, CapDevLogHub, devLogHub)
+	SetService(bag, CapWireHub, wireHub)
+	SetService(bag, CapBlobStore, blobStore)
 	var kbVFS *kb.VFSService
 	var kbRefinery *refinery.RefineryService
 	var extRefinery *refinery.ExternalRefineryClient

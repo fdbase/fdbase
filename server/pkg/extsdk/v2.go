@@ -310,14 +310,32 @@ type SafeFS interface {
 
 // --- ManifestV2 (schemaVersion: "fdbase.ext/v2") ---
 
-// isValidCapToken matches ^[a-z][a-z0-9._:-]{1,127}$ with zero allocations.
+// isValidCapToken matches ^[a-z][a-z0-9._:-]{1,127}(?:/[a-z0-9][a-z0-9._-]*)?$ (total length 2..128)
+// with zero allocations, supporting versioned capability tokens such as "cap.kb.connector/v1".
 func isValidCapToken(s string) bool {
 	n := len(s)
 	if n < 2 || n > 128 || !isLowerAlpha(s[0]) {
 		return false
 	}
+	slashIdx := -1
 	for i := 1; i < n; i++ {
 		c := s[i]
+		if c == '/' {
+			if slashIdx >= 0 || i == n-1 || !isLowerAlnum(s[i+1]) {
+				return false
+			}
+			slashIdx = i
+			continue
+		}
+		if slashIdx >= 0 {
+			if !isLowerAlnum(c) && c != '.' && c != '_' && c != '-' {
+				return false
+			}
+			if c == '.' && s[i-1] == '.' {
+				return false
+			}
+			continue
+		}
 		if !isLowerAlnum(c) && c != '.' && c != '_' && c != ':' && c != '-' {
 			return false
 		}
@@ -987,6 +1005,7 @@ func DefaultProfile(name ProfileName) (ProfileConfig, bool) {
 				"ext-workflows",
 				"ext-agentrooms",
 				"ext-cloudassets",
+				"ext-kb-connectors",
 				"ext-devstudio",
 			},
 			OptionalPlugins: []string{

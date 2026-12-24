@@ -89,6 +89,10 @@ export function SpacesView({
     "cloud-assets",
     "cloudassets",
   ]);
+  const connectorsEnabled = shellCaps.isExtensionEnabled("kb-connectors", [
+    "ext-kb-connectors",
+    "kbconnectors",
+  ]);
   const projectsEnabled = shellCaps.isExtensionEnabled("mod-projects", [
     "ext-projects",
     "projects",
@@ -563,6 +567,7 @@ export function SpacesView({
   const effectiveRightPanel = resolveEffectiveRightPanel(rightPanel, {
     gitEnabled,
     cloudEnabled,
+    connectorsEnabled,
   });
   const mobileDetailTitle = resolveMobileDetailTitle({
     rightPanel,
@@ -638,6 +643,10 @@ export function SpacesView({
       onOpenGitPanel={() => {
         treeState.setGitSourcesRequested(true);
         setRightPanel("git");
+        setMobilePane("detail");
+      }}
+      onOpenConnectorsPanel={() => {
+        setRightPanel("connectors");
         setMobilePane("detail");
       }}
       onExpandCloudSection={() => treeState.setCloudSourcesRequested(true)}

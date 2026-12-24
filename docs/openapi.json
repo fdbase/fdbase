@@ -2235,6 +2235,50 @@
         ],
         "type": "object"
       },
+      "AvailableConnector": {
+        "additionalProperties": false,
+        "properties": {
+          "config_schema": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "connected": {
+            "type": "boolean"
+          },
+          "description": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "egress_domains": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "name": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "plugin_slug": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "plugin_slug",
+          "connected"
+        ],
+        "type": "object"
+      },
       "Backlink": {
         "additionalProperties": false,
         "properties": {
@@ -3171,6 +3215,118 @@
         "required": [
           "name",
           "remote_url"
+        ],
+        "type": "object"
+      },
+      "Binding": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/Binding.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "acl_mirror_mode": {
+            "type": "string"
+          },
+          "config": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "egress_domains": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "has_credentials": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_error": {
+            "type": "string"
+          },
+          "last_synced_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "plugin_slug": {
+            "type": "string"
+          },
+          "root_ref": {
+            "type": "string"
+          },
+          "schedule_cron": {
+            "type": "string"
+          },
+          "secret_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "space_slug": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "sync_cursor": {
+            "type": "string"
+          },
+          "sync_mode": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "space_id",
+          "plugin_slug",
+          "name",
+          "root_ref",
+          "sync_mode",
+          "schedule_cron",
+          "sync_cursor",
+          "acl_mirror_mode",
+          "egress_domains",
+          "config",
+          "has_credentials",
+          "status",
+          "created_at",
+          "updated_at"
         ],
         "type": "object"
       },
@@ -4647,6 +4803,92 @@
         ],
         "type": "object"
       },
+      "ConnectorSyncRunView": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ConnectorSyncRunView.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "binding_id": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "finished_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "stats": {
+            "$ref": "#/components/schemas/ConnectorSyncStatsView"
+          },
+          "status": {
+            "type": "string"
+          },
+          "trigger": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "binding_id",
+          "trigger",
+          "status",
+          "stats",
+          "started_at"
+        ],
+        "type": "object"
+      },
+      "ConnectorSyncStatsView": {
+        "additionalProperties": false,
+        "properties": {
+          "attachments_stored": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "deleted": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "pages_fetched": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "upserted": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "upserted",
+          "deleted",
+          "attachments_stored",
+          "pages_fetched",
+          "total_bytes"
+        ],
+        "type": "object"
+      },
       "ContextPackItemView": {
         "additionalProperties": false,
         "properties": {
@@ -5829,6 +6071,75 @@
         "required": [
           "target_uri",
           "body"
+        ],
+        "type": "object"
+      },
+      "CreateConnectorInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/CreateConnectorInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "acl_mirror_mode": {
+            "enum": [
+              "intersection",
+              "space_only",
+              "strict_external"
+            ],
+            "type": "string"
+          },
+          "config": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "egress_domains": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "name": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "plugin_slug": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "root_ref": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "schedule_cron": {
+            "type": "string"
+          },
+          "secrets": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "sync_mode": {
+            "enum": [
+              "mirror_index",
+              "federated_live"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "plugin_slug",
+          "name",
+          "root_ref"
         ],
         "type": "object"
       },
@@ -13254,6 +13565,70 @@
         ],
         "type": "object"
       },
+      "ListConnectorSyncRunsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListConnectorSyncRunsOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorSyncRunView"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ListConnectorsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListConnectorsOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "available": {
+            "items": {
+              "$ref": "#/components/schemas/AvailableConnector"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Binding"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "available"
+        ],
+        "type": "object"
+      },
       "ListConversationMessagesOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -17083,6 +17458,53 @@
           "total_latency_ms",
           "routing_strategy",
           "hops"
+        ],
+        "type": "object"
+      },
+      "ProbeConnectorOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ProbeConnectorOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "checked_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "rate_limit_remaining": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "rate_limit_reset_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "reauth_required": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string"
+          },
+          "webhook_active": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "status",
+          "checked_at"
         ],
         "type": "object"
       },
@@ -22559,6 +22981,30 @@
         },
         "type": "object"
       },
+      "SyncConnectorInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/SyncConnectorInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "trigger": {
+            "enum": [
+              "initial",
+              "manual",
+              "schedule",
+              "webhook"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "SyncConversationRunInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -24224,6 +24670,70 @@
           },
           "resolved": {
             "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "UpdateConnectorInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/UpdateConnectorInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "acl_mirror_mode": {
+            "enum": [
+              "intersection",
+              "space_only",
+              "strict_external"
+            ],
+            "type": "string"
+          },
+          "config": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "egress_domains": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "root_ref": {
+            "type": "string"
+          },
+          "schedule_cron": {
+            "type": "string"
+          },
+          "secrets": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "ready",
+              "paused",
+              "reauth_required"
+            ],
+            "type": "string"
+          },
+          "sync_mode": {
+            "enum": [
+              "mirror_index",
+              "federated_live"
+            ],
+            "type": "string"
           }
         },
         "type": "object"
@@ -40039,6 +40549,369 @@
         "summary": "Create or update an RBAC grant on a space",
         "tags": [
           "Spaces"
+        ]
+      }
+    },
+    "/api/v1/spaces/{slug}/kb/connectors": {
+      "get": {
+        "operationId": "list-space-kb-connectors",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListConnectorsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List external enterprise KB connector bindings and connected cap.kb.connector/v1 sidecars for a space",
+        "tags": [
+          "KBConnectors"
+        ]
+      },
+      "post": {
+        "operationId": "create-space-kb-connector",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateConnectorInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Binding"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Bind an external enterprise KB connector (Feishu Docs, Notion, Confluence, or custom cap.kb.connector/v1 plugin) to a space",
+        "tags": [
+          "KBConnectors"
+        ]
+      }
+    },
+    "/api/v1/spaces/{slug}/kb/connectors/{id}": {
+      "delete": {
+        "operationId": "delete-space-kb-connector",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Remove an external KB connector binding from a space",
+        "tags": [
+          "KBConnectors"
+        ]
+      },
+      "patch": {
+        "operationId": "update-space-kb-connector",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateConnectorInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Binding"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Update a space KB connector binding configuration, sync schedule, ACL mirror mode, or Vault secrets",
+        "tags": [
+          "KBConnectors"
+        ]
+      }
+    },
+    "/api/v1/spaces/{slug}/kb/connectors/{id}/probe": {
+      "post": {
+        "operationId": "probe-space-kb-connector",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProbeConnectorOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Probe external KB connector token validity, rate-limit budget, and webhook health",
+        "tags": [
+          "KBConnectors"
+        ]
+      }
+    },
+    "/api/v1/spaces/{slug}/kb/connectors/{id}/runs": {
+      "get": {
+        "operationId": "list-space-kb-connector-runs",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 20,
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListConnectorSyncRunsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List sync execution audit runs for a space KB connector binding",
+        "tags": [
+          "KBConnectors"
+        ]
+      }
+    },
+    "/api/v1/spaces/{slug}/kb/connectors/{id}/sync": {
+      "post": {
+        "operationId": "sync-space-kb-connector",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SyncConnectorInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorSyncRunView"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Trigger an incremental delta sync and ACL mirror projection for an external KB connector binding",
+        "tags": [
+          "KBConnectors"
         ]
       }
     },
