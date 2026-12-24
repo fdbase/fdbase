@@ -289,11 +289,11 @@ jobs:
         working-directory: server
         run: go vet ./...
 
-      - name: Go race test suite — Shard 1 (AST guard, Core, API, Bootstrap, Storage & Infra)
+      - name: Go race test suite — Shard 1 (AST guard, Core, API, Bootstrap & Infra)
         working-directory: server
         run: |
           set -euo pipefail
-          mapfile -t PKGS < <(go list ./... | grep -E '(/internal$|/internal/api/|/internal/core/|/internal/bootstrap$|/internal/config$|/internal/storage$|/internal/osdkgen$|/internal/evalkit$)')
+          mapfile -t PKGS < <(go list ./... | grep -E '(/internal$|/internal/api/|/internal/core/|/internal/bootstrap$|/internal/config$|/internal/osdkgen$|/internal/evalkit$)')
           echo "Shard 1 package count: ${#PKGS[@]}"
           go test -p 4 -race -count=1 "${PKGS[@]}"
 
@@ -355,13 +355,15 @@ jobs:
           CREATE EXTENSION IF NOT EXISTS vector;
           SQL
 
-      - name: Go race test suite — Shard 2 (Modules, Compose & Platform)
+      - name: Go race test suite — Shard 2 (Modules, Compose, Platform & Storage migration tests)
         working-directory: server
         run: |
           set -euo pipefail
           mapfile -t PKGS < <(go list ./... | grep -E '(/internal/modules/|/internal/compose($|/)|/internal/platform/)')
-          echo "Shard 2 package count: ${#PKGS[@]}"
+          echo "Shard 2 package count (excl. storage): ${#PKGS[@]}"
           go test -p 4 -race -count=1 "${PKGS[@]}"
+          # internal/storage migration tests verify combined kernel + module schema in shared PG17 DB.
+          go test -race -count=1 ./internal/storage
 
   server-unit-runtime:
     name: Go Server — Runtime, Ext, CLI & TestKernel (-race)
@@ -427,8 +429,8 @@ jobs:
           set -euo pipefail
           # Exhaustive complement of Shard 1 & Shard 2 so newly added packages are always tested.
           mapfile -t PKGS < <(go list ./... \
-            | grep -vE '(/internal$|/internal/api/|/internal/core/|/internal/bootstrap$|/internal/config$|/internal/storage$|/internal/osdkgen$|/internal/evalkit$)' \
-            | grep -vE '(/internal/modules/|/internal/compose($|/)|/internal/platform/)' \
+            | grep -vE '(/internal$|/internal/api/|/internal/core/|/internal/bootstrap$|/internal/config$|/internal/osdkgen$|/internal/evalkit$)' \
+            | grep -vE '(/internal/modules/|/internal/compose($|/)|/internal/platform/|/internal/storage$)' \
             | grep -v '/internal/testkernel$')
           echo "Shard 3 package count (excl. testkernel): ${#PKGS[@]}"
           go test -p 4 -race -count=1 "${PKGS[@]}"
@@ -642,22 +644,18 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
-      - name: Parallel Typecheck/Lint, Unit Tests & Production Vite Build (single tsc pass)
+      - name: Parallel Typecheck/Lint & Unit Tests, then Production Vite Build (single tsc pass)
         run: |
           set -euo pipefail
           log_dir="$(mktemp -d)"
           trap 'rm -rf "${log_dir}"' EXIT
 
-          # Run pnpm check (includes tsc -b --noEmit + oxlint + oxfmt), pnpm test, and vite build in parallel
-          # so TypeScript is compiled once rather than twice across check + build.
+          # Phase 1: Run pnpm check (tsc -b --noEmit + oxlint + oxfmt) and pnpm test concurrently.
           pnpm check >"${log_dir}/check.log" 2>&1 &
           pid_check=$!
 
           pnpm test >"${log_dir}/test.log" 2>&1 &
           pid_test=$!
-
-          pnpm exec vite build >"${log_dir}/build.log" 2>&1 &
-          pid_build=$!
 
           fail=0
           if ! wait "${pid_check}"; then fail=1; echo "::error::pnpm check failed"; fi
@@ -668,11 +666,12 @@ jobs:
           echo "=== pnpm test ==="
           cat "${log_dir}/test.log"
 
-          if ! wait "${pid_build}"; then fail=1; echo "::error::vite build failed"; fi
-          echo "=== vite build ==="
-          cat "${log_dir}/build.log"
+          if (( fail != 0 )); then
+            exit "${fail}"
+          fi
 
-          exit "${fail}"
+          # Phase 2: Run vite build uncontended (skipping redundant 2nd tsc -b already checked above).
+          pnpm exec vite build
 
       - name: Gate — Main JS entry bundle gzip size <= 200 KB
         run: |
