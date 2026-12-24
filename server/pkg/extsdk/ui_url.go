@@ -114,13 +114,17 @@ func parseSimpleHTTPSOrigin(s string) (host, port, pathPart string, simple, ok b
 	if port == "443" {
 		port = ""
 	}
-	// Check remaining path/query/fragment for control chars that net/url.Parse rejects.
+	// Check remaining path/query/fragment for control chars that net/url.Parse rejects,
+	// and fall back to net/url.Parse when '%' appears so invalid %XX escapes are rejected identically.
 	pathStart := authEnd
 	pathEnd := len(rest)
 	for i := authEnd; i < len(rest); i++ {
 		c := rest[i]
 		if c <= 0x1f || c == 0x7f {
 			return "", "", "", true, false
+		}
+		if c == '%' {
+			return "", "", "", false, false
 		}
 		if pathEnd == len(rest) && (c == '?' || c == '#') {
 			pathEnd = i

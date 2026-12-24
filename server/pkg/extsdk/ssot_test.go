@@ -764,6 +764,7 @@ func TestUIURL_EdgeCasesAndCoverage(t *testing.T) {
 		"https://example.com:/path":                 "https://example.com",
 		"https://[::1]:8443/path":                   "https://[::1]:8443",
 		"https://[2001:DB8::1]:443/":                "https://[2001:db8::1]",
+		"https://example.com/ok%20path#sec%201":     "https://example.com",
 		"https://" + strings.Repeat("a", 260) + "":  "https://" + strings.Repeat("a", 260),
 	}
 	for in, want := range goodOrigins {
@@ -785,6 +786,8 @@ func TestUIURL_EdgeCasesAndCoverage(t *testing.T) {
 		"https://[::1]:abc",
 		"https://[::1",
 		"https://exa%mple.com",
+		"https://example.com/bad%ZZ",
+		"https://example.com#bad%ZZ",
 		"https://a:b:c",
 		"https://bad host/a",
 	} {
@@ -829,6 +832,12 @@ func TestUIURL_EdgeCasesAndCoverage(t *testing.T) {
 	}
 	if _, ok := extsdk.ValidateUIEntryURL("https://[::1]:8443/app", "https://other.example"); ok {
 		t.Fatal("expected non-matching IPv6 origin to fail")
+	}
+	if _, ok := extsdk.ValidateUIEntryURL("https://example.com/app", "https://example.com/bad%ZZ"); ok {
+		t.Fatal("expected malformed %ZZ allowedOrigin in path to be rejected")
+	}
+	if _, ok := extsdk.ValidateUIEntryURL("https://example.com/app", "https://example.com#bad%ZZ"); ok {
+		t.Fatal("expected malformed %ZZ allowedOrigin in fragment to be rejected")
 	}
 	// ResolveEffectivePlugins with default empty profile.
 	if eff, err := extsdk.ResolveEffectivePlugins(extsdk.PatchConfig{}); err != nil || len(eff) == 0 {
