@@ -6,11 +6,18 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
+	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
+	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
+	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
 	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
+	platformmem "github.com/realchendahuang/fdbase/server/internal/platform/memory"
+	"github.com/realchendahuang/fdbase/server/internal/testkernel"
 )
 
 func TestValidateWebhookURL_SSRFProtection(t *testing.T) {
@@ -146,5 +153,271 @@ func TestBuildHardenedExecutor_CoreActionsAndErrors(t *testing.T) {
 	defer cancel()
 	if _, err := privExec.HTTPWebhook(shortCtx, sc, json.RawMessage(`{"url":"`+srv.URL+`/slow","method":"GET"}`)); err == nil {
 		t.Fatalf("expected timeout error on slow webhook")
+	}
+
+	// Invalid JSON config, custom header, default body, and >4KB response truncation + >256B error snippet truncation.
+	if _, err := privExec.HTTPWebhook(ctx, sc, json.RawMessage(`{bad`)); err == nil {
+		t.Fatalf("expected error on malformed webhook json")
+	}
+	var gotHeader string
+	truncSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHeader = r.Header.Get("X-Custom-Hook")
+		if r.URL.Path == "/big" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(strings.Repeat("A", maxWebhookResponseSnippetBytes+128)))
+			return
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(strings.Repeat("E", 400)))
+	}))
+	defer truncSrv.Close()
+
+	bigOutRaw, err := privExec.HTTPWebhook(ctx, sc, json.RawMessage(`{"url":"`+truncSrv.URL+`/big","headers":{"X-Custom-Hook":"yes"}}`))
+	if err != nil {
+		t.Fatalf("big webhook failed: %v", err)
+	}
+	if gotHeader != "yes" {
+		t.Fatalf("expected custom header X-Custom-Hook=yes, got %q", gotHeader)
+	}
+	var bigOut map[string]any
+	if err := json.Unmarshal(bigOutRaw, &bigOut); err != nil || bigOut["truncated"] != true {
+		t.Fatalf("expected truncated=true, got %s err=%v", bigOutRaw, err)
+	}
+	if _, err := privExec.HTTPWebhook(ctx, sc, json.RawMessage(`{"url":"`+truncSrv.URL+`/err"}`)); err == nil || !strings.Contains(err.Error(), "HTTP 500") {
+		t.Fatalf("expected truncated HTTP 500 error, got %v", err)
+	}
+}
+
+func TestBuildHardenedExecutor_KernelActionsPG17(t *testing.T) {
+	tk := testkernel.NewTestKernel(t)
+	ctx := context.Background()
+
+	for name, mig := range map[string]func(context.Context, *tables.Store) error{} {
+		_ = name
+		_ = mig
+	}
+	if err := kb.Migrate(ctx, tk.Pool); err != nil {
+		t.Fatalf("kb.Migrate: %v", err)
+	}
+	if err := tables.Migrate(ctx, tk.Pool); err != nil {
+		t.Fatalf("tables.Migrate: %v", err)
+	}
+	if err := conversations.Migrate(ctx, tk.Pool); err != nil {
+		t.Fatalf("conversations.Migrate: %v", err)
+	}
+	if err := agentrooms.Migrate(ctx, tk.Pool); err != nil {
+		t.Fatalf("agentrooms.Migrate: %v", err)
+	}
+
+	tblStore := tables.NewStoreWithPools(tk.Pool, tk.Pool, tables.WithEventBus(tk.EventBus))
+	kbSearch := kb.NewSearchService(tk.Pool)
+	arSvc := agentrooms.NewService(tk.Pool, agentrooms.WithEventBus(tk.EventBus))
+
+	var runnerDelay atomic.Int64
+	convStore := conversations.NewPGStore(tk.Pool)
+	convHub := conversations.NewHub(0)
+	memAdm := platformmem.NewAdmission(platformmem.Config{})
+	convSvc := conversations.NewService(
+		convStore,
+		convHub,
+		memAdm,
+		conversations.RunnerFunc(func(rCtx context.Context, req conversations.RunRequest, emit func(conversations.RunEvent)) (conversations.RunResult, error) {
+			if d := time.Duration(runnerDelay.Load()); d > 0 {
+				select {
+				case <-time.After(d):
+				case <-rCtx.Done():
+					return conversations.RunResult{}, rCtx.Err()
+				}
+			}
+			reply := "Workflow agent reply for: " + req.UserMessage.ContentMD
+			if emit != nil {
+				emit(conversations.RunEvent{Type: conversations.RunEventTextDelta, Delta: reply})
+			}
+			return conversations.RunResult{ContentMD: reply}, nil
+		}),
+	)
+
+	exec := BuildHardenedExecutor(Deps{
+		Approvals:            tk.Approvals,
+		Tables:               tblStore,
+		Conversations:        convSvc,
+		AgentRooms:           arSvc,
+		KBSearch:             kbSearch,
+		EventBus:             tk.EventBus,
+		AllowPrivateWebhooks: true,
+	})
+	kbExec, ok := exec.(workflows.KBSearchExecutor)
+	if !ok {
+		t.Fatalf("executor must implement workflows.KBSearchExecutor")
+	}
+
+	sp, err := tk.Store.GetSpaceBySlug(ctx, tk.Org.ID, "org-all")
+	if err != nil {
+		t.Fatalf("GetSpaceBySlug(org-all): %v", err)
+	}
+
+	sc := workflows.StepContext{
+		OrgID:        tk.Org.ID,
+		SpaceID:      sp.ID,
+		SpaceSlug:    sp.Slug,
+		WorkflowID:   "wf-pg-1",
+		WorkflowName: "PG17 Kernel Workflow",
+		RunID:        "run-pg-1",
+		StepIndex:    1,
+		StepName:     "Step One",
+	}
+
+	// 1. CreateApproval.
+	appID, appOut, err := exec.CreateApproval(ctx, sc, workflows.ApprovalCreateRequest{
+		OrgID:          tk.Org.ID,
+		SpaceID:        sp.ID,
+		SpaceSlug:      sp.Slug,
+		ContextSummary: json.RawMessage(`{"title":"Approve deployment"}`),
+		Payload:        json.RawMessage(`{"env":"prod"}`),
+	})
+	if err != nil || appID == "" || !strings.Contains(string(appOut), `"mode":"kernel"`) {
+		t.Fatalf("CreateApproval failed: id=%q out=%s err=%v", appID, appOut, err)
+	}
+
+	// 2. TableUpsert (error cases + slug resolve single upsert + batch rows).
+	if _, err := exec.TableUpsert(ctx, sc, json.RawMessage(`{bad`)); err == nil {
+		t.Fatalf("expected invalid json error on TableUpsert")
+	}
+	if _, err := exec.TableUpsert(ctx, sc, json.RawMessage(`{}`)); err == nil {
+		t.Fatalf("expected missing table_id/table_slug error")
+	}
+	tws, err := tblStore.CreateTable(ctx, tables.CreateTableInput{
+		OrgID:     tk.Org.ID,
+		SpaceID:   sp.ID,
+		SpaceSlug: sp.Slug,
+		Slug:      "wf-deals",
+		Name:      "Workflow Deals",
+		Fields: []tables.AddFieldInput{
+			{FieldKey: "title", Name: "Title", Type: "text"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateTable: %v", err)
+	}
+	singleOut, err := exec.TableUpsert(ctx, sc, json.RawMessage(`{"table_slug":"wf-deals","fields":{"title":"Deal A"}}`))
+	if err != nil || !strings.Contains(string(singleOut), `"record_id"`) {
+		t.Fatalf("TableUpsert single failed: out=%s err=%v", singleOut, err)
+	}
+	batchCfg, _ := json.Marshal(map[string]any{
+		"table_id": tws.Table.ID,
+		"rows": []map[string]any{
+			{"data": map[string]any{"title": "Deal B"}},
+			{"data": map[string]any{"title": "Deal C"}},
+		},
+	})
+	batchOut, err := exec.TableUpsert(ctx, sc, batchCfg)
+	if err != nil || !strings.Contains(string(batchOut), `"inserted":2`) {
+		t.Fatalf("TableUpsert batch failed: out=%s err=%v", batchOut, err)
+	}
+
+	// 3. KBSearch (nil executor + validation + live search).
+	nilKBExec := BuildHardenedExecutor(Deps{}).(workflows.KBSearchExecutor)
+	if res, err := nilKBExec.KBSearch(ctx, sc, json.RawMessage(`{"query":"test"}`)); err != nil || res != nil {
+		t.Fatalf("nil KBSearch: want (nil, nil), got res=%s err=%v", res, err)
+	}
+	if _, err := kbExec.KBSearch(ctx, sc, json.RawMessage(`{bad`)); err == nil {
+		t.Fatalf("expected invalid json error on KBSearch")
+	}
+	if _, err := kbExec.KBSearch(ctx, sc, json.RawMessage(`{"query":"   "}`)); err == nil {
+		t.Fatalf("expected empty query error on KBSearch")
+	}
+	kbOut, err := kbExec.KBSearch(ctx, sc, json.RawMessage(`{"query":"architecture","top_k":50}`))
+	if err != nil || !strings.Contains(string(kbOut), `"mode":"kernel"`) {
+		t.Fatalf("KBSearch failed: out=%s err=%v", kbOut, err)
+	}
+
+	// 4. Notify with event bus delivery & fallback fields.
+	gotNotif := make(chan drivers.Event, 1)
+	unsub, err := tk.EventBus.Subscribe("ext.workflows.notification.sent", func(_ context.Context, ev drivers.Event) {
+		select {
+		case gotNotif <- ev:
+		default:
+		}
+	})
+	if err != nil {
+		t.Fatalf("EventBus.Subscribe: %v", err)
+	}
+	defer unsub.Unsubscribe()
+
+	notifOut, err := exec.Notify(ctx, sc, json.RawMessage(`{"user_id":"u-1","summary":"Daily summary","channel":"slack","channel_slugs":["slack","dingtalk"]}`))
+	if err != nil || !strings.Contains(string(notifOut), `"delivered":true`) {
+		t.Fatalf("Notify failed: out=%s err=%v", notifOut, err)
+	}
+	select {
+	case ev := <-gotNotif:
+		if ev.SubjectURI == "" {
+			t.Fatalf("expected non-empty SubjectURI on workflow notification event")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for workflow notification event")
+	}
+
+	// 5. AgentPrompt (validation, profile lookup, wait=false, wait=true completion, and wait timeout).
+	if _, err := exec.AgentPrompt(ctx, sc, json.RawMessage(`{bad`)); err == nil {
+		t.Fatalf("expected invalid json error on AgentPrompt")
+	}
+	if _, err := exec.AgentPrompt(ctx, sc, json.RawMessage(`{"prompt":"  "}`)); err == nil {
+		t.Fatalf("expected empty prompt error on AgentPrompt")
+	}
+
+	prof, err := arSvc.CreateProfile(ctx, agentrooms.CreateProfileInput{
+		OrgID:      tk.Org.ID,
+		SpaceID:    sp.ID,
+		Slug:       "wf-analyst",
+		Name:       "Workflow Analyst",
+		Kind:       agentrooms.AgentKindInternal,
+		Engine:     agentrooms.EnginePi,
+		ModelAlias: "default",
+		PersonaMD:  "Analyze quarterly numbers carefully.",
+	})
+	if err != nil {
+		t.Fatalf("CreateProfile: %v", err)
+	}
+
+	noWaitCfg, _ := json.Marshal(map[string]any{
+		"agent_profile_id": prof.ID,
+		"message":          "Summarize pipeline",
+		"wait":             false,
+	})
+	noWaitRaw, err := exec.AgentPrompt(ctx, sc, noWaitCfg)
+	if err != nil {
+		t.Fatalf("AgentPrompt wait=false failed: %v", err)
+	}
+	var noWaitOut map[string]any
+	if err := json.Unmarshal(noWaitRaw, &noWaitOut); err != nil || noWaitOut["conversation_id"] == "" {
+		t.Fatalf("unexpected AgentPrompt wait=false output: %s", noWaitRaw)
+	}
+
+	waitCfg, _ := json.Marshal(map[string]any{
+		"conversation_id": noWaitOut["conversation_id"],
+		"prompt":          "Confirm readiness",
+		"wait":            true,
+		"timeout_seconds": 300, // exercises clamp to maxAgentPromptWaitTimeout
+	})
+	waitRaw, err := exec.AgentPrompt(ctx, sc, waitCfg)
+	if err != nil {
+		t.Fatalf("AgentPrompt wait=true failed: %v", err)
+	}
+	var waitOut map[string]any
+	if err := json.Unmarshal(waitRaw, &waitOut); err != nil || waitOut["timed_out"] != false || !strings.Contains(waitOut["assistant_output"].(string), "Confirm readiness") {
+		t.Fatalf("unexpected AgentPrompt wait=true output: %s", waitRaw)
+	}
+
+	// Timeout branch of waitForAgentPromptOutput.
+	runnerDelay.Store(int64(2 * time.Second))
+	timeoutCtx, tCancel := context.WithTimeout(ctx, 150*time.Millisecond)
+	defer tCancel()
+	sendRes, err := convSvc.SendUserMessage(ctx, conversations.Actor{OrgID: tk.Org.ID, DisplayName: "wf"}, noWaitOut["conversation_id"].(string), "Slow prompt", conversations.RunModeExecute)
+	if err != nil {
+		t.Fatalf("SendUserMessage slow: %v", err)
+	}
+	_, _, timedOut := waitForAgentPromptOutput(timeoutCtx, convSvc, noWaitOut["conversation_id"].(string), sendRes.Run.ID, sendRes.UserMessage.Seq, 80*time.Millisecond)
+	if !timedOut {
+		t.Fatalf("expected waitForAgentPromptOutput to report timedOut=true")
 	}
 }

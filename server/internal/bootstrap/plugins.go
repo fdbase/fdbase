@@ -95,7 +95,17 @@ type builtinPlugin struct {
 func (p builtinPlugin) Manifest() extsdk.ManifestV2     { return p.manifest }
 func (p builtinPlugin) Apply(s *extruntime.Scope) error { return p.apply(s) }
 
-func builtinPluginManifest(slug, nameEN, nameZH string, provides []string) extsdk.ManifestV2 {
+func builtinPluginManifest(slug, nameEN, nameZH string, provides []string, events ...*extsdk.EventHooks) extsdk.ManifestV2 {
+	var ev *extsdk.EventHooks
+	for _, e := range events {
+		if e != nil {
+			ev = &extsdk.EventHooks{
+				Subscribes: append([]string(nil), e.Subscribes...),
+				Emits:      append([]string(nil), e.Emits...),
+			}
+			break
+		}
+	}
 	return extsdk.ManifestV2{
 		SchemaVersion: extsdk.SchemaVersionV2,
 		ID:            "fdbase." + slug,
@@ -108,7 +118,49 @@ func builtinPluginManifest(slug, nameEN, nameZH string, provides []string) extsd
 			Transport: extsdk.TransportBuiltin,
 		},
 		Provides: provides,
+		Events:   ev,
 	}
+}
+
+func registerBuiltinModuleInScope(st *BuiltinBootstrapState, s *extruntime.Scope, mod extsdk.Extension) error {
+	if st == nil || st.ExtRegistry == nil {
+		return nil
+	}
+	m := mod.Manifest()
+	hasReserved := false
+	if m != nil && m.Events != nil {
+		for _, pat := range m.Events.Subscribes {
+			if extruntime.IsReservedEventPattern(pat) {
+				hasReserved = true
+				break
+			}
+		}
+	}
+	if !hasReserved {
+		return st.ExtRegistry.RegisterInScope(s, mod)
+	}
+	if err := st.ExtRegistry.Register(mod); err != nil {
+		return err
+	}
+	slug := m.Slug
+	s.Defer(func(context.Context) error {
+		_ = st.ExtRegistry.Unregister(slug)
+		return nil
+	})
+	if eh, ok := mod.(extsdk.EventHandler); ok && m.Events != nil {
+		for _, pat := range m.Events.Subscribes {
+			if extruntime.IsReservedEventPattern(pat) {
+				disp := st.Container.RootScope().OnEvent(pat, eh.OnEvent)
+				s.Defer(func(context.Context) error {
+					disp()
+					return nil
+				})
+				continue
+			}
+			s.OnEvent(pat, eh.OnEvent)
+		}
+	}
+	return nil
 }
 
 func PluginStatusHandler(slug string) http.Handler {
@@ -281,7 +333,13 @@ func ActivateRAGPluginIfEnabled(ctx context.Context, st *BuiltinBootstrapState) 
 		return nil
 	}
 	ragPlugin := builtinPlugin{
-		manifest: builtinPluginManifest(ragpgvector.ModuleSlug, "PGVector Hybrid RAG Index", "PGVector 混合向量索引", []string{"cap.rag.pgvector", "cap.chunk_index"}),
+		manifest: builtinPluginManifest(
+			ragpgvector.ModuleSlug,
+			"PGVector Hybrid RAG Index",
+			"PGVector 混合向量索引",
+			[]string{"cap.rag.pgvector", "cap.chunk_index"},
+			(&ragpgvector.Module{}).Manifest().Events,
+		),
 		apply: func(s *extruntime.Scope) error {
 			mod := ragpgvector.NewModule(ragpgvector.Config{
 				Pool:      st.DBMgr.Pooled(),
@@ -294,11 +352,9 @@ func ActivateRAGPluginIfEnabled(ctx context.Context, st *BuiltinBootstrapState) 
 			if err := mod.Start(ctx); err != nil {
 				return fmt.Errorf("start %s: %w", ragpgvector.ModuleSlug, err)
 			}
-			if st.ExtRegistry != nil {
-				if err := st.ExtRegistry.RegisterInScope(s, mod); err != nil {
-					_ = mod.Stop(ctx)
-					return fmt.Errorf("register %s in extRegistry: %w", ragpgvector.ModuleSlug, err)
-				}
+			if err := registerBuiltinModuleInScope(st, s, mod); err != nil {
+				_ = mod.Stop(ctx)
+				return fmt.Errorf("register %s in extRegistry: %w", ragpgvector.ModuleSlug, err)
 			}
 			s.Defer(func(dCtx context.Context) error {
 				return mod.Stop(dCtx)
@@ -393,11 +449,9 @@ func RegisterAndBootBuiltinModules(ctx context.Context, st *BuiltinBootstrapStat
 		if err := mod.Start(ctx); err != nil {
 			return fmt.Errorf("start %s: %w", mod.Manifest().Slug, err)
 		}
-		if st.ExtRegistry != nil {
-			if err := st.ExtRegistry.RegisterInScope(s, mod); err != nil {
-				_ = mod.Stop(ctx)
-				return fmt.Errorf("register %s in extRegistry: %w", mod.Manifest().Slug, err)
-			}
+		if err := registerBuiltinModuleInScope(st, s, mod); err != nil {
+			_ = mod.Stop(ctx)
+			return fmt.Errorf("register %s in extRegistry: %w", mod.Manifest().Slug, err)
 		}
 		m := mod
 		s.Defer(func(dCtx context.Context) error {
@@ -598,7 +652,7 @@ func RegisterAndBootBuiltinModules(ctx context.Context, st *BuiltinBootstrapStat
 
 		// 1. mod-agent-rooms (activated before mod-workflows so agent_prompt steps can target profiles)
 		builtinPlugin{
-			manifest: builtinPluginManifest(agentrooms.ModuleSlug, "Agent Rooms", "智能体群聊", []string{"cap.agentrooms"}),
+			manifest: builtinPluginManifest(agentrooms.ModuleSlug, "Agent Rooms", "智能体群聊", []string{"cap.agentrooms"}, (&agentrooms.Module{}).Manifest().Events),
 			apply: func(s *extruntime.Scope) error {
 				mod := agentrooms.NewModule(
 					st.DBMgr.Pooled(),
@@ -634,7 +688,7 @@ func RegisterAndBootBuiltinModules(ctx context.Context, st *BuiltinBootstrapStat
 
 		// 2. mod-workflows
 		builtinPlugin{
-			manifest: builtinPluginManifest(workflows.ModuleSlug, "Workflows", "自动化工作流", []string{"cap.workflows"}),
+			manifest: builtinPluginManifest(workflows.ModuleSlug, "Workflows", "自动化工作流", []string{"cap.workflows"}, (&workflows.Module{}).Manifest().Events),
 			apply: func(s *extruntime.Scope) error {
 				arSvc, _ := extruntime.LookupOne(st.Container, CapAgentRoomsService)
 				wfExecutor := workflowexec.BuildHardenedExecutor(workflowexec.Deps{
@@ -722,7 +776,7 @@ func RegisterAndBootBuiltinModules(ctx context.Context, st *BuiltinBootstrapStat
 
 		// 3. mod-projects
 		builtinPlugin{
-			manifest: builtinPluginManifest(projects.ModuleSlug, "Projects", "项目协作", []string{"cap.projects"}),
+			manifest: builtinPluginManifest(projects.ModuleSlug, "Projects", "项目协作", []string{"cap.projects"}, (&projects.Module{}).Manifest().Events),
 			apply: func(s *extruntime.Scope) error {
 				mod := projects.NewModule(st.DBMgr.Pooled(), st.EventBus)
 				mod.SetMigrationPool(st.DBMgr.Direct())
@@ -779,7 +833,7 @@ func RegisterAndBootBuiltinModules(ctx context.Context, st *BuiltinBootstrapStat
 
 		// 4. mod-git-kb
 		builtinPlugin{
-			manifest: builtinPluginManifest(gitkb.ModuleSlug, "Git Knowledge Base", "Git 知识库", []string{"cap.gitkb"}),
+			manifest: builtinPluginManifest(gitkb.ModuleSlug, "Git Knowledge Base", "Git 知识库", []string{"cap.gitkb"}, (&gitkb.Module{}).Manifest().Events),
 			apply: func(s *extruntime.Scope) error {
 				mod, err := gitkb.NewModule(gitkb.ServiceConfig{
 					Pool:              st.DBMgr.Pooled(),
@@ -823,7 +877,7 @@ func RegisterAndBootBuiltinModules(ctx context.Context, st *BuiltinBootstrapStat
 
 		// 5. mod-meetings
 		builtinPlugin{
-			manifest: builtinPluginManifest(meetings.ModuleSlug, "Meetings", "会议纪要", []string{"cap.meetings"}),
+			manifest: builtinPluginManifest(meetings.ModuleSlug, "Meetings", "会议纪要", []string{"cap.meetings"}, (&meetings.Module{}).Manifest().Events),
 			apply: func(s *extruntime.Scope) error {
 				var meetingOpts []meetings.ServiceOption
 				if st.GWStore != nil {
@@ -904,7 +958,7 @@ func RegisterAndBootBuiltinModules(ctx context.Context, st *BuiltinBootstrapStat
 
 		// 6. mod-collab
 		builtinPlugin{
-			manifest: builtinPluginManifest(collab.ModuleSlug, "Collaboration", "评论与反链", []string{"cap.collab"}),
+			manifest: builtinPluginManifest(collab.ModuleSlug, "Collaboration", "评论与反链", []string{"cap.collab"}, (&collab.Module{}).Manifest().Events),
 			apply: func(s *extruntime.Scope) error {
 				mod := collab.NewModule(st.DBMgr.Pooled(), st.EventBus)
 				mod.SetMigrationPool(st.DBMgr.Direct())
@@ -962,7 +1016,7 @@ func RegisterAndBootBuiltinModules(ctx context.Context, st *BuiltinBootstrapStat
 
 		// 7. mod-cloud-assets
 		builtinPlugin{
-			manifest: builtinPluginManifest(cloudassets.ModuleSlug, "Cloud Assets", "云端资产", []string{"cap.cloudassets"}),
+			manifest: builtinPluginManifest(cloudassets.ModuleSlug, "Cloud Assets", "云端资产", []string{"cap.cloudassets"}, (&cloudassets.Module{}).Manifest().Events),
 			apply: func(s *extruntime.Scope) error {
 				mod := cloudassets.NewModule(cloudassets.ServiceConfig{
 					Pool:       st.DBMgr.Pooled(),
@@ -1023,7 +1077,7 @@ func RegisterAndBootBuiltinModules(ctx context.Context, st *BuiltinBootstrapStat
 
 		// 8. mod-dev-studio
 		builtinPlugin{
-			manifest: builtinPluginManifest(devstudio.ModuleSlug, "Dev Studio", "开发工作室", []string{"cap.devstudio"}),
+			manifest: builtinPluginManifest(devstudio.ModuleSlug, "Dev Studio", "开发工作室", []string{"cap.devstudio"}, (&devstudio.Module{}).Manifest().Events),
 			apply: func(s *extruntime.Scope) error {
 				mod, err := devstudio.NewModule(devstudio.ServiceConfig{
 					Pool:         st.DBMgr.Pooled(),

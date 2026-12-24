@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
+	"math"
+	"slices"
+	"strings"
+	"unicode/utf8"
 )
 
 // Sentinel errors returned by the Three-Layer Overlay Engine.
@@ -30,18 +33,41 @@ type EffectiveResult struct {
 //   - If both target[k] and patch[k] are JSON objects (map[string]any), they merge recursively.
 //   - Arrays and scalar values replace the target value wholesale.
 func MergePatch(target, patch map[string]any) map[string]any {
-	out := cloneMap(target)
 	if len(patch) == 0 {
+		return cloneMap(target)
+	}
+	if len(target) == 0 {
+		out := make(map[string]any, len(patch))
+		for k, pv := range patch {
+			if pv == nil {
+				continue
+			}
+			if pm, ok := pv.(map[string]any); ok {
+				out[k] = MergePatch(nil, pm)
+				continue
+			}
+			out[k] = cloneValue(pv)
+		}
 		return out
+	}
+
+	capHint := len(target)
+	if len(patch) > capHint {
+		capHint = len(patch)
+	}
+	out := make(map[string]any, capHint)
+	for k, tv := range target {
+		if _, overridden := patch[k]; overridden {
+			continue
+		}
+		out[k] = cloneValue(tv)
 	}
 	for k, pv := range patch {
 		if pv == nil {
-			delete(out, k)
 			continue
 		}
-		pm, pIsMap := pv.(map[string]any)
-		if pIsMap {
-			if tv, exists := out[k]; exists {
+		if pm, pIsMap := pv.(map[string]any); pIsMap {
+			if tv, exists := target[k]; exists {
 				if tm, tIsMap := tv.(map[string]any); tIsMap {
 					out[k] = MergePatch(tm, pm)
 					continue
@@ -56,17 +82,80 @@ func MergePatch(target, patch map[string]any) map[string]any {
 	return out
 }
 
+// mergePatchOwned applies patch directly onto a caller-owned freshly cloned map,
+// cloning all values copied from patch so patch is never mutated or aliased.
+func mergePatchOwned(ownedTarget, patch map[string]any) map[string]any {
+	if len(patch) == 0 {
+		return ownedTarget
+	}
+	if ownedTarget == nil {
+		return MergePatch(nil, patch)
+	}
+	for k, pv := range patch {
+		if pv == nil {
+			delete(ownedTarget, k)
+			continue
+		}
+		if pm, pIsMap := pv.(map[string]any); pIsMap {
+			if tv, exists := ownedTarget[k]; exists {
+				if tm, tIsMap := tv.(map[string]any); tIsMap {
+					ownedTarget[k] = mergePatchOwned(tm, pm)
+					continue
+				}
+			}
+			ownedTarget[k] = MergePatch(nil, pm)
+			continue
+		}
+		ownedTarget[k] = cloneValue(pv)
+	}
+	return ownedTarget
+}
+
+// ComputeOverriddenKeys returns the sorted dot-separated leaf paths overridden by tenantOverlay.
+func ComputeOverriddenKeys(tenantOverlay map[string]any) []string {
+	if len(tenantOverlay) == 0 {
+		return []string{}
+	}
+	initCap := len(tenantOverlay) * 6
+	if initCap < 16 {
+		initCap = 16
+	}
+	overridden := make([]string, 0, initCap)
+	var (
+		stackBuf [256]byte
+		sb       strings.Builder
+		spans    [64]leafSpan
+		spanList = spans[:0]
+	)
+	sbCap := len(tenantOverlay) * 128
+	if sbCap < 256 {
+		sbCap = 256
+	}
+	sb.Grow(sbCap)
+	collectLeafPathsFast(stackBuf[:0], tenantOverlay, &overridden, &sb, &spanList)
+	if len(spanList) > 0 {
+		all := sb.String()
+		for _, sp := range spanList {
+			overridden[sp.idx] = all[sp.start:sp.end]
+		}
+	}
+	slices.Sort(overridden)
+	return overridden
+}
+
+type leafSpan struct {
+	idx   int
+	start int
+	end   int
+}
+
 // ComposeThreeLayer merges Layer 1 (Base) <- Layer 2 (Fit-Out Bundle) <- Layer 3 (Tenant Overlay)
 // deterministically without mutating any input map, and returns provenance metadata.
 func ComposeThreeLayer(base, fitout, tenantOverlay map[string]any) EffectiveResult {
-	layer12 := MergePatch(base, fitout)
-	effective := MergePatch(layer12, tenantOverlay)
+	effective := MergePatch(base, fitout)
+	effective = mergePatchOwned(effective, tenantOverlay)
 
-	overridden := make([]string, 0)
-	if len(tenantOverlay) > 0 {
-		collectLeafPaths("", tenantOverlay, &overridden)
-		sort.Strings(overridden)
-	}
+	overridden := ComputeOverriddenKeys(tenantOverlay)
 	return EffectiveResult{
 		Effective:      effective,
 		OverlayActive:  len(tenantOverlay) > 0,
@@ -74,11 +163,16 @@ func ComposeThreeLayer(base, fitout, tenantOverlay map[string]any) EffectiveResu
 	}
 }
 
-// NormalizeJSONMap round-trips a map through JSON so typed Go slices/structs normalize
-// to standard JSON types (map[string]any, []any, float64, string, bool, nil).
+// NormalizeJSONMap ensures a map contains only canonical JSON types
+// (map[string]any, []any, float64, string, bool, nil) without aliasing caller inputs.
+// Canonical JSON maps take a zero-serialization fast path; exotic Go structs or typed
+// maps/slices fall back to a JSON marshal/unmarshal round-trip.
 func NormalizeJSONMap(in map[string]any) (map[string]any, error) {
 	if len(in) == 0 {
 		return map[string]any{}, nil
+	}
+	if out, ok := cloneCanonicalMap(in); ok {
+		return out, nil
 	}
 	raw, err := json.Marshal(in)
 	if err != nil {
@@ -94,17 +188,82 @@ func NormalizeJSONMap(in map[string]any) (map[string]any, error) {
 	return out, nil
 }
 
-func collectLeafPaths(prefix string, m map[string]any, out *[]string) {
+func cloneCanonicalMap(m map[string]any) (map[string]any, bool) {
+	out := make(map[string]any, len(m))
 	for k, v := range m {
-		path := k
-		if prefix != "" {
-			path = prefix + "." + k
+		if !utf8.ValidString(k) {
+			return nil, false
 		}
+		cv, ok := cloneCanonicalValue(v)
+		if !ok {
+			return nil, false
+		}
+		out[k] = cv
+	}
+	return out, true
+}
+
+func cloneCanonicalValue(v any) (any, bool) {
+	switch tv := v.(type) {
+	case nil, bool:
+		return v, true
+	case float64:
+		if math.IsNaN(tv) || math.IsInf(tv, 0) {
+			return nil, false
+		}
+		return v, true
+	case string:
+		if !utf8.ValidString(tv) {
+			return nil, false
+		}
+		return v, true
+	case map[string]any:
+		if tv == nil {
+			return nil, true
+		}
+		return cloneCanonicalMap(tv)
+	case []any:
+		if tv == nil {
+			return nil, true
+		}
+		cp := make([]any, len(tv))
+		for i := range tv {
+			cv, ok := cloneCanonicalValue(tv[i])
+			if !ok {
+				return nil, false
+			}
+			cp[i] = cv
+		}
+		return cp, true
+	default:
+		return nil, false
+	}
+}
+
+func collectLeafPathsFast(buf []byte, m map[string]any, out *[]string, sb *strings.Builder, spans *[]leafSpan) {
+	baseLen := len(buf)
+	for k, v := range m {
 		if sub, ok := v.(map[string]any); ok && len(sub) > 0 {
-			collectLeafPaths(path, sub, out)
+			if baseLen > 0 {
+				buf = append(buf, '.')
+			}
+			buf = append(buf, k...)
+			collectLeafPathsFast(buf, sub, out, sb, spans)
+			buf = buf[:baseLen]
 			continue
 		}
-		*out = append(*out, path)
+		if baseLen == 0 {
+			*out = append(*out, k)
+		} else {
+			start := sb.Len()
+			sb.Write(buf)
+			sb.WriteByte('.')
+			sb.WriteString(k)
+			end := sb.Len()
+			idx := len(*out)
+			*out = append(*out, "")
+			*spans = append(*spans, leafSpan{idx: idx, start: start, end: end})
+		}
 	}
 }
 

@@ -2,8 +2,10 @@ package overlay_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"strings"
 	"sync"
@@ -412,5 +414,340 @@ func TestPatchTenantOverlayPG17_ConcurrentZeroLostUpdatesAndHostBaseNormalizatio
 		if nested[nk] != fmt.Sprintf("v_%d", i) {
 			t.Fatalf("LOST UPDATE on nested.%s: got %#v", nk, nested[nk])
 		}
+	}
+}
+
+func TestMergePatchAndNormalize_EdgeCasesAndParity(t *testing.T) {
+	// Nil/empty target and patch combinations.
+	if got := overlay.MergePatch(nil, nil); len(got) != 0 || got == nil {
+		t.Fatalf("MergePatch(nil, nil) = %#v, want empty non-nil map", got)
+	}
+	if got := overlay.MergePatch(map[string]any{"a": 1}, nil); got["a"] != 1 {
+		t.Fatalf("MergePatch(target, nil) = %#v", got)
+	}
+	// Nested null stripping when target is nil or non-object.
+	gotNestedNull := overlay.MergePatch(
+		map[string]any{"cfg": "scalar", "keep": map[string]any{"x": 1}},
+		map[string]any{
+			"cfg":  map[string]any{"a": "ok", "drop": nil, "inner": map[string]any{"gone": nil, "stay": true}},
+			"keep": "replaced-by-scalar",
+			"new":  map[string]any{"n": nil, "v": float64(42)},
+		},
+	)
+	cfgMap := gotNestedNull["cfg"].(map[string]any)
+	if _, exists := cfgMap["drop"]; exists {
+		t.Fatalf("nested null in new map must be stripped: %#v", cfgMap)
+	}
+	if _, exists := cfgMap["inner"].(map[string]any)["gone"]; exists {
+		t.Fatalf("deep nested null must be stripped: %#v", cfgMap["inner"])
+	}
+	if gotNestedNull["keep"] != "replaced-by-scalar" {
+		t.Fatalf("expected scalar replacement, got %#v", gotNestedNull["keep"])
+	}
+	if newMap := gotNestedNull["new"].(map[string]any); newMap["v"] != float64(42) || len(newMap) != 1 {
+		t.Fatalf("unexpected new nested map: %#v", newMap)
+	}
+
+	// Empty overlay in ComposeThreeLayer & ComputeOverriddenKeys.
+	emptyRes := overlay.ComposeThreeLayer(map[string]any{"a": "b"}, map[string]any{"c": "d"}, nil)
+	if emptyRes.OverlayActive || emptyRes.OverriddenKeys == nil || len(emptyRes.OverriddenKeys) != 0 {
+		t.Fatalf("empty overlay result: %+v", emptyRes)
+	}
+	if keys := overlay.ComputeOverriddenKeys(nil); keys == nil || len(keys) != 0 {
+		t.Fatalf("ComputeOverriddenKeys(nil) = %#v", keys)
+	}
+
+	// Deep path > 256 bytes + empty sub-map leaf.
+	longSeg := strings.Repeat("segment", 10)
+	deepOverlay := map[string]any{
+		"empty_obj": map[string]any{},
+		longSeg: map[string]any{
+			longSeg: map[string]any{
+				longSeg: map[string]any{
+					longSeg: "leaf",
+				},
+			},
+		},
+		"top": true,
+	}
+	wantDeep := []string{
+		"empty_obj",
+		longSeg + "." + longSeg + "." + longSeg + "." + longSeg,
+		"top",
+	}
+	if got := overlay.ComputeOverriddenKeys(deepOverlay); !reflect.DeepEqual(got, wantDeep) {
+		t.Fatalf("ComputeOverriddenKeys deep = %v, want %v", got, wantDeep)
+	}
+
+	// NormalizeJSONMap: empty/nil, canonical fast-path, typed nil slice/map, fallback & invalid inputs.
+	if m, err := overlay.NormalizeJSONMap(nil); err != nil || m == nil || len(m) != 0 {
+		t.Fatalf("NormalizeJSONMap(nil) = %#v, %v", m, err)
+	}
+
+	var nilSlice []any
+	var nilMap map[string]any
+	canonicalIn := map[string]any{
+		"nil":         nil,
+		"bool":        true,
+		"num":         float64(3.14),
+		"str":         "你好世界",
+		"nil_slice":   nilSlice,
+		"nil_map":     nilMap,
+		"empty_slice": []any{},
+		"empty_map":   map[string]any{},
+		"nested":      map[string]any{"arr": []any{"a", float64(1), nil, map[string]any{"k": "v"}}},
+	}
+	canonOut, err := overlay.NormalizeJSONMap(canonicalIn)
+	if err != nil {
+		t.Fatalf("NormalizeJSONMap(canonical): %v", err)
+	}
+	// Verify exact parity with json.Marshal + json.Unmarshal.
+	rawCanon, _ := json.Marshal(canonicalIn)
+	var stdCanon map[string]any
+	_ = json.Unmarshal(rawCanon, &stdCanon)
+	if !reflect.DeepEqual(canonOut, stdCanon) {
+		t.Fatalf("canonical fast-path mismatch:\ngot:  %#v\nwant: %#v", canonOut, stdCanon)
+	}
+	// Verify zero aliasing on canonical fast-path.
+	canonOut["nested"].(map[string]any)["arr"].([]any)[0] = "mutated"
+	if canonicalIn["nested"].(map[string]any)["arr"].([]any)[0] != "a" {
+		t.Fatalf("NormalizeJSONMap aliased caller slice")
+	}
+
+	// Invalid UTF-8 key/value falls back to JSON round-trip.
+	invalidUTF8In := map[string]any{"bad\xffkey": "val\xff"}
+	invalidUTF8Out, err := overlay.NormalizeJSONMap(invalidUTF8In)
+	if err != nil {
+		t.Fatalf("NormalizeJSONMap(invalidUTF8): %v", err)
+	}
+	rawUTF8, _ := json.Marshal(invalidUTF8In)
+	var stdUTF8 map[string]any
+	_ = json.Unmarshal(rawUTF8, &stdUTF8)
+	if !reflect.DeepEqual(invalidUTF8Out, stdUTF8) {
+		t.Fatalf("invalid UTF-8 mismatch: got=%#v want=%#v", invalidUTF8Out, stdUTF8)
+	}
+
+	// Typed Go slices/structs/ints fall back cleanly.
+	type sampleStruct struct {
+		Name string `json:"name"`
+	}
+	typedOut, err := overlay.NormalizeJSONMap(map[string]any{
+		"i": 7,
+		"s": sampleStruct{Name: "acme"},
+		"a": []string{"x", "y"},
+	})
+	if err != nil {
+		t.Fatalf("NormalizeJSONMap(typed): %v", err)
+	}
+	if typedOut["i"] != float64(7) || typedOut["s"].(map[string]any)["name"] != "acme" {
+		t.Fatalf("unexpected typed normalized output: %#v", typedOut)
+	}
+
+	// Unmarshalable values (NaN, Inf, chan) return ErrInvalidInput.
+	for name, bad := range map[string]map[string]any{
+		"nan":  {"x": math.NaN()},
+		"inf":  {"x": math.Inf(1)},
+		"chan": {"x": make(chan int)},
+		"arr":  {"x": []any{math.NaN()}},
+	} {
+		if _, err := overlay.NormalizeJSONMap(bad); !errors.Is(err, overlay.ErrInvalidInput) {
+			t.Fatalf("NormalizeJSONMap(%s): want ErrInvalidInput, got %v", name, err)
+		}
+	}
+}
+
+func TestOverlayStore_ValidationErrorsListAndSchemaProvisionPG17(t *testing.T) {
+	ctx := context.Background()
+
+	// Nil store / nil pool validation errors.
+	var nilStore *overlay.Store
+	if nilStore.Pool() != nil {
+		t.Fatalf("nilStore.Pool() must be nil")
+	}
+	uninit := overlay.NewStore(nil)
+	if uninit.Pool() != nil {
+		t.Fatalf("uninit.Pool() must be nil")
+	}
+	if _, err := uninit.InstallOrUpgradeBundle(ctx, overlay.BundleUpsertInput{Slug: "acme", Version: "1.0"}); !errors.Is(err, overlay.ErrInvalidInput) {
+		t.Fatalf("uninit InstallOrUpgradeBundle: want ErrInvalidInput, got %v", err)
+	}
+	if _, err := uninit.GetBundle(ctx, "acme"); !errors.Is(err, overlay.ErrInvalidInput) {
+		t.Fatalf("uninit GetBundle: want ErrInvalidInput, got %v", err)
+	}
+	if _, err := uninit.ListBundles(ctx); !errors.Is(err, overlay.ErrInvalidInput) {
+		t.Fatalf("uninit ListBundles: want ErrInvalidInput, got %v", err)
+	}
+	if _, err := uninit.PutTenantOverlay(ctx, overlay.TenantOverlayInput{OrgID: "o", FitoutSlug: "acme"}); !errors.Is(err, overlay.ErrInvalidInput) {
+		t.Fatalf("uninit PutTenantOverlay: want ErrInvalidInput, got %v", err)
+	}
+	if _, err := uninit.PatchTenantOverlay(ctx, overlay.TenantOverlayInput{OrgID: "o", FitoutSlug: "acme"}); !errors.Is(err, overlay.ErrInvalidInput) {
+		t.Fatalf("uninit PatchTenantOverlay: want ErrInvalidInput, got %v", err)
+	}
+	if _, err := uninit.GetTenantOverlay(ctx, "o", "", "acme"); !errors.Is(err, overlay.ErrInvalidInput) {
+		t.Fatalf("uninit GetTenantOverlay: want ErrInvalidInput, got %v", err)
+	}
+	if _, err := uninit.ResetTenantOverlay(ctx, "o", "", "acme"); !errors.Is(err, overlay.ErrInvalidInput) {
+		t.Fatalf("uninit ResetTenantOverlay: want ErrInvalidInput, got %v", err)
+	}
+	if _, err := uninit.GetEffectiveConfig(ctx, "o", "", "acme", nil); !errors.Is(err, overlay.ErrInvalidInput) {
+		t.Fatalf("uninit GetEffectiveConfig: want ErrInvalidInput, got %v", err)
+	}
+
+	// Schema helper validation.
+	if err := overlay.ValidateFitoutSlug("BAD SLUG"); !errors.Is(err, overlay.ErrInvalidSlug) {
+		t.Fatalf("ValidateFitoutSlug: want ErrInvalidSlug, got %v", err)
+	}
+	if name, err := overlay.AppSchemaNameForSlug("app_already_prefixed"); err != nil || name != "app_already_prefixed" {
+		t.Fatalf("AppSchemaNameForSlug(app_already_prefixed) = %q, %v", name, err)
+	}
+	if _, err := overlay.AppSchemaNameForSlug("123-bad"); !errors.Is(err, overlay.ErrInvalidSchemaName) {
+		t.Fatalf("AppSchemaNameForSlug(123-bad): want ErrInvalidSchemaName, got %v", err)
+	}
+	if _, err := overlay.EnsureAppSchemaIsolation(ctx, nil, "acme"); !errors.Is(err, overlay.ErrInvalidInput) {
+		t.Fatalf("EnsureAppSchemaIsolation(nil): want ErrInvalidInput, got %v", err)
+	}
+
+	tk := testkernel.NewTestKernel(t)
+	store := tk.OverlayStore
+	if store.Pool() == nil {
+		t.Fatalf("initialized store.Pool() must not be nil")
+	}
+
+	if _, err := overlay.EnsureAppSchemaIsolation(ctx, tk.Pool, "123-invalid"); !errors.Is(err, overlay.ErrInvalidSchemaName) {
+		t.Fatalf("EnsureAppSchemaIsolation(invalid): want ErrInvalidSchemaName, got %v", err)
+	}
+
+	// Input validation errors on live store.
+	if _, err := store.InstallOrUpgradeBundle(ctx, overlay.BundleUpsertInput{Slug: "BAD", Version: "1.0"}); !errors.Is(err, overlay.ErrInvalidSlug) {
+		t.Fatalf("invalid slug: got %v", err)
+	}
+	if _, err := store.InstallOrUpgradeBundle(ctx, overlay.BundleUpsertInput{Slug: "acme-v", Version: ""}); !errors.Is(err, overlay.ErrInvalidInput) {
+		t.Fatalf("empty version: got %v", err)
+	}
+	if _, err := store.InstallOrUpgradeBundle(ctx, overlay.BundleUpsertInput{Slug: "acme-v", Version: "1.0", BaseDefaults: map[string]any{"x": make(chan int)}}); !errors.Is(err, overlay.ErrInvalidInput) {
+		t.Fatalf("invalid BaseDefaults: got %v", err)
+	}
+	if _, err := store.InstallOrUpgradeBundle(ctx, overlay.BundleUpsertInput{Slug: "acme-v", Version: "1.0", BundleConfig: map[string]any{"x": make(chan int)}}); !errors.Is(err, overlay.ErrInvalidInput) {
+		t.Fatalf("invalid BundleConfig: got %v", err)
+	}
+	if _, err := store.GetBundle(ctx, "BAD"); !errors.Is(err, overlay.ErrInvalidSlug) {
+		t.Fatalf("GetBundle invalid slug: got %v", err)
+	}
+	if _, err := store.GetBundle(ctx, "missing-bundle"); !errors.Is(err, overlay.ErrBundleNotFound) {
+		t.Fatalf("GetBundle missing: got %v", err)
+	}
+	if _, err := store.PutTenantOverlay(ctx, overlay.TenantOverlayInput{OrgID: "", FitoutSlug: "acme"}); !errors.Is(err, overlay.ErrInvalidInput) {
+		t.Fatalf("PutTenantOverlay empty org: got %v", err)
+	}
+	if _, err := store.PutTenantOverlay(ctx, overlay.TenantOverlayInput{OrgID: tk.Org.ID, FitoutSlug: "BAD"}); !errors.Is(err, overlay.ErrInvalidSlug) {
+		t.Fatalf("PutTenantOverlay bad slug: got %v", err)
+	}
+	if _, err := store.PutTenantOverlay(ctx, overlay.TenantOverlayInput{OrgID: tk.Org.ID, FitoutSlug: "missing-bundle"}); !errors.Is(err, overlay.ErrBundleNotFound) {
+		t.Fatalf("PutTenantOverlay missing bundle: got %v", err)
+	}
+	if _, err := store.PatchTenantOverlay(ctx, overlay.TenantOverlayInput{OrgID: "", FitoutSlug: "acme"}); !errors.Is(err, overlay.ErrInvalidInput) {
+		t.Fatalf("PatchTenantOverlay empty org: got %v", err)
+	}
+	if _, err := store.PatchTenantOverlay(ctx, overlay.TenantOverlayInput{OrgID: tk.Org.ID, FitoutSlug: "BAD"}); !errors.Is(err, overlay.ErrInvalidSlug) {
+		t.Fatalf("PatchTenantOverlay bad slug: got %v", err)
+	}
+	if _, err := store.PatchTenantOverlay(ctx, overlay.TenantOverlayInput{OrgID: tk.Org.ID, FitoutSlug: "missing-bundle"}); !errors.Is(err, overlay.ErrBundleNotFound) {
+		t.Fatalf("PatchTenantOverlay missing bundle: got %v", err)
+	}
+	if _, err := store.GetTenantOverlay(ctx, "", "", "acme"); !errors.Is(err, overlay.ErrInvalidInput) {
+		t.Fatalf("GetTenantOverlay empty org: got %v", err)
+	}
+	if _, err := store.GetTenantOverlay(ctx, tk.Org.ID, "", "BAD"); !errors.Is(err, overlay.ErrInvalidSlug) {
+		t.Fatalf("GetTenantOverlay bad slug: got %v", err)
+	}
+	if _, err := store.GetTenantOverlay(ctx, tk.Org.ID, "", "missing-bundle"); !errors.Is(err, overlay.ErrOverlayNotFound) {
+		t.Fatalf("GetTenantOverlay missing: got %v", err)
+	}
+	if _, err := store.ResetTenantOverlay(ctx, "", "", "acme"); !errors.Is(err, overlay.ErrInvalidInput) {
+		t.Fatalf("ResetTenantOverlay empty org: got %v", err)
+	}
+	if _, err := store.ResetTenantOverlay(ctx, tk.Org.ID, "", "BAD"); !errors.Is(err, overlay.ErrInvalidSlug) {
+		t.Fatalf("ResetTenantOverlay bad slug: got %v", err)
+	}
+	if _, err := store.ResetTenantOverlay(ctx, tk.Org.ID, "", "missing-bundle"); !errors.Is(err, overlay.ErrBundleNotFound) {
+		t.Fatalf("ResetTenantOverlay missing bundle: got %v", err)
+	}
+	if _, err := store.GetEffectiveConfig(ctx, "", "", "acme", nil); !errors.Is(err, overlay.ErrInvalidInput) {
+		t.Fatalf("GetEffectiveConfig empty org: got %v", err)
+	}
+	if _, err := store.GetEffectiveConfig(ctx, tk.Org.ID, "", "missing-bundle", nil); !errors.Is(err, overlay.ErrBundleNotFound) {
+		t.Fatalf("GetEffectiveConfig missing bundle: got %v", err)
+	}
+
+	// ProvisionSchema=true + default DisplayName + ListBundles + ResetTenantOverlay(false) + Patch scalar/map transitions.
+	bProv, err := store.InstallOrUpgradeBundle(ctx, overlay.BundleUpsertInput{
+		Slug:            "beta-fitout",
+		Version:         "1.0.0",
+		ProvisionSchema: true,
+		BaseDefaults:    map[string]any{"k": "base"},
+		BundleConfig:    map[string]any{"mode": "standard", "nested": map[string]any{"a": "1"}},
+	})
+	if err != nil {
+		t.Fatalf("InstallOrUpgradeBundle(ProvisionSchema): %v", err)
+	}
+	if bProv.DisplayName != "beta-fitout" || bProv.SchemaName != "app_beta_fitout" {
+		t.Fatalf("unexpected provisioned bundle: %+v", bProv)
+	}
+	// Re-run EnsureAppSchemaIsolation to verify idempotency when role & schema already exist.
+	if iso2, err := overlay.EnsureAppSchemaIsolation(ctx, tk.Pool, "beta-fitout"); err != nil || iso2.SchemaName != "app_beta_fitout" {
+		t.Fatalf("idempotent EnsureAppSchemaIsolation failed: iso=%+v err=%v", iso2, err)
+	}
+
+	if _, err := store.InstallOrUpgradeBundle(ctx, overlay.BundleUpsertInput{
+		Slug:    "alpha-fitout",
+		Version: "1.0.0",
+	}); err != nil {
+		t.Fatalf("InstallOrUpgradeBundle(alpha): %v", err)
+	}
+
+	list, err := store.ListBundles(ctx)
+	if err != nil || len(list) < 2 || list[0].Slug != "alpha-fitout" {
+		t.Fatalf("ListBundles unexpected: list=%+v err=%v", list, err)
+	}
+
+	if deleted, err := store.ResetTenantOverlay(ctx, tk.Org.ID, "space-1", "beta-fitout"); err != nil || deleted {
+		t.Fatalf("ResetTenantOverlay without existing overlay: deleted=%v err=%v", deleted, err)
+	}
+	if _, err := store.PutTenantOverlay(ctx, overlay.TenantOverlayInput{
+		OrgID: tk.Org.ID, FitoutSlug: "beta-fitout", Patch: map[string]any{"x": make(chan int)},
+	}); !errors.Is(err, overlay.ErrInvalidInput) {
+		t.Fatalf("PutTenantOverlay invalid patch: got %v", err)
+	}
+	if _, err := store.PatchTenantOverlay(ctx, overlay.TenantOverlayInput{
+		OrgID: tk.Org.ID, FitoutSlug: "beta-fitout", Patch: map[string]any{"x": make(chan int)},
+	}); !errors.Is(err, overlay.ErrInvalidInput) {
+		t.Fatalf("PatchTenantOverlay invalid patch: got %v", err)
+	}
+	if _, err := store.GetEffectiveConfig(ctx, tk.Org.ID, "", "beta-fitout", map[string]any{"x": make(chan int)}); !errors.Is(err, overlay.ErrInvalidInput) {
+		t.Fatalf("GetEffectiveConfig invalid hostBase: got %v", err)
+	}
+
+	// Patch with scalar -> map and empty incoming patch transitions.
+	if _, err := store.PatchTenantOverlay(ctx, overlay.TenantOverlayInput{
+		OrgID: tk.Org.ID, SpaceID: "space-1", FitoutSlug: "beta-fitout",
+		Patch: map[string]any{"mode": "custom", "nested": "scalar-now"},
+	}); err != nil {
+		t.Fatalf("PatchTenantOverlay step1: %v", err)
+	}
+	if _, err := store.PatchTenantOverlay(ctx, overlay.TenantOverlayInput{
+		OrgID: tk.Org.ID, SpaceID: "space-1", FitoutSlug: "beta-fitout",
+		Patch: map[string]any{"nested": map[string]any{"b": "2"}},
+	}); err != nil {
+		t.Fatalf("PatchTenantOverlay step2: %v", err)
+	}
+	ov, err := store.PatchTenantOverlay(ctx, overlay.TenantOverlayInput{
+		OrgID: tk.Org.ID, SpaceID: "space-1", FitoutSlug: "beta-fitout",
+		Patch: map[string]any{},
+	})
+	if err != nil {
+		t.Fatalf("PatchTenantOverlay empty incoming: %v", err)
+	}
+	if ov.Patch["mode"] != "custom" || ov.Patch["nested"].(map[string]any)["b"] != "2" {
+		t.Fatalf("unexpected merged overlay patch: %#v", ov.Patch)
 	}
 }
