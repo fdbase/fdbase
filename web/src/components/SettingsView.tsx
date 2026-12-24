@@ -9,6 +9,7 @@ import {
   GitBranch,
   HardDrive,
   MessageSquare,
+  Package,
   RefreshCw,
   Server,
   Shield,
@@ -84,6 +85,11 @@ const LazySettingsWorkspaceTab = lazy(() =>
     default: mod.SettingsWorkspaceTab,
   })),
 );
+const LazyFitoutCenterTab = lazy(() =>
+  import("./fitout/FitoutCenterTab").then((mod) => ({
+    default: mod.FitoutCenterTab,
+  })),
+);
 const LazyAccountSecurityView = lazy(() =>
   import("./AccountSecurityView").then((mod) => ({ default: mod.AccountSecurityView })),
 );
@@ -110,6 +116,7 @@ export type SettingsTab =
   | "usage"
   | "channels"
   | "team"
+  | "fitouts"
   | "audit"
   | "ops"
   | "version"
@@ -122,6 +129,7 @@ const SETTINGS_TAB_ORDER: ReadonlyArray<SettingsTab> = [
   "gateway",
   "channels",
   "usage",
+  "fitouts",
   "version",
   "aliases",
   "engines",
@@ -141,6 +149,7 @@ function resolveInitialTab(targetId?: string, tabQuery?: string): SettingsTab {
     candidate === "usage" ||
     candidate === "channels" ||
     candidate === "team" ||
+    candidate === "fitouts" ||
     candidate === "audit" ||
     candidate === "ops" ||
     candidate === "version" ||
@@ -242,6 +251,7 @@ export function SettingsView({
   const [teamRefreshTick, setTeamRefreshTick] = useState(0);
   const [auditRefreshTick, setAuditRefreshTick] = useState(0);
   const [usageRefreshTick, setUsageRefreshTick] = useState(0);
+  const [fitoutsRefreshTick, setFitoutsRefreshTick] = useState(0);
   const [opsRefreshTick, setOpsRefreshTick] = useState(0);
   const [versionRefreshTick, setVersionRefreshTick] = useState(0);
   const [accountRefreshTick, setAccountRefreshTick] = useState(0);
@@ -267,6 +277,7 @@ export function SettingsView({
     if (
       !canEditOrgPrefs &&
       (rawActiveTab === "team" ||
+        rawActiveTab === "fitouts" ||
         rawActiveTab === "audit" ||
         rawActiveTab === "ops" ||
         rawActiveTab === "version" ||
@@ -400,6 +411,11 @@ export function SettingsView({
     });
     if (canEditOrgPrefs) {
       dailyItems.push({
+        id: "fitouts",
+        label: isZh ? "精装中心" : "Fit-Out Center",
+        icon: <Package {...iconProps} />,
+      });
+      dailyItems.push({
         id: "version",
         label: t("settings.tab.version"),
         icon: <ArrowUpCircle {...iconProps} />,
@@ -491,6 +507,8 @@ export function SettingsView({
       setAuditRefreshTick((n) => n + 1);
     } else if (activeTab === "ops") {
       setOpsRefreshTick((n) => n + 1);
+    } else if (activeTab === "fitouts") {
+      setFitoutsRefreshTick((n) => n + 1);
     } else if (activeTab === "version") {
       setVersionRefreshTick((n) => n + 1);
     } else if (activeTab === "account") {
@@ -812,6 +830,16 @@ export function SettingsView({
                   authDisabled={authDisabled}
                   spaces={sharedSpaces}
                   refreshTick={opsRefreshTick}
+                />
+              </Suspense>
+            )}
+
+            {activeTab === "fitouts" && canEditOrgPrefs && (
+              <Suspense fallback={<PanelFallback />}>
+                <LazyFitoutCenterTab
+                  spaces={sharedSpaces}
+                  refreshTick={fitoutsRefreshTick}
+                  canManage={canEditOrgPrefs}
                 />
               </Suspense>
             )}
