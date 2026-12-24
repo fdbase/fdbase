@@ -169,7 +169,8 @@ type Handler struct {
 	OverlayStore            *overlay.Store
 	FitoutLifecycle         *fitout.LifecycleStore
 	FitoutTrustedPublicKeys []ed25519.PublicKey
-	ListChannels        func(ctx context.Context, orgID string) ([]ChannelCatalogEntry, error)
+	DatabaseURL             string // Never serialized or logged; used strictly to derive least-privilege scoped DSNs.
+	ListChannels            func(ctx context.Context, orgID string) ([]ChannelCatalogEntry, error)
 	ListDevStudio       func(ctx context.Context, orgID string) (DevStudioCatalogSnapshot, error)
 	Profile             string
 	HasPGVector         bool

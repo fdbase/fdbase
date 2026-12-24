@@ -240,6 +240,28 @@ func TestFitout_ExternalPlugin_OverlayUpgrade_SchemaIsolation_LIFO_E2E(t *testin
 	})
 
 	t.Run("WireV2_ExternalPlugin_SchemaIsolation_CRUD_And_LIFOUnwind", func(t *testing.T) {
+		// 0. Provision kernel-enforced least-privilege LOGIN credentials for app_acme_fitout.
+		credStatus, credBody := doAuthedJSON(t, ctx, h.httpClient, http.MethodPost,
+			h.baseURL+"/api/v1/extensions/fitouts/acme-fitout/schema-credentials/rotate", h.conformancePAT, nil)
+		if credStatus != http.StatusOK {
+			t.Fatalf("rotate schema credentials expected 200, got %d: %s", credStatus, string(credBody))
+		}
+		var credResp struct {
+			Slug              string `json:"slug"`
+			SchemaName        string `json:"schema_name"`
+			RoleName          string `json:"role_name"`
+			ScopedDatabaseURL string `json:"scoped_database_url"`
+		}
+		if err := json.Unmarshal(credBody, &credResp); err != nil {
+			t.Fatalf("decode rotate schema credentials response: %v (%s)", err, string(credBody))
+		}
+		if credResp.ScopedDatabaseURL == "" || credResp.ScopedDatabaseURL == h.tempDSN {
+			t.Fatalf("expected distinct non-empty scoped_database_url (must never reuse control-plane DSN)")
+		}
+		if !strings.Contains(credResp.ScopedDatabaseURL, "role_app_acme_fitout") {
+			t.Fatalf("expected scoped_database_url to authenticate as role_app_acme_fitout")
+		}
+
 		var pluginOut, pluginErr lockedBuffer
 		pluginProc := exec.CommandContext(ctx, extFitoutBin,
 			"--slug", "acme-fitout",
@@ -248,7 +270,7 @@ func TestFitout_ExternalPlugin_OverlayUpgrade_SchemaIsolation_LIFO_E2E(t *testin
 			"--transport", "reverse_ws",
 			"--endpoint", h.wsBaseURL+"/api/v1/ext/wire/ws",
 			"--token", h.conformancePAT,
-			"--database-url", h.tempDSN,
+			"--database-url", credResp.ScopedDatabaseURL,
 		)
 		pluginProc.Stdout = &pluginOut
 		pluginProc.Stderr = &pluginErr
@@ -318,49 +340,45 @@ func TestFitout_ExternalPlugin_OverlayUpgrade_SchemaIsolation_LIFO_E2E(t *testin
 			t.Fatalf("MCP tools/call acme_fitout_summary expected records=1, got %d: %s", status, string(callBody))
 		}
 
-		// 5. Verify PostgreSQL least-privilege isolation for role_app_acme_fitout:
-		//    can read app_acme_fitout.acme_records, CANNOT read public.users or public.audit_logs.
-		pool, err := pgxpool.New(ctx, h.tempDSN)
+		// 5. Verify kernel-enforced PostgreSQL least-privilege isolation directly via scoped_database_url:
+		//    authenticates as role_app_acme_fitout, reads app_acme_fitout.acme_records without SET LOCAL ROLE,
+		//    and CANNOT escape via RESET ROLE or query public.users / public.audit_logs.
+		scopedPool, err := pgxpool.New(ctx, credResp.ScopedDatabaseURL)
 		if err != nil {
-			t.Fatalf("connect temp PG17 DB: %v", err)
+			t.Fatalf("connect scoped PG17 DB: %v", err)
 		}
-		defer pool.Close()
+		defer scopedPool.Close()
 
-		tx, err := pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin tx: %v", err)
-		}
-		if _, err := tx.Exec(ctx, `SET LOCAL ROLE role_app_acme_fitout`); err != nil {
-			_ = tx.Rollback(ctx)
-			t.Fatalf("SET LOCAL ROLE role_app_acme_fitout: %v", err)
-		}
-		if _, err := tx.Exec(ctx, `SET LOCAL search_path = app_acme_fitout`); err != nil {
-			_ = tx.Rollback(ctx)
-			t.Fatalf("SET LOCAL search_path: %v", err)
+		var currentUser string
+		if err := scopedPool.QueryRow(ctx, `SELECT current_user`).Scan(&currentUser); err != nil || currentUser != "role_app_acme_fitout" {
+			t.Fatalf("expected scoped connection current_user=role_app_acme_fitout, got %q err=%v", currentUser, err)
 		}
 		var cnt int
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM acme_records`).Scan(&cnt); err != nil || cnt != 1 {
-			_ = tx.Rollback(ctx)
+		if err := scopedPool.QueryRow(ctx, `SELECT count(*) FROM acme_records`).Scan(&cnt); err != nil || cnt != 1 {
 			t.Fatalf("role_app_acme_fitout expected 1 row in app_acme_fitout.acme_records, got cnt=%d err=%v", cnt, err)
 		}
-		_ = tx.Rollback(ctx)
 
+		conn, err := scopedPool.Acquire(ctx)
+		if err != nil {
+			t.Fatalf("acquire scoped conn: %v", err)
+		}
+		if _, err := conn.Exec(ctx, `RESET ROLE`); err != nil {
+			conn.Release()
+			t.Fatalf("RESET ROLE failed unexpectedly: %v", err)
+		}
+		var afterReset string
+		if err := conn.QueryRow(ctx, `SELECT current_user`).Scan(&afterReset); err != nil || afterReset != "role_app_acme_fitout" {
+			conn.Release()
+			t.Fatalf("SECURITY VIOLATION: RESET ROLE escaped to %q (err=%v)", afterReset, err)
+		}
 		for _, coreTable := range []string{"public.users", "public.audit_logs"} {
-			isoTx, err := pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin isolation tx for %s: %v", coreTable, err)
-			}
-			if _, err := isoTx.Exec(ctx, `SET LOCAL ROLE role_app_acme_fitout`); err != nil {
-				_ = isoTx.Rollback(ctx)
-				t.Fatalf("SET LOCAL ROLE for %s: %v", coreTable, err)
-			}
 			var dummy int
-			err = isoTx.QueryRow(ctx, `SELECT 1 FROM `+coreTable+` LIMIT 1`).Scan(&dummy)
-			_ = isoTx.Rollback(ctx)
-			if err == nil {
-				t.Fatalf("SECURITY VIOLATION: role_app_acme_fitout was able to query core table %s", coreTable)
+			if err := conn.QueryRow(ctx, `SELECT 1 FROM `+coreTable+` LIMIT 1`).Scan(&dummy); err == nil {
+				conn.Release()
+				t.Fatalf("SECURITY VIOLATION: role_app_acme_fitout was able to query core table %s after RESET ROLE", coreTable)
 			}
 		}
+		conn.Release()
 
 		// 6. Stop ext-fitout-acme and verify clean LIFO unwind (routes 404, UI slots & tools removed, host healthy).
 		stopProcessCleanly(pluginProc)

@@ -6,9 +6,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/realchendahuang/fdbase/server/internal/ext/fitout"
 	"github.com/realchendahuang/fdbase/server/internal/ext/overlay"
@@ -283,5 +286,123 @@ func TestFitoutLifecycleHTTPAPI_FullLifecycleAndRBAC(t *testing.T) {
 	}
 	if !uninstOut.Removed || uninstOut.OverlaysPurged != 1 {
 		t.Fatalf("unexpected uninstall output: %+v", uninstOut)
+	}
+}
+
+func TestRotateFitoutSchemaCredentialsHTTPAPI(t *testing.T) {
+	tk := testkernel.NewTestKernel(t)
+	member := tk.CreateUser(t, "credmember", "credmember@testkernel.local", "MemberPass!2026", "member")
+
+	const isolatedSlug = "acme-cred-fitout"
+	const plainSlug = "acme-plain-fitout"
+
+	// Install one bundle with provision_schema=true and one without.
+	resp, raw := tk.AuthRequest(t, tk.Owner, http.MethodPut, "/api/v1/extensions/fitouts/"+isolatedSlug, map[string]any{
+		"version":          "1.0.0",
+		"display_name":     "Acme Isolated Fit-Out",
+		"provision_schema": true,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("install isolated bundle expected 200, got %d: %s", resp.StatusCode, raw)
+	}
+	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodPut, "/api/v1/extensions/fitouts/"+plainSlug, map[string]any{
+		"version":          "1.0.0",
+		"display_name":     "Acme Plain Fit-Out",
+		"provision_schema": false,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("install plain bundle expected 200, got %d: %s", resp.StatusCode, raw)
+	}
+
+	// 1. Non-admin member rejected (403).
+	resp, _ = tk.AuthRequest(t, member, http.MethodPost, "/api/v1/extensions/fitouts/"+isolatedSlug+"/schema-credentials/rotate", nil)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("member rotate expected 403, got %d", resp.StatusCode)
+	}
+
+	// 2. Missing bundle rejected (404).
+	resp, _ = tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/extensions/fitouts/missing-fitout/schema-credentials/rotate", nil)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("missing bundle rotate expected 404, got %d", resp.StatusCode)
+	}
+
+	// 3. Bundle without schema_name rejected (400).
+	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/extensions/fitouts/"+plainSlug+"/schema-credentials/rotate", nil)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("bundle without schema_name rotate expected 400, got %d: %s", resp.StatusCode, raw)
+	}
+
+	// 4. Empty DatabaseURL rejected (503 DATABASE_URL_UNAVAILABLE).
+	origDSN := tk.ExtHandler.DatabaseURL
+	tk.ExtHandler.DatabaseURL = ""
+	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/extensions/fitouts/"+isolatedSlug+"/schema-credentials/rotate", nil)
+	tk.ExtHandler.DatabaseURL = origDSN
+	if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(raw), "DATABASE_URL_UNAVAILABLE") {
+		t.Fatalf("empty DatabaseURL expected 503 DATABASE_URL_UNAVAILABLE, got %d: %s", resp.StatusCode, raw)
+	}
+
+	// 5. Admin on bundle with provision_schema=true succeeds (200) and returns least-privilege scoped DSN.
+	type rotateResp struct {
+		Slug              string    `json:"slug"`
+		SchemaName        string    `json:"schema_name"`
+		RoleName          string    `json:"role_name"`
+		SearchPath        string    `json:"search_path"`
+		ScopedDatabaseURL string    `json:"scoped_database_url"`
+		ConnectionLimit   int       `json:"connection_limit"`
+		RotatedAt         time.Time `json:"rotated_at"`
+	}
+
+	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/extensions/fitouts/"+isolatedSlug+"/schema-credentials/rotate", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("admin rotate expected 200, got %d: %s", resp.StatusCode, raw)
+	}
+	var first rotateResp
+	if err := json.Unmarshal(raw, &first); err != nil {
+		t.Fatalf("decode rotate response: %v", err)
+	}
+	if first.Slug != isolatedSlug || first.SchemaName != "app_acme_cred_fitout" || first.RoleName != "role_app_acme_cred_fitout" || first.SearchPath != "app_acme_cred_fitout" {
+		t.Fatalf("unexpected rotate metadata: %+v", first)
+	}
+	if first.ConnectionLimit != overlay.DefaultAppSchemaConnectionLimit || first.RotatedAt.IsZero() {
+		t.Fatalf("unexpected connection_limit or rotated_at: %+v", first)
+	}
+	if first.ScopedDatabaseURL == "" || first.ScopedDatabaseURL == tk.DSN {
+		t.Fatalf("expected distinct non-empty scoped_database_url")
+	}
+
+	parsedBase, err := url.Parse(tk.DSN)
+	if err != nil {
+		t.Fatalf("parse tk.DSN: %v", err)
+	}
+	parsedScoped, err := url.Parse(first.ScopedDatabaseURL)
+	if err != nil {
+		t.Fatalf("parse scoped_database_url: %v", err)
+	}
+	if parsedScoped.User == nil || parsedScoped.User.Username() != "role_app_acme_cred_fitout" {
+		t.Fatalf("expected scoped DSN user role_app_acme_cred_fitout, got %v", parsedScoped.User)
+	}
+	pass, hasPass := parsedScoped.User.Password()
+	if !hasPass || len(pass) != 64 {
+		t.Fatalf("expected 64-char hex password in scoped_database_url, got len=%d", len(pass))
+	}
+	if parsedBase.User != nil {
+		if ownerPass, ok := parsedBase.User.Password(); ok && ownerPass != "" {
+			if strings.Contains(first.ScopedDatabaseURL, ownerPass) {
+				t.Fatalf("SECURITY VIOLATION: scoped_database_url leaked owner password")
+			}
+		}
+	}
+
+	// 6. Second rotation issues a fresh credential.
+	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/extensions/fitouts/"+isolatedSlug+"/schema-credentials/rotate", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("second admin rotate expected 200, got %d: %s", resp.StatusCode, raw)
+	}
+	var second rotateResp
+	if err := json.Unmarshal(raw, &second); err != nil {
+		t.Fatalf("decode second rotate response: %v", err)
+	}
+	if second.ScopedDatabaseURL == first.ScopedDatabaseURL {
+		t.Fatalf("expected second rotation to issue a new password")
 	}
 }

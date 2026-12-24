@@ -6,10 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/url"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/realchendahuang/fdbase/server/internal/ext/overlay"
 	"github.com/realchendahuang/fdbase/server/internal/testkernel"
@@ -749,5 +753,161 @@ func TestOverlayStore_ValidationErrorsListAndSchemaProvisionPG17(t *testing.T) {
 	}
 	if ov.Patch["mode"] != "custom" || ov.Patch["nested"].(map[string]any)["b"] != "2" {
 		t.Fatalf("unexpected merged overlay patch: %#v", ov.Patch)
+	}
+}
+
+func TestProvisionAppSchemaCredentialsKernelIsolationPG17(t *testing.T) {
+	tk := testkernel.NewTestKernel(t)
+	ctx := context.Background()
+
+	// 0. Fail-closed validation of BuildScopedDatabaseURL & ProvisionAppSchemaCredentials.
+	for _, badDSN := range []string{"", "not-a-dsn", "mysql://localhost:3306/fdbase", "postgres:///fdbase"} {
+		if _, err := overlay.BuildScopedDatabaseURL(badDSN, "role_app_secure_fitout", "deadbeef"); !errors.Is(err, overlay.ErrInvalidInput) {
+			t.Fatalf("BuildScopedDatabaseURL(%q): expected ErrInvalidInput, got %v", badDSN, err)
+		}
+		if _, err := overlay.ProvisionAppSchemaCredentials(ctx, tk.Pool, badDSN, "secure-fitout"); !errors.Is(err, overlay.ErrInvalidInput) {
+			t.Fatalf("ProvisionAppSchemaCredentials(%q): expected ErrInvalidInput, got %v", badDSN, err)
+		}
+	}
+
+	// 1. Provision kernel-enforced LOGIN credentials for app_secure_fitout.
+	creds, err := overlay.ProvisionAppSchemaCredentials(ctx, tk.Pool, tk.DSN, "secure-fitout")
+	if err != nil {
+		t.Fatalf("ProvisionAppSchemaCredentials: %v", err)
+	}
+	if creds.SchemaName != "app_secure_fitout" || creds.RoleName != "role_app_secure_fitout" || creds.SearchPath != "app_secure_fitout" {
+		t.Fatalf("unexpected creds metadata: %+v", creds)
+	}
+	if creds.ConnectionLimit != overlay.DefaultAppSchemaConnectionLimit || creds.RotatedAt.IsZero() {
+		t.Fatalf("unexpected connection limit or rotated_at: limit=%d rotated_at=%v", creds.ConnectionLimit, creds.RotatedAt)
+	}
+	if creds.ScopedDatabaseURL == "" || creds.ScopedDatabaseURL == tk.DSN {
+		t.Fatalf("expected distinct non-empty scoped_database_url")
+	}
+	parsedBase, err := url.Parse(tk.DSN)
+	if err != nil {
+		t.Fatalf("parse tk.DSN: %v", err)
+	}
+	parsedScoped, err := url.Parse(creds.ScopedDatabaseURL)
+	if err != nil {
+		t.Fatalf("parse ScopedDatabaseURL: %v", err)
+	}
+	if parsedScoped.Host != parsedBase.Host || parsedScoped.Path != parsedBase.Path || parsedScoped.RawQuery != parsedBase.RawQuery {
+		t.Fatalf("scoped DSN altered host/path/query: got %s%s?%s want %s%s?%s",
+			parsedScoped.Host, parsedScoped.Path, parsedScoped.RawQuery,
+			parsedBase.Host, parsedBase.Path, parsedBase.RawQuery)
+	}
+	if parsedScoped.User == nil || parsedScoped.User.Username() != "role_app_secure_fitout" {
+		t.Fatalf("expected scoped DSN user role_app_secure_fitout, got %v", parsedScoped.User)
+	}
+	if parsedBase.User != nil {
+		if ownerPass, hasPass := parsedBase.User.Password(); hasPass && ownerPass != "" {
+			if strings.Contains(creds.ScopedDatabaseURL, ownerPass) {
+				t.Fatalf("SECURITY VIOLATION: scoped DSN leaked owner password")
+			}
+		}
+	}
+
+	var ownerUser string
+	if err := tk.Pool.QueryRow(ctx, `SELECT current_user`).Scan(&ownerUser); err != nil {
+		t.Fatalf("query owner current_user: %v", err)
+	}
+
+	// 2. Open a brand new real pgxpool directly as role_app_secure_fitout.
+	scopedPool, err := pgxpool.New(ctx, creds.ScopedDatabaseURL)
+	if err != nil {
+		t.Fatalf("pgxpool.New(ScopedDatabaseURL): %v", err)
+	}
+	defer scopedPool.Close()
+
+	// 3. Verify current_user == role_app_secure_fitout.
+	var currentUser string
+	if err := scopedPool.QueryRow(ctx, `SELECT current_user`).Scan(&currentUser); err != nil {
+		t.Fatalf("scopedPool SELECT current_user: %v", err)
+	}
+	if currentUser != "role_app_secure_fitout" {
+		t.Fatalf("expected current_user=role_app_secure_fitout, got %q", currentUser)
+	}
+
+	// 4. Verify CREATE TABLE / INSERT / SELECT work WITHOUT calling SET LOCAL ROLE.
+	if _, err := scopedPool.Exec(ctx, `CREATE TABLE items (id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL)`); err != nil {
+		t.Fatalf("CREATE TABLE items as scoped role failed: %v", err)
+	}
+	if _, err := scopedPool.Exec(ctx, `INSERT INTO items (name) VALUES ('kernel-isolated-row')`); err != nil {
+		t.Fatalf("INSERT INTO items as scoped role failed: %v", err)
+	}
+	var gotName string
+	if err := scopedPool.QueryRow(ctx, `SELECT name FROM items LIMIT 1`).Scan(&gotName); err != nil || gotName != "kernel-isolated-row" {
+		t.Fatalf("SELECT FROM items failed: name=%q err=%v", gotName, err)
+	}
+
+	// 5. Adversarial escape attempts MUST ALL FAIL at the PostgreSQL kernel level.
+	conn, err := scopedPool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire scoped conn: %v", err)
+	}
+	if _, err := conn.Exec(ctx, `RESET ROLE`); err != nil {
+		conn.Release()
+		t.Fatalf("RESET ROLE failed unexpectedly: %v", err)
+	}
+	var afterResetUser string
+	if err := conn.QueryRow(ctx, `SELECT current_user`).Scan(&afterResetUser); err != nil {
+		conn.Release()
+		t.Fatalf("SELECT current_user after RESET ROLE: %v", err)
+	}
+	conn.Release()
+	if afterResetUser != "role_app_secure_fitout" {
+		t.Fatalf("SECURITY VIOLATION: RESET ROLE escaped to %q", afterResetUser)
+	}
+
+	for _, targetRole := range []string{ownerUser, "fdbase"} {
+		if targetRole == "" || targetRole == "role_app_secure_fitout" {
+			continue
+		}
+		if _, err := scopedPool.Exec(ctx, "SET ROLE "+pgx.Identifier{targetRole}.Sanitize()); err == nil {
+			t.Fatalf("SECURITY VIOLATION: SET ROLE %s succeeded for role_app_secure_fitout", targetRole)
+		}
+	}
+
+	for _, forbiddenSQL := range []string{
+		`SELECT count(*) FROM public.users`,
+		`SELECT count(*) FROM public.audit_logs`,
+		`SELECT count(*) FROM public.fitout_bundles`,
+		`CREATE TABLE public.pwned (id INT)`,
+	} {
+		if _, err := scopedPool.Exec(ctx, forbiddenSQL); err == nil {
+			t.Fatalf("SECURITY VIOLATION: %q succeeded for role_app_secure_fitout", forbiddenSQL)
+		}
+	}
+
+	// 6. Credential rotation: old DSN MUST fail Ping, new DSN MUST connect & preserve data.
+	scopedPool.Close()
+	creds2, err := tk.OverlayStore.ProvisionSchemaCredentials(ctx, tk.DSN, "secure-fitout")
+	if err != nil {
+		t.Fatalf("ProvisionSchemaCredentials rotation: %v", err)
+	}
+	if creds2.ScopedDatabaseURL == creds.ScopedDatabaseURL {
+		t.Fatalf("expected rotated ScopedDatabaseURL to differ from previous credential")
+	}
+
+	oldPool, err := pgxpool.New(ctx, creds.ScopedDatabaseURL)
+	if err == nil {
+		defer oldPool.Close()
+		if pingErr := oldPool.Ping(ctx); pingErr == nil {
+			t.Fatalf("SECURITY VIOLATION: old rotated ScopedDatabaseURL still authenticated")
+		}
+	}
+
+	newPool, err := pgxpool.New(ctx, creds2.ScopedDatabaseURL)
+	if err != nil {
+		t.Fatalf("pgxpool.New(rotated ScopedDatabaseURL): %v", err)
+	}
+	defer newPool.Close()
+	if err := newPool.Ping(ctx); err != nil {
+		t.Fatalf("ping rotated ScopedDatabaseURL: %v", err)
+	}
+	var persistedName string
+	if err := newPool.QueryRow(ctx, `SELECT name FROM app_secure_fitout.items LIMIT 1`).Scan(&persistedName); err != nil || persistedName != "kernel-isolated-row" {
+		t.Fatalf("rotated credential failed to read existing row: name=%q err=%v", persistedName, err)
 	}
 }

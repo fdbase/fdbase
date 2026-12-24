@@ -19406,6 +19406,53 @@
         },
         "type": "object"
       },
+      "RotateFitoutSchemaCredentialsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/RotateFitoutSchemaCredentialsOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "connection_limit": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "role_name": {
+            "type": "string"
+          },
+          "rotated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "schema_name": {
+            "type": "string"
+          },
+          "scoped_database_url": {
+            "type": "string"
+          },
+          "search_path": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug",
+          "schema_name",
+          "role_name",
+          "search_path",
+          "scoped_database_url",
+          "connection_limit",
+          "rotated_at"
+        ],
+        "type": "object"
+      },
       "RotateWebhookResult": {
         "additionalProperties": false,
         "properties": {
@@ -32068,6 +32115,49 @@
           }
         },
         "summary": "1-click atomic rollback to a previous Fit-Out release while preserving Layer 5 Tenant Overlays",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
+    "/api/v1/extensions/fitouts/{slug}/schema-credentials/rotate": {
+      "post": {
+        "operationId": "rotate-fitout-schema-credentials",
+        "parameters": [
+          {
+            "description": "Fit-Out bundle slug",
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "description": "Fit-Out bundle slug",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotateFitoutSchemaCredentialsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Provision or rotate kernel-enforced PostgreSQL LOGIN credentials scoped strictly to app_\u003cslug\u003e",
         "tags": [
           "Extensions"
         ]
