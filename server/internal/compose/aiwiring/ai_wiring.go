@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"golang.org/x/sync/errgroup"
@@ -36,8 +38,6 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
-
-var reRoomMention = regexp.MustCompile(`@([a-zA-Z0-9][a-zA-Z0-9_-]{0,63})`)
 
 // Deps groups all microkernel and optional module dependencies needed to construct
 // FDBase's native Go AI runtime, tool registry, Agent Rooms turn executor, and KB embedder.
@@ -657,30 +657,52 @@ func filterRoomTools(defs []conversations.ToolDef, policy *conversations.AgentPo
 	if len(defs) == 0 {
 		return nil
 	}
-	allow := make(map[string]struct{})
-	deny := make(map[string]struct{})
-	if policy != nil {
+	if policy == nil || (len(policy.AllowedTools) == 0 && len(policy.DeniedTools) == 0) {
+		out := make([]conversations.ToolDef, 0, len(defs))
+		for _, d := range defs {
+			if strings.EqualFold(strings.TrimSpace(d.Name), "workflow_trigger") {
+				continue
+			}
+			out = append(out, d)
+		}
+		return out
+	}
+
+	var allow map[string]struct{}
+	if len(policy.AllowedTools) > 0 {
+		allow = make(map[string]struct{}, len(policy.AllowedTools))
 		for _, t := range policy.AllowedTools {
-			if k := strings.ToLower(strings.TrimSpace(t)); k != "" {
+			if k := normalizeLowerTrim(t); k != "" {
 				allow[k] = struct{}{}
 			}
 		}
+	}
+	var deny map[string]struct{}
+	if len(policy.DeniedTools) > 0 {
+		deny = make(map[string]struct{}, len(policy.DeniedTools))
 		for _, t := range policy.DeniedTools {
-			if k := strings.ToLower(strings.TrimSpace(t)); k != "" {
+			if k := normalizeLowerTrim(t); k != "" {
 				deny[k] = struct{}{}
 			}
 		}
 	}
-	out := make([]conversations.ToolDef, 0, len(defs))
+
+	outCap := len(defs)
+	if len(allow) > 0 && len(allow) < outCap {
+		outCap = len(allow)
+	}
+	out := make([]conversations.ToolDef, 0, outCap)
 	for _, d := range defs {
-		k := strings.ToLower(strings.TrimSpace(d.Name))
+		k := normalizeLowerTrim(d.Name)
 		if k == "workflow_trigger" {
 			if _, ok := allow[k]; !ok {
 				continue
 			}
 		}
-		if _, banned := deny[k]; banned {
-			continue
+		if len(deny) > 0 {
+			if _, banned := deny[k]; banned {
+				continue
+			}
 		}
 		if len(allow) > 0 {
 			if _, ok := allow[k]; !ok {
@@ -690,6 +712,20 @@ func filterRoomTools(defs []conversations.ToolDef, policy *conversations.AgentPo
 		out = append(out, d)
 	}
 	return out
+}
+
+func normalizeLowerTrim(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= utf8.RuneSelf || (c >= 'A' && c <= 'Z') {
+			return strings.ToLower(s)
+		}
+	}
+	return s
 }
 
 func buildAgentRoomMessagesWithSkills(
@@ -861,26 +897,84 @@ func buildGroundedLocalRoomReply(ctx context.Context, deps *Deps, req agentrooms
 	}
 }
 
+func isMentionFirstByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+func isMentionRestByte(b byte) bool {
+	return isMentionFirstByte(b) || b == '_' || b == '-'
+}
+
 func extractMentionSlugs(text string) []string {
-	matches := reRoomMention.FindAllStringSubmatch(text, -1)
-	if len(matches) == 0 {
+	idx := strings.IndexByte(text, '@')
+	if idx < 0 {
 		return nil
 	}
-	seen := make(map[string]struct{}, len(matches))
-	out := make([]string, 0, len(matches))
-	for _, m := range matches {
-		if len(m) < 2 {
-			continue
+
+	var out []string
+	var seen map[string]struct{}
+	var lowerBuf [64]byte
+
+	n := len(text)
+	for i := idx; i < n; {
+		i++ // skip '@'
+		if i < n && isMentionFirstByte(text[i]) {
+			start := i
+			hasUpper := text[i] >= 'A' && text[i] <= 'Z'
+			end := start + 1
+			limit := start + 64
+			if limit > n {
+				limit = n
+			}
+			for end < limit && isMentionRestByte(text[end]) {
+				if text[end] >= 'A' && text[end] <= 'Z' {
+					hasUpper = true
+				}
+				end++
+			}
+			var slug string
+			if !hasUpper {
+				slug = text[start:end]
+			} else {
+				slugLen := end - start
+				for j := 0; j < slugLen; j++ {
+					c := text[start+j]
+					if c >= 'A' && c <= 'Z' {
+						c += 'a' - 'A'
+					}
+					lowerBuf[j] = c
+				}
+				slug = string(lowerBuf[:slugLen])
+			}
+
+			dup := false
+			if seen != nil {
+				_, dup = seen[slug]
+			} else if slices.Contains(out, slug) {
+				dup = true
+			}
+			if !dup {
+				if seen == nil && len(out) >= 8 {
+					seen = make(map[string]struct{}, 16)
+					for _, prev := range out {
+						seen[prev] = struct{}{}
+					}
+				}
+				if seen != nil {
+					seen[slug] = struct{}{}
+				}
+				out = append(out, slug)
+			}
+			i = end
 		}
-		slug := strings.ToLower(strings.TrimSpace(m[1]))
-		if slug == "" {
-			continue
+		if i >= n {
+			break
 		}
-		if _, ok := seen[slug]; ok {
-			continue
+		next := strings.IndexByte(text[i:], '@')
+		if next < 0 {
+			break
 		}
-		seen[slug] = struct{}{}
-		out = append(out, slug)
+		i += next
 	}
 	return out
 }
@@ -1043,13 +1137,40 @@ func RenderContextPackMarkdown(pack *projects.ContextPack) string {
 	if pack == nil {
 		return ""
 	}
+	est := 0
+	if len(pack.L1Invariants) > 0 {
+		est += 40
+		for _, inv := range pack.L1Invariants {
+			est += len(inv) + 4
+		}
+	}
+	for _, sec := range pack.Sections {
+		if len(sec.Items) == 0 {
+			continue
+		}
+		est += len(sec.Title) + len(sec.Key) + 8
+		for _, it := range sec.Items {
+			cLen := len(it.Content)
+			if cLen > 360*3 {
+				cLen = 360 * 3
+			}
+			est += len(it.Title) + cLen + len(it.Citation) + 24
+		}
+	}
+	if est == 0 {
+		return ""
+	}
+
 	var sb strings.Builder
+	sb.Grow(est)
 	if len(pack.L1Invariants) > 0 {
 		sb.WriteString("### 核心不变式 (L1 Invariants)\n")
 		for _, inv := range pack.L1Invariants {
-			fmt.Fprintf(&sb, "- %s\n", inv)
+			sb.WriteString("- ")
+			sb.WriteString(inv)
+			sb.WriteByte('\n')
 		}
-		sb.WriteString("\n")
+		sb.WriteByte('\n')
 	}
 	for _, sec := range pack.Sections {
 		if len(sec.Items) == 0 {
@@ -1059,20 +1180,124 @@ func RenderContextPackMarkdown(pack *projects.ContextPack) string {
 		if title == "" {
 			title = sec.Key
 		}
-		fmt.Fprintf(&sb, "### %s\n", title)
+		sb.WriteString("### ")
+		sb.WriteString(title)
+		sb.WriteByte('\n')
 		for _, it := range sec.Items {
-			line := fmt.Sprintf("- **%s**: %s", it.Title, clipRunes(collapseWhitespace(it.Content), 360))
+			sb.WriteString("- **")
+			sb.WriteString(it.Title)
+			sb.WriteString("**: ")
+			writeCollapsedClippedRunes(&sb, it.Content, 360)
 			if it.Citation != "" {
-				line += fmt.Sprintf(" (`%s`)", it.Citation)
+				sb.WriteString(" (`")
+				sb.WriteString(it.Citation)
+				sb.WriteString("`)")
 			}
 			if it.Freshness == "stale" {
-				line += " [stale]"
+				sb.WriteString(" [stale]")
 			}
-			sb.WriteString(line + "\n")
+			sb.WriteByte('\n')
 		}
-		sb.WriteString("\n")
+		sb.WriteByte('\n')
 	}
 	return strings.TrimSpace(sb.String())
+}
+
+// writeCollapsedClippedRunes writes s to sb with runs of Unicode whitespace collapsed
+// to a single ASCII space, leading/trailing whitespace trimmed, and output clipped
+// to at most maxRunes runes (appending "…" if additional non-space content remains).
+// Semantically identical to sb.WriteString(clipRunes(collapseWhitespace(s), maxRunes)).
+func writeCollapsedClippedRunes(sb *strings.Builder, s string, maxRunes int) {
+	if maxRunes <= 0 || s == "" {
+		return
+	}
+	if !utf8.ValidString(s) {
+		sb.WriteString(clipRunes(collapseWhitespace(s), maxRunes))
+		return
+	}
+	emitted := 0
+	started := false
+	pendingSpace := false
+
+	for i := 0; i < len(s); {
+		b := s[i]
+		if b < utf8.RuneSelf {
+			if b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\v' || b == '\f' {
+				if started {
+					pendingSpace = true
+				}
+				i++
+				continue
+			}
+			if pendingSpace {
+				if emitted == maxRunes {
+					sb.WriteString("…")
+					return
+				}
+				sb.WriteByte(' ')
+				emitted++
+				pendingSpace = false
+			}
+			if emitted == maxRunes {
+				sb.WriteString("…")
+				return
+			}
+			chunkStart := i
+			limit := i + (maxRunes - emitted)
+			if limit > len(s) {
+				limit = len(s)
+			}
+			for i < limit {
+				c := s[i]
+				if c >= utf8.RuneSelf || c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f' {
+					break
+				}
+				i++
+			}
+			sb.WriteString(s[chunkStart:i])
+			emitted += i - chunkStart
+			started = true
+			continue
+		}
+
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if unicode.IsSpace(r) {
+			if started {
+				pendingSpace = true
+			}
+			i += size
+			continue
+		}
+		if pendingSpace {
+			if emitted == maxRunes {
+				sb.WriteString("…")
+				return
+			}
+			sb.WriteByte(' ')
+			emitted++
+			pendingSpace = false
+		}
+		if emitted == maxRunes {
+			sb.WriteString("…")
+			return
+		}
+		chunkStart := i
+		for i < len(s) && emitted < maxRunes {
+			if s[i] < utf8.RuneSelf {
+				break
+			}
+			r2, sz2 := utf8.DecodeRuneInString(s[i:])
+			if unicode.IsSpace(r2) {
+				break
+			}
+			emitted++
+			i += sz2
+		}
+		if i > chunkStart {
+			sb.WriteString(s[chunkStart:i])
+		}
+		started = true
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -1087,26 +1312,33 @@ func resolveProgressiveSkills(
 	if len(skills) == 0 {
 		return nil
 	}
-	boundSet := make(map[string]struct{})
-	if policy != nil {
+	var boundSet map[string]struct{}
+	if policy != nil && len(policy.SkillSlugs) > 0 {
+		boundSet = make(map[string]struct{}, len(policy.SkillSlugs))
 		for _, s := range policy.SkillSlugs {
-			if norm := strings.ToLower(strings.TrimSpace(s)); norm != "" {
+			if norm := normalizeLowerTrim(s); norm != "" {
 				boundSet[norm] = struct{}{}
 			}
 		}
 	}
 	promptLower := strings.ToLower(userPrompt)
+	hasSlash := strings.IndexByte(promptLower, '/') >= 0
+	var slashTokens []string
+	var slashTokenSet map[string]struct{}
+	if hasSlash {
+		slashTokens, slashTokenSet = extractPromptSlashTokens(promptLower)
+	}
 	out := make([]conversations.SkillPrompt, 0, len(skills))
 
 	for _, sk := range skills {
 		if strings.TrimSpace(sk.ContentMD) == "" {
 			continue
 		}
-		fm, body := manifest.ParseSkillFrontmatter(sk.ContentMD)
+		fm, body := parseSkillFrontmatterForResolve(sk.ContentMD)
 		name := strings.TrimSpace(sk.Name)
 		if name == "" || name == sk.Slug {
-			if strings.TrimSpace(fm.Name) != "" {
-				name = strings.TrimSpace(fm.Name)
+			if fmName := strings.TrimSpace(fm.Name); fmName != "" {
+				name = fmName
 			} else {
 				name = sk.Slug
 			}
@@ -1116,19 +1348,32 @@ func resolveProgressiveSkills(
 			desc = strings.TrimSpace(fm.Description)
 		}
 
-		slugLower := strings.ToLower(strings.TrimSpace(sk.Slug))
-		_, isBound := boundSet[slugLower]
-		isSlashTriggered := matchesSkillSlashCommand(promptLower, slugLower)
-		isKeywordTriggered := false
-		for _, kw := range fm.Triggers {
-			k := strings.ToLower(strings.TrimSpace(kw))
-			if k != "" && strings.Contains(promptLower, k) {
-				isKeywordTriggered = true
-				break
+		slugLower := normalizeLowerTrim(sk.Slug)
+		activated := false
+		if len(boundSet) > 0 {
+			_, activated = boundSet[slugLower]
+		}
+		if !activated && hasSlash && slugLower != "" {
+			if allSlugWordBytes(slugLower) {
+				if slashTokenSet != nil {
+					_, activated = slashTokenSet[slugLower]
+				} else {
+					activated = slices.Contains(slashTokens, slugLower)
+				}
+			} else {
+				activated = matchesSkillSlashCommand(promptLower, slugLower)
+			}
+		}
+		if !activated && promptLower != "" {
+			for _, kw := range fm.Triggers {
+				k := normalizeLowerTrim(kw)
+				if k != "" && strings.Contains(promptLower, k) {
+					activated = true
+					break
+				}
 			}
 		}
 
-		activated := isBound || isSlashTriggered || isKeywordTriggered
 		sp := conversations.SkillPrompt{
 			Slug:         sk.Slug,
 			Name:         name,
@@ -1149,27 +1394,347 @@ func resolveProgressiveSkills(
 	return out
 }
 
+func extractPromptSlashTokens(promptLower string) ([]string, map[string]struct{}) {
+	var tokens []string
+	var tokenSet map[string]struct{}
+	add := func(tok string) {
+		if tok == "" {
+			return
+		}
+		if tokenSet != nil {
+			tokenSet[tok] = struct{}{}
+			return
+		}
+		if slices.Contains(tokens, tok) {
+			return
+		}
+		if len(tokens) >= 8 {
+			tokenSet = make(map[string]struct{}, 16)
+			for _, prev := range tokens {
+				tokenSet[prev] = struct{}{}
+			}
+			tokenSet[tok] = struct{}{}
+			return
+		}
+		tokens = append(tokens, tok)
+	}
+
+	n := len(promptLower)
+	for i := 0; i < n; {
+		off := strings.IndexByte(promptLower[i:], '/')
+		if off < 0 {
+			break
+		}
+		idx := i + off
+		i = idx + 1
+		if idx > 0 && isSlugWordByte(promptLower[idx-1]) {
+			continue
+		}
+		start := idx + 1
+		end := start
+		for end < n && isSlugWordByte(promptLower[end]) {
+			end++
+		}
+		if end > start {
+			add(promptLower[start:end])
+		}
+		const skillPrefix = "skill:"
+		if start+len(skillPrefix) < n && promptLower[start:start+len(skillPrefix)] == skillPrefix {
+			sStart := start + len(skillPrefix)
+			sEnd := sStart
+			for sEnd < n && isSlugWordByte(promptLower[sEnd]) {
+				sEnd++
+			}
+			if sEnd > sStart {
+				add(promptLower[sStart:sEnd])
+			}
+		}
+	}
+	return tokens, tokenSet
+}
+
+func allSlugWordBytes(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if !isSlugWordByte(s[i]) {
+			return false
+		}
+	}
+	return true
+}
+
 func matchesSkillSlashCommand(promptLower, slugLower string) bool {
 	if promptLower == "" || slugLower == "" {
 		return false
 	}
-	for _, token := range []string{"/" + slugLower, "/skill:" + slugLower} {
-		idx := strings.Index(promptLower, token)
-		for idx >= 0 {
-			validStart := idx == 0 || !isSlugWordByte(promptLower[idx-1])
-			end := idx + len(token)
-			validEnd := end == len(promptLower) || !isSlugWordByte(promptLower[end])
-			if validStart && validEnd {
-				return true
-			}
-			next := strings.Index(promptLower[idx+1:], token)
-			if next < 0 {
-				break
-			}
-			idx = idx + 1 + next
+	return matchesSlashPrefixed(promptLower, "/", slugLower) || matchesSlashPrefixed(promptLower, "/skill:", slugLower)
+}
+
+func matchesSlashPrefixed(promptLower, prefix, slugLower string) bool {
+	pLen := len(prefix)
+	sLen := len(slugLower)
+	need := pLen + sLen
+	n := len(promptLower)
+	if n < need {
+		return false
+	}
+	for start := 0; start <= n-need; {
+		off := strings.Index(promptLower[start:], prefix)
+		if off < 0 {
+			return false
+		}
+		idx := start + off
+		start = idx + 1
+		if idx+need > n {
+			return false
+		}
+		if promptLower[idx+pLen:idx+need] != slugLower {
+			continue
+		}
+		validStart := idx == 0 || !isSlugWordByte(promptLower[idx-1])
+		end := idx + need
+		validEnd := end == n || !isSlugWordByte(promptLower[end])
+		if validStart && validEnd {
+			return true
 		}
 	}
 	return false
+}
+
+// parseSkillFrontmatterForResolve fast-parses simple canonical YAML frontmatter
+// (flat scalars + indented "- item" lists for name/description/triggers/allowed_tools)
+// with minimal allocations, falling back to manifest.ParseSkillFrontmatter for any
+// non-trivial YAML construct (quotes, comments, flow collections, multiline blocks,
+// anchors, unknown keys, or ambiguous scalars).
+func parseSkillFrontmatterForResolve(content string) (manifest.SkillFrontmatter, string) {
+	s := strings.TrimPrefix(content, "\ufeff")
+	trimmed := strings.TrimLeft(s, " \t\n\r")
+	if !strings.HasPrefix(trimmed, "---") {
+		if strings.IndexByte(s, '\r') >= 0 {
+			return manifest.ParseSkillFrontmatter(content)
+		}
+		return manifest.SkillFrontmatter{}, strings.TrimSpace(s)
+	}
+	// Check opening line is exactly "---\n" (or bare "---" / CRLF -> fallback).
+	if len(trimmed) == 3 {
+		return manifest.SkillFrontmatter{}, ""
+	}
+	if trimmed[3] != '\n' {
+		if trimmed[3] == '\r' {
+			return manifest.ParseSkillFrontmatter(content)
+		}
+		return manifest.SkillFrontmatter{}, strings.TrimSpace(s)
+	}
+
+	rest := trimmed[4:]
+	var (
+		fm               manifest.SkillFrontmatter
+		hasCanonicalName bool
+		hasCanonicalDesc bool
+		activeList       int // 0=none, 1=triggers, 2=allowed_tools
+		seenKeys         uint8
+		pos              int
+		closed           bool
+	)
+	const (
+		keyBitName = 1 << iota
+		keyBitTitle
+		keyBitDesc
+		keyBitSummary
+		keyBitVersion
+		keyBitTriggers
+		keyBitAllowedTools
+	)
+
+	for pos <= len(rest) {
+		nl := strings.IndexByte(rest[pos:], '\n')
+		var line string
+		var nextPos int
+		if nl < 0 {
+			line = rest[pos:]
+			nextPos = len(rest) + 1
+		} else {
+			line = rest[pos : pos+nl]
+			nextPos = pos + nl + 1
+		}
+		if strings.IndexByte(line, '\r') >= 0 || strings.IndexByte(line, '\t') >= 0 {
+			return manifest.ParseSkillFrontmatter(content)
+		}
+		t := strings.TrimSpace(line)
+		if t == "---" || t == "..." {
+			pos = nextPos
+			closed = true
+			break
+		}
+		if t == "" {
+			pos = nextPos
+			continue
+		}
+		// Any YAML meta-character triggers full yaml.v3 fallback for 100% parity.
+		if hasComplexYAMLChar(line) {
+			return manifest.ParseSkillFrontmatter(content)
+		}
+		// Indented list item ("  - value" or "- value" when activeList != 0).
+		if strings.HasPrefix(t, "- ") {
+			if activeList == 0 {
+				return manifest.ParseSkillFrontmatter(content)
+			}
+			item := strings.TrimSpace(t[2:])
+			if item == "" || isAmbiguousYAMLScalar(item) {
+				return manifest.ParseSkillFrontmatter(content)
+			}
+			if activeList == 1 {
+				fm.Triggers = appendDedupFold(fm.Triggers, item)
+			} else {
+				fm.AllowedTools = appendDedupFold(fm.AllowedTools, item)
+			}
+			pos = nextPos
+			continue
+		}
+		// Must be a top-level "key: value" line (no leading space).
+		if line[0] == ' ' {
+			return manifest.ParseSkillFrontmatter(content)
+		}
+		colon := strings.IndexByte(line, ':')
+		if colon <= 0 {
+			return manifest.ParseSkillFrontmatter(content)
+		}
+		// Ensure ": " or trailing ":" (not "foo:bar" without space).
+		if colon+1 < len(line) && line[colon+1] != ' ' {
+			return manifest.ParseSkillFrontmatter(content)
+		}
+		key := normalizeLowerTrim(line[:colon])
+		val := strings.TrimSpace(line[colon+1:])
+		activeList = 0
+
+		switch key {
+		case "name":
+			if seenKeys&keyBitName != 0 || val == "" || isAmbiguousYAMLScalar(val) {
+				return manifest.ParseSkillFrontmatter(content)
+			}
+			seenKeys |= keyBitName
+			fm.Name = val
+			hasCanonicalName = true
+		case "title":
+			if seenKeys&keyBitTitle != 0 || val == "" || isAmbiguousYAMLScalar(val) {
+				return manifest.ParseSkillFrontmatter(content)
+			}
+			seenKeys |= keyBitTitle
+			if !hasCanonicalName {
+				fm.Name = val
+			}
+		case "description":
+			if seenKeys&keyBitDesc != 0 || val == "" || isAmbiguousYAMLScalar(val) {
+				return manifest.ParseSkillFrontmatter(content)
+			}
+			seenKeys |= keyBitDesc
+			fm.Description = val
+			hasCanonicalDesc = true
+		case "summary":
+			if seenKeys&keyBitSummary != 0 || val == "" || isAmbiguousYAMLScalar(val) {
+				return manifest.ParseSkillFrontmatter(content)
+			}
+			seenKeys |= keyBitSummary
+			if !hasCanonicalDesc {
+				fm.Description = val
+			}
+		case "version":
+			if seenKeys&keyBitVersion != 0 || val == "" || isAmbiguousYAMLScalar(val) {
+				return manifest.ParseSkillFrontmatter(content)
+			}
+			seenKeys |= keyBitVersion
+			fm.Version = val
+		case "triggers", "trigger", "keywords":
+			if seenKeys&keyBitTriggers != 0 {
+				return manifest.ParseSkillFrontmatter(content)
+			}
+			seenKeys |= keyBitTriggers
+			if val == "" {
+				activeList = 1
+			} else {
+				if isAmbiguousYAMLScalar(val) {
+					return manifest.ParseSkillFrontmatter(content)
+				}
+				for _, part := range strings.Split(val, ",") {
+					if item := strings.TrimSpace(part); item != "" {
+						fm.Triggers = appendDedupFold(fm.Triggers, item)
+					}
+				}
+			}
+		case "allowed_tools", "allowed-tools", "tools":
+			if seenKeys&keyBitAllowedTools != 0 {
+				return manifest.ParseSkillFrontmatter(content)
+			}
+			seenKeys |= keyBitAllowedTools
+			if val == "" {
+				activeList = 2
+			} else {
+				if isAmbiguousYAMLScalar(val) {
+					return manifest.ParseSkillFrontmatter(content)
+				}
+				for _, part := range strings.Split(val, ",") {
+					if item := strings.TrimSpace(part); item != "" {
+						fm.AllowedTools = appendDedupFold(fm.AllowedTools, item)
+					}
+				}
+			}
+		default:
+			return manifest.ParseSkillFrontmatter(content)
+		}
+		pos = nextPos
+	}
+
+	if !closed {
+		return manifest.SkillFrontmatter{}, strings.TrimSpace(s)
+	}
+	var body string
+	if pos <= len(rest) {
+		body = rest[pos:]
+		if strings.IndexByte(body, '\r') >= 0 {
+			return manifest.ParseSkillFrontmatter(content)
+		}
+		body = strings.TrimSpace(body)
+	}
+	return fm, body
+}
+
+func hasComplexYAMLChar(line string) bool {
+	for i := 0; i < len(line); i++ {
+		switch line[i] {
+		case '#', '"', '\'', '[', ']', '{', '}', '|', '>', '&', '*', '!', '%', '@', '`', '\\':
+			return true
+		}
+	}
+	return false
+}
+
+func isAmbiguousYAMLScalar(val string) bool {
+	if val == "" {
+		return true
+	}
+	first := val[0]
+	if first == '-' || first == '?' || first == ':' || first == '~' || (first >= '0' && first <= '9') {
+		return true
+	}
+	if strings.Contains(val, ": ") || strings.HasSuffix(val, ":") {
+		return true
+	}
+	switch strings.ToLower(val) {
+	case "null", "true", "false", "yes", "no", "on", "off":
+		return true
+	}
+	return false
+}
+
+func appendDedupFold(list []string, item string) []string {
+	for _, existing := range list {
+		if strings.EqualFold(existing, item) {
+			return list
+		}
+	}
+	return append(list, item)
 }
 
 func isSlugWordByte(b byte) bool {

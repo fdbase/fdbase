@@ -344,14 +344,30 @@ func (s *Store) PatchTenantOverlay(ctx context.Context, in TenantOverlayInput) (
 // mergeOverlayPatchDocuments combines two RFC 7396 patch documents while preserving explicit
 // null tombstones so that PATCH can set a key to null to delete a Layer 2 default.
 func mergeOverlayPatchDocuments(existing, incoming map[string]any) map[string]any {
-	out := cloneMap(existing)
+	if len(incoming) == 0 {
+		return cloneMap(existing)
+	}
+	if len(existing) == 0 {
+		return cloneMap(incoming)
+	}
+	capHint := len(existing)
+	if len(incoming) > capHint {
+		capHint = len(incoming)
+	}
+	out := make(map[string]any, capHint)
+	for k, ev := range existing {
+		if _, overridden := incoming[k]; overridden {
+			continue
+		}
+		out[k] = cloneValue(ev)
+	}
 	for k, v := range incoming {
 		if v == nil {
 			out[k] = nil
 			continue
 		}
 		if vm, ok := v.(map[string]any); ok {
-			if ev, exists := out[k]; exists {
+			if ev, exists := existing[k]; exists {
 				if em, ok2 := ev.(map[string]any); ok2 {
 					out[k] = mergeOverlayPatchDocuments(em, vm)
 					continue

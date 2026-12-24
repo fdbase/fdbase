@@ -2,11 +2,19 @@ package meetingswire
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
+	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
+	"github.com/realchendahuang/fdbase/server/internal/testkernel"
 )
+
+func boolPtr(v bool) *bool { return &v }
 
 func TestBuildAudioDeleter_NilAndEmpty(t *testing.T) {
 	deleter := BuildAudioDeleter(nil)
@@ -15,6 +23,42 @@ func TestBuildAudioDeleter_NilAndEmpty(t *testing.T) {
 	}
 	if err := deleter(context.Background(), "space-1", "   "); err != nil {
 		t.Fatalf("empty audioFileID deleter returned error: %v", err)
+	}
+}
+
+func TestBuildAudioDeleter_RealVFSSoftDeletePG17(t *testing.T) {
+	tk := testkernel.NewTestKernel(t)
+	ctx := context.Background()
+
+	if err := kb.Migrate(ctx, tk.Pool); err != nil {
+		t.Fatalf("kb.Migrate: %v", err)
+	}
+	vfs, err := kb.NewVFSService(kb.VFSConfig{
+		DataDir:   tk.DataDir,
+		Pool:      tk.Pool,
+		EventBus:  tk.EventBus,
+		BlobStore: tk.BlobStore,
+	})
+	if err != nil {
+		t.Fatalf("NewVFSService: %v", err)
+	}
+	t.Cleanup(func() { _ = vfs.Close() })
+
+	sp, err := tk.Store.GetSpaceBySlug(ctx, tk.Org.ID, "org-all")
+	if err != nil {
+		t.Fatalf("GetSpaceBySlug(org-all): %v", err)
+	}
+	if _, err := kb.EnsureSpaceRoot(tk.DataDir, sp.Slug, sp.Name, ""); err != nil {
+		t.Fatalf("EnsureSpaceRoot: %v", err)
+	}
+	sf, err := vfs.WriteFile(ctx, sp.Slug, ".meetings/raw-audio.wav", []byte("RIFFmock"), "audio/wav", tk.Owner.User.ID)
+	if err != nil {
+		t.Fatalf("VFS.WriteFile: %v", err)
+	}
+
+	deleter := BuildAudioDeleter(vfs)
+	if err := deleter(ctx, sp.ID, sf.ID); err != nil {
+		t.Fatalf("BuildAudioDeleter soft-delete failed: %v", err)
 	}
 }
 
@@ -34,6 +78,103 @@ func TestBuildASRResolver_Unconfigured(t *testing.T) {
 	}
 }
 
+func TestBuildASRResolver_GatewayAliasAndProviderHeuristicsPG17(t *testing.T) {
+	tk := testkernel.NewTestKernel(t)
+	ctx := context.Background()
+	tk.GatewayStore.SetNetworkPolicy(gateway.NetworkPolicyConfig{AllowPrivateLAN: true})
+	resolver := BuildASRResolver(tk.GatewayStore)
+
+	// 1. No providers configured yet.
+	cli, st, err := resolver(ctx, tk.Org.ID)
+	if err != nil || cli != nil || st.Configured {
+		t.Fatalf("empty org: want unconfigured, got cli=%v st=%+v err=%v", cli, st, err)
+	}
+
+	// 2. Register an enabled non-openai provider first so ResolveModel("asr") falls back to anthropic
+	// and exercises BuildASRResolver's ListProviders scan & capability/URL heuristics!
+	if _, err := tk.GatewayStore.CreateProvider(ctx, gateway.CreateProviderInput{
+		OrgID:    tk.Org.ID,
+		Slug:     "anthropic-primary",
+		Name:     "Anthropic Primary",
+		Protocol: "anthropic",
+		BaseURL:  "https://api.anthropic.com",
+		APIKey:   "sk-ant-test",
+		Enabled:  boolPtr(true),
+	}); err != nil {
+		t.Fatalf("CreateProvider anthropic: %v", err)
+	}
+
+	// Non-ASR OpenAI provider without key -> skipped.
+	if _, err := tk.GatewayStore.CreateProvider(ctx, gateway.CreateProviderInput{
+		OrgID:    tk.Org.ID,
+		Slug:     "openai-nokey",
+		Name:     "OpenAI NoKey",
+		Protocol: "openai",
+		BaseURL:  "https://api.openai.com/v1",
+		Enabled:  boolPtr(true),
+	}); err != nil {
+		t.Fatalf("CreateProvider openai-nokey: %v", err)
+	}
+
+	// Groq URL heuristic -> whisper-large-v3-turbo.
+	groqProv, err := tk.GatewayStore.CreateProvider(ctx, gateway.CreateProviderInput{
+		OrgID:    tk.Org.ID,
+		Slug:     "groq-audio",
+		Name:     "Groq Audio",
+		Protocol: "openai",
+		BaseURL:  "https://api.groq.com/openai/v1",
+		APIKey:   "gsk-test-key",
+		Enabled:  boolPtr(true),
+	})
+	if err != nil {
+		t.Fatalf("CreateProvider groq: %v", err)
+	}
+	cli, st, err = resolver(ctx, tk.Org.ID)
+	if err != nil || cli == nil || !st.Configured || st.Model != "whisper-large-v3-turbo" {
+		t.Fatalf("groq fallback: want whisper-large-v3-turbo, got cli=%v st=%+v err=%v", cli, st, err)
+	}
+
+	// 3. Disable groq, add provider with explicit capabilities.asr_model.
+	if _, err := tk.GatewayStore.UpdateProvider(ctx, gateway.UpdateProviderInput{
+		OrgID:   tk.Org.ID,
+		ID:      groqProv.ID,
+		Enabled: boolPtr(false),
+	}); err != nil {
+		t.Fatalf("disable groq: %v", err)
+	}
+	capProv, err := tk.GatewayStore.CreateProvider(ctx, gateway.CreateProviderInput{
+		OrgID:        tk.Org.ID,
+		Slug:         "local-whisper",
+		Name:         "Local Whisper",
+		Protocol:     "openai",
+		BaseURL:      "http://127.0.0.1:9911/v1",
+		IsLocal:      boolPtr(true),
+		Capabilities: map[string]any{"asr_model": "faster-whisper-v3"},
+		Enabled:      boolPtr(true),
+	})
+	if err != nil {
+		t.Fatalf("CreateProvider local-whisper: %v", err)
+	}
+	cli, st, err = resolver(ctx, tk.Org.ID)
+	if err != nil || cli == nil || !st.Configured || st.Model != "faster-whisper-v3" {
+		t.Fatalf("capabilities.asr_model: got cli=%v st=%+v err=%v", cli, st, err)
+	}
+
+	// 4. Bind explicit "asr" model alias -> alias path takes priority.
+	if _, err := tk.GatewayStore.UpsertAlias(ctx, gateway.UpsertAliasInput{
+		OrgID:         tk.Org.ID,
+		Alias:         "asr",
+		ProviderID:    capProv.ID,
+		UpstreamModel: "whisper-alias-v1",
+	}); err != nil {
+		t.Fatalf("UpsertAlias asr: %v", err)
+	}
+	cli, st, err = resolver(ctx, tk.Org.ID)
+	if err != nil || cli == nil || !st.Configured || st.Model != "whisper-alias-v1" || st.Source != "gateway" {
+		t.Fatalf("alias resolution: got cli=%v st=%+v err=%v", cli, st, err)
+	}
+}
+
 func TestBuildLLMEnhancer_NilStoreAndEmptyOrg(t *testing.T) {
 	enhancer := BuildLLMEnhancer(nil)
 	out, err := enhancer.Enhance(context.Background(), meetings.EnhanceRequest{
@@ -48,6 +189,111 @@ func TestBuildLLMEnhancer_NilStoreAndEmptyOrg(t *testing.T) {
 	})
 	if err != nil || out != nil {
 		t.Fatalf("expected (nil, nil) on blank OrgID, got out=%+v err=%v", out, err)
+	}
+}
+
+func TestBuildLLMEnhancer_MockGatewaySuccessAndFallbacksPG17(t *testing.T) {
+	tk := testkernel.NewTestKernel(t)
+	ctx := context.Background()
+	tk.GatewayStore.SetNetworkPolicy(gateway.NetworkPolicyConfig{AllowPrivateLAN: true})
+
+	var mode string
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		switch mode {
+		case "http500":
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		case "bad_json":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{
+					{"message": map[string]any{"content": "not valid json"}},
+				},
+			})
+			return
+		default:
+			inner := "```json\n" + `{
+				"enhanced_md": "## Weekly Architecture Sync\n<!-- anchor: t=00:01:20 -->\nAgreed on Layer 3 isolation.",
+				"overview": "Finalized Layer 3 schema isolation and overlay merge.",
+				"key_points": ["Zero cross-brick SQL", "RFC 7396 merge"],
+				"decisions": ["Ship v1.1 fit-out bundle"],
+				"risks": ["Cache invalidation"],
+				"chapters": [{"id":"chap_1","title":"Overview","summary":"Scope alignment","start_ms":0,"end_ms":60000}],
+				"keywords": [{"term":"overlay","count":3}],
+				"action_items": [{"title":"Run E2E","owner":"alice","due_date":"2026-12-31","priority":"high","timestamp":"00:01:20","start_ms":80000}]
+			}` + "\n```"
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{
+					{"message": map[string]any{"content": inner}},
+				},
+			})
+		}
+	}))
+	defer mockLLM.Close()
+
+	enhancer := BuildLLMEnhancer(tk.GatewayStore)
+
+	// Unconfigured org -> clean (nil, nil) fallback.
+	if out, err := enhancer.Enhance(ctx, meetings.EnhanceRequest{
+		Meeting: meetings.Meeting{OrgID: tk.Org.ID, Title: "Unconfigured"},
+	}); err != nil || out != nil {
+		t.Fatalf("unconfigured org: want (nil, nil), got out=%+v err=%v", out, err)
+	}
+
+	// Register local OpenAI provider WITHOUT default alias (exercises provider scan fallback!).
+	_, err := tk.GatewayStore.CreateProvider(ctx, gateway.CreateProviderInput{
+		OrgID:        tk.Org.ID,
+		Slug:         "local-llm",
+		Name:         "Local Mock LLM",
+		Protocol:     "openai",
+		BaseURL:      mockLLM.URL + "/v1",
+		APIKey:       "sk-local-test",
+		IsLocal:      boolPtr(true),
+		Capabilities: map[string]any{"default_model": "mock-gpt-4o-mini"},
+		Enabled:      boolPtr(true),
+	})
+	if err != nil {
+		t.Fatalf("CreateProvider local-llm: %v", err)
+	}
+
+	req := meetings.EnhanceRequest{
+		Meeting: meetings.Meeting{
+			OrgID:        tk.Org.ID,
+			Title:        "Layer 3 Seal Review",
+			UserNotesMD:  "Remember to check overlay isolation.",
+			TranscriptMD: "Alice: Let's finalize the Layer 3 isolation.",
+		},
+		TemplateKey:        "arch_review",
+		Template:           &meetings.MeetingRule{PromptTemplate: "Highlight architectural decisions."},
+		IncludeAttachments: true,
+		Attachments: []meetings.Attachment{
+			{Filename: "empty.txt", ExtractedText: "   "},
+			{Filename: "spec.md", ExtractedText: "Overlay engine uses RFC 7396."},
+		},
+	}
+
+	mode = "ok"
+	out, err := enhancer.Enhance(ctx, req)
+	if err != nil || out == nil {
+		t.Fatalf("Enhance ok failed: out=%+v err=%v", out, err)
+	}
+	if !strings.Contains(out.EnhancedMD, "Layer 3 isolation") || out.Summary.Overview == "" || len(out.ActionItems) != 1 || len(out.Chapters) != 1 {
+		t.Fatalf("unexpected Enhance output: %+v", out)
+	}
+
+	mode = "http500"
+	if out500, err := enhancer.Enhance(ctx, req); err != nil || out500 != nil {
+		t.Fatalf("Enhance http500: want (nil, nil), got out=%+v err=%v", out500, err)
+	}
+
+	mode = "bad_json"
+	if outBad, err := enhancer.Enhance(ctx, req); err != nil || outBad != nil {
+		t.Fatalf("Enhance bad_json: want (nil, nil), got out=%+v err=%v", outBad, err)
 	}
 }
 
