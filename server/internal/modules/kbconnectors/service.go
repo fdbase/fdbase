@@ -649,19 +649,23 @@ func (s *Service) ProbeBinding(ctx context.Context, bindingID string) (*extsdk.C
 		_, _ = s.pool.Exec(ctx, `UPDATE kb_connector_bindings SET last_error = $2, updated_at = now() WHERE id = $1::uuid`, b.ID, cleanErr)
 		return nil, errors.New(cleanErr)
 	}
+	if out != nil {
+		out.Message = scrubSecrets(out.Message, secrets)
+		out.Status = scrubSecrets(out.Status, secrets)
+	}
 
 	nextStatus := b.Status
 	lastErr := ""
 	if out.ReauthRequired || strings.EqualFold(out.Status, extsdk.ConnectorStatusReauthRequired) {
 		nextStatus = extsdk.ConnectorStatusReauthRequired
-		lastErr = scrubSecrets(out.Message, secrets)
+		lastErr = out.Message
 	} else if out.OK {
 		if nextStatus == extsdk.ConnectorStatusPending || nextStatus == extsdk.ConnectorStatusReauthRequired || nextStatus == extsdk.ConnectorStatusError {
 			nextStatus = extsdk.ConnectorStatusReady
 		}
 	} else {
 		nextStatus = extsdk.ConnectorStatusError
-		lastErr = scrubSecrets(out.Message, secrets)
+		lastErr = out.Message
 	}
 	_, _ = s.pool.Exec(ctx, `
 		UPDATE kb_connector_bindings
@@ -1067,10 +1071,11 @@ func (s *Service) FetchAndStoreAttachment(
 	}
 	resp, err := client.Do(req)
 	if err != nil {
+		sanitizedErr := sanitizeURLError(err)
 		if netsec.IsSSRFBlocked(err) {
-			return "", 0, fmt.Errorf("%w: %v", ErrSSRFBlocked, err)
+			return "", 0, fmt.Errorf("%w: %s", ErrSSRFBlocked, sanitizedErr)
 		}
-		return "", 0, fmt.Errorf("fetch attachment %q: %w", att.Filename, err)
+		return "", 0, fmt.Errorf("fetch attachment %q: %s", att.Filename, sanitizedErr)
 	}
 	defer resp.Body.Close()
 
@@ -1511,16 +1516,92 @@ func (s *Service) decryptSecrets(b Binding) (map[string]string, error) {
 }
 
 func scrubSecrets(msg string, secrets map[string]string) string {
-	if msg == "" || len(secrets) == 0 {
+	if msg == "" {
 		return msg
 	}
-	out := msg
+	out := redactURLQueries(msg)
 	for _, val := range secrets {
 		if len(val) >= 4 {
 			out = strings.ReplaceAll(out, val, "[REDACTED]")
 		}
 	}
 	return out
+}
+
+func sanitizeURLError(err error) string {
+	if err == nil {
+		return ""
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		redactedURL := redactSingleURL(ue.URL)
+		if ue.Err != nil {
+			return fmt.Sprintf("%s %q: %s", ue.Op, redactedURL, redactURLQueries(ue.Err.Error()))
+		}
+		return fmt.Sprintf("%s %q", ue.Op, redactedURL)
+	}
+	return redactURLQueries(err.Error())
+}
+
+func redactSingleURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		if idx := strings.IndexAny(raw, "?#"); idx >= 0 {
+			return raw[:idx] + "?[REDACTED]"
+		}
+		return raw
+	}
+	u.User = nil
+	hadQuery := u.RawQuery != ""
+	u.RawQuery = ""
+	u.Fragment = ""
+	if hadQuery {
+		return u.String() + "?[REDACTED]"
+	}
+	return u.String()
+}
+
+func redactURLQueries(msg string) string {
+	if !strings.Contains(msg, "http://") && !strings.Contains(msg, "https://") {
+		return msg
+	}
+	var b strings.Builder
+	b.Grow(len(msg))
+	i := 0
+	for i < len(msg) {
+		idxHTTP := strings.Index(msg[i:], "http://")
+		idxHTTPS := strings.Index(msg[i:], "https://")
+		next := -1
+		switch {
+		case idxHTTP >= 0 && idxHTTPS >= 0:
+			if idxHTTP < idxHTTPS {
+				next = idxHTTP
+			} else {
+				next = idxHTTPS
+			}
+		case idxHTTP >= 0:
+			next = idxHTTP
+		case idxHTTPS >= 0:
+			next = idxHTTPS
+		}
+		if next < 0 {
+			b.WriteString(msg[i:])
+			break
+		}
+		b.WriteString(msg[i : i+next])
+		start := i + next
+		end := start
+		for end < len(msg) {
+			ch := msg[end]
+			if ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '"' || ch == '\'' || ch == ')' || ch == ']' || ch == '>' {
+				break
+			}
+			end++
+		}
+		b.WriteString(redactSingleURL(msg[start:end]))
+		i = end
+	}
+	return b.String()
 }
 
 func hydrateBinding(b *Binding, rawCredEnc *string, rawCfg []byte, rawLastErr *string, rawCreatedBy *string) {
@@ -1615,11 +1696,12 @@ func effectiveEgressAllowlist(bindingDomains []string, reg extwire.RegisterParam
 	if reg.Manifest != nil {
 		manifestDomains = reg.Manifest.Permissions.EgressDomains
 	}
+	// Fail-closed: if the plugin manifest declares no egressDomains, a binding must never widen egress.
+	if len(manifestDomains) == 0 {
+		return []string{}
+	}
 	if len(bindingDomains) == 0 {
 		return manifestDomains
-	}
-	if len(manifestDomains) == 0 {
-		return bindingDomains
 	}
 	// Intersection: a binding may only narrow, never widen, the plugin manifest's egressDomains.
 	allowed := make([]string, 0, len(bindingDomains))

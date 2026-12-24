@@ -76,7 +76,11 @@ func NewConnector(cfg Config) (*Connector, error) {
 	}
 	hc := cfg.HTTPClient
 	if hc == nil {
-		hc = &http.Client{Timeout: 20 * time.Second}
+		hc = &http.Client{Timeout: 20 * time.Second, CheckRedirect: rejectCrossOriginRedirect}
+	} else if hc.CheckRedirect == nil {
+		cp := *hc
+		cp.CheckRedirect = rejectCrossOriginRedirect
+		hc = &cp
 	}
 
 	mCopy := *m
@@ -547,4 +551,16 @@ func sanitizeDocPath(title, fallback string) string {
 		clean = fallback
 	}
 	return clean + ".md"
+}
+
+func rejectCrossOriginRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 5 {
+		return fmt.Errorf("stopped after %d redirects", len(via))
+	}
+	if len(via) > 0 && via[0].URL != nil && req.URL != nil {
+		if !strings.EqualFold(via[0].URL.Scheme, req.URL.Scheme) || !strings.EqualFold(via[0].URL.Host, req.URL.Host) {
+			return fmt.Errorf("refusing cross-origin redirect from %s to %s", via[0].URL.Host, req.URL.Host)
+		}
+	}
+	return nil
 }

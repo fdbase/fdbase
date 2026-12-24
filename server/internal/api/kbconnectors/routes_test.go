@@ -11,9 +11,15 @@ import (
 
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
 	apikbconn "github.com/realchendahuang/fdbase/server/internal/api/kbconnectors"
+	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
+	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
+	extwire "github.com/realchendahuang/fdbase/server/internal/ext/wire"
 	modkbconn "github.com/realchendahuang/fdbase/server/internal/modules/kbconnectors"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 	"github.com/realchendahuang/fdbase/server/internal/testkernel"
+	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/realchendahuang/fdbase/server/pkg/extsdk/wireclient"
+	"time"
 )
 
 func TestKBConnectorsHTTP_RBAC_CRUD_And_ZeroSecretLeak(t *testing.T) {
@@ -166,5 +172,135 @@ func TestKBConnectorsHTTP_RBAC_CRUD_And_ZeroSecretLeak(t *testing.T) {
 	// 8. Delete binding -> 200 OK.
 	if delRec := doReq(http.MethodDelete, "/api/v1/spaces/corp-wiki/kb/connectors/"+created.ID, tk.Owner, nil); delRec.Code != http.StatusOK {
 		t.Fatalf("owner DELETE connector want 200, got %d: %s", delRec.Code, delRec.Body.String())
+	}
+}
+
+// TestKBConnectorsHTTP_ProbeScrubsSecretInResponseAndLastError verifies that even when a
+// connector sidecar echoes a plaintext secret inside health_probe's message, NEITHER the
+// HTTP probe response body NOR the persisted binding last_error leaks the secret.
+func TestKBConnectorsHTTP_ProbeScrubsSecretInResponseAndLastError(t *testing.T) {
+	ctx := context.Background()
+	handler := &apikbconn.Handler{}
+	tk := testkernel.NewTestKernel(t, testkernel.WithExtraRegistrars(httpx.RouteRegistrar(handler)))
+	if err := modkbconn.Migrate(ctx, tk.Pool); err != nil {
+		t.Fatalf("kbconnectors.Migrate: %v", err)
+	}
+
+	container := extruntime.NewContainer(extruntime.WithDriverEventBus(tk.EventBus))
+	hub := extwire.NewHub(extwire.HubOptions{})
+	hub.BindRuntime(extwire.BindOptions{Container: container, Registry: registry.New()})
+	defer func() { _ = hub.Close() }()
+
+	wireSrv := httptest.NewServer(extwire.WSHandler(hub, func(r *http.Request) (string, error) { return "", nil }, extwire.PeerOptions{}))
+	defer wireSrv.Close()
+
+	const rawSecret = "ntn_probe_plaintext_secret_987654"
+	manifest := &extsdk.ManifestV2{
+		SchemaVersion: extsdk.SchemaVersionV2,
+		ID:            "fdbase.test-probe-scrub",
+		Slug:          "ext-conn-notion",
+		Version:       "0.1.0",
+		License:       "Apache-2.0",
+		Name:          map[string]string{"en": "Test Notion", "zh-CN": "测试 Notion"},
+		Description:   map[string]string{"en": "Test", "zh-CN": "测试"},
+		Runtime: extsdk.RuntimeSpec{
+			Tier:      extsdk.TierSidecar,
+			Transport: extsdk.TransportReverseWS,
+		},
+		Provides: []string{extsdk.CapKBConnectorV1},
+		Permissions: extsdk.Permissions{
+			EgressDomains: []string{"api.notion.com"},
+		},
+	}
+	client := wireclient.New(wireclient.Config{
+		Slug:      "ext-conn-notion",
+		Version:   "0.1.0",
+		Transport: string(extsdk.TransportReverseWS),
+		Endpoint:  "ws" + strings.TrimPrefix(wireSrv.URL, "http"),
+		Capabilities: []string{
+			extsdk.CapKBConnectorV1,
+			wireclient.MethodToolInvoke,
+			wireclient.MethodPluginHealth,
+		},
+		Manifest: manifest,
+	})
+	client.HandleTools(extsdk.ConnectorToolSpecs("ext-conn-notion"), func(_ context.Context, inv extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
+		raw, _ := json.Marshal(extsdk.ConnectorHealthProbeOutput{
+			OK:             false,
+			Status:         extsdk.ConnectorStatusReauthRequired,
+			ReauthRequired: true,
+			Message:        "upstream 401 rejected integration_token=" + rawSecret + " at https://api.notion.com/v1/users/me?sig=presigned_sig_123",
+			CheckedAt:      time.Now().UTC(),
+		})
+		return &extsdk.ToolResult{Data: raw}, nil
+	})
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() { _ = client.Run(runCtx) }()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if _, ok := hub.PeerRegistration("ext-conn-notion"); ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("mock sidecar did not connect")
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	svc := modkbconn.NewService(modkbconn.ServiceConfig{
+		Pool:      tk.Pool,
+		Vault:     tk.Vault,
+		BlobStore: tk.BlobStore,
+		WireHub:   hub,
+		Container: container,
+		EventBus:  tk.EventBus,
+	})
+	handler.Auth = tk.Auth
+	handler.Store = tk.Store
+	handler.Connectors = svc
+
+	sp, err := tk.Store.GetSpaceBySlug(ctx, tk.Org.ID, "org-all")
+	if err != nil {
+		t.Fatalf("GetSpaceBySlug: %v", err)
+	}
+	b, err := svc.CreateBinding(ctx, modkbconn.CreateBindingInput{
+		OrgID:      tk.Org.ID,
+		SpaceID:    sp.ID,
+		SpaceSlug:  sp.Slug,
+		PluginSlug: "ext-conn-notion",
+		Name:       "Probe Scrub Test",
+		RootRef:    "root-probe",
+		Secrets:    map[string]string{"integration_token": rawSecret},
+	})
+	if err != nil {
+		t.Fatalf("CreateBinding: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/spaces/org-all/kb/connectors/"+b.ID+"/probe", nil)
+	req.Header.Set("Authorization", "Bearer "+tk.Owner.BearerToken)
+	rec := httptest.NewRecorder()
+	tk.Server.Config.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST probe want 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	bodyStr := rec.Body.String()
+	if strings.Contains(bodyStr, rawSecret) {
+		t.Fatalf("HTTP probe response leaked plaintext secret: %s", bodyStr)
+	}
+	if strings.Contains(bodyStr, "presigned_sig_123") {
+		t.Fatalf("HTTP probe response leaked URL query string: %s", bodyStr)
+	}
+	if !strings.Contains(bodyStr, "[REDACTED]") {
+		t.Fatalf("expected [REDACTED] in scrubbed HTTP probe response: %s", bodyStr)
+	}
+
+	after, err := svc.GetBinding(ctx, b.ID)
+	if err != nil {
+		t.Fatalf("GetBinding: %v", err)
+	}
+	if strings.Contains(after.LastError, rawSecret) || strings.Contains(after.LastError, "presigned_sig_123") {
+		t.Fatalf("persisted last_error leaked secret or query param: %q", after.LastError)
 	}
 }

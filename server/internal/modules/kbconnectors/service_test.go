@@ -619,6 +619,9 @@ func TestWireV2_IncrementalSync_ACLMirror_AttachmentStream_And_LIFOTeardown(t *t
 			if err != nil || !probeOut.ReauthRequired {
 				t.Fatalf("expected ProbeBinding reauth_required=true, got out=%+v err=%v", probeOut, err)
 			}
+			if strings.Contains(probeOut.Message, "cli_super_secret_token_999") {
+				t.Fatalf("ProbeBinding returned response leaked plaintext secret: %q", probeOut.Message)
+			}
 			afterProbe, _ := svc.GetBinding(ctx, binding.ID)
 			if afterProbe.Status != extsdk.ConnectorStatusReauthRequired {
 				t.Fatalf("expected binding status=reauth_required, got %q", afterProbe.Status)
@@ -875,5 +878,47 @@ func TestKBConnector_LocalOnlySpaceIsolation_And_CustomSlugWildcardResolver(t *t
 	}
 	if _, err := svc.ProbeBinding(ctx, binding.ID); !errors.Is(err, kbconnectors.ErrLocalOnlyBlocked) {
 		t.Fatalf("ProbeBinding after flipping space to local_only want ErrLocalOnlyBlocked, got %v", err)
+	}
+}
+
+// TestSecurity_AttachmentQueryRedaction_And_EmptyManifestEgressFailClosed verifies:
+//   - FetchAndStoreAttachment errors strip presigned URL query strings before returning/persisting.
+//   - A connector whose manifest declares empty egressDomains fails closed even if binding specifies domains.
+func TestSecurity_AttachmentQueryRedaction_And_EmptyManifestEgressFailClosed(t *testing.T) {
+	ctx := context.Background()
+
+	// 1) Presigned query string redaction on FetchAndStoreAttachment transport failure.
+	testPolicy := netsec.Policy{
+		AllowLoopback: true,
+		DisableProxy:  true,
+		LookupNetIP: func(_ context.Context, _, _ string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+		},
+	}
+	// Open and immediately close a listener so connection is refused with a *url.Error carrying the full URL.
+	closedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	closedPort := strings.TrimPrefix(closedSrv.URL, "http://127.0.0.1:")
+	closedSrv.Close()
+
+	svc := kbconnectors.NewService(kbconnectors.ServiceConfig{NetsecPolicy: &testPolicy})
+	_, _, err := svc.FetchAndStoreAttachment(ctx, "org-1", extsdk.ConnectorAttachmentRef{
+		StreamURL: "http://files.acme.test:" + closedPort + "/doc.pdf?X-Amz-Signature=super_secret_presigned_sig&token=tok_xyz",
+		Filename:  "doc.pdf",
+		MimeType:  "application/pdf",
+	}, []string{"files.acme.test"})
+	if err == nil {
+		t.Fatalf("expected transport error against closed server")
+	}
+	if strings.Contains(err.Error(), "super_secret_presigned_sig") || strings.Contains(err.Error(), "tok_xyz") {
+		t.Fatalf("FetchAndStoreAttachment error leaked presigned URL query params: %v", err)
+	}
+	if !strings.Contains(err.Error(), "[REDACTED]") {
+		t.Fatalf("expected [REDACTED] query placeholder in sanitized error, got: %v", err)
+	}
+
+	// 2) Fail-closed when manifest declares empty egressDomains (binding cannot widen).
+	_, err = svc.ValidateOutboundURL("https://open.feishu.cn/open-apis/drive/v1/files", []string{})
+	if !errors.Is(err, kbconnectors.ErrEgressBlocked) {
+		t.Fatalf("expected ErrEgressBlocked for empty allowlist, got %v", err)
 	}
 }

@@ -150,3 +150,43 @@ func TestFeishuDocsConnector_SyncDelta_ResolveACL_And_HealthProbe(t *testing.T) 
 		t.Fatalf("unexpected feishu resolve_acl output: %+v", aclOut)
 	}
 }
+
+func TestFeishuConnector_RejectsCrossOriginRedirect(t *testing.T) {
+	evilTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("cross-origin redirect target must never be reached")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer evilTarget.Close()
+
+	redirectingAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, evilTarget.URL+"/steal", http.StatusFound)
+	}))
+	defer redirectingAPI.Close()
+
+	conn, err := NewConnector(Config{
+		BaseURL:         redirectingAPI.URL,
+		AllowCustomBase: true,
+	})
+	if err != nil {
+		t.Fatalf("NewConnector: %v", err)
+	}
+	probeArgs, _ := json.Marshal(extsdk.ConnectorHealthProbeInput{
+		BindingID: "b-redir",
+		SpaceSlug: "eng",
+		RootRef:   "7289",
+		Config:    map[string]any{"app_id": "cli_test"},
+		Secrets:   map[string]string{"app_secret": "sec_test"},
+	})
+	invProbe, _ := json.Marshal(extsdk.ToolInvocation{ToolName: extsdk.ToolConnectorHealthProbe, Arguments: probeArgs})
+	rawProbe, rpcErr := conn.Dispatch(context.Background(), wireclient.MethodToolInvoke, invProbe)
+	if rpcErr != nil {
+		t.Fatalf("unexpected rpcErr: %v", rpcErr)
+	}
+	var toolRes extsdk.ToolResult
+	_ = json.Unmarshal(rawProbe, &toolRes)
+	var probeOut extsdk.ConnectorHealthProbeOutput
+	_ = json.Unmarshal(toolRes.Data, &probeOut)
+	if probeOut.OK || !strings.Contains(probeOut.Message, "cross-origin redirect") {
+		t.Fatalf("expected cross-origin redirect rejection, got %+v", probeOut)
+	}
+}
