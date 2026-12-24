@@ -184,7 +184,8 @@ services:
     init: true
     network_mode: "service:fdbase"
     depends_on:
-      - fdbase
+      fdbase:
+        condition: service_healthy
     command:
       - /usr/local/bin/fdbased
       - --agent-supervisor
@@ -314,7 +315,8 @@ services:
     init: true
     network_mode: "service:fdbase-a"
     depends_on:
-      - fdbase-a
+      fdbase-a:
+        condition: service_healthy
     command:
       - /usr/local/bin/fdbased
       - --agent-supervisor
@@ -372,7 +374,8 @@ services:
     init: true
     network_mode: "service:fdbase-b"
     depends_on:
-      - fdbase-b
+      fdbase-b:
+        condition: service_healthy
     command:
       - /usr/local/bin/fdbased
       - --agent-supervisor

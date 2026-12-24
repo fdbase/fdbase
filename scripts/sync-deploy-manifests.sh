@@ -315,7 +315,7 @@ if not supervisor_unit.is_file():
     errors.append("Missing deploy/systemd/fdbase-agent-supervisor.service")
 else:
     sutxt = supervisor_unit.read_text(encoding="utf-8")
-    for tok in ("User=fdbase-agent", "Group=fdbase-agent", "--agent-supervisor"):
+    for tok in ("User=fdbase-agent", "Group=fdbase-agent", "--agent-supervisor", "RuntimeDirectoryPreserve=yes"):
         if tok not in sutxt:
             errors.append(f"deploy/systemd/fdbase-agent-supervisor.service missing required token: {tok!r}")
     if re.search(r"(?m)^\s*EnvironmentFile\s*=", sutxt):

@@ -15,7 +15,7 @@ data:
   FDBASE_AGENT_UID: {{ .Values.config.agentUid | quote }}
   FDBASE_AGENT_GID: {{ .Values.config.agentGid | quote }}
   {{- if .Values.agentSupervisor.enabled }}
-  FDBASE_AGENT_SUPERVISOR_SOCKET: {{ .Values.agentSupervisor.socketPath | default (printf "%s/runtime/supervisor/agent-supervisor.sock" .Values.config.dataDir) | quote }}
+  FDBASE_AGENT_SUPERVISOR_SOCKET: {{ .Values.agentSupervisor.socketPath | default "/run/fdbase-agent/supervisor/agent-supervisor.sock" | quote }}
   {{- end }}
   FDBASE_GATEWAY_ALLOW_PRIVATE_LAN: {{ .Values.config.gatewayAllowPrivateLan | default false | quote }}
   {{- if .Values.config.acpAllowedBins }}

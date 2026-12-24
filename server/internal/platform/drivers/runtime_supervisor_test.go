@@ -213,7 +213,27 @@ func TestSupervisorRuntimeRequireDualUIDAndSecretIsolation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	// 2. Spawn succeeds with RequireDualUID: true when routed through the supervisor.
+	// 2a. Fail-closed when caller EUID == AgentUID with RequireDualUID: true (prevents misconfigured same-UID deployment).
+	sameUIDCfg := DefaultProcessConfig("/bin/sh", []string{"-c", "echo should-not-run"}, t.TempDir())
+	sameUIDCfg.RequireDualUID = true
+	sameUIDCfg.AgentUID = euid
+	sameUIDCfg.AgentGID = egid
+	if _, err := rt.Spawn(ctx, sameUIDCfg); !errors.Is(err, ErrDualUIDViolation) {
+		t.Fatalf("expected ErrDualUIDViolation when caller EUID == AgentUID, got %v", err)
+	}
+
+	// 2b. Fail-closed when AgentUID <= 0 with RequireDualUID: true.
+	zeroRT := NewSupervisorRuntime(sockPath, 0, 0)
+	zeroCfg := DefaultProcessConfig("/bin/sh", []string{"-c", "echo should-not-run"}, t.TempDir())
+	zeroCfg.RequireDualUID = true
+	if _, err := zeroRT.Spawn(ctx, zeroCfg); !errors.Is(err, ErrDualUIDViolation) {
+		t.Fatalf("expected ErrDualUIDViolation when AgentUID<=0, got %v", err)
+	}
+
+	// Simulate distinct control-plane EUID (e.g. UID 10001) delegating to supervisor EUID (e.g. UID 10002).
+	rt.currentEUID = func() int { return euid + 1 }
+
+	// 2c. Spawn succeeds with RequireDualUID: true when control-plane EUID != supervisor AgentUID.
 	cfg := DefaultProcessConfig(
 		"/bin/sh",
 		[]string{"-c", `printf "OK=%s;DB=%s;MK=%s;OAI=%s" "$SAFE_VAR" "$FDBASE_DATABASE_URL" "$FDBASE_MASTER_KEY" "$OPENAI_API_KEY"`},

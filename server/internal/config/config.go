@@ -421,9 +421,21 @@ func (c Config) EffectiveDirectDatabaseURL() string {
 	return strings.TrimSpace(c.DatabaseURL)
 }
 
+// StandardDataDirGroupShared reports whether sub is shared with fdbase-agent (GID 10002).
+func StandardDataDirGroupShared(sub string) bool {
+	switch sub {
+	case "spaces", "sessions", "runtime", "runtime/sessions", "runtime/supervisor", "runtime/tokens", "shared-cache", "skills":
+		return true
+	default:
+		return false
+	}
+}
+
 // EnsureDataDirs prepares the persistent and runtime directory hierarchy under DataDir
 // with least-privilege Dual-UID permissions (0700 control-plane exclusive, 0750 group-scoped,
-// 0770 agent workspace/sessions; zero world-readable sensitive directories).
+// 0770 agent workspace/sessions/supervisor; zero world-readable sensitive directories).
+// For agent-shared directories, it also aligns group ownership to AgentGID when running
+// with supplementary AgentGID (no root/CAP_CHOWN required on fresh PVCs or bind mounts).
 func (c Config) EnsureDataDirs() error {
 	if err := os.MkdirAll(c.DataDir, 0o751); err != nil {
 		return err
@@ -435,7 +447,17 @@ func (c Config) EnsureDataDirs() error {
 			return err
 		}
 		if err := os.Chmod(target, perm); err != nil {
+			// If a pre-existing agent-shared directory is owned by AgentUID (e.g. concurrent
+			// sidecar startup), allow it only if it is a directory with zero world permissions.
+			if os.IsPermission(err) && StandardDataDirGroupShared(sub) {
+				if st, sErr := os.Stat(target); sErr == nil && st.IsDir() && st.Mode().Perm()&0o007 == 0 {
+					continue
+				}
+			}
 			return err
+		}
+		if StandardDataDirGroupShared(sub) && c.AgentGID > 0 {
+			_ = os.Chown(target, -1, c.AgentGID)
 		}
 	}
 	if err := os.MkdirAll(c.EffectiveAppsDir(), 0o750); err != nil {

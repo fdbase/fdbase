@@ -178,6 +178,7 @@ write_files:
       WorkingDirectory=/var/lib/fdbase/runtime
       RuntimeDirectory=fdbase-agent
       RuntimeDirectoryMode=0770
+      RuntimeDirectoryPreserve=yes
       Environment=FDBASE_DATA_DIR=/var/lib/fdbase
       Environment=FDBASE_AGENT_UID=10002
       Environment=FDBASE_AGENT_GID=10002

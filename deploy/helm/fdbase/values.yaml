@@ -136,9 +136,10 @@ securityContext:
       - ALL
 
 # Dedicated UID 10002 agent process supervisor sidecar (zero control-plane secrets)
+# Uses a Pod-local emptyDir socket path so HA replicas sharing an RWX PVC never collide.
 agentSupervisor:
   enabled: true
-  socketPath: "/data/runtime/supervisor/agent-supervisor.sock"
+  socketPath: "/run/fdbase-agent/supervisor/agent-supervisor.sock"
   resources: {}
   securityContext:
     runAsNonRoot: true
