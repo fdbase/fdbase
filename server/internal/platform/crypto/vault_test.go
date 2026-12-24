@@ -292,3 +292,27 @@ func TestVaultMasterKeyRejectsSymlinkAndLoosePerms(t *testing.T) {
 		t.Fatalf("symlink .master.key: expected ErrInsecureMasterKey, got %v", err)
 	}
 }
+
+func TestPutVaultBuf_ZeroesBackingArrayBeforePoolOrDrop(t *testing.T) {
+	// 1. Pooled buffer written via local reslice (len(*bp) == 0, matching Encrypt/Decrypt usage).
+	bp := getVaultBuf(128)
+	raw := (*bp)[:128]
+	copy(raw, bytes.Repeat([]byte{0xAB}, 128))
+	putVaultBuf(bp)
+	for i, b := range raw {
+		if b != 0 {
+			t.Fatalf("pooled vault buffer byte %d was not zeroed: got 0x%02x", i, b)
+		}
+	}
+
+	// 2. Oversized buffer (> maxPooledVaultBufBytes) is also zeroed before being dropped for GC.
+	oversized := make([]byte, maxPooledVaultBufBytes+16)
+	copy(oversized, bytes.Repeat([]byte{0xCD}, len(oversized)))
+	bigBP := &oversized
+	putVaultBuf(bigBP)
+	for i, b := range oversized {
+		if b != 0 {
+			t.Fatalf("oversized vault buffer byte %d was not zeroed: got 0x%02x", i, b)
+		}
+	}
+}

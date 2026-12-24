@@ -86,7 +86,13 @@ func getVaultBuf(minCap int) *[]byte {
 }
 
 func putVaultBuf(bp *[]byte) {
-	if bp == nil || cap(*bp) > maxPooledVaultBufBytes {
+	if bp == nil {
+		return
+	}
+	// Wipe the full backing array up to cap(*bp) (not just len(*bp), which may remain 0
+	// when callers write via a local reslice such as (*bp)[:n]) before pooling or dropping.
+	clear((*bp)[:cap(*bp)])
+	if cap(*bp) > maxPooledVaultBufBytes {
 		return
 	}
 	*bp = (*bp)[:0]

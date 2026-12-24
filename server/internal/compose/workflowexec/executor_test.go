@@ -421,3 +421,198 @@ func TestBuildHardenedExecutor_KernelActionsPG17(t *testing.T) {
 		t.Fatalf("expected waitForAgentPromptOutput to report timedOut=true")
 	}
 }
+
+func TestBuildHardenedExecutor_CrossSpaceAndCrossOrgIDORPG17(t *testing.T) {
+	tk := testkernel.NewTestKernel(t)
+	ctx := context.Background()
+
+	if err := tables.Migrate(ctx, tk.Pool); err != nil {
+		t.Fatalf("tables.Migrate: %v", err)
+	}
+	if err := conversations.Migrate(ctx, tk.Pool); err != nil {
+		t.Fatalf("conversations.Migrate: %v", err)
+	}
+
+	tblStore := tables.NewStoreWithPools(tk.Pool, tk.Pool, tables.WithEventBus(tk.EventBus))
+	convStore := conversations.NewPGStore(tk.Pool)
+	convHub := conversations.NewHub(0)
+	memAdm := platformmem.NewAdmission(platformmem.Config{})
+	convSvc := conversations.NewService(
+		convStore,
+		convHub,
+		memAdm,
+		conversations.RunnerFunc(func(_ context.Context, req conversations.RunRequest, _ func(conversations.RunEvent)) (conversations.RunResult, error) {
+			return conversations.RunResult{ContentMD: "reply: " + req.UserMessage.ContentMD}, nil
+		}),
+	)
+
+	exec := BuildHardenedExecutor(Deps{
+		Tables:        tblStore,
+		Conversations: convSvc,
+		EventBus:      tk.EventBus,
+	})
+
+	spA := tk.CreateSpace(t, "wf-space-a", "Workflow Space A")
+	spB := tk.CreateSpace(t, "wf-space-b", "Workflow Space B")
+
+	// Seed a second organization + space directly to test cross-tenant isolation.
+	var otherOrgID, otherOwnerID, otherSpaceID string
+	if err := tk.Pool.QueryRow(ctx, `
+		INSERT INTO organizations (slug, name, mode, base_currency, default_locale, default_timezone)
+		VALUES ('wf-other-org', 'Other Org', 'enterprise', 'USD', 'en', 'UTC')
+		RETURNING id::text
+	`).Scan(&otherOrgID); err != nil {
+		t.Fatalf("seed other org: %v", err)
+	}
+	if err := tk.Pool.QueryRow(ctx, `
+		INSERT INTO users (org_id, username, email, display_name, role, status)
+		VALUES ($1::uuid, 'wf_other_owner', 'wf_other_owner@test.local', 'Other Owner', 'owner', 'active')
+		RETURNING id::text
+	`, otherOrgID).Scan(&otherOwnerID); err != nil {
+		t.Fatalf("seed other owner: %v", err)
+	}
+	if err := tk.Pool.QueryRow(ctx, `
+		INSERT INTO spaces (org_id, owner_id, kind, slug, name, mount_path, allow_cross_ref)
+		VALUES ($1::uuid, $2::uuid, 'team', 'wf-other-space', 'Other Space', '/tmp/wf-other-space', false)
+		RETURNING id::text
+	`, otherOrgID, otherOwnerID).Scan(&otherSpaceID); err != nil {
+		t.Fatalf("seed other space: %v", err)
+	}
+
+	tblA, err := tblStore.CreateTable(ctx, tables.CreateTableInput{
+		OrgID:     tk.Org.ID,
+		SpaceID:   spA.ID,
+		SpaceSlug: spA.Slug,
+		Slug:      "items-a",
+		Name:      "Items A",
+		Fields:    []tables.AddFieldInput{{FieldKey: "title", Name: "Title", Type: "text"}},
+	})
+	if err != nil {
+		t.Fatalf("CreateTable A: %v", err)
+	}
+	tblB, err := tblStore.CreateTable(ctx, tables.CreateTableInput{
+		OrgID:     tk.Org.ID,
+		SpaceID:   spB.ID,
+		SpaceSlug: spB.Slug,
+		Slug:      "items-b",
+		Name:      "Items B",
+		Fields:    []tables.AddFieldInput{{FieldKey: "title", Name: "Title", Type: "text"}},
+	})
+	if err != nil {
+		t.Fatalf("CreateTable B: %v", err)
+	}
+	tblOtherOrg, err := tblStore.CreateTable(ctx, tables.CreateTableInput{
+		OrgID:     otherOrgID,
+		SpaceID:   otherSpaceID,
+		SpaceSlug: "wf-other-space",
+		Slug:      "items-other",
+		Name:      "Items Other Org",
+		Fields:    []tables.AddFieldInput{{FieldKey: "title", Name: "Title", Type: "text"}},
+	})
+	if err != nil {
+		t.Fatalf("CreateTable OtherOrg: %v", err)
+	}
+
+	convA, err := convSvc.CreateConversation(ctx, conversations.CreateConversationInput{
+		OrgID: tk.Org.ID, SpaceID: spA.ID, SpaceSlug: spA.Slug, Title: "Conv A",
+	})
+	if err != nil {
+		t.Fatalf("CreateConversation A: %v", err)
+	}
+	convB, err := convSvc.CreateConversation(ctx, conversations.CreateConversationInput{
+		OrgID: tk.Org.ID, SpaceID: spB.ID, SpaceSlug: spB.Slug, Title: "Conv B",
+	})
+	if err != nil {
+		t.Fatalf("CreateConversation B: %v", err)
+	}
+	convOtherOrg, err := convSvc.CreateConversation(ctx, conversations.CreateConversationInput{
+		OrgID: otherOrgID, SpaceID: otherSpaceID, SpaceSlug: "wf-other-space", Title: "Conv Other Org",
+	})
+	if err != nil {
+		t.Fatalf("CreateConversation OtherOrg: %v", err)
+	}
+
+	scSpaceA := workflows.StepContext{
+		OrgID:        tk.Org.ID,
+		SpaceID:      spA.ID,
+		SpaceSlug:    spA.Slug,
+		WorkflowID:   "wf-idor-1",
+		WorkflowName: "IDOR Guard Workflow",
+		RunID:        "run-idor-1",
+		StepIndex:    0,
+		StepName:     "Guard Step",
+	}
+
+	// 1. TableUpsert: cross-space table_id must be rejected.
+	crossSpaceTblCfg, _ := json.Marshal(map[string]any{
+		"table_id": tblB.Table.ID,
+		"data":     map[string]any{"title": "Injected Cross-Space"},
+	})
+	if _, err := exec.TableUpsert(ctx, scSpaceA, crossSpaceTblCfg); err == nil {
+		t.Fatalf("expected TableUpsert to reject cross-space table_id %s from space %s", tblB.Table.ID, spA.ID)
+	}
+
+	// 2. TableUpsert: cross-org table_id must be rejected (even when sc.SpaceID is empty).
+	crossOrgTblCfg, _ := json.Marshal(map[string]any{
+		"table_id": tblOtherOrg.Table.ID,
+		"data":     map[string]any{"title": "Injected Cross-Org"},
+	})
+	if _, err := exec.TableUpsert(ctx, scSpaceA, crossOrgTblCfg); err == nil {
+		t.Fatalf("expected TableUpsert to reject cross-org table_id %s", tblOtherOrg.Table.ID)
+	}
+	scOrgOnly := scSpaceA
+	scOrgOnly.SpaceID = ""
+	scOrgOnly.SpaceSlug = ""
+	if _, err := exec.TableUpsert(ctx, scOrgOnly, crossOrgTblCfg); err == nil {
+		t.Fatalf("expected TableUpsert to reject cross-org table_id even when sc.SpaceID is empty")
+	}
+
+	// 3. TableUpsert: same-space table_id succeeds.
+	sameSpaceTblCfg, _ := json.Marshal(map[string]any{
+		"table_id": tblA.Table.ID,
+		"data":     map[string]any{"title": "Legit Same-Space"},
+	})
+	if out, err := exec.TableUpsert(ctx, scSpaceA, sameSpaceTblCfg); err != nil || !strings.Contains(string(out), `"record_id"`) {
+		t.Fatalf("expected same-space TableUpsert to succeed, got out=%s err=%v", out, err)
+	}
+
+	// 4. AgentPrompt: cross-space conversation_id must be rejected.
+	crossSpaceConvCfg, _ := json.Marshal(map[string]any{
+		"conversation_id": convB.ID,
+		"prompt":          "cross-space injection",
+		"wait":            false,
+	})
+	if _, err := exec.AgentPrompt(ctx, scSpaceA, crossSpaceConvCfg); err == nil {
+		t.Fatalf("expected AgentPrompt to reject cross-space conversation_id %s", convB.ID)
+	}
+	msgsB, err := convStore.ListMessages(ctx, convB.ID, 0, 10)
+	if err != nil {
+		t.Fatalf("ListMessages convB: %v", err)
+	}
+	if len(msgsB) != 0 {
+		t.Fatalf("expected 0 messages in cross-space conversation %s after rejected AgentPrompt, got %d", convB.ID, len(msgsB))
+	}
+
+	// 5. AgentPrompt: cross-org conversation_id must be rejected.
+	crossOrgConvCfg, _ := json.Marshal(map[string]any{
+		"conversation_id": convOtherOrg.ID,
+		"prompt":          "cross-org injection",
+		"wait":            false,
+	})
+	if _, err := exec.AgentPrompt(ctx, scSpaceA, crossOrgConvCfg); err == nil {
+		t.Fatalf("expected AgentPrompt to reject cross-org conversation_id %s", convOtherOrg.ID)
+	}
+	if _, err := exec.AgentPrompt(ctx, scOrgOnly, crossOrgConvCfg); err == nil {
+		t.Fatalf("expected AgentPrompt to reject cross-org conversation_id when sc.SpaceID is empty")
+	}
+
+	// 6. AgentPrompt: same-space conversation_id succeeds.
+	sameSpaceConvCfg, _ := json.Marshal(map[string]any{
+		"conversation_id": convA.ID,
+		"prompt":          "legit same-space prompt",
+		"wait":            true,
+	})
+	if out, err := exec.AgentPrompt(ctx, scSpaceA, sameSpaceConvCfg); err != nil || !strings.Contains(string(out), "legit same-space prompt") {
+		t.Fatalf("expected same-space AgentPrompt to succeed, got out=%s err=%v", out, err)
+	}
+}

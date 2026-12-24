@@ -33,6 +33,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/platform/crypto"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	platformmem "github.com/realchendahuang/fdbase/server/internal/platform/memory"
+	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
 	"github.com/realchendahuang/fdbase/server/internal/server"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
@@ -177,6 +178,7 @@ func TestPlatformWorkflowsStudioE2E(t *testing.T) {
 		EventBus:       bus,
 		ArtifactsDir:   dir + "/apps",
 		AllowSelfDBERP: true,
+		MCPNetPolicy:   &netsec.Policy{AllowLoopback: true, DisableProxy: true},
 	})
 	if err != nil {
 		t.Fatalf("devstudio.NewModule: %v", err)

@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -20,6 +20,7 @@ import (
 
 	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
+	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
@@ -139,17 +140,18 @@ type BroadcastResult struct {
 
 // ServiceConfig configures the unified channels.Service dispatcher.
 type ServiceConfig struct {
-	Store           *Store
-	Hub             *bridge.ReverseWSHub
-	WebhookVerifier *bridge.WebhookVerifier
-	EventBus        drivers.EventBus
-	Locker          drivers.Locker
-	InboundSink     InboundSink
-	ApprovalDecider ApprovalDecider
-	PublicBaseURL   string
-	PWASignSecret   string
-	DefaultSpace    string
-	IdempotencyTTL  time.Duration
+	Store             *Store
+	Hub               *bridge.ReverseWSHub
+	WebhookVerifier   *bridge.WebhookVerifier
+	EventBus          drivers.EventBus
+	Locker            drivers.Locker
+	InboundSink       InboundSink
+	ApprovalDecider   ApprovalDecider
+	PublicBaseURL     string
+	PWASignSecret     string
+	DefaultSpace      string
+	IdempotencyTTL    time.Duration
+	OutboundNetPolicy *netsec.Policy
 }
 
 type cardDeliveryRef struct {
@@ -174,6 +176,7 @@ type Service struct {
 	pwaSignSecret   string
 	defaultSpace    string
 	idempotencyTTL  time.Duration
+	outboundPolicy  netsec.Policy
 
 	mu             sync.RWMutex
 	builtins       map[string]*SupervisedDriver
@@ -198,6 +201,11 @@ func NewService(cfg ServiceConfig) *Service {
 	if ttl <= 0 {
 		ttl = defaultIdempotencyTTL
 	}
+	outboundPolicy := defaultChannelOutboundPolicy()
+	if cfg.OutboundNetPolicy != nil {
+		outboundPolicy = *cfg.OutboundNetPolicy
+		outboundPolicy.DisableProxy = true
+	}
 
 	s := &Service{
 		store:           cfg.Store,
@@ -211,6 +219,7 @@ func NewService(cfg ServiceConfig) *Service {
 		pwaSignSecret:   strings.TrimSpace(cfg.PWASignSecret),
 		defaultSpace:    strings.TrimSpace(cfg.DefaultSpace),
 		idempotencyTTL:  ttl,
+		outboundPolicy:  outboundPolicy,
 		builtins:        make(map[string]*SupervisedDriver),
 		defaultThreads:  make(map[string]string),
 		seenDeliveries:  make(map[string]time.Time),
@@ -220,6 +229,26 @@ func NewService(cfg ServiceConfig) *Service {
 
 	s.hub.SetInboundHandler(s.handleReverseWSInbound)
 	return s
+}
+
+func defaultChannelOutboundPolicy() netsec.Policy {
+	allowPrivate := strings.EqualFold(strings.TrimSpace(os.Getenv("FDBASE_ALLOW_PRIVATE_WEBHOOKS")), "true")
+	return netsec.Policy{
+		AllowPrivateLAN: allowPrivate,
+		AllowLoopback:   allowPrivate,
+		DisableProxy:    true,
+	}
+}
+
+func (s *Service) currentOutboundPolicy() netsec.Policy {
+	if s == nil {
+		return defaultChannelOutboundPolicy()
+	}
+	s.mu.RLock()
+	p := s.outboundPolicy
+	s.mu.RUnlock()
+	p.DisableProxy = true
+	return p
 }
 
 // Store returns the underlying PG17 im_channels Store.
@@ -978,6 +1007,10 @@ func (s *Service) SendCardToChannel(ctx context.Context, orgID, channelSlug, thr
 			"card":       card,
 			"rendered":   rendered,
 		})
+		policy := s.currentOutboundPolicy()
+		if _, vErr := policy.ValidateURL(endpoint); vErr != nil {
+			return BroadcastResult{Slug: ch.Slug, Transport: TransportWebhook, Tier: rendered.Tier, OK: false, Error: vErr.Error()}, nil
+		}
 		req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
 		if reqErr != nil {
 			return BroadcastResult{Slug: ch.Slug, Transport: TransportWebhook, Tier: rendered.Tier, OK: false, Error: reqErr.Error()}, nil
@@ -990,7 +1023,7 @@ func (s *Service) SendCardToChannel(ctx context.Context, orgID, channelSlug, thr
 			req.Header.Set(bridge.HeaderSignature, sig)
 			req.Header.Set(bridge.HeaderDeliveryID, uuid.NewString())
 		}
-		httpClient := &http.Client{Timeout: 10 * time.Second}
+		httpClient := netsec.NewSafeHTTPClient(policy, 10*time.Second)
 		resp, doErr := httpClient.Do(req)
 		if doErr != nil {
 			return BroadcastResult{Slug: ch.Slug, Transport: TransportWebhook, Tier: rendered.Tier, OK: false, Error: doErr.Error()}, nil
@@ -1021,7 +1054,7 @@ func (s *Service) SendCardToChannel(ctx context.Context, orgID, channelSlug, thr
 			if len(sec.CredentialsRaw) > 0 {
 				_ = json.Unmarshal(sec.CredentialsRaw, &cfg)
 			}
-			drv, drvErr := NewFeishuLarkWSDriver(cfg, NewFeishuAPITransport(cfg, nil))
+			drv, drvErr := NewFeishuLarkWSDriver(cfg, newFeishuAPITransportWithPolicy(cfg, s.currentOutboundPolicy()))
 			if drvErr != nil {
 				return BroadcastResult{Slug: ch.Slug, Transport: TransportBuiltin, OK: false, Error: drvErr.Error()}, nil
 			}
@@ -1047,7 +1080,7 @@ func (s *Service) SendCardToChannel(ctx context.Context, orgID, channelSlug, thr
 					cfg.Secret = strings.TrimSpace(v)
 				}
 			}
-			drv, drvErr := NewWeComOpenWSDriver(cfg, s.locker, NewHTTPWeComTransport(cfg, nil))
+			drv, drvErr := NewWeComOpenWSDriver(cfg, s.locker, newHTTPWeComTransportWithPolicy(cfg, s.currentOutboundPolicy()))
 			if drvErr != nil {
 				return BroadcastResult{Slug: ch.Slug, Transport: TransportBuiltin, OK: false, Error: drvErr.Error()}, nil
 			}
@@ -1438,21 +1471,22 @@ func (s *Service) TestChannel(ctx context.Context, orgID, id string) (ChannelTes
 
 	case TransportWebhook:
 		urlValid := true
-		if strings.TrimSpace(ch.PluginEndpointURL) != "" {
-			parsed, parseErr := url.Parse(strings.TrimSpace(ch.PluginEndpointURL))
-			if parseErr != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || strings.TrimSpace(parsed.Host) == "" {
+		urlDetail := "Endpoint URL syntax & SSRF policy valid"
+		if endpoint := strings.TrimSpace(ch.PluginEndpointURL); endpoint != "" {
+			if _, vErr := s.currentOutboundPolicy().ValidateURL(endpoint); vErr != nil {
 				urlValid = false
+				urlDetail = vErr.Error()
 			}
 		}
 		res.Checks = append(res.Checks, ChannelDiagnosticCheck{
 			Key:    "endpoint_url",
 			OK:     urlValid,
-			Detail: map[bool]string{true: "Endpoint URL syntax valid", false: "Invalid plugin_endpoint_url (must be http/https)"}[urlValid],
+			Detail: urlDetail,
 		})
 		if !urlValid {
 			res.OK = false
 			res.Status = "invalid_config"
-			res.Detail = "Invalid plugin_endpoint_url (must be valid http/https URL)"
+			res.Detail = urlDetail
 			return recordAndReturn(res)
 		}
 		res.Checks = append(res.Checks, ChannelDiagnosticCheck{

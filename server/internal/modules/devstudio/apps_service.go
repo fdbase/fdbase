@@ -24,6 +24,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/platform/compute"
 	"github.com/realchendahuang/fdbase/server/internal/platform/crypto"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
+	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
 	"github.com/realchendahuang/fdbase/server/internal/platform/webhooks"
 )
 
@@ -37,6 +38,7 @@ type ServiceConfig struct {
 	LogHub               *LogHub
 	AllowSelfDBERP       bool
 	AllowPrivateWebhooks bool
+	MCPNetPolicy         *netsec.Policy
 	Compute              *compute.Service
 }
 
@@ -51,6 +53,7 @@ type Service struct {
 	artifactsDir   string
 	logHub         *LogHub
 	allowSelfDBERP bool
+	mcpNetPolicy   netsec.Policy
 	webhooks       *webhooks.Service
 	compute        *compute.Service
 	deployMu       sync.Mutex
@@ -85,6 +88,15 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 			EventBus: cfg.EventBus,
 		})
 	}
+	mcpPolicy := netsec.Policy{
+		AllowPrivateLAN: allowPrivateWebhooks,
+		AllowLoopback:   allowPrivateWebhooks,
+		DisableProxy:    true,
+	}
+	if cfg.MCPNetPolicy != nil {
+		mcpPolicy = *cfg.MCPNetPolicy
+		mcpPolicy.DisableProxy = true
+	}
 	return &Service{
 		pool:           cfg.Pool,
 		directPool:     direct,
@@ -93,9 +105,32 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 		artifactsDir:   artifactsDir,
 		logHub:         logHub,
 		allowSelfDBERP: cfg.AllowSelfDBERP,
+		mcpNetPolicy:   mcpPolicy,
 		webhooks:       whSvc,
 		compute:        computeSvc,
 	}, nil
+}
+
+// SetMCPNetPolicy updates the SSRF network policy enforced for external MCP HTTP probes/calls.
+func (s *Service) SetMCPNetPolicy(p netsec.Policy) {
+	if s == nil {
+		return
+	}
+	p.DisableProxy = true
+	s.deployMu.Lock()
+	s.mcpNetPolicy = p
+	s.deployMu.Unlock()
+}
+
+func (s *Service) currentMCPNetPolicy() netsec.Policy {
+	if s == nil {
+		return netsec.Policy{DisableProxy: true}
+	}
+	s.deployMu.Lock()
+	p := s.mcpNetPolicy
+	s.deployMu.Unlock()
+	p.DisableProxy = true
+	return p
 }
 
 // ArtifactsDir returns the configured root directory for L2 immutable static microapp artifacts.

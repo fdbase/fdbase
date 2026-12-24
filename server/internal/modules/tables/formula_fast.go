@@ -1330,14 +1330,7 @@ func (e *FormulaEngine) evalFastFunc(fnID fastFuncID, params []any) (any, error)
 		}
 		return isCellValueEmpty(params[0]), nil
 	case fastFnCONCAT:
-		var sb strings.Builder
-		for _, p := range params {
-			if p == nil {
-				continue
-			}
-			sb.WriteString(toStringVal(p))
-		}
-		return sb.String(), nil
+		return boundedConcat(params)
 	case fastFnLEN:
 		if len(params) != 1 {
 			return nil, fmt.Errorf("LEN expects 1 argument")
@@ -1402,7 +1395,7 @@ func (e *FormulaEngine) evalFastFunc(fnID fastFuncID, params []any) (any, error)
 		if len(params) != 3 {
 			return nil, fmt.Errorf("REPLACE expects 3 arguments (str, old, new)")
 		}
-		return strings.ReplaceAll(toStringVal(params[0]), toStringVal(params[1]), toStringVal(params[2])), nil
+		return boundedReplaceAll(toStringVal(params[0]), toStringVal(params[1]), toStringVal(params[2]))
 	case fastFnLEFT:
 		if len(params) != 2 {
 			return nil, fmt.Errorf("LEFT expects 2 arguments (str, n)")

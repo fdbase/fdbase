@@ -339,7 +339,45 @@ func (s *Store) ListTables(ctx context.Context, filter ListTablesFilter) ([]Tabl
 		b.WriteString(` AND sp.slug = `)
 		b.WriteArg(v)
 	}
-	b.WriteString(` ORDER BY t.created_at ASC `)
+	if filter.RestrictSpaceAccess || len(filter.AllowedSpaceIDs) > 0 {
+		allowed := make([]string, 0, len(filter.AllowedSpaceIDs))
+		seenSpace := make(map[string]struct{}, len(filter.AllowedSpaceIDs))
+		for _, rawID := range filter.AllowedSpaceIDs {
+			spID := strings.TrimSpace(rawID)
+			if spID == "" {
+				continue
+			}
+			if _, err := uuid.Parse(spID); err != nil {
+				return nil, fmt.Errorf("%w: invalid allowed_space_id %q", ErrInvalid, spID)
+			}
+			if _, dup := seenSpace[spID]; dup {
+				continue
+			}
+			seenSpace[spID] = struct{}{}
+			allowed = append(allowed, spID)
+		}
+		if len(allowed) == 0 {
+			return []Table{}, nil
+		}
+		b.WriteString(` AND t.space_id = ANY(`)
+		b.WriteArg(allowed)
+		b.WriteString(`::uuid[]) `)
+	}
+	limit := filter.Limit
+	if limit <= 0 {
+		limit = DefaultListTablesLimit
+	}
+	if limit > MaxListTablesLimit {
+		limit = MaxListTablesLimit
+	}
+	offset := filter.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	b.WriteString(` ORDER BY t.created_at ASC LIMIT `)
+	b.WriteArg(limit)
+	b.WriteString(` OFFSET `)
+	b.WriteArg(offset)
 
 	q, args := b.Build()
 	rows, err := s.pooled.Query(ctx, q, args...)

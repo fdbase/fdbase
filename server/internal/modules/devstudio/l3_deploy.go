@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
 )
 
 const (
@@ -618,16 +620,28 @@ func buildL3ProbeTarget(stagingURL, upstreamURL, healthPath string) string {
 	return strings.TrimRight(base, "/") + healthPath
 }
 
+func defaultL3ProbePolicy() netsec.Policy {
+	return netsec.Policy{
+		AllowLoopback:   true,
+		AllowPrivateLAN: true,
+		DisableProxy:    true,
+	}
+}
+
 func executeL3HealthProbe(ctx context.Context, customProbe HealthProbeFunc, probeTarget string) error {
 	if customProbe != nil {
 		return customProbe(ctx, probeTarget)
 	}
 	if strings.HasPrefix(probeTarget, "http://") || strings.HasPrefix(probeTarget, "https://") {
+		policy := defaultL3ProbePolicy()
+		if _, err := policy.ValidateURL(probeTarget); err != nil {
+			return fmt.Errorf("http probe %s blocked: %w", probeTarget, err)
+		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, probeTarget, nil)
 		if err != nil {
 			return fmt.Errorf("construct health probe request: %w", err)
 		}
-		client := &http.Client{Timeout: defaultL3ProbeTimeout}
+		client := netsec.NewSafeHTTPClient(policy, defaultL3ProbeTimeout)
 		resp, err := client.Do(req)
 		if err != nil {
 			return fmt.Errorf("http probe %s failed: %w", probeTarget, err)
@@ -694,6 +708,12 @@ func (s *Service) ProbeL3Health(ctx context.Context, orgID, appID, stagingURL, h
 		return res, nil
 	}
 	start := time.Now()
+	policy := defaultL3ProbePolicy()
+	if _, err := policy.ValidateURL(target); err != nil {
+		res.Error = err.Error()
+		res.LatencyMS = time.Since(start).Milliseconds()
+		return res, nil
+	}
 	probeCtx, cancel := context.WithTimeout(ctx, defaultL3ProbeTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, target, nil)
@@ -702,7 +722,7 @@ func (s *Service) ProbeL3Health(ctx context.Context, orgID, appID, stagingURL, h
 		res.LatencyMS = time.Since(start).Milliseconds()
 		return res, nil
 	}
-	client := &http.Client{Timeout: defaultL3ProbeTimeout}
+	client := netsec.NewSafeHTTPClient(policy, defaultL3ProbeTimeout)
 	resp, err := client.Do(req)
 	res.LatencyMS = time.Since(start).Milliseconds()
 	if err != nil {
