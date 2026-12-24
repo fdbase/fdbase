@@ -21,8 +21,8 @@
 FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS web-builder
 WORKDIR /app/web
 RUN corepack enable && corepack prepare pnpm@12.21.0 --activate
-COPY web/package.json web/pnpm-lock.yaml* web/pnpm-workspace.yaml* ./
-RUN pnpm install --frozen-lockfile || pnpm install
+COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml* ./
+RUN pnpm install --frozen-lockfile
 COPY web/ ./
 RUN pnpm build
 
@@ -50,12 +50,12 @@ RUN set -eu; \
     TARGET_ARCH="${TARGETARCH:-$(go env GOARCH)}"; \
     mkdir -p /out; \
     cd /app/server; \
-    CGO_ENABLED=0 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" go build -ldflags="${SLIM_LDFLAGS}" -o /out/fdbased-slim ./cmd/fdbased; \
-    CGO_ENABLED=0 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" go build -ldflags="${FULL_LDFLAGS}" -o /out/fdbased-full ./cmd/fdbased; \
-    CGO_ENABLED=0 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" go build -ldflags="${BASE_LDFLAGS}" -o /out/fdbase ./cmd/fdbase; \
-    CGO_ENABLED=0 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" go build -ldflags="${BASE_LDFLAGS}" -o /out/fdbase-conformance ./cmd/fdbase-conformance; \
+    CGO_ENABLED=0 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" go build -trimpath -buildvcs=false -ldflags="${SLIM_LDFLAGS}" -o /out/fdbased-slim ./cmd/fdbased; \
+    CGO_ENABLED=0 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" go build -trimpath -buildvcs=false -ldflags="${FULL_LDFLAGS}" -o /out/fdbased-full ./cmd/fdbased; \
+    CGO_ENABLED=0 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" go build -trimpath -buildvcs=false -ldflags="${BASE_LDFLAGS}" -o /out/fdbase ./cmd/fdbase; \
+    CGO_ENABLED=0 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" go build -trimpath -buildvcs=false -ldflags="${BASE_LDFLAGS}" -o /out/fdbase-conformance ./cmd/fdbase-conformance; \
     cd /app/plugins; \
-    CGO_ENABLED=0 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" go build -ldflags="${PLUGIN_LDFLAGS}" -o /out/fdbase-channel-plugin ./cmd/fdbase-channel-plugin; \
+    CGO_ENABLED=0 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" go build -trimpath -buildvcs=false -ldflags="${PLUGIN_LDFLAGS}" -o /out/fdbase-channel-plugin ./cmd/fdbase-channel-plugin; \
     chmod 0755 /out/fdbased-slim /out/fdbased-full /out/fdbase /out/fdbase-channel-plugin /out/fdbase-conformance
 
 # 3a. Lightweight runtime image (debian:bookworm-slim, no Node 22 / pi harness)
@@ -66,7 +66,7 @@ ARG FDBASE_AGENT_UID=10002
 ARG FDBASE_AGENT_GID=10002
 
 LABEL org.opencontainers.image.title="FDBase (Slim)" \
-      org.opencontainers.image.source="https://github.com/realchendahuang/fdbase" \
+      org.opencontainers.image.source="https://github.com/fdbase/fdbase" \
       org.opencontainers.image.licenses="Apache-2.0"
 
 # Install runtime deps + genuine PostgreSQL 17 client tools via official PGDG repo
@@ -144,7 +144,7 @@ ARG FDBASE_AGENT_UID=10002
 ARG FDBASE_AGENT_GID=10002
 
 LABEL org.opencontainers.image.title="FDBase" \
-      org.opencontainers.image.source="https://github.com/realchendahuang/fdbase" \
+      org.opencontainers.image.source="https://github.com/fdbase/fdbase" \
       org.opencontainers.image.licenses="Apache-2.0"
 
 # Install runtime deps + genuine PostgreSQL 17 client tools via official PGDG repo

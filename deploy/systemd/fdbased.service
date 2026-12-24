@@ -1,6 +1,6 @@
 [Unit]
 Description=FDBase Control Plane Daemon (FDBase Reference Implementation)
-Documentation=https://github.com/realchendahuang/fdbase/tree/main/docs
+Documentation=https://github.com/fdbase/fdbase/tree/main/docs
 After=network-online.target postgresql.service fdbase-agent-supervisor.service
 Wants=network-online.target fdbase-agent-supervisor.service
 

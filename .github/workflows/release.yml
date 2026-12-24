@@ -49,6 +49,7 @@ jobs:
       publish: ${{ steps.ver.outputs.publish }}
       commit: ${{ steps.ver.outputs.commit }}
       build_time: ${{ steps.ver.outputs.build_time }}
+      owner: ${{ steps.ver.outputs.owner }}
     steps:
       - uses: actions/checkout@v4
 
@@ -102,6 +103,7 @@ jobs:
           fi
 
           BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          OWNER="$(printf '%s' "${GITHUB_REPOSITORY_OWNER:-fdbase}" | tr '[:upper:]' '[:lower:]')"
 
           echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
           echo "tag=v${VERSION}" >> "${GITHUB_OUTPUT}"
@@ -110,7 +112,8 @@ jobs:
           echo "publish=${PUBLISH}" >> "${GITHUB_OUTPUT}"
           echo "commit=${GIT_SHA}" >> "${GITHUB_OUTPUT}"
           echo "build_time=${BUILD_TIME}" >> "${GITHUB_OUTPUT}"
-          echo "Resolved release: version=${VERSION} tag=v${VERSION} channel=${CHANNEL} prerelease=${IS_PRE} publish=${PUBLISH} commit=${GIT_SHA} build_time=${BUILD_TIME}"
+          echo "owner=${OWNER}" >> "${GITHUB_OUTPUT}"
+          echo "Resolved release: owner=${OWNER} version=${VERSION} tag=v${VERSION} channel=${CHANNEL} prerelease=${IS_PRE} publish=${PUBLISH} commit=${GIT_SHA} build_time=${BUILD_TIME}"
 
   gate:
     name: Deploy Manifest & Version Sync Gate
@@ -134,7 +137,7 @@ jobs:
       full_digest: ${{ steps.build-full.outputs.digest }}
       slim_digest: ${{ steps.build-slim.outputs.digest }}
     env:
-      IMAGE_NAME: ghcr.io/realchendahuang/fdbase
+      IMAGE_NAME: ghcr.io/${{ needs.prepare.outputs.owner }}/fdbase
     steps:
       - uses: actions/checkout@v4
 
@@ -197,7 +200,7 @@ jobs:
             org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
             org.opencontainers.image.revision=${{ needs.prepare.outputs.commit }}
             org.opencontainers.image.created=${{ needs.prepare.outputs.build_time }}
-            org.opencontainers.image.source=https://github.com/realchendahuang/fdbase
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.licenses=Apache-2.0
           cache-from: type=gha,scope=fdbase-full
           cache-to: type=gha,mode=max,scope=fdbase-full
@@ -223,7 +226,7 @@ jobs:
             org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
             org.opencontainers.image.revision=${{ needs.prepare.outputs.commit }}
             org.opencontainers.image.created=${{ needs.prepare.outputs.build_time }}
-            org.opencontainers.image.source=https://github.com/realchendahuang/fdbase
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.licenses=Apache-2.0
           cache-from: type=gha,scope=fdbase-slim
           cache-to: type=gha,mode=max,scope=fdbase-slim
@@ -296,11 +299,12 @@ jobs:
         if: ${{ needs.prepare.outputs.publish == 'true' }}
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
+          HELM_OWNER: ${{ needs.prepare.outputs.owner }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           echo "${GHCR_TOKEN}" | helm registry login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
-          PUSH_OUT="$(helm push "dist/helm/fdbase-${VERSION}.tgz" oci://ghcr.io/realchendahuang/charts 2>&1)"
+          PUSH_OUT="$(helm push "dist/helm/fdbase-${VERSION}.tgz" "oci://ghcr.io/${HELM_OWNER}/charts" 2>&1)"
           echo "${PUSH_OUT}"
           DIGEST="$(printf '%s\n' "${PUSH_OUT}" | sed -n 's/^Digest:[[:space:]]*//p' | tr -d '[:space:]')"
           if [[ -z "${DIGEST}" ]]; then
@@ -308,13 +312,13 @@ jobs:
             exit 1
           fi
           echo "digest=${DIGEST}" >> "${GITHUB_OUTPUT}"
-          cosign sign --yes "ghcr.io/realchendahuang/charts/fdbase@${DIGEST}"
+          cosign sign --yes "ghcr.io/${HELM_OWNER}/charts/fdbase@${DIGEST}"
 
       - name: Attest SLSA build provenance for OCI Helm chart
         if: ${{ needs.prepare.outputs.publish == 'true' }}
         uses: actions/attest-build-provenance@v2
         with:
-          subject-name: ghcr.io/realchendahuang/charts/fdbase
+          subject-name: ghcr.io/${{ needs.prepare.outputs.owner }}/charts/fdbase
           subject-digest: ${{ steps.push-helm.outputs.digest }}
           push-to-registry: true
 
@@ -351,7 +355,7 @@ jobs:
       - name: Build Web OS static bundle (web/dist)
         working-directory: web
         run: |
-          pnpm install --frozen-lockfile || pnpm install
+          pnpm install --frozen-lockfile
           pnpm build
 
       - name: Cross-compile static Linux tarballs, .fdbpkg offline bundles & SHA256SUMS
@@ -372,16 +376,16 @@ jobs:
             echo "==> Building linux/${ARCH} bundle (v${VERSION}, commit=${COMMIT})..."
             (
               cd server
-              CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -ldflags="${GO_LDFLAGS}" -o "${STAGE_DIR}/fdbased" ./cmd/fdbased
-              CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -ldflags="${GO_LDFLAGS}" -o "${STAGE_DIR}/fdbase" ./cmd/fdbase
-              CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -ldflags="${GO_LDFLAGS}" -o "${STAGE_DIR}/fdbase-conformance" ./cmd/fdbase-conformance
+              CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -trimpath -buildvcs=false -ldflags="${GO_LDFLAGS}" -o "${STAGE_DIR}/fdbased" ./cmd/fdbased
+              CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -trimpath -buildvcs=false -ldflags="${GO_LDFLAGS}" -o "${STAGE_DIR}/fdbase" ./cmd/fdbase
+              CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -trimpath -buildvcs=false -ldflags="${GO_LDFLAGS}" -o "${STAGE_DIR}/fdbase-conformance" ./cmd/fdbase-conformance
               if [[ -d cmd/fdbase-updater ]]; then
-                CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -ldflags="${GO_LDFLAGS}" -o "${STAGE_DIR}/fdbase-updater" ./cmd/fdbase-updater
+                CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -trimpath -buildvcs=false -ldflags="${GO_LDFLAGS}" -o "${STAGE_DIR}/fdbase-updater" ./cmd/fdbase-updater
               fi
             )
             (
               cd plugins
-              CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -ldflags="${PLUGIN_LDFLAGS}" -o "${STAGE_DIR}/fdbase-channel-plugin" ./cmd/fdbase-channel-plugin
+              CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -trimpath -buildvcs=false -ldflags="${PLUGIN_LDFLAGS}" -o "${STAGE_DIR}/fdbase-channel-plugin" ./cmd/fdbase-channel-plugin
             )
             chmod 0755 \
               "${STAGE_DIR}/fdbased" \
@@ -445,8 +449,9 @@ jobs:
             cat SHA256SUMS
           )
 
-      - name: Sign SHA256SUMS with Ed25519 release key (when secret configured)
+      - name: Sign SHA256SUMS with Ed25519 release key (fail-closed when publishing)
         env:
+          PUBLISH: ${{ needs.prepare.outputs.publish }}
           FDBASE_RELEASE_ED25519_KEY: ${{ secrets.FDBASE_RELEASE_ED25519_KEY }}
           FDBASE_RELEASE_KEY_ID: ${{ vars.FDBASE_RELEASE_KEY_ID || 'fdbase-rel-2026-q1' }}
           FDBASE_RELEASE_KEY_CERT: ${{ vars.FDBASE_RELEASE_KEY_CERT || '' }}
@@ -460,8 +465,11 @@ jobs:
             node scripts/build-release-manifest.mjs verify-file \
               --file dist/release/SHA256SUMS \
               --sig dist/release/SHA256SUMS.sig
+          elif [[ "${PUBLISH}" == "true" ]]; then
+            echo "ERROR: FDBASE_RELEASE_ED25519_KEY secret is required when publish_release=true (fail-closed)." >&2
+            exit 1
           else
-            echo "::notice::FDBASE_RELEASE_ED25519_KEY secret not configured; skipping SHA256SUMS.sig Ed25519 signing."
+            echo "::notice::Dry-run (publish=false) without FDBASE_RELEASE_ED25519_KEY; skipping SHA256SUMS.sig Ed25519 signing."
           fi
 
       - name: Attest SLSA build provenance for Linux tarballs & .fdbpkg bundles
@@ -507,6 +515,9 @@ jobs:
     name: Generate, Sign & Atomically Publish Release Manifest
     needs: [prepare, docker, helm-chart, release-binaries]
     runs-on: ubuntu-latest
+    concurrency:
+      group: release-manifest-control-plane
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
 
@@ -520,26 +531,55 @@ jobs:
           name: fdbase-release-${{ needs.prepare.outputs.version }}
           path: dist/release
 
-      - name: Fetch existing release manifest (for monotonic seq & history)
+      - name: Fetch & Ed25519-verify existing release manifest (anti-re-sign oracle)
         run: |
           set -euo pipefail
           mkdir -p dist/prev
-          if curl -fsSL -H "Accept: application/json" "https://fdbase.com/releases/manifest.json" -o dist/prev/manifest.json 2>/dev/null; then
-            if python3 -c 'import json; d=json.load(open("dist/prev/manifest.json")); assert d.get("schema_version")==1' 2>/dev/null; then
-              echo "Fetched existing manifest from fdbase.com/releases/manifest.json"
-              exit 0
+
+          URLS=(
+            "https://fdbase.com/releases/manifest.json"
+            "https://github.com/${GITHUB_REPOSITORY}/releases/download/release-manifest/manifest.json"
+          )
+
+          NOT_FOUND_COUNT=0
+          for url in "${URLS[@]}"; do
+            rm -f dist/prev/manifest.json dist/prev/manifest.json.sig
+            http_code="$(curl -sSL -H "Accept: application/json" -w '%{http_code}' -o dist/prev/manifest.json "${url}" || echo "000")"
+            if [[ "${http_code}" == "404" ]]; then
+              rm -f dist/prev/manifest.json
+              NOT_FOUND_COUNT=$((NOT_FOUND_COUNT + 1))
+              echo "No prior manifest at ${url} (HTTP 404); checking next mirror..."
+              continue
             fi
-          fi
-          rm -f dist/prev/manifest.json
-          if curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/releases/download/release-manifest/manifest.json" -o dist/prev/manifest.json 2>/dev/null; then
-            echo "Fetched existing manifest from GitHub release-manifest tag"
+            if [[ "${http_code}" != "200" ]]; then
+              rm -f dist/prev/manifest.json
+              echo "::warning::Mirror ${url} returned HTTP ${http_code}; checking next mirror..."
+              continue
+            fi
+
+            # Fail-closed: whenever manifest.json exists, manifest.json.sig MUST also exist and pass Root->KeyCert->Release verification.
+            if ! curl -fsSL -H "Accept: application/json" "${url}.sig" -o dist/prev/manifest.json.sig; then
+              echo "ERROR: fetched ${url} (HTTP 200) but ${url}.sig was missing/unreachable (fail-closed against unsigned/tampered manifest)." >&2
+              exit 1
+            fi
+            node scripts/build-release-manifest.mjs verify \
+              --manifest dist/prev/manifest.json \
+              --sig dist/prev/manifest.json.sig
+            echo "Verified existing Ed25519-signed manifest from ${url}"
+            exit 0
+          done
+
+          if (( NOT_FOUND_COUNT == ${#URLS[@]} )); then
+            echo "No prior manifest exists on any mirror (all HTTP 404); initializing bootstrap fresh seq=1 manifest."
             exit 0
           fi
-          rm -f dist/prev/manifest.json
-          echo "No prior manifest found; initializing fresh seq=1 manifest."
+
+          echo "ERROR: could not fetch or verify existing manifest from any mirror (failing closed to protect monotonic seq & history)." >&2
+          exit 1
 
       - name: Build, sign & verify manifest.json + Atom feeds
         env:
+          PUBLISH: ${{ needs.prepare.outputs.publish }}
           VERSION: ${{ needs.prepare.outputs.version }}
           CHANNEL: ${{ needs.prepare.outputs.channel }}
           FULL_DIGEST: ${{ needs.docker.outputs.full_digest }}
@@ -551,6 +591,11 @@ jobs:
           FDBASE_RELEASE_KEY_CERT: ${{ vars.FDBASE_RELEASE_KEY_CERT || '' }}
         run: |
           set -euo pipefail
+          if [[ "${PUBLISH}" == "true" && -z "${FDBASE_RELEASE_ED25519_KEY}" ]]; then
+            echo "ERROR: FDBASE_RELEASE_ED25519_KEY secret is required when publish_release=true (fail-closed)." >&2
+            exit 1
+          fi
+
           EXTRA_ARGS=()
           if [[ -f dist/prev/manifest.json ]]; then
             EXTRA_ARGS+=(--existing dist/prev/manifest.json)
@@ -566,11 +611,15 @@ jobs:
             --key-id "${FDBASE_RELEASE_KEY_ID}" \
             --out-dir dist/manifest
 
-          VERIFY_ARGS=(--manifest dist/manifest/manifest.json --sig dist/manifest/manifest.json.sig)
-          if [[ -n "${FDBASE_RELEASE_ED25519_PUB}" ]]; then
-            VERIFY_ARGS+=(--public-key "${FDBASE_RELEASE_ED25519_PUB}")
+          if [[ "${PUBLISH}" == "true" || -n "${FDBASE_RELEASE_ED25519_KEY}" ]]; then
+            VERIFY_ARGS=(--manifest dist/manifest/manifest.json --sig dist/manifest/manifest.json.sig)
+            if [[ -n "${FDBASE_RELEASE_ED25519_PUB}" ]]; then
+              VERIFY_ARGS+=(--public-key "${FDBASE_RELEASE_ED25519_PUB}")
+            fi
+            node scripts/build-release-manifest.mjs verify "${VERIFY_ARGS[@]}"
+          else
+            echo "::notice::Dry-run (publish=false) without FDBASE_RELEASE_ED25519_KEY; skipping manifest.json.sig verification."
           fi
-          node scripts/build-release-manifest.mjs verify "${VERIFY_ARGS[@]}"
 
       - name: Upload manifest & Atom feeds as workflow artifact
         uses: actions/upload-artifact@v4
@@ -709,6 +758,7 @@ jobs:
 
       - name: Verify Cosign keyless signatures on GHCR images & OCI Helm chart
         env:
+          OWNER: ${{ needs.prepare.outputs.owner }}
           FULL_DIGEST: ${{ needs.docker.outputs.full_digest }}
           SLIM_DIGEST: ${{ needs.docker.outputs.slim_digest }}
           HELM_DIGEST: ${{ needs.helm-chart.outputs.helm_digest }}
@@ -716,9 +766,9 @@ jobs:
         run: |
           set -euo pipefail
           for ref in \
-            "ghcr.io/realchendahuang/fdbase@${FULL_DIGEST}" \
-            "ghcr.io/realchendahuang/fdbase@${SLIM_DIGEST}" \
-            "ghcr.io/realchendahuang/charts/fdbase@${HELM_DIGEST}"; do
+            "ghcr.io/${OWNER}/fdbase@${FULL_DIGEST}" \
+            "ghcr.io/${OWNER}/fdbase@${SLIM_DIGEST}" \
+            "ghcr.io/${OWNER}/charts/fdbase@${HELM_DIGEST}"; do
             echo "==> cosign verify ${ref}"
             cosign verify \
               --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
@@ -728,12 +778,13 @@ jobs:
 
       - name: Smoke-test GHCR Full & Slim containers (binary versions & --init-dirs)
         env:
+          OWNER: ${{ needs.prepare.outputs.owner }}
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
           for img in \
-            "ghcr.io/realchendahuang/fdbase:${VERSION}" \
-            "ghcr.io/realchendahuang/fdbase:${VERSION}-slim"; do
+            "ghcr.io/${OWNER}/fdbase:${VERSION}" \
+            "ghcr.io/${OWNER}/fdbase:${VERSION}-slim"; do
             echo "==> Smoke testing ${img}"
             docker pull "${img}"
             PLUGIN_VER="$(docker run --rm --entrypoint /usr/local/bin/fdbase-channel-plugin "${img}" --version)"
