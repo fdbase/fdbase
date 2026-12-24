@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"container/list"
 	"context"
 	"errors"
 	"fmt"
@@ -94,8 +95,8 @@ type Scope struct {
 
 	mu        sync.Mutex
 	parent    *Scope
-	children  map[*Scope]struct{}
-	childOrd  []*Scope
+	children  map[*Scope]*list.Element
+	childOrd  *list.List
 	disposers []func(context.Context) error
 	disposed  bool
 	errs      []error
@@ -118,7 +119,8 @@ func newScope(parentCtx context.Context, parent *Scope, name, pluginSlug string,
 		kernel:     kernel,
 		container:  c,
 		parent:     parent,
-		children:   make(map[*Scope]struct{}),
+		children:   make(map[*Scope]*list.Element),
+		childOrd:   list.New(),
 	}
 }
 
@@ -139,6 +141,16 @@ func (s *Scope) Kernel() KernelFacade { return s.kernel }
 
 // Container returns the owning Cordis Container.
 func (s *Scope) Container() *Container { return s.container }
+
+// ActiveChildCount returns the number of currently active (non-disposed) direct child Scopes.
+func (s *Scope) ActiveChildCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.childOrd == nil {
+		return 0
+	}
+	return s.childOrd.Len()
+}
 
 // Disposed reports whether Dispose has already been initiated on this Scope.
 func (s *Scope) Disposed() bool {
@@ -193,8 +205,10 @@ func (s *Scope) forkWithSlug(name, pluginSlug string, level extsdk.ScopeLevel, m
 		_ = child.Dispose(context.Background())
 		return child
 	}
-	s.children[child] = struct{}{}
-	s.childOrd = append(s.childOrd, child)
+	if s.childOrd == nil {
+		s.childOrd = list.New()
+	}
+	s.children[child] = s.childOrd.PushBack(child)
 	s.mu.Unlock()
 	return child
 }
@@ -649,11 +663,14 @@ func (s *Scope) Dispose(ctx context.Context) error {
 	parent := s.parent
 	s.parent = nil
 
-	children := make([]*Scope, 0, len(s.childOrd))
-	for i := len(s.childOrd) - 1; i >= 0; i-- {
-		ch := s.childOrd[i]
-		if _, ok := s.children[ch]; ok {
-			children = append(children, ch)
+	var children []*Scope
+	if s.childOrd != nil && s.childOrd.Len() > 0 {
+		children = make([]*Scope, 0, s.childOrd.Len())
+		for e := s.childOrd.Back(); e != nil; e = e.Prev() {
+			if ch, ok := e.Value.(*Scope); ok && ch != nil {
+				children = append(children, ch)
+			}
+			e.Value = nil
 		}
 	}
 	s.children = nil
@@ -692,7 +709,13 @@ func (s *Scope) Dispose(ctx context.Context) error {
 func (s *Scope) detachChild(child *Scope) {
 	s.mu.Lock()
 	if s.children != nil {
-		delete(s.children, child)
+		if elem, ok := s.children[child]; ok {
+			delete(s.children, child)
+			if s.childOrd != nil {
+				s.childOrd.Remove(elem)
+			}
+			elem.Value = nil
+		}
 	}
 	s.mu.Unlock()
 }

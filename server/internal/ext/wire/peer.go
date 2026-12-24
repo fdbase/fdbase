@@ -24,6 +24,7 @@ const (
 	defaultWriteTimeout          = 5 * time.Second
 	defaultRPCTimeout            = 15 * time.Second
 	defaultReadTimeout           = 10 * time.Second
+	defaultInboundRequestTimeout = 60 * time.Second
 	defaultMaxConcurrentRequests = 64
 	defaultWSPingInterval        = 25 * time.Second
 	defaultWSStaleTimeout        = 90 * time.Second
@@ -48,6 +49,45 @@ type Pinger interface {
 	Ping(ctx context.Context) error
 }
 
+// livenessReporter is optionally implemented by transports that receive transport-level heartbeats
+// (such as Streamable HTTP SSE ping events) and refresh Peer liveness without an application frame.
+type livenessReporter interface {
+	SetOnAlive(fn func())
+}
+
+// PeerOption mutates PeerOptions functionally.
+type PeerOption func(*PeerOptions)
+
+// WithInboundRequestTimeout overrides the per-request timeout enforced on inbound RPC handlers.
+// Defaults to 60s when unset (0); pass a negative duration to disable inbound request timeouts.
+func WithInboundRequestTimeout(d time.Duration) PeerOption {
+	return func(o *PeerOptions) {
+		if o != nil {
+			o.InboundRequestTimeout = d
+		}
+	}
+}
+
+// WithAllowedPeerUID overrides the allowed OS peer UID verified on UDS connections (defaults to os.Geteuid()).
+func WithAllowedPeerUID(uid int) PeerOption {
+	return func(o *PeerOptions) {
+		if o != nil {
+			v := uid
+			o.AllowedPeerUID = &v
+		}
+	}
+}
+
+// Apply returns a copy of o with all non-nil PeerOptions applied.
+func (o PeerOptions) Apply(opts ...PeerOption) PeerOptions {
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&o)
+		}
+	}
+	return o
+}
+
 // HandlerFunc processes an incoming RPC request or notification on a Peer.
 // Returning an *RPCError preserves its JSON-RPC error code; any other non-nil error
 // is encoded as CodeInternalError.
@@ -62,9 +102,11 @@ type PeerOptions struct {
 	WriteTimeout          time.Duration
 	ReadTimeout           time.Duration
 	DefaultRPCTimeout     time.Duration
+	InboundRequestTimeout time.Duration
 	PingInterval          time.Duration
 	StaleTimeout          time.Duration
 	MaxConcurrentRequests int
+	AllowedPeerUID        *int
 	Handler               HandlerFunc
 	OnClose               func(*Peer)
 }
@@ -87,6 +129,7 @@ type Peer struct {
 	transport      Transport
 	writeTimeout   time.Duration
 	defaultTimeout time.Duration
+	inboundTimeout time.Duration
 	pingInterval   time.Duration
 	staleTimeout   time.Duration
 	handler        HandlerFunc
@@ -138,6 +181,10 @@ func newPeer(transport Transport, opts PeerOptions) *Peer {
 	if rpcTimeout <= 0 {
 		rpcTimeout = defaultRPCTimeout
 	}
+	inboundTimeout := opts.InboundRequestTimeout
+	if inboundTimeout == 0 {
+		inboundTimeout = defaultInboundRequestTimeout
+	}
 	maxConc := opts.MaxConcurrentRequests
 	if maxConc <= 0 {
 		maxConc = defaultMaxConcurrentRequests
@@ -154,6 +201,7 @@ func newPeer(transport Transport, opts PeerOptions) *Peer {
 		transport:      transport,
 		writeTimeout:   wTimeout,
 		defaultTimeout: rpcTimeout,
+		inboundTimeout: inboundTimeout,
 		pingInterval:   opts.PingInterval,
 		staleTimeout:   opts.StaleTimeout,
 		handler:        opts.Handler,
@@ -170,6 +218,9 @@ func newPeer(transport Transport, opts PeerOptions) *Peer {
 	}
 	p.lastAppNS.Store(nowNS)
 	p.lastPongNS.Store(nowNS)
+	if lr, ok := transport.(livenessReporter); ok {
+		lr.SetOnAlive(p.touchPong)
+	}
 	return p
 }
 
@@ -195,9 +246,23 @@ func (p *Peer) touchPong() {
 	p.lastPongNS.Store(time.Now().UTC().UnixNano())
 }
 
-// LastPong returns the timestamp of the last successful transport-level Pong.
+func (p *Peer) lastAlive() time.Time {
+	app := p.lastAppNS.Load()
+	pong := p.lastPongNS.Load()
+	if pong > app {
+		return time.Unix(0, pong).UTC()
+	}
+	return time.Unix(0, app).UTC()
+}
+
+// LastPong returns the timestamp of the last successful transport-level Pong or SSE heartbeat.
 func (p *Peer) LastPong() time.Time {
 	return time.Unix(0, p.lastPongNS.Load()).UTC()
+}
+
+// LastAlive returns the most recent liveness timestamp across application frames and transport heartbeats.
+func (p *Peer) LastAlive() time.Time {
+	return p.lastAlive()
 }
 
 // LastAppActivity returns the timestamp of the last received application-level frame.
@@ -235,7 +300,7 @@ func (p *Peer) pingLoop(pinger Pinger) {
 		case <-p.ctx.Done():
 			return
 		case <-ticker.C:
-			if p.staleTimeout > 0 && time.Since(p.lastApp()) > p.staleTimeout {
+			if p.staleTimeout > 0 && time.Since(p.lastAlive()) > p.staleTimeout {
 				p.closeAsync()
 				return
 			}
@@ -253,7 +318,7 @@ func (p *Peer) pingLoop(pinger Pinger) {
 				p.closeAsync()
 				return
 			}
-			// Track transport Pong separately from application-level activity/heartbeat.
+			// Successful transport-level Pong / SSE heartbeat refreshes liveness so idle healthy plugins are not falsely evicted.
 			p.touchPong()
 		}
 	}
@@ -565,7 +630,15 @@ func (p *Peer) readerLoop() {
 		// Incoming RPC request or notification bounded by reqSem (non-blocking so rpc.cancel & responses keep flowing).
 		select {
 		case p.reqSem <- struct{}{}:
-			reqCtx, reqCancel := context.WithCancel(p.ctx)
+			var (
+				reqCtx    context.Context
+				reqCancel context.CancelFunc
+			)
+			if p.inboundTimeout > 0 {
+				reqCtx, reqCancel = context.WithTimeout(p.ctx, p.inboundTimeout)
+			} else {
+				reqCtx, reqCancel = context.WithCancel(p.ctx)
+			}
 			var entry inFlightEntry
 			if frame.ID != 0 {
 				// Register inFlight synchronously on readerLoop before spawning goroutine so

@@ -53,11 +53,11 @@ func makeContractManifest(slug string, tr extsdk.TransportType) *extsdk.Manifest
 }
 
 type transportHarness struct {
-	name     string
-	kind     extsdk.TransportType
-	start    func(t *testing.T, hub *Hub, auth WSAuthFunc, serverOpts PeerOptions) (dial func(ctx context.Context, token string, clientOpts PeerOptions) (*Peer, error), shutdown func())
-	hasAuth  bool
-	hasPing  bool
+	name    string
+	kind    extsdk.TransportType
+	start   func(t *testing.T, hub *Hub, auth WSAuthFunc, serverOpts PeerOptions) (dial func(ctx context.Context, token string, clientOpts PeerOptions) (*Peer, error), shutdown func())
+	hasAuth bool
+	hasPing bool
 }
 
 func allThreeTransports() []transportHarness {
@@ -517,7 +517,7 @@ func TestWireV2_CrossTransport_ChaosAbruptDisconnectAndStaleEviction(t *testing.
 		})
 
 		if th.hasPing {
-			t.Run(th.name+"/heartbeat_stale_eviction", func(t *testing.T) {
+			t.Run(th.name+"/heartbeat_liveness_and_stale_eviction", func(t *testing.T) {
 				ctx := context.Background()
 				hub := NewHub(HubOptions{})
 				defer func() { _ = hub.Close() }()
@@ -535,14 +535,21 @@ func TestWireV2_CrossTransport_ChaosAbruptDisconnectAndStaleEviction(t *testing.
 				if err != nil {
 					t.Fatalf("%s dial: %v", th.name, err)
 				}
-				defer func() { _ = client.Close() }()
 
+				// Healthy idle peer answering transport pings / receiving SSE heartbeats stays alive past StaleTimeout.
+				time.Sleep(220 * time.Millisecond)
+				if closed.Load() != 0 {
+					t.Fatalf("%s healthy idle peer was erroneously evicted during active transport heartbeats", th.name)
+				}
+
+				// Disconnecting client triggers clean eviction on server side.
+				_ = client.Close()
 				deadline := time.Now().Add(2 * time.Second)
 				for closed.Load() == 0 && time.Now().Before(deadline) {
 					time.Sleep(10 * time.Millisecond)
 				}
 				if closed.Load() == 0 {
-					t.Fatalf("%s idle peer was not evicted after StaleTimeout", th.name)
+					t.Fatalf("%s closed peer was not evicted", th.name)
 				}
 			})
 		}
@@ -580,12 +587,12 @@ func TestWireV2_HTTPStreamEdgeCasesAndBugFixes(t *testing.T) {
 	h := HTTPStreamHandler(hub, auth, PeerOptions{MaxFrameBytes: 512})
 
 	for _, tc := range []struct {
-		name    string
-		method  string
-		tok     string
-		sess    string
-		body    string
-		want    int
+		name   string
+		method string
+		tok    string
+		sess   string
+		body   string
+		want   int
 	}{
 		{"unauth", http.MethodPost, "", "s1", `{}`, http.StatusUnauthorized},
 		{"forbid", http.MethodPost, "forbid", "s1", `{}`, http.StatusForbidden},
