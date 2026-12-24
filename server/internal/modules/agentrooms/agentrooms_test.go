@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
 	"github.com/realchendahuang/fdbase/server/internal/modules/ragpgvector"
@@ -56,6 +57,12 @@ func openTestPG(t *testing.T) testPGFixture {
 	}
 	if err := storage.Migrate(ctx, pool); err != nil {
 		t.Fatalf("kernel storage.Migrate failed: %v", err)
+	}
+	if err := conversations.Migrate(ctx, pool); err != nil {
+		t.Fatalf("conversations.Migrate failed: %v", err)
+	}
+	if err := ragpgvector.Migrate(ctx, pool); err != nil {
+		t.Fatalf("ragpgvector.Migrate failed: %v", err)
 	}
 	if err := Migrate(ctx, pool); err != nil {
 		t.Fatalf("agentrooms.Migrate failed: %v", err)
@@ -368,7 +375,7 @@ func TestParallelSynthesisThreeAgentsAndModerator_PG17(t *testing.T) {
 		}, nil
 	})
 
-	svc := NewService(fx.pool, WithTurnExecutor(exec))
+	svc := NewService(fx.pool, WithConversationRoomBridge(conversations.NewPGRoomBridge(fx.pool)), WithTurnExecutor(exec))
 	res, err := svc.RunRoomTurn(ctx, RoomTurnInput{
 		ConversationID:        convID,
 		Mode:                  ModeParallelSynthesis,
@@ -394,7 +401,7 @@ func TestParallelSynthesisThreeAgentsAndModerator_PG17(t *testing.T) {
 	}
 
 	// Verify microkernel conversation_messages persisted 1 trigger + 3 panelists + 1 summary = 5 rows with monotonic seq.
-	msgs, err := NewPGConversationBridge(fx.pool).ListMessages(ctx, convID, 0, 20)
+	msgs, err := NewPGConversationBridge(conversations.NewPGRoomBridge(fx.pool)).ListMessages(ctx, convID, 0, 20)
 	if err != nil {
 		t.Fatalf("ListMessages failed: %v", err)
 	}
@@ -692,7 +699,7 @@ func TestOmnichannelHistoryImportIdempotencyAndPromoteToKB_PG17(t *testing.T) {
 	fx := openTestPG(t)
 	ctx := context.Background()
 	chunkIdx := ragpgvector.NewStore(fx.pool, nil)
-	svc := NewService(fx.pool)
+	svc := NewService(fx.pool, WithConversationRoomBridge(conversations.NewPGRoomBridge(fx.pool)))
 	svc.SetChunkIndex(chunkIdx)
 
 	// 1. Contact key source prefix prevents cross-channel mis-merging.

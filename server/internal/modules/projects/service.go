@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
 	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
@@ -27,9 +28,13 @@ type Service struct {
 	pool *pgxpool.Pool
 	bus  drivers.EventBus
 
-	chunkMu       sync.RWMutex
-	chunkIndex    db.ChunkIndexStore
-	chunkIndexSet bool
+	chunkMu        sync.RWMutex
+	chunkIndex     db.ChunkIndexStore
+	chunkIndexSet  bool
+	vfsBridge      db.ProjectVFSBridge
+	convBridge     db.ProjectConversationBridge
+	approvalBridge db.ProjectApprovalBridge
+	resolvers      *extruntime.ResolverRegistry
 }
 
 // NewService constructs a mod-projects Service backed by PG17 and an optional CloudEvents bus.
@@ -59,6 +64,101 @@ func (s *Service) resolveChunkIndex() db.ChunkIndexStore {
 	ci := s.chunkIndex
 	s.chunkMu.RUnlock()
 	return ci
+}
+
+// SetVFSBridge attaches (or detaches when nil) an optional ProjectVFSBridge (ext-vfs).
+func (s *Service) SetVFSBridge(b db.ProjectVFSBridge) {
+	if s == nil {
+		return
+	}
+	s.chunkMu.Lock()
+	s.vfsBridge = b
+	s.chunkMu.Unlock()
+}
+
+// HasVFSBridge reports whether a non-nil ProjectVFSBridge is currently wired.
+func (s *Service) HasVFSBridge() bool {
+	return s.resolveVFSBridge() != nil
+}
+
+func (s *Service) resolveVFSBridge() db.ProjectVFSBridge {
+	if s == nil {
+		return nil
+	}
+	s.chunkMu.RLock()
+	b := s.vfsBridge
+	s.chunkMu.RUnlock()
+	return b
+}
+
+// SetConversationBridge attaches (or detaches when nil) an optional ProjectConversationBridge.
+func (s *Service) SetConversationBridge(b db.ProjectConversationBridge) {
+	if s == nil {
+		return
+	}
+	s.chunkMu.Lock()
+	s.convBridge = b
+	s.chunkMu.Unlock()
+}
+
+// HasConversationBridge reports whether a non-nil ProjectConversationBridge is currently wired.
+func (s *Service) HasConversationBridge() bool {
+	return s.resolveConversationBridge() != nil
+}
+
+func (s *Service) resolveConversationBridge() db.ProjectConversationBridge {
+	if s == nil {
+		return nil
+	}
+	s.chunkMu.RLock()
+	b := s.convBridge
+	s.chunkMu.RUnlock()
+	return b
+}
+
+// SetApprovalBridge attaches (or detaches when nil) an optional ProjectApprovalBridge.
+func (s *Service) SetApprovalBridge(b db.ProjectApprovalBridge) {
+	if s == nil {
+		return
+	}
+	s.chunkMu.Lock()
+	s.approvalBridge = b
+	s.chunkMu.Unlock()
+}
+
+// HasApprovalBridge reports whether a non-nil ProjectApprovalBridge is currently wired.
+func (s *Service) HasApprovalBridge() bool {
+	return s.resolveApprovalBridge() != nil
+}
+
+func (s *Service) resolveApprovalBridge() db.ProjectApprovalBridge {
+	if s == nil {
+		return nil
+	}
+	s.chunkMu.RLock()
+	b := s.approvalBridge
+	s.chunkMu.RUnlock()
+	return b
+}
+
+// SetResolverRegistry attaches (or detaches when nil) an optional Cordis ResolverRegistry fallback.
+func (s *Service) SetResolverRegistry(r *extruntime.ResolverRegistry) {
+	if s == nil {
+		return
+	}
+	s.chunkMu.Lock()
+	s.resolvers = r
+	s.chunkMu.Unlock()
+}
+
+func (s *Service) resolveResolverRegistry() *extruntime.ResolverRegistry {
+	if s == nil {
+		return nil
+	}
+	s.chunkMu.RLock()
+	r := s.resolvers
+	s.chunkMu.RUnlock()
+	return r
 }
 
 type resolvedSpace struct {
@@ -1938,19 +2038,26 @@ func (s *Service) extractEventCandidateURIs(ctx context.Context, evt *extsdk.Dom
 		}
 	}
 
-	// Best-effort lookup of rel_path from space_files when only UUID SubjectURI was emitted.
-	if relPath == "" && fileID != "" && s.pool != nil {
-		var dbRelPath, dbSlug string
-		if err := s.pool.QueryRow(ctx, `
-			SELECT sf.rel_path, sp.slug
-			FROM space_files sf
-			JOIN spaces sp ON sp.id = sf.space_id
-			WHERE sf.id = $1::uuid
-			LIMIT 1
-		`, fileID).Scan(&dbRelPath, &dbSlug); err == nil {
-			relPath = strings.TrimSpace(dbRelPath)
-			if spaceSlug == "" {
-				spaceSlug = strings.TrimSpace(dbSlug)
+	// Best-effort lookup of rel_path via ProjectVFSBridge (or ResolverRegistry fallback)
+	// when only a UUID SubjectURI was emitted (graceful no-op when VFS brick is absent).
+	if relPath == "" && fileID != "" {
+		if vb := s.resolveVFSBridge(); vb != nil {
+			if dbRelPath, dbSlug, found, err := vb.LookupVFSFileRelPathByID(ctx, fileID); err == nil && found {
+				relPath = strings.TrimSpace(dbRelPath)
+				if spaceSlug == "" {
+					spaceSlug = strings.TrimSpace(dbSlug)
+				}
+			}
+		} else if rr := s.resolveResolverRegistry(); rr != nil && spaceSlug != "" {
+			if res, err := rr.Resolve(ctx, extsdk.Principal{OrgID: evt.OrgID}, extsdk.ResourceURI{
+				Space:      spaceSlug,
+				Provider:   "vfs",
+				Kind:       "file",
+				ResourceID: fileID,
+			}); err == nil && res != nil {
+				if rp, ok := res.Metadata["rel_path"].(string); ok {
+					relPath = strings.TrimSpace(rp)
+				}
 			}
 		}
 	}

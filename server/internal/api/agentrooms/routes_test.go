@@ -105,7 +105,11 @@ func TestAgentRoomsAPI_TestKernel_Profiles_RoomTurn_PromoteKB_Import_AndACL(t *t
 	}
 
 	convSvc := coreconv.NewService(coreconv.NewPGStore(tk.Pool), coreconv.NewHub(1<<20), nil, nil)
-	arSvc := modagentrooms.NewService(tk.Pool, modagentrooms.WithEventBus(tk.EventBus))
+	arSvc := modagentrooms.NewService(
+		tk.Pool,
+		modagentrooms.WithConversationRoomBridge(coreconv.NewPGRoomBridge(tk.Pool)),
+		modagentrooms.WithEventBus(tk.EventBus),
+	)
 	arSvc.SetKBChunkIndexer(modagentrooms.KBChunkIndexerFunc(func(_ context.Context, in modagentrooms.KBChunkInput) (string, error) {
 		return "chunk-" + in.SourceURI, nil
 	}))

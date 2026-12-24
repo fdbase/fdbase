@@ -13,8 +13,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 )
@@ -1000,17 +998,37 @@ func (DeterministicTurnExecutor) ExecuteTurn(ctx context.Context, req AgentTurnR
 	}
 }
 
-// PGConversationBridge implements ConversationBridge directly over the microkernel
-// conversations / conversation_participants / conversation_messages tables (0 duplicate tables).
+// PGConversationBridge implements ConversationBridge by delegating persistence to the
+// Layer 2 db.ConversationRoomBridge SPI implemented by ext-conversations (0 direct SQL in agentrooms).
 type PGConversationBridge struct {
-	pool              *pgxpool.Pool
 	mu                sync.RWMutex
+	spi               db.ConversationRoomBridge
 	onMessageAppended MessageObserver
 }
 
-// NewPGConversationBridge constructs a PGConversationBridge.
-func NewPGConversationBridge(pool *pgxpool.Pool) *PGConversationBridge {
-	return &PGConversationBridge{pool: pool}
+// NewPGConversationBridge constructs a PGConversationBridge backed by a Layer 2 ConversationRoomBridge SPI.
+func NewPGConversationBridge(spi db.ConversationRoomBridge) *PGConversationBridge {
+	return &PGConversationBridge{spi: spi}
+}
+
+// SetRoomBridge updates the underlying Layer 2 ConversationRoomBridge SPI.
+func (b *PGConversationBridge) SetRoomBridge(spi db.ConversationRoomBridge) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.spi = spi
+	b.mu.Unlock()
+}
+
+func (b *PGConversationBridge) getSPI() db.ConversationRoomBridge {
+	if b == nil {
+		return nil
+	}
+	b.mu.RLock()
+	spi := b.spi
+	b.mu.RUnlock()
+	return spi
 }
 
 // OnMessageAppended registers a callback invoked after every durably committed message append
@@ -1029,135 +1047,38 @@ func (b *PGConversationBridge) SetMessageObserver(fn MessageObserver) {
 	b.OnMessageAppended(fn)
 }
 
-// AppendMessage atomically allocates seq via FOR UPDATE on conversations and appends to conversation_messages.
+// AppendMessage delegates atomic sequence allocation and message persistence to ConversationRoomBridge.
 func (b *PGConversationBridge) AppendMessage(ctx context.Context, in AppendRoomMessageInput) (RoomMessage, error) {
 	convID := strings.TrimSpace(in.ConversationID)
 	if _, err := uuid.Parse(convID); err != nil {
 		return RoomMessage{}, fmt.Errorf("%w: invalid conversation_id", ErrInvalidInput)
 	}
-
-	senderType := strings.TrimSpace(in.SenderType)
-	if senderType == "" {
-		senderType = "agent"
-	}
-	msgKind := strings.TrimSpace(in.MessageKind)
-	if msgKind == "" {
-		msgKind = "text"
-	}
-	direction := strings.TrimSpace(in.Direction)
-	if direction == "" {
-		direction = "internal"
-	}
-	sentAt := time.Now().UTC()
-	if in.SentAt != nil && !in.SentAt.IsZero() {
-		sentAt = in.SentAt.UTC()
-	}
-	tokenUsage := in.TokenUsage
-	if len(tokenUsage) == 0 || !json.Valid(tokenUsage) {
-		tokenUsage = json.RawMessage(`{}`)
+	spi := b.getSPI()
+	if spi == nil {
+		return RoomMessage{}, fmt.Errorf("%w: conversation room bridge not configured", ErrInvalidInput)
 	}
 
-	// Only valid UUID mentions can be stored in PostgreSQL UUID[] column `mentions`.
-	mentionUUIDs := make([]string, 0, len(in.Mentions))
-	for _, m := range in.Mentions {
-		if _, err := uuid.Parse(strings.TrimSpace(m)); err == nil {
-			mentionUUIDs = append(mentionUUIDs, strings.TrimSpace(m))
-		}
-	}
-
-	fts := db.SplitSearchQuery(in.ContentMD)
-
-	tx, err := b.pool.Begin(ctx)
+	persisted, err := spi.AppendRoomMessage(ctx, db.AppendRoomBridgeMessageInput{
+		ConversationID:      convID,
+		SenderParticipantID: in.SenderParticipantID,
+		SenderType:          in.SenderType,
+		SenderAgentID:       in.SenderAgentID,
+		SenderSlug:          in.SenderSlug,
+		SenderDisplayName:   in.SenderDisplayName,
+		MessageKind:         in.MessageKind,
+		Direction:           in.Direction,
+		ContentMD:           in.ContentMD,
+		Mentions:            in.Mentions,
+		TokenUsage:          in.TokenUsage,
+		RunID:               in.RunID,
+		ExternalMessageID:   in.ExternalMessageID,
+		SentAt:              in.SentAt,
+	})
 	if err != nil {
-		return RoomMessage{}, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	var currentSeq int64
-	if err := tx.QueryRow(ctx, `
-		SELECT last_seq FROM conversations WHERE id = $1::uuid FOR UPDATE
-	`, convID).Scan(&currentSeq); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return RoomMessage{}, ErrNotFound
-		}
-		return RoomMessage{}, mapPGError(err)
+		return RoomMessage{}, mapRoomBridgeError(err)
 	}
 
-	participantID := strings.TrimSpace(in.SenderParticipantID)
-	if participantID == "" && senderType == "agent" && in.SenderAgentID != "" {
-		if _, err := uuid.Parse(in.SenderAgentID); err == nil {
-			displayName := strings.TrimSpace(in.SenderDisplayName)
-			if displayName == "" {
-				displayName = in.SenderSlug
-			}
-			var pid string
-			if err := tx.QueryRow(ctx, `
-				INSERT INTO conversation_participants (
-					conversation_id, subject_type, subject_id, role, status, external_handle, display_name
-				)
-				VALUES ($1::uuid, 'agent', $2::uuid, 'member', 'active', $3, $4)
-				ON CONFLICT (conversation_id, subject_type, subject_id)
-				DO UPDATE SET display_name = COALESCE(NULLIF(EXCLUDED.display_name, ''), conversation_participants.display_name)
-				RETURNING id::text
-			`, convID, in.SenderAgentID, nullableText(in.SenderSlug), nullableText(displayName)).Scan(&pid); err == nil {
-				participantID = pid
-			}
-		}
-	}
-
-	nextSeq := currentSeq + 1
-	var msg RoomMessage
-	err = tx.QueryRow(ctx, `
-		INSERT INTO conversation_messages (
-			conversation_id, seq, external_message_id, direction, sent_at,
-			sender_participant_id, sender_type, message_kind, content_md,
-			mentions, run_id, status, token_usage,
-			search_tokens, completed_at
-		)
-		VALUES (
-			$1::uuid, $2, $3, $4, $5,
-			$6::uuid, $7, $8, $9,
-			$10::uuid[], $11::uuid, 'complete', $12::jsonb,
-			to_tsvector('simple', $13) || to_tsvector('english', $14), $5
-		)
-		RETURNING
-			id, conversation_id::text, seq, COALESCE(external_message_id, ''),
-			direction, COALESCE(sender_participant_id::text, ''), sender_type,
-			message_kind, content_md, COALESCE(mentions::text[], '{}'),
-			token_usage, COALESCE(run_id::text, ''), sent_at
-	`,
-		convID, nextSeq, nullableText(in.ExternalMessageID), direction, sentAt,
-		nullableUUID(participantID), senderType, msgKind, in.ContentMD,
-		mentionUUIDs, nullableUUID(in.RunID), string(tokenUsage),
-		fts.SimpleTerms, fts.EnglishTerms,
-	).Scan(
-		&msg.ID, &msg.ConversationID, &msg.Seq, &msg.ExternalMessageID,
-		&msg.Direction, &msg.SenderParticipantID, &msg.SenderType,
-		&msg.MessageKind, &msg.ContentMD, &msg.Mentions,
-		&msg.TokenUsage, &msg.RunID, &msg.SentAt,
-	)
-	if err != nil {
-		return RoomMessage{}, mapPGError(err)
-	}
-	msg.SenderAgentID = in.SenderAgentID
-	msg.SenderSlug = in.SenderSlug
-	if msg.Mentions == nil {
-		msg.Mentions = []string{}
-	}
-
-	if _, err := tx.Exec(ctx, `
-		UPDATE conversations
-		SET last_seq = $2,
-			last_message_at = GREATEST(COALESCE(last_message_at, $3), $3),
-			updated_at = now()
-		WHERE id = $1::uuid
-	`, convID, nextSeq, sentAt); err != nil {
-		return RoomMessage{}, mapPGError(err)
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return RoomMessage{}, err
-	}
+	msg := fromRoomBridgeMessage(persisted)
 	b.mu.RLock()
 	observer := b.onMessageAppended
 	b.mu.RUnlock()
@@ -1167,69 +1088,61 @@ func (b *PGConversationBridge) AppendMessage(ctx context.Context, in AppendRoomM
 	return msg, nil
 }
 
-// ListMessages fetches ordered messages from conversation_messages after afterSeq.
+// ListMessages fetches ordered messages after afterSeq via ConversationRoomBridge.
 func (b *PGConversationBridge) ListMessages(ctx context.Context, convID string, afterSeq int64, limit int) ([]RoomMessage, error) {
 	convID = strings.TrimSpace(convID)
 	if _, err := uuid.Parse(convID); err != nil {
 		return nil, fmt.Errorf("%w: invalid conversation_id", ErrInvalidInput)
 	}
-	if limit <= 0 || limit > 500 {
-		limit = 100
+	spi := b.getSPI()
+	if spi == nil {
+		return nil, fmt.Errorf("%w: conversation room bridge not configured", ErrInvalidInput)
 	}
-
-	rows, err := b.pool.Query(ctx, `
-		SELECT
-			m.id, m.conversation_id::text, m.seq, COALESCE(m.external_message_id, ''),
-			m.direction, COALESCE(m.sender_participant_id::text, ''), m.sender_type,
-			COALESCE(CASE WHEN p.subject_type = 'agent' THEN p.subject_id::text ELSE '' END, ''),
-			COALESCE(p.external_handle, ''),
-			m.message_kind, m.content_md, COALESCE(m.mentions::text[], '{}'),
-			m.token_usage, COALESCE(m.run_id::text, ''), m.sent_at
-		FROM conversation_messages m
-		LEFT JOIN conversation_participants p ON p.id = m.sender_participant_id
-		WHERE m.conversation_id = $1::uuid AND m.seq > $2 AND m.deleted_at IS NULL
-		ORDER BY m.seq ASC
-		LIMIT $3
-	`, convID, afterSeq, limit)
+	items, err := spi.ListRoomMessages(ctx, convID, afterSeq, limit)
 	if err != nil {
-		return nil, mapPGError(err)
+		return nil, mapRoomBridgeError(err)
 	}
-	defer rows.Close()
-
-	out := make([]RoomMessage, 0)
-	for rows.Next() {
-		var m RoomMessage
-		if err := rows.Scan(
-			&m.ID, &m.ConversationID, &m.Seq, &m.ExternalMessageID,
-			&m.Direction, &m.SenderParticipantID, &m.SenderType,
-			&m.SenderAgentID, &m.SenderSlug,
-			&m.MessageKind, &m.ContentMD, &m.Mentions,
-			&m.TokenUsage, &m.RunID, &m.SentAt,
-		); err != nil {
-			return nil, err
-		}
-		if m.Mentions == nil {
-			m.Mentions = []string{}
-		}
-		out = append(out, m)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+	out := make([]RoomMessage, 0, len(items))
+	for _, it := range items {
+		out = append(out, fromRoomBridgeMessage(it))
 	}
 	return out, nil
 }
 
-// UpdateLastSeq ensures conversations.last_seq is at least lastSeq.
+// UpdateLastSeq ensures conversations.last_seq is at least lastSeq via ConversationRoomBridge.
 func (b *PGConversationBridge) UpdateLastSeq(ctx context.Context, convID string, lastSeq int64) error {
 	if _, err := uuid.Parse(strings.TrimSpace(convID)); err != nil {
 		return fmt.Errorf("%w: invalid conversation_id", ErrInvalidInput)
 	}
-	_, err := b.pool.Exec(ctx, `
-		UPDATE conversations
-		SET last_seq = GREATEST(last_seq, $2), updated_at = now()
-		WHERE id = $1::uuid
-	`, convID, lastSeq)
-	return mapPGError(err)
+	spi := b.getSPI()
+	if spi == nil {
+		return fmt.Errorf("%w: conversation room bridge not configured", ErrInvalidInput)
+	}
+	return mapRoomBridgeError(spi.UpdateRoomLastSeq(ctx, convID, lastSeq))
+}
+
+func fromRoomBridgeMessage(m db.RoomBridgeMessage) RoomMessage {
+	mentions := m.Mentions
+	if mentions == nil {
+		mentions = []string{}
+	}
+	return RoomMessage{
+		ID:                  m.ID,
+		ConversationID:      m.ConversationID,
+		Seq:                 m.Seq,
+		ExternalMessageID:   m.ExternalMessageID,
+		Direction:           m.Direction,
+		SenderParticipantID: m.SenderParticipantID,
+		SenderType:          m.SenderType,
+		SenderAgentID:       m.SenderAgentID,
+		SenderSlug:          m.SenderSlug,
+		MessageKind:         m.MessageKind,
+		ContentMD:           m.ContentMD,
+		Mentions:            mentions,
+		TokenUsage:          m.TokenUsage,
+		RunID:               m.RunID,
+		SentAt:              m.SentAt,
+	}
 }
 
 // MemoryConversationBridge is a thread-safe in-memory ConversationBridge useful for unit tests.

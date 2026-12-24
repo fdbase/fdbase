@@ -27,6 +27,7 @@ var (
 	CapVFSService        = extruntime.NewToken[*VFSService]("mod.svc.vfs", "v2")
 	CapSearchService     = extruntime.NewToken[*SearchService]("mod.svc.kb_search", "v2")
 	CapVFSRefineryBridge = extruntime.NewToken[platformdb.VFSRefineryBridge]("mod.svc.vfs_refinery_bridge", "v2")
+	CapProjectVFSBridge  = extruntime.NewToken[platformdb.ProjectVFSBridge]("mod.svc.project_vfs_bridge", "v2")
 	CapCloudFileWriter   = extruntime.NewToken[platformdb.CloudFileWriter]("mod.svc.cloud_file_writer", "v2")
 	CapChunkIndex        = extruntime.NewToken[platformdb.ChunkIndexStore]("mod.svc.chunk_index", "v2")
 	CapQueryEmbedder     = extruntime.NewToken[platformdb.QueryEmbedder]("mod.svc.query_embedder", "v2")
@@ -206,6 +207,7 @@ func (p *Plugin) Apply(s *extruntime.Scope) error {
 	// 1. Provide typed services and narrow Layer 2 SPI contracts (zero cross-module imports).
 	if p.cfg.Pool != nil {
 		extruntime.Provide(s, CapCloudFileWriter, platformdb.CloudFileWriter(NewPGCloudFileWriter(p.cfg.Pool)))
+		extruntime.Provide(s, CapProjectVFSBridge, platformdb.ProjectVFSBridge(NewPGProjectVFSBridge(p.cfg.Pool)))
 	}
 	if vfsSvc != nil {
 		extruntime.Provide(s, CapVFSService, vfsSvc)

@@ -64,13 +64,16 @@ import (
 // Typed Cordis capability tokens decoupling built-in first-party plugins from centralized bootstrap fields.
 // Modules disabled in Profile/Patch never activate and never provide these tokens (HTTP routes return 404).
 var (
-	CapRouteRegistrar     = extruntime.NewToken[httpx.RouteRegistrar]("mod.http.route_registrar", "v2")
-	CapChunkIndex         = extruntime.NewToken[platformdb.ChunkIndexStore]("mod.svc.chunk_index", "v2")
-	CapCloudFileWriter    = extruntime.NewToken[platformdb.CloudFileWriter]("mod.svc.cloud_file_writer", "v2")
-	CapRefineryService    = refinery.CapRefineryService
-	CapRefineryTrigger    = refinery.CapRefineryTrigger
-	CapQueryEmbedder      = refinery.CapQueryEmbedder
-	CapAgentRoomsService  = extruntime.NewToken[*agentrooms.Service]("mod.svc.agentrooms", "v2")
+	CapRouteRegistrar            = extruntime.NewToken[httpx.RouteRegistrar]("mod.http.route_registrar", "v2")
+	CapChunkIndex                = extruntime.NewToken[platformdb.ChunkIndexStore]("mod.svc.chunk_index", "v2")
+	CapCloudFileWriter           = extruntime.NewToken[platformdb.CloudFileWriter]("mod.svc.cloud_file_writer", "v2")
+	CapConversationRoomBridge    = extruntime.NewToken[platformdb.ConversationRoomBridge]("mod.svc.conversation_room_bridge", "v2")
+	CapProjectVFSBridge          = kb.CapProjectVFSBridge
+	CapProjectConversationBridge = extruntime.NewToken[platformdb.ProjectConversationBridge]("mod.svc.project_conversation_bridge", "v2")
+	CapRefineryService           = refinery.CapRefineryService
+	CapRefineryTrigger        = refinery.CapRefineryTrigger
+	CapQueryEmbedder          = refinery.CapQueryEmbedder
+	CapAgentRoomsService      = extruntime.NewToken[*agentrooms.Service]("mod.svc.agentrooms", "v2")
 	CapWorkflowsService   = extruntime.NewToken[*workflows.Service]("mod.svc.workflows", "v2")
 	CapProjectsService    = extruntime.NewToken[*projects.Service]("mod.svc.projects", "v2")
 	CapGitKBService       = extruntime.NewToken[*gitkb.Service]("mod.svc.gitkb", "v2")
@@ -517,6 +520,10 @@ func registerAndBootBuiltinModules(ctx context.Context, st *builtinBootstrapStat
 						},
 					})
 				}
+				if st.dbMgr != nil && st.dbMgr.Pooled() != nil {
+					extruntime.Provide(s, CapConversationRoomBridge, platformdb.ConversationRoomBridge(conversations.NewPGRoomBridge(st.dbMgr.Pooled())))
+					extruntime.Provide(s, CapProjectConversationBridge, platformdb.ProjectConversationBridge(conversations.NewPGProjectConversationBridge(st.dbMgr.Pooled())))
+				}
 				if st.gdprSvc != nil && st.dbMgr != nil && st.dbMgr.Pooled() != nil {
 					unsub := st.gdprSvc.RegisterDSARHook(conversations.ModuleSlug, conversations.NewDSARHook(st.dbMgr.Pooled()))
 					s.Defer(func(context.Context) error { unsub(); return nil })
@@ -602,6 +609,11 @@ func registerAndBootBuiltinModules(ctx context.Context, st *builtinBootstrapStat
 					return err
 				}
 				svc := mod.Service()
+				extruntime.Inject(s, CapConversationRoomBridge, func(child *extruntime.Scope, rb platformdb.ConversationRoomBridge) error {
+					svc.SetConversationRoomBridge(rb)
+					child.Defer(func(context.Context) error { svc.SetConversationRoomBridge(nil); return nil })
+					return nil
+				})
 				extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci platformdb.ChunkIndexStore) error {
 					svc.SetChunkIndex(ci)
 					child.Defer(func(context.Context) error { svc.SetChunkIndex(nil); return nil })
@@ -716,6 +728,24 @@ func registerAndBootBuiltinModules(ctx context.Context, st *builtinBootstrapStat
 					return err
 				}
 				svc := mod.Service()
+				if st.approvalSvc != nil {
+					svc.SetApprovalBridge(st.approvalSvc)
+					s.Defer(func(context.Context) error { svc.SetApprovalBridge(nil); return nil })
+				}
+				if st.container != nil {
+					svc.SetResolverRegistry(st.container.Resolvers())
+					s.Defer(func(context.Context) error { svc.SetResolverRegistry(nil); return nil })
+				}
+				extruntime.Inject(s, CapProjectVFSBridge, func(child *extruntime.Scope, vb platformdb.ProjectVFSBridge) error {
+					svc.SetVFSBridge(vb)
+					child.Defer(func(context.Context) error { svc.SetVFSBridge(nil); return nil })
+					return nil
+				})
+				extruntime.Inject(s, CapProjectConversationBridge, func(child *extruntime.Scope, cb platformdb.ProjectConversationBridge) error {
+					svc.SetConversationBridge(cb)
+					child.Defer(func(context.Context) error { svc.SetConversationBridge(nil); return nil })
+					return nil
+				})
 				extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci platformdb.ChunkIndexStore) error {
 					svc.SetChunkIndex(ci)
 					child.Defer(func(context.Context) error { svc.SetChunkIndex(nil); return nil })
@@ -814,6 +844,9 @@ func registerAndBootBuiltinModules(ctx context.Context, st *builtinBootstrapStat
 					}
 					extruntime.Provide(s, CapMeetingsASRClient, meetings.ASRClient(asrClient))
 					meetingOpts = append(meetingOpts, meetings.WithASRClient(asrClient))
+				}
+				if st.container != nil {
+					meetingOpts = append(meetingOpts, meetings.WithResolverRegistry(st.container.Resolvers()))
 				}
 				mod := meetings.NewModule(st.dbMgr.Pooled(), st.eventBus, meetingOpts...)
 				mod.SetMigrationPool(st.dbMgr.Direct())

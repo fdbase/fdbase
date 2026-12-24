@@ -688,12 +688,13 @@ func (s *Service) IngestTranscript(ctx context.Context, in IngestInput) (*Meetin
 		userNotes = strings.TrimSpace(sb.String())
 	}
 
-	var audioFileIDArg any
+	var audioFileIDArg, audioFileURIArg any
 	if af := strings.TrimSpace(in.AudioFileID); af != "" {
 		if _, err := uuid.Parse(af); err != nil {
 			return nil, fmt.Errorf("%w: invalid audio_file_id %q", ErrInvalidInput, af)
 		}
 		audioFileIDArg = af
+		audioFileURIArg = CanonicalFileURI(af)
 	}
 	var createdByArg any
 	if cb := strings.TrimSpace(in.CreatedBy); cb != "" {
@@ -739,7 +740,7 @@ func (s *Service) IngestTranscript(ctx context.Context, in IngestInput) (*Meetin
 		INSERT INTO meetings (
 			org_id, space_id, title, source,
 			status, progress_pct, stage_message, error_message, asr_model,
-			audio_file_id, audio_filename, audio_mime_type, audio_size_bytes,
+			audio_file_id, audio_file_uri, audio_filename, audio_mime_type, audio_size_bytes,
 			transcript_md_path, transcript_md, user_notes_md, enhanced_md,
 			summary_json, action_items, segments_json, chapters_json, keywords_json,
 			template_key, project_id,
@@ -749,18 +750,19 @@ func (s *Service) IngestTranscript(ctx context.Context, in IngestInput) (*Meetin
 		VALUES (
 			$1::uuid, $2::uuid, $3, $4,
 			$5, $6, $7, $8, $9,
-			$10::uuid, $11, $12, $13,
-			$14, $15, $16, '',
-			$17::jsonb, '[]'::jsonb, $18::jsonb, $19::jsonb, $20::jsonb,
-			$21, $22::uuid,
-			$23, $24, $25, $26,
-			$27, $28::uuid, $29, $29
+			$10::uuid, $11, $12, $13, $14,
+			$15, $16, $17, '',
+			$18::jsonb, '[]'::jsonb, $19::jsonb, $20::jsonb, $21::jsonb,
+			$22, $23::uuid,
+			$24, $25, $26, $27,
+			$28, $29::uuid, $30, $30
 		)
 		RETURNING
-			id::text, org_id::text, space_id::text, $30::text,
+			id::text, org_id::text, space_id::text, $31::text,
 			title, source,
 			status, progress_pct, stage_message, error_message, asr_model,
-			audio_file_id::text, audio_filename, audio_mime_type, audio_size_bytes,
+			audio_file_id::text, COALESCE(audio_file_uri, ''), COALESCE(target_table_uri, ''),
+			audio_filename, audio_mime_type, audio_size_bytes,
 			transcript_md_path, transcript_md, user_notes_md, enhanced_md,
 			summary_json, action_items, segments_json, chapters_json, keywords_json,
 			template_key, project_id::text,
@@ -769,7 +771,7 @@ func (s *Service) IngestTranscript(ctx context.Context, in IngestInput) (*Meetin
 	`,
 		orgID, spaceID, title, source,
 		status, progressPct, strings.TrimSpace(in.StageMessage), strings.TrimSpace(in.ErrorMessage), strings.TrimSpace(in.ASRModel),
-		audioFileIDArg, strings.TrimSpace(in.AudioFilename), strings.TrimSpace(in.AudioMimeType), in.AudioSizeBytes,
+		audioFileIDArg, audioFileURIArg, strings.TrimSpace(in.AudioFilename), strings.TrimSpace(in.AudioMimeType), in.AudioSizeBytes,
 		strings.TrimSpace(in.TranscriptMDPath), parsed.Markdown, userNotes,
 		string(summaryJSON), string(segmentsJSON), string(chaptersJSON), string(keywordsJSON),
 		templateKey, projectIDArg,

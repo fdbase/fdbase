@@ -50,6 +50,7 @@ func TestTestKernelIsolated_AgentRooms_Lifecycle_Profiles_AndCrossTablePin(t *te
 
 	mod := NewModule(
 		tk.Pool,
+		WithConversationRoomBridge(conversations.NewPGRoomBridge(tk.Pool)),
 		WithEventBus(tk.EventBus),
 		WithMaxImportBytes(64*1024),
 		WithMessageObserver(func(_ context.Context, msg RoomMessage) {
@@ -318,7 +319,7 @@ func TestTestKernelIsolated_AgentRooms_Lifecycle_Profiles_AndCrossTablePin(t *te
 	}
 
 	// Exercise PGConversationBridge directly (SetMessageObserver, AppendMessage, ListMessages, UpdateLastSeq, error paths)
-	pgBridge := NewPGConversationBridge(tk.Pool)
+	pgBridge := NewPGConversationBridge(conversations.NewPGRoomBridge(tk.Pool))
 	pgBridge.SetMessageObserver(func(_ context.Context, msg RoomMessage) {
 		observedMu.Lock()
 		observed = append(observed, msg)

@@ -226,6 +226,7 @@ type Attachment struct {
 	OrgID         string    `json:"org_id,omitempty"`
 	SpaceID       string    `json:"space_id,omitempty"`
 	FileID        string    `json:"file_id,omitempty"`
+	FileURI       string    `json:"file_uri,omitempty"`
 	Filename      string    `json:"filename"`
 	MimeType      string    `json:"mime_type"`
 	SizeBytes     int64     `json:"size_bytes"`
@@ -304,6 +305,8 @@ type Meeting struct {
 	ErrorMessage     string              `json:"error_message,omitempty"`
 	ASRModel         string              `json:"asr_model,omitempty"`
 	AudioFileID      string              `json:"audio_file_id,omitempty"`
+	AudioFileURI     string              `json:"audio_file_uri,omitempty"`
+	TargetTableURI   string              `json:"target_table_uri,omitempty"`
 	AudioFilename    string              `json:"audio_filename,omitempty"`
 	AudioMimeType    string              `json:"audio_mime_type,omitempty"`
 	AudioSizeBytes   int64               `json:"audio_size_bytes,omitempty"`
@@ -342,6 +345,7 @@ type MeetingRule struct {
 	Name           string    `json:"name"`
 	PromptTemplate string    `json:"prompt_template"`
 	TargetTableID  string    `json:"target_table_id,omitempty"`
+	TargetTableURI string    `json:"target_table_uri,omitempty"`
 	AutoExtract    bool      `json:"auto_extract"`
 	Enabled        bool      `json:"enabled"`
 	CreatedAt      time.Time `json:"created_at"`

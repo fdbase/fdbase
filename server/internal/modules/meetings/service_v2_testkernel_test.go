@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
 	"github.com/realchendahuang/fdbase/server/internal/platform/db"
@@ -58,7 +59,6 @@ func migrateMeetingsWithDeps(t *testing.T, k *testkernel.TestKernel) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	// Pre-#8 characterization: meetings 0001/0002 migrations reference space_files(id) and tables(id).
 	if err := kb.Migrate(ctx, k.Pool); err != nil {
 		t.Fatalf("kb.Migrate failed: %v", err)
 	}
@@ -216,26 +216,36 @@ func TestTestKernel_MeetingsFKCharacterizationAndModuleLifecycle(t *testing.T) {
 		t.Fatalf("CreateRule: %v", err)
 	}
 
-	// Pin pre-#8 ON DELETE SET NULL physical FK behavior for space_files & tables.
+	// Post-#8 decoupled soft-reference behavior: deleting sibling rows in space_files / tables
+	// does NOT mutate meetings tables via physical FK cascades; canonical fdb:// URIs and soft UUIDs remain intact.
+	if mtg.AudioFileURI != CanonicalFileURI(audioFileID) {
+		t.Fatalf("expected AudioFileURI=%q, got %q", CanonicalFileURI(audioFileID), mtg.AudioFileURI)
+	}
+	if att.FileURI != CanonicalFileURI(attFileID) {
+		t.Fatalf("expected Attachment.FileURI=%q, got %q", CanonicalFileURI(attFileID), att.FileURI)
+	}
+	if rule.TargetTableURI != CanonicalTableURI(targetTableID) {
+		t.Fatalf("expected MeetingRule.TargetTableURI=%q, got %q", CanonicalTableURI(targetTableID), rule.TargetTableURI)
+	}
 	if _, err := k.Pool.Exec(ctx, `DELETE FROM space_files WHERE id IN ($1::uuid, $2::uuid)`, audioFileID, attFileID); err != nil {
 		t.Fatalf("delete space_files: %v", err)
 	}
 	if _, err := k.Pool.Exec(ctx, `DELETE FROM tables WHERE id = $1::uuid`, targetTableID); err != nil {
 		t.Fatalf("delete table: %v", err)
 	}
-	gotAfterFK, err := svc.GetMeeting(ctx, mtg.ID)
+	gotAfterDelete, err := svc.GetMeeting(ctx, mtg.ID)
 	if err != nil {
 		t.Fatalf("GetMeeting after space_files delete: %v", err)
 	}
-	if gotAfterFK.AudioFileID != "" {
-		t.Fatalf("expected ON DELETE SET NULL on meetings.audio_file_id, got %q", gotAfterFK.AudioFileID)
+	if gotAfterDelete.AudioFileID != audioFileID || gotAfterDelete.AudioFileURI != CanonicalFileURI(audioFileID) {
+		t.Fatalf("expected decoupled soft audio ref retained (%s / %s), got %q / %q", audioFileID, CanonicalFileURI(audioFileID), gotAfterDelete.AudioFileID, gotAfterDelete.AudioFileURI)
 	}
-	if len(gotAfterFK.Attachments) != 1 || gotAfterFK.Attachments[0].ID != att.ID || gotAfterFK.Attachments[0].FileID != "" {
-		t.Fatalf("expected ON DELETE SET NULL on meeting_attachments.file_id, got %+v", gotAfterFK.Attachments)
+	if len(gotAfterDelete.Attachments) != 1 || gotAfterDelete.Attachments[0].ID != att.ID || gotAfterDelete.Attachments[0].FileURI != CanonicalFileURI(attFileID) {
+		t.Fatalf("expected decoupled soft attachment ref retained, got %+v", gotAfterDelete.Attachments)
 	}
-	rulesAfterFK, err := svc.ListRules(ctx, sp.ID, RuleKindRecipe)
-	if err != nil || len(rulesAfterFK) != 1 || rulesAfterFK[0].ID != rule.ID || rulesAfterFK[0].TargetTableID != "" {
-		t.Fatalf("expected ON DELETE SET NULL on meeting_rules.target_table_id, got %+v (err=%v)", rulesAfterFK, err)
+	rulesAfterDelete, err := svc.ListRules(ctx, sp.ID, RuleKindRecipe)
+	if err != nil || len(rulesAfterDelete) != 1 || rulesAfterDelete[0].ID != rule.ID || rulesAfterDelete[0].TargetTableURI != CanonicalTableURI(targetTableID) {
+		t.Fatalf("expected decoupled soft rule target_table_uri retained, got %+v (err=%v)", rulesAfterDelete, err)
 	}
 
 	// Also add an audio-only meeting (no notes/segments) to cover Sync fallback chunk branch.
@@ -736,4 +746,336 @@ func TestTestKernel_MeetingsServiceV2FullLifecycle(t *testing.T) {
 	if _, err := svc.GetMeeting(ctx, mtg.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound after DeleteMeeting, got %v", err)
 	}
+}
+
+type stubResourceResolver struct {
+	provider string
+	kind     string
+}
+
+func (r stubResourceResolver) CanResolve(u extsdk.ResourceURI) bool {
+	return u.Provider == r.provider && u.Kind == r.kind
+}
+
+func (r stubResourceResolver) ResolveResource(_ context.Context, _ extsdk.Principal, u extsdk.ResourceURI) (*extsdk.ResolvedResource, error) {
+	return &extsdk.ResolvedResource{
+		URI:       u.Format(),
+		Title:     r.kind + ":" + u.ResourceID,
+		Kind:      u.Kind,
+		Provider:  u.Provider,
+		SpaceSlug: u.Space,
+	}, nil
+}
+
+func TestTestKernel_MeetingsBareKernelZeroSiblingTablesAndLegacyFKUpgrade(t *testing.T) {
+	t.Run("bare_kernel_zero_space_files_zero_tables_and_resolver_lookup", func(t *testing.T) {
+		k := testkernel.NewTestKernel(t)
+		ctx := context.Background()
+
+		// Bare Layer 1+2 kernel MUST have zero L3 tables (0 space_files, 0 tables).
+		k.AssertZeroL3Tables(t)
+
+		// meetings.Migrate MUST succeed directly on bare kernel without kb or tables!
+		if err := Migrate(ctx, k.Pool); err != nil {
+			t.Fatalf("meetings.Migrate on bare kernel failed: %v", err)
+		}
+		// Idempotent second Migrate pass.
+		if err := Migrate(ctx, k.Pool); err != nil {
+			t.Fatalf("second meetings.Migrate on bare kernel failed: %v", err)
+		}
+
+		var siblingTableCount int
+		if err := k.Pool.QueryRow(ctx, `
+			SELECT COUNT(*) FROM pg_class c
+			JOIN pg_namespace ns ON ns.oid = c.relnamespace
+			WHERE ns.nspname = current_schema()
+			  AND c.relkind = 'r'
+			  AND c.relname IN ('space_files', 'tables')
+		`).Scan(&siblingTableCount); err != nil || siblingTableCount != 0 {
+			t.Fatalf("expected 0 space_files/tables tables on bare kernel, got count=%d err=%v", siblingTableCount, err)
+		}
+
+		sp := k.CreateSpace(t, "bare-meetings", "Bare Meetings")
+		reg := extruntime.NewResolverRegistry()
+		svc := NewService(k.Pool, k.EventBus, WithResolverRegistry(reg))
+
+		syntheticAudioID := uuid.NewString()
+		syntheticAttID := uuid.NewString()
+		syntheticTableID := uuid.NewString()
+
+		mtg, err := svc.IngestTranscript(ctx, IngestInput{
+			OrgID:         k.Org.ID,
+			SpaceID:       sp.ID,
+			SpaceSlug:     sp.Slug,
+			Title:         "Bare Kernel Meeting",
+			AudioFileID:   syntheticAudioID,
+			TranscriptRaw: "[00:00:05] Alice: Action: @Bob send proposal by Friday.",
+			Format:        FormatPlain,
+			ConsentAck:    true,
+			CreatedBy:     k.Owner.User.ID,
+		})
+		if err != nil {
+			t.Fatalf("IngestTranscript on bare kernel with soft AudioFileID failed: %v", err)
+		}
+		if mtg.AudioFileURI != "fdb://files/"+syntheticAudioID {
+			t.Fatalf("expected AudioFileURI fdb://files/%s, got %q", syntheticAudioID, mtg.AudioFileURI)
+		}
+
+		att, err := svc.CreateAttachment(ctx, CreateAttachmentInput{
+			MeetingID:     mtg.ID,
+			FileID:        syntheticAttID,
+			Filename:      "notes.md",
+			MimeType:      "text/markdown",
+			SizeBytes:     64,
+			ExtractedText: "Bare kernel attachment",
+		})
+		if err != nil {
+			t.Fatalf("CreateAttachment on bare kernel with soft FileID failed: %v", err)
+		}
+		if att.FileURI != "fdb://files/"+syntheticAttID {
+			t.Fatalf("expected Attachment.FileURI fdb://files/%s, got %q", syntheticAttID, att.FileURI)
+		}
+
+		rule, err := svc.CreateRule(ctx, CreateRuleInput{
+			SpaceID:        sp.ID,
+			Kind:           RuleKindRecipe,
+			Name:           "Bare Kernel Recipe",
+			PromptTemplate: "Extract tasks",
+			TargetTableID:  syntheticTableID,
+		})
+		if err != nil {
+			t.Fatalf("CreateRule on bare kernel with soft TargetTableID failed: %v", err)
+		}
+		if rule.TargetTableURI != "fdb://tables/"+syntheticTableID {
+			t.Fatalf("expected TargetTableURI fdb://tables/%s, got %q", syntheticTableID, rule.TargetTableURI)
+		}
+
+		// Graceful degradation when sibling resolvers are absent -> ErrResolverNotFound.
+		princ := extsdk.Principal{OrgID: k.Org.ID}
+		if _, err := svc.ResolveMeetingAudio(ctx, princ, *mtg); !errors.Is(err, extruntime.ErrResolverNotFound) {
+			t.Fatalf("expected ErrResolverNotFound when VFS resolver absent, got %v", err)
+		}
+		if _, err := svc.ResolveRuleTargetTable(ctx, princ, sp.Slug, *rule); !errors.Is(err, extruntime.ErrResolverNotFound) {
+			t.Fatalf("expected ErrResolverNotFound when Tables resolver absent, got %v", err)
+		}
+
+		// Register VFS and Tables resolvers -> soft URIs resolve cleanly to fdb://<space>/vfs/file/<id> and fdb://<space>/tables/table/<id>!
+		if _, err := reg.Register("kb", []string{"vfs", "kb"}, stubResourceResolver{provider: "vfs", kind: "file"}); err != nil {
+			t.Fatalf("register vfs resolver: %v", err)
+		}
+		if _, err := reg.Register("tables", []string{"tables"}, stubResourceResolver{provider: "tables", kind: "table"}); err != nil {
+			t.Fatalf("register tables resolver: %v", err)
+		}
+
+		resAudio, err := svc.ResolveMeetingAudio(ctx, princ, *mtg)
+		if err != nil || resAudio == nil || resAudio.URI != "fdb://"+sp.Slug+"/vfs/file/"+syntheticAudioID {
+			t.Fatalf("ResolveMeetingAudio mismatch: res=%+v err=%v", resAudio, err)
+		}
+		resAtt, err := svc.ResolveAttachmentFile(ctx, princ, sp.Slug, *att)
+		if err != nil || resAtt == nil || resAtt.URI != "fdb://"+sp.Slug+"/vfs/file/"+syntheticAttID {
+			t.Fatalf("ResolveAttachmentFile mismatch: res=%+v err=%v", resAtt, err)
+		}
+		resTbl, err := svc.ResolveRuleTargetTable(ctx, princ, sp.Slug, *rule)
+		if err != nil || resTbl == nil || resTbl.URI != "fdb://"+sp.Slug+"/tables/table/"+syntheticTableID {
+			t.Fatalf("ResolveRuleTargetTable mismatch: res=%+v err=%v", resTbl, err)
+		}
+	})
+
+	t.Run("upgrade_from_legacy_schema_with_physical_fks_and_backfill", func(t *testing.T) {
+		k := testkernel.NewTestKernel(t)
+		ctx := context.Background()
+
+		if err := kb.Migrate(ctx, k.Pool); err != nil {
+			t.Fatalf("kb.Migrate: %v", err)
+		}
+		if err := tables.Migrate(ctx, k.Pool); err != nil {
+			t.Fatalf("tables.Migrate: %v", err)
+		}
+
+		// Simulate an old database created under legacy 0001+0002 with physical FKs to space_files and tables
+		// (plus a legacy meeting_artifacts table referencing space_files).
+		legacyDDL := `
+			CREATE TABLE meetings (
+				id                 UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+				org_id             UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+				space_id           UUID NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+				title              TEXT NOT NULL,
+				source             TEXT NOT NULL DEFAULT 'upload',
+				audio_file_id      UUID REFERENCES space_files(id) ON DELETE SET NULL,
+				transcript_md_path TEXT NOT NULL DEFAULT '',
+				transcript_md      TEXT NOT NULL DEFAULT '',
+				user_notes_md      TEXT NOT NULL DEFAULT '',
+				enhanced_md        TEXT NOT NULL DEFAULT '',
+				summary_json       JSONB NOT NULL DEFAULT '{}'::jsonb,
+				action_items       JSONB NOT NULL DEFAULT '[]'::jsonb,
+				consent_mode       TEXT NOT NULL DEFAULT 'explicit_banner',
+				consent_ack_at     TIMESTAMPTZ,
+				retention_policy   TEXT NOT NULL DEFAULT 'keep',
+				purge_raw_at       TIMESTAMPTZ,
+				raw_purged_at      TIMESTAMPTZ,
+				duration_sec       INT NOT NULL DEFAULT 0,
+				created_by         UUID REFERENCES users(id) ON DELETE SET NULL,
+				created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+				updated_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+				status             TEXT NOT NULL DEFAULT 'ready',
+				progress_pct       INT NOT NULL DEFAULT 100,
+				stage_message      TEXT NOT NULL DEFAULT '',
+				error_message      TEXT NOT NULL DEFAULT '',
+				asr_model          TEXT NOT NULL DEFAULT '',
+				audio_filename     TEXT NOT NULL DEFAULT '',
+				audio_mime_type    TEXT NOT NULL DEFAULT '',
+				audio_size_bytes   BIGINT NOT NULL DEFAULT 0,
+				segments_json      JSONB NOT NULL DEFAULT '[]'::jsonb,
+				chapters_json      JSONB NOT NULL DEFAULT '[]'::jsonb,
+				keywords_json      JSONB NOT NULL DEFAULT '[]'::jsonb,
+				template_key       TEXT NOT NULL DEFAULT 'general',
+				project_id         UUID
+			);
+			CREATE TABLE meeting_rules (
+				id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+				org_id          UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+				space_id        UUID NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+				kind            TEXT NOT NULL,
+				name            TEXT NOT NULL,
+				prompt_template TEXT NOT NULL DEFAULT '',
+				target_table_id UUID REFERENCES tables(id) ON DELETE SET NULL,
+				auto_extract    BOOLEAN NOT NULL DEFAULT false,
+				enabled         BOOLEAN NOT NULL DEFAULT true,
+				created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+				updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+			);
+			CREATE TABLE meeting_attachments (
+				id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+				meeting_id     UUID NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+				org_id         UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+				space_id       UUID NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+				file_id        UUID REFERENCES space_files(id) ON DELETE SET NULL,
+				filename       TEXT NOT NULL,
+				mime_type      TEXT NOT NULL DEFAULT '',
+				size_bytes     BIGINT NOT NULL DEFAULT 0,
+				kind           TEXT NOT NULL DEFAULT 'document',
+				parse_status   TEXT NOT NULL DEFAULT 'ready',
+				parse_error    TEXT NOT NULL DEFAULT '',
+				extracted_text TEXT NOT NULL DEFAULT '',
+				char_count     INT NOT NULL DEFAULT 0,
+				created_by     UUID REFERENCES users(id) ON DELETE SET NULL,
+				created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+				updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+			);
+			CREATE TABLE meeting_artifacts (
+				id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+				meeting_id UUID NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+				file_id    UUID REFERENCES space_files(id) ON DELETE SET NULL
+			);
+			INSERT INTO module_schema_migrations (module_slug, version) VALUES
+				('meetings', '0001_mod_meetings.sql'),
+				('meetings', '0002_mod_meetings_v2.sql');
+		`
+		if _, err := k.Pool.Exec(ctx, legacyDDL); err != nil {
+			t.Fatalf("setup legacy schema with physical FKs: %v", err)
+		}
+
+		sp := k.CreateSpace(t, "legacy-upg", "Legacy Upgrade")
+		var audioID, attFileID, tblID, mtgID, ruleID, attID, artID string
+		if err := k.Pool.QueryRow(ctx, `
+			INSERT INTO space_files (space_id, rel_path, size_bytes, mime_type, sha256)
+			VALUES ($1::uuid, 'legacy/a.wav', 100, 'audio/wav', 'h1') RETURNING id::text
+		`, sp.ID).Scan(&audioID); err != nil {
+			t.Fatalf("seed legacy audio: %v", err)
+		}
+		if err := k.Pool.QueryRow(ctx, `
+			INSERT INTO space_files (space_id, rel_path, size_bytes, mime_type, sha256)
+			VALUES ($1::uuid, 'legacy/b.md', 50, 'text/markdown', 'h2') RETURNING id::text
+		`, sp.ID).Scan(&attFileID); err != nil {
+			t.Fatalf("seed legacy file: %v", err)
+		}
+		if err := k.Pool.QueryRow(ctx, `
+			INSERT INTO tables (org_id, space_id, slug, name)
+			VALUES ($1::uuid, $2::uuid, 'legacy-tbl', 'Legacy Table') RETURNING id::text
+		`, k.Org.ID, sp.ID).Scan(&tblID); err != nil {
+			t.Fatalf("seed legacy table: %v", err)
+		}
+		if err := k.Pool.QueryRow(ctx, `
+			INSERT INTO meetings (org_id, space_id, title, audio_file_id)
+			VALUES ($1::uuid, $2::uuid, 'Legacy Meeting', $3::uuid) RETURNING id::text
+		`, k.Org.ID, sp.ID, audioID).Scan(&mtgID); err != nil {
+			t.Fatalf("seed legacy meeting: %v", err)
+		}
+		if err := k.Pool.QueryRow(ctx, `
+			INSERT INTO meeting_rules (org_id, space_id, kind, name, target_table_id)
+			VALUES ($1::uuid, $2::uuid, 'recipe', 'Legacy Rule', $3::uuid) RETURNING id::text
+		`, k.Org.ID, sp.ID, tblID).Scan(&ruleID); err != nil {
+			t.Fatalf("seed legacy rule: %v", err)
+		}
+		if err := k.Pool.QueryRow(ctx, `
+			INSERT INTO meeting_attachments (meeting_id, org_id, space_id, file_id, filename)
+			VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, 'b.md') RETURNING id::text
+		`, mtgID, k.Org.ID, sp.ID, attFileID).Scan(&attID); err != nil {
+			t.Fatalf("seed legacy attachment: %v", err)
+		}
+		if err := k.Pool.QueryRow(ctx, `
+			INSERT INTO meeting_artifacts (meeting_id, file_id)
+			VALUES ($1::uuid, $2::uuid) RETURNING id::text
+		`, mtgID, attFileID).Scan(&artID); err != nil {
+			t.Fatalf("seed legacy artifact: %v", err)
+		}
+
+		// Confirm 4 cross-module physical FKs exist prior to running 0003 upgrade.
+		countCrossFKs := func() int {
+			var n int
+			if err := k.Pool.QueryRow(ctx, `
+				SELECT COUNT(*)
+				FROM pg_constraint c
+				JOIN pg_class src ON src.oid = c.conrelid
+				JOIN pg_namespace ns ON ns.oid = src.relnamespace
+				JOIN pg_class dst ON dst.oid = c.confrelid
+				WHERE c.contype = 'f'
+				  AND ns.nspname = current_schema()
+				  AND src.relname IN ('meetings', 'meeting_rules', 'meeting_attachments', 'meeting_artifacts')
+				  AND dst.relname IN ('space_files', 'tables')
+			`).Scan(&n); err != nil {
+				t.Fatalf("count cross-module FKs: %v", err)
+			}
+			return n
+		}
+		if before := countCrossFKs(); before != 4 {
+			t.Fatalf("expected 4 legacy cross-module FKs before 0003 migration, got %d", before)
+		}
+
+		// Run meetings.Migrate twice (applies 0003_soften_cross_module_fks.sql + verifies idempotency).
+		if err := Migrate(ctx, k.Pool); err != nil {
+			t.Fatalf("upgrade Migrate failed: %v", err)
+		}
+		if err := Migrate(ctx, k.Pool); err != nil {
+			t.Fatalf("second upgrade Migrate failed: %v", err)
+		}
+
+		if after := countCrossFKs(); after != 0 {
+			t.Fatalf("expected 0 cross-module FKs after 0003 migration, got %d", after)
+		}
+
+		// Verify backfilled URIs across meetings, meeting_rules, meeting_attachments, and meeting_artifacts!
+		svc := NewService(k.Pool, nil)
+		gotMtg, err := svc.GetMeeting(ctx, mtgID)
+		if err != nil {
+			t.Fatalf("GetMeeting after upgrade: %v", err)
+		}
+		if gotMtg.AudioFileID != audioID || gotMtg.AudioFileURI != "fdb://files/"+audioID {
+			t.Fatalf("expected backfilled AudioFileURI fdb://files/%s, got id=%q uri=%q", audioID, gotMtg.AudioFileID, gotMtg.AudioFileURI)
+		}
+		if len(gotMtg.Attachments) != 1 || gotMtg.Attachments[0].ID != attID || gotMtg.Attachments[0].FileURI != "fdb://files/"+attFileID {
+			t.Fatalf("expected backfilled Attachment.FileURI fdb://files/%s, got %+v", attFileID, gotMtg.Attachments)
+		}
+		gotRules, err := svc.ListRules(ctx, sp.ID, RuleKindRecipe)
+		if err != nil || len(gotRules) != 1 || gotRules[0].ID != ruleID || gotRules[0].TargetTableURI != "fdb://tables/"+tblID {
+			t.Fatalf("expected backfilled TargetTableURI fdb://tables/%s, got %+v err=%v", tblID, gotRules, err)
+		}
+		var artFileURI string
+		if err := k.Pool.QueryRow(ctx, `SELECT COALESCE(file_uri, '') FROM meeting_artifacts WHERE id = $1::uuid`, artID).Scan(&artFileURI); err != nil {
+			t.Fatalf("query meeting_artifacts.file_uri: %v", err)
+		}
+		if artFileURI != "fdb://files/"+attFileID {
+			t.Fatalf("expected backfilled meeting_artifacts.file_uri fdb://files/%s, got %q", attFileID, artFileURI)
+		}
+	})
 }

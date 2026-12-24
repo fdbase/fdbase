@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS meeting_attachments (
     meeting_id     UUID NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
     org_id         UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
     space_id       UUID NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
-    file_id        UUID REFERENCES space_files(id) ON DELETE SET NULL,
+    file_id        UUID,
     filename       TEXT NOT NULL,
     mime_type      TEXT NOT NULL DEFAULT '',
     size_bytes     BIGINT NOT NULL DEFAULT 0 CHECK (size_bytes >= 0),

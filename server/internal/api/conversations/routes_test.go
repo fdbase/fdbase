@@ -137,7 +137,7 @@ func TestConversationsAPI_TestKernel_FullLifecycle_ACL_Sync_SSE_AndHA(t *testing
 	adm := memory.NewAdmission(memory.Config{HostMemoryMB: 4096})
 	convSvc := coreconv.NewService(pgStore, hub, adm, quickTestRunner{}, coreconv.WithOwnerNode("node-a"))
 	t.Cleanup(func() { _ = convSvc.Close(context.Background()) })
-	arSvc := modagentrooms.NewService(tk.Pool)
+	arSvc := modagentrooms.NewService(tk.Pool, modagentrooms.WithConversationRoomBridge(coreconv.NewPGRoomBridge(tk.Pool)))
 
 	// Mock peer SSE server + dead peer for HA proxy + fallback coverage
 	peerSSEServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
