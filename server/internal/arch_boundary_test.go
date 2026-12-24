@@ -104,7 +104,7 @@ func checkImportViolation(srcPkg, importPath string) string {
 	// Rule 2: internal/platform/* must NEVER import internal/core/*, internal/ext/*, internal/modules/*, internal/compose/*, internal/api/*, internal/server/*, or internal/storage/*.
 	if srcPkg == "internal/platform" || strings.HasPrefix(srcPkg, "internal/platform/") {
 		if isInternalModuleImport {
-			for _, forbidden := range []string{"internal/core", "internal/ext", "internal/modules", "internal/compose", "internal/api", "internal/server", "internal/storage"} {
+			for _, forbidden := range []string{"internal/core", "internal/ext", "internal/modules", "internal/compose", "internal/api", "internal/server", "internal/storage", "internal/bootstrap"} {
 				if relImport == forbidden || strings.HasPrefix(relImport, forbidden+"/") {
 					return fmt.Sprintf("internal/platform/* must not depend on %s/*", forbidden)
 				}
@@ -118,7 +118,7 @@ func checkImportViolation(srcPkg, importPath string) string {
 	// Rule 2b: internal/storage must NEVER import internal/core/*, internal/ext/*, internal/modules/*, internal/compose/*, internal/api/*, internal/server/*, or huma/chi.
 	if srcPkg == "internal/storage" || strings.HasPrefix(srcPkg, "internal/storage/") {
 		if isInternalModuleImport {
-			for _, forbidden := range []string{"internal/core", "internal/ext", "internal/modules", "internal/compose", "internal/api", "internal/server"} {
+			for _, forbidden := range []string{"internal/core", "internal/ext", "internal/modules", "internal/compose", "internal/api", "internal/server", "internal/bootstrap"} {
 				if relImport == forbidden || strings.HasPrefix(relImport, forbidden+"/") {
 					return fmt.Sprintf("internal/storage must not depend on %s/*", forbidden)
 				}
@@ -132,7 +132,7 @@ func checkImportViolation(srcPkg, importPath string) string {
 	// Rule 3: internal/core/* must NEVER import internal/modules/*, internal/compose/*, internal/api/*, internal/server/*, or huma/chi.
 	if srcPkg == "internal/core" || strings.HasPrefix(srcPkg, "internal/core/") {
 		if isInternalModuleImport {
-			for _, forbidden := range []string{"internal/modules", "internal/compose", "internal/api", "internal/server"} {
+			for _, forbidden := range []string{"internal/modules", "internal/compose", "internal/api", "internal/server", "internal/bootstrap"} {
 				if relImport == forbidden || strings.HasPrefix(relImport, forbidden+"/") {
 					return fmt.Sprintf("internal/core/* must not depend on %s/*", forbidden)
 				}
@@ -146,7 +146,7 @@ func checkImportViolation(srcPkg, importPath string) string {
 	// Rule 4: internal/ext/* must NEVER import internal/modules/*, internal/compose/*, internal/api/*, internal/server/*, or huma/chi.
 	if srcPkg == "internal/ext" || strings.HasPrefix(srcPkg, "internal/ext/") {
 		if isInternalModuleImport {
-			for _, forbidden := range []string{"internal/modules", "internal/compose", "internal/api", "internal/server"} {
+			for _, forbidden := range []string{"internal/modules", "internal/compose", "internal/api", "internal/server", "internal/bootstrap"} {
 				if relImport == forbidden || strings.HasPrefix(relImport, forbidden+"/") {
 					return fmt.Sprintf("internal/ext/* must not depend on %s/*", forbidden)
 				}
@@ -168,7 +168,7 @@ func checkImportViolation(srcPkg, importPath string) string {
 					return fmt.Sprintf("cross-module direct import forbidden: module %q cannot import module %q (use internal/ext events or contracts)", srcMod, impMod)
 				}
 			}
-			for _, forbidden := range []string{"internal/compose", "internal/api", "internal/server"} {
+			for _, forbidden := range []string{"internal/compose", "internal/api", "internal/server", "internal/bootstrap"} {
 				if relImport == forbidden || strings.HasPrefix(relImport, forbidden+"/") {
 					return fmt.Sprintf("internal/modules/* must not depend on %s/*", forbidden)
 				}
@@ -209,6 +209,9 @@ func checkImportViolation(srcPkg, importPath string) string {
 		if isInternalModuleImport && (relImport == "internal/modules" || strings.HasPrefix(relImport, "internal/modules/")) {
 			return "Rule 8: internal/server shell must not directly import internal/modules/*"
 		}
+		if isInternalModuleImport && (relImport == "internal/bootstrap" || strings.HasPrefix(relImport, "internal/bootstrap/")) {
+			return "Rule 8: internal/server must not depend on internal/bootstrap/*"
+		}
 	}
 	if srcPkg == "internal/compose" || strings.HasPrefix(srcPkg, "internal/compose/") {
 		if strings.HasPrefix(importPath, "github.com/jackc/pgx") {
@@ -218,7 +221,7 @@ func checkImportViolation(srcPkg, importPath string) string {
 			return "Rule 8: internal/compose must not depend on huma/chi HTTP routing frameworks"
 		}
 		if isInternalModuleImport {
-			for _, forbidden := range []string{"internal/server", "internal/api"} {
+			for _, forbidden := range []string{"internal/server", "internal/api", "internal/bootstrap"} {
 				if relImport == forbidden || strings.HasPrefix(relImport, forbidden+"/") {
 					return fmt.Sprintf("Rule 8: internal/compose must not depend on %s/*", forbidden)
 				}
@@ -231,6 +234,9 @@ func checkImportViolation(srcPkg, importPath string) string {
 		}
 		if isInternalModuleImport && (relImport == "internal/server" || strings.HasPrefix(relImport, "internal/server/")) {
 			return "Rule 8: internal/api/* must not depend on internal/server/*"
+		}
+		if isInternalModuleImport && (relImport == "internal/bootstrap" || strings.HasPrefix(relImport, "internal/bootstrap/")) {
+			return "Rule 8: internal/api/* must not depend on internal/bootstrap/*"
 		}
 	}
 	// Layer 1/2 core API packages must NEVER import Layer 3 internal/modules/* or internal/compose/*.
@@ -268,6 +274,7 @@ func checkImportViolation(srcPkg, importPath string) string {
 				"internal/api",
 				"internal/server",
 				"internal/storage",
+				"internal/bootstrap",
 			} {
 				if relImport == forbidden || strings.HasPrefix(relImport, forbidden+"/") {
 					return fmt.Sprintf("Rule 9: %s must never depend on %s/*", srcPkg, forbidden)
@@ -402,6 +409,16 @@ func TestArchitectureBoundaryRulesCatchViolations(t *testing.T) {
 		{"Rule 9: ext/wire imports api", "internal/ext/wire", modulePrefix + "internal/api/channels"},
 		{"Rule 9: ext/wire imports server", "internal/ext/wire", modulePrefix + "internal/server"},
 		{"Rule 9: ext/wire imports chi", "internal/ext/wire", "github.com/go-chi/chi/v5"},
+		{"Rule 2: platform imports bootstrap", "internal/platform/db", modulePrefix + "internal/bootstrap"},
+		{"Rule 2b: storage imports bootstrap", "internal/storage", modulePrefix + "internal/bootstrap"},
+		{"Rule 3: core imports bootstrap", "internal/core/auth", modulePrefix + "internal/bootstrap"},
+		{"Rule 4: ext imports bootstrap", "internal/ext/registry", modulePrefix + "internal/bootstrap"},
+		{"Rule 5: modules imports bootstrap", "internal/modules/kb", modulePrefix + "internal/bootstrap"},
+		{"Rule 8: server imports bootstrap", "internal/server", modulePrefix + "internal/bootstrap"},
+		{"Rule 8: compose imports bootstrap", "internal/compose/aiwiring", modulePrefix + "internal/bootstrap"},
+		{"Rule 8: api imports bootstrap", "internal/api/auth", modulePrefix + "internal/bootstrap"},
+		{"Rule 9: ext/runtime imports bootstrap", "internal/ext/runtime", modulePrefix + "internal/bootstrap"},
+		{"Rule 9: ext/wire imports bootstrap", "internal/ext/wire", modulePrefix + "internal/bootstrap"},
 	}
 
 	for _, tc := range forbiddenCases {

@@ -198,13 +198,15 @@ function ShellWorkspaceInner(props: ShellWorkspaceProps) {
   const apiError = props.apiError !== undefined ? props.apiError : spaceSlice.apiError;
   const onSelectSpaceSlug = props.onSelectSpaceSlug ?? spaceSlice.setSelectedSpaceSlug;
   const onOpenCreateDialog = props.onOpenCreateDialog ?? spaceSlice.onOpenCreateSpace;
+  const propRetryWorkspace = props.onRetryWorkspace;
+  const refreshWorkspace = spaceSlice.onRefreshWorkspace;
   const handleRetryWorkspace = useCallback(() => {
-    if (props.onRetryWorkspace) {
-      props.onRetryWorkspace();
+    if (propRetryWorkspace) {
+      propRetryWorkspace();
       return;
     }
-    void spaceSlice.onRefreshWorkspace();
-  }, [props, spaceSlice]);
+    void refreshWorkspace();
+  }, [propRetryWorkspace, refreshWorkspace]);
 
   const effectiveNav = props.effectiveNav ?? navSlice.activeNav;
   const routeTargetId =

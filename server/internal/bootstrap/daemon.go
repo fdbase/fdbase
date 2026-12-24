@@ -644,7 +644,6 @@ func RunDaemon(cfg config.Config) {
 			slog.Error("failed to start HA control bus", "error", err)
 			os.Exit(1)
 		}
-		defer func() { _ = haBus.Close() }()
 		runTokens.SetControlBus(haBus)
 
 		// Mount FDBase Channel Plugin Protocol JSON-RPC 2.0 Reverse WS bridge ONLY when channels module is enabled.

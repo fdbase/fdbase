@@ -206,12 +206,13 @@ export function ShellContextProvider({
     onRefreshPendingApprovals,
   } = space;
 
+  const hasExplicitCurrentSpace = "currentSpace" in space;
   const resolvedCurrentSpace = useMemo<SpaceSummary | undefined>(
     () =>
-      "currentSpace" in space
+      hasExplicitCurrentSpace
         ? explicitCurrentSpace
         : (spaces.find((s) => s.slug === selectedSpaceSlug) ?? spaces[0]),
-    [explicitCurrentSpace, selectedSpaceSlug, space, spaces],
+    [explicitCurrentSpace, hasExplicitCurrentSpace, selectedSpaceSlug, spaces],
   );
 
   const spaceValue = useMemo<ShellSpaceContextValue>(

@@ -2,7 +2,7 @@
 
 > **文档定位**：本文件是 `fdbase` 插件开放协议、Cordis 容器机制与知识库减法革命的**领域专题架构宪法**。**全系统顶层「三层自由度定界模型（锁死稳固 · 锁死协议 · 自由积木）」、组件归位总表与自底向上 TDD 封版路线，请优先阅读全局总纲 [docs/ARCHITECTURE.md](ARCHITECTURE.md) 与 [ADR-0002](adr/ADR-0002-three-tier-freedom-and-tdd-sealing.md)。**
 >
-> **状态声明（演进对齐）**：下文中标注“现网实况（v0.3.0）”的章节保留了重构前的对照基线；目前 **Layer 1 稳固安全微核与 Layer 2 开放协议层已全面 TDD 封版收口**（详见 [docs/DECISIONS.md](DECISIONS.md) `#8`、`#10`、`#11`、`#13`）：标准 PG17 优先、微核 5 原语锁定、Cordis `Token[T]`/`Scope`、中立 `BlobStore`/RustFS、`pkg/extsdk` 统一 SSOT（12 标准 `ui-manifest` 槽位 + 14 种 Tone IR 积木与 Go↔TS 共享校验向量）、`ext/wire` v2 全双工 Streamable HTTP（`/api/v1/ext/wire/stream`）与 Reverse WS / UDS、`fdbase-conformance` 四子命令（`host --profile core`、`manifest`、`fitout`、`openapi`），以及面向第三层积木独立开发的 `server/internal/testkernel`（`NewTestKernel(t)`）单积木 TDD 宿主均已就绪；第三层业务积木并行归位进度统一以 `make board`（GitHub Issues）为准。
+> **状态声明（演进对齐）**：下文中标注“现网实况（v0.3.0）”的章节保留了重构前的对照基线；目前 **Layer 1 稳固安全微核与 Layer 2 开放协议层已全面 TDD 封版收口**（详见 [docs/DECISIONS.md](DECISIONS.md) `#8`、`#10`、`#11`、`#13`）：标准 PG17 优先、微核 5 原语锁定、Cordis `Token[T]`/`Scope`、中立 `BlobStore`/RustFS、`pkg/extsdk` 统一 SSOT（12 标准 `ui-manifest` 槽位 + 14 种 Tone IR 积木与 Go↔TS 共享校验向量）、`ext/wire` v2 全双工 Streamable HTTP（`/api/v1/ext/wire/stream`）与 Reverse WS / UDS、`fdbase-conformance` 四子命令（`host --profile core`、`manifest`、`fitout`、`openapi`），以及面向第三层积木独立开发的 `server/internal/testkernel`（`NewTestKernel(t)`）单积木 TDD 宿主均已就绪；**Layer 3 业务积木与精装生态亦已全面 TDD 封版收口**（详见 [docs/DECISIONS.md](DECISIONS.md) `#14`：`ext-vfs`/`ext-refinery` 彻底分家、零跨积木 SQL/FK 棘轮、`cmd/fdbased` 362 LOC 声明式薄壳 + `internal/bootstrap`、`internal/ext/overlay` RFC 7396 三层叠合与 `app_<slug>` 隔离）。
 > 配套工程与发版规则见 [AGENTS.md](../AGENTS.md)、[docs/README.md](README.md)、[docs/DEV_AND_RELEASE.md](DEV_AND_RELEASE.md) 与 [plugins/README.md](../plugins/README.md)。
 
 ---
@@ -274,9 +274,9 @@ Cordis / `dsh` 面向单机开发者自举环境，允许插件近乎接管一�
 
 ## 第 7 章：现网源码（v0.3.0）违宪点盘点与分波次演进路线（Wave 0 → Wave 3）
 
-### 7.1 现网实况（v0.3.0）违宪点精确盘点
+### 7.1 历史实况（v0.3.0）违宪点精确盘点（✅ 已全部清偿归档）
 
-以下清单全部经源码逐行核验，作为后续重构的施工基线：
+> **归档说明（Layer 3 已全面封版）**：下表记录的 v0.3.0 历史债务（`core/kb`、`core/tables`、`core/channels`、`core/samples`、`core/conversations` 移出微核，跨模块 `document_chunks`/物理 FK 清零，`cmd/fdbased` 瘦身至 362 LOC 声明式薄壳，`ui-manifest` 与 `ShellPluginRegistry` 落地）**现已 100% 清偿并由自动化棘轮守卫**（见 [DECISIONS.md](DECISIONS.md) `#10`–`#14`），仅保留作历史演进对照：
 
 | 层面 | 违宪点与精确源码路径 | 重构目标 |
 | :--- | :--- | :--- |
