@@ -2,6 +2,9 @@ import {
   type ComponentType,
   type LazyExoticComponent,
   type ReactNode,
+  createContext,
+  useContext,
+  useMemo,
   useSyncExternalStore,
 } from "react";
 
@@ -152,6 +155,8 @@ export interface ShellSlotEntry<TPayload = unknown> {
   meta?: Record<string, unknown>;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   lazyComponent?: LazyExoticComponent<ComponentType<any>>;
+  /** Granular hook-connected React component for built-in and modern plugin route views. */
+  component?: ComponentType;
   render?: (payload: TPayload) => ReactNode;
   renderView?: (ctx: ShellViewRenderContext) => ReactNode;
   resolveBadgeCount?: (ctx: ShellNavBadgeContext) => number | string | undefined;
@@ -203,6 +208,18 @@ export interface ShellCapabilitiesSnapshot {
   isNavEnabled: (navKey: string) => boolean;
   /** Whether a given extension slug is active under the current manifest. */
   isExtensionEnabled: (slug: string, aliases?: ReadonlyArray<string>) => boolean;
+  /** Whether a specific capability key or extension capability is enabled. */
+  hasCapability: (capability: string) => boolean;
+}
+
+export interface ShellCapabilitiesContextValue extends ShellCapabilitiesSnapshot {
+  readonly registry: ShellPluginRegistry;
+  readonly getSlots: <TPayload = unknown>(
+    slot: ShellSlotKind,
+  ) => ReadonlyArray<ShellSlotEntry<TPayload>>;
+  readonly getVisibleSlots: <TPayload = unknown>(
+    slot: ShellSlotKind,
+  ) => ReadonlyArray<ShellSlotEntry<TPayload>>;
 }
 
 const KNOWN_SLOT_KINDS = new Set<ShellSlotKind>(STANDARD_UI_SLOTS);
@@ -940,6 +957,22 @@ export class ShellPluginRegistry {
       return true;
     };
 
+    const hasCapability = (capability: string): boolean => {
+      const key = capability.trim();
+      if (!key) return false;
+      if (key === "refinery" || key === "ext-refinery") return refineryEnabled;
+      if (
+        key === "rag" ||
+        key === "rag_pgvector" ||
+        key === "ext-rag-pgvector" ||
+        key === "semantic_chunks"
+      ) {
+        return ragChunksEnabled;
+      }
+      if (caps[key] === false || disabledExts.has(key)) return false;
+      return Boolean(caps[key] === true || exts.has(key));
+    };
+
     const defaultNav: NavKey = isNavEnabled("hub")
       ? "hub"
       : isNavEnabled("approvals")
@@ -960,6 +993,7 @@ export class ShellPluginRegistry {
       defaultNav,
       isNavEnabled,
       isExtensionEnabled,
+      hasCapability,
     });
   }
 
@@ -989,32 +1023,78 @@ export class ShellPluginRegistry {
 
 export const shellPluginRegistry = new ShellPluginRegistry();
 
+const UNSET_SHELL_REGISTRY = Symbol.for("fdbase.shell.unset_registry");
+
+export const ShellRegistryContext = createContext<
+  ShellPluginRegistry | typeof UNSET_SHELL_REGISTRY
+>(UNSET_SHELL_REGISTRY);
+
+function isProvidedShellRegistry(value: unknown): value is ShellPluginRegistry {
+  return (
+    value !== UNSET_SHELL_REGISTRY &&
+    value !== null &&
+    typeof value === "object" &&
+    typeof (value as ShellPluginRegistry).getCapabilitiesSnapshot === "function"
+  );
+}
+
+export interface UseShellCapabilitiesOptions {
+  /** When true, throws an error if called outside `<ShellContextProvider>`. */
+  requireProvider?: boolean;
+}
+
 export function useShellSlots<TPayload = unknown>(
   slot: ShellSlotKind,
 ): ReadonlyArray<ShellSlotEntry<TPayload>> {
-  const getSnapshot = shellPluginRegistry.getSnapshotGetter<TPayload>(slot, false);
-  return useSyncExternalStore(shellPluginRegistry.subscribe, getSnapshot, getSnapshot);
+  const ctxRegistry = useContext(ShellRegistryContext);
+  const activeRegistry = isProvidedShellRegistry(ctxRegistry) ? ctxRegistry : shellPluginRegistry;
+  const getSnapshot = activeRegistry.getSnapshotGetter<TPayload>(slot, false);
+  return useSyncExternalStore(activeRegistry.subscribe, getSnapshot, getSnapshot);
 }
 
 export function useVisibleShellSlots<TPayload = unknown>(
   slot: ShellSlotKind,
 ): ReadonlyArray<ShellSlotEntry<TPayload>> {
-  const getSnapshot = shellPluginRegistry.getSnapshotGetter<TPayload>(slot, true);
-  return useSyncExternalStore(shellPluginRegistry.subscribe, getSnapshot, getSnapshot);
+  const ctxRegistry = useContext(ShellRegistryContext);
+  const activeRegistry = isProvidedShellRegistry(ctxRegistry) ? ctxRegistry : shellPluginRegistry;
+  const getSnapshot = activeRegistry.getSnapshotGetter<TPayload>(slot, true);
+  return useSyncExternalStore(activeRegistry.subscribe, getSnapshot, getSnapshot);
 }
 
-export function useShellCapabilities(): ShellCapabilitiesSnapshot {
-  return useSyncExternalStore(
-    shellPluginRegistry.subscribe,
-    shellPluginRegistry.getCapabilitiesSnapshot,
-    shellPluginRegistry.getCapabilitiesSnapshot,
+export function useShellCapabilities(
+  options?: UseShellCapabilitiesOptions,
+): ShellCapabilitiesContextValue {
+  const ctxRegistry = useContext(ShellRegistryContext);
+  const hasProvider = isProvidedShellRegistry(ctxRegistry);
+  if (options?.requireProvider && !hasProvider) {
+    throw new Error("useShellCapabilities must be used within a ShellContextProvider");
+  }
+  const activeRegistry = hasProvider ? ctxRegistry : shellPluginRegistry;
+  const snapshot = useSyncExternalStore(
+    activeRegistry.subscribe,
+    activeRegistry.getCapabilitiesSnapshot,
+    activeRegistry.getCapabilitiesSnapshot,
+  );
+  return useMemo(
+    () =>
+      Object.freeze({
+        ...snapshot,
+        registry: activeRegistry,
+        getSlots: <TPayload = unknown>(slot: ShellSlotKind) =>
+          activeRegistry.getSlots<TPayload>(slot),
+        getVisibleSlots: <TPayload = unknown>(slot: ShellSlotKind) =>
+          activeRegistry.getVisibleSlots<TPayload>(slot),
+      }),
+    [activeRegistry, snapshot],
   );
 }
 
 export function useResourceDrawerTarget(): ResourceDrawerTarget | null {
+  const ctxRegistry = useContext(ShellRegistryContext);
+  const activeRegistry = isProvidedShellRegistry(ctxRegistry) ? ctxRegistry : shellPluginRegistry;
   return useSyncExternalStore(
-    shellPluginRegistry.subscribeDrawer,
-    shellPluginRegistry.getResourceDrawerTarget,
-    shellPluginRegistry.getResourceDrawerTarget,
+    activeRegistry.subscribeDrawer,
+    activeRegistry.getResourceDrawerTarget,
+    activeRegistry.getResourceDrawerTarget,
   );
 }
