@@ -34,13 +34,20 @@ import {
   type ShellNavBadgeContext,
   type ShellViewRenderContext,
   shellPluginRegistry,
-  useShellCapabilities,
-  useVisibleShellSlots,
 } from "@/shell/plugin-registry";
 import { ShellResourceDrawerHost } from "@/shell/ResourceDrawerHost";
 import { ShellHeader } from "@/shell/ShellHeader";
 import { ShellSidebar } from "@/shell/ShellSidebar";
 import { ShellViewHost } from "@/shell/ShellViewHost";
+import {
+  ShellCompatContextBridge,
+  useHasShellContext,
+  useShellAuth,
+  useShellCapabilities,
+  useShellNavigation,
+  useShellSpace,
+  useVisibleShellSlots,
+} from "@/shell/shell-hooks";
 import type { AuthMeResponse, SpaceSummary, SystemInfo, SystemUpdateStatus } from "@/types";
 
 // Register all first-party modules via the exact same ShellPluginRegistry API as third-party plugins
@@ -63,24 +70,11 @@ const LazyToneSheet = lazy(() =>
 );
 
 export interface ShellWorkspaceProps {
-  effectiveNav: NavKey;
-  selectedSpaceSlug: string;
-  routeTargetId: string | null;
-  spaces: SpaceSummary[];
-  currentSpace: SpaceSummary | undefined;
-  workspaceLoaded: boolean;
   retryingWorkspace: boolean;
-  apiError: string | null;
-  auth: AuthMeResponse | null;
-  authDisabled: boolean;
-  sysInfo: SystemInfo | null;
-  canReadSystemInfo: boolean;
   appVersionDisplay: string;
-  updateStatus: SystemUpdateStatus | null;
   showL2SecurityBanner: boolean;
   deferringSecurityBanner: boolean;
   badgeContext: ShellNavBadgeContext;
-  demoMode: boolean;
   inDesktop: boolean;
   hasTopChrome: boolean;
   macDesktop: boolean;
@@ -89,39 +83,53 @@ export interface ShellWorkspaceProps {
   desktopServer: DesktopServerSummary | null;
   sidebarCollapsed: boolean;
   lastVaultNav: "spaces" | "tables";
-  mobileNavOpen: boolean;
-  mobileCaptureOpen: boolean;
   mobileCaptureMounted: boolean;
-  paletteOpen: boolean;
   paletteMounted: boolean;
   paletteTriggerSource: "keyboard" | "pointer";
-  shortcutsOpen: boolean;
   shortcutsMounted: boolean;
-  createOpen: boolean;
   colorMode: ColorModePreference;
-  viewRenderContext: ShellViewRenderContext;
   onSetColorMode: (mode: ColorModePreference) => void;
   onCycleColorMode: () => void;
-  onSetMobileNavOpen: (open: boolean) => void;
   onSetMobileCaptureOpen: (open: boolean) => void;
-  onOpenMobileCapture: () => void;
   onSetPaletteOpen: (open: boolean) => void;
-  onOpenPalette: () => void;
   onSetShortcutsOpen: (open: boolean) => void;
-  onOpenShortcuts: () => void;
   onSetCreateOpen: (open: boolean) => void;
-  onOpenCreateDialog: () => void;
   onSpaceCreated: (space: SpaceSummary) => Promise<void>;
   onToggleSidebarCollapsed: () => void;
   onDismissApiError: () => void;
-  onRetryWorkspace: () => void;
   onDeferSecurityBanner: () => void;
   onOpenDesktopServerLauncher: () => void;
   onOpenDesktopPreferences: () => void;
   onSignOut: () => Promise<void>;
   onNewChat: () => void;
-  onSelectSpaceSlug: (slug: string) => void;
-  onNavigateTo: (
+  // Optional overrides kept strictly for legacy standalone test harnesses
+  effectiveNav?: NavKey;
+  selectedSpaceSlug?: string;
+  routeTargetId?: string | null;
+  spaces?: SpaceSummary[];
+  currentSpace?: SpaceSummary | undefined;
+  workspaceLoaded?: boolean;
+  apiError?: string | null;
+  auth?: AuthMeResponse | null;
+  authDisabled?: boolean;
+  sysInfo?: SystemInfo | null;
+  canReadSystemInfo?: boolean;
+  updateStatus?: SystemUpdateStatus | null;
+  demoMode?: boolean;
+  mobileNavOpen?: boolean;
+  mobileCaptureOpen?: boolean;
+  paletteOpen?: boolean;
+  shortcutsOpen?: boolean;
+  createOpen?: boolean;
+  viewRenderContext?: ShellViewRenderContext;
+  onSetMobileNavOpen?: (open: boolean) => void;
+  onOpenMobileCapture?: () => void;
+  onOpenPalette?: () => void;
+  onOpenShortcuts?: () => void;
+  onOpenCreateDialog?: () => void;
+  onRetryWorkspace?: () => void;
+  onSelectSpaceSlug?: (slug: string) => void;
+  onNavigateTo?: (
     nav: NavKey,
     opts?: {
       spaceSlug?: string;
@@ -130,71 +138,89 @@ export interface ShellWorkspaceProps {
       query?: Record<string, string> | null;
     },
   ) => void;
-  onNavigateUri: FdbNavigateHandler;
+  onNavigateUri?: FdbNavigateHandler;
 }
 
-export function ShellWorkspace({
-  effectiveNav,
-  selectedSpaceSlug,
-  routeTargetId,
-  spaces,
-  currentSpace,
-  workspaceLoaded,
-  retryingWorkspace,
-  apiError,
-  auth,
-  authDisabled,
-  sysInfo,
-  canReadSystemInfo,
-  appVersionDisplay,
-  updateStatus,
-  showL2SecurityBanner,
-  deferringSecurityBanner,
-  badgeContext,
-  demoMode,
-  inDesktop,
-  hasTopChrome,
-  macDesktop,
-  isApplePlatform,
-  desktopAppInfo,
-  desktopServer,
-  sidebarCollapsed,
-  lastVaultNav,
-  mobileNavOpen,
-  mobileCaptureOpen,
-  mobileCaptureMounted,
-  paletteOpen,
-  paletteMounted,
-  paletteTriggerSource,
-  shortcutsOpen,
-  shortcutsMounted,
-  createOpen,
-  colorMode,
-  viewRenderContext,
-  onSetColorMode,
-  onCycleColorMode,
-  onSetMobileNavOpen,
-  onSetMobileCaptureOpen,
-  onOpenMobileCapture,
-  onSetPaletteOpen,
-  onOpenPalette,
-  onSetShortcutsOpen,
-  onOpenShortcuts,
-  onSetCreateOpen,
-  onOpenCreateDialog,
-  onSpaceCreated,
-  onToggleSidebarCollapsed,
-  onDismissApiError,
-  onRetryWorkspace,
-  onDeferSecurityBanner,
-  onOpenDesktopServerLauncher,
-  onOpenDesktopPreferences,
-  onSignOut,
-  onNewChat,
-  onSelectSpaceSlug,
-  onNavigateTo,
-  onNavigateUri,
-}: ShellWorkspaceProps) {
+const NOOP = () => {};
+
+function ShellWorkspaceInner(props: ShellWorkspaceProps) {
+  const {
+    retryingWorkspace,
+    appVersionDisplay,
+    showL2SecurityBanner,
+    deferringSecurityBanner,
+    badgeContext,
+    inDesktop,
+    hasTopChrome,
+    macDesktop,
+    isApplePlatform,
+    desktopAppInfo,
+    desktopServer,
+    sidebarCollapsed,
+    lastVaultNav,
+    mobileCaptureMounted,
+    paletteMounted,
+    paletteTriggerSource,
+    shortcutsMounted,
+    colorMode,
+    onSetColorMode,
+    onCycleColorMode,
+    onSetMobileCaptureOpen,
+    onSetPaletteOpen,
+    onSetShortcutsOpen,
+    onSetCreateOpen,
+    onSpaceCreated,
+    onToggleSidebarCollapsed,
+    onDismissApiError,
+    onDeferSecurityBanner,
+    onOpenDesktopServerLauncher,
+    onOpenDesktopPreferences,
+    onSignOut,
+    onNewChat,
+  } = props;
+
+  const authSlice = useShellAuth();
+  const spaceSlice = useShellSpace();
+  const navSlice = useShellNavigation();
+
+  const auth = props.auth !== undefined ? props.auth : authSlice.auth;
+  const authDisabled = props.authDisabled ?? authSlice.authDisabled;
+  const sysInfo = props.sysInfo !== undefined ? props.sysInfo : authSlice.sysInfo;
+  const canReadSystemInfo = props.canReadSystemInfo ?? authSlice.canReadSystemInfo;
+  const updateStatus =
+    props.updateStatus !== undefined ? props.updateStatus : authSlice.updateStatus;
+  const demoMode = props.demoMode ?? authSlice.demoMode;
+
+  const spaces = props.spaces ?? spaceSlice.spaces;
+  const currentSpace = "currentSpace" in props ? props.currentSpace : spaceSlice.currentSpace;
+  const selectedSpaceSlug = props.selectedSpaceSlug ?? spaceSlice.selectedSpaceSlug;
+  const workspaceLoaded = props.workspaceLoaded ?? spaceSlice.workspaceLoaded;
+  const apiError = props.apiError !== undefined ? props.apiError : spaceSlice.apiError;
+  const onSelectSpaceSlug = props.onSelectSpaceSlug ?? spaceSlice.setSelectedSpaceSlug;
+  const onOpenCreateDialog = props.onOpenCreateDialog ?? spaceSlice.onOpenCreateSpace;
+  const handleRetryWorkspace = useCallback(() => {
+    if (props.onRetryWorkspace) {
+      props.onRetryWorkspace();
+      return;
+    }
+    void spaceSlice.onRefreshWorkspace();
+  }, [props, spaceSlice]);
+
+  const effectiveNav = props.effectiveNav ?? navSlice.activeNav;
+  const routeTargetId =
+    props.routeTargetId !== undefined ? props.routeTargetId : navSlice.routeTargetId;
+  const mobileNavOpen = props.mobileNavOpen ?? navSlice.mobileNavOpen;
+  const mobileCaptureOpen = props.mobileCaptureOpen ?? navSlice.mobileCaptureOpen;
+  const paletteOpen = props.paletteOpen ?? navSlice.paletteOpen;
+  const shortcutsOpen = props.shortcutsOpen ?? navSlice.shortcutsOpen;
+  const createOpen = props.createOpen ?? navSlice.createSpaceOpen;
+  const onNavigateTo = props.onNavigateTo ?? navSlice.navigateTo;
+  const onNavigateUri = props.onNavigateUri ?? navSlice.onNavigateUri;
+  const onSetMobileNavOpen = props.onSetMobileNavOpen ?? navSlice.onSetMobileNavOpen ?? NOOP;
+  const onOpenMobileCapture = props.onOpenMobileCapture ?? navSlice.onOpenMobileCapture ?? NOOP;
+  const onOpenPalette = props.onOpenPalette ?? navSlice.onOpenPalette ?? NOOP;
+  const onOpenShortcuts = props.onOpenShortcuts ?? navSlice.onOpenShortcuts ?? NOOP;
+
   const { locale, toneLocale, setLocale, toggleLocale, brandName, t } = useI18n();
   const shellCapabilities = useShellCapabilities();
   const workspaceSlots = useVisibleShellSlots("nav.workspace");
@@ -676,7 +702,7 @@ export function ShellWorkspace({
           onOpenPalette={onOpenPalette}
           onToggleSidebarCollapsed={onToggleSidebarCollapsed}
           onDismissApiError={onDismissApiError}
-          onRetryWorkspace={onRetryWorkspace}
+          onRetryWorkspace={handleRetryWorkspace}
           onOpenVersionSettings={handleOpenVersionSettings}
           onDeferSecurityBanner={onDeferSecurityBanner}
         />
@@ -718,7 +744,7 @@ export function ShellWorkspace({
                 locale={toneLocale}
                 onGoHome={handleGoHome}
               >
-                <ShellViewHost context={viewRenderContext} />
+                <ShellViewHost />
               </ErrorBoundary>
             </TonePageTransition>
           </div>
@@ -817,4 +843,16 @@ export function ShellWorkspace({
       />
     </div>
   );
+}
+
+export function ShellWorkspace(props: ShellWorkspaceProps) {
+  const hasShellContext = useHasShellContext();
+  if (!hasShellContext && props.viewRenderContext) {
+    return (
+      <ShellCompatContextBridge context={props.viewRenderContext}>
+        <ShellWorkspaceInner {...props} />
+      </ShellCompatContextBridge>
+    );
+  }
+  return <ShellWorkspaceInner {...props} />;
 }

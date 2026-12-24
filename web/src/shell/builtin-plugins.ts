@@ -20,6 +20,7 @@ import {
   type ShellViewRenderContext,
   shellPluginRegistry,
 } from "./plugin-registry.ts";
+import { useShellAuth, useShellNavigation, useShellSpace } from "./shell-hooks.ts";
 
 const HubView = lazy(() =>
   import("../components/HubView.tsx").then((m) => ({ default: m.HubView })),
@@ -65,9 +66,464 @@ export const BUILTIN_SHELL_PLUGIN_IDS = [
   "builtin:settings",
 ] as const;
 
+function renderHubElement(
+  args: Pick<
+    ShellViewRenderContext,
+    | "spaces"
+    | "selectedSpaceSlug"
+    | "sysInfo"
+    | "demoMode"
+    | "onAuthRevoked"
+    | "onNavigateUri"
+    | "routeTargetId"
+    | "setRouteTargetId"
+    | "routeQuery"
+    | "setRouteQuery"
+    | "newChatCounter"
+    | "navigateTo"
+    | "syncHash"
+  >,
+) {
+  return createElement(HubView, {
+    spaces: args.spaces,
+    selectedSpaceSlug: args.selectedSpaceSlug,
+    onSelectSpace: (slug: string) => args.navigateTo("hub", { spaceSlug: slug }),
+    sysInfo: args.sysInfo,
+    demoMode: args.demoMode,
+    onOpenSettings: () => args.navigateTo("settings"),
+    onAuthRevoked: args.onAuthRevoked,
+    onNavigateUri: args.onNavigateUri,
+    initialConversationId: args.routeTargetId,
+    onInitialConversationHandled: () => args.setRouteTargetId(null),
+    initialPrompt: args.routeQuery?.prompt ?? null,
+    initialProjectId: args.routeQuery?.project ?? args.routeQuery?.project_id ?? null,
+    onInitialRouteQueryHandled: () => args.setRouteQuery(null),
+    newChatTrigger: args.newChatCounter,
+    onActiveConversationChange: (convId: string | null) => {
+      args.syncHash(
+        {
+          nav: "hub",
+          spaceSlug: args.selectedSpaceSlug,
+          target: convId ?? undefined,
+        },
+        { replace: true },
+      );
+    },
+  });
+}
+
+function BuiltinHubRouteView() {
+  const { sysInfo, demoMode, onAuthRevoked } = useShellAuth();
+  const { spaces, selectedSpaceSlug } = useShellSpace();
+  const {
+    routeTargetId,
+    setRouteTargetId,
+    routeQuery,
+    setRouteQuery,
+    newChatCounter,
+    navigateTo,
+    syncHash,
+    onNavigateUri,
+  } = useShellNavigation();
+  return renderHubElement({
+    spaces,
+    selectedSpaceSlug,
+    sysInfo,
+    demoMode,
+    onAuthRevoked,
+    onNavigateUri,
+    routeTargetId,
+    setRouteTargetId,
+    routeQuery,
+    setRouteQuery,
+    newChatCounter,
+    navigateTo,
+    syncHash,
+  });
+}
+
+function renderSpacesElement(
+  args: Pick<
+    ShellViewRenderContext,
+    | "currentSpace"
+    | "vaultTargetFile"
+    | "routeQuery"
+    | "setVaultTargetFile"
+    | "setRouteQuery"
+    | "navigateTo"
+    | "onNavigateUri"
+  > & { currentUserId: string | undefined },
+) {
+  if (!args.currentSpace) return null;
+  return createElement(SpacesView, {
+    key: args.currentSpace.slug,
+    space: args.currentSpace,
+    currentUserId: args.currentUserId,
+    initialFilePath: args.vaultTargetFile,
+    initialTab: args.routeQuery?.tab ?? null,
+    onInitialFileHandled: () => args.setVaultTargetFile(null),
+    onInitialTabHandled: () => args.setRouteQuery(null),
+    onStartAgentInSpace: (slug: string) => args.navigateTo("hub", { spaceSlug: slug }),
+    onNavigateUri: args.onNavigateUri,
+  });
+}
+
+function BuiltinSpacesRouteView() {
+  const { currentUserId } = useShellAuth();
+  const { currentSpace } = useShellSpace();
+  const {
+    vaultTargetFile,
+    routeQuery,
+    setVaultTargetFile,
+    setRouteQuery,
+    navigateTo,
+    onNavigateUri,
+  } = useShellNavigation();
+  return renderSpacesElement({
+    currentSpace,
+    currentUserId,
+    vaultTargetFile,
+    routeQuery,
+    setVaultTargetFile,
+    setRouteQuery,
+    navigateTo,
+    onNavigateUri,
+  });
+}
+
+function renderProjectsElement(
+  args: Pick<
+    ShellViewRenderContext,
+    | "spaces"
+    | "selectedSpaceSlug"
+    | "routeTargetId"
+    | "setRouteTargetId"
+    | "navigateTo"
+    | "syncHash"
+    | "onNavigateUri"
+  > & { currentUserId: string | undefined },
+) {
+  return createElement(ProjectsView, {
+    spaces: args.spaces,
+    selectedSpaceSlug: args.selectedSpaceSlug,
+    currentUserId: args.currentUserId,
+    onSelectSpace: (slug: string) => args.navigateTo("projects", { spaceSlug: slug }),
+    onNavigateUri: args.onNavigateUri,
+    initialTargetId: args.routeTargetId ?? undefined,
+    onInitialTargetHandled: () => args.setRouteTargetId(null),
+    onSelectedProjectChange: (projectId: string | null) => {
+      args.syncHash(
+        {
+          nav: "projects",
+          spaceSlug: args.selectedSpaceSlug,
+          target: projectId ?? undefined,
+        },
+        { replace: true },
+      );
+    },
+  });
+}
+
+function BuiltinProjectsRouteView() {
+  const { currentUserId } = useShellAuth();
+  const { spaces, selectedSpaceSlug } = useShellSpace();
+  const { routeTargetId, setRouteTargetId, navigateTo, syncHash, onNavigateUri } =
+    useShellNavigation();
+  return renderProjectsElement({
+    spaces,
+    selectedSpaceSlug,
+    currentUserId,
+    routeTargetId,
+    setRouteTargetId,
+    navigateTo,
+    syncHash,
+    onNavigateUri,
+  });
+}
+
+function renderTablesElement(
+  args: Pick<
+    ShellViewRenderContext,
+    | "spaces"
+    | "selectedSpaceSlug"
+    | "setSelectedSpaceSlug"
+    | "onRefreshPendingApprovals"
+    | "routeTargetId"
+    | "routeSubTarget"
+    | "navigateTo"
+    | "onNavigateUri"
+  > & { currentUserId: string | undefined },
+) {
+  return createElement(TablesView, {
+    spaces: args.spaces,
+    selectedSpaceSlug: args.selectedSpaceSlug,
+    currentUserId: args.currentUserId,
+    onSelectSpace: args.setSelectedSpaceSlug,
+    onOpenSourceFile: (slug: string, relPath: string) => {
+      args.navigateTo("spaces", { spaceSlug: slug, target: relPath });
+    },
+    onSampleInstalled: args.onRefreshPendingApprovals,
+    onNavigateUri: args.onNavigateUri,
+    initialTargetId: args.routeTargetId ?? undefined,
+    initialRecordId: args.routeSubTarget ?? undefined,
+  });
+}
+
+function BuiltinTablesRouteView() {
+  const { currentUserId } = useShellAuth();
+  const { spaces, selectedSpaceSlug, setSelectedSpaceSlug, onRefreshPendingApprovals } =
+    useShellSpace();
+  const { routeTargetId, routeSubTarget, navigateTo, onNavigateUri } = useShellNavigation();
+  return renderTablesElement({
+    spaces,
+    selectedSpaceSlug,
+    currentUserId,
+    setSelectedSpaceSlug,
+    onRefreshPendingApprovals,
+    routeTargetId,
+    routeSubTarget,
+    navigateTo,
+    onNavigateUri,
+  });
+}
+
+function renderMeetingsElement(
+  args: Pick<
+    ShellViewRenderContext,
+    | "spaces"
+    | "selectedSpaceSlug"
+    | "setSelectedSpaceSlug"
+    | "routeTargetId"
+    | "routeQuery"
+    | "onNavigateUri"
+  > & { currentUserId: string | undefined },
+) {
+  return createElement(MeetingsView, {
+    spaces: args.spaces,
+    selectedSpaceSlug: args.selectedSpaceSlug,
+    currentUserId: args.currentUserId,
+    onSelectSpace: args.setSelectedSpaceSlug,
+    onNavigateUri: args.onNavigateUri,
+    initialTargetId: args.routeTargetId ?? args.routeQuery?.id ?? undefined,
+    initialTimestamp: args.routeQuery?.t ?? args.routeQuery?.timestamp,
+  });
+}
+
+function BuiltinMeetingsRouteView() {
+  const { currentUserId } = useShellAuth();
+  const { spaces, selectedSpaceSlug, setSelectedSpaceSlug } = useShellSpace();
+  const { routeTargetId, routeQuery, onNavigateUri } = useShellNavigation();
+  return renderMeetingsElement({
+    spaces,
+    selectedSpaceSlug,
+    currentUserId,
+    setSelectedSpaceSlug,
+    routeTargetId,
+    routeQuery,
+    onNavigateUri,
+  });
+}
+
+function renderApprovalsElement(
+  args: Pick<
+    ShellViewRenderContext,
+    | "spaces"
+    | "selectedSpaceSlug"
+    | "onRefreshPendingApprovals"
+    | "routeTargetId"
+    | "navigateTo"
+    | "onNavigateUri"
+  > & { currentUserId: string | undefined },
+) {
+  return createElement(ApprovalsView, {
+    spaces: args.spaces,
+    selectedSpaceSlug: args.selectedSpaceSlug,
+    currentUserId: args.currentUserId,
+    onApprovalsChanged: args.onRefreshPendingApprovals,
+    onGoToTables: () => args.navigateTo("tables"),
+    onNavigateUri: args.onNavigateUri,
+    initialTargetId: args.routeTargetId ?? undefined,
+  });
+}
+
+function BuiltinApprovalsRouteView() {
+  const { currentUserId } = useShellAuth();
+  const { spaces, selectedSpaceSlug, onRefreshPendingApprovals } = useShellSpace();
+  const { routeTargetId, navigateTo, onNavigateUri } = useShellNavigation();
+  return renderApprovalsElement({
+    spaces,
+    selectedSpaceSlug,
+    currentUserId,
+    onRefreshPendingApprovals,
+    routeTargetId,
+    navigateTo,
+    onNavigateUri,
+  });
+}
+
+function renderWorkflowsElement(
+  args: Pick<
+    ShellViewRenderContext,
+    | "spaces"
+    | "selectedSpaceSlug"
+    | "setSelectedSpaceSlug"
+    | "onRefreshPendingApprovals"
+    | "routeTargetId"
+    | "onNavigateUri"
+  >,
+) {
+  return createElement(WorkflowsView, {
+    spaces: args.spaces,
+    selectedSpaceSlug: args.selectedSpaceSlug,
+    onSelectSpace: args.setSelectedSpaceSlug,
+    onApprovalsChanged: args.onRefreshPendingApprovals,
+    onNavigateUri: args.onNavigateUri,
+    initialTargetId: args.routeTargetId ?? undefined,
+  });
+}
+
+function BuiltinWorkflowsRouteView() {
+  const { spaces, selectedSpaceSlug, setSelectedSpaceSlug, onRefreshPendingApprovals } =
+    useShellSpace();
+  const { routeTargetId, onNavigateUri } = useShellNavigation();
+  return renderWorkflowsElement({
+    spaces,
+    selectedSpaceSlug,
+    setSelectedSpaceSlug,
+    onRefreshPendingApprovals,
+    routeTargetId,
+    onNavigateUri,
+  });
+}
+
+function renderDevStudioElement(
+  args: Pick<
+    ShellViewRenderContext,
+    | "spaces"
+    | "selectedSpaceSlug"
+    | "setSelectedSpaceSlug"
+    | "onWorkspaceChanged"
+    | "routeTargetId"
+    | "onNavigateUri"
+  >,
+) {
+  return createElement(DevStudioView, {
+    spaces: args.spaces,
+    selectedSpaceSlug: args.selectedSpaceSlug,
+    onSelectSpace: args.setSelectedSpaceSlug,
+    onWorkspaceChanged: args.onWorkspaceChanged,
+    onNavigateUri: args.onNavigateUri,
+    initialTargetId: args.routeTargetId ?? undefined,
+  });
+}
+
+function BuiltinDevStudioRouteView() {
+  const { spaces, selectedSpaceSlug, setSelectedSpaceSlug, onWorkspaceChanged } = useShellSpace();
+  const { routeTargetId, onNavigateUri } = useShellNavigation();
+  return renderDevStudioElement({
+    spaces,
+    selectedSpaceSlug,
+    setSelectedSpaceSlug,
+    onWorkspaceChanged,
+    routeTargetId,
+    onNavigateUri,
+  });
+}
+
+function renderDashboardElement(
+  args: Pick<ShellViewRenderContext, "spaces" | "navigateTo" | "onNavigateUri"> & {
+    baseCurrency: string;
+  },
+) {
+  return createElement(DashboardView, {
+    spaces: args.spaces,
+    baseCurrencyFallback: args.baseCurrency || "USD",
+    onGoToApprovals: () => args.navigateTo("approvals"),
+    onNavigateUri: args.onNavigateUri,
+  });
+}
+
+function BuiltinDashboardRouteView() {
+  const { baseCurrency } = useShellAuth();
+  const { spaces } = useShellSpace();
+  const { navigateTo, onNavigateUri } = useShellNavigation();
+  return renderDashboardElement({
+    spaces,
+    baseCurrency,
+    navigateTo,
+    onNavigateUri,
+  });
+}
+
+function renderSettingsElement(
+  args: Pick<
+    ShellViewRenderContext,
+    | "auth"
+    | "authDisabled"
+    | "spaces"
+    | "canReadSystemInfo"
+    | "updateStatus"
+    | "setUpdateStatus"
+    | "onSettingsSignOut"
+    | "onProvidersChanged"
+    | "onOrgUpdated"
+    | "onUserUpdated"
+    | "onNavigateUri"
+    | "routeTargetId"
+    | "routeQuery"
+  >,
+) {
+  return createElement(SettingsView, {
+    auth: args.auth,
+    authDisabled: args.authDisabled,
+    spaces: args.spaces,
+    updateStatus: args.canReadSystemInfo ? args.updateStatus : null,
+    onUpdateStatusChange: args.setUpdateStatus,
+    onSignOut: args.onSettingsSignOut,
+    onProvidersChanged: args.onProvidersChanged,
+    onOrgUpdated: args.onOrgUpdated,
+    onUserUpdated: args.onUserUpdated,
+    onNavigateUri: args.onNavigateUri,
+    initialTargetId: args.routeTargetId ?? undefined,
+    initialTabQuery: args.routeQuery?.tab,
+  });
+}
+
+function BuiltinSettingsRouteView() {
+  const {
+    auth,
+    authDisabled,
+    canReadSystemInfo,
+    updateStatus,
+    setUpdateStatus,
+    onSettingsSignOut,
+    onProvidersChanged,
+    onOrgUpdated,
+    onUserUpdated,
+  } = useShellAuth();
+  const { spaces } = useShellSpace();
+  const { routeTargetId, routeQuery, onNavigateUri } = useShellNavigation();
+  return renderSettingsElement({
+    auth,
+    authDisabled,
+    spaces,
+    canReadSystemInfo,
+    updateStatus,
+    setUpdateStatus,
+    onSettingsSignOut,
+    onProvidersChanged,
+    onOrgUpdated,
+    onUserUpdated,
+    onNavigateUri,
+    routeTargetId,
+    routeQuery,
+  });
+}
+
 /**
  * First-party modules registered through the EXACT same `ShellPluginRegistry` API as third-party plugins.
- * Every view uses `React.lazy(...)` so zero feature modules bloat the main entry chunk.
+ * Every view uses `React.lazy(...)` so zero feature modules bloat the main entry chunk, and consumes
+ * granular Shell Context slices (`useShellAuth`, `useShellSpace`, `useShellNavigation`) via `component`.
  */
 export const BUILTIN_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = [
   {
@@ -103,33 +559,8 @@ export const BUILTIN_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = [
         keepNavOnSpaceSwitch: true,
         renderTier: "builtin",
         lazyComponent: HubView,
-        renderView: (viewCtx: ShellViewRenderContext) =>
-          createElement(HubView, {
-            spaces: viewCtx.spaces,
-            selectedSpaceSlug: viewCtx.selectedSpaceSlug,
-            onSelectSpace: (slug: string) => viewCtx.navigateTo("hub", { spaceSlug: slug }),
-            sysInfo: viewCtx.sysInfo,
-            demoMode: viewCtx.demoMode,
-            onOpenSettings: () => viewCtx.navigateTo("settings"),
-            onAuthRevoked: viewCtx.onAuthRevoked,
-            onNavigateUri: viewCtx.onNavigateUri,
-            initialConversationId: viewCtx.routeTargetId,
-            onInitialConversationHandled: () => viewCtx.setRouteTargetId(null),
-            initialPrompt: viewCtx.routeQuery?.prompt ?? null,
-            initialProjectId: viewCtx.routeQuery?.project ?? viewCtx.routeQuery?.project_id ?? null,
-            onInitialRouteQueryHandled: () => viewCtx.setRouteQuery(null),
-            newChatTrigger: viewCtx.newChatCounter,
-            onActiveConversationChange: (convId: string | null) => {
-              viewCtx.syncHash(
-                {
-                  nav: "hub",
-                  spaceSlug: viewCtx.selectedSpaceSlug,
-                  target: convId ?? undefined,
-                },
-                { replace: true },
-              );
-            },
-          }),
+        component: BuiltinHubRouteView,
+        renderView: (viewCtx: ShellViewRenderContext) => renderHubElement(viewCtx),
       });
       ctx.registerSlot({
         id: "cmd.hub.new-chat",
@@ -178,20 +609,9 @@ export const BUILTIN_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = [
         keepNavOnSpaceSwitch: true,
         renderTier: "builtin",
         lazyComponent: SpacesView,
-        renderView: (viewCtx: ShellViewRenderContext) => {
-          if (!viewCtx.currentSpace) return null;
-          return createElement(SpacesView, {
-            key: viewCtx.currentSpace.slug,
-            space: viewCtx.currentSpace,
-            currentUserId: viewCtx.auth?.user?.id,
-            initialFilePath: viewCtx.vaultTargetFile,
-            initialTab: viewCtx.routeQuery?.tab ?? null,
-            onInitialFileHandled: () => viewCtx.setVaultTargetFile(null),
-            onInitialTabHandled: () => viewCtx.setRouteQuery(null),
-            onStartAgentInSpace: (slug: string) => viewCtx.navigateTo("hub", { spaceSlug: slug }),
-            onNavigateUri: viewCtx.onNavigateUri,
-          });
-        },
+        component: BuiltinSpacesRouteView,
+        renderView: (viewCtx: ShellViewRenderContext) =>
+          renderSpacesElement({ ...viewCtx, currentUserId: viewCtx.auth?.user?.id }),
       });
       ctx.registerSlot({
         id: "ctx.spaces.files",
@@ -240,26 +660,9 @@ export const BUILTIN_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = [
         keepNavOnSpaceSwitch: true,
         renderTier: "builtin",
         lazyComponent: ProjectsView,
+        component: BuiltinProjectsRouteView,
         renderView: (viewCtx: ShellViewRenderContext) =>
-          createElement(ProjectsView, {
-            spaces: viewCtx.spaces,
-            selectedSpaceSlug: viewCtx.selectedSpaceSlug,
-            currentUserId: viewCtx.auth?.user?.id,
-            onSelectSpace: (slug: string) => viewCtx.navigateTo("projects", { spaceSlug: slug }),
-            onNavigateUri: viewCtx.onNavigateUri,
-            initialTargetId: viewCtx.routeTargetId ?? undefined,
-            onInitialTargetHandled: () => viewCtx.setRouteTargetId(null),
-            onSelectedProjectChange: (projectId: string | null) => {
-              viewCtx.syncHash(
-                {
-                  nav: "projects",
-                  spaceSlug: viewCtx.selectedSpaceSlug,
-                  target: projectId ?? undefined,
-                },
-                { replace: true },
-              );
-            },
-          }),
+          renderProjectsElement({ ...viewCtx, currentUserId: viewCtx.auth?.user?.id }),
       });
       ctx.registerSlot({
         id: "ctx.projects.pack",
@@ -308,20 +711,9 @@ export const BUILTIN_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = [
         keepNavOnSpaceSwitch: true,
         renderTier: "builtin",
         lazyComponent: TablesView,
+        component: BuiltinTablesRouteView,
         renderView: (viewCtx: ShellViewRenderContext) =>
-          createElement(TablesView, {
-            spaces: viewCtx.spaces,
-            selectedSpaceSlug: viewCtx.selectedSpaceSlug,
-            currentUserId: viewCtx.auth?.user?.id,
-            onSelectSpace: viewCtx.setSelectedSpaceSlug,
-            onOpenSourceFile: (slug: string, relPath: string) => {
-              viewCtx.navigateTo("spaces", { spaceSlug: slug, target: relPath });
-            },
-            onSampleInstalled: viewCtx.onRefreshPendingApprovals,
-            onNavigateUri: viewCtx.onNavigateUri,
-            initialTargetId: viewCtx.routeTargetId ?? undefined,
-            initialRecordId: viewCtx.routeSubTarget ?? undefined,
-          }),
+          renderTablesElement({ ...viewCtx, currentUserId: viewCtx.auth?.user?.id }),
       });
       ctx.registerSlot({
         id: "ctx.tables.records",
@@ -370,16 +762,9 @@ export const BUILTIN_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = [
         keepNavOnSpaceSwitch: true,
         renderTier: "builtin",
         lazyComponent: MeetingsView,
+        component: BuiltinMeetingsRouteView,
         renderView: (viewCtx: ShellViewRenderContext) =>
-          createElement(MeetingsView, {
-            spaces: viewCtx.spaces,
-            selectedSpaceSlug: viewCtx.selectedSpaceSlug,
-            currentUserId: viewCtx.auth?.user?.id,
-            onSelectSpace: viewCtx.setSelectedSpaceSlug,
-            onNavigateUri: viewCtx.onNavigateUri,
-            initialTargetId: viewCtx.routeTargetId ?? viewCtx.routeQuery?.id ?? undefined,
-            initialTimestamp: viewCtx.routeQuery?.t ?? viewCtx.routeQuery?.timestamp,
-          }),
+          renderMeetingsElement({ ...viewCtx, currentUserId: viewCtx.auth?.user?.id }),
       });
       ctx.registerSlot({
         id: "ctx.meetings.transcripts",
@@ -428,16 +813,9 @@ export const BUILTIN_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = [
         keepNavOnSpaceSwitch: false,
         renderTier: "builtin",
         lazyComponent: ApprovalsView,
+        component: BuiltinApprovalsRouteView,
         renderView: (viewCtx: ShellViewRenderContext) =>
-          createElement(ApprovalsView, {
-            spaces: viewCtx.spaces,
-            selectedSpaceSlug: viewCtx.selectedSpaceSlug,
-            currentUserId: viewCtx.auth?.user?.id,
-            onApprovalsChanged: viewCtx.onRefreshPendingApprovals,
-            onGoToTables: () => viewCtx.navigateTo("tables"),
-            onNavigateUri: viewCtx.onNavigateUri,
-            initialTargetId: viewCtx.routeTargetId ?? undefined,
-          }),
+          renderApprovalsElement({ ...viewCtx, currentUserId: viewCtx.auth?.user?.id }),
       });
     },
   },
@@ -474,15 +852,8 @@ export const BUILTIN_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = [
         keepNavOnSpaceSwitch: true,
         renderTier: "builtin",
         lazyComponent: WorkflowsView,
-        renderView: (viewCtx: ShellViewRenderContext) =>
-          createElement(WorkflowsView, {
-            spaces: viewCtx.spaces,
-            selectedSpaceSlug: viewCtx.selectedSpaceSlug,
-            onSelectSpace: viewCtx.setSelectedSpaceSlug,
-            onApprovalsChanged: viewCtx.onRefreshPendingApprovals,
-            onNavigateUri: viewCtx.onNavigateUri,
-            initialTargetId: viewCtx.routeTargetId ?? undefined,
-          }),
+        component: BuiltinWorkflowsRouteView,
+        renderView: (viewCtx: ShellViewRenderContext) => renderWorkflowsElement(viewCtx),
       });
     },
   },
@@ -519,15 +890,8 @@ export const BUILTIN_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = [
         keepNavOnSpaceSwitch: true,
         renderTier: "builtin",
         lazyComponent: DevStudioView,
-        renderView: (viewCtx: ShellViewRenderContext) =>
-          createElement(DevStudioView, {
-            spaces: viewCtx.spaces,
-            selectedSpaceSlug: viewCtx.selectedSpaceSlug,
-            onSelectSpace: viewCtx.setSelectedSpaceSlug,
-            onWorkspaceChanged: viewCtx.onWorkspaceChanged,
-            onNavigateUri: viewCtx.onNavigateUri,
-            initialTargetId: viewCtx.routeTargetId ?? undefined,
-          }),
+        component: BuiltinDevStudioRouteView,
+        renderView: (viewCtx: ShellViewRenderContext) => renderDevStudioElement(viewCtx),
       });
     },
   },
@@ -561,12 +925,11 @@ export const BUILTIN_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = [
         alwaysEnabled: true,
         renderTier: "builtin",
         lazyComponent: DashboardView,
+        component: BuiltinDashboardRouteView,
         renderView: (viewCtx: ShellViewRenderContext) =>
-          createElement(DashboardView, {
-            spaces: viewCtx.spaces,
-            baseCurrencyFallback: viewCtx.auth?.org.base_currency || "USD",
-            onGoToApprovals: () => viewCtx.navigateTo("approvals"),
-            onNavigateUri: viewCtx.onNavigateUri,
+          renderDashboardElement({
+            ...viewCtx,
+            baseCurrency: viewCtx.auth?.org.base_currency || "USD",
           }),
       });
     },
@@ -602,21 +965,8 @@ export const BUILTIN_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = [
         keepNavOnSpaceSwitch: false,
         renderTier: "builtin",
         lazyComponent: SettingsView,
-        renderView: (viewCtx: ShellViewRenderContext) =>
-          createElement(SettingsView, {
-            auth: viewCtx.auth,
-            authDisabled: viewCtx.authDisabled,
-            spaces: viewCtx.spaces,
-            updateStatus: viewCtx.canReadSystemInfo ? viewCtx.updateStatus : null,
-            onUpdateStatusChange: viewCtx.setUpdateStatus,
-            onSignOut: viewCtx.onSettingsSignOut,
-            onProvidersChanged: viewCtx.onProvidersChanged,
-            onOrgUpdated: viewCtx.onOrgUpdated,
-            onUserUpdated: viewCtx.onUserUpdated,
-            onNavigateUri: viewCtx.onNavigateUri,
-            initialTargetId: viewCtx.routeTargetId ?? undefined,
-            initialTabQuery: viewCtx.routeQuery?.tab,
-          }),
+        component: BuiltinSettingsRouteView,
+        renderView: (viewCtx: ShellViewRenderContext) => renderSettingsElement(viewCtx),
       });
     },
   },

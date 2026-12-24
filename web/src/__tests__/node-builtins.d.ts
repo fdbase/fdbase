@@ -30,6 +30,11 @@ declare module "node:assert/strict" {
     message?: string | Error,
   ): asserts actual is T;
   export function match(value: string, regExp: RegExp, message?: string | Error): void;
+  export function throws(
+    block: () => unknown,
+    error?: RegExp | ((err: unknown) => boolean) | Record<string, unknown>,
+    message?: string | Error,
+  ): void;
   export function rejects(
     block: Promise<unknown> | (() => Promise<unknown>),
     error?: RegExp | ((err: unknown) => boolean) | Record<string, unknown>,

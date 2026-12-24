@@ -1,5 +1,5 @@
 import { Plus, RefreshCw } from "lucide-react";
-import { Suspense, lazy, useEffect, useMemo, useRef } from "react";
+import { type ReactNode, Suspense, lazy, useEffect, useMemo, useRef } from "react";
 
 import { TONE_ICON_STROKE } from "@/components/ui/icon-constants";
 import { ToneSkeleton } from "@/components/ui/skeleton";
@@ -10,12 +10,16 @@ import {
   resolveIframeExpectedOrigin,
   validateIframeEntryUrl,
 } from "@/shell/iframe-security";
+import type { ShellSlotEntry, ShellViewRenderContext } from "@/shell/plugin-registry";
 import {
-  type ShellSlotEntry,
-  type ShellViewRenderContext,
+  ShellCompatContextBridge,
+  buildCompatViewRenderContext,
+  useShellAuth,
   useShellCapabilities,
+  useShellNavigation,
+  useShellSpace,
   useVisibleShellSlots,
-} from "@/shell/plugin-registry";
+} from "@/shell/shell-hooks";
 import { hasToneIRPayload, validateToneIRProps } from "@/shell/tone-ir";
 
 const LazyToneStatusView = lazy(() =>
@@ -40,15 +44,44 @@ export function ShellViewSkeleton() {
 }
 
 export interface ShellViewHostProps {
-  context: ShellViewRenderContext;
+  /**
+   * Optional legacy render context adapter for external/test mounts that render
+   * `<ShellViewHost context={...} />` without an outer `<ShellContextProvider>`.
+   * In production, `ShellWorkspace` renders `<ShellViewHost />` with zero props.
+   */
+  context?: ShellViewRenderContext;
 }
 
 /**
- * Dynamic `view.route` slot host powered by `ShellPluginRegistry`.
- * Resolves built-in modules and third-party plugin views identically with zero hardcoded switch tables.
+ * Thin compatibility adapter mounted ONLY when an external/test plugin slot defines
+ * `renderView(ctx)` without a granular hook `component`.
  */
-export function ShellViewHost({ context }: ShellViewHostProps) {
+function LegacyPluginRenderView({
+  renderView,
+}: {
+  renderView: (ctx: ShellViewRenderContext) => ReactNode;
+}) {
+  const auth = useShellAuth();
+  const space = useShellSpace();
+  const navigation = useShellNavigation();
+  const compatCtx = useMemo(
+    () => buildCompatViewRenderContext(auth, space, navigation),
+    [auth, navigation, space],
+  );
+  return <>{renderView(compatCtx)}</>;
+}
+
+function ShellViewHostInner() {
   const { locale, toneLocale, t } = useI18n();
+  const {
+    currentSpace,
+    selectedSpaceSlug,
+    workspaceLoaded,
+    apiError,
+    onRefreshWorkspace,
+    onOpenCreateSpace,
+  } = useShellSpace();
+  const { activeNav, onNavigateUri } = useShellNavigation();
   const shellCapabilities = useShellCapabilities();
   const visibleRoutes = useVisibleShellSlots("view.route");
   const workspaceNavSlots = useVisibleShellSlots("nav.workspace");
@@ -56,8 +89,8 @@ export function ShellViewHost({ context }: ShellViewHostProps) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
 
   const exactActiveRoute: ShellSlotEntry | undefined = useMemo(
-    () => visibleRoutes.find((entry) => entry.navKey === context.activeNav),
-    [context.activeNav, visibleRoutes],
+    () => visibleRoutes.find((entry) => entry.navKey === activeNav),
+    [activeNav, visibleRoutes],
   );
   const activeRoute: ShellSlotEntry | undefined = useMemo(
     () =>
@@ -69,20 +102,22 @@ export function ShellViewHost({ context }: ShellViewHostProps) {
 
   const activeNavEntry = useMemo(
     () =>
-      workspaceNavSlots.find((entry) => entry.navKey === context.activeNav) ??
-      opsNavSlots.find((entry) => entry.navKey === context.activeNav),
-    [context.activeNav, opsNavSlots, workspaceNavSlots],
+      workspaceNavSlots.find((entry) => entry.navKey === activeNav) ??
+      opsNavSlots.find((entry) => entry.navKey === activeNav),
+    [activeNav, opsNavSlots, workspaceNavSlots],
   );
+
+  const hasLocalViewRenderer = Boolean(exactActiveRoute?.component || exactActiveRoute?.renderView);
 
   // Remote L1 Tone IR or L2/L3 iframe view contributed by a third-party extension via ui-manifest
   const remoteEntryUrl = exactActiveRoute?.entryUrl ?? activeNavEntry?.entryUrl;
   const remoteTier = exactActiveRoute?.renderTier ?? activeNavEntry?.renderTier;
   const remoteMeta = exactActiveRoute?.meta ?? activeNavEntry?.meta;
   const isRemoteL1BlockView =
-    !exactActiveRoute?.renderView &&
+    !hasLocalViewRenderer &&
     (remoteTier === "l1_block" || (!remoteEntryUrl && hasToneIRPayload(remoteMeta)));
   const isRemoteIframeView =
-    !exactActiveRoute?.renderView &&
+    !hasLocalViewRenderer &&
     !isRemoteL1BlockView &&
     Boolean(remoteEntryUrl) &&
     (remoteTier === "l2_iframe" || remoteTier === "l3_iframe");
@@ -112,16 +147,16 @@ export function ShellViewHost({ context }: ShellViewHostProps) {
 
   const rpcContextRef = useRef({
     locale,
-    spaceSlug: context.selectedSpaceSlug,
-    onNavigateUri: context.onNavigateUri,
+    spaceSlug: selectedSpaceSlug,
+    onNavigateUri,
   });
   useEffect(() => {
     rpcContextRef.current = {
       locale,
-      spaceSlug: context.selectedSpaceSlug,
-      onNavigateUri: context.onNavigateUri,
+      spaceSlug: selectedSpaceSlug,
+      onNavigateUri,
     };
-  }, [context.onNavigateUri, context.selectedSpaceSlug, locale]);
+  }, [locale, onNavigateUri, selectedSpaceSlug]);
 
   useEffect(() => {
     if (!safeRemoteEntryUrl || typeof window === "undefined") return;
@@ -160,7 +195,7 @@ export function ShellViewHost({ context }: ShellViewHostProps) {
         : (exactActiveRoute?.title ?? activeNavEntry?.title)) ??
       exactActiveRoute?.title ??
       activeNavEntry?.title ??
-      context.activeNav;
+      activeNav;
     return (
       <Suspense fallback={<ShellViewSkeleton />}>
         <LazyL1ToneBlockView doc={validatedL1Doc.doc} title={title} locale={locale} />
@@ -186,7 +221,7 @@ export function ShellViewHost({ context }: ShellViewHostProps) {
     const title =
       (locale.toLowerCase().startsWith("zh") ? activeNavEntry?.titleZh : activeNavEntry?.title) ??
       activeNavEntry?.title ??
-      context.activeNav;
+      activeNav;
     return (
       <div className="flex min-h-[640px] flex-1 flex-col overflow-hidden rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)]">
         <iframe
@@ -202,16 +237,16 @@ export function ShellViewHost({ context }: ShellViewHostProps) {
   }
 
   // Hub waits for workspace hydration before rendering initial conversation list
-  if (activeRoute?.navKey === "hub" && !context.workspaceLoaded) {
+  if (activeRoute?.navKey === "hub" && !workspaceLoaded) {
     return <ShellViewSkeleton />;
   }
 
   // Spaces handles loading / disconnected / empty-spaces states cleanly
-  if (activeRoute?.navKey === "spaces" && !context.currentSpace) {
-    if (!context.workspaceLoaded) {
+  if (activeRoute?.navKey === "spaces" && !currentSpace) {
+    if (!workspaceLoaded) {
       return <ShellViewSkeleton />;
     }
-    if (context.apiError) {
+    if (apiError) {
       return (
         <div className="mx-auto my-8 max-w-lg">
           <Suspense fallback={<ShellViewSkeleton />}>
@@ -219,10 +254,10 @@ export function ShellViewHost({ context }: ShellViewHostProps) {
               status="offline"
               locale={toneLocale}
               title={t("nav.disconnectedTitle")}
-              description={context.apiError}
+              description={apiError}
               primaryAction={{
                 label: t("nav.retryConnect"),
-                onClick: () => void context.onRefreshWorkspace(),
+                onClick: () => void onRefreshWorkspace(),
                 icon: (
                   <RefreshCw
                     className="h-3.5 w-3.5"
@@ -246,7 +281,7 @@ export function ShellViewHost({ context }: ShellViewHostProps) {
             description={t("space.emptyDesc")}
             primaryAction={{
               label: t("nav.newSpace"),
-              onClick: context.onOpenCreateSpace,
+              onClick: onOpenCreateSpace,
               icon: (
                 <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
               ),
@@ -257,9 +292,29 @@ export function ShellViewHost({ context }: ShellViewHostProps) {
     );
   }
 
+  const RouteComponent = activeRoute?.component;
   return (
     <Suspense fallback={<ShellViewSkeleton />}>
-      {activeRoute?.renderView ? activeRoute.renderView(context) : null}
+      {RouteComponent ? (
+        <RouteComponent />
+      ) : activeRoute?.renderView ? (
+        <LegacyPluginRenderView renderView={activeRoute.renderView} />
+      ) : null}
     </Suspense>
   );
+}
+
+/**
+ * Dynamic `view.route` slot host powered by `ShellPluginRegistry` and granular Shell hooks.
+ * Resolves built-in modules via hook-connected `component` slots and third-party plugin views identically.
+ */
+export function ShellViewHost({ context }: ShellViewHostProps = {}) {
+  if (context) {
+    return (
+      <ShellCompatContextBridge context={context}>
+        <ShellViewHostInner />
+      </ShellCompatContextBridge>
+    );
+  }
+  return <ShellViewHostInner />;
 }
