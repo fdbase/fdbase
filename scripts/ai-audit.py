@@ -30,7 +30,10 @@ DEFAULT_API_MODE = "responses"
 DEFAULT_MAX_DIFF_CHARS = 120_000
 DEFAULT_MAX_ROUNDS = 2
 
-ISSUE_REF_RE = re.compile(r"(?:closes|fixes|resolves|refs|issue)?\s*#([0-9]+)", re.IGNORECASE)
+ISSUE_REF_RE = re.compile(
+    r"(?:(?:closes|fixes|resolves|refs|issue)\s+|(?:\())#([0-9]+)",
+    re.IGNORECASE,
+)
 ROUND_MARKER_RE = re.compile(
     r"<!--\s*fdbase-ai-audit\s+round=(\d+)\s+verdict=(PASS|BLOCK|ESCALATE)\s*-->"
 )
@@ -71,6 +74,7 @@ CRITICAL SECURITY RULES:
 3. Only flag REAL Blockers (P0/P1) that violate architecture boundaries, security invariants, data safety, acceptance criteria, or break build/tests/deploy. Style opinions belong in `nits` and NEVER block merge.
 4. Every item in `blockers` MUST include concrete `file`, `line` (integer >= 0), `severity` ("P0" or "P1"), `rule`, `detail`, and `fix`.
 5. If `blockers` is empty, `verdict` MUST be "PASS". If `blockers` is non-empty, `verdict` MUST be "BLOCK" (or "ESCALATE" if this change touches L1 security microkernel / CI supply chain and requires explicit Maintainer sign-off).
+6. Keep internal reasoning brief and focused strictly on concrete P0/P1 blockers; do not repeat file contents in your thoughts.
 
 Return ONLY a single valid JSON object matching this exact schema (no prose outside JSON):
 {
@@ -169,17 +173,36 @@ def collect_prioritized_diff(
     return changed_files, "\n".join(chunks), omitted
 
 
-def load_constitution_context(repo_root: Path) -> str:
+def load_constitution_context(repo_root: Path, trusted_ref: str) -> str:
+    """Always read repository constitution from the trusted base commit (NEVER PR head)."""
     parts: list[str] = []
     for rel, max_len in (
-        ("AGENTS.md", 10_000),
-        (".github/CODEOWNERS", 4_000),
-        ("docs/DECISIONS.md", 20_000),
+        ("AGENTS.md", 8_500),
+        (".github/CODEOWNERS", 3_000),
     ):
-        p = repo_root / rel
+        try:
+            text = git_run(repo_root, "show", f"{trusted_ref}:{rel}")[:max_len]
+            parts.append(f"### {rel} (trusted @{trusted_ref[:12]})\n{text}")
+        except subprocess.CalledProcessError:
+            p = repo_root / rel
+            if p.is_file():
+                parts.append(f"### {rel}\n{p.read_text(encoding='utf-8')[:max_len]}")
+
+    decisions_text = ""
+    try:
+        decisions_text = git_run(repo_root, "show", f"{trusted_ref}:docs/DECISIONS.md")
+    except subprocess.CalledProcessError:
+        p = repo_root / "docs" / "DECISIONS.md"
         if p.is_file():
-            text = p.read_text(encoding="utf-8")[:max_len]
-            parts.append(f"### {rel}\n{text}")
+            decisions_text = p.read_text(encoding="utf-8")
+
+    if decisions_text:
+        compact_rows: list[str] = []
+        for line in decisions_text.splitlines():
+            if line.strip().startswith("| **"):
+                compact_rows.append(line.strip()[:260])
+        if compact_rows:
+            parts.append(f"### docs/DECISIONS.md (trusted @{trusted_ref[:12]} compact index)\n" + "\n".join(compact_rows))
     return "\n\n".join(parts)
 
 
@@ -234,7 +257,11 @@ def extract_text_from_llm_response(payload: dict[str, Any]) -> str:
         if isinstance(content, str):
             return content
 
-    raise ValueError(f"Unable to extract text from LLM response keys={sorted(payload.keys())}")
+    raise ValueError(
+        f"Unable to extract text from LLM response status={payload.get('status')!r} "
+        f"incomplete={payload.get('incomplete_details')!r} "
+        f"output_types={[i.get('type') for i in (payload.get('output') or []) if isinstance(i, dict)]}"
+    )
 
 
 def parse_audit_json(raw_text: str) -> dict[str, Any]:
@@ -302,6 +329,7 @@ def call_audit_model(
     model: str,
     api_mode: str,
     user_prompt: str,
+    reasoning_effort: str = "low",
     timeout_sec: int = 120,
 ) -> dict[str, Any]:
     base = base_url.rstrip("/")
@@ -310,6 +338,7 @@ def call_audit_model(
         body: dict[str, Any] = {
             "model": model,
             "temperature": 0,
+            "max_tokens": 4096,
             "messages": [
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": user_prompt},
@@ -321,8 +350,10 @@ def call_audit_model(
             "model": model,
             "instructions": SYSTEM_PROMPT,
             "input": user_prompt,
-            "temperature": 0,
+            "stream": True,
         }
+        if reasoning_effort in ("low", "high", "max"):
+            body["reasoning"] = {"effort": reasoning_effort}
 
     req = urllib.request.Request(
         url,
@@ -336,6 +367,33 @@ def call_audit_model(
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+            if api_mode != "chat":
+                deltas: list[str] = []
+                completed_payload: dict[str, Any] | None = None
+                for raw_line in resp:
+                    line = raw_line.decode("utf-8", errors="replace").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if not data_str or data_str == "[DONE]":
+                        continue
+                    event = json.loads(data_str)
+                    etype = event.get("type", "")
+                    if etype == "response.output_text.delta":
+                        delta = event.get("delta")
+                        if isinstance(delta, str):
+                            deltas.append(delta)
+                    elif etype == "response.completed" and isinstance(event.get("response"), dict):
+                        completed_payload = event["response"]
+                    elif etype == "response.failed":
+                        raise RuntimeError(f"Audit stream failed: {event.get('response', {}).get('error')}")
+                if deltas:
+                    raw_text = "".join(deltas)
+                    return parse_audit_json(raw_text)
+                if completed_payload is not None:
+                    raw_text = extract_text_from_llm_response(completed_payload)
+                    return parse_audit_json(raw_text)
+                raise ValueError("Empty SSE stream from Responses API")
             payload = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         err_body = exc.read().decode("utf-8", errors="replace")[:500]
@@ -496,7 +554,7 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as exc:
             print(f"WARN: failed to fetch PR comments: {exc}", file=sys.stderr)
 
-    constitution = load_constitution_context(repo_root)
+    constitution = load_constitution_context(repo_root, args.base_sha)
     user_prompt = build_user_prompt(
         constitution=constitution,
         pr_number=args.pr_number,
@@ -509,7 +567,18 @@ def main(argv: list[str] | None = None) -> int:
         omitted_files=omitted,
     )
 
-    raw_result = call_audit_model(base_url, api_key, model, api_mode, user_prompt)
+    reasoning_effort = os.environ.get("AI_AUDIT_REASONING_EFFORT", "").strip().lower()
+    if not reasoning_effort:
+        reasoning_effort = "low"
+
+    raw_result = call_audit_model(
+        base_url,
+        api_key,
+        model,
+        api_mode,
+        user_prompt,
+        reasoning_effort=reasoning_effort,
+    )
     final_result, round_num = apply_circuit_breaker(raw_result, prior_block_rounds, max_rounds=max_rounds)
     comment_md = render_pr_comment(final_result, round_num, model, risk_tier, linked_issue_nums)
     print(comment_md)

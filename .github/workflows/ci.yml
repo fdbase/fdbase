@@ -72,6 +72,7 @@ jobs:
         id: plan
         env:
           SELF_HOSTED_ENABLED: ${{ vars.SELF_HOSTED_RUNNER_ENABLED }}
+          SELF_HOSTED_MERGE_GROUP: ${{ vars.SELF_HOSTED_MERGE_GROUP_ENABLED }}
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
@@ -79,9 +80,13 @@ jobs:
         run: |
           set -euo pipefail
           # Security invariant: NEVER route untrusted external fork PRs onto self-hosted runners.
+          # For merge_group, self-hosted execution is opt-in via SELF_HOSTED_MERGE_GROUP_ENABLED
+          # (enable only when branch rules require Maintainer review before any fork PR can enter Merge Queue).
           use_self_hosted="false"
           if [[ "${SELF_HOSTED_ENABLED}" == "true" ]]; then
-            if [[ "${EVENT_NAME}" == "merge_group" || "${EVENT_NAME}" == "push" ]]; then
+            if [[ "${EVENT_NAME}" == "push" ]]; then
+              use_self_hosted="true"
+            elif [[ "${EVENT_NAME}" == "merge_group" && "${SELF_HOSTED_MERGE_GROUP}" == "true" ]]; then
               use_self_hosted="true"
             elif [[ "${EVENT_NAME}" == "pull_request" && "${HEAD_REPO}" == "${CUR_REPO}" ]]; then
               use_self_hosted="true"
@@ -162,9 +167,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/go-build
-          key: go-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('server/go.sum') }}-${{ github.sha }}
+          key: go-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('server/go.sum') }}
           restore-keys: |
-            go-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('server/go.sum') }}-
             go-build-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Enable pgvector extension on CI PostgreSQL 17
@@ -431,7 +435,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -f scripts/test_ai_audit.py ]]; then
-            python3 -m unittest -v scripts/test_ai_audit.py
+            python3 scripts/test_ai_audit.py -v
           fi
 
       - name: Check VERSION single source of truth & deploy manifest invariants

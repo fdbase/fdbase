@@ -53,4 +53,6 @@ trap cleanup EXIT INT TERM
   --runnergroup "${RUNNER_GROUP}" \
   --work "_work"
 
-exec ./run.sh
+./run.sh &
+RUNNER_PID=$!
+wait "${RUNNER_PID}"

@@ -18,7 +18,7 @@ class TestAIAuditGate(unittest.TestCase):
     def test_extract_issue_numbers_deduplicates_and_parses_title_and_body(self) -> None:
         nums = ai_audit.extract_issue_numbers(
             "feat(L3): add invoice parser (Refs #68)",
-            "Closes #68\nRelated to #71 and fixes #99.",
+            "Closes #68\nRelated to (#71) and fixes #99. Ignore bare #404 in prose.",
         )
         self.assertEqual(nums, [68, 71, 99])
 
