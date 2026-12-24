@@ -70,10 +70,31 @@ export const tablesApi = {
     return (data.field ?? data) as TableField;
   },
 
-  deleteTableField(tableId: string, fieldId: string): Promise<void> {
-    return requestJSON<void>(
-      `/api/v1/tables/${encodeURIComponent(tableId)}/fields/${encodeURIComponent(fieldId)}`,
+  deleteTableField(
+    tableId: string,
+    fieldId: string,
+    force = false,
+  ): Promise<{ deleted?: boolean }> {
+    const qs = force ? "?force=true" : "";
+    return requestJSON<{ deleted?: boolean }>(
+      `/api/v1/tables/${encodeURIComponent(tableId)}/fields/${encodeURIComponent(fieldId)}${qs}`,
       { method: "DELETE" },
+    );
+  },
+
+  queryTableRecordsRaw<T = TableQueryResponse>(
+    tableId: string,
+    payload: Record<string, unknown>,
+    options?: ApiRequestOptions,
+  ): Promise<T> {
+    return requestJSON<T>(
+      `/api/v1/tables/${encodeURIComponent(tableId)}/records/query`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+        ...signalInit(options),
+      },
+      options,
     );
   },
 
@@ -82,18 +103,15 @@ export const tablesApi = {
     input: TableQueryRequest = {},
     options?: ApiRequestOptions,
   ): Promise<TableQueryResponse> {
-    const data = await requestJSON<TableQueryResponse>(
-      `/api/v1/tables/${encodeURIComponent(tableId)}/records/query`,
+    const data = await this.queryTableRecordsRaw<TableQueryResponse>(
+      tableId,
       {
-        method: "POST",
-        body: JSON.stringify({
-          limit: input.limit ?? 100,
-          offset: input.offset ?? 0,
-          ...(input.filter ? { filter: input.filter } : {}),
-          ...(input.sort && input.sort.length > 0 ? { sort: input.sort } : {}),
-        }),
-        ...signalInit(options),
+        limit: input.limit ?? 100,
+        offset: input.offset ?? 0,
+        ...(input.filter ? { filter: input.filter } : {}),
+        ...(input.sort && input.sort.length > 0 ? { sort: input.sort } : {}),
       },
+      options,
     );
     return {
       items: data.items ?? [],

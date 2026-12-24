@@ -279,9 +279,9 @@ func TestPeerLoopsBackpressurePingErrorsAndConcurrency(t *testing.T) {
 		return errors.New("pong lost")
 	}
 	p := NewPeer(mt, PeerOptions{
-		PingInterval:      10 * time.Millisecond,
-		StaleTimeout:      500 * time.Millisecond,
-		OutboundQueueSize: 1,
+		PingInterval:          10 * time.Millisecond,
+		StaleTimeout:          500 * time.Millisecond,
+		OutboundQueueSize:     1,
 		MaxConcurrentRequests: 1,
 	})
 	if p.LastAppActivity().IsZero() || p.LastPong().IsZero() {
@@ -324,10 +324,10 @@ func TestPeerLoopsBackpressurePingErrorsAndConcurrency(t *testing.T) {
 		t.Fatal("tryEnqueue on closed peer must return false")
 	}
 
-	// 2. PingLoop stale timeout closes idle peer
+	// 2. PingLoop stale timeout closes peer when liveness expires without Pong or App activity
 	mtStale := newMockTransport(extsdk.TransportReverseWS)
 	pStale := NewPeer(mtStale, PeerOptions{
-		PingInterval: 10 * time.Millisecond,
+		PingInterval: 35 * time.Millisecond,
 		StaleTimeout: 15 * time.Millisecond,
 	})
 	select {

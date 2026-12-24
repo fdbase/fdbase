@@ -230,7 +230,9 @@ export function DevStudioView({
   const [refreshTick, setRefreshTick] = useState(0);
   const [drawerSyncTick, setDrawerSyncTick] = useState(0);
   const [loadedTick, setLoadedTick] = useState(-1);
-  const [error, setError] = useState<{ message: string; technicalDetail?: string } | null>(null);
+  const [loadError, setLoadError] = useState<{ summary: string; technicalDetail?: string } | null>(
+    null,
+  );
   const loading = loadedTick !== refreshTick;
 
   // Data state
@@ -286,7 +288,7 @@ export function DevStudioView({
       : "l2";
 
   const triggerReload = useCallback(() => {
-    setError(null);
+    setLoadError(null);
     setRefreshTick((tick) => tick + 1);
   }, []);
 
@@ -312,12 +314,12 @@ export function DevStudioView({
         );
         if (firstRejected) {
           const presented = formatHumanError(firstRejected.reason, tRef.current);
-          setError({
-            message: presented.message,
+          setLoadError({
+            summary: presented.message,
             technicalDetail: presented.technicalDetail,
           });
         } else {
-          setError(null);
+          setLoadError(null);
         }
       })
       .finally(() => {
@@ -489,7 +491,7 @@ export function DevStudioView({
     if (!targetVer) return;
     setPublishingApp(true);
     setPublishError(null);
-    setError(null);
+    setLoadError(null);
     try {
       const updated = await api.publishApp(publishTarget.id, {
         version: targetVer,
@@ -524,7 +526,7 @@ export function DevStudioView({
     if (!rollbackTarget || rollingBackId) return;
     const app = rollbackTarget;
     setRollingBackId(app.id);
-    setError(null);
+    setLoadError(null);
     try {
       const updated = await api.rollbackApp(app.id, {
         target_version: app.previous_version || undefined,
@@ -542,7 +544,7 @@ export function DevStudioView({
       triggerReload();
     } catch (err) {
       const presented = formatHumanError(err, t);
-      setError({ message: presented.message, technicalDetail: presented.technicalDetail });
+      setLoadError({ summary: presented.message, technicalDetail: presented.technicalDetail });
       toneToast.error(presented.message);
       setRollbackTarget(null);
     } finally {
@@ -627,7 +629,7 @@ export function DevStudioView({
         />
       </div>
 
-      {error && (
+      {loadError && (
         <ToneAlert
           tone="destructive"
           title={
@@ -640,7 +642,7 @@ export function DevStudioView({
                 : "Failed to load developer toolbox"
           }
           dismissible
-          onDismiss={() => setError(null)}
+          onDismiss={() => setLoadError(null)}
           action={
             <ToneButton variant="secondary" size="xs" onClick={triggerReload}>
               {t("common.retry")}
@@ -648,15 +650,15 @@ export function DevStudioView({
           }
         >
           <div className="space-y-2">
-            <div>{error.message}</div>
-            {error.technicalDetail && (
+            <div>{loadError.summary}</div>
+            {loadError.technicalDetail && (
               <ToneL2Disclosure
                 label={t("l2.technicalDetails")}
-                copyValue={error.technicalDetail}
+                copyValue={loadError.technicalDetail}
                 copyLabel={t("l2.copyDiagnostics")}
                 locale={toneLocale}
               >
-                <code className="block break-all font-mono">{error.technicalDetail}</code>
+                <code className="block break-all font-mono">{loadError.technicalDetail}</code>
               </ToneL2Disclosure>
             )}
           </div>

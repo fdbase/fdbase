@@ -8,8 +8,8 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
+	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
@@ -81,6 +81,30 @@ func (r *CompositeToolRegistry) RuntimeTools() *extruntime.ToolRegistry {
 	rt := r.runtimeTools
 	r.mu.RUnlock()
 	return rt
+}
+
+// ProviderNames returns the names of all currently registered ToolProviders in registration order.
+func (r *CompositeToolRegistry) ProviderNames() []string {
+	snap := r.snapshot()
+	out := make([]string, 0, len(snap.providers))
+	for _, p := range snap.providers {
+		out = append(out, p.Name())
+	}
+	return out
+}
+
+// HasProvider reports whether a ToolProvider with name is currently registered.
+func (r *CompositeToolRegistry) HasProvider(name string) bool {
+	if r == nil || name == "" {
+		return false
+	}
+	snap := r.snapshot()
+	for _, p := range snap.providers {
+		if p.Name() == name {
+			return true
+		}
+	}
+	return false
 }
 
 // Register appends a non-nil ToolProvider (replacing any existing provider with the same Name),
@@ -166,8 +190,17 @@ func (r *CompositeToolRegistry) RegisterInScope(s *extruntime.Scope, p ToolProvi
 	if !replaced {
 		r.providers = append(r.providers, p)
 	}
+	var oldDisposers []extsdk.Disposer
+	if r.mirrored != nil {
+		oldDisposers = r.mirrored[p.Name()]
+		delete(r.mirrored, p.Name())
+	}
 	r.publishSnapLocked()
 	r.mu.Unlock()
+
+	for i := len(oldDisposers) - 1; i >= 0; i-- {
+		oldDisposers[i]()
+	}
 
 	provider := p
 	var toolDisposers []extsdk.Disposer
@@ -380,40 +413,42 @@ func (r *CompositeToolRegistry) ExecuteTool(ctx context.Context, inv conversatio
 		return conversations.ToolResult{IsError: true, Content: "tool registry unavailable"}, nil
 	}
 	snap := r.snapshot()
-	// O(1) zero-lock fast path for static provider tools.
+	// 1. O(1) zero-lock fast path for static active provider tools.
 	if p, ok := snap.byName[inv.ToolName]; ok {
 		return p.Execute(ctx, inv)
 	}
-	// Dynamic/late-bound providers (e.g. external MCP tools, late-attached modules).
+	// 2. O(1) lock-free dispatch to Cordis ext/runtime.ToolRegistry for third-party / wire v2 / scoped plugin tools.
+	if rt := r.RuntimeTools(); rt != nil {
+		if _, ok := rt.Lookup(inv.ToolName); ok {
+			res, err := rt.Execute(ctx, extsdk.ToolInvocation{
+				ToolName:  inv.ToolName,
+				Arguments: inv.Arguments,
+				SpaceSlug: inv.SpaceSlug,
+				Principal: extsdk.Principal{
+					UserID: inv.UserID,
+					OrgID:  inv.OrgID,
+					Role:   inv.UserRole,
+				},
+			})
+			if err == nil && res != nil {
+				return conversations.ToolResult{
+					Content: res.Content,
+					Data:    res.Data,
+					IsError: res.IsError,
+				}, nil
+			}
+			if err != nil && !errors.Is(err, extruntime.ErrToolNotFound) {
+				return conversations.ToolResult{
+					IsError: true,
+					Content: err.Error(),
+				}, nil
+			}
+		}
+	}
+	// 3. Dynamic/late-bound providers (e.g. external MCP tools, dynamic provider handlers).
 	for _, p := range snap.providers {
 		if p.Handles(inv.ToolName) {
 			return p.Execute(ctx, inv)
-		}
-	}
-	// O(1) fallback to Cordis ext/runtime.ToolRegistry for third-party / wire v2 plugins.
-	if rt := r.RuntimeTools(); rt != nil {
-		res, err := rt.Execute(ctx, extsdk.ToolInvocation{
-			ToolName:  inv.ToolName,
-			Arguments: inv.Arguments,
-			SpaceSlug: inv.SpaceSlug,
-			Principal: extsdk.Principal{
-				UserID: inv.UserID,
-				OrgID:  inv.OrgID,
-				Role:   inv.UserRole,
-			},
-		})
-		if err == nil && res != nil {
-			return conversations.ToolResult{
-				Content: res.Content,
-				Data:    res.Data,
-				IsError: res.IsError,
-			}, nil
-		}
-		if err != nil && !errors.Is(err, extruntime.ErrToolNotFound) {
-			return conversations.ToolResult{
-				IsError: true,
-				Content: err.Error(),
-			}, nil
 		}
 	}
 	return conversations.ToolResult{

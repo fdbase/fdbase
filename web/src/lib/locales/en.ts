@@ -2349,7 +2349,7 @@ export const en: TranslationDict = {
   "update.notes.empty":
     "No inline highlights were published for this release. Open the release page for full details.",
   "update.notes.openRelease": "Open Release Page",
-  "update.backup.title": "Pre-Upgrade PG17 Full Backup",
+  "update.backup.title": "Pre-Upgrade Full Database Backup",
   "update.backup.hint":
     "Enforces a verified pg_dump full archive with SHA-256 checksum; metadata-only logical snapshots are rejected.",
   "update.backup.externalNotice":
@@ -2375,7 +2375,7 @@ export const en: TranslationDict = {
     "The updater daemon will run preflight checks, create a full backup, run migrations, flip the release symlink atomically, and restart the service (2-5s interruption). Watchdog failure rolls back automatically.",
   "update.console.confirmRollbackTitle": "Rollback to previous release slot?",
   "update.console.confirmRollbackMsg":
-    "Only safe when the database schema remains backward-compatible. If a breaking migration ran, restore your PG17 pg_dump backup first.",
+    "Only safe when the database schema remains backward-compatible. If a breaking migration ran, restore your full database backup first.",
   "update.console.progressLabel": "Live Upgrade Progress",
   "update.console.reconnecting":
     "Service restarting; reconnecting stream via Last-Event-ID (attempt {{attempt}})…",

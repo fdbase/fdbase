@@ -197,9 +197,25 @@ export interface SpacesTreeRowProps {
   onFolderDrop: (e: DragEvent, targetDir: string) => void;
 }
 
-export function SpacesTreeRow({
+function SpacesTreeRowWithRegistrySlots(props: SpacesTreeRowProps) {
+  const registryFileBadgeSlots = useVisibleShellSlots<SpaceFileBadgePayload>("space.fileBadge");
+  return <SpacesTreeRowInner {...props} activeFileBadgeSlots={registryFileBadgeSlots} />;
+}
+
+export function SpacesTreeRow(props: SpacesTreeRowProps) {
+  if (props.fileBadgeSlots !== undefined) {
+    return <SpacesTreeRowInner {...props} activeFileBadgeSlots={props.fileBadgeSlots} />;
+  }
+  return <SpacesTreeRowWithRegistrySlots {...props} />;
+}
+
+interface SpacesTreeRowInnerProps extends SpacesTreeRowProps {
+  activeFileBadgeSlots: ReadonlyArray<ShellSlotEntry<SpaceFileBadgePayload>>;
+}
+
+function SpacesTreeRowInner({
   spaceSlug,
-  fileBadgeSlots,
+  activeFileBadgeSlots,
   row,
   globalIdx,
   rowHeight,
@@ -232,9 +248,7 @@ export function SpacesTreeRow({
   onRowDragStart,
   onFolderDragOver,
   onFolderDrop,
-}: SpacesTreeRowProps) {
-  const registryFileBadgeSlots = useVisibleShellSlots<SpaceFileBadgePayload>("space.fileBadge");
-  const activeFileBadgeSlots = fileBadgeSlots ?? registryFileBadgeSlots;
+}: SpacesTreeRowInnerProps) {
   const folderVariant = row.isDir
     ? resolveEntryFolderVariant(row.entry, row.isExpanded, loadedChildren?.length)
     : undefined;

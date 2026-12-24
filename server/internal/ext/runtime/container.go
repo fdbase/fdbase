@@ -95,12 +95,12 @@ type Container struct {
 	kernel           KernelFacade
 	driverBus        drivers.EventBus
 	root             *Scope
-	router     *DynamicRouter
-	tools      *ToolRegistry
-	search     *SearchRegistry
-	resolvers  *ResolverRegistry
-	schedulers *SchedulerRegistry
-	metrics    *DashboardMetricRegistry
+	router           *DynamicRouter
+	tools            *ToolRegistry
+	search           *SearchRegistry
+	resolvers        *ResolverRegistry
+	schedulers       *SchedulerRegistry
+	metrics          *DashboardMetricRegistry
 	events           *EventBus
 	jobs             *JobRegistry
 	ui               *UISlotRegistry
@@ -118,7 +118,7 @@ type Container struct {
 	plugins        map[string]*pluginRecord // slug -> record
 	byID           map[string]string        // manifest.ID -> slug
 	active         map[string]*activePlugin // slug -> active
-	activating     map[string]chan struct{} // slug -> done channel for in-flight ActivatePlugin
+	inFlight       map[string]chan struct{} // slug -> done channel for in-flight ActivatePlugin/DeactivatePlugin
 	bootOrder      []string
 	pluginConfigs  map[string]map[string]any
 }
@@ -126,25 +126,25 @@ type Container struct {
 // NewContainer creates a ready-to-use Cordis Container.
 func NewContainer(opts ...ContainerOption) *Container {
 	c := &Container{
-		router:         NewDynamicRouter(),
-		tools:          NewToolRegistry(),
-		search:         NewSearchRegistry(),
-		resolvers:      NewResolverRegistry(),
-		schedulers:     NewSchedulerRegistry(),
-		metrics:        NewDashboardMetricRegistry(),
+		router:           NewDynamicRouter(),
+		tools:            NewToolRegistry(),
+		search:           NewSearchRegistry(),
+		resolvers:        NewResolverRegistry(),
+		schedulers:       NewSchedulerRegistry(),
+		metrics:          NewDashboardMetricRegistry(),
 		events:           NewEventBus(),
 		jobs:             NewJobRegistry(nil),
 		ui:               NewUISlotRegistry(),
 		approvalHooks:    NewApprovalHookRegistry(),
 		spaceDeleteHooks: NewSpaceDeleteHookRegistry(),
-		capProviders:   make(map[capTokenKey][]*capProviderEntry),
-		capWatchers:    make(map[capTokenKey][]*capWatcherEntry),
-		pgCapabilities: make(map[string]bool),
-		plugins:        make(map[string]*pluginRecord),
-		byID:           make(map[string]string),
-		active:         make(map[string]*activePlugin),
-		activating:     make(map[string]chan struct{}),
-		pluginConfigs:  make(map[string]map[string]any),
+		capProviders:     make(map[capTokenKey][]*capProviderEntry),
+		capWatchers:      make(map[capTokenKey][]*capWatcherEntry),
+		pgCapabilities:   make(map[string]bool),
+		plugins:          make(map[string]*pluginRecord),
+		byID:             make(map[string]string),
+		active:           make(map[string]*activePlugin),
+		inFlight:         make(map[string]chan struct{}),
+		pluginConfigs:    make(map[string]map[string]any),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -270,6 +270,9 @@ func (c *Container) RegisterSDKPlugin(p extsdk.Plugin) error {
 func (c *Container) Unregister(slug string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if _, busy := c.inFlight[slug]; busy {
+		return fmt.Errorf("runtime: cannot unregister plugin %q while lifecycle transition is in flight", slug)
+	}
 	if _, active := c.active[slug]; active {
 		return fmt.Errorf("runtime: cannot unregister active plugin %q", slug)
 	}
@@ -349,6 +352,8 @@ func (c *Container) resolveActivationOrderLocked(enabledSlugs []string) ([]strin
 				providers = ps
 			} else if _, isSlug := selected[req]; isSlug {
 				providers = []string{req}
+			} else if c.isRequirementSatisfiedLocked(req) {
+				continue
 			} else {
 				return nil, fmt.Errorf("%w: plugin %q requires %q", ErrMissingDependency, consumer, req)
 			}
@@ -491,7 +496,7 @@ func (c *Container) ActivatePlugin(ctx context.Context, slug string) error {
 	var doneCh chan struct{}
 	for {
 		c.mu.Lock()
-		if waitCh, inFlight := c.activating[slug]; inFlight {
+		if waitCh, busy := c.inFlight[slug]; busy {
 			c.mu.Unlock()
 			select {
 			case <-waitCh:
@@ -523,25 +528,25 @@ func (c *Container) ActivatePlugin(ctx context.Context, slug string) error {
 			}
 		}
 		doneCh = make(chan struct{})
-		c.activating[slug] = doneCh
+		c.inFlight[slug] = doneCh
 		c.mu.Unlock()
 		break
 	}
 
 	finished := false
-	releaseActivating := func() {
+	releaseInFlight := func() {
 		if finished {
 			return
 		}
 		finished = true
 		c.mu.Lock()
-		if cur, ok := c.activating[slug]; ok && cur == doneCh {
-			delete(c.activating, slug)
+		if cur, ok := c.inFlight[slug]; ok && cur == doneCh {
+			delete(c.inFlight, slug)
 			close(doneCh)
 		}
 		c.mu.Unlock()
 	}
-	defer releaseActivating()
+	defer releaseInFlight()
 
 	manifestCopy := rec.manifest
 	pluginScope := c.root.forkWithSlug("plugin:"+slug, slug, extsdk.ScopeLevelHost, &manifestCopy)
@@ -573,18 +578,12 @@ func (c *Container) ActivatePlugin(ctx context.Context, slug string) error {
 
 	c.mu.Lock()
 	if _, already := c.active[slug]; already {
-		delete(c.activating, slug)
-		close(doneCh)
-		finished = true
 		c.mu.Unlock()
 		_ = pluginScope.Dispose(ctx)
 		return nil
 	}
 	for _, pgCap := range rec.manifest.PGCapabilities {
 		if !c.pgCapabilities[pgCap] {
-			delete(c.activating, slug)
-			close(doneCh)
-			finished = true
 			c.mu.Unlock()
 			_ = pluginScope.Dispose(ctx)
 			return fmt.Errorf("%w: plugin %q requires %q", ErrMissingPGCapability, slug, pgCap)
@@ -592,9 +591,6 @@ func (c *Container) ActivatePlugin(ctx context.Context, slug string) error {
 	}
 	for _, req := range rec.manifest.Requires {
 		if !c.isRequirementSatisfiedLocked(req) {
-			delete(c.activating, slug)
-			close(doneCh)
-			finished = true
 			c.mu.Unlock()
 			_ = pluginScope.Dispose(ctx)
 			return fmt.Errorf("%w: plugin %q requires active capability %q", ErrMissingDependency, slug, req)
@@ -606,7 +602,7 @@ func (c *Container) ActivatePlugin(ctx context.Context, slug string) error {
 		scope:    pluginScope,
 	}
 	c.bootOrder = append(c.bootOrder, slug)
-	delete(c.activating, slug)
+	delete(c.inFlight, slug)
 	close(doneCh)
 	finished = true
 	c.mu.Unlock()
@@ -617,25 +613,77 @@ func (c *Container) ActivatePlugin(ctx context.Context, slug string) error {
 // Requires can no longer be satisfied once slug stops are disposed first (transitively in
 // reverse dependency order), followed by slug itself. Unrelated plugins remain completely
 // unaffected (and optional Inject[T] watchers only dispose their forked child scopes).
+// Lifecycle transitions are serialized per plugin slug so a concurrent ActivatePlugin cannot
+// race into Apply while Scope.Dispose is still unmounting routes, tools, or hooks.
 func (c *Container) DeactivatePlugin(ctx context.Context, slug string) error {
-	// Atomically compute the full cascade drain set AND detach every draining plugin from
-	// c.active under a single write lock so no concurrent ActivatePlugin of a dependent can
-	// slip between RLock and Lock and remain orphaned after its provider deactivates.
-	c.mu.Lock()
-	drainOrder := c.computeCascadeDrainOrderLocked(slug)
-	if len(drainOrder) == 0 {
-		c.mu.Unlock()
-		return nil
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	toDispose := make([]*activePlugin, 0, len(drainOrder))
-	for _, target := range drainOrder {
-		if ap, ok := c.active[target]; ok {
-			delete(c.active, target)
-			c.removeFromBootOrderLocked(target)
-			toDispose = append(toDispose, ap)
+
+	var (
+		drainOrder []string
+		toDispose  []*activePlugin
+		doneCh     chan struct{}
+	)
+	for {
+		// Atomically check per-slug in-flight transitions, compute the full cascade drain set,
+		// detach every draining plugin from c.active, and mark every draining slug in-flight
+		// until its Scope.Dispose finishes.
+		c.mu.Lock()
+		if waitCh, busy := c.inFlight[slug]; busy {
+			c.mu.Unlock()
+			select {
+			case <-waitCh:
+				continue
+			case <-ctx.Done():
+				return ctx.Err()
+			}
 		}
+		drainOrder = c.computeCascadeDrainOrderLocked(slug)
+		if len(drainOrder) == 0 {
+			c.mu.Unlock()
+			return nil
+		}
+		var waitCh chan struct{}
+		for _, target := range drainOrder {
+			if ch, busy := c.inFlight[target]; busy {
+				waitCh = ch
+				break
+			}
+		}
+		if waitCh != nil {
+			c.mu.Unlock()
+			select {
+			case <-waitCh:
+				continue
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		doneCh = make(chan struct{})
+		toDispose = make([]*activePlugin, 0, len(drainOrder))
+		for _, target := range drainOrder {
+			c.inFlight[target] = doneCh
+			if ap, ok := c.active[target]; ok {
+				delete(c.active, target)
+				c.removeFromBootOrderLocked(target)
+				toDispose = append(toDispose, ap)
+			}
+		}
+		c.mu.Unlock()
+		break
 	}
-	c.mu.Unlock()
+
+	defer func() {
+		c.mu.Lock()
+		for _, target := range drainOrder {
+			if cur, ok := c.inFlight[target]; ok && cur == doneCh {
+				delete(c.inFlight, target)
+			}
+		}
+		close(doneCh)
+		c.mu.Unlock()
+	}()
 
 	var errs []error
 	for _, ap := range toDispose {

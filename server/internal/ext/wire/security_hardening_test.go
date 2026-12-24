@@ -366,14 +366,14 @@ func TestWireV2_Hardening_HandlerPanicDuplicateIDAndSlowlorisUDS(t *testing.T) {
 		<-done2
 	})
 
-	t.Run("ws_peer_stale_eviction_separate_from_pong", func(t *testing.T) {
+	t.Run("ws_peer_transport_pong_prevents_false_eviction_and_evicts_unresponsive", func(t *testing.T) {
 		var closed atomic.Int32
 		hub := wire.NewHub(wire.HubOptions{})
 		defer func() { _ = hub.Close() }()
 
 		ts := httptest.NewServer(wire.WSHandler(hub, nil, wire.PeerOptions{
 			PingInterval: 30 * time.Millisecond,
-			StaleTimeout: 120 * time.Millisecond,
+			StaleTimeout: 110 * time.Millisecond,
 			WriteTimeout: 60 * time.Millisecond,
 			OnClose:      func(_ *wire.Peer) { closed.Add(1) },
 		}))
@@ -384,15 +384,24 @@ func TestWireV2_Hardening_HandlerPanicDuplicateIDAndSlowlorisUDS(t *testing.T) {
 		if err != nil {
 			t.Fatalf("DialWS: %v", err)
 		}
-		defer func() { _ = client.Close() }()
 
-		// Client stays idle (answering WS pings via readerLoop, sending no app frames) -> must be evicted after StaleTimeout.
+		// Idle healthy client answering WS pings via readerLoop must NOT be falsely evicted past StaleTimeout.
+		time.Sleep(240 * time.Millisecond)
+		if closed.Load() != 0 {
+			t.Fatalf("idle healthy WS peer answering transport pings was erroneously evicted (closed=%d)", closed.Load())
+		}
+		if client.IsClosed() {
+			t.Fatal("expected idle healthy WS client to remain connected")
+		}
+
+		// Once the client closes/stops responding, the server evicts it promptly.
+		_ = client.Close()
 		deadline := time.Now().Add(1500 * time.Millisecond)
 		for closed.Load() == 0 && time.Now().Before(deadline) {
 			time.Sleep(15 * time.Millisecond)
 		}
 		if closed.Load() == 0 {
-			t.Fatal("idle WS peer was not evicted after StaleTimeout")
+			t.Fatal("disconnected WS peer was not evicted")
 		}
 	})
 }

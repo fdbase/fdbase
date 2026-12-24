@@ -218,20 +218,13 @@ export const meetingsApi = {
   },
 
   async uploadMeetingAudio(id: string, formData: FormData): Promise<MeetingItem> {
-    const res = await fetch(`/api/v1/meetings/${encodeURIComponent(id)}/audio`, {
-      method: "POST",
-      credentials: "include",
-      body: formData,
-    });
-    if (!res.ok) {
-      const text = await res.text().catch(() => "");
-      const { message, detail } = extractErrorMessage(res.status, text);
-      throw new ApiError(res.status, message, detail);
-    }
-    const text = await res.text();
-    const data = text.trim()
-      ? (JSON.parse(text) as { meeting?: MeetingItem } & Partial<MeetingItem>)
-      : {};
+    const data = await requestJSON<{ meeting?: MeetingItem } & Partial<MeetingItem>>(
+      `/api/v1/meetings/${encodeURIComponent(id)}/audio`,
+      {
+        method: "POST",
+        body: formData,
+      },
+    );
     const m = (data.meeting ?? data) as MeetingItem;
     return {
       ...m,
@@ -397,22 +390,17 @@ export const meetingsApi = {
     return unwrapItems(data);
   },
 
-  async uploadMeetingAttachment(
+  uploadMeetingAttachment(
     id: string,
     formData: FormData,
   ): Promise<{ attachment: MeetingAttachment; meeting?: MeetingItem }> {
-    const res = await fetch(`/api/v1/meetings/${encodeURIComponent(id)}/attachments`, {
-      method: "POST",
-      credentials: "include",
-      body: formData,
-    });
-    if (!res.ok) {
-      const text = await res.text().catch(() => "");
-      const { message, detail } = extractErrorMessage(res.status, text);
-      throw new ApiError(res.status, message, detail);
-    }
-    const text = await res.text();
-    return JSON.parse(text) as { attachment: MeetingAttachment; meeting?: MeetingItem };
+    return requestJSON<{ attachment: MeetingAttachment; meeting?: MeetingItem }>(
+      `/api/v1/meetings/${encodeURIComponent(id)}/attachments`,
+      {
+        method: "POST",
+        body: formData,
+      },
+    );
   },
 
   async deleteMeetingAttachment(id: string, attId: string): Promise<{ deleted: string }> {

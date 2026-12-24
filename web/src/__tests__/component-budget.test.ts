@@ -11,6 +11,8 @@ const SRC_DIR = path.join(WEB_ROOT, "src");
 const APP_MAX_LOC = 750;
 const COMPONENT_TSX_MAX_LOC = 1350;
 const DECOMPOSED_ENTRY_MAX_LOC = 1100;
+const LIB_TSX_MAX_LOC = 1820;
+const SHELL_TSX_MAX_LOC = 1000;
 
 const DECOMPOSED_ENTRY_VIEWS = [
   "components/SpacesView.tsx",
@@ -111,11 +113,50 @@ describe("Web component size budget & Tone UI ratchet (Issue #67)", () => {
     );
   });
 
-  it("enforces ZERO #hex color literals and ZERO transition-all across App.tsx, components/, hooks/, and shell/", () => {
+  it(`enforces zero .tsx files under web/src/lib/ exceed ${LIB_TSX_MAX_LOC} LOC`, () => {
+    const tsxFiles = collectFiles(path.join(SRC_DIR, "lib"), [".tsx"]);
+    assert.ok(tsxFiles.length > 0, "Expected .tsx files under web/src/lib/");
+
+    const offenders: string[] = [];
+    for (const file of tsxFiles) {
+      const loc = countLines(file);
+      if (loc > LIB_TSX_MAX_LOC) {
+        offenders.push(`${path.relative(WEB_ROOT, file)}: ${loc} LOC (max ${LIB_TSX_MAX_LOC})`);
+      }
+    }
+
+    assert.deepEqual(
+      offenders,
+      [],
+      `web/src/lib/**/*.tsx exceeded ${LIB_TSX_MAX_LOC} LOC ceiling:\n${offenders.join("\n")}`,
+    );
+  });
+
+  it(`enforces zero .tsx files under web/src/shell/ exceed ${SHELL_TSX_MAX_LOC} LOC`, () => {
+    const tsxFiles = collectFiles(path.join(SRC_DIR, "shell"), [".tsx"]);
+    assert.ok(tsxFiles.length > 0, "Expected .tsx files under web/src/shell/");
+
+    const offenders: string[] = [];
+    for (const file of tsxFiles) {
+      const loc = countLines(file);
+      if (loc > SHELL_TSX_MAX_LOC) {
+        offenders.push(`${path.relative(WEB_ROOT, file)}: ${loc} LOC (max ${SHELL_TSX_MAX_LOC})`);
+      }
+    }
+
+    assert.deepEqual(
+      offenders,
+      [],
+      `web/src/shell/**/*.tsx exceeded ${SHELL_TSX_MAX_LOC} LOC ceiling:\n${offenders.join("\n")}`,
+    );
+  });
+
+  it("enforces ZERO #hex color literals and ZERO transition-all across App.tsx, components/, hooks/, lib/, and shell/", () => {
     const targetFiles = [
       path.join(SRC_DIR, "App.tsx"),
       ...collectFiles(path.join(SRC_DIR, "components"), [".ts", ".tsx"]),
       ...collectFiles(path.join(SRC_DIR, "hooks"), [".ts", ".tsx"]),
+      ...collectFiles(path.join(SRC_DIR, "lib"), [".ts", ".tsx"]),
       ...collectFiles(path.join(SRC_DIR, "shell"), [".ts", ".tsx"]),
     ];
 

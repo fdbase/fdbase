@@ -436,12 +436,15 @@ export const apiWorkflowsStudio = {
   // --- PAT / API Tokens ---
   listApiTokens: () => requestJSON<{ items: ApiTokenItem[] }>("/api/v1/auth/api-tokens"),
 
+  fetchApiTokenScopesRaw: () =>
+    requestJSON<{
+      items?: ApiTokenScopeItem[];
+      scopes?: ApiTokenScopeItem[];
+    }>("/api/v1/auth/api-tokens/scopes"),
+
   listApiTokenScopes: async (): Promise<ApiTokenScopeItem[]> => {
     try {
-      const res = await requestJSON<{
-        items?: ApiTokenScopeItem[];
-        scopes?: ApiTokenScopeItem[];
-      }>("/api/v1/auth/api-tokens/scopes");
+      const res = await apiWorkflowsStudio.fetchApiTokenScopesRaw();
       const list = res.items || res.scopes;
       if (Array.isArray(list) && list.length > 0) return list;
       return FALLBACK_API_TOKEN_SCOPES;
@@ -456,11 +459,13 @@ export const apiWorkflowsStudio = {
       body: JSON.stringify(body),
     }),
 
-  rotateApiToken: (tokenId: string) =>
-    requestJSON<CreatedApiTokenResponse>(
-      `/api/v1/auth/api-tokens/${encodeURIComponent(tokenId)}/rotate`,
-      { method: "POST" },
-    ),
+  rotateApiToken: <T = CreatedApiTokenResponse>(tokenId: string, expiresInDays?: number) =>
+    requestJSON<T>(`/api/v1/auth/api-tokens/${encodeURIComponent(tokenId)}/rotate`, {
+      method: "POST",
+      ...(expiresInDays !== undefined
+        ? { body: JSON.stringify({ expires_in_days: expiresInDays }) }
+        : {}),
+    }),
 
   revokeApiToken: (tokenId: string) =>
     requestJSON<{ revoked?: string; id?: string }>(

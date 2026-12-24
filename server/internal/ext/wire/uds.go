@@ -18,6 +18,9 @@ import (
 
 const udsInlineAllocThreshold = 128 * 1024
 
+// ErrPeerUIDMismatch is returned when an incoming UDS connection fails OS-level peer credential verification.
+var ErrPeerUIDMismatch = errors.New("wire/uds: peer credential uid mismatch")
+
 // udsTransport implements length-prefixed Framed JSON-RPC 2.0 over a local Unix Domain Socket.
 // Wire format: 4-byte big-endian uint32 frame length followed by raw UTF-8 JSON bytes.
 type udsTransport struct {
@@ -168,15 +171,19 @@ func (t *udsTransport) Close() error {
 // UDSServer accepts co-located sidecar plugin connections over a Unix Domain Socket
 // and binds each connection to the unified wire v2 Hub.
 type UDSServer struct {
-	socketPath string
-	listener   net.Listener
-	hub        *Hub
-	opts       PeerOptions
-	closeOnce  sync.Once
-	wg         sync.WaitGroup
+	socketPath     string
+	listener       net.Listener
+	hub            *Hub
+	opts           PeerOptions
+	allowedPeerUID int
+	peerUIDFn      func(net.Conn) (int, error)
+	closeOnce      sync.Once
+	wg             sync.WaitGroup
 }
 
 // ListenUDS starts a UDS wire v2 server at socketPath. Any stale socket file is removed first.
+// The socket is created under a restricted umask (0o177 -> mode 0o600 atomically at bind time)
+// and every accepted connection is authenticated against OS-level peer credentials (SO_PEERCRED / LOCAL_PEERCRED).
 func ListenUDS(socketPath string, hub *Hub, opts PeerOptions) (*UDSServer, error) {
 	if socketPath == "" {
 		return nil, errors.New("wire/uds: socketPath is required")
@@ -192,7 +199,7 @@ func ListenUDS(socketPath string, hub *Hub, opts PeerOptions) (*UDSServer, error
 			return nil, fmt.Errorf("wire/uds: remove stale socket %q: %w", socketPath, err)
 		}
 	}
-	ln, err := net.Listen("unix", socketPath)
+	ln, err := listenUnixSocketRestricted(socketPath)
 	if err != nil {
 		return nil, fmt.Errorf("wire/uds: listen %q: %w", socketPath, err)
 	}
@@ -202,11 +209,17 @@ func ListenUDS(socketPath string, hub *Hub, opts PeerOptions) (*UDSServer, error
 		return nil, fmt.Errorf("wire/uds: chmod %q: %w", socketPath, err)
 	}
 
+	allowedPeerUID := os.Geteuid()
+	if opts.AllowedPeerUID != nil {
+		allowedPeerUID = *opts.AllowedPeerUID
+	}
+
 	srv := &UDSServer{
-		socketPath: socketPath,
-		listener:   ln,
-		hub:        hub,
-		opts:       opts,
+		socketPath:     socketPath,
+		listener:       ln,
+		hub:            hub,
+		opts:           opts,
+		allowedPeerUID: allowedPeerUID,
 	}
 	srv.wg.Add(1)
 	go srv.acceptLoop()
@@ -216,12 +229,31 @@ func ListenUDS(socketPath string, hub *Hub, opts PeerOptions) (*UDSServer, error
 // SocketPath returns the bound Unix socket filesystem path.
 func (s *UDSServer) SocketPath() string { return s.socketPath }
 
+func (s *UDSServer) verifyPeerCred(conn net.Conn) error {
+	lookup := s.peerUIDFn
+	if lookup == nil {
+		lookup = getUnixPeerUID
+	}
+	uid, err := lookup(conn)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrPeerUIDMismatch, err)
+	}
+	if uid != s.allowedPeerUID {
+		return fmt.Errorf("%w: peer uid %d != allowed uid %d", ErrPeerUIDMismatch, uid, s.allowedPeerUID)
+	}
+	return nil
+}
+
 func (s *UDSServer) acceptLoop() {
 	defer s.wg.Done()
 	for {
 		conn, err := s.listener.Accept()
 		if err != nil {
 			return
+		}
+		if err := s.verifyPeerCred(conn); err != nil {
+			_ = conn.Close()
+			continue
 		}
 		s.hub.AttachTransport(newUDSTransport(conn, s.opts.MaxFrameBytes, s.opts.ReadTimeout), s.opts)
 	}
