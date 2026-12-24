@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/xuri/excelize/v2"
 
 	apikb "github.com/realchendahuang/fdbase/server/internal/api/kb"
 	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
@@ -290,6 +291,52 @@ func TestGovernance_DualTrackHITLPublish_SelfApprovalBlocked_AndPublishedSnapsho
 	}
 	if strings.Contains(viewerResolved.Summary, "WIP DRAFT") || !strings.Contains(viewerResolved.Summary, "Approved production policy") {
 		t.Fatalf("DUAL-TRACK RESOLVER VIOLATION: viewer resolved summary=%q, must show v1 published not v2 draft", viewerResolved.Summary)
+	}
+
+	// Regression (Audit Round 2 P1 #2): GET /preview/sheet MUST also serve published snapshot to read-only viewers,
+	// never leaking an unapproved WIP draft workbook!
+	makeXlsx := func(cellVal string) []byte {
+		f := excelize.NewFile()
+		defer f.Close()
+		_ = f.SetCellValue("Sheet1", "A1", "Status")
+		_ = f.SetCellValue("Sheet1", "A2", cellVal)
+		buf, wErr := f.WriteToBuffer()
+		if wErr != nil {
+			t.Fatalf("build xlsx: %v", wErr)
+		}
+		return buf.Bytes()
+	}
+	if _, err := vfsPlugin.VFS().WriteFile(ctx, entSpace.Slug, "policies/budget.xlsx", makeXlsx("PUBLISHED_V1_BUDGET"), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", editor.User.ID); err != nil {
+		t.Fatalf("WriteFile v1 xlsx: %v", err)
+	}
+	resp, raw = tk.AuthRequest(t, editor, http.MethodPost, "/api/v1/spaces/"+entSpace.Slug+"/files/publish", map[string]any{
+		"path": "policies/budget.xlsx",
+		"note": "Initial xlsx release",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("publish v1 xlsx expected 200, got %d: %s", resp.StatusCode, raw)
+	}
+	var xlsxPubRes kb.PublishDocResult
+	_ = json.Unmarshal(raw, &xlsxPubRes)
+	if _, err := tk.Approvals.Decide(ctx, xlsxPubRes.ApprovalID, approver.User.ID, approvals.DecisionApproved, "Approve xlsx"); err != nil {
+		t.Fatalf("approve v1 xlsx: %v", err)
+	}
+	waitForEvent(t, getEvents, kb.EventKBDocPublished, 2)
+
+	// Overwrite with unapproved v2 WIP draft workbook.
+	if _, err := vfsPlugin.VFS().WriteFile(ctx, entSpace.Slug, "policies/budget.xlsx", makeXlsx("UNAPPROVED_V2_DRAFT_SECRET"), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", editor.User.ID); err != nil {
+		t.Fatalf("WriteFile v2 draft xlsx: %v", err)
+	}
+	resp, raw = tk.AuthRequest(t, viewer, http.MethodGet, "/api/v1/spaces/"+entSpace.Slug+"/preview/sheet?path="+url.QueryEscape("policies/budget.xlsx"), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("viewer GET /preview/sheet expected 200, got %d: %s", resp.StatusCode, raw)
+	}
+	if strings.Contains(string(raw), "UNAPPROVED_V2_DRAFT_SECRET") || !strings.Contains(string(raw), "PUBLISHED_V1_BUDGET") {
+		t.Fatalf("DUAL-TRACK SHEET PREVIEW VIOLATION: viewer saw %s, want PUBLISHED_V1_BUDGET", raw)
+	}
+	resp, raw = tk.AuthRequest(t, editor, http.MethodGet, "/api/v1/spaces/"+entSpace.Slug+"/preview/sheet?path="+url.QueryEscape("policies/budget.xlsx"), nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), "UNAPPROVED_V2_DRAFT_SECRET") {
+		t.Fatalf("editor GET /preview/sheet expected v2 draft, got %d: %s", resp.StatusCode, raw)
 	}
 
 	// 7. Deprecate via HITL kb:doc_deprecate hook — even explicit require_approval=false MUST NOT bypass enterprise HITL!

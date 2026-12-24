@@ -604,10 +604,11 @@ func (h *Handler) registerKBRoutes(api huma.API) {
 		if err := httpx.CheckSpacePermission(ctx, h.Auth, sp.ID, auth.PermRead); err != nil {
 			return nil, err
 		}
-		if _, err := h.enforcePathACL(ctx, sp.ID, in.Path, false, auth.PermRead); err != nil {
+		effPerm, err := h.enforcePathACL(ctx, sp.ID, in.Path, false, auth.PermRead)
+		if err != nil {
 			return nil, err
 		}
-		prev, err := h.KBVFS.PreviewSheet(ctx, sp.Slug, in.Path, in.Sheet, in.Offset, in.Limit)
+		prev, err := h.KBVFS.PreviewSheetForView(ctx, sp.Slug, in.Path, effPerm, "", in.Sheet, in.Offset, in.Limit)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -1312,7 +1313,10 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		if err := httpx.CheckSpacePermission(ctx, h.Auth, sp.ID, auth.PermWrite); err != nil {
 			return nil, err
 		}
-		restoreTargets, _ := h.KBVFS.ResolveRestoreTargetPaths(ctx, sp.ID, in.Body.FileID, in.Body.Path, in.Body.VersionID, in.Body.TrashBatchID)
+		restoreTargets, rErr := h.KBVFS.ResolveRestoreTargetPaths(ctx, sp.ID, in.Body.FileID, in.Body.Path, in.Body.VersionID, in.Body.TrashBatchID)
+		if rErr != nil {
+			return nil, httpx.MapErr(rErr)
+		}
 		for _, targetPath := range restoreTargets {
 			if _, aclErr := h.enforcePathACL(ctx, sp.ID, targetPath, false, auth.PermWrite); aclErr != nil {
 				return nil, aclErr

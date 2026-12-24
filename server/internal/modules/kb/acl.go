@@ -412,14 +412,19 @@ func (s *VFSService) ResolveRestoreTargetPaths(ctx context.Context, spaceID, fil
 				UNION
 				SELECT rel_path FROM space_folders WHERE space_id = $1::uuid AND trash_batch_id = $2::uuid
 			`, spaceID, bid)
-			if err == nil {
-				for rows.Next() {
-					var p string
-					if rows.Scan(&p) == nil {
-						addUnique(p)
-					}
+			if err != nil {
+				return nil, fmt.Errorf("kb: resolve restore targets by trash_batch_id: %w", err)
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var p string
+				if err := rows.Scan(&p); err != nil {
+					return nil, fmt.Errorf("kb: scan restore target: %w", err)
 				}
-				rows.Close()
+				addUnique(p)
+			}
+			if err := rows.Err(); err != nil {
+				return nil, fmt.Errorf("kb: iterate restore targets: %w", err)
 			}
 		}
 		return out, nil
@@ -428,14 +433,17 @@ func (s *VFSService) ResolveRestoreTargetPaths(ctx context.Context, spaceID, fil
 	if vid := strings.TrimSpace(versionID); vid != "" {
 		if _, err := uuid.Parse(vid); err == nil {
 			var p string
-			if err := s.pool.QueryRow(ctx, `
+			err := s.pool.QueryRow(ctx, `
 				SELECT f.rel_path
 				FROM space_file_versions v
 				JOIN space_files f ON f.id = v.file_id
 				WHERE v.id = $1::uuid AND f.space_id = $2::uuid
 				LIMIT 1
-			`, vid, spaceID).Scan(&p); err == nil {
+			`, vid, spaceID).Scan(&p)
+			if err == nil {
 				addUnique(p)
+			} else if !errors.Is(err, pgx.ErrNoRows) {
+				return nil, fmt.Errorf("kb: resolve restore target by version_id: %w", err)
 			}
 		}
 		if rp := strings.TrimSpace(relPath); rp != "" {
@@ -447,11 +455,17 @@ func (s *VFSService) ResolveRestoreTargetPaths(ctx context.Context, spaceID, fil
 	if fid := strings.TrimSpace(fileID); fid != "" {
 		if _, err := uuid.Parse(fid); err == nil {
 			var p string
-			if err := s.pool.QueryRow(ctx, `
+			err := s.pool.QueryRow(ctx, `
 				SELECT rel_path FROM space_files WHERE id = $1::uuid AND space_id = $2::uuid LIMIT 1
-			`, fid, spaceID).Scan(&p); err == nil {
+			`, fid, spaceID).Scan(&p)
+			if err == nil {
 				addUnique(p)
+			} else if !errors.Is(err, pgx.ErrNoRows) {
+				return nil, fmt.Errorf("kb: resolve restore target by file_id: %w", err)
 			}
+		} else {
+			// RestoreFile treats non-UUID file_id as a rel_path fallback; enforce path ACL on it too.
+			addUnique(fid)
 		}
 	}
 	if rp := strings.TrimSpace(relPath); rp != "" {

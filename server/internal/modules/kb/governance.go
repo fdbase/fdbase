@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -751,7 +752,15 @@ func (s *VFSService) PublishDocument(ctx context.Context, spaceSlug, actorID str
 		}
 	}
 	candBytes, _ := s.ReadVersionBytes(ctx, space, sf.ID, sf.RelPath, latestVer)
-	unifiedDiff, diffSummary := buildUnifiedDiff(sf.RelPath, prevVer, latestVer, string(prevBytes), string(candBytes))
+	isBinary := bytes.IndexByte(prevBytes, 0) >= 0 || bytes.IndexByte(candBytes, 0) >= 0 ||
+		!utf8.Valid(prevBytes) || !utf8.Valid(candBytes)
+	var unifiedDiff, diffSummary string
+	if isBinary {
+		diffSummary = fmt.Sprintf("Binary document %s (v%d: %d bytes -> v%d: %d bytes)", sf.RelPath, prevVer, len(prevBytes), latestVer, len(candBytes))
+		unifiedDiff = diffSummary
+	} else {
+		unifiedDiff, diffSummary = buildUnifiedDiff(sf.RelPath, prevVer, latestVer, string(prevBytes), string(candBytes))
+	}
 
 	riskLevel := approvals.RiskMedium
 	if strings.EqualFold(space.Kind, "enterprise") || gov.AuthorityTier == AuthorityTierCanonical {
@@ -1064,6 +1073,17 @@ func (s *VFSService) HandlePublishApprovalDecided(ctx context.Context, evt extsd
 	}
 
 	if evt.Status == approvals.StatusApproved {
+		// Prevent a superseded/older kb:doc_publish approval from overwriting a newer pending request.
+		if trimmedID := strings.TrimSpace(evt.ApprovalID); trimmedID != "" {
+			if _, parseErr := uuid.Parse(trimmedID); parseErr == nil {
+				var curPending sql.NullString
+				if qErr := s.pool.QueryRow(ctx, `
+					SELECT pending_approval_id::text FROM kb_doc_governance WHERE file_id = $1::uuid
+				`, payload.FileID).Scan(&curPending); qErr == nil && curPending.Valid && curPending.String != "" && !strings.EqualFold(curPending.String, trimmedID) {
+					return nil
+				}
+			}
+		}
 		actor := strings.TrimSpace(evt.ActorID)
 		if actor == "" {
 			actor = payload.RequestedBy
@@ -1114,6 +1134,17 @@ func (s *VFSService) HandleDeprecateApprovalDecided(ctx context.Context, evt ext
 		decidedAt = s.now()
 	}
 	if evt.Status == approvals.StatusApproved {
+		// Prevent a superseded/older kb:doc_deprecate approval from overwriting a newer pending request.
+		if trimmedID := strings.TrimSpace(evt.ApprovalID); trimmedID != "" {
+			if _, parseErr := uuid.Parse(trimmedID); parseErr == nil {
+				var curPending sql.NullString
+				if qErr := s.pool.QueryRow(ctx, `
+					SELECT pending_approval_id::text FROM kb_doc_governance WHERE file_id = $1::uuid
+				`, payload.FileID).Scan(&curPending); qErr == nil && curPending.Valid && curPending.String != "" && !strings.EqualFold(curPending.String, trimmedID) {
+					return nil
+				}
+			}
+		}
 		actor := strings.TrimSpace(evt.ActorID)
 		if actor == "" {
 			actor = payload.RequestedBy

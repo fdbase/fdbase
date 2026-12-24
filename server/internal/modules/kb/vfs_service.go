@@ -1770,6 +1770,51 @@ func (s *VFSService) RestoreFileVersion(ctx context.Context, spaceSlug, versionI
 	return s.WriteFile(ctx, spaceSlug, relPath, data, mimeType, actorID)
 }
 
+// PreviewSheetForView enforces dual-track snapshot isolation for Excel previews:
+// read-only callers (or explicit view="published") preview the published immutable snapshot
+// whenever published_version_no is set, never leaking unapproved working drafts.
+func (s *VFSService) PreviewSheetForView(ctx context.Context, spaceSlug, relPath, effectivePerm, requestedView, sheetName string, offset, limit int) (*SheetPreview, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	cleanPath, err := sanitizeRelPath(relPath, false)
+	if err != nil {
+		return nil, err
+	}
+	if !isExcelExtension(cleanPath) {
+		return nil, fmt.Errorf("%w: %s is not an xlsx workbook", ErrUnsupportedFormat, cleanPath)
+	}
+	wantPublished := strings.EqualFold(strings.TrimSpace(requestedView), "published") ||
+		aclPermRank(effectivePerm) == aclPermRank(ACLPermRead)
+	if wantPublished && s.pool != nil && s.hasGovernanceTables(ctx) {
+		space, sErr := s.lookupSpace(ctx, spaceSlug)
+		if sErr == nil {
+			sf, deletedOnly, mErr := s.lookupFileMeta(ctx, space, cleanPath)
+			if mErr == nil && !deletedOnly && sf != nil {
+				var pubVer sql.NullInt32
+				if gErr := s.pool.QueryRow(ctx, `
+					SELECT published_version_no
+					FROM kb_doc_governance
+					WHERE file_id = $1::uuid
+				`, sf.ID).Scan(&pubVer); gErr == nil && pubVer.Valid && pubVer.Int32 > 0 {
+					raw, vErr := s.ReadVersionBytes(ctx, space, sf.ID, sf.RelPath, int(pubVer.Int32))
+					if vErr == nil {
+						if s.admission != nil {
+							lease, aErr := s.admission.Acquire(ctx, memory.KindExcelize, 0)
+							if aErr != nil {
+								return nil, aErr
+							}
+							defer lease.Release()
+						}
+						return s.previewSheetFromReader(ctx, spaceSlug, cleanPath, sheetName, offset, limit, bytes.NewReader(raw))
+					}
+				}
+			}
+		}
+	}
+	return s.PreviewSheet(ctx, spaceSlug, cleanPath, sheetName, offset, limit)
+}
+
 // PreviewSheet streams an Excel workbook via os.Root + excelize/v2 Rows() (never GetRows())
 // with strict ZIP/XML bomb limits and RawCellValue=true, returning paginated JSON rows.
 func (s *VFSService) PreviewSheet(ctx context.Context, spaceSlug, relPath, sheetName string, offset, limit int) (*SheetPreview, error) {
@@ -1782,16 +1827,6 @@ func (s *VFSService) PreviewSheet(ctx context.Context, spaceSlug, relPath, sheet
 	}
 	if !isExcelExtension(cleanPath) {
 		return nil, fmt.Errorf("%w: %s is not an xlsx workbook", ErrUnsupportedFormat, cleanPath)
-	}
-
-	if offset < 0 {
-		offset = 0
-	}
-	if limit <= 0 {
-		limit = DefaultSheetPreviewLimit
-	}
-	if limit > MaxSheetPreviewLimit {
-		limit = MaxSheetPreviewLimit
 	}
 
 	if s.admission != nil {
@@ -1852,6 +1887,20 @@ func (s *VFSService) PreviewSheet(ctx context.Context, spaceSlug, relPath, sheet
 	} else {
 		defer f.Close()
 		workbookReader = f
+	}
+
+	return s.previewSheetFromReader(ctx, spaceSlug, cleanPath, sheetName, offset, limit, workbookReader)
+}
+
+func (s *VFSService) previewSheetFromReader(ctx context.Context, spaceSlug, cleanPath, sheetName string, offset, limit int, workbookReader io.Reader) (*SheetPreview, error) {
+	if offset < 0 {
+		offset = 0
+	}
+	if limit <= 0 {
+		limit = DefaultSheetPreviewLimit
+	}
+	if limit > MaxSheetPreviewLimit {
+		limit = MaxSheetPreviewLimit
 	}
 
 	wb, err := excelize.OpenReader(workbookReader, excelize.Options{

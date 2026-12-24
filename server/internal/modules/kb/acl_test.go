@@ -380,6 +380,13 @@ func TestACL_FineGrainedIntersection_TreePruning_AntiIDOR_AndPrincipalsProjectio
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("SECURITY: Dept B POST /files/restore by file_id on restricted file returned %d, want 403", resp.StatusCode)
 	}
+	// Regression (Audit Round 2 P1 #1): non-UUID file_id treated as rel_path fallback MUST ALSO enforce path ACL!
+	resp, _ = tk.AuthRequest(t, userB, http.MethodPost, "/api/v1/spaces/"+sp.Slug+"/files/restore", map[string]any{
+		"file_id": "finance/payroll.md",
+	})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("SECURITY: Dept B POST /files/restore with non-UUID file_id path on restricted file returned %d, want 403", resp.StatusCode)
+	}
 	// Restore Dept B back to PermRead for remaining assertions.
 	if _, err := tk.Auth.UpsertSpaceGrant(ctx, tk.Owner.User, coreauth.UpsertSpaceGrantInput{
 		SpaceID:     sp.ID,
