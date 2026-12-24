@@ -2550,7 +2550,7 @@ func TestRouterM6CollabCloudAssetsDevStudioAnd55Tables_PG17(t *testing.T) {
 }
 
 func TestRouter_GlobalAPISecurityHeaders(t *testing.T) {
-	r, _ := server.NewRouter(server.ShellConfig{
+	r, _ := server.NewTestRouter(server.TestDeps{
 		Config: config.Config{DataDir: t.TempDir()},
 	})
 
@@ -2561,7 +2561,7 @@ func TestRouter_GlobalAPISecurityHeaders(t *testing.T) {
 		_, _ = w.Write([]byte("<html>sandbox</html>"))
 	})
 
-	for _, path := range []string{"/api/v1/health", "/api/v1/healthz", "/docs", "/openapi.json"} {
+	for _, path := range []string{"/api/v1/health", "/api/v1/healthz", "/api/v1/auth/me", "/docs", "/openapi.json"} {
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 		if rec.Code != http.StatusOK {
@@ -2576,19 +2576,6 @@ func TestRouter_GlobalAPISecurityHeaders(t *testing.T) {
 		if got := rec.Header().Get("Referrer-Policy"); got != "strict-origin-when-cross-origin" {
 			t.Errorf("GET %s Referrer-Policy = %q, want strict-origin-when-cross-origin", path, got)
 		}
-	}
-
-	// Authenticated-style /api/v1/auth/me (or 404 when auth registrar not mounted) still receives API security headers.
-	recMe := httptest.NewRecorder()
-	r.ServeHTTP(recMe, httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil))
-	if got := recMe.Header().Get("X-Content-Type-Options"); got != "nosniff" {
-		t.Errorf("GET /api/v1/auth/me X-Content-Type-Options = %q, want nosniff", got)
-	}
-	if got := recMe.Header().Get("X-Frame-Options"); got != "DENY" {
-		t.Errorf("GET /api/v1/auth/me X-Frame-Options = %q, want DENY", got)
-	}
-	if got := recMe.Header().Get("Referrer-Policy"); got != "strict-origin-when-cross-origin" {
-		t.Errorf("GET /api/v1/auth/me Referrer-Policy = %q, want strict-origin-when-cross-origin", got)
 	}
 
 	// Sandboxed /apps/* route MUST NOT receive X-Frame-Options: DENY and preserves route-specific Referrer-Policy.

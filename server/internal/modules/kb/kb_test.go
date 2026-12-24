@@ -398,6 +398,32 @@ func TestVFSServeDownloadXSSHeadersAndRange(t *testing.T) {
 		if got := res.Header.Get("Content-Security-Policy"); got != "sandbox" {
 			t.Fatalf("%s Content-Security-Policy=%q want sandbox", tc.relPath, got)
 		}
+		if got := res.Header.Get("X-Frame-Options"); got != "DENY" {
+			t.Fatalf("%s X-Frame-Options=%q want DENY", tc.relPath, got)
+		}
+	}
+
+	// Safe inline PDF preview MUST allow same-origin iframe embedding (X-Frame-Options: SAMEORIGIN),
+	// whereas forced attachment (?download=1) MUST remain X-Frame-Options: DENY.
+	if _, err := svc.WriteFile(ctx, slug, "docs/spec.pdf", []byte("%PDF-1.4\n%test\n"), "application/pdf", userID); err != nil {
+		t.Fatalf("WriteFile spec.pdf: %v", err)
+	}
+	pdfRec := httptest.NewRecorder()
+	pdfRec.Header().Set("X-Frame-Options", "DENY") // simulate global securityHeadersMiddleware
+	pdfReq := httptest.NewRequest(http.MethodGet, "/api/v1/spaces/"+slug+"/download?path=docs/spec.pdf", nil)
+	if err := svc.ServeDownloadForView(pdfRec, pdfReq, slug, "docs/spec.pdf", "read"); err != nil {
+		t.Fatalf("ServeDownloadForView spec.pdf: %v", err)
+	}
+	if got := pdfRec.Result().Header.Get("X-Frame-Options"); got != "SAMEORIGIN" {
+		t.Fatalf("inline PDF X-Frame-Options=%q want SAMEORIGIN", got)
+	}
+	pdfDLRec := httptest.NewRecorder()
+	pdfDLReq := httptest.NewRequest(http.MethodGet, "/api/v1/spaces/"+slug+"/download?path=docs/spec.pdf&download=1", nil)
+	if err := svc.ServeDownloadForView(pdfDLRec, pdfDLReq, slug, "docs/spec.pdf", "read"); err != nil {
+		t.Fatalf("ServeDownloadForView spec.pdf download=1: %v", err)
+	}
+	if got := pdfDLRec.Result().Header.Get("X-Frame-Options"); got != "DENY" {
+		t.Fatalf("attachment PDF X-Frame-Options=%q want DENY", got)
 	}
 
 	// Test HTTP Range request (206 Partial Content).
