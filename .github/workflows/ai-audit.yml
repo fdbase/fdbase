@@ -4,15 +4,13 @@ on:
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
-  merge_group:
-    branches: [main]
 
 concurrency:
-  group: ai-audit-${{ github.event_name }}-${{ github.event_name == 'merge_group' && github.event.merge_group.head_sha || github.event.pull_request.number }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ai-audit-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 permissions:
-  contents: write
+  contents: read
   checks: read
   pull-requests: write
   issues: write
@@ -21,19 +19,14 @@ jobs:
   ai-audit:
     name: AI Independent Audit
     # Security invariants:
-    # 1. Never expose CHERRYBOOK_API_KEY, write-scoped GITHUB_TOKEN, or self-hosted runners to untrusted external fork PRs.
+    # 1. Never expose CHERRYBOOK_API_KEY or write-scoped GITHUB_TOKEN to untrusted external fork PRs.
     # 2. Always execute the audit script checked out from the TRUSTED default branch, NEVER PR head code.
-    # 3. Fail-closed on the Mac mini `fdbase-review` pool running `pi --read-only` (read/grep/find/ls only),
+    # 3. Fail-closed on GitHub-hosted `ubuntu-latest` running `pi --read-only` (read/grep/find/ls only),
     #    with zero direct one-shot HTTP/SSE fallback, strict env allowlist, and mandatory output secret redaction.
-    # 4. For merge_group (Decision #17), deterministically verify every constituent PR already passed
-    #    AI Independent Audit (or current Maintainer approval on head SHA for external forks) before fast-passing.
     if: >-
-      github.event_name == 'merge_group' ||
-      (
-        github.event.pull_request.draft == false &&
-        github.event.pull_request.head.repo.full_name == github.repository
-      )
-    runs-on: [self-hosted, linux, fdbase-review]
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - name: Checkout TRUSTED default branch (audit engine + baseline constitution)
@@ -42,25 +35,23 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 1
 
-      - name: Fetch merge_group commits and verify constituent PR audits (Decision #17)
-        if: github.event_name == 'merge_group'
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BASE_SHA: ${{ github.event.merge_group.base_sha }}
-          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
-          GITHUB_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          git fetch --no-tags --depth=100 origin "${BASE_SHA}" "${HEAD_SHA}"
-          python3 scripts/ai-audit.py \
-            --repo-root . \
-            --verify-merge-group \
-            --base-sha "${BASE_SHA}" \
-            --head-sha "${HEAD_SHA}" \
-            --github-repo "${GITHUB_REPO}"
+      - name: Setup Node.js 22 & install pi --read-only CLI
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Cache npm global cache for pi CLI
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: pi-cli-npm-${{ runner.os }}-v1
+          restore-keys: |
+            pi-cli-npm-${{ runner.os }}-
+
+      - name: Install @earendil-works/pi-coding-agent
+        run: npm install -g @earendil-works/pi-coding-agent
 
       - name: Fetch PR base and head commits as read-only git objects (never checked out as trusted code)
-        if: github.event_name == 'pull_request'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -70,7 +61,6 @@ jobs:
 
       - name: Run fail-closed independent blind AI audit (pi --read-only harness / CherryBook DeepSeek V4.1 Flash)
         id: audit
-        if: github.event_name == 'pull_request'
         env:
           AI_AUDIT_API_KEY: ${{ secrets.CHERRYBOOK_API_KEY }}
           AI_AUDIT_BASE_URL: ${{ vars.AI_AUDIT_BASE_URL || 'https://ai.cherrybook.cc/v1' }}
@@ -94,13 +84,7 @@ jobs:
             --pr-number "${PR_NUMBER}" \
             --github-repo "${GITHUB_REPO}"
 
-      - name: Auto-enqueue passed PR into GitHub Merge Queue
-        if: success() && github.event_name == 'pull_request' && steps.audit.outputs.verdict == 'PASS'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          GITHUB_REPO: ${{ github.repository }}
+      - name: Record passed audit summary
+        if: success() && steps.audit.outputs.verdict == 'PASS'
         run: |
-          set -euo pipefail
-          gh pr merge "${PR_NUMBER}" -R "${GITHUB_REPO}" --auto --squash || \
-            echo "INFO: auto-merge already enabled or not applicable for PR #${PR_NUMBER}"
+          echo "PASS: Independent AI Audit passed with 0 Blockers." >> "${GITHUB_STEP_SUMMARY}"
