@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -266,6 +268,14 @@ func (b *runtimeBinding) mountPeerWithTools(ctx context.Context, slug string, pe
 			return deliverPeerEvent(ctx, peer, evt)
 		}); err != nil {
 			return rollback(fmt.Errorf("wire: subscribe event %q: %w", trimmed, err))
+		}
+	}
+
+	// 7. Mount remote HTTP route proxy (/api/v1/ext/routes/<slug>) when plugin declares http.invoke.
+	if hasCapTag(params, MethodHTTPInvoke, "http.route", "http") {
+		routePrefix := "/api/v1/ext/routes/" + slug
+		if _, err := pluginScope.MountRouteE(routePrefix, newPeerHTTPProxy(routePrefix, peer)); err != nil {
+			return rollback(fmt.Errorf("wire: mount http route %q: %w", routePrefix, err))
 		}
 	}
 
@@ -806,4 +816,64 @@ func hasCapTag(params *RegisterParams, targets ...string) bool {
 		}
 	}
 	return false
+}
+
+func newPeerHTTPProxy(routePrefix string, peer *Peer) http.Handler {
+	const maxProxyBodyBytes = 4 << 20
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		relPath := strings.TrimPrefix(r.URL.Path, routePrefix)
+		if relPath == "" {
+			relPath = "/"
+		} else if relPath[0] != '/' {
+			relPath = "/" + relPath
+		}
+		var bodyRaw json.RawMessage
+		if r.Body != nil {
+			b, err := io.ReadAll(io.LimitReader(r.Body, maxProxyBodyBytes))
+			if err != nil {
+				http.Error(w, "failed to read request body", http.StatusBadRequest)
+				return
+			}
+			trimmed := bytes.TrimSpace(b)
+			if len(trimmed) > 0 {
+				if json.Valid(trimmed) {
+					bodyRaw = json.RawMessage(trimmed)
+				} else {
+					encoded, _ := json.Marshal(string(b))
+					bodyRaw = json.RawMessage(encoded)
+				}
+			}
+		}
+		hdrs := make(map[string]string, len(r.Header))
+		for k, vals := range r.Header {
+			if len(vals) > 0 {
+				hdrs[k] = vals[0]
+			}
+		}
+		res, err := invokePeerHTTP(r.Context(), peer, HTTPInvokeParams{
+			Method:  r.Method,
+			Path:    relPath,
+			Query:   r.URL.RawQuery,
+			Headers: hdrs,
+			Body:    bodyRaw,
+		})
+		if err != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadGateway)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		for k, v := range res.Headers {
+			w.Header().Set(k, v)
+		}
+		trimmedResBody := bytes.TrimSpace(res.Body)
+		hasBody := len(trimmedResBody) > 0 && !bytes.Equal(trimmedResBody, []byte("null"))
+		if w.Header().Get("Content-Type") == "" && hasBody {
+			w.Header().Set("Content-Type", "application/json")
+		}
+		w.WriteHeader(res.StatusCode)
+		if hasBody {
+			_, _ = w.Write(res.Body)
+		}
+	})
 }

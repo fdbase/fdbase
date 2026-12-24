@@ -148,6 +148,10 @@ var knownDomainTables = map[string]string{
 	"approval_requests": "internal/core/approvals",
 	"audit_logs":        "internal/core/approvals",
 
+	// Layer 2 Extension Platform: Three-Layer Fit-Out Overlay Engine
+	"fitout_bundles":         "internal/ext/overlay",
+	"fitout_tenant_overlays": "internal/ext/overlay",
+
 	// Core: gateway
 	"model_providers":       "internal/core/gateway",
 	"model_aliases":         "internal/core/gateway",

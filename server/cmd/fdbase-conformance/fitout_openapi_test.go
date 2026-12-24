@@ -22,6 +22,7 @@ func TestFitoutRealStarterPacksGoldCertification(t *testing.T) {
 	packs := []string{
 		filepath.Join("..", "..", "..", "plugins", "packs", "trade-quote-starter"),
 		filepath.Join("..", "..", "..", "plugins", "packs", "sales-crm-starter"),
+		filepath.Join("..", "..", "..", "plugins", "packs", "fitout-starter-acme"),
 	}
 	for _, packDir := range packs {
 		if _, err := os.Stat(packDir); err != nil {
@@ -47,6 +48,58 @@ func TestFitoutRealStarterPacksGoldCertification(t *testing.T) {
 		}
 		if !rep.Passed || rep.Certification != TierGold {
 			t.Fatalf("expected Gold certification for %s, got passed=%v tier=%s checks=%+v", packDir, rep.Passed, rep.Certification, rep.Checks)
+		}
+	}
+}
+
+func TestFitoutSchemaIsolationAndOverlayDefaultsValidation(t *testing.T) {
+	// 1. Valid app_<slug> schema isolation & overlay-*.json pass
+	validDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(validDir, "overlay-v1.0.json"), []byte(`{
+		"schema_version": "fdbase.overlay/v1",
+		"schema_name": "app_acme_demo",
+		"base_defaults": {"locale": "en"},
+		"bundle_config": {"theme": {"accent": "#0066cc"}}
+	}`), 0o644)
+	if chk := checkFitoutOverlayDefaults(validDir); chk.Status != StatusPass {
+		t.Fatalf("expected valid overlay defaults to pass, got %+v", chk)
+	}
+
+	if chk := checkFitoutSchemaIsolation(&extsdk.ManifestV2{
+		Storage: &extsdk.StorageSpec{PGIsolation: extsdk.IsolationAppSchema, SchemaName: "app_acme_fitout"},
+	}); chk.Status != StatusPass {
+		t.Fatalf("expected valid app_acme_fitout schema to pass, got %+v", chk)
+	}
+
+	// 2. Invalid schema names (public, missing app_ prefix, missing schemaName) MUST fail
+	for _, bad := range []extsdk.StorageSpec{
+		{PGIsolation: extsdk.IsolationAppSchema, SchemaName: ""},
+		{PGIsolation: extsdk.IsolationAppSchema, SchemaName: "public"},
+		{PGIsolation: extsdk.IsolationAppSchema, SchemaName: "acme_fitout"},
+		{PGIsolation: extsdk.IsolationAppSchema, SchemaName: "app_BAD_UPPER"},
+		{PGIsolation: extsdk.IsolationAppSchema, SchemaName: "app_1digit"},
+	} {
+		if chk := checkFitoutSchemaIsolation(&extsdk.ManifestV2{Storage: &bad}); chk.Status != StatusFail {
+			t.Fatalf("expected schema %+v to fail, got %+v", bad, chk)
+		}
+	}
+
+	// 3. Invalid overlay-*.json (non-object array, bad JSON, secret leak, bad schema_name, non-object bundle_config) MUST fail
+	badOverlays := []struct {
+		name string
+		raw  string
+	}{
+		{"invalid_json", "{not-json"},
+		{"json_array", `["not","an","object"]`},
+		{"secret_leak", `{"bundle_config":{"token":"ghp_1234567890abcdef1234567890abcdef"}}`},
+		{"bad_schema_name", `{"schema_name":"public","bundle_config":{}}`},
+		{"non_object_bundle_config", `{"bundle_config":"wrong"}`},
+	}
+	for _, tc := range badOverlays {
+		dir := t.TempDir()
+		_ = os.WriteFile(filepath.Join(dir, "overlay-v1.0.json"), []byte(tc.raw), 0o644)
+		if chk := checkFitoutOverlayDefaults(dir); chk.Status != StatusFail {
+			t.Fatalf("overlay case %s: expected fail, got %+v", tc.name, chk)
 		}
 	}
 }
