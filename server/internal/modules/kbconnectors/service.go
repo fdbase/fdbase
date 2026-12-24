@@ -318,6 +318,9 @@ func (s *Service) CreateBinding(ctx context.Context, in CreateBindingInput) (Bin
 	if cfg == nil {
 		cfg = map[string]any{}
 	}
+	if err := s.validateConfigNoPlaintextSecrets(pluginSlug, cfg); err != nil {
+		return Binding{}, err
+	}
 	if len(secretKeys) > 0 {
 		cfg = cloneMap(cfg)
 		cfg["_secret_keys"] = secretKeys
@@ -502,6 +505,9 @@ func (s *Service) UpdateBinding(ctx context.Context, in UpdateBindingInput) (Bin
 
 	cfg := cloneMap(existing.Config)
 	if in.Config != nil {
+		if err := s.validateConfigNoPlaintextSecrets(existing.PluginSlug, in.Config); err != nil {
+			return Binding{}, err
+		}
 		cfg = cloneMap(in.Config)
 	}
 
@@ -1706,14 +1712,62 @@ func effectiveEgressAllowlist(bindingDomains []string, reg extwire.RegisterParam
 	// Intersection: a binding may only narrow, never widen, the plugin manifest's egressDomains.
 	allowed := make([]string, 0, len(bindingDomains))
 	for _, bd := range bindingDomains {
+		bdWild := strings.HasPrefix(bd, "*.")
 		for _, md := range manifestDomains {
-			if strings.EqualFold(bd, md) || extsdk.MatchEgressHost(strings.TrimPrefix(bd, "*."), []string{md}) {
+			mdWild := strings.HasPrefix(md, "*.")
+			if bdWild {
+				// Wildcard binding patterns may only match when the manifest also declares a wildcard
+				// covering the same domain or a broader ancestor wildcard (never widening an exact host).
+				if mdWild && (strings.EqualFold(bd, md) || extsdk.MatchEgressHost(strings.TrimPrefix(bd, "*."), []string{md})) {
+					allowed = append(allowed, bd)
+					break
+				}
+			} else if strings.EqualFold(bd, md) || extsdk.MatchEgressHost(bd, []string{md}) {
 				allowed = append(allowed, bd)
 				break
 			}
 		}
 	}
 	return allowed
+}
+
+// validateConfigNoPlaintextSecrets rejects secret-annotated manifest configSchema keys placed
+// inside plaintext binding.config instead of Vault-encrypted binding.secrets.
+func (s *Service) validateConfigNoPlaintextSecrets(pluginSlug string, cfg map[string]any) error {
+	if len(cfg) == 0 || s == nil || s.wireHub == nil {
+		return nil
+	}
+	reg, ok := s.wireHub.PeerRegistration(pluginSlug)
+	if !ok || reg.Manifest == nil {
+		return nil
+	}
+	return validateConfigAgainstSchema(cfg, reg.Manifest.ConfigSchema)
+}
+
+func validateConfigAgainstSchema(cfg map[string]any, schema map[string]any) error {
+	if len(cfg) == 0 || len(schema) == 0 {
+		return nil
+	}
+	props, ok := schema["properties"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	for fieldName, rawDef := range props {
+		def, ok := rawDef.(map[string]any)
+		if !ok {
+			continue
+		}
+		isSec, _ := def["x-secret"].(bool)
+		if !isSec {
+			continue
+		}
+		for cfgKey, cfgVal := range cfg {
+			if strings.EqualFold(strings.TrimSpace(cfgKey), strings.TrimSpace(fieldName)) && cfgVal != nil && strings.TrimSpace(fmt.Sprint(cfgVal)) != "" {
+				return fmt.Errorf("%w: secret field %q must be passed via secrets (Vault), not plaintext config", ErrInvalidInput, fieldName)
+			}
+		}
+	}
+	return nil
 }
 
 func cloneMap(in map[string]any) map[string]any {
