@@ -1,42 +1,6 @@
-import { ApiError } from "@/lib/http";
 import type { WorkflowNodeRunDetail, WorkflowRunDetail } from "@/lib/api-ops";
 import type { WorkflowStep, WorkflowTriggerType } from "@/types";
-
-async function requestWSJSON<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    credentials: "include",
-    ...init,
-    headers: {
-      ...(init?.body ? { "Content-Type": "application/json" } : {}),
-      ...init?.headers,
-    },
-  });
-
-  if (!res.ok) {
-    const rawText = await res.text().catch(() => "");
-    let message = rawText.trim() || `HTTP ${res.status}`;
-    let detail: string | undefined;
-    try {
-      const parsed = JSON.parse(rawText) as {
-        detail?: string;
-        title?: string;
-        message?: string;
-        error?: string;
-        errors?: Array<{ message?: string }>;
-      };
-      detail = parsed.detail || parsed.errors?.[0]?.message || parsed.message || parsed.error;
-      message = detail || parsed.title || `HTTP ${res.status}`;
-    } catch {
-      // Keep raw text fallback
-    }
-    throw new ApiError(res.status, message, detail);
-  }
-
-  if (res.status === 204) return undefined as T;
-  const text = await res.text();
-  if (!text.trim()) return undefined as T;
-  return JSON.parse(text) as T;
-}
+import { notifyUnauthorizedResponse, requestJSON } from "./http.ts";
 
 // =============================================================================
 // Workflows v2 Types
@@ -434,13 +398,13 @@ export interface ExtensionScaffoldResponse {
 export const apiWorkflowsStudio = {
   // --- Workflows v2 ---
   listWorkflowTemplates: () =>
-    requestWSJSON<{ items: WorkflowTemplate[] }>("/api/v1/workflows/templates"),
+    requestJSON<{ items: WorkflowTemplate[] }>("/api/v1/workflows/templates"),
 
   listWorkflowEventCatalog: () =>
-    requestWSJSON<{ items: WorkflowEventCatalogItem[] }>("/api/v1/workflows/events/catalog"),
+    requestJSON<{ items: WorkflowEventCatalogItem[] }>("/api/v1/workflows/events/catalog"),
 
   dryRunWorkflow: (workflowId: string, body: DryRunWorkflowRequest) =>
-    requestWSJSON<WorkflowRunDetailV2>(
+    requestJSON<WorkflowRunDetailV2>(
       `/api/v1/workflows/${encodeURIComponent(workflowId)}/dry-run`,
       {
         method: "POST",
@@ -449,7 +413,7 @@ export const apiWorkflowsStudio = {
     ),
 
   dryRunWorkflowDraft: (spaceSlug: string, body: DryRunDraftRequest) =>
-    requestWSJSON<WorkflowRunDetailV2>(
+    requestJSON<WorkflowRunDetailV2>(
       `/api/v1/spaces/${encodeURIComponent(spaceSlug)}/workflows/dry-run`,
       {
         method: "POST",
@@ -458,23 +422,23 @@ export const apiWorkflowsStudio = {
     ),
 
   retryWorkflowRun: (runId: string, body: RetryWorkflowRunRequest = {}) =>
-    requestWSJSON<WorkflowRunDetailV2>(`/api/v1/workflow-runs/${encodeURIComponent(runId)}/retry`, {
+    requestJSON<WorkflowRunDetailV2>(`/api/v1/workflow-runs/${encodeURIComponent(runId)}/retry`, {
       method: "POST",
       body: JSON.stringify(body),
     }),
 
   rotateWorkflowWebhook: (workflowId: string) =>
-    requestWSJSON<RotateWorkflowWebhookResult>(
+    requestJSON<RotateWorkflowWebhookResult>(
       `/api/v1/workflows/${encodeURIComponent(workflowId)}/webhook/rotate`,
       { method: "POST" },
     ),
 
   // --- PAT / API Tokens ---
-  listApiTokens: () => requestWSJSON<{ items: ApiTokenItem[] }>("/api/v1/auth/api-tokens"),
+  listApiTokens: () => requestJSON<{ items: ApiTokenItem[] }>("/api/v1/auth/api-tokens"),
 
   listApiTokenScopes: async (): Promise<ApiTokenScopeItem[]> => {
     try {
-      const res = await requestWSJSON<{
+      const res = await requestJSON<{
         items?: ApiTokenScopeItem[];
         scopes?: ApiTokenScopeItem[];
       }>("/api/v1/auth/api-tokens/scopes");
@@ -487,29 +451,29 @@ export const apiWorkflowsStudio = {
   },
 
   createApiToken: (body: { name: string; scopes: string[]; expires_in_days?: number }) =>
-    requestWSJSON<CreatedApiTokenResponse>("/api/v1/auth/api-tokens", {
+    requestJSON<CreatedApiTokenResponse>("/api/v1/auth/api-tokens", {
       method: "POST",
       body: JSON.stringify(body),
     }),
 
   rotateApiToken: (tokenId: string) =>
-    requestWSJSON<CreatedApiTokenResponse>(
+    requestJSON<CreatedApiTokenResponse>(
       `/api/v1/auth/api-tokens/${encodeURIComponent(tokenId)}/rotate`,
       { method: "POST" },
     ),
 
   revokeApiToken: (tokenId: string) =>
-    requestWSJSON<{ revoked?: string; id?: string }>(
+    requestJSON<{ revoked?: string; id?: string }>(
       `/api/v1/auth/api-tokens/${encodeURIComponent(tokenId)}`,
       { method: "DELETE" },
     ),
 
   // --- Built-in & External MCP Playground ---
-  getMCPCatalog: () => requestWSJSON<MCPCatalogResponse>("/api/v1/mcp/catalog"),
+  getMCPCatalog: () => requestJSON<MCPCatalogResponse>("/api/v1/mcp/catalog"),
 
   callBuiltinMCP: async (method: string, params: Record<string, unknown> = {}) => {
     const started = performance.now();
-    const res = await requestWSJSON<Record<string, unknown>>("/api/v1/mcp", {
+    const res = await requestJSON<Record<string, unknown>>("/api/v1/mcp", {
       method: "POST",
       body: JSON.stringify({
         jsonrpc: "2.0",
@@ -525,7 +489,7 @@ export const apiWorkflowsStudio = {
   },
 
   callExternalMCPTool: (serverId: string, toolName: string, args: Record<string, unknown>) =>
-    requestWSJSON<MCPToolCallResult>(
+    requestJSON<MCPToolCallResult>(
       `/api/v1/mcp-servers/${encodeURIComponent(serverId)}/tools/call`,
       {
         method: "POST",
@@ -534,7 +498,7 @@ export const apiWorkflowsStudio = {
     ),
 
   // --- REST API Explorer (OpenAPI) ---
-  getOpenAPISpec: () => requestWSJSON<Record<string, unknown>>("/openapi.json"),
+  getOpenAPISpec: () => requestJSON<Record<string, unknown>>("/openapi.json"),
 
   executeRawAPI: async (
     method: string,
@@ -559,6 +523,12 @@ export const apiWorkflowsStudio = {
       headers,
       body: method !== "GET" && method !== "HEAD" && body && body.trim() ? body : undefined,
     });
+    const hasExplicitAuth = Object.entries(headers).some(
+      ([k, v]) => k.toLowerCase() === "authorization" && v.trim().length > 0,
+    );
+    if (!hasExplicitAuth) {
+      notifyUnauthorizedResponse(path, res.status);
+    }
     const bodyText = await res.text();
     const respHeaders: Record<string, string> = {};
     res.headers.forEach((v, k) => {
@@ -575,7 +545,7 @@ export const apiWorkflowsStudio = {
 
   // --- Outbound Webhooks & Delivery Audit ---
   listWebhookEndpoints: () =>
-    requestWSJSON<{ items: WebhookEndpointItem[] }>("/api/v1/devstudio/webhooks"),
+    requestJSON<{ items: WebhookEndpointItem[] }>("/api/v1/devstudio/webhooks"),
 
   createWebhookEndpoint: (body: {
     name: string;
@@ -585,7 +555,7 @@ export const apiWorkflowsStudio = {
     space_id?: string;
     enabled?: boolean;
   }) =>
-    requestWSJSON<CreatedWebhookEndpoint>("/api/v1/devstudio/webhooks", {
+    requestJSON<CreatedWebhookEndpoint>("/api/v1/devstudio/webhooks", {
       method: "POST",
       body: JSON.stringify(body),
     }),
@@ -600,30 +570,27 @@ export const apiWorkflowsStudio = {
       enabled?: boolean;
     },
   ) =>
-    requestWSJSON<WebhookEndpointItem>(`/api/v1/devstudio/webhooks/${encodeURIComponent(id)}`, {
+    requestJSON<WebhookEndpointItem>(`/api/v1/devstudio/webhooks/${encodeURIComponent(id)}`, {
       method: "PATCH",
       body: JSON.stringify(body),
     }),
 
   deleteWebhookEndpoint: (id: string) =>
-    requestWSJSON<{ deleted: string }>(`/api/v1/devstudio/webhooks/${encodeURIComponent(id)}`, {
+    requestJSON<{ deleted: string }>(`/api/v1/devstudio/webhooks/${encodeURIComponent(id)}`, {
       method: "DELETE",
     }),
 
   rotateWebhookEndpointSecret: (id: string) =>
-    requestWSJSON<CreatedWebhookEndpoint>(
+    requestJSON<CreatedWebhookEndpoint>(
       `/api/v1/devstudio/webhooks/${encodeURIComponent(id)}/rotate-secret`,
       { method: "POST" },
     ),
 
   testWebhookEndpoint: (id: string, payload?: Record<string, unknown>) =>
-    requestWSJSON<WebhookDeliveryItem>(
-      `/api/v1/devstudio/webhooks/${encodeURIComponent(id)}/test`,
-      {
-        method: "POST",
-        body: JSON.stringify(payload ? { payload } : {}),
-      },
-    ),
+    requestJSON<WebhookDeliveryItem>(`/api/v1/devstudio/webhooks/${encodeURIComponent(id)}/test`, {
+      method: "POST",
+      body: JSON.stringify(payload ? { payload } : {}),
+    }),
 
   listWebhookDeliveries: (params?: {
     endpoint_id?: string;
@@ -637,30 +604,28 @@ export const apiWorkflowsStudio = {
     if (params?.status) qs.set("status", params.status);
     if (params?.limit) qs.set("limit", String(params.limit));
     const q = qs.toString();
-    return requestWSJSON<{ items: WebhookDeliveryItem[] }>(
+    return requestJSON<{ items: WebhookDeliveryItem[] }>(
       `/api/v1/devstudio/webhook-deliveries${q ? `?${q}` : ""}`,
     );
   },
 
   replayWebhookDelivery: (deliveryId: string) =>
-    requestWSJSON<WebhookDeliveryItem>(
+    requestJSON<WebhookDeliveryItem>(
       `/api/v1/devstudio/webhook-deliveries/${encodeURIComponent(deliveryId)}/replay`,
       { method: "POST" },
     ),
 
   // --- Apps Lifecycle ---
   deleteApp: (appId: string) =>
-    requestWSJSON<{ deleted: string }>(`/api/v1/apps/${encodeURIComponent(appId)}`, {
+    requestJSON<{ deleted: string }>(`/api/v1/apps/${encodeURIComponent(appId)}`, {
       method: "DELETE",
     }),
 
   listAppReleases: (appId: string) =>
-    requestWSJSON<{ items: AppReleaseItem[] }>(
-      `/api/v1/apps/${encodeURIComponent(appId)}/releases`,
-    ),
+    requestJSON<{ items: AppReleaseItem[] }>(`/api/v1/apps/${encodeURIComponent(appId)}/releases`),
 
   probeL3Health: (appId: string) =>
-    requestWSJSON<ProbeL3HealthResult>(`/api/v1/apps/${encodeURIComponent(appId)}/probe-l3`, {
+    requestJSON<ProbeL3HealthResult>(`/api/v1/apps/${encodeURIComponent(appId)}/probe-l3`, {
       method: "POST",
     }),
 
@@ -676,27 +641,27 @@ export const apiWorkflowsStudio = {
       enabled?: boolean;
     },
   ) =>
-    requestWSJSON<Record<string, unknown>>(`/api/v1/erp-connectors/${encodeURIComponent(id)}`, {
+    requestJSON<Record<string, unknown>>(`/api/v1/erp-connectors/${encodeURIComponent(id)}`, {
       method: "PATCH",
       body: JSON.stringify(body),
     }),
 
   deleteERPConnector: (id: string) =>
-    requestWSJSON<{ deleted: string }>(`/api/v1/erp-connectors/${encodeURIComponent(id)}`, {
+    requestJSON<{ deleted: string }>(`/api/v1/erp-connectors/${encodeURIComponent(id)}`, {
       method: "DELETE",
     }),
 
   testERPConnector: (id: string) =>
-    requestWSJSON<TestERPConnectorResult>(`/api/v1/erp-connectors/${encodeURIComponent(id)}/test`, {
+    requestJSON<TestERPConnectorResult>(`/api/v1/erp-connectors/${encodeURIComponent(id)}/test`, {
       method: "POST",
     }),
 
   inspectERPSchema: (id: string) =>
-    requestWSJSON<ERPSchemaResponse>(`/api/v1/erp-connectors/${encodeURIComponent(id)}/schema`),
+    requestJSON<ERPSchemaResponse>(`/api/v1/erp-connectors/${encodeURIComponent(id)}/schema`),
 
   // --- SQPKG Dry-Run Inspect ---
   inspectSQPKG: (spaceSlug: string, archiveBase64: string) =>
-    requestWSJSON<SQPKGInspectResult>(
+    requestJSON<SQPKGInspectResult>(
       `/api/v1/spaces/${encodeURIComponent(spaceSlug)}/sqpkg/inspect`,
       {
         method: "POST",
@@ -706,7 +671,7 @@ export const apiWorkflowsStudio = {
 
   // --- Extension Scaffold ---
   generateExtensionScaffold: (body: ExtensionScaffoldRequest) =>
-    requestWSJSON<ExtensionScaffoldResponse>("/api/v1/extensions/scaffold", {
+    requestJSON<ExtensionScaffoldResponse>("/api/v1/extensions/scaffold", {
       method: "POST",
       body: JSON.stringify(body),
     }),

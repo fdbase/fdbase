@@ -12,7 +12,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/platform/memory"
+	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
 const (
@@ -52,6 +56,14 @@ func WithKillSwitchWait(d time.Duration) ServiceOption {
 	}
 }
 
+// WithEventBus attaches an optional CloudEvents EventBus for publishing canonical
+// conv.message.created and agent.run.finished domain events.
+func WithEventBus(bus drivers.EventBus) ServiceOption {
+	return func(s *Service) {
+		s.bus = bus
+	}
+}
+
 type activeRun struct {
 	runID   string
 	convID  string
@@ -67,6 +79,7 @@ type activeRun struct {
 type Service struct {
 	store             Store
 	hub               *Hub
+	bus               drivers.EventBus
 	admission         *memory.Admission
 	runner            Runner
 	ownerNode         string
@@ -368,6 +381,7 @@ func (s *Service) SendUserMessage(ctx context.Context, actor Actor, convID, cont
 
 	if !userMsg.Deduplicated {
 		s.hub.Publish(convID, EventMessageCreated, userMsg)
+		s.publishMessageCreatedEvent(ctx, conv, userMsg)
 	}
 
 	// Electron-local direct execution path: persist the agent_runs lease record and return
@@ -660,9 +674,20 @@ func (s *Service) CompleteExternalRun(ctx context.Context, in CompleteExternalRu
 	}
 
 	if !deduplicated {
+		conv, convErr := s.store.GetConversation(ctx, convID)
 		if agentMsg != nil {
 			s.hub.Publish(convID, EventMessageCreated, *agentMsg)
+			if convErr == nil {
+				s.publishMessageCreatedEvent(ctx, conv, *agentMsg)
+			} else {
+				s.publishMessageCreatedEvent(ctx, Conversation{ID: convID, OrgID: updatedRun.OrgID, SpaceID: updatedRun.SpaceID}, *agentMsg)
+			}
 		}
+		var msgID int64
+		if agentMsg != nil {
+			msgID = agentMsg.ID
+		}
+		summary := ""
 		switch status {
 		case RunStatusCompleted:
 			payload := map[string]any{"run_id": run.ID}
@@ -671,10 +696,14 @@ func (s *Service) CompleteExternalRun(ctx context.Context, in CompleteExternalRu
 				payload["seq"] = agentMsg.Seq
 			}
 			s.hub.Publish(convID, EventRunCompleted, payload)
-			if conv, cErr := s.store.GetConversation(ctx, convID); cErr == nil && shouldAutoSummarize(conv.Policy) && strings.TrimSpace(in.ContentMD) != "" {
-				if summary := buildDeterministicSummary(conv.SummaryText, "", in.ContentMD); summary != "" {
-					_ = s.store.UpdateConversationSummary(ctx, convID, summary)
+			if convErr == nil && shouldAutoSummarize(conv.Policy) && strings.TrimSpace(in.ContentMD) != "" {
+				if sum := buildDeterministicSummary(conv.SummaryText, "", in.ContentMD); sum != "" {
+					summary = sum
+					_ = s.store.UpdateConversationSummary(ctx, convID, sum)
 				}
+			}
+			if summary == "" {
+				summary = buildDeterministicSummary("", "", in.ContentMD)
 			}
 		case RunStatusAborted:
 			s.hub.Publish(convID, EventRunAborted, map[string]any{
@@ -687,6 +716,25 @@ func (s *Service) CompleteExternalRun(ctx context.Context, in CompleteExternalRu
 				"error":  defaultIfEmpty(strings.TrimSpace(in.Error), "failed"),
 			})
 		}
+		spaceSlug := ""
+		if convErr == nil {
+			spaceSlug = conv.SpaceSlug
+		}
+		s.publishAgentRunFinishedEvent(ctx, extsdk.AgentRunFinishedPayload{
+			OrgID:          updatedRun.OrgID,
+			SpaceID:        updatedRun.SpaceID,
+			SpaceSlug:      spaceSlug,
+			ConversationID: convID,
+			RunID:          updatedRun.ID,
+			Status:         status,
+			Engine:         updatedRun.Engine,
+			Model:          updatedRun.ModelAlias,
+			ModelAlias:     updatedRun.ModelAlias,
+			Mode:           updatedRun.Mode,
+			MessageID:      msgID,
+			Summary:        summary,
+			Error:          strings.TrimSpace(in.Error),
+		})
 	}
 
 	return CompleteExternalRunResult{
@@ -779,6 +827,20 @@ func (s *Service) executeRun(runCtx context.Context, active *activeRun, req RunR
 			"run_id": active.runID,
 			"reason": "aborted",
 		})
+		s.publishAgentRunFinishedEvent(context.Background(), extsdk.AgentRunFinishedPayload{
+			OrgID:          req.OrgID,
+			SpaceID:        req.SpaceID,
+			SpaceSlug:      req.Conversation.SpaceSlug,
+			ConversationID: active.convID,
+			RunID:          active.runID,
+			Status:         RunStatusAborted,
+			Engine:         req.Run.Engine,
+			Model:          req.ModelAlias,
+			ModelAlias:     req.ModelAlias,
+			Mode:           req.Mode,
+			AgentProfileID: req.AgentProfileID,
+			Error:          "aborted",
+		})
 		return
 	}
 
@@ -825,6 +887,7 @@ func (s *Service) executeRun(runCtx context.Context, active *activeRun, req RunR
 	// Determine terminal outcome: aborted vs failed vs completed.
 	if active.aborted.Load() || errors.Is(err, context.Canceled) || runCtx.Err() != nil {
 		updateStatus(RunStatusAborted, "aborted")
+		var abortedMsgID int64
 		if partial := streamedText.String(); partial != "" {
 			pCtx, cancel := context.WithTimeout(context.Background(), dbTimeout)
 			msg, mErr := s.store.AppendMessage(pCtx, AppendMessageInput{
@@ -840,12 +903,29 @@ func (s *Service) executeRun(runCtx context.Context, active *activeRun, req RunR
 			})
 			cancel()
 			if mErr == nil {
+				abortedMsgID = msg.ID
 				s.hub.Publish(active.convID, EventMessageCreated, msg)
+				s.publishMessageCreatedEvent(context.Background(), req.Conversation, msg)
 			}
 		}
 		s.hub.Publish(active.convID, EventRunAborted, map[string]any{
 			"run_id": active.runID,
 			"reason": "aborted",
+		})
+		s.publishAgentRunFinishedEvent(context.Background(), extsdk.AgentRunFinishedPayload{
+			OrgID:          req.OrgID,
+			SpaceID:        req.SpaceID,
+			SpaceSlug:      req.Conversation.SpaceSlug,
+			ConversationID: active.convID,
+			RunID:          active.runID,
+			Status:         RunStatusAborted,
+			Engine:         req.Run.Engine,
+			Model:          req.ModelAlias,
+			ModelAlias:     req.ModelAlias,
+			Mode:           req.Mode,
+			AgentProfileID: req.AgentProfileID,
+			MessageID:      abortedMsgID,
+			Error:          "aborted",
 		})
 		return
 	}
@@ -853,6 +933,7 @@ func (s *Service) executeRun(runCtx context.Context, active *activeRun, req RunR
 	if err != nil {
 		errMsg := err.Error()
 		updateStatus(RunStatusFailed, errMsg)
+		var failedMsgID int64
 		pCtx, cancel := context.WithTimeout(context.Background(), dbTimeout)
 		msg, mErr := s.store.AppendMessage(pCtx, AppendMessageInput{
 			ConversationID:      active.convID,
@@ -867,11 +948,28 @@ func (s *Service) executeRun(runCtx context.Context, active *activeRun, req RunR
 		})
 		cancel()
 		if mErr == nil {
+			failedMsgID = msg.ID
 			s.hub.Publish(active.convID, EventMessageCreated, msg)
+			s.publishMessageCreatedEvent(context.Background(), req.Conversation, msg)
 		}
 		s.hub.Publish(active.convID, EventRunFailed, map[string]any{
 			"run_id": active.runID,
 			"error":  errMsg,
+		})
+		s.publishAgentRunFinishedEvent(context.Background(), extsdk.AgentRunFinishedPayload{
+			OrgID:          req.OrgID,
+			SpaceID:        req.SpaceID,
+			SpaceSlug:      req.Conversation.SpaceSlug,
+			ConversationID: active.convID,
+			RunID:          active.runID,
+			Status:         RunStatusFailed,
+			Engine:         req.Run.Engine,
+			Model:          req.ModelAlias,
+			ModelAlias:     req.ModelAlias,
+			Mode:           req.Mode,
+			AgentProfileID: req.AgentProfileID,
+			MessageID:      failedMsgID,
+			Error:          errMsg,
 		})
 		return
 	}
@@ -904,6 +1002,20 @@ func (s *Service) executeRun(runCtx context.Context, active *activeRun, req RunR
 			"run_id": active.runID,
 			"error":  appendErr.Error(),
 		})
+		s.publishAgentRunFinishedEvent(context.Background(), extsdk.AgentRunFinishedPayload{
+			OrgID:          req.OrgID,
+			SpaceID:        req.SpaceID,
+			SpaceSlug:      req.Conversation.SpaceSlug,
+			ConversationID: active.convID,
+			RunID:          active.runID,
+			Status:         RunStatusFailed,
+			Engine:         req.Run.Engine,
+			Model:          req.ModelAlias,
+			ModelAlias:     req.ModelAlias,
+			Mode:           req.Mode,
+			AgentProfileID: req.AgentProfileID,
+			Error:          appendErr.Error(),
+		})
 		return
 	}
 
@@ -915,18 +1027,17 @@ func (s *Service) executeRun(runCtx context.Context, active *activeRun, req RunR
 			mCancel()
 		}
 	}
-	if shouldAutoSummarize(req.Conversation.Policy) {
-		summaryText := strings.TrimSpace(res.SummaryText)
-		if summaryText == "" {
-			summaryText = buildDeterministicSummary(req.Conversation.SummaryText, req.UserMessage.ContentMD, finalContent)
-		}
-		if summaryText != "" {
-			sCtx, sCancel := context.WithTimeout(context.Background(), dbTimeout)
-			_ = s.store.UpdateConversationSummary(sCtx, active.convID, summaryText)
-			sCancel()
-		}
+	summaryText := strings.TrimSpace(res.SummaryText)
+	if summaryText == "" {
+		summaryText = buildDeterministicSummary(req.Conversation.SummaryText, req.UserMessage.ContentMD, finalContent)
+	}
+	if shouldAutoSummarize(req.Conversation.Policy) && summaryText != "" {
+		sCtx, sCancel := context.WithTimeout(context.Background(), dbTimeout)
+		_ = s.store.UpdateConversationSummary(sCtx, active.convID, summaryText)
+		sCancel()
 	}
 	s.hub.Publish(active.convID, EventMessageCreated, agentMsg)
+	s.publishMessageCreatedEvent(context.Background(), req.Conversation, agentMsg)
 	completedPayload := map[string]any{
 		"run_id":     active.runID,
 		"message_id": agentMsg.ID,
@@ -936,6 +1047,91 @@ func (s *Service) executeRun(runCtx context.Context, active *activeRun, req RunR
 		completedPayload["context_manifest"] = res.ContextManifest
 	}
 	s.hub.Publish(active.convID, EventRunCompleted, completedPayload)
+	s.publishAgentRunFinishedEvent(context.Background(), extsdk.AgentRunFinishedPayload{
+		OrgID:          req.OrgID,
+		SpaceID:        req.SpaceID,
+		SpaceSlug:      req.Conversation.SpaceSlug,
+		ConversationID: active.convID,
+		RunID:          active.runID,
+		Status:         RunStatusCompleted,
+		Engine:         req.Run.Engine,
+		Model:          req.ModelAlias,
+		ModelAlias:     req.ModelAlias,
+		Mode:           req.Mode,
+		AgentProfileID: req.AgentProfileID,
+		MessageID:      agentMsg.ID,
+		Summary:        summaryText,
+	})
+}
+
+func (s *Service) publishMessageCreatedEvent(ctx context.Context, conv Conversation, msg Message) {
+	if s == nil || s.bus == nil {
+		return
+	}
+	spaceSeg := strings.TrimSpace(conv.SpaceSlug)
+	if spaceSeg == "" {
+		spaceSeg = strings.TrimSpace(conv.SpaceID)
+	}
+	subjectURI := ""
+	if spaceSeg != "" && conv.ID != "" {
+		subjectURI = fmt.Sprintf("fdb://%s/conv/msg/%s/%d", spaceSeg, conv.ID, msg.Seq)
+	}
+	preview := buildDeterministicSummary("", "", msg.ContentMD)
+	payload, err := json.Marshal(extsdk.ConvMessageCreatedPayload{
+		OrgID:          conv.OrgID,
+		SpaceID:        conv.SpaceID,
+		SpaceSlug:      conv.SpaceSlug,
+		ConversationID: conv.ID,
+		MessageID:      msg.ID,
+		Seq:            msg.Seq,
+		SenderType:     msg.SenderType,
+		MessageKind:    msg.MessageKind,
+		RunID:          msg.RunID,
+		ContentPreview: preview,
+	})
+	if err != nil {
+		return
+	}
+	_ = s.bus.Publish(ctx, drivers.Event{
+		SpecVersion: drivers.CloudEventsSpecVersion,
+		ID:          uuid.NewString(),
+		Source:      "fdbase://core/conversations",
+		Type:        extsdk.EventConvMessageCreated,
+		OrgID:       conv.OrgID,
+		SpaceID:     conv.SpaceID,
+		SubjectURI:  subjectURI,
+		Time:        time.Now().UTC(),
+		Data:        payload,
+	})
+}
+
+func (s *Service) publishAgentRunFinishedEvent(ctx context.Context, payload extsdk.AgentRunFinishedPayload) {
+	if s == nil || s.bus == nil {
+		return
+	}
+	spaceSeg := strings.TrimSpace(payload.SpaceSlug)
+	if spaceSeg == "" {
+		spaceSeg = strings.TrimSpace(payload.SpaceID)
+	}
+	subjectURI := ""
+	if spaceSeg != "" && payload.ConversationID != "" && payload.RunID != "" {
+		subjectURI = fmt.Sprintf("fdb://%s/conv/run/%s/%s", spaceSeg, payload.ConversationID, payload.RunID)
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	_ = s.bus.Publish(ctx, drivers.Event{
+		SpecVersion: drivers.CloudEventsSpecVersion,
+		ID:          uuid.NewString(),
+		Source:      "fdbase://core/conversations",
+		Type:        extsdk.EventAgentRunFinished,
+		OrgID:       payload.OrgID,
+		SpaceID:     payload.SpaceID,
+		SubjectURI:  subjectURI,
+		Time:        time.Now().UTC(),
+		Data:        raw,
+	})
 }
 
 func shouldAutoSummarize(policyRaw json.RawMessage) bool {

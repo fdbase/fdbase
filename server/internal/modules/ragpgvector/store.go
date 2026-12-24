@@ -578,6 +578,31 @@ func (s *Store) DeleteByURIs(ctx context.Context, spaceID, provider string, uris
 	return distinctDeleted, nil
 }
 
+// DeleteByRelPathSubtree removes all chunks whose anchor_meta.rel_path matches relPathPrefix
+// or lies inside that folder subtree.
+func (s *Store) DeleteByRelPathSubtree(ctx context.Context, spaceID, provider, relPathPrefix string) (int, error) {
+	clean := strings.TrimPrefix(strings.TrimSuffix(strings.TrimSpace(relPathPrefix), "/"), "/")
+	if s == nil || s.pool == nil || clean == "" {
+		return 0, nil
+	}
+	prefixLike := escapeLikePrefix(clean) + "/%"
+	var distinctDeleted int
+	err := s.pool.QueryRow(ctx, `
+		WITH deleted AS (
+			DELETE FROM document_chunks
+			WHERE space_id = $1::uuid
+			  AND source_provider = $2
+			  AND (anchor_meta->>'rel_path' = $3 OR anchor_meta->>'rel_path' LIKE $4 ESCAPE '\')
+			RETURNING source_uri
+		)
+		SELECT COUNT(DISTINCT source_uri)::int FROM deleted
+	`, spaceID, provider, clean, prefixLike).Scan(&distinctDeleted)
+	if err != nil {
+		return 0, fmt.Errorf("ragpgvector: delete by rel_path subtree: %w", err)
+	}
+	return distinctDeleted, nil
+}
+
 // DeleteByURIPrefix deletes all chunks matching a LIKE prefix for (space_id, provider, optional kind).
 func (s *Store) DeleteByURIPrefix(ctx context.Context, spaceID, provider, sourceKind, uriPrefix string) error {
 	if s == nil || s.pool == nil {

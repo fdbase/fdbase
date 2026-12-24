@@ -1,6 +1,6 @@
 import { useCallback } from "react";
 
-import { ApiError, api } from "@/api";
+import { api } from "@/api";
 import { useI18n } from "@/lib/i18n";
 import { type ExtraOpsKey, formatOpsText } from "@/lib/locales/extra-ops";
 import type {
@@ -17,42 +17,7 @@ import type {
   WorkflowNodeRun,
   WorkflowRunItem,
 } from "@/types";
-
-async function requestOpsJSON<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    credentials: "include",
-    ...init,
-    headers: {
-      ...(init?.body ? { "Content-Type": "application/json" } : {}),
-      ...init?.headers,
-    },
-  });
-
-  if (!res.ok) {
-    const rawText = await res.text().catch(() => "");
-    let message = rawText.trim() || `HTTP ${res.status}`;
-    let detail: string | undefined;
-    try {
-      const parsed = JSON.parse(rawText) as {
-        detail?: string;
-        title?: string;
-        message?: string;
-        error?: string;
-        errors?: Array<{ message?: string }>;
-      };
-      detail = parsed.detail || parsed.errors?.[0]?.message || parsed.message || parsed.error;
-      message = detail || parsed.title || `HTTP ${res.status}`;
-    } catch {
-      // Keep raw text fallback
-    }
-    throw new ApiError(res.status, message, detail);
-  }
-
-  if (res.status === 204) return undefined as T;
-  const text = await res.text();
-  if (!text.trim()) return undefined as T;
-  return JSON.parse(text) as T;
-}
+import { ApiError, requestJSON } from "./http.ts";
 
 export interface BatchDecideApprovalsRequest {
   ids: string[];
@@ -264,7 +229,7 @@ export interface ClusterStatusSnapshot {
 export const apiOps = {
   // --- Approvals ---
   async cancelApproval(id: string): Promise<ApprovalItem> {
-    const raw = await requestOpsJSON<{
+    const raw = await requestJSON<{
       id?: string;
       status?: string;
       approval?: ApprovalItem;
@@ -279,7 +244,7 @@ export const apiOps = {
     input: BatchDecideApprovalsRequest,
   ): Promise<BatchDecideApprovalsResponse> {
     try {
-      const res = await requestOpsJSON<{
+      const res = await requestJSON<{
         decision?: string;
         succeeded?: number | string[];
         failed?: number | Array<{ id: string; error: string }>;
@@ -328,13 +293,13 @@ export const apiOps = {
   // --- Workflows & Holidays ---
   async updateWorkflow(id: string, input: UpdateWorkflowRequest): Promise<WorkflowItem> {
     try {
-      return await requestOpsJSON<WorkflowItem>(`/api/v1/workflows/${encodeURIComponent(id)}`, {
+      return await requestJSON<WorkflowItem>(`/api/v1/workflows/${encodeURIComponent(id)}`, {
         method: "PATCH",
         body: JSON.stringify(input),
       });
     } catch (err) {
       if (err instanceof ApiError && err.status === 405) {
-        return requestOpsJSON<WorkflowItem>(`/api/v1/workflows/${encodeURIComponent(id)}`, {
+        return requestJSON<WorkflowItem>(`/api/v1/workflows/${encodeURIComponent(id)}`, {
           method: "PUT",
           body: JSON.stringify(input),
         });
@@ -344,13 +309,13 @@ export const apiOps = {
   },
 
   deleteWorkflow(id: string): Promise<void> {
-    return requestOpsJSON<void>(`/api/v1/workflows/${encodeURIComponent(id)}`, {
+    return requestJSON<void>(`/api/v1/workflows/${encodeURIComponent(id)}`, {
       method: "DELETE",
     });
   },
 
   async getWorkflowRunDetail(runId: string): Promise<WorkflowRunDetail> {
-    const raw = await requestOpsJSON<
+    const raw = await requestJSON<
       WorkflowRunDetail & { run?: WorkflowRunDetail; node_runs?: WorkflowNodeRunDetail[] }
     >(`/api/v1/workflow-runs/${encodeURIComponent(runId)}`);
     const base = raw.run ?? raw;
@@ -368,7 +333,7 @@ export const apiOps = {
   },
 
   importHolidays(input: ImportHolidaysRequest): Promise<ImportHolidaysResponse> {
-    return requestOpsJSON<ImportHolidaysResponse>("/api/v1/holidays/import", {
+    return requestJSON<ImportHolidaysResponse>("/api/v1/holidays/import", {
       method: "POST",
       body: JSON.stringify(input),
     });
@@ -383,14 +348,14 @@ export const apiOps = {
     if (input.description !== undefined) body.description = input.description;
     if (content !== undefined) body.content = content;
     if (input.enabled !== undefined) body.enabled = input.enabled;
-    return requestOpsJSON<SkillItem>(`/api/v1/skills/${encodeURIComponent(id)}`, {
+    return requestJSON<SkillItem>(`/api/v1/skills/${encodeURIComponent(id)}`, {
       method: "PATCH",
       body: JSON.stringify(body),
     });
   },
 
   deleteSkill(id: string): Promise<void> {
-    return requestOpsJSON<void>(`/api/v1/skills/${encodeURIComponent(id)}`, {
+    return requestJSON<void>(`/api/v1/skills/${encodeURIComponent(id)}`, {
       method: "DELETE",
     });
   },
@@ -407,20 +372,20 @@ export const apiOps = {
     } else if (input.auth_token?.trim()) {
       body.auth_config = { token: input.auth_token.trim() };
     }
-    return requestOpsJSON<MCPServerItem>(`/api/v1/mcp-servers/${encodeURIComponent(id)}`, {
+    return requestJSON<MCPServerItem>(`/api/v1/mcp-servers/${encodeURIComponent(id)}`, {
       method: "PATCH",
       body: JSON.stringify(body),
     });
   },
 
   deleteMCPServer(id: string): Promise<void> {
-    return requestOpsJSON<void>(`/api/v1/mcp-servers/${encodeURIComponent(id)}`, {
+    return requestJSON<void>(`/api/v1/mcp-servers/${encodeURIComponent(id)}`, {
       method: "DELETE",
     });
   },
 
   async probeMCPServer(id: string): Promise<MCPProbeResult> {
-    const raw = await requestOpsJSON<{
+    const raw = await requestJSON<{
       ok?: boolean;
       reachable?: boolean;
       latency_ms?: number;
@@ -449,28 +414,26 @@ export const apiOps = {
 
   // --- Collab Dashboard Widgets ---
   async listDashboardWidgets(): Promise<DashboardWidgetItem[]> {
-    const res = await requestOpsJSON<{ items?: DashboardWidgetItem[] }>(
-      "/api/v1/dashboard/widgets",
-    );
+    const res = await requestJSON<{ items?: DashboardWidgetItem[] }>("/api/v1/dashboard/widgets");
     return Array.isArray(res?.items) ? res.items : [];
   },
 
   upsertDashboardWidget(input: UpsertDashboardWidgetRequest): Promise<DashboardWidgetItem> {
-    return requestOpsJSON<DashboardWidgetItem>("/api/v1/dashboard/widgets", {
+    return requestJSON<DashboardWidgetItem>("/api/v1/dashboard/widgets", {
       method: "POST",
       body: JSON.stringify(input),
     });
   },
 
   deleteDashboardWidget(id: string): Promise<void> {
-    return requestOpsJSON<void>(`/api/v1/dashboard/widgets/${encodeURIComponent(id)}`, {
+    return requestJSON<void>(`/api/v1/dashboard/widgets/${encodeURIComponent(id)}`, {
       method: "DELETE",
     });
   },
 
   // --- Team Users, Space Grants, PATs ---
   async listUsers(): Promise<OrgUserItem[]> {
-    const res = await requestOpsJSON<{ items?: OrgUserItem[] }>("/api/v1/users");
+    const res = await requestJSON<{ items?: OrgUserItem[] }>("/api/v1/users");
     return Array.isArray(res?.items) ? res.items : [];
   },
 
@@ -482,14 +445,14 @@ export const apiOps = {
     };
     if (input.display_name?.trim()) body.display_name = input.display_name.trim();
     if (input.email?.trim()) body.email = input.email.trim();
-    return requestOpsJSON<OrgUserItem>("/api/v1/users", {
+    return requestJSON<OrgUserItem>("/api/v1/users", {
       method: "POST",
       body: JSON.stringify(body),
     });
   },
 
   async disableUser(id: string): Promise<OrgUserItem> {
-    const res = await requestOpsJSON<{ disabled?: boolean; user?: OrgUserItem }>(
+    const res = await requestJSON<{ disabled?: boolean; user?: OrgUserItem }>(
       `/api/v1/users/${encodeURIComponent(id)}/disable`,
       { method: "POST" },
     );
@@ -497,7 +460,7 @@ export const apiOps = {
   },
 
   async enableUser(id: string): Promise<OrgUserItem> {
-    const res = await requestOpsJSON<{ ok?: boolean; enabled?: boolean; user?: OrgUserItem }>(
+    const res = await requestJSON<{ ok?: boolean; enabled?: boolean; user?: OrgUserItem }>(
       `/api/v1/users/${encodeURIComponent(id)}/enable`,
       { method: "POST" },
     );
@@ -508,7 +471,7 @@ export const apiOps = {
     id: string,
     input: AdminResetPasswordRequest = {},
   ): Promise<AdminResetPasswordResponse> {
-    return requestOpsJSON<AdminResetPasswordResponse>(
+    return requestJSON<AdminResetPasswordResponse>(
       `/api/v1/users/${encodeURIComponent(id)}/password`,
       {
         method: "POST",
@@ -518,7 +481,7 @@ export const apiOps = {
   },
 
   async listSessions(): Promise<AuthSessionItem[]> {
-    const res = await requestOpsJSON<
+    const res = await requestJSON<
       { items?: AuthSessionItem[]; sessions?: AuthSessionItem[] } | AuthSessionItem[]
     >("/api/v1/auth/sessions");
     if (Array.isArray(res)) return res;
@@ -526,13 +489,13 @@ export const apiOps = {
   },
 
   revokeSession(id: string): Promise<void> {
-    return requestOpsJSON<void>(`/api/v1/auth/sessions/${encodeURIComponent(id)}`, {
+    return requestJSON<void>(`/api/v1/auth/sessions/${encodeURIComponent(id)}`, {
       method: "DELETE",
     });
   },
 
   revokeOtherSessions(): Promise<{ ok?: boolean; revoked_sessions?: number; revoked?: number }> {
-    return requestOpsJSON<{ ok?: boolean; revoked_sessions?: number; revoked?: number }>(
+    return requestJSON<{ ok?: boolean; revoked_sessions?: number; revoked?: number }>(
       "/api/v1/auth/sessions/revoke-others",
       {
         method: "POST",
@@ -541,24 +504,21 @@ export const apiOps = {
   },
 
   async listSpaceGrants(spaceSlug: string): Promise<SpaceGrantItem[]> {
-    const res = await requestOpsJSON<{ items?: SpaceGrantItem[] }>(
+    const res = await requestJSON<{ items?: SpaceGrantItem[] }>(
       `/api/v1/spaces/${encodeURIComponent(spaceSlug)}/grants`,
     );
     return Array.isArray(res?.items) ? res.items : [];
   },
 
   upsertSpaceGrant(spaceSlug: string, input: UpsertSpaceGrantRequest): Promise<SpaceGrantItem> {
-    return requestOpsJSON<SpaceGrantItem>(
-      `/api/v1/spaces/${encodeURIComponent(spaceSlug)}/grants`,
-      {
-        method: "PUT",
-        body: JSON.stringify(input),
-      },
-    );
+    return requestJSON<SpaceGrantItem>(`/api/v1/spaces/${encodeURIComponent(spaceSlug)}/grants`, {
+      method: "PUT",
+      body: JSON.stringify(input),
+    });
   },
 
   async listAuthTokens(): Promise<PersonalAccessTokenItem[]> {
-    const res = await requestOpsJSON<{ items?: PersonalAccessTokenItem[] }>("/api/v1/auth/tokens");
+    const res = await requestJSON<{ items?: PersonalAccessTokenItem[] }>("/api/v1/auth/tokens");
     return Array.isArray(res?.items) ? res.items : [];
   },
 
@@ -567,21 +527,21 @@ export const apiOps = {
     expires_in_days?: number;
     scopes?: string[];
   }): Promise<CreatedPersonalAccessToken> {
-    return requestOpsJSON<CreatedPersonalAccessToken>("/api/v1/auth/tokens", {
+    return requestJSON<CreatedPersonalAccessToken>("/api/v1/auth/tokens", {
       method: "POST",
       body: JSON.stringify(input),
     });
   },
 
   deleteAuthToken(id: string): Promise<void> {
-    return requestOpsJSON<void>(`/api/v1/auth/tokens/${encodeURIComponent(id)}`, {
+    return requestJSON<void>(`/api/v1/auth/tokens/${encodeURIComponent(id)}`, {
       method: "DELETE",
     });
   },
 
   // --- Ops Jobs Queue & HA Cluster ---
   async listOpsJobs(): Promise<OpsJobsSnapshot> {
-    const res = await requestOpsJSON<Partial<OpsJobsSnapshot>>("/api/v1/ops/jobs");
+    const res = await requestJSON<Partial<OpsJobsSnapshot>>("/api/v1/ops/jobs");
     return {
       connected: Boolean(res.connected),
       worker_id: res.worker_id,
@@ -593,13 +553,13 @@ export const apiOps = {
   },
 
   retryOpsJob(id: string): Promise<OpsJobItem> {
-    return requestOpsJSON<{ job: OpsJobItem }>(`/api/v1/ops/jobs/${encodeURIComponent(id)}/retry`, {
+    return requestJSON<{ job: OpsJobItem }>(`/api/v1/ops/jobs/${encodeURIComponent(id)}/retry`, {
       method: "POST",
     }).then((res) => res.job);
   },
 
   async getClusterStatus(): Promise<ClusterStatusSnapshot> {
-    const res = await requestOpsJSON<Partial<ClusterStatusSnapshot>>("/api/v1/system/cluster");
+    const res = await requestJSON<Partial<ClusterStatusSnapshot>>("/api/v1/system/cluster");
     return {
       ha_enabled: Boolean(res.ha_enabled),
       node_id: res.node_id || "local",

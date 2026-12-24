@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -241,5 +242,62 @@ func TestFormulaEvaluateRecordComputedNameCollisionParity(t *testing.T) {
 	}
 	if comp2["verify_cur"] != "EUR-30" {
 		t.Fatalf("currency alias collision mismatch: got %v, want EUR-30", comp2["verify_cur"])
+	}
+}
+
+func TestFormula_ReplaceAndConcatOOMGuard(t *testing.T) {
+	eng := NewFormulaEngine(nil)
+
+	// 1. Nested REPLACE exponential amplification (8 * 16^5 = 8 MiB) must be rejected cleanly before allocation.
+	ampExpr := `REPLACE(REPLACE(REPLACE(REPLACE(REPLACE("aaaaaaaa", "a", "aaaaaaaaaaaaaaaa"), "a", "aaaaaaaaaaaaaaaa"), "a", "aaaaaaaaaaaaaaaa"), "a", "aaaaaaaaaaaaaaaa"), "a", "aaaaaaaaaaaaaaaa")`
+	if res, err := eng.Eval(ampExpr, nil); err == nil {
+		t.Fatalf("expected nested REPLACE amplification to fail, got len=%d", len(toStringVal(res)))
+	}
+	// Also test the expr VM fallback path directly.
+	prog, err := eng.Compile(ampExpr)
+	if err != nil {
+		t.Fatalf("Compile(ampExpr): %v", err)
+	}
+	if res, err := eng.runVMProgram(prog, emptyFormulaEnv); err == nil {
+		t.Fatalf("expected VM nested REPLACE amplification to fail, got len=%d", len(toStringVal(res)))
+	}
+
+	// 2. Empty-needle REPLACE amplification (inserts between every rune) must also be bounded.
+	emptyOldExpr := `REPLACE(seed, "", pad)`
+	env := map[string]any{
+		"seed": strings.Repeat("x", 1024),
+		"pad":  strings.Repeat("y", 100), // 1025 * 100 > 65536
+	}
+	if _, err := eng.Eval(emptyOldExpr, env); err == nil {
+		t.Fatalf("expected empty-needle REPLACE > 64 KiB to fail")
+	}
+
+	// 3. CONCAT exceeding MaxFormulaStringLen (64 KiB) must fail cleanly on both fast-path and VM.
+	concatExpr := `CONCAT(a, b, c)`
+	concatEnv := map[string]any{
+		"a": strings.Repeat("A", 30000),
+		"b": strings.Repeat("B", 30000),
+		"c": strings.Repeat("C", 10000), // 70,000 > 65,536
+	}
+	if _, err := eng.Eval(concatExpr, concatEnv); err == nil {
+		t.Fatalf("expected CONCAT > 64 KiB to fail on fast-path")
+	}
+	concatProg, err := eng.Compile(concatExpr)
+	if err != nil {
+		t.Fatalf("Compile(concatExpr): %v", err)
+	}
+	if _, err := eng.runVMProgram(concatProg, concatEnv); err == nil {
+		t.Fatalf("expected CONCAT > 64 KiB to fail on VM path")
+	}
+
+	// 4. Legitimate strings within 64 KiB still succeed.
+	okEnv := map[string]any{
+		"a": strings.Repeat("A", 1024),
+		"b": strings.Repeat("B", 1024),
+		"c": "ok",
+	}
+	got, err := eng.Eval(concatExpr, okEnv)
+	if err != nil || len(toStringVal(got)) != 2050 {
+		t.Fatalf("expected legitimate CONCAT within limit to succeed, got len=%d err=%v", len(toStringVal(got)), err)
 	}
 }

@@ -19,6 +19,7 @@ import (
 
 	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
+	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
 // --- Comprehensive Unit Tests (No DB required) ---
@@ -638,7 +639,7 @@ func TestPG17_TablesMigrateSpaceHooksAndFullCRUDLifecycle(t *testing.T) {
 	var evMu sync.Mutex
 	var gotEvents []drivers.Event
 	evCh := make(chan drivers.Event, 4)
-	sub, err := bus.Subscribe("table.record.upserted", func(_ context.Context, ev drivers.Event) {
+	sub, err := bus.Subscribe(extsdk.EventBaseRecordUpserted, func(_ context.Context, ev drivers.Event) {
 		evMu.Lock()
 		gotEvents = append(gotEvents, ev)
 		evMu.Unlock()
@@ -808,7 +809,7 @@ func TestPG17_TablesMigrateSpaceHooksAndFullCRUDLifecycle(t *testing.T) {
 	}
 	select {
 	case ev := <-evCh:
-		if ev.Type != "table.record.upserted" {
+		if ev.Type != extsdk.EventBaseRecordUpserted {
 			t.Fatalf("unexpected CloudEvent type: %s", ev.Type)
 		}
 	case <-time.After(2 * time.Second):

@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
 )
 
 const (
@@ -35,6 +37,7 @@ var _ WeComTransport = (*HTTPWeComTransport)(nil)
 type HTTPWeComTransport struct {
 	cfg        WeComConfig
 	httpClient *http.Client
+	netPolicy  netsec.Policy
 	nowFn      func() time.Time
 
 	tokenMu        sync.Mutex
@@ -47,12 +50,29 @@ func NewHTTPWeComTransport(cfg WeComConfig, client *http.Client) *HTTPWeComTrans
 	if strings.TrimSpace(cfg.APIBaseURL) == "" {
 		cfg.APIBaseURL = defaultWeComAPIBase
 	}
+	policy := netsec.Policy{DisableProxy: true}
 	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
+		client = netsec.NewSafeHTTPClient(policy, 15*time.Second)
+	} else {
+		policy = netsec.Policy{AllowLoopback: true, AllowPrivateLAN: true, DisableProxy: true}
 	}
 	return &HTTPWeComTransport{
 		cfg:        cfg,
 		httpClient: client,
+		netPolicy:  policy,
+		nowFn:      func() time.Time { return time.Now().UTC() },
+	}
+}
+
+func newHTTPWeComTransportWithPolicy(cfg WeComConfig, policy netsec.Policy) *HTTPWeComTransport {
+	if strings.TrimSpace(cfg.APIBaseURL) == "" {
+		cfg.APIBaseURL = defaultWeComAPIBase
+	}
+	policy.DisableProxy = true
+	return &HTTPWeComTransport{
+		cfg:        cfg,
+		httpClient: netsec.NewSafeHTTPClient(policy, 15*time.Second),
+		netPolicy:  policy,
 		nowFn:      func() time.Time { return time.Now().UTC() },
 	}
 }
@@ -99,6 +119,9 @@ func (t *HTTPWeComTransport) AccessToken(ctx context.Context) (string, error) {
 	q.Set("corpid", t.cfg.CorpID)
 	q.Set("corpsecret", t.cfg.Secret)
 	endpoint := t.apiURL("cgi-bin/gettoken") + "?" + q.Encode()
+	if _, err := t.netPolicy.ValidateURL(endpoint); err != nil {
+		return "", fmt.Errorf("wecom: unsafe api_base_url: %w", err)
+	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
@@ -190,6 +213,9 @@ func (t *HTTPWeComTransport) SendAppMessage(ctx context.Context, target, msgType
 			return "", err
 		}
 		endpoint := t.apiURL("cgi-bin/message/send") + "?access_token=" + url.QueryEscape(token)
+		if _, err := t.netPolicy.ValidateURL(endpoint); err != nil {
+			return "", fmt.Errorf("wecom: unsafe api_base_url: %w", err)
+		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawBody))
 		if err != nil {
 			return "", err
@@ -253,6 +279,9 @@ func (t *HTTPWeComTransport) UpdateTemplateCard(ctx context.Context, responseCod
 			return err
 		}
 		endpoint := t.apiURL("cgi-bin/message/update_template_card") + "?access_token=" + url.QueryEscape(token)
+		if _, err := t.netPolicy.ValidateURL(endpoint); err != nil {
+			return fmt.Errorf("wecom: unsafe api_base_url: %w", err)
+		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawBody))
 		if err != nil {
 			return err

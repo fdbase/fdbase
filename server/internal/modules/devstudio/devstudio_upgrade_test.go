@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
 )
 
 func TestPG17DevStudioSecuritySkillsMCPProbeHonestL3AndReap(t *testing.T) {
@@ -126,6 +128,34 @@ func TestPG17DevStudioSecuritySkillsMCPProbeHonestL3AndReap(t *testing.T) {
 	}))
 	defer mcpTS.Close()
 
+	// 5a. P0 SSRF Guard: default strictSvc blocks metadata, RFC1918, and loopback MCP probes/calls.
+	for _, blockedURL := range []string{
+		"http://169.254.169.254/latest/meta-data/",
+		"http://10.0.0.5:8080/mcp",
+		mcpTS.URL,
+	} {
+		ssrfSrv, regErr := strictSvc.RegisterMCPServer(ctx, RegisterMCPServerInput{
+			OrgID:       fx.orgID,
+			Slug:        "ssrf-mcp-" + uuid.NewString()[:6],
+			Name:        "SSRF MCP",
+			Transport:   MCPTransportStreamableHTTP,
+			EndpointURL: blockedURL,
+			Exposure:    MCPExposureDeferred,
+		})
+		if regErr != nil {
+			t.Fatalf("RegisterMCPServer(%s): %v", blockedURL, regErr)
+		}
+		if _, pErr := strictSvc.ProbeMCPServer(ctx, fx.orgID, ssrfSrv.ID); !errors.Is(pErr, netsec.ErrSSRFBlocked) {
+			t.Fatalf("strictSvc.ProbeMCPServer(%s) expected netsec.ErrSSRFBlocked, got %v", blockedURL, pErr)
+		}
+		if _, cErr := strictSvc.CallMCPTool(ctx, fx.orgID, ssrfSrv.ID, "ping", nil); !errors.Is(cErr, netsec.ErrSSRFBlocked) {
+			t.Fatalf("strictSvc.CallMCPTool(%s) expected netsec.ErrSSRFBlocked, got %v", blockedURL, cErr)
+		}
+		_ = strictSvc.DeleteMCPServer(ctx, fx.orgID, ssrfSrv.ID)
+	}
+
+	// Opt-in loopback policy for local httptest.Server MCP verification (metadata remains blocked).
+	strictSvc.SetMCPNetPolicy(netsec.Policy{AllowLoopback: true, DisableProxy: true})
 	srv, err := strictSvc.RegisterMCPServer(ctx, RegisterMCPServerInput{
 		OrgID:       fx.orgID,
 		Slug:        "erp-mcp-" + uuid.NewString()[:6],

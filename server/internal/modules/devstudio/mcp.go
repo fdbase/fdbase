@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/realchendahuang/fdbase/server/internal/platform/crypto"
+	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
 )
 
 // RegisterMCPServerInput defines parameters for registering an external MCP server.
@@ -463,10 +464,15 @@ func (s *Service) CallMCPTool(ctx context.Context, orgID, serverID, toolName str
 		return nil, fmt.Errorf("%w: live tool invocation only supports streamable_http transport (got %q)", ErrInvalidInput, srv.Transport)
 	}
 
+	policy := s.currentMCPNetPolicy()
+	if _, err := policy.ValidateURL(srv.EndpointURL); err != nil {
+		return nil, fmt.Errorf("mcp %s: %w", srv.Slug, err)
+	}
+
 	authHeaders := s.decryptMCPAuthHeaders(srv.ID, authEnc)
 	callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	client := &http.Client{Timeout: 15 * time.Second}
+	client := netsec.NewSafeHTTPClient(policy, 15*time.Second)
 
 	initPayload := map[string]any{
 		"jsonrpc": "2.0",
@@ -572,11 +578,16 @@ func (s *Service) ProbeMCPServer(ctx context.Context, orgID, serverID string) (*
 		return result, nil
 	}
 
+	policy := s.currentMCPNetPolicy()
+	if _, err := policy.ValidateURL(srv.EndpointURL); err != nil {
+		return nil, fmt.Errorf("mcp %s: %w", srv.Slug, err)
+	}
+
 	authHeaders := s.decryptMCPAuthHeaders(srv.ID, authEnc)
 
 	probeCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	client := &http.Client{Timeout: 8 * time.Second}
+	client := netsec.NewSafeHTTPClient(policy, 8*time.Second)
 
 	// 1. JSON-RPC initialize
 	initPayload := map[string]any{

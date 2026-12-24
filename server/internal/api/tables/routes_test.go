@@ -902,3 +902,128 @@ func TestTablesHTTP_AIExtractWithKBVFSAndSearch(t *testing.T) {
 		t.Fatalf("ai-extract with KBVFS+KBSearch failed: %d %s", resp.StatusCode, raw)
 	}
 }
+
+func TestTablesHTTP_ListTablesSpaceACL_Pagination_AndStructuredRawErrors(t *testing.T) {
+	h := &apitables.Handler{}
+	tk := testkernel.NewTestKernel(t, testkernel.WithExtraRegistrars(h))
+	ctx := context.Background()
+
+	if err := coretables.Migrate(ctx, tk.Pool); err != nil {
+		t.Fatalf("tables.Migrate: %v", err)
+	}
+
+	h.Auth = tk.Auth
+	h.Store = tk.Store
+	h.Tables = coretables.NewStore(tk.Pool)
+
+	spA := tk.CreateSpace(t, "acl-space-a", "ACL Space A")
+	spB := tk.CreateSpace(t, "acl-space-b", "ACL Space B")
+
+	alice := tk.CreateUser(t, "aclalice", "aclalice@test.local", "AlicePass!2026", "member")
+	outsider := tk.CreateUser(t, "acloutsider", "acloutsider@test.local", "OutsiderPass!2026", "member")
+	tk.GrantSpaceAccess(t, spA.Slug, alice.User.ID, "read")
+	// Alice intentionally has NO access to spB; outsider has NO access to spA or spB.
+
+	createTbl := func(spaceSlug, slug, name string) coretables.TableWithSchema {
+		t.Helper()
+		resp, raw := tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/spaces/"+spaceSlug+"/tables", map[string]any{
+			"slug":   slug,
+			"name":   name,
+			"fields": []map[string]any{{"field_key": "title", "name": "Title", "type": "text"}},
+		})
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("create table %s/%s failed: %d %s", spaceSlug, slug, resp.StatusCode, raw)
+		}
+		var out coretables.TableWithSchema
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatalf("decode created table: %v", err)
+		}
+		return out
+	}
+
+	tblA1 := createTbl(spA.Slug, "a-one", "Space A Table 1")
+	tblA2 := createTbl(spA.Slug, "a-two", "Space A Table 2")
+	tblB1 := createTbl(spB.Slug, "b-secret", "Space B Secret Table")
+
+	// 1. GET /api/v1/tables (without ?space=) as Alice MUST include Space A tables and MUST NOT leak Space B.
+	resp, raw := tk.AuthRequest(t, alice, http.MethodGet, "/api/v1/tables", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("alice list tables expected 200, got %d: %s", resp.StatusCode, raw)
+	}
+	var aliceList struct {
+		Items []coretables.Table `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &aliceList); err != nil {
+		t.Fatalf("decode alice list: %v", err)
+	}
+	seenIDs := make(map[string]bool, len(aliceList.Items))
+	for _, item := range aliceList.Items {
+		seenIDs[item.ID] = true
+		if item.SpaceID == spB.ID {
+			t.Fatalf("ACL BYPASS: alice saw table %q from unauthorized space B (%s)", item.Slug, spB.ID)
+		}
+	}
+	if !seenIDs[tblA1.Table.ID] || !seenIDs[tblA2.Table.ID] {
+		t.Fatalf("expected alice to see both Space A tables, got %+v", aliceList.Items)
+	}
+	if seenIDs[tblB1.Table.ID] {
+		t.Fatalf("ACL BYPASS: alice saw Space B table %s", tblB1.Table.ID)
+	}
+
+	// 2. GET /api/v1/tables as outsider MUST NOT leak either Space A or Space B tables.
+	resp, raw = tk.AuthRequest(t, outsider, http.MethodGet, "/api/v1/tables", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("outsider list tables expected 200, got %d: %s", resp.StatusCode, raw)
+	}
+	var outsiderList struct {
+		Items []coretables.Table `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &outsiderList); err != nil {
+		t.Fatalf("decode outsider list: %v", err)
+	}
+	for _, item := range outsiderList.Items {
+		if item.SpaceID == spA.ID || item.SpaceID == spB.ID {
+			t.Fatalf("ACL BYPASS: outsider saw unauthorized table %q in space %s", item.Slug, item.SpaceID)
+		}
+	}
+
+	// 3. GET /api/v1/tables as Owner sees tables across all org spaces + supports limit/offset pagination.
+	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodGet, "/api/v1/tables?limit=1&offset=1", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("owner paginated list expected 200, got %d: %s", resp.StatusCode, raw)
+	}
+	var ownerPage struct {
+		Items []coretables.Table `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &ownerPage); err != nil {
+		t.Fatalf("decode owner page: %v", err)
+	}
+	if len(ownerPage.Items) != 1 || ownerPage.Items[0].ID != tblA2.Table.ID {
+		t.Fatalf("expected pagination limit=1&offset=1 to return [%s], got %+v", tblA2.Table.ID, ownerPage.Items)
+	}
+
+	// 4. Raw streaming import endpoints must return structured JSON errors (not plain-text http.Error).
+	rawResp, rawBody := doRawRequest(t, tk, tk.Owner, http.MethodPost, "/api/v1/tables/"+tblA1.Table.ID+"/import/preview", "application/json", []byte(`{bad json`))
+	if rawResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("import preview bad json expected 400, got %d: %s", rawResp.StatusCode, rawBody)
+	}
+	if ct := rawResp.Header.Get("Content-Type"); !strings.Contains(ct, "application/json") {
+		t.Fatalf("import preview bad json expected application/json Content-Type, got %q (body=%s)", ct, rawBody)
+	}
+	var errPayload map[string]string
+	if err := json.Unmarshal(rawBody, &errPayload); err != nil || errPayload["error"] == "" || errPayload["code"] != "INVALID_INPUT" {
+		t.Fatalf("expected structured JSON error with code=INVALID_INPUT, got %s (err=%v)", rawBody, err)
+	}
+
+	rawResp, rawBody = doRawRequest(t, tk, tk.Owner, http.MethodPost, "/api/v1/tables/"+tblA1.Table.ID+"/import/commit", "application/json", []byte(`{bad json`))
+	if rawResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("import commit bad json expected 400, got %d: %s", rawResp.StatusCode, rawBody)
+	}
+	if ct := rawResp.Header.Get("Content-Type"); !strings.Contains(ct, "application/json") {
+		t.Fatalf("import commit bad json expected application/json Content-Type, got %q (body=%s)", ct, rawBody)
+	}
+	errPayload = map[string]string{}
+	if err := json.Unmarshal(rawBody, &errPayload); err != nil || errPayload["error"] == "" || errPayload["code"] != "INVALID_INPUT" {
+		t.Fatalf("expected structured JSON error with code=INVALID_INPUT on commit, got %s (err=%v)", rawBody, err)
+	}
+}

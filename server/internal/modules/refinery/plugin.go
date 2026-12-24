@@ -342,8 +342,9 @@ func (p *Plugin) bindEventSubscriptions(s *extruntime.Scope, svc *RefineryServic
 		})
 	}
 
-	// Subscribe on platform EventBus when supplied (with LIFO Unsubscribe).
-	if p.cfg.EventBus != nil {
+	// Subscribe on platform EventBus only when the Cordis EventBus is not already bridged to it
+	// (avoids duplicate delivery once the host unifies drivers.EventBus <-> Container.Events()).
+	if p.cfg.EventBus != nil && (s.Container() == nil || !s.Container().Events().IsBridgedTo(p.cfg.EventBus)) {
 		if sub, err := p.cfg.EventBus.Subscribe(extsdk.EventVFSFileDeleted, func(eCtx context.Context, ev drivers.Event) {
 			handleDeleted(eCtx, ev.Data)
 		}); err == nil && sub != nil {

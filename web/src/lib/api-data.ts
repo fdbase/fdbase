@@ -1,8 +1,8 @@
 import { useCallback } from "react";
 
-import { ApiError, type ApiRequestOptions } from "@/lib/http";
 import { useI18n } from "@/lib/i18n";
 import { type ExtraDataKey, translateExtraData } from "@/lib/locales/extra-data";
+import { type ApiRequestOptions, requestJSON, unwrapItems } from "./http.ts";
 import type {
   AssetSyncRun,
   BatchOperation,
@@ -31,65 +31,6 @@ import type {
   UpdateMeetingRequest,
   UpdateMeetingSegmentRequest,
 } from "@/types";
-
-function extractErrorMessage(
-  status: number,
-  rawText: string,
-): { message: string; detail?: string } {
-  const trimmed = rawText.trim();
-  if (!trimmed) return { message: `HTTP ${status}` };
-  try {
-    const parsed = JSON.parse(trimmed) as {
-      detail?: string;
-      title?: string;
-      message?: string;
-      error?: string;
-      errors?: Array<{ message?: string; location?: string }>;
-    };
-    const firstErr = parsed.errors?.[0]?.message;
-    const detail = parsed.detail || firstErr || parsed.message || parsed.error;
-    const message = detail || parsed.title || `HTTP ${status}`;
-    return { message, detail };
-  } catch {
-    return { message: trimmed };
-  }
-}
-
-async function requestDataJSON<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    credentials: "include",
-    ...init,
-    headers: {
-      ...(init?.body && typeof init.body === "string"
-        ? { "Content-Type": "application/json" }
-        : {}),
-      ...init?.headers,
-    },
-  });
-
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    const { message, detail } = extractErrorMessage(res.status, text);
-    throw new ApiError(res.status, message, detail);
-  }
-
-  if (res.status === 204) {
-    return undefined as T;
-  }
-
-  const text = await res.text();
-  if (!text.trim()) {
-    return undefined as T;
-  }
-  return JSON.parse(text) as T;
-}
-
-function unwrapItems<T>(payload: { items?: T[] | null } | T[] | null | undefined): T[] {
-  if (!payload) return [];
-  if (Array.isArray(payload)) return payload;
-  if (Array.isArray(payload.items)) return payload.items;
-  return [];
-}
 
 export interface FileVersionItem {
   id: string;
@@ -452,9 +393,10 @@ export const apiData = {
     options?: ApiRequestOptions,
   ): Promise<FileVersionItem[]> {
     const qs = new URLSearchParams({ path: relPath });
-    const res = await requestDataJSON<{ items?: FileVersionItem[] | null }>(
+    const res = await requestJSON<{ items?: FileVersionItem[] | null }>(
       `/api/v1/spaces/${encodeURIComponent(spaceSlug)}/files/versions?${qs.toString()}`,
-      options?.signal ? { signal: options.signal } : undefined,
+      undefined,
+      options,
     );
     return unwrapItems(res);
   },
@@ -463,9 +405,10 @@ export const apiData = {
     spaceSlug: string,
     options?: ApiRequestOptions,
   ): Promise<TrashedFileItem[]> {
-    const res = await requestDataJSON<{ items?: TrashedFileItem[] | null }>(
+    const res = await requestJSON<{ items?: TrashedFileItem[] | null }>(
       `/api/v1/spaces/${encodeURIComponent(spaceSlug)}/files/trash`,
-      options?.signal ? { signal: options.signal } : undefined,
+      undefined,
+      options,
     );
     return unwrapItems(res);
   },
@@ -478,7 +421,7 @@ export const apiData = {
     if (input.file_id) payload.file_id = input.file_id;
     if (input.path) payload.path = input.path;
     if (input.version_id) payload.version_id = input.version_id;
-    return requestDataJSON(`/api/v1/spaces/${encodeURIComponent(spaceSlug)}/files/restore`, {
+    return requestJSON(`/api/v1/spaces/${encodeURIComponent(spaceSlug)}/files/restore`, {
       method: "POST",
       body: JSON.stringify(payload),
     });
@@ -488,14 +431,14 @@ export const apiData = {
     spaceSlug: string,
     input: { from_path: string; to_path: string },
   ): Promise<{ from_path?: string; to_path?: string }> {
-    return requestDataJSON(`/api/v1/spaces/${encodeURIComponent(spaceSlug)}/files/move`, {
+    return requestJSON(`/api/v1/spaces/${encodeURIComponent(spaceSlug)}/files/move`, {
       method: "POST",
       body: JSON.stringify(input),
     });
   },
 
   reindexFile(spaceSlug: string, path: string): Promise<{ queued?: boolean; indexed?: boolean }> {
-    return requestDataJSON(`/api/v1/spaces/${encodeURIComponent(spaceSlug)}/files/reindex`, {
+    return requestJSON(`/api/v1/spaces/${encodeURIComponent(spaceSlug)}/files/reindex`, {
       method: "POST",
       body: JSON.stringify({ path }),
     });
@@ -503,7 +446,7 @@ export const apiData = {
 
   // --- GitKB & CloudAssets Extended ---
   async listGitSyncRuns(repoId: string): Promise<GitSyncRun[]> {
-    const res = await requestDataJSON<{ items?: GitSyncRun[] | null } | GitSyncRun[]>(
+    const res = await requestJSON<{ items?: GitSyncRun[] | null } | GitSyncRun[]>(
       `/api/v1/git-repos/${encodeURIComponent(repoId)}/sync-runs`,
     );
     return unwrapItems(res);
@@ -512,19 +455,19 @@ export const apiData = {
   readGitBlob(repoId: string, path: string, ref?: string): Promise<GitFileBlob> {
     const qs = new URLSearchParams({ path });
     if (ref?.trim()) qs.set("ref", ref.trim());
-    return requestDataJSON<GitFileBlob>(
+    return requestJSON<GitFileBlob>(
       `/api/v1/git-repos/${encodeURIComponent(repoId)}/blob?${qs.toString()}`,
     );
   },
 
   deleteAssetStore(storeId: string): Promise<void> {
-    return requestDataJSON<void>(`/api/v1/asset-stores/${encodeURIComponent(storeId)}`, {
+    return requestJSON<void>(`/api/v1/asset-stores/${encodeURIComponent(storeId)}`, {
       method: "DELETE",
     });
   },
 
   async listAssetSyncRuns(storeId: string): Promise<AssetSyncRun[]> {
-    const res = await requestDataJSON<{ items?: AssetSyncRun[] | null } | AssetSyncRun[]>(
+    const res = await requestJSON<{ items?: AssetSyncRun[] | null } | AssetSyncRun[]>(
       `/api/v1/asset-stores/${encodeURIComponent(storeId)}/sync-runs`,
     );
     return unwrapItems(res);
@@ -535,7 +478,7 @@ export const apiData = {
     fileId: string,
     resolution: AssetConflictResolution,
   ): Promise<Record<string, unknown>> {
-    return requestDataJSON(
+    return requestJSON(
       `/api/v1/spaces/${encodeURIComponent(spaceSlug)}/asset-conflicts/${encodeURIComponent(fileId)}/resolve`,
       {
         method: "POST",
@@ -546,14 +489,14 @@ export const apiData = {
 
   // --- Tables Extended ---
   updateTable(tableId: string, patch: TableUpdateInput): Promise<TableSummary> {
-    return requestDataJSON<TableSummary>(`/api/v1/tables/${encodeURIComponent(tableId)}`, {
+    return requestJSON<TableSummary>(`/api/v1/tables/${encodeURIComponent(tableId)}`, {
       method: "PATCH",
       body: JSON.stringify(patch),
     });
   },
 
   deleteTable(tableId: string): Promise<void> {
-    return requestDataJSON<void>(`/api/v1/tables/${encodeURIComponent(tableId)}`, {
+    return requestJSON<void>(`/api/v1/tables/${encodeURIComponent(tableId)}`, {
       method: "DELETE",
     });
   },
@@ -562,7 +505,7 @@ export const apiData = {
     tableId: string,
     input: { name: string; kind: TableViewKindExtended; config?: Record<string, unknown> },
   ): Promise<TableView> {
-    return requestDataJSON<TableView>(`/api/v1/tables/${encodeURIComponent(tableId)}/views`, {
+    return requestJSON<TableView>(`/api/v1/tables/${encodeURIComponent(tableId)}/views`, {
       method: "POST",
       body: JSON.stringify(input),
     });
@@ -573,7 +516,7 @@ export const apiData = {
     viewId: string,
     patch: TableViewUpdateInput,
   ): Promise<TableView> {
-    return requestDataJSON<TableView>(
+    return requestJSON<TableView>(
       `/api/v1/tables/${encodeURIComponent(tableId)}/views/${encodeURIComponent(viewId)}`,
       {
         method: "PATCH",
@@ -583,7 +526,7 @@ export const apiData = {
   },
 
   deleteTableView(tableId: string, viewId: string): Promise<{ deleted?: string }> {
-    return requestDataJSON<{ deleted?: string }>(
+    return requestJSON<{ deleted?: string }>(
       `/api/v1/tables/${encodeURIComponent(tableId)}/views/${encodeURIComponent(viewId)}`,
       { method: "DELETE" },
     );
@@ -594,9 +537,10 @@ export const apiData = {
     fieldId: string,
     options?: ApiRequestOptions,
   ): Promise<TableFieldImpact> {
-    return requestDataJSON<TableFieldImpact>(
+    return requestJSON<TableFieldImpact>(
       `/api/v1/tables/${encodeURIComponent(tableId)}/fields/${encodeURIComponent(fieldId)}/impact`,
-      options?.signal ? { signal: options.signal } : undefined,
+      undefined,
+      options,
     );
   },
 
@@ -605,7 +549,7 @@ export const apiData = {
     fieldId: string,
     input: TableFieldUpdateInput,
   ): Promise<TableField> {
-    return requestDataJSON<TableField>(
+    return requestJSON<TableField>(
       `/api/v1/tables/${encodeURIComponent(tableId)}/fields/${encodeURIComponent(fieldId)}`,
       {
         method: "PATCH",
@@ -615,7 +559,7 @@ export const apiData = {
   },
 
   async reorderTableFields(tableId: string, fieldIds: string[]): Promise<TableField[]> {
-    const res = await requestDataJSON<{ items?: TableField[] | null } | TableField[]>(
+    const res = await requestJSON<{ items?: TableField[] | null } | TableField[]>(
       `/api/v1/tables/${encodeURIComponent(tableId)}/fields/reorder`,
       {
         method: "POST",
@@ -630,13 +574,13 @@ export const apiData = {
     input: { expression: string; field_key?: string; sample_limit?: number },
     options?: ApiRequestOptions,
   ): Promise<TableFormulaPreviewResponse> {
-    return requestDataJSON<TableFormulaPreviewResponse>(
+    return requestJSON<TableFormulaPreviewResponse>(
       `/api/v1/tables/${encodeURIComponent(tableId)}/fields/preview-formula`,
       {
         method: "POST",
         body: JSON.stringify(input),
-        ...(options?.signal ? { signal: options.signal } : {}),
       },
+      options,
     );
   },
 
@@ -646,7 +590,7 @@ export const apiData = {
     force = false,
   ): Promise<{ deleted?: boolean }> {
     const qs = force ? "?force=true" : "";
-    return requestDataJSON<{ deleted?: boolean }>(
+    return requestJSON<{ deleted?: boolean }>(
       `/api/v1/tables/${encodeURIComponent(tableId)}/fields/${encodeURIComponent(fieldId)}${qs}`,
       { method: "DELETE" },
     );
@@ -657,7 +601,7 @@ export const apiData = {
     fieldId: string,
     enable: boolean,
   ): Promise<{ field_id: string; indexed: boolean; index_name?: string }> {
-    return requestDataJSON(
+    return requestJSON(
       `/api/v1/tables/${encodeURIComponent(tableId)}/fields/${encodeURIComponent(fieldId)}/index`,
       {
         method: "POST",
@@ -671,13 +615,13 @@ export const apiData = {
     input: TableQueryAdvancedInput = {},
     options?: ApiRequestOptions,
   ): Promise<TableQueryResponse & { next_cursor?: string }> {
-    return requestDataJSON<TableQueryResponse & { next_cursor?: string }>(
+    return requestJSON<TableQueryResponse & { next_cursor?: string }>(
       `/api/v1/tables/${encodeURIComponent(tableId)}/records/query`,
       {
         method: "POST",
         body: JSON.stringify(input),
-        ...(options?.signal ? { signal: options.signal } : {}),
       },
+      options,
     );
   },
 
@@ -685,7 +629,7 @@ export const apiData = {
     tableId: string,
     input: TableBulkRecordsInput,
   ): Promise<TableBulkRecordsResponse> {
-    return requestDataJSON<TableBulkRecordsResponse>(
+    return requestJSON<TableBulkRecordsResponse>(
       `/api/v1/tables/${encodeURIComponent(tableId)}/records/bulk`,
       {
         method: "POST",
@@ -695,20 +639,20 @@ export const apiData = {
   },
 
   duplicateTableRecord(tableId: string, recordId: string): Promise<TableRecord> {
-    return requestDataJSON<TableRecord>(
+    return requestJSON<TableRecord>(
       `/api/v1/tables/${encodeURIComponent(tableId)}/records/${encodeURIComponent(recordId)}/duplicate`,
       { method: "POST" },
     );
   },
 
   getTableRecord(tableId: string, recordId: string): Promise<TableRecord> {
-    return requestDataJSON<TableRecord>(
+    return requestJSON<TableRecord>(
       `/api/v1/tables/${encodeURIComponent(tableId)}/records/${encodeURIComponent(recordId)}`,
     );
   },
 
   deleteTableRecord(tableId: string, recordId: string): Promise<void> {
-    return requestDataJSON<void>(
+    return requestJSON<void>(
       `/api/v1/tables/${encodeURIComponent(tableId)}/records/${encodeURIComponent(recordId)}`,
       { method: "DELETE" },
     );
@@ -722,7 +666,7 @@ export const apiData = {
     if (options?.recordId) qs.set("record_id", options.recordId);
     if (options?.limit) qs.set("limit", String(options.limit));
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
-    const res = await requestDataJSON<{ items?: TableRevisionItem[] | null } | TableRevisionItem[]>(
+    const res = await requestJSON<{ items?: TableRevisionItem[] | null } | TableRevisionItem[]>(
       `/api/v1/tables/${encodeURIComponent(tableId)}/revisions${suffix}`,
       options?.signal ? { signal: options.signal } : undefined,
     );
@@ -734,7 +678,7 @@ export const apiData = {
   },
 
   importTableCsv(tableId: string, csv: string): Promise<TableCsvImportResponse> {
-    return requestDataJSON<TableCsvImportResponse>(
+    return requestJSON<TableCsvImportResponse>(
       `/api/v1/tables/${encodeURIComponent(tableId)}/import/csv`,
       {
         method: "POST",
@@ -749,7 +693,7 @@ export const apiData = {
   ): Promise<TableImportPreviewResponse> {
     const url = `/api/v1/tables/${encodeURIComponent(tableId)}/import/preview`;
     if (input instanceof FormData) {
-      return requestDataJSON<TableImportPreviewResponse>(url, {
+      return requestJSON<TableImportPreviewResponse>(url, {
         method: "POST",
         body: input,
       });
@@ -758,12 +702,12 @@ export const apiData = {
       const form = new FormData();
       form.append("file", input.file);
       if (input.sheet_name) form.append("sheet_name", input.sheet_name);
-      return requestDataJSON<TableImportPreviewResponse>(url, {
+      return requestJSON<TableImportPreviewResponse>(url, {
         method: "POST",
         body: form,
       });
     }
-    return requestDataJSON<TableImportPreviewResponse>(url, {
+    return requestJSON<TableImportPreviewResponse>(url, {
       method: "POST",
       body: JSON.stringify({
         csv: input.csv ?? "",
@@ -778,7 +722,7 @@ export const apiData = {
   ): Promise<TableImportCommitResponse> {
     const url = `/api/v1/tables/${encodeURIComponent(tableId)}/import/commit`;
     if (payload instanceof FormData) {
-      return requestDataJSON<TableImportCommitResponse>(url, {
+      return requestJSON<TableImportCommitResponse>(url, {
         method: "POST",
         body: payload,
       });
@@ -797,19 +741,19 @@ export const apiData = {
       if (payload.stage_only !== undefined) {
         form.append("stage_only", String(payload.stage_only));
       }
-      return requestDataJSON<TableImportCommitResponse>(url, {
+      return requestJSON<TableImportCommitResponse>(url, {
         method: "POST",
         body: form,
       });
     }
-    return requestDataJSON<TableImportCommitResponse>(url, {
+    return requestJSON<TableImportCommitResponse>(url, {
       method: "POST",
       body: JSON.stringify(payload),
     });
   },
 
   aiExtractToTable(tableId: string, input: TableAiExtractInput): Promise<TableAiExtractResponse> {
-    return requestDataJSON<TableAiExtractResponse>(
+    return requestJSON<TableAiExtractResponse>(
       `/api/v1/tables/${encodeURIComponent(tableId)}/ai-extract`,
       {
         method: "POST",
@@ -826,9 +770,10 @@ export const apiData = {
   ): Promise<TableLinkCandidatesResponse> {
     const qs = new URLSearchParams({ field_id: fieldId });
     if (q?.trim()) qs.set("q", q.trim());
-    return requestDataJSON<TableLinkCandidatesResponse>(
+    return requestJSON<TableLinkCandidatesResponse>(
       `/api/v1/tables/${encodeURIComponent(tableId)}/link-candidates?${qs.toString()}`,
-      options?.signal ? { signal: options.signal } : undefined,
+      undefined,
+      options,
     );
   },
 
@@ -839,7 +784,7 @@ export const apiData = {
     const qs = new URLSearchParams({ group_by: params.group_by });
     if (params.metric) qs.set("metric", params.metric);
     if (params.metric_field) qs.set("metric_field", params.metric_field);
-    return requestDataJSON<TableAggregateResponse>(
+    return requestJSON<TableAggregateResponse>(
       `/api/v1/tables/${encodeURIComponent(tableId)}/aggregate?${qs.toString()}`,
     );
   },
@@ -849,13 +794,13 @@ export const apiData = {
     input: TableAggregateAdvancedInput,
     options?: ApiRequestOptions,
   ): Promise<TableAggregateAdvancedResponse> {
-    return requestDataJSON<TableAggregateAdvancedResponse>(
+    return requestJSON<TableAggregateAdvancedResponse>(
       `/api/v1/tables/${encodeURIComponent(tableId)}/aggregate`,
       {
         method: "POST",
         body: JSON.stringify(input),
-        ...(options?.signal ? { signal: options.signal } : {}),
       },
+      options,
     );
   },
 
@@ -863,17 +808,14 @@ export const apiData = {
     tableId: string,
     options?: ApiRequestOptions,
   ): Promise<BatchProposeResponse[]> {
-    const res = await requestDataJSON<
+    const res = await requestJSON<
       { items?: BatchProposeResponse[] | null } | BatchProposeResponse[]
-    >(
-      `/api/v1/tables/${encodeURIComponent(tableId)}/batches`,
-      options?.signal ? { signal: options.signal } : undefined,
-    );
+    >(`/api/v1/tables/${encodeURIComponent(tableId)}/batches`, undefined, options);
     return unwrapItems(res);
   },
 
   discardTableBatch(tableId: string, batchId: string): Promise<{ deleted?: string }> {
-    return requestDataJSON<{ deleted?: string }>(
+    return requestJSON<{ deleted?: string }>(
       `/api/v1/tables/${encodeURIComponent(tableId)}/batches/${encodeURIComponent(batchId)}`,
       { method: "DELETE" },
     );
@@ -881,13 +823,13 @@ export const apiData = {
 
   // --- Projects Extended ---
   deleteProject(projectId: string): Promise<void> {
-    return requestDataJSON<void>(`/api/v1/projects/${encodeURIComponent(projectId)}`, {
+    return requestJSON<void>(`/api/v1/projects/${encodeURIComponent(projectId)}`, {
       method: "DELETE",
     });
   },
 
   async listProjectMembers(projectId: string): Promise<ProjectMemberItem[]> {
-    const res = await requestDataJSON<{ items?: ProjectMemberItem[] | null }>(
+    const res = await requestJSON<{ items?: ProjectMemberItem[] | null }>(
       `/api/v1/projects/${encodeURIComponent(projectId)}/members`,
     );
     return unwrapItems(res);
@@ -897,7 +839,7 @@ export const apiData = {
     projectId: string,
     input: { user_id: string; role: string },
   ): Promise<ProjectMemberItem> {
-    return requestDataJSON<ProjectMemberItem>(
+    return requestJSON<ProjectMemberItem>(
       `/api/v1/projects/${encodeURIComponent(projectId)}/members`,
       {
         method: "POST",
@@ -907,14 +849,14 @@ export const apiData = {
   },
 
   removeProjectMember(projectId: string, userId: string): Promise<void> {
-    return requestDataJSON<void>(
+    return requestJSON<void>(
       `/api/v1/projects/${encodeURIComponent(projectId)}/members/${encodeURIComponent(userId)}`,
       { method: "DELETE" },
     );
   },
 
   async listOrgUsers(): Promise<OrgUserSummary[]> {
-    const res = await requestDataJSON<{ items?: OrgUserSummary[] | null }>("/api/v1/users");
+    const res = await requestJSON<{ items?: OrgUserSummary[] | null }>("/api/v1/users");
     return unwrapItems(res);
   },
 
@@ -928,51 +870,48 @@ export const apiData = {
   },
 
   getMeetingASRStatus(): Promise<MeetingASRStatus> {
-    return requestDataJSON<MeetingASRStatus>("/api/v1/meetings/asr/status");
+    return requestJSON<MeetingASRStatus>("/api/v1/meetings/asr/status");
   },
 
   updateMeeting(id: string, patch: UpdateMeetingRequest): Promise<MeetingItem> {
-    return requestDataJSON<MeetingItem>(`/api/v1/meetings/${encodeURIComponent(id)}`, {
+    return requestJSON<MeetingItem>(`/api/v1/meetings/${encodeURIComponent(id)}`, {
       method: "PATCH",
       body: JSON.stringify(patch),
     });
   },
 
   deleteMeeting(id: string): Promise<{ deleted: string }> {
-    return requestDataJSON<{ deleted: string }>(`/api/v1/meetings/${encodeURIComponent(id)}`, {
+    return requestJSON<{ deleted: string }>(`/api/v1/meetings/${encodeURIComponent(id)}`, {
       method: "DELETE",
     });
   },
 
   uploadMeetingAudio(id: string, formData: FormData): Promise<MeetingItem> {
-    return requestDataJSON<MeetingItem>(`/api/v1/meetings/${encodeURIComponent(id)}/audio`, {
+    return requestJSON<MeetingItem>(`/api/v1/meetings/${encodeURIComponent(id)}/audio`, {
       method: "POST",
       body: formData,
     });
   },
 
   retryMeetingTranscribe(id: string, opts?: RetryMeetingTranscribeRequest): Promise<MeetingItem> {
-    return requestDataJSON<MeetingItem>(`/api/v1/meetings/${encodeURIComponent(id)}/transcribe`, {
+    return requestJSON<MeetingItem>(`/api/v1/meetings/${encodeURIComponent(id)}/transcribe`, {
       method: "POST",
       body: JSON.stringify(opts ?? {}),
     });
   },
 
   async getMeetingSpeakers(id: string): Promise<MeetingSpeakerStat[]> {
-    const res = await requestDataJSON<
-      { items?: MeetingSpeakerStat[] | null } | MeetingSpeakerStat[]
-    >(`/api/v1/meetings/${encodeURIComponent(id)}/speakers`);
+    const res = await requestJSON<{ items?: MeetingSpeakerStat[] | null } | MeetingSpeakerStat[]>(
+      `/api/v1/meetings/${encodeURIComponent(id)}/speakers`,
+    );
     return unwrapItems(res);
   },
 
   renameMeetingSpeaker(id: string, input: RenameMeetingSpeakerRequest): Promise<MeetingItem> {
-    return requestDataJSON<MeetingItem>(
-      `/api/v1/meetings/${encodeURIComponent(id)}/speakers/rename`,
-      {
-        method: "POST",
-        body: JSON.stringify(input),
-      },
-    );
+    return requestJSON<MeetingItem>(`/api/v1/meetings/${encodeURIComponent(id)}/speakers/rename`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
   },
 
   updateMeetingSegment(
@@ -980,7 +919,7 @@ export const apiData = {
     segId: string,
     input: UpdateMeetingSegmentRequest,
   ): Promise<MeetingItem> {
-    return requestDataJSON<MeetingItem>(
+    return requestJSON<MeetingItem>(
       `/api/v1/meetings/${encodeURIComponent(id)}/segments/${encodeURIComponent(segId)}`,
       {
         method: "PATCH",
@@ -990,14 +929,14 @@ export const apiData = {
   },
 
   enhanceMeeting(id: string, opts?: EnhanceMeetingOptions): Promise<MeetingItem> {
-    return requestDataJSON<MeetingItem>(`/api/v1/meetings/${encodeURIComponent(id)}/enhance`, {
+    return requestJSON<MeetingItem>(`/api/v1/meetings/${encodeURIComponent(id)}/enhance`, {
       method: "POST",
       body: JSON.stringify(opts ?? {}),
     });
   },
 
   async listMeetingAttachments(id: string): Promise<MeetingAttachment[]> {
-    const res = await requestDataJSON<{ items?: MeetingAttachment[] | null } | MeetingAttachment[]>(
+    const res = await requestJSON<{ items?: MeetingAttachment[] | null } | MeetingAttachment[]>(
       `/api/v1/meetings/${encodeURIComponent(id)}/attachments`,
     );
     return unwrapItems(res);
@@ -1007,7 +946,7 @@ export const apiData = {
     id: string,
     formData: FormData,
   ): Promise<{ attachment: MeetingAttachment; meeting?: MeetingItem }> {
-    return requestDataJSON<{ attachment: MeetingAttachment; meeting?: MeetingItem }>(
+    return requestJSON<{ attachment: MeetingAttachment; meeting?: MeetingItem }>(
       `/api/v1/meetings/${encodeURIComponent(id)}/attachments`,
       {
         method: "POST",
@@ -1017,7 +956,7 @@ export const apiData = {
   },
 
   deleteMeetingAttachment(id: string, attId: string): Promise<{ deleted: string }> {
-    return requestDataJSON<{ deleted: string }>(
+    return requestJSON<{ deleted: string }>(
       `/api/v1/meetings/${encodeURIComponent(id)}/attachments/${encodeURIComponent(attId)}`,
       { method: "DELETE" },
     );
@@ -1027,7 +966,7 @@ export const apiData = {
     recipe_id: string;
     meeting_ids: string[];
   }): Promise<MeetingRecipeRunResult> {
-    return requestDataJSON<MeetingRecipeRunResult>("/api/v1/meetings/recipes/run", {
+    return requestJSON<MeetingRecipeRunResult>("/api/v1/meetings/recipes/run", {
       method: "POST",
       body: JSON.stringify(input),
     });
@@ -1037,7 +976,7 @@ export const apiData = {
     meetingId: string,
     input: CreateMeetingActionItemRequest,
   ): Promise<MeetingItem> {
-    return requestDataJSON<MeetingItem>(
+    return requestJSON<MeetingItem>(
       `/api/v1/meetings/${encodeURIComponent(meetingId)}/action-items`,
       {
         method: "POST",
@@ -1057,7 +996,7 @@ export const apiData = {
       priority?: string;
     },
   ): Promise<MeetingItem> {
-    return requestDataJSON<MeetingItem>(
+    return requestJSON<MeetingItem>(
       `/api/v1/meetings/${encodeURIComponent(meetingId)}/action-items/${encodeURIComponent(itemId)}`,
       {
         method: "PATCH",
@@ -1067,7 +1006,7 @@ export const apiData = {
   },
 
   deleteMeetingActionItem(meetingId: string, itemId: string): Promise<MeetingItem> {
-    return requestDataJSON<MeetingItem>(
+    return requestJSON<MeetingItem>(
       `/api/v1/meetings/${encodeURIComponent(meetingId)}/action-items/${encodeURIComponent(itemId)}`,
       { method: "DELETE" },
     );
@@ -1078,7 +1017,7 @@ export const apiData = {
     itemId: string,
     input: PushMeetingActionItemRequest,
   ): Promise<PushMeetingActionItemResponse> {
-    return requestDataJSON<PushMeetingActionItemResponse>(
+    return requestJSON<PushMeetingActionItemResponse>(
       `/api/v1/meetings/${encodeURIComponent(meetingId)}/action-items/${encodeURIComponent(itemId)}/push`,
       {
         method: "POST",
@@ -1089,21 +1028,21 @@ export const apiData = {
 
   // --- Collab Extended ---
   deleteBacklink(spaceSlug: string, backlinkId: string): Promise<{ deleted?: boolean }> {
-    return requestDataJSON<{ deleted?: boolean }>(
+    return requestJSON<{ deleted?: boolean }>(
       `/api/v1/spaces/${encodeURIComponent(spaceSlug)}/backlinks/${encodeURIComponent(backlinkId)}`,
       { method: "DELETE" },
     );
   },
 
   updateComment(commentId: string, body: string): Promise<CommentItem> {
-    return requestDataJSON<CommentItem>(`/api/v1/comments/${encodeURIComponent(commentId)}`, {
+    return requestJSON<CommentItem>(`/api/v1/comments/${encodeURIComponent(commentId)}`, {
       method: "PATCH",
       body: JSON.stringify({ body }),
     });
   },
 
   deleteComment(commentId: string): Promise<void> {
-    return requestDataJSON<void>(`/api/v1/comments/${encodeURIComponent(commentId)}`, {
+    return requestJSON<void>(`/api/v1/comments/${encodeURIComponent(commentId)}`, {
       method: "DELETE",
     });
   },

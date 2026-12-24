@@ -25,6 +25,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/compose/providers"
 	"github.com/realchendahuang/fdbase/server/internal/compose/toolproviders"
 	"github.com/realchendahuang/fdbase/server/internal/compose/workflowexec"
+	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
 	"github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
 	"github.com/realchendahuang/fdbase/server/internal/modules/cloudassets"
@@ -274,11 +275,17 @@ func sliceMeetings() BuiltinSlice {
 		Apply: func(ctx context.Context, s *extruntime.Scope, st *BuiltinBootstrapState) error {
 			kbVFS := resolveService(st, CapKBVFS)
 			var meetingOpts []meetings.ServiceOption
+			var gwClient *gateway.Client
+			if st.AIDeps != nil && st.AIDeps.GatewayClient != nil {
+				gwClient = st.AIDeps.GatewayClient
+			} else if st.GWStore != nil {
+				gwClient = gateway.NewClient(st.GWStore, gateway.WithClientAllowPrivateLAN(st.Cfg.GatewayAllowPrivateLAN))
+			}
+			if gwClient != nil {
+				meetingOpts = append(meetingOpts, meetings.WithEnhancer(meetingswire.BuildLLMEnhancer(gwClient)))
+			}
 			if st.GWStore != nil {
-				meetingOpts = append(meetingOpts,
-					meetings.WithEnhancer(meetingswire.BuildLLMEnhancer(st.GWStore)),
-					meetings.WithASRResolver(meetingswire.BuildASRResolver(st.GWStore)),
-				)
+				meetingOpts = append(meetingOpts, meetings.WithASRResolver(meetingswire.BuildASRResolver(st.GWStore)))
 			}
 			if kbVFS != nil {
 				meetingOpts = append(meetingOpts, meetings.WithAudioDeleter(meetingswire.BuildAudioDeleter(kbVFS)))

@@ -55,6 +55,7 @@ type ChatRequest struct {
 	Tools          []ChatToolDef
 	MaxTokens      int
 	Temperature    *float64
+	JSONMode       bool
 	Source         string
 	Stream         bool
 }
@@ -585,6 +586,9 @@ func (c *Client) doOpenAIChat(
 	if req.Temperature != nil {
 		payload["temperature"] = *req.Temperature
 	}
+	if req.JSONMode {
+		payload["response_format"] = map[string]string{"type": "json_object"}
+	}
 	if len(req.Tools) > 0 {
 		tools := make([]any, 0, len(req.Tools))
 		for _, t := range req.Tools {
@@ -913,6 +917,9 @@ func (c *Client) doAnthropicChat(
 	}
 	if req.Temperature != nil {
 		payload["temperature"] = *req.Temperature
+	}
+	if req.JSONMode {
+		payload["response_format"] = map[string]string{"type": "json_object"}
 	}
 	if len(req.Tools) > 0 {
 		tools := make([]map[string]any, 0, len(req.Tools))
@@ -1349,6 +1356,11 @@ func normalizeResolvedModelName(resolved *ResolvedModel, requested string) strin
 	}
 	if !isGenericAlias(model) {
 		return model
+	}
+	if resolved.Provider.Capabilities != nil {
+		if sm, ok := resolved.Provider.Capabilities["default_model"].(string); ok && strings.TrimSpace(sm) != "" {
+			return strings.TrimSpace(sm)
+		}
 	}
 	if preset, ok := LookupPreset(resolved.Provider.ProviderPreset); ok && len(preset.SampleModels) > 0 {
 		return preset.SampleModels[0]

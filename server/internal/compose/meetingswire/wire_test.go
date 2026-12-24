@@ -3,14 +3,17 @@ package meetingswire
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
+	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
 	"github.com/realchendahuang/fdbase/server/internal/testkernel"
 )
 
@@ -236,7 +239,8 @@ func TestBuildLLMEnhancer_MockGatewaySuccessAndFallbacksPG17(t *testing.T) {
 	}))
 	defer mockLLM.Close()
 
-	enhancer := BuildLLMEnhancer(tk.GatewayStore)
+	gwClient := gateway.NewClient(tk.GatewayStore, gateway.WithClientAllowPrivateLAN(true))
+	enhancer := BuildLLMEnhancer(gwClient)
 
 	// Unconfigured org -> clean (nil, nil) fallback.
 	if out, err := enhancer.Enhance(ctx, meetings.EnhanceRequest{
@@ -307,5 +311,135 @@ func TestClipUTF8Runes(t *testing.T) {
 	got := clipUTF8Runes("你好世界测试文本", 4)
 	if !strings.HasPrefix(got, "你好世界") || !strings.Contains(got, "[truncated]") {
 		t.Fatalf("unexpected clipped UTF-8 string: %q", got)
+	}
+}
+
+func TestBuildLLMEnhancer_EnforcesGatewayGovernanceSSRFAndMeteringPG17(t *testing.T) {
+	tk := testkernel.NewTestKernel(t)
+	ctx := context.Background()
+
+	var upstreamHits atomic.Int32
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]any{"content": `{"enhanced_md":"## Governed Notes","overview":"Met governance"}`}},
+			},
+			"usage": map[string]any{
+				"prompt_tokens":     120,
+				"completion_tokens": 45,
+			},
+		})
+	}))
+	defer mockLLM.Close()
+
+	// 1. Space local_only policy MUST block cloud (is_local=false) provider before hitting upstream.
+	spLocal := tk.CreateSpace(t, "local-meetings-sec", "Local Meetings Sec")
+	if _, err := tk.Pool.Exec(ctx, `UPDATE spaces SET model_policy = 'local_only' WHERE id = $1::uuid`, spLocal.ID); err != nil {
+		t.Fatalf("set space local_only: %v", err)
+	}
+
+	cloudProv, err := tk.GatewayStore.CreateProvider(ctx, gateway.CreateProviderInput{
+		OrgID:    tk.Org.ID,
+		Slug:     "cloud-openai",
+		Name:     "Cloud OpenAI",
+		Protocol: "openai",
+		BaseURL:  "https://api.openai.com/v1",
+		APIKey:   "sk-cloud-secret",
+		IsLocal:  boolPtr(false),
+		Enabled:  boolPtr(true),
+	})
+	if err != nil {
+		t.Fatalf("CreateProvider cloud: %v", err)
+	}
+	if _, err := tk.GatewayStore.UpsertAlias(ctx, gateway.UpsertAliasInput{
+		OrgID:         tk.Org.ID,
+		Alias:         "default",
+		ProviderID:    cloudProv.ID,
+		UpstreamModel: "gpt-4o-mini",
+	}); err != nil {
+		t.Fatalf("UpsertAlias default: %v", err)
+	}
+
+	strictClient := gateway.NewClient(tk.GatewayStore)
+	enhancer := BuildLLMEnhancer(strictClient)
+
+	_, err = enhancer.Enhance(ctx, meetings.EnhanceRequest{
+		Meeting: meetings.Meeting{
+			OrgID:        tk.Org.ID,
+			SpaceID:      spLocal.ID,
+			Title:        "Confidential Board Sync",
+			TranscriptMD: "Confidential transcript.",
+		},
+	})
+	if !errors.Is(err, gateway.ErrLocalOnlyViolation) {
+		t.Fatalf("expected gateway.ErrLocalOnlyViolation for cloud provider in local_only space, got %v", err)
+	}
+
+	// 2. SSRF guard: cloud (is_local=false) provider pointing to loopback/metadata MUST be blocked by netsec.
+	if _, err := tk.Pool.Exec(ctx, `UPDATE model_providers SET base_url = $1 WHERE id = $2::uuid`, mockLLM.URL+"/v1", cloudProv.ID); err != nil {
+		t.Fatalf("tamper provider base_url to loopback: %v", err)
+	}
+	spNormal := tk.CreateSpace(t, "normal-meetings-sec", "Normal Meetings Sec")
+	_, err = enhancer.Enhance(ctx, meetings.EnhanceRequest{
+		Meeting: meetings.Meeting{
+			OrgID:        tk.Org.ID,
+			SpaceID:      spNormal.ID,
+			Title:        "SSRF Attempt",
+			TranscriptMD: "Should never reach loopback.",
+		},
+	})
+	if !errors.Is(err, netsec.ErrSSRFBlocked) && !errors.Is(err, gateway.ErrSSRFBlocked) {
+		t.Fatalf("expected SSRF block for non-local provider pointing to loopback, got %v", err)
+	}
+	if hits := upstreamHits.Load(); hits != 0 {
+		t.Fatalf("SSRF bypass: loopback server received %d hits", hits)
+	}
+
+	// 3. Governed local provider succeeds AND writes metering record into llm_usage_logs.
+	localProv, err := tk.GatewayStore.CreateProvider(ctx, gateway.CreateProviderInput{
+		OrgID:    tk.Org.ID,
+		Slug:     "local-ollama-meet",
+		Name:     "Local Ollama",
+		Protocol: "openai",
+		BaseURL:  mockLLM.URL + "/v1",
+		IsLocal:  boolPtr(true),
+		Enabled:  boolPtr(true),
+	})
+	if err != nil {
+		t.Fatalf("CreateProvider local: %v", err)
+	}
+	if _, err := tk.GatewayStore.UpsertAlias(ctx, gateway.UpsertAliasInput{
+		OrgID:         tk.Org.ID,
+		Alias:         "default",
+		ProviderID:    localProv.ID,
+		UpstreamModel: "qwen2.5:14b",
+	}); err != nil {
+		t.Fatalf("UpsertAlias local default: %v", err)
+	}
+
+	out, err := enhancer.Enhance(ctx, meetings.EnhanceRequest{
+		Meeting: meetings.Meeting{
+			OrgID:        tk.Org.ID,
+			SpaceID:      spLocal.ID,
+			CreatedBy:    tk.Owner.User.ID,
+			Title:        "Local Governed Sync",
+			TranscriptMD: "Local transcript.",
+		},
+	})
+	if err != nil || out == nil || !strings.Contains(out.EnhancedMD, "Governed Notes") {
+		t.Fatalf("expected governed local enhancement to succeed, got out=%+v err=%v", out, err)
+	}
+
+	var usageCount int
+	if err := tk.Pool.QueryRow(ctx, `
+		SELECT COUNT(*) FROM llm_usage_logs
+		WHERE org_id = $1::uuid AND space_id = $2::uuid AND source = 'meetings_enhance'
+	`, tk.Org.ID, spLocal.ID).Scan(&usageCount); err != nil {
+		t.Fatalf("query llm_usage_logs: %v", err)
+	}
+	if usageCount != 1 {
+		t.Fatalf("expected 1 metered llm_usage_logs row with source='meetings_enhance', got %d", usageCount)
 	}
 }

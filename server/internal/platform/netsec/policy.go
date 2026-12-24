@@ -60,6 +60,8 @@ var (
 	prefixIPv4Reserved    = netip.MustParsePrefix("240.0.0.0/4")
 	prefixNAT64WellKnown  = netip.MustParsePrefix("64:ff9b::/96")
 	prefixNAT64Local      = netip.MustParsePrefix("64:ff9b:1::/48")
+	prefixIPv6SixToFour   = netip.MustParsePrefix("2002::/16")
+	prefixIPv6Teredo      = netip.MustParsePrefix("2001::/32")
 	prefixIPv6SiteLocal   = netip.MustParsePrefix("fec0::/10")
 	prefixIPv6Compat      = netip.MustParsePrefix("::/96")
 	prefixIPv4IETFProto   = netip.MustParsePrefix("192.0.0.0/24")
@@ -482,6 +484,10 @@ func permanentBlockReason(addr netip.Addr) string {
 		return "ipv6 nat64 well-known range 64:ff9b::/96 is permanently blocked"
 	case prefixNAT64Local.Contains(addr):
 		return "ipv6 nat64 local-use range 64:ff9b:1::/48 is permanently blocked"
+	case prefixIPv6SixToFour.Contains(addr):
+		return "ipv6 6to4 tunneling range 2002::/16 is permanently blocked"
+	case prefixIPv6Teredo.Contains(addr):
+		return "ipv6 teredo tunneling range 2001::/32 is permanently blocked"
 	case prefixIPv6SiteLocal.Contains(addr):
 		return "deprecated ipv6 site-local range fec0::/10 is permanently blocked"
 	case !addr.IsLoopback() && prefixIPv6Compat.Contains(addr):

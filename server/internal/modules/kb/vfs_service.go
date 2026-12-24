@@ -31,6 +31,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/platform/memory"
+	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
 const (
@@ -1198,7 +1199,7 @@ func (s *VFSService) SoftDeleteFile(ctx context.Context, spaceSlug, relPath stri
 		}
 	}
 
-	s.publishFileEvent(ctx, "vfs.file.deleted", space, sf, actorID)
+	s.publishFileEvent(ctx, extsdk.EventVFSFileDeleted, space, sf, actorID)
 	return sf, nil
 }
 
@@ -2094,6 +2095,9 @@ func (s *VFSService) publishFileEvent(ctx context.Context, evtType string, space
 		"space_id":   space.ID,
 		"space_slug": space.Slug,
 		"rel_path":   sf.RelPath,
+		"path":       sf.RelPath,
+		"filename":   path.Base(sf.RelPath),
+		"kind":       "file",
 		"size_bytes": sf.SizeBytes,
 		"mime_type":  sf.MimeType,
 		"sha256":     sf.SHA256,
@@ -2104,12 +2108,15 @@ func (s *VFSService) publishFileEvent(ctx context.Context, evtType string, space
 		return
 	}
 	_ = s.eventBus.Publish(ctx, drivers.Event{
-		Type:       evtType,
-		Source:     "/core/kb/vfs",
-		OrgID:      space.OrgID,
-		SpaceID:    space.ID,
-		SubjectURI: BuildFileSourceURI(space.Slug, sf.ID),
-		Data:       data,
+		SpecVersion: drivers.CloudEventsSpecVersion,
+		ID:          uuid.NewString(),
+		Type:        evtType,
+		Source:      "/core/kb/vfs",
+		OrgID:       space.OrgID,
+		SpaceID:     space.ID,
+		SubjectURI:  BuildFileSourceURI(space.Slug, sf.ID),
+		Time:        time.Now().UTC(),
+		Data:        data,
 	})
 }
 

@@ -22,7 +22,8 @@ import {
 import type { GitTreeEntry, KBQuota, KBTreeEntry } from "@/lib/api-kb";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
-import { useShellCapabilities } from "@/shell/plugin-registry";
+import { useShellCapabilities, useVisibleShellSlots } from "@/shell/plugin-registry";
+import type { SpaceFileBadgePayload } from "@/shell/slot-helpers";
 import type { AssetStoreItem, GitRepository } from "@/types";
 import { type FlattenedTreeRow, type TreeSortBy, flattenVisibleTree } from "./kb-tree-utils";
 import {
@@ -98,7 +99,7 @@ export interface SpacesTreeProps {
 }
 
 export function SpacesTree({
-  spaceSlug: _spaceSlug,
+  spaceSlug,
   childrenByParent,
   loadingDirs,
   expandedPaths,
@@ -145,6 +146,7 @@ export function SpacesTree({
   const { toneLocale } = useI18n();
   const isZh = toneLocale === "zh";
   const { refineryEnabled, isExtensionEnabled } = useShellCapabilities();
+  const fileBadgeSlots = useVisibleShellSlots<SpaceFileBadgePayload>("space.fileBadge");
   const gitEnabled = isExtensionEnabled("mod-git-kb", ["ext-git-kb", "ext-git", "git-kb", "gitkb"]);
   const cloudEnabled = isExtensionEnabled("mod-cloud-assets", [
     "ext-cloud-assets",
@@ -678,6 +680,8 @@ export function SpacesTree({
                     return (
                       <SpacesTreeRow
                         key={row.rowKey}
+                        spaceSlug={spaceSlug}
+                        fileBadgeSlots={fileBadgeSlots}
                         row={row}
                         globalIdx={globalIdx}
                         rowHeight={ROW_HEIGHT}

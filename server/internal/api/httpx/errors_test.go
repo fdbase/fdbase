@@ -541,3 +541,70 @@ func TestNewCodedError_RFC9457ProblemWithExplicitAndFallbackCode(t *testing.T) {
 		t.Errorf("expected WriteHumaOrPlainErr code=DATABASE_REQUIRED, got %q", rawResp["code"])
 	}
 }
+
+func TestServer5xxErrorSanitization_NeverLeaksInternalSQLOrPaths(t *testing.T) {
+	secretSQL := `pq: relation "internal_secret_ledger" does not exist at /srv/fdbase/internal/store.go:42 (SQLSTATE 42P01)`
+
+	// 1. MapErr logs internal detail via slog and returns sanitized ProblemError detail.
+	logs := captureSlogJSON(t, func() {
+		mapped := httpx.MapErr(errors.New(secretSQL))
+		raw, err := json.Marshal(mapped)
+		if err != nil {
+			t.Fatalf("marshal MapErr(500): %v", err)
+		}
+		body := string(raw)
+		if strings.Contains(body, "internal_secret_ledger") || strings.Contains(body, "SQLSTATE") || strings.Contains(body, "/srv/fdbase") {
+			t.Fatalf("MapErr(500) leaked internal details to client: %s", body)
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			t.Fatalf("unmarshal MapErr(500): %v", err)
+		}
+		if payload["status"] != float64(http.StatusInternalServerError) || payload["code"] != "INTERNAL_ERROR" {
+			t.Fatalf("unexpected MapErr(500) payload: %+v", payload)
+		}
+		if payload["detail"] != "internal server error" {
+			t.Fatalf("expected sanitized detail 'internal server error', got %v", payload["detail"])
+		}
+	})
+	if !strings.Contains(logs, "internal_secret_ledger") || !strings.Contains(logs, "SQLSTATE 42P01") {
+		t.Fatalf("expected MapErr(500) to log internal SQL error via slog, got:\n%s", logs)
+	}
+
+	// 2. WriteRawErr under middleware.RequestID + ServerErrorLogger logs raw SQL + request_id internally,
+	//    and returns sanitized error + request_id to client without leaking raw SQL.
+	r := chi.NewRouter()
+	r.Use(middleware.RequestID)
+	r.Use(httpx.ServerErrorLogger())
+	r.Get("/boom", func(w http.ResponseWriter, _ *http.Request) {
+		httpx.WriteRawErr(w, errors.New(secretSQL))
+	})
+
+	var clientBody string
+	reqLogs := captureSlogJSON(t, func() {
+		req := httptest.NewRequest(http.MethodGet, "/boom", nil)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("expected 500, got %d", rec.Code)
+		}
+		clientBody = rec.Body.String()
+	})
+
+	if strings.Contains(clientBody, "internal_secret_ledger") || strings.Contains(clientBody, "SQLSTATE") || strings.Contains(clientBody, "/srv/fdbase") {
+		t.Fatalf("WriteRawErr leaked internal error detail to HTTP client: %s", clientBody)
+	}
+	var respMap map[string]string
+	if err := json.Unmarshal([]byte(clientBody), &respMap); err != nil {
+		t.Fatalf("decode WriteRawErr response: %v", err)
+	}
+	if respMap["code"] != "INTERNAL_ERROR" || respMap["request_id"] == "" {
+		t.Fatalf("expected code=INTERNAL_ERROR and non-empty request_id, got %+v", respMap)
+	}
+	if !strings.HasPrefix(respMap["error"], "internal server error (request_id: ") {
+		t.Fatalf("expected sanitized error with request_id, got %q", respMap["error"])
+	}
+	if !strings.Contains(reqLogs, "internal_secret_ledger") || !strings.Contains(reqLogs, respMap["request_id"]) {
+		t.Fatalf("expected slog to contain original SQL error and matching request_id %q, got:\n%s", respMap["request_id"], reqLogs)
+	}
+}
