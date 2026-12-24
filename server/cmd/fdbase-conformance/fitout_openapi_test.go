@@ -705,3 +705,29 @@ func BenchmarkRunManifestBytesSuite(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkValidateOpenAPISpecBytes_RealDocs(b *testing.B) {
+	specPath := filepath.Join("..", "..", "..", "docs", "openapi.json")
+	raw, err := os.ReadFile(specPath)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := validateOpenAPISpecBytes(raw, HostProfileFlagship); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkScanBytesForSecrets_Benign(b *testing.B) {
+	data := []byte(strings.Repeat("name: trade-quote-starter\nfield_key: fld_total_usd\ndescription: Export quote automation\n\n", 40))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if hits := scanBytesForSecrets("config.yaml", data); len(hits) != 0 {
+			b.Fatalf("unexpected secret hits: %+v", hits)
+		}
+	}
+}

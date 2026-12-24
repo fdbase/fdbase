@@ -199,9 +199,7 @@ func BuildUIManifest(ctx context.Context, opts UIManifestOptions) UIManifestPayl
 				}
 			}
 			if len(extensions) > 1 {
-				sort.Slice(extensions, func(i, j int) bool {
-					return extensions[i].Slug < extensions[j].Slug
-				})
+				sortManifestExtensions(extensions)
 			}
 		} else {
 			extensions = make([]UIManifestExtension, 0)
@@ -240,9 +238,14 @@ func BuildUIManifest(ctx context.Context, opts UIManifestOptions) UIManifestPayl
 		for _, e := range extBySlug {
 			extensions = append(extensions, e)
 		}
-		sort.Slice(extensions, func(i, j int) bool {
-			return extensions[i].Slug < extensions[j].Slug
-		})
+		if len(extensions) > 1 {
+			sortManifestExtensions(extensions)
+		}
+	}
+
+	normAllowedOrigins := ResolveAllowedEntryOrigins(opts.AllowedEntryOrigins)
+	if len(normAllowedOrigins) > 1 {
+		sort.Strings(normAllowedOrigins)
 	}
 
 	var slots []UIManifestSlotContribution
@@ -253,7 +256,13 @@ func BuildUIManifest(ctx context.Context, opts UIManifestOptions) UIManifestPayl
 			version = rtManifest.Version
 		}
 		totalCap := 0
-		slotKeys := make([]string, 0, len(rtManifest.Slots))
+		var slotKeysBuf [16]string
+		var slotKeys []string
+		if len(rtManifest.Slots) <= len(slotKeysBuf) {
+			slotKeys = slotKeysBuf[:0]
+		} else {
+			slotKeys = make([]string, 0, len(rtManifest.Slots))
+		}
 		for k, list := range rtManifest.Slots {
 			if _, ok := resolveManifestSlotName(k, opts.StrictSlots); !ok {
 				// Fail-closed: drop unknown slot groups completely.
@@ -262,7 +271,19 @@ func BuildUIManifest(ctx context.Context, opts UIManifestOptions) UIManifestPayl
 			slotKeys = append(slotKeys, k)
 			totalCap += len(list)
 		}
-		sort.Strings(slotKeys)
+		if len(slotKeys) <= 16 {
+			for i := 1; i < len(slotKeys); i++ {
+				cur := slotKeys[i]
+				j := i - 1
+				for j >= 0 && slotKeys[j] > cur {
+					slotKeys[j+1] = slotKeys[j]
+					j--
+				}
+				slotKeys[j+1] = cur
+			}
+		} else {
+			sort.Strings(slotKeys)
+		}
 		slots = make([]UIManifestSlotContribution, 0, totalCap)
 		for _, k := range slotKeys {
 			for _, c := range rtManifest.Slots[k] {
@@ -272,7 +293,7 @@ func BuildUIManifest(ctx context.Context, opts UIManifestOptions) UIManifestPayl
 				}
 				entryURL := ""
 				if c.Entry != "" && strings.TrimSpace(c.Entry) != "" {
-					safeEntry, entryOK := ValidateUIEntryURL(c.Entry, opts.AllowedEntryOrigins...)
+					safeEntry, entryOK := ValidateUIEntryURL(c.Entry, normAllowedOrigins...)
 					if !entryOK {
 						// Drop unsafe entry_url slots completely so untrusted schemes/origins never reach the Web Shell.
 						continue
@@ -321,10 +342,6 @@ func BuildUIManifest(ctx context.Context, opts UIManifestOptions) UIManifestPayl
 		slots = make([]UIManifestSlotContribution, 0)
 	}
 
-	normAllowedOrigins := ResolveAllowedEntryOrigins(opts.AllowedEntryOrigins)
-	if len(normAllowedOrigins) > 1 {
-		sort.Strings(normAllowedOrigins)
-	}
 	etag := computeUIManifestETag(version, profile, hasPGVector, refineryActive, ragActive, opts.Container != nil, normAllowedOrigins, extensions, slots)
 
 	return UIManifestPayload{
@@ -431,6 +448,24 @@ func computeUIManifestETag(
 	return string(out[:])
 }
 
+func sortManifestExtensions(extensions []UIManifestExtension) {
+	if len(extensions) <= 16 {
+		for i := 1; i < len(extensions); i++ {
+			cur := extensions[i]
+			j := i - 1
+			for j >= 0 && extensions[j].Slug > cur.Slug {
+				extensions[j+1] = extensions[j]
+				j--
+			}
+			extensions[j+1] = cur
+		}
+		return
+	}
+	sort.Slice(extensions, func(i, j int) bool {
+		return extensions[i].Slug < extensions[j].Slug
+	})
+}
+
 func writeETagString(buf *bytes.Buffer, s string) {
 	var lenBuf [4]byte
 	binary.LittleEndian.PutUint32(lenBuf[:], uint32(len(s)))
@@ -458,6 +493,14 @@ func writeETagAnyDeterministic(buf *bytes.Buffer, v any) {
 		buf.WriteByte('I')
 		var b [24]byte
 		buf.Write(strconv.AppendInt(b[:0], int64(x), 10))
+	case int64:
+		buf.WriteByte('I')
+		var b [24]byte
+		buf.Write(strconv.AppendInt(b[:0], x, 10))
+	case uint64:
+		buf.WriteByte('U')
+		var b [24]byte
+		buf.Write(strconv.AppendUint(b[:0], x, 10))
 	case float64:
 		buf.WriteByte('F')
 		var b [32]byte
@@ -476,8 +519,8 @@ func writeETagAnyDeterministic(buf *bytes.Buffer, v any) {
 		buf.WriteByte(']')
 	case map[string]any:
 		buf.WriteByte('{')
-		if len(x) <= 8 {
-			var keysBuf [8]string
+		if len(x) <= 16 {
+			var keysBuf [16]string
 			keys := keysBuf[:0]
 			for k := range x {
 				keys = append(keys, k)

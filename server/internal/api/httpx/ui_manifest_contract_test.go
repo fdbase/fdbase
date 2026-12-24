@@ -3,12 +3,20 @@ package httpx
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/realchendahuang/fdbase/server/internal/core/auth"
+	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
+	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
+	"github.com/realchendahuang/fdbase/server/internal/storage"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
@@ -238,6 +246,14 @@ func TestUIManifestContract_ETagDeterminismAndL2EntryURLSecurity(t *testing.T) {
 					"k7":          []any{"x", 42},
 					"k8":          map[string]any{"nested": "val"},
 					"k9":          struct{ X int }{X: 7},
+					"k10":         int64(99),
+					"k11":         uint64(100),
+					"k12":         "v12",
+					"k13":         "v13",
+					"k14":         "v14",
+					"k15":         "v15",
+					"k16":         "v16",
+					"k17":         "v17",
 				},
 			},
 		},
@@ -555,5 +571,235 @@ func BenchmarkValidateToneIRDocument(b *testing.B) {
 		if err := ValidateToneIRDocument(doc); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+func TestUIManifestContract_AllowedOriginsEnv_SortAndAuthOptional(t *testing.T) {
+	// 1. ResolveAllowedEntryOrigins: configured list vs env var vs empty.
+	gotCfg := ResolveAllowedEntryOrigins([]string{"https://B.EXAMPLE:443/x", "http://bad.example", "https://a.example:8443"})
+	if len(gotCfg) != 2 || gotCfg[0] != "https://b.example" || gotCfg[1] != "https://a.example:8443" {
+		t.Fatalf("unexpected ResolveAllowedEntryOrigins(configured): %v", gotCfg)
+	}
+	t.Setenv("FDBASE_ALLOWED_UI_ENTRY_ORIGINS", "https://env2.example:443, http://bad, https://env1.example:8443")
+	gotEnv := ResolveAllowedEntryOrigins(nil)
+	if len(gotEnv) != 2 || gotEnv[0] != "https://env2.example" || gotEnv[1] != "https://env1.example:8443" {
+		t.Fatalf("unexpected ResolveAllowedEntryOrigins(env): %v", gotEnv)
+	}
+
+	// 2. BuildUIManifest with env allowed origins, >16 plugins (sortManifestExtensions >16 branch),
+	// ExtRegistry + Container, zh-CN fallback title, and root Tone IR payload.
+	ctx := context.Background()
+	c := extruntime.NewContainer()
+	defer func() { _ = c.Shutdown(ctx) }()
+	for i := 18; i >= 1; i-- {
+		slug := fmt.Sprintf("ext-p-%02d", i)
+		var slots []extsdk.UISlotContribution
+		if i == 1 {
+			slots = []extsdk.UISlotContribution{
+				{
+					ID:    "env-origin-slot",
+					Slot:  extsdk.UISlotViewRoute,
+					Title: map[string]string{"zh-CN": "中文标题"},
+					Entry: "https://env1.example:8443/app/index.html",
+					Props: map[string]any{"root": map[string]any{"type": "AppPage"}},
+				},
+			}
+		}
+		if err := c.Register(&fakeUnsafeUIPlugin{slug: slug, slots: slots}); err != nil {
+			t.Fatalf("register %s: %v", slug, err)
+		}
+		if err := c.ActivatePlugin(ctx, slug); err != nil {
+			t.Fatalf("activate %s: %v", slug, err)
+		}
+	}
+	reg := registry.New()
+	man := BuildUIManifest(ctx, UIManifestOptions{
+		Profile:     "enterprise",
+		Container:   c,
+		ExtRegistry: reg,
+		Principal:   extsdk.Principal{Role: extsdk.RoleOwner, Scopes: []string{"*"}},
+	})
+	if len(man.Extensions) != 18 {
+		t.Fatalf("expected 18 sorted extensions, got %d", len(man.Extensions))
+	}
+	if len(man.Slots) != 1 || man.Slots[0].Title != "中文标题" || man.Slots[0].EntryURL != "https://env1.example:8443/app/index.html" {
+		t.Fatalf("expected env-allowed HTTPS slot with zh-CN fallback title, got %+v", man.Slots)
+	}
+	if len(man.AllowedEntryOrigins) != 2 || man.AllowedEntryOrigins[0] != "https://env1.example:8443" {
+		t.Fatalf("expected sorted AllowedEntryOrigins, got %v", man.AllowedEntryOrigins)
+	}
+	// Exercise disabled extension branch in computeUIManifestETag & hasToneIRPayload(nil)
+	if hasToneIRPayload(nil) {
+		t.Fatal("hasToneIRPayload(nil) must be false")
+	}
+	etagDisabled := computeUIManifestETag(1, "core", false, false, false, false, nil, []UIManifestExtension{{Slug: "a", Enabled: false}}, nil)
+	if etagDisabled == "" {
+		t.Fatal("expected non-empty ETag for disabled extension")
+	}
+
+	// 3. AuthenticateOptional: nil request, context principal, nil authSvc, non-nil authSvc with Bearer/Cookie/none.
+	if _, ok := AuthenticateOptional(nil, nil); ok {
+		t.Fatal("AuthenticateOptional(nil, nil) must return false")
+	}
+	reqNoAuth := httptest.NewRequest(http.MethodGet, "/api/v1/extensions/ui-manifest", nil)
+	if _, ok := AuthenticateOptional(reqNoAuth, nil); ok {
+		t.Fatal("AuthenticateOptional without authSvc must return false")
+	}
+	ctxWithP := auth.WithPrincipal(ctx, auth.Principal{User: auth.User{ID: "u-ctx", Role: auth.RoleOwner}})
+	if p, ok := AuthenticateOptional(reqNoAuth.WithContext(ctxWithP), nil); !ok || p.User.ID != "u-ctx" {
+		t.Fatalf("expected principal from context, got (%+v, %v)", p, ok)
+	}
+	authSvc := auth.NewService(nil, nil)
+	reqBearer := httptest.NewRequest(http.MethodGet, "/api/v1/extensions/ui-manifest", nil)
+	reqBearer.Header.Set("Authorization", "Bearer invalid-token")
+	reqBearer.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "invalid-session"})
+	if _, ok := AuthenticateOptional(reqBearer, authSvc); ok {
+		t.Fatal("expected invalid bearer/cookie to return false")
+	}
+
+	// 4. HTTPX error mapping, middleware recorder, and space/auth helper contracts used alongside ui-manifest.
+	for _, st := range []int{
+		http.StatusUnauthorized,
+		http.StatusForbidden,
+		http.StatusNotFound,
+		http.StatusConflict,
+		http.StatusRequestEntityTooLarge,
+		http.StatusTooManyRequests,
+		http.StatusBadRequest,
+		http.StatusUnprocessableEntity,
+		http.StatusBadGateway,
+		http.StatusGatewayTimeout,
+		http.StatusServiceUnavailable,
+		http.StatusInsufficientStorage,
+		http.StatusTeapot,
+	} {
+		if code := mapStatusToErrCode(st); code == "" {
+			t.Errorf("mapStatusToErrCode(%d) returned empty", st)
+		}
+	}
+	if mapped := MapErr((&gateway.GatewayError{Code: "RATE_LIMIT", Message: "slow down"}).WithStatus(http.StatusTooManyRequests)); mapped == nil {
+		t.Fatal("expected MapErr(GatewayError) non-nil")
+	}
+	rec := httptest.NewRecorder()
+	sew := &serverErrorResponseWriter{ResponseWriter: rec}
+	sew.WriteHeader(http.StatusInternalServerError)
+	_, _ = sew.Write([]byte(strings.Repeat("x", maxCapturedServerErrorBodyBytes+32)))
+	if msg := sew.resolvedErrorMessage(); msg == "" {
+		t.Fatal("expected non-empty resolvedErrorMessage from captured 500 body")
+	}
+	sewEmpty := &serverErrorResponseWriter{ResponseWriter: httptest.NewRecorder(), status: http.StatusBadGateway}
+	if got := sewEmpty.resolvedErrorMessage(); got != http.StatusText(http.StatusBadGateway) {
+		t.Fatalf("expected status text fallback, got %q", got)
+	}
+	sewEmpty.SetErrorMessage("   ")
+	sewEmpty.SetErrorMessage("explicit err")
+	if got := sewEmpty.resolvedErrorMessage(); got != "explicit err" {
+		t.Fatalf("expected explicit err, got %q", got)
+	}
+	if extractErrorSummary([]byte(`{"message":"boom"}`)) != "boom" {
+		t.Fatal("expected extractErrorSummary to extract message")
+	}
+
+	// HumaOnlyRegistrar.RegisterRaw + IsSystemUninitialized + CheckSpacePermission + ResolveCallerSpacePerm boundary checks.
+	var regOnly HumaOnlyRegistrar
+	regOnly.RegisterRaw(nil, nil)
+	if IsSystemUninitialized(ctx, nil) {
+		t.Fatal("IsSystemUninitialized(nil) must be false")
+	}
+	if err := CheckSpacePermission(ctx, nil, "sp-1", auth.PermRead); err != nil {
+		t.Fatalf("CheckSpacePermission(nil authSvc) must allow, got %v", err)
+	}
+	if err := CheckSpacePermission(ctx, authSvc, "sp-1", auth.PermRead); err == nil {
+		t.Fatal("CheckSpacePermission without principal must error")
+	}
+	if uid, role, perm, err := ResolveCallerSpacePerm(ctx, nil, "sp-1"); err != nil || uid == "" || role == "" || perm == "" {
+		t.Fatalf("ResolveCallerSpacePerm(nil authSvc) unexpected: %q %q %q %v", uid, role, perm, err)
+	}
+	if _, _, _, err := ResolveCallerSpacePerm(ctx, authSvc, "sp-1"); err == nil {
+		t.Fatal("ResolveCallerSpacePerm without principal must error")
+	}
+	if _, err := ListAccessibleSpaces(ctx, authSvc, nil, auth.PermRead); err == nil {
+		t.Fatal("ListAccessibleSpaces without principal must error")
+	}
+	inactiveCtx := auth.WithPrincipal(ctx, auth.Principal{User: auth.User{ID: "u1", Status: "disabled"}})
+	if sp, err := ListAccessibleSpaces(inactiveCtx, authSvc, nil, auth.PermRead); err != nil || len(sp) != 0 {
+		t.Fatalf("expected empty spaces for inactive user, got %v %v", sp, err)
+	}
+	activeCtx := auth.WithPrincipal(ctx, auth.Principal{User: auth.User{ID: "u1", Status: auth.StatusActive}})
+	if sp, err := ListAccessibleSpaces(activeCtx, authSvc, nil, ""); err != nil || len(sp) != 0 {
+		t.Fatalf("expected empty spaces for nil store, got %v %v", sp, err)
+	}
+	if MapErr(errors.New("plain")) == nil {
+		t.Fatal("MapErr(plain) must return non-nil")
+	}
+
+	// Small extension list (<=16) insertion sort + ExtRegistry snapshot with Health & Slots + nil Container.
+	cSmall := extruntime.NewContainer()
+	defer func() { _ = cSmall.Shutdown(ctx) }()
+	for _, slug := range []string{"ext-z", "ext-a", "ext-m"} {
+		_ = cSmall.Register(&fakeUnsafeUIPlugin{slug: slug})
+		_ = cSmall.ActivatePlugin(ctx, slug)
+	}
+	smallMan := BuildUIManifest(ctx, UIManifestOptions{
+		Profile:   "core",
+		Container: cSmall,
+		Principal: extsdk.Principal{Role: extsdk.RoleOwner, Scopes: []string{"*"}},
+	})
+	if len(smallMan.Extensions) != 3 || smallMan.Extensions[0].Slug != "ext-a" || smallMan.Extensions[2].Slug != "ext-z" {
+		t.Fatalf("expected sorted 3 extensions, got %+v", smallMan.Extensions)
+	}
+	regFilled := registry.New()
+	if err := regFilled.Register(&fakeRegExt{slug: "ext-reg"}); err != nil {
+		t.Fatalf("regFilled.Register: %v", err)
+	}
+	regMan := BuildUIManifest(ctx, UIManifestOptions{
+		Profile:     "core",
+		ExtRegistry: regFilled,
+	})
+	if len(regMan.Extensions) != 1 || regMan.Extensions[0].Slug != "ext-reg" {
+		t.Fatalf("expected ExtRegistry extension ext-reg, got %+v", regMan.Extensions)
+	}
+
+	// Write before WriteHeader & errorBodyCaptureWriter truncation branches.
+	sew200 := &serverErrorResponseWriter{ResponseWriter: httptest.NewRecorder()}
+	_, _ = sew200.Write([]byte("ok"))
+	if sew200.status != http.StatusOK {
+		t.Fatalf("expected implicit 200 status, got %d", sew200.status)
+	}
+	ebcw200 := &errorBodyCaptureWriter{ResponseWriter: httptest.NewRecorder()}
+	_, _ = ebcw200.Write([]byte("ok"))
+	ebcw500 := &errorBodyCaptureWriter{ResponseWriter: httptest.NewRecorder()}
+	ebcw500.WriteHeader(http.StatusInternalServerError)
+	_, _ = ebcw500.Write([]byte(strings.Repeat("e", maxCapturedServerErrorBodyBytes+32)))
+	if ebcw500.buf.Len() != maxCapturedServerErrorBodyBytes {
+		t.Fatalf("expected captured body capped at %d, got %d", maxCapturedServerErrorBodyBytes, ebcw500.buf.Len())
+	}
+
+	// Space permission & accessible-space error propagation branches (without DB dependency).
+	ownerCtx := auth.WithPrincipal(ctx, auth.Principal{
+		Org:  auth.Organization{ID: "org-1"},
+		User: auth.User{ID: "u-owner", Role: auth.RoleOwner, Status: auth.StatusActive, OrgID: "org-1"},
+	})
+	if err := CheckSpacePermission(ownerCtx, authSvc, "sp-1", auth.PermWrite); err == nil {
+		t.Fatal("expected invalid non-UUID space_id to fail CheckSpacePermission")
+	}
+	const validSpaceUUID = "11111111-1111-1111-1111-111111111111"
+	if err := CheckSpacePermission(ownerCtx, authSvc, validSpaceUUID, auth.PermWrite); err == nil {
+		t.Fatal("expected CheckSpacePermission to fail closed when auth store is uninitialized")
+	}
+	if _, err := ListAccessibleSpaces(activeCtx, authSvc, &fakeBasicStore{listErr: errors.New("db err")}, auth.PermRead); err == nil {
+		t.Fatal("expected ListAccessibleSpaces store error to propagate")
+	}
+	if _, err := ListAccessibleSpaces(activeCtx, authSvc, &fakeExtendedStore{accessibleErr: errors.New("ext db err")}, auth.PermRead); err == nil {
+		t.Fatal("expected ListAccessibleSpaces extended store error to propagate")
+	}
+	spaces, err := ListAccessibleSpaces(ownerCtx, authSvc, &fakeBasicStore{
+		spaces: []storage.Space{
+			{ID: "22222222-2222-2222-2222-222222222222", OrgID: "org-other"},
+			{ID: validSpaceUUID, OrgID: "org-1"},
+		},
+	}, auth.PermRead)
+	if err != nil || len(spaces) != 0 {
+		t.Fatalf("expected fail-closed empty space list without DB grants, got %+v err=%v", spaces, err)
 	}
 }

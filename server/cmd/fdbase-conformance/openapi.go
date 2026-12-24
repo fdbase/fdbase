@@ -40,6 +40,22 @@ var validOpenAPISecuritySchemeTypes = map[string]bool{
 	"mutualTLS":     true,
 }
 
+func isOpenAPIHTTPMethod(method string) bool {
+	switch method {
+	case "get", "put", "post", "delete", "options", "head", "patch", "trace":
+		return true
+	}
+	if len(method) < 3 || len(method) > 7 {
+		return false
+	}
+	return validOpenAPIHTTPMethods[strings.ToLower(method)]
+}
+
+type openAPIOpRef struct {
+	method string
+	path   string
+}
+
 func runOpenAPIFileSuite(path, profile string) *Report {
 	started := time.Now()
 	normProfile, err := normalizeHostProfile(profile)
@@ -138,7 +154,7 @@ func validateOpenAPISpecBytes(body []byte, profile string) (openAPIValidationSta
 	}
 
 	opCount := 0
-	seenOpIDs := make(map[string]string, len(pathsObj))
+	seenOpIDs := make(map[string]openAPIOpRef, len(pathsObj))
 	for pathKey, rawItem := range pathsObj {
 		if !strings.HasPrefix(pathKey, "/") {
 			return openAPIValidationStats{}, fmt.Errorf("OpenAPI path %q must start with '/'", pathKey)
@@ -155,11 +171,14 @@ func validateOpenAPISpecBytes(body []byte, profile string) (openAPIValidationSta
 		if phErr != nil {
 			return openAPIValidationStats{}, fmt.Errorf("OpenAPI path %q: %w", pathKey, phErr)
 		}
-		itemPathParams := collectPathParamNames(doc, item["parameters"])
+		var itemPathParams map[string]bool
+		if len(placeholders) > 0 {
+			itemPathParams = collectPathParamNames(doc, item["parameters"])
+		}
 
 		pathOps := 0
 		for methodKey, rawOp := range item {
-			if !validOpenAPIHTTPMethods[strings.ToLower(methodKey)] {
+			if !isOpenAPIHTTPMethod(methodKey) {
 				continue
 			}
 			opObj, ok := rawOp.(map[string]any)
@@ -173,11 +192,10 @@ func validateOpenAPISpecBytes(body []byte, profile string) (openAPIValidationSta
 			if opID, ok := opObj["operationId"].(string); ok {
 				opID = strings.TrimSpace(opID)
 				if opID != "" {
-					opDesc := strings.ToUpper(methodKey) + " " + pathKey
 					if prev, dup := seenOpIDs[opID]; dup {
-						return openAPIValidationStats{}, fmt.Errorf("duplicate OpenAPI operationId %q on %s and %s", opID, prev, opDesc)
+						return openAPIValidationStats{}, fmt.Errorf("duplicate OpenAPI operationId %q on %s %s and %s %s", opID, strings.ToUpper(prev.method), prev.path, strings.ToUpper(methodKey), pathKey)
 					}
-					seenOpIDs[opID] = opDesc
+					seenOpIDs[opID] = openAPIOpRef{method: methodKey, path: pathKey}
 				}
 			}
 			if len(placeholders) > 0 {
@@ -196,7 +214,8 @@ func validateOpenAPISpecBytes(body []byte, profile string) (openAPIValidationSta
 		}
 	}
 
-	refCount, refErr := verifyInternalJSONRefs(doc, doc)
+	verifiedRefs := make(map[string]struct{}, 64)
+	refCount, refErr := verifyInternalJSONRefs(doc, doc, verifiedRefs)
 	if refErr != nil {
 		return openAPIValidationStats{}, refErr
 	}
@@ -282,11 +301,11 @@ func extractPathPlaceholders(pathKey string) ([]string, error) {
 }
 
 func collectPathParamNames(root map[string]any, rawParams any) map[string]bool {
-	out := make(map[string]bool)
 	arr, ok := rawParams.([]any)
-	if !ok {
-		return out
+	if !ok || len(arr) == 0 {
+		return nil
 	}
+	var out map[string]bool
 	for _, elem := range arr {
 		m, ok := elem.(map[string]any)
 		if !ok {
@@ -301,6 +320,9 @@ func collectPathParamNames(root map[string]any, rawParams any) map[string]bool {
 		}
 		if inVal, _ := m["in"].(string); inVal == "path" {
 			if name, _ := m["name"].(string); strings.TrimSpace(name) != "" {
+				if out == nil {
+					out = make(map[string]bool, len(arr))
+				}
 				out[strings.TrimSpace(name)] = true
 			}
 		}
@@ -308,25 +330,28 @@ func collectPathParamNames(root map[string]any, rawParams any) map[string]bool {
 	return out
 }
 
-func verifyInternalJSONRefs(root map[string]any, node any) (int, error) {
+func verifyInternalJSONRefs(root map[string]any, node any, verified map[string]struct{}) (int, error) {
 	switch cur := node.(type) {
 	case map[string]any:
 		count := 0
-		if rawRef, ok := cur["$ref"].(string); ok {
-			if strings.HasPrefix(rawRef, "#/") {
-				if !resolveJSONPointer(root, rawRef[2:]) {
-					return 0, fmt.Errorf("broken OpenAPI $ref %q", rawRef)
-				}
-				count++
-			} else if rawRef == "" || (strings.HasPrefix(rawRef, "#") && rawRef != "#") {
-				return 0, fmt.Errorf("malformed OpenAPI $ref %q", rawRef)
-			}
-		}
 		for k, v := range cur {
 			if k == "$ref" {
+				if rawRef, ok := v.(string); ok {
+					if strings.HasPrefix(rawRef, "#/") {
+						if _, seen := verified[rawRef]; !seen {
+							if !resolveJSONPointer(root, rawRef[2:]) {
+								return 0, fmt.Errorf("broken OpenAPI $ref %q", rawRef)
+							}
+							verified[rawRef] = struct{}{}
+						}
+						count++
+					} else if rawRef == "" || (strings.HasPrefix(rawRef, "#") && rawRef != "#") {
+						return 0, fmt.Errorf("malformed OpenAPI $ref %q", rawRef)
+					}
+				}
 				continue
 			}
-			n, err := verifyInternalJSONRefs(root, v)
+			n, err := verifyInternalJSONRefs(root, v, verified)
 			if err != nil {
 				return 0, err
 			}
@@ -336,7 +361,7 @@ func verifyInternalJSONRefs(root map[string]any, node any) (int, error) {
 	case []any:
 		count := 0
 		for _, v := range cur {
-			n, err := verifyInternalJSONRefs(root, v)
+			n, err := verifyInternalJSONRefs(root, v, verified)
 			if err != nil {
 				return 0, err
 			}
@@ -357,14 +382,14 @@ func resolveJSONPointer(root map[string]any, ptr string) bool {
 // supporting %XX percent-decoding, ~1/~0 unescaping, object members, and array indices.
 func resolveJSONPointerValue(root map[string]any, ptr string) (any, bool) {
 	var cur any = root
-	for len(ptr) > 0 {
+	for {
 		var token string
-		if idx := strings.IndexByte(ptr, '/'); idx >= 0 {
+		idx := strings.IndexByte(ptr, '/')
+		if idx >= 0 {
 			token = ptr[:idx]
 			ptr = ptr[idx+1:]
 		} else {
 			token = ptr
-			ptr = ""
 		}
 		if strings.IndexByte(token, '%') >= 0 {
 			decoded, err := url.PathUnescape(token)
@@ -385,13 +410,16 @@ func resolveJSONPointerValue(root map[string]any, ptr string) (any, bool) {
 			}
 			cur = next
 		case []any:
-			idx, ok := parseRFC6901ArrayIndex(token)
-			if !ok || idx < 0 || idx >= len(node) {
+			arrIdx, ok := parseRFC6901ArrayIndex(token)
+			if !ok || arrIdx < 0 || arrIdx >= len(node) {
 				return nil, false
 			}
-			cur = node[idx]
+			cur = node[arrIdx]
 		default:
 			return nil, false
+		}
+		if idx < 0 {
+			break
 		}
 	}
 	return cur, true
