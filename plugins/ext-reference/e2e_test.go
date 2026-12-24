@@ -2,11 +2,9 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -22,17 +20,18 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/realchendahuang/fdbase/server/pkg/extsdk/wireclient"
 )
 
 type mockHostPeer struct {
-	writeFn func(wireFrame) error
+	writeFn func(wireclient.Frame) error
 	closeFn func() error
-	regCh   chan wireRegisterParams
+	regCh   chan wireclient.RegisterParams
 	respMu  sync.Mutex
-	respMap map[uint64]chan wireFrame
+	respMap map[uint64]chan wireclient.Frame
 }
 
-func (m *mockHostPeer) call(t *testing.T, id uint64, method string, params any) wireFrame {
+func (m *mockHostPeer) call(t *testing.T, id uint64, method string, params any) wireclient.Frame {
 	t.Helper()
 	var raw json.RawMessage
 	if params != nil {
@@ -42,12 +41,12 @@ func (m *mockHostPeer) call(t *testing.T, id uint64, method string, params any) 
 		}
 		raw = b
 	}
-	ch := make(chan wireFrame, 1)
+	ch := make(chan wireclient.Frame, 1)
 	m.respMu.Lock()
 	m.respMap[id] = ch
 	m.respMu.Unlock()
 
-	if err := m.writeFn(wireFrame{JSONRPC: wireJSONRPCVersion, ID: id, Method: method, Params: raw}); err != nil {
+	if err := m.writeFn(wireclient.Frame{JSONRPC: wireclient.JSONRPCVersion, ID: id, Method: method, Params: raw}); err != nil {
 		t.Fatalf("write %s: %v", method, err)
 	}
 	select {
@@ -55,11 +54,11 @@ func (m *mockHostPeer) call(t *testing.T, id uint64, method string, params any) 
 		return resp
 	case <-time.After(3 * time.Second):
 		t.Fatalf("timed out waiting for response to %s", method)
-		return wireFrame{}
+		return wireclient.Frame{}
 	}
 }
 
-func (m *mockHostPeer) handleIncoming(f wireFrame) {
+func (m *mockHostPeer) handleIncoming(f wireclient.Frame) {
 	if f.Method == "" && f.ID != 0 {
 		m.respMu.Lock()
 		ch := m.respMap[f.ID]
@@ -71,13 +70,13 @@ func (m *mockHostPeer) handleIncoming(f wireFrame) {
 		return
 	}
 	switch f.Method {
-	case methodPluginRegister:
-		var rp wireRegisterParams
+	case wireclient.MethodPluginRegister:
+		var rp wireclient.RegisterParams
 		_ = json.Unmarshal(f.Params, &rp)
 		m.regCh <- rp
-		_ = m.writeFn(wireFrame{JSONRPC: wireJSONRPCVersion, ID: f.ID, Result: json.RawMessage(`{"accepted":true,"plugin_slug":"ext-reference","protocol_version":"fdbase.wire/v2"}`)})
-	case methodPluginHealth:
-		_ = m.writeFn(wireFrame{JSONRPC: wireJSONRPCVersion, ID: f.ID, Result: json.RawMessage(`{"ok":true}`)})
+		_ = m.writeFn(wireclient.Frame{JSONRPC: wireclient.JSONRPCVersion, ID: f.ID, Result: json.RawMessage(`{"accepted":true,"plugin_slug":"ext-reference","protocol_version":"fdbase.wire/v2"}`)})
+	case wireclient.MethodPluginHealth:
+		_ = m.writeFn(wireclient.Frame{JSONRPC: wireclient.JSONRPCVersion, ID: f.ID, Result: json.RawMessage(`{"ok":true}`)})
 	}
 }
 
@@ -87,8 +86,8 @@ func runReferencePluginContractSuite(t *testing.T, transport string) {
 	defer cancel()
 
 	host := &mockHostPeer{
-		regCh:   make(chan wireRegisterParams, 1),
-		respMap: make(map[uint64]chan wireFrame),
+		regCh:   make(chan wireclient.RegisterParams, 1),
+		respMap: make(map[uint64]chan wireclient.Frame),
 	}
 
 	var cfg Config
@@ -114,7 +113,7 @@ func runReferencePluginContractSuite(t *testing.T, transport string) {
 			rd := bufio.NewReader(conn)
 			wr := bufio.NewWriter(conn)
 			var wmu sync.Mutex
-			host.writeFn = func(f wireFrame) error {
+			host.writeFn = func(f wireclient.Frame) error {
 				raw, _ := json.Marshal(f)
 				wmu.Lock()
 				defer wmu.Unlock()
@@ -138,7 +137,7 @@ func runReferencePluginContractSuite(t *testing.T, transport string) {
 				if _, err := io.ReadFull(rd, buf); err != nil {
 					return
 				}
-				var f wireFrame
+				var f wireclient.Frame
 				if json.Unmarshal(buf, &f) == nil {
 					host.handleIncoming(f)
 				}
@@ -158,7 +157,7 @@ func runReferencePluginContractSuite(t *testing.T, transport string) {
 		closeSess := func() { closeOnce.Do(func() { close(sessClosed) }) }
 		t.Cleanup(closeSess)
 
-		host.writeFn = func(f wireFrame) error {
+		host.writeFn = func(f wireclient.Frame) error {
 			raw, _ := json.Marshal(f)
 			select {
 			case outCh <- raw:
@@ -170,7 +169,7 @@ func runReferencePluginContractSuite(t *testing.T, transport string) {
 		host.closeFn = func() error { closeSess(); return nil }
 
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Header.Get(headerPluginToken) != "ref-secret" {
+			if r.Header.Get(wireclient.HeaderPluginToken) != "ref-secret" {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return
 			}
@@ -178,7 +177,7 @@ func runReferencePluginContractSuite(t *testing.T, transport string) {
 			case http.MethodGet:
 				flusher, _ := w.(http.Flusher)
 				w.Header().Set("Content-Type", "text/event-stream")
-				w.Header().Set(headerWireSession, "mock-sse-sess")
+				w.Header().Set(wireclient.HeaderWireSession, "mock-sse-sess")
 				w.WriteHeader(http.StatusOK)
 				flusher.Flush()
 				for {
@@ -193,12 +192,12 @@ func runReferencePluginContractSuite(t *testing.T, transport string) {
 					}
 				}
 			case http.MethodPost:
-				if r.Header.Get(headerWireSession) != "mock-sse-sess" {
+				if r.Header.Get(wireclient.HeaderWireSession) != "mock-sse-sess" {
 					http.Error(w, "bad session", http.StatusNotFound)
 					return
 				}
 				body, _ := io.ReadAll(r.Body)
-				var f wireFrame
+				var f wireclient.Frame
 				if json.Unmarshal(body, &f) == nil {
 					host.handleIncoming(f)
 				}
@@ -219,7 +218,7 @@ func runReferencePluginContractSuite(t *testing.T, transport string) {
 		}
 	} else {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Header.Get(headerPluginToken) != "ref-secret" {
+			if r.Header.Get(wireclient.HeaderPluginToken) != "ref-secret" {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return
 			}
@@ -229,7 +228,7 @@ func runReferencePluginContractSuite(t *testing.T, transport string) {
 			}
 			defer func() { _ = conn.CloseNow() }()
 			var wmu sync.Mutex
-			host.writeFn = func(f wireFrame) error {
+			host.writeFn = func(f wireclient.Frame) error {
 				raw, _ := json.Marshal(f)
 				wmu.Lock()
 				defer wmu.Unlock()
@@ -241,7 +240,7 @@ func runReferencePluginContractSuite(t *testing.T, transport string) {
 				if err != nil {
 					return
 				}
-				var f wireFrame
+				var f wireclient.Frame
 				if json.Unmarshal(data, &f) == nil {
 					host.handleIncoming(f)
 				}
@@ -262,7 +261,6 @@ func runReferencePluginContractSuite(t *testing.T, transport string) {
 	done := make(chan error, 1)
 	go func() { done <- plug.Run(ctx) }()
 
-	// 1. plugin.register
 	select {
 	case rp := <-host.regCh:
 		if rp.PluginSlug != "ext-reference" || len(rp.Tools) != 2 || rp.SearchProvider != "ext:ext-reference" {
@@ -275,15 +273,13 @@ func runReferencePluginContractSuite(t *testing.T, transport string) {
 		t.Fatal("timed out waiting for plugin.register")
 	}
 
-	// 2. plugin.health
-	hResp := host.call(t, 10, methodPluginHealth, nil)
+	hResp := host.call(t, 10, wireclient.MethodPluginHealth, nil)
 	var st extsdk.HealthStatus
 	if err := json.Unmarshal(hResp.Result, &st); err != nil || !st.Healthy || st.State != "ready" {
 		t.Fatalf("unexpected plugin.health: %+v err=%v", hResp, err)
 	}
 
-	// 3. tool.invoke
-	tResp := host.call(t, 11, methodToolInvoke, extsdk.ToolInvocation{
+	tResp := host.call(t, 11, wireclient.MethodToolInvoke, extsdk.ToolInvocation{
 		ToolName:  "ext_ref_echo",
 		Arguments: json.RawMessage(`{"message":"hello-wire"}`),
 		SpaceSlug: "engineering",
@@ -293,8 +289,7 @@ func runReferencePluginContractSuite(t *testing.T, transport string) {
 		t.Fatalf("unexpected tool.invoke: %+v err=%v", tResp, err)
 	}
 
-	// 4. search.query
-	sResp := host.call(t, 12, methodSearchQuery, wireSearchQueryParams{
+	sResp := host.call(t, 12, wireclient.MethodSearchQuery, wireclient.SearchQueryParams{
 		Query: extsdk.SearchQuery{Query: "Cordis"},
 	})
 	var searchOut extsdk.SearchResponse
@@ -302,8 +297,7 @@ func runReferencePluginContractSuite(t *testing.T, transport string) {
 		t.Fatalf("unexpected search.query: %+v err=%v", sResp, err)
 	}
 
-	// 5. resource.resolve
-	rResp := host.call(t, 13, methodResourceResolve, wireResourceResolveParams{
+	rResp := host.call(t, 13, wireclient.MethodResourceResolve, wireclient.ResourceResolveParams{
 		URI: searchOut.Hits[0].URI,
 	})
 	var resolved extsdk.ResolvedResource
@@ -311,9 +305,8 @@ func runReferencePluginContractSuite(t *testing.T, transport string) {
 		t.Fatalf("unexpected resource.resolve: %+v err=%v", rResp, err)
 	}
 
-	// 6. event.deliver
 	ev, _ := extsdk.NewDomainEvent("ev-1", "resource.upserted", "test", "org-1", "space-1", searchOut.Hits[0].URI, map[string]any{"k": "v"})
-	eResp := host.call(t, 14, methodEventDeliver, wireEventDeliverParams{Event: ev})
+	eResp := host.call(t, 14, wireclient.MethodEventDeliver, wireclient.EventDeliverParams{Event: ev})
 	if eResp.Error != nil {
 		t.Fatalf("event.deliver error: %+v", eResp.Error)
 	}
@@ -321,8 +314,8 @@ func runReferencePluginContractSuite(t *testing.T, transport string) {
 		t.Fatalf("unexpected delivered event types: %v", types)
 	}
 
-	// 7. rpc.cancel aborts a slow tool.invoke cleanly.
-	slowCh := make(chan wireFrame, 1)
+	// rpc.cancel aborts a slow tool.invoke cleanly.
+	slowCh := make(chan wireclient.Frame, 1)
 	host.respMu.Lock()
 	host.respMap[15] = slowCh
 	host.respMu.Unlock()
@@ -330,18 +323,18 @@ func runReferencePluginContractSuite(t *testing.T, transport string) {
 		ToolName:  "ext_ref_echo",
 		Arguments: json.RawMessage(`{"message":"slow","delay_ms":5000}`),
 	})
-	if err := host.writeFn(wireFrame{JSONRPC: wireJSONRPCVersion, ID: 15, Method: methodToolInvoke, Params: slowParams}); err != nil {
+	if err := host.writeFn(wireclient.Frame{JSONRPC: wireclient.JSONRPCVersion, ID: 15, Method: wireclient.MethodToolInvoke, Params: slowParams}); err != nil {
 		t.Fatalf("write slow tool.invoke: %v", err)
 	}
 	time.Sleep(25 * time.Millisecond)
-	cancelParams, _ := json.Marshal(wireCancelParams{ID: 15, Reason: "test cancel"})
-	if err := host.writeFn(wireFrame{JSONRPC: wireJSONRPCVersion, Method: methodRPCCancel, Params: cancelParams}); err != nil {
+	cancelParams, _ := json.Marshal(wireclient.CancelParams{ID: 15, Reason: "test cancel"})
+	if err := host.writeFn(wireclient.Frame{JSONRPC: wireclient.JSONRPCVersion, Method: wireclient.MethodRPCCancel, Params: cancelParams}); err != nil {
 		t.Fatalf("write rpc.cancel: %v", err)
 	}
 	select {
 	case resp := <-slowCh:
-		if resp.Error == nil || resp.Error.Code != codeCanceled {
-			t.Fatalf("expected rpc.cancel error %d, got %+v", codeCanceled, resp)
+		if resp.Error == nil || resp.Error.Code != wireclient.CodeCanceled {
+			t.Fatalf("expected rpc.cancel error %d, got %+v", wireclient.CodeCanceled, resp)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("slow tool.invoke did not abort on rpc.cancel")
@@ -362,43 +355,5 @@ func TestReferencePlugin_UDS_ReverseWS_And_StreamableHTTP(t *testing.T) {
 	})
 	t.Run("streamable_http", func(t *testing.T) {
 		runReferencePluginContractSuite(t, string(extsdk.TransportStreamableHTTP))
-	})
-	t.Run("uds_link_ctx_cancel_and_incremental_large_frame", func(t *testing.T) {
-		c1, c2 := net.Pipe()
-		defer c1.Close()
-		defer c2.Close()
-		l1 := newUDSLink(c1)
-		l2 := newUDSLink(c2)
-
-		// Context cancellation never hangs.
-		for i := 0; i < 15; i++ {
-			cctx, ccancel := context.WithCancel(context.Background())
-			errCh := make(chan error, 1)
-			go func() {
-				_, err := l2.ReadFrame(cctx)
-				errCh <- err
-			}()
-			ccancel()
-			select {
-			case err := <-errCh:
-				if !errors.Is(err, context.Canceled) {
-					t.Fatalf("expected context.Canceled, got %v", err)
-				}
-			case <-time.After(1 * time.Second):
-				t.Fatal("udsLink.ReadFrame hung on canceled ctx")
-			}
-		}
-
-		// Large frame (>128 KiB) uses incremental bytes.Buffer path cleanly.
-		big := bytes.Repeat([]byte("A"), 200*1024)
-		wDone := make(chan error, 1)
-		go func() { wDone <- l1.WriteFrame(context.Background(), big) }()
-		got, err := l2.ReadFrame(context.Background())
-		if err != nil || len(got) != len(big) {
-			t.Fatalf("large ReadFrame = (%d, %v)", len(got), err)
-		}
-		if err := <-wDone; err != nil {
-			t.Fatalf("large WriteFrame: %v", err)
-		}
 	})
 }

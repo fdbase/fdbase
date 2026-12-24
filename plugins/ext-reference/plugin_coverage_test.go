@@ -21,10 +21,10 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/realchendahuang/fdbase/server/pkg/extsdk/wireclient"
 )
 
 func TestReferencePlugin_DefaultsAndUnitPaths(t *testing.T) {
-	// 1. Default config inference (empty -> reverse_ws; socket -> unix_socket; custom docs)
 	pWS := NewReferencePlugin(Config{})
 	if pWS.cfg.Slug != "ext-reference" || pWS.cfg.Version != "0.3.0" || pWS.cfg.Transport != string(extsdk.TransportReverseWS) {
 		t.Fatalf("unexpected default WS config: %+v", pWS.cfg)
@@ -46,18 +46,8 @@ func TestReferencePlugin_DefaultsAndUnitPaths(t *testing.T) {
 		t.Fatalf("unexpected UDS manifest endpoint: %q", m.Runtime.Endpoint)
 	}
 
-	// 2. wireRPCError.Error() nil and non-nil
-	var nilRPC *wireRPCError
-	if nilRPC.Error() != "" {
-		t.Fatalf("nilRPC.Error() = %q", nilRPC.Error())
-	}
-	if s := (&wireRPCError{Code: codeInvalidParams, Message: "bad"}).Error(); !strings.Contains(s, "-32602") {
-		t.Fatalf("wireRPCError.Error() = %q", s)
-	}
-
-	// 3. dispatch: tool.list, tool.call, ext_ref_doc_get (hit/miss/bad), delay_ms complete, unknown tool/method, invalid JSON
 	ctx := context.Background()
-	resList, rpcErr := pUDS.dispatch(ctx, methodToolList, nil)
+	resList, rpcErr := pUDS.dispatch(ctx, wireclient.MethodToolList, nil)
 	if rpcErr != nil {
 		t.Fatalf("tool.list error: %v", rpcErr)
 	}
@@ -66,16 +56,14 @@ func TestReferencePlugin_DefaultsAndUnitPaths(t *testing.T) {
 		t.Fatalf("tool.list decode = (%+v, %v)", specs, err)
 	}
 
-	// tool.call alias -> ext_ref_doc_get found
 	docInv, _ := json.Marshal(extsdk.ToolInvocation{ToolName: "ext_ref_doc_get", Arguments: json.RawMessage(`{"id":"custom-1"}`)})
-	resDoc, rpcErr := pUDS.dispatch(ctx, methodToolCall, docInv)
+	resDoc, rpcErr := pUDS.dispatch(ctx, wireclient.MethodToolCall, docInv)
 	if rpcErr != nil || !strings.Contains(string(resDoc), "Custom Guide") {
 		t.Fatalf("ext_ref_doc_get hit = (%s, %v)", string(resDoc), rpcErr)
 	}
 
-	// ext_ref_doc_get not found -> IsError=true
 	missInv, _ := json.Marshal(extsdk.ToolInvocation{ToolName: "ext_ref_doc_get", Arguments: json.RawMessage(`{"id":"missing"}`)})
-	resMiss, rpcErr := pUDS.dispatch(ctx, methodToolInvoke, missInv)
+	resMiss, rpcErr := pUDS.dispatch(ctx, wireclient.MethodToolInvoke, missInv)
 	if rpcErr != nil {
 		t.Fatalf("ext_ref_doc_get miss rpcErr = %v", rpcErr)
 	}
@@ -84,38 +72,32 @@ func TestReferencePlugin_DefaultsAndUnitPaths(t *testing.T) {
 		t.Fatalf("expected IsError=true for missing doc, got %+v err=%v", missOut, err)
 	}
 
-	// ext_ref_doc_get invalid/empty id -> codeInvalidParams
 	badIDInv, _ := json.Marshal(extsdk.ToolInvocation{ToolName: "ext_ref_doc_get", Arguments: json.RawMessage(`{"id":"  "}`)})
-	if _, rpcErr := pUDS.dispatch(ctx, methodToolInvoke, badIDInv); rpcErr == nil || rpcErr.Code != codeInvalidParams {
-		t.Fatalf("expected codeInvalidParams for empty id, got %v", rpcErr)
+	if _, rpcErr := pUDS.dispatch(ctx, wireclient.MethodToolInvoke, badIDInv); rpcErr == nil || rpcErr.Code != wireclient.CodeInvalidParams {
+		t.Fatalf("expected CodeInvalidParams for empty id, got %v", rpcErr)
 	}
 
-	// ext_ref_echo with small delay_ms completes normally
 	delayInv, _ := json.Marshal(extsdk.ToolInvocation{ToolName: "ext_ref_echo", Arguments: json.RawMessage(`{"message":"delayed","delay_ms":5}`)})
-	resDelay, rpcErr := pUDS.dispatch(ctx, methodToolInvoke, delayInv)
+	resDelay, rpcErr := pUDS.dispatch(ctx, wireclient.MethodToolInvoke, delayInv)
 	if rpcErr != nil || !strings.Contains(string(resDelay), "echo: delayed") {
 		t.Fatalf("ext_ref_echo delayed = (%s, %v)", string(resDelay), rpcErr)
 	}
 
-	// unknown tool -> codeMethodNotFound
 	unkToolInv, _ := json.Marshal(extsdk.ToolInvocation{ToolName: "nonexistent"})
-	if _, rpcErr := pUDS.dispatch(ctx, methodToolInvoke, unkToolInv); rpcErr == nil || rpcErr.Code != codeMethodNotFound {
-		t.Fatalf("expected codeMethodNotFound for unknown tool, got %v", rpcErr)
+	if _, rpcErr := pUDS.dispatch(ctx, wireclient.MethodToolInvoke, unkToolInv); rpcErr == nil || rpcErr.Code != wireclient.CodeMethodNotFound {
+		t.Fatalf("expected CodeMethodNotFound for unknown tool, got %v", rpcErr)
 	}
 
-	// invalid JSON params for all RPC methods
-	for _, m := range []string{methodToolInvoke, methodSearchQuery, methodResourceResolve, methodEventDeliver} {
-		if _, rpcErr := pUDS.dispatch(ctx, m, json.RawMessage(`{bad`)); rpcErr == nil || rpcErr.Code != codeInvalidParams {
-			t.Fatalf("%s expected codeInvalidParams for bad JSON, got %v", m, rpcErr)
+	for _, m := range []string{wireclient.MethodToolInvoke, wireclient.MethodSearchQuery, wireclient.MethodResourceResolve, wireclient.MethodEventDeliver} {
+		if _, rpcErr := pUDS.dispatch(ctx, m, json.RawMessage(`{bad`)); rpcErr == nil || rpcErr.Code != wireclient.CodeInvalidParams {
+			t.Fatalf("%s expected CodeInvalidParams for bad JSON, got %v", m, rpcErr)
 		}
 	}
 
-	// unknown method -> codeMethodNotFound
-	if _, rpcErr := pUDS.dispatch(ctx, "evil.method", nil); rpcErr == nil || rpcErr.Code != codeMethodNotFound {
-		t.Fatalf("expected codeMethodNotFound for unknown method, got %v", rpcErr)
+	if _, rpcErr := pUDS.dispatch(ctx, "evil.method", nil); rpcErr == nil || rpcErr.Code != wireclient.CodeMethodNotFound {
+		t.Fatalf("expected CodeMethodNotFound for unknown method, got %v", rpcErr)
 	}
 
-	// handleSearch: space filter + limit
 	pMulti := NewReferencePlugin(Config{})
 	sFiltered := pMulti.handleSearch(extsdk.SearchQuery{SpaceSlugs: []string{"engineering"}})
 	if len(sFiltered.Hits) != 1 || sFiltered.Hits[0].SpaceSlug != "engineering" {
@@ -126,25 +108,13 @@ func TestReferencePlugin_DefaultsAndUnitPaths(t *testing.T) {
 		t.Fatalf("limit=1 mismatch: %+v", sLimited.Hits)
 	}
 
-	// handleResolve: invalid URI + missing doc
-	if _, rpcErr := pMulti.handleResolve("not-a-uri"); rpcErr == nil || rpcErr.Code != codeInvalidParams {
-		t.Fatalf("expected codeInvalidParams for invalid URI, got %v", rpcErr)
+	if _, rpcErr := pMulti.handleResolve("not-a-uri"); rpcErr == nil || rpcErr.Code != wireclient.CodeInvalidParams {
+		t.Fatalf("expected CodeInvalidParams for invalid URI, got %v", rpcErr)
 	}
-	if _, rpcErr := pMulti.handleResolve("fdb://ops/ext-reference/doc/missing"); rpcErr == nil || rpcErr.Code != codeInvalidParams {
-		t.Fatalf("expected codeInvalidParams for missing doc URI, got %v", rpcErr)
-	}
-
-	// handleRequest notification (ID==0) sends no reply
-	enqueued := 0
-	pMulti.handleRequest(ctx, wireFrame{JSONRPC: wireJSONRPCVersion, Method: methodPluginHealth}, func(context.Context, wireFrame) error {
-		enqueued++
-		return nil
-	})
-	if enqueued != 0 {
-		t.Fatalf("expected 0 replies for notification, got %d", enqueued)
+	if _, rpcErr := pMulti.handleResolve("fdb://ops/ext-reference/doc/missing"); rpcErr == nil || rpcErr.Code != wireclient.CodeInvalidParams {
+		t.Fatalf("expected CodeInvalidParams for missing doc URI, got %v", rpcErr)
 	}
 
-	// Dial validation errors
 	if err := NewReferencePlugin(Config{Transport: string(extsdk.TransportUnixSocket)}).Run(ctx); err == nil {
 		t.Fatal("expected error for missing UDS socket")
 	}
@@ -159,52 +129,7 @@ func TestReferencePlugin_DefaultsAndUnitPaths(t *testing.T) {
 	}
 }
 
-func TestReferencePlugin_UDSLinkErrorsAndCLI(t *testing.T) {
-	c1, c2 := net.Pipe()
-	defer c1.Close()
-	defer c2.Close()
-
-	l1 := newUDSLink(c1)
-	l2 := newUDSLink(c2)
-
-	// WriteFrame without deadline + valid read
-	done := make(chan error, 1)
-	go func() {
-		done <- l1.WriteFrame(context.Background(), []byte(`{"ok":true}`))
-	}()
-	got, err := l2.ReadFrame(context.Background())
-	if err != nil || string(got) != `{"ok":true}` {
-		t.Fatalf("udsLink roundtrip = (%q, %v)", string(got), err)
-	}
-	if err := <-done; err != nil {
-		t.Fatalf("WriteFrame: %v", err)
-	}
-
-	// Invalid frame size 0 rejected
-	go func() {
-		var hdr [4]byte
-		binary.BigEndian.PutUint32(hdr[:], 0)
-		_, _ = c1.Write(hdr[:])
-	}()
-	if _, err := l2.ReadFrame(context.Background()); err == nil || !strings.Contains(err.Error(), "invalid frame length") {
-		t.Fatalf("expected invalid frame length error, got %v", err)
-	}
-
-	// Truncated body rejected
-	c3, c4 := net.Pipe()
-	l4 := newUDSLink(c4)
-	go func() {
-		var hdr [4]byte
-		binary.BigEndian.PutUint32(hdr[:], 16)
-		_, _ = c3.Write(append(hdr[:], []byte("short")...))
-		_ = c3.Close()
-	}()
-	if _, err := l4.ReadFrame(context.Background()); err == nil {
-		t.Fatal("expected EOF/UnexpectedEOF on truncated UDS body")
-	}
-	_ = l4.Close()
-
-	// envDefault & runCLI error/flag paths
+func TestReferencePlugin_CLIAndEnvHelpers(t *testing.T) {
 	t.Setenv("FDBASE_TEST_ENV_KEY", "custom-val")
 	if got := envDefault("FDBASE_TEST_ENV_KEY", "fallback"); got != "custom-val" {
 		t.Fatalf("envDefault set = %q", got)
@@ -223,7 +148,6 @@ func TestReferencePlugin_UDSLinkErrorsAndCLI(t *testing.T) {
 }
 
 func TestReferencePlugin_ErrorPathsReconnectAndConcurrency(t *testing.T) {
-	// 1. Host rejects plugin.register -> Run returns error cleanly
 	t.Run("register_rejected", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
@@ -235,12 +159,12 @@ func TestReferencePlugin_ErrorPathsReconnectAndConcurrency(t *testing.T) {
 			if err != nil {
 				return
 			}
-			var f wireFrame
+			var f wireclient.Frame
 			_ = json.Unmarshal(data, &f)
-			resp, _ := json.Marshal(wireFrame{
-				JSONRPC: wireJSONRPCVersion,
+			resp, _ := json.Marshal(wireclient.Frame{
+				JSONRPC: wireclient.JSONRPCVersion,
 				ID:      f.ID,
-				Error:   &wireRPCError{Code: codeInvalidParams, Message: "rejected by host"},
+				Error:   &wireclient.RPCError{Code: wireclient.CodeInvalidParams, Message: "rejected by host"},
 			})
 			_ = conn.Write(r.Context(), websocket.MessageText, resp)
 		}))
@@ -255,8 +179,6 @@ func TestReferencePlugin_ErrorPathsReconnectAndConcurrency(t *testing.T) {
 		}
 	})
 
-	// 2. Malformed JSON from host -> parse error reply, heartbeat error triggers shutdown,
-	// concurrent tool invocations + abrupt disconnect cancelAllInFlight, then reconnect cleanly!
 	t.Run("parse_error_heartbeat_fail_concurrency_and_reconnect", func(t *testing.T) {
 		dir, err := os.MkdirTemp("/tmp", "fdbref-reconn-")
 		if err != nil {
@@ -299,7 +221,7 @@ func TestReferencePlugin_ErrorPathsReconnectAndConcurrency(t *testing.T) {
 						_, _ = wr.Write(raw)
 						_ = wr.Flush()
 					}
-					writeFrame := func(f wireFrame) {
+					writeFrame := func(f wireclient.Frame) {
 						b, _ := json.Marshal(f)
 						writeRaw(b)
 					}
@@ -312,11 +234,11 @@ func TestReferencePlugin_ErrorPathsReconnectAndConcurrency(t *testing.T) {
 						if _, err := io.ReadFull(rd, buf); err != nil {
 							return
 						}
-						var f wireFrame
+						var f wireclient.Frame
 						if err := json.Unmarshal(buf, &f); err != nil {
 							continue
 						}
-						if f.Error != nil && f.Error.Code == codeParseError {
+						if f.Error != nil && f.Error.Code == wireclient.CodeParseError {
 							parseErrHit.Add(1)
 							continue
 						}
@@ -325,24 +247,22 @@ func TestReferencePlugin_ErrorPathsReconnectAndConcurrency(t *testing.T) {
 							continue
 						}
 						switch f.Method {
-						case methodPluginRegister:
-							writeFrame(wireFrame{JSONRPC: wireJSONRPCVersion, ID: f.ID, Result: json.RawMessage(`{"accepted":true}`)})
+						case wireclient.MethodPluginRegister:
+							writeFrame(wireclient.Frame{JSONRPC: wireclient.JSONRPCVersion, ID: f.ID, Result: json.RawMessage(`{"accepted":true}`)})
 							if num == 1 {
-								// Send malformed JSON to trigger parse error reply path
 								writeRaw([]byte(`{not-json`))
-								// Fire 8 concurrent tool.invoke requests + 1 slow request left in flight
 								for i := uint64(100); i < 108; i++ {
 									p, _ := json.Marshal(extsdk.ToolInvocation{ToolName: "ext_ref_echo", Arguments: json.RawMessage(`{"message":"conc"}`)})
-									writeFrame(wireFrame{JSONRPC: wireJSONRPCVersion, ID: i, Method: methodToolInvoke, Params: p})
+									writeFrame(wireclient.Frame{JSONRPC: wireclient.JSONRPCVersion, ID: i, Method: wireclient.MethodToolInvoke, Params: p})
 								}
 								slowP, _ := json.Marshal(extsdk.ToolInvocation{ToolName: "ext_ref_echo", Arguments: json.RawMessage(`{"message":"slow","delay_ms":5000}`)})
-								writeFrame(wireFrame{JSONRPC: wireJSONRPCVersion, ID: 999, Method: methodToolInvoke, Params: slowP})
+								writeFrame(wireclient.Frame{JSONRPC: wireclient.JSONRPCVersion, ID: 999, Method: wireclient.MethodToolInvoke, Params: slowP})
 							}
-						case methodPluginHealth:
+						case wireclient.MethodPluginHealth:
 							if failHB.Load() {
-								writeFrame(wireFrame{JSONRPC: wireJSONRPCVersion, ID: f.ID, Error: &wireRPCError{Code: codeInternalError, Message: "hb fail"}})
+								writeFrame(wireclient.Frame{JSONRPC: wireclient.JSONRPCVersion, ID: f.ID, Error: &wireclient.RPCError{Code: wireclient.CodeInternalError, Message: "hb fail"}})
 							} else {
-								writeFrame(wireFrame{JSONRPC: wireJSONRPCVersion, ID: f.ID, Result: json.RawMessage(`{"ok":true}`)})
+								writeFrame(wireclient.Frame{JSONRPC: wireclient.JSONRPCVersion, ID: f.ID, Result: json.RawMessage(`{"ok":true}`)})
 							}
 						}
 					}
@@ -350,8 +270,6 @@ func TestReferencePlugin_ErrorPathsReconnectAndConcurrency(t *testing.T) {
 			}
 		}()
 
-		// Session 1: registers, handles malformed frame + 8 concurrent RPCs + 1 in-flight slow RPC,
-		// then heartbeat fails -> cancels all in-flight RPCs & exits cleanly!
 		p1 := NewReferencePlugin(Config{
 			Transport:         string(extsdk.TransportUnixSocket),
 			SocketPath:        sock,
@@ -378,7 +296,6 @@ func TestReferencePlugin_ErrorPathsReconnectAndConcurrency(t *testing.T) {
 			t.Fatalf("expected 8 concurrent echo replies, got %d", echoReplies.Load())
 		}
 
-		// Session 2 (reconnect): heartbeat succeeds, then graceful ctx cancel via runCLI!
 		failHB.Store(false)
 		ctx2, cancel2 := context.WithCancel(context.Background())
 		var cliErr bytes.Buffer
@@ -394,7 +311,7 @@ func TestReferencePlugin_ErrorPathsReconnectAndConcurrency(t *testing.T) {
 		if connSeq.Load() < 2 {
 			t.Fatal("reconnected session 2 did not connect")
 		}
-		time.Sleep(70 * time.Millisecond) // allow at least 1 heartbeat
+		time.Sleep(70 * time.Millisecond)
 		cancel2()
 		if code := <-cliDone; code != 0 {
 			t.Fatalf("runCLI reconnect exited with %d: %s", code, cliErr.String())

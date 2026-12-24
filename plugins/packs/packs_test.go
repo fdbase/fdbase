@@ -19,15 +19,15 @@ import (
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
-// Mirrors server/internal/modules/devstudio/sqpkg.go and tone_blocks.go validation invariants
+// Mirrors server/internal/ext/fitout/spec.go and tone_blocks.go validation invariants
 // so plugins/ stays an independent Go module without importing server/internal/*.
 const (
-	sqpkgSchemaVersionV1      = "fdbase.sqpkg/v1"
+	fitoutSchemaVersionV1     = "fdbase.fitout/v1"
 	toneBlocksSchemaVersionV1 = "tone.blocks/v1"
-	maxSQPKGArchiveBytes      = 20 * 1024 * 1024
-	maxSQPKGFileCount         = 500
-	maxSQPKGSingleFileBytes   = 5 * 1024 * 1024
-	maxSQPKGTotalUncompressed = 32 * 1024 * 1024
+	maxPackArchiveBytes       = 20 * 1024 * 1024
+	maxPackFileCount          = 500
+	maxPackSingleFileBytes    = 5 * 1024 * 1024
+	maxPackTotalUncompressed  = 32 * 1024 * 1024
 	maxToneBlockDepth         = 16
 	maxToneBlockCount         = 200
 )
@@ -84,18 +84,33 @@ var (
 	zeroWidthRunes          = []rune{'\u200b', '\u200c', '\u200d', '\u2060', '\ufeff'}
 )
 
-type sqpkgManifest struct {
-	SchemaVersion string   `json:"schema_version"`
-	Slug          string   `json:"slug"`
-	Name          string   `json:"name"`
-	Version       string   `json:"version"`
-	Description   string   `json:"description"`
-	Author        string   `json:"author"`
-	License       string   `json:"license"`
-	SpaceSkeleton []string `json:"space_skeleton"`
-	TableFiles    []string `json:"table_files"`
-	BlockFiles    []string `json:"block_files"`
-	SkillFiles    []string `json:"skill_files"`
+type fitoutLocalizedText struct {
+	EN string `json:"en,omitempty"`
+	ZH string `json:"zh-CN,omitempty"`
+}
+
+type fitoutAssets struct {
+	Spaces     []string       `json:"spaces,omitempty"`
+	Tables     []string       `json:"tables,omitempty"`
+	Workflows  []string       `json:"workflows,omitempty"`
+	Skills     []string       `json:"skills,omitempty"`
+	ToneBlocks []string       `json:"tone_blocks,omitempty"`
+	Brand      map[string]any `json:"brand,omitempty"`
+}
+
+type fitoutManifest struct {
+	SchemaVersion        string              `json:"schema_version"`
+	Slug                 string              `json:"slug"`
+	Version              string              `json:"version"`
+	Name                 fitoutLocalizedText `json:"name"`
+	Description          fitoutLocalizedText `json:"description,omitempty"`
+	RequiresCoreVersion  string              `json:"requires_core_version,omitempty"`
+	RequiredCapabilities []string            `json:"required_capabilities,omitempty"`
+	StorageIsolation     string              `json:"storage_isolation,omitempty"`
+	SchemaName           string              `json:"schema_name,omitempty"`
+	DefaultsFile         string              `json:"defaults_file,omitempty"`
+	Defaults             map[string]any      `json:"defaults,omitempty"`
+	Assets               fitoutAssets        `json:"assets,omitempty"`
 }
 
 type tableSchema struct {
@@ -157,15 +172,15 @@ type toneBlocksDocument struct {
 	Blocks        []toneBlockNode `json:"blocks,omitempty"`
 }
 
-// packDirToSQPKGZip packages a starter pack directory into a canonical `.sqpkg.zip` byte slice.
-func packDirToSQPKGZip(dir string) ([]byte, error) {
-	sqpkgRaw, err := os.ReadFile(filepath.Join(dir, "sqpkg.json"))
+// packDirToFitoutZip packages a starter pack directory into a deterministic bundle archive for validation.
+func packDirToFitoutZip(dir string) ([]byte, error) {
+	fitoutRaw, err := os.ReadFile(filepath.Join(dir, "fitout.json"))
 	if err != nil {
-		return nil, fmt.Errorf("read sqpkg.json: %w", err)
+		return nil, fmt.Errorf("read fitout.json: %w", err)
 	}
-	var m sqpkgManifest
-	if err := json.Unmarshal(sqpkgRaw, &m); err != nil {
-		return nil, fmt.Errorf("parse sqpkg.json: %w", err)
+	var m fitoutManifest
+	if err := json.Unmarshal(fitoutRaw, &m); err != nil {
+		return nil, fmt.Errorf("parse fitout.json: %w", err)
 	}
 
 	var buf bytes.Buffer
@@ -209,7 +224,7 @@ func packDirToSQPKGZip(dir string) ([]byte, error) {
 		return nil, err
 	}
 
-	for _, skel := range m.SpaceSkeleton {
+	for _, skel := range m.Assets.Spaces {
 		if err := addEntry(path.Join("skeleton", skel, ".gitkeep"), []byte("")); err != nil {
 			_ = zw.Close()
 			return nil, err
@@ -222,22 +237,22 @@ func packDirToSQPKGZip(dir string) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-func validateSQPKGArchive(zipBytes []byte) (filesInspected, tablesValidated, blocksValidated, skillsScanned int, err error) {
-	if len(zipBytes) == 0 || len(zipBytes) > maxSQPKGArchiveBytes {
+func validateFitoutArchive(zipBytes []byte) (filesInspected, tablesValidated, blocksValidated, skillsScanned int, err error) {
+	if len(zipBytes) == 0 || len(zipBytes) > maxPackArchiveBytes {
 		return 0, 0, 0, 0, fmt.Errorf("invalid archive size %d", len(zipBytes))
 	}
 	zr, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
 	if err != nil {
 		return 0, 0, 0, 0, fmt.Errorf("invalid zip: %w", err)
 	}
-	if len(zr.File) == 0 || len(zr.File) > maxSQPKGFileCount {
+	if len(zr.File) == 0 || len(zr.File) > maxPackFileCount {
 		return 0, 0, 0, 0, fmt.Errorf("invalid zip entry count %d", len(zr.File))
 	}
 
 	var (
 		totalUncompressed int64
 		hasManifest       bool
-		manifest          sqpkgManifest
+		manifest          fitoutManifest
 		entries           = make(map[string]bool)
 	)
 
@@ -256,16 +271,16 @@ func validateSQPKGArchive(zipBytes []byte) (filesInspected, tablesValidated, blo
 		if err != nil {
 			return 0, 0, 0, 0, err
 		}
-		data, readErr := io.ReadAll(io.LimitReader(rc, maxSQPKGSingleFileBytes+1))
+		data, readErr := io.ReadAll(io.LimitReader(rc, maxPackSingleFileBytes+1))
 		_ = rc.Close()
 		if readErr != nil {
 			return 0, 0, 0, 0, readErr
 		}
-		if int64(len(data)) > maxSQPKGSingleFileBytes {
+		if int64(len(data)) > maxPackSingleFileBytes {
 			return 0, 0, 0, 0, fmt.Errorf("entry %q exceeds single file limit", f.Name)
 		}
 		totalUncompressed += int64(len(data))
-		if totalUncompressed > maxSQPKGTotalUncompressed {
+		if totalUncompressed > maxPackTotalUncompressed {
 			return 0, 0, 0, 0, fmt.Errorf("archive exceeds total uncompressed limit")
 		}
 		filesInspected++
@@ -279,28 +294,45 @@ func validateSQPKGArchive(zipBytes []byte) (filesInspected, tablesValidated, blo
 		base := strings.ToLower(path.Base(f.Name))
 
 		switch {
-		case f.Name == "sqpkg.json":
+		case f.Name == "fitout.json":
 			if err := json.Unmarshal(data, &manifest); err != nil {
-				return 0, 0, 0, 0, fmt.Errorf("invalid sqpkg.json: %w", err)
+				return 0, 0, 0, 0, fmt.Errorf("invalid fitout.json: %w", err)
 			}
-			if manifest.SchemaVersion != sqpkgSchemaVersionV1 {
-				return 0, 0, 0, 0, fmt.Errorf("invalid sqpkg schema_version %q", manifest.SchemaVersion)
+			if manifest.SchemaVersion != fitoutSchemaVersionV1 {
+				return 0, 0, 0, 0, fmt.Errorf("invalid fitout schema_version %q", manifest.SchemaVersion)
 			}
 			if !reResourceSlug.MatchString(manifest.Slug) {
-				return 0, 0, 0, 0, fmt.Errorf("invalid sqpkg slug %q", manifest.Slug)
+				return 0, 0, 0, 0, fmt.Errorf("invalid fitout slug %q", manifest.Slug)
 			}
 			if strings.TrimSpace(manifest.Version) == "" {
-				return 0, 0, 0, 0, fmt.Errorf("sqpkg version is required")
+				return 0, 0, 0, 0, fmt.Errorf("fitout version is required")
+			}
+			if strings.TrimSpace(manifest.Name.EN) == "" && strings.TrimSpace(manifest.Name.ZH) == "" {
+				return 0, 0, 0, 0, fmt.Errorf("fitout localized name is required")
 			}
 			hasManifest = true
 
 		case f.Name == "fdbase-extension.json":
-			extManifest, err := extsdk.ParseManifest(data)
-			if err != nil {
-				return 0, 0, 0, 0, fmt.Errorf("fdbase-extension.json failed extsdk.ParseManifest: %w", err)
+			var peek struct {
+				SchemaVersion string `json:"schemaVersion"`
 			}
-			if extManifest.Runtime.Tier != extsdk.TierDeclarative {
-				return 0, 0, 0, 0, fmt.Errorf("expected declarative tier, got %q", extManifest.Runtime.Tier)
+			_ = json.Unmarshal(data, &peek)
+			if peek.SchemaVersion == extsdk.SchemaVersionV2 {
+				extManifest, err := extsdk.ParseManifestV2(data)
+				if err != nil {
+					return 0, 0, 0, 0, fmt.Errorf("fdbase-extension.json failed extsdk.ParseManifestV2: %w", err)
+				}
+				if extManifest.Runtime.Tier != extsdk.TierDeclarative {
+					return 0, 0, 0, 0, fmt.Errorf("expected declarative tier, got %q", extManifest.Runtime.Tier)
+				}
+			} else {
+				extManifest, err := extsdk.ParseManifest(data)
+				if err != nil {
+					return 0, 0, 0, 0, fmt.Errorf("fdbase-extension.json failed extsdk.ParseManifest: %w", err)
+				}
+				if extManifest.Runtime.Tier != extsdk.TierDeclarative {
+					return 0, 0, 0, 0, fmt.Errorf("expected declarative tier, got %q", extManifest.Runtime.Tier)
+				}
 			}
 
 		case strings.HasPrefix(lower, "tables/") && strings.HasSuffix(lower, ".json"):
@@ -333,11 +365,18 @@ func validateSQPKGArchive(zipBytes []byte) (filesInspected, tablesValidated, blo
 	}
 
 	if !hasManifest {
-		return 0, 0, 0, 0, fmt.Errorf("missing required sqpkg.json")
+		return 0, 0, 0, 0, fmt.Errorf("missing required fitout.json")
 	}
-	for _, ref := range append(append(manifest.TableFiles, manifest.BlockFiles...), manifest.SkillFiles...) {
+	var allRefs []string
+	allRefs = append(allRefs, manifest.Assets.Tables...)
+	allRefs = append(allRefs, manifest.Assets.ToneBlocks...)
+	allRefs = append(allRefs, manifest.Assets.Skills...)
+	if df := strings.TrimSpace(manifest.DefaultsFile); df != "" {
+		allRefs = append(allRefs, df)
+	}
+	for _, ref := range allRefs {
 		if !entries[ref] {
-			return 0, 0, 0, 0, fmt.Errorf("sqpkg.json references missing entry %q", ref)
+			return 0, 0, 0, 0, fmt.Errorf("fitout.json references missing entry %q", ref)
 		}
 	}
 	return filesInspected, tablesValidated, blocksValidated, skillsScanned, nil
@@ -516,39 +555,94 @@ func scanSkillMarkdownStrict(content string) error {
 	return nil
 }
 
-func TestOfficialStarterPacks_SQPKGZipAndSecurityValidation(t *testing.T) {
-	packs := []string{
-		"trade-quote-starter",
-		"sales-crm-starter",
+func TestOfficialStarterPacks_FitoutBundleAndSecurityValidation(t *testing.T) {
+	packs := []struct {
+		dir       string
+		minFiles  int
+		minTables int
+		minBlocks int
+	}{
+		{dir: "trade-quote-starter", minFiles: 7, minTables: 2, minBlocks: 2},
+		{dir: "sales-crm-starter", minFiles: 7, minTables: 2, minBlocks: 2},
+		{dir: "fitout-starter-acme", minFiles: 6, minTables: 0, minBlocks: 1},
 	}
 
-	for _, slug := range packs {
-		slug := slug
-		t.Run(slug, func(t *testing.T) {
-			zipBytes, err := packDirToSQPKGZip(slug)
+	for _, tc := range packs {
+		tc := tc
+		t.Run(tc.dir, func(t *testing.T) {
+			zipBytes, err := packDirToFitoutZip(tc.dir)
 			if err != nil {
-				t.Fatalf("packDirToSQPKGZip(%s) failed: %v", slug, err)
+				t.Fatalf("packDirToFitoutZip(%s) failed: %v", tc.dir, err)
 			}
 
-			files, tables, blocks, skills, err := validateSQPKGArchive(zipBytes)
+			files, tables, blocks, skills, err := validateFitoutArchive(zipBytes)
 			if err != nil {
-				t.Fatalf("validateSQPKGArchive(%s) failed: %v", slug, err)
+				t.Fatalf("validateFitoutArchive(%s) failed: %v", tc.dir, err)
 			}
-			if files < 7 {
-				t.Fatalf("expected >=7 declarative files in %s.sqpkg.zip, got %d", slug, files)
+			if files < tc.minFiles {
+				t.Fatalf("expected >=%d declarative files in %s bundle, got %d", tc.minFiles, tc.dir, files)
 			}
-			if tables < 2 {
-				t.Fatalf("expected >=2 table schemas in %s, got %d", slug, tables)
+			if tables < tc.minTables {
+				t.Fatalf("expected >=%d table schemas in %s, got %d", tc.minTables, tc.dir, tables)
 			}
-			if blocks < 2 { // blocks/<id>.json + tone-blocks.json
-				t.Fatalf("expected validated Tone Blocks IR documents in %s, got %d", slug, blocks)
+			if blocks < tc.minBlocks {
+				t.Fatalf("expected >=%d validated Tone Blocks IR documents in %s, got %d", tc.minBlocks, tc.dir, blocks)
 			}
-			if skills < 1 { // SKILL.md
-				t.Fatalf("expected scanned SKILL.md entries in %s, got %d", slug, skills)
+			if skills < 1 {
+				t.Fatalf("expected scanned SKILL.md entries in %s, got %d", tc.dir, skills)
 			}
-			t.Logf("%s.sqpkg.zip verified: %d bytes, %d files, %d tables, %d tone-blocks, %d skills (zero binaries)",
-				slug, len(zipBytes), files, tables, blocks, skills)
+			t.Logf("%s L4 fitout bundle verified: %d bytes, %d files, %d tables, %d tone-blocks, %d skills (zero binaries)",
+				tc.dir, len(zipBytes), files, tables, blocks, skills)
 		})
+	}
+}
+
+func TestNoLegacySQPKGFilesRemainAndAllPacksHaveL4FitoutJSON(t *testing.T) {
+	var legacyFound []string
+	err := filepath.WalkDir(".", func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if !d.IsDir() && strings.EqualFold(d.Name(), "sqpkg.json") {
+			legacyFound = append(legacyFound, p)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk plugins/packs: %v", err)
+	}
+	if len(legacyFound) > 0 {
+		t.Fatalf("legacy sqpkg.json files must not exist under plugins/packs/ (migrated to L4 fitout.json): %v", legacyFound)
+	}
+
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatalf("readdir plugins/packs: %v", err)
+	}
+	packCount := 0
+	for _, e := range entries {
+		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		packCount++
+		fitPath := filepath.Join(e.Name(), "fitout.json")
+		raw, err := os.ReadFile(fitPath)
+		if err != nil {
+			t.Fatalf("pack %q missing canonical L4 fitout.json: %v", e.Name(), err)
+		}
+		var fm fitoutManifest
+		if err := json.Unmarshal(raw, &fm); err != nil {
+			t.Fatalf("pack %q invalid fitout.json: %v", e.Name(), err)
+		}
+		if fm.SchemaVersion != fitoutSchemaVersionV1 {
+			t.Fatalf("pack %q fitout.json schema_version = %q, want %q", e.Name(), fm.SchemaVersion, fitoutSchemaVersionV1)
+		}
+		if fm.Slug == "" || fm.Version == "" || (fm.Name.EN == "" && fm.Name.ZH == "") {
+			t.Fatalf("pack %q fitout.json missing required fields: %+v", e.Name(), fm)
+		}
+	}
+	if packCount < 3 {
+		t.Fatalf("expected >=3 starter packs under plugins/packs/, found %d", packCount)
 	}
 }
 
@@ -840,14 +934,14 @@ func TestOfficialPacks_DeepSchemaSkillWorkflowAndCrossRefIntegrity(t *testing.T)
 	for _, slug := range packs {
 		slug := slug
 		t.Run(slug, func(t *testing.T) {
-			// 1. Validate sqpkg.json <-> fdbase-extension.json consistency
-			sqRaw, err := os.ReadFile(filepath.Join(slug, "sqpkg.json"))
+			// 1. Validate fitout.json <-> fdbase-extension.json consistency
+			fitRaw, err := os.ReadFile(filepath.Join(slug, "fitout.json"))
 			if err != nil {
-				t.Fatalf("read sqpkg.json: %v", err)
+				t.Fatalf("read fitout.json: %v", err)
 			}
-			var sq sqpkgManifest
-			if err := json.Unmarshal(sqRaw, &sq); err != nil {
-				t.Fatalf("parse sqpkg.json: %v", err)
+			var fm fitoutManifest
+			if err := json.Unmarshal(fitRaw, &fm); err != nil {
+				t.Fatalf("parse fitout.json: %v", err)
 			}
 			extRaw, err := os.ReadFile(filepath.Join(slug, "fdbase-extension.json"))
 			if err != nil {
@@ -857,9 +951,9 @@ func TestOfficialPacks_DeepSchemaSkillWorkflowAndCrossRefIntegrity(t *testing.T)
 			if err != nil {
 				t.Fatalf("ParseManifest: %v", err)
 			}
-			if sq.Slug != extM.Slug || sq.Version != extM.Version || sq.License != extM.License {
-				t.Fatalf("sqpkg.json vs fdbase-extension.json mismatch: sq=(%s,%s,%s) ext=(%s,%s,%s)",
-					sq.Slug, sq.Version, sq.License, extM.Slug, extM.Version, extM.License)
+			if fm.SchemaVersion != fitoutSchemaVersionV1 || fm.Slug != extM.Slug || fm.Version != extM.Version {
+				t.Fatalf("fitout.json vs fdbase-extension.json mismatch: fitout=(%s,%s,%s) ext=(%s,%s)",
+					fm.SchemaVersion, fm.Slug, fm.Version, extM.Slug, extM.Version)
 			}
 			if extM.Events != nil {
 				for _, sub := range extM.Events.Subscribes {
@@ -872,7 +966,7 @@ func TestOfficialPacks_DeepSchemaSkillWorkflowAndCrossRefIntegrity(t *testing.T)
 			// 2. Validate every table schema rigorously (unique fld_* keys, valid types, sensitive PII/cost flags)
 			tableFields := make(map[string]map[string]bool)
 			sensitiveFields := make(map[string]bool)
-			for _, relTable := range sq.TableFiles {
+			for _, relTable := range fm.Assets.Tables {
 				tRaw, err := os.ReadFile(filepath.Join(slug, relTable))
 				if err != nil {
 					t.Fatalf("read table %s: %v", relTable, err)
@@ -950,7 +1044,10 @@ func TestOfficialPacks_DeepSchemaSkillWorkflowAndCrossRefIntegrity(t *testing.T)
 			if err != nil {
 				t.Fatalf("read tone-blocks.json: %v", err)
 			}
-			for _, relBlock := range sq.BlockFiles {
+			for _, relBlock := range fm.Assets.ToneBlocks {
+				if relBlock == "tone-blocks.json" {
+					continue
+				}
 				bRaw, err := os.ReadFile(filepath.Join(slug, relBlock))
 				if err != nil {
 					t.Fatalf("read block %s: %v", relBlock, err)
@@ -978,17 +1075,17 @@ func TestOfficialPacks_DeepSchemaSkillWorkflowAndCrossRefIntegrity(t *testing.T)
 						t.Fatalf("pack %s ApprovalActionCard approval_kind %q not documented in SKILL.md", slug, ak)
 					}
 				}
-				// Build and validate the pack's real workflow DAG derived from sqpkg.json space_skeleton stages
+				// Build and validate the pack's real workflow DAG derived from fitout.json assets.spaces stages
 				// and the actual ApprovalActionCard HITL gates declared in tone-blocks.json.
-				if len(sq.SpaceSkeleton) < 2 {
-					t.Fatalf("pack %s expected >=2 space_skeleton workflow stages, got %d", slug, len(sq.SpaceSkeleton))
+				if len(fm.Assets.Spaces) < 2 {
+					t.Fatalf("pack %s expected >=2 assets.spaces workflow stages, got %d", slug, len(fm.Assets.Spaces))
 				}
 				wf := workflowGraph{ID: slug + "-workflow"}
-				for idx, stage := range sq.SpaceSkeleton {
+				for idx, stage := range fm.Assets.Spaces {
 					stageID := strings.TrimSpace(stage)
 					var next []string
-					if idx+1 < len(sq.SpaceSkeleton) {
-						next = []string{strings.TrimSpace(sq.SpaceSkeleton[idx+1])}
+					if idx+1 < len(fm.Assets.Spaces) {
+						next = []string{strings.TrimSpace(fm.Assets.Spaces[idx+1])}
 					} else {
 						next = []string{"hitl:" + approvalKinds[0]}
 					}
