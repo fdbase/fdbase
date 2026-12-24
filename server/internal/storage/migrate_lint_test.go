@@ -203,6 +203,73 @@ func TestLintMigrationSQL_RulesAndDirectives(t *testing.T) {
 			`,
 			wantRules: nil,
 		},
+		{
+			name: "rejects DROP TABLE hidden inside DO $$ block",
+			sql: `
+				DO $$
+				BEGIN
+					DROP TABLE IF EXISTS legacy_tokens;
+				END $$;
+			`,
+			wantRules: []string{
+				"FORBIDDEN_DROP_TABLE",
+			},
+		},
+		{
+			name: "rejects DROP COLUMN and TRUNCATE hidden inside tagged DO $tag$ block",
+			sql: `
+				DO $cleanup$
+				BEGIN
+					ALTER TABLE users DROP COLUMN IF EXISTS old_col;
+					TRUNCATE TABLE audit_logs;
+				END $cleanup$;
+			`,
+			wantRules: []string{
+				"FORBIDDEN_DROP_COLUMN",
+				"FORBIDDEN_TRUNCATE",
+			},
+		},
+		{
+			name: "rejects destructive DDL inside DO LANGUAGE plpgsql and EXECUTE $sql$",
+			sql: `
+				DO LANGUAGE plpgsql $body$
+				BEGIN
+					EXECUTE $sql$
+						ALTER TABLE spaces ALTER COLUMN slug TYPE VARCHAR(64);
+					$sql$;
+				END $body$;
+			`,
+			wantRules: []string{
+				"FORBIDDEN_ALTER_COLUMN_TYPE",
+			},
+		},
+		{
+			name: "ignores comments, single-quoted strings, and trigger BEFORE TRUNCATE inside DO $$ block",
+			sql: `
+				DO $$
+				BEGIN
+					-- DROP TABLE users; TRUNCATE audit_logs;
+					/* ALTER TABLE users DROP COLUMN email; */
+					PERFORM 'DROP TABLE fake; TRUNCATE fake;';
+					CREATE TRIGGER trg_no_trunc
+						BEFORE TRUNCATE ON audit_logs
+						FOR EACH STATEMENT
+						EXECUTE FUNCTION fdbase_audit_logs_immutable();
+				END $$;
+			`,
+			wantRules: nil,
+		},
+		{
+			name: "allows destructive DDL inside DO $$ when -- fdbase:risk=breaking is declared",
+			sql: `
+				-- fdbase:risk=breaking
+				DO $$
+				BEGIN
+					DROP TABLE IF EXISTS legacy_tokens;
+				END $$;
+			`,
+			wantRules: nil,
+		},
 	}
 
 	for _, tc := range tests {
@@ -398,5 +465,27 @@ func TestWithGlobalMigrateLock_SchemaGuard_Preflight_PG17(t *testing.T) {
 	}
 	if _, err := CheckSchemaCompatibility(ctx, pool, "0.2.0"); !errors.Is(err, ErrIncompatibleSchema) {
 		t.Fatalf("expected ErrIncompatibleSchema for 0.2.0 against floor 0.3.0, got %v", err)
+	}
+
+	// 4. Formalized 0011_oidc_providers.sql must create oidc_providers + indexes cleanly via Migrate().
+	var hasOIDCTable bool
+	if err := pool.QueryRow(ctx, `SELECT to_regclass('public.oidc_providers') IS NOT NULL`).Scan(&hasOIDCTable); err != nil {
+		t.Fatalf("check oidc_providers table: %v", err)
+	}
+	if !hasOIDCTable {
+		t.Fatalf("expected 0011_oidc_providers.sql to create public.oidc_providers table")
+	}
+	var idxCount int
+	if err := pool.QueryRow(ctx, `
+		SELECT COUNT(*)
+		FROM pg_indexes
+		WHERE schemaname = 'public'
+		  AND tablename = 'oidc_providers'
+		  AND indexname IN ('uq_oidc_providers_slug', 'idx_oidc_providers_org')
+	`).Scan(&idxCount); err != nil {
+		t.Fatalf("check oidc_providers indexes: %v", err)
+	}
+	if idxCount != 2 {
+		t.Fatalf("expected 2 oidc_providers indexes (uq_oidc_providers_slug, idx_oidc_providers_org), got %d", idxCount)
 	}
 }

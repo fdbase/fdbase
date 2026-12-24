@@ -2,11 +2,16 @@ package tables
 
 import (
 	"context"
+	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/realchendahuang/fdbase/server/internal/platform/ha"
 )
 
 func TestSchemaCache_HitCloneTTLEvictionAndInvalidation(t *testing.T) {
@@ -157,4 +162,177 @@ func BenchmarkGetTableWithSchema_CacheHit(b *testing.B) {
 			}
 		}
 	})
+}
+
+type testHACluster struct {
+	mu    sync.RWMutex
+	nodes map[string]*testHAReplicaBus
+}
+
+type testHAReplicaBus struct {
+	cluster *testHACluster
+	nodeID  string
+
+	mu   sync.RWMutex
+	subs map[string][]ha.SignalHandler
+}
+
+func newTestHACluster() *testHACluster {
+	return &testHACluster{nodes: make(map[string]*testHAReplicaBus)}
+}
+
+func (c *testHACluster) Replica(nodeID string) *testHAReplicaBus {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	r := &testHAReplicaBus{
+		cluster: c,
+		nodeID:  nodeID,
+		subs:    make(map[string][]ha.SignalHandler),
+	}
+	c.nodes[nodeID] = r
+	return r
+}
+
+func (r *testHAReplicaBus) Publish(ctx context.Context, sig ha.ControlSignal) error {
+	if sig.Origin == "" {
+		sig.Origin = r.nodeID
+	}
+	r.cluster.mu.RLock()
+	peers := make([]*testHAReplicaBus, 0, len(r.cluster.nodes))
+	for id, node := range r.cluster.nodes {
+		if id == sig.Origin {
+			continue
+		}
+		peers = append(peers, node)
+	}
+	r.cluster.mu.RUnlock()
+
+	for _, peer := range peers {
+		peer.mu.RLock()
+		handlers := append([]ha.SignalHandler(nil), peer.subs[sig.Type]...)
+		peer.mu.RUnlock()
+		for _, h := range handlers {
+			h(ctx, sig)
+		}
+	}
+	return nil
+}
+
+func (r *testHAReplicaBus) Subscribe(eventType string, handler ha.SignalHandler) func() {
+	r.mu.Lock()
+	r.subs[eventType] = append(r.subs[eventType], handler)
+	r.mu.Unlock()
+	return func() {
+		r.mu.Lock()
+		delete(r.subs, eventType)
+		r.mu.Unlock()
+	}
+}
+
+func TestSchemaCache_HABroadcastInvalidatesPeerReplica(t *testing.T) {
+	cluster := newTestHACluster()
+	storeA := NewStore(nil, WithSchemaCacheTTL(5*time.Minute), WithHABroadcaster(cluster.Replica("replica-a")))
+	storeB := NewStore(nil, WithSchemaCacheTTL(5*time.Minute))
+	unsubB := storeB.AttachHABroadcaster(cluster.Replica("replica-b"))
+	defer unsubB()
+
+	tid1 := uuid.NewString()
+	tid2 := uuid.NewString()
+	s1 := TableWithSchema{Table: Table{ID: tid1, Name: "Table 1"}}
+	s2 := TableWithSchema{Table: Table{ID: tid2, Name: "Table 2"}}
+	storeA.schemaCache.Put(tid1, s1)
+	storeA.schemaCache.Put(tid2, s2)
+	storeB.schemaCache.Put(tid1, s1)
+	storeB.schemaCache.Put(tid2, s2)
+
+	// 1. Replica A invalidates tid1 -> Replica B's schemaCache MUST evict tid1 immediately, keeping tid2.
+	storeA.InvalidateTableSchema(tid1)
+	if _, ok := storeA.schemaCache.Get(tid1); ok {
+		t.Fatalf("expected replica A schemaCache to evict %s", tid1)
+	}
+	if _, ok := storeB.schemaCache.Get(tid1); ok {
+		t.Fatalf("expected replica B schemaCache to invalidate %s via HA broadcast from replica A", tid1)
+	}
+	if _, ok := storeB.schemaCache.Get(tid2); !ok {
+		t.Fatalf("expected replica B schemaCache to retain unaffected table %s", tid2)
+	}
+
+	// 2. Replica A invalidates all -> Replica B's schemaCache clears completely.
+	storeA.InvalidateAllTableSchemas()
+	if _, ok := storeB.schemaCache.Get(tid2); ok {
+		t.Fatalf("expected replica B schemaCache to evict %s on InvalidateAllTableSchemas broadcast", tid2)
+	}
+
+	// 3. After detaching Replica B, broadcasts no longer affect it.
+	unsubB()
+	storeB.schemaCache.Put(tid2, s2)
+	storeA.InvalidateTableSchema(tid2)
+	if _, ok := storeB.schemaCache.Get(tid2); !ok {
+		t.Fatalf("expected detached replica B to remain unaffected by subsequent broadcasts")
+	}
+}
+
+func TestSchemaCache_RealPG17ControlBusInvalidatesPeerReplica(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
+	if dsn == "" {
+		dsn = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	}
+	if dsn == "" {
+		t.Skip("DATABASE_URL not set; skipping PG17 HA ControlBus test")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("pgxpool.New: %v", err)
+	}
+	defer pool.Close()
+
+	ch := "fdb_tbl_sc_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+	busA, err := ha.NewControlBus(ha.BusConfig{DirectPool: pool, NodeID: "tbl-node-a", Channel: ch})
+	if err != nil {
+		t.Fatalf("NewControlBus A: %v", err)
+	}
+	defer func() { _ = busA.Close() }()
+	busB, err := ha.NewControlBus(ha.BusConfig{DirectPool: pool, NodeID: "tbl-node-b", Channel: ch})
+	if err != nil {
+		t.Fatalf("NewControlBus B: %v", err)
+	}
+	defer func() { _ = busB.Close() }()
+
+	if err := busA.Start(ctx); err != nil {
+		t.Fatalf("busA.Start: %v", err)
+	}
+	if err := busB.Start(ctx); err != nil {
+		t.Fatalf("busB.Start: %v", err)
+	}
+	if err := busA.WaitReady(ctx); err != nil {
+		t.Fatalf("busA.WaitReady: %v", err)
+	}
+	if err := busB.WaitReady(ctx); err != nil {
+		t.Fatalf("busB.WaitReady: %v", err)
+	}
+
+	storeA := NewStore(nil, WithSchemaCacheTTL(5*time.Minute))
+	unsubA := storeA.AttachHABroadcaster(busA)
+	defer unsubA()
+	storeB := NewStore(nil, WithSchemaCacheTTL(5*time.Minute))
+	unsubB := storeB.AttachHABroadcaster(busB)
+	defer unsubB()
+
+	tid := uuid.NewString()
+	storeB.schemaCache.Put(tid, TableWithSchema{Table: Table{ID: tid, Name: "Live HA Table"}})
+
+	storeA.InvalidateTableSchema(tid)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, ok := storeB.schemaCache.Get(tid); !ok {
+			return // invalidated via PG LISTEN/NOTIFY!
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for PG17 LISTEN/NOTIFY to invalidate replica B schemaCache for %s", tid)
 }

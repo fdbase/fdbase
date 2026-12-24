@@ -1029,6 +1029,127 @@ func (s *Service) RecordAudit(ctx context.Context, entry AuditEntry) error {
 	return insertAuditLog(ctx, s.pool, entry)
 }
 
+// ImpactWeights defines the canonical per-unit hours-saved weights shared across
+// core/approvals (ImpactSummary) and core/ops (DualLedgerService).
+type ImpactWeights struct {
+	HoursPerDocument    float64
+	HoursPerRiskBlocked float64
+	HoursPerApproval    float64
+	HoursPerDraftAccept float64
+	HoursPerWorkflowRun float64
+}
+
+// DefaultImpactWeights returns the canonical FDBase L1 ROI time-saved weights.
+func DefaultImpactWeights() ImpactWeights {
+	return ImpactWeights{
+		HoursPerDocument:    defaultHoursPerDocument,
+		HoursPerRiskBlocked: defaultHoursPerRiskBlocked,
+		HoursPerApproval:    defaultHoursPerApproval,
+		HoursPerDraftAccept: defaultHoursPerDraftAccept,
+		HoursPerWorkflowRun: defaultHoursPerApproval,
+	}
+}
+
+// ImpactReconcileInput carries raw audit-log counters, live approval_requests counters,
+// and module-owned DashboardMetricCollector counters to reconcile into canonical ROI totals.
+type ImpactReconcileInput struct {
+	AuditDocumentsProcessed int64
+	AuditRisksBlocked       int64
+	AuditApprovalsCreated   int64
+	AuditApprovalsDecided   int64
+	AuditApprovalsApproved  int64
+	AuditApprovalsRejected  int64
+	AuditWorkflowsDone      int64
+	AuditBlockedSecurity    int64
+	AuditHoursSaved         float64
+
+	TablePending  int64
+	TableCreated  int64
+	TableApproved int64
+	TableRejected int64
+
+	ModuleDocumentsProcessed int64
+	ModuleWorkflowsSucceeded int64
+	ModuleExtraHoursSaved    float64
+}
+
+// ImpactReconcileResult holds reconciled canonical ROI counts and rounded hours saved.
+type ImpactReconcileResult struct {
+	DocumentsProcessed  int64
+	RisksBlocked        int64
+	ApprovalsCreated    int64
+	ApprovalsDecided    int64
+	ApprovalsApproved   int64
+	ApprovalsRejected   int64
+	PendingApprovals    int64
+	EstimatedHoursSaved float64
+}
+
+// RoundHoursSaved rounds hours to 2 decimal places using canonical ROI ledger precision.
+func RoundHoursSaved(hours float64) float64 {
+	return math.Round(hours*100) / 100
+}
+
+// EstimateImpactHours computes baseline estimated hours saved from unit counters using weights.
+func EstimateImpactHours(docs, risksBlocked, approvalsDecided, draftsAccepted, workflowsSucceeded int64, w ImpactWeights) float64 {
+	return RoundHoursSaved(
+		float64(docs)*w.HoursPerDocument +
+			float64(risksBlocked)*w.HoursPerRiskBlocked +
+			float64(approvalsDecided)*w.HoursPerApproval +
+			float64(draftsAccepted)*w.HoursPerDraftAccept +
+			float64(workflowsSucceeded)*w.HoursPerWorkflowRun,
+	)
+}
+
+// ReconcileImpactMetrics merges audit_logs impact aggregates with live approval_requests and
+// module collector snapshots without double-counting, returning reconciled counts and rounded hours saved.
+func ReconcileImpactMetrics(in ImpactReconcileInput, w ImpactWeights) ImpactReconcileResult {
+	out := ImpactReconcileResult{
+		DocumentsProcessed: in.AuditDocumentsProcessed,
+		RisksBlocked:       in.AuditRisksBlocked,
+		ApprovalsCreated:   in.AuditApprovalsCreated,
+		ApprovalsDecided:   in.AuditApprovalsDecided,
+		ApprovalsApproved:  in.AuditApprovalsApproved,
+		ApprovalsRejected:  in.AuditApprovalsRejected,
+		PendingApprovals:   in.TablePending,
+	}
+	hoursSaved := in.AuditHoursSaved
+
+	if in.TableCreated > out.ApprovalsCreated {
+		out.ApprovalsCreated = in.TableCreated
+	}
+	if in.TableApproved > out.ApprovalsApproved {
+		out.ApprovalsApproved = in.TableApproved
+	}
+	if in.TableRejected > out.ApprovalsRejected {
+		out.ApprovalsRejected = in.TableRejected
+	}
+	tblDecided := in.TableApproved + in.TableRejected
+	if tblDecided > out.ApprovalsDecided {
+		delta := tblDecided - out.ApprovalsDecided
+		out.ApprovalsDecided = tblDecided
+		hoursSaved += float64(delta) * w.HoursPerApproval
+	}
+	tblRisksBlocked := in.TableRejected + in.AuditBlockedSecurity
+	if tblRisksBlocked > out.RisksBlocked {
+		delta := tblRisksBlocked - out.RisksBlocked
+		out.RisksBlocked = tblRisksBlocked
+		hoursSaved += float64(delta) * w.HoursPerRiskBlocked
+	}
+	if in.ModuleDocumentsProcessed > out.DocumentsProcessed {
+		delta := in.ModuleDocumentsProcessed - out.DocumentsProcessed
+		out.DocumentsProcessed = in.ModuleDocumentsProcessed
+		hoursSaved += float64(delta) * w.HoursPerDocument
+	}
+	if in.ModuleWorkflowsSucceeded > in.AuditWorkflowsDone {
+		hoursSaved += float64(in.ModuleWorkflowsSucceeded-in.AuditWorkflowsDone) * w.HoursPerWorkflowRun
+	}
+	hoursSaved += in.ModuleExtraHoursSaved
+
+	out.EstimatedHoursSaved = RoundHoursSaved(hoursSaved)
+	return out
+}
+
 // ImpactSummary aggregates the boss business-outcome ROI ledger (Business Impact)
 // over the past `days` days (defaults to 7 when days <= 0).
 func (s *Service) ImpactSummary(ctx context.Context, orgID string, days int) (ImpactSummary, error) {
@@ -1050,6 +1171,7 @@ func (s *Service) ImpactSummary(ctx context.Context, orgID string, days int) (Im
 		Since: since,
 	}
 
+	weights := DefaultImpactWeights()
 	var (
 		hoursSaved            float64
 		blockedSecurityEvents int64
@@ -1099,10 +1221,10 @@ func (s *Service) ImpactSummary(ctx context.Context, orgID string, days int) (Im
 		aggSQL,
 		orgID,
 		since,
-		defaultHoursPerDocument,
-		defaultHoursPerRiskBlocked,
-		defaultHoursPerApproval,
-		defaultHoursPerDraftAccept,
+		weights.HoursPerDocument,
+		weights.HoursPerRiskBlocked,
+		weights.HoursPerApproval,
+		weights.HoursPerDraftAccept,
 	).Scan(
 		&summary.DocumentsProcessed,
 		&summary.RisksBlocked,
@@ -1133,45 +1255,40 @@ func (s *Service) ImpactSummary(ctx context.Context, orgID string, days int) (Im
 	`, orgID, since).Scan(&tblPending, &tblCreated, &tblApproved, &tblRejected); err != nil {
 		return ImpactSummary{}, fmt.Errorf("approvals: reconcile approval_requests for impact: %w", err)
 	}
-	summary.PendingApprovals = tblPending
-	if tblCreated > summary.ApprovalsCreated {
-		summary.ApprovalsCreated = tblCreated
-	}
-	if tblApproved > summary.ApprovalsApproved {
-		summary.ApprovalsApproved = tblApproved
-	}
-	if tblRejected > summary.ApprovalsRejected {
-		summary.ApprovalsRejected = tblRejected
-	}
-	tblDecided := tblApproved + tblRejected
-	if tblDecided > summary.ApprovalsDecided {
-		delta := tblDecided - summary.ApprovalsDecided
-		summary.ApprovalsDecided = tblDecided
-		hoursSaved += float64(delta) * defaultHoursPerApproval
-	}
-	tblRisksBlocked := tblRejected + blockedSecurityEvents
-	if tblRisksBlocked > summary.RisksBlocked {
-		delta := tblRisksBlocked - summary.RisksBlocked
-		summary.RisksBlocked = tblRisksBlocked
-		hoursSaved += float64(delta) * defaultHoursPerRiskBlocked
-	}
 
 	// Reconcile module-owned counters via registered DashboardMetricCollectors (zero foreign SQL).
 	modSnap := s.collectModuleMetrics(ctx, contracts.MetricScope{
 		OrgID: orgID,
 		Since: since,
 	})
-	if modSnap.DocumentsProcessed > summary.DocumentsProcessed {
-		delta := modSnap.DocumentsProcessed - summary.DocumentsProcessed
-		summary.DocumentsProcessed = modSnap.DocumentsProcessed
-		hoursSaved += float64(delta) * defaultHoursPerDocument
-	}
-	if modSnap.WorkflowsSucceeded > auditWorkflowsDone {
-		hoursSaved += float64(modSnap.WorkflowsSucceeded-auditWorkflowsDone) * defaultHoursPerApproval
-	}
-	hoursSaved += modSnap.ExtraHoursSaved
 
-	summary.EstimatedHoursSaved = math.Round(hoursSaved*100) / 100
+	reconciled := ReconcileImpactMetrics(ImpactReconcileInput{
+		AuditDocumentsProcessed:  summary.DocumentsProcessed,
+		AuditRisksBlocked:        summary.RisksBlocked,
+		AuditApprovalsCreated:    summary.ApprovalsCreated,
+		AuditApprovalsDecided:    summary.ApprovalsDecided,
+		AuditApprovalsApproved:   summary.ApprovalsApproved,
+		AuditApprovalsRejected:   summary.ApprovalsRejected,
+		AuditWorkflowsDone:       auditWorkflowsDone,
+		AuditBlockedSecurity:     blockedSecurityEvents,
+		AuditHoursSaved:          hoursSaved,
+		TablePending:             tblPending,
+		TableCreated:             tblCreated,
+		TableApproved:            tblApproved,
+		TableRejected:            tblRejected,
+		ModuleDocumentsProcessed: modSnap.DocumentsProcessed,
+		ModuleWorkflowsSucceeded: modSnap.WorkflowsSucceeded,
+		ModuleExtraHoursSaved:    modSnap.ExtraHoursSaved,
+	}, weights)
+
+	summary.DocumentsProcessed = reconciled.DocumentsProcessed
+	summary.RisksBlocked = reconciled.RisksBlocked
+	summary.ApprovalsCreated = reconciled.ApprovalsCreated
+	summary.ApprovalsDecided = reconciled.ApprovalsDecided
+	summary.ApprovalsApproved = reconciled.ApprovalsApproved
+	summary.ApprovalsRejected = reconciled.ApprovalsRejected
+	summary.PendingApprovals = reconciled.PendingApprovals
+	summary.EstimatedHoursSaved = reconciled.EstimatedHoursSaved
 	return summary, nil
 }
 

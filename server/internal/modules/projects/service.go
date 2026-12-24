@@ -1879,6 +1879,7 @@ func (s *Service) MarkStaleBySourceURI(ctx context.Context, sourceURI, reason st
 		reason = "source updated: " + sourceURI
 	}
 
+	anchorLike := escapeSQLLike(baseURI) + "#%"
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE project_memory
 		SET stale = true,
@@ -1891,10 +1892,10 @@ func (s *Service) MarkStaleBySourceURI(ctx context.Context, sourceURI, reason st
 		      OR EXISTS (
 		          SELECT 1
 		          FROM jsonb_array_elements_text(source_links) AS elem
-		          WHERE elem = $2 OR elem LIKE ($2 || '#%')
+		          WHERE elem = $2 OR elem LIKE $4 ESCAPE '\'
 		      )
 		  )
-	`, sourceURI, baseURI, reason)
+	`, sourceURI, baseURI, reason, anchorLike)
 	if err != nil {
 		return 0, fmt.Errorf("projects: mark stale by source uri: %w", err)
 	}
@@ -1924,6 +1925,9 @@ func (s *Service) MarkStaleBySourceURIPrefix(ctx context.Context, prefixURI, rea
 	if reason == "" {
 		reason = "source updated: " + baseURI
 	}
+	escapedBase := escapeSQLLike(baseURI)
+	slashLike := escapedBase + "/%"
+	anchorLike := escapedBase + "#%"
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE project_memory
 		SET stale = true,
@@ -1933,9 +1937,11 @@ func (s *Service) MarkStaleBySourceURIPrefix(ctx context.Context, prefixURI, rea
 		  AND EXISTS (
 		      SELECT 1
 		      FROM jsonb_array_elements_text(source_links) AS elem
-		      WHERE elem = $1 OR elem LIKE ($1 || '/%') OR elem LIKE ($1 || '#%')
+		      WHERE elem = $1
+		         OR elem LIKE $3 ESCAPE '\'
+		         OR elem LIKE $4 ESCAPE '\'
 		  )
-	`, baseURI, reason)
+	`, baseURI, reason, slashLike, anchorLike)
 	if err != nil {
 		return 0, fmt.Errorf("projects: mark stale by source uri prefix: %w", err)
 	}
@@ -2191,11 +2197,18 @@ func extractDeletedFolderPrefixes(evt *extsdk.DomainEvent) []string {
 	return out
 }
 
+var sqlLikeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+func escapeSQLLike(s string) string {
+	return sqlLikeEscaper.Replace(s)
+}
+
 func (s *Service) rewriteMovedPathURIs(ctx context.Context, evt *extsdk.DomainEvent) (bool, error) {
 	if len(evt.Data) == 0 {
 		return false, nil
 	}
 	var payload struct {
+		SpaceID   string `json:"space_id"`
 		SpaceSlug string `json:"space_slug"`
 		OldPath   string `json:"old_path"`
 		FromPath  string `json:"from_path"`
@@ -2212,6 +2225,17 @@ func (s *Service) rewriteMovedPathURIs(ctx context.Context, evt *extsdk.DomainEv
 			spaceSlug = parsed.Space
 		}
 	}
+	spaceID := strings.TrimSpace(payload.SpaceID)
+	if spaceID == "" {
+		spaceID = strings.TrimSpace(evt.SpaceID)
+	}
+	var spaceParam any
+	if spaceID != "" {
+		if _, err := uuid.Parse(spaceID); err == nil {
+			spaceParam = spaceID
+		}
+	}
+
 	oldPath := strings.TrimPrefix(strings.TrimSpace(payload.OldPath), "/")
 	if oldPath == "" {
 		oldPath = strings.TrimPrefix(strings.TrimSpace(payload.FromPath), "/")
@@ -2237,20 +2261,31 @@ func (s *Service) rewriteMovedPathURIs(ctx context.Context, evt *extsdk.DomainEv
 		pairs = append(pairs, [2]string{oldEnc, newEnc})
 	}
 
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return false, fmt.Errorf("projects: begin move uri rewrite tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
 	var totalUpdated int64
 	for _, pair := range pairs {
 		oldBase, newBase := pair[0], pair[1]
 		if oldBase == newBase {
 			continue
 		}
+		escapedOld := escapeSQLLike(oldBase)
+		anchorLike := escapedOld + "#%"
+		slashLike := escapedOld + "/%"
+
 		// 1. Rewrite exact & anchored project_links.target_uri (skip rows that would violate UNIQUE).
-		tag, err := s.pool.Exec(ctx, `
+		tag, err := tx.Exec(ctx, `
 			UPDATE project_links pl
 			SET target_uri = CASE
 				WHEN pl.target_uri = $1 THEN $2
 				ELSE $2 || substr(pl.target_uri, length($1) + 1)
 			END
-			WHERE (pl.target_uri = $1 OR pl.target_uri LIKE ($1 || '#%') OR pl.target_uri LIKE ($1 || '/%'))
+			WHERE (pl.target_uri = $1 OR pl.target_uri LIKE $3 ESCAPE '\' OR pl.target_uri LIKE $4 ESCAPE '\')
+			  AND ($5::uuid IS NULL OR pl.space_id = $5::uuid)
 			  AND NOT EXISTS (
 				SELECT 1 FROM project_links dup
 				WHERE dup.project_id = pl.project_id
@@ -2260,36 +2295,43 @@ func (s *Service) rewriteMovedPathURIs(ctx context.Context, evt *extsdk.DomainEv
 					ELSE $2 || substr(pl.target_uri, length($1) + 1)
 				  END
 			  )
-		`, oldBase, newBase)
+		`, oldBase, newBase, anchorLike, slashLike, spaceParam)
 		if err != nil {
 			return false, fmt.Errorf("projects: rewrite moved project_links: %w", err)
 		}
 		totalUpdated += tag.RowsAffected()
 
 		// 2. Rewrite matching elements inside project_memory.source_links JSONB arrays.
-		tagMem, err := s.pool.Exec(ctx, `
+		tagMem, err := tx.Exec(ctx, `
 			UPDATE project_memory pm
 			SET source_links = (
 				SELECT COALESCE(jsonb_agg(
 					CASE
 						WHEN elem = $1 THEN $2
-						WHEN elem LIKE ($1 || '#%') OR elem LIKE ($1 || '/%') THEN $2 || substr(elem, length($1) + 1)
+						WHEN elem LIKE $3 ESCAPE '\' OR elem LIKE $4 ESCAPE '\' THEN $2 || substr(elem, length($1) + 1)
 						ELSE elem
 					END
 				), '[]'::jsonb)
 				FROM jsonb_array_elements_text(pm.source_links) AS elem
 			),
 			updated_at = now()
-			WHERE EXISTS (
+			WHERE ($5::uuid IS NULL OR EXISTS (
+				SELECT 1 FROM projects p WHERE p.id = pm.project_id AND p.space_id = $5::uuid
+			))
+			  AND EXISTS (
 				SELECT 1
 				FROM jsonb_array_elements_text(pm.source_links) AS elem
-				WHERE elem = $1 OR elem LIKE ($1 || '#%') OR elem LIKE ($1 || '/%')
-			)
-		`, oldBase, newBase)
+				WHERE elem = $1 OR elem LIKE $3 ESCAPE '\' OR elem LIKE $4 ESCAPE '\'
+			  )
+		`, oldBase, newBase, anchorLike, slashLike, spaceParam)
 		if err != nil {
 			return false, fmt.Errorf("projects: rewrite moved project_memory source_links: %w", err)
 		}
 		totalUpdated += tagMem.RowsAffected()
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return false, fmt.Errorf("projects: commit move uri rewrite tx: %w", err)
 	}
 
 	return totalUpdated > 0, nil

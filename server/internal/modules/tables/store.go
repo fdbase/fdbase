@@ -81,6 +81,13 @@ func WithChunkIndex(store contracts.ChunkIndexStore) StoreOption {
 	}
 }
 
+// WithHABroadcaster attaches a platform/ha ControlBus for cross-replica schema cache invalidation.
+func WithHABroadcaster(bus SchemaInvalidationBus) StoreOption {
+	return func(s *Store) {
+		s.haBus = bus
+	}
+}
+
 // Store implements the 7-table PG17 multi-dimensional table engine with Pooled + Direct dual-pool support.
 type Store struct {
 	pooled            *pgxpool.Pool
@@ -91,6 +98,7 @@ type Store struct {
 	schemaCacheTTL    time.Duration
 	schemaCacheTTLSet bool
 	schemaCacheCap    int
+	haBus             SchemaInvalidationBus
 
 	chunkMu       sync.RWMutex
 	chunkIndex    contracts.ChunkIndexStore
@@ -139,7 +147,26 @@ func NewStore(pooled *pgxpool.Pool, opts ...StoreOption) *Store {
 		s.schemaCacheTTL = DefaultSchemaCacheTTL
 	}
 	s.schemaCache = newSchemaCache(s.schemaCacheTTL, s.schemaCacheCap)
+	if s.haBus != nil {
+		s.AttachHABroadcaster(s.haBus)
+	}
 	return s
+}
+
+// AttachHABroadcaster wires a platform/ha ControlBus so table/field/view schema mutations
+// invalidate peer replicas' schema caches (and compiled formulas) instead of serving stale schemas.
+func (s *Store) AttachHABroadcaster(bus SchemaInvalidationBus) func() {
+	if s == nil || s.schemaCache == nil {
+		return func() {}
+	}
+	s.schemaCache.mu.Lock()
+	s.schemaCache.onRemoteInvalidate = func(tableID string) {
+		if s.formula != nil {
+			s.formula.InvalidateTable(tableID)
+		}
+	}
+	s.schemaCache.mu.Unlock()
+	return s.schemaCache.AttachHABroadcaster(bus)
 }
 
 // InvalidateTableSchema immediately evicts tableID from the in-process schema LRU cache.

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -23,7 +24,10 @@ import (
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
-const eventSourceWorkflows = "fdbase/modules/workflows"
+const (
+	eventSourceWorkflows = "fdbase/modules/workflows"
+	defaultStepTimeout   = 5 * time.Minute
+)
 
 // StepContext provides read-only execution metadata for an ActionExecutor step invocation.
 type StepContext struct {
@@ -140,6 +144,7 @@ type Service struct {
 	vault           *crypto.Vault
 	digest          *DigestBuffer
 	nowFn           func() time.Time
+	stepTimeout     atomic.Int64
 	getWorkflowHook func(ctx context.Context, id string) (Workflow, error)
 
 	chunkMu       sync.RWMutex
@@ -173,13 +178,38 @@ func NewService(pool *pgxpool.Pool, executor ActionExecutor, bus drivers.EventBu
 	if executor == nil {
 		executor = ActionExecutorFuncs{}
 	}
-	return &Service{
+	s := &Service{
 		pool:     pool,
 		executor: executor,
 		bus:      bus,
 		digest:   NewDigestBuffer(5 * time.Minute),
 		nowFn:    func() time.Time { return time.Now().UTC() },
 	}
+	s.stepTimeout.Store(int64(defaultStepTimeout))
+	return s
+}
+
+// SetStepTimeout configures the maximum duration allowed for a single workflow step executor
+// invocation before canceling its context. Non-positive values reset to defaultStepTimeout (5m).
+func (s *Service) SetStepTimeout(d time.Duration) {
+	if s == nil {
+		return
+	}
+	if d <= 0 {
+		d = defaultStepTimeout
+	}
+	s.stepTimeout.Store(int64(d))
+}
+
+func (s *Service) withStepTimeout(ctx context.Context) (context.Context, context.CancelFunc, time.Duration) {
+	timeout := defaultStepTimeout
+	if s != nil {
+		if d := time.Duration(s.stepTimeout.Load()); d > 0 {
+			timeout = d
+		}
+	}
+	stepCtx, cancel := context.WithTimeout(ctx, timeout)
+	return stepCtx, cancel, timeout
 }
 
 // Digest exposes the built-in anti-storm guardrail #3 (`digest_by_user`) buffer.
@@ -1066,33 +1096,11 @@ func (s *Service) ResumeFromApproval(ctx context.Context, approvalID, decision s
 
 	if decision != DecisionApproved {
 		errMsg := fmt.Sprintf("approval %s", decision)
-		if _, err := s.pool.Exec(ctx, `
-			UPDATE workflow_node_runs
-			SET status = 'failed',
-			    output_json = $3::jsonb,
-			    error = $4,
-			    finished_at = now()
-			WHERE run_id = $1::uuid AND step_index = $2 AND status = 'waiting_approval'
-		`, run.ID, run.CurrentStepIndex, string(gateOutput), errMsg); err != nil {
-			slog.Error("workflows: ResumeFromApproval failed updating rejected gate node",
+		if err := s.persistRejectedGateTx(ctx, run.ID, run.CurrentStepIndex, gateOutput, errMsg); err != nil {
+			slog.Error("workflows: ResumeFromApproval failed persisting rejected gate transition",
 				"run_id", run.ID, "approval_id", approvalID, "error", err)
-			s.markRunFailedBestEffort(ctx, run, &wf, fmt.Sprintf("resume failed: update rejected node: %v", err))
-			return WorkflowRunWithNodes{}, fmt.Errorf("workflows: update rejected gate node: %w", err)
-		}
-
-		if _, err := s.pool.Exec(ctx, `
-			UPDATE workflow_runs
-			SET status = 'failed',
-			    waiting_approval_id = '',
-			    error = $2,
-			    finished_at = now(),
-			    updated_at = now()
-			WHERE id = $1::uuid
-		`, run.ID, errMsg); err != nil {
-			slog.Error("workflows: ResumeFromApproval failed marking rejected run failed",
-				"run_id", run.ID, "approval_id", approvalID, "error", err)
-			s.markRunFailedBestEffort(ctx, run, &wf, fmt.Sprintf("resume failed: mark rejected run: %v", err))
-			return WorkflowRunWithNodes{}, fmt.Errorf("workflows: mark rejected run failed: %w", err)
+			s.markRunFailedBestEffort(ctx, run, &wf, fmt.Sprintf("resume failed: persist rejected gate: %v", err))
+			return WorkflowRunWithNodes{}, err
 		}
 
 		run.Status = RunStatusFailed
@@ -1101,36 +1109,17 @@ func (s *Service) ResumeFromApproval(ctx context.Context, approvalID, decision s
 		return s.GetRunWithNodes(ctx, run.ID)
 	}
 
-	// Approved: mark the gate node succeeded, persist gate output into step context,
+	// Approved: atomically mark the gate node succeeded, persist gate output into step context,
 	// clear waiting_approval_id, and continue sequentially from current_step_index + 1.
-	if _, err := s.pool.Exec(ctx, `
-		UPDATE workflow_node_runs
-		SET status = 'succeeded',
-		    output_json = $3::jsonb,
-		    finished_at = now()
-		WHERE run_id = $1::uuid AND step_index = $2 AND status = 'waiting_approval'
-	`, run.ID, run.CurrentStepIndex, string(gateOutput)); err != nil {
-		slog.Error("workflows: ResumeFromApproval failed marking approved gate node succeeded",
-			"run_id", run.ID, "approval_id", approvalID, "error", err)
-		s.markRunFailedBestEffort(ctx, run, &wf, fmt.Sprintf("resume failed: update approved node: %v", err))
-		return WorkflowRunWithNodes{}, fmt.Errorf("workflows: update approved gate node: %w", err)
-	}
-
 	if run.CurrentStepIndex >= 0 && run.CurrentStepIndex < len(wf.Steps) {
 		outputs[stepOutputKey(wf.Steps[run.CurrentStepIndex], run.CurrentStepIndex)] = gateOutput
 	}
 	ctxBytes := marshalOutputsMap(outputs)
-	if _, err := s.pool.Exec(ctx, `
-		UPDATE workflow_runs
-		SET waiting_approval_id = '',
-		    context_json = $2::jsonb,
-		    updated_at = now()
-		WHERE id = $1::uuid
-	`, run.ID, string(ctxBytes)); err != nil {
-		slog.Error("workflows: ResumeFromApproval failed persisting resumed context",
+	if err := s.persistApprovedGateTx(ctx, run.ID, run.CurrentStepIndex, gateOutput, ctxBytes); err != nil {
+		slog.Error("workflows: ResumeFromApproval failed persisting approved gate transition",
 			"run_id", run.ID, "approval_id", approvalID, "error", err)
-		s.markRunFailedBestEffort(ctx, run, &wf, fmt.Sprintf("resume failed: update run context: %v", err))
-		return WorkflowRunWithNodes{}, fmt.Errorf("workflows: update resumed run context: %w", err)
+		s.markRunFailedBestEffort(ctx, run, &wf, fmt.Sprintf("resume failed: persist approved gate: %v", err))
+		return WorkflowRunWithNodes{}, err
 	}
 	run.WaitingApprovalID = ""
 	run.ContextJSON = ctxBytes
@@ -1208,9 +1197,18 @@ func (s *Service) executeFromStepEx(
 			}
 
 			req := buildApprovalCreateRequest(wf, run, i, step, stepCfg)
-			approvalID, out, execErr := s.executor.CreateApproval(ctx, sc, req)
+			stepCtx, stepCancel, stepDur := s.withStepTimeout(ctx)
+			approvalID, out, execErr := s.executor.CreateApproval(stepCtx, sc, req)
+			stepTimedOut := errors.Is(stepCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+			stepCancel()
 			if execErr != nil {
+				if stepTimedOut {
+					execErr = fmt.Errorf("step %d (%s) timed out after %s: %w", i, step.Type, stepDur, execErr)
+				}
 				return s.failRun(ctx, wf, run, i, nodeID, execErr)
+			}
+			if stepTimedOut {
+				return s.failRun(ctx, wf, run, i, nodeID, fmt.Errorf("step %d (%s) timed out after %s: %w", i, step.Type, stepDur, context.DeadlineExceeded))
 			}
 			approvalID = strings.TrimSpace(approvalID)
 			if approvalID == "" {
@@ -1221,25 +1219,8 @@ func (s *Service) executeFromStepEx(
 			outputs[stepOutputKey(step, i)] = outNorm
 			ctxBytes := marshalOutputsMap(outputs)
 
-			if _, err := s.pool.Exec(ctx, `
-				UPDATE workflow_node_runs
-				SET status = 'waiting_approval',
-				    output_json = $2::jsonb
-				WHERE id = $1::uuid
-			`, nodeID, string(outNorm)); err != nil {
-				return WorkflowRunWithNodes{}, fmt.Errorf("workflows: mark node waiting_approval: %w", err)
-			}
-
-			if _, err := s.pool.Exec(ctx, `
-				UPDATE workflow_runs
-				SET status = 'waiting_approval',
-				    current_step_index = $2,
-				    waiting_approval_id = $3,
-				    context_json = $4::jsonb,
-				    updated_at = now()
-				WHERE id = $1::uuid
-			`, run.ID, i, approvalID, string(ctxBytes)); err != nil {
-				return WorkflowRunWithNodes{}, fmt.Errorf("workflows: mark run waiting_approval: %w", err)
+			if err := s.persistApprovalSuspensionTx(ctx, nodeID, run.ID, i, approvalID, outNorm, ctxBytes); err != nil {
+				return WorkflowRunWithNodes{}, err
 			}
 
 			run.Status = RunStatusWaitingApproval
@@ -1276,23 +1257,9 @@ func (s *Service) executeFromStepEx(
 				return s.failRun(ctx, wf, run, i, nodeID, errors.New(failMsg))
 			}
 
-			if _, err := s.pool.Exec(ctx, `
-				UPDATE workflow_node_runs
-				SET status = 'succeeded',
-				    output_json = $2::jsonb,
-				    finished_at = now()
-				WHERE id = $1::uuid
-			`, nodeID, string(condRes.Output)); err != nil {
-				s.markRunFailedBestEffort(ctx, run, &wf, fmt.Sprintf("mark condition node succeeded: %v", err))
-				return WorkflowRunWithNodes{}, fmt.Errorf("workflows: mark condition node succeeded: %w", err)
-			}
-			if _, err := s.pool.Exec(ctx, `
-				UPDATE workflow_runs
-				SET context_json = $2::jsonb, updated_at = now()
-				WHERE id = $1::uuid
-			`, run.ID, string(ctxBytes)); err != nil {
-				s.markRunFailedBestEffort(ctx, run, &wf, fmt.Sprintf("persist condition context: %v", err))
-				return WorkflowRunWithNodes{}, fmt.Errorf("workflows: persist condition context: %w", err)
+			if err := s.persistStepSucceededTx(ctx, nodeID, run.ID, condRes.Output, ctxBytes); err != nil {
+				s.markRunFailedBestEffort(ctx, run, &wf, fmt.Sprintf("persist condition step transition: %v", err))
+				return WorkflowRunWithNodes{}, err
 			}
 
 			if !condRes.Matched {
@@ -1344,19 +1311,29 @@ func (s *Service) executeFromStepEx(
 			if dryRun {
 				stepOut, execErr = s.simulateStepDryRun(ctx, sc, step, stepCfg)
 			} else {
+				stepCtx, stepCancel, stepDur := s.withStepTimeout(ctx)
 				switch step.Type {
 				case StepTypeNotify:
-					stepOut, execErr = s.executeNotifyStep(ctx, sc, stepCfg)
+					stepOut, execErr = s.executeNotifyStep(stepCtx, sc, stepCfg)
 				case StepTypeHTTPWebhook:
-					stepOut, execErr = s.executor.HTTPWebhook(ctx, sc, stepCfg)
+					stepOut, execErr = s.executor.HTTPWebhook(stepCtx, sc, stepCfg)
 				case StepTypeTableUpsert:
-					stepOut, execErr = s.executor.TableUpsert(ctx, sc, stepCfg)
+					stepOut, execErr = s.executor.TableUpsert(stepCtx, sc, stepCfg)
 				case StepTypeAgentPrompt:
-					stepOut, execErr = s.executor.AgentPrompt(ctx, sc, stepCfg)
+					stepOut, execErr = s.executor.AgentPrompt(stepCtx, sc, stepCfg)
 				case StepTypeKBSearch:
-					stepOut, execErr = s.executeKBSearchStep(ctx, sc, stepCfg)
+					stepOut, execErr = s.executeKBSearchStep(stepCtx, sc, stepCfg)
 				default:
 					execErr = fmt.Errorf("unsupported step type %q", step.Type)
+				}
+				stepTimedOut := errors.Is(stepCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+				stepCancel()
+				if stepTimedOut {
+					if execErr != nil {
+						execErr = fmt.Errorf("step %d (%s) timed out after %s: %w", i, step.Type, stepDur, execErr)
+					} else {
+						execErr = fmt.Errorf("step %d (%s) timed out after %s: %w", i, step.Type, stepDur, context.DeadlineExceeded)
+					}
 				}
 			}
 
@@ -1392,24 +1369,9 @@ func (s *Service) executeFromStepEx(
 		outputs[stepOutputKey(step, i)] = stepOutNorm
 		ctxBytes := marshalOutputsMap(outputs)
 
-		if _, err := s.pool.Exec(ctx, `
-			UPDATE workflow_node_runs
-			SET status = 'succeeded',
-			    output_json = $2::jsonb,
-			    finished_at = now()
-			WHERE id = $1::uuid
-		`, nodeID, string(stepOutNorm)); err != nil {
-			s.markRunFailedBestEffort(ctx, run, &wf, fmt.Sprintf("mark node succeeded: %v", err))
-			return WorkflowRunWithNodes{}, fmt.Errorf("workflows: mark node succeeded: %w", err)
-		}
-
-		if _, err := s.pool.Exec(ctx, `
-			UPDATE workflow_runs
-			SET context_json = $2::jsonb, updated_at = now()
-			WHERE id = $1::uuid
-		`, run.ID, string(ctxBytes)); err != nil {
-			s.markRunFailedBestEffort(ctx, run, &wf, fmt.Sprintf("persist step context: %v", err))
-			return WorkflowRunWithNodes{}, fmt.Errorf("workflows: persist step context: %w", err)
+		if err := s.persistStepSucceededTx(ctx, nodeID, run.ID, stepOutNorm, ctxBytes); err != nil {
+			s.markRunFailedBestEffort(ctx, run, &wf, fmt.Sprintf("persist step transition: %v", err))
+			return WorkflowRunWithNodes{}, err
 		}
 	}
 
@@ -1663,6 +1625,161 @@ func (s *Service) executeNotifyStep(ctx context.Context, sc StepContext, config 
 	return s.executor.Notify(ctx, sc, config)
 }
 
+func (s *Service) persistStepSucceededTx(
+	ctx context.Context,
+	nodeID, runID string,
+	nodeOut, ctxBytes json.RawMessage,
+) error {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return fmt.Errorf("workflows: begin step advance tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE workflow_node_runs
+		SET status = 'succeeded',
+		    output_json = $2::jsonb,
+		    finished_at = now()
+		WHERE id = $1::uuid
+	`, nodeID, string(nodeOut)); err != nil {
+		return fmt.Errorf("workflows: mark node succeeded: %w", err)
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE workflow_runs
+		SET context_json = $2::jsonb, updated_at = now()
+		WHERE id = $1::uuid
+	`, runID, string(ctxBytes)); err != nil {
+		return fmt.Errorf("workflows: persist step context: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("workflows: commit step advance tx: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) persistApprovalSuspensionTx(
+	ctx context.Context,
+	nodeID, runID string,
+	stepIndex int,
+	approvalID string,
+	outNorm, ctxBytes json.RawMessage,
+) error {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return fmt.Errorf("workflows: begin approval suspension tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE workflow_node_runs
+		SET status = 'waiting_approval',
+		    output_json = $2::jsonb
+		WHERE id = $1::uuid
+	`, nodeID, string(outNorm)); err != nil {
+		return fmt.Errorf("workflows: mark node waiting_approval: %w", err)
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE workflow_runs
+		SET status = 'waiting_approval',
+		    current_step_index = $2,
+		    waiting_approval_id = $3,
+		    context_json = $4::jsonb,
+		    updated_at = now()
+		WHERE id = $1::uuid
+	`, runID, stepIndex, approvalID, string(ctxBytes)); err != nil {
+		return fmt.Errorf("workflows: mark run waiting_approval: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("workflows: commit approval suspension tx: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) persistRejectedGateTx(
+	ctx context.Context,
+	runID string,
+	stepIndex int,
+	gateOutput json.RawMessage,
+	errMsg string,
+) error {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return fmt.Errorf("workflows: begin rejected gate tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE workflow_node_runs
+		SET status = 'failed',
+		    output_json = $3::jsonb,
+		    error = $4,
+		    finished_at = now()
+		WHERE run_id = $1::uuid AND step_index = $2 AND status = 'waiting_approval'
+	`, runID, stepIndex, string(gateOutput), errMsg); err != nil {
+		return fmt.Errorf("workflows: update rejected gate node: %w", err)
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE workflow_runs
+		SET status = 'failed',
+		    waiting_approval_id = '',
+		    error = $2,
+		    finished_at = now(),
+		    updated_at = now()
+		WHERE id = $1::uuid
+	`, runID, errMsg); err != nil {
+		return fmt.Errorf("workflows: mark rejected run failed: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("workflows: commit rejected gate tx: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) persistApprovedGateTx(
+	ctx context.Context,
+	runID string,
+	stepIndex int,
+	gateOutput, ctxBytes json.RawMessage,
+) error {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return fmt.Errorf("workflows: begin approved gate tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE workflow_node_runs
+		SET status = 'succeeded',
+		    output_json = $3::jsonb,
+		    finished_at = now()
+		WHERE run_id = $1::uuid AND step_index = $2 AND status = 'waiting_approval'
+	`, runID, stepIndex, string(gateOutput)); err != nil {
+		return fmt.Errorf("workflows: update approved gate node: %w", err)
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE workflow_runs
+		SET waiting_approval_id = '',
+		    context_json = $2::jsonb,
+		    updated_at = now()
+		WHERE id = $1::uuid
+	`, runID, string(ctxBytes)); err != nil {
+		return fmt.Errorf("workflows: update resumed run context: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("workflows: commit approved gate tx: %w", err)
+	}
+	return nil
+}
+
 func (s *Service) failRun(
 	ctx context.Context,
 	wf Workflow,
@@ -1675,26 +1792,42 @@ func (s *Service) failRun(
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 
-	if nodeID != "" {
-		if _, err := s.pool.Exec(persistCtx, `
-			UPDATE workflow_node_runs
-			SET status = 'failed', error = $2, finished_at = now()
-			WHERE id = $1::uuid
-		`, nodeID, errMsg); err != nil {
-			slog.Warn("workflows: failRun update node status failed", "run_id", run.ID, "node_id", nodeID, "error", err)
+	tx, err := s.pool.BeginTx(persistCtx, pgx.TxOptions{})
+	if err != nil {
+		slog.Error("workflows: failRun begin tx failed", "run_id", run.ID, "error", err)
+	} else {
+		defer func() { _ = tx.Rollback(persistCtx) }()
+		txOK := true
+		if nodeID != "" {
+			if _, err := tx.Exec(persistCtx, `
+				UPDATE workflow_node_runs
+				SET status = 'failed', error = $2, finished_at = now()
+				WHERE id = $1::uuid
+			`, nodeID, errMsg); err != nil {
+				txOK = false
+				slog.Warn("workflows: failRun update node status failed", "run_id", run.ID, "node_id", nodeID, "error", err)
+			}
 		}
-	}
-	if _, err := s.pool.Exec(persistCtx, `
-		UPDATE workflow_runs
-		SET status = 'failed',
-		    current_step_index = $2,
-		    waiting_approval_id = '',
-		    error = $3,
-		    finished_at = now(),
-		    updated_at = now()
-		WHERE id = $1::uuid
-	`, run.ID, stepIndex, errMsg); err != nil {
-		slog.Error("workflows: failRun update run status failed", "run_id", run.ID, "error", err)
+		if txOK {
+			if _, err := tx.Exec(persistCtx, `
+				UPDATE workflow_runs
+				SET status = 'failed',
+				    current_step_index = $2,
+				    waiting_approval_id = '',
+				    error = $3,
+				    finished_at = now(),
+				    updated_at = now()
+				WHERE id = $1::uuid
+			`, run.ID, stepIndex, errMsg); err != nil {
+				txOK = false
+				slog.Error("workflows: failRun update run status failed", "run_id", run.ID, "error", err)
+			}
+		}
+		if txOK {
+			if err := tx.Commit(persistCtx); err != nil {
+				slog.Error("workflows: failRun commit tx failed", "run_id", run.ID, "error", err)
+			}
+		}
 	}
 
 	run.Status = RunStatusFailed
@@ -1716,7 +1849,14 @@ func (s *Service) markRunFailedBestEffort(ctx context.Context, run WorkflowRun, 
 	persistCtx, cancel := context.WithTimeout(baseCtx, 10*time.Second)
 	defer cancel()
 
-	if _, err := s.pool.Exec(persistCtx, `
+	tx, err := s.pool.BeginTx(persistCtx, pgx.TxOptions{})
+	if err != nil {
+		slog.Error("workflows: markRunFailedBestEffort begin tx failed", "run_id", run.ID, "error", err)
+		return
+	}
+	defer func() { _ = tx.Rollback(persistCtx) }()
+
+	if _, err := tx.Exec(persistCtx, `
 		UPDATE workflow_node_runs
 		SET status = 'failed',
 		    error = $3,
@@ -1724,9 +1864,10 @@ func (s *Service) markRunFailedBestEffort(ctx context.Context, run WorkflowRun, 
 		WHERE run_id = $1::uuid AND step_index = $2 AND status IN ('running', 'waiting_approval')
 	`, run.ID, run.CurrentStepIndex, errMsg); err != nil {
 		slog.Warn("workflows: markRunFailedBestEffort update node failed", "run_id", run.ID, "error", err)
+		return
 	}
 
-	if _, err := s.pool.Exec(persistCtx, `
+	if _, err := tx.Exec(persistCtx, `
 		UPDATE workflow_runs
 		SET status = 'failed',
 		    waiting_approval_id = '',
@@ -1736,6 +1877,11 @@ func (s *Service) markRunFailedBestEffort(ctx context.Context, run WorkflowRun, 
 		WHERE id = $1::uuid
 	`, run.ID, errMsg); err != nil {
 		slog.Error("workflows: markRunFailedBestEffort update run failed", "run_id", run.ID, "error", err)
+		return
+	}
+
+	if err := tx.Commit(persistCtx); err != nil {
+		slog.Error("workflows: markRunFailedBestEffort commit tx failed", "run_id", run.ID, "error", err)
 		return
 	}
 

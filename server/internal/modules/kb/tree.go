@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"path"
 	"slices"
@@ -1062,6 +1063,7 @@ func (s *VFSService) MoveEntry(ctx context.Context, spaceSlug, fromPath, toPath,
 			return nil, fmt.Errorf("kb: move space_files row: %w", err)
 		}
 
+		renamedOnDisk := false
 		if _, statErr := handle.root.Lstat(srcClean); statErr == nil {
 			if parent := path.Dir(dstClean); parent != "." && parent != "" {
 				if mkErr := handle.root.MkdirAll(parent, 0o755); mkErr != nil {
@@ -1071,16 +1073,36 @@ func (s *VFSService) MoveEntry(ctx context.Context, spaceSlug, fromPath, toPath,
 			if mvErr := handle.root.Rename(srcClean, dstClean); mvErr != nil {
 				return nil, fmt.Errorf("kb: rename physical file: %w", mvErr)
 			}
+			renamedOnDisk = true
 		}
 
 		if err := tx.Commit(ctx); err != nil {
+			if renamedOnDisk {
+				if rbErr := handle.root.Rename(dstClean, srcClean); rbErr != nil {
+					slog.Error("kb: compensating reverse rename failed after file move tx commit error",
+						"space_id", space.ID,
+						"space_slug", space.Slug,
+						"from", dstClean,
+						"to", srcClean,
+						"commit_err", err,
+						"rollback_err", rbErr,
+					)
+				}
+			}
 			return nil, fmt.Errorf("kb: commit file move tx: %w", err)
 		}
 
 		if ci := s.resolveChunkIndex(); ci != nil {
 			sourceURI := BuildFileSourceURI(space.Slug, sf.ID)
 			if err := ci.RewriteRelPath(ctx, space.ID, SourceProviderVFS, sourceURI, srcClean, dstClean); err != nil {
-				return nil, fmt.Errorf("kb: update index rel_path: %w", err)
+				slog.Warn("kb: post-commit index rel_path rewrite failed after file move",
+					"space_id", space.ID,
+					"space_slug", space.Slug,
+					"source_uri", sourceURI,
+					"from", srcClean,
+					"to", dstClean,
+					"error", err,
+				)
 			}
 		}
 
@@ -1213,6 +1235,7 @@ func (s *VFSService) MoveEntry(ctx context.Context, spaceSlug, fromPath, toPath,
 	}
 
 	// Move physical directory via os.Root.Rename.
+	renamedOnDisk := false
 	if diskExists {
 		if parent := path.Dir(dstClean); parent != "." && parent != "" {
 			if mkErr := handle.root.MkdirAll(parent, 0o755); mkErr != nil {
@@ -1222,16 +1245,35 @@ func (s *VFSService) MoveEntry(ctx context.Context, spaceSlug, fromPath, toPath,
 		if mvErr := handle.root.Rename(srcClean, dstClean); mvErr != nil {
 			return nil, fmt.Errorf("kb: rename physical folder: %w", mvErr)
 		}
+		renamedOnDisk = true
 	}
 
 	if err := tx.Commit(ctx); err != nil {
+		if renamedOnDisk {
+			if rbErr := handle.root.Rename(dstClean, srcClean); rbErr != nil {
+				slog.Error("kb: compensating reverse rename failed after folder move tx commit error",
+					"space_id", space.ID,
+					"space_slug", space.Slug,
+					"from", dstClean,
+					"to", srcClean,
+					"commit_err", err,
+					"rollback_err", rbErr,
+				)
+			}
+		}
 		return nil, fmt.Errorf("kb: commit folder move tx: %w", err)
 	}
 
 	// Rewrite optional RAG index rel_path metadata for the moved subtree.
 	if ci := s.resolveChunkIndex(); ci != nil {
 		if err := ci.RewriteRelPathSubtree(ctx, space.ID, SourceProviderVFS, srcClean, dstClean); err != nil {
-			return nil, fmt.Errorf("kb: rewrite index subtree rel_path: %w", err)
+			slog.Warn("kb: post-commit index subtree rel_path rewrite failed after folder move",
+				"space_id", space.ID,
+				"space_slug", space.Slug,
+				"from", srcClean,
+				"to", dstClean,
+				"error", err,
+			)
 		}
 	}
 
