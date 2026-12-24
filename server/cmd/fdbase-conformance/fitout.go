@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -49,6 +50,10 @@ func formatFitoutFindings(headline string, findings []fitoutFinding) string {
 // SKILL.md frontmatter & prompt-injection/shell-escape safety, 12-slot & entryUrl
 // compliance, and L1 Tone IR declarative schema invariants.
 func runFitoutBundleSuite(targetPath string) *Report {
+	return runFitoutBundleSuiteWithOpts(context.Background(), targetPath, fitoutSuiteOptions{})
+}
+
+func runFitoutBundleSuiteWithOpts(ctx context.Context, targetPath string, opts fitoutSuiteOptions) *Report {
 	started := time.Now()
 	rep := newReport("fitout", "FDBase Fit-Out Bundle Conformance", targetPath)
 
@@ -68,6 +73,10 @@ func runFitoutBundleSuite(targetPath string) *Report {
 	}
 
 	runFitoutDirChecks(rep, bundleDir, manifestPath)
+	if opts.LiveVerify {
+		rep.Metadata["live_verify"] = true
+		rep.addCheck(runFitoutLivePlanCheck(ctx, bundleDir, opts, rep))
+	}
 	rep.finalizeFitout(started)
 	return rep
 }

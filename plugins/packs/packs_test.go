@@ -123,7 +123,9 @@ type tableSchema struct {
 		Type      string `json:"type"`
 		Sensitive bool   `json:"sensitive"`
 		Options   *struct {
-			Choices []string `json:"choices"`
+			Choices    []string `json:"choices"`
+			Expression string   `json:"expression"`
+			Format     string   `json:"format"`
 		} `json:"options,omitempty"`
 	} `json:"fields"`
 }
@@ -369,6 +371,7 @@ func validateFitoutArchive(zipBytes []byte) (filesInspected, tablesValidated, bl
 	}
 	var allRefs []string
 	allRefs = append(allRefs, manifest.Assets.Tables...)
+	allRefs = append(allRefs, manifest.Assets.Workflows...)
 	allRefs = append(allRefs, manifest.Assets.ToneBlocks...)
 	allRefs = append(allRefs, manifest.Assets.Skills...)
 	if df := strings.TrimSpace(manifest.DefaultsFile); df != "" {
@@ -562,8 +565,8 @@ func TestOfficialStarterPacks_FitoutBundleAndSecurityValidation(t *testing.T) {
 		minTables int
 		minBlocks int
 	}{
-		{dir: "trade-quote-starter", minFiles: 7, minTables: 2, minBlocks: 2},
-		{dir: "sales-crm-starter", minFiles: 7, minTables: 2, minBlocks: 2},
+		{dir: "trade-quote-starter", minFiles: 7, minTables: 2, minBlocks: 1},
+		{dir: "sales-crm-starter", minFiles: 7, minTables: 2, minBlocks: 1},
 		{dir: "fitout-starter-acme", minFiles: 6, minTables: 0, minBlocks: 1},
 	}
 
@@ -734,6 +737,7 @@ var (
 		"text": true, "number": true, "currency": true, "percent": true,
 		"date": true, "datetime": true, "select": true, "multi_select": true,
 		"checkbox": true, "email": true, "phone": true, "url": true, "json": true,
+		"formula": true,
 	}
 
 	secretLeakPatterns = []*regexp.Regexp{
@@ -990,6 +994,9 @@ func TestOfficialPacks_DeepSchemaSkillWorkflowAndCrossRefIntegrity(t *testing.T)
 					if !validTableFieldTypes[fld.Type] {
 						t.Fatalf("table %s field %s unsupported type %q", relTable, fld.FieldKey, fld.Type)
 					}
+					if fld.Type == "formula" && (fld.Options == nil || strings.TrimSpace(fld.Options.Expression) == "") {
+						t.Fatalf("table %s formula field %s requires non-empty options.expression", relTable, fld.FieldKey)
+					}
 					if fld.Options != nil && len(fld.Options.Choices) > 0 {
 						seenChoices := make(map[string]bool)
 						for _, ch := range fld.Options.Choices {
@@ -1039,94 +1046,145 @@ func TestOfficialPacks_DeepSchemaSkillWorkflowAndCrossRefIntegrity(t *testing.T)
 				t.Fatalf("MEMORY.md safety scan failed for %s: %v", slug, err)
 			}
 
-			// 5. Cross-validate Tone Blocks IR field bindings & approval workflow graph against tables + SKILL.md
+			// 5. Cross-validate canonical tone-blocks.json (zero duplicate blocks/*.json files)
+			// and real declarative HITL workflow JSON assets against tables + SKILL.md.
+			if _, statErr := os.Stat(filepath.Join(slug, "blocks")); !os.IsNotExist(statErr) {
+				t.Fatalf("pack %s must not contain duplicate blocks/ directory; keep single canonical tone-blocks.json", slug)
+			}
+			if len(fm.Assets.ToneBlocks) != 1 || fm.Assets.ToneBlocks[0] != "tone-blocks.json" {
+				t.Fatalf("pack %s assets.tone_blocks must reference single canonical [\"tone-blocks.json\"], got %v", slug, fm.Assets.ToneBlocks)
+			}
 			toneMainRaw, err := os.ReadFile(filepath.Join(slug, "tone-blocks.json"))
 			if err != nil {
 				t.Fatalf("read tone-blocks.json: %v", err)
 			}
-			for _, relBlock := range fm.Assets.ToneBlocks {
-				if relBlock == "tone-blocks.json" {
-					continue
+			var doc toneBlocksDocument
+			if err := json.Unmarshal(toneMainRaw, &doc); err != nil {
+				t.Fatalf("parse tone-blocks.json: %v", err)
+			}
+			var approvalKinds []string
+			var allRefs []string
+			if err := collectToneBlockFieldRefs(doc.Root, tableFields, sensitiveFields, &approvalKinds, &allRefs); err != nil {
+				t.Fatalf("pack %s tone-blocks.json cross-ref failed: %v", slug, err)
+			}
+			if len(allRefs) < 5 {
+				t.Fatalf("pack %s expected >=5 validated fld_* bindings, got %d", slug, len(allRefs))
+			}
+			if len(approvalKinds) == 0 {
+				t.Fatalf("pack %s expected at least one ApprovalActionCard HITL gate", slug)
+			}
+			for _, ak := range approvalKinds {
+				if !strings.Contains(string(skillRaw), ak) {
+					t.Fatalf("pack %s ApprovalActionCard approval_kind %q not documented in SKILL.md", slug, ak)
 				}
-				bRaw, err := os.ReadFile(filepath.Join(slug, relBlock))
+			}
+
+			// Validate real declarative HITL approval workflow JSON assets referencing ext-workflows.
+			if len(fm.Assets.Workflows) == 0 {
+				t.Fatalf("pack %s expected at least 1 declarative workflow in assets.workflows", slug)
+			}
+			hasExtWorkflowsCap := false
+			for _, c := range fm.RequiredCapabilities {
+				if c == "ext-workflows" {
+					hasExtWorkflowsCap = true
+				}
+			}
+			if !hasExtWorkflowsCap {
+				t.Fatalf("pack %s must declare ext-workflows in required_capabilities", slug)
+			}
+			type declarativeWorkflow struct {
+				Slug               string `json:"slug"`
+				Name               string `json:"name"`
+				RequiredCapability string `json:"required_capability"`
+				TriggerType        string `json:"trigger_type"`
+				Steps              []struct {
+					ID     string         `json:"id"`
+					Name   string         `json:"name"`
+					Type   string         `json:"type"`
+					Config map[string]any `json:"config"`
+				} `json:"steps"`
+			}
+			foundHITLWorkflow := false
+			for _, relWF := range fm.Assets.Workflows {
+				wfRaw, err := os.ReadFile(filepath.Join(slug, relWF))
 				if err != nil {
-					t.Fatalf("read block %s: %v", relBlock, err)
+					t.Fatalf("read workflow %s: %v", relWF, err)
 				}
-				if !bytes.Equal(bytes.TrimSpace(bRaw), bytes.TrimSpace(toneMainRaw)) {
-					t.Fatalf("pack %s %s drifted from tone-blocks.json", slug, relBlock)
+				var wfDoc declarativeWorkflow
+				if err := json.Unmarshal(wfRaw, &wfDoc); err != nil {
+					t.Fatalf("parse workflow %s: %v", relWF, err)
 				}
-				var doc toneBlocksDocument
-				if err := json.Unmarshal(bRaw, &doc); err != nil {
-					t.Fatalf("parse block %s: %v", relBlock, err)
+				if strings.TrimSpace(wfDoc.Name) == "" || len(wfDoc.Steps) == 0 {
+					t.Fatalf("workflow %s missing name or steps", relWF)
 				}
-				var approvalKinds []string
-				var allRefs []string
-				if err := collectToneBlockFieldRefs(doc.Root, tableFields, sensitiveFields, &approvalKinds, &allRefs); err != nil {
-					t.Fatalf("pack %s block cross-ref failed: %v", slug, err)
+				if wfDoc.RequiredCapability != "ext-workflows" {
+					t.Fatalf("workflow %s must reference required_capability=ext-workflows, got %q", relWF, wfDoc.RequiredCapability)
 				}
-				if len(allRefs) < 5 {
-					t.Fatalf("pack %s expected >=5 validated fld_* bindings, got %d", slug, len(allRefs))
-				}
-				if len(approvalKinds) == 0 {
-					t.Fatalf("pack %s expected at least one ApprovalActionCard HITL gate", slug)
-				}
-				for _, ak := range approvalKinds {
-					if !strings.Contains(string(skillRaw), ak) {
-						t.Fatalf("pack %s ApprovalActionCard approval_kind %q not documented in SKILL.md", slug, ak)
+				for _, st := range wfDoc.Steps {
+					if st.Type == "approval_gate" {
+						ak, _ := st.Config["approval_kind"].(string)
+						for _, expectedAK := range approvalKinds {
+							if ak == expectedAK {
+								foundHITLWorkflow = true
+							}
+						}
 					}
 				}
-				// Build and validate the pack's real workflow DAG derived from fitout.json assets.spaces stages
-				// and the actual ApprovalActionCard HITL gates declared in tone-blocks.json.
-				if len(fm.Assets.Spaces) < 2 {
-					t.Fatalf("pack %s expected >=2 assets.spaces workflow stages, got %d", slug, len(fm.Assets.Spaces))
-				}
-				wf := workflowGraph{ID: slug + "-workflow"}
-				for idx, stage := range fm.Assets.Spaces {
-					stageID := strings.TrimSpace(stage)
-					var next []string
-					if idx+1 < len(fm.Assets.Spaces) {
-						next = []string{strings.TrimSpace(fm.Assets.Spaces[idx+1])}
-					} else {
-						next = []string{"hitl:" + approvalKinds[0]}
-					}
-					wf.Nodes = append(wf.Nodes, struct {
-						ID   string   `json:"id"`
-						Kind string   `json:"kind"`
-						Next []string `json:"next,omitempty"`
-					}{
-						ID:   stageID,
-						Kind: "space_stage",
-						Next: next,
-					})
-				}
-				for idx, ak := range approvalKinds {
-					var next []string
-					if idx+1 < len(approvalKinds) {
-						next = []string{"hitl:" + approvalKinds[idx+1]}
-					} else {
-						next = []string{"terminal"}
-					}
-					wf.Nodes = append(wf.Nodes, struct {
-						ID   string   `json:"id"`
-						Kind string   `json:"kind"`
-						Next []string `json:"next,omitempty"`
-					}{
-						ID:   "hitl:" + ak,
-						Kind: ak,
-						Next: next,
-					})
+			}
+			if !foundHITLWorkflow {
+				t.Fatalf("pack %s workflows must include an approval_gate step matching ApprovalActionCard approval_kind %v", slug, approvalKinds)
+			}
+
+			// Validate derived workflow DAG acyclicity across spaces + HITL gates.
+			if len(fm.Assets.Spaces) < 2 {
+				t.Fatalf("pack %s expected >=2 assets.spaces workflow stages, got %d", slug, len(fm.Assets.Spaces))
+			}
+			wf := workflowGraph{ID: slug + "-workflow"}
+			for idx, stage := range fm.Assets.Spaces {
+				stageID := strings.TrimSpace(stage)
+				var next []string
+				if idx+1 < len(fm.Assets.Spaces) {
+					next = []string{strings.TrimSpace(fm.Assets.Spaces[idx+1])}
+				} else {
+					next = []string{"hitl:" + approvalKinds[0]}
 				}
 				wf.Nodes = append(wf.Nodes, struct {
 					ID   string   `json:"id"`
 					Kind string   `json:"kind"`
 					Next []string `json:"next,omitempty"`
 				}{
-					ID:   "terminal",
-					Kind: "terminal",
+					ID:   stageID,
+					Kind: "space_stage",
+					Next: next,
 				})
-				if err := validateWorkflowGraph(wf); err != nil {
-					t.Fatalf("pack %s derived workflow DAG invalid: %v", slug, err)
+			}
+			for idx, ak := range approvalKinds {
+				var next []string
+				if idx+1 < len(approvalKinds) {
+					next = []string{"hitl:" + approvalKinds[idx+1]}
+				} else {
+					next = []string{"terminal"}
 				}
+				wf.Nodes = append(wf.Nodes, struct {
+					ID   string   `json:"id"`
+					Kind string   `json:"kind"`
+					Next []string `json:"next,omitempty"`
+				}{
+					ID:   "hitl:" + ak,
+					Kind: ak,
+					Next: next,
+				})
+			}
+			wf.Nodes = append(wf.Nodes, struct {
+				ID   string   `json:"id"`
+				Kind string   `json:"kind"`
+				Next []string `json:"next,omitempty"`
+			}{
+				ID:   "terminal",
+				Kind: "terminal",
+			})
+			if err := validateWorkflowGraph(wf); err != nil {
+				t.Fatalf("pack %s derived workflow DAG invalid: %v", slug, err)
 			}
 		})
 	}

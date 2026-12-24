@@ -75,7 +75,7 @@ func bootLayer4DaemonWithTrustRoot(
 	env := append(os.Environ(),
 		fmt.Sprintf("FDBASE_PORT=%d", port),
 		fmt.Sprintf("PORT=%d", port),
-		"FDBASE_PROFILE=minimal",
+		"FDBASE_PROFILE=enterprise",
 		"FDBASE_DATABASE_URL="+tempDSN,
 		"FDBASE_DATABASE_DIRECT_URL="+tempDSN,
 		"DATABASE_URL="+tempDSN,
@@ -288,14 +288,28 @@ func TestLayer4_FitoutLifecycle_RealBinary_E2E(t *testing.T) {
 		SignatureKeyID    string `json:"signature_key_id"`
 		SchemaName        string `json:"schema_name"`
 	}
+	type materializedSummary struct {
+		Created int      `json:"created"`
+		Updated int      `json:"updated"`
+		Reused  int      `json:"reused"`
+		IDs     []string `json:"ids"`
+	}
+	type materializeReport struct {
+		Spaces     materializedSummary `json:"spaces"`
+		Tables     materializedSummary `json:"tables"`
+		Workflows  materializedSummary `json:"workflows"`
+		Skills     materializedSummary `json:"skills"`
+		ToneBlocks materializedSummary `json:"tone_blocks"`
+	}
 	type importResponse struct {
-		DryRun            bool            `json:"dry_run"`
-		SHA256            string          `json:"sha256"`
-		SignatureVerified bool            `json:"signature_verified"`
-		SignatureKeyID    string          `json:"signature_key_id"`
-		Plan              planPayload     `json:"plan"`
-		Bundle            *bundlePayload  `json:"bundle"`
-		Release           *releasePayload `json:"release"`
+		DryRun            bool               `json:"dry_run"`
+		SHA256            string             `json:"sha256"`
+		SignatureVerified bool               `json:"signature_verified"`
+		SignatureKeyID    string             `json:"signature_key_id"`
+		Plan              planPayload        `json:"plan"`
+		Bundle            *bundlePayload     `json:"bundle"`
+		Release           *releasePayload    `json:"release"`
+		Materialized      *materializeReport `json:"materialized"`
 	}
 	type effectiveResponse struct {
 		Version       string         `json:"version"`
@@ -374,6 +388,124 @@ func TestLayer4_FitoutLifecycle_RealBinary_E2E(t *testing.T) {
 	decodeJSONOrFatal(t, "init", stdout, &initOut)
 	if initOut.Slug != slug || initOut.DisplayName != "Turnkey Demo" || initOut.SchemaName != expectedSchema {
 		t.Fatalf("unexpected init output: %+v", initOut)
+	}
+
+	// Enrich scaffolded bundle with real declarative assets/tables/*.json (with formula field),
+	// assets/workflows/*.json (with HITL approval_gate), root SKILL.md, and tone-blocks.json,
+	// targeting >=0.3.0 core with real capabilities.
+	for _, relDir := range []string{"assets/tables", "assets/workflows"} {
+		if err := os.MkdirAll(filepath.Join(bundleDir, filepath.FromSlash(relDir)), 0o750); err != nil {
+			t.Fatalf("mkdir %s: %v", relDir, err)
+		}
+	}
+	e2eTableJSON := `{
+  "slug": "turnkey_orders",
+  "name": "Turnkey Demo Orders",
+  "description": "Real materialized PG17 orders table with immutable fld_* keys and formula net margin.",
+  "fields": [
+    { "field_key": "fld_order_code", "name": "Order Code", "type": "text" },
+    { "field_key": "fld_customer_name", "name": "Customer Name", "type": "text" },
+    { "field_key": "fld_cost_usd", "name": "Cost (USD)", "type": "currency", "sensitive": true },
+    { "field_key": "fld_total_usd", "name": "Total (USD)", "type": "currency" },
+    { "field_key": "fld_margin_pct", "name": "Margin (%)", "type": "formula", "options": { "expression": "IF(fld_total_usd > 0, ROUND((fld_total_usd - fld_cost_usd) / fld_total_usd * 100, 2), 0)", "format": "percent" } }
+  ]
+}
+`
+	e2eWorkflowJSON := `{
+  "slug": "order-discount-approval",
+  "name": "Turnkey Order Discount HITL Approval",
+  "description": "Routes low-margin orders to a manager HITL approval gate.",
+  "trigger_type": "event",
+  "trigger_config": { "event_type": "base.record.upserted", "match": { "table_slug": "turnkey_orders" } },
+  "enabled": true,
+  "steps": [
+    { "id": "step_check", "name": "Verify Order Code", "type": "condition", "config": { "field": "{{trigger.fields.fld_order_code}}", "operator": "not_empty", "on_false": "stop" } },
+    { "id": "step_hitl", "name": "Manager Discount Gate", "type": "approval_gate", "config": { "approval_kind": "turnkey-demo.order.approve", "risk_level": "L2", "title": "Approve Turnkey Order Discount" } }
+  ]
+}
+`
+	e2eSkillMD := `---
+name: turnkey-demo-assistant
+version: 0.1.0
+description: Safe assistant skill materialized by turnkey-demo Fit-Out.
+scopes:
+  - space:read
+  - table:read
+---
+
+# Turnkey Demo Assistant
+
+## Purpose
+Assist workspace members with order inspection and margin compliance checks.
+
+## Operating Rules
+1. Always route low-margin orders through human approval (` + "`turnkey-demo.order.approve`" + `).
+2. Operate only on authorized space tables via declared tools.
+`
+	e2eToneIRJSON := `{
+  "schema_version": "tone.blocks/v1",
+  "id": "turnkey-orders-board",
+  "title": "Turnkey Orders Board",
+  "root": {
+    "id": "td-page",
+    "type": "AppPage",
+    "children": [
+      {
+        "id": "td-grid",
+        "type": "DataGridBlock",
+        "binding": {
+          "table_id": "tbl_turnkey_orders",
+          "columns": [
+            { "field_key": "fld_order_code" },
+            { "field_key": "fld_customer_name" },
+            { "field_key": "fld_total_usd" },
+            { "field_key": "fld_margin_pct" }
+          ]
+        }
+      },
+      {
+        "id": "td-hitl",
+        "type": "ApprovalActionCard",
+        "action": {
+          "approval_kind": "turnkey-demo.order.approve",
+          "context_fields": ["fld_order_code", "fld_total_usd", "fld_margin_pct"]
+        }
+      }
+    ]
+  }
+}
+`
+	if err := os.WriteFile(filepath.Join(bundleDir, "assets", "tables", "orders.json"), []byte(e2eTableJSON), 0o644); err != nil {
+		t.Fatalf("write orders.json: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(bundleDir, "assets", "workflows", "approval.json"), []byte(e2eWorkflowJSON), 0o644); err != nil {
+		t.Fatalf("write approval.json: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(bundleDir, "SKILL.md"), []byte(e2eSkillMD), 0o644); err != nil {
+		t.Fatalf("write SKILL.md: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(bundleDir, "tone-blocks.json"), []byte(e2eToneIRJSON), 0o644); err != nil {
+		t.Fatalf("write tone-blocks.json: %v", err)
+	}
+
+	// Update fitout.json to reference real assets and core >=0.3.0 capabilities.
+	fitoutSpecRaw, err := os.ReadFile(filepath.Join(bundleDir, "fitout.json"))
+	if err != nil {
+		t.Fatalf("read fitout.json: %v", err)
+	}
+	var fitoutSpecDoc map[string]any
+	decodeJSONOrFatal(t, "fitout.json", string(fitoutSpecRaw), &fitoutSpecDoc)
+	fitoutSpecDoc["requires_core_version"] = ">=0.3.0"
+	fitoutSpecDoc["required_capabilities"] = []string{"ext-tables", "ext-workflows", "ext-devstudio"}
+	fitoutSpecDoc["assets"] = map[string]any{
+		"tables":      []string{"assets/tables/orders.json"},
+		"workflows":   []string{"assets/workflows/approval.json"},
+		"skills":      []string{"SKILL.md"},
+		"tone_blocks": []string{"tone-blocks.json"},
+	}
+	updatedSpecRaw, _ := json.MarshalIndent(fitoutSpecDoc, "", "  ")
+	if err := os.WriteFile(filepath.Join(bundleDir, "fitout.json"), append(updatedSpecRaw, '\n'), 0o644); err != nil {
+		t.Fatalf("update fitout.json: %v", err)
 	}
 
 	// 2c. Certify scaffolded directory as Gold.
@@ -503,6 +635,21 @@ func TestLayer4_FitoutLifecycle_RealBinary_E2E(t *testing.T) {
 		return eff
 	}
 
+	// 4a-live. Verify fdbase-conformance --live-verify for BOTH host and fitout against running fdbased!
+	code, stdout, stderr, err = runBinary(ctx, conformanceBin, []string{
+		"host", "--url", h.baseURL, "--token", h.ownerPAT, "--live-verify", "--json",
+	}, offlineEnv, nil)
+	if err != nil || code != 0 {
+		t.Fatalf("fdbase-conformance host --live-verify failed: code=%d err=%v stdout=%s stderr=%s", code, err, stdout, stderr)
+	}
+	code, stdout, stderr, err = runBinary(ctx, conformanceBin, []string{
+		"fitout", v1PkgPath, "--pubkey", pubKeyPath, "--require-signature",
+		"--live-verify", "--url", h.baseURL, "--token", h.ownerPAT, "--json",
+	}, offlineEnv, nil)
+	if err != nil || code != 0 {
+		t.Fatalf("fdbase-conformance fitout --live-verify failed: code=%d err=%v stdout=%s stderr=%s", code, err, stdout, stderr)
+	}
+
 	// 4a. Fail-closed signature check on server install.
 	code, stdout, stderr, err = runBinary(ctx, fdbaseBin, []string{
 		"fitout", "install", unsignedPkgPath,
@@ -543,8 +690,181 @@ func TestLayer4_FitoutLifecycle_RealBinary_E2E(t *testing.T) {
 	if installV1.DryRun || !installV1.SignatureVerified ||
 		installV1.Release == nil || installV1.Release.Revision != 1 ||
 		installV1.Bundle == nil || installV1.Bundle.Version != "0.1.0" ||
-		installV1.Bundle.SchemaName != expectedSchema {
-		t.Fatalf("unexpected install v1 response: %+v (bundle=%+v release=%+v)", installV1, installV1.Bundle, installV1.Release)
+		installV1.Bundle.SchemaName != expectedSchema ||
+		installV1.Materialized == nil ||
+		installV1.Materialized.Tables.Created != 1 ||
+		installV1.Materialized.Workflows.Created != 1 ||
+		installV1.Materialized.Skills.Created != 1 ||
+		installV1.Materialized.ToneBlocks.Created != 1 {
+		t.Fatalf("unexpected install v1 response: %+v (bundle=%+v release=%+v mat=%+v)",
+			installV1, installV1.Bundle, installV1.Release, installV1.Materialized)
+	}
+
+	// 4b-materialize. Verify via real HTTP APIs that Table (with exact fld_* keys), Workflow,
+	// Skill, and Tone IR UI Manifest slot were ACTUALLY materialized in PG17 / runtime!
+	status, tablesBody := doAuthedJSON(t, ctx, h.httpClient, http.MethodGet, h.baseURL+"/api/v1/tables", h.ownerPAT, nil)
+	if status != http.StatusOK {
+		t.Fatalf("GET /api/v1/tables expected 200, got %d: %s", status, string(tablesBody))
+	}
+	var tablesList struct {
+		Items []struct {
+			ID   string `json:"id"`
+			Slug string `json:"slug"`
+			Name string `json:"name"`
+		} `json:"items"`
+	}
+	decodeJSONOrFatal(t, "GET /api/v1/tables", string(tablesBody), &tablesList)
+	var materializedTableID string
+	for _, tbl := range tablesList.Items {
+		if tbl.Slug == "turnkey_orders" {
+			materializedTableID = tbl.ID
+			break
+		}
+	}
+	if materializedTableID == "" {
+		t.Fatalf("expected materialized table turnkey_orders in GET /api/v1/tables, got %+v", tablesList.Items)
+	}
+	status, tableSchemaBody := doAuthedJSON(t, ctx, h.httpClient, http.MethodGet, h.baseURL+"/api/v1/tables/"+materializedTableID, h.ownerPAT, nil)
+	if status != http.StatusOK {
+		t.Fatalf("GET /api/v1/tables/%s expected 200, got %d: %s", materializedTableID, status, string(tableSchemaBody))
+	}
+	var tableSchemaResp struct {
+		Fields []struct {
+			FieldKey string `json:"field_key"`
+			Type     string `json:"type"`
+		} `json:"fields"`
+	}
+	decodeJSONOrFatal(t, "GET /api/v1/tables/{id}", string(tableSchemaBody), &tableSchemaResp)
+	foundFields := map[string]string{}
+	for _, f := range tableSchemaResp.Fields {
+		foundFields[f.FieldKey] = f.Type
+	}
+	if foundFields["fld_order_code"] != "text" || foundFields["fld_margin_pct"] != "formula" {
+		t.Fatalf("expected exact fld_* keys with formula fld_margin_pct on materialized table, got %+v", foundFields)
+	}
+
+	// Verify materialized workflow via GET /api/v1/spaces/org-all/workflows.
+	status, wfBody := doAuthedJSON(t, ctx, h.httpClient, http.MethodGet, h.baseURL+"/api/v1/spaces/org-all/workflows", h.ownerPAT, nil)
+	if status != http.StatusOK {
+		t.Fatalf("GET /api/v1/spaces/org-all/workflows expected 200, got %d: %s", status, string(wfBody))
+	}
+	var wfList struct {
+		Items []struct {
+			ID    string `json:"id"`
+			Name  string `json:"name"`
+			Steps []struct {
+				Type string `json:"type"`
+			} `json:"steps"`
+		} `json:"items"`
+	}
+	decodeJSONOrFatal(t, "GET /api/v1/spaces/org-all/workflows", string(wfBody), &wfList)
+	foundMaterializedWF := false
+	for _, wf := range wfList.Items {
+		if wf.Name == "Turnkey Order Discount HITL Approval" {
+			for _, st := range wf.Steps {
+				if st.Type == "approval_gate" {
+					foundMaterializedWF = true
+				}
+			}
+		}
+	}
+	if !foundMaterializedWF {
+		t.Fatalf("expected materialized HITL workflow in GET /api/v1/spaces/org-all/workflows, got %+v", wfList.Items)
+	}
+
+	// Verify materialized skill via GET /api/v1/skills.
+	status, skillsBody := doAuthedJSON(t, ctx, h.httpClient, http.MethodGet, h.baseURL+"/api/v1/skills", h.ownerPAT, nil)
+	if status != http.StatusOK {
+		t.Fatalf("GET /api/v1/skills expected 200, got %d: %s", status, string(skillsBody))
+	}
+	var skillsList struct {
+		Items []struct {
+			Slug    string `json:"slug"`
+			Version string `json:"version"`
+		} `json:"items"`
+	}
+	decodeJSONOrFatal(t, "GET /api/v1/skills", string(skillsBody), &skillsList)
+	foundMaterializedSkill := false
+	for _, sk := range skillsList.Items {
+		if sk.Slug == "turnkey-demo-assistant" {
+			foundMaterializedSkill = true
+			break
+		}
+	}
+	if !foundMaterializedSkill {
+		t.Fatalf("expected materialized skill turnkey-demo-assistant in GET /api/v1/skills, got %+v", skillsList.Items)
+	}
+
+	// Verify Fit-Out Tone IR view is immediately served on GET /api/v1/extensions/ui-manifest.
+	status, uiBody := doAuthedJSON(t, ctx, h.httpClient, http.MethodGet, h.baseURL+"/api/v1/extensions/ui-manifest", h.ownerPAT, nil)
+	if status != http.StatusOK {
+		t.Fatalf("GET /api/v1/extensions/ui-manifest expected 200, got %d: %s", status, string(uiBody))
+	}
+	var uiMan struct {
+		Slots []struct {
+			ID        string         `json:"id"`
+			Slot      string         `json:"slot"`
+			Extension string         `json:"extension"`
+			Meta      map[string]any `json:"meta"`
+		} `json:"slots"`
+	}
+	decodeJSONOrFatal(t, "GET /api/v1/extensions/ui-manifest", string(uiBody), &uiMan)
+	foundToneSlot := false
+	for _, sl := range uiMan.Slots {
+		if sl.Extension == slug && sl.Slot == "view.route" && sl.Meta["tone_ir"] != nil {
+			foundToneSlot = true
+			break
+		}
+	}
+	if !foundToneSlot {
+		t.Fatalf("expected materialized Tone IR view slot on /api/v1/extensions/ui-manifest, got %+v", uiMan.Slots)
+	}
+
+	// Write a REAL business record into the materialized PG17 table (must survive upgrade & rollback with zero DROP TABLE!).
+	status, recBody := doAuthedJSON(t, ctx, h.httpClient, http.MethodPost,
+		h.baseURL+"/api/v1/tables/"+materializedTableID+"/records", h.ownerPAT,
+		map[string]any{
+			"data": map[string]any{
+				"fld_order_code":    "ORD-E2E-2026-001",
+				"fld_customer_name": "Acme Export GmbH",
+				"fld_cost_usd":      750.0,
+				"fld_total_usd":     1000.0,
+			},
+		},
+	)
+	if status != http.StatusCreated && status != http.StatusOK {
+		t.Fatalf("POST /api/v1/tables/%s/records expected 201, got %d: %s", materializedTableID, status, string(recBody))
+	}
+	var createdRec struct {
+		ID       string         `json:"id"`
+		Computed map[string]any `json:"computed"`
+	}
+	decodeJSONOrFatal(t, "POST record", string(recBody), &createdRec)
+	if margin, ok := createdRec.Computed["fld_margin_pct"].(float64); !ok || margin != 25.0 {
+		t.Fatalf("expected live formula fld_margin_pct=25.0 on materialized table record, got %+v", createdRec.Computed)
+	}
+
+	assertBusinessRecordIntact := func(t *testing.T, phase string) {
+		t.Helper()
+		st, body := doAuthedJSON(t, ctx, h.httpClient, http.MethodGet,
+			h.baseURL+"/api/v1/tables/"+materializedTableID+"/records", h.ownerPAT, nil)
+		if st != http.StatusOK {
+			t.Fatalf("%s: GET records expected 200, got %d: %s", phase, st, string(body))
+		}
+		var recsOut struct {
+			Total int64 `json:"total"`
+			Items []struct {
+				ID       string         `json:"id"`
+				Data     map[string]any `json:"data"`
+				Computed map[string]any `json:"computed"`
+			} `json:"items"`
+		}
+		decodeJSONOrFatal(t, phase+" GET records", string(body), &recsOut)
+		if recsOut.Total != 1 || len(recsOut.Items) != 1 ||
+			recsOut.Items[0].ID != createdRec.ID ||
+			recsOut.Items[0].Data["fld_order_code"] != "ORD-E2E-2026-001" {
+			t.Fatalf("%s: business record was lost or corrupted: %+v", phase, recsOut)
+		}
 	}
 
 	code, stdout, stderr, err = runBinary(ctx, fdbaseBin, []string{
@@ -684,6 +1004,7 @@ func TestLayer4_FitoutLifecycle_RealBinary_E2E(t *testing.T) {
 		effV2.Effective["new_flag"] != true {
 		t.Fatalf("unexpected effective config after v0.2.0 upgrade: %+v", effV2)
 	}
+	assertBusinessRecordIntact(t, "after v0.2.0 upgrade")
 
 	// 4e. Immutable Release History & 1-Click Rollback.
 	code, stdout, stderr, err = runBinary(ctx, fdbaseBin, []string{
@@ -728,6 +1049,7 @@ func TestLayer4_FitoutLifecycle_RealBinary_E2E(t *testing.T) {
 	if _, stillHasNewFlag := effRolledBack.Effective["new_flag"]; stillHasNewFlag {
 		t.Fatalf("expected v0.2.0 key new_flag removed after rollback to v0.1.0, got %+v", effRolledBack.Effective)
 	}
+	assertBusinessRecordIntact(t, "after 1-click rollback to v0.1.0")
 
 	// 4f. Safe Uninstall (purge_overlays=false vs purge_overlays=true).
 	code, stdout, stderr, err = runBinary(ctx, fdbaseBin, []string{

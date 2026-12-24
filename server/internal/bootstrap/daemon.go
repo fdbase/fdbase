@@ -631,6 +631,7 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 	router, _ := BuildControlPlaneRouter(ControlPlaneRuntime{
 		Cfg:             cfg,
 		Pool:            dbMgr.Pooled(),
+		DirectPool:      dbMgr.Direct(),
 		Store:           store,
 		OpsProbe:        opsProbe,
 		AuthSvc:         authSvc,

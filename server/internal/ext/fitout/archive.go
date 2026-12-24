@@ -2,6 +2,7 @@ package fitout
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"crypto/ed25519"
@@ -316,11 +317,16 @@ func InspectAndExtract(r io.Reader, opts ExtractOptions) (*ExtractedArchive, err
 	}
 
 	archiveHash := sha256.New()
-	gz, err := gzip.NewReader(io.TeeReader(r, archiveHash))
+	// Wrap TeeReader in our own bufio.Reader (which implements flate.Reader) so gzip.NewReader
+	// does not allocate an opaque internal buffer that could swallow trailing garbage bytes.
+	br := bufio.NewReader(io.TeeReader(r, archiveHash))
+	gz, err := gzip.NewReader(br)
 	if err != nil {
 		return nil, fmt.Errorf("%w: open gzip stream: %v", ErrInvalidArchive, err)
 	}
 	defer gz.Close()
+	// Reject concatenated multistream gzip payloads so trailing members cannot smuggle unhashed data.
+	gz.Multistream(false)
 
 	// Cap total decompressed stream bytes (plus reasonable tar header overhead) against gzip bombs.
 	streamCap := maxTotalBytes + int64(maxFiles+16)*1024
@@ -420,12 +426,70 @@ func InspectAndExtract(r io.Reader, opts ExtractOptions) (*ExtractedArchive, err
 		}
 	}
 
-	// Drain any trailing gzip trailer bytes so archiveHash matches the exact input byte stream.
-	_, _ = io.Copy(io.Discard, io.LimitReader(io.TeeReader(r, archiveHash), 1024))
+	// Drain up to 64 KiB of zero-byte tar EOF padding inside the gzip stream (which also validates
+	// the gzip CRC32 + ISIZE trailer) and reject any non-zero trailing garbage beyond tar EOF.
+	const maxTarZeroPadding = 64 * 1024
+	var padBuf [4096]byte
+	var padRead int
+	for {
+		n, padErr := gz.Read(padBuf[:])
+		if n > 0 {
+			padRead += n
+			if padRead > maxTarZeroPadding {
+				return nil, fmt.Errorf("%w: unexpected trailing data beyond tar EOF", ErrInvalidArchive)
+			}
+			for _, b := range padBuf[:n] {
+				if b != 0 {
+					return nil, fmt.Errorf("%w: unexpected non-zero trailing data beyond tar EOF", ErrInvalidArchive)
+				}
+			}
+		}
+		if errors.Is(padErr, io.EOF) {
+			break
+		}
+		if padErr != nil {
+			return nil, fmt.Errorf("%w: verify gzip trailer: %v", ErrInvalidArchive, padErr)
+		}
+	}
+	if err := gz.Close(); err != nil {
+		return nil, fmt.Errorf("%w: close gzip stream: %v", ErrInvalidArchive, err)
+	}
+
+	// Reject any unexpected trailing bytes after the gzip member trailer.
+	var trailing [1]byte
+	tn, tErr := br.Read(trailing[:])
+	if tn > 0 {
+		return nil, fmt.Errorf("%w: unexpected trailing garbage after gzip stream", ErrInvalidArchive)
+	}
+	if tErr != nil && !errors.Is(tErr, io.EOF) {
+		return nil, fmt.Errorf("%w: read archive end: %v", ErrInvalidArchive, tErr)
+	}
 
 	if len(checksumsRaw) == 0 {
 		return nil, fmt.Errorf("%w: missing required %s", ErrChecksumMismatch, ChecksumsFileName)
 	}
+
+	// Strict Verify-Before-Parse: verify Ed25519 signature over raw checksums.json bytes BEFORE
+	// unmarshaling checksums.json or trusting/mounting any archive metadata.
+	var sigDoc *SignatureDocument
+	var sigVerified bool
+	if opts.RequireSignature || len(opts.TrustedPublicKeys) > 0 {
+		if len(sigRaw) == 0 {
+			return nil, ErrSignatureRequired
+		}
+		doc, err := VerifyChecksumsSignature(checksumsRaw, sigRaw, opts.TrustedPublicKeys)
+		if err != nil {
+			return nil, err
+		}
+		sigDoc = doc
+		sigVerified = true
+	} else if len(sigRaw) > 0 {
+		var doc SignatureDocument
+		if err := json.Unmarshal(sigRaw, &doc); err == nil {
+			sigDoc = &doc
+		}
+	}
+
 	var checksums map[string]string
 	if err := json.Unmarshal(checksumsRaw, &checksums); err != nil || checksums == nil {
 		return nil, fmt.Errorf("%w: parse %s: %v", ErrChecksumMismatch, ChecksumsFileName, err)
@@ -447,25 +511,6 @@ func InspectAndExtract(r io.Reader, opts ExtractOptions) (*ExtractedArchive, err
 	for p := range checksums {
 		if _, ok := files[p]; !ok {
 			return nil, fmt.Errorf("%w: missing file %q listed in %s", ErrChecksumMismatch, p, ChecksumsFileName)
-		}
-	}
-
-	var sigDoc *SignatureDocument
-	var sigVerified bool
-	if opts.RequireSignature || len(opts.TrustedPublicKeys) > 0 {
-		if len(sigRaw) == 0 {
-			return nil, ErrSignatureRequired
-		}
-		doc, err := VerifyChecksumsSignature(checksumsRaw, sigRaw, opts.TrustedPublicKeys)
-		if err != nil {
-			return nil, err
-		}
-		sigDoc = doc
-		sigVerified = true
-	} else if len(sigRaw) > 0 {
-		var doc SignatureDocument
-		if err := json.Unmarshal(sigRaw, &doc); err == nil {
-			sigDoc = &doc
 		}
 	}
 
@@ -499,23 +544,45 @@ func writeExtractedFiles(destDir string, files map[string][]byte) error {
 	if err := os.MkdirAll(absDest, 0o750); err != nil {
 		return fmt.Errorf("fitout: create dest dir: %w", err)
 	}
+	// Confine all directory creation and file writes to absDest using Go 1.24+ os.OpenRoot so
+	// pre-existing symlinks inside destDir can never escape the extraction directory.
+	root, err := os.OpenRoot(absDest)
+	if err != nil {
+		return fmt.Errorf("fitout: open extraction root: %w", err)
+	}
+	defer root.Close()
+
 	paths := make([]string, 0, len(files))
 	for p := range files {
 		paths = append(paths, p)
 	}
 	sort.Strings(paths)
 
-	prefix := absDest + string(filepath.Separator)
 	for _, rel := range paths {
-		target := filepath.Join(absDest, filepath.FromSlash(rel))
-		if !strings.HasPrefix(target, prefix) {
-			return fmt.Errorf("%w: extracted target escapes destination: %q", ErrUnsafePath, rel)
+		cleanRel, err := ValidateArchivePath(rel)
+		if err != nil {
+			return err
 		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
-			return fmt.Errorf("fitout: mkdir for %s: %w", rel, err)
+		nativeRel := filepath.FromSlash(cleanRel)
+		if dir := path.Dir(cleanRel); dir != "." && dir != "" {
+			if err := root.MkdirAll(filepath.FromSlash(dir), 0o750); err != nil {
+				return fmt.Errorf("%w: mkdir %s inside root: %v", ErrUnsafePath, cleanRel, err)
+			}
 		}
-		if err := os.WriteFile(target, files[rel], 0o644); err != nil {
-			return fmt.Errorf("fitout: write extracted file %s: %w", rel, err)
+		if fi, statErr := root.Lstat(nativeRel); statErr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%w: destination path %q is a symlink", ErrUnsafePath, cleanRel)
+		}
+		f, err := root.OpenFile(nativeRel, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+		if err != nil {
+			return fmt.Errorf("%w: open extracted file %s inside root: %v", ErrUnsafePath, cleanRel, err)
+		}
+		_, writeErr := f.Write(files[rel])
+		closeErr := f.Close()
+		if writeErr != nil {
+			return fmt.Errorf("fitout: write extracted file %s: %w", cleanRel, writeErr)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("fitout: close extracted file %s: %w", cleanRel, closeErr)
 		}
 	}
 	return nil

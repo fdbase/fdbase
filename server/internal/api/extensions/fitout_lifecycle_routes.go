@@ -31,14 +31,15 @@ type ImportFitoutArchiveInput struct {
 
 type ImportFitoutArchiveOutput struct {
 	Body struct {
-		DryRun            bool                  `json:"dry_run"`
-		SHA256            string                `json:"sha256"`
-		SignatureVerified bool                  `json:"signature_verified"`
-		SignatureKeyID    string                `json:"signature_key_id,omitempty"`
-		Spec              fitout.Spec           `json:"spec"`
-		Plan              fitout.TransitionPlan `json:"plan"`
-		Bundle            *overlay.FitoutBundle `json:"bundle,omitempty"`
-		Release           *fitout.Release       `json:"release,omitempty"`
+		DryRun            bool                      `json:"dry_run"`
+		SHA256            string                    `json:"sha256"`
+		SignatureVerified bool                      `json:"signature_verified"`
+		SignatureKeyID    string                    `json:"signature_key_id,omitempty"`
+		Spec              fitout.Spec               `json:"spec"`
+		Plan              fitout.TransitionPlan     `json:"plan"`
+		Bundle            *overlay.FitoutBundle     `json:"bundle,omitempty"`
+		Release           *fitout.Release           `json:"release,omitempty"`
+		Materialized      *fitout.MaterializeReport `json:"materialized,omitempty"`
 	}
 }
 
@@ -46,9 +47,11 @@ type PlanFitoutTransitionInput struct {
 	Slug    string `path:"slug" doc:"Fit-Out bundle slug"`
 	SpaceID string `query:"space_id" doc:"Optional space ID for space-scoped tenant overlay diff"`
 	Body    struct {
-		Version  string         `json:"version" required:"true" doc:"Target bundle version (e.g. v1.1)"`
-		Defaults map[string]any `json:"defaults,omitempty" doc:"Incoming Layer 2 Fit-Out defaults map"`
-		Assets   fitout.FitoutAssets  `json:"assets,omitempty" doc:"Optional declarative starter assets summary"`
+		Version              string              `json:"version" required:"true" doc:"Target bundle version (e.g. v1.1)"`
+		Defaults             map[string]any      `json:"defaults,omitempty" doc:"Incoming Layer 2 Fit-Out defaults map"`
+		Assets               fitout.FitoutAssets `json:"assets,omitempty" doc:"Optional declarative starter assets summary"`
+		RequiresCoreVersion  string              `json:"requires_core_version,omitempty" doc:"Optional SemVer constraint on host core version"`
+		RequiredCapabilities []string            `json:"required_capabilities,omitempty" doc:"Optional required host capabilities/extensions"`
 	}
 }
 
@@ -110,6 +113,8 @@ func mapFitoutErr(err error) error {
 		errors.Is(err, overlay.ErrBundleNotFound),
 		errors.Is(err, overlay.ErrOverlayNotFound):
 		return httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", err.Error())
+	case errors.Is(err, fitout.ErrIncompatibleBundle):
+		return httpx.NewCodedError(http.StatusUnprocessableEntity, "FITOUT_INCOMPATIBLE", err.Error())
 	case errors.Is(err, fitout.ErrInvalidArchive),
 		errors.Is(err, fitout.ErrUnsafePath),
 		errors.Is(err, fitout.ErrArchiveTooLarge),
@@ -211,7 +216,16 @@ func (h *Handler) registerFitoutLifecycleRoutes(api huma.API) {
 		out.Body.Spec = *spec
 
 		if in.Body.DryRun {
-			plan, err := store.Plan(ctx, orgID, spaceID, spec.Slug, spec.Version, defaults, spec.Assets)
+			plan, err := store.PlanWithSpec(ctx, fitout.PlanInput{
+				OrgID:                orgID,
+				SpaceID:              spaceID,
+				Slug:                 spec.Slug,
+				Version:              spec.Version,
+				Defaults:             defaults,
+				Assets:               spec.Assets,
+				RequiresCoreVersion:  spec.RequiresCoreVersion,
+				RequiredCapabilities: spec.RequiredCapabilities,
+			})
 			if err != nil {
 				return nil, mapFitoutErr(err)
 			}
@@ -222,19 +236,23 @@ func (h *Handler) registerFitoutLifecycleRoutes(api huma.API) {
 		actor := httpx.CurrentActor(ctx)
 		provisionSchema := in.Body.ProvisionSchema || spec.StorageIsolation == fitout.StorageIsolationAppSchema
 		res, err := store.InstallOrUpgrade(ctx, fitout.InstallInput{
-			OrgID:             orgID,
-			SpaceID:           spaceID,
-			Slug:              spec.Slug,
-			Version:           spec.Version,
-			DisplayName:       spec.Name.DisplayName(spec.Slug),
-			Defaults:          defaults,
-			Assets:            spec.Assets,
-			Manifest:          spec.ToMap(),
-			BundleSHA256:      extracted.SHA256,
-			SignatureVerified: serverVerified,
-			SignatureKeyID:    sigKeyID,
-			ProvisionSchema:   provisionSchema,
-			Actor:             actor.ID,
+			OrgID:                orgID,
+			SpaceID:              spaceID,
+			Slug:                 spec.Slug,
+			Version:              spec.Version,
+			DisplayName:          spec.Name.DisplayName(spec.Slug),
+			Defaults:             defaults,
+			Assets:               spec.Assets,
+			Manifest:             spec.ToMap(),
+			RequiresCoreVersion:  spec.RequiresCoreVersion,
+			RequiredCapabilities: spec.RequiredCapabilities,
+			Spec:                 spec,
+			ArchiveFiles:         extracted.Files,
+			BundleSHA256:         extracted.SHA256,
+			SignatureVerified:    serverVerified,
+			SignatureKeyID:       sigKeyID,
+			ProvisionSchema:      provisionSchema,
+			Actor:                actor.ID,
 		})
 		if err != nil {
 			return nil, mapFitoutErr(err)
@@ -242,6 +260,7 @@ func (h *Handler) registerFitoutLifecycleRoutes(api huma.API) {
 		out.Body.Plan = res.Plan
 		out.Body.Bundle = &res.Bundle
 		out.Body.Release = &res.Release
+		out.Body.Materialized = res.Materialized
 		return out, nil
 	})
 
@@ -266,7 +285,16 @@ func (h *Handler) registerFitoutLifecycleRoutes(api huma.API) {
 			}
 		}
 		orgID := httpx.CurrentOrgID(ctx)
-		plan, err := store.Plan(ctx, orgID, spaceID, in.Slug, in.Body.Version, in.Body.Defaults, in.Body.Assets)
+		plan, err := store.PlanWithSpec(ctx, fitout.PlanInput{
+			OrgID:                orgID,
+			SpaceID:              spaceID,
+			Slug:                 in.Slug,
+			Version:              in.Body.Version,
+			Defaults:             in.Body.Defaults,
+			Assets:               in.Body.Assets,
+			RequiresCoreVersion:  in.Body.RequiresCoreVersion,
+			RequiredCapabilities: in.Body.RequiredCapabilities,
+		})
 		if err != nil {
 			return nil, mapFitoutErr(err)
 		}
@@ -280,6 +308,9 @@ func (h *Handler) registerFitoutLifecycleRoutes(api huma.API) {
 		Summary:     "List immutable PG17 release history for a Fit-Out bundle",
 		Tags:        []string{"Extensions"},
 	}, func(ctx context.Context, in *ListFitoutReleasesInput) (*ListFitoutReleasesOutput, error) {
+		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
+			return nil, err
+		}
 		store, err := h.requireFitoutLifecycle()
 		if err != nil {
 			return nil, err

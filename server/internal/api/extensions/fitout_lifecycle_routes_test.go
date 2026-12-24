@@ -79,8 +79,16 @@ func TestFitoutLifecycleHTTPAPI_FullLifecycleAndRBAC(t *testing.T) {
 		Assets: fitout.FitoutAssets{Spaces: []string{"ops-hq"}, Workflows: []string{"intake", "escalate"}},
 	})
 
-	// 1. Non-admin member gets 403 on import, plan, rollback, delete.
-	resp, _ := tk.AuthRequest(t, member, http.MethodPost, "/api/v1/extensions/fitouts/import", map[string]any{
+	// 1. Non-admin member gets 403 on list, import, plan, releases, rollback, delete.
+	resp, _ := tk.AuthRequest(t, member, http.MethodGet, "/api/v1/extensions/fitouts", nil)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("member list fitouts expected 403, got %d", resp.StatusCode)
+	}
+	resp, _ = tk.AuthRequest(t, member, http.MethodGet, "/api/v1/extensions/fitouts/"+slug+"/releases", nil)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("member list releases expected 403, got %d", resp.StatusCode)
+	}
+	resp, _ = tk.AuthRequest(t, member, http.MethodPost, "/api/v1/extensions/fitouts/import", map[string]any{
 		"archive_b64": v1ArchiveB64,
 	})
 	if resp.StatusCode != http.StatusForbidden {
@@ -235,10 +243,14 @@ func TestFitoutLifecycleHTTPAPI_FullLifecycleAndRBAC(t *testing.T) {
 		t.Fatalf("import v1.1.0 expected 200, got %d: %s", resp.StatusCode, raw)
 	}
 
-	// 8. Member can read release history (rev 2, rev 1).
-	resp, raw = tk.AuthRequest(t, member, http.MethodGet, "/api/v1/extensions/fitouts/"+slug+"/releases", nil)
+	// 8. Non-admin member blocked (403) from reading release history; owner reads rev 2, rev 1.
+	resp, _ = tk.AuthRequest(t, member, http.MethodGet, "/api/v1/extensions/fitouts/"+slug+"/releases", nil)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("member GET releases expected 403, got %d", resp.StatusCode)
+	}
+	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodGet, "/api/v1/extensions/fitouts/"+slug+"/releases", nil)
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET releases expected 200, got %d: %s", resp.StatusCode, raw)
+		t.Fatalf("owner GET releases expected 200, got %d: %s", resp.StatusCode, raw)
 	}
 	var relsOut struct {
 		Items []fitout.Release `json:"items"`
@@ -286,6 +298,38 @@ func TestFitoutLifecycleHTTPAPI_FullLifecycleAndRBAC(t *testing.T) {
 	}
 	if !uninstOut.Removed || uninstOut.OverlaysPurged != 1 {
 		t.Fatalf("unexpected uninstall output: %+v", uninstOut)
+	}
+
+	// 11. Compatibility pre-check fail-closed (422 FITOUT_INCOMPATIBLE) on both /plan and /import.
+	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/extensions/fitouts/"+slug+"/plan", map[string]any{
+		"version":               "1.0.0",
+		"requires_core_version": ">=99.0.0",
+	})
+	if resp.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(string(raw), "FITOUT_INCOMPATIBLE") {
+		t.Fatalf("incompatible plan expected 422 FITOUT_INCOMPATIBLE, got %d: %s", resp.StatusCode, raw)
+	}
+	incompatArchiveB64 := packSignedArchiveB64(t, kp, fitout.Spec{
+		SchemaVersion:        fitout.SpecSchemaVersion,
+		Slug:                 "incompat-fitout",
+		Version:              "1.0.0",
+		Name:                 fitout.LocalizedText{EN: "Incompatible Fit-Out"},
+		RequiresCoreVersion:  ">=99.0.0",
+		RequiredCapabilities: []string{"ext-missing-cap"},
+	})
+	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/extensions/fitouts/import", map[string]any{
+		"archive_b64":       incompatArchiveB64,
+		"require_signature": true,
+		"dry_run":           true,
+	})
+	if resp.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(string(raw), "FITOUT_INCOMPATIBLE") {
+		t.Fatalf("incompatible dry-run import expected 422 FITOUT_INCOMPATIBLE, got %d: %s", resp.StatusCode, raw)
+	}
+	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/extensions/fitouts/import", map[string]any{
+		"archive_b64":       incompatArchiveB64,
+		"require_signature": true,
+	})
+	if resp.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(string(raw), "FITOUT_INCOMPATIBLE") {
+		t.Fatalf("incompatible install expected 422 FITOUT_INCOMPATIBLE, got %d: %s", resp.StatusCode, raw)
 	}
 }
 

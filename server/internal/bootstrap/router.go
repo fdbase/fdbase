@@ -24,6 +24,7 @@ import (
 	apisearch "github.com/realchendahuang/fdbase/server/internal/api/search"
 	apispaces "github.com/realchendahuang/fdbase/server/internal/api/spaces"
 	"github.com/realchendahuang/fdbase/server/internal/compose"
+	"github.com/realchendahuang/fdbase/server/internal/compose/fitoutwire"
 	"github.com/realchendahuang/fdbase/server/internal/config"
 	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
@@ -50,6 +51,7 @@ import (
 type ControlPlaneRuntime struct {
 	Cfg                  config.Config
 	Pool                 *pgxpool.Pool
+	DirectPool           *pgxpool.Pool
 	Store                storage.Store
 	OpsProbe             drivers.OpsProbe
 	AuthSvc              *auth.Service
@@ -379,7 +381,20 @@ func buildExtensionsHandler(
 	listExtChannels func(ctx context.Context, orgID string) ([]apiext.ChannelCatalogEntry, error),
 	listExtDevStudio func(ctx context.Context, orgID string) (apiext.DevStudioCatalogSnapshot, error),
 ) *apiext.Handler {
-	ovStore := overlay.NewStore(rt.Pool)
+	fitoutPool := rt.DirectPool
+	if fitoutPool == nil {
+		fitoutPool = rt.Pool
+	}
+	ovStore := overlay.NewStore(fitoutPool)
+	tablesStore, _ := extruntime.LookupOne(rt.CordisContainer, CapTablesStore)
+	wfSvc, _ := extruntime.LookupOne(rt.CordisContainer, CapWorkflowsService)
+	dsSvc, _ := extruntime.LookupOne(rt.CordisContainer, CapDevStudioService)
+	lifecycle := fitout.NewLifecycleStore(fitoutPool, ovStore).
+		WithCoreVersion(config.Version).
+		WithCapabilityResolver(func() map[string]bool { return fitoutwire.ResolveActiveCapabilities(rt.CordisContainer, rt.ExtRegistry) }).
+		WithMaterializer(fitoutwire.NewMaterializer(fitoutwire.Deps{
+			Store: rt.Store, Tables: tablesStore, Workflows: wfSvc, DevStudio: dsSvc, Container: rt.CordisContainer, ExtRegistry: rt.ExtRegistry,
+		}))
 	var trustedKeys []ed25519.PublicKey
 	for _, raw := range strings.Split(strings.TrimSpace(os.Getenv("FDBASE_FITOUT_TRUSTED_PUBKEYS")), ",") {
 		raw = strings.TrimSpace(raw)
@@ -398,9 +413,9 @@ func buildExtensionsHandler(
 		Container:               rt.CordisContainer,
 		WireHub:                 rt.WireHub,
 		OverlayStore:            ovStore,
-		FitoutLifecycle:         fitout.NewLifecycleStore(rt.Pool, ovStore),
+		FitoutLifecycle:         lifecycle,
 		FitoutTrustedPublicKeys: trustedKeys,
-		DatabaseURL:             rt.Cfg.DatabaseURL,
+		DatabaseURL:             rt.Cfg.EffectiveDirectDatabaseURL(),
 		ListChannels:            listExtChannels,
 		ListDevStudio:           listExtDevStudio,
 		Profile:                 rt.Cfg.Profile,

@@ -11446,6 +11446,9 @@
           "dry_run": {
             "type": "boolean"
           },
+          "materialized": {
+            "$ref": "#/components/schemas/MaterializeReport"
+          },
           "plan": {
             "$ref": "#/components/schemas/TransitionPlan"
           },
@@ -14663,6 +14666,67 @@
         ],
         "type": "object"
       },
+      "MaterializeReport": {
+        "additionalProperties": false,
+        "properties": {
+          "skills": {
+            "$ref": "#/components/schemas/MaterializedResourceSummary"
+          },
+          "spaces": {
+            "$ref": "#/components/schemas/MaterializedResourceSummary"
+          },
+          "tables": {
+            "$ref": "#/components/schemas/MaterializedResourceSummary"
+          },
+          "tone_blocks": {
+            "$ref": "#/components/schemas/MaterializedResourceSummary"
+          },
+          "workflows": {
+            "$ref": "#/components/schemas/MaterializedResourceSummary"
+          }
+        },
+        "required": [
+          "spaces",
+          "tables",
+          "workflows",
+          "skills",
+          "tone_blocks"
+        ],
+        "type": "object"
+      },
+      "MaterializedResourceSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "created": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "reused": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "updated": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "created",
+          "updated",
+          "reused",
+          "ids"
+        ],
+        "type": "object"
+      },
       "Meeting": {
         "additionalProperties": false,
         "properties": {
@@ -16336,6 +16400,20 @@
             "additionalProperties": {},
             "description": "Incoming Layer 2 Fit-Out defaults map",
             "type": "object"
+          },
+          "required_capabilities": {
+            "description": "Optional required host capabilities/extensions",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "requires_core_version": {
+            "description": "Optional SemVer constraint on host core version",
+            "type": "string"
           },
           "version": {
             "description": "Target bundle version (e.g. v1.1)",
@@ -18274,6 +18352,9 @@
           "manifest": {
             "additionalProperties": {},
             "type": "object"
+          },
+          "materialized": {
+            "$ref": "#/components/schemas/MaterializeReport"
           },
           "revision": {
             "format": "int64",

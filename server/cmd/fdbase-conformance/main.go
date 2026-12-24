@@ -85,7 +85,7 @@ func run(ctx context.Context, args []string, env cliEnv) int {
 	case "manifest":
 		return runManifestCommand(subArgs, globalJSON, globalMD, env)
 	case "fitout":
-		return runFitoutCommand(subArgs, globalJSON, globalMD, env)
+		return runFitoutCommand(ctx, subArgs, globalJSON, globalMD, env)
 	case "openapi":
 		return runOpenAPICommand(subArgs, globalJSON, globalMD, env)
 	default:
@@ -124,6 +124,7 @@ func runHostCommand(ctx context.Context, args []string, globalJSON, globalMD boo
 		profile       string
 		timeout       time.Duration
 		minExtensions int
+		liveVerify    bool
 		jsonOut       bool
 		mdOut         bool
 	)
@@ -133,6 +134,7 @@ func runHostCommand(ctx context.Context, args []string, globalJSON, globalMD boo
 	fs.StringVar(&profile, "profile", HostProfileFlagship, "Host conformance profile: core (microkernel + extensions + ui-manifest) or flagship (full distribution, default)")
 	fs.DurationVar(&timeout, "timeout", 15*time.Second, "HTTP request timeout")
 	fs.IntVar(&minExtensions, "min-extensions", 0, "Minimum number of valid registered external extensions expected on /api/v1/extensions (default 0)")
+	fs.BoolVar(&liveVerify, "live-verify", false, "Exercise live authenticated ui-manifest, MCP initialize+tools/list, resources/resolve, and negative auth/cross-space isolation checks")
 	fs.BoolVar(&jsonOut, "json", globalJSON, "Emit machine-readable JSON conformance report")
 	fs.BoolVar(&mdOut, "markdown", globalMD, "Emit Markdown certification report")
 	fs.BoolVar(&mdOut, "md", globalMD, "Alias for --markdown")
@@ -180,6 +182,7 @@ func runHostCommand(ctx context.Context, args []string, globalJSON, globalMD boo
 		Profile:       normProfile,
 		Timeout:       timeout,
 		MinExtensions: minExtensions,
+		LiveVerify:    liveVerify,
 		HTTPClient:    env.httpClient,
 	})
 
@@ -218,24 +221,41 @@ func runManifestCommand(args []string, globalJSON, globalMD bool, env cliEnv) in
 	return emitReport(env, rep, jsonOut, mdOut)
 }
 
-func runFitoutCommand(args []string, globalJSON, globalMD bool, env cliEnv) int {
+func runFitoutCommand(ctx context.Context, args []string, globalJSON, globalMD bool, env cliEnv) int {
 	fs := flag.NewFlagSet("fitout", flag.ContinueOnError)
 	fs.SetOutput(env.stderr)
 
 	var (
 		pubKey     string
 		requireSig bool
+		liveVerify bool
+		rawURL     string
+		token      string
+		cookie     string
+		spaceID    string
+		timeout    time.Duration
 		jsonOut    bool
 		mdOut      bool
 	)
 	fs.StringVar(&pubKey, "pubkey", "", "Ed25519 public key file path or raw base64 string for .fdbpkg signature verification")
 	fs.BoolVar(&requireSig, "require-signature", false, "Require valid Ed25519 signature when certifying a .fdbpkg archive")
+	fs.BoolVar(&liveVerify, "live-verify", false, "Verify fit-out compatibility and dry-run transition plan against a live FDBase control plane")
+	fs.StringVar(&rawURL, "url", "", "Target FDBase host base URL for --live-verify (e.g. http://127.0.0.1:8080)")
+	fs.StringVar(&token, "token", "", "Bearer API token (fdb_...) for --live-verify")
+	fs.StringVar(&cookie, "cookie", "", "Session cookie header or fdbase_session token value for --live-verify")
+	fs.StringVar(&spaceID, "space-id", "", "Optional target space ID for --live-verify plan check")
+	fs.DurationVar(&timeout, "timeout", 15*time.Second, "HTTP request timeout for --live-verify")
 	fs.BoolVar(&jsonOut, "json", globalJSON, "Emit machine-readable JSON certification report")
 	fs.BoolVar(&mdOut, "markdown", globalMD, "Emit Markdown certification report")
 	fs.BoolVar(&mdOut, "md", globalMD, "Alias for --markdown")
 
 	normalizedArgs := reorderFlagsFirst(args, map[string]bool{
 		"--pubkey": true, "-pubkey": true,
+		"--url": true, "-url": true,
+		"--token": true, "-token": true,
+		"--cookie": true, "-cookie": true,
+		"--space-id": true, "-space-id": true,
+		"--timeout": true, "-timeout": true,
 	})
 	if err := fs.Parse(normalizedArgs); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -251,13 +271,21 @@ func runFitoutCommand(args []string, globalJSON, globalMD bool, env cliEnv) int 
 	}
 
 	if fs.NArg() != 1 {
-		fmt.Fprintln(env.stderr, "error: fitout requires exactly one path argument: fdbase-conformance fitout <bundle-dir|bundle.fdbpkg|path/to/fdbase-extension.json> [--pubkey <path-or-b64>] [--require-signature]")
+		fmt.Fprintln(env.stderr, "error: fitout requires exactly one path argument: fdbase-conformance fitout <bundle-dir|bundle.fdbpkg|path/to/fdbase-extension.json> [--pubkey <path-or-b64>] [--require-signature] [--live-verify --url <host> --token <tok>]")
 		return exitFail
 	}
 
 	rep := runFitoutTargetSuite(fs.Arg(0), fitoutSuiteOptions{
+		Context:          ctx,
 		PubKey:           pubKey,
 		RequireSignature: requireSig,
+		LiveVerify:       liveVerify,
+		BaseURL:          rawURL,
+		Token:            token,
+		Cookie:           cookie,
+		SpaceID:          spaceID,
+		Timeout:          timeout,
+		HTTPClient:       env.httpClient,
 	})
 	return emitReport(env, rep, jsonOut, mdOut)
 }
@@ -333,9 +361,9 @@ func printUsage(w io.Writer) {
 	fmt.Fprint(w, `fdbase-conformance — FDBase Open Standard Automated Conformance Suite
 
 Usage:
-  fdbase-conformance host --url <baseURL> [--profile core|flagship] [--token <api_token>] [--cookie <cookie>] [--min-extensions <n>] [--timeout 15s] [--json|--markdown]
+  fdbase-conformance host --url <baseURL> [--profile core|flagship] [--token <api_token>] [--cookie <cookie>] [--live-verify] [--min-extensions <n>] [--timeout 15s] [--json|--markdown]
   fdbase-conformance manifest <path/to/fdbase-extension.json> [--json|--markdown]
-  fdbase-conformance fitout <bundle-dir|bundle.fdbpkg|path/to/fdbase-extension.json> [--pubkey <path-or-b64>] [--require-signature] [--json|--markdown]
+  fdbase-conformance fitout <bundle-dir|bundle.fdbpkg|path/to/fdbase-extension.json> [--pubkey <path-or-b64>] [--require-signature] [--live-verify --url <host> --token <tok>] [--json|--markdown]
   fdbase-conformance openapi <path/to/openapi.json> [--profile core|flagship] [--json|--markdown]
   fdbase-conformance version
 

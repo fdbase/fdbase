@@ -3,6 +3,7 @@ package main
 import (
 	"archive/tar"
 	"compress/gzip"
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
@@ -11,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path"
 	"path/filepath"
@@ -38,10 +40,19 @@ var (
 	fitoutSemverPattern  = regexp.MustCompile(`^v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$`)
 )
 
-// fitoutSuiteOptions configures optional signature verification when certifying .fdbpkg archives.
+// fitoutSuiteOptions configures optional signature verification and live control plane
+// dry-run plan verification when certifying Fit-Out bundles or .fdbpkg archives.
 type fitoutSuiteOptions struct {
+	Context          context.Context
 	PubKey           string
 	RequireSignature bool
+	LiveVerify       bool
+	BaseURL          string
+	Token            string
+	Cookie           string
+	SpaceID          string
+	Timeout          time.Duration
+	HTTPClient       *http.Client
 }
 
 type fitoutSignatureDoc struct {
@@ -395,13 +406,17 @@ func validateExtractedFitoutSpec(ext *extractedFitoutArchive) (*fitoutSpecDoc, e
 }
 
 func runFitoutTargetSuite(targetPath string, opts fitoutSuiteOptions) *Report {
-	if isFitoutArchiveTarget(targetPath) {
-		return runFitoutArchiveSuite(targetPath, opts)
+	ctx := opts.Context
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	return runFitoutBundleSuite(targetPath)
+	if isFitoutArchiveTarget(targetPath) {
+		return runFitoutArchiveSuite(ctx, targetPath, opts)
+	}
+	return runFitoutBundleSuiteWithOpts(ctx, targetPath, opts)
 }
 
-func runFitoutArchiveSuite(archivePath string, opts fitoutSuiteOptions) *Report {
+func runFitoutArchiveSuite(ctx context.Context, archivePath string, opts fitoutSuiteOptions) *Report {
 	started := time.Now()
 	rep := newReport("fitout", "FDBase Fit-Out Bundle Conformance", archivePath)
 
@@ -608,6 +623,10 @@ func runFitoutArchiveSuite(archivePath string, opts fitoutSuiteOptions) *Report 
 	}
 
 	runFitoutDirChecks(rep, bundleDir, manifestPath)
+	if opts.LiveVerify {
+		rep.Metadata["live_verify"] = true
+		rep.addCheck(runFitoutLivePlanCheck(ctx, bundleDir, opts, rep))
+	}
 	rep.finalizeFitout(started)
 	return rep
 }

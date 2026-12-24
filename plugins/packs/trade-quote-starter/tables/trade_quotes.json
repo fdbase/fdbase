@@ -13,7 +13,16 @@
     { "field_key": "fld_freight_usd", "name": "Ocean/Air Freight (USD)", "type": "currency" },
     { "field_key": "fld_insurance_usd", "name": "Cargo Insurance (USD)", "type": "currency" },
     { "field_key": "fld_total_usd", "name": "Total Quoted (USD)", "type": "currency" },
-    { "field_key": "fld_margin_pct", "name": "Gross Margin (%)", "type": "percent" },
+    {
+      "field_key": "fld_margin_pct",
+      "name": "Gross Margin (%)",
+      "type": "formula",
+      "options": {
+        "expression": "IF(fld_total_usd > 0, ROUND((fld_total_usd - fld_factory_cost_usd - COALESCE(fld_freight_usd, 0) - COALESCE(fld_insurance_usd, 0)) / fld_total_usd * 100, 2), 0)",
+        "format": "percent",
+        "min_margin_pct": 15
+      }
+    },
     { "field_key": "fld_valid_until", "name": "Valid Until", "type": "date" },
     { "field_key": "fld_approval_status", "name": "Approval Status", "type": "select", "options": { "choices": ["draft", "pending_hitl", "approved", "rejected", "sent"] } }
   ]
