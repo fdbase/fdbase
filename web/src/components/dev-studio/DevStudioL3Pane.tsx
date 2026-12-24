@@ -148,7 +148,10 @@ export function DevStudioL3Pane({
 
         {l3ProbeResult && (
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
-            <ToneBadge tone={l3ProbeResult.healthy ? "success" : "destructive"}>
+            <ToneBadge
+              tone={l3ProbeResult.healthy ? "success" : "destructive"}
+              className="tone-tabular"
+            >
               {l3ProbeResult.healthy
                 ? `HTTP ${l3ProbeResult.status_code} · ${l3ProbeResult.latency_ms}ms`
                 : l3ProbeResult.error || `HTTP ${l3ProbeResult.status_code}`}

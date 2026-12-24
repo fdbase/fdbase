@@ -291,7 +291,7 @@ export function WikiMentionPopover({ spaceSlug }: WikiMentionPopoverProps) {
                 initialFocus={false}
                 finalFocus={false}
                 aria-label={t("wiki.mention.menuAria")}
-                className="tone-glass-floating w-80 rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] p-1.5 text-[var(--tone-ink)] outline-none focus-visible:shadow-[var(--tone-shadow-focus)]"
+                className="tone-focus w-80 rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-popover)] p-1.5 text-[var(--tone-ink)] shadow-[var(--tone-shadow-lg)]"
               >
                 <div className="flex items-center justify-between gap-2 px-2 py-1 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-muted)]">
                   <span className="inline-flex items-center gap-1.5">
@@ -335,7 +335,7 @@ export function WikiMentionPopover({ spaceSlug }: WikiMentionPopoverProps) {
                             e.preventDefault();
                             insertResource(item, false);
                           }}
-                          className="flex min-w-0 flex-1 items-center gap-2 text-left text-[length:var(--tone-text-xs)]"
+                          className="tone-focus flex min-w-0 flex-1 items-center gap-2 rounded-[var(--tone-radius-sm)] text-left text-[length:var(--tone-text-xs)]"
                         >
                           <FileText
                             className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-muted)]"
@@ -352,12 +352,13 @@ export function WikiMentionPopover({ spaceSlug }: WikiMentionPopoverProps) {
                         {trigger?.isStandaloneLine && (
                           <button
                             type="button"
+                            aria-label={t("wiki.mention.insertCard")}
                             title={t("wiki.mention.insertCard")}
                             onMouseDown={(e) => {
                               e.preventDefault();
                               insertResource(item, true);
                             }}
-                            className="shrink-0 rounded-[var(--tone-radius-sm)] p-1 text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-surface)] hover:text-[var(--tone-ink)]"
+                            className="tone-focus tone-touch-target shrink-0 rounded-[var(--tone-radius-sm)] p-1 text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-surface)] hover:text-[var(--tone-ink)]"
                           >
                             <Link2
                               className="h-3.5 w-3.5"

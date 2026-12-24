@@ -24,6 +24,7 @@ import {
 } from "@/lib/ext-calendar-grid";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
+import { isImeComposing } from "@/lib/tone-runtime";
 import type { EventOccurrence } from "@/types/calendar";
 
 const HOURS = Array.from({ length: 24 }, (_, i) => i);
@@ -84,6 +85,7 @@ export function CalendarMonthGrid({
   );
 
   function handleCellKeyDown(e: KeyboardEvent<HTMLDivElement>, dateKey: string) {
+    if (isImeComposing(e)) return;
     let next: string | null = null;
     if (e.key === "ArrowLeft") next = addDaysToDateKey(dateKey, -1);
     else if (e.key === "ArrowRight") next = addDaysToDateKey(dateKey, 1);
@@ -177,7 +179,7 @@ export function CalendarMonthGrid({
                           type="button"
                           onClick={() => onQuickCreateSlot(cell.dateKey, 9, false)}
                           className={toneCn(
-                            "tone-tabular inline-flex h-6 min-w-6 items-center justify-center rounded-[var(--tone-radius-pill)] px-1 text-[length:var(--tone-text-xs)] font-medium",
+                            "tone-focus tone-tabular inline-flex h-6 min-w-6 items-center justify-center rounded-[var(--tone-radius-pill)] px-1 text-[length:var(--tone-text-xs)] font-medium",
                             cell.isToday
                               ? "bg-[var(--tone-accent-solid)] font-semibold text-[var(--tone-ink-on-accent)]"
                               : cell.inCurrentMonth
@@ -206,7 +208,7 @@ export function CalendarMonthGrid({
                                 onSelectOccurrence(occ);
                               }}
                               className={toneCn(
-                                "flex w-full min-w-0 items-center gap-1 rounded-[var(--tone-radius-sm)] border px-1.5 py-0.5 text-left text-[length:var(--tone-text-xs)] leading-tight hover:bg-[var(--tone-bg-hover)]",
+                                "tone-focus flex w-full min-w-0 items-center gap-1 rounded-[var(--tone-radius-sm)] border px-1.5 py-0.5 text-left text-[length:var(--tone-text-xs)] leading-tight hover:bg-[var(--tone-bg-hover)]",
                                 color.chipClass,
                               )}
                             >
@@ -243,7 +245,7 @@ export function CalendarMonthGrid({
                             trigger={
                               <button
                                 type="button"
-                                className="w-full rounded-[var(--tone-radius-sm)] px-1.5 py-0.5 text-left text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
+                                className="tone-focus tone-tabular w-full rounded-[var(--tone-radius-sm)] px-1.5 py-0.5 text-left text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
                               >
                                 {t("calendar.moreCount", { count: hiddenCount })}
                               </button>
@@ -258,7 +260,7 @@ export function CalendarMonthGrid({
                                     type="button"
                                     onClick={() => onSelectOccurrence(occ)}
                                     className={toneCn(
-                                      "flex w-full items-center gap-1.5 rounded-[var(--tone-radius-sm)] border px-2 py-1 text-left text-[length:var(--tone-text-xs)]",
+                                      "tone-focus flex w-full items-center gap-1.5 rounded-[var(--tone-radius-sm)] border px-2 py-1 text-left text-[length:var(--tone-text-xs)]",
                                       color.chipClass,
                                     )}
                                   >
@@ -306,7 +308,7 @@ export function CalendarMonthGrid({
                           gridRow: `${bar.lane + 1}`,
                         }}
                         className={toneCn(
-                          "pointer-events-auto mx-0.5 flex min-w-0 items-center gap-1 truncate rounded-[var(--tone-radius-sm)] border px-1.5 text-left text-[length:var(--tone-text-xs)] font-medium",
+                          "tone-focus pointer-events-auto mx-0.5 flex min-w-0 items-center gap-1 truncate rounded-[var(--tone-radius-sm)] border px-1.5 text-left text-[length:var(--tone-text-xs)] font-medium",
                           color.barClass,
                         )}
                       >
@@ -461,7 +463,7 @@ export function CalendarTimeGrid({
                       gridRow: `${bar.lane + 1}`,
                     }}
                     className={toneCn(
-                      "mx-0.5 flex min-w-0 items-center gap-1.5 truncate rounded-[var(--tone-radius-sm)] border px-2 text-left text-[length:var(--tone-text-xs)] font-medium",
+                      "tone-focus mx-0.5 flex min-w-0 items-center gap-1.5 truncate rounded-[var(--tone-radius-sm)] border px-2 text-left text-[length:var(--tone-text-xs)] font-medium",
                       color.barClass,
                     )}
                   >
@@ -485,7 +487,7 @@ export function CalendarTimeGrid({
                   type="button"
                   aria-label={`${t("calendar.newEvent")} ${dk}`}
                   onClick={() => onQuickCreateSlot(dk, undefined, true)}
-                  className="h-6 w-full border-r border-[var(--tone-border-subtle)] last:border-r-0 hover:bg-[var(--tone-bg-hover)]"
+                  className="tone-focus h-6 w-full border-r border-[var(--tone-border-subtle)] last:border-r-0 hover:bg-[var(--tone-bg-hover)]"
                 />
               ))}
             </div>
@@ -507,7 +509,7 @@ export function CalendarTimeGrid({
                       trigger={
                         <button
                           type="button"
-                          className="text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
+                          className="tone-focus tone-tabular rounded-[var(--tone-radius-sm)] text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
                         >
                           {t("calendar.moreCount", { count: overflow })}
                         </button>
@@ -519,7 +521,7 @@ export function CalendarTimeGrid({
                             key={occ.occurrence_id}
                             type="button"
                             onClick={() => onSelectOccurrence(occ)}
-                            className="truncate rounded-[var(--tone-radius-sm)] border border-[var(--tone-border)] px-2 py-1 text-left text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink)] hover:bg-[var(--tone-bg-hover)]"
+                            className="tone-focus truncate rounded-[var(--tone-radius-sm)] border border-[var(--tone-border)] px-2 py-1 text-left text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink)] hover:bg-[var(--tone-bg-hover)]"
                           >
                             {occ.title}
                           </button>
@@ -577,7 +579,7 @@ export function CalendarTimeGrid({
                     aria-label={`${dk} ${String(hour).padStart(2, "0")}:00`}
                     onClick={() => onQuickCreateSlot(dk, hour, false)}
                     style={{ height: `${HOUR_HEIGHT_PX}px` }}
-                    className="block w-full border-b border-[var(--tone-border-subtle)] hover:bg-[var(--tone-bg-hover)]"
+                    className="tone-focus block w-full border-b border-[var(--tone-border-subtle)] hover:bg-[var(--tone-bg-hover)]"
                   />
                 ))}
 
@@ -611,7 +613,7 @@ export function CalendarTimeGrid({
                         width: `calc(${item.widthPct}% - 4px)`,
                       }}
                       className={toneCn(
-                        "absolute z-20 flex flex-col overflow-hidden rounded-[var(--tone-radius-sm)] border px-2 py-1 text-left shadow-xs hover:z-30",
+                        "tone-focus absolute z-20 flex flex-col overflow-hidden rounded-[var(--tone-radius-sm)] border px-2 py-1 text-left shadow-xs hover:z-30",
                         color.barClass,
                       )}
                     >
@@ -710,7 +712,7 @@ export function CalendarAgendaView({
           return (
             <section key={group.dateKey} aria-label={formatDateLabel(group.dateKey, locale)}>
               <div className="mb-2 flex items-center gap-2 border-b border-[var(--tone-border)] pb-1.5">
-                <h3 className="text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
+                <h3 className="tone-tabular text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
                   {formatDateLabel(group.dateKey, locale)}
                 </h3>
                 {isToday && <ToneBadge tone="accent">{t("calendar.today")}</ToneBadge>}
@@ -724,7 +726,7 @@ export function CalendarAgendaView({
                       key={`${group.dateKey}-${occ.occurrence_id}`}
                       type="button"
                       onClick={() => onSelectOccurrence(occ)}
-                      className="flex w-full items-start gap-3 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-3 text-left hover:bg-[var(--tone-bg-hover)]"
+                      className="tone-focus flex w-full items-start gap-3 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-3 text-left hover:bg-[var(--tone-bg-hover)]"
                     >
                       <span
                         aria-hidden="true"

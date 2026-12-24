@@ -27,6 +27,7 @@ import { ToneSwitch } from "@/components/ui/switch";
 import { toneToast } from "@/components/ui/toaster";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
+import { isImeComposing } from "@/lib/tone-runtime";
 import {
   apiWorkflowsStudio,
   type RotateWorkflowWebhookResult,
@@ -311,7 +312,7 @@ curl -X POST "${webhookUrl}" \\
             open={showScheduleAdvanced}
             onOpenChange={setShowScheduleAdvanced}
             trigger={
-              <span className="text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
+              <span className="tone-tabular text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
                 {isZh
                   ? "高级调度参数（自定义 Cron 表达式与停机补发策略）"
                   : "Advanced Schedule Settings (Cron Expression & Misfire Policy)"}
@@ -497,7 +498,7 @@ curl -X POST "${webhookUrl}" \\
             open={showEventAdvanced}
             onOpenChange={setShowEventAdvanced}
             trigger={
-              <span className="text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
+              <span className="tone-tabular text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
                 {Object.keys(matchMap).length > 0
                   ? isZh
                     ? `高级字段过滤条件（已配置 ${Object.keys(matchMap).length} 项）`
@@ -521,7 +522,7 @@ curl -X POST "${webhookUrl}" \\
                     <ToneButton
                       variant="ghost"
                       size="icon-sm"
-                      className="h-4 w-4 p-0 text-[var(--tone-ink-muted)] hover:text-[var(--tone-danger)]"
+                      className="tone-touch-target h-4 w-4 p-0 text-[var(--tone-ink-muted)] hover:text-[var(--tone-danger)]"
                       aria-label={isZh ? `移除过滤字段 ${k}` : `Remove filter ${k}`}
                       onClick={() => {
                         const next = { ...matchMap };
@@ -541,12 +542,42 @@ curl -X POST "${webhookUrl}" \\
                 <ToneInput
                   value={matchKey}
                   onChange={(e) => setMatchKey(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (isImeComposing(e)) return;
+                    if (e.key === "Enter" && matchKey.trim()) {
+                      e.preventDefault();
+                      onChange((prev) => ({
+                        ...prev,
+                        trigger_config: {
+                          ...prev.trigger_config,
+                          match: { ...matchMap, [matchKey.trim()]: matchVal.trim() },
+                        },
+                      }));
+                      setMatchKey("");
+                      setMatchVal("");
+                    }
+                  }}
                   placeholder={isZh ? "字段名，如 category" : "field key"}
                   className="sm:text-xs"
                 />
                 <ToneInput
                   value={matchVal}
                   onChange={(e) => setMatchVal(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (isImeComposing(e)) return;
+                    if (e.key === "Enter" && matchKey.trim()) {
+                      e.preventDefault();
+                      onChange((prev) => ({
+                        ...prev,
+                        trigger_config: {
+                          ...prev.trigger_config,
+                          match: { ...matchMap, [matchKey.trim()]: matchVal.trim() },
+                        },
+                      }));
+                      setMatchKey("");
+                      setMatchVal("");
+                    }
+                  }}
                   placeholder={isZh ? "匹配值，如 exec" : "expected value"}
                   className="sm:text-xs"
                 />
@@ -634,7 +665,7 @@ curl -X POST "${webhookUrl}" \\
             open={showWebhookAdvanced}
             onOpenChange={setShowWebhookAdvanced}
             trigger={
-              <span className="text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
+              <span className="tone-tabular text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
                 {isZh
                   ? "高级接入参数（HMAC 签名校验与 cURL 调用示例）"
                   : "Advanced Integration (HMAC Signing & cURL Example)"}

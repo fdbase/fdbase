@@ -13,6 +13,7 @@ import { COMMON_IANA_TIMEZONES, normalizeTimeZone } from "@/lib/ext-calendar-gri
 import { formatHumanError, type PresentedHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
+import { isImeComposing } from "@/lib/tone-runtime";
 import type {
   Calendar,
   CalendarColorToken,
@@ -151,6 +152,11 @@ export function CalendarFormDialog({
     >
       <form
         className="space-y-4"
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && isImeComposing(e)) {
+            e.preventDefault();
+          }
+        }}
         onSubmit={(e) => {
           e.preventDefault();
           void handleSubmit();
@@ -205,7 +211,7 @@ export function CalendarFormDialog({
                   aria-checked={selected}
                   onClick={() => setColorToken(opt.token)}
                   className={toneCn(
-                    "inline-flex items-center gap-1.5 rounded-[var(--tone-radius-pill)] border px-2.5 py-1 text-[length:var(--tone-text-xs)] font-medium",
+                    "tone-focus inline-flex items-center gap-1.5 rounded-[var(--tone-radius-pill)] border px-2.5 py-1 text-[length:var(--tone-text-xs)] font-medium",
                     selected
                       ? "border-[var(--tone-ink)] bg-[var(--tone-bg-selected)] text-[var(--tone-ink)]"
                       : "border-[var(--tone-border)] bg-[var(--tone-bg-surface)] text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)]",

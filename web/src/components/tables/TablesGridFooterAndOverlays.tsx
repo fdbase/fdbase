@@ -331,7 +331,7 @@ export function TablesGridRowContextMenu({
         left: `${pos.left}px`,
         top: `${pos.top}px`,
       }}
-      className="tone-glass-floating z-50 min-w-[180px] rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] p-1 shadow-[var(--tone-shadow-lg)]"
+      className="z-50 min-w-[180px] rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-popover)] p-1 shadow-[var(--tone-shadow-lg)]"
     >
       <button
         type="button"

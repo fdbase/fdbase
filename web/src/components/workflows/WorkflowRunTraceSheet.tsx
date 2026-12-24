@@ -388,7 +388,7 @@ export function WorkflowRunTraceSheet({
           <ToneButton
             size="sm"
             variant="secondary"
-            className="min-h-[40px] shrink-0 sm:min-h-0"
+            className="min-h-[44px] shrink-0 sm:min-h-0"
             onClick={loadRuns}
             disabled={loading}
           >

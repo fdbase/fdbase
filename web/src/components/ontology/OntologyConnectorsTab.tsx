@@ -161,7 +161,9 @@ export function OntologyConnectorsTab({
                       {conn.last_synced_at && (
                         <div>
                           <dt className="text-[var(--tone-ink-muted)]">Synced At</dt>
-                          <dd className="text-[var(--tone-ink)]">{conn.last_synced_at}</dd>
+                          <dd className="tone-tabular text-[var(--tone-ink)]">
+                            {conn.last_synced_at}
+                          </dd>
                         </div>
                       )}
                       {conn.last_error && (
@@ -211,7 +213,7 @@ export function OntologyConnectorsTab({
                       <div className="space-y-1 font-mono text-[length:var(--tone-text-xs)]">
                         <div>id: {item.id}</div>
                         {item.approval_id && <div>approval_id: {item.approval_id}</div>}
-                        <div>attempts: {item.attempt_count}</div>
+                        <div className="tone-tabular">attempts: {item.attempt_count}</div>
                         {item.last_error && <div>last_error: {item.last_error}</div>}
                       </div>
                     </ToneL2Disclosure>

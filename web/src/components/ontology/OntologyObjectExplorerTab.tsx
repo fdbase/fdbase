@@ -17,6 +17,7 @@ import { ToneL2Disclosure } from "@/components/ui/l2-disclosure";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
+import { isImeComposing } from "@/lib/tone-runtime";
 
 import {
   backingKindLabelKey,
@@ -182,8 +183,17 @@ export function OntologyObjectExplorerTab({
       <aside className="space-y-3 lg:col-span-4">
         <div className="relative">
           <ToneInput
+            clearable
             value={search}
             onChange={(e) => setSearch(e.target.value)}
+            onClear={() => setSearch("")}
+            onKeyDown={(e) => {
+              if (isImeComposing(e)) return;
+              if (e.key === "Escape" && search) {
+                e.preventDefault();
+                setSearch("");
+              }
+            }}
             placeholder={t("ontology.objects.searchPlaceholder")}
             aria-label={t("ontology.objects.searchPlaceholder")}
             leadingIcon={
@@ -452,6 +462,7 @@ export function OntologyObjectExplorerTab({
                 <div className="flex flex-wrap items-center gap-2">
                   <ToneInput
                     size="sm"
+                    clearable
                     value={previewSearch}
                     onChange={(e) => {
                       const nextSearch = e.target.value;
@@ -461,6 +472,29 @@ export function OntologyObjectExplorerTab({
                         result: prev.scopeKey === scopeKey ? prev.result : null,
                         error: prev.scopeKey === scopeKey ? prev.error : null,
                       }));
+                    }}
+                    onClear={() => {
+                      setPreviewState((prev) => ({
+                        scopeKey,
+                        search: "",
+                        result: prev.scopeKey === scopeKey ? prev.result : null,
+                        error: prev.scopeKey === scopeKey ? prev.error : null,
+                      }));
+                    }}
+                    onKeyDown={(e) => {
+                      if (isImeComposing(e)) return;
+                      if (e.key === "Enter" && !querying) {
+                        e.preventDefault();
+                        void handleRunPreview();
+                      } else if (e.key === "Escape" && previewSearch) {
+                        e.preventDefault();
+                        setPreviewState((prev) => ({
+                          scopeKey,
+                          search: "",
+                          result: prev.scopeKey === scopeKey ? prev.result : null,
+                          error: prev.scopeKey === scopeKey ? prev.error : null,
+                        }));
+                      }
                     }}
                     placeholder={t("ontology.objects.previewSearchPlaceholder")}
                     aria-label={t("ontology.objects.previewSearchPlaceholder")}
@@ -540,7 +574,19 @@ export function OntologyObjectExplorerTab({
                                   previewResult.masked_fields,
                                 );
                                 return (
-                                  <td key={col.key} className="px-3 py-2 text-[var(--tone-ink)]">
+                                  <td
+                                    key={col.key}
+                                    className={toneCn(
+                                      "px-3 py-2 text-[var(--tone-ink)]",
+                                      (col.type === "number" ||
+                                        col.type === "integer" ||
+                                        col.type === "currency" ||
+                                        col.type === "percent" ||
+                                        col.type === "date" ||
+                                        col.type === "datetime") &&
+                                        "tone-tabular",
+                                    )}
+                                  >
                                     {isMasked
                                       ? "••••"
                                       : rawVal === null || rawVal === undefined

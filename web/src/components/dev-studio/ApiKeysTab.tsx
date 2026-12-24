@@ -32,6 +32,7 @@ import {
 } from "@/lib/api-workflows-studio";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
+import { isImeComposing } from "@/lib/tone-runtime";
 
 import { CodeSnippetPanel } from "./CodeSnippetPanel";
 
@@ -217,7 +218,11 @@ export function ApiKeysTab() {
             >
               <RefreshCw className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />
             </ToneButton>
-            <ToneButton size="sm" variant="primary" onClick={() => setCreateOpen(true)}>
+            <ToneButton
+              size="sm"
+              variant={tokens.length > 0 ? "primary" : "secondary"}
+              onClick={() => setCreateOpen(true)}
+            >
               <Plus className="mr-1.5 h-3.5 w-3.5" />
               {isZh ? "新建 API Key" : "New API Key"}
             </ToneButton>
@@ -398,6 +403,13 @@ export function ApiKeysTab() {
               <ToneInput
                 value={name}
                 onChange={(e) => setName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (isImeComposing(e)) return;
+                  if (e.key === "Enter" && !creating && name.trim() && selectedScopes.length > 0) {
+                    e.preventDefault();
+                    void handleCreate();
+                  }
+                }}
                 placeholder={
                   isZh ? "例如：CI 自动同步脚本 / MCP 客户端" : "e.g. CI Pipeline / MCP Client"
                 }

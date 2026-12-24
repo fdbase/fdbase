@@ -368,9 +368,10 @@ export function MeetingTranscriptPane({
                   key={sp.speaker_id || sp.name}
                   style={{ width: `${pct}%` }}
                   className={toneCn(
-                    "h-full transition-[width,opacity] duration-[var(--tone-dur-control)]",
-                    swatch.bar,
-                    selectedSpeaker && selectedSpeaker !== sp.name && "opacity-30",
+                    "h-full transition-[width,background-color] duration-[var(--tone-dur-control)]",
+                    selectedSpeaker && selectedSpeaker !== sp.name
+                      ? "bg-[var(--tone-border)]"
+                      : swatch.bar,
                   )}
                 />
               );
@@ -518,7 +519,7 @@ export function MeetingTranscriptPane({
                 size="icon-sm"
                 onClick={onClearKeywordFilter}
                 aria-label={td("meetings.ext.clearFilter")}
-                className="h-4 w-4 rounded-full hover:bg-transparent hover:opacity-75"
+                className="tone-touch-target h-4 w-4 rounded-full text-[var(--tone-ink-muted)] hover:bg-transparent hover:text-[var(--tone-ink)]"
               >
                 <X className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
               </ToneButton>

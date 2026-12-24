@@ -337,6 +337,7 @@ export function SpacesTree({
   };
 
   const handleTreeKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (renamingPath || flattenedRows.length === 0) return;
 
     const action = resolveTreeKeyboardNavigation({

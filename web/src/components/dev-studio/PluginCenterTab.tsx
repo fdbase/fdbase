@@ -844,7 +844,7 @@ export function PluginCenterTab({
                 SQPKG
               </ToneButton>
             )}
-            <ToneButton variant="primary" size="sm" onClick={() => setInspectItem(null)}>
+            <ToneButton variant="secondary" size="sm" onClick={() => setInspectItem(null)}>
               {t("common.close")}
             </ToneButton>
           </>
@@ -1128,7 +1128,7 @@ export function PluginCenterTab({
                         {validationRes.slug}
                       </span>
                       {validationRes.version && (
-                        <ToneBadge tone="neutral" className="font-mono">
+                        <ToneBadge tone="neutral" className="tone-tabular font-mono">
                           v{validationRes.version}
                         </ToneBadge>
                       )}

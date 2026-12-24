@@ -816,7 +816,7 @@ export function TablesDiffSheet({
                         className={toneCn(
                           "rounded-[var(--tone-radius-md)] border bg-[var(--tone-bg-surface)] transition-colors duration-[var(--tone-dur-micro)] ease-[var(--tone-ease-out)]",
                           !isAccepted
-                            ? "border-[var(--tone-border-subtle)] opacity-60"
+                            ? "border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] text-[var(--tone-ink-muted)]"
                             : rowHasCritical
                               ? "border-[var(--tone-danger-border)]"
                               : rowHasWarning

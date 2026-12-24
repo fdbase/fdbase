@@ -50,6 +50,7 @@ import { apiWorkflowsStudio, type WorkflowEventCatalogItem } from "@/lib/api-wor
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { buildFdbUri, type FdbNavigateHandler } from "@/lib/navigation";
+import { isImeComposing } from "@/lib/tone-runtime";
 import type {
   AgentProfile,
   ChannelItem,
@@ -577,6 +578,13 @@ export function WorkflowsView({
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   onClear={() => setSearchQuery("")}
+                  onKeyDown={(e) => {
+                    if (isImeComposing(e)) return;
+                    if (e.key === "Escape" && searchQuery) {
+                      e.preventDefault();
+                      setSearchQuery("");
+                    }
+                  }}
                   placeholder={isZh ? "搜索流程名称或描述..." : "Search workflows..."}
                   aria-label={isZh ? "搜索流程" : "Search workflows"}
                   leadingIcon={
@@ -784,7 +792,7 @@ export function WorkflowsView({
                                   className="inline-flex max-w-full items-center gap-1.5"
                                 >
                                   <span className="inline-flex max-w-full items-center gap-1 rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-surface)] px-2 py-0.5 text-xs font-medium text-[var(--tone-ink)]">
-                                    <span className="shrink-0 font-mono text-xs text-[var(--tone-ink-muted)]">
+                                    <span className="tone-tabular shrink-0 font-mono text-xs text-[var(--tone-ink-muted)]">
                                       {idx + 1}.
                                     </span>
                                     <span className="break-words">

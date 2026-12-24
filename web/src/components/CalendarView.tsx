@@ -402,6 +402,7 @@ export function CalendarView({
             <span className="inline-flex flex-wrap items-center gap-2">
               <ToneBadge
                 tone="neutral"
+                className="tone-tabular"
                 icon={<Globe size={12} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />}
               >
                 {tzShortLabel}
@@ -415,6 +416,13 @@ export function CalendarView({
                 size="sm"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (isImeComposing(e)) return;
+                  if (e.key === "Escape" && searchQuery) {
+                    e.preventDefault();
+                    setSearchQuery("");
+                  }
+                }}
                 placeholder={t("calendar.searchPlaceholder")}
                 leadingIcon={
                   <Search size={14} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />

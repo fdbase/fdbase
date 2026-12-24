@@ -365,7 +365,7 @@ export function SpacesFileHeader({
                 />
                 {isZh ? "重新解析" : "Reindex"}
                 <ChevronDown
-                  className="h-3 w-3 opacity-70"
+                  className="h-3 w-3 text-[var(--tone-ink-muted)]"
                   strokeWidth={TONE_ICON_STROKE}
                   absoluteStrokeWidth
                 />

@@ -34,6 +34,7 @@ import {
 } from "@/lib/api-workflows-studio";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
+import { isImeComposing } from "@/lib/tone-runtime";
 
 const SUBSCRIBABLE_EVENTS = [
   { id: "workflow.run.succeeded", zh: "自动流程执行成功", en: "Workflow Run Succeeded" },
@@ -273,7 +274,11 @@ export function WebhooksTab() {
             >
               <RefreshCw className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />
             </ToneButton>
-            <ToneButton size="sm" variant="primary" onClick={() => setCreateOpen(true)}>
+            <ToneButton
+              size="sm"
+              variant={endpoints.length > 0 ? "primary" : "secondary"}
+              onClick={() => setCreateOpen(true)}
+            >
               <Plus className="mr-1.5 h-3.5 w-3.5" />
               {isZh ? "新建订阅端点" : "New Endpoint"}
             </ToneButton>
@@ -537,6 +542,13 @@ export function WebhooksTab() {
             <ToneInput
               value={epName}
               onChange={(e) => setEpName(e.target.value)}
+              onKeyDown={(e) => {
+                if (isImeComposing(e)) return;
+                if (e.key === "Enter" && !creating && epName.trim() && epUrl.trim()) {
+                  e.preventDefault();
+                  void handleCreate();
+                }
+              }}
               placeholder={isZh ? "例如：ERP 财务同步接收器" : "e.g. ERP Sync Receiver"}
             />
           </div>
@@ -545,6 +557,13 @@ export function WebhooksTab() {
             <ToneInput
               value={epUrl}
               onChange={(e) => setEpUrl(e.target.value)}
+              onKeyDown={(e) => {
+                if (isImeComposing(e)) return;
+                if (e.key === "Enter" && !creating && epName.trim() && epUrl.trim()) {
+                  e.preventDefault();
+                  void handleCreate();
+                }
+              }}
               placeholder="https://api.example.com/webhooks/fdbase"
               className="font-mono sm:text-xs"
             />

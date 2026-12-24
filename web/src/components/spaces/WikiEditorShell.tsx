@@ -92,7 +92,7 @@ const WIKI_LEXICAL_THEME = {
     listitemUnchecked: "text-[var(--tone-ink)]",
   },
   code: "my-2 block overflow-x-auto rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-3 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]",
-  link: "text-[var(--tone-accent)] underline underline-offset-2 hover:opacity-80",
+  link: "text-[var(--tone-accent)] underline underline-offset-2 hover:text-[var(--tone-accent-hover)]",
   table:
     "my-2.5 w-full border-collapse border border-[var(--tone-border)] text-[length:var(--tone-text-sm)]",
   tableRow: "border-b border-[var(--tone-border-subtle)]",
@@ -429,6 +429,7 @@ export function WikiEditorShell({
                 variant="ghost"
                 size="xs"
                 onClick={() => runTableAction("addRow")}
+                aria-label={t("wiki.table.addRow")}
                 title={t("wiki.table.addRow")}
               >
                 <Plus className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
@@ -439,6 +440,7 @@ export function WikiEditorShell({
                 variant="ghost"
                 size="xs"
                 onClick={() => runTableAction("delRow")}
+                aria-label={t("wiki.table.delRow")}
                 title={t("wiki.table.delRow")}
               >
                 <Minus className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
@@ -449,6 +451,7 @@ export function WikiEditorShell({
                 variant="ghost"
                 size="xs"
                 onClick={() => runTableAction("addCol")}
+                aria-label={t("wiki.table.addCol")}
                 title={t("wiki.table.addCol")}
               >
                 <Plus className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
@@ -459,6 +462,7 @@ export function WikiEditorShell({
                 variant="ghost"
                 size="xs"
                 onClick={() => runTableAction("delCol")}
+                aria-label={t("wiki.table.delCol")}
                 title={t("wiki.table.delCol")}
               >
                 <Minus className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />

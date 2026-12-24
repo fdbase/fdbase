@@ -16,6 +16,7 @@ import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import type { FdbNavigateHandler } from "@/lib/navigation";
+import { isImeComposing } from "@/lib/tone-runtime";
 import type { ProjectMemory } from "@/types";
 
 import {
@@ -90,6 +91,13 @@ export function ProjectMemoryTab({
               size="sm"
               value={memorySearch}
               onChange={(e) => onChangeMemorySearch(e.target.value)}
+              onKeyDown={(e) => {
+                if (isImeComposing(e)) return;
+                if (e.key === "Escape" && memorySearch) {
+                  e.preventDefault();
+                  onChangeMemorySearch("");
+                }
+              }}
               placeholder={td("projects.ext.memorySearchPlaceholder")}
               aria-label={td("projects.ext.memorySearchPlaceholder")}
             />
@@ -100,7 +108,7 @@ export function ProjectMemoryTab({
                   size="icon-sm"
                   onClick={() => onChangeMemorySearch("")}
                   aria-label={t("common.close")}
-                  className="h-6 w-6"
+                  className="tone-touch-target h-6 w-6"
                 >
                   <X className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
                 </ToneButton>

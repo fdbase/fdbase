@@ -347,7 +347,7 @@ export function SqpkgTab({
             {t("devStudio.sqpkg.exportDesc")}
           </p>
           <ToneButton
-            variant="primary"
+            variant={inspectPreview ? "secondary" : "primary"}
             size="sm"
             loading={exportingSqpkg}
             disabled={!selectedSpaceSlug}
@@ -407,25 +407,27 @@ export function SqpkgTab({
                 </span>
               </div>
               <div className="flex flex-wrap gap-1.5">
-                <ToneBadge tone="neutral">
+                <ToneBadge tone="neutral" className="tone-tabular">
                   Tables: {inspectPreview.tables.length}
                   {inspectPreview.existing_tables.length > 0
                     ? ` (${inspectPreview.existing_tables.length} existing)`
                     : ""}
                 </ToneBadge>
-                <ToneBadge tone="neutral">
+                <ToneBadge tone="neutral" className="tone-tabular">
                   Skills: {inspectPreview.skills.length}
                   {inspectPreview.existing_skills.length > 0
                     ? ` (${inspectPreview.existing_skills.length} existing)`
                     : ""}
                 </ToneBadge>
-                <ToneBadge tone="neutral">
+                <ToneBadge tone="neutral" className="tone-tabular">
                   Apps: {inspectPreview.apps.length}
                   {inspectPreview.existing_apps.length > 0
                     ? ` (${inspectPreview.existing_apps.length} existing)`
                     : ""}
                 </ToneBadge>
-                <ToneBadge tone="neutral">Workflows: {inspectPreview.workflows.length}</ToneBadge>
+                <ToneBadge tone="neutral" className="tone-tabular">
+                  Workflows: {inspectPreview.workflows.length}
+                </ToneBadge>
               </div>
               <div className="flex justify-end gap-2 pt-1">
                 <ToneButton
