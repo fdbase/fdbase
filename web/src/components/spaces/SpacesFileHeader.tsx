@@ -131,6 +131,10 @@ export function SpacesFileHeader({
     });
   }, [isGitBlob, onRevealPath, relPath]);
 
+  const showBreadcrumb =
+    breadcrumbItems.length > 1 ||
+    (breadcrumbItems.length === 1 && breadcrumbItems[0]?.label !== fileName);
+
   const reindexMenuItems = useMemo<ReadonlyArray<ToneDropdownMenuItem>>(
     () => [
       {
@@ -278,9 +282,7 @@ export function SpacesFileHeader({
               </ToneBadge>
             )}
           </div>
-          {breadcrumbItems.length > 0 && (
-            <ToneBreadcrumb items={breadcrumbItems} locale={toneLocale} />
-          )}
+          {showBreadcrumb && <ToneBreadcrumb items={breadcrumbItems} locale={toneLocale} />}
         </div>
       </div>
 

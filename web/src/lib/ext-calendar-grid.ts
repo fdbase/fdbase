@@ -271,21 +271,16 @@ export function formatViewHeading(
   const week = buildWeekDates(anchorDateKey, weekStartsOn);
   const first = dateKeyToUtcDate(week[0]);
   const last = dateKeyToUtcDate(week[6]);
-  const sameMonth = first.getUTCMonth() === last.getUTCMonth();
-  const sameYear = first.getUTCFullYear() === last.getUTCFullYear();
-  const fmtStart = new Intl.DateTimeFormat(locale, {
+  const formatter = new Intl.DateTimeFormat(locale, {
     timeZone: "UTC",
+    year: "numeric",
     month: "short",
     day: "numeric",
-    ...(sameYear ? {} : { year: "numeric" }),
-  }).format(first);
-  const fmtEnd = new Intl.DateTimeFormat(locale, {
-    timeZone: "UTC",
-    ...(sameMonth ? {} : { month: "short" }),
-    day: "numeric",
-    year: "numeric",
-  }).format(last);
-  return `${fmtStart} – ${fmtEnd}`;
+  });
+  if (typeof formatter.formatRange === "function") {
+    return formatter.formatRange(first, last);
+  }
+  return `${formatter.format(first)} – ${formatter.format(last)}`;
 }
 
 /**

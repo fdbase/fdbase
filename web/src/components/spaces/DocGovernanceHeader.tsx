@@ -128,7 +128,7 @@ export function DocGovernanceHeader({
         <div className="flex flex-wrap items-center gap-1.5">
           {canPublish && (
             <ToneButton
-              variant="primary"
+              variant="secondary"
               size="xs"
               loading={busyAction === "publish"}
               disabled={busyAction !== null}
@@ -155,7 +155,7 @@ export function DocGovernanceHeader({
           )}
 
           <ToneButton
-            variant="secondary"
+            variant="ghost"
             size="xs"
             loading={busyAction === "verify"}
             disabled={busyAction !== null}
