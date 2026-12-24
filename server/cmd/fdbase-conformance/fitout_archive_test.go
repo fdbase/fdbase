@@ -5,14 +5,42 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
-
-	"github.com/realchendahuang/fdbase/server/internal/ext/fitout"
+	"time"
 )
+
+type testKeyPair struct {
+	PublicKey    ed25519.PublicKey
+	PrivateKey   ed25519.PrivateKey
+	KeyID        string
+	PublicKeyB64 string
+}
+
+func generateTestKeyPair(t *testing.T) testKeyPair {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(pub)
+	return testKeyPair{
+		PublicKey:    pub,
+		PrivateKey:   priv,
+		KeyID:        hex.EncodeToString(sum[:8]),
+		PublicKeyB64: base64.StdEncoding.EncodeToString(pub),
+	}
+}
 
 func createGoldFitoutBundleDir(t *testing.T, slug string) string {
 	t.Helper()
@@ -112,36 +140,74 @@ Inspect records via declared tools and require HITL approval before external act
 	return dir
 }
 
-func packFitoutArchiveForTest(t *testing.T, srcDir string, opts fitout.PackOptions) string {
+func packFitoutArchiveForTest(t *testing.T, srcDir string, privKey ed25519.PrivateKey, keyID string) string {
 	t.Helper()
-	outPath := filepath.Join(t.TempDir(), "bundle.fdbpkg")
-	f, err := os.Create(outPath)
+	entries := make(map[string][]byte)
+	checksums := make(map[string]string)
+
+	if err := filepath.WalkDir(srcDir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(srcDir, p)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if rel == fitoutChecksumsFile || rel == fitoutSignatureFile {
+			return nil
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		entries[rel] = data
+		sum := sha256.Sum256(data)
+		checksums[rel] = hex.EncodeToString(sum[:])
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	checksumsRaw, err := json.MarshalIndent(checksums, "", "  ")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
-	if _, err := fitout.PackDir(srcDir, f, opts); err != nil {
-		t.Fatalf("PackDir: %v", err)
+	checksumsRaw = append(checksumsRaw, '\n')
+	entries[fitoutChecksumsFile] = checksumsRaw
+
+	if len(privKey) == ed25519.PrivateKeySize {
+		sig := ed25519.Sign(privKey, checksumsRaw)
+		doc := fitoutSignatureDoc{
+			Algorithm:    "ed25519",
+			KeyID:        keyID,
+			SignatureB64: base64.StdEncoding.EncodeToString(sig),
+			SignedAt:     time.Unix(0, 0).UTC().Format(time.RFC3339),
+		}
+		sigRaw, err := json.MarshalIndent(doc, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sigRaw = append(sigRaw, '\n')
+		entries[fitoutSignatureFile] = sigRaw
 	}
-	return outPath
+
+	return writeCustomTarGz(t, entries, false)
 }
 
 func TestFitoutArchiveGoldCertificationSignedAndUnsigned(t *testing.T) {
 	bundleDir := createGoldFitoutBundleDir(t, "gold-demo")
-	kp, err := fitout.GenerateKeyPair()
-	if err != nil {
-		t.Fatal(err)
-	}
+	kp := generateTestKeyPair(t)
 	pubPath := filepath.Join(t.TempDir(), "signing.pub")
 	if err := os.WriteFile(pubPath, []byte(kp.PublicKeyB64+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	signedArchive := packFitoutArchiveForTest(t, bundleDir, fitout.PackOptions{
-		PrivateKey: kp.PrivateKey,
-		KeyID:      kp.KeyID,
-	})
-	unsignedArchive := packFitoutArchiveForTest(t, bundleDir, fitout.PackOptions{})
+	signedArchive := packFitoutArchiveForTest(t, bundleDir, kp.PrivateKey, kp.KeyID)
+	unsignedArchive := packFitoutArchiveForTest(t, bundleDir, nil, "")
 
 	// 1. Directory passes Gold
 	var out, errBuf bytes.Buffer
@@ -247,20 +313,11 @@ func TestFitoutArchiveGoldCertificationSignedAndUnsigned(t *testing.T) {
 
 func TestFitoutArchiveAdversarialFailures(t *testing.T) {
 	bundleDir := createGoldFitoutBundleDir(t, "adv-demo")
-	kp, err := fitout.GenerateKeyPair()
-	if err != nil {
-		t.Fatal(err)
-	}
-	otherKP, err := fitout.GenerateKeyPair()
-	if err != nil {
-		t.Fatal(err)
-	}
+	kp := generateTestKeyPair(t)
+	otherKP := generateTestKeyPair(t)
 
-	signedArchive := packFitoutArchiveForTest(t, bundleDir, fitout.PackOptions{
-		PrivateKey: kp.PrivateKey,
-		KeyID:      kp.KeyID,
-	})
-	unsignedArchive := packFitoutArchiveForTest(t, bundleDir, fitout.PackOptions{})
+	signedArchive := packFitoutArchiveForTest(t, bundleDir, kp.PrivateKey, kp.KeyID)
+	unsignedArchive := packFitoutArchiveForTest(t, bundleDir, nil, "")
 
 	// 1. Unsigned archive with --require-signature MUST fail
 	rep := runFitoutTargetSuite(unsignedArchive, fitoutSuiteOptions{
@@ -325,7 +382,7 @@ func TestFitoutArchiveAdversarialFailures(t *testing.T) {
 	// 7. Archive with plaintext secret leak MUST fail certification
 	secretDir := createGoldFitoutBundleDir(t, "secret-demo")
 	_ = os.WriteFile(filepath.Join(secretDir, "leaked.txt"), []byte("token = ghp_1234567890abcdef1234567890abcdef\n"), 0o644)
-	secretArchive := packFitoutArchiveForTest(t, secretDir, fitout.PackOptions{})
+	secretArchive := packFitoutArchiveForTest(t, secretDir, nil, "")
 	rep = runFitoutTargetSuite(secretArchive, fitoutSuiteOptions{})
 	if rep.Passed {
 		t.Fatal("expected secret leak inside archive to fail certification")
@@ -334,7 +391,7 @@ func TestFitoutArchiveAdversarialFailures(t *testing.T) {
 	// 8. Archive missing fitout.json MUST fail spec_validate
 	noSpecDir := createGoldFitoutBundleDir(t, "nospec-demo")
 	_ = os.Remove(filepath.Join(noSpecDir, "fitout.json"))
-	noSpecArchive := packFitoutArchiveForTest(t, noSpecDir, fitout.PackOptions{})
+	noSpecArchive := packFitoutArchiveForTest(t, noSpecDir, nil, "")
 	rep = runFitoutTargetSuite(noSpecArchive, fitoutSuiteOptions{})
 	if rep.Passed {
 		t.Fatal("expected archive missing fitout.json to fail")
@@ -343,7 +400,7 @@ func TestFitoutArchiveAdversarialFailures(t *testing.T) {
 	// 9. Archive missing fdbase-extension.json MUST fail resolve
 	noManifestDir := createGoldFitoutBundleDir(t, "nomanifest-demo")
 	_ = os.Remove(filepath.Join(noManifestDir, "fdbase-extension.json"))
-	noManifestArchive := packFitoutArchiveForTest(t, noManifestDir, fitout.PackOptions{})
+	noManifestArchive := packFitoutArchiveForTest(t, noManifestDir, nil, "")
 	rep = runFitoutTargetSuite(noManifestArchive, fitoutSuiteOptions{})
 	if rep.Passed {
 		t.Fatal("expected archive missing fdbase-extension.json to fail")
@@ -360,8 +417,14 @@ func writeCustomTarGz(t *testing.T, entries map[string][]byte, rawNames bool) st
 	defer f.Close()
 	gz := gzip.NewWriter(f)
 	tw := tar.NewWriter(gz)
-	for name, data := range entries {
+	names := make([]string, 0, len(entries))
+	for name := range entries {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
 		_ = rawNames
+		data := entries[name]
 		hdr := &tar.Header{
 			Typeflag: tar.TypeReg,
 			Name:     name,
