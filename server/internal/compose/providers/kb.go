@@ -88,7 +88,9 @@ func (p *KBSearchProvider) Search(ctx context.Context, principal extsdk.Principa
 				relPath = strings.TrimSpace(rp)
 			}
 		}
-		if p.VFS != nil {
+		prov := strings.TrimSpace(h.SourceProvider)
+		isVFS := prov == "" || prov == kb.SourceProviderVFS || prov == "kb"
+		if p.VFS != nil && (isVFS || relPath != "") {
 			if relPath == "" && strings.TrimSpace(h.SourceURI) != "" {
 				if parsedURI, uErr := extsdk.ParseURI(h.SourceURI); uErr == nil {
 					if meta, ok := p.VFS.LookupSpaceFile(ctx, h.SpaceID, parsedURI.ResourceID); ok && meta != nil {
@@ -96,7 +98,7 @@ func (p *KBSearchProvider) Search(ctx context.Context, principal extsdk.Principa
 					}
 				}
 			}
-			// Fail-closed: drop any document hit whose path cannot be verified against intersection ACL.
+			// Fail-closed: drop any VFS document hit whose path cannot be verified against intersection ACL.
 			if relPath == "" {
 				continue
 			}

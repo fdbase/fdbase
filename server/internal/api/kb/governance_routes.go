@@ -199,22 +199,47 @@ func (h *Handler) enforceMoveACL(ctx context.Context, spaceID, fromPath, toPath 
 	return nil
 }
 
+func isVFSSearchProvider(provider string) bool {
+	p := strings.TrimSpace(provider)
+	return p == "" || p == modkb.SourceProviderVFS || p == "kb"
+}
+
 func (h *Handler) filterSearchHitsForCaller(ctx context.Context, hits []modkb.SearchHit) []modkb.SearchHit {
 	if len(hits) == 0 {
 		return hits
 	}
-	// Fail-closed: if VFS/ACL service is unavailable, never return unfiltered search hits.
-	if h.KBVFS == nil {
-		return []modkb.SearchHit{}
-	}
 	permCache := make(map[string]string)
 	out := make([]modkb.SearchHit, 0, len(hits))
 	for _, hit := range hits {
+		l1Perm, cached := permCache[hit.SpaceID]
+		var caller modkb.CallerIdentity
+		if !cached {
+			caller, l1Perm = h.callerAndSpacePerm(ctx, hit.SpaceID)
+			permCache[hit.SpaceID] = l1Perm
+		} else {
+			caller, _ = modkb.CallerFromContext(ctx)
+		}
+
 		relPath := ""
 		if hit.AnchorMeta != nil {
 			if rp, ok := hit.AnchorMeta["rel_path"].(string); ok {
 				relPath = strings.TrimSpace(rp)
 			}
+		}
+
+		isVFS := isVFSSearchProvider(hit.SourceProvider)
+		if !isVFS && relPath == "" {
+			// Cross-source non-VFS hits (e.g. ext:git-kb, ext:meetings, ext:calendar, conv)
+			// do not live in space_files and are governed by L1 space read permission.
+			if auth.PermissionRank(l1Perm) >= auth.PermissionRank(auth.PermRead) {
+				out = append(out, hit)
+			}
+			continue
+		}
+
+		// Fail-closed for VFS/path-backed hits: if VFS/ACL service is unavailable, never pass through.
+		if h.KBVFS == nil {
+			continue
 		}
 		if relPath == "" && strings.TrimSpace(hit.SourceURI) != "" {
 			if parsedURI, uErr := extsdk.ParseURI(hit.SourceURI); uErr == nil {
@@ -223,18 +248,10 @@ func (h *Handler) filterSearchHitsForCaller(ctx context.Context, hits []modkb.Se
 				}
 			}
 		}
-		// Fail-closed: if rel_path cannot be resolved from AnchorMeta or SourceURI, drop the hit
-		// rather than bypassing fine-grained intersection ACL.
+		// Fail-closed: if a VFS hit's rel_path cannot be resolved from AnchorMeta or SourceURI,
+		// drop the hit rather than bypassing fine-grained intersection ACL.
 		if relPath == "" {
 			continue
-		}
-		l1Perm, cached := permCache[hit.SpaceID]
-		var caller modkb.CallerIdentity
-		if !cached {
-			caller, l1Perm = h.callerAndSpacePerm(ctx, hit.SpaceID)
-			permCache[hit.SpaceID] = l1Perm
-		} else {
-			caller, _ = modkb.CallerFromContext(ctx)
 		}
 		if _, err := h.KBVFS.EnforcePathACL(ctx, hit.SpaceID, relPath, false, caller, l1Perm, auth.PermRead); err == nil {
 			out = append(out, hit)
