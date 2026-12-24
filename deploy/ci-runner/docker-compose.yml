@@ -1,0 +1,36 @@
+# FDBase Self-Hosted Ephemeral CI Runner Fleet (Mac mini OrbStack / Dedicated Linux Host)
+# Usage:
+#   cp .env.example .env   # fill in GITHUB_SCOPE, GITHUB_TARGET, GITHUB_ADMIN_TOKEN
+#   docker compose up -d --build --scale runner=2
+services:
+  runner:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      GITHUB_SCOPE: "${GITHUB_SCOPE:-org}"
+      GITHUB_TARGET: "${GITHUB_TARGET:-fdbase}"
+      GITHUB_ADMIN_TOKEN: "${GITHUB_ADMIN_TOKEN:-}"
+      RUNNER_NAME_PREFIX: "${RUNNER_NAME_PREFIX:-fdbase-macmini}"
+      RUNNER_LABELS: "${RUNNER_LABELS:-self-hosted,linux,fdbase-ci}"
+      RUNNER_GROUP: "${RUNNER_GROUP:-Default}"
+      HTTP_PROXY: "${CI_HTTP_PROXY:-}"
+      HTTPS_PROXY: "${CI_HTTPS_PROXY:-}"
+      NO_PROXY: "${CI_NO_PROXY:-localhost,127.0.0.1,postgres,host.docker.internal}"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - fdbase_ci_go_mod:/cache/go/pkg/mod
+      - fdbase_ci_go_build:/cache/go-build
+      - fdbase_ci_pnpm:/cache/pnpm
+      - fdbase_ci_cargo:/cache/cargo
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    # Keep each runner bounded so a 16 GiB Mac mini runs 2-3 concurrent runners safely
+    mem_limit: "${RUNNER_MEM_LIMIT:-3500m}"
+
+volumes:
+  fdbase_ci_go_mod:
+  fdbase_ci_go_build:
+  fdbase_ci_pnpm:
+  fdbase_ci_cargo:
