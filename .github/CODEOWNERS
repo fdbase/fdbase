@@ -22,4 +22,3 @@
 /server/internal/arch_boundary_test.go @realchendahuang
 /server/internal/sql_ownership_lint_test.go @realchendahuang
 /web/src/shell/ @realchendahuang
-/desktop/src/security.ts @realchendahuang

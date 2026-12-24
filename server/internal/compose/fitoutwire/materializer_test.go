@@ -368,44 +368,90 @@ func TestMaterializerPG17_RealOfficialStarterPacksEndToEnd(t *testing.T) {
 	ctx := context.Background()
 	tk, tblStore, wfSvc, dsSvc, mat := setupFitoutwireEnv(t)
 
+	// 1. Materialize the in-repo baseline pack (plugins/packs/fitout-starter-acme).
 	packsRoot, err := filepath.Abs(filepath.Join("..", "..", "..", "..", "plugins", "packs"))
 	if err != nil {
 		t.Fatalf("resolve plugins/packs: %v", err)
 	}
-	if _, err := os.Stat(packsRoot); err != nil {
-		t.Skipf("plugins/packs not available: %v", err)
+	acmeDir := filepath.Join(packsRoot, "fitout-starter-acme")
+	if _, err := os.Stat(acmeDir); err != nil {
+		t.Skipf("plugins/packs/fitout-starter-acme not available: %v", err)
+	}
+	var acmeBuf bytes.Buffer
+	if _, err := fitout.PackDir(acmeDir, &acmeBuf, fitout.PackOptions{}); err != nil {
+		t.Fatalf("PackDir(fitout-starter-acme): %v", err)
+	}
+	acmeExt, err := fitout.InspectAndExtract(bytes.NewReader(acmeBuf.Bytes()), fitout.ExtractOptions{})
+	if err != nil {
+		t.Fatalf("InspectAndExtract(fitout-starter-acme): %v", err)
+	}
+	acmeSpec, acmeDefaults, err := fitout.ResolveArchiveSpec(acmeExt)
+	if err != nil {
+		t.Fatalf("ResolveArchiveSpec(fitout-starter-acme): %v", err)
+	}
+	acmeSpec.Defaults = acmeDefaults
+	acmeRep, err := mat.Materialize(ctx, fitout.MaterializeRequest{
+		OrgID:   tk.Org.ID,
+		Slug:    acmeSpec.Slug,
+		Version: acmeSpec.Version,
+		Actor:   tk.Owner.User.ID,
+		Spec:    *acmeSpec,
+		Files:   acmeExt.Files,
+	})
+	if err != nil {
+		t.Fatalf("Materialize fitout-starter-acme: %v", err)
+	}
+	if acmeRep.Skills.Created != 1 || acmeRep.ToneBlocks.Created != 1 {
+		t.Fatalf("unexpected materialize report for fitout-starter-acme: %+v", acmeRep)
 	}
 
-	for _, packSlug := range []string{"sales-crm-starter", "trade-quote-starter"} {
-		packDir := filepath.Join(packsRoot, packSlug)
-		var buf bytes.Buffer
-		if _, err := fitout.PackDir(packDir, &buf, fitout.PackOptions{}); err != nil {
-			t.Fatalf("PackDir(%s): %v", packSlug, err)
+	// 2. Materialize a synthetic multi-asset Fit-Out pack (spaces + formula table + HITL workflow + skill + tone block)
+	//    to preserve end-to-end PG17 formula & workflow materialization coverage after starter templates moved to fdbase/templates.
+	synthDir := t.TempDir()
+	mustWrite := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(synthDir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", rel, err)
 		}
-		ext, err := fitout.InspectAndExtract(bytes.NewReader(buf.Bytes()), fitout.ExtractOptions{})
-		if err != nil {
-			t.Fatalf("InspectAndExtract(%s): %v", packSlug, err)
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", rel, err)
 		}
-		spec, defaults, err := fitout.ResolveArchiveSpec(ext)
-		if err != nil {
-			t.Fatalf("ResolveArchiveSpec(%s): %v", packSlug, err)
-		}
-		spec.Defaults = defaults
+	}
+	mustWrite("fdbase-extension.json", `{"schemaVersion":"fdbase.ext/v1","id":"fdbase.pack-trade-quote-fixture","slug":"trade-quote-fixture","version":"0.3.0","name":{"en":"Trade Quote Fixture","zh-CN":"外贸报价夹具"},"description":{"en":"Fixture","zh-CN":"夹具"},"license":"Apache-2.0","runtime":{"tier":"declarative","transport":"none"},"contributes":{"tools":[{"protocol":"skill_md","skillFile":"./SKILL.md"}]},"permissions":{"requiredRole":"member","scopes":["table:read"]}}`)
+	mustWrite("fitout.json", `{"schema_version":"fdbase.fitout/v1","slug":"trade-quote-fixture","version":"0.3.0","name":{"en":"Trade Quote Fixture","zh-CN":"外贸报价夹具"},"description":{"en":"Fixture","zh-CN":"夹具"},"requires_core_version":">=0.3.0","assets":{"spaces":["org-all","trade-ops"],"tables":["tables/trade_quotes.json"],"workflows":["workflows/quote_hitl.json"],"skills":["SKILL.md"],"tone_blocks":["tone-blocks.json"]}}`)
+	mustWrite("tables/trade_quotes.json", `{"slug":"trade_quotes","name":"Trade Quotes","space_slug":"org-all","fields":[{"field_key":"fld_quote_no","name":"Quote No","type":"text"},{"field_key":"fld_buyer_name","name":"Buyer","type":"text"},{"field_key":"fld_factory_cost_usd","name":"Factory Cost","type":"number"},{"field_key":"fld_freight_usd","name":"Freight","type":"number"},{"field_key":"fld_insurance_usd","name":"Insurance","type":"number"},{"field_key":"fld_total_usd","name":"Total USD","type":"number"},{"field_key":"fld_margin_pct","name":"Margin %","type":"formula","options":{"expression":"((fld_total_usd - fld_factory_cost_usd - fld_freight_usd - fld_insurance_usd) / fld_total_usd) * 100"}}]}`)
+	mustWrite("workflows/quote_hitl.json", `{"slug":"wf_quote_margin_hitl","name":"Quote Margin HITL","space_slug":"org-all","trigger":{"type":"event","event_type":"base.record.upserted"},"steps":[{"id":"approve","type":"approval_gate","name":"Approve low margin quote","config":{"approval_kind":"trade.quote.discount"}}]}`)
+	mustWrite("SKILL.md", "---\nname: trade-quote-fixture\n---\n# Trade Quote Helper\nInspect `fld_margin_pct` and request approval.\n")
+	mustWrite("tone-blocks.json", `{"schema_version":"tone.blocks/v1","id":"tb_quotes","title":"Quotes","root":{"id":"page","type":"AppPage","children":[{"id":"kpis","type":"MetricStrip","items":[{"label":"Quotes","value":"1"}]}]}}`)
 
-		rep, err := mat.Materialize(ctx, fitout.MaterializeRequest{
-			OrgID:   tk.Org.ID,
-			Slug:    spec.Slug,
-			Version: spec.Version,
-			Actor:   tk.Owner.User.ID,
-			Spec:    *spec,
-			Files:   ext.Files,
-		})
-		if err != nil {
-			t.Fatalf("Materialize real pack %s: %v", packSlug, err)
-		}
-		if rep.Spaces.Created < 2 || rep.Tables.Created != 2 || rep.Workflows.Created != 1 || rep.Skills.Created != 1 || rep.ToneBlocks.Created != 1 {
-			t.Fatalf("unexpected materialize report for real pack %s: %+v", packSlug, rep)
-		}
+	var buf bytes.Buffer
+	if _, err := fitout.PackDir(synthDir, &buf, fitout.PackOptions{}); err != nil {
+		t.Fatalf("PackDir(trade-quote-fixture): %v", err)
+	}
+	ext, err := fitout.InspectAndExtract(bytes.NewReader(buf.Bytes()), fitout.ExtractOptions{})
+	if err != nil {
+		t.Fatalf("InspectAndExtract(trade-quote-fixture): %v", err)
+	}
+	spec, defaults, err := fitout.ResolveArchiveSpec(ext)
+	if err != nil {
+		t.Fatalf("ResolveArchiveSpec(trade-quote-fixture): %v", err)
+	}
+	spec.Defaults = defaults
+
+	rep, err := mat.Materialize(ctx, fitout.MaterializeRequest{
+		OrgID:   tk.Org.ID,
+		Slug:    spec.Slug,
+		Version: spec.Version,
+		Actor:   tk.Owner.User.ID,
+		Spec:    *spec,
+		Files:   ext.Files,
+	})
+	if err != nil {
+		t.Fatalf("Materialize trade-quote-fixture: %v", err)
+	}
+	if rep.Spaces.Created < 1 || rep.Tables.Created != 1 || rep.Workflows.Created != 1 || rep.Skills.Created != 1 || rep.ToneBlocks.Created != 1 {
+		t.Fatalf("unexpected materialize report for trade-quote-fixture: %+v", rep)
 	}
 
 	// Verify real trade_quotes formula field computes live margin on PG17!
@@ -430,13 +476,13 @@ func TestMaterializerPG17_RealOfficialStarterPacksEndToEnd(t *testing.T) {
 		t.Fatalf("expected real trade_quotes formula fld_margin_pct=20.0, got %#v (computed=%#v)", rec.Computed["fld_margin_pct"], rec.Computed)
 	}
 
-	// Verify workflows and skills materialized for both packs.
+	// Verify workflow and skills materialized across both packs.
 	wfs, err := wfSvc.ListWorkflows(ctx, workflows.ListWorkflowsFilter{OrgID: tk.Org.ID})
-	if err != nil || len(wfs) != 2 {
-		t.Fatalf("expected 2 HITL workflows materialized across official packs, got len=%d err=%v", len(wfs), err)
+	if err != nil || len(wfs) != 1 {
+		t.Fatalf("expected 1 HITL workflow materialized, got len=%d err=%v", len(wfs), err)
 	}
 	skills, err := dsSvc.ListSkills(ctx, devstudio.ListSkillsFilter{OrgID: tk.Org.ID})
 	if err != nil || len(skills) != 2 {
-		t.Fatalf("expected 2 skills materialized across official packs, got len=%d err=%v", len(skills), err)
+		t.Fatalf("expected 2 skills materialized across baseline + fixture packs, got len=%d err=%v", len(skills), err)
 	}
 }

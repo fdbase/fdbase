@@ -49,6 +49,9 @@ func resolveFdbaseNodeBinary(t *testing.T) string {
 		}
 	}
 	edgeDir := filepath.Join(repoRoot, "edge")
+	if info, err := os.Stat(edgeDir); err != nil || !info.IsDir() {
+		t.Skip("edge/ workspace lives in github.com/fdbase/desktop; set FDBASE_NODE_BIN to run live Rust ComputeNode E2E")
+	}
 	if _, err := exec.LookPath("cargo"); err != nil {
 		t.Skip("compiled fdbase-node binary not found and cargo is unavailable")
 	}

@@ -3,6 +3,8 @@ package extensions
 import (
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -12,26 +14,42 @@ import (
 )
 
 func TestDynamicPluginCatalogDiscovery_SingleSourceOfTruth(t *testing.T) {
-	channels := loadOfficialChannelCatalog()
-	if len(channels) != 7 {
-		t.Fatalf("expected 7 dynamically discovered official channel plugins, got %d", len(channels))
+	// Official channel plugins and starter templates moved to github.com/fdbase/{plugins,templates,registry} (ADR-0005).
+	// In-repo plugins/ retains the 3 minimal conformance baselines: ext-reference, ext-fitout-acme, packs/fitout-starter-acme.
+	packs := loadOfficialPackCatalog()
+	if len(packs) != 1 || packs[0].Manifest == nil || packs[0].Manifest.Slug != "acme-fitout" {
+		t.Fatalf("expected 1 baseline starter pack (acme-fitout), got %d: %+v", len(packs), packs)
 	}
-	for _, ch := range channels {
-		if ch.Manifest == nil {
-			t.Fatalf("channel manifest is nil")
-		}
-		// Must match live plugins/channel-*/fdbase-extension.json version (0.3.0), not stale hardcoded 1.0.0.
-		if ch.Manifest.Version != "0.3.0" {
-			t.Fatalf("channel %q expected live manifest version 0.3.0, got %q", ch.Manifest.Slug, ch.Manifest.Version)
-		}
-		if len(ch.SecretFields) == 0 {
-			t.Fatalf("channel %q missing extracted secret fields", ch.Manifest.Slug)
-		}
+	sidecars := loadOfficialSidecarCatalog()
+	if len(sidecars) != 2 {
+		t.Fatalf("expected 2 baseline sidecars (ext-reference, ext-fitout-acme), got %d", len(sidecars))
 	}
 
-	packs := loadOfficialPackCatalog()
-	if len(packs) != 4 {
-		t.Fatalf("expected 4 dynamically discovered starter packs, got %d", len(packs))
+	// Verify dynamic scanPluginsCatalog still discovers external channel plugins & extracts secret fields cleanly.
+	tmpPlugins := t.TempDir()
+	chDir := filepath.Join(tmpPlugins, "channel-demo-slack")
+	if err := os.MkdirAll(chDir, 0o755); err != nil {
+		t.Fatalf("mkdir channel-demo-slack: %v", err)
+	}
+	chManifest := `{
+  "schemaVersion": "fdbase.ext/v1",
+  "id": "fdbase.channel-demo-slack",
+  "slug": "channel-demo-slack",
+  "version": "0.3.0",
+  "name": {"en": "Demo Slack", "zh-CN": "示例 Slack"},
+  "description": {"en": "Demo channel plugin", "zh-CN": "示例通道插件"},
+  "license": "Apache-2.0",
+  "runtime": {"tier": "sidecar", "transport": "reverse_ws", "endpoint": "ws://127.0.0.1:8080/api/v1/ext/channels/channel-demo-slack/ws", "healthcheck": "/healthz"},
+  "configSchema": {"type": "object", "properties": {"bot_token": {"type": "string", "x-secret": true}}},
+  "contributes": {"channels": [{"driver": "slack", "supportsCards": true, "supportsButtons": true, "maxCallbackTokenBytes": 32}]},
+  "permissions": {"requiredRole": "admin", "scopes": ["channel:send"]}
+}`
+	if err := os.WriteFile(filepath.Join(chDir, "fdbase-extension.json"), []byte(chManifest), 0o644); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+	cat := scanPluginsCatalog(tmpPlugins)
+	if len(cat.channels) != 1 || cat.channels[0].Manifest == nil || cat.channels[0].Manifest.Version != "0.3.0" || len(cat.channels[0].SecretFields) != 1 {
+		t.Fatalf("unexpected dynamically scanned channel catalog: %+v", cat.channels)
 	}
 }
 

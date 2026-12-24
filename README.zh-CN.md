@@ -337,8 +337,8 @@ FDBase 坚持**彻底解耦 Docker** 且**严禁在桌面端内嵌 PostgreSQL**�
 | **Linux 裸机 `systemd` + Pigsty** | 脱离容器的生产宿主机，双 UID 隔离（`10001`/`10002`）与外置 Pigsty PG17 高可用搭档 | [`deploy/systemd/install.sh`](deploy/systemd/install.sh) · [`fdbased.service`](deploy/systemd/fdbased.service) |
 | **Kubernetes Helm Chart** | 云原生无状态多副本部署、HPA 自动伸缩、Ingress 与外置双 DSN PG17 | [`deploy/helm/fdbase/`](deploy/helm/fdbase/) |
 | **OEM 软硬一体机（Cloud-init）** | Debian 12 / Ubuntu 24.04 气隙一体机镜像，首次开机生成唯一 `.master.key` 并注入白标 `brand.json` | [`deploy/oem/README.md`](deploy/oem/README.md) |
-| **FDBase Node / Edge（Rust）** | 面向 FDE 现场的无头边缘数据与算力桥接节点 `fdbase-node` + 4 协议本地 Agent Harness | [`edge/Cargo.toml`](edge/Cargo.toml) |
-| **FDBase Desktop（可选安全壳）** | 超薄防 RCE Electron 多服壳（`contextIsolation` + `sandbox` + OS 钥匙串，零内嵌 PG17） | [`desktop/README.md`](desktop/README.md) |
+| **FDBase Node / Edge（Rust）** | 面向 FDE 现场的无头边缘数据与算力桥接节点 `fdbase-node` + 4 协议本地 Agent Harness | [`fdbase/desktop`（`edge/`）](https://github.com/fdbase/desktop/tree/main/edge) |
+| **FDBase Desktop（可选安全壳）** | 超薄防 RCE Electron 多服壳（`contextIsolation` + `sandbox` + OS 钥匙串，零内嵌 PG17） | [`fdbase/desktop`](https://github.com/fdbase/desktop) |
 
 ---
 
@@ -346,7 +346,7 @@ FDBase 坚持**彻底解耦 Docker** 且**严禁在桌面端内嵌 PostgreSQL**�
 
 | 维度 | 强制工程标准 | 真源路径 |
 | :--- | :--- | :--- |
-| **静态 Go 二进制矩阵** | `fdbased`（362 行声明式薄壳）、`fdbase` CLI、`fdbase-conformance`、`fdbase-updater`、`fdbase-channel-plugin` | [`server/cmd/`](server/cmd/) · [`plugins/cmd/`](plugins/cmd/) |
+| **静态 Go 二进制矩阵** | `fdbased`（362 行声明式薄壳）、`fdbase` CLI、`fdbase-conformance`、`fdbase-updater`（官方插件见 `fdbase/plugins`） | [`server/cmd/`](server/cmd/) · [`fdbase/plugins`](https://github.com/fdbase/plugins) |
 | **L1–L4 架构边界棘轮** | **9 条 Go AST 单向依赖守卫** + **零跨模块 SQL / 外键静态检查** | [`server/internal/arch_boundary_test.go`](server/internal/arch_boundary_test.go) |
 | **自动化验房认证** | 5 大验房套件：`host`、`manifest`、`fitout`（Gold/Silver）、`openapi` 与 **`ontology`** | [`server/cmd/fdbase-conformance/`](server/cmd/fdbase-conformance/) |
 | **前端体积与 HCI v2.0** | React 19 + Tone UI v1.3（`@base-ui/react` + Tailwind v4）· 主包 gzip `≤ 200 KB` | [`web/`](web/) |

@@ -1,10 +1,14 @@
-# FDBase Official Extension Plugins & Starter Packs
+# FDBase Protocol Conformance Baselines & External Ecosystem Pointers
 
-> **Architectural Constitution**: See [docs/PLUGIN_ARCHITECTURE.md](../docs/PLUGIN_ARCHITECTURE.md) for the authoritative FDBase Open Microkernel & Plugin Architecture Constitution.
+> **Architectural Constitution**: See [docs/PLUGIN_ARCHITECTURE.md](../docs/PLUGIN_ARCHITECTURE.md) and [ADR-0005](../docs/adr/ADR-0005-four-species-extensibility-and-repo-topology.md) for the authoritative FDBase Open Microkernel, Four-Species Extensibility, and Multi-Repo Topology Constitution.
 
-This directory contains the official out-of-process **Channel Plugins (Tier C Sidecar)** and pure-declarative **Industry Starter Packs (Tier A Declarative)** built on **FDBase Extension Architecture (`fdbase.ext/v1`)** and **FDBase Channel Plugin Protocol v1.0**.
+Per ADR-0005, official production plugins, templates, themes, and the signed registry live in dedicated public repositories:
+- **Official Code Plugins (7 IM Channels + 3 KB Connectors)** → [`github.com/fdbase/plugins`](https://github.com/fdbase/plugins)
+- **Official Zero-Code Templates & Tone UI Themes** → [`github.com/fdbase/templates`](https://github.com/fdbase/templates)
+- **Signed Registry Index** → [`github.com/fdbase/registry`](https://github.com/fdbase/registry)
+- **Electron Thin Desktop + Rust Edge Daemon** → [`github.com/fdbase/desktop`](https://github.com/fdbase/desktop)
 
-Every manifest in this directory (**9/9**: 7 official out-of-process Channel Plugins + 2 declarative Industry Packs) is certified **Works with FDBase (Gold)** by `fdbase-conformance manifest`.
+This `plugins/` directory retains **ONLY the 3 minimal in-repo protocol conformance regression baselines** (`ext-reference`, `ext-fitout-acme`, and `packs/fitout-starter-acme`), all certified **Works with FDBase (Gold)** by `fdbase-conformance manifest`.
 
 ---
 
@@ -30,15 +34,15 @@ The 7 channel plugins below serve as the **reference benchmark** for FDBase's ou
 - **NAT-friendly Reverse WebSocket JSON-RPC 2.0** (`GET /api/v1/ext/channels/{slug}/ws`) with dual-header auth (`X-FDBase-Plugin-Token` / `Authorization: Bearer`), exponential backoff (stopping on terminal `4401`/`4403`), 25s keepalive, 90s stale eviction, and Mode B HMAC Webhook (`X-FDBase-Signature: sha256=<hex>` + `X-FDBase-Timestamp`).
 - **Strict Card & Callback Contract**: `AbstractCardIR` 3-tier graceful degradation with hard `<= 32B` callback tokens.
 
-| Plugin | Driver | Card Tier & Dialect | Callback Token Limit | Compliance |
+| Plugin | Driver | Card Tier & Dialect | Callback Token Limit | Source Repo |
 | :--- | :--- | :--- | :---: | :--- |
-| [`channel-slack`](channel-slack/fdbase-extension.json) | `slack` | Tier 1 Native (`slack_block_kit`) | `<= 32B` | Official API (`Apache-2.0`) |
-| [`channel-telegram`](channel-telegram/fdbase-extension.json) | `telegram` | Tier 2 Inline (`telegram_inline_keyboard`) | `<= 32B` | Official Bot API (`Apache-2.0`) |
-| [`channel-dingtalk`](channel-dingtalk/fdbase-extension.json) | `dingtalk` | Tier 1 Native (`dingtalk_action_card`) | `<= 32B` | Official Open Platform (`Apache-2.0`) |
-| [`channel-wechat-clawbot`](channel-wechat-clawbot/fdbase-extension.json) | `wechat_clawbot` | Tier 3 Degraded (`wechat_clawbot_1v1`: `/批准`/`/驳回` + HMAC PWA link) | `<= 32B` | Official ClawBot 1v1 Only (Zero Unofficial Hooks) |
-| [`channel-discord`](channel-discord/fdbase-extension.json) | `discord` | Tier 1 Native (`discord_embed_components`: Embed + ActionRow Buttons) | `<= 32B` | Official Bot & Interactions API (`Apache-2.0`) |
-| [`channel-whatsapp-cloud`](channel-whatsapp-cloud/fdbase-extension.json) | `whatsapp_cloud` | Tier 2 Inline (`whatsapp_interactive_buttons`: Interactive Reply Buttons) | `<= 32B` | Official Meta Graph Cloud API Only (Zero Unofficial Libraries) |
-| [`channel-teams`](channel-teams/fdbase-extension.json) | `teams` | Tier 1 Native (`teams_adaptive_card_1_5`: Bot Framework + Adaptive Card 1.5) | `<= 32B` | Official Bot Framework API (`Apache-2.0`) |
+| [`channel-slack`](https://github.com/fdbase/plugins/blob/main/channel-slack/fdbase-extension.json) | `slack` | Tier 1 Native (`slack_block_kit`) | `<= 32B` | [`fdbase/plugins`](https://github.com/fdbase/plugins) (`Apache-2.0`) |
+| [`channel-telegram`](https://github.com/fdbase/plugins/blob/main/channel-telegram/fdbase-extension.json) | `telegram` | Tier 2 Inline (`telegram_inline_keyboard`) | `<= 32B` | [`fdbase/plugins`](https://github.com/fdbase/plugins) (`Apache-2.0`) |
+| [`channel-dingtalk`](https://github.com/fdbase/plugins/blob/main/channel-dingtalk/fdbase-extension.json) | `dingtalk` | Tier 1 Native (`dingtalk_action_card`) | `<= 32B` | [`fdbase/plugins`](https://github.com/fdbase/plugins) (`Apache-2.0`) |
+| [`channel-wechat-clawbot`](https://github.com/fdbase/plugins/blob/main/channel-wechat-clawbot/fdbase-extension.json) | `wechat_clawbot` | Tier 3 Degraded (`wechat_clawbot_1v1`: `/批准`/`/驳回` + HMAC PWA link) | `<= 32B` | [`fdbase/plugins`](https://github.com/fdbase/plugins) (Official 1v1 Only) |
+| [`channel-discord`](https://github.com/fdbase/plugins/blob/main/channel-discord/fdbase-extension.json) | `discord` | Tier 1 Native (`discord_embed_components`: Embed + ActionRow Buttons) | `<= 32B` | [`fdbase/plugins`](https://github.com/fdbase/plugins) (`Apache-2.0`) |
+| [`channel-whatsapp-cloud`](https://github.com/fdbase/plugins/blob/main/channel-whatsapp-cloud/fdbase-extension.json) | `whatsapp_cloud` | Tier 2 Inline (`whatsapp_interactive_buttons`: Interactive Reply Buttons) | `<= 32B` | [`fdbase/plugins`](https://github.com/fdbase/plugins) (Official Meta Graph API) |
+| [`channel-teams`](https://github.com/fdbase/plugins/blob/main/channel-teams/fdbase-extension.json) | `teams` | Tier 1 Native (`teams_adaptive_card_1_5`: Bot Framework + Adaptive Card 1.5) | `<= 32B` | [`fdbase/plugins`](https://github.com/fdbase/plugins) (`Apache-2.0`) |
 
 ### Out-of-Process Reverse WebSocket Runtime (`cmd/fdbase-channel-plugin`)
 
@@ -58,10 +62,13 @@ go run ./cmd/fdbase-channel-plugin \
 
 ---
 
-## 3. Official Declarative Industry Starter Packs (Tier A Declarative)
+## 3. Baseline & Official Declarative Industry Starter Packs (Tier A Declarative)
 
-- [`packs/trade-quote-starter`](packs/trade-quote-starter/fdbase-extension.json) — 外贸全链路报价与单证套件 (Trade Quote & Export Docs Starter)
-- [`packs/sales-crm-starter`](packs/sales-crm-starter/fdbase-extension.json) — SMB 销售线索与商机漏斗套件 (SMB Sales Leads & Pipeline CRM Starter)
+- In-repo L4 conformance baseline: [`packs/fitout-starter-acme`](packs/fitout-starter-acme/fdbase-extension.json)
+- Official starter templates (migrated to [`github.com/fdbase/templates`](https://github.com/fdbase/templates)):
+  - [`trade-quote-starter`](https://github.com/fdbase/templates/tree/main/templates/trade-quote-starter) — 外贸全链路报价与单证套件 (Trade Quote & Export Docs Starter)
+  - [`sales-crm-starter`](https://github.com/fdbase/templates/tree/main/templates/sales-crm-starter) — SMB 销售线索与商机漏斗套件 (SMB Sales Leads & Pipeline CRM Starter)
+  - [`ontology-trade-starter`](https://github.com/fdbase/templates/tree/main/templates/ontology-trade-starter) — 外贸本体驱动全链路套件 (Ontology Trade Starter)
 
 Both packs are 100% pure-declarative (zero binaries/scripts), use immutable `fld_*` field keys across all multi-dimensional table schemas and `tone.blocks/v1` Tone Blocks IR definitions, and pass static `SKILL.md` security scanning. Under the new constitution, declarative Packs serve as the canonical **Bundle** format (replacing legacy hardcoded sample kits in `server/internal/core/samples/`).
 

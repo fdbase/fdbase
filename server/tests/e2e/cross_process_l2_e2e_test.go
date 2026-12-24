@@ -550,28 +550,17 @@ func TestCrossProcess_Layer2Seal_FullStackE2E(t *testing.T) {
 			t.Fatalf("expected openapi conformance pass, got %+v err=%v", oapiRep, uErr)
 		}
 
-		// 4. fitout plugins/packs/trade-quote-starter MUST PASS with Gold certification
-		tradePack := filepath.Join(h.repoRoot, "plugins", "packs", "trade-quote-starter")
+		// 4. fitout plugins/packs/fitout-starter-acme MUST PASS with Gold certification
+		acmePack := filepath.Join(h.repoRoot, "plugins", "packs", "fitout-starter-acme")
 		code, stdout, stderr, err = runBinary(ctx, h.conformanceBin, []string{
-			"fitout", tradePack, "--json",
+			"fitout", acmePack, "--json",
 		}, os.Environ(), nil)
 		if err != nil || code != 0 {
-			t.Fatalf("fdbase-conformance fitout trade-quote-starter failed: code=%d err=%v stdout=%s stderr=%s", code, err, stdout, stderr)
+			t.Fatalf("fdbase-conformance fitout fitout-starter-acme failed: code=%d err=%v stdout=%s stderr=%s", code, err, stdout, stderr)
 		}
 		var fitRep confReport
 		if uErr := json.Unmarshal([]byte(stdout), &fitRep); uErr != nil || !fitRep.Passed || fitRep.Certification != "Gold" {
-			t.Fatalf("expected Gold fitout pass for trade-quote-starter, got %+v err=%v", fitRep, uErr)
-		}
-
-		// 5. fitout plugins/packs/sales-crm-starter MUST PASS
-		salesPack := filepath.Join(h.repoRoot, "plugins", "packs", "sales-crm-starter")
-		if _, statErr := os.Stat(salesPack); statErr == nil {
-			code, stdout, stderr, err = runBinary(ctx, h.conformanceBin, []string{
-				"fitout", salesPack, "--json",
-			}, os.Environ(), nil)
-			if err != nil || code != 0 {
-				t.Fatalf("fdbase-conformance fitout sales-crm-starter failed: code=%d err=%v stdout=%s stderr=%s", code, err, stdout, stderr)
-			}
+			t.Fatalf("expected Gold fitout pass for fitout-starter-acme, got %+v err=%v", fitRep, uErr)
 		}
 	})
 
@@ -623,43 +612,8 @@ func TestCrossProcess_Layer2Seal_FullStackE2E(t *testing.T) {
 			t.Fatalf("ext-reference did not register on live fdbased via Reverse WS.\nEXT STDOUT:\n%s\nEXT STDERR:\n%s", extOut.String(), extErr.String())
 		}
 
-		// Also verify compiled fdbase-channel-plugin connects in wire_v2 mode against live fdbased.
-		chanBin := filepath.Join(h.binDir, "fdbase-channel-plugin")
-		if _, err := os.Stat(filepath.Join(pluginsDir, "cmd", "fdbase-channel-plugin")); err == nil {
-			buildGoBinary(t, ctx, pluginsDir, "./cmd/fdbase-channel-plugin", chanBin, true)
-
-			var chanOut, chanErr lockedBuffer
-			chanProc := exec.CommandContext(ctx, chanBin,
-				"--protocol", "wire_v2",
-				"--server-url", h.baseURL,
-				"--token", h.conformancePAT,
-				"--adapter", "slack",
-				"--slug", "channel-e2e-slack",
-				"--dry-run",
-			)
-			chanProc.Stdout = &chanOut
-			chanProc.Stderr = &chanErr
-			if err := chanProc.Start(); err != nil {
-				t.Fatalf("start fdbase-channel-plugin: %v", err)
-			}
-			t.Cleanup(func() { stopProcessCleanly(chanProc) })
-
-			chanRegistered := false
-			chanDeadline := time.Now().Add(15 * time.Second)
-			for time.Now().Before(chanDeadline) {
-				code, stdout, _, _ := runBinary(ctx, h.fdbaseBin, []string{
-					"ext", "list", "--url", h.baseURL, "--token", h.conformancePAT,
-				}, cliEnv, nil)
-				if code == 0 && strings.Contains(stdout, `"channel-e2e-slack"`) {
-					chanRegistered = true
-					break
-				}
-				time.Sleep(200 * time.Millisecond)
-			}
-			if !chanRegistered {
-				t.Fatalf("fdbase-channel-plugin (--protocol wire_v2) did not register on live fdbased.\nSTDOUT:\n%s\nSTDERR:\n%s", chanOut.String(), chanErr.String())
-			}
-		}
+		// Note: official 7-channel fdbase-channel-plugin now lives in github.com/fdbase/plugins (ADR-0005).
+		// ext-reference exercises full cross-process Wire v2 Reverse WS + Streamable HTTP registration & unmount.
 
 		// Cleanly stop the Reverse WS ext-reference process (verifying Cordis LIFO unmount releases
 		// its tool "ext_ref_echo"), then connect ext-reference over Wire v2 Streamable HTTP (/api/v1/ext/wire/stream).

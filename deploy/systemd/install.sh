@@ -6,7 +6,7 @@
 #   - Architecture validation (amd64 / arm64)
 #   - Dual-UID account creation: fdbased (10001) & fdbase-agent (10002)
 #   - Immutable A/B versioned layout under /opt/fdbase/releases/<ver>/ covering
-#     all 4 binaries (fdbased, fdbase, fdbase-conformance, fdbase-channel-plugin)
+#     core binaries (fdbased, fdbase, fdbase-conformance, optional fdbase-updater)
 #     plus bundled web/dist, switched via atomic `rename(2)` (`ln -sfn` + `mv -Tf`)
 #     on /opt/fdbase/current and /opt/fdbase/previous
 #   - Compatibility symlinks in /usr/local/bin/* & /usr/share/fdbase/web
@@ -551,7 +551,7 @@ stage_release() {
       printf '[dry-run] curl -fsSL %s -o /tmp/%s\n' "$url" "$tarball"
       printf '[dry-run] curl -fsSL %s -o /tmp/SHA256SUMS && curl -fsSL %s -o /tmp/SHA256SUMS.sig\n' "$sums_url" "$sums_sig_url"
       printf '[dry-run] verify Ed25519 Root->KeyCert->Release signature on SHA256SUMS.sig, then verify sha256 of %s\n' "$tarball"
-      printf '[dry-run] tar -xzf /tmp/%s -C /tmp/fdbase-release && install -m 0755 fdbased fdbase fdbase-conformance fdbase-channel-plugin %s/\n' "$tarball" "$rel_bin"
+      printf '[dry-run] tar -xzf /tmp/%s -C /tmp/fdbase-release && install -m 0755 fdbased fdbase fdbase-conformance %s/\n' "$tarball" "$rel_bin"
       printf '[dry-run] sync bundled web/dist -> %s (if --web-dist not set)\n' "$rel_web"
     else
       local tmpdir
@@ -622,7 +622,7 @@ activate_release_symlinks() {
   # Maintain stable compatibility symlinks in /usr/local/bin/* & /usr/share/fdbase/web
   for bin in fdbased fdbase fdbase-conformance fdbase-channel-plugin fdbase-updater; do
     if [[ "$DRY_RUN" == "true" ]]; then
-      if [[ "$bin" == "fdbased" || "$bin" == "fdbase" || "$bin" == "fdbase-conformance" || "$bin" == "fdbase-channel-plugin" ]]; then
+      if [[ "$bin" == "fdbased" || "$bin" == "fdbase" || "$bin" == "fdbase-conformance" ]]; then
         atomic_symlink "${current_link}/bin/${bin}" "${BIN_DIR}/${bin}"
       fi
     elif [[ -x "${target_release_dir}/bin/${bin}" ]]; then

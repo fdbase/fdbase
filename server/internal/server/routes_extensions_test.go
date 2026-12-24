@@ -88,7 +88,7 @@ func TestExtensionsValidateManifestAndCatalogEndpoints(t *testing.T) {
 		}
 	})
 
-	t.Run("GET /api/v1/extensions/catalog returns 7 official channel plugins and 4 packs", func(t *testing.T) {
+	t.Run("GET /api/v1/extensions/catalog returns baseline in-repo packs and zero legacy channel paths", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/extensions/catalog", nil)
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
@@ -105,22 +105,11 @@ func TestExtensionsValidateManifestAndCatalogEndpoints(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 			t.Fatalf("decode catalog: %v", err)
 		}
-		if len(out.Channels) != 7 {
-			t.Fatalf("expected 7 official channel plugins, got %d", len(out.Channels))
+		if len(out.Packs) != 1 || out.Packs[0].Slug != "acme-fitout" {
+			t.Fatalf("expected 1 baseline pack (acme-fitout), got %d: %+v", len(out.Packs), out.Packs)
 		}
-		if len(out.Packs) != 4 {
-			t.Fatalf("expected 4 official industry starter packs, got %d", len(out.Packs))
-		}
-		if out.Summary.ChannelsCount != 7 || out.Summary.PacksCount != 4 {
+		if out.Summary.PacksCount != 1 || out.Summary.ChannelsCount != len(out.Channels) {
 			t.Fatalf("unexpected catalog summary: %+v", out.Summary)
-		}
-		for _, ch := range out.Channels {
-			if ch.ConfigSchema == nil {
-				t.Fatalf("official channel %q missing config_schema", ch.Slug)
-			}
-			if len(ch.SecretFields) == 0 {
-				t.Fatalf("official channel %q missing extracted secret_fields", ch.Slug)
-			}
 		}
 	})
 }

@@ -302,6 +302,15 @@ func TestReverseWSHub_MultiAdapterRouting_AuthModes_4401_AndSyncRegister(t *test
 		Version:      "0.3.0",
 		Capabilities: []string{"reverse_ws", "jsonrpc_2_0", "native_card", "inline_buttons", "plaintext_command", "buttons", "update"},
 		Adapters:     allAdapters,
+		AdapterCapabilities: map[string][]string{
+			"dingtalk":       {"native_card", "buttons", "update"},
+			"discord":        {"native_card", "buttons", "update"},
+			"slack":          {"native_card", "buttons", "update"},
+			"teams":          {"native_card", "buttons", "update"},
+			"telegram":       {"inline_buttons", "buttons", "update"},
+			"whatsapp-cloud": {"inline_buttons", "buttons"},
+			"wechat-clawbot": {"plaintext_command"},
+		},
 	})
 	if err != nil || regResp.Error != nil {
 		t.Fatalf("channel.register(channel-all) failed: resp=%+v err=%v", regResp, err)

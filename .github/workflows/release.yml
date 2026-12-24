@@ -367,7 +367,6 @@ jobs:
         run: |
           set -euo pipefail
           GO_LDFLAGS="-s -w -X github.com/fdbase/fdbase/server/internal/config.Version=${VERSION} -X github.com/fdbase/fdbase/server/internal/config.Commit=${COMMIT} -X github.com/fdbase/fdbase/server/internal/config.BuildTime=${BUILD_TIME} -X github.com/fdbase/fdbase/server/internal/config.ImageVariant=native"
-          PLUGIN_LDFLAGS="-s -w -X main.Version=${VERSION}"
           OUT_DIR="${PWD}/dist/release"
           mkdir -p "${OUT_DIR}"
 
@@ -383,15 +382,10 @@ jobs:
                 CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -trimpath -buildvcs=false -ldflags="${GO_LDFLAGS}" -o "${STAGE_DIR}/fdbase-updater" ./cmd/fdbase-updater
               fi
             )
-            (
-              cd plugins
-              CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -trimpath -buildvcs=false -ldflags="${PLUGIN_LDFLAGS}" -o "${STAGE_DIR}/fdbase-channel-plugin" ./cmd/fdbase-channel-plugin
-            )
             chmod 0755 \
               "${STAGE_DIR}/fdbased" \
               "${STAGE_DIR}/fdbase" \
-              "${STAGE_DIR}/fdbase-conformance" \
-              "${STAGE_DIR}/fdbase-channel-plugin"
+              "${STAGE_DIR}/fdbase-conformance"
             if [[ -f "${STAGE_DIR}/fdbase-updater" ]]; then
               chmod 0755 "${STAGE_DIR}/fdbase-updater"
             fi
@@ -400,7 +394,7 @@ jobs:
             cp -a web/dist "${STAGE_DIR}/web/dist"
             printf '%s\n' "${VERSION}" > "${STAGE_DIR}/VERSION"
 
-            TAR_ITEMS=(fdbased fdbase fdbase-conformance fdbase-channel-plugin web/dist VERSION)
+            TAR_ITEMS=(fdbased fdbase fdbase-conformance web/dist VERSION)
             if [[ -f "${STAGE_DIR}/fdbase-updater" ]]; then
               TAR_ITEMS+=(fdbase-updater)
             fi
@@ -787,10 +781,10 @@ jobs:
             "ghcr.io/${OWNER}/fdbase:${VERSION}-slim"; do
             echo "==> Smoke testing ${img}"
             docker pull "${img}"
-            PLUGIN_VER="$(docker run --rm --entrypoint /usr/local/bin/fdbase-channel-plugin "${img}" --version)"
-            echo "    plugin version: ${PLUGIN_VER}"
-            if [[ "${PLUGIN_VER}" != *"${VERSION}"* ]]; then
-              echo "ERROR: plugin version mismatch in ${img}: expected ${VERSION}, got '${PLUGIN_VER}'" >&2
+            CLI_VER="$(docker run --rm --entrypoint /usr/local/bin/fdbase "${img}" version)"
+            echo "    cli version: ${CLI_VER}"
+            if [[ "${CLI_VER}" != *"${VERSION}"* ]]; then
+              echo "ERROR: fdbase version mismatch in ${img}: expected ${VERSION}, got '${CLI_VER}'" >&2
               exit 1
             fi
             docker run --rm --entrypoint /usr/local/bin/fdbased "${img}" --init-dirs --data-dir /tmp/smoke-data

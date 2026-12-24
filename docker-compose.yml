@@ -5,6 +5,7 @@
 #   docker compose up -d --build
 #
 # Optional profiles:
+#   docker compose --profile channels up -d
 #   docker compose --profile refinery up -d
 #   docker compose --profile observability up -d
 #
@@ -168,6 +169,25 @@ services:
       timeout: 5s
       retries: 5
       start_period: 10s
+
+  # Optional Profile: --profile channels
+  # Official 7-channel IM sidecar plugin (maintained in https://github.com/fdbase/plugins).
+  channel-plugin:
+    image: ${FDBASE_CHANNEL_PLUGIN_IMAGE:-ghcr.io/fdbase/channel-plugin:v0.8.0}
+    profiles: ["channels"]
+    user: "10002:10002"
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    depends_on:
+      fdbase:
+        condition: service_healthy
+    environment:
+      FDBASE_SERVER_URL: ${FDBASE_CHANNEL_SERVER_URL:-http://fdbase:8080}
+      FDBASE_PLUGIN_TOKEN: ${FDBASE_CHANNEL_PLUGIN_TOKEN:-}
 
   # Optional Profile: --profile refinery
   # Default: Kreuzberg (MIT, standard HTTP /extract & /health on port 8000).

@@ -21,8 +21,6 @@ jobs:
       mode: ${{ steps.plan.outputs.mode }}
       server: ${{ steps.plan.outputs.server }}
       web: ${{ steps.plan.outputs.web }}
-      desktop: ${{ steps.plan.outputs.desktop }}
-      edge: ${{ steps.plan.outputs.edge }}
       sdk: ${{ steps.plan.outputs.sdk }}
       deploy: ${{ steps.plan.outputs.deploy }}
     steps:
@@ -77,8 +75,6 @@ jobs:
             echo "mode=full" >> "${GITHUB_OUTPUT}"
             echo "server=true" >> "${GITHUB_OUTPUT}"
             echo "web=true" >> "${GITHUB_OUTPUT}"
-            echo "desktop=true" >> "${GITHUB_OUTPUT}"
-            echo "edge=true" >> "${GITHUB_OUTPUT}"
             echo "sdk=true" >> "${GITHUB_OUTPUT}"
             echo "deploy=true" >> "${GITHUB_OUTPUT}"
             exit 0
@@ -94,18 +90,14 @@ jobs:
             echo "${changed}" | grep -qE "${re}"
           }
 
-          server="false"; web="false"; desktop="false"; edge="false"; sdk="false"; deploy="false"
+          server="false"; web="false"; sdk="false"; deploy="false"
           if has_match '^(server/|plugins/|VERSION$|Makefile$|\.github/workflows/ci\.yml$)'; then server="true"; fi
           if has_match '^(web/|VERSION$|\.github/workflows/ci\.yml$)'; then web="true"; fi
-          if has_match '^(desktop/|VERSION$|\.github/workflows/ci\.yml$)'; then desktop="true"; fi
-          if has_match '^(edge/|desktop/|\.github/workflows/ci\.yml$)'; then edge="true"; fi
           if has_match '^(sdk/|server/internal/ext/wire/|VERSION$|\.github/workflows/ci\.yml$)'; then sdk="true"; fi
           if has_match '^(deploy/|scripts/|Dockerfile$|docker-compose.*\.yml$|\.env\.example$|\.dockerignore$|VERSION$|Makefile$|\.github/workflows/)'; then deploy="true"; fi
 
           echo "server=${server}" >> "${GITHUB_OUTPUT}"
           echo "web=${web}" >> "${GITHUB_OUTPUT}"
-          echo "desktop=${desktop}" >> "${GITHUB_OUTPUT}"
-          echo "edge=${edge}" >> "${GITHUB_OUTPUT}"
           echo "sdk=${sdk}" >> "${GITHUB_OUTPUT}"
           echo "deploy=${deploy}" >> "${GITHUB_OUTPUT}"
 
@@ -139,6 +131,7 @@ jobs:
           bash scripts/sync-deploy-manifests.sh --check
 
           docker compose -f docker-compose.yml config -q
+          docker compose -f docker-compose.yml --profile channels config -q
           docker compose -f docker-compose.yml --profile refinery config -q
           docker compose -f docker-compose.yml --profile observability config -q
           docker compose -f deploy/compose/docker-compose.prod.yml config -q
@@ -169,7 +162,6 @@ jobs:
               ".github/workflows/ci.yml",
               ".github/workflows/ai-audit.yml",
               ".github/workflows/release.yml",
-              ".github/workflows/desktop-release.yml",
               ".github/workflows/yank-release.yml",
               ".github/workflows/manifest-heartbeat.yml",
               "docker-compose.yml",
@@ -444,101 +436,9 @@ jobs:
           fi
           echo "PASS: zero @radix-ui and zero transition-all."
 
-  edge:
-    name: Rust Edge Sidecar
-    needs: [plan]
-    if: needs.plan.outputs.edge == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Cache Rust toolchain build artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: edge -> target
-
-      - name: Install Linux audio dev headers (alsa) if missing
-        run: |
-          if ! pkg-config --exists alsa 2>/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq libasound2-dev pkg-config
-          fi
-
-      - name: Cargo test & build release sidecar (fdbase-edge workspace)
-        working-directory: edge
-        env:
-          CARGO_INCREMENTAL: "0"
-          CARGO_PROFILE_TEST_DEBUG: "0"
-        run: |
-          set -euo pipefail
-          cargo test --workspace
-          cargo build --release --bin fdbase-edge
-
-      - name: Upload fdbase-edge release binary for Desktop E2E tests
-        uses: actions/upload-artifact@v4
-        with:
-          name: fdbase-edge-release
-          path: edge/target/release/fdbase-edge
-          retention-days: 1
-
-  desktop:
-    name: Desktop Thin Client
-    needs: [plan, edge]
-    if: always() && needs.plan.outputs.desktop == 'true' && (needs.edge.result == 'success' || needs.edge.result == 'skipped')
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Download built fdbase-edge sidecar from edge job
-        if: needs.edge.result == 'success'
-        uses: actions/download-artifact@v4
-        with:
-          name: fdbase-edge-release
-          path: edge/target/release
-
-      - name: Ensure fdbase-edge binary is executable
-        if: needs.edge.result == 'success'
-        run: chmod +x edge/target/release/fdbase-edge
-
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 12
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: desktop/pnpm-lock.yaml
-
-      - name: Desktop typecheck & unit tests
-        run: |
-          set -euo pipefail
-          if [[ ! -f desktop/package.json ]]; then
-            echo "desktop/package.json not present; skipping desktop job."
-            exit 0
-          fi
-          cd desktop
-          pnpm install --frozen-lockfile
-          pnpm run typecheck
-          pnpm test
-
-      - name: Gate — Zero embedded PostgreSQL / pgvector in desktop/
-        run: |
-          set -euo pipefail
-          if [[ -f desktop/package.json ]]; then
-            if grep -iE '"(pg-embed|embedded-postgres|postgresql|pgvector)"' desktop/package.json; then
-              echo "ERROR: Desktop thin client must NEVER embed PostgreSQL / pgvector."
-              exit 1
-            fi
-          fi
-
   ci-gate:
     name: CI Gate
-    needs: [plan, server, web, desktop, edge]
+    needs: [plan, server, web]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -548,12 +448,10 @@ jobs:
           RES_PLAN: ${{ needs.plan.result }}
           RES_SERVER: ${{ needs.server.result }}
           RES_WEB: ${{ needs.web.result }}
-          RES_DESKTOP: ${{ needs.desktop.result }}
-          RES_EDGE: ${{ needs.edge.result }}
         run: |
           set -euo pipefail
-          echo "plan=${RES_PLAN} server=${RES_SERVER} web=${RES_WEB} desktop=${RES_DESKTOP} edge=${RES_EDGE}"
-          for pair in "plan:${RES_PLAN}" "server:${RES_SERVER}" "web:${RES_WEB}" "desktop:${RES_DESKTOP}" "edge:${RES_EDGE}"; do
+          echo "plan=${RES_PLAN} server=${RES_SERVER} web=${RES_WEB}"
+          for pair in "plan:${RES_PLAN}" "server:${RES_SERVER}" "web:${RES_WEB}"; do
             name="${pair%%:*}"
             res="${pair#*:}"
             if [[ "${res}" != "success" && "${res}" != "skipped" ]]; then

@@ -162,7 +162,7 @@ func newMockLiveVerifyHost(t *testing.T, validToken string, planRejectStatus int
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"slug":                         "sales-crm-starter",
+				"slug":                         "acme-fitout",
 				"action":                       "install",
 				"to_version":                   body.Version,
 				"added_keys":                   []string{"default_currency"},
@@ -219,7 +219,7 @@ func TestHostConformance_LiveVerifyPassAndFailWithoutToken(t *testing.T) {
 
 func TestFitoutConformance_LiveVerifyPlanPassAndFailClosed(t *testing.T) {
 	const tok = "fdb_test_fitout_live_token"
-	packDir, err := filepath.Abs(filepath.Join("..", "..", "..", "plugins", "packs", "sales-crm-starter"))
+	packDir, err := filepath.Abs(filepath.Join("..", "..", "..", "plugins", "packs", "fitout-starter-acme"))
 	if err != nil {
 		t.Fatalf("resolve pack dir: %v", err)
 	}

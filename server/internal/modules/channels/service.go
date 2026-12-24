@@ -898,7 +898,7 @@ func (s *Service) BroadcastApprovalCard(ctx context.Context, card *extsdk.Abstra
 				if dedicatedAdapters[norm] {
 					continue
 				}
-				adpCap, ok := bridge.ResolveAdapterCardCapability(adp)
+				adpCap, ok := s.hub.PluginCapability(adp)
 				if !ok {
 					adpCap = info.CardCap
 				}

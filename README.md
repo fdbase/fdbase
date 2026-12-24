@@ -337,8 +337,8 @@ FDBase never locks you into Docker and **never embeds PostgreSQL inside Electron
 | **Linux `systemd` + Pigsty PG17** | Bare-metal / VM production with dual-UID isolation (`10001`/`10002`) & external HA PostgreSQL | [`deploy/systemd/install.sh`](deploy/systemd/install.sh) · [`fdbased.service`](deploy/systemd/fdbased.service) |
 | **Kubernetes Helm Chart** | Stateless horizontal autoscaling (HPA), Ingress, and external HA PostgreSQL dual-DSN | [`deploy/helm/fdbase/`](deploy/helm/fdbase/) |
 | **OEM Appliance (ISO / Cloud-init)** | Pre-installed Debian 12 / Ubuntu 24.04 air-gapped appliances with per-device `.master.key` & custom `brand.json` | [`deploy/oem/README.md`](deploy/oem/README.md) |
-| **FDBase Node / Edge (Rust)** | Headless on-prem compute & local filesystem bridge (`fdbase-node`) + 4-protocol local Agent Harness | [`edge/Cargo.toml`](edge/Cargo.toml) |
-| **FDBase Desktop (Optional Shell)** | Thin anti-RCE Electron multi-server shell (`contextIsolation` + `sandbox` + OS keychain, zero embedded PG17) | [`desktop/README.md`](desktop/README.md) |
+| **FDBase Node / Edge (Rust)** | Headless on-prem compute & local filesystem bridge (`fdbase-node`) + 4-protocol local Agent Harness | [`fdbase/desktop` (`edge/`)](https://github.com/fdbase/desktop/tree/main/edge) |
+| **FDBase Desktop (Optional Shell)** | Thin anti-RCE Electron multi-server shell (`contextIsolation` + `sandbox` + OS keychain, zero embedded PG17) | [`fdbase/desktop`](https://github.com/fdbase/desktop) |
 
 ---
 
@@ -346,7 +346,7 @@ FDBase never locks you into Docker and **never embeds PostgreSQL inside Electron
 
 | Metric / Component | Verified Standard | Source of Truth |
 | :--- | :--- | :--- |
-| **Static Go Binaries** | `fdbased` (362-LOC declarative thin shell), `fdbase` CLI, `fdbase-conformance`, `fdbase-updater`, `fdbase-channel-plugin` | [`server/cmd/`](server/cmd/) · [`plugins/cmd/`](plugins/cmd/) |
+| **Static Go Binaries** | `fdbased` (362-LOC declarative thin shell), `fdbase` CLI, `fdbase-conformance`, `fdbase-updater` (plus official plugins in `fdbase/plugins`) | [`server/cmd/`](server/cmd/) · [`fdbase/plugins`](https://github.com/fdbase/plugins) |
 | **L1–L4 Architectural Ratchets** | **9 Go AST unidirectional boundary rules** + **zero cross-module SQL / FK lint** enforced in CI | [`server/internal/arch_boundary_test.go`](server/internal/arch_boundary_test.go) |
 | **Conformance Certification** | 5 static & live suites: `host`, `manifest`, `fitout` (Gold/Silver), `openapi`, and **`ontology`** | [`server/cmd/fdbase-conformance/`](server/cmd/fdbase-conformance/) |
 | **Frontend Performance Budget** | React 19 + Tone UI v1.3 (`@base-ui/react` + Tailwind v4) · main bundle gzip `≤ 200 KB` + HCI v2.0 guardrails | [`web/`](web/) |

@@ -20,8 +20,6 @@ import (
 
 func TestFitoutRealStarterPacksGoldCertification(t *testing.T) {
 	packs := []string{
-		filepath.Join("..", "..", "..", "plugins", "packs", "trade-quote-starter"),
-		filepath.Join("..", "..", "..", "plugins", "packs", "sales-crm-starter"),
 		filepath.Join("..", "..", "..", "plugins", "packs", "fitout-starter-acme"),
 	}
 	for _, packDir := range packs {

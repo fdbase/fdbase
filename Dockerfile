@@ -13,8 +13,8 @@
 #   - Control plane runs as non-root `fdbased` (UID/GID 10001).
 #   - Agent subprocesses drop privileges to `fdbase-agent` (UID/GID 10002).
 #   - Directory hierarchy is initialized via `fdbased --init-dirs` (single source of truth).
-#   - Official 7-channel Tier C sidecar (`fdbase-channel-plugin`) is bundled at
-#     `/usr/local/bin/fdbase-channel-plugin`.
+#   - Official 7-channel Tier C sidecar (`ghcr.io/fdbase/channel-plugin`) is delivered
+#     independently from https://github.com/fdbase/plugins (enable via `docker compose --profile channels`).
 # ==============================================================================
 
 # 1. Build React 19 Web OS assets (platform-independent static bundle; run on native BUILDPLATFORM to avoid slow QEMU emulation)
@@ -26,7 +26,7 @@ RUN pnpm install --frozen-lockfile
 COPY web/ ./
 RUN pnpm build
 
-# 2. Build static Go binaries: fdbased (slim + full variants), fdbase, fdbase-conformance, fdbase-channel-plugin
+# 2. Build static Go binaries: fdbased (slim + full variants), fdbase, fdbase-conformance
 FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS go-builder
 ARG TARGETOS
 ARG TARGETARCH
@@ -39,14 +39,12 @@ COPY server/go.mod server/go.sum* /app/server/
 COPY server/pkg/extsdk/go.mod server/pkg/extsdk/go.sum* /app/server/pkg/extsdk/
 RUN cd /app/server && go mod download
 COPY server/ /app/server/
-COPY plugins/ /app/plugins/
 RUN set -eu; \
     VER="${VERSION:-$(tr -d '[:space:]' < /app/VERSION)}"; \
     BUILD_TS="${BUILD_TIME:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"; \
     BASE_LDFLAGS="-s -w -X github.com/fdbase/fdbase/server/internal/config.Version=${VER} -X github.com/fdbase/fdbase/server/internal/config.Commit=${COMMIT} -X github.com/fdbase/fdbase/server/internal/config.BuildTime=${BUILD_TS}"; \
     SLIM_LDFLAGS="${BASE_LDFLAGS} -X github.com/fdbase/fdbase/server/internal/config.ImageVariant=slim"; \
     FULL_LDFLAGS="${BASE_LDFLAGS} -X github.com/fdbase/fdbase/server/internal/config.ImageVariant=full"; \
-    PLUGIN_LDFLAGS="-s -w -X main.Version=${VER}"; \
     TARGET_OS="${TARGETOS:-linux}"; \
     TARGET_ARCH="${TARGETARCH:-$(go env GOARCH)}"; \
     mkdir -p /out; \
@@ -55,9 +53,7 @@ RUN set -eu; \
     CGO_ENABLED=0 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" go build -trimpath -buildvcs=false -ldflags="${FULL_LDFLAGS}" -o /out/fdbased-full ./cmd/fdbased; \
     CGO_ENABLED=0 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" go build -trimpath -buildvcs=false -ldflags="${BASE_LDFLAGS}" -o /out/fdbase ./cmd/fdbase; \
     CGO_ENABLED=0 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" go build -trimpath -buildvcs=false -ldflags="${BASE_LDFLAGS}" -o /out/fdbase-conformance ./cmd/fdbase-conformance; \
-    cd /app/plugins; \
-    CGO_ENABLED=0 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" go build -trimpath -buildvcs=false -ldflags="${PLUGIN_LDFLAGS}" -o /out/fdbase-channel-plugin ./cmd/fdbase-channel-plugin; \
-    chmod 0755 /out/fdbased-slim /out/fdbased-full /out/fdbase /out/fdbase-channel-plugin /out/fdbase-conformance
+    chmod 0755 /out/fdbased-slim /out/fdbased-full /out/fdbase /out/fdbase-conformance
 
 # 3a. Lightweight runtime image (debian:bookworm-slim, no Node 22 / pi harness)
 FROM debian:bookworm-slim AS runtime-slim
@@ -99,7 +95,6 @@ RUN groupadd --gid ${FDBASED_GID} fdbased \
 WORKDIR /app
 COPY --chmod=0755 --from=go-builder /out/fdbased-slim /usr/local/bin/fdbased
 COPY --chmod=0755 --from=go-builder /out/fdbase /usr/local/bin/fdbase
-COPY --chmod=0755 --from=go-builder /out/fdbase-channel-plugin /usr/local/bin/fdbase-channel-plugin
 COPY --from=web-builder /app/web/dist /app/web/dist
 
 # Initialize StandardDataDirs via fdbased --init-dirs and apply least-privilege Dual-UID ownership
@@ -182,7 +177,6 @@ RUN groupadd --gid ${FDBASED_GID} fdbased \
 WORKDIR /app
 COPY --chmod=0755 --from=go-builder /out/fdbased-full /usr/local/bin/fdbased
 COPY --chmod=0755 --from=go-builder /out/fdbase /usr/local/bin/fdbase
-COPY --chmod=0755 --from=go-builder /out/fdbase-channel-plugin /usr/local/bin/fdbase-channel-plugin
 COPY --from=web-builder /app/web/dist /app/web/dist
 
 # Initialize StandardDataDirs via fdbased --init-dirs and apply least-privilege Dual-UID ownership
