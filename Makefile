@@ -1,4 +1,4 @@
-.PHONY: env-up dev-db dev-server dev-web build-server build-cli build-conformance build-updater build-plugins build-web build test-server check-arch check-docs check-web check doctor openapi conformance sync-deploy verify-deploy release yank docker-up docker-down board
+.PHONY: env-up dev-db dev-server dev-web build-server build-cli build-conformance build-updater build-plugins build-web build test-server test-e2e check-arch check-docs check-web check doctor openapi conformance sync-deploy verify-deploy release yank docker-up docker-down board
 
 VERSION ?= $(shell tr -d '[:space:]' < VERSION)
 COMMIT ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
@@ -65,8 +65,11 @@ build: build-web build-server build-cli build-conformance build-updater build-pl
 test-server:
 	cd server && go vet ./... && go test -v ./...
 
+test-e2e:
+	cd server && go test -v -tags=e2e -p 1 -count=1 ./tests/e2e/...
+
 check-arch:
-	cd server && go test -v -run TestArchitectureBoundary ./internal
+	cd server && go test -v ./internal
 
 check-docs:
 	python3 scripts/check-docs.py
@@ -113,11 +116,12 @@ verify-deploy:
 	docker compose -f docker-compose.yml --profile refinery config -q; \
 	docker compose -f docker-compose.yml --profile observability config -q; \
 	docker compose -f deploy/compose/docker-compose.prod.yml config -q; \
+	docker compose -f deploy/compose/docker-compose.prod.yml --profile standalone config -q; \
 	docker compose -f deploy/compose/docker-compose.prod.yml --profile refinery config -q; \
 	docker compose -f deploy/compose/docker-compose.prod.yml --profile observability config -q; \
 	docker compose -f deploy/compose/docker-compose.prod.yml --profile ha config -q; \
-	docker compose -f deploy/stores/1panel/docker-compose.yml config -q; \
-	docker compose -f deploy/stores/casaos/docker-compose.yml config -q; \
+	RUSTFS_SECRET_KEY=ci-validate-placeholder docker compose -f deploy/stores/1panel/docker-compose.yml config -q; \
+	RUSTFS_SECRET_KEY=ci-validate-placeholder docker compose -f deploy/stores/casaos/docker-compose.yml config -q; \
 	docker compose -f deploy/ci-runner/docker-compose.yml config -q; \
 	echo "==> [3/5] Checking shell & release scripts (bash -n, node --check & --dry-run)..."; \
 	for s in $$(find deploy scripts -type f -name '*.sh' | sort); do \
@@ -125,7 +129,9 @@ verify-deploy:
 	done; \
 	if command -v node >/dev/null 2>&1; then \
 		node --check scripts/build-release-manifest.mjs; \
+		node scripts/build-release-manifest.mjs --self-test >/dev/null; \
 	fi; \
+	bash deploy/compose/upgrade-docker.sh --dry-run >/dev/null; \
 	bash deploy/systemd/install.sh --dry-run >/dev/null; \
 	bash deploy/oem/first-boot.sh --dry-run >/dev/null; \
 	echo "==> [4/5] Validating YAML syntax..."; \

@@ -20,8 +20,8 @@ additionalProperties:
   limit: 0
   recommend: 0
   website: https://fdbase.com
-  github: https://github.com/realchendahuang/fdbase
-  document: https://github.com/realchendahuang/fdbase/tree/main/docs
+  github: https://github.com/fdbase/fdbase
+  document: https://github.com/fdbase/fdbase/tree/main/docs
   architectures:
     - amd64
     - arm64
@@ -64,6 +64,22 @@ additionalProperties:
       labelZh: 数据库名称
       required: true
       type: text
+    - default: fdbase_rustfs
+      edit: false
+      envKey: RUSTFS_ACCESS_KEY
+      labelEn: Object Storage Access Key (RustFS)
+      labelZh: 对象存储访问账号（RustFS）
+      required: true
+      type: text
+    - default: ""
+      edit: false
+      envKey: RUSTFS_SECRET_KEY
+      labelEn: Object Storage Secret Key (RustFS)
+      labelZh: 对象存储密钥（RustFS）
+      random: true
+      required: true
+      rule: paramComplexity
+      type: password
     - default: ""
       edit: true
       envKey: FDBASE_MASTER_KEY
