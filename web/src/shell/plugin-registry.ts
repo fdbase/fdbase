@@ -378,6 +378,25 @@ const MANIFEST_GATED_CAPABILITIES = new Set<string>([
   "ext-rag-pgvector",
 ]);
 
+const CANONICAL_PATH_TO_NAV: Readonly<Record<string, NavKey>> = Object.freeze({
+  hub: "hub",
+  spaces: "spaces",
+  vault: "spaces",
+  projects: "projects",
+  tables: "tables",
+  ontology: "ontology",
+  "data-foundation": "ontology",
+  meetings: "meetings",
+  calendar: "calendar",
+  approvals: "approvals",
+  workflows: "workflows",
+  automations: "workflows",
+  "dev-studio": "dev_studio",
+  dev_studio: "dev_studio",
+  dashboard: "dashboard",
+  settings: "settings",
+});
+
 const EMPTY_SLOTS: ReadonlyArray<ShellSlotEntry> = Object.freeze([]);
 
 function isShellSlotKind(value: string): value is ShellSlotKind {
@@ -686,11 +705,20 @@ export class ShellPluginRegistry {
         entry.slot === "view.route") &&
       Boolean(navKey);
 
-    if (isNavOrView && this.manifestNavKeys !== null) {
+    // Partial nav.workspace / nav.operations slots in ui-manifest are additive (never a
+    // strict allowlist that hides unrelated builtin/enabled workspace modules).
+    // Only in `minimal` profile without an extensions list do manifest nav keys act as the gate.
+    if (
+      isNavOrView &&
+      this.manifestLoaded &&
+      this.profile === "minimal" &&
+      !this.manifestHasExtensionsList &&
+      this.manifestNavKeys !== null
+    ) {
       return this.manifestNavKeys.has(navKey!);
     }
 
-    if (this.manifestLoaded && isNavOrView) {
+    if (this.manifestLoaded && isNavOrView && entry.pluginId !== "manifest:remote") {
       const profileAllowed = isNavAllowedByDataProfile(
         this.profile,
         navKey,
@@ -715,7 +743,10 @@ export class ShellPluginRegistry {
       if (strictGate) {
         return (
           matchesSet(this.enabledExtensions, entry.extensionSlug, entry.extensionAliases) ||
-          (isNavOrView && Boolean(cap && this.capabilitiesMap[cap] === true))
+          (isNavOrView && Boolean(cap && this.capabilitiesMap[cap] === true)) ||
+          (isNavOrView &&
+            entry.pluginId === "manifest:remote" &&
+            Boolean(navKey && this.manifestNavKeys?.has(navKey)))
         );
       }
     }
@@ -766,6 +797,15 @@ export class ShellPluginRegistry {
           titleZh: entry.titleZh ?? existing.titleZh,
           entryUrl: entry.entryUrl ?? existing.entryUrl,
           meta: existing.meta ? { ...existing.meta, ...entry.meta } : entry.meta,
+        });
+      } else if (existing.pluginId !== "manifest:remote" && entry.pluginId === "manifest:remote") {
+        // Symmetrically merge remote metadata onto already-seen builtin entry without clobbering it
+        byNavKey.set(nk, {
+          ...existing,
+          title: existing.title ?? entry.title,
+          titleZh: existing.titleZh ?? entry.titleZh,
+          entryUrl: existing.entryUrl ?? entry.entryUrl,
+          meta: entry.meta ? { ...entry.meta, ...existing.meta } : existing.meta,
         });
       }
     }
@@ -929,18 +969,36 @@ export class ShellPluginRegistry {
       const navKeys = new Set<string>();
       let hasNavDeclaration = false;
 
+      const resolveManifestNavKey = (s: ExtendedUIManifestSlotContribution): string | undefined => {
+        if (typeof s.nav_key === "string" && s.nav_key.trim()) {
+          return s.nav_key.trim();
+        }
+        if (s.slot === "nav.workspace" || s.slot === "nav.operations" || s.slot === "view.route") {
+          if (typeof s.path === "string" && s.path.trim()) {
+            const normalizedPath =
+              s.path
+                .trim()
+                .replace(/^#?\/+/, "")
+                .split(/[?#]/)[0] ?? "";
+            if (normalizedPath && !normalizedPath.includes("/")) {
+              const matched =
+                this.resolveNavFromSlug(normalizedPath) ??
+                CANONICAL_PATH_TO_NAV[normalizedPath.toLowerCase()];
+              if (matched) return matched;
+            }
+          }
+          return s.id?.trim() || undefined;
+        }
+        return undefined;
+      };
+
       const rawSlots: ExtendedUIManifestSlotContribution[] = Array.isArray(manifest.slots)
         ? (manifest.slots as ExtendedUIManifestSlotContribution[])
         : [];
       for (let i = 0; i < rawSlots.length; i++) {
         const s = rawSlots[i];
         if (!s || typeof s.slot !== "string" || !isShellSlotKind(s.slot)) continue;
-        const derivedNavKey =
-          typeof s.nav_key === "string" && s.nav_key.trim()
-            ? s.nav_key.trim()
-            : s.slot === "nav.workspace" || s.slot === "nav.operations" || s.slot === "view.route"
-              ? s.id?.trim()
-              : undefined;
+        const derivedNavKey = resolveManifestNavKey(s);
         if (s.slot === "nav.workspace" || s.slot === "nav.operations") {
           hasNavDeclaration = true;
           if (derivedNavKey) {
@@ -1074,14 +1132,19 @@ export class ShellPluginRegistry {
     const isNavEnabled = (navKey: string): boolean => {
       if (navKey === "approvals" || navKey === "dashboard" || navKey === "settings") return true;
       for (const slotKind of ["view.route", "nav.workspace", "nav.operations"] as const) {
-        const hit = this.slots.get(slotKind)?.find((e) => e.navKey === navKey);
-        if (hit) return this.isEntryEnabled(hit);
+        const hits = this.slots.get(slotKind)?.filter((e) => e.navKey === navKey);
+        if (hits && hits.length > 0) {
+          return hits.some((e) => this.isEntryEnabled(e));
+        }
       }
-      if (this.manifestNavKeys !== null) {
-        return this.manifestNavKeys.has(navKey);
+      if (this.manifestNavKeys?.has(navKey)) {
+        return true;
       }
-      if (this.manifestLoaded && this.profile === "minimal" && this.manifestHasExtensionsList) {
-        return exts.has(navKey) || exts.has(`mod-${navKey}`) || exts.has(`ext-${navKey}`);
+      if (this.manifestLoaded && this.profile === "minimal") {
+        if (this.manifestHasExtensionsList) {
+          return exts.has(navKey) || exts.has(`mod-${navKey}`) || exts.has(`ext-${navKey}`);
+        }
+        return false;
       }
       return true;
     };

@@ -174,12 +174,63 @@ export function matchesFileBadgeSlot<TPayload = unknown>(
   return true;
 }
 
+function isDynamicRefineryStatusSlot<TPayload = unknown>(slot: ShellSlotEntry<TPayload>): boolean {
+  const meta = slot.meta;
+  if (
+    asCleanString(meta?.badgeText) ||
+    asCleanString(meta?.badgeTextZh) ||
+    asCleanString(meta?.label) ||
+    asCleanString(meta?.labelZh) ||
+    asCleanString(meta?.matchStatus)
+  ) {
+    return false;
+  }
+  const id = slot.id.trim().toLowerCase();
+  if (id === "refinery-status-badge" || id === "refinery_status_badge") {
+    return true;
+  }
+  const ext = slot.extensionSlug?.trim().toLowerCase();
+  const cap = (slot.requiredCapability ?? slot.capability)?.trim().toLowerCase();
+  return (
+    slot.renderTier === "l1_native" &&
+    (ext === "ext-refinery" || ext === "refinery" || cap === "refinery" || cap === "ext-refinery")
+  );
+}
+
+function resolveRefineryStatusFileBadge(
+  slotId: string,
+  rawStatus: string | undefined,
+  isZh: boolean,
+): ResolvedFileBadge | null {
+  const status = asCleanString(rawStatus).toLowerCase();
+  switch (status) {
+    case "queued":
+      return { id: slotId, label: isZh ? "排队中" : "Queued", tone: "neutral" };
+    case "pending":
+      return { id: slotId, label: isZh ? "待解析" : "Pending", tone: "neutral" };
+    case "parsing":
+      return { id: slotId, label: isZh ? "解析中" : "Parsing", tone: "info" };
+    case "indexed":
+    case "ready":
+      return { id: slotId, label: isZh ? "已索引" : "Indexed", tone: "success" };
+    case "partial":
+      return { id: slotId, label: isZh ? "部分解析" : "Partial", tone: "warning" };
+    case "failed":
+      return { id: slotId, label: isZh ? "解析失败" : "Failed", tone: "destructive" };
+    default:
+      return null;
+  }
+}
+
 export function resolveDeclarativeFileBadge<TPayload = unknown>(
   slot: ShellSlotEntry<TPayload>,
   payload: SpaceFileBadgePayload,
   isZh: boolean,
 ): ResolvedFileBadge | null {
   if (!matchesFileBadgeSlot(slot, payload)) return null;
+  if (isDynamicRefineryStatusSlot(slot)) {
+    return resolveRefineryStatusFileBadge(slot.id, payload.entry.refinery_status, isZh);
+  }
   const meta = slot.meta;
   const label =
     (isZh

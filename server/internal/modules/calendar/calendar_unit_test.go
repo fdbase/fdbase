@@ -24,6 +24,24 @@ func TestManifestV2_ValidAndCanonicalSlots(t *testing.T) {
 	if len(m2.UISlots) < 4 {
 		t.Fatalf("expected >= 4 canonical UI slots, got %d", len(m2.UISlots))
 	}
+	var foundNav, foundView bool
+	for _, slot := range m2.UISlots {
+		switch slot.ID {
+		case "calendar-nav":
+			foundNav = true
+			if got, _ := slot.Props["nav_key"].(string); got != "calendar" {
+				t.Fatalf("calendar-nav Props[nav_key] = %q, want %q", got, "calendar")
+			}
+		case "calendar-view":
+			foundView = true
+			if got, _ := slot.Props["nav_key"].(string); got != "calendar" {
+				t.Fatalf("calendar-view Props[nav_key] = %q, want %q", got, "calendar")
+			}
+		}
+	}
+	if !foundNav || !foundView {
+		t.Fatalf("expected both calendar-nav and calendar-view slots, got nav=%v view=%v", foundNav, foundView)
+	}
 }
 
 func TestValidateColorToken_RejectsRawHex(t *testing.T) {

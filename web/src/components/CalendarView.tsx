@@ -411,7 +411,7 @@ export function CalendarView({
             </span>
           }
           actions={
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
               <ToneInput
                 size="sm"
                 value={searchQuery}
@@ -429,11 +429,12 @@ export function CalendarView({
                 }
                 clearable
                 onClear={() => setSearchQuery("")}
-                className="w-[180px] sm:w-[220px]"
+                wrapperClassName="w-full sm:w-[220px] sm:shrink-0"
               />
               <ToneButton
                 variant="secondary"
                 size="sm"
+                className="shrink-0"
                 onClick={() => setRefreshTick((n) => n + 1)}
                 aria-label={t("common.refresh")}
                 disabled={loading}
@@ -443,6 +444,7 @@ export function CalendarView({
               <ToneButton
                 variant="primary"
                 size="sm"
+                className="shrink-0 whitespace-nowrap"
                 onClick={() => openQuickCreate(focusedDateKey || anchorDateKey, 9, false)}
                 disabled={calendars.filter((c) => !c.is_read_only).length === 0}
               >

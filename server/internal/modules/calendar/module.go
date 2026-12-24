@@ -85,6 +85,9 @@ func ManifestV2() extsdk.ManifestV2 {
 			Path:         "/calendar",
 			Order:        46,
 			RequiredRole: extsdk.RoleMember,
+			Props: map[string]any{
+				"nav_key": "calendar",
+			},
 		},
 		{
 			ID:           "calendar-view",
@@ -95,6 +98,9 @@ func ManifestV2() extsdk.ManifestV2 {
 			URIPattern:   "fdb://*/ext:calendar/*/*",
 			Order:        46,
 			RequiredRole: extsdk.RoleMember,
+			Props: map[string]any{
+				"nav_key": "calendar",
+			},
 		},
 		{
 			ID:           "calendar-commands",

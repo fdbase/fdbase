@@ -649,7 +649,7 @@ function ShellWorkspaceInner(props: ShellWorkspaceProps) {
     >
       <aside
         className={toneCn(
-          "tone-vt-persist-sidebar hidden shrink-0 border-r border-[var(--tone-border)] bg-[var(--tone-bg-sidebar)] pb-3.5 lg:flex lg:h-full lg:flex-col",
+          "tone-vt-persist-sidebar hidden shrink-0 border-r border-[var(--tone-border)] bg-[var(--tone-bg-sidebar)] pb-4 lg:flex lg:h-full lg:min-h-0 lg:flex-col lg:overflow-hidden",
           macDesktop ? "pt-10" : "pt-3.5",
           sidebarCollapsed ? "w-[68px] px-2" : "w-60 px-3",
         )}

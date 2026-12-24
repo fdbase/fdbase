@@ -199,8 +199,8 @@ export function ShellSidebar({
 
   if (inSheet) {
     return (
-      <div className="flex h-full min-w-0 flex-col">
-        <div className="tone-no-scrollbar flex-1 space-y-4 overflow-y-auto">
+      <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
+        <div className="tone-no-scrollbar min-h-0 flex-1 space-y-4 overflow-y-auto">
           <nav aria-label={t("nav.ariaLabel")} className="space-y-4">
             <div className="space-y-1">
               <div className="px-2.5 pb-0.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-muted)]">
@@ -400,7 +400,7 @@ export function ShellSidebar({
           </div>
         </div>
 
-        <div className="mt-3 space-y-2.5 pt-1">
+        <div className="mt-3 shrink-0 space-y-2.5 pt-1">
           <ToneSeparator />
           <ToneDropdownMenu
             side="top"
@@ -443,8 +443,8 @@ export function ShellSidebar({
   }
 
   return (
-    <div className="flex h-full flex-col">
-      <div className="mb-4">
+    <div className="flex h-full min-h-0 flex-1 flex-col">
+      <div className="mb-3 shrink-0">
         {compact ? (
           <ToneTooltip content={t("nav.goHome", { brand: brandName })} side="right">
             <ToneButton
@@ -477,7 +477,7 @@ export function ShellSidebar({
         )}
       </div>
 
-      <div className="tone-no-scrollbar flex-1 overflow-y-auto">
+      <div className="tone-no-scrollbar min-h-0 flex-1 overflow-y-auto">
         {compact ? (
           <ToneSidebarNav
             groups={primaryNavGroups}
@@ -599,7 +599,7 @@ export function ShellSidebar({
       </div>
 
       {/* Slim Bottom Account & Preferences Popover */}
-      <div className="mt-3 space-y-2.5">
+      <div className="mt-2.5 shrink-0 space-y-2">
         <ToneSeparator />
         <ToneDropdownMenu
           side="top"

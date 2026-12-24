@@ -455,7 +455,7 @@ export function CalendarEventFormDialog({
               label={t("calendar.field.allDay")}
             />
           </div>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <div className={isAllDay ? "grid grid-cols-1 gap-2.5 sm:grid-cols-2" : "space-y-2"}>
             <div className="flex items-center gap-2">
               <ToneInput
                 type="date"
@@ -466,6 +466,7 @@ export function CalendarEventFormDialog({
                   setStartDate(next);
                   if (!endDate || endDate < next) setEndDate(next);
                 }}
+                wrapperClassName="min-w-[160px] flex-1"
                 className="tone-tabular"
                 required
               />
@@ -475,7 +476,8 @@ export function CalendarEventFormDialog({
                   aria-label={t("calendar.field.startTime")}
                   value={startTime}
                   onChange={(e) => setStartTime(e.target.value)}
-                  className="tone-tabular w-[120px]"
+                  wrapperClassName="w-[132px] shrink-0"
+                  className="tone-tabular"
                   required
                 />
               )}
@@ -486,6 +488,7 @@ export function CalendarEventFormDialog({
                 aria-label={t("calendar.field.endDate")}
                 value={endDate}
                 onChange={(e) => setEndDate(e.target.value)}
+                wrapperClassName="min-w-[160px] flex-1"
                 className="tone-tabular"
                 required
               />
@@ -495,7 +498,8 @@ export function CalendarEventFormDialog({
                   aria-label={t("calendar.field.endTime")}
                   value={endTime}
                   onChange={(e) => setEndTime(e.target.value)}
-                  className="tone-tabular w-[120px]"
+                  wrapperClassName="w-[132px] shrink-0"
+                  className="tone-tabular"
                   required
                 />
               )}
