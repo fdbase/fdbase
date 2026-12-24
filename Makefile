@@ -1,4 +1,4 @@
-.PHONY: env-up dev-db dev-server dev-web build-server build-cli build-conformance build-updater build-plugins build-web build test-server test-e2e check-arch check-docs check-web check doctor openapi conformance sync-deploy verify-deploy release yank docker-up docker-down board
+.PHONY: env-up dev-db dev-server dev-web build-server build-cli build-conformance build-updater build-web build test-server test-e2e check-arch check-docs check-web check doctor openapi conformance sync-deploy verify-deploy release yank docker-up docker-down board
 
 VERSION ?= $(shell tr -d '[:space:]' < VERSION)
 COMMIT ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
@@ -49,18 +49,10 @@ build-updater:
 		echo "server/cmd/fdbase-updater not found; skipping build-updater."; \
 	fi
 
-build-plugins:
-	@if [ -d plugins/cmd/fdbase-channel-plugin ]; then \
-		echo "Building plugins/cmd/fdbase-channel-plugin (v$(VERSION))..."; \
-		mkdir -p server/bin && cd plugins && CGO_ENABLED=0 go build -ldflags="-s -w -X main.Version=$(VERSION)" -o ../server/bin/fdbase-channel-plugin ./cmd/fdbase-channel-plugin; \
-	else \
-		echo "plugins/cmd/fdbase-channel-plugin not found; skipping build-plugins."; \
-	fi
-
 build-web:
 	pnpm --dir web build
 
-build: build-web build-server build-cli build-conformance build-updater build-plugins
+build: build-web build-server build-cli build-conformance build-updater
 
 test-server:
 	cd server/pkg/extsdk && go vet ./... && go test -v ./...
@@ -114,6 +106,7 @@ verify-deploy:
 	bash scripts/sync-deploy-manifests.sh --check; \
 	echo "==> [2/5] Validating Docker Compose manifests..."; \
 	docker compose -f docker-compose.yml config -q; \
+	docker compose -f docker-compose.yml --profile channels config -q; \
 	docker compose -f docker-compose.yml --profile refinery config -q; \
 	docker compose -f docker-compose.yml --profile observability config -q; \
 	docker compose -f deploy/compose/docker-compose.prod.yml config -q; \
@@ -136,7 +129,7 @@ verify-deploy:
 	bash deploy/systemd/install.sh --dry-run >/dev/null; \
 	bash deploy/oem/first-boot.sh --dry-run >/dev/null; \
 	echo "==> [4/5] Validating YAML syntax..."; \
-	YAML_FILES=".github/workflows/ci.yml .github/workflows/ai-audit.yml .github/workflows/release.yml .github/workflows/desktop-release.yml .github/workflows/yank-release.yml .github/workflows/manifest-heartbeat.yml docker-compose.yml deploy/compose/docker-compose.prod.yml deploy/compose/prometheus.yml deploy/ci-runner/docker-compose.yml deploy/stores/1panel/data.yml deploy/stores/1panel/docker-compose.yml deploy/stores/casaos/docker-compose.yml deploy/oem/cloud-init/user-data.yaml deploy/helm/fdbase/Chart.yaml deploy/helm/fdbase/values.yaml"; \
+	YAML_FILES=".github/workflows/ci.yml .github/workflows/ai-audit.yml .github/workflows/release.yml .github/workflows/yank-release.yml .github/workflows/manifest-heartbeat.yml docker-compose.yml deploy/compose/docker-compose.prod.yml deploy/compose/prometheus.yml deploy/ci-runner/docker-compose.yml deploy/stores/1panel/data.yml deploy/stores/1panel/docker-compose.yml deploy/stores/casaos/docker-compose.yml deploy/oem/cloud-init/user-data.yaml deploy/helm/fdbase/Chart.yaml deploy/helm/fdbase/values.yaml"; \
 	if python3 -c "import yaml" 2>/dev/null; then \
 		python3 -c 'import sys, yaml; [yaml.safe_load(open(p, encoding="utf-8")) for p in sys.argv[1:]]; print("YAML OK (" + str(len(sys.argv)-1) + " files)")' $$YAML_FILES; \
 	elif command -v ruby >/dev/null 2>&1; then \

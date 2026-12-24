@@ -19,7 +19,7 @@ FDBase 坚持 **Docker 解耦、极薄不可变安全微核 + 无特权可组合
 | **2. Linux 裸机原生（`systemd` + Pigsty PG17）** | 追求极致低开销、已有 Pigsty PG17 高可用集群、禁止/不依赖 Docker 的政企内网 | [deploy/systemd/install.sh](../deploy/systemd/install.sh)、[fdbased.service](../deploy/systemd/fdbased.service)、[pigsty-pg17.env.example](../deploy/systemd/pigsty-pg17.env.example) | 纯静态二进制直跑 + `fdbased --init-dirs` 目录初始化 + 双 UID 隔离 + Pooled（PgBouncer `:6432`）/ Direct（PG17 `:5432`）双 DSN |
 | **3. 云原生 Kubernetes（Helm Chart）** | 企业云原生集群、多副本水平扩缩容（HPA） | [deploy/helm/fdbase/](../deploy/helm/fdbase/) | 无状态 `fdbased` 多副本、HPA、Ingress、PVC 与外置 HA PG 双 DSN（支持 Full 与 `-slim` 镜像） |
 | **4. OEM 软硬一体机预装（Cloud-init）** | x86_64 / ARM64 硬件盒子与边缘设备出厂镜像（`.img` / `.iso`） | [deploy/oem/README.md](../deploy/oem/README.md)、[user-data.yaml](../deploy/oem/cloud-init/user-data.yaml)、[first-boot.sh](../deploy/oem/first-boot.sh) | 基于标准 Debian 12 / Ubuntu 24.04 LTS（不自造 Linux 内核），首次开机通过 `fdbased --init-dirs` 建目录、每机唯一生成 `.master.key` 并注入白标 `brand.json` |
-| **5. FDBase Desktop 轻桌面端（Electron）** | macOS / Windows / Linux 桌面安全壳 + 可选本地算力节点 | [desktop/](../desktop/)、[electron-builder.yml](../desktop/electron-builder.yml) | 连接远端或本机 FDBase 服务；**严禁在桌面端内嵌 PostgreSQL / `pgvector` 或 Docker** |
+| **5. FDBase Desktop 轻桌面端（Electron）** | macOS / Windows / Linux 桌面安全壳 + 可选本地算力节点 | [github.com/fdbase/desktop](https://github.com/fdbase/desktop) | 连接远端或本机 FDBase 服务；**严禁在桌面端内嵌 PostgreSQL / `pgvector` 或 Docker** |
 
 ### 2. 核心编译产物（5 个独立 Go 二进制 + 1 套 Web 静态包）
 
@@ -161,7 +161,7 @@ make conformance
 
 ## 五、完整发版流程 SOP（Release Runbook）
 
-FDBase 采用 **语义化版本（SemVer：`vX.Y.Z`）** 管理发版；服务端（多形态同源）由 [.github/workflows/release.yml](../.github/workflows/release.yml) 自动化交付，桌面端由 [.github/workflows/desktop-release.yml](../.github/workflows/desktop-release.yml) 手动触发签名发布。
+FDBase 采用 **语义化版本（SemVer：`vX.Y.Z`）** 管理发版；服务端（多形态同源）由 [.github/workflows/release.yml](../.github/workflows/release.yml) 自动化交付，桌面端由独立仓库 [fdbase/desktop `release.yml`](https://github.com/fdbase/desktop/blob/main/.github/workflows/release.yml) 手动触发签名发布。
 
 ### 1. 发版前版本号同步（单一真源 `VERSION`）
 
@@ -185,7 +185,7 @@ make verify-deploy
 - [deploy/systemd/install.sh](../deploy/systemd/install.sh)（`VERSION` 默认值与帮助文案）
 - [deploy/helm/fdbase/Chart.yaml](../deploy/helm/fdbase/Chart.yaml)（`version` 与 `appVersion`）
 - [deploy/oem/cloud-init/user-data.yaml](../deploy/oem/cloud-init/user-data.yaml)（Avahi mDNS `version` TXT 记录）
-- [desktop/package.json](../desktop/package.json)、[edge/Cargo.toml](../edge/Cargo.toml)、[web/package.json](../web/package.json)（桌面端、Rust `fdbase-edge` 与 Web 前端包版本号）
+- [web/package.json](../web/package.json)（Web 前端包版本号；桌面端与 Rust `fdbase-edge` 现由独立仓库 [github.com/fdbase/desktop](https://github.com/fdbase/desktop) 独立发版）
 
 > 注：`fdbased`、`fdbase`、`fdbase-conformance`、`fdbase-updater` 自动通过 `-ldflags` 注入 `config.Version`、`config.Commit`、`config.BuildTime`、`config.ImageVariant`；`fdbase-channel-plugin` 通过 `-X main.Version=$(VERSION)` 注入版本号，均无需手改源码。
 
@@ -233,7 +233,7 @@ git push origin "v${VERSION}"
 
 ### 3. 轻桌面端发版流程（严格手动触发）
 
-桌面端发版由 [.github/workflows/desktop-release.yml](../.github/workflows/desktop-release.yml) 托管，**严格禁止 push/tag 自动发包**，必须通过 GitHub Actions `workflow_dispatch` 手动触发：
+桌面端发版已迁至独立仓库 [fdbase/desktop `release.yml`](https://github.com/fdbase/desktop/blob/main/.github/workflows/release.yml) 托管，**严格禁止 push/tag 自动发包**，必须通过 GitHub Actions `workflow_dispatch` 手动触发：
 1. 在 GitHub Actions 选择 **Desktop Release (Manual)**，选择目标分支/Tag、平台（`all` / `macos` / `windows` / `linux`）、是否开启签名公证（`sign=true` 需配置 `CSC_LINK`、`CSC_KEY_PASSWORD`、`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID` Secrets）以及是否上传至 GitHub Release / R2 OTA Feed（`publish_release=true`，强制要求 `sign=true`）。
 2. 流水线自动执行前置门禁（`sync-deploy-manifests.sh --check` + `typecheck` + `test` + 零内嵌 PG 检查），在各平台编译原生 Rust `edge/`（`fdbase-edge`）Release Sidecar，再并行打包 macOS（`arm64`/`x64` `.dmg`/`.zip`）、Windows（`x64`/`arm64` `.exe`）、Linux（`x64`/`arm64` `.AppImage`/`.deb`）及 `.blockmap` / `latest*.yml` 差分更新清单。
 3. 人工下载校验安装包并验证核心安全壳、`fdbase-edge` 录音侧车与远端 `/api/v1/capabilities` 兼容门禁正常后，再启用 `publish_release=true` 或手动挂载到对应 Release。

@@ -123,18 +123,6 @@ VERSION_RULES = [
         "OEM Avahi mDNS version txt-record",
     ),
     (
-        "desktop/package.json",
-        r'("name":\s*"@fdbase/desktop",\s*\n\s*"version":\s*")[^"]+(")',
-        rf"\g<1>{version}\g<2>",
-        "Desktop package.json version",
-    ),
-    (
-        "edge/Cargo.toml",
-        r'(\[workspace\.package\]\s*\nversion\s*=\s*")[^"]+(")',
-        rf"\g<1>{version}\g<2>",
-        "Rust edge workspace.package version",
-    ),
-    (
         "web/package.json",
         r'("name":\s*"@fdbase/web",\s*\n\s*"version":\s*")[^"]+(")',
         rf"\g<1>{version}\g<2>",
@@ -258,14 +246,7 @@ for rel in ("docker-compose.yml", "deploy/compose/docker-compose.prod.yml"):
     if "ghcr.io/kreuzberg-dev/kreuzberg" not in txt:
         errors.append(f"Refinery profile in {rel} must default to ghcr.io/kreuzberg-dev/kreuzberg")
 
-# 5. .dockerignore must NOT exclude plugins/
-dockerignore = (root / ".dockerignore").read_text(encoding="utf-8")
-for line in dockerignore.splitlines():
-    stripped = line.strip()
-    if stripped in ("plugins", "plugins/", "/plugins", "/plugins/"):
-        errors.append(".dockerignore must not exclude plugins/ (blocks fdbase-channel-plugin build)")
-
-# 6. Dockerfile dual-target, plugin bundle, Dual-UID & --init-dirs checks
+# 5. Dockerfile dual-target, Dual-UID & --init-dirs checks
 dockerfile = (root / "Dockerfile").read_text(encoding="utf-8")
 stages = re.findall(r"(?im)^FROM\s+.+\s+AS\s+([A-Za-z0-9._-]+)\s*$", dockerfile)
 if "runtime-slim" not in stages or "runtime-full" not in stages:
@@ -275,7 +256,6 @@ elif stages[-1] != "runtime-full":
 for tok in (
     "debian:bookworm-slim AS runtime-slim",
     "node:22-bookworm-slim AS runtime-full",
-    "/usr/local/bin/fdbase-channel-plugin",
     "/usr/local/bin/fdbased --init-dirs",
     "FDBASED_UID=10001",
     "FDBASE_AGENT_UID=10002",
@@ -286,14 +266,14 @@ for tok in (
     if tok not in dockerfile:
         errors.append(f"Dockerfile missing required contract token: {tok!r}")
 
-# 7. release.yml <-> deploy/systemd/install.sh tarball naming contract parity
+# 6. release.yml <-> deploy/systemd/install.sh tarball naming contract parity
 release_yml = root / ".github/workflows/release.yml"
 if not release_yml.is_file():
     errors.append("Missing .github/workflows/release.yml")
 else:
     rtxt = release_yml.read_text(encoding="utf-8")
     itxt = (root / "deploy/systemd/install.sh").read_text(encoding="utf-8")
-    for tok in ("fdbase_${VERSION}_linux_${ARCH}.tar.gz", "SHA256SUMS", "fdbase-channel-plugin", "web/dist", "-X main.Version=${VERSION}"):
+    for tok in ("fdbase_${VERSION}_linux_${ARCH}.tar.gz", "SHA256SUMS", "fdbase-conformance", "web/dist"):
         if tok not in rtxt:
             errors.append(f".github/workflows/release.yml missing release artifact contract token: {tok!r}")
     if "fdbase_${VERSION}_linux_${ARCH}.tar.gz" not in itxt:

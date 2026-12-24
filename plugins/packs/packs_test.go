@@ -565,8 +565,6 @@ func TestOfficialStarterPacks_FitoutBundleAndSecurityValidation(t *testing.T) {
 		minTables int
 		minBlocks int
 	}{
-		{dir: "trade-quote-starter", minFiles: 7, minTables: 2, minBlocks: 1},
-		{dir: "sales-crm-starter", minFiles: 7, minTables: 2, minBlocks: 1},
 		{dir: "fitout-starter-acme", minFiles: 6, minTables: 0, minBlocks: 1},
 	}
 
@@ -644,8 +642,8 @@ func TestNoLegacySQPKGFilesRemainAndAllPacksHaveL4FitoutJSON(t *testing.T) {
 			t.Fatalf("pack %q fitout.json missing required fields: %+v", e.Name(), fm)
 		}
 	}
-	if packCount < 3 {
-		t.Fatalf("expected >=3 starter packs under plugins/packs/, found %d", packCount)
+	if packCount < 1 {
+		t.Fatalf("expected >=1 baseline starter pack under plugins/packs/, found %d", packCount)
 	}
 }
 
@@ -669,20 +667,11 @@ func TestSQPKGValidator_RejectsUnsafePayloads(t *testing.T) {
 	}
 }
 
-func TestAllNineOfficialManifests_ExtSDKGoldBaseline(t *testing.T) {
-	manifests := []string{
-		"../channel-slack/fdbase-extension.json",
-		"../channel-telegram/fdbase-extension.json",
-		"../channel-dingtalk/fdbase-extension.json",
-		"../channel-wechat-clawbot/fdbase-extension.json",
-		"../channel-discord/fdbase-extension.json",
-		"../channel-whatsapp-cloud/fdbase-extension.json",
-		"../channel-teams/fdbase-extension.json",
-		"trade-quote-starter/fdbase-extension.json",
-		"sales-crm-starter/fdbase-extension.json",
+func TestBaselineManifests_ExtSDKGoldBaseline(t *testing.T) {
+	v1Manifests := []string{
+		"../ext-reference/fdbase-extension.json",
 	}
-
-	for _, relPath := range manifests {
+	for _, relPath := range v1Manifests {
 		relPath := relPath
 		t.Run(relPath, func(t *testing.T) {
 			data, err := os.ReadFile(relPath)
@@ -708,25 +697,38 @@ func TestAllNineOfficialManifests_ExtSDKGoldBaseline(t *testing.T) {
 			if m.Version != "0.3.0" {
 				t.Fatalf("manifest %s expected version 0.3.0, got %q", m.ID, m.Version)
 			}
-			if m.Runtime.Tier == extsdk.TierSidecar {
-				if m.Runtime.Healthcheck == "" {
-					t.Fatalf("sidecar manifest %s missing runtime.healthcheck", m.ID)
-				}
-				if m.Runtime.Transport != extsdk.TransportReverseWS {
-					t.Fatalf("sidecar manifest %s expected transport reverse_ws, got %q", m.ID, m.Runtime.Transport)
-				}
-				expectedEndpoint := "ws://127.0.0.1:8080/api/v1/ext/channels/" + m.Slug + "/ws"
-				if m.Runtime.Endpoint != expectedEndpoint {
-					t.Fatalf("sidecar manifest %s expected endpoint %q, got %q", m.ID, expectedEndpoint, m.Runtime.Endpoint)
-				}
+			if m.Runtime.Tier == extsdk.TierSidecar && m.Runtime.Healthcheck == "" {
+				t.Fatalf("sidecar manifest %s missing runtime.healthcheck", m.ID)
 			}
-			for _, ch := range m.Contributes.Channels {
-				if ch.Unofficial {
-					t.Fatalf("official channel %s must not be marked unofficial", m.ID)
-				}
-				if ch.MaxCallbackTokenBytes <= 0 || ch.MaxCallbackTokenBytes > extsdk.MaxCallbackTokenBytes {
-					t.Fatalf("channel %s maxCallbackTokenBytes=%d out of 1..32 range", m.ID, ch.MaxCallbackTokenBytes)
-				}
+		})
+	}
+
+	v2Manifests := []string{
+		"../ext-fitout-acme/fdbase-extension.json",
+		"fitout-starter-acme/fdbase-extension.json",
+	}
+	for _, relPath := range v2Manifests {
+		relPath := relPath
+		t.Run(relPath, func(t *testing.T) {
+			data, err := os.ReadFile(relPath)
+			if err != nil {
+				t.Fatalf("read %s: %v", relPath, err)
+			}
+			m, err := extsdk.ParseManifestV2(data)
+			if err != nil {
+				t.Fatalf("extsdk.ParseManifestV2(%s) failed: %v", relPath, err)
+			}
+			if m.SchemaVersion != extsdk.SchemaVersionV2 {
+				t.Fatalf("unexpected schemaVersion %q", m.SchemaVersion)
+			}
+			if m.License != "Apache-2.0" {
+				t.Fatalf("expected Apache-2.0 license, got %q", m.License)
+			}
+			if m.Name["en"] == "" || m.Name["zh-CN"] == "" {
+				t.Fatalf("manifest %s missing bilingual en + zh-CN name", m.ID)
+			}
+			if m.Description["en"] == "" || m.Description["zh-CN"] == "" {
+				t.Fatalf("manifest %s missing bilingual en + zh-CN description", m.ID)
 			}
 		})
 	}
@@ -934,10 +936,115 @@ func collectToneBlockFieldRefs(n *toneBlockNode, tableFields map[string]map[stri
 }
 
 func TestOfficialPacks_DeepSchemaSkillWorkflowAndCrossRefIntegrity(t *testing.T) {
-	packs := []string{"trade-quote-starter", "sales-crm-starter"}
+	// Official starter templates migrated to github.com/fdbase/templates (ADR-0005).
+	// Validate deep cross-ref integrity (manifest <-> fitout.json <-> tables <-> SKILL/MEMORY <-> tone-blocks <-> HITL workflow DAG)
+	// against an in-memory temporary pack fixture.
+	tmpRoot := t.TempDir()
+	packDir := filepath.Join(tmpRoot, "trade-quote-fixture")
+	mustWrite := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(packDir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", rel, err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", rel, err)
+		}
+	}
+	mustWrite("fdbase-extension.json", `{
+  "schemaVersion": "fdbase.ext/v1",
+  "id": "fdbase.pack-trade-quote-fixture",
+  "slug": "trade-quote-fixture",
+  "version": "0.3.0",
+  "name": {"en": "Trade Quote Fixture", "zh-CN": "外贸报价夹具"},
+  "description": {"en": "Synthetic fitout pack fixture", "zh-CN": "合成精装包夹具"},
+  "license": "Apache-2.0",
+  "runtime": {"tier": "declarative", "transport": "none"},
+  "contributes": {
+    "tools": [{"protocol": "skill_md", "skillFile": "./SKILL.md"}],
+    "ui": {"actions": [{"id": "open-quote", "label": {"en": "Open", "zh-CN": "打开"}, "target": "fdb://org-all/base/record/trade_quotes/new"}]}
+  },
+  "events": {"subscribes": ["base.record.upserted"]},
+  "permissions": {"requiredRole": "member", "scopes": ["table:read"]}
+}`)
+	mustWrite("fitout.json", `{
+  "schema_version": "fdbase.fitout/v1",
+  "slug": "trade-quote-fixture",
+  "version": "0.3.0",
+  "name": {"en": "Trade Quote Fixture", "zh-CN": "外贸报价夹具"},
+  "description": {"en": "Synthetic fitout pack fixture", "zh-CN": "合成精装包夹具"},
+  "requires_core_version": ">=0.3.0",
+  "required_capabilities": ["ext-tables", "ext-workflows"],
+  "assets": {
+    "spaces": ["org-all", "trade-ops"],
+    "tables": ["tables/trade_quotes.json"],
+    "workflows": ["workflows/quote_hitl.json"],
+    "skills": ["SKILL.md"],
+    "tone_blocks": ["tone-blocks.json"]
+  }
+}`)
+	mustWrite("tables/trade_quotes.json", `{
+  "slug": "trade_quotes",
+  "name": "Trade Quotes",
+  "fields": [
+    {"field_key": "fld_quote_no", "name": "Quote No", "type": "text"},
+    {"field_key": "fld_buyer_name", "name": "Buyer", "type": "text"},
+    {"field_key": "fld_status", "name": "Status", "type": "select", "options": {"choices": ["draft", "approved"]}},
+    {"field_key": "fld_factory_cost_usd", "name": "Factory Cost", "type": "number", "sensitive": true},
+    {"field_key": "fld_total_usd", "name": "Total USD", "type": "number"},
+    {"field_key": "fld_margin_pct", "name": "Margin %", "type": "formula", "options": {"expression": "((fld_total_usd - fld_factory_cost_usd) / fld_total_usd) * 100"}}
+  ]
+}`)
+	mustWrite("workflows/quote_hitl.json", `{
+  "slug": "wf_quote_margin_hitl",
+  "name": "Quote Margin HITL",
+  "required_capability": "ext-workflows",
+  "trigger_type": "event",
+  "steps": [
+    {"id": "gate_1", "name": "Margin Approval", "type": "approval_gate", "config": {"approval_kind": "trade.quote.discount"}}
+  ]
+}`)
+	mustWrite("SKILL.md", "---\nname: trade-quote-fixture\ndescription: Quote margin review helper\n---\n# Trade Quote Helper\n\n## Purpose\nAssist with quote margin verification and HITL approval routing.\n\n## Operating Rules\n1. Inspect `fld_margin_pct` and submit `trade.quote.discount` HITL approval when margin is below threshold.\n2. Never expose `fld_factory_cost_usd` to external buyers.\n")
+	mustWrite("MEMORY.md", "# Trade Quote Memory\n\n- Standard target gross margin >= 18%.\n")
+	mustWrite("tone-blocks.json", `{
+  "schema_version": "tone.blocks/v1",
+  "id": "tb_trade_quotes",
+  "title": "Trade Quotes",
+  "root": {
+    "id": "root_page",
+    "type": "AppPage",
+    "children": [
+      {
+        "id": "grid_quotes",
+        "type": "DataGridBlock",
+        "binding": {
+          "table_id": "trade_quotes",
+          "columns": [
+            {"field_key": "fld_quote_no"},
+            {"field_key": "fld_buyer_name"},
+            {"field_key": "fld_status"},
+            {"field_key": "fld_total_usd"},
+            {"field_key": "fld_margin_pct"}
+          ]
+        }
+      },
+      {
+        "id": "card_hitl",
+        "type": "ApprovalActionCard",
+        "binding": {"table_id": "trade_quotes"},
+        "action": {
+          "approval_kind": "trade.quote.discount",
+          "context_fields": ["fld_quote_no", "fld_total_usd", "fld_margin_pct"]
+        }
+      }
+    ]
+  }
+}`)
+
+	packs := []string{packDir}
 	for _, slug := range packs {
 		slug := slug
-		t.Run(slug, func(t *testing.T) {
+		t.Run(filepath.Base(slug), func(t *testing.T) {
 			// 1. Validate fitout.json <-> fdbase-extension.json consistency
 			fitRaw, err := os.ReadFile(filepath.Join(slug, "fitout.json"))
 			if err != nil {
@@ -1290,7 +1397,7 @@ func TestPluginsTree_ZeroSecretAndHostPathLeakage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("plugins secret/host-path scan failed: %v", err)
 	}
-	if scanned < 20 {
-		t.Fatalf("expected >=20 plugin files scanned for zero secret leakage, got %d", scanned)
+	if scanned < 10 {
+		t.Fatalf("expected >=10 baseline plugin files scanned for zero secret leakage, got %d", scanned)
 	}
 }

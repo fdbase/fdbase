@@ -260,7 +260,7 @@ func TestExtensionsHandler_HTTPAllEndpointsAndEdgeCases(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &catResp); err != nil {
 		t.Fatalf("unmarshal catalog: %v", err)
 	}
-	if catResp.Summary.ModulesCount != 1 || catResp.Summary.ChannelsCount != 7 || catResp.Summary.ChannelsConfigured != 2 || catResp.Summary.ChannelsConnected != 1 || catResp.Summary.SkillsCount != 2 || catResp.Summary.AppsCount != 1 {
+	if catResp.Summary.ModulesCount != 1 || catResp.Summary.ChannelsCount != 0 || catResp.Summary.PacksCount != 1 || catResp.Summary.ChannelsConfigured != 2 || catResp.Summary.ChannelsConnected != 1 || catResp.Summary.SkillsCount != 2 || catResp.Summary.AppsCount != 1 {
 		t.Fatalf("unexpected catalog summary: %+v", catResp.Summary)
 	}
 

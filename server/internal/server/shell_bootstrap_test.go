@@ -111,7 +111,7 @@ func TestShellBootstrap_UIManifest_WireV2_AndWSPathFixes(t *testing.T) {
 		t.Fatalf("expected 304 Not Modified on shell/bootstrap, got %d", bCondRec.Code)
 	}
 
-	// 3. Verify ALL 7 official channel catalog manifests + scaffold use unified /api/v1/ext/channels/{slug}/ws (zero legacy /channels/plugins/ paths).
+	// 3. Verify /api/v1/extensions/catalog + scaffold use unified /api/v1/ext/channels/{slug}/ws (zero legacy /channels/plugins/ paths).
 	catReq := httptest.NewRequest(http.MethodGet, "/api/v1/extensions/catalog", nil)
 	catRec := httptest.NewRecorder()
 	handler.ServeHTTP(catRec, catReq)
@@ -122,13 +122,13 @@ func TestShellBootstrap_UIManifest_WireV2_AndWSPathFixes(t *testing.T) {
 		t.Fatalf("legacy WS path /api/v1/channels/plugins/ still present in /api/v1/extensions/catalog!")
 	}
 	var catOut struct {
-		Channels []apiext.ExtensionCatalogItem `json:"channels"`
+		Packs []apiext.ExtensionCatalogItem `json:"packs"`
 	}
 	if err := json.Unmarshal(catRec.Body.Bytes(), &catOut); err != nil {
 		t.Fatalf("decode catalog: %v", err)
 	}
-	if len(catOut.Channels) != 7 {
-		t.Fatalf("expected 7 official channel plugins, got %d", len(catOut.Channels))
+	if len(catOut.Packs) != 1 {
+		t.Fatalf("expected 1 baseline pack in catalog, got %d", len(catOut.Packs))
 	}
 
 	scafReq := httptest.NewRequest(http.MethodPost, "/api/v1/extensions/scaffold", strings.NewReader(`{"template":"channel_sidecar","slug":"channel-test"}`))
