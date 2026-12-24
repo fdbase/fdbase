@@ -537,7 +537,7 @@ stage_release() {
       fi
       run_cmd install -m 0755 "${FROM_LOCAL}/${bin}" "${rel_bin}/${bin}"
     done
-    for opt_bin in fdbase-conformance fdbase-channel-plugin fdbase-updater; do
+    for opt_bin in fdbase-conformance fdbase-updater; do
       if [[ -f "${FROM_LOCAL}/${opt_bin}" ]]; then
         run_cmd install -m 0755 "${FROM_LOCAL}/${opt_bin}" "${rel_bin}/${opt_bin}"
       fi
@@ -571,7 +571,7 @@ stage_release() {
       tar -xzf "${tmpdir}/${tarball}" -C "$tmpdir"
       install -m 0755 "${tmpdir}/fdbased" "${rel_bin}/fdbased"
       install -m 0755 "${tmpdir}/fdbase" "${rel_bin}/fdbase"
-      for opt_bin in fdbase-conformance fdbase-channel-plugin fdbase-updater; do
+      for opt_bin in fdbase-conformance fdbase-updater; do
         if [[ -f "${tmpdir}/${opt_bin}" ]]; then
           install -m 0755 "${tmpdir}/${opt_bin}" "${rel_bin}/${opt_bin}"
         fi
@@ -620,7 +620,7 @@ activate_release_symlinks() {
   atomic_symlink "$target_release_dir" "$current_link"
 
   # Maintain stable compatibility symlinks in /usr/local/bin/* & /usr/share/fdbase/web
-  for bin in fdbased fdbase fdbase-conformance fdbase-channel-plugin fdbase-updater; do
+  for bin in fdbased fdbase fdbase-conformance fdbase-updater; do
     if [[ "$DRY_RUN" == "true" ]]; then
       if [[ "$bin" == "fdbased" || "$bin" == "fdbase" || "$bin" == "fdbase-conformance" ]]; then
         atomic_symlink "${current_link}/bin/${bin}" "${BIN_DIR}/${bin}"

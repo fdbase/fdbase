@@ -304,7 +304,7 @@ FDBase 的 [AGENTS.md](../AGENTS.md) 与 [arch_boundary_test.go](../server/inter
           "full": { "ref": "ghcr.io/fdbase/fdbase:0.5.0", "digest": "sha256:9f86d081...", "platforms": ["linux/amd64", "linux/arm64"] },
           "slim": { "ref": "ghcr.io/fdbase/fdbase:0.5.0-slim", "digest": "sha256:4b227777...", "platforms": ["linux/amd64", "linux/arm64"] }
         },
-        "helm": { "chart_ref": "oci://ghcr.io/realchendahuang/charts/fdbase", "version": "0.5.0", "digest": "sha256:e3b0c442..." },
+        "helm": { "chart_ref": "oci://ghcr.io/fdbase/charts/fdbase", "version": "0.5.0", "digest": "sha256:e3b0c442..." },
         "linux_tarball": {
           "amd64": { "filename": "fdbase_0.5.0_linux_amd64.tar.gz", "size": 42891024, "sha256": "a1b2c3d4..." },
           "arm64": { "filename": "fdbase_0.5.0_linux_arm64.tar.gz", "size": 40123456, "sha256": "f6e5d4c3..." }

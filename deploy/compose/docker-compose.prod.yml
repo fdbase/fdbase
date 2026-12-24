@@ -5,6 +5,7 @@
 #
 # Optional profiles (composable; use --profile ha INSTEAD of --profile standalone):
 #   --profile standalone     Single-node fdbase + fdbase-agent-supervisor
+#   --profile channels       Official 7-channel IM sidecar plugin (github.com/fdbase/plugins)
 #   --profile refinery       Stateless Kreuzberg (MIT) document refinery sidecar
 #   --profile observability  Prometheus scraping fdbased /metrics
 #   --profile ha             2-node stateless fdbase-a + fdbase-b + Caddy sticky-cookie LB
@@ -126,7 +127,7 @@ services:
   # the configured bucket on boot. Override FDBASE_S3_* to use external S3/R2/OSS/COS.
   # ----------------------------------------------------------------------------
   rustfs:
-    image: ${FDBASE_RUSTFS_IMAGE:-rustfs/rustfs:latest}
+    image: ${FDBASE_RUSTFS_IMAGE:-rustfs/rustfs:1.1.0}
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
@@ -216,6 +217,32 @@ services:
       start_period: 10s
 
   # ----------------------------------------------------------------------------
+  # Optional Profile: --profile channels
+  # Official 7-channel IM sidecar plugin (maintained in https://github.com/fdbase/plugins).
+  # ----------------------------------------------------------------------------
+  channel-plugin:
+    image: ${FDBASE_CHANNEL_PLUGIN_IMAGE:-ghcr.io/fdbase/channel-plugin:v0.8.0}
+    profiles: ["channels"]
+    user: "10002:10002"
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    environment:
+      FDBASE_SERVER_URL: ${FDBASE_CHANNEL_SERVER_URL:-http://fdbase:8080}
+      FDBASE_PLUGIN_TOKEN: ${FDBASE_CHANNEL_PLUGIN_TOKEN:-}
+    networks:
+      - fdbase-internal
+      - fdbase-edge
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  # ----------------------------------------------------------------------------
   # Optional Profile: --profile refinery
   # Default: Kreuzberg (MIT, standard HTTP /extract & /health on port 8000).
   # Set FDBASE_REFINERY_URL=http://refinery:8000 and FDBASE_REFINERY_ENGINE=kreuzberg.
@@ -261,6 +288,8 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
+    cap_drop:
+      - ALL
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus

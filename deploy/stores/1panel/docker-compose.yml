@@ -20,7 +20,7 @@ services:
       - fdbase-net
 
   fdbase-rustfs:
-    image: ${FDBASE_RUSTFS_IMAGE:-rustfs/rustfs:latest}
+    image: ${FDBASE_RUSTFS_IMAGE:-rustfs/rustfs:1.1.0}
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true

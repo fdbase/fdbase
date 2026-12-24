@@ -44,8 +44,9 @@ storage:
   backend: "s3"
   rustfs:
     enabled: true
-    image: "rustfs/rustfs:latest"
+    image: "rustfs/rustfs:1.1.0"
     port: 9000
+    resources: {}
     # Existing Kubernetes Secret holding RustFS credentials (recommended for production).
     # When empty, the chart creates a Secret named <fullname>-rustfs-secret using
     # accessKey/secretKey (auto-generating a random 32-char secretKey via randAlphaNum if empty,

@@ -82,12 +82,22 @@ spec:
         {{- include "fdbase.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: rustfs
     spec:
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: rustfs
-          image: {{ .Values.storage.rustfs.image | default "rustfs/rustfs:latest" | quote }}
+          image: {{ .Values.storage.rustfs.image | default "rustfs/rustfs:1.1.0" | quote }}
           imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          {{- with .Values.storage.rustfs.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           ports:
             - name: s3
               containerPort: 9000

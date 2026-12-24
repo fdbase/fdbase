@@ -30,26 +30,35 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout TRUSTED default branch (audit engine + baseline constitution)
-        uses: actions/checkout@v4
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 1
 
-      - name: Setup Node.js 22 & install pi --read-only CLI
-        uses: actions/setup-node@v4
+      - name: Setup Node.js 22 & pinned pi --read-only CLI
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 22
 
-      - name: Cache npm global cache for pi CLI
-        uses: actions/cache@v4
+      - name: Cache pinned pi CLI installation prefix
+        id: pi-cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
-          path: ~/.npm
-          key: pi-cli-npm-${{ runner.os }}-v1
-          restore-keys: |
-            pi-cli-npm-${{ runner.os }}-
+          path: ~/.pi-cli
+          key: pi-cli-${{ runner.os }}-1.10.0-v2
 
-      - name: Install @earendil-works/pi-coding-agent
-        run: npm install -g @earendil-works/pi-coding-agent
+      - name: Install pinned @earendil-works/pi-coding-agent@1.10.0 (on cache miss)
+        if: steps.pi-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "${HOME}/.pi-cli"
+          NPM_CONFIG_PREFIX="${HOME}/.pi-cli" npm install -g --ignore-scripts --no-audit --no-fund "@earendil-works/pi-coding-agent@1.10.0"
+
+      - name: Expose cached pi CLI on PATH
+        run: |
+          set -euo pipefail
+          echo "${HOME}/.pi-cli/bin" >> "${GITHUB_PATH}"
+          "${HOME}/.pi-cli/bin/pi" --version
 
       - name: Fetch PR base and head commits as read-only git objects (never checked out as trusted code)
         env:

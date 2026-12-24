@@ -42,7 +42,7 @@ services:
             zh_cn: PostgreSQL 17 + pgvector 数据库持久化目录
 
   rustfs:
-    image: ${FDBASE_RUSTFS_IMAGE:-rustfs/rustfs:latest}
+    image: ${FDBASE_RUSTFS_IMAGE:-rustfs/rustfs:1.1.0}
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true

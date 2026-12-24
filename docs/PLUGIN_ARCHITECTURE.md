@@ -54,7 +54,7 @@ Cordis / `dsh` 面向单机开发者自举环境，允许插件近乎接管一�
 3. **双 UID 进程隔离与沙箱围栏**：控制面 `fdbased`（UID/GID `10001`）与 Agent 子进程 `fdbase-agent`（UID/GID `10002`）强制隔离，容器保留 `no-new-privileges:true` 与 `cap_drop: [ALL]`；Agent 进程不可读 `.master.key` 且不可逃逸 `allowed_roots`。
 4. **HITL 高风险审批门禁（`approvals` + CLI 退出码 `10`）**：风险分级（`L0`–`L3`）与高风险挂起审批属于微核安全切面；任何插件注册的高风险写操作或外发动作必须经过微核策略裁决，插件无权声明“免审批绕过”。
 5. **不可篡改审计日志与 Token 计量账本**：登录、权限变更、审批决策、Tool 执行与 LLM 网关消耗由微核在拦截层统一记账，插件不可伪造、篡改或删除审计记录。
-6. **文件、网络与端侧安全边界**：VFS 路径穿越与符号链接逃逸防护（`os.Root`）、出站 SSRF 与 `egressDomains` 白名单、桌面端 `SECURE_WEB_PREFERENCES` 与 `desktop/src/security.ts` 协议校验均由底座硬守，不可被插件放松。
+6. **文件、网络与端侧安全边界**：VFS 路径穿越与符号链接逃逸防护（`os.Root`）、出站 SSRF 与 `egressDomains` 白名单、桌面端（独立仓 [`fdbase/desktop`](https://github.com/fdbase/desktop)）`SECURE_WEB_PREFERENCES` 与 `security.ts` 协议校验均由底座硬守，不可被插件放松。
 7. **数据主权与存储隔离**：插件不得跨模块读写他模块私有表（由 Go AST + SQL 表归属静态门禁双守），且卸载/停用时绝不自动销毁业务表数据。
 
 ---
@@ -229,7 +229,7 @@ Cordis / `dsh` 面向单机开发者自举环境，允许插件近乎接管一�
    - 在现有 8 个静态槽位（`storage / source / operator / channel / harness / tool / ui / app`）基础上，补齐 `ext/registry` 缺失的 `Storages()` / `Operators()` / `Harnesses()` 查询入口；
    - 将 **`ResourceResolver`**（按 `fdb://` provider 解析资源元数据、预览与路由提示）、**`SearchProvider`**（联邦检索扇出单元）、**`ToolProvider`**（Agent + MCP 统一工具注册）、**`ApprovalHook`**（自定义审批执行回调）、**`ContextProvider`**（对话上下文组装）与 **`UISlot`** 升格为通过 `Scope` 注册的一等协议契约。
 4. **泛化通用进程外插件总线（Layer 2 已封版）**：
-   - **v0.3.0 基线**：`server/internal/ext/bridge/reverse_ws.go` 与 `plugins/cmd/fdbase-channel-plugin` 早期仅定义了 5 个通道专用 JSON-RPC 2.0 方法（`channel.*`）。
+   - **v0.3.0 基线**：`server/internal/ext/bridge/reverse_ws.go` 与已迁至 [`fdbase/plugins`](https://github.com/fdbase/plugins) 的 `cmd/fdbase-channel-plugin` 早期仅定义了 5 个通道专用 JSON-RPC 2.0 方法（`channel.*`）。
    - **已封版 `ext/wire` v2 契约**：保持 `channel.*` 向后兼容，向上泛化为通用进程外插件 JSON-RPC 2.0 总线（`plugin.register`、`plugin.health`、`tool.invoke`、`resource.resolve`、`search.query`、`event.deliver`），并同时提供三种平权全双工传输：**Reverse WebSocket**（`/api/v1/ext/wire/ws`）、**Unix Domain Socket（UDS）** 与 **全双工 Streamable HTTP**（`/api/v1/ext/wire/stream`，长连接 SSE 下行 + 携带 `X-FDBase-Wire-Session` 的认证 `POST` 上行）；同时以 `server/pkg/extsdk` 作为全栈唯一真源（SSOT）锁定 **12 标准 `ui-manifest` 槽位**与 **14 种 L1 Tone IR 积木类型**（配合 `server/pkg/extsdk/testdata_parity_vectors.json` 与 `web/src/__tests__/seal36-go-ts-parity.test.ts` 的 Go↔TS 共享校验向量确保双端零漂移）。
 
 ---
@@ -265,9 +265,9 @@ Cordis / `dsh` 面向单机开发者自举环境，允许插件近乎接管一�
 
 ### 6.3 全链路端侧对齐（Web / Desktop / Edge / Server）
 
-- **已跑在前头的端侧标杆（v0.3.0 实况）**：
-  - `desktop/`（`@fdbase/desktop` v0.3.0）已收口为 `<3k LOC` 防 RCE 轻量 Electron 安全壳（`main.ts`、`security.ts`、`edge-supervisor.ts`、`oidc-loopback.ts`、`preload-{shell,remote,quick-capture}.ts`），**零内嵌数据库**；其中 `desktop/src/security.ts:134-180` 的 `parseFDBDeepLink` 已经做到仅校验通用 4 段式 `fdb://<space>/<provider>/<kind>/<id>` 而不硬编码业务模块，是全端协议对齐的参考实现。
-  - `edge/`（Rust Workspace v0.3.0，含 `edge-core`、`edge-audio`、`fdbase-edge`、`fdbase-node` 4 个 Crate）已承载本地硬件探测、`HybridCredentialStore`、TLS 固定、Watch Folder、双轨音频与 **4 协议本地 Harness 适配器**（`pi_rpc`、`codex_app_server`、`claude_byok`、`acp_stdio`，见 `edge/crates/edge-core/src/harness/mod.rs`）。
+- **独立仓端侧标杆（[`fdbase/desktop`](https://github.com/fdbase/desktop)，ADR-0005 迁出）**：
+  - Electron 轻桌面端（`@fdbase/desktop`）保持 `<3k LOC` 防 RCE 轻量安全壳（`main.ts`、`security.ts`、`edge-supervisor.ts`、`oidc-loopback.ts`、`preload-{shell,remote,quick-capture}.ts`），**零内嵌数据库**；其中 `parseFDBDeepLink` 仅校验通用 4 段式 `fdb://<space>/<provider>/<kind>/<id>` 而不硬编码业务模块，是全端协议对齐的参考实现。
+  - Rust Edge Workspace（`edge/`，位于 `fdbase/desktop`，含 `edge-core`、`edge-audio`、`fdbase-edge`、`fdbase-node` 4 个 Crate）承载本地硬件探测、`HybridCredentialStore`、TLS 固定、Watch Folder、双轨音频与 **4 协议本地 Harness 适配器**（`pi_rpc`、`codex_app_server`、`claude_byok`、`acp_stdio`）。
 - **端云统一目标**：在 Wave 2 清除 `web/src/lib/navigation.ts` 对业务 provider/kind 的静态硬映射后，Web / Desktop / Edge / Server 四端将实现真正的同协议寻址、同协议能力发现与统一 Harness 执行语义。
 
 ---

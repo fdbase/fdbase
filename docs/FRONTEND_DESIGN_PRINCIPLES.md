@@ -1,6 +1,6 @@
 # FDBase 前端与人机交互宪法（Frontend & HCI Design Principles · v2.0）
 
-> 本文件适用于 `web/`、`desktop/`、品牌站点 `site/` 及 Go 控制面错误出口（`server/internal/api/httpx/`）的全栈交互与呈现层，是面向团队成员与 AI 编程助手的**产品美学与工程化人机交互（HCI）宪法**。
+> 本文件适用于主仓 `web/`、品牌站点 `site/`、Go 控制面错误出口（`server/internal/api/httpx/`）以及独立桌面端仓库 [`fdbase/desktop`](https://github.com/fdbase/desktop) 的全栈交互与呈现层，是面向团队成员与 AI 编程助手的**产品美学与工程化人机交互（HCI）宪法**。
 > 底层设计系统真源为 **Tone UI v1.3**（`web/src/styles/tone-tokens.css`、`tone-theme-override.css`），品牌资产规范见 [brand/BRAND_GUIDELINES.md](../brand/BRAND_GUIDELINES.md)。
 >
 > **核心信条**：在不增加资源、不牺牲任何功能/正确性/稳定性/可维护性的前提下，**第一眼永远说人话；所有工程复杂性由系统吸收，并精准收纳于可按需触达的专业层**。
@@ -62,7 +62,7 @@
      3. **HTTP 状态桶**（401 / 403 / 404 / 408 / 409 / 413 / 429 / 5xx）与 **网络离线/取消**（`Failed to fetch` / `AbortError`）→ 温和人话；
      4. **`diagnostic` 隔离**：原始错误细节、状态码与请求标识仅通过 `ToneL2Disclosure` 在 L2「查看技术详情 / 复制诊断信息」按需展开（含 `ErrorBoundary`）。
    - **i18n 懒加载保护红线**：`web/src/lib/i18n.tsx` 通过动态 `import()` 懒加载 `locales/zh-CN.ts` 与 `locales/en.ts`（独立 chunk）。`human-error.ts` 与语义格式化模块**只保留轻逻辑并返回 `TranslationKey` + 参数（由调用方注入 `t`）**，严禁把双语长文案表静态写死进同步主包 `index-*.js`；同时确保 `i18n.tsx` 的 `BOOT_FALLBACK` 无冷硬工程术语。
-3. **Desktop IPC 错误契约（`desktop/src/`）**：
+3. **Desktop IPC 错误契约（独立仓 [`fdbase/desktop`](https://github.com/fdbase/desktop)）**：
    - 主进程（`main.ts`、`edge-supervisor.ts`、`oidc-loopback.ts`）统一返回结构化 `{ ok: false, errorCode, rawDetail? }`，停止拼装硬编码英文 UI 提示句。
    - 渲染壳（`launcher.js`、`chrome.js`、`quick-capture.js`）经由统一错误翻译器映射 `errorCode` 与 Chromium `net::ERR_*` 为本地化 L0 人话指引，并把 `rawDetail` 收纳进原生 `<details>` 诊断折叠区。
 
@@ -77,7 +77,7 @@
 4. **删除废话元信息与多余按钮**：列表仅 1 项时不显示 `(1)` / `1 台就绪`；整卡可点击的入口优先用整卡交互 + 极简右向箭头（`→`）。
 
 ### 4.2 Tone UI v1.3 工业建筑美学（Anti-AI-Slop）
-1. **单源 Token 覆盖全部壳层**：`web/`、`desktop/src/launcher/{index,chrome,quick-capture}.html` 与 `oidc-loopback.ts` 必须消费同一套 Tone UI v1.3 CSS 变量（`/tone-tokens.css`、`/tone-theme-override.css`）与自托管字体（`Instrument Sans`、`InterVariable`、`MiSans VF`、`IBM Plex Mono`）。严禁硬编码 `#hex` / `rgba()`（`TONE-015`）、严禁 JS 动态拼装 `<style>` 覆盖主题色、严禁字号 `< 12px`（`TONE-009`）、严禁未定义 `--tone-*` 变量（`TONE-017`）。
+1. **单源 Token 覆盖全部壳层**：主仓 `web/` 与独立仓 `fdbase/desktop` 的 `launcher/{index,chrome,quick-capture}.html` / `oidc-loopback.ts` 必须消费同一套 Tone UI v1.3 CSS 变量（`/tone-tokens.css`、`/tone-theme-override.css`）与自托管字体（`Instrument Sans`、`InterVariable`、`MiSans VF`、`IBM Plex Mono`）。严禁硬编码 `#hex` / `rgba()`（`TONE-015`）、严禁 JS 动态拼装 `<style>` 覆盖主题色、严禁字号 `< 12px`（`TONE-009`）、严禁未定义 `--tone-*` 变量（`TONE-017`）。
 2. **纯净画布与克制语义表面（P0-01 / P0-04 / P0-05）**：
    - 严禁卡片套卡片、严禁页面主标题前加带底框的图标前缀、严禁品牌画布压贴悬浮白胶囊（落款使用无框工业激光丝印底栏，状态文案必须本地化人话）。
    - 内联告警与关键提示统一使用中性纸面底色（`--tone-bg-subtle`）配语义细边框（`--tone-danger-border` / `--tone-warning-border`），严禁粉红/浅黄大块柔底与 `border-left: 3px` 粗左彩条。
@@ -91,11 +91,11 @@
 
 ### 5.1 零抖动、零闪烁与体积/代码量红线
 1. **零布局偏移（Zero Layout Shift）**：分段控件/Tab 切换用隐藏粗体占位（sizer）锁宽；表单模式切换锁定容器与底栏高度（`0px` 偏移）。
-2. **零主题闪烁（Zero-FOUC）**：`web/` 与 `desktop/` 所有壳层（含 `chrome.html`、`quick-capture.html`）必须在首帧前同步执行 `theme-init.js` 确定 `data-theme` 与 `.dark`，消除暗色冷启动闪白/闪灰。
+2. **零主题闪烁（Zero-FOUC）**：`web/` 与独立仓 `fdbase/desktop` 所有壳层（含 `chrome.html`、`quick-capture.html`）必须在首帧前同步执行 `theme-init.js` 确定 `data-theme` 与 `.dark`，消除暗色冷启动闪白/闪灰。
 3. **技术栈与规模硬红线**：
-   - `web/`：严禁引入 `@radix-ui`（统一使用 `@base-ui/react`），严禁 `transition-all`，生产主 JS 包（`dist/assets/index-*.js`）gzip 体积必须 **≤ 200 KB**（当前实测基线 **~56 KB gzip**，i18n `zh-CN`/`en` 保持独立懒加载 chunk）。
-   - `desktop/`：**`desktop/src/*.ts`（不含测试）严格 `< 3,000 LOC`**，严禁在桌面端引入重型前端框架或内嵌数据库。
-   - **Desktop 原生 ESM 安全边界**：`desktop/src/main.ts` 已为 `fdb-app://shell` 启用严格同源 `corsEnabled: true`（严禁输出 `Access-Control-Allow-Origin: *`，并由 `security.test.ts` 与 `hci-guardrails.test.ts` 锁死同源约束与 ESM 导入完整性），`desktop/src/launcher/` 已拆解为原生 ESM 模块（零前端打包器、零额外依赖）。
+   - `web/`：严禁引入 `@radix-ui`（统一使用 `@base-ui/react`），严禁 `transition-all`，生产主 JS 包（`dist/assets/index-*.js`）gzip 体积必须 **≤ 200 KB**（当前实测基线 **~60 KB gzip**，i18n `zh-CN`/`en` 保持独立懒加载 chunk）。
+   - `fdbase/desktop`（独立仓）：**桌面主进程非测试代码严格 `< 3,000 LOC`**，严禁在桌面端引入重型前端框架或内嵌数据库。
+   - **Desktop 原生 ESM 安全边界（独立仓）**：`fdb-app://shell` 启用严格同源 `corsEnabled: true`（严禁输出 `Access-Control-Allow-Origin: *`，由 `fdbase/desktop` 内的 `security.test.ts` 与 `hci-guardrails.test.ts` 锁死同源约束与原生 ESM 导入完整性）。
 
 ### 5.2 零运行开销的静态机审守卫（随 `pnpm test` 运行，生产包增量 = 0 B）
 所有原则必须由自动化单测固化，使用**严格词边界 + 命名空间白名单（`*.l2.*` / `*.advanced.*` / `*.dev.*`）+ 棘轮基线（只降不升）**防止误报与回退：
@@ -104,9 +104,9 @@
   - `web/src/__tests__/tone-ui-compliance.test.ts`：零 `@radix-ui`、零 `transition-all`、零 `< 12px` 字号、零外链字体、Tone v1.1+ Token 合规；
   - `web/src/__tests__/i18n-parity.test.ts`：中英词典 100% 键对齐、插值变量对齐、零未解析 `t()`；
   - `web/src/__tests__/hci-guardrails.test.ts`：锁死全仓 UI 出口（`toneToast.*`/`setError`/`<ToneAlert`）`err.message` 直透棘轮 = **`0`**（不误伤 `console.error` 与 L2 `diagnostic`）、覆盖 `human-error.ts`（含 Huma 422 与 Go `MapErrCode`）及 `human-format.ts` 懒加载保护、校验 S0/S1 i18n 命名空间禁词（豁免 `*.l2.*`/`*.advanced.*`）、以及非 L2/非 DevStudio 视图多段机器点号串烧静态守卫（保留 `SourceBboxViewer.tsx` 合法单点作为负样本防误杀）。
-- **Desktop 静态门禁**（`(cd desktop && pnpm run typecheck && pnpm test)`）：
-  - `desktop/src/__tests__/hci-guardrails.test.ts`：拦截 `launcher/*.{html,css,js}` 硬编码 `#hex`、`border-left: 3px`、系统字体回退、静息 `infinite` 动画、`tray.ts` 裸 URL 与英文状态枚举、`chrome.js` 常驻健康绿点胶囊、报错直透与禁词回退；
-  - 配合 `tone.mjs audit desktop/src/launcher` 维持 **`MUST: 0, SHOULD: 0`**。
+- **Desktop 静态门禁**（位于独立仓 [`fdbase/desktop`](https://github.com/fdbase/desktop) CI）：
+  - `hci-guardrails.test.ts`：拦截 `launcher/*.{html,css,js}` 硬编码 `#hex`、`border-left: 3px`、系统字体回退、静息 `infinite` 动画、`tray.ts` 裸 URL 与英文状态枚举、`chrome.js` 常驻健康绿点胶囊、报错直透与禁词回退；
+  - 配合 `tone.mjs audit` 维持 **`MUST: 0, SHOULD: 0`**。
 
 ---
 
@@ -123,11 +123,11 @@
 
 ## 7. 交付前 UI 自检清单
 
-每次修改或新增 `web/`、`desktop/`、`site/` 或错误出口前，必须逐项确认：
+每次修改或新增 `web/`、`site/` 或错误出口前（桌面端在独立仓 [`fdbase/desktop`](https://github.com/fdbase/desktop) 同步执行），必须逐项确认：
 
 - [ ] **L0/L1/L2 分层**：首屏是否 0 黑话、0 `localhost`/端口/协议头/毫秒延迟/原始枚举/`slug`？非纯开发者表单 L0 字段是否 ≤ 4 项？高级参数是否 100% 完整保留在 L2 折叠区？
 - [ ] **错误边界**：是否全部走 `presentError` / `humanizeError`？是否支持 Huma 422 字段级人话纠错？原始技术报错是否仅在 L2 折叠诊断区可见？
 - [ ] **减法与单信号**：是否消除多段 `·` 串烧、重复状态圆点、常驻健康自夸条与单条废话计数？
 - [ ] **Tone UI & 零闪烁**：是否 100% 使用 `--tone-*` Token、字号 ≥ `12px`、无卡片嵌套/粉红柔底/粗左彩条/标题框图标？暗色模式冷启动是否零闪灰？Tab 切换是否 `0px` 偏移？
-- [ ] **动效与红线**：静息态是否完全安静（无 `infinite` 呼吸）？是否满足 `prefers-reduced-motion`？是否严守 `web ≤ 200 KB gzip`、i18n 懒加载不退化与 `desktop/src/*.ts < 3,000 LOC`？
-- [ ] **门禁全绿**：`pnpm --dir web test && pnpm --dir web build`、`(cd desktop && pnpm run typecheck && pnpm test)` 及 `tone.mjs audit` 是否全部通过？
+- [ ] **动效与红线**：静息态是否完全安静（无 `infinite` 呼吸）？是否满足 `prefers-reduced-motion`？是否严守 `web ≤ 200 KB gzip` 与 i18n 懒加载不退化？
+- [ ] **门禁全绿**：`pnpm --dir web test && pnpm --dir web build` 及 `tone.mjs audit` 是否全部通过？
