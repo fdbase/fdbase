@@ -95,9 +95,9 @@ type UpdateCalendarBodyInput struct {
 	Body struct {
 		Name        *string `json:"name,omitempty"`
 		Description *string `json:"description,omitempty"`
-		ColorToken  *string `json:"color_token,omitempty"`
+		ColorToken  *string `json:"color_token,omitempty" enum:"accent,info,success,warning,danger,neutral"`
 		Timezone    *string `json:"timezone,omitempty"`
-		Visibility  *string `json:"visibility,omitempty"`
+		Visibility  *string `json:"visibility,omitempty" enum:"private,shared,public"`
 	}
 }
 
@@ -249,7 +249,13 @@ func (h *Handler) checkCalendarAccess(ctx context.Context, cal *modcal.Calendar,
 	if h.Auth != nil && cal.OrgID != "" && cal.OrgID != httpx.CurrentOrgID(ctx) {
 		return httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "calendar not found")
 	}
-	return httpx.CheckSpacePermission(ctx, h.Auth, cal.SpaceID, perm)
+	if err := httpx.CheckSpacePermission(ctx, h.Auth, cal.SpaceID, perm); err != nil {
+		return err
+	}
+	if h.Auth != nil && !modcal.CanAccessPrivateCalendar(cal, httpx.CurrentUserID(ctx), httpx.IsAdminOrOwner(ctx, h.Auth)) {
+		return httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", "private calendar is accessible only to its owner")
+	}
+	return nil
 }
 
 func (h *Handler) checkEventAccess(ctx context.Context, ev *modcal.CalendarEvent, perm string) error {
@@ -259,7 +265,19 @@ func (h *Handler) checkEventAccess(ctx context.Context, ev *modcal.CalendarEvent
 	if h.Auth != nil && ev.OrgID != "" && ev.OrgID != httpx.CurrentOrgID(ctx) {
 		return httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "event not found")
 	}
-	return httpx.CheckSpacePermission(ctx, h.Auth, ev.SpaceID, perm)
+	if err := httpx.CheckSpacePermission(ctx, h.Auth, ev.SpaceID, perm); err != nil {
+		return err
+	}
+	if h.Auth != nil && h.Calendar != nil {
+		cal, err := h.Calendar.GetCalendar(ctx, ev.CalendarID)
+		if err != nil {
+			return httpx.MapErr(err)
+		}
+		if !modcal.CanAccessPrivateCalendar(cal, httpx.CurrentUserID(ctx), httpx.IsAdminOrOwner(ctx, h.Auth)) {
+			return httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", "private calendar event is accessible only to its owner")
+		}
+	}
+	return nil
 }
 
 func (h *Handler) resolveAuthorizedSpaces(ctx context.Context, spaceID, spaceSlug string) ([]string, error) {
@@ -299,8 +317,13 @@ func (h *Handler) authorizeCalendarIDs(ctx context.Context, requested []string) 
 			return nil, httpx.MapErr(err)
 		}
 		out := make([]string, 0, len(cals))
-		for _, c := range cals {
-			out = append(out, c.ID)
+		viewerID := httpx.CurrentUserID(ctx)
+		isAdmin := httpx.IsAdminOrOwner(ctx, h.Auth)
+		for i := range cals {
+			if h.Auth != nil && !modcal.CanAccessPrivateCalendar(&cals[i], viewerID, isAdmin) {
+				continue
+			}
+			out = append(out, cals[i].ID)
 		}
 		return out, nil
 	}
@@ -346,7 +369,16 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			return nil, httpx.MapErr(err)
 		}
 		if items != nil {
-			out.Body.Items = items
+			viewerID := httpx.CurrentUserID(ctx)
+			isAdmin := httpx.IsAdminOrOwner(ctx, h.Auth)
+			visible := make([]modcal.Calendar, 0, len(items))
+			for i := range items {
+				if h.Auth != nil && !modcal.CanAccessPrivateCalendar(&items[i], viewerID, isAdmin) {
+					continue
+				}
+				visible = append(visible, items[i])
+			}
+			out.Body.Items = visible
 		}
 		return out, nil
 	})
@@ -549,6 +581,9 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			Timezone:         tzName,
 			Query:            in.Query,
 			IncludeCancelled: in.IncludeCancelled,
+			FilterPrivate:    h.Auth != nil,
+			ViewerUserID:     httpx.CurrentUserID(ctx),
+			ViewerIsAdmin:    httpx.IsAdminOrOwner(ctx, h.Auth),
 		})
 		if err != nil {
 			return nil, httpx.MapErr(err)
@@ -818,7 +853,11 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if err := h.checkCalendarAccess(ctx, cal, auth.PermWrite); err != nil {
 			return nil, err
 		}
-		res, err := h.Calendar.ImportICS(ctx, cal.ID, in.Body.ICSContent, in.Body.TrustLevel, httpx.CurrentUserID(ctx))
+		trustLevel := modcal.TrustUntrustedExternal
+		if in.Body.TrustLevel == modcal.TrustInternal && httpx.IsAdminOrOwner(ctx, h.Auth) {
+			trustLevel = modcal.TrustInternal
+		}
+		res, err := h.Calendar.ImportICS(ctx, cal.ID, in.Body.ICSContent, trustLevel, httpx.CurrentUserID(ctx))
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -848,7 +887,7 @@ func (h *Handler) handleExportICS(w http.ResponseWriter, r *http.Request) {
 	if rawStart := strings.TrimSpace(r.URL.Query().Get("start")); rawStart != "" {
 		t, err := modcal.ParseWindowBound(rawStart, loc, false)
 		if err != nil {
-			httpx.WriteJSONStatusError(w, http.StatusBadRequest, err.Error())
+			httpx.WriteHumaOrPlainErr(w, httpx.MapErr(err))
 			return
 		}
 		startPtr = &t
@@ -856,7 +895,7 @@ func (h *Handler) handleExportICS(w http.ResponseWriter, r *http.Request) {
 	if rawEnd := strings.TrimSpace(r.URL.Query().Get("end")); rawEnd != "" {
 		t, err := modcal.ParseWindowBound(rawEnd, loc, true)
 		if err != nil {
-			httpx.WriteJSONStatusError(w, http.StatusBadRequest, err.Error())
+			httpx.WriteHumaOrPlainErr(w, httpx.MapErr(err))
 			return
 		}
 		endPtr = &t

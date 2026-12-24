@@ -234,3 +234,95 @@ func TestCalendarAPI_ZeroAccessibleSpacesCannotBypassACLWithCalendarIDs(t *testi
 		t.Fatalf("ACL BYPASS: outsider leaked unauthorized calendar event: %s", rec.Body.String())
 	}
 }
+
+func TestCalendarAPI_PrivateCalendarOwnerOnlyIsolation(t *testing.T) {
+	k, router, svc := setupCalendarAPITest(t, true)
+	ctx := context.Background()
+
+	sp := k.CreateSpace(t, "shared-team", "Shared Team")
+	alice := k.CreateUser(t, "alice", "alice@example.com", "StrongPass123!", auth.RoleMember)
+	bob := k.CreateUser(t, "bob", "bob@example.com", "StrongPass123!", auth.RoleMember)
+	k.GrantSpaceAccess(t, sp.Slug, alice.User.ID, auth.PermWrite)
+	k.GrantSpaceAccess(t, sp.Slug, bob.User.ID, auth.PermWrite)
+
+	aliceCal, err := svc.CreateCalendar(ctx, modcal.CreateCalendarInput{
+		OrgID:      k.Org.ID,
+		SpaceID:    sp.ID,
+		OwnerID:    alice.User.ID,
+		Name:       "Alice Private Diary",
+		Timezone:   "UTC",
+		Visibility: modcal.VisibilityPrivate,
+	})
+	if err != nil {
+		t.Fatalf("CreateCalendar: %v", err)
+	}
+	aliceEv, err := svc.CreateEvent(ctx, modcal.CreateEventInput{
+		OrgID:      k.Org.ID,
+		SpaceID:    sp.ID,
+		CalendarID: aliceCal.ID,
+		Title:      "Alice Doctor Appointment",
+		Start:      "2026-06-02T09:00:00Z",
+		End:        "2026-06-02T10:00:00Z",
+		CreatedBy:  alice.User.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateEvent: %v", err)
+	}
+
+	doAs := func(actor testkernel.TestActor, method, path string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		var buf bytes.Buffer
+		if body != nil {
+			_ = json.NewEncoder(&buf).Encode(body)
+		}
+		req := httptest.NewRequest(method, path, &buf)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		principal := auth.Principal{Org: k.Org, User: actor.User, AuthMethod: auth.AuthMethodCookie}
+		req = req.WithContext(auth.WithPrincipal(req.Context(), principal))
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Bob (same space, PermWrite) must NOT see Alice's private calendar or events in listings.
+	bobCals := doAs(bob, http.MethodGet, "/api/v1/calendar/calendars?space_slug="+sp.Slug, nil)
+	if bobCals.Code != http.StatusOK || strings.Contains(bobCals.Body.String(), aliceCal.ID) {
+		t.Fatalf("PRIVACY LEAK: Bob saw Alice's private calendar in GET /calendars: code=%d body=%s", bobCals.Code, bobCals.Body.String())
+	}
+	bobEvs := doAs(bob, http.MethodGet, "/api/v1/calendar/events?start=2026-06-01T00:00:00Z&end=2026-06-05T00:00:00Z&space_slug="+sp.Slug, nil)
+	if bobEvs.Code != http.StatusOK || strings.Contains(bobEvs.Body.String(), "Alice Doctor Appointment") {
+		t.Fatalf("PRIVACY LEAK: Bob saw Alice's private event in GET /events: code=%d body=%s", bobEvs.Code, bobEvs.Body.String())
+	}
+
+	// Bob gets 403 FORBIDDEN on direct calendar/event/freebusy/find-slots/import/export endpoints targeting Alice's private calendar.
+	forbiddenCalls := []struct {
+		method string
+		path   string
+		body   any
+	}{
+		{http.MethodGet, "/api/v1/calendar/calendars/" + aliceCal.ID, nil},
+		{http.MethodPatch, "/api/v1/calendar/calendars/" + aliceCal.ID, map[string]any{"name": "Hijacked"}},
+		{http.MethodDelete, "/api/v1/calendar/calendars/" + aliceCal.ID, nil},
+		{http.MethodGet, "/api/v1/calendar/events/" + aliceEv.ID, nil},
+		{http.MethodPatch, "/api/v1/calendar/events/" + aliceEv.ID, map[string]any{"title": "Hijacked"}},
+		{http.MethodDelete, "/api/v1/calendar/events/" + aliceEv.ID, nil},
+		{http.MethodPost, "/api/v1/calendar/freebusy", map[string]any{"calendar_ids": []string{aliceCal.ID}, "start": "2026-06-02T00:00:00Z", "end": "2026-06-03T00:00:00Z"}},
+		{http.MethodPost, "/api/v1/calendar/find-slots", map[string]any{"calendar_ids": []string{aliceCal.ID}, "start": "2026-06-02T00:00:00Z", "end": "2026-06-03T00:00:00Z", "duration_minutes": 30}},
+		{http.MethodPost, "/api/v1/calendar/calendars/" + aliceCal.ID + "/import-ics", map[string]any{"ics_content": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n"}},
+		{http.MethodGet, "/api/v1/calendar/calendars/" + aliceCal.ID + "/export.ics", nil},
+	}
+	for _, tc := range forbiddenCalls {
+		rec := doAs(bob, tc.method, tc.path, tc.body)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("%s %s as Bob = %d, want 403 FORBIDDEN (body=%s)", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Alice (owner) CAN read her own private calendar and event.
+	aliceGet := doAs(alice, http.MethodGet, "/api/v1/calendar/events/"+aliceEv.ID, nil)
+	if aliceGet.Code != http.StatusOK || !strings.Contains(aliceGet.Body.String(), "Alice Doctor Appointment") {
+		t.Fatalf("expected Alice to access her own private event, got %d: %s", aliceGet.Code, aliceGet.Body.String())
+	}
+}

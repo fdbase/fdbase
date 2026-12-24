@@ -357,6 +357,26 @@ type ListEventsFilter struct {
 	Timezone         string
 	Query            string
 	IncludeCancelled bool
+	// Private-calendar visibility enforcement (when FilterPrivate is true, private calendars
+	// owned by another user are excluded unless ViewerIsAdmin is true).
+	FilterPrivate bool
+	ViewerUserID  string
+	ViewerIsAdmin bool
+}
+
+// CanAccessPrivateCalendar enforces owner-only visibility for `private` calendars.
+// Returns true for non-private calendars, admins/owners, unowned local calendars, or the calendar owner.
+func CanAccessPrivateCalendar(cal *Calendar, viewerUserID string, viewerIsAdmin bool) bool {
+	if cal == nil {
+		return false
+	}
+	if cal.Visibility != VisibilityPrivate || viewerIsAdmin {
+		return true
+	}
+	if strings.TrimSpace(cal.OwnerID) == "" {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(cal.OwnerID), strings.TrimSpace(viewerUserID))
 }
 
 // FreeBusyInput queries opaque busy intervals across calendars.

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/realchendahuang/fdbase/server/internal/compose/toolproviders"
 	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
@@ -25,6 +26,7 @@ func TestCalendarToolProvider_L0L1L2L3RiskAndHITL_PG17(t *testing.T) {
 	privCal, err := svc.CreateCalendar(ctx, calendar.CreateCalendarInput{
 		OrgID:      k.Org.ID,
 		SpaceID:    sp.ID,
+		OwnerID:    k.Owner.User.ID,
 		Name:       "My Private Calendar",
 		Timezone:   "Asia/Shanghai",
 		Visibility: calendar.VisibilityPrivate,
@@ -142,7 +144,7 @@ func TestCalendarToolProvider_L0L1L2L3RiskAndHITL_PG17(t *testing.T) {
 		"timezone": "Asia/Shanghai",
 	})
 	dataStr := string(listRes.Data)
-	for _, want := range []string{`"weekday":"Monday"`, `"timezone":"Asia/Shanghai"`, `"trust_level":"untrusted_external"`, `"untrusted_fields"`} {
+	for _, want := range []string{`"weekday":"Monday"`, `"timezone":"Asia/Shanghai"`, `"trust_level":"untrusted_external"`, `"untrusted_fields"`, `"ical_extra"`} {
 		if !strings.Contains(dataStr, want) {
 			t.Errorf("calendar_list_events missing %s in data: %s", want, dataStr)
 		}
@@ -238,4 +240,72 @@ func TestCalendarToolProvider_L0L1L2L3RiskAndHITL_PG17(t *testing.T) {
 	if err != nil || !crossOrgRes.IsError {
 		t.Fatalf("expected cross-org rejection on calendar_get_event, got %+v err=%v", crossOrgRes, err)
 	}
+
+	// 11. Regression: Non-owner member MUST NOT auto-write (L1) or read another user's private calendar.
+	otherUser := k.CreateUser(t, "other-agent-user", "other@example.com", "StrongPass123!", "member")
+	execAsOther := func(tool string, args map[string]any) conversations.ToolResult {
+		t.Helper()
+		raw, _ := json.Marshal(args)
+		res, err := tp.Execute(ctx, conversations.ToolInvocation{
+			OrgID:     k.Org.ID,
+			SpaceID:   sp.ID,
+			SpaceSlug: sp.Slug,
+			RunID:     "22222222-2222-2222-2222-222222222222",
+			UserID:    otherUser.User.ID,
+			UserRole:  "member",
+			ToolName:  tool,
+			Arguments: raw,
+		})
+		if err != nil {
+			t.Fatalf("Execute(%s) as otherUser error: %v", tool, err)
+		}
+		return res
+	}
+
+	otherList := execAsOther("calendar_list_calendars", map[string]any{})
+	if strings.Contains(string(otherList.Data), privCal.ID) {
+		t.Fatalf("non-owner member saw owner's private calendar in calendar_list_calendars: %s", string(otherList.Data))
+	}
+	otherGet := execAsOther("calendar_get_event", map[string]any{"event_id": privEventID})
+	if !otherGet.IsError {
+		t.Fatalf("expected error when non-owner reads private calendar event, got %+v", otherGet)
+	}
+	otherCreate := execAsOther("calendar_create_event", map[string]any{
+		"calendar_id": privCal.ID,
+		"title":       "Unauthorized Private Injection",
+		"start":       "2026-05-06T10:00:00+08:00",
+		"end":         "2026-05-06T11:00:00+08:00",
+		"start_tz":    "Asia/Shanghai",
+	})
+	if otherCreate.IsError || !strings.Contains(string(otherCreate.Data), `"requires_approval":true`) {
+		t.Fatalf("expected L2 HITL approval (requires_approval=true) on non-owner write to private calendar, got %+v", otherCreate)
+	}
+	// Verify zero events were actually created by otherCreate.
+	checkOccs, err := svc.ListEvents(ctx, calendar.ListEventsFilter{
+		OrgID:       k.Org.ID,
+		CalendarIDs: []string{privCal.ID},
+		Start:       calendar.ResolveWallClockInLocation(mustParseWall("2026-05-06T00:00:00"), nil),
+		End:         calendar.ResolveWallClockInLocation(mustParseWall("2026-05-07T00:00:00"), nil),
+	})
+	if err != nil || len(checkOccs) != 0 {
+		t.Fatalf("expected 0 events written by non-owner HITL-blocked create, got %d err=%v", len(checkOccs), err)
+	}
+	otherUpdate := execAsOther("calendar_update_event", map[string]any{
+		"event_id": privEventID,
+		"title":    "Hijacked Title",
+	})
+	if otherUpdate.IsError || !strings.Contains(string(otherUpdate.Data), `"requires_approval":true`) {
+		t.Fatalf("expected L2 HITL approval on non-owner update to private calendar, got %+v", otherUpdate)
+	}
+	otherDelete := execAsOther("calendar_delete_event", map[string]any{
+		"event_id": privEventID,
+	})
+	if otherDelete.IsError || !strings.Contains(string(otherDelete.Data), `"requires_approval":true`) {
+		t.Fatalf("expected L2 HITL approval on non-owner delete on private calendar, got %+v", otherDelete)
+	}
+}
+
+func mustParseWall(s string) time.Time {
+	t, _ := time.Parse("2006-01-02T15:04:05", s)
+	return t
 }

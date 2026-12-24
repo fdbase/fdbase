@@ -220,6 +220,20 @@ func finalizeParsedICSEvent(ev *ParsedICSEvent, durStr, defaultTZ string, untrus
 		if ev.Title != strings.TrimSpace(origTitle) || ev.Description != strings.TrimSpace(origDesc) || ev.Location != strings.TrimSpace(origLoc) {
 			*warnings = append(*warnings, fmt.Sprintf("sanitized hidden HTML or invisible characters in event %q", ev.UID))
 		}
+		if len(ev.ICalExtra) > 0 {
+			extraSanitized := false
+			for k, rawVal := range ev.ICalExtra {
+				sVal := fmt.Sprint(rawVal)
+				cleanVal := SanitizeUntrustedText(sVal)
+				if cleanVal != strings.TrimSpace(sVal) {
+					extraSanitized = true
+				}
+				ev.ICalExtra[k] = cleanVal
+			}
+			if extraSanitized {
+				*warnings = append(*warnings, fmt.Sprintf("sanitized hidden HTML or invisible characters in X-* properties of event %q", ev.UID))
+			}
+		}
 	}
 	if ev.ConferenceURL != "" {
 		if safeConf, err := ValidateConferenceURL(ev.ConferenceURL); err == nil {
@@ -390,8 +404,11 @@ func parseICSAttendee(val string, params map[string]string, untrusted bool) Atte
 	}
 	name := params["CN"]
 	if untrusted {
+		email = SanitizeUntrustedText(email)
 		name = SanitizeUntrustedText(name)
 	}
+	email = sanitizeICSSingleLine(email)
+	name = sanitizeICSSingleLine(name)
 	status := strings.ToLower(strings.TrimSpace(params["PARTSTAT"]))
 	switch status {
 	case "needs-action", "accepted", "declined", "tentative":
@@ -519,6 +536,14 @@ func sanitizeICSSingleLine(s string) string {
 
 // SerializeICS renders a calendar and its events into RFC 5545 / RFC 7986 compliant iCalendar text.
 func SerializeICS(cal Calendar, events []CalendarEvent) string {
+	return SerializeICSAt(cal, events, time.Now().UTC())
+}
+
+// SerializeICSAt renders a calendar and its events with an explicit DTSTAMP clock.
+func SerializeICSAt(cal Calendar, events []CalendarEvent, now time.Time) string {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
 	var lines []string
 	lines = append(lines,
 		"BEGIN:VCALENDAR",
@@ -531,7 +556,7 @@ func SerializeICS(cal Calendar, events []CalendarEvent) string {
 		lines = append(lines, "X-WR-TIMEZONE:"+tz)
 	}
 
-	nowStamp := time.Now().UTC().Format("20060102T150405Z")
+	nowStamp := now.UTC().Format("20060102T150405Z")
 	for _, ev := range events {
 		lines = append(lines, "BEGIN:VEVENT")
 		uid := sanitizeICSSingleLine(ev.ICalUID)

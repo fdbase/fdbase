@@ -74,4 +74,38 @@ func TestCalendarResolverAndSearchProvider_PG17(t *testing.T) {
 	if err != nil || len(resp.Hits) != 1 || resp.Hits[0].Title != ev.Title {
 		t.Fatalf("CalendarSearchProvider unexpected result: %+v err=%v", resp, err)
 	}
+
+	// 3. Private calendar isolation in SearchProvider & Resolver for non-owner member
+	privCal, err := svc.CreateCalendar(ctx, calendar.CreateCalendarInput{
+		OrgID:      k.Org.ID,
+		SpaceID:    sp.ID,
+		OwnerID:    k.Owner.User.ID,
+		Name:       "Owner Private",
+		Timezone:   "UTC",
+		Visibility: calendar.VisibilityPrivate,
+	})
+	if err != nil {
+		t.Fatalf("CreateCalendar private: %v", err)
+	}
+	privEv, err := svc.CreateEvent(ctx, calendar.CreateEventInput{
+		OrgID:      k.Org.ID,
+		SpaceID:    sp.ID,
+		CalendarID: privCal.ID,
+		Title:      "Secret Salary Review",
+		Start:      "2026-06-11T10:00:00Z",
+		End:        "2026-06-11T11:00:00Z",
+	})
+	if err != nil {
+		t.Fatalf("CreateEvent private: %v", err)
+	}
+	otherMember := extsdk.Principal{OrgID: k.Org.ID, UserID: "00000000-0000-0000-0000-000000000099", Role: extsdk.RoleMember}
+	privSearchResp, err := spSearch.Search(scCtx, otherMember, extsdk.SearchQuery{Query: "Salary", Limit: 10})
+	if err != nil || len(privSearchResp.Hits) != 0 {
+		t.Fatalf("expected 0 hits for non-owner searching private event, got %+v err=%v", privSearchResp, err)
+	}
+	privParsed, _ := extsdk.ParseURI(calendar.BuildEventURI(sp.Slug, privEv.ID))
+	privResolved, err := resolver.ResolveResource(ctx, otherMember, privParsed)
+	if err != nil || privResolved != nil {
+		t.Fatalf("expected nil resolve for non-owner resolving private event, got %+v err=%v", privResolved, err)
+	}
 }

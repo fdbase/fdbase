@@ -1526,6 +1526,15 @@ func (s *Service) ListEvents(ctx context.Context, filter ListEventsFilter) ([]Ev
 		likePattern = "%" + queryText + "%"
 	}
 
+	var viewerPtr *string
+	if filter.FilterPrivate && !filter.ViewerIsAdmin {
+		if _, uErr := uuid.Parse(strings.TrimSpace(filter.ViewerUserID)); uErr == nil {
+			v := strings.TrimSpace(filter.ViewerUserID)
+			viewerPtr = &v
+		}
+	}
+	enforcePrivate := filter.FilterPrivate && !filter.ViewerIsAdmin
+
 	rows, err := s.pool.Query(ctx, `
 		SELECT
 			o.id::text, o.event_id::text, o.master_event_id::text,
@@ -1551,12 +1560,14 @@ func (s *Service) ListEvents(ctx context.Context, filter ListEventsFilter) ([]Ev
 		  AND ($5::uuid[] IS NULL OR o.calendar_id = ANY($5::uuid[]))
 		  AND ($6::boolean OR o.status <> 'cancelled')
 		  AND ($7 = '' OR e.title ILIKE $7 OR e.description ILIKE $7 OR e.location ILIKE $7)
+		  AND (NOT $8::boolean OR c.visibility <> 'private' OR c.owner_id IS NULL OR ($9::uuid IS NOT NULL AND c.owner_id = $9::uuid))
 		ORDER BY o.start_utc ASC, o.id ASC
 		LIMIT 2000
 	`,
 		filter.OrgID, filter.End.UTC(), filter.Start.UTC(),
 		nullableUUIDSlice(filter.SpaceIDs), nullableUUIDSlice(filter.CalendarIDs),
 		filter.IncludeCancelled, likePattern,
+		enforcePrivate, viewerPtr,
 	)
 	if err != nil {
 		return nil, err
@@ -1632,6 +1643,15 @@ func (s *Service) appendBeyondHorizonOccurrences(
 	seenKey map[string]bool,
 	out *[]EventOccurrence,
 ) error {
+	var viewerPtr *string
+	if filter.FilterPrivate && !filter.ViewerIsAdmin {
+		if _, uErr := uuid.Parse(strings.TrimSpace(filter.ViewerUserID)); uErr == nil {
+			v := strings.TrimSpace(filter.ViewerUserID)
+			viewerPtr = &v
+		}
+	}
+	enforcePrivate := filter.FilterPrivate && !filter.ViewerIsAdmin
+
 	rows, err := s.pool.Query(ctx, `
 		SELECT e.id::text, c.name, c.color_token
 		FROM calendar_events e
@@ -1644,7 +1664,8 @@ func (s *Service) appendBeyondHorizonOccurrences(
 		  AND ($3::uuid[] IS NULL OR e.space_id = ANY($3::uuid[]))
 		  AND ($4::uuid[] IS NULL OR e.calendar_id = ANY($4::uuid[]))
 		  AND ($5 = '' OR e.title ILIKE $5 OR e.description ILIKE $5 OR e.location ILIKE $5)
-	`, filter.OrgID, filter.End.UTC(), nullableUUIDSlice(filter.SpaceIDs), nullableUUIDSlice(filter.CalendarIDs), likePattern)
+		  AND (NOT $6::boolean OR c.visibility <> 'private' OR c.owner_id IS NULL OR ($7::uuid IS NOT NULL AND c.owner_id = $7::uuid))
+	`, filter.OrgID, filter.End.UTC(), nullableUUIDSlice(filter.SpaceIDs), nullableUUIDSlice(filter.CalendarIDs), likePattern, enforcePrivate, viewerPtr)
 	if err != nil {
 		return err
 	}
@@ -2077,7 +2098,7 @@ func (s *Service) ExportICS(ctx context.Context, calendarID string, start, end *
 			events = append(events, *ev)
 		}
 	}
-	return SerializeICS(*cal, events), cal, nil
+	return SerializeICSAt(*cal, events, s.now()), cal, nil
 }
 
 // --- Upcoming Reminder Scanner ---
@@ -2108,12 +2129,12 @@ func (s *Service) ScanUpcomingReminders(ctx context.Context, now time.Time, limi
 		JOIN calendar_events e ON e.id = o.event_id AND e.deleted_at IS NULL
 		LEFT JOIN spaces sp ON sp.id = o.space_id
 		WHERE o.status <> 'cancelled'
-		  AND o.start_utc > $1
+		  AND o.start_utc >= $1
 		  AND o.start_utc <= $2
 		  AND array_length(e.reminder_minutes, 1) > 0
 		ORDER BY o.start_utc ASC
 		LIMIT $3
-	`, now, now.Add(24*time.Hour), limit)
+	`, now.Add(-time.Minute), now.Add(31*24*time.Hour), limit)
 	if err != nil {
 		return 0, err
 	}
@@ -2194,7 +2215,8 @@ func (s *Service) ScanUpcomingReminders(ctx context.Context, now time.Time, limi
 // --- Search & Domain Events ---
 
 // SearchEventsCompact performs FTS + ILIKE search across active events in authorized spaces.
-func (s *Service) SearchEventsCompact(ctx context.Context, spaceIDs []string, query string, limit int) ([]CompactEventHit, error) {
+// Private calendars are excluded unless viewerUserID matches the owner or viewerIsAdmin is true.
+func (s *Service) SearchEventsCompact(ctx context.Context, spaceIDs []string, query string, limit int, opts ...SearchVisibilityOption) ([]CompactEventHit, error) {
 	if err := s.requirePool(); err != nil {
 		return nil, err
 	}
@@ -2205,6 +2227,20 @@ func (s *Service) SearchEventsCompact(ctx context.Context, spaceIDs []string, qu
 	if limit <= 0 || limit > 50 {
 		limit = 12
 	}
+	var visCfg searchVisConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&visCfg)
+		}
+	}
+	enforcePrivate := visCfg.filterPrivate && !visCfg.isAdmin
+	var viewerPtr *string
+	if enforcePrivate {
+		if _, uErr := uuid.Parse(strings.TrimSpace(visCfg.viewerUserID)); uErr == nil {
+			v := strings.TrimSpace(visCfg.viewerUserID)
+			viewerPtr = &v
+		}
+	}
 	likePattern := "%" + q + "%"
 	rows, err := s.pool.Query(ctx, `
 		SELECT
@@ -2212,10 +2248,12 @@ func (s *Service) SearchEventsCompact(ctx context.Context, spaceIDs []string, qu
 			e.title, e.description, e.location, e.start_utc, e.end_utc, e.start_tz,
 			e.trust_level, e.updated_at
 		FROM calendar_events e
+		JOIN calendars c ON c.id = e.calendar_id AND c.deleted_at IS NULL
 		LEFT JOIN spaces sp ON sp.id = e.space_id
 		WHERE e.space_id = ANY($1::uuid[])
 		  AND e.deleted_at IS NULL
 		  AND e.status <> 'cancelled'
+		  AND (NOT $5::boolean OR c.visibility <> 'private' OR c.owner_id IS NULL OR ($6::uuid IS NOT NULL AND c.owner_id = $6::uuid))
 		  AND (
 			to_tsvector('simple', coalesce(e.title,'') || ' ' || coalesce(e.description,'') || ' ' || coalesce(e.location,'')) @@ plainto_tsquery('simple', $2)
 			OR e.title ILIKE $3
@@ -2224,7 +2262,7 @@ func (s *Service) SearchEventsCompact(ctx context.Context, spaceIDs []string, qu
 		  )
 		ORDER BY e.start_utc DESC
 		LIMIT $4
-	`, spaceIDs, q, likePattern, limit)
+	`, spaceIDs, q, likePattern, limit, enforcePrivate, viewerPtr)
 	if err != nil {
 		return nil, err
 	}
@@ -2278,6 +2316,24 @@ func (s *Service) emitEvent(ctx context.Context, eventType, orgID, spaceID, subj
 		SubjectURI:  subjectURI,
 		Data:        raw,
 	})
+}
+
+type searchVisConfig struct {
+	filterPrivate bool
+	viewerUserID  string
+	isAdmin       bool
+}
+
+// SearchVisibilityOption configures private-calendar filtering on SearchEventsCompact.
+type SearchVisibilityOption func(*searchVisConfig)
+
+// WithSearchViewer enforces owner-only visibility for private calendars during search.
+func WithSearchViewer(userID string, isAdmin bool) SearchVisibilityOption {
+	return func(c *searchVisConfig) {
+		c.filterPrivate = true
+		c.viewerUserID = userID
+		c.isAdmin = isAdmin
+	}
 }
 
 func nullableUUIDSlice(in []string) []string {

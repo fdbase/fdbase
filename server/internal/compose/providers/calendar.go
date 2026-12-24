@@ -17,7 +17,7 @@ type CalendarSearchProvider struct {
 
 func (p *CalendarSearchProvider) SearchProviderName() string { return "calendar" }
 
-func (p *CalendarSearchProvider) Search(ctx context.Context, _ extsdk.Principal, q extsdk.SearchQuery) (*extsdk.SearchResponse, error) {
+func (p *CalendarSearchProvider) Search(ctx context.Context, principal extsdk.Principal, q extsdk.SearchQuery) (*extsdk.SearchResponse, error) {
 	if p == nil || p.Calendar == nil {
 		return &extsdk.SearchResponse{}, nil
 	}
@@ -32,7 +32,12 @@ func (p *CalendarSearchProvider) Search(ctx context.Context, _ extsdk.Principal,
 	if limit <= 0 {
 		limit = 12
 	}
-	compactHits, err := p.Calendar.SearchEventsCompact(ctx, sc.AllowedSpaceIDs, q.Query, limit)
+	var visOpts []calendar.SearchVisibilityOption
+	if principal.UserID != "" || principal.Role != "" {
+		isAdmin := principal.HasMinRole(extsdk.RoleAdmin)
+		visOpts = append(visOpts, calendar.WithSearchViewer(principal.UserID, isAdmin))
+	}
+	compactHits, err := p.Calendar.SearchEventsCompact(ctx, sc.AllowedSpaceIDs, q.Query, limit, visOpts...)
 	if err != nil {
 		return &extsdk.SearchResponse{}, err
 	}
@@ -77,7 +82,7 @@ func (r *CalendarResolver) CanResolve(uri extsdk.ResourceURI) bool {
 	return uri.Kind == calendar.SourceKindCalendar || uri.Kind == calendar.SourceKindEvent
 }
 
-func (r *CalendarResolver) ResolveResource(ctx context.Context, _ extsdk.Principal, uri extsdk.ResourceURI) (*extsdk.ResolvedResource, error) {
+func (r *CalendarResolver) ResolveResource(ctx context.Context, principal extsdk.Principal, uri extsdk.ResourceURI) (*extsdk.ResolvedResource, error) {
 	if r == nil || r.Calendar == nil {
 		return nil, nil
 	}
@@ -85,11 +90,16 @@ func (r *CalendarResolver) ResolveResource(ctx context.Context, _ extsdk.Princip
 	if !ok {
 		return nil, nil
 	}
+	enforcePrivate := principal.UserID != "" || principal.Role != ""
+	isAdmin := principal.HasMinRole(extsdk.RoleAdmin)
 
 	switch uri.Kind {
 	case calendar.SourceKindCalendar:
 		cal, err := r.Calendar.GetCalendar(ctx, uri.ResourceID)
 		if err != nil || cal.SpaceID != sp.ID {
+			return nil, nil
+		}
+		if enforcePrivate && !calendar.CanAccessPrivateCalendar(cal, principal.UserID, isAdmin) {
 			return nil, nil
 		}
 		meta := SetResolveRouteHint(map[string]any{
@@ -113,6 +123,12 @@ func (r *CalendarResolver) ResolveResource(ctx context.Context, _ extsdk.Princip
 		ev, err := r.Calendar.GetEvent(ctx, uri.ResourceID)
 		if err != nil || ev.SpaceID != sp.ID {
 			return nil, nil
+		}
+		if enforcePrivate {
+			cal, cErr := r.Calendar.GetCalendar(ctx, ev.CalendarID)
+			if cErr != nil || !calendar.CanAccessPrivateCalendar(cal, principal.UserID, isAdmin) {
+				return nil, nil
+			}
 		}
 		routeHint := fmt.Sprintf("/calendar/%s", ev.ID)
 		meta := map[string]any{
