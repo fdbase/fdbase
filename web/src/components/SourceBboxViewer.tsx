@@ -45,6 +45,7 @@ import {
   resolveSourceRelPath,
 } from "@/lib/tables-ux";
 import { toneCn } from "@/lib/tone-cn";
+import { useShellCapabilities } from "@/shell/plugin-registry";
 import type { CellSource } from "@/types";
 import { normalizeCellSource } from "./tables/table-format";
 
@@ -82,6 +83,19 @@ function isImagePath(relPath: string | null): boolean {
 function isPdfPath(relPath: string | null): boolean {
   if (!relPath) return false;
   return relPath.toLowerCase().endsWith(".pdf");
+}
+
+export function resolveSourcePdfPageImageUrl(
+  refineryEnabled: boolean,
+  spaceSlug: string | undefined,
+  relPath: string | null,
+  hasBbox: boolean,
+  page: number,
+): string | null {
+  if (!refineryEnabled || !spaceSlug || !relPath || !isPdfPath(relPath) || !hasBbox) {
+    return null;
+  }
+  return apiKb.getPageImageUrl(spaceSlug, relPath, page);
 }
 
 function isPlainTextPath(relPath: string | null): boolean {
@@ -144,6 +158,7 @@ export function SourceBboxViewer({
 }: SourceBboxViewerProps) {
   const { toneLocale, t } = useI18n();
   const td = useDataT();
+  const { refineryEnabled } = useShellCapabilities();
   const normalizedSource = useMemo(() => normalizeCellSource(target?.source), [target?.source]);
 
   const anchorPage = Math.max(1, normalizedSource?.page ?? 1);
@@ -229,10 +244,14 @@ export function SourceBboxViewer({
   );
   const pdfPageImageUrl = useMemo(
     () =>
-      target && relPath && isPdf && bbox
-        ? apiKb.getPageImageUrl(target.spaceSlug, relPath, activePage)
-        : null,
-    [activePage, bbox, isPdf, relPath, target],
+      resolveSourcePdfPageImageUrl(
+        refineryEnabled,
+        target?.spaceSlug,
+        relPath,
+        Boolean(bbox),
+        activePage,
+      ),
+    [activePage, bbox, refineryEnabled, relPath, target?.spaceSlug],
   );
 
   // Full-file text preview fetch for text/markdown/csv sources (located via snippet/anchor/row)

@@ -166,6 +166,7 @@ export function SpacesView({
   const previewAbortRef = useRef<AbortController | null>(null);
   const td = useDataT();
   const shellCaps = useShellCapabilities();
+  const { refineryEnabled } = shellCaps;
   const gitEnabled = shellCaps.isExtensionEnabled("mod-git-kb", [
     "ext-git-kb",
     "ext-git",
@@ -653,8 +654,9 @@ export function SpacesView({
       setError(null);
       const fileEntry = entryToFileEntry(entry);
       const kind = classifyFileKind(entry.rel_path, entry.mime_type);
+      const nextRefineryStatus = refineryEnabled ? entry.refinery_status : undefined;
       if (kind === "sheet") {
-        await loadSheetPage(fileEntry, undefined, 0, entry.sha256, entry.refinery_status);
+        await loadSheetPage(fileEntry, undefined, 0, entry.sha256, nextRefineryStatus);
         return;
       }
       if (
@@ -668,7 +670,7 @@ export function SpacesView({
           kind,
           entry: fileEntry,
           sha256: entry.sha256,
-          refineryStatus: entry.refinery_status,
+          refineryStatus: nextRefineryStatus,
         });
         return;
       }
@@ -684,7 +686,7 @@ export function SpacesView({
           kind: "text",
           file: fc,
           sha256: entry.sha256,
-          refineryStatus: entry.refinery_status,
+          refineryStatus: nextRefineryStatus,
         });
         setDraftContent(fc.content);
       } catch (err) {
@@ -693,7 +695,7 @@ export function SpacesView({
           kind: "binary",
           entry: fileEntry,
           sha256: entry.sha256,
-          refineryStatus: entry.refinery_status,
+          refineryStatus: nextRefineryStatus,
         });
         setError(formatHumanError(err, tRef.current, "vault.readFileFailed").message);
       } finally {
@@ -702,7 +704,7 @@ export function SpacesView({
         }
       }
     },
-    [handleToggleDir, loadSheetPage, space.slug],
+    [handleToggleDir, loadSheetPage, refineryEnabled, space.slug],
   );
 
   const openEntry = useCallback(
@@ -1117,7 +1119,7 @@ export function SpacesView({
           kind: "text",
           file: refreshed,
           sha256: preview.sha256,
-          refineryStatus: preview.refineryStatus,
+          refineryStatus: refineryEnabled ? preview.refineryStatus : undefined,
         });
         setDraftContent(refreshed.content);
       } catch {
@@ -1129,7 +1131,7 @@ export function SpacesView({
             size_bytes: savedEntry?.size_bytes ?? contentToSave.length,
           },
           sha256: preview.sha256,
-          refineryStatus: preview.refineryStatus,
+          refineryStatus: refineryEnabled ? preview.refineryStatus : undefined,
         });
       }
       refreshTree();
@@ -1318,7 +1320,7 @@ export function SpacesView({
 
   const handleBatchReindex = useCallback(
     async (paths: string[]) => {
-      if (paths.length === 0) return;
+      if (!refineryEnabled || paths.length === 0) return;
       try {
         try {
           const res = await apiKb.batchEntries(space.slug, { action: "reindex", paths });
@@ -1338,7 +1340,7 @@ export function SpacesView({
         setError(formatHumanError(err, tRef.current, "vault.searchFailed").message);
       }
     },
-    [isZh, refreshTree, space.slug, td],
+    [isZh, refineryEnabled, refreshTree, space.slug, td],
   );
 
   const handleBatchTrash = useCallback(
@@ -1465,6 +1467,7 @@ export function SpacesView({
   }
 
   async function handleReindexFile(relPath: string, tier?: KBReindexRequest["tier"]) {
+    if (!refineryEnabled) return;
     try {
       if (tier) {
         // Already submitted by SpacesFilePreview; just refresh tree status
