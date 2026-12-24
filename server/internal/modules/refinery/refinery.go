@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -33,7 +34,21 @@ const (
 	defaultChunkMaxRunes = 1500
 	maxExcelRefineryRows = 5000
 	maxExcelRefineryCols = 100
+
+	defaultIRMemCacheMax   = 64
+	maxIRMemCacheEntryByte = 4 << 20 // 4 MiB per-entry cap so huge docs never pin RAM
 )
+
+type cachedMemIREntry struct {
+	ir         *CanonicalIR
+	markdown   string
+	anchors    []SourceAnchor
+	engineName string
+	tier       string
+	warnings   []string
+	needsOCR   bool
+	lastUsed   atomic.Int64
+}
 
 // ParseRequest is passed to an ExternalParser (e.g., VLM / Docling / OCR / cloud parser).
 type ParseRequest struct {
@@ -175,6 +190,11 @@ type RefineryService struct {
 	chunkIndexSet  bool
 
 	ensuredHNSW sync.Map // "<model>:<dim>" -> struct{}
+
+	irCacheMu  sync.RWMutex
+	irCache    map[string]*cachedMemIREntry
+	irCacheMax int
+	irCacheSeq atomic.Int64
 }
 
 // Compile-time check ensuring *RefineryService satisfies db.RefineryTrigger.
@@ -220,6 +240,8 @@ func NewRefineryService(cfg RefineryConfig) (*RefineryService, error) {
 		embedder:       cfg.Embedder,
 		chunkIndex:     cfg.ChunkIndex,
 		chunkIndexSet:  cfg.ChunkIndex != nil,
+		irCache:        make(map[string]*cachedMemIREntry, 16),
+		irCacheMax:     defaultIRMemCacheMax,
 	}, nil
 }
 
@@ -362,6 +384,131 @@ func (r *RefineryService) DeleteRefinedMirror(ctx context.Context, spaceSlug, re
 	return nil
 }
 
+func deepCloneAnyValue(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		cp := make(map[string]any, len(x))
+		for k, val := range x {
+			cp[k] = deepCloneAnyValue(val)
+		}
+		return cp
+	case []any:
+		cp := make([]any, len(x))
+		for i, val := range x {
+			cp[i] = deepCloneAnyValue(val)
+		}
+		return cp
+	case []string:
+		return append([]string(nil), x...)
+	case []float64:
+		return append([]float64(nil), x...)
+	default:
+		return v
+	}
+}
+
+func cloneCanonicalIR(src *CanonicalIR) *CanonicalIR {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	if len(src.DocMeta.QualityFlags) > 0 {
+		cp.DocMeta.QualityFlags = append([]string(nil), src.DocMeta.QualityFlags...)
+	}
+	if len(src.DocMeta.Warnings) > 0 {
+		cp.DocMeta.Warnings = append([]string(nil), src.DocMeta.Warnings...)
+	}
+	if len(src.Pages) > 0 {
+		cp.Pages = append([]IRPage(nil), src.Pages...)
+	} else {
+		cp.Pages = []IRPage{}
+	}
+	if len(src.Blocks) > 0 {
+		blocks := make([]IRBlock, len(src.Blocks))
+		for i := range src.Blocks {
+			blk := src.Blocks[i]
+			if len(blk.Anchor.BBox) > 0 {
+				blk.Anchor.BBox = append([]float64(nil), blk.Anchor.BBox...)
+			}
+			if len(blk.Extra) > 0 {
+				extra := make(map[string]any, len(blk.Extra))
+				for k, v := range blk.Extra {
+					extra[k] = deepCloneAnyValue(v)
+				}
+				blk.Extra = extra
+			}
+			blocks[i] = blk
+		}
+		cp.Blocks = blocks
+	} else {
+		cp.Blocks = []IRBlock{}
+	}
+	return &cp
+}
+
+func (r *RefineryService) lookupMemIRCache(digest, profileHash string) (*cachedMemIREntry, bool) {
+	if r == nil || digest == "" {
+		return nil, false
+	}
+	key := digest + ":" + profileHash
+	r.irCacheMu.RLock()
+	entry := r.irCache[key]
+	r.irCacheMu.RUnlock()
+	if entry == nil {
+		return nil, false
+	}
+	entry.lastUsed.Store(r.irCacheSeq.Add(1))
+	return entry, true
+}
+
+func (r *RefineryService) storeMemIRCache(digest, profileHash string, ir *CanonicalIR, markdown string, anchors []SourceAnchor, engineName, tier string, warnings []string) {
+	if r == nil || digest == "" || ir == nil || len(markdown) > maxIRMemCacheEntryByte {
+		return
+	}
+	key := digest + ":" + profileHash
+	entry := &cachedMemIREntry{
+		ir:         cloneCanonicalIR(ir),
+		markdown:   markdown,
+		anchors:    append([]SourceAnchor(nil), anchors...),
+		engineName: engineName,
+		tier:       tier,
+		warnings:   append([]string(nil), warnings...),
+		needsOCR:   ir.DocMeta.NeedsOCR,
+	}
+	entry.lastUsed.Store(r.irCacheSeq.Add(1))
+
+	r.irCacheMu.Lock()
+	if r.irCache == nil {
+		r.irCache = make(map[string]*cachedMemIREntry, 16)
+	}
+	maxCap := r.irCacheMax
+	if maxCap <= 0 {
+		maxCap = defaultIRMemCacheMax
+	}
+	if _, exists := r.irCache[key]; !exists {
+		for len(r.irCache) >= maxCap {
+			var oldestKey string
+			var oldestSeq int64
+			first := true
+			for k, v := range r.irCache {
+				seq := v.lastUsed.Load()
+				if first || seq < oldestSeq {
+					oldestKey = k
+					oldestSeq = seq
+					first = false
+				}
+			}
+			if !first {
+				delete(r.irCache, oldestKey)
+			} else {
+				break
+			}
+		}
+	}
+	r.irCache[key] = entry
+	r.irCacheMu.Unlock()
+}
+
 // ExtractDocument executes the standalone 3-tier parsing, Canonical IR v1 caching, and
 // structure-aware chunking pipeline on raw bytes WITHOUT requiring ext-vfs to be mounted.
 func (r *RefineryService) ExtractDocument(ctx context.Context, req ParseRequest, opts RefineOptions) (*DetailedRefineResult, error) {
@@ -414,7 +561,23 @@ func (r *RefineryService) ExtractDocument(ctx context.Context, req ParseRequest,
 	)
 
 	if !opts.Force {
-		if irBytes, readErr := r.refineryStore.Read(ctx, irCacheRel); readErr == nil && len(irBytes) > 0 {
+		if memEntry, ok := r.lookupMemIRCache(digest, profileHash); ok {
+			ir = cloneCanonicalIR(memEntry.ir)
+			markdown = memEntry.markdown
+			cacheHit = true
+			parserName = "cache"
+			engineName = memEntry.engineName
+			if memEntry.tier != "" {
+				tier = memEntry.tier
+			}
+			warnings = append([]string(nil), memEntry.warnings...)
+			if memEntry.needsOCR {
+				refStatus = RefineryStatusPartial
+			}
+			if len(memEntry.anchors) > 0 {
+				anchors = append([]SourceAnchor(nil), memEntry.anchors...)
+			}
+		} else if irBytes, readErr := r.refineryStore.Read(ctx, irCacheRel); readErr == nil && len(irBytes) > 0 {
 			var cachedIR CanonicalIR
 			if json.Unmarshal(irBytes, &cachedIR) == nil && cachedIR.Version == CanonicalIRVersion {
 				ir = &cachedIR
@@ -435,6 +598,7 @@ func (r *RefineryService) ExtractDocument(ctx context.Context, req ParseRequest,
 						anchors = cm.Anchors
 					}
 				}
+				r.storeMemIRCache(digest, profileHash, ir, markdown, anchors, engineName, tier, warnings)
 			}
 		}
 	}
@@ -501,6 +665,7 @@ func (r *RefineryService) ExtractDocument(ctx context.Context, req ParseRequest,
 					_ = r.refineryStore.WriteAtomic(ctx, cacheMetaRel, metaBytes, 0o644)
 				}
 			}
+			r.storeMemIRCache(digest, profileHash, ir, markdown, anchors, engineName, tier, warnings)
 		}
 	}
 
@@ -622,7 +787,23 @@ func (r *RefineryService) RefineFileWithOptions(ctx context.Context, spaceSlug, 
 
 	// 1. Check profile-isolated Canonical IR v1 cache (unless opts.Force is set).
 	if !opts.Force {
-		if irBytes, readErr := r.refineryStore.Read(ctx, irCacheRel); readErr == nil && len(irBytes) > 0 {
+		if memEntry, ok := r.lookupMemIRCache(digest, profileHash); ok {
+			ir = cloneCanonicalIR(memEntry.ir)
+			markdown = memEntry.markdown
+			cacheHit = true
+			parserName = "cache"
+			engineName = memEntry.engineName
+			if memEntry.tier != "" {
+				tier = memEntry.tier
+			}
+			warnings = append([]string(nil), memEntry.warnings...)
+			if memEntry.needsOCR {
+				refStatus = RefineryStatusPartial
+			}
+			if len(memEntry.anchors) > 0 {
+				anchors = append([]SourceAnchor(nil), memEntry.anchors...)
+			}
+		} else if irBytes, readErr := r.refineryStore.Read(ctx, irCacheRel); readErr == nil && len(irBytes) > 0 {
 			var cachedIR CanonicalIR
 			if json.Unmarshal(irBytes, &cachedIR) == nil && cachedIR.Version == CanonicalIRVersion {
 				ir = &cachedIR
@@ -643,6 +824,7 @@ func (r *RefineryService) RefineFileWithOptions(ctx context.Context, spaceSlug, 
 						anchors = cm.Anchors
 					}
 				}
+				r.storeMemIRCache(digest, profileHash, ir, markdown, anchors, engineName, tier, warnings)
 			}
 		}
 	}
@@ -715,6 +897,7 @@ func (r *RefineryService) RefineFileWithOptions(ctx context.Context, spaceSlug, 
 					_ = r.refineryStore.WriteAtomic(ctx, cacheMetaRel, metaBytes, 0o644)
 				}
 			}
+			r.storeMemIRCache(digest, profileHash, ir, markdown, anchors, engineName, tier, warnings)
 		}
 	}
 
@@ -1582,11 +1765,7 @@ func extractXLSXMarkdown(ctx context.Context, data []byte) (string, error) {
 			if rowCount == 0 {
 				headerLen = len(cols)
 				writeMarkdownTableRow(&sb, cols, headerLen)
-				sep := make([]string, headerLen)
-				for i := range sep {
-					sep[i] = "---"
-				}
-				writeMarkdownTableRow(&sb, sep, headerLen)
+				writeMarkdownTableSeparator(&sb, headerLen)
 			} else {
 				width := headerLen
 				if len(cols) > width {
@@ -1611,9 +1790,14 @@ func extractDelimitedMarkdown(relPath string, data []byte, comma rune) (string, 
 	reader := csv.NewReader(bytes.NewReader(data))
 	reader.Comma = comma
 	reader.FieldsPerRecord = -1
+	reader.ReuseRecord = true
 
+	base := path.Base(relPath)
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "# %s\n\n", path.Base(relPath))
+	sb.Grow(len(data) + len(data)/3 + len(base) + 64)
+	sb.WriteString("# ")
+	sb.WriteString(base)
+	sb.WriteString("\n\n")
 
 	rowCount := 0
 	headerLen := 0
@@ -1635,11 +1819,7 @@ func extractDelimitedMarkdown(relPath string, data []byte, comma rune) (string, 
 		if rowCount == 0 {
 			headerLen = len(record)
 			writeMarkdownTableRow(&sb, record, headerLen)
-			sep := make([]string, headerLen)
-			for i := range sep {
-				sep[i] = "---"
-			}
-			writeMarkdownTableRow(&sb, sep, headerLen)
+			writeMarkdownTableSeparator(&sb, headerLen)
 		} else {
 			width := headerLen
 			if len(record) > width {
@@ -1653,23 +1833,56 @@ func extractDelimitedMarkdown(relPath string, data []byte, comma rune) (string, 
 }
 
 func extractJSONMarkdown(relPath string, data []byte) string {
-	var pretty bytes.Buffer
-	if err := json.Indent(&pretty, data, "", "  "); err != nil {
-		return fmt.Sprintf("# %s\n\n```json\n%s\n```", path.Base(relPath), strings.TrimSpace(string(data)))
+	base := path.Base(relPath)
+	var buf bytes.Buffer
+	buf.Grow(len(data)*2 + len(base) + 32)
+	buf.WriteString("# ")
+	buf.WriteString(base)
+	buf.WriteString("\n\n```json\n")
+	prefixLen := buf.Len()
+	if err := json.Indent(&buf, data, "", "  "); err != nil {
+		buf.Truncate(prefixLen)
+		buf.Write(bytes.TrimSpace(data))
 	}
-	return fmt.Sprintf("# %s\n\n```json\n%s\n```", path.Base(relPath), pretty.String())
+	buf.WriteString("\n```")
+	return buf.String()
+}
+
+func writeMarkdownTableSeparator(sb *strings.Builder, width int) {
+	sb.WriteByte('|')
+	for i := 0; i < width; i++ {
+		sb.WriteString(" --- |")
+	}
+	sb.WriteByte('\n')
 }
 
 func writeMarkdownTableRow(sb *strings.Builder, cells []string, width int) {
-	sb.WriteString("|")
+	sb.WriteByte('|')
 	for i := 0; i < width; i++ {
-		val := ""
-		if i < len(cells) {
-			val = strings.ReplaceAll(strings.TrimSpace(cells[i]), "|", `\|`)
-			val = strings.ReplaceAll(val, "\n", " ")
-		}
 		sb.WriteByte(' ')
-		sb.WriteString(val)
+		if i < len(cells) {
+			val := strings.TrimSpace(cells[i])
+			if strings.IndexByte(val, '|') < 0 && strings.IndexByte(val, '\n') < 0 {
+				sb.WriteString(val)
+			} else {
+				start := 0
+				for j := 0; j < len(val); j++ {
+					switch val[j] {
+					case '|':
+						sb.WriteString(val[start:j])
+						sb.WriteString(`\|`)
+						start = j + 1
+					case '\n':
+						sb.WriteString(val[start:j])
+						sb.WriteByte(' ')
+						start = j + 1
+					}
+				}
+				if start < len(val) {
+					sb.WriteString(val[start:])
+				}
+			}
+		}
 		sb.WriteString(" |")
 	}
 	sb.WriteByte('\n')
@@ -1692,12 +1905,6 @@ func isPlainTextFormat(ext, mimeBase string) bool {
 
 var (
 	anchorCommentRe = regexp.MustCompile(`<!--\s*anchor:\s*(.+?)\s*-->`)
-	anchorSheetQRe  = regexp.MustCompile(`sheet="([^"]+)"`)
-	anchorSheetURe  = regexp.MustCompile(`sheet=([^\s,;]+)`)
-	anchorPageRe    = regexp.MustCompile(`\bpage=(\d+)`)
-	anchorSlideRe   = regexp.MustCompile(`\bslide=(\d+)`)
-	anchorTimeRe    = regexp.MustCompile(`\bt=([0-9:]+)`)
-	anchorBBoxRe    = regexp.MustCompile(`bbox=\[([0-9.,\s-]+)\]`)
 )
 
 // ChunkMarkdown performs structure-aware Markdown chunking via Canonical IR v1:
@@ -1712,7 +1919,7 @@ func ChunkMarkdown(markdown, fileID, relPath string, maxRunes int) []DocumentChu
 }
 
 func parseMarkdownHeading(line string) (level int, title string, ok bool) {
-	if !strings.HasPrefix(line, "#") {
+	if len(line) < 3 || line[0] != '#' {
 		return 0, "", false
 	}
 	i := 0
@@ -1729,43 +1936,125 @@ func parseMarkdownHeading(line string) (level int, title string, ok bool) {
 	return i, title, true
 }
 
+func isWordByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
 func parseAnchorComment(body string, base AnchorMeta) AnchorMeta {
 	out := base
-	if m := anchorSheetQRe.FindStringSubmatch(body); len(m) == 2 {
-		out.Sheet = m[1]
-	} else if m := anchorSheetURe.FindStringSubmatch(body); len(m) == 2 {
-		out.Sheet = strings.Trim(m[1], `"'`)
-	}
-	if m := anchorPageRe.FindStringSubmatch(body); len(m) == 2 {
-		if v, err := strconv.Atoi(m[1]); err == nil {
-			out.Page = v
+	n := len(body)
+	for i := 0; i < n; {
+		for i < n && (body[i] == ' ' || body[i] == '\t' || body[i] == ',' || body[i] == ';') {
+			i++
 		}
-	}
-	if m := anchorSlideRe.FindStringSubmatch(body); len(m) == 2 {
-		if v, err := strconv.Atoi(m[1]); err == nil {
-			out.Slide = v
+		if i >= n {
+			break
 		}
-	}
-	if m := anchorTimeRe.FindStringSubmatch(body); len(m) == 2 {
-		out.Time = m[1]
-	}
-	if m := anchorBBoxRe.FindStringSubmatch(body); len(m) == 2 {
-		rawNums := strings.Split(m[1], ",")
-		bbox := make([]float64, 0, len(rawNums))
-		for _, rn := range rawNums {
-			if f, err := strconv.ParseFloat(strings.TrimSpace(rn), 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
-				bbox = append(bbox, f)
+		keyStart := i
+		for i < n && body[i] != '=' && body[i] != ' ' && body[i] != '\t' && body[i] != ',' && body[i] != ';' {
+			i++
+		}
+		if i >= n || body[i] != '=' {
+			for i < n && body[i] != ' ' && body[i] != '\t' && body[i] != ',' && body[i] != ';' {
+				i++
 			}
+			continue
 		}
-		if len(bbox) > 0 {
-			out.BBox = bbox
+		key := body[keyStart:i]
+		wordOK := keyStart == 0 || !isWordByte(body[keyStart-1])
+		i++ // skip '='
+		if i >= n {
+			break
+		}
+
+		switch key {
+		case "sheet":
+			if body[i] == '"' {
+				i++
+				valStart := i
+				for i < n && body[i] != '"' {
+					i++
+				}
+				if i < n && i > valStart {
+					out.Sheet = body[valStart:i]
+					i++
+				}
+			} else {
+				valStart := i
+				for i < n && body[i] != ' ' && body[i] != '\t' && body[i] != ',' && body[i] != ';' {
+					i++
+				}
+				if i > valStart {
+					out.Sheet = strings.Trim(body[valStart:i], `"'`)
+				}
+			}
+		case "page":
+			valStart := i
+			for i < n && body[i] >= '0' && body[i] <= '9' {
+				i++
+			}
+			if wordOK && i > valStart {
+				if v, err := strconv.Atoi(body[valStart:i]); err == nil {
+					out.Page = v
+				}
+			}
+		case "slide":
+			valStart := i
+			for i < n && body[i] >= '0' && body[i] <= '9' {
+				i++
+			}
+			if wordOK && i > valStart {
+				if v, err := strconv.Atoi(body[valStart:i]); err == nil {
+					out.Slide = v
+				}
+			}
+		case "t":
+			valStart := i
+			for i < n && ((body[i] >= '0' && body[i] <= '9') || body[i] == ':') {
+				i++
+			}
+			if wordOK && i > valStart {
+				out.Time = body[valStart:i]
+			}
+		case "bbox":
+			if body[i] == '[' {
+				i++
+				valStart := i
+				for i < n && body[i] != ']' {
+					i++
+				}
+				if i < n {
+					inner := body[valStart:i]
+					i++
+					bbox := make([]float64, 0, 4)
+					for len(inner) > 0 {
+						var part string
+						if commaIdx := strings.IndexByte(inner, ','); commaIdx >= 0 {
+							part = inner[:commaIdx]
+							inner = inner[commaIdx+1:]
+						} else {
+							part = inner
+							inner = ""
+						}
+						if f, err := strconv.ParseFloat(strings.TrimSpace(part), 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
+							bbox = append(bbox, f)
+						}
+					}
+					if len(bbox) > 0 {
+						out.BBox = bbox
+					}
+				}
+			}
+		default:
+			for i < n && body[i] != ' ' && body[i] != '\t' && body[i] != ',' && body[i] != ';' {
+				i++
+			}
 		}
 	}
 	return out
 }
 
 func splitOversizedBlock(block string, maxRunes int) []string {
-	lines := strings.Split(block, "\n")
 	var out []string
 	var buf strings.Builder
 	bufRunes := 0
@@ -1778,29 +2067,52 @@ func splitOversizedBlock(block string, maxRunes int) []string {
 		}
 	}
 
-	for _, line := range lines {
+	rem := block
+	for {
+		var line string
+		var more bool
+		if nl := strings.IndexByte(rem, '\n'); nl >= 0 {
+			line = rem[:nl]
+			rem = rem[nl+1:]
+			more = true
+		} else {
+			line = rem
+			rem = ""
+		}
+
 		lRunes := utf8.RuneCountInString(line)
 		if lRunes > maxRunes {
 			flush()
-			runes := []rune(line)
-			for start := 0; start < len(runes); start += maxRunes {
-				end := start + maxRunes
-				if end > len(runes) {
-					end = len(runes)
+			start := 0
+			for start < len(line) {
+				pos := start
+				cnt := 0
+				for pos < len(line) && cnt < maxRunes {
+					if line[pos] < utf8.RuneSelf {
+						pos++
+					} else {
+						_, sz := utf8.DecodeRuneInString(line[pos:])
+						pos += sz
+					}
+					cnt++
 				}
-				out = append(out, string(runes[start:end]))
+				out = append(out, line[start:pos])
+				start = pos
 			}
-			continue
+		} else {
+			if bufRunes > 0 && bufRunes+1+lRunes > maxRunes {
+				flush()
+			}
+			if buf.Len() > 0 {
+				buf.WriteByte('\n')
+				bufRunes++
+			}
+			buf.WriteString(line)
+			bufRunes += lRunes
 		}
-		if bufRunes > 0 && bufRunes+1+lRunes > maxRunes {
-			flush()
+		if !more {
+			break
 		}
-		if buf.Len() > 0 {
-			buf.WriteByte('\n')
-			bufRunes++
-		}
-		buf.WriteString(line)
-		bufRunes += lRunes
 	}
 	flush()
 	return out
@@ -1827,7 +2139,9 @@ func formatVectorLiteral(vec []float32) (string, error) {
 		return "", fmt.Errorf("%w: empty vector", ErrInvalidInput)
 	}
 	var sb strings.Builder
+	sb.Grow(len(vec)*10 + 2)
 	sb.WriteByte('[')
+	var numBuf [32]byte
 	for i, v := range vec {
 		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
 			return "", fmt.Errorf("%w: non-finite vector component at index %d", ErrInvalidInput, i)
@@ -1835,7 +2149,7 @@ func formatVectorLiteral(vec []float32) (string, error) {
 		if i > 0 {
 			sb.WriteByte(',')
 		}
-		sb.WriteString(strconv.FormatFloat(float64(v), 'g', -1, 32))
+		sb.Write(strconv.AppendFloat(numBuf[:0], float64(v), 'g', -1, 32))
 	}
 	sb.WriteByte(']')
 	return sb.String(), nil

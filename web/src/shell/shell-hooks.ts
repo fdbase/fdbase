@@ -207,12 +207,23 @@ export function ShellContextProvider({
   } = space;
 
   const hasExplicitCurrentSpace = "currentSpace" in space;
+  const spaceBySlug = useMemo(() => {
+    if (hasExplicitCurrentSpace || spaces.length <= 16) return null;
+    const map = new Map<string, SpaceSummary>();
+    for (let i = 0; i < spaces.length; i += 1) {
+      const s = spaces[i]!;
+      if (!map.has(s.slug)) map.set(s.slug, s);
+    }
+    return map;
+  }, [hasExplicitCurrentSpace, spaces]);
   const resolvedCurrentSpace = useMemo<SpaceSummary | undefined>(
     () =>
       hasExplicitCurrentSpace
         ? explicitCurrentSpace
-        : (spaces.find((s) => s.slug === selectedSpaceSlug) ?? spaces[0]),
-    [explicitCurrentSpace, hasExplicitCurrentSpace, selectedSpaceSlug, spaces],
+        : spaceBySlug
+          ? (spaceBySlug.get(selectedSpaceSlug) ?? spaces[0])
+          : (spaces.find((s) => s.slug === selectedSpaceSlug) ?? spaces[0]),
+    [explicitCurrentSpace, hasExplicitCurrentSpace, selectedSpaceSlug, spaceBySlug, spaces],
   );
 
   const spaceValue = useMemo<ShellSpaceContextValue>(

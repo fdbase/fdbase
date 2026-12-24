@@ -69,6 +69,10 @@ export const CANONICAL_PACK_SECTIONS = [
   "tasks",
 ] as const;
 
+const CANONICAL_PACK_SECTION_SET: ReadonlySet<string> = new Set(CANONICAL_PACK_SECTIONS);
+const HTTPS_PREFIX_RE = /^https:\/\//i;
+const FDB_PREFIX_RE = /^fdb:\/\//i;
+
 export const LINK_RELATIONS: ReadonlyArray<LinkRelation> = [
   "source",
   "deliverable",
@@ -89,14 +93,17 @@ export const MEMORY_KINDS: ReadonlyArray<ProjectMemoryKind> = [
 ];
 
 export function slugifyNameClient(name: string): string {
-  const lower = name.trim().toLowerCase();
+  const trimmed = name.trim();
+  if (!trimmed) return "";
   let out = "";
   let lastDash = false;
-  for (const ch of lower) {
-    if ((ch >= "a" && ch <= "z") || (ch >= "0" && ch <= "9")) {
-      out += ch;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    let code = trimmed.charCodeAt(i);
+    if (code >= 65 && code <= 90) code += 32; // ASCII A-Z -> a-z
+    if ((code >= 97 && code <= 122) || (code >= 48 && code <= 57)) {
+      out += String.fromCharCode(code);
       lastDash = false;
-    } else if (ch === "-" || ch === "_" || ch === " " || ch === "/" || ch === ".") {
+    } else if (code === 45 || code === 95 || code === 32 || code === 47 || code === 46) {
       if (out.length > 0 && !lastDash) {
         out += "-";
         lastDash = true;
@@ -104,14 +111,14 @@ export function slugifyNameClient(name: string): string {
     }
     if (out.length >= 48) break;
   }
-  return out.replace(/^[-_]+|[-_]+$/g, "");
+  return lastDash ? out.slice(0, -1) : out;
 }
 
 export function normalizeProjectTargetUri(raw: string, fallbackSpaceSlug: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
 
-  if (trimmed.toLowerCase().startsWith("https://")) {
+  if (HTTPS_PREFIX_RE.test(trimmed)) {
     try {
       const u = new URL(trimmed);
       if (u.protocol !== "https:" || !u.host || u.username || u.password) return null;
@@ -121,7 +128,7 @@ export function normalizeProjectTargetUri(raw: string, fallbackSpaceSlug: string
     }
   }
 
-  if (trimmed.toLowerCase().startsWith("fdb://")) {
+  if (FDB_PREFIX_RE.test(trimmed)) {
     const parsed = parseFdbUri(trimmed);
     if (!parsed || parsed.kind === "unknown" || !parsed.target) return null;
     const canonical = buildFdbUri({
@@ -132,10 +139,20 @@ export function normalizeProjectTargetUri(raw: string, fallbackSpaceSlug: string
       fragment: parsed.fragment,
       provider: parsed.provider,
     });
-    const rest = canonical.slice("fdb://".length).split("#")[0] ?? "";
-    const parts = rest.split("/").filter(Boolean);
-    if (parts.length < 4) return null;
-    return canonical;
+    const hashIdx = canonical.indexOf("#", 6);
+    const end = hashIdx === -1 ? canonical.length : hashIdx;
+    let segments = 0;
+    let inSeg = false;
+    for (let i = 6; i < end; i += 1) {
+      if (canonical.charCodeAt(i) === 47) {
+        inSeg = false;
+      } else if (!inSeg) {
+        inSeg = true;
+        segments += 1;
+        if (segments >= 4) return canonical;
+      }
+    }
+    return null;
   }
 
   return null;
@@ -147,23 +164,39 @@ export async function listSpaceFilesRecursive(
 ): Promise<Array<{ rel_path: string; name: string }>> {
   const out: Array<{ rel_path: string; name: string }> = [];
   const queue: Array<{ dir: string; depth: number }> = [{ dir: "", depth: 0 }];
+  let head = 0;
   const visited = new Set<string>([""]);
   const maxDirs = 24;
   const maxDepth = 3;
+  const maxConcurrency = 6;
+  const reqOpts = signal ? { signal } : undefined;
 
-  while (queue.length > 0 && visited.size <= maxDirs) {
-    const current = queue.shift()!;
-    const res = await api
-      .listSpaceFiles(spaceSlug, current.dir, signal ? { signal } : undefined)
-      .catch(() => ({ items: [] }));
-    for (const entry of res.items ?? []) {
-      if (entry.is_dir) {
-        if (current.depth < maxDepth && !visited.has(entry.rel_path) && visited.size < maxDirs) {
-          visited.add(entry.rel_path);
-          queue.push({ dir: entry.rel_path, depth: current.depth + 1 });
+  while (head < queue.length && !signal?.aborted) {
+    const batchEnd = Math.min(queue.length, head + maxConcurrency);
+    const batch = queue.slice(head, batchEnd);
+    head = batchEnd;
+
+    const results = await Promise.all(
+      batch.map((current) =>
+        api.listSpaceFiles(spaceSlug, current.dir, reqOpts).catch(() => ({ items: [] })),
+      ),
+    );
+    if (signal?.aborted) break;
+
+    for (let b = 0; b < batch.length; b += 1) {
+      const current = batch[b]!;
+      const items = results[b]?.items;
+      if (!items) continue;
+      for (let i = 0; i < items.length; i += 1) {
+        const entry = items[i]!;
+        if (entry.is_dir) {
+          if (current.depth < maxDepth && !visited.has(entry.rel_path) && visited.size < maxDirs) {
+            visited.add(entry.rel_path);
+            queue.push({ dir: entry.rel_path, depth: current.depth + 1 });
+          }
+        } else {
+          out.push({ rel_path: entry.rel_path, name: entry.name });
         }
-      } else {
-        out.push({ rel_path: entry.rel_path, name: entry.name });
       }
     }
   }
@@ -288,20 +321,31 @@ export function buildOrderedPackSections(
   packResult: ContextPackResponse | null,
 ): ContextPackSection[] {
   if (!packResult) return [];
-  const byName = new Map(packResult.sections.map((s) => [s.name, s]));
-  const ordered: ContextPackSection[] = CANONICAL_PACK_SECTIONS.map(
-    (name) =>
+  const sections = packResult.sections;
+  const byName = new Map<string, ContextPackSection>();
+  const extras: ContextPackSection[] = [];
+  for (let i = 0; i < sections.length; i += 1) {
+    const s = sections[i]!;
+    if (CANONICAL_PACK_SECTION_SET.has(s.name)) {
+      byName.set(s.name, s);
+    } else {
+      extras.push(s);
+    }
+  }
+  const ordered: ContextPackSection[] = [];
+  for (let i = 0; i < CANONICAL_PACK_SECTIONS.length; i += 1) {
+    const name = CANONICAL_PACK_SECTIONS[i]!;
+    ordered.push(
       byName.get(name) ?? {
         name,
         items: [],
         used_tokens: 0,
         budget_tokens: 0,
       },
-  );
-  for (const extra of packResult.sections) {
-    if (!CANONICAL_PACK_SECTIONS.includes(extra.name as (typeof CANONICAL_PACK_SECTIONS)[number])) {
-      ordered.push(extra);
-    }
+    );
+  }
+  for (let i = 0; i < extras.length; i += 1) {
+    ordered.push(extras[i]!);
   }
   return ordered;
 }

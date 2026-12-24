@@ -1,6 +1,7 @@
 package workflows
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -327,12 +328,17 @@ type TriggerRunInput struct {
 	DryRun       bool            `json:"dry_run,omitempty"`
 }
 
+var (
+	emptyJSONObject = json.RawMessage(`{}`)
+	nullJSONBytes   = []byte("null")
+)
+
 func normalizeJSONObject(field string, raw json.RawMessage) (json.RawMessage, error) {
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" || trimmed == "null" {
-		return json.RawMessage(`{}`), nil
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, nullJSONBytes) {
+		return emptyJSONObject, nil
 	}
-	if !json.Valid([]byte(trimmed)) {
+	if !json.Valid(trimmed) {
 		return nil, fmt.Errorf("%w: %s must be valid JSON", ErrInvalidInput, field)
 	}
 	return json.RawMessage(trimmed), nil
