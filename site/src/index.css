@@ -95,7 +95,7 @@
   --tone-radius-sm: 6px;
   --tone-radius-md: 10px;
   --tone-radius-lg: 16px;
-  --tone-radius-xl: 20px;
+  --tone-radius-xl: 22px;
   --tone-radius-pill: 9999px;
 
   /* Motion Ladder (Tone UI v1.3: <=250ms, faster exits, spring release) */
@@ -422,6 +422,28 @@
   .tone-collapse-inner {
     min-height: 0;
     overflow: hidden;
+  }
+}
+
+/* Apple G2 Continuous Squircle & Capsule Geometry (Tone UI v1.3 / P0-04) */
+@supports (corner-shape: squircle) {
+  .tone-corner-apple,
+  .tone-card,
+  .tone-stage-frame,
+  [class*="tone-radius-md"],
+  [class*="tone-radius-lg"],
+  [class*="tone-radius-xl"] {
+    corner-shape: superellipse(1.75);
+  }
+
+  .tone-corner-capsule,
+  .tone-glass-pill-active,
+  [class*="tone-radius-pill"] {
+    corner-shape: superellipse(1.06);
+  }
+
+  .rounded-full {
+    corner-shape: round;
   }
 }
 

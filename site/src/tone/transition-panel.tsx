@@ -6,7 +6,7 @@ import {
   resolveToneTransition,
   TONE_EXIT_TRANSITION,
   TONE_PAGE_TRAVEL,
-  TONE_SPRING_GENTLE,
+  TONE_SPRING_SNAPPY,
 } from "./motion-tokens";
 import { resolveToneLocaleDirection, useToneLocale, useToneMotionMode } from "./runtime";
 
@@ -33,7 +33,7 @@ export function ToneTransitionPanel({
   const dirSign = isRtl ? -1 : 1;
 
   const offset = (direction >= 0 ? TONE_PAGE_TRAVEL : -TONE_PAGE_TRAVEL) * dirSign;
-  const enterTransition = resolveToneTransition(TONE_SPRING_GENTLE, mode);
+  const enterTransition = resolveToneTransition(TONE_SPRING_SNAPPY, mode);
   const exitTransition = resolveToneTransition(TONE_EXIT_TRANSITION, mode);
 
   return (

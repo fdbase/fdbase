@@ -8,6 +8,10 @@
     {
       "pattern": "fdbase.com/releases/*",
       "zone_name": "fdbase.com"
+    },
+    {
+      "pattern": "fdbase.com/registry/*",
+      "zone_name": "fdbase.com"
     }
   ],
   "r2_buckets": [
@@ -19,6 +23,7 @@
   ],
   "vars": {
     "RELEASES_PREFIX": "/releases",
+    "REGISTRY_PREFIX": "/registry",
     "DEFAULT_CACHE_MAX_AGE": "300"
   },
   "observability": {

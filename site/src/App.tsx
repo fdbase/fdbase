@@ -177,6 +177,7 @@ export function App() {
     { href: "#ontology", label: t.nav.ontology },
     { href: "#modules", label: t.nav.modules },
     { href: "#architecture", label: t.nav.architecture },
+    { href: "#ecosystem", label: t.nav.ecosystem },
     { href: "#deploy", label: t.nav.deploy },
   ];
 
@@ -203,13 +204,13 @@ export function App() {
 
               <nav
                 aria-label="Primary"
-                className="hidden items-center gap-7 text-[14px] font-medium text-[var(--tone-ink-secondary)] md:flex"
+                className="hidden items-center gap-6 text-[14px] font-medium text-[var(--tone-ink-secondary)] md:flex"
               >
                 {navLinks.map((link) => (
                   <a
                     key={link.href}
                     href={link.href}
-                    className="tone-focus tone-link-transition rounded-[var(--tone-radius-sm)] py-1 hover:text-[var(--tone-ink)]"
+                    className="tone-focus tone-link-transition tone-touch-target inline-flex items-center rounded-[var(--tone-radius-sm)] py-1 hover:text-[var(--tone-ink)]"
                   >
                     {link.label}
                   </a>
@@ -276,7 +277,7 @@ export function App() {
                     key={link.href}
                     href={link.href}
                     onClick={() => setMobileMenuOpen(false)}
-                    className="tone-focus tone-pressable rounded-[var(--tone-radius-md)] px-3 py-2.5 text-[15px] font-medium text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
+                    className="tone-focus tone-pressable tone-touch-target flex min-h-11 items-center rounded-[var(--tone-radius-md)] px-3 py-2 text-[15px] font-medium text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
                   >
                     {link.label}
                   </a>
@@ -286,7 +287,7 @@ export function App() {
                   target="_blank"
                   rel="noreferrer"
                   onClick={() => setMobileMenuOpen(false)}
-                  className="tone-focus tone-pressable rounded-[var(--tone-radius-md)] px-3 py-2.5 text-[15px] font-medium text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
+                  className="tone-focus tone-pressable tone-touch-target flex min-h-11 items-center rounded-[var(--tone-radius-md)] px-3 py-2 text-[15px] font-medium text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
                 >
                   GitHub
                 </a>
@@ -296,27 +297,29 @@ export function App() {
 
           <main className="flex-1">
             {/* Hero + Above-the-Fold Interactive Product Stage */}
-            <section className={`${CONTAINER} pt-10 pb-16 sm:pt-14 sm:pb-20`}>
+            <section className={`${CONTAINER} pt-8 pb-16 sm:pt-12 sm:pb-20`}>
               <div className="max-w-[780px]">
-                <p className="mb-3 font-mono text-[12.5px] font-medium tracking-wide text-[var(--tone-ink-muted)]">
-                  {t.hero.eyebrow}
+                <p className="tone-tabular mb-3 font-mono text-[12.5px] font-medium tracking-wide text-[var(--tone-ink-muted)]">
+                  <span>{t.hero.eyebrowPrefix}</span>
+                  <span className="whitespace-nowrap">{t.hero.eyebrowLicense}</span>
+                  <span>{t.hero.eyebrowSuffix}</span>
                 </p>
                 <h1
                   className={
                     locale === "zh"
-                      ? "text-[clamp(2rem,4.1vw,3.125rem)] leading-[1.2] font-semibold text-[var(--tone-ink)]"
-                      : "text-[clamp(2.15rem,4.4vw,3.4rem)] leading-[1.08] font-semibold text-[var(--tone-ink)]"
+                      ? "text-[clamp(1.95rem,4vw,3rem)] leading-[1.18] font-semibold text-[var(--tone-ink)]"
+                      : "text-[clamp(2.1rem,4.3vw,3.3rem)] leading-[1.08] font-semibold text-[var(--tone-ink)]"
                   }
                 >
                   {t.hero.title}
                 </h1>
 
-                <p className="mt-4 max-w-[680px] text-[15.5px] leading-[1.7] text-[var(--tone-ink-secondary)] sm:text-[16.5px]">
+                <p className="mt-3.5 max-w-[660px] text-[15.5px] leading-[1.68] text-[var(--tone-ink-secondary)] sm:text-[16px]">
                   {t.hero.lead}
                 </p>
 
                 {/* Single Primary CTA (ToneButton bevel/press) + Quiet Secondary Link (P0-05) */}
-                <div className="mt-6 flex flex-wrap items-center gap-x-5 gap-y-3 sm:mt-7">
+                <div className="mt-6 flex flex-wrap items-center gap-x-5 gap-y-3">
                   <ToneButton
                     variant="primary"
                     size="md"
@@ -329,7 +332,7 @@ export function App() {
 
                   <a
                     href="#deploy"
-                    className="tone-focus tone-link-transition tone-touch-target inline-flex min-h-9 items-center rounded-[var(--tone-radius-sm)] px-1 text-[14.5px] font-medium text-[var(--tone-ink-secondary)] hover:text-[var(--tone-ink)]"
+                    className="tone-focus tone-link-transition tone-touch-target inline-flex min-h-10 items-center rounded-[var(--tone-radius-sm)] px-1 text-[14.5px] font-medium text-[var(--tone-ink-secondary)] hover:text-[var(--tone-ink)]"
                   >
                     {t.hero.secondaryCta}
                   </a>
@@ -360,7 +363,7 @@ export function App() {
                 <div className="mt-8 grid gap-x-8 gap-y-7 border-t border-b border-[var(--tone-border-subtle)] py-8 sm:grid-cols-2 lg:grid-cols-3">
                   {t.ontologySection.pillars.map((pillar) => (
                     <div key={pillar.title} className="space-y-1.5">
-                      <div className="font-mono text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                      <div className="tone-tabular font-mono text-[12px] font-medium text-[var(--tone-ink-muted)]">
                         {pillar.tag}
                       </div>
                       <h3 className="text-[15.5px] font-semibold text-[var(--tone-ink)]">
@@ -383,7 +386,7 @@ export function App() {
                         key={profile.id}
                         className="tone-card flex flex-col gap-2 px-5 py-4"
                       >
-                        <code className="w-fit rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-2 py-0.5 font-mono text-[12px] text-[var(--tone-ink-secondary)]">
+                        <code className="tone-tabular w-fit rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-2 py-0.5 font-mono text-[12px] text-[var(--tone-ink-secondary)]">
                           {profile.badge}
                         </code>
                         <h4 className="text-[15px] font-semibold text-[var(--tone-ink)]">
@@ -415,6 +418,11 @@ export function App() {
                   {t.modulesSection.items.map((item) => {
                     const asset = t.screenshots[item.screenshotId];
                     const isMobile = asset.aspect === "mobile";
+                    const hasDarkVariant = Boolean(asset.darkSrc);
+                    const imgSrc = dark && asset.darkSrc ? asset.darkSrc : asset.lightSrc;
+                    const lightOnlyAttenuation = !hasDarkVariant
+                      ? "dark:brightness-[0.94] dark:contrast-[1.02]"
+                      : "";
 
                     return (
                       <article
@@ -423,7 +431,7 @@ export function App() {
                       >
                         <ToneButton
                           variant="ghost"
-                          onClick={() => openLightbox(item.screenshotId, false)}
+                          onClick={() => openLightbox(item.screenshotId, dark && hasDarkVariant)}
                           aria-label={`${t.hero.inspectLabel}: ${item.title}`}
                           className={`block aspect-[16/10] h-auto w-full cursor-zoom-in overflow-hidden rounded-none border-0 border-b border-[var(--tone-border-subtle)] p-0 text-left hover:bg-transparent active:scale-100 [&>.tone-btn-label]:block [&>.tone-btn-label]:h-full ${
                             isMobile
@@ -432,7 +440,7 @@ export function App() {
                           }`}
                         >
                           <img
-                            src={asset.lightSrc}
+                            src={imgSrc}
                             alt={item.title}
                             width={isMobile ? 390 : 1440}
                             height={isMobile ? 844 : 900}
@@ -440,8 +448,8 @@ export function App() {
                             decoding="async"
                             className={
                               isMobile
-                                ? "mx-auto block h-full w-auto rounded-t-[14px] object-cover object-top shadow-[var(--tone-shadow-card)]"
-                                : "tone-img-zoom block h-full w-full object-cover object-top"
+                                ? `mx-auto block h-full w-auto rounded-t-[14px] object-cover object-top shadow-[var(--tone-shadow-card)] ${lightOnlyAttenuation}`
+                                : `tone-img-zoom block h-full w-full object-cover object-top ${lightOnlyAttenuation}`
                             }
                           />
                           <span
@@ -467,29 +475,90 @@ export function App() {
               </div>
             </section>
 
-            {/* Architecture — Pure Swiss Hairline Typography (Zero Nested SVG Wireframes) */}
+            {/* 5-Layer Architecture + ADR-0005 Four-Species Taxonomy + 3-Tier .fdbpkg */}
             <section id="architecture" className={`${CONTAINER} scroll-mt-16 pb-16 sm:pb-24`}>
               <div className="border-t border-[var(--tone-border-subtle)] pt-12 sm:pt-16">
-                <h2 className="text-[24px] leading-[1.24] font-semibold text-[var(--tone-ink)] sm:text-[28px]">
-                  {t.architectureSection.title}
-                </h2>
+                <div className="max-w-[740px]">
+                  <h2 className="text-[24px] leading-[1.24] font-semibold text-[var(--tone-ink)] sm:text-[28px]">
+                    {t.architectureSection.title}
+                  </h2>
+                  <p className="mt-2.5 text-[15px] leading-relaxed text-[var(--tone-ink-secondary)]">
+                    {t.architectureSection.subtitle}
+                  </p>
+                </div>
 
-                {/* 3-Tier Clean Stack Ledger */}
+                {/* 5-Layer Clean Stack Ledger (L5 -> L1) */}
                 <dl className="mt-8 divide-y divide-[var(--tone-border-subtle)] border-t border-b border-[var(--tone-border-subtle)]">
                   {t.architectureSection.tiers.map((tier) => (
                     <div
-                      key={tier.label}
-                      className="grid gap-1.5 py-4 sm:grid-cols-[140px_1fr] sm:items-baseline sm:gap-6"
+                      key={tier.layer}
+                      className="grid gap-1.5 py-4 sm:grid-cols-[200px_1fr] sm:items-baseline sm:gap-6"
                     >
-                      <dt className="text-[14px] font-medium text-[var(--tone-ink)]">
-                        {tier.label}
+                      <dt className="flex items-baseline gap-2.5 text-[14px] font-medium text-[var(--tone-ink)]">
+                        <span className="tone-tabular font-mono text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                          {tier.layer}
+                        </span>
+                        <span>{tier.label}</span>
                       </dt>
-                      <dd className="text-[14.5px] leading-relaxed text-[var(--tone-ink-secondary)]">
+                      <dd className="tone-tabular text-[14.5px] leading-relaxed text-[var(--tone-ink-secondary)]">
                         {tier.summary}
                       </dd>
                     </div>
                   ))}
                 </dl>
+
+                {/* ADR-0005 Four-Species Customization Taxonomy */}
+                <div className="mt-12">
+                  <div className="max-w-[720px]">
+                    <h3 className="text-[18px] font-semibold text-[var(--tone-ink)]">
+                      {t.architectureSection.speciesTitle}
+                    </h3>
+                    <p className="mt-1.5 text-[14px] leading-relaxed text-[var(--tone-ink-muted)]">
+                      {t.architectureSection.speciesSubtitle}
+                    </p>
+                  </div>
+
+                  <div className="mt-6 grid gap-x-8 gap-y-7 border-t border-b border-[var(--tone-border-subtle)] py-7 sm:grid-cols-2 lg:grid-cols-4">
+                    {t.architectureSection.species.map((item) => (
+                      <div key={item.index} className="space-y-1.5">
+                        <div className="tone-tabular font-mono text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                          {item.index}
+                        </div>
+                        <h4 className="text-[15px] font-semibold text-[var(--tone-ink)]">
+                          {item.title}
+                        </h4>
+                        <p className="text-[13.5px] leading-relaxed text-[var(--tone-ink-secondary)]">
+                          {item.detail}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* 3-Tier .fdbpkg Packaging */}
+                <div className="mt-10">
+                  <h3 className="text-[16px] font-semibold text-[var(--tone-ink)]">
+                    {t.architectureSection.packagingTitle}
+                  </h3>
+                  <div className="mt-4 grid gap-4 md:grid-cols-3">
+                    {t.architectureSection.packagingTiers.map((tier) => (
+                      <article
+                        key={tier.id}
+                        className="tone-card flex flex-col gap-2 px-5 py-4"
+                      >
+                        <code className="tone-tabular w-fit rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-2 py-0.5 font-mono text-[12px] text-[var(--tone-ink-secondary)]">
+                          {tier.badge}
+                        </code>
+                        <h4 className="text-[15px] font-semibold text-[var(--tone-ink)]">
+                          {tier.title}
+                        </h4>
+                        <p className="text-[13.5px] leading-relaxed text-[var(--tone-ink-muted)]">
+                          {tier.summary}
+                        </p>
+                      </article>
+                    ))}
+                  </div>
+                </div>
 
                 {/* 4 Core Guarantees */}
                 <div className="mt-10 grid gap-x-8 gap-y-7 sm:grid-cols-2 lg:grid-cols-4">
@@ -505,6 +574,58 @@ export function App() {
                         {fact.detail}
                       </p>
                     </div>
+                  ))}
+                </div>
+              </div>
+            </section>
+
+            {/* Live 6-Repo Open-Source Matrix (github.com/fdbase) */}
+            <section id="ecosystem" className={`${CONTAINER} scroll-mt-16 pb-16 sm:pb-24`}>
+              <div className="border-t border-[var(--tone-border-subtle)] pt-12 sm:pt-16">
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+                  <div className="max-w-[680px]">
+                    <h2 className="text-[24px] leading-[1.24] font-semibold text-[var(--tone-ink)] sm:text-[28px]">
+                      {t.ecosystemSection.title}
+                    </h2>
+                    <p className="mt-2.5 text-[15px] leading-relaxed text-[var(--tone-ink-secondary)]">
+                      {t.ecosystemSection.subtitle}
+                    </p>
+                  </div>
+                  <span className="tone-tabular shrink-0 rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-2.5 py-1 font-mono text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                    {t.ecosystemSection.meta}
+                  </span>
+                </div>
+
+                <div className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  {t.ecosystemSection.repos.map((repo) => (
+                    <a
+                      key={repo.slug}
+                      href={repo.href}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="tone-card tone-focus tone-pressable tone-press-card tone-touch-target group flex flex-col justify-between gap-3 px-5 py-4 hover:border-[var(--tone-border-strong)]"
+                    >
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono text-[14px] font-semibold text-[var(--tone-ink)]">
+                            {repo.name}
+                          </span>
+                          <ArrowUpRight
+                            className="tone-link-transition h-4 w-4 shrink-0 text-[var(--tone-ink-muted)] group-hover:text-[var(--tone-ink)]"
+                            strokeWidth={1.6}
+                          />
+                        </div>
+                        <p className="text-[13.5px] leading-relaxed text-[var(--tone-ink-secondary)]">
+                          {repo.summary}
+                        </p>
+                      </div>
+
+                      <div className="pt-1">
+                        <span className="tone-tabular inline-block rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-2 py-0.5 font-mono text-[12px] text-[var(--tone-ink-muted)]">
+                          {repo.badge}
+                        </span>
+                      </div>
+                    </a>
                   ))}
                 </div>
               </div>
@@ -535,7 +656,7 @@ export function App() {
               <div className="flex flex-col gap-4 md:flex-row md:items-center md:gap-8">
                 <a
                   href="#"
-                  className="tone-focus inline-flex w-fit items-center gap-2.5 rounded-[var(--tone-radius-sm)] text-[15px] font-semibold text-[var(--tone-ink)]"
+                  className="tone-focus tone-touch-target inline-flex w-fit items-center gap-2.5 rounded-[var(--tone-radius-sm)] text-[15px] font-semibold text-[var(--tone-ink)]"
                 >
                   <FdbaseMark size={20} />
                   <span>FDBase</span>
@@ -549,7 +670,7 @@ export function App() {
                     href={LINKS.liveDemo}
                     target="_blank"
                     rel="noreferrer"
-                    className="tone-focus tone-link-transition rounded-[var(--tone-radius-sm)] hover:text-[var(--tone-ink)]"
+                    className="tone-focus tone-link-transition tone-touch-target inline-flex items-center rounded-[var(--tone-radius-sm)] hover:text-[var(--tone-ink)]"
                   >
                     {t.footer.links.live}
                   </a>
@@ -557,17 +678,41 @@ export function App() {
                     href={LINKS.courses}
                     target="_blank"
                     rel="noreferrer"
-                    className="tone-focus tone-link-transition rounded-[var(--tone-radius-sm)] hover:text-[var(--tone-ink)]"
+                    className="tone-focus tone-link-transition tone-touch-target inline-flex items-center rounded-[var(--tone-radius-sm)] hover:text-[var(--tone-ink)]"
                   >
                     {t.footer.links.courses}
                   </a>
                   <a
-                    href={LINKS.github}
+                    href={LINKS.githubOrg}
                     target="_blank"
                     rel="noreferrer"
-                    className="tone-focus tone-link-transition rounded-[var(--tone-radius-sm)] hover:text-[var(--tone-ink)]"
+                    className="tone-focus tone-link-transition tone-touch-target inline-flex items-center rounded-[var(--tone-radius-sm)] hover:text-[var(--tone-ink)]"
                   >
                     {t.footer.links.github}
+                  </a>
+                  <a
+                    href={LINKS.registry}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="tone-focus tone-link-transition tone-touch-target inline-flex items-center rounded-[var(--tone-radius-sm)] hover:text-[var(--tone-ink)]"
+                  >
+                    {t.footer.links.registry}
+                  </a>
+                  <a
+                    href={LINKS.desktop}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="tone-focus tone-link-transition tone-touch-target inline-flex items-center rounded-[var(--tone-radius-sm)] hover:text-[var(--tone-ink)]"
+                  >
+                    {t.footer.links.desktop}
+                  </a>
+                  <a
+                    href={LINKS.mobile}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="tone-focus tone-link-transition tone-touch-target inline-flex items-center rounded-[var(--tone-radius-sm)] hover:text-[var(--tone-ink)]"
+                  >
+                    {t.footer.links.mobile}
                   </a>
                 </nav>
               </div>
@@ -591,7 +736,7 @@ export function App() {
                   href={LINKS.author}
                   target="_blank"
                   rel="noreferrer"
-                  className="tone-focus tone-link-transition inline-flex items-center gap-1 rounded-[var(--tone-radius-sm)] text-[var(--tone-ink-secondary)] hover:text-[var(--tone-ink)]"
+                  className="tone-focus tone-link-transition tone-touch-target inline-flex items-center gap-1 rounded-[var(--tone-radius-sm)] text-[var(--tone-ink-secondary)] hover:text-[var(--tone-ink)]"
                 >
                   <span>chendahuang.com</span>
                   <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={1.5} />

@@ -1,9 +1,10 @@
 /**
- * FDBase Releases Static Control Plane Worker (fdbase.com/releases/*)
+ * FDBase Releases & Registry Static Control Plane Worker (fdbase.com/releases/* & fdbase.com/registry/*)
  *
  * Completely decoupled from `site/` Vite SPA (`not_found_handling: single-page-application`):
  * - Serves signed release manifests (`manifest.json`, `manifest.json.sig`), Atom feeds,
- *   desktop `latest*.yml` / `.blockmap` differential files, tarballs, and `.fdbpkg` bundles from R2.
+ *   desktop (`fdbase/desktop`) `latest*.yml` / `.blockmap` differential files, tarballs,
+ *   `.fdbpkg` bundles, and signed ecosystem registry feeds (`registry/index.json`, `registry/index.json.sig`) from R2.
  * - Never falls back to SPA `index.html`: missing objects strictly return `404` JSON.
  * - Supports `ETag` / `If-None-Match` (`304 Not Modified`) and HTTP `Range` (`206 Partial Content`)
  *   for Electron `.blockmap` differential updates and resumable tarball downloads.
@@ -64,11 +65,13 @@ export interface R2Bucket {
 export interface Env {
   RELEASES_BUCKET: R2Bucket;
   RELEASES_PREFIX?: string;
+  REGISTRY_PREFIX?: string;
   DEFAULT_CACHE_MAX_AGE?: string;
 }
 
 const MUTABLE_CONTROL_PLANE_PATTERNS: RegExp[] = [
   /^manifest\.json(?:\.sig)?$/,
+  /^registry\/index\.json(?:\.sig)?$/,
   /^atom\.xml$/,
   /^security-atom\.xml$/,
   /^desktop\/[^/]+\/latest(?:-[^/]+)?\.yml$/,
@@ -87,22 +90,7 @@ function jsonResponse(body: Record<string, unknown>, status: number, extraHeader
   return new Response(JSON.stringify(body), { status, headers });
 }
 
-function normalizeObjectKey(pathname: string, prefix: string): { key: string } | { error: string } {
-  const cleanPrefix = prefix.replace(/\/+$/, "") || "/releases";
-  if (pathname === cleanPrefix || pathname === `${cleanPrefix}/`) {
-    return { key: "manifest.json" };
-  }
-  if (!pathname.startsWith(`${cleanPrefix}/`)) {
-    return { error: "invalid_prefix" };
-  }
-
-  let rawKey: string;
-  try {
-    rawKey = decodeURIComponent(pathname.slice(cleanPrefix.length + 1));
-  } catch {
-    return { error: "malformed_uri_encoding" };
-  }
-
+function validateRelativeKey(rawKey: string): { segments: string[] } | { error: string } {
   if (!rawKey || rawKey.startsWith("/") || rawKey.includes("\\") || rawKey.includes("\0")) {
     return { error: "invalid_key" };
   }
@@ -113,13 +101,61 @@ function normalizeObjectKey(pathname: string, prefix: string): { key: string } |
       return { error: "path_traversal_rejected" };
     }
   }
-
-  return { key: segments.join("/") };
+  return { segments };
 }
 
-function inferContentType(key: string): string {
+export function normalizeObjectKey(
+  pathname: string,
+  releasesPrefix: string = "/releases",
+  registryPrefix: string = "/registry",
+): { key: string } | { error: string } {
+  const cleanReleases = releasesPrefix.replace(/\/+$/, "") || "/releases";
+  const cleanRegistry = registryPrefix.replace(/\/+$/, "") || "/registry";
+
+  if (pathname === cleanReleases || pathname === `${cleanReleases}/`) {
+    return { key: "manifest.json" };
+  }
+  if (pathname.startsWith(`${cleanReleases}/`)) {
+    let rawKey: string;
+    try {
+      rawKey = decodeURIComponent(pathname.slice(cleanReleases.length + 1));
+    } catch {
+      return { error: "malformed_uri_encoding" };
+    }
+    const validated = validateRelativeKey(rawKey);
+    if ("error" in validated) return validated;
+    return { key: validated.segments.join("/") };
+  }
+
+  if (pathname === cleanRegistry || pathname === `${cleanRegistry}/`) {
+    return { key: "registry/index.json" };
+  }
+  if (pathname.startsWith(`${cleanRegistry}/`)) {
+    let rawKey: string;
+    try {
+      rawKey = decodeURIComponent(pathname.slice(cleanRegistry.length + 1));
+    } catch {
+      return { error: "malformed_uri_encoding" };
+    }
+    const validated = validateRelativeKey(rawKey);
+    if ("error" in validated) return validated;
+    return { key: `registry/${validated.segments.join("/")}` };
+  }
+
+  return { error: "invalid_prefix" };
+}
+
+export function inferContentType(key: string): string {
   const lower = key.toLowerCase();
-  if (lower.endsWith(".json") || lower.endsWith(".json.sig")) {
+  if (
+    lower.endsWith(".sig") ||
+    lower.endsWith("sha256sums") ||
+    lower.endsWith(".txt") ||
+    lower.endsWith(".asc")
+  ) {
+    return "text/plain; charset=utf-8";
+  }
+  if (lower.endsWith(".json")) {
     return "application/json; charset=utf-8";
   }
   if (lower.endsWith(".xml")) {
@@ -127,9 +163,6 @@ function inferContentType(key: string): string {
   }
   if (lower.endsWith(".yml") || lower.endsWith(".yaml")) {
     return "text/yaml; charset=utf-8";
-  }
-  if (lower.endsWith("sha256sums") || lower.endsWith("sha256sums.sig") || lower.endsWith(".txt") || lower.endsWith(".asc")) {
-    return "text/plain; charset=utf-8";
   }
   if (lower.endsWith(".tar.gz") || lower.endsWith(".tgz")) {
     return "application/gzip";
@@ -146,11 +179,11 @@ function inferContentType(key: string): string {
   return "application/octet-stream";
 }
 
-function isMutableControlPlaneKey(key: string): boolean {
+export function isMutableControlPlaneKey(key: string): boolean {
   return MUTABLE_CONTROL_PLANE_PATTERNS.some((pattern) => pattern.test(key));
 }
 
-function cacheControlForKey(key: string, defaultMaxAgeSec: number): string {
+export function cacheControlForKey(key: string, defaultMaxAgeSec: number): string {
   if (isMutableControlPlaneKey(key)) {
     return `public, max-age=${defaultMaxAgeSec}, stale-while-revalidate=86400`;
   }
@@ -228,14 +261,15 @@ export default {
     }
 
     const url = new URL(request.url);
-    const prefix = env.RELEASES_PREFIX || "/releases";
+    const releasesPrefix = (env.RELEASES_PREFIX || "/releases").replace(/\/+$/, "") || "/releases";
+    const registryPrefix = (env.REGISTRY_PREFIX || "/registry").replace(/\/+$/, "") || "/registry";
     const defaultMaxAge = Math.max(30, Number.parseInt(env.DEFAULT_CACHE_MAX_AGE || "300", 10) || 300);
 
-    if (url.pathname === `${prefix.replace(/\/+$/, "")}/healthz`) {
+    if (url.pathname === `${releasesPrefix}/healthz` || url.pathname === `${registryPrefix}/healthz`) {
       return jsonResponse({ ok: true, service: "fdbase-releases-worker" }, 200);
     }
 
-    const parsed = normalizeObjectKey(url.pathname, prefix);
+    const parsed = normalizeObjectKey(url.pathname, releasesPrefix, registryPrefix);
     if ("error" in parsed) {
       return jsonResponse({ error: parsed.error, path: url.pathname }, 400);
     }

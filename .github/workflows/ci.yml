@@ -21,6 +21,7 @@ jobs:
       mode: ${{ steps.plan.outputs.mode }}
       server: ${{ steps.plan.outputs.server }}
       web: ${{ steps.plan.outputs.web }}
+      site: ${{ steps.plan.outputs.site }}
       sdk: ${{ steps.plan.outputs.sdk }}
       deploy: ${{ steps.plan.outputs.deploy }}
     steps:
@@ -75,6 +76,7 @@ jobs:
             echo "mode=full" >> "${GITHUB_OUTPUT}"
             echo "server=true" >> "${GITHUB_OUTPUT}"
             echo "web=true" >> "${GITHUB_OUTPUT}"
+            echo "site=true" >> "${GITHUB_OUTPUT}"
             echo "sdk=true" >> "${GITHUB_OUTPUT}"
             echo "deploy=true" >> "${GITHUB_OUTPUT}"
             exit 0
@@ -90,14 +92,16 @@ jobs:
             echo "${changed}" | grep -qE "${re}"
           }
 
-          server="false"; web="false"; sdk="false"; deploy="false"
+          server="false"; web="false"; site="false"; sdk="false"; deploy="false"
           if has_match '^(server/|plugins/|docs/openapi\.json$|VERSION$|Makefile$|\.github/workflows/ci\.yml$)'; then server="true"; fi
           if has_match '^(web/|VERSION$|\.github/workflows/ci\.yml$)'; then web="true"; fi
+          if has_match '^(site/|\.github/workflows/ci\.yml$)'; then site="true"; fi
           if has_match '^(sdk/|server/internal/ext/wire/|VERSION$|\.github/workflows/ci\.yml$)'; then sdk="true"; fi
           if has_match '^(deploy/|scripts/|Dockerfile$|docker-compose.*\.yml$|\.env\.example$|\.dockerignore$|VERSION$|Makefile$|\.github/workflows/)'; then deploy="true"; fi
 
           echo "server=${server}" >> "${GITHUB_OUTPUT}"
           echo "web=${web}" >> "${GITHUB_OUTPUT}"
+          echo "site=${site}" >> "${GITHUB_OUTPUT}"
           echo "sdk=${sdk}" >> "${GITHUB_OUTPUT}"
           echo "deploy=${deploy}" >> "${GITHUB_OUTPUT}"
 
@@ -702,6 +706,38 @@ jobs:
           fi
           echo "PASS: zero @radix-ui and zero transition-all."
 
+  site:
+    name: Website & Releases Worker Gates
+    needs: [plan]
+    if: needs.plan.outputs.site == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: site/pnpm-lock.yaml
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Site typecheck, production build & releases-worker gates
+        run: |
+          set -euo pipefail
+          pnpm run typecheck
+          pnpm run build
+          ./node_modules/.bin/tsc -p releases-worker/tsconfig.json --noEmit
+          (cd releases-worker && node --test test/worker.test.ts)
+
   ci-gate:
     name: CI Gate
     needs:
@@ -712,6 +748,7 @@ jobs:
       - server-unit-runtime
       - server-e2e-conformance
       - web
+      - site
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -725,9 +762,10 @@ jobs:
           RES_SERVER_RUNTIME: ${{ needs.server-unit-runtime.result }}
           RES_SERVER_E2E: ${{ needs.server-e2e-conformance.result }}
           RES_WEB: ${{ needs.web.result }}
+          RES_SITE: ${{ needs.site.result }}
         run: |
           set -euo pipefail
-          echo "plan=${RES_PLAN} sdk-deploy=${RES_SDK_DEPLOY} server-core=${RES_SERVER_CORE} server-modules=${RES_SERVER_MODULES} server-runtime=${RES_SERVER_RUNTIME} server-e2e=${RES_SERVER_E2E} web=${RES_WEB}"
+          echo "plan=${RES_PLAN} sdk-deploy=${RES_SDK_DEPLOY} server-core=${RES_SERVER_CORE} server-modules=${RES_SERVER_MODULES} server-runtime=${RES_SERVER_RUNTIME} server-e2e=${RES_SERVER_E2E} web=${RES_WEB} site=${RES_SITE}"
           for pair in \
             "plan:${RES_PLAN}" \
             "sdk-deploy:${RES_SDK_DEPLOY}" \
@@ -735,7 +773,8 @@ jobs:
             "server-unit-modules:${RES_SERVER_MODULES}" \
             "server-unit-runtime:${RES_SERVER_RUNTIME}" \
             "server-e2e-conformance:${RES_SERVER_E2E}" \
-            "web:${RES_WEB}"; do
+            "web:${RES_WEB}" \
+            "site:${RES_SITE}"; do
             name="${pair%%:*}"
             res="${pair#*:}"
             if [[ "${res}" != "success" && "${res}" != "skipped" ]]; then
