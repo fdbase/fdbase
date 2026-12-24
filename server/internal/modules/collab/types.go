@@ -20,6 +20,7 @@ const (
 	EventCommentResolved = "ext.collab.comment.resolved"
 
 	DefaultBacklinkRelation = "references"
+	AutoBacklinkRelation    = "mentions"
 )
 
 // Sentinel errors returned by mod-collab.

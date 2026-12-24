@@ -23,9 +23,10 @@ type Module struct {
 	bus           drivers.EventBus
 	service       *Service
 
-	mu      sync.RWMutex
-	started bool
-	moveSub drivers.Subscription
+	mu          sync.RWMutex
+	started     bool
+	moveSub     drivers.Subscription
+	upsertedSub drivers.Subscription
 }
 
 // SetMigrationPool configures the Direct() PostgreSQL pool used by Init() for DDL migrations.
@@ -118,6 +119,7 @@ func (m *Module) Manifest() *extsdk.Manifest {
 		Events: &extsdk.EventHooks{
 			Subscribes: []string{
 				"vfs.entry.moved",
+				"vfs.file.upserted",
 			},
 			Emits: []string{
 				EventBacklinkCreated,
@@ -182,6 +184,24 @@ func (m *Module) Start(_ context.Context) error {
 		}
 		m.moveSub = sub
 	}
+	if m.bus != nil && m.upsertedSub == nil {
+		sub, err := m.bus.Subscribe("vfs.file.upserted", func(eCtx context.Context, evt drivers.Event) {
+			if m.service == nil {
+				return
+			}
+			if hErr := m.service.HandleVFSFileUpserted(eCtx, evt); hErr != nil {
+				slog.Warn("collab: sync auto-backlinks from vfs.file.upserted failed", "error", hErr)
+			}
+		})
+		if err != nil {
+			if m.moveSub != nil {
+				m.moveSub.Unsubscribe()
+				m.moveSub = nil
+			}
+			return fmt.Errorf("collab: subscribe vfs.file.upserted: %w", err)
+		}
+		m.upsertedSub = sub
+	}
 	m.started = true
 	return nil
 }
@@ -195,6 +215,10 @@ func (m *Module) Stop(_ context.Context) error {
 	if m.moveSub != nil {
 		m.moveSub.Unsubscribe()
 		m.moveSub = nil
+	}
+	if m.upsertedSub != nil {
+		m.upsertedSub.Unsubscribe()
+		m.upsertedSub = nil
 	}
 	m.started = false
 	m.mu.Unlock()

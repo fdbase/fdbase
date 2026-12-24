@@ -53,6 +53,9 @@ export default defineConfig({
           }
           if (id.includes("/katex/")) return "markdown-math";
           if (id.includes("/mermaid/") || id.includes("@mermaid-js/")) return "markdown-mermaid";
+          if (id.includes("/@lexical/") || id.includes("/lexical/")) {
+            return "wiki-editor";
+          }
           if (
             id.includes("/node_modules/react/") ||
             id.includes("/node_modules/react-dom/") ||

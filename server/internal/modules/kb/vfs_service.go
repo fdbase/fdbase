@@ -825,7 +825,17 @@ func (s *VFSService) CompleteUpload(ctx context.Context, uploadID string, actorI
 	delete(s.uploadLocks, uploadID)
 	s.uploadsMu.Unlock()
 
-	s.publishFileEvent(ctx, "vfs.file.upserted", space, sf, actorID)
+	var extractedURIs []string
+	if IsMarkdownFile(sess.RelPath, sess.MimeType) && totalWritten <= MaxTextPreviewBytes {
+		if rf, oErr := handle.root.Open(sess.RelPath); oErr == nil {
+			if raw, rErr := io.ReadAll(io.LimitReader(rf, MaxTextPreviewBytes+1)); rErr == nil && int64(len(raw)) <= MaxTextPreviewBytes {
+				extractedURIs = ExtractMarkdownLinks(string(raw), space.Slug)
+			}
+			_ = rf.Close()
+		}
+	}
+
+	s.publishFileEventWithLinks(ctx, "vfs.file.upserted", space, sf, actorID, extractedURIs)
 	return sf, nil
 }
 
@@ -853,6 +863,13 @@ func (s *VFSService) AbortUpload(ctx context.Context, uploadID string) error {
 // drivers.LocalRootStorage (os.Root), enforces disk watermark & space quota, persists
 // space_files + space_file_versions, and publishes vfs.file.upserted.
 func (s *VFSService) WriteFile(ctx context.Context, spaceSlug, relPath string, data []byte, mimeType string, actorID string) (*SpaceFile, error) {
+	return s.WriteFileWithExpectedSHA256(ctx, spaceSlug, relPath, data, mimeType, actorID, "")
+}
+
+// WriteFileWithExpectedSHA256 behaves like WriteFile, and when expectedSHA256 is non-empty,
+// performs an optimistic concurrency check against the current file's SHA-256 digest,
+// returning ErrVersionConflict if the file was modified concurrently.
+func (s *VFSService) WriteFileWithExpectedSHA256(ctx context.Context, spaceSlug, relPath string, data []byte, mimeType string, actorID string, expectedSHA256 string) (*SpaceFile, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -882,6 +899,17 @@ func (s *VFSService) WriteFile(ctx context.Context, spaceSlug, relPath string, d
 	if err != nil {
 		return nil, err
 	}
+
+	if expected := normalizeExpectedSHA256(expectedSHA256); expected != "" {
+		currentSHA, exists, err := s.currentFileSHA256(ctx, space, handle, cleanPath)
+		if err != nil {
+			return nil, err
+		}
+		if exists && currentSHA != "" && !strings.EqualFold(currentSHA, expected) {
+			return nil, fmt.Errorf("%w: expected=%s actual=%s", ErrVersionConflict, expected, currentSHA)
+		}
+	}
+
 	if err := handle.storage.WriteAtomic(ctx, cleanPath, data, 0o644); err != nil {
 		return nil, fmt.Errorf("kb: atomic write %s/%s: %w", spaceSlug, cleanPath, err)
 	}
@@ -906,8 +934,46 @@ func (s *VFSService) WriteFile(ctx context.Context, spaceSlug, relPath string, d
 	}
 	sf.DiskWarning = wm.Warning
 
-	s.publishFileEvent(ctx, "vfs.file.upserted", space, sf, actorID)
+	var extractedURIs []string
+	if IsMarkdownFile(cleanPath, mimeType) {
+		extractedURIs = ExtractMarkdownLinks(string(data), space.Slug)
+	}
+	s.publishFileEventWithLinks(ctx, "vfs.file.upserted", space, sf, actorID, extractedURIs)
 	return sf, nil
+}
+
+func normalizeExpectedSHA256(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || s == "*" {
+		return ""
+	}
+	s = strings.TrimPrefix(s, "W/")
+	s = strings.Trim(s, `"`)
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
+func (s *VFSService) currentFileSHA256(ctx context.Context, space spaceRecord, handle *spaceHandle, cleanPath string) (string, bool, error) {
+	if s.pool != nil {
+		meta, deletedOnly, err := s.lookupFileMeta(ctx, space, cleanPath)
+		if err != nil {
+			return "", false, err
+		}
+		if deletedOnly {
+			return "", false, nil
+		}
+		if meta != nil && strings.TrimSpace(meta.SHA256) != "" {
+			return strings.ToLower(strings.TrimSpace(meta.SHA256)), true, nil
+		}
+	}
+	raw, err := handle.storage.Read(ctx, cleanPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), true, nil
 }
 
 // ReadFile reads a file strictly through drivers.LocalRootStorage (os.Root).
@@ -2087,10 +2153,14 @@ func (s *VFSService) markCloudAssetCached(ctx context.Context, meta *SpaceFile) 
 }
 
 func (s *VFSService) publishFileEvent(ctx context.Context, evtType string, space spaceRecord, sf *SpaceFile, actorID string) {
+	s.publishFileEventWithLinks(ctx, evtType, space, sf, actorID, nil)
+}
+
+func (s *VFSService) publishFileEventWithLinks(ctx context.Context, evtType string, space spaceRecord, sf *SpaceFile, actorID string, extractedURIs []string) {
 	if s.eventBus == nil || sf == nil {
 		return
 	}
-	data, err := json.Marshal(map[string]any{
+	payload := map[string]any{
 		"file_id":    sf.ID,
 		"space_id":   space.ID,
 		"space_slug": space.Slug,
@@ -2103,7 +2173,11 @@ func (s *VFSService) publishFileEvent(ctx context.Context, evtType string, space
 		"sha256":     sf.SHA256,
 		"version_no": sf.VersionNo,
 		"actor_id":   actorID,
-	})
+	}
+	if extractedURIs != nil {
+		payload["extracted_uris"] = extractedURIs
+	}
+	data, err := json.Marshal(payload)
 	if err != nil {
 		return
 	}

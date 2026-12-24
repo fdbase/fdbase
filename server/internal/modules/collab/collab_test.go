@@ -463,3 +463,42 @@ func TestDashboardWidgetsCRUD_PG17(t *testing.T) {
 		t.Fatalf("expected ErrNotFound on second delete, got %v", err)
 	}
 }
+
+func TestCollabModuleSubscribesToVFSFileUpserted(t *testing.T) {
+	bus := drivers.NewMemoryEventBus()
+	defer func() { _ = bus.Close() }()
+
+	mod := NewModule(nil, bus)
+	manifest := mod.Manifest()
+	found := false
+	for _, s := range manifest.Events.Subscribes {
+		if s == "vfs.file.upserted" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected vfs.file.upserted in manifest.Events.Subscribes, got %v", manifest.Events.Subscribes)
+	}
+	if err := mod.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	// Publishing a vfs.file.upserted event with nil pool must not panic.
+	payload, _ := json.Marshal(map[string]any{
+		"space_id":       "550e8400-e29b-41d4-a716-446655440000",
+		"space_slug":     "eng",
+		"file_id":        "doc-1",
+		"extracted_uris": []string{"fdb://eng/kb/doc/doc-2"},
+	})
+	if err := bus.Publish(context.Background(), drivers.Event{
+		Type:       "vfs.file.upserted",
+		Source:     "/core/kb/vfs",
+		SubjectURI: "fdb://eng/vfs/file/doc-1",
+		Data:       payload,
+	}); err != nil {
+		t.Fatalf("Publish vfs.file.upserted: %v", err)
+	}
+	if err := mod.Stop(context.Background()); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+}

@@ -160,11 +160,33 @@ func TestKBAPI_FullFileTreeVersionsTrashRestoreAndBatchLifecycle(t *testing.T) {
 		t.Fatalf("write file v2 expected 200, got %d: %s", resp.StatusCode, raw)
 	}
 
-	// 3. Read file by path.
+	// 3. Read file by path (includes sha256 for optimistic locking).
 	qPath := url.QueryEscape("guides/onboarding/welcome.md")
 	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodGet, "/api/v1/spaces/"+slug+"/file?path="+qPath, nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), "Welcome v2") {
 		t.Fatalf("read file expected 200 with v2, got %d: %s", resp.StatusCode, raw)
+	}
+	var readFileOut modkb.FileContent
+	if err := json.Unmarshal(raw, &readFileOut); err != nil || readFileOut.SHA256 == "" {
+		t.Fatalf("read file expected non-empty sha256, got err=%v body=%s", err, raw)
+	}
+	// Stale expected_sha256 must return HTTP 409 with stable code CONFLICT.
+	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodPut, "/api/v1/spaces/"+slug+"/file", map[string]any{
+		"path":            "guides/onboarding/welcome.md",
+		"content":         "# Stale write",
+		"expected_sha256": "deadbeef",
+	})
+	if resp.StatusCode != http.StatusConflict || !strings.Contains(string(raw), `"code":"CONFLICT"`) {
+		t.Fatalf("stale expected_sha256 expected 409 CONFLICT, got %d: %s", resp.StatusCode, raw)
+	}
+	// Matching expected_sha256 succeeds and returns updated sha256.
+	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodPut, "/api/v1/spaces/"+slug+"/file", map[string]any{
+		"path":            "guides/onboarding/welcome.md",
+		"content":         "# Welcome v2\n\nUpdated onboarding steps.",
+		"expected_sha256": readFileOut.SHA256,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("matching expected_sha256 expected 200, got %d: %s", resp.StatusCode, raw)
 	}
 
 	// 4. List files, Tree (include_counts=true and false), Tree Batch.

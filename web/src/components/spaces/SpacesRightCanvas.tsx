@@ -17,6 +17,7 @@ import { hasToneIRPayload, validateToneIRProps } from "@/shell/tone-ir";
 import type { FileEntry, SpaceSummary } from "@/types";
 import { parseSpaceCollabFileUri, type RightPanelMode } from "./spaces-view-helpers";
 import { type ActiveFilePreview, SpacesFilePreview } from "./SpacesFilePreview";
+import type { SaveConflictState } from "./useSpacesFilePreview";
 
 const SpacesGitTab = lazy(() =>
   import("./SpacesGitTab").then((m) => ({ default: m.SpacesGitTab })),
@@ -45,6 +46,11 @@ export interface SpacesRightCanvasProps {
   draftContent: string;
   saving: boolean;
   autoEditPath: string | null;
+  conflictState?: SaveConflictState | null;
+  onAcceptServerConflict?: () => void;
+  onOverwriteLocalConflict?: () => Promise<void>;
+  onSaveMergedConflict?: (merged: string) => Promise<void>;
+  onDismissConflict?: () => void;
   onSetRightPanel: (panel: RightPanelMode) => void;
   onSourcesCountChange: () => void;
   onChangeDraft: (next: string) => void;
@@ -156,6 +162,11 @@ export function SpacesRightCanvas({
   draftContent,
   saving,
   autoEditPath,
+  conflictState,
+  onAcceptServerConflict,
+  onOverwriteLocalConflict,
+  onSaveMergedConflict,
+  onDismissConflict,
   onSetRightPanel,
   onSourcesCountChange,
   onChangeDraft,
@@ -259,6 +270,11 @@ export function SpacesRightCanvas({
             draftContent={draftContent}
             saving={saving}
             autoEditPath={autoEditPath}
+            conflictState={conflictState}
+            onAcceptServerConflict={onAcceptServerConflict}
+            onOverwriteLocalConflict={onOverwriteLocalConflict}
+            onSaveMergedConflict={onSaveMergedConflict}
+            onDismissConflict={onDismissConflict}
             onChangeDraft={onChangeDraft}
             onSaveTextFile={onSaveTextFile}
             onLoadSheetPage={(entry, sheet, offset) => onLoadSheetPage(entry, sheet, offset)}

@@ -25,6 +25,7 @@ export interface FileEntry {
   is_dir: boolean;
   size_bytes: number;
   mime_type: string;
+  sha256?: string;
   updated_at: string;
 }
 
@@ -33,8 +34,37 @@ export interface FileContent {
   name: string;
   size_bytes: number;
   mime_type: string;
+  sha256?: string;
   content: string;
   updated_at: string;
+}
+
+export interface FederatedSearchItem {
+  type: string;
+  id: string;
+  uri: string;
+  title: string;
+  snippet?: string;
+  space_id?: string;
+  space_slug?: string;
+  space_name?: string;
+  route_hint?: string;
+  meta?: Record<string, unknown>;
+}
+
+export interface ResolvedFdbResource {
+  uri: string;
+  found: boolean;
+  kind: string;
+  title: string;
+  snippet?: string;
+  space_id?: string;
+  space_slug?: string;
+  space_name?: string;
+  route_hint?: string;
+  backlinks_count?: number;
+  comments_count?: number;
+  metadata?: Record<string, unknown>;
 }
 
 // --- M3: Space VFS Chunked Uploads, Sheet Preview & KB Search ---

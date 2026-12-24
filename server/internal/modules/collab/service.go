@@ -451,6 +451,164 @@ func (s *Service) RewriteMovedPaths(ctx context.Context, spaceID, spaceSlug, fro
 	return nil
 }
 
+// vfsFileUpsertedPayload mirrors the vfs.file.upserted CloudEvent data published by ext-vfs.
+type vfsFileUpsertedPayload struct {
+	FileID        string    `json:"file_id"`
+	SpaceID       string    `json:"space_id"`
+	SpaceSlug     string    `json:"space_slug"`
+	RelPath       string    `json:"rel_path"`
+	MimeType      string    `json:"mime_type"`
+	ExtractedURIs *[]string `json:"extracted_uris"`
+}
+
+// HandleVFSFileUpserted processes a `vfs.file.upserted` CloudEvent and diff-syncs
+// automatic `mentions` backlinks in space_file_links without cross-module coupling.
+func (s *Service) HandleVFSFileUpserted(ctx context.Context, evt drivers.Event) error {
+	if s == nil || len(evt.Data) == 0 {
+		return nil
+	}
+	var payload vfsFileUpsertedPayload
+	if err := json.Unmarshal(evt.Data, &payload); err != nil {
+		return fmt.Errorf("collab: decode vfs.file.upserted payload: %w", err)
+	}
+	if payload.ExtractedURIs == nil {
+		return nil
+	}
+
+	spaceID := strings.TrimSpace(payload.SpaceID)
+	if spaceID == "" {
+		spaceID = strings.TrimSpace(evt.SpaceID)
+	}
+	if _, err := uuid.Parse(spaceID); err != nil {
+		return nil
+	}
+
+	fromURI := strings.TrimSpace(evt.SubjectURI)
+	if fromURI == "" && strings.TrimSpace(payload.SpaceSlug) != "" && strings.TrimSpace(payload.FileID) != "" {
+		fromURI = "fdb://" + strings.TrimSpace(payload.SpaceSlug) + "/vfs/file/" + strings.TrimSpace(payload.FileID)
+	}
+	if _, err := ValidateFDBURI(fromURI); err != nil {
+		return nil
+	}
+
+	return s.SyncAutoBacklinks(ctx, spaceID, fromURI, *payload.ExtractedURIs)
+}
+
+// SyncAutoBacklinks atomically reconciles `mentions` backlinks originating from fromURI
+// in spaceID so newly added references create links and removed references are cleaned up.
+func (s *Service) SyncAutoBacklinks(ctx context.Context, spaceID, fromURI string, targetURIs []string) error {
+	if s == nil || s.pool == nil {
+		return ErrDatabaseRequired
+	}
+	normSpaceID, err := validateUUID("space_id", spaceID, true)
+	if err != nil {
+		return err
+	}
+	if _, err := ValidateFDBURI(fromURI); err != nil {
+		return fmt.Errorf("from_uri: %w", err)
+	}
+
+	desiredOrder := make([]string, 0, len(targetURIs))
+	desiredSet := make(map[string]struct{}, len(targetURIs))
+	for _, raw := range targetURIs {
+		toURI := strings.TrimSpace(raw)
+		if toURI == "" || toURI == fromURI {
+			continue
+		}
+		if _, err := ValidateFDBURI(toURI); err != nil {
+			continue
+		}
+		if _, dup := desiredSet[toURI]; dup {
+			continue
+		}
+		desiredSet[toURI] = struct{}{}
+		desiredOrder = append(desiredOrder, toURI)
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("collab: begin sync auto backlinks tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	rows, err := tx.Query(ctx, `
+		SELECT id::text, to_uri
+		FROM space_file_links
+		WHERE space_id = $1::uuid AND from_uri = $2 AND relation = $3
+		FOR UPDATE
+	`, normSpaceID, fromURI, AutoBacklinkRelation)
+	if err != nil {
+		return fmt.Errorf("collab: query existing auto backlinks: %w", err)
+	}
+	existingByURI := make(map[string]string)
+	var staleIDs []string
+	for rows.Next() {
+		var id, toURI string
+		if err := rows.Scan(&id, &toURI); err != nil {
+			rows.Close()
+			return err
+		}
+		existingByURI[toURI] = id
+		if _, keep := desiredSet[toURI]; !keep {
+			staleIDs = append(staleIDs, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("collab: iterate existing auto backlinks: %w", err)
+	}
+	rows.Close()
+
+	for _, id := range staleIDs {
+		if _, err := tx.Exec(ctx, `DELETE FROM space_file_links WHERE id = $1::uuid`, id); err != nil {
+			return fmt.Errorf("collab: delete stale auto backlink %s: %w", id, err)
+		}
+	}
+
+	type createdEdge struct {
+		id    string
+		toURI string
+	}
+	var created []createdEdge
+	for _, toURI := range desiredOrder {
+		if _, exists := existingByURI[toURI]; exists {
+			continue
+		}
+		var insertedID string
+		err := tx.QueryRow(ctx, `
+			INSERT INTO space_file_links (space_id, from_uri, to_uri, relation, weight)
+			VALUES ($1::uuid, $2, $3, $4, 1.0)
+			ON CONFLICT (space_id, from_uri, to_uri, relation) DO NOTHING
+			RETURNING id::text
+		`, normSpaceID, fromURI, toURI, AutoBacklinkRelation).Scan(&insertedID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("collab: insert auto backlink to %s: %w", toURI, err)
+		}
+		created = append(created, createdEdge{id: insertedID, toURI: toURI})
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("collab: commit sync auto backlinks tx: %w", err)
+	}
+
+	if len(created) > 0 {
+		orgID, _ := s.lookupSpaceOrgID(ctx, normSpaceID)
+		for _, edge := range created {
+			s.publishEvent(ctx, EventBacklinkCreated, orgID, normSpaceID, edge.toURI, map[string]any{
+				"link_id":  edge.id,
+				"from_uri": fromURI,
+				"to_uri":   edge.toURI,
+				"relation": AutoBacklinkRelation,
+				"weight":   float32(1.0),
+			})
+		}
+	}
+	return nil
+}
+
 // CreateComment validates target_uri as a strict fdb:// URI, persists the anchored comment,
 // and emits the `ext.collab.comment.created` CloudEvent.
 func (s *Service) CreateComment(ctx context.Context, in CreateCommentInput) (Comment, error) {
