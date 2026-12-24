@@ -174,6 +174,33 @@ describe("KB / VFS pure helpers characterization (space-utils.ts & kb-tree-utils
     );
     assert.equal(resolveEntryFileStatus(makeNode({ rel_path: "plain.md" })), null);
 
+    // Issue #7: includeRefinery: false suppresses ALL refinery badges while preserving pure VFS / cloud badges
+    for (const st of ["pending", "queued", "parsing", "partial", "indexed", "ready", "failed"]) {
+      assert.equal(
+        resolveEntryFileStatus(makeNode({ rel_path: "a.pdf", refinery_status: st }), {
+          includeRefinery: false,
+        }),
+        null,
+        `includeRefinery: false must suppress refinery_status="${st}"`,
+      );
+    }
+    assert.equal(
+      resolveEntryFileStatus(
+        makeNode({ rel_path: "secret.pdf", locked: true, refinery_status: "failed" }),
+        { includeRefinery: false },
+      ),
+      "locked",
+      "includeRefinery: false must preserve pure VFS locked badge",
+    );
+    assert.equal(
+      resolveEntryFileStatus(
+        makeNode({ rel_path: "remote.bin", cache_state: "none", refinery_status: "parsing" }),
+        { includeRefinery: false },
+      ),
+      "cloud-uncached",
+      "includeRefinery: false must preserve cloud-uncached badge",
+    );
+
     assert.equal(
       resolveEntryFolderVariant(
         makeNode({ rel_path: "repo", is_dir: true, source_type: "git" }),
@@ -744,6 +771,379 @@ describe("Issue #7 TDD Safety Net: KB / VFS vs Refinery API & UI Capability Sepa
       );
       assert.match(entTreeHtml, /scan\.pdf/);
       assert.match(entTreeHtml, /Git/, "Enabled mod-git-kb must render Git section in SpacesTree");
+    } finally {
+      reg.reset();
+    }
+  });
+
+  it("enforces Issue #7 Red-Green invariants: explicit refinery disable overrides slots, zero pinned/tree/preview refinery badges, zero /page-image 404s, and zero /refinery HTTP calls", async () => {
+    const [
+      { I18nProvider },
+      { SpacesTree },
+      { SpacesFilePreview },
+      { SourceBboxViewer, resolveSourcePdfPageImageUrl },
+      { SettingsOpsTab },
+      registryMod,
+    ] = await Promise.all([
+      vite.ssrLoadModule("/src/lib/i18n.tsx") as Promise<{
+        I18nProvider: React.ComponentType<{ children: React.ReactNode }>;
+      }>,
+      vite.ssrLoadModule("/src/components/spaces/SpacesTree.tsx") as Promise<
+        typeof import("../components/spaces/SpacesTree.tsx")
+      >,
+      vite.ssrLoadModule("/src/components/spaces/SpacesFilePreview.tsx") as Promise<
+        typeof import("../components/spaces/SpacesFilePreview.tsx")
+      >,
+      vite.ssrLoadModule("/src/components/SourceBboxViewer.tsx") as Promise<
+        typeof import("../components/SourceBboxViewer.tsx")
+      >,
+      vite.ssrLoadModule("/src/components/SettingsOpsTab.tsx") as Promise<
+        typeof import("../components/SettingsOpsTab.tsx")
+      >,
+      vite.ssrLoadModule("/src/shell/plugin-registry.ts") as Promise<{
+        shellPluginRegistry: ShellPluginRegistry;
+      }>,
+    ]);
+
+    const reg = registryMod.shellPluginRegistry;
+    reg.reset();
+
+    const forbiddenUrls: string[] = [];
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (/\/(refinery|refined|reindex|page-image)\b/.test(url)) {
+        forbiddenUrls.push(url);
+      }
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    try {
+      // 1. Explicit disable via capabilities.refinery=false OR extensions enabled:false MUST override any registered refinery slots
+      reg.applyUIManifest({
+        profile: "enterprise",
+        capabilities: { fts: true, refinery: false, rag_pgvector: false },
+        extensions: [
+          { slug: "ext-vfs", enabled: true },
+          { slug: "ext-refinery", enabled: false },
+        ],
+        slots: [
+          {
+            id: "preview-parsed",
+            slot: "space.previewTab",
+            extension: "ext-refinery",
+            capability: "refinery",
+          },
+          {
+            id: "ops-refinery",
+            slot: "settings.opsSection",
+            extension: "ext-refinery",
+            capability: "refinery",
+          },
+        ],
+      });
+      const disabledSnap = reg.getCapabilitiesSnapshot();
+      assert.equal(
+        disabledSnap.refineryEnabled,
+        false,
+        "Explicitly disabled ext-refinery must override slots and set refineryEnabled=false",
+      );
+      assert.equal(
+        disabledSnap.isExtensionEnabled("ext-refinery", ["refinery"]),
+        false,
+        "isExtensionEnabled('ext-refinery') must return false when disabled",
+      );
+
+      // Omitting ext-refinery from workspace extensions list must also report disabled
+      reg.applyUIManifest({
+        profile: "workspace",
+        capabilities: { fts: true, refinery: false, rag_pgvector: false },
+        extensions: [{ slug: "ext-vfs", enabled: true }],
+        slots: [],
+      });
+      const omittedSnap = reg.getCapabilitiesSnapshot();
+      assert.equal(omittedSnap.refineryEnabled, false);
+      assert.equal(
+        omittedSnap.isExtensionEnabled("ext-refinery", ["refinery"]),
+        false,
+        "Workspace manifest omitting ext-refinery must report isExtensionEnabled('ext-refinery') === false",
+      );
+
+      // 2. SpacesTree with pinned failed file + tree parsing/failed files + locked VFS file
+      const treeProps = {
+        spaceSlug: "sales",
+        childrenByParent: {
+          "": [
+            {
+              name: "scan.pdf",
+              rel_path: "scan.pdf",
+              kind: "file" as const,
+              is_dir: false,
+              size_bytes: 4096,
+              mime_type: "application/pdf",
+              updated_at: "2026-04-01T00:00:00Z",
+              refinery_status: "failed",
+            },
+            {
+              name: "parsing.docx",
+              rel_path: "parsing.docx",
+              kind: "file" as const,
+              is_dir: false,
+              size_bytes: 2048,
+              mime_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+              updated_at: "2026-04-01T00:00:00Z",
+              refinery_status: "parsing",
+            },
+            {
+              name: "locked-policy.md",
+              rel_path: "locked-policy.md",
+              kind: "file" as const,
+              is_dir: false,
+              size_bytes: 512,
+              mime_type: "text/markdown",
+              updated_at: "2026-04-01T00:00:00Z",
+              locked: true,
+            },
+          ],
+        },
+        loadingDirs: new Set<string>(),
+        expandedPaths: new Set<string>(),
+        pinnedEntries: [
+          {
+            name: "pinned-contract.pdf",
+            rel_path: "pinned-contract.pdf",
+            kind: "file" as const,
+            is_dir: false,
+            size_bytes: 8192,
+            mime_type: "application/pdf",
+            updated_at: "2026-04-01T00:00:00Z",
+            pinned: true,
+            refinery_status: "failed",
+          },
+        ],
+        quota: { used_bytes: 14848, limit_bytes: 1024 * 1024, trash_count: 1 },
+        sortBy: "name" as const,
+        compactFolders: false,
+        activeFilePath: null,
+        activeGitKey: null,
+        activePanel: "preview" as const,
+        gitRepos: [] as never,
+        gitTreeByKey: {},
+        loadingGitKeys: new Set<string>(),
+        cloudStores: [] as never,
+        isInitialLoading: false,
+        onToggleDir: () => {},
+        onExpandDir: () => {},
+        onOpenFile: () => {},
+        onOpenPinned: () => {},
+        onTogglePin: () => {},
+        onRenameEntry: async () => true,
+        onMoveEntries: async () => {},
+        onOpenMoveDialog: () => {},
+        onBatchReindex: async () => {},
+        onBatchTrash: async () => {},
+        onDeleteSingle: () => {},
+        onDownloadFile: () => {},
+        onCopyUri: () => {},
+        onMountToProject: () => {},
+        onCreateInDir: () => {},
+        onOpenUploadDialog: () => {},
+        onUploadFilesToDir: () => {},
+        onChangeSortBy: () => {},
+        onToggleCompactFolders: () => {},
+        onRefresh: () => {},
+        onOpenTrash: () => {},
+        onOpenCloudPanel: () => {},
+        onOpenGitPanel: () => {},
+        onToggleGitFolder: () => {},
+        onOpenGitBlob: () => {},
+      };
+
+      const disabledTreeHtml = renderToStaticMarkup(
+        React.createElement(I18nProvider, null, React.createElement(SpacesTree, treeProps)),
+      );
+      assert.match(disabledTreeHtml, /pinned-contract\.pdf/);
+      assert.match(disabledTreeHtml, /scan\.pdf/);
+      assert.match(disabledTreeHtml, /parsing\.docx/);
+      assert.match(disabledTreeHtml, /locked-policy\.md/);
+      assert.equal(
+        /data-status="(failed|parsing|queued|pending|partial|indexed)"/.test(disabledTreeHtml),
+        false,
+        "Disabled ext-refinery must render ZERO refinery status badges in both pinned and tree rows",
+      );
+      assert.match(
+        disabledTreeHtml,
+        /data-status="locked"/,
+        "Disabled ext-refinery must still preserve pure VFS locked file badge",
+      );
+
+      // 3. SpacesFilePreview: zero refinery icon status badges when disabled (even for indexed/failed), rendered when enabled
+      const previewBase = {
+        spaceSlug: "sales",
+        loading: false,
+        draftContent: "",
+        saving: false,
+        onChangeDraft: () => {},
+        onSaveTextFile: async () => {},
+        onLoadSheetPage: async () => {},
+        onOpenCollab: () => {},
+        onOpenRenameMove: () => {},
+        onOpenVersions: () => {},
+        onReindexFile: () => {},
+        onAskAiAboutFile: () => {},
+      };
+      const indexedPdfPreview = {
+        kind: "pdf" as const,
+        entry: {
+          name: "indexed-brochure.pdf",
+          rel_path: "brochures/indexed-brochure.pdf",
+          is_dir: false,
+          size_bytes: 95_000,
+          mime_type: "application/pdf",
+          updated_at: "2026-04-01T00:00:00Z",
+        },
+        refineryStatus: "indexed",
+      };
+      const disabledPreviewHtml = renderToStaticMarkup(
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(SpacesFilePreview, { ...previewBase, preview: indexedPdfPreview }),
+        ),
+      );
+      assert.equal(
+        disabledPreviewHtml.includes('data-slot="file-status-badge"'),
+        false,
+        "Disabled ext-refinery must render ZERO refinery status badge on SpacesFilePreview header icon",
+      );
+
+      // 4. SourceBboxViewer: disabled ext-refinery MUST NOT emit /files/page-image (zero 404s!) and must fall back cleanly to VFS download PDF iframe
+      assert.equal(
+        resolveSourcePdfPageImageUrl(false, "sales", "contracts/quote.pdf", true, 2),
+        null,
+        "Disabled ext-refinery must suppress /files/page-image URL in SourceBboxViewer",
+      );
+      const bboxTarget = {
+        spaceSlug: "sales",
+        rowLabel: "Row 1",
+        fieldName: "Total",
+        cellDisplayValue: "$12,500",
+        source: {
+          source_uri: "fdb://sales/vfs/file/contracts/quote.pdf",
+          rel_path: "contracts/quote.pdf",
+          page: 2,
+          bbox: [0.1, 0.2, 0.5, 0.3],
+          snippet: "Total: $12,500",
+        },
+        anomalyLevel: "none" as const,
+      };
+      const disabledBboxHtml = renderToStaticMarkup(
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(SourceBboxViewer, {
+            open: true,
+            target: bboxTarget,
+            onClose: () => {},
+            onOpenFullFile: () => {},
+          }),
+        ),
+      );
+      assert.equal(
+        disabledBboxHtml.includes("/files/page-image"),
+        false,
+        "Disabled ext-refinery must NEVER render /files/page-image URL in SourceBboxViewer",
+      );
+
+      // 5. Enable ext-refinery -> full parity across SpacesTree, SpacesFilePreview, SourceBboxViewer, and SettingsOpsTab
+      reg.applyUIManifest({
+        profile: "enterprise",
+        capabilities: { fts: true, refinery: true, rag_pgvector: true },
+        extensions: [
+          { slug: "ext-vfs", enabled: true },
+          { slug: "ext-refinery", enabled: true },
+          { slug: "ext-rag-pgvector", enabled: true },
+        ],
+        slots: [],
+      });
+      const enabledSnap = reg.getCapabilitiesSnapshot();
+      assert.equal(enabledSnap.refineryEnabled, true);
+      assert.equal(enabledSnap.isExtensionEnabled("ext-refinery", ["refinery"]), true);
+
+      const enabledTreeHtml = renderToStaticMarkup(
+        React.createElement(I18nProvider, null, React.createElement(SpacesTree, treeProps)),
+      );
+      assert.match(
+        enabledTreeHtml,
+        /data-status="failed"/,
+        "Enabled ext-refinery must render failed status badge in SpacesTree",
+      );
+      assert.match(
+        enabledTreeHtml,
+        /data-status="parsing"/,
+        "Enabled ext-refinery must render parsing status badge in SpacesTree",
+      );
+
+      const enabledPreviewHtml = renderToStaticMarkup(
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(SpacesFilePreview, { ...previewBase, preview: indexedPdfPreview }),
+        ),
+      );
+      assert.match(
+        enabledPreviewHtml,
+        /data-slot="file-status-badge"[^>]*data-status="indexed"/,
+        "Enabled ext-refinery must render indexed badge on SpacesFilePreview header icon",
+      );
+
+      assert.equal(
+        resolveSourcePdfPageImageUrl(true, "sales", "contracts/quote.pdf", true, 2),
+        "/api/v1/spaces/sales/files/page-image?path=contracts%2Fquote.pdf&page=2",
+        "Enabled ext-refinery must resolve /files/page-image URL in SourceBboxViewer",
+      );
+      assert.equal(
+        resolveSourcePdfPageImageUrl(true, "sales", "notes/readme.md", true, 1),
+        null,
+        "Non-PDF files never request /files/page-image",
+      );
+
+      const enabledOpsHtml = renderToStaticMarkup(
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(SettingsOpsTab, {
+            auth: {
+              user: { id: "u1", username: "admin", display_name: "Admin", role: "owner" },
+              org: { id: "o1", name: "Acme", base_currency: "USD" },
+            } as never,
+            spaces: [
+              {
+                id: "sp-1",
+                slug: "sales",
+                name: "Sales Vault",
+                kind: "department",
+                description: "Sales documents",
+                mount_path: "/spaces/sales",
+                created_at: "2026-01-01T00:00:00Z",
+              },
+            ],
+          }),
+        ),
+      );
+      assert.match(
+        enabledOpsHtml,
+        /文档解析引擎|Refinery/,
+        "Enabled ext-refinery must surface Refinery diagnostics section in SettingsOpsTab",
+      );
+
+      assert.deepEqual(
+        forbiddenUrls,
+        [],
+        "Rendering pure VFS views with ext-refinery disabled must fire ZERO /refinery /refined /reindex /page-image requests",
+      );
     } finally {
       reg.reset();
     }

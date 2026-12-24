@@ -223,6 +223,8 @@ const OPTIONAL_BACKEND_MODULE_SLUGS = new Set<string>([
     "git-kb",
     "cloud-assets",
     "collab",
+    "refinery",
+    "rag-pgvector",
   ].flatMap((s) => [`mod-${s}`, `ext-${s}`, s]),
   "automations",
   "dev_studio",
@@ -231,6 +233,7 @@ const OPTIONAL_BACKEND_MODULE_SLUGS = new Set<string>([
   "ext-git",
   "gitkb",
   "cloudassets",
+  "rag_pgvector",
 ]);
 
 const MANIFEST_GATED_CAPABILITIES = new Set<string>([
@@ -875,21 +878,45 @@ export class ShellPluginRegistry {
 
     const hasRefineryExt = exts.has("ext-refinery") || exts.has("refinery");
     const hasRagExt = exts.has("ext-rag-pgvector") || exts.has("rag-pgvector");
+    const isRefineryDisabled =
+      disabledExts.has("ext-refinery") ||
+      disabledExts.has("refinery") ||
+      explicitRefineryCap === false;
+    const isRagDisabled =
+      disabledExts.has("ext-rag-pgvector") ||
+      disabledExts.has("rag-pgvector") ||
+      explicitRagCap === false;
 
     let refineryEnabled: boolean;
     let ragChunksEnabled: boolean;
 
-    if (this.manifestLoaded) {
+    if (isRefineryDisabled) {
+      refineryEnabled = false;
+    } else if (this.manifestLoaded) {
       refineryEnabled = Boolean(explicitRefineryCap === true || hasRefineryExt || hasRefinerySlot);
-      ragChunksEnabled = Boolean(explicitRagCap === true || hasRagExt || hasRagSlot);
     } else {
       refineryEnabled =
         explicitRefineryCap !== undefined ? explicitRefineryCap : hasRefineryExt || hasRefinerySlot;
+    }
+
+    if (isRagDisabled) {
+      ragChunksEnabled = false;
+    } else if (this.manifestLoaded) {
+      ragChunksEnabled = Boolean(explicitRagCap === true || hasRagExt || hasRagSlot);
+    } else {
       ragChunksEnabled = explicitRagCap !== undefined ? explicitRagCap : hasRagExt || hasRagSlot;
     }
 
     const isExtensionEnabled = (slug: string, aliases?: ReadonlyArray<string>): boolean => {
       if (matchesSet(disabledExts, slug, aliases)) return false;
+      const capCandidates = aliases ? [slug, ...aliases] : [slug];
+      let hasExplicitTrueCap = false;
+      for (let i = 0; i < capCandidates.length; i++) {
+        const capVal = caps[capCandidates[i]];
+        if (capVal === false) return false;
+        if (capVal === true) hasExplicitTrueCap = true;
+      }
+      if (hasExplicitTrueCap) return true;
       if (!this.manifestLoaded) return true;
       const isOptional = matchesSet(OPTIONAL_BACKEND_MODULE_SLUGS, slug, aliases);
       if (this.manifestHasExtensionsList && (this.profile === "minimal" || isOptional)) {

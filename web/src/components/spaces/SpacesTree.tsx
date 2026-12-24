@@ -705,6 +705,7 @@ export function SpacesTree({
   };
 
   const handleBatchReindexAction = async () => {
+    if (!refineryEnabled) return;
     const paths = Array.from(selectedPaths);
     if (paths.length === 0 || batchBusy) return;
     setBatchBusy(true);
@@ -1011,7 +1012,11 @@ export function SpacesTree({
                         mimeType={item.mime_type}
                         isDir={isDir}
                         folderVariant={isDir ? "pinned" : undefined}
-                        status={isDir ? null : resolveEntryFileStatus(item)}
+                        status={
+                          isDir
+                            ? null
+                            : resolveEntryFileStatus(item, { includeRefinery: refineryEnabled })
+                        }
                         size="sm"
                       />
                       <span className="truncate">{item.name}</span>
@@ -1178,8 +1183,9 @@ export function SpacesTree({
                     const folderVariant = row.isDir
                       ? resolveEntryFolderVariant(row.entry, row.isExpanded, loadedChildren?.length)
                       : undefined;
-                    const fileStatus =
-                      row.isDir || !refineryEnabled ? null : resolveEntryFileStatus(row.entry);
+                    const fileStatus = row.isDir
+                      ? null
+                      : resolveEntryFileStatus(row.entry, { includeRefinery: refineryEnabled });
 
                     const contextItems: ToneDropdownMenuItem[] = [
                       {
