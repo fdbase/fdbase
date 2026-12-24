@@ -112,3 +112,37 @@ func TestPolicy_Issue11_LocalProviderRejectsPublicIPs(t *testing.T) {
 		t.Fatalf("is_local=true SafeDialContext must reject api.openai.com public IP, got %v", err)
 	}
 }
+
+func TestPolicy_Issue84_Permanent6to4AndTeredo(t *testing.T) {
+	permissive := Policy{
+		AllowPrivateLocal: true,
+		AllowPrivateLAN:   true,
+		AllowLoopback:     true,
+	}
+
+	blocked := []string{
+		"2002::1",                                 // 6to4 base
+		"2002:7f00:0001::1",                       // 6to4 embedding 127.0.0.1
+		"2002:a9fe:a9fe::1",                       // 6to4 embedding 169.254.169.254
+		"2002:0a00:0001::1",                       // 6to4 embedding 10.0.0.1
+		"2001::1",                                 // Teredo base (2001:0000::/32)
+		"2001:0000:4136:e378:8000:63bf:3fff:fdd2", // Teredo tunnel address
+	}
+	for _, raw := range blocked {
+		addr := netip.MustParseAddr(raw)
+		if err := permissive.ValidateAddr(addr); !errors.Is(err, ErrSSRFBlocked) {
+			t.Errorf("expected ErrSSRFBlocked for %s, got %v", raw, err)
+		}
+		if _, err := permissive.ValidateURL("http://[" + raw + "]/meta"); !errors.Is(err, ErrSSRFBlocked) {
+			t.Errorf("expected ValidateURL ErrSSRFBlocked for %s, got %v", raw, err)
+		}
+	}
+
+	// Legitimate public IPv6 outside 2001::/32 and 2002::/16 must remain allowed.
+	publicPolicy := Policy{DisableProxy: true}
+	for _, okIP := range []string{"2001:4860:4860::8888", "2606:4700:4700::1111"} {
+		if err := publicPolicy.ValidateAddr(netip.MustParseAddr(okIP)); err != nil {
+			t.Errorf("expected legitimate public IPv6 %s to be allowed, got %v", okIP, err)
+		}
+	}
+}

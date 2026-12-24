@@ -114,7 +114,9 @@ func (h *Handler) persistStagedProposal(
 // --- M3: Multi-Dimensional Tables Schemas ---
 
 type ListTablesQueryInput struct {
-	Space string `query:"space"`
+	Space  string `query:"space"`
+	Limit  int    `query:"limit" default:"200"`
+	Offset int    `query:"offset" default:"0"`
 }
 
 type ListTablesOutput struct {
@@ -329,6 +331,8 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		filter := coretables.ListTablesFilter{
 			OrgID:     httpx.CurrentOrgID(ctx),
 			SpaceSlug: strings.TrimSpace(in.Space),
+			Limit:     in.Limit,
+			Offset:    in.Offset,
 		}
 		if filter.SpaceSlug != "" {
 			sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), filter.SpaceSlug)
@@ -339,6 +343,13 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 				return nil, err
 			}
 			filter.SpaceID = sp.ID
+		} else {
+			restrictSpaces, allowedSpaceIDs, err := h.resolveSpaceAccessFilter(ctx)
+			if err != nil {
+				return nil, err
+			}
+			filter.RestrictSpaceAccess = restrictSpaces
+			filter.AllowedSpaceIDs = allowedSpaceIDs
 		}
 		items, err := h.Tables.ListTables(ctx, filter)
 		if err != nil {
@@ -1507,10 +1518,40 @@ type AggregateTableOutput struct {
 	Body coretables.AggregateResult
 }
 
+func (h *Handler) resolveSpaceAccessFilter(ctx context.Context) (bool, []string, error) {
+	if h.Auth == nil {
+		return false, nil, nil
+	}
+	p, ok := auth.PrincipalFromContext(ctx)
+	if !ok {
+		return true, nil, httpx.NewCodedError(http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "authentication required")
+	}
+	if p.User.Status != auth.StatusActive {
+		return true, []string{}, nil
+	}
+	if httpx.IsAdminRole(p.User.Role) {
+		return false, nil, nil
+	}
+	if h.Store == nil {
+		return true, []string{}, nil
+	}
+	accessible, err := httpx.ListAccessibleSpaces(ctx, h.Auth, h.Store, auth.PermRead)
+	if err != nil {
+		return true, nil, err
+	}
+	ids := make([]string, 0, len(accessible))
+	for _, sp := range accessible {
+		if sp.ID != "" {
+			ids = append(ids, sp.ID)
+		}
+	}
+	return true, ids, nil
+}
+
 func (h *Handler) handleTableExportCSV() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if h.Tables == nil {
-			http.Error(w, "tables service unavailable", http.StatusServiceUnavailable)
+			httpx.WriteRawErr(w, httpx.ErrServiceUnavailable("tables service"))
 			return
 		}
 		tableID := chi.URLParam(r, "id")
@@ -1539,7 +1580,7 @@ func (h *Handler) handleTableExportCSV() http.HandlerFunc {
 func (h *Handler) handleTableExportXLSX() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if h.Tables == nil {
-			http.Error(w, "tables service unavailable", http.StatusServiceUnavailable)
+			httpx.WriteRawErr(w, httpx.ErrServiceUnavailable("tables service"))
 			return
 		}
 		tableID := chi.URLParam(r, "id")
@@ -1568,7 +1609,7 @@ func (h *Handler) handleTableExportXLSX() http.HandlerFunc {
 func (h *Handler) handleTableImportPreview() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if h.Tables == nil {
-			http.Error(w, "tables service unavailable", http.StatusServiceUnavailable)
+			httpx.WriteRawErr(w, httpx.ErrServiceUnavailable("tables service"))
 			return
 		}
 		tableID := chi.URLParam(r, "id")
@@ -1584,7 +1625,7 @@ func (h *Handler) handleTableImportPreview() http.HandlerFunc {
 
 		format, rawBytes, sheetName, parseErr := readImportPayloadFromRequest(r)
 		if parseErr != nil {
-			http.Error(w, parseErr.Error(), http.StatusBadRequest)
+			httpx.WriteRawErr(w, fmt.Errorf("%w: %v", coretables.ErrInvalid, parseErr))
 			return
 		}
 
@@ -1601,7 +1642,7 @@ func (h *Handler) handleTableImportPreview() http.HandlerFunc {
 func (h *Handler) handleTableImportCommit() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if h.Tables == nil {
-			http.Error(w, "tables service unavailable", http.StatusServiceUnavailable)
+			httpx.WriteRawErr(w, httpx.ErrServiceUnavailable("tables service"))
 			return
 		}
 		tableID := chi.URLParam(r, "id")
@@ -1617,7 +1658,7 @@ func (h *Handler) handleTableImportCommit() http.HandlerFunc {
 
 		commitIn, parseErr := readImportCommitFromRequest(r)
 		if parseErr != nil {
-			http.Error(w, parseErr.Error(), http.StatusBadRequest)
+			httpx.WriteRawErr(w, fmt.Errorf("%w: %v", coretables.ErrInvalid, parseErr))
 			return
 		}
 

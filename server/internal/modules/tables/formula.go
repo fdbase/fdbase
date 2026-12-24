@@ -901,14 +901,7 @@ func (e *FormulaEngine) functionOptions() []expr.Option {
 			return total / float64(len(nums)), nil
 		}),
 		expr.Function("CONCAT", func(params ...any) (any, error) {
-			var sb strings.Builder
-			for _, p := range params {
-				if p == nil {
-					continue
-				}
-				sb.WriteString(toStringVal(p))
-			}
-			return sb.String(), nil
+			return boundedConcat(params)
 		}),
 		expr.Function("CEIL", func(params ...any) (any, error) {
 			if len(params) != 1 {
@@ -1038,7 +1031,7 @@ func (e *FormulaEngine) functionOptions() []expr.Option {
 			if len(params) != 3 {
 				return nil, fmt.Errorf("REPLACE expects 3 arguments (str, old, new)")
 			}
-			return strings.ReplaceAll(toStringVal(params[0]), toStringVal(params[1]), toStringVal(params[2])), nil
+			return boundedReplaceAll(toStringVal(params[0]), toStringVal(params[1]), toStringVal(params[2]))
 		}),
 		expr.Function("LEFT", func(params ...any) (any, error) {
 			if len(params) != 2 {
@@ -1945,4 +1938,49 @@ func primaryDisplayFieldKey(tbl Table, fields []Field) string {
 		}
 	}
 	return ""
+}
+
+// boundedConcat concatenates arguments while enforcing MaxFormulaStringLen (64 KiB)
+// before allocating unbounded string buffers.
+func boundedConcat(params []any) (string, error) {
+	var sb strings.Builder
+	for _, p := range params {
+		if p == nil {
+			continue
+		}
+		part := toStringVal(p)
+		if len(part) > MaxFormulaStringLen || sb.Len() > MaxFormulaStringLen-len(part) {
+			return "", fmt.Errorf("%w: CONCAT result exceeds max length %d bytes", ErrFormulaTooComplex, MaxFormulaStringLen)
+		}
+		sb.WriteString(part)
+	}
+	return sb.String(), nil
+}
+
+// boundedReplaceAll executes strings.ReplaceAll only after verifying the resulting length
+// will not exceed MaxFormulaStringLen (64 KiB), preventing nested REPLACE OOM amplification.
+func boundedReplaceAll(s, oldStr, newStr string) (string, error) {
+	if len(s) > MaxFormulaStringLen {
+		return "", fmt.Errorf("%w: REPLACE input exceeds max length %d bytes", ErrFormulaTooComplex, MaxFormulaStringLen)
+	}
+	if oldStr == "" {
+		count := utf8.RuneCountInString(s) + 1
+		if len(newStr) > 0 && len(newStr) > (MaxFormulaStringLen-len(s))/count {
+			return "", fmt.Errorf("%w: REPLACE result exceeds max length %d bytes", ErrFormulaTooComplex, MaxFormulaStringLen)
+		}
+		return strings.ReplaceAll(s, oldStr, newStr), nil
+	}
+	count := strings.Count(s, oldStr)
+	if count == 0 {
+		return s, nil
+	}
+	delta := len(newStr) - len(oldStr)
+	if delta > 0 && delta > (MaxFormulaStringLen-len(s))/count {
+		return "", fmt.Errorf("%w: REPLACE result exceeds max length %d bytes", ErrFormulaTooComplex, MaxFormulaStringLen)
+	}
+	out := strings.ReplaceAll(s, oldStr, newStr)
+	if len(out) > MaxFormulaStringLen {
+		return "", fmt.Errorf("%w: REPLACE result exceeds max length %d bytes", ErrFormulaTooComplex, MaxFormulaStringLen)
+	}
+	return out, nil
 }

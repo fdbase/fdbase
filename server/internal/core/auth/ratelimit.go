@@ -19,6 +19,14 @@ const (
 	DefaultAccountWindow      = 15 * time.Minute
 	DefaultAccountBaseBackoff = 30 * time.Second
 	DefaultAccountMaxBackoff  = 15 * time.Minute
+
+	// DefaultMaxTrackedIPs and DefaultMaxTrackedAccounts bound in-memory maps against flood DoS.
+	DefaultMaxTrackedIPs      = 16384
+	DefaultMaxTrackedAccounts = 16384
+
+	periodicGCInterval = time.Minute
+	minGCInterval      = 10 * time.Second
+	evictSampleLimit   = 64
 )
 
 // RateLimitConfig tunes IP and per-account login/password throttling.
@@ -30,6 +38,8 @@ type RateLimitConfig struct {
 	AccountWindow      time.Duration
 	AccountBaseBackoff time.Duration
 	AccountMaxBackoff  time.Duration
+	MaxTrackedIPs      int
+	MaxTrackedAccounts int
 	Now                func() time.Time
 }
 
@@ -76,6 +86,12 @@ func NewLoginRateLimiter(cfg RateLimitConfig) *LoginRateLimiter {
 	if cfg.AccountMaxBackoff <= 0 {
 		cfg.AccountMaxBackoff = DefaultAccountMaxBackoff
 	}
+	if cfg.MaxTrackedIPs <= 0 {
+		cfg.MaxTrackedIPs = DefaultMaxTrackedIPs
+	}
+	if cfg.MaxTrackedAccounts <= 0 {
+		cfg.MaxTrackedAccounts = DefaultMaxTrackedAccounts
+	}
 	nowFn := cfg.Now
 	if nowFn == nil {
 		nowFn = func() time.Time { return time.Now().UTC() }
@@ -118,6 +134,9 @@ func (l *LoginRateLimiter) Allow(ip, account string) (bool, time.Duration) {
 	if normIP != "" {
 		b, ok := l.ips[normIP]
 		if !ok {
+			if len(l.ips) >= l.cfg.MaxTrackedIPs {
+				l.evictOneIPLocked(now)
+			}
 			b = &ipBucket{
 				hits:   make([]time.Time, 0, min(l.cfg.IPMaxAttempts, 32)),
 				sorted: true,
@@ -182,9 +201,16 @@ func (l *LoginRateLimiter) RecordFailure(account string) {
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.maybeGCLocked(now)
 
 	ab, ok := l.accounts[normAcct]
-	if !ok || (now.Sub(ab.windowStart) > l.cfg.AccountWindow && !now.Before(ab.lockedUntil)) {
+	if !ok {
+		if len(l.accounts) >= l.cfg.MaxTrackedAccounts {
+			l.evictOneAccountLocked(now)
+		}
+		ab = &accountBucket{windowStart: now}
+		l.accounts[normAcct] = ab
+	} else if now.Sub(ab.windowStart) > l.cfg.AccountWindow && !now.Before(ab.lockedUntil) {
 		ab = &accountBucket{windowStart: now}
 		l.accounts[normAcct] = ab
 	}
@@ -227,9 +253,23 @@ func (l *LoginRateLimiter) Reset() {
 	l.mu.Unlock()
 }
 
+// TrackedCounts returns the current number of tracked IP and account buckets.
+func (l *LoginRateLimiter) TrackedCounts() (ips int, accounts int) {
+	if l == nil {
+		return 0, 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.ips), len(l.accounts)
+}
+
 func (l *LoginRateLimiter) maybeGCLocked(now time.Time) {
-	if now.Sub(l.lastGC) < time.Minute && len(l.ips) < 2048 && len(l.accounts) < 2048 {
-		return
+	elapsed := now.Sub(l.lastGC)
+	if elapsed < periodicGCInterval {
+		atCapacity := len(l.ips) >= l.cfg.MaxTrackedIPs || len(l.accounts) >= l.cfg.MaxTrackedAccounts
+		if !atCapacity || elapsed < minGCInterval {
+			return
+		}
 	}
 	l.lastGC = now
 	cutoff := now.Add(-l.cfg.IPWindow)
@@ -250,6 +290,85 @@ func (l *LoginRateLimiter) maybeGCLocked(now time.Time) {
 		if now.Sub(ab.windowStart) > l.cfg.AccountWindow && !now.Before(ab.lockedUntil) {
 			delete(l.accounts, k)
 		}
+	}
+}
+
+// evictOneIPLocked performs O(1) bounded eviction (sampling at most evictSampleLimit entries)
+// so flood traffic with >MaxTrackedIPs unique IPs cannot grow memory unboundedly or trigger O(N) scans per request.
+func (l *LoginRateLimiter) evictOneIPLocked(now time.Time) {
+	cutoff := now.Add(-l.cfg.IPWindow)
+	var (
+		victimKey string
+		victimTS  time.Time
+		evicted   int
+		sampled   int
+	)
+	for k, b := range l.ips {
+		sampled++
+		latest := time.Time{}
+		active := false
+		for _, ts := range b.hits {
+			if ts.After(cutoff) {
+				active = true
+				if ts.After(latest) {
+					latest = ts
+				}
+			}
+		}
+		if !active {
+			delete(l.ips, k)
+			evicted++
+		} else if victimKey == "" || latest.Before(victimTS) {
+			victimKey = k
+			victimTS = latest
+		}
+		if sampled >= evictSampleLimit {
+			break
+		}
+	}
+	if evicted == 0 && victimKey != "" {
+		delete(l.ips, victimKey)
+	}
+}
+
+// evictOneAccountLocked performs O(1) bounded eviction on l.accounts, preferring expired
+// or unlocked entries before evicting the oldest locked entry.
+func (l *LoginRateLimiter) evictOneAccountLocked(now time.Time) {
+	var (
+		unlockedKey string
+		unlockedTS  time.Time
+		lockedKey   string
+		lockedTS    time.Time
+		evicted     int
+		sampled     int
+	)
+	for k, ab := range l.accounts {
+		sampled++
+		if now.Sub(ab.windowStart) > l.cfg.AccountWindow && !now.Before(ab.lockedUntil) {
+			delete(l.accounts, k)
+			evicted++
+		} else if now.Before(ab.lockedUntil) {
+			if lockedKey == "" || ab.windowStart.Before(lockedTS) {
+				lockedKey = k
+				lockedTS = ab.windowStart
+			}
+		} else {
+			if unlockedKey == "" || ab.windowStart.Before(unlockedTS) {
+				unlockedKey = k
+				unlockedTS = ab.windowStart
+			}
+		}
+		if sampled >= evictSampleLimit {
+			break
+		}
+	}
+	if evicted > 0 {
+		return
+	}
+	if unlockedKey != "" {
+		delete(l.accounts, unlockedKey)
+	} else if lockedKey != "" {
+		delete(l.accounts, lockedKey)
 	}
 }
 

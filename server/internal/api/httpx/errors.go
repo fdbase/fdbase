@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
@@ -23,6 +24,7 @@ import (
 	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
 	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
 	platformjobs "github.com/realchendahuang/fdbase/server/internal/platform/jobs"
+	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
 
@@ -161,7 +163,8 @@ func mapErrStatusAndCode(err error) (int, string) {
 		return http.StatusForbidden, "APPROVAL_SELF_APPROVAL_FORBIDDEN"
 	case errors.Is(err, auth.ErrForbidden),
 		errors.Is(err, gateway.ErrLocalOnlyViolation),
-		errors.Is(err, gateway.ErrSSRFBlocked):
+		errors.Is(err, gateway.ErrSSRFBlocked),
+		errors.Is(err, netsec.ErrSSRFBlocked):
 		return http.StatusForbidden, "FORBIDDEN"
 	case errors.Is(err, gateway.ErrQuotaExceeded):
 		return http.StatusPaymentRequired, "QUOTA_EXCEEDED"
@@ -311,6 +314,22 @@ type ProblemError struct {
 	Code string `json:"code,omitempty"`
 }
 
+// HTTPStatus implements HTTPStatusError so WriteRawErr and MapErrStatus recognize ProblemError directly.
+func (e *ProblemError) HTTPStatus() int {
+	if e == nil || e.Status <= 0 {
+		return http.StatusInternalServerError
+	}
+	return e.Status
+}
+
+// ErrorCode implements CodedError so WriteRawErr and MapErrCode preserve ProblemError.Code.
+func (e *ProblemError) ErrorCode() string {
+	if e == nil {
+		return ""
+	}
+	return e.Code
+}
+
 // NewCodedError creates an RFC 9457 ProblemError carrying an explicit HTTP status,
 // stable machine-readable code (falling back to mapStatusToErrCode when empty),
 // and diagnostic detail while preserving 100% Huma StatusError/ContentTypeFilter compatibility.
@@ -375,7 +394,32 @@ func mapStatusToErrCode(status int) string {
 	}
 }
 
+func sanitizedServerErrorMessage(status int, reqID string) string {
+	base := "internal server error"
+	switch status {
+	case http.StatusBadGateway:
+		base = "bad gateway"
+	case http.StatusServiceUnavailable:
+		base = "service unavailable"
+	case http.StatusGatewayTimeout:
+		base = "gateway timeout"
+	case http.StatusInsufficientStorage:
+		base = "insufficient storage"
+	}
+	if reqID = strings.TrimSpace(reqID); reqID != "" {
+		return fmt.Sprintf("%s (request_id: %s)", base, reqID)
+	}
+	return base
+}
+
 func MapErr(err error) error {
+	return MapErrWithContext(context.Background(), err)
+}
+
+// MapErrWithContext maps err to an RFC 9457 ProblemError, logging internal 5xx details
+// via structured slog (including request_id when present) and returning a sanitized
+// client-facing message so raw SQL/table/path internals never leak to HTTP clients.
+func MapErrWithContext(ctx context.Context, err error) error {
 	if err == nil {
 		return nil
 	}
@@ -384,11 +428,28 @@ func MapErr(err error) error {
 		return GatewayErrorToHuma(ge)
 	}
 	status, code := mapErrStatusAndCode(err)
+	detail := err.Error()
+	if status >= http.StatusInternalServerError {
+		reqID := ""
+		if ctx != nil {
+			reqID = strings.TrimSpace(middleware.GetReqID(ctx))
+		}
+		attrs := []any{
+			"status", status,
+			"code", code,
+			"error", truncateServerErrorMessage(detail),
+		}
+		if reqID != "" {
+			attrs = append(attrs, "request_id", reqID)
+		}
+		slog.Error("internal server error", attrs...)
+		detail = sanitizedServerErrorMessage(status, reqID)
+	}
 	return &ProblemError{
 		ErrorModel: huma.ErrorModel{
 			Title:  http.StatusText(status),
 			Status: status,
-			Detail: err.Error(),
+			Detail: detail,
 		},
 		Code: code,
 	}
@@ -406,18 +467,24 @@ func MapGatewayErr(err error) error {
 
 func WriteRawErr(w http.ResponseWriter, err error) {
 	status, code := mapErrStatusAndCode(err)
-	msg := ""
+	rawMsg := ""
 	if err != nil {
-		msg = err.Error()
+		rawMsg = err.Error()
 	}
+	reqID := extractWriterRequestID(w)
+	clientMsg := rawMsg
 	if status >= http.StatusInternalServerError {
-		recordOrLogServerError(w, status, msg)
+		recordOrLogServerError(w, status, rawMsg)
+		clientMsg = sanitizedServerErrorMessage(status, reqID)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	payload := map[string]string{"error": msg}
+	payload := map[string]string{"error": clientMsg}
 	if code != "" {
 		payload["code"] = code
+	}
+	if status >= http.StatusInternalServerError && reqID != "" {
+		payload["request_id"] = reqID
 	}
 	_ = json.NewEncoder(w).Encode(payload)
 }
@@ -436,18 +503,26 @@ func WriteHumaOrPlainErr(w http.ResponseWriter, err error) {
 	if code == "" && err != nil {
 		code = mapStatusToErrCode(status)
 	}
-	msg := ""
+	rawMsg := ""
 	if err != nil {
-		msg = err.Error()
+		rawMsg = err.Error()
 	}
+	reqID := extractWriterRequestID(w)
+	clientMsg := rawMsg
 	if status >= http.StatusInternalServerError {
-		recordOrLogServerError(w, status, msg)
+		recordOrLogServerError(w, status, rawMsg)
+		if pe == nil || status == http.StatusInternalServerError {
+			clientMsg = sanitizedServerErrorMessage(status, reqID)
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	payload := map[string]string{"error": msg}
+	payload := map[string]string{"error": clientMsg}
 	if code != "" {
 		payload["code"] = code
+	}
+	if status >= http.StatusInternalServerError && reqID != "" {
+		payload["request_id"] = reqID
 	}
 	_ = json.NewEncoder(w).Encode(payload)
 }
@@ -472,14 +547,26 @@ type errorMessageSetter interface {
 	SetErrorMessage(msg string)
 }
 
+type requestIDGetter interface {
+	RequestID() string
+}
+
 type serverErrorResponseWriter struct {
 	http.ResponseWriter
 	status      int
 	wroteHeader bool
+	requestID   string
 
 	mu     sync.Mutex
 	errMsg string
 	buf    bytes.Buffer
+}
+
+func (w *serverErrorResponseWriter) RequestID() string {
+	if w == nil {
+		return ""
+	}
+	return w.requestID
 }
 
 func (w *serverErrorResponseWriter) WriteHeader(code int) {
@@ -566,20 +653,26 @@ func ServerErrorLogger() func(http.Handler) http.Handler {
 			return next
 		}
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			reqID := strings.TrimSpace(middleware.GetReqID(r.Context()))
 			rec := &serverErrorResponseWriter{
 				ResponseWriter: w,
 				status:         http.StatusOK,
+				requestID:      reqID,
 			}
 			ctx := context.WithValue(r.Context(), serverErrorRecorderKey{}, rec)
 			next.ServeHTTP(rec, r.WithContext(ctx))
 
 			if rec.status >= http.StatusInternalServerError {
-				slog.Error("http server error",
+				attrs := []any{
 					"method", r.Method,
 					"path", r.URL.Path,
 					"status", rec.status,
 					"error", rec.resolvedErrorMessage(),
-				)
+				}
+				if rec.requestID != "" {
+					attrs = append(attrs, "request_id", rec.requestID)
+				}
+				slog.Error("http server error", attrs...)
 			}
 		})
 	}
@@ -621,6 +714,13 @@ func (w *errorBodyCaptureWriter) SetErrorMessage(msg string) {
 	if w.parent != nil {
 		w.parent.SetErrorMessage(msg)
 	}
+}
+
+func (w *errorBodyCaptureWriter) RequestID() string {
+	if w.parent != nil {
+		return w.parent.RequestID()
+	}
+	return ""
 }
 
 func (w *errorBodyCaptureWriter) Unwrap() http.ResponseWriter {
@@ -681,10 +781,42 @@ func recordOrLogServerError(w http.ResponseWriter, status int, msg string) {
 	if errText == "" {
 		errText = http.StatusText(status)
 	}
-	slog.Error("http server error",
+	attrs := []any{
 		"status", status,
 		"error", errText,
-	)
+	}
+	if reqID := extractWriterRequestID(w); reqID != "" {
+		attrs = append(attrs, "request_id", reqID)
+	}
+	slog.Error("http server error", attrs...)
+}
+
+func extractWriterRequestID(w http.ResponseWriter) string {
+	type unwrapper interface {
+		Unwrap() http.ResponseWriter
+	}
+	for cur := w; cur != nil; {
+		if getter, ok := cur.(requestIDGetter); ok {
+			if id := strings.TrimSpace(getter.RequestID()); id != "" {
+				return id
+			}
+		}
+		u, ok := cur.(unwrapper)
+		if !ok {
+			break
+		}
+		next := u.Unwrap()
+		if next == cur {
+			break
+		}
+		cur = next
+	}
+	if w != nil {
+		if id := strings.TrimSpace(w.Header().Get("X-Request-Id")); id != "" {
+			return id
+		}
+	}
+	return ""
 }
 
 func attachWriterError(w http.ResponseWriter, msg string) bool {

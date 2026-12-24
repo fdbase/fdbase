@@ -23,6 +23,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
+	"github.com/realchendahuang/fdbase/server/internal/testkernel"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
@@ -538,4 +540,102 @@ func generateTestSelfSignedTLS(t *testing.T, ipStr string) (tls.Certificate, *x5
 		PrivateKey:  priv,
 		Leaf:        parsed,
 	}, pool
+}
+
+func TestChannelsOutbound_SSRFGuards(t *testing.T) {
+	ctx := context.Background()
+	var hits atomic.Int32
+	loopbackSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer loopbackSrv.Close()
+
+	blockedTargets := []string{
+		"http://169.254.169.254/latest/meta-data/",
+		"http://10.0.0.10/internal",
+		loopbackSrv.URL,
+		"http://[2002:a9fe:a9fe::1]/meta",
+		"http://[2001:0:4136:e378::1]/meta",
+	}
+
+	// 1. Default FeishuAPITransport blocks metadata, private LAN, loopback, 6to4, Teredo.
+	for _, target := range blockedTargets {
+		tr := NewFeishuAPITransport(FeishuConfig{
+			AppID:      "cli_ssrf",
+			AppSecret:  "sec_ssrf",
+			APIBaseURL: target,
+		}, nil)
+		if _, err := tr.TenantAccessToken(ctx); !errors.Is(err, netsec.ErrSSRFBlocked) {
+			t.Errorf("FeishuAPITransport(%s) expected netsec.ErrSSRFBlocked, got %v", target, err)
+		}
+	}
+
+	// 2. Default HTTPWeComTransport blocks metadata, private LAN, loopback, 6to4, Teredo.
+	for _, target := range blockedTargets {
+		tr := NewHTTPWeComTransport(WeComConfig{
+			CorpID:     "ww_ssrf",
+			Secret:     "sec_ssrf",
+			APIBaseURL: target,
+		}, nil)
+		if _, err := tr.AccessToken(ctx); !errors.Is(err, netsec.ErrSSRFBlocked) {
+			t.Errorf("HTTPWeComTransport(%s) expected netsec.ErrSSRFBlocked, got %v", target, err)
+		}
+	}
+
+	// 3. Default OAuth2TokenSource blocks metadata, private LAN, loopback, 6to4, Teredo.
+	for _, target := range blockedTargets {
+		_, err := NewOAuth2TokenSource(XOAUTH2TokenConfig{
+			TokenURL:     target,
+			ClientID:     "cid",
+			RefreshToken: "rt",
+		})
+		if !errors.Is(err, netsec.ErrSSRFBlocked) {
+			t.Errorf("NewOAuth2TokenSource(%s) expected netsec.ErrSSRFBlocked, got %v", target, err)
+		}
+	}
+
+	// 4. Default channels.Service (TestChannel + SendCardToChannel) blocks webhook SSRF targets.
+	tk := testkernel.NewTestKernel(t)
+	if err := Migrate(ctx, tk.Pool); err != nil {
+		t.Fatalf("channels.Migrate: %v", err)
+	}
+	store := NewStore(tk.Pool, tk.Vault)
+	strictSvc := NewService(ServiceConfig{Store: store, EventBus: tk.EventBus})
+
+	card := &extsdk.AbstractCardIR{
+		CardID:       "card-ssrf-1",
+		Title:        "SSRF Guard Test",
+		Summary:      "Must not reach private targets",
+		FallbackText: "Must not reach private targets",
+	}
+	for i, target := range blockedTargets {
+		slug := fmt.Sprintf("wh-ssrf-%d", i)
+		ch, err := store.Create(ctx, CreateChannelInput{
+			OrgID:             tk.Org.ID,
+			Kind:              KindExternalPlugin,
+			Driver:            DriverPlugin,
+			Transport:         TransportWebhook,
+			Slug:              slug,
+			Name:              "SSRF Webhook",
+			PluginEndpointURL: target,
+			WebhookSecret:     "whsec-test",
+			Enabled:           true,
+		})
+		if err != nil {
+			t.Fatalf("store.Create(%s): %v", target, err)
+		}
+		testRes, err := strictSvc.TestChannel(ctx, tk.Org.ID, ch.ID)
+		if err != nil || testRes.OK || testRes.Status != "invalid_config" {
+			t.Errorf("TestChannel(%s) expected invalid_config SSRF rejection, got %+v err=%v", target, testRes, err)
+		}
+		sendRes, err := strictSvc.SendCardToChannel(ctx, tk.Org.ID, slug, "t1", card)
+		if err != nil || sendRes.OK || !strings.Contains(sendRes.Error, "ssrf") {
+			t.Errorf("SendCardToChannel(%s) expected SSRF rejection, got %+v err=%v", target, sendRes, err)
+		}
+	}
+
+	if got := hits.Load(); got != 0 {
+		t.Fatalf("SSRF bypass: loopback server received %d hits", got)
+	}
 }

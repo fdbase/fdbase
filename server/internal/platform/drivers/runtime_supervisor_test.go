@@ -271,3 +271,79 @@ func TestSupervisorRuntimeRequireDualUIDAndSecretIsolation(t *testing.T) {
 		}
 	}
 }
+
+func TestSupervisorServer_PeerCredVerification(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("SO_PEERCRED/LOCAL_PEERCRED test requires linux or darwin")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// 1. Mismatched AllowedPeerUID must reject real UDS connection via kernel peercred before reading commands.
+	sockDir, err := os.MkdirTemp("/tmp", "fdb-sup-cred-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+
+	mismatchedUID := os.Geteuid() + 1
+	rejectSock := filepath.Join(sockDir, "reject.sock")
+	rejectSrv, err := NewAgentSupervisorServer(AgentSupervisorConfig{
+		SocketPath:     rejectSock,
+		AllowedPeerUID: &mismatchedUID,
+	})
+	if err != nil {
+		t.Fatalf("NewAgentSupervisorServer(reject): %v", err)
+	}
+	rejectCtx, rejectCancel := context.WithCancel(context.Background())
+	rejectDone := make(chan error, 1)
+	go func() { rejectDone <- rejectSrv.Serve(rejectCtx) }()
+	defer func() {
+		rejectCancel()
+		_ = rejectSrv.Close()
+		<-rejectDone
+	}()
+
+	rejectRT := NewSupervisorRuntime(rejectSock, 0, 0)
+	cfg := DefaultProcessConfig("/bin/sh", []string{"-c", "echo should-not-run"}, t.TempDir())
+	if _, err := rejectRT.Spawn(ctx, cfg); err == nil || !strings.Contains(err.Error(), ErrPeerUIDMismatch.Error()) {
+		t.Fatalf("expected peer UID mismatch rejection, got %v", err)
+	}
+
+	// 2. Explicit matching AllowedPeerUID accepts real UDS connection and executes child.
+	selfUID := os.Geteuid()
+	allowSock := filepath.Join(sockDir, "allow.sock")
+	allowSrv, err := NewAgentSupervisorServer(AgentSupervisorConfig{
+		SocketPath:     allowSock,
+		AllowedPeerUID: &selfUID,
+	})
+	if err != nil {
+		t.Fatalf("NewAgentSupervisorServer(allow): %v", err)
+	}
+	allowCtx, allowCancel := context.WithCancel(context.Background())
+	allowDone := make(chan error, 1)
+	go func() { allowDone <- allowSrv.Serve(allowCtx) }()
+	defer func() {
+		allowCancel()
+		_ = allowSrv.Close()
+		<-allowDone
+	}()
+
+	allowRT := NewSupervisorRuntime(allowSock, 0, 0)
+	okCfg := DefaultProcessConfig("/bin/sh", []string{"-c", "printf peercred-ok"}, t.TempDir())
+	h, err := allowRT.Spawn(ctx, okCfg)
+	if err != nil {
+		t.Fatalf("expected matching AllowedPeerUID Spawn to succeed, got %v", err)
+	}
+	out, err := io.ReadAll(h.Stdout())
+	if err != nil {
+		t.Fatalf("read stdout: %v", err)
+	}
+	if err := h.Wait(); err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+	if string(out) != "peercred-ok" {
+		t.Fatalf("unexpected stdout: %q", string(out))
+	}
+}

@@ -75,6 +75,11 @@ const (
 	// DefaultQueryLimit and MaxQueryLimit bound paginated record queries.
 	DefaultQueryLimit = 50
 	MaxQueryLimit     = 500
+	// DefaultListTablesLimit and MaxListTablesLimit bound paginated table list queries.
+	DefaultListTablesLimit = 200
+	MaxListTablesLimit     = 500
+	// MaxFormulaStringLen caps output byte length of string-amplifying formula functions (CONCAT, REPLACE).
+	MaxFormulaStringLen = 65536
 	// DynamicIndexPrefix identifies expression indexes managed by this package.
 	DynamicIndexPrefix = "idx_tr_dyn_"
 )
@@ -380,9 +385,13 @@ type CreateTableInput struct {
 
 // ListTablesFilter filters ListTables.
 type ListTablesFilter struct {
-	OrgID     string `json:"org_id,omitempty"`
-	SpaceID   string `json:"space_id,omitempty"`
-	SpaceSlug string `json:"space_slug,omitempty"`
+	OrgID               string   `json:"org_id,omitempty"`
+	SpaceID             string   `json:"space_id,omitempty"`
+	SpaceSlug           string   `json:"space_slug,omitempty"`
+	AllowedSpaceIDs     []string `json:"allowed_space_ids,omitempty"`
+	RestrictSpaceAccess bool     `json:"restrict_space_access,omitempty"`
+	Limit               int      `json:"limit,omitempty"`
+	Offset              int      `json:"offset,omitempty"`
 }
 
 // AddFieldInput configures AddField.

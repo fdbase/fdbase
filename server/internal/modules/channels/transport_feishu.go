@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
 )
 
 const (
@@ -33,6 +35,7 @@ var _ FeishuTransport = (*FeishuAPITransport)(nil)
 type FeishuAPITransport struct {
 	cfg        FeishuConfig
 	httpClient *http.Client
+	netPolicy  netsec.Policy
 	nowFn      func() time.Time
 
 	tokenMu        sync.Mutex
@@ -45,12 +48,30 @@ func NewFeishuAPITransport(cfg FeishuConfig, client *http.Client) *FeishuAPITran
 	if strings.TrimSpace(cfg.APIBaseURL) == "" {
 		cfg.APIBaseURL = defaultFeishuOpenAPIBase
 	}
+	policy := netsec.Policy{DisableProxy: true}
 	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
+		client = netsec.NewSafeHTTPClient(policy, 15*time.Second)
+	} else {
+		// Custom HTTP client supplied (e.g., httptest.Server in tests): still block cloud metadata & invalid schemes.
+		policy = netsec.Policy{AllowLoopback: true, AllowPrivateLAN: true, DisableProxy: true}
 	}
 	return &FeishuAPITransport{
 		cfg:        cfg,
 		httpClient: client,
+		netPolicy:  policy,
+		nowFn:      func() time.Time { return time.Now().UTC() },
+	}
+}
+
+func newFeishuAPITransportWithPolicy(cfg FeishuConfig, policy netsec.Policy) *FeishuAPITransport {
+	if strings.TrimSpace(cfg.APIBaseURL) == "" {
+		cfg.APIBaseURL = defaultFeishuOpenAPIBase
+	}
+	policy.DisableProxy = true
+	return &FeishuAPITransport{
+		cfg:        cfg,
+		httpClient: netsec.NewSafeHTTPClient(policy, 15*time.Second),
+		netPolicy:  policy,
 		nowFn:      func() time.Time { return time.Now().UTC() },
 	}
 }
@@ -102,7 +123,11 @@ func (t *FeishuAPITransport) TenantAccessToken(ctx context.Context) (string, err
 		"app_id":     t.cfg.AppID,
 		"app_secret": t.cfg.AppSecret,
 	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.apiURL("auth/v3/tenant_access_token/internal"), bytes.NewReader(body))
+	endpoint := t.apiURL("auth/v3/tenant_access_token/internal")
+	if _, err := t.netPolicy.ValidateURL(endpoint); err != nil {
+		return "", fmt.Errorf("feishu: unsafe api_base_url: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return "", err
 	}
@@ -168,6 +193,9 @@ func (t *FeishuAPITransport) sendMessage(ctx context.Context, receiveID, msgType
 		"content":    content,
 	})
 	endpoint := t.apiURL("im/v1/messages") + "?receive_id_type=" + url.QueryEscape(receiveIDType)
+	if _, err := t.netPolicy.ValidateURL(endpoint); err != nil {
+		return "", fmt.Errorf("feishu: unsafe api_base_url: %w", err)
+	}
 
 	for attempt := 0; attempt < 2; attempt++ {
 		token, err := t.TenantAccessToken(ctx)
@@ -220,6 +248,9 @@ func (t *FeishuAPITransport) PatchInteractiveCard(ctx context.Context, messageID
 		"content": string(cardJSON),
 	})
 	endpoint := t.apiURL("im/v1/messages/" + url.PathEscape(messageID))
+	if _, err := t.netPolicy.ValidateURL(endpoint); err != nil {
+		return fmt.Errorf("feishu: unsafe api_base_url: %w", err)
+	}
 
 	for attempt := 0; attempt < 2; attempt++ {
 		token, err := t.TenantAccessToken(ctx)
