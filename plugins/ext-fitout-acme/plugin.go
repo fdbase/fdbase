@@ -205,8 +205,9 @@ func (l *udsLink) Close() error { return l.conn.Close() }
 // AcmeFitoutPlugin is an out-of-process Tier C Fit-Out companion plugin speaking ext/wire v2
 // and operating strictly inside the isolated PostgreSQL schema `app_acme_fitout`.
 type AcmeFitoutPlugin struct {
-	cfg  Config
-	pool *pgxpool.Pool
+	cfg                   Config
+	pool                  *pgxpool.Pool
+	connectedAsScopedRole bool
 
 	memMu      sync.RWMutex
 	memRecords []AcmeRecord
@@ -343,6 +344,12 @@ func (p *AcmeFitoutPlugin) initDB(ctx context.Context) error {
 		pool.Close()
 		return fmt.Errorf("ext-fitout-acme: ping pg: %w", err)
 	}
+	var currentUser string
+	if err := pool.QueryRow(ctx, `SELECT current_user`).Scan(&currentUser); err != nil {
+		pool.Close()
+		return fmt.Errorf("ext-fitout-acme: query current_user: %w", err)
+	}
+	p.connectedAsScopedRole = currentUser == "role_"+p.cfg.SchemaName
 	p.pool = pool
 	return p.withIsolatedTx(ctx, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `
@@ -357,7 +364,8 @@ func (p *AcmeFitoutPlugin) initDB(ctx context.Context) error {
 	})
 }
 
-// withIsolatedTx runs fn inside a transaction strictly switched to role_<schema> and search_path=<schema>.
+// withIsolatedTx runs fn inside a transaction scoped strictly to role_<schema> and search_path=<schema>.
+// When already authenticated as the kernel-enforced LOGIN role_<schema>, SET LOCAL ROLE is skipped.
 func (p *AcmeFitoutPlugin) withIsolatedTx(ctx context.Context, fn func(pgx.Tx) error) error {
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
@@ -365,10 +373,12 @@ func (p *AcmeFitoutPlugin) withIsolatedTx(ctx context.Context, fn func(pgx.Tx) e
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	roleIdent := pgx.Identifier{"role_" + p.cfg.SchemaName}.Sanitize()
 	schemaIdent := pgx.Identifier{p.cfg.SchemaName}.Sanitize()
-	if _, err := tx.Exec(ctx, "SET LOCAL ROLE "+roleIdent); err != nil {
-		return fmt.Errorf("set local role %s: %w", roleIdent, err)
+	if !p.connectedAsScopedRole {
+		roleIdent := pgx.Identifier{"role_" + p.cfg.SchemaName}.Sanitize()
+		if _, err := tx.Exec(ctx, "SET LOCAL ROLE "+roleIdent); err != nil {
+			return fmt.Errorf("set local role %s: %w", roleIdent, err)
+		}
 	}
 	if _, err := tx.Exec(ctx, "SET LOCAL search_path = "+schemaIdent); err != nil {
 		return fmt.Errorf("set local search_path %s: %w", schemaIdent, err)

@@ -527,6 +527,7 @@ func BuildControlPlaneRouter(rt ControlPlaneRuntime) (chi.Router, huma.API) {
 				OverlayStore:            ovStore,
 				FitoutLifecycle:         fitout.NewLifecycleStore(rt.Pool, ovStore),
 				FitoutTrustedPublicKeys: trustedKeys,
+				DatabaseURL:             rt.Cfg.DatabaseURL,
 				ListChannels:            listExtChannels,
 				ListDevStudio:   listExtDevStudio,
 				Profile:         rt.Cfg.Profile,

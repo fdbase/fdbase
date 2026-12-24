@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -84,6 +85,22 @@ type UninstallFitoutInput struct {
 
 type UninstallFitoutOutput struct {
 	Body fitout.UninstallResult
+}
+
+type RotateFitoutSchemaCredentialsInput struct {
+	Slug string `path:"slug" doc:"Fit-Out bundle slug"`
+}
+
+type RotateFitoutSchemaCredentialsOutput struct {
+	Body struct {
+		Slug              string    `json:"slug"`
+		SchemaName        string    `json:"schema_name"`
+		RoleName          string    `json:"role_name"`
+		SearchPath        string    `json:"search_path"`
+		ScopedDatabaseURL string    `json:"scoped_database_url"`
+		ConnectionLimit   int       `json:"connection_limit"`
+		RotatedAt         time.Time `json:"rotated_at"`
+	}
 }
 
 func mapFitoutErr(err error) error {
@@ -326,5 +343,44 @@ func (h *Handler) registerFitoutLifecycleRoutes(api huma.API) {
 			return nil, mapFitoutErr(err)
 		}
 		return &UninstallFitoutOutput{Body: *res}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "rotate-fitout-schema-credentials",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/extensions/fitouts/{slug}/schema-credentials/rotate",
+		Summary:     "Provision or rotate kernel-enforced PostgreSQL LOGIN credentials scoped strictly to app_<slug>",
+		Tags:        []string{"Extensions"},
+	}, func(ctx context.Context, in *RotateFitoutSchemaCredentialsInput) (*RotateFitoutSchemaCredentialsOutput, error) {
+		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
+			return nil, err
+		}
+		store, err := h.requireOverlayStore()
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(h.DatabaseURL) == "" {
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_URL_UNAVAILABLE", "database URL is not configured for schema credential provisioning")
+		}
+		bundle, err := store.GetBundle(ctx, in.Slug)
+		if err != nil {
+			return nil, mapFitoutErr(err)
+		}
+		if strings.TrimSpace(bundle.SchemaName) == "" {
+			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_ARGUMENT", "bundle does not have app_schema isolation enabled; install with provision_schema=true first")
+		}
+		creds, err := store.ProvisionSchemaCredentials(ctx, h.DatabaseURL, bundle.Slug)
+		if err != nil {
+			return nil, mapFitoutErr(err)
+		}
+		out := &RotateFitoutSchemaCredentialsOutput{}
+		out.Body.Slug = bundle.Slug
+		out.Body.SchemaName = creds.SchemaName
+		out.Body.RoleName = creds.RoleName
+		out.Body.SearchPath = creds.SearchPath
+		out.Body.ScopedDatabaseURL = creds.ScopedDatabaseURL
+		out.Body.ConnectionLimit = creds.ConnectionLimit
+		out.Body.RotatedAt = creds.RotatedAt
+		return out, nil
 	})
 }

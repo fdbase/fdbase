@@ -2,13 +2,20 @@ package overlay
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// DefaultAppSchemaConnectionLimit caps concurrent PostgreSQL connections per isolated app_<slug> role.
+const DefaultAppSchemaConnectionLimit = 20
 
 var (
 	// AppSchemaNamePattern enforces the mandatory app_<slug> PostgreSQL schema naming contract.
@@ -22,6 +29,17 @@ type SchemaIsolationResult struct {
 	SchemaName string `json:"schema_name"`
 	RoleName   string `json:"role_name"`
 	SearchPath string `json:"search_path"`
+}
+
+// AppSchemaCredentials describes a kernel-enforced least-privilege PostgreSQL LOGIN
+// credential scoped strictly to app_<slug>. Password / ScopedDatabaseURL must never be logged.
+type AppSchemaCredentials struct {
+	SchemaName        string    `json:"schema_name"`
+	RoleName          string    `json:"role_name"`
+	SearchPath        string    `json:"search_path"`
+	ScopedDatabaseURL string    `json:"scoped_database_url"`
+	ConnectionLimit   int       `json:"connection_limit"`
+	RotatedAt         time.Time `json:"rotated_at"`
 }
 
 // ValidateFitoutSlug validates a Fit-Out bundle slug.
@@ -56,6 +74,36 @@ func AppSchemaNameForSlug(slug string) (string, error) {
 	return s, nil
 }
 
+// BuildScopedDatabaseURL derives a least-privilege PostgreSQL DSN from baseDatabaseURL
+// by replacing its userinfo with roleName and password while preserving host, port,
+// database path, and query parameters. Never leaks the original owner credentials.
+func BuildScopedDatabaseURL(baseDatabaseURL, roleName, password string) (string, error) {
+	raw := strings.TrimSpace(baseDatabaseURL)
+	if raw == "" {
+		return "", fmt.Errorf("%w: base database URL is empty", ErrInvalidInput)
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("%w: invalid base database URL", ErrInvalidInput)
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "postgres" && scheme != "postgresql" {
+		return "", fmt.Errorf("%w: unsupported database URL scheme %q", ErrInvalidInput, u.Scheme)
+	}
+	if strings.TrimSpace(u.Host) == "" || strings.TrimSpace(u.Hostname()) == "" {
+		return "", fmt.Errorf("%w: base database URL host is empty", ErrInvalidInput)
+	}
+	roleName = strings.TrimSpace(roleName)
+	if !pgRoleNamePattern.MatchString(roleName) {
+		return "", fmt.Errorf("%w: invalid role name %q", ErrInvalidSchemaName, roleName)
+	}
+	if password == "" {
+		return "", fmt.Errorf("%w: role password is empty", ErrInvalidInput)
+	}
+	u.User = url.UserPassword(roleName, password)
+	return u.String(), nil
+}
+
 // EnsureAppSchemaIsolation provisions an isolated PostgreSQL schema `app_<slug>` and a
 // dedicated least-privilege role `role_app_<slug>` with schema-scoped search_path and
 // explicit REVOKE on `public` schema and core tables (`users`, `audit_logs`).
@@ -86,7 +134,7 @@ func EnsureAppSchemaIsolation(ctx context.Context, pool *pgxpool.Pool, slug stri
 		return nil, fmt.Errorf("overlay: check role %s: %w", roleName, err)
 	}
 	if !roleExists {
-		createRoleSQL := fmt.Sprintf(`CREATE ROLE %s NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT`, roleIdent)
+		createRoleSQL := fmt.Sprintf(`CREATE ROLE %s NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS`, roleIdent)
 		if _, err := pool.Exec(ctx, createRoleSQL); err != nil {
 			// Guard against concurrent creation race.
 			var nowExists bool
@@ -99,6 +147,7 @@ func EnsureAppSchemaIsolation(ctx context.Context, pool *pgxpool.Pool, slug stri
 	// 3. Enforce schema-scoped search_path and explicit REVOKE on public & core tables.
 	stmts := []string{
 		fmt.Sprintf(`ALTER ROLE %s SET search_path = %s`, roleIdent, schemaIdent),
+		`REVOKE CREATE ON SCHEMA public FROM PUBLIC`,
 		fmt.Sprintf(`REVOKE ALL ON SCHEMA public FROM %s`, roleIdent),
 		fmt.Sprintf(`REVOKE ALL ON ALL TABLES IN SCHEMA public FROM %s`, roleIdent),
 		fmt.Sprintf(`REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM %s`, roleIdent),
@@ -129,7 +178,13 @@ func EnsureAppSchemaIsolation(ctx context.Context, pool *pgxpool.Pool, slug stri
 				'organizations',
 				'fitout_bundles',
 				'fitout_tenant_overlays',
-				'fitout_releases'
+				'fitout_releases',
+				'api_tokens',
+				'sessions',
+				'auth_sessions',
+				'model_providers',
+				'model_aliases',
+				'approval_requests'
 			] LOOP
 				IF to_regclass('public.' || quote_ident(tbl)) IS NOT NULL THEN
 					EXECUTE format('REVOKE ALL ON TABLE public.%%I FROM PUBLIC', tbl);
@@ -148,4 +203,107 @@ func EnsureAppSchemaIsolation(ctx context.Context, pool *pgxpool.Pool, slug stri
 		RoleName:   roleName,
 		SearchPath: schemaName,
 	}, nil
+}
+
+// ProvisionAppSchemaCredentials ensures app_<slug> schema isolation and provisions or rotates
+// a kernel-enforced PostgreSQL LOGIN password for role_app_<slug> with CONNECTION LIMIT 20.
+// The returned ScopedDatabaseURL must never be logged.
+func ProvisionAppSchemaCredentials(ctx context.Context, pool *pgxpool.Pool, baseDatabaseURL, slug string) (*AppSchemaCredentials, error) {
+	if pool == nil {
+		return nil, fmt.Errorf("%w: pgx pool is nil", ErrInvalidInput)
+	}
+	schemaName, err := AppSchemaNameForSlug(slug)
+	if err != nil {
+		return nil, err
+	}
+	roleName := "role_" + schemaName
+	if !pgRoleNamePattern.MatchString(roleName) {
+		return nil, fmt.Errorf("%w: derived role name %q is invalid", ErrInvalidSchemaName, roleName)
+	}
+
+	// 1. Validate baseDatabaseURL BEFORE mutating the role password (fail-closed).
+	if _, err := BuildScopedDatabaseURL(baseDatabaseURL, roleName, "validation-placeholder"); err != nil {
+		return nil, err
+	}
+
+	// 2. Idempotently ensure schema, role, search_path, and REVOKE/GRANT isolation.
+	iso, err := EnsureAppSchemaIsolation(ctx, pool, slug)
+	if err != nil {
+		return nil, err
+	}
+
+	// 3. Generate a 256-bit cryptographically random hex password (64 [0-9a-f] chars).
+	var rawSecret [32]byte
+	if _, err := rand.Read(rawSecret[:]); err != nil {
+		return nil, fmt.Errorf("overlay: generate schema role password: %w", err)
+	}
+	hexPassword := hex.EncodeToString(rawSecret[:])
+
+	scopedURL, err := BuildScopedDatabaseURL(baseDatabaseURL, iso.RoleName, hexPassword)
+	if err != nil {
+		return nil, err
+	}
+
+	// 4. Grant kernel-enforced LOGIN with least-privilege flags and connection limit.
+	roleIdent := pgx.Identifier{iso.RoleName}.Sanitize()
+	alterSQL := fmt.Sprintf(
+		`ALTER ROLE %s WITH LOGIN PASSWORD '%s' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS CONNECTION LIMIT %d`,
+		roleIdent,
+		hexPassword,
+		DefaultAppSchemaConnectionLimit,
+	)
+	if _, err := pool.Exec(ctx, alterSQL); err != nil {
+		return nil, fmt.Errorf("overlay: alter role %s login credentials: %w", iso.RoleName, err)
+	}
+
+	// Terminate any pre-existing sessions using the previous password so rotation takes effect immediately.
+	_, _ = pool.Exec(ctx, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1 AND pid <> pg_backend_pid()`, iso.RoleName)
+
+	return &AppSchemaCredentials{
+		SchemaName:        iso.SchemaName,
+		RoleName:          iso.RoleName,
+		SearchPath:        iso.SearchPath,
+		ScopedDatabaseURL: scopedURL,
+		ConnectionLimit:   DefaultAppSchemaConnectionLimit,
+		RotatedAt:         time.Now().UTC(),
+	}, nil
+}
+
+// RevokeAppSchemaLogin revokes LOGIN privileges (NOLOGIN + CONNECTION LIMIT 0) and terminates
+// active sessions for role_app_<slug> when a Fit-Out bundle is uninstalled, while preserving
+// app_<slug> schema data for future reinstall or rollback.
+func RevokeAppSchemaLogin(ctx context.Context, pool *pgxpool.Pool, slug string) error {
+	if pool == nil {
+		return fmt.Errorf("%w: pgx pool is nil", ErrInvalidInput)
+	}
+	schemaName, err := AppSchemaNameForSlug(slug)
+	if err != nil {
+		return err
+	}
+	roleName := "role_" + schemaName
+	if !pgRoleNamePattern.MatchString(roleName) {
+		return fmt.Errorf("%w: derived role name %q is invalid", ErrInvalidSchemaName, roleName)
+	}
+	var exists bool
+	if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)`, roleName).Scan(&exists); err != nil {
+		return fmt.Errorf("overlay: check role %s: %w", roleName, err)
+	}
+	if !exists {
+		return nil
+	}
+	roleIdent := pgx.Identifier{roleName}.Sanitize()
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`ALTER ROLE %s WITH NOLOGIN CONNECTION LIMIT 0`, roleIdent)); err != nil {
+		return fmt.Errorf("overlay: revoke login on %s: %w", roleName, err)
+	}
+	_, _ = pool.Exec(ctx, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1 AND pid <> pg_backend_pid()`, roleName)
+	return nil
+}
+
+// ProvisionSchemaCredentials provisions or rotates kernel-enforced LOGIN credentials for
+// role_app_<slug> using the store's underlying PostgreSQL pool.
+func (s *Store) ProvisionSchemaCredentials(ctx context.Context, baseDatabaseURL, slug string) (*AppSchemaCredentials, error) {
+	if s == nil || s.pool == nil {
+		return nil, fmt.Errorf("%w: overlay store not initialized", ErrInvalidInput)
+	}
+	return ProvisionAppSchemaCredentials(ctx, s.pool, baseDatabaseURL, slug)
 }
