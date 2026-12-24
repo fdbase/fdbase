@@ -6,7 +6,9 @@ import { fileURLToPath } from "node:url";
 
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer, type ViteDevServer } from "vite";
+import type { ViteDevServer } from "vite";
+
+import { createTestViteServer } from "./helpers/vite-test-server.ts";
 
 import {
   STANDARD_UI_SLOT_METADATA,
@@ -273,16 +275,11 @@ describe("Wave 1H: Wired slot host SSR verification (resource.drawer, space.righ
   let vite: ViteDevServer;
 
   before(async () => {
-    vite = await createServer({
-      root: WEB_ROOT,
-      logLevel: "error",
-      server: { middlewareMode: true, hmr: false },
-      appType: "custom",
-    });
+    vite = await createTestViteServer(WEB_ROOT, { logLevel: "error" });
   });
 
   after(async () => {
-    await vite.close();
+    await vite?.close();
   });
 
   it("renders ResourceDrawerPluginContent, SpacesRightCanvas (space.rightPanel), and SpacesTreeRow (space.fileBadge) dynamically", async () => {

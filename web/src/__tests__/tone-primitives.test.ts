@@ -6,7 +6,9 @@ import { fileURLToPath } from "node:url";
 
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer, type ViteDevServer } from "vite";
+import type { ViteDevServer } from "vite";
+
+import { createTestViteServer } from "./helpers/vite-test-server.ts";
 
 import type * as ApiKeyListModule from "../components/tone/api-key-list.tsx";
 import type * as BottomTabBarModule from "../components/tone/bottom-tab-bar.tsx";
@@ -336,13 +338,7 @@ describe("Tone UI v1.3 primitives SSR rendering, Base UI polymorphism, dark mode
   let progressRingMod: typeof ProgressRingModule;
 
   before(async () => {
-    server = await createServer({
-      root: WEB_ROOT,
-      appType: "custom",
-      logLevel: "silent",
-      server: { middlewareMode: true, ws: false, watch: null },
-      optimizeDeps: { noDiscovery: true },
-    });
+    server = await createTestViteServer(WEB_ROOT);
 
     [
       buttonMod,

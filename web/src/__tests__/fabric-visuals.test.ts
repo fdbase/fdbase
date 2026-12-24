@@ -6,7 +6,9 @@ import { fileURLToPath } from "node:url";
 
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer, type ViteDevServer } from "vite";
+import type { ViteDevServer } from "vite";
+
+import { createTestViteServer } from "./helpers/vite-test-server.ts";
 
 import type * as CatalogRadarModule from "../components/fabric-visuals/CatalogRadarEmptySvg.tsx";
 import type * as FabricLinkPulseModule from "../components/fabric-visuals/FabricLinkPulse.tsx";
@@ -38,19 +40,7 @@ describe("Intelligence Fabric Precision SVG & GPU Motion Library", () => {
   let mod: FabricVisualsModule;
 
   before(async () => {
-    server = await createServer({
-      root: WEB_ROOT,
-      appType: "custom",
-      logLevel: "silent",
-      server: {
-        middlewareMode: true,
-        ws: false,
-        watch: null,
-      },
-      optimizeDeps: {
-        noDiscovery: true,
-      },
-    });
+    server = await createTestViteServer(WEB_ROOT);
     const [catalogMod, linkPulseMod, telemetryMod, routingMod, runtimeMod] = await Promise.all([
       server.ssrLoadModule("/src/components/fabric-visuals/CatalogRadarEmptySvg.tsx"),
       server.ssrLoadModule("/src/components/fabric-visuals/FabricLinkPulse.tsx"),

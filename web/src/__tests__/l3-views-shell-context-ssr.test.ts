@@ -5,7 +5,9 @@ import { fileURLToPath } from "node:url";
 
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer, type ViteDevServer } from "vite";
+import type { ViteDevServer } from "vite";
+
+import { createTestViteServer } from "./helpers/vite-test-server.ts";
 
 import { registerBuiltinShellPlugins } from "../shell/builtin-plugins.ts";
 import { ShellPluginRegistry, type ShellViewRenderContext } from "../shell/plugin-registry.ts";
@@ -281,12 +283,7 @@ describe("Issue #8 TDD Safety Net: Layer 3 Views & Extension Components SSR Rend
   let vite: ViteDevServer;
 
   before(async () => {
-    vite = await createServer({
-      root: WEB_ROOT,
-      logLevel: "error",
-      server: { middlewareMode: true, hmr: false, ws: false },
-      appType: "custom",
-    });
+    vite = await createTestViteServer(WEB_ROOT, { logLevel: "error" });
   });
 
   after(async () => {

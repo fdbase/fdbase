@@ -6,7 +6,9 @@ import { fileURLToPath } from "node:url";
 
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer, type ViteDevServer } from "vite";
+import type { ViteDevServer } from "vite";
+
+import { createTestViteServer } from "./helpers/vite-test-server.ts";
 
 import type * as AiBarrelModule from "../components/tone/ai.tsx";
 import type * as UiAiStreamModule from "../components/ui/ai-stream.ts";
@@ -70,19 +72,7 @@ describe("Tone UI AI Workbench & Agent Streaming (22/22 Official Components)", (
   let uiStream: typeof UiAiStreamModule;
 
   before(async () => {
-    server = await createServer({
-      root: WEB_ROOT,
-      appType: "custom",
-      logLevel: "silent",
-      server: {
-        middlewareMode: true,
-        ws: false,
-        watch: null,
-      },
-      optimizeDeps: {
-        noDiscovery: true,
-      },
-    });
+    server = await createTestViteServer(WEB_ROOT);
     const [aiMod, citationMod, streamMod] = await Promise.all([
       server.ssrLoadModule("/src/components/tone/ai.tsx"),
       server.ssrLoadModule("/src/components/ui/citation-chip.tsx"),

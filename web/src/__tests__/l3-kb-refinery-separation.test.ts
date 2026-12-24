@@ -5,7 +5,9 @@ import { fileURLToPath } from "node:url";
 
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer, type ViteDevServer } from "vite";
+import type { ViteDevServer } from "vite";
+
+import { createTestViteServer } from "./helpers/vite-test-server.ts";
 
 import {
   buildFileFdbUri,
@@ -234,12 +236,7 @@ describe("Issue #7 TDD Safety Net: KB / VFS vs Refinery API & UI Capability Sepa
   let vite: ViteDevServer;
 
   before(async () => {
-    vite = await createServer({
-      root: WEB_ROOT,
-      logLevel: "error",
-      server: { middlewareMode: true, hmr: false, ws: false },
-      appType: "custom",
-    });
+    vite = await createTestViteServer(WEB_ROOT, { logLevel: "error" });
   });
 
   after(async () => {

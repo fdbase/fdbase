@@ -5,7 +5,9 @@ import { fileURLToPath } from "node:url";
 
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer, type ViteDevServer } from "vite";
+import type { ViteDevServer } from "vite";
+
+import { createTestViteServer } from "./helpers/vite-test-server.ts";
 
 import { api } from "../api.ts";
 import {
@@ -440,12 +442,7 @@ describe("SystemVersionTab SSR rendering (Tone UI v1.3)", () => {
   let vite: ViteDevServer;
 
   before(async () => {
-    vite = await createServer({
-      root: WEB_ROOT,
-      logLevel: "error",
-      server: { middlewareMode: true, hmr: false },
-      appType: "custom",
-    });
+    vite = await createTestViteServer(WEB_ROOT, { logLevel: "error" });
   });
 
   after(async () => {

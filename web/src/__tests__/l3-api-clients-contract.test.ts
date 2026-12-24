@@ -3,7 +3,9 @@ import path from "node:path";
 import { after, afterEach, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { createServer, type ViteDevServer } from "vite";
+import type { ViteDevServer } from "vite";
+
+import { createTestViteServer } from "./helpers/vite-test-server.ts";
 
 import { devstudioApi } from "../api/devstudio.ts";
 import { hubApi } from "../api/hub.ts";
@@ -774,12 +776,7 @@ describe("Layer 3 extended API modules via Vite SSR loader (api-data, api-workfl
   let vite: ViteDevServer;
 
   before(async () => {
-    vite = await createServer({
-      root: WEB_ROOT,
-      logLevel: "error",
-      server: { middlewareMode: true, hmr: false, ws: false },
-      appType: "custom",
-    });
+    vite = await createTestViteServer(WEB_ROOT, { logLevel: "error" });
   });
 
   after(async () => {

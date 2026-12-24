@@ -11,7 +11,7 @@
     "lint": "oxlint .",
     "fmt": "oxfmt .",
     "fmt:check": "oxfmt --check .",
-    "test": "node --test \"src/__tests__/*.test.ts\"",
+    "test": "node --test --test-force-exit \"src/__tests__/*.test.ts\"",
     "check": "pnpm run typecheck && pnpm run lint && pnpm run fmt:check"
   },
   "dependencies": {

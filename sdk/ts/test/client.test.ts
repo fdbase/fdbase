@@ -99,6 +99,9 @@ test("WireClient UDS end-to-end: register, heartbeat, HTTP, tool, search, resour
 
   const server = net.createServer((sock) => {
     hostSocket = sock;
+    sock.on("error", () => {
+      // Ignore expected ECONNRESET / EPIPE when client aborts during teardown.
+    });
     let buf = Buffer.alloc(0);
     sock.on("data", (chunk) => {
       buf = Buffer.concat([buf, chunk]);
@@ -237,7 +240,8 @@ test("WireClient UDS end-to-end: register, heartbeat, HTTP, tool, search, resour
 
   ac.abort();
   await runPromise;
-  server.close();
+  hostSocket?.destroy();
+  await new Promise<void>((resolve) => server.close(() => resolve()));
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
@@ -246,7 +250,13 @@ test("WireClient Reverse WS with X-FDBase-Plugin-Token and automatic reconnect",
   let sawToken = "";
 
   const srv = http.createServer();
+  const activeSockets = new Set<net.Socket>();
   srv.on("upgrade", (req, socket) => {
+    activeSockets.add(socket as net.Socket);
+    socket.on("close", () => activeSockets.delete(socket as net.Socket));
+    socket.on("error", () => {
+      // Ignore expected ECONNRESET during reconnect drop or teardown.
+    });
     sawToken = String(req.headers[HEADER_PLUGIN_TOKEN.toLowerCase()] ?? "");
     const key = String(req.headers["sec-websocket-key"] ?? "");
     const accept = createHash("sha1")
@@ -315,7 +325,8 @@ test("WireClient Reverse WS with X-FDBase-Plugin-Token and automatic reconnect",
 
   ac.abort();
   await runPromise;
-  srv.close();
+  for (const s of activeSockets) s.destroy();
+  await new Promise<void>((resolve) => srv.close(() => resolve()));
 });
 
 function encodeServerRawWSFrame(fin: boolean, opcode: number, payload: Buffer): Buffer {
@@ -341,7 +352,12 @@ test("WireClient Reverse WS reassembles fragmented RFC 6455 frames with interlea
   let pongSeen = false;
 
   const srv = http.createServer();
+  const activeSockets = new Set<net.Socket>();
   srv.on("upgrade", (req, socket) => {
+    activeSockets.add(socket as net.Socket);
+    socket.on("error", () => {
+      // Ignore expected ECONNRESET during handshake rejection or teardown.
+    });
     const key = String(req.headers["sec-websocket-key"] ?? "");
     const accept = createHash("sha1")
       .update(key + WS_GUID)
@@ -362,6 +378,7 @@ test("WireClient Reverse WS reassembles fragmented RFC 6455 frames with interlea
       socket.destroy();
     });
     socket.on("close", () => {
+      activeSockets.delete(socket as net.Socket);
       serverClosedSocket = true;
     });
 
@@ -493,6 +510,7 @@ test("WireClient Reverse WS reassembles fragmented RFC 6455 frames with interlea
     assert.equal(unhandled.length, 0, `unexpected unhandled rejections: ${String(unhandled)}`);
   } finally {
     process.off("unhandledRejection", onUnhandled);
-    srv.close();
+    for (const s of activeSockets) s.destroy();
+    await new Promise<void>((resolve) => srv.close(() => resolve()));
   }
 });

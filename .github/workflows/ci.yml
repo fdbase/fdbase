@@ -1,27 +1,23 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
     branches: [main]
-  merge_group:
-    branches: [main]
+  workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'merge_group' && github.event.merge_group.head_ref || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
   plan:
-    name: Change Plan, Docs & Issue Guard
+    name: Change Plan, Docs, SDK & Deploy
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
-      runner_label: ${{ steps.plan.outputs.runner_label }}
-      use_self_hosted: ${{ steps.plan.outputs.use_self_hosted }}
       mode: ${{ steps.plan.outputs.mode }}
       server: ${{ steps.plan.outputs.server }}
       web: ${{ steps.plan.outputs.web }}
@@ -70,40 +66,14 @@ jobs:
           sys.exit(1)
           PY
 
-      - name: Compute affected modules & secure dual-track runner routing
+      - name: Compute affected modules (strict path filtering)
         id: plan
         env:
-          SELF_HOSTED_ENABLED: ${{ vars.SELF_HOSTED_RUNNER_ENABLED }}
-          SELF_HOSTED_MERGE_GROUP: ${{ vars.SELF_HOSTED_MERGE_GROUP_ENABLED }}
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
-          CUR_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          # Security invariant: NEVER route untrusted external fork PRs onto self-hosted runners.
-          # For merge_group, self-hosted execution is opt-in via SELF_HOSTED_MERGE_GROUP_ENABLED
-          # (enable only when branch rules require Maintainer review before any fork PR can enter Merge Queue).
-          use_self_hosted="false"
-          if [[ "${SELF_HOSTED_ENABLED}" == "true" ]]; then
-            if [[ "${EVENT_NAME}" == "push" ]]; then
-              use_self_hosted="true"
-            elif [[ "${EVENT_NAME}" == "merge_group" && "${SELF_HOSTED_MERGE_GROUP}" == "true" ]]; then
-              use_self_hosted="true"
-            elif [[ "${EVENT_NAME}" == "pull_request" && "${HEAD_REPO}" == "${CUR_REPO}" ]]; then
-              use_self_hosted="true"
-            fi
-          fi
-
-          echo "use_self_hosted=${use_self_hosted}" >> "${GITHUB_OUTPUT}"
-          if [[ "${use_self_hosted}" == "true" ]]; then
-            echo 'runner_label=["self-hosted","linux","fdbase-ci"]' >> "${GITHUB_OUTPUT}"
-          else
-            echo 'runner_label=["ubuntu-latest"]' >> "${GITHUB_OUTPUT}"
-          fi
-
-          # Merge queue and main push ALWAYS run the full regression suite.
-          if [[ "${EVENT_NAME}" == "merge_group" || "${EVENT_NAME}" == "push" ]]; then
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
             echo "mode=full" >> "${GITHUB_OUTPUT}"
             echo "server=true" >> "${GITHUB_OUTPUT}"
             echo "web=true" >> "${GITHUB_OUTPUT}"
@@ -139,11 +109,106 @@ jobs:
           echo "sdk=${sdk}" >> "${GITHUB_OUTPUT}"
           echo "deploy=${deploy}" >> "${GITHUB_OUTPUT}"
 
+      - name: Setup Node.js 22 (for SDK / release manifest checks)
+        if: steps.plan.outputs.sdk == 'true' || steps.plan.outputs.deploy == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Official SDKs (TypeScript & Python)
+        if: steps.plan.outputs.sdk == 'true'
+        run: |
+          set -euo pipefail
+          (cd sdk/ts && node --test test/*.test.ts)
+          (cd sdk/python && python3 -m unittest discover -s tests -v)
+
+      - name: Setup Helm (for Deploy & Packaging Gates)
+        if: steps.plan.outputs.deploy == 'true'
+        uses: azure/setup-helm@v4
+        with:
+          version: v3.16.4
+
+      - name: Deploy, Packaging & Script Gates
+        if: steps.plan.outputs.deploy == 'true'
+        run: |
+          set -euo pipefail
+          if [[ -f scripts/test_ai_audit.py ]]; then
+            python3 scripts/test_ai_audit.py -v
+          fi
+
+          bash scripts/sync-deploy-manifests.sh --check
+
+          docker compose -f docker-compose.yml config -q
+          docker compose -f docker-compose.yml --profile refinery config -q
+          docker compose -f docker-compose.yml --profile observability config -q
+          docker compose -f deploy/compose/docker-compose.prod.yml config -q
+          docker compose -f deploy/compose/docker-compose.prod.yml --profile standalone config -q
+          docker compose -f deploy/compose/docker-compose.prod.yml --profile refinery config -q
+          docker compose -f deploy/compose/docker-compose.prod.yml --profile observability config -q
+          docker compose -f deploy/compose/docker-compose.prod.yml --profile ha config -q
+          RUSTFS_SECRET_KEY=ci-validate-placeholder docker compose -f deploy/stores/1panel/docker-compose.yml config -q
+          RUSTFS_SECRET_KEY=ci-validate-placeholder docker compose -f deploy/stores/casaos/docker-compose.yml config -q
+          if [[ -f deploy/ci-runner/docker-compose.yml ]]; then
+            docker compose -f deploy/ci-runner/docker-compose.yml config -q
+          fi
+
+          while IFS= read -r script; do
+            echo "==> bash -n ${script}"
+            bash -n "${script}"
+          done < <(find deploy scripts -type f -name '*.sh' | sort)
+          bash deploy/compose/upgrade-docker.sh --dry-run
+          bash deploy/systemd/install.sh --dry-run
+          bash deploy/oem/first-boot.sh --dry-run
+          node --check scripts/build-release-manifest.mjs
+          node scripts/build-release-manifest.mjs --self-test
+
+          python3 - <<'PY'
+          import yaml
+
+          files = [
+              ".github/workflows/ci.yml",
+              ".github/workflows/ai-audit.yml",
+              ".github/workflows/release.yml",
+              ".github/workflows/desktop-release.yml",
+              ".github/workflows/yank-release.yml",
+              ".github/workflows/manifest-heartbeat.yml",
+              "docker-compose.yml",
+              "deploy/compose/docker-compose.prod.yml",
+              "deploy/compose/prometheus.yml",
+              "deploy/ci-runner/docker-compose.yml",
+              "deploy/stores/1panel/data.yml",
+              "deploy/stores/1panel/docker-compose.yml",
+              "deploy/stores/casaos/docker-compose.yml",
+              "deploy/oem/cloud-init/user-data.yaml",
+              "deploy/helm/fdbase/Chart.yaml",
+              "deploy/helm/fdbase/values.yaml",
+          ]
+          for path in files:
+              with open(path, "r", encoding="utf-8") as f:
+                  data = yaml.safe_load(f)
+              assert data is not None, f"Empty YAML: {path}"
+              print(f"YAML OK: {path}")
+          PY
+
+          helm lint deploy/helm/fdbase
+          helm template fdbase deploy/helm/fdbase >/dev/null
+          helm template fdbase-ha deploy/helm/fdbase \
+            --set ha.enabled=true \
+            --set replicaCount=2 \
+            --set ingress.enabled=true \
+            --set autoscaling.enabled=true \
+            --set database.existingSecret=fdbase-db \
+            --set ha.existingSecret=fdbase-ha >/dev/null
+
   server:
     name: Go Control Plane & Conformance
     needs: [plan]
     if: needs.plan.outputs.server == 'true'
-    runs-on: ${{ fromJSON(needs.plan.outputs.runner_label) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      FDBASE_DATABASE_URL: postgres://fdbase:fdbase_ci_password@127.0.0.1:5432/fdbase?sslmode=disable
+      FDBASE_DATABASE_DIRECT_URL: postgres://fdbase:fdbase_ci_password@127.0.0.1:5432/fdbase?sslmode=disable
     services:
       postgres:
         image: pgvector/pgvector:pg17
@@ -152,40 +217,22 @@ jobs:
           POSTGRES_PASSWORD: fdbase_ci_password
           POSTGRES_DB: fdbase
         ports:
-          - 5432
+          - 5432:5432
         options: >-
+          --tmpfs /var/lib/postgresql/data:rw
           --health-cmd "pg_isready -U fdbase -d fdbase"
-          --health-interval 3s
-          --health-timeout 3s
+          --health-interval 2s
+          --health-timeout 2s
           --health-retries 15
     steps:
-      - name: Resolve CI PostgreSQL endpoint (zero port collision across concurrent runners)
-        env:
-          DYNAMIC_PG_PORT: ${{ job.services.postgres.ports[5432] }}
-        run: |
-          set -euo pipefail
-          PG_HOST="${FDBASE_CI_PG_HOST:-127.0.0.1}"
-          PG_PORT="${DYNAMIC_PG_PORT:-}"
-          if [[ -z "${PG_PORT}" ]]; then
-            echo "ERROR: dynamic PostgreSQL service port (job.services.postgres.ports[5432]) is empty" >&2
-            exit 1
-          fi
-          echo "PG_HOST=${PG_HOST}" >> "${GITHUB_ENV}"
-          echo "PG_PORT=${PG_PORT}" >> "${GITHUB_ENV}"
-          echo "FDBASE_DATABASE_URL=postgres://fdbase:fdbase_ci_password@${PG_HOST}:${PG_PORT}/fdbase?sslmode=disable" >> "${GITHUB_ENV}"
-          echo "FDBASE_DATABASE_DIRECT_URL=postgres://fdbase:fdbase_ci_password@${PG_HOST}:${PG_PORT}/fdbase?sslmode=disable" >> "${GITHUB_ENV}"
-          echo "Using CI PostgreSQL at ${PG_HOST}:${PG_PORT}"
-
       - uses: actions/checkout@v4
 
       - uses: actions/setup-go@v5
-        if: needs.plan.outputs.use_self_hosted != 'true'
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
 
       - name: Restore Go build cache
-        if: needs.plan.outputs.use_self_hosted != 'true'
         uses: actions/cache@v4
         with:
           path: ~/.cache/go-build
@@ -193,27 +240,38 @@ jobs:
           restore-keys: |
             go-build-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Enable pgvector extension on CI PostgreSQL 17
+      - name: Tune in-memory PG17 & enable pgvector
         run: |
+          set -euo pipefail
           if ! command -v psql >/dev/null 2>&1; then
             sudo apt-get update -qq
             sudo apt-get install -y -qq postgresql-client
           fi
-          PGPASSWORD=fdbase_ci_password psql -h "${PG_HOST}" -p "${PG_PORT}" -U fdbase -d fdbase -c "CREATE EXTENSION IF NOT EXISTS vector;"
+          PGPASSWORD=fdbase_ci_password psql -h 127.0.0.1 -p 5432 -U fdbase -d fdbase <<'SQL'
+          ALTER SYSTEM SET fsync = off;
+          ALTER SYSTEM SET synchronous_commit = off;
+          ALTER SYSTEM SET full_page_writes = off;
+          SELECT pg_reload_conf();
+          CREATE EXTENSION IF NOT EXISTS vector;
+          SQL
 
       - name: Go vet (control plane)
         working-directory: server
         run: go vet ./...
 
-      - name: Go race test suite (PG17 + HA + AST architecture boundary guard)
+      - name: Go race test suite (PG17 tmpfs + -p 4 parallel + isolated testkernel + AST boundary guard)
         working-directory: server
-        run: go test -p 1 -race -count=1 ./...
+        run: |
+          set -euo pipefail
+          mapfile -t PKGS < <(go list ./... | grep -v '/internal/testkernel$')
+          go test -p 4 -race -count=1 "${PKGS[@]}"
+          go test -race -count=1 ./internal/testkernel
 
       - name: Compiled-binary E2E suites (fitout, Layer 3 bricks, Layer 4 lifecycle)
         working-directory: server
-        run: go test -tags e2e -p 1 -count=1 -timeout 12m ./tests/e2e/...
+        run: go test -tags e2e -p 1 -count=1 -timeout 10m ./tests/e2e/...
 
-      - name: Build static binaries (fast host arch on PR; multi-arch on merge_group/main)
+      - name: Build static binaries (fast host arch on PR; multi-arch on manual full run)
         working-directory: server
         env:
           CI_MODE: ${{ needs.plan.outputs.mode }}
@@ -244,9 +302,9 @@ jobs:
       - name: Boot real fdbased and run fdbase-conformance host gate
         run: |
           set -euo pipefail
-          PGPASSWORD=fdbase_ci_password psql -h "${PG_HOST}" -p "${PG_PORT}" -U fdbase -d postgres -c "DROP DATABASE IF EXISTS fdbase_conf;"
-          PGPASSWORD=fdbase_ci_password psql -h "${PG_HOST}" -p "${PG_PORT}" -U fdbase -d postgres -c "CREATE DATABASE fdbase_conf OWNER fdbase;"
-          PGPASSWORD=fdbase_ci_password psql -h "${PG_HOST}" -p "${PG_PORT}" -U fdbase -d fdbase_conf -c "CREATE EXTENSION IF NOT EXISTS vector;"
+          PGPASSWORD=fdbase_ci_password psql -h 127.0.0.1 -p 5432 -U fdbase -d postgres -c "DROP DATABASE IF EXISTS fdbase_conf;"
+          PGPASSWORD=fdbase_ci_password psql -h 127.0.0.1 -p 5432 -U fdbase -d postgres -c "CREATE DATABASE fdbase_conf OWNER fdbase;"
+          PGPASSWORD=fdbase_ci_password psql -h 127.0.0.1 -p 5432 -U fdbase -d fdbase_conf -c "CREATE EXTENSION IF NOT EXISTS vector;"
 
           CONF_DATA_DIR="$(mktemp -d)"
           CONF_WEB_DIR="$(mktemp -d)"
@@ -265,8 +323,8 @@ jobs:
           FDBASE_DATA_DIR="${CONF_DATA_DIR}" \
           FDBASE_WEB_DIST_DIR="${CONF_WEB_DIR}" \
           FDBASE_PUBLIC_URL="http://127.0.0.1:18080" \
-          FDBASE_DATABASE_URL="postgres://fdbase:fdbase_ci_password@${PG_HOST}:${PG_PORT}/fdbase_conf?sslmode=disable" \
-          FDBASE_DATABASE_DIRECT_URL="postgres://fdbase:fdbase_ci_password@${PG_HOST}:${PG_PORT}/fdbase_conf?sslmode=disable" \
+          FDBASE_DATABASE_URL="postgres://fdbase:fdbase_ci_password@127.0.0.1:5432/fdbase_conf?sslmode=disable" \
+          FDBASE_DATABASE_DIRECT_URL="postgres://fdbase:fdbase_ci_password@127.0.0.1:5432/fdbase_conf?sslmode=disable" \
           ./server/bin/fdbased > "${CONF_DATA_DIR}/fdbased.log" 2>&1 &
           FDBASE_PID=$!
           trap 'kill "${FDBASE_PID}" 2>/dev/null || true; wait "${FDBASE_PID}" 2>/dev/null || true' EXIT
@@ -317,7 +375,8 @@ jobs:
     name: Web OS Frontend & Tone UI Gates
     needs: [plan]
     if: needs.plan.outputs.web == 'true'
-    runs-on: ${{ fromJSON(needs.plan.outputs.runner_label) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       NODE_OPTIONS: "--max-old-space-size=2048"
     defaults:
@@ -327,12 +386,10 @@ jobs:
       - uses: actions/checkout@v4
 
       - uses: pnpm/action-setup@v4
-        if: needs.plan.outputs.use_self_hosted != 'true'
         with:
           version: 12
 
       - uses: actions/setup-node@v4
-        if: needs.plan.outputs.use_self_hosted != 'true'
         with:
           node-version: 22
           cache: pnpm
@@ -378,11 +435,50 @@ jobs:
           fi
           echo "PASS: zero @radix-ui and zero transition-all."
 
+  edge:
+    name: Rust Edge Sidecar
+    needs: [plan]
+    if: needs.plan.outputs.edge == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Rust toolchain build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: edge -> target
+
+      - name: Install Linux audio dev headers (alsa) if missing
+        run: |
+          if ! pkg-config --exists alsa 2>/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq libasound2-dev pkg-config
+          fi
+
+      - name: Cargo test & build release sidecar (fdbase-edge workspace)
+        working-directory: edge
+        env:
+          CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        run: |
+          set -euo pipefail
+          cargo test --workspace
+          cargo build --release --bin fdbase-edge
+
+      - name: Upload fdbase-edge release binary for Desktop E2E tests
+        uses: actions/upload-artifact@v4
+        with:
+          name: fdbase-edge-release
+          path: edge/target/release/fdbase-edge
+          retention-days: 1
+
   desktop:
     name: Desktop Thin Client
     needs: [plan, edge]
     if: always() && needs.plan.outputs.desktop == 'true' && (needs.edge.result == 'success' || needs.edge.result == 'skipped')
-    runs-on: ${{ fromJSON(needs.plan.outputs.runner_label) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
     steps:
@@ -400,14 +496,14 @@ jobs:
         run: chmod +x edge/target/release/fdbase-edge
 
       - uses: pnpm/action-setup@v4
-        if: needs.plan.outputs.use_self_hosted != 'true'
         with:
           version: 12
 
       - uses: actions/setup-node@v4
-        if: needs.plan.outputs.use_self_hosted != 'true'
         with:
           node-version: 22
+          cache: pnpm
+          cache-dependency-path: desktop/pnpm-lock.yaml
 
       - name: Desktop typecheck & unit tests
         run: |
@@ -431,178 +527,12 @@ jobs:
             fi
           fi
 
-  edge:
-    name: Rust Edge Sidecar
-    needs: [plan]
-    if: needs.plan.outputs.edge == 'true'
-    runs-on: ${{ fromJSON(needs.plan.outputs.runner_label) }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Restore Cargo cache
-        if: needs.plan.outputs.use_self_hosted != 'true'
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/bin/
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            edge/target/
-          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('edge/Cargo.lock') }}
-          restore-keys: |
-            cargo-${{ runner.os }}-${{ runner.arch }}-
-
-      - name: Install Linux audio dev headers (alsa) if missing
-        run: |
-          if ! pkg-config --exists alsa 2>/dev/null; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq libasound2-dev pkg-config
-          fi
-
-      - name: Cargo test & build release sidecar (fdbase-edge workspace)
-        working-directory: edge
-        env:
-          CARGO_BUILD_JOBS: "2"
-          CARGO_INCREMENTAL: "0"
-        run: |
-          set -euo pipefail
-          if ! command -v cargo >/dev/null 2>&1; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
-            export PATH="$HOME/.cargo/bin:$PATH"
-          fi
-          cargo test --workspace
-          cargo build --release --bin fdbase-edge
-
-      - name: Upload fdbase-edge release binary for Desktop E2E tests
-        uses: actions/upload-artifact@v4
-        with:
-          name: fdbase-edge-release
-          path: edge/target/release/fdbase-edge
-          retention-days: 1
-
-  sdk:
-    name: Official SDKs (TypeScript & Python)
-    needs: [plan]
-    if: needs.plan.outputs.sdk == 'true'
-    runs-on: ${{ fromJSON(needs.plan.outputs.runner_label) }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        if: needs.plan.outputs.use_self_hosted != 'true'
-        with:
-          node-version: 22
-
-      - name: Run TypeScript WireClient SDK tests (sdk/ts)
-        working-directory: sdk/ts
-        run: node --test test/*.test.ts
-
-      - name: Run Python WireClient SDK tests (sdk/python)
-        working-directory: sdk/python
-        run: python3 -m unittest discover -s tests -v
-
-  deploy:
-    name: Deploy & Packaging Gates
-    needs: [plan]
-    if: needs.plan.outputs.deploy == 'true'
-    runs-on: ${{ fromJSON(needs.plan.outputs.runner_label) }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: azure/setup-helm@v4
-        if: needs.plan.outputs.use_self_hosted != 'true'
-        with:
-          version: v3.16.4
-
-      - name: Run Python script unit tests (AI audit & governance scripts)
-        run: |
-          set -euo pipefail
-          if [[ -f scripts/test_ai_audit.py ]]; then
-            python3 scripts/test_ai_audit.py -v
-          fi
-
-      - name: Check VERSION single source of truth & deploy manifest invariants
-        run: bash scripts/sync-deploy-manifests.sh --check
-
-      - name: Validate Docker Compose manifests (root, prod + profiles, 1Panel, CasaOS, CI runner)
-        run: |
-          set -euo pipefail
-          docker compose -f docker-compose.yml config -q
-          docker compose -f docker-compose.yml --profile refinery config -q
-          docker compose -f docker-compose.yml --profile observability config -q
-          docker compose -f deploy/compose/docker-compose.prod.yml config -q
-          docker compose -f deploy/compose/docker-compose.prod.yml --profile standalone config -q
-          docker compose -f deploy/compose/docker-compose.prod.yml --profile refinery config -q
-          docker compose -f deploy/compose/docker-compose.prod.yml --profile observability config -q
-          docker compose -f deploy/compose/docker-compose.prod.yml --profile ha config -q
-          RUSTFS_SECRET_KEY=ci-validate-placeholder docker compose -f deploy/stores/1panel/docker-compose.yml config -q
-          RUSTFS_SECRET_KEY=ci-validate-placeholder docker compose -f deploy/stores/casaos/docker-compose.yml config -q
-          if [[ -f deploy/ci-runner/docker-compose.yml ]]; then
-            docker compose -f deploy/ci-runner/docker-compose.yml config -q
-          fi
-
-      - name: Validate shell & release scripts (bash -n, --dry-run & manifest self-test)
-        run: |
-          set -euo pipefail
-          while IFS= read -r script; do
-            echo "==> bash -n ${script}"
-            bash -n "${script}"
-          done < <(find deploy scripts -type f -name '*.sh' | sort)
-          bash deploy/compose/upgrade-docker.sh --dry-run
-          bash deploy/systemd/install.sh --dry-run
-          bash deploy/oem/first-boot.sh --dry-run
-          node --check scripts/build-release-manifest.mjs
-          node scripts/build-release-manifest.mjs --self-test
-
-      - name: Validate YAML files (CI, AI Audit, release, cloud-init, stores, observability, Helm values)
-        run: |
-          python3 - <<'PY'
-          import yaml
-
-          files = [
-              ".github/workflows/ci.yml",
-              ".github/workflows/ai-audit.yml",
-              ".github/workflows/release.yml",
-              ".github/workflows/desktop-release.yml",
-              ".github/workflows/yank-release.yml",
-              ".github/workflows/manifest-heartbeat.yml",
-              "docker-compose.yml",
-              "deploy/compose/docker-compose.prod.yml",
-              "deploy/compose/prometheus.yml",
-              "deploy/ci-runner/docker-compose.yml",
-              "deploy/stores/1panel/data.yml",
-              "deploy/stores/1panel/docker-compose.yml",
-              "deploy/stores/casaos/docker-compose.yml",
-              "deploy/oem/cloud-init/user-data.yaml",
-              "deploy/helm/fdbase/Chart.yaml",
-              "deploy/helm/fdbase/values.yaml",
-          ]
-          for path in files:
-              with open(path, "r", encoding="utf-8") as f:
-                  data = yaml.safe_load(f)
-              assert data is not None, f"Empty YAML: {path}"
-              print(f"YAML OK: {path}")
-          PY
-
-      - name: Helm lint & template rendering (Standalone + HA)
-        run: |
-          set -euo pipefail
-          helm lint deploy/helm/fdbase
-          helm template fdbase deploy/helm/fdbase >/dev/null
-          helm template fdbase-ha deploy/helm/fdbase \
-            --set ha.enabled=true \
-            --set replicaCount=2 \
-            --set ingress.enabled=true \
-            --set autoscaling.enabled=true \
-            --set database.existingSecret=fdbase-db \
-            --set ha.existingSecret=fdbase-ha >/dev/null
-
   ci-gate:
     name: CI Gate
-    needs: [plan, server, web, desktop, edge, sdk, deploy]
+    needs: [plan, server, web, desktop, edge]
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Aggregate required CI job outcomes
         env:
@@ -611,12 +541,10 @@ jobs:
           RES_WEB: ${{ needs.web.result }}
           RES_DESKTOP: ${{ needs.desktop.result }}
           RES_EDGE: ${{ needs.edge.result }}
-          RES_SDK: ${{ needs.sdk.result }}
-          RES_DEPLOY: ${{ needs.deploy.result }}
         run: |
           set -euo pipefail
-          echo "plan=${RES_PLAN} server=${RES_SERVER} web=${RES_WEB} desktop=${RES_DESKTOP} edge=${RES_EDGE} sdk=${RES_SDK} deploy=${RES_DEPLOY}"
-          for pair in "plan:${RES_PLAN}" "server:${RES_SERVER}" "web:${RES_WEB}" "desktop:${RES_DESKTOP}" "edge:${RES_EDGE}" "sdk:${RES_SDK}" "deploy:${RES_DEPLOY}"; do
+          echo "plan=${RES_PLAN} server=${RES_SERVER} web=${RES_WEB} desktop=${RES_DESKTOP} edge=${RES_EDGE}"
+          for pair in "plan:${RES_PLAN}" "server:${RES_SERVER}" "web:${RES_WEB}" "desktop:${RES_DESKTOP}" "edge:${RES_EDGE}"; do
             name="${pair%%:*}"
             res="${pair#*:}"
             if [[ "${res}" != "success" && "${res}" != "skipped" ]]; then

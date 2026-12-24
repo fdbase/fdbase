@@ -44,7 +44,7 @@ class TestAIAuditGate(unittest.TestCase):
         l1 = ai_audit.get_tier_policy("L1-critical", env=clean_env)
         self.assertEqual(l3["timeout_sec"], 180)
         self.assertEqual(l2["timeout_sec"], 240)
-        self.assertEqual(l1["timeout_sec"], 420)
+        self.assertEqual(l1["timeout_sec"], 540)
         self.assertIn("focused deep investigation", l1["budget_label"])
         l1_sys = ai_audit.build_pi_system_prompt("L1-critical")
         self.assertIn("focused deep verification", l1_sys)
@@ -52,13 +52,13 @@ class TestAIAuditGate(unittest.TestCase):
         self.assertIn("3-6", ai_audit.build_pi_system_prompt("L3-standard"))
 
     def test_l1_timeout_honors_env_override_and_global_fallback(self) -> None:
-        self.assertEqual(ai_audit.resolve_tier_timeout_sec("L1-critical", env={}), 420)
+        self.assertEqual(ai_audit.resolve_tier_timeout_sec("L1-critical", env={}), 540)
         self.assertEqual(
             ai_audit.resolve_tier_timeout_sec(
                 "L1-critical",
-                env={"AI_AUDIT_TIMEOUT_L1": "540", "AI_AUDIT_TIMEOUT_SEC": "360"},
+                env={"AI_AUDIT_TIMEOUT_L1": "600", "AI_AUDIT_TIMEOUT_SEC": "360"},
             ),
-            540,
+            600,
         )
         self.assertEqual(
             ai_audit.resolve_tier_timeout_sec(
@@ -710,7 +710,7 @@ class TestAIAuditGate(unittest.TestCase):
         self.assertTrue(cmd[-2].startswith("@"))
         self.assertEqual(captured["prompt_text"], "- prompt starting with dash")
         self.assertIn("abcdef0123456789", str(captured["sys_prompt_text"]))
-        self.assertEqual(captured["timeout"], 420)
+        self.assertEqual(captured["timeout"], 540)
 
         sub_env = dict(captured["env"])  # type: ignore[arg-type]
         self.assertEqual(sub_env.get(ai_audit.PI_PROVIDER_API_KEY_ENV), api_key)
@@ -721,7 +721,9 @@ class TestAIAuditGate(unittest.TestCase):
         self.assertNotIn(fake_sk_echo, result["summary"])
 
     def test_call_pi_audit_agent_passes_large_prompt_via_at_file_not_argv(self) -> None:
-        huge_prompt = "# Huge Audit Prompt\n" + ("A" * 220_000) + "\nEND_HUGE_PROMPT\n"
+        # Exceed 256 KiB (> 2x Linux MAX_ARG_STRLEN 128 KiB) to permanently prevent E2BIG regressions.
+        huge_prompt = "# Huge Audit Prompt\n" + ("A" * 300_000) + "\nEND_HUGE_PROMPT\n"
+        self.assertGreater(len(huge_prompt.encode("utf-8")), 262_144)
         captured: dict[str, object] = {}
 
         def fake_run(cmd, **kwargs):
