@@ -6,7 +6,9 @@ import { fileURLToPath } from "node:url";
 
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer, type ViteDevServer } from "vite";
+import type { ViteDevServer } from "vite";
+
+import { createTestViteServer } from "./helpers/vite-test-server.ts";
 
 import type * as SpacesFilePreviewMod from "../components/spaces/SpacesFilePreview.tsx";
 import type * as I18nMod from "../lib/i18n.tsx";
@@ -29,19 +31,7 @@ describe("P0 Regression: SpacesFilePreview Hook order across loading -> empty ->
   let i18nMod: typeof I18nMod;
 
   before(async () => {
-    server = await createServer({
-      root: WEB_ROOT,
-      appType: "custom",
-      logLevel: "silent",
-      server: {
-        middlewareMode: true,
-        ws: false,
-        watch: null,
-      },
-      optimizeDeps: {
-        noDiscovery: true,
-      },
-    });
+    server = await createTestViteServer(WEB_ROOT);
     [previewMod, i18nMod] = (await Promise.all([
       server.ssrLoadModule("/src/components/spaces/SpacesFilePreview.tsx"),
       server.ssrLoadModule("/src/lib/i18n.tsx"),

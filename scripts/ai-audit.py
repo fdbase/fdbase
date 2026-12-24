@@ -16,7 +16,7 @@ Enforces the 'Author AI never audits itself' invariant on Pull Requests:
   - Risk-tiered cross-file investigation budgets:
       * L3-standard : 3-6 targeted lookups (180s)
       * L2-protocol : 8-12 cross-file protocol/caller lookups (240s)
-      * L1-critical : focused deep investigation (420s, overridable via AI_AUDIT_TIMEOUT_L1)
+      * L1-critical : focused deep investigation (540s, overridable via AI_AUDIT_TIMEOUT_L1)
   - On ESCALATE (2-round non-convergence or genuine security escalation), silently
     archives blockers back onto all linked GitHub Issues and applies `status:needs-human`.
 """
@@ -178,7 +178,7 @@ TIER_POLICIES: dict[str, dict[str, Any]] = {
         ),
     },
     "L1-critical": {
-        "timeout_sec": 420,
+        "timeout_sec": 540,
         "budget_label": "focused deep investigation",
         "guidance": (
             "This is an L1-critical change touching core security microkernel, storage, governance, or CI supply chain. "

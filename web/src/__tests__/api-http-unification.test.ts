@@ -4,7 +4,9 @@ import path from "node:path";
 import { after, afterEach, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { createServer, type ViteDevServer } from "vite";
+import type { ViteDevServer } from "vite";
+
+import { createTestViteServer } from "./helpers/vite-test-server.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_ROOT = path.resolve(__dirname, "../..");
@@ -179,12 +181,7 @@ describe("Wave 0C (#86): unify lib/api-*.ts onto http.ts:requestJSON", () => {
     let vite: ViteDevServer;
 
     before(async () => {
-      vite = await createServer({
-        root: WEB_ROOT,
-        logLevel: "error",
-        server: { middlewareMode: true, hmr: false, ws: false },
-        appType: "custom",
-      });
+      vite = await createTestViteServer(WEB_ROOT, { logLevel: "error" });
     });
 
     after(async () => {

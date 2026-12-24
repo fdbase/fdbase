@@ -6,7 +6,9 @@ import { fileURLToPath } from "node:url";
 
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer, type ViteDevServer } from "vite";
+import type { ViteDevServer } from "vite";
+
+import { createTestViteServer } from "./helpers/vite-test-server.ts";
 
 import type * as BrandVisualsModule from "../components/BrandVisuals.tsx";
 import type * as FdbaseMarkModule from "../components/FdbaseMark.tsx";
@@ -92,19 +94,7 @@ describe("Brand Logos, FdbaseMark & 12 Architectural Workspace Illustrations", (
   let illusMod: typeof WorkspaceIllustrationsModule;
 
   before(async () => {
-    server = await createServer({
-      root: WEB_ROOT,
-      appType: "custom",
-      logLevel: "silent",
-      server: {
-        middlewareMode: true,
-        ws: false,
-        watch: null,
-      },
-      optimizeDeps: {
-        noDiscovery: true,
-      },
-    });
+    server = await createTestViteServer(WEB_ROOT);
 
     const [pMod, mMod, bMod, iMod] = await Promise.all([
       server.ssrLoadModule("/src/components/ProviderLogo.tsx"),

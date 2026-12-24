@@ -6,7 +6,9 @@ import { fileURLToPath } from "node:url";
 
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer, type ViteDevServer } from "vite";
+import type { ViteDevServer } from "vite";
+
+import { createTestViteServer } from "./helpers/vite-test-server.ts";
 
 import type * as ApprovalDetailPaneMod from "../components/approvals/ApprovalDetailPane.tsx";
 import type * as ApprovalDiffViewerMod from "../components/approvals/ApprovalDiffViewer.tsx";
@@ -30,19 +32,7 @@ describe("Hub, AgentRooms, Approvals & MobileCaptureSheet Tone AI adoption", () 
   let approvalDiffMod: typeof ApprovalDiffViewerMod;
 
   before(async () => {
-    server = await createServer({
-      root: WEB_ROOT,
-      appType: "custom",
-      logLevel: "silent",
-      server: {
-        middlewareMode: true,
-        ws: false,
-        watch: null,
-      },
-      optimizeDeps: {
-        noDiscovery: true,
-      },
-    });
+    server = await createTestViteServer(WEB_ROOT);
     [toolTimelineMod, inspectorMod, roomMod, exportMod, approvalDetailMod, approvalDiffMod] =
       (await Promise.all([
         server.ssrLoadModule("/src/components/hub/ToolCallTimeline.tsx"),

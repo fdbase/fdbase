@@ -19,8 +19,11 @@ jobs:
   plan:
     name: Change Plan, Docs & Issue Guard
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       runner_label: ${{ steps.plan.outputs.runner_label }}
+      runner_label_heavy: ${{ steps.plan.outputs.runner_label_heavy }}
+      runner_label_light: ${{ steps.plan.outputs.runner_label_light }}
       use_self_hosted: ${{ steps.plan.outputs.use_self_hosted }}
       mode: ${{ steps.plan.outputs.mode }}
       server: ${{ steps.plan.outputs.server }}
@@ -98,8 +101,12 @@ jobs:
           echo "use_self_hosted=${use_self_hosted}" >> "${GITHUB_OUTPUT}"
           if [[ "${use_self_hosted}" == "true" ]]; then
             echo 'runner_label=["self-hosted","linux","fdbase-ci"]' >> "${GITHUB_OUTPUT}"
+            echo 'runner_label_heavy=["self-hosted","linux","fdbase-ci-heavy"]' >> "${GITHUB_OUTPUT}"
+            echo 'runner_label_light=["self-hosted","linux","fdbase-ci-light"]' >> "${GITHUB_OUTPUT}"
           else
             echo 'runner_label=["ubuntu-latest"]' >> "${GITHUB_OUTPUT}"
+            echo 'runner_label_heavy=["ubuntu-latest"]' >> "${GITHUB_OUTPUT}"
+            echo 'runner_label_light=["ubuntu-latest"]' >> "${GITHUB_OUTPUT}"
           fi
 
           # Merge queue and main push ALWAYS run the full regression suite.
@@ -143,7 +150,8 @@ jobs:
     name: Go Control Plane & Conformance
     needs: [plan]
     if: needs.plan.outputs.server == 'true'
-    runs-on: ${{ fromJSON(needs.plan.outputs.runner_label) }}
+    runs-on: ${{ fromJSON(needs.plan.outputs.runner_label_heavy) }}
+    timeout-minutes: 25
     services:
       postgres:
         image: pgvector/pgvector:pg17
@@ -317,7 +325,8 @@ jobs:
     name: Web OS Frontend & Tone UI Gates
     needs: [plan]
     if: needs.plan.outputs.web == 'true'
-    runs-on: ${{ fromJSON(needs.plan.outputs.runner_label) }}
+    runs-on: ${{ fromJSON(needs.plan.outputs.runner_label_light) }}
+    timeout-minutes: 15
     env:
       NODE_OPTIONS: "--max-old-space-size=2048"
     defaults:
@@ -382,7 +391,8 @@ jobs:
     name: Desktop Thin Client
     needs: [plan, edge]
     if: always() && needs.plan.outputs.desktop == 'true' && (needs.edge.result == 'success' || needs.edge.result == 'skipped')
-    runs-on: ${{ fromJSON(needs.plan.outputs.runner_label) }}
+    runs-on: ${{ fromJSON(needs.plan.outputs.runner_label_heavy) }}
+    timeout-minutes: 15
     env:
       ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
     steps:
@@ -435,7 +445,8 @@ jobs:
     name: Rust Edge Sidecar
     needs: [plan]
     if: needs.plan.outputs.edge == 'true'
-    runs-on: ${{ fromJSON(needs.plan.outputs.runner_label) }}
+    runs-on: ${{ fromJSON(needs.plan.outputs.runner_label_heavy) }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -465,6 +476,7 @@ jobs:
         env:
           CARGO_BUILD_JOBS: "2"
           CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
         run: |
           set -euo pipefail
           if ! command -v cargo >/dev/null 2>&1; then
@@ -485,7 +497,8 @@ jobs:
     name: Official SDKs (TypeScript & Python)
     needs: [plan]
     if: needs.plan.outputs.sdk == 'true'
-    runs-on: ${{ fromJSON(needs.plan.outputs.runner_label) }}
+    runs-on: ${{ fromJSON(needs.plan.outputs.runner_label_light) }}
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
@@ -506,7 +519,8 @@ jobs:
     name: Deploy & Packaging Gates
     needs: [plan]
     if: needs.plan.outputs.deploy == 'true'
-    runs-on: ${{ fromJSON(needs.plan.outputs.runner_label) }}
+    runs-on: ${{ fromJSON(needs.plan.outputs.runner_label_light) }}
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
@@ -603,6 +617,7 @@ jobs:
     needs: [plan, server, web, desktop, edge, sdk, deploy]
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Aggregate required CI job outcomes
         env:
