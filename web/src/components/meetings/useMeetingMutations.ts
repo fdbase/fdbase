@@ -14,6 +14,7 @@ import {
   safeMeetingFileSlug,
 } from "@/components/meetings/meeting-view-helpers";
 import { toneToast } from "@/components/ui/toaster";
+import { requestResponse } from "@/lib/http";
 import { formatHumanError } from "@/lib/human-error";
 import type { ExtraDataKey } from "@/lib/locales/extra-data";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
@@ -288,14 +289,10 @@ export function useMeetingMutations({
     const baseName = safeMeetingFileSlug(selectedMeeting.title);
     const mime = getMeetingExportMime(format);
     try {
-      const res = await fetch(api.getMeetingExportUrl(selectedMeeting.id, format), {
-        credentials: "include",
-      });
-      if (res.ok) {
-        const text = await res.text();
-        triggerBlobDownload(text, `${baseName}.${format}`, mime);
-        return;
-      }
+      const res = await requestResponse(api.getMeetingExportUrl(selectedMeeting.id, format));
+      const text = await res.text();
+      triggerBlobDownload(text, `${baseName}.${format}`, mime);
+      return;
     } catch {
       // Fallback to client-side export generator below
     }

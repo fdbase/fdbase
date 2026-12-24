@@ -190,7 +190,7 @@ export function FitoutOverlayInspector({
                 </ToneBadge>
               )}
             </div>
-            <p className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+            <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
               {tf("fitout.overlay.hint")}
             </p>
           </div>
@@ -235,7 +235,7 @@ export function FitoutOverlayInspector({
                   ))}
                 </div>
               ) : (
-                <p className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
                   {tf("fitout.overlay.noOverrides")}
                 </p>
               )}
@@ -330,7 +330,7 @@ export function FitoutOverlayInspector({
             <h4 className="text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
               {tf("fitout.uninstall.sectionTitle")}
             </h4>
-            <p className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+            <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
               {tf("fitout.uninstall.desc")}
             </p>
           </div>

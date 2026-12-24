@@ -735,7 +735,11 @@ describe("Intelligence Settings decomposition architectural guardrails", () => {
       const lines = src.split("\n").length;
       assert.ok(lines <= 1050, `${rel} is ${lines} LOC (must be <= 1050)`);
       assert.equal(hexColorPattern.test(src), false, `${rel} must not contain #hex color literals`);
-      assert.equal(forbiddenTransition.test(src), false, `${rel} must not contain transition-all`);
+      assert.equal(
+        forbiddenTransition.test(src),
+        false,
+        `${rel} must not contain catch-all transition utility`,
+      );
       assert.equal(/@radix-ui\//.test(src), false, `${rel} must not import @radix-ui/*`);
       assert.equal(sub12pxPattern.test(src), false, `${rel} must not use < 12px font sizes`);
       if (rel.endsWith(".tsx")) {

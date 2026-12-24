@@ -177,7 +177,7 @@ export function CalendarMonthGrid({
                           type="button"
                           onClick={() => onQuickCreateSlot(cell.dateKey, 9, false)}
                           className={toneCn(
-                            "tone-tabular inline-flex h-6 min-w-6 items-center justify-center rounded-full px-1 text-[length:var(--tone-text-xs)] font-medium",
+                            "tone-tabular inline-flex h-6 min-w-6 items-center justify-center rounded-[var(--tone-radius-pill)] px-1 text-[length:var(--tone-text-xs)] font-medium",
                             cell.isToday
                               ? "bg-[var(--tone-accent-solid)] font-semibold text-[var(--tone-ink-on-accent)]"
                               : cell.inCurrentMonth
@@ -418,7 +418,7 @@ export function CalendarTimeGrid({
               </span>
               <span
                 className={toneCn(
-                  "tone-tabular mt-0.5 inline-flex h-7 min-w-7 items-center justify-center rounded-full px-1.5 text-[length:var(--tone-text-sm)] font-semibold",
+                  "tone-tabular mt-0.5 inline-flex h-7 min-w-7 items-center justify-center rounded-[var(--tone-radius-pill)] px-1.5 text-[length:var(--tone-text-sm)] font-semibold",
                   isToday
                     ? "bg-[var(--tone-accent-solid)] text-[var(--tone-ink-on-accent)]"
                     : "text-[var(--tone-ink)]",

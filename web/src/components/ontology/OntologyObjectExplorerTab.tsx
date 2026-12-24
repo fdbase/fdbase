@@ -248,7 +248,7 @@ export function OntologyObjectExplorerTab({
                     {pickLocalizedName(activeObject.displayName, activeObject.id, locale)}
                   </h2>
                   {activeObject.description && (
-                    <p className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
+                    <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-secondary)]">
                       {activeObject.description}
                     </p>
                   )}
@@ -499,7 +499,7 @@ export function OntologyObjectExplorerTab({
               )}
 
               {!previewResult && !previewError && (
-                <p className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
                   {t("ontology.objects.previewEmpty")}
                 </p>
               )}
@@ -514,7 +514,7 @@ export function OntologyObjectExplorerTab({
                     />
                   )}
                   {previewResult.items.length === 0 ? (
-                    <p className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                    <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
                       {t("ontology.objects.previewNoRows")}
                     </p>
                   ) : (

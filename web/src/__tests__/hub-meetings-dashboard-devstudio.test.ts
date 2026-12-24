@@ -1293,7 +1293,7 @@ describe("Decomposition LOC ceilings & static compliance guardrails", () => {
     }
   });
 
-  it("enforces zero #hex literals, zero transition-all, zero @radix-ui, zero raw err.message, and zero <12px fonts", () => {
+  it("enforces zero #hex literals, zero catch-all transitions, zero @radix-ui, zero raw err.message, and zero <12px fonts", () => {
     const hexColorRe = /#[0-9a-f]{3,8}\b/gi;
     const rawErrRe = /\b\w+\s+instanceof\s+Error\s*\?\s*\w+\.message/g;
     const forbiddenTransition = ["transition", "all"].join("-");

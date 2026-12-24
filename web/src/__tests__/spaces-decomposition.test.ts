@@ -643,7 +643,9 @@ describe("SpacesTree pure helpers (spaces-tree-helpers.ts)", () => {
 });
 
 describe("Spaces decomposition structural & guardrail invariants", () => {
-  it("enforces <= 1,050 LOC cap, zero #hex/transition-all/raw err.message, and preserves SpacesView regression guards", () => {
+  it("enforces <= 1,050 LOC cap, zero #hex/catch-all-transition/raw err.message, and preserves SpacesView regression guards", () => {
+    const forbiddenTransition = ["transition", "all"].join("-");
+    const forbiddenTransitionRe = new RegExp(`\\b${forbiddenTransition}\\b`);
     const tsxFiles = [
       "components/SpacesView.tsx",
       "components/spaces/SpacesTree.tsx",
@@ -659,7 +661,11 @@ describe("Spaces decomposition structural & guardrail invariants", () => {
       const lines = src.split("\n").length;
       assert.ok(lines <= 1050, `${rel} must be <= 1,050 LOC (got ${lines})`);
       assert.equal(/#[0-9a-f]{3,8}\b/i.test(src), false, `${rel} must have zero #hex literals`);
-      assert.equal(/\btransition-all\b/.test(src), false, `${rel} must have zero transition-all`);
+      assert.equal(
+        forbiddenTransitionRe.test(src),
+        false,
+        `${rel} must have zero ${forbiddenTransition}`,
+      );
       assert.equal(
         /\b\w+\s+instanceof\s+Error\s*\?\s*\w+\.message/.test(src),
         false,

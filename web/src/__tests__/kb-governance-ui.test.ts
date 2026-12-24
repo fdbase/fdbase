@@ -189,10 +189,11 @@ describe("KB Governance UI static guardrails (Issue #116 & Tone UI v1.3)", () =>
     assert.ok(loc <= 250, `DocGovernanceHeader.tsx must be <= 250 LOC, got ${loc}`);
   });
 
-  it("enforces zero bare fetch(), zero #hex literals, zero transition-all, and zero @radix-ui", () => {
+  it("enforces zero bare fetch(), zero #hex literals, zero catch-all transitions, and zero @radix-ui", () => {
     const bareFetchPattern = /\bfetch\s*\(/;
     const hexPattern = /#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\b/;
-    const transitionAllPattern = new RegExp(`\\b${["transition", "all"].join("-")}\\b`);
+    const forbiddenTransition = ["transition", "all"].join("-");
+    const transitionAllPattern = new RegExp(`\\b${forbiddenTransition}\\b`);
     const radixPattern = /@radix-ui\//;
 
     for (const file of files) {
@@ -200,7 +201,11 @@ describe("KB Governance UI static guardrails (Issue #116 & Tone UI v1.3)", () =>
       const rel = path.relative(WEB_ROOT, file);
       assert.equal(bareFetchPattern.test(content), false, `${rel} must not use bare fetch()`);
       assert.equal(hexPattern.test(content), false, `${rel} must not contain #hex color literals`);
-      assert.equal(transitionAllPattern.test(content), false, `${rel} must not use transition-all`);
+      assert.equal(
+        transitionAllPattern.test(content),
+        false,
+        `${rel} must not use ${forbiddenTransition}`,
+      );
       assert.equal(radixPattern.test(content), false, `${rel} must not import @radix-ui`);
     }
 

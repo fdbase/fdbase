@@ -28,6 +28,7 @@ import { type ToneTabItem, ToneTabs } from "@/components/ui/tabs";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneTransitionPanel } from "@/components/ui/transition-panel";
 import { apiWorkflowsStudio, type ProbeL3HealthResult } from "@/lib/api-workflows-studio";
+import { requestResponse } from "@/lib/http";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { DeployLogEntry, DevAppItem, L2BuildResult, L3DeployResult } from "@/types";
@@ -152,11 +153,13 @@ function DevStudioL2L3WorkbenchBody({
   useEffect(() => {
     if (!builtInfo.built || initialSourceBundle.hydratedFromPersisted || !appSlug) return;
     let active = true;
+    const controller = new AbortController();
     const base = api.getAppSandboxUrl(appSlug);
     const fetchText = async (path: string): Promise<string | null> => {
       try {
-        const res = await fetch(`${base}${path}`, { credentials: "include" });
-        if (!res.ok) return null;
+        const res = await requestResponse(`${base}${path}`, undefined, {
+          signal: controller.signal,
+        });
         return await res.text();
       } catch {
         return null;
@@ -172,6 +175,7 @@ function DevStudioL2L3WorkbenchBody({
     );
     return () => {
       active = false;
+      controller.abort();
     };
   }, [appSlug, builtInfo.built, initialSourceBundle.hydratedFromPersisted]);
 

@@ -82,7 +82,7 @@ export function FitoutCenterTab({
 
   const activeSpaceId = spaceScope === ORG_SCOPE_VALUE ? undefined : spaceScope;
 
-  // Load installed bundles + lightweight org-level overlay badges
+  // Load installed bundles (avoid N+1 getFitoutEffective fan-out; selected bundle fetches below)
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
@@ -100,25 +100,6 @@ export function FitoutCenterTab({
           if (prev && items.some((b) => b.slug === prev)) return prev;
           return items[0]?.slug ?? null;
         });
-
-        const settled = await Promise.allSettled(
-          items.map((b) =>
-            apiFitout.getFitoutEffective(b.slug, undefined, { signal: controller.signal }),
-          ),
-        );
-        if (!active) return;
-        const summaryMap: Record<string, { active: boolean; count: number }> = {};
-        settled.forEach((res, idx) => {
-          const slug = items[idx]?.slug;
-          if (!slug) return;
-          if (res.status === "fulfilled") {
-            summaryMap[slug] = {
-              active: res.value.overlay_active,
-              count: res.value.overridden_keys.length,
-            };
-          }
-        });
-        setOverlaySummaries(summaryMap);
       } catch (err) {
         if (!active || isAbortError(err)) return;
         setListError(formatHumanError(err, t, "settings.loadFailed").message);

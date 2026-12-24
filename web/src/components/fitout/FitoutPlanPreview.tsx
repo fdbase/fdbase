@@ -182,7 +182,9 @@ export function FitoutPlanPreview({ preview, applying, onApply, onClear }: Fitou
           locale={toneLocale}
         >
           <div className="space-y-2">
-            <p className="text-[length:var(--tone-text-xs)]">{tf("fitout.plan.conflictHint")}</p>
+            <p className="text-[length:var(--tone-text-caption)]">
+              {tf("fitout.plan.conflictHint")}
+            </p>
             <KeyChipList
               keys={plan.conflicting_tenant_overrides}
               toneClass="border-[var(--tone-warning-border)] bg-[var(--tone-warning-soft)] text-[var(--tone-warning-ink)]"
@@ -204,7 +206,7 @@ export function FitoutPlanPreview({ preview, applying, onApply, onClear }: Fitou
             </span>
             <ToneBadge tone="success" count={summary.preservedCount} />
           </div>
-          <p className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+          <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
             {tf("fitout.plan.preservedHint")}
           </p>
           <KeyChipList
@@ -217,7 +219,7 @@ export function FitoutPlanPreview({ preview, applying, onApply, onClear }: Fitou
       {/* Layer 2 Default Keys Diff */}
       <div className="space-y-3">
         {summary.totalDefaultChanges === 0 ? (
-          <p className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+          <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
             {tf("fitout.plan.noDefaultDiff")}
           </p>
         ) : (
@@ -304,7 +306,7 @@ export function FitoutPlanPreview({ preview, applying, onApply, onClear }: Fitou
             ))}
           </div>
         ) : (
-          <p className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+          <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
             {tf("fitout.plan.assetsEmpty")}
           </p>
         )}

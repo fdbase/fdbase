@@ -541,7 +541,7 @@ describe("Web Layer 2 L1ToneBlockView SSR rendering (L1ToneBlockView.tsx)", () =
     assert.match(html, /Approve Margin Exception/);
     assert.match(html, /Unit Price/);
     assert.equal(html.includes("#"), false, "Rendered Tone UI markup must not inject hex colors");
-    assert.equal(html.includes("transition-all"), false);
+    assert.equal(html.includes(["transition", "all"].join("-")), false);
   });
 
   it("renders interactive SVG charts (bar/line/donut), controlled forms, enabled actions, and live dataset bindings", () => {

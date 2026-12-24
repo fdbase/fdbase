@@ -443,7 +443,7 @@ export function TablesCalendarView({
               }
             >
               <div className="space-y-2">
-                <p className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
                   {t("tables.calendar.undatedHint")}
                 </p>
                 <div className="tone-scrollbar max-h-60 space-y-1 overflow-y-auto">
@@ -694,9 +694,9 @@ export function TablesCalendarView({
                           <div className="flex items-center justify-between gap-1">
                             <span
                               className={toneCn(
-                                "tone-tabular inline-flex h-6 min-w-6 items-center justify-center rounded-full px-1 text-[length:var(--tone-text-xs)] font-medium",
+                                "tone-tabular inline-flex h-6 min-w-6 items-center justify-center rounded-[var(--tone-radius-pill)] px-1 text-[length:var(--tone-text-xs)] font-medium",
                                 cell.isToday
-                                  ? "bg-[var(--tone-accent-solid)] font-semibold text-[var(--tone-on-accent)]"
+                                  ? "bg-[var(--tone-accent-solid)] font-semibold text-[var(--tone-ink-on-accent)]"
                                   : cell.inCurrentMonth
                                     ? "text-[var(--tone-ink)]"
                                     : "text-[var(--tone-ink-muted)]",

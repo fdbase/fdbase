@@ -207,4 +207,42 @@ describe("Tone UI static compliance guardrails", () => {
     assert.match(themeOverrideCss, /--tone-accent:\s*#006fca;/);
     assert.match(themeOverrideCss, /--tone-accent:\s*#0068c0;/);
   });
+
+  it("enforces zero undefined var(--tone-*) CSS custom property references across src/**/*.{ts,tsx,css}", () => {
+    const definedVars = new Set<string>();
+    for (const file of sourceFiles) {
+      const content = fs.readFileSync(file, "utf8");
+      for (const match of content.matchAll(/(--tone-[a-zA-Z0-9_-]+)\s*:/g)) {
+        definedVars.add(match[1]);
+      }
+      for (const match of content.matchAll(/setProperty\(\s*["'](--tone-[a-zA-Z0-9_-]+)["']/g)) {
+        definedVars.add(match[1]);
+      }
+    }
+
+    assert.ok(
+      definedVars.size > 100,
+      `Expected >100 defined --tone-* tokens, got ${definedVars.size}`,
+    );
+
+    const violations: string[] = [];
+    for (const file of sourceFiles) {
+      const content = fs.readFileSync(file, "utf8");
+      const rel = path.relative(WEB_ROOT, file);
+      for (const match of content.matchAll(/var\(\s*(--tone-[a-zA-Z0-9_-]+)\s*([,)])/g)) {
+        const token = match[1];
+        const hasFallback = match[2] === ",";
+        if (!hasFallback && !definedVars.has(token)) {
+          const line = findLineNumber(content, match.index ?? 0);
+          violations.push(`${rel}:${line} (${token})`);
+        }
+      }
+    }
+
+    assert.deepEqual(
+      violations,
+      [],
+      `Undefined var(--tone-*) CSS variable references found (verify token name in styles/tone-tokens.css):\n${violations.join("\n")}`,
+    );
+  });
 });

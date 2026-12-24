@@ -475,7 +475,7 @@ export function CalendarImportIcsDialog({
           />
         </div>
 
-        <p className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+        <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
           {t("calendar.ics.externalNotice")}
         </p>
       </div>
