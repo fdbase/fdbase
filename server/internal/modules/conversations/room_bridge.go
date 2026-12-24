@@ -480,7 +480,8 @@ func (b *PGRoomBridge) LookupPromotableMessage(ctx context.Context, convID strin
 	return out, nil
 }
 
-// MarkMessagePromoted pins msgID on conversation_messages and appends it idempotently to conversations.pinned_message_ids.
+// MarkMessagePromoted atomically pins msgID on conversation_messages (scoped to convID)
+// and appends it idempotently to conversations.pinned_message_ids inside a single transaction.
 func (b *PGRoomBridge) MarkMessagePromoted(ctx context.Context, convID string, msgID int64) error {
 	if b == nil || b.pool == nil {
 		return fmt.Errorf("%w: database pool is required", db.ErrRoomConversationInvalid)
@@ -489,14 +490,26 @@ func (b *PGRoomBridge) MarkMessagePromoted(ctx context.Context, convID string, m
 	if _, err := uuid.Parse(convID); err != nil {
 		return fmt.Errorf("%w: invalid conversation_id", db.ErrRoomConversationInvalid)
 	}
-	if _, err := b.pool.Exec(ctx, `
+
+	tx, err := b.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	tag, err := tx.Exec(ctx, `
 		UPDATE conversation_messages
 		SET pinned = true
-		WHERE id = $1
-	`, msgID); err != nil {
+		WHERE id = $1 AND conversation_id = $2::uuid
+	`, msgID, convID)
+	if err != nil {
 		return mapRoomBridgePGError(err)
 	}
-	if _, err := b.pool.Exec(ctx, `
+	if tag.RowsAffected() == 0 {
+		return db.ErrRoomConversationNotFound
+	}
+
+	if _, err := tx.Exec(ctx, `
 		UPDATE conversations
 		SET pinned_message_ids = CASE
 				WHEN $2 = ANY(pinned_message_ids) THEN pinned_message_ids
@@ -507,7 +520,8 @@ func (b *PGRoomBridge) MarkMessagePromoted(ctx context.Context, convID string, m
 	`, convID, msgID); err != nil {
 		return mapRoomBridgePGError(err)
 	}
-	return nil
+
+	return tx.Commit(ctx)
 }
 
 func mapRoomBridgePGError(err error) error {

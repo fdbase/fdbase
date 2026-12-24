@@ -19,7 +19,7 @@ BEGIN
           AND src.relname IN ('meetings', 'meeting_rules', 'meeting_attachments', 'meeting_artifacts')
           AND dst.relname IN ('space_files', 'tables')
     LOOP
-        EXECUTE format('ALTER TABLE %I DROP CONSTRAINT IF EXISTS %I', fk_rec.table_name, fk_rec.conname);
+        EXECUTE format('ALTER TABLE %I.%I DROP CONSTRAINT IF EXISTS %I', current_schema(), fk_rec.table_name, fk_rec.conname);
     END LOOP;
 END $$;
 
@@ -64,8 +64,8 @@ BEGIN
         $sql$;
     END IF;
 
-    IF to_regclass(current_schema() || '.meeting_artifacts') IS NOT NULL THEN
-        EXECUTE 'ALTER TABLE meeting_artifacts ADD COLUMN IF NOT EXISTS file_uri TEXT';
+    IF to_regclass(format('%I.%I', current_schema(), 'meeting_artifacts')) IS NOT NULL THEN
+        EXECUTE format('ALTER TABLE %I.%I ADD COLUMN IF NOT EXISTS file_uri TEXT', current_schema(), 'meeting_artifacts');
         IF EXISTS (
             SELECT 1 FROM information_schema.columns
             WHERE table_schema = current_schema()

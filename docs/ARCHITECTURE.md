@@ -145,14 +145,14 @@ FDBase 是面向 **FDE（Forward Deployed Engineering，前线交付工程）与
 1. **第一步：TDD 焊死「第一层 + 第二层 · 裸底板」（`TestBareKernel` 标尺，已封版）**
    - 协议与驱动层（`pkg/extsdk` SSOT / `platform` / `ext/runtime` / `ext/wire` v2 含 `/api/v1/ext/wire/stream`、Reverse WS 与 UDS）：纯函数 Fuzz 测试、Go↔TS 共享校验向量（12 槽位 + 14 Tone IR 积木）、驱动契约套件（同一套测试同时验 `LocalCAS` 与 S3）、容器并发 `-race` 与断连 LIFO 零残留测试。
    - 安全微核裸核验收（**`TestBareKernel`**）：**一块第三层业务积木都不挂载**，单独启动底板，100% 跑通初始化、登录/OIDC、Space 创建与越权 403 拦截、LLM 网关 `RunToken` 代理与预算/隐私拦截、HITL 审批挂起放行、不可篡改审计落盘及 `fdbase-conformance` 四子命令（`host --profile core`、`manifest`、`fitout`、`openapi`）认证。
-2. **第二步：单积木隔离沙箱 TDD（`server/internal/testkernel` `NewTestKernel(t)`，已就绪待 Layer 3 开工）**
-   - `server/internal/testkernel` 已实现仅含第一、二层底板的轻量测试宿主 **`NewTestKernel(t)`**（独立临时 PG17 库、仅核心迁移、零 Layer 3 表与零 `pgvector`、真实 Auth/RBAC/Space ACL/Vault/Gateway/Approvals/Cordis Container/`httptest.Server`）；开发或整修任意第三层积木时，**测试中只挂载当前这一块积木**（不启动其余十几个模块），实现亚秒级 TDD 反馈，且任何隐式跨模块依赖当场暴露；多块积木之间可由多名工程师或多路 AI 100% 并行推进、零冲突。
+2. **第二步：单积木隔离沙箱 TDD 与 Layer 3 全量封版（`server/internal/testkernel` `NewTestKernel(t)`，已封版）**
+   - `server/internal/testkernel` 提供仅含第一、二层底板的轻量测试宿主 **`NewTestKernel(t)`**（独立临时 PG17 库、仅核心迁移、零 Layer 3 表与零 `pgvector`、真实 Auth/RBAC/Space ACL/Vault/Gateway/Approvals/Cordis Container/`httptest.Server`）；开发或验证任意第三层积木时，**测试中只挂载当前这一块积木**，实现亚秒级 TDD 反馈并即时暴露任何隐式跨模块依赖。
 
-### 附：当前代码基线向理想三层收敛的 5 个精确归位靶心
+### 附：三层自由度架构归位封版交付清单（全部已交付，由自动化棘轮守卫）
 
-对照本总纲，当前代码库 90% 已就位，后续架构整修严格聚焦以下 **5 项归位任务**（具体任务卡与实时进度见 `make board` GitHub Issues）：
-1. **底板去业务感知**：清除 `internal/api/httpx` 对业务模块包的直接引用（改为错误映射注册接口），并将 `internal/storage/spaces_ext.go` 删除 Space 时的业务表直查改为 `Scope` 托管的 `SpaceDeleteHook`。
-2. **算力节点归位底板**：将 `compute_nodes`（桌面/边缘算力节点管理）从第三层 `modules/devstudio` 沉回第一/二层安全内核与 Harness 接入协议层。
-3. **文件与精炼彻底分家**：将 `modules/kb` 拆分为纯粹的 `ext-vfs`（基础文件空间）与独立的 `ext-refinery`（可选文档 OCR 解析积木）。
-4. **清零积木间跨表粘连**：消除 `agentrooms` 对 `conversations` 私有表的跨包直写（收拢合并或纯走协议 Token）、软化 `meetings` 迁移中的跨模块物理外键为 `fdb://` 逻辑引用、收敛 `projects` 上下文聚合至标准 Resolver 接口。
-5. **积木身体垂直收拢与启动壳瘦身**：将散落在 `internal/compose`、`internal/api/<mod>` 与 `cmd/fdbased` 中的各模块胶水收拢回各积木自身的 `NewPlugin()`，使 `cmd/fdbased` 退化为纯粹的声明式积木装配薄壳。
+对照本总纲，三层架构全部归位与封版任务现已 **100% 交付收口**（详见 [DECISIONS.md](DECISIONS.md) `#10`–`#14`）：
+1. ✅ **底板去业务感知（已交付）**：`internal/api/httpx` 已清除对业务模块包的直接引用，Space 删除守卫与清理钩子统一经 Cordis `Scope` 托管的 `SpaceInUseGuard` / `SpaceDeleteHook` 注册与 LIFO 回收。
+2. ✅ **算力节点归位底板（已交付）**：`compute_nodes`（桌面/边缘算力节点管理与配对吊销）已从 `modules/devstudio` 沉回底板 `internal/platform/compute`。
+3. ✅ **文件与精炼彻底分家（#7，已交付）**：`modules/kb` 已拆分为纯粹的 `ext-vfs`（基础文件空间）与独立的 `internal/modules/refinery`（可选 `ext-refinery` 插件，零 `pgvector` 硬依赖）。
+4. ✅ **清零积木间跨表粘连（#8A，已交付）**：`agentrooms` 经 `db.ConversationRoomBridge` 协议解耦、`meetings` 跨模块物理外键已软化为 `fdb://` URI 逻辑引用、`projects` 聚合收敛至标准契约；`sql_ownership_lint_test.go` 保持零跨模块 SQL / 零跨积木 FK 豁免。
+5. ✅ **启动壳瘦身、前端细粒度切片与三层 Fit-Out 叠合（#8B / #9，已交付）**：`server/cmd/fdbased` 已瘦身为 **362 LOC 声明式 CLI 薄壳**（组合根迁至 `internal/bootstrap`，无 `pgx` 编排迁至 `internal/compose/*`，由 `TestFdbasedDeclarativeShellLOCBudget` 递归 `< 2,500 LOC` 棘轮与 `arch_boundary_test.go` 禁止逆向 `import internal/bootstrap` 守卫）；前端落地 `ShellProvider` 细粒度切片 Hooks 与视图拆分；`internal/ext/overlay` 实现 RFC 7396 `Base ← Fit-Out Bundle ← Tenant Overlay` 三层叠合，`app_<slug>` 独立 PG Schema/Role 隔离与外部精装样板插件 `plugins/ext-fitout-acme` 通过 Gold 级验房认证。
