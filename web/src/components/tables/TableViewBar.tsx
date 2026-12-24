@@ -1,5 +1,6 @@
 import {
   BookmarkPlus,
+  CalendarDays,
   Check,
   Columns3,
   Copy,
@@ -29,7 +30,7 @@ import { shouldIgnoreEnterForIME } from "@/lib/tables-ux";
 import { toneCn } from "@/lib/tone-cn";
 import type { TableView } from "@/types";
 
-export type ActiveTableViewMode = "grid" | "kanban" | "form";
+export type ActiveTableViewMode = "grid" | "kanban" | "calendar" | "form";
 
 interface TableViewBarProps {
   savedViews: ReadonlyArray<TableView>;
@@ -51,6 +52,9 @@ function ViewKindIcon({ kind, className }: { kind: string; className?: string })
   const cls = toneCn("h-3.5 w-3.5 shrink-0", className);
   if (kind === "kanban") {
     return <Columns3 className={cls} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />;
+  }
+  if (kind === "calendar") {
+    return <CalendarDays className={cls} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />;
   }
   if (kind === "form") {
     return <FileInput className={cls} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />;
@@ -91,6 +95,7 @@ export function TableViewBar({
 
   const hasSavedGrid = savedViews.some((v) => v.kind === "grid");
   const hasSavedKanban = savedViews.some((v) => v.kind === "kanban");
+  const hasSavedCalendar = savedViews.some((v) => v.kind === "calendar");
   const hasSavedForm = savedViews.some((v) => v.kind === "form");
 
   async function submitCreate() {
@@ -116,12 +121,14 @@ export function TableViewBar({
   const kindOptions: Array<{ kind: ActiveTableViewMode; label: string }> = [
     { kind: "grid", label: t("tables.view.grid") },
     { kind: "kanban", label: t("tables.view.kanban") },
+    { kind: "calendar", label: t("tables.view.calendar") },
     { kind: "form", label: t("tables.view.form") },
   ];
 
   const builtInFallbacks: Array<{ mode: ActiveTableViewMode; label: string }> = [
     ...(!hasSavedGrid ? [{ mode: "grid" as const, label: t("tables.view.grid") }] : []),
     ...(!hasSavedKanban ? [{ mode: "kanban" as const, label: t("tables.view.kanban") }] : []),
+    ...(!hasSavedCalendar ? [{ mode: "calendar" as const, label: t("tables.view.calendar") }] : []),
     ...(!hasSavedForm ? [{ mode: "form" as const, label: t("tables.view.form") }] : []),
   ];
 
@@ -360,7 +367,7 @@ export function TableViewBar({
             <div className="space-y-3">
               <div className="space-y-1.5">
                 <ToneLabel>{td("tables.ext.viewType")}</ToneLabel>
-                <div className="grid grid-cols-3 gap-1.5">
+                <div className="grid grid-cols-2 gap-1.5">
                   {kindOptions.map((opt) => (
                     <ToneButton
                       key={opt.kind}

@@ -145,8 +145,9 @@ export function TablesView({
   );
   const sortKey = useMemo(() => JSON.stringify(serverQuerySorts), [serverQuerySorts]);
 
-  const effectiveLimit = viewMode === "kanban" ? 500 : TABLE_PAGE_SIZE;
-  const effectiveOffset = viewMode === "kanban" ? 0 : (page - 1) * TABLE_PAGE_SIZE;
+  const effectiveLimit = viewMode === "kanban" || viewMode === "calendar" ? 500 : TABLE_PAGE_SIZE;
+  const effectiveOffset =
+    viewMode === "kanban" || viewMode === "calendar" ? 0 : (page - 1) * TABLE_PAGE_SIZE;
   const tableLoadKey = `${selectedTableId}\0${effectiveLimit}\0${effectiveOffset}\0${debouncedSearch}\0${filterKey}\0${sortKey}\0${tableRefreshTick}`;
   const loadingData = Boolean(selectedTableId) && loadedTableKey !== tableLoadKey;
 
