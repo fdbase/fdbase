@@ -117,13 +117,13 @@ type OntologyDeployment struct {
 	BaseSchema    extsdk.OntologySchema `json:"base_schema"`
 	TenantOverlay map[string]any        `json:"tenant_overlay,omitempty"`
 	Effective     extsdk.OntologySchema `json:"effective_schema"`
-	DiffSummary   OntologyDiff          `json:"diff_summary"`
+	DiffSummary   OntologySchemaDiff    `json:"diff_summary"`
 	DeployedBy    string                `json:"deployed_by,omitempty"`
 	DeployedAt    time.Time             `json:"deployed_at"`
 }
 
-// OntologyDiff summarizes structural changes between two ontology schema versions while tracking L5 overrides.
-type OntologyDiff struct {
+// OntologySchemaDiff summarizes structural changes between two ontology schema versions while tracking L5 overrides.
+type OntologySchemaDiff struct {
 	Namespace                string   `json:"namespace"`
 	FromVersion              int      `json:"from_version"`
 	ToVersion                int      `json:"to_version"`

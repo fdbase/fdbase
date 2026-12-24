@@ -8,14 +8,10 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/compose/ontologywire"
 	"github.com/realchendahuang/fdbase/server/internal/config"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
-	extwire "github.com/realchendahuang/fdbase/server/internal/ext/wire"
 	"github.com/realchendahuang/fdbase/server/internal/modules/ontology"
 )
 
-var (
-	CapOntologyService = ontology.CapService
-	CapWireHub         = extruntime.NewToken[*extwire.Hub]("mod.svc.wire_hub", "v2")
-)
+var CapOntologyService = ontology.CapService
 
 func sliceOntology() BuiltinSlice {
 	return BuiltinSlice{

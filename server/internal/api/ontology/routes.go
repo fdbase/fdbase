@@ -106,15 +106,15 @@ type UpsertSchemaInput struct {
 
 type UpsertSchemaOutput struct {
 	Body struct {
-		Record modontology.OntologyRecord `json:"record"`
-		Diff   modontology.OntologyDiff   `json:"diff"`
+		Record modontology.OntologyRecord     `json:"record"`
+		Diff   modontology.OntologySchemaDiff `json:"diff"`
 	}
 }
 
 type PlanSchemaOutput struct {
 	Body struct {
-		Diff      modontology.OntologyDiff `json:"diff"`
-		Effective extsdk.OntologySchema    `json:"effective_schema"`
+		Diff      modontology.OntologySchemaDiff `json:"diff"`
+		Effective extsdk.OntologySchema          `json:"effective_schema"`
 	}
 }
 

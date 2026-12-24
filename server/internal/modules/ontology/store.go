@@ -166,7 +166,7 @@ func (s *Service) UpsertSchema(
 	ctx context.Context,
 	orgID, spaceID, spaceSlug, actorID string,
 	baseSchema *extsdk.OntologySchema,
-) (*OntologyRecord, *OntologyDiff, error) {
+) (*OntologyRecord, *OntologySchemaDiff, error) {
 	if s == nil || s.pool == nil {
 		return nil, nil, ErrDatabaseRequired
 	}
@@ -343,7 +343,7 @@ func (s *Service) UpsertSchema(
 
 // PlanSchemaUpgrade computes a dry-run diff showing how applying candidateBase would change
 // the space's ontology while preserving any existing L5 Tenant Overlay. Zero DB writes.
-func (s *Service) PlanSchemaUpgrade(ctx context.Context, spaceID string, candidateBase *extsdk.OntologySchema) (*OntologyDiff, *extsdk.OntologySchema, error) {
+func (s *Service) PlanSchemaUpgrade(ctx context.Context, spaceID string, candidateBase *extsdk.OntologySchema) (*OntologySchemaDiff, *extsdk.OntologySchema, error) {
 	if s == nil || s.pool == nil {
 		return nil, nil, ErrDatabaseRequired
 	}
@@ -498,7 +498,7 @@ func (s *Service) RollbackSchema(
 	orgID, spaceID, spaceSlug, namespace string,
 	targetVersion int,
 	actorID string,
-) (*OntologyRecord, *OntologyDiff, error) {
+) (*OntologyRecord, *OntologySchemaDiff, error) {
 	if s == nil || s.pool == nil {
 		return nil, nil, ErrDatabaseRequired
 	}

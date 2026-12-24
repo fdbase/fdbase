@@ -440,6 +440,258 @@
         ],
         "type": "object"
       },
+      "ActionEffectDef": {
+        "additionalProperties": false,
+        "properties": {
+          "connector": {
+            "type": "string"
+          },
+          "from": {
+            "type": "string"
+          },
+          "functionName": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "linkType": {
+            "type": "string"
+          },
+          "objectType": {
+            "type": "string"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "patch": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "payload": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "pluginSlug": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      "ActionExecuteResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ActionExecuteResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "action_type": {
+            "type": "string"
+          },
+          "action_uri": {
+            "type": "string"
+          },
+          "approval_id": {
+            "type": "string"
+          },
+          "approver_roles": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "effects_result": {
+            "items": {
+              "$ref": "#/components/schemas/EffectOutcome"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "error": {
+            "type": "string"
+          },
+          "execution_id": {
+            "type": "string"
+          },
+          "exit_code_hint": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "requires_approval": {
+            "type": "boolean"
+          },
+          "staging_diff": {
+            "items": {
+              "$ref": "#/components/schemas/StagingDiffItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "validation_errors": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationFailure"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "execution_id",
+          "action_uri",
+          "namespace",
+          "action_type",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ActionExecutionRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ActionExecutionRecord.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "action_type": {
+            "type": "string"
+          },
+          "actor_id": {
+            "type": "string"
+          },
+          "actor_role": {
+            "type": "string"
+          },
+          "approval_id": {
+            "type": "string"
+          },
+          "completed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "effects_result": {
+            "items": {
+              "$ref": "#/components/schemas/EffectOutcome"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "error_message": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "parameters": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "snapshot_before": {
+            "items": {
+              "$ref": "#/components/schemas/StagingDiffItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "staging_diff": {
+            "items": {
+              "$ref": "#/components/schemas/StagingDiffItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "space_id",
+          "namespace",
+          "action_type",
+          "status",
+          "actor_id",
+          "actor_role",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "ActionHITLDef": {
+        "additionalProperties": false,
+        "properties": {
+          "alwaysRequire": {
+            "type": "boolean"
+          },
+          "approverRoles": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "requireApprovalWhen": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ActionItem": {
         "additionalProperties": false,
         "properties": {
@@ -522,6 +774,109 @@
         "required": [
           "target_kind",
           "target_id"
+        ],
+        "type": "object"
+      },
+      "ActionParamDef": {
+        "additionalProperties": false,
+        "properties": {
+          "default": {},
+          "description": {
+            "type": "string"
+          },
+          "displayName": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "name": {
+            "type": "string"
+          },
+          "objectType": {
+            "type": "string"
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "type"
+        ],
+        "type": "object"
+      },
+      "ActionTypeDef": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "displayName": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "effects": {
+            "items": {
+              "$ref": "#/components/schemas/ActionEffectDef"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "hitl": {
+            "$ref": "#/components/schemas/ActionHITLDef"
+          },
+          "id": {
+            "type": "string"
+          },
+          "parameters": {
+            "items": {
+              "$ref": "#/components/schemas/ActionParamDef"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "riskLevel": {
+            "type": "string"
+          },
+          "validations": {
+            "items": {
+              "$ref": "#/components/schemas/ActionValidationDef"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "effects"
+        ],
+        "type": "object"
+      },
+      "ActionValidationDef": {
+        "additionalProperties": false,
+        "properties": {
+          "expr": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "expr",
+          "message"
         ],
         "type": "object"
       },
@@ -1049,6 +1404,25 @@
           "metric",
           "total_count",
           "buckets"
+        ],
+        "type": "object"
+      },
+      "AggregateSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "alias": {
+            "type": "string"
+          },
+          "op": {
+            "type": "string"
+          },
+          "property": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "alias",
+          "op"
         ],
         "type": "object"
       },
@@ -2422,6 +2796,39 @@
           "end_local",
           "timezone",
           "weekday"
+        ],
+        "type": "object"
+      },
+      "BackingSourceDef": {
+        "additionalProperties": false,
+        "properties": {
+          "connector": {
+            "type": "string"
+          },
+          "cursorColumn": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "pathGlob": {
+            "type": "string"
+          },
+          "sourceTable": {
+            "type": "string"
+          },
+          "syncInterval": {
+            "type": "string"
+          },
+          "syncMode": {
+            "type": "string"
+          },
+          "tableSlug": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
         ],
         "type": "object"
       },
@@ -9900,6 +10307,43 @@
         ],
         "type": "object"
       },
+      "EffectOutcome": {
+        "additionalProperties": false,
+        "properties": {
+          "event_id": {
+            "type": "string"
+          },
+          "external_ref": {
+            "type": "string"
+          },
+          "index": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "object_uri": {
+            "type": "string"
+          },
+          "output": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "index",
+          "kind",
+          "status"
+        ],
+        "type": "object"
+      },
       "EffectiveConfig": {
         "additionalProperties": false,
         "properties": {
@@ -10410,6 +10854,28 @@
           "trust_level",
           "uri"
         ],
+        "type": "object"
+      },
+      "ExecuteActionHTTPInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ExecuteActionHTTPInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "parameters": {
+            "additionalProperties": {},
+            "type": "object"
+          }
+        },
         "type": "object"
       },
       "ExecutiveBrief": {
@@ -11196,6 +11662,24 @@
           "size_bytes",
           "note",
           "created_at"
+        ],
+        "type": "object"
+      },
+      "FilterClause": {
+        "additionalProperties": false,
+        "properties": {
+          "op": {
+            "type": "string"
+          },
+          "property": {
+            "type": "string"
+          },
+          "value": {}
+        },
+        "required": [
+          "property",
+          "op",
+          "value"
         ],
         "type": "object"
       },
@@ -13907,6 +14391,37 @@
         ],
         "type": "object"
       },
+      "InterfaceDef": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "displayName": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "id": {
+            "type": "string"
+          },
+          "properties": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "properties"
+        ],
+        "type": "object"
+      },
       "IssueRunTokenInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -14468,6 +14983,120 @@
         ],
         "type": "object"
       },
+      "LinkEdge": {
+        "additionalProperties": false,
+        "properties": {
+          "from_id": {
+            "type": "string"
+          },
+          "from_uri": {
+            "type": "string"
+          },
+          "link_type": {
+            "type": "string"
+          },
+          "to_id": {
+            "type": "string"
+          },
+          "to_uri": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "link_type",
+          "from_id",
+          "from_uri",
+          "to_id",
+          "to_uri"
+        ],
+        "type": "object"
+      },
+      "LinkJoinDef": {
+        "additionalProperties": false,
+        "properties": {
+          "fromProperty": {
+            "type": "string"
+          },
+          "toProperty": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "fromProperty",
+          "toProperty"
+        ],
+        "type": "object"
+      },
+      "LinkMutationHTTPInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/LinkMutationHTTPInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "from_id": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "metadata": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "to_id": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "from_id",
+          "to_id"
+        ],
+        "type": "object"
+      },
+      "LinkTypeDef": {
+        "additionalProperties": false,
+        "properties": {
+          "cardinality": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "displayName": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "from": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "join": {
+            "$ref": "#/components/schemas/LinkJoinDef"
+          },
+          "storage": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "from",
+          "to",
+          "cardinality"
+        ],
+        "type": "object"
+      },
       "ListACLPoliciesOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -14541,6 +15170,33 @@
           "items": {
             "items": {
               "$ref": "#/components/schemas/APIToken"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ListActionExecutionsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListActionExecutionsOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ActionExecutionRecord"
             },
             "type": [
               "array",
@@ -15150,6 +15806,33 @@
           "items": {
             "items": {
               "$ref": "#/components/schemas/Conversation"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ListDeploymentsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListDeploymentsOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/OntologyDeployment"
             },
             "type": [
               "array",
@@ -15881,6 +16564,33 @@
           "items": {
             "items": {
               "$ref": "#/components/schemas/SampleKitInfo"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ListSchemasOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListSchemasOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/OntologyRecord"
             },
             "type": [
               "array",
@@ -18077,6 +18787,198 @@
         ],
         "type": "object"
       },
+      "ObjectInstance": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ObjectInstance.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "backing_kind": {
+            "type": "string"
+          },
+          "backing_uri": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "lineage": {
+            "$ref": "#/components/schemas/RecordLineage"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "object_type": {
+            "type": "string"
+          },
+          "ontology_uri": {
+            "type": "string"
+          },
+          "properties": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "uri",
+          "ontology_uri",
+          "namespace",
+          "object_type",
+          "id",
+          "backing_kind",
+          "properties"
+        ],
+        "type": "object"
+      },
+      "ObjectPoliciesDef": {
+        "additionalProperties": false,
+        "properties": {
+          "propertyMasks": {
+            "items": {
+              "$ref": "#/components/schemas/PropertyMaskDef"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "rowFilter": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ObjectTypeDef": {
+        "additionalProperties": false,
+        "properties": {
+          "backing": {
+            "$ref": "#/components/schemas/BackingSourceDef"
+          },
+          "description": {
+            "type": "string"
+          },
+          "displayName": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "id": {
+            "type": "string"
+          },
+          "implements": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "interfaceMappings": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "type": "object"
+          },
+          "policies": {
+            "$ref": "#/components/schemas/ObjectPoliciesDef"
+          },
+          "primaryKey": {
+            "type": "string"
+          },
+          "properties": {
+            "items": {
+              "$ref": "#/components/schemas/PropertyDef"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "titleProperty": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "backing",
+          "properties"
+        ],
+        "type": "object"
+      },
+      "OntologyDeployment": {
+        "additionalProperties": false,
+        "properties": {
+          "base_schema": {
+            "$ref": "#/components/schemas/OntologySchema"
+          },
+          "deployed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "deployed_by": {
+            "type": "string"
+          },
+          "diff_summary": {
+            "$ref": "#/components/schemas/OntologySchemaDiff"
+          },
+          "effective_schema": {
+            "$ref": "#/components/schemas/OntologySchema"
+          },
+          "id": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "schema_id": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "tenant_overlay": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "version": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "schema_id",
+          "space_id",
+          "namespace",
+          "version",
+          "base_schema",
+          "effective_schema",
+          "diff_summary",
+          "deployed_at"
+        ],
+        "type": "object"
+      },
       "OntologyDiff": {
         "additionalProperties": false,
         "properties": {
@@ -18184,6 +19086,319 @@
           "updated_actions",
           "preserved_tenant_overrides",
           "safe_non_destructive"
+        ],
+        "type": "object"
+      },
+      "OntologyLink": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/OntologyLink.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "from_object_id": {
+            "type": "string"
+          },
+          "from_object_type": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "link_type": {
+            "type": "string"
+          },
+          "metadata": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "to_object_id": {
+            "type": "string"
+          },
+          "to_object_type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "space_id",
+          "namespace",
+          "link_type",
+          "from_object_type",
+          "from_object_id",
+          "to_object_type",
+          "to_object_id",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "OntologyRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/OntologyRecord.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "base_schema": {
+            "$ref": "#/components/schemas/OntologySchema"
+          },
+          "checksum": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "effective_schema": {
+            "$ref": "#/components/schemas/OntologySchema"
+          },
+          "id": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "overridden_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "schema_version": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "space_slug": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "tenant_overlay": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "version": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "space_id",
+          "namespace",
+          "version",
+          "schema_version",
+          "base_schema",
+          "effective_schema",
+          "status",
+          "checksum",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "OntologySchema": {
+        "additionalProperties": false,
+        "properties": {
+          "actionTypes": {
+            "items": {
+              "$ref": "#/components/schemas/ActionTypeDef"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "description": {
+            "type": "string"
+          },
+          "interfaces": {
+            "items": {
+              "$ref": "#/components/schemas/InterfaceDef"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "linkTypes": {
+            "items": {
+              "$ref": "#/components/schemas/LinkTypeDef"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "objectTypes": {
+            "items": {
+              "$ref": "#/components/schemas/ObjectTypeDef"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "schemaVersion": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "schemaVersion",
+          "namespace",
+          "objectTypes"
+        ],
+        "type": "object"
+      },
+      "OntologySchemaDiff": {
+        "additionalProperties": false,
+        "properties": {
+          "added_actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "added_links": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "added_objects": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "from_version": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "preserved_tenant_overrides": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "removed_actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "removed_links": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "removed_objects": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "to_version": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "updated_actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "updated_links": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "updated_objects": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "namespace",
+          "from_version",
+          "to_version"
         ],
         "type": "object"
       },
@@ -19037,6 +20252,31 @@
         ],
         "type": "object"
       },
+      "PlanSchemaOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/PlanSchemaOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "diff": {
+            "$ref": "#/components/schemas/OntologySchemaDiff"
+          },
+          "effective_schema": {
+            "$ref": "#/components/schemas/OntologySchema"
+          }
+        },
+        "required": [
+          "diff",
+          "effective_schema"
+        ],
+        "type": "object"
+      },
       "PreviewTableFormulaInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -19756,6 +20996,76 @@
         ],
         "type": "object"
       },
+      "PropertyDef": {
+        "additionalProperties": false,
+        "properties": {
+          "default": {},
+          "description": {
+            "type": "string"
+          },
+          "displayName": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "enumValues": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "expr": {
+            "type": "string"
+          },
+          "indexed": {
+            "type": "boolean"
+          },
+          "key": {
+            "type": "string"
+          },
+          "objectType": {
+            "type": "string"
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "sensitivity": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "unique": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "type"
+        ],
+        "type": "object"
+      },
+      "PropertyMaskDef": {
+        "additionalProperties": false,
+        "properties": {
+          "allowWhen": {
+            "type": "string"
+          },
+          "maskValue": {},
+          "property": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "property",
+          "allowWhen"
+        ],
+        "type": "object"
+      },
       "ProposeProjectMemoryBodyInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -20338,6 +21648,116 @@
         ],
         "type": "object"
       },
+      "QueryObjectsHTTPInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/QueryObjectsHTTPInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "aggregates": {
+            "items": {
+              "$ref": "#/components/schemas/AggregateSpec"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "filters": {
+            "items": {
+              "$ref": "#/components/schemas/FilterClause"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "limit": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "offset": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "sort": {
+            "items": {
+              "$ref": "#/components/schemas/SortSpec"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "where": {
+            "additionalProperties": {},
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "QueryObjectsResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/QueryObjectsResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "aggregations": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "backing_kind": {
+            "type": "string"
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ObjectInstance"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "object_type": {
+            "type": "string"
+          },
+          "ontology_uri": {
+            "type": "string"
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ontology_uri",
+          "namespace",
+          "object_type",
+          "backing_kind",
+          "items",
+          "total",
+          "has_more"
+        ],
+        "type": "object"
+      },
       "QueryRecordsResult": {
         "additionalProperties": false,
         "properties": {
@@ -20692,6 +22112,36 @@
           "updated_by_type",
           "created_at",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "RecordLineage": {
+        "additionalProperties": false,
+        "properties": {
+          "source_checksum": {
+            "type": "string"
+          },
+          "source_pk": {
+            "type": "string"
+          },
+          "source_system": {
+            "type": "string"
+          },
+          "source_table": {
+            "type": "string"
+          },
+          "sync_run_id": {
+            "type": "string"
+          },
+          "synced_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_system",
+          "source_pk",
+          "synced_at"
         ],
         "type": "object"
       },
@@ -21945,6 +23395,29 @@
           "bundle",
           "release",
           "plan"
+        ],
+        "type": "object"
+      },
+      "RollbackSchemaInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/RollbackSchemaInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "target_version": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "target_version"
         ],
         "type": "object"
       },
@@ -23866,6 +25339,21 @@
         },
         "type": "object"
       },
+      "SortSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "desc": {
+            "type": "boolean"
+          },
+          "property": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "property"
+        ],
+        "type": "object"
+      },
       "SourceContribution": {
         "additionalProperties": false,
         "properties": {
@@ -24609,6 +26097,68 @@
           "exception_count",
           "total_changes",
           "created_at"
+        ],
+        "type": "object"
+      },
+      "StagingDiffItem": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "before": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "connector": {
+            "type": "string"
+          },
+          "event_type": {
+            "type": "string"
+          },
+          "from_id": {
+            "type": "string"
+          },
+          "function_name": {
+            "type": "string"
+          },
+          "index": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "link_type": {
+            "type": "string"
+          },
+          "object_id": {
+            "type": "string"
+          },
+          "object_type": {
+            "type": "string"
+          },
+          "object_uri": {
+            "type": "string"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "patch": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "plugin_slug": {
+            "type": "string"
+          },
+          "to_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "index",
+          "kind"
         ],
         "type": "object"
       },
@@ -25875,6 +27425,102 @@
           "preserved_tenant_overrides",
           "conflicting_tenant_overrides",
           "assets_summary"
+        ],
+        "type": "object"
+      },
+      "TraverseLinksHTTPInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/TraverseLinksHTTPInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "from_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "limit": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "link_path": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "TraverseLinksResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/TraverseLinksResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "edges": {
+            "items": {
+              "$ref": "#/components/schemas/LinkEdge"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "from_object_type": {
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ObjectInstance"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "link_path": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "namespace": {
+            "type": "string"
+          },
+          "to_object_type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "namespace",
+          "link_path",
+          "from_object_type",
+          "to_object_type",
+          "items",
+          "edges"
         ],
         "type": "object"
       },
@@ -28138,6 +29784,28 @@
         ],
         "type": "object"
       },
+      "UpsertOverlayInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/UpsertOverlayInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "patch": {
+            "additionalProperties": {},
+            "type": "object"
+          }
+        },
+        "required": [
+          "patch"
+        ],
+        "type": "object"
+      },
       "UpsertProjectMemberBodyInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -28197,6 +29865,52 @@
         "required": [
           "cron_expr",
           "workdays_only"
+        ],
+        "type": "object"
+      },
+      "UpsertSchemaInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/UpsertSchemaInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "raw": {
+            "type": "string"
+          },
+          "schema": {
+            "$ref": "#/components/schemas/OntologySchema"
+          }
+        },
+        "type": "object"
+      },
+      "UpsertSchemaOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/UpsertSchemaOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "diff": {
+            "$ref": "#/components/schemas/OntologySchemaDiff"
+          },
+          "record": {
+            "$ref": "#/components/schemas/OntologyRecord"
+          }
+        },
+        "required": [
+          "record",
+          "diff"
         ],
         "type": "object"
       },
@@ -28684,6 +30398,22 @@
           "slots",
           "permissions",
           "secret_fields"
+        ],
+        "type": "object"
+      },
+      "ValidationFailure": {
+        "additionalProperties": false,
+        "properties": {
+          "expr": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "expr",
+          "message"
         ],
         "type": "object"
       },
@@ -39450,6 +41180,1010 @@
         "summary": "Trigger or retry ASR transcription on a meeting's persisted audio file (sync or async)",
         "tags": [
           "Meetings"
+        ]
+      }
+    },
+    "/api/v1/ontology/spaces/{slug}/actions/executions": {
+      "get": {
+        "operationId": "list-ontology-action-executions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "namespace",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListActionExecutionsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List Kinetic ActionType execution audit ledger for a space",
+        "tags": [
+          "Ontology"
+        ]
+      }
+    },
+    "/api/v1/ontology/spaces/{slug}/actions/executions/{executionId}": {
+      "get": {
+        "operationId": "get-ontology-action-execution",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "executionId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionExecutionRecord"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get details, staging diff, and approval status for one Kinetic ActionType execution",
+        "tags": [
+          "Ontology"
+        ]
+      }
+    },
+    "/api/v1/ontology/spaces/{slug}/actions/executions/{executionId}/rollback": {
+      "post": {
+        "operationId": "rollback-ontology-action-execution",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "executionId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionExecutionRecord"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Rollback local object mutations of a succeeded Kinetic ActionType execution using its snapshot",
+        "tags": [
+          "Ontology"
+        ]
+      }
+    },
+    "/api/v1/ontology/spaces/{slug}/namespaces/{namespace}/actions/{actionType}/execute": {
+      "post": {
+        "operationId": "execute-ontology-action",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "actionType",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExecuteActionHTTPInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionExecuteResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Validate, dry-run, HITL-gate, or execute a Kinetic Ontology ActionType",
+        "tags": [
+          "Ontology"
+        ]
+      }
+    },
+    "/api/v1/ontology/spaces/{slug}/namespaces/{namespace}/links/{linkType}": {
+      "delete": {
+        "operationId": "delete-ontology-link",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "linkType",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkMutationHTTPInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Delete an explicit link_table relationship between two Ontology objects",
+        "tags": [
+          "Ontology"
+        ]
+      },
+      "post": {
+        "operationId": "create-ontology-link",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "linkType",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkMutationHTTPInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OntologyLink"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Create an explicit link_table relationship between two Ontology objects",
+        "tags": [
+          "Ontology"
+        ]
+      }
+    },
+    "/api/v1/ontology/spaces/{slug}/namespaces/{namespace}/links/{linkType}/traverse": {
+      "post": {
+        "operationId": "traverse-ontology-links",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "linkType",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TraverseLinksHTTPInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TraverseLinksResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Traverse 1-hop or multi-hop typed LinkTypes across backing sources with OSP/PSP enforcement",
+        "tags": [
+          "Ontology"
+        ]
+      }
+    },
+    "/api/v1/ontology/spaces/{slug}/namespaces/{namespace}/objects/{objectType}/query": {
+      "post": {
+        "operationId": "query-ontology-objects",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "objectType",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QueryObjectsHTTPInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueryObjectsResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Query Ontology objects with OSP row security, aggregations, and PSP field masking",
+        "tags": [
+          "Ontology"
+        ]
+      }
+    },
+    "/api/v1/ontology/spaces/{slug}/namespaces/{namespace}/objects/{objectType}/{objectId}": {
+      "get": {
+        "operationId": "get-ontology-object",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "objectType",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "objectId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObjectInstance"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get a single Ontology object instance with OSP row check and PSP field masking",
+        "tags": [
+          "Ontology"
+        ]
+      }
+    },
+    "/api/v1/ontology/spaces/{slug}/schemas": {
+      "get": {
+        "operationId": "list-ontology-schemas",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListSchemasOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List active Ontology schemas in a space",
+        "tags": [
+          "Ontology"
+        ]
+      },
+      "post": {
+        "operationId": "apply-ontology-schema",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpsertSchemaInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpsertSchemaOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Apply (register or upgrade) an fdbase.ontology/v1 schema while preserving L5 Tenant Overlay",
+        "tags": [
+          "Ontology"
+        ]
+      },
+      "put": {
+        "operationId": "upsert-ontology-schema",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpsertSchemaInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpsertSchemaOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Register or upgrade an fdbase.ontology/v1 schema while preserving L5 Tenant Overlay",
+        "tags": [
+          "Ontology"
+        ]
+      }
+    },
+    "/api/v1/ontology/spaces/{slug}/schemas/plan": {
+      "post": {
+        "operationId": "plan-ontology-schema",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpsertSchemaInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanSchemaOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Dry-run diff preview for upgrading an Ontology schema with L5 Tenant Overlay preservation",
+        "tags": [
+          "Ontology"
+        ]
+      }
+    },
+    "/api/v1/ontology/spaces/{slug}/schemas/{namespace}": {
+      "delete": {
+        "operationId": "archive-ontology-schema",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Archive an Ontology schema and LIFO-unregister its Ontology-as-MCP tools",
+        "tags": [
+          "Ontology"
+        ]
+      },
+      "get": {
+        "operationId": "get-ontology-schema",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OntologyRecord"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get an active Ontology schema and its L5 Tenant Overlay",
+        "tags": [
+          "Ontology"
+        ]
+      }
+    },
+    "/api/v1/ontology/spaces/{slug}/schemas/{namespace}/deployments": {
+      "get": {
+        "operationId": "list-ontology-deployments",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 20,
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListDeploymentsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List immutable deployment revisions for an Ontology namespace",
+        "tags": [
+          "Ontology"
+        ]
+      }
+    },
+    "/api/v1/ontology/spaces/{slug}/schemas/{namespace}/overlay": {
+      "put": {
+        "operationId": "upsert-ontology-overlay",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpsertOverlayInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OntologyRecord"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Upsert L5 Tenant Overlay patch for an Ontology namespace",
+        "tags": [
+          "Ontology"
+        ]
+      }
+    },
+    "/api/v1/ontology/spaces/{slug}/schemas/{namespace}/rollback": {
+      "post": {
+        "operationId": "rollback-ontology-schema",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "namespace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RollbackSchemaInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpsertSchemaOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Rollback an Ontology base schema to a previous deployment version while preserving L5 Tenant Overlay",
+        "tags": [
+          "Ontology"
         ]
       }
     },

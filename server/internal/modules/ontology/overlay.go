@@ -297,8 +297,8 @@ func mergeByKey(
 }
 
 // DiffOntologySchemas computes a deterministic structural diff between before and after.
-func DiffOntologySchemas(before, after *extsdk.OntologySchema, fromVer, toVer int, preservedOverrides []string) OntologyDiff {
-	diff := OntologyDiff{
+func DiffOntologySchemas(before, after *extsdk.OntologySchema, fromVer, toVer int, preservedOverrides []string) OntologySchemaDiff {
+	diff := OntologySchemaDiff{
 		FromVersion:              fromVer,
 		ToVersion:                toVer,
 		PreservedTenantOverrides: append([]string(nil), preservedOverrides...),
