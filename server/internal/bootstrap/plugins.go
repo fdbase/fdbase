@@ -523,6 +523,7 @@ func DefaultModuleRegistrar() *ModuleRegistrar {
 		sliceCollab(),
 		sliceCloudAssets(),
 		sliceKBConnectors(),
+		sliceOntology(),
 	)
 }
 

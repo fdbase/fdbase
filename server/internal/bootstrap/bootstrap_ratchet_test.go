@@ -25,6 +25,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 	"github.com/realchendahuang/fdbase/server/internal/modules/kbconnectors"
 	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
+	"github.com/realchendahuang/fdbase/server/internal/modules/ontology"
 	"github.com/realchendahuang/fdbase/server/internal/modules/projects"
 	"github.com/realchendahuang/fdbase/server/internal/modules/ragpgvector"
 	"github.com/realchendahuang/fdbase/server/internal/modules/refinery"
@@ -182,6 +183,7 @@ func TestAll15FirstPartyModules_AuthoritativeManifestSSOT(t *testing.T) {
 		{"kb", kb.Manifest, kb.ManifestV2},
 		{"kbconnectors", kbconnectors.Manifest, kbconnectors.ManifestV2},
 		{"meetings", meetings.Manifest, meetings.ManifestV2},
+		{"ontology", ontology.Manifest, ontology.ManifestV2},
 		{"projects", projects.Manifest, projects.ManifestV2},
 		{"ragpgvector", ragpgvector.Manifest, ragpgvector.ManifestV2},
 		{"refinery", refinery.Manifest, refinery.ManifestV2},

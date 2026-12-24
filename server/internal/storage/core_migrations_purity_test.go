@@ -88,6 +88,11 @@ var forbiddenCoreL3Tables = []string{
 	"table_record_links",
 	"table_sequences",
 	"table_staged_batches",
+	// ontology (4)
+	"ontology_schemas",
+	"ontology_deployments",
+	"ontology_action_executions",
+	"ontology_links",
 }
 
 var (

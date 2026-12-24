@@ -19,6 +19,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 	"github.com/realchendahuang/fdbase/server/internal/modules/kbconnectors"
 	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
+	"github.com/realchendahuang/fdbase/server/internal/modules/ontology"
 	"github.com/realchendahuang/fdbase/server/internal/modules/projects"
 	"github.com/realchendahuang/fdbase/server/internal/modules/ragpgvector"
 	"github.com/realchendahuang/fdbase/server/internal/modules/refinery"
@@ -43,6 +44,7 @@ func KnownBuiltinModuleMigrations() map[string][]string {
 		gitkb.ModuleSlug:         gitkb.EmbeddedMigrations(),
 		meetings.ModuleSlug:      meetings.EmbeddedMigrations(),
 		calendar.ModuleSlug:      calendar.EmbeddedMigrations(),
+		ontology.ModuleSlug:      ontology.EmbeddedMigrations(),
 		projects.ModuleSlug:      projects.EmbeddedMigrations(),
 		workflows.ModuleSlug:     workflows.EmbeddedMigrations(),
 	}
@@ -101,6 +103,7 @@ func ResolveEnabledBuiltinModules(cfg config.Config) (map[string]bool, error) {
 		cloudassets.ModuleSlug:   {"ext-cloudassets", cloudassets.ModuleSlug},
 		kbconnectors.ModuleSlug:  {"ext-kb-connectors", "kbconnectors", kbconnectors.ModuleSlug},
 		devstudio.ModuleSlug:     {"ext-devstudio", devstudio.ModuleSlug},
+		ontology.ModuleSlug:      {"ext-ontology", ontology.ModuleSlug},
 	}
 	out := make(map[string]bool, len(aliases))
 	for modSlug, keys := range aliases {
@@ -117,6 +120,9 @@ func ResolveEnabledBuiltinModules(cfg config.Config) (map[string]bool, error) {
 		}
 		if out[kb.ModuleSlug] && out[tables.ModuleSlug] && !disabledSet["ext-samples"] && !disabledSet["samples"] {
 			out["samples"] = true
+		}
+		if !disabledSet["ext-ontology"] && !disabledSet[ontology.ModuleSlug] {
+			out[ontology.ModuleSlug] = true
 		}
 	}
 	return out, nil

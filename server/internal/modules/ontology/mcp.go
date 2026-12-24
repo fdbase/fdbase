@@ -1,0 +1,444 @@
+package ontology
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
+	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+)
+
+// AttachPluginScope binds the Cordis plugin Scope to Service so every active Ontology
+// namespace can fork a dedicated child Scope for Ontology-as-MCP dynamic tools.
+// Disposing pluginScope atomically LIFO-disposes all dynamically registered tools.
+func (s *Service) AttachPluginScope(scope *extruntime.Scope) {
+	s.mu.Lock()
+	s.pluginScope = scope
+	s.mu.Unlock()
+}
+
+// SyncAllActiveNamespaceTools loads all active schemas from PG and registers their
+// typed Ontology-as-MCP tools inside forked child Scopes.
+func (s *Service) SyncAllActiveNamespaceTools(ctx context.Context) error {
+	if s == nil || s.pool == nil {
+		return nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT space_id::text, namespace, effective_schema_json
+		FROM ontology_schemas
+		WHERE status = 'active'
+		ORDER BY space_id, namespace
+	`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	_, _, spaces, _ := s.getGovBridges()
+	for rows.Next() {
+		var spaceID, ns string
+		var effRaw []byte
+		if err := rows.Scan(&spaceID, &ns, &effRaw); err != nil {
+			return err
+		}
+		schema, err := extsdk.DecodeOntologyRaw(effRaw)
+		if err != nil {
+			continue
+		}
+		slug := "org-all"
+		if spaces != nil {
+			if sl, _, sErr := spaces.ResolveSpaceSlug(ctx, spaceID); sErr == nil && sl != "" {
+				slug = sl
+			}
+		}
+		s.syncNamespaceTools(spaceID, slug, schema)
+	}
+	return rows.Err()
+}
+
+// syncNamespaceTools atomically disposes the previous child Scope for (spaceID, namespace)
+// and registers fresh typed MCP tools:
+//   - `ontology_query_<ns>_<type>`
+//   - `ontology_traverse_<ns>_<link>`
+//   - `action_<ns>_<action>`
+// Every tool enforces OSP row filtering, PSP field masking, and L1 HITL approvals before returning!
+func (s *Service) syncNamespaceTools(spaceID, spaceSlug string, schema *extsdk.OntologySchema) {
+	if s == nil || schema == nil {
+		return
+	}
+	key := spaceID + ":" + schema.Namespace
+
+	s.mu.Lock()
+	parent := s.pluginScope
+	if prev := s.nsScopes[key]; prev != nil {
+		delete(s.nsScopes, key)
+		s.mu.Unlock()
+		_ = prev.Dispose(context.Background())
+		s.mu.Lock()
+		parent = s.pluginScope
+	}
+	if parent == nil || parent.Disposed() {
+		s.mu.Unlock()
+		return
+	}
+	child := parent.Fork("ontology:ns:"+schema.Namespace+":"+spaceID, extsdk.ScopeLevelSpace)
+	s.nsScopes[key] = child
+	s.mu.Unlock()
+
+	ns := schema.Namespace
+	defaultSpaceID := spaceID
+	defaultSpaceSlug := spaceSlug
+
+	// 1. Register `ontology_query_<ns>_<type>` for each ObjectType.
+	for _, objDef := range schema.ObjectTypes {
+		ot := objDef
+		toolName := fmt.Sprintf("ontology_query_%s_%s", ns, ot.ID)
+		desc := ot.Description
+		if desc == "" {
+			desc = fmt.Sprintf("Query %s.%s ontology objects with OSP row security and PSP field masking.", ns, ot.ID)
+		}
+		spec := extsdk.ToolSpec{
+			Name:        toolName,
+			Title:       fmt.Sprintf("Query %s.%s", ns, ot.ID),
+			Description: desc,
+			PluginSlug:  ModuleSlug,
+			RiskLevel:   extsdk.RiskL0,
+			ReadOnly:    true,
+			InputSchema: buildQueryToolInputSchema(ot),
+		}
+		_, _ = child.RegisterToolE(spec, func(ctx context.Context, req extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
+			return s.invokeQueryTool(ctx, defaultSpaceID, defaultSpaceSlug, ns, ot.ID, req)
+		})
+	}
+
+	// 2. Register `ontology_traverse_<ns>_<link>` for each LinkType.
+	for _, linkDef := range schema.LinkTypes {
+		lt := linkDef
+		toolName := fmt.Sprintf("ontology_traverse_%s_%s", ns, lt.ID)
+		desc := lt.Description
+		if desc == "" {
+			desc = fmt.Sprintf("Traverse typed link %s.%s (%s -> %s) with OSP/PSP security.", ns, lt.ID, lt.From, lt.To)
+		}
+		spec := extsdk.ToolSpec{
+			Name:        toolName,
+			Title:       fmt.Sprintf("Traverse %s.%s", ns, lt.ID),
+			Description: desc,
+			PluginSlug:  ModuleSlug,
+			RiskLevel:   extsdk.RiskL0,
+			ReadOnly:    true,
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"space_slug": map[string]any{"type": "string", "description": "Optional target space slug"},
+					"from_ids": map[string]any{
+						"type":        "array",
+						"items":       map[string]any{"type": "string"},
+						"description": fmt.Sprintf("Source %s object IDs to traverse from", lt.From),
+					},
+					"limit": map[string]any{"type": "integer", "description": "Max target objects to return"},
+				},
+			},
+		}
+		_, _ = child.RegisterToolE(spec, func(ctx context.Context, req extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
+			return s.invokeTraverseTool(ctx, defaultSpaceID, defaultSpaceSlug, ns, lt.ID, req)
+		})
+	}
+
+	// 3. Register `action_<ns>_<action>` for each Kinetic ActionType.
+	for _, actDef := range schema.ActionTypes {
+		act := actDef
+		toolName := fmt.Sprintf("action_%s_%s", ns, act.ID)
+		desc := act.Description
+		if desc == "" {
+			desc = fmt.Sprintf("Execute governed Kinetic Action %s.%s (validates preconditions & enforces HITL approvals).", ns, act.ID)
+		}
+		spec := extsdk.ToolSpec{
+			Name:        toolName,
+			Title:       fmt.Sprintf("Action %s.%s", ns, act.ID),
+			Description: desc,
+			PluginSlug:  ModuleSlug,
+			RiskLevel:   effectiveRiskLevel(act),
+			ReadOnly:    false,
+			InputSchema: buildActionToolInputSchema(act),
+		}
+		_, _ = child.RegisterToolE(spec, func(ctx context.Context, req extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
+			return s.invokeActionTool(ctx, defaultSpaceID, defaultSpaceSlug, ns, act.ID, req)
+		})
+	}
+}
+
+func (s *Service) disposeNamespaceTools(spaceID, namespace string) {
+	key := spaceID + ":" + namespace
+	s.mu.Lock()
+	child := s.nsScopes[key]
+	delete(s.nsScopes, key)
+	s.mu.Unlock()
+	if child != nil {
+		_ = child.Dispose(context.Background())
+	}
+}
+
+func (s *Service) disposeSpaceTools(spaceID string) {
+	prefix := spaceID + ":"
+	s.mu.Lock()
+	var toDispose []*extruntime.Scope
+	for k, sc := range s.nsScopes {
+		if strings.HasPrefix(k, prefix) {
+			toDispose = append(toDispose, sc)
+			delete(s.nsScopes, k)
+		}
+	}
+	s.mu.Unlock()
+	for _, sc := range toDispose {
+		_ = sc.Dispose(context.Background())
+	}
+}
+
+func (s *Service) disposeAllNamespaceTools() {
+	s.mu.Lock()
+	toDispose := make([]*extruntime.Scope, 0, len(s.nsScopes))
+	for k, sc := range s.nsScopes {
+		toDispose = append(toDispose, sc)
+		delete(s.nsScopes, k)
+	}
+	s.mu.Unlock()
+	for _, sc := range toDispose {
+		_ = sc.Dispose(context.Background())
+	}
+}
+
+func (s *Service) resolveMCPTargetSpace(ctx context.Context, defaultSpaceID, defaultSpaceSlug, argSpaceSlug string, req extsdk.ToolInvocation) (spaceID, spaceSlug, orgID string, err error) {
+	slug := strings.TrimSpace(argSpaceSlug)
+	if slug == "" {
+		slug = strings.TrimSpace(req.SpaceSlug)
+	}
+	_, _, spaces, _ := s.getGovBridges()
+	if slug != "" && slug != defaultSpaceSlug && spaces != nil {
+		id, rErr := spaces.ResolveSpaceBySlug(ctx, req.Principal.OrgID, slug)
+		if rErr != nil {
+			return "", "", "", rErr
+		}
+		_, resolvedOrg, _ := spaces.ResolveSpaceSlug(ctx, id)
+		if resolvedOrg == "" {
+			resolvedOrg = req.Principal.OrgID
+		}
+		return id, slug, resolvedOrg, nil
+	}
+	orgID = req.Principal.OrgID
+	if orgID == "" && spaces != nil {
+		if sl, oID, sErr := spaces.ResolveSpaceSlug(ctx, defaultSpaceID); sErr == nil {
+			if defaultSpaceSlug == "" {
+				defaultSpaceSlug = sl
+			}
+			orgID = oID
+		}
+	}
+	return defaultSpaceID, defaultSpaceSlug, orgID, nil
+}
+
+func (s *Service) invokeQueryTool(ctx context.Context, defaultSpaceID, defaultSpaceSlug, ns, objType string, req extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
+	var args struct {
+		SpaceSlug  string          `json:"space_slug,omitempty"`
+		Filters    []FilterClause  `json:"filters,omitempty"`
+		Sort       []SortSpec      `json:"sort,omitempty"`
+		Aggregates []AggregateSpec `json:"aggregates,omitempty"`
+		Limit      int             `json:"limit,omitempty"`
+		Offset     int             `json:"offset,omitempty"`
+	}
+	if len(req.Arguments) > 0 {
+		if err := json.Unmarshal(req.Arguments, &args); err != nil {
+			return &extsdk.ToolResult{IsError: true, Content: "invalid arguments: " + err.Error()}, nil
+		}
+	}
+	spaceID, spaceSlug, _, err := s.resolveMCPTargetSpace(ctx, defaultSpaceID, defaultSpaceSlug, args.SpaceSlug, req)
+	if err != nil {
+		return &extsdk.ToolResult{IsError: true, Content: err.Error()}, nil
+	}
+	res, err := s.QueryObjects(ctx, spaceID, spaceSlug, req.Principal, QueryObjectsInput{
+		Namespace:  ns,
+		ObjectType: objType,
+		Filters:    args.Filters,
+		Sort:       args.Sort,
+		Aggregates: args.Aggregates,
+		Limit:      args.Limit,
+		Offset:     args.Offset,
+	})
+	if err != nil {
+		return &extsdk.ToolResult{IsError: true, Content: err.Error()}, nil
+	}
+	raw, _ := json.Marshal(res)
+	return &extsdk.ToolResult{
+		Content: string(raw),
+		Data:    raw,
+	}, nil
+}
+
+func (s *Service) invokeTraverseTool(ctx context.Context, defaultSpaceID, defaultSpaceSlug, ns, linkType string, req extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
+	var args struct {
+		SpaceSlug string   `json:"space_slug,omitempty"`
+		FromIDs   []string `json:"from_ids,omitempty"`
+		Limit     int      `json:"limit,omitempty"`
+	}
+	if len(req.Arguments) > 0 {
+		if err := json.Unmarshal(req.Arguments, &args); err != nil {
+			return &extsdk.ToolResult{IsError: true, Content: "invalid arguments: " + err.Error()}, nil
+		}
+	}
+	spaceID, spaceSlug, _, err := s.resolveMCPTargetSpace(ctx, defaultSpaceID, defaultSpaceSlug, args.SpaceSlug, req)
+	if err != nil {
+		return &extsdk.ToolResult{IsError: true, Content: err.Error()}, nil
+	}
+	res, err := s.TraverseLinks(ctx, spaceID, spaceSlug, req.Principal, TraverseLinksInput{
+		Namespace: ns,
+		LinkType:  linkType,
+		FromIDs:   args.FromIDs,
+		Limit:     args.Limit,
+	})
+	if err != nil {
+		return &extsdk.ToolResult{IsError: true, Content: err.Error()}, nil
+	}
+	raw, _ := json.Marshal(res)
+	return &extsdk.ToolResult{
+		Content: string(raw),
+		Data:    raw,
+	}, nil
+}
+
+func (s *Service) invokeActionTool(ctx context.Context, defaultSpaceID, defaultSpaceSlug, ns, actionType string, req extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
+	rawMap := map[string]any{}
+	if len(req.Arguments) > 0 {
+		if err := json.Unmarshal(req.Arguments, &rawMap); err != nil {
+			return &extsdk.ToolResult{IsError: true, Content: "invalid arguments: " + err.Error()}, nil
+		}
+	}
+	argSpaceSlug, _ := rawMap["space_slug"].(string)
+	dryRun, _ := rawMap["dry_run"].(bool)
+	params := map[string]any{}
+	if nested, ok := rawMap["parameters"].(map[string]any); ok {
+		params = nested
+	} else {
+		for k, v := range rawMap {
+			if k == "space_slug" || k == "dry_run" {
+				continue
+			}
+			params[k] = v
+		}
+	}
+
+	spaceID, spaceSlug, orgID, err := s.resolveMCPTargetSpace(ctx, defaultSpaceID, defaultSpaceSlug, argSpaceSlug, req)
+	if err != nil {
+		return &extsdk.ToolResult{IsError: true, Content: err.Error()}, nil
+	}
+	res, err := s.ExecuteAction(ctx, orgID, spaceID, spaceSlug, req.Principal, ActionExecuteInput{
+		Namespace:  ns,
+		ActionType: actionType,
+		Parameters: params,
+		DryRun:     dryRun,
+	})
+	if err != nil {
+		return &extsdk.ToolResult{IsError: true, Content: err.Error()}, nil
+	}
+	raw, _ := json.Marshal(res)
+	return &extsdk.ToolResult{
+		Content:    string(raw),
+		Data:       raw,
+		IsError:    res.Status == ActionStatusRejected || res.Status == ActionStatusFailed,
+		NeedsHITL:  res.Status == ActionStatusPendingApproval,
+		ApprovalID: res.ApprovalID,
+	}, nil
+}
+
+func buildQueryToolInputSchema(ot extsdk.ObjectTypeDef) map[string]any {
+	propKeys := make([]string, 0, len(ot.Properties))
+	for _, p := range ot.Properties {
+		propKeys = append(propKeys, p.Key)
+	}
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"space_slug": map[string]any{"type": "string", "description": "Optional target space slug"},
+			"filters": map[string]any{
+				"type":        "array",
+				"description": fmt.Sprintf("Filter predicates over properties (%s)", strings.Join(propKeys, ", ")),
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"property": map[string]any{"type": "string"},
+						"op":       map[string]any{"type": "string", "enum": []string{"eq", "neq", "gt", "gte", "lt", "lte", "in", "contains"}},
+						"value":    map[string]any{},
+					},
+					"required": []string{"property", "op", "value"},
+				},
+			},
+			"sort": map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"property": map[string]any{"type": "string"},
+						"desc":     map[string]any{"type": "boolean"},
+					},
+				},
+			},
+			"aggregates": map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"alias":    map[string]any{"type": "string"},
+						"op":       map[string]any{"type": "string", "enum": []string{"count", "sum", "avg", "min", "max"}},
+						"property": map[string]any{"type": "string"},
+					},
+				},
+			},
+			"limit":  map[string]any{"type": "integer"},
+			"offset": map[string]any{"type": "integer"},
+		},
+	}
+}
+
+func buildActionToolInputSchema(act extsdk.ActionTypeDef) map[string]any {
+	props := map[string]any{
+		"space_slug": map[string]any{"type": "string", "description": "Optional target space slug"},
+		"dry_run":    map[string]any{"type": "boolean", "description": "Preview staging diff without committing"},
+	}
+	var required []string
+	for _, p := range act.Parameters {
+		schemaType := "string"
+		switch p.Type {
+		case extsdk.ActionParamNumber, extsdk.ActionParamCurrency, extsdk.ActionParamPercent:
+			schemaType = "number"
+		case extsdk.ActionParamInteger:
+			schemaType = "integer"
+		case extsdk.ActionParamBoolean:
+			schemaType = "boolean"
+		case extsdk.ActionParamStringList:
+			schemaType = "array"
+		case extsdk.ActionParamJSON:
+			schemaType = "object"
+		}
+		field := map[string]any{"type": schemaType}
+		if p.Description != "" {
+			field["description"] = p.Description
+		} else if p.ObjectType != "" {
+			field["description"] = fmt.Sprintf("Reference ID of %s object", p.ObjectType)
+		}
+		if schemaType == "array" {
+			field["items"] = map[string]any{"type": "string"}
+		}
+		props[p.Name] = field
+		if p.Required {
+			required = append(required, p.Name)
+		}
+	}
+	out := map[string]any{
+		"type":       "object",
+		"properties": props,
+	}
+	if len(required) > 0 {
+		out["required"] = required
+	}
+	return out
+}
