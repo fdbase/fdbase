@@ -246,6 +246,10 @@ func setupPGTestEnv(t *testing.T) *pgTestEnv {
 		mgr.Close()
 		t.Fatalf("run migrations: %v", err)
 	}
+	if err := Migrate(ctx, mgr.Direct()); err != nil {
+		mgr.Close()
+		t.Fatalf("run tables migrations: %v", err)
+	}
 
 	orgID := uuid.NewString()
 	spaceID := uuid.NewString()

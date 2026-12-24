@@ -56,6 +56,9 @@ func openPGChannelFixture(t *testing.T) pgChannelFixture {
 	if err := storage.Migrate(ctx, pool); err != nil {
 		t.Fatalf("storage.Migrate failed: %v", err)
 	}
+	if err := Migrate(ctx, pool); err != nil {
+		t.Fatalf("channels.Migrate failed: %v", err)
+	}
 
 	vault, err := platformcrypto.NewVault(platformcrypto.VaultConfig{
 		MasterKey:  strings.Repeat("ab", 32),
