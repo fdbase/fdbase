@@ -493,19 +493,108 @@ def render_pr_comment(
     return "\n".join(lines) + "\n"
 
 
+PR_MERGE_NUM_RE = re.compile(r"(?:Merge pull request #|\(#)([0-9]+)\)?")
+
+
+def extract_pr_numbers_from_commits(commit_subjects: list[str]) -> list[int]:
+    seen: list[int] = []
+    for subj in commit_subjects:
+        for m in PR_MERGE_NUM_RE.finditer(subj or ""):
+            num = int(m.group(1))
+            if num not in seen:
+                seen.append(num)
+    return seen
+
+
+def verify_merge_group_audits(
+    repo_root: Path,
+    base_sha: str,
+    head_sha: str,
+    github_repo: str,
+    gh_token: str,
+    required_check_name: str = "AI Independent Audit",
+) -> tuple[bool, str]:
+    """Verify every PR batched into a GitHub Merge Queue group already passed AI Independent Audit."""
+    raw_log = git_run(repo_root, "log", "--format=%s", f"{base_sha}..{head_sha}")
+    subjects = [line.strip() for line in raw_log.splitlines() if line.strip()]
+    pr_nums = extract_pr_numbers_from_commits(subjects)
+    if not pr_nums:
+        return True, f"PASS: merge_group {base_sha[:12]}..{head_sha[:12]} has no separate PR merge commits to verify."
+
+    if not gh_token or not github_repo:
+        return False, "ERROR: GITHUB_TOKEN and --github-repo are required to verify merge_group PR audits."
+
+    verified: list[str] = []
+    missing: list[str] = []
+    for pr_num in pr_nums:
+        pr = github_api_request("GET", f"https://api.github.com/repos/{github_repo}/pulls/{pr_num}", gh_token)
+        head_repo = ((pr or {}).get("head") or {}).get("repo") or {}
+        pr_head_sha = ((pr or {}).get("head") or {}).get("sha", "")
+        if not pr_head_sha:
+            missing.append(f"#{pr_num} (missing head SHA)")
+            continue
+        # External fork PRs require explicit Maintainer approval before entering Merge Queue.
+        if head_repo.get("full_name") != github_repo:
+            reviews = github_api_request(
+                "GET",
+                f"https://api.github.com/repos/{github_repo}/pulls/{pr_num}/reviews?per_page=100",
+                gh_token,
+            ) or []
+            approved = any(r.get("state") == "APPROVED" for r in reviews if isinstance(r, dict))
+            if approved:
+                verified.append(f"#{pr_num} (fork: maintainer-approved)")
+            else:
+                missing.append(f"#{pr_num} (external fork without Maintainer APPROVED review)")
+            continue
+
+        checks = github_api_request(
+            "GET",
+            f"https://api.github.com/repos/{github_repo}/commits/{pr_head_sha}/check-runs?per_page=100",
+            gh_token,
+        ) or {}
+        runs = checks.get("check_runs", []) if isinstance(checks, dict) else []
+        passed = any(
+            r.get("name") == required_check_name and r.get("conclusion") == "success"
+            for r in runs
+            if isinstance(r, dict)
+        )
+        if passed:
+            verified.append(f"#{pr_num}@{pr_head_sha[:8]}")
+        else:
+            missing.append(f"#{pr_num}@{pr_head_sha[:8]} (missing passing '{required_check_name}' check)")
+
+    if missing:
+        return False, "BLOCK: merge_group contains unaudited PR(s): " + "; ".join(missing)
+    return True, "PASS: verified prior AI Independent Audit for merge_group PRs: " + ", ".join(verified)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="FDBase Independent AI Audit Gate")
     parser.add_argument("--repo-root", default=".", help="Git repository root")
-    parser.add_argument("--base-sha", required=True, help="PR base commit SHA")
-    parser.add_argument("--head-sha", default="HEAD", help="PR head commit SHA")
+    parser.add_argument("--base-sha", required=True, help="PR or merge_group base commit SHA")
+    parser.add_argument("--head-sha", default="HEAD", help="PR or merge_group head commit SHA")
     parser.add_argument("--pr-number", type=int, default=0, help="Pull request number")
     parser.add_argument("--pr-title", default="", help="Pull request title")
     parser.add_argument("--pr-body", default="", help="Pull request body")
     parser.add_argument("--github-repo", default=os.environ.get("GITHUB_REPOSITORY", ""), help="owner/repo")
+    parser.add_argument("--verify-merge-group", action="store_true", help="Fast-verify constituent PR audits in merge_group")
     parser.add_argument("--dry-run", action="store_true", help="Skip GitHub comment/label writebacks")
     args = parser.parse_args(argv)
 
     repo_root = Path(args.repo_root).resolve()
+    gh_token = os.environ.get("GITHUB_TOKEN", "").strip()
+
+    if args.verify_merge_group:
+        ok, msg = verify_merge_group_audits(
+            repo_root=repo_root,
+            base_sha=args.base_sha,
+            head_sha=args.head_sha,
+            github_repo=args.github_repo,
+            gh_token=gh_token,
+        )
+        print(msg)
+        return 0 if ok else 1
+
     api_key = os.environ.get("AI_AUDIT_API_KEY", "").strip()
     if not api_key:
         print(
@@ -518,7 +607,6 @@ def main(argv: list[str] | None = None) -> int:
     model = os.environ.get("AI_AUDIT_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL
     api_mode = os.environ.get("AI_AUDIT_API_MODE", DEFAULT_API_MODE).strip().lower() or DEFAULT_API_MODE
     max_rounds = int(os.environ.get("AI_AUDIT_MAX_ROUNDS", str(DEFAULT_MAX_ROUNDS)))
-    gh_token = os.environ.get("GITHUB_TOKEN", "").strip()
 
     changed_files, diff_text, omitted = collect_prioritized_diff(repo_root, args.base_sha, args.head_sha)
     if not changed_files:

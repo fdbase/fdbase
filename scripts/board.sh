@@ -13,7 +13,7 @@
 #   bash scripts/board.sh subissue <parent_issue#> <child_issue#>
 set -euo pipefail
 
-REPO="${FDBASE_GH_REPO:-realchendahuang/fdbase}"
+REPO="${FDBASE_GH_REPO:-fdbase/fdbase}"
 PROJECT_OWNER="${FDBASE_GH_PROJECT_OWNER:-realchendahuang}"
 PROJECT_NUM="${FDBASE_GH_PROJECT_NUM:-3}"
 
