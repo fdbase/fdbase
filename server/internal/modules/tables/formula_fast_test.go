@@ -26,6 +26,11 @@ func TestFormulaFastPathSemanticParity(t *testing.T) {
 		"flag_t":   true,
 		"flag_f":   false,
 		"nums":     []any{10.0, 20.0, 30.0},
+		"nan_val":  math.NaN(),
+		"inf_val":  math.Inf(1),
+		"ninf_val": math.Inf(-1),
+		"big_a":    int64(1<<53 + 1),
+		"big_b":    int64(1 << 53),
 	}
 
 	expressions := []string{
@@ -72,6 +77,16 @@ func TestFormulaFastPathSemanticParity(t *testing.T) {
 		`nil_val != nil`,
 		`int_a == 10`,
 		`"a" + "b"`,
+		`ROUND(nan_val, 2)`,
+		`ABS(inf_val)`,
+		`CEIL(ninf_val)`,
+		`FLOOR(nan_val)`,
+		`ROUND(COALESCE(10, ROUND("bad")), 2)`,
+		`big_a > big_b`,
+		`big_a == big_b`,
+		`big_a < big_b`,
+		`big_a >= big_b`,
+		`IF(big_a > big_b, 1, 0)`,
 	}
 
 	for _, exprStr := range expressions {
@@ -202,5 +217,29 @@ func TestFormulaEvaluateRecordComputedNameCollisionParity(t *testing.T) {
 	// Shared == base (5.0), calc == 10.0, check == 5.0 + 10.0 == 15.0
 	if comp["calc"] != 10.0 || comp["check"] != 15.0 {
 		t.Fatalf("name collision mismatch: got calc=%v check=%v (want 10, 15)", comp["calc"], comp["check"])
+	}
+
+	// Guard against computed field Name colliding with "auto_number" or an earlier currency "<key>_currency".
+	fields2 := []Field{
+		{FieldKey: "price", Name: "Price", Type: FieldTypeCurrency, Options: map[string]any{"currency": "USD"}},
+		{FieldKey: "f_auto", Name: "auto_number", Type: FieldTypeFormula, Options: map[string]any{"expression": "price * 2"}},
+		{FieldKey: "f_cur", Name: "price_currency", Type: FieldTypeFormula, Options: map[string]any{"expression": "price * 3"}},
+		{FieldKey: "verify_auto", Name: "VerifyAuto", Type: FieldTypeFormula, Options: map[string]any{"expression": "auto_number + f_auto"}},
+		{FieldKey: "verify_cur", Name: "VerifyCur", Type: FieldTypeFormula, Options: map[string]any{"expression": `CONCAT(price_currency, "-", f_cur)`}},
+	}
+	sorted2, progs2, err := eng.ValidateAndSortComputedFields(fields2)
+	if err != nil {
+		t.Fatalf("ValidateAndSortComputedFields(fields2): %v", err)
+	}
+	rowData := map[string]any{"price": map[string]any{"amount": 10.0, "currency": "EUR"}}
+	comp2, errs2 := eng.EvaluateRecordComputed(fields2, sorted2, progs2, 7, rowData, nil)
+	if len(errs2) > 0 {
+		t.Fatalf("unexpected errs2: %v", errs2)
+	}
+	if comp2["verify_auto"] != 27.0 {
+		t.Fatalf("auto_number collision mismatch: got %v, want 27", comp2["verify_auto"])
+	}
+	if comp2["verify_cur"] != "EUR-30" {
+		t.Fatalf("currency alias collision mismatch: got %v, want EUR-30", comp2["verify_cur"])
 	}
 }

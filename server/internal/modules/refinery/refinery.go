@@ -384,7 +384,30 @@ func (r *RefineryService) DeleteRefinedMirror(ctx context.Context, spaceSlug, re
 	return nil
 }
 
-func cloneCanonicalIRShallow(src *CanonicalIR) *CanonicalIR {
+func deepCloneAnyValue(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		cp := make(map[string]any, len(x))
+		for k, val := range x {
+			cp[k] = deepCloneAnyValue(val)
+		}
+		return cp
+	case []any:
+		cp := make([]any, len(x))
+		for i, val := range x {
+			cp[i] = deepCloneAnyValue(val)
+		}
+		return cp
+	case []string:
+		return append([]string(nil), x...)
+	case []float64:
+		return append([]float64(nil), x...)
+	default:
+		return v
+	}
+}
+
+func cloneCanonicalIR(src *CanonicalIR) *CanonicalIR {
 	if src == nil {
 		return nil
 	}
@@ -401,7 +424,22 @@ func cloneCanonicalIRShallow(src *CanonicalIR) *CanonicalIR {
 		cp.Pages = []IRPage{}
 	}
 	if len(src.Blocks) > 0 {
-		cp.Blocks = append([]IRBlock(nil), src.Blocks...)
+		blocks := make([]IRBlock, len(src.Blocks))
+		for i := range src.Blocks {
+			blk := src.Blocks[i]
+			if len(blk.Anchor.BBox) > 0 {
+				blk.Anchor.BBox = append([]float64(nil), blk.Anchor.BBox...)
+			}
+			if len(blk.Extra) > 0 {
+				extra := make(map[string]any, len(blk.Extra))
+				for k, v := range blk.Extra {
+					extra[k] = deepCloneAnyValue(v)
+				}
+				blk.Extra = extra
+			}
+			blocks[i] = blk
+		}
+		cp.Blocks = blocks
 	} else {
 		cp.Blocks = []IRBlock{}
 	}
@@ -429,7 +467,7 @@ func (r *RefineryService) storeMemIRCache(digest, profileHash string, ir *Canoni
 	}
 	key := digest + ":" + profileHash
 	entry := &cachedMemIREntry{
-		ir:         cloneCanonicalIRShallow(ir),
+		ir:         cloneCanonicalIR(ir),
 		markdown:   markdown,
 		anchors:    append([]SourceAnchor(nil), anchors...),
 		engineName: engineName,
@@ -524,7 +562,7 @@ func (r *RefineryService) ExtractDocument(ctx context.Context, req ParseRequest,
 
 	if !opts.Force {
 		if memEntry, ok := r.lookupMemIRCache(digest, profileHash); ok {
-			ir = cloneCanonicalIRShallow(memEntry.ir)
+			ir = cloneCanonicalIR(memEntry.ir)
 			markdown = memEntry.markdown
 			cacheHit = true
 			parserName = "cache"
@@ -750,7 +788,7 @@ func (r *RefineryService) RefineFileWithOptions(ctx context.Context, spaceSlug, 
 	// 1. Check profile-isolated Canonical IR v1 cache (unless opts.Force is set).
 	if !opts.Force {
 		if memEntry, ok := r.lookupMemIRCache(digest, profileHash); ok {
-			ir = cloneCanonicalIRShallow(memEntry.ir)
+			ir = cloneCanonicalIR(memEntry.ir)
 			markdown = memEntry.markdown
 			cacheHit = true
 			parserName = "cache"

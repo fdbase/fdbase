@@ -116,7 +116,7 @@ func TestRefineryConcurrentHTMLAndBoundedIRCacheRace(t *testing.T) {
 					t.Errorf("unexpected HTML markdown output")
 					return
 				}
-				docBytes := []byte(fmt.Sprintf("# Doc %d-%d\n\nBody content for concurrent dedup cache %d.\n", gid, i, gid*100+i))
+				docBytes := []byte(fmt.Sprintf("# Doc %d-%d\n<!-- anchor: page=1 bbox=[0.1,0.2,0.8,0.9] -->\n\nBody content for concurrent dedup cache %d.\n", gid, i, gid*100+i))
 				res, err := svc.ExtractDocument(ctx, ParseRequest{
 					SpaceSlug: "s1",
 					RelPath:   fmt.Sprintf("docs/d-%d-%d.md", gid, i),
@@ -127,7 +127,17 @@ func TestRefineryConcurrentHTMLAndBoundedIRCacheRace(t *testing.T) {
 					t.Errorf("ExtractDocument failed: err=%v", err)
 					return
 				}
-				// Mutate returned IR copy to ensure cached entry cannot be corrupted by caller.
+				// Mutate nested Anchor.BBox and Blocks slice on returned IR to ensure cached entry is deep-cloned.
+				for bi := range res.IR.Blocks {
+					if len(res.IR.Blocks[bi].Anchor.BBox) > 0 {
+						res.IR.Blocks[bi].Anchor.BBox[0] = 999.0
+					}
+					if res.IR.Blocks[bi].Extra == nil {
+						res.IR.Blocks[bi].Extra = map[string]any{"mutated": true}
+					} else {
+						res.IR.Blocks[bi].Extra["mutated"] = true
+					}
+				}
 				res.IR.Blocks = nil
 				res2, err := svc.ExtractDocument(ctx, ParseRequest{
 					SpaceSlug: "s1",
@@ -139,6 +149,16 @@ func TestRefineryConcurrentHTMLAndBoundedIRCacheRace(t *testing.T) {
 					t.Errorf("expected intact cache hit after caller mutation: err=%v res=%+v", err, res2)
 					return
 				}
+				for bi := range res2.IR.Blocks {
+					if len(res2.IR.Blocks[bi].Anchor.BBox) > 0 && res2.IR.Blocks[bi].Anchor.BBox[0] != 0.1 {
+						t.Errorf("cached BBox was mutated by caller: got %v", res2.IR.Blocks[bi].Anchor.BBox)
+						return
+					}
+					if _, polluted := res2.IR.Blocks[bi].Extra["mutated"]; polluted {
+						t.Errorf("cached Extra map was mutated by caller")
+						return
+					}
+				}
 			}
 		}(g)
 	}
@@ -149,5 +169,35 @@ func TestRefineryConcurrentHTMLAndBoundedIRCacheRace(t *testing.T) {
 	svc.irCacheMu.RUnlock()
 	if cacheLen > defaultIRMemCacheMax {
 		t.Fatalf("in-memory IR cache exceeded bound %d: got %d", defaultIRMemCacheMax, cacheLen)
+	}
+
+	// Direct deep-clone verification for nested Extra maps/slices and Anchor.BBox.
+	orig := &CanonicalIR{
+		Version: CanonicalIRVersion,
+		Blocks: []IRBlock{
+			{
+				ID:       "b0001",
+				Type:     BlockTypeParagraph,
+				Markdown: "hello",
+				Anchor:   AnchorMeta{BBox: []float64{1, 2, 3, 4}},
+				Extra: map[string]any{
+					"nested": map[string]any{"k": "v"},
+					"list":   []any{"a", "b"},
+				},
+			},
+		},
+	}
+	cloned := cloneCanonicalIR(orig)
+	cloned.Blocks[0].Anchor.BBox[0] = 99
+	cloned.Blocks[0].Extra["nested"].(map[string]any)["k"] = "mutated"
+	cloned.Blocks[0].Extra["list"].([]any)[0] = "mutated"
+	if orig.Blocks[0].Anchor.BBox[0] != 1 {
+		t.Fatalf("orig BBox mutated via clone: %v", orig.Blocks[0].Anchor.BBox)
+	}
+	if orig.Blocks[0].Extra["nested"].(map[string]any)["k"] != "v" {
+		t.Fatalf("orig Extra nested map mutated via clone")
+	}
+	if orig.Blocks[0].Extra["list"].([]any)[0] != "a" {
+		t.Fatalf("orig Extra list mutated via clone")
 	}
 }

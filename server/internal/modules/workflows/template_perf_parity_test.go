@@ -34,6 +34,9 @@ func TestInterpolateTemplateEdgeCasesAndNativeTypes(t *testing.T) {
 		"empty_braces": "keep {{}} untouched",
 		"whitespace_braces": "drop [{{   }}] spaces",
 		"nested_braces": "prefix {{ a {{trigger.nested.k}} suffix",
+		"triple_braces": "{{{trigger.nested.k}}}",
+		"quad_braces": "{{{{trigger.nested.k}}}}",
+		"triple_spaced": "{{{ trigger.nested.k }}}",
 		"unclosed": "leave {{trigger.amount open",
 		"static": "no placeholders here"
 	}`)
@@ -71,6 +74,15 @@ func TestInterpolateTemplateEdgeCasesAndNativeTypes(t *testing.T) {
 	}
 	if got["nested_braces"] != "prefix {{ a v suffix" {
 		t.Fatalf("nested_braces mismatch: %q", got["nested_braces"])
+	}
+	if got["triple_braces"] != "{v}" {
+		t.Fatalf("triple_braces mismatch: got %q, want %q", got["triple_braces"], "{v}")
+	}
+	if got["quad_braces"] != "{{v}}" {
+		t.Fatalf("quad_braces mismatch: got %q, want %q", got["quad_braces"], "{{v}}")
+	}
+	if got["triple_spaced"] != "{v}" {
+		t.Fatalf("triple_spaced mismatch: got %q, want %q", got["triple_spaced"], "{v}")
 	}
 	if got["unclosed"] != "leave {{trigger.amount open" {
 		t.Fatalf("unclosed mismatch: %q", got["unclosed"])

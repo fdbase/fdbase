@@ -1317,14 +1317,44 @@ func normalizeFormulaResult(v any) any {
 	return v
 }
 
-func canWriteComputedFieldName(fields []Field, target Field) bool {
-	if target.Name == "" || target.Name == target.FieldKey {
+func currencyFieldSetsKey(f *Field, data map[string]any) bool {
+	if f.Type != FieldTypeCurrency {
+		return false
+	}
+	if data != nil {
+		if m, ok := data[f.FieldKey].(map[string]any); ok {
+			if _, ok := m["currency"].(string); ok {
+				return true
+			}
+			return false
+		}
+	}
+	if f.Options != nil {
+		if _, ok := f.Options["currency"].(string); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesCurrencyAlias(fieldKey, name string) bool {
+	const suffix = "_currency"
+	return len(name) == len(fieldKey)+len(suffix) &&
+		strings.HasSuffix(name, suffix) &&
+		name[:len(fieldKey)] == fieldKey
+}
+
+func canWriteComputedFieldName(fields []Field, target Field, data map[string]any) bool {
+	if target.Name == "" || target.Name == target.FieldKey || target.Name == "auto_number" {
 		return false
 	}
 	seenTarget := false
 	for i := range fields {
 		f := &fields[i]
 		if f.FieldKey == target.Name {
+			return false
+		}
+		if f.Type == FieldTypeCurrency && matchesCurrencyAlias(f.FieldKey, target.Name) && currencyFieldSetsKey(f, data) {
 			return false
 		}
 		if f.FieldKey == target.FieldKey {
@@ -1401,7 +1431,7 @@ func (e *FormulaEngine) EvaluateRecordComputed(
 			return
 		}
 		env[f.FieldKey] = val
-		if canWriteComputedFieldName(fields, f) {
+		if canWriteComputedFieldName(fields, f, data) {
 			env[f.Name] = val
 		}
 	}

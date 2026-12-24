@@ -357,10 +357,16 @@ func interpolateStringWithResolver(s string, resolve func(path string) (any, boo
 			pos = j + 2
 			continue
 		}
-		// Not a valid {{[^{}]+}} token starting at openIdx; advance past openIdx (up to next '{' if found).
+		// Not a valid {{[^{}]+}} token starting at openIdx; advance past openIdx.
+		// If s[j] == '{' immediately at openIdx+2 (e.g. "{{{var}}}"), advance by 1 so the
+		// inner "{{" at openIdx+1 is scanned next (matching regex `\{\{\s*([^{}]+?)\s*\}\}`).
 		nextPos := openIdx + 2
 		if j < len(s) && s[j] == '{' {
-			nextPos = j
+			if j == openIdx+2 {
+				nextPos = openIdx + 1
+			} else {
+				nextPos = j
+			}
 		}
 		sb.WriteString(s[pos:nextPos])
 		pos = nextPos

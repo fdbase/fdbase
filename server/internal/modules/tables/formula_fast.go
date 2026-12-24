@@ -585,17 +585,27 @@ func (e *FormulaEngine) evalFastFloat(n *fastExprNode, env map[string]any) (floa
 			}
 			return math.Floor(val), true
 		case fastFnCOALESCE:
+			var foundVal float64
+			found := false
 			for _, a := range n.args {
 				if v, ok := e.evalFastFloat(a, env); ok {
-					return v, true
+					if !found {
+						foundVal = v
+						found = true
+					}
+					continue
 				}
-				// If an arg is non-nil/non-empty non-float (e.g. string), fall back so COALESCE semantics stay exact.
+				// Verify remaining args are side-effect-free nil/empty values; otherwise fall back
+				// so eager-eval errors (e.g. COALESCE(10, ROUND("bad"))) match VM behavior exactly.
 				if a.kind == fastKindIdent {
 					raw := env[a.ident]
 					if raw == nil {
 						continue
 					}
 					if s, ok := raw.(string); ok && s == "" {
+						continue
+					}
+					if found {
 						continue
 					}
 					return 0, false
@@ -607,9 +617,15 @@ func (e *FormulaEngine) evalFastFloat(n *fastExprNode, env map[string]any) (floa
 					if s, ok := a.lit.(string); ok && s == "" {
 						continue
 					}
+					if found {
+						continue
+					}
 					return 0, false
 				}
 				return 0, false
+			}
+			if found {
+				return foundVal, true
 			}
 			return 0, false
 		case fastFnIF:
@@ -809,13 +825,24 @@ func (e *FormulaEngine) evalFastNode(n *fastExprNode, env map[string]any) (any, 
 	}
 }
 
+const maxExactFloatInt64 = 1 << 53
+
 func fastAsFloat(v any) (float64, bool) {
 	switch x := v.(type) {
 	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return 0, false
+		}
 		return x, true
 	case int:
+		if x > maxExactFloatInt64 || x < -maxExactFloatInt64 {
+			return 0, false
+		}
 		return float64(x), true
 	case int64:
+		if x > maxExactFloatInt64 || x < -maxExactFloatInt64 {
+			return 0, false
+		}
 		return float64(x), true
 	default:
 		return 0, false
@@ -964,6 +991,20 @@ func evalFastBinary(op fastOp, lv, rv any) (any, error) {
 	case fastOpLt, fastOpLte, fastOpGt, fastOpGte:
 		if li, lok := lv.(int); lok {
 			if ri, rok := rv.(int); rok {
+				switch op {
+				case fastOpLt:
+					return li < ri, nil
+				case fastOpLte:
+					return li <= ri, nil
+				case fastOpGt:
+					return li > ri, nil
+				case fastOpGte:
+					return li >= ri, nil
+				}
+			}
+		}
+		if li, lok := lv.(int64); lok {
+			if ri, rok := rv.(int64); rok {
 				switch op {
 				case fastOpLt:
 					return li < ri, nil
