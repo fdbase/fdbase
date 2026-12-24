@@ -113,7 +113,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Summary:     "Idempotently install a zero-key bilingual sample kit into a space",
 		Tags:        []string{"Samples"},
 	}, func(ctx context.Context, in *InstallSampleInput) (*InstallSampleOutput, error) {
-		if h.KBVFS == nil || h.Tables == nil || h.Approvals == nil {
+		if h.Store == nil || h.KBVFS == nil || h.Tables == nil || h.Approvals == nil {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "sample installer requires PostgreSQL backend (kb, tables, approvals)")
 		}
 		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
