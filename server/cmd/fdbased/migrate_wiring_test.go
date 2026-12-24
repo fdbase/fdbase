@@ -29,7 +29,10 @@ func TestKnownBuiltinModuleMigrations_AllThirteenModulesRegistered(t *testing.T)
 		"connectors",
 		"dev-studio",
 		"git-kb",
+		"kb-connectors",
 		"meetings",
+		"mod-calendar",
+		"ontology",
 		"projects",
 		"workflows",
 	}
