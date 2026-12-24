@@ -573,7 +573,7 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
               onChange={(e) => setBindingName(e.target.value)}
               onKeyDown={(e) => {
                 if (isImeComposing(e)) return;
-                if (e.key === "Enter" && !creating) {
+                if (e.key === "Enter" && !creating && bindingName.trim() && rootRef.trim()) {
                   e.preventDefault();
                   void handleCreate();
                 }
@@ -589,7 +589,7 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
               onChange={(e) => setRootRef(e.target.value)}
               onKeyDown={(e) => {
                 if (isImeComposing(e)) return;
-                if (e.key === "Enter" && !creating) {
+                if (e.key === "Enter" && !creating && bindingName.trim() && rootRef.trim()) {
                   e.preventDefault();
                   void handleCreate();
                 }
@@ -621,7 +621,7 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
               onChange={(e) => setSecretValue(e.target.value)}
               onKeyDown={(e) => {
                 if (isImeComposing(e)) return;
-                if (e.key === "Enter" && !creating) {
+                if (e.key === "Enter" && !creating && bindingName.trim() && rootRef.trim()) {
                   e.preventDefault();
                   void handleCreate();
                 }
