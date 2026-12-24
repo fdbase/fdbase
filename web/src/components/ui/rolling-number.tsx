@@ -149,6 +149,36 @@ export const ToneRollingNumber = React.forwardRef<HTMLSpanElement, ToneRollingNu
         ? tweened.value
         : value;
 
+    const finalFormatted = React.useMemo(() => {
+      const rawNumeric =
+        typeof value === "string"
+          ? value
+          : formatToneNumber(value, {
+              locale,
+              compact,
+              decimals,
+              currency,
+              percent,
+              asciiMinus,
+              signDisplay,
+              fallback,
+            });
+      const finalParts = splitSignedNumericString(rawNumeric, asciiMinus, signDisplay);
+      return `${finalParts.sign}${prefix}${finalParts.body}${suffix}`;
+    }, [
+      value,
+      prefix,
+      suffix,
+      locale,
+      compact,
+      decimals,
+      currency,
+      percent,
+      asciiMinus,
+      signDisplay,
+      fallback,
+    ]);
+
     const parts = React.useMemo<FormattedNumberParts>(() => {
       const rawNumeric =
         typeof displayValue === "string"
@@ -184,14 +214,17 @@ export const ToneRollingNumber = React.forwardRef<HTMLSpanElement, ToneRollingNu
         className={toneCn("tone-tabular tabular-nums inline-flex items-baseline", className)}
         {...rest}
       >
-        {parts.sign}
-        {prefix && (
-          <span className={toneCn("inline-block whitespace-pre", prefixClassName)}>{prefix}</span>
-        )}
-        {parts.body}
-        {suffix && (
-          <span className={toneCn("inline-block whitespace-pre", suffixClassName)}>{suffix}</span>
-        )}
+        <span className="sr-only">{finalFormatted}</span>
+        <span aria-hidden="true" className="inline-flex items-baseline">
+          {parts.sign}
+          {prefix && (
+            <span className={toneCn("inline-block whitespace-pre", prefixClassName)}>{prefix}</span>
+          )}
+          {parts.body}
+          {suffix && (
+            <span className={toneCn("inline-block whitespace-pre", suffixClassName)}>{suffix}</span>
+          )}
+        </span>
       </span>
     );
   },

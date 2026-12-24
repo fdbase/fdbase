@@ -744,7 +744,9 @@ export class ShellPluginRegistry {
         return (
           matchesSet(this.enabledExtensions, entry.extensionSlug, entry.extensionAliases) ||
           (isNavOrView && Boolean(cap && this.capabilitiesMap[cap] === true)) ||
-          (isNavOrView && Boolean(navKey && this.manifestNavKeys?.has(navKey)))
+          (isNavOrView &&
+            entry.pluginId === "manifest:remote" &&
+            Boolean(navKey && this.manifestNavKeys?.has(navKey)))
         );
       }
     }

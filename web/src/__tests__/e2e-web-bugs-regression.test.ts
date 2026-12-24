@@ -320,12 +320,27 @@ describe("SSR & Static Regression Suite for #167 (CSP RollingNumber), #174 (Cale
       false,
       "Must never render unstyled 0123456789 digit strips",
     );
+    assert.match(kpiHtml, /class="sr-only">\$0\.00<\/span>/);
+    assert.match(kpiHtml, /aria-hidden="true"/);
     assert.match(kpiHtml, /\$0\.00/);
     assert.match(kpiHtml, /\u2212.*\$1,280\.50|\u2212<span[^>]*>\$<\/span>1,280\.50/);
     assert.match(kpiHtml, /1\.2 MB/);
     assert.match(kpiHtml, /—/);
     assert.match(kpiHtml, /data-slot="rolling-number"/);
     assert.match(kpiHtml, /font-variant-numeric:tabular-nums/);
+
+    // Verify Go production CSP allows style-src-attr while forbidding injected <style> elements
+    const routerSrc = fs.readFileSync(
+      path.join(WEB_ROOT, "../server/internal/server/router.go"),
+      "utf8",
+    );
+    assert.match(routerSrc, /style-src 'self' 'nonce-/);
+    assert.match(routerSrc, /style-src-attr 'unsafe-inline'/);
+    assert.equal(
+      /<style\b/i.test(kpiHtml),
+      false,
+      "Rendered KPI HTML must contain zero <style> tags forbidden by production Go style-src CSP",
+    );
   });
 
   it("#174 keeps Calendar header actions on one row on desktop and prevents date input clipping in New event dialog", async () => {

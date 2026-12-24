@@ -803,3 +803,61 @@ func TestUIManifestContract_AllowedOriginsEnv_SortAndAuthOptional(t *testing.T) 
 		t.Fatalf("expected fail-closed empty space list without DB grants, got %+v err=%v", spaces, err)
 	}
 }
+
+func TestUIManifestContract_CalendarNavKeyPropagation(t *testing.T) {
+	ctx := context.Background()
+	c := extruntime.NewContainer()
+	defer func() { _ = c.Shutdown(ctx) }()
+
+	if err := c.Register(&fakeUnsafeUIPlugin{
+		slug: "mod-calendar",
+		slots: []extsdk.UISlotContribution{
+			{
+				ID:         "calendar-nav",
+				PluginSlug: "mod-calendar",
+				Slot:       "nav.workspace",
+				Title:      map[string]string{"en": "Calendar", "zh-CN": "日历"},
+				Icon:       "calendar",
+				Path:       "/calendar",
+				Order:      46,
+				Props:      map[string]any{"nav_key": "calendar"},
+			},
+			{
+				ID:         "calendar-view",
+				PluginSlug: "mod-calendar",
+				Slot:       "view.route",
+				Title:      map[string]string{"en": "Calendar", "zh-CN": "日历"},
+				Path:       "/calendar",
+				Order:      46,
+				Props:      map[string]any{"nav_key": "calendar"},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("register mod-calendar slots: %v", err)
+	}
+	if err := c.ActivatePlugin(ctx, "mod-calendar"); err != nil {
+		t.Fatalf("activate mod-calendar: %v", err)
+	}
+
+	manifest := BuildUIManifest(ctx, UIManifestOptions{
+		Profile:   "enterprise",
+		Container: c,
+		Principal: extsdk.Principal{Role: extsdk.RoleOwner, Scopes: []string{"*"}},
+	})
+
+	var gotNavKey, gotViewKey string
+	for _, s := range manifest.Slots {
+		switch s.ID {
+		case "calendar-nav":
+			gotNavKey = s.NavKey
+		case "calendar-view":
+			gotViewKey = s.NavKey
+		}
+	}
+	if gotNavKey != "calendar" {
+		t.Fatalf("calendar-nav NavKey = %q, want %q", gotNavKey, "calendar")
+	}
+	if gotViewKey != "calendar" {
+		t.Fatalf("calendar-view NavKey = %q, want %q", gotViewKey, "calendar")
+	}
+}
