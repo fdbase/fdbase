@@ -143,6 +143,8 @@ var knownDomainTables = map[string]string{
 	"conversation_participants": "internal/modules/conversations",
 	"conversation_messages":     "internal/modules/conversations",
 	"agent_runs":                "internal/modules/conversations",
+	"conversation_groups":       "internal/modules/conversations",
+	"conversation_thread_reads": "internal/modules/conversations",
 
 	// Core: approvals & governance
 	"approval_requests": "internal/core/approvals",

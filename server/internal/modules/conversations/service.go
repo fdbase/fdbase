@@ -57,10 +57,20 @@ func WithKillSwitchWait(d time.Duration) ServiceOption {
 }
 
 // WithEventBus attaches an optional CloudEvents EventBus for publishing canonical
-// conv.message.created and agent.run.finished domain events.
+// conv.message.created, conv.channel.created, and agent.run.finished domain events.
 func WithEventBus(bus drivers.EventBus) ServiceOption {
 	return func(s *Service) {
 		s.bus = bus
+	}
+}
+
+// WithEventEmitter configures an optional domain event emitter callback for
+// unified events such as conv.channel.created.
+func WithEventEmitter(fn DomainEventEmitter) ServiceOption {
+	return func(s *Service) {
+		if fn != nil {
+			s.eventEmitter = fn
+		}
 	}
 }
 
@@ -85,6 +95,7 @@ type Service struct {
 	ownerNode         string
 	runMemoryWeightMB int
 	killSwitchWait    time.Duration
+	eventEmitter      DomainEventEmitter
 
 	mu         sync.Mutex
 	activeRuns map[string]*activeRun
@@ -137,9 +148,64 @@ func (s *Service) Admission() *memory.Admission {
 	return s.admission
 }
 
-// CreateConversation delegates conversation creation to the store.
+// CreateConversation delegates conversation creation to the store and emits
+// `conv.channel.created` for newly created topic channels.
 func (s *Service) CreateConversation(ctx context.Context, in CreateConversationInput) (Conversation, error) {
-	return s.store.CreateConversation(ctx, in)
+	conv, err := s.store.CreateConversation(ctx, in)
+	if err != nil {
+		return Conversation{}, err
+	}
+	if conv.Kind == KindChannel {
+		s.emitChannelCreated(ctx, conv)
+	}
+	return conv, nil
+}
+
+func (s *Service) emitChannelCreated(ctx context.Context, conv Conversation) {
+	spaceSeg := strings.TrimSpace(conv.SpaceSlug)
+	if spaceSeg == "" {
+		spaceSeg = strings.TrimSpace(conv.SpaceID)
+	}
+	var subjectURI string
+	if spaceSeg != "" && conv.ID != "" {
+		subjectURI = fmt.Sprintf("fdb://%s/conversations/conversation/%s", spaceSeg, conv.ID)
+	}
+	payload := map[string]any{
+		"conversation_id": conv.ID,
+		"org_id":          conv.OrgID,
+		"space_id":        conv.SpaceID,
+		"space_slug":      conv.SpaceSlug,
+		"group_id":        conv.GroupID,
+		"slug":            conv.Slug,
+		"title":           conv.Title,
+		"kind":            conv.Kind,
+		"mode":            conv.Mode,
+		"visibility":      conv.Visibility,
+		"posting_policy":  conv.PostingPolicy,
+		"owner_id":        conv.OwnerID,
+		"created_at":      conv.CreatedAt,
+	}
+	if s.hub != nil {
+		s.hub.Publish(conv.ID, EventDomainChannelCreated, payload)
+	}
+	if s.bus != nil {
+		if raw, err := json.Marshal(payload); err == nil {
+			_ = s.bus.Publish(ctx, drivers.Event{
+				SpecVersion: drivers.CloudEventsSpecVersion,
+				ID:          uuid.NewString(),
+				Source:      "fdbase://core/conversations",
+				Type:        EventDomainChannelCreated,
+				OrgID:       conv.OrgID,
+				SpaceID:     conv.SpaceID,
+				SubjectURI:  subjectURI,
+				Time:        time.Now().UTC(),
+				Data:        raw,
+			})
+		}
+	}
+	if s.eventEmitter != nil {
+		s.eventEmitter(ctx, EventDomainChannelCreated, conv.OrgID, conv.SpaceID, subjectURI, payload)
+	}
 }
 
 // EnsureExternalThreadConversation atomically reuses an existing channel thread conversation
@@ -257,6 +323,139 @@ func (s *Service) ListParticipants(ctx context.Context, convID string) ([]Partic
 	return s.store.ListParticipants(ctx, convID)
 }
 
+// GetParticipantByID fetches a single participant by UUID.
+func (s *Service) GetParticipantByID(ctx context.Context, id string) (Participant, error) {
+	if ps, ok := s.store.(ParticipantStore); ok {
+		return ps.GetParticipantByID(ctx, id)
+	}
+	return Participant{}, ErrNotFound
+}
+
+// GetUserParticipant returns the user's participant record in convID if present.
+func (s *Service) GetUserParticipant(ctx context.Context, convID, userID string) (Participant, bool, error) {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return Participant{}, false, nil
+	}
+	if ps, ok := s.store.(ParticipantStore); ok {
+		p, err := ps.GetParticipantBySubject(ctx, convID, SubjectUser, userID)
+		if errors.Is(err, ErrNotFound) {
+			return Participant{}, false, nil
+		}
+		if err != nil {
+			return Participant{}, false, err
+		}
+		return p, true, nil
+	}
+	parts, err := s.store.ListParticipants(ctx, convID)
+	if err != nil {
+		return Participant{}, false, err
+	}
+	for _, p := range parts {
+		if p.SubjectType == SubjectUser && p.SubjectID == userID {
+			return p, true, nil
+		}
+	}
+	return Participant{}, false, nil
+}
+
+// UpsertParticipant adds or reactivates a participant in a conversation.
+func (s *Service) UpsertParticipant(ctx context.Context, in UpsertParticipantInput) (Participant, error) {
+	if ps, ok := s.store.(ParticipantStore); ok {
+		return ps.UpsertParticipant(ctx, in)
+	}
+	return Participant{}, fmt.Errorf("%w: participant management requires PostgreSQL store", ErrInvalid)
+}
+
+// UpdateParticipant updates role, status, or notification_level on a participant row.
+func (s *Service) UpdateParticipant(ctx context.Context, id string, in UpdateParticipantInput) (Participant, error) {
+	if ps, ok := s.store.(ParticipantStore); ok {
+		return ps.UpdateParticipant(ctx, id, in)
+	}
+	return Participant{}, fmt.Errorf("%w: participant management requires PostgreSQL store", ErrInvalid)
+}
+
+// RemoveParticipant soft-removes a participant (status='left', left_at=now()).
+func (s *Service) RemoveParticipant(ctx context.Context, id string) error {
+	if ps, ok := s.store.(ParticipantStore); ok {
+		return ps.RemoveParticipant(ctx, id)
+	}
+	return fmt.Errorf("%w: participant management requires PostgreSQL store", ErrInvalid)
+}
+
+// LeaveConversation marks the given user's membership as left in convID.
+func (s *Service) LeaveConversation(ctx context.Context, convID, userID string) error {
+	if ps, ok := s.store.(ParticipantStore); ok {
+		return ps.LeaveConversation(ctx, convID, userID)
+	}
+	return fmt.Errorf("%w: participant management requires PostgreSQL store", ErrInvalid)
+}
+
+// CreateConversationGroup creates a sidebar channel group inside a space.
+func (s *Service) CreateConversationGroup(ctx context.Context, in CreateConversationGroupInput) (ConversationGroup, error) {
+	if gs, ok := s.store.(ChannelGroupStore); ok {
+		return gs.CreateConversationGroup(ctx, in)
+	}
+	return ConversationGroup{}, fmt.Errorf("%w: channel groups require PostgreSQL store", ErrInvalid)
+}
+
+// ListConversationGroups lists channel groups for a space ordered by sort_order ASC.
+func (s *Service) ListConversationGroups(ctx context.Context, orgID, spaceID string) ([]ConversationGroup, error) {
+	if gs, ok := s.store.(ChannelGroupStore); ok {
+		return gs.ListConversationGroups(ctx, orgID, spaceID)
+	}
+	return []ConversationGroup{}, nil
+}
+
+// GetConversationGroup fetches a single channel group by ID.
+func (s *Service) GetConversationGroup(ctx context.Context, id string) (ConversationGroup, error) {
+	if gs, ok := s.store.(ChannelGroupStore); ok {
+		return gs.GetConversationGroup(ctx, id)
+	}
+	return ConversationGroup{}, ErrNotFound
+}
+
+// UpdateConversationGroup partially updates a channel group.
+func (s *Service) UpdateConversationGroup(ctx context.Context, id string, in UpdateConversationGroupInput) (ConversationGroup, error) {
+	if gs, ok := s.store.(ChannelGroupStore); ok {
+		return gs.UpdateConversationGroup(ctx, id, in)
+	}
+	return ConversationGroup{}, fmt.Errorf("%w: channel groups require PostgreSQL store", ErrInvalid)
+}
+
+// DeleteConversationGroup deletes a channel group (channels have group_id set to NULL).
+func (s *Service) DeleteConversationGroup(ctx context.Context, id string) error {
+	if gs, ok := s.store.(ChannelGroupStore); ok {
+		return gs.DeleteConversationGroup(ctx, id)
+	}
+	return fmt.Errorf("%w: channel groups require PostgreSQL store", ErrInvalid)
+}
+
+// MarkConversationRead atomically advances userID's read cursor via GREATEST(last_read_seq, seq).
+func (s *Service) MarkConversationRead(ctx context.Context, convID, userID string, seq int64) (MarkReadResult, error) {
+	if rs, ok := s.store.(ReadCursorStore); ok {
+		return rs.MarkConversationRead(ctx, convID, userID, seq)
+	}
+	return MarkReadResult{}, fmt.Errorf("%w: read cursors require PostgreSQL store", ErrInvalid)
+}
+
+// GetUnreadSummary returns aggregated unread message and mention counts across accessible conversations.
+func (s *Service) GetUnreadSummary(ctx context.Context, filter UnreadSummaryFilter) (UnreadSummary, error) {
+	if rs, ok := s.store.(ReadCursorStore); ok {
+		return rs.GetUnreadSummary(ctx, filter)
+	}
+	return UnreadSummary{Items: []ConversationUnreadItem{}}, nil
+}
+
+// EnrichConversationForViewer populates unread_count, unread_mentions_count, my_role,
+// notification_level, and member_count for a single conversation view.
+func (s *Service) EnrichConversationForViewer(ctx context.Context, conv Conversation, viewerUserID string) (Conversation, error) {
+	if rs, ok := s.store.(ReadCursorStore); ok {
+		return rs.EnrichConversationForViewer(ctx, conv, viewerUserID)
+	}
+	return conv, nil
+}
+
 // GetRun fetches an agent run by ID.
 func (s *Service) GetRun(ctx context.Context, runID string) (AgentRun, error) {
 	return s.store.GetRun(ctx, strings.TrimSpace(runID))
@@ -362,6 +561,13 @@ func (s *Service) SendUserMessage(ctx context.Context, actor Actor, convID, cont
 	}
 
 	// Step 1: Append user message atomically.
+	var validMentions []string
+	for _, m := range actor.Mentions {
+		m = strings.TrimSpace(m)
+		if _, err := uuid.Parse(m); err == nil {
+			validMentions = append(validMentions, m)
+		}
+	}
 	userMsg, err := s.store.AppendMessage(ctx, AppendMessageInput{
 		ConversationID:      convID,
 		ExternalMessageID:   actor.ExternalMessageID,
@@ -370,6 +576,7 @@ func (s *Service) SendUserMessage(ctx context.Context, actor Actor, convID, cont
 		SenderType:          SenderUser,
 		MessageKind:         MessageKindText,
 		ContentMD:           content,
+		Mentions:            validMentions,
 		Status:              MessageStatusComplete,
 	})
 	if err != nil {

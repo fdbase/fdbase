@@ -55,11 +55,13 @@ var forbiddenCoreL3Tables = []string{
 	"share_links",
 	// channels (1)
 	"im_channels",
-	// conversations (4)
+	// conversations (6)
 	"conversations",
 	"conversation_participants",
 	"agent_runs",
 	"conversation_messages",
+	"conversation_groups",
+	"conversation_thread_reads",
 	// tables (8)
 	"tables",
 	"table_fields",

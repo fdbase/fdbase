@@ -479,6 +479,65 @@
         ],
         "type": "object"
       },
+      "AddParticipantInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/AddParticipantInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "avatar_ref": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "external_handle": {
+            "type": "string"
+          },
+          "meta": {},
+          "notification_level": {
+            "enum": [
+              "",
+              "all",
+              "mentions",
+              "muted"
+            ],
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "",
+              "owner",
+              "moderator",
+              "member",
+              "observer"
+            ],
+            "type": "string"
+          },
+          "subject_id": {
+            "type": "string"
+          },
+          "subject_type": {
+            "enum": [
+              "user",
+              "agent",
+              "contact"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "subject_type",
+          "subject_id"
+        ],
+        "type": "object"
+      },
       "AddProjectLinkBodyInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -784,6 +843,10 @@
           },
           "status": {
             "type": "string"
+          },
+          "thread_root_message_id": {
+            "format": "int64",
+            "type": "integer"
           },
           "triggered_by_user_id": {
             "type": "string"
@@ -4908,6 +4971,10 @@
             "readOnly": true,
             "type": "string"
           },
+          "archived_at": {
+            "format": "date-time",
+            "type": "string"
+          },
           "channel_id": {
             "type": "string"
           },
@@ -4918,7 +4985,16 @@
             "format": "date-time",
             "type": "string"
           },
+          "description_md": {
+            "type": "string"
+          },
           "external_thread_key": {
+            "type": "string"
+          },
+          "group_id": {
+            "type": "string"
+          },
+          "icon": {
             "type": "string"
           },
           "id": {
@@ -4936,6 +5012,10 @@
             "format": "int64",
             "type": "integer"
           },
+          "member_count": {
+            "format": "int64",
+            "type": "integer"
+          },
           "memory_md": {
             "type": "string"
           },
@@ -4944,6 +5024,12 @@
             "type": "integer"
           },
           "mode": {
+            "type": "string"
+          },
+          "my_role": {
+            "type": "string"
+          },
+          "notification_level": {
             "type": "string"
           },
           "org_id": {
@@ -4969,6 +5055,9 @@
             ]
           },
           "policy": {},
+          "posting_policy": {
+            "type": "string"
+          },
           "project_id": {
             "type": "string"
           },
@@ -4993,6 +5082,17 @@
           "title": {
             "type": "string"
           },
+          "topic": {
+            "type": "string"
+          },
+          "unread_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "unread_mentions_count": {
+            "format": "int64",
+            "type": "integer"
+          },
           "updated_at": {
             "format": "date-time",
             "type": "string"
@@ -5013,6 +5113,7 @@
           "mode",
           "visibility",
           "status",
+          "posting_policy",
           "pinned",
           "policy",
           "memory_md",
@@ -5021,7 +5122,114 @@
           "ingest_state",
           "last_seq",
           "created_at",
+          "updated_at",
+          "unread_count",
+          "unread_mentions_count",
+          "member_count"
+        ],
+        "type": "object"
+      },
+      "ConversationGroup": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ConversationGroup.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "collapsed_default": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "sort_order": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "space_id",
+          "slug",
+          "name",
+          "sort_order",
+          "collapsed_default",
+          "created_at",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "ConversationUnreadItem": {
+        "additionalProperties": false,
+        "properties": {
+          "conversation_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "last_read_seq": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "last_seq": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "notification_level": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "unread_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "unread_mentions_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "visibility": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "conversation_id",
+          "space_id",
+          "kind",
+          "visibility",
+          "last_seq",
+          "last_read_seq",
+          "unread_count",
+          "unread_mentions_count",
+          "notification_level"
         ],
         "type": "object"
       },
@@ -5550,6 +5758,37 @@
         ],
         "type": "object"
       },
+      "CreateChannelGroupInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/CreateChannelGroupInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "collapsed_default": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "sort_order": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
       "CreateCommentBodyInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -5605,15 +5844,55 @@
             "readOnly": true,
             "type": "string"
           },
+          "description_md": {
+            "type": "string"
+          },
+          "group_id": {
+            "type": "string"
+          },
+          "icon": {
+            "type": "string"
+          },
+          "initial_member_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "kind": {
             "default": "dm",
             "type": "string"
           },
           "mode": {
-            "default": "direct",
+            "type": "string"
+          },
+          "posting_policy": {
+            "enum": [
+              "",
+              "everyone",
+              "moderators_only"
+            ],
             "type": "string"
           },
           "project_id": {
+            "type": "string"
+          },
+          "resident_agent_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "skip_default_agent": {
+            "type": "boolean"
+          },
+          "slug": {
             "type": "string"
           },
           "space_id": {
@@ -5625,8 +5904,10 @@
           "title": {
             "type": "string"
           },
+          "topic": {
+            "type": "string"
+          },
           "visibility": {
-            "default": "private",
             "type": "string"
           }
         },
@@ -12392,6 +12673,31 @@
         ],
         "type": "object"
       },
+      "LeaveConversationOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/LeaveConversationOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "conversation_id": {
+            "type": "string"
+          },
+          "left": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "left",
+          "conversation_id"
+        ],
+        "type": "object"
+      },
       "LinkCandidate": {
         "additionalProperties": false,
         "properties": {
@@ -12822,6 +13128,33 @@
           "items": {
             "items": {
               "$ref": "#/components/schemas/BackupRecord"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ListChannelGroupsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListChannelGroupsOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ConversationGroup"
             },
             "type": [
               "array",
@@ -13470,6 +13803,33 @@
           "items": {
             "items": {
               "$ref": "#/components/schemas/OrgSessionInfo"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ListParticipantsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListParticipantsOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Participant"
             },
             "type": [
               "array",
@@ -14666,6 +15026,64 @@
         ],
         "type": "object"
       },
+      "MarkConversationReadInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/MarkConversationReadInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "last_read_seq": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "seq": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "MarkReadResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/MarkReadResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "conversation_id": {
+            "type": "string"
+          },
+          "last_read_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "last_read_seq": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "user_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "conversation_id",
+          "user_id",
+          "last_read_seq",
+          "last_read_at"
+        ],
+        "type": "object"
+      },
       "MaterializeReport": {
         "additionalProperties": false,
         "properties": {
@@ -15070,6 +15488,9 @@
       "Message": {
         "additionalProperties": false,
         "properties": {
+          "broadcast_to_channel": {
+            "type": "boolean"
+          },
           "citations": {},
           "completed_at": {
             "format": "date-time",
@@ -15110,6 +15531,14 @@
             "format": "int64",
             "type": "integer"
           },
+          "last_reply_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "last_reply_seq": {
+            "format": "int64",
+            "type": "integer"
+          },
           "mentions": {
             "items": {
               "type": "string"
@@ -15135,6 +15564,10 @@
             "type": "string"
           },
           "refs": {},
+          "reply_count": {
+            "format": "int64",
+            "type": "integer"
+          },
           "run_id": {
             "type": "string"
           },
@@ -15153,6 +15586,24 @@
             "type": "integer"
           },
           "status": {
+            "type": "string"
+          },
+          "thread_participant_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "thread_status": {
+            "type": "string"
+          },
+          "thread_summary": {
+            "type": "string"
+          },
+          "thread_title": {
             "type": "string"
           },
           "token_usage": {},
@@ -16146,6 +16597,80 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "Participant": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/Participant.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "avatar_ref": {
+            "type": "string"
+          },
+          "conversation_id": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "external_handle": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "joined_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "last_read_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "last_read_seq": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "left_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "meta": {},
+          "notification_level": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "subject_id": {
+            "type": "string"
+          },
+          "subject_type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "conversation_id",
+          "subject_type",
+          "subject_id",
+          "role",
+          "status",
+          "last_read_seq",
+          "notification_level",
+          "meta",
+          "joined_at"
+        ],
         "type": "object"
       },
       "PasteParseResult": {
@@ -20465,6 +20990,15 @@
           "external_message_id": {
             "type": "string"
           },
+          "mentions": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "message": {
             "type": "string"
           },
@@ -23531,6 +24065,43 @@
         ],
         "type": "object"
       },
+      "UnreadSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/UnreadSummary.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ConversationUnreadItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "total_unread": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total_unread_mentions": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total_unread",
+          "total_unread_mentions",
+          "items"
+        ],
+        "type": "object"
+      },
       "UpdateActionItemInput": {
         "additionalProperties": false,
         "properties": {
@@ -23602,6 +24173,34 @@
         },
         "type": "object"
       },
+      "UpdateChannelGroupInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/UpdateChannelGroupInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "collapsed_default": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "sort_order": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "UpdateCommentInput": {
         "additionalProperties": false,
         "properties": {
@@ -23635,11 +24234,40 @@
             "readOnly": true,
             "type": "string"
           },
+          "description_md": {
+            "type": "string"
+          },
+          "group_id": {
+            "type": "string"
+          },
+          "icon": {
+            "type": "string"
+          },
           "pinned": {
             "type": "boolean"
           },
           "policy": {},
+          "posting_policy": {
+            "enum": [
+              "",
+              "everyone",
+              "moderators_only"
+            ],
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "",
+              "active",
+              "paused",
+              "archived"
+            ],
+            "type": "string"
+          },
           "title": {
+            "type": "string"
+          },
+          "topic": {
             "type": "string"
           }
         },
@@ -24079,6 +24707,49 @@
         "required": [
           "org"
         ],
+        "type": "object"
+      },
+      "UpdateParticipantHTTPInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/UpdateParticipantHTTPInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "notification_level": {
+            "enum": [
+              "",
+              "all",
+              "mentions",
+              "muted"
+            ],
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "",
+              "owner",
+              "moderator",
+              "member",
+              "observer"
+            ],
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "",
+              "active",
+              "muted",
+              "left"
+            ],
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "UpdateProfileInput": {
@@ -29622,6 +30293,14 @@
           {
             "explode": false,
             "in": "query",
+            "name": "group_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
             "name": "kind",
             "schema": {
               "type": "string"
@@ -29631,6 +30310,14 @@
             "explode": false,
             "in": "query",
             "name": "origin",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "visibility",
             "schema": {
               "type": "string"
             }
@@ -29725,7 +30412,7 @@
             "description": "Error"
           }
         },
-        "summary": "Create a unified conversation",
+        "summary": "Create a unified conversation or topic channel",
         "tags": [
           "Conversations"
         ]
@@ -29757,6 +30444,55 @@
           }
         },
         "summary": "Emergency global Kill Switch aborting all active runs in the organization",
+        "tags": [
+          "Conversations"
+        ]
+      }
+    },
+    "/api/v1/conversations/unread-summary": {
+      "get": {
+        "operationId": "get-conversations-unread-summary",
+        "parameters": [
+          {
+            "explode": false,
+            "in": "query",
+            "name": "space_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "space_slug",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnreadSummary"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get unread message and mention counts across accessible conversations",
         "tags": [
           "Conversations"
         ]
@@ -29885,7 +30621,7 @@
             "description": "Error"
           }
         },
-        "summary": "Update conversation title, pinned status, or policy",
+        "summary": "Update conversation title, channel metadata, pinned status, posting policy, status, or policy",
         "tags": [
           "Conversations"
         ]
@@ -29968,6 +30704,88 @@
           }
         },
         "summary": "Compact older conversation history into summary_text while preserving truth sources",
+        "tags": [
+          "Conversations"
+        ]
+      }
+    },
+    "/api/v1/conversations/{id}/join": {
+      "post": {
+        "operationId": "join-conversation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Participant"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Self-join a space-visible channel (hard-rejected 403 for non-members on private channels)",
+        "tags": [
+          "Conversations"
+        ]
+      }
+    },
+    "/api/v1/conversations/{id}/leave": {
+      "post": {
+        "operationId": "leave-conversation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LeaveConversationOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Leave a conversation or channel",
         "tags": [
           "Conversations"
         ]
@@ -30134,6 +30952,211 @@
         ]
       }
     },
+    "/api/v1/conversations/{id}/participants": {
+      "get": {
+        "operationId": "list-conversation-participants",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "include_left",
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListParticipantsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List human and AI employee participants in a conversation",
+        "tags": [
+          "Conversations"
+        ]
+      },
+      "post": {
+        "operationId": "add-conversation-participant",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddParticipantInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Participant"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Invite a user or bind a resident AI employee to a conversation",
+        "tags": [
+          "Conversations"
+        ]
+      }
+    },
+    "/api/v1/conversations/{id}/participants/{participant_id}": {
+      "delete": {
+        "operationId": "remove-conversation-participant",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "participant_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Remove a participant or unbind a resident AI employee from a conversation",
+        "tags": [
+          "Conversations"
+        ]
+      },
+      "patch": {
+        "operationId": "update-conversation-participant",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "participant_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateParticipantHTTPInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Participant"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Update a participant's role, status, or notification_level",
+        "tags": [
+          "Conversations"
+        ]
+      }
+    },
     "/api/v1/conversations/{id}/promote-kb": {
       "post": {
         "operationId": "promote-conversation-to-kb",
@@ -30182,6 +31205,57 @@
         "summary": "Promote one or more conversation messages into the Space knowledge base (document_chunks)",
         "tags": [
           "AgentRooms"
+        ]
+      }
+    },
+    "/api/v1/conversations/{id}/read": {
+      "post": {
+        "operationId": "mark-conversation-read",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MarkConversationReadInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MarkReadResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Idempotently advance the caller's read cursor via monotonic GREATEST(last_read_seq, seq)",
+        "tags": [
+          "Conversations"
         ]
       }
     },
@@ -37654,6 +38728,202 @@
         "summary": "Delete an fdb:// backlink from a space",
         "tags": [
           "Collab"
+        ]
+      }
+    },
+    "/api/v1/spaces/{slug}/channel-groups": {
+      "get": {
+        "operationId": "list-space-channel-groups",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListChannelGroupsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List sidebar channel groups for a space ordered by sort_order ASC",
+        "tags": [
+          "Conversations"
+        ]
+      },
+      "post": {
+        "operationId": "create-space-channel-group",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateChannelGroupInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConversationGroup"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Create a sidebar channel group in a space",
+        "tags": [
+          "Conversations"
+        ]
+      }
+    },
+    "/api/v1/spaces/{slug}/channel-groups/{group_id}": {
+      "delete": {
+        "operationId": "delete-space-channel-group",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "group_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Delete a sidebar channel group (member channels remain ungrouped)",
+        "tags": [
+          "Conversations"
+        ]
+      },
+      "patch": {
+        "operationId": "update-space-channel-group",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "group_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateChannelGroupInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConversationGroup"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Update a sidebar channel group's name, slug, sort_order, or collapsed_default",
+        "tags": [
+          "Conversations"
         ]
       }
     },

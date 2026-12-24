@@ -31,6 +31,10 @@ func init() {
 		switch {
 		case errors.Is(err, coreconv.ErrLocalOnlyViolation):
 			return http.StatusForbidden, "FORBIDDEN"
+		case errors.Is(err, coreconv.ErrForbidden):
+			return http.StatusForbidden, "FORBIDDEN"
+		case errors.Is(err, coreconv.ErrArchived):
+			return http.StatusConflict, "CHANNEL_ARCHIVED"
 		case errors.Is(err, coreconv.ErrHITLTimeout):
 			return http.StatusGatewayTimeout, "APPROVAL_TIMEOUT"
 		case errors.Is(err, coreconv.ErrNotFound):
@@ -77,14 +81,16 @@ type AbortOutput struct {
 }
 
 type ListConversationsInput struct {
-	SpaceID   string `query:"space_id"`
-	SpaceSlug string `query:"space_slug"`
-	ProjectID string `query:"project_id"`
-	Kind      string `query:"kind"`
-	Origin    string `query:"origin"`
-	Status    string `query:"status"`
-	Limit     int    `query:"limit" default:"50"`
-	Offset    int    `query:"offset" default:"0"`
+	SpaceID    string `query:"space_id"`
+	SpaceSlug  string `query:"space_slug"`
+	ProjectID  string `query:"project_id"`
+	GroupID    string `query:"group_id"`
+	Kind       string `query:"kind"`
+	Origin     string `query:"origin"`
+	Visibility string `query:"visibility"`
+	Status     string `query:"status"`
+	Limit      int    `query:"limit" default:"50"`
+	Offset     int    `query:"offset" default:"0"`
 }
 
 type ListConversationsOutput struct {
@@ -95,13 +101,22 @@ type ListConversationsOutput struct {
 
 type CreateConversationInput struct {
 	Body struct {
-		SpaceID    string `json:"space_id,omitempty"`
-		SpaceSlug  string `json:"space_slug,omitempty"`
-		ProjectID  string `json:"project_id,omitempty"`
-		Title      string `json:"title,omitempty"`
-		Kind       string `json:"kind,omitempty" default:"dm"`
-		Mode       string `json:"mode,omitempty" default:"direct"`
-		Visibility string `json:"visibility,omitempty" default:"private"`
+		SpaceID          string   `json:"space_id,omitempty"`
+		SpaceSlug        string   `json:"space_slug,omitempty"`
+		ProjectID        string   `json:"project_id,omitempty"`
+		GroupID          string   `json:"group_id,omitempty"`
+		Slug             string   `json:"slug,omitempty"`
+		Title            string   `json:"title,omitempty"`
+		Topic            string   `json:"topic,omitempty"`
+		DescriptionMD    string   `json:"description_md,omitempty"`
+		Icon             string   `json:"icon,omitempty"`
+		Kind             string   `json:"kind,omitempty" default:"dm"`
+		Mode             string   `json:"mode,omitempty"`
+		Visibility       string   `json:"visibility,omitempty"`
+		PostingPolicy    string   `json:"posting_policy,omitempty" enum:",everyone,moderators_only"`
+		ResidentAgentIDs []string `json:"resident_agent_ids,omitempty"`
+		InitialMemberIDs []string `json:"initial_member_ids,omitempty"`
+		SkipDefaultAgent *bool    `json:"skip_default_agent,omitempty"`
 	}
 }
 
@@ -112,9 +127,15 @@ type ConversationOutput struct {
 type UpdateConversationInput struct {
 	ID   string `path:"id"`
 	Body struct {
-		Title  *string         `json:"title,omitempty"`
-		Pinned *bool           `json:"pinned,omitempty"`
-		Policy json.RawMessage `json:"policy,omitempty"`
+		Title         *string         `json:"title,omitempty"`
+		Pinned        *bool           `json:"pinned,omitempty"`
+		Policy        json.RawMessage `json:"policy,omitempty"`
+		GroupID       *string         `json:"group_id,omitempty"`
+		Topic         *string         `json:"topic,omitempty"`
+		DescriptionMD *string         `json:"description_md,omitempty"`
+		Icon          *string         `json:"icon,omitempty"`
+		PostingPolicy *string         `json:"posting_policy,omitempty" enum:",everyone,moderators_only"`
+		Status        *string         `json:"status,omitempty" enum:",active,paused,archived"`
 	}
 }
 
@@ -174,6 +195,7 @@ type SendConversationMessageInput struct {
 		ReasoningEffort   string   `json:"reasoning_effort,omitempty"`
 		StreamingBehavior string   `json:"streaming_behavior,omitempty"`
 		ExternalMessageID string   `json:"external_message_id,omitempty"`
+		Mentions          []string `json:"mentions,omitempty"`
 	}
 }
 
@@ -263,6 +285,8 @@ func (h *Handler) resolveSpaceModelPolicy(ctx context.Context, spaceID string) s
 }
 
 func (h *Handler) RegisterHuma(api huma.API) {
+	h.registerChannelRoutes(api)
+
 	huma.Register(api, huma.Operation{
 		OperationID: "list-conversations",
 		Method:      http.MethodGet,
@@ -275,22 +299,82 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			out.Body.Items = []coreconv.Conversation{}
 			return out, nil
 		}
+		spaceID := strings.TrimSpace(in.SpaceID)
+		spaceSlug := strings.TrimSpace(in.SpaceSlug)
+		orgID := httpx.CurrentOrgID(ctx)
+		var viewerUserID string
+		var allowedSpaceIDs []string
+		enforcePrivateACL := false
+
+		if h.Auth != nil {
+			p, ok := auth.PrincipalFromContext(ctx)
+			if !ok {
+				return nil, httpx.NewCodedError(http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "authentication required")
+			}
+			orgID = p.Org.ID
+			viewerUserID = p.User.ID
+			enforcePrivateACL = true
+
+			if spaceID != "" {
+				if err := httpx.CheckSpacePermission(ctx, h.Auth, spaceID, auth.PermRead); err != nil {
+					return nil, err
+				}
+			} else if spaceSlug != "" {
+				if h.Store != nil {
+					sp, sErr := h.Store.GetSpaceBySlug(ctx, orgID, spaceSlug)
+					if sErr != nil {
+						if errors.Is(sErr, storage.ErrNotFound) {
+							out := &ListConversationsOutput{}
+							out.Body.Items = []coreconv.Conversation{}
+							return out, nil
+						}
+						return nil, httpx.MapErr(sErr)
+					}
+					if err := httpx.CheckSpacePermission(ctx, h.Auth, sp.ID, auth.PermRead); err != nil {
+						return nil, err
+					}
+					spaceID = sp.ID
+				}
+			} else {
+				spaces, sErr := httpx.ListAccessibleSpaces(ctx, h.Auth, h.Store, auth.PermRead)
+				if sErr != nil {
+					return nil, sErr
+				}
+				if len(spaces) == 0 {
+					out := &ListConversationsOutput{}
+					out.Body.Items = []coreconv.Conversation{}
+					return out, nil
+				}
+				allowedSpaceIDs = make([]string, 0, len(spaces))
+				for _, sp := range spaces {
+					allowedSpaceIDs = append(allowedSpaceIDs, sp.ID)
+				}
+			}
+		} else {
+			viewerUserID = httpx.CurrentUserID(ctx)
+		}
+
 		projectID := strings.TrimSpace(in.ProjectID)
 		if projectID != "" {
-			if err := h.checkProjectAccess(ctx, projectID, strings.TrimSpace(in.SpaceID)); err != nil {
+			if err := h.checkProjectAccess(ctx, projectID, spaceID); err != nil {
 				return nil, err
 			}
 		}
 		filter := coreconv.ListConversationsFilter{
-			OrgID:     httpx.CurrentOrgID(ctx),
-			SpaceID:   strings.TrimSpace(in.SpaceID),
-			SpaceSlug: strings.TrimSpace(in.SpaceSlug),
-			ProjectID: projectID,
-			Kind:      strings.TrimSpace(in.Kind),
-			Origin:    strings.TrimSpace(in.Origin),
-			Status:    strings.TrimSpace(in.Status),
-			Limit:     in.Limit,
-			Offset:    in.Offset,
+			OrgID:             orgID,
+			SpaceID:           spaceID,
+			SpaceSlug:         spaceSlug,
+			AllowedSpaceIDs:   allowedSpaceIDs,
+			ProjectID:         projectID,
+			GroupID:           strings.TrimSpace(in.GroupID),
+			Kind:              strings.TrimSpace(in.Kind),
+			Origin:            strings.TrimSpace(in.Origin),
+			Visibility:        strings.TrimSpace(in.Visibility),
+			Status:            strings.TrimSpace(in.Status),
+			ViewerUserID:      viewerUserID,
+			EnforcePrivateACL: enforcePrivateACL,
+			Limit:             in.Limit,
+			Offset:            in.Offset,
 		}
 		items, err := h.Conversations.ListConversations(ctx, filter)
 		if err != nil {
@@ -328,24 +412,48 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		OperationID:   "create-conversation",
 		Method:        http.MethodPost,
 		Path:          "/api/v1/conversations",
-		Summary:       "Create a unified conversation",
+		Summary:       "Create a unified conversation or topic channel",
 		Tags:          []string{"Conversations"},
 		DefaultStatus: http.StatusCreated,
 	}, func(ctx context.Context, in *CreateConversationInput) (*ConversationOutput, error) {
 		if h.Conversations == nil {
 			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "conversations service requires PostgreSQL backend")
 		}
+		orgID := httpx.CurrentOrgID(ctx)
+		var ownerID, ownerName string
+		if h.Auth != nil {
+			p, ok := auth.PrincipalFromContext(ctx)
+			if !ok {
+				return nil, httpx.NewCodedError(http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "authentication required")
+			}
+			orgID = p.Org.ID
+			ownerID = p.User.ID
+			ownerName = p.User.DisplayName
+		} else if p, ok := auth.PrincipalFromContext(ctx); ok {
+			ownerID = p.User.ID
+			ownerName = p.User.DisplayName
+		}
+
 		spaceID := strings.TrimSpace(in.Body.SpaceID)
 		spaceSlug := strings.TrimSpace(in.Body.SpaceSlug)
 		if spaceID == "" && spaceSlug == "" {
 			spaceSlug = "org-all"
 		}
-		if spaceID == "" && spaceSlug != "" && h.Store != nil {
-			if sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), spaceSlug); err == nil {
+		if spaceID == "" && spaceSlug != "" {
+			if h.Store != nil {
+				sp, err := h.Store.GetSpaceBySlug(ctx, orgID, spaceSlug)
+				if err != nil {
+					return nil, httpx.MapErr(err)
+				}
 				spaceID = sp.ID
+			} else if h.Auth != nil {
+				return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "space not found")
 			}
 		}
-		if spaceID != "" {
+		if h.Auth != nil {
+			if spaceID == "" {
+				return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "space not found")
+			}
 			if err := httpx.CheckSpacePermission(ctx, h.Auth, spaceID, auth.PermWrite); err != nil {
 				return nil, err
 			}
@@ -357,24 +465,77 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			}
 		}
 
-		var ownerID, ownerName string
-		if p, ok := auth.PrincipalFromContext(ctx); ok {
-			ownerID = p.User.ID
-			ownerName = p.User.DisplayName
+		kind := strings.TrimSpace(in.Body.Kind)
+		if kind == "" {
+			kind = coreconv.KindDM
+		}
+		rawMode := strings.TrimSpace(in.Body.Mode)
+		var convMode string
+		if rawMode == "" {
+			if kind == coreconv.KindChannel {
+				convMode = coreconv.ModeMention
+			} else {
+				convMode = coreconv.ModeDirect
+			}
+		} else {
+			convMode = normalizeConversationMode(rawMode)
+		}
+		skipDefaultAgent := kind == coreconv.KindChannel
+		includeDefaultAgent := false
+		if in.Body.SkipDefaultAgent != nil {
+			skipDefaultAgent = *in.Body.SkipDefaultAgent
+			includeDefaultAgent = !*in.Body.SkipDefaultAgent
 		}
 
-		convMode := normalizeConversationMode(in.Body.Mode)
+		var initialParticipants []coreconv.UpsertParticipantInput
+		if len(in.Body.ResidentAgentIDs) > 0 {
+			spacePolicy := h.resolveSpaceModelPolicy(ctx, spaceID)
+			for _, rawAID := range in.Body.ResidentAgentIDs {
+				aid := strings.TrimSpace(rawAID)
+				if aid == "" {
+					continue
+				}
+				partIn, pErr := h.resolveAndValidateAgentParticipant(ctx, orgID, spaceID, spacePolicy, aid, "", "", "", nil)
+				if pErr != nil {
+					return nil, pErr
+				}
+				initialParticipants = append(initialParticipants, partIn)
+			}
+		}
+		if len(in.Body.InitialMemberIDs) > 0 {
+			for _, rawUID := range in.Body.InitialMemberIDs {
+				uid := strings.TrimSpace(rawUID)
+				if uid == "" || uid == ownerID {
+					continue
+				}
+				partIn, pErr := h.resolveAndValidateUserParticipant(ctx, orgID, uid, coreconv.ParticipantRoleMember, "", "")
+				if pErr != nil {
+					return nil, pErr
+				}
+				initialParticipants = append(initialParticipants, partIn)
+			}
+		}
+
 		conv, err := h.Conversations.CreateConversation(ctx, coreconv.CreateConversationInput{
-			OrgID:            httpx.CurrentOrgID(ctx),
-			SpaceID:          spaceID,
-			SpaceSlug:        spaceSlug,
-			ProjectID:        projectID,
-			Title:            strings.TrimSpace(in.Body.Title),
-			Kind:             strings.TrimSpace(in.Body.Kind),
-			Mode:             convMode,
-			Visibility:       strings.TrimSpace(in.Body.Visibility),
-			OwnerID:          ownerID,
-			OwnerDisplayName: ownerName,
+			OrgID:               orgID,
+			SpaceID:             spaceID,
+			SpaceSlug:           spaceSlug,
+			ProjectID:           projectID,
+			GroupID:             strings.TrimSpace(in.Body.GroupID),
+			Slug:                strings.TrimSpace(in.Body.Slug),
+			Title:               strings.TrimSpace(in.Body.Title),
+			Topic:               strings.TrimSpace(in.Body.Topic),
+			DescriptionMD:       in.Body.DescriptionMD,
+			Icon:                strings.TrimSpace(in.Body.Icon),
+			Kind:                kind,
+			Mode:                convMode,
+			Visibility:          strings.TrimSpace(in.Body.Visibility),
+			PostingPolicy:       strings.TrimSpace(in.Body.PostingPolicy),
+			OwnerID:             ownerID,
+			OwnerDisplayName:    ownerName,
+			SkipDefaultAgent:    skipDefaultAgent,
+			IncludeDefaultAgent: includeDefaultAgent,
+			InitialParticipants: initialParticipants,
 		})
 		if err != nil {
 			return nil, httpx.MapErr(err)
@@ -389,57 +550,64 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Summary:     "Get a unified conversation by ID",
 		Tags:        []string{"Conversations"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*ConversationOutput, error) {
-		if h.Conversations == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "conversations service requires PostgreSQL backend")
+		access, err := h.requireConversationAccess(ctx, in.ID, auth.PermRead)
+		if err != nil {
+			return nil, err
 		}
-		conv, err := h.Conversations.GetConversation(ctx, in.ID)
+		enriched, err := h.Conversations.EnrichConversationForViewer(ctx, access.Conv, access.Principal.User.ID)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
-		if err := httpx.CheckSpacePermission(ctx, h.Auth, conv.SpaceID, auth.PermRead); err != nil {
-			return nil, err
-		}
-		if err := h.checkProjectAccess(ctx, conv.ProjectID, conv.SpaceID); err != nil {
-			return nil, err
-		}
-		return &ConversationOutput{Body: conv}, nil
+		return &ConversationOutput{Body: enriched}, nil
 	})
 
 	huma.Register(api, huma.Operation{
 		OperationID: "update-conversation",
 		Method:      http.MethodPatch,
 		Path:        "/api/v1/conversations/{id}",
-		Summary:     "Update conversation title, pinned status, or policy",
+		Summary:     "Update conversation title, channel metadata, pinned status, posting policy, status, or policy",
 		Tags:        []string{"Conversations"},
 	}, func(ctx context.Context, in *UpdateConversationInput) (*ConversationOutput, error) {
-		if h.Conversations == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "conversations service requires PostgreSQL backend")
-		}
-		conv, err := h.Conversations.GetConversation(ctx, in.ID)
+		access, err := h.requireConversationAccess(ctx, in.ID, auth.PermWrite)
 		if err != nil {
-			return nil, httpx.MapErr(err)
-		}
-		if h.Auth != nil && conv.OrgID != "" && conv.OrgID != httpx.CurrentOrgID(ctx) {
-			return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "conversation not found")
-		}
-		if err := httpx.CheckSpacePermission(ctx, h.Auth, conv.SpaceID, auth.PermWrite); err != nil {
 			return nil, err
 		}
-		if in.Body.Title == nil && in.Body.Pinned == nil && len(in.Body.Policy) == 0 {
-			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_INPUT", "at least one of title, pinned, or policy is required")
+		conv := access.Conv
+		if in.Body.Title == nil && in.Body.Pinned == nil && len(in.Body.Policy) == 0 &&
+			in.Body.GroupID == nil && in.Body.Topic == nil && in.Body.DescriptionMD == nil &&
+			in.Body.Icon == nil && in.Body.PostingPolicy == nil && in.Body.Status == nil {
+			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_INPUT", "at least one mutable field is required")
 		}
 		if in.Body.Title != nil && strings.TrimSpace(*in.Body.Title) == "" {
 			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_INPUT", "title cannot be empty")
 		}
+		// Channel governance fields (posting_policy / status archive) require owner, moderator, or space/org admin.
+		if (in.Body.PostingPolicy != nil || in.Body.Status != nil) && !h.isChannelModeratorOrAdmin(ctx, access) {
+			return nil, httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", "only channel owners, moderators, or admins may change posting policy or archive status")
+		}
+		// Archived conversations are strictly read-only until explicitly unarchived via status != "archived".
+		if conv.Status == coreconv.StatusArchived || conv.ArchivedAt != nil {
+			unarchiving := in.Body.Status != nil && strings.TrimSpace(*in.Body.Status) != "" && strings.TrimSpace(*in.Body.Status) != coreconv.StatusArchived
+			if !unarchiving {
+				return nil, httpx.NewCodedError(http.StatusConflict, "CHANNEL_ARCHIVED", "archived conversation is read-only; unarchive it before editing")
+			}
+		}
 		updated, err := h.Conversations.UpdateConversation(ctx, conv.ID, coreconv.UpdateConversationInput{
-			Title:  in.Body.Title,
-			Pinned: in.Body.Pinned,
-			Policy: in.Body.Policy,
+			Title:         in.Body.Title,
+			Pinned:        in.Body.Pinned,
+			Policy:        in.Body.Policy,
+			GroupID:       in.Body.GroupID,
+			Topic:         in.Body.Topic,
+			DescriptionMD: in.Body.DescriptionMD,
+			Icon:          in.Body.Icon,
+			PostingPolicy: in.Body.PostingPolicy,
+			Status:        in.Body.Status,
 		})
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
-		return &ConversationOutput{Body: updated}, nil
+		enriched, _ := h.Conversations.EnrichConversationForViewer(ctx, updated, access.Principal.User.ID)
+		return &ConversationOutput{Body: enriched}, nil
 	})
 
 	huma.Register(api, huma.Operation{
@@ -449,20 +617,14 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Summary:     "Update durable conversation memory_md (re-injected on every turn and after compaction)",
 		Tags:        []string{"Conversations"},
 	}, func(ctx context.Context, in *UpdateConversationMemoryInput) (*UpdateConversationMemoryOutput, error) {
-		if h.Conversations == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "conversations service requires PostgreSQL backend")
-		}
-		conv, err := h.Conversations.GetConversation(ctx, in.ID)
+		access, err := h.requireConversationAccess(ctx, in.ID, auth.PermWrite)
 		if err != nil {
-			return nil, httpx.MapErr(err)
-		}
-		if h.Auth != nil && conv.OrgID != "" && conv.OrgID != httpx.CurrentOrgID(ctx) {
-			return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "conversation not found")
-		}
-		if err := httpx.CheckSpacePermission(ctx, h.Auth, conv.SpaceID, auth.PermWrite); err != nil {
 			return nil, err
 		}
-		updated, err := h.Conversations.UpdateConversationMemory(ctx, conv.ID, in.Body.MemoryMD)
+		if access.Conv.Status == coreconv.StatusArchived || access.Conv.ArchivedAt != nil {
+			return nil, httpx.NewCodedError(http.StatusConflict, "CHANNEL_ARCHIVED", "archived conversation is read-only")
+		}
+		updated, err := h.Conversations.UpdateConversationMemory(ctx, access.Conv.ID, in.Body.MemoryMD)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -480,20 +642,11 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Summary:     "Compact older conversation history into summary_text while preserving truth sources",
 		Tags:        []string{"Conversations"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*CompactConversationOutput, error) {
-		if h.Conversations == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "conversations service requires PostgreSQL backend")
-		}
-		conv, err := h.Conversations.GetConversation(ctx, in.ID)
+		access, err := h.requireConversationAccess(ctx, in.ID, auth.PermWrite)
 		if err != nil {
-			return nil, httpx.MapErr(err)
-		}
-		if h.Auth != nil && conv.OrgID != "" && conv.OrgID != httpx.CurrentOrgID(ctx) {
-			return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "conversation not found")
-		}
-		if err := httpx.CheckSpacePermission(ctx, h.Auth, conv.SpaceID, auth.PermWrite); err != nil {
 			return nil, err
 		}
-		res, err := h.Conversations.CompactConversation(ctx, conv.ID)
+		res, err := h.Conversations.CompactConversation(ctx, access.Conv.ID)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -507,20 +660,11 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Summary:     "List agent execution runs and their resolved context_manifest for a conversation",
 		Tags:        []string{"Conversations"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*ListConversationRunsOutput, error) {
-		if h.Conversations == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "conversations service requires PostgreSQL backend")
-		}
-		conv, err := h.Conversations.GetConversation(ctx, in.ID)
+		access, err := h.requireConversationAccess(ctx, in.ID, auth.PermRead)
 		if err != nil {
-			return nil, httpx.MapErr(err)
-		}
-		if h.Auth != nil && conv.OrgID != "" && conv.OrgID != httpx.CurrentOrgID(ctx) {
-			return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "conversation not found")
-		}
-		if err := httpx.CheckSpacePermission(ctx, h.Auth, conv.SpaceID, auth.PermRead); err != nil {
 			return nil, err
 		}
-		runs, err := h.Conversations.ListRuns(ctx, conv.ID)
+		runs, err := h.Conversations.ListRuns(ctx, access.Conv.ID)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -539,18 +683,13 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Summary:     "Abort active runs and delete a conversation",
 		Tags:        []string{"Conversations"},
 	}, func(ctx context.Context, in *httpx.IDPathInput) (*httpx.DeletedOutput, error) {
-		if h.Conversations == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "conversations service requires PostgreSQL backend")
-		}
-		conv, err := h.Conversations.GetConversation(ctx, in.ID)
+		access, err := h.requireConversationAccess(ctx, in.ID, auth.PermWrite)
 		if err != nil {
-			return nil, httpx.MapErr(err)
-		}
-		if h.Auth != nil && conv.OrgID != "" && conv.OrgID != httpx.CurrentOrgID(ctx) {
-			return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "conversation not found")
-		}
-		if err := httpx.CheckSpacePermission(ctx, h.Auth, conv.SpaceID, auth.PermWrite); err != nil {
 			return nil, err
+		}
+		conv := access.Conv
+		if conv.Kind == coreconv.KindChannel && !h.isChannelModeratorOrAdmin(ctx, access) {
+			return nil, httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", "only channel owners, moderators, or admins may delete a channel")
 		}
 		_ = h.abortConversationWithHA(ctx, conv)
 		if err := h.Conversations.DeleteConversation(ctx, conv.ID); err != nil {
@@ -568,20 +707,11 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Summary:     "List append-only messages in a conversation ordered by seq ASC",
 		Tags:        []string{"Conversations"},
 	}, func(ctx context.Context, in *ListConversationMessagesInput) (*ListConversationMessagesOutput, error) {
-		if h.Conversations == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "conversations service requires PostgreSQL backend")
-		}
-		conv, err := h.Conversations.GetConversation(ctx, in.ID)
+		access, err := h.requireConversationAccess(ctx, in.ID, auth.PermRead)
 		if err != nil {
-			return nil, httpx.MapErr(err)
-		}
-		if err := httpx.CheckSpacePermission(ctx, h.Auth, conv.SpaceID, auth.PermRead); err != nil {
 			return nil, err
 		}
-		if err := h.checkProjectAccess(ctx, conv.ProjectID, conv.SpaceID); err != nil {
-			return nil, err
-		}
-		items, err := h.Conversations.ListMessages(ctx, in.ID, in.AfterSeq, in.Limit)
+		items, err := h.Conversations.ListMessages(ctx, access.Conv.ID, in.AfterSeq, in.Limit)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -601,18 +731,24 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Tags:          []string{"Conversations"},
 		DefaultStatus: http.StatusAccepted,
 	}, func(ctx context.Context, in *SendConversationMessageInput) (*SendConversationMessageOutput, error) {
-		if h.Conversations == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "conversations service requires PostgreSQL backend")
-		}
-		conv, err := h.Conversations.GetConversation(ctx, in.ID)
+		access, err := h.requireConversationAccess(ctx, in.ID, auth.PermWrite)
 		if err != nil {
-			return nil, httpx.MapErr(err)
-		}
-		if err := httpx.CheckSpacePermission(ctx, h.Auth, conv.SpaceID, auth.PermWrite); err != nil {
 			return nil, err
 		}
-		if err := h.checkProjectAccess(ctx, conv.ProjectID, conv.SpaceID); err != nil {
-			return nil, err
+		conv := access.Conv
+		if conv.Status == coreconv.StatusArchived || conv.ArchivedAt != nil {
+			return nil, httpx.NewCodedError(http.StatusConflict, "CHANNEL_ARCHIVED", "archived conversation is read-only")
+		}
+		if access.HasAuth && access.Participant != nil {
+			if access.Participant.Status == coreconv.ParticipantStatusMuted {
+				return nil, httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", "muted participant cannot post messages")
+			}
+			if access.Participant.Role == coreconv.ParticipantRoleObserver {
+				return nil, httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", "observer participant cannot post messages")
+			}
+		}
+		if conv.PostingPolicy == coreconv.PostingPolicyModeratorsOnly && !h.isChannelModeratorOrAdmin(ctx, access) {
+			return nil, httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", "channel posting policy restricts messages to owners, moderators, and space admins")
 		}
 
 		text := strings.TrimSpace(in.Body.Content)
@@ -699,6 +835,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			StreamingMode:     strings.TrimSpace(in.Body.StreamingBehavior),
 			AgentProfileID:    profileID,
 			AgentPolicy:       agentPolicy,
+			Mentions:          in.Body.Mentions,
 			Temperature:       in.Body.Temperature,
 			ReasoningEffort:   strings.TrimSpace(in.Body.ReasoningEffort),
 		}
@@ -708,7 +845,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			actor.Role = p.User.Role
 		}
 
-		res, err := h.Conversations.SendUserMessage(ctx, actor, in.ID, text, in.Body.Mode)
+		res, err := h.Conversations.SendUserMessage(ctx, actor, conv.ID, text, in.Body.Mode)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -722,19 +859,16 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Summary:     "Sync checkpoint or terminal state for an externally executed run (desktop_local)",
 		Tags:        []string{"Conversations"},
 	}, func(ctx context.Context, in *SyncConversationRunInput) (*SyncConversationRunOutput, error) {
-		if h.Conversations == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "conversations service requires PostgreSQL backend")
-		}
-		conv, err := h.Conversations.GetConversation(ctx, in.ID)
+		access, err := h.requireConversationAccessWithPrivateErr(
+			ctx,
+			in.ID,
+			auth.PermWrite,
+			httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", "only the run initiator or org admin may sync this run"),
+		)
 		if err != nil {
-			return nil, httpx.MapErr(err)
-		}
-		if h.Auth != nil && conv.OrgID != "" && conv.OrgID != httpx.CurrentOrgID(ctx) {
-			return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "conversation not found")
-		}
-		if err := httpx.CheckSpacePermission(ctx, h.Auth, conv.SpaceID, auth.PermWrite); err != nil {
 			return nil, err
 		}
+		conv := access.Conv
 
 		existingRun, err := h.Conversations.GetRun(ctx, strings.TrimSpace(in.RunID))
 		if err != nil {
@@ -746,11 +880,8 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if existingRun.ExecutionLocality != coreconv.LocalityDesktopLocal {
 			return nil, httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", "external run sync is only permitted for desktop_local runs")
 		}
-		if h.Auth != nil {
-			p, ok := auth.PrincipalFromContext(ctx)
-			if !ok {
-				return nil, httpx.NewCodedError(http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "authentication required")
-			}
+		if access.HasAuth {
+			p := access.Principal
 			isAdmin := p.User.Role == auth.RoleOwner || p.User.Role == auth.RoleAdmin
 			if !isAdmin && (existingRun.TriggeredByUserID == "" || existingRun.TriggeredByUserID != p.User.ID) {
 				return nil, httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", "only the run initiator or org admin may sync this run")
@@ -804,17 +935,11 @@ func (h *Handler) RegisterHuma(api huma.API) {
 	})
 
 	abortHandler := func(ctx context.Context, in *httpx.IDPathInput) (*AbortOutput, error) {
-		if h.Conversations == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "conversations service requires PostgreSQL backend")
-		}
-		conv, err := h.Conversations.GetConversation(ctx, in.ID)
+		access, err := h.requireConversationAccess(ctx, in.ID, auth.PermWrite)
 		if err != nil {
-			return nil, httpx.MapErr(err)
-		}
-		if err := httpx.CheckSpacePermission(ctx, h.Auth, conv.SpaceID, auth.PermWrite); err != nil {
 			return nil, err
 		}
-		if err := h.abortConversationWithHA(ctx, conv); err != nil {
+		if err := h.abortConversationWithHA(ctx, access.Conv); err != nil {
 			return nil, httpx.MapErr(err)
 		}
 		out := &AbortOutput{}
@@ -1001,30 +1126,13 @@ func (h *Handler) handleConversationEvents(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	convID := chi.URLParam(r, "id")
-	conv, err := h.Conversations.GetConversation(r.Context(), convID)
+	access, err := h.requireConversationAccess(r.Context(), convID, auth.PermRead)
 	if err != nil {
-		if errors.Is(err, coreconv.ErrNotFound) {
-			http.Error(w, "conversation not found", http.StatusNotFound)
-			return
-		}
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		httpx.WriteHumaOrPlainErr(w, err)
 		return
 	}
-	var userID string
-	if p, ok := auth.PrincipalFromContext(r.Context()); ok {
-		userID = p.User.ID
-		if h.Auth != nil {
-			allowed, permErr := h.Auth.CanAccessSpace(r.Context(), p.User, conv.SpaceID, auth.PermRead)
-			if permErr != nil {
-				http.Error(w, permErr.Error(), http.StatusInternalServerError)
-				return
-			}
-			if !allowed {
-				http.Error(w, "forbidden", http.StatusForbidden)
-				return
-			}
-		}
-	}
+	userID := access.Principal.User.ID
+	convID = access.Conv.ID
 	if h.HA != nil {
 		if ownerNode := h.resolveRemoteRunOwnerNode(r.Context(), convID, strings.TrimSpace(r.URL.Query().Get("run_id"))); ownerNode != "" {
 			if ha.DetectProxyLoop(r, h.HA.NodeID()) {
