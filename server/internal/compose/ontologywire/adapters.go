@@ -11,6 +11,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
 	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
+	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
 	extwire "github.com/realchendahuang/fdbase/server/internal/ext/wire"
 	"github.com/realchendahuang/fdbase/server/internal/modules/collab"
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
@@ -403,6 +404,32 @@ func (a *SpaceStoreAdapter) CheckSpacePermission(ctx context.Context, principal 
 		return fmt.Errorf("%w: principal lacks %q permission on space", ontology.ErrForbidden, perm)
 	}
 	return nil
+}
+
+// BindScopeBackends wires optional L3 backing adapters into svc inside Cordis Scope s
+// with automatic LIFO disposal on child scope teardown.
+func BindScopeBackends(
+	s *extruntime.Scope,
+	svc *ontology.Service,
+	capTables extruntime.Token[*tables.Store],
+	capKBVFS extruntime.Token[*kb.VFSService],
+	capCollab extruntime.Token[*collab.Service],
+) {
+	extruntime.Inject(s, capTables, func(c *extruntime.Scope, ts *tables.Store) error {
+		svc.SetNativeTableBackend(&TablesAdapter{Store: ts})
+		c.Defer(func(context.Context) error { svc.SetNativeTableBackend(nil); return nil })
+		return nil
+	})
+	extruntime.Inject(s, capKBVFS, func(c *extruntime.Scope, vfs *kb.VFSService) error {
+		svc.SetVFSAssetBackend(&VFSAdapter{VFS: vfs})
+		c.Defer(func(context.Context) error { svc.SetVFSAssetBackend(nil); return nil })
+		return nil
+	})
+	extruntime.Inject(s, capCollab, func(c *extruntime.Scope, cs *collab.Service) error {
+		svc.SetCollabLinkBackend(&CollabAdapter{Collab: cs})
+		c.Defer(func(context.Context) error { svc.SetCollabLinkBackend(nil); return nil })
+		return nil
+	})
 }
 
 // WireAdapter adapts *extwire.Hub to ontology.WireActionExecutor.
