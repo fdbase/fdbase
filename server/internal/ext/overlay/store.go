@@ -216,6 +216,47 @@ func (s *Store) ListBundles(ctx context.Context) ([]FitoutBundle, error) {
 	return out, nil
 }
 
+// DeleteFitoutBundle removes an installed Fit-Out Bundle by slug.
+// Returns true if a bundle existed and was deleted.
+func (s *Store) DeleteFitoutBundle(ctx context.Context, slug string) (bool, error) {
+	if s == nil || s.pool == nil {
+		return false, fmt.Errorf("%w: overlay store not initialized", ErrInvalidInput)
+	}
+	slug = strings.TrimSpace(slug)
+	if err := ValidateFitoutSlug(slug); err != nil {
+		return false, err
+	}
+	tag, err := s.pool.Exec(ctx, `DELETE FROM fitout_bundles WHERE slug = $1`, slug)
+	if err != nil {
+		return false, fmt.Errorf("overlay: delete fitout_bundles %q: %w", slug, err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+// PurgeOrgTenantOverlays deletes all Layer 3 Tenant Overlays for (orgID, slug) across all spaces
+// and returns the number of deleted rows.
+func (s *Store) PurgeOrgTenantOverlays(ctx context.Context, orgID, slug string) (int64, error) {
+	if s == nil || s.pool == nil {
+		return 0, fmt.Errorf("%w: overlay store not initialized", ErrInvalidInput)
+	}
+	orgID = strings.TrimSpace(orgID)
+	if orgID == "" {
+		return 0, fmt.Errorf("%w: org_id is required", ErrInvalidInput)
+	}
+	slug = strings.TrimSpace(slug)
+	if err := ValidateFitoutSlug(slug); err != nil {
+		return 0, err
+	}
+	tag, err := s.pool.Exec(ctx, `
+		DELETE FROM fitout_tenant_overlays
+		WHERE org_id = $1::uuid AND fitout_slug = $2
+	`, orgID, slug)
+	if err != nil {
+		return 0, fmt.Errorf("overlay: purge fitout_tenant_overlays for %q: %w", slug, err)
+	}
+	return tag.RowsAffected(), nil
+}
+
 // PutTenantOverlay replaces the Layer 3 Tenant Overlay patch document for (orgID, spaceID, fitoutSlug).
 func (s *Store) PutTenantOverlay(ctx context.Context, in TenantOverlayInput) (*TenantOverlay, error) {
 	if s == nil || s.pool == nil {

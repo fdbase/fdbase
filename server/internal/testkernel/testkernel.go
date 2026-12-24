@@ -45,6 +45,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
 	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
 	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
+	"github.com/realchendahuang/fdbase/server/internal/ext/fitout"
 	"github.com/realchendahuang/fdbase/server/internal/ext/overlay"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
@@ -174,6 +175,7 @@ type TestKernel struct {
 	ComputeNodeHub   *bridge.ComputeNodeWSHub
 	WireHub          *extwire.Hub
 	OverlayStore     *overlay.Store
+	FitoutLifecycle  *fitout.LifecycleStore
 	Container        *extruntime.Container
 	ExtRegistry      *registry.Registry
 	KernelFacade     extruntime.KernelFacade
@@ -393,6 +395,7 @@ func NewTestKernel(t testing.TB, opts ...Option) *TestKernel {
 	wireHub := extwire.NewHub(extwire.HubOptions{})
 	t.Cleanup(func() { _ = wireHub.Close() })
 	overlayStore := overlay.NewStore(pool)
+	fitoutLifecycle := fitout.NewLifecycleStore(pool, overlayStore)
 
 	computeSvc := compute.NewService(compute.Config{
 		Pool:     pool,
@@ -452,6 +455,7 @@ func NewTestKernel(t testing.TB, opts ...Option) *TestKernel {
 			Container:       container,
 			WireHub:         wireHub,
 			OverlayStore:    overlayStore,
+			FitoutLifecycle: fitoutLifecycle,
 			Profile:         config.ProfileMinimal,
 			HasPGVector:     false,
 			RefineryEnabled: false,
@@ -513,8 +517,9 @@ func NewTestKernel(t testing.TB, opts ...Option) *TestKernel {
 		Metrics:        metrics,
 		Compute:        computeSvc,
 		ComputeNodeHub: computeNodeHub,
-		WireHub:        wireHub,
-		OverlayStore:   overlayStore,
+		WireHub:         wireHub,
+		OverlayStore:    overlayStore,
+		FitoutLifecycle: fitoutLifecycle,
 		Container:      container,
 		ExtRegistry:    extRegistry,
 		KernelFacade:   facade,
@@ -850,6 +855,7 @@ var allowedLayer1CoreTables = map[string]bool{
 	"fdbase_jobs":              true,
 	"fitout_bundles":           true,
 	"fitout_tenant_overlays":   true,
+	"fitout_releases":          true,
 }
 
 func isAllowedLayer1Table(name string) bool {

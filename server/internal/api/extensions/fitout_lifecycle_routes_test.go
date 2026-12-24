@@ -1,0 +1,246 @@
+package extensions_test
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/realchendahuang/fdbase/server/internal/ext/fitout"
+	"github.com/realchendahuang/fdbase/server/internal/ext/overlay"
+	"github.com/realchendahuang/fdbase/server/internal/testkernel"
+)
+
+func packSignedArchiveB64(t *testing.T, kp *fitout.KeyPair, spec fitout.Spec) string {
+	t.Helper()
+	dir := t.TempDir()
+	rawSpec, err := json.MarshalIndent(spec, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal spec: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, fitout.SpecFileName), rawSpec, 0o644); err != nil {
+		t.Fatalf("write fitout.json: %v", err)
+	}
+	var buf bytes.Buffer
+	opts := fitout.PackOptions{}
+	if kp != nil {
+		opts.PrivateKey = kp.PrivateKey
+	}
+	if _, err := fitout.PackDir(dir, &buf, opts); err != nil {
+		t.Fatalf("PackDir: %v", err)
+	}
+	return base64.StdEncoding.EncodeToString(buf.Bytes())
+}
+
+func TestFitoutLifecycleHTTPAPI_FullLifecycleAndRBAC(t *testing.T) {
+	tk := testkernel.NewTestKernel(t)
+	member := tk.CreateUser(t, "l4member", "l4member@testkernel.local", "MemberPass!2026", "member")
+
+	kp, err := fitout.GenerateKeyPair()
+	if err != nil {
+		t.Fatalf("GenerateKeyPair: %v", err)
+	}
+	untrustedKP, err := fitout.GenerateKeyPair()
+	if err != nil {
+		t.Fatalf("GenerateKeyPair untrusted: %v", err)
+	}
+
+	const slug = "acme-http-fitout"
+	v1ArchiveB64 := packSignedArchiveB64(t, kp, fitout.Spec{
+		SchemaVersion:    fitout.SpecSchemaVersion,
+		Slug:             slug,
+		Version:          "1.0.0",
+		Name:             fitout.LocalizedText{EN: "Acme HTTP Fit-Out"},
+		StorageIsolation: fitout.StorageIsolationAppSchema,
+		Defaults: map[string]any{
+			"prompt": "v1.0.0 prompt",
+			"theme":  map[string]any{"accent": "#003399"},
+		},
+		Assets: fitout.FitoutAssets{Spaces: []string{"ops-hq"}, Workflows: []string{"intake"}},
+	})
+	v11ArchiveB64 := packSignedArchiveB64(t, kp, fitout.Spec{
+		SchemaVersion:    fitout.SpecSchemaVersion,
+		Slug:             slug,
+		Version:          "1.1.0",
+		Name:             fitout.LocalizedText{EN: "Acme HTTP Fit-Out v1.1"},
+		StorageIsolation: fitout.StorageIsolationAppSchema,
+		Defaults: map[string]any{
+			"prompt":  "v1.0.0 prompt",
+			"theme":   map[string]any{"accent": "#0077cc"},
+			"new_v11": true,
+		},
+		Assets: fitout.FitoutAssets{Spaces: []string{"ops-hq"}, Workflows: []string{"intake", "escalate"}},
+	})
+
+	// 1. Non-admin member gets 403 on import, plan, rollback, delete.
+	resp, _ := tk.AuthRequest(t, member, http.MethodPost, "/api/v1/extensions/fitouts/import", map[string]any{
+		"archive_b64": v1ArchiveB64,
+	})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("member import expected 403, got %d", resp.StatusCode)
+	}
+	resp, _ = tk.AuthRequest(t, member, http.MethodPost, "/api/v1/extensions/fitouts/"+slug+"/plan", map[string]any{
+		"version": "1.0.0",
+	})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("member plan expected 403, got %d", resp.StatusCode)
+	}
+	resp, _ = tk.AuthRequest(t, member, http.MethodPost, "/api/v1/extensions/fitouts/"+slug+"/rollback", map[string]any{})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("member rollback expected 403, got %d", resp.StatusCode)
+	}
+	resp, _ = tk.AuthRequest(t, member, http.MethodDelete, "/api/v1/extensions/fitouts/"+slug, nil)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("member delete expected 403, got %d", resp.StatusCode)
+	}
+
+	// 2. Invalid .fdbpkg archive -> 400; untrusted pubkey -> 400; rollback on missing release -> 404.
+	resp, _ = tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/extensions/fitouts/import", map[string]any{
+		"archive_b64": base64.StdEncoding.EncodeToString([]byte("not-a-gzip-archive")),
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid archive expected 400, got %d", resp.StatusCode)
+	}
+	resp, _ = tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/extensions/fitouts/import", map[string]any{
+		"archive_b64":       v1ArchiveB64,
+		"pubkey_b64":        untrustedKP.PublicKeyB64,
+		"require_signature": true,
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("untrusted signature expected 400, got %d", resp.StatusCode)
+	}
+	resp, _ = tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/extensions/fitouts/missing-slug/rollback", map[string]any{})
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("rollback missing release expected 404, got %d", resp.StatusCode)
+	}
+
+	// 3. Dry-Run import v1.0.0 with signature verification (zero DB mutation).
+	resp, raw := tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/extensions/fitouts/import", map[string]any{
+		"archive_b64":       v1ArchiveB64,
+		"pubkey_b64":        kp.PublicKeyB64,
+		"require_signature": true,
+		"dry_run":           true,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("dry-run import expected 200, got %d: %s", resp.StatusCode, raw)
+	}
+	var dryOut struct {
+		DryRun            bool                  `json:"dry_run"`
+		SignatureVerified bool                  `json:"signature_verified"`
+		Plan              fitout.TransitionPlan `json:"plan"`
+		Release           *fitout.Release       `json:"release"`
+	}
+	if err := json.Unmarshal(raw, &dryOut); err != nil {
+		t.Fatalf("decode dry-run output: %v", err)
+	}
+	if !dryOut.DryRun || !dryOut.SignatureVerified || dryOut.Plan.Action != fitout.ActionInstall || dryOut.Release != nil {
+		t.Fatalf("unexpected dry-run output: %+v", dryOut)
+	}
+
+	// 4. Real signed import v1.0.0.
+	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/extensions/fitouts/import", map[string]any{
+		"archive_b64":       v1ArchiveB64,
+		"pubkey_b64":        kp.PublicKeyB64,
+		"require_signature": true,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("import v1.0.0 expected 200, got %d: %s", resp.StatusCode, raw)
+	}
+
+	// 5. Apply Layer 5 Tenant Overlay.
+	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodPatch, "/api/v1/extensions/fitouts/"+slug+"/overlay", map[string]any{
+		"patch": map[string]any{
+			"prompt": "Org Custom Prompt",
+			"theme":  map[string]any{"accent": "#ff4400"},
+		},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH overlay expected 200, got %d: %s", resp.StatusCode, raw)
+	}
+
+	// 6. Plan v1.1.0 via POST /{slug}/plan -> detects preserved & conflicting tenant override!
+	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/extensions/fitouts/"+slug+"/plan", map[string]any{
+		"version": "1.1.0",
+		"defaults": map[string]any{
+			"prompt":  "v1.0.0 prompt",
+			"theme":   map[string]any{"accent": "#0077cc"},
+			"new_v11": true,
+		},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST plan expected 200, got %d: %s", resp.StatusCode, raw)
+	}
+	var planOut fitout.TransitionPlan
+	if err := json.Unmarshal(raw, &planOut); err != nil {
+		t.Fatalf("decode plan output: %v", err)
+	}
+	if planOut.Action != fitout.ActionUpgrade || len(planOut.ConflictingTenantOverrides) != 1 || planOut.ConflictingTenantOverrides[0] != "theme.accent" {
+		t.Fatalf("unexpected plan output: %+v", planOut)
+	}
+
+	// 7. Upgrade to v1.1.0 via signed import.
+	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/extensions/fitouts/import", map[string]any{
+		"archive_b64":       v11ArchiveB64,
+		"pubkey_b64":        kp.PublicKeyB64,
+		"require_signature": true,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("import v1.1.0 expected 200, got %d: %s", resp.StatusCode, raw)
+	}
+
+	// 8. Member can read release history (rev 2, rev 1).
+	resp, raw = tk.AuthRequest(t, member, http.MethodGet, "/api/v1/extensions/fitouts/"+slug+"/releases", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET releases expected 200, got %d: %s", resp.StatusCode, raw)
+	}
+	var relsOut struct {
+		Items []fitout.Release `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &relsOut); err != nil {
+		t.Fatalf("decode releases: %v", err)
+	}
+	if len(relsOut.Items) != 2 || relsOut.Items[0].Revision != 2 || !relsOut.Items[0].SignatureVerified {
+		t.Fatalf("unexpected releases list: %+v", relsOut.Items)
+	}
+
+	// 9. 1-click auto-rollback -> restores v1.0.0 AND keeps Layer 5 Tenant Overlay intact!
+	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/extensions/fitouts/"+slug+"/rollback", map[string]any{})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST rollback expected 200, got %d: %s", resp.StatusCode, raw)
+	}
+	var rbOut fitout.RollbackResult
+	if err := json.Unmarshal(raw, &rbOut); err != nil {
+		t.Fatalf("decode rollback: %v", err)
+	}
+	if rbOut.TargetRevision != 1 || rbOut.Bundle.Version != "1.0.0" || rbOut.Release.Revision != 3 {
+		t.Fatalf("unexpected rollback output: %+v", rbOut)
+	}
+
+	resp, raw = tk.AuthRequest(t, member, http.MethodGet, "/api/v1/extensions/fitouts/"+slug+"/effective", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET effective after rollback expected 200, got %d: %s", resp.StatusCode, raw)
+	}
+	var eff overlay.EffectiveConfig
+	if err := json.Unmarshal(raw, &eff); err != nil {
+		t.Fatalf("decode effective: %v", err)
+	}
+	if eff.Version != "1.0.0" || !eff.OverlayActive || eff.Effective["prompt"] != "Org Custom Prompt" {
+		t.Fatalf("tenant overlay not preserved after HTTP rollback: %+v", eff)
+	}
+
+	// 10. Clean uninstall with ?purge_overlays=true.
+	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodDelete, "/api/v1/extensions/fitouts/"+slug+"?purge_overlays=true", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE fitout expected 200, got %d: %s", resp.StatusCode, raw)
+	}
+	var uninstOut fitout.UninstallResult
+	if err := json.Unmarshal(raw, &uninstOut); err != nil {
+		t.Fatalf("decode uninstall: %v", err)
+	}
+	if !uninstOut.Removed || uninstOut.OverlaysPurged != 1 {
+		t.Fatalf("unexpected uninstall output: %+v", uninstOut)
+	}
+}
