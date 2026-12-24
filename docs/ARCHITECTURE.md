@@ -1,7 +1,7 @@
 # FDBase 顶层系统架构总纲（三层自由度定界与积木化基座宪法）
 
 > **文档定位**：本文件是 `fdbase` 的**全局架构第一入口（Top-Level Architectural Master Blueprint）**，用一页篇幅讲清整个系统的物种定位、自由与稳固的精确边界、全栈所有组件的归位抽屉、物理代码依赖法则，以及自底向上逐层封版的 TDD 工程方法论。
-> **配套阅读**：历史拍板总账见 [DECISIONS.md](DECISIONS.md)（特别是 `#1`、`#8`、`#10`、`#11` 及 [ADR-0002](adr/ADR-0002-three-tier-freedom-and-tdd-sealing.md)）；插件协议与知识库减法下钻细节见 [PLUGIN_ARCHITECTURE.md](PLUGIN_ARCHITECTURE.md)；前端交互准则见 [FRONTEND_DESIGN_PRINCIPLES.md](FRONTEND_DESIGN_PRINCIPLES.md)；实时施工任务单运行 `make board` 查看 GitHub Issues。
+> **配套阅读**：历史拍板总账见 [DECISIONS.md](DECISIONS.md)（特别是 `#1`、`#8`、`#10`、`#11`、`#14`、`#15` 及 [ADR-0002](adr/ADR-0002-three-tier-freedom-and-tdd-sealing.md)、[ADR-0003](adr/ADR-0003-layer4-turnkey-fitout-standard.md)）；Layer 4 行业中立精装房工程体系标准见 [FITOUT_STANDARD.md](FITOUT_STANDARD.md)；插件协议与知识库减法下钻细节见 [PLUGIN_ARCHITECTURE.md](PLUGIN_ARCHITECTURE.md)；前端交互准则见 [FRONTEND_DESIGN_PRINCIPLES.md](FRONTEND_DESIGN_PRINCIPLES.md)；实时施工任务单运行 `make board` 查看 GitHub Issues。
 
 ---
 
@@ -156,3 +156,10 @@ FDBase 是面向 **FDE（Forward Deployed Engineering，前线交付工程）与
 3. ✅ **文件与精炼彻底分家（#7，已交付）**：`modules/kb` 已拆分为纯粹的 `ext-vfs`（基础文件空间）与独立的 `internal/modules/refinery`（可选 `ext-refinery` 插件，零 `pgvector` 硬依赖）。
 4. ✅ **清零积木间跨表粘连（#8A，已交付）**：`agentrooms` 经 `db.ConversationRoomBridge` 协议解耦、`meetings` 跨模块物理外键已软化为 `fdb://` URI 逻辑引用、`projects` 聚合收敛至标准契约；`sql_ownership_lint_test.go` 保持零跨模块 SQL / 零跨积木 FK 豁免。
 5. ✅ **启动壳瘦身、前端细粒度切片与三层 Fit-Out 叠合（#8B / #9，已交付）**：`server/cmd/fdbased` 已瘦身为 **362 LOC 声明式 CLI 薄壳**（组合根迁至 `internal/bootstrap`，无 `pgx` 编排迁至 `internal/compose/*`，由 `TestFdbasedDeclarativeShellLOCBudget` 递归 `< 2,500 LOC` 棘轮与 `arch_boundary_test.go` 禁止逆向 `import internal/bootstrap` 守卫）；前端落地 `ShellProvider` 细粒度切片 Hooks 与视图拆分；`internal/ext/overlay` 实现 RFC 7396 `Base ← Fit-Out Bundle ← Tenant Overlay` 三层叠合，`app_<slug>` 独立 PG Schema/Role 隔离与外部精装样板插件 `plugins/ext-fitout-acme` 通过 Gold 级验房认证。
+
+### 演进至 Layer 4：行业中立精装房工程体系（Turnkey Fit-Out Platform）
+
+在 L1（锁死稳固层）、L2（锁死协议层）、L3（自由积木层）全部封版之上，FDBase 向上延伸出 **Layer 4 精装房工程体系** 与 **Layer 5 客户软装层**（完整五层模型与规范见 [FITOUT_STANDARD.md](FITOUT_STANDARD.md) 与 [ADR-0003](adr/ADR-0003-layer4-turnkey-fitout-standard.md)）：
+- **确定性 `.fdbpkg` 签名交付**：将多块 L3 积木、声明式业务资产（Spaces/Tables/Views/Workflows/Prompts/Brand）、`SKILL.md`、Tone IR、版本化 Overlay 及可选 Tier C Sidecar（隔离于 `app_<slug>` Schema）封装为经 Ed25519 签名、受 7 条归档安全红线保护的标准交付包。
+- **全生命周期控制面与 L5 软装保护**：覆盖 `init → conformance Gold → pack → verify` 与 `import → plan (Dry-Run Diff) → install → upgrade → rollback → uninstall` 完整状态机，强制任何精装升级与一键回滚**永不覆盖 L5 客户软装（Tenant Overlay）**且**绝不 `DROP TABLE`**。
+- **外部独立仓零 Fork 交付**：平台本身（`v0.6.0`）保持 100% 行业中立，所有垂直行业精装包（包括封版后的首个外贸行业精装样板间）均在独立 Git 仓库针对官方不可变 `fdbased` 二进制黑盒交付。
