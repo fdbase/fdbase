@@ -197,24 +197,29 @@ func (sl BuiltinSlice) toPlugin(ctx context.Context, st *BuiltinBootstrapState) 
 	}
 }
 
-// BootEnabled registers every slice in the Cordis Container and activates ONLY those whose
-// slug is enabled in enabledModules, preserving deterministic registration order.
+// BootEnabled registers every slice in the Cordis Container and boots ONLY those whose
+// slug is enabled in enabledModules via Kahn DAG topological activation (Container.Boot).
 func (r *ModuleRegistrar) BootEnabled(ctx context.Context, st *BuiltinBootstrapState, enabledModules map[string]bool) error {
 	if r == nil || st == nil || st.Container == nil {
 		return nil
 	}
+	enabledSlugs := make([]string, 0, len(r.slices))
 	for _, sl := range r.slices {
 		if err := st.Container.Register(sl.toPlugin(ctx, st)); err != nil {
 			return err
 		}
+		if enabledModules[sl.Slug] {
+			enabledSlugs = append(enabledSlugs, sl.Slug)
+		}
 	}
-	for _, sl := range r.slices {
-		if !enabledModules[sl.Slug] {
-			continue
-		}
-		if err := st.Container.ActivatePlugin(ctx, sl.Slug); err != nil {
-			return fmt.Errorf("activate builtin plugin %q: %w", sl.Slug, err)
-		}
+	if len(enabledSlugs) == 0 {
+		return nil
+	}
+	if err := st.Container.Boot(ctx, extsdk.PatchConfig{
+		Profile: extsdk.ProfileMinimal,
+		Enable:  enabledSlugs,
+	}); err != nil {
+		return fmt.Errorf("boot enabled builtin plugins: %w", err)
 	}
 	return nil
 }

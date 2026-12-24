@@ -163,6 +163,16 @@ func (jr *JobRegistry) Dispatch(ctx context.Context, msg extsdk.JobMessage) erro
 	return entry.handler(ctx, msg)
 }
 
+// HasBackend reports whether this JobRegistry is connected to a persistent JobBackend.
+func (jr *JobRegistry) HasBackend() bool {
+	if jr == nil {
+		return false
+	}
+	jr.mu.RLock()
+	defer jr.mu.RUnlock()
+	return jr.backend != nil
+}
+
 // ListQueues returns all active namespaced job queues sorted deterministically.
 func (jr *JobRegistry) ListQueues() []string {
 	jr.mu.RLock()
