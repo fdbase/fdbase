@@ -33,6 +33,7 @@ import {
 import { formatHumanError } from "@/lib/human-error";
 import { isAbortError } from "@/lib/http";
 import { useI18n } from "@/lib/i18n";
+import { isImeComposing } from "@/lib/tone-runtime";
 
 export interface SpacesConnectorsTabProps {
   spaceSlug: string;
@@ -477,7 +478,8 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
                     </ToneButton>
                     <ToneButton
                       variant="ghost"
-                      size="xs"
+                      size="icon-sm"
+                      className="tone-touch-target"
                       onClick={() => setPendingDelete(item)}
                       aria-label={isZh ? "删除连接器" : "Delete connector"}
                     >
@@ -496,7 +498,7 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
                     {aclModeLabel(item.acl_mirror_mode, isZh)}
                   </span>
                   {item.last_synced_at && (
-                    <span>
+                    <span className="tone-tabular">
                       {isZh ? "最近同步：" : "Last synced: "}
                       {new Date(item.last_synced_at).toLocaleString()}
                     </span>
@@ -569,6 +571,13 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
             <ToneInput
               value={bindingName}
               onChange={(e) => setBindingName(e.target.value)}
+              onKeyDown={(e) => {
+                if (isImeComposing(e)) return;
+                if (e.key === "Enter" && !creating) {
+                  e.preventDefault();
+                  void handleCreate();
+                }
+              }}
               placeholder={isZh ? "例如：研发中心飞书知识库" : "e.g. Engineering Wiki"}
             />
           </div>
@@ -578,6 +587,13 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
             <ToneInput
               value={rootRef}
               onChange={(e) => setRootRef(e.target.value)}
+              onKeyDown={(e) => {
+                if (isImeComposing(e)) return;
+                if (e.key === "Enter" && !creating) {
+                  e.preventDefault();
+                  void handleCreate();
+                }
+              }}
               placeholder={
                 activePreset
                   ? isZh
@@ -603,6 +619,13 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
               autoComplete="new-password"
               value={secretValue}
               onChange={(e) => setSecretValue(e.target.value)}
+              onKeyDown={(e) => {
+                if (isImeComposing(e)) return;
+                if (e.key === "Enter" && !creating) {
+                  e.preventDefault();
+                  void handleCreate();
+                }
+              }}
               placeholder={isZh ? "输入密钥（加密存储）" : "Enter secret token (encrypted at rest)"}
             />
           </div>
@@ -616,7 +639,7 @@ export function SpacesConnectorsTab({ spaceSlug, onCountChange }: SpacesConnecto
               </span>
             }
           >
-            <div className="mt-2 space-y-3 rounded-md border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-3">
+            <div className="mt-2 space-y-3 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-3">
               {(pluginSlug === "ext-conn-feishu-docs" || pluginSlug === "ext-conn-confluence") && (
                 <div className="space-y-1.5">
                   <ToneLabel>

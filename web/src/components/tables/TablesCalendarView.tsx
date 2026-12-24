@@ -318,7 +318,7 @@ export function TablesCalendarView({
           style={{ backgroundColor: entry.tone.dot }}
         />
         {entry.startTimeLabel && (
-          <span className="tone-tabular shrink-0 opacity-80">{entry.startTimeLabel}</span>
+          <span className="tone-tabular shrink-0 font-normal">{entry.startTimeLabel}</span>
         )}
         <span className="truncate font-medium">{entry.title}</span>
         {entry.anomalyLevel !== "none" && (
@@ -781,7 +781,7 @@ export function TablesCalendarView({
                                         className="tone-focus flex w-full items-center justify-between gap-2 rounded-[var(--tone-radius-sm)] border px-2 py-1.5 text-left text-[length:var(--tone-text-xs)] transition-opacity duration-[var(--tone-dur-micro)] hover:opacity-90"
                                       >
                                         {renderEntryTitle(entry)}
-                                        <span className="tone-tabular shrink-0 opacity-75">
+                                        <span className="tone-tabular shrink-0 font-normal">
                                           #{entry.record.auto_number}
                                         </span>
                                       </button>
@@ -893,7 +893,7 @@ export function TablesCalendarView({
                   >
                     <div className="mb-2 flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
-                        <h3 className="text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink)]">
+                        <h3 className="tone-tabular text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink)]">
                           {formatDayAgendaHeading(group.dateKey, locale)}
                         </h3>
                         {isTodayGroup && (
@@ -938,7 +938,7 @@ export function TablesCalendarView({
                           <div className="min-w-0 flex-1 space-y-0.5">
                             {renderEntryTitle(entry)}
                             {entry.isMultiDay && (
-                              <div className="tone-tabular pl-3 text-[length:var(--tone-text-xs)] opacity-80">
+                              <div className="tone-tabular pl-3 text-[length:var(--tone-text-xs)] font-normal">
                                 {t("tables.calendar.rangeSpan", {
                                   start: entry.startKey,
                                   end: entry.endKey,
@@ -953,7 +953,7 @@ export function TablesCalendarView({
                                 {entry.colorLabel}
                               </ToneBadge>
                             )}
-                            <span className="tone-tabular opacity-75">
+                            <span className="tone-tabular font-normal">
                               #{entry.record.auto_number}
                             </span>
                           </div>

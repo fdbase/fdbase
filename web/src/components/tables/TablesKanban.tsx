@@ -742,7 +742,12 @@ export function TablesKanban({
                                 e.preventDefault();
                                 void moveCardToLane(rec, nextLane, true);
                               }
-                            } else if (e.key === "Enter" && isCardSelf) {
+                            } else if (
+                              e.key === "Enter" &&
+                              isCardSelf &&
+                              !e.nativeEvent.isComposing &&
+                              e.keyCode !== 229
+                            ) {
                               e.preventDefault();
                               onOpenRecordDetail(rec);
                             }

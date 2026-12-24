@@ -9,6 +9,7 @@ import { ToneInputGroup, ToneInputGroupAddon } from "@/components/ui/input-group
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
+import { isImeComposing } from "@/lib/tone-runtime";
 
 import type { StatusFilter } from "./project-utils";
 
@@ -90,6 +91,13 @@ export function ProjectsTopBar({
                 size="sm"
                 value={projectSearch}
                 onChange={(e) => onChangeSearch(e.target.value)}
+                onKeyDown={(e) => {
+                  if (isImeComposing(e)) return;
+                  if (e.key === "Escape" && projectSearch) {
+                    e.preventDefault();
+                    onChangeSearch("");
+                  }
+                }}
                 placeholder={td("projects.ext.searchPlaceholder")}
                 aria-label={td("projects.ext.searchPlaceholder")}
               />
@@ -100,7 +108,7 @@ export function ProjectsTopBar({
                     size="icon-sm"
                     onClick={() => onChangeSearch("")}
                     aria-label={t("common.close")}
-                    className="h-6 w-6"
+                    className="tone-touch-target h-6 w-6"
                   >
                     <X className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
                   </ToneButton>

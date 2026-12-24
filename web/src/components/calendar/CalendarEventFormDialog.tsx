@@ -30,6 +30,7 @@ import {
 import { formatHumanError, type PresentedHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { formatFdbUriLabel } from "@/lib/navigation";
+import { isImeComposing } from "@/lib/tone-runtime";
 import type {
   Calendar,
   CalendarAttendee,
@@ -383,6 +384,11 @@ export function CalendarEventFormDialog({
     >
       <form
         className="space-y-4"
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && isImeComposing(e)) {
+            e.preventDefault();
+          }
+        }}
         onSubmit={(e) => {
           e.preventDefault();
           void handleSubmit();
@@ -460,6 +466,7 @@ export function CalendarEventFormDialog({
                   setStartDate(next);
                   if (!endDate || endDate < next) setEndDate(next);
                 }}
+                className="tone-tabular"
                 required
               />
               {!isAllDay && (
@@ -468,7 +475,7 @@ export function CalendarEventFormDialog({
                   aria-label={t("calendar.field.startTime")}
                   value={startTime}
                   onChange={(e) => setStartTime(e.target.value)}
-                  className="w-[120px]"
+                  className="tone-tabular w-[120px]"
                   required
                 />
               )}
@@ -479,6 +486,7 @@ export function CalendarEventFormDialog({
                 aria-label={t("calendar.field.endDate")}
                 value={endDate}
                 onChange={(e) => setEndDate(e.target.value)}
+                className="tone-tabular"
                 required
               />
               {!isAllDay && (
@@ -487,7 +495,7 @@ export function CalendarEventFormDialog({
                   aria-label={t("calendar.field.endTime")}
                   value={endTime}
                   onChange={(e) => setEndTime(e.target.value)}
-                  className="w-[120px]"
+                  className="tone-tabular w-[120px]"
                   required
                 />
               )}
@@ -619,7 +627,7 @@ export function CalendarEventFormDialog({
                   {freeBusyResult.merged_busy.length === 0 ? (
                     <ToneBadge tone="success">{t("calendar.l2.freeBusyClear")}</ToneBadge>
                   ) : (
-                    <ToneBadge tone="warning">
+                    <ToneBadge tone="warning" className="tone-tabular">
                       {t("calendar.l2.freeBusyBusy", { count: freeBusyResult.merged_busy.length })}
                     </ToneBadge>
                   )}
@@ -673,6 +681,7 @@ export function CalendarEventFormDialog({
                     value={newUriDraft}
                     onChange={(e) => setNewUriDraft(e.target.value)}
                     onKeyDown={(e) => {
+                      if (isImeComposing(e)) return;
                       if (e.key === "Enter") {
                         e.preventDefault();
                         handleAddLinkedUri();
@@ -706,7 +715,7 @@ export function CalendarEventFormDialog({
                       type="button"
                       onClick={() => setLinkedUris((prev) => prev.filter((u) => u !== uri))}
                       aria-label={t("common.delete")}
-                      className="text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
+                      className="tone-focus tone-touch-target rounded-[var(--tone-radius-sm)] text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
                     >
                       <X size={12} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
                     </button>

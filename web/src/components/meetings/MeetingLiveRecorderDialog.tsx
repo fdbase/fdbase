@@ -945,7 +945,7 @@ export function MeetingLiveRecorderDialog({
         {spooledRecordings.length > 0 && (
           <ToneCard variant="subtle" radius="md" className="space-y-2 p-3">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink)]">
+              <span className="tone-tabular text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink)]">
                 {isZh
                   ? `待上传的本地暂存录音（${spooledRecordings.length}）`
                   : `Pending Local Recordings (${spooledRecordings.length})`}

@@ -161,7 +161,7 @@ export function DashboardBriefCard({
                   <ToneButton
                     variant="ghost"
                     size="xs"
-                    className="min-h-[36px] shrink-0 self-end sm:min-h-0 sm:self-auto"
+                    className="min-h-[44px] shrink-0 self-end sm:min-h-0 sm:self-auto"
                     onClick={() => onNavigateAction(alert.action_to!)}
                   >
                     {isZh ? "处理" : "Open"}

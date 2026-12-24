@@ -125,7 +125,7 @@ export function CalendarRail({
                   <button
                     type="button"
                     onClick={() => onToggleCalendar(cal.id)}
-                    className="min-w-0 flex-1 truncate text-left text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]"
+                    className="tone-focus min-w-0 flex-1 truncate rounded-[var(--tone-radius-sm)] text-left text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]"
                     title={cal.name}
                   >
                     {cal.name}
@@ -136,7 +136,7 @@ export function CalendarRail({
                     </ToneBadge>
                   )}
                 </div>
-                <div className="flex shrink-0 items-center gap-0.5 opacity-80 group-hover:opacity-100">
+                <div className="flex shrink-0 items-center gap-0.5 text-[var(--tone-ink-muted)] group-hover:text-[var(--tone-ink)]">
                   <ToneButton
                     variant="ghost"
                     size="icon-xs"

@@ -383,7 +383,7 @@ export function CalendarEventDetailDrawer({
                           key={uri}
                           type="button"
                           onClick={() => onNavigateUri?.(uri)}
-                          className="inline-flex items-center gap-1 rounded-[var(--tone-radius-pill)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-2.5 py-0.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink)] hover:bg-[var(--tone-bg-hover)]"
+                          className="tone-focus inline-flex items-center gap-1 rounded-[var(--tone-radius-pill)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-2.5 py-0.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink)] hover:bg-[var(--tone-bg-hover)]"
                         >
                           <Link2 size={12} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
                           <span className="max-w-[220px] truncate">{formatFdbUriLabel(uri)}</span>

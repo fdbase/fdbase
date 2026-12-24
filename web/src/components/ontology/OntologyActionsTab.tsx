@@ -352,6 +352,15 @@ export function OntologyActionsTab({
                                   ? "date"
                                   : "text"
                             }
+                            className={
+                              param.type === "number" ||
+                              param.type === "integer" ||
+                              param.type === "currency" ||
+                              param.type === "percent" ||
+                              param.type === "date"
+                                ? "tone-tabular"
+                                : undefined
+                            }
                             value={val}
                             onChange={(e) => {
                               const nextVal = e.target.value;
@@ -498,7 +507,7 @@ export function OntologyActionsTab({
                           <span className="font-medium text-[var(--tone-ink)]">
                             {d.field || d.target || d.operation || `#${idx + 1}`}
                           </span>
-                          <span className="break-all text-[var(--tone-ink-secondary)]">
+                          <span className="tone-tabular break-all text-[var(--tone-ink-secondary)]">
                             {formatDiffValue(d.before)} → {formatDiffValue(d.after)}
                           </span>
                         </div>

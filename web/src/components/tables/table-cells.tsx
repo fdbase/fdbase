@@ -85,7 +85,7 @@ export function SelectChoicePill({
             onRemove();
           }}
           aria-label={`Remove ${label}`}
-          className="ml-0.5 h-3.5 w-3.5 min-h-0 min-w-0 rounded-[var(--tone-radius-sm)] p-0 opacity-70 hover:bg-transparent hover:opacity-100"
+          className="tone-touch-target ml-0.5 h-3.5 w-3.5 rounded-[var(--tone-radius-sm)] p-0 text-[var(--tone-ink-muted)] hover:bg-transparent hover:text-[var(--tone-ink)]"
         >
           <X className="h-2.5 w-2.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
         </ToneButton>
@@ -615,7 +615,7 @@ export function InlineSelectCellPopover({
               if (e.key === "Escape") {
                 e.preventDefault();
                 onOpenChange(false);
-              } else if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+              } else if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                 e.preventDefault();
                 if (filteredChoices.length > 0 && query.trim()) {
                   toggleValue(filteredChoices[0]!.value);

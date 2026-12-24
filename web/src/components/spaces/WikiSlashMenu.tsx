@@ -439,7 +439,7 @@ export function WikiSlashMenu({ onTriggerImageUpload }: WikiSlashMenuProps) {
                 initialFocus={false}
                 finalFocus={false}
                 aria-label={t("wiki.slash.menuAria")}
-                className="tone-glass-floating w-64 rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] p-1.5 text-[var(--tone-ink)] outline-none focus-visible:shadow-[var(--tone-shadow-focus)]"
+                className="tone-focus w-64 rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-popover)] p-1.5 text-[var(--tone-ink)] shadow-[var(--tone-shadow-lg)]"
               >
                 <div className="px-2 py-1 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-muted)]">
                   {t("wiki.slash.title")}
@@ -460,7 +460,7 @@ export function WikiSlashMenu({ onTriggerImageUpload }: WikiSlashMenuProps) {
                         }}
                         onMouseEnter={() => setSelectedIndex(idx)}
                         className={toneCn(
-                          "flex w-full items-center gap-2 rounded-[var(--tone-radius-sm)] px-2 py-1.5 text-left text-[length:var(--tone-text-xs)] transition-colors",
+                          "tone-focus flex w-full items-center gap-2 rounded-[var(--tone-radius-sm)] px-2 py-1.5 text-left text-[length:var(--tone-text-xs)] transition-colors",
                           idx === selectedIndex
                             ? "bg-[var(--tone-bg-hover)] font-medium text-[var(--tone-ink)]"
                             : "text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-subtle)]",

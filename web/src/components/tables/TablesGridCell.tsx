@@ -279,6 +279,8 @@ export function TablesGridCell({
               onMoveNextAfterCommit(rowIdx, colIdx, e.shiftKey ? -1 : 1, 0);
             } else if (
               (e.key === " " || e.key === "Enter") &&
+              !e.nativeEvent.isComposing &&
+              e.keyCode !== 229 &&
               e.target === e.currentTarget &&
               !isReadOnly &&
               !isSaving
@@ -318,6 +320,7 @@ export function TablesGridCell({
               if (!isReadOnly) onStartEditing(rowIdx, colIdx);
             }}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === "ArrowRight") {
                 e.preventDefault();
                 onFocusGridCell(rowIdx, colIdx + 1, e.shiftKey);

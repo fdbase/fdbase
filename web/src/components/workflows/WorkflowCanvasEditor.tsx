@@ -39,6 +39,7 @@ import { ToneStatefulButton } from "@/components/ui/stateful-button";
 import { useI18n } from "@/lib/i18n";
 import type { WorkflowEventCatalogItem } from "@/lib/api-workflows-studio";
 import { toneCn } from "@/lib/tone-cn";
+import { isImeComposing } from "@/lib/tone-runtime";
 import type { AgentProfile, ChannelItem, TableSummary, WorkflowStep } from "@/types";
 
 import { WorkflowDryRunModal } from "./WorkflowDryRunModal";
@@ -436,6 +437,7 @@ export function WorkflowCanvasEditor({
                 tabIndex={0}
                 onClick={() => selectNode("trigger")}
                 onKeyDown={(e) => {
+                  if (isImeComposing(e)) return;
                   if (e.key === "Enter" || e.key === " ") {
                     e.preventDefault();
                     selectNode("trigger");
@@ -443,13 +445,13 @@ export function WorkflowCanvasEditor({
                 }}
                 className={`tone-focus w-full min-w-0 p-3.5 text-left ${
                   selectedTarget === "trigger"
-                    ? "border-[var(--tone-accent)] bg-[var(--tone-bg-selected)]/40"
+                    ? "border-[var(--tone-accent)] bg-[var(--tone-bg-selected)]"
                     : "hover:border-[var(--tone-border-strong)]"
                 }`}
               >
                 <div className="flex min-w-0 items-start justify-between gap-2">
                   <div className="flex min-w-0 flex-1 items-start gap-2">
-                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] text-[var(--tone-ink)]">
+                    <span className="mt-0.5 shrink-0 text-[var(--tone-ink-muted)]">
                       {renderTriggerIcon(draft.trigger_type)}
                     </span>
                     <div className="min-w-0 flex-1">
@@ -531,7 +533,7 @@ export function WorkflowCanvasEditor({
                                   key={stType}
                                   size="sm"
                                   variant="secondary"
-                                  className="min-h-[40px] sm:min-h-0"
+                                  className="min-h-[44px] sm:min-h-0"
                                   onClick={() => insertStepAt(idx, stType)}
                                 >
                                   {isZh ? stMeta.labelZh : stMeta.labelEn}
@@ -549,6 +551,7 @@ export function WorkflowCanvasEditor({
                         tabIndex={0}
                         onClick={() => selectNode(idx)}
                         onKeyDown={(e) => {
+                          if (isImeComposing(e)) return;
                           if (e.key === "Enter" || e.key === " ") {
                             e.preventDefault();
                             selectNode(idx);
@@ -556,18 +559,18 @@ export function WorkflowCanvasEditor({
                         }}
                         className={`tone-focus w-full min-w-0 p-3 text-left ${
                           selected
-                            ? "border-[var(--tone-accent)] bg-[var(--tone-bg-selected)]/40"
+                            ? "border-[var(--tone-accent)] bg-[var(--tone-bg-selected)]"
                             : "hover:border-[var(--tone-border-strong)]"
                         }`}
                       >
                         <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
                           <div className="flex min-w-0 flex-1 items-start gap-2">
-                            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] text-[var(--tone-ink)]">
+                            <span className="mt-0.5 shrink-0 text-[var(--tone-ink-muted)]">
                               {renderStepIcon(step.type)}
                             </span>
                             <div className="min-w-0 flex-1">
                               <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="truncate text-xs font-semibold text-[var(--tone-ink)]">
+                                <span className="tone-tabular truncate text-xs font-semibold text-[var(--tone-ink)]">
                                   #{idx + 1}{" "}
                                   {step.name ||
                                     (meta ? (isZh ? meta.labelZh : meta.labelEn) : step.type)}
@@ -652,7 +655,7 @@ export function WorkflowCanvasEditor({
                 <svg width="2" height="16" className="text-[var(--tone-border-strong)]">
                   <line x1="1" y1="0" x2="1" y2="16" stroke="currentColor" strokeWidth="2" />
                 </svg>
-                <div className="mt-1 w-full rounded-[var(--tone-radius-lg)] border border-dashed border-[var(--tone-border)] bg-[var(--tone-bg-surface)]/80 p-3">
+                <div className="mt-1 w-full rounded-[var(--tone-radius-lg)] border border-dashed border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-3">
                   <p className="mb-2 text-center text-sm font-medium text-[var(--tone-ink-muted)]">
                     {isZh ? "在末尾追加步骤" : "Append Step"}
                   </p>
@@ -664,7 +667,7 @@ export function WorkflowCanvasEditor({
                           key={stType}
                           size="sm"
                           variant="secondary"
-                          className="min-h-[40px] sm:min-h-0"
+                          className="min-h-[44px] sm:min-h-0"
                           onClick={() => insertStepAt(draft.steps.length, stType)}
                         >
                           <Plus className="mr-1 h-3 w-3" />
