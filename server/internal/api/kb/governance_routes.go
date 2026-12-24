@@ -188,9 +188,24 @@ func (h *Handler) enforcePathACL(ctx context.Context, spaceID, relPath string, i
 	return eff, nil
 }
 
+func (h *Handler) enforceMoveACL(ctx context.Context, spaceID, fromPath, toPath string) error {
+	caller, l1Perm := h.callerAndSpacePerm(ctx, spaceID)
+	if h.KBVFS == nil {
+		return nil
+	}
+	if err := h.KBVFS.EnforceMoveACL(ctx, spaceID, fromPath, toPath, caller, l1Perm); err != nil {
+		return httpx.MapErr(err)
+	}
+	return nil
+}
+
 func (h *Handler) filterSearchHitsForCaller(ctx context.Context, hits []modkb.SearchHit) []modkb.SearchHit {
-	if h.KBVFS == nil || len(hits) == 0 {
+	if len(hits) == 0 {
 		return hits
+	}
+	// Fail-closed: if VFS/ACL service is unavailable, never return unfiltered search hits.
+	if h.KBVFS == nil {
+		return []modkb.SearchHit{}
 	}
 	permCache := make(map[string]string)
 	out := make([]modkb.SearchHit, 0, len(hits))

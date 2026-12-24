@@ -1637,6 +1637,13 @@ func (s *VFSService) MoveFile(ctx context.Context, spaceSlug, fromPath, toPath, 
 		return nil, fmt.Errorf("kb: update space_files rel_path: %w", err)
 	}
 
+	if err := s.rewriteACLPoliciesForMoveTx(ctx, tx, space.ID, srcClean, dstClean, false); err != nil {
+		return nil, err
+	}
+	if err := s.rewriteFTSRelPathForMoveTx(ctx, tx, space.ID, srcClean, dstClean, false); err != nil {
+		return nil, err
+	}
+
 	handle, err := s.getSpaceHandleForSpace(space)
 	if err != nil {
 		return nil, err

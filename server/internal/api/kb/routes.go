@@ -950,10 +950,7 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		}
 		fromPath := strings.TrimSpace(in.Body.FromPath)
 		toPath := strings.TrimSpace(in.Body.ToPath)
-		if _, err := h.enforcePathACL(ctx, sp.ID, fromPath, false, auth.PermWrite); err != nil {
-			return nil, err
-		}
-		if _, err := h.enforcePathACL(ctx, sp.ID, toPath, false, auth.PermWrite); err != nil {
+		if err := h.enforceMoveACL(ctx, sp.ID, fromPath, toPath); err != nil {
 			return nil, err
 		}
 		res, err := h.KBVFS.MoveEntry(ctx, sp.Slug, fromPath, toPath, httpx.CurrentUserID(ctx))
@@ -1014,8 +1011,8 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 				if targetDir != "" {
 					dst = targetDir + "/" + base
 				}
-				if _, dstACLErr := h.enforcePathACL(ctx, sp.ID, dst, false, auth.PermWrite); dstACLErr != nil {
-					opErr = dstACLErr
+				if mvACLErr := h.enforceMoveACL(ctx, sp.ID, p, dst); mvACLErr != nil {
+					opErr = mvACLErr
 				} else {
 					_, opErr = h.KBVFS.MoveEntry(ctx, sp.Slug, p, dst, actorID)
 				}
@@ -1396,10 +1393,7 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		if fromPath == "" || toPath == "" {
 			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_INPUT", "from_path and to_path are required")
 		}
-		if _, err := h.enforcePathACL(ctx, sp.ID, fromPath, false, auth.PermWrite); err != nil {
-			return nil, err
-		}
-		if _, err := h.enforcePathACL(ctx, sp.ID, toPath, false, auth.PermWrite); err != nil {
+		if err := h.enforceMoveACL(ctx, sp.ID, fromPath, toPath); err != nil {
 			return nil, err
 		}
 		sf, err := h.KBVFS.MoveFile(ctx, sp.Slug, fromPath, toPath, httpx.CurrentUserID(ctx))

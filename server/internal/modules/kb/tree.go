@@ -1170,6 +1170,13 @@ func (s *VFSService) MoveEntry(ctx context.Context, spaceSlug, fromPath, toPath,
 			return nil, fmt.Errorf("kb: move space_files row: %w", err)
 		}
 
+		if err := s.rewriteACLPoliciesForMoveTx(ctx, tx, space.ID, srcClean, dstClean, false); err != nil {
+			return nil, err
+		}
+		if err := s.rewriteFTSRelPathForMoveTx(ctx, tx, space.ID, srcClean, dstClean, false); err != nil {
+			return nil, err
+		}
+
 		renamedOnDisk := false
 		if _, statErr := handle.root.Lstat(srcClean); statErr == nil {
 			if parent := path.Dir(dstClean); parent != "." && parent != "" {
@@ -1212,6 +1219,7 @@ func (s *VFSService) MoveEntry(ctx context.Context, spaceSlug, fromPath, toPath,
 				)
 			}
 		}
+		_, _, _ = s.ReprojectACLForTarget(ctx, space, ACLTargetFile, dstClean)
 
 		res := &MoveEntryResult{
 			Moved:        true,
@@ -1341,6 +1349,13 @@ func (s *VFSService) MoveEntry(ctx context.Context, spaceSlug, fromPath, toPath,
 		return nil, fmt.Errorf("kb: rewrite space_files subtree: %w", err)
 	}
 
+	if err := s.rewriteACLPoliciesForMoveTx(ctx, tx, space.ID, srcClean, dstClean, true); err != nil {
+		return nil, err
+	}
+	if err := s.rewriteFTSRelPathForMoveTx(ctx, tx, space.ID, srcClean, dstClean, true); err != nil {
+		return nil, err
+	}
+
 	// Move physical directory via os.Root.Rename.
 	renamedOnDisk := false
 	if diskExists {
@@ -1383,6 +1398,7 @@ func (s *VFSService) MoveEntry(ctx context.Context, spaceSlug, fromPath, toPath,
 			)
 		}
 	}
+	_, _, _ = s.ReprojectACLForTarget(ctx, space, ACLTargetFolder, dstClean)
 
 	updatedCount := int(folderTag.RowsAffected() + fileTag.RowsAffected())
 	if updatedCount == 0 {

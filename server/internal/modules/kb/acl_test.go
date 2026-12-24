@@ -519,4 +519,131 @@ func TestACL_FineGrainedIntersection_TreePruning_AntiIDOR_AndPrincipalsProjectio
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("Dept A GET /tree root under restricted root policy expected 200, got %d", resp.StatusCode)
 	}
+
+	// Regression (Audit Round 3 P1 #1 & #2):
+	// 1) Non-admin writer MUST NOT declassify restricted files/folders by moving them outside restricted scope.
+	// 2) Moving a restricted folder cascades kb_acl_policies.target_path and reprojects space_file_fts rel_path & allowed_principals.
+	resp, _ = tk.AuthRequest(t, tk.Owner, http.MethodDelete, "/api/v1/spaces/"+sp.Slug+"/kb/acl?target_kind=folder&target_path=", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE root /kb/acl expected 200, got %d", resp.StatusCode)
+	}
+	// Grant Dept A L1 PermWrite and restricted folder `finance` PermWrite (NOT PermAdmin).
+	if _, err := tk.Auth.UpsertSpaceGrant(ctx, tk.Owner.User, coreauth.UpsertSpaceGrantInput{
+		SpaceID:     sp.ID,
+		SubjectType: coreauth.SubjectDepartment,
+		SubjectID:   deptAID,
+		Permission:  coreauth.PermWrite,
+	}); err != nil {
+		t.Fatalf("upgrade Dept A L1 perm to write: %v", err)
+	}
+	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodPut, "/api/v1/spaces/"+sp.Slug+"/kb/acl", map[string]any{
+		"target_kind": "folder",
+		"target_path": "finance",
+		"mode":        "restricted",
+		"entries": []map[string]any{
+			{"subject_type": "department", "subject_id": deptAID, "effect": "allow", "permission": "write"},
+			{"subject_type": "user", "subject_id": tk.Owner.User.ID, "effect": "allow", "permission": "admin"},
+		},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("re-restrict finance expected 200, got %d: %s", resp.StatusCode, raw)
+	}
+
+	// Non-admin Dept A writer attempting to move restricted file out of `finance/` to `public/` MUST be blocked (403)!
+	resp, _ = tk.AuthRequest(t, userA, http.MethodPost, "/api/v1/spaces/"+sp.Slug+"/entries/move", map[string]any{
+		"from_path": "finance/payroll.md",
+		"to_path":   "public/payroll-leaked.md",
+	})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("SECURITY: non-admin writer declassified restricted file via /entries/move! got %d, want 403", resp.StatusCode)
+	}
+	resp, _ = tk.AuthRequest(t, userA, http.MethodPost, "/api/v1/spaces/"+sp.Slug+"/files/move", map[string]any{
+		"from_path": "finance/payroll.md",
+		"to_path":   "public/payroll-leaked.md",
+	})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("SECURITY: non-admin writer declassified restricted file via /files/move! got %d, want 403", resp.StatusCode)
+	}
+	resp, raw = tk.AuthRequest(t, userA, http.MethodPost, "/api/v1/spaces/"+sp.Slug+"/entries/batch", map[string]any{
+		"action":     "move",
+		"paths":      []string{"finance/payroll.md"},
+		"target_dir": "public",
+	})
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"failed"`) || strings.Contains(string(raw), `"succeeded":["finance/payroll.md"]`) {
+		t.Fatalf("SECURITY: non-admin writer declassified restricted file via /entries/batch! got %d: %s", resp.StatusCode, raw)
+	}
+	// Non-admin Dept A writer attempting to relocate restricted folder root `finance` -> `public/finance` MUST be blocked (403)!
+	resp, _ = tk.AuthRequest(t, userA, http.MethodPost, "/api/v1/spaces/"+sp.Slug+"/entries/move", map[string]any{
+		"from_path": "finance",
+		"to_path":   "public/finance",
+	})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("SECURITY: non-admin writer relocated restricted folder root via /entries/move! got %d, want 403", resp.StatusCode)
+	}
+
+	// Moving strictly WITHIN the same restricted folder (`finance/payroll.md` -> `finance/payroll-v2.md`) succeeds
+	// AND updates space_file_fts.rel_path while preserving restricted allowed_principals (no space:<id>).
+	resp, raw = tk.AuthRequest(t, userA, http.MethodPost, "/api/v1/spaces/"+sp.Slug+"/entries/move", map[string]any{
+		"from_path": "finance/payroll.md",
+		"to_path":   "finance/payroll-v2.md",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("within-scope move expected 200, got %d: %s", resp.StatusCode, raw)
+	}
+	var movedPrincipals []string
+	if err := tk.Pool.QueryRow(ctx, `
+		SELECT allowed_principals FROM space_file_fts WHERE space_id = $1::uuid AND rel_path = 'finance/payroll-v2.md'
+	`, sp.ID).Scan(&movedPrincipals); err != nil {
+		t.Fatalf("query moved space_file_fts rel_path: %v", err)
+	}
+	if !slices.Contains(movedPrincipals, "dept:"+deptAID) || slices.Contains(movedPrincipals, "space:"+sp.ID) {
+		t.Fatalf("moved file allowed_principals = %v, want dept:%s and no space:%s", movedPrincipals, deptAID, sp.ID)
+	}
+
+	// Admin (Owner with ACL PermAdmin on finance) relocating restricted folder `finance` -> `vault/finance`
+	// cascades kb_acl_policies.target_path, updates space_file_fts.rel_path & allowed_principals, and keeps Dept B blocked (403)!
+	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/spaces/"+sp.Slug+"/entries/move", map[string]any{
+		"from_path": "finance",
+		"to_path":   "vault/finance",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("admin folder move finance->vault/finance expected 200, got %d: %s", resp.StatusCode, raw)
+	}
+	var cascadedPolicyPath string
+	if err := tk.Pool.QueryRow(ctx, `
+		SELECT target_path FROM kb_acl_policies WHERE space_id = $1::uuid AND target_kind = 'folder' AND mode = 'restricted' LIMIT 1
+	`, sp.ID).Scan(&cascadedPolicyPath); err != nil || cascadedPolicyPath != "vault/finance" {
+		t.Fatalf("expected cascaded kb_acl_policies.target_path='vault/finance', got %q (err=%v)", cascadedPolicyPath, err)
+	}
+	var subtreePrincipals []string
+	if err := tk.Pool.QueryRow(ctx, `
+		SELECT allowed_principals FROM space_file_fts WHERE space_id = $1::uuid AND rel_path = 'vault/finance/payroll-v2.md'
+	`, sp.ID).Scan(&subtreePrincipals); err != nil {
+		t.Fatalf("query moved subtree space_file_fts: %v", err)
+	}
+	if !slices.Contains(subtreePrincipals, "dept:"+deptAID) || slices.Contains(subtreePrincipals, "space:"+sp.ID) {
+		t.Fatalf("moved subtree allowed_principals = %v, want dept:%s and no space:%s", subtreePrincipals, deptAID, sp.ID)
+	}
+	resp, _ = tk.AuthRequest(t, userB, http.MethodGet, "/api/v1/spaces/"+sp.Slug+"/file?path="+url.QueryEscape("vault/finance/payroll-v2.md"), nil)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("SECURITY: Dept B accessed moved restricted doc vault/finance/payroll-v2.md, got %d want 403", resp.StatusCode)
+	}
+
+	// Moving a previously public file INTO restricted `vault/finance/` MUST reproject its allowed_principals (removing space:<id>)!
+	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/spaces/"+sp.Slug+"/entries/move", map[string]any{
+		"from_path": "public/welcome.md",
+		"to_path":   "vault/finance/welcome-classified.md",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("move public->vault/finance expected 200, got %d: %s", resp.StatusCode, raw)
+	}
+	var classifiedPrincipals []string
+	if err := tk.Pool.QueryRow(ctx, `
+		SELECT allowed_principals FROM space_file_fts WHERE space_id = $1::uuid AND rel_path = 'vault/finance/welcome-classified.md'
+	`, sp.ID).Scan(&classifiedPrincipals); err != nil {
+		t.Fatalf("query reprojected classified file: %v", err)
+	}
+	if !slices.Contains(classifiedPrincipals, "dept:"+deptAID) || slices.Contains(classifiedPrincipals, "space:"+sp.ID) {
+		t.Fatalf("SECURITY: file moved into restricted dir retained old allowed_principals=%v, want dept:%s and no space:%s", classifiedPrincipals, deptAID, sp.ID)
+	}
 }

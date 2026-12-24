@@ -486,6 +486,124 @@ func (s *VFSService) EnforcePathACL(ctx context.Context, spaceID, relPath string
 	return eff, nil
 }
 
+// EnforceMoveACL enforces intersection ACL for move/rename operations and prevents
+// non-admin writers from declassifying restricted files/folders by moving them outside
+// a restricted policy scope or relocating restricted policy roots.
+func (s *VFSService) EnforceMoveACL(ctx context.Context, spaceID, fromPath, toPath string, caller CallerIdentity, l1SpacePerm string) error {
+	srcEff, _, err := s.EvaluatePathACL(ctx, spaceID, fromPath, false, caller, l1SpacePerm)
+	if err != nil {
+		return err
+	}
+	if aclPermRank(srcEff) < aclPermRank(ACLPermWrite) {
+		return ErrACLForbidden
+	}
+	dstEff, _, err := s.EvaluatePathACL(ctx, spaceID, toPath, false, caller, l1SpacePerm)
+	if err != nil {
+		return err
+	}
+	if aclPermRank(dstEff) < aclPermRank(ACLPermWrite) {
+		return ErrACLForbidden
+	}
+
+	policies, err := s.loadSpaceRestrictedPolicies(ctx, spaceID)
+	if err != nil {
+		return err
+	}
+	if len(policies) == 0 {
+		return nil
+	}
+
+	srcClean, srcErr := sanitizeRelPath(fromPath, false)
+	dstClean, dstErr := sanitizeRelPath(toPath, false)
+	if srcErr != nil || dstErr != nil {
+		return ErrACLForbidden
+	}
+
+	requiresAdmin := false
+	for _, p := range policies {
+		if p.Mode != ACLModeRestricted {
+			continue
+		}
+		// Policy attached directly to src or nested under src/ (moving a restricted policy root/subtree).
+		if p.TargetPath == srcClean || strings.HasPrefix(p.TargetPath, srcClean+"/") {
+			requiresAdmin = true
+			break
+		}
+		// Ancestor restricted folder covering src that does NOT also cover dst (escaping restricted scope -> declassification).
+		if p.TargetKind == ACLTargetFolder && policyCoversPath(p, srcClean, false) && !policyCoversPath(p, dstClean, false) {
+			requiresAdmin = true
+			break
+		}
+	}
+	if requiresAdmin {
+		if aclPermRank(srcEff) < aclPermRank(ACLPermAdmin) || aclPermRank(dstEff) < aclPermRank(ACLPermAdmin) {
+			return ErrACLForbidden
+		}
+	}
+	return nil
+}
+
+// rewriteACLPoliciesForMoveTx cascades kb_acl_policies.target_path rewrites inside the move transaction
+// so moving a restricted file or folder never strips its ACL policy.
+func (s *VFSService) rewriteACLPoliciesForMoveTx(ctx context.Context, tx pgx.Tx, spaceID, srcClean, dstClean string, isDir bool) error {
+	if s == nil || !s.hasGovernanceTables(ctx) {
+		return nil
+	}
+	if !isDir {
+		_, err := tx.Exec(ctx, `
+			UPDATE kb_acl_policies
+			SET target_path = $3, updated_at = now()
+			WHERE space_id = $1::uuid AND target_kind = 'file' AND target_path = $2
+		`, spaceID, srcClean, dstClean)
+		if err != nil {
+			return fmt.Errorf("kb: rewrite file acl policy path: %w", err)
+		}
+		return nil
+	}
+	srcPrefixLike := escapeLikePrefix(srcClean) + "/%"
+	_, err := tx.Exec(ctx, `
+		UPDATE kb_acl_policies
+		SET target_path = $3 || substr(target_path, char_length($2) + 1),
+		    updated_at = now()
+		WHERE space_id = $1::uuid
+		  AND (target_path = $2 OR target_path LIKE $4 ESCAPE '\')
+	`, spaceID, srcClean, dstClean, srcPrefixLike)
+	if err != nil {
+		return fmt.Errorf("kb: rewrite subtree acl policy paths: %w", err)
+	}
+	return nil
+}
+
+// rewriteFTSRelPathForMoveTx keeps space_file_fts.rel_path atomically synchronized with space_files on move.
+func (s *VFSService) rewriteFTSRelPathForMoveTx(ctx context.Context, tx pgx.Tx, spaceID, srcClean, dstClean string, isDir bool) error {
+	if s == nil || !s.hasGovernanceTables(ctx) {
+		return nil
+	}
+	if !isDir {
+		_, err := tx.Exec(ctx, `
+			UPDATE space_file_fts
+			SET rel_path = $3, updated_at = now()
+			WHERE space_id = $1::uuid AND rel_path = $2
+		`, spaceID, srcClean, dstClean)
+		if err != nil {
+			return fmt.Errorf("kb: rewrite file fts rel_path: %w", err)
+		}
+		return nil
+	}
+	srcPrefixLike := escapeLikePrefix(srcClean) + "/%"
+	_, err := tx.Exec(ctx, `
+		UPDATE space_file_fts
+		SET rel_path = $3 || substr(rel_path, char_length($2) + 1),
+		    updated_at = now()
+		WHERE space_id = $1::uuid
+		  AND rel_path LIKE $4 ESCAPE '\'
+	`, spaceID, srcClean, dstClean, srcPrefixLike)
+	if err != nil {
+		return fmt.Errorf("kb: rewrite subtree fts rel_path: %w", err)
+	}
+	return nil
+}
+
 // FilterTreeEntriesForCaller prunes restricted folder/file entries that caller cannot read.
 func (s *VFSService) FilterTreeEntriesForCaller(ctx context.Context, spaceID string, entries []TreeEntry, caller CallerIdentity, l1SpacePerm string) ([]TreeEntry, error) {
 	if aclPermRank(l1SpacePerm) == 0 {
@@ -1081,7 +1199,11 @@ func (s *VFSService) ReprojectACLForTarget(ctx context.Context, space spaceRecor
 		}
 		if _, err := s.pool.Exec(ctx, `
 			INSERT INTO space_file_fts (file_id, space_id, rel_path, title, lifecycle_status, acl_scope_id, allowed_principals, updated_at)
-			VALUES ($1::uuid, $2::uuid, $3, $3, 'published', $4::uuid, $5::text[], now())
+			VALUES (
+				$1::uuid, $2::uuid, $3, $3,
+				COALESCE((SELECT lifecycle_status FROM kb_doc_governance WHERE file_id = $1::uuid), 'draft'),
+				$4::uuid, $5::text[], now()
+			)
 			ON CONFLICT (file_id) DO UPDATE SET
 				rel_path = EXCLUDED.rel_path,
 				acl_scope_id = EXCLUDED.acl_scope_id,
