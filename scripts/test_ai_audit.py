@@ -100,6 +100,14 @@ class TestAIAuditGate(unittest.TestCase):
         self.assertIn("<untrusted_pr_metadata>", prompt)
         self.assertIn("<untrusted_git_diff>", prompt)
 
+    def test_extract_pr_numbers_from_merge_group_commits(self) -> None:
+        nums = ai_audit.extract_pr_numbers_from_commits([
+            "Merge pull request #75 from fdbase/feat/a",
+            "feat(L3): add widget (#76)",
+            "Merge pull request #75 from fdbase/feat/a",
+        ])
+        self.assertEqual(nums, [75, 76])
+
 
 if __name__ == "__main__":
     unittest.main()

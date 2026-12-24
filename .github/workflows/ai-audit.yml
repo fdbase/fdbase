@@ -8,11 +8,12 @@ on:
     branches: [main]
 
 concurrency:
-  group: ai-audit-${{ github.event_name == 'merge_group' && github.event.merge_group.head_ref || github.event.pull_request.number }}
+  group: ai-audit-${{ github.event_name }}-${{ github.event_name == 'merge_group' && github.event.merge_group.head_sha || github.event.pull_request.number }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
+  checks: read
   pull-requests: write
   issues: write
 
@@ -22,7 +23,8 @@ jobs:
     # Security invariant:
     # 1. Never expose CHERRYBOOK_API_KEY or write-scoped GITHUB_TOKEN to untrusted external fork PRs.
     # 2. Always execute the audit script checked out from the TRUSTED default branch, NEVER PR head code.
-    # 3. For merge_group, individual PRs already passed AI Independent Audit before entering Merge Queue.
+    # 3. For merge_group (Decision #17), deterministically verify every constituent PR already passed
+    #    AI Independent Audit (or Maintainer approval for external forks) before fast-passing.
     if: >-
       github.event_name == 'merge_group' ||
       (
@@ -31,17 +33,27 @@ jobs:
       )
     runs-on: ubuntu-latest
     steps:
-      - name: Fast-pass merge_group (constituent PRs already audited)
-        if: github.event_name == 'merge_group'
-        run: |
-          echo "PASS: constituent PRs already passed AI Independent Audit before entering Merge Queue."
-
       - name: Checkout TRUSTED default branch (audit engine + baseline constitution)
-        if: github.event_name == 'pull_request'
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
+
+      - name: Fetch merge_group commits and verify constituent PR audits (Decision #17)
+        if: github.event_name == 'merge_group'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin \
+            "${{ github.event.merge_group.base_sha }}" \
+            "${{ github.event.merge_group.head_sha }}"
+          python3 scripts/ai-audit.py \
+            --repo-root . \
+            --verify-merge-group \
+            --base-sha "${{ github.event.merge_group.base_sha }}" \
+            --head-sha "${{ github.event.merge_group.head_sha }}" \
+            --github-repo "${{ github.repository }}"
 
       - name: Fetch PR base and head commits as read-only git objects (never checked out)
         if: github.event_name == 'pull_request'
