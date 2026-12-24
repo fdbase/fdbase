@@ -545,7 +545,7 @@ export const ToolCallTimeline = memo(function ToolCallTimeline({
 
   return (
     <div className="min-w-0 max-w-full space-y-2">
-      <div className="rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)]/70 px-2.5 py-2">
+      <div className="rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-2.5 py-2">
         <ToneToolTrace
           steps={traceSteps}
           title={traceTitle}

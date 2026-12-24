@@ -159,7 +159,7 @@ export function FitoutReleaseTimeline({
                         <span className="tone-tabular font-mono text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
                           {tf("fitout.releases.revision", { rev: rel.revision })}
                         </span>
-                        <ToneBadge tone="neutral" className="font-mono">
+                        <ToneBadge tone="neutral" className="tone-tabular font-mono">
                           {rel.version}
                         </ToneBadge>
                         <ToneBadge tone={releaseActionTone(rel.action)}>
@@ -171,7 +171,7 @@ export function FitoutReleaseTimeline({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                        <span className="inline-flex items-center gap-1">
+                        <span className="tone-tabular inline-flex items-center gap-1">
                           <Clock
                             className="h-3 w-3 shrink-0"
                             strokeWidth={TONE_ICON_STROKE}

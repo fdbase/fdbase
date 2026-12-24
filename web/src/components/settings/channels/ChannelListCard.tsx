@@ -70,7 +70,11 @@ export function ChannelListCard({
             <Plug className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
             {isZh ? "从通道目录添加" : "Browse Channel Directory"}
           </ToneButton>
-          <ToneButton variant="primary" size="sm" onClick={onOpenPluginDialog}>
+          <ToneButton
+            variant={channels.length === 0 ? "secondary" : "primary"}
+            size="sm"
+            onClick={onOpenPluginDialog}
+          >
             <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
             {t("settings.channels.addPlugin")}
           </ToneButton>
@@ -263,7 +267,8 @@ export function ChannelListCard({
                               tone={ck.ok ? "success" : "warning"}
                               className="font-mono"
                             >
-                              {ck.key}: {ck.ok ? "OK" : "ERR"}
+                              {ck.key}:{" "}
+                              {ck.ok ? (isZh ? "正常" : "Pass") : isZh ? "异常" : "Failed"}
                             </ToneBadge>
                           ))}
                         </div>

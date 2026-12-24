@@ -51,7 +51,7 @@ export function SystemUpgradeConsoleSection({
         <div className="flex flex-wrap items-center gap-2">
           {status.update_available && latestVersionClean && (
             <ToneButton
-              variant="primary"
+              variant={bootChangedVersion ? "secondary" : "primary"}
               size="sm"
               className="min-h-11 sm:min-h-0"
               loading={submittingJob}
@@ -134,7 +134,7 @@ export function SystemUpgradeConsoleSection({
             />
 
             {upgradeEvents.length > 0 && (
-              <div className="tone-scrollbar max-h-64 space-y-1.5 overflow-y-auto rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-3">
+              <div className="tone-scrollbar max-h-64 space-y-1.5 overflow-y-auto rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3">
                 {upgradeEvents.map((ev, idx) => (
                   <div
                     key={ev.id || `${ev.phase}-${idx}`}

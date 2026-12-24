@@ -231,9 +231,10 @@ export function FitoutCenterTab({
       <ToneSettingsSection
         title={tf("fitout.tab.title")}
         hint={tf("fitout.tab.subtitle")}
+        surface={false}
         status={
           bundles.length > 0 ? (
-            <ToneBadge tone="neutral">
+            <ToneBadge tone="neutral" className="tone-tabular">
               {tf("fitout.installed.count", { count: bundles.length })}
             </ToneBadge>
           ) : undefined
@@ -241,7 +242,7 @@ export function FitoutCenterTab({
         action={
           canManage ? (
             <ToneButton
-              variant={showImport ? "secondary" : "primary"}
+              variant={showImport || bundles.length === 0 ? "secondary" : "primary"}
               size="sm"
               onClick={() => setShowImport((prev) => !prev)}
             >
@@ -300,7 +301,7 @@ export function FitoutCenterTab({
                     key={bundle.slug}
                     type="button"
                     onClick={() => setSelectedSlug(bundle.slug)}
-                    className="tone-focus block w-full cursor-pointer text-start"
+                    className="tone-focus block w-full cursor-pointer rounded-[var(--tone-radius-lg)] text-start"
                   >
                     <ToneCard
                       className={`h-full space-y-2.5 p-4 transition-colors duration-[var(--tone-dur-micro)] ${
@@ -318,7 +319,10 @@ export function FitoutCenterTab({
                             {bundle.slug}
                           </div>
                         </div>
-                        <ToneBadge tone={isSelected ? "accent" : "neutral"} className="font-mono">
+                        <ToneBadge
+                          tone={isSelected ? "accent" : "neutral"}
+                          className="tone-tabular font-mono"
+                        >
                           {bundle.version}
                         </ToneBadge>
                       </div>
@@ -352,7 +356,7 @@ export function FitoutCenterTab({
                       </div>
 
                       <div className="flex items-center justify-between gap-2 pt-0.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                        <span className="inline-flex items-center gap-1">
+                        <span className="tone-tabular inline-flex items-center gap-1">
                           <Clock
                             className="h-3 w-3 shrink-0"
                             strokeWidth={TONE_ICON_STROKE}
@@ -396,6 +400,7 @@ export function FitoutCenterTab({
         <ToneSettingsSection
           title={selectedBundle.display_name || selectedBundle.slug}
           hint={tf("fitout.card.version", { version: selectedBundle.version })}
+          surface={false}
           status={
             <ToneBadge
               tone="neutral"

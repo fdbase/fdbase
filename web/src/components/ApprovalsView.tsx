@@ -893,7 +893,7 @@ export function ApprovalsView({
                       className={toneCn(
                         "tone-card-interactive tone-pressable relative min-w-0 space-y-2 p-3.5",
                         selected &&
-                          "border-[var(--tone-border-strong)] bg-[var(--tone-bg-selected)]/60 before:pointer-events-none before:absolute before:inset-y-2 before:start-0.5 before:w-[2.5px] before:rounded-[var(--tone-radius-pill)] before:bg-[var(--tone-accent)]",
+                          "border-[var(--tone-border-strong)] bg-[var(--tone-bg-selected)] before:pointer-events-none before:absolute before:inset-y-2 before:start-0.5 before:w-[2.5px] before:rounded-[var(--tone-radius-pill)] before:bg-[var(--tone-accent)]",
                         item.status === "pending" &&
                           isHigh &&
                           !selected &&
@@ -996,7 +996,7 @@ export function ApprovalsView({
                         >
                           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
                             <ToneStatefulButton
-                              variant="primary"
+                              variant={selected ? "primary" : "secondary"}
                               size="sm"
                               className="min-h-[44px] flex-1 sm:flex-initial"
                               status={approveBtnStatus}
@@ -1060,6 +1060,7 @@ export function ApprovalsView({
                 <ToneButton
                   variant="secondary"
                   size="sm"
+                  className="tone-tabular"
                   onClick={() => setLimit((prev) => Math.min(200, prev + 50))}
                 >
                   {isZh

@@ -47,18 +47,14 @@ export function RuntimesPairedNodesSection({
                     key={node.id || node.slug}
                     className="flex flex-col gap-2 py-2.5 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between sm:gap-3"
                   >
-                    <div className="flex min-w-0 items-center gap-3">
-                      <span
-                        aria-hidden="true"
-                        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] text-[var(--tone-ink-secondary)]"
-                      >
-                        <EcosystemLogo
-                          tool="rust"
-                          name={node.name || node.slug}
-                          size={18}
-                          variant="duotone"
-                        />
-                      </span>
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <EcosystemLogo
+                        tool="rust"
+                        name={node.name || node.slug}
+                        size={18}
+                        variant="duotone"
+                        className="shrink-0"
+                      />
                       <div className="flex min-w-0 flex-wrap items-center gap-2 text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)]">
                         <span className="break-words">{node.name || node.slug}</span>
                         <span className="font-mono text-[length:var(--tone-text-xs)] font-normal text-[var(--tone-ink-muted)]">

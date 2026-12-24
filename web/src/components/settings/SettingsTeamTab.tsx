@@ -591,6 +591,12 @@ export function SettingsTeamTab({
                 size="sm"
                 value={memberSearch}
                 onChange={(e) => setMemberSearch(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape" && !isImeComposing(e) && memberSearch) {
+                    e.preventDefault();
+                    setMemberSearch("");
+                  }
+                }}
                 placeholder={
                   isZh
                     ? "按姓名、账号或邮箱搜索成员…"

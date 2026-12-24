@@ -52,19 +52,19 @@ export const TONE_STYLES = Object.freeze({
   surfacePill:
     "rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-surface)] px-2 py-0.5 text-xs text-[var(--tone-ink-secondary)]",
   tabButton:
-    "inline-flex cursor-pointer items-center rounded-[var(--tone-radius-sm)] border px-2.5 py-1 text-xs font-medium transition-colors duration-150",
+    "tone-focus inline-flex cursor-pointer items-center rounded-[var(--tone-radius-sm)] border px-2.5 py-1 text-xs font-medium",
   tabActive:
     "border-[var(--tone-accent)] bg-[var(--tone-accent-soft)] text-[var(--tone-accent-ink)]",
   tabInactive:
     "border-[var(--tone-border)] bg-[var(--tone-bg-elevated)] text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]",
   actionButton:
-    "inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-[var(--tone-radius-sm)] border border-[var(--tone-border)] bg-[var(--tone-bg-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--tone-ink)] transition-colors duration-150 hover:bg-[var(--tone-bg-hover)] disabled:cursor-not-allowed disabled:opacity-50",
+    "tone-focus inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-[var(--tone-radius-sm)] border border-[var(--tone-border)] bg-[var(--tone-bg-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--tone-ink)] transition-colors duration-[var(--tone-dur-micro)] hover:bg-[var(--tone-bg-hover)] disabled:cursor-not-allowed disabled:opacity-50",
   primaryButton:
-    "inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-[var(--tone-radius-sm)] border border-[var(--tone-accent)] bg-[var(--tone-accent-solid)] px-3 py-1.5 text-xs font-medium text-[var(--tone-ink-on-accent)] transition-colors duration-150 hover:bg-[var(--tone-accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50",
+    "tone-focus inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-[var(--tone-radius-sm)] border border-[var(--tone-accent)] bg-[var(--tone-accent-solid)] px-3 py-1.5 text-xs font-medium text-[var(--tone-ink-on-accent)] transition-colors duration-[var(--tone-dur-micro)] hover:bg-[var(--tone-accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50",
   dangerButton:
-    "inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-[var(--tone-radius-sm)] border border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)] px-3 py-1.5 text-xs font-medium text-[var(--tone-danger-ink)] transition-colors duration-150 hover:bg-[var(--tone-danger-solid)] hover:text-[var(--tone-ink-on-danger)] disabled:cursor-not-allowed disabled:opacity-50",
+    "tone-focus inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-[var(--tone-radius-sm)] border border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)] px-3 py-1.5 text-xs font-medium text-[var(--tone-danger-ink)] transition-colors duration-[var(--tone-dur-micro)] hover:bg-[var(--tone-danger-solid)] hover:text-[var(--tone-ink-on-danger)] disabled:cursor-not-allowed disabled:opacity-50",
   input:
-    "tone-focus w-full rounded-[var(--tone-radius-sm)] border border-[var(--tone-border-control)] bg-[var(--tone-bg-input)] px-2.5 py-1.5 text-xs text-[var(--tone-ink)] placeholder:text-[var(--tone-ink-muted)] focus:border-[var(--tone-accent)]",
+    "tone-focus w-full rounded-[var(--tone-radius-sm)] border border-[var(--tone-border-control)] bg-[var(--tone-bg-input)] px-2.5 py-1.5 text-base text-[var(--tone-ink)] placeholder:text-[var(--tone-ink-muted)] focus:border-[var(--tone-accent)] sm:text-xs",
   rowHeader: "flex flex-wrap items-center justify-between gap-2",
   chipRow: "flex flex-wrap gap-1.5",
 });
