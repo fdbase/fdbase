@@ -584,3 +584,277 @@ func TestModuleMigrationsZeroCrossBrickForeignKeys(t *testing.T) {
 		t.Fatalf("cross-brick physical FK violations (%d):\n  - %s", len(violations), strings.Join(violations, "\n  - "))
 	}
 }
+
+// TestCoreMigrationsPurityParityWithKnownDomainTables enforces a single source of truth between
+// `knownDomainTables` (all `internal/modules/*` Layer 3 tables) and `forbiddenCoreL3Tables` in
+// `internal/storage/core_migrations_purity_test.go`, and directly verifies every Layer 1 core
+// migration file creates or references ZERO Layer 3 tables.
+func TestCoreMigrationsPurityParityWithKnownDomainTables(t *testing.T) {
+	serverRoot, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatalf("resolve server root: %v", err)
+	}
+
+	// 1. Collect all Layer 3 tables from knownDomainTables SSOT.
+	l3Tables := make(map[string]string)
+	for tbl, owner := range knownDomainTables {
+		if strings.HasPrefix(owner, "internal/modules/") {
+			l3Tables[tbl] = owner
+		}
+	}
+	if len(l3Tables) == 0 {
+		t.Fatalf("expected non-empty L3 module tables in knownDomainTables")
+	}
+
+	// 2. Parse forbiddenCoreL3Tables from internal/storage/core_migrations_purity_test.go via Go AST.
+	purityPath := filepath.Join(serverRoot, "internal", "storage", "core_migrations_purity_test.go")
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, purityPath, nil, 0)
+	if err != nil {
+		t.Fatalf("parse %s: %v", purityPath, err)
+	}
+	listed := make(map[string]int)
+	ast.Inspect(f, func(n ast.Node) bool {
+		vs, ok := n.(*ast.ValueSpec)
+		if !ok || len(vs.Names) != 1 || vs.Names[0].Name != "forbiddenCoreL3Tables" || len(vs.Values) != 1 {
+			return true
+		}
+		cl, ok := vs.Values[0].(*ast.CompositeLit)
+		if !ok {
+			return true
+		}
+		for _, elt := range cl.Elts {
+			lit, ok := elt.(*ast.BasicLit)
+			if !ok || lit.Kind != token.STRING {
+				continue
+			}
+			if val, uErr := strconv.Unquote(lit.Value); uErr == nil {
+				listed[strings.ToLower(strings.TrimSpace(val))]++
+			}
+		}
+		return false
+	})
+
+	var missing, extra, duplicates []string
+	for tbl, owner := range l3Tables {
+		if listed[tbl] == 0 {
+			missing = append(missing, fmt.Sprintf("%s (%s)", tbl, owner))
+		}
+	}
+	for tbl, count := range listed {
+		if count > 1 {
+			duplicates = append(duplicates, fmt.Sprintf("%s (x%d)", tbl, count))
+		}
+		if _, ok := l3Tables[tbl]; !ok {
+			extra = append(extra, tbl)
+		}
+	}
+	if len(missing) > 0 {
+		sort.Strings(missing)
+		t.Fatalf("core_migrations_purity_test.go forbiddenCoreL3Tables is missing %d L3 table(s) from knownDomainTables SSOT:\n  - %s", len(missing), strings.Join(missing, "\n  - "))
+	}
+	if len(extra) > 0 {
+		sort.Strings(extra)
+		t.Fatalf("core_migrations_purity_test.go forbiddenCoreL3Tables has %d stale/unknown table(s) not in knownDomainTables L3 SSOT:\n  - %s", len(extra), strings.Join(extra, "\n  - "))
+	}
+	if len(duplicates) > 0 {
+		sort.Strings(duplicates)
+		t.Fatalf("core_migrations_purity_test.go forbiddenCoreL3Tables has duplicate entries:\n  - %s", strings.Join(duplicates, "\n  - "))
+	}
+
+	// 3. Directly scan internal/storage/migrations/*.sql (full-file, stripping comments & string literals)
+	// against the full knownDomainTables L3 SSOT so multi-line DDL/DML/FKs can never slip through.
+	coreMigDir := filepath.Join(serverRoot, "internal", "storage", "migrations")
+	entries, err := os.ReadDir(coreMigDir)
+	if err != nil {
+		t.Fatalf("read core migrations dir: %v", err)
+	}
+	reCoreSQL := regexp.MustCompile(`(?i)\b(?:CREATE\s+TABLE|ALTER\s+TABLE|DROP\s+TABLE|TRUNCATE(?:\s+TABLE)?|INSERT\s+INTO|UPDATE|DELETE\s+FROM|CREATE\s+(?:UNIQUE\s+)?INDEX(?:\s+CONCURRENTLY)?(?:\s+IF\s+NOT\s+EXISTS)?(?:\s+[^\s(]+)?\s+ON|REFERENCES)\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:"?public"?\.)?"?([a-z][a-z0-9_]*)"?\b`)
+	var sqlFiles int
+	var violations []string
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".sql") {
+			continue
+		}
+		sqlFiles++
+		raw, err := os.ReadFile(filepath.Join(coreMigDir, e.Name()))
+		if err != nil {
+			t.Fatalf("read %s: %v", e.Name(), err)
+		}
+		stripped := stripSQLCommentsAndStrings(string(raw))
+		for _, m := range reCoreSQL.FindAllStringSubmatch(stripped, -1) {
+			tbl := strings.ToLower(m[1])
+			if owner, isL3 := l3Tables[tbl]; isL3 {
+				violations = append(violations, fmt.Sprintf("migrations/%s references L3 table %q (%s)", e.Name(), tbl, owner))
+			}
+		}
+	}
+	if sqlFiles == 0 {
+		t.Fatalf("expected core migration SQL files in %s, found 0", coreMigDir)
+	}
+	if len(violations) > 0 {
+		sort.Strings(violations)
+		t.Fatalf("core migrations reference Layer 3 tables (%d):\n  - %s", len(violations), strings.Join(violations, "\n  - "))
+	}
+}
+
+func stripSQLCommentsAndStrings(src string) string {
+	var b strings.Builder
+	b.Grow(len(src))
+	n := len(src)
+	for i := 0; i < n; {
+		if i+1 < n && src[i] == '-' && src[i+1] == '-' {
+			for i < n && src[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		if i+1 < n && src[i] == '/' && src[i+1] == '*' {
+			i += 2
+			for i+1 < n && !(src[i] == '*' && src[i+1] == '/') {
+				if src[i] == '\n' {
+					b.WriteByte('\n')
+				}
+				i++
+			}
+			if i+1 < n {
+				i += 2
+			}
+			b.WriteByte(' ')
+			continue
+		}
+		if src[i] == '\'' {
+			i++
+			b.WriteByte(' ')
+			for i < n {
+				if src[i] == '\'' {
+					if i+1 < n && src[i+1] == '\'' {
+						i += 2
+						continue
+					}
+					i++
+					break
+				}
+				if src[i] == '\n' {
+					b.WriteByte('\n')
+				}
+				i++
+			}
+			continue
+		}
+		b.WriteByte(src[i])
+		i++
+	}
+	return b.String()
+}
+
+// collectStringExpr flattens constant string concatenation expressions (`"SELECT " + "FROM users"`).
+func collectStringExpr(expr ast.Expr) (string, bool) {
+	switch e := expr.(type) {
+	case *ast.BasicLit:
+		if e.Kind != token.STRING {
+			return "", false
+		}
+		v, err := strconv.Unquote(e.Value)
+		return v, err == nil
+	case *ast.BinaryExpr:
+		if e.Op != token.ADD {
+			return "", false
+		}
+		l, lok := collectStringExpr(e.X)
+		r, rok := collectStringExpr(e.Y)
+		if lok && rok {
+			return l + r, true
+		}
+	}
+	return "", false
+}
+
+// TestBootstrapZeroDirectDomainSQL enforces that the composition root (`internal/bootstrap/...`,
+// recursively across all subdirectories) only wires pools/stores and NEVER executes direct SQL
+// statements against domain or core tables.
+func TestBootstrapZeroDirectDomainSQL(t *testing.T) {
+	serverRoot, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatalf("resolve server root: %v", err)
+	}
+	bootstrapDir := filepath.Join(serverRoot, "internal", "bootstrap")
+
+	coreTables := map[string]bool{
+		"users":         true,
+		"organizations": true,
+		"spaces":        true,
+		"api_tokens":    true,
+		"sessions":      true,
+	}
+
+	fset := token.NewFileSet()
+	var violations []string
+	var scanned int
+	err = filepath.WalkDir(bootstrapDir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			if strings.HasPrefix(d.Name(), ".") || d.Name() == "testdata" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
+			return nil
+		}
+		relFile, err := filepath.Rel(serverRoot, path)
+		if err != nil {
+			return err
+		}
+		relFile = filepath.ToSlash(relFile)
+		scanned++
+
+		f, err := parser.ParseFile(fset, path, nil, 0)
+		if err != nil {
+			return fmt.Errorf("parse %s: %w", relFile, err)
+		}
+		checkVal := func(pos token.Pos, val string) {
+			if !reSQLKeyword.MatchString(val) {
+				return
+			}
+			line := fset.Position(pos).Line
+			for _, m := range reSQLTableRef.FindAllStringSubmatch(val, -1) {
+				schema := strings.ToLower(m[1])
+				if schema == "information_schema" || schema == "pg_catalog" {
+					continue
+				}
+				tbl := strings.ToLower(m[2])
+				if _, isDomain := knownDomainTables[tbl]; isDomain || coreTables[tbl] {
+					violations = append(violations, fmt.Sprintf("%s:%d executes direct SQL against table %q", relFile, line, tbl))
+				}
+			}
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			if bin, ok := n.(*ast.BinaryExpr); ok {
+				if val, ok := collectStringExpr(bin); ok {
+					checkVal(bin.Pos(), val)
+					return false
+				}
+			}
+			if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+				if val, err := strconv.Unquote(lit.Value); err == nil {
+					checkVal(lit.Pos(), val)
+				}
+			}
+			return true
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk internal/bootstrap: %v", err)
+	}
+	if scanned == 0 {
+		t.Fatalf("expected non-test Go files in %s, found 0", bootstrapDir)
+	}
+	if len(violations) > 0 {
+		sort.Strings(violations)
+		t.Fatalf("internal/bootstrap direct SQL violations (%d):\n  - %s", len(violations), strings.Join(violations, "\n  - "))
+	}
+}
