@@ -104,6 +104,11 @@ var knownDomainTables = map[string]string{
 	"asset_stores":          "internal/modules/cloudassets",
 	"asset_store_sync_runs": "internal/modules/cloudassets",
 
+	// Module: kbconnectors (`kb-connectors`)
+	"kb_connector_bindings":  "internal/modules/kbconnectors",
+	"kb_connector_documents": "internal/modules/kbconnectors",
+	"kb_connector_sync_runs": "internal/modules/kbconnectors",
+
 	// Module: collab (`mod_collab`)
 	"comments":          "internal/modules/collab",
 	"space_file_links":  "internal/modules/collab",

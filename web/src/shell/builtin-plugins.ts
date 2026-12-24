@@ -28,6 +28,11 @@ const HubView = lazy(() =>
 const SpacesView = lazy(() =>
   import("../components/SpacesView.tsx").then((m) => ({ default: m.SpacesView })),
 );
+const SpacesConnectorsTab = lazy(() =>
+  import("../components/spaces/SpacesConnectorsTab.tsx").then((m) => ({
+    default: m.SpacesConnectorsTab,
+  })),
+);
 const ProjectsView = lazy(() =>
   import("../components/ProjectsView.tsx").then((m) => ({ default: m.ProjectsView })),
 );
@@ -624,6 +629,18 @@ export const BUILTIN_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = [
         extensionSlug: "ext-vfs",
         extensionAliases: ["mod-vfs", "spaces", "vfs"],
         renderTier: "builtin",
+      });
+      ctx.registerSlot({
+        id: "spaces.kb-connectors",
+        slot: "space.rightPanel",
+        order: 30,
+        title: "External KB Connectors",
+        titleZh: "外部知识库连接器",
+        icon: "plug-zap",
+        extensionSlug: "kb-connectors",
+        extensionAliases: ["ext-kb-connectors", "kbconnectors"],
+        renderTier: "builtin",
+        lazyComponent: SpacesConnectorsTab,
       });
     },
   },

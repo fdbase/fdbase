@@ -27,6 +27,9 @@ const SpacesCloudTab = lazy(() =>
 const LazyL1ToneBlockView = lazy(() =>
   import("@/shell/L1ToneBlockView").then((m) => ({ default: m.L1ToneBlockView })),
 );
+const SpacesConnectorsTab = lazy(() =>
+  import("./SpacesConnectorsTab").then((m) => ({ default: m.SpacesConnectorsTab })),
+);
 
 export interface SpaceRightPanelPayload {
   space: SpaceSummary;
@@ -173,7 +176,10 @@ export function SpacesRightCanvas({
   const pluginPanels = useMemo(
     () =>
       registeredRightPanels.filter(
-        (slot) => slot.id !== "space.panel.git" && slot.id !== "space.panel.cloud",
+        (slot) =>
+          slot.id !== "space.panel.git" &&
+          slot.id !== "space.panel.cloud" &&
+          slot.id !== "spaces.kb-connectors",
       ),
     [registeredRightPanels],
   );
@@ -248,6 +254,31 @@ export function SpacesRightCanvas({
                 void onOpenByRelPath(relPath);
               }}
             />
+          </Suspense>
+        </div>
+      ) : effectiveRightPanel === "connectors" ? (
+        <div className="space-y-3">
+          <div className="flex items-center justify-between border-b border-[var(--tone-border)] pb-2.5">
+            <span className="text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
+              {isZh ? "外部企业知识库连接器" : "External Enterprise KB Connectors"}
+            </span>
+            <ToneButton variant="ghost" size="xs" onClick={() => onSetRightPanel("preview")}>
+              <ArrowLeft
+                className="h-3.5 w-3.5"
+                strokeWidth={TONE_ICON_STROKE}
+                absoluteStrokeWidth
+              />
+              {isZh ? "返回文件预览" : "Back to Preview"}
+            </ToneButton>
+          </div>
+          <Suspense
+            fallback={
+              <div className="py-6">
+                <ToneSkeleton variant="text" lines={4} />
+              </div>
+            }
+          >
+            <SpacesConnectorsTab spaceSlug={space.slug} onCountChange={onSourcesCountChange} />
           </Suspense>
         </div>
       ) : (

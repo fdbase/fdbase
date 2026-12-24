@@ -21,6 +21,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
 	"github.com/realchendahuang/fdbase/server/internal/modules/gitkb"
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
+	"github.com/realchendahuang/fdbase/server/internal/modules/kbconnectors"
 	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
 	"github.com/realchendahuang/fdbase/server/internal/modules/projects"
 	"github.com/realchendahuang/fdbase/server/internal/modules/ragpgvector"
@@ -101,6 +102,7 @@ func RunAllMigrationsLocked(ctx context.Context, directPool *pgxpool.Pool, enabl
 			{meetings.ModuleSlug, meetings.Migrate},
 			{collab.ModuleSlug, collab.Migrate},
 			{cloudassets.ModuleSlug, cloudassets.Migrate},
+			{kbconnectors.ModuleSlug, kbconnectors.Migrate},
 			{devstudio.ModuleSlug, devstudio.Migrate},
 		}
 		for _, mod := range moduleMigrators {

@@ -1,7 +1,7 @@
 import { isDescendantOrSamePath, type KBTreeNodeLike, type TreeSortBy } from "./kb-tree-utils.ts";
 import { formatBytes, isSpreadsheetFile } from "./space-utils.ts";
 
-export type RightPanelMode = "preview" | "git" | "cloud";
+export type RightPanelMode = "preview" | "git" | "cloud" | "connectors";
 
 export interface PersistedTreePrefs {
   expanded: string[];
@@ -94,16 +94,18 @@ export function entryToFileEntry(entry: KBTreeNodeLike): FileEntryLike {
 export function normalizeInitialPanel(initialTab?: string | null): RightPanelMode | null {
   if (initialTab === "git") return "git";
   if (initialTab === "cloud") return "cloud";
+  if (initialTab === "connectors") return "connectors";
   if (initialTab === "files") return "preview";
   return null;
 }
 
 export function resolveEffectiveRightPanel(
   rightPanel: RightPanelMode,
-  caps: { gitEnabled: boolean; cloudEnabled: boolean },
+  caps: { gitEnabled: boolean; cloudEnabled: boolean; connectorsEnabled?: boolean },
 ): RightPanelMode {
   if (rightPanel === "git" && !caps.gitEnabled) return "preview";
   if (rightPanel === "cloud" && !caps.cloudEnabled) return "preview";
+  if (rightPanel === "connectors" && caps.connectorsEnabled === false) return "preview";
   return rightPanel;
 }
 
@@ -118,6 +120,9 @@ export function resolveMobileDetailTitle(opts: {
   }
   if (opts.rightPanel === "cloud") {
     return opts.isZh ? "外部云盘" : "Cloud Drives";
+  }
+  if (opts.rightPanel === "connectors") {
+    return opts.isZh ? "外部知识库连接器" : "External KB Connectors";
   }
   if (opts.activeFilePath) {
     return opts.activeFilePath.split("/").pop() || opts.activeFilePath;

@@ -28,6 +28,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
+	extwire "github.com/realchendahuang/fdbase/server/internal/ext/wire"
 	"github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
 	"github.com/realchendahuang/fdbase/server/internal/modules/channels"
 	"github.com/realchendahuang/fdbase/server/internal/modules/cloudassets"
@@ -36,6 +37,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
 	"github.com/realchendahuang/fdbase/server/internal/modules/gitkb"
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
+	"github.com/realchendahuang/fdbase/server/internal/modules/kbconnectors"
 	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
 	"github.com/realchendahuang/fdbase/server/internal/modules/projects"
 	"github.com/realchendahuang/fdbase/server/internal/modules/ragpgvector"
@@ -83,6 +85,9 @@ var (
 	CapMeetingsASRClient         = extruntime.NewToken[meetings.ASRClient]("mod.svc.meetings_asr", "v2")
 	CapCollabService             = extruntime.NewToken[*collab.Service]("mod.svc.collab", "v2")
 	CapCloudAssetsService        = extruntime.NewToken[*cloudassets.Service]("mod.svc.cloudassets", "v2")
+	CapKBConnectorsService       = extruntime.NewToken[*kbconnectors.Service]("mod.svc.kbconnectors", "v2")
+	CapWireHub                   = extruntime.NewToken[*extwire.Hub]("core.svc.wire_hub", "v2")
+	CapBlobStore                 = extruntime.NewToken[drivers.BlobStore]("core.svc.blob_store", "v2")
 	CapDevStudioService          = extruntime.NewToken[*devstudio.Service]("mod.svc.devstudio", "v2")
 
 	// Narrow cross-layer adapter tokens provided exclusively by enabled Layer 3 module Scopes
@@ -509,6 +514,7 @@ func DefaultModuleRegistrar() *ModuleRegistrar {
 		sliceMeetings(),
 		sliceCollab(),
 		sliceCloudAssets(),
+		sliceKBConnectors(),
 	)
 }
 

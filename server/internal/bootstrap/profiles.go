@@ -16,6 +16,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
 	"github.com/realchendahuang/fdbase/server/internal/modules/gitkb"
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
+	"github.com/realchendahuang/fdbase/server/internal/modules/kbconnectors"
 	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
 	"github.com/realchendahuang/fdbase/server/internal/modules/projects"
 	"github.com/realchendahuang/fdbase/server/internal/modules/ragpgvector"
@@ -35,6 +36,7 @@ func KnownBuiltinModuleMigrations() map[string][]string {
 		ragpgvector.ModuleSlug:   ragpgvector.EmbeddedMigrations(),
 		agentrooms.ModuleSlug:    agentrooms.EmbeddedMigrations(),
 		cloudassets.ModuleSlug:   cloudassets.EmbeddedMigrations(),
+		kbconnectors.ModuleSlug:  kbconnectors.EmbeddedMigrations(),
 		collab.ModuleSlug:        collab.EmbeddedMigrations(),
 		devstudio.ModuleSlug:     devstudio.EmbeddedMigrations(),
 		gitkb.ModuleSlug:         gitkb.EmbeddedMigrations(),
@@ -94,6 +96,7 @@ func ResolveEnabledBuiltinModules(cfg config.Config) (map[string]bool, error) {
 		meetings.ModuleSlug:      {"ext-meetings", meetings.ModuleSlug},
 		collab.ModuleSlug:        {"ext-collab", collab.ModuleSlug},
 		cloudassets.ModuleSlug:   {"ext-cloudassets", cloudassets.ModuleSlug},
+		kbconnectors.ModuleSlug:  {"ext-kb-connectors", "kbconnectors", kbconnectors.ModuleSlug},
 		devstudio.ModuleSlug:     {"ext-devstudio", devstudio.ModuleSlug},
 	}
 	out := make(map[string]bool, len(aliases))

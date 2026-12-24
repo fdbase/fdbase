@@ -15,6 +15,7 @@ import (
 	apiext "github.com/realchendahuang/fdbase/server/internal/api/extensions"
 	apigitkb "github.com/realchendahuang/fdbase/server/internal/api/gitkb"
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
+	apikbconnectors "github.com/realchendahuang/fdbase/server/internal/api/kbconnectors"
 	apimeetings "github.com/realchendahuang/fdbase/server/internal/api/meetings"
 	apiops "github.com/realchendahuang/fdbase/server/internal/api/ops"
 	apiprojects "github.com/realchendahuang/fdbase/server/internal/api/projects"
@@ -33,6 +34,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/collab"
 	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
 	"github.com/realchendahuang/fdbase/server/internal/modules/gitkb"
+	"github.com/realchendahuang/fdbase/server/internal/modules/kbconnectors"
 	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
 	"github.com/realchendahuang/fdbase/server/internal/modules/projects"
 	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
@@ -470,6 +472,28 @@ func sliceCloudAssets() BuiltinSlice {
 				Store:       st.Store,
 				CloudAssets: svc,
 			}))
+			return nil
+		},
+	}
+}
+
+func sliceKBConnectors() BuiltinSlice {
+	return BuiltinSlice{
+		Slug:             kbconnectors.ModuleSlug,
+		Manifest:         kbconnectors.ManifestV2,
+		OpenAPIRegistrar: func() httpx.RouteRegistrar { return &apikbconnectors.Handler{} },
+		Apply: func(ctx context.Context, s *extruntime.Scope, st *BuiltinBootstrapState) error {
+			mod := kbconnectors.NewModule(kbconnectors.ServiceConfig{Pool: st.DBMgr.Pooled(), DirectPool: st.DBMgr.Direct(), Vault: st.Vault, BlobStore: resolveService(st, CapBlobStore), WireHub: resolveService(st, CapWireHub), Container: st.Container, EventBus: st.EventBus, AllowPrivateLAN: st.Cfg.GatewayAllowPrivateLAN})
+			mod.SetMigrationPool(st.DBMgr.Direct())
+			if err := bindExtensionLifecycle(ctx, st, s, mod); err != nil {
+				return err
+			}
+			svc := mod.Service()
+			extruntime.Provide(s, CapKBConnectorsService, svc)
+			RegisterSpaceInUseGuardInScope(s, st.Store, "kbconnectors", svc.HasSpaceBindings)
+			s.RegisterSearchProvider(&kbconnectors.MirrorSearchProvider{Service: svc}, extruntime.WithSearchKinds("doc"), extruntime.WithSearchPriority(70))
+			s.RegisterResolver([]string{"ext:" + kbconnectors.ModuleSlug}, &kbconnectors.MirrorResourceResolver{Service: svc})
+			extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(&apikbconnectors.Handler{Auth: st.AuthSvc, Store: st.Store, Connectors: svc}))
 			return nil
 		},
 	}
