@@ -204,11 +204,21 @@ func TestTestKernelIsolated_Conversations_Migrate_SpaceHooks_DSAR_AndCRUD(t *tes
 	}
 
 	// Participants & Messages (append 10 messages so CompactConversation actually compacts!)
+	findUserParticipant := func(list []Participant) Participant {
+		t.Helper()
+		for _, p := range list {
+			if p.SubjectType == SubjectUser && p.SubjectID == subject.User.ID {
+				return p
+			}
+		}
+		t.Fatalf("user participant %s not found in %+v", subject.User.ID, list)
+		return Participant{}
+	}
 	parts, err := svc.ListParticipants(ctx, conv.ID)
 	if err != nil || len(parts) == 0 {
 		t.Fatalf("ListParticipants failed: %+v err=%v", parts, err)
 	}
-	ownerPartID := parts[0].ID
+	ownerPartID := findUserParticipant(parts).ID
 
 	for i := 1; i <= 10; i++ {
 		senderType := SenderUser
@@ -298,6 +308,7 @@ func TestTestKernelIsolated_Conversations_Migrate_SpaceHooks_DSAR_AndCRUD(t *tes
 	}
 
 	// ServeSSE & BroadcastAuthRevoked through Service wrappers
+	beforeSubs := hub.ActiveSubscribers(conv.ID)
 	sseCtx, sseCancel := context.WithCancel(ctx)
 	sseReq := httptest.NewRequest(http.MethodGet, "/events", nil).WithContext(sseCtx)
 	sseRec := httptest.NewRecorder()
@@ -306,7 +317,15 @@ func TestTestKernelIsolated_Conversations_Migrate_SpaceHooks_DSAR_AndCRUD(t *tes
 		svc.ServeSSE(sseRec, sseReq, conv.ID, subject.User.ID)
 		close(sseDone)
 	}()
-	time.Sleep(30 * time.Millisecond)
+	subDeadline := time.Now().Add(2 * time.Second)
+	for hub.ActiveSubscribers(conv.ID) <= beforeSubs {
+		if time.Now().After(subDeadline) {
+			sseCancel()
+			<-sseDone
+			t.Fatalf("timed out waiting for ServeSSE subscriber registration")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	revoked := svc.BroadcastAuthRevoked(subject.User.ID)
 	if revoked == 0 {
 		t.Fatalf("expected BroadcastAuthRevoked to disconnect >=1 subscriber")
@@ -356,9 +375,13 @@ func TestTestKernelIsolated_Conversations_Migrate_SpaceHooks_DSAR_AndCRUD(t *tes
 	if redactedCount != 5 {
 		t.Fatalf("expected 5 redacted messages in PG17, got %d", redactedCount)
 	}
-	partsAfter, _ := svc.ListParticipants(ctx, conv.ID)
-	if partsAfter[0].DisplayName != coreops.DSARErasedDisplayName {
-		t.Fatalf("expected participant display_name=%q after erasure, got %q", coreops.DSARErasedDisplayName, partsAfter[0].DisplayName)
+	partsAfter, err := svc.ListParticipants(ctx, conv.ID)
+	if err != nil {
+		t.Fatalf("ListParticipants after erasure: %v", err)
+	}
+	erasedUserPart := findUserParticipant(partsAfter)
+	if erasedUserPart.DisplayName != coreops.DSARErasedDisplayName {
+		t.Fatalf("expected participant display_name=%q after erasure, got %q", coreops.DSARErasedDisplayName, erasedUserPart.DisplayName)
 	}
 
 	// DeleteConversation empty error + success
