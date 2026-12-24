@@ -2010,6 +2010,30 @@
         ],
         "type": "object"
       },
+      "Attendee": {
+        "additionalProperties": false,
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "is_external": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "email"
+        ],
+        "type": "object"
+      },
       "AuditEventRecord": {
         "additionalProperties": false,
         "properties": {
@@ -2276,6 +2300,40 @@
         "required": [
           "plugin_slug",
           "connected"
+        ],
+        "type": "object"
+      },
+      "AvailableSlot": {
+        "additionalProperties": false,
+        "properties": {
+          "end_local": {
+            "type": "string"
+          },
+          "end_utc": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "start_local": {
+            "type": "string"
+          },
+          "start_utc": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "weekday": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "start_utc",
+          "end_utc",
+          "start_local",
+          "end_local",
+          "timezone",
+          "weekday"
         ],
         "type": "object"
       },
@@ -3515,6 +3573,317 @@
         },
         "required": [
           "data"
+        ],
+        "type": "object"
+      },
+      "BusyInterval": {
+        "additionalProperties": false,
+        "properties": {
+          "end_utc": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "start_utc": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start_utc",
+          "end_utc"
+        ],
+        "type": "object"
+      },
+      "Calendar": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/Calendar.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "color_token": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "external_color": {
+            "type": "string"
+          },
+          "external_id": {
+            "type": "string"
+          },
+          "feed_url": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "is_read_only": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "owner_id": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "space_slug": {
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          },
+          "visibility": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "space_id",
+          "space_slug",
+          "name",
+          "description",
+          "color_token",
+          "timezone",
+          "visibility",
+          "provider",
+          "is_read_only",
+          "uri",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "CalendarEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/CalendarEvent.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "attendees": {
+            "items": {
+              "$ref": "#/components/schemas/Attendee"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "calendar_id": {
+            "type": "string"
+          },
+          "conference_url": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "dtend_local": {
+            "type": "string"
+          },
+          "dtstart_local": {
+            "type": "string"
+          },
+          "end_date": {
+            "type": "string"
+          },
+          "end_tz": {
+            "type": "string"
+          },
+          "end_utc": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "etag": {
+            "type": "string"
+          },
+          "exdates": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "ical_extra": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "ical_uid": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "is_all_day": {
+            "type": "boolean"
+          },
+          "is_cancelled": {
+            "type": "boolean"
+          },
+          "is_floating": {
+            "type": "boolean"
+          },
+          "linked_uris": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "location": {
+            "type": "string"
+          },
+          "master_event_id": {
+            "type": "string"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "rdates": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "recurrence_horizon_until": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "recurrence_id": {
+            "type": "string"
+          },
+          "reminder_minutes": {
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "rrule": {
+            "type": "string"
+          },
+          "sequence": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "space_slug": {
+            "type": "string"
+          },
+          "start_date": {
+            "type": "string"
+          },
+          "start_tz": {
+            "type": "string"
+          },
+          "start_utc": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "transparency": {
+            "type": "string"
+          },
+          "trust_level": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "space_id",
+          "space_slug",
+          "calendar_id",
+          "title",
+          "description",
+          "location",
+          "conference_url",
+          "is_all_day",
+          "is_floating",
+          "start_utc",
+          "end_utc",
+          "dtstart_local",
+          "dtend_local",
+          "start_tz",
+          "end_tz",
+          "rrule",
+          "exdates",
+          "status",
+          "transparency",
+          "attendees",
+          "linked_uris",
+          "reminder_minutes",
+          "trust_level",
+          "ical_uid",
+          "sequence",
+          "etag",
+          "uri",
+          "created_at",
+          "updated_at"
         ],
         "type": "object"
       },
@@ -5938,6 +6307,74 @@
         },
         "type": "object"
       },
+      "CreateCalendarBodyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/CreateCalendarBodyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "color_token": {
+            "enum": [
+              "accent",
+              "info",
+              "success",
+              "warning",
+              "danger",
+              "neutral"
+            ],
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "feed_url": {
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          "provider": {
+            "enum": [
+              "local",
+              "ics",
+              "caldav",
+              "google",
+              "microsoft",
+              "feishu"
+            ],
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "space_slug": {
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "visibility": {
+            "enum": [
+              "private",
+              "shared",
+              "public"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
       "CreateChannelBodyInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -6275,6 +6712,123 @@
           "slug",
           "dsn",
           "allowed_tables"
+        ],
+        "type": "object"
+      },
+      "CreateEventBodyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/CreateEventBodyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "attendees": {
+            "items": {
+              "$ref": "#/components/schemas/Attendee"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "calendar_id": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "conference_url": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "end": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "end_tz": {
+            "type": "string"
+          },
+          "exdates": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "idempotency_key": {
+            "type": "string"
+          },
+          "is_all_day": {
+            "type": "boolean"
+          },
+          "is_floating": {
+            "type": "boolean"
+          },
+          "linked_uris": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "location": {
+            "type": "string"
+          },
+          "reminder_minutes": {
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "rrule": {
+            "type": "string"
+          },
+          "start": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "start_tz": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "confirmed",
+              "tentative",
+              "cancelled"
+            ],
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+          },
+          "transparency": {
+            "enum": [
+              "opaque",
+              "transparent"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "calendar_id",
+          "title",
+          "start",
+          "end"
         ],
         "type": "object"
       },
@@ -8014,6 +8568,60 @@
         ],
         "type": "object"
       },
+      "DeleteCalendarOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/DeleteCalendarOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "deleted": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "deleted",
+          "id"
+        ],
+        "type": "object"
+      },
+      "DeleteEventOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/DeleteEventOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "deleted": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "deleted",
+          "id",
+          "scope"
+        ],
+        "type": "object"
+      },
       "DeleteSpaceFileOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -9328,6 +9936,155 @@
         },
         "type": "object"
       },
+      "EventOccurrence": {
+        "additionalProperties": false,
+        "properties": {
+          "attendees": {
+            "items": {
+              "$ref": "#/components/schemas/Attendee"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "calendar_id": {
+            "type": "string"
+          },
+          "calendar_name": {
+            "type": "string"
+          },
+          "color_token": {
+            "type": "string"
+          },
+          "conference_url": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "end_date": {
+            "type": "string"
+          },
+          "end_local": {
+            "type": "string"
+          },
+          "end_tz": {
+            "type": "string"
+          },
+          "end_utc": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "event_id": {
+            "type": "string"
+          },
+          "is_all_day": {
+            "type": "boolean"
+          },
+          "is_recurring": {
+            "type": "boolean"
+          },
+          "linked_uris": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "location": {
+            "type": "string"
+          },
+          "master_event_id": {
+            "type": "string"
+          },
+          "occurrence_id": {
+            "type": "string"
+          },
+          "recurrence_id": {
+            "type": "string"
+          },
+          "reminder_minutes": {
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "rrule": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "space_slug": {
+            "type": "string"
+          },
+          "start_date": {
+            "type": "string"
+          },
+          "start_local": {
+            "type": "string"
+          },
+          "start_tz": {
+            "type": "string"
+          },
+          "start_utc": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "transparency": {
+            "type": "string"
+          },
+          "trust_level": {
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "occurrence_id",
+          "event_id",
+          "calendar_id",
+          "calendar_name",
+          "color_token",
+          "space_id",
+          "space_slug",
+          "title",
+          "description",
+          "location",
+          "conference_url",
+          "is_all_day",
+          "is_recurring",
+          "start_utc",
+          "end_utc",
+          "start_local",
+          "end_local",
+          "start_tz",
+          "end_tz",
+          "status",
+          "transparency",
+          "rrule",
+          "attendees",
+          "linked_uris",
+          "reminder_minutes",
+          "trust_level",
+          "uri"
+        ],
+        "type": "object"
+      },
       "ExecutiveBrief": {
         "additionalProperties": false,
         "properties": {
@@ -10078,6 +10835,104 @@
         ],
         "type": "object"
       },
+      "FindSlotsBodyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/FindSlotsBodyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "calendar_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "duration_minutes": {
+            "format": "int64",
+            "maximum": 1440,
+            "minimum": 5,
+            "type": "integer"
+          },
+          "end": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "max_results": {
+            "format": "int64",
+            "maximum": 50,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "start": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "weekdays_only": {
+            "type": "boolean"
+          },
+          "workday_end": {
+            "type": "string"
+          },
+          "workday_start": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "calendar_ids",
+          "start",
+          "end",
+          "duration_minutes"
+        ],
+        "type": "object"
+      },
+      "FindSlotsResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/FindSlotsResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "duration_minutes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "slots": {
+            "items": {
+              "$ref": "#/components/schemas/AvailableSlot"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "timezone": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "timezone",
+          "duration_minutes",
+          "slots"
+        ],
+        "type": "object"
+      },
       "FitoutAssets": {
         "additionalProperties": false,
         "properties": {
@@ -10294,6 +11149,100 @@
           "auto_number",
           "label",
           "value"
+        ],
+        "type": "object"
+      },
+      "FreeBusyBodyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/FreeBusyBodyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "calendar_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "end": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "start": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "calendar_ids",
+          "start",
+          "end"
+        ],
+        "type": "object"
+      },
+      "FreeBusyResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/FreeBusyResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "calendars": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/BusyInterval"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "type": "object"
+          },
+          "end": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "merged_busy": {
+            "items": {
+              "$ref": "#/components/schemas/BusyInterval"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "start": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "timezone",
+          "calendars",
+          "merged_busy"
         ],
         "type": "object"
       },
@@ -12134,6 +13083,87 @@
         ],
         "type": "object"
       },
+      "ImportICSBodyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ImportICSBodyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "ics_content": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "trust_level": {
+            "enum": [
+              "untrusted_external",
+              "internal"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "ics_content"
+        ],
+        "type": "object"
+      },
+      "ImportICSResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ImportICSResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/CalendarEvent"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "imported": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "skipped": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "updated": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "imported",
+          "updated",
+          "skipped",
+          "events",
+          "warnings"
+        ],
+        "type": "object"
+      },
       "ImportRowError": {
         "additionalProperties": false,
         "properties": {
@@ -13457,6 +14487,33 @@
         ],
         "type": "object"
       },
+      "ListCalendarsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListCalendarsOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Calendar"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "ListChannelGroupsOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -13734,6 +14791,45 @@
         },
         "required": [
           "items"
+        ],
+        "type": "object"
+      },
+      "ListEventsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListEventsOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/EventOccurrence"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "window_end": {
+            "type": "string"
+          },
+          "window_start": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "items",
+          "window_start",
+          "window_end",
+          "timezone"
         ],
         "type": "object"
       },
@@ -24584,6 +25680,49 @@
         },
         "type": "object"
       },
+      "UpdateCalendarBodyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/UpdateCalendarBodyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "color_token": {
+            "enum": [
+              "accent",
+              "info",
+              "success",
+              "warning",
+              "danger",
+              "neutral"
+            ],
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "visibility": {
+            "enum": [
+              "private",
+              "shared",
+              "public"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "UpdateChannelBodyInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -24906,6 +26045,96 @@
             "type": "string"
           },
           "url": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "UpdateEventBodyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/UpdateEventBodyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "attendees": {
+            "items": {
+              "$ref": "#/components/schemas/Attendee"
+            },
+            "type": "array"
+          },
+          "conference_url": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "end": {
+            "type": "string"
+          },
+          "end_tz": {
+            "type": "string"
+          },
+          "exdates": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "is_all_day": {
+            "type": "boolean"
+          },
+          "is_floating": {
+            "type": "boolean"
+          },
+          "linked_uris": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "location": {
+            "type": "string"
+          },
+          "recurrence_id": {
+            "type": "string"
+          },
+          "reminder_minutes": {
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "rrule": {
+            "type": "string"
+          },
+          "scope": {
+            "enum": [
+              "single",
+              "series",
+              "this_and_following"
+            ],
+            "type": "string"
+          },
+          "start": {
+            "type": "string"
+          },
+          "start_tz": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "transparency": {
             "type": "string"
           }
         },
@@ -30209,6 +31438,639 @@
         "summary": "Reload white-label brand cache and broadcast reload signal across HA peers",
         "tags": [
           "System"
+        ]
+      }
+    },
+    "/api/v1/calendar/calendars": {
+      "get": {
+        "operationId": "calendar-list-calendars",
+        "parameters": [
+          {
+            "explode": false,
+            "in": "query",
+            "name": "space_slug",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "space_id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListCalendarsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List calendars accessible in caller spaces (mod-calendar)",
+        "tags": [
+          "Calendar"
+        ]
+      },
+      "post": {
+        "operationId": "calendar-create-calendar",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCalendarBodyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Calendar"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Create a calendar in a space (mod-calendar)",
+        "tags": [
+          "Calendar"
+        ]
+      }
+    },
+    "/api/v1/calendar/calendars/{id}": {
+      "delete": {
+        "operationId": "calendar-delete-calendar",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteCalendarOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Soft-delete a calendar and its occurrences (mod-calendar)",
+        "tags": [
+          "Calendar"
+        ]
+      },
+      "get": {
+        "operationId": "calendar-get-calendar",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Calendar"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get calendar details by ID (mod-calendar)",
+        "tags": [
+          "Calendar"
+        ]
+      },
+      "patch": {
+        "operationId": "calendar-update-calendar",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCalendarBodyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Calendar"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Update calendar metadata (mod-calendar)",
+        "tags": [
+          "Calendar"
+        ]
+      }
+    },
+    "/api/v1/calendar/calendars/{id}/import-ics": {
+      "post": {
+        "operationId": "calendar-import-ics",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportICSBodyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportICSResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Import RFC 5545 .ics events into a calendar with untrusted-text sanitization (mod-calendar)",
+        "tags": [
+          "Calendar"
+        ]
+      }
+    },
+    "/api/v1/calendar/events": {
+      "get": {
+        "operationId": "calendar-list-events",
+        "parameters": [
+          {
+            "explode": false,
+            "in": "query",
+            "name": "start",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "end",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "calendar_ids",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "space_slug",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "space_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "timezone",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "include_cancelled",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListEventsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Query expanded calendar event occurrences within a bounded time window (mod-calendar)",
+        "tags": [
+          "Calendar"
+        ]
+      },
+      "post": {
+        "operationId": "calendar-create-event",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateEventBodyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarEvent"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Create a standalone or recurring calendar event (mod-calendar)",
+        "tags": [
+          "Calendar"
+        ]
+      }
+    },
+    "/api/v1/calendar/events/{id}": {
+      "delete": {
+        "operationId": "calendar-delete-event",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "scope",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "recurrence_id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteEventOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Delete a calendar event or single recurring occurrence (mod-calendar)",
+        "tags": [
+          "Calendar"
+        ]
+      },
+      "get": {
+        "operationId": "calendar-get-event",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarEvent"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get a calendar event by ID (mod-calendar)",
+        "tags": [
+          "Calendar"
+        ]
+      },
+      "patch": {
+        "operationId": "calendar-update-event",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateEventBodyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarEvent"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Update a calendar event (single instance, entire series, or this-and-following) (mod-calendar)",
+        "tags": [
+          "Calendar"
+        ]
+      }
+    },
+    "/api/v1/calendar/find-slots": {
+      "post": {
+        "operationId": "calendar-find-slots",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FindSlotsBodyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FindSlotsResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Deterministically find available meeting slots respecting working hours and timezone (mod-calendar)",
+        "tags": [
+          "Calendar"
+        ]
+      }
+    },
+    "/api/v1/calendar/freebusy": {
+      "post": {
+        "operationId": "calendar-freebusy",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FreeBusyBodyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FreeBusyResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Query opaque FreeBusy intervals without leaking event titles or descriptions (mod-calendar)",
+        "tags": [
+          "Calendar"
         ]
       }
     },
