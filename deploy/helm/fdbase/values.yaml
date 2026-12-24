@@ -120,6 +120,8 @@ podSecurityContext:
   runAsUser: 10001
   runAsGroup: 10001
   fsGroup: 10001
+  supplementalGroups:
+    - 10002
   fsGroupChangePolicy: OnRootMismatch
   seccompProfile:
     type: RuntimeDefault
@@ -132,6 +134,20 @@ securityContext:
   capabilities:
     drop:
       - ALL
+
+# Dedicated UID 10002 agent process supervisor sidecar (zero control-plane secrets)
+agentSupervisor:
+  enabled: true
+  socketPath: "/data/runtime/supervisor/agent-supervisor.sock"
+  resources: {}
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10002
+    runAsGroup: 10002
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop:
+        - ALL
 
 service:
   type: ClusterIP

@@ -49,7 +49,7 @@ func main() {
 			sockPath = strings.TrimSpace(cfg.AgentSupervisorSocket)
 		}
 		if sockPath == "" {
-			sockPath = filepath.Join(cfg.DataDir, "runtime", "agent-supervisor.sock")
+			sockPath = filepath.Join(cfg.DataDir, "runtime", "supervisor", "agent-supervisor.sock")
 		}
 		srv, err := drivers.NewAgentSupervisorServer(drivers.AgentSupervisorConfig{
 			SocketPath:  sockPath,

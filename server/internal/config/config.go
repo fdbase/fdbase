@@ -188,6 +188,7 @@ var StandardDataDirs = []string{
 	"agents",
 	"runtime",
 	"runtime/sessions",
+	"runtime/supervisor",
 	"runtime/git",
 	"runtime/pids",
 	"runtime/tokens",
@@ -374,8 +375,8 @@ func StandardDataDirMode(sub string) os.FileMode {
 	case "blobs", "backups", "meetings", "agents", "refinery", "refinery/.cache", "cache/assets", "cache/blobs":
 		// Control-plane exclusive: zero group/world access for UID 10002.
 		return 0o700
-	case "spaces", "sessions", "runtime/sessions":
-		// Shared with fdbase-agent group (GID 10002) for workspace/session read-write; zero world access.
+	case "spaces", "sessions", "runtime/sessions", "runtime/supervisor":
+		// Shared with fdbase-agent group (GID 10002) for workspace/session/supervisor-socket read-write; zero world access.
 		return 0o770
 	default:
 		// Group-scoped read/traverse (git, cache, cache/updates, runtime, runtime/tokens, runtime/git,

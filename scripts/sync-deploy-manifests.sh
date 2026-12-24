@@ -232,6 +232,8 @@ required_compose_tokens = [
     "- ALL",
     "FDBASE_AGENT_UID",
     "FDBASE_AGENT_GID",
+    "FDBASE_AGENT_SUPERVISOR_SOCKET",
+    "--agent-supervisor",
     "10002",
     "/api/v1/healthz",
     "FDBASE_DATABASE_URL",
@@ -275,6 +277,8 @@ for tok in (
     "/usr/local/bin/fdbased --init-dirs",
     "FDBASED_UID=10001",
     "FDBASE_AGENT_UID=10002",
+    "usermod -aG fdbase-agent fdbased",
+    "/data/runtime/supervisor",
     "github.com/realchendahuang/fdbase/server/internal/config.Version=",
 ):
     if tok not in dockerfile:
@@ -304,6 +308,30 @@ helm_values = (root / "deploy/helm/fdbase/values.yaml").read_text(encoding="utf-
 for tok in ("runAsUser: 10001", "agentUid: 10002", "/api/v1/healthz", "/api/v1/readyz", "refineryEngine:"):
     if tok not in helm_values:
         errors.append(f"deploy/helm/fdbase/values.yaml missing required token: {tok!r}")
+
+# 10. Dual-UID agent-supervisor sidecar / systemd unit parity checks
+supervisor_unit = root / "deploy/systemd/fdbase-agent-supervisor.service"
+if not supervisor_unit.is_file():
+    errors.append("Missing deploy/systemd/fdbase-agent-supervisor.service")
+else:
+    sutxt = supervisor_unit.read_text(encoding="utf-8")
+    for tok in ("User=fdbase-agent", "Group=fdbase-agent", "--agent-supervisor"):
+        if tok not in sutxt:
+            errors.append(f"deploy/systemd/fdbase-agent-supervisor.service missing required token: {tok!r}")
+    if re.search(r"(?m)^\s*EnvironmentFile\s*=", sutxt):
+        errors.append("deploy/systemd/fdbase-agent-supervisor.service must NOT load EnvironmentFile (zero-secret rule)")
+
+fdbased_unit = (root / "deploy/systemd/fdbased.service").read_text(encoding="utf-8")
+if "FDBASE_AGENT_SUPERVISOR_SOCKET" not in fdbased_unit:
+    errors.append("deploy/systemd/fdbased.service missing required token: 'FDBASE_AGENT_SUPERVISOR_SOCKET'")
+
+helm_cm = (root / "deploy/helm/fdbase/templates/configmap.yaml").read_text(encoding="utf-8")
+if "FDBASE_AGENT_SUPERVISOR_SOCKET" not in helm_cm:
+    errors.append("deploy/helm/fdbase/templates/configmap.yaml missing required token: 'FDBASE_AGENT_SUPERVISOR_SOCKET'")
+
+helm_deploy = (root / "deploy/helm/fdbase/templates/deployment.yaml").read_text(encoding="utf-8")
+if "agent-supervisor" not in helm_deploy:
+    errors.append("deploy/helm/fdbase/templates/deployment.yaml missing required token: 'agent-supervisor'")
 
 if errors:
     print(f"DEPLOY MANIFEST VERIFICATION FAILED ({len(errors)} issue(s)):", file=sys.stderr)

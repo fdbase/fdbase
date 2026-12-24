@@ -70,6 +70,8 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    group_add:
+      - "10002"
     init: true
     depends_on:
       postgres:
@@ -100,6 +102,7 @@ services:
       FDBASE_HOST_MEMORY_LIMIT_MB: ${FDBASE_HOST_MEMORY_LIMIT_MB:-0}
       FDBASE_AGENT_UID: ${FDBASE_AGENT_UID:-10002}
       FDBASE_AGENT_GID: ${FDBASE_AGENT_GID:-10002}
+      FDBASE_AGENT_SUPERVISOR_SOCKET: /data/runtime/supervisor/agent-supervisor.sock
       FDBASE_GATEWAY_ALLOW_PRIVATE_LAN: ${FDBASE_GATEWAY_ALLOW_PRIVATE_LAN:-false}
       FDBASE_ACP_ALLOWED_BINS: ${FDBASE_ACP_ALLOWED_BINS:-}
       FDBASE_CATALOG_REFRESH_URL: ${FDBASE_CATALOG_REFRESH_URL:-}
@@ -129,6 +132,41 @@ services:
       timeout: 5s
       retries: 5
       start_period: 20s
+
+  fdbase-agent-supervisor:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: fdbase-agent-supervisor
+    user: "10002:10002"
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    init: true
+    network_mode: "service:fdbase"
+    depends_on:
+      - fdbase
+    command:
+      - /usr/local/bin/fdbased
+      - --agent-supervisor
+      - --supervisor-socket
+      - /data/runtime/supervisor/agent-supervisor.sock
+    environment:
+      FDBASE_DATA_DIR: /data
+      FDBASE_PI_BIN: pi
+      FDBASE_AGENT_UID: ${FDBASE_AGENT_UID:-10002}
+      FDBASE_AGENT_GID: ${FDBASE_AGENT_GID:-10002}
+      FDBASE_AGENT_SUPERVISOR_SOCKET: /data/runtime/supervisor/agent-supervisor.sock
+    volumes:
+      - ./data/fdbase:/data
+    healthcheck:
+      test: ["CMD-SHELL", "test -S /data/runtime/supervisor/agent-supervisor.sock"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
 
   # Optional Profile: --profile refinery
   # Default: Kreuzberg (MIT, standard HTTP /extract & /health on port 8000).

@@ -86,7 +86,14 @@ func (r *SupervisorRuntime) Spawn(ctx context.Context, cfg ProcessConfig) (Proce
 	if cfg.ChildOOMScoreAdj == 0 {
 		cfg.ChildOOMScoreAdj = DefaultChildOOMScoreAdj
 	}
-	if err := cfg.Validate(); err != nil {
+	// Dual-UID separation is enforced by the remote UID 10002 supervisor process;
+	// validate non-root AgentUID/AgentGID and all command/OOM/secret-env invariants here.
+	if cfg.RequireDualUID && (cfg.AgentUID <= 0 || cfg.AgentGID <= 0) {
+		return nil, fmt.Errorf("%w: RequireDualUID demands non-root AgentUID>0 and AgentGID>0", ErrDualUIDViolation)
+	}
+	validateCfg := cfg
+	validateCfg.RequireDualUID = false
+	if err := validateCfg.Validate(); err != nil {
 		return nil, err
 	}
 

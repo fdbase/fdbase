@@ -184,6 +184,36 @@ spec:
           volumeMounts:
             - name: data
               mountPath: {{ .Values.config.dataDir }}
+        {{- if .Values.agentSupervisor.enabled }}
+        - name: agent-supervisor
+          securityContext:
+            {{- toYaml .Values.agentSupervisor.securityContext | nindent 12 }}
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - /usr/local/bin/fdbased
+            - --agent-supervisor
+            - --supervisor-socket
+            - {{ .Values.agentSupervisor.socketPath | default (printf "%s/runtime/supervisor/agent-supervisor.sock" .Values.config.dataDir) | quote }}
+          env:
+            - name: FDBASE_DATA_DIR
+              value: {{ .Values.config.dataDir | quote }}
+            - name: FDBASE_PI_BIN
+              value: {{ .Values.config.piBin | quote }}
+            - name: FDBASE_AGENT_UID
+              value: {{ .Values.config.agentUid | quote }}
+            - name: FDBASE_AGENT_GID
+              value: {{ .Values.config.agentGid | quote }}
+            - name: FDBASE_AGENT_SUPERVISOR_SOCKET
+              value: {{ .Values.agentSupervisor.socketPath | default (printf "%s/runtime/supervisor/agent-supervisor.sock" .Values.config.dataDir) | quote }}
+          {{- with .Values.agentSupervisor.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: data
+              mountPath: {{ .Values.config.dataDir }}
+        {{- end }}
       volumes:
         - name: data
           {{- if .Values.persistence.enabled }}
