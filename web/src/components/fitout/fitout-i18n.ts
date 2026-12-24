@@ -31,7 +31,8 @@ const en = {
   "fitout.import.title": "Import .fdbpkg Package",
   "fitout.import.hint":
     "Always run a dry-run preview first to verify signatures and check Layer 5 tenant overlay impact before applying.",
-  "fitout.import.dropHint": ".fdbpkg archive · max 16 MB",
+  "fitout.import.dropHint": ".fdbpkg archive · max 11 MB",
+  "fitout.import.tooLarge": "Archive exceeds the 11 MB raw size limit (16 MB encoded request cap).",
   "fitout.import.spaceLabel": "Overlay Conflict Scope",
   "fitout.import.spaceOrgDefault": "Organization-wide (default)",
   "fitout.import.requireSig": "Require trusted signature",
@@ -66,6 +67,7 @@ const en = {
   "fitout.plan.preservedHint":
     "These customized keys remain untouched during install, upgrade, or rollback.",
   "fitout.plan.conflictTitle": "Conflicting with Tenant Overlay",
+  "fitout.plan.cautionReview": "Review downgrade or removed default keys before applying.",
   "fitout.plan.conflictHint":
     "Incoming package defaults changed under these keys. Your tenant overrides stay active; review or reset after applying if you want the new defaults.",
   "fitout.plan.addedTitle": "Added Default Keys",
@@ -179,7 +181,8 @@ const zhCN: Record<FitoutI18nKey, string> = {
   // Import & Dry-Run Panel
   "fitout.import.title": "导入 .fdbpkg 精装包",
   "fitout.import.hint": "建议先执行 Dry-Run 差异预演，核验签名并确认对客户软装层的影响后再应用。",
-  "fitout.import.dropHint": ".fdbpkg 归档文件 · 最大 16 MB",
+  "fitout.import.dropHint": ".fdbpkg 归档文件 · 最大 11 MB",
+  "fitout.import.tooLarge": "归档文件超过 11 MB 原始体积上限（编码后受 16 MB 请求限制）。",
   "fitout.import.spaceLabel": "软装冲突检查范围",
   "fitout.import.spaceOrgDefault": "全组织默认",
   "fitout.import.requireSig": "强制校验可信签名",
@@ -211,6 +214,7 @@ const zhCN: Record<FitoutI18nKey, string> = {
   "fitout.plan.preservedTitle": "客户软装已保护",
   "fitout.plan.preservedHint": "以下客户自定义配置键在安装、升级或回滚期间均会原样保留。",
   "fitout.plan.conflictTitle": "与客户软装存在重叠",
+  "fitout.plan.cautionReview": "应用前请核对版本降级或移除的默认键。",
   "fitout.plan.conflictHint":
     "新版精装包修改了以下键的默认值，但您的客户软装覆盖将继续优先保留；如需采用新默认值，可在应用后按需重置。",
   "fitout.plan.addedTitle": "新增默认配置键",

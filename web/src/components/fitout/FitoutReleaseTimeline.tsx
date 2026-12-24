@@ -121,7 +121,7 @@ export function FitoutReleaseTimeline({
         <ToneAlert
           tone="destructive"
           title={tf("fitout.releases.title")}
-          dismissible
+          dismissible={Boolean(rollbackError)}
           onDismiss={() => setRollbackError(null)}
           locale={toneLocale}
         >

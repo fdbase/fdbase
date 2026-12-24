@@ -159,7 +159,7 @@ export function FitoutOverlayInspector({
         <ToneAlert
           tone="destructive"
           title={tf("fitout.overlay.title")}
-          dismissible
+          dismissible={Boolean(actionError)}
           onDismiss={() => setActionError(null)}
           locale={toneLocale}
         >
@@ -200,7 +200,10 @@ export function FitoutOverlayInspector({
               <ToneSelect
                 size="sm"
                 value={spaceScope}
-                onValueChange={onSpaceScopeChange}
+                onValueChange={(val) => {
+                  setActionError(null);
+                  onSpaceScopeChange(val);
+                }}
                 options={spaceOptions}
                 aria-label={tf("fitout.overlay.scopeLabel")}
               />

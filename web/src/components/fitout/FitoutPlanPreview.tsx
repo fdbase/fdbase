@@ -357,7 +357,9 @@ export function FitoutPlanPreview({ preview, applying, onApply, onClear }: Fitou
               strokeWidth={TONE_ICON_STROKE}
               absoluteStrokeWidth
             />
-            {tf("fitout.plan.conflictTitle")}
+            {summary.hasConflicts
+              ? tf("fitout.plan.conflictTitle")
+              : tf("fitout.plan.cautionReview")}
           </span>
         ) : (
           <span />

@@ -48,7 +48,7 @@ export interface FitoutCenterTabProps {
 export function FitoutCenterTab({
   spaces,
   refreshTick = 0,
-  canManage = true,
+  canManage = false,
 }: FitoutCenterTabProps) {
   const { locale, toneLocale, t } = useI18n();
   const isZh = locale === "zh-CN";
@@ -436,6 +436,7 @@ export function FitoutCenterTab({
 
             {detailTab === "overlay" ? (
               <FitoutOverlayInspector
+                key={selectedBundle.slug}
                 bundle={selectedBundle}
                 effective={effective}
                 loading={loadingEffective}
@@ -463,6 +464,7 @@ export function FitoutCenterTab({
               />
             ) : (
               <FitoutReleaseTimeline
+                key={selectedBundle.slug}
                 slug={selectedBundle.slug}
                 spaceId={activeSpaceId}
                 releases={releases}

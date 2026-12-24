@@ -25,7 +25,7 @@ import type { SpaceSummary } from "@/types";
 import { type FitoutI18nKey, formatFitoutText } from "./fitout-i18n";
 import { FitoutPlanPreview } from "./FitoutPlanPreview";
 
-const MAX_ARCHIVE_BYTES = 16 * 1024 * 1024;
+const MAX_ARCHIVE_BYTES = 11 * 1024 * 1024; // 11 MiB raw -> ~14.7 MiB base64 JSON body (within 16 MiB server cap)
 const ORG_SCOPE_VALUE = "__org__";
 
 export interface FitoutImportPanelProps {
@@ -94,6 +94,10 @@ export function FitoutImportPanel({ spaces, onApplied }: FitoutImportPanelProps)
     setErrorMsg(null);
     setErrorDetail(undefined);
     setPreview(null);
+    if (file.size > MAX_ARCHIVE_BYTES) {
+      setErrorMsg(tf("fitout.import.tooLarge"));
+      return;
+    }
     try {
       const buf = await file.arrayBuffer();
       const b64 = arrayBufferToBase64(new Uint8Array(buf));
