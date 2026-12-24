@@ -1,5 +1,6 @@
 import { extraCalendarEn } from "./extra-calendar.ts";
 import { extraDataEn } from "./extra-data.ts";
+import { extraOntologyEn } from "./extra-ontology.ts";
 import { extraOpsEn } from "./extra-ops.ts";
 import type { TranslationDict } from "./zh-CN.ts";
 
@@ -2663,6 +2664,7 @@ export const en: TranslationDict = {
   "humanFormat.cron.custom": "Custom schedule",
   ...extraCalendarEn,
   ...extraDataEn,
+  ...extraOntologyEn,
   ...extraOpsEn,
   "collab.ext.deleteBacklink": "Remove link",
   "wiki.mode.aria": "Switch document editing mode",

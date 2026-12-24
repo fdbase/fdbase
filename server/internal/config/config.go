@@ -64,6 +64,8 @@ const (
 	DeployModeBinary     = "binary"
 
 	ProfileMinimal    = "minimal"
+	ProfileBase       = "base"
+	ProfileFDE        = "fde"
 	ProfileWorkspace  = "workspace"
 	ProfileEnterprise = "enterprise"
 
@@ -137,12 +139,16 @@ func normalizeUpdateChannel(raw string) string {
 	}
 }
 
-// NormalizeProfile validates and normalizes FDBASE_PROFILE to minimal, workspace, or enterprise.
+// NormalizeProfile validates and normalizes FDBASE_PROFILE to minimal, base, fde, workspace, or enterprise.
 // Defaults to enterprise for full backwards compatibility.
 func NormalizeProfile(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case ProfileMinimal:
 		return ProfileMinimal
+	case ProfileBase:
+		return ProfileBase
+	case ProfileFDE:
+		return ProfileFDE
 	case ProfileWorkspace:
 		return ProfileWorkspace
 	case ProfileEnterprise:

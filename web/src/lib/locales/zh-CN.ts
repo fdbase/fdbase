@@ -1,5 +1,6 @@
 import { extraCalendarZh } from "./extra-calendar.ts";
 import { extraDataZh } from "./extra-data.ts";
+import { extraOntologyZh } from "./extra-ontology.ts";
 import { extraOpsZh } from "./extra-ops.ts";
 
 export const zhCN = {
@@ -2557,6 +2558,7 @@ export const zhCN = {
   "humanFormat.cron.custom": "自定义定时规则",
   ...extraCalendarZh,
   ...extraDataZh,
+  ...extraOntologyZh,
   ...extraOpsZh,
   "collab.ext.deleteBacklink": "移除关联",
   "wiki.mode.aria": "切换文档编辑视图",

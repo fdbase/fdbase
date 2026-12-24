@@ -27,9 +27,9 @@ describe("ui-manifest-driven ShellPluginRegistry & dynamic navigation", () => {
         assert.equal(registry.hasPlugin(id), true, `Expected builtin plugin ${id} to be active`);
       }
 
-      assert.equal(registry.getVisibleSlots("nav.workspace").length, 6);
+      assert.equal(registry.getVisibleSlots("nav.workspace").length, 7);
       assert.equal(registry.getVisibleSlots("nav.operations").length, 5);
-      assert.equal(registry.getVisibleSlots("view.route").length, 11);
+      assert.equal(registry.getVisibleSlots("view.route").length, 12);
       assert.ok(registry.getVisibleSlots("hub.contextProvider").length >= 4);
       assert.ok(registry.getVisibleSlots("command.provider").length >= 1);
 
@@ -86,7 +86,7 @@ describe("ui-manifest-driven ShellPluginRegistry & dynamic navigation", () => {
         },
       });
 
-      assert.equal(registry.getVisibleSlots("nav.workspace").length, 7);
+      assert.equal(registry.getVisibleSlots("nav.workspace").length, 8);
       assert.deepEqual(parseHashRoute("#/crm-deals/deal-99?space=sales"), {
         nav: "crm_deals",
         spaceSlug: "sales",
@@ -106,7 +106,7 @@ describe("ui-manifest-driven ShellPluginRegistry & dynamic navigation", () => {
       });
 
       disposeCrm();
-      assert.equal(registry.getVisibleSlots("nav.workspace").length, 6);
+      assert.equal(registry.getVisibleSlots("nav.workspace").length, 7);
       assert.equal(registry.getRouteEntry("crm_deals"), undefined);
     } finally {
       disposeBuiltins();

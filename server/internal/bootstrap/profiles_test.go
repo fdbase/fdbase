@@ -6,10 +6,15 @@ import (
 	"testing"
 
 	"github.com/realchendahuang/fdbase/server/internal/config"
+	"github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
 	"github.com/realchendahuang/fdbase/server/internal/modules/channels"
+	"github.com/realchendahuang/fdbase/server/internal/modules/collab"
+	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
+	"github.com/realchendahuang/fdbase/server/internal/modules/gitkb"
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
+	"github.com/realchendahuang/fdbase/server/internal/modules/projects"
 	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
 	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
 )
@@ -82,6 +87,77 @@ func TestResolveEnabledBuiltinModules_MatrixAndPatchOverrides(t *testing.T) {
 
 	if _, err := ResolveEnabledBuiltinModules(config.Config{Profile: "standard", PatchFile: filepath.Join(tmpDir, "missing.yaml")}); err == nil {
 		t.Fatalf("expected error on missing patch file")
+	}
+}
+
+func TestResolveEnabledBuiltinModules_BaseAndFDEProfiles(t *testing.T) {
+	baseMods, err := ResolveEnabledBuiltinModules(config.Config{Profile: config.ProfileBase})
+	if err != nil {
+		t.Fatalf("profile base: %v", err)
+	}
+	for _, want := range []string{"ontology", "connectors", kb.ModuleSlug, tables.ModuleSlug, collab.ModuleSlug, devstudio.ModuleSlug} {
+		if !baseMods[want] {
+			t.Errorf("base profile missing expected module %q (got %v)", want, baseMods)
+		}
+	}
+	for _, forbidden := range []string{
+		workflows.ModuleSlug,
+		gitkb.ModuleSlug,
+		conversations.ModuleSlug,
+		meetings.ModuleSlug,
+		projects.ModuleSlug,
+		agentrooms.ModuleSlug,
+		channels.ModuleSlug,
+		"samples",
+	} {
+		if baseMods[forbidden] {
+			t.Errorf("base profile must not enable %q (got %v)", forbidden, baseMods)
+		}
+	}
+
+	fdeMods, err := ResolveEnabledBuiltinModules(config.Config{Profile: config.ProfileFDE})
+	if err != nil {
+		t.Fatalf("profile fde: %v", err)
+	}
+	for _, want := range []string{
+		"ontology",
+		"connectors",
+		kb.ModuleSlug,
+		tables.ModuleSlug,
+		collab.ModuleSlug,
+		devstudio.ModuleSlug,
+		workflows.ModuleSlug,
+		gitkb.ModuleSlug,
+	} {
+		if !fdeMods[want] {
+			t.Errorf("fde profile missing expected module %q (got %v)", want, fdeMods)
+		}
+	}
+	for _, forbidden := range []string{
+		conversations.ModuleSlug,
+		meetings.ModuleSlug,
+		projects.ModuleSlug,
+		agentrooms.ModuleSlug,
+		channels.ModuleSlug,
+		"samples",
+	} {
+		if fdeMods[forbidden] {
+			t.Errorf("fde profile must not enable office suite module %q (got %v)", forbidden, fdeMods)
+		}
+	}
+
+	// Base profile keeps optional RAG and Refinery off by default; FDE activates them when available.
+	if on, err := ResolveRAGPluginEnabled(config.Config{Profile: config.ProfileBase}, true); err != nil || on {
+		t.Fatalf("base RAG: want false, got %v err=%v", on, err)
+	}
+	if on, err := ResolveRAGPluginEnabled(config.Config{Profile: config.ProfileFDE}, true); err != nil || !on {
+		t.Fatalf("fde+pgvector RAG: want true, got %v err=%v", on, err)
+	}
+	if on, err := ResolveRefineryPluginEnabled(config.Config{Profile: config.ProfileBase}, baseMods); err != nil || on {
+		t.Fatalf("base refinery: want false, got %v err=%v", on, err)
+	}
+	if on, err := ResolveRefineryPluginEnabled(config.Config{Profile: config.ProfileFDE}, fdeMods); err != nil || !on {
+		t.Fatalf("fde+kb refinery: want true, got %v err=%v", on, err)
 	}
 }
 

@@ -934,7 +934,7 @@ type PatchConfig struct {
 func (p PatchConfig) Validate() error {
 	if p.Profile != "" {
 		if _, ok := DefaultProfile(p.Profile); !ok {
-			return fmt.Errorf("unknown profile %q: expected minimal|workspace|enterprise", p.Profile)
+			return fmt.Errorf("unknown profile %q: expected minimal|base|fde|workspace|enterprise", p.Profile)
 		}
 	}
 	for i, slug := range p.Enable {
@@ -1017,7 +1017,7 @@ func DefaultProfile(name ProfileName) (ProfileConfig, bool) {
 			RequirePGVector: false,
 		}, true
 	default:
-		return ProfileConfig{}, false
+		return dataFoundationProfile(name)
 	}
 }
 
