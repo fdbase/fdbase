@@ -1,4 +1,4 @@
-package main
+package clusterbridge
 
 import (
 	"bufio"
@@ -18,11 +18,11 @@ import (
 	platformha "github.com/realchendahuang/fdbase/server/internal/platform/ha"
 )
 
-// clusterComputeNodeBridge adapts a local bridge.ComputeNodeWSHub with optional HA peer
+// Bridge adapts a local bridge.ComputeNodeWSHub with optional HA peer
 // forwarding keyed by compute_nodes.labels["connected_control_node"]. High-frequency run
 // streams and local LLM proxy payloads travel over direct HMAC-authenticated HTTP between
 // fdbased peers — never through PG17 LISTEN/NOTIFY.
-type clusterComputeNodeBridge struct {
+type Bridge struct {
 	local     *bridge.ComputeNodeWSHub
 	getNode   func(ctx context.Context, slug string) (*compute.ComputeNode, error)
 	getHABus  func() *platformha.ControlBus
@@ -32,17 +32,18 @@ type clusterComputeNodeBridge struct {
 }
 
 var (
-	_ conversations.NodeDispatchBridge = (*clusterComputeNodeBridge)(nil)
-	_ gateway.LocalLLMNodeProxy        = (*clusterComputeNodeBridge)(nil)
+	_ conversations.NodeDispatchBridge = (*Bridge)(nil)
+	_ gateway.LocalLLMNodeProxy        = (*Bridge)(nil)
 )
 
-func newClusterComputeNodeBridge(
+// New constructs a cluster compute-node bridge over a local WS hub and HA peer resolver.
+func New(
 	local *bridge.ComputeNodeWSHub,
 	getNode func(ctx context.Context, slug string) (*compute.ComputeNode, error),
 	getHABus func() *platformha.ControlBus,
 	nodeID string,
-) *clusterComputeNodeBridge {
-	return &clusterComputeNodeBridge{
+) *Bridge {
+	return &Bridge{
 		local:     local,
 		getNode:   getNode,
 		getHABus:  getHABus,
@@ -52,7 +53,7 @@ func newClusterComputeNodeBridge(
 	}
 }
 
-func (b *clusterComputeNodeBridge) IsNodeOnline(slug string) bool {
+func (b *Bridge) IsNodeOnline(slug string) bool {
 	if b.local != nil && b.local.IsNodeOnline(slug) {
 		return true
 	}
@@ -62,14 +63,14 @@ func (b *clusterComputeNodeBridge) IsNodeOnline(slug string) bool {
 	return false
 }
 
-func (b *clusterComputeNodeBridge) ListOnlineNodes() []conversations.OnlineComputeNode {
+func (b *Bridge) ListOnlineNodes() []conversations.OnlineComputeNode {
 	if b.local == nil {
 		return nil
 	}
 	return b.local.ListOnlineNodes()
 }
 
-func (b *clusterComputeNodeBridge) DispatchRun(
+func (b *Bridge) DispatchRun(
 	ctx context.Context,
 	req conversations.RemoteDispatchRequest,
 	emit func(conversations.RunEvent),
@@ -106,10 +107,10 @@ func (b *clusterComputeNodeBridge) DispatchRun(
 			continue
 		}
 		var frame struct {
-			Type   string                  `json:"type"`
-			Event  *conversations.RunEvent `json:"event,omitempty"`
+			Type   string                   `json:"type"`
+			Event  *conversations.RunEvent  `json:"event,omitempty"`
 			Result *conversations.RunResult `json:"result,omitempty"`
-			Error  string                  `json:"error,omitempty"`
+			Error  string                   `json:"error,omitempty"`
 		}
 		if err := json.Unmarshal([]byte(rawData), &frame); err != nil {
 			continue
@@ -133,7 +134,7 @@ func (b *clusterComputeNodeBridge) DispatchRun(
 	return finalRes, nil
 }
 
-func (b *clusterComputeNodeBridge) CancelRun(ctx context.Context, nodeSlug, runID, reason string) error {
+func (b *Bridge) CancelRun(ctx context.Context, nodeSlug, runID, reason string) error {
 	if b.local != nil && b.local.IsNodeOnline(nodeSlug) {
 		return b.local.CancelRun(ctx, nodeSlug, runID, reason)
 	}
@@ -152,7 +153,7 @@ func (b *clusterComputeNodeBridge) CancelRun(ctx context.Context, nodeSlug, runI
 	return nil
 }
 
-func (b *clusterComputeNodeBridge) ProxyLocalLLM(ctx context.Context, nodeSlug string, req gateway.LocalLLMProxyRequest) (gateway.LocalLLMProxyResponse, error) {
+func (b *Bridge) ProxyLocalLLM(ctx context.Context, nodeSlug string, req gateway.LocalLLMProxyRequest) (gateway.LocalLLMProxyResponse, error) {
 	if b.local != nil && b.local.IsNodeOnline(nodeSlug) {
 		resp, err := b.local.ProxyLocalLLM(ctx, nodeSlug, bridge.LocalLLMProxyRequest{
 			RequestID: req.RequestID,
@@ -197,7 +198,7 @@ func (b *clusterComputeNodeBridge) ProxyLocalLLM(ctx context.Context, nodeSlug s
 	return out, nil
 }
 
-func (b *clusterComputeNodeBridge) resolveRemotePeer(ctx context.Context, slug string) (ownerNode string, peerURL string, ok bool) {
+func (b *Bridge) resolveRemotePeer(ctx context.Context, slug string) (ownerNode string, peerURL string, ok bool) {
 	if b.getNode == nil || b.getHABus == nil {
 		return "", "", false
 	}

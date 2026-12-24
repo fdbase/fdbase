@@ -32,12 +32,14 @@ import {
 } from "@/lib/system-update";
 import { type ColorModePreference, useToneColorMode } from "@/lib/theme";
 import { isImeComposing } from "@/lib/tone-runtime";
+import { type ShellNavBadgeContext, shellPluginRegistry } from "@/shell/plugin-registry";
 import {
-  type ShellNavBadgeContext,
-  type ShellViewRenderContext,
-  shellPluginRegistry,
+  ShellContextProvider,
+  type ShellAuthSliceInput,
+  type ShellNavigationSliceInput,
+  type ShellSpaceSliceInput,
   useShellCapabilities,
-} from "@/shell/plugin-registry";
+} from "@/shell/shell-hooks";
 import { useDesktopShell } from "@/shell/useDesktopShell";
 import type {
   AuthMeResponse,
@@ -202,6 +204,18 @@ export function App() {
   }, []);
 
   const shellCapabilities = useShellCapabilities();
+  const shellCapabilitiesRef = useRef(shellCapabilities);
+  useEffect(() => {
+    shellCapabilitiesRef.current = shellCapabilities;
+  }, [shellCapabilities]);
+  const selectedSpaceSlugRef = useRef(selectedSpaceSlug);
+  useEffect(() => {
+    selectedSpaceSlugRef.current = selectedSpaceSlug;
+  }, [selectedSpaceSlug]);
+  const spacesRef = useRef(spaces);
+  useEffect(() => {
+    spacesRef.current = spaces;
+  }, [spaces]);
   const bootstrapHydratedRef = useRef(false);
   const manifestFetchedRef = useRef(false);
 
@@ -228,10 +242,9 @@ export function App() {
         query?: Record<string, string> | null;
       },
     ) => {
-      const resolvedNav: NavKey = shellCapabilities.isNavEnabled(nav)
-        ? nav
-        : shellCapabilities.defaultNav;
-      const nextSpace = opts?.spaceSlug ?? selectedSpaceSlug;
+      const caps = shellCapabilitiesRef.current;
+      const resolvedNav: NavKey = caps.isNavEnabled(nav) ? nav : caps.defaultNav;
+      const nextSpace = opts?.spaceSlug ?? selectedSpaceSlugRef.current;
       if (opts?.spaceSlug) setSelectedSpaceSlug(opts.spaceSlug);
       setCreateOpen(false);
       setActiveNav(resolvedNav);
@@ -255,7 +268,7 @@ export function App() {
         query: opts?.query ?? undefined,
       });
     },
-    [selectedSpaceSlug, shellCapabilities, syncHash],
+    [syncHash],
   );
 
   const effectiveNav: NavKey =
@@ -349,12 +362,14 @@ export function App() {
         });
         return;
       }
-      const route = fdbUriToHashRoute(trimmed, selectedSpaceSlug);
+      const currentSlug = selectedSpaceSlugRef.current;
+      const currentSpaces = spacesRef.current;
+      const route = fdbUriToHashRoute(trimmed, currentSlug);
       if (!route) return;
       const resolvedSpace =
-        route.spaceSlug && spaces.some((s) => s.slug === route.spaceSlug)
+        route.spaceSlug && currentSpaces.some((s) => s.slug === route.spaceSlug)
           ? route.spaceSlug
-          : route.spaceSlug || selectedSpaceSlug;
+          : route.spaceSlug || currentSlug;
       navigateTo(route.nav, {
         spaceSlug: resolvedSpace,
         target: route.target ?? null,
@@ -362,7 +377,7 @@ export function App() {
         query: route.query ?? null,
       });
     },
-    [navigateTo, selectedSpaceSlug, spaces],
+    [navigateTo],
   );
 
   useEffect(() => {
@@ -1022,74 +1037,111 @@ export function App() {
 
   const currentSpace = spaces.find((s) => s.slug === selectedSpaceSlug) ?? spaces[0];
 
-  const viewRenderContext = useMemo<ShellViewRenderContext>(
+  const authSlice = useMemo<ShellAuthSliceInput>(
     () => ({
-      activeNav: effectiveNav,
-      spaces,
-      currentSpace,
-      selectedSpaceSlug,
-      workspaceLoaded,
-      apiError,
       auth,
       authDisabled,
       canReadSystemInfo,
       sysInfo,
       updateStatus,
       demoMode,
-      vaultTargetFile,
-      routeTargetId,
-      routeSubTarget,
-      routeQuery,
-      newChatCounter,
-      setSelectedSpaceSlug,
-      setVaultTargetFile,
-      setRouteTargetId,
-      setRouteQuery,
       setUpdateStatus,
-      navigateTo,
-      syncHash,
-      onNavigateUri: handleNavigateUri,
       onAuthRevoked: handleAuthRevoked,
-      onRefreshPendingApprovals: refreshPendingApprovals,
-      onRefreshWorkspace: refreshWorkspace,
-      onWorkspaceChanged: handleWorkspaceChanged,
-      onOpenCreateSpace: openCreateDialog,
       onSettingsSignOut: handleSettingsSignOut,
       onProvidersChanged: handleProvidersChanged,
       onOrgUpdated: handleOrgUpdated,
       onUserUpdated: handleUserUpdated,
     }),
     [
-      apiError,
       auth,
       authDisabled,
       canReadSystemInfo,
-      currentSpace,
       demoMode,
-      effectiveNav,
       handleAuthRevoked,
-      handleNavigateUri,
       handleOrgUpdated,
       handleProvidersChanged,
       handleSettingsSignOut,
       handleUserUpdated,
+      sysInfo,
+      updateStatus,
+    ],
+  );
+
+  const spaceSlice = useMemo<ShellSpaceSliceInput>(
+    () => ({
+      spaces,
+      currentSpace,
+      selectedSpaceSlug,
+      workspaceLoaded,
+      apiError,
+      setSelectedSpaceSlug,
+      onOpenCreateSpace: openCreateDialog,
+      onRefreshWorkspace: refreshWorkspace,
+      onWorkspaceChanged: handleWorkspaceChanged,
+      onRefreshPendingApprovals: refreshPendingApprovals,
+    }),
+    [
+      apiError,
+      currentSpace,
       handleWorkspaceChanged,
-      navigateTo,
-      newChatCounter,
       openCreateDialog,
       refreshPendingApprovals,
       refreshWorkspace,
+      selectedSpaceSlug,
+      spaces,
+      workspaceLoaded,
+    ],
+  );
+
+  const navigationSlice = useMemo<ShellNavigationSliceInput>(
+    () => ({
+      activeNav: effectiveNav,
+      vaultTargetFile,
+      routeTargetId,
+      routeSubTarget,
+      routeQuery,
+      newChatCounter,
+      paletteOpen,
+      shortcutsOpen,
+      mobileNavOpen,
+      mobileCaptureOpen,
+      createSpaceOpen: createOpen,
+      setVaultTargetFile,
+      setRouteTargetId,
+      setRouteQuery,
+      navigateTo,
+      syncHash,
+      onNavigateUri: handleNavigateUri,
+      onOpenPalette: openPalette,
+      onOpenShortcuts: openShortcuts,
+      onSetMobileNavOpen: setMobileNavOpen,
+      onOpenMobileCapture: openMobileCapture,
+    }),
+    [
+      createOpen,
+      effectiveNav,
+      handleNavigateUri,
+      mobileCaptureOpen,
+      mobileNavOpen,
+      navigateTo,
+      newChatCounter,
+      openMobileCapture,
+      openPalette,
+      openShortcuts,
+      paletteOpen,
       routeQuery,
       routeSubTarget,
       routeTargetId,
-      selectedSpaceSlug,
-      spaces,
+      shortcutsOpen,
       syncHash,
-      sysInfo,
-      updateStatus,
       vaultTargetFile,
-      workspaceLoaded,
     ],
+  );
+
+  const handleDismissApiError = useCallback(() => setApiError(null), []);
+  const handleDeferSecurityBannerAction = useCallback(
+    () => void handleDeferSecurityBanner(),
+    [handleDeferSecurityBanner],
   );
 
   const loadingSpinner = (
@@ -1214,69 +1266,43 @@ export function App() {
   }
 
   return (
-    <Suspense fallback={loadingSpinner}>
-      <ShellWorkspace
-        effectiveNav={effectiveNav}
-        selectedSpaceSlug={selectedSpaceSlug}
-        routeTargetId={routeTargetId}
-        spaces={spaces}
-        currentSpace={currentSpace}
-        workspaceLoaded={workspaceLoaded}
-        retryingWorkspace={retryingWorkspace}
-        apiError={apiError}
-        auth={auth}
-        authDisabled={authDisabled}
-        sysInfo={sysInfo}
-        canReadSystemInfo={canReadSystemInfo}
-        appVersionDisplay={appVersionDisplay}
-        updateStatus={updateStatus}
-        showL2SecurityBanner={showL2SecurityBanner}
-        deferringSecurityBanner={deferringSecurityBanner}
-        badgeContext={badgeContext}
-        demoMode={demoMode}
-        inDesktop={inDesktop}
-        hasTopChrome={hasTopChrome}
-        macDesktop={macDesktop}
-        isApplePlatform={isApplePlatform}
-        desktopAppInfo={desktopAppInfo}
-        desktopServer={desktopServer}
-        sidebarCollapsed={sidebarCollapsed}
-        lastVaultNav={lastVaultNav}
-        mobileNavOpen={mobileNavOpen}
-        mobileCaptureOpen={mobileCaptureOpen}
-        mobileCaptureMounted={mobileCaptureMounted}
-        paletteOpen={paletteOpen}
-        paletteMounted={paletteMounted}
-        paletteTriggerSource={paletteTriggerSource}
-        shortcutsOpen={shortcutsOpen}
-        shortcutsMounted={shortcutsMounted}
-        createOpen={createOpen}
-        colorMode={colorMode}
-        viewRenderContext={viewRenderContext}
-        onSetColorMode={setColorMode}
-        onCycleColorMode={cycleColorMode}
-        onSetMobileNavOpen={setMobileNavOpen}
-        onSetMobileCaptureOpen={setMobileCaptureOpen}
-        onOpenMobileCapture={openMobileCapture}
-        onSetPaletteOpen={setPaletteOpen}
-        onOpenPalette={openPalette}
-        onSetShortcutsOpen={setShortcutsOpen}
-        onOpenShortcuts={openShortcuts}
-        onSetCreateOpen={setCreateOpen}
-        onOpenCreateDialog={openCreateDialog}
-        onSpaceCreated={handleSpaceCreated}
-        onToggleSidebarCollapsed={toggleSidebarCollapsed}
-        onDismissApiError={() => setApiError(null)}
-        onRetryWorkspace={() => void refreshWorkspace()}
-        onDeferSecurityBanner={() => void handleDeferSecurityBanner()}
-        onOpenDesktopServerLauncher={openDesktopServerLauncher}
-        onOpenDesktopPreferences={openDesktopPreferences}
-        onSignOut={handleSignOut}
-        onNewChat={handleNewChat}
-        onSelectSpaceSlug={setSelectedSpaceSlug}
-        onNavigateTo={navigateTo}
-        onNavigateUri={handleNavigateUri}
-      />
-    </Suspense>
+    <ShellContextProvider auth={authSlice} space={spaceSlice} navigation={navigationSlice}>
+      <Suspense fallback={loadingSpinner}>
+        <ShellWorkspace
+          retryingWorkspace={retryingWorkspace}
+          appVersionDisplay={appVersionDisplay}
+          showL2SecurityBanner={showL2SecurityBanner}
+          deferringSecurityBanner={deferringSecurityBanner}
+          badgeContext={badgeContext}
+          inDesktop={inDesktop}
+          hasTopChrome={hasTopChrome}
+          macDesktop={macDesktop}
+          isApplePlatform={isApplePlatform}
+          desktopAppInfo={desktopAppInfo}
+          desktopServer={desktopServer}
+          sidebarCollapsed={sidebarCollapsed}
+          lastVaultNav={lastVaultNav}
+          mobileCaptureMounted={mobileCaptureMounted}
+          paletteMounted={paletteMounted}
+          paletteTriggerSource={paletteTriggerSource}
+          shortcutsMounted={shortcutsMounted}
+          colorMode={colorMode}
+          onSetColorMode={setColorMode}
+          onCycleColorMode={cycleColorMode}
+          onSetMobileCaptureOpen={setMobileCaptureOpen}
+          onSetPaletteOpen={setPaletteOpen}
+          onSetShortcutsOpen={setShortcutsOpen}
+          onSetCreateOpen={setCreateOpen}
+          onSpaceCreated={handleSpaceCreated}
+          onToggleSidebarCollapsed={toggleSidebarCollapsed}
+          onDismissApiError={handleDismissApiError}
+          onDeferSecurityBanner={handleDeferSecurityBannerAction}
+          onOpenDesktopServerLauncher={openDesktopServerLauncher}
+          onOpenDesktopPreferences={openDesktopPreferences}
+          onSignOut={handleSignOut}
+          onNewChat={handleNewChat}
+        />
+      </Suspense>
+    </ShellContextProvider>
   );
 }

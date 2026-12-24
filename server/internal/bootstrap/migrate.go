@@ -1,4 +1,4 @@
-package main
+package bootstrap
 
 import (
 	"context"
@@ -31,27 +31,8 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
 
-// knownBuiltinModuleMigrations returns the embedded SQL migration inventories for all built-in L3 modules.
-// Passed to Startup Schema Version Guard and read-only --migrate-check preflight.
-func knownBuiltinModuleMigrations() map[string][]string {
-	return map[string][]string{
-		kb.ModuleSlug:            kb.EmbeddedMigrations(),
-		tables.ModuleSlug:        tables.EmbeddedMigrations(),
-		channels.ModuleSlug:      channels.EmbeddedMigrations(),
-		conversations.ModuleSlug: conversations.EmbeddedMigrations(),
-		ragpgvector.ModuleSlug:   ragpgvector.EmbeddedMigrations(),
-		agentrooms.ModuleSlug:    agentrooms.EmbeddedMigrations(),
-		cloudassets.ModuleSlug:   cloudassets.EmbeddedMigrations(),
-		collab.ModuleSlug:        collab.EmbeddedMigrations(),
-		devstudio.ModuleSlug:     devstudio.EmbeddedMigrations(),
-		gitkb.ModuleSlug:         gitkb.EmbeddedMigrations(),
-		meetings.ModuleSlug:      meetings.EmbeddedMigrations(),
-		projects.ModuleSlug:      projects.EmbeddedMigrations(),
-		workflows.ModuleSlug:     workflows.EmbeddedMigrations(),
-	}
-}
-
-func openDirectDBForCLI(ctx context.Context, cfg config.Config) (*platformdb.Manager, error) {
+// OpenDirectDBForCLI initializes a dual-DSN PostgreSQL manager for CLI migration commands.
+func OpenDirectDBForCLI(ctx context.Context, cfg config.Config) (*platformdb.Manager, error) {
 	pooledURL := strings.TrimSpace(cfg.DatabaseURL)
 	directURL := strings.TrimSpace(cfg.DatabaseDirectURL)
 	if pooledURL == "" && directURL == "" {
@@ -77,22 +58,16 @@ func openDirectDBForCLI(ctx context.Context, cfg config.Config) (*platformdb.Man
 	return dbMgr, nil
 }
 
-// runAllMigrationsLocked enforces the Startup Schema Version Guard (read-only) and then executes
-// Layer 1 core migrations plus ONLY the Layer 3 module migrations enabled in enabledModules
-// sequentially under a single global PG17 session advisory lock (`storage.WithGlobalMigrateLock`),
-// finishing with RecordServerSchemaMetadata. When enabledModules is empty (FDBASE_PROFILE=minimal),
-// ZERO Layer 3 module migrations execute.
-func runAllMigrationsLocked(ctx context.Context, directPool *pgxpool.Pool, enabledModules map[string]bool) error {
+// RunAllMigrationsLocked enforces the Startup Schema Version Guard and executes Layer 1 core
+// migrations plus ONLY the enabled Layer 3 module migrations under a single global advisory lock.
+func RunAllMigrationsLocked(ctx context.Context, directPool *pgxpool.Pool, enabledModules map[string]bool) error {
 	if directPool == nil {
 		return errors.New("direct database pool is required")
 	}
 
-	// Serialize schema compatibility check + all DDL across concurrent HA boots under a single
-	// global session advisory lock (eliminates redundant double CheckSchemaCompatibility scan).
 	return storage.WithGlobalMigrateLock(ctx, directPool, func(mCtx context.Context) error {
-		// 1. Startup Schema Version Guard (strictly read-only): refuse downgrade against newer/breaking schemas.
 		if _, err := storage.CheckSchemaCompatibility(mCtx, directPool, config.Version, storage.CheckSchemaCompatibilityOptions{
-			KnownModuleMigrations: knownBuiltinModuleMigrations(),
+			KnownModuleMigrations: KnownBuiltinModuleMigrations(),
 		}); err != nil {
 			return err
 		}
@@ -110,8 +85,6 @@ func runAllMigrationsLocked(ctx context.Context, directPool *pgxpool.Pool, enabl
 			return fmt.Errorf("pg17 jobs schema migration failed: %w", err)
 		}
 
-		// Deterministic dependency order: foundational L3 modules (kb, tables, channels, conversations, rag-pgvector)
-		// precede dependent L3 modules (cloudassets ALTERs space_files; meetings references space_files & tables).
 		moduleMigrators := []struct {
 			slug string
 			fn   func(context.Context, *pgxpool.Pool) error
@@ -146,8 +119,9 @@ func runAllMigrationsLocked(ctx context.Context, directPool *pgxpool.Pool, enabl
 	})
 }
 
-func runMigrateCheckCLI(ctx context.Context, cfg config.Config, stdout, stderr io.Writer) int {
-	dbMgr, err := openDirectDBForCLI(ctx, cfg)
+// RunMigrateCheckCLI executes --migrate-check and writes the JSON preflight report.
+func RunMigrateCheckCLI(ctx context.Context, cfg config.Config, stdout, stderr io.Writer) int {
+	dbMgr, err := OpenDirectDBForCLI(ctx, cfg)
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
@@ -158,11 +132,11 @@ func runMigrateCheckCLI(ctx context.Context, cfg config.Config, stdout, stderr i
 	defer cancel()
 
 	pgCaps := storage.DetectCapabilities(opCtx, dbMgr.Direct())
-	ragEnabled, _ := resolveRAGPluginEnabled(cfg, pgCaps.PGVector)
+	ragEnabled, _ := ResolveRAGPluginEnabled(cfg, pgCaps.PGVector)
 
 	report, err := storage.MigrateCheck(opCtx, dbMgr.Direct(), storage.MigrateCheckOptions{
 		CurrentVersion:        config.Version,
-		KnownModuleMigrations: knownBuiltinModuleMigrations(),
+		KnownModuleMigrations: KnownBuiltinModuleMigrations(),
 		CheckPGVector:         ragEnabled,
 	})
 	if err != nil {
@@ -177,8 +151,9 @@ func runMigrateCheckCLI(ctx context.Context, cfg config.Config, stdout, stderr i
 	return 0
 }
 
-func runMigrateOnlyCLI(ctx context.Context, cfg config.Config, stdout, stderr io.Writer) int {
-	dbMgr, err := openDirectDBForCLI(ctx, cfg)
+// RunMigrateOnlyCLI executes --migrate-only and prints the post-migration schema status JSON.
+func RunMigrateOnlyCLI(ctx context.Context, cfg config.Config, stdout, stderr io.Writer) int {
+	dbMgr, err := OpenDirectDBForCLI(ctx, cfg)
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
@@ -188,13 +163,13 @@ func runMigrateOnlyCLI(ctx context.Context, cfg config.Config, stdout, stderr io
 	opCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 
-	enabledModules, err := resolveEnabledBuiltinModules(cfg)
+	enabledModules, err := ResolveEnabledBuiltinModules(cfg)
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
 	pgCaps := storage.DetectCapabilities(opCtx, dbMgr.Direct())
-	ragEnabled, err := resolveRAGPluginEnabled(cfg, pgCaps.PGVector)
+	ragEnabled, err := ResolveRAGPluginEnabled(cfg, pgCaps.PGVector)
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
@@ -203,7 +178,7 @@ func runMigrateOnlyCLI(ctx context.Context, cfg config.Config, stdout, stderr io
 		enabledModules[ragpgvector.ModuleSlug] = true
 	}
 
-	if err := runAllMigrationsLocked(opCtx, dbMgr.Direct(), enabledModules); err != nil {
+	if err := RunAllMigrationsLocked(opCtx, dbMgr.Direct(), enabledModules); err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}

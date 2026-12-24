@@ -1827,6 +1827,9 @@
           "file_id": {
             "type": "string"
           },
+          "file_uri": {
+            "type": "string"
+          },
           "filename": {
             "type": "string"
           },
@@ -14302,6 +14305,9 @@
           "audio_file_id": {
             "type": "string"
           },
+          "audio_file_uri": {
+            "type": "string"
+          },
           "audio_filename": {
             "type": "string"
           },
@@ -14419,6 +14425,9 @@
           },
           "summary_json": {
             "$ref": "#/components/schemas/SummaryData"
+          },
+          "target_table_uri": {
+            "type": "string"
           },
           "template_key": {
             "type": "string"
@@ -14556,6 +14565,9 @@
             "type": "string"
           },
           "target_table_id": {
+            "type": "string"
+          },
+          "target_table_uri": {
             "type": "string"
           },
           "updated_at": {

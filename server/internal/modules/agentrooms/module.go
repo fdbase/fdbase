@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/realchendahuang/fdbase/server/internal/platform/db"
@@ -33,12 +32,21 @@ func WithTurnExecutor(exec TurnExecutor) ServiceOption {
 	}
 }
 
-// WithConversationBridge injects a custom ConversationBridge (default: PGConversationBridge when pool != nil).
+// WithConversationBridge injects a custom ConversationBridge (default: PGConversationBridge).
 func WithConversationBridge(bridge ConversationBridge) ServiceOption {
 	return func(s *Service) {
 		if bridge != nil {
 			s.bridge = bridge
+			s.customBridge = true
 		}
+	}
+}
+
+// WithConversationRoomBridge injects the Layer 2 ConversationRoomBridge SPI implemented by
+// ext-conversations so mod-agent-rooms performs zero direct SQL against conversations* tables.
+func WithConversationRoomBridge(spi db.ConversationRoomBridge) ServiceOption {
+	return func(s *Service) {
+		s.roomBridge = spi
 	}
 }
 
@@ -75,15 +83,49 @@ func WithMaxImportBytes(limit int64) ServiceOption {
 type Service struct {
 	pool            *pgxpool.Pool
 	bus             drivers.EventBus
+	pgBridge        *PGConversationBridge
 	bridge          ConversationBridge
+	customBridge    bool
 	messageObserver MessageObserver
 	executor        TurnExecutor
 	orchestrator    *Orchestrator
 	maxImportBytes  int64
 
-	kbMu       sync.RWMutex
-	kbIndexer  KBChunkIndexer
-	kbIdxSet   bool
+	roomMu     sync.RWMutex
+	roomBridge db.ConversationRoomBridge
+
+	kbMu      sync.RWMutex
+	kbIndexer KBChunkIndexer
+	kbIdxSet  bool
+}
+
+// SetConversationRoomBridge attaches (or detaches when nil) the Layer 2 ConversationRoomBridge SPI.
+func (s *Service) SetConversationRoomBridge(spi db.ConversationRoomBridge) {
+	if s == nil {
+		return
+	}
+	s.roomMu.Lock()
+	s.roomBridge = spi
+	pgb := s.pgBridge
+	s.roomMu.Unlock()
+	if pgb != nil {
+		pgb.SetRoomBridge(spi)
+	}
+}
+
+// HasConversationRoomBridge reports whether a non-nil ConversationRoomBridge SPI is attached.
+func (s *Service) HasConversationRoomBridge() bool {
+	return s.resolveRoomBridge() != nil
+}
+
+func (s *Service) resolveRoomBridge() db.ConversationRoomBridge {
+	if s == nil {
+		return nil
+	}
+	s.roomMu.RLock()
+	spi := s.roomBridge
+	s.roomMu.RUnlock()
+	return spi
 }
 
 // SetKBChunkIndexer attaches (or detaches when nil) an explicit KBChunkIndexer for promoted messages.
@@ -125,17 +167,25 @@ func (s *Service) resolveKBIndexer() KBChunkIndexer {
 
 // NewService constructs a mod-agent-rooms Service.
 func NewService(pool *pgxpool.Pool, opts ...ServiceOption) *Service {
+	pgb := NewPGConversationBridge(nil)
 	s := &Service{
 		pool:           pool,
+		pgBridge:       pgb,
 		executor:       DeterministicTurnExecutor{},
 		maxImportBytes: DefaultMaxImportBytes,
 	}
 	if pool != nil {
-		s.bridge = NewPGConversationBridge(pool)
+		s.bridge = pgb
 	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(s)
+		}
+	}
+	if s.roomBridge != nil {
+		pgb.SetRoomBridge(s.roomBridge)
+		if !s.customBridge && s.bridge == nil {
+			s.bridge = pgb
 		}
 	}
 	if s.messageObserver != nil && s.bridge != nil {
@@ -156,53 +206,41 @@ func (s *Service) Orchestrator() *Orchestrator {
 }
 
 // RunRoomTurn resolves missing room metadata (space model_policy, room mode/policy, active agent profiles)
-// from PostgreSQL when available, then executes the orchestrated room turn.
+// through the Layer 2 ConversationRoomBridge SPI when available, then executes the orchestrated room turn.
 func (s *Service) RunRoomTurn(ctx context.Context, in RoomTurnInput) (RoomTurnResult, error) {
 	if s == nil || s.orchestrator == nil {
 		return RoomTurnResult{}, fmt.Errorf("%w: service not initialized", ErrInvalidInput)
 	}
 
-	if s.pool != nil && strings.TrimSpace(in.ConversationID) != "" {
+	if roomSPI := s.resolveRoomBridge(); roomSPI != nil && strings.TrimSpace(in.ConversationID) != "" {
 		if _, err := uuid.Parse(strings.TrimSpace(in.ConversationID)); err == nil {
-			var (
-				orgID       string
-				spaceID     string
-				modelPolicy string
-				convMode    string
-				policyRaw   json.RawMessage
-			)
-			err := s.pool.QueryRow(ctx, `
-				SELECT c.org_id::text, c.space_id::text, sp.model_policy, c.mode, c.policy
-				FROM conversations c
-				JOIN spaces sp ON sp.id = c.space_id
-				WHERE c.id = $1::uuid
-			`, in.ConversationID).Scan(&orgID, &spaceID, &modelPolicy, &convMode, &policyRaw)
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return RoomTurnResult{}, mapPGError(err)
+			meta, found, err := roomSPI.LookupRoomConversationMeta(ctx, in.ConversationID)
+			if err != nil {
+				return RoomTurnResult{}, mapRoomBridgeError(err)
 			}
-			if err == nil {
+			if found {
 				if in.OrgID == "" {
-					in.OrgID = orgID
+					in.OrgID = meta.OrgID
 				}
 				if in.SpaceID == "" {
-					in.SpaceID = spaceID
+					in.SpaceID = meta.SpaceID
 				}
 				if in.SpaceModelPolicy == "" {
-					in.SpaceModelPolicy = modelPolicy
+					in.SpaceModelPolicy = meta.SpaceModelPolicy
 				}
-				if in.Mode == "" && convMode != "" {
-					in.Mode = convMode
+				if in.Mode == "" && meta.Mode != "" {
+					in.Mode = meta.Mode
 				}
-				if in.Policy == (RoomPolicy{}) && len(policyRaw) > 0 {
+				if in.Policy == (RoomPolicy{}) && len(meta.Policy) > 0 {
 					var parsed RoomPolicy
-					if json.Unmarshal(policyRaw, &parsed) == nil {
+					if json.Unmarshal(meta.Policy, &parsed) == nil {
 						in.Policy = parsed
 					}
 				}
-				if len(in.Agents) == 0 {
+				if len(in.Agents) == 0 && s.pool != nil {
 					listFilter := ListProfilesFilter{
-						OrgID:          orgID,
-						SpaceID:        spaceID,
+						OrgID:          meta.OrgID,
+						SpaceID:        meta.SpaceID,
 						IncludeOrgWide: true,
 						Status:         ProfileStatusActive,
 					}
@@ -219,6 +257,22 @@ func (s *Service) RunRoomTurn(ctx context.Context, in RoomTurnInput) (RoomTurnRe
 	}
 
 	return s.orchestrator.RunRoomTurn(ctx, in)
+}
+
+func mapRoomBridgeError(err error) error {
+	if err == nil {
+		return nil
+	}
+	switch {
+	case errors.Is(err, db.ErrRoomConversationNotFound):
+		return fmt.Errorf("%w: %v", ErrNotFound, err)
+	case errors.Is(err, db.ErrRoomConversationInvalid):
+		return fmt.Errorf("%w: %v", ErrInvalidInput, err)
+	case errors.Is(err, db.ErrRoomConversationConflict):
+		return fmt.Errorf("%w: %v", ErrConflict, err)
+	default:
+		return mapPGError(err)
+	}
 }
 
 // StopRoom triggers the one-click Kill Switch for roomID (<= 3s).

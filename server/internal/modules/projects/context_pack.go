@@ -477,25 +477,35 @@ func (s *Service) buildSourceItems(
 		for rp := range relPathToBases {
 			relPaths = append(relPaths, rp)
 		}
-		fRows, fErr := s.pool.Query(ctx, `
-			SELECT id::text, rel_path
-			FROM space_files
-			WHERE space_id = $1::uuid
-			  AND deleted_at IS NULL
-			  AND rel_path = ANY($2::text[])
-		`, project.SpaceID, relPaths)
-		if fErr == nil {
-			for fRows.Next() {
-				var fid, rp string
-				if fRows.Scan(&fid, &rp) == nil && fid != "" {
-					canonicalUUIDURI := fmt.Sprintf("fdb://%s/vfs/file/%s", project.SpaceSlug, fid)
-					linkURIs = append(linkURIs, canonicalUUIDURI)
-					for _, origBase := range relPathToBases[rp] {
-						uriAliasToBase[canonicalUUIDURI] = origBase
+		var idByRelPath map[string]string
+		if vb := s.resolveVFSBridge(); vb != nil {
+			if resolved, err := vb.ResolveVFSFileIDsByRelPaths(ctx, project.SpaceID, relPaths); err == nil {
+				idByRelPath = resolved
+			}
+		} else if rr := s.resolveResolverRegistry(); rr != nil {
+			idByRelPath = make(map[string]string, len(relPaths))
+			for _, rp := range relPaths {
+				if res, err := rr.Resolve(ctx, extsdk.Principal{OrgID: project.OrgID}, extsdk.ResourceURI{
+					Space:      project.SpaceSlug,
+					Provider:   "vfs",
+					Kind:       "file",
+					ResourceID: rp,
+				}); err == nil && res != nil {
+					if fid, ok := res.Metadata["file_id"].(string); ok && strings.TrimSpace(fid) != "" {
+						idByRelPath[rp] = strings.TrimSpace(fid)
 					}
 				}
 			}
-			fRows.Close()
+		}
+		for rp, fid := range idByRelPath {
+			if fid == "" {
+				continue
+			}
+			canonicalUUIDURI := fmt.Sprintf("fdb://%s/vfs/file/%s", project.SpaceSlug, fid)
+			linkURIs = append(linkURIs, canonicalUUIDURI)
+			for _, origBase := range relPathToBases[rp] {
+				uriAliasToBase[canonicalUUIDURI] = origBase
+			}
 		}
 	}
 
@@ -580,38 +590,25 @@ func (s *Service) loadProjectSessionSummaries(
 	if recencyDays <= 0 {
 		recencyDays = DefaultRecencyDays
 	}
-	rows, err := s.pool.Query(ctx, `
-		SELECT id::text, title, COALESCE(summary_text, ''), memory_version
-		FROM conversations
-		WHERE project_id = $1::uuid
-		  AND space_id = $2::uuid
-		  AND status <> 'archived'
-		  AND COALESCE(summary_text, '') <> ''
-		  AND COALESCE(last_message_at, updated_at, created_at) >= now() - make_interval(days => $3)
-		ORDER BY last_message_at DESC NULLS LAST, id ASC
-		LIMIT 10
-	`, project.ID, project.SpaceID, recencyDays)
-	if err != nil {
-		// Read-only graceful fallback if conversations table is unavailable in minimal schemas.
+	cb := s.resolveConversationBridge()
+	if cb == nil {
 		return []ContextItem{}, nil
 	}
-	defer rows.Close()
+	summaries, err := cb.ListProjectSessionSummaries(ctx, project.ID, project.SpaceID, recencyDays, 10)
+	if err != nil {
+		return []ContextItem{}, nil
+	}
 
-	items := make([]ContextItem, 0)
-	for rows.Next() {
-		var convID, title, summary string
-		var memVer int
-		if scanErr := rows.Scan(&convID, &title, &summary, &memVer); scanErr != nil {
-			continue
-		}
-		citation := fmt.Sprintf("fdb://%s/conversations/conversation/%s", project.SpaceSlug, convID)
-		rev := fmt.Sprintf("conv-v%d", memVer)
+	items := make([]ContextItem, 0, len(summaries))
+	for _, sm := range summaries {
+		citation := fmt.Sprintf("fdb://%s/conversations/conversation/%s", project.SpaceSlug, sm.ID)
+		rev := fmt.Sprintf("conv-v%d", sm.MemoryVersion)
 		sourceRevisions[citation] = rev
 		item := ContextItem{
-			ID:        convID,
+			ID:        sm.ID,
 			Kind:      "session_summary",
-			Title:     title,
-			Content:   summary,
+			Title:     sm.Title,
+			Content:   sm.SummaryText,
 			Citation:  citation,
 			Authority: AuthorityAgent,
 			Freshness: FreshnessFresh,
@@ -628,43 +625,36 @@ func (s *Service) loadProjectApprovals(
 	project *Project,
 	sourceRevisions map[string]string,
 ) ([]ContextItem, error) {
-	rows, err := s.pool.Query(ctx, `
-		SELECT a.id::text, a.kind, a.status, a.context_summary
-		FROM approval_requests a
-		LEFT JOIN conversations c ON c.id = a.conversation_id
-		WHERE a.space_id = $1::uuid
-		  AND a.status = 'pending'
-		  AND (c.project_id = $2::uuid OR a.payload->>'project_id' = $2::text)
-		ORDER BY a.created_at DESC, a.id ASC
-		LIMIT 10
-	`, project.SpaceID, project.ID)
+	ab := s.resolveApprovalBridge()
+	if ab == nil {
+		return []ContextItem{}, nil
+	}
+	var convIDs []string
+	if cb := s.resolveConversationBridge(); cb != nil {
+		convIDs, _ = cb.ListProjectConversationIDs(ctx, project.ID, project.SpaceID)
+	}
+	pending, err := ab.ListPendingProjectApprovals(ctx, project.SpaceID, project.ID, convIDs, 10)
 	if err != nil {
 		return []ContextItem{}, nil
 	}
-	defer rows.Close()
 
-	items := make([]ContextItem, 0)
-	for rows.Next() {
-		var id, kind, status string
-		var summaryRaw []byte
-		if scanErr := rows.Scan(&id, &kind, &status, &summaryRaw); scanErr != nil {
-			continue
-		}
-		citation := fmt.Sprintf("fdb://%s/approvals/approval/%s", project.SpaceSlug, id)
-		sourceRevisions[citation] = status
-		content := strings.TrimSpace(string(summaryRaw))
+	items := make([]ContextItem, 0, len(pending))
+	for _, p := range pending {
+		citation := fmt.Sprintf("fdb://%s/approvals/approval/%s", project.SpaceSlug, p.ID)
+		sourceRevisions[citation] = p.Status
+		content := strings.TrimSpace(string(p.ContextSummary))
 		if content == "" || content == "{}" {
-			content = fmt.Sprintf("Pending %s approval", kind)
+			content = fmt.Sprintf("Pending %s approval", p.Kind)
 		}
 		item := ContextItem{
-			ID:        id,
-			Kind:      "approval:" + kind,
-			Title:     fmt.Sprintf("Approval (%s): %s", kind, status),
+			ID:        p.ID,
+			Kind:      "approval:" + p.Kind,
+			Title:     fmt.Sprintf("Approval (%s): %s", p.Kind, p.Status),
 			Content:   content,
 			Citation:  citation,
 			Authority: AuthorityHuman,
 			Freshness: FreshnessFresh,
-			SourceRev: status,
+			SourceRev: p.Status,
 			Pinned:    true,
 		}
 		item.Tokens = estimateItemTokens(item)

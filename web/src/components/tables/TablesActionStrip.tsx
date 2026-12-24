@@ -1,0 +1,269 @@
+import { AlertTriangle, Plus, Search, X } from "lucide-react";
+import { useMemo } from "react";
+
+import { ToneButton } from "@/components/ui/button";
+import { ToneDropdownMenu, type ToneDropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { TONE_ICON_STROKE } from "@/components/ui/icons";
+import { ToneInput } from "@/components/ui/input";
+import { ToneInputGroup, ToneInputGroupAddon } from "@/components/ui/input-group";
+import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
+import { useDataT } from "@/lib/api-data";
+import { useI18n } from "@/lib/i18n";
+import type {
+  KanbanViewConfig,
+  NormalizedTableViewConfig,
+  TableFilterRule,
+  TableRowDensity,
+  TableSortRule,
+} from "@/lib/tables-ux";
+import { toneCn } from "@/lib/tone-cn";
+import type { TableField } from "@/types";
+
+import { isFormulaField, isSingleSelectField } from "./table-format";
+import {
+  DensityPopover,
+  FieldsVisibilityPopover,
+  FilterBuilderPopover,
+  KanbanConfigPopover,
+  SortBuilderPopover,
+} from "./TableToolbarPopovers";
+import type { ActiveTableViewMode } from "./TableViewBar";
+
+export interface TablesActionStripProps {
+  viewMode: ActiveTableViewMode;
+  fields: TableField[];
+  orderedFields: TableField[];
+  viewConfig: NormalizedTableViewConfig;
+  rowSearch: string;
+  hasStagedBatch: boolean;
+  recordAnomalyStats: {
+    anomalyRows: number;
+    criticalRows: number;
+    warningRows: number;
+  };
+  onChangeFilters: (next: TableFilterRule[]) => void;
+  onChangeConjunction: (next: "and" | "or") => void;
+  onChangeSorts: (next: TableSortRule[]) => void;
+  onChangeHiddenFields: (next: string[]) => void;
+  onMoveField: (fieldKey: string, delta: -1 | 1) => void;
+  onChangeFreezePrimary: (next: boolean) => void;
+  onChangeDensity: (next: TableRowDensity) => void;
+  onChangeKanbanConfig: (patch: Partial<KanbanViewConfig>) => void;
+  onChangeAnomalyFilter: (next: NormalizedTableViewConfig["anomaly_filter"]) => void;
+  onChangeRowSearch: (q: string) => void;
+  onQuickAddRow: () => void;
+}
+
+export function TablesActionStrip({
+  viewMode,
+  fields,
+  orderedFields,
+  viewConfig,
+  rowSearch,
+  hasStagedBatch,
+  recordAnomalyStats,
+  onChangeFilters,
+  onChangeConjunction,
+  onChangeSorts,
+  onChangeHiddenFields,
+  onMoveField,
+  onChangeFreezePrimary,
+  onChangeDensity,
+  onChangeKanbanConfig,
+  onChangeAnomalyFilter,
+  onChangeRowSearch,
+  onQuickAddRow,
+}: TablesActionStripProps) {
+  const { toneLocale, t } = useI18n();
+  const td = useDataT();
+
+  const kanbanGroupFieldOptions = useMemo<ReadonlyArray<ToneSelectOption>>(() => {
+    const candidates = fields.filter(
+      (f) =>
+        !isFormulaField(f) &&
+        (isSingleSelectField(f) || f.type === "text" || f.type === "checkbox"),
+    );
+    return [
+      { value: "__auto__", label: td("tables.ext.kanbanGroupBy") },
+      ...candidates.map((f) => ({ value: f.field_key, label: f.name })),
+    ];
+  }, [fields, td]);
+
+  const anomalyMenuItems = useMemo<ReadonlyArray<ToneDropdownMenuItem>>(
+    () => [
+      {
+        id: "anom-all",
+        label: t("tables.anomalyFilter.all"),
+        onSelect: () => onChangeAnomalyFilter("all"),
+      },
+      {
+        id: "anom-any",
+        label: t("tables.anomalyFilter.anomalies", { count: recordAnomalyStats.anomalyRows }),
+        onSelect: () => onChangeAnomalyFilter("anomalies"),
+      },
+      {
+        id: "anom-critical",
+        label: t("tables.anomalyFilter.critical", { count: recordAnomalyStats.criticalRows }),
+        onSelect: () => onChangeAnomalyFilter("critical"),
+      },
+      {
+        id: "anom-warning",
+        label: t("tables.anomalyFilter.warning", { count: recordAnomalyStats.warningRows }),
+        onSelect: () => onChangeAnomalyFilter("warning"),
+      },
+    ],
+    [
+      onChangeAnomalyFilter,
+      recordAnomalyStats.anomalyRows,
+      recordAnomalyStats.criticalRows,
+      recordAnomalyStats.warningRows,
+      t,
+    ],
+  );
+
+  if (viewMode === "form") return null;
+
+  return (
+    <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-2">
+      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
+        <FilterBuilderPopover
+          fields={fields}
+          filters={viewConfig.filters}
+          conjunction={viewConfig.filter_conjunction}
+          onChangeFilters={onChangeFilters}
+          onChangeConjunction={onChangeConjunction}
+        />
+
+        <SortBuilderPopover
+          fields={fields}
+          sorts={viewConfig.sorts}
+          onChangeSorts={onChangeSorts}
+        />
+
+        {viewMode === "grid" && (
+          <>
+            <FieldsVisibilityPopover
+              orderedFields={orderedFields}
+              hiddenFields={viewConfig.hidden_fields}
+              freezePrimary={viewConfig.freeze_primary}
+              onChangeHiddenFields={onChangeHiddenFields}
+              onMoveField={onMoveField}
+              onChangeFreezePrimary={onChangeFreezePrimary}
+            />
+            <DensityPopover density={viewConfig.row_density} onChangeDensity={onChangeDensity} />
+          </>
+        )}
+
+        {viewMode === "kanban" && (
+          <>
+            {kanbanGroupFieldOptions.length > 1 && (
+              <div className="w-36">
+                <ToneSelect
+                  size="sm"
+                  locale={toneLocale}
+                  value={viewConfig.kanban.group_field ?? "__auto__"}
+                  options={kanbanGroupFieldOptions}
+                  aria-label={td("tables.ext.kanbanGroupBy")}
+                  onValueChange={(val) =>
+                    onChangeKanbanConfig({
+                      group_field: val === "__auto__" ? undefined : val,
+                    })
+                  }
+                />
+              </div>
+            )}
+            <KanbanConfigPopover
+              fields={fields}
+              kanbanConfig={viewConfig.kanban}
+              activeGroupFieldKey={viewConfig.kanban.group_field}
+              onChangeKanbanConfig={onChangeKanbanConfig}
+            />
+          </>
+        )}
+
+        {(recordAnomalyStats.anomalyRows > 0 || viewConfig.anomaly_filter !== "all") && (
+          <ToneDropdownMenu
+            items={anomalyMenuItems}
+            locale={toneLocale}
+            align="start"
+            trigger={
+              <ToneButton
+                variant={viewConfig.anomaly_filter !== "all" ? "secondary" : "ghost"}
+                size="sm"
+                className={toneCn(
+                  "h-8 gap-1.5 px-2.5 text-[length:var(--tone-text-xs)]",
+                  recordAnomalyStats.criticalRows > 0
+                    ? "text-[var(--tone-danger-ink)]"
+                    : "text-[var(--tone-warning-ink)]",
+                )}
+              >
+                <AlertTriangle
+                  className="h-3.5 w-3.5"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+                <span className="tone-tabular">
+                  {viewConfig.anomaly_filter === "all"
+                    ? td("tables.ext.anomalyPill", {
+                        count: recordAnomalyStats.anomalyRows,
+                      })
+                    : viewConfig.anomaly_filter === "critical"
+                      ? t("tables.anomalyFilter.critical", {
+                          count: recordAnomalyStats.criticalRows,
+                        })
+                      : viewConfig.anomaly_filter === "warning"
+                        ? t("tables.anomalyFilter.warning", {
+                            count: recordAnomalyStats.warningRows,
+                          })
+                        : t("tables.anomalyFilter.anomalies", {
+                            count: recordAnomalyStats.anomalyRows,
+                          })}
+                </span>
+              </ToneButton>
+            }
+          />
+        )}
+      </div>
+
+      <div className="flex w-full min-w-0 items-center gap-2 sm:w-auto">
+        <div className="min-w-0 flex-1 sm:w-48 sm:flex-none">
+          <ToneInputGroup size="sm">
+            <ToneInputGroupAddon align="inline-start">
+              <Search className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+            </ToneInputGroupAddon>
+            <ToneInput
+              size="sm"
+              value={rowSearch}
+              onChange={(e) => onChangeRowSearch(e.target.value)}
+              placeholder={td("tables.ext.searchPlaceholder")}
+              aria-label={t("tables.searchRows")}
+            />
+            {rowSearch && (
+              <ToneInputGroupAddon align="inline-end" className="bg-transparent px-1">
+                <ToneButton
+                  variant="ghost"
+                  size="icon-sm"
+                  onClick={() => onChangeRowSearch("")}
+                  aria-label={t("common.close")}
+                  className="h-6 w-6"
+                >
+                  <X className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                </ToneButton>
+              </ToneInputGroupAddon>
+            )}
+          </ToneInputGroup>
+        </div>
+
+        <ToneButton
+          variant={hasStagedBatch ? "secondary" : "primary"}
+          size="sm"
+          onClick={onQuickAddRow}
+          className="shrink-0"
+        >
+          <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+          {t("tables.newRow")}
+        </ToneButton>
+      </div>
+    </div>
+  );
+}

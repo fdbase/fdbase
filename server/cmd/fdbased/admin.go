@@ -11,14 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
-
+	"github.com/realchendahuang/fdbase/server/internal/bootstrap"
 	"github.com/realchendahuang/fdbase/server/internal/config"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
-	"github.com/realchendahuang/fdbase/server/internal/platform/compute"
-	platformcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
-	platformha "github.com/realchendahuang/fdbase/server/internal/platform/ha"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
 
@@ -72,27 +67,9 @@ Notes:
   - Plaintext --password flags are intentionally disallowed to avoid process-list / shell-history leaks.`)
 }
 
-func openAdminDirectPGReadOnly(ctx context.Context) (*pgxpool.Pool, config.Config, error) {
-	cfg := config.Load()
-	dsn := cfg.EffectiveDirectDatabaseURL()
-	if strings.TrimSpace(dsn) == "" {
-		return nil, cfg, errors.New("FDBASE_DATABASE_DIRECT_URL or FDBASE_DATABASE_URL is required")
-	}
-	poolCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	pool, err := pgxpool.New(poolCtx, dsn)
-	if err != nil {
-		return nil, cfg, fmt.Errorf("connect postgres: %w", err)
-	}
-	if err := pool.Ping(poolCtx); err != nil {
-		pool.Close()
-		return nil, cfg, fmt.Errorf("ping postgres: %w", err)
-	}
-	return pool, cfg, nil
-}
-
 func runAdminSchemaStatus(ctx context.Context, stdout, stderr io.Writer) int {
-	pool, _, err := openAdminDirectPGReadOnly(ctx)
+	cfg := config.Load()
+	pool, err := storage.OpenDirectPool(ctx, cfg.EffectiveDirectDatabaseURL(), false)
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
@@ -112,7 +89,8 @@ func runAdminSchemaStatus(ctx context.Context, stdout, stderr io.Writer) int {
 }
 
 func runAdminPreflight(ctx context.Context, stdout, stderr io.Writer) int {
-	pool, _, err := openAdminDirectPGReadOnly(ctx)
+	cfg := config.Load()
+	pool, err := storage.OpenDirectPool(ctx, cfg.EffectiveDirectDatabaseURL(), false)
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
@@ -123,7 +101,7 @@ func runAdminPreflight(ctx context.Context, stdout, stderr io.Writer) int {
 	defer cancel()
 	report, err := storage.MigrateCheck(opCtx, pool, storage.MigrateCheckOptions{
 		CurrentVersion:        config.Version,
-		KnownModuleMigrations: knownBuiltinModuleMigrations(),
+		KnownModuleMigrations: bootstrap.KnownBuiltinModuleMigrations(),
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "error: preflight: %v\n", err)
@@ -135,29 +113,6 @@ func runAdminPreflight(ctx context.Context, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
-}
-
-func openAdminPG(ctx context.Context) (*pgxpool.Pool, config.Config, error) {
-	cfg := config.Load()
-	dsn := cfg.EffectiveDirectDatabaseURL()
-	if strings.TrimSpace(dsn) == "" {
-		return nil, cfg, errors.New("FDBASE_DATABASE_DIRECT_URL or FDBASE_DATABASE_URL is required")
-	}
-	poolCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	pool, err := pgxpool.New(poolCtx, dsn)
-	if err != nil {
-		return nil, cfg, fmt.Errorf("connect postgres: %w", err)
-	}
-	if err := pool.Ping(poolCtx); err != nil {
-		pool.Close()
-		return nil, cfg, fmt.Errorf("ping postgres: %w", err)
-	}
-	if err := storage.Migrate(poolCtx, pool); err != nil {
-		pool.Close()
-		return nil, cfg, fmt.Errorf("migrate postgres: %w", err)
-	}
-	return pool, cfg, nil
 }
 
 func runAdminResetPassword(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -174,12 +129,8 @@ func runAdminResetPassword(ctx context.Context, args []string, stdin io.Reader, 
 	}
 
 	targetUsername := strings.ToLower(strings.TrimSpace(*username))
-	if !*owner && targetUsername == "" {
-		fmt.Fprintln(stderr, "error: either --username <user> or --owner is required")
-		return 2
-	}
-	if *owner && targetUsername != "" {
-		fmt.Fprintln(stderr, "error: specify only one of --username or --owner")
+	if (!*owner && targetUsername == "") || (*owner && targetUsername != "") {
+		fmt.Fprintln(stderr, "error: specify exactly one of --username <user> or --owner")
 		return 2
 	}
 	if *generate && *passwordStdin {
@@ -196,11 +147,9 @@ func runAdminResetPassword(ctx context.Context, args []string, stdin io.Reader, 
 			fmt.Fprintf(stderr, "error: %v\n", err)
 			return 1
 		}
-		newPass = p
-		generated = true
+		newPass, generated = p, true
 	case *passwordStdin:
-		r := bufio.NewReader(stdin)
-		line, err := r.ReadString('\n')
+		line, err := bufio.NewReader(stdin).ReadString('\n')
 		if err != nil && !errors.Is(err, io.EOF) {
 			fmt.Fprintf(stderr, "error: read password from stdin: %v\n", err)
 			return 1
@@ -216,14 +165,15 @@ func runAdminResetPassword(ctx context.Context, args []string, stdin io.Reader, 
 		return 2
 	}
 
-	pool, cfg, err := openAdminPG(ctx)
+	cfg := config.Load()
+	pool, err := storage.OpenDirectPool(ctx, cfg.EffectiveDirectDatabaseURL(), true)
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
 	defer pool.Close()
 
-	res, err := adminResetPasswordPG(ctx, pool, cfg.ClusterChannel, adminResetPasswordParams{
+	res, err := auth.AdminResetPasswordPG(ctx, pool, cfg.ClusterChannel, auth.AdminCLIResetPasswordParams{
 		Username:      targetUsername,
 		Owner:         *owner,
 		NewPassword:   newPass,
@@ -252,113 +202,6 @@ func runAdminResetPassword(ctx context.Context, args []string, stdin io.Reader, 
 	return 0
 }
 
-type adminResetPasswordParams struct {
-	Username      string
-	Owner         bool
-	NewPassword   string
-	ForceChange   bool
-	Unlock        bool
-	GeneratedPass bool
-}
-
-type adminResetPasswordResult struct {
-	UserID             string
-	OrgID              string
-	Username           string
-	MustChangePassword bool
-	RevokedSessions    int64
-	Channel            string
-}
-
-func adminResetPasswordPG(ctx context.Context, pool *pgxpool.Pool, channel string, in adminResetPasswordParams) (adminResetPasswordResult, error) {
-	opCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-
-	var (
-		userID   string
-		orgID    string
-		username string
-	)
-	var err error
-	if in.Owner {
-		err = pool.QueryRow(opCtx, `
-			SELECT id::text, org_id::text, username
-			FROM users
-			WHERE role = 'owner'
-			ORDER BY created_at ASC
-			LIMIT 1
-		`).Scan(&userID, &orgID, &username)
-	} else {
-		err = pool.QueryRow(opCtx, `
-			SELECT id::text, org_id::text, username
-			FROM users
-			WHERE lower(username) = $1
-			LIMIT 1
-		`, strings.ToLower(strings.TrimSpace(in.Username))).Scan(&userID, &orgID, &username)
-	}
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return adminResetPasswordResult{}, fmt.Errorf("target user not found")
-		}
-		return adminResetPasswordResult{}, fmt.Errorf("lookup user: %w", err)
-	}
-
-	hash, err := platformcrypto.HashPassword(opCtx, in.NewPassword)
-	if err != nil {
-		return adminResetPasswordResult{}, fmt.Errorf("hash password: %w", err)
-	}
-
-	now := time.Now().UTC()
-	tx, err := pool.Begin(opCtx)
-	if err != nil {
-		return adminResetPasswordResult{}, fmt.Errorf("begin tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback(opCtx) }()
-
-	if _, err := tx.Exec(opCtx, `
-		UPDATE users
-		SET password_hash = $2,
-			must_change_password = $3,
-			auth_version = auth_version + 1,
-			status = CASE WHEN $4 THEN 'active' ELSE status END,
-			updated_at = $5
-		WHERE id = $1
-	`, userID, hash, in.ForceChange, in.Unlock, now); err != nil {
-		return adminResetPasswordResult{}, fmt.Errorf("update user password: %w", err)
-	}
-
-	sessTag, err := tx.Exec(opCtx, `
-		UPDATE auth_sessions
-		SET revoked_at = $2
-		WHERE user_id = $1 AND revoked_at IS NULL
-	`, userID, now)
-	if err != nil {
-		return adminResetPasswordResult{}, fmt.Errorf("revoke sessions: %w", err)
-	}
-
-	// Best-effort wipe of personal compute_nodes tokens via platform/compute owner package.
-	_ = compute.RevokeNodesByOwnerTx(opCtx, tx, userID, now)
-
-	if err := tx.Commit(opCtx); err != nil {
-		return adminResetPasswordResult{}, fmt.Errorf("commit tx: %w", err)
-	}
-
-	ch := strings.TrimSpace(channel)
-	if ch == "" {
-		ch = platformha.DefaultChannel
-	}
-	_ = notifyAuthRevokedPG(opCtx, pool, ch, orgID, userID, "password_reset_cli")
-
-	return adminResetPasswordResult{
-		UserID:             userID,
-		OrgID:              orgID,
-		Username:           username,
-		MustChangePassword: in.ForceChange,
-		RevokedSessions:    sessTag.RowsAffected(),
-		Channel:            ch,
-	}, nil
-}
-
 func runAdminSessionRevokeAll(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("admin session revoke-all", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -369,23 +212,20 @@ func runAdminSessionRevokeAll(ctx context.Context, args []string, stdout, stderr
 	}
 
 	targetUsername := strings.ToLower(strings.TrimSpace(*username))
-	if !*all && targetUsername == "" {
-		fmt.Fprintln(stderr, "error: either --username <user> or --all is required")
-		return 2
-	}
-	if *all && targetUsername != "" {
-		fmt.Fprintln(stderr, "error: specify only one of --username or --all")
+	if (!*all && targetUsername == "") || (*all && targetUsername != "") {
+		fmt.Fprintln(stderr, "error: specify exactly one of --username <user> or --all")
 		return 2
 	}
 
-	pool, cfg, err := openAdminPG(ctx)
+	cfg := config.Load()
+	pool, err := storage.OpenDirectPool(ctx, cfg.EffectiveDirectDatabaseURL(), true)
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
 	defer pool.Close()
 
-	revoked, notified, ch, err := adminRevokeAllSessionsPG(ctx, pool, cfg.ClusterChannel, targetUsername, *all)
+	revoked, notified, ch, err := auth.AdminRevokeAllSessionsPG(ctx, pool, cfg.ClusterChannel, targetUsername, *all)
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
@@ -401,116 +241,19 @@ func runAdminSessionRevokeAll(ctx context.Context, args []string, stdout, stderr
 	return 0
 }
 
-func adminRevokeAllSessionsPG(ctx context.Context, pool *pgxpool.Pool, channel, username string, all bool) (int64, int, string, error) {
-	opCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-
-	type userRef struct {
-		id    string
-		orgID string
-	}
-	var targets []userRef
-	if all {
-		rows, err := pool.Query(opCtx, `SELECT id::text, org_id::text FROM users`)
-		if err != nil {
-			return 0, 0, "", fmt.Errorf("list users: %w", err)
-		}
-		for rows.Next() {
-			var u userRef
-			if err := rows.Scan(&u.id, &u.orgID); err != nil {
-				rows.Close()
-				return 0, 0, "", err
-			}
-			targets = append(targets, u)
-		}
-		rows.Close()
-	} else {
-		var u userRef
-		if err := pool.QueryRow(opCtx, `SELECT id::text, org_id::text FROM users WHERE lower(username) = $1 LIMIT 1`, username).Scan(&u.id, &u.orgID); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return 0, 0, "", fmt.Errorf("user %q not found", username)
-			}
-			return 0, 0, "", fmt.Errorf("lookup user: %w", err)
-		}
-		targets = append(targets, u)
-	}
-
-	now := time.Now().UTC()
-	tx, err := pool.Begin(opCtx)
-	if err != nil {
-		return 0, 0, "", fmt.Errorf("begin tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback(opCtx) }()
-
-	var totalRevoked int64
-	if all {
-		tag, err := tx.Exec(opCtx, `UPDATE auth_sessions SET revoked_at = $1 WHERE revoked_at IS NULL`, now)
-		if err != nil {
-			return 0, 0, "", fmt.Errorf("revoke all sessions: %w", err)
-		}
-		totalRevoked = tag.RowsAffected()
-		if _, err := tx.Exec(opCtx, `UPDATE users SET auth_version = auth_version + 1, updated_at = $1`, now); err != nil {
-			return 0, 0, "", fmt.Errorf("bump auth_version: %w", err)
-		}
-	} else {
-		u := targets[0]
-		tag, err := tx.Exec(opCtx, `UPDATE auth_sessions SET revoked_at = $2 WHERE user_id = $1 AND revoked_at IS NULL`, u.id, now)
-		if err != nil {
-			return 0, 0, "", fmt.Errorf("revoke user sessions: %w", err)
-		}
-		totalRevoked = tag.RowsAffected()
-		if _, err := tx.Exec(opCtx, `UPDATE users SET auth_version = auth_version + 1, updated_at = $2 WHERE id = $1`, u.id, now); err != nil {
-			return 0, 0, "", fmt.Errorf("bump auth_version: %w", err)
-		}
-	}
-
-	if err := tx.Commit(opCtx); err != nil {
-		return 0, 0, "", fmt.Errorf("commit tx: %w", err)
-	}
-
-	ch := strings.TrimSpace(channel)
-	if ch == "" {
-		ch = platformha.DefaultChannel
-	}
-	for _, u := range targets {
-		_ = notifyAuthRevokedPG(opCtx, pool, ch, u.orgID, u.id, "admin_session_revoke")
-	}
-	return totalRevoked, len(targets), ch, nil
-}
-
 func runAdminEnablePasswordLogin(ctx context.Context, stdout, stderr io.Writer) int {
-	pool, _, err := openAdminPG(ctx)
+	cfg := config.Load()
+	pool, err := storage.OpenDirectPool(ctx, cfg.EffectiveDirectDatabaseURL(), true)
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
 	defer pool.Close()
 
-	opCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	if _, err := pool.Exec(opCtx, `
-		UPDATE organizations
-		SET settings = jsonb_set(COALESCE(settings, '{}'::jsonb), '{allow_password_login}', 'true'::jsonb, true),
-			updated_at = now()
-	`); err != nil {
+	if err := auth.AdminEnablePasswordLoginPG(ctx, pool); err != nil {
 		fmt.Fprintf(stderr, "error: enable password login: %v\n", err)
 		return 1
 	}
 	_, _ = fmt.Fprintln(stdout, `{"ok":true,"password_login_enabled":true}`)
 	return 0
-}
-
-func notifyAuthRevokedPG(ctx context.Context, pool *pgxpool.Pool, channel, orgID, userID, reason string) error {
-	raw, err := platformha.ValidateAndEncode(platformha.ControlSignal{
-		Type:   platformha.EventAuthRevoked,
-		Origin: "fdbased-admin-cli",
-		OrgID:  orgID,
-		UserID: userID,
-		Reason: reason,
-	})
-	if err != nil {
-		return err
-	}
-	_, err = pool.Exec(ctx, `SELECT pg_notify($1, $2)`, channel, string(raw))
-	return err
 }

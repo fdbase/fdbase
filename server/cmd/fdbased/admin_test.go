@@ -92,14 +92,14 @@ func TestAdminCLI_ResetPasswordAndRevokeAll_PG17(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. adminResetPasswordPG (--owner --generate, force change = true)
-	res, err := adminResetPasswordPG(ctx, pool, ch, adminResetPasswordParams{
+	// 1. auth.AdminResetPasswordPG (--owner --generate, force change = true)
+	res, err := auth.AdminResetPasswordPG(ctx, pool, ch, auth.AdminCLIResetPasswordParams{
 		Owner:       true,
 		NewPassword: "RecoveredPassword999!",
 		ForceChange: true,
 	})
 	if err != nil {
-		t.Fatalf("adminResetPasswordPG: %v", err)
+		t.Fatalf("AdminResetPasswordPG: %v", err)
 	}
 	if res.UserID != boot.User.ID || res.RevokedSessions != 1 || !res.MustChangePassword {
 		t.Fatalf("unexpected reset result: %+v", res)
@@ -126,8 +126,8 @@ func TestAdminCLI_ResetPasswordAndRevokeAll_PG17(t *testing.T) {
 		t.Fatalf("expected login with recovered password & must_change_password=true, got res=%+v err=%v", loginRes, err)
 	}
 
-	// 2. adminRevokeAllSessionsPG (--all) revokes active session and sends pg_notify.
-	revoked, notified, _, err := adminRevokeAllSessionsPG(ctx, pool, ch, "", true)
+	// 2. auth.AdminRevokeAllSessionsPG (--all) revokes active session and sends pg_notify.
+	revoked, notified, _, err := auth.AdminRevokeAllSessionsPG(ctx, pool, ch, "", true)
 	if err != nil || revoked != 1 || notified < 1 {
 		t.Fatalf("unexpected revoke-all result: revoked=%d notified=%d err=%v", revoked, notified, err)
 	}

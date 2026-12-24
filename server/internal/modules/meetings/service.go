@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
 	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
@@ -76,6 +77,7 @@ type Service struct {
 	asrResolver   ASRResolver
 	chunkIndex    db.ChunkIndexStore
 	chunkIndexSet bool
+	resolvers     *extruntime.ResolverRegistry
 }
 
 // NewService constructs a mod-meetings Service backed by PG17 pgxpool and optional EventBus.
@@ -370,7 +372,8 @@ const meetingSelectColumns = `
 	m.id::text, m.org_id::text, m.space_id::text, sp.slug,
 	m.title, m.source,
 	m.status, m.progress_pct, m.stage_message, m.error_message, m.asr_model,
-	m.audio_file_id::text, m.audio_filename, m.audio_mime_type, m.audio_size_bytes,
+	m.audio_file_id::text, COALESCE(m.audio_file_uri, ''), COALESCE(m.target_table_uri, ''),
+	m.audio_filename, m.audio_mime_type, m.audio_size_bytes,
 	m.transcript_md_path, m.transcript_md, m.user_notes_md, m.enhanced_md,
 	m.summary_json, m.action_items, m.segments_json, m.chapters_json, m.keywords_json,
 	m.template_key, m.project_id::text,
@@ -1111,6 +1114,7 @@ func (s *Service) PurgeExpiredRaw(ctx context.Context, now time.Time) (*PurgeRes
 			    chapters_json = '[]'::jsonb,
 			    keywords_json = '[]'::jsonb,
 			    audio_file_id = NULL,
+			    audio_file_uri = NULL,
 			    audio_filename = '',
 			    audio_mime_type = '',
 			    audio_size_bytes = 0,
@@ -1174,12 +1178,13 @@ func (s *Service) CreateRule(ctx context.Context, in CreateRuleInput) (*MeetingR
 		}
 	}
 
-	var targetTableArg any
+	var targetTableArg, targetTableURIArg any
 	if tid := strings.TrimSpace(in.TargetTableID); tid != "" {
 		if _, err := uuid.Parse(tid); err != nil {
 			return nil, fmt.Errorf("%w: invalid target_table_id %q", ErrInvalidInput, tid)
 		}
 		targetTableArg = tid
+		targetTableURIArg = CanonicalTableURI(tid)
 	}
 
 	enabled := true
@@ -1191,21 +1196,24 @@ func (s *Service) CreateRule(ctx context.Context, in CreateRuleInput) (*MeetingR
 	var targetPtr *string
 	err := s.pool.QueryRow(ctx, `
 		INSERT INTO meeting_rules (
-			org_id, space_id, kind, name, prompt_template, target_table_id, auto_extract, enabled
+			org_id, space_id, kind, name, prompt_template, target_table_id, target_table_uri, auto_extract, enabled
 		)
-		VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6::uuid, $7, $8)
+		VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6::uuid, $7, $8, $9)
 		RETURNING
 			id::text, org_id::text, space_id::text, kind, name, prompt_template,
-			target_table_id::text, auto_extract, enabled, created_at, updated_at
-	`, orgID, spaceID, kind, name, in.PromptTemplate, targetTableArg, in.AutoExtract, enabled).Scan(
+			target_table_id::text, COALESCE(target_table_uri, ''), auto_extract, enabled, created_at, updated_at
+	`, orgID, spaceID, kind, name, in.PromptTemplate, targetTableArg, targetTableURIArg, in.AutoExtract, enabled).Scan(
 		&rule.ID, &rule.OrgID, &rule.SpaceID, &rule.Kind, &rule.Name, &rule.PromptTemplate,
-		&targetPtr, &rule.AutoExtract, &rule.Enabled, &rule.CreatedAt, &rule.UpdatedAt,
+		&targetPtr, &rule.TargetTableURI, &rule.AutoExtract, &rule.Enabled, &rule.CreatedAt, &rule.UpdatedAt,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("meetings: create rule: %w", err)
 	}
 	if targetPtr != nil {
 		rule.TargetTableID = *targetPtr
+		if rule.TargetTableURI == "" {
+			rule.TargetTableURI = CanonicalTableURI(*targetPtr)
+		}
 	}
 	return &rule, nil
 }
@@ -1230,7 +1238,7 @@ func (s *Service) ListRules(ctx context.Context, spaceID, kind string) ([]Meetin
 	if kind == "" {
 		rows, err = s.pool.Query(ctx, `
 			SELECT id::text, org_id::text, space_id::text, kind, name, prompt_template,
-			       target_table_id::text, auto_extract, enabled, created_at, updated_at
+			       target_table_id::text, COALESCE(target_table_uri, ''), auto_extract, enabled, created_at, updated_at
 			FROM meeting_rules
 			WHERE space_id = $1::uuid
 			ORDER BY created_at DESC, id DESC
@@ -1238,7 +1246,7 @@ func (s *Service) ListRules(ctx context.Context, spaceID, kind string) ([]Meetin
 	} else {
 		rows, err = s.pool.Query(ctx, `
 			SELECT id::text, org_id::text, space_id::text, kind, name, prompt_template,
-			       target_table_id::text, auto_extract, enabled, created_at, updated_at
+			       target_table_id::text, COALESCE(target_table_uri, ''), auto_extract, enabled, created_at, updated_at
 			FROM meeting_rules
 			WHERE space_id = $1::uuid AND kind = $2
 			ORDER BY created_at DESC, id DESC
@@ -1255,12 +1263,15 @@ func (s *Service) ListRules(ctx context.Context, spaceID, kind string) ([]Meetin
 		var targetPtr *string
 		if err := rows.Scan(
 			&r.ID, &r.OrgID, &r.SpaceID, &r.Kind, &r.Name, &r.PromptTemplate,
-			&targetPtr, &r.AutoExtract, &r.Enabled, &r.CreatedAt, &r.UpdatedAt,
+			&targetPtr, &r.TargetTableURI, &r.AutoExtract, &r.Enabled, &r.CreatedAt, &r.UpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("meetings: scan rule: %w", err)
 		}
 		if targetPtr != nil {
 			r.TargetTableID = *targetPtr
+			if r.TargetTableURI == "" {
+				r.TargetTableURI = CanonicalTableURI(*targetPtr)
+			}
 		}
 		out = append(out, r)
 	}
@@ -1293,12 +1304,12 @@ func (s *Service) getRule(ctx context.Context, id string) (*MeetingRule, error) 
 	var targetPtr *string
 	err := s.pool.QueryRow(ctx, `
 		SELECT id::text, org_id::text, space_id::text, kind, name, prompt_template,
-		       target_table_id::text, auto_extract, enabled, created_at, updated_at
+		       target_table_id::text, COALESCE(target_table_uri, ''), auto_extract, enabled, created_at, updated_at
 		FROM meeting_rules
 		WHERE id = $1::uuid
 	`, id).Scan(
 		&r.ID, &r.OrgID, &r.SpaceID, &r.Kind, &r.Name, &r.PromptTemplate,
-		&targetPtr, &r.AutoExtract, &r.Enabled, &r.CreatedAt, &r.UpdatedAt,
+		&targetPtr, &r.TargetTableURI, &r.AutoExtract, &r.Enabled, &r.CreatedAt, &r.UpdatedAt,
 	)
 	if err != nil {
 		if err == pgx.ErrNoRows {
@@ -1308,6 +1319,9 @@ func (s *Service) getRule(ctx context.Context, id string) (*MeetingRule, error) 
 	}
 	if targetPtr != nil {
 		r.TargetTableID = *targetPtr
+		if r.TargetTableURI == "" {
+			r.TargetTableURI = CanonicalTableURI(*targetPtr)
+		}
 	}
 	return &r, nil
 }
@@ -1324,7 +1338,7 @@ func scanMeetingRow(row rowScanner) (Meeting, error) {
 		&m.ID, &m.OrgID, &m.SpaceID, &m.SpaceSlug,
 		&m.Title, &m.Source,
 		&m.Status, &m.ProgressPct, &m.StageMessage, &m.ErrorMessage, &m.ASRModel,
-		&audioPtr, &m.AudioFilename, &m.AudioMimeType, &m.AudioSizeBytes,
+		&audioPtr, &m.AudioFileURI, &m.TargetTableURI, &m.AudioFilename, &m.AudioMimeType, &m.AudioSizeBytes,
 		&m.TranscriptMDPath, &m.TranscriptMD, &m.UserNotesMD, &m.EnhancedMD,
 		&rawSummary, &rawActions, &rawSegments, &rawChapters, &rawKeywords,
 		&m.TemplateKey, &projectPtr,
@@ -1335,6 +1349,9 @@ func scanMeetingRow(row rowScanner) (Meeting, error) {
 	}
 	if audioPtr != nil {
 		m.AudioFileID = *audioPtr
+		if m.AudioFileURI == "" {
+			m.AudioFileURI = CanonicalFileURI(*audioPtr)
+		}
 	}
 	if projectPtr != nil {
 		m.ProjectID = *projectPtr
