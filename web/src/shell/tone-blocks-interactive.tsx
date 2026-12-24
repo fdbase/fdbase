@@ -186,7 +186,7 @@ export function ToneFormBlock({
   const formId = node.id || asText(node.props?.form_id ?? node.props?.formId) || heading;
   const submitLabel =
     asText(node.action?.submit_label ?? node.props?.submitLabel) ||
-    (runtime.isZh ? "提交" : "Submit");
+    (runtime.isZh ? "提交表单" : "Submit Form");
 
   const [values, setValues] = useState<Record<string, unknown>>(() => {
     const initial: Record<string, unknown> = {};
@@ -325,7 +325,7 @@ export function ToneFormBlock({
                         required={field.required}
                         aria-invalid={Boolean(errMsg)}
                         onChange={(e) => updateField(field.key, e.target.checked)}
-                        className="h-3.5 w-3.5 accent-[var(--tone-accent)]"
+                        className="tone-focus h-3.5 w-3.5 accent-[var(--tone-accent)]"
                       />
                       <span>
                         {field.label}
@@ -818,7 +818,7 @@ export function ToneDataGridBlock({
               onChange={(e) => setFilterText(e.target.value)}
               placeholder={runtime.isZh ? "筛选行…" : "Filter rows…"}
               aria-label={runtime.isZh ? "筛选表格行" : "Filter table rows"}
-              className="tone-focus w-44 rounded-[var(--tone-radius-sm)] border border-[var(--tone-border)] bg-[var(--tone-bg-input)] px-2 py-1 text-xs font-normal text-[var(--tone-ink)] placeholder:text-[var(--tone-ink-muted)] focus:border-[var(--tone-accent)]"
+              className="tone-focus w-44 rounded-[var(--tone-radius-sm)] border border-[var(--tone-border)] bg-[var(--tone-bg-input)] px-2 py-1 text-base font-normal text-[var(--tone-ink)] placeholder:text-[var(--tone-ink-muted)] focus:border-[var(--tone-accent)] sm:text-xs"
             />
           ) : null}
         </div>
@@ -844,7 +844,7 @@ export function ToneDataGridBlock({
                       <button
                         type="button"
                         onClick={() => toggleSort(idx)}
-                        className="inline-flex cursor-pointer items-center gap-1 text-left font-medium text-[var(--tone-ink-secondary)] hover:text-[var(--tone-ink)]"
+                        className="tone-focus inline-flex cursor-pointer items-center gap-1 rounded-[var(--tone-radius-sm)] text-left font-medium text-[var(--tone-ink-secondary)] hover:text-[var(--tone-ink)]"
                       >
                         <span>{col.label}</span>
                         {isSorted ? (
@@ -866,7 +866,7 @@ export function ToneDataGridBlock({
                 {row.map((cell, cIdx) => (
                   <td
                     key={`${nodeKey}.cell.${rIdx}.${cIdx}`}
-                    className="px-3 py-2 text-[var(--tone-ink)]"
+                    className="tone-tabular px-3 py-2 text-[var(--tone-ink)]"
                   >
                     {asText(cell)}
                   </td>
@@ -970,9 +970,11 @@ export function ToneMetricStrip({
         {cards.map((item, idx) => (
           <div key={`${nodeKey}.metric.${idx}`} className={TONE_STYLES.metricCard}>
             <div className={TONE_STYLES.metaText}>{item.label}</div>
-            <div className="mt-1 text-lg font-semibold text-[var(--tone-ink)]">{item.value}</div>
+            <div className="tone-tabular mt-1 text-lg font-semibold text-[var(--tone-ink)]">
+              {item.value}
+            </div>
             {item.delta ? (
-              <div className={`mt-0.5 ${TONE_STYLES.metaText}`}>{item.delta}</div>
+              <div className={`tone-tabular mt-0.5 ${TONE_STYLES.metaText}`}>{item.delta}</div>
             ) : null}
           </div>
         ))}

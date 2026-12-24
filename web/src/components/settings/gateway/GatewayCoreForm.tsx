@@ -144,7 +144,7 @@ export function GatewayCoreForm({
                 </span>
               )}
               {endpointPreview.anthropicTrailingV1Warning && (
-                <span className="text-[var(--tone-warning)]">
+                <span className="text-[var(--tone-warning-ink)]">
                   {t("fabric.setup.anthropicV1Hint")}
                 </span>
               )}

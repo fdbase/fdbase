@@ -94,7 +94,7 @@ export class ResourceDrawerSlotErrorBoundary extends Component<
           <button
             type="button"
             onClick={() => this.setState({ hasError: false })}
-            className="tone-focus inline-flex cursor-pointer items-center rounded-[var(--tone-radius-sm)] border border-[var(--tone-danger-border)] bg-[var(--tone-bg-surface)] px-2.5 py-1 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink)] transition-colors duration-150 hover:bg-[var(--tone-bg-hover)]"
+            className="tone-focus inline-flex cursor-pointer items-center rounded-[var(--tone-radius-sm)] border border-[var(--tone-danger-border)] bg-[var(--tone-bg-surface)] px-2.5 py-1 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink)] transition-colors duration-[var(--tone-dur-micro)] hover:bg-[var(--tone-bg-hover)]"
           >
             {this.props.isZh ? "重试加载" : "Retry"}
           </button>
@@ -296,8 +296,8 @@ export function ShellResourceDrawerHost({
               onClick={() => setSlotSelection({ targetKey, slotId: slot.id })}
               className={
                 isSelected
-                  ? "tone-focus inline-flex cursor-pointer items-center rounded-[var(--tone-radius-sm)] border border-[var(--tone-accent)] bg-[var(--tone-accent-soft)] px-2.5 py-1 text-xs font-medium text-[var(--tone-accent-ink)] transition-colors duration-150"
-                  : "tone-focus inline-flex cursor-pointer items-center rounded-[var(--tone-radius-sm)] border border-[var(--tone-border)] bg-[var(--tone-bg-elevated)] px-2.5 py-1 text-xs font-medium text-[var(--tone-ink-secondary)] transition-colors duration-150 hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
+                  ? "tone-focus inline-flex cursor-pointer items-center rounded-[var(--tone-radius-sm)] border border-[var(--tone-accent)] bg-[var(--tone-accent-soft)] px-2.5 py-1 text-xs font-medium text-[var(--tone-accent-ink)]"
+                  : "tone-focus inline-flex cursor-pointer items-center rounded-[var(--tone-radius-sm)] border border-[var(--tone-border)] bg-[var(--tone-bg-elevated)] px-2.5 py-1 text-xs font-medium text-[var(--tone-ink-secondary)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
               }
             >
               {resolveLocalizedSlotTitle(slot, isZh)}

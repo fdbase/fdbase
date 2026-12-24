@@ -32,6 +32,7 @@ import {
 } from "@/lib/api-settings-ops";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
+import { isImeComposing } from "@/lib/tone-runtime";
 
 export interface SettingsAuditTabProps {
   refreshTick?: number;
@@ -375,6 +376,12 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
                 size="sm"
                 value={queryInput}
                 onChange={(e) => setQueryInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape" && !isImeComposing(e) && queryInput) {
+                    e.preventDefault();
+                    setQueryInput("");
+                  }
+                }}
                 placeholder={
                   isZh
                     ? "搜索操作者、动作、目标资源或明细…"
@@ -577,7 +584,7 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
               </div>
               <div className="min-w-0">
                 <span className="text-[var(--tone-ink-muted)]">IP: </span>
-                <span className="font-mono">{detailItem.ip_addr || "—"}</span>
+                <span className="tone-tabular font-mono">{detailItem.ip_addr || "—"}</span>
               </div>
             </div>
             <div className="min-w-0 max-w-full overflow-x-auto">

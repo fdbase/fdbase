@@ -413,7 +413,7 @@ function DonutSvgChart({
               />
               <span className="truncate text-[var(--tone-ink-secondary)]">{seg.point.label}</span>
             </span>
-            <span className="shrink-0 font-medium text-[var(--tone-ink)]">
+            <span className="tone-tabular shrink-0 font-medium text-[var(--tone-ink)]">
               {formatCompactValue(seg.point.value)} ({Math.round(seg.ratio * 100)}%)
             </span>
           </li>

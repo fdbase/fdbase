@@ -14,7 +14,6 @@ import {
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge, type ToneBadgeTone } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
-import { ToneCard } from "@/components/ui/card";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneL2Disclosure } from "@/components/ui/l2-disclosure";
 import {
@@ -118,7 +117,7 @@ export function FitoutPlanPreview({ preview, applying, onApply, onClear }: Fitou
   ].filter((item) => item.count > 0);
 
   return (
-    <ToneCard className="space-y-4 p-4">
+    <div className="space-y-4 border-t border-[var(--tone-border-subtle)] pt-4">
       {/* Header Row: Package Name, Action Badge, Version Arrow, Signature Trust */}
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--tone-border-subtle)] pb-3">
         <div className="min-w-0 space-y-1">
@@ -132,7 +131,7 @@ export function FitoutPlanPreview({ preview, applying, onApply, onClear }: Fitou
           </div>
           <div className="flex flex-wrap items-center gap-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
             <span className="font-mono">{spec.slug}</span>
-            <span className="inline-flex items-center gap-1 font-mono text-[var(--tone-ink-secondary)]">
+            <span className="tone-tabular inline-flex items-center gap-1 font-mono text-[var(--tone-ink-secondary)]">
               {plan.from_version ? (
                 <>
                   <span>{plan.from_version}</span>
@@ -194,7 +193,7 @@ export function FitoutPlanPreview({ preview, applying, onApply, onClear }: Fitou
       )}
 
       {summary.hasTenantOverrides && (
-        <div className="space-y-2 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-3">
+        <div className="space-y-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3">
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink)]">
               <CheckCircle2
@@ -232,7 +231,7 @@ export function FitoutPlanPreview({ preview, applying, onApply, onClear }: Fitou
                     strokeWidth={TONE_ICON_STROKE}
                     absoluteStrokeWidth
                   />
-                  <span>
+                  <span className="tone-tabular">
                     {tf("fitout.plan.addedTitle")} ({summary.addedCount})
                   </span>
                 </div>
@@ -251,7 +250,7 @@ export function FitoutPlanPreview({ preview, applying, onApply, onClear }: Fitou
                     strokeWidth={TONE_ICON_STROKE}
                     absoluteStrokeWidth
                   />
-                  <span>
+                  <span className="tone-tabular">
                     {tf("fitout.plan.updatedTitle")} ({summary.updatedCount})
                   </span>
                 </div>
@@ -270,7 +269,7 @@ export function FitoutPlanPreview({ preview, applying, onApply, onClear }: Fitou
                     strokeWidth={TONE_ICON_STROKE}
                     absoluteStrokeWidth
                   />
-                  <span>
+                  <span className="tone-tabular">
                     {tf("fitout.plan.removedTitle")} ({summary.removedCount})
                   </span>
                 </div>
@@ -300,7 +299,7 @@ export function FitoutPlanPreview({ preview, applying, onApply, onClear }: Fitou
         {assetPills.length > 0 ? (
           <div className="flex flex-wrap gap-2">
             {assetPills.map((item) => (
-              <ToneBadge key={item.id} tone="neutral">
+              <ToneBadge key={item.id} tone="neutral" className="tone-tabular">
                 {`${item.label}: ${item.count}`}
               </ToneBadge>
             ))}
@@ -375,6 +374,6 @@ export function FitoutPlanPreview({ preview, applying, onApply, onClear }: Fitou
           </ToneButton>
         </div>
       </div>
-    </ToneCard>
+    </div>
   );
 }

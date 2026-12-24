@@ -277,7 +277,7 @@ export function FitoutOverlayInspector({
                   </ToneButton>
 
                   <ToneButton
-                    variant="primary"
+                    variant="secondary"
                     size="sm"
                     loading={savingPatch}
                     disabled={resetting}

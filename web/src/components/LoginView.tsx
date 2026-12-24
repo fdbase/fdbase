@@ -389,6 +389,7 @@ export function LoginView({
                       }}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" && isImeComposing(e)) {
+                          e.preventDefault();
                           imeGuardAtRef.current = performance.now();
                         }
                       }}
@@ -458,7 +459,7 @@ export function LoginView({
                           autoComplete="current-password"
                         />
                         <ToneCollapse open={capsLockOn} unmountOnExit>
-                          <div className="mt-1.5 flex items-center gap-1.5 text-[length:var(--tone-text-xs)] text-[var(--tone-warning)]">
+                          <div className="mt-1.5 flex items-center gap-1.5 text-[length:var(--tone-text-xs)] text-[var(--tone-warning-ink)]">
                             <AlertTriangle
                               className="h-3.5 w-3.5"
                               strokeWidth={TONE_ICON_STROKE}
@@ -675,7 +676,7 @@ export function LoginView({
                           />
                         </div>
                         <ToneButton
-                          variant="primary"
+                          variant="secondary"
                           size="sm"
                           className="shrink-0"
                           loading={redeemingManualCode}

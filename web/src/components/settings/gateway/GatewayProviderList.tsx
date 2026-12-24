@@ -14,6 +14,7 @@ import { ToneListCell } from "@/components/ui/list-cell";
 import { useOpsT } from "@/lib/api-ops";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
+import { isImeComposing } from "@/lib/tone-runtime";
 import type { CatalogEntry, ModelProvider } from "@/types";
 
 import { healthLabelKey, healthStatusTone, lookupCatalogLogoMeta } from "./gateway-utils";
@@ -68,6 +69,12 @@ export function GatewayProviderList({
               size="sm"
               value={providerFilter}
               onChange={(e) => onProviderFilterChange(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && !isImeComposing(e) && providerFilter) {
+                  e.preventDefault();
+                  onProviderFilterChange("");
+                }
+              }}
               placeholder={tOps("ops.settings.providers.filterPlaceholder")}
               aria-label={tOps("ops.settings.providers.filterPlaceholder")}
             />

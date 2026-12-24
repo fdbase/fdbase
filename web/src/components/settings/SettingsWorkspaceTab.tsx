@@ -321,7 +321,7 @@ export function SettingsWorkspaceTab({
                     : "Solo mode active: owner can upgrade to Enterprise mode anytime to enable team & SSO"}
               </span>
               {healthOverview && (
-                <span className="inline-flex items-center gap-1.5">
+                <span className="tone-tabular inline-flex items-center gap-1.5">
                   <ShieldCheck
                     className="h-3.5 w-3.5 shrink-0 text-[var(--tone-success)]"
                     strokeWidth={TONE_ICON_STROKE}

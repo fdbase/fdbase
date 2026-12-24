@@ -929,7 +929,7 @@ export function CommandPalette({
                 aria-label={isZh ? "全局命令与搜索" : "Global command & search"}
                 data-tone-glass-host=""
                 data-tone-glass-surface="true"
-                className="tone-glass-floating tone-dialog-motion tone-focus pointer-events-auto relative flex max-h-[min(90dvh,calc(100dvh-1.5rem-var(--tone-keyboard-inset)))] w-full max-w-[42rem] min-w-0 flex-col overflow-hidden rounded-[var(--tone-radius-xl)] border text-[var(--tone-ink)] outline-none"
+                className="tone-glass-floating tone-dialog-motion tone-focus pointer-events-auto relative flex max-h-[min(90dvh,calc(100dvh-1.5rem-var(--tone-keyboard-inset)))] w-full max-w-[42rem] min-w-0 flex-col overflow-hidden rounded-[var(--tone-radius-xl)] border text-[var(--tone-ink)]"
               >
                 <BaseDialog.Title className="sr-only">
                   {isZh ? "全局命令与搜索" : "Global command & search"}
@@ -995,7 +995,7 @@ export function CommandPalette({
                   </div>
 
                   {/* Category Filter Tabs + Space Scope Toggle */}
-                  <div className="flex items-center justify-between gap-2 border-b border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)]/50 px-3 py-1.5">
+                  <div className="flex items-center justify-between gap-2 border-b border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] px-3 py-1.5">
                     <div className="min-w-0 flex-1">
                       <ToneTabs
                         items={filterTabs}

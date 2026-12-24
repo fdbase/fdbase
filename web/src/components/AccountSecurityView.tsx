@@ -703,16 +703,12 @@ export function AccountSecurityView({
           ) : (
             <div className="flex flex-col gap-2.5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
               <div className="flex min-w-0 items-center gap-3">
-                <span
+                <KeyRound
                   aria-hidden="true"
-                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] text-[var(--tone-ink-secondary)]"
-                >
-                  <KeyRound
-                    className="h-4 w-4 shrink-0"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                </span>
+                  className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
                 <span className="min-w-0 text-[length:var(--tone-text-base)] font-medium text-[var(--tone-ink)]">
                   {isZh ? "本地账号密码" : "Local password"}
                 </span>
@@ -849,16 +845,12 @@ export function AccountSecurityView({
                     className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3"
                   >
                     <div className="flex min-w-0 items-center gap-3">
-                      <span
+                      <Icon
                         aria-hidden="true"
-                        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] text-[var(--tone-ink-secondary)]"
-                      >
-                        <Icon
-                          className="h-4 w-4 shrink-0"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                        />
-                      </span>
+                        className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="break-words text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)]">
@@ -913,16 +905,12 @@ export function AccountSecurityView({
                     className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3"
                   >
                     <div className="flex min-w-0 items-center gap-3">
-                      <span
+                      <Laptop
                         aria-hidden="true"
-                        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] text-[var(--tone-ink-secondary)]"
-                      >
-                        <Laptop
-                          className="h-4 w-4 shrink-0"
-                          strokeWidth={TONE_ICON_STROKE}
-                          absoluteStrokeWidth
-                        />
-                      </span>
+                        className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
+                        strokeWidth={TONE_ICON_STROKE}
+                        absoluteStrokeWidth
+                      />
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="break-words text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)]">
