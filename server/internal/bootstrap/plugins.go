@@ -524,6 +524,7 @@ func DefaultModuleRegistrar() *ModuleRegistrar {
 		sliceCloudAssets(),
 		sliceKBConnectors(),
 		sliceOntology(),
+		sliceConnectors(),
 	)
 }
 

@@ -26,6 +26,7 @@ func TestKnownBuiltinModuleMigrations_AllThirteenModulesRegistered(t *testing.T)
 		"agent-rooms",
 		"cloud-assets",
 		"collab",
+		"connectors",
 		"dev-studio",
 		"git-kb",
 		"meetings",

@@ -1,0 +1,995 @@
+package connectors
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	platformcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
+	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
+	platformjobs "github.com/realchendahuang/fdbase/server/internal/platform/jobs"
+	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
+	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+)
+
+var (
+	reConnectorSlug   = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+	reSourceTableName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_.-]{0,127}$`)
+	reFilterFieldKey  = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,63}$`)
+
+	forbiddenPlaintextConfigKeys = map[string]bool{
+		"password":      true,
+		"passwd":        true,
+		"api_key":       true,
+		"apikey":        true,
+		"bearer_token":  true,
+		"access_token":  true,
+		"refresh_token": true,
+		"client_secret": true,
+		"secret_key":    true,
+		"private_key":   true,
+		"dsn":           true,
+	}
+)
+
+const (
+	defaultSyncIntervalSec = 300
+	defaultSyncBatchSize   = 500
+	maxSyncBatchesPerRun   = 100
+	defaultRetryBase       = 5 * time.Second
+	defaultRetryMax        = 30 * time.Minute
+	defaultMaxAttempts     = 5
+)
+
+// ServiceConfig configures the Enterprise Data Connectors service.
+type ServiceConfig struct {
+	Pool         *pgxpool.Pool
+	DirectPool   *pgxpool.Pool
+	Vault        *platformcrypto.Vault
+	EventBus     drivers.EventBus
+	Approvals    ApprovalVerifier
+	Wire         WireDispatcher
+	JobPool      *platformjobs.WorkerPool
+	NetsecPolicy netsec.Policy
+	RetryBase    time.Duration
+	RetryMax     time.Duration
+}
+
+// Service implements connector source management, materialized projection sync/query,
+// and approval-gated transactional writeback outbox dispatch.
+type Service struct {
+	pool         *pgxpool.Pool
+	directPool   *pgxpool.Pool
+	vault        *platformcrypto.Vault
+	eventBus     drivers.EventBus
+	jobPool      *platformjobs.WorkerPool
+	netsecPolicy netsec.Policy
+	retryBase    time.Duration
+	retryMax     time.Duration
+
+	mu               sync.RWMutex
+	approvals        ApprovalVerifier
+	wire             WireDispatcher
+	drivers          map[extsdk.ConnectorDriverKind]Driver
+	compensationHook CompensationHook
+	publishCordis    func(context.Context, *extsdk.DomainEvent) error
+}
+
+// Compile-time assertions proving Service implements L2 zero-import cross-brick interfaces.
+var (
+	_ extsdk.ProjectionReader  = (*Service)(nil)
+	_ extsdk.WritebackEnqueuer = (*Service)(nil)
+)
+
+// NewService constructs a Service wired with built-in Tier B drivers (postgres, rest_api, mock_erp)
+// and the Tier C ext/wire v2 sidecar driver.
+func NewService(cfg ServiceConfig) *Service {
+	retryBase := cfg.RetryBase
+	if retryBase <= 0 {
+		retryBase = defaultRetryBase
+	}
+	retryMax := cfg.RetryMax
+	if retryMax <= 0 {
+		retryMax = defaultRetryMax
+	}
+	pol := cfg.NetsecPolicy
+	if !pol.AllowProxy {
+		pol.DisableProxy = true
+	}
+
+	s := &Service{
+		pool:         cfg.Pool,
+		directPool:   cfg.DirectPool,
+		vault:        cfg.Vault,
+		eventBus:     cfg.EventBus,
+		jobPool:      cfg.JobPool,
+		netsecPolicy: pol,
+		retryBase:    retryBase,
+		retryMax:     retryMax,
+		approvals:    cfg.Approvals,
+		wire:         cfg.Wire,
+		drivers:      make(map[extsdk.ConnectorDriverKind]Driver, 4),
+	}
+
+	s.drivers[extsdk.ConnectorDriverMockERP] = NewMockERPDriver()
+	s.drivers[extsdk.ConnectorDriverRestAPI] = NewRestAPIDriver(pol)
+	s.drivers[extsdk.ConnectorDriverPostgres] = NewPostgresDriver(pol)
+	s.drivers[extsdk.ConnectorDriverWireSidecar] = NewWireSidecarDriver(func() WireDispatcher {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		return s.wire
+	})
+	return s
+}
+
+// RegisterDriver overrides or registers a Driver implementation (useful for testing or custom drivers).
+func (s *Service) RegisterDriver(d Driver) {
+	if s == nil || d == nil {
+		return
+	}
+	s.mu.Lock()
+	s.drivers[d.Kind()] = d
+	s.mu.Unlock()
+}
+
+// SetWireDispatcher updates the ext/wire v2 dispatcher dynamically (LIFO-safe).
+func (s *Service) SetWireDispatcher(w WireDispatcher) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.wire = w
+	s.mu.Unlock()
+}
+
+// SetApprovalVerifier updates the L1 approvals verifier dynamically (LIFO-safe).
+func (s *Service) SetApprovalVerifier(v ApprovalVerifier) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.approvals = v
+	s.mu.Unlock()
+}
+
+// SetCompensationHook registers a callback invoked when a writeback outbox item dead-letters.
+func (s *Service) SetCompensationHook(fn CompensationHook) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.compensationHook = fn
+	s.mu.Unlock()
+}
+
+// SetCordisEventPublisher attaches the Cordis Scope event publisher for CloudEvents fanout.
+func (s *Service) SetCordisEventPublisher(fn func(context.Context, *extsdk.DomainEvent) error) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.publishCordis = fn
+	s.mu.Unlock()
+}
+
+func (s *Service) getDriver(kind extsdk.ConnectorDriverKind) (Driver, error) {
+	s.mu.RLock()
+	d, ok := s.drivers[kind]
+	s.mu.RUnlock()
+	if !ok || d == nil {
+		return nil, fmt.Errorf("%w: %s", ErrUnsupportedDriver, kind)
+	}
+	return d, nil
+}
+
+// CreateSource creates a space-scoped external data connector source, encrypting all secrets via L1 Vault.
+func (s *Service) CreateSource(ctx context.Context, in CreateSourceInput) (*ConnectorSource, error) {
+	if s == nil || s.pool == nil {
+		return nil, ErrDatabaseRequired
+	}
+	orgID := strings.TrimSpace(in.OrgID)
+	spaceID := strings.TrimSpace(in.SpaceID)
+	slug := strings.ToLower(strings.TrimSpace(in.Slug))
+	name := strings.TrimSpace(in.Name)
+	sourceTable := strings.TrimSpace(in.SourceTable)
+	pluginSlug := strings.TrimSpace(in.PluginSlug)
+
+	if orgID == "" || spaceID == "" {
+		return nil, fmt.Errorf("%w: org_id and space_id are required", ErrInvalidInput)
+	}
+	if !reConnectorSlug.MatchString(slug) {
+		return nil, fmt.Errorf("%w: slug %q must match ^[a-z0-9][a-z0-9_-]{0,63}$", ErrInvalidInput, in.Slug)
+	}
+	if name == "" {
+		return nil, fmt.Errorf("%w: name is required", ErrInvalidInput)
+	}
+	if !extsdk.IsValidConnectorDriver(in.Driver) {
+		return nil, fmt.Errorf("%w: unsupported driver %q", ErrInvalidInput, in.Driver)
+	}
+	if in.Driver == extsdk.ConnectorDriverWireSidecar && !reConnectorSlug.MatchString(pluginSlug) {
+		return nil, fmt.Errorf("%w: wire_sidecar driver requires valid plugin_slug", ErrInvalidInput)
+	}
+	if !reSourceTableName.MatchString(sourceTable) {
+		return nil, fmt.Errorf("%w: invalid source_table %q", ErrInvalidInput, in.SourceTable)
+	}
+
+	syncMode := in.SyncMode
+	if syncMode == "" {
+		syncMode = extsdk.SyncModeIncrementalCursor
+	}
+	if !extsdk.IsValidSyncMode(syncMode) {
+		return nil, fmt.Errorf("%w: invalid sync_mode %q", ErrInvalidInput, syncMode)
+	}
+	syncInterval := in.SyncIntervalSec
+	if syncInterval == 0 {
+		syncInterval = defaultSyncIntervalSec
+	}
+	if syncInterval < 0 {
+		return nil, fmt.Errorf("%w: sync_interval_sec must be >= 0", ErrInvalidInput)
+	}
+
+	if in.SupportsWriteback && len(in.WritebackOperations) == 0 {
+		return nil, fmt.Errorf("%w: supports_writeback requires at least one writeback_operation", ErrInvalidInput)
+	}
+	wbOps := normalizeStringSlice(in.WritebackOperations)
+	for _, op := range wbOps {
+		if !extsdk.IsValidOntologyIdent(op) {
+			return nil, fmt.Errorf("%w: invalid writeback operation %q", ErrInvalidInput, op)
+		}
+	}
+	egressDomains := normalizeStringSlice(in.EgressDomains)
+
+	cfgMap := in.Config
+	if cfgMap == nil {
+		cfgMap = map[string]any{}
+	}
+	if err := validateConfigNoPlaintextSecrets(cfgMap); err != nil {
+		return nil, err
+	}
+	if err := s.validateSourceNetworkPolicy(in.Driver, cfgMap, in.Secrets, egressDomains); err != nil {
+		return nil, err
+	}
+
+	id := uuid.NewString()
+	var (
+		secretsEnc *string
+		secretKeys []string
+	)
+	if len(in.Secrets) > 0 {
+		enc, keys, err := s.encryptSecrets(orgID, id, in.Secrets)
+		if err != nil {
+			return nil, err
+		}
+		secretsEnc = &enc
+		secretKeys = keys
+	} else {
+		secretKeys = []string{}
+	}
+
+	cfgJSON, err := json.Marshal(cfgMap)
+	if err != nil {
+		return nil, fmt.Errorf("%w: marshal config: %v", ErrInvalidInput, err)
+	}
+	wbOpsJSON, _ := json.Marshal(wbOps)
+	egressJSON, _ := json.Marshal(egressDomains)
+	secretKeysJSON, _ := json.Marshal(secretKeys)
+
+	var createdBy *string
+	if cb := strings.TrimSpace(in.CreatedBy); cb != "" {
+		if _, parseErr := uuid.Parse(cb); parseErr == nil {
+			createdBy = &cb
+		}
+	}
+
+	const q = `
+		INSERT INTO connector_sources (
+			id, org_id, space_id, slug, name, driver, plugin_slug, source_table,
+			sync_mode, cursor_column, sync_interval_sec, supports_writeback,
+			writeback_operations, egress_domains, config_json, secrets_enc, secret_keys,
+			status, created_by
+		)
+		VALUES (
+			$1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8,
+			$9, $10, $11, $12,
+			$13::jsonb, $14::jsonb, $15::jsonb, $16, $17::jsonb,
+			$18, $19::uuid
+		)
+		RETURNING id::text, org_id::text, space_id::text, slug, name, driver, plugin_slug,
+		          source_table, sync_mode, cursor_column, sync_interval_sec, supports_writeback,
+		          writeback_operations, egress_domains, config_json,
+		          (secrets_enc IS NOT NULL AND secrets_enc <> ''), secret_keys, cursor_state,
+		          status, last_synced_at, last_error, COALESCE(created_by::text, ''), created_at, updated_at
+	`
+	src, err := scanConnectorSource(s.pool.QueryRow(ctx, q,
+		id, orgID, spaceID, slug, name, string(in.Driver), pluginSlug, sourceTable,
+		string(syncMode), strings.TrimSpace(in.CursorColumn), syncInterval, in.SupportsWriteback,
+		wbOpsJSON, egressJSON, cfgJSON, secretsEnc, secretKeysJSON,
+		SourceStatusReady, createdBy,
+	))
+	if err != nil {
+		if isPGUniqueViolation(err) {
+			return nil, fmt.Errorf("%w: connector slug %q already exists in this space", ErrConflict, slug)
+		}
+		return nil, err
+	}
+	return src, nil
+}
+
+// GetSource retrieves a single connector source scoped by orgID and ID (never returning plaintext secrets).
+func (s *Service) GetSource(ctx context.Context, orgID, id string) (*ConnectorSource, error) {
+	if s == nil || s.pool == nil {
+		return nil, ErrDatabaseRequired
+	}
+	if _, err := uuid.Parse(strings.TrimSpace(id)); err != nil {
+		return nil, ErrNotFound
+	}
+	const q = `
+		SELECT id::text, org_id::text, space_id::text, slug, name, driver, plugin_slug,
+		       source_table, sync_mode, cursor_column, sync_interval_sec, supports_writeback,
+		       writeback_operations, egress_domains, config_json,
+		       (secrets_enc IS NOT NULL AND secrets_enc <> ''), secret_keys, cursor_state,
+		       status, last_synced_at, last_error, COALESCE(created_by::text, ''), created_at, updated_at
+		FROM connector_sources
+		WHERE id = $1::uuid AND ($2 = '' OR org_id = $2::uuid)
+	`
+	src, err := scanConnectorSource(s.pool.QueryRow(ctx, q, strings.TrimSpace(id), strings.TrimSpace(orgID)))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return src, nil
+}
+
+// GetSourceBySlug retrieves a connector source by spaceID and slug.
+func (s *Service) GetSourceBySlug(ctx context.Context, orgID, spaceID, slug string) (*ConnectorSource, error) {
+	if s == nil || s.pool == nil {
+		return nil, ErrDatabaseRequired
+	}
+	const q = `
+		SELECT id::text, org_id::text, space_id::text, slug, name, driver, plugin_slug,
+		       source_table, sync_mode, cursor_column, sync_interval_sec, supports_writeback,
+		       writeback_operations, egress_domains, config_json,
+		       (secrets_enc IS NOT NULL AND secrets_enc <> ''), secret_keys, cursor_state,
+		       status, last_synced_at, last_error, COALESCE(created_by::text, ''), created_at, updated_at
+		FROM connector_sources
+		WHERE space_id = $1::uuid AND slug = $2 AND ($3 = '' OR org_id = $3::uuid)
+	`
+	src, err := scanConnectorSource(s.pool.QueryRow(ctx, q, strings.TrimSpace(spaceID), strings.ToLower(strings.TrimSpace(slug)), strings.TrimSpace(orgID)))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return src, nil
+}
+
+// ListSources lists connector sources in a space.
+func (s *Service) ListSources(ctx context.Context, orgID, spaceID string) ([]ConnectorSource, error) {
+	if s == nil || s.pool == nil {
+		return nil, ErrDatabaseRequired
+	}
+	const q = `
+		SELECT id::text, org_id::text, space_id::text, slug, name, driver, plugin_slug,
+		       source_table, sync_mode, cursor_column, sync_interval_sec, supports_writeback,
+		       writeback_operations, egress_domains, config_json,
+		       (secrets_enc IS NOT NULL AND secrets_enc <> ''), secret_keys, cursor_state,
+		       status, last_synced_at, last_error, COALESCE(created_by::text, ''), created_at, updated_at
+		FROM connector_sources
+		WHERE space_id = $1::uuid AND ($2 = '' OR org_id = $2::uuid)
+		ORDER BY created_at ASC
+	`
+	rows, err := s.pool.Query(ctx, q, strings.TrimSpace(spaceID), strings.TrimSpace(orgID))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]ConnectorSource, 0)
+	for rows.Next() {
+		src, err := scanConnectorSource(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *src)
+	}
+	return out, rows.Err()
+}
+
+// UpdateSource updates mutable connector source properties and optionally rotates Vault-encrypted secrets.
+func (s *Service) UpdateSource(ctx context.Context, orgID, id string, in UpdateSourceInput) (*ConnectorSource, error) {
+	existing, err := s.GetSource(ctx, orgID, id)
+	if err != nil {
+		return nil, err
+	}
+
+	name := existing.Name
+	if in.Name != nil {
+		name = strings.TrimSpace(*in.Name)
+		if name == "" {
+			return nil, fmt.Errorf("%w: name cannot be empty", ErrInvalidInput)
+		}
+	}
+	sourceTable := existing.SourceTable
+	if in.SourceTable != nil {
+		sourceTable = strings.TrimSpace(*in.SourceTable)
+		if !reSourceTableName.MatchString(sourceTable) {
+			return nil, fmt.Errorf("%w: invalid source_table %q", ErrInvalidInput, sourceTable)
+		}
+	}
+	syncMode := existing.SyncMode
+	if in.SyncMode != nil {
+		if !extsdk.IsValidSyncMode(*in.SyncMode) {
+			return nil, fmt.Errorf("%w: invalid sync_mode %q", ErrInvalidInput, *in.SyncMode)
+		}
+		syncMode = *in.SyncMode
+	}
+	cursorCol := existing.CursorColumn
+	if in.CursorColumn != nil {
+		cursorCol = strings.TrimSpace(*in.CursorColumn)
+	}
+	syncInterval := existing.SyncIntervalSec
+	if in.SyncIntervalSec != nil {
+		if *in.SyncIntervalSec < 0 {
+			return nil, fmt.Errorf("%w: sync_interval_sec must be >= 0", ErrInvalidInput)
+		}
+		syncInterval = *in.SyncIntervalSec
+	}
+	supportsWB := existing.SupportsWriteback
+	if in.SupportsWriteback != nil {
+		supportsWB = *in.SupportsWriteback
+	}
+	wbOps := existing.WritebackOperations
+	if in.WritebackOperations != nil {
+		wbOps = normalizeStringSlice(in.WritebackOperations)
+		for _, op := range wbOps {
+			if !extsdk.IsValidOntologyIdent(op) {
+				return nil, fmt.Errorf("%w: invalid writeback operation %q", ErrInvalidInput, op)
+			}
+		}
+	}
+	if supportsWB && len(wbOps) == 0 {
+		return nil, fmt.Errorf("%w: supports_writeback requires at least one writeback_operation", ErrInvalidInput)
+	}
+	egressDomains := existing.EgressDomains
+	if in.EgressDomains != nil {
+		egressDomains = normalizeStringSlice(in.EgressDomains)
+	}
+	cfgMap := existing.Config
+	if in.Config != nil {
+		if err := validateConfigNoPlaintextSecrets(in.Config); err != nil {
+			return nil, err
+		}
+		cfgMap = in.Config
+	}
+	status := existing.Status
+	if in.Status != nil {
+		st := strings.TrimSpace(*in.Status)
+		switch st {
+		case SourceStatusPending, SourceStatusReady, SourceStatusPaused, SourceStatusError:
+			status = st
+		default:
+			return nil, fmt.Errorf("%w: invalid status %q", ErrInvalidInput, st)
+		}
+	}
+
+	if err := s.validateSourceNetworkPolicy(existing.Driver, cfgMap, in.Secrets, egressDomains); err != nil {
+		return nil, err
+	}
+
+	cfgJSON, err := json.Marshal(cfgMap)
+	if err != nil {
+		return nil, fmt.Errorf("%w: marshal config: %v", ErrInvalidInput, err)
+	}
+	wbOpsJSON, _ := json.Marshal(wbOps)
+	egressJSON, _ := json.Marshal(egressDomains)
+
+	var (
+		updateSecrets  bool
+		secretsEnc     *string
+		secretKeysJSON []byte
+	)
+	if in.ClearSecrets {
+		updateSecrets = true
+		secretsEnc = nil
+		secretKeysJSON = []byte(`[]`)
+	} else if len(in.Secrets) > 0 {
+		enc, keys, encErr := s.encryptSecrets(existing.OrgID, existing.ID, in.Secrets)
+		if encErr != nil {
+			return nil, encErr
+		}
+		updateSecrets = true
+		secretsEnc = &enc
+		secretKeysJSON, _ = json.Marshal(keys)
+	}
+
+	var row pgx.Row
+	if updateSecrets {
+		const q = `
+			UPDATE connector_sources
+			SET name = $1, source_table = $2, sync_mode = $3, cursor_column = $4,
+			    sync_interval_sec = $5, supports_writeback = $6, writeback_operations = $7::jsonb,
+			    egress_domains = $8::jsonb, config_json = $9::jsonb, status = $10,
+			    secrets_enc = $11, secret_keys = $12::jsonb, updated_at = now()
+			WHERE id = $13::uuid AND org_id = $14::uuid
+			RETURNING id::text, org_id::text, space_id::text, slug, name, driver, plugin_slug,
+			          source_table, sync_mode, cursor_column, sync_interval_sec, supports_writeback,
+			          writeback_operations, egress_domains, config_json,
+			          (secrets_enc IS NOT NULL AND secrets_enc <> ''), secret_keys, cursor_state,
+			          status, last_synced_at, last_error, COALESCE(created_by::text, ''), created_at, updated_at
+		`
+		row = s.pool.QueryRow(ctx, q,
+			name, sourceTable, string(syncMode), cursorCol,
+			syncInterval, supportsWB, wbOpsJSON, egressJSON, cfgJSON, status,
+			secretsEnc, secretKeysJSON, existing.ID, existing.OrgID,
+		)
+	} else {
+		const q = `
+			UPDATE connector_sources
+			SET name = $1, source_table = $2, sync_mode = $3, cursor_column = $4,
+			    sync_interval_sec = $5, supports_writeback = $6, writeback_operations = $7::jsonb,
+			    egress_domains = $8::jsonb, config_json = $9::jsonb, status = $10,
+			    updated_at = now()
+			WHERE id = $11::uuid AND org_id = $12::uuid
+			RETURNING id::text, org_id::text, space_id::text, slug, name, driver, plugin_slug,
+			          source_table, sync_mode, cursor_column, sync_interval_sec, supports_writeback,
+			          writeback_operations, egress_domains, config_json,
+			          (secrets_enc IS NOT NULL AND secrets_enc <> ''), secret_keys, cursor_state,
+			          status, last_synced_at, last_error, COALESCE(created_by::text, ''), created_at, updated_at
+		`
+		row = s.pool.QueryRow(ctx, q,
+			name, sourceTable, string(syncMode), cursorCol,
+			syncInterval, supportsWB, wbOpsJSON, egressJSON, cfgJSON, status,
+			existing.ID, existing.OrgID,
+		)
+	}
+	updated, err := scanConnectorSource(row)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return updated, nil
+}
+
+// DeleteSource deletes a connector source (cascading its projections, sync runs, and outbox rows).
+func (s *Service) DeleteSource(ctx context.Context, orgID, id string) error {
+	if s == nil || s.pool == nil {
+		return ErrDatabaseRequired
+	}
+	if _, err := uuid.Parse(strings.TrimSpace(id)); err != nil {
+		return ErrNotFound
+	}
+	tag, err := s.pool.Exec(ctx,
+		`DELETE FROM connector_sources WHERE id = $1::uuid AND ($2 = '' OR org_id = $2::uuid)`,
+		strings.TrimSpace(id), strings.TrimSpace(orgID),
+	)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// QueryProjections implements extsdk.ProjectionReader for L3 cross-brick queries (e.g. modules/ontology)
+// and REST API projection inspection with strict space isolation and lineage columns.
+func (s *Service) QueryProjections(ctx context.Context, filter extsdk.ProjectionQueryFilter) ([]extsdk.ProjectionRow, int64, error) {
+	if s == nil || s.pool == nil {
+		return nil, 0, ErrDatabaseRequired
+	}
+	limit := filter.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	offset := filter.Offset
+	if offset < 0 {
+		offset = 0
+	}
+
+	conds := make([]string, 0, 8)
+	args := make([]any, 0, 8)
+	argPos := 1
+
+	if orgID := strings.TrimSpace(filter.OrgID); orgID != "" {
+		conds = append(conds, fmt.Sprintf("p.org_id = $%d::uuid", argPos))
+		args = append(args, orgID)
+		argPos++
+	}
+	if spaceID := strings.TrimSpace(filter.SpaceID); spaceID != "" {
+		conds = append(conds, fmt.Sprintf("p.space_id = $%d::uuid", argPos))
+		args = append(args, spaceID)
+		argPos++
+	}
+	if connID := strings.TrimSpace(filter.ConnectorID); connID != "" {
+		if _, err := uuid.Parse(connID); err != nil {
+			return []extsdk.ProjectionRow{}, 0, nil
+		}
+		conds = append(conds, fmt.Sprintf("p.connector_id = $%d::uuid", argPos))
+		args = append(args, connID)
+		argPos++
+	}
+	if connSlug := strings.ToLower(strings.TrimSpace(filter.ConnectorSlug)); connSlug != "" {
+		conds = append(conds, fmt.Sprintf("cs.slug = $%d", argPos))
+		args = append(args, connSlug)
+		argPos++
+	}
+	if tbl := strings.TrimSpace(filter.SourceTable); tbl != "" {
+		conds = append(conds, fmt.Sprintf("p.source_table = $%d", argPos))
+		args = append(args, tbl)
+		argPos++
+	}
+	if pk := strings.TrimSpace(filter.SourcePK); pk != "" {
+		conds = append(conds, fmt.Sprintf("p.source_pk = $%d", argPos))
+		args = append(args, pk)
+		argPos++
+	}
+	if !filter.IncludeDeleted {
+		conds = append(conds, "p.deleted_at IS NULL")
+	}
+	if len(filter.Filters) > 0 {
+		// Validate keys and use JSONB containment (@>) backed by GIN jsonb_path_ops index.
+		cleanFilter := make(map[string]any, len(filter.Filters))
+		for k, v := range filter.Filters {
+			if !reFilterFieldKey.MatchString(k) {
+				return nil, 0, fmt.Errorf("%w: invalid projection filter key %q", ErrInvalidInput, k)
+			}
+			cleanFilter[k] = v
+		}
+		rawFilter, err := json.Marshal(cleanFilter)
+		if err != nil {
+			return nil, 0, fmt.Errorf("%w: invalid filters: %v", ErrInvalidInput, err)
+		}
+		conds = append(conds, fmt.Sprintf("p.payload_jsonb @> $%d::jsonb", argPos))
+		args = append(args, rawFilter)
+		argPos++
+	}
+
+	whereClause := "TRUE"
+	if len(conds) > 0 {
+		whereClause = strings.Join(conds, " AND ")
+	}
+
+	countSQL := fmt.Sprintf(`
+		SELECT COUNT(*)
+		FROM connector_projections p
+		JOIN connector_sources cs ON cs.id = p.connector_id
+		WHERE %s
+	`, whereClause)
+	var total int64
+	if err := s.pool.QueryRow(ctx, countSQL, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
+	listSQL := fmt.Sprintf(`
+		SELECT p.id::text, p.org_id::text, p.space_id::text, p.connector_id::text, cs.slug,
+		       p.source_system, p.source_table, p.source_pk, p.payload_jsonb,
+		       p.cursor_value, p.source_checksum, COALESCE(p.sync_run_id::text, ''),
+		       p.synced_at, p.deleted_at
+		FROM connector_projections p
+		JOIN connector_sources cs ON cs.id = p.connector_id
+		WHERE %s
+		ORDER BY p.synced_at DESC, p.source_pk ASC
+		LIMIT $%d OFFSET $%d
+	`, whereClause, argPos, argPos+1)
+	args = append(args, limit, offset)
+
+	rows, err := s.pool.Query(ctx, listSQL, args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+
+	out := make([]extsdk.ProjectionRow, 0)
+	for rows.Next() {
+		var (
+			r          extsdk.ProjectionRow
+			rawPayload []byte
+		)
+		if err := rows.Scan(
+			&r.ID, &r.OrgID, &r.SpaceID, &r.ConnectorID, &r.ConnectorSlug,
+			&r.SourceSystem, &r.SourceTable, &r.SourcePK, &rawPayload,
+			&r.CursorValue, &r.SourceChecksum, &r.SyncRunID,
+			&r.SyncedAt, &r.DeletedAt,
+		); err != nil {
+			return nil, 0, err
+		}
+		if len(rawPayload) > 0 {
+			_ = json.Unmarshal(rawPayload, &r.Payload)
+		}
+		if r.Payload == nil {
+			r.Payload = map[string]any{}
+		}
+		out = append(out, r)
+	}
+	return out, total, rows.Err()
+}
+
+// GetProjection fetches one materialized projection record by space, connector slug, source table, and source PK.
+func (s *Service) GetProjection(ctx context.Context, orgID, spaceID, connectorSlug, sourceTable, sourcePK string) (*extsdk.ProjectionRow, error) {
+	items, _, err := s.QueryProjections(ctx, extsdk.ProjectionQueryFilter{
+		OrgID:         orgID,
+		SpaceID:       spaceID,
+		ConnectorSlug: connectorSlug,
+		SourceTable:   sourceTable,
+		SourcePK:      sourcePK,
+		Limit:         1,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(items) == 0 {
+		return nil, ErrNotFound
+	}
+	row := items[0]
+	return &row, nil
+}
+
+func (s *Service) encryptSecrets(orgID, sourceID string, secrets map[string]string) (string, []string, error) {
+	if s.vault == nil {
+		return "", nil, ErrVaultRequired
+	}
+	cleaned := make(map[string]string, len(secrets))
+	keys := make([]string, 0, len(secrets))
+	for k, v := range secrets {
+		key := strings.TrimSpace(k)
+		if key == "" {
+			continue
+		}
+		cleaned[key] = v
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	raw, err := json.Marshal(cleaned)
+	if err != nil {
+		return "", nil, err
+	}
+	aad := platformcrypto.TenantRowAAD(orgID, "connector_sources", sourceID, "secrets_enc")
+	enc, err := s.vault.EncryptSecret(raw, aad)
+	if err != nil {
+		return "", nil, err
+	}
+	return enc, keys, nil
+}
+
+func (s *Service) decryptSecrets(ctx context.Context, orgID, sourceID string) (map[string]string, error) {
+	var secretsEnc *string
+	err := s.pool.QueryRow(ctx,
+		`SELECT secrets_enc FROM connector_sources WHERE id = $1::uuid AND org_id = $2::uuid`,
+		sourceID, orgID,
+	).Scan(&secretsEnc)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	if secretsEnc == nil || strings.TrimSpace(*secretsEnc) == "" {
+		return map[string]string{}, nil
+	}
+	if s.vault == nil {
+		return nil, ErrVaultRequired
+	}
+	aad := platformcrypto.TenantRowAAD(orgID, "connector_sources", sourceID, "secrets_enc")
+	plain, err := s.vault.DecryptSecret(*secretsEnc, aad)
+	if err != nil {
+		return nil, fmt.Errorf("decrypt connector secrets: %w", err)
+	}
+	var out map[string]string
+	if err := json.Unmarshal(plain, &out); err != nil {
+		return nil, fmt.Errorf("unmarshal connector secrets: %w", err)
+	}
+	if out == nil {
+		out = map[string]string{}
+	}
+	return out, nil
+}
+
+func (s *Service) validateSourceNetworkPolicy(
+	driver extsdk.ConnectorDriverKind,
+	cfg map[string]any,
+	secrets map[string]string,
+	egressDomains []string,
+) error {
+	switch driver {
+	case extsdk.ConnectorDriverRestAPI:
+		endpoint := configString(cfg, "endpoint")
+		if endpoint == "" {
+			endpoint = configString(cfg, "base_url")
+		}
+		if endpoint == "" {
+			return fmt.Errorf("%w: rest_api driver requires config.endpoint", ErrInvalidInput)
+		}
+		if _, err := ValidateEndpointURL(endpoint, s.netsecPolicy, egressDomains); err != nil {
+			return err
+		}
+		if wbURL := configString(cfg, "writeback_url"); wbURL != "" {
+			if _, err := ValidateEndpointURL(wbURL, s.netsecPolicy, egressDomains); err != nil {
+				return err
+			}
+		}
+	case extsdk.ConnectorDriverPostgres:
+		if dsn := strings.TrimSpace(secrets["dsn"]); dsn != "" {
+			cc, err := pgx.ParseConfig(dsn)
+			if err != nil {
+				return fmt.Errorf("%w: invalid postgres dsn", ErrInvalidInput)
+			}
+			if err := ValidateEgressDomain(cc.Host, egressDomains); err != nil {
+				return err
+			}
+			if netsec.IsBlockedMetadataHost(cc.Host) {
+				return fmt.Errorf("%w: postgres metadata host %q is blocked", ErrSSRFBlocked, cc.Host)
+			}
+			if addr, ok := netsec.ParseIPOrObfuscated(cc.Host); ok {
+				if err := s.netsecPolicy.ValidateIPPort(addr, int(cc.Port)); err != nil {
+					return fmt.Errorf("%w: %v", ErrSSRFBlocked, err)
+				}
+			}
+		} else if host := configString(cfg, "host"); host != "" {
+			if err := ValidateEgressDomain(host, egressDomains); err != nil {
+				return err
+			}
+			if netsec.IsBlockedMetadataHost(host) {
+				return fmt.Errorf("%w: postgres metadata host %q is blocked", ErrSSRFBlocked, host)
+			}
+			if addr, ok := netsec.ParseIPOrObfuscated(host); ok {
+				if err := s.netsecPolicy.ValidateIPPort(addr, configInt(cfg, "port", 5432)); err != nil {
+					return fmt.Errorf("%w: %v", ErrSSRFBlocked, err)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func validateConfigNoPlaintextSecrets(cfg map[string]any) error {
+	return scanConfigForPlaintextSecrets(cfg, 0)
+}
+
+func scanConfigForPlaintextSecrets(val any, depth int) error {
+	if depth > 16 || val == nil {
+		return nil
+	}
+	switch v := val.(type) {
+	case map[string]any:
+		for k, child := range v {
+			if forbiddenPlaintextConfigKeys[strings.ToLower(strings.TrimSpace(k))] {
+				return fmt.Errorf("%w: credential key %q must be passed via 'secrets' (Vault-encrypted), not plaintext 'config'", ErrInvalidInput, k)
+			}
+			if err := scanConfigForPlaintextSecrets(child, depth+1); err != nil {
+				return err
+			}
+		}
+	case []any:
+		for _, child := range v {
+			if err := scanConfigForPlaintextSecrets(child, depth+1); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func normalizeStringSlice(in []string) []string {
+	if len(in) == 0 {
+		return []string{}
+	}
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		v := strings.TrimSpace(raw)
+		if v == "" {
+			continue
+		}
+		if _, dup := seen[v]; dup {
+			continue
+		}
+		seen[v] = struct{}{}
+		out = append(out, v)
+	}
+	return out
+}
+
+func scanConnectorSource(row pgx.Row) (*ConnectorSource, error) {
+	var (
+		src        ConnectorSource
+		driverStr  string
+		syncStr    string
+		wbOpsRaw   []byte
+		egressRaw  []byte
+		cfgRaw     []byte
+		keysRaw    []byte
+		cursorRaw  []byte
+		lastSyncAt *time.Time
+	)
+	err := row.Scan(
+		&src.ID, &src.OrgID, &src.SpaceID, &src.Slug, &src.Name, &driverStr, &src.PluginSlug,
+		&src.SourceTable, &syncStr, &src.CursorColumn, &src.SyncIntervalSec, &src.SupportsWriteback,
+		&wbOpsRaw, &egressRaw, &cfgRaw,
+		&src.HasSecrets, &keysRaw, &cursorRaw,
+		&src.Status, &lastSyncAt, &src.LastError, &src.CreatedBy, &src.CreatedAt, &src.UpdatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	src.Driver = extsdk.ConnectorDriverKind(driverStr)
+	src.SyncMode = extsdk.SyncMode(syncStr)
+	src.LastSyncedAt = lastSyncAt
+
+	_ = json.Unmarshal(wbOpsRaw, &src.WritebackOperations)
+	if src.WritebackOperations == nil {
+		src.WritebackOperations = []string{}
+	}
+	_ = json.Unmarshal(egressRaw, &src.EgressDomains)
+	if src.EgressDomains == nil {
+		src.EgressDomains = []string{}
+	}
+	_ = json.Unmarshal(cfgRaw, &src.Config)
+	if src.Config == nil {
+		src.Config = map[string]any{}
+	}
+	_ = json.Unmarshal(keysRaw, &src.SecretKeys)
+	if src.SecretKeys == nil {
+		src.SecretKeys = []string{}
+	}
+	if len(cursorRaw) > 0 && string(cursorRaw) != "{}" && string(cursorRaw) != "null" {
+		var cur extsdk.SyncCursor
+		if json.Unmarshal(cursorRaw, &cur) == nil && (cur.Value != "" || cur.OpaqueToken != "" || cur.Column != "") {
+			src.CursorState = &cur
+		}
+	}
+	return &src, nil
+}
+
+func (s *Service) emitCloudEvent(ctx context.Context, evtType, orgID, spaceID, subjectURI string, payload any) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	evt, err := extsdk.NewDomainEvent(uuid.NewString(), evtType, eventSourceConnectors, orgID, spaceID, subjectURI, raw)
+	if err != nil {
+		return
+	}
+	s.mu.RLock()
+	cordisPub := s.publishCordis
+	s.mu.RUnlock()
+	if cordisPub != nil {
+		_ = cordisPub(ctx, evt)
+	}
+	if s.eventBus != nil {
+		_ = s.eventBus.Publish(ctx, drivers.Event{
+			SpecVersion: drivers.CloudEventsSpecVersion,
+			ID:          evt.ID,
+			Type:        evt.Type,
+			Source:      evt.Source,
+			OrgID:       orgID,
+			SpaceID:     spaceID,
+			SubjectURI:  subjectURI,
+			Time:        evt.OccurredAt,
+			Data:        raw,
+		})
+	}
+}
+
+func isPGUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+}

@@ -93,6 +93,11 @@ var forbiddenCoreL3Tables = []string{
 	"ontology_deployments",
 	"ontology_action_executions",
 	"ontology_links",
+	// connectors (4)
+	"connector_sources",
+	"connector_projections",
+	"connector_sync_runs",
+	"connector_writeback_outbox",
 }
 
 var (

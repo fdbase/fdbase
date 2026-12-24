@@ -118,13 +118,13 @@ func TestResolveEnabledBuiltinModules_ProfilesAndPatch(t *testing.T) {
 		t.Fatalf("unexpected workspace modules: %+v", wsMods)
 	}
 
-	// enterprise -> all 13 builtin L3 modules (5 extracted foundation + 8 vertical bricks)
+	// enterprise -> all 14 builtin L3 modules (5 extracted foundation + 9 vertical bricks incl. connectors)
 	entMods, err := bootstrap.ResolveEnabledBuiltinModules(config.Config{Profile: config.ProfileEnterprise})
 	if err != nil {
 		t.Fatalf("enterprise profile: %v", err)
 	}
-	if len(entMods) != 13 {
-		t.Fatalf("enterprise profile expected 13 modules, got %d (%+v)", len(entMods), entMods)
+	if len(entMods) != 14 {
+		t.Fatalf("enterprise profile expected 14 modules, got %d (%+v)", len(entMods), entMods)
 	}
 
 	// patch file overlay: minimal + enable ext-git
