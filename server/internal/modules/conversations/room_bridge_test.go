@@ -7,7 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/db"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 )
 
 func TestPGRoomBridge_MarkMessagePromoted_CrossConversationIsolation(t *testing.T) {
@@ -16,10 +16,10 @@ func TestPGRoomBridge_MarkMessagePromoted_CrossConversationIsolation(t *testing.
 	bridge := NewPGRoomBridge(pool)
 
 	// Nil / invalid argument guards.
-	if err := (*PGRoomBridge)(nil).MarkMessagePromoted(ctx, uuid.NewString(), 1); !errors.Is(err, db.ErrRoomConversationInvalid) {
+	if err := (*PGRoomBridge)(nil).MarkMessagePromoted(ctx, uuid.NewString(), 1); !errors.Is(err, contracts.ErrRoomConversationInvalid) {
 		t.Fatalf("nil bridge: want ErrRoomConversationInvalid, got %v", err)
 	}
-	if err := bridge.MarkMessagePromoted(ctx, "not-a-uuid", 1); !errors.Is(err, db.ErrRoomConversationInvalid) {
+	if err := bridge.MarkMessagePromoted(ctx, "not-a-uuid", 1); !errors.Is(err, contracts.ErrRoomConversationInvalid) {
 		t.Fatalf("invalid uuid: want ErrRoomConversationInvalid, got %v", err)
 	}
 
@@ -44,7 +44,7 @@ func TestPGRoomBridge_MarkMessagePromoted_CrossConversationIsolation(t *testing.
 	}
 	cleanupConversation(t, pool, convB)
 
-	msgB, err := bridge.AppendRoomMessage(ctx, db.AppendRoomBridgeMessageInput{
+	msgB, err := bridge.AppendRoomMessage(ctx, contracts.AppendRoomBridgeMessageInput{
 		ConversationID: convB,
 		SenderType:     SenderUser,
 		ContentMD:      "Confidential message in conversation B",
@@ -56,7 +56,7 @@ func TestPGRoomBridge_MarkMessagePromoted_CrossConversationIsolation(t *testing.
 	// Cross-conversation promote (convA, msgB.ID) MUST fail with ErrRoomConversationNotFound
 	// and leave BOTH conversation_messages.pinned and conversations.pinned_message_ids untouched.
 	err = bridge.MarkMessagePromoted(ctx, convA, msgB.ID)
-	if !errors.Is(err, db.ErrRoomConversationNotFound) {
+	if !errors.Is(err, contracts.ErrRoomConversationNotFound) {
 		t.Fatalf("cross-conversation MarkMessagePromoted: want ErrRoomConversationNotFound, got %v", err)
 	}
 

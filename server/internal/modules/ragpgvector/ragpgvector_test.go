@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/db"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
@@ -44,7 +44,7 @@ func TestModuleManifestAndNilPoolLifecycle(t *testing.T) {
 func TestNilPoolStoreAndPGVectorErrorClassifier(t *testing.T) {
 	// Store with nil pool gracefully returns empty results / no-op without panic.
 	s := NewStore(nil, nil)
-	if hits, err := s.Search(context.Background(), db.ChunkSearchQuery{AllowedSpaceIDs: []string{uuid.NewString()}, Query: "hello"}); err != nil || len(hits) != 0 {
+	if hits, err := s.Search(context.Background(), contracts.ChunkSearchQuery{AllowedSpaceIDs: []string{uuid.NewString()}, Query: "hello"}); err != nil || len(hits) != 0 {
 		t.Fatalf("expected empty search on nil pool, got hits=%v err=%v", hits, err)
 	}
 	if _, ok := s.LookupFirstByURIs(context.Background(), uuid.NewString(), []string{"fdb://sp/vfs/file/1"}); ok {
@@ -115,7 +115,7 @@ func TestStorePG17FullLifecycleAndEventCleanup(t *testing.T) {
 	fileURI := "fdb://" + spaceSlug + "/vfs/file/" + uuid.NewString()
 
 	// 1. ReplaceSourceChunks + dual-track CJK & English search.
-	n, err := store.ReplaceSourceChunks(ctx, spaceID, "vfs", fileURI, []db.ChunkRecord{
+	n, err := store.ReplaceSourceChunks(ctx, spaceID, "vfs", fileURI, []contracts.ChunkRecord{
 		{
 			SpaceID:        spaceID,
 			SourceProvider: "vfs",
@@ -132,7 +132,7 @@ func TestStorePG17FullLifecycleAndEventCleanup(t *testing.T) {
 		t.Fatalf("ReplaceSourceChunks: n=%d err=%v", n, err)
 	}
 
-	hits, err := store.Search(ctx, db.ChunkSearchQuery{
+	hits, err := store.Search(ctx, contracts.ChunkSearchQuery{
 		AllowedSpaceIDs: []string{spaceID},
 		Query:           "QuantumHelix 外贸报价",
 		TopK:            5,
@@ -152,7 +152,7 @@ func TestStorePG17FullLifecycleAndEventCleanup(t *testing.T) {
 
 	// 3. UpsertChunk + LookupFirstByURIs.
 	convURI := "fdb://" + spaceSlug + "/conv/msg/" + uuid.NewString() + "/1"
-	chunkID, err := store.UpsertChunk(ctx, db.ChunkRecord{
+	chunkID, err := store.UpsertChunk(ctx, contracts.ChunkRecord{
 		SpaceID:        spaceID,
 		SourceProvider: "conv",
 		SourceKind:     "chat",
@@ -178,7 +178,7 @@ func TestStorePG17FullLifecycleAndEventCleanup(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("OnEvent(space.deleted): %v", err)
 	}
-	afterHits, err := store.Search(ctx, db.ChunkSearchQuery{
+	afterHits, err := store.Search(ctx, contracts.ChunkSearchQuery{
 		AllowedSpaceIDs: []string{spaceID},
 		Query:           "QuantumHelix",
 		TopK:            5,

@@ -14,8 +14,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	platformcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
-	platformdb "github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
@@ -26,7 +26,7 @@ type ServiceConfig struct {
 	DirectPool     *pgxpool.Pool
 	Vault          *platformcrypto.Vault
 	EventBus       drivers.EventBus
-	VFSFileWriter  platformdb.CloudFileWriter
+	VFSFileWriter  contracts.CloudFileWriter
 	Adapters       map[string]ProviderAdapter
 	AdapterOptions AdapterFactoryOptions
 	OnFileSynced   FileSyncedHook
@@ -38,7 +38,7 @@ type Service struct {
 	pool        *pgxpool.Pool
 	vault       *platformcrypto.Vault
 	eventBus    drivers.EventBus
-	vfsWriter   platformdb.CloudFileWriter
+	vfsWriter   contracts.CloudFileWriter
 	adapterOpts AdapterFactoryOptions
 
 	mu           sync.RWMutex
@@ -67,7 +67,7 @@ func NewService(cfg ServiceConfig) *Service {
 }
 
 // SetVFSFileWriter injects or replaces the optional CloudFileWriter SPI provided by modules/kb via Cordis Scope.
-func (s *Service) SetVFSFileWriter(w platformdb.CloudFileWriter) {
+func (s *Service) SetVFSFileWriter(w contracts.CloudFileWriter) {
 	if s == nil {
 		return
 	}
@@ -786,7 +786,7 @@ func (s *Service) SyncDeltaWithOptions(ctx context.Context, in SyncDeltaInput) (
 				replicaBytes, _ := json.Marshal(newReplica)
 
 				sizeVal := item.SizeBytes
-				if err := s.vfsWriter.UpdateCloudFileTx(ctx, tx, platformdb.CloudFileUpdate{
+				if err := s.vfsWriter.UpdateCloudFileTx(ctx, tx, contracts.CloudFileUpdate{
 					ID:           existing.ID,
 					RelPath:      &relPath,
 					SizeBytes:    &sizeVal,
@@ -859,7 +859,7 @@ func (s *Service) SyncDeltaWithOptions(ctx context.Context, in SyncDeltaInput) (
 				"local_dirty":   false,
 				"provider":      store.Provider,
 			})
-			if err := s.vfsWriter.InsertCloudFileTx(ctx, tx, platformdb.CloudFileInsert{
+			if err := s.vfsWriter.InsertCloudFileTx(ctx, tx, contracts.CloudFileInsert{
 				ID:           newFileID,
 				SpaceID:      store.SpaceID,
 				StorageID:    store.ID,
@@ -1045,7 +1045,7 @@ func (s *Service) ResolveConflict(ctx context.Context, fileID, resolution string
 
 	// Determine primary file and conflict copy pair regardless of which ID was supplied.
 	primary := target
-	var copyRow platformdb.CloudFileRow
+	var copyRow contracts.CloudFileRow
 	hasCopy := false
 
 	if ofID := stringFromMap(target.ReplicaState, "conflict_of_file_id"); ofID != "" {
@@ -1085,7 +1085,7 @@ func (s *Service) ResolveConflict(ctx context.Context, fileID, resolution string
 		cleanPrimaryReplica["synced_rev"] = newRev
 		replicaBytes, _ := json.Marshal(cleanPrimaryReplica)
 
-		if err := s.vfsWriter.UpdateCloudFileTx(ctx, tx, platformdb.CloudFileUpdate{
+		if err := s.vfsWriter.UpdateCloudFileTx(ctx, tx, contracts.CloudFileUpdate{
 			ID:           primary.ID,
 			ExternalRev:  &newRev,
 			SyncState:    SyncStateSynced,
@@ -1119,7 +1119,7 @@ func (s *Service) ResolveConflict(ctx context.Context, fileID, resolution string
 		cleanPrimaryReplica["synced_rev"] = newRev
 		replicaBytes, _ := json.Marshal(cleanPrimaryReplica)
 
-		if err := s.vfsWriter.UpdateCloudFileTx(ctx, tx, platformdb.CloudFileUpdate{
+		if err := s.vfsWriter.UpdateCloudFileTx(ctx, tx, contracts.CloudFileUpdate{
 			ID:           primary.ID,
 			SizeBytes:    &newSize,
 			MimeType:     &newMime,
@@ -1144,7 +1144,7 @@ func (s *Service) ResolveConflict(ctx context.Context, fileID, resolution string
 		cleanPrimaryReplica["synced_sha256"] = primary.SHA256
 		cleanPrimaryReplica["synced_rev"] = primary.ExternalRev
 		primaryBytes, _ := json.Marshal(cleanPrimaryReplica)
-		if err := s.vfsWriter.UpdateCloudFileTx(ctx, tx, platformdb.CloudFileUpdate{
+		if err := s.vfsWriter.UpdateCloudFileTx(ctx, tx, contracts.CloudFileUpdate{
 			ID:           primary.ID,
 			SyncState:    SyncStateSynced,
 			ReplicaState: primaryBytes,
@@ -1159,7 +1159,7 @@ func (s *Service) ResolveConflict(ctx context.Context, fileID, resolution string
 			cleanCopyReplica["synced_rev"] = copyRow.ExternalRev
 			cleanCopyReplica["last_resolution"] = res
 			copyBytes, _ := json.Marshal(cleanCopyReplica)
-			if err := s.vfsWriter.UpdateCloudFileTx(ctx, tx, platformdb.CloudFileUpdate{
+			if err := s.vfsWriter.UpdateCloudFileTx(ctx, tx, contracts.CloudFileUpdate{
 				ID:           copyRow.ID,
 				SyncState:    SyncStateSynced,
 				ReplicaState: copyBytes,
@@ -1236,7 +1236,7 @@ func (s *Service) StatStorageEntry(ctx context.Context, externalID string) (*ext
 	}
 	r, err := s.vfsWriter.StatCloudEntry(ctx, extID)
 	if err != nil {
-		if errors.Is(err, platformdb.ErrCloudFileNotFound) {
+		if errors.Is(err, contracts.ErrCloudFileNotFound) {
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("cloudassets: stat storage entry: %w", err)
@@ -1273,7 +1273,7 @@ func (s *Service) loadStoreSlugMap(ctx context.Context, spaceID string) map[stri
 	return out
 }
 
-func cloudRowToConflictRecord(f platformdb.CloudFileRow, storeSlug string) ConflictRecord {
+func cloudRowToConflictRecord(f contracts.CloudFileRow, storeSlug string) ConflictRecord {
 	remoteRev := stringFromMap(f.ReplicaState, "conflict_remote_rev")
 	if remoteRev == "" {
 		remoteRev = stringFromMap(f.ReplicaState, "remote_rev")
@@ -1299,7 +1299,7 @@ func cloudRowToConflictRecord(f platformdb.CloudFileRow, storeSlug string) Confl
 	}
 }
 
-func isFileLocallyModified(f platformdb.CloudFileRow) bool {
+func isFileLocallyModified(f contracts.CloudFileRow) bool {
 	if f.SyncState == SyncStateUploading {
 		return true
 	}
@@ -1333,7 +1333,7 @@ func (s *Service) insertConflictCopy(
 	ctx context.Context,
 	tx pgx.Tx,
 	store AssetStore,
-	primary platformdb.CloudFileRow,
+	primary contracts.CloudFileRow,
 	copyPath string,
 	item RemoteItem,
 	mimeType string,
@@ -1348,7 +1348,7 @@ func (s *Service) insertConflictCopy(
 		"remote_rev":              item.ExternalRev,
 		"detected_at":             syncNow.Format(time.RFC3339),
 	})
-	if err := s.vfsWriter.InsertCloudFileTx(ctx, tx, platformdb.CloudFileInsert{
+	if err := s.vfsWriter.InsertCloudFileTx(ctx, tx, contracts.CloudFileInsert{
 		ID:           copyID,
 		SpaceID:      store.SpaceID,
 		StorageID:    store.ID,
@@ -1370,7 +1370,7 @@ func (s *Service) insertConflictCopy(
 func (s *Service) markPrimaryFileConflicted(
 	ctx context.Context,
 	tx pgx.Tx,
-	primary platformdb.CloudFileRow,
+	primary contracts.CloudFileRow,
 	copyID, copyPath, remoteRev, remoteSHA string,
 	syncNow time.Time,
 ) error {

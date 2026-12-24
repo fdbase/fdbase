@@ -11,19 +11,19 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
-	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/testkernel"
 )
 
 type stubChunkStore struct {
-	db.ChunkIndexStore
+	contracts.ChunkIndexStore
 	mu      sync.Mutex
-	records []db.ChunkRecord
+	records []contracts.ChunkRecord
 	err     error
 }
 
-func (s *stubChunkStore) UpsertChunk(_ context.Context, rec db.ChunkRecord) (string, error) {
+func (s *stubChunkStore) UpsertChunk(_ context.Context, rec contracts.ChunkRecord) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.err != nil {

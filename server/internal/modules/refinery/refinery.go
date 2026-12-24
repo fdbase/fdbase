@@ -24,6 +24,8 @@ import (
 
 	"github.com/xuri/excelize/v2"
 
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
+
 	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/platform/memory"
@@ -84,10 +86,10 @@ type Embedder interface {
 
 // RefineryConfig configures the tiered refinement and polymorphic chunk indexing pipeline.
 // Note: ext-refinery executes ZERO SQL against space_files; it interacts with ext-vfs
-// exclusively via the Layer 2 db.VFSRefineryBridge SPI (injected here or reactively via Cordis).
+// exclusively via the Layer 2 contracts.VFSRefineryBridge SPI (injected here or reactively via Cordis).
 type RefineryConfig struct {
 	DataDir         string
-	VFS             db.VFSRefineryBridge
+	VFS             contracts.VFSRefineryBridge
 	Admission       *memory.Admission
 	EventBus        drivers.EventBus
 	ExternalParsers []ExternalParser
@@ -95,7 +97,7 @@ type RefineryConfig struct {
 	Embedder        Embedder
 	ChunkMaxRunes   int
 	// ChunkIndex optionally injects the first-party RAG chunk store (ext-rag-pgvector).
-	ChunkIndex db.ChunkIndexStore
+	ChunkIndex contracts.ChunkIndexStore
 }
 
 // RefineOptions controls tier selection, cache bypassing, OCR, and job tracking.
@@ -145,7 +147,7 @@ type RefinedFileView struct {
 }
 
 // RefineryStatusCounts aggregates per-status file counts in a space.
-type RefineryStatusCounts = db.VFSRefineryStatusCounts
+type RefineryStatusCounts = contracts.VFSRefineryStatusCounts
 
 // RefinerySpaceStatus is the response payload for GET /api/v1/spaces/{slug}/refinery/status.
 type RefinerySpaceStatus struct {
@@ -173,7 +175,7 @@ type PolymorphicIndexInput struct {
 // RefineryService handles SHA-256 + profile-hash deduplicated refinement
 // (.cache/<sha256>.<profile_hash>.ir.json), 3-tier extraction, structure-aware chunking
 // with provenance anchors, automatic async HNSW index provisioning, and status reporting
-// over the narrow Layer 2 db.VFSRefineryBridge contract.
+// over the narrow Layer 2 contracts.VFSRefineryBridge contract.
 type RefineryService struct {
 	dataDir       string
 	admission     *memory.Admission
@@ -182,11 +184,11 @@ type RefineryService struct {
 	chunkMaxRunes int
 
 	mu             sync.RWMutex
-	vfs            db.VFSRefineryBridge
+	vfs            contracts.VFSRefineryBridge
 	parsers        []ExternalParser
 	externalClient *ExternalRefineryClient
 	embedder       Embedder
-	chunkIndex     db.ChunkIndexStore
+	chunkIndex     contracts.ChunkIndexStore
 	chunkIndexSet  bool
 
 	ensuredHNSW sync.Map // "<model>:<dim>" -> struct{}
@@ -197,8 +199,8 @@ type RefineryService struct {
 	irCacheSeq atomic.Int64
 }
 
-// Compile-time check ensuring *RefineryService satisfies db.RefineryTrigger.
-var _ db.RefineryTrigger = (*RefineryService)(nil)
+// Compile-time check ensuring *RefineryService satisfies contracts.RefineryTrigger.
+var _ contracts.RefineryTrigger = (*RefineryService)(nil)
 
 // NewRefineryService constructs a RefineryService rooted at <DataDir>/refinery.
 func NewRefineryService(cfg RefineryConfig) (*RefineryService, error) {
@@ -246,7 +248,7 @@ func NewRefineryService(cfg RefineryConfig) (*RefineryService, error) {
 }
 
 // SetVFSBridge attaches (or detaches when nil) the Layer 2 VFSRefineryBridge contract.
-func (r *RefineryService) SetVFSBridge(bridge db.VFSRefineryBridge) {
+func (r *RefineryService) SetVFSBridge(bridge contracts.VFSRefineryBridge) {
 	if r == nil {
 		return
 	}
@@ -255,7 +257,7 @@ func (r *RefineryService) SetVFSBridge(bridge db.VFSRefineryBridge) {
 	r.mu.Unlock()
 }
 
-func (r *RefineryService) resolveVFSBridge() db.VFSRefineryBridge {
+func (r *RefineryService) resolveVFSBridge() contracts.VFSRefineryBridge {
 	if r == nil {
 		return nil
 	}
@@ -266,7 +268,7 @@ func (r *RefineryService) resolveVFSBridge() db.VFSRefineryBridge {
 }
 
 // SetChunkIndex attaches (or detaches when nil) an optional ChunkIndexStore backend.
-func (r *RefineryService) SetChunkIndex(store db.ChunkIndexStore) {
+func (r *RefineryService) SetChunkIndex(store contracts.ChunkIndexStore) {
 	if r == nil {
 		return
 	}
@@ -276,7 +278,7 @@ func (r *RefineryService) SetChunkIndex(store db.ChunkIndexStore) {
 	r.mu.Unlock()
 }
 
-func (r *RefineryService) resolveChunkIndex() db.ChunkIndexStore {
+func (r *RefineryService) resolveChunkIndex() contracts.ChunkIndexStore {
 	if r == nil {
 		return nil
 	}
@@ -339,8 +341,8 @@ func (r *RefineryService) SidecarStatus(ctx context.Context) (configured, health
 	return true, extClient.HealthCheck(ctx)
 }
 
-// TriggerRefine implements db.RefineryTrigger for decoupled upstream VFS/Samples/Channels callers.
-func (r *RefineryService) TriggerRefine(ctx context.Context, spaceSlug, relPath string, force bool) (*db.RefineryTriggerResult, error) {
+// TriggerRefine implements contracts.RefineryTrigger for decoupled upstream VFS/Samples/Channels callers.
+func (r *RefineryService) TriggerRefine(ctx context.Context, spaceSlug, relPath string, force bool) (*contracts.RefineryTriggerResult, error) {
 	if r == nil {
 		return nil, nil
 	}
@@ -348,7 +350,7 @@ func (r *RefineryService) TriggerRefine(ctx context.Context, spaceSlug, relPath 
 	if err != nil {
 		return nil, err
 	}
-	out := &db.RefineryTriggerResult{
+	out := &contracts.RefineryTriggerResult{
 		RefineryStatus: detailed.RefineryStatus,
 	}
 	if detailed.RefineResult != nil {
@@ -729,7 +731,7 @@ func (r *RefineryService) RefineFileDetailed(ctx context.Context, spaceSlug, rel
 // RefineFileWithOptions executes the 3-tier file parsing pipeline with profile-isolated
 // Canonical IR v1 caching (<dataDir>/refinery/.cache/<sha256>.<profile_hash>.ir.json),
 // structure-aware chunking, automatic async HNSW index provisioning, and status updates
-// delegated cleanly to ext-vfs via db.VFSRefineryBridge (zero cross-table SQL).
+// delegated cleanly to ext-vfs via contracts.VFSRefineryBridge (zero cross-table SQL).
 func (r *RefineryService) RefineFileWithOptions(ctx context.Context, spaceSlug, relPath string, opts RefineOptions) (*DetailedRefineResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -984,7 +986,7 @@ func (r *RefineryService) RefineFileWithOptions(ctx context.Context, spaceSlug, 
 			if warnings == nil {
 				warnings = []string{}
 			}
-			if err := vfs.UpdateVFSFileRefineryResult(ctx, sf.ID, db.VFSRefineryStatusUpdate{
+			if err := vfs.UpdateVFSFileRefineryResult(ctx, sf.ID, contracts.VFSRefineryStatusUpdate{
 				Tier:        tier,
 				Status:      refStatus,
 				Engine:      engineName,
@@ -1271,7 +1273,7 @@ func (r *RefineryService) IndexPolymorphicChunks(ctx context.Context, in Polymor
 		return nil
 	}
 
-	records := make([]db.ChunkRecord, 0, len(in.Chunks))
+	records := make([]contracts.ChunkRecord, 0, len(in.Chunks))
 	for i, ch := range in.Chunks {
 		tokenSource := strings.TrimSpace(strings.Join([]string{ch.HeadingPath, in.RelPathHint, ch.Content}, " "))
 		parts := db.SplitSearchQuery(tokenSource)
@@ -1292,7 +1294,7 @@ func (r *RefineryService) IndexPolymorphicChunks(ctx context.Context, in Polymor
 			blockType = BlockTypeParagraph
 		}
 
-		rec := db.ChunkRecord{
+		rec := contracts.ChunkRecord{
 			SpaceID:          in.SpaceID,
 			SourceProvider:   provider,
 			SourceKind:       kind,
@@ -1350,7 +1352,7 @@ func (r *RefineryService) triggerAsyncHNSWIndex(embeddingModel string, embedding
 	go func() {
 		bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
-		var leaseFn db.MemoryLeaseFunc
+		var leaseFn contracts.MemoryLeaseFunc
 		if admission != nil {
 			leaseFn = func(lCtx context.Context, _ int64) (func(), error) {
 				lease, err := admission.Acquire(lCtx, memory.KindHNSW, 0)

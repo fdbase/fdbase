@@ -19,8 +19,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	platformcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
-	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
@@ -37,7 +37,7 @@ type ServiceConfig struct {
 	GitBin     string
 	// ChunkIndex optionally injects the first-party RAG chunk store (ext-rag-pgvector).
 	// When nil and no RAG plugin is active, Git KB operates purely over bare Git mirrors + git_issues.
-	ChunkIndex db.ChunkIndexStore
+	ChunkIndex contracts.ChunkIndexStore
 
 	// AllowLAN permits RFC1918/ULA private addresses when binding/syncing LAN Git servers.
 	AllowLAN bool
@@ -57,7 +57,7 @@ type Service struct {
 	allowLocalForTest bool
 
 	chunkMu       sync.RWMutex
-	chunkIndex    db.ChunkIndexStore
+	chunkIndex    contracts.ChunkIndexStore
 	chunkIndexSet bool
 }
 
@@ -95,7 +95,7 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 }
 
 // SetChunkIndex attaches (or detaches when nil) an optional ChunkIndexStore backend.
-func (s *Service) SetChunkIndex(store db.ChunkIndexStore) {
+func (s *Service) SetChunkIndex(store contracts.ChunkIndexStore) {
 	if s == nil {
 		return
 	}
@@ -105,7 +105,7 @@ func (s *Service) SetChunkIndex(store db.ChunkIndexStore) {
 	s.chunkMu.Unlock()
 }
 
-func (s *Service) resolveChunkIndex() db.ChunkIndexStore {
+func (s *Service) resolveChunkIndex() contracts.ChunkIndexStore {
 	if s == nil {
 		return nil
 	}
@@ -699,7 +699,7 @@ func (s *Service) applyIncrementalIndexTx(
 	}
 
 	replaceURIs := make([]string, 0, len(targets))
-	pendingRows := make([]db.ChunkRecord, 0)
+	pendingRows := make([]contracts.ChunkRecord, 0)
 
 	if len(targets) > 0 {
 		reader, err := s.git.OpenBatchBlobReader(ctx, mirrorDir)
@@ -821,7 +821,7 @@ func (s *Service) applyFullIndexTx(
 	}
 	defer func() { _ = reader.Close() }()
 
-	pendingRows := make([]db.ChunkRecord, 0, min(len(candidates)*2, copyChunkBatchFlushSize))
+	pendingRows := make([]contracts.ChunkRecord, 0, min(len(candidates)*2, copyChunkBatchFlushSize))
 	flushPending := func() error {
 		if len(pendingRows) == 0 {
 			return nil
@@ -966,7 +966,7 @@ func (s *Service) UpsertIssues(ctx context.Context, repoID string, issues []Issu
 	now := time.Now().UTC()
 	out := make([]Issue, 0, len(issues))
 	var issueChunkURIs []string
-	var pendingIssueRows []db.ChunkRecord
+	var pendingIssueRows []contracts.ChunkRecord
 
 	for _, item := range issues {
 		if item.Number <= 0 {

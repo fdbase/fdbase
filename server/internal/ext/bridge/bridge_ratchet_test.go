@@ -8,12 +8,21 @@ import (
 )
 
 // TestLegacyBridgeLOCRatchet enforces strict shrink-only ceilings on server/internal/ext/bridge/
-// non-test source files so legacy WS RPC code never grows back alongside canonical ext/wire v2.
+// non-test source files so legacy WS RPC code never grows back alongside canonical ext/wire v2,
+// and IM card/dialect/permission/HMAC logic remains cleanly isolated inside internal/ext/imcard.
 func TestLegacyBridgeLOCRatchet(t *testing.T) {
 	const (
-		maxTotalNonTestLOC   = 4650
-		maxLegacyWSRPCLOC    = 1400 // reverse_ws.go + ws_rpc.go combined ceiling
+		maxTotalNonTestLOC = 3300 // slimmer WS-RPC + ComputeNode Hub + thin imcard_aliases.go
+		maxLegacyWSRPCLOC  = 1400 // reverse_ws.go + ws_rpc.go combined ceiling
 	)
+
+	forbiddenExtractedFiles := map[string]bool{
+		"card_degrade.go":          true,
+		"card_dialects_builtin.go": true,
+		"adapter_registry.go":      true,
+		"group_perm.go":            true,
+		"hmac.go":                  true,
+	}
 
 	entries, err := os.ReadDir(".")
 	if err != nil {
@@ -29,6 +38,9 @@ func TestLegacyBridgeLOCRatchet(t *testing.T) {
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
 			continue
+		}
+		if forbiddenExtractedFiles[e.Name()] {
+			t.Fatalf("extracted IM card/policy file %q must live in internal/ext/imcard, not internal/ext/bridge", e.Name())
 		}
 		raw, err := os.ReadFile(e.Name())
 		if err != nil {

@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
+
 	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/textutil"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
@@ -645,7 +647,7 @@ func buildCodeChunkRecords(
 	relPath string,
 	sourceURI string,
 	chunks []CodeChunk,
-) []db.ChunkRecord {
+) []contracts.ChunkRecord {
 	if len(chunks) == 0 {
 		return nil
 	}
@@ -654,7 +656,7 @@ func buildCodeChunkRecords(
 		shortSHA = shortSHA[:12]
 	}
 
-	rows := make([]db.ChunkRecord, 0, len(chunks))
+	rows := make([]contracts.ChunkRecord, 0, len(chunks))
 	for _, ch := range chunks {
 		citation := fmt.Sprintf("%s@%s:%s#L%d-L%d @ %s",
 			repo.Slug, ref, relPath, ch.LineStart, ch.LineEnd, shortSHA)
@@ -683,7 +685,7 @@ func buildCodeChunkRecords(
 		}, " "))
 		parts := db.SplitSearchQuery(tokenSource)
 
-		rows = append(rows, db.ChunkRecord{
+		rows = append(rows, contracts.ChunkRecord{
 			SpaceID:        spaceID,
 			SourceProvider: SourceProvider,
 			SourceKind:     SourceKindCode,
@@ -706,7 +708,7 @@ func buildIssueChunkRecords(
 	issue Issue,
 	sourceURI string,
 	chunks []CodeChunk,
-) []db.ChunkRecord {
+) []contracts.ChunkRecord {
 	if len(chunks) == 0 {
 		return nil
 	}
@@ -716,7 +718,7 @@ func buildIssueChunkRecords(
 		labels = []string{}
 	}
 
-	rows := make([]db.ChunkRecord, 0, len(chunks))
+	rows := make([]contracts.ChunkRecord, 0, len(chunks))
 	for _, ch := range chunks {
 		anchor := map[string]any{
 			"repo_id":      repo.ID,
@@ -737,7 +739,7 @@ func buildIssueChunkRecords(
 		}, " "))
 		parts := db.SplitSearchQuery(tokenSource)
 
-		rows = append(rows, db.ChunkRecord{
+		rows = append(rows, contracts.ChunkRecord{
 			SpaceID:        spaceID,
 			SourceProvider: SourceProvider,
 			SourceKind:     SourceKindIssue,

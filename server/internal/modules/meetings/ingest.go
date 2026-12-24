@@ -17,6 +17,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
+
 	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
@@ -1010,11 +1012,11 @@ func (s *Service) indexMeetingChunks(ctx context.Context, m *Meeting) error {
 	sourceRev := hex.EncodeToString(hasher.Sum(nil))[:16]
 
 	if ci := s.resolveChunkIndex(); ci != nil {
-		records := make([]db.ChunkRecord, 0, len(chunks))
+		records := make([]contracts.ChunkRecord, 0, len(chunks))
 		for idx, ch := range chunks {
 			tokenInput := strings.TrimSpace(ch.HeadingPath + " " + ch.Content)
 			parts := db.SplitSearchQuery(tokenInput)
-			records = append(records, db.ChunkRecord{
+			records = append(records, contracts.ChunkRecord{
 				SpaceID:        m.SpaceID,
 				SourceProvider: SourceProvider,
 				SourceKind:     SourceKind,

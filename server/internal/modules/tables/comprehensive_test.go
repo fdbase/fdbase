@@ -17,7 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/xuri/excelize/v2"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/db"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
@@ -612,11 +612,11 @@ func TestAIExtractHeuristicsAndHelpersUnit(t *testing.T) {
 // --- PG17 Comprehensive Integration Tests ---
 
 type stubChunkIndex struct {
-	db.ChunkIndexStore
-	chunks []db.ChunkRecord
+	contracts.ChunkIndexStore
+	chunks []contracts.ChunkRecord
 }
 
-func (s *stubChunkIndex) ListVFSFileChunks(_ context.Context, _, _, _ string, _ int) ([]db.ChunkRecord, error) {
+func (s *stubChunkIndex) ListVFSFileChunks(_ context.Context, _, _, _ string, _ int) ([]contracts.ChunkRecord, error) {
 	return s.chunks, nil
 }
 
@@ -1300,7 +1300,7 @@ func TestPG17_ExportImportCSVXLSXAndAIExtractEndToEnd(t *testing.T) {
 
 	// 4. AIExtractTable with ChunkIndex + ReadSpaceFile + SearchKB + LLM + fallback + Upsert mode
 	env.store.SetChunkIndex(&stubChunkIndex{
-		chunks: []db.ChunkRecord{
+		chunks: []contracts.ChunkRecord{
 			{
 				SourceURI:  "fdb://" + env.slug + "/vfs/file/f1",
 				Content:    "| sku | name | price |\n|---|---|---|\n| SKU-01 | Alpha Lamp Pro | $199.00 |",

@@ -11,10 +11,10 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
 	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 	modsamples "github.com/realchendahuang/fdbase/server/internal/modules/samples"
 	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
-	platformdb "github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
 
@@ -46,7 +46,7 @@ type Handler struct {
 	Approvals  *approvals.Service
 	Tables     *tables.Store
 	KBVFS      *kb.VFSService
-	KBRefinery platformdb.RefineryTrigger
+	KBRefinery contracts.RefineryTrigger
 }
 
 var (
@@ -172,7 +172,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 
 type kbSampleFileWriter struct {
 	vfs      *kb.VFSService
-	refinery platformdb.RefineryTrigger
+	refinery contracts.RefineryTrigger
 }
 
 func (w *kbSampleFileWriter) WriteAndIndexFile(ctx context.Context, in modsamples.FileWriteInput) (modsamples.FileWriteResult, error) {

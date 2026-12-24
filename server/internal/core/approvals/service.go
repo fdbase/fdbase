@@ -18,7 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/db"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	platformjobs "github.com/realchendahuang/fdbase/server/internal/platform/jobs"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
@@ -32,7 +32,7 @@ type Service struct {
 	nowFn func() time.Time
 
 	collectorsMu      sync.RWMutex
-	collectors        map[string]db.DashboardMetricCollector
+	collectors        map[string]contracts.DashboardMetricCollector
 	explicitOnly      bool
 	riskClassifiersMu sync.RWMutex
 	nextClassifierID  uint64
@@ -122,12 +122,12 @@ func NewService(pool *pgxpool.Pool, bus drivers.EventBus) *Service {
 		pool:       pool,
 		bus:        bus,
 		nowFn:      func() time.Time { return time.Now().UTC() },
-		collectors: make(map[string]db.DashboardMetricCollector),
+		collectors: make(map[string]contracts.DashboardMetricCollector),
 	}
 }
 
 // RegisterMetricCollector attaches an optional module metric collector for Impact ROI reconciliation.
-func (s *Service) RegisterMetricCollector(c db.DashboardMetricCollector) func() {
+func (s *Service) RegisterMetricCollector(c contracts.DashboardMetricCollector) func() {
 	if s == nil || c == nil {
 		return func() {}
 	}
@@ -137,7 +137,7 @@ func (s *Service) RegisterMetricCollector(c db.DashboardMetricCollector) func() 
 	}
 	s.collectorsMu.Lock()
 	if s.collectors == nil {
-		s.collectors = make(map[string]db.DashboardMetricCollector)
+		s.collectors = make(map[string]contracts.DashboardMetricCollector)
 	}
 	s.collectors[name] = c
 	s.collectorsMu.Unlock()
@@ -158,17 +158,17 @@ func (s *Service) SetExplicitCollectorsOnly(only bool) {
 	s.collectorsMu.Unlock()
 }
 
-func (s *Service) collectModuleMetrics(ctx context.Context, scope db.MetricScope) db.ModuleMetricSnapshot {
+func (s *Service) collectModuleMetrics(ctx context.Context, scope contracts.MetricScope) contracts.ModuleMetricSnapshot {
 	if s == nil {
-		return db.ModuleMetricSnapshot{}
+		return contracts.ModuleMetricSnapshot{}
 	}
 	s.collectorsMu.RLock()
-	list := make([]db.DashboardMetricCollector, 0, len(s.collectors))
+	list := make([]contracts.DashboardMetricCollector, 0, len(s.collectors))
 	for _, c := range s.collectors {
 		list = append(list, c)
 	}
 	s.collectorsMu.RUnlock()
-	var total db.ModuleMetricSnapshot
+	var total contracts.ModuleMetricSnapshot
 	for _, c := range list {
 		if c == nil {
 			continue
@@ -325,16 +325,16 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (ApprovalRequest, 
 	}
 
 	if err := insertAuditLog(ctx, tx, AuditEntry{
-		OrgID:      req.OrgID,
-		SpaceID:    req.SpaceID,
-		ActorType:  actorType,
-		ActorID:    actorID,
-		Action:     EventApprovalCreated,
-		TargetType: "approval_request",
-		TargetID:   req.ID,
+		OrgID:         req.OrgID,
+		SpaceID:       req.SpaceID,
+		ActorType:     actorType,
+		ActorID:       actorID,
+		Action:        EventApprovalCreated,
+		TargetType:    "approval_request",
+		TargetID:      req.ID,
 		ImpactMetrics: impact,
-		Detail:     detail,
-		IPAddr:     in.IPAddr,
+		Detail:        detail,
+		IPAddr:        in.IPAddr,
 	}); err != nil {
 		return ApprovalRequest{}, err
 	}
@@ -1157,7 +1157,7 @@ func (s *Service) ImpactSummary(ctx context.Context, orgID string, days int) (Im
 	}
 
 	// Reconcile module-owned counters via registered DashboardMetricCollectors (zero foreign SQL).
-	modSnap := s.collectModuleMetrics(ctx, db.MetricScope{
+	modSnap := s.collectModuleMetrics(ctx, contracts.MetricScope{
 		OrgID: orgID,
 		Since: since,
 	})

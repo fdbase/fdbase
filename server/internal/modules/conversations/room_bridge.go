@@ -13,33 +13,35 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
+
 	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 )
 
-var _ db.ConversationRoomBridge = (*PGRoomBridge)(nil)
+var _ contracts.ConversationRoomBridge = (*PGRoomBridge)(nil)
 
-// PGRoomBridge implements db.ConversationRoomBridge directly over the conversations,
+// PGRoomBridge implements contracts.ConversationRoomBridge directly over the conversations,
 // conversation_participants, and conversation_messages tables owned by internal/modules/conversations.
 type PGRoomBridge struct {
 	pool *pgxpool.Pool
 }
 
-// NewPGRoomBridge constructs a db.ConversationRoomBridge backed by pool.
+// NewPGRoomBridge constructs a contracts.ConversationRoomBridge backed by pool.
 func NewPGRoomBridge(pool *pgxpool.Pool) *PGRoomBridge {
 	return &PGRoomBridge{pool: pool}
 }
 
 // LookupRoomConversationMeta resolves org_id, space_id, space model_policy, room mode, and policy JSON
 // for a conversation UUID. Returns found=false, err=nil when no matching conversation exists.
-func (b *PGRoomBridge) LookupRoomConversationMeta(ctx context.Context, convID string) (db.RoomConversationMeta, bool, error) {
+func (b *PGRoomBridge) LookupRoomConversationMeta(ctx context.Context, convID string) (contracts.RoomConversationMeta, bool, error) {
 	if b == nil || b.pool == nil {
-		return db.RoomConversationMeta{}, false, nil
+		return contracts.RoomConversationMeta{}, false, nil
 	}
 	convID = strings.TrimSpace(convID)
 	if _, err := uuid.Parse(convID); err != nil {
-		return db.RoomConversationMeta{}, false, fmt.Errorf("%w: invalid conversation_id", db.ErrRoomConversationInvalid)
+		return contracts.RoomConversationMeta{}, false, fmt.Errorf("%w: invalid conversation_id", contracts.ErrRoomConversationInvalid)
 	}
-	var meta db.RoomConversationMeta
+	var meta contracts.RoomConversationMeta
 	err := b.pool.QueryRow(ctx, `
 		SELECT c.org_id::text, c.space_id::text, sp.model_policy, c.mode, c.policy
 		FROM conversations c
@@ -47,23 +49,23 @@ func (b *PGRoomBridge) LookupRoomConversationMeta(ctx context.Context, convID st
 		WHERE c.id = $1::uuid
 	`, convID).Scan(&meta.OrgID, &meta.SpaceID, &meta.SpaceModelPolicy, &meta.Mode, &meta.Policy)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return db.RoomConversationMeta{}, false, nil
+		return contracts.RoomConversationMeta{}, false, nil
 	}
 	if err != nil {
-		return db.RoomConversationMeta{}, false, mapRoomBridgePGError(err)
+		return contracts.RoomConversationMeta{}, false, mapRoomBridgePGError(err)
 	}
 	return meta, true, nil
 }
 
 // AppendRoomMessage atomically allocates seq via FOR UPDATE on conversations, upserts an agent
 // participant row when needed, and appends an immutable row to conversation_messages.
-func (b *PGRoomBridge) AppendRoomMessage(ctx context.Context, in db.AppendRoomBridgeMessageInput) (db.RoomBridgeMessage, error) {
+func (b *PGRoomBridge) AppendRoomMessage(ctx context.Context, in contracts.AppendRoomBridgeMessageInput) (contracts.RoomBridgeMessage, error) {
 	if b == nil || b.pool == nil {
-		return db.RoomBridgeMessage{}, fmt.Errorf("%w: database pool is required", db.ErrRoomConversationInvalid)
+		return contracts.RoomBridgeMessage{}, fmt.Errorf("%w: database pool is required", contracts.ErrRoomConversationInvalid)
 	}
 	convID := strings.TrimSpace(in.ConversationID)
 	if _, err := uuid.Parse(convID); err != nil {
-		return db.RoomBridgeMessage{}, fmt.Errorf("%w: invalid conversation_id", db.ErrRoomConversationInvalid)
+		return contracts.RoomBridgeMessage{}, fmt.Errorf("%w: invalid conversation_id", contracts.ErrRoomConversationInvalid)
 	}
 
 	senderType := strings.TrimSpace(in.SenderType)
@@ -98,7 +100,7 @@ func (b *PGRoomBridge) AppendRoomMessage(ctx context.Context, in db.AppendRoomBr
 
 	tx, err := b.pool.Begin(ctx)
 	if err != nil {
-		return db.RoomBridgeMessage{}, err
+		return contracts.RoomBridgeMessage{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
@@ -107,9 +109,9 @@ func (b *PGRoomBridge) AppendRoomMessage(ctx context.Context, in db.AppendRoomBr
 		SELECT last_seq FROM conversations WHERE id = $1::uuid FOR UPDATE
 	`, convID).Scan(&currentSeq); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return db.RoomBridgeMessage{}, db.ErrRoomConversationNotFound
+			return contracts.RoomBridgeMessage{}, contracts.ErrRoomConversationNotFound
 		}
-		return db.RoomBridgeMessage{}, mapRoomBridgePGError(err)
+		return contracts.RoomBridgeMessage{}, mapRoomBridgePGError(err)
 	}
 
 	participantID := strings.TrimSpace(in.SenderParticipantID)
@@ -135,7 +137,7 @@ func (b *PGRoomBridge) AppendRoomMessage(ctx context.Context, in db.AppendRoomBr
 	}
 
 	nextSeq := currentSeq + 1
-	var msg db.RoomBridgeMessage
+	var msg contracts.RoomBridgeMessage
 	err = tx.QueryRow(ctx, `
 		INSERT INTO conversation_messages (
 			conversation_id, seq, external_message_id, direction, sent_at,
@@ -166,7 +168,7 @@ func (b *PGRoomBridge) AppendRoomMessage(ctx context.Context, in db.AppendRoomBr
 		&msg.TokenUsage, &msg.RunID, &msg.SentAt,
 	)
 	if err != nil {
-		return db.RoomBridgeMessage{}, mapRoomBridgePGError(err)
+		return contracts.RoomBridgeMessage{}, mapRoomBridgePGError(err)
 	}
 	msg.SenderAgentID = in.SenderAgentID
 	msg.SenderSlug = in.SenderSlug
@@ -181,23 +183,23 @@ func (b *PGRoomBridge) AppendRoomMessage(ctx context.Context, in db.AppendRoomBr
 			updated_at = now()
 		WHERE id = $1::uuid
 	`, convID, nextSeq, sentAt); err != nil {
-		return db.RoomBridgeMessage{}, mapRoomBridgePGError(err)
+		return contracts.RoomBridgeMessage{}, mapRoomBridgePGError(err)
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return db.RoomBridgeMessage{}, err
+		return contracts.RoomBridgeMessage{}, err
 	}
 	return msg, nil
 }
 
 // ListRoomMessages fetches ordered messages from conversation_messages after afterSeq.
-func (b *PGRoomBridge) ListRoomMessages(ctx context.Context, convID string, afterSeq int64, limit int) ([]db.RoomBridgeMessage, error) {
+func (b *PGRoomBridge) ListRoomMessages(ctx context.Context, convID string, afterSeq int64, limit int) ([]contracts.RoomBridgeMessage, error) {
 	if b == nil || b.pool == nil {
-		return nil, fmt.Errorf("%w: database pool is required", db.ErrRoomConversationInvalid)
+		return nil, fmt.Errorf("%w: database pool is required", contracts.ErrRoomConversationInvalid)
 	}
 	convID = strings.TrimSpace(convID)
 	if _, err := uuid.Parse(convID); err != nil {
-		return nil, fmt.Errorf("%w: invalid conversation_id", db.ErrRoomConversationInvalid)
+		return nil, fmt.Errorf("%w: invalid conversation_id", contracts.ErrRoomConversationInvalid)
 	}
 	if limit <= 0 || limit > 500 {
 		limit = 100
@@ -222,9 +224,9 @@ func (b *PGRoomBridge) ListRoomMessages(ctx context.Context, convID string, afte
 	}
 	defer rows.Close()
 
-	out := make([]db.RoomBridgeMessage, 0)
+	out := make([]contracts.RoomBridgeMessage, 0)
 	for rows.Next() {
-		var m db.RoomBridgeMessage
+		var m contracts.RoomBridgeMessage
 		if err := rows.Scan(
 			&m.ID, &m.ConversationID, &m.Seq, &m.ExternalMessageID,
 			&m.Direction, &m.SenderParticipantID, &m.SenderType,
@@ -248,10 +250,10 @@ func (b *PGRoomBridge) ListRoomMessages(ctx context.Context, convID string, afte
 // UpdateRoomLastSeq ensures conversations.last_seq is at least lastSeq.
 func (b *PGRoomBridge) UpdateRoomLastSeq(ctx context.Context, convID string, lastSeq int64) error {
 	if b == nil || b.pool == nil {
-		return fmt.Errorf("%w: database pool is required", db.ErrRoomConversationInvalid)
+		return fmt.Errorf("%w: database pool is required", contracts.ErrRoomConversationInvalid)
 	}
 	if _, err := uuid.Parse(strings.TrimSpace(convID)); err != nil {
-		return fmt.Errorf("%w: invalid conversation_id", db.ErrRoomConversationInvalid)
+		return fmt.Errorf("%w: invalid conversation_id", contracts.ErrRoomConversationInvalid)
 	}
 	_, err := b.pool.Exec(ctx, `
 		UPDATE conversations
@@ -263,9 +265,9 @@ func (b *PGRoomBridge) UpdateRoomLastSeq(ctx context.Context, convID string, las
 
 // ImportRoomArchive idempotently merges a parsed chat archive into conversations,
 // conversation_participants, and conversation_messages inside a single transaction.
-func (b *PGRoomBridge) ImportRoomArchive(ctx context.Context, in db.ImportRoomArchiveInput) (db.ImportRoomArchiveResult, error) {
+func (b *PGRoomBridge) ImportRoomArchive(ctx context.Context, in contracts.ImportRoomArchiveInput) (contracts.ImportRoomArchiveResult, error) {
 	if b == nil || b.pool == nil {
-		return db.ImportRoomArchiveResult{}, fmt.Errorf("%w: database pool is required", db.ErrRoomConversationInvalid)
+		return contracts.ImportRoomArchiveResult{}, fmt.Errorf("%w: database pool is required", contracts.ErrRoomConversationInvalid)
 	}
 
 	ingestState := in.IngestState
@@ -275,7 +277,7 @@ func (b *PGRoomBridge) ImportRoomArchive(ctx context.Context, in db.ImportRoomAr
 
 	tx, err := b.pool.Begin(ctx)
 	if err != nil {
-		return db.ImportRoomArchiveResult{}, err
+		return contracts.ImportRoomArchiveResult{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
@@ -312,10 +314,10 @@ func (b *PGRoomBridge) ImportRoomArchive(ctx context.Context, in db.ImportRoomAr
 			nullableString(in.OwnerID), string(ingestState),
 		).Scan(&convID, &currentSeq)
 		if err != nil {
-			return db.ImportRoomArchiveResult{}, mapRoomBridgePGError(err)
+			return contracts.ImportRoomArchiveResult{}, mapRoomBridgePGError(err)
 		}
 	} else if err != nil {
-		return db.ImportRoomArchiveResult{}, mapRoomBridgePGError(err)
+		return contracts.ImportRoomArchiveResult{}, mapRoomBridgePGError(err)
 	}
 
 	participantCache := make(map[string]string)
@@ -352,7 +354,7 @@ func (b *PGRoomBridge) ImportRoomArchive(ctx context.Context, in db.ImportRoomAr
 						display_name = COALESCE(NULLIF(EXCLUDED.display_name, ''), conversation_participants.display_name)
 					RETURNING id::text
 				`, convID, msg.SubjectID, ck, displayName).Scan(&pid); err != nil {
-					return db.ImportRoomArchiveResult{}, mapRoomBridgePGError(err)
+					return contracts.ImportRoomArchiveResult{}, mapRoomBridgePGError(err)
 				}
 				participantCache[ck] = pid
 				participantsOrder = append(participantsOrder, ck)
@@ -367,7 +369,7 @@ func (b *PGRoomBridge) ImportRoomArchive(ctx context.Context, in db.ImportRoomAr
 				WHERE conversation_id = $1::uuid AND external_message_id = $2
 			)
 		`, convID, msg.ExternalID).Scan(&exists); err != nil {
-			return db.ImportRoomArchiveResult{}, mapRoomBridgePGError(err)
+			return contracts.ImportRoomArchiveResult{}, mapRoomBridgePGError(err)
 		}
 		if exists {
 			skippedCount++
@@ -409,7 +411,7 @@ func (b *PGRoomBridge) ImportRoomArchive(ctx context.Context, in db.ImportRoomAr
 			nullableString(participantID), senderType, msgKind, msg.Content,
 			fts.SimpleTerms, fts.EnglishTerms,
 		); err != nil {
-			return db.ImportRoomArchiveResult{}, mapRoomBridgePGError(err)
+			return contracts.ImportRoomArchiveResult{}, mapRoomBridgePGError(err)
 		}
 		importedCount++
 		importedSeqs = append(importedSeqs, currentSeq)
@@ -426,15 +428,15 @@ func (b *PGRoomBridge) ImportRoomArchive(ctx context.Context, in db.ImportRoomAr
 				updated_at = now()
 			WHERE id = $1::uuid
 		`, convID, currentSeq, maxSentAt); err != nil {
-			return db.ImportRoomArchiveResult{}, mapRoomBridgePGError(err)
+			return contracts.ImportRoomArchiveResult{}, mapRoomBridgePGError(err)
 		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return db.ImportRoomArchiveResult{}, err
+		return contracts.ImportRoomArchiveResult{}, err
 	}
 
-	return db.ImportRoomArchiveResult{
+	return contracts.ImportRoomArchiveResult{
 		ConversationID: convID,
 		ImportedCount:  importedCount,
 		SkippedCount:   skippedCount,
@@ -444,19 +446,19 @@ func (b *PGRoomBridge) ImportRoomArchive(ctx context.Context, in db.ImportRoomAr
 }
 
 // LookupPromotableMessage fetches message, conversation, space, and sender metadata for seq.
-func (b *PGRoomBridge) LookupPromotableMessage(ctx context.Context, convID string, seq int64) (db.PromotableRoomMessage, error) {
+func (b *PGRoomBridge) LookupPromotableMessage(ctx context.Context, convID string, seq int64) (contracts.PromotableRoomMessage, error) {
 	if b == nil || b.pool == nil {
-		return db.PromotableRoomMessage{}, fmt.Errorf("%w: database pool is required", db.ErrRoomConversationInvalid)
+		return contracts.PromotableRoomMessage{}, fmt.Errorf("%w: database pool is required", contracts.ErrRoomConversationInvalid)
 	}
 	convID = strings.TrimSpace(convID)
 	if _, err := uuid.Parse(convID); err != nil {
-		return db.PromotableRoomMessage{}, fmt.Errorf("%w: invalid conversation_id", db.ErrRoomConversationInvalid)
+		return contracts.PromotableRoomMessage{}, fmt.Errorf("%w: invalid conversation_id", contracts.ErrRoomConversationInvalid)
 	}
 	if seq <= 0 {
-		return db.PromotableRoomMessage{}, fmt.Errorf("%w: seq must be > 0", db.ErrRoomConversationInvalid)
+		return contracts.PromotableRoomMessage{}, fmt.Errorf("%w: seq must be > 0", contracts.ErrRoomConversationInvalid)
 	}
 
-	var out db.PromotableRoomMessage
+	var out contracts.PromotableRoomMessage
 	err := b.pool.QueryRow(ctx, `
 		SELECT
 			m.id, m.content_md, m.sender_type, m.sent_at,
@@ -472,10 +474,10 @@ func (b *PGRoomBridge) LookupPromotableMessage(ctx context.Context, convID strin
 		&out.ConvTitle, &out.SpaceID, &out.SpaceSlug, &out.SenderLabel,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return db.PromotableRoomMessage{}, db.ErrRoomConversationNotFound
+		return contracts.PromotableRoomMessage{}, contracts.ErrRoomConversationNotFound
 	}
 	if err != nil {
-		return db.PromotableRoomMessage{}, mapRoomBridgePGError(err)
+		return contracts.PromotableRoomMessage{}, mapRoomBridgePGError(err)
 	}
 	return out, nil
 }
@@ -484,11 +486,11 @@ func (b *PGRoomBridge) LookupPromotableMessage(ctx context.Context, convID strin
 // and appends it idempotently to conversations.pinned_message_ids inside a single transaction.
 func (b *PGRoomBridge) MarkMessagePromoted(ctx context.Context, convID string, msgID int64) error {
 	if b == nil || b.pool == nil {
-		return fmt.Errorf("%w: database pool is required", db.ErrRoomConversationInvalid)
+		return fmt.Errorf("%w: database pool is required", contracts.ErrRoomConversationInvalid)
 	}
 	convID = strings.TrimSpace(convID)
 	if _, err := uuid.Parse(convID); err != nil {
-		return fmt.Errorf("%w: invalid conversation_id", db.ErrRoomConversationInvalid)
+		return fmt.Errorf("%w: invalid conversation_id", contracts.ErrRoomConversationInvalid)
 	}
 
 	tx, err := b.pool.Begin(ctx)
@@ -506,7 +508,7 @@ func (b *PGRoomBridge) MarkMessagePromoted(ctx context.Context, convID string, m
 		return mapRoomBridgePGError(err)
 	}
 	if tag.RowsAffected() == 0 {
-		return db.ErrRoomConversationNotFound
+		return contracts.ErrRoomConversationNotFound
 	}
 
 	if _, err := tx.Exec(ctx, `
@@ -532,11 +534,11 @@ func mapRoomBridgePGError(err error) error {
 	if errors.As(err, &pgErr) {
 		switch pgErr.Code {
 		case "23505":
-			return fmt.Errorf("%w: %s", db.ErrRoomConversationConflict, pgErr.ConstraintName)
+			return fmt.Errorf("%w: %s", contracts.ErrRoomConversationConflict, pgErr.ConstraintName)
 		case "23503":
-			return fmt.Errorf("%w: %s", db.ErrRoomConversationNotFound, pgErr.ConstraintName)
+			return fmt.Errorf("%w: %s", contracts.ErrRoomConversationNotFound, pgErr.ConstraintName)
 		case "22P02", "23514":
-			return fmt.Errorf("%w: %s", db.ErrRoomConversationInvalid, pgErr.Message)
+			return fmt.Errorf("%w: %s", contracts.ErrRoomConversationInvalid, pgErr.Message)
 		}
 	}
 	return err

@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
-	platformdb "github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	platformjobs "github.com/realchendahuang/fdbase/server/internal/platform/jobs"
 	"github.com/realchendahuang/fdbase/server/internal/platform/memory"
@@ -21,10 +21,10 @@ import (
 // Typed Cordis capability tokens provided and consumed by ext-refinery (`internal/modules/refinery`).
 var (
 	CapRefineryService   = extruntime.NewToken[*RefineryService]("mod.svc.refinery", "v2")
-	CapVFSRefineryBridge = extruntime.NewToken[platformdb.VFSRefineryBridge]("mod.svc.vfs_refinery_bridge", "v2")
-	CapChunkIndex        = extruntime.NewToken[platformdb.ChunkIndexStore]("mod.svc.chunk_index", "v2")
-	CapRefineryTrigger   = extruntime.NewToken[platformdb.RefineryTrigger]("mod.svc.refinery_trigger", "v2")
-	CapQueryEmbedder     = extruntime.NewToken[platformdb.QueryEmbedder]("mod.svc.query_embedder", "v2")
+	CapVFSRefineryBridge = extruntime.NewToken[contracts.VFSRefineryBridge]("mod.svc.vfs_refinery_bridge", "v2")
+	CapChunkIndex        = extruntime.NewToken[contracts.ChunkIndexStore]("mod.svc.chunk_index", "v2")
+	CapRefineryTrigger   = extruntime.NewToken[contracts.RefineryTrigger]("mod.svc.refinery_trigger", "v2")
+	CapQueryEmbedder     = extruntime.NewToken[contracts.QueryEmbedder]("mod.svc.query_embedder", "v2")
 )
 
 // PluginConfig configures the self-contained vertical ext-refinery Cordis plugin.
@@ -33,14 +33,14 @@ type PluginConfig struct {
 	Version string
 
 	DataDir         string
-	VFS             platformdb.VFSRefineryBridge
+	VFS             contracts.VFSRefineryBridge
 	EventBus        drivers.EventBus
 	Admission       *memory.Admission
 	ExternalClient  *ExternalRefineryClient
 	ExternalParsers []ExternalParser
 	Embedder        Embedder
-	QueryEmbedder   platformdb.QueryEmbedder
-	ChunkIndex      platformdb.ChunkIndexStore
+	QueryEmbedder   contracts.QueryEmbedder
+	ChunkIndex      contracts.ChunkIndexStore
 	ChunkMaxRunes   int
 
 	// Optional pre-constructed service instance; when nil, Apply creates and LIFO-manages it.
@@ -55,7 +55,7 @@ type PluginConfig struct {
 
 	// MountHTTP optionally binds HTTP route registrars (e.g. internal/api/refinery.Handler) onto the plugin Scope
 	// without causing internal/modules/refinery to import huma/chi or internal/api/*.
-	MountHTTP func(s *extruntime.Scope, svc *RefineryService, emb platformdb.QueryEmbedder) error
+	MountHTTP func(s *extruntime.Scope, svc *RefineryService, emb contracts.QueryEmbedder) error
 }
 
 // Plugin is the golden self-contained vertical Layer 3 brick for ext-refinery
@@ -179,11 +179,11 @@ func (p *Plugin) Apply(s *extruntime.Scope) error {
 
 	// 1. Provide typed service & neutral Layer 2 tokens.
 	extruntime.Provide(s, CapRefineryService, svc)
-	extruntime.Provide(s, CapRefineryTrigger, platformdb.RefineryTrigger(svc))
+	extruntime.Provide(s, CapRefineryTrigger, contracts.RefineryTrigger(svc))
 
 	qEmb := p.cfg.QueryEmbedder
 	if qEmb == nil && p.cfg.Embedder != nil {
-		if qe, ok := p.cfg.Embedder.(platformdb.QueryEmbedder); ok {
+		if qe, ok := p.cfg.Embedder.(contracts.QueryEmbedder); ok {
 			qEmb = qe
 		}
 	}
@@ -193,7 +193,7 @@ func (p *Plugin) Apply(s *extruntime.Scope) error {
 
 	// 2. Reactively inject optional VFSRefineryBridge (from ext-vfs) and ChunkIndexStore (from ext-rag-pgvector).
 	// Works in EITHER activation order and cleanly detaches on LIFO disposal.
-	extruntime.Inject(s, CapVFSRefineryBridge, func(child *extruntime.Scope, bridge platformdb.VFSRefineryBridge) error {
+	extruntime.Inject(s, CapVFSRefineryBridge, func(child *extruntime.Scope, bridge contracts.VFSRefineryBridge) error {
 		svc.SetVFSBridge(bridge)
 		child.Defer(func(context.Context) error {
 			svc.SetVFSBridge(p.cfg.VFS)
@@ -201,7 +201,7 @@ func (p *Plugin) Apply(s *extruntime.Scope) error {
 		})
 		return nil
 	})
-	extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci platformdb.ChunkIndexStore) error {
+	extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci contracts.ChunkIndexStore) error {
 		svc.SetChunkIndex(ci)
 		child.Defer(func(context.Context) error {
 			svc.SetChunkIndex(p.cfg.ChunkIndex)

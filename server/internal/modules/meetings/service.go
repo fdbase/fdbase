@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
 	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
@@ -56,7 +57,7 @@ func WithASRResolver(fn ASRResolver) ServiceOption {
 }
 
 // WithChunkIndex attaches an optional ChunkIndexStore backend (e.g. ext-rag-pgvector).
-func WithChunkIndex(store db.ChunkIndexStore) ServiceOption {
+func WithChunkIndex(store contracts.ChunkIndexStore) ServiceOption {
 	return func(s *Service) {
 		s.chunkIndex = store
 		s.chunkIndexSet = true
@@ -75,7 +76,7 @@ type Service struct {
 	audioDeleter  AudioDeleter
 	asrClient     ASRClient
 	asrResolver   ASRResolver
-	chunkIndex    db.ChunkIndexStore
+	chunkIndex    contracts.ChunkIndexStore
 	chunkIndexSet bool
 	resolvers     *extruntime.ResolverRegistry
 }
@@ -135,7 +136,7 @@ func (s *Service) SetAudioDeleter(fn AudioDeleter) {
 }
 
 // SetChunkIndex attaches (or detaches when nil) an optional ChunkIndexStore backend.
-func (s *Service) SetChunkIndex(store db.ChunkIndexStore) {
+func (s *Service) SetChunkIndex(store contracts.ChunkIndexStore) {
 	if s == nil {
 		return
 	}
@@ -145,7 +146,7 @@ func (s *Service) SetChunkIndex(store db.ChunkIndexStore) {
 	s.mu.Unlock()
 }
 
-func (s *Service) resolveChunkIndex() db.ChunkIndexStore {
+func (s *Service) resolveChunkIndex() contracts.ChunkIndexStore {
 	if s == nil {
 		return nil
 	}

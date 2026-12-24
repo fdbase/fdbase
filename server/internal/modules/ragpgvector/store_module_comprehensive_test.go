@@ -11,7 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/db"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/platform/memory"
 	"github.com/realchendahuang/fdbase/server/internal/testkernel"
@@ -35,7 +35,7 @@ func (f fakeSub) Unsubscribe() {
 	}
 }
 
-func (b *failingEventBus) Name() string                               { return "failing-bus" }
+func (b *failingEventBus) Name() string                                     { return "failing-bus" }
 func (b *failingEventBus) Publish(_ context.Context, _ drivers.Event) error { return nil }
 func (b *failingEventBus) Subscribe(_ string, _ drivers.EventHandler) (drivers.Subscription, error) {
 	b.subCalls++
@@ -218,7 +218,7 @@ func TestNilReceiversAndModuleEdgeCases(t *testing.T) {
 	if n, err := s.ReplaceSourceChunks(ctx, uuid.NewString(), "vfs", "fdb://s/vfs/file/1", nil); err != nil || n != 0 {
 		t.Fatalf("nil-pool ReplaceSourceChunks: n=%d err=%v", n, err)
 	}
-	if id, err := s.UpsertChunk(ctx, db.ChunkRecord{SpaceID: uuid.NewString()}); err != nil || id != "" {
+	if id, err := s.UpsertChunk(ctx, contracts.ChunkRecord{SpaceID: uuid.NewString()}); err != nil || id != "" {
 		t.Fatalf("nil-pool UpsertChunk: id=%q err=%v", id, err)
 	}
 	if n, err := s.BulkReplaceChunks(ctx, uuid.NewString(), "vfs", []string{"a"}, nil); err != nil || n != 0 {
@@ -261,7 +261,7 @@ func TestNilReceiversAndModuleEdgeCases(t *testing.T) {
 	if _, err := s.BulkReplaceChunks(cCtx, uuid.NewString(), "vfs", []string{"u"}, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("BulkReplaceChunks canceled: %v", err)
 	}
-	if _, err := s.Search(cCtx, db.ChunkSearchQuery{AllowedSpaceIDs: []string{uuid.NewString()}, Query: "x"}); !errors.Is(err, context.Canceled) {
+	if _, err := s.Search(cCtx, contracts.ChunkSearchQuery{AllowedSpaceIDs: []string{uuid.NewString()}, Query: "x"}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Search canceled: %v", err)
 	}
 	if err := s.EnsureHNSWIndex(cCtx, "idx_x", "m", 4, nil); !errors.Is(err, context.Canceled) {
@@ -319,30 +319,30 @@ func TestStorePG17_CRUD_Bulk_Delete_Rewrite_Search_AndEvents(t *testing.T) {
 	if _, err := store.ReplaceSourceChunks(ctx, "", "vfs", "u", nil); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("expected ErrInvalidInput for empty spaceID, got %v", err)
 	}
-	if _, err := store.ReplaceSourceChunks(ctx, sp1.ID, "vfs", "fdb://rag-sp-1/vfs/file/bad", []db.ChunkRecord{
+	if _, err := store.ReplaceSourceChunks(ctx, sp1.ID, "vfs", "fdb://rag-sp-1/vfs/file/bad", []contracts.ChunkRecord{
 		{AnchorMeta: map[string]any{"ch": make(chan int)}},
 	}); err == nil {
 		t.Fatal("expected anchor_meta marshal error")
 	}
-	if _, err := store.ReplaceSourceChunks(ctx, sp1.ID, "vfs", "fdb://rag-sp-1/vfs/file/bad-emb", []db.ChunkRecord{
+	if _, err := store.ReplaceSourceChunks(ctx, sp1.ID, "vfs", "fdb://rag-sp-1/vfs/file/bad-emb", []contracts.ChunkRecord{
 		{ChunkIndex: 0, Content: "x", Embedding: []float32{1, 2}, EmbeddingModel: "bad model!"},
 	}); err == nil {
 		t.Fatal("expected invalid embedding model error")
 	}
-	if _, err := store.ReplaceSourceChunks(ctx, sp1.ID, "vfs", "fdb://rag-sp-1/vfs/file/bad-dim", []db.ChunkRecord{
+	if _, err := store.ReplaceSourceChunks(ctx, sp1.ID, "vfs", "fdb://rag-sp-1/vfs/file/bad-dim", []contracts.ChunkRecord{
 		{ChunkIndex: 0, Content: "x", Embedding: []float32{1, 2}, EmbeddingModel: "bge-m3", EmbeddingDim: 99999},
 	}); err == nil {
 		t.Fatal("expected invalid embedding dim error")
 	}
-	if _, err := store.ReplaceSourceChunks(ctx, sp1.ID, "vfs", "fdb://rag-sp-1/vfs/file/bad-nan", []db.ChunkRecord{
+	if _, err := store.ReplaceSourceChunks(ctx, sp1.ID, "vfs", "fdb://rag-sp-1/vfs/file/bad-nan", []contracts.ChunkRecord{
 		{ChunkIndex: 0, Content: "x", Embedding: []float32{float32(math.NaN())}, EmbeddingModel: "bge-m3"},
 	}); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("expected ErrInvalidInput for NaN embedding, got %v", err)
 	}
-	if _, err := store.UpsertChunk(ctx, db.ChunkRecord{SpaceID: "not-a-uuid"}); !errors.Is(err, ErrInvalidInput) {
+	if _, err := store.UpsertChunk(ctx, contracts.ChunkRecord{SpaceID: "not-a-uuid"}); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("expected ErrInvalidInput for bad UpsertChunk spaceID, got %v", err)
 	}
-	if _, err := store.UpsertChunk(ctx, db.ChunkRecord{SpaceID: sp1.ID, AnchorMeta: map[string]any{"x": make(chan int)}}); err == nil {
+	if _, err := store.UpsertChunk(ctx, contracts.ChunkRecord{SpaceID: sp1.ID, AnchorMeta: map[string]any{"x": make(chan int)}}); err == nil {
 		t.Fatal("expected marshal error on UpsertChunk")
 	}
 	if err := store.DeleteByMeta(ctx, sp1.ID, "vfs", nil, "bad-key!", "v"); err == nil {
@@ -354,7 +354,7 @@ func TestStorePG17_CRUD_Bulk_Delete_Rewrite_Search_AndEvents(t *testing.T) {
 
 	// 1. ReplaceSourceChunks deduplication, defaults, and ListSourceChunks
 	uriA := "fdb://rag-sp-1/vfs/file/f-alpha"
-	n, err := store.ReplaceSourceChunks(ctx, sp1.ID, "vfs", uriA, []db.ChunkRecord{
+	n, err := store.ReplaceSourceChunks(ctx, sp1.ID, "vfs", uriA, []contracts.ChunkRecord{
 		{
 			ChunkIndex:  0,
 			HeadingPath: "Old",
@@ -404,7 +404,7 @@ func TestStorePG17_CRUD_Bulk_Delete_Rewrite_Search_AndEvents(t *testing.T) {
 	}
 
 	// 2. BulkReplaceChunks (chunks only, then deleteURIs + new chunks, plus marshal error)
-	if _, err := store.BulkReplaceChunks(ctx, sp1.ID, "vfs", nil, []db.ChunkRecord{
+	if _, err := store.BulkReplaceChunks(ctx, sp1.ID, "vfs", nil, []contracts.ChunkRecord{
 		{SourceURI: "u", AnchorMeta: map[string]any{"bad": make(chan int)}},
 	}); err == nil {
 		t.Fatal("expected BulkReplaceChunks marshal error")
@@ -413,7 +413,7 @@ func TestStorePG17_CRUD_Bulk_Delete_Rewrite_Search_AndEvents(t *testing.T) {
 	uriB := "fdb://rag-sp-1/vfs/file/f-beta"
 	uriC := "fdb://rag-sp-1/vfs/file/f-gamma"
 	uriConv := "fdb://rag-sp-1/conv/msg/c1/1"
-	copied, err := store.BulkReplaceChunks(ctx, sp1.ID, "vfs", nil, []db.ChunkRecord{
+	copied, err := store.BulkReplaceChunks(ctx, sp1.ID, "vfs", nil, []contracts.ChunkRecord{
 		{
 			// Empty SpaceID and SourceProvider should default to function arguments.
 			SourceKind:  "file",
@@ -452,7 +452,7 @@ func TestStorePG17_CRUD_Bulk_Delete_Rewrite_Search_AndEvents(t *testing.T) {
 	}
 
 	// UpsertChunk (insert + conflict update) in sp1 conv and in sp2 for space isolation
-	id1, err := store.UpsertChunk(ctx, db.ChunkRecord{
+	id1, err := store.UpsertChunk(ctx, contracts.ChunkRecord{
 		SpaceID:        sp1.ID,
 		SourceProvider: "conv",
 		SourceKind:     "chat",
@@ -465,7 +465,7 @@ func TestStorePG17_CRUD_Bulk_Delete_Rewrite_Search_AndEvents(t *testing.T) {
 	if err != nil || id1 == "" {
 		t.Fatalf("UpsertChunk insert: id=%q err=%v", id1, err)
 	}
-	id2, err := store.UpsertChunk(ctx, db.ChunkRecord{
+	id2, err := store.UpsertChunk(ctx, contracts.ChunkRecord{
 		SpaceID:        sp1.ID,
 		SourceProvider: "conv",
 		SourceKind:     "chat",
@@ -481,7 +481,7 @@ func TestStorePG17_CRUD_Bulk_Delete_Rewrite_Search_AndEvents(t *testing.T) {
 		t.Fatalf("UpsertChunk conflict update: id1=%q id2=%q err=%v", id1, id2, err)
 	}
 	// Seed sp2 chunk to verify tenant isolation.
-	if _, err := store.UpsertChunk(ctx, db.ChunkRecord{
+	if _, err := store.UpsertChunk(ctx, contracts.ChunkRecord{
 		SpaceID:        sp2.ID,
 		SourceProvider: "vfs",
 		SourceKind:     "file",
@@ -509,17 +509,17 @@ func TestStorePG17_CRUD_Bulk_Delete_Rewrite_Search_AndEvents(t *testing.T) {
 	}
 
 	// 4. Search lexical filters (providers, kinds, clamping, space isolation, empty query)
-	if _, err := store.Search(ctx, db.ChunkSearchQuery{AllowedSpaceIDs: []string{"bad"}, Query: "x"}); !errors.Is(err, ErrInvalidInput) {
+	if _, err := store.Search(ctx, contracts.ChunkSearchQuery{AllowedSpaceIDs: []string{"bad"}, Query: "x"}); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("Search bad space UUID: %v", err)
 	}
-	if emptyHits, err := store.Search(ctx, db.ChunkSearchQuery{AllowedSpaceIDs: nil, Query: "SolarInverter"}); err != nil || len(emptyHits) != 0 {
+	if emptyHits, err := store.Search(ctx, contracts.ChunkSearchQuery{AllowedSpaceIDs: nil, Query: "SolarInverter"}); err != nil || len(emptyHits) != 0 {
 		t.Fatalf("Search empty spaces: len=%d err=%v", len(emptyHits), err)
 	}
-	if emptyHits, err := store.Search(ctx, db.ChunkSearchQuery{AllowedSpaceIDs: []string{sp1.ID}, Query: "   "}); err != nil || len(emptyHits) != 0 {
+	if emptyHits, err := store.Search(ctx, contracts.ChunkSearchQuery{AllowedSpaceIDs: []string{sp1.ID}, Query: "   "}); err != nil || len(emptyHits) != 0 {
 		t.Fatalf("Search empty query: len=%d err=%v", len(emptyHits), err)
 	}
 	// Clamping TopK>50, CandidateLimit>500, and filtering by provider="conv" + kind="chat"
-	convHits, err := store.Search(ctx, db.ChunkSearchQuery{
+	convHits, err := store.Search(ctx, contracts.ChunkSearchQuery{
 		AllowedSpaceIDs: []string{sp1.ID},
 		SourceProviders: []string{"conv", " conv "},
 		SourceKinds:     []string{"chat"},
@@ -531,7 +531,7 @@ func TestStorePG17_CRUD_Bulk_Delete_Rewrite_Search_AndEvents(t *testing.T) {
 		t.Fatalf("Search filtered conv/chat: hits=%+v err=%v", convHits, err)
 	}
 	// CandidateLimit < TopK branch and space isolation (sp2 must never leak into sp1 query)
-	sp1Hits, err := store.Search(ctx, db.ChunkSearchQuery{
+	sp1Hits, err := store.Search(ctx, contracts.ChunkSearchQuery{
 		AllowedSpaceIDs: []string{sp1.ID},
 		Query:           "SolarInverter",
 		TopK:            10,
@@ -610,7 +610,7 @@ func TestStorePG17_CRUD_Bulk_Delete_Rewrite_Search_AndEvents(t *testing.T) {
 	uDel2 := "fdb://rag-sp-1/vfs/file/del-2"
 	uPref1 := "fdb://rag-sp-1/vfs/file/pref-a"
 	uPref2 := "fdb://rag-sp-1/vfs/sheet/pref-b"
-	_, err = store.BulkReplaceChunks(ctx, sp1.ID, "vfs", []string{uDel1}, []db.ChunkRecord{
+	_, err = store.BulkReplaceChunks(ctx, sp1.ID, "vfs", []string{uDel1}, []contracts.ChunkRecord{
 		{SourceKind: "file", SourceURI: uDel1, ChunkIndex: 0, Content: "d1a"},
 		{SourceKind: "file", SourceURI: uDel1, ChunkIndex: 1, Content: "d1b"},
 		{SourceKind: "file", SourceURI: uDel2, ChunkIndex: 0, Content: "d2a"},
@@ -657,7 +657,7 @@ func TestStorePG17_CRUD_Bulk_Delete_Rewrite_Search_AndEvents(t *testing.T) {
 	// 7. Hybrid RRF & EnsureHNSWIndex (when pgvector IS available on this PG17 host)
 	if hasVec {
 		uriVec := "fdb://rag-sp-1/vfs/file/vec-1"
-		nVec, err := store.ReplaceSourceChunks(ctx, sp1.ID, "vfs", uriVec, []db.ChunkRecord{
+		nVec, err := store.ReplaceSourceChunks(ctx, sp1.ID, "vfs", uriVec, []contracts.ChunkRecord{
 			{
 				SourceKind:     "file",
 				SourceURI:      uriVec,
@@ -682,7 +682,7 @@ func TestStorePG17_CRUD_Bulk_Delete_Rewrite_Search_AndEvents(t *testing.T) {
 		}
 
 		// Validation errors in searchHybridRRF
-		if _, err := store.Search(ctx, db.ChunkSearchQuery{
+		if _, err := store.Search(ctx, contracts.ChunkSearchQuery{
 			AllowedSpaceIDs: []string{sp1.ID},
 			QueryEmbedding:  []float32{1, 0, 0, 0},
 			EmbeddingDim:    8,
@@ -690,14 +690,14 @@ func TestStorePG17_CRUD_Bulk_Delete_Rewrite_Search_AndEvents(t *testing.T) {
 		}); !errors.Is(err, ErrInvalidInput) {
 			t.Fatalf("expected dim mismatch ErrInvalidInput, got %v", err)
 		}
-		if _, err := store.Search(ctx, db.ChunkSearchQuery{
+		if _, err := store.Search(ctx, contracts.ChunkSearchQuery{
 			AllowedSpaceIDs: []string{sp1.ID},
 			QueryEmbedding:  []float32{1, 0, 0, 0},
 			EmbeddingModel:  "bad model!",
 		}); err == nil {
 			t.Fatal("expected invalid model error in hybrid search")
 		}
-		if _, err := store.Search(ctx, db.ChunkSearchQuery{
+		if _, err := store.Search(ctx, contracts.ChunkSearchQuery{
 			AllowedSpaceIDs: []string{sp1.ID},
 			QueryEmbedding:  []float32{float32(math.NaN()), 0, 0, 0},
 			EmbeddingModel:  "text-embed-test",
@@ -706,7 +706,7 @@ func TestStorePG17_CRUD_Bulk_Delete_Rewrite_Search_AndEvents(t *testing.T) {
 		}
 
 		// Unfiltered hybrid RRF search
-		hHits, err := store.Search(ctx, db.ChunkSearchQuery{
+		hHits, err := store.Search(ctx, contracts.ChunkSearchQuery{
 			AllowedSpaceIDs: []string{sp1.ID},
 			Query:           "VectorMotor",
 			QueryEmbedding:  []float32{1, 0, 0, 0},
@@ -718,7 +718,7 @@ func TestStorePG17_CRUD_Bulk_Delete_Rewrite_Search_AndEvents(t *testing.T) {
 		}
 
 		// Filtered hybrid RRF search (providers + kinds)
-		fhHits, err := store.Search(ctx, db.ChunkSearchQuery{
+		fhHits, err := store.Search(ctx, contracts.ChunkSearchQuery{
 			AllowedSpaceIDs: []string{sp1.ID},
 			SourceProviders: []string{"vfs"},
 			SourceKinds:     []string{"file"},
@@ -829,7 +829,7 @@ func TestStorePG17_GracefulNoPGVectorDegradation(t *testing.T) {
 
 	// Seed a pure-FTS chunk.
 	uri := "fdb://rag-novec/vfs/file/f1"
-	if _, err := store.ReplaceSourceChunks(ctx, sp.ID, "vfs", uri, []db.ChunkRecord{
+	if _, err := store.ReplaceSourceChunks(ctx, sp.ID, "vfs", uri, []contracts.ChunkRecord{
 		{
 			SourceKind:  "file",
 			SourceURI:   uri,
@@ -842,7 +842,7 @@ func TestStorePG17_GracefulNoPGVectorDegradation(t *testing.T) {
 	}
 
 	// 1. Search with QueryEmbedding while HasPGVector=false routes cleanly to lexical FTS.
-	hits, err := store.Search(ctx, db.ChunkSearchQuery{
+	hits, err := store.Search(ctx, contracts.ChunkSearchQuery{
 		AllowedSpaceIDs: []string{sp.ID},
 		Query:           "PlainPG17Fallback",
 		QueryEmbedding:  []float32{1, 0, 0, 0},
@@ -856,7 +856,7 @@ func TestStorePG17_GracefulNoPGVectorDegradation(t *testing.T) {
 	// 2. Force pgVectorState=1 to exercise runtime isMissingPGVectorError recovery in searchHybridRRF
 	// (unrecognized hnsw.iterative_scan GUC -> flips pgVectorState=2 -> falls back to lexical search).
 	store.SetPGVectorAvailable(true)
-	hits2, err := store.Search(ctx, db.ChunkSearchQuery{
+	hits2, err := store.Search(ctx, contracts.ChunkSearchQuery{
 		AllowedSpaceIDs: []string{sp.ID},
 		Query:           "PlainPG17Fallback",
 		QueryEmbedding:  []float32{1, 0, 0, 0},
@@ -872,7 +872,7 @@ func TestStorePG17_GracefulNoPGVectorDegradation(t *testing.T) {
 
 	// 3. Runtime fallback with empty lexical query returns empty slice without error.
 	store.SetPGVectorAvailable(true)
-	hits3, err := store.Search(ctx, db.ChunkSearchQuery{
+	hits3, err := store.Search(ctx, contracts.ChunkSearchQuery{
 		AllowedSpaceIDs: []string{sp.ID},
 		Query:           "",
 		QueryEmbedding:  []float32{1, 0, 0, 0},

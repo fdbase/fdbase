@@ -11,7 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/db"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	"github.com/realchendahuang/fdbase/server/internal/platform/memory"
 )
 
@@ -27,7 +27,7 @@ type SearchService struct {
 	pgVectorState atomic.Int32 // 0=unknown, 1=installed, 2=absent
 
 	chunkMu       sync.RWMutex
-	chunkIndex    db.ChunkIndexStore
+	chunkIndex    contracts.ChunkIndexStore
 	chunkIndexSet bool
 }
 
@@ -38,7 +38,7 @@ func NewSearchService(pool *pgxpool.Pool) *SearchService {
 
 // NewSearchServiceWithIndex constructs a SearchService with an explicitly wired ChunkIndexStore
 // (pass nil to explicitly run in pure native VFS mode without RAG).
-func NewSearchServiceWithIndex(pool *pgxpool.Pool, store db.ChunkIndexStore) *SearchService {
+func NewSearchServiceWithIndex(pool *pgxpool.Pool, store contracts.ChunkIndexStore) *SearchService {
 	return &SearchService{
 		pool:          pool,
 		chunkIndex:    store,
@@ -47,7 +47,7 @@ func NewSearchServiceWithIndex(pool *pgxpool.Pool, store db.ChunkIndexStore) *Se
 }
 
 // SetChunkIndex attaches (or detaches when nil) an optional ChunkIndexStore backend.
-func (s *SearchService) SetChunkIndex(store db.ChunkIndexStore) {
+func (s *SearchService) SetChunkIndex(store contracts.ChunkIndexStore) {
 	if s == nil {
 		return
 	}
@@ -57,7 +57,7 @@ func (s *SearchService) SetChunkIndex(store db.ChunkIndexStore) {
 	s.chunkMu.Unlock()
 }
 
-func (s *SearchService) resolveChunkIndex() db.ChunkIndexStore {
+func (s *SearchService) resolveChunkIndex() contracts.ChunkIndexStore {
 	if s == nil {
 		return nil
 	}
@@ -141,7 +141,7 @@ func (s *SearchService) Search(ctx context.Context, in SearchInput) ([]SearchHit
 	}
 
 	if ci := s.resolveChunkIndex(); ci != nil {
-		rawHits, err := ci.Search(ctx, db.ChunkSearchQuery{
+		rawHits, err := ci.Search(ctx, contracts.ChunkSearchQuery{
 			AllowedSpaceIDs: allowedSpaces,
 			SourceProviders: in.SourceProviders,
 			SourceKinds:     in.SourceKinds,
@@ -265,7 +265,7 @@ func (s *SearchService) EnsureHNSWIndex(ctx context.Context, indexName, embeddin
 	if ci == nil {
 		return nil
 	}
-	var leaseFn db.MemoryLeaseFunc
+	var leaseFn contracts.MemoryLeaseFunc
 	if admission != nil {
 		leaseFn = func(lCtx context.Context, _ int64) (func(), error) {
 			lease, err := admission.Acquire(lCtx, memory.KindHNSW, 0)

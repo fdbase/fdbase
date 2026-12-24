@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/db"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 )
 
 const (
@@ -58,8 +58,8 @@ var (
 	ErrVFSUnavailable = errors.New("refinery: vfs bridge unavailable")
 )
 
-// Compile-time check ensuring *GatewayEmbedder satisfies db.QueryEmbedder.
-var _ db.QueryEmbedder = (*GatewayEmbedder)(nil)
+// Compile-time check ensuring *GatewayEmbedder satisfies contracts.QueryEmbedder.
+var _ contracts.QueryEmbedder = (*GatewayEmbedder)(nil)
 
 // Migrate is an idempotent no-op for ext-refinery (stateless IR/Markdown cache + VFS SPI; 0 dedicated PG tables).
 func Migrate(_ context.Context, _ *pgxpool.Pool) error {

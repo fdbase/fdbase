@@ -4,24 +4,24 @@ import (
 	"context"
 	"strings"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/db"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 )
 
-var _ db.DashboardMetricCollector = (*Service)(nil)
+var _ contracts.DashboardMetricCollector = (*Service)(nil)
 
 // CollectorName identifies mod-workflows's dashboard metric collector.
 func (s *Service) CollectorName() string { return "workflows" }
 
 // CollectDashboardMetrics reports succeeded workflow runs in scope and 24h failed workflow runs.
-func (s *Service) CollectDashboardMetrics(ctx context.Context, scope db.MetricScope) (db.ModuleMetricSnapshot, error) {
+func (s *Service) CollectDashboardMetrics(ctx context.Context, scope contracts.MetricScope) (contracts.ModuleMetricSnapshot, error) {
 	if s == nil || s.pool == nil || strings.TrimSpace(scope.OrgID) == "" {
-		return db.ModuleMetricSnapshot{}, nil
+		return contracts.ModuleMetricSnapshot{}, nil
 	}
 	var spaceParam any
 	if sid := strings.TrimSpace(scope.SpaceID); sid != "" {
 		spaceParam = sid
 	}
-	var out db.ModuleMetricSnapshot
+	var out contracts.ModuleMetricSnapshot
 	if !scope.Since.IsZero() {
 		if scope.Until.IsZero() {
 			_ = s.pool.QueryRow(ctx, `

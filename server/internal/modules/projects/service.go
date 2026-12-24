@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
 	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
@@ -29,11 +30,11 @@ type Service struct {
 	bus  drivers.EventBus
 
 	chunkMu        sync.RWMutex
-	chunkIndex     db.ChunkIndexStore
+	chunkIndex     contracts.ChunkIndexStore
 	chunkIndexSet  bool
-	vfsBridge      db.ProjectVFSBridge
-	convBridge     db.ProjectConversationBridge
-	approvalBridge db.ProjectApprovalBridge
+	vfsBridge      contracts.ProjectVFSBridge
+	convBridge     contracts.ProjectConversationBridge
+	approvalBridge contracts.ProjectApprovalBridge
 	resolvers      *extruntime.ResolverRegistry
 }
 
@@ -46,7 +47,7 @@ func NewService(pool *pgxpool.Pool, bus drivers.EventBus) *Service {
 }
 
 // SetChunkIndex attaches (or detaches when nil) an optional ChunkIndexStore backend.
-func (s *Service) SetChunkIndex(store db.ChunkIndexStore) {
+func (s *Service) SetChunkIndex(store contracts.ChunkIndexStore) {
 	if s == nil {
 		return
 	}
@@ -56,7 +57,7 @@ func (s *Service) SetChunkIndex(store db.ChunkIndexStore) {
 	s.chunkMu.Unlock()
 }
 
-func (s *Service) resolveChunkIndex() db.ChunkIndexStore {
+func (s *Service) resolveChunkIndex() contracts.ChunkIndexStore {
 	if s == nil {
 		return nil
 	}
@@ -67,7 +68,7 @@ func (s *Service) resolveChunkIndex() db.ChunkIndexStore {
 }
 
 // SetVFSBridge attaches (or detaches when nil) an optional ProjectVFSBridge (ext-vfs).
-func (s *Service) SetVFSBridge(b db.ProjectVFSBridge) {
+func (s *Service) SetVFSBridge(b contracts.ProjectVFSBridge) {
 	if s == nil {
 		return
 	}
@@ -81,7 +82,7 @@ func (s *Service) HasVFSBridge() bool {
 	return s.resolveVFSBridge() != nil
 }
 
-func (s *Service) resolveVFSBridge() db.ProjectVFSBridge {
+func (s *Service) resolveVFSBridge() contracts.ProjectVFSBridge {
 	if s == nil {
 		return nil
 	}
@@ -92,7 +93,7 @@ func (s *Service) resolveVFSBridge() db.ProjectVFSBridge {
 }
 
 // SetConversationBridge attaches (or detaches when nil) an optional ProjectConversationBridge.
-func (s *Service) SetConversationBridge(b db.ProjectConversationBridge) {
+func (s *Service) SetConversationBridge(b contracts.ProjectConversationBridge) {
 	if s == nil {
 		return
 	}
@@ -106,7 +107,7 @@ func (s *Service) HasConversationBridge() bool {
 	return s.resolveConversationBridge() != nil
 }
 
-func (s *Service) resolveConversationBridge() db.ProjectConversationBridge {
+func (s *Service) resolveConversationBridge() contracts.ProjectConversationBridge {
 	if s == nil {
 		return nil
 	}
@@ -117,7 +118,7 @@ func (s *Service) resolveConversationBridge() db.ProjectConversationBridge {
 }
 
 // SetApprovalBridge attaches (or detaches when nil) an optional ProjectApprovalBridge.
-func (s *Service) SetApprovalBridge(b db.ProjectApprovalBridge) {
+func (s *Service) SetApprovalBridge(b contracts.ProjectApprovalBridge) {
 	if s == nil {
 		return
 	}
@@ -131,7 +132,7 @@ func (s *Service) HasApprovalBridge() bool {
 	return s.resolveApprovalBridge() != nil
 }
 
-func (s *Service) resolveApprovalBridge() db.ProjectApprovalBridge {
+func (s *Service) resolveApprovalBridge() contracts.ProjectApprovalBridge {
 	if s == nil {
 		return nil
 	}

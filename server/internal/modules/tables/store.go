@@ -20,6 +20,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
+
 	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
@@ -72,7 +74,7 @@ func WithSchemaCacheCapacity(capacity int) StoreOption {
 }
 
 // WithChunkIndex attaches an optional RAG ChunkIndexStore backend for refined file evidence lookups.
-func WithChunkIndex(store db.ChunkIndexStore) StoreOption {
+func WithChunkIndex(store contracts.ChunkIndexStore) StoreOption {
 	return func(s *Store) {
 		s.chunkIndex = store
 		s.chunkIndexSet = true
@@ -91,12 +93,12 @@ type Store struct {
 	schemaCacheCap    int
 
 	chunkMu       sync.RWMutex
-	chunkIndex    db.ChunkIndexStore
+	chunkIndex    contracts.ChunkIndexStore
 	chunkIndexSet bool
 }
 
 // SetChunkIndex attaches (or detaches when nil) an optional ChunkIndexStore backend.
-func (s *Store) SetChunkIndex(store db.ChunkIndexStore) {
+func (s *Store) SetChunkIndex(store contracts.ChunkIndexStore) {
 	if s == nil {
 		return
 	}
@@ -106,7 +108,7 @@ func (s *Store) SetChunkIndex(store db.ChunkIndexStore) {
 	s.chunkMu.Unlock()
 }
 
-func (s *Store) resolveChunkIndex() db.ChunkIndexStore {
+func (s *Store) resolveChunkIndex() contracts.ChunkIndexStore {
 	if s == nil {
 		return nil
 	}
