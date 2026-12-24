@@ -15,10 +15,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
 	extwire "github.com/realchendahuang/fdbase/server/internal/ext/wire"
 	"github.com/realchendahuang/fdbase/server/internal/modules/kbconnectors"
+	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 	"github.com/realchendahuang/fdbase/server/internal/testkernel"
@@ -284,8 +286,8 @@ func TestWireV2_IncrementalSync_ACLMirror_AttachmentStream_And_LIFOTeardown(t *t
 			defer attSrv.Close()
 			attPort := strings.TrimPrefix(attSrv.URL, "http://127.0.0.1:")
 
-			// Wire v2 Hub bound to Cordis Container & Registry.
-			container := extruntime.NewContainer()
+			// Wire v2 Hub bound to Cordis Container (bridged to EventBus like BootDaemon) & Registry.
+			container := extruntime.NewContainer(extruntime.WithDriverEventBus(tk.EventBus))
 			reg := registry.New()
 			var mounted, unmounted atomic.Int32
 			hub := extwire.NewHub(extwire.HubOptions{})
@@ -315,10 +317,20 @@ func TestWireV2_IncrementalSync_ACLMirror_AttachmentStream_And_LIFOTeardown(t *t
 			}
 			defer wireSrv.Close()
 
-			// Track emitted CloudEvents (resource.upserted & resource.deleted).
+			// Track emitted CloudEvents on BOTH Cordis Container (via EventBusBridge) and drivers.EventBus directly.
 			var evMu sync.Mutex
 			var upsertedEvents []extsdk.ConnectorResourceUpsertedPayload
 			var deletedEvents []extsdk.ConnectorResourceDeletedPayload
+			var busEvents []drivers.Event
+			subBus, err := tk.EventBus.Subscribe("resource.*", func(_ context.Context, evt drivers.Event) {
+				evMu.Lock()
+				busEvents = append(busEvents, evt)
+				evMu.Unlock()
+			})
+			if err != nil {
+				t.Fatalf("EventBus.Subscribe: %v", err)
+			}
+			defer subBus.Unsubscribe()
 			container.RootScope().OnEvent(extsdk.EventResourceUpserted, func(_ context.Context, evt *extsdk.DomainEvent) error {
 				var p extsdk.ConnectorResourceUpsertedPayload
 				if err := json.Unmarshal(evt.Data, &p); err == nil {
@@ -510,6 +522,24 @@ func TestWireV2_IncrementalSync_ACLMirror_AttachmentStream_And_LIFOTeardown(t *t
 			if upCnt != 4 || delCnt != 1 || roadmapEv == nil {
 				t.Fatalf("expected 4 resource.upserted + 1 resource.deleted events, got up=%d del=%d", upCnt, delCnt)
 			}
+			// Verify drivers.EventBus received CloudEvents with non-empty ID and canonical SubjectURI (#101 contract).
+			evMu.Lock()
+			gotBusEvents := append([]drivers.Event(nil), busEvents...)
+			evMu.Unlock()
+			if len(gotBusEvents) != 5 {
+				t.Fatalf("expected 5 EventBus resource.* events, got %d", len(gotBusEvents))
+			}
+			for _, be := range gotBusEvents {
+				if strings.TrimSpace(be.ID) == "" {
+					t.Fatalf("EventBus event missing CloudEvents ID: %+v", be)
+				}
+				if be.SpecVersion != drivers.CloudEventsSpecVersion {
+					t.Fatalf("EventBus event unexpected specversion %q", be.SpecVersion)
+				}
+				if !strings.HasPrefix(be.SubjectURI, "fdb://wiki-sync/ext:ext-conn-feishu-docs/doc/") {
+					t.Fatalf("EventBus event missing/invalid SubjectURI: %+v", be)
+				}
+			}
 			wantURI := "fdb://wiki-sync/ext:ext-conn-feishu-docs/doc/doc_alice_carol"
 			if roadmapEv.URI != wantURI || roadmapEv.BlobKey == "" {
 				t.Fatalf("unexpected resource.upserted payload: %+v", roadmapEv)
@@ -557,14 +587,29 @@ func TestWireV2_IncrementalSync_ACLMirror_AttachmentStream_And_LIFOTeardown(t *t
 				t.Fatalf("dave expected only eng runbook hit, got %+v", daveHits.Hits)
 			}
 
-			// 5) Verify ResolveMirroredDocument rejects unauthorized Bob and resolves for Alice.
+			// 5) Verify ResolveMirroredDocument rejects unauthorized Bob, cross-Org, and empty OrgID, and resolves for Alice.
 			parsedRoadmapURI, _ := extsdk.ParseURI(wantURI)
 			if _, err := svc.ResolveMirroredDocument(ctx, extsdk.Principal{OrgID: tk.Org.ID, UserID: bob.User.ID}, parsedRoadmapURI); !errors.Is(err, kbconnectors.ErrAccessDenied) {
 				t.Fatalf("expected ErrAccessDenied for bob resolving roadmap, got %v", err)
 			}
+			if _, err := svc.ResolveMirroredDocument(ctx, extsdk.Principal{OrgID: uuid.NewString(), UserID: alice.User.ID}, parsedRoadmapURI); !errors.Is(err, kbconnectors.ErrAccessDenied) {
+				t.Fatalf("expected ErrAccessDenied for cross-org principal resolving roadmap, got %v", err)
+			}
+			if crossOrgHits, err := svc.SearchMirroredDocuments(ctx, extsdk.Principal{OrgID: uuid.NewString(), UserID: alice.User.ID}, extsdk.SearchQuery{SpaceSlugs: []string{sp.Slug}}); err != nil || len(crossOrgHits.Hits) != 0 {
+				t.Fatalf("expected 0 hits for cross-org search, got %+v err=%v", crossOrgHits, err)
+			}
+			if emptyDocs, err := svc.ListDocuments(ctx, binding.ID, nil, 50); err != nil || len(emptyDocs) != 0 {
+				t.Fatalf("expected ListDocuments(nil) fail-closed with 0 docs, got %d err=%v", len(emptyDocs), err)
+			}
+			if emptyDocs, err := svc.ListDocuments(ctx, binding.ID, []string{}, 50); err != nil || len(emptyDocs) != 0 {
+				t.Fatalf("expected ListDocuments([]) fail-closed with 0 docs, got %d err=%v", len(emptyDocs), err)
+			}
 			if res, err := svc.ResolveMirroredDocument(ctx, extsdk.Principal{OrgID: tk.Org.ID, UserID: alice.User.ID}, parsedRoadmapURI); err != nil || res.Title != "Confidential Roadmap" {
 				t.Fatalf("expected alice to resolve roadmap, got res=%+v err=%v", res, err)
 			}
+
+			// Register MirrorResourceResolver as wildcard fallback on Container (same as slices_vertical.go).
+			container.RootScope().RegisterResolver(nil, &kbconnectors.MirrorResourceResolver{Service: svc})
 
 			// 6) Verify reauth_required probe transitions status and scrubs secret from last_error.
 			state.mu.Lock()
@@ -606,10 +651,18 @@ func TestWireV2_IncrementalSync_ACLMirror_AttachmentStream_And_LIFOTeardown(t *t
 			if container.Search().Has("ext:" + state.slug) {
 				t.Fatalf("Cordis LIFO leak: RemoteSearchProvider still registered after disconnect")
 			}
-			// Data sovereignty check: Alice can STILL retrieve mirrored documents after connector disconnect!
+			// Data sovereignty check: Alice can STILL retrieve & resolve mirrored documents via Container.Resolvers()
+			// (wildcard MirrorResourceResolver fallback) after sidecar disconnect, while Bob remains blocked!
 			postDisconnectHits, err := svc.SearchMirroredDocuments(ctx, extsdk.Principal{OrgID: tk.Org.ID, UserID: alice.User.ID}, extsdk.SearchQuery{SpaceSlugs: []string{sp.Slug}})
 			if err != nil || len(postDisconnectHits.Hits) != 1 {
 				t.Fatalf("data sovereignty lost after sidecar disconnect: hits=%+v err=%v", postDisconnectHits, err)
+			}
+			resolvedViaContainer, err := container.Resolvers().Resolve(ctx, extsdk.Principal{OrgID: tk.Org.ID, UserID: alice.User.ID}, parsedRoadmapURI)
+			if err != nil || resolvedViaContainer == nil || resolvedViaContainer.Title != "Confidential Roadmap" {
+				t.Fatalf("Container.Resolvers().Resolve wildcard MirrorResourceResolver failed for alice: res=%+v err=%v", resolvedViaContainer, err)
+			}
+			if _, err := container.Resolvers().Resolve(ctx, extsdk.Principal{OrgID: tk.Org.ID, UserID: bob.User.ID}, parsedRoadmapURI); !errors.Is(err, kbconnectors.ErrAccessDenied) {
+				t.Fatalf("Container.Resolvers().Resolve expected ErrAccessDenied for bob, got %v", err)
 			}
 		})
 	}
@@ -718,5 +771,109 @@ func TestFederatedLiveMode_WireV2_SearchAndResolve(t *testing.T) {
 	resolved, err := container.Resolvers().Resolve(ctx, extsdk.Principal{UserID: tk.Owner.User.ID}, uri)
 	if err != nil || resolved.Title != "Federated Live Wiki Page" {
 		t.Fatalf("federated live resolve unexpected: res=%+v err=%v", resolved, err)
+	}
+}
+
+// TestKBConnector_LocalOnlySpaceIsolation_And_CustomSlugWildcardResolver verifies:
+//   - CreateBinding, SyncBinding, and ProbeBinding are hard-blocked with ErrLocalOnlyBlocked in local_only spaces.
+//   - Wildcard MirrorResourceResolver resolves non-`ext-conn-` custom connector slugs via Container.Resolvers().Resolve.
+func TestKBConnector_LocalOnlySpaceIsolation_And_CustomSlugWildcardResolver(t *testing.T) {
+	ctx := context.Background()
+	tk := testkernel.NewTestKernel(t)
+	if err := kbconnectors.Migrate(ctx, tk.Pool); err != nil {
+		t.Fatalf("kbconnectors.Migrate: %v", err)
+	}
+
+	// 1) Air-gapped local_only space blocks CreateBinding immediately.
+	localSpace, err := tk.Store.CreateSpace(ctx, storage.CreateSpaceInput{
+		OrgID:   tk.Org.ID,
+		OwnerID: tk.Owner.User.ID,
+		Slug:    "airgap-vault",
+		Name:    "Airgap Vault",
+		Kind:    "department",
+	})
+	if err != nil {
+		t.Fatalf("CreateSpace local_only: %v", err)
+	}
+	if _, err := tk.Pool.Exec(ctx, `UPDATE spaces SET model_policy = 'local_only' WHERE id = $1::uuid`, localSpace.ID); err != nil {
+		t.Fatalf("set local_only policy: %v", err)
+	}
+
+	container := extruntime.NewContainer(extruntime.WithDriverEventBus(tk.EventBus))
+	hub := extwire.NewHub(extwire.HubOptions{})
+	hub.BindRuntime(extwire.BindOptions{Container: container, Registry: registry.New()})
+	defer func() { _ = hub.Close() }()
+
+	svc := kbconnectors.NewService(kbconnectors.ServiceConfig{
+		Pool:      tk.Pool,
+		Vault:     tk.Vault,
+		BlobStore: tk.BlobStore,
+		WireHub:   hub,
+		Container: container,
+		EventBus:  tk.EventBus,
+	})
+	container.RootScope().RegisterResolver(nil, &kbconnectors.MirrorResourceResolver{Service: svc})
+
+	if _, err := svc.CreateBinding(ctx, kbconnectors.CreateBindingInput{
+		OrgID:      tk.Org.ID,
+		SpaceID:    localSpace.ID,
+		SpaceSlug:  localSpace.Slug,
+		PluginSlug: "ext-conn-notion",
+		Name:       "Forbidden Cloud Wiki",
+		RootRef:    "page-1",
+	}); !errors.Is(err, kbconnectors.ErrLocalOnlyBlocked) {
+		t.Fatalf("CreateBinding in local_only space want ErrLocalOnlyBlocked, got %v", err)
+	}
+
+	// 2) Create binding in cloud_allowed space with a custom non-`ext-conn-` plugin slug, insert a mirrored doc,
+	//    verify Container.Resolvers().Resolve resolves it, then flip space to local_only and verify Sync/Probe fail closed.
+	cloudSpace, err := tk.Store.CreateSpace(ctx, storage.CreateSpaceInput{
+		OrgID:   tk.Org.ID,
+		OwnerID: tk.Owner.User.ID,
+		Slug:    "custom-docs",
+		Name:    "Custom Docs",
+		Kind:    "department",
+	})
+	if err != nil {
+		t.Fatalf("CreateSpace cloud_allowed: %v", err)
+	}
+	binding, err := svc.CreateBinding(ctx, kbconnectors.CreateBindingInput{
+		OrgID:      tk.Org.ID,
+		SpaceID:    cloudSpace.ID,
+		SpaceSlug:  cloudSpace.Slug,
+		PluginSlug: "acme-custom-wiki",
+		Name:       "Acme Wiki",
+		RootRef:    "root-1",
+	})
+	if err != nil {
+		t.Fatalf("CreateBinding in cloud_allowed space: %v", err)
+	}
+
+	if _, err := tk.Pool.Exec(ctx, `
+		INSERT INTO kb_connector_documents
+			(org_id, binding_id, space_id, external_id, external_rev, title, rel_path, external_url, blob_key, mime_type, allowed_principals)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, 'doc_custom_1', 'r1', 'Custom Wiki Guide', 'guide.md', 'https://wiki.acme.test/1', 'blobs/k1', 'text/markdown', $4::text[])
+	`, tk.Org.ID, binding.ID, cloudSpace.ID, []string{"user:" + tk.Owner.User.ID}); err != nil {
+		t.Fatalf("insert mirrored custom doc: %v", err)
+	}
+
+	customURI, err := extsdk.ParseURI("fdb://custom-docs/ext:acme-custom-wiki/doc/doc_custom_1")
+	if err != nil {
+		t.Fatalf("ParseURI: %v", err)
+	}
+	res, err := container.Resolvers().Resolve(ctx, extsdk.Principal{OrgID: tk.Org.ID, UserID: tk.Owner.User.ID}, customURI)
+	if err != nil || res == nil || res.Title != "Custom Wiki Guide" {
+		t.Fatalf("expected wildcard MirrorResourceResolver to resolve custom slug URI, got res=%+v err=%v", res, err)
+	}
+
+	// Flip space to local_only -> SyncBinding and ProbeBinding must be blocked with ErrLocalOnlyBlocked.
+	if _, err := tk.Pool.Exec(ctx, `UPDATE spaces SET model_policy = 'local_only' WHERE id = $1::uuid`, cloudSpace.ID); err != nil {
+		t.Fatalf("flip space to local_only: %v", err)
+	}
+	if _, err := svc.SyncBinding(ctx, binding.ID, "manual"); !errors.Is(err, kbconnectors.ErrLocalOnlyBlocked) {
+		t.Fatalf("SyncBinding after flipping space to local_only want ErrLocalOnlyBlocked, got %v", err)
+	}
+	if _, err := svc.ProbeBinding(ctx, binding.ID); !errors.Is(err, kbconnectors.ErrLocalOnlyBlocked) {
+		t.Fatalf("ProbeBinding after flipping space to local_only want ErrLocalOnlyBlocked, got %v", err)
 	}
 }

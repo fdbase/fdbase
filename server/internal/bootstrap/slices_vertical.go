@@ -492,7 +492,7 @@ func sliceKBConnectors() BuiltinSlice {
 			extruntime.Provide(s, CapKBConnectorsService, svc)
 			RegisterSpaceInUseGuardInScope(s, st.Store, "kbconnectors", svc.HasSpaceBindings)
 			s.RegisterSearchProvider(&kbconnectors.MirrorSearchProvider{Service: svc}, extruntime.WithSearchKinds("doc"), extruntime.WithSearchPriority(70))
-			s.RegisterResolver([]string{"ext:" + kbconnectors.ModuleSlug}, &kbconnectors.MirrorResourceResolver{Service: svc})
+			s.RegisterResolver(nil, &kbconnectors.MirrorResourceResolver{Service: svc})
 			extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(&apikbconnectors.Handler{Auth: st.AuthSvc, Store: st.Store, Connectors: svc}))
 			return nil
 		},

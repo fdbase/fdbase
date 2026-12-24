@@ -134,7 +134,36 @@ func TestKBConnectorsHTTP_RBAC_CRUD_And_ZeroSecretLeak(t *testing.T) {
 		t.Fatalf("owner POST sync with offline sidecar want 503, got %d: %s", syncOwner.Code, syncOwner.Body.String())
 	}
 
-	// 7. Delete binding -> 200 OK.
+	// 7. local_only space isolation: CreateBinding returns 403; flipping corp-wiki to local_only blocks sync & probe with 403.
+	airgapSp, err := tk.Store.CreateSpace(ctx, storage.CreateSpaceInput{
+		OrgID:   tk.Org.ID,
+		OwnerID: tk.Owner.User.ID,
+		Slug:    "airgap-http",
+		Name:    "Airgap HTTP",
+		Kind:    "department",
+	})
+	if err != nil {
+		t.Fatalf("CreateSpace airgap-http: %v", err)
+	}
+	if _, err := tk.Pool.Exec(ctx, `UPDATE spaces SET model_policy = 'local_only' WHERE id = $1::uuid`, airgapSp.ID); err != nil {
+		t.Fatalf("set airgap-http local_only: %v", err)
+	}
+	if airgapRec := doReq(http.MethodPost, "/api/v1/spaces/airgap-http/kb/connectors", tk.Owner, map[string]any{
+		"plugin_slug": "ext-conn-notion", "name": "Blocked", "root_ref": "root-1",
+	}); airgapRec.Code != http.StatusForbidden {
+		t.Fatalf("POST connector in local_only space want 403, got %d: %s", airgapRec.Code, airgapRec.Body.String())
+	}
+	if _, err := tk.Pool.Exec(ctx, `UPDATE spaces SET model_policy = 'local_only' WHERE id = $1::uuid`, sp.ID); err != nil {
+		t.Fatalf("flip corp-wiki to local_only: %v", err)
+	}
+	if syncBlocked := doReq(http.MethodPost, "/api/v1/spaces/corp-wiki/kb/connectors/"+created.ID+"/sync", tk.Owner, map[string]any{}); syncBlocked.Code != http.StatusForbidden {
+		t.Fatalf("POST sync in local_only space want 403, got %d: %s", syncBlocked.Code, syncBlocked.Body.String())
+	}
+	if probeBlocked := doReq(http.MethodPost, "/api/v1/spaces/corp-wiki/kb/connectors/"+created.ID+"/probe", tk.Owner, nil); probeBlocked.Code != http.StatusForbidden {
+		t.Fatalf("POST probe in local_only space want 403, got %d: %s", probeBlocked.Code, probeBlocked.Body.String())
+	}
+
+	// 8. Delete binding -> 200 OK.
 	if delRec := doReq(http.MethodDelete, "/api/v1/spaces/corp-wiki/kb/connectors/"+created.ID, tk.Owner, nil); delRec.Code != http.StatusOK {
 		t.Fatalf("owner DELETE connector want 200, got %d: %s", delRec.Code, delRec.Body.String())
 	}

@@ -268,7 +268,7 @@ type MirrorResourceResolver struct {
 }
 
 func (r *MirrorResourceResolver) CanResolve(uri extsdk.ResourceURI) bool {
-	return uri.Kind == "doc" && strings.HasPrefix(strings.ToLower(strings.TrimSpace(uri.Provider)), "ext:ext-conn-")
+	return uri.Kind == "doc" && strings.HasPrefix(strings.ToLower(strings.TrimSpace(uri.Provider)), "ext:")
 }
 
 func (r *MirrorResourceResolver) ResolveResource(ctx context.Context, principal extsdk.Principal, uri extsdk.ResourceURI) (*extsdk.ResolvedResource, error) {

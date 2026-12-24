@@ -37,18 +37,18 @@ const (
 )
 
 var (
-	ErrInvalidInput      = errors.New("kbconnectors: invalid input")
-	ErrNotFound          = errors.New("kbconnectors: not found")
-	ErrConflict          = errors.New("kbconnectors: binding already exists")
-	ErrDatabaseRequired  = errors.New("kbconnectors: database pool is required")
-	ErrVaultRequired     = errors.New("kbconnectors: vault is required for secret encryption")
-	ErrConnectorOffline  = errors.New("kbconnectors: connector sidecar is not connected")
-	ErrNotConnectorPeer  = errors.New("kbconnectors: peer does not provide cap.kb.connector/v1")
-	ErrEgressBlocked     = errors.New("kbconnectors: outbound host blocked by egressDomains allowlist")
-	ErrSSRFBlocked       = errors.New("kbconnectors: outbound request blocked by SSRF policy")
-	ErrReauthRequired    = errors.New("kbconnectors: connector credentials require re-authorization")
-	ErrAccessDenied      = errors.New("kbconnectors: document access denied by external ACL")
-	ErrLocalOnlyBlocked  = errors.New("kbconnectors: external cloud connector forbidden in local_only space")
+	ErrInvalidInput     = errors.New("kbconnectors: invalid input")
+	ErrNotFound         = errors.New("kbconnectors: not found")
+	ErrConflict         = errors.New("kbconnectors: binding already exists")
+	ErrDatabaseRequired = errors.New("kbconnectors: database pool is required")
+	ErrVaultRequired    = errors.New("kbconnectors: vault is required for secret encryption")
+	ErrConnectorOffline = errors.New("kbconnectors: connector sidecar is not connected")
+	ErrNotConnectorPeer = errors.New("kbconnectors: peer does not provide cap.kb.connector/v1")
+	ErrEgressBlocked    = errors.New("kbconnectors: outbound host blocked by egressDomains allowlist")
+	ErrSSRFBlocked      = errors.New("kbconnectors: outbound request blocked by SSRF policy")
+	ErrReauthRequired   = errors.New("kbconnectors: connector credentials require re-authorization")
+	ErrAccessDenied     = errors.New("kbconnectors: document access denied by external ACL")
+	ErrLocalOnlyBlocked = errors.New("kbconnectors: external cloud connector forbidden in local_only space")
 )
 
 // Binding represents a configured external KB connector mounted on a Space.
@@ -274,6 +274,9 @@ func (s *Service) CreateBinding(ctx context.Context, in CreateBindingInput) (Bin
 	rootRef := strings.TrimSpace(in.RootRef)
 	if orgID == "" || spaceID == "" || pluginSlug == "" || name == "" || rootRef == "" {
 		return Binding{}, fmt.Errorf("%w: org_id, space_id, plugin_slug, name, and root_ref are required", ErrInvalidInput)
+	}
+	if err := s.ensureSpaceAllowsExternalConnector(ctx, orgID, spaceID); err != nil {
+		return Binding{}, err
 	}
 
 	syncMode := normalizeSyncMode(in.SyncMode)
@@ -621,6 +624,9 @@ func (s *Service) ProbeBinding(ctx context.Context, bindingID string) (*extsdk.C
 	if err != nil {
 		return nil, err
 	}
+	if err := s.ensureSpaceAllowsExternalConnector(ctx, b.OrgID, b.SpaceID); err != nil {
+		return nil, err
+	}
 	if _, err := s.requireConnectedConnector(b.PluginSlug); err != nil {
 		return nil, err
 	}
@@ -679,6 +685,9 @@ func (s *Service) SyncBinding(ctx context.Context, bindingID, trigger string) (S
 	}
 	b, err := s.GetBinding(ctx, bindingID)
 	if err != nil {
+		return SyncRun{}, err
+	}
+	if err := s.ensureSpaceAllowsExternalConnector(ctx, b.OrgID, b.SpaceID); err != nil {
 		return SyncRun{}, err
 	}
 	reg, err := s.requireConnectedConnector(b.PluginSlug)
@@ -1121,7 +1130,11 @@ func (s *Service) SearchMirroredDocuments(
 	if s == nil || s.pool == nil {
 		return &extsdk.SearchResponse{Hits: []extsdk.SearchHit{}}, nil
 	}
-	callerPrincipals, err := BuildCallerPrincipals(ctx, s.pool, principal.OrgID, principal.UserID)
+	orgID := strings.TrimSpace(principal.OrgID)
+	if orgID == "" {
+		return &extsdk.SearchResponse{Hits: []extsdk.SearchHit{}}, nil
+	}
+	callerPrincipals, err := BuildCallerPrincipals(ctx, s.pool, orgID, principal.UserID)
 	if err != nil {
 		return &extsdk.SearchResponse{Hits: []extsdk.SearchHit{}}, nil
 	}
@@ -1142,12 +1155,13 @@ func (s *Service) SearchMirroredDocuments(
 		JOIN kb_connector_bindings b ON b.id = d.binding_id
 		JOIN spaces sp ON sp.id = d.space_id
 		WHERE d.deleted_at IS NULL
+		  AND d.org_id = $5::uuid
 		  AND d.allowed_principals && $1::text[]
 		  AND ($2::text[] IS NULL OR cardinality($2::text[]) = 0 OR sp.slug = ANY($2::text[]))
 		  AND ($3 = '%%' OR d.title ILIKE $3 OR d.rel_path ILIKE $3 OR d.external_id ILIKE $3)
 		ORDER BY d.synced_at DESC
 		LIMIT $4
-	`, callerPrincipals, q.SpaceSlugs, pattern, limit)
+	`, callerPrincipals, q.SpaceSlugs, pattern, limit, orgID)
 	if err != nil {
 		return nil, err
 	}
@@ -1195,7 +1209,11 @@ func (s *Service) ResolveMirroredDocument(
 	if s == nil || s.pool == nil {
 		return nil, ErrDatabaseRequired
 	}
-	callerPrincipals, err := BuildCallerPrincipals(ctx, s.pool, principal.OrgID, principal.UserID)
+	orgID := strings.TrimSpace(principal.OrgID)
+	if orgID == "" {
+		return nil, ErrAccessDenied
+	}
+	callerPrincipals, err := BuildCallerPrincipals(ctx, s.pool, orgID, principal.UserID)
 	if err != nil || len(callerPrincipals) == 0 {
 		return nil, ErrAccessDenied
 	}
@@ -1208,12 +1226,13 @@ func (s *Service) ResolveMirroredDocument(
 		JOIN kb_connector_bindings b ON b.id = d.binding_id
 		JOIN spaces sp ON sp.id = d.space_id
 		WHERE d.deleted_at IS NULL
+		  AND d.org_id = $5::uuid
 		  AND sp.slug = $1
 		  AND b.plugin_slug = $2
 		  AND d.external_id = $3
 		  AND d.allowed_principals && $4::text[]
 		LIMIT 1
-	`, uri.Space, pluginSlug, uri.ResourceID, callerPrincipals).Scan(
+	`, uri.Space, pluginSlug, uri.ResourceID, callerPrincipals, orgID).Scan(
 		&title, &relPath, &extURL, &blobKey, &mimeType, &syncedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1240,9 +1259,13 @@ func (s *Service) ResolveMirroredDocument(
 }
 
 // ListDocuments returns mirrored documents for bindingID visible to callerPrincipals.
+// Fail-closed: an empty callerPrincipals slice always yields an empty list.
 func (s *Service) ListDocuments(ctx context.Context, bindingID string, callerPrincipals []string, limit int) ([]MirroredDocument, error) {
 	if s == nil || s.pool == nil {
 		return nil, ErrDatabaseRequired
+	}
+	if len(callerPrincipals) == 0 {
+		return []MirroredDocument{}, nil
 	}
 	if limit <= 0 || limit > 200 {
 		limit = 50
@@ -1253,7 +1276,7 @@ func (s *Service) ListDocuments(ctx context.Context, bindingID string, callerPri
 		FROM kb_connector_documents
 		WHERE binding_id = $1::uuid
 		  AND deleted_at IS NULL
-		  AND ($2::text[] IS NULL OR cardinality($2::text[]) = 0 OR allowed_principals && $2::text[])
+		  AND allowed_principals && $2::text[]
 		ORDER BY synced_at DESC
 		LIMIT $3
 	`, bindingID, callerPrincipals, limit)
@@ -1381,12 +1404,51 @@ func (s *Service) invokeHealthProbe(ctx context.Context, slug, spaceSlug string,
 	return &out, nil
 }
 
+func (s *Service) ensureSpaceAllowsExternalConnector(ctx context.Context, orgID, spaceID string) error {
+	var modelPolicy string
+	err := s.pool.QueryRow(ctx, `
+		SELECT COALESCE(model_policy, 'cloud_allowed')
+		FROM spaces
+		WHERE id = $1::uuid AND org_id = $2::uuid
+	`, spaceID, orgID).Scan(&modelPolicy)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if strings.EqualFold(strings.TrimSpace(modelPolicy), "local_only") {
+		return ErrLocalOnlyBlocked
+	}
+	return nil
+}
+
 func (s *Service) publishResourceEvent(ctx context.Context, eventType, orgID, spaceID, subjectURI string, payload any) {
+	eventID := uuid.NewString()
+	now := time.Now().UTC()
+	source := "fdbase/modules/" + ModuleSlug
+	if s.eventBus != nil {
+		raw, _ := json.Marshal(payload)
+		if pubErr := s.eventBus.Publish(ctx, drivers.Event{
+			SpecVersion: drivers.CloudEventsSpecVersion,
+			ID:          eventID,
+			Type:        eventType,
+			Source:      source,
+			OrgID:       orgID,
+			SpaceID:     spaceID,
+			SubjectURI:  subjectURI,
+			Time:        now,
+			Data:        raw,
+		}); pubErr != nil {
+			slog.Warn("kbconnectors publish eventbus failed", "type", eventType, "subject", subjectURI, "error", pubErr)
+		}
+		return
+	}
 	if s.container != nil {
 		evt, err := extsdk.NewDomainEvent(
-			uuid.NewString(),
+			eventID,
 			eventType,
-			"fdbase/modules/"+ModuleSlug,
+			source,
 			orgID,
 			spaceID,
 			subjectURI,
@@ -1396,20 +1458,6 @@ func (s *Service) publishResourceEvent(ctx context.Context, eventType, orgID, sp
 			if pubErr := s.container.RootScope().PublishEvent(ctx, evt); pubErr != nil {
 				slog.Warn("kbconnectors publish cordis event failed", "type", eventType, "subject", subjectURI, "error", pubErr)
 			}
-		}
-	}
-	if s.eventBus != nil {
-		raw, _ := json.Marshal(payload)
-		if pubErr := s.eventBus.Publish(ctx, drivers.Event{
-			SpecVersion: drivers.CloudEventsSpecVersion,
-			Type:        eventType,
-			Source:      "fdbase/modules/" + ModuleSlug,
-			OrgID:       orgID,
-			SpaceID:     spaceID,
-			Time:        time.Now().UTC(),
-			Data:        raw,
-		}); pubErr != nil {
-			slog.Warn("kbconnectors publish eventbus failed", "type", eventType, "subject", subjectURI, "error", pubErr)
 		}
 	}
 }
