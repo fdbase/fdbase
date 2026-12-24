@@ -362,6 +362,146 @@ class WireClientTests(unittest.TestCase):
         t_cli.join(timeout=3.0)
         srv.close()
 
+    def test_reverse_ws_fragmented_frames_with_interleaved_ping(self) -> None:
+        def send_raw_ws(conn: socket.socket, fin: bool, opcode: int, payload: bytes) -> None:
+            b0 = (0x80 if fin else 0x00) | (opcode & 0x0F)
+            if len(payload) < 126:
+                hdr = bytes([b0, len(payload)])
+            else:
+                hdr = bytes([b0, 126]) + struct.pack(">H", len(payload))
+            conn.sendall(hdr + payload)
+
+        def recv_ws_any(conn: socket.socket) -> tuple[int, bytes]:
+            def exact(n: int) -> bytes:
+                buf = b""
+                while len(buf) < n:
+                    chunk = conn.recv(n - len(buf))
+                    if not chunk:
+                        raise EOFError()
+                    buf += chunk
+                return buf
+
+            b0, b1 = exact(2)
+            opcode = b0 & 0x0F
+            masked = (b1 & 0x80) != 0
+            length = b1 & 0x7F
+            if length == 126:
+                (length,) = struct.unpack(">H", exact(2))
+            elif length == 127:
+                (length,) = struct.unpack(">Q", exact(8))
+            mask = exact(4) if masked else b""
+            payload = exact(length)
+            if masked:
+                payload = bytes(b ^ mask[i & 3] for i, b in enumerate(payload))
+            return opcode, payload
+
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(("127.0.0.1", 0))
+        port = srv.getsockname()[1]
+        srv.listen(2)
+
+        pong_seen = False
+        frag_reply: dict = {}
+        reply_ev = threading.Event()
+        stop_srv = threading.Event()
+
+        def ws_server() -> None:
+            nonlocal pong_seen
+            conn, _ = srv.accept()
+            try:
+                raw_req = b""
+                while b"\r\n\r\n" not in raw_req:
+                    raw_req += conn.recv(4096)
+                key = ""
+                for line in raw_req.decode("utf-8", errors="replace").split("\r\n")[1:]:
+                    if line.lower().startswith("sec-websocket-key:"):
+                        key = line.split(":", 1)[1].strip()
+                accept = base64.b64encode(hashlib.sha1((key + _WS_GUID).encode("ascii")).digest()).decode("ascii")
+                conn.sendall(
+                    (
+                        "HTTP/1.1 101 Switching Protocols\r\n"
+                        "Upgrade: websocket\r\n"
+                        "Connection: Upgrade\r\n"
+                        f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+                    ).encode("ascii")
+                )
+                op, data = recv_ws_any(conn)
+                self.assertEqual(op, 0x1)
+                reg = json.loads(data.decode("utf-8"))
+                _ws_server_send_text(
+                    conn,
+                    json.dumps(
+                        {
+                            "jsonrpc": JSONRPC_VERSION,
+                            "id": reg["id"],
+                            "result": {"accepted": True, "plugin_slug": "py-frag", "protocol_version": "fdbase.wire/v2"},
+                        }
+                    ),
+                )
+                # Send fragmented tool.invoke across 3 fragments with an interleaved Ping frame.
+                big_msg = "P" * 500
+                raw_call = json.dumps(
+                    {
+                        "jsonrpc": JSONRPC_VERSION,
+                        "id": 91,
+                        "method": METHOD_TOOL_INVOKE,
+                        "params": {"tool_name": "py_frag", "arguments": {"msg": big_msg}},
+                    },
+                    separators=(",", ":"),
+                ).encode("utf-8")
+                send_raw_ws(conn, False, 0x1, raw_call[:100])
+                send_raw_ws(conn, True, 0x9, b"hb")
+                send_raw_ws(conn, False, 0x0, raw_call[100:300])
+                send_raw_ws(conn, True, 0x0, raw_call[300:])
+
+                while not stop_srv.is_set():
+                    op, payload = recv_ws_any(conn)
+                    if op == 0xA:
+                        pong_seen = True
+                    elif op == 0x1:
+                        frame = json.loads(payload.decode("utf-8"))
+                        if frame.get("id") == 91:
+                            frag_reply.update(frame)
+                            reply_ev.set()
+                            break
+                    elif op == 0x8:
+                        break
+            except (EOFError, OSError):
+                pass
+            finally:
+                conn.close()
+
+        t_srv = threading.Thread(target=ws_server, daemon=True)
+        t_srv.start()
+
+        client = WireClient(
+            WireClientConfig(
+                slug="py-frag",
+                transport="reverse_ws",
+                endpoint=f"ws://127.0.0.1:{port}/ws",
+                heartbeat_interval=0,
+            )
+        )
+        client.handle_tool(
+            {"name": "py_frag", "risk_level": "L0"},
+            lambda inv, _c: {"content": f"len:{len((inv.get('arguments') or {}).get('msg', ''))}"},
+        )
+        stop_ev = threading.Event()
+        t_cli = threading.Thread(target=client.run, args=(stop_ev,), daemon=True)
+        t_cli.start()
+
+        self.assertTrue(reply_ev.wait(timeout=3.0), "timed out waiting for fragmented WS reply")
+        self.assertNotIn("error", frag_reply)
+        self.assertEqual(frag_reply["result"]["content"], "len:500")
+        self.assertTrue(pong_seen, "expected Pong reply to interleaved Ping")
+
+        stop_ev.set()
+        stop_srv.set()
+        client.close()
+        t_cli.join(timeout=3.0)
+        srv.close()
+
 
 if __name__ == "__main__":
     unittest.main()

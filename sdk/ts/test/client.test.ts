@@ -317,3 +317,182 @@ test("WireClient Reverse WS with X-FDBase-Plugin-Token and automatic reconnect",
   await runPromise;
   srv.close();
 });
+
+function encodeServerRawWSFrame(fin: boolean, opcode: number, payload: Buffer): Buffer {
+  const b0 = (fin ? 0x80 : 0x00) | (opcode & 0x0f);
+  if (payload.length < 126) {
+    return Buffer.concat([Buffer.from([b0, payload.length]), payload]);
+  }
+  const hdr = Buffer.allocUnsafe(4);
+  hdr[0] = b0;
+  hdr[1] = 126;
+  hdr.writeUInt16BE(payload.length, 2);
+  return Buffer.concat([hdr, payload]);
+}
+
+test("WireClient Reverse WS reassembles fragmented RFC 6455 frames with interleaved ping and cleans up on handshake failure", async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (err: unknown) => unhandled.push(err);
+  process.on("unhandledRejection", onUnhandled);
+
+  let rejectMode = true;
+  let serverClosedSocket = false;
+  let fragReply: Frame | null = null;
+  let pongSeen = false;
+
+  const srv = http.createServer();
+  srv.on("upgrade", (req, socket) => {
+    const key = String(req.headers["sec-websocket-key"] ?? "");
+    const accept = createHash("sha1")
+      .update(key + WS_GUID)
+      .digest("base64");
+    socket.write(
+      [
+        "HTTP/1.1 101 Switching Protocols",
+        "Upgrade: websocket",
+        "Connection: Upgrade",
+        `Sec-WebSocket-Accept: ${accept}`,
+        "",
+        "",
+      ].join("\r\n"),
+    );
+
+    socket.on("end", () => {
+      serverClosedSocket = true;
+      socket.destroy();
+    });
+    socket.on("close", () => {
+      serverClosedSocket = true;
+    });
+
+    let buf = Buffer.alloc(0);
+    socket.on("data", (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      // Also check for opcode 0xA Pong frame from client.
+      while (buf.length >= 2) {
+        const op = buf[0]! & 0x0f;
+        const masked = (buf[1]! & 0x80) !== 0;
+        let len = buf[1]! & 0x7f;
+        let pos = 2;
+        if (len === 126) {
+          if (buf.length < 4) break;
+          len = buf.readUInt16BE(2);
+          pos = 4;
+        } else if (len === 127) {
+          if (buf.length < 10) break;
+          len = Number(buf.readBigUInt64BE(2));
+          pos = 10;
+        }
+        const mLen = masked ? 4 : 0;
+        if (buf.length < pos + mLen + len) break;
+        const payload = Buffer.allocUnsafe(len);
+        if (masked) {
+          const mask = buf.subarray(pos, pos + 4);
+          const raw = buf.subarray(pos + 4, pos + 4 + len);
+          for (let i = 0; i < len; i++) payload[i] = raw[i]! ^ mask[i & 3]!;
+        } else {
+          buf.subarray(pos, pos + len).copy(payload);
+        }
+        buf = buf.subarray(pos + mLen + len);
+        if (op === 0xa) {
+          pongSeen = true;
+          continue;
+        }
+        if (op !== 0x1) continue;
+        const f = JSON.parse(payload.toString("utf8")) as Frame;
+        if (f.method === Methods.PluginRegister) {
+          if (rejectMode) {
+            socket.write(
+              encodeServerWSFrame(
+                JSON.stringify({
+                  jsonrpc: JSONRPC_VERSION,
+                  id: f.id,
+                  error: { code: ErrorCodes.InvalidParams, message: "register denied" },
+                }),
+              ),
+            );
+          } else {
+            socket.write(
+              encodeServerWSFrame(
+                JSON.stringify({
+                  jsonrpc: JSONRPC_VERSION,
+                  id: f.id,
+                  result: { accepted: true, plugin_slug: "ts-frag", protocol_version: "fdbase.wire/v2" },
+                }),
+              ),
+            );
+            // Send a large JSON-RPC tool.invoke split across 3 RFC 6455 fragments with an interleaved Ping!
+            const bigMsg = "F".repeat(500);
+            const fullJson = Buffer.from(
+              JSON.stringify({
+                jsonrpc: JSONRPC_VERSION,
+                id: 77,
+                method: Methods.ToolInvoke,
+                params: { tool_name: "frag_echo", arguments: { msg: bigMsg } },
+              }),
+              "utf8",
+            );
+            const p1 = fullJson.subarray(0, 120);
+            const p2 = fullJson.subarray(120, 320);
+            const p3 = fullJson.subarray(320);
+            socket.write(encodeServerRawWSFrame(false, 0x1, p1));
+            socket.write(encodeServerRawWSFrame(true, 0x9, Buffer.from("hb")));
+            socket.write(encodeServerRawWSFrame(false, 0x0, p2));
+            socket.write(encodeServerRawWSFrame(true, 0x0, p3));
+          }
+        } else if (!f.method && f.id === 77) {
+          fragReply = f;
+        }
+      }
+    });
+  });
+
+  await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  const addr = srv.address() as net.AddressInfo;
+
+  try {
+    // 1. Handshake rejection must tear down & close socket cleanly (no leak, no unhandledRejection).
+    const rejClient = new WireClient({
+      slug: "ts-frag",
+      transport: "reverse_ws",
+      endpoint: `ws://127.0.0.1:${addr.port}/ws`,
+      heartbeatIntervalMs: 0,
+    });
+    await assert.rejects(() => rejClient.run(), /register denied/);
+    for (let i = 0; i < 50 && !serverClosedSocket; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    assert.equal(serverClosedSocket, true, "expected client to close socket after handshake rejection");
+
+    // 2. Fragmented WS message + interleaved ping reassembles cleanly; close during in-flight handler causes no unhandledRejection.
+    rejectMode = false;
+    const ac = new AbortController();
+    const client = new WireClient({
+      slug: "ts-frag",
+      transport: "reverse_ws",
+      endpoint: `ws://127.0.0.1:${addr.port}/ws`,
+      heartbeatIntervalMs: 0,
+    });
+    client.handleTool({ name: "frag_echo", risk_level: "L0" }, (inv) => {
+      const msg = String((inv.arguments as { msg?: string })?.msg ?? "");
+      return { content: `len:${msg.length}` };
+    });
+
+    const runP = client.run(ac.signal);
+    for (let i = 0; i < 100 && !fragReply; i++) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.ok(fragReply, "expected response to fragmented WS tool.invoke");
+    assert.equal((fragReply as Frame).error, undefined);
+    assert.equal(((fragReply as Frame).result as { content: string }).content, "len:500");
+    assert.equal(pongSeen, true, "expected client Pong reply to interleaved Ping");
+
+    ac.abort();
+    await runP;
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(unhandled.length, 0, `unexpected unhandled rejections: ${String(unhandled)}`);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+    srv.close();
+  }
+});

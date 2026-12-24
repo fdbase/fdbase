@@ -327,6 +327,8 @@ export class ReverseWebSocketTransport implements WireTransport {
   private readonly socket: net.Socket;
   private readonly maxBytes: number;
   private buf: Buffer = Buffer.alloc(0);
+  private fragChunks: Buffer[] | null = null;
+  private fragBytes = 0;
   private frameListeners: Array<(payload: Buffer) => void> = [];
   private closeListeners: Array<(err?: Error) => void> = [];
   private closed = false;
@@ -451,10 +453,8 @@ export class ReverseWebSocketTransport implements WireTransport {
 
   close(): void {
     if (!this.closed) {
-      try {
-        void this.writeRawWSFrame(0x8, Buffer.alloc(0));
-      } catch {
-        // ignore write errors during close
+      if (!this.socket.destroyed && this.socket.writable) {
+        void this.writeRawWSFrame(0x8, Buffer.alloc(0)).catch(() => {});
       }
       this.socket.destroy();
       this.emitClose();
@@ -499,6 +499,7 @@ export class ReverseWebSocketTransport implements WireTransport {
     while (this.buf.length >= 2) {
       const b0 = this.buf[0]!;
       const b1 = this.buf[1]!;
+      const fin = (b0 & 0x80) !== 0;
       const opcode = b0 & 0x0f;
       const masked = (b1 & 0x80) !== 0;
       let len = b1 & 0x7f;
@@ -540,6 +541,7 @@ export class ReverseWebSocketTransport implements WireTransport {
       }
       this.buf = this.buf.subarray(offset + maskBytes + len);
 
+      // Control frames (Close/Ping/Pong) may be interleaved mid-fragmentation per RFC 6455 §5.4.
       if (opcode === 0x8) {
         this.close();
         return;
@@ -548,9 +550,49 @@ export class ReverseWebSocketTransport implements WireTransport {
         void this.writeRawWSFrame(0xa, payload).catch(() => {});
         continue;
       }
+      if (opcode === 0xa) {
+        continue;
+      }
+
       if (opcode === 0x1 || opcode === 0x2) {
-        for (const fn of this.frameListeners) {
-          fn(payload);
+        if (this.fragChunks !== null) {
+          this.emitClose(new Error("wireclient/ws: unexpected new data frame before continuation finished"));
+          this.socket.destroy();
+          return;
+        }
+        if (fin) {
+          for (const fn of this.frameListeners) {
+            fn(payload);
+          }
+        } else {
+          this.fragChunks = [payload];
+          this.fragBytes = payload.length;
+        }
+        continue;
+      }
+
+      if (opcode === 0x0) {
+        if (this.fragChunks === null) {
+          this.emitClose(new Error("wireclient/ws: unexpected continuation frame without initial data frame"));
+          this.socket.destroy();
+          return;
+        }
+        if (this.fragBytes + payload.length > this.maxBytes) {
+          this.fragChunks = null;
+          this.fragBytes = 0;
+          this.emitClose(new Error(`wireclient/ws: fragmented message exceeds maxBytes (${this.maxBytes})`));
+          this.socket.destroy();
+          return;
+        }
+        this.fragChunks.push(payload);
+        this.fragBytes += payload.length;
+        if (fin) {
+          const full = Buffer.concat(this.fragChunks, this.fragBytes);
+          this.fragChunks = null;
+          this.fragBytes = 0;
+          for (const fn of this.frameListeners) {
+            fn(full);
+          }
         }
       }
     }
@@ -873,32 +915,35 @@ export class WireClient {
       closeResolve(err);
     });
 
-    if (signal?.aborted || this.stopped) {
+    try {
+      if (signal?.aborted || this.stopped) {
+        return;
+      }
+
+      const regRes = (await this.call(
+        Methods.PluginRegister,
+        this.buildRegisterParams(tr.kind),
+        this.cfg.handshakeTimeoutMs ?? 5_000,
+      )) as RegisterResult;
+
+      this.cfg.onReady?.(regRes);
+
+      const hbMs = this.cfg.heartbeatIntervalMs ?? 15_000;
+      if (hbMs > 0) {
+        this.hbTimer = setInterval(() => {
+          void this.sendHeartbeat().catch(() => {
+            this.teardownSession();
+          });
+        }, hbMs);
+        this.hbTimer.unref?.();
+      }
+
+      const closeErr = await closedPromise;
+      if (closeErr && !this.stopped && !signal?.aborted) {
+        throw closeErr;
+      }
+    } finally {
       this.teardownSession();
-      return;
-    }
-
-    const regRes = (await this.call(
-      Methods.PluginRegister,
-      this.buildRegisterParams(tr.kind),
-      this.cfg.handshakeTimeoutMs ?? 5_000,
-    )) as RegisterResult;
-
-    this.cfg.onReady?.(regRes);
-
-    const hbMs = this.cfg.heartbeatIntervalMs ?? 15_000;
-    if (hbMs > 0) {
-      this.hbTimer = setInterval(() => {
-        void this.sendHeartbeat().catch(() => {
-          this.teardownSession();
-        });
-      }, hbMs);
-      this.hbTimer.unref?.();
-    }
-
-    const closeErr = await closedPromise;
-    if (closeErr && !this.stopped && !signal?.aborted) {
-      throw closeErr;
     }
   }
 
@@ -1030,27 +1075,36 @@ export class WireClient {
       this.inFlight.set(reqId, ctrl);
     }
 
-    void this.dispatch(frame.method, frame.params, ctrl.signal)
-      .then((result) => {
+    void (async () => {
+      let responseFrame: Frame | null = null;
+      try {
+        const result = await this.dispatch(frame.method!, frame.params, ctrl.signal);
         if (reqId) {
-          return this.sendJSON({ jsonrpc: JSONRPC_VERSION, id: reqId, result });
+          responseFrame = { jsonrpc: JSONRPC_VERSION, id: reqId, result };
         }
-      })
-      .catch((err: unknown) => {
-        if (!reqId) return;
-        let rpcErr: RPCErrorObject;
-        if (err instanceof WireRPCError) {
-          rpcErr = err.toJSON();
-        } else if (ctrl.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
-          rpcErr = { code: ErrorCodes.Canceled, message: err instanceof Error ? err.message : "canceled" };
-        } else {
-          rpcErr = { code: ErrorCodes.InternalError, message: err instanceof Error ? err.message : String(err) };
+      } catch (err: unknown) {
+        if (reqId) {
+          let rpcErr: RPCErrorObject;
+          if (err instanceof WireRPCError) {
+            rpcErr = err.toJSON();
+          } else if (ctrl.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
+            rpcErr = { code: ErrorCodes.Canceled, message: err instanceof Error ? err.message : "canceled" };
+          } else {
+            rpcErr = { code: ErrorCodes.InternalError, message: err instanceof Error ? err.message : String(err) };
+          }
+          responseFrame = { jsonrpc: JSONRPC_VERSION, id: reqId, error: rpcErr };
         }
-        return this.sendJSON({ jsonrpc: JSONRPC_VERSION, id: reqId, error: rpcErr });
-      })
-      .finally(() => {
+      } finally {
         if (reqId) this.inFlight.delete(reqId);
-      });
+      }
+      if (responseFrame) {
+        try {
+          await this.sendJSON(responseFrame);
+        } catch {
+          // Ignore write failures when the transport closed while the handler was running.
+        }
+      }
+    })();
   }
 
   private async sendJSON(frame: Frame): Promise<void> {

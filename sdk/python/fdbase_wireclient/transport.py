@@ -222,8 +222,11 @@ class ReverseWebSocketTransport(Transport):
             self._sock.sendall(bytes(header) + masked)
 
     def read_frame(self) -> bytes:
+        fragments: list[bytes] | None = None
+        frag_bytes = 0
         while True:
             b0, b1 = self._read_bytes(2)
+            fin = (b0 & 0x80) != 0
             opcode = b0 & 0x0F
             masked = (b1 & 0x80) != 0
             length = b1 & 0x7F
@@ -239,13 +242,33 @@ class ReverseWebSocketTransport(Transport):
             if masked:
                 payload = bytes(b ^ mask_key[i & 3] for i, b in enumerate(payload))
 
+            # Control frames (Close/Ping/Pong) may be interleaved mid-fragmentation per RFC 6455 §5.4.
             if opcode == 0x8:  # Close
                 raise EOFError("wireclient/ws: peer closed connection")
             if opcode == 0x9:  # Ping -> Pong
                 self._write_ws_frame(0xA, payload)
                 continue
+            if opcode == 0xA:  # Pong
+                continue
+
             if opcode in (0x1, 0x2):  # Text / Binary
-                return payload
+                if fragments is not None:
+                    raise ValueError("wireclient/ws: unexpected new data frame before continuation finished")
+                if fin:
+                    return payload
+                fragments = [payload]
+                frag_bytes = len(payload)
+                continue
+
+            if opcode == 0x0:  # Continuation
+                if fragments is None:
+                    raise ValueError("wireclient/ws: unexpected continuation frame without initial data frame")
+                if frag_bytes + len(payload) > self._max_bytes:
+                    raise ValueError(f"wireclient/ws: fragmented message exceeds max_bytes ({self._max_bytes})")
+                fragments.append(payload)
+                frag_bytes += len(payload)
+                if fin:
+                    return b"".join(fragments)
 
     def write_frame(self, payload: bytes) -> None:
         if len(payload) > self._max_bytes:
