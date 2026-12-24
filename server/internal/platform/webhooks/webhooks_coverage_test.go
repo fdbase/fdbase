@@ -15,8 +15,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
-	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
+	"github.com/fdbase/fdbase/server/internal/platform/drivers"
+	"github.com/fdbase/fdbase/server/internal/platform/netsec"
 )
 
 func TestWebhooksUnitEdgeCasesAndErrorMapping(t *testing.T) {

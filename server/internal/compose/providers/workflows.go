@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
-	"github.com/realchendahuang/fdbase/server/internal/storage"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/internal/modules/workflows"
+	"github.com/fdbase/fdbase/server/internal/storage"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // WorkflowsSearchProvider adapts modules/workflows.Service into a Cordis SearchProvider.

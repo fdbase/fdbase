@@ -25,7 +25,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/updater"
+	"github.com/fdbase/fdbase/server/internal/platform/updater"
 )
 
 const (

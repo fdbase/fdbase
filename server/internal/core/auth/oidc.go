@@ -26,8 +26,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	fdcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
-	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
+	fdcrypto "github.com/fdbase/fdbase/server/internal/platform/crypto"
+	"github.com/fdbase/fdbase/server/internal/platform/netsec"
 )
 
 const (

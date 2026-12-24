@@ -15,10 +15,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/internal/core/auth"
-	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
-	moddevstudio "github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
-	modworkflows "github.com/realchendahuang/fdbase/server/internal/modules/workflows"
+	"github.com/fdbase/fdbase/server/internal/core/auth"
+	"github.com/fdbase/fdbase/server/internal/modules/tables"
+	moddevstudio "github.com/fdbase/fdbase/server/internal/modules/devstudio"
+	modworkflows "github.com/fdbase/fdbase/server/internal/modules/workflows"
 )
 
 func TestSQPKGAndSandbox_UnitHelpers(t *testing.T) {

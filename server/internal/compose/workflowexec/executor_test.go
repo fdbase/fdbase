@@ -10,14 +10,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
-	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
-	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
-	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
-	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
-	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
-	platformmem "github.com/realchendahuang/fdbase/server/internal/platform/memory"
-	"github.com/realchendahuang/fdbase/server/internal/testkernel"
+	"github.com/fdbase/fdbase/server/internal/modules/agentrooms"
+	"github.com/fdbase/fdbase/server/internal/modules/conversations"
+	"github.com/fdbase/fdbase/server/internal/modules/kb"
+	"github.com/fdbase/fdbase/server/internal/modules/tables"
+	"github.com/fdbase/fdbase/server/internal/modules/workflows"
+	"github.com/fdbase/fdbase/server/internal/platform/drivers"
+	platformmem "github.com/fdbase/fdbase/server/internal/platform/memory"
+	"github.com/fdbase/fdbase/server/internal/testkernel"
 )
 
 func TestValidateWebhookURL_SSRFProtection(t *testing.T) {

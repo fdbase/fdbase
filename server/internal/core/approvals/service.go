@@ -18,10 +18,10 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
-	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
-	platformjobs "github.com/realchendahuang/fdbase/server/internal/platform/jobs"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
+	"github.com/fdbase/fdbase/server/internal/platform/drivers"
+	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // Service manages unified 0-memory HITL approval requests, atomic PG decision locking,

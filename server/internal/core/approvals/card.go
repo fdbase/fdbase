@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 const (

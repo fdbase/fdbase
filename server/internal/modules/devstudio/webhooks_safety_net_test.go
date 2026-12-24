@@ -14,8 +14,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/compute"
-	"github.com/realchendahuang/fdbase/server/internal/platform/webhooks"
+	"github.com/fdbase/fdbase/server/internal/platform/compute"
+	"github.com/fdbase/fdbase/server/internal/platform/webhooks"
 )
 
 func TestWebhooks_UnitHelpersAndErrorMapping(t *testing.T) {

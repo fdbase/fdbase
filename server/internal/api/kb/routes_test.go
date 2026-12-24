@@ -13,13 +13,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/xuri/excelize/v2"
 
-	apikb "github.com/realchendahuang/fdbase/server/internal/api/kb"
-	apirefinery "github.com/realchendahuang/fdbase/server/internal/api/refinery"
-	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
-	modkb "github.com/realchendahuang/fdbase/server/internal/modules/kb"
-	modrefinery "github.com/realchendahuang/fdbase/server/internal/modules/refinery"
-	platformjobs "github.com/realchendahuang/fdbase/server/internal/platform/jobs"
-	"github.com/realchendahuang/fdbase/server/internal/testkernel"
+	apikb "github.com/fdbase/fdbase/server/internal/api/kb"
+	apirefinery "github.com/fdbase/fdbase/server/internal/api/refinery"
+	"github.com/fdbase/fdbase/server/internal/core/gateway"
+	modkb "github.com/fdbase/fdbase/server/internal/modules/kb"
+	modrefinery "github.com/fdbase/fdbase/server/internal/modules/refinery"
+	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
+	"github.com/fdbase/fdbase/server/internal/testkernel"
 )
 
 type stubEmbedClient struct{}

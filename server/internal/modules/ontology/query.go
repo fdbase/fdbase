@@ -13,7 +13,7 @@ import (
 	"github.com/expr-lang/expr/parser"
 	"github.com/expr-lang/expr/vm"
 
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // QueryObjects executes a unified semantic query across native_table, vfs_asset, or external_projection

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
+	"github.com/fdbase/fdbase/server/internal/platform/netsec"
 )
 
 const (
@@ -22,7 +22,7 @@ const (
 	// DefaultCNMirrorManifestURL is the China Mainland mirror static manifest URL.
 	DefaultCNMirrorManifestURL = "https://cn-releases.fdbase.com/releases/manifest.json"
 	// DefaultGitHubFallbackManifestURL is the GitHub Releases fixed-tag fallback URL (bypasses api.github.com 60 req/h limit).
-	DefaultGitHubFallbackManifestURL = "https://github.com/realchendahuang/fdbase/releases/download/release-manifest/manifest.json"
+	DefaultGitHubFallbackManifestURL = "https://github.com/fdbase/fdbase/releases/download/release-manifest/manifest.json"
 
 	// DefaultFetchTimeout bounds each upstream mirror attempt.
 	DefaultFetchTimeout = 5 * time.Second

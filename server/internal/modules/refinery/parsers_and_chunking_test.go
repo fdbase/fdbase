@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
-	"github.com/realchendahuang/fdbase/server/internal/platform/db"
+	"github.com/fdbase/fdbase/server/internal/modules/kb"
+	"github.com/fdbase/fdbase/server/internal/platform/db"
 )
 
 func buildMinimalDOCXBytes(t *testing.T, xmlBody string) []byte {

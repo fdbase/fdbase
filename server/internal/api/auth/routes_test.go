@@ -23,14 +23,14 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
 
-	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
-	coreauth "github.com/realchendahuang/fdbase/server/internal/core/auth"
-	"github.com/realchendahuang/fdbase/server/internal/core/brand"
-	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
-	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
-	platformcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
-	"github.com/realchendahuang/fdbase/server/internal/platform/db"
-	"github.com/realchendahuang/fdbase/server/internal/storage"
+	"github.com/fdbase/fdbase/server/internal/api/httpx"
+	coreauth "github.com/fdbase/fdbase/server/internal/core/auth"
+	"github.com/fdbase/fdbase/server/internal/core/brand"
+	"github.com/fdbase/fdbase/server/internal/core/gateway"
+	coreops "github.com/fdbase/fdbase/server/internal/core/ops"
+	platformcrypto "github.com/fdbase/fdbase/server/internal/platform/crypto"
+	"github.com/fdbase/fdbase/server/internal/platform/db"
+	"github.com/fdbase/fdbase/server/internal/storage"
 )
 
 func mountAuthRouter(h *Handler, principal *coreauth.Principal) chi.Router {

@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // SyncConnectorBatch invokes `connector.sync_batch` on the connected sidecar plugin for slug.

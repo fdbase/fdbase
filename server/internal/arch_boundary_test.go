@@ -12,7 +12,7 @@ import (
 	"testing"
 )
 
-const modulePrefix = "github.com/realchendahuang/fdbase/server/"
+const modulePrefix = "github.com/fdbase/fdbase/server/"
 
 // TestArchitectureBoundaryScan enforces FDBase microkernel unidirectional dependency rules
 // defined in EXTENSION_ARCHITECTURE.md §6 + Wave 2 Rule 8 using Go AST (go/parser) scanning.

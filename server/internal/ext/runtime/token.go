@@ -1,7 +1,7 @@
 package runtime
 
 import (
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // Token is a compile-time type-safe capability identifier (Go 1.26 generics, zero reflection).

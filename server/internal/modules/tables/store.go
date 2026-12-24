@@ -20,11 +20,11 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/db"
-	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/internal/platform/db"
+	"github.com/fdbase/fdbase/server/internal/platform/drivers"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // StoreOption configures optional Store collaborators.

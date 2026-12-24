@@ -7,7 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
+	coreops "github.com/fdbase/fdbase/server/internal/core/ops"
 )
 
 // SupportBundleSectionFilename is the sanitized channels diagnostic ZIP entry name.

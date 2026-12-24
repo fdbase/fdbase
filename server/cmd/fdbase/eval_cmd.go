@@ -14,7 +14,7 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	"github.com/realchendahuang/fdbase/server/internal/evalkit"
+	"github.com/fdbase/fdbase/server/internal/evalkit"
 )
 
 func cmdEval(_ context.Context, env cliEnv, opts cliOptions, args []string) int {

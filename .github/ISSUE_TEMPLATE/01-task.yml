@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        > **开卡原则**：一卡一事、验收标准必须可由机器命令验证。尚未定案的发散想法请先在 [GitHub Discussions](https://github.com/realchendahuang/fdbase/discussions) 讨论或提 **RFC 架构提案**；大任务请使用 GitHub 原生 **Sub-issues** 拆分以便多路 AI 并行认领。
+        > **开卡原则**：一卡一事、验收标准必须可由机器命令验证。尚未定案的发散想法请先在 [GitHub Discussions](https://github.com/fdbase/fdbase/discussions) 讨论或提 **RFC 架构提案**；大任务请使用 GitHub 原生 **Sub-issues** 拆分以便多路 AI 并行认领。
   - type: dropdown
     id: layer
     attributes:

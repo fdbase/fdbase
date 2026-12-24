@@ -15,10 +15,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
-	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
-	"github.com/realchendahuang/fdbase/server/internal/platform/memory"
-	"github.com/realchendahuang/fdbase/server/internal/testkernel"
+	coreops "github.com/fdbase/fdbase/server/internal/core/ops"
+	"github.com/fdbase/fdbase/server/internal/platform/drivers"
+	"github.com/fdbase/fdbase/server/internal/platform/memory"
+	"github.com/fdbase/fdbase/server/internal/testkernel"
 )
 
 type stubNodeBridge struct {

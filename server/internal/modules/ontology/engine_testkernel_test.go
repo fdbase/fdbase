@@ -11,14 +11,14 @@ import (
 
 	"github.com/google/uuid"
 
-	apiontology "github.com/realchendahuang/fdbase/server/internal/api/ontology"
-	"github.com/realchendahuang/fdbase/server/internal/compose/ontologywire"
-	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
-	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
-	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
-	"github.com/realchendahuang/fdbase/server/internal/modules/ontology"
-	"github.com/realchendahuang/fdbase/server/internal/testkernel"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	apiontology "github.com/fdbase/fdbase/server/internal/api/ontology"
+	"github.com/fdbase/fdbase/server/internal/compose/ontologywire"
+	"github.com/fdbase/fdbase/server/internal/core/approvals"
+	coreops "github.com/fdbase/fdbase/server/internal/core/ops"
+	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
+	"github.com/fdbase/fdbase/server/internal/modules/ontology"
+	"github.com/fdbase/fdbase/server/internal/testkernel"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // --- Thread-safe test backing adapters (zero cross-module dependency) ---

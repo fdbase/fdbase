@@ -1,11 +1,11 @@
 blank_issues_enabled: false
 contact_links:
   - name: "GitHub Discussions（架构脑暴 · 多 AI 方案辩论 · FDE 精装答疑）"
-    url: https://github.com/realchendahuang/fdbase/discussions
+    url: https://github.com/fdbase/fdbase/discussions
     about: "尚未定案的架构想法、跨方案对比或 FDE 外部行业精装接入疑问，请先在 Discussions 交流；定案后再立 RFC 或 Task 进施工泳道。"
   - name: "顶层系统架构总纲（docs/ARCHITECTURE.md）"
-    url: https://github.com/realchendahuang/fdbase/blob/main/docs/ARCHITECTURE.md
+    url: https://github.com/fdbase/fdbase/blob/main/docs/ARCHITECTURE.md
     about: "查阅三层自由度定界（锁死稳固 / 锁死协议 / 自由积木）、全系统组件归位表与自底向上 TDD 封版宪法。"
   - name: "架构决策总账（docs/DECISIONS.md）"
-    url: https://github.com/realchendahuang/fdbase/blob/main/docs/DECISIONS.md
+    url: https://github.com/fdbase/fdbase/blob/main/docs/DECISIONS.md
     about: "提交新提案前，请先扫读已拍板的 Append-Only 决策总账与 docs/adr/，避免重复讨论已定案边界。"

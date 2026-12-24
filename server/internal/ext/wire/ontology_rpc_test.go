@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk/wireclient"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/pkg/extsdk/wireclient"
 )
 
 func TestWireV2OntologyAndConnectorMethodsSupported(t *testing.T) {

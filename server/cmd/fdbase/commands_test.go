@@ -138,7 +138,7 @@ func TestAllM8CommandsMockHTTP(t *testing.T) {
 			_, _ = w.Write([]byte(`{"manifest":{"project_id":"prj_1","pack_hash":"sha256_deadbeef123456","memory_version":4,"budget_tokens":4096,"used_tokens":1280,"l1_tokens":220},"l1_invariants":["never leak PII"],"sections":[{"key":"brief","title":"Project Brief","tokens":320,"allocated_tokens":600,"items":[{"id":"i1"}]}],"total_tokens":1280}`))
 
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/spaces/eng/git/repositories":
-			_, _ = w.Write([]byte(`{"items":[{"id":"repo_1","slug":"fdbase","provider":"github","status":"ready","last_synced_commit":"abcdef1234567890","remote_url":"https://github.com/realchendahuang/fdbase.git"}]}`))
+			_, _ = w.Write([]byte(`{"items":[{"id":"repo_1","slug":"fdbase","provider":"github","status":"ready","last_synced_commit":"abcdef1234567890","remote_url":"https://github.com/fdbase/fdbase.git"}]}`))
 
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/git/repositories/repo_1/sync":
 			_, _ = w.Write([]byte(`{"id":"gsync_1","repo_id":"repo_1","status":"succeeded","ref":"main","after_sha":"1234567890abcdef","files_indexed":42,"chunks_written":190}`))

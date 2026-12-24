@@ -14,8 +14,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/internal/config"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/internal/config"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 type mockHostOptions struct {
@@ -1076,13 +1076,13 @@ func TestZeroInternalImports(t *testing.T) {
 			if err != nil {
 				t.Fatalf("unquote import in %s: %v", e.Name(), err)
 			}
-			if p == "github.com/realchendahuang/fdbase/server/internal/config" {
+			if p == "github.com/fdbase/fdbase/server/internal/config" {
 				continue
 			}
 			if strings.Contains(p, "/internal/") || strings.HasSuffix(p, "/internal") {
 				t.Errorf("%s imports forbidden internal package %q", e.Name(), p)
 			}
-			if strings.Contains(p, ".") && p != "github.com/realchendahuang/fdbase/server/pkg/extsdk" {
+			if strings.Contains(p, ".") && p != "github.com/fdbase/fdbase/server/pkg/extsdk" {
 				t.Errorf("%s imports unexpected external dependency %q (only stdlib, pkg/extsdk, and internal/config allowed)", e.Name(), p)
 			}
 		}

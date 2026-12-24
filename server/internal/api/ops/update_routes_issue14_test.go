@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
+	coreops "github.com/fdbase/fdbase/server/internal/core/ops"
 )
 
 func TestOpsUpdateRoutes_RejectsRawPathsAndUnauthorizedSkipBackup(t *testing.T) {

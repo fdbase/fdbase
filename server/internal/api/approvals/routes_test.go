@@ -18,11 +18,11 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
 
-	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
-	coreapprovals "github.com/realchendahuang/fdbase/server/internal/core/approvals"
-	"github.com/realchendahuang/fdbase/server/internal/core/auth"
-	"github.com/realchendahuang/fdbase/server/internal/platform/db"
-	"github.com/realchendahuang/fdbase/server/internal/storage"
+	"github.com/fdbase/fdbase/server/internal/api/httpx"
+	coreapprovals "github.com/fdbase/fdbase/server/internal/core/approvals"
+	"github.com/fdbase/fdbase/server/internal/core/auth"
+	"github.com/fdbase/fdbase/server/internal/platform/db"
+	"github.com/fdbase/fdbase/server/internal/storage"
 )
 
 func mountApprovalsRouter(h *Handler, principal *auth.Principal) chi.Router {

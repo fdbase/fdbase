@@ -14,8 +14,8 @@ import (
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
 
-	extwire "github.com/realchendahuang/fdbase/server/internal/ext/wire"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	extwire "github.com/fdbase/fdbase/server/internal/ext/wire"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // Unified JSON-RPC 2.0 over Reverse WebSocket channel plugin protocol constants.

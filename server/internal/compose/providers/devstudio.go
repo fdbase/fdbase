@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
-	"github.com/realchendahuang/fdbase/server/internal/storage"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
+	"github.com/fdbase/fdbase/server/internal/storage"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // DevStudioSearchProvider adapts modules/devstudio.Service (apps, skills, mcp_servers)

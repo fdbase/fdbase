@@ -7,10 +7,10 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
-	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
-	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
+	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
+	"github.com/fdbase/fdbase/server/internal/platform/drivers"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // Typed Cordis capability tokens provided by mod-conversations.

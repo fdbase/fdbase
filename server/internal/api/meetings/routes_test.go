@@ -19,13 +19,13 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
-	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
-	"github.com/realchendahuang/fdbase/server/internal/core/auth"
-	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
-	modmeetings "github.com/realchendahuang/fdbase/server/internal/modules/meetings"
-	modprojects "github.com/realchendahuang/fdbase/server/internal/modules/projects"
-	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
-	"github.com/realchendahuang/fdbase/server/internal/testkernel"
+	"github.com/fdbase/fdbase/server/internal/api/httpx"
+	"github.com/fdbase/fdbase/server/internal/core/auth"
+	"github.com/fdbase/fdbase/server/internal/modules/kb"
+	modmeetings "github.com/fdbase/fdbase/server/internal/modules/meetings"
+	modprojects "github.com/fdbase/fdbase/server/internal/modules/projects"
+	"github.com/fdbase/fdbase/server/internal/modules/tables"
+	"github.com/fdbase/fdbase/server/internal/testkernel"
 )
 
 type stubASRClient struct {

@@ -17,13 +17,13 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
 
-	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
-	"github.com/realchendahuang/fdbase/server/internal/core/auth"
-	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
-	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
-	moddevstudio "github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
-	modworkflows "github.com/realchendahuang/fdbase/server/internal/modules/workflows"
-	"github.com/realchendahuang/fdbase/server/internal/testkernel"
+	"github.com/fdbase/fdbase/server/internal/api/httpx"
+	"github.com/fdbase/fdbase/server/internal/core/auth"
+	"github.com/fdbase/fdbase/server/internal/modules/kb"
+	"github.com/fdbase/fdbase/server/internal/modules/tables"
+	moddevstudio "github.com/fdbase/fdbase/server/internal/modules/devstudio"
+	modworkflows "github.com/fdbase/fdbase/server/internal/modules/workflows"
+	"github.com/fdbase/fdbase/server/internal/testkernel"
 )
 
 type devStudioTestEnv struct {

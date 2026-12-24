@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // MockERPDriver is a deterministic built-in pure-Go connector driver for offline E2E tests,

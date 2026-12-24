@@ -19,8 +19,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/internal/ext/fitout"
-	"github.com/realchendahuang/fdbase/server/internal/ext/overlay"
+	"github.com/fdbase/fdbase/server/internal/ext/fitout"
+	"github.com/fdbase/fdbase/server/internal/ext/overlay"
 )
 
 const maxFitoutArchiveUploadBytes int64 = 11 << 20 // 11 MiB raw archive -> ~14.7 MiB base64 JSON body (safely within 16 MiB server cap)

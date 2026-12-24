@@ -16,7 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/realchendahuang/fdbase/server/internal/storage"
+	"github.com/fdbase/fdbase/server/internal/storage"
 )
 
 // openIsolatedAuthPG provisions a dedicated temporary PostgreSQL database with all core auth,

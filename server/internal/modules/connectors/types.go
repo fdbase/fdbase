@@ -5,8 +5,8 @@ import (
 	"errors"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/internal/core/approvals"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // Standard queue & job names for PG17 background job integration.

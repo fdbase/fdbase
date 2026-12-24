@@ -15,17 +15,17 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
-	apikb "github.com/realchendahuang/fdbase/server/internal/api/kb"
-	apirefinery "github.com/realchendahuang/fdbase/server/internal/api/refinery"
-	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
-	extcontracts "github.com/realchendahuang/fdbase/server/internal/ext/contracts"
-	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
-	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
-	"github.com/realchendahuang/fdbase/server/internal/modules/refinery"
-	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
-	"github.com/realchendahuang/fdbase/server/internal/testkernel"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/internal/api/httpx"
+	apikb "github.com/fdbase/fdbase/server/internal/api/kb"
+	apirefinery "github.com/fdbase/fdbase/server/internal/api/refinery"
+	"github.com/fdbase/fdbase/server/internal/core/gateway"
+	extcontracts "github.com/fdbase/fdbase/server/internal/ext/contracts"
+	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
+	"github.com/fdbase/fdbase/server/internal/modules/kb"
+	"github.com/fdbase/fdbase/server/internal/modules/refinery"
+	"github.com/fdbase/fdbase/server/internal/platform/drivers"
+	"github.com/fdbase/fdbase/server/internal/testkernel"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 type stubEmbedderClient struct{}

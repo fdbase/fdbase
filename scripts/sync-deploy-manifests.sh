@@ -281,7 +281,7 @@ for tok in (
     "FDBASE_AGENT_UID=10002",
     "usermod -aG fdbase-agent fdbased",
     "/data/runtime/supervisor",
-    "github.com/realchendahuang/fdbase/server/internal/config.Version=",
+    "github.com/fdbase/fdbase/server/internal/config.Version=",
 ):
     if tok not in dockerfile:
         errors.append(f"Dockerfile missing required contract token: {tok!r}")

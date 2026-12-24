@@ -7,7 +7,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 )
 
 var _ contracts.ProjectConversationBridge = (*PGProjectConversationBridge)(nil)

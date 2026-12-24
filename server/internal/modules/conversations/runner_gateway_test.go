@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
+	"github.com/fdbase/fdbase/server/internal/core/gateway"
 )
 
 type fakeGatewayChatClient struct {

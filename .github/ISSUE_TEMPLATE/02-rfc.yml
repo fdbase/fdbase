@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        > **立宪纪律**：提交前请先查阅 [docs/ARCHITECTURE.md](https://github.com/realchendahuang/fdbase/blob/main/docs/ARCHITECTURE.md) 与 [docs/DECISIONS.md](https://github.com/realchendahuang/fdbase/blob/main/docs/DECISIONS.md)。若多 AI 讨论来回超过 **2 轮**未达成一致，立即停止争论，标记 `status:needs-human`（切入 `Needs Human` 泳道）交由 Maintainer 拍板。
+        > **立宪纪律**：提交前请先查阅 [docs/ARCHITECTURE.md](https://github.com/fdbase/fdbase/blob/main/docs/ARCHITECTURE.md) 与 [docs/DECISIONS.md](https://github.com/fdbase/fdbase/blob/main/docs/DECISIONS.md)。若多 AI 讨论来回超过 **2 轮**未达成一致，立即停止争论，标记 `status:needs-human`（切入 `Needs Human` 泳道）交由 Maintainer 拍板。
   - type: dropdown
     id: impact_tier
     attributes:

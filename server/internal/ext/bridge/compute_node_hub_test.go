@@ -13,7 +13,7 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
+	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 )
 
 func startTestComputeNodeServer(t *testing.T, hub *ComputeNodeWSHub, auth ComputeNodeAuthVerifier) *httptest.Server {

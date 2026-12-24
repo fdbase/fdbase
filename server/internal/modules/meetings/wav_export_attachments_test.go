@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // makeTestWAV constructs a valid RIFF/WAVE payload with optional extra chunks (e.g. odd-length JUNK)

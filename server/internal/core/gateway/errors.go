@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/llmproviders"
+	"github.com/fdbase/fdbase/server/internal/platform/llmproviders"
 )
 
 // 29 frozen machine error codes defined by docs/INTELLIGENCE_FABRIC.md §5.3.2.

@@ -6,12 +6,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
-	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
-	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
-	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
-	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
-	"github.com/realchendahuang/fdbase/server/internal/platform/compute"
+	"github.com/fdbase/fdbase/server/internal/core/approvals"
+	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
+	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
+	"github.com/fdbase/fdbase/server/internal/modules/meetings"
+	"github.com/fdbase/fdbase/server/internal/modules/workflows"
+	"github.com/fdbase/fdbase/server/internal/platform/compute"
 )
 
 // Deps configures all periodic sweeps managed by StartBackgroundSupervisor.

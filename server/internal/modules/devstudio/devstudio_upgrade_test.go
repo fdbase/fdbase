@@ -13,7 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
+	"github.com/fdbase/fdbase/server/internal/platform/netsec"
 )
 
 func TestPG17DevStudioSecuritySkillsMCPProbeHonestL3AndReap(t *testing.T) {

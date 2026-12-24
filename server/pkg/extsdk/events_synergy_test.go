@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 func TestSynergy16CloudEventsTypedPayloadsAndRoundTrip(t *testing.T) {

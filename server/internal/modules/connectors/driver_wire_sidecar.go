@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // WireSidecarDriver delegates `connector.sync_batch` and `connector.writeback` RPCs over

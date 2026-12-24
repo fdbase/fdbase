@@ -1,4 +1,4 @@
-module github.com/realchendahuang/fdbase/server
+module github.com/fdbase/fdbase/server
 
 go 1.26.0
 
@@ -9,10 +9,11 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.3
 	github.com/aws/smithy-go v1.32.0
 	github.com/coder/acp-go-sdk v0.20.0
-	github.com/coder/websocket v1.8.16
+	github.com/coder/websocket v1.8.17
 	github.com/danielgtaylor/huma/v2 v2.34.1
 	github.com/dslipak/pdf v0.0.2
 	github.com/expr-lang/expr v1.18.2
+	github.com/fdbase/fdbase/server/pkg/extsdk v0.8.0
 	github.com/go-chi/chi/v5 v5.2.3
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.7.6
@@ -52,3 +53,5 @@ require (
 	golang.org/x/text v0.45.0 // indirect
 	golang.org/x/time v0.15.0 // indirect
 )
+
+replace github.com/fdbase/fdbase/server/pkg/extsdk => ./pkg/extsdk

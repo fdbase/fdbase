@@ -19,9 +19,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
-	"github.com/realchendahuang/fdbase/server/internal/platform/ha"
-	"github.com/realchendahuang/fdbase/server/internal/platform/updater"
+	"github.com/fdbase/fdbase/server/internal/platform/drivers"
+	"github.com/fdbase/fdbase/server/internal/platform/ha"
+	"github.com/fdbase/fdbase/server/internal/platform/updater"
 )
 
 type stubVerifiedFetcher struct {

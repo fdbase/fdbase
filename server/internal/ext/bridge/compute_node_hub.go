@@ -16,7 +16,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
+	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 )
 
 // JSON-RPC 2.0 methods exchanged over `/api/v1/compute-nodes/{slug}/ws`.

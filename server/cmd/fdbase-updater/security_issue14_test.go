@@ -22,7 +22,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/updater"
+	"github.com/fdbase/fdbase/server/internal/platform/updater"
 )
 
 func makeReleaseTarGz(t *testing.T, marker string) ([]byte, string) {

@@ -5,9 +5,9 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
-	_ "github.com/realchendahuang/fdbase/server/internal/api/refinery"
-	modrefinery "github.com/realchendahuang/fdbase/server/internal/modules/refinery"
+	"github.com/fdbase/fdbase/server/internal/api/httpx"
+	_ "github.com/fdbase/fdbase/server/internal/api/refinery"
+	modrefinery "github.com/fdbase/fdbase/server/internal/modules/refinery"
 )
 
 func TestRefineryErrorMappingRegistration(t *testing.T) {

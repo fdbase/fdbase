@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/internal/ext/overlay"
-	"github.com/realchendahuang/fdbase/server/internal/testkernel"
+	"github.com/fdbase/fdbase/server/internal/ext/overlay"
+	"github.com/fdbase/fdbase/server/internal/testkernel"
 )
 
 func TestFitoutOverlayHTTPAPI_LifecycleAndRBAC(t *testing.T) {

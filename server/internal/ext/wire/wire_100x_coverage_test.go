@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	extregistry "github.com/realchendahuang/fdbase/server/internal/ext/registry"
-	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	extregistry "github.com/fdbase/fdbase/server/internal/ext/registry"
+	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 type nonFlusherWriter struct {

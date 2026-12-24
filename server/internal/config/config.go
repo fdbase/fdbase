@@ -11,10 +11,10 @@ import (
 
 // Build-time metadata injected via -ldflags:
 //
-//	-X github.com/realchendahuang/fdbase/server/internal/config.Version=<ver>
-//	-X github.com/realchendahuang/fdbase/server/internal/config.Commit=<sha>
-//	-X github.com/realchendahuang/fdbase/server/internal/config.BuildTime=<rfc3339>
-//	-X github.com/realchendahuang/fdbase/server/internal/config.ImageVariant=<native|slim|full>
+//	-X github.com/fdbase/fdbase/server/internal/config.Version=<ver>
+//	-X github.com/fdbase/fdbase/server/internal/config.Commit=<sha>
+//	-X github.com/fdbase/fdbase/server/internal/config.BuildTime=<rfc3339>
+//	-X github.com/fdbase/fdbase/server/internal/config.ImageVariant=<native|slim|full>
 var (
 	Version      = "0.3.0-dev"
 	Commit       = "unknown"

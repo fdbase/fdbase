@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/internal/ext/registry"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 type stubExt struct {

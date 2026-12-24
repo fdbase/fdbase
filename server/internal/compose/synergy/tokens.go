@@ -1,8 +1,8 @@
 package synergy
 
 import (
-	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
-	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
+	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 )
 
 // Typed Cordis capability tokens for Layer 2 synergy SPI bridges and the host-scoped Router.

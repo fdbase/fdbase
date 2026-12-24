@@ -15,12 +15,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/xuri/excelize/v2"
 
-	apitables "github.com/realchendahuang/fdbase/server/internal/api/tables"
-	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
-	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
-	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
-	coretables "github.com/realchendahuang/fdbase/server/internal/modules/tables"
-	"github.com/realchendahuang/fdbase/server/internal/testkernel"
+	apitables "github.com/fdbase/fdbase/server/internal/api/tables"
+	"github.com/fdbase/fdbase/server/internal/core/gateway"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
+	"github.com/fdbase/fdbase/server/internal/modules/kb"
+	coretables "github.com/fdbase/fdbase/server/internal/modules/tables"
+	"github.com/fdbase/fdbase/server/internal/testkernel"
 )
 
 func doRawRequest(

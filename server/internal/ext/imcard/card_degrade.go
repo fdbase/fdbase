@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // CardTier identifies one of the 3 FDBase Channel Plugin Protocol v1.0 card degradation tiers.

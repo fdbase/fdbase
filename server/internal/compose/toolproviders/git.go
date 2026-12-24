@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/realchendahuang/fdbase/server/internal/compose"
-	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
-	"github.com/realchendahuang/fdbase/server/internal/modules/gitkb"
+	"github.com/fdbase/fdbase/server/internal/compose"
+	"github.com/fdbase/fdbase/server/internal/modules/conversations"
+	"github.com/fdbase/fdbase/server/internal/modules/gitkb"
 )
 
 // GitProvider exposes native Git inspection tools (`git_list_repos`, `git_tree`, `git_read_file`,

@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 func TestValidator_SecretArrayTypes_PrimitiveSecretArrays_TypedSlices_AndStableSort(t *testing.T) {

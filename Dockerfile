@@ -36,15 +36,16 @@ ARG BUILD_TIME=""
 WORKDIR /app
 COPY VERSION /app/VERSION
 COPY server/go.mod server/go.sum* /app/server/
+COPY server/pkg/extsdk/go.mod server/pkg/extsdk/go.sum* /app/server/pkg/extsdk/
 RUN cd /app/server && go mod download
 COPY server/ /app/server/
 COPY plugins/ /app/plugins/
 RUN set -eu; \
     VER="${VERSION:-$(tr -d '[:space:]' < /app/VERSION)}"; \
     BUILD_TS="${BUILD_TIME:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"; \
-    BASE_LDFLAGS="-s -w -X github.com/realchendahuang/fdbase/server/internal/config.Version=${VER} -X github.com/realchendahuang/fdbase/server/internal/config.Commit=${COMMIT} -X github.com/realchendahuang/fdbase/server/internal/config.BuildTime=${BUILD_TS}"; \
-    SLIM_LDFLAGS="${BASE_LDFLAGS} -X github.com/realchendahuang/fdbase/server/internal/config.ImageVariant=slim"; \
-    FULL_LDFLAGS="${BASE_LDFLAGS} -X github.com/realchendahuang/fdbase/server/internal/config.ImageVariant=full"; \
+    BASE_LDFLAGS="-s -w -X github.com/fdbase/fdbase/server/internal/config.Version=${VER} -X github.com/fdbase/fdbase/server/internal/config.Commit=${COMMIT} -X github.com/fdbase/fdbase/server/internal/config.BuildTime=${BUILD_TS}"; \
+    SLIM_LDFLAGS="${BASE_LDFLAGS} -X github.com/fdbase/fdbase/server/internal/config.ImageVariant=slim"; \
+    FULL_LDFLAGS="${BASE_LDFLAGS} -X github.com/fdbase/fdbase/server/internal/config.ImageVariant=full"; \
     PLUGIN_LDFLAGS="-s -w -X main.Version=${VER}"; \
     TARGET_OS="${TARGETOS:-linux}"; \
     TARGET_ARCH="${TARGETARCH:-$(go env GOARCH)}"; \

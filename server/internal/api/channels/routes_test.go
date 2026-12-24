@@ -17,9 +17,9 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
 
-	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
-	corechannels "github.com/realchendahuang/fdbase/server/internal/modules/channels"
-	"github.com/realchendahuang/fdbase/server/internal/testkernel"
+	"github.com/fdbase/fdbase/server/internal/ext/bridge"
+	corechannels "github.com/fdbase/fdbase/server/internal/modules/channels"
+	"github.com/fdbase/fdbase/server/internal/testkernel"
 )
 
 func TestChannelsHandler_NilServiceDegradedPaths(t *testing.T) {

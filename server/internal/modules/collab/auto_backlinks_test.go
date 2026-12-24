@@ -7,9 +7,9 @@ import (
 
 	"github.com/google/uuid"
 
-	modcollab "github.com/realchendahuang/fdbase/server/internal/modules/collab"
-	modkb "github.com/realchendahuang/fdbase/server/internal/modules/kb"
-	"github.com/realchendahuang/fdbase/server/internal/testkernel"
+	modcollab "github.com/fdbase/fdbase/server/internal/modules/collab"
+	modkb "github.com/fdbase/fdbase/server/internal/modules/kb"
+	"github.com/fdbase/fdbase/server/internal/testkernel"
 )
 
 func TestAutoBacklinksEventDriven_NewTestKernel(t *testing.T) {

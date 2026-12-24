@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	fdcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
+	fdcrypto "github.com/fdbase/fdbase/server/internal/platform/crypto"
 )
 
 func makeRSAJWK(t *testing.T, pub *rsa.PublicKey, kid string) jwkKey {

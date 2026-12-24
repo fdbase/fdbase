@@ -9,8 +9,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/realchendahuang/fdbase/server/internal/ext/overlay"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/internal/ext/overlay"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // MergeOntologyWithOverlay applies an L5 Tenant Overlay patch onto a base `fdbase.ontology/v1` schema

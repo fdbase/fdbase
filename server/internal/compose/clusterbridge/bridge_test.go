@@ -11,11 +11,11 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
-	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
-	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
-	"github.com/realchendahuang/fdbase/server/internal/platform/compute"
-	platformha "github.com/realchendahuang/fdbase/server/internal/platform/ha"
+	"github.com/fdbase/fdbase/server/internal/core/gateway"
+	"github.com/fdbase/fdbase/server/internal/ext/bridge"
+	"github.com/fdbase/fdbase/server/internal/modules/conversations"
+	"github.com/fdbase/fdbase/server/internal/platform/compute"
+	platformha "github.com/fdbase/fdbase/server/internal/platform/ha"
 )
 
 func newTestControlBus(t *testing.T, selfID, secret string, staticPeers map[string]string) *platformha.ControlBus {

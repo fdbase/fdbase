@@ -11,7 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/ha"
+	"github.com/fdbase/fdbase/server/internal/platform/ha"
 )
 
 func TestSchemaCache_HitCloneTTLEvictionAndInvalidation(t *testing.T) {

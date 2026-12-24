@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 func TestHotPathOptimizations_RuntimeParity(t *testing.T) {

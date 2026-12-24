@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
+	"github.com/fdbase/fdbase/server/internal/modules/kb"
 )
 
 func TestEndpointSSRFGuard(t *testing.T) {

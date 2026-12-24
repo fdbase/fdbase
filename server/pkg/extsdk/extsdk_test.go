@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 func TestParseManifestCanonicalExample(t *testing.T) {

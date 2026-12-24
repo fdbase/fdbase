@@ -12,9 +12,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
-	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/internal/ext/registry"
+	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // BindOptions configures automatic Cordis Scope + ext/registry lifecycle integration

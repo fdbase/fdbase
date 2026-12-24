@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/realchendahuang/fdbase/server/internal/modules/collab"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/internal/modules/collab"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // CollabCommentsSearchProvider adapts modules/collab.Service comment search into a Cordis SearchProvider.

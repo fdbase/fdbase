@@ -7,11 +7,11 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
-	"github.com/realchendahuang/fdbase/server/internal/core/auth"
-	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
-	modkb "github.com/realchendahuang/fdbase/server/internal/modules/kb"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/internal/api/httpx"
+	"github.com/fdbase/fdbase/server/internal/core/auth"
+	coreops "github.com/fdbase/fdbase/server/internal/core/ops"
+	modkb "github.com/fdbase/fdbase/server/internal/modules/kb"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // --- Enterprise KB Governance, Taxonomy & Fine-Grained ACL Schemas ---

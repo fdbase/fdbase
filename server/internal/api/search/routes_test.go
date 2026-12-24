@@ -7,13 +7,13 @@ import (
 	"net/url"
 	"testing"
 
-	apisearch "github.com/realchendahuang/fdbase/server/internal/api/search"
-	"github.com/realchendahuang/fdbase/server/internal/compose"
-	"github.com/realchendahuang/fdbase/server/internal/compose/providers"
-	"github.com/realchendahuang/fdbase/server/internal/core/auth"
-	"github.com/realchendahuang/fdbase/server/internal/modules/collab"
-	"github.com/realchendahuang/fdbase/server/internal/testkernel"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	apisearch "github.com/fdbase/fdbase/server/internal/api/search"
+	"github.com/fdbase/fdbase/server/internal/compose"
+	"github.com/fdbase/fdbase/server/internal/compose/providers"
+	"github.com/fdbase/fdbase/server/internal/core/auth"
+	"github.com/fdbase/fdbase/server/internal/modules/collab"
+	"github.com/fdbase/fdbase/server/internal/testkernel"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 type stubSearchProv struct {

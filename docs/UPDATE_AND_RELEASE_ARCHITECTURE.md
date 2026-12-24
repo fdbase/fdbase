@@ -209,7 +209,7 @@ FDBase 的 [AGENTS.md](../AGENTS.md) 与 [arch_boundary_test.go](../server/inter
 1. **Tier 1 主源（全球边缘）**：`https://fdbase.com/releases/manifest.json`（及 `.sig`、`atom.xml`）。
    - **规避 SPA 200 HTML 坑**：在 Cloudflare 为 `fdbase.com/releases/*` 挂载**独立轻量 Worker + Cloudflare R2 Bucket**，与 `site/` 的 Vite SPA 彻底解耦（发版不触发官网重建，不存在的路径严格返回 `404 JSON` 而非 SPA `index.html`）；客户端仍强制校验 `Content-Type: application/json` + JSON Schema + Ed25519 签名双重保险。缓存头设为 `Cache-Control: public, max-age=300, stale-while-revalidate=86400`，配合 `If-None-Match`（ETag）实现 99% 轮询返回 `304 Not Modified`。
 2. **Tier 2 中国大陆镜像**：`https://cn-releases.fdbase.com/releases/manifest.json`（承载与主源字节级完全一致的清单、签名信封与 Tarball/桌面安装包，托管于国内合规对象存储 + 边缘 CDN）。**镜像只提供带宽，不提供信任——篡改 1 bit 即被本地 Ed25519 公钥拒绝。**
-3. **Tier 3 开源兜底源**：GitHub Releases 固定 Tag 下载直链（`https://github.com/realchendahuang/fdbase/releases/download/release-manifest/manifest.json`），绕开 `api.github.com` 速率限制。
+3. **Tier 3 开源兜底源**：GitHub Releases 固定 Tag 下载直链（`https://github.com/fdbase/fdbase/releases/download/release-manifest/manifest.json`），绕开 `api.github.com` 速率限制。
 4. **Tier 4 企业内网私源**：通过环境变量 `FDBASE_UPDATE_MANIFEST_URL` 指向内网 Nginx/MinIO 镜像站（由 `fdbase mirror sync` 自动同步）。
 
 #### 生产级 `release-manifest.json`（`schema_version: 1`）
@@ -225,7 +225,7 @@ FDBase 的 [AGENTS.md](../AGENTS.md) 与 [arch_boundary_test.go](../server/inter
   "mirrors": {
     "global": "https://fdbase.com/releases",
     "cn": "https://cn-releases.fdbase.com/releases",
-    "github": "https://github.com/realchendahuang/fdbase/releases/download"
+    "github": "https://github.com/fdbase/fdbase/releases/download"
   },
   "channels": {
     "stable": {
@@ -291,18 +291,18 @@ FDBase 的 [AGENTS.md](../AGENTS.md) 与 [arch_boundary_test.go](../server/inter
           "affected_range": "<0.5.0",
           "summary_zh": "修复插件 Webhook 签名比对时序侧信道风险。",
           "summary_en": "Fixes timing side-channel in plugin webhook verification.",
-          "url": "https://github.com/realchendahuang/fdbase/security/advisories/GHSA-xxxx-yyyy-zzzz"
+          "url": "https://github.com/fdbase/fdbase/security/advisories/GHSA-xxxx-yyyy-zzzz"
         }
       ],
       "release_notes": {
-        "url": "https://github.com/realchendahuang/fdbase/releases/tag/v0.5.0",
+        "url": "https://github.com/fdbase/fdbase/releases/tag/v0.5.0",
         "highlights_zh": ["新增系统与版本更新中心与离线 .fdbpkg 导入"],
         "highlights_en": ["Introduced System & Version Hub with air-gapped .fdbpkg import"]
       },
       "artifacts": {
         "docker": {
-          "full": { "ref": "ghcr.io/realchendahuang/fdbase:0.5.0", "digest": "sha256:9f86d081...", "platforms": ["linux/amd64", "linux/arm64"] },
-          "slim": { "ref": "ghcr.io/realchendahuang/fdbase:0.5.0-slim", "digest": "sha256:4b227777...", "platforms": ["linux/amd64", "linux/arm64"] }
+          "full": { "ref": "ghcr.io/fdbase/fdbase:0.5.0", "digest": "sha256:9f86d081...", "platforms": ["linux/amd64", "linux/arm64"] },
+          "slim": { "ref": "ghcr.io/fdbase/fdbase:0.5.0-slim", "digest": "sha256:4b227777...", "platforms": ["linux/amd64", "linux/arm64"] }
         },
         "helm": { "chart_ref": "oci://ghcr.io/realchendahuang/charts/fdbase", "version": "0.5.0", "digest": "sha256:e3b0c442..." },
         "linux_tarball": {
@@ -378,7 +378,7 @@ sequenceDiagram
     UP->>UP: Pre-flight 预检 (磁盘余量 / 备份 .env.prod / 校验 full 或 slim 变体)
     UP->>PG: 触发真实 pg_dump (强校验 mode==pg_dump 与 SHA256)
     PG-->>UP: 返回已验证快照 pre-upgrade-v0.5.0.tar.gz
-    UP->>DC: docker pull ghcr.io/realchendahuang/fdbase@sha256:...
+    UP->>DC: docker pull ghcr.io/fdbase/fdbase@sha256:...
     UP->>UP: 原子更新 .env.prod 版本与 Digest
     UP->>DC: docker compose up -d --no-deps fdbase (HA 模式逐台滚动)
     loop Watchdog 观察窗 (120s, 每 2s)
@@ -491,7 +491,7 @@ sequenceDiagram
 
 ### 4.6 维护者 1-Command 百倍发版流水线
 
-为 `realchendahuang/fdbase` 建立“本地 1 命令切版 + CI 全自动构筑/双轨签名/原子发布/冒烟验收 + 30 秒熔断”流水线：
+为 `fdbase/fdbase` 建立“本地 1 命令切版 + CI 全自动构筑/双轨签名/原子发布/冒烟验收 + 30 秒熔断”流水线：
 
 ```mermaid
 flowchart LR

@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/internal/core/auth"
-	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
+	"github.com/fdbase/fdbase/server/internal/core/auth"
+	"github.com/fdbase/fdbase/server/internal/platform/netsec"
 )
 
 func TestOIDC_Issue11_SSRFAndRedirectProtection(t *testing.T) {

@@ -7,8 +7,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
-	"github.com/realchendahuang/fdbase/server/internal/platform/db"
+	"github.com/fdbase/fdbase/server/internal/core/gateway"
+	"github.com/fdbase/fdbase/server/internal/platform/db"
 )
 
 const (

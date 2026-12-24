@@ -5,9 +5,9 @@ import (
 	"net/http"
 	"testing"
 
-	_ "github.com/realchendahuang/fdbase/server/internal/api/conversations"
-	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
-	modconv "github.com/realchendahuang/fdbase/server/internal/modules/conversations"
+	_ "github.com/fdbase/fdbase/server/internal/api/conversations"
+	"github.com/fdbase/fdbase/server/internal/api/httpx"
+	modconv "github.com/fdbase/fdbase/server/internal/modules/conversations"
 )
 
 func TestConversationsErrorMappingRegistration(t *testing.T) {

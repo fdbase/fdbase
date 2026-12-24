@@ -3,8 +3,8 @@ package kbconnectors
 import (
 	"testing"
 
-	extwire "github.com/realchendahuang/fdbase/server/internal/ext/wire"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	extwire "github.com/fdbase/fdbase/server/internal/ext/wire"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 func TestEffectiveEgressAllowlist_FailClosedOnEmptyManifest(t *testing.T) {

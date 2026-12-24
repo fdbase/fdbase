@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // Approval request kinds matching 0003_kernel_core.sql CHECK constraint.

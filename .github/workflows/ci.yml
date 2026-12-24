@@ -230,13 +230,15 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
+          cache-dependency-path: |
+            server/go.sum
+            server/pkg/extsdk/go.sum
 
       - name: Restore Go build cache
         uses: actions/cache@v4
         with:
           path: ~/.cache/go-build
-          key: go-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('server/go.sum') }}
+          key: go-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('server/go.sum', 'server/pkg/extsdk/go.sum') }}
           restore-keys: |
             go-build-${{ runner.os }}-${{ runner.arch }}-
 
@@ -254,6 +256,13 @@ jobs:
           SELECT pg_reload_conf();
           CREATE EXTENSION IF NOT EXISTS vector;
           SQL
+
+      - name: Go vet & race test suite (independent server/pkg/extsdk submodule)
+        working-directory: server/pkg/extsdk
+        run: |
+          set -euo pipefail
+          go vet ./...
+          go test -race -count=1 ./...
 
       - name: Go vet (control plane)
         working-directory: server
@@ -278,7 +287,7 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="$(tr -d '[:space:]' < ../VERSION)"
-          GO_LDFLAGS="-s -w -X github.com/realchendahuang/fdbase/server/internal/config.Version=${VERSION}"
+          GO_LDFLAGS="-s -w -X github.com/fdbase/fdbase/server/internal/config.Version=${VERSION}"
           HOST_ARCH="$(go env GOARCH)"
           mkdir -p bin/dist
 

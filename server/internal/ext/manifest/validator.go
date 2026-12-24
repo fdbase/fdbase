@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // SecretField describes a configuration schema property annotated with "x-secret": true.

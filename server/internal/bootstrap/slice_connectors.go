@@ -5,11 +5,11 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	apiconnectors "github.com/realchendahuang/fdbase/server/internal/api/connectors"
-	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
-	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
-	"github.com/realchendahuang/fdbase/server/internal/modules/connectors"
-	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
+	apiconnectors "github.com/fdbase/fdbase/server/internal/api/connectors"
+	"github.com/fdbase/fdbase/server/internal/api/httpx"
+	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
+	"github.com/fdbase/fdbase/server/internal/modules/connectors"
+	"github.com/fdbase/fdbase/server/internal/platform/netsec"
 )
 
 var CapConnectorsService = connectors.CapService

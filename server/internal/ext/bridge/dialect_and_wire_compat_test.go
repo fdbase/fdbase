@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	extwire "github.com/realchendahuang/fdbase/server/internal/ext/wire"
+	extwire "github.com/fdbase/fdbase/server/internal/ext/wire"
 )
 
 func TestReverseWSHub_WireV2CompatAndDynamicAdapterCaps(t *testing.T) {

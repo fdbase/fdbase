@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	apiext "github.com/realchendahuang/fdbase/server/internal/api/extensions"
+	apiext "github.com/fdbase/fdbase/server/internal/api/extensions"
 )
 
 func TestExtensionsValidateManifestAndCatalogEndpoints(t *testing.T) {

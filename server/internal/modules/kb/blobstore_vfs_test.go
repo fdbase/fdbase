@@ -8,7 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
+	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 )
 
 func TestVFSService_BlobStore_CrossNodeRead_VersionRollback_AndLegacyFallback_PG(t *testing.T) {

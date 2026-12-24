@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 func TestCompileOSPSQL_ParameterizedAndConstantFolding(t *testing.T) {

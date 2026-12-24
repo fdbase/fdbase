@@ -15,9 +15,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/realchendahuang/fdbase/server/internal/modules/ragpgvector"
-	"github.com/realchendahuang/fdbase/server/internal/platform/db"
-	"github.com/realchendahuang/fdbase/server/internal/storage"
+	"github.com/fdbase/fdbase/server/internal/modules/ragpgvector"
+	"github.com/fdbase/fdbase/server/internal/platform/db"
+	"github.com/fdbase/fdbase/server/internal/storage"
 )
 
 func TestBatchBlobReaderStreamingOversizedDrainAndCancel(t *testing.T) {

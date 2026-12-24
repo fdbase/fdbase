@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/internal/ext/fitout"
-	"github.com/realchendahuang/fdbase/server/internal/ext/overlay"
-	"github.com/realchendahuang/fdbase/server/internal/testkernel"
+	"github.com/fdbase/fdbase/server/internal/ext/fitout"
+	"github.com/fdbase/fdbase/server/internal/ext/overlay"
+	"github.com/fdbase/fdbase/server/internal/testkernel"
 )
 
 func buildSampleFitoutDir(t *testing.T, spec fitout.Spec, extraFiles map[string][]byte) string {

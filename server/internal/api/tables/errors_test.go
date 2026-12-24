@@ -5,9 +5,9 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
-	_ "github.com/realchendahuang/fdbase/server/internal/api/tables"
-	modtables "github.com/realchendahuang/fdbase/server/internal/modules/tables"
+	"github.com/fdbase/fdbase/server/internal/api/httpx"
+	_ "github.com/fdbase/fdbase/server/internal/api/tables"
+	modtables "github.com/fdbase/fdbase/server/internal/modules/tables"
 )
 
 func TestTablesErrorMappingRegistration(t *testing.T) {

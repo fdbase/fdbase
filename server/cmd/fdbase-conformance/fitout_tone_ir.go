@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 func checkFitoutToneIRFiles(bundleDir string, mV2 *extsdk.ManifestV2, mV1 *extsdk.Manifest) CheckResult {

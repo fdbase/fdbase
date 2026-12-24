@@ -3,10 +3,10 @@ package bootstrap
 import (
 	"log/slog"
 
-	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
-	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
-	extwire "github.com/realchendahuang/fdbase/server/internal/ext/wire"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/internal/ext/registry"
+	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
+	extwire "github.com/fdbase/fdbase/server/internal/ext/wire"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // NewCordisWireHub creates the unified ext/wire v2 Hub bound to Cordis Container & extRegistry.

@@ -14,14 +14,14 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	apiext "github.com/realchendahuang/fdbase/server/internal/api/extensions"
-	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
-	"github.com/realchendahuang/fdbase/server/internal/config"
-	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
-	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
-	extwire "github.com/realchendahuang/fdbase/server/internal/ext/wire"
-	"github.com/realchendahuang/fdbase/server/internal/server"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	apiext "github.com/fdbase/fdbase/server/internal/api/extensions"
+	"github.com/fdbase/fdbase/server/internal/api/httpx"
+	"github.com/fdbase/fdbase/server/internal/config"
+	"github.com/fdbase/fdbase/server/internal/ext/registry"
+	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
+	extwire "github.com/fdbase/fdbase/server/internal/ext/wire"
+	"github.com/fdbase/fdbase/server/internal/server"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 func TestShellBootstrap_UIManifest_WireV2_AndWSPathFixes(t *testing.T) {

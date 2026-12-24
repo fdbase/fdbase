@@ -11,11 +11,11 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/realchendahuang/fdbase/server/internal/core/auth"
-	modagentrooms "github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
-	coreconv "github.com/realchendahuang/fdbase/server/internal/modules/conversations"
-	"github.com/realchendahuang/fdbase/server/internal/platform/memory"
-	"github.com/realchendahuang/fdbase/server/internal/testkernel"
+	"github.com/fdbase/fdbase/server/internal/core/auth"
+	modagentrooms "github.com/fdbase/fdbase/server/internal/modules/agentrooms"
+	coreconv "github.com/fdbase/fdbase/server/internal/modules/conversations"
+	"github.com/fdbase/fdbase/server/internal/platform/memory"
+	"github.com/fdbase/fdbase/server/internal/testkernel"
 )
 
 func setupChannelsAPITest(t *testing.T) (*testkernel.TestKernel, *Handler, *coreconv.PGStore, *coreconv.Service, *modagentrooms.Service) {

@@ -616,9 +616,9 @@ func GenerateUpgradeCommands(deployMode, imageVariant, arch string, offlineMode 
 
 	switch strings.ToLower(strings.TrimSpace(deployMode)) {
 	case "docker":
-		imageRef := fmt.Sprintf("ghcr.io/realchendahuang/fdbase:%s", targetVersion)
+		imageRef := fmt.Sprintf("ghcr.io/fdbase/fdbase:%s", targetVersion)
 		if variant == "slim" {
-			imageRef = fmt.Sprintf("ghcr.io/realchendahuang/fdbase:%s-slim", targetVersion)
+			imageRef = fmt.Sprintf("ghcr.io/fdbase/fdbase:%s-slim", targetVersion)
 		}
 		if rel != nil && rel.Artifacts != nil && rel.Artifacts.Docker != nil {
 			if art, ok := rel.Artifacts.Docker[variant]; ok && strings.TrimSpace(art.Ref) != "" {

@@ -1,6 +1,6 @@
 package manifest
 
-import "github.com/realchendahuang/fdbase/server/pkg/extsdk"
+import "github.com/fdbase/fdbase/server/pkg/extsdk"
 
 // FindingSeverity rates the risk level of a static security finding in SKILL.md.
 type FindingSeverity = extsdk.SkillFindingSeverity

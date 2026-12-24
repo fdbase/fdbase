@@ -4,11 +4,11 @@ import (
 	"context"
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/internal/compose/providers"
-	"github.com/realchendahuang/fdbase/server/internal/modules/calendar"
-	"github.com/realchendahuang/fdbase/server/internal/storage"
-	"github.com/realchendahuang/fdbase/server/internal/testkernel"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/internal/compose/providers"
+	"github.com/fdbase/fdbase/server/internal/modules/calendar"
+	"github.com/fdbase/fdbase/server/internal/storage"
+	"github.com/fdbase/fdbase/server/internal/testkernel"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 func TestCalendarResolverAndSearchProvider_PG17(t *testing.T) {

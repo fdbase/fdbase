@@ -23,7 +23,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/updater"
+	"github.com/fdbase/fdbase/server/internal/platform/updater"
 )
 
 func TestParseCLIArgsAndAcquireUnixListener(t *testing.T) {

@@ -11,8 +11,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	platformcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
-	platformha "github.com/realchendahuang/fdbase/server/internal/platform/ha"
+	platformcrypto "github.com/fdbase/fdbase/server/internal/platform/crypto"
+	platformha "github.com/fdbase/fdbase/server/internal/platform/ha"
 )
 
 func TestRunTokenManager_RevokeUser_HABroadcastAndClockSkew(t *testing.T) {

@@ -16,7 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	platformha "github.com/realchendahuang/fdbase/server/internal/platform/ha"
+	platformha "github.com/fdbase/fdbase/server/internal/platform/ha"
 )
 
 type issue11MockBackend struct {

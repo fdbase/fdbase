@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/internal/core/auth"
-	modkb "github.com/realchendahuang/fdbase/server/internal/modules/kb"
+	"github.com/fdbase/fdbase/server/internal/core/auth"
+	modkb "github.com/fdbase/fdbase/server/internal/modules/kb"
 )
 
 func TestFilterSearchHitsForCaller_FailClosedWithoutRelPath(t *testing.T) {

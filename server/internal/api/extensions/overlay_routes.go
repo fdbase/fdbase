@@ -8,10 +8,10 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
-	coreauth "github.com/realchendahuang/fdbase/server/internal/core/auth"
-	"github.com/realchendahuang/fdbase/server/internal/ext/fitout"
-	"github.com/realchendahuang/fdbase/server/internal/ext/overlay"
+	"github.com/fdbase/fdbase/server/internal/api/httpx"
+	coreauth "github.com/fdbase/fdbase/server/internal/core/auth"
+	"github.com/fdbase/fdbase/server/internal/ext/fitout"
+	"github.com/fdbase/fdbase/server/internal/ext/overlay"
 )
 
 type ListFitoutBundlesOutput struct {

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // isValidJobNamespaceSegment matches ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$ with zero allocations.

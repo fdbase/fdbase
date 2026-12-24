@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
-	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
+	"github.com/fdbase/fdbase/server/internal/core/approvals"
+	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 )
 
 // TestAIWiringFileLOCBudget enforces strict per-file LOC ceilings across server/internal/compose/aiwiring/

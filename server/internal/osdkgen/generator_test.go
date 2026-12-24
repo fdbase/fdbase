@@ -7,8 +7,8 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/internal/osdkgen"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/internal/osdkgen"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 const testTradeOntologyYAML = `schemaVersion: fdbase.ontology/v1

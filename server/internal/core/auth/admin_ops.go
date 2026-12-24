@@ -10,9 +10,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/compute"
-	platformcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
-	platformha "github.com/realchendahuang/fdbase/server/internal/platform/ha"
+	"github.com/fdbase/fdbase/server/internal/platform/compute"
+	platformcrypto "github.com/fdbase/fdbase/server/internal/platform/crypto"
+	platformha "github.com/fdbase/fdbase/server/internal/platform/ha"
 )
 
 // AdminCLIResetPasswordParams configures a host-local break-glass password reset.

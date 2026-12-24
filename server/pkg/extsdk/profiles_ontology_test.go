@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 func TestDataFoundationProfiles_BaseFDEWorkspaceAndBackwardCompat(t *testing.T) {
