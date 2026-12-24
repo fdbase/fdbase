@@ -104,9 +104,9 @@ func ResolveEnabledBuiltinModules(cfg config.Config) (map[string]bool, error) {
 		collab.ModuleSlug:        {"ext-collab", collab.ModuleSlug},
 		cloudassets.ModuleSlug:   {"ext-cloudassets", cloudassets.ModuleSlug},
 		kbconnectors.ModuleSlug:  {"ext-kb-connectors", "kbconnectors", kbconnectors.ModuleSlug},
-		connectors.ModuleSlug:    {"ext-connectors", connectors.ModuleSlug},
+		connectors.ModuleSlug:    {"ext-connectors", "mod-connectors", connectors.ModuleSlug},
 		devstudio.ModuleSlug:     {"ext-devstudio", devstudio.ModuleSlug},
-		ontology.ModuleSlug:      {"ext-ontology", ontology.ModuleSlug},
+		ontology.ModuleSlug:      {"ext-ontology", "mod-ontology", ontology.ModuleSlug},
 	}
 	out := make(map[string]bool, len(aliases))
 	for modSlug, keys := range aliases {
@@ -117,7 +117,7 @@ func ResolveEnabledBuiltinModules(cfg config.Config) (map[string]bool, error) {
 			}
 		}
 	}
-	if patch.Profile != extsdk.ProfileMinimal {
+	if !extsdk.IsHeadlessDataProfile(patch.Profile) {
 		if !disabledSet["ext-channels"] && !disabledSet[channels.ModuleSlug] {
 			out[channels.ModuleSlug] = true
 		}
@@ -165,7 +165,7 @@ func ResolveRAGPluginEnabled(cfg config.Config, hasPGVector bool) (bool, error) 
 			return true, nil
 		}
 	}
-	if profile == extsdk.ProfileMinimal {
+	if profile == extsdk.ProfileMinimal || profile == extsdk.ProfileBase {
 		return false, nil
 	}
 	return hasPGVector, nil
@@ -202,7 +202,7 @@ func ResolveRefineryPluginEnabled(cfg config.Config, enabledModules map[string]b
 			return true, nil
 		}
 	}
-	if profile == extsdk.ProfileMinimal {
+	if profile == extsdk.ProfileMinimal || profile == extsdk.ProfileBase {
 		return false, nil
 	}
 	return enabledModules[kb.ModuleSlug], nil

@@ -10,6 +10,7 @@ import {
   ToneTabsContainer,
 } from "@/shell/tone-blocks-interactive";
 import {
+  EMPTY_RECORDS,
   TONE_STYLES,
   type ToneBlockDatasetResolver,
   type ToneBlockRuntime,
@@ -23,11 +24,22 @@ import {
   type ToneIRNode,
   type ValidatedToneIRDocument,
 } from "@/shell/tone-ir";
+import {
+  buildToneActionParams,
+  extractNodeActionUri,
+  extractNodeOntologyUri,
+  resolveBoundPropertyItems,
+  type ToneActionExecutionState,
+  type ToneIROntologyRuntime,
+  useToneIROntologyRuntime,
+} from "@/shell/tone-ir-ontology";
 
 export interface L1ToneBlockViewProps {
   doc: ValidatedToneIRDocument;
   title?: string;
   locale?: string;
+  spaceSlug?: string;
+  onNavigateUri?: (uri: string) => void;
   datasets?: Record<string, ReadonlyArray<Record<string, unknown>>>;
   resolveDataset?: ToneBlockDatasetResolver;
   onSubmitForm?: (
@@ -43,16 +55,63 @@ export interface L1ToneBlockViewProps {
   onAction?: (actionType: "export_doc" | "run_agent", node: ToneIRNode) => void | Promise<void>;
 }
 
+function renderActionStateFeedback(
+  state: ToneActionExecutionState | undefined,
+  ontologyRuntime: ToneIROntologyRuntime,
+): ReactNode {
+  if (!state || state.status === "idle") return null;
+  if (state.status === "running") {
+    return (
+      <div role="status" className={TONE_STYLES.metaText}>
+        {ontologyRuntime.isZh ? "执行中…" : "Running…"}
+      </div>
+    );
+  }
+  const borderClass =
+    state.status === "pending_approval"
+      ? "border-[var(--tone-warning-border)]"
+      : state.status === "error"
+        ? "border-[var(--tone-danger-border)]"
+        : "border-[var(--tone-border)]";
+  return (
+    <div
+      role={state.status === "error" ? "alert" : "status"}
+      data-tone-action-status={state.status}
+      className={`space-y-1.5 rounded-[var(--tone-radius-sm)] border ${borderClass} bg-[var(--tone-bg-subtle)] px-3 py-2 text-xs text-[var(--tone-ink)]`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span>{state.message}</span>
+        {state.status === "pending_approval" && ontologyRuntime.onNavigateUri ? (
+          <button
+            type="button"
+            onClick={() =>
+              ontologyRuntime.onNavigateUri?.(
+                state.approvalId
+                  ? `fdb://${ontologyRuntime.spaceSlug || "org"}/approvals/approval/${state.approvalId}`
+                  : "#/approvals",
+              )
+            }
+            className={TONE_STYLES.actionButton}
+          >
+            {ontologyRuntime.isZh ? "查看审批" : "Open Approval"}
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 function renderChildren(
   node: ToneIRNode,
   key: string,
   depth: number,
   budget: { count: number },
   runtime: ToneBlockRuntime,
+  ontologyRuntime: ToneIROntologyRuntime,
 ): ReactNode {
   if (!Array.isArray(node.children) || node.children.length === 0) return null;
   return node.children.map((ch, idx) =>
-    renderToneNode(ch, `${key}.${ch.id ?? idx}`, depth + 1, budget, runtime),
+    renderToneNode(ch, `${key}.${ch.id ?? idx}`, depth + 1, budget, runtime, ontologyRuntime),
   );
 }
 
@@ -62,6 +121,7 @@ function renderToneNode(
   depth: number,
   budget: { count: number },
   runtime: ToneBlockRuntime,
+  ontologyRuntime: ToneIROntologyRuntime,
 ): ReactNode {
   if (!node || typeof node !== "object" || depth > MAX_TONE_BLOCK_DEPTH) return null;
   budget.count += 1;
@@ -75,7 +135,9 @@ function renderToneNode(
       return (
         <section key={key} data-tone-block="AppPage" className={TONE_STYLES.appPage}>
           {node.title ? <h2 className={TONE_STYLES.appPageTitle}>{node.title}</h2> : null}
-          <div className="space-y-4">{renderChildren(node, key, depth, budget, runtime)}</div>
+          <div className="space-y-4">
+            {renderChildren(node, key, depth, budget, runtime, ontologyRuntime)}
+          </div>
         </section>
       );
 
@@ -88,7 +150,14 @@ function renderToneNode(
                   key={`${key}.split.${ch.id ?? idx}`}
                   className={idx === 0 ? "lg:col-span-7" : "lg:col-span-5"}
                 >
-                  {renderToneNode(ch, `${key}.${ch.id ?? idx}`, depth + 1, budget, runtime)}
+                  {renderToneNode(
+                    ch,
+                    `${key}.${ch.id ?? idx}`,
+                    depth + 1,
+                    budget,
+                    runtime,
+                    ontologyRuntime,
+                  )}
                 </div>
               ))
             : null}
@@ -104,15 +173,28 @@ function renderToneNode(
           heading={heading}
           depth={depth}
           renderChild={(child, childKey, nextDepth) =>
-            renderToneNode(child, childKey, nextDepth, budget, runtime)
+            renderToneNode(child, childKey, nextDepth, budget, runtime, ontologyRuntime)
           }
         />
       );
 
     case "PropertyDrawer": {
-      const propItems = asRecordList(node.items);
+      const ontUri = extractNodeOntologyUri(node);
+      const bound = ontUri ? ontologyRuntime.bindingsByUri[ontUri.uri] : undefined;
+      const staticItems = asRecordList(node.items);
+      const propItems =
+        staticItems.length > 0
+          ? staticItems
+          : bound?.status === "ready"
+            ? resolveBoundPropertyItems(bound.items[0], bound.maskedFields)
+            : EMPTY_RECORDS;
       return (
-        <aside key={key} data-tone-block="PropertyDrawer" className={TONE_STYLES.elevatedCard}>
+        <aside
+          key={key}
+          data-tone-block="PropertyDrawer"
+          data-ontology-uri={ontUri?.uri}
+          className={TONE_STYLES.elevatedCard}
+        >
           <div className={TONE_STYLES.heading}>{heading}</div>
           {propItems.length > 0 ? (
             <dl className="grid gap-1.5 text-xs sm:grid-cols-2">
@@ -126,7 +208,7 @@ function renderToneNode(
               ))}
             </dl>
           ) : null}
-          {renderChildren(node, key, depth, budget, runtime)}
+          {renderChildren(node, key, depth, budget, runtime, ontologyRuntime)}
         </aside>
       );
     }
@@ -140,8 +222,22 @@ function renderToneNode(
       return <ToneChartBlock key={key} node={node} heading={heading} runtime={runtime} />;
 
     case "DataGridBlock":
-    case "DataTableBlock":
-      return <ToneDataGridBlock key={key} node={node} nodeKey={key} runtime={runtime} />;
+    case "DataTableBlock": {
+      const ontUri = extractNodeOntologyUri(node);
+      const bound = ontUri ? ontologyRuntime.bindingsByUri[ontUri.uri] : undefined;
+      const gridEl = <ToneDataGridBlock key={key} node={node} nodeKey={key} runtime={runtime} />;
+      if (!ontUri) return gridEl;
+      return (
+        <div key={key} data-ontology-uri={ontUri.uri} className="space-y-1.5">
+          {bound?.status === "error" && bound.errorMessage ? (
+            <div role="alert" className="px-2 text-xs text-[var(--tone-danger-ink)]">
+              {bound.errorMessage}
+            </div>
+          ) : null}
+          {gridEl}
+        </div>
+      );
+    }
 
     case "KanbanBlock": {
       const groupBy = asText(node.binding?.group_by_field_key);
@@ -163,7 +259,7 @@ function renderToneNode(
               ))}
             </div>
           ) : null}
-          {renderChildren(node, key, depth, budget, runtime)}
+          {renderChildren(node, key, depth, budget, runtime, ontologyRuntime)}
         </section>
       );
     }
@@ -233,13 +329,15 @@ function renderToneNode(
               ))}
             </div>
           ) : null}
-          {renderChildren(node, key, depth, budget, runtime)}
+          {renderChildren(node, key, depth, budget, runtime, ontologyRuntime)}
         </section>
       );
     }
 
-    case "ApprovalActionCard":
-      return (
+    case "ApprovalActionCard": {
+      const actionUri = extractNodeActionUri(node);
+      const actionState = ontologyRuntime.actionStates[key];
+      const cardEl = (
         <ToneApprovalActionCard
           key={key}
           node={node}
@@ -248,6 +346,26 @@ function renderToneNode(
           runtime={runtime}
         />
       );
+      if (!actionUri) return cardEl;
+      return (
+        <div key={key} data-action-uri={actionUri.uri} className="space-y-2">
+          {cardEl}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={actionState?.status === "running"}
+              onClick={() =>
+                void ontologyRuntime.executeNodeAction(key, actionUri, buildToneActionParams(node))
+              }
+              className={TONE_STYLES.actionButton}
+            >
+              {ontologyRuntime.isZh ? "提交执行" : "Execute Action"}
+            </button>
+          </div>
+          {renderActionStateFeedback(actionState, ontologyRuntime)}
+        </div>
+      );
+    }
 
     case "ExportDocButton":
       return (
@@ -261,8 +379,10 @@ function renderToneNode(
         />
       );
 
-    case "RunAgentButton":
-      return (
+    case "RunAgentButton": {
+      const actionUri = extractNodeActionUri(node);
+      const actionState = ontologyRuntime.actionStates[key];
+      const btnEl = (
         <ToneActionButtonBlock
           key={key}
           node={node}
@@ -272,6 +392,14 @@ function renderToneNode(
           runtime={runtime}
         />
       );
+      if (!actionUri) return btnEl;
+      return (
+        <div key={key} data-action-uri={actionUri.uri} className="space-y-2">
+          {btnEl}
+          {renderActionStateFeedback(actionState, ontologyRuntime)}
+        </div>
+      );
+    }
 
     default: {
       const fallbackType = blockType || "UnknownBlock";
@@ -281,7 +409,7 @@ function renderToneNode(
             <span className={TONE_STYLES.heading}>{heading}</span>
             <span className={TONE_STYLES.metaText}>{fallbackType}</span>
           </div>
-          {renderChildren(node, key, depth, budget, runtime)}
+          {renderChildren(node, key, depth, budget, runtime, ontologyRuntime)}
         </section>
       );
     }
@@ -296,23 +424,44 @@ export function L1ToneBlockView({
   doc,
   title,
   locale = "en",
+  spaceSlug,
+  onNavigateUri,
   datasets,
   resolveDataset,
   onSubmitForm,
   onApprovalDecision,
   onAction,
 }: L1ToneBlockViewProps) {
+  const nodes = Array.isArray(doc?.nodes) ? doc.nodes : [];
+  const ontologyRuntime = useToneIROntologyRuntime(nodes, { spaceSlug, locale, onNavigateUri });
   if (!doc || !Array.isArray(doc.nodes)) return null;
   const pageTitle = doc.title || title || "";
   const budget = { count: 0 };
+  const combinedResolveDataset: ToneBlockDatasetResolver = (source) => {
+    const custom = resolveDataset?.(source);
+    if (Array.isArray(custom)) return custom;
+    const bound = ontologyRuntime.bindingsByUri[source];
+    if (bound?.status === "ready") {
+      return bound.items.map((item) => item.properties);
+    }
+    return undefined;
+  };
+  const combinedOnAction = onAction
+    ? onAction
+    : async (_actionType: "export_doc" | "run_agent", node: ToneIRNode) => {
+        const actionUri = extractNodeActionUri(node);
+        if (!actionUri) return;
+        const nodeKey = `root.${node.id ?? node.type}`;
+        await ontologyRuntime.executeNodeAction(nodeKey, actionUri, buildToneActionParams(node));
+      };
   const runtime: ToneBlockRuntime = {
     locale,
     isZh: locale.toLowerCase().startsWith("zh"),
     datasets,
-    resolveDataset,
+    resolveDataset: combinedResolveDataset,
     onSubmitForm,
     onApprovalDecision,
-    onAction,
+    onAction: combinedOnAction,
   };
   return (
     <div data-testid="l1-tone-block-view" className={TONE_STYLES.root}>
@@ -323,7 +472,7 @@ export function L1ToneBlockView({
         </header>
       ) : null}
       {doc.nodes.map((node, idx) =>
-        renderToneNode(node, `root.${node.id ?? idx}`, 1, budget, runtime),
+        renderToneNode(node, `root.${node.id ?? idx}`, 1, budget, runtime, ontologyRuntime),
       )}
     </div>
   );

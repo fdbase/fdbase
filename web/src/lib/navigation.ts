@@ -2,6 +2,7 @@ export type NavKey =
   | "hub"
   | "dashboard"
   | "spaces"
+  | "ontology"
   | "projects"
   | "tables"
   | "meetings"
@@ -29,6 +30,8 @@ export type FdbResourceKind =
   | "app"
   | "code"
   | "issue"
+  | "ontology"
+  | "connector"
   | "dashboard"
   | "settings"
   | "unknown";
@@ -81,6 +84,8 @@ const FALLBACK_NAV_SLUGS: Record<string, NavKey> = {
   spaces: "spaces",
   vault: "spaces",
   tables: "tables",
+  ontology: "ontology",
+  "data-foundation": "ontology",
   projects: "projects",
   meetings: "meetings",
   calendar: "calendar",
@@ -94,7 +99,7 @@ const FALLBACK_NAV_SLUGS: Record<string, NavKey> = {
 };
 
 const KNOWN_CANONICAL_PROVIDERS = new Set(
-  "vfs,kb,tables,projects,meetings,calendar,conversations,chat,workflows,approvals,devstudio,apps,git,gitkb,cloud,cloudassets,collab,system".split(
+  "vfs,kb,tables,ontology,connectors,projects,meetings,calendar,conversations,chat,workflows,approvals,devstudio,apps,git,gitkb,cloud,cloudassets,collab,system".split(
     ",",
   ),
 );
@@ -122,6 +127,8 @@ for (const [canonical, aliases] of [
   ["app", "app,apps,dev-studio,dev_studio,devstudio"],
   ["code", "code,git,repo,blob"],
   ["issue", "issue,issues"],
+  ["ontology", "ontology,object,objects,action,actions"],
+  ["connector", "connector,connectors"],
   ["dashboard", "dashboard"],
   ["settings", "settings"],
 ] as const) {
@@ -143,6 +150,8 @@ const DEFAULT_PROVIDER_FOR_KIND: Partial<Record<FdbResourceKind, string>> = {
   workflow: "workflows",
   conversation: "conversations",
   app: "devstudio",
+  ontology: "ontology",
+  connector: "connectors",
   code: "git",
   issue: "git",
 };
@@ -162,6 +171,8 @@ const FALLBACK_KIND_TO_NAV: Partial<Record<FdbResourceKind, NavKey>> = {
   workflow: "workflows",
   conversation: "hub",
   app: "dev_studio",
+  ontology: "ontology",
+  connector: "ontology",
   dashboard: "dashboard",
   settings: "settings",
 };

@@ -25,6 +25,7 @@ import type {
   SystemInfo,
   SystemUpdateStatus,
 } from "../types.ts";
+import { isNavAllowedByDataProfile, resolveProfilePreferredNav } from "./profile-gating.ts";
 
 export const STANDARD_UI_SLOTS = Object.freeze([
   "nav.workspace",
@@ -689,6 +690,19 @@ export class ShellPluginRegistry {
       return this.manifestNavKeys.has(navKey!);
     }
 
+    if (this.manifestLoaded && isNavOrView) {
+      const profileAllowed = isNavAllowedByDataProfile(
+        this.profile,
+        navKey,
+        this.enabledExtensions,
+        entry.extensionSlug,
+        entry.extensionAliases,
+      );
+      if (profileAllowed !== null) {
+        return profileAllowed;
+      }
+    }
+
     if (this.manifestLoaded && hasCandidates) {
       const isOptional = matchesSet(
         OPTIONAL_BACKEND_MODULE_SLUGS,
@@ -1088,13 +1102,19 @@ export class ShellPluginRegistry {
       return Boolean(caps[key] === true || exts.has(key));
     };
 
-    const defaultNav: NavKey = isNavEnabled("hub")
-      ? "hub"
-      : isNavEnabled("approvals")
-        ? "approvals"
-        : isNavEnabled("dashboard")
-          ? "dashboard"
-          : "settings";
+    const preferredNav = resolveProfilePreferredNav(this.profile);
+    const defaultNav: NavKey =
+      preferredNav && isNavEnabled(preferredNav)
+        ? preferredNav
+        : isNavEnabled("hub")
+          ? "hub"
+          : isNavEnabled("ontology")
+            ? "ontology"
+            : isNavEnabled("approvals")
+              ? "approvals"
+              : isNavEnabled("dashboard")
+                ? "dashboard"
+                : "settings";
 
     return Object.freeze({
       manifestLoaded: this.manifestLoaded,

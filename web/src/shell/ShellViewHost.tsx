@@ -244,7 +244,13 @@ function ShellViewHostInner() {
       activeNav;
     return (
       <Suspense fallback={<ShellViewSkeleton />}>
-        <LazyL1ToneBlockView doc={validatedL1Doc.doc} title={title} locale={locale} />
+        <LazyL1ToneBlockView
+          doc={validatedL1Doc.doc}
+          title={title}
+          locale={locale}
+          spaceSlug={selectedSpaceSlug}
+          onNavigateUri={onNavigateUri}
+        />
       </Suspense>
     );
   }

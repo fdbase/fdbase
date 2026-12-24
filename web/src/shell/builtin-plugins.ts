@@ -7,6 +7,7 @@ import {
   CheckSquare,
   FolderKanban,
   Mic,
+  Network,
   Settings,
   Table2,
   Workflow,
@@ -40,6 +41,11 @@ const ProjectsView = lazy(() =>
 const TablesView = lazy(() =>
   import("../components/TablesView.tsx").then((m) => ({ default: m.TablesView })),
 );
+const OntologyStudioView = lazy(() =>
+  import("../components/ontology/OntologyStudioView.tsx").then((m) => ({
+    default: m.OntologyStudioView,
+  })),
+);
 const MeetingsView = lazy(() =>
   import("../components/MeetingsView.tsx").then((m) => ({ default: m.MeetingsView })),
 );
@@ -67,6 +73,7 @@ export const BUILTIN_SHELL_PLUGIN_IDS = [
   "builtin:spaces",
   "builtin:projects",
   "builtin:tables",
+  "builtin:ontology",
   "builtin:meetings",
   "builtin:calendar",
   "builtin:approvals",
@@ -293,6 +300,31 @@ function BuiltinTablesRouteView() {
     routeTargetId,
     routeSubTarget,
     navigateTo,
+    onNavigateUri,
+  });
+}
+
+function renderOntologyElement(
+  args: Pick<
+    ShellViewRenderContext,
+    "spaces" | "selectedSpaceSlug" | "setSelectedSpaceSlug" | "onNavigateUri"
+  >,
+) {
+  return createElement(OntologyStudioView, {
+    spaces: args.spaces,
+    selectedSpaceSlug: args.selectedSpaceSlug,
+    onSelectSpace: args.setSelectedSpaceSlug,
+    onNavigateUri: args.onNavigateUri,
+  });
+}
+
+function BuiltinOntologyRouteView() {
+  const { spaces, selectedSpaceSlug, setSelectedSpaceSlug } = useShellSpace();
+  const { onNavigateUri } = useShellNavigation();
+  return renderOntologyElement({
+    spaces,
+    selectedSpaceSlug,
+    setSelectedSpaceSlug,
     onNavigateUri,
   });
 }
@@ -788,6 +820,56 @@ export const BUILTIN_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = [
         extensionSlug: "mod-tables",
         extensionAliases: ["ext-tables", "tables"],
         renderTier: "builtin",
+      });
+    },
+  },
+  {
+    id: "builtin:ontology",
+    setup(ctx) {
+      ctx.registerSlot({
+        id: "nav.ontology",
+        slot: "nav.workspace",
+        navKey: "ontology",
+        order: 45,
+        labelKey: "nav.ontology",
+        title: "Ontology",
+        titleZh: "数据本体",
+        icon: "network",
+        iconComponent: Network,
+        extensionSlug: "mod-ontology",
+        extensionAliases: [
+          "ext-ontology",
+          "ontology",
+          "mod-connectors",
+          "ext-connectors",
+          "connectors",
+        ],
+        renderTier: "builtin",
+      });
+      ctx.registerSlot({
+        id: "route.ontology",
+        slot: "view.route",
+        navKey: "ontology",
+        order: 45,
+        labelKey: "nav.ontology",
+        routeSlugs: ["ontology", "data-foundation"],
+        hashFormat: "standard",
+        uriKinds: ["ontology", "connector"],
+        uriProviders: ["ontology", "connectors", "ext:ontology", "ext:connectors"],
+        extensionSlug: "mod-ontology",
+        extensionAliases: [
+          "ext-ontology",
+          "ontology",
+          "mod-connectors",
+          "ext-connectors",
+          "connectors",
+        ],
+        showHeaderSpaceContext: true,
+        keepNavOnSpaceSwitch: true,
+        renderTier: "builtin",
+        lazyComponent: OntologyStudioView,
+        component: BuiltinOntologyRouteView,
+        renderView: (viewCtx: ShellViewRenderContext) => renderOntologyElement(viewCtx),
       });
     },
   },

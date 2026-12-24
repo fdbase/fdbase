@@ -438,6 +438,16 @@ func TestLoadProfileAndPatchFile(t *testing.T) {
 		t.Fatalf("PatchFile = %q, want /etc/fdbase/fdbase.patch.yaml", cfg.PatchFile)
 	}
 
+	t.Setenv("FDBASE_PROFILE", "base")
+	if got := Load().Profile; got != ProfileBase {
+		t.Fatalf("profile = %q, want %q", got, ProfileBase)
+	}
+
+	t.Setenv("FDBASE_PROFILE", "FDE")
+	if got := Load().Profile; got != ProfileFDE {
+		t.Fatalf("profile = %q, want %q", got, ProfileFDE)
+	}
+
 	t.Setenv("FDBASE_PROFILE", "workspace")
 	if got := Load().Profile; got != ProfileWorkspace {
 		t.Fatalf("profile = %q, want %q", got, ProfileWorkspace)
