@@ -1,40 +1,4 @@
-import { ApiError } from "@/lib/http";
-
-async function requestGovOpsJSON<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    credentials: "include",
-    ...init,
-    headers: {
-      ...(init?.body ? { "Content-Type": "application/json" } : {}),
-      ...init?.headers,
-    },
-  });
-
-  if (!res.ok) {
-    const rawText = await res.text().catch(() => "");
-    let message = rawText.trim() || `HTTP ${res.status}`;
-    let detail: string | undefined;
-    try {
-      const parsed = JSON.parse(rawText) as {
-        detail?: string;
-        title?: string;
-        message?: string;
-        error?: string;
-        errors?: Array<{ message?: string }>;
-      };
-      detail = parsed.detail || parsed.errors?.[0]?.message || parsed.message || parsed.error;
-      message = detail || parsed.title || `HTTP ${res.status}`;
-    } catch {
-      // keep raw text fallback
-    }
-    throw new ApiError(res.status, message, detail);
-  }
-
-  if (res.status === 204) return undefined as T;
-  const text = await res.text();
-  if (!text.trim()) return undefined as T;
-  return JSON.parse(text) as T;
-}
+import { requestJSON } from "./http.ts";
 
 // --- Approvals V2 ---
 
@@ -370,7 +334,7 @@ export const apiGovOps = {
     if (params.limit) sp.set("limit", String(params.limit));
     if (params.offset) sp.set("offset", String(params.offset));
     const qs = sp.toString();
-    const res = await requestGovOpsJSON<Partial<ListApprovalsV2Response>>(
+    const res = await requestJSON<Partial<ListApprovalsV2Response>>(
       `/api/v1/approvals${qs ? `?${qs}` : ""}`,
       { signal: params.signal },
     );
@@ -392,7 +356,7 @@ export const apiGovOps = {
   },
 
   async getApprovalInboxSummary(signal?: AbortSignal): Promise<ApprovalInboxSummaryResponse> {
-    const res = await requestGovOpsJSON<Partial<ApprovalInboxSummaryResponse>>(
+    const res = await requestJSON<Partial<ApprovalInboxSummaryResponse>>(
       "/api/v1/approvals/inbox-summary",
       { signal },
     );
@@ -413,7 +377,7 @@ export const apiGovOps = {
   },
 
   async getApprovalTimeline(id: string, signal?: AbortSignal): Promise<ApprovalTimelineEvent[]> {
-    const res = await requestGovOpsJSON<{ items?: ApprovalTimelineEvent[] }>(
+    const res = await requestJSON<{ items?: ApprovalTimelineEvent[] }>(
       `/api/v1/approvals/${encodeURIComponent(id)}/timeline`,
       { signal },
     );
@@ -428,7 +392,7 @@ export const apiGovOps = {
     if (params.days) sp.set("days", String(params.days));
     if (params.spaceSlug && params.spaceSlug !== "all") sp.set("space_slug", params.spaceSlug);
     const qs = sp.toString();
-    return requestGovOpsJSON<DashboardOverviewResponse>(
+    return requestJSON<DashboardOverviewResponse>(
       `/api/v1/dashboard/overview${qs ? `?${qs}` : ""}`,
       { signal: params.signal },
     );
@@ -449,7 +413,7 @@ export const apiGovOps = {
     if (params.limit) sp.set("limit", String(params.limit));
     if (params.offset) sp.set("offset", String(params.offset));
     const qs = sp.toString();
-    const res = await requestGovOpsJSON<{ items?: AuditEventRecord[]; total?: number }>(
+    const res = await requestJSON<{ items?: AuditEventRecord[]; total?: number }>(
       `/api/v1/dashboard/audit-events${qs ? `?${qs}` : ""}`,
       { signal: params.signal },
     );
@@ -467,7 +431,7 @@ export const apiGovOps = {
   ): Promise<CollabBacklinksGraphResponse> {
     const sp = new URLSearchParams();
     if (uri) sp.set("uri", uri);
-    const res = await requestGovOpsJSON<Partial<CollabBacklinksGraphResponse>>(
+    const res = await requestJSON<Partial<CollabBacklinksGraphResponse>>(
       `/api/v1/spaces/${encodeURIComponent(spaceSlug)}/backlinks?${sp.toString()}`,
       { signal },
     );
@@ -488,7 +452,7 @@ export const apiGovOps = {
   ): Promise<CollabCommentV2[]> {
     const sp = new URLSearchParams();
     if (uri) sp.set("uri", uri);
-    const res = await requestGovOpsJSON<{ items?: CollabCommentV2[] }>(
+    const res = await requestJSON<{ items?: CollabCommentV2[] }>(
       `/api/v1/spaces/${encodeURIComponent(spaceSlug)}/comments?${sp.toString()}`,
       { signal },
     );
@@ -505,7 +469,7 @@ export const apiGovOps = {
       anchor_json?: Record<string, unknown>;
     },
   ): Promise<CollabCommentV2> {
-    return requestGovOpsJSON<CollabCommentV2>(
+    return requestJSON<CollabCommentV2>(
       `/api/v1/spaces/${encodeURIComponent(spaceSlug)}/comments`,
       {
         method: "POST",
@@ -515,7 +479,7 @@ export const apiGovOps = {
   },
 
   toggleCommentResolved(id: string, resolved: boolean): Promise<CollabCommentV2> {
-    return requestGovOpsJSON<CollabCommentV2>(`/api/v1/comments/${encodeURIComponent(id)}`, {
+    return requestJSON<CollabCommentV2>(`/api/v1/comments/${encodeURIComponent(id)}`, {
       method: "PATCH",
       body: JSON.stringify({ resolved }),
     });
@@ -529,7 +493,7 @@ export const apiGovOps = {
     const sp = new URLSearchParams();
     if (q.trim()) sp.set("q", q.trim());
     const qs = sp.toString();
-    const res = await requestGovOpsJSON<{ items?: CollabMentionUser[] }>(
+    const res = await requestJSON<{ items?: CollabMentionUser[] }>(
       `/api/v1/spaces/${encodeURIComponent(spaceSlug)}/mentionable-users${qs ? `?${qs}` : ""}`,
       { signal },
     );
@@ -539,7 +503,7 @@ export const apiGovOps = {
   async listMentionsInbox(onlyOpen = false, signal?: AbortSignal): Promise<CollabCommentV2[]> {
     const sp = new URLSearchParams();
     if (onlyOpen) sp.set("only_open", "true");
-    const res = await requestGovOpsJSON<{ items?: CollabCommentV2[] }>(
+    const res = await requestJSON<{ items?: CollabCommentV2[] }>(
       `/api/v1/collab/mentions?${sp.toString()}`,
       { signal },
     );
@@ -573,7 +537,7 @@ export const apiGovOps = {
     if (params.types && params.types !== "all") sp.set("types", params.types);
     if (params.space && params.space !== "all") sp.set("space", params.space);
     sp.set("limit", String(params.limit ?? 16));
-    const res = await requestGovOpsJSON<{
+    const res = await requestJSON<{
       items?: Array<{
         type: string;
         id: string;
@@ -596,13 +560,13 @@ export const apiGovOps = {
 
   // Pair code login
   previewPairCode(code: string): Promise<PairCodePreviewResponse> {
-    return requestGovOpsJSON<PairCodePreviewResponse>(
+    return requestJSON<PairCodePreviewResponse>(
       `/api/v1/auth/pair-codes/preview?code=${encodeURIComponent(code.trim())}`,
     );
   },
 
   redeemPairCode(code: string, deviceName?: string): Promise<{ ok?: boolean }> {
-    return requestGovOpsJSON<{ ok?: boolean }>("/api/v1/auth/pair-codes/redeem", {
+    return requestJSON<{ ok?: boolean }>("/api/v1/auth/pair-codes/redeem", {
       method: "POST",
       body: JSON.stringify({
         code: code.trim(),

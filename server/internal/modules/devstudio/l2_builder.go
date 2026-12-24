@@ -33,8 +33,9 @@ const (
 
 	// L2SandboxCSP is the strict Content-Security-Policy header enforced on all hosted L2 assets.
 	// connect-src 'none' blocks exfiltration and same-origin /api/v1/* calls with host cookies;
+	// form-action 'none' blocks form-submission exfiltration to same- or cross-origin targets;
 	// sandbox allow-scripts allow-forms forces an opaque origin even when opened directly in a top-level tab.
-	L2SandboxCSP = "default-src 'self' 'unsafe-inline'; connect-src 'none'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; sandbox allow-scripts allow-forms"
+	L2SandboxCSP = "default-src 'self' 'unsafe-inline'; connect-src 'none'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-forms"
 
 	defaultEsbuildTimeout = 30 * time.Second
 )

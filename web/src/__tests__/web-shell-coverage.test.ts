@@ -62,7 +62,10 @@ import {
 import {
   IFRAME_RPC_CHANNEL,
   IFRAME_SANDBOX_ATTR,
+  createIframeRpcChannelHost,
   dispatchIframeRpcMessage,
+  dispatchIframeRpcPortMessage,
+  isSafeFdbNavigateUri,
   resolveIframeExpectedOrigin,
   validateIframeEntryUrl,
 } from "../shell/iframe-security.ts";
@@ -253,10 +256,26 @@ describe("Web Layer 1 iframe-security.ts edge cases", () => {
       { accepted: false, reason: "origin_mismatch" },
     );
 
+    // Ambient opaque origin "null" on window.message -> opaque_origin_rejected
+    assert.deepEqual(
+      dispatchIframeRpcMessage(
+        {
+          origin: "null",
+          source: iframeWindow,
+          data: { channel: IFRAME_RPC_CHANNEL, version: 1, id: "n-1", method: "ping" },
+        },
+        baseOpts,
+      ),
+      { accepted: false, reason: "opaque_origin_rejected" },
+    );
+
     // Invalid payload (null / primitive / array)
     for (const badData of [null, "hello", 42, [1, 2]]) {
       assert.deepEqual(
-        dispatchIframeRpcMessage({ origin: "null", source: iframeWindow, data: badData }, baseOpts),
+        dispatchIframeRpcMessage(
+          { origin: "https://app.fdbase.example", source: iframeWindow, data: badData },
+          baseOpts,
+        ),
         { accepted: false, reason: "invalid_payload" },
       );
     }
@@ -268,7 +287,10 @@ describe("Web Layer 1 iframe-security.ts edge cases", () => {
       { channel: IFRAME_RPC_CHANNEL, version: 1, method: 123 },
     ]) {
       assert.deepEqual(
-        dispatchIframeRpcMessage({ origin: "null", source: iframeWindow, data: badEnv }, baseOpts),
+        dispatchIframeRpcMessage(
+          { origin: "https://app.fdbase.example", source: iframeWindow, data: badEnv },
+          baseOpts,
+        ),
         { accepted: false, reason: "invalid_envelope" },
       );
     }
@@ -296,80 +318,82 @@ describe("Web Layer 1 iframe-security.ts edge cases", () => {
       result: { pong: true },
     });
 
-    // get_context with explicit values and with defaults
-    replies.length = 0;
+    // get_context with explicit values and with defaults over bound MessagePort
+    const portReplies: unknown[] = [];
+    const mockPort = {
+      postMessage(payload: unknown) {
+        portReplies.push(payload);
+      },
+    };
     assert.deepEqual(
-      dispatchIframeRpcMessage(
-        {
-          origin: "null",
-          source: iframeWindow,
-          data: { channel: IFRAME_RPC_CHANNEL, version: 1, id: "ctx-1", method: "get_context" },
-        },
+      dispatchIframeRpcPortMessage(
+        { channel: IFRAME_RPC_CHANNEL, version: 1, id: "ctx-1", method: "get_context" },
+        mockPort,
         baseOpts,
       ),
       { accepted: true },
     );
-    assert.equal(replies[0]?.targetOrigin, "*");
-    assert.deepEqual((replies[0]?.payload as { result?: unknown } | undefined)?.result, {
+    assert.deepEqual((portReplies[0] as { result?: unknown } | undefined)?.result, {
       locale: "zh-CN",
       spaceSlug: "sales",
     });
 
-    replies.length = 0;
-    dispatchIframeRpcMessage(
-      {
-        origin: "null",
-        source: iframeWindow,
-        data: { channel: IFRAME_RPC_CHANNEL, version: 1, id: "ctx-2", method: "get_context" },
-      },
-      { iframeWindow, expectedOrigin: null },
+    portReplies.length = 0;
+    dispatchIframeRpcPortMessage(
+      { channel: IFRAME_RPC_CHANNEL, version: 1, id: "ctx-2", method: "get_context" },
+      mockPort,
+      {},
     );
-    assert.deepEqual((replies[0]?.payload as { result?: unknown } | undefined)?.result, {
+    assert.deepEqual((portReplies[0] as { result?: unknown } | undefined)?.result, {
       locale: "en",
       spaceSlug: "",
     });
 
+    // Detached port returns port_detached
+    assert.deepEqual(
+      dispatchIframeRpcPortMessage(
+        { channel: IFRAME_RPC_CHANNEL, version: 1, id: "d-1", method: "ping" },
+        null,
+        {},
+      ),
+      { accepted: false, reason: "port_detached" },
+    );
+
     // navigate_uri rejects array params, control chars/spaces, and non-fdb URIs
-    replies.length = 0;
+    portReplies.length = 0;
     for (const badParams of [[], null, { uri: "fdb://sales/vfs/file/a b" }, { uri: "https://x" }]) {
       assert.deepEqual(
-        dispatchIframeRpcMessage(
+        dispatchIframeRpcPortMessage(
           {
-            origin: "null",
-            source: iframeWindow,
-            data: {
-              channel: IFRAME_RPC_CHANNEL,
-              version: 1,
-              id: "nav-bad",
-              method: "navigate_uri",
-              params: badParams,
-            },
+            channel: IFRAME_RPC_CHANNEL,
+            version: 1,
+            id: "nav-bad",
+            method: "navigate_uri",
+            params: badParams,
           },
+          mockPort,
           baseOpts,
         ),
         { accepted: false, reason: "invalid_uri" },
       );
     }
-    assert.equal(replies.length, 4);
+    assert.equal(portReplies.length, 4);
     assert.equal(
-      (replies[0]?.payload as unknown as { error?: string } | undefined)?.error,
+      (portReplies[0] as unknown as { error?: string } | undefined)?.error,
       "INVALID_URI",
     );
 
     // Unsupported method replies UNSUPPORTED_METHOD
-    replies.length = 0;
+    portReplies.length = 0;
     assert.deepEqual(
-      dispatchIframeRpcMessage(
-        {
-          origin: "null",
-          source: iframeWindow,
-          data: { channel: IFRAME_RPC_CHANNEL, version: 1, id: "u-1", method: "exec_shell" },
-        },
+      dispatchIframeRpcPortMessage(
+        { channel: IFRAME_RPC_CHANNEL, version: 1, id: "u-1", method: "exec_shell" },
+        mockPort,
         baseOpts,
       ),
       { accepted: false, reason: "unsupported_method" },
     );
-    assert.deepEqual(replies[0]?.payload, {
+    assert.deepEqual(portReplies[0], {
       channel: IFRAME_RPC_CHANNEL,
       version: 1,
       id: "u-1",
@@ -378,21 +402,18 @@ describe("Web Layer 1 iframe-security.ts edge cases", () => {
     });
 
     // Missing id skips postMessage reply cleanly
-    replies.length = 0;
+    portReplies.length = 0;
     assert.deepEqual(
-      dispatchIframeRpcMessage(
-        {
-          origin: "null",
-          source: iframeWindow,
-          data: { channel: IFRAME_RPC_CHANNEL, version: 1, method: "ping" },
-        },
+      dispatchIframeRpcPortMessage(
+        { channel: IFRAME_RPC_CHANNEL, version: 1, method: "ping" },
+        mockPort,
         baseOpts,
       ),
       { accepted: true },
     );
-    assert.equal(replies.length, 0);
+    assert.equal(portReplies.length, 0);
 
-    // Detached iframe throwing inside postMessage does not crash dispatcher
+    // Detached iframe / throwing port does not crash dispatcher
     const throwingWindow = {
       postMessage() {
         throw new Error("detached");
@@ -401,14 +422,22 @@ describe("Web Layer 1 iframe-security.ts edge cases", () => {
     assert.deepEqual(
       dispatchIframeRpcMessage(
         {
-          origin: "null",
+          origin: "https://app.fdbase.example",
           source: throwingWindow,
           data: { channel: IFRAME_RPC_CHANNEL, version: 1, id: "det-1", method: "ping" },
         },
-        { iframeWindow: throwingWindow, expectedOrigin: null },
+        { iframeWindow: throwingWindow, expectedOrigin: "https://app.fdbase.example" },
       ),
       { accepted: true },
     );
+
+    // createIframeRpcChannelHost handles null window & throwing handshake postMessage safely
+    const failingHost = createIframeRpcChannelHost({ getContext: () => ({}) });
+    assert.equal(failingHost.handleIframeLoad(null), false);
+    assert.equal(failingHost.getState(), "pending");
+    assert.equal(failingHost.handleIframeLoad(throwingWindow), false);
+    assert.equal(failingHost.getState(), "closed");
+    assert.equal(isSafeFdbNavigateUri("fdb://sales/vfs/file/spec.md"), true);
   });
 });
 

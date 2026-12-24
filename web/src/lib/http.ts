@@ -273,6 +273,45 @@ function shouldBroadcast401(url: string, explicit?: boolean): boolean {
   return true;
 }
 
+export function notifyUnauthorizedResponse(
+  url: string,
+  status: number,
+  options?: ApiRequestOptions,
+): void {
+  if (status !== 401) return;
+  clearEtagCache();
+  if (shouldBroadcast401(url, options?.broadcastUnauthorized)) {
+    broadcastAuthRevoked();
+  }
+}
+
+export async function throwResponseError(
+  url: string,
+  res: Response,
+  options?: ApiRequestOptions,
+): Promise<never> {
+  notifyUnauthorizedResponse(url, res.status, options);
+  const text = await res.text().catch(() => "");
+  const { message, detail, code, params, validationErrors } = extractErrorMessage(res.status, text);
+  throw new ApiError(res.status, message, detail, code, params, validationErrors);
+}
+
+export async function requestResponse(
+  url: string,
+  init?: RequestInit,
+  options?: ApiRequestOptions,
+): Promise<Response> {
+  const res = await fetch(url, {
+    credentials: "include",
+    ...init,
+    ...(options?.signal && !init?.signal ? { signal: options.signal } : {}),
+  });
+  if (!res.ok) {
+    return throwResponseError(url, res, options);
+  }
+  return res;
+}
+
 export async function requestJSON<T>(
   url: string,
   init?: RequestInit,
@@ -281,11 +320,12 @@ export async function requestJSON<T>(
   const method = (init?.method ?? "GET").toUpperCase();
   const useEtag = Boolean(options?.etag) && method === "GET";
   const cached = useEtag ? getEtagCacheEntry(url) : undefined;
+  const hasStringBody = typeof init?.body === "string" && init.body.length > 0;
 
   let mergedHeaders: Record<string, string> | undefined;
-  if (init?.body || cached?.etag || init?.headers) {
+  if (hasStringBody || cached?.etag || init?.headers) {
     mergedHeaders = {};
-    if (init?.body) mergedHeaders["Content-Type"] = "application/json";
+    if (hasStringBody) mergedHeaders["Content-Type"] = "application/json";
     if (cached?.etag) mergedHeaders["If-None-Match"] = cached.etag;
     if (init?.headers) {
       if (init.headers instanceof Headers) {
@@ -314,18 +354,7 @@ export async function requestJSON<T>(
   }
 
   if (!res.ok) {
-    if (res.status === 401) {
-      clearEtagCache();
-      if (shouldBroadcast401(url, options?.broadcastUnauthorized)) {
-        broadcastAuthRevoked();
-      }
-    }
-    const text = await res.text().catch(() => "");
-    const { message, detail, code, params, validationErrors } = extractErrorMessage(
-      res.status,
-      text,
-    );
-    throw new ApiError(res.status, message, detail, code, params, validationErrors);
+    return throwResponseError(url, res, options);
   }
 
   if (res.status === 204) {
@@ -348,7 +377,7 @@ export async function requestJSON<T>(
   return parsed;
 }
 
-export function unwrapItems<T>(payload: { items?: T[] } | T[] | null | undefined): T[] {
+export function unwrapItems<T>(payload: { items?: T[] | null } | T[] | null | undefined): T[] {
   if (!payload) return [];
   if (Array.isArray(payload)) return payload;
   if (Array.isArray(payload.items)) return payload.items;

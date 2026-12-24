@@ -1,4 +1,6 @@
-import { ApiError, api, type ApiRequestOptions } from "@/api";
+import { api } from "@/api";
+
+import { type ApiRequestOptions, requestJSON } from "./http.ts";
 
 export type KBRefineryStatus =
   | "pending"
@@ -148,51 +150,6 @@ export interface KBRefineryStatusResponse {
   };
 }
 
-function extractErrorMessage(
-  status: number,
-  rawText: string,
-): { message: string; detail?: string } {
-  const trimmed = rawText.trim();
-  if (!trimmed) return { message: `HTTP ${status}` };
-  try {
-    const parsed = JSON.parse(trimmed) as {
-      detail?: string;
-      title?: string;
-      message?: string;
-      error?: string;
-      errors?: Array<{ message?: string }>;
-    };
-    const detail = parsed.detail || parsed.errors?.[0]?.message || parsed.message || parsed.error;
-    return { message: detail || parsed.title || `HTTP ${status}`, detail };
-  } catch {
-    return { message: trimmed };
-  }
-}
-
-async function requestKbJSON<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    credentials: "include",
-    ...init,
-    headers: {
-      ...(init?.body && typeof init.body === "string"
-        ? { "Content-Type": "application/json" }
-        : {}),
-      ...init?.headers,
-    },
-  });
-
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    const { message, detail } = extractErrorMessage(res.status, text);
-    throw new ApiError(res.status, message, detail);
-  }
-
-  if (res.status === 204) return undefined as T;
-  const text = await res.text();
-  if (!text.trim()) return undefined as T;
-  return JSON.parse(text) as T;
-}
-
 function normalizeTreeEntry(raw: Partial<KBTreeEntry>): KBTreeEntry {
   const isDir = raw.is_dir ?? raw.kind === "folder";
   const relPath = (raw.rel_path ?? "").replace(/^\/+/, "");
@@ -238,9 +195,10 @@ export const apiKb = {
     if (path) params.set("path", path);
     if (opts?.includeCounts !== false) params.set("include_counts", "true");
     const qs = params.toString();
-    const res = await requestKbJSON<KBTreeResponse>(
+    const res = await requestJSON<KBTreeResponse>(
       `/api/v1/spaces/${encodeURIComponent(slug)}/tree${qs ? `?${qs}` : ""}`,
-      { signal: opts?.signal },
+      undefined,
+      opts,
     );
     return {
       space_slug: res.space_slug || slug,
@@ -288,13 +246,13 @@ export const apiKb = {
     paths: string[],
     opts?: ApiRequestOptions,
   ): Promise<KBTreeBatchResponse> {
-    const res = await requestKbJSON<KBTreeBatchResponse>(
+    const res = await requestJSON<KBTreeBatchResponse>(
       `/api/v1/spaces/${encodeURIComponent(slug)}/tree/batch`,
       {
         method: "POST",
         body: JSON.stringify({ paths }),
-        signal: opts?.signal,
       },
+      opts,
     );
     const normalizedMap: Record<string, KBTreeEntry[]> = {};
     for (const [k, list] of Object.entries(res.children_by_path ?? {})) {
@@ -312,7 +270,7 @@ export const apiKb = {
     slug: string,
     body: { from_path: string; to_path: string },
   ): Promise<KBMoveEntryResponse> {
-    return requestKbJSON<KBMoveEntryResponse>(
+    return requestJSON<KBMoveEntryResponse>(
       `/api/v1/spaces/${encodeURIComponent(slug)}/entries/move`,
       {
         method: "POST",
@@ -325,7 +283,7 @@ export const apiKb = {
     slug: string,
     body: { action: KBBatchAction; paths: string[]; target_dir?: string },
   ): Promise<KBBatchResponse> {
-    return requestKbJSON<KBBatchResponse>(
+    return requestJSON<KBBatchResponse>(
       `/api/v1/spaces/${encodeURIComponent(slug)}/entries/batch`,
       {
         method: "POST",
@@ -338,7 +296,7 @@ export const apiKb = {
     slug: string,
     body: { path: string; kind: "folder" | "file"; pinned: boolean },
   ): Promise<KBPinResponse> {
-    return requestKbJSON<KBPinResponse>(`/api/v1/spaces/${encodeURIComponent(slug)}/entries/pin`, {
+    return requestJSON<KBPinResponse>(`/api/v1/spaces/${encodeURIComponent(slug)}/entries/pin`, {
       method: "PATCH",
       body: JSON.stringify(body),
     });
@@ -352,9 +310,10 @@ export const apiKb = {
     if (opts?.ref) params.set("ref", opts.ref);
     if (opts?.path) params.set("path", opts.path);
     const qs = params.toString();
-    const res = await requestKbJSON<GitTreeResponse>(
+    const res = await requestJSON<GitTreeResponse>(
       `/api/v1/git/repositories/${encodeURIComponent(repoId)}/tree${qs ? `?${qs}` : ""}`,
-      { signal: opts?.signal },
+      undefined,
+      opts,
     );
     return {
       repository_id: res.repository_id || repoId,
@@ -371,9 +330,10 @@ export const apiKb = {
     opts?: ApiRequestOptions,
   ): Promise<KBRefinedResponse> {
     const params = new URLSearchParams({ path, format });
-    const res = await requestKbJSON<KBRefinedResponse>(
+    const res = await requestJSON<KBRefinedResponse>(
       `/api/v1/spaces/${encodeURIComponent(slug)}/files/refined?${params.toString()}`,
-      { signal: opts?.signal },
+      undefined,
+      opts,
     );
     return {
       rel_path: res.rel_path || path,
@@ -393,7 +353,7 @@ export const apiKb = {
   },
 
   reindexFile(slug: string, body: KBReindexRequest): Promise<KBReindexResponse> {
-    return requestKbJSON<KBReindexResponse>(
+    return requestJSON<KBReindexResponse>(
       `/api/v1/spaces/${encodeURIComponent(slug)}/files/reindex`,
       {
         method: "POST",
@@ -403,9 +363,10 @@ export const apiKb = {
   },
 
   getRefineryStatus(slug: string, opts?: ApiRequestOptions): Promise<KBRefineryStatusResponse> {
-    return requestKbJSON<KBRefineryStatusResponse>(
+    return requestJSON<KBRefineryStatusResponse>(
       `/api/v1/spaces/${encodeURIComponent(slug)}/refinery/status`,
-      { signal: opts?.signal },
+      undefined,
+      opts,
     );
   },
 

@@ -1,11 +1,22 @@
 import { Plus, RefreshCw } from "lucide-react";
-import { type ReactNode, Suspense, lazy, useEffect, useMemo, useRef } from "react";
+import {
+  type ReactNode,
+  type SyntheticEvent,
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+} from "react";
 
 import { TONE_ICON_STROKE } from "@/components/ui/icon-constants";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { useI18n } from "@/lib/i18n";
 import {
   IFRAME_SANDBOX_ATTR,
+  type IframeRpcChannelHost,
+  createIframeRpcChannelHost,
   dispatchIframeRpcMessage,
   resolveIframeExpectedOrigin,
   validateIframeEntryUrl,
@@ -158,8 +169,40 @@ function ShellViewHostInner() {
     };
   }, [locale, onNavigateUri, selectedSpaceSlug]);
 
+  const isExplicitHttpsEntry = Boolean(
+    safeRemoteEntryUrl &&
+    !safeRemoteEntryUrl.startsWith("/") &&
+    expectedIframeOrigin?.startsWith("https://"),
+  );
+  const iframeHostsRef = useRef<WeakMap<HTMLIFrameElement, IframeRpcChannelHost>>(new WeakMap());
+  const setIframeElement = useCallback((el: HTMLIFrameElement | null) => {
+    const prev = iframeRef.current;
+    if (prev && prev !== el) {
+      iframeHostsRef.current.get(prev)?.dispose();
+      iframeHostsRef.current.delete(prev);
+    }
+    iframeRef.current = el;
+    if (el && !iframeHostsRef.current.has(el)) {
+      iframeHostsRef.current.set(
+        el,
+        createIframeRpcChannelHost({
+          getContext: () => rpcContextRef.current,
+        }),
+      );
+    }
+  }, []);
+  const handleIframeLoad = useCallback((event: SyntheticEvent<HTMLIFrameElement>) => {
+    const el = event.currentTarget;
+    const host = iframeHostsRef.current.get(el);
+    if (!host) return;
+    host.handleIframeLoad(el.contentWindow ?? null);
+  }, []);
+
   useEffect(() => {
-    if (!safeRemoteEntryUrl || typeof window === "undefined") return;
+    if (!isExplicitHttpsEntry || !expectedIframeOrigin || typeof window === "undefined") {
+      return;
+    }
+
     const onMessage = (event: MessageEvent) => {
       const latest = rpcContextRef.current;
       dispatchIframeRpcMessage(event, {
@@ -171,8 +214,11 @@ function ShellViewHostInner() {
       });
     };
     window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
-  }, [expectedIframeOrigin, safeRemoteEntryUrl]);
+
+    return () => {
+      window.removeEventListener("message", onMessage);
+    };
+  }, [expectedIframeOrigin, isExplicitHttpsEntry]);
 
   if (isRemoteL1BlockView) {
     if (!validatedL1Doc?.ok || !validatedL1Doc.doc) {
@@ -225,11 +271,13 @@ function ShellViewHostInner() {
     return (
       <div className="flex min-h-[640px] flex-1 flex-col overflow-hidden rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)]">
         <iframe
-          ref={iframeRef}
+          key={safeRemoteEntryUrl}
+          ref={setIframeElement}
           src={safeRemoteEntryUrl}
           title={title}
           sandbox={IFRAME_SANDBOX_ATTR}
           referrerPolicy="no-referrer"
+          onLoad={handleIframeLoad}
           className="min-h-[640px] w-full flex-1 border-0"
         />
       </div>
