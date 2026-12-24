@@ -7,6 +7,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
 	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
+	"github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
 	"github.com/realchendahuang/fdbase/server/internal/modules/collab"
 	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
@@ -22,10 +23,13 @@ import (
 type CoreDeps struct {
 	Auth          *auth.Service
 	Store         storage.Store
-	KBVFS         *kb.VFSService
-	KBSearch      *kb.SearchService
-	KBEmbedder    contracts.QueryEmbedder
-	ChunkIndex    contracts.ChunkIndexStore
+	KBVFS              *kb.VFSService
+	KBSearch           *kb.SearchService
+	KBEmbedder         contracts.QueryEmbedder
+	KBPathACL          contracts.KBPathACLChecker
+	KBCollectionLookup contracts.KBCollectionLookup
+	KBGapLookup        contracts.KBGapLookup
+	ChunkIndex         contracts.ChunkIndexStore
 	Tables        *tables.Store
 	Approvals     *approvals.Service
 	Conversations *conversations.Service
@@ -56,6 +60,14 @@ func RegisterCoreInScope(s *extruntime.Scope, d CoreDeps) {
 	// Core fdb:// resolvers.
 	if d.KBVFS != nil {
 		s.RegisterResolver([]string{"vfs", "kb"}, &VFSFileResolver{Store: d.Store, VFS: d.KBVFS})
+		s.RegisterResolver([]string{"kb"}, &KBDocResolver{
+			Store:            d.Store,
+			Auth:             d.Auth,
+			VFS:              d.KBVFS,
+			PathACL:          d.KBPathACL,
+			CollectionLookup: d.KBCollectionLookup,
+			GapLookup:        d.KBGapLookup,
+		})
 	}
 	if d.Tables != nil {
 		s.RegisterResolver([]string{"tables"}, &TablesResolver{Store: d.Store, Auth: d.Auth, Tables: d.Tables})
@@ -78,11 +90,12 @@ func RegisterCoreInScope(s *extruntime.Scope, d CoreDeps) {
 // LegacyDeps bundles all optional fields passed on compose.SearchService in legacy/test wiring.
 type LegacyDeps struct {
 	CoreDeps
-	Projects  *projects.Service
-	Meetings  *meetings.Service
-	Workflows *workflows.Service
-	DevStudio *devstudio.Service
-	Collab    *collab.Service
+	AgentRooms *agentrooms.Service
+	Projects   *projects.Service
+	Meetings   *meetings.Service
+	Workflows  *workflows.Service
+	DevStudio  *devstudio.Service
+	Collab     *collab.Service
 }
 
 // RegisterMissingIntoRegistries populates sr/rr with adapters for any non-nil services in d
@@ -130,6 +143,21 @@ func RegisterMissingIntoRegistries(sr *extruntime.SearchRegistry, rr *extruntime
 	if rr != nil {
 		if d.KBVFS != nil && !rr.HasProvider("vfs") {
 			_, _ = rr.Register("core-kb", []string{"vfs", "kb"}, &VFSFileResolver{Store: d.Store, VFS: d.KBVFS})
+			_, _ = rr.Register("core-kb", []string{"kb"}, &KBDocResolver{
+				Store:            d.Store,
+				Auth:             d.Auth,
+				VFS:              d.KBVFS,
+				PathACL:          d.KBPathACL,
+				CollectionLookup: d.KBCollectionLookup,
+				GapLookup:        d.KBGapLookup,
+			})
+		}
+		if d.AgentRooms != nil && !rr.HasProvider("agentrooms") {
+			_, _ = rr.Register("mod-agent-rooms", []string{"agentrooms", "ext:agentrooms"}, &AgentProfileResolver{
+				Store:      d.Store,
+				Auth:       d.Auth,
+				AgentRooms: d.AgentRooms,
+			})
 		}
 		if d.Tables != nil && !rr.HasProvider("tables") {
 			_, _ = rr.Register("core-tables", []string{"tables"}, &TablesResolver{Store: d.Store, Auth: d.Auth, Tables: d.Tables})

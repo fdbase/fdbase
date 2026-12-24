@@ -75,6 +75,7 @@ func sliceKB() BuiltinSlice {
 					if vfsSvc != nil {
 						extruntime.Provide(s, CapSpaceRootEnsurer, SpaceRootEnsurer(vfsSvc))
 						s.RegisterResolver([]string{"vfs", "kb"}, &providers.VFSFileResolver{Store: st.Store, VFS: vfsSvc})
+						providers.RegisterKBDocResolverInScope(s, st.Store, st.AuthSvc, vfsSvc)
 					}
 					if searchSvc != nil {
 						s.RegisterSearchProvider(&providers.KBSearchProvider{KBSearch: searchSvc, Embedder: staticQueryEmb}, extruntime.WithSearchKinds("documents"), extruntime.WithSearchPriority(90))

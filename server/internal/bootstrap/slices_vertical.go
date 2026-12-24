@@ -68,6 +68,7 @@ func sliceAgentRooms() BuiltinSlice {
 				return nil
 			})
 			extruntime.Provide(s, CapAgentRoomsService, svc)
+			s.RegisterResolver([]string{"agentrooms", "ext:agentrooms"}, &providers.AgentProfileResolver{Store: st.Store, Auth: st.AuthSvc, AgentRooms: svc})
 			extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(&apiagentrooms.Handler{
 				Auth:          st.AuthSvc,
 				Store:         st.Store,

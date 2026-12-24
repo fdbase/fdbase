@@ -3,6 +3,7 @@ package extsdk
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -11,7 +12,144 @@ const (
 	URIScheme = "fdb://"
 
 	maxURILength = 2048
+
+	// Canonical fdb:// provider segments for 4-in-1 native synergy resources.
+	URIProviderKB            = "kb"
+	URIProviderVFS           = "vfs"
+	URIProviderAgentRooms    = "agentrooms"
+	URIProviderConversations = "conversations"
+
+	// Canonical fdb:// kind segments for Enterprise KB & Agent Rooms resources.
+	URIKindKBDoc        = "doc"
+	URIKindKBCollection = "collection"
+	URIKindKBGap        = "gap"
+	URIKindAgent        = "agent"
+
+	// Standardized ext-collab bidirectional backlink relation enum.
+	BacklinkRelationReferences    = "references"
+	BacklinkRelationDistilledFrom = "distilled_from"
+	BacklinkRelationGovernedBy    = "governed_by"
+	BacklinkRelationClosesGap     = "closes_gap"
+	BacklinkRelationCitedIn       = "cited_in"
 )
+
+// StandardSynergyBacklinkRelations returns the canonical ordered list of the 4
+// standardized 4-in-1 native synergy ext-collab backlink relation types.
+func StandardSynergyBacklinkRelations() []string {
+	return []string{
+		BacklinkRelationDistilledFrom,
+		BacklinkRelationGovernedBy,
+		BacklinkRelationClosesGap,
+		BacklinkRelationCitedIn,
+	}
+}
+
+// IsStandardBacklinkRelation reports whether relation is one of the canonical
+// FDBase backlink relation identifiers (default "references" or the 4 synergy relations).
+func IsStandardBacklinkRelation(relation string) bool {
+	switch relation {
+	case BacklinkRelationReferences,
+		BacklinkRelationDistilledFrom,
+		BacklinkRelationGovernedBy,
+		BacklinkRelationClosesGap,
+		BacklinkRelationCitedIn:
+		return true
+	default:
+		return false
+	}
+}
+
+// KBDocURI builds and validates a canonical `fdb://<space>/kb/doc/<file_id>[#<anchor>]` URI.
+func KBDocURI(spaceSlug, fileID, anchor string) (ResourceURI, error) {
+	u := ResourceURI{
+		Space:      spaceSlug,
+		Provider:   URIProviderKB,
+		Kind:       URIKindKBDoc,
+		ResourceID: fileID,
+		Anchor:     anchor,
+	}
+	if err := u.Validate(); err != nil {
+		return ResourceURI{}, err
+	}
+	if anchor != "" {
+		if _, _, ok := ParseKBDocAnchor(anchor); !ok {
+			return ResourceURI{}, fmt.Errorf("invalid kb doc anchor %q: expected v<ver> or sec-<slug>", anchor)
+		}
+	}
+	return u, nil
+}
+
+// KBCollectionURI builds and validates a canonical `fdb://<space>/kb/collection/<term_or_folder_id>` URI.
+func KBCollectionURI(spaceSlug, termOrFolderID string) (ResourceURI, error) {
+	u := ResourceURI{
+		Space:      spaceSlug,
+		Provider:   URIProviderKB,
+		Kind:       URIKindKBCollection,
+		ResourceID: termOrFolderID,
+	}
+	if err := u.Validate(); err != nil {
+		return ResourceURI{}, err
+	}
+	return u, nil
+}
+
+// KBGapURI builds and validates a canonical `fdb://<space>/kb/gap/<gap_id>` URI.
+func KBGapURI(spaceSlug, gapID string) (ResourceURI, error) {
+	u := ResourceURI{
+		Space:      spaceSlug,
+		Provider:   URIProviderKB,
+		Kind:       URIKindKBGap,
+		ResourceID: gapID,
+	}
+	if err := u.Validate(); err != nil {
+		return ResourceURI{}, err
+	}
+	return u, nil
+}
+
+// AgentProfileURI builds and validates a canonical `fdb://<space>/agentrooms/agent/<agent_slug>` URI.
+func AgentProfileURI(spaceSlug, agentSlug string) (ResourceURI, error) {
+	if strings.IndexByte(agentSlug, '/') >= 0 {
+		return ResourceURI{}, fmt.Errorf("invalid agent slug %q: must not contain '/'", agentSlug)
+	}
+	u := ResourceURI{
+		Space:      spaceSlug,
+		Provider:   URIProviderAgentRooms,
+		Kind:       URIKindAgent,
+		ResourceID: agentSlug,
+	}
+	if err := u.Validate(); err != nil {
+		return ResourceURI{}, err
+	}
+	return u, nil
+}
+
+// ParseKBDocAnchor parses a KB document URI anchor (`v<positive-int>` or `sec-<slug>`).
+// An empty anchor returns (0, "", true).
+func ParseKBDocAnchor(anchor string) (versionNo int, sectionSlug string, ok bool) {
+	if anchor == "" {
+		return 0, "", true
+	}
+	if strings.HasPrefix(anchor, "v") && len(anchor) > 1 {
+		v, err := strconv.Atoi(anchor[1:])
+		if err != nil || v <= 0 {
+			return 0, "", false
+		}
+		// Reject leading zeros like "v01" or signs like "v+1".
+		if strconv.Itoa(v) != anchor[1:] {
+			return 0, "", false
+		}
+		return v, "", true
+	}
+	if strings.HasPrefix(anchor, "sec-") {
+		slug := anchor[len("sec-"):]
+		if slug == "" || !isValidSpaceSegment(slug) {
+			return 0, "", false
+		}
+		return 0, slug, true
+	}
+	return 0, "", false
+}
 
 // ResourceURI represents the FDBase global resource locator:
 //

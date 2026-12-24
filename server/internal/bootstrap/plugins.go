@@ -20,6 +20,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/compose"
 	"github.com/realchendahuang/fdbase/server/internal/compose/aiwiring"
 	"github.com/realchendahuang/fdbase/server/internal/compose/providers"
+	"github.com/realchendahuang/fdbase/server/internal/compose/synergy"
 	"github.com/realchendahuang/fdbase/server/internal/config"
 	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
@@ -275,6 +276,9 @@ func ActivateCoreCapabilities(st *BuiltinBootstrapState) {
 		Store:     st.Store,
 		Approvals: st.ApprovalSvc,
 	})
+	if _, err := synergy.MountHostRouter(st.Container); err != nil {
+		slog.Warn("failed to mount host-scoped synergy router", "error", err)
+	}
 
 	if st.ApprovalSvc != nil {
 		approvalSvc := st.ApprovalSvc
