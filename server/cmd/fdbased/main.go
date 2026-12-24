@@ -40,6 +40,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
 	"github.com/realchendahuang/fdbase/server/internal/modules/projects"
 	"github.com/realchendahuang/fdbase/server/internal/modules/ragpgvector"
+	"github.com/realchendahuang/fdbase/server/internal/modules/refinery"
 	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
 	"github.com/realchendahuang/fdbase/server/internal/platform/compute"
 	platformcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
@@ -236,7 +237,12 @@ func main() {
 	}
 	cordisContainer := extruntime.NewContainer(containerOpts...)
 	wireHub := newCordisWireHub(cordisContainer, extRegistry)
-	refineryEnabled := enabledModules[kb.ModuleSlug] && strings.TrimSpace(cfg.RefineryURL) != "" && cfg.Profile != config.ProfileMinimal
+	refineryActive, refErr := resolveRefineryPluginEnabled(cfg, enabledModules)
+	if refErr != nil {
+		slog.Error("failed to resolve ext-refinery activation state", "error", refErr)
+		os.Exit(1)
+	}
+	refineryEnabled := refineryActive
 
 	opsProbe.RegisterReadiness("postgres", func(pCtx context.Context) drivers.CheckResult {
 		start := time.Now()
@@ -286,10 +292,10 @@ func main() {
 		gwProxy           *gateway.ProxyHandler
 		convSvc           *conversations.Service
 		kbVFS             *kb.VFSService
-		kbRefinery        *kb.RefineryService
+		kbRefinery        *refinery.RefineryService
 		kbSearch          *kb.SearchService
-		kbEmbedder        *kb.GatewayEmbedder
-		extRefinery       *kb.ExternalRefineryClient
+		kbEmbedder        *refinery.GatewayEmbedder
+		extRefinery       *refinery.ExternalRefineryClient
 		asrClient         meetings.ASRClient
 		tablesStore    *tables.Store
 		approvalSvc    *approvals.Service
@@ -552,8 +558,8 @@ func main() {
 			defer func() { _ = kbVFS.Close() }()
 			aiDeps.KBVFS = kbVFS
 
-			if cfg.Profile != config.ProfileMinimal && strings.TrimSpace(cfg.RefineryURL) != "" {
-				extRefinery, err = kb.NewExternalRefineryClient(kb.ExternalRefineryConfig{
+			if refineryActive && strings.TrimSpace(cfg.RefineryURL) != "" {
+				extRefinery, err = refinery.NewExternalRefineryClient(refinery.ExternalRefineryConfig{
 					BaseURL:              cfg.RefineryURL,
 					APIKey:               cfg.RefineryAPIKey,
 					Engine:               cfg.RefineryEngine,
@@ -565,13 +571,12 @@ func main() {
 				}
 			}
 
-			kbEmbedder = BuildKBEmbedder(aiDeps)
-			aiDeps.SetKBEmbedder(kbEmbedder)
+			if refineryActive {
+				kbEmbedder = BuildKBEmbedder(aiDeps)
+				aiDeps.SetKBEmbedder(kbEmbedder)
 
-			if cfg.Profile != config.ProfileMinimal {
-				kbRefinery, err = kb.NewRefineryService(kb.RefineryConfig{
+				kbRefinery, err = refinery.NewRefineryService(refinery.RefineryConfig{
 					DataDir:        cfg.DataDir,
-					Pool:           dbMgr.Pooled(),
 					VFS:            kbVFS,
 					EventBus:       eventBus,
 					Admission:      memAdmission,
@@ -579,7 +584,7 @@ func main() {
 					Embedder:       kbEmbedder,
 				})
 				if err != nil {
-					slog.Error("failed to initialize kb refinery service", "error", err)
+					slog.Error("failed to initialize ext-refinery service", "error", err)
 					os.Exit(1)
 				}
 				defer func() { _ = kbRefinery.Close() }()
@@ -797,13 +802,17 @@ func main() {
 			chStore := channels.NewStore(dbMgr.Pooled(), vault)
 			locker := drivers.NewMemoryLocker()
 			pwaKey, _ := vault.DeriveKey(platformcrypto.DomainAppHMAC, 32)
+			var inboundRefTrigger platformdb.RefineryTrigger
+			if kbRefinery != nil {
+				inboundRefTrigger = kbRefinery
+			}
 			channelsSvc = channels.NewService(channels.ServiceConfig{
 				Store:           chStore,
 				Hub:             wsHub,
 				WebhookVerifier: bridge.NewWebhookVerifier(),
 				EventBus:        eventBus,
 				Locker:          locker,
-				InboundSink:     &channelInboundAdapter{vfs: kbVFS, refinery: kbRefinery, convs: convSvc},
+				InboundSink:     &channelInboundAdapter{vfs: kbVFS, refinery: inboundRefTrigger, convs: convSvc},
 				ApprovalDecider: &channelApprovalAdapter{approvals: approvalSvc, publicURL: cfg.PublicURL},
 				PublicBaseURL:   cfg.PublicURL,
 				PWASignSecret:   string(pwaKey),
@@ -947,7 +956,7 @@ func main() {
 			aiDeps:           aiDeps,
 			toolRegistry:     BuildToolRegistry(aiDeps),
 			ragEnabled:       ragEnabled,
-			refineryActive:   enabledModules[kb.ModuleSlug] && cfg.Profile != config.ProfileMinimal,
+			refineryActive:   refineryActive,
 		}
 		if err := activateRAGPluginIfEnabled(ctx, bootstrap); err != nil {
 			slog.Error("failed to activate optional rag-pgvector plugin", "error", err)
@@ -1393,6 +1402,46 @@ func resolveRAGPluginEnabled(cfg config.Config, hasPGVector bool) (bool, error) 
 	return hasPGVector, nil
 }
 
+// resolveRefineryPluginEnabled determines whether the optional first-party ext-refinery plugin
+// should activate under FDBASE_PROFILE + FDBASE_PATCH_FILE.
+// In minimal profile (or when explicitly disabled via FDBASE_PATCH_FILE), ext-refinery stays off,
+// zero refinery routes are mounted (404), and ext-vfs remains 100% functional.
+func resolveRefineryPluginEnabled(cfg config.Config, enabledModules map[string]bool) (bool, error) {
+	profile := extsdk.ProfileName(config.NormalizeProfile(cfg.Profile))
+	var patch extsdk.PatchConfig
+	if path := strings.TrimSpace(cfg.PatchFile); path != "" {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return false, fmt.Errorf("read patch file %q: %w", path, err)
+		}
+		parsed, err := extruntime.ParsePatchYAML(raw)
+		if err != nil {
+			return false, err
+		}
+		patch = parsed
+		if parsed.Profile != "" {
+			profile = parsed.Profile
+		}
+	}
+	isRefinerySlug := func(s string) bool {
+		return s == refinery.ModuleSlug || s == "refinery"
+	}
+	for _, s := range patch.Disable {
+		if isRefinerySlug(s) {
+			return false, nil
+		}
+	}
+	for _, s := range patch.Enable {
+		if isRefinerySlug(s) {
+			return true, nil
+		}
+	}
+	if profile == extsdk.ProfileMinimal {
+		return false, nil
+	}
+	return enabledModules[kb.ModuleSlug], nil
+}
+
 func initStore(ctx context.Context, cfg config.Config) (storage.Store, *platformdb.Manager, func()) {
 	if strings.TrimSpace(cfg.DatabaseURL) == "" {
 		slog.Error("FDBASE_DATABASE_URL (PostgreSQL 17) is required; no-database fallback mode is not supported")
@@ -1565,7 +1614,7 @@ func registerServerACPRunners(
 func registerJobHandlers(
 	jobPool *platformjobs.WorkerPool,
 	approvalSvc *approvals.Service,
-	kbRefinery *kb.RefineryService,
+	kbRefinery *refinery.RefineryService,
 	wfSvc *workflows.Service,
 	tablesStore *tables.Store,
 	eventBus drivers.EventBus,
@@ -1695,13 +1744,13 @@ func registerJobHandlers(
 			SourceURI      string             `json:"source_uri"`
 			SourceRev      string             `json:"source_rev"`
 			RelPathHint    string             `json:"rel_path_hint"`
-			Chunks         []kb.DocumentChunk `json:"chunks"`
+			Chunks         []refinery.DocumentChunk `json:"chunks"`
 		}
 		if err := json.Unmarshal(job.Payload, &payload); err != nil {
 			return fmt.Errorf("refinery: invalid payload: %w", err)
 		}
 		if strings.TrimSpace(payload.SpaceSlug) != "" && strings.TrimSpace(payload.RelPath) != "" {
-			_, err := kbRefinery.RefineFileWithOptions(jCtx, strings.TrimSpace(payload.SpaceSlug), strings.TrimSpace(payload.RelPath), kb.RefineOptions{
+			_, err := kbRefinery.RefineFileWithOptions(jCtx, strings.TrimSpace(payload.SpaceSlug), strings.TrimSpace(payload.RelPath), refinery.RefineOptions{
 				Tier:  strings.TrimSpace(payload.Tier),
 				Force: payload.Force,
 				OCR:   payload.OCR,
@@ -1710,7 +1759,7 @@ func registerJobHandlers(
 			return err
 		}
 		if strings.TrimSpace(payload.SpaceID) != "" && strings.TrimSpace(payload.SourceURI) != "" {
-			return kbRefinery.IndexPolymorphicChunks(jCtx, kb.PolymorphicIndexInput{
+			return kbRefinery.IndexPolymorphicChunks(jCtx, refinery.PolymorphicIndexInput{
 				SpaceID:        strings.TrimSpace(payload.SpaceID),
 				SourceProvider: strings.TrimSpace(payload.SourceProvider),
 				SourceKind:     strings.TrimSpace(payload.SourceKind),
@@ -1839,7 +1888,7 @@ func (a *channelApprovalAdapter) DecideByShortID(ctx context.Context, shortID, a
 // to unified microkernel conversations.
 type channelInboundAdapter struct {
 	vfs      *kb.VFSService
-	refinery *kb.RefineryService
+	refinery platformdb.RefineryTrigger
 	convs    *conversations.Service
 }
 
@@ -1859,7 +1908,7 @@ func (s *channelInboundAdapter) RecordInbound(ctx context.Context, in channels.I
 			if sf, err := s.vfs.WriteFile(ctx, spaceSlug, relPath, att.Content, att.MimeType, in.SenderHandle); err == nil {
 				attachmentURIs = append(attachmentURIs, kb.BuildFileSourceURI(spaceSlug, sf.ID))
 				if s.refinery != nil {
-					_, _ = s.refinery.RefineFile(ctx, spaceSlug, sf.RelPath)
+					_, _ = s.refinery.TriggerRefine(ctx, spaceSlug, sf.RelPath, false)
 				}
 			}
 		}

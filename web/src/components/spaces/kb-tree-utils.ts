@@ -257,9 +257,17 @@ export function resolveEntryFolderVariant(
   return isExpanded ? "open" : "closed";
 }
 
-export function resolveEntryFileStatus(entry: KBTreeNodeLike): FileIconStatus | null {
+export interface ResolveEntryFileStatusOptions {
+  includeRefinery?: boolean;
+}
+
+export function resolveEntryFileStatus(
+  entry: KBTreeNodeLike,
+  options?: ResolveEntryFileStatusOptions,
+): FileIconStatus | null {
   if (entry.cache_state === "none") return "cloud-uncached";
   if (entry.locked) return "locked";
+  if (options?.includeRefinery === false) return null;
   switch (entry.refinery_status) {
     case "pending":
       return "pending";

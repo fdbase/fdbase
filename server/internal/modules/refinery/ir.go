@@ -1,4 +1,4 @@
-package kb
+package refinery
 
 import (
 	"crypto/sha256"

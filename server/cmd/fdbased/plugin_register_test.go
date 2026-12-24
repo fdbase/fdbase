@@ -26,6 +26,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
 	"github.com/realchendahuang/fdbase/server/internal/modules/projects"
+	"github.com/realchendahuang/fdbase/server/internal/modules/refinery"
 	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
 	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
 	platformdb "github.com/realchendahuang/fdbase/server/internal/platform/db"
@@ -414,15 +415,40 @@ func TestResolveRAGPluginEnabled_ProfilesAndPatch(t *testing.T) {
 	}
 }
 
+func TestResolveRefineryPluginEnabled_ProfilesAndPatch(t *testing.T) {
+	kbOn := map[string]bool{kb.ModuleSlug: true}
+	kbOff := map[string]bool{}
+
+	if on, err := resolveRefineryPluginEnabled(config.Config{Profile: config.ProfileMinimal}, kbOn); err != nil || on {
+		t.Fatalf("minimal profile must disable ext-refinery: on=%v err=%v", on, err)
+	}
+	if on, err := resolveRefineryPluginEnabled(config.Config{Profile: config.ProfileEnterprise}, kbOn); err != nil || !on {
+		t.Fatalf("enterprise profile with kb must enable ext-refinery: on=%v err=%v", on, err)
+	}
+	if on, err := resolveRefineryPluginEnabled(config.Config{Profile: config.ProfileEnterprise}, kbOff); err != nil || on {
+		t.Fatalf("enterprise profile without kb must disable ext-refinery by default: on=%v err=%v", on, err)
+	}
+	patchDisable := filepath.Join(t.TempDir(), "disable-refinery.yaml")
+	_ = os.WriteFile(patchDisable, []byte("profile: enterprise\ndisable:\n  - ext-refinery\n"), 0o600)
+	if on, err := resolveRefineryPluginEnabled(config.Config{Profile: config.ProfileEnterprise, PatchFile: patchDisable}, kbOn); err != nil || on {
+		t.Fatalf("patch disable must disable ext-refinery: on=%v err=%v", on, err)
+	}
+	patchEnable := filepath.Join(t.TempDir(), "enable-refinery.yaml")
+	_ = os.WriteFile(patchEnable, []byte("profile: minimal\nenable:\n  - ext-refinery\n"), 0o600)
+	if on, err := resolveRefineryPluginEnabled(config.Config{Profile: config.ProfileMinimal, PatchFile: patchEnable}, kbOff); err != nil || !on {
+		t.Fatalf("patch enable must enable ext-refinery: on=%v err=%v", on, err)
+	}
+}
+
 type noopChunkIndexStore struct {
 	platformdb.ChunkIndexStore
 }
 
 func TestRefineryPluginActivation_MinimalVsEnterpriseAndReactiveChunkIndex(t *testing.T) {
 	ctx := context.Background()
-	refSvc, err := kb.NewRefineryService(kb.RefineryConfig{DataDir: t.TempDir()})
+	refSvc, err := refinery.NewRefineryService(refinery.RefineryConfig{DataDir: t.TempDir()})
 	if err != nil {
-		t.Fatalf("kb.NewRefineryService: %v", err)
+		t.Fatalf("refinery.NewRefineryService: %v", err)
 	}
 	t.Cleanup(func() { _ = refSvc.Close() })
 

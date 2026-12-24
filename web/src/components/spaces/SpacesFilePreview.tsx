@@ -336,7 +336,7 @@ export function SpacesFilePreview({
 
   const handleReindexWithTier = useCallback(
     async (tier: KBReindexRequest["tier"], ocr?: boolean) => {
-      if (!relPath || isGitBlob || reindexing) return;
+      if (!refineryEnabled || !relPath || isGitBlob || reindexing) return;
       setReindexing(true);
       try {
         await apiKb.reindexFile(spaceSlug, { path: relPath, tier, force: true, ocr });
@@ -350,7 +350,7 @@ export function SpacesFilePreview({
         setReindexing(false);
       }
     },
-    [isGitBlob, isZh, onReindexFile, reindexing, relPath, spaceSlug],
+    [isGitBlob, isZh, onReindexFile, refineryEnabled, reindexing, relPath, spaceSlug],
   );
 
   const reindexMenuItems = useMemo<ReadonlyArray<ToneDropdownMenuItem>>(
@@ -561,7 +561,7 @@ export function SpacesFilePreview({
     : null;
 
   const showDiagnosticBar =
-    (refineryEnabled || ragChunksEnabled) &&
+    refineryEnabled &&
     !isGitBlob &&
     (viewTab !== "original" ||
       Boolean(refinedData?.refinery_error) ||
@@ -582,7 +582,7 @@ export function SpacesFilePreview({
             mimeType={mimeType}
             size="lg"
             status={iconStatus}
-            showIndexedBadge
+            showIndexedBadge={refineryEnabled}
           />
           <div className="min-w-0 space-y-0.5">
             <div className="flex items-center gap-2">
@@ -893,7 +893,7 @@ export function SpacesFilePreview({
       )}
 
       {/* Extracted Text View */}
-      {!isGitBlob && viewTab === "parsed" ? (
+      {!isGitBlob && refineryEnabled && viewTab === "parsed" ? (
         refinedLoading && !refinedData ? (
           <div className="space-y-2.5 py-4">
             <ToneSkeleton className="h-5 w-1/3" />
@@ -951,7 +951,7 @@ export function SpacesFilePreview({
             />
           </div>
         )
-      ) : !isGitBlob && viewTab === "chunks" ? (
+      ) : !isGitBlob && ragChunksEnabled && viewTab === "chunks" ? (
         /* L2 Indexed Segments Provenance View */
         refinedLoading && !refinedData?.chunks ? (
           <div className="space-y-2.5 py-4">
@@ -1309,7 +1309,7 @@ export function SpacesFilePreview({
                 {formatBytes(preview.entry.size_bytes)}
               </span>
             )}
-            {refinedData?.markdown && (
+            {refineryEnabled && refinedData?.markdown && (
               <ToneButton variant="secondary" size="sm" onClick={() => setViewTab("parsed")}>
                 {isZh ? "查看纯文本内容" : "View Extracted Text"}
               </ToneButton>

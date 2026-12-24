@@ -168,9 +168,10 @@ func BuildUIManifest(ctx context.Context, opts UIManifestOptions) UIManifestPayl
 
 	// Strict zero-coupling capability flags:
 	// - fts & native_tools are always available on pure PG17.
-	// - refinery is active only when configured/enabled and profile != minimal.
+	// - refinery is active when explicitly enabled (and profile != minimal) OR when ext-refinery is active in Cordis.
 	// - rag_pgvector is active only when pgvector is actually installed and profile != minimal.
-	refineryActive := opts.RefineryEnabled && profile != config.ProfileMinimal
+	refineryActive := (opts.RefineryEnabled && profile != config.ProfileMinimal) ||
+		(opts.Container != nil && opts.Container.IsActive("ext-refinery"))
 	ragActive := hasPGVector && profile != config.ProfileMinimal
 
 	caps := map[string]bool{

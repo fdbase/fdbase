@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -20,6 +21,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
 	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
 	modkb "github.com/realchendahuang/fdbase/server/internal/modules/kb"
+	platformdb "github.com/realchendahuang/fdbase/server/internal/platform/db"
 	platformjobs "github.com/realchendahuang/fdbase/server/internal/platform/jobs"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
@@ -49,27 +51,66 @@ func init() {
 			errors.Is(err, modkb.ErrInvalidPartIndex),
 			errors.Is(err, modkb.ErrInvalidInput),
 			errors.Is(err, modkb.ErrUploadIncomplete),
-			errors.Is(err, modkb.ErrUploadSizeMismatch),
-			errors.Is(err, modkb.ErrUnsafeRefineryURL):
+			errors.Is(err, modkb.ErrUploadSizeMismatch):
 			return http.StatusBadRequest, "INVALID_INPUT"
-		case errors.Is(err, modkb.ErrExternalRefineryFailed):
-			return http.StatusBadGateway, "UPSTREAM_UNAVAILABLE"
 		default:
 			return 0, ""
 		}
 	})
 }
 
-// Handler exposes Layer 3 KB VFS, Refinery, and Search HTTP endpoints.
+// Handler exposes Layer 3 KB VFS and Search HTTP endpoints (zero dependency on ext-refinery).
 type Handler struct {
-	Auth       *auth.Service
-	Store      storage.Store
-	Audit      *coreops.AuditService
-	KBVFS      *modkb.VFSService
-	KBRefinery *modkb.RefineryService
-	KBSearch   *modkb.SearchService
-	KBEmbedder *modkb.GatewayEmbedder
-	Jobs       *platformjobs.WorkerPool
+	Auth            *auth.Service
+	Store           storage.Store
+	Audit           *coreops.AuditService
+	KBVFS           *modkb.VFSService
+	RefineryTrigger platformdb.RefineryTrigger
+	KBSearch        *modkb.SearchService
+	KBEmbedder      platformdb.QueryEmbedder
+	Jobs            *platformjobs.WorkerPool
+
+	mu sync.RWMutex
+}
+
+// SetRefineryTrigger safely attaches or detaches the optional ext-refinery trigger callback.
+func (h *Handler) SetRefineryTrigger(t platformdb.RefineryTrigger) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.RefineryTrigger = t
+	h.mu.Unlock()
+}
+
+func (h *Handler) refineryTrigger() platformdb.RefineryTrigger {
+	if h == nil {
+		return nil
+	}
+	h.mu.RLock()
+	t := h.RefineryTrigger
+	h.mu.RUnlock()
+	return t
+}
+
+// SetQueryEmbedder safely attaches or detaches the optional query embedder.
+func (h *Handler) SetQueryEmbedder(e platformdb.QueryEmbedder) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.KBEmbedder = e
+	h.mu.Unlock()
+}
+
+func (h *Handler) queryEmbedder() platformdb.QueryEmbedder {
+	if h == nil {
+		return nil
+	}
+	h.mu.RLock()
+	e := h.KBEmbedder
+	h.mu.RUnlock()
+	return e
 }
 
 var _ httpx.RouteRegistrar = (*Handler)(nil)
@@ -351,20 +392,6 @@ type PinSpaceEntryOutput struct {
 	}
 }
 
-type GetRefinedFileInput struct {
-	Slug   string `path:"slug"`
-	Path   string `query:"path" minLength:"1"`
-	Format string `query:"format" default:"markdown" enum:"markdown,ir,chunks"`
-}
-
-type GetRefinedFileOutput struct {
-	Body modkb.RefinedFileView
-}
-
-type SpaceRefineryStatusOutput struct {
-	Body modkb.RefinerySpaceStatus
-}
-
 type ListSpaceFileVersionsOutput struct {
 	Body struct {
 		Items []modkb.FileVersion `json:"items"`
@@ -399,27 +426,6 @@ type MoveSpaceFileInput struct {
 
 type SpaceFileOutput struct {
 	Body modkb.SpaceFile
-}
-
-type ReindexSpaceFileInput struct {
-	Slug string `path:"slug"`
-	Body struct {
-		Path  string `json:"path" minLength:"1"`
-		Tier  string `json:"tier,omitempty"`
-		Force bool   `json:"force,omitempty"`
-		OCR   bool   `json:"ocr,omitempty"`
-	}
-}
-
-type ReindexSpaceFileOutput struct {
-	Status int
-	Body   struct {
-		Accepted       bool             `json:"accepted"`
-		RelPath        string           `json:"rel_path"`
-		RefineryStatus string           `json:"refinery_status"`
-		JobID          string           `json:"job_id,omitempty"`
-		Result         *modkb.RefineResult `json:"result,omitempty"`
-	}
 }
 
 func (h *Handler) RegisterHuma(api huma.API) {
@@ -497,7 +503,7 @@ func (h *Handler) registerKBRoutes(api huma.API) {
 
 		var refineryStatus, refineryWarning string
 		var chunksIndexed int
-		if h.KBRefinery != nil {
+		if trigger := h.refineryTrigger(); trigger != nil {
 			ext := strings.ToLower(filepath.Ext(file.RelPath))
 			isHeavy := file.SizeBytes > 512*1024 || ext == ".pdf" || ext == ".docx" || ext == ".pptx" || ext == ".xlsx"
 			if isHeavy && h.Jobs != nil {
@@ -521,10 +527,10 @@ func (h *Handler) registerKBRoutes(api huma.API) {
 					if job != nil {
 						jobID = job.ID
 					}
-					_ = h.KBRefinery.MarkFileQueued(ctx, sp.Slug, file.RelPath, jobID)
+					_ = trigger.MarkFileQueued(ctx, sp.Slug, file.RelPath, jobID)
 				} else {
 					slog.Warn("failed to enqueue async refinery job; running sync fallback", "space", sp.Slug, "path", file.RelPath, "error", enqErr)
-					if refRes, refErr := h.KBRefinery.RefineFileDetailed(ctx, sp.Slug, file.RelPath); refErr != nil {
+					if refRes, refErr := trigger.TriggerRefine(ctx, sp.Slug, file.RelPath, false); refErr != nil {
 						refineryStatus = "warning"
 						refineryWarning = refErr.Error()
 						slog.Warn("sync refinery failed after upload", "space", sp.Slug, "path", file.RelPath, "error", refErr)
@@ -537,7 +543,7 @@ func (h *Handler) registerKBRoutes(api huma.API) {
 					}
 				}
 			} else {
-				if refRes, refErr := h.KBRefinery.RefineFileDetailed(ctx, sp.Slug, file.RelPath); refErr != nil {
+				if refRes, refErr := trigger.TriggerRefine(ctx, sp.Slug, file.RelPath, false); refErr != nil {
 					refineryStatus = "warning"
 					refineryWarning = refErr.Error()
 					slog.Warn("kb refinery failed after upload", "space", sp.Slug, "path", file.RelPath, "error", refErr)
@@ -633,8 +639,8 @@ func (h *Handler) registerKBRoutes(api huma.API) {
 			SourceKinds:     in.Body.SourceKinds,
 			TopK:            topK,
 		}
-		if h.KBEmbedder != nil && q != "" {
-			if vec, model, dim, ok := h.KBEmbedder.EmbedQuery(ctx, httpx.CurrentOrgID(ctx), sp.ID, q); ok {
+		if emb := h.queryEmbedder(); emb != nil && q != "" {
+			if vec, model, dim, ok := emb.EmbedQuery(ctx, httpx.CurrentOrgID(ctx), sp.ID, q); ok {
 				searchIn.QueryEmbedding = vec
 				searchIn.EmbeddingModel = model
 				searchIn.EmbeddingDim = dim
@@ -698,12 +704,12 @@ func (h *Handler) registerKBRoutes(api huma.API) {
 			Query:           qStr,
 			TopK:            in.Limit,
 		}
-		if h.KBEmbedder != nil && qStr != "" {
+		if emb := h.queryEmbedder(); emb != nil && qStr != "" {
 			scopeSpace := ""
 			if len(allowedIDs) == 1 {
 				scopeSpace = allowedIDs[0]
 			}
-			if vec, model, dim, ok := h.KBEmbedder.EmbedQuery(ctx, httpx.CurrentOrgID(ctx), scopeSpace, qStr); ok {
+			if vec, model, dim, ok := emb.EmbedQuery(ctx, httpx.CurrentOrgID(ctx), scopeSpace, qStr); ok {
 				searchIn.QueryEmbedding = vec
 				searchIn.EmbeddingModel = model
 				searchIn.EmbeddingDim = dim
@@ -970,8 +976,9 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 			case "unpin":
 				_, _, opErr = h.KBVFS.SetEntryPinned(ctx, sp.Slug, p, "", false)
 			case "reindex":
-				if h.KBRefinery == nil {
-					opErr = errors.New("kb refinery service unavailable")
+				trigger := h.refineryTrigger()
+				if trigger == nil {
+					opErr = errors.New("ext-refinery plugin is not active")
 				} else if h.Jobs != nil {
 					payload, _ := json.Marshal(map[string]any{
 						"space_slug": sp.Slug,
@@ -991,10 +998,10 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 						if job != nil {
 							jobID = job.ID
 						}
-						_ = h.KBRefinery.MarkFileQueued(ctx, sp.Slug, p, jobID)
+						_ = trigger.MarkFileQueued(ctx, sp.Slug, p, jobID)
 					}
 				} else {
-					_, opErr = h.KBRefinery.RefineFileWithOptions(ctx, sp.Slug, p, modkb.RefineOptions{Force: true})
+					_, opErr = trigger.TriggerRefine(ctx, sp.Slug, p, true)
 				}
 			}
 			if opErr != nil {
@@ -1116,8 +1123,8 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
-		if h.KBRefinery != nil {
-			_, _ = h.KBRefinery.RefineFile(ctx, sp.Slug, sf.RelPath)
+		if trigger := h.refineryTrigger(); trigger != nil {
+			_, _ = trigger.TriggerRefine(ctx, sp.Slug, sf.RelPath, false)
 		}
 		return &WriteSpaceFileOutput{Body: modkb.FileEntry{
 			Name:      filepath.Base(sf.RelPath),
@@ -1233,9 +1240,9 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 			if bErr != nil {
 				return nil, httpx.MapErr(bErr)
 			}
-			if h.KBRefinery != nil {
+			if trigger := h.refineryTrigger(); trigger != nil {
 				for _, rf := range batchRes.Files {
-					if _, refErr := h.KBRefinery.RefineFile(ctx, sp.Slug, rf.RelPath); refErr != nil {
+					if _, refErr := trigger.TriggerRefine(ctx, sp.Slug, rf.RelPath, false); refErr != nil {
 						slog.Warn("failed to re-index batch-restored file", "space", sp.Slug, "path", rf.RelPath, "error", refErr)
 					}
 				}
@@ -1265,8 +1272,8 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
-		if h.KBRefinery != nil {
-			if _, refErr := h.KBRefinery.RefineFile(ctx, sp.Slug, sf.RelPath); refErr != nil {
+		if trigger := h.refineryTrigger(); trigger != nil {
+			if _, refErr := trigger.TriggerRefine(ctx, sp.Slug, sf.RelPath, false); refErr != nil {
 				slog.Warn("failed to re-index restored file", "space", sp.Slug, "path", sf.RelPath, "error", refErr)
 			}
 		}
@@ -1306,138 +1313,5 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 			return nil, httpx.MapErr(err)
 		}
 		return &SpaceFileOutput{Body: *sf}, nil
-	})
-
-	huma.Register(api, huma.Operation{
-		OperationID: "get-space-file-refined",
-		Method:      http.MethodGet,
-		Path:        "/api/v1/spaces/{slug}/files/refined",
-		Summary:     "Read refined Markdown, Canonical IR v1, or indexed chunks for a space file",
-		Tags:        []string{"Spaces"},
-	}, func(ctx context.Context, in *GetRefinedFileInput) (*GetRefinedFileOutput, error) {
-		if h.KBRefinery == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "kb refinery service unavailable")
-		}
-		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
-		if err != nil {
-			return nil, httpx.MapErr(err)
-		}
-		if err := httpx.CheckSpacePermission(ctx, h.Auth, sp.ID, auth.PermRead); err != nil {
-			return nil, err
-		}
-		view, err := h.KBRefinery.GetRefinedFile(ctx, sp.Slug, strings.TrimSpace(in.Path), strings.TrimSpace(in.Format))
-		if err != nil {
-			return nil, httpx.MapErr(err)
-		}
-		return &GetRefinedFileOutput{Body: *view}, nil
-	})
-
-	huma.Register(api, huma.Operation{
-		OperationID: "get-space-refinery-status",
-		Method:      http.MethodGet,
-		Path:        "/api/v1/spaces/{slug}/refinery/status",
-		Summary:     "Get Refinery sidecar health and per-status file indexing counts for a space",
-		Tags:        []string{"Spaces"},
-	}, func(ctx context.Context, in *SpaceSlugPathInput) (*SpaceRefineryStatusOutput, error) {
-		if h.KBRefinery == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "kb refinery service unavailable")
-		}
-		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
-		if err != nil {
-			return nil, httpx.MapErr(err)
-		}
-		if err := httpx.CheckSpacePermission(ctx, h.Auth, sp.ID, auth.PermRead); err != nil {
-			return nil, err
-		}
-		st, err := h.KBRefinery.GetRefineryStatus(ctx, sp.Slug)
-		if err != nil {
-			return nil, httpx.MapErr(err)
-		}
-		return &SpaceRefineryStatusOutput{Body: *st}, nil
-	})
-
-	huma.Register(api, huma.Operation{
-		OperationID:   "reindex-space-file",
-		Method:        http.MethodPost,
-		Path:          "/api/v1/spaces/{slug}/files/reindex",
-		Summary:       "Trigger KB refinery re-indexing for a space file (supports tier, force, and ocr options)",
-		Tags:          []string{"Spaces"},
-		DefaultStatus: http.StatusAccepted,
-	}, func(ctx context.Context, in *ReindexSpaceFileInput) (*ReindexSpaceFileOutput, error) {
-		if h.KBRefinery == nil {
-			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "kb refinery service unavailable")
-		}
-		sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), in.Slug)
-		if err != nil {
-			return nil, httpx.MapErr(err)
-		}
-		if err := httpx.CheckSpacePermission(ctx, h.Auth, sp.ID, auth.PermWrite); err != nil {
-			return nil, err
-		}
-		relPath := strings.TrimSpace(in.Body.Path)
-		if relPath == "" {
-			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_INPUT", "path is required")
-		}
-
-		// When async PG job pool is available, enqueue onto refinery_fast / refinery_heavy and return 202 Accepted.
-		if h.Jobs != nil {
-			tierNorm := strings.ToLower(strings.TrimSpace(in.Body.Tier))
-			queue := "refinery_fast"
-			ext := strings.ToLower(filepath.Ext(relPath))
-			if tierNorm == modkb.RefineryTier1Sidecar || tierNorm == modkb.RefineryTier2VLM || tierNorm == "tier1" || tierNorm == "tier2" || in.Body.OCR || ext == ".pdf" || ext == ".pptx" {
-				queue = "refinery_heavy"
-			}
-			payload, _ := json.Marshal(map[string]any{
-				"space_slug": sp.Slug,
-				"space_id":   sp.ID,
-				"rel_path":   relPath,
-				"tier":       strings.TrimSpace(in.Body.Tier),
-				"force":      in.Body.Force,
-				"ocr":        in.Body.OCR,
-			})
-			enqCtx, cancelEnq := context.WithTimeout(ctx, 2*time.Second)
-			job, enqErr := h.Jobs.Enqueue(enqCtx, platformjobs.JobInput{
-				Queue:   queue,
-				Kind:    "kb.refine_file",
-				Payload: payload,
-			})
-			cancelEnq()
-			if enqErr == nil || errors.Is(enqErr, platformjobs.ErrDuplicateJob) {
-				jobID := ""
-				if job != nil {
-					jobID = job.ID
-				}
-				_ = h.KBRefinery.MarkFileQueued(ctx, sp.Slug, relPath, jobID)
-				out := &ReindexSpaceFileOutput{Status: http.StatusAccepted}
-				out.Body.Accepted = true
-				out.Body.RelPath = relPath
-				out.Body.RefineryStatus = modkb.RefineryStatusQueued
-				out.Body.JobID = jobID
-				return out, nil
-			}
-		}
-
-		detailed, err := h.KBRefinery.RefineFileWithOptions(ctx, sp.Slug, relPath, modkb.RefineOptions{
-			Tier:  strings.TrimSpace(in.Body.Tier),
-			Force: in.Body.Force,
-			OCR:   in.Body.OCR,
-		})
-		if err != nil {
-			return nil, httpx.MapErr(err)
-		}
-		out := &ReindexSpaceFileOutput{Status: http.StatusOK}
-		out.Body.Accepted = true
-		out.Body.RelPath = relPath
-		if detailed != nil {
-			out.Body.RefineryStatus = detailed.RefineryStatus
-			if out.Body.RefineryStatus == "" {
-				out.Body.RefineryStatus = modkb.RefineryStatusIndexed
-			}
-			if detailed.RefineResult != nil {
-				out.Body.RelPath = detailed.RefineResult.RelPath
-				out.Body.Result = detailed.RefineResult
-			}
-		}
-		return out, nil
 	})
 }

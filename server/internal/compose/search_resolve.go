@@ -25,6 +25,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/projects"
 	_ "github.com/realchendahuang/fdbase/server/internal/modules/ragpgvector"
 	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
+	platformdb "github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
@@ -93,7 +94,7 @@ type SearchService struct {
 	// Legacy fields preserved solely for zero-breakage compatibility with existing test wiring.
 	KBVFS      *kb.VFSService
 	KBSearch   *kb.SearchService
-	KBEmbedder *kb.GatewayEmbedder
+	KBEmbedder platformdb.QueryEmbedder
 	Tables     *tables.Store
 	Approvals  *approvals.Service
 	Projects   *projects.Service

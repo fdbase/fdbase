@@ -9,6 +9,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/compose"
 	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
+	platformdb "github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
@@ -16,7 +17,7 @@ import (
 type KBProvider struct {
 	Search           *kb.SearchService
 	VFS              *kb.VFSService
-	GetEmbedder      func() *kb.GatewayEmbedder
+	GetEmbedder      func() platformdb.QueryEmbedder
 	ResolveSpaceSlug SpaceSlugResolver
 	NormalizeURI     CitationURINormalizer
 }

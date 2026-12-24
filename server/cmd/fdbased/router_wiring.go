@@ -30,6 +30,7 @@ import (
 	apimeetings "github.com/realchendahuang/fdbase/server/internal/api/meetings"
 	apiops "github.com/realchendahuang/fdbase/server/internal/api/ops"
 	apiprojects "github.com/realchendahuang/fdbase/server/internal/api/projects"
+	apirefinery "github.com/realchendahuang/fdbase/server/internal/api/refinery"
 	apisamples "github.com/realchendahuang/fdbase/server/internal/api/samples"
 	apisearch "github.com/realchendahuang/fdbase/server/internal/api/search"
 	apispaces "github.com/realchendahuang/fdbase/server/internal/api/spaces"
@@ -57,6 +58,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/gitkb"
 	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
 	"github.com/realchendahuang/fdbase/server/internal/modules/projects"
+	"github.com/realchendahuang/fdbase/server/internal/modules/refinery"
 	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
 	"github.com/realchendahuang/fdbase/server/internal/platform/compute"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
@@ -83,9 +85,9 @@ type controlPlaneRuntime struct {
 	computeSvc     *compute.Service
 	computeNodeHub *bridge.ComputeNodeWSHub
 	kbVFS          *kb.VFSService
-	kbRefinery     *kb.RefineryService
+	kbRefinery     *refinery.RefineryService
 	kbSearch       *kb.SearchService
-	kbEmbedder     *kb.GatewayEmbedder
+	kbEmbedder     *refinery.GatewayEmbedder
 	tablesStore    *tables.Store
 	approvalSvc    *approvals.Service
 	wfSvc          *workflows.Service
@@ -541,6 +543,7 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 	} else if rt.includeAllForOpenAPI {
 		registrars = append(registrars,
 			&apikb.Handler{},
+			&apirefinery.Handler{},
 			&apitables.Handler{},
 			&apiconv.Handler{},
 			&apichannels.Handler{},

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
+	modrefinery "github.com/realchendahuang/fdbase/server/internal/modules/refinery"
 	modsamples "github.com/realchendahuang/fdbase/server/internal/modules/samples"
 	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
 	"github.com/realchendahuang/fdbase/server/internal/testkernel"
@@ -38,17 +39,17 @@ func setupSamplesHandlerWithTestKernel(t *testing.T, withRefinery bool) (*testke
 	}
 	t.Cleanup(func() { _ = vfs.Close() })
 
-	var refinery *kb.RefineryService
+	var refinerySvc *modrefinery.RefineryService
 	if withRefinery {
-		refinery, err = kb.NewRefineryService(kb.RefineryConfig{
+		refinerySvc, err = modrefinery.NewRefineryService(modrefinery.RefineryConfig{
 			DataDir:  tk.DataDir,
-			Pool:     tk.Pool,
 			VFS:      vfs,
 			EventBus: tk.EventBus,
 		})
 		if err != nil {
-			t.Fatalf("kb.NewRefineryService: %v", err)
+			t.Fatalf("refinery.NewRefineryService: %v", err)
 		}
+		t.Cleanup(func() { _ = refinerySvc.Close() })
 	}
 
 	h.Auth = tk.Auth
@@ -56,7 +57,9 @@ func setupSamplesHandlerWithTestKernel(t *testing.T, withRefinery bool) (*testke
 	h.Approvals = tk.Approvals
 	h.Tables = tables.NewStore(tk.Pool)
 	h.KBVFS = vfs
-	h.KBRefinery = refinery
+	if refinerySvc != nil {
+		h.KBRefinery = refinerySvc
+	}
 
 	return tk, h
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 	modsamples "github.com/realchendahuang/fdbase/server/internal/modules/samples"
 	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
+	platformdb "github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
 
@@ -45,7 +46,7 @@ type Handler struct {
 	Approvals  *approvals.Service
 	Tables     *tables.Store
 	KBVFS      *kb.VFSService
-	KBRefinery *kb.RefineryService
+	KBRefinery platformdb.RefineryTrigger
 }
 
 var (
@@ -171,7 +172,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 
 type kbSampleFileWriter struct {
 	vfs      *kb.VFSService
-	refinery *kb.RefineryService
+	refinery platformdb.RefineryTrigger
 }
 
 func (w *kbSampleFileWriter) WriteAndIndexFile(ctx context.Context, in modsamples.FileWriteInput) (modsamples.FileWriteResult, error) {
@@ -181,7 +182,7 @@ func (w *kbSampleFileWriter) WriteAndIndexFile(ctx context.Context, in modsample
 	}
 	sourceURI := kb.BuildFileSourceURI(in.SpaceSlug, sf.ID)
 	if w.refinery != nil {
-		if refRes, refErr := w.refinery.RefineFile(ctx, in.SpaceSlug, in.RelPath); refErr == nil && refRes.SourceURI != "" {
+		if refRes, refErr := w.refinery.TriggerRefine(ctx, in.SpaceSlug, in.RelPath, false); refErr == nil && refRes != nil && refRes.SourceURI != "" {
 			sourceURI = refRes.SourceURI
 		}
 	}

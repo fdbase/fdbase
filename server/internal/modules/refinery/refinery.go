@@ -1,10 +1,9 @@
-package kb
+package refinery
 
 import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/csv"
 	"encoding/hex"
 	"encoding/json"
@@ -22,13 +21,12 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/xuri/excelize/v2"
 
 	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/platform/memory"
+	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
 const (
@@ -70,10 +68,11 @@ type Embedder interface {
 }
 
 // RefineryConfig configures the tiered refinement and polymorphic chunk indexing pipeline.
+// Note: ext-refinery executes ZERO SQL against space_files; it interacts with ext-vfs
+// exclusively via the Layer 2 db.VFSRefineryBridge SPI (injected here or reactively via Cordis).
 type RefineryConfig struct {
 	DataDir         string
-	Pool            *pgxpool.Pool
-	VFS             *VFSService
+	VFS             db.VFSRefineryBridge
 	Admission       *memory.Admission
 	EventBus        drivers.EventBus
 	ExternalParsers []ExternalParser
@@ -89,7 +88,7 @@ type RefineOptions struct {
 	Tier  string // "" | "auto" | "tier0_builtin" | "tier1_sidecar" | "tier2_vlm"
 	Force bool   // bypass profile-keyed IR cache
 	OCR   bool   // request OCR when sidecar supports it
-	JobID string // optional background job identifier persisted to space_files.last_job_id
+	JobID string // optional background job identifier persisted via VFSRefineryBridge
 }
 
 // DocumentChunk represents one structured chunk prepared for optional RAG indexing.
@@ -131,14 +130,7 @@ type RefinedFileView struct {
 }
 
 // RefineryStatusCounts aggregates per-status file counts in a space.
-type RefineryStatusCounts struct {
-	Pending int `json:"pending"`
-	Queued  int `json:"queued"`
-	Parsing int `json:"parsing"`
-	Indexed int `json:"indexed"`
-	Partial int `json:"partial"`
-	Failed  int `json:"failed"`
-}
+type RefineryStatusCounts = db.VFSRefineryStatusCounts
 
 // RefinerySpaceStatus is the response payload for GET /api/v1/spaces/{slug}/refinery/status.
 type RefinerySpaceStatus struct {
@@ -165,17 +157,17 @@ type PolymorphicIndexInput struct {
 
 // RefineryService handles SHA-256 + profile-hash deduplicated refinement
 // (.cache/<sha256>.<profile_hash>.ir.json), 3-tier extraction, structure-aware chunking
-// with provenance anchors, automatic async HNSW index provisioning, and indexing into PG17.
+// with provenance anchors, automatic async HNSW index provisioning, and status reporting
+// over the narrow Layer 2 db.VFSRefineryBridge contract.
 type RefineryService struct {
 	dataDir       string
-	pool          *pgxpool.Pool
-	vfs           *VFSService
 	admission     *memory.Admission
 	eventBus      drivers.EventBus
 	refineryStore *drivers.LocalRootStorage
 	chunkMaxRunes int
 
 	mu             sync.RWMutex
+	vfs            db.VFSRefineryBridge
 	parsers        []ExternalParser
 	externalClient *ExternalRefineryClient
 	embedder       Embedder
@@ -184,6 +176,9 @@ type RefineryService struct {
 
 	ensuredHNSW sync.Map // "<model>:<dim>" -> struct{}
 }
+
+// Compile-time check ensuring *RefineryService satisfies db.RefineryTrigger.
+var _ db.RefineryTrigger = (*RefineryService)(nil)
 
 // NewRefineryService constructs a RefineryService rooted at <DataDir>/refinery.
 func NewRefineryService(cfg RefineryConfig) (*RefineryService, error) {
@@ -196,13 +191,13 @@ func NewRefineryService(cfg RefineryConfig) (*RefineryService, error) {
 	}
 	absDataDir, err := filepath.Abs(dataDir)
 	if err != nil {
-		return nil, fmt.Errorf("kb: resolve refinery dataDir: %w", err)
+		return nil, fmt.Errorf("refinery: resolve dataDir: %w", err)
 	}
 
 	refineryDir := filepath.Join(absDataDir, "refinery")
 	st, err := drivers.NewLocalRootStorage(refineryDir)
 	if err != nil {
-		return nil, fmt.Errorf("kb: open refinery storage: %w", err)
+		return nil, fmt.Errorf("refinery: open refinery storage: %w", err)
 	}
 
 	maxRunes := cfg.ChunkMaxRunes
@@ -215,7 +210,6 @@ func NewRefineryService(cfg RefineryConfig) (*RefineryService, error) {
 
 	return &RefineryService{
 		dataDir:        absDataDir,
-		pool:           cfg.Pool,
 		vfs:            cfg.VFS,
 		admission:      cfg.Admission,
 		eventBus:       cfg.EventBus,
@@ -227,6 +221,26 @@ func NewRefineryService(cfg RefineryConfig) (*RefineryService, error) {
 		chunkIndex:     cfg.ChunkIndex,
 		chunkIndexSet:  cfg.ChunkIndex != nil,
 	}, nil
+}
+
+// SetVFSBridge attaches (or detaches when nil) the Layer 2 VFSRefineryBridge contract.
+func (r *RefineryService) SetVFSBridge(bridge db.VFSRefineryBridge) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.vfs = bridge
+	r.mu.Unlock()
+}
+
+func (r *RefineryService) resolveVFSBridge() db.VFSRefineryBridge {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	v := r.vfs
+	r.mu.RUnlock()
+	return v
 }
 
 // SetChunkIndex attaches (or detaches when nil) an optional ChunkIndexStore backend.
@@ -289,28 +303,248 @@ func (r *RefineryService) WithExternalClient(client *ExternalRefineryClient) *Re
 	return r
 }
 
+// SidecarStatus reports whether an external sidecar client is configured and healthy.
+func (r *RefineryService) SidecarStatus(ctx context.Context) (configured, healthy bool) {
+	if r == nil {
+		return false, false
+	}
+	r.mu.RLock()
+	extClient := r.externalClient
+	r.mu.RUnlock()
+	if extClient == nil {
+		return false, false
+	}
+	return true, extClient.HealthCheck(ctx)
+}
+
+// TriggerRefine implements db.RefineryTrigger for decoupled upstream VFS/Samples/Channels callers.
+func (r *RefineryService) TriggerRefine(ctx context.Context, spaceSlug, relPath string, force bool) (*db.RefineryTriggerResult, error) {
+	if r == nil {
+		return nil, nil
+	}
+	detailed, err := r.RefineFileWithOptions(ctx, spaceSlug, relPath, RefineOptions{Force: force})
+	if err != nil {
+		return nil, err
+	}
+	out := &db.RefineryTriggerResult{
+		RefineryStatus: detailed.RefineryStatus,
+	}
+	if detailed.RefineResult != nil {
+		out.SourceURI = detailed.RefineResult.SourceURI
+		out.ChunksIndexed = detailed.RefineResult.ChunksIndexed
+	}
+	if out.RefineryStatus == "" {
+		out.RefineryStatus = RefineryStatusIndexed
+	}
+	return out, nil
+}
+
 // MarkFileQueued marks a file as queued for asynchronous refinement and records its job_id.
 func (r *RefineryService) MarkFileQueued(ctx context.Context, spaceSlug, relPath, jobID string) error {
-	if r == nil || r.vfs == nil {
+	vfs := r.resolveVFSBridge()
+	if r == nil || vfs == nil {
 		return nil
 	}
-	cleanPath, err := sanitizeRelPath(relPath, false)
-	if err != nil {
-		return err
+	return vfs.MarkVFSFileRefineryQueued(ctx, spaceSlug, relPath, jobID)
+}
+
+// DeleteRefinedMirror removes the refined Markdown mirror for a deleted VFS file (best-effort).
+func (r *RefineryService) DeleteRefinedMirror(ctx context.Context, spaceSlug, relPath string) error {
+	if r == nil || r.refineryStore == nil {
+		return nil
 	}
-	space, err := r.vfs.lookupSpace(ctx, spaceSlug)
+	cleanPath, err := sanitizeRelPath(relPath)
 	if err != nil {
-		return err
+		return nil
 	}
-	_, err = r.pool.Exec(ctx, `
-		UPDATE space_files
-		SET refinery_status = 'queued',
-		    refinery_error = '',
-		    last_job_id = CASE WHEN $3 <> '' THEN $3 ELSE last_job_id END,
-		    updated_at = now()
-		WHERE space_id = $1::uuid AND rel_path = $2 AND deleted_at IS NULL
-	`, space.ID, cleanPath, strings.TrimSpace(jobID))
-	return err
+	mirrorRel := path.Join(strings.TrimSpace(spaceSlug), cleanPath+".md")
+	_ = r.refineryStore.Delete(ctx, mirrorRel)
+	return nil
+}
+
+// ExtractDocument executes the standalone 3-tier parsing, Canonical IR v1 caching, and
+// structure-aware chunking pipeline on raw bytes WITHOUT requiring ext-vfs to be mounted.
+func (r *RefineryService) ExtractDocument(ctx context.Context, req ParseRequest, opts RefineOptions) (*DetailedRefineResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if r == nil || r.refineryStore == nil {
+		return nil, fmt.Errorf("%w: refinery service not initialized", ErrInvalidInput)
+	}
+	cleanPath, err := sanitizeRelPath(req.RelPath)
+	if err != nil {
+		return nil, err
+	}
+	req.RelPath = cleanPath
+
+	digest := strings.TrimSpace(req.SHA256)
+	if digest == "" {
+		sum := sha256.Sum256(req.Data)
+		digest = hex.EncodeToString(sum[:])
+		req.SHA256 = digest
+	}
+
+	reqTier := normalizeRequestedTier(opts.Tier)
+	r.mu.RLock()
+	extClient := r.externalClient
+	r.mu.RUnlock()
+
+	profileEngine := "builtin"
+	if extClient != nil && reqTier != RefineryTier0Builtin {
+		profileEngine = extClient.Engine()
+	}
+	profileHash := ComputeProfileHash(reqTier, profileEngine, opts.OCR)
+
+	irCacheRel := path.Join(".cache", digest+"."+profileHash+".ir.json")
+	cacheRel := path.Join(".cache", digest+".md")
+	cacheMetaRel := path.Join(".cache", digest+".meta.json")
+
+	var (
+		ir             *CanonicalIR
+		markdown       string
+		cacheHit       bool
+		parserName     string
+		engineName     string
+		anchors        []SourceAnchor
+		fallback       bool
+		fallbackReason string
+		tier           = RefineryTier0Builtin
+		refStatus      = RefineryStatusIndexed
+		warnings       []string
+	)
+
+	if !opts.Force {
+		if irBytes, readErr := r.refineryStore.Read(ctx, irCacheRel); readErr == nil && len(irBytes) > 0 {
+			var cachedIR CanonicalIR
+			if json.Unmarshal(irBytes, &cachedIR) == nil && cachedIR.Version == CanonicalIRVersion {
+				ir = &cachedIR
+				markdown = cachedIR.RenderMarkdown()
+				cacheHit = true
+				parserName = "cache"
+				engineName = cachedIR.DocMeta.Engine
+				if cachedIR.DocMeta.Tier != "" {
+					tier = cachedIR.DocMeta.Tier
+				}
+				warnings = append([]string(nil), cachedIR.DocMeta.Warnings...)
+				if cachedIR.DocMeta.NeedsOCR {
+					refStatus = RefineryStatusPartial
+				}
+				if metaBytes, metaErr := r.refineryStore.Read(ctx, cacheMetaRel); metaErr == nil && len(metaBytes) > 0 {
+					var cm cachedRefineryMeta
+					if json.Unmarshal(metaBytes, &cm) == nil {
+						anchors = cm.Anchors
+					}
+				}
+			}
+		}
+	}
+
+	if !cacheHit {
+		if r.admission != nil {
+			lease, acqErr := r.admission.Acquire(ctx, memory.KindRefinery, 0)
+			if acqErr != nil {
+				return nil, acqErr
+			}
+			defer lease.Release()
+		}
+
+		start := time.Now()
+		extIR, md, pName, pTier, eng, extAnchors, isFallback, fbReason, parseErr := r.extractDocumentIR(ctx, ParseRequest{
+			SpaceSlug: req.SpaceSlug,
+			RelPath:   req.RelPath,
+			MimeType:  req.MimeType,
+			SHA256:    digest,
+			Data:      req.Data,
+			ForceOCR:  opts.OCR || req.ForceOCR,
+		}, reqTier, profileHash)
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		if extIR != nil {
+			extIR.DocMeta.DurationMS = time.Since(start).Milliseconds()
+			extIR.DocMeta.ProfileHash = profileHash
+			ir = extIR
+		}
+		markdown = md
+		parserName = pName
+		tier = pTier
+		engineName = eng
+		anchors = extAnchors
+		fallback = isFallback
+		fallbackReason = fbReason
+
+		if ir != nil {
+			warnings = append([]string(nil), ir.DocMeta.Warnings...)
+		}
+		if fallback && fallbackReason != "" {
+			warnings = appendUniqueString(warnings, fallbackReason)
+		}
+		if (ir != nil && ir.DocMeta.NeedsOCR) || tier == RefineryTierMetaOnly {
+			refStatus = RefineryStatusPartial
+		}
+
+		if !fallback {
+			if ir != nil {
+				if irJSON, jErr := json.Marshal(ir); jErr == nil {
+					_ = r.refineryStore.WriteAtomic(ctx, irCacheRel, irJSON, 0o644)
+				}
+			}
+			if err := r.refineryStore.WriteAtomic(ctx, cacheRel, []byte(markdown), 0o644); err != nil {
+				return nil, fmt.Errorf("refinery: write cache %s: %w", cacheRel, err)
+			}
+			if engineName != "" || len(anchors) > 0 {
+				if metaBytes, mErr := json.Marshal(cachedRefineryMeta{
+					Engine:  engineName,
+					Tier:    tier,
+					Anchors: anchors,
+				}); mErr == nil {
+					_ = r.refineryStore.WriteAtomic(ctx, cacheMetaRel, metaBytes, 0o644)
+				}
+			}
+		}
+	}
+
+	var chunks []DocumentChunk
+	if ir != nil && len(ir.Blocks) > 0 {
+		chunks = ChunkCanonicalIR(ir, "", req.RelPath, r.chunkMaxRunes)
+	} else {
+		chunks = ChunkMarkdown(markdown, "", req.RelPath, r.chunkMaxRunes)
+	}
+	if engineName != "" || len(anchors) > 0 || fallback {
+		applySourceAnchors(chunks, anchors, engineName, fallback, fallbackReason)
+	}
+
+	var pageCount int
+	var ocrApplied, needsOCR bool
+	if ir != nil {
+		pageCount = ir.DocMeta.PageCount
+		ocrApplied = ir.DocMeta.OCRApplied
+		needsOCR = ir.DocMeta.NeedsOCR
+	}
+
+	return &DetailedRefineResult{
+		RefineResult: &RefineResult{
+			SpaceSlug:     req.SpaceSlug,
+			RelPath:       req.RelPath,
+			SHA256:        digest,
+			CacheHit:      cacheHit,
+			ParserName:    parserName,
+			RefineryTier:  tier,
+			ChunksIndexed: len(chunks),
+			MarkdownBytes: len(markdown),
+		},
+		Engine:         engineName,
+		RefineryStatus: refStatus,
+		ProfileHash:    profileHash,
+		PageCount:      pageCount,
+		OCRApplied:     ocrApplied,
+		NeedsOCR:       needsOCR,
+		Warnings:       warnings,
+		Fallback:       fallback,
+		FallbackReason: fallbackReason,
+		Anchors:        anchors,
+		IR:             ir,
+	}, nil
 }
 
 // RefineFile refines a Space VFS file using default automatic tier routing.
@@ -329,30 +563,25 @@ func (r *RefineryService) RefineFileDetailed(ctx context.Context, spaceSlug, rel
 
 // RefineFileWithOptions executes the 3-tier file parsing pipeline with profile-isolated
 // Canonical IR v1 caching (<dataDir>/refinery/.cache/<sha256>.<profile_hash>.ir.json),
-// structure-aware chunking, automatic async HNSW index provisioning, and PG17 status updates.
+// structure-aware chunking, automatic async HNSW index provisioning, and status updates
+// delegated cleanly to ext-vfs via db.VFSRefineryBridge (zero cross-table SQL).
 func (r *RefineryService) RefineFileWithOptions(ctx context.Context, spaceSlug, relPath string, opts RefineOptions) (*DetailedRefineResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if r.vfs == nil {
-		return nil, fmt.Errorf("%w: VFSService is required for RefineFile", ErrInvalidInput)
+	vfs := r.resolveVFSBridge()
+	if vfs == nil {
+		return nil, fmt.Errorf("%w: VFSRefineryBridge is required for RefineFile", ErrInvalidInput)
 	}
 
-	raw, sf, err := r.vfs.ReadFile(ctx, spaceSlug, relPath)
+	raw, sf, err := vfs.ReadVFSFileForRefinery(ctx, spaceSlug, relPath)
 	if err != nil {
 		return nil, err
 	}
 
-	// Mark file as parsing in PG before running heavy extractors.
+	// Mark file as parsing via VFS SPI before running heavy extractors.
 	if sf.ID != "" {
-		_, _ = r.pool.Exec(ctx, `
-			UPDATE space_files
-			SET refinery_status = 'parsing',
-			    refinery_error = '',
-			    last_job_id = CASE WHEN $2 <> '' THEN $2 ELSE last_job_id END,
-			    updated_at = now()
-			WHERE id = $1::uuid
-		`, sf.ID, strings.TrimSpace(opts.JobID))
+		_ = vfs.MarkVFSFileRefineryParsing(ctx, sf.ID, strings.TrimSpace(opts.JobID))
 	}
 
 	digest := sf.SHA256
@@ -475,7 +704,7 @@ func (r *RefineryService) RefineFileWithOptions(ctx context.Context, spaceSlug, 
 			}
 			if err := r.refineryStore.WriteAtomic(ctx, cacheRel, []byte(markdown), 0o644); err != nil {
 				r.recordRefineryFailure(ctx, sf.ID, err)
-				return nil, fmt.Errorf("kb: write refinery cache %s: %w", cacheRel, err)
+				return nil, fmt.Errorf("refinery: write cache %s: %w", cacheRel, err)
 			}
 			if engineName != "" || len(anchors) > 0 {
 				if metaBytes, mErr := json.Marshal(cachedRefineryMeta{
@@ -491,7 +720,7 @@ func (r *RefineryService) RefineFileWithOptions(ctx context.Context, spaceSlug, 
 
 	if err := r.refineryStore.WriteAtomic(ctx, mirrorRel, []byte(markdown), 0o644); err != nil {
 		r.recordRefineryFailure(ctx, sf.ID, err)
-		return nil, fmt.Errorf("kb: write refinery mirror %s: %w", mirrorRel, err)
+		return nil, fmt.Errorf("refinery: write mirror %s: %w", mirrorRel, err)
 	}
 
 	// 3. Structure-aware chunking from Canonical IR v1 (protects code fences & repeats table headers).
@@ -518,7 +747,7 @@ func (r *RefineryService) RefineFileWithOptions(ctx context.Context, spaceSlug, 
 		durationMS = ir.DocMeta.DurationMS
 	}
 
-	// 4. Optional embedding + RAG chunk index upsert + space_files observability update.
+	// 4. Optional embedding + RAG chunk index upsert + VFS observability update via SPI.
 	if sf.SpaceID != "" {
 		var embeddings [][]float32
 		var embModel string
@@ -540,10 +769,10 @@ func (r *RefineryService) RefineFileWithOptions(ctx context.Context, spaceSlug, 
 			vecs, embErr := embedder.Embed(ctx, texts)
 			if embErr != nil {
 				r.recordRefineryFailure(ctx, sf.ID, embErr)
-				return nil, fmt.Errorf("kb: embed chunks: %w", embErr)
+				return nil, fmt.Errorf("refinery: embed chunks: %w", embErr)
 			}
 			if len(vecs) != len(chunks) {
-				e := fmt.Errorf("kb: embedder returned %d vectors for %d chunks", len(vecs), len(chunks))
+				e := fmt.Errorf("refinery: embedder returned %d vectors for %d chunks", len(vecs), len(chunks))
 				r.recordRefineryFailure(ctx, sf.ID, e)
 				return nil, e
 			}
@@ -572,30 +801,23 @@ func (r *RefineryService) RefineFileWithOptions(ctx context.Context, spaceSlug, 
 			if warnings == nil {
 				warnings = []string{}
 			}
-			warningsJSON, _ := json.Marshal(warnings)
-			metaJSON, _ := json.Marshal(map[string]any{
-				"page_count":    pageCount,
-				"ocr_applied":   ocrApplied,
-				"needs_ocr":     needsOCR,
-				"quality_flags": qualityFlags,
-				"duration_ms":   durationMS,
-			})
-			if _, err := r.pool.Exec(ctx, `
-				UPDATE space_files
-				SET refinery_tier = $2,
-				    refinery_status = $3,
-				    refinery_engine = $4,
-				    refinery_profile_hash = $5,
-				    refinery_error = '',
-				    refinery_warnings = $6::jsonb,
-				    refinery_meta = $7::jsonb,
-				    chunks_count = $8,
-				    refinery_cache_sha256 = $9,
-				    refined_at = now(),
-				    updated_at = now()
-				WHERE id = $1::uuid
-			`, sf.ID, tier, refStatus, engineName, profileHash, string(warningsJSON), string(metaJSON), len(chunks), digest); err != nil {
-				return nil, fmt.Errorf("kb: update space_files refinery status: %w", err)
+			if err := vfs.UpdateVFSFileRefineryResult(ctx, sf.ID, db.VFSRefineryStatusUpdate{
+				Tier:        tier,
+				Status:      refStatus,
+				Engine:      engineName,
+				ProfileHash: profileHash,
+				Warnings:    warnings,
+				Meta: map[string]any{
+					"page_count":    pageCount,
+					"ocr_applied":   ocrApplied,
+					"needs_ocr":     needsOCR,
+					"quality_flags": qualityFlags,
+					"duration_ms":   durationMS,
+				},
+				ChunksCount: len(chunks),
+				CacheSHA256: digest,
+			}); err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -633,11 +855,22 @@ func (r *RefineryService) RefineFileWithOptions(ctx context.Context, spaceSlug, 
 	if r.eventBus != nil {
 		payload, _ := json.Marshal(detailed)
 		_ = r.eventBus.Publish(ctx, drivers.Event{
-			Type:       "vfs.file.refined",
-			Source:     "/core/kb/refinery",
-			SpaceID:    sf.SpaceID,
-			SubjectURI: sourceURI,
-			Data:       payload,
+			SpecVersion: drivers.CloudEventsSpecVersion,
+			Type:        "vfs.file.refined",
+			Source:      "/modules/refinery",
+			SpaceID:     sf.SpaceID,
+			SubjectURI:  sourceURI,
+			Time:        time.Now().UTC(),
+			Data:        payload,
+		})
+		_ = r.eventBus.Publish(ctx, drivers.Event{
+			SpecVersion: drivers.CloudEventsSpecVersion,
+			Type:        extsdk.EventRefineryArtifactReady,
+			Source:      "/modules/refinery",
+			SpaceID:     sf.SpaceID,
+			SubjectURI:  sourceURI,
+			Time:        time.Now().UTC(),
+			Data:        payload,
 		})
 	}
 	return detailed, nil
@@ -647,17 +880,11 @@ func (r *RefineryService) recordRefineryFailure(ctx context.Context, fileID stri
 	if r == nil || fileID == "" || err == nil {
 		return
 	}
-	msg := strings.TrimSpace(err.Error())
-	if len(msg) > 2000 {
-		msg = msg[:2000]
+	vfs := r.resolveVFSBridge()
+	if vfs == nil {
+		return
 	}
-	_, _ = r.pool.Exec(ctx, `
-		UPDATE space_files
-		SET refinery_status = 'failed',
-		    refinery_error = $2,
-		    updated_at = now()
-		WHERE id = $1::uuid
-	`, fileID, msg)
+	_ = vfs.MarkVFSFileRefineryFailed(ctx, fileID, err.Error())
 }
 
 // GetRefinedFile loads refined Markdown, optional Canonical IR v1, and optional chunks for a file.
@@ -666,73 +893,49 @@ func (r *RefineryService) GetRefinedFile(ctx context.Context, spaceSlug, relPath
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if r.vfs == nil {
-		return nil, fmt.Errorf("%w: VFSService is required", ErrInvalidInput)
+	vfs := r.resolveVFSBridge()
+	if vfs == nil {
+		return nil, fmt.Errorf("%w: VFSRefineryBridge is required", ErrInvalidInput)
 	}
-	cleanPath, err := sanitizeRelPath(relPath, false)
-	if err != nil {
-		return nil, err
-	}
-	space, err := r.vfs.lookupSpace(ctx, spaceSlug)
+	ref, err := vfs.LookupVFSFileRefineryMeta(ctx, spaceSlug, relPath)
 	if err != nil {
 		return nil, err
 	}
 
 	view := &RefinedFileView{
-		RelPath:          cleanPath,
-		RefineryStatus:   RefineryStatusPending,
-		RefineryTier:     RefineryTierMetaOnly,
-		RefineryWarnings: []string{},
+		RelPath:          ref.RelPath,
+		RefineryStatus:   ref.RefineryStatus,
+		RefineryTier:     ref.RefineryTier,
+		RefineryEngine:   ref.RefineryEngine,
+		RefineryError:    ref.RefineryError,
+		RefineryWarnings: ref.RefineryWarnings,
+		ChunksCount:      ref.ChunksCount,
 	}
-
-	var fileID, shaDigest, profileHash string
-	if space.ID != "" {
-		var warningsRaw, metaRaw []byte
-		err := r.pool.QueryRow(ctx, `
-			SELECT id::text, COALESCE(sha256, ''), refinery_status, refinery_tier,
-			       COALESCE(refinery_engine, ''), COALESCE(refinery_profile_hash, ''),
-			       COALESCE(refinery_error, ''), COALESCE(refinery_warnings, '[]'::jsonb),
-			       COALESCE(refinery_meta, '{}'::jsonb), chunks_count
-			FROM space_files
-			WHERE space_id = $1::uuid AND rel_path = $2 AND deleted_at IS NULL
-			LIMIT 1
-		`, space.ID, cleanPath).Scan(
-			&fileID, &shaDigest, &view.RefineryStatus, &view.RefineryTier,
-			&view.RefineryEngine, &profileHash, &view.RefineryError,
-			&warningsRaw, &metaRaw, &view.ChunksCount,
-		)
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				// Check if file exists on disk as fallback.
-				if _, _, rErr := r.vfs.ReadFile(ctx, spaceSlug, cleanPath); rErr != nil {
-					return nil, rErr
-				}
-			} else {
-				return nil, fmt.Errorf("kb: query refined file metadata: %w", err)
-			}
-		} else {
-			if len(warningsRaw) > 0 {
-				var w []string
-				if json.Unmarshal(warningsRaw, &w) == nil && w != nil {
-					view.RefineryWarnings = w
-				}
-			}
-			if len(metaRaw) > 0 {
-				var m map[string]any
-				if json.Unmarshal(metaRaw, &m) == nil {
-					if pc, ok := m["page_count"].(float64); ok {
-						view.PageCount = int(pc)
-					}
-					if v, ok := m["ocr_applied"].(bool); ok {
-						view.OCRApplied = v
-					}
-					if v, ok := m["needs_ocr"].(bool); ok {
-						view.NeedsOCR = v
-					}
-				}
-			}
+	if view.RefineryStatus == "" {
+		view.RefineryStatus = RefineryStatusPending
+	}
+	if view.RefineryTier == "" {
+		view.RefineryTier = RefineryTierMetaOnly
+	}
+	if view.RefineryWarnings == nil {
+		view.RefineryWarnings = []string{}
+	}
+	if ref.RefineryMeta != nil {
+		if pc, ok := ref.RefineryMeta["page_count"].(float64); ok {
+			view.PageCount = int(pc)
+		}
+		if v, ok := ref.RefineryMeta["ocr_applied"].(bool); ok {
+			view.OCRApplied = v
+		}
+		if v, ok := ref.RefineryMeta["needs_ocr"].(bool); ok {
+			view.NeedsOCR = v
 		}
 	}
+
+	fileID := ref.ID
+	shaDigest := ref.SHA256
+	profileHash := ref.RefineryProfileHash
+	cleanPath := ref.RelPath
 
 	// Read refined Markdown mirror.
 	mirrorRel := path.Join(spaceSlug, cleanPath+".md")
@@ -781,9 +984,9 @@ func (r *RefineryService) GetRefinedFile(ctx context.Context, spaceSlug, relPath
 	if normFmt == "chunks" {
 		view.Chunks = []RefinedChunkView{}
 		ci := r.resolveChunkIndex()
-		if ci != nil && space.ID != "" && fileID != "" {
-			sourceURI := BuildFileSourceURI(space.Slug, fileID)
-			if recs, qErr := ci.ListSourceChunks(ctx, space.ID, SourceProviderVFS, sourceURI); qErr == nil {
+		if ci != nil && ref.SpaceID != "" && fileID != "" {
+			sourceURI := BuildFileSourceURI(ref.SpaceSlug, fileID)
+			if recs, qErr := ci.ListSourceChunks(ctx, ref.SpaceID, SourceProviderVFS, sourceURI); qErr == nil {
 				for _, rec := range recs {
 					am := rec.AnchorMeta
 					if am == nil {
@@ -831,61 +1034,22 @@ func (r *RefineryService) GetRefineryStatus(ctx context.Context, spaceSlug strin
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if r.vfs == nil {
-		return nil, fmt.Errorf("%w: VFSService is required", ErrInvalidInput)
+	vfs := r.resolveVFSBridge()
+	if vfs == nil {
+		return nil, fmt.Errorf("%w: VFSRefineryBridge is required", ErrInvalidInput)
 	}
-	space, err := r.vfs.lookupSpace(ctx, spaceSlug)
+	_, resolvedSlug, counts, err := vfs.CountVFSRefineryStatuses(ctx, spaceSlug)
 	if err != nil {
 		return nil, err
 	}
 
-	r.mu.RLock()
-	extClient := r.externalClient
-	r.mu.RUnlock()
-
-	st := &RefinerySpaceStatus{
-		SpaceSlug:         space.Slug,
-		SidecarConfigured: extClient != nil,
-		SidecarHealthy:    extClient != nil && extClient.HealthCheck(ctx),
-	}
-
-	if space.ID != "" {
-		rows, err := r.pool.Query(ctx, `
-			SELECT refinery_status, COUNT(*)::int
-			FROM space_files
-			WHERE space_id = $1::uuid AND deleted_at IS NULL
-			GROUP BY refinery_status
-		`, space.ID)
-		if err != nil {
-			return nil, fmt.Errorf("kb: query refinery status counts: %w", err)
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var status string
-			var cnt int
-			if err := rows.Scan(&status, &cnt); err != nil {
-				return nil, err
-			}
-			switch status {
-			case RefineryStatusPending:
-				st.Counts.Pending += cnt
-			case RefineryStatusQueued:
-				st.Counts.Queued += cnt
-			case RefineryStatusParsing:
-				st.Counts.Parsing += cnt
-			case RefineryStatusIndexed, "ready", "done":
-				st.Counts.Indexed += cnt
-			case RefineryStatusPartial:
-				st.Counts.Partial += cnt
-			case RefineryStatusFailed:
-				st.Counts.Failed += cnt
-			default:
-				st.Counts.Pending += cnt
-			}
-		}
-	}
-
-	return st, nil
+	configured, healthy := r.SidecarStatus(ctx)
+	return &RefinerySpaceStatus{
+		SpaceSlug:         resolvedSlug,
+		SidecarConfigured: configured,
+		SidecarHealthy:    healthy,
+		Counts:            counts,
+	}, nil
 }
 
 // IndexPolymorphicChunks delegates chunk replacement to the active ChunkIndexStore (when enabled)
@@ -931,7 +1095,7 @@ func (r *RefineryService) IndexPolymorphicChunks(ctx context.Context, in Polymor
 
 		anchorBytes, err := marshalChunkAnchorMeta(ch.AnchorMeta, ch.ExtraMeta)
 		if err != nil {
-			return fmt.Errorf("kb: marshal anchor_meta: %w", err)
+			return fmt.Errorf("refinery: marshal anchor_meta: %w", err)
 		}
 		var anchorMap map[string]any
 		_ = json.Unmarshal(anchorBytes, &anchorMap)
@@ -969,7 +1133,7 @@ func (r *RefineryService) IndexPolymorphicChunks(ctx context.Context, in Polymor
 	}
 
 	if _, err := ci.ReplaceSourceChunks(ctx, in.SpaceID, provider, in.SourceURI, records); err != nil {
-		return fmt.Errorf("kb: index chunks: %w", err)
+		return fmt.Errorf("refinery: index chunks: %w", err)
 	}
 
 	// Automatically trigger asynchronous HNSW partial index creation for any newly seen (model, dim) pair.
@@ -990,20 +1154,32 @@ func (r *RefineryService) triggerAsyncHNSWIndex(embeddingModel string, embedding
 	if r == nil {
 		return
 	}
+	ci := r.resolveChunkIndex()
+	if ci == nil {
+		return
+	}
 	key := fmt.Sprintf("%s:%d", embeddingModel, embeddingDim)
 	if _, alreadyTriggered := r.ensuredHNSW.LoadOrStore(key, struct{}{}); alreadyTriggered {
 		return
 	}
 	indexName := HNSWIndexNameForModel(embeddingModel, embeddingDim)
-	pool := r.pool
 	admission := r.admission
 	go func() {
 		bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
-		searchSvc := NewSearchService(pool)
-		if err := searchSvc.EnsureHNSWIndex(bgCtx, indexName, embeddingModel, embeddingDim, admission); err != nil {
+		var leaseFn db.MemoryLeaseFunc
+		if admission != nil {
+			leaseFn = func(lCtx context.Context, _ int64) (func(), error) {
+				lease, err := admission.Acquire(lCtx, memory.KindHNSW, 0)
+				if err != nil {
+					return nil, err
+				}
+				return lease.Release, nil
+			}
+		}
+		if err := ci.EnsureHNSWIndex(bgCtx, indexName, embeddingModel, embeddingDim, leaseFn); err != nil {
 			r.ensuredHNSW.Delete(key)
-			slog.Warn("kb: async EnsureHNSWIndex failed; will retry on next index",
+			slog.Warn("refinery: async EnsureHNSWIndex failed; will retry on next index",
 				"index_name", indexName,
 				"embedding_model", embeddingModel,
 				"embedding_dim", embeddingDim,
@@ -1047,7 +1223,7 @@ func (r *RefineryService) extractDocumentIR(ctx context.Context, req ParseReques
 	parsers := append([]ExternalParser(nil), r.parsers...)
 	r.mu.RUnlock()
 
-	// 1. Tier 1 sidecar (Docling / MarkItDown) when configured & requested tier is not explicitly tier0_builtin.
+	// 1. Tier 1 sidecar (Docling / MarkItDown / Kreuzberg) when configured & requested tier is not explicitly tier0_builtin.
 	if reqTier != RefineryTier0Builtin && extClient != nil && extClient.Supports(ext, mimeBase) {
 		extResp, extErr := extClient.Refine(ctx, req)
 		if extErr == nil && extResp != nil && strings.TrimSpace(extResp.Markdown) != "" {
@@ -1071,7 +1247,7 @@ func (r *RefineryService) extractDocumentIR(ctx context.Context, req ParseReques
 		if extErr != nil {
 			fallback = true
 			fallbackReason = extErr.Error()
-			slog.Warn("kb: external refinery failed, falling back to builtin parser",
+			slog.Warn("refinery: external refinery failed, falling back to builtin parser",
 				"fallback", true,
 				"engine", extClient.Engine(),
 				"rel_path", req.RelPath,
@@ -1302,7 +1478,7 @@ func (r *RefineryService) extractBuiltinIR(ctx context.Context, req ParseRequest
 		if p != nil && p.Supports(ext, mimeBase) {
 			res, err := p.Parse(ctx, req)
 			if err != nil {
-				return nil, "", "", "", fmt.Errorf("kb: external parser %s failed: %w", p.Name(), err)
+				return nil, "", "", "", fmt.Errorf("refinery: external parser %s failed: %w", p.Name(), err)
 			}
 			md := strings.TrimSpace(res.Markdown)
 			outIR := BuildCanonicalIRFromMarkdown(md, IRDocMeta{
@@ -1368,7 +1544,7 @@ func extractXLSXMarkdown(ctx context.Context, data []byte) (string, error) {
 		RawCellValue:      true,
 	})
 	if err != nil {
-		return "", fmt.Errorf("kb: refinery open xlsx: %w", err)
+		return "", fmt.Errorf("refinery: open xlsx: %w", err)
 	}
 	defer wb.Close()
 
@@ -1379,7 +1555,7 @@ func extractXLSXMarkdown(ctx context.Context, data []byte) (string, error) {
 		}
 		rowsIter, err := wb.Rows(sheet)
 		if err != nil {
-			return "", fmt.Errorf("kb: refinery stream sheet %s: %w", sheet, err)
+			return "", fmt.Errorf("refinery: stream sheet %s: %w", sheet, err)
 		}
 
 		fmt.Fprintf(&sb, "## %s\n", sheet)
@@ -1395,7 +1571,7 @@ func extractXLSXMarkdown(ctx context.Context, data []byte) (string, error) {
 			cols, colErr := rowsIter.Columns(excelize.Options{RawCellValue: true})
 			if colErr != nil {
 				_ = rowsIter.Close()
-				return "", fmt.Errorf("kb: refinery read sheet %s row %d: %w", sheet, rowCount, colErr)
+				return "", fmt.Errorf("refinery: read sheet %s row %d: %w", sheet, rowCount, colErr)
 			}
 			if len(cols) > maxExcelRefineryCols {
 				cols = cols[:maxExcelRefineryCols]
@@ -1423,7 +1599,7 @@ func extractXLSXMarkdown(ctx context.Context, data []byte) (string, error) {
 		iterErr := rowsIter.Error()
 		_ = rowsIter.Close()
 		if iterErr != nil {
-			return "", fmt.Errorf("kb: refinery iterate sheet %s: %w", sheet, iterErr)
+			return "", fmt.Errorf("refinery: iterate sheet %s: %w", sheet, iterErr)
 		}
 		sb.WriteString("\n")
 	}
@@ -1664,6 +1840,3 @@ func formatVectorLiteral(vec []float32) (string, error) {
 	sb.WriteByte(']')
 	return sb.String(), nil
 }
-
-// suppress unused sql import warning if any build tag changes
-var _ = sql.ErrNoRows
