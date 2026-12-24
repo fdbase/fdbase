@@ -218,6 +218,7 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 	if pgCaps.PGVector {
 		containerOpts = append(containerOpts, extruntime.WithPGCapabilities("pg.extension:vector"))
 	}
+	containerOpts = append(containerOpts, extruntime.WithDriverEventBus(eventBus))
 	cordisContainer := extruntime.NewContainer(containerOpts...)
 	wireHub := NewCordisWireHub(cordisContainer, extRegistry)
 	refineryActive, err := ResolveRefineryPluginEnabled(cfg, enabledModules)
@@ -465,7 +466,7 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 		_ = runnerRegistry.Register(piRunner)
 		aiDeps.PiRunner = piRunner
 		convRunner := aiwiring.BuildUnifiedConversationRunner(aiDeps)
-		convSvc = conversations.NewService(convStore, convHub, memAdmission, convRunner, conversations.WithOwnerNode(nodeID))
+		convSvc = conversations.NewService(convStore, convHub, memAdmission, convRunner, conversations.WithOwnerNode(nodeID), conversations.WithEventBus(eventBus))
 		SetService(bag, CapConversationsService, convSvc)
 		SetService(bag, CapConversationsHub, convHub)
 		SetService(bag, CapRunnerRegistry, runnerRegistry)

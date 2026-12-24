@@ -49,10 +49,12 @@ type eventTable struct {
 // EventBus dispatches immutable CloudEvents v1.0 DomainEvents lock-free using
 // copy-on-write subscription snapshots.
 type EventBus struct {
-	mu     sync.Mutex
-	nextID uint64
-	byID   map[uint64]eventSubscription
-	table  atomic.Pointer[eventTable]
+	mu          sync.Mutex
+	nextID      uint64
+	byID        map[uint64]eventSubscription
+	table       atomic.Pointer[eventTable]
+	bridges     []*EventBusBridge
+	bridgesSnap atomic.Pointer[[]*EventBusBridge]
 }
 
 // NewEventBus creates an empty EventBus.
@@ -122,35 +124,45 @@ func (b *EventBus) SubscriberCount() int {
 	return tbl.count
 }
 
-// Publish validates and delivers evt to every matching active subscriber.
+// Publish validates and delivers evt to every matching active subscriber and bridged driver EventBus.
 func (b *EventBus) Publish(ctx context.Context, evt *extsdk.DomainEvent) error {
 	if err := evt.Validate(); err != nil {
 		return err
 	}
 	tbl := b.table.Load()
-	if tbl == nil || tbl.count == 0 {
+	bridges := b.bridgesSnap.Load()
+	if (tbl == nil || tbl.count == 0) && bridges == nil {
 		return nil
 	}
 	var errs []error
-	if exactSubs := tbl.exact[evt.Type]; len(exactSubs) > 0 {
-		for i := range exactSubs {
-			if err := invokeEventHandlerSafe(ctx, exactSubs[i], evt); err != nil {
+	if tbl != nil && tbl.count > 0 {
+		if exactSubs := tbl.exact[evt.Type]; len(exactSubs) > 0 {
+			for i := range exactSubs {
+				if err := invokeEventHandlerSafe(ctx, exactSubs[i], evt); err != nil {
+					errs = append(errs, err)
+				}
+			}
+		}
+		evtType := evt.Type
+		for i := range tbl.wildcards {
+			w := tbl.wildcards[i]
+			if w.isStar {
+				if evtType == "" {
+					continue
+				}
+			} else if !strings.HasPrefix(evtType, w.prefix) || len(evtType) <= len(w.prefix) {
+				continue
+			}
+			if err := invokeEventHandlerSafe(ctx, w.sub, evt); err != nil {
 				errs = append(errs, err)
 			}
 		}
 	}
-	evtType := evt.Type
-	for i := range tbl.wildcards {
-		w := tbl.wildcards[i]
-		if w.isStar {
-			if evtType == "" {
-				continue
+	if bridges != nil {
+		for _, br := range *bridges {
+			if err := br.forwardToDriver(ctx, evt); err != nil {
+				errs = append(errs, err)
 			}
-		} else if !strings.HasPrefix(evtType, w.prefix) || len(evtType) <= len(w.prefix) {
-			continue
-		}
-		if err := invokeEventHandlerSafe(ctx, w.sub, evt); err != nil {
-			errs = append(errs, err)
 		}
 	}
 	if len(errs) == 0 {

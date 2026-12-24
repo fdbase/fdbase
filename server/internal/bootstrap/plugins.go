@@ -110,6 +110,17 @@ func registerBuiltinModuleInScope(st *BuiltinBootstrapState, s *extruntime.Scope
 		return nil
 	}
 	m := mod.Manifest()
+	if st.Container != nil && st.EventBus != nil && st.Container.Events().IsBridgedTo(st.EventBus) {
+		if err := st.ExtRegistry.Register(mod); err != nil {
+			return err
+		}
+		slug := m.Slug
+		s.Defer(func(context.Context) error {
+			_ = st.ExtRegistry.Unregister(slug)
+			return nil
+		})
+		return nil
+	}
 	hasReserved := false
 	if m != nil && m.Events != nil {
 		for _, pat := range m.Events.Subscribes {
@@ -175,10 +186,12 @@ func PublishCoreUserRevoked(ctx context.Context, container *extruntime.Container
 		UserID: userID,
 		Reason: strings.TrimSpace(reason),
 	}
+	eventID := uuid.NewString()
+	bridged := container != nil && eventBus != nil && container.Events().IsBridgedTo(eventBus)
 	var errs []error
 	if container != nil {
 		evt, err := extsdk.NewDomainEvent(
-			uuid.NewString(),
+			eventID,
 			extsdk.EventCoreAuthUserRevoked,
 			"fdbase/core/auth",
 			payload.OrgID,
@@ -192,10 +205,11 @@ func PublishCoreUserRevoked(ctx context.Context, container *extruntime.Container
 			errs = append(errs, err)
 		}
 	}
-	if eventBus != nil {
+	if eventBus != nil && !bridged {
 		raw, _ := json.Marshal(payload)
 		if err := eventBus.Publish(ctx, drivers.Event{
 			SpecVersion: drivers.CloudEventsSpecVersion,
+			ID:          eventID,
 			Type:        extsdk.EventCoreAuthUserRevoked,
 			Source:      "fdbase/core/auth",
 			OrgID:       payload.OrgID,

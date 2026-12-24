@@ -105,7 +105,8 @@ func (m *Module) Manifest() *extsdk.Manifest {
 		Events: &extsdk.EventHooks{
 			Subscribes: []string{
 				extsdk.EventSpaceDeleted,
-				"vfs.file.deleted",
+				extsdk.EventVFSFileDeleted,
+				"vfs.entry.deleted",
 				"vfs.entry.moved",
 			},
 		},
@@ -137,7 +138,7 @@ func (m *Module) Start(_ context.Context) error {
 	}
 
 	if m.bus != nil {
-		patterns := []string{extsdk.EventSpaceDeleted, "vfs.file.deleted", "vfs.entry.moved"}
+		patterns := []string{extsdk.EventSpaceDeleted, extsdk.EventVFSFileDeleted, "vfs.entry.deleted", "vfs.entry.moved"}
 		subs := make([]drivers.Subscription, 0, len(patterns))
 		for _, evtType := range patterns {
 			sub, err := m.bus.Subscribe(evtType, func(eCtx context.Context, raw drivers.Event) {
@@ -218,11 +219,23 @@ func (m *Module) OnEvent(ctx context.Context, evt *extsdk.DomainEvent) error {
 	switch evt.Type {
 	case extsdk.EventSpaceDeleted:
 		return m.store.DeleteByProvider(ctx, spaceID, "")
-	case "vfs.file.deleted":
-		if evt.SubjectURI != "" {
-			_, err := m.store.DeleteByURIs(ctx, spaceID, "vfs", []string{evt.SubjectURI})
-			return err
+	case extsdk.EventVFSFileDeleted, "vfs.entry.deleted":
+		var payload extsdk.VFSFileDeletedPayload
+		if len(evt.Data) > 0 {
+			_ = json.Unmarshal(evt.Data, &payload)
 		}
+		uris := collectDeletedVFSURIs(evt, payload)
+		if len(uris) > 0 {
+			if _, err := m.store.DeleteByURIs(ctx, spaceID, "vfs", uris); err != nil {
+				return err
+			}
+		}
+		if payload.Kind == "folder" && strings.TrimSpace(payload.RelPath) != "" {
+			if _, err := m.store.DeleteByRelPathSubtree(ctx, spaceID, "vfs", payload.RelPath); err != nil {
+				return err
+			}
+		}
+		return nil
 	case "vfs.entry.moved":
 		var payload struct {
 			FromPath string `json:"from_path"`
@@ -237,4 +250,49 @@ func (m *Module) OnEvent(ctx context.Context, evt *extsdk.DomainEvent) error {
 		}
 	}
 	return nil
+}
+
+func collectDeletedVFSURIs(evt *extsdk.DomainEvent, payload extsdk.VFSFileDeletedPayload) []string {
+	seen := make(map[string]struct{}, len(payload.DeletedFileURIs)+len(payload.DeletedFileIDs)+2)
+	out := make([]string, 0, len(payload.DeletedFileURIs)+len(payload.DeletedFileIDs)+2)
+	add := func(u string) {
+		u = strings.TrimSpace(u)
+		if u == "" {
+			return
+		}
+		if _, dup := seen[u]; dup {
+			return
+		}
+		seen[u] = struct{}{}
+		out = append(out, u)
+	}
+	if evt != nil {
+		add(evt.SubjectURI)
+		add(evt.Subject)
+	}
+	for _, u := range payload.DeletedFileURIs {
+		add(u)
+	}
+	spaceSlug := strings.TrimSpace(payload.SpaceSlug)
+	if spaceSlug != "" {
+		if fid := strings.TrimSpace(payload.FileID); fid != "" {
+			add(fmt.Sprintf("fdb://%s/vfs/file/%s", spaceSlug, fid))
+		}
+		for _, fid := range payload.DeletedFileIDs {
+			if fid = strings.TrimSpace(fid); fid != "" {
+				add(fmt.Sprintf("fdb://%s/vfs/file/%s", spaceSlug, fid))
+			}
+		}
+		for _, rp := range payload.DeletedRelPaths {
+			if rp = strings.TrimPrefix(strings.TrimSpace(rp), "/"); rp != "" {
+				add(fmt.Sprintf("fdb://%s/vfs/file/%s", spaceSlug, rp))
+			}
+		}
+		if payload.Kind != "folder" {
+			if rp := strings.TrimPrefix(strings.TrimSpace(payload.RelPath), "/"); rp != "" {
+				add(fmt.Sprintf("fdb://%s/vfs/file/%s", spaceSlug, rp))
+			}
+		}
+	}
+	return out
 }

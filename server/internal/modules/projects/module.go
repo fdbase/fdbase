@@ -116,7 +116,8 @@ func (m *Module) Manifest() *extsdk.Manifest {
 				extsdk.EventVFSFileUpserted,
 				extsdk.EventKBSourceIndexed,
 				"vfs.file.moved",
-				"vfs.file.deleted",
+				extsdk.EventVFSFileDeleted,
+				"vfs.entry.deleted",
 				"vfs.entry.moved",
 			},
 			Emits: []string{
