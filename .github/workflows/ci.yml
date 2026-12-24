@@ -318,6 +318,8 @@ jobs:
     needs: [plan]
     if: needs.plan.outputs.web == 'true'
     runs-on: ${{ fromJSON(needs.plan.outputs.runner_label) }}
+    env:
+      NODE_OPTIONS: "--max-old-space-size=2048"
     defaults:
       run:
         working-directory: web
@@ -460,6 +462,9 @@ jobs:
 
       - name: Cargo test & build release sidecar (fdbase-edge workspace)
         working-directory: edge
+        env:
+          CARGO_BUILD_JOBS: "2"
+          CARGO_INCREMENTAL: "0"
         run: |
           set -euo pipefail
           if ! command -v cargo >/dev/null 2>&1; then

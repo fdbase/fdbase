@@ -8,6 +8,7 @@ Official Helm v3 Chart for deploying **FDBase** (FDBase Reference Implementation
 - Helm 3.12+
 - External PostgreSQL 17 + `pgvector` (>= 0.8) database (recommended: **Pigsty PG17 HA**, **CloudNativePG**, or managed PG17 with `vector` extension)
 - For multi-replica HA (`ha.enabled=true`): a `ReadWriteMany` StorageClass (NFS / CephFS / EFS) or shared object/filesystem backend
+- **Dual-UID PVC ownership note**: Pod-level `fsGroup: 10001` is intentionally omitted so control-plane GID `10001` never leaks into the unprivileged UID `10002` `agent-supervisor` sidecar. Ensure dynamically provisioned or pre-provisioned PVCs mounted at `/data` are writable by UID `10001` (for example via StorageClass mount options or pre-provisioned PV ownership) so `init-dirs` can initialize directory modes cleanly.
 
 ## Quick Start (Standalone)
 
