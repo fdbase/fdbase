@@ -1224,6 +1224,7 @@ func TestAdaptersFactorySSRFAndErrorPaths(t *testing.T) {
 
 	gdErrAdp, err := NewGDriveAdapter(GDriveConfig{
 		AccessToken:   "tok",
+		TokenURL:      errSrv.URL + "/token",
 		APIBaseURL:    errSrv.URL,
 		AllowLoopback: true,
 	})
