@@ -1,12 +1,13 @@
 # FDBase Self-Hosted Ephemeral CI Runner Fleet (Mac mini OrbStack / Dedicated Linux Host)
 # Zero host docker.sock mount invariant: uses an isolated internal Docker-in-Docker sidecar
-# so CI jobs can spin up pgvector/pgvector:pg17 service containers without host daemon access.
+# named `docker` (matching docker:27-dind-rootless TLS SAN) so CI jobs spin up
+# pgvector/pgvector:pg17 containers without touching the host Docker daemon.
 #
 # Usage:
 #   cp .env.example .env   # fill in GITHUB_SCOPE, GITHUB_TARGET, GITHUB_ADMIN_TOKEN
-#   docker compose up -d --build --scale runner=2
+#   docker compose up -d --build --scale runner=6
 services:
-  dind:
+  docker:
     image: docker:27-dind-rootless
     restart: unless-stopped
     privileged: true
@@ -14,53 +15,56 @@ services:
       DOCKER_TLS_CERTDIR: /certs
       HTTP_PROXY: "${CI_HTTP_PROXY:-}"
       HTTPS_PROXY: "${CI_HTTPS_PROXY:-}"
-      NO_PROXY: "${CI_NO_PROXY:-localhost,127.0.0.1,dind,postgres,host.docker.internal}"
+      NO_PROXY: "${CI_NO_PROXY:-localhost,127.0.0.1,docker,dind,postgres,host.internal,host.docker.internal}"
     volumes:
       - fdbase_ci_dind_certs:/certs/client
       - fdbase_ci_dind_data:/home/rootless/.local/share/docker
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    mem_limit: "${DIND_MEM_LIMIT:-3000m}"
+    mem_limit: "${DIND_MEM_LIMIT:-3500m}"
 
   runner:
+    image: fdbase-ci-runner:latest
     build:
       context: .
       dockerfile: Dockerfile
     restart: unless-stopped
     depends_on:
-      - dind
+      - docker
     security_opt:
       - no-new-privileges:true
     cap_drop:
       - ALL
     environment:
-      GITHUB_SCOPE: "${GITHUB_SCOPE:-org}"
-      GITHUB_TARGET: "${GITHUB_TARGET:-fdbase}"
+      GITHUB_SCOPE: "${GITHUB_SCOPE:-repo}"
+      GITHUB_TARGET: "${GITHUB_TARGET:-fdbase/fdbase}"
       GITHUB_ADMIN_TOKEN: "${GITHUB_ADMIN_TOKEN:-}"
       RUNNER_NAME_PREFIX: "${RUNNER_NAME_PREFIX:-fdbase-macmini}"
       RUNNER_LABELS: "${RUNNER_LABELS:-self-hosted,linux,fdbase-ci}"
       RUNNER_GROUP: "${RUNNER_GROUP:-Default}"
-      DOCKER_HOST: "tcp://dind:2376"
-      FDBASE_CI_PG_HOST: "dind"
+      RUNNER_TOOL_CACHE: "/cache/toolcache"
+      DOCKER_HOST: "tcp://docker:2376"
+      FDBASE_CI_PG_HOST: "docker"
       DOCKER_TLS_VERIFY: "1"
       DOCKER_CERT_PATH: "/certs/client"
       HTTP_PROXY: "${CI_HTTP_PROXY:-}"
       HTTPS_PROXY: "${CI_HTTPS_PROXY:-}"
-      NO_PROXY: "${CI_NO_PROXY:-localhost,127.0.0.1,dind,postgres,host.docker.internal}"
+      NO_PROXY: "${CI_NO_PROXY:-localhost,127.0.0.1,docker,dind,postgres,host.internal,host.docker.internal}"
     volumes:
       - fdbase_ci_dind_certs:/certs/client:ro
+      - fdbase_ci_toolcache:/cache/toolcache
       - fdbase_ci_go_mod:/cache/go/pkg/mod
       - fdbase_ci_go_build:/cache/go-build
       - fdbase_ci_pnpm:/cache/pnpm
       - fdbase_ci_cargo:/cache/cargo
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    # Keep each runner bounded so a 16 GiB Mac mini runs 2 concurrent runners safely
-    mem_limit: "${RUNNER_MEM_LIMIT:-2500m}"
+    mem_limit: "${RUNNER_MEM_LIMIT:-2200m}"
 
 volumes:
   fdbase_ci_dind_certs:
   fdbase_ci_dind_data:
+  fdbase_ci_toolcache:
   fdbase_ci_go_mod:
   fdbase_ci_go_build:
   fdbase_ci_pnpm:
