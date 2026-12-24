@@ -8,15 +8,11 @@ import (
 	apiconnectors "github.com/realchendahuang/fdbase/server/internal/api/connectors"
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
-	extwire "github.com/realchendahuang/fdbase/server/internal/ext/wire"
 	"github.com/realchendahuang/fdbase/server/internal/modules/connectors"
 	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
 )
 
-var (
-	CapConnectorsService = connectors.CapService
-	CapWireHub           = extruntime.NewToken[*extwire.Hub]("core.wire.hub", "v2")
-)
+var CapConnectorsService = connectors.CapService
 
 func sliceConnectors() BuiltinSlice {
 	return BuiltinSlice{

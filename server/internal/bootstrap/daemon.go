@@ -407,7 +407,6 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 	}
 	subscribeDomainImpactAudits(eventBus, approvalSvc)
 	dualLedgerSvc, gdprSvc := coreops.NewDualLedgerService(dbMgr.Pooled()), coreops.NewGDPRService(dbMgr.Pooled(), eventBus)
-	SetService(bag, CapWireHub, wireHub)
 	bs := &BuiltinBootstrapState{
 		Cfg: cfg, DBMgr: dbMgr, Store: store, Vault: vault, EventBus: eventBus, ExtRegistry: extRegistry,
 		Container: cordisContainer, AuthSvc: authSvc, GWStore: gwStore, ComputeSvc: computeSvc, ApprovalSvc: approvalSvc,
