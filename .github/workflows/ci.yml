@@ -129,7 +129,8 @@ jobs:
           set -euo pipefail
           if [[ ! -x "${HOME}/.sdk-tsc/node_modules/.bin/tsc" ]]; then
             mkdir -p "${HOME}/.sdk-tsc"
-            (cd "${HOME}/.sdk-tsc" && npm init -y >/dev/null 2>&1 && npm install --no-audit --no-fund --ignore-scripts typescript@5.9.3 @types/node@22.15.3 >/dev/null)
+            printf '{"private":true}\n' > "${HOME}/.sdk-tsc/package.json"
+            (cd "${HOME}/.sdk-tsc" && npm install --no-audit --no-fund --ignore-scripts typescript@5.9.3 @types/node@22.15.3)
           fi
           "${HOME}/.sdk-tsc/node_modules/.bin/tsc" \
             --noEmit \
