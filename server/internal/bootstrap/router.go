@@ -1,4 +1,4 @@
-package main
+package bootstrap
 
 import (
 	"context"
@@ -41,24 +41,24 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
 	"github.com/realchendahuang/fdbase/server/internal/core/brand"
-	"github.com/realchendahuang/fdbase/server/internal/modules/channels"
-	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
-	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
-	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
 	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
 	extwire "github.com/realchendahuang/fdbase/server/internal/ext/wire"
 	"github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
+	"github.com/realchendahuang/fdbase/server/internal/modules/channels"
 	"github.com/realchendahuang/fdbase/server/internal/modules/cloudassets"
 	"github.com/realchendahuang/fdbase/server/internal/modules/collab"
+	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
 	"github.com/realchendahuang/fdbase/server/internal/modules/gitkb"
+	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
 	"github.com/realchendahuang/fdbase/server/internal/modules/projects"
 	"github.com/realchendahuang/fdbase/server/internal/modules/refinery"
+	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
 	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
 	"github.com/realchendahuang/fdbase/server/internal/platform/compute"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
@@ -68,68 +68,70 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
 
-type controlPlaneRuntime struct {
-	cfg            config.Config
-	pool           *pgxpool.Pool
-	store          storage.Store
-	opsProbe       drivers.OpsProbe
-	authSvc        *auth.Service
-	authEvents     *auth.EventHub
-	oidcSvc        *auth.OIDCService
-	brandMgr       *brand.Manager
-	gwStore        *gateway.Store
-	runTokens      *gateway.RunTokenManager
-	gwProxy        http.Handler
-	convSvc        *conversations.Service
-	runnerRegistry *conversations.RunnerRegistry
-	computeSvc     *compute.Service
-	computeNodeHub *bridge.ComputeNodeWSHub
-	kbVFS          *kb.VFSService
-	kbRefinery     *refinery.RefineryService
-	kbSearch       *kb.SearchService
-	kbEmbedder     *refinery.GatewayEmbedder
-	tablesStore    *tables.Store
-	approvalSvc    *approvals.Service
-	wfSvc          *workflows.Service
-	projectsSvc    *projects.Service
-	agentRoomsSvc  *agentrooms.Service
-	gitKBSvc       *gitkb.Service
-	meetingsSvc    *meetings.Service
-	extRegistry     *registry.Registry
-	cordisContainer *extruntime.Container
-	wireHub         *extwire.Hub
-	hasPGVector     bool
-	refineryEnabled bool
-	collabSvc       *collab.Service
-	cloudAssetsSvc *cloudassets.Service
-	devStudioSvc   *devstudio.Service
-	channelsSvc    *channels.Service
-	metrics        *coreops.MetricsCollector
-	dualLedger     *coreops.DualLedgerService
-	supportBundle  *coreops.SupportBundleService
-	gdprSvc        *coreops.GDPRService
-	backupMgr      *coreops.BackupManager
-	updateSvc      *coreops.UpdateService
-	haBus          *ha.ControlBus
-	jobPool        *platformjobs.WorkerPool
-	eventBus             drivers.EventBus
-	setSpacePolicy       func(ctx context.Context, spaceID, policy string) error
-	includeAllForOpenAPI bool
+// ControlPlaneRuntime aggregates the active services passed to BuildControlPlaneRouter.
+type ControlPlaneRuntime struct {
+	Cfg                  config.Config
+	Pool                 *pgxpool.Pool
+	Store                storage.Store
+	OpsProbe             drivers.OpsProbe
+	AuthSvc              *auth.Service
+	AuthEvents           *auth.EventHub
+	OIDCSvc              *auth.OIDCService
+	BrandMgr             *brand.Manager
+	GWStore              *gateway.Store
+	RunTokens            *gateway.RunTokenManager
+	GWProxy              http.Handler
+	ConvSvc              *conversations.Service
+	RunnerRegistry       *conversations.RunnerRegistry
+	ComputeSvc           *compute.Service
+	ComputeNodeHub       *bridge.ComputeNodeWSHub
+	KBVFS                *kb.VFSService
+	KBRefinery           *refinery.RefineryService
+	KBSearch             *kb.SearchService
+	KBEmbedder           *refinery.GatewayEmbedder
+	TablesStore          *tables.Store
+	ApprovalSvc          *approvals.Service
+	WFSvc                *workflows.Service
+	ProjectsSvc          *projects.Service
+	AgentRoomsSvc        *agentrooms.Service
+	GitKBSvc             *gitkb.Service
+	MeetingsSvc          *meetings.Service
+	ExtRegistry          *registry.Registry
+	CordisContainer      *extruntime.Container
+	WireHub              *extwire.Hub
+	HasPGVector          bool
+	RefineryEnabled      bool
+	CollabSvc            *collab.Service
+	CloudAssetsSvc       *cloudassets.Service
+	DevStudioSvc         *devstudio.Service
+	ChannelsSvc          *channels.Service
+	Metrics              *coreops.MetricsCollector
+	DualLedger           *coreops.DualLedgerService
+	SupportBundle        *coreops.SupportBundleService
+	GDPRSvc              *coreops.GDPRService
+	BackupMgr            *coreops.BackupManager
+	UpdateSvc            *coreops.UpdateService
+	HABus                *ha.ControlBus
+	JobPool              *platformjobs.WorkerPool
+	EventBus             drivers.EventBus
+	SetSpacePolicy       func(ctx context.Context, spaceID, policy string) error
+	IncludeAllForOpenAPI bool
 }
 
-func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
-	authEvents := rt.authEvents
+// BuildControlPlaneRouter constructs the Chi router and Huma OpenAPI 3.1 API for fdbased.
+func BuildControlPlaneRouter(rt ControlPlaneRuntime) (chi.Router, huma.API) {
+	authEvents := rt.AuthEvents
 	if authEvents == nil {
 		authEvents = auth.NewEventHub()
 	}
-	auditSvc := coreops.NewAuditService(rt.pool)
+	auditSvc := coreops.NewAuditService(rt.Pool)
 
-	computeSvc := rt.computeSvc
-	if computeSvc == nil && rt.devStudioSvc != nil {
-		computeSvc = rt.devStudioSvc.Compute()
+	computeSvc := rt.ComputeSvc
+	if computeSvc == nil && rt.DevStudioSvc != nil {
+		computeSvc = rt.DevStudioSvc.Compute()
 	}
-	if computeSvc == nil && rt.pool != nil {
-		computeSvc = compute.NewService(compute.Config{Pool: rt.pool, EventBus: rt.eventBus})
+	if computeSvc == nil && rt.Pool != nil {
+		computeSvc = compute.NewService(compute.Config{Pool: rt.Pool, EventBus: rt.EventBus})
 	}
 
 	revokeUserNodes := func(ctx context.Context, orgID, userID, reason string, closeCode int) {
@@ -137,16 +139,16 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 		if userID == "" {
 			return
 		}
-		if rt.runTokens != nil {
-			rt.runTokens.RevokeUser(userID)
+		if rt.RunTokens != nil {
+			rt.RunTokens.RevokeUser(userID)
 		}
 		if computeSvc != nil {
 			if _, err := computeSvc.RevokeNodesByOwner(ctx, orgID, userID); err != nil {
 				slog.Warn("failed to revoke user compute nodes during auth cascade", "user_id", userID, "error", err)
 			}
 		}
-		if rt.computeNodeHub != nil {
-			rt.computeNodeHub.DisconnectUser(userID, closeCode, reason)
+		if rt.ComputeNodeHub != nil {
+			rt.ComputeNodeHub.DisconnectUser(userID, closeCode, reason)
 		}
 	}
 
@@ -156,12 +158,12 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 			return
 		}
 		revokeUserNodes(ctx, orgID, userID, reason, closeCode)
-		if rt.convSvc != nil {
-			rt.convSvc.BroadcastAuthRevoked(userID)
+		if rt.ConvSvc != nil {
+			rt.ConvSvc.BroadcastAuthRevoked(userID)
 		}
 		authEvents.BroadcastAuthRevoked(userID, reason)
-		if rt.haBus != nil {
-			if pubErr := rt.haBus.Publish(ctx, ha.ControlSignal{
+		if rt.HABus != nil {
+			if pubErr := rt.HABus.Publish(ctx, ha.ControlSignal{
 				Type:   ha.EventAuthRevoked,
 				OrgID:  orgID,
 				UserID: userID,
@@ -174,10 +176,10 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 
 	broadcastRoleUpdated := func(ctx context.Context, orgID, userID, _ string) {
 		userID = strings.TrimSpace(userID)
-		if userID == "" || rt.haBus == nil {
+		if userID == "" || rt.HABus == nil {
 			return
 		}
-		if pubErr := rt.haBus.Publish(ctx, ha.ControlSignal{
+		if pubErr := rt.HABus.Publish(ctx, ha.ControlSignal{
 			Type:   ha.EventAuthRevoked,
 			OrgID:  orgID,
 			UserID: userID,
@@ -205,11 +207,11 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 				return nil, err
 			}
 			if res.TokenRotated && res.Node != nil {
-				if rt.computeNodeHub != nil {
-					rt.computeNodeHub.DisconnectNode(res.Node.Slug, int(bridge.StatusCodeAuthRevoked), "node_token_rotated")
+				if rt.ComputeNodeHub != nil {
+					rt.ComputeNodeHub.DisconnectNode(res.Node.Slug, int(bridge.StatusCodeAuthRevoked), "node_token_rotated")
 				}
-				if rt.haBus != nil {
-					_ = rt.haBus.Publish(ctx, ha.ControlSignal{
+				if rt.HABus != nil {
+					_ = rt.HABus.Publish(ctx, ha.ControlSignal{
 						Type:     ha.EventNodeRevoked,
 						OrgID:    in.OrgID,
 						NodeSlug: res.Node.Slug,
@@ -224,61 +226,59 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 		}
 	}
 
-	// Cross-domain Compose services (zero pgxpool, zero huma/chi, backed by Cordis lock-free registries).
 	dashboardSvc := &compose.DashboardService{
-		Auth:       rt.authSvc,
-		Store:      rt.store,
-		DualLedger: rt.dualLedger,
-		Jobs:       rt.jobPool,
-		Backups:    rt.backupMgr,
-		Container:  rt.cordisContainer,
+		Auth:       rt.AuthSvc,
+		Store:      rt.Store,
+		DualLedger: rt.DualLedger,
+		Jobs:       rt.JobPool,
+		Backups:    rt.BackupMgr,
+		Container:  rt.CordisContainer,
 	}
 	searchSvc := &compose.SearchService{
-		Auth:          rt.authSvc,
-		Store:         rt.store,
-		Collab:        rt.collabSvc,
-		Meetings:      rt.meetingsSvc,
-		Conversations: rt.convSvc,
-		ExtRegistry:   rt.extRegistry,
-		Container:     rt.cordisContainer,
+		Auth:          rt.AuthSvc,
+		Store:         rt.Store,
+		Collab:        rt.CollabSvc,
+		Meetings:      rt.MeetingsSvc,
+		Conversations: rt.ConvSvc,
+		ExtRegistry:   rt.ExtRegistry,
+		Container:     rt.CordisContainer,
 	}
 	var toolReg *extruntime.ToolRegistry
 	var resolverReg *extruntime.ResolverRegistry
-	if rt.cordisContainer != nil {
-		toolReg = rt.cordisContainer.Tools()
-		resolverReg = rt.cordisContainer.Resolvers()
+	if rt.CordisContainer != nil {
+		toolReg = rt.CordisContainer.Tools()
+		resolverReg = rt.CordisContainer.Resolvers()
 	}
 	mcpSvc := compose.NewMCPService(compose.MCPService{
-		Auth:             rt.authSvc,
-		Store:            rt.store,
-		Gateway:          rt.gwStore,
-		KBSearch:         rt.kbSearch,
-		Tables:           rt.tablesStore,
-		Approvals:        rt.approvalSvc,
-		RunnerRegistry:   rt.runnerRegistry,
+		Auth:             rt.AuthSvc,
+		Store:            rt.Store,
+		Gateway:          rt.GWStore,
+		KBSearch:         rt.KBSearch,
+		Tables:           rt.TablesStore,
+		Approvals:        rt.ApprovalSvc,
+		RunnerRegistry:   rt.RunnerRegistry,
 		ToolRegistry:     toolReg,
 		ResolverRegistry: resolverReg,
-		Container:        rt.cordisContainer,
+		Container:        rt.CordisContainer,
 	})
-	if rt.cordisContainer != nil {
-		rt.cordisContainer.RootScope().Defer(func(context.Context) error {
+	if rt.CordisContainer != nil {
+		rt.CordisContainer.RootScope().Defer(func(context.Context) error {
 			mcpSvc.Close()
 			return nil
 		})
 	}
 
-	// Optional Layer 3 callbacks projected cleanly onto Layer 1 core HTTP adapters (nil when disabled).
 	var probeASR apiops.ASRStatusProbe
-	if rt.meetingsSvc != nil {
+	if rt.MeetingsSvc != nil {
 		probeASR = func(ctx context.Context, orgID string) (bool, string, string) {
-			_, st := rt.meetingsSvc.ResolveASR(ctx, orgID)
+			_, st := rt.MeetingsSvc.ResolveASR(ctx, orgID)
 			return st.Configured, st.Source, st.Model
 		}
 	}
 	var onSpaceProvisioned func(ctx context.Context, mountPath, orgID, spaceID, slug, name, description string)
 	var onSpaceCreated func(ctx context.Context, sp storage.Space) error
-	if rt.kbVFS != nil {
-		vfs := rt.kbVFS
+	if rt.KBVFS != nil {
+		vfs := rt.KBVFS
 		onSpaceProvisioned = func(_ context.Context, mountPath, orgID, spaceID, slug, name, description string) {
 			_, _ = vfs.EnsureSpaceRootForMount(mountPath, orgID, spaceID, slug, name, description)
 		}
@@ -288,8 +288,8 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 		}
 	}
 	var listStagedBatches apiapprovals.StagedBatchLister
-	if rt.tablesStore != nil {
-		tblStore := rt.tablesStore
+	if rt.TablesStore != nil {
+		tblStore := rt.TablesStore
 		listStagedBatches = func(ctx context.Context, orgID string, spaceByID map[string]string, limit int) []apiapprovals.StagedBatchInboxItem {
 			if limit <= 0 {
 				limit = 20
@@ -332,14 +332,14 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 		}
 	}
 	var onOpsAuthRevoked func(userID string)
-	if rt.convSvc != nil {
-		cs := rt.convSvc
+	if rt.ConvSvc != nil {
+		cs := rt.ConvSvc
 		onOpsAuthRevoked = func(userID string) { _ = cs.BroadcastAuthRevoked(userID) }
 	}
 	var probeChannels apiops.ChannelStatusProbe
 	var listExtChannels func(ctx context.Context, orgID string) ([]apiext.ChannelCatalogEntry, error)
-	if rt.channelsSvc != nil && rt.channelsSvc.Store() != nil {
-		chSvc := rt.channelsSvc
+	if rt.ChannelsSvc != nil && rt.ChannelsSvc.Store() != nil {
+		chSvc := rt.ChannelsSvc
 		probeChannels = func(ctx context.Context, orgID string) ([]apiops.ChannelDiagSummary, error) {
 			chs, err := chSvc.Store().List(ctx, orgID)
 			if err != nil {
@@ -380,8 +380,8 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 		}
 	}
 	var listExtDevStudio func(ctx context.Context, orgID string) (apiext.DevStudioCatalogSnapshot, error)
-	if rt.devStudioSvc != nil {
-		ds := rt.devStudioSvc
+	if rt.DevStudioSvc != nil {
+		ds := rt.DevStudioSvc
 		listExtDevStudio = func(ctx context.Context, orgID string) (apiext.DevStudioCatalogSnapshot, error) {
 			var snap apiext.DevStudioCatalogSnapshot
 			if skList, err := ds.ListSkills(ctx, devstudio.ListSkillsFilter{OrgID: orgID, Limit: 200}); err == nil {
@@ -446,19 +446,18 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 		}
 	}
 
-	// Core Layer 1/2 microkernel HTTP adapters (always mounted; ZERO L3 business routes).
 	registrars := []httpx.RouteRegistrar{
 		&apiauth.Handler{
-			SetupToken:         rt.cfg.SetupToken,
-			PublicURL:          rt.cfg.PublicURL,
-			TrustedProxies:     rt.cfg.TrustedProxies,
-			Auth:               rt.authSvc,
+			SetupToken:         rt.Cfg.SetupToken,
+			PublicURL:          rt.Cfg.PublicURL,
+			TrustedProxies:     rt.Cfg.TrustedProxies,
+			Auth:               rt.AuthSvc,
 			AuthEvents:         authEvents,
-			OIDC:               rt.oidcSvc,
-			Brand:              rt.brandMgr,
-			Store:              rt.store,
+			OIDC:               rt.OIDCSvc,
+			Brand:              rt.BrandMgr,
+			Store:              rt.Store,
 			OnSpaceProvisioned: onSpaceProvisioned,
-			Gateway:            rt.gwStore,
+			Gateway:            rt.GWStore,
 			Audit:              auditSvc,
 			OnRevokeUser:       revokeUserCascade,
 			OnRevokeUserNodes:  revokeUserNodes,
@@ -466,67 +465,67 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 			EnrollPairNode:     enrollPairNode,
 		},
 		&apigateway.Handler{
-			Auth:            rt.authSvc,
-			Store:           rt.store,
-			Gateway:         rt.gwStore,
-			RunTokens:       rt.runTokens,
+			Auth:            rt.AuthSvc,
+			Store:           rt.Store,
+			Gateway:         rt.GWStore,
+			RunTokens:       rt.RunTokens,
 			Audit:           auditSvc,
-			SetupToken:      rt.cfg.SetupToken,
-			ListenPort:      rt.cfg.Port,
-			AllowPrivateLAN: rt.cfg.GatewayAllowPrivateLAN,
+			SetupToken:      rt.Cfg.SetupToken,
+			ListenPort:      rt.Cfg.Port,
+			AllowPrivateLAN: rt.Cfg.GatewayAllowPrivateLAN,
 		},
 		&apifabric.Handler{
-			Port:           rt.cfg.Port,
-			Auth:           rt.authSvc,
-			Store:          rt.store,
-			Gateway:        rt.gwStore,
+			Port:           rt.Cfg.Port,
+			Auth:           rt.AuthSvc,
+			Store:          rt.Store,
+			Gateway:        rt.GWStore,
 			Audit:          auditSvc,
 			Compute:        computeSvc,
-			RunnerRegistry: rt.runnerRegistry,
-			ComputeNodeHub: rt.computeNodeHub,
-			HA:             rt.haBus,
+			RunnerRegistry: rt.RunnerRegistry,
+			ComputeNodeHub: rt.ComputeNodeHub,
+			HA:             rt.HABus,
 		},
 		&apispaces.Handler{
-			Auth:                rt.authSvc,
-			Store:               rt.store,
+			Auth:                rt.AuthSvc,
+			Store:               rt.Store,
 			Audit:               auditSvc,
-			SetSpaceModelPolicy: rt.setSpacePolicy,
+			SetSpaceModelPolicy: rt.SetSpacePolicy,
 			OnSpaceCreated:      onSpaceCreated,
 		},
 		&apiapprovals.Handler{
-			PublicURL:         rt.cfg.PublicURL,
-			Auth:              rt.authSvc,
-			Store:             rt.store,
-			Approvals:         rt.approvalSvc,
+			PublicURL:         rt.Cfg.PublicURL,
+			Auth:              rt.AuthSvc,
+			Store:             rt.Store,
+			Approvals:         rt.ApprovalSvc,
 			ListStagedBatches: listStagedBatches,
-			HA:                rt.haBus,
-			Jobs:              rt.jobPool,
+			HA:                rt.HABus,
+			Jobs:              rt.JobPool,
 		},
 		&apiext.Handler{
-			Auth:            rt.authSvc,
-			ExtRegistry:     rt.extRegistry,
-			Container:       rt.cordisContainer,
-			WireHub:         rt.wireHub,
+			Auth:            rt.AuthSvc,
+			ExtRegistry:     rt.ExtRegistry,
+			Container:       rt.CordisContainer,
+			WireHub:         rt.WireHub,
 			ListChannels:    listExtChannels,
 			ListDevStudio:   listExtDevStudio,
-			Profile:         rt.cfg.Profile,
-			HasPGVector:     rt.hasPGVector,
-			RefineryEnabled: rt.refineryEnabled,
+			Profile:         rt.Cfg.Profile,
+			HasPGVector:     rt.HasPGVector,
+			RefineryEnabled: rt.RefineryEnabled,
 		},
 		&apiops.Handler{
-			DataDir:       rt.cfg.DataDir,
-			Auth:          rt.authSvc,
+			DataDir:       rt.Cfg.DataDir,
+			Auth:          rt.AuthSvc,
 			Audit:         auditSvc,
-			DualLedger:    rt.dualLedger,
+			DualLedger:    rt.DualLedger,
 			Dashboard:     dashboardSvc,
-			GDPR:          rt.gdprSvc,
-			Backups:       rt.backupMgr,
-			Updates:       rt.updateSvc,
-			SupportBundle: rt.supportBundle,
-			Jobs:          rt.jobPool,
-			HA:            rt.haBus,
-			Gateway:       rt.gwStore,
-			RunTokens:     rt.runTokens,
+			GDPR:          rt.GDPRSvc,
+			Backups:       rt.BackupMgr,
+			Updates:       rt.UpdateSvc,
+			SupportBundle: rt.SupportBundle,
+			Jobs:          rt.JobPool,
+			HA:            rt.HABus,
+			Gateway:       rt.GWStore,
+			RunTokens:     rt.RunTokens,
 			OnAuthRevoked: onOpsAuthRevoked,
 			ProbeChannels: probeChannels,
 			ProbeASR:      probeASR,
@@ -535,12 +534,9 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 		&apimcp.Handler{Service: mcpSvc},
 	}
 
-	// ALL Layer 3 module HTTP adapters (kb, tables, conversations, channels, samples, + 8 vertical modules)
-	// are dynamically injected ONLY from active Cordis plugin Scopes.
-	// When disabled in Profile/Patch (e.g. FDBASE_PROFILE=minimal), routes are never mounted and return 404 Not Found.
-	if rt.cordisContainer != nil {
-		registrars = append(registrars, extruntime.Lookup(rt.cordisContainer, CapRouteRegistrar)...)
-	} else if rt.includeAllForOpenAPI {
+	if rt.CordisContainer != nil {
+		registrars = append(registrars, extruntime.Lookup(rt.CordisContainer, CapRouteRegistrar)...)
+	} else if rt.IncludeAllForOpenAPI {
 		registrars = append(registrars,
 			&apikb.Handler{},
 			&apirefinery.Handler{},
@@ -560,41 +556,41 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 	}
 
 	var countPendingApprovals func(ctx context.Context, orgID string, allowedSpaceIDs []string, isAdmin bool) (int64, error)
-	if rt.approvalSvc != nil {
-		countPendingApprovals = rt.approvalSvc.CountPending
+	if rt.ApprovalSvc != nil {
+		countPendingApprovals = rt.ApprovalSvc.CountPending
 	}
 
 	shellCfg := server.ShellConfig{
-		Config:                rt.cfg,
-		Store:                 rt.store,
-		Ops:                   rt.opsProbe,
-		Auth:                  rt.authSvc,
-		OIDC:                  rt.oidcSvc,
-		Brand:                 rt.brandMgr,
-		GatewayProxy:          rt.gwProxy,
-		Metrics:               rt.metrics,
-		Updates:               rt.updateSvc,
-		HA:                    rt.haBus,
-		EventBus:              rt.eventBus,
-		Approvals:             rt.approvalSvc,
-		ExtRegistry:           rt.extRegistry,
-		Container:             rt.cordisContainer,
+		Config:                rt.Cfg,
+		Store:                 rt.Store,
+		Ops:                   rt.OpsProbe,
+		Auth:                  rt.AuthSvc,
+		OIDC:                  rt.OIDCSvc,
+		Brand:                 rt.BrandMgr,
+		GatewayProxy:          rt.GWProxy,
+		Metrics:               rt.Metrics,
+		Updates:               rt.UpdateSvc,
+		HA:                    rt.HABus,
+		EventBus:              rt.EventBus,
+		Approvals:             rt.ApprovalSvc,
+		ExtRegistry:           rt.ExtRegistry,
+		Container:             rt.CordisContainer,
 		CountPendingApprovals: countPendingApprovals,
-		HasPGVector:           rt.hasPGVector,
-		RefineryEnabled:       rt.refineryEnabled,
+		HasPGVector:           rt.HasPGVector,
+		RefineryEnabled:       rt.RefineryEnabled,
 		HACallbacks: server.HACallbacks{
 			OnAuthRevoked: func(sig ha.ControlSignal) {
-				if rt.authSvc != nil {
-					rt.authSvc.InvalidateUser(sig.UserID)
+				if rt.AuthSvc != nil {
+					rt.AuthSvc.InvalidateUser(sig.UserID)
 				}
 				if sig.Reason == "role_updated" {
 					return
 				}
-				if rt.runTokens != nil {
-					rt.runTokens.RevokeUser(sig.UserID)
+				if rt.RunTokens != nil {
+					rt.RunTokens.RevokeUser(sig.UserID)
 				}
-				if rt.convSvc != nil {
-					rt.convSvc.BroadcastAuthRevoked(sig.UserID)
+				if rt.ConvSvc != nil {
+					rt.ConvSvc.BroadcastAuthRevoked(sig.UserID)
 				}
 				authEvents.BroadcastAuthRevoked(sig.UserID, sig.Reason)
 				if computeSvc != nil {
@@ -604,44 +600,44 @@ func buildControlPlaneRouter(rt controlPlaneRuntime) (chi.Router, huma.API) {
 						_, _ = computeSvc.RevokeNodesByOwner(rCtx, orgID, userID)
 					}(sig.OrgID, sig.UserID)
 				}
-				if rt.computeNodeHub != nil {
+				if rt.ComputeNodeHub != nil {
 					closeCode := int(bridge.StatusCodeAuthRevoked)
 					if sig.Reason == "user_disabled" {
 						closeCode = int(bridge.StatusCodeUserDisabled)
 					}
-					rt.computeNodeHub.DisconnectUser(sig.UserID, closeCode, sig.Reason)
+					rt.ComputeNodeHub.DisconnectUser(sig.UserID, closeCode, sig.Reason)
 				}
 			},
 			OnNodeRevoked: func(sig ha.ControlSignal) {
-				if rt.computeNodeHub != nil {
-					rt.computeNodeHub.DisconnectNode(sig.NodeSlug, int(bridge.StatusCodeAuthRevoked), sig.Reason)
+				if rt.ComputeNodeHub != nil {
+					rt.ComputeNodeHub.DisconnectNode(sig.NodeSlug, int(bridge.StatusCodeAuthRevoked), sig.Reason)
 				}
 			},
 			OnRunRevoked: func(sig ha.ControlSignal) {
-				if rt.runTokens != nil {
-					rt.runTokens.RevokeRunLocal(sig.RunID)
+				if rt.RunTokens != nil {
+					rt.RunTokens.RevokeRunLocal(sig.RunID)
 				}
 			},
 			OnRunCancel: func(sig ha.ControlSignal) {
-				if rt.convSvc == nil {
+				if rt.ConvSvc == nil {
 					return
 				}
 				go func(convID string) {
 					abortCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 					defer cancel()
-					if err := rt.convSvc.AbortConversation(abortCtx, convID); err != nil {
+					if err := rt.ConvSvc.AbortConversation(abortCtx, convID); err != nil {
 						slog.Warn("ha remote run_cancel local abort failed", "conversation_id", convID, "error", err)
 					}
 				}(sig.ConvID)
 			},
 			OnKillSwitch: func(sig ha.ControlSignal) {
-				if rt.convSvc == nil {
+				if rt.ConvSvc == nil {
 					return
 				}
 				go func(orgID string) {
 					ksCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 					defer cancel()
-					if _, err := rt.convSvc.KillSwitchAll(ksCtx, orgID); err != nil {
+					if _, err := rt.ConvSvc.KillSwitchAll(ksCtx, orgID); err != nil {
 						slog.Warn("ha remote kill_switch local execution failed", "org_id", orgID, "error", err)
 					}
 				}(sig.OrgID)

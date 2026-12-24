@@ -13,7 +13,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
+	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
@@ -767,6 +769,8 @@ func TestContextPackAssemblyDeterminismBudgetAndL1Protection(t *testing.T) {
 	fx := openTestPG(t)
 	ctx := context.Background()
 	svc := NewService(fx.pool, nil)
+	svc.SetConversationBridge(conversations.NewPGProjectConversationBridge(fx.pool))
+	svc.SetApprovalBridge(approvals.NewService(fx.pool, nil))
 
 	proj, err := svc.CreateProject(ctx, CreateProjectInput{
 		SpaceID: fx.spaceID,

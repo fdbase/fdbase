@@ -178,12 +178,40 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 			}
 			if d.Meetings != nil {
 				d.Meetings.SetChunkIndex(chunkIdx)
+				if d.Container != nil {
+					d.Meetings.SetResolverRegistry(d.Container.Resolvers())
+				}
 			}
 			if d.GitKB != nil {
 				d.GitKB.SetChunkIndex(chunkIdx)
 			}
 			if d.AgentRooms != nil {
 				d.AgentRooms.SetChunkIndex(chunkIdx)
+			}
+		}
+		if d.AgentRooms != nil && !d.AgentRooms.HasConversationRoomBridge() {
+			d.AgentRooms.SetConversationRoomBridge(conversations.NewPGRoomBridge(pool))
+		}
+		if d.Projects != nil {
+			if !d.Projects.HasVFSBridge() {
+				if d.KBVFS != nil {
+					d.Projects.SetVFSBridge(d.KBVFS)
+				} else {
+					d.Projects.SetVFSBridge(kb.NewPGProjectVFSBridge(pool))
+				}
+			}
+			if !d.Projects.HasConversationBridge() {
+				d.Projects.SetConversationBridge(conversations.NewPGProjectConversationBridge(pool))
+			}
+			if !d.Projects.HasApprovalBridge() {
+				if d.Approvals != nil {
+					d.Projects.SetApprovalBridge(d.Approvals)
+				} else {
+					d.Projects.SetApprovalBridge(approvals.NewService(pool, nil))
+				}
+			}
+			if d.Container != nil {
+				d.Projects.SetResolverRegistry(d.Container.Resolvers())
 			}
 		}
 		if d.CloudAssets != nil {

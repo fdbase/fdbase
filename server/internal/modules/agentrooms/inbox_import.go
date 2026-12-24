@@ -309,123 +309,20 @@ func (s *Service) ImportHistory(ctx context.Context, in ImportInput) (ImportResu
 	}
 	primaryContactKey := NormalizeContactKey(archive.SourcePrefix, primaryContactRaw)
 
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return ImportResult{}, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	// Idempotent conversation upsert by (space_id, source_driver, external_thread_key).
-	var convID string
-	var currentSeq int64
-	err = tx.QueryRow(ctx, `
-		SELECT id::text, last_seq
-		FROM conversations
-		WHERE space_id = $1::uuid AND source_driver = $2 AND external_thread_key = $3
-		FOR UPDATE
-	`, spaceID, archive.SourceDriver, archive.ThreadKey).Scan(&convID, &currentSeq)
-
-	if errors.Is(err, pgx.ErrNoRows) {
-		slugHash := shortSHA256(archive.SourceDriver + "|" + archive.ThreadKey)[:12]
-		convSlug := fmt.Sprintf("imp-%s-%s", normalizeSlugToken(archive.SourcePrefix), slugHash)
-		ingestMeta, _ := json.Marshal(map[string]any{
-			"import_format": format,
-			"source_prefix": archive.SourcePrefix,
-		})
-		err = tx.QueryRow(ctx, `
-			INSERT INTO conversations (
-				org_id, space_id, origin, source_driver, external_thread_key,
-				contact_key, slug, title, kind, mode, visibility, status,
-				owner_id, ingest_state
-			)
-			VALUES (
-				$1::uuid, $2::uuid, 'import', $3, $4,
-				$5, $6, $7, 'channel', 'direct', 'space', 'active',
-				$8::uuid, $9::jsonb
-			)
-			ON CONFLICT (space_id, source_driver, external_thread_key)
-			WHERE external_thread_key IS NOT NULL
-			DO UPDATE SET
-				title = COALESCE(NULLIF(EXCLUDED.title, ''), conversations.title),
-				updated_at = now()
-			RETURNING id::text, last_seq
-		`,
-			orgID, spaceID, archive.SourceDriver, archive.ThreadKey,
-			primaryContactKey, convSlug, archive.Title,
-			nullableUUID(ownerID), string(ingestMeta),
-		).Scan(&convID, &currentSeq)
-		if err != nil {
-			return ImportResult{}, mapPGError(err)
-		}
-	} else if err != nil {
-		return ImportResult{}, mapPGError(err)
+	roomSPI := s.resolveRoomBridge()
+	if roomSPI == nil {
+		return ImportResult{}, fmt.Errorf("%w: conversation room bridge not configured", ErrInvalidInput)
 	}
 
-	participantCache := make(map[string]string) // normalized contact_key -> participant UUID
-	participantsOrder := make([]string, 0)
-	importedSeqs := make([]int64, 0, len(archive.Messages))
-	importedCount := 0
-	skippedCount := 0
-	var maxSentAt time.Time
+	slugHash := shortSHA256(archive.SourceDriver + "|" + archive.ThreadKey)[:12]
+	convSlug := fmt.Sprintf("imp-%s-%s", normalizeSlugToken(archive.SourcePrefix), slugHash)
+	ingestMeta, _ := json.Marshal(map[string]any{
+		"import_format": format,
+		"source_prefix": archive.SourcePrefix,
+	})
 
+	records := make([]db.ImportRoomMessageRecord, 0, len(archive.Messages))
 	for _, msg := range archive.Messages {
-		if msg.SentAt.After(maxSentAt) {
-			maxSentAt = msg.SentAt
-		}
-
-		// Register external contact participant idempotently when non-system.
-		var participantID string
-		if msg.SenderType != "system" {
-			rawID := msg.SenderID
-			if strings.TrimSpace(rawID) == "" {
-				rawID = msg.SenderName
-			}
-			ck := NormalizeContactKey(archive.SourcePrefix, rawID)
-			if existingPID, ok := participantCache[ck]; ok {
-				participantID = existingPID
-			} else {
-				subjectID := uuid.NewSHA1(deterministicContactNamespace, []byte(ck)).String()
-				displayName := strings.TrimSpace(msg.SenderName)
-				if displayName == "" {
-					displayName = ck
-				}
-				var pid string
-				if err := tx.QueryRow(ctx, `
-					INSERT INTO conversation_participants (
-						conversation_id, subject_type, subject_id, role, status,
-						external_handle, display_name
-					)
-					VALUES ($1::uuid, 'contact', $2::uuid, 'member', 'active', $3, $4)
-					ON CONFLICT (conversation_id, subject_type, subject_id)
-					DO UPDATE SET
-						display_name = COALESCE(NULLIF(EXCLUDED.display_name, ''), conversation_participants.display_name)
-					RETURNING id::text
-				`, convID, subjectID, ck, displayName).Scan(&pid); err != nil {
-					return ImportResult{}, mapPGError(err)
-				}
-				participantCache[ck] = pid
-				participantsOrder = append(participantsOrder, ck)
-				participantID = pid
-			}
-		}
-
-		// Check idempotent dedupe by (conversation_id, external_message_id) without burning seq.
-		var exists bool
-		if err := tx.QueryRow(ctx, `
-			SELECT EXISTS(
-				SELECT 1 FROM conversation_messages
-				WHERE conversation_id = $1::uuid AND external_message_id = $2
-			)
-		`, convID, msg.ExternalID).Scan(&exists); err != nil {
-			return ImportResult{}, mapPGError(err)
-		}
-		if exists {
-			skippedCount++
-			continue
-		}
-
-		currentSeq++
-		fts := db.SplitSearchQuery(msg.Content)
 		senderType := msg.SenderType
 		if senderType == "" {
 			senderType = "contact"
@@ -434,54 +331,57 @@ func (s *Service) ImportHistory(ctx context.Context, in ImportInput) (ImportResu
 		if senderType == "system" {
 			msgKind = "system"
 		}
-		sentAt := msg.SentAt
-		if sentAt.IsZero() {
-			sentAt = time.Now().UTC()
+		var ck, subjectID, displayName string
+		if senderType != "system" {
+			rawID := msg.SenderID
+			if strings.TrimSpace(rawID) == "" {
+				rawID = msg.SenderName
+			}
+			ck = NormalizeContactKey(archive.SourcePrefix, rawID)
+			subjectID = uuid.NewSHA1(deterministicContactNamespace, []byte(ck)).String()
+			displayName = strings.TrimSpace(msg.SenderName)
+			if displayName == "" {
+				displayName = ck
+			}
 		}
-
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO conversation_messages (
-				conversation_id, seq, external_message_id, direction, sent_at,
-				sender_participant_id, sender_type, message_kind, content_md,
-				status, search_tokens, completed_at
-			)
-			VALUES (
-				$1::uuid, $2, $3, 'inbound', $4,
-				$5::uuid, $6, $7, $8,
-				'complete', to_tsvector('simple', $9) || to_tsvector('english', $10), $4
-			)
-		`,
-			convID, currentSeq, msg.ExternalID, sentAt,
-			nullableUUID(participantID), senderType, msgKind, msg.Content,
-			fts.SimpleTerms, fts.EnglishTerms,
-		); err != nil {
-			return ImportResult{}, mapPGError(err)
-		}
-		importedCount++
-		importedSeqs = append(importedSeqs, currentSeq)
+		records = append(records, db.ImportRoomMessageRecord{
+			ExternalID:  msg.ExternalID,
+			ContactKey:  ck,
+			SubjectID:   subjectID,
+			DisplayName: displayName,
+			SenderType:  senderType,
+			MessageKind: msgKind,
+			Content:     msg.Content,
+			SentAt:      msg.SentAt,
+		})
 	}
 
-	if importedCount > 0 {
-		if maxSentAt.IsZero() {
-			maxSentAt = time.Now().UTC()
-		}
-		if _, err := tx.Exec(ctx, `
-			UPDATE conversations
-			SET last_seq = GREATEST(last_seq, $2),
-				last_message_at = GREATEST(COALESCE(last_message_at, $3), $3),
-				updated_at = now()
-			WHERE id = $1::uuid
-		`, convID, currentSeq, maxSentAt); err != nil {
-			return ImportResult{}, mapPGError(err)
-		}
+	merged, err := roomSPI.ImportRoomArchive(ctx, db.ImportRoomArchiveInput{
+		OrgID:             orgID,
+		SpaceID:           spaceID,
+		OwnerID:           ownerID,
+		SourceDriver:      archive.SourceDriver,
+		ThreadKey:         archive.ThreadKey,
+		PrimaryContactKey: primaryContactKey,
+		ConvSlug:          convSlug,
+		Title:             archive.Title,
+		IngestState:       ingestMeta,
+		Messages:          records,
+	})
+	if err != nil {
+		return ImportResult{}, mapRoomBridgeError(err)
 	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return ImportResult{}, err
+	importedSeqs := merged.ImportedSeqs
+	if importedSeqs == nil {
+		importedSeqs = []int64{}
+	}
+	participants := merged.Participants
+	if participants == nil {
+		participants = []string{}
 	}
 
 	return ImportResult{
-		ConversationID:    convID,
+		ConversationID:    merged.ConversationID,
 		SpaceID:           spaceID,
 		SpaceSlug:         spaceSlug,
 		SourceDriver:      archive.SourceDriver,
@@ -489,9 +389,9 @@ func (s *Service) ImportHistory(ctx context.Context, in ImportInput) (ImportResu
 		ContactKey:        primaryContactKey,
 		Title:             archive.Title,
 		TotalParsed:       len(archive.Messages),
-		ImportedCount:     importedCount,
-		SkippedCount:      skippedCount,
-		Participants:      participantsOrder,
+		ImportedCount:     merged.ImportedCount,
+		SkippedCount:      merged.SkippedCount,
+		Participants:      participants,
 		ImportedSeqs:      importedSeqs,
 	}, nil
 }
@@ -512,57 +412,23 @@ func (s *Service) PromoteMessageToKB(ctx context.Context, convID string, seq int
 		return PromoteResult{}, fmt.Errorf("%w: seq must be > 0", ErrInvalidInput)
 	}
 
-	var (
-		msgID       int64
-		contentMD   string
-		senderType  string
-		sentAt      time.Time
-		convTitle   string
-		spaceID     string
-		spaceSlug   string
-		senderLabel string
-	)
-	err := s.pool.QueryRow(ctx, `
-		SELECT
-			m.id, m.content_md, m.sender_type, m.sent_at,
-			c.title, c.space_id::text, sp.slug,
-			COALESCE(p.display_name, p.external_handle, m.sender_type)
-		FROM conversation_messages m
-		JOIN conversations c ON c.id = m.conversation_id
-		JOIN spaces sp ON sp.id = c.space_id
-		LEFT JOIN conversation_participants p ON p.id = m.sender_participant_id
-		WHERE m.conversation_id = $1::uuid AND m.seq = $2 AND m.deleted_at IS NULL
-	`, convID, seq).Scan(&msgID, &contentMD, &senderType, &sentAt, &convTitle, &spaceID, &spaceSlug, &senderLabel)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return PromoteResult{}, ErrNotFound
-	}
-	if err != nil {
-		return PromoteResult{}, mapPGError(err)
+	roomSPI := s.resolveRoomBridge()
+	if roomSPI == nil {
+		return PromoteResult{}, fmt.Errorf("%w: conversation room bridge not configured", ErrInvalidInput)
 	}
 
-	sourceURI := fmt.Sprintf("fdb://%s/conv/msg/%s/%d", spaceSlug, convID, seq)
+	prom, err := roomSPI.LookupPromotableMessage(ctx, convID, seq)
+	if err != nil {
+		return PromoteResult{}, mapRoomBridgeError(err)
+	}
+
+	sourceURI := fmt.Sprintf("fdb://%s/conv/msg/%s/%d", prom.SpaceSlug, convID, seq)
 	if _, err := extsdk.ParseURI(sourceURI); err != nil {
 		return PromoteResult{}, fmt.Errorf("%w: invalid promoted URI %q: %v", ErrInvalidInput, sourceURI, err)
 	}
 
-	// Mark message pinned and record in conversations.pinned_message_ids idempotently.
-	if _, err := s.pool.Exec(ctx, `
-		UPDATE conversation_messages
-		SET pinned = true
-		WHERE id = $1
-	`, msgID); err != nil {
-		return PromoteResult{}, mapPGError(err)
-	}
-	if _, err := s.pool.Exec(ctx, `
-		UPDATE conversations
-		SET pinned_message_ids = CASE
-				WHEN $2 = ANY(pinned_message_ids) THEN pinned_message_ids
-				ELSE array_append(pinned_message_ids, $2)
-			END,
-			updated_at = now()
-		WHERE id = $1::uuid
-	`, convID, msgID); err != nil {
-		return PromoteResult{}, mapPGError(err)
+	if err := roomSPI.MarkMessagePromoted(ctx, convID, prom.MessageID); err != nil {
+		return PromoteResult{}, mapRoomBridgeError(err)
 	}
 
 	indexer := kbIndexer
@@ -571,22 +437,22 @@ func (s *Service) PromoteMessageToKB(ctx context.Context, convID string, seq int
 	}
 
 	chunkID, err := indexer.UpsertChunk(ctx, KBChunkInput{
-		SpaceID:        spaceID,
-		SpaceSlug:      spaceSlug,
+		SpaceID:        prom.SpaceID,
+		SpaceSlug:      prom.SpaceSlug,
 		SourceProvider: PromotedSourceProvider,
 		SourceKind:     PromotedSourceKind,
 		SourceURI:      sourceURI,
 		SourceRev:      fmt.Sprintf("seq:%d", seq),
 		ChunkIndex:     0,
-		HeadingPath:    fmt.Sprintf("%s > #%d (%s)", convTitle, seq, senderLabel),
-		Content:        contentMD,
+		HeadingPath:    fmt.Sprintf("%s > #%d (%s)", prom.ConvTitle, seq, prom.SenderLabel),
+		Content:        prom.ContentMD,
 		AnchorMeta: map[string]any{
 			"conversation_id": convID,
-			"message_id":      msgID,
+			"message_id":      prom.MessageID,
 			"seq":             seq,
-			"sender_type":     senderType,
-			"sender":          senderLabel,
-			"sent_at":         sentAt.UTC().Format(time.RFC3339),
+			"sender_type":     prom.SenderType,
+			"sender":          prom.SenderLabel,
+			"sent_at":         prom.SentAt.UTC().Format(time.RFC3339),
 		},
 	})
 	if err != nil {
@@ -597,8 +463,8 @@ func (s *Service) PromoteMessageToKB(ctx context.Context, convID string, seq int
 		ChunkID:        chunkID,
 		ConversationID: convID,
 		Seq:            seq,
-		SpaceID:        spaceID,
-		SpaceSlug:      spaceSlug,
+		SpaceID:        prom.SpaceID,
+		SpaceSlug:      prom.SpaceSlug,
 		SourceProvider: PromotedSourceProvider,
 		SourceKind:     PromotedSourceKind,
 		SourceURI:      sourceURI,

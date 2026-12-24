@@ -1,4 +1,4 @@
-package main
+package workflowexec
 
 import (
 	"bytes"
@@ -7,29 +7,20 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
+	"github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
 	"github.com/realchendahuang/fdbase/server/internal/modules/channels"
 	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
-	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
-	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
-	"github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
-	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
-	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
 	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
-	"github.com/realchendahuang/fdbase/server/internal/platform/compute"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
@@ -41,9 +32,8 @@ const (
 	maxAgentPromptWaitTimeout      = 180 * time.Second
 )
 
-// HardenedWorkflowExecutorDeps supplies kernel services to BuildHardenedWorkflowExecutor
-// in the cmd/fdbased composition root (zero cross-module imports).
-type HardenedWorkflowExecutorDeps struct {
+// Deps supplies kernel and optional module services to BuildHardenedExecutor.
+type Deps struct {
 	Approvals            *approvals.Service
 	Tables               *tables.Store
 	Conversations        *conversations.Service
@@ -55,14 +45,10 @@ type HardenedWorkflowExecutorDeps struct {
 	AllowPrivateWebhooks bool
 }
 
-// BuildHardenedWorkflowExecutor constructs a production-hardened workflows.ActionExecutor
-// (and workflows.KBSearchExecutor) with:
-//   - Nil-safe AgentPromptFunc with optional bounded synchronous wait capturing assistant_output
-//   - SSRF-hardened HTTPWebhookFunc blocking loopback/RFC1918/link-local/ULA via DNS-resolved DialContext
-//     (unless FDBASE_ALLOW_PRIVATE_WEBHOOKS=true or AllowPrivateWebhooks=true) and capturing up to 4KB body
-//   - Real kernel KBSearchFunc scoped to the workflow's space
-//   - Real kernel CreateApprovalFunc, TableUpsertFunc, and NotifyFunc
-func BuildHardenedWorkflowExecutor(deps HardenedWorkflowExecutorDeps) workflows.ActionExecutor {
+// BuildHardenedExecutor constructs a production-hardened workflows.ActionExecutor
+// (and workflows.KBSearchExecutor) with SSRF-hardened webhooks, bounded agent prompt waiting,
+// space-scoped KB search, and kernel approval/table/notify actions.
+func BuildHardenedExecutor(deps Deps) workflows.ActionExecutor {
 	allowPrivate := deps.AllowPrivateWebhooks || strings.EqualFold(strings.TrimSpace(os.Getenv("FDBASE_ALLOW_PRIVATE_WEBHOOKS")), "true")
 	webhookClient := newHardenedWebhookClient(allowPrivate)
 
@@ -470,7 +456,6 @@ func BuildHardenedWorkflowExecutor(deps HardenedWorkflowExecutorDeps) workflows.
 				return nil, fmt.Errorf("workflows agent_prompt: send message: %w", err)
 			}
 
-			// Nil-safe guard: SendUserMessage may return Run == nil when no runner is active or deduplicated.
 			runID := ""
 			runStatus := "sent"
 			if sendRes.Run != nil {
@@ -564,7 +549,6 @@ func BuildHardenedWorkflowExecutor(deps HardenedWorkflowExecutorDeps) workflows.
 			}
 			defer resp.Body.Close()
 
-			// Read bounded response body snippet (up to 4KB + 1 byte to detect truncation).
 			snippetRaw, _ := io.ReadAll(io.LimitReader(resp.Body, maxWebhookResponseSnippetBytes+1))
 			truncated := false
 			if len(snippetRaw) > maxWebhookResponseSnippetBytes {
@@ -642,7 +626,6 @@ func waitForAgentPromptOutput(
 	for {
 		select {
 		case <-waitCtx.Done():
-			// One final read in case completion raced with timeout.
 			if ctx.Err() == nil {
 				finalCtx, finalCancel := context.WithTimeout(context.Background(), 2*time.Second)
 				if msgs, err := convSvc.ListMessages(finalCtx, convID, afterSeq, 20); err == nil {
@@ -663,8 +646,6 @@ func waitForAgentPromptOutput(
 		}
 	}
 }
-
-// --- SSRF-Hardened Webhook HTTP Client (delegates to internal/platform/netsec) ---
 
 func webhookNetsecPolicy(allowPrivate bool) netsec.Policy {
 	return netsec.Policy{
@@ -723,388 +704,5 @@ func newHardenedWebhookClient(allowPrivate bool) *http.Client {
 			_, err := validateWebhookURL(req.Context(), req.URL.String(), allowPrivate)
 			return err
 		},
-	}
-}
-
-// --- Meetings Wiring Helpers (AudioDeleter & Gateway LLM Enhancer) ---
-
-// BuildMeetingsAudioDeleter returns a meetings.AudioDeleter backed by kb.VFSService
-// so burn_24h/burn_7d PurgeExpiredRaw cleanly soft-deletes stored raw audio files without raw SQL.
-func BuildMeetingsAudioDeleter(_ *pgxpool.Pool, vfs *kb.VFSService) meetings.AudioDeleter {
-	return func(ctx context.Context, spaceID, audioFileID string) error {
-		if vfs == nil || strings.TrimSpace(audioFileID) == "" {
-			return nil
-		}
-		return vfs.SoftDeleteFileByID(ctx, spaceID, audioFileID, "system:meetings-retention")
-	}
-}
-
-// BuildMeetingsASRResolver builds a dynamic per-organization meetings.ASRResolver backed by the
-// organization's Model Gateway providers (checking explicit "asr"/"whisper" aliases or audio-capable
-// OpenAI-compatible providers) so meetings can transcribe audio even when FDBASE_ASR_URL is unset.
-func BuildMeetingsASRResolver(gwStore *gateway.Store) meetings.ASRResolver {
-	return func(ctx context.Context, orgID string) (meetings.ASRClient, meetings.ASRStatus, error) {
-		if gwStore == nil || strings.TrimSpace(orgID) == "" {
-			return nil, meetings.ASRStatus{Configured: false, Source: "unconfigured"}, nil
-		}
-
-		// 1. Check explicit "asr" or "whisper" model alias first.
-		for _, alias := range []string{"asr", "whisper"} {
-			if resolved, err := gwStore.ResolveModel(ctx, orgID, alias); err == nil && resolved != nil && resolved.Provider.Protocol == "openai" && strings.TrimSpace(resolved.Provider.BaseURL) != "" {
-				model := strings.TrimSpace(resolved.UpstreamModel)
-				if model == "" {
-					model = meetings.DefaultASRModel
-				}
-				client, cErr := meetings.NewOpenAICompatibleASRClient(meetings.ASRConfig{
-					BaseURL: resolved.Provider.BaseURL,
-					APIKey:  resolved.APIKey,
-					Model:   model,
-				})
-				if cErr == nil {
-					return client, meetings.ASRStatus{
-						Configured:   true,
-						Source:       "gateway",
-						Model:        model,
-						ProviderName: resolved.Provider.Name,
-					}, nil
-				}
-			}
-		}
-
-		// 2. Scan enabled OpenAI-compatible providers with explicit audio/whisper capability or known Whisper endpoints.
-		providers, err := gwStore.ListProviders(ctx, orgID)
-		if err != nil {
-			return nil, meetings.ASRStatus{Configured: false, Source: "unconfigured"}, nil
-		}
-		for _, p := range providers {
-			if !p.Enabled || p.Protocol != "openai" || strings.TrimSpace(p.BaseURL) == "" {
-				continue
-			}
-			asrModel := ""
-			if p.Capabilities != nil {
-				if v, ok := p.Capabilities["asr_model"].(string); ok && strings.TrimSpace(v) != "" {
-					asrModel = strings.TrimSpace(v)
-				} else if v, ok := p.Capabilities["whisper_model"].(string); ok && strings.TrimSpace(v) != "" {
-					asrModel = strings.TrimSpace(v)
-				} else if audioFlag, ok := p.Capabilities["audio"].(bool); ok && audioFlag {
-					asrModel = meetings.DefaultASRModel
-				}
-			}
-			lowURL := strings.ToLower(strings.TrimSpace(p.BaseURL))
-			if asrModel == "" {
-				switch {
-				case strings.Contains(lowURL, "api.openai.com"):
-					asrModel = meetings.DefaultASRModel
-				case strings.Contains(lowURL, "api.groq.com"):
-					asrModel = "whisper-large-v3-turbo"
-				}
-			}
-			if asrModel == "" {
-				continue
-			}
-			sec, sErr := gwStore.GetProviderDecrypted(ctx, orgID, p.ID)
-			if sErr != nil {
-				continue
-			}
-			if sec.APIKey == "" && !p.IsLocal {
-				continue
-			}
-			client, cErr := meetings.NewOpenAICompatibleASRClient(meetings.ASRConfig{
-				BaseURL: sec.Provider.BaseURL,
-				APIKey:  sec.APIKey,
-				Model:   asrModel,
-			})
-			if cErr != nil {
-				continue
-			}
-			return client, meetings.ASRStatus{
-				Configured:   true,
-				Source:       "gateway",
-				Model:        asrModel,
-				ProviderName: sec.Provider.Name,
-			}, nil
-		}
-
-		return nil, meetings.ASRStatus{Configured: false, Source: "unconfigured"}, nil
-	}
-}
-
-func clipUTF8Runes(s string, maxRunes int) string {
-	if maxRunes <= 0 {
-		return ""
-	}
-	runes := []rune(s)
-	if len(runes) <= maxRunes {
-		return s
-	}
-	return string(runes[:maxRunes]) + "\n...[truncated]"
-}
-
-// BuildMeetingsLLMEnhancer builds a meetings.Enhancer backed by the organization's configured
-// Gateway LLM provider. When no provider is configured or the upstream call fails, it returns
-// (nil, nil) so mod-meetings seamlessly falls back to its structured DeterministicEnhance engine.
-func BuildMeetingsLLMEnhancer(gwStore *gateway.Store) meetings.Enhancer {
-	client := &http.Client{Timeout: 90 * time.Second}
-	return meetings.EnhancerFunc(func(ctx context.Context, req meetings.EnhanceRequest) (*meetings.EnhanceOutput, error) {
-		if gwStore == nil || strings.TrimSpace(req.Meeting.OrgID) == "" {
-			return nil, nil
-		}
-		resolved, err := gwStore.ResolveModel(ctx, req.Meeting.OrgID, "default")
-		if err != nil || resolved == nil || resolved.Provider.BaseURL == "" {
-			providers, pErr := gwStore.ListProviders(ctx, req.Meeting.OrgID)
-			if pErr != nil {
-				return nil, nil
-			}
-			for _, p := range providers {
-				if !p.Enabled || p.Protocol != "openai" || strings.TrimSpace(p.BaseURL) == "" {
-					continue
-				}
-				sec, sErr := gwStore.GetProviderDecrypted(ctx, req.Meeting.OrgID, p.ID)
-				if sErr != nil {
-					continue
-				}
-				if sec.APIKey == "" && !p.IsLocal {
-					continue
-				}
-				model := "gpt-4o-mini"
-				if sm, ok := p.Capabilities["default_model"].(string); ok && strings.TrimSpace(sm) != "" {
-					model = strings.TrimSpace(sm)
-				}
-				resolved = &gateway.ResolvedModel{
-					UpstreamModel: model,
-					Provider:      sec.Provider,
-					APIKey:        sec.APIKey,
-				}
-				break
-			}
-		}
-		if resolved == nil || resolved.Provider.Protocol != "openai" || strings.TrimSpace(resolved.Provider.BaseURL) == "" {
-			return nil, nil
-		}
-
-		tplPrompt := req.BuiltinTemplate.PromptZH
-		if tplPrompt == "" {
-			tplPrompt = "Produce structured meeting notes with timestamp anchors (<!-- anchor: t=HH:MM:SS -->), chapters, keywords, decisions, risks, and concrete action items."
-		}
-		if req.Template != nil && strings.TrimSpace(req.Template.PromptTemplate) != "" {
-			tplPrompt = tplPrompt + "\nCustom Template:\n" + req.Template.PromptTemplate
-		}
-
-		transcript := clipUTF8Runes(req.Meeting.TranscriptMD, 16000)
-
-		var attBuf strings.Builder
-		if req.IncludeAttachments && len(req.Attachments) > 0 {
-			for _, att := range req.Attachments {
-				txt := strings.TrimSpace(att.ExtractedText)
-				if txt == "" {
-					continue
-				}
-				fmt.Fprintf(&attBuf, "### Attachment: %s\n%s\n\n", att.Filename, clipUTF8Runes(txt, 3000))
-			}
-		}
-
-		userPrompt := fmt.Sprintf(
-			"Meeting Title: %s\nScene Template Key: %s\n\nTemplate Instructions:\n%s\n\nUser Handwritten Notes (preserve & expand around these):\n%s\n\nReference Attachments:\n%s\n\nTranscript:\n%s\n\n"+
-				"Respond ONLY with valid JSON matching: {\"enhanced_md\":\"...\",\"overview\":\"...\",\"key_points\":[\"...\"],\"decisions\":[\"...\"],\"risks\":[\"...\"],\"chapters\":[{\"id\":\"chap_1\",\"title\":\"...\",\"summary\":\"...\",\"start_ms\":0,\"end_ms\":60000}],\"keywords\":[{\"term\":\"...\",\"count\":2}],\"action_items\":[{\"title\":\"...\",\"owner\":\"...\",\"due_date\":\"...\",\"priority\":\"high|medium|low\",\"timestamp\":\"HH:MM:SS\",\"start_ms\":0}]}",
-			req.Meeting.Title, req.TemplateKey, tplPrompt, req.Meeting.UserNotesMD, attBuf.String(), transcript,
-		)
-
-		payload, _ := json.Marshal(map[string]any{
-			"model": resolved.UpstreamModel,
-			"messages": []map[string]string{
-				{"role": "system", "content": "You are an enterprise AI meeting analyst. Return strict JSON only."},
-				{"role": "user", "content": userPrompt},
-			},
-			"temperature":     0.2,
-			"response_format": map[string]string{"type": "json_object"},
-		})
-
-		endpoint := strings.TrimRight(resolved.Provider.BaseURL, "/") + "/chat/completions"
-		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-		if err != nil {
-			return nil, nil
-		}
-		httpReq.Header.Set("Content-Type", "application/json")
-		if resolved.APIKey != "" {
-			httpReq.Header.Set("Authorization", "Bearer "+resolved.APIKey)
-		}
-
-		resp, err := client.Do(httpReq)
-		if err != nil {
-			return nil, nil
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return nil, nil
-		}
-
-		var chatResp struct {
-			Choices []struct {
-				Message struct {
-					Content string `json:"content"`
-				} `json:"message"`
-			} `json:"choices"`
-		}
-		if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&chatResp); err != nil || len(chatResp.Choices) == 0 {
-			return nil, nil
-		}
-
-		content := strings.TrimSpace(chatResp.Choices[0].Message.Content)
-		content = strings.TrimPrefix(content, "```json")
-		content = strings.TrimPrefix(content, "```")
-		content = strings.TrimSuffix(content, "```")
-		content = strings.TrimSpace(content)
-
-		var parsed struct {
-			EnhancedMD  string                `json:"enhanced_md"`
-			Overview    string                `json:"overview"`
-			KeyPoints   []string              `json:"key_points"`
-			Decisions   []string              `json:"decisions"`
-			Risks       []string              `json:"risks"`
-			Chapters    []meetings.Chapter    `json:"chapters"`
-			Keywords    []meetings.Keyword    `json:"keywords"`
-			ActionItems []meetings.ActionItem `json:"action_items"`
-		}
-		if err := json.Unmarshal([]byte(content), &parsed); err != nil || strings.TrimSpace(parsed.EnhancedMD) == "" {
-			return nil, nil
-		}
-
-		return &meetings.EnhanceOutput{
-			EnhancedMD: parsed.EnhancedMD,
-			Summary: meetings.SummaryData{
-				Overview:    parsed.Overview,
-				KeyPoints:   parsed.KeyPoints,
-				Decisions:   parsed.Decisions,
-				Risks:       parsed.Risks,
-				TemplateKey: req.TemplateKey,
-				EnhancedAt:  time.Now().UTC().Format(time.RFC3339),
-			},
-			Chapters:    parsed.Chapters,
-			Keywords:    parsed.Keywords,
-			ActionItems: parsed.ActionItems,
-			TemplateKey: req.TemplateKey,
-		}, nil
-	})
-}
-
-// --- Unified Background Scheduler Supervisor ---
-
-// BackgroundSupervisorDeps configures all periodic sweeps managed by StartBackgroundSupervisor.
-type BackgroundSupervisorDeps struct {
-	Workflows *workflows.Service
-	Approvals *approvals.Service
-	Meetings  *meetings.Service
-	Compute   *compute.Service
-	DevStudio *devstudio.Service
-
-	WorkflowScheduleInterval time.Duration // default 15s
-	WorkflowDigestInterval   time.Duration // default 30s
-	ApprovalExpireInterval   time.Duration // default 30s
-	MeetingPurgeInterval     time.Duration // default 5m
-	ComputeReapInterval      time.Duration // default 30s
-
-	Logger *slog.Logger
-}
-
-// StartBackgroundSupervisor launches graceful, cancellable, panic-recovered periodic tickers
-// backed by Cordis runtime.SchedulerRegistry (guaranteed zero goroutine leak on stop).
-func StartBackgroundSupervisor(ctx context.Context, deps BackgroundSupervisorDeps) func() {
-	logger := deps.Logger
-	if logger == nil {
-		logger = slog.Default()
-	}
-
-	schedInterval := deps.WorkflowScheduleInterval
-	if schedInterval <= 0 {
-		schedInterval = 15 * time.Second
-	}
-	digestInterval := deps.WorkflowDigestInterval
-	if digestInterval <= 0 {
-		digestInterval = 30 * time.Second
-	}
-	approvalInterval := deps.ApprovalExpireInterval
-	if approvalInterval <= 0 {
-		approvalInterval = 30 * time.Second
-	}
-	meetingInterval := deps.MeetingPurgeInterval
-	if meetingInterval <= 0 {
-		meetingInterval = 5 * time.Minute
-	}
-	reapInterval := deps.ComputeReapInterval
-	if reapInterval <= 0 {
-		reapInterval = 30 * time.Second
-	}
-
-	reg := extruntime.NewSchedulerRegistry()
-
-	if deps.Workflows != nil {
-		wfSvc := deps.Workflows
-		_, _ = reg.Register(ctx, "mod-workflows", extruntime.ScheduledJobSpec{
-			Name: "workflows.schedules", Interval: schedInterval, TickTimeout: 45 * time.Second, Logger: logger,
-		}, func(tCtx context.Context) {
-			if n, err := wfSvc.ProcessDueSchedules(tCtx, time.Now().UTC(), 20); err != nil {
-				logger.Warn("workflows schedule sweep failed", "error", err)
-			} else if n > 0 {
-				logger.Info("workflows schedule sweep triggered runs", "count", n)
-			}
-		})
-		_, _ = reg.Register(ctx, "mod-workflows", extruntime.ScheduledJobSpec{
-			Name: "workflows.digests", Interval: digestInterval, TickTimeout: 20 * time.Second, Logger: logger,
-		}, func(tCtx context.Context) {
-			if cards, err := wfSvc.FlushDigests(tCtx, true); err != nil {
-				logger.Warn("workflows digest flush failed", "error", err)
-			} else if len(cards) > 0 {
-				logger.Info("workflows digest buffer flushed", "cards", len(cards))
-			}
-		})
-	}
-
-	if deps.Approvals != nil {
-		approvalSvc := deps.Approvals
-		_, _ = reg.Register(ctx, "core-approvals", extruntime.ScheduledJobSpec{
-			Name: "approvals.expire", Interval: approvalInterval, TickTimeout: 20 * time.Second, Logger: logger,
-		}, func(tCtx context.Context) {
-			if n, err := approvalSvc.ExpirePending(tCtx); err != nil {
-				logger.Warn("approvals expire sweep failed", "error", err)
-			} else if n > 0 {
-				logger.Info("expired pending approvals", "count", n)
-			}
-		})
-	}
-
-	if deps.Meetings != nil {
-		meetingsSvc := deps.Meetings
-		_, _ = reg.Register(ctx, "mod-meetings", extruntime.ScheduledJobSpec{
-			Name: "meetings.purge_raw", Interval: meetingInterval, TickTimeout: 60 * time.Second, Logger: logger,
-		}, func(tCtx context.Context) {
-			if res, err := meetingsSvc.PurgeExpiredRaw(tCtx, time.Now().UTC()); err != nil {
-				logger.Warn("meetings raw retention purge failed", "error", err)
-			} else if res != nil && res.PurgedCount > 0 {
-				logger.Info("purged expired raw meetings", "purged", res.PurgedCount, "audio_deleted", res.AudioFilesDeleted)
-			}
-		})
-	}
-
-	computeSvc := deps.Compute
-	if computeSvc == nil && deps.DevStudio != nil {
-		computeSvc = deps.DevStudio.Compute()
-	}
-	if computeSvc != nil {
-		_, _ = reg.Register(ctx, "platform-compute", extruntime.ScheduledJobSpec{
-			Name: "compute.reap_nodes", Interval: reapInterval, TickTimeout: 20 * time.Second, Logger: logger,
-		}, func(tCtx context.Context) {
-			if n, err := computeSvc.ReapExpiredNodes(tCtx); err != nil {
-				logger.Warn("compute node reap failed", "error", err)
-			} else if n > 0 {
-				logger.Info("reaped expired compute nodes", "count", n)
-			}
-		})
-	}
-
-	var stopOnce sync.Once
-	return func() {
-		stopOnce.Do(func() {
-			reg.StopAll()
-		})
 	}
 }

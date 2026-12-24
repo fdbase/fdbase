@@ -1,6 +1,6 @@
 -- mod-meetings: Official Independent Optional Module Schema (2 tables)
 -- Namespace isolation: tracked via module_schema_migrations(module_slug='meetings').
--- Microkernel tables (organizations, spaces, space_files, tables, users) are only referenced unidirectionally.
+-- Microkernel Layer 1 tables (organizations, spaces, users) are only referenced unidirectionally.
 -- Compliance guardrail: NO cross-meeting public voiceprint / biometric speaker table exists by design (BIPA/GDPR/PIPL).
 
 CREATE TABLE IF NOT EXISTS meetings (
@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS meetings (
     title              TEXT NOT NULL,
     source             TEXT NOT NULL DEFAULT 'upload'
                        CHECK (source IN ('desktop_dual_track', 'upload', 'im_import', 'audio_ingest')),
-    audio_file_id      UUID REFERENCES space_files(id) ON DELETE SET NULL,
+    audio_file_id      UUID,
     transcript_md_path TEXT NOT NULL DEFAULT '',
     transcript_md      TEXT NOT NULL DEFAULT '',
     user_notes_md      TEXT NOT NULL DEFAULT '',
@@ -47,7 +47,7 @@ CREATE TABLE IF NOT EXISTS meeting_rules (
     kind            TEXT NOT NULL CHECK (kind IN ('template', 'recipe')),
     name            TEXT NOT NULL,
     prompt_template TEXT NOT NULL DEFAULT '',
-    target_table_id UUID REFERENCES tables(id) ON DELETE SET NULL,
+    target_table_id UUID,
     auto_extract    BOOLEAN NOT NULL DEFAULT false,
     enabled         BOOLEAN NOT NULL DEFAULT true,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),

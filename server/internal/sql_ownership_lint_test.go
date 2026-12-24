@@ -171,18 +171,6 @@ var crossTableReadAllowlist = map[string]map[string]bool{
 		"model_providers":   true,
 		"model_aliases":     true,
 	},
-	// agentrooms orchestrates multi-agent rooms over core conversations tables.
-	"internal/modules/agentrooms": {
-		"conversations":             true,
-		"conversation_participants": true,
-		"conversation_messages":     true,
-	},
-	// projects read-only Context Pack joins linked space files, conversations, and approvals.
-	"internal/modules/projects": {
-		"space_files":       true,
-		"conversations":     true,
-		"approval_requests": true,
-	},
 	// internal/storage is permanently locked at ZERO Layer 3 business tables (all space file
 	// lookups and space-in-use/delete hooks are registered dynamically via storage hooks).
 	"internal/storage": {},
@@ -345,6 +333,11 @@ func TestModuleSQLTableOwnershipRatchet(t *testing.T) {
 	for _, forbiddenL3 := range []string{"im_channels", "conversations", "conversation_participants", "conversation_messages"} {
 		if crossTableReadAllowlist["internal/core/ops"][forbiddenL3] {
 			t.Fatalf(`crossTableReadAllowlist["internal/core/ops"] must not allow Layer 3 table %q`, forbiddenL3)
+		}
+	}
+	for pkgKey, allowed := range crossTableReadAllowlist {
+		if strings.HasPrefix(pkgKey, "internal/modules/") && len(allowed) > 0 {
+			t.Fatalf("crossTableReadAllowlist[%q] must remain permanently empty (0 cross-brick SQL tables), got %+v", pkgKey, allowed)
 		}
 	}
 
@@ -521,5 +514,68 @@ func TestModuleSQLTableOwnershipRatchetDetectsCrossOwnerSQL(t *testing.T) {
 				t.Fatalf("expected %s (%s) to NOT own %q", tc.relFile, pkgKey, tc.wantTable)
 			}
 		})
+	}
+}
+
+// TestModuleMigrationsZeroCrossBrickForeignKeys scans all Layer 3 module SQL migrations and
+// forbids physical REFERENCES constraints targeting tables owned by any other Layer 3 module.
+func TestModuleMigrationsZeroCrossBrickForeignKeys(t *testing.T) {
+	serverRoot, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatalf("resolve server root: %v", err)
+	}
+	modulesRoot := filepath.Join(serverRoot, "internal", "modules")
+	refRe := regexp.MustCompile(`(?i)\bREFERENCES\s+(?:(?:"?[a-z_][a-z0-9_]*"?)\.)?"?([a-z_][a-z0-9_]*)"?\s*\(`)
+	var violations []string
+	var sqlFiles int
+
+	err = filepath.WalkDir(modulesRoot, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() || !strings.HasSuffix(d.Name(), ".sql") {
+			return nil
+		}
+		relFile, err := filepath.Rel(serverRoot, path)
+		if err != nil {
+			return err
+		}
+		relFile = filepath.ToSlash(relFile)
+		if !strings.Contains(relFile, "/migrations/") {
+			return nil
+		}
+		sqlFiles++
+		pkgKey := packageOwnershipKey(relFile)
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		for lineNo, line := range strings.Split(string(raw), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "--") {
+				continue
+			}
+			if idx := strings.Index(line, "--"); idx >= 0 {
+				line = line[:idx]
+			}
+			for _, m := range refRe.FindAllStringSubmatch(line, -1) {
+				tbl := strings.ToLower(m[1])
+				owner := knownDomainTables[tbl]
+				if owner != "" && strings.HasPrefix(owner, "internal/modules/") && owner != pkgKey {
+					violations = append(violations, fmt.Sprintf("%s:%d: cross-brick physical FK REFERENCES %q (owned by %s)", relFile, lineNo+1, tbl, owner))
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk module migrations: %v", err)
+	}
+	if sqlFiles == 0 {
+		t.Fatalf("expected module migration SQL files under %s, found 0", modulesRoot)
+	}
+	if len(violations) > 0 {
+		sort.Strings(violations)
+		t.Fatalf("cross-brick physical FK violations (%d):\n  - %s", len(violations), strings.Join(violations, "\n  - "))
 	}
 }

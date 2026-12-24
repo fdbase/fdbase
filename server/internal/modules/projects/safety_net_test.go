@@ -13,6 +13,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
+	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
+	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
+	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
@@ -912,6 +916,9 @@ func TestContextPackCrossTableJoinsWhiteBoxMemoryAndMoveEvents(t *testing.T) {
 	}
 
 	svc := NewService(tk.Pool, tk.EventBus)
+	svc.SetVFSBridge(kb.NewPGProjectVFSBridge(tk.Pool))
+	svc.SetConversationBridge(conversations.NewPGProjectConversationBridge(tk.Pool))
+	svc.SetApprovalBridge(approvals.NewService(tk.Pool, nil))
 	sp := tk.CreateSpace(t, "ctx-join-space", "Context Join Space")
 
 	proj, err := svc.CreateProject(ctx, CreateProjectInput{
@@ -1127,6 +1134,38 @@ func TestContextPackCrossTableJoinsWhiteBoxMemoryAndMoveEvents(t *testing.T) {
 		t.Fatalf("expected memDoc marked stale via space_files UUID->rel_path lookup with rev=v4, got stale=%v reason=%q err=%v", memAfterStale.Stale, memAfterStale.StaleReason, err)
 	}
 
+	// 6. Verify graceful nil-bridge degradation & ResolverRegistry fallback when sibling bridges are detached.
+	svc.SetVFSBridge(nil)
+	svc.SetConversationBridge(nil)
+	svc.SetApprovalBridge(nil)
+	if svc.HasVFSBridge() || svc.HasConversationBridge() || svc.HasApprovalBridge() {
+		t.Fatal("expected all bridges detached after nil reset")
+	}
+	nilPack, err := svc.AssembleContextPack(ctx, AssembleInput{ProjectID: proj.ID, Query: "degraded"})
+	if err != nil || len(nilPack.Sections) != 7 {
+		t.Fatalf("AssembleContextPack with nil sibling bridges must degrade gracefully, got pack=%+v err=%v", nilPack, err)
+	}
+	rr := extruntime.NewResolverRegistry()
+	rr.Register("ext-vfs", []string{"vfs"}, stubVFSResolver{fileIDByRel: map[string]string{".fdbase/MEMORY.md": memFileID}, relByFileID: map[string]string{memFileID: ".fdbase/MEMORY.md"}})
+	svc.SetResolverRegistry(rr)
+	rrPack, err := svc.AssembleContextPack(ctx, AssembleInput{ProjectID: proj.ID, Query: "resolver fallback"})
+	if err != nil {
+		t.Fatalf("AssembleContextPack with ResolverRegistry fallback failed: %v", err)
+	}
+	foundViaRR := false
+	for _, sec := range rrPack.Sections {
+		if sec.Key == SectionSources {
+			for _, it := range sec.Items {
+				if it.Citation == wbURI && it.SourceRev == "sha256:wb-mem-rev1" {
+					foundViaRR = true
+				}
+			}
+		}
+	}
+	if !foundViaRR {
+		t.Fatalf("expected .fdbase/MEMORY.md resolved via ResolverRegistry fallback when ProjectVFSBridge is nil")
+	}
+
 	// Unknown event type & nil event are clean no-ops.
 	if err := svc.HandleDomainEvent(ctx, nil); err != nil {
 		t.Fatalf("nil event: %v", err)
@@ -1137,6 +1176,25 @@ func TestContextPackCrossTableJoinsWhiteBoxMemoryAndMoveEvents(t *testing.T) {
 	if err := svc.HandleDomainEvent(ctx, &extsdk.DomainEvent{Type: "vfs.file.deleted"}); err != nil {
 		t.Fatalf("deleted event without URIs: %v", err)
 	}
+}
+
+type stubVFSResolver struct {
+	fileIDByRel map[string]string
+	relByFileID map[string]string
+}
+
+func (s stubVFSResolver) CanResolve(uri extsdk.ResourceURI) bool {
+	return uri.Provider == "vfs" && uri.Kind == "file"
+}
+
+func (s stubVFSResolver) ResolveResource(_ context.Context, _ extsdk.Principal, uri extsdk.ResourceURI) (*extsdk.ResolvedResource, error) {
+	if fid, ok := s.fileIDByRel[uri.ResourceID]; ok {
+		return &extsdk.ResolvedResource{URI: uri.Format(), Metadata: map[string]any{"file_id": fid, "rel_path": uri.ResourceID}}, nil
+	}
+	if rp, ok := s.relByFileID[uri.ResourceID]; ok {
+		return &extsdk.ResolvedResource{URI: uri.Format(), Metadata: map[string]any{"file_id": uri.ResourceID, "rel_path": rp}}, nil
+	}
+	return nil, nil
 }
 
 func TestContextPackUnitHelpersAndEdgeCases(t *testing.T) {

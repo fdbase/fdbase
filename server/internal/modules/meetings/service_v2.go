@@ -149,12 +149,13 @@ func (s *Service) AttachAudio(ctx context.Context, id, fileID, filename, mimeTyp
 	if err != nil {
 		return nil, err
 	}
-	var fileArg any
+	var fileArg, fileURIArg any
 	if fid := strings.TrimSpace(fileID); fid != "" {
 		if _, err := uuid.Parse(fid); err != nil {
 			return nil, fmt.Errorf("%w: invalid audio_file_id %q", ErrInvalidInput, fid)
 		}
 		fileArg = fid
+		fileURIArg = CanonicalFileURI(fid)
 	}
 	if status == "" {
 		status = m.Status
@@ -170,17 +171,18 @@ func (s *Service) AttachAudio(ctx context.Context, id, fileID, filename, mimeTyp
 	if _, err := s.pool.Exec(ctx, `
 		UPDATE meetings
 		SET audio_file_id = $2::uuid,
-		    audio_filename = $3,
-		    audio_mime_type = $4,
-		    audio_size_bytes = $5,
-		    duration_sec = $6,
-		    status = $7,
-		    stage_message = $8,
+		    audio_file_uri = $3,
+		    audio_filename = $4,
+		    audio_mime_type = $5,
+		    audio_size_bytes = $6,
+		    duration_sec = $7,
+		    status = $8,
+		    stage_message = $9,
 		    error_message = '',
 		    raw_purged_at = NULL,
-		    updated_at = $9
+		    updated_at = $10
 		WHERE id = $1::uuid
-	`, m.ID, fileArg, strings.TrimSpace(filename), strings.TrimSpace(mimeType), sizeBytes, durationSec, status, strings.TrimSpace(stageMsg), now); err != nil {
+	`, m.ID, fileArg, fileURIArg, strings.TrimSpace(filename), strings.TrimSpace(mimeType), sizeBytes, durationSec, status, strings.TrimSpace(stageMsg), now); err != nil {
 		return nil, fmt.Errorf("meetings: attach audio: %w", err)
 	}
 	return s.GetMeeting(ctx, m.ID)
@@ -620,12 +622,13 @@ func (s *Service) CreateAttachment(ctx context.Context, in CreateAttachmentInput
 		return nil, fmt.Errorf("%w: unsupported parse_status %q", ErrInvalidInput, parseStatus)
 	}
 
-	var fileArg, createdByArg any
+	var fileArg, fileURIArg, createdByArg any
 	if fid := strings.TrimSpace(in.FileID); fid != "" {
 		if _, err := uuid.Parse(fid); err != nil {
 			return nil, fmt.Errorf("%w: invalid file_id %q", ErrInvalidInput, fid)
 		}
 		fileArg = fid
+		fileURIArg = CanonicalFileURI(fid)
 	}
 	if cb := strings.TrimSpace(in.CreatedBy); cb != "" {
 		if _, err := uuid.Parse(cb); err == nil {
@@ -640,23 +643,23 @@ func (s *Service) CreateAttachment(ctx context.Context, in CreateAttachmentInput
 	var filePtr, cbPtr *string
 	err = s.pool.QueryRow(ctx, `
 		INSERT INTO meeting_attachments (
-			meeting_id, org_id, space_id, file_id,
+			meeting_id, org_id, space_id, file_id, file_uri,
 			filename, mime_type, size_bytes, kind,
 			parse_status, parse_error, extracted_text, char_count, created_by
 		)
 		VALUES (
-			$1::uuid, $2::uuid, $3::uuid, $4::uuid,
-			$5, $6, $7, $8,
-			$9, $10, $11, $12, $13::uuid
+			$1::uuid, $2::uuid, $3::uuid, $4::uuid, $5,
+			$6, $7, $8, $9,
+			$10, $11, $12, $13, $14::uuid
 		)
 		RETURNING
-			id::text, meeting_id::text, org_id::text, space_id::text, file_id::text,
+			id::text, meeting_id::text, org_id::text, space_id::text, file_id::text, COALESCE(file_uri, ''),
 			filename, mime_type, size_bytes, kind,
 			parse_status, parse_error, extracted_text, char_count, created_by::text,
 			created_at, updated_at
-	`, m.ID, m.OrgID, m.SpaceID, fileArg, filename, strings.TrimSpace(in.MimeType), in.SizeBytes, kind,
+	`, m.ID, m.OrgID, m.SpaceID, fileArg, fileURIArg, filename, strings.TrimSpace(in.MimeType), in.SizeBytes, kind,
 		parseStatus, strings.TrimSpace(in.ParseError), extracted, charCount, createdByArg).Scan(
-		&att.ID, &att.MeetingID, &att.OrgID, &att.SpaceID, &filePtr,
+		&att.ID, &att.MeetingID, &att.OrgID, &att.SpaceID, &filePtr, &att.FileURI,
 		&att.Filename, &att.MimeType, &att.SizeBytes, &att.Kind,
 		&att.ParseStatus, &att.ParseError, &att.ExtractedText, &att.CharCount, &cbPtr,
 		&att.CreatedAt, &att.UpdatedAt,
@@ -666,6 +669,9 @@ func (s *Service) CreateAttachment(ctx context.Context, in CreateAttachmentInput
 	}
 	if filePtr != nil {
 		att.FileID = *filePtr
+		if att.FileURI == "" {
+			att.FileURI = CanonicalFileURI(*filePtr)
+		}
 	}
 	if cbPtr != nil {
 		att.CreatedBy = *cbPtr
@@ -684,7 +690,7 @@ func (s *Service) ListAttachments(ctx context.Context, meetingID string) ([]Atta
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT
-			id::text, meeting_id::text, org_id::text, space_id::text, file_id::text,
+			id::text, meeting_id::text, org_id::text, space_id::text, file_id::text, COALESCE(file_uri, ''),
 			filename, mime_type, size_bytes, kind,
 			parse_status, parse_error, extracted_text, char_count, created_by::text,
 			created_at, updated_at
@@ -702,7 +708,7 @@ func (s *Service) ListAttachments(ctx context.Context, meetingID string) ([]Atta
 		var att Attachment
 		var filePtr, cbPtr *string
 		if err := rows.Scan(
-			&att.ID, &att.MeetingID, &att.OrgID, &att.SpaceID, &filePtr,
+			&att.ID, &att.MeetingID, &att.OrgID, &att.SpaceID, &filePtr, &att.FileURI,
 			&att.Filename, &att.MimeType, &att.SizeBytes, &att.Kind,
 			&att.ParseStatus, &att.ParseError, &att.ExtractedText, &att.CharCount, &cbPtr,
 			&att.CreatedAt, &att.UpdatedAt,
@@ -711,6 +717,9 @@ func (s *Service) ListAttachments(ctx context.Context, meetingID string) ([]Atta
 		}
 		if filePtr != nil {
 			att.FileID = *filePtr
+			if att.FileURI == "" {
+				att.FileURI = CanonicalFileURI(*filePtr)
+			}
 		}
 		if cbPtr != nil {
 			att.CreatedBy = *cbPtr
