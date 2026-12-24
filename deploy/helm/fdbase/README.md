@@ -8,6 +8,7 @@ Official Helm v3 Chart for deploying **FDBase** (FDBase Reference Implementation
 - Helm 3.12+
 - External PostgreSQL 17 + `pgvector` (>= 0.8) database (recommended: **Pigsty PG17 HA**, **CloudNativePG**, or managed PG17 with `vector` extension)
 - For multi-replica HA (`ha.enabled=true`): a `ReadWriteMany` StorageClass (NFS / CephFS / EFS) or shared object/filesystem backend
+- **Dual-UID PVC ownership note**: Pod-level `fsGroup: 10001` is intentionally omitted so control-plane GID `10001` never leaks into the unprivileged UID `10002` `agent-supervisor` sidecar. Ensure dynamically provisioned or pre-provisioned PVCs mounted at `/data` are writable by UID `10001` (for example via StorageClass mount options or pre-provisioned PV ownership) so `init-dirs` can initialize directory modes cleanly.
 
 ## Quick Start (Standalone)
 
@@ -68,7 +69,7 @@ helm upgrade --install fdbase ./deploy/helm/fdbase \
 | Parameter | Description | Default |
 | :--- | :--- | :--- |
 | `replicaCount` | Number of `fdbased` pods | `1` |
-| `image.repository` | Container image repository | `ghcr.io/realchendahuang/fdbase` |
+| `image.repository` | Container image repository | `ghcr.io/fdbase/fdbase` |
 | `image.tag` | Image tag (defaults to `Chart.appVersion`; append `-slim` for lightweight image without Node/`pi`) | `""` |
 | `config.refineryUrl` | Optional external stateless refinery URL (e.g. Kreuzberg `http://kreuzberg:8000`) | `""` |
 | `config.refineryEngine` | Refinery engine (`auto` \| `kreuzberg` \| `docling`) | `"auto"` |
@@ -88,6 +89,8 @@ helm upgrade --install fdbase ./deploy/helm/fdbase \
 | `config.offlineMode` | Hard air-gapped offline mode (`FDBASE_OFFLINE_MODE`, zero outbound update checks) | `false` |
 | `config.updateChannel` | Release channel (`stable` \| `beta` \| `lts`) | `"stable"` |
 | `config.externalDbBackup` | Acknowledge external PITR backup management (CNPG / Pigsty / RDS) | `false` |
+| `storage.rustfs.existingSecret` | Existing Secret holding `RUSTFS_ACCESS_KEY` / `RUSTFS_SECRET_KEY` (auto-generates random K8s Secret when empty) | `""` |
+| `networkPolicy.enabled` | Enforce egress `NetworkPolicy` blocking cloud IMDS (`169.254.169.254/32`, `fd00:ec2::254/128`) | `true` |
 
 ## Validation
 

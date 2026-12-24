@@ -1,6 +1,6 @@
 [Unit]
 Description=FDBase Privileged Updater Socket (Socket-Activated, Zero-Idle Footprint)
-Documentation=https://github.com/realchendahuang/fdbase/tree/main/docs
+Documentation=https://github.com/fdbase/fdbase/tree/main/docs
 PartOf=fdbased.service
 
 [Socket]
