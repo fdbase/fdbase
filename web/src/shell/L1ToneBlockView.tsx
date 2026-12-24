@@ -381,6 +381,19 @@ function renderToneNode(
     case "RunAgentButton": {
       const actionUri = extractNodeActionUri(node);
       const actionState = ontologyRuntime.actionStates[key];
+      const effectiveRuntime =
+        actionUri && !runtime.onAction
+          ? {
+              ...runtime,
+              onAction: async () => {
+                await ontologyRuntime.executeNodeAction(
+                  key,
+                  actionUri,
+                  buildToneActionParams(node),
+                );
+              },
+            }
+          : runtime;
       const btnEl = (
         <ToneActionButtonBlock
           key={key}
@@ -388,7 +401,7 @@ function renderToneNode(
           nodeKey={key}
           heading={heading}
           actionType="run_agent"
-          runtime={runtime}
+          runtime={effectiveRuntime}
         />
       );
       if (!actionUri) return btnEl;
@@ -445,14 +458,6 @@ export function L1ToneBlockView({
     }
     return undefined;
   };
-  const combinedOnAction = onAction
-    ? onAction
-    : async (_actionType: "export_doc" | "run_agent", node: ToneIRNode) => {
-        const actionUri = extractNodeActionUri(node);
-        if (!actionUri) return;
-        const nodeKey = `root.${node.id ?? node.type}`;
-        await ontologyRuntime.executeNodeAction(nodeKey, actionUri, buildToneActionParams(node));
-      };
   const runtime: ToneBlockRuntime = {
     locale,
     isZh: locale.toLowerCase().startsWith("zh"),
@@ -460,7 +465,7 @@ export function L1ToneBlockView({
     resolveDataset: combinedResolveDataset,
     onSubmitForm,
     onApprovalDecision,
-    onAction: combinedOnAction,
+    onAction,
   };
   return (
     <div data-testid="l1-tone-block-view" className={TONE_STYLES.root}>
