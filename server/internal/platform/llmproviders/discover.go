@@ -1,10 +1,9 @@
-package gateway
+package llmproviders
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -52,7 +51,7 @@ type DiscoverRequest struct {
 	ExtraHeaders map[string]string
 }
 
-// DiscoverModelsResult is the normalized output of DiscoverDraft / DiscoverModels / Store.DiscoverModels.
+// DiscoverModelsResult is the normalized output of DiscoverDraft / DiscoverModels.
 type DiscoverModelsResult struct {
 	OK         bool              `json:"ok"`
 	ProviderID string            `json:"provider_id,omitempty"`
@@ -66,7 +65,7 @@ type DiscoverModelsResult struct {
 // ever reading saved provider credentials from the database.
 func DiscoverDraft(ctx context.Context, in DiscoverDraftInput, policyCfg NetworkPolicyConfig) (DiscoverModelsResult, error) {
 	if strings.TrimSpace(in.ProviderID) != "" {
-		return DiscoverModelsResult{}, NewGatewayError(ErrCodeSSRFBlocked, "draft discovery cannot reference a stored provider_id").
+		return DiscoverModelsResult{}, NewError(ErrCodeSSRFBlocked, "draft discovery cannot reference a stored provider_id").
 			WithDetail("Supply a plaintext api_key in draft mode, or call the saved provider discover endpoint.")
 	}
 	draftPolicy := policyCfg
@@ -97,24 +96,24 @@ func DiscoverModels(
 		protocol = ProtocolOpenAI
 	}
 	if !IsValidProtocol(protocol) {
-		return DiscoverModelsResult{}, NewGatewayError(ErrCodeInvalidAPI, fmt.Sprintf("unsupported protocol %q", req.Protocol))
+		return DiscoverModelsResult{}, NewError(ErrCodeInvalidAPI, fmt.Sprintf("unsupported protocol %q", req.Protocol))
 	}
 
 	rawBase := strings.TrimSpace(req.BaseURL)
 	if rawBase == "" {
-		return DiscoverModelsResult{}, NewGatewayError(ErrCodeInvalidBaseURL, "base_url is required")
+		return DiscoverModelsResult{}, NewError(ErrCodeInvalidBaseURL, "base_url is required")
 	}
-	if err := validateExtraHeaders(req.ExtraHeaders); err != nil {
+	if err := ValidateExtraHeaders(req.ExtraHeaders); err != nil {
 		return DiscoverModelsResult{}, err
 	}
 
-	policy := policyCfg.policyFor(req.IsLocal)
+	policy := policyCfg.PolicyFor(req.IsLocal)
 	parsedBase, err := policy.ValidateURL(strings.TrimSuffix(rawBase, "#"))
 	if err != nil {
-		return DiscoverModelsResult{}, mapNetsecError(err, false)
+		return DiscoverModelsResult{}, MapNetsecError(err, false)
 	}
 
-	timeout := policyCfg.discoverTimeout()
+	timeout := policyCfg.DiscoverTimeoutOrDefault()
 	discCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
@@ -130,23 +129,23 @@ func DiscoverModels(
 	var lastErr error
 	for idx, targetURL := range candidateURLs {
 		if _, vErr := policy.ValidateURL(targetURL); vErr != nil {
-			lastErr = mapNetsecError(vErr, false)
+			lastErr = MapNetsecError(vErr, false)
 			continue
 		}
 
 		httpReq, reqErr := http.NewRequestWithContext(discCtx, http.MethodGet, targetURL, nil)
 		if reqErr != nil {
-			lastErr = NewGatewayError(ErrCodeInvalidBaseURL, "failed to construct discovery request").WithCause(reqErr)
+			lastErr = NewError(ErrCodeInvalidBaseURL, "failed to construct discovery request").WithCause(reqErr)
 			continue
 		}
 		httpReq.Header.Set("Accept", "application/json")
 		httpReq.Header.Set("Accept-Encoding", "identity")
-		applyExtraHeaders(httpReq.Header, req.ExtraHeaders)
-		applyUpstreamAuthHeaders(httpReq.Header, protocol, req.AuthMode, firstAPIKey(req.APIKey))
+		ApplyExtraHeaders(httpReq.Header, req.ExtraHeaders)
+		ApplyUpstreamAuthHeaders(httpReq.Header, protocol, req.AuthMode, FirstAPIKey(req.APIKey))
 
 		resp, doErr := client.Do(httpReq)
 		if doErr != nil {
-			ge := mapNetsecError(doErr, false)
+			ge := MapNetsecError(doErr, false)
 			// Never fall back to secondary candidate on hard security/timeout errors.
 			if ge.Code == ErrCodeSSRFBlocked || ge.Code == ErrCodeProbeRedirect || ge.Code == ErrCodeProbeTimeout {
 				return DiscoverModelsResult{}, ge
@@ -158,11 +157,11 @@ func DiscoverModels(
 		body, readErr := netsec.ReadBodyCapped(resp.Body, netsec.MaxDiscoverBodyBytes)
 		_ = resp.Body.Close()
 		if readErr != nil {
-			return DiscoverModelsResult{}, mapNetsecError(readErr, false)
+			return DiscoverModelsResult{}, MapNetsecError(readErr, false)
 		}
 
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			ge := classifyUpstreamProbeHTTPError(resp.StatusCode, body, false)
+			ge := ClassifyUpstreamProbeHTTPError(resp.StatusCode, body, false)
 			// Try fallback URL (e.g. Ollama /api/tags -> /v1/models) only on 404/405 when another candidate exists.
 			if idx+1 < len(candidateURLs) && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed) {
 				lastErr = ge
@@ -181,10 +180,10 @@ func DiscoverModels(
 		}
 		if len(models) == 0 {
 			if idx+1 < len(candidateURLs) {
-				lastErr = NewGatewayError(ErrCodeDiscoverEmpty, "upstream returned an empty model list")
+				lastErr = NewError(ErrCodeDiscoverEmpty, "upstream returned an empty model list")
 				continue
 			}
-			return DiscoverModelsResult{}, NewGatewayError(ErrCodeDiscoverEmpty, "upstream returned an empty model list")
+			return DiscoverModelsResult{}, NewError(ErrCodeDiscoverEmpty, "upstream returned an empty model list")
 		}
 
 		enrichDiscoveredModels(models, req.PresetSlug)
@@ -200,48 +199,7 @@ func DiscoverModels(
 	if lastErr != nil {
 		return DiscoverModelsResult{}, lastErr
 	}
-	return DiscoverModelsResult{}, NewGatewayError(ErrCodeDiscoverEmpty, "no models discovered from upstream")
-}
-
-// DiscoverModels fetches live models for a saved provider and persists discovered_models to PostgreSQL.
-func (s *Store) DiscoverModels(ctx context.Context, orgID, providerID string) (DiscoverModelsResult, error) {
-	return s.DiscoverModelsWithOptions(ctx, orgID, providerID, true)
-}
-
-// DiscoverModelsWithOptions fetches live models for a saved provider and optionally persists them.
-func (s *Store) DiscoverModelsWithOptions(ctx context.Context, orgID, providerID string, persist bool) (DiscoverModelsResult, error) {
-	sec, err := s.GetProviderDecrypted(ctx, orgID, providerID)
-	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return DiscoverModelsResult{}, NewGatewayError(ErrCodeProviderNotFound, "provider not found").WithCause(err)
-		}
-		return DiscoverModelsResult{}, err
-	}
-
-	presetSlug := sec.Provider.ProviderPreset
-	if presetSlug == "" || presetSlug == "custom" {
-		presetSlug = sec.Provider.Slug
-	}
-	res, err := DiscoverModels(ctx, DiscoverRequest{
-		PresetSlug:   presetSlug,
-		Protocol:     sec.Provider.Protocol,
-		BaseURL:      sec.Provider.BaseURL,
-		APIKey:       sec.APIKey,
-		AuthMode:     sec.Provider.AuthMode,
-		IsLocal:      sec.Provider.IsLocal,
-		ExtraHeaders: sec.ExtraHeaders,
-	}, s.NetworkPolicy(), nil)
-	if err != nil {
-		return DiscoverModelsResult{}, err
-	}
-	res.ProviderID = sec.Provider.ID
-
-	if persist {
-		if err := s.UpdateProviderDiscoveredModels(ctx, orgID, sec.Provider.ID, res.Models); err != nil {
-			return res, err
-		}
-	}
-	return res, nil
+	return DiscoverModelsResult{}, NewError(ErrCodeDiscoverEmpty, "no models discovered from upstream")
 }
 
 func buildDiscoverCandidateURLs(rawBase string, parsedBase *url.URL, protocol, presetSlug string) []string {
@@ -253,16 +211,16 @@ func buildDiscoverCandidateURLs(rawBase string, parsedBase *url.URL, protocol, p
 
 	switch protocol {
 	case ProtocolAnthropic:
-		return []string{buildProviderEndpointURL(rawBase, ProtocolAnthropic, "/models", "")}
+		return []string{BuildProviderEndpointURL(rawBase, ProtocolAnthropic, "/models", "")}
 	case ProtocolGemini:
-		return []string{buildProviderEndpointURL(rawBase, ProtocolGemini, "/models", "")}
+		return []string{BuildProviderEndpointURL(rawBase, ProtocolGemini, "/models", "")}
 	default:
 		if isOllama && parsedBase != nil {
 			tagsURL := fmt.Sprintf("%s://%s/api/tags", parsedBase.Scheme, parsedBase.Host)
-			modelsURL := buildProviderEndpointURL(rawBase, ProtocolOpenAI, "/models", "")
+			modelsURL := BuildProviderEndpointURL(rawBase, ProtocolOpenAI, "/models", "")
 			return []string{tagsURL, modelsURL}
 		}
-		return []string{buildProviderEndpointURL(rawBase, ProtocolOpenAI, "/models", "")}
+		return []string{BuildProviderEndpointURL(rawBase, ProtocolOpenAI, "/models", "")}
 	}
 }
 
@@ -274,12 +232,12 @@ func buildDiscoverCandidateURLs(rawBase string, parsedBase *url.URL, protocol, p
 func parseDiscoveredModelsPayload(body []byte) ([]DiscoveredModel, error) {
 	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) == 0 {
-		return nil, NewGatewayError(ErrCodeDiscoverEmpty, "upstream returned an empty response body")
+		return nil, NewError(ErrCodeDiscoverEmpty, "upstream returned an empty response body")
 	}
 
 	var anyVal any
 	if err := json.Unmarshal(trimmed, &anyVal); err != nil {
-		return nil, NewGatewayError(ErrCodeDiscoverNotJSON, "upstream discovery response is not valid JSON").
+		return nil, NewError(ErrCodeDiscoverNotJSON, "upstream discovery response is not valid JSON").
 			WithDetail(err.Error()).
 			WithCause(err)
 	}
@@ -296,10 +254,10 @@ func parseDiscoveredModelsPayload(body []byte) ([]DiscoveredModel, error) {
 		} else if items, ok := typed["items"].([]any); ok {
 			rawItems = items
 		} else {
-			return nil, NewGatewayError(ErrCodeDiscoverEmpty, "upstream JSON did not contain data or models list")
+			return nil, NewError(ErrCodeDiscoverEmpty, "upstream JSON did not contain data or models list")
 		}
 	default:
-		return nil, NewGatewayError(ErrCodeDiscoverNotJSON, "upstream discovery JSON must be an object or array")
+		return nil, NewError(ErrCodeDiscoverNotJSON, "upstream discovery JSON must be an object or array")
 	}
 
 	out := make([]DiscoveredModel, 0, len(rawItems))

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+
+	"github.com/realchendahuang/fdbase/server/internal/platform/llmproviders"
 )
 
 // 29 frozen machine error codes defined by docs/INTELLIGENCE_FABRIC.md §5.3.2.
@@ -312,6 +314,10 @@ func AsGatewayError(err error) (*GatewayError, bool) {
 	if errors.As(err, &ge) {
 		ge.OK = false
 		return ge, true
+	}
+	var pe *llmproviders.Error
+	if errors.As(err, &pe) {
+		return providerErrorToGatewayError(pe), true
 	}
 	switch {
 	case errors.Is(err, ErrLocalOnlyViolation):

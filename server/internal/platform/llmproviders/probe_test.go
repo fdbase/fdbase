@@ -1,4 +1,4 @@
-package gateway
+package llmproviders
 
 import (
 	"context"
@@ -27,13 +27,13 @@ func TestProbeProvider_OpenAIModelsAndAuthFailure(t *testing.T) {
 	defer srv.Close()
 
 	// Use IsLocal: true so httptest 127.0.0.1 passes SSRF check during local unit test.
-	okRes := ProbeProvider(context.Background(), &ProviderSecret{
-		Provider: Provider{
-			Slug:     "openai-test",
-			Protocol: ProtocolOpenAI,
-			BaseURL:  srv.URL + "/v1",
-			IsLocal:  true,
-		},
+	okRes := ProbeProvider(context.Background(), &ProbeProviderInput{
+
+		Slug:     "openai-test",
+		Protocol: ProtocolOpenAI,
+		BaseURL:  srv.URL + "/v1",
+		IsLocal:  true,
+
 		APIKey: "sk-valid",
 	}, nil)
 	if !okRes.OK || okRes.StatusCode != 200 || len(okRes.ModelsSample) != 3 {
@@ -43,13 +43,13 @@ func TestProbeProvider_OpenAIModelsAndAuthFailure(t *testing.T) {
 		t.Fatalf("unexpected model sample: %+v", okRes.ModelsSample)
 	}
 
-	failRes := ProbeProvider(context.Background(), &ProviderSecret{
-		Provider: Provider{
-			Slug:     "openai-test",
-			Protocol: ProtocolOpenAI,
-			BaseURL:  srv.URL + "/v1",
-			IsLocal:  true,
-		},
+	failRes := ProbeProvider(context.Background(), &ProbeProviderInput{
+
+		Slug:     "openai-test",
+		Protocol: ProtocolOpenAI,
+		BaseURL:  srv.URL + "/v1",
+		IsLocal:  true,
+
 		APIKey: "sk-wrong",
 	}, nil)
 	if failRes.OK || failRes.StatusCode != 401 || !strings.Contains(failRes.Message, "Incorrect API key") {
@@ -73,13 +73,13 @@ func TestProbeProvider_AnthropicModelsAnd404Fallback(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		res := ProbeProvider(context.Background(), &ProviderSecret{
-			Provider: Provider{
-				Slug:     "anthropic",
-				Protocol: ProtocolAnthropic,
-				BaseURL:  srv.URL,
-				IsLocal:  true,
-			},
+		res := ProbeProvider(context.Background(), &ProbeProviderInput{
+
+			Slug:     "anthropic",
+			Protocol: ProtocolAnthropic,
+			BaseURL:  srv.URL,
+			IsLocal:  true,
+
 			APIKey: "sk-ant-ok",
 		}, nil)
 		if !res.OK || res.StatusCode != 200 || len(res.ModelsSample) != 2 {
@@ -107,26 +107,26 @@ func TestProbeProvider_AnthropicModelsAnd404Fallback(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		res := ProbeProvider(context.Background(), &ProviderSecret{
-			Provider: Provider{
-				Slug:     "minimax",
-				Protocol: ProtocolAnthropic,
-				BaseURL:  srv.URL,
-				IsLocal:  true,
-			},
+		res := ProbeProvider(context.Background(), &ProbeProviderInput{
+
+			Slug:     "minimax",
+			Protocol: ProtocolAnthropic,
+			BaseURL:  srv.URL,
+			IsLocal:  true,
+
 			APIKey: "sk-mm-ok",
 		}, nil)
 		if !res.OK {
 			t.Fatalf("expected reachable anthropic fallback OK=true, got %+v", res)
 		}
 
-		bad := ProbeProvider(context.Background(), &ProviderSecret{
-			Provider: Provider{
-				Slug:     "minimax",
-				Protocol: ProtocolAnthropic,
-				BaseURL:  srv.URL,
-				IsLocal:  true,
-			},
+		bad := ProbeProvider(context.Background(), &ProbeProviderInput{
+
+			Slug:     "minimax",
+			Protocol: ProtocolAnthropic,
+			BaseURL:  srv.URL,
+			IsLocal:  true,
+
 			APIKey: "sk-mm-bad",
 		}, nil)
 		if bad.OK || bad.StatusCode != 401 {
@@ -146,14 +146,13 @@ func TestProbeProvider_OllamaTags(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	res := ProbeProvider(context.Background(), &ProviderSecret{
-		Provider: Provider{
-			Slug:           "ollama",
-			ProviderPreset: "ollama",
-			Protocol:       ProtocolOpenAI,
-			BaseURL:        srv.URL + "/v1",
-			IsLocal:        true,
-		},
+	res := ProbeProvider(context.Background(), &ProbeProviderInput{
+
+		Slug:           "ollama",
+		ProviderPreset: "ollama",
+		Protocol:       ProtocolOpenAI,
+		BaseURL:        srv.URL + "/v1",
+		IsLocal:        true,
 	}, nil)
 	if !res.OK || len(res.ModelsSample) != 2 || res.ModelsSample[0] != "qwen3:32b" {
 		t.Fatalf("expected ollama tags discovery, got %+v", res)
@@ -168,13 +167,12 @@ func TestProbeProvider_SSRFGuard(t *testing.T) {
 		"http://10.0.0.5:8000/v1",
 	}
 	for _, u := range blockedForRemote {
-		res := ProbeProvider(context.Background(), &ProviderSecret{
-			Provider: Provider{
-				Slug:     "remote-evil",
-				Protocol: ProtocolOpenAI,
-				BaseURL:  u,
-				IsLocal:  false,
-			},
+		res := ProbeProvider(context.Background(), &ProbeProviderInput{
+
+			Slug:     "remote-evil",
+			Protocol: ProtocolOpenAI,
+			BaseURL:  u,
+			IsLocal:  false,
 		}, nil)
 		if res.OK || !strings.Contains(res.Message, "ssrf guard") {
 			t.Fatalf("expected SSRF block for remote URL %s, got %+v", u, res)
@@ -182,13 +180,12 @@ func TestProbeProvider_SSRFGuard(t *testing.T) {
 	}
 
 	// Cloud metadata IP must STILL be blocked even when IsLocal=true.
-	metaRes := ProbeProvider(context.Background(), &ProviderSecret{
-		Provider: Provider{
-			Slug:     "local-meta",
-			Protocol: ProtocolOpenAI,
-			BaseURL:  "http://169.254.169.254/latest/meta-data",
-			IsLocal:  true,
-		},
+	metaRes := ProbeProvider(context.Background(), &ProbeProviderInput{
+
+		Slug:     "local-meta",
+		Protocol: ProtocolOpenAI,
+		BaseURL:  "http://169.254.169.254/latest/meta-data",
+		IsLocal:  true,
 	}, nil)
 	if metaRes.OK || !strings.Contains(metaRes.Message, "ssrf guard") {
 		t.Fatalf("expected SSRF block for cloud metadata even with IsLocal=true, got %+v", metaRes)

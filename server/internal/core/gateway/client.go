@@ -26,19 +26,6 @@ const (
 	maxClientEmbeddingRespSize = 32 << 20
 )
 
-// ChatToolFunctionCall describes the function name and JSON arguments of a tool call.
-type ChatToolFunctionCall struct {
-	Name      string `json:"name"`
-	Arguments string `json:"arguments"`
-}
-
-// ChatToolCall represents a structured tool invocation emitted by an LLM.
-type ChatToolCall struct {
-	ID       string               `json:"id"`
-	Type     string               `json:"type"` // "function"
-	Function ChatToolFunctionCall `json:"function"`
-}
-
 // ChatMessage represents a single turn in a multi-turn LLM conversation.
 type ChatMessage struct {
 	Role             string         `json:"role"` // system | user | assistant | tool
@@ -688,7 +675,7 @@ func parseOpenAINonStreamResponse(r io.Reader, onDelta func(ChatDelta)) (ChatRes
 		out.FinishReason = ch.FinishReason
 		metrics.OutputBytes = len(out.Content) + len(out.ReasoningContent)
 	}
-	parsed.Usage.applyTo(&metrics)
+	parsed.Usage.ApplyTo(&metrics)
 
 	if onDelta != nil {
 		if out.ReasoningContent != "" {
@@ -741,7 +728,7 @@ func parseOpenAIStreamResponse(ctx context.Context, r io.Reader, onDelta func(Ch
 			return false, nil
 		}
 
-		chunk.Usage.applyTo(&metrics)
+		chunk.Usage.ApplyTo(&metrics)
 
 		for _, ch := range chunk.Choices {
 			if ch.FinishReason != "" {
@@ -1018,7 +1005,7 @@ func parseAnthropicNonStreamResponse(r io.Reader, onDelta func(ChatDelta)) (Chat
 	}
 
 	var metrics UsageMetrics
-	parsed.Usage.applyStartTo(&metrics)
+	parsed.Usage.ApplyStartTo(&metrics)
 	metrics.CompletionTokens = parsed.Usage.OutputTokens
 	metrics.Exact = parsed.Usage.InputTokens > 0 || parsed.Usage.OutputTokens > 0 || parsed.Usage.CacheReadInputTokens > 0 || parsed.Usage.CacheCreationInputTokens > 0
 	metrics.OutputBytes = contentBuf.Len() + thinkBuf.Len()
@@ -1092,7 +1079,7 @@ func parseAnthropicStreamResponse(ctx context.Context, r io.Reader, onDelta func
 		switch evType {
 		case "message_start":
 			if ev.Message != nil && ev.Message.Usage != nil {
-				ev.Message.Usage.applyStartTo(&metrics)
+				ev.Message.Usage.ApplyStartTo(&metrics)
 				sawStart = true
 			}
 		case "content_block_start":
@@ -1139,7 +1126,7 @@ func parseAnthropicStreamResponse(ctx context.Context, r io.Reader, onDelta func
 				finishReason = ev.Delta.StopReason
 			}
 			if ev.Usage != nil {
-				ev.Usage.applyDeltaTo(&metrics)
+				ev.Usage.ApplyDeltaTo(&metrics)
 				sawDelta = true
 			}
 		}

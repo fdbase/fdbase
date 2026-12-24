@@ -702,13 +702,3 @@ func BenchmarkStreamOpenAIChatToAnthropic(b *testing.B) {
 		}
 	}
 }
-
-func BenchmarkAppendJSONString(b *testing.B) {
-	buf := make([]byte, 0, 256)
-	sample := `Hello "world", streaming token chunk with newline\n and 中文 text!`
-	b.ReportAllocs()
-	b.ResetTimer()
-	for b.Loop() {
-		buf = appendJSONString(buf[:0], sample)
-	}
-}
