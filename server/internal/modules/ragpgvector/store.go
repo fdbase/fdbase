@@ -778,6 +778,9 @@ func (s *Store) ListVFSFileChunks(ctx context.Context, spaceID, fileID, relPath 
 	if s == nil || s.pool == nil {
 		return []db.ChunkRecord{}, nil
 	}
+	if strings.TrimSpace(fileID) == "" && strings.TrimSpace(relPath) == "" {
+		return []db.ChunkRecord{}, nil
+	}
 	if limit <= 0 {
 		limit = 12
 	}
@@ -788,8 +791,7 @@ func (s *Store) ListVFSFileChunks(ctx context.Context, spaceID, fileID, relPath 
 		  AND source_provider = 'vfs'
 		  AND (
 			($2 <> '' AND (source_uri LIKE '%' || $2 || '%' OR anchor_meta->>'file_id' = $2))
-			OR source_uri LIKE '%' || $3
-			OR anchor_meta->>'rel_path' = $3
+			OR ($3 <> '' AND (source_uri LIKE '%' || $3 OR anchor_meta->>'rel_path' = $3))
 		  )
 		ORDER BY chunk_index ASC
 		LIMIT $4
@@ -1082,6 +1084,9 @@ func (s *Store) EnsureHNSWIndex(ctx context.Context, indexName, embeddingModel s
 	if err != nil {
 		return err
 	}
+	if s == nil || s.pool == nil {
+		return nil
+	}
 	if !s.HasPGVector(ctx) {
 		return nil
 	}
@@ -1089,19 +1094,17 @@ func (s *Store) EnsureHNSWIndex(ctx context.Context, indexName, embeddingModel s
 		return nil
 	}
 
-	if s.pool != nil {
-		var isValid bool
-		checkErr := s.pool.QueryRow(ctx, `
-			SELECT i.indisvalid
-			FROM pg_index i
-			JOIN pg_class c ON c.oid = i.indexrelid
-			JOIN pg_namespace n ON n.oid = c.relnamespace
-			WHERE c.relname = $1 AND n.nspname = current_schema()
-		`, indexName).Scan(&isValid)
-		if checkErr == nil && isValid {
-			s.ensuredIndexes.Store(indexName, struct{}{})
-			return nil
-		}
+	var isValid bool
+	checkErr := s.pool.QueryRow(ctx, `
+		SELECT i.indisvalid
+		FROM pg_index i
+		JOIN pg_class c ON c.oid = i.indexrelid
+		JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE c.relname = $1 AND n.nspname = current_schema()
+	`, indexName).Scan(&isValid)
+	if checkErr == nil && isValid {
+		s.ensuredIndexes.Store(indexName, struct{}{})
+		return nil
 	}
 
 	select {

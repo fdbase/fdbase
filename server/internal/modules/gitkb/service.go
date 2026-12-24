@@ -305,6 +305,9 @@ func (s *Service) GetRepository(ctx context.Context, repoID string) (*Repository
 
 // ListRepositories returns all bound Git repositories for spaceID (always non-nil slice).
 func (s *Service) ListRepositories(ctx context.Context, spaceID string) ([]Repository, error) {
+	if s == nil || s.pool == nil {
+		return nil, ErrDatabaseRequired
+	}
 	if _, err := uuid.Parse(strings.TrimSpace(spaceID)); err != nil {
 		return nil, fmt.Errorf("%w: invalid space_id %q", ErrInvalidInput, spaceID)
 	}
@@ -893,6 +896,9 @@ func recordSkipped(stats *SyncStats, relPath, reason string) {
 
 // ListSyncRuns returns recent sync runs for repoID ordered newest first.
 func (s *Service) ListSyncRuns(ctx context.Context, repoID string, limit int) ([]SyncRun, error) {
+	if s == nil || s.pool == nil {
+		return nil, ErrDatabaseRequired
+	}
 	if _, err := uuid.Parse(strings.TrimSpace(repoID)); err != nil {
 		return nil, fmt.Errorf("%w: invalid repo_id %q", ErrInvalidInput, repoID)
 	}
@@ -1112,6 +1118,9 @@ func (s *Service) UpsertIssues(ctx context.Context, repoID string, issues []Issu
 
 // ListIssues returns mirrored issues for repoID (always returning a non-nil slice).
 func (s *Service) ListIssues(ctx context.Context, repoID string, filter ListIssuesFilter) ([]Issue, error) {
+	if s == nil || s.pool == nil {
+		return nil, ErrDatabaseRequired
+	}
 	if _, err := uuid.Parse(strings.TrimSpace(repoID)); err != nil {
 		return nil, fmt.Errorf("%w: invalid repo_id %q", ErrInvalidInput, repoID)
 	}
@@ -1437,6 +1446,9 @@ func (s *Service) emitSyncEvents(ctx context.Context, repo Repository, run *Sync
 }
 
 func (s *Service) resolveSpace(ctx context.Context, orgID, spaceID, spaceSlug string) (outOrgID, outSpaceID, outSlug, modelPolicy string, err error) {
+	if s == nil || s.pool == nil {
+		return "", "", "", "", ErrDatabaseRequired
+	}
 	spaceID = strings.TrimSpace(spaceID)
 	spaceSlug = strings.TrimSpace(spaceSlug)
 	orgID = strings.TrimSpace(orgID)
@@ -1482,6 +1494,9 @@ func (s *Service) resolveSpace(ctx context.Context, orgID, spaceID, spaceSlug st
 }
 
 func (s *Service) loadRepositoryRow(ctx context.Context, repoID string) (repo Repository, authEnc string, webhookSecretEnc string, err error) {
+	if s == nil || s.pool == nil {
+		return Repository{}, "", "", ErrDatabaseRequired
+	}
 	if _, parseErr := uuid.Parse(strings.TrimSpace(repoID)); parseErr != nil {
 		return Repository{}, "", "", fmt.Errorf("%w: invalid repo_id %q", ErrInvalidInput, repoID)
 	}
