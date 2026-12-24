@@ -24,6 +24,8 @@ var (
 	ErrNotFound           = errors.New("conversations: not found")
 	ErrConflict           = errors.New("conversations: conflict")
 	ErrInvalid            = errors.New("conversations: invalid input")
+	ErrForbidden          = errors.New("conversations: forbidden")
+	ErrArchived           = errors.New("conversations: conversation is archived")
 	ErrAdmissionDenied    = errors.New("conversations: memory admission denied")
 	ErrRunnerUnavailable  = errors.New("conversations: runner unavailable")
 	ErrLocalOnlyViolation = errors.New("conversations: local_only space policy violation")
@@ -58,10 +60,13 @@ const (
 	StatusPaused   = "paused"
 	StatusArchived = "archived"
 
+	PostingPolicyEveryone       = "everyone"
+	PostingPolicyModeratorsOnly = "moderators_only"
+
 	SourceDriverFDBase = "fdbase"
 )
 
-// Participant subject types, roles, and statuses.
+// Participant subject types, roles, statuses, and notification levels.
 const (
 	SubjectUser    = "user"
 	SubjectAgent   = "agent"
@@ -75,6 +80,17 @@ const (
 	ParticipantStatusActive = "active"
 	ParticipantStatusMuted  = "muted"
 	ParticipantStatusLeft   = "left"
+
+	NotificationLevelAll      = "all"
+	NotificationLevelMentions = "mentions"
+	NotificationLevelMuted    = "muted"
+)
+
+// Thread lifecycle statuses matching chk_conv_messages_thread_status.
+const (
+	ThreadStatusOpen     = "open"
+	ThreadStatusResolved = "resolved"
+	ThreadStatusArchived = "archived"
 )
 
 // Message sender types, kinds, directions, and statuses.
@@ -138,7 +154,14 @@ const (
 	EventContextCompacted = "context_compacted"
 	EventAuthRevoked      = "auth_revoked"
 	EventKillSwitch       = "kill_switch"
+
+	// EventDomainChannelCreated is the unified domain event emitted when a channel is created.
+	EventDomainChannelCreated = "conv.channel.created"
 )
+
+// DomainEventEmitter delivers domain events emitted by the conversations service to an
+// external event bus (such as Cordis EventBus) without coupling Service to internal/ext.
+type DomainEventEmitter func(ctx context.Context, eventType, orgID, spaceID, subjectURI string, data any)
 
 // Approval modes enforced by GatewayRunner and AgentPolicy.
 const (
@@ -189,9 +212,107 @@ type ContextManifest struct {
 
 // UpdateConversationInput defines mutable fields for PATCH /api/v1/conversations/{id}.
 type UpdateConversationInput struct {
-	Title  *string         `json:"title,omitempty"`
-	Pinned *bool           `json:"pinned,omitempty"`
-	Policy json.RawMessage `json:"policy,omitempty"`
+	Title         *string         `json:"title,omitempty"`
+	Pinned        *bool           `json:"pinned,omitempty"`
+	Policy        json.RawMessage `json:"policy,omitempty"`
+	GroupID       *string         `json:"group_id,omitempty"`
+	Topic         *string         `json:"topic,omitempty"`
+	DescriptionMD *string         `json:"description_md,omitempty"`
+	Icon          *string         `json:"icon,omitempty"`
+	PostingPolicy *string         `json:"posting_policy,omitempty"`
+	Status        *string         `json:"status,omitempty"`
+}
+
+// ConversationGroup represents a space-scoped sidebar channel group in `conversation_groups`.
+type ConversationGroup struct {
+	ID               string    `json:"id"`
+	OrgID            string    `json:"org_id"`
+	SpaceID          string    `json:"space_id"`
+	Slug             string    `json:"slug"`
+	Name             string    `json:"name"`
+	SortOrder        int       `json:"sort_order"`
+	CollapsedDefault bool      `json:"collapsed_default"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
+}
+
+// CreateConversationGroupInput defines parameters for creating a sidebar channel group.
+type CreateConversationGroupInput struct {
+	OrgID            string
+	SpaceID          string
+	Slug             string
+	Name             string
+	SortOrder        int
+	CollapsedDefault bool
+}
+
+// UpdateConversationGroupInput defines mutable fields for PATCH channel group.
+type UpdateConversationGroupInput struct {
+	Slug             *string `json:"slug,omitempty"`
+	Name             *string `json:"name,omitempty"`
+	SortOrder        *int    `json:"sort_order,omitempty"`
+	CollapsedDefault *bool   `json:"collapsed_default,omitempty"`
+}
+
+// UpsertParticipantInput defines parameters for adding or reactivating a conversation participant.
+type UpsertParticipantInput struct {
+	ConversationID        string
+	SubjectType           string // user | agent | contact
+	SubjectID             string
+	Role                  string // owner | moderator | member | observer
+	Status                string // active | muted | left (defaults to active)
+	ExternalHandle        string
+	DisplayName           string
+	AvatarRef             string
+	NotificationLevel     string // all | mentions | muted (defaults to all)
+	Meta                  json.RawMessage
+	PreserveElevatedRole  bool // When true (self-join), preserves existing owner/moderator role
+}
+
+// UpdateParticipantInput defines mutable fields for PATCH participant.
+type UpdateParticipantInput struct {
+	Role              *string `json:"role,omitempty"`
+	Status            *string `json:"status,omitempty"`
+	NotificationLevel *string `json:"notification_level,omitempty"`
+}
+
+// MarkReadResult is returned by POST /api/v1/conversations/{id}/read.
+type MarkReadResult struct {
+	ConversationID string    `json:"conversation_id"`
+	UserID         string    `json:"user_id"`
+	LastReadSeq    int64     `json:"last_read_seq"`
+	LastReadAt     time.Time `json:"last_read_at"`
+}
+
+// ConversationUnreadItem summarizes unread state for a single accessible conversation.
+type ConversationUnreadItem struct {
+	ConversationID      string `json:"conversation_id"`
+	SpaceID             string `json:"space_id"`
+	ProjectID           string `json:"-"`
+	Kind                string `json:"kind"`
+	Visibility          string `json:"visibility"`
+	LastSeq             int64  `json:"last_seq"`
+	LastReadSeq         int64  `json:"last_read_seq"`
+	UnreadCount         int64  `json:"unread_count"`
+	UnreadMentionsCount int64  `json:"unread_mentions_count"`
+	NotificationLevel   string `json:"notification_level"`
+}
+
+// UnreadSummary aggregates unread counts across accessible conversations.
+type UnreadSummary struct {
+	TotalUnread         int64                    `json:"total_unread"`
+	TotalUnreadMentions int64                    `json:"total_unread_mentions"`
+	Items               []ConversationUnreadItem `json:"items"`
+}
+
+// UnreadSummaryFilter scopes GetUnreadSummary queries with ACL boundaries.
+type UnreadSummaryFilter struct {
+	OrgID             string
+	SpaceID           string
+	SpaceSlug         string
+	AllowedSpaceIDs   []string
+	ViewerUserID      string
+	EnforcePrivateACL bool
 }
 
 // CompactConversationResult is returned by POST /api/v1/conversations/{id}/compact.
@@ -207,151 +328,186 @@ type CompactConversationResult struct {
 
 // Conversation represents a row in the unified `conversations` table.
 type Conversation struct {
-	ID                string          `json:"id"`
-	OrgID             string          `json:"org_id"`
-	SpaceID           string          `json:"space_id"`
-	SpaceSlug         string          `json:"space_slug,omitempty"`
-	ProjectID         string          `json:"project_id,omitempty"`
-	Origin            string          `json:"origin"`
-	SourceDriver      string          `json:"source_driver"`
-	ChannelID         string          `json:"channel_id,omitempty"`
-	ExternalThreadKey string          `json:"external_thread_key,omitempty"`
-	ContactKey        string          `json:"contact_key,omitempty"`
-	Slug              string          `json:"slug"`
-	Title             string          `json:"title"`
-	Kind              string          `json:"kind"`
-	Mode              string          `json:"mode"`
-	Visibility        string          `json:"visibility"`
-	Status            string          `json:"status"`
-	OwnerID           string          `json:"owner_id,omitempty"`
-	Pinned            bool            `json:"pinned"`
-	Policy            json.RawMessage `json:"policy"`
-	MemoryMD          string          `json:"memory_md"`
-	MemoryVersion     int             `json:"memory_version"`
-	SummaryText       string          `json:"summary_text,omitempty"`
-	PinnedMessageIDs  []int64         `json:"pinned_message_ids"`
-	IngestState       json.RawMessage `json:"ingest_state"`
-	LastMessageAt     *time.Time      `json:"last_message_at,omitempty"`
-	LastSeq           int64           `json:"last_seq"`
-	CreatedAt         time.Time       `json:"created_at"`
-	UpdatedAt         time.Time       `json:"updated_at"`
+	ID                  string          `json:"id"`
+	OrgID               string          `json:"org_id"`
+	SpaceID             string          `json:"space_id"`
+	SpaceSlug           string          `json:"space_slug,omitempty"`
+	ProjectID           string          `json:"project_id,omitempty"`
+	GroupID             string          `json:"group_id,omitempty"`
+	Origin              string          `json:"origin"`
+	SourceDriver        string          `json:"source_driver"`
+	ChannelID           string          `json:"channel_id,omitempty"`
+	ExternalThreadKey   string          `json:"external_thread_key,omitempty"`
+	ContactKey          string          `json:"contact_key,omitempty"`
+	Slug                string          `json:"slug"`
+	Title               string          `json:"title"`
+	Topic               string          `json:"topic,omitempty"`
+	DescriptionMD       string          `json:"description_md,omitempty"`
+	Icon                string          `json:"icon,omitempty"`
+	Kind                string          `json:"kind"`
+	Mode                string          `json:"mode"`
+	Visibility          string          `json:"visibility"`
+	Status              string          `json:"status"`
+	PostingPolicy       string          `json:"posting_policy"`
+	OwnerID             string          `json:"owner_id,omitempty"`
+	Pinned              bool            `json:"pinned"`
+	Policy              json.RawMessage `json:"policy"`
+	MemoryMD            string          `json:"memory_md"`
+	MemoryVersion       int             `json:"memory_version"`
+	SummaryText         string          `json:"summary_text,omitempty"`
+	PinnedMessageIDs    []int64         `json:"pinned_message_ids"`
+	IngestState         json.RawMessage `json:"ingest_state"`
+	ArchivedAt          *time.Time      `json:"archived_at,omitempty"`
+	LastMessageAt       *time.Time      `json:"last_message_at,omitempty"`
+	LastSeq             int64           `json:"last_seq"`
+	CreatedAt           time.Time       `json:"created_at"`
+	UpdatedAt           time.Time       `json:"updated_at"`
+	UnreadCount         int64           `json:"unread_count"`
+	UnreadMentionsCount int64           `json:"unread_mentions_count"`
+	MyRole              string          `json:"my_role,omitempty"`
+	NotificationLevel   string          `json:"notification_level,omitempty"`
+	MemberCount         int             `json:"member_count"`
 }
 
 // Participant represents a row in `conversation_participants`.
 type Participant struct {
-	ID             string          `json:"id"`
-	ConversationID string          `json:"conversation_id"`
-	SubjectType    string          `json:"subject_type"`
-	SubjectID      string          `json:"subject_id"`
-	Role           string          `json:"role"`
-	Status         string          `json:"status"`
-	ExternalHandle string          `json:"external_handle,omitempty"`
-	DisplayName    string          `json:"display_name,omitempty"`
-	AvatarRef      string          `json:"avatar_ref,omitempty"`
-	LastReadSeq    int64           `json:"last_read_seq"`
-	Meta           json.RawMessage `json:"meta"`
-	JoinedAt       time.Time       `json:"joined_at"`
-	LeftAt         *time.Time      `json:"left_at,omitempty"`
+	ID                string          `json:"id"`
+	ConversationID    string          `json:"conversation_id"`
+	SubjectType       string          `json:"subject_type"`
+	SubjectID         string          `json:"subject_id"`
+	Role              string          `json:"role"`
+	Status            string          `json:"status"`
+	ExternalHandle    string          `json:"external_handle,omitempty"`
+	DisplayName       string          `json:"display_name,omitempty"`
+	AvatarRef         string          `json:"avatar_ref,omitempty"`
+	LastReadSeq       int64           `json:"last_read_seq"`
+	NotificationLevel string          `json:"notification_level"`
+	LastReadAt        *time.Time      `json:"last_read_at,omitempty"`
+	Meta              json.RawMessage `json:"meta"`
+	JoinedAt          time.Time       `json:"joined_at"`
+	LeftAt            *time.Time      `json:"left_at,omitempty"`
 }
 
 // Message represents an append-only row in `conversation_messages`.
 type Message struct {
-	ID                  int64           `json:"id"`
-	ConversationID      string          `json:"conversation_id"`
-	Seq                 int64           `json:"seq"`
-	ExternalMessageID   string          `json:"external_message_id,omitempty"`
-	ExternalParentID    string          `json:"external_parent_id,omitempty"`
-	Direction           string          `json:"direction"`
-	SentAt              time.Time       `json:"sent_at"`
-	EditedAt            *time.Time      `json:"edited_at,omitempty"`
-	DeletedAt           *time.Time      `json:"deleted_at,omitempty"`
-	SenderParticipantID string          `json:"sender_participant_id,omitempty"`
-	SenderType          string          `json:"sender_type"`
-	MessageKind         string          `json:"message_kind"`
-	ContentMD           string          `json:"content_md"`
-	ContentJSON         json.RawMessage `json:"content_json,omitempty"`
-	Mentions            []string        `json:"mentions"`
-	Refs                json.RawMessage `json:"refs"`
-	Citations           json.RawMessage `json:"citations"`
-	Reactions           json.RawMessage `json:"reactions"`
-	ToolMeta            json.RawMessage `json:"tool_meta"`
-	RunID               string          `json:"run_id,omitempty"`
-	Status              string          `json:"status"`
-	TokenUsage          json.RawMessage `json:"token_usage"`
-	Error               string          `json:"error,omitempty"`
-	Pinned              bool            `json:"pinned"`
-	ParentMessageID     *int64          `json:"parent_message_id,omitempty"`
-	CreatedAt           time.Time       `json:"created_at"`
-	CompletedAt         *time.Time      `json:"completed_at,omitempty"`
-	RedactedAt          *time.Time      `json:"redacted_at,omitempty"`
+	ID                   int64           `json:"id"`
+	ConversationID       string          `json:"conversation_id"`
+	Seq                  int64           `json:"seq"`
+	ExternalMessageID    string          `json:"external_message_id,omitempty"`
+	ExternalParentID     string          `json:"external_parent_id,omitempty"`
+	Direction            string          `json:"direction"`
+	SentAt               time.Time       `json:"sent_at"`
+	EditedAt             *time.Time      `json:"edited_at,omitempty"`
+	DeletedAt            *time.Time      `json:"deleted_at,omitempty"`
+	SenderParticipantID  string          `json:"sender_participant_id,omitempty"`
+	SenderType           string          `json:"sender_type"`
+	MessageKind          string          `json:"message_kind"`
+	ContentMD            string          `json:"content_md"`
+	ContentJSON          json.RawMessage `json:"content_json,omitempty"`
+	Mentions             []string        `json:"mentions"`
+	Refs                 json.RawMessage `json:"refs"`
+	Citations            json.RawMessage `json:"citations"`
+	Reactions            json.RawMessage `json:"reactions"`
+	ToolMeta             json.RawMessage `json:"tool_meta"`
+	RunID                string          `json:"run_id,omitempty"`
+	Status               string          `json:"status"`
+	TokenUsage           json.RawMessage `json:"token_usage"`
+	Error                string          `json:"error,omitempty"`
+	Pinned               bool            `json:"pinned"`
+	ParentMessageID      *int64          `json:"parent_message_id,omitempty"`
+	BroadcastToChannel   bool            `json:"broadcast_to_channel,omitempty"`
+	ReplyCount           int             `json:"reply_count,omitempty"`
+	LastReplyAt          *time.Time      `json:"last_reply_at,omitempty"`
+	LastReplySeq         int64           `json:"last_reply_seq,omitempty"`
+	ThreadParticipantIDs []string        `json:"thread_participant_ids,omitempty"`
+	ThreadStatus         string          `json:"thread_status,omitempty"`
+	ThreadTitle          string          `json:"thread_title,omitempty"`
+	ThreadSummary        string          `json:"thread_summary,omitempty"`
+	CreatedAt            time.Time       `json:"created_at"`
+	CompletedAt          *time.Time      `json:"completed_at,omitempty"`
+	RedactedAt           *time.Time      `json:"redacted_at,omitempty"`
 	// Deduplicated is true when AppendMessage matched an existing external_message_id.
 	Deduplicated bool `json:"-"`
 }
 
 // AgentRun represents an execution record in `agent_runs`.
 type AgentRun struct {
-	ID                string          `json:"id"`
-	OrgID             string          `json:"org_id"`
-	SpaceID           string          `json:"space_id"`
-	ConversationID    string          `json:"conversation_id"`
-	ParticipantID     string          `json:"participant_id,omitempty"`
-	TriggeredByUserID string          `json:"triggered_by_user_id,omitempty"`
-	OwnerNode         string          `json:"owner_node"`
-	ComputeNodeID     string          `json:"compute_node_id,omitempty"`
-	Engine            string          `json:"engine"`
-	ModelAlias        string          `json:"model_alias"`
-	Mode              string          `json:"mode"`
-	Status            string          `json:"status"`
-	SessionDir        string          `json:"session_dir"`
-	ParentRunID       string          `json:"parent_run_id,omitempty"`
-	ContextManifest   json.RawMessage `json:"context_manifest,omitempty"`
-	ExecutionLocality string          `json:"execution_locality"`
-	BillingMode       string          `json:"billing_mode"`
-	ExternalSessionID string          `json:"external_session_id,omitempty"`
-	RunnerMeta        json.RawMessage `json:"runner_meta,omitempty"`
-	StartedAt         time.Time       `json:"started_at"`
-	FinishedAt        *time.Time      `json:"finished_at,omitempty"`
-	Error             string          `json:"error,omitempty"`
+	ID                  string          `json:"id"`
+	OrgID               string          `json:"org_id"`
+	SpaceID             string          `json:"space_id"`
+	ConversationID      string          `json:"conversation_id"`
+	ParticipantID       string          `json:"participant_id,omitempty"`
+	TriggeredByUserID   string          `json:"triggered_by_user_id,omitempty"`
+	OwnerNode           string          `json:"owner_node"`
+	ComputeNodeID       string          `json:"compute_node_id,omitempty"`
+	Engine              string          `json:"engine"`
+	ModelAlias          string          `json:"model_alias"`
+	Mode                string          `json:"mode"`
+	Status              string          `json:"status"`
+	SessionDir          string          `json:"session_dir"`
+	ParentRunID         string          `json:"parent_run_id,omitempty"`
+	ThreadRootMessageID *int64          `json:"thread_root_message_id,omitempty"`
+	ContextManifest     json.RawMessage `json:"context_manifest,omitempty"`
+	ExecutionLocality   string          `json:"execution_locality"`
+	BillingMode         string          `json:"billing_mode"`
+	ExternalSessionID   string          `json:"external_session_id,omitempty"`
+	RunnerMeta          json.RawMessage `json:"runner_meta,omitempty"`
+	StartedAt           time.Time       `json:"started_at"`
+	FinishedAt          *time.Time      `json:"finished_at,omitempty"`
+	Error               string          `json:"error,omitempty"`
 }
 
 // CreateConversationInput defines parameters for creating a unified conversation.
 type CreateConversationInput struct {
-	OrgID             string
-	SpaceID           string
-	SpaceSlug         string // Optional alternative to SpaceID; resolved against spaces.slug
-	ProjectID         string
-	Origin            string // Defaults to "native"
-	SourceDriver      string // Defaults to "fdbase"
-	ChannelID         string
-	ExternalThreadKey string
-	ContactKey        string
-	Slug              string // Auto-generated if empty
-	Title             string // Defaults to "New Conversation"
-	Kind              string // Defaults to "dm"
-	Mode              string // Defaults to "direct"
-	Visibility        string // Defaults to "private"
-	Status            string // Defaults to "active"
-	OwnerID           string
-	OwnerDisplayName  string
-	Pinned            bool
-	Policy            json.RawMessage
-	AgentID           string // Defaults to DefaultInternalAgentID
-	AgentDisplayName  string // Defaults to DefaultInternalAgentName
-	SkipDefaultAgent  bool   // Set true only when caller manages agent participants manually
+	OrgID               string
+	SpaceID             string
+	SpaceSlug           string // Optional alternative to SpaceID; resolved against spaces.slug
+	ProjectID           string
+	GroupID             string
+	Origin              string // Defaults to "native"
+	SourceDriver        string // Defaults to "fdbase"
+	ChannelID           string
+	ExternalThreadKey   string
+	ContactKey          string
+	Slug                string // Auto-generated if empty
+	Title               string // Defaults to "New Conversation"
+	Topic               string
+	DescriptionMD       string
+	Icon                string
+	Kind                string // Defaults to "dm"
+	Mode                string // Defaults to "mention" for channel, "direct" otherwise
+	Visibility          string // Defaults to "private"
+	Status              string // Defaults to "active"
+	PostingPolicy       string // Defaults to "everyone"
+	OwnerID             string
+	OwnerDisplayName    string
+	Pinned              bool
+	Policy              json.RawMessage
+	AgentID             string // Defaults to DefaultInternalAgentID (skipped for channel by default)
+	AgentDisplayName    string // Defaults to DefaultInternalAgentName
+	SkipDefaultAgent    bool   // Set true only when caller manages agent participants manually
+	ResidentAgentIDs    []string
+	InitialMemberIDs    []string
+	InitialParticipants []UpsertParticipantInput
 }
 
 // ListConversationsFilter filters conversations returned by ListConversations.
 type ListConversationsFilter struct {
-	OrgID     string
-	SpaceID   string
-	SpaceSlug string
-	ProjectID string
-	Kind      string
-	Origin    string
-	OwnerID   string
-	Status    string
-	Limit     int
-	Offset    int
+	OrgID             string
+	SpaceID           string
+	SpaceSlug         string
+	AllowedSpaceIDs   []string
+	ProjectID         string
+	GroupID           string
+	Kind              string
+	Origin            string
+	Visibility        string
+	OwnerID           string
+	Status            string
+	ViewerUserID      string
+	EnforcePrivateACL bool
+	Limit             int
+	Offset            int
 }
 
 // AppendMessageInput defines parameters for appending an immutable conversation message.
@@ -392,9 +548,10 @@ type CreateRunInput struct {
 	ModelAlias        string // Defaults to "default"
 	Mode              string // Defaults to "execute"
 	Status            string // Defaults to "queued"
-	SessionDir        string
-	ParentRunID       string
-	ContextManifest   json.RawMessage
+	SessionDir          string
+	ParentRunID         string
+	ThreadRootMessageID *int64
+	ContextManifest     json.RawMessage
 	ExecutionLocality string // Defaults to "server_process"
 	BillingMode       string // Defaults to "byok_api"
 	ExternalSessionID string
@@ -458,6 +615,7 @@ type Actor struct {
 	ParentRunID       string
 	AgentProfileID    string
 	AgentPolicy       *AgentPolicy
+	Mentions          []string
 	Temperature       *float64
 	ReasoningEffort   string
 }
@@ -587,4 +745,33 @@ type RunManifestStore interface {
 // finding or creating a channel conversation keyed by (space_id, source_driver, external_thread_key).
 type ExternalThreadStore interface {
 	EnsureExternalThreadConversation(ctx context.Context, in CreateConversationInput) (Conversation, error)
+}
+
+// ChannelGroupStore is an optional Store extension implemented by PGStore for managing
+// space-scoped sidebar channel groups.
+type ChannelGroupStore interface {
+	CreateConversationGroup(ctx context.Context, in CreateConversationGroupInput) (ConversationGroup, error)
+	ListConversationGroups(ctx context.Context, orgID, spaceID string) ([]ConversationGroup, error)
+	GetConversationGroup(ctx context.Context, id string) (ConversationGroup, error)
+	UpdateConversationGroup(ctx context.Context, id string, in UpdateConversationGroupInput) (ConversationGroup, error)
+	DeleteConversationGroup(ctx context.Context, id string) error
+}
+
+// ParticipantStore is an optional Store extension implemented by PGStore for managing
+// channel/conversation membership, roles, notification preferences, and join/leave flows.
+type ParticipantStore interface {
+	GetParticipantByID(ctx context.Context, id string) (Participant, error)
+	GetParticipantBySubject(ctx context.Context, convID, subjectType, subjectID string) (Participant, error)
+	UpsertParticipant(ctx context.Context, in UpsertParticipantInput) (Participant, error)
+	UpdateParticipant(ctx context.Context, id string, in UpdateParticipantInput) (Participant, error)
+	RemoveParticipant(ctx context.Context, id string) error
+	LeaveConversation(ctx context.Context, convID, userID string) error
+}
+
+// ReadCursorStore is an optional Store extension implemented by PGStore for monotonic
+// read cursors, unread mention summaries, and viewer-enriched conversation metadata.
+type ReadCursorStore interface {
+	MarkConversationRead(ctx context.Context, convID, userID string, seq int64) (MarkReadResult, error)
+	GetUnreadSummary(ctx context.Context, filter UnreadSummaryFilter) (UnreadSummary, error)
+	EnrichConversationForViewer(ctx context.Context, conv Conversation, viewerUserID string) (Conversation, error)
 }

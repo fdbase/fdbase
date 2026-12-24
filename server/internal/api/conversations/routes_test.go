@@ -260,8 +260,14 @@ func TestConversationsAPI_TestKernel_FullLifecycle_ACL_Sync_SSE_AndHA(t *testing
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("writer GET blocked project conv expected 403, got %d", resp.StatusCode)
 	}
-	// Sync on run belonging to another conversation -> 404
+	// Sync on blocked project conv -> 403; sync missing run on own conv -> 404
 	resp, _ = tk.AuthRequest(t, writer, http.MethodPost, "/api/v1/conversations/"+blockedConv.ID+"/runs/00000000-0000-0000-0000-000000000001/sync", map[string]any{
+		"lease_epoch": 1, "phase": "checkpoint",
+	})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("sync on blocked project conv expected 403, got %d", resp.StatusCode)
+	}
+	resp, _ = tk.AuthRequest(t, writer, http.MethodPost, "/api/v1/conversations/"+conv.ID+"/runs/00000000-0000-0000-0000-000000000001/sync", map[string]any{
 		"lease_epoch": 1, "phase": "checkpoint",
 	})
 	if resp.StatusCode != http.StatusNotFound {
@@ -360,7 +366,22 @@ func TestConversationsAPI_TestKernel_FullLifecycle_ACL_Sync_SSE_AndHA(t *testing
 	var dlSendRes coreconv.SendUserMessageResult
 	_ = json.Unmarshal(raw, &dlSendRes)
 
-	// Another non-admin member (writer2) cannot sync writer's desktop_local run -> 403
+	// Non-member (writer2) cannot even discover writer's private DM via /sync -> 404 anti-IDOR
+	resp, _ = tk.AuthRequest(t, writer2, http.MethodPost, "/api/v1/conversations/"+conv.ID+"/runs/"+dlSendRes.Run.ID+"/sync", map[string]any{
+		"lease_epoch": 1, "phase": "checkpoint", "status": "running",
+	})
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("non-member sync on private DM expected 404, got %d", resp.StatusCode)
+	}
+	// Once invited as participant, non-initiator member (writer2) still cannot sync writer's desktop_local run -> 403
+	if _, pErr := pgStore.UpsertParticipant(ctx, coreconv.UpsertParticipantInput{
+		ConversationID: conv.ID,
+		SubjectType:    coreconv.SubjectUser,
+		SubjectID:      writer2.User.ID,
+		Role:           coreconv.ParticipantRoleMember,
+	}); pErr != nil {
+		t.Fatalf("add writer2 participant: %v", pErr)
+	}
 	resp, _ = tk.AuthRequest(t, writer2, http.MethodPost, "/api/v1/conversations/"+conv.ID+"/runs/"+dlSendRes.Run.ID+"/sync", map[string]any{
 		"lease_epoch": 1, "phase": "checkpoint", "status": "running",
 	})
@@ -539,9 +560,9 @@ func TestConversationsAPI_TestKernel_FullLifecycle_ACL_Sync_SSE_AndHA(t *testing
 	deadCancel()
 	_ = deadResp.Body.Close()
 
-	// Local SSE (using blockedConv? No, use a fresh conv with no remote runs -> hits h.Conversations.ServeSSE!)
+	// Local SSE (use a fresh conv owned by writer with no remote runs -> hits h.Conversations.ServeSSE!)
 	localConv, _ := pgStore.CreateConversation(ctx, coreconv.CreateConversationInput{
-		OrgID: tk.Org.ID, SpaceID: sp.ID, Title: "Local SSE Conv",
+		OrgID: tk.Org.ID, SpaceID: sp.ID, OwnerID: writer.User.ID, Title: "Local SSE Conv",
 	})
 	localCtx, localCancel := context.WithTimeout(ctx, 200*time.Millisecond)
 	localReq, _ := http.NewRequestWithContext(localCtx, http.MethodGet, tk.BaseURL+"/api/v1/conversations/"+localConv.ID+"/stream", nil)
