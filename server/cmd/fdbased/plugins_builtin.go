@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	apiagentrooms "github.com/realchendahuang/fdbase/server/internal/api/agentrooms"
 	apichannels "github.com/realchendahuang/fdbase/server/internal/api/channels"
 	apicloudassets "github.com/realchendahuang/fdbase/server/internal/api/cloudassets"
@@ -20,6 +22,7 @@ import (
 	apikb "github.com/realchendahuang/fdbase/server/internal/api/kb"
 	apimeetings "github.com/realchendahuang/fdbase/server/internal/api/meetings"
 	apiprojects "github.com/realchendahuang/fdbase/server/internal/api/projects"
+	apirefinery "github.com/realchendahuang/fdbase/server/internal/api/refinery"
 	apisamples "github.com/realchendahuang/fdbase/server/internal/api/samples"
 	apitables "github.com/realchendahuang/fdbase/server/internal/api/tables"
 	apiworkflows "github.com/realchendahuang/fdbase/server/internal/api/workflows"
@@ -45,6 +48,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
 	"github.com/realchendahuang/fdbase/server/internal/modules/projects"
 	"github.com/realchendahuang/fdbase/server/internal/modules/ragpgvector"
+	"github.com/realchendahuang/fdbase/server/internal/modules/refinery"
 	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
 	"github.com/realchendahuang/fdbase/server/internal/platform/compute"
 	platformcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
@@ -63,7 +67,9 @@ var (
 	CapRouteRegistrar     = extruntime.NewToken[httpx.RouteRegistrar]("mod.http.route_registrar", "v2")
 	CapChunkIndex         = extruntime.NewToken[platformdb.ChunkIndexStore]("mod.svc.chunk_index", "v2")
 	CapCloudFileWriter    = extruntime.NewToken[platformdb.CloudFileWriter]("mod.svc.cloud_file_writer", "v2")
-	CapRefineryService    = extruntime.NewToken[*kb.RefineryService]("mod.svc.refinery", "v2")
+	CapRefineryService    = refinery.CapRefineryService
+	CapRefineryTrigger    = refinery.CapRefineryTrigger
+	CapQueryEmbedder      = refinery.CapQueryEmbedder
 	CapAgentRoomsService  = extruntime.NewToken[*agentrooms.Service]("mod.svc.agentrooms", "v2")
 	CapWorkflowsService   = extruntime.NewToken[*workflows.Service]("mod.svc.workflows", "v2")
 	CapProjectsService    = extruntime.NewToken[*projects.Service]("mod.svc.projects", "v2")
@@ -127,9 +133,9 @@ type builtinBootstrapState struct {
 	runnerRegistry *conversations.RunnerRegistry
 	computeSvc     *compute.Service
 	kbVFS          *kb.VFSService
-	kbRefinery     *kb.RefineryService
+	kbRefinery     *refinery.RefineryService
 	kbSearch       *kb.SearchService
-	kbEmbedder     *kb.GatewayEmbedder
+	kbEmbedder     *refinery.GatewayEmbedder
 	tablesStore    *tables.Store
 	approvalSvc    *approvals.Service
 	channelsSvc    *channels.Service
@@ -308,31 +314,48 @@ func activateRAGPluginIfEnabled(ctx context.Context, st *builtinBootstrapState) 
 }
 
 // activateRefineryPluginIfEnabled registers the optional first-party document refinery plugin
-// ("ext-refinery") in Cordis and activates it only when refineryActive is true (disabled in minimal profile).
+// ("ext-refinery") via its vertical refinery.NewPlugin() entrypoint and activates it only when
+// refineryActive is true (disabled in minimal profile or when disabled in FDBASE_PATCH_FILE).
 func activateRefineryPluginIfEnabled(ctx context.Context, st *builtinBootstrapState) error {
 	if st == nil || st.container == nil || st.kbRefinery == nil || !st.refineryActive {
 		return nil
 	}
-	refinerySvc := st.kbRefinery
-	refPlugin := builtinPlugin{
-		manifest: builtinPluginManifest("ext-refinery", "Document Refinery", "文档精炼解析", []string{"cap.refinery"}),
-		apply: func(s *extruntime.Scope) error {
-			extruntime.Provide(s, CapRefineryService, refinerySvc)
-			extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci platformdb.ChunkIndexStore) error {
-				refinerySvc.SetChunkIndex(ci)
-				child.Defer(func(context.Context) error {
-					refinerySvc.SetChunkIndex(nil)
-					return nil
-				})
+	var qEmb platformdb.QueryEmbedder
+	if st.kbEmbedder != nil {
+		qEmb = st.kbEmbedder
+	}
+	var vfsBridge platformdb.VFSRefineryBridge
+	if st.kbVFS != nil {
+		vfsBridge = st.kbVFS
+	}
+	refPlugin := refinery.NewPlugin(refinery.PluginConfig{
+		Version:       config.Version,
+		DataDir:       st.cfg.DataDir,
+		VFS:           vfsBridge,
+		EventBus:      st.eventBus,
+		Admission:     st.memAdmission,
+		Embedder:      st.kbEmbedder,
+		QueryEmbedder: qEmb,
+		Service:       st.kbRefinery,
+		MountHTTP: func(s *extruntime.Scope, svc *refinery.RefineryService, _ platformdb.QueryEmbedder) error {
+			h := &apirefinery.Handler{
+				Auth:     st.authSvc,
+				Store:    st.store,
+				Refinery: svc,
+				Jobs:     st.jobPool,
+			}
+			s.Defer(func(context.Context) error {
+				h.SetRefinery(nil)
 				return nil
 			})
+			extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(h))
 			return nil
 		},
-	}
+	})
 	if err := st.container.Register(refPlugin); err != nil {
 		return err
 	}
-	return st.container.ActivatePlugin(ctx, "ext-refinery")
+	return st.container.ActivatePlugin(ctx, refinery.ModuleSlug)
 }
 
 // registerAndBootBuiltinModules registers all 8 optional built-in modules as Cordis Plugins
@@ -379,72 +402,74 @@ func registerAndBootBuiltinModules(ctx context.Context, st *builtinBootstrapStat
 		return nil
 	}
 
+	var kbPool, kbDirectPool *pgxpool.Pool
+	if st.dbMgr != nil {
+		kbPool = st.dbMgr.Pooled()
+		kbDirectPool = st.dbMgr.Direct()
+	}
+	var kbMetricRegs []func(platformdb.DashboardMetricCollector) func()
+	if st.dualLedgerSvc != nil {
+		dl := st.dualLedgerSvc
+		kbMetricRegs = append(kbMetricRegs, dl.RegisterMetricCollector)
+	}
+	if st.approvalSvc != nil {
+		ap := st.approvalSvc
+		kbMetricRegs = append(kbMetricRegs, ap.RegisterMetricCollector)
+	}
+	var staticQueryEmb platformdb.QueryEmbedder
+	if st.kbEmbedder != nil {
+		staticQueryEmb = st.kbEmbedder
+	}
+
 	plugins := []extruntime.Plugin{
-		// Foundational L3 Module A: kb (Space VFS, Refinery, Search)
-		builtinPlugin{
-			manifest: builtinPluginManifest(kb.ModuleSlug, "Knowledge Base & VFS", "知识库与文件空间", []string{"cap.kb", "cap.vfs"}),
-			apply: func(s *extruntime.Scope) error {
-				if st.dbMgr != nil && st.dbMgr.Pooled() != nil {
-					extruntime.Provide(s, CapCloudFileWriter, platformdb.CloudFileWriter(kb.NewPGCloudFileWriter(st.dbMgr.Pooled())))
-				}
-				if st.kbVFS != nil {
-					vfsSvc := st.kbVFS
-					registerDashboardCollectorInScope(s, st.dualLedgerSvc, st.approvalSvc, vfsSvc)
-					registerSpaceInUseGuardInScope(s, st.store, "kb", vfsSvc.HasSpaceFiles)
+		// Foundational L3 Module A: ext-vfs (`kb`) self-contained vertical plugin (pure VFS + native FTS search; zero refinery coupling)
+		kb.NewPlugin(kb.PluginConfig{
+			Slug:                         kb.ModuleSlug,
+			Version:                      config.Version,
+			DataDir:                      st.cfg.DataDir,
+			Pool:                         kbPool,
+			DirectPool:                   kbDirectPool,
+			Store:                        st.store,
+			EventBus:                     st.eventBus,
+			Admission:                    st.memAdmission,
+			SkipMigrate:                  true,
+			VFS:                          st.kbVFS,
+			Search:                       st.kbSearch,
+			Embedder:                     staticQueryEmb,
+			MetricRegistrars:             kbMetricRegs,
+			DisableDefaultSearchProvider: true,
+			DisableDefaultResolver:       true,
+			MountHTTP: func(s *extruntime.Scope, vfsSvc *kb.VFSService, searchSvc *kb.SearchService) error {
+				if vfsSvc != nil {
 					s.RegisterResolver([]string{"vfs", "kb"}, &providers.VFSFileResolver{Store: st.store, VFS: vfsSvc})
-					extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci platformdb.ChunkIndexStore) error {
-						vfsSvc.SetChunkIndex(ci)
-						child.Defer(func(context.Context) error { vfsSvc.SetChunkIndex(nil); return nil })
-						return nil
-					})
-					s.RegisterScheduler(extruntime.ScheduledJobSpec{
-						Name:        "vfs.cleanup_uploads",
-						Interval:    1 * time.Hour,
-						TickTimeout: 2 * time.Minute,
-					}, func(tCtx context.Context) {
-						rep, err := vfsSvc.CleanupExpiredUploads(tCtx, kb.DefaultUploadSessionTTL)
-						if err != nil {
-							slog.Warn("vfs expired uploads cleanup failed", "error", err)
-						} else if rep.RemovedSessions > 0 {
-							slog.Info("reclaimed expired upload sessions", "sessions", rep.RemovedSessions, "bytes", rep.ReclaimedBytes)
-						}
-					})
-					s.RegisterScheduler(extruntime.ScheduledJobSpec{
-						Name:        "vfs.cleanup_trash",
-						Interval:    6 * time.Hour,
-						TickTimeout: 5 * time.Minute,
-					}, func(tCtx context.Context) {
-						rep, err := vfsSvc.CleanupExpiredTrash(tCtx, kb.DefaultTrashRetention)
-						if err != nil {
-							slog.Warn("vfs expired trash cleanup failed", "error", err)
-						} else if rep.PurgedFiles > 0 || rep.PurgedFolders > 0 {
-							slog.Info("purged expired recycle bin entries", "files", rep.PurgedFiles, "folders", rep.PurgedFolders, "bytes", rep.ReclaimedBytes)
-						}
-					})
 				}
-				if st.kbSearch != nil {
-					searchSvc := st.kbSearch
-					s.RegisterSearchProvider(&providers.KBSearchProvider{KBSearch: searchSvc, Embedder: st.kbEmbedder}, extruntime.WithSearchKinds("documents"), extruntime.WithSearchPriority(90))
-					extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci platformdb.ChunkIndexStore) error {
-						searchSvc.SetChunkIndex(ci)
-						child.Defer(func(context.Context) error { searchSvc.SetChunkIndex(nil); return nil })
-						return nil
-					})
+				if searchSvc != nil {
+					kbSearchProv := &providers.KBSearchProvider{KBSearch: searchSvc, Embedder: staticQueryEmb}
+					s.RegisterSearchProvider(kbSearchProv, extruntime.WithSearchKinds("documents"), extruntime.WithSearchPriority(90))
 				}
-				extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(&apikb.Handler{
+				kbHandler := &apikb.Handler{
 					Auth:       st.authSvc,
 					Store:      st.store,
 					Audit:      st.auditSvc,
-					KBVFS:      st.kbVFS,
-					KBRefinery: st.kbRefinery,
-					KBSearch:   st.kbSearch,
-					KBEmbedder: st.kbEmbedder,
+					KBVFS:      vfsSvc,
+					KBSearch:   searchSvc,
+					KBEmbedder: staticQueryEmb,
 					Jobs:       st.jobPool,
-				}))
-				s.MountRoute("/api/v1/ext/routes/"+kb.ModuleSlug, pluginStatusHandler(kb.ModuleSlug))
+				}
+				extruntime.Inject(s, CapRefineryTrigger, func(child *extruntime.Scope, trig platformdb.RefineryTrigger) error {
+					kbHandler.SetRefineryTrigger(trig)
+					child.Defer(func(context.Context) error { kbHandler.SetRefineryTrigger(nil); return nil })
+					return nil
+				})
+				extruntime.Inject(s, CapQueryEmbedder, func(child *extruntime.Scope, emb platformdb.QueryEmbedder) error {
+					kbHandler.SetQueryEmbedder(emb)
+					child.Defer(func(context.Context) error { kbHandler.SetQueryEmbedder(staticQueryEmb); return nil })
+					return nil
+				})
+				extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(kbHandler))
 				return nil
 			},
-		},
+		}),
 
 		// Foundational L3 Module B: tables (Multi-Dimensional Tables)
 		builtinPlugin{
@@ -544,14 +569,19 @@ func registerAndBootBuiltinModules(ctx context.Context, st *builtinBootstrapStat
 		builtinPlugin{
 			manifest: builtinPluginManifest("samples", "Sample Kits", "零配置示例包", []string{"cap.samples"}),
 			apply: func(s *extruntime.Scope) error {
-				extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(&apisamples.Handler{
-					Auth:       st.authSvc,
-					Store:      st.store,
-					Approvals:  st.approvalSvc,
-					Tables:     st.tablesStore,
-					KBVFS:      st.kbVFS,
-					KBRefinery: st.kbRefinery,
-				}))
+				samplesHandler := &apisamples.Handler{
+					Auth:      st.authSvc,
+					Store:     st.store,
+					Approvals: st.approvalSvc,
+					Tables:    st.tablesStore,
+					KBVFS:     st.kbVFS,
+				}
+				extruntime.Inject(s, CapRefineryTrigger, func(child *extruntime.Scope, trig platformdb.RefineryTrigger) error {
+					samplesHandler.KBRefinery = trig
+					child.Defer(func(context.Context) error { samplesHandler.KBRefinery = nil; return nil })
+					return nil
+				})
+				extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(samplesHandler))
 				s.MountRoute("/api/v1/ext/routes/samples", pluginStatusHandler("samples"))
 				return nil
 			},
@@ -709,7 +739,7 @@ func registerAndBootBuiltinModules(ctx context.Context, st *builtinBootstrapStat
 					Store:      st.store,
 					Projects:   svc,
 					KBSearch:   st.kbSearch,
-					KBEmbedder: st.kbEmbedder,
+					KBEmbedder: staticQueryEmb,
 				}))
 				return nil
 			},

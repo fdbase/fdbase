@@ -22,6 +22,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/config"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
+	"github.com/realchendahuang/fdbase/server/internal/modules/refinery"
 	"github.com/realchendahuang/fdbase/server/internal/modules/collab"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/server"
@@ -138,9 +139,8 @@ func TestKBUpgradeHTTPContractsPG17(t *testing.T) {
 	}
 	defer kbVFS.Close()
 
-	kbRefinery, err := kb.NewRefineryService(kb.RefineryConfig{
+	kbRefinery, err := refinery.NewRefineryService(refinery.RefineryConfig{
 		DataDir:  dataDir,
-		Pool:     pool,
 		VFS:      kbVFS,
 		EventBus: bus,
 	})
@@ -234,14 +234,14 @@ func TestKBUpgradeHTTPContractsPG17(t *testing.T) {
 		if refRec.Code != http.StatusOK {
 			t.Fatalf("GET /files/refined?format=%s: expected 200, got %d: %s", format, refRec.Code, refRec.Body.String())
 		}
-		var view kb.RefinedFileView
+		var view refinery.RefinedFileView
 		if err := json.Unmarshal(refRec.Body.Bytes(), &view); err != nil {
 			t.Fatalf("decode refined view: %v", err)
 		}
 		if !strings.Contains(view.Markdown, "Master Service Agreement") {
 			t.Fatalf("expected DOCX heading in refined markdown, got %q", view.Markdown)
 		}
-		if format == "ir" && (view.IR == nil || view.IR.Version != kb.CanonicalIRVersion) {
+		if format == "ir" && (view.IR == nil || view.IR.Version != refinery.CanonicalIRVersion) {
 			t.Fatalf("expected CanonicalIR v1 in format=ir response, got %+v", view.IR)
 		}
 		if format == "chunks" && len(view.Chunks) == 0 {
@@ -254,7 +254,7 @@ func TestKBUpgradeHTTPContractsPG17(t *testing.T) {
 	if stRec.Code != http.StatusOK {
 		t.Fatalf("GET /refinery/status: expected 200, got %d: %s", stRec.Code, stRec.Body.String())
 	}
-	var stOut kb.RefinerySpaceStatus
+	var stOut refinery.RefinerySpaceStatus
 	if err := json.Unmarshal(stRec.Body.Bytes(), &stOut); err != nil || stOut.SpaceSlug != "kb-upgrade" || stOut.SidecarConfigured {
 		t.Fatalf("unexpected refinery status: %s", stRec.Body.String())
 	}
@@ -433,9 +433,8 @@ func TestKBUpgradePG17EndToEnd(t *testing.T) {
 	}
 	defer kbVFS.Close()
 
-	kbRefinery, err := kb.NewRefineryService(kb.RefineryConfig{
+	kbRefinery, err := refinery.NewRefineryService(refinery.RefineryConfig{
 		DataDir:  dataDir,
-		Pool:     pool,
 		VFS:      kbVFS,
 		EventBus: bus,
 	})

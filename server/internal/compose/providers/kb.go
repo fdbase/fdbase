@@ -18,7 +18,7 @@ import (
 // into a Cordis SearchProvider.
 type KBSearchProvider struct {
 	KBSearch *kb.SearchService
-	Embedder *kb.GatewayEmbedder
+	Embedder platformdb.QueryEmbedder
 }
 
 func (p *KBSearchProvider) SearchProviderName() string { return "documents" }

@@ -24,7 +24,7 @@ type CoreDeps struct {
 	Store         storage.Store
 	KBVFS         *kb.VFSService
 	KBSearch      *kb.SearchService
-	KBEmbedder    *kb.GatewayEmbedder
+	KBEmbedder    platformdb.QueryEmbedder
 	ChunkIndex    platformdb.ChunkIndexStore
 	Tables        *tables.Store
 	Approvals     *approvals.Service

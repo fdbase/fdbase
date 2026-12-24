@@ -1,0 +1,692 @@
+package kb
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
+	platformdb "github.com/realchendahuang/fdbase/server/internal/platform/db"
+	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
+	"github.com/realchendahuang/fdbase/server/internal/platform/memory"
+	"github.com/realchendahuang/fdbase/server/internal/storage"
+	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+)
+
+// Typed Cordis capability tokens provided and consumed by ext-vfs (`internal/modules/kb`).
+var (
+	CapVFSService        = extruntime.NewToken[*VFSService]("mod.svc.vfs", "v2")
+	CapSearchService     = extruntime.NewToken[*SearchService]("mod.svc.kb_search", "v2")
+	CapVFSRefineryBridge = extruntime.NewToken[platformdb.VFSRefineryBridge]("mod.svc.vfs_refinery_bridge", "v2")
+	CapCloudFileWriter   = extruntime.NewToken[platformdb.CloudFileWriter]("mod.svc.cloud_file_writer", "v2")
+	CapChunkIndex        = extruntime.NewToken[platformdb.ChunkIndexStore]("mod.svc.chunk_index", "v2")
+	CapQueryEmbedder     = extruntime.NewToken[platformdb.QueryEmbedder]("mod.svc.query_embedder", "v2")
+	CapRefineryTrigger   = extruntime.NewToken[platformdb.RefineryTrigger]("mod.svc.refinery_trigger", "v2")
+)
+
+// PluginConfig configures the self-contained vertical ext-vfs (`kb`) Cordis plugin.
+type PluginConfig struct {
+	// Slug overrides the plugin slug (defaults to ModuleSlug "kb").
+	Slug string
+	// Version sets the reported manifest version (defaults to "1.0.0").
+	Version string
+
+	DataDir    string
+	Pool       *pgxpool.Pool
+	DirectPool *pgxpool.Pool
+	Store      storage.Store
+	BlobStore  drivers.BlobStore
+	EventBus   drivers.EventBus
+	Admission  *memory.Admission
+
+	// SkipMigrate skips running embedded SQL migrations during Apply (e.g. when the host already migrated).
+	SkipMigrate bool
+
+	// Optional pre-constructed service instances; when nil, Apply creates and LIFO-manages them.
+	VFS    *VFSService
+	Search *SearchService
+
+	// Optional static query embedder (also reactively injected from CapQueryEmbedder when ext-refinery mounts).
+	Embedder platformdb.QueryEmbedder
+
+	// Optional dashboard metric collector registrars (e.g. DualLedgerService, ApprovalsService).
+	// Each callback returns an unsubscribe function invoked automatically on Scope LIFO disposal.
+	MetricRegistrars []func(platformdb.DashboardMetricCollector) func()
+
+	// DisableDefaultSearchProvider / DisableDefaultResolver allow host composition roots
+	// to supply custom search/resolver adapters while keeping all other vertical slice bindings.
+	DisableDefaultSearchProvider bool
+	DisableDefaultResolver       bool
+
+	// MountHTTP optionally binds HTTP route registrars (e.g. internal/api/kb.Handler) onto the plugin Scope
+	// without causing internal/modules/kb to import huma/chi or internal/api/*.
+	MountHTTP func(s *extruntime.Scope, vfs *VFSService, search *SearchService) error
+}
+
+// Plugin is the golden self-contained vertical Layer 3 brick for ext-vfs (`internal/modules/kb`),
+// encapsulating migrations, VFS/Search services, neutral SPI tokens (VFSRefineryBridge & CloudFileWriter),
+// reactive RAG/Embedder injection, SpaceInUseGuard & SpaceDeleteHook, SearchProvider, ResourceResolver,
+// Agent/MCP tools, background upload/trash cleanup schedulers, dynamic HTTP probe routes, and UI slots.
+type Plugin struct {
+	cfg      PluginConfig
+	manifest extsdk.ManifestV2
+
+	mu     sync.RWMutex
+	vfs    *VFSService
+	search *SearchService
+}
+
+var _ extruntime.Plugin = (*Plugin)(nil)
+
+// NewPlugin constructs the self-contained vertical ext-vfs Cordis plugin.
+func NewPlugin(cfg PluginConfig) *Plugin {
+	slug := strings.TrimSpace(cfg.Slug)
+	if slug == "" {
+		slug = ModuleSlug
+	}
+	ver := strings.TrimSpace(cfg.Version)
+	if ver == "" {
+		ver = "1.0.0"
+	}
+	return &Plugin{
+		cfg: cfg,
+		manifest: extsdk.ManifestV2{
+			SchemaVersion: extsdk.SchemaVersionV2,
+			ID:            "fdbase." + slug,
+			Slug:          slug,
+			Version:       ver,
+			Name: map[string]string{
+				"en":    "Knowledge Base & VFS",
+				"zh-CN": "知识库与文件空间",
+			},
+			Description: map[string]string{
+				"en":    "Pure file storage, directory tree, chunked uploads, versions, trash, and native FTS search.",
+				"zh-CN": "纯文件空间、目录树、分片断点上传、版本历史、回收站与原生全文检索。",
+			},
+			License: "Apache-2.0",
+			Runtime: extsdk.RuntimeSpec{
+				Tier:      extsdk.TierInProcess,
+				Transport: extsdk.TransportBuiltin,
+			},
+			Provides: []string{"cap.kb", "cap.vfs", "ext-vfs"},
+		},
+	}
+}
+
+// Manifest returns the canonical v2 manifest for ext-vfs.
+func (p *Plugin) Manifest() extsdk.ManifestV2 { return p.manifest }
+
+// VFS returns the active *VFSService bound by this plugin (or nil if not yet activated / disposed).
+func (p *Plugin) VFS() *VFSService {
+	if p == nil {
+		return nil
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.vfs
+}
+
+// Search returns the active *SearchService bound by this plugin (or nil if not yet activated / disposed).
+func (p *Plugin) Search() *SearchService {
+	if p == nil {
+		return nil
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.search
+}
+
+// Apply activates ext-vfs inside the Cordis plugin Scope with strict LIFO disposal of all side effects.
+func (p *Plugin) Apply(s *extruntime.Scope) error {
+	if s == nil {
+		return fmt.Errorf("%w: nil scope", ErrInvalidInput)
+	}
+	ctx := s.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	directPool := p.cfg.DirectPool
+	if directPool == nil {
+		directPool = p.cfg.Pool
+	}
+	if !p.cfg.SkipMigrate && directPool != nil {
+		if err := Migrate(ctx, directPool); err != nil {
+			return fmt.Errorf("kb plugin migrate: %w", err)
+		}
+	}
+
+	vfsSvc := p.cfg.VFS
+	ownedVFS := false
+	if vfsSvc == nil && strings.TrimSpace(p.cfg.DataDir) != "" {
+		created, err := NewVFSService(VFSConfig{
+			DataDir:   p.cfg.DataDir,
+			Pool:      p.cfg.Pool,
+			EventBus:  p.cfg.EventBus,
+			Admission: p.cfg.Admission,
+			BlobStore: p.cfg.BlobStore,
+		})
+		if err != nil {
+			return fmt.Errorf("kb plugin init VFSService: %w", err)
+		}
+		vfsSvc = created
+		ownedVFS = true
+	}
+
+	searchSvc := p.cfg.Search
+	if searchSvc == nil && p.cfg.Pool != nil {
+		searchSvc = NewSearchService(p.cfg.Pool)
+	}
+
+	p.mu.Lock()
+	p.vfs = vfsSvc
+	p.search = searchSvc
+	p.mu.Unlock()
+
+	s.Defer(func(context.Context) error {
+		p.mu.Lock()
+		p.vfs = nil
+		p.search = nil
+		p.mu.Unlock()
+		if ownedVFS && vfsSvc != nil {
+			return vfsSvc.Close()
+		}
+		return nil
+	})
+
+	// 1. Provide typed services and narrow Layer 2 SPI contracts (zero cross-module imports).
+	if p.cfg.Pool != nil {
+		extruntime.Provide(s, CapCloudFileWriter, platformdb.CloudFileWriter(NewPGCloudFileWriter(p.cfg.Pool)))
+	}
+	if vfsSvc != nil {
+		extruntime.Provide(s, CapVFSService, vfsSvc)
+		extruntime.Provide(s, CapVFSRefineryBridge, platformdb.VFSRefineryBridge(vfsSvc))
+	}
+	if searchSvc != nil {
+		extruntime.Provide(s, CapSearchService, searchSvc)
+	}
+
+	// 2. Reactive optional ChunkIndexStore injection (ext-rag-pgvector).
+	if vfsSvc != nil || searchSvc != nil {
+		extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci platformdb.ChunkIndexStore) error {
+			if vfsSvc != nil {
+				vfsSvc.SetChunkIndex(ci)
+			}
+			if searchSvc != nil {
+				searchSvc.SetChunkIndex(ci)
+			}
+			child.Defer(func(context.Context) error {
+				if vfsSvc != nil {
+					vfsSvc.SetChunkIndex(nil)
+				}
+				if searchSvc != nil {
+					searchSvc.SetChunkIndex(nil)
+				}
+				return nil
+			})
+			return nil
+		})
+	}
+
+	// 3. SpaceInUseGuard, SpaceDeleteHook, and DashboardMetricCollector bindings (all LIFO-disposed).
+	if vfsSvc != nil {
+		for _, reg := range p.cfg.MetricRegistrars {
+			if reg == nil {
+				continue
+			}
+			if unsub := reg(vfsSvc); unsub != nil {
+				u := unsub
+				s.Defer(func(context.Context) error { u(); return nil })
+			}
+		}
+
+		s.RegisterSpaceDeleteHook(extsdk.SpaceDeleteHookFunc{
+			Name: "ext-vfs",
+			Fn: func(dCtx context.Context, spaceID, _ string) error {
+				return vfsSvc.OnSpaceDelete(dCtx, spaceID)
+			},
+		})
+
+		if pgStore, ok := p.cfg.Store.(*storage.PostgresStore); ok && pgStore != nil {
+			unsubGuard := pgStore.RegisterSpaceInUseGuard("kb", vfsSvc.HasSpaceFiles)
+			s.Defer(func(context.Context) error { unsubGuard(); return nil })
+
+			unsubDel := pgStore.RegisterSpaceDeleteHook("kb", func(dCtx context.Context, spaceID, _ string) error {
+				return vfsSvc.OnSpaceDelete(dCtx, spaceID)
+			})
+			s.Defer(func(context.Context) error { unsubDel(); return nil })
+		}
+
+		// 4. Background cleanup schedulers for expired chunked uploads & recycle bin entries.
+		s.RegisterScheduler(extruntime.ScheduledJobSpec{
+			Name:        "vfs.cleanup_uploads",
+			Interval:    1 * time.Hour,
+			TickTimeout: 2 * time.Minute,
+		}, func(tCtx context.Context) {
+			rep, err := vfsSvc.CleanupExpiredUploads(tCtx, DefaultUploadSessionTTL)
+			if err != nil {
+				slog.Warn("vfs expired uploads cleanup failed", "error", err)
+			} else if rep.RemovedSessions > 0 {
+				slog.Info("reclaimed expired upload sessions", "sessions", rep.RemovedSessions, "bytes", rep.ReclaimedBytes)
+			}
+		})
+		s.RegisterScheduler(extruntime.ScheduledJobSpec{
+			Name:        "vfs.cleanup_trash",
+			Interval:    6 * time.Hour,
+			TickTimeout: 5 * time.Minute,
+		}, func(tCtx context.Context) {
+			rep, err := vfsSvc.CleanupExpiredTrash(tCtx, DefaultTrashRetention)
+			if err != nil {
+				slog.Warn("vfs expired trash cleanup failed", "error", err)
+			} else if rep.PurgedFiles > 0 || rep.PurgedFolders > 0 {
+				slog.Info("purged expired recycle bin entries", "files", rep.PurgedFiles, "folders", rep.PurgedFolders, "bytes", rep.ReclaimedBytes)
+			}
+		})
+	}
+
+	// 5. Built-in self-contained ResourceResolver (`fdb://<space>/(vfs|kb)/file/<id-or-path>`).
+	if !p.cfg.DisableDefaultResolver && vfsSvc != nil {
+		s.RegisterResolver([]string{"vfs", "kb"}, &vfsFileResolver{
+			store: p.cfg.Store,
+			vfs:   vfsSvc,
+		})
+	}
+
+	// 6. Built-in self-contained SearchProvider (native PG17 space_files + optional RAG/QueryEmbedder).
+	var embedMu sync.RWMutex
+	activeEmbedder := p.cfg.Embedder
+	getEmbedder := func() platformdb.QueryEmbedder {
+		embedMu.RLock()
+		defer embedMu.RUnlock()
+		return activeEmbedder
+	}
+	extruntime.Inject(s, CapQueryEmbedder, func(child *extruntime.Scope, emb platformdb.QueryEmbedder) error {
+		embedMu.Lock()
+		activeEmbedder = emb
+		embedMu.Unlock()
+		child.Defer(func(context.Context) error {
+			embedMu.Lock()
+			activeEmbedder = p.cfg.Embedder
+			embedMu.Unlock()
+			return nil
+		})
+		return nil
+	})
+
+	if !p.cfg.DisableDefaultSearchProvider && searchSvc != nil {
+		s.RegisterSearchProvider(&vfsSearchProvider{
+			store:       p.cfg.Store,
+			search:      searchSvc,
+			getEmbedder: getEmbedder,
+		}, extruntime.WithSearchKinds("documents"), extruntime.WithSearchPriority(90))
+	}
+
+	// 7. Unified Agent + MCP Tools on Cordis ToolRegistry.
+	p.registerTools(s, vfsSvc, searchSvc, getEmbedder)
+
+	// 8. Canonical UI Manifest Slot(s) for ext-vfs.
+	s.RegisterUISlot(extsdk.UISlotContribution{
+		ID:         "vfs-spaces-nav",
+		PluginSlug: p.manifest.Slug,
+		Slot:       extsdk.UISlotNavWorkspace,
+		Title:      map[string]string{"en": "Spaces", "zh-CN": "知识空间"},
+		Icon:       "folder",
+		Path:       "/spaces",
+		Order:      20,
+		Props: map[string]any{
+			"nav_key":     "spaces",
+			"capability":  "fts",
+			"render_tier": "l1_native",
+		},
+	})
+
+	// 9. Dynamic plugin status route under /api/v1/ext/routes/<slug> (auto-unmounts to 404 on LIFO disposal).
+	slug := p.manifest.Slug
+	s.MountRoute("/api/v1/ext/routes/"+slug, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"plugin": slug,
+			"status": "active",
+		})
+	}))
+
+	// 10. Optional HTTP Huma route registrar hook supplied by composition root (keeps modules/kb huma-free).
+	if p.cfg.MountHTTP != nil {
+		if err := p.cfg.MountHTTP(s, vfsSvc, searchSvc); err != nil {
+			return fmt.Errorf("kb plugin mount HTTP: %w", err)
+		}
+	}
+	return nil
+}
+
+func (p *Plugin) registerTools(
+	s *extruntime.Scope,
+	vfsSvc *VFSService,
+	searchSvc *SearchService,
+	getEmbedder func() platformdb.QueryEmbedder,
+) {
+	if vfsSvc != nil {
+		s.RegisterTool(extsdk.ToolSpec{
+			Name:           "vfs.list_files",
+			Title:          "List Space Files",
+			Description:    "List files and folders inside a space directory.",
+			PluginSlug:     p.manifest.Slug,
+			RiskLevel:      extsdk.RiskL0,
+			ReadOnly:       true,
+			RequiredScopes: []string{"space:read"},
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"space_slug": map[string]any{"type": "string"},
+					"path":       map[string]any{"type": "string"},
+				},
+			},
+		}, func(ctx context.Context, req extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
+			var args struct {
+				SpaceSlug string `json:"space_slug"`
+				Path      string `json:"path"`
+			}
+			_ = json.Unmarshal(req.Arguments, &args)
+			spaceSlug := strings.TrimSpace(args.SpaceSlug)
+			if spaceSlug == "" {
+				spaceSlug = strings.TrimSpace(req.SpaceSlug)
+			}
+			if spaceSlug == "" {
+				return &extsdk.ToolResult{IsError: true, Content: "space_slug is required"}, nil
+			}
+			entries, err := vfsSvc.ListFiles(ctx, spaceSlug, strings.TrimSpace(args.Path))
+			if err != nil {
+				return &extsdk.ToolResult{IsError: true, Content: err.Error()}, nil
+			}
+			raw, _ := json.Marshal(map[string]any{"space_slug": spaceSlug, "entries": entries})
+			return &extsdk.ToolResult{Content: fmt.Sprintf("Listed %d entries in %s", len(entries), spaceSlug), Data: raw}, nil
+		})
+
+		s.RegisterTool(extsdk.ToolSpec{
+			Name:           "vfs.read_file",
+			Title:          "Read Space File",
+			Description:    "Read a text file from a space VFS by relative path.",
+			PluginSlug:     p.manifest.Slug,
+			RiskLevel:      extsdk.RiskL0,
+			ReadOnly:       true,
+			RequiredScopes: []string{"space:read"},
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"space_slug": map[string]any{"type": "string"},
+					"path":       map[string]any{"type": "string"},
+				},
+				"required": []string{"path"},
+			},
+		}, func(ctx context.Context, req extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
+			var args struct {
+				SpaceSlug string `json:"space_slug"`
+				Path      string `json:"path"`
+			}
+			_ = json.Unmarshal(req.Arguments, &args)
+			spaceSlug := strings.TrimSpace(args.SpaceSlug)
+			if spaceSlug == "" {
+				spaceSlug = strings.TrimSpace(req.SpaceSlug)
+			}
+			relPath := strings.TrimSpace(args.Path)
+			if spaceSlug == "" || relPath == "" {
+				return &extsdk.ToolResult{IsError: true, Content: "space_slug and path are required"}, nil
+			}
+			fc, err := vfsSvc.ReadTextFile(ctx, spaceSlug, relPath)
+			if err != nil {
+				return &extsdk.ToolResult{IsError: true, Content: err.Error()}, nil
+			}
+			raw, _ := json.Marshal(fc)
+			return &extsdk.ToolResult{Content: fc.Content, Data: raw}, nil
+		})
+	}
+
+	if searchSvc != nil {
+		s.RegisterTool(extsdk.ToolSpec{
+			Name:           "vfs.search",
+			Title:          "Search Space Files",
+			Description:    "Search files inside accessible spaces using native PG17 FTS or hybrid RAG when enabled.",
+			PluginSlug:     p.manifest.Slug,
+			RiskLevel:      extsdk.RiskL0,
+			ReadOnly:       true,
+			RequiredScopes: []string{"space:read"},
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"query":    map[string]any{"type": "string"},
+					"space_id": map[string]any{"type": "string"},
+					"top_k":    map[string]any{"type": "integer"},
+				},
+				"required": []string{"query"},
+			},
+		}, func(ctx context.Context, req extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
+			var args struct {
+				Query   string `json:"query"`
+				SpaceID string `json:"space_id"`
+				TopK    int    `json:"top_k"`
+			}
+			_ = json.Unmarshal(req.Arguments, &args)
+			query := strings.TrimSpace(args.Query)
+			if query == "" {
+				return &extsdk.ToolResult{IsError: true, Content: "query is required"}, nil
+			}
+			var spaceIDs []string
+			if sid := strings.TrimSpace(args.SpaceID); sid != "" {
+				spaceIDs = []string{sid}
+			} else if strings.TrimSpace(req.SpaceSlug) != "" && p.cfg.Store != nil {
+				if sp, err := p.cfg.Store.GetSpaceBySlug(ctx, req.Principal.OrgID, strings.TrimSpace(req.SpaceSlug)); err == nil {
+					spaceIDs = []string{sp.ID}
+				}
+			}
+			if len(spaceIDs) == 0 {
+				return &extsdk.ToolResult{IsError: true, Content: "space_id or resolvable space_slug is required"}, nil
+			}
+			in := SearchInput{
+				AllowedSpaceIDs: spaceIDs,
+				Query:           query,
+				TopK:            args.TopK,
+			}
+			if emb := getEmbedder(); emb != nil && searchSvc.HasPGVector(ctx) {
+				if vec, model, dim, ok := emb.EmbedQuery(ctx, req.Principal.OrgID, spaceIDs[0], query); ok {
+					in.QueryEmbedding = vec
+					in.EmbeddingModel = model
+					in.EmbeddingDim = dim
+				}
+			}
+			hits, err := searchSvc.Search(ctx, in)
+			if err != nil {
+				return &extsdk.ToolResult{IsError: true, Content: err.Error()}, nil
+			}
+			raw, _ := json.Marshal(map[string]any{"query": query, "hits": hits})
+			return &extsdk.ToolResult{Content: fmt.Sprintf("Found %d matches for %q", len(hits), query), Data: raw}, nil
+		})
+	}
+}
+
+type vfsFileResolver struct {
+	store storage.Store
+	vfs   *VFSService
+}
+
+func (r *vfsFileResolver) CanResolve(uri extsdk.ResourceURI) bool {
+	return (uri.Provider == "vfs" || uri.Provider == "kb") && uri.Kind == "file"
+}
+
+func (r *vfsFileResolver) ResolveResource(ctx context.Context, principal extsdk.Principal, uri extsdk.ResourceURI) (*extsdk.ResolvedResource, error) {
+	if r == nil || r.vfs == nil {
+		return nil, nil
+	}
+	var sp storage.Space
+	if r.store != nil {
+		foundSp, err := r.store.GetSpaceBySlug(ctx, principal.OrgID, uri.Space)
+		if err != nil {
+			return nil, nil
+		}
+		sp = foundSp
+	} else {
+		rec, err := r.vfs.lookupSpace(ctx, uri.Space)
+		if err != nil {
+			return nil, nil
+		}
+		sp = storage.Space{ID: rec.ID, OrgID: rec.OrgID, Slug: rec.Slug}
+	}
+
+	var fileID, relPath, mimeType, sha, refStatus, snippet string
+	var sizeBytes int64
+	found := false
+
+	if meta, ok := r.vfs.LookupSpaceFile(ctx, sp.ID, uri.ResourceID); ok && meta != nil {
+		found = true
+		fileID = meta.ID
+		relPath = meta.RelPath
+		mimeType = meta.MimeType
+		sizeBytes = meta.SizeBytes
+		sha = meta.SHA256
+		refStatus = meta.RefineryStatus
+	}
+	if !found {
+		target := uri.ResourceID
+		if unesc, uErr := url.PathUnescape(target); uErr == nil && unesc != "" {
+			target = unesc
+		}
+		if fc, err := r.vfs.ReadTextFile(ctx, sp.Slug, target); err == nil {
+			found = true
+			relPath = fc.RelPath
+			mimeType = fc.MimeType
+			sizeBytes = fc.SizeBytes
+			snippet = truncatePluginSnippet(fc.Content, 240)
+		}
+	}
+	if !found {
+		return nil, nil
+	}
+	if snippet == "" && strings.HasPrefix(mimeType, "text/") && sizeBytes <= 256*1024 {
+		if raw, _, err := r.vfs.ReadFile(ctx, sp.Slug, relPath); err == nil {
+			snippet = truncatePluginSnippet(string(raw), 240)
+		}
+	}
+
+	route := fmt.Sprintf("/spaces/%s?file=%s", sp.Slug, relPath)
+	if uri.Anchor != "" {
+		route += "#" + uri.Anchor
+	}
+	return &extsdk.ResolvedResource{
+		URI:       uri.Format(),
+		Title:     filepath.Base(relPath),
+		Kind:      uri.Kind,
+		Provider:  uri.Provider,
+		SpaceSlug: sp.Slug,
+		MimeType:  mimeType,
+		Summary:   snippet,
+		Metadata: map[string]any{
+			"file_id":         fileID,
+			"rel_path":        relPath,
+			"mime_type":       mimeType,
+			"size_bytes":      sizeBytes,
+			"sha256":          sha,
+			"refinery_status": refStatus,
+			"anchor":          uri.Anchor,
+			"route":           route,
+		},
+	}, nil
+}
+
+type vfsSearchProvider struct {
+	store       storage.Store
+	search      *SearchService
+	getEmbedder func() platformdb.QueryEmbedder
+}
+
+func (p *vfsSearchProvider) SearchProviderName() string { return "documents" }
+
+func (p *vfsSearchProvider) Search(ctx context.Context, principal extsdk.Principal, q extsdk.SearchQuery) (*extsdk.SearchResponse, error) {
+	if p == nil || p.search == nil || strings.TrimSpace(q.Query) == "" {
+		return &extsdk.SearchResponse{}, nil
+	}
+	var allowedIDs []string
+	spaceSlugByID := make(map[string]string)
+	if p.store != nil {
+		if len(q.SpaceSlugs) > 0 {
+			for _, slug := range q.SpaceSlugs {
+				if sp, err := p.store.GetSpaceBySlug(ctx, principal.OrgID, slug); err == nil {
+					allowedIDs = append(allowedIDs, sp.ID)
+					spaceSlugByID[sp.ID] = sp.Slug
+				}
+			}
+		} else if spaces, err := p.store.ListSpaces(ctx); err == nil {
+			for _, sp := range spaces {
+				if principal.OrgID == "" || sp.OrgID == principal.OrgID {
+					allowedIDs = append(allowedIDs, sp.ID)
+					spaceSlugByID[sp.ID] = sp.Slug
+				}
+			}
+		}
+	}
+	if len(allowedIDs) == 0 {
+		return &extsdk.SearchResponse{}, nil
+	}
+
+	limit := q.Limit
+	if limit <= 0 {
+		limit = 12
+	}
+	searchIn := SearchInput{
+		AllowedSpaceIDs: allowedIDs,
+		Query:           q.Query,
+		TopK:            limit,
+	}
+	if p.getEmbedder != nil && p.search.HasPGVector(ctx) {
+		if emb := p.getEmbedder(); emb != nil {
+			scopeSpace := ""
+			if len(allowedIDs) == 1 {
+				scopeSpace = allowedIDs[0]
+			}
+			embCtx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
+			vec, model, dim, ok := emb.EmbedQuery(embCtx, principal.OrgID, scopeSpace, q.Query)
+			cancel()
+			if ok {
+				searchIn.QueryEmbedding = vec
+				searchIn.EmbeddingModel = model
+				searchIn.EmbeddingDim = dim
+			}
+		}
+	}
+
+	rawHits, err := p.search.Search(ctx, searchIn)
+	if err != nil || len(rawHits) == 0 {
+		return &extsdk.SearchResponse{}, err
+	}
+	hits := make([]extsdk.SearchHit, 0, len(rawHits))
+	for _, h := range rawHits {
+		hits = append(hits, extsdk.SearchHit{
+			URI:       h.SourceURI,
+			Title:     h.HeadingPath,
+			Snippet:   h.Snippet,
+			Kind:      "document",
+			Provider:  "documents",
+			SpaceSlug: spaceSlugByID[h.SpaceID],
+			Score:     h.Score,
+			Metadata:  h.AnchorMeta,
+		})
+	}
+	return &extsdk.SearchResponse{Hits: hits}, nil
+}
+
+func truncatePluginSnippet(s string, maxRunes int) string {
+	clean := strings.TrimSpace(strings.Join(strings.Fields(s), " "))
+	runes := []rune(clean)
+	if len(runes) <= maxRunes {
+		return clean
+	}
+	return string(runes[:maxRunes]) + "…"
+}

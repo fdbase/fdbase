@@ -67,12 +67,6 @@ const (
 
 	// EventVFSFileMoved is published when a file or folder is moved/renamed.
 	EventVFSEntryMoved = "vfs.entry.moved"
-
-	// Zip-bomb guardrails for OOXML (.docx/.pptx/.xlsx) parsing.
-	MaxZipTotalUncompressedBytes int64   = 256 << 20 // 256 MiB
-	MaxZipEntryUncompressedBytes int64   = 16 << 20  // 16 MiB
-	MaxZipCompressionRatio       float64 = 100.0
-	MaxZipEntries                int     = 2048
 )
 
 var (
@@ -92,7 +86,6 @@ var (
 	ErrUnsupportedFormat  = errors.New("kb: unsupported file format")
 	ErrInvalidInput       = errors.New("kb: invalid input")
 	ErrDatabaseRequired   = errors.New("kb: postgresql pool is required")
-	ErrZipBomb            = errors.New("kb: archive rejected by zip-bomb safety guard")
 )
 
 // DiskWatermark reports host filesystem utilization for disk self-protection (85% warn / 95% block).
@@ -284,33 +277,6 @@ type SheetPreview struct {
 	Limit     int        `json:"limit"`
 	TotalRows int        `json:"total_rows"`
 	HasMore   bool       `json:"has_more"`
-}
-
-// AnchorMeta stores structured provenance metadata for indexed VFS chunks.
-type AnchorMeta struct {
-	FileID  string    `json:"file_id,omitempty"`
-	RelPath string    `json:"rel_path,omitempty"`
-	Page    int       `json:"page,omitempty"`
-	Sheet   string    `json:"sheet,omitempty"`
-	Slide   int       `json:"slide,omitempty"`
-	BBox    []float64 `json:"bbox,omitempty"`
-	Time    string    `json:"t,omitempty"`
-}
-
-// RefineResult summarizes a file refinement and chunk-indexing run.
-type RefineResult struct {
-	FileID        string `json:"file_id"`
-	SpaceID       string `json:"space_id"`
-	SpaceSlug     string `json:"space_slug"`
-	RelPath       string `json:"rel_path"`
-	SourceURI     string `json:"source_uri"`
-	SHA256        string `json:"sha256"`
-	CacheHit      bool   `json:"cache_hit"`
-	ParserName    string `json:"parser_name"`
-	RefineryTier  string `json:"refinery_tier"`
-	ChunksIndexed int    `json:"chunks_indexed"`
-	MirrorPath    string `json:"mirror_path"`
-	MarkdownBytes int    `json:"markdown_bytes"`
 }
 
 // SearchInput configures permission-first dual-track FTS or RRF hybrid search.

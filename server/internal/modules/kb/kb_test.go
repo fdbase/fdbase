@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -23,6 +22,7 @@ import (
 	"github.com/xuri/excelize/v2"
 
 	"github.com/realchendahuang/fdbase/server/internal/modules/ragpgvector"
+	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/platform/memory"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
@@ -433,22 +433,30 @@ func TestVFSSoftDeleteSamePathReuploadAndRestore(t *testing.T) {
 	chunkIdx := ragpgvector.NewStore(pool, nil)
 	vfs.SetChunkIndex(chunkIdx)
 
-	refinery, err := NewRefineryService(RefineryConfig{DataDir: dataDir, Pool: pool, VFS: vfs})
-	if err != nil {
-		t.Fatalf("NewRefineryService: %v", err)
-	}
-	defer refinery.Close()
-	refinery.SetChunkIndex(chunkIdx)
-
 	searchSvc := NewSearchServiceWithIndex(pool, chunkIdx)
 
-	// 1. Write v1 and refine into document_chunks.
+	// 1. Write v1 and index a chunk directly into ChunkIndexStore (zero ext-refinery coupling).
 	f1, err := vfs.WriteFile(ctx, slug, "quotes/alpha.md", []byte("# Quote V1\nUniqueSoftDeleteTokenAlpha"), "text/markdown", userID)
 	if err != nil {
 		t.Fatalf("WriteFile v1: %v", err)
 	}
-	if _, err := refinery.RefineFile(ctx, slug, "quotes/alpha.md"); err != nil {
-		t.Fatalf("RefineFile v1: %v", err)
+	partsV1 := db.SplitSearchQuery("Quote V1 quotes/alpha.md UniqueSoftDeleteTokenAlpha")
+	if _, err := chunkIdx.ReplaceSourceChunks(ctx, spaceID, SourceProviderVFS, BuildFileSourceURI(slug, f1.ID), []db.ChunkRecord{{
+		SpaceID:          spaceID,
+		SourceProvider:   SourceProviderVFS,
+		SourceKind:       SourceKindFile,
+		SourceURI:        BuildFileSourceURI(slug, f1.ID),
+		SourceRev:        f1.SHA256,
+		ChunkIndex:       0,
+		ParentChunkIndex: -1,
+		BlockType:        "paragraph",
+		HeadingPath:      "Quote V1",
+		Content:          "# Quote V1\nUniqueSoftDeleteTokenAlpha",
+		AnchorMeta:       map[string]any{"file_id": f1.ID, "rel_path": "quotes/alpha.md"},
+		SimpleTerms:      partsV1.SimpleTerms,
+		EnglishTerms:     partsV1.EnglishTerms,
+	}}); err != nil {
+		t.Fatalf("ReplaceSourceChunks v1: %v", err)
 	}
 	hitsBefore, err := searchSvc.Search(ctx, SearchInput{
 		AllowedSpaceIDs: []string{spaceID},
@@ -610,156 +618,6 @@ func TestVFSExcelizeStreamingPreview(t *testing.T) {
 	}
 }
 
-type countingPDFParser struct {
-	calls atomic.Int32
-}
-
-func (p *countingPDFParser) Name() string { return "mock-vlm-pdf" }
-func (p *countingPDFParser) Supports(ext, mimeType string) bool {
-	return ext == ".pdf" || mimeType == "application/pdf"
-}
-func (p *countingPDFParser) Parse(_ context.Context, req ParseRequest) (ParseResult, error) {
-	p.calls.Add(1)
-	md := "# Commercial Inquiry\n<!-- anchor: page=2 bbox=[12.5,24.0,320.0,480.5] -->\n\nCustomer requests FOB Ningbo quote for 5,000 units of SolarGardenLamp.\n"
-	return ParseResult{Markdown: md}, nil
-}
-
-func TestRefinerySHA256CacheDedupAndXLSXAnchors(t *testing.T) {
-	pool, orgID, userID := openTestPG(t)
-	ctx := context.Background()
-	spaceID, slug := createTempSpace(t, pool, orgID, userID, "kb-refinery", nil)
-
-	dataDir := t.TempDir()
-	vfs, err := NewVFSService(VFSConfig{
-		DataDir: dataDir,
-		Pool:    pool,
-		DiskStatFn: func(p string) (DiskWatermark, error) {
-			return DiskWatermark{Path: p, TotalBytes: 100 << 30, AvailBytes: 80 << 30, UsedBytes: 20 << 30, UsedPercent: 20.0}, nil
-		},
-	})
-	if err != nil {
-		t.Fatalf("NewVFSService: %v", err)
-	}
-	defer vfs.Close()
-
-	mockParser := &countingPDFParser{}
-	refinery, err := NewRefineryService(RefineryConfig{
-		DataDir:         dataDir,
-		Pool:            pool,
-		VFS:             vfs,
-		ExternalParsers: []ExternalParser{mockParser},
-	})
-	if err != nil {
-		t.Fatalf("NewRefineryService: %v", err)
-	}
-	defer refinery.Close()
-	refinery.SetChunkIndex(ragpgvector.NewStore(pool, nil))
-
-	// 1. First PDF refinement -> cache miss, invokes ExternalParser once.
-	fakePDF := []byte("%PDF-1.7 fake binary content for dedup test 0x00\x00")
-	f1, err := vfs.WriteFile(ctx, slug, "inbox/inquiry-a.pdf", fakePDF, "application/pdf", userID)
-	if err != nil {
-		t.Fatalf("WriteFile pdf1: %v", err)
-	}
-	r1, err := refinery.RefineFile(ctx, slug, "inbox/inquiry-a.pdf")
-	if err != nil {
-		t.Fatalf("RefineFile pdf1: %v", err)
-	}
-	if r1.CacheHit || r1.ParserName != "external:mock-vlm-pdf" || mockParser.calls.Load() != 1 {
-		t.Fatalf("expected first refine cache miss & 1 parser call, got %+v calls=%d", r1, mockParser.calls.Load())
-	}
-	if r1.SourceURI != BuildFileSourceURI(slug, f1.ID) || r1.ChunksIndexed == 0 {
-		t.Fatalf("unexpected RefineResult r1: %+v", r1)
-	}
-
-	// Verify .cache/<sha256>.md exists on disk.
-	cacheFile := filepath.Join(dataDir, "refinery", ".cache", f1.SHA256+".md")
-	if _, err := os.Stat(cacheFile); err != nil {
-		t.Fatalf("expected sha256 cache file %s to exist: %v", cacheFile, err)
-	}
-
-	// Verify anchor_meta in PG17 contains file_id, rel_path, page=2, bbox.
-	var anchorRaw []byte
-	var provider, kind, rev string
-	err = pool.QueryRow(ctx, `
-		SELECT source_provider, source_kind, source_rev, anchor_meta
-		FROM document_chunks
-		WHERE space_id = $1::uuid AND source_uri = $2
-		LIMIT 1
-	`, spaceID, r1.SourceURI).Scan(&provider, &kind, &rev, &anchorRaw)
-	if err != nil {
-		t.Fatalf("query indexed pdf chunk: %v", err)
-	}
-	if provider != "vfs" || kind != "file" || rev != f1.SHA256 {
-		t.Fatalf("unexpected polymorphic cols: provider=%s kind=%s rev=%s", provider, kind, rev)
-	}
-	var anchor map[string]any
-	if err := json.Unmarshal(anchorRaw, &anchor); err != nil {
-		t.Fatalf("unmarshal anchor_meta: %v", err)
-	}
-	if anchor["file_id"] != f1.ID || anchor["rel_path"] != "inbox/inquiry-a.pdf" || anchor["page"] != float64(2) {
-		t.Fatalf("unexpected anchor_meta: %+v", anchor)
-	}
-
-	// 2. Upload IDENTICAL bytes under a different path -> MUST hit sha256 cache with 0 parser calls!
-	f2, err := vfs.WriteFile(ctx, slug, "archive/inquiry-a-renamed.pdf", fakePDF, "application/pdf", userID)
-	if err != nil {
-		t.Fatalf("WriteFile pdf2: %v", err)
-	}
-	r2, err := refinery.RefineFile(ctx, slug, "archive/inquiry-a-renamed.pdf")
-	if err != nil {
-		t.Fatalf("RefineFile pdf2: %v", err)
-	}
-	if !r2.CacheHit || r2.ParserName != "cache" {
-		t.Fatalf("expected sha256 cache hit on identical content, got %+v", r2)
-	}
-	if mockParser.calls.Load() != 1 {
-		t.Fatalf("expected ExternalParser NOT called on sha256 cache hit, calls=%d", mockParser.calls.Load())
-	}
-	if r2.SourceURI != BuildFileSourceURI(slug, f2.ID) || r2.ChunksIndexed == 0 {
-		t.Fatalf("expected renamed copy to still index under its own source_uri, got %+v", r2)
-	}
-
-	// 3. Refine .xlsx workbook -> verify sheet anchor_meta populated.
-	xlsxBytes := buildTestWorkbookBytes(t, 5)
-	if _, err := vfs.WriteFile(ctx, slug, "quotes/factory.xlsx", xlsxBytes, "", userID); err != nil {
-		t.Fatalf("WriteFile xlsx: %v", err)
-	}
-	rx, err := refinery.RefineFile(ctx, slug, "quotes/factory.xlsx")
-	if err != nil {
-		t.Fatalf("RefineFile xlsx: %v", err)
-	}
-	if rx.ParserName != "builtin:xlsx" || rx.ChunksIndexed < 2 {
-		t.Fatalf("unexpected xlsx RefineResult: %+v", rx)
-	}
-	var sheetAnchor string
-	err = pool.QueryRow(ctx, `
-		SELECT anchor_meta->>'sheet'
-		FROM document_chunks
-		WHERE space_id = $1::uuid AND source_uri = $2 AND anchor_meta->>'sheet' = 'Quotes'
-		LIMIT 1
-	`, spaceID, rx.SourceURI).Scan(&sheetAnchor)
-	if err != nil || sheetAnchor != "Quotes" {
-		t.Fatalf("expected xlsx chunk with anchor_meta.sheet='Quotes', got %q err=%v", sheetAnchor, err)
-	}
-}
-
-type staticEmbedder struct {
-	model string
-	dim   int
-	fn    func(text string) []float32
-}
-
-func (e *staticEmbedder) Model() string { return e.model }
-func (e *staticEmbedder) Dim() int      { return e.dim }
-func (e *staticEmbedder) Embed(_ context.Context, texts []string) ([][]float32, error) {
-	out := make([][]float32, len(texts))
-	for i, txt := range texts {
-		out[i] = e.fn(txt)
-	}
-	return out, nil
-}
-
 func TestSearchPermissionFirstBilingualFTSAndHybridRRF(t *testing.T) {
 	pool, orgID, userID := openTestPG(t)
 	ctx := context.Background()
@@ -780,80 +638,72 @@ func TestSearchPermissionFirstBilingualFTSAndHybridRRF(t *testing.T) {
 	}
 	defer vfs.Close()
 
-	emb := &staticEmbedder{
-		model: "test-bge-m3",
-		dim:   4,
-		fn: func(text string) []float32 {
-			switch {
-			case strings.Contains(text, "SolarLamp") || strings.Contains(text, "太阳能庭院灯"):
-				return []float32{0.95, 0.05, 0.0, 0.0}
-			case strings.Contains(text, "HRConfidentialSalary"):
-				return []float32{0.99, 0.01, 0.0, 0.0} // Deliberately very close vector in forbidden spaceB!
-			default:
-				return []float32{0.0, 0.0, 0.9, 0.1}
-			}
-		},
-	}
-
-	refinery, err := NewRefineryService(RefineryConfig{
-		DataDir:  dataDir,
-		Pool:     pool,
-		VFS:      vfs,
-		Embedder: emb,
-	})
-	if err != nil {
-		t.Fatalf("NewRefineryService: %v", err)
-	}
-	defer refinery.Close()
 	chunkIdx := ragpgvector.NewStore(pool, nil)
-	refinery.SetChunkIndex(chunkIdx)
+	indexDoc := func(spID, spSlug, relPath, heading, content string, vec []float32, embModel string) string {
+		t.Helper()
+		f, wErr := vfs.WriteFile(ctx, spSlug, relPath, []byte(content), "text/markdown", userID)
+		if wErr != nil {
+			t.Fatalf("WriteFile %s: %v", relPath, wErr)
+		}
+		uri := BuildFileSourceURI(spSlug, f.ID)
+		parts := db.SplitSearchQuery(heading + " " + relPath + " " + content)
+		if _, iErr := chunkIdx.ReplaceSourceChunks(ctx, spID, SourceProviderVFS, uri, []db.ChunkRecord{{
+			SpaceID:          spID,
+			SourceProvider:   SourceProviderVFS,
+			SourceKind:       SourceKindFile,
+			SourceURI:        uri,
+			SourceRev:        f.SHA256,
+			ChunkIndex:       0,
+			ParentChunkIndex: -1,
+			BlockType:        "paragraph",
+			HeadingPath:      heading,
+			Content:          content,
+			AnchorMeta:       map[string]any{"file_id": f.ID, "rel_path": relPath},
+			Embedding:        vec,
+			EmbeddingModel:   embModel,
+			EmbeddingDim:     len(vec),
+			SimpleTerms:      parts.SimpleTerms,
+			EnglishTerms:     parts.EnglishTerms,
+		}}); iErr != nil {
+			t.Fatalf("ReplaceSourceChunks %s: %v", relPath, iErr)
+		}
+		return uri
+	}
 
 	// Seed Space A (Trade) with bilingual CJK + English + code identifier doc.
 	docA := "# 外贸全链路报价单\n\n产品：太阳能庭院灯 SolarLamp，FOB Ningbo 报价，毛利率计算函数 getUserMargin，单据编号 invoice_total_usd。\n"
-	if _, err := vfs.WriteFile(ctx, slugA, "quotes/trade-quote.md", []byte(docA), "text/markdown", userID); err != nil {
-		t.Fatalf("WriteFile docA: %v", err)
-	}
-	resA, err := refinery.RefineFile(ctx, slugA, "quotes/trade-quote.md")
-	if err != nil {
-		t.Fatalf("RefineFile docA: %v", err)
-	}
+	resASourceURI := indexDoc(spaceA, slugA, "quotes/trade-quote.md", "外贸全链路报价单", docA, []float32{0.95, 0.05, 0.0, 0.0}, "test-bge-m3")
 
 	// Seed Space A with an unrelated doc to test ranking.
 	docAOther := "# Warehouse Logistics\n\nStandard pallet shipping schedule for European ports.\n"
-	if _, err := vfs.WriteFile(ctx, slugA, "ops/logistics.md", []byte(docAOther), "text/markdown", userID); err != nil {
-		t.Fatalf("WriteFile docAOther: %v", err)
-	}
-	if _, err := refinery.RefineFile(ctx, slugA, "ops/logistics.md"); err != nil {
-		t.Fatalf("RefineFile docAOther: %v", err)
-	}
+	_ = indexDoc(spaceA, slugA, "ops/logistics.md", "Warehouse Logistics", docAOther, []float32{0.0, 0.0, 0.9, 0.1}, "test-bge-m3")
 
 	// Seed Space B (Confidential HR) with overlapping keywords & closer vector to verify 0% cross-space leakage!
 	docB := "# 机密外贸报价底价与薪酬\n\nHRConfidentialSalary 太阳能庭院灯 SolarLamp 工厂绝密底价 invoice_total_usd。\n"
-	if _, err := vfs.WriteFile(ctx, slugB, "secret/payroll-and-cost.md", []byte(docB), "text/markdown", userID); err != nil {
-		t.Fatalf("WriteFile docB: %v", err)
-	}
-	if _, err := refinery.RefineFile(ctx, slugB, "secret/payroll-and-cost.md"); err != nil {
-		t.Fatalf("RefineFile docB: %v", err)
-	}
+	_ = indexDoc(spaceB, slugB, "secret/payroll-and-cost.md", "机密外贸报价底价与薪酬", docB, []float32{0.99, 0.01, 0.0, 0.0}, "test-bge-m3")
 
 	// Also seed a non-VFS polymorphic chunk in Space A with a DIFFERENT embedding_model to test provider & model isolation.
-	if err := refinery.IndexPolymorphicChunks(ctx, PolymorphicIndexInput{
-		SpaceID:        spaceA,
-		SourceProvider: "ext:git-kb",
-		SourceKind:     "code",
-		SourceURI:      fmt.Sprintf("fdb://%s/ext:git-kb/code/repo1@main:margin.go", slugA),
-		SourceRev:      "abc1234",
-		Chunks: []DocumentChunk{{
-			ChunkIndex:  0,
-			HeadingPath: "func getUserMargin",
-			Content:     "func getUserMargin() float64 { return 0.28 } // SolarLamp",
-			AnchorMeta:  AnchorMeta{RelPath: "margin.go"},
-		}},
-		Embeddings:     [][]float32{{1.0, 0.0, 0.0, 0.0}},
-		EmbeddingModel: "different-model-v2",
-		EmbeddingDim:   4,
-	}); err != nil {
-		t.Fatalf("IndexPolymorphicChunks git-kb: %v", err)
+	gitURI := fmt.Sprintf("fdb://%s/ext:git-kb/code/repo1@main:margin.go", slugA)
+	gitParts := db.SplitSearchQuery("func getUserMargin margin.go func getUserMargin() float64 { return 0.28 } // SolarLamp")
+	if _, err := chunkIdx.ReplaceSourceChunks(ctx, spaceA, "ext:git-kb", gitURI, []db.ChunkRecord{{
+		SpaceID:          spaceA,
+		SourceProvider:   "ext:git-kb",
+		SourceKind:       "code",
+		SourceURI:        gitURI,
+		SourceRev:        "abc1234",
+		ChunkIndex:       0,
+		ParentChunkIndex: -1,
+		BlockType:        "code",
+		HeadingPath:      "func getUserMargin",
+		Content:          "func getUserMargin() float64 { return 0.28 } // SolarLamp",
+		AnchorMeta:       map[string]any{"rel_path": "margin.go"},
+		Embedding:        []float32{1.0, 0.0, 0.0, 0.0},
+		EmbeddingModel:   "different-model-v2",
+		EmbeddingDim:     4,
+		SimpleTerms:      gitParts.SimpleTerms,
+		EnglishTerms:     gitParts.EnglishTerms,
+	}}); err != nil {
+		t.Fatalf("ReplaceSourceChunks git-kb: %v", err)
 	}
 
 	searchSvc := NewSearchServiceWithIndex(pool, chunkIdx)
@@ -900,8 +750,8 @@ func TestSearchPermissionFirstBilingualFTSAndHybridRRF(t *testing.T) {
 			t.Fatalf("SECURITY FAILURE: cross-space leak in CJK FTS! got space=%s want %s", h.SpaceID, spaceA)
 		}
 	}
-	if cjkHits[0].SourceURI != resA.SourceURI {
-		t.Fatalf("expected top CJK hit URI %s, got %s", resA.SourceURI, cjkHits[0].SourceURI)
+	if cjkHits[0].SourceURI != resASourceURI {
+		t.Fatalf("expected top CJK hit URI %s, got %s", resASourceURI, cjkHits[0].SourceURI)
 	}
 
 	// 3. Dual-track FTS: mixed CJK + English + camelCase code identifier query.
@@ -943,8 +793,8 @@ func TestSearchPermissionFirstBilingualFTSAndHybridRRF(t *testing.T) {
 			t.Fatalf("SECURITY FAILURE: cross-space leak in hybrid RRF! got space=%s want %s", h.SpaceID, spaceA)
 		}
 	}
-	if hybridHits[0].SourceURI != resA.SourceURI {
-		t.Fatalf("expected top hybrid RRF hit %s, got %s (score=%.6f)", resA.SourceURI, hybridHits[0].SourceURI, hybridHits[0].Score)
+	if hybridHits[0].SourceURI != resASourceURI {
+		t.Fatalf("expected top hybrid RRF hit %s, got %s (score=%.6f)", resASourceURI, hybridHits[0].SourceURI, hybridHits[0].Score)
 	}
 
 	// 5. Verify spaceB really is indexed when explicitly authorized (makes 0-leak check airtight).

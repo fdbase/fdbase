@@ -1,4 +1,4 @@
-package kb
+package refinery
 
 import (
 	"archive/zip"
@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
+	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/memory"
 )
@@ -94,7 +95,6 @@ func TestRefineryCharacterizationAllBuiltinFormats(t *testing.T) {
 	vfs.SetChunkIndex(ci)
 
 	refinery, err := NewRefineryService(RefineryConfig{
-		Pool:       tk.Pool,
 		VFS:        vfs,
 		EventBus:   tk.EventBus,
 		ChunkIndex: ci,
@@ -258,8 +258,8 @@ func TestRefineryCharacterizationAllBuiltinFormats(t *testing.T) {
 		t.Fatalf("GetRefinedFile failed = (status=%q errLen=%d, err=%v)", viewFailed.RefineryStatus, len(viewFailed.RefineryError), err)
 	}
 
-	// Missing file returns ErrFileNotFound.
-	if _, err := refinery.GetRefinedFile(ctx, slug, "nope/missing.md", "markdown"); !errors.Is(err, ErrFileNotFound) {
+	// Missing file returns kb.ErrFileNotFound.
+	if _, err := refinery.GetRefinedFile(ctx, slug, "nope/missing.md", "markdown"); !errors.Is(err, kb.ErrFileNotFound) {
 		t.Fatalf("GetRefinedFile missing = %v", err)
 	}
 }
@@ -270,7 +270,6 @@ func TestRefineryPluggableParserExternalClientAndHelpers(t *testing.T) {
 	ci := newStubChunkIndex()
 
 	refinery, err := NewRefineryService(RefineryConfig{
-		Pool:       tk.Pool,
 		VFS:        vfs,
 		ChunkIndex: ci,
 	})
@@ -550,7 +549,7 @@ func TestSearchServiceNativeFallbackAndDelegation(t *testing.T) {
 	}
 
 	// Pure native VFS mode (no ChunkIndexStore).
-	searchSvc := NewSearchService(tk.Pool)
+	searchSvc := kb.NewSearchService(tk.Pool)
 	_ = searchSvc.HasPGVector(ctx) // exercises pool probe + cached state
 	searchSvc.SetPGVectorAvailable(true)
 	if !searchSvc.HasPGVector(ctx) {
@@ -562,7 +561,7 @@ func TestSearchServiceNativeFallbackAndDelegation(t *testing.T) {
 	}
 
 	// Native fallback searches space_files.rel_path ILIKE and enforces AllowedSpaceIDs!
-	hits, err := searchSvc.Search(ctx, SearchInput{
+	hits, err := searchSvc.Search(ctx, kb.SearchInput{
 		AllowedSpaceIDs: []string{spaceID},
 		Query:           "q4-",
 		TopK:            10,
@@ -571,7 +570,7 @@ func TestSearchServiceNativeFallbackAndDelegation(t *testing.T) {
 		t.Fatalf("native Search = (%+v, %v)", hits, err)
 	}
 	// Non-VFS provider filter returns empty in native mode.
-	nonVFSHits, err := searchSvc.Search(ctx, SearchInput{
+	nonVFSHits, err := searchSvc.Search(ctx, kb.SearchInput{
 		AllowedSpaceIDs: []string{spaceID},
 		SourceProviders: []string{"git", "git", " "},
 		Query:           "q4-",
@@ -580,7 +579,7 @@ func TestSearchServiceNativeFallbackAndDelegation(t *testing.T) {
 		t.Fatalf("native Search non-VFS provider = (%+v, %v)", nonVFSHits, err)
 	}
 	// Empty query returns empty slice.
-	emptyHits, err := searchSvc.Search(ctx, SearchInput{
+	emptyHits, err := searchSvc.Search(ctx, kb.SearchInput{
 		AllowedSpaceIDs: []string{spaceID},
 		Query:           "   ",
 	})
@@ -611,7 +610,7 @@ func TestSearchServiceNativeFallbackAndDelegation(t *testing.T) {
 		},
 	}
 	searchSvc.SetChunkIndex(ci)
-	delegated, err := searchSvc.Search(ctx, SearchInput{
+	delegated, err := searchSvc.Search(ctx, kb.SearchInput{
 		AllowedSpaceIDs: []string{spaceID},
 		Query:           "CRITICAL_NEEDLE_TERM",
 		TopK:            200, // exercises MaxSearchTopK clamping
@@ -633,7 +632,7 @@ func TestSearchServiceNativeFallbackAndDelegation(t *testing.T) {
 	}
 
 	// Nil receiver safety.
-	var nilSearch *SearchService
+	var nilSearch *kb.SearchService
 	nilSearch.SetChunkIndex(ci)
 	nilSearch.SetPGVectorAvailable(true)
 	if nilSearch.HasPGVector(ctx) {
@@ -858,8 +857,7 @@ func TestRefineryExternalPayloadsDOCXAndFallbackViews(t *testing.T) {
 	tk, vfs, _, slug := newIsolatedKBEnv(t)
 	ctx := context.Background()
 	refNoCI, err := NewRefineryService(RefineryConfig{
-		Pool: tk.Pool,
-		VFS:  vfs,
+		VFS: vfs,
 	})
 	if err != nil {
 		t.Fatalf("NewRefineryService no-ci: %v", err)

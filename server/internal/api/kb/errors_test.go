@@ -35,8 +35,6 @@ func TestKBErrorMappingRegistration(t *testing.T) {
 		{"invalid_input", kb.ErrInvalidInput, http.StatusBadRequest, "INVALID_INPUT"},
 		{"upload_incomplete", kb.ErrUploadIncomplete, http.StatusBadRequest, "INVALID_INPUT"},
 		{"upload_size_mismatch", kb.ErrUploadSizeMismatch, http.StatusBadRequest, "INVALID_INPUT"},
-		{"unsafe_refinery_url", kb.ErrUnsafeRefineryURL, http.StatusBadRequest, "INVALID_INPUT"},
-		{"external_refinery_failed", kb.ErrExternalRefineryFailed, http.StatusBadGateway, "UPSTREAM_UNAVAILABLE"},
 	}
 	for _, tc := range cases {
 		if got := httpx.MapErrStatus(tc.err); got != tc.wantStatus {
