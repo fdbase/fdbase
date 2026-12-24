@@ -101,8 +101,12 @@ func (p *KBProvider) execKBSearch(ctx context.Context, inv conversations.ToolInv
 		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 	if len(hits) == 0 {
+		msg := fmt.Sprintf("未在当前空间知识库找到与「%s」匹配的片段。", query)
+		if loc := strings.ToLower(strings.TrimSpace(inv.Locale)); loc != "" && loc != "zh" && !strings.HasPrefix(loc, "zh-") {
+			msg = fmt.Sprintf("No matching passages were found in this space's knowledge base for %q.", query)
+		}
 		return conversations.ToolResult{
-			Content: fmt.Sprintf("未在当前空间知识库找到与「%s」匹配的片段。", query),
+			Content: msg,
 			Data:    json.RawMessage(`{"hits":[]}`),
 		}, nil
 	}

@@ -223,3 +223,19 @@ func TestInjectHTML_FallbackWithoutMarker(t *testing.T) {
 		t.Fatalf("expected window.__FDBASE_BRAND__ injected before </head>")
 	}
 }
+
+func TestInjectHTML_NoLiteralBackslashNewline(t *testing.T) {
+	templateHTML := []byte(`<!doctype html><html><head><!--FDBASE_BRAND--></head><body><div id="root"></div></body></html>`)
+	cfg := DefaultConfig()
+	for _, out := range []string{
+		string(InjectHTML(cfg, templateHTML, "en")),
+		string(InjectHTMLWithNonce(cfg, templateHTML, "zh-CN", "nonce123")),
+	} {
+		if strings.Contains(out, `</style>\n<script`) {
+			t.Fatalf("injected brand HTML must not contain literal \\n between </style> and <script>:\n%s", out)
+		}
+		if !strings.Contains(out, "</style>\n<script") {
+			t.Fatalf("expected real LF newline between </style> and <script>:\n%s", out)
+		}
+	}
+}

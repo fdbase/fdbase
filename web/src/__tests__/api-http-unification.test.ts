@@ -428,5 +428,62 @@ describe("Wave 0C (#86): unify lib/api-*.ts onto http.ts:requestJSON", () => {
         unsub();
       }
     });
+
+    it("sends X-FDBase-Locale header from stored fdbase-locale without overriding explicit caller header", async () => {
+      const httpMod = (await vite.ssrLoadModule(
+        "/src/lib/http.ts",
+      )) as typeof import("../lib/http.ts");
+      const store = new Map<string, string>();
+      const prevLS = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+      Object.defineProperty(globalThis, "localStorage", {
+        configurable: true,
+        value: {
+          getItem: (k: string) => store.get(k) ?? null,
+          setItem: (k: string, v: string) => {
+            store.set(k, v);
+          },
+          removeItem: (k: string) => {
+            store.delete(k);
+          },
+        },
+      });
+
+      const seenHeaders: Array<Record<string, string> | undefined> = [];
+      globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+        seenHeaders.push(init?.headers as Record<string, string> | undefined);
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }) as typeof fetch;
+
+      try {
+        store.set("fdbase-locale", "en");
+        await httpMod.requestJSON("/api/v1/conversations/c1/messages", {
+          method: "POST",
+          body: JSON.stringify({ content: "smoke ping" }),
+        });
+        assert.equal(seenHeaders[0]?.["X-FDBase-Locale"], "en");
+
+        store.set("fdbase-locale", "zh-CN");
+        await httpMod.requestResponse("/api/v1/health");
+        assert.equal(seenHeaders[1]?.["X-FDBase-Locale"], "zh-CN");
+
+        // Explicit caller header wins over localStorage.
+        await httpMod.requestJSON("/api/v1/conversations/c1/messages", {
+          method: "POST",
+          headers: { "x-fdbase-locale": "en" },
+          body: JSON.stringify({ content: "explicit" }),
+        });
+        assert.equal(seenHeaders[2]?.["x-fdbase-locale"], "en");
+        assert.equal(seenHeaders[2]?.["X-FDBase-Locale"], undefined);
+      } finally {
+        if (prevLS) {
+          Object.defineProperty(globalThis, "localStorage", prevLS);
+        } else {
+          delete (globalThis as Record<string, unknown>).localStorage;
+        }
+      }
+    });
   });
 });

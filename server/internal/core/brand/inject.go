@@ -184,7 +184,7 @@ func buildInjectionSnippet(b InjectedBrand, cspNonce string) []byte {
 	sb.WriteString(p.AccentColorDark)
 	sb.WriteString(` 16%,transparent);--fdbase-ink-muted:`)
 	sb.WriteString(p.InkMutedDark)
-	sb.WriteString(`;}</style>\n<script`)
+	sb.WriteString(";}</style>\n<script")
 	if cspNonce != "" {
 		sb.WriteString(` nonce="`)
 		sb.WriteString(cspNonce)

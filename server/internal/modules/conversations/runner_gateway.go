@@ -53,6 +53,7 @@ type ToolInvocation struct {
 	ConversationID string
 	UserID         string
 	UserRole       string
+	Locale         string
 	RunID          string
 	ToolCallID     string
 	ToolName       string
@@ -528,6 +529,7 @@ func (r *GatewayRunner) Run(ctx context.Context, req RunRequest, emit func(RunEv
 								ConversationID: req.Conversation.ID,
 								UserID:         req.Actor.UserID,
 								UserRole:       req.Actor.Role,
+								Locale:         resolveLocalAssistantLocale(req, req.UserMessage.ContentMD),
 								RunID:          req.Run.ID,
 								ToolCallID:     call.callID,
 								ToolName:       call.tc.Function.Name,
@@ -628,6 +630,7 @@ func (r *GatewayRunner) Run(ctx context.Context, req RunRequest, emit func(RunEv
 						ConversationID: req.Conversation.ID,
 						UserID:         req.Actor.UserID,
 						UserRole:       req.Actor.Role,
+						Locale:         resolveLocalAssistantLocale(req, req.UserMessage.ContentMD),
 						RunID:          req.Run.ID,
 						ToolCallID:     callID,
 						ToolName:       tc.Function.Name,
@@ -645,6 +648,7 @@ func (r *GatewayRunner) Run(ctx context.Context, req RunRequest, emit func(RunEv
 					ConversationID: req.Conversation.ID,
 					UserID:         req.Actor.UserID,
 					UserRole:       req.Actor.Role,
+					Locale:         resolveLocalAssistantLocale(req, req.UserMessage.ContentMD),
 					RunID:          req.Run.ID,
 					ToolCallID:     callID,
 					ToolName:       tc.Function.Name,
@@ -867,6 +871,7 @@ func (r *GatewayRunner) runGroundedLocalAssistant(
 			ConversationID: req.Conversation.ID,
 			UserID:         req.Actor.UserID,
 			UserRole:       req.Actor.Role,
+			Locale:         locale,
 			RunID:          req.Run.ID,
 			ToolCallID:     callID,
 			ToolName:       name,
@@ -918,7 +923,9 @@ func (r *GatewayRunner) runGroundedLocalAssistant(
 	// 2. Knowledge Base FTS/Hybrid search grounded in user's query.
 	if query != "" && hasTool("kb_search") {
 		if res, err := invoke("kb_search", map[string]any{"query": query, "top_k": 5}); err == nil && !res.IsError && strings.TrimSpace(res.Content) != "" {
-			if !strings.Contains(res.Content, "未找到") && !strings.Contains(strings.ToLower(res.Content), "no matching") {
+			if !strings.Contains(res.Content, "未找到") &&
+				!strings.Contains(res.Content, "未在当前空间知识库找到") &&
+				!strings.Contains(strings.ToLower(res.Content), "no matching") {
 				sections = append(sections, copyText.kbResultsHeading+strings.TrimSpace(res.Content))
 			}
 		}

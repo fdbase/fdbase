@@ -144,6 +144,31 @@ function getSessionStorageSafe(): Storage | null {
   return null;
 }
 
+const LOCALE_STORAGE_KEY = "fdbase-locale";
+
+function getStoredUILocale(): string | undefined {
+  try {
+    if (typeof globalThis !== "undefined" && "localStorage" in globalThis) {
+      const raw = globalThis.localStorage?.getItem(LOCALE_STORAGE_KEY);
+      if (typeof raw === "string") {
+        const trimmed = raw.trim();
+        if (trimmed) return trimmed;
+      }
+    }
+  } catch {
+    // Ignore restricted storage environments (e.g. SSR, sandboxed iframes).
+  }
+  return undefined;
+}
+
+function hasHeaderCaseInsensitive(headers: Record<string, string>, target: string): boolean {
+  const lower = target.toLowerCase();
+  for (const k of Object.keys(headers)) {
+    if (k.toLowerCase() === lower) return true;
+  }
+  return false;
+}
+
 function ensureAuthRevokedCacheSync(): void {
   if (authRevokedCacheSyncBound) return;
   authRevokedCacheSyncBound = true;
@@ -301,10 +326,33 @@ export async function requestResponse(
   init?: RequestInit,
   options?: ApiRequestOptions,
 ): Promise<Response> {
+  const uiLocale = getStoredUILocale();
+  let headers = init?.headers;
+  if (uiLocale) {
+    const merged: Record<string, string> = {};
+    if (headers) {
+      if (headers instanceof Headers) {
+        headers.forEach((v, k) => {
+          merged[k] = v;
+        });
+      } else if (Array.isArray(headers)) {
+        for (const [k, v] of headers) {
+          merged[k] = v;
+        }
+      } else {
+        Object.assign(merged, headers);
+      }
+    }
+    if (!hasHeaderCaseInsensitive(merged, "X-FDBase-Locale")) {
+      merged["X-FDBase-Locale"] = uiLocale;
+    }
+    headers = merged;
+  }
   const res = await fetch(url, {
     credentials: "include",
     ...init,
     ...(options?.signal && !init?.signal ? { signal: options.signal } : {}),
+    ...(headers !== undefined ? { headers } : {}),
   });
   if (!res.ok) {
     return throwResponseError(url, res, options);
@@ -321,9 +369,10 @@ export async function requestJSON<T>(
   const useEtag = Boolean(options?.etag) && method === "GET";
   const cached = useEtag ? getEtagCacheEntry(url) : undefined;
   const hasStringBody = typeof init?.body === "string" && init.body.length > 0;
+  const uiLocale = getStoredUILocale();
 
   let mergedHeaders: Record<string, string> | undefined;
-  if (hasStringBody || cached?.etag || init?.headers) {
+  if (hasStringBody || cached?.etag || uiLocale || init?.headers) {
     mergedHeaders = {};
     if (hasStringBody) mergedHeaders["Content-Type"] = "application/json";
     if (cached?.etag) mergedHeaders["If-None-Match"] = cached.etag;
@@ -339,6 +388,9 @@ export async function requestJSON<T>(
       } else {
         Object.assign(mergedHeaders, init.headers);
       }
+    }
+    if (uiLocale && !hasHeaderCaseInsensitive(mergedHeaders, "X-FDBase-Locale")) {
+      mergedHeaders["X-FDBase-Locale"] = uiLocale;
     }
   }
 
