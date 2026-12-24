@@ -84,6 +84,24 @@ func (s *Service) EnqueueWriteback(ctx context.Context, in extsdk.WritebackEnque
 	if appReq.OrgID != orgID || appReq.SpaceID != spaceID {
 		return nil, fmt.Errorf("%w: approval %s belongs to a different org/space", ErrApprovalNotApproved, approvalID)
 	}
+	if err := validateWritebackApprovalBinding(appReq, src, operation); err != nil {
+		return nil, err
+	}
+
+	// Prevent replaying a consumed approval_id across different writebacks / idempotency keys.
+	if existingByApproval, findErr := s.findOutboxByApprovalID(ctx, orgID, approvalID); findErr == nil && len(existingByApproval) > 0 {
+		for _, ex := range existingByApproval {
+			if ex.ConnectorID == src.ID && ex.Operation == operation && ex.IdempotencyKey == idemKey {
+				ex.ConnectorSlug = src.Slug
+				return &ex, nil
+			}
+			// Direct writeback approvals are strictly single-use; ontology.action approvals
+			// are single-use per (connector_id, operation).
+			if appReq.Kind != "ontology.action" || (ex.ConnectorID == src.ID && ex.Operation == operation) {
+				return nil, fmt.Errorf("%w: approval %s already consumed by writeback %s", ErrApprovalNotApproved, approvalID, ex.ID)
+			}
+		}
+	}
 
 	maxAttempts := in.MaxAttempts
 	if maxAttempts <= 0 {
@@ -135,6 +153,9 @@ func (s *Service) EnqueueWriteback(ctx context.Context, in extsdk.WritebackEnque
 			}
 			existing.ConnectorSlug = src.Slug
 			return existing, nil
+		}
+		if isPGUniqueViolation(scanErr) {
+			return nil, fmt.Errorf("%w: approval %s already consumed for connector %q operation %q", ErrApprovalNotApproved, approvalID, src.Slug, operation)
 		}
 		return nil, scanErr
 	}
@@ -322,7 +343,14 @@ func (s *Service) DispatchWriteback(ctx context.Context, orgID, spaceID, outboxI
 	item, err := scanOutboxItem(tx.QueryRow(ctx, claimOne, OutboxStatusDispatched, strings.TrimSpace(outboxID), strings.TrimSpace(orgID), strings.TrimSpace(spaceID), OutboxStatusPending))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return s.GetWriteback(ctx, orgID, outboxID)
+			existing, getErr := s.GetWriteback(ctx, orgID, outboxID)
+			if getErr != nil {
+				return nil, getErr
+			}
+			if spaceID != "" && existing.SpaceID != spaceID {
+				return nil, ErrNotFound
+			}
+			return existing, nil
 		}
 		return nil, err
 	}
@@ -382,7 +410,8 @@ func (s *Service) claimDueWritebacks(ctx context.Context, limit int) ([]extsdk.W
 		WITH due AS (
 			SELECT id
 			FROM connector_writeback_outbox
-			WHERE status = 'pending' AND next_retry_at <= now()
+			WHERE (status = 'pending' AND next_retry_at <= now())
+			   OR (status = 'dispatched' AND updated_at <= now() - interval '5 minutes')
 			ORDER BY next_retry_at ASC, created_at ASC
 			FOR UPDATE SKIP LOCKED
 			LIMIT $1
@@ -606,6 +635,104 @@ func (s *Service) recordWritebackAudit(ctx context.Context, item *extsdk.Writeba
 		TargetID:   item.ID,
 		Detail:     detail,
 	})
+}
+
+func validateWritebackApprovalBinding(appReq approvals.ApprovalRequest, src *ConnectorSource, operation string) error {
+	switch appReq.Kind {
+	case "ext.connectors.writeback", "connector.writeback", "ontology.action":
+	default:
+		return fmt.Errorf("%w: approval kind %q is not authorized for connector writeback", ErrApprovalNotApproved, appReq.Kind)
+	}
+	var payload map[string]any
+	if len(appReq.Payload) > 0 {
+		if err := json.Unmarshal(appReq.Payload, &payload); err != nil {
+			return fmt.Errorf("%w: approval %s has malformed payload", ErrApprovalNotApproved, appReq.ID)
+		}
+	}
+	if payload == nil {
+		return fmt.Errorf("%w: approval %s payload does not bind connector/operation", ErrApprovalNotApproved, appReq.ID)
+	}
+
+	matchesConnector := func(m map[string]any) bool {
+		if m == nil {
+			return false
+		}
+		cid := strings.TrimSpace(fmt.Sprintf("%v", m["connector_id"]))
+		cslug := strings.ToLower(strings.TrimSpace(fmt.Sprintf("%v", m["connector_slug"])))
+		conn := strings.ToLower(strings.TrimSpace(fmt.Sprintf("%v", m["connector"])))
+		if cid == "<nil>" {
+			cid = ""
+		}
+		if cslug == "<nil>" {
+			cslug = ""
+		}
+		if conn == "<nil>" {
+			conn = ""
+		}
+		return cid == src.ID || cslug == src.Slug || conn == src.ID || conn == src.Slug
+	}
+	matchesOp := func(m map[string]any) bool {
+		if m == nil {
+			return false
+		}
+		op, _ := m["operation"].(string)
+		return strings.TrimSpace(op) == operation
+	}
+
+	// 1) Direct writeback approval binding: payload.{connector_id|connector_slug|connector, operation}.
+	if matchesConnector(payload) && matchesOp(payload) {
+		return nil
+	}
+
+	// 2) Ontology action approval binding: inspect staging_diff / effects / writebacks entries.
+	if appReq.Kind == "ontology.action" {
+		for _, listKey := range []string{"writebacks", "effects", "staging_diff"} {
+			rawList, ok := payload[listKey].([]any)
+			if !ok {
+				continue
+			}
+			for _, rawItem := range rawList {
+				item, ok := rawItem.(map[string]any)
+				if !ok {
+					continue
+				}
+				if kind, _ := item["kind"].(string); kind != "" && kind != string(extsdk.EffectConnectorWriteback) {
+					continue
+				}
+				if matchesConnector(item) && matchesOp(item) {
+					return nil
+				}
+			}
+		}
+	}
+
+	return fmt.Errorf("%w: approval %s is not bound to connector %q operation %q", ErrApprovalNotApproved, appReq.ID, src.Slug, operation)
+}
+
+func (s *Service) findOutboxByApprovalID(ctx context.Context, orgID, approvalID string) ([]extsdk.WritebackOutboxItem, error) {
+	const q = `
+		SELECT id::text, org_id::text, space_id::text, connector_id::text,
+		       idempotency_key, operation, payload_jsonb, status, attempt_count, max_attempts,
+		       next_retry_at, last_error, external_ref, result_jsonb,
+		       approval_id::text, action_id, actor_id, audit_ref,
+		       created_at, updated_at, completed_at
+		FROM connector_writeback_outbox
+		WHERE approval_id = $1::uuid AND ($2 = '' OR org_id = $2::uuid)
+	`
+	rows, err := s.pool.Query(ctx, q, approvalID, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]extsdk.WritebackOutboxItem, 0, 2)
+	for rows.Next() {
+		item, scanErr := scanOutboxItem(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, *item)
+	}
+	return out, rows.Err()
 }
 
 func (s *Service) getOutboxByIdempotencyKey(ctx context.Context, orgID, connectorID, idemKey string) (*extsdk.WritebackOutboxItem, error) {

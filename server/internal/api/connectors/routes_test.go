@@ -152,10 +152,14 @@ func TestConnectorsAPI_FullLifecycle_SpaceIsolation403_SSRF_AndZeroSecretLeakage
 		t.Fatalf("expected 3 projections via HTTP API, got total=%d len=%d", projOut.Total, len(projOut.Items))
 	}
 
-	// 6) Writeback outbox via HTTP API: pending approval -> 403; approved -> 201 + dispatched -> succeeded.
+	// 6) Writeback outbox via HTTP API: pending approval -> 403; approved bound approval -> 201 + dispatched -> succeeded.
+	wbAppPayload, _ := json.Marshal(map[string]any{
+		"connector_slug": "trade-erp",
+		"operation":      "approve_discount",
+	})
 	pendingApp, err := tk.Approvals.Create(ctx, approvals.CreateInput{
 		OrgID: tk.Org.ID, SpaceID: spA.ID, SpaceSlug: spA.Slug,
-		Kind: "ext.connectors.writeback", RequestedBy: memberA.User.ID,
+		Kind: "ext.connectors.writeback", Payload: wbAppPayload, RequestedBy: memberA.User.ID,
 	})
 	if err != nil {
 		t.Fatalf("create approval: %v", err)

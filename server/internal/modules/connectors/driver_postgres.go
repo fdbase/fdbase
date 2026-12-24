@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,11 +17,15 @@ import (
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
-var rePGSQLIdent = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,62}$`)
+var (
+	rePGSQLIdent        = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,62}$`)
+	rePGAllowedDMLStart = regexp.MustCompile(`(?i)^\s*(INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+`)
+	rePGForbiddenSQL = regexp.MustCompile(`(?i)\b(DROP|ALTER|TRUNCATE|GRANT|REVOKE|CREATE|COPY|DO|CALL|RESET|EXECUTE|PREPARE|DEALLOCATE|VACUUM|ANALYZE|CLUSTER|LOCK|LISTEN|NOTIFY|LOAD|DISCARD|DBLINK|LO_IMPORT|LO_EXPORT|PG_[A-Z0-9_]+|SET\s+(?:ROLE|SESSION|LOCAL|TRANSACTION|CONSTRAINTS|SEARCH_PATH|TIME))\b`)
+)
 
 // PostgresDriver connects to an external PostgreSQL database using pgx with netsec.SafeDialContext
 // SSRF protection, executes READ ONLY incremental cursor SELECTs, and supports optional
-// pre-configured parameterized SQL writeback templates.
+// pre-configured parameterized DML writeback templates.
 type PostgresDriver struct {
 	policy netsec.Policy
 }
@@ -33,10 +39,121 @@ func (d *PostgresDriver) Kind() extsdk.ConnectorDriverKind {
 	return extsdk.ConnectorDriverPostgres
 }
 
+// validatePostgresHostPort enforces egress_domains, rejects Unix sockets and multi-host syntax,
+// and applies platform/netsec metadata & IP/port SSRF validation.
+func validatePostgresHostPort(host string, port int, policy netsec.Policy, egressDomains []string) error {
+	h := strings.TrimSpace(host)
+	if h == "" {
+		return fmt.Errorf("%w: postgres host is required", ErrInvalidInput)
+	}
+	if strings.HasPrefix(h, "/") {
+		return fmt.Errorf("%w: postgres unix domain socket host %q is forbidden", ErrSSRFBlocked, h)
+	}
+	if strings.Contains(h, ",") {
+		return fmt.Errorf("%w: multi-host postgres host %q is forbidden", ErrSSRFBlocked, h)
+	}
+	if port <= 0 || port > 65535 {
+		port = 5432
+	}
+	if err := ValidateEgressDomain(h, egressDomains); err != nil {
+		return err
+	}
+	if netsec.IsBlockedMetadataHost(h) {
+		return fmt.Errorf("%w: postgres metadata host %q is blocked", ErrSSRFBlocked, h)
+	}
+	if addr, ok := netsec.ParseIPOrObfuscated(h); ok {
+		if err := policy.ValidateIPPort(addr, port); err != nil {
+			return fmt.Errorf("%w: %v", ErrSSRFBlocked, err)
+		}
+	}
+	return nil
+}
+
+// validatePostgresConnConfig validates a parsed pgx.ConnConfig and strictly forbids
+// multi-host Fallback failover entries that could bypass egress_domains or SSRF policy.
+func validatePostgresConnConfig(connCfg *pgx.ConnConfig, policy netsec.Policy, egressDomains []string) error {
+	if connCfg == nil {
+		return fmt.Errorf("%w: nil postgres config", ErrInvalidInput)
+	}
+	if len(connCfg.Fallbacks) > 0 {
+		return fmt.Errorf("%w: multi-host postgres DSN fallbacks are forbidden", ErrSSRFBlocked)
+	}
+	return validatePostgresHostPort(connCfg.Host, int(connCfg.Port), policy, egressDomains)
+}
+
+// validatePostgresWritebackTemplates enforces strict single-statement parameterized DML rules
+// on writeback_templates both at CreateSource/UpdateSource time and before runtime execution.
+func validatePostgresWritebackTemplates(cfg map[string]any) error {
+	if cfg == nil {
+		return nil
+	}
+	rawTemplates, exists := cfg["writeback_templates"]
+	if !exists || rawTemplates == nil {
+		return nil
+	}
+	templates, ok := rawTemplates.(map[string]any)
+	if !ok {
+		return fmt.Errorf("%w: writeback_templates must be an object", ErrInvalidInput)
+	}
+	for op, rawTpl := range templates {
+		if !extsdk.IsValidOntologyIdent(op) {
+			return fmt.Errorf("%w: invalid writeback_templates operation key %q", ErrInvalidInput, op)
+		}
+		tpl, ok := rawTpl.(map[string]any)
+		if !ok || tpl == nil {
+			return fmt.Errorf("%w: writeback_templates[%q] must be an object", ErrInvalidInput, op)
+		}
+		sqlStmt, _ := tpl["sql"].(string)
+		if err := validateSingleDMLTemplateSQL(op, sqlStmt); err != nil {
+			return err
+		}
+		if rawKeys, hasKeys := tpl["param_keys"]; hasKeys && rawKeys != nil {
+			keys, ok := rawKeys.([]any)
+			if !ok {
+				return fmt.Errorf("%w: writeback_templates[%q].param_keys must be an array", ErrInvalidInput, op)
+			}
+			for i, k := range keys {
+				ks, isStr := k.(string)
+				if !isStr || !reFilterFieldKey.MatchString(strings.TrimSpace(ks)) {
+					return fmt.Errorf("%w: writeback_templates[%q].param_keys[%d] is invalid", ErrInvalidInput, op, i)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func validateSingleDMLTemplateSQL(op, sqlStmt string) error {
+	trimmed := strings.TrimSpace(sqlStmt)
+	if trimmed == "" {
+		return fmt.Errorf("%w: empty writeback sql template for %q", ErrInvalidInput, op)
+	}
+	if len(trimmed) > 4096 {
+		return fmt.Errorf("%w: writeback sql template for %q exceeds 4096 bytes", ErrInvalidInput, op)
+	}
+	if strings.Contains(trimmed, ";") {
+		return fmt.Errorf("%w: multi-statement sql template forbidden for %q", ErrInvalidInput, op)
+	}
+	if strings.Contains(trimmed, "--") || strings.Contains(trimmed, "/*") || strings.Contains(trimmed, "*/") {
+		return fmt.Errorf("%w: sql comments forbidden in writeback template for %q", ErrInvalidInput, op)
+	}
+	if !rePGAllowedDMLStart.MatchString(trimmed) {
+		return fmt.Errorf("%w: writeback template for %q must be a single INSERT, UPDATE, or DELETE DML statement", ErrInvalidInput, op)
+	}
+	if match := rePGForbiddenSQL.FindString(trimmed); match != "" {
+		return fmt.Errorf("%w: forbidden SQL keyword/function %q in writeback template for %q", ErrInvalidInput, match, op)
+	}
+	return nil
+}
+
 func (d *PostgresDriver) connect(ctx context.Context, src *ConnectorSource, secrets map[string]string) (*pgx.Conn, error) {
 	dsn := strings.TrimSpace(secrets["dsn"])
 	if dsn == "" {
-		dsn = buildPostgresDSNFromParts(src.Config, secrets)
+		var err error
+		dsn, err = buildPostgresDSNFromParts(src.Config, secrets)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if dsn == "" {
 		return nil, &DriverError{Retryable: false, Err: fmt.Errorf("%w: postgres driver requires vault secret 'dsn' or connection credentials", ErrInvalidInput)}
@@ -45,20 +162,8 @@ func (d *PostgresDriver) connect(ctx context.Context, src *ConnectorSource, secr
 	if err != nil {
 		return nil, &DriverError{Retryable: false, Err: fmt.Errorf("%w: invalid postgres dsn", ErrInvalidInput)}
 	}
-	host := strings.TrimSpace(connCfg.Host)
-	if host == "" {
-		return nil, &DriverError{Retryable: false, Err: fmt.Errorf("%w: postgres host is required", ErrInvalidInput)}
-	}
-	if err := ValidateEgressDomain(host, src.EgressDomains); err != nil {
+	if err := validatePostgresConnConfig(connCfg, d.policy, src.EgressDomains); err != nil {
 		return nil, err
-	}
-	if netsec.IsBlockedMetadataHost(host) {
-		return nil, fmt.Errorf("%w: postgres metadata host %q is blocked", ErrSSRFBlocked, host)
-	}
-	if addr, ok := netsec.ParseIPOrObfuscated(host); ok {
-		if err := d.policy.ValidateIPPort(addr, int(connCfg.Port)); err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrSSRFBlocked, err)
-		}
 	}
 	// Enforce SSRF & DNS-rebinding protection at the actual TCP socket dial layer.
 	connCfg.DialFunc = netsec.SafeDialContext(d.policy)
@@ -126,17 +231,22 @@ func (d *PostgresDriver) SyncBatch(
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	qPK := pgx.Identifier{pkCol}.Sanitize()
+	pkTextExpr := fmt.Sprintf("(t.%s)::text", qPK)
+
 	var (
 		query string
 		args  []any
 	)
 
 	cursorSelectExpr := `''::text`
-	orderExpr := qPK + " ASC"
+	orderExpr := pkTextExpr + " ASC"
 	if cursorCol != "" {
 		qCur := pgx.Identifier{cursorCol}.Sanitize()
-		cursorSelectExpr = fmt.Sprintf("COALESCE((t.%s)::text, '')", qCur)
-		orderExpr = fmt.Sprintf("t.%s ASC, t.%s ASC", qCur, qPK)
+		curTextExpr := fmt.Sprintf("COALESCE((t.%s)::text, '')", qCur)
+		cursorSelectExpr = curTextExpr
+		// Consistent text-cast composite keyset ordering prevents both numeric-vs-text loop drift
+		// and dropped rows when multiple rows share identical cursor timestamps across batches.
+		orderExpr = fmt.Sprintf("%s ASC, %s ASC", curTextExpr, pkTextExpr)
 	}
 	deletedSelectExpr := "FALSE"
 	if deletedCol != "" {
@@ -146,15 +256,26 @@ func (d *PostgresDriver) SyncBatch(
 
 	if req.SyncMode == extsdk.SyncModeIncrementalCursor && cursorCol != "" && req.Cursor != nil && strings.TrimSpace(req.Cursor.Value) != "" {
 		qCur := pgx.Identifier{cursorCol}.Sanitize()
-		query = fmt.Sprintf(
-			"SELECT (t.%s)::text, %s, %s, row_to_json(t)::jsonb FROM %s AS t WHERE (t.%s)::text > $1 ORDER BY %s LIMIT $2",
-			qPK, cursorSelectExpr, deletedSelectExpr, tableIdent, qCur, orderExpr,
-		)
-		args = []any{strings.TrimSpace(req.Cursor.Value), batchSize + 1}
+		curTextExpr := fmt.Sprintf("COALESCE((t.%s)::text, '')", qCur)
+		curVal := strings.TrimSpace(req.Cursor.Value)
+		lastPK := strings.TrimSpace(req.Cursor.OpaqueToken)
+		if lastPK != "" {
+			query = fmt.Sprintf(
+				"SELECT %s, %s, %s, row_to_json(t)::jsonb FROM %s AS t WHERE (%s, %s) > ($1, $2) ORDER BY %s LIMIT $3",
+				pkTextExpr, cursorSelectExpr, deletedSelectExpr, tableIdent, curTextExpr, pkTextExpr, orderExpr,
+			)
+			args = []any{curVal, lastPK, batchSize + 1}
+		} else {
+			query = fmt.Sprintf(
+				"SELECT %s, %s, %s, row_to_json(t)::jsonb FROM %s AS t WHERE %s > $1 ORDER BY %s LIMIT $2",
+				pkTextExpr, cursorSelectExpr, deletedSelectExpr, tableIdent, curTextExpr, orderExpr,
+			)
+			args = []any{curVal, batchSize + 1}
+		}
 	} else {
 		query = fmt.Sprintf(
-			"SELECT (t.%s)::text, %s, %s, row_to_json(t)::jsonb FROM %s AS t ORDER BY %s LIMIT $1",
-			qPK, cursorSelectExpr, deletedSelectExpr, tableIdent, orderExpr,
+			"SELECT %s, %s, %s, row_to_json(t)::jsonb FROM %s AS t ORDER BY %s LIMIT $1",
+			pkTextExpr, cursorSelectExpr, deletedSelectExpr, tableIdent, orderExpr,
 		)
 		args = []any{batchSize + 1}
 	}
@@ -170,6 +291,7 @@ func (d *PostgresDriver) SyncBatch(
 	records := make([]extsdk.ProjectedRecord, 0, batchSize)
 	deletedCount := 0
 	lastCursor := ""
+	lastPK := ""
 	hasMore := false
 
 	for rows.Next() {
@@ -212,6 +334,7 @@ func (d *PostgresDriver) SyncBatch(
 		})
 		if curVal != "" {
 			lastCursor = curVal
+			lastPK = pkVal
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -221,9 +344,10 @@ func (d *PostgresDriver) SyncBatch(
 	var nextCursor *extsdk.SyncCursor
 	if lastCursor != "" {
 		nextCursor = &extsdk.SyncCursor{
-			Column:    cursorCol,
-			Value:     lastCursor,
-			UpdatedAt: now,
+			Column:      cursorCol,
+			Value:       lastCursor,
+			OpaqueToken: lastPK,
+			UpdatedAt:   now,
 		}
 	}
 	return &extsdk.SyncBatchResponse{
@@ -260,9 +384,8 @@ func (d *PostgresDriver) Writeback(
 		}
 	}
 	sqlStmt, _ := tplRaw["sql"].(string)
-	sqlStmt = strings.TrimSpace(sqlStmt)
-	if sqlStmt == "" || strings.Contains(sqlStmt, ";") {
-		return nil, &DriverError{Retryable: false, Err: fmt.Errorf("%w: invalid or multi-statement writeback sql template for %q", ErrInvalidInput, req.Operation)}
+	if err := validateSingleDMLTemplateSQL(req.Operation, sqlStmt); err != nil {
+		return nil, &DriverError{Retryable: false, Err: err}
 	}
 
 	var args []any
@@ -270,7 +393,14 @@ func (d *PostgresDriver) Writeback(
 		args = make([]any, 0, len(rawKeys))
 		for _, k := range rawKeys {
 			key := strings.TrimSpace(fmt.Sprintf("%v", k))
-			args = append(args, req.Payload[key])
+			val, present := req.Payload[key]
+			if !present {
+				return nil, &DriverError{
+					Retryable: false,
+					Err:       fmt.Errorf("%w: writeback payload missing required parameter %q", ErrInvalidInput, key),
+				}
+			}
+			args = append(args, val)
 		}
 	}
 
@@ -280,7 +410,7 @@ func (d *PostgresDriver) Writeback(
 	}
 	defer func() { _ = conn.Close(ctx) }()
 
-	tag, err := conn.Exec(ctx, sqlStmt, args...)
+	tag, err := conn.Exec(ctx, strings.TrimSpace(sqlStmt), args...)
 	if err != nil {
 		return nil, &DriverError{Retryable: true, Message: fmt.Sprintf("postgres writeback failed: %v", err), Err: err}
 	}
@@ -308,15 +438,21 @@ func sanitizePGTableIdent(table string) (string, error) {
 	return ident.Sanitize(), nil
 }
 
-func buildPostgresDSNFromParts(cfg map[string]any, secrets map[string]string) string {
+func buildPostgresDSNFromParts(cfg map[string]any, secrets map[string]string) (string, error) {
 	host := configString(cfg, "host")
 	if host == "" {
 		host = strings.TrimSpace(secrets["host"])
 	}
 	if host == "" {
-		return ""
+		return "", nil
+	}
+	if strings.HasPrefix(host, "/") || strings.Contains(host, ",") {
+		return "", fmt.Errorf("%w: postgres host %q is forbidden", ErrSSRFBlocked, host)
 	}
 	port := configInt(cfg, "port", 5432)
+	if port <= 0 || port > 65535 {
+		return "", fmt.Errorf("%w: invalid postgres port %d", ErrInvalidInput, port)
+	}
 	dbName := configString(cfg, "database")
 	if dbName == "" {
 		dbName = strings.TrimSpace(secrets["database"])
@@ -332,7 +468,7 @@ func buildPostgresDSNFromParts(cfg map[string]any, secrets map[string]string) st
 	}
 	u := &url.URL{
 		Scheme: "postgres",
-		Host:   fmt.Sprintf("%s:%d", host, port),
+		Host:   net.JoinHostPort(host, strconv.Itoa(port)),
 		Path:   "/" + dbName,
 	}
 	if user != "" {
@@ -345,5 +481,5 @@ func buildPostgresDSNFromParts(cfg map[string]any, secrets map[string]string) st
 	q := url.Values{}
 	q.Set("sslmode", sslmode)
 	u.RawQuery = q.Encode()
-	return u.String()
+	return u.String(), nil
 }

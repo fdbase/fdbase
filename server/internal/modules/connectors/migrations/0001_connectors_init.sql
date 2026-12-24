@@ -126,5 +126,7 @@ CREATE TABLE IF NOT EXISTS connector_writeback_outbox (
 CREATE INDEX IF NOT EXISTS idx_connector_writeback_due
     ON connector_writeback_outbox (status, next_retry_at)
     WHERE status IN ('pending', 'dispatched');
+CREATE UNIQUE INDEX IF NOT EXISTS uq_connector_writeback_approval_op
+    ON connector_writeback_outbox (approval_id, connector_id, operation);
 CREATE INDEX IF NOT EXISTS idx_connector_writeback_space
     ON connector_writeback_outbox (space_id, created_at DESC);

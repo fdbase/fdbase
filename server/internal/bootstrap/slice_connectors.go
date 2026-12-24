@@ -24,22 +24,23 @@ func sliceConnectors() BuiltinSlice {
 		Manifest:         connectors.ManifestV2,
 		OpenAPIRegistrar: func() httpx.RouteRegistrar { return &apiconnectors.Handler{} },
 		BuildPlugin: func(_ context.Context, st *BuiltinBootstrapState) extruntime.Plugin {
-			var blockedPorts []int
+			var (
+				pool, directPool *pgxpool.Pool
+				blockedPorts     []int
+				appVerifier      connectors.ApprovalVerifier
+				wireDisp         connectors.WireDispatcher
+			)
+			if st.DBMgr != nil {
+				pool, directPool = st.DBMgr.Pooled(), st.DBMgr.Direct()
+			}
 			if p := netsec.ParseListenPort(st.Cfg.Port); p > 0 {
 				blockedPorts = []int{p}
 			}
-			var pool, directPool *pgxpool.Pool
-			if st.DBMgr != nil {
-				pool = st.DBMgr.Pooled()
-				directPool = st.DBMgr.Direct()
-			}
-			var wireDisp connectors.WireDispatcher
-			if wh := resolveService(st, CapWireHub); wh != nil {
-				wireDisp = wh
-			}
-			var appVerifier connectors.ApprovalVerifier
 			if st.ApprovalSvc != nil {
 				appVerifier = st.ApprovalSvc
+			}
+			if wh := resolveService(st, CapWireHub); wh != nil {
+				wireDisp = wh
 			}
 			return connectors.NewPlugin(connectors.PluginConfig{
 				SkipMigrate: true,
@@ -50,11 +51,7 @@ func sliceConnectors() BuiltinSlice {
 				},
 				MountHTTP: func(s *extruntime.Scope, svc *connectors.Service) error {
 					RegisterSpaceInUseGuardInScope(s, st.Store, connectors.ModuleSlug, svc.HasSpaceConnectorSources)
-					extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(&apiconnectors.Handler{
-						Auth:       st.AuthSvc,
-						Store:      st.Store,
-						Connectors: svc,
-					}))
+					extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(&apiconnectors.Handler{Auth: st.AuthSvc, Store: st.Store, Connectors: svc}))
 					return nil
 				},
 			})

@@ -257,6 +257,11 @@ func (s *Service) CreateSource(ctx context.Context, in CreateSourceInput) (*Conn
 	if err := validateConfigNoPlaintextSecrets(cfgMap); err != nil {
 		return nil, err
 	}
+	if in.Driver == extsdk.ConnectorDriverPostgres {
+		if err := validatePostgresWritebackTemplates(cfgMap); err != nil {
+			return nil, err
+		}
+	}
 	if err := s.validateSourceNetworkPolicy(in.Driver, cfgMap, in.Secrets, egressDomains); err != nil {
 		return nil, err
 	}
@@ -486,7 +491,20 @@ func (s *Service) UpdateSource(ctx context.Context, orgID, id string, in UpdateS
 		}
 	}
 
-	if err := s.validateSourceNetworkPolicy(existing.Driver, cfgMap, in.Secrets, egressDomains); err != nil {
+	if existing.Driver == extsdk.ConnectorDriverPostgres {
+		if err := validatePostgresWritebackTemplates(cfgMap); err != nil {
+			return nil, err
+		}
+	}
+	effectiveSecrets := in.Secrets
+	if existing.Driver == extsdk.ConnectorDriverPostgres && len(in.Secrets) == 0 && !in.ClearSecrets && existing.HasSecrets {
+		stored, decErr := s.decryptSecrets(ctx, existing.OrgID, existing.ID)
+		if decErr != nil {
+			return nil, decErr
+		}
+		effectiveSecrets = stored
+	}
+	if err := s.validateSourceNetworkPolicy(existing.Driver, cfgMap, effectiveSecrets, egressDomains); err != nil {
 		return nil, err
 	}
 
@@ -832,27 +850,17 @@ func (s *Service) validateSourceNetworkPolicy(
 			if err != nil {
 				return fmt.Errorf("%w: invalid postgres dsn", ErrInvalidInput)
 			}
-			if err := ValidateEgressDomain(cc.Host, egressDomains); err != nil {
+			if err := validatePostgresConnConfig(cc, s.netsecPolicy, egressDomains); err != nil {
 				return err
 			}
-			if netsec.IsBlockedMetadataHost(cc.Host) {
-				return fmt.Errorf("%w: postgres metadata host %q is blocked", ErrSSRFBlocked, cc.Host)
+		} else {
+			host := configString(cfg, "host")
+			if host == "" {
+				host = strings.TrimSpace(secrets["host"])
 			}
-			if addr, ok := netsec.ParseIPOrObfuscated(cc.Host); ok {
-				if err := s.netsecPolicy.ValidateIPPort(addr, int(cc.Port)); err != nil {
-					return fmt.Errorf("%w: %v", ErrSSRFBlocked, err)
-				}
-			}
-		} else if host := configString(cfg, "host"); host != "" {
-			if err := ValidateEgressDomain(host, egressDomains); err != nil {
-				return err
-			}
-			if netsec.IsBlockedMetadataHost(host) {
-				return fmt.Errorf("%w: postgres metadata host %q is blocked", ErrSSRFBlocked, host)
-			}
-			if addr, ok := netsec.ParseIPOrObfuscated(host); ok {
-				if err := s.netsecPolicy.ValidateIPPort(addr, configInt(cfg, "port", 5432)); err != nil {
-					return fmt.Errorf("%w: %v", ErrSSRFBlocked, err)
+			if host != "" {
+				if err := validatePostgresHostPort(host, configInt(cfg, "port", 5432), s.netsecPolicy, egressDomains); err != nil {
+					return err
 				}
 			}
 		}

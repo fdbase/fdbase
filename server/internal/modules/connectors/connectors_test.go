@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -45,15 +46,24 @@ func setupConnectorsService(t *testing.T, tk *testkernel.TestKernel, pol netsec.
 	})
 }
 
-func createApprovedRequest(t *testing.T, tk *testkernel.TestKernel, spaceID, spaceSlug string) approvals.ApprovalRequest {
+var approvalUserSeq atomic.Int64
+
+func createApprovedRequest(t *testing.T, tk *testkernel.TestKernel, spaceID, spaceSlug, connectorSlug, operation string) approvals.ApprovalRequest {
 	t.Helper()
 	ctx := context.Background()
-	reviewer := tk.CreateUser(t, "approver-"+spaceSlug+"-"+time.Now().Format("150405.000"), "approver-"+spaceSlug+"@example.com", "StrongPass!123", "admin")
+	seq := approvalUserSeq.Add(1)
+	uname := fmt.Sprintf("approver-%d", seq)
+	reviewer := tk.CreateUser(t, uname, uname+"@example.com", "StrongPass!123", "admin")
+	payload, _ := json.Marshal(map[string]any{
+		"connector_slug": connectorSlug,
+		"operation":      operation,
+	})
 	req, err := tk.Approvals.Create(ctx, approvals.CreateInput{
 		OrgID:       tk.Org.ID,
 		SpaceID:     spaceID,
 		SpaceSlug:   spaceSlug,
 		Kind:        "ext.connectors.writeback",
+		Payload:     payload,
 		RequestedBy: tk.Owner.User.ID,
 		ActorType:   "user",
 		ActorID:     tk.Owner.User.ID,
@@ -435,7 +445,7 @@ func TestConnectors_RestAPI_SSRFBlocked_EgressGuard_AndVaultHeaderSyncWriteback(
 	}
 
 	// Execute HITL-approved HTTP writeback.
-	app := createApprovedRequest(t, tk, sp.ID, sp.Slug)
+	app := createApprovedRequest(t, tk, sp.ID, sp.Slug, src.Slug, "approve_invoice")
 	wb, err := loopbackSvc.EnqueueWriteback(ctx, extsdk.WritebackEnqueueInput{
 		OrgID:          tk.Org.ID,
 		SpaceID:        sp.ID,
@@ -524,10 +534,12 @@ func TestConnectors_PostgresDriver_ReadOnlySyncAndParameterizedWriteback(t *test
 		t.Fatalf("postgres sync run1 failed: run=%+v err=%v", run1, err)
 	}
 
-	// Insert delta row + soft-delete existing row -> incremental sync captures both.
+	// Insert delta rows including TIED cursors ('0005') across batch boundaries + soft-delete -> zero dropped rows!
 	if _, err := tk.Pool.Exec(ctx, `
-		INSERT INTO ext_erp_orders (id, customer, status, updated_seq) VALUES ('ORD-3', 'Gamma Ltd', 'draft', '0003');
-		UPDATE ext_erp_orders SET deleted_at = now(), updated_seq = '0004' WHERE id = 'ORD-2';
+		INSERT INTO ext_erp_orders (id, customer, status, updated_seq) VALUES
+			('ORD-3', 'Gamma Ltd', 'draft', '0005'),
+			('ORD-4', 'Delta Inc', 'draft', '0005');
+		UPDATE ext_erp_orders SET deleted_at = now(), updated_seq = '0006' WHERE id = 'ORD-2';
 	`); err != nil {
 		t.Fatalf("mutate ext_erp_orders: %v", err)
 	}
@@ -536,13 +548,14 @@ func TestConnectors_PostgresDriver_ReadOnlySyncAndParameterizedWriteback(t *test
 		SpaceID:     sp.ID,
 		SpaceSlug:   sp.Slug,
 		ConnectorID: src.ID,
+		BatchSize:   1,
 	})
-	if err != nil || run2.RowsFetched != 2 || run2.RowsUpserted != 1 || run2.RowsDeleted != 1 {
-		t.Fatalf("postgres delta sync failed: run=%+v err=%v", run2, err)
+	if err != nil || run2.RowsFetched != 3 || run2.RowsUpserted != 2 || run2.RowsDeleted != 1 {
+		t.Fatalf("postgres delta sync with tied cursors failed: run=%+v err=%v", run2, err)
 	}
 
 	// Parameterized writeback updates ORD-1 status cleanly.
-	app := createApprovedRequest(t, tk, sp.ID, sp.Slug)
+	app := createApprovedRequest(t, tk, sp.ID, sp.Slug, src.Slug, "update_order_status")
 	wb, err := svc.EnqueueWriteback(ctx, extsdk.WritebackEnqueueInput{
 		OrgID:          tk.Org.ID,
 		SpaceID:        sp.ID,
@@ -564,7 +577,22 @@ func TestConnectors_PostgresDriver_ReadOnlySyncAndParameterizedWriteback(t *test
 		t.Fatalf("expected ext_erp_orders ORD-1 status=approved, got %q err=%v", newStatus, err)
 	}
 
-	// Negative: strict netsec policy blocks metadata/loopback PG DSN (SSRF).
+	// Missing required param_key in payload -> dead_letter immediately (non-retryable ErrInvalidInput, NOT silent nil).
+	appMissingParam := createApprovedRequest(t, tk, sp.ID, sp.Slug, src.Slug, "update_order_status")
+	wbMissing, err := svc.EnqueueWriteback(ctx, extsdk.WritebackEnqueueInput{
+		OrgID: tk.Org.ID, SpaceID: sp.ID, ConnectorID: src.ID,
+		IdempotencyKey: "pg-wb-missing-param", Operation: "update_order_status",
+		ApprovalID: appMissingParam.ID, Payload: map[string]any{"id": "ORD-1"}, // missing "status"
+	})
+	if err != nil {
+		t.Fatalf("EnqueueWriteback missing param: %v", err)
+	}
+	resMissing, err := svc.DispatchWriteback(ctx, tk.Org.ID, sp.ID, wbMissing.ID)
+	if err != nil || resMissing.Status != connectors.OutboxStatusDeadLetter || resMissing.AttemptCount != 1 {
+		t.Fatalf("expected immediate dead_letter on missing param_key, got %+v err=%v", resMissing, err)
+	}
+
+	// Negative (Blocker 1): strict netsec policy blocks metadata, multi-host fallbacks, unix sockets, secrets["host"], and UpdateSource egress tightening.
 	strictSvc := setupConnectorsService(t, tk, netsec.Policy{}, nil)
 	if _, err := strictSvc.CreateSource(ctx, connectors.CreateSourceInput{
 		OrgID: tk.Org.ID, SpaceID: sp.ID, Slug: "pg-ssrf", Name: "PG SSRF",
@@ -572,6 +600,51 @@ func TestConnectors_PostgresDriver_ReadOnlySyncAndParameterizedWriteback(t *test
 		Secrets: map[string]string{"dsn": "postgres://user:pass@169.254.169.254:5432/db"},
 	}); !errors.Is(err, connectors.ErrSSRFBlocked) {
 		t.Fatalf("expected ErrSSRFBlocked for metadata postgres host, got %v", err)
+	}
+	if _, err := strictSvc.CreateSource(ctx, connectors.CreateSourceInput{
+		OrgID: tk.Org.ID, SpaceID: sp.ID, Slug: "pg-multihost", Name: "PG MultiHost",
+		Driver: extsdk.ConnectorDriverPostgres, SourceTable: "ext_erp_orders",
+		EgressDomains: []string{"allowed.example.com"},
+		Secrets:       map[string]string{"dsn": "postgres://user:pass@allowed.example.com:5432,evil.example.com:5432/db"},
+	}); !errors.Is(err, connectors.ErrSSRFBlocked) {
+		t.Fatalf("expected ErrSSRFBlocked for multi-host DSN fallbacks, got %v", err)
+	}
+	if _, err := strictSvc.CreateSource(ctx, connectors.CreateSourceInput{
+		OrgID: tk.Org.ID, SpaceID: sp.ID, Slug: "pg-unixsock", Name: "PG Unix Socket",
+		Driver: extsdk.ConnectorDriverPostgres, SourceTable: "ext_erp_orders",
+		Secrets: map[string]string{"host": "/var/run/postgresql", "database": "postgres"},
+	}); !errors.Is(err, connectors.ErrSSRFBlocked) {
+		t.Fatalf("expected ErrSSRFBlocked for unix socket secrets.host, got %v", err)
+	}
+	// UpdateSource tightening egress_domains MUST re-validate existing stored Vault DSN!
+	if _, err := svc.UpdateSource(ctx, tk.Org.ID, src.ID, connectors.UpdateSourceInput{
+		EgressDomains: []string{"only-remote.erp.example.com"},
+	}); !errors.Is(err, connectors.ErrEgressDenied) {
+		t.Fatalf("expected ErrEgressDenied when tightening egress_domains against stored Vault DSN, got %v", err)
+	}
+
+	// Negative (Blocker 2): dangerous writeback SQL templates rejected at CreateSource time.
+	dangerousTemplates := []string{
+		"DROP TABLE ext_erp_orders",
+		"COPY ext_erp_orders TO PROGRAM 'id'",
+		"UPDATE ext_erp_orders SET status = pg_read_file('/etc/passwd') WHERE id = $1",
+		"UPDATE ext_erp_orders SET status = $1 -- comment bypass",
+		"UPDATE ext_erp_orders SET status = $1 /* block */",
+	}
+	for i, badSQL := range dangerousTemplates {
+		if _, err := svc.CreateSource(ctx, connectors.CreateSourceInput{
+			OrgID: tk.Org.ID, SpaceID: sp.ID, Slug: "pg-bad-tpl-" + string(rune('a'+i)), Name: "PG Bad Tpl",
+			Driver: extsdk.ConnectorDriverPostgres, SourceTable: "ext_erp_orders",
+			SupportsWriteback: true, WritebackOperations: []string{"bad_op"},
+			Config: map[string]any{
+				"writeback_templates": map[string]any{
+					"bad_op": map[string]any{"sql": badSQL},
+				},
+			},
+			Secrets: map[string]string{"dsn": tk.DSN},
+		}); !errors.Is(err, connectors.ErrInvalidInput) {
+			t.Errorf("template %q: expected ErrInvalidInput, got %v", badSQL, err)
+		}
 	}
 
 	// Negative: SQL injection in pk_column is rejected.
@@ -697,7 +770,7 @@ func TestConnectors_WireSidecarDriver_SyncAndWriteback(t *testing.T) {
 		t.Fatalf("expected materialized jindie projection, got %+v err=%v", proj, err)
 	}
 
-	app := createApprovedRequest(t, tk, sp.ID, sp.Slug)
+	app := createApprovedRequest(t, tk, sp.ID, sp.Slug, src.Slug, "create_sales_order")
 	wb, err := svc.EnqueueWriteback(ctx, extsdk.WritebackEnqueueInput{
 		OrgID:          tk.Org.ID,
 		SpaceID:        sp.ID,
@@ -778,7 +851,7 @@ func TestConnectors_WritebackOutbox_HITL_Idempotency_Retry_DeadLetter_Compensati
 	}
 
 	// Negative 3: approved request from DIFFERENT space -> ErrApprovalNotApproved.
-	otherSpaceApp := createApprovedRequest(t, tk, spB.ID, spB.Slug)
+	otherSpaceApp := createApprovedRequest(t, tk, spB.ID, spB.Slug, src.Slug, "apply_discount")
 	if _, err := svc.EnqueueWriteback(ctx, extsdk.WritebackEnqueueInput{
 		OrgID: tk.Org.ID, SpaceID: spA.ID, ConnectorID: src.ID,
 		IdempotencyKey: "cross-space-app", Operation: "apply_discount", ApprovalID: otherSpaceApp.ID,
@@ -786,8 +859,32 @@ func TestConnectors_WritebackOutbox_HITL_Idempotency_Retry_DeadLetter_Compensati
 		t.Fatalf("expected ErrApprovalNotApproved for cross-space approval, got %v", err)
 	}
 
+	// Negative 4 (Blocker 3): unrelated approval kind (tool_l3) -> ErrApprovalNotApproved.
+	reviewer := tk.CreateUser(t, "reviewer-neg", "reviewer-neg@example.com", "StrongPass!123", "admin")
+	wrongKindPayload, _ := json.Marshal(map[string]any{"connector_slug": src.Slug, "operation": "apply_discount"})
+	wrongKindReq, _ := tk.Approvals.Create(ctx, approvals.CreateInput{
+		OrgID: tk.Org.ID, SpaceID: spA.ID, SpaceSlug: spA.Slug,
+		Kind: approvals.KindToolL3, Payload: wrongKindPayload, RequestedBy: tk.Owner.User.ID,
+	})
+	_, _ = tk.Approvals.Decide(ctx, wrongKindReq.ID, reviewer.User.ID, approvals.DecisionApproved, "ok")
+	if _, err := svc.EnqueueWriteback(ctx, extsdk.WritebackEnqueueInput{
+		OrgID: tk.Org.ID, SpaceID: spA.ID, ConnectorID: src.ID,
+		IdempotencyKey: "wrong-kind-app", Operation: "apply_discount", ApprovalID: wrongKindReq.ID,
+	}); !errors.Is(err, connectors.ErrApprovalNotApproved) {
+		t.Fatalf("expected ErrApprovalNotApproved for unrelated kind tool_l3, got %v", err)
+	}
+
+	// Negative 5 (Blocker 3): approved writeback bound to a DIFFERENT operation -> ErrApprovalNotApproved.
+	wrongOpApp := createApprovedRequest(t, tk, spA.ID, spA.Slug, src.Slug, "other_operation")
+	if _, err := svc.EnqueueWriteback(ctx, extsdk.WritebackEnqueueInput{
+		OrgID: tk.Org.ID, SpaceID: spA.ID, ConnectorID: src.ID,
+		IdempotencyKey: "wrong-op-app", Operation: "apply_discount", ApprovalID: wrongOpApp.ID,
+	}); !errors.Is(err, connectors.ErrApprovalNotApproved) {
+		t.Fatalf("expected ErrApprovalNotApproved for wrong-operation approval, got %v", err)
+	}
+
 	// Positive + Idempotency: enqueue twice with same key returns same record.
-	goodApp := createApprovedRequest(t, tk, spA.ID, spA.Slug)
+	goodApp := createApprovedRequest(t, tk, spA.ID, spA.Slug, src.Slug, "apply_discount")
 	item1, err := svc.EnqueueWriteback(ctx, extsdk.WritebackEnqueueInput{
 		OrgID: tk.Org.ID, SpaceID: spA.ID, ConnectorID: src.ID,
 		IdempotencyKey: "idem-discount-42", Operation: "apply_discount",
@@ -805,6 +902,20 @@ func TestConnectors_WritebackOutbox_HITL_Idempotency_Retry_DeadLetter_Compensati
 	})
 	if err != nil || item1.ID != item2.ID {
 		t.Fatalf("expected idempotent writeback hit: id1=%s id2=%s err=%v", item1.ID, item2.ID, err)
+	}
+
+	// Negative 6 (Blocker 3): replaying consumed approval_id with a DIFFERENT idempotency_key MUST fail!
+	if _, err := svc.EnqueueWriteback(ctx, extsdk.WritebackEnqueueInput{
+		OrgID: tk.Org.ID, SpaceID: spA.ID, ConnectorID: src.ID,
+		IdempotencyKey: "replay-different-key", Operation: "apply_discount",
+		ApprovalID: goodApp.ID, ActorID: tk.Owner.User.ID,
+	}); !errors.Is(err, connectors.ErrApprovalNotApproved) {
+		t.Fatalf("expected ErrApprovalNotApproved when replaying consumed approval_id, got %v", err)
+	}
+
+	// Negative 7 (Blocker 4): DispatchWriteback with wrong spaceID MUST return ErrNotFound (zero cross-space leak).
+	if _, err := svc.DispatchWriteback(ctx, tk.Org.ID, spB.ID, item1.ID); !errors.Is(err, connectors.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for cross-space DispatchWriteback, got %v", err)
 	}
 
 	// Retry backoff: fails twice (attempt 1 & 2 -> pending), succeeds on attempt 3.
@@ -830,17 +941,18 @@ func TestConnectors_WritebackOutbox_HITL_Idempotency_Retry_DeadLetter_Compensati
 		t.Fatalf("expected %s CloudEvent", connectors.EventWritebackCompleted)
 	}
 
-	// Dead-letter + compensation + manual retry recovery.
+	// Dead-letter + compensation + manual retry recovery (fresh bound approval).
 	_, err = svc.UpdateSource(ctx, tk.Org.ID, src.ID, connectors.UpdateSourceInput{
 		Config: map[string]any{"always_fail_writeback": true},
 	})
 	if err != nil {
 		t.Fatalf("UpdateSource always_fail_writeback: %v", err)
 	}
+	dlqApp := createApprovedRequest(t, tk, spA.ID, spA.Slug, src.Slug, "apply_discount")
 	dlqItem, err := svc.EnqueueWriteback(ctx, extsdk.WritebackEnqueueInput{
 		OrgID: tk.Org.ID, SpaceID: spA.ID, ConnectorID: src.ID,
 		IdempotencyKey: "dlq-test-01", Operation: "apply_discount",
-		ApprovalID: goodApp.ID, MaxAttempts: 2,
+		ApprovalID: dlqApp.ID, MaxAttempts: 2,
 	})
 	if err != nil {
 		t.Fatalf("EnqueueWriteback dlq: %v", err)
@@ -864,12 +976,25 @@ func TestConnectors_WritebackOutbox_HITL_Idempotency_Retry_DeadLetter_Compensati
 		t.Fatalf("expected RetryWriteback recovery to succeed, got %+v err=%v", recovered, err)
 	}
 
-	// Non-retryable error MUST dead-letter immediately on attempt 1 even when max_attempts=5.
+	// Non-retryable error MUST dead-letter immediately on attempt 1 even when max_attempts=5 (bound via ontology.action staging_diff!).
 	_, _ = svc.UpdateSource(ctx, tk.Org.ID, src.ID, connectors.UpdateSourceInput{Config: map[string]any{"non_retryable_fail": true}})
+	ontPayload, _ := json.Marshal(map[string]any{
+		"staging_diff": []map[string]any{
+			{"kind": "connector_writeback", "connector": src.Slug, "operation": "apply_discount"},
+		},
+	})
+	ontAppReq, err := tk.Approvals.Create(ctx, approvals.CreateInput{
+		OrgID: tk.Org.ID, SpaceID: spA.ID, SpaceSlug: spA.Slug,
+		Kind: "ontology.action", Payload: ontPayload, RequestedBy: tk.Owner.User.ID,
+	})
+	if err != nil {
+		t.Fatalf("create ontology.action approval: %v", err)
+	}
+	_, _ = tk.Approvals.Decide(ctx, ontAppReq.ID, reviewer.User.ID, approvals.DecisionApproved, "approved ontology action")
 	nrItem, err := svc.EnqueueWriteback(ctx, extsdk.WritebackEnqueueInput{
 		OrgID: tk.Org.ID, SpaceID: spA.ID, ConnectorID: src.ID,
 		IdempotencyKey: "non-retryable-01", Operation: "apply_discount",
-		ApprovalID: goodApp.ID, MaxAttempts: 5,
+		ApprovalID: ontAppReq.ID, MaxAttempts: 5,
 	})
 	if err != nil {
 		t.Fatalf("EnqueueWriteback non-retryable: %v", err)
