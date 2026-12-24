@@ -508,25 +508,8 @@ func (s *PGStore) EnrichConversationForViewer(ctx context.Context, conv Conversa
 
 	err := s.pool.QueryRow(ctx, `
 		SELECT
-			COALESCE((
-				SELECT COUNT(*)::bigint
-				FROM conversation_messages m_u
-				WHERE m_u.conversation_id = c.id
-				  AND m_u.seq > COALESCE(cp_me.last_read_seq, 0)
-				  AND m_u.deleted_at IS NULL
-				  AND (m_u.parent_message_id IS NULL OR m_u.broadcast_to_channel = true)
-				  AND (cp_me.id IS NULL OR m_u.sender_participant_id IS DISTINCT FROM cp_me.id)
-			), 0) AS unread_count,
-			COALESCE((
-				SELECT COUNT(*)::bigint
-				FROM conversation_messages m_m
-				WHERE m_m.conversation_id = c.id
-				  AND m_m.seq > COALESCE(cp_me.last_read_seq, 0)
-				  AND m_m.deleted_at IS NULL
-				  AND (m_m.parent_message_id IS NULL OR m_m.broadcast_to_channel = true)
-				  AND (cp_me.id IS NULL OR m_m.sender_participant_id IS DISTINCT FROM cp_me.id)
-				  AND m_m.mentions && CASE WHEN cp_me.id IS NOT NULL THEN ARRAY[$2::uuid, cp_me.id] ELSE ARRAY[$2::uuid] END
-			), 0) AS unread_mentions_count,
+			COALESCE(unread_stats.unread_count, 0) AS unread_count,
+			COALESCE(unread_stats.unread_mentions_count, 0) AS unread_mentions_count,
 			COALESCE(cp_me.role, '') AS my_role,
 			COALESCE(cp_me.notification_level, '') AS notification_level,
 			COALESCE((
@@ -541,6 +524,20 @@ func (s *PGStore) EnrichConversationForViewer(ctx context.Context, conv Conversa
 			AND cp_me.subject_type = 'user'
 			AND cp_me.subject_id = $2::uuid
 			AND cp_me.status <> 'left'
+		LEFT JOIN LATERAL (
+			SELECT
+				COUNT(*)::bigint AS unread_count,
+				COUNT(*) FILTER (
+					WHERE m_u.mentions && CASE WHEN cp_me.id IS NOT NULL THEN ARRAY[$2::uuid, cp_me.id] ELSE ARRAY[$2::uuid] END
+				)::bigint AS unread_mentions_count
+			FROM conversation_messages m_u
+			WHERE c.last_seq > COALESCE(cp_me.last_read_seq, 0)
+			  AND m_u.conversation_id = c.id
+			  AND m_u.seq > COALESCE(cp_me.last_read_seq, 0)
+			  AND m_u.deleted_at IS NULL
+			  AND (m_u.parent_message_id IS NULL OR m_u.broadcast_to_channel = true)
+			  AND (cp_me.id IS NULL OR m_u.sender_participant_id IS DISTINCT FROM cp_me.id)
+		) unread_stats ON TRUE
 		WHERE c.id = $1::uuid
 	`, conv.ID, viewerUserID).Scan(
 		&conv.UnreadCount,
@@ -624,25 +621,8 @@ func (s *PGStore) GetUnreadSummary(ctx context.Context, filter UnreadSummaryFilt
 			c.visibility,
 			c.last_seq,
 			COALESCE(cp_me.last_read_seq, 0) AS last_read_seq,
-			COALESCE((
-				SELECT COUNT(*)::bigint
-				FROM conversation_messages m_u
-				WHERE m_u.conversation_id = c.id
-				  AND m_u.seq > COALESCE(cp_me.last_read_seq, 0)
-				  AND m_u.deleted_at IS NULL
-				  AND (m_u.parent_message_id IS NULL OR m_u.broadcast_to_channel = true)
-				  AND (cp_me.id IS NULL OR m_u.sender_participant_id IS DISTINCT FROM cp_me.id)
-			), 0) AS unread_count,
-			COALESCE((
-				SELECT COUNT(*)::bigint
-				FROM conversation_messages m_m
-				WHERE m_m.conversation_id = c.id
-				  AND m_m.seq > COALESCE(cp_me.last_read_seq, 0)
-				  AND m_m.deleted_at IS NULL
-				  AND (m_m.parent_message_id IS NULL OR m_m.broadcast_to_channel = true)
-				  AND (cp_me.id IS NULL OR m_m.sender_participant_id IS DISTINCT FROM cp_me.id)
-				  AND m_m.mentions && CASE WHEN cp_me.id IS NOT NULL THEN ARRAY[$1::uuid, cp_me.id] ELSE ARRAY[$1::uuid] END
-			), 0) AS unread_mentions_count,
+			COALESCE(unread_stats.unread_count, 0) AS unread_count,
+			COALESCE(unread_stats.unread_mentions_count, 0) AS unread_mentions_count,
 			COALESCE(cp_me.notification_level, 'all') AS notification_level
 		FROM conversations c
 		JOIN spaces sp ON sp.id = c.space_id
@@ -651,6 +631,20 @@ func (s *PGStore) GetUnreadSummary(ctx context.Context, filter UnreadSummaryFilt
 			AND cp_me.subject_type = 'user'
 			AND cp_me.subject_id = $1::uuid
 			AND cp_me.status <> 'left'
+		LEFT JOIN LATERAL (
+			SELECT
+				COUNT(*)::bigint AS unread_count,
+				COUNT(*) FILTER (
+					WHERE m_u.mentions && CASE WHEN cp_me.id IS NOT NULL THEN ARRAY[$1::uuid, cp_me.id] ELSE ARRAY[$1::uuid] END
+				)::bigint AS unread_mentions_count
+			FROM conversation_messages m_u
+			WHERE c.last_seq > COALESCE(cp_me.last_read_seq, 0)
+			  AND m_u.conversation_id = c.id
+			  AND m_u.seq > COALESCE(cp_me.last_read_seq, 0)
+			  AND m_u.deleted_at IS NULL
+			  AND (m_u.parent_message_id IS NULL OR m_u.broadcast_to_channel = true)
+			  AND (cp_me.id IS NULL OR m_u.sender_participant_id IS DISTINCT FROM cp_me.id)
+		) unread_stats ON TRUE
 		WHERE ` + strings.Join(conds, " AND ") + `
 		ORDER BY COALESCE(c.last_message_at, c.created_at) DESC, c.id DESC
 		LIMIT 500

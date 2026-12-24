@@ -470,7 +470,8 @@ func (h *Handler) registerExtensionCatalogAndValidationRoutes(api huma.API) {
 			}
 		}
 
-		// 2. Official Tier-C channel plugins discovered dynamically from plugins/.
+		// 2. Official Tier-C channel plugins discovered dynamically from plugins/ or registry,
+		// plus live DB-configured channels and connected WireHub channel peers (post-split external plugins).
 		officialChannels := loadOfficialChannelCatalog()
 		channelsConfigured := 0
 		channelsConnected := 0
@@ -483,6 +484,19 @@ func (h *Handler) registerExtensionCatalogAndValidationRoutes(api huma.API) {
 		for _, cp := range officialChannels {
 			aggBySlug[cp.Manifest.Slug] = &chAgg{}
 		}
+		type dynamicChannelAgg struct {
+			slug       string
+			provider   string
+			pluginID   string
+			name       string
+			cardTier   string
+			badge      string
+			configured int
+			enabled    int
+			connected  int
+		}
+		dynamicChannels := make(map[string]*dynamicChannelAgg)
+		var dynamicChannelOrder []string
 
 		if h.ListChannels != nil {
 			if chList, err := h.ListChannels(ctx, orgID); err == nil {
@@ -498,6 +512,7 @@ func (h *Handler) registerExtensionCatalogAndValidationRoutes(api huma.API) {
 					}
 					provider, _ := manifestMeta["provider"].(string)
 					pluginID, _ := manifestMeta["plugin_id"].(string)
+					matchedOfficial := false
 					for _, cp := range officialChannels {
 						matched := (provider != "" && strings.EqualFold(provider, cp.Provider)) ||
 							(pluginID != "" && pluginID == cp.Manifest.ID) ||
@@ -512,7 +527,58 @@ func (h *Handler) registerExtensionCatalogAndValidationRoutes(api huma.API) {
 							if connected {
 								a.connected++
 							}
+							matchedOfficial = true
 							break
+						}
+					}
+					if !matchedOfficial {
+						dynSlug := strings.TrimSpace(ch.Slug)
+						if provider != "" {
+							normProv := strings.ToLower(strings.TrimSpace(provider))
+							if !strings.HasPrefix(normProv, "channel-") {
+								dynSlug = "channel-" + normProv
+							} else {
+								dynSlug = normProv
+							}
+						}
+						if dynSlug == "" {
+							continue
+						}
+						da, exists := dynamicChannels[dynSlug]
+						if !exists {
+							prov := strings.TrimSpace(provider)
+							if prov == "" {
+								prov = strings.TrimPrefix(dynSlug, "channel-")
+							}
+							name, _ := manifestMeta["name"].(string)
+							if strings.TrimSpace(name) == "" {
+								name = dynSlug
+							}
+							cardTier, _ := manifestMeta["card_tier"].(string)
+							if cardTier == "" {
+								cardTier = "native"
+							}
+							badge, _ := manifestMeta["badge"].(string)
+							if badge == "" {
+								badge = "External Plugin"
+							}
+							da = &dynamicChannelAgg{
+								slug:     dynSlug,
+								provider: prov,
+								pluginID: pluginID,
+								name:     name,
+								cardTier: cardTier,
+								badge:    badge,
+							}
+							dynamicChannels[dynSlug] = da
+							dynamicChannelOrder = append(dynamicChannelOrder, dynSlug)
+						}
+						da.configured++
+						if ch.Enabled {
+							da.enabled++
+						}
+						if connected {
+							da.connected++
 						}
 					}
 				}
@@ -557,6 +623,90 @@ func (h *Handler) registerExtensionCatalogAndValidationRoutes(api huma.API) {
 			channelsOut = append(channelsOut, item)
 			items = append(items, item)
 			seenSlugs[item.Slug] = true
+		}
+
+		// Synthesize live external/DB-configured channels that were not covered by local manifests.
+		for _, dynSlug := range dynamicChannelOrder {
+			if seenSlugs[dynSlug] {
+				continue
+			}
+			da := dynamicChannels[dynSlug]
+			connected := da.connected > 0
+			if !connected && h.WireHub != nil {
+				_, connected = h.WireHub.GetPeer(dynSlug)
+			}
+			item := ExtensionCatalogItem{
+				Slug:            da.slug,
+				ID:              firstNonEmptyExtString(da.pluginID, "fdbase."+da.slug),
+				Name:            da.name,
+				NameZH:          da.name,
+				Category:        "channel",
+				Tier:            string(extsdk.TierSidecar),
+				Driver:          "plugin",
+				Transport:       "http_stream",
+				RiskLevel:       "official_api",
+				Provider:        da.provider,
+				CardTier:        da.cardTier,
+				Badge:           da.badge,
+				Slots:           []string{"channel"},
+				Permissions:     []string{},
+				SecretFields:    []string{},
+				Installed:       true,
+				Enabled:         da.enabled > 0,
+				Connected:       connected,
+				ConfiguredCount: da.configured,
+				ConnectedCount:  da.connected,
+			}
+			channelsOut = append(channelsOut, item)
+			items = append(items, item)
+			seenSlugs[item.Slug] = true
+		}
+
+		// Also surface any live connected WireHub channel peers not yet present in channelsOut.
+		if h.WireHub != nil {
+			for _, slug := range h.WireHub.ConnectedSlugs() {
+				if seenSlugs[slug] {
+					continue
+				}
+				regParams, _ := h.WireHub.PeerRegistration(slug)
+				isChannelPeer := strings.HasPrefix(slug, "channel-") || strings.Contains(slug, "channel-plugin")
+				if !isChannelPeer {
+					for _, capStr := range regParams.Capabilities {
+						if strings.Contains(strings.ToLower(capStr), "channel") {
+							isChannelPeer = true
+							break
+						}
+					}
+				}
+				if !isChannelPeer {
+					continue
+				}
+				item := ExtensionCatalogItem{
+					Slug:           slug,
+					ID:             "fdbase." + slug,
+					Name:           slug,
+					NameZH:         slug,
+					Version:        regParams.Version,
+					Category:       "channel",
+					Tier:           string(extsdk.TierSidecar),
+					Driver:         "plugin",
+					Transport:      regParams.Transport,
+					RiskLevel:      "official_api",
+					Provider:       strings.TrimPrefix(slug, "channel-"),
+					CardTier:       "native",
+					Badge:          "External Plugin",
+					Slots:          nonNilStringSlice(regParams.Capabilities),
+					Permissions:    []string{},
+					SecretFields:   []string{},
+					Installed:      true,
+					Enabled:        true,
+					Connected:      true,
+					ConnectedCount: 1,
+				}
+				channelsOut = append(channelsOut, item)
+				items = append(items, item)
+				seenSlugs[slug] = true
+			}
 		}
 
 		// 3. Official declarative starter packs discovered dynamically from plugins/packs/.

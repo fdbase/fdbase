@@ -18,6 +18,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/ext/registry"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
+	"github.com/fdbase/fdbase/server/internal/modules/ontology"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
 	"github.com/fdbase/fdbase/server/internal/storage"
@@ -31,6 +32,7 @@ type Deps struct {
 	Tables      *tables.Store
 	Workflows   *workflows.Service
 	DevStudio   *devstudio.Service
+	Ontology    *ontology.Service
 	Container   *extruntime.Container
 	ExtRegistry *registry.Registry
 }
@@ -118,6 +120,12 @@ func ResolveActiveCapabilities(container *extruntime.Container, reg *registry.Re
 		case "ext-refinery", "refinery":
 			caps["ext-refinery"] = true
 			caps["refinery"] = true
+		case "ontology", "ext-ontology", "mod-ontology":
+			caps["ontology"] = true
+			caps["ext-ontology"] = true
+		case "connectors", "ext-connectors", "mod-connectors":
+			caps["connectors"] = true
+			caps["ext-connectors"] = true
 		}
 	}
 
@@ -196,6 +204,11 @@ func (m *Materializer) Materialize(ctx context.Context, req fitout.MaterializeRe
 
 	// 5. Validate & register L1 Tone IR dashboards on Cordis UI manifest.
 	if err := m.materializeToneBlocks(ctx, req, files, &report.ToneBlocks); err != nil {
+		return nil, err
+	}
+
+	// 6. Materialize declarative Enterprise Ontology schema (if declared in fitout.json).
+	if err := m.materializeOntology(ctx, req, targetSpace, files); err != nil {
 		return nil, err
 	}
 
@@ -1263,6 +1276,45 @@ func jsonMapsEqual(a, b map[string]any) bool {
 		return false
 	}
 	return bytes.Equal(ab, bb)
+}
+
+func (m *Materializer) materializeOntology(
+	ctx context.Context,
+	req fitout.MaterializeRequest,
+	targetSpace storage.Space,
+	files map[string][]byte,
+) error {
+	ontRef := cleanAssetRef(req.Spec.Ontology)
+	if ontRef == "" || m.deps.Ontology == nil {
+		return nil
+	}
+	if strings.TrimSpace(req.OrgID) == "" || strings.TrimSpace(targetSpace.ID) == "" {
+		return nil
+	}
+	rawBytes, ok := files[ontRef]
+	if !ok || len(bytes.TrimSpace(rawBytes)) == 0 {
+		return fmt.Errorf("fitoutwire: ontology file %q declared in fitout.json not found in archive", ontRef)
+	}
+	schema, err := extsdk.DecodeOntologyRaw(rawBytes)
+	if err != nil {
+		return fmt.Errorf("fitoutwire: decode ontology %q: %w", ontRef, err)
+	}
+	if err := schema.Validate(); err != nil {
+		return fmt.Errorf("fitoutwire: invalid ontology %q: %w", ontRef, err)
+	}
+	// Idempotency check: skip re-deploying if an active schema with the exact same base definition already exists.
+	if existing, getErr := m.deps.Ontology.GetSchema(ctx, targetSpace.ID, schema.Namespace); getErr == nil && existing != nil {
+		wantJSON, errA := json.Marshal(schema)
+		curJSON, errB := json.Marshal(existing.BaseSchema)
+		if errA == nil && errB == nil && bytes.Equal(wantJSON, curJSON) {
+			return nil
+		}
+	}
+	_, _, err = m.deps.Ontology.UpsertSchema(ctx, req.OrgID, targetSpace.ID, targetSpace.Slug, validUUIDOrEmpty(req.Actor), schema)
+	if err != nil {
+		return fmt.Errorf("fitoutwire: deploy ontology namespace %q: %w", schema.Namespace, err)
+	}
+	return nil
 }
 
 func jsonRawEqual(a, b json.RawMessage) bool {

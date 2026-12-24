@@ -645,6 +645,16 @@ func (s *VFSService) ComputeAllowedPrincipals(ctx context.Context, space spaceRe
 }
 
 func (s *VFSService) computeAllowedPrincipalsWithPolicies(ctx context.Context, space spaceRecord, relPath string, policies []ACLPolicy) (string, []string, error) {
+	return s.computeAllowedPrincipalsWithPoliciesCached(ctx, space, relPath, policies, nil)
+}
+
+func (s *VFSService) computeAllowedPrincipalsWithPoliciesCached(
+	ctx context.Context,
+	space spaceRecord,
+	relPath string,
+	policies []ACLPolicy,
+	userDeptCache map[string]string,
+) (string, []string, error) {
 	var matching []ACLPolicy
 	for _, p := range policies {
 		if p.Mode == ACLModeRestricted && policyCoversPath(p, relPath, false) {
@@ -660,7 +670,7 @@ func (s *VFSService) computeAllowedPrincipalsWithPolicies(ctx context.Context, s
 	// Build allowed principal set for each restricted policy, then intersect across the chain.
 	var current map[string]struct{}
 	for _, p := range matching {
-		pSet, err := s.principalsForSinglePolicy(ctx, space.OrgID, p)
+		pSet, err := s.principalsForSinglePolicy(ctx, space.OrgID, p, userDeptCache)
 		if err != nil {
 			return "", nil, err
 		}
@@ -668,7 +678,7 @@ func (s *VFSService) computeAllowedPrincipalsWithPolicies(ctx context.Context, s
 			current = pSet
 			continue
 		}
-		next, err := s.intersectPrincipalSets(ctx, space.OrgID, current, pSet)
+		next, err := s.intersectPrincipalSets(ctx, space.OrgID, current, pSet, userDeptCache)
 		if err != nil {
 			return "", nil, err
 		}
@@ -686,7 +696,7 @@ func (s *VFSService) computeAllowedPrincipalsWithPolicies(ctx context.Context, s
 	return nearestScopeID, out, nil
 }
 
-func (s *VFSService) principalsForSinglePolicy(ctx context.Context, orgID string, p ACLPolicy) (map[string]struct{}, error) {
+func (s *VFSService) principalsForSinglePolicy(ctx context.Context, orgID string, p ACLPolicy, userDeptCache map[string]string) (map[string]struct{}, error) {
 	denyUsers := make(map[string]struct{})
 	denyDepts := make(map[string]struct{})
 	allowUsers := make(map[string]struct{})
@@ -744,7 +754,7 @@ func (s *VFSService) principalsForSinglePolicy(ctx context.Context, orgID string
 			continue
 		}
 		if len(denyDepts) > 0 && s.pool != nil {
-			deptID, err := s.lookupUserDepartment(ctx, orgID, uid)
+			deptID, err := s.lookupUserDepartmentCached(ctx, orgID, uid, userDeptCache)
 			if err == nil && deptID != "" {
 				if _, deptDenied := denyDepts[deptID]; deptDenied {
 					continue
@@ -757,7 +767,7 @@ func (s *VFSService) principalsForSinglePolicy(ctx context.Context, orgID string
 	return result, nil
 }
 
-func (s *VFSService) intersectPrincipalSets(ctx context.Context, orgID string, a, b map[string]struct{}) (map[string]struct{}, error) {
+func (s *VFSService) intersectPrincipalSets(ctx context.Context, orgID string, a, b map[string]struct{}, userDeptCache map[string]string) (map[string]struct{}, error) {
 	out := make(map[string]struct{})
 	for k := range a {
 		if _, ok := b[k]; ok {
@@ -774,7 +784,7 @@ func (s *VFSService) intersectPrincipalSets(ctx context.Context, orgID string, a
 				continue
 			}
 			uid := strings.TrimPrefix(k, "user:")
-			deptID, err := s.lookupUserDepartment(ctx, orgID, uid)
+			deptID, err := s.lookupUserDepartmentCached(ctx, orgID, uid, userDeptCache)
 			if err == nil && deptID != "" {
 				if _, ok := deptSide["dept:"+deptID]; ok {
 					out[k] = struct{}{}
@@ -829,6 +839,60 @@ func (s *VFSService) listDeptUsersExcluding(ctx context.Context, orgID, deptID s
 	return out, rows.Err()
 }
 
+func (s *VFSService) lookupUserDepartmentCached(ctx context.Context, orgID, userID string, cache map[string]string) (string, error) {
+	if cache != nil {
+		if deptID, ok := cache[strings.ToLower(userID)]; ok {
+			return deptID, nil
+		}
+	}
+	deptID, err := s.lookupUserDepartment(ctx, orgID, userID)
+	if err == nil && cache != nil {
+		cache[strings.ToLower(userID)] = deptID
+	}
+	return deptID, err
+}
+
+func (s *VFSService) preloadPolicyUserDepartments(ctx context.Context, orgID string, policies []ACLPolicy) map[string]string {
+	cache := make(map[string]string)
+	if s == nil || s.pool == nil || len(policies) == 0 {
+		return cache
+	}
+	uidSet := make(map[string]struct{})
+	for _, p := range policies {
+		for _, e := range p.Entries {
+			if e.SubjectType == ACLSubjectUser {
+				if _, err := uuid.Parse(e.SubjectID); err == nil {
+					uidSet[strings.ToLower(e.SubjectID)] = struct{}{}
+				}
+			}
+		}
+	}
+	if len(uidSet) == 0 {
+		return cache
+	}
+	uids := make([]string, 0, len(uidSet))
+	for uid := range uidSet {
+		uids = append(uids, uid)
+		cache[uid] = "" // default empty if user has no department or doesn't exist
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT id::text, COALESCE(department_id::text, '')
+		FROM users
+		WHERE org_id = $1::uuid AND id = ANY($2::uuid[])
+	`, orgID, uids)
+	if err != nil {
+		return cache
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var uid, deptID string
+		if rows.Scan(&uid, &deptID) == nil {
+			cache[strings.ToLower(uid)] = deptID
+		}
+	}
+	return cache
+}
+
 func (s *VFSService) lookupUserDepartment(ctx context.Context, orgID, userID string) (string, error) {
 	var deptID string
 	err := s.pool.QueryRow(ctx, `
@@ -840,6 +904,58 @@ func (s *VFSService) lookupUserDepartment(ctx context.Context, orgID, userID str
 		return "", err
 	}
 	return deptID, nil
+}
+
+func (s *VFSService) verifySubjectsInOrgBatch(ctx context.Context, orgID string, userIDs, deptIDs []string) error {
+	if len(userIDs) > 0 {
+		rows, err := s.pool.Query(ctx, `
+			SELECT id::text FROM users WHERE org_id = $1::uuid AND id = ANY($2::uuid[])
+		`, orgID, userIDs)
+		if err != nil {
+			return fmt.Errorf("kb: verify acl user subjects: %w", err)
+		}
+		found := make(map[string]bool, len(userIDs))
+		for rows.Next() {
+			var id string
+			if rows.Scan(&id) == nil {
+				found[strings.ToLower(id)] = true
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, uid := range userIDs {
+			if !found[strings.ToLower(uid)] {
+				return fmt.Errorf("%w: user %s does not belong to organization", ErrACLForbidden, uid)
+			}
+		}
+	}
+	if len(deptIDs) > 0 {
+		rows, err := s.pool.Query(ctx, `
+			SELECT id::text FROM departments WHERE org_id = $1::uuid AND id = ANY($2::uuid[])
+		`, orgID, deptIDs)
+		if err != nil {
+			return fmt.Errorf("kb: verify acl department subjects: %w", err)
+		}
+		found := make(map[string]bool, len(deptIDs))
+		for rows.Next() {
+			var id string
+			if rows.Scan(&id) == nil {
+				found[strings.ToLower(id)] = true
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, did := range deptIDs {
+			if !found[strings.ToLower(did)] {
+				return fmt.Errorf("%w: department %s does not belong to organization", ErrACLForbidden, did)
+			}
+		}
+	}
+	return nil
 }
 
 func (s *VFSService) verifySubjectInOrg(ctx context.Context, orgID, subjectType, subjectID string) error {
@@ -985,9 +1101,10 @@ func (s *VFSService) UpsertACLPolicy(ctx context.Context, spaceSlug, actorID str
 		return nil, err
 	}
 
-	// Validate every entry and verify subject belongs to space's organization (anti cross-tenant IDOR).
+	// Validate every entry and batch-verify subjects belong to space's organization (anti cross-tenant IDOR).
 	cleanEntries := make([]ACLEntry, 0, len(in.Entries))
 	seenSubj := make(map[string]struct{}, len(in.Entries))
+	var userIDs, deptIDs []string
 	for _, raw := range in.Entries {
 		st := strings.ToLower(strings.TrimSpace(raw.SubjectType))
 		sid := strings.TrimSpace(raw.SubjectID)
@@ -1005,20 +1122,31 @@ func (s *VFSService) UpsertACLPolicy(ctx context.Context, spaceSlug, actorID str
 		if aclPermRank(perm) == 0 {
 			return nil, fmt.Errorf("%w: permission must be read, write, or admin", ErrInvalidInput)
 		}
-		if err := s.verifySubjectInOrg(ctx, space.OrgID, st, sid); err != nil {
-			return nil, err
+		if st != ACLSubjectUser && st != ACLSubjectDepartment {
+			return nil, fmt.Errorf("%w: subject_type must be department or user", ErrInvalidInput)
+		}
+		if _, err := uuid.Parse(sid); err != nil {
+			return nil, fmt.Errorf("%w: invalid subject_id %q", ErrInvalidInput, sid)
 		}
 		key := st + ":" + strings.ToLower(sid)
 		if _, dup := seenSubj[key]; dup {
 			continue
 		}
 		seenSubj[key] = struct{}{}
+		if st == ACLSubjectUser {
+			userIDs = append(userIDs, sid)
+		} else {
+			deptIDs = append(deptIDs, sid)
+		}
 		cleanEntries = append(cleanEntries, ACLEntry{
 			SubjectType: st,
 			SubjectID:   sid,
 			Effect:      eff,
 			Permission:  perm,
 		})
+	}
+	if err := s.verifySubjectsInOrgBatch(ctx, space.OrgID, userIDs, deptIDs); err != nil {
+		return nil, err
 	}
 
 	tx, err := s.pool.Begin(ctx)
@@ -1178,39 +1306,103 @@ func (s *VFSService) ReprojectACLForTarget(ctx context.Context, space spaceRecor
 		return nil, nil, err
 	}
 
+	// Preload user->department mappings once and memoize effective principals per distinct policy chain
+	// so reprojecting a 1,000-file folder computes each distinct policy chain at most once.
+	userDeptCache := s.preloadPolicyUserDepartments(ctx, space.OrgID, policies)
+	type chainOutcome struct {
+		scopeID    string
+		principals []string
+	}
+	chainCache := make(map[string]chainOutcome)
+
+	type fileProjection struct {
+		id         string
+		relPath    string
+		scopeID    string
+		principals []string
+	}
+	projections := make([]fileProjection, 0, len(files))
 	affectedIDs := make([]string, 0, len(files))
 	var representativePrincipals []string
+
 	for _, f := range files {
-		scopeID, principals, err := s.computeAllowedPrincipalsWithPolicies(ctx, space, f.relPath, policies)
-		if err != nil {
-			return nil, nil, err
+		var keyB strings.Builder
+		for _, p := range policies {
+			if p.Mode == ACLModeRestricted && policyCoversPath(p, f.relPath, false) {
+				keyB.WriteString(p.ID)
+				keyB.WriteByte('|')
+			}
+		}
+		chainKey := keyB.String()
+		outcome, hit := chainCache[chainKey]
+		if !hit {
+			scopeID, principals, err := s.computeAllowedPrincipalsWithPoliciesCached(ctx, space, f.relPath, policies, userDeptCache)
+			if err != nil {
+				return nil, nil, err
+			}
+			outcome = chainOutcome{scopeID: scopeID, principals: principals}
+			chainCache[chainKey] = outcome
 		}
 		if representativePrincipals == nil {
-			representativePrincipals = principals
+			representativePrincipals = outcome.principals
 		}
 		affectedIDs = append(affectedIDs, f.id)
+		projections = append(projections, fileProjection{
+			id:         f.id,
+			relPath:    f.relPath,
+			scopeID:    outcome.scopeID,
+			principals: outcome.principals,
+		})
+	}
 
-		if _, err := s.pool.Exec(ctx, `
-			UPDATE kb_doc_governance
-			SET acl_scope_id = $2::uuid, updated_at = now()
-			WHERE file_id = $1::uuid
-		`, f.id, nullableUUID(scopeID)); err != nil {
-			return nil, nil, fmt.Errorf("kb: update kb_doc_governance acl_scope_id: %w", err)
+	if len(projections) > 0 {
+		tx, err := s.pool.Begin(ctx)
+		if err != nil {
+			return nil, nil, fmt.Errorf("kb: begin acl reproject tx: %w", err)
 		}
-		if _, err := s.pool.Exec(ctx, `
-			INSERT INTO space_file_fts (file_id, space_id, rel_path, title, lifecycle_status, acl_scope_id, allowed_principals, updated_at)
-			VALUES (
-				$1::uuid, $2::uuid, $3, $3,
-				COALESCE((SELECT lifecycle_status FROM kb_doc_governance WHERE file_id = $1::uuid), 'draft'),
-				$4::uuid, $5::text[], now()
-			)
-			ON CONFLICT (file_id) DO UPDATE SET
-				rel_path = EXCLUDED.rel_path,
-				acl_scope_id = EXCLUDED.acl_scope_id,
-				allowed_principals = EXCLUDED.allowed_principals,
-				updated_at = now()
-		`, f.id, space.ID, f.relPath, nullableUUID(scopeID), principals); err != nil {
-			return nil, nil, fmt.Errorf("kb: update space_file_fts allowed_principals: %w", err)
+		defer func() { _ = tx.Rollback(ctx) }()
+
+		const batchChunk = 500
+		for start := 0; start < len(projections); start += batchChunk {
+			end := start + batchChunk
+			if end > len(projections) {
+				end = len(projections)
+			}
+			batch := &pgx.Batch{}
+			for _, pr := range projections[start:end] {
+				batch.Queue(`
+					UPDATE kb_doc_governance
+					SET acl_scope_id = $2::uuid, updated_at = now()
+					WHERE file_id = $1::uuid
+				`, pr.id, nullableUUID(pr.scopeID))
+				batch.Queue(`
+					INSERT INTO space_file_fts (file_id, space_id, rel_path, title, lifecycle_status, acl_scope_id, allowed_principals, updated_at)
+					VALUES (
+						$1::uuid, $2::uuid, $3, $3,
+						COALESCE((SELECT lifecycle_status FROM kb_doc_governance WHERE file_id = $1::uuid), 'draft'),
+						$4::uuid, $5::text[], now()
+					)
+					ON CONFLICT (file_id) DO UPDATE SET
+						rel_path = EXCLUDED.rel_path,
+						acl_scope_id = EXCLUDED.acl_scope_id,
+						allowed_principals = EXCLUDED.allowed_principals,
+						updated_at = now()
+				`, pr.id, space.ID, pr.relPath, nullableUUID(pr.scopeID), pr.principals)
+			}
+			br := tx.SendBatch(ctx, batch)
+			for i := 0; i < batch.Len(); i++ {
+				if _, execErr := br.Exec(); execErr != nil {
+					_ = br.Close()
+					return nil, nil, fmt.Errorf("kb: batch reproject acl index: %w", execErr)
+				}
+			}
+			if closeErr := br.Close(); closeErr != nil {
+				return nil, nil, fmt.Errorf("kb: close acl reproject batch: %w", closeErr)
+			}
+		}
+
+		if err := tx.Commit(ctx); err != nil {
+			return nil, nil, fmt.Errorf("kb: commit acl reproject tx: %w", err)
 		}
 	}
 
@@ -1224,7 +1416,7 @@ func (s *VFSService) ReprojectACLForTarget(ctx context.Context, space spaceRecor
 				probe = probe + "/__probe__"
 			}
 		}
-		_, representativePrincipals, _ = s.computeAllowedPrincipalsWithPolicies(ctx, space, probe, policies)
+		_, representativePrincipals, _ = s.computeAllowedPrincipalsWithPoliciesCached(ctx, space, probe, policies, userDeptCache)
 	}
 	return affectedIDs, representativePrincipals, nil
 }

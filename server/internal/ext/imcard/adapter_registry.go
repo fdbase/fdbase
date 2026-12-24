@@ -177,7 +177,9 @@ func (r *AdapterRegistry) ensureManifestDefaults() {
 	})
 }
 
-func discoverPluginsDir() string {
+// DiscoverPluginsDir resolves the local plugins directory from FDBASE_PLUGINS_DIR,
+// upward working directory walk, /app/plugins, or source tree fallback.
+func DiscoverPluginsDir() string {
 	if envDir := strings.TrimSpace(os.Getenv("FDBASE_PLUGINS_DIR")); envDir != "" {
 		if info, err := os.Stat(envDir); err == nil && info.IsDir() {
 			return envDir
@@ -210,4 +212,8 @@ func discoverPluginsDir() string {
 		}
 	}
 	return ""
+}
+
+func discoverPluginsDir() string {
+	return DiscoverPluginsDir()
 }

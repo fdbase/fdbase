@@ -156,6 +156,28 @@ func (s *PostgresStore) GetSpaceBySlug(ctx context.Context, orgID, slug string) 
 	return sp, err
 }
 
+// GetSpaceByID performs an O(1) primary-key lookup of a space (including org_id and slug).
+func (s *PostgresStore) GetSpaceByID(ctx context.Context, spaceID string) (Space, error) {
+	if s == nil || s.pool == nil {
+		return Space{}, ErrNotFound
+	}
+	sid := strings.TrimSpace(spaceID)
+	if sid == "" {
+		return Space{}, ErrNotFound
+	}
+	var sp Space
+	err := s.pool.QueryRow(ctx, `
+		SELECT id::text, org_id::text, slug, name, kind, description, mount_path, created_at
+		FROM spaces
+		WHERE id = $1::uuid
+		LIMIT 1
+	`, sid).Scan(&sp.ID, &sp.OrgID, &sp.Slug, &sp.Name, &sp.Kind, &sp.Description, &sp.MountPath, &sp.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Space{}, ErrNotFound
+	}
+	return sp, err
+}
+
 func (s *PostgresStore) CreateSpace(ctx context.Context, in CreateSpaceInput) (Space, error) {
 	if err := ValidateSlug(in.Slug); err != nil {
 		return Space{}, err

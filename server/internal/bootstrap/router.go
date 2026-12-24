@@ -389,11 +389,12 @@ func buildExtensionsHandler(
 	tablesStore, _ := extruntime.LookupOne(rt.CordisContainer, CapTablesStore)
 	wfSvc, _ := extruntime.LookupOne(rt.CordisContainer, CapWorkflowsService)
 	dsSvc, _ := extruntime.LookupOne(rt.CordisContainer, CapDevStudioService)
+	ontSvc, _ := extruntime.LookupOne(rt.CordisContainer, CapOntologyService)
 	lifecycle := fitout.NewLifecycleStore(fitoutPool, ovStore).
 		WithCoreVersion(config.Version).
 		WithCapabilityResolver(func() map[string]bool { return fitoutwire.ResolveActiveCapabilities(rt.CordisContainer, rt.ExtRegistry) }).
 		WithMaterializer(fitoutwire.NewMaterializer(fitoutwire.Deps{
-			Store: rt.Store, Tables: tablesStore, Workflows: wfSvc, DevStudio: dsSvc, Container: rt.CordisContainer, ExtRegistry: rt.ExtRegistry,
+			Store: rt.Store, Tables: tablesStore, Workflows: wfSvc, DevStudio: dsSvc, Ontology: ontSvc, Container: rt.CordisContainer, ExtRegistry: rt.ExtRegistry,
 		}))
 	var trustedKeys []ed25519.PublicKey
 	for _, raw := range strings.Split(strings.TrimSpace(os.Getenv("FDBASE_FITOUT_TRUSTED_PUBKEYS")), ",") {

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -2191,6 +2192,12 @@ func buildRecordWhereSQLMode(tableID string, fields []Field, in QueryRecordsInpu
 		whereB.WriteString(`) `)
 	}
 
+	if extraSQL := strings.TrimSpace(in.ExtraWhereSQL); extraSQL != "" {
+		if err := appendExtraWherePredicateSQL(whereB, extraSQL, in.ExtraWhereArgs); err != nil {
+			return nil, err
+		}
+	}
+
 	if kw := strings.TrimSpace(in.Search); kw != "" {
 		if useFTS {
 			if tsQuery := buildRecordFTSPrefixQuery(kw); tsQuery != "" {
@@ -2244,6 +2251,110 @@ func buildRecordWhereSQLMode(tableID string, fields []Field, in QueryRecordsInpu
 
 	return whereB, nil
 }
+
+func appendExtraWherePredicateSQL(b *db.Builder, rawSQL string, args []any) error {
+	s := strings.TrimSpace(rawSQL)
+	if s == "" {
+		return nil
+	}
+	if len(s) > 4096 {
+		return fmt.Errorf("%w: extra_where_sql exceeds max length", ErrInvalid)
+	}
+	// Validate syntax safety outside single-quoted string literals and rebind $1..$N via Builder.WriteArg.
+	var (
+		inSingleQuote bool
+		parenDepth    int
+		segStart      int
+	)
+	flushLiteral := func(chunk string) error {
+		if strings.ContainsAny(chunk, ";\x00") ||
+			strings.Contains(chunk, "--") ||
+			strings.Contains(chunk, "/*") ||
+			strings.Contains(chunk, "*/") {
+			return fmt.Errorf("%w: forbidden token in extra_where_sql", ErrInvalid)
+		}
+		if reForbiddenExtraWhereKeyword.MatchString(chunk) {
+			return fmt.Errorf("%w: forbidden SQL keyword in extra_where_sql", ErrInvalid)
+		}
+		return nil
+	}
+
+	b.WriteString(` AND (`)
+	for i := 0; i < len(s); {
+		ch := s[i]
+		if inSingleQuote {
+			if ch == '\'' {
+				if i+1 < len(s) && s[i+1] == '\'' {
+					i += 2
+					continue
+				}
+				inSingleQuote = false
+				b.WriteString(s[segStart : i+1])
+				i++
+				segStart = i
+				continue
+			}
+			i++
+			continue
+		}
+		switch ch {
+		case '\'':
+			if err := flushLiteral(s[segStart:i]); err != nil {
+				return err
+			}
+			b.WriteString(s[segStart:i])
+			segStart = i
+			inSingleQuote = true
+			i++
+		case '(':
+			parenDepth++
+			i++
+		case ')':
+			parenDepth--
+			if parenDepth < 0 {
+				return fmt.Errorf("%w: unbalanced parentheses in extra_where_sql", ErrInvalid)
+			}
+			i++
+		case '$':
+			j := i + 1
+			for j < len(s) && s[j] >= '0' && s[j] <= '9' {
+				j++
+			}
+			if j == i+1 {
+				return fmt.Errorf("%w: invalid placeholder in extra_where_sql", ErrInvalid)
+			}
+			idx, err := strconv.Atoi(s[i+1 : j])
+			if err != nil || idx < 1 || idx > len(args) {
+				return fmt.Errorf("%w: placeholder $%s out of range (args=%d)", ErrInvalid, s[i+1:j], len(args))
+			}
+			if err := flushLiteral(s[segStart:i]); err != nil {
+				return err
+			}
+			b.WriteString(s[segStart:i])
+			b.WriteArg(args[idx-1])
+			i = j
+			segStart = i
+		default:
+			i++
+		}
+	}
+	if inSingleQuote {
+		return fmt.Errorf("%w: unterminated string literal in extra_where_sql", ErrInvalid)
+	}
+	if parenDepth != 0 {
+		return fmt.Errorf("%w: unbalanced parentheses in extra_where_sql", ErrInvalid)
+	}
+	if segStart < len(s) {
+		if err := flushLiteral(s[segStart:]); err != nil {
+			return err
+		}
+		b.WriteString(s[segStart:])
+	}
+	b.WriteString(`) `)
+	return nil
+}
+
+var reForbiddenExtraWhereKeyword = regexp.MustCompile(`(?i)\b(?:select|from|join|union|insert|update|delete|drop|alter|create|truncate|grant|revoke|copy|execute|with|into|returning|call|set|lock|explain|pg_sleep)\b`)
 
 func appendFilterPredicateSQL(b *db.Builder, flt QueryFilter, fieldByKey map[string]Field, canViewSensitive bool) error {
 	key := strings.TrimSpace(flt.Field)

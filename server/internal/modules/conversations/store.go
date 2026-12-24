@@ -624,25 +624,8 @@ func (s *PGStore) ListConversations(ctx context.Context, filter ListConversation
 		query = fmt.Sprintf(`
 			SELECT
 				%s,
-				COALESCE((
-					SELECT COUNT(*)::bigint
-					FROM conversation_messages m_u
-					WHERE m_u.conversation_id = c.id
-					  AND m_u.seq > COALESCE(cp_me.last_read_seq, 0)
-					  AND m_u.deleted_at IS NULL
-					  AND (m_u.parent_message_id IS NULL OR m_u.broadcast_to_channel = true)
-					  AND (cp_me.id IS NULL OR m_u.sender_participant_id IS DISTINCT FROM cp_me.id)
-				), 0) AS unread_count,
-				COALESCE((
-					SELECT COUNT(*)::bigint
-					FROM conversation_messages m_m
-					WHERE m_m.conversation_id = c.id
-					  AND m_m.seq > COALESCE(cp_me.last_read_seq, 0)
-					  AND m_m.deleted_at IS NULL
-					  AND (m_m.parent_message_id IS NULL OR m_m.broadcast_to_channel = true)
-					  AND (cp_me.id IS NULL OR m_m.sender_participant_id IS DISTINCT FROM cp_me.id)
-					  AND m_m.mentions && CASE WHEN cp_me.id IS NOT NULL THEN ARRAY[$%d::uuid, cp_me.id] ELSE ARRAY[$%d::uuid] END
-				), 0) AS unread_mentions_count,
+				COALESCE(unread_stats.unread_count, 0) AS unread_count,
+				COALESCE(unread_stats.unread_mentions_count, 0) AS unread_mentions_count,
 				COALESCE(cp_me.role, '') AS my_role,
 				COALESCE(cp_me.notification_level, '') AS notification_level,
 				COALESCE((
@@ -658,6 +641,20 @@ func (s *PGStore) ListConversations(ctx context.Context, filter ListConversation
 				AND cp_me.subject_type = 'user'
 				AND cp_me.subject_id = $%d::uuid
 				AND cp_me.status <> 'left'
+			LEFT JOIN LATERAL (
+				SELECT
+					COUNT(*)::bigint AS unread_count,
+					COUNT(*) FILTER (
+						WHERE m_u.mentions && CASE WHEN cp_me.id IS NOT NULL THEN ARRAY[$%d::uuid, cp_me.id] ELSE ARRAY[$%d::uuid] END
+					)::bigint AS unread_mentions_count
+				FROM conversation_messages m_u
+				WHERE c.last_seq > COALESCE(cp_me.last_read_seq, 0)
+				  AND m_u.conversation_id = c.id
+				  AND m_u.seq > COALESCE(cp_me.last_read_seq, 0)
+				  AND m_u.deleted_at IS NULL
+				  AND (m_u.parent_message_id IS NULL OR m_u.broadcast_to_channel = true)
+				  AND (cp_me.id IS NULL OR m_u.sender_participant_id IS DISTINCT FROM cp_me.id)
+			) unread_stats ON TRUE
 		`, convSelectColumnsWithSpaceSlug, viewerArgIdx, viewerArgIdx, viewerArgIdx)
 	} else {
 		query = fmt.Sprintf(`

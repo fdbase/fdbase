@@ -399,18 +399,27 @@ type rateEvent struct {
 	tokens int
 }
 
+const (
+	// maxRateLimiterBuckets bounds in-memory scope keys tracked by RateLimiter to prevent
+	// unbounded map growth over long daemon lifetimes under high-cardinality traffic.
+	maxRateLimiterBuckets = 4096
+)
+
 // RateLimiter implements a thread-safe 60-second sliding-window RPM and TPM rate limiter.
 type RateLimiter struct {
-	mu      sync.Mutex
-	nowFn   func() time.Time
-	buckets map[string][]rateEvent
+	mu          sync.Mutex
+	nowFn       func() time.Time
+	buckets     map[string][]rateEvent
+	maxBuckets  int
+	lastPruneAt time.Time
 }
 
 // NewRateLimiter constructs a new in-memory sliding-window RateLimiter.
 func NewRateLimiter() *RateLimiter {
 	return &RateLimiter{
-		nowFn:   time.Now,
-		buckets: make(map[string][]rateEvent),
+		nowFn:      time.Now,
+		buckets:    make(map[string][]rateEvent),
+		maxBuckets: maxRateLimiterBuckets,
 	}
 }
 
@@ -425,6 +434,34 @@ func (r *RateLimiter) SetClock(fn func() time.Time) {
 	r.nowFn = fn
 }
 
+// BucketCount returns the current number of tracked scope keys (primarily for telemetry and tests).
+func (r *RateLimiter) BucketCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.buckets)
+}
+
+// PruneStale removes all tracked scope keys whose events have expired beyond the 60s window.
+// Returns the number of evicted scope keys.
+func (r *RateLimiter) PruneStale() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.pruneStaleLocked(r.nowFn())
+}
+
+func (r *RateLimiter) pruneStaleLocked(now time.Time) int {
+	cutoff := now.Add(-time.Minute)
+	evicted := 0
+	for key, events := range r.buckets {
+		if len(events) == 0 || events[len(events)-1].ts.Before(cutoff) {
+			delete(r.buckets, key)
+			evicted++
+		}
+	}
+	r.lastPruneAt = now
+	return evicted
+}
+
 // Allow checks and records a request with estimatedTokens against rpmLimit and tpmLimit over a 60s window.
 func (r *RateLimiter) Allow(scopeKey string, rpmLimit, tpmLimit, estimatedTokens int) (bool, time.Duration) {
 	if rpmLimit <= 0 && tpmLimit <= 0 {
@@ -435,6 +472,16 @@ func (r *RateLimiter) Allow(scopeKey string, rpmLimit, tpmLimit, estimatedTokens
 
 	now := r.nowFn()
 	cutoff := now.Add(-time.Minute)
+	maxKeys := r.maxBuckets
+	if maxKeys <= 0 {
+		maxKeys = maxRateLimiterBuckets
+	}
+	if len(r.buckets) >= maxKeys || (!r.lastPruneAt.IsZero() && now.Sub(r.lastPruneAt) >= 5*time.Minute && len(r.buckets) > 256) {
+		r.pruneStaleLocked(now)
+	} else if r.lastPruneAt.IsZero() {
+		r.lastPruneAt = now
+	}
+
 	events := r.buckets[scopeKey]
 
 	// Prune events older than 60s.
@@ -454,8 +501,10 @@ func (r *RateLimiter) Allow(scopeKey string, rpmLimit, tpmLimit, estimatedTokens
 			if d := pruned[0].ts.Add(time.Minute).Sub(now); d > 0 {
 				retryAfter = d
 			}
+			r.buckets[scopeKey] = pruned
+		} else {
+			delete(r.buckets, scopeKey)
 		}
-		r.buckets[scopeKey] = pruned
 		return false, retryAfter
 	}
 	if tpmLimit > 0 && totalTokens+reqTokens > tpmLimit {
@@ -464,8 +513,10 @@ func (r *RateLimiter) Allow(scopeKey string, rpmLimit, tpmLimit, estimatedTokens
 			if d := pruned[0].ts.Add(time.Minute).Sub(now); d > 0 {
 				retryAfter = d
 			}
+			r.buckets[scopeKey] = pruned
+		} else {
+			delete(r.buckets, scopeKey)
 		}
-		r.buckets[scopeKey] = pruned
 		return false, retryAfter
 	}
 
