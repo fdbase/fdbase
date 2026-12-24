@@ -162,3 +162,112 @@ func TestChildEnvDenyListCompleteness(t *testing.T) {
 	}
 	_ = strings.TrimSpace
 }
+
+func TestSupervisorRuntimeRequireDualUIDAndSecretIsolation(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("non-root unix domain socket test")
+	}
+
+	sockDir, err := os.MkdirTemp("/tmp", "fdb-sup-dual-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockPath := filepath.Join(sockDir, "agent-supervisor.sock")
+
+	euid := os.Geteuid()
+	egid := os.Getegid()
+
+	srv, err := NewAgentSupervisorServer(AgentSupervisorConfig{
+		SocketPath:  sockPath,
+		ExpectedUID: euid,
+	})
+	if err != nil {
+		t.Fatalf("NewAgentSupervisorServer: %v", err)
+	}
+	srvCtx, srvCancel := context.WithCancel(context.Background())
+	defer srvCancel()
+	errCh := make(chan error, 1)
+	go func() { errCh <- srv.Serve(srvCtx) }()
+	defer func() {
+		srvCancel()
+		_ = srv.Close()
+		<-errCh
+	}()
+
+	// 1. Socket file must be created with mode 0660 (zero world access).
+	info, err := os.Stat(sockPath)
+	if err != nil {
+		t.Fatalf("stat supervisor socket: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o660 {
+		t.Fatalf("supervisor socket perm = %04o, want 0660", perm)
+	}
+
+	// Ambient control-plane secrets in parent environment must NEVER leak into child processes.
+	t.Setenv("FDBASE_DATABASE_URL", "postgres://secret@127.0.0.1:5432/fdbase")
+	t.Setenv("FDBASE_MASTER_KEY", "0123456789abcdef0123456789abcdef")
+	t.Setenv("OPENAI_API_KEY", "sk-control-plane-secret")
+
+	rt := NewSupervisorRuntime(sockPath, euid, egid)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// 2a. Fail-closed when caller EUID == AgentUID with RequireDualUID: true (prevents misconfigured same-UID deployment).
+	sameUIDCfg := DefaultProcessConfig("/bin/sh", []string{"-c", "echo should-not-run"}, t.TempDir())
+	sameUIDCfg.RequireDualUID = true
+	sameUIDCfg.AgentUID = euid
+	sameUIDCfg.AgentGID = egid
+	if _, err := rt.Spawn(ctx, sameUIDCfg); !errors.Is(err, ErrDualUIDViolation) {
+		t.Fatalf("expected ErrDualUIDViolation when caller EUID == AgentUID, got %v", err)
+	}
+
+	// 2b. Fail-closed when AgentUID <= 0 with RequireDualUID: true.
+	zeroRT := NewSupervisorRuntime(sockPath, 0, 0)
+	zeroCfg := DefaultProcessConfig("/bin/sh", []string{"-c", "echo should-not-run"}, t.TempDir())
+	zeroCfg.RequireDualUID = true
+	if _, err := zeroRT.Spawn(ctx, zeroCfg); !errors.Is(err, ErrDualUIDViolation) {
+		t.Fatalf("expected ErrDualUIDViolation when AgentUID<=0, got %v", err)
+	}
+
+	// Simulate distinct control-plane EUID (e.g. UID 10001) delegating to supervisor EUID (e.g. UID 10002).
+	rt.currentEUID = func() int { return euid + 1 }
+
+	// 2c. Spawn succeeds with RequireDualUID: true when control-plane EUID != supervisor AgentUID.
+	cfg := DefaultProcessConfig(
+		"/bin/sh",
+		[]string{"-c", `printf "OK=%s;DB=%s;MK=%s;OAI=%s" "$SAFE_VAR" "$FDBASE_DATABASE_URL" "$FDBASE_MASTER_KEY" "$OPENAI_API_KEY"`},
+		t.TempDir(),
+	)
+	cfg.RequireDualUID = true
+	cfg.AgentUID = euid
+	cfg.AgentGID = egid
+	cfg.EnvWhitelist["SAFE_VAR"] = "dual-uid-ok"
+
+	handle, err := rt.Spawn(ctx, cfg)
+	if err != nil {
+		t.Fatalf("SupervisorRuntime.Spawn(RequireDualUID=true) failed: %v", err)
+	}
+	out, err := io.ReadAll(handle.Stdout())
+	if err != nil {
+		t.Fatalf("read stdout: %v", err)
+	}
+	if err := handle.Wait(); err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+	if got := string(out); got != "OK=dual-uid-ok;DB=;MK=;OAI=" {
+		t.Fatalf("child output = %q, want %q", got, "OK=dual-uid-ok;DB=;MK=;OAI=")
+	}
+
+	// 3. Forbidden control-plane env vars explicitly placed in EnvWhitelist are rejected.
+	for _, forbidden := range []string{"FDBASE_DATABASE_URL", "FDBASE_MASTER_KEY"} {
+		badCfg := DefaultProcessConfig("/bin/sh", []string{"-c", "echo should-not-run"}, t.TempDir())
+		badCfg.RequireDualUID = true
+		badCfg.AgentUID = euid
+		badCfg.AgentGID = egid
+		badCfg.EnvWhitelist[forbidden] = "leaked"
+		if _, err := rt.Spawn(ctx, badCfg); !errors.Is(err, ErrForbiddenEnvVar) {
+			t.Fatalf("expected ErrForbiddenEnvVar for %s, got %v", forbidden, err)
+		}
+	}
+}

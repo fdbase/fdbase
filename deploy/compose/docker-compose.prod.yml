@@ -25,6 +25,8 @@ x-fdbase-common: &fdbase-common
     - no-new-privileges:true
   cap_drop:
     - ALL
+  group_add:
+    - "10002"
   # Note: Dockerfile already sets ENTRYPOINT ["/usr/bin/tini", "--"] as PID 1.
   logging:
     driver: json-file
@@ -162,6 +164,7 @@ services:
     environment:
       <<: *fdbase-env
       FDBASE_NODE_ID: ${FDBASE_NODE_ID:-fdbase-standalone}
+      FDBASE_AGENT_SUPERVISOR_SOCKET: /data/runtime/supervisor/agent-supervisor.sock
     volumes:
       - fdbase_data:/data
     ports:
@@ -169,6 +172,44 @@ services:
     networks:
       - fdbase-internal
       - fdbase-edge
+
+  fdbase-agent-supervisor:
+    image: ${FDBASE_IMAGE:-ghcr.io/realchendahuang/fdbase:${FDBASE_VERSION:-0.3.0}}
+    user: "10002:10002"
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    init: true
+    network_mode: "service:fdbase"
+    depends_on:
+      fdbase:
+        condition: service_healthy
+    command:
+      - /usr/local/bin/fdbased
+      - --agent-supervisor
+      - --supervisor-socket
+      - /data/runtime/supervisor/agent-supervisor.sock
+    environment:
+      FDBASE_DATA_DIR: /data
+      FDBASE_PI_BIN: pi
+      FDBASE_AGENT_UID: ${FDBASE_AGENT_UID:-10002}
+      FDBASE_AGENT_GID: ${FDBASE_AGENT_GID:-10002}
+      FDBASE_AGENT_SUPERVISOR_SOCKET: /data/runtime/supervisor/agent-supervisor.sock
+    volumes:
+      - fdbase_data:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+    healthcheck:
+      test: ["CMD-SHELL", "test -S /data/runtime/supervisor/agent-supervisor.sock"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
 
   # ----------------------------------------------------------------------------
   # Optional Profile: --profile refinery
@@ -256,10 +297,50 @@ services:
       FDBASE_NODE_PEER_URL: http://fdbase-a:8080
       FDBASE_CLUSTER_PEERS: fdbase-a=http://fdbase-a:8080,fdbase-b=http://fdbase-b:8080
       FDBASE_CLUSTER_SECRET: ${FDBASE_CLUSTER_SECRET:-change_me_ha_cluster_secret}
+      FDBASE_AGENT_SUPERVISOR_SOCKET: /data/runtime/supervisor/agent-supervisor-a.sock
     volumes:
       - fdbase_data:/data
     networks:
       - fdbase-internal
+
+  fdbase-a-supervisor:
+    image: ${FDBASE_IMAGE:-ghcr.io/realchendahuang/fdbase:${FDBASE_VERSION:-0.3.0}}
+    profiles: ["ha"]
+    user: "10002:10002"
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    init: true
+    network_mode: "service:fdbase-a"
+    depends_on:
+      fdbase-a:
+        condition: service_healthy
+    command:
+      - /usr/local/bin/fdbased
+      - --agent-supervisor
+      - --supervisor-socket
+      - /data/runtime/supervisor/agent-supervisor-a.sock
+    environment:
+      FDBASE_DATA_DIR: /data
+      FDBASE_PI_BIN: pi
+      FDBASE_AGENT_UID: ${FDBASE_AGENT_UID:-10002}
+      FDBASE_AGENT_GID: ${FDBASE_AGENT_GID:-10002}
+      FDBASE_AGENT_SUPERVISOR_SOCKET: /data/runtime/supervisor/agent-supervisor-a.sock
+    volumes:
+      - fdbase_data:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+    healthcheck:
+      test: ["CMD-SHELL", "test -S /data/runtime/supervisor/agent-supervisor-a.sock"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
 
   fdbase-b:
     <<: *fdbase-common
@@ -275,10 +356,50 @@ services:
       FDBASE_NODE_PEER_URL: http://fdbase-b:8080
       FDBASE_CLUSTER_PEERS: fdbase-a=http://fdbase-a:8080,fdbase-b=http://fdbase-b:8080
       FDBASE_CLUSTER_SECRET: ${FDBASE_CLUSTER_SECRET:-change_me_ha_cluster_secret}
+      FDBASE_AGENT_SUPERVISOR_SOCKET: /data/runtime/supervisor/agent-supervisor-b.sock
     volumes:
       - fdbase_data:/data
     networks:
       - fdbase-internal
+
+  fdbase-b-supervisor:
+    image: ${FDBASE_IMAGE:-ghcr.io/realchendahuang/fdbase:${FDBASE_VERSION:-0.3.0}}
+    profiles: ["ha"]
+    user: "10002:10002"
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    init: true
+    network_mode: "service:fdbase-b"
+    depends_on:
+      fdbase-b:
+        condition: service_healthy
+    command:
+      - /usr/local/bin/fdbased
+      - --agent-supervisor
+      - --supervisor-socket
+      - /data/runtime/supervisor/agent-supervisor-b.sock
+    environment:
+      FDBASE_DATA_DIR: /data
+      FDBASE_PI_BIN: pi
+      FDBASE_AGENT_UID: ${FDBASE_AGENT_UID:-10002}
+      FDBASE_AGENT_GID: ${FDBASE_AGENT_GID:-10002}
+      FDBASE_AGENT_SUPERVISOR_SOCKET: /data/runtime/supervisor/agent-supervisor-b.sock
+    volumes:
+      - fdbase_data:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+    healthcheck:
+      test: ["CMD-SHELL", "test -S /data/runtime/supervisor/agent-supervisor-b.sock"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
 
   caddy-ha:
     image: caddy:2.9-alpine

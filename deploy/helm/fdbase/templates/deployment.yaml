@@ -44,6 +44,34 @@ spec:
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       terminationGracePeriodSeconds: 30
+      {{- if .Values.agentSupervisor.enabled }}
+      initContainers:
+        - name: init-dirs
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - /bin/sh
+            - -ec
+            - >
+              /usr/local/bin/fdbased --init-dirs --data-dir {{ .Values.config.dataDir | quote }} &&
+              mkdir -p /run/fdbase-agent/supervisor &&
+              chgrp {{ .Values.config.agentGid }} /run/fdbase-agent/supervisor &&
+              chmod 0770 /run/fdbase-agent/supervisor
+          env:
+            - name: FDBASE_DATA_DIR
+              value: {{ .Values.config.dataDir | quote }}
+            - name: FDBASE_AGENT_UID
+              value: {{ .Values.config.agentUid | quote }}
+            - name: FDBASE_AGENT_GID
+              value: {{ .Values.config.agentGid | quote }}
+          volumeMounts:
+            - name: data
+              mountPath: {{ .Values.config.dataDir }}
+            - name: agent-supervisor-run
+              mountPath: /run/fdbase-agent
+      {{- end }}
       containers:
         - name: fdbase
           securityContext:
@@ -184,6 +212,42 @@ spec:
           volumeMounts:
             - name: data
               mountPath: {{ .Values.config.dataDir }}
+            {{- if .Values.agentSupervisor.enabled }}
+            - name: agent-supervisor-run
+              mountPath: /run/fdbase-agent
+            {{- end }}
+        {{- if .Values.agentSupervisor.enabled }}
+        - name: agent-supervisor
+          securityContext:
+            {{- toYaml .Values.agentSupervisor.securityContext | nindent 12 }}
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - /usr/local/bin/fdbased
+            - --agent-supervisor
+            - --supervisor-socket
+            - {{ .Values.agentSupervisor.socketPath | default "/run/fdbase-agent/supervisor/agent-supervisor.sock" | quote }}
+          env:
+            - name: FDBASE_DATA_DIR
+              value: {{ .Values.config.dataDir | quote }}
+            - name: FDBASE_PI_BIN
+              value: {{ .Values.config.piBin | quote }}
+            - name: FDBASE_AGENT_UID
+              value: {{ .Values.config.agentUid | quote }}
+            - name: FDBASE_AGENT_GID
+              value: {{ .Values.config.agentGid | quote }}
+            - name: FDBASE_AGENT_SUPERVISOR_SOCKET
+              value: {{ .Values.agentSupervisor.socketPath | default "/run/fdbase-agent/supervisor/agent-supervisor.sock" | quote }}
+          {{- with .Values.agentSupervisor.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: data
+              mountPath: {{ .Values.config.dataDir }}
+            - name: agent-supervisor-run
+              mountPath: /run/fdbase-agent
+        {{- end }}
       volumes:
         - name: data
           {{- if .Values.persistence.enabled }}
@@ -192,6 +256,10 @@ spec:
           {{- else }}
           emptyDir: {}
           {{- end }}
+        {{- if .Values.agentSupervisor.enabled }}
+        - name: agent-supervisor-run
+          emptyDir: {}
+        {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

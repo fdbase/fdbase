@@ -237,6 +237,7 @@ func TestEnsureDataDirsPreservesStrictPermissions(t *testing.T) {
 		"spaces",
 		"sessions",
 		"runtime/sessions",
+		"runtime/supervisor",
 	}
 	for _, sub := range agentShared0770 {
 		info, err := os.Stat(filepath.Join(root, sub))
@@ -246,6 +247,20 @@ func TestEnsureDataDirsPreservesStrictPermissions(t *testing.T) {
 		if perm := info.Mode().Perm(); perm != 0o770 {
 			t.Fatalf("agent-shared dir %s perm = %04o, want 0770", sub, perm)
 		}
+	}
+
+	foundSupervisorDir := false
+	for _, sub := range StandardDataDirs {
+		if sub == "runtime/supervisor" {
+			foundSupervisorDir = true
+			break
+		}
+	}
+	if !foundSupervisorDir {
+		t.Fatalf("expected runtime/supervisor in StandardDataDirs")
+	}
+	if got := StandardDataDirMode("runtime/supervisor"); got != 0o770 {
+		t.Fatalf("StandardDataDirMode(runtime/supervisor) = %04o, want 0770", got)
 	}
 }
 

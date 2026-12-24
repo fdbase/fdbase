@@ -26,6 +26,7 @@ users:
   - name: fdbased
     uid: "10001"
     primary_group: fdbased
+    groups: fdbase-agent
     system: true
     no_create_home: true
     homedir: /var/lib/fdbase
@@ -160,6 +161,48 @@ write_files:
       [Install]
       WantedBy=multi-user.target
 
+  # Hardened UID 10002 agent process supervisor unit (matches deploy/systemd/fdbase-agent-supervisor.service)
+  - path: /etc/systemd/system/fdbase-agent-supervisor.service
+    owner: root:root
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=FDBase Agent Process Supervisor (OEM Appliance)
+      After=network-online.target fdbase-first-boot.service
+      Wants=network-online.target
+
+      [Service]
+      Type=simple
+      User=fdbase-agent
+      Group=fdbase-agent
+      WorkingDirectory=/var/lib/fdbase/runtime
+      RuntimeDirectory=fdbase-agent
+      RuntimeDirectoryMode=0770
+      RuntimeDirectoryPreserve=yes
+      Environment=FDBASE_DATA_DIR=/var/lib/fdbase
+      Environment=FDBASE_AGENT_UID=10002
+      Environment=FDBASE_AGENT_GID=10002
+      ExecStart=/usr/local/bin/fdbased --agent-supervisor --supervisor-socket /run/fdbase-agent/supervisor.sock
+      Restart=on-failure
+      RestartSec=3s
+      TimeoutStartSec=30s
+      TimeoutStopSec=30s
+      KillMode=mixed
+      LimitNOFILE=65536
+      ProtectSystem=strict
+      ReadWritePaths=/var/lib/fdbase/spaces /var/lib/fdbase/sessions /var/lib/fdbase/runtime/sessions /var/lib/fdbase/runtime/supervisor /run/fdbase-agent
+      ProtectHome=true
+      PrivateTmp=true
+      NoNewPrivileges=true
+      ProtectKernelTunables=true
+      ProtectKernelModules=true
+      ProtectControlGroups=true
+      RestrictSUIDSGID=true
+      LockPersonality=true
+
+      [Install]
+      WantedBy=multi-user.target
+
   # Hardened native fdbased systemd unit (matches deploy/systemd/fdbased.service)
   - path: /etc/systemd/system/fdbased.service
     owner: root:root
@@ -167,14 +210,16 @@ write_files:
     content: |
       [Unit]
       Description=FDBase Control Plane Daemon (OEM Appliance)
-      After=network-online.target postgresql.service fdbase-first-boot.service
-      Wants=network-online.target
+      After=network-online.target postgresql.service fdbase-first-boot.service fdbase-agent-supervisor.service
+      Wants=network-online.target fdbase-agent-supervisor.service
 
       [Service]
       Type=simple
       User=fdbased
       Group=fdbased
+      SupplementaryGroups=fdbase-agent
       WorkingDirectory=/var/lib/fdbase
+      Environment=FDBASE_AGENT_SUPERVISOR_SOCKET=/run/fdbase-agent/supervisor.sock
       EnvironmentFile=-/etc/fdbase/fdbase.env
       ExecStart=/usr/local/bin/fdbased
       Restart=on-failure
@@ -183,6 +228,7 @@ write_files:
       LimitNOFILE=65536
       ProtectSystem=strict
       ReadWritePaths=/var/lib/fdbase
+      ReadWritePaths=-/run/fdbase-agent
       ReadWritePaths=-/run/fdbase-updater
       ProtectHome=true
       PrivateTmp=true
@@ -276,6 +322,7 @@ runcmd:
     # FDBASE_S3_ALLOW_PRIVATE_LAN=false
     FDBASE_AGENT_UID=10002
     FDBASE_AGENT_GID=10002
+    FDBASE_AGENT_SUPERVISOR_SOCKET=/run/fdbase-agent/supervisor.sock
     FDBASE_DEPLOY_MODE=oem
     FDBASE_OFFLINE_MODE=false
     FDBASE_UPDATE_CHECK_ENABLED=true
@@ -293,11 +340,12 @@ runcmd:
       chmod 0600 /etc/fdbase/fdbase.env
     fi
 
-  # 3. Enable mDNS, Docker, first-boot initializer, and fdbased
+  # 3. Enable mDNS, Docker, first-boot initializer, agent supervisor, and fdbased
   - systemctl daemon-reload
   - systemctl enable --now avahi-daemon docker postgresql
-  - systemctl enable fdbase-first-boot.service fdbased.service fdbase-updater.socket
+  - systemctl enable fdbase-first-boot.service fdbase-agent-supervisor.service fdbased.service fdbase-updater.socket
   - systemctl start fdbase-first-boot.service
+  - systemctl start fdbase-agent-supervisor.service
   - systemctl start fdbase-updater.socket
   - systemctl start fdbased.service
 

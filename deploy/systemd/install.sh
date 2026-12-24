@@ -314,6 +314,7 @@ ensure_dual_uid_users() {
     printf '[dry-run] groupadd --gid %s %s (if absent)\n' "$AGENT_GID" "$AGENT_USER"
     printf '[dry-run] useradd --system --uid %s --gid %s --home-dir %s/runtime --shell /bin/bash --no-create-home %s (if absent)\n' \
       "$AGENT_UID" "$AGENT_GID" "$DATA_DIR" "$AGENT_USER"
+    printf '[dry-run] usermod -aG %s %s\n' "$AGENT_USER" "$FDBASED_USER"
     return 0
   fi
 
@@ -342,6 +343,7 @@ ensure_dual_uid_users() {
       --no-create-home \
       "$AGENT_USER"
   fi
+  usermod -aG "$AGENT_USER" "$FDBASED_USER"
 }
 
 # Atomically replace a symlink via temp symlink + `mv -Tf` (single kernel rename(2) on Linux).
@@ -697,6 +699,7 @@ prepare_directories_and_master_key() {
     "${DATA_DIR}/sessions" \
     "${DATA_DIR}/runtime" \
     "${DATA_DIR}/runtime/sessions" \
+    "${DATA_DIR}/runtime/supervisor" \
     "${DATA_DIR}/runtime/tokens" \
     "${DATA_DIR}/shared-cache" \
     "${DATA_DIR}/skills"
@@ -722,7 +725,7 @@ prepare_directories_and_master_key() {
     "${DATA_DIR}/skills" \
     "${DATA_DIR}/brand" \
     "${DATA_DIR}/apps"
-  run_cmd chmod 0770 "${DATA_DIR}/spaces" "${DATA_DIR}/sessions" "${DATA_DIR}/runtime/sessions"
+  run_cmd chmod 0770 "${DATA_DIR}/spaces" "${DATA_DIR}/sessions" "${DATA_DIR}/runtime/sessions" "${DATA_DIR}/runtime/supervisor"
 
   local key_file="${DATA_DIR}/.master.key"
   if [[ "$DRY_RUN" == "true" ]]; then
@@ -754,19 +757,23 @@ install_config_and_units() {
   local env_target="${CONFIG_DIR}/fdbase.env"
   local unit_src="${SCRIPT_DIR}/fdbased.service"
   local unit_dst="${SYSTEMD_DIR}/fdbased.service"
+  local supervisor_unit_src="${SCRIPT_DIR}/fdbase-agent-supervisor.service"
+  local supervisor_unit_dst="${SYSTEMD_DIR}/fdbase-agent-supervisor.service"
   local updater_sock_src="${SCRIPT_DIR}/fdbase-updater.socket"
   local updater_svc_src="${SCRIPT_DIR}/fdbase-updater.service"
 
   [[ -f "$unit_src" ]] || die "Missing systemd unit file: ${unit_src}"
+  [[ -f "$supervisor_unit_src" ]] || die "Missing systemd unit file: ${supervisor_unit_src}"
 
   if [[ "$DRY_RUN" == "true" ]]; then
     printf '[dry-run] install -m 0600 -o %s -g %s %s %s (if absent)\n' \
       "$FDBASED_USER" "$FDBASED_USER" "$env_template" "$env_target"
+    printf '[dry-run] install -m 0644 %s %s\n' "$supervisor_unit_src" "$supervisor_unit_dst"
     printf '[dry-run] install -m 0644 %s %s\n' "$unit_src" "$unit_dst"
     if [[ -f "$updater_sock_src" && -f "$updater_svc_src" ]]; then
       printf '[dry-run] install -m 0644 %s %s %s/\n' "$updater_sock_src" "$updater_svc_src" "$SYSTEMD_DIR"
     fi
-    printf '[dry-run] systemctl daemon-reload && systemctl enable fdbased.service\n'
+    printf '[dry-run] systemctl daemon-reload && systemctl enable fdbase-agent-supervisor.service fdbased.service\n'
     if [[ "$ENABLE_UPDATER" == "true" ]]; then
       printf '[dry-run] systemctl enable --now fdbase-updater.socket\n'
     fi
@@ -780,6 +787,7 @@ install_config_and_units() {
     log "Preserving existing ${env_target}"
   fi
 
+  install -m 0644 "$supervisor_unit_src" "$supervisor_unit_dst"
   install -m 0644 "$unit_src" "$unit_dst"
   if [[ -f "$updater_sock_src" && -f "$updater_svc_src" ]]; then
     install -m 0644 "$updater_sock_src" "${SYSTEMD_DIR}/fdbase-updater.socket"
@@ -788,14 +796,14 @@ install_config_and_units() {
 
   if command -v systemctl >/dev/null 2>&1; then
     systemctl daemon-reload
-    systemctl enable fdbased.service
+    systemctl enable fdbase-agent-supervisor.service fdbased.service
     if [[ "$ENABLE_UPDATER" == "true" && -f "${SYSTEMD_DIR}/fdbase-updater.socket" ]]; then
       systemctl enable --now fdbase-updater.socket
       log "Enabled socket-activated fdbase-updater.socket (zero-idle footprint)."
     fi
-    log "systemd unit installed & enabled. Start with: systemctl start fdbased"
+    log "systemd units installed & enabled. Start with: systemctl start fdbase-agent-supervisor fdbased"
   else
-    warn "systemctl not found; installed unit to ${unit_dst} without reloading."
+    warn "systemctl not found; installed units to ${SYSTEMD_DIR} without reloading."
   fi
 }
 
@@ -978,9 +986,9 @@ do_upgrade() {
   refresh_avahi_txt "$VERSION"
 
   if [[ "$DRY_RUN" == "true" ]]; then
-    printf '[dry-run] systemctl restart fdbased.service\n'
+    printf '[dry-run] systemctl restart fdbase-agent-supervisor.service fdbased.service\n'
   elif command -v systemctl >/dev/null 2>&1; then
-    systemctl restart fdbased.service
+    systemctl restart fdbase-agent-supervisor.service fdbased.service
   fi
 
   if ! poll_readyz_watchdog "$VERSION"; then
@@ -989,7 +997,7 @@ do_upgrade() {
       activate_release_symlinks "$prev_dir"
       refresh_avahi_txt "$prev_ver"
       if command -v systemctl >/dev/null 2>&1; then
-        systemctl restart fdbased.service || true
+        systemctl restart fdbase-agent-supervisor.service fdbased.service || true
         journalctl -u fdbased.service -n 50 --no-pager >&2 || true
       fi
       poll_readyz_watchdog "$prev_ver" || warn "Rolled-back release v${prev_ver} did not pass readyz; inspect journalctl -u fdbased"
@@ -1007,7 +1015,7 @@ do_rollback() {
 
   if [[ "$DRY_RUN" == "true" ]]; then
     printf '[dry-run] resolve %s -> atomic swap %s -> previous target\n' "$previous_link" "$current_link"
-    printf '[dry-run] refresh Avahi TXT & systemctl restart fdbased.service\n'
+    printf '[dry-run] refresh Avahi TXT & systemctl restart fdbase-agent-supervisor.service fdbased.service\n'
     printf '[dry-run] poll /api/v1/readyz watchdog (timeout=%ss)\n' "$WATCHDOG_TIMEOUT"
     return 0
   fi
@@ -1023,7 +1031,7 @@ do_rollback() {
   refresh_avahi_txt "$target_ver"
 
   if command -v systemctl >/dev/null 2>&1; then
-    systemctl restart fdbased.service
+    systemctl restart fdbase-agent-supervisor.service fdbased.service
   fi
 
   poll_readyz_watchdog "$target_ver" || die "Rollback to v${target_ver} failed readyz check; inspect 'journalctl -u fdbased -n 80'."

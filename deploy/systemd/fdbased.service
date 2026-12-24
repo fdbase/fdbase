@@ -1,14 +1,16 @@
 [Unit]
 Description=FDBase Control Plane Daemon (FDBase Reference Implementation)
 Documentation=https://github.com/realchendahuang/fdbase/tree/main/docs
-After=network-online.target postgresql.service
-Wants=network-online.target
+After=network-online.target postgresql.service fdbase-agent-supervisor.service
+Wants=network-online.target fdbase-agent-supervisor.service
 
 [Service]
 Type=simple
 User=fdbased
 Group=fdbased
+SupplementaryGroups=fdbase-agent
 WorkingDirectory=/var/lib/fdbase
+Environment=FDBASE_AGENT_SUPERVISOR_SOCKET=/run/fdbase-agent/supervisor.sock
 EnvironmentFile=-/etc/fdbase/fdbase.env
 ExecStart=/usr/local/bin/fdbased
 Restart=on-failure
@@ -21,11 +23,12 @@ LimitNOFILE=65536
 
 # Dual-UID & Filesystem Hardening (ARCHITECTURE.md §1.1 & §7)
 # - fdbased (UID 10001) exclusively owns /var/lib/fdbase/.master.key (0600) & DB DSN.
-# - Agent subprocesses drop privileges to fdbase-agent (UID 10002).
+# - Agent subprocesses are spawned via UID 10002 fdbase-agent-supervisor over UDS.
 # - Optional `-/run/fdbase-updater` allows connect(2) to socket-activated fdbase-updater
 #   (SocketGroup=fdbased, SocketMode=0660) without relaxing ProtectSystem=strict.
 ProtectSystem=strict
 ReadWritePaths=/var/lib/fdbase
+ReadWritePaths=-/run/fdbase-agent
 ReadWritePaths=-/run/fdbase-updater
 ProtectHome=true
 PrivateTmp=true

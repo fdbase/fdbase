@@ -48,6 +48,7 @@ type SupervisorRuntime struct {
 	socketPath      string
 	defaultAgentUID int
 	defaultAgentGID int
+	currentEUID     func() int // Optional hook for tests; defaults to os.Geteuid.
 }
 
 var _ RuntimeDriver = (*SupervisorRuntime)(nil)
@@ -86,7 +87,23 @@ func (r *SupervisorRuntime) Spawn(ctx context.Context, cfg ProcessConfig) (Proce
 	if cfg.ChildOOMScoreAdj == 0 {
 		cfg.ChildOOMScoreAdj = DefaultChildOOMScoreAdj
 	}
-	if err := cfg.Validate(); err != nil {
+	// Dual-UID separation requires distinct non-root control-plane and agent UIDs.
+	// Validate caller-side non-root + distinct-UID invariants before dialing the remote supervisor.
+	if cfg.RequireDualUID {
+		if cfg.AgentUID <= 0 || cfg.AgentGID <= 0 {
+			return nil, fmt.Errorf("%w: RequireDualUID demands non-root AgentUID>0 and AgentGID>0", ErrDualUIDViolation)
+		}
+		getEUID := os.Geteuid
+		if r.currentEUID != nil {
+			getEUID = r.currentEUID
+		}
+		if callerUID := getEUID(); callerUID == cfg.AgentUID {
+			return nil, fmt.Errorf("%w: control plane EUID %d must differ from AgentUID %d when RequireDualUID is enabled", ErrDualUIDViolation, callerUID, cfg.AgentUID)
+		}
+	}
+	validateCfg := cfg
+	validateCfg.RequireDualUID = false
+	if err := validateCfg.Validate(); err != nil {
 		return nil, err
 	}
 
@@ -392,7 +409,11 @@ func (s *AgentSupervisorServer) handleConn(ctx context.Context, conn net.Conn) {
 			sendResp(supervisorSpawnResp{Error: ErrDualUIDViolation.Error() + ": supervisor must not run as root"})
 			return
 		}
-		if procCfg.AgentUID > 0 && os.Geteuid() != procCfg.AgentUID {
+		if procCfg.AgentUID <= 0 {
+			sendResp(supervisorSpawnResp{Error: ErrDualUIDViolation.Error() + ": RequireDualUID demands non-root AgentUID>0"})
+			return
+		}
+		if os.Geteuid() != procCfg.AgentUID {
 			sendResp(supervisorSpawnResp{Error: fmt.Sprintf("%s: supervisor EUID %d != requested AgentUID %d", ErrDualUIDViolation, os.Geteuid(), procCfg.AgentUID)})
 			return
 		}

@@ -1,0 +1,42 @@
+[Unit]
+Description=FDBase Agent Process Supervisor (UID 10002 Dual-UID Isolation)
+Documentation=https://github.com/realchendahuang/fdbase/tree/main/docs
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=fdbase-agent
+Group=fdbase-agent
+WorkingDirectory=/var/lib/fdbase/runtime
+RuntimeDirectory=fdbase-agent
+RuntimeDirectoryMode=0770
+RuntimeDirectoryPreserve=yes
+Environment=FDBASE_DATA_DIR=/var/lib/fdbase
+Environment=FDBASE_AGENT_UID=10002
+Environment=FDBASE_AGENT_GID=10002
+ExecStart=/usr/local/bin/fdbased --agent-supervisor --supervisor-socket /run/fdbase-agent/supervisor.sock
+Restart=on-failure
+RestartSec=3s
+TimeoutStartSec=30s
+TimeoutStopSec=30s
+KillMode=mixed
+LimitNOFILE=65536
+
+# Zero-Secret Dual-UID Hardening:
+# - Intentionally omits EnvironmentFile=/etc/fdbase/fdbase.env (no DB DSN, master key, or LLM keys).
+# - Runs exclusively as unprivileged fdbase-agent (UID/GID 10002) with read-write scoped to
+#   agent workspaces, sessions, supervisor socket dir, and /run/fdbase-agent.
+ProtectSystem=strict
+ReadWritePaths=/var/lib/fdbase/spaces /var/lib/fdbase/sessions /var/lib/fdbase/runtime/sessions /var/lib/fdbase/runtime/supervisor /run/fdbase-agent
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

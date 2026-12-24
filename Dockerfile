@@ -92,7 +92,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN groupadd --gid ${FDBASED_GID} fdbased \
     && useradd --uid ${FDBASED_UID} --gid ${FDBASED_GID} --home-dir /data --shell /usr/sbin/nologin --no-create-home fdbased \
     && groupadd --gid ${FDBASE_AGENT_GID} fdbase-agent \
-    && useradd --uid ${FDBASE_AGENT_UID} --gid ${FDBASE_AGENT_GID} --home-dir /data/runtime --shell /bin/bash --no-create-home fdbase-agent
+    && useradd --uid ${FDBASE_AGENT_UID} --gid ${FDBASE_AGENT_GID} --home-dir /data/runtime --shell /bin/bash --no-create-home fdbase-agent \
+    && usermod -aG fdbase-agent fdbased
 
 WORKDIR /app
 COPY --chmod=0755 --from=go-builder /out/fdbased-slim /usr/local/bin/fdbased
@@ -105,10 +106,10 @@ COPY --from=web-builder /app/web/dist /app/web/dist
 RUN /usr/local/bin/fdbased --init-dirs --data-dir /data \
     && mkdir -p /data/cache/updates \
     && chown -R fdbased:fdbased /data \
-    && chown fdbased:fdbase-agent /data/spaces /data/sessions /data/runtime /data/runtime/sessions /data/runtime/tokens /data/shared-cache /data/skills \
+    && chown fdbased:fdbase-agent /data/spaces /data/sessions /data/runtime /data/runtime/sessions /data/runtime/supervisor /data/runtime/tokens /data/shared-cache /data/skills \
     && chmod 0700 /data/backups /data/blobs /data/meetings /data/agents /data/refinery /data/refinery/.cache /data/cache/assets /data/cache/blobs \
     && chmod 0750 /data/cache /data/cache/updates /data/git /data/runtime /data/runtime/tokens /data/runtime/git /data/runtime/pids /data/shared-cache /data/skills /data/brand /data/apps \
-    && chmod 0770 /data/spaces /data/sessions /data/runtime/sessions
+    && chmod 0770 /data/spaces /data/sessions /data/runtime/sessions /data/runtime/supervisor
 
 ENV FDBASE_PORT=8080 \
     FDBASE_DATA_DIR=/data \
@@ -174,7 +175,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN groupadd --gid ${FDBASED_GID} fdbased \
     && useradd --uid ${FDBASED_UID} --gid ${FDBASED_GID} --home-dir /data --shell /usr/sbin/nologin --no-create-home fdbased \
     && groupadd --gid ${FDBASE_AGENT_GID} fdbase-agent \
-    && useradd --uid ${FDBASE_AGENT_UID} --gid ${FDBASE_AGENT_GID} --home-dir /data/runtime --shell /bin/bash --no-create-home fdbase-agent
+    && useradd --uid ${FDBASE_AGENT_UID} --gid ${FDBASE_AGENT_GID} --home-dir /data/runtime --shell /bin/bash --no-create-home fdbase-agent \
+    && usermod -aG fdbase-agent fdbased
 
 WORKDIR /app
 COPY --chmod=0755 --from=go-builder /out/fdbased-full /usr/local/bin/fdbased
@@ -187,10 +189,10 @@ COPY --from=web-builder /app/web/dist /app/web/dist
 RUN /usr/local/bin/fdbased --init-dirs --data-dir /data \
     && mkdir -p /data/cache/updates \
     && chown -R fdbased:fdbased /data \
-    && chown fdbased:fdbase-agent /data/spaces /data/sessions /data/runtime /data/runtime/sessions /data/runtime/tokens /data/shared-cache /data/skills \
+    && chown fdbased:fdbase-agent /data/spaces /data/sessions /data/runtime /data/runtime/sessions /data/runtime/supervisor /data/runtime/tokens /data/shared-cache /data/skills \
     && chmod 0700 /data/backups /data/blobs /data/meetings /data/agents /data/refinery /data/refinery/.cache /data/cache/assets /data/cache/blobs \
     && chmod 0750 /data/cache /data/cache/updates /data/git /data/runtime /data/runtime/tokens /data/runtime/git /data/runtime/pids /data/shared-cache /data/skills /data/brand /data/apps \
-    && chmod 0770 /data/spaces /data/sessions /data/runtime/sessions
+    && chmod 0770 /data/spaces /data/sessions /data/runtime/sessions /data/runtime/supervisor
 
 ENV FDBASE_PORT=8080 \
     FDBASE_DATA_DIR=/data \
