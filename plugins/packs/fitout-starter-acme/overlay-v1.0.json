@@ -1,0 +1,30 @@
+{
+  "schema_version": "fdbase.overlay/v1",
+  "fitout_slug": "acme-fitout",
+  "version": "v1.0",
+  "base_defaults": {
+    "locale": "en",
+    "theme": {
+      "density": "comfortable",
+      "accent": "#1a1a17"
+    }
+  },
+  "bundle_config": {
+    "theme": {
+      "accent": "#0f4c81"
+    },
+    "prompts": {
+      "system": "You are the Acme Operations Assistant (v1.0).",
+      "greeting": "Welcome to Acme Operations v1.0"
+    },
+    "fields": [
+      "fld_order_code",
+      "fld_customer_name",
+      "fld_order_stage",
+      "fld_order_total"
+    ],
+    "ui_slots": {
+      "dashboard_widget": "acme-ops-overview"
+    }
+  }
+}

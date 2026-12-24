@@ -1,0 +1,36 @@
+{
+  "schema_version": "fdbase.overlay/v1",
+  "fitout_slug": "acme-fitout",
+  "version": "v1.1",
+  "base_defaults": {
+    "locale": "en",
+    "theme": {
+      "density": "comfortable",
+      "accent": "#1a1a17"
+    }
+  },
+  "bundle_config": {
+    "theme": {
+      "accent": "#0066cc"
+    },
+    "prompts": {
+      "system": "You are the Acme Operations Assistant (v1.1).",
+      "greeting": "Welcome to Acme Operations v1.1 with SLA Insights"
+    },
+    "fields": [
+      "fld_order_code",
+      "fld_customer_name",
+      "fld_order_stage",
+      "fld_order_total",
+      "fld_sla_score"
+    ],
+    "ui_slots": {
+      "dashboard_widget": "acme-ops-overview",
+      "sla_panel": "acme-sla-monitor"
+    },
+    "sla_alerts": {
+      "enabled": true,
+      "threshold_hours": 24
+    }
+  }
+}

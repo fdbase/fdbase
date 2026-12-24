@@ -1,0 +1,58 @@
+{
+  "schema_version": "tone.blocks/v1",
+  "id": "acme-ops-board",
+  "title": "Acme Operations Board",
+  "root": {
+    "id": "acme-page",
+    "type": "AppPage",
+    "children": [
+      {
+        "id": "acme-kpis",
+        "type": "MetricStrip",
+        "binding": {
+          "table_id": "tbl_acme_orders",
+          "metrics": [
+            {
+              "field_key": "fld_order_total"
+            },
+            {
+              "field_key": "fld_sla_score"
+            }
+          ]
+        }
+      },
+      {
+        "id": "acme-grid",
+        "type": "DataGridBlock",
+        "binding": {
+          "table_id": "tbl_acme_orders",
+          "columns": [
+            {
+              "field_key": "fld_order_code"
+            },
+            {
+              "field_key": "fld_customer_name"
+            },
+            {
+              "field_key": "fld_order_stage"
+            },
+            {
+              "field_key": "fld_order_total"
+            }
+          ]
+        }
+      },
+      {
+        "id": "acme-hitl-approve",
+        "type": "ApprovalActionCard",
+        "action": {
+          "approval_kind": "acme.order.discount_override",
+          "context_fields": [
+            "fld_order_code",
+            "fld_order_total"
+          ]
+        }
+      }
+    ]
+  }
+}

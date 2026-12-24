@@ -44,6 +44,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
 	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
 	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
+	"github.com/realchendahuang/fdbase/server/internal/ext/overlay"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
 	extwire "github.com/realchendahuang/fdbase/server/internal/ext/wire"
@@ -506,6 +507,7 @@ func BuildControlPlaneRouter(rt ControlPlaneRuntime) (chi.Router, huma.API) {
 			ExtRegistry:     rt.ExtRegistry,
 			Container:       rt.CordisContainer,
 			WireHub:         rt.WireHub,
+			OverlayStore:    overlay.NewStore(rt.Pool),
 			ListChannels:    listExtChannels,
 			ListDevStudio:   listExtDevStudio,
 			Profile:         rt.Cfg.Profile,
