@@ -222,12 +222,21 @@ func runFitoutCommand(args []string, globalJSON, globalMD bool, env cliEnv) int 
 	fs := flag.NewFlagSet("fitout", flag.ContinueOnError)
 	fs.SetOutput(env.stderr)
 
-	var jsonOut, mdOut bool
+	var (
+		pubKey     string
+		requireSig bool
+		jsonOut    bool
+		mdOut      bool
+	)
+	fs.StringVar(&pubKey, "pubkey", "", "Ed25519 public key file path or raw base64 string for .fdbpkg signature verification")
+	fs.BoolVar(&requireSig, "require-signature", false, "Require valid Ed25519 signature when certifying a .fdbpkg archive")
 	fs.BoolVar(&jsonOut, "json", globalJSON, "Emit machine-readable JSON certification report")
 	fs.BoolVar(&mdOut, "markdown", globalMD, "Emit Markdown certification report")
 	fs.BoolVar(&mdOut, "md", globalMD, "Alias for --markdown")
 
-	normalizedArgs := reorderFlagsFirst(args, nil)
+	normalizedArgs := reorderFlagsFirst(args, map[string]bool{
+		"--pubkey": true, "-pubkey": true,
+	})
 	if err := fs.Parse(normalizedArgs); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return exitPass
@@ -242,11 +251,14 @@ func runFitoutCommand(args []string, globalJSON, globalMD bool, env cliEnv) int 
 	}
 
 	if fs.NArg() != 1 {
-		fmt.Fprintln(env.stderr, "error: fitout requires exactly one path argument: fdbase-conformance fitout <bundle-dir|path/to/fdbase-extension.json>")
+		fmt.Fprintln(env.stderr, "error: fitout requires exactly one path argument: fdbase-conformance fitout <bundle-dir|bundle.fdbpkg|path/to/fdbase-extension.json> [--pubkey <path-or-b64>] [--require-signature]")
 		return exitFail
 	}
 
-	rep := runFitoutBundleSuite(fs.Arg(0))
+	rep := runFitoutTargetSuite(fs.Arg(0), fitoutSuiteOptions{
+		PubKey:           pubKey,
+		RequireSignature: requireSig,
+	})
 	return emitReport(env, rep, jsonOut, mdOut)
 }
 
@@ -323,7 +335,7 @@ func printUsage(w io.Writer) {
 Usage:
   fdbase-conformance host --url <baseURL> [--profile core|flagship] [--token <api_token>] [--cookie <cookie>] [--min-extensions <n>] [--timeout 15s] [--json|--markdown]
   fdbase-conformance manifest <path/to/fdbase-extension.json> [--json|--markdown]
-  fdbase-conformance fitout <bundle-dir|path/to/fdbase-extension.json> [--json|--markdown]
+  fdbase-conformance fitout <bundle-dir|bundle.fdbpkg|path/to/fdbase-extension.json> [--pubkey <path-or-b64>] [--require-signature] [--json|--markdown]
   fdbase-conformance openapi <path/to/openapi.json> [--profile core|flagship] [--json|--markdown]
   fdbase-conformance version
 

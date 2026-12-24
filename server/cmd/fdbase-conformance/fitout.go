@@ -67,6 +67,12 @@ func runFitoutBundleSuite(targetPath string) *Report {
 		return rep
 	}
 
+	runFitoutDirChecks(rep, bundleDir, manifestPath)
+	rep.finalizeFitout(started)
+	return rep
+}
+
+func runFitoutDirChecks(rep *Report, bundleDir, manifestPath string) {
 	// 1. ManifestV2 (or V1 compatible) validation.
 	mCheck, mV2, mV1 := checkFitoutManifest(manifestPath, rep)
 	rep.addCheck(mCheck)
@@ -104,9 +110,6 @@ func runFitoutBundleSuite(targetPath string) *Report {
 	if mV2 != nil {
 		rep.addCheck(checkFitoutGoldReadiness(mV2, mV1))
 	}
-
-	rep.finalizeFitout(started)
-	return rep
 }
 
 func resolveFitoutTarget(targetPath string) (bundleDir string, manifestPath string, err error) {
