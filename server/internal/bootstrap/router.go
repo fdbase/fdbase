@@ -2,9 +2,11 @@ package bootstrap
 
 import (
 	"context"
+	"crypto/ed25519"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -44,6 +46,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
 	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
 	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
+	"github.com/realchendahuang/fdbase/server/internal/ext/fitout"
 	"github.com/realchendahuang/fdbase/server/internal/ext/overlay"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
@@ -502,18 +505,35 @@ func BuildControlPlaneRouter(rt ControlPlaneRuntime) (chi.Router, huma.API) {
 			HA:                rt.HABus,
 			Jobs:              rt.JobPool,
 		},
-		&apiext.Handler{
-			Auth:            rt.AuthSvc,
-			ExtRegistry:     rt.ExtRegistry,
-			Container:       rt.CordisContainer,
-			WireHub:         rt.WireHub,
-			OverlayStore:    overlay.NewStore(rt.Pool),
-			ListChannels:    listExtChannels,
-			ListDevStudio:   listExtDevStudio,
-			Profile:         rt.Cfg.Profile,
-			HasPGVector:     rt.HasPGVector,
-			RefineryEnabled: rt.RefineryEnabled,
-		},
+		func() *apiext.Handler {
+			ovStore := overlay.NewStore(rt.Pool)
+			var trustedKeys []ed25519.PublicKey
+			for _, raw := range strings.Split(strings.TrimSpace(os.Getenv("FDBASE_FITOUT_TRUSTED_PUBKEYS")), ",") {
+				raw = strings.TrimSpace(raw)
+				if raw == "" {
+					continue
+				}
+				if pub, err := fitout.ParsePublicKeyBase64(raw); err == nil {
+					trustedKeys = append(trustedKeys, pub)
+				} else {
+					slog.Warn("ignoring invalid FDBASE_FITOUT_TRUSTED_PUBKEYS entry", "err", err)
+				}
+			}
+			return &apiext.Handler{
+				Auth:                    rt.AuthSvc,
+				ExtRegistry:             rt.ExtRegistry,
+				Container:               rt.CordisContainer,
+				WireHub:                 rt.WireHub,
+				OverlayStore:            ovStore,
+				FitoutLifecycle:         fitout.NewLifecycleStore(rt.Pool, ovStore),
+				FitoutTrustedPublicKeys: trustedKeys,
+				ListChannels:            listExtChannels,
+				ListDevStudio:   listExtDevStudio,
+				Profile:         rt.Cfg.Profile,
+				HasPGVector:     rt.HasPGVector,
+				RefineryEnabled: rt.RefineryEnabled,
+			}
+		}(),
 		&apiops.Handler{
 			DataDir:       rt.Cfg.DataDir,
 			Auth:          rt.AuthSvc,

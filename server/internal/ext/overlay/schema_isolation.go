@@ -128,7 +128,8 @@ func EnsureAppSchemaIsolation(ctx context.Context, pool *pgxpool.Pool, slug stri
 				'spaces',
 				'organizations',
 				'fitout_bundles',
-				'fitout_tenant_overlays'
+				'fitout_tenant_overlays',
+				'fitout_releases'
 			] LOOP
 				IF to_regclass('public.' || quote_ident(tbl)) IS NOT NULL THEN
 					EXECUTE format('REVOKE ALL ON TABLE public.%%I FROM PUBLIC', tbl);

@@ -2,6 +2,7 @@ package extensions
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
 	coreauth "github.com/realchendahuang/fdbase/server/internal/core/auth"
+	"github.com/realchendahuang/fdbase/server/internal/ext/fitout"
 	extmanifest "github.com/realchendahuang/fdbase/server/internal/ext/manifest"
 	"github.com/realchendahuang/fdbase/server/internal/ext/overlay"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
@@ -164,7 +166,9 @@ type Handler struct {
 	ExtRegistry         *registry.Registry
 	Container           *extruntime.Container
 	WireHub             *extwire.Hub
-	OverlayStore        *overlay.Store
+	OverlayStore            *overlay.Store
+	FitoutLifecycle         *fitout.LifecycleStore
+	FitoutTrustedPublicKeys []ed25519.PublicKey
 	ListChannels        func(ctx context.Context, orgID string) ([]ChannelCatalogEntry, error)
 	ListDevStudio       func(ctx context.Context, orgID string) (DevStudioCatalogSnapshot, error)
 	Profile             string
@@ -186,6 +190,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 	h.registerExtensionRoutes(api)
 	h.registerExtensionCatalogAndValidationRoutes(api)
 	h.registerFitoutOverlayRoutes(api)
+	h.registerFitoutLifecycleRoutes(api)
 	h.registerRawOpenAPIOperations(api)
 }
 
