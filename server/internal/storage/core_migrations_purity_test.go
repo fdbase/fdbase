@@ -7,16 +7,52 @@ import (
 	"testing"
 )
 
-// forbiddenCoreL3Tables lists all Layer 3 business tables that MUST NOT be created or altered
-// by Layer 1 core migrations (`server/internal/storage/migrations/*.sql`).
+// forbiddenCoreL3Tables lists all Layer 3 business tables (all internal/modules/* tables)
+// that MUST NOT be created or altered by Layer 1 core migrations (`server/internal/storage/migrations/*.sql`).
+// Kept in strict 1:1 parity with `knownDomainTables` in `server/internal/sql_ownership_lint_test.go`.
 var forbiddenCoreL3Tables = []string{
+	// ragpgvector (1)
+	"document_chunks",
+	// gitkb (3)
+	"git_repositories",
+	"git_sync_runs",
+	"git_issues",
+	// meetings (4)
+	"meetings",
+	"meeting_rules",
+	"meeting_attachments",
+	"action_items",
+	// workflows (5)
+	"workflows",
+	"workflow_runs",
+	"workflow_node_runs",
+	"workflow_schedules",
+	"calendar_holidays",
+	// projects (4)
+	"projects",
+	"project_members",
+	"project_links",
+	"project_memory",
+	// cloudassets (2)
+	"asset_stores",
+	"asset_store_sync_runs",
+	// collab (3)
+	"comments",
+	"space_file_links",
+	"dashboard_widgets",
+	// devstudio (5)
+	"skills",
+	"apps",
+	"mcp_servers",
+	"dev_works",
+	"external_db_connectors",
+	// agentrooms (1)
+	"agent_profiles",
 	// kb (4)
 	"space_folders",
 	"space_files",
 	"space_file_versions",
 	"share_links",
-	// ragpgvector (1)
-	"document_chunks",
 	// channels (1)
 	"im_channels",
 	// conversations (4)

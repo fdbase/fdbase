@@ -584,3 +584,169 @@ func TestModuleMigrationsZeroCrossBrickForeignKeys(t *testing.T) {
 		t.Fatalf("cross-brick physical FK violations (%d):\n  - %s", len(violations), strings.Join(violations, "\n  - "))
 	}
 }
+
+// TestCoreMigrationsPurityParityWithKnownDomainTables enforces a single source of truth between
+// `knownDomainTables` (all `internal/modules/*` Layer 3 tables) and `forbiddenCoreL3Tables` in
+// `internal/storage/core_migrations_purity_test.go`, and directly verifies every Layer 1 core
+// migration file creates or references ZERO Layer 3 tables.
+func TestCoreMigrationsPurityParityWithKnownDomainTables(t *testing.T) {
+	serverRoot, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatalf("resolve server root: %v", err)
+	}
+
+	// 1. Collect all Layer 3 tables from knownDomainTables SSOT.
+	l3Tables := make(map[string]string)
+	for tbl, owner := range knownDomainTables {
+		if strings.HasPrefix(owner, "internal/modules/") {
+			l3Tables[tbl] = owner
+		}
+	}
+	if len(l3Tables) == 0 {
+		t.Fatalf("expected non-empty L3 module tables in knownDomainTables")
+	}
+
+	// 2. Parse forbiddenCoreL3Tables from internal/storage/core_migrations_purity_test.go via Go AST.
+	purityPath := filepath.Join(serverRoot, "internal", "storage", "core_migrations_purity_test.go")
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, purityPath, nil, 0)
+	if err != nil {
+		t.Fatalf("parse %s: %v", purityPath, err)
+	}
+	listed := make(map[string]bool)
+	ast.Inspect(f, func(n ast.Node) bool {
+		vs, ok := n.(*ast.ValueSpec)
+		if !ok || len(vs.Names) != 1 || vs.Names[0].Name != "forbiddenCoreL3Tables" || len(vs.Values) != 1 {
+			return true
+		}
+		cl, ok := vs.Values[0].(*ast.CompositeLit)
+		if !ok {
+			return true
+		}
+		for _, elt := range cl.Elts {
+			lit, ok := elt.(*ast.BasicLit)
+			if !ok || lit.Kind != token.STRING {
+				continue
+			}
+			if val, uErr := strconv.Unquote(lit.Value); uErr == nil {
+				listed[strings.ToLower(strings.TrimSpace(val))] = true
+			}
+		}
+		return false
+	})
+
+	var missing []string
+	for tbl, owner := range l3Tables {
+		if !listed[tbl] {
+			missing = append(missing, fmt.Sprintf("%s (%s)", tbl, owner))
+		}
+	}
+	if len(missing) > 0 {
+		sort.Strings(missing)
+		t.Fatalf("core_migrations_purity_test.go forbiddenCoreL3Tables is missing %d L3 table(s) from knownDomainTables SSOT:\n  - %s", len(missing), strings.Join(missing, "\n  - "))
+	}
+
+	// 3. Directly scan internal/storage/migrations/*.sql against the full knownDomainTables L3 SSOT.
+	coreMigDir := filepath.Join(serverRoot, "internal", "storage", "migrations")
+	entries, err := os.ReadDir(coreMigDir)
+	if err != nil {
+		t.Fatalf("read core migrations dir: %v", err)
+	}
+	reCoreDDL := regexp.MustCompile(`(?i)\b(?:CREATE\s+TABLE|ALTER\s+TABLE|CREATE\s+(?:UNIQUE\s+)?INDEX(?:\s+CONCURRENTLY)?\s+(?:IF\s+NOT\s+EXISTS\s+)?[^\s(]+\s+ON|REFERENCES)\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:"?public"?\.)?"?([a-z][a-z0-9_]*)"?\b`)
+	var sqlFiles int
+	var violations []string
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".sql") {
+			continue
+		}
+		sqlFiles++
+		raw, err := os.ReadFile(filepath.Join(coreMigDir, e.Name()))
+		if err != nil {
+			t.Fatalf("read %s: %v", e.Name(), err)
+		}
+		for lineNo, line := range strings.Split(string(raw), "\n") {
+			if idx := strings.Index(line, "--"); idx >= 0 {
+				line = line[:idx]
+			}
+			for _, m := range reCoreDDL.FindAllStringSubmatch(line, -1) {
+				tbl := strings.ToLower(m[1])
+				if owner, isL3 := l3Tables[tbl]; isL3 {
+					violations = append(violations, fmt.Sprintf("migrations/%s:%d references L3 table %q (%s)", e.Name(), lineNo+1, tbl, owner))
+				}
+			}
+		}
+	}
+	if sqlFiles == 0 {
+		t.Fatalf("expected core migration SQL files in %s, found 0", coreMigDir)
+	}
+	if len(violations) > 0 {
+		sort.Strings(violations)
+		t.Fatalf("core migrations reference Layer 3 tables (%d):\n  - %s", len(violations), strings.Join(violations, "\n  - "))
+	}
+}
+
+// TestBootstrapZeroDirectDomainSQL enforces that the composition root (`internal/bootstrap/*`)
+// only wires pools/stores and NEVER executes direct SQL statements against domain or core tables.
+func TestBootstrapZeroDirectDomainSQL(t *testing.T) {
+	serverRoot, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatalf("resolve server root: %v", err)
+	}
+	bootstrapDir := filepath.Join(serverRoot, "internal", "bootstrap")
+	entries, err := os.ReadDir(bootstrapDir)
+	if err != nil {
+		t.Fatalf("read internal/bootstrap: %v", err)
+	}
+
+	coreTables := map[string]bool{
+		"users":         true,
+		"organizations": true,
+		"spaces":        true,
+		"api_tokens":    true,
+		"sessions":      true,
+	}
+
+	fset := token.NewFileSet()
+	var violations []string
+	var scanned int
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
+			continue
+		}
+		scanned++
+		fullPath := filepath.Join(bootstrapDir, e.Name())
+		f, err := parser.ParseFile(fset, fullPath, nil, 0)
+		if err != nil {
+			t.Fatalf("parse internal/bootstrap/%s: %v", e.Name(), err)
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			lit, ok := n.(*ast.BasicLit)
+			if !ok || lit.Kind != token.STRING {
+				return true
+			}
+			val, err := strconv.Unquote(lit.Value)
+			if err != nil || !reSQLKeyword.MatchString(val) {
+				return true
+			}
+			line := fset.Position(lit.Pos()).Line
+			for _, m := range reSQLTableRef.FindAllStringSubmatch(val, -1) {
+				schema := strings.ToLower(m[1])
+				if schema == "information_schema" || schema == "pg_catalog" {
+					continue
+				}
+				tbl := strings.ToLower(m[2])
+				if _, isDomain := knownDomainTables[tbl]; isDomain || coreTables[tbl] {
+					violations = append(violations, fmt.Sprintf("internal/bootstrap/%s:%d executes direct SQL against table %q", e.Name(), line, tbl))
+				}
+			}
+			return true
+		})
+	}
+	if scanned == 0 {
+		t.Fatalf("expected non-test Go files in %s, found 0", bootstrapDir)
+	}
+	if len(violations) > 0 {
+		sort.Strings(violations)
+		t.Fatalf("internal/bootstrap direct SQL violations (%d):\n  - %s", len(violations), strings.Join(violations, "\n  - "))
+	}
+}
