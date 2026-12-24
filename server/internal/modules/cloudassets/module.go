@@ -53,6 +53,18 @@ func (m *Module) Service() *Service {
 }
 
 // Manifest declares the canonical fdbase-extension.json v1.0 manifest for mod-cloud-assets.
+// Manifest returns the authoritative v1 extension manifest for mod-cloud-assets.
+func Manifest() extsdk.Manifest {
+	return *(&Module{}).Manifest()
+}
+
+// ManifestV2 returns the authoritative Cordis v2 manifest for mod-cloud-assets.
+func ManifestV2() extsdk.ManifestV2 {
+	v2 := *extsdk.FromManifestV1((&Module{}).Manifest())
+	v2.Provides = append(v2.Provides, "cap.cloudassets")
+	return v2
+}
+
 func (m *Module) Manifest() *extsdk.Manifest {
 	caps := []string{"list_delta", "stat", "range_read", "resumable_write", "export_native"}
 	storages := make([]extsdk.StorageContribution, 0, len(AllProviders))

@@ -28,7 +28,16 @@ const (
 	mcpDefaultOrgID     = "00000000-0000-0000-0000-000000000010"
 )
 
-// MCPBuiltinDeps supplies core microkernel services to the 8 built-in `fdbase_*` MCP tools.
+// MCPCoreDeps supplies ONLY Layer 1 microkernel dependencies to the 3 core `fdbase_*` MCP tools
+// (`fdbase_list_spaces`, `fdbase_read_resource`, `fdbase_get_approval`), keeping bare-kernel
+// activation 100% free of Layer 3 module leakage.
+type MCPCoreDeps struct {
+	Auth      *auth.Service
+	Store     storage.Store
+	Approvals *approvals.Service
+}
+
+// MCPBuiltinDeps supplies core microkernel and optional Layer 3 services to built-in `fdbase_*` MCP tools.
 type MCPBuiltinDeps struct {
 	Auth           *auth.Service
 	Store          storage.Store
@@ -159,14 +168,75 @@ func MCPBuiltinSpecs() []extsdk.ToolSpec {
 	}
 }
 
-// RegisterMCPBuiltinTools registers the 8 built-in `fdbase_*` MCP tools directly into reg
+// RegisterMCPCoreTools registers ONLY the 3 Layer 1 core `fdbase_*` MCP tools directly into reg
 // (idempotently skipping any tool name already registered).
-func RegisterMCPBuiltinTools(reg *extruntime.ToolRegistry, deps MCPBuiltinDeps) {
+func RegisterMCPCoreTools(reg *extruntime.ToolRegistry, deps MCPCoreDeps) {
+	if reg == nil {
+		return
+	}
+	full := MCPBuiltinDeps{
+		Auth:      deps.Auth,
+		Store:     deps.Store,
+		Approvals: deps.Approvals,
+	}
+	registerMCPToolSubset(reg, full, map[string]bool{
+		"fdbase_list_spaces":   true,
+		"fdbase_read_resource": true,
+		"fdbase_get_approval":  true,
+	})
+}
+
+// RegisterMCPCoreToolsInScope binds ONLY the 3 Layer 1 core `fdbase_*` MCP tools
+// (`fdbase_list_spaces`, `fdbase_read_resource`, `fdbase_get_approval`) to Cordis Scope s.
+func RegisterMCPCoreToolsInScope(s *extruntime.Scope, deps MCPCoreDeps) {
+	if s == nil {
+		return
+	}
+	full := MCPBuiltinDeps{
+		Auth:      deps.Auth,
+		Store:     deps.Store,
+		Approvals: deps.Approvals,
+	}
+	registerMCPToolSubsetInScope(s, full, map[string]bool{
+		"fdbase_list_spaces":   true,
+		"fdbase_read_resource": true,
+		"fdbase_get_approval":  true,
+	})
+}
+
+// RegisterMCPKBToolsInScope binds the Layer 3 KB search MCP tool (`fdbase_search`) to the kb plugin Scope.
+func RegisterMCPKBToolsInScope(s *extruntime.Scope, deps MCPBuiltinDeps) {
+	registerMCPToolSubsetInScope(s, deps, map[string]bool{
+		"fdbase_search": true,
+	})
+}
+
+// RegisterMCPTablesToolsInScope binds the 3 Layer 3 Tables MCP tools to the tables plugin Scope.
+func RegisterMCPTablesToolsInScope(s *extruntime.Scope, deps MCPBuiltinDeps) {
+	registerMCPToolSubsetInScope(s, deps, map[string]bool{
+		"fdbase_list_tables":          true,
+		"fdbase_query_table":          true,
+		"fdbase_propose_table_upsert": true,
+	})
+}
+
+// RegisterMCPRuntimeToolsInScope binds the Layer 3 runtime listing MCP tool (`fdbase_list_runtimes`)
+// to the conversations plugin Scope.
+func RegisterMCPRuntimeToolsInScope(s *extruntime.Scope, deps MCPBuiltinDeps) {
+	registerMCPToolSubsetInScope(s, deps, map[string]bool{
+		"fdbase_list_runtimes": true,
+	})
+}
+
+func registerMCPToolSubset(reg *extruntime.ToolRegistry, deps MCPBuiltinDeps, allow map[string]bool) {
 	if reg == nil {
 		return
 	}
 	handlers := buildMCPBuiltinHandlers(deps)
 	for _, spec := range MCPBuiltinSpecs() {
+		if allow != nil && !allow[spec.Name] {
+			continue
+		}
 		if _, exists := reg.Lookup(spec.Name); exists {
 			continue
 		}
@@ -176,17 +246,30 @@ func RegisterMCPBuiltinTools(reg *extruntime.ToolRegistry, deps MCPBuiltinDeps) 
 	}
 }
 
-// RegisterMCPBuiltinToolsInScope binds the 8 built-in `fdbase_*` MCP tools to Cordis Scope s.
-func RegisterMCPBuiltinToolsInScope(s *extruntime.Scope, deps MCPBuiltinDeps) {
+func registerMCPToolSubsetInScope(s *extruntime.Scope, deps MCPBuiltinDeps, allow map[string]bool) {
 	if s == nil {
 		return
 	}
 	handlers := buildMCPBuiltinHandlers(deps)
 	for _, spec := range MCPBuiltinSpecs() {
+		if allow != nil && !allow[spec.Name] {
+			continue
+		}
 		if fn, ok := handlers[spec.Name]; ok {
 			s.RegisterTool(spec, fn)
 		}
 	}
+}
+
+// RegisterMCPBuiltinTools registers the 8 built-in `fdbase_*` MCP tools directly into reg
+// (idempotently skipping any tool name already registered).
+func RegisterMCPBuiltinTools(reg *extruntime.ToolRegistry, deps MCPBuiltinDeps) {
+	registerMCPToolSubset(reg, deps, nil)
+}
+
+// RegisterMCPBuiltinToolsInScope binds the 8 built-in `fdbase_*` MCP tools to Cordis Scope s.
+func RegisterMCPBuiltinToolsInScope(s *extruntime.Scope, deps MCPBuiltinDeps) {
+	registerMCPToolSubsetInScope(s, deps, nil)
 }
 
 func buildMCPBuiltinHandlers(deps MCPBuiltinDeps) map[string]extsdk.ToolHandler {

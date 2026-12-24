@@ -123,6 +123,17 @@ func NewPlugin(cfg PluginConfig) *Plugin {
 	}
 }
 
+// Manifest returns the authoritative v1 extension manifest for ext-vfs (`kb`).
+func Manifest() extsdk.Manifest {
+	v2 := ManifestV2()
+	return *v2.ToManifestV1()
+}
+
+// ManifestV2 returns the authoritative Cordis v2 manifest for ext-vfs (`kb`).
+func ManifestV2() extsdk.ManifestV2 {
+	return NewPlugin(PluginConfig{}).Manifest()
+}
+
 // Manifest returns the canonical v2 manifest for ext-vfs.
 func (p *Plugin) Manifest() extsdk.ManifestV2 { return p.manifest }
 

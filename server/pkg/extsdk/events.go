@@ -23,7 +23,15 @@ const (
 	EventApprovalCreated        = "approval.created"
 	EventApprovalDecided        = "approval.decided"
 	EventSpaceDeleted           = "space.deleted"
+	EventCoreAuthUserRevoked    = "core.auth.user_revoked"
 )
+
+// AuthUserRevokedPayload is the canonical payload for EventCoreAuthUserRevoked ("core.auth.user_revoked").
+type AuthUserRevokedPayload struct {
+	OrgID  string `json:"org_id,omitempty"`
+	UserID string `json:"user_id"`
+	Reason string `json:"reason,omitempty"`
+}
 
 // DomainEvent is a CloudEvents v1.0-compatible immutable domain event emitted across
 // the FDBase microkernel and extension plane.
