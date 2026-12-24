@@ -1042,6 +1042,7 @@ func TestAdaptersFactorySSRFAndErrorPaths(t *testing.T) {
 	gdAdp, err := NewAdapterFromCredentials(ProviderGDrive, "folder-1", []byte(`{
 		"access_token":"ya29.mock",
 		"api_base_url":"http://127.0.0.1:8081",
+		"token_url":"http://127.0.0.1:8081/token",
 		"allow_loopback":true
 	}`), AdapterFactoryOptions{})
 	if err != nil || gdAdp.Provider() != ProviderGDrive {
@@ -1223,6 +1224,7 @@ func TestAdaptersFactorySSRFAndErrorPaths(t *testing.T) {
 
 	gdErrAdp, err := NewGDriveAdapter(GDriveConfig{
 		AccessToken:   "tok",
+		TokenURL:      errSrv.URL + "/token",
 		APIBaseURL:    errSrv.URL,
 		AllowLoopback: true,
 	})

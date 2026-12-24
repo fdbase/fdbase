@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -296,6 +297,9 @@ func TestS3Adapter_SigV4_ListDelta_Stat_RangeRead_ResumableWrite_TestConnection(
 		SecretAccessKey: secretKey,
 		UsePathStyle:    &vhostStyle,
 		HTTPClient:      vhostClient,
+		lookupIP: func(context.Context, string) ([]net.IP, error) {
+			return []net.IP{net.ParseIP("52.216.0.1")}, nil
+		},
 	})
 	if err != nil {
 		t.Fatalf("NewS3Adapter vhost failed: %v", err)

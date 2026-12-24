@@ -159,6 +159,8 @@ func TestMinimalBoot_RealFdbasedBinary_ZeroL3Migrations_And_CoreOps_PG17(t *test
 		"FDBASE_PROFILE=minimal",
 		"DATABASE_URL="+dsn,
 		"FDBASE_DATABASE_URL="+dsn,
+		"DATABASE_DIRECT_URL="+dsn,
+		"FDBASE_DATABASE_DIRECT_URL="+dsn,
 		"FDBASE_DATA_DIR="+dataDir,
 		"FDBASE_WEB_DIST_DIR="+webDistDir,
 		"FDBASE_OFFLINE_MODE=true",

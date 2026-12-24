@@ -63,6 +63,9 @@ func openTestPG(t *testing.T) testPGFixture {
 	if err := Migrate(ctx, pool); err != nil {
 		t.Fatalf("second meetings.Migrate failed: %v", err)
 	}
+	if err := ragpgvector.Migrate(ctx, pool); err != nil {
+		t.Fatalf("ragpgvector.Migrate failed: %v", err)
+	}
 
 	suffix := strings.ReplaceAll(uuid.NewString(), "-", "")[:10]
 	orgSlug := "mtg-org-" + suffix
@@ -451,15 +454,8 @@ func TestPG17_Burn24hPurgeExpiredRaw(t *testing.T) {
 	fx := openTestPG(t)
 	ctx := context.Background()
 
-	// Seed a real space_files row to serve as audio_file_id.
-	var audioFileID string
-	if err := fx.pool.QueryRow(ctx, `
-		INSERT INTO space_files (space_id, rel_path, size_bytes, mime_type, sha256)
-		VALUES ($1::uuid, 'recordings/secret-call.opus', 4096, 'audio/opus', 'abc123')
-		RETURNING id::text
-	`, fx.teamSpaceID).Scan(&audioFileID); err != nil {
-		t.Fatalf("seed space_file: %v", err)
-	}
+	// Use a soft-referenced file UUID (meetings has no FK to sibling mod-kb space_files).
+	audioFileID := uuid.NewString()
 
 	var deletedAudioIDs []string
 	chunkIdx := ragpgvector.NewStore(fx.pool, nil)
@@ -605,15 +601,8 @@ func TestPG17_CrossMeetingRecipeAndUnifiedKBSearch(t *testing.T) {
 		t.Fatalf("expected JSON [], got %s", string(rawJSONRules))
 	}
 
-	// Create a target table in microkernel `tables` for the recipe.
-	var targetTableID string
-	if err := fx.pool.QueryRow(ctx, `
-		INSERT INTO tables (org_id, space_id, slug, name)
-		VALUES ($1::uuid, $2::uuid, 'meeting-tasks', 'Meeting Action Ledger')
-		RETURNING id::text
-	`, fx.orgID, fx.teamSpaceID).Scan(&targetTableID); err != nil {
-		t.Fatalf("seed target table: %v", err)
-	}
+	// Use a soft-referenced target table UUID (meetings has no FK to sibling mod-tables).
+	targetTableID := uuid.NewString()
 
 	// Ingest two meetings (SRT + Structured JSON) in team space.
 	m1, err := svc.IngestTranscript(ctx, IngestInput{

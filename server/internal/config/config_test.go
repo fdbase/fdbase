@@ -266,6 +266,7 @@ func TestEnsureDataDirsPreservesStrictPermissions(t *testing.T) {
 
 func TestConfigS3AllowPrivateLANAndDualUIDSettings(t *testing.T) {
 	clearConfigEnv(t)
+	t.Setenv("FDBASE_DEPLOY_MODE", DeployModeBinary)
 	t.Setenv("FDBASE_S3_ALLOW_PRIVATE_LAN", "")
 	t.Setenv("FDBASE_AGENT_SUPERVISOR_SOCKET", "")
 	t.Setenv("FDBASE_REQUIRE_DUAL_UID", "")

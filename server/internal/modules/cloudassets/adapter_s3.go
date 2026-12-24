@@ -218,8 +218,9 @@ type S3Config struct {
 	AllowLoopback          bool             `json:"allow_loopback,omitempty"`
 	AllowPrivateLAN        bool             `json:"allow_private_lan,omitempty"`
 	MultipartPartSizeBytes int64            `json:"multipart_part_size_bytes,omitempty"`
-	HTTPClient             *http.Client     `json:"-"`
-	Now                    func() time.Time `json:"-"`
+	HTTPClient             *http.Client                                             `json:"-"`
+	Now                    func() time.Time                                         `json:"-"`
+	lookupIP               func(ctx context.Context, host string) ([]net.IP, error) // package-private deterministic DNS hook for unit tests
 }
 
 var (
@@ -273,6 +274,7 @@ func NewS3Adapter(cfg S3Config) (*S3Adapter, error) {
 	ssrfOpts := endpointSSRFOptions{
 		AllowLoopback:   cfg.AllowLoopback,
 		AllowPrivateLAN: cfg.AllowPrivateLAN,
+		LookupIP:        cfg.lookupIP,
 	}
 	parsedURL, err := validateEndpointURL(cfg.Endpoint, ssrfOpts)
 	if err != nil {

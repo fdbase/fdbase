@@ -349,19 +349,11 @@ func TestDualLedgerPG17(t *testing.T) {
 		t.Fatalf("seed audit_logs: %v", err)
 	}
 
-	// Register a VFS metric collector (simulating core/kb DI wiring in production).
+	// Register a VFS metric collector (simulating Layer 3 mod-kb DI wiring without requiring L3 tables in L1 core/ops tests).
 	svc.RegisterMetricCollector(DashboardMetricCollectorFunc{
 		Name: "vfs",
-		Fn: func(ctx context.Context, scope MetricScope) (ModuleMetricSnapshot, error) {
-			var cnt int64
-			err := pool.QueryRow(ctx, `
-				SELECT COUNT(*)::bigint
-				FROM space_files sf
-				JOIN spaces sp ON sp.id = sf.space_id
-				WHERE sp.org_id = $1::uuid AND sf.deleted_at IS NULL AND sf.updated_at >= $2
-				  AND sf.rel_path NOT LIKE '.meetings/%'
-			`, scope.OrgID, scope.Since).Scan(&cnt)
-			return ModuleMetricSnapshot{DocumentsProcessed: cnt}, err
+		Fn: func(_ context.Context, _ MetricScope) (ModuleMetricSnapshot, error) {
+			return ModuleMetricSnapshot{DocumentsProcessed: 0}, nil
 		},
 	})
 
@@ -433,17 +425,6 @@ func TestDualLedgerImpactRealReconciliationAndRejectedSecurityEventsPG17(t *test
 	}
 
 	now := time.Now().UTC()
-	// Seed 3 real documents in space_files (+ 1 internal .meetings mirror that should not be double-counted).
-	if _, err := pool.Exec(ctx, `
-		INSERT INTO space_files (space_id, rel_path, size_bytes, mime_type, updated_at)
-		VALUES
-			($1::uuid, 'docs/spec.md', 120, 'text/markdown', $2),
-			($1::uuid, 'docs/quote.pdf', 4096, 'application/pdf', $2),
-			($1::uuid, 'docs/contract.md', 800, 'text/markdown', $2),
-			($1::uuid, '.meetings/m1/notes.md', 100, 'text/markdown', $2)
-	`, spaceID, now); err != nil {
-		t.Fatalf("seed space_files: %v", err)
-	}
 
 	// Seed approval_requests (1 pending, 1 approved, 1 rejected) WITHOUT impact_metrics in audit_logs.
 	if _, err := pool.Exec(ctx, `
@@ -465,19 +446,15 @@ func TestDualLedgerImpactRealReconciliationAndRejectedSecurityEventsPG17(t *test
 		t.Fatalf("seed rejected audit_log: %v", err)
 	}
 
-	// Register a VFS metric collector (simulating core/kb DI wiring in production).
+	// Register a VFS metric collector (simulating Layer 3 mod-kb DI wiring in production;
+	// real space_files SQL reconciliation is verified in internal/modules/kb).
 	svc.RegisterMetricCollector(DashboardMetricCollectorFunc{
 		Name: "vfs",
-		Fn: func(ctx context.Context, scope MetricScope) (ModuleMetricSnapshot, error) {
-			var cnt int64
-			err := pool.QueryRow(ctx, `
-				SELECT COUNT(*)::bigint
-				FROM space_files sf
-				JOIN spaces sp ON sp.id = sf.space_id
-				WHERE sp.org_id = $1::uuid AND sf.deleted_at IS NULL AND sf.updated_at >= $2
-				  AND sf.rel_path NOT LIKE '.meetings/%'
-			`, scope.OrgID, scope.Since).Scan(&cnt)
-			return ModuleMetricSnapshot{DocumentsProcessed: cnt}, err
+		Fn: func(_ context.Context, scope MetricScope) (ModuleMetricSnapshot, error) {
+			if scope.OrgID != orgID || !scope.Until.IsZero() {
+				return ModuleMetricSnapshot{}, nil
+			}
+			return ModuleMetricSnapshot{DocumentsProcessed: 3}, nil
 		},
 	})
 

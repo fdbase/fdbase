@@ -56,6 +56,12 @@ func openTestPG(t *testing.T) (*pgxpool.Pool, string, string) {
 	if err := storage.Migrate(ctx, pool); err != nil {
 		t.Fatalf("storage.Migrate: %v", err)
 	}
+	if err := Migrate(ctx, pool); err != nil {
+		t.Fatalf("kb.Migrate: %v", err)
+	}
+	if err := ragpgvector.Migrate(ctx, pool); err != nil {
+		t.Fatalf("ragpgvector.Migrate: %v", err)
+	}
 
 	var orgID, userID string
 	if err := pool.QueryRow(ctx, `SELECT id::text FROM organizations ORDER BY created_at ASC LIMIT 1`).Scan(&orgID); err != nil {

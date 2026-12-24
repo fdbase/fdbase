@@ -46,6 +46,9 @@ func openTestPG(t *testing.T) (*pgxpool.Pool, string, string, string) {
 	if err := storage.Migrate(ctx, pool); err != nil {
 		t.Fatalf("storage.Migrate failed: %v", err)
 	}
+	if err := Migrate(ctx, pool); err != nil {
+		t.Fatalf("conversations.Migrate failed: %v", err)
+	}
 
 	var orgID, userID, spaceID string
 	if err := pool.QueryRow(ctx, `SELECT id::text FROM organizations ORDER BY created_at ASC LIMIT 1`).Scan(&orgID); err != nil {

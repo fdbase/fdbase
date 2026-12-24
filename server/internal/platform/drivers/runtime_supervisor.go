@@ -123,6 +123,16 @@ func (r *SupervisorRuntime) Spawn(ctx context.Context, cfg ProcessConfig) (Proce
 		return nil, fmt.Errorf("runtime(supervisor): marshal spawn request: %w", err)
 	}
 	if err := writeSupervisorFrame(conn, supervisorFrameSpawnReq, reqRaw); err != nil {
+		// If the supervisor rejected the connection (e.g. peer UID mismatch) and closed
+		// the socket before our request write finished, surface its buffered error frame.
+		_ = conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+		if ft, p, rerr := readSupervisorFrame(conn); rerr == nil && ft == supervisorFrameSpawnResp {
+			var resp supervisorSpawnResp
+			if json.Unmarshal(p, &resp) == nil && resp.Error != "" {
+				_ = conn.Close()
+				return nil, fmt.Errorf("runtime(supervisor): %s", resp.Error)
+			}
+		}
 		_ = conn.Close()
 		return nil, fmt.Errorf("runtime(supervisor): send spawn request: %w", err)
 	}
