@@ -72,6 +72,7 @@ type hostConfig struct {
 	Profile       string
 	Timeout       time.Duration
 	MinExtensions int
+	LiveVerify    bool
 	HTTPClient    *http.Client
 }
 
@@ -135,6 +136,12 @@ func runHostSuite(ctx context.Context, cfg hostConfig) *Report {
 	rep.addCheck(runCardIRContractCheck())
 	rep.addCheck(runCloudEventsContractCheck())
 	rep.addCheck(runReverseWSJSONRPCContractCheck())
+
+	// 7. Optional authenticated live verification (--live-verify) exercising ui-manifest, MCP, resolve & negative isolation.
+	if cfg.LiveVerify {
+		rep.Metadata["live_verify"] = true
+		r.runHostLiveVerifyChecks(ctx, rep)
+	}
 
 	rep.finalizeHost(started)
 	return rep

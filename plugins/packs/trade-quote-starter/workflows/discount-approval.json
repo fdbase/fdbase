@@ -1,0 +1,57 @@
+{
+  "slug": "discount-approval",
+  "name": "Low-Margin Quote HITL Approval / 低毛利外贸报价人工审批流",
+  "description": "Triggers on trade_quotes updates and routes quotations breaching the gross margin guardrail through an ext-workflows HITL manager approval gate before Proforma Invoice release.",
+  "required_capability": "ext-workflows",
+  "run_as_service_principal": true,
+  "trigger_type": "event",
+  "trigger_config": {
+    "event_type": "base.record.upserted",
+    "match": {
+      "table_slug": "trade_quotes"
+    },
+    "dedupe_window_seconds": 300
+  },
+  "enabled": true,
+  "steps": [
+    {
+      "id": "cond_has_quote",
+      "name": "Check Quotation Margin Payload",
+      "type": "condition",
+      "config": {
+        "field": "{{trigger.fields.fld_quote_no}}",
+        "operator": "not_empty",
+        "on_false": "stop"
+      }
+    },
+    {
+      "id": "hitl_low_margin_gate",
+      "name": "Trade Director Low-Margin HITL Gate",
+      "type": "approval_gate",
+      "config": {
+        "approval_kind": "trade_quote_discount",
+        "capability": "ext-workflows",
+        "risk_level": "L2",
+        "title": "Approve Low-Margin Export Quote: {{trigger.fields.fld_quote_no}}",
+        "summary": "Buyer {{trigger.fields.fld_buyer_name}} quotation total {{trigger.fields.fld_total_usd}} USD (gross margin {{trigger.fields.fld_margin_pct}}%) requires manager HITL sign-off.",
+        "context_fields": [
+          "fld_quote_no",
+          "fld_buyer_name",
+          "fld_total_usd",
+          "fld_margin_pct"
+        ]
+      }
+    },
+    {
+      "id": "notify_export_desk",
+      "name": "Notify Export Desk of Quote Decision",
+      "type": "notify",
+      "config": {
+        "title": "Export Quote Review Completed: {{trigger.fields.fld_quote_no}}",
+        "message": "HITL margin review for buyer {{trigger.fields.fld_buyer_name}} has completed.",
+        "channel_slugs": [],
+        "digest_by_user": false
+      }
+    }
+  ]
+}

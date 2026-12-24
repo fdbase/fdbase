@@ -19,7 +19,11 @@ func TestFitoutOverlayHTTPAPI_LifecycleAndRBAC(t *testing.T) {
 		t.Fatalf("expected 401 unauthenticated, got %d", resp.StatusCode)
 	}
 
-	// 2. Non-admin member cannot install bundle (403).
+	// 2. Non-admin member cannot list or install bundles (403).
+	resp, _ = tk.AuthRequest(t, member, http.MethodGet, "/api/v1/extensions/fitouts", nil)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for member bundle list, got %d", resp.StatusCode)
+	}
 	resp, _ = tk.AuthRequest(t, member, http.MethodPut, "/api/v1/extensions/fitouts/acme-fitout", map[string]any{
 		"version": "v1.0",
 	})
@@ -81,6 +85,24 @@ func TestFitoutOverlayHTTPAPI_LifecycleAndRBAC(t *testing.T) {
 	})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("PUT fitout v1.1 expected 200, got %d: %s", resp.StatusCode, raw)
+	}
+
+	// Verify PUT routed through LifecycleStore and recorded immutable fitout_releases audit revisions (rev 2, rev 1).
+	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodGet, "/api/v1/extensions/fitouts/acme-fitout/releases", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET releases after PUT upgrades expected 200, got %d: %s", resp.StatusCode, raw)
+	}
+	var putRels struct {
+		Items []struct {
+			Revision int    `json:"revision"`
+			Version  string `json:"version"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &putRels); err != nil {
+		t.Fatalf("decode releases: %v", err)
+	}
+	if len(putRels.Items) != 2 || putRels.Items[0].Revision != 2 || putRels.Items[0].Version != "v1.1" || putRels.Items[1].Revision != 1 || putRels.Items[1].Version != "v1.0" {
+		t.Fatalf("expected PUT to record immutable fitout_releases ledger (v1.0 -> v1.1), got %+v", putRels.Items)
 	}
 
 	// 6. Member can read effective config: sees v1.1 new key + preserved Org overlay!

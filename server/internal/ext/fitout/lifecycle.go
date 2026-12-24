@@ -6,55 +6,75 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/realchendahuang/fdbase/server/internal/config"
 	"github.com/realchendahuang/fdbase/server/internal/ext/overlay"
 )
 
 // Release represents an immutable revision record in fitout_releases.
 type Release struct {
-	ID                string         `json:"id"`
-	FitoutSlug        string         `json:"fitout_slug"`
-	Revision          int            `json:"revision"`
-	Version           string         `json:"version"`
-	Action            string         `json:"action"`
-	BundleSHA256      string         `json:"bundle_sha256,omitempty"`
-	Defaults          map[string]any `json:"defaults"`
-	Assets            map[string]any `json:"assets"`
-	Manifest          map[string]any `json:"manifest"`
-	SignatureVerified bool           `json:"signature_verified"`
-	SignatureKeyID    string         `json:"signature_key_id,omitempty"`
-	SchemaName        string         `json:"schema_name,omitempty"`
-	Actor             string         `json:"actor,omitempty"`
-	CreatedAt         time.Time      `json:"created_at"`
+	ID                string             `json:"id"`
+	FitoutSlug        string             `json:"fitout_slug"`
+	Revision          int                `json:"revision"`
+	Version           string             `json:"version"`
+	Action            string             `json:"action"`
+	BundleSHA256      string             `json:"bundle_sha256,omitempty"`
+	Defaults          map[string]any     `json:"defaults"`
+	Assets            map[string]any     `json:"assets"`
+	Materialized      *MaterializeReport `json:"materialized,omitempty"`
+	Manifest          map[string]any     `json:"manifest"`
+	SignatureVerified bool               `json:"signature_verified"`
+	SignatureKeyID    string             `json:"signature_key_id,omitempty"`
+	SchemaName        string             `json:"schema_name,omitempty"`
+	Actor             string             `json:"actor,omitempty"`
+	CreatedAt         time.Time          `json:"created_at"`
+}
+
+// PlanInput defines parameters for side-effect-free Fit-Out dry-run planning and compatibility checks.
+type PlanInput struct {
+	OrgID                string
+	SpaceID              string
+	Slug                 string
+	Version              string
+	Defaults             map[string]any
+	Assets               FitoutAssets
+	RequiresCoreVersion  string
+	RequiredCapabilities []string
 }
 
 // InstallInput defines parameters for an atomic Fit-Out install or upgrade.
 type InstallInput struct {
-	OrgID             string
-	SpaceID           string
-	Slug              string
-	Version           string
-	DisplayName       string
-	BaseDefaults      map[string]any
-	Defaults          map[string]any
-	Assets            FitoutAssets
-	Manifest          map[string]any
-	BundleSHA256      string
-	SignatureVerified bool
-	SignatureKeyID    string
-	ProvisionSchema   bool
-	Actor             string
+	OrgID                string
+	SpaceID              string
+	Slug                 string
+	Version              string
+	DisplayName          string
+	BaseDefaults         map[string]any
+	Defaults             map[string]any
+	Assets               FitoutAssets
+	Manifest             map[string]any
+	RequiresCoreVersion  string
+	RequiredCapabilities []string
+	Spec                 *Spec
+	ArchiveFiles         map[string][]byte
+	BundleSHA256         string
+	SignatureVerified    bool
+	SignatureKeyID       string
+	ProvisionSchema      bool
+	Actor                string
 }
 
 // InstallResult is returned after a successful atomic Fit-Out install or upgrade.
 type InstallResult struct {
-	Bundle  overlay.FitoutBundle `json:"bundle"`
-	Release Release              `json:"release"`
-	Plan    TransitionPlan       `json:"plan"`
+	Bundle       overlay.FitoutBundle `json:"bundle"`
+	Release      Release              `json:"release"`
+	Plan         TransitionPlan       `json:"plan"`
+	Materialized *MaterializeReport   `json:"materialized,omitempty"`
 }
 
 // RollbackResult is returned after a successful 1-click Fit-Out rollback.
@@ -77,8 +97,12 @@ type UninstallResult struct {
 // atomic installs, dry-run planning, 1-click rollbacks, and uninstalls via overlay.Store.
 // All SQL executed directly by LifecycleStore is strictly scoped to fitout_releases.
 type LifecycleStore struct {
-	pool         *pgxpool.Pool
-	overlayStore *overlay.Store
+	pool               *pgxpool.Pool
+	overlayStore       *overlay.Store
+	mu                 sync.RWMutex
+	materializer       AssetMaterializer
+	coreVersion        string
+	capabilityResolver func() map[string]bool
 }
 
 // NewLifecycleStore creates a LifecycleStore backed by pool and overlayStore.
@@ -89,7 +113,89 @@ func NewLifecycleStore(pool *pgxpool.Pool, overlayStore *overlay.Store) *Lifecyc
 	return &LifecycleStore{
 		pool:         pool,
 		overlayStore: overlayStore,
+		coreVersion:  config.Version,
 	}
+}
+
+// WithMaterializer attaches an optional Layer 3 AssetMaterializer and returns s for chaining.
+func (s *LifecycleStore) WithMaterializer(m AssetMaterializer) *LifecycleStore {
+	s.SetMaterializer(m)
+	return s
+}
+
+// SetMaterializer attaches or clears the optional Layer 3 AssetMaterializer.
+func (s *LifecycleStore) SetMaterializer(m AssetMaterializer) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.materializer = m
+	s.mu.Unlock()
+}
+
+// WithCoreVersion overrides the host core version used during compatibility pre-checks.
+func (s *LifecycleStore) WithCoreVersion(v string) *LifecycleStore {
+	s.SetCoreVersion(v)
+	return s
+}
+
+// SetCoreVersion sets the host core version used during compatibility pre-checks.
+func (s *LifecycleStore) SetCoreVersion(v string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if trimmed := strings.TrimSpace(v); trimmed != "" {
+		s.coreVersion = trimmed
+	} else {
+		s.coreVersion = config.Version
+	}
+	s.mu.Unlock()
+}
+
+// WithCapabilityResolver configures the dynamic host capability provider for compatibility pre-checks.
+func (s *LifecycleStore) WithCapabilityResolver(fn func() map[string]bool) *LifecycleStore {
+	s.SetCapabilityResolver(fn)
+	return s
+}
+
+// SetCapabilityResolver sets the dynamic host capability provider for compatibility pre-checks.
+func (s *LifecycleStore) SetCapabilityResolver(fn func() map[string]bool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.capabilityResolver = fn
+	s.mu.Unlock()
+}
+
+func (s *LifecycleStore) getMaterializer() AssetMaterializer {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	m := s.materializer
+	s.mu.RUnlock()
+	return m
+}
+
+// CheckCompatibility verifies requires_core_version and required_capabilities against the live host.
+func (s *LifecycleStore) CheckCompatibility(req CompatibilityInput) error {
+	hostVer := config.Version
+	var capResolver func() map[string]bool
+	if s != nil {
+		s.mu.RLock()
+		if strings.TrimSpace(s.coreVersion) != "" {
+			hostVer = s.coreVersion
+		}
+		capResolver = s.capabilityResolver
+		s.mu.RUnlock()
+	}
+	var activeCaps map[string]bool
+	if capResolver != nil {
+		activeCaps = capResolver()
+	}
+	return CheckCompatibility(hostVer, activeCaps, req)
 }
 
 // Plan computes a side-effect-free TransitionPlan comparing the currently installed bundle
@@ -100,18 +206,37 @@ func (s *LifecycleStore) Plan(
 	incomingDefaults map[string]any,
 	assets FitoutAssets,
 ) (*TransitionPlan, error) {
+	return s.PlanWithSpec(ctx, PlanInput{
+		OrgID:    orgID,
+		SpaceID:  spaceID,
+		Slug:     slug,
+		Version:  incomingVersion,
+		Defaults: incomingDefaults,
+		Assets:   assets,
+	})
+}
+
+// PlanWithSpec validates host compatibility (requires_core_version & required_capabilities)
+// fail-closed and computes a side-effect-free TransitionPlan.
+func (s *LifecycleStore) PlanWithSpec(ctx context.Context, in PlanInput) (*TransitionPlan, error) {
 	if s == nil || s.overlayStore == nil {
 		return nil, fmt.Errorf("%w: lifecycle store not initialized", ErrInvalidInput)
 	}
-	slug = strings.TrimSpace(slug)
+	slug := strings.TrimSpace(in.Slug)
 	if err := overlay.ValidateFitoutSlug(slug); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
-	incomingVersion = strings.TrimSpace(incomingVersion)
+	incomingVersion := strings.TrimSpace(in.Version)
 	if incomingVersion == "" {
 		return nil, fmt.Errorf("%w: version is required", ErrInvalidInput)
 	}
-	normDefaults, err := overlay.NormalizeJSONMap(incomingDefaults)
+	if err := s.CheckCompatibility(CompatibilityInput{
+		RequiresCoreVersion:  in.RequiresCoreVersion,
+		RequiredCapabilities: in.RequiredCapabilities,
+	}); err != nil {
+		return nil, err
+	}
+	normDefaults, err := overlay.NormalizeJSONMap(in.Defaults)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
@@ -125,8 +250,8 @@ func (s *LifecycleStore) Plan(
 	}
 
 	var tenantPatch map[string]any
-	if strings.TrimSpace(orgID) != "" {
-		ov, ovErr := s.overlayStore.GetTenantOverlay(ctx, orgID, spaceID, slug)
+	if strings.TrimSpace(in.OrgID) != "" {
+		ov, ovErr := s.overlayStore.GetTenantOverlay(ctx, in.OrgID, in.SpaceID, slug)
 		if ovErr == nil && ov != nil {
 			tenantPatch = ov.Patch
 		} else if ovErr != nil && !errors.Is(ovErr, overlay.ErrOverlayNotFound) {
@@ -134,7 +259,7 @@ func (s *LifecycleStore) Plan(
 		}
 	}
 
-	plan := PlanTransition(curBundle, incomingVersion, normDefaults, tenantPatch, assets.Summary())
+	plan := PlanTransition(curBundle, incomingVersion, normDefaults, tenantPatch, in.Assets.Summary())
 	plan.Slug = slug
 	return &plan, nil
 }
@@ -154,6 +279,23 @@ func (s *LifecycleStore) InstallOrUpgrade(ctx context.Context, in InstallInput) 
 	if version == "" {
 		return nil, fmt.Errorf("%w: version is required", ErrInvalidInput)
 	}
+	reqCoreVer := strings.TrimSpace(in.RequiresCoreVersion)
+	reqCaps := in.RequiredCapabilities
+	if in.Spec != nil {
+		if reqCoreVer == "" {
+			reqCoreVer = strings.TrimSpace(in.Spec.RequiresCoreVersion)
+		}
+		if len(reqCaps) == 0 && len(in.Spec.RequiredCapabilities) > 0 {
+			reqCaps = in.Spec.RequiredCapabilities
+		}
+	}
+	if err := s.CheckCompatibility(CompatibilityInput{
+		RequiresCoreVersion:  reqCoreVer,
+		RequiredCapabilities: reqCaps,
+	}); err != nil {
+		return nil, err
+	}
+
 	normDefaults, err := overlay.NormalizeJSONMap(in.Defaults)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
@@ -166,6 +308,41 @@ func (s *LifecycleStore) InstallOrUpgrade(ctx context.Context, in InstallInput) 
 			return nil, err
 		}
 		preProvisionedSchema = iso.SchemaName
+	}
+
+	var matReport *MaterializeReport
+	if mat := s.getMaterializer(); mat != nil && len(in.ArchiveFiles) > 0 {
+		spec := Spec{
+			SchemaVersion:        SpecSchemaVersion,
+			Slug:                 slug,
+			Version:              version,
+			Name:                 LocalizedText{EN: in.DisplayName},
+			RequiresCoreVersion:  reqCoreVer,
+			RequiredCapabilities: reqCaps,
+			Defaults:             normDefaults,
+			Assets:               in.Assets,
+		}
+		if in.Spec != nil {
+			spec = *in.Spec
+			spec.Slug = slug
+			spec.Version = version
+			if len(spec.Defaults) == 0 && len(normDefaults) > 0 {
+				spec.Defaults = normDefaults
+			}
+		}
+		rep, err := mat.Materialize(ctx, MaterializeRequest{
+			OrgID:   strings.TrimSpace(in.OrgID),
+			SpaceID: strings.TrimSpace(in.SpaceID),
+			Slug:    slug,
+			Version: version,
+			Actor:   strings.TrimSpace(in.Actor),
+			Spec:    spec,
+			Files:   in.ArchiveFiles,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("fitout: materialize assets for %q: %w", slug, err)
+		}
+		matReport = rep.Normalize()
 	}
 
 	var tenantPatch map[string]any
@@ -208,13 +385,17 @@ func (s *LifecycleStore) InstallOrUpgrade(ctx context.Context, in InstallInput) 
 	if action == ActionDowngrade || action == ActionReinstall {
 		action = ActionUpgrade
 	}
+	assetsMap := in.Assets.ToMap()
+	if matReport != nil {
+		assetsMap["materialized"] = matReport.ToMap()
+	}
 	rel, err := s.appendReleaseTx(ctx, tx, releaseWriteInput{
 		FitoutSlug:        slug,
 		Version:           bundle.Version,
 		Action:            action,
 		BundleSHA256:      strings.TrimSpace(in.BundleSHA256),
 		Defaults:          bundle.BundleConfig,
-		Assets:            in.Assets.ToMap(),
+		Assets:            assetsMap,
 		Manifest:          in.Manifest,
 		SignatureVerified: in.SignatureVerified,
 		SignatureKeyID:    strings.TrimSpace(in.SignatureKeyID),
@@ -230,9 +411,10 @@ func (s *LifecycleStore) InstallOrUpgrade(ctx context.Context, in InstallInput) 
 	}
 
 	return &InstallResult{
-		Bundle:  *bundle,
-		Release: *rel,
-		Plan:    plan,
+		Bundle:       *bundle,
+		Release:      *rel,
+		Plan:         plan,
+		Materialized: matReport,
 	}, nil
 }
 
@@ -476,9 +658,16 @@ func (s *LifecycleStore) Uninstall(ctx context.Context, orgID, slug string, purg
 		return nil, fmt.Errorf("fitout: commit uninstall tx: %w", err)
 	}
 
-	// Revoke LOGIN credentials on role_app_<slug> after uninstall (preserving app_<slug> data).
+	// Fail-closed: revoke LOGIN credentials on role_app_<slug> after uninstall (preserving app_<slug> data).
 	if removed && strings.TrimSpace(prevSchema) != "" {
-		_ = overlay.RevokeAppSchemaLogin(ctx, s.pool, slug)
+		if err := overlay.RevokeAppSchemaLogin(ctx, s.pool, slug); err != nil {
+			return nil, fmt.Errorf("fitout: revoke app schema login for %q: %w", slug, err)
+		}
+	}
+	if removed {
+		if cleaner, ok := s.getMaterializer().(FitoutUICleaner); ok {
+			cleaner.UnregisterFitoutUI(ctx, slug)
+		}
 	}
 
 	return &UninstallResult{
@@ -562,6 +751,10 @@ func scanReleaseRow(sc rowScanner) (*Release, error) {
 	}
 	r.Defaults = decodeJSONMapOrEmpty(defaultsRaw)
 	r.Assets = decodeJSONMapOrEmpty(assetsRaw)
+	if rawMat, ok := r.Assets["materialized"]; ok {
+		r.Materialized = materializeReportFromAny(rawMat)
+		delete(r.Assets, "materialized")
+	}
 	r.Manifest = decodeJSONMapOrEmpty(manifestRaw)
 	return &r, nil
 }

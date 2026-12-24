@@ -1,0 +1,57 @@
+{
+  "slug": "discount-approval",
+  "name": "Special Discount HITL Approval / 特价折扣人工审批流",
+  "description": "Triggers on sales_opportunities updates and routes special discount requests exceeding the configured threshold through an ext-workflows HITL manager approval gate.",
+  "required_capability": "ext-workflows",
+  "run_as_service_principal": true,
+  "trigger_type": "event",
+  "trigger_config": {
+    "event_type": "base.record.upserted",
+    "match": {
+      "table_slug": "sales_opportunities"
+    },
+    "dedupe_window_seconds": 300
+  },
+  "enabled": true,
+  "steps": [
+    {
+      "id": "cond_has_discount",
+      "name": "Check Requested Discount",
+      "type": "condition",
+      "config": {
+        "field": "{{trigger.fields.fld_discount_pct}}",
+        "operator": "not_empty",
+        "on_false": "stop"
+      }
+    },
+    {
+      "id": "hitl_discount_approval",
+      "name": "Sales Manager HITL Discount Gate",
+      "type": "approval_gate",
+      "config": {
+        "approval_kind": "sales_special_discount",
+        "capability": "ext-workflows",
+        "risk_level": "L2",
+        "title": "Approve Special Sales Discount: {{trigger.fields.fld_deal_name}}",
+        "summary": "Account {{trigger.fields.fld_account_name}} requested {{trigger.fields.fld_discount_pct}}% discount on deal value {{trigger.fields.fld_deal_value_usd}} USD.",
+        "context_fields": [
+          "fld_deal_id",
+          "fld_account_name",
+          "fld_deal_value_usd",
+          "fld_discount_pct"
+        ]
+      }
+    },
+    {
+      "id": "notify_sales_owner",
+      "name": "Notify Sales Team of Approval Decision",
+      "type": "notify",
+      "config": {
+        "title": "Discount Approval Completed: {{trigger.fields.fld_deal_name}}",
+        "message": "Special discount request for {{trigger.fields.fld_account_name}} has completed manager HITL review.",
+        "channel_slugs": [],
+        "digest_by_user": false
+      }
+    }
+  ]
+}

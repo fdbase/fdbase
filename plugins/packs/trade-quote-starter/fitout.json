@@ -10,7 +10,7 @@
     "en": "Pure-declarative L4 Fit-Out starter pack for foreign trade quotation, Incoterms 2020 margin guardrails, HS tariff reference, Proforma Invoice export, and margin-guarded HITL approval workflow.",
     "zh-CN": "纯声明式外贸行业 L4 精装样板套件，涵盖询盘建档、Incoterms 2020 报价毛利测算、HS 编码台账、形式发票 (PI) 导出与低毛利 HITL 人工审批工作台。"
   },
-  "requires_core_version": ">=0.6.0",
+  "requires_core_version": ">=0.3.0",
   "required_capabilities": [
     "ext-tables",
     "ext-workflows",
@@ -35,8 +35,10 @@
       "tables/trade_quotes.json",
       "tables/hs_tariff_catalog.json"
     ],
+    "workflows": [
+      "workflows/discount-approval.json"
+    ],
     "tone_blocks": [
-      "blocks/trade-quote-cockpit.json",
       "tone-blocks.json"
     ],
     "skills": [

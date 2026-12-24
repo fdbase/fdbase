@@ -10,6 +10,7 @@ import (
 
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
 	coreauth "github.com/realchendahuang/fdbase/server/internal/core/auth"
+	"github.com/realchendahuang/fdbase/server/internal/ext/fitout"
 	"github.com/realchendahuang/fdbase/server/internal/ext/overlay"
 )
 
@@ -96,6 +97,9 @@ func (h *Handler) registerFitoutOverlayRoutes(api huma.API) {
 		Summary:     "List installed Fit-Out bundles (Layer 2)",
 		Tags:        []string{"Extensions"},
 	}, func(ctx context.Context, _ *struct{}) (*ListFitoutBundlesOutput, error) {
+		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
+			return nil, err
+		}
 		store, err := h.requireOverlayStore()
 		if err != nil {
 			return nil, err
@@ -118,6 +122,24 @@ func (h *Handler) registerFitoutOverlayRoutes(api huma.API) {
 	}, func(ctx context.Context, in *UpsertFitoutBundleInput) (*UpsertFitoutBundleOutput, error) {
 		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
 			return nil, err
+		}
+		if h.FitoutLifecycle != nil {
+			orgID := httpx.CurrentOrgID(ctx)
+			actor := httpx.CurrentActor(ctx)
+			res, err := h.FitoutLifecycle.InstallOrUpgrade(ctx, fitout.InstallInput{
+				OrgID:           orgID,
+				Slug:            in.Slug,
+				Version:         in.Body.Version,
+				DisplayName:     in.Body.DisplayName,
+				BaseDefaults:    in.Body.BaseDefaults,
+				Defaults:        in.Body.BundleConfig,
+				ProvisionSchema: in.Body.ProvisionSchema,
+				Actor:           actor.ID,
+			})
+			if err != nil {
+				return nil, mapFitoutErr(err)
+			}
+			return &UpsertFitoutBundleOutput{Body: res.Bundle}, nil
 		}
 		store, err := h.requireOverlayStore()
 		if err != nil {

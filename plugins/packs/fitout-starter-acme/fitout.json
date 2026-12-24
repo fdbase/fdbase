@@ -10,7 +10,7 @@
     "en": "Reference external industry Fit-Out bundle demonstrating 3-layer overlay upgrades (v1.0 -> v1.1), Tone IR blocks, safe SKILL.md, and app_acme_fitout PG17 schema isolation.",
     "zh-CN": "官方外部行业精装套件参考实现，演示三层覆盖升级（v1.0 -> v1.1）、Tone IR 声明式界面、安全 SKILL.md 与 app_acme_fitout 独立 Schema 隔离。"
   },
-  "requires_core_version": ">=0.6.0",
+  "requires_core_version": ">=0.3.0",
   "required_capabilities": [
     "ext-tables",
     "ext-workflows"
