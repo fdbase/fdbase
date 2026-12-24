@@ -13,6 +13,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
 	coreauth "github.com/realchendahuang/fdbase/server/internal/core/auth"
 	extmanifest "github.com/realchendahuang/fdbase/server/internal/ext/manifest"
+	"github.com/realchendahuang/fdbase/server/internal/ext/overlay"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
 	extwire "github.com/realchendahuang/fdbase/server/internal/ext/wire"
@@ -163,6 +164,7 @@ type Handler struct {
 	ExtRegistry         *registry.Registry
 	Container           *extruntime.Container
 	WireHub             *extwire.Hub
+	OverlayStore        *overlay.Store
 	ListChannels        func(ctx context.Context, orgID string) ([]ChannelCatalogEntry, error)
 	ListDevStudio       func(ctx context.Context, orgID string) (DevStudioCatalogSnapshot, error)
 	Profile             string
@@ -183,6 +185,7 @@ func (h *Handler) RegisterRaw(r chi.Router, _ httpx.StreamingMounter) {
 func (h *Handler) RegisterHuma(api huma.API) {
 	h.registerExtensionRoutes(api)
 	h.registerExtensionCatalogAndValidationRoutes(api)
+	h.registerFitoutOverlayRoutes(api)
 	h.registerRawOpenAPIOperations(api)
 }
 

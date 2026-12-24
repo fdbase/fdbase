@@ -88,7 +88,7 @@ func TestExtensionsValidateManifestAndCatalogEndpoints(t *testing.T) {
 		}
 	})
 
-	t.Run("GET /api/v1/extensions/catalog returns 7 official channel plugins and 2 packs", func(t *testing.T) {
+	t.Run("GET /api/v1/extensions/catalog returns 7 official channel plugins and 3 packs", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/extensions/catalog", nil)
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
@@ -108,10 +108,10 @@ func TestExtensionsValidateManifestAndCatalogEndpoints(t *testing.T) {
 		if len(out.Channels) != 7 {
 			t.Fatalf("expected 7 official channel plugins, got %d", len(out.Channels))
 		}
-		if len(out.Packs) != 2 {
-			t.Fatalf("expected 2 official industry starter packs, got %d", len(out.Packs))
+		if len(out.Packs) != 3 {
+			t.Fatalf("expected 3 official industry starter packs, got %d", len(out.Packs))
 		}
-		if out.Summary.ChannelsCount != 7 || out.Summary.PacksCount != 2 {
+		if out.Summary.ChannelsCount != 7 || out.Summary.PacksCount != 3 {
 			t.Fatalf("unexpected catalog summary: %+v", out.Summary)
 		}
 		for _, ch := range out.Channels {

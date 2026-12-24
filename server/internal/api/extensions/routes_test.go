@@ -30,8 +30,8 @@ func TestDynamicPluginCatalogDiscovery_SingleSourceOfTruth(t *testing.T) {
 	}
 
 	packs := loadOfficialPackCatalog()
-	if len(packs) != 2 {
-		t.Fatalf("expected 2 dynamically discovered starter packs, got %d", len(packs))
+	if len(packs) != 3 {
+		t.Fatalf("expected 3 dynamically discovered starter packs, got %d", len(packs))
 	}
 }
 

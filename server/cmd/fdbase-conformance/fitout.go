@@ -94,7 +94,13 @@ func runFitoutBundleSuite(targetPath string) *Report {
 	// 5. L1 Tone IR declarative widget schema & XSS scan (tone-blocks.json, blocks/*.json, inline V2).
 	rep.addCheck(checkFitoutToneIRFiles(bundleDir, mV2, mV1))
 
-	// 6. Gold metadata & operational excellence (non-required: warn -> Silver, pass -> Gold).
+	// 6. PostgreSQL app_<slug> schema isolation naming contract.
+	rep.addCheck(checkFitoutSchemaIsolation(mV2))
+
+	// 7. Fit-Out overlay-*.json default documents (valid JSON object, zero secrets, valid schema_name if set).
+	rep.addCheck(checkFitoutOverlayDefaults(bundleDir))
+
+	// 8. Gold metadata & operational excellence (non-required: warn -> Silver, pass -> Gold).
 	if mV2 != nil {
 		rep.addCheck(checkFitoutGoldReadiness(mV2, mV1))
 	}
@@ -406,6 +412,170 @@ func checkFitoutGoldReadiness(mV2 *extsdk.ManifestV2, mV1 *extsdk.Manifest) Chec
 	}
 	res.Status = StatusPass
 	res.Detail = "bilingual metadata, least-privilege scopes, and x-secret hygiene satisfy Gold Fit-Out standard"
+	res.DurationMS = time.Since(start).Milliseconds()
+	return res
+}
+
+func isValidAppSchemaName(name string) bool {
+	if len(name) < 6 || len(name) > 53 || !strings.HasPrefix(name, "app_") {
+		return false
+	}
+	rest := name[4:]
+	if rest[0] < 'a' || rest[0] > 'z' {
+		return false
+	}
+	for i := 1; i < len(rest); i++ {
+		c := rest[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func checkFitoutSchemaIsolation(mV2 *extsdk.ManifestV2) CheckResult {
+	start := time.Now()
+	res := CheckResult{
+		ID:       "fitout.schema_isolation",
+		Category: "isolation",
+		Name:     "PostgreSQL app_<slug> Schema Isolation Contract",
+		Required: true,
+	}
+	if mV2 == nil {
+		res.Status = StatusFail
+		res.Detail = "cannot verify schema isolation without valid manifest"
+		res.DurationMS = time.Since(start).Milliseconds()
+		return res
+	}
+	if mV2.Storage == nil {
+		res.Status = StatusPass
+		res.Detail = "no dedicated PG schema declared (declarative/stateless bundle)"
+		res.DurationMS = time.Since(start).Milliseconds()
+		return res
+	}
+
+	schemaName := strings.TrimSpace(mV2.Storage.SchemaName)
+	if mV2.Storage.PGIsolation == extsdk.IsolationAppSchema && schemaName == "" {
+		res.Status = StatusFail
+		res.Detail = "storage.pgIsolation=app_schema requires storage.schemaName matching ^app_[a-z][a-z0-9_]{1,48}$"
+		res.DurationMS = time.Since(start).Milliseconds()
+		return res
+	}
+	if schemaName != "" {
+		if !isValidAppSchemaName(schemaName) {
+			res.Status = StatusFail
+			res.Detail = fmt.Sprintf("invalid storage.schemaName %q (must match ^app_[a-z][a-z0-9_]{1,48}$)", schemaName)
+			res.DurationMS = time.Since(start).Milliseconds()
+			return res
+		}
+		res.Status = StatusPass
+		res.Detail = fmt.Sprintf("storage.pgIsolation=%q with isolated schema %q verified", mV2.Storage.PGIsolation, schemaName)
+		res.DurationMS = time.Since(start).Milliseconds()
+		return res
+	}
+
+	res.Status = StatusPass
+	res.Detail = fmt.Sprintf("storage.pgIsolation=%q verified (no dedicated app_<slug> schema required)", mV2.Storage.PGIsolation)
+	res.DurationMS = time.Since(start).Milliseconds()
+	return res
+}
+
+func checkFitoutOverlayDefaults(bundleDir string) CheckResult {
+	start := time.Now()
+	res := CheckResult{
+		ID:       "fitout.overlay_defaults",
+		Category: "overlay",
+		Name:     "Fit-Out Overlay Defaults (overlay-*.json) Integrity & Hygiene",
+		Required: true,
+	}
+
+	var findings []fitoutFinding
+	checked := 0
+	walkErr := filepath.WalkDir(bundleDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			findings = append(findings, fitoutFinding{
+				RuleID: "OVL-WALK-001",
+				File:   path,
+				Detail: err.Error(),
+			})
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		lowerName := strings.ToLower(d.Name())
+		if !strings.HasPrefix(lowerName, "overlay-") || !strings.HasSuffix(lowerName, ".json") {
+			return nil
+		}
+		rel, rErr := filepath.Rel(bundleDir, path)
+		if rErr != nil {
+			rel = d.Name()
+		}
+		checked++
+
+		raw, readErr := os.ReadFile(path)
+		if readErr != nil {
+			findings = append(findings, fitoutFinding{
+				RuleID: "OVL-READ-001",
+				File:   rel,
+				Detail: readErr.Error(),
+			})
+			return nil
+		}
+		var doc map[string]any
+		if uErr := json.Unmarshal(raw, &doc); uErr != nil || doc == nil {
+			findings = append(findings, fitoutFinding{
+				RuleID: "OVL-JSON-001",
+				File:   rel,
+				Detail: "must be a valid JSON object",
+			})
+			return nil
+		}
+		for _, secHit := range scanBytesForSecrets(rel, raw) {
+			findings = append(findings, secHit)
+		}
+		for _, objKey := range []string{"base_defaults", "bundle_config"} {
+			if rawVal, exists := doc[objKey]; exists && rawVal != nil {
+				if _, ok := rawVal.(map[string]any); !ok {
+					findings = append(findings, fitoutFinding{
+						RuleID: "OVL-SCHEMA-001",
+						File:   rel,
+						Detail: fmt.Sprintf("%q must be a JSON object", objKey),
+					})
+				}
+			}
+		}
+		if sn, ok := doc["schema_name"].(string); ok && strings.TrimSpace(sn) != "" {
+			if !isValidAppSchemaName(strings.TrimSpace(sn)) {
+				findings = append(findings, fitoutFinding{
+					RuleID: "OVL-SCHEMA-002",
+					File:   rel,
+					Detail: fmt.Sprintf("schema_name %q must match ^app_[a-z][a-z0-9_]{1,48}$", sn),
+				})
+			}
+		}
+		return nil
+	})
+	if walkErr != nil {
+		findings = append(findings, fitoutFinding{
+			RuleID: "OVL-WALK-002",
+			File:   bundleDir,
+			Detail: walkErr.Error(),
+		})
+	}
+
+	if len(findings) > 0 {
+		res.Status = StatusFail
+		res.Detail = formatFitoutFindings("overlay default violation(s)", findings)
+		res.DurationMS = time.Since(start).Milliseconds()
+		return res
+	}
+	res.Status = StatusPass
+	if checked == 0 {
+		res.Detail = "no overlay-*.json defaults present (optional)"
+	} else {
+		res.Detail = fmt.Sprintf("%d overlay-*.json default file(s) validated as clean JSON objects with zero secrets", checked)
+	}
 	res.DurationMS = time.Since(start).Milliseconds()
 	return res
 }

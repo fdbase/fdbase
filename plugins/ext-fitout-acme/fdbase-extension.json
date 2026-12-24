@@ -1,0 +1,52 @@
+{
+  "schemaVersion": "fdbase.ext/v2",
+  "id": "acme.ext-fitout-acme",
+  "slug": "acme-fitout",
+  "version": "1.1.0",
+  "name": {
+    "en": "Acme Fit-Out Sidecar Plugin",
+    "zh-CN": "Acme 精装外部伴生插件"
+  },
+  "description": {
+    "en": "Tier C out-of-process ext/wire v2 companion plugin operating inside isolated PostgreSQL schema app_acme_fitout.",
+    "zh-CN": "运行在独立进程中的 ext/wire v2 精装插件，严格在 app_acme_fitout Schema 中读写数据。"
+  },
+  "license": "Apache-2.0",
+  "runtime": {
+    "tier": "sidecar",
+    "transport": "reverse_ws",
+    "endpoint": "ws://127.0.0.1:8080/api/v1/ext/wire/ws",
+    "healthcheck": "/healthz"
+  },
+  "storage": {
+    "pgIsolation": "app_schema",
+    "schemaName": "app_acme_fitout"
+  },
+  "provides": [
+    "http.invoke",
+    "ext.acme-fitout.tool",
+    "ext.acme-fitout.ui"
+  ],
+  "declaredScopes": [
+    "space:read"
+  ],
+  "uiSlots": [
+    {
+      "id": "acme-fitout-panel",
+      "slot": "nav.workspace",
+      "title": {
+        "en": "Acme Fit-Out Live Panel",
+        "zh-CN": "Acme 精装实时面板"
+      },
+      "entry": "/api/v1/ext/routes/acme-fitout/ping",
+      "order": 25,
+      "requiredRole": "member"
+    }
+  ],
+  "permissions": {
+    "requiredRole": "member",
+    "scopes": [
+      "space:read"
+    ]
+  }
+}

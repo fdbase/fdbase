@@ -1,0 +1,72 @@
+{
+  "schemaVersion": "fdbase.ext/v2",
+  "id": "acme.fitout-starter",
+  "slug": "acme-fitout",
+  "version": "1.1.0",
+  "name": {
+    "en": "Acme Operations Fit-Out Starter",
+    "zh-CN": "Acme 运营精装套件示例"
+  },
+  "description": {
+    "en": "Reference external industry Fit-Out bundle demonstrating 3-layer overlay upgrades (v1.0 -> v1.1), Tone IR blocks, safe SKILL.md, and app_acme_fitout PG17 schema isolation.",
+    "zh-CN": "官方外部行业精装套件参考实现，演示三层覆盖升级（v1.0 -> v1.1）、Tone IR 声明式界面、安全 SKILL.md 与 app_acme_fitout 独立 Schema 隔离。"
+  },
+  "license": "Apache-2.0",
+  "runtime": {
+    "tier": "declarative",
+    "transport": "none"
+  },
+  "storage": {
+    "pgIsolation": "app_schema",
+    "schemaName": "app_acme_fitout"
+  },
+  "provides": [
+    "ext.acme-fitout.ui",
+    "ext.acme-fitout.skill",
+    "ext.acme-fitout.overlay"
+  ],
+  "declaredScopes": [
+    "space:read"
+  ],
+  "uiSlots": [
+    {
+      "id": "acme-ops-overview",
+      "slot": "nav.workspace",
+      "title": {
+        "en": "Acme Operations Overview",
+        "zh-CN": "Acme 运营总览"
+      },
+      "entry": "./tone-blocks.json",
+      "order": 20,
+      "requiredRole": "member"
+    }
+  ],
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "default_currency": {
+        "type": "string",
+        "enum": [
+          "USD",
+          "CNY",
+          "EUR"
+        ],
+        "default": "USD",
+        "title": "Default Currency"
+      },
+      "webhook_secret": {
+        "type": "string",
+        "format": "password",
+        "writeOnly": true,
+        "x-secret": true,
+        "title": "Outbound Webhook Secret"
+      }
+    }
+  },
+  "permissions": {
+    "requiredRole": "member",
+    "scopes": [
+      "space:read"
+    ]
+  }
+}

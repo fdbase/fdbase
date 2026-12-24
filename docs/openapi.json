@@ -8306,6 +8306,72 @@
         ],
         "type": "object"
       },
+      "EffectiveConfig": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/EffectiveConfig.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "bundle_updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "effective": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "overlay_active": {
+            "type": "boolean"
+          },
+          "overlay_updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "overridden_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "schema_name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug",
+          "version",
+          "org_id",
+          "effective",
+          "overlay_active",
+          "overridden_keys",
+          "bundle_updated_at"
+        ],
+        "type": "object"
+      },
       "EnableUserOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -9344,6 +9410,58 @@
           "size_bytes",
           "note",
           "created_at"
+        ],
+        "type": "object"
+      },
+      "FitoutBundle": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/FitoutBundle.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "base_defaults": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "bundle_config": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "installed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "schema_name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug",
+          "version",
+          "display_name",
+          "base_defaults",
+          "bundle_config",
+          "installed_at",
+          "updated_at"
         ],
         "type": "object"
       },
@@ -12707,6 +12825,33 @@
           "items": {
             "items": {
               "$ref": "#/components/schemas/EntrySnapshot"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ListFitoutBundlesOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListFitoutBundlesOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/FitoutBundle"
             },
             "type": [
               "array",
@@ -18209,6 +18354,31 @@
         ],
         "type": "object"
       },
+      "ResetTenantOverlayOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ResetTenantOverlayOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "effective": {
+            "$ref": "#/components/schemas/EffectiveConfig"
+          },
+          "reset": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "reset",
+          "effective"
+        ],
+        "type": "object"
+      },
       "ResolveAssetConflictBodyInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -21911,6 +22081,47 @@
         ],
         "type": "object"
       },
+      "TenantOverlay": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "fitout_slug": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "patch": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "updated_by": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "fitout_slug",
+          "patch",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
       "TestAssetStoreOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -23793,6 +24004,46 @@
         ],
         "type": "object"
       },
+      "UpsertFitoutBundleInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/UpsertFitoutBundleInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "base_defaults": {
+            "additionalProperties": {},
+            "description": "Layer 1 base defaults",
+            "type": "object"
+          },
+          "bundle_config": {
+            "additionalProperties": {},
+            "description": "Layer 2 Fit-Out bundle configuration",
+            "type": "object"
+          },
+          "display_name": {
+            "description": "Human-readable display name",
+            "type": "string"
+          },
+          "provision_schema": {
+            "description": "When true, provision isolated app_\u003cslug\u003e PG schema and role",
+            "type": "boolean"
+          },
+          "version": {
+            "description": "Bundle version (e.g. v1.0, v1.1)",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "type": "object"
+      },
       "UpsertGatewayAliasInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -24040,6 +24291,54 @@
           "subject_type",
           "subject_id",
           "permission"
+        ],
+        "type": "object"
+      },
+      "UpsertTenantOverlayInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/UpsertTenantOverlayInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "patch": {
+            "additionalProperties": {},
+            "description": "Layer 3 RFC 7396 JSON Merge Patch document",
+            "type": "object"
+          }
+        },
+        "required": [
+          "patch"
+        ],
+        "type": "object"
+      },
+      "UpsertTenantOverlayOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/UpsertTenantOverlayOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "effective": {
+            "$ref": "#/components/schemas/EffectiveConfig"
+          },
+          "overlay": {
+            "$ref": "#/components/schemas/TenantOverlay"
+          }
+        },
+        "required": [
+          "overlay",
+          "effective"
         ],
         "type": "object"
       },
@@ -30623,6 +30922,318 @@
           }
         },
         "summary": "Return unified Plugin \u0026 Extension Center catalog backed by live extRegistry, WireHub, and discovered plugins/ manifests",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
+    "/api/v1/extensions/fitouts": {
+      "get": {
+        "operationId": "list-fitout-bundles",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListFitoutBundlesOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List installed Fit-Out bundles (Layer 2)",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
+    "/api/v1/extensions/fitouts/{slug}": {
+      "put": {
+        "operationId": "upsert-fitout-bundle",
+        "parameters": [
+          {
+            "description": "Fit-Out bundle slug (e.g. acme-fitout)",
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "description": "Fit-Out bundle slug (e.g. acme-fitout)",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpsertFitoutBundleInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FitoutBundle"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Install or upgrade a Fit-Out bundle (Layer 2) while preserving all Layer 3 Tenant Overlays",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
+    "/api/v1/extensions/fitouts/{slug}/effective": {
+      "get": {
+        "operationId": "get-fitout-effective-config",
+        "parameters": [
+          {
+            "description": "Fit-Out bundle slug",
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "description": "Fit-Out bundle slug",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional space ID for space-scoped tenant overlay",
+            "explode": false,
+            "in": "query",
+            "name": "space_id",
+            "schema": {
+              "description": "Optional space ID for space-scoped tenant overlay",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EffectiveConfig"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Resolve effective 3-layer Fit-Out configuration (Base \u003c- Fit-Out \u003c- Tenant Overlay) with provenance",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
+    "/api/v1/extensions/fitouts/{slug}/overlay": {
+      "delete": {
+        "operationId": "reset-fitout-tenant-overlay",
+        "parameters": [
+          {
+            "description": "Fit-Out bundle slug",
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "description": "Fit-Out bundle slug",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional space ID for space-scoped tenant overlay",
+            "explode": false,
+            "in": "query",
+            "name": "space_id",
+            "schema": {
+              "description": "Optional space ID for space-scoped tenant overlay",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResetTenantOverlayOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "1-click reset: delete the Layer 3 Tenant Overlay and revert cleanly to Fit-Out defaults",
+        "tags": [
+          "Extensions"
+        ]
+      },
+      "patch": {
+        "operationId": "patch-fitout-tenant-overlay",
+        "parameters": [
+          {
+            "description": "Fit-Out bundle slug",
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "description": "Fit-Out bundle slug",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional space ID for space-scoped tenant overlay",
+            "explode": false,
+            "in": "query",
+            "name": "space_id",
+            "schema": {
+              "description": "Optional space ID for space-scoped tenant overlay",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpsertTenantOverlayInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpsertTenantOverlayOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Merge-patch the Layer 3 Tenant Overlay for the caller's organization (and optional space)",
+        "tags": [
+          "Extensions"
+        ]
+      },
+      "put": {
+        "operationId": "put-fitout-tenant-overlay",
+        "parameters": [
+          {
+            "description": "Fit-Out bundle slug",
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "description": "Fit-Out bundle slug",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional space ID for space-scoped tenant overlay",
+            "explode": false,
+            "in": "query",
+            "name": "space_id",
+            "schema": {
+              "description": "Optional space ID for space-scoped tenant overlay",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpsertTenantOverlayInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpsertTenantOverlayOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Replace the Layer 3 Tenant Overlay patch for the caller's organization (and optional space)",
         "tags": [
           "Extensions"
         ]
