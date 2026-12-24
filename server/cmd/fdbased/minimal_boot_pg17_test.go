@@ -23,6 +23,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/realchendahuang/fdbase/server/internal/bootstrap"
 	"github.com/realchendahuang/fdbase/server/internal/config"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
 	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
@@ -448,19 +449,19 @@ func TestFullMode_MigrationsIdempotent_And_CordisDSARSupportBundleHooks_PG17(t *
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 
-	enabledModules, err := resolveEnabledBuiltinModules(config.Config{Profile: config.ProfileEnterprise})
+	enabledModules, err := bootstrap.ResolveEnabledBuiltinModules(config.Config{Profile: config.ProfileEnterprise})
 	if err != nil {
-		t.Fatalf("resolveEnabledBuiltinModules(enterprise): %v", err)
+		t.Fatalf("bootstrap.ResolveEnabledBuiltinModules(enterprise): %v", err)
 	}
 	// Include optional rag-pgvector alongside enterprise modules to verify all 13 L3 module migrations.
 	enabledModules[ragpgvector.ModuleSlug] = true
 
 	// Run full migrations twice to verify 100% idempotency across core + all 13 L3 modules.
-	if err := runAllMigrationsLocked(ctx, pool, enabledModules); err != nil {
-		t.Fatalf("first runAllMigrationsLocked(enterprise) failed: %v", err)
+	if err := bootstrap.RunAllMigrationsLocked(ctx, pool, enabledModules); err != nil {
+		t.Fatalf("first bootstrap.RunAllMigrationsLocked(enterprise) failed: %v", err)
 	}
-	if err := runAllMigrationsLocked(ctx, pool, enabledModules); err != nil {
-		t.Fatalf("second runAllMigrationsLocked(enterprise) failed: %v", err)
+	if err := bootstrap.RunAllMigrationsLocked(ctx, pool, enabledModules); err != nil {
+		t.Fatalf("second bootstrap.RunAllMigrationsLocked(enterprise) failed: %v", err)
 	}
 
 	var distinctMods int

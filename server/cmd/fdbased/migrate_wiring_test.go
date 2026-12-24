@@ -9,13 +9,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/realchendahuang/fdbase/server/internal/bootstrap"
 	"github.com/realchendahuang/fdbase/server/internal/config"
 	"github.com/realchendahuang/fdbase/server/internal/core/brand"
 	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
 )
 
 func TestKnownBuiltinModuleMigrations_AllThirteenModulesRegistered(t *testing.T) {
-	mods := knownBuiltinModuleMigrations()
+	mods := bootstrap.KnownBuiltinModuleMigrations()
 	expected := []string{
 		"kb",
 		"tables",
@@ -59,11 +60,11 @@ func TestAdminCLI_HelpListsSchemaStatusAndPreflight(t *testing.T) {
 func TestMigrateCLI_RequiresDatabaseURL(t *testing.T) {
 	cfg := config.Config{}
 	var out, errBuf bytes.Buffer
-	if code := runMigrateCheckCLI(context.Background(), cfg, &out, &errBuf); code == 0 {
+	if code := bootstrap.RunMigrateCheckCLI(context.Background(), cfg, &out, &errBuf); code == 0 {
 		t.Fatalf("expected non-zero exit when DB URL missing for --migrate-check")
 	}
 	errBuf.Reset()
-	if code := runMigrateOnlyCLI(context.Background(), cfg, &out, &errBuf); code == 0 {
+	if code := bootstrap.RunMigrateOnlyCLI(context.Background(), cfg, &out, &errBuf); code == 0 {
 		t.Fatalf("expected non-zero exit when DB URL missing for --migrate-only")
 	}
 }
@@ -96,11 +97,11 @@ func TestBuildControlPlaneRouter_WiresUpdateServiceAndMetrics(t *testing.T) {
 		DataDir:       dataDir,
 		UpdateMetrics: updateSvc,
 	})
-	router, _ := buildControlPlaneRouter(controlPlaneRuntime{
-		cfg:       cfg,
-		brandMgr:  brand.NewManager(dataDir),
-		metrics:   metrics,
-		updateSvc: updateSvc,
+	router, _ := bootstrap.BuildControlPlaneRouter(bootstrap.ControlPlaneRuntime{
+		Cfg:       cfg,
+		BrandMgr:  brand.NewManager(dataDir),
+		Metrics:   metrics,
+		UpdateSvc: updateSvc,
 	})
 
 	// 1. /api/v1/system/update returns live status + Boot-Id header.

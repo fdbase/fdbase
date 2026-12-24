@@ -1,4 +1,4 @@
-package main
+package aiwiring
 
 import (
 	"context"
@@ -12,26 +12,25 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/realchendahuang/fdbase/server/internal/compose"
 	"github.com/realchendahuang/fdbase/server/internal/compose/toolproviders"
 	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
-	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
-	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
-	"github.com/realchendahuang/fdbase/server/internal/modules/refinery"
-	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
 	"github.com/realchendahuang/fdbase/server/internal/ext/manifest"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
 	"github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
 	"github.com/realchendahuang/fdbase/server/internal/modules/collab"
+	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
 	"github.com/realchendahuang/fdbase/server/internal/modules/gitkb"
+	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
 	"github.com/realchendahuang/fdbase/server/internal/modules/projects"
+	"github.com/realchendahuang/fdbase/server/internal/modules/refinery"
+	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
 	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
 	platformdb "github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
@@ -40,13 +39,15 @@ import (
 
 var reRoomMention = regexp.MustCompile(`@([a-zA-Z0-9][a-zA-Z0-9_-]{0,63})`)
 
-// AIWiringDeps groups all microkernel and optional module dependencies needed to construct
+// Deps groups all microkernel and optional module dependencies needed to construct
 // FDBase's native Go AI runtime, tool registry, Agent Rooms turn executor, and KB embedder.
 // Any optional module field may be nil or attached after initialization via AttachModules.
-type AIWiringDeps struct {
+type Deps struct {
 	mu sync.RWMutex
 
-	Pool           *pgxpool.Pool
+	ResolveDefaultOrgID func(ctx context.Context) string
+	ResolveSpaceSlug    func(ctx context.Context, spaceID string) string
+
 	DataDir        string
 	GatewayStore   *gateway.Store
 	GatewayClient  *gateway.Client
@@ -59,11 +60,11 @@ type AIWiringDeps struct {
 	KBEmbedder     *refinery.GatewayEmbedder
 	TablesStore    *tables.Store
 	ApprovalsSvc   *approvals.Service
-	ExtRegistry     *registry.Registry
-	Container       *extruntime.Container
-	ToolRegistry    *extruntime.ToolRegistry
-	CompositeTools  *compose.CompositeToolRegistry
-	EventBus        drivers.EventBus
+	ExtRegistry    *registry.Registry
+	Container      *extruntime.Container
+	ToolRegistry   *extruntime.ToolRegistry
+	CompositeTools *compose.CompositeToolRegistry
+	EventBus       drivers.EventBus
 
 	// Optional Tier-B modules (may be supplied upfront or bound later via AttachModules / AttachNativeModules).
 	ProjectsSvc  *projects.Service
@@ -76,7 +77,7 @@ type AIWiringDeps struct {
 
 // AttachModules safely binds optional Tier-B module services after microkernel bootstrap
 // (useful when conversations.Service is initialized before optional modules finish Start).
-func (d *AIWiringDeps) AttachModules(
+func (d *Deps) AttachModules(
 	projectsSvc *projects.Service,
 	meetingsSvc *meetings.Service,
 	workflowsSvc *workflows.Service,
@@ -102,7 +103,7 @@ func (d *AIWiringDeps) AttachModules(
 }
 
 // AttachNativeModules binds native Git and Collab services for zero-vector native tool access.
-func (d *AIWiringDeps) AttachNativeModules(gitKBSvc *gitkb.Service, collabSvc *collab.Service) {
+func (d *Deps) AttachNativeModules(gitKBSvc *gitkb.Service, collabSvc *collab.Service) {
 	if d == nil {
 		return
 	}
@@ -116,7 +117,7 @@ func (d *AIWiringDeps) AttachNativeModules(gitKBSvc *gitkb.Service, collabSvc *c
 	d.mu.Unlock()
 }
 
-func (d *AIWiringDeps) snapshotNativeModules() (*gitkb.Service, *collab.Service) {
+func (d *Deps) snapshotNativeModules() (*gitkb.Service, *collab.Service) {
 	if d == nil {
 		return nil, nil
 	}
@@ -125,7 +126,7 @@ func (d *AIWiringDeps) snapshotNativeModules() (*gitkb.Service, *collab.Service)
 	return d.GitKBSvc, d.CollabSvc
 }
 
-func (d *AIWiringDeps) runtimeToolRegistry() *extruntime.ToolRegistry {
+func (d *Deps) runtimeToolRegistry() *extruntime.ToolRegistry {
 	if d == nil {
 		return nil
 	}
@@ -140,7 +141,7 @@ func (d *AIWiringDeps) runtimeToolRegistry() *extruntime.ToolRegistry {
 
 // SetKBEmbedder attaches the GatewayEmbedder after construction so kb_search automatically
 // activates PG17 RRF hybrid search whenever an embedding model is configured.
-func (d *AIWiringDeps) SetKBEmbedder(emb *refinery.GatewayEmbedder) {
+func (d *Deps) SetKBEmbedder(emb *refinery.GatewayEmbedder) {
 	if d == nil {
 		return
 	}
@@ -149,7 +150,7 @@ func (d *AIWiringDeps) SetKBEmbedder(emb *refinery.GatewayEmbedder) {
 	d.mu.Unlock()
 }
 
-func (d *AIWiringDeps) gatewayClient() *gateway.Client {
+func (d *Deps) gatewayClient() *gateway.Client {
 	if d == nil {
 		return nil
 	}
@@ -161,7 +162,7 @@ func (d *AIWiringDeps) gatewayClient() *gateway.Client {
 	return d.GatewayClient
 }
 
-func (d *AIWiringDeps) snapshotModules() (*projects.Service, *meetings.Service, *workflows.Service, *devstudio.Service, *refinery.GatewayEmbedder) {
+func (d *Deps) snapshotModules() (*projects.Service, *meetings.Service, *workflows.Service, *devstudio.Service, *refinery.GatewayEmbedder) {
 	if d == nil {
 		return nil, nil, nil, nil, nil
 	}
@@ -172,21 +173,20 @@ func (d *AIWiringDeps) snapshotModules() (*projects.Service, *meetings.Service, 
 
 // BuildKBEmbedder creates an optional OpenAI-compatible GatewayEmbedder for refinery.RefineryService
 // and hybrid RRF search. Gracefully degrades to FTS-only no-op when no embedding provider is configured.
-func BuildKBEmbedder(deps *AIWiringDeps) *refinery.GatewayEmbedder {
+func BuildKBEmbedder(deps *Deps) *refinery.GatewayEmbedder {
 	if deps == nil {
 		return refinery.NewGatewayEmbedder(refinery.GatewayEmbedderConfig{})
 	}
 	client := deps.gatewayClient()
-	pool := deps.Pool
+	orgResolver := deps.ResolveDefaultOrgID
 	emb := refinery.NewGatewayEmbedder(refinery.GatewayEmbedderConfig{
 		Client:     client,
 		ModelAlias: "embedding",
 		OrgIDResolver: func(ctx context.Context) string {
-			var orgID string
-			qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			defer cancel()
-			_ = pool.QueryRow(qCtx, `SELECT id::text FROM organizations ORDER BY (slug = 'default') DESC, created_at ASC LIMIT 1`).Scan(&orgID)
-			return orgID
+			if orgResolver == nil {
+				return ""
+			}
+			return orgResolver(ctx)
 		},
 	})
 	deps.SetKBEmbedder(emb)
@@ -197,7 +197,7 @@ func BuildKBEmbedder(deps *AIWiringDeps) *refinery.GatewayEmbedder {
 // the full 9-tool FDBase Tool Registry, multi-turn ContextProvider (history + Project Context Pack
 // + enabled Skills + workspace summary), grounded zero-key local fallback, auto-summary persistence,
 // and optional PiRPCRunner delegation for explicit engine="pi_rpc".
-func BuildSmartConversationRunner(deps *AIWiringDeps) conversations.Runner {
+func BuildSmartConversationRunner(deps *Deps) conversations.Runner {
 	if deps == nil {
 		return conversations.NewGatewayRunner(conversations.GatewayRunnerConfig{})
 	}
@@ -319,7 +319,7 @@ func BuildTierAHITLApprover(approvalSvc *approvals.Service, eventBus drivers.Eve
 // so requests targeting a remote compute node or an explicit ACP/CLI engine route through
 // RunnerRegistry (with space local_only enforcement), while default/native turns keep the full
 // Go GatewayRunner + 9-tool registry + zero-key local fallback behavior.
-func BuildUnifiedConversationRunner(deps *AIWiringDeps) conversations.Runner {
+func BuildUnifiedConversationRunner(deps *Deps) conversations.Runner {
 	smart := BuildSmartConversationRunner(deps)
 	if deps == nil || deps.RunnerRegistry == nil {
 		return smart
@@ -386,7 +386,7 @@ func BuildAgentRoomsSSEObserver(hub *conversations.Hub) agentrooms.MessageObserv
 // conversations.RunnerRegistry (for ACP/CLI/remote compute-node profiles) and core/gateway.Client
 // (for LLM-backed personas), falling back gracefully to workspace-grounded local synthesis when
 // no upstream LLM API key is configured.
-func BuildAgentRoomsTurnExecutor(deps *AIWiringDeps) agentrooms.TurnExecutor {
+func BuildAgentRoomsTurnExecutor(deps *Deps) agentrooms.TurnExecutor {
 	return agentrooms.NewRealTurnExecutor(agentrooms.RealTurnExecutorConfig{
 		RunWithRunner: func(ctx context.Context, req agentrooms.AgentTurnRequest, prompt string) (agentrooms.AgentTurnResponse, error) {
 			if deps == nil || deps.RunnerRegistry == nil {
@@ -482,7 +482,6 @@ func BuildAgentRoomsTurnExecutor(deps *AIWiringDeps) agentrooms.TurnExecutor {
 			agentPolicy := buildAgentPolicyFromRoomProfile(req.Agent)
 			messages := buildAgentRoomMessagesWithSkills(ctx, deps, req, agentPolicy)
 
-			// Assemble bounded tool registry for this room agent (respecting AgentProfile tool_scope).
 			toolReg := BuildToolRegistry(deps)
 			toolReq := conversations.RunRequest{
 				OrgID:          orgID,
@@ -676,7 +675,6 @@ func filterRoomTools(defs []conversations.ToolDef, policy *conversations.AgentPo
 	for _, d := range defs {
 		k := strings.ToLower(strings.TrimSpace(d.Name))
 		if k == "workflow_trigger" {
-			// Keep multi-agent room debate/synthesis safe from autonomous workflow side-effects unless explicitly allowlisted.
 			if _, ok := allow[k]; !ok {
 				continue
 			}
@@ -696,7 +694,7 @@ func filterRoomTools(defs []conversations.ToolDef, policy *conversations.AgentPo
 
 func buildAgentRoomMessagesWithSkills(
 	ctx context.Context,
-	deps *AIWiringDeps,
+	deps *Deps,
 	req agentrooms.AgentTurnRequest,
 	policy *conversations.AgentPolicy,
 ) []gateway.ChatMessage {
@@ -767,7 +765,6 @@ func buildAgentRoomMessages(req agentrooms.AgentTurnRequest) []gateway.ChatMessa
 
 	msgs := []gateway.ChatMessage{{Role: "system", Content: sys.String()}}
 
-	// Include up to 8 recent room history turns for continuity.
 	hist := req.History
 	if len(hist) > 8 {
 		hist = hist[len(hist)-8:]
@@ -803,7 +800,7 @@ func buildAgentRoomMessages(req agentrooms.AgentTurnRequest) []gateway.ChatMessa
 	return msgs
 }
 
-func buildGroundedLocalRoomReply(ctx context.Context, deps *AIWiringDeps, req agentrooms.AgentTurnRequest, note string) agentrooms.AgentTurnResponse {
+func buildGroundedLocalRoomReply(ctx context.Context, deps *Deps, req agentrooms.AgentTurnRequest, note string) agentrooms.AgentTurnResponse {
 	if req.StepRole == "moderator_synthesis" || req.StepRole == "judge" {
 		var sb strings.Builder
 		fmt.Fprintf(&sb, "### %s · 综合结论（%s）\n\n", req.Agent.Name, req.StepRole)
@@ -893,7 +890,7 @@ func extractMentionSlugs(text string) []string {
 // ---------------------------------------------------------------------------
 
 type fdbaseContextProvider struct {
-	deps *AIWiringDeps
+	deps *Deps
 }
 
 func (p *fdbaseContextProvider) BuildContext(ctx context.Context, req conversations.RunRequest) (conversations.PromptContext, error) {
@@ -918,10 +915,9 @@ func (p *fdbaseContextProvider) BuildContext(ctx context.Context, req conversati
 		spaceTables      []tables.Table
 	)
 
-	// Run all 5 independent context I/O sources concurrently via errgroup (replaces 5-way serial waterfall).
 	g, gCtx := errgroup.WithContext(ctx)
 
-	// 1. Recent 80 conversation messages (ListRecentMessages fixes long-conversation history truncation bug).
+	// 1. Recent 80 conversation messages.
 	if p.deps.ConvStore != nil && strings.TrimSpace(req.Conversation.ID) != "" {
 		g.Go(func() error {
 			if recentStore, ok := p.deps.ConvStore.(interface {
@@ -939,7 +935,7 @@ func (p *fdbaseContextProvider) BuildContext(ctx context.Context, req conversati
 		})
 	}
 
-	// 2. Space-level MEMORY.md (read-only best-effort from VFS: .fdbase/MEMORY.md preferred, root MEMORY.md fallback).
+	// 2. Space-level MEMORY.md (read-only best-effort from VFS).
 	if p.deps.KBVFS != nil && strings.TrimSpace(req.Conversation.SpaceSlug) != "" {
 		g.Go(func() error {
 			for _, memPath := range []string{".fdbase/MEMORY.md", "MEMORY.md"} {
@@ -952,7 +948,7 @@ func (p *fdbaseContextProvider) BuildContext(ctx context.Context, req conversati
 		})
 	}
 
-	// 3. Project Context Pack when conversation is linked to a project (enforcing space & private project ACL).
+	// 3. Project Context Pack when conversation is linked to a project.
 	if projectsSvc != nil && strings.TrimSpace(req.Conversation.ProjectID) != "" {
 		g.Go(func() error {
 			if proj, pErr := projectsSvc.GetProject(gCtx, req.Conversation.ProjectID); pErr == nil && proj != nil &&
@@ -972,9 +968,9 @@ func (p *fdbaseContextProvider) BuildContext(ctx context.Context, req conversati
 						ProjectID:       proj.ID,
 						Query:           req.UserMessage.ContentMD,
 						BudgetTokens:    4000,
-						EvidenceFetcher: p.deps.buildProjectEvidenceFetcher(),
+						EvidenceFetcher: p.deps.BuildProjectEvidenceFetcher(),
 					}); err == nil && pack != nil {
-						projectContextMD = renderContextPackMarkdown(pack)
+						projectContextMD = RenderContextPackMarkdown(pack)
 					}
 				}
 			}
@@ -982,7 +978,7 @@ func (p *fdbaseContextProvider) BuildContext(ctx context.Context, req conversati
 		})
 	}
 
-	// 4. Progressive Skills Disclosure: fetch enabled Space & Org skills.
+	// 4. Progressive Skills Disclosure.
 	if devStudioSvc != nil && strings.TrimSpace(req.OrgID) != "" {
 		g.Go(func() error {
 			if skills, err := devStudioSvc.ListSkills(gCtx, devstudio.ListSkillsFilter{
@@ -1017,7 +1013,6 @@ func (p *fdbaseContextProvider) BuildContext(ctx context.Context, req conversati
 	out.ProjectContextMD = projectContextMD
 	out.Skills = skillsPrompt
 
-	// Concise workspace summary (space slug, available tables, project binding).
 	var wsParts []string
 	spaceLabel := req.Conversation.SpaceSlug
 	if spaceLabel == "" {
@@ -1043,7 +1038,8 @@ func (p *fdbaseContextProvider) BuildContext(ctx context.Context, req conversati
 	return out, nil
 }
 
-func renderContextPackMarkdown(pack *projects.ContextPack) string {
+// RenderContextPackMarkdown renders a project ContextPack as concise Markdown.
+func RenderContextPackMarkdown(pack *projects.ContextPack) string {
 	if pack == nil {
 		return ""
 	}
@@ -1082,7 +1078,6 @@ func renderContextPackMarkdown(pack *projects.ContextPack) string {
 // ---------------------------------------------------------------------------
 // FDBase Tool Registry (9 structured tools)
 // ---------------------------------------------------------------------------
-
 
 func resolveProgressiveSkills(
 	skills []devstudio.Skill,
@@ -1184,7 +1179,7 @@ func isSlugWordByte(b byte) bool {
 // BuildToolRegistry assembles FDBase's O(1) CompositeToolRegistry backed by Cordis ToolRegistry.
 // Core microkernel tools are registered immediately; optional module tools are registered ONLY when
 // their module plugin activates (either via Cordis plugin Scopes or when already present on deps).
-func BuildToolRegistry(deps *AIWiringDeps) *compose.CompositeToolRegistry {
+func BuildToolRegistry(deps *Deps) *compose.CompositeToolRegistry {
 	if deps != nil && deps.CompositeTools != nil {
 		return deps.CompositeTools
 	}
@@ -1196,9 +1191,8 @@ func BuildToolRegistry(deps *AIWiringDeps) *compose.CompositeToolRegistry {
 		if s := strings.TrimSpace(inv.SpaceSlug); s != "" {
 			return s
 		}
-		if deps.Pool != nil && strings.TrimSpace(inv.SpaceID) != "" {
-			var slug string
-			if err := deps.Pool.QueryRow(ctx, `SELECT slug FROM spaces WHERE id = $1::uuid`, inv.SpaceID).Scan(&slug); err == nil && slug != "" {
+		if deps.ResolveSpaceSlug != nil && strings.TrimSpace(inv.SpaceID) != "" {
+			if slug := strings.TrimSpace(deps.ResolveSpaceSlug(ctx, inv.SpaceID)); slug != "" {
 				return slug
 			}
 		}
@@ -1208,10 +1202,9 @@ func BuildToolRegistry(deps *AIWiringDeps) *compose.CompositeToolRegistry {
 		return normalizeVFSFileCitationURI(ctx, deps.KBVFS, rawURI, anchorMeta)
 	}
 
-	// Core microkernel tool providers (always available on pure PG17 without pgvector).
 	reg.Register(&toolproviders.KBProvider{
-		Search:           deps.KBSearch,
-		VFS:              deps.KBVFS,
+		Search: deps.KBSearch,
+		VFS:    deps.KBVFS,
 		GetEmbedder: func() platformdb.QueryEmbedder {
 			_, _, _, _, emb := deps.snapshotModules()
 			if emb == nil {
@@ -1245,7 +1238,6 @@ func BuildToolRegistry(deps *AIWiringDeps) *compose.CompositeToolRegistry {
 		GetWorkflow: func() *workflows.Service { _, _, w, _, _ := deps.snapshotModules(); return w },
 	})
 
-	// Optional module tool providers (registered here only if already attached outside Cordis plugin scopes).
 	projSvc, meetSvc, wfSvc, devSvc, _ := deps.snapshotModules()
 	gitSvc, collabSvc := deps.snapshotNativeModules()
 	if gitSvc != nil {
@@ -1263,8 +1255,8 @@ func BuildToolRegistry(deps *AIWiringDeps) *compose.CompositeToolRegistry {
 	if projSvc != nil {
 		reg.Register(&toolproviders.ProjectsProvider{
 			GetService:       func() *projects.Service { p, _, _, _, _ := deps.snapshotModules(); return p },
-			EvidenceFetcher:  deps.buildProjectEvidenceFetcher,
-			RenderPack:       renderContextPackMarkdown,
+			EvidenceFetcher:  deps.BuildProjectEvidenceFetcher,
+			RenderPack:       RenderContextPackMarkdown,
 			ResolveSpaceSlug: resolveSpaceSlug,
 		})
 	}
@@ -1292,7 +1284,8 @@ func BuildToolRegistry(deps *AIWiringDeps) *compose.CompositeToolRegistry {
 	return reg
 }
 
-func (d *AIWiringDeps) buildProjectEvidenceFetcher() projects.EvidenceFetcher {
+// BuildProjectEvidenceFetcher returns a projects.EvidenceFetcher backed by KBSearch + optional embedder.
+func (d *Deps) BuildProjectEvidenceFetcher() projects.EvidenceFetcher {
 	if d == nil || d.KBSearch == nil {
 		return nil
 	}
@@ -1339,7 +1332,6 @@ func (d *AIWiringDeps) buildProjectEvidenceFetcher() projects.EvidenceFetcher {
 		return items, nil
 	}
 }
-
 
 func normalizeVFSFileCitationURI(ctx context.Context, vfs *kb.VFSService, rawURI string, anchorMeta map[string]any) string {
 	parsed, err := extsdk.ParseURI(strings.TrimSpace(rawURI))

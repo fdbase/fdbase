@@ -1,4 +1,4 @@
-package main
+package bootstrap
 
 import (
 	"log/slog"
@@ -9,11 +9,8 @@ import (
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
-// newCordisWireHub creates the unified ext/wire v2 Hub bound to Cordis Container & extRegistry
-// via extwire.Hub.BindRuntime so every external UDS / Reverse WS plugin automatically mounts
-// its tools, search provider, resource resolvers, event subscriptions, UI slots, and health
-// probes into a LIFO-disposed Cordis Scope.
-func newCordisWireHub(container *extruntime.Container, extRegistry *registry.Registry) *extwire.Hub {
+// NewCordisWireHub creates the unified ext/wire v2 Hub bound to Cordis Container & extRegistry.
+func NewCordisWireHub(container *extruntime.Container, extRegistry *registry.Registry) *extwire.Hub {
 	hub := extwire.NewHub(extwire.HubOptions{
 		OnConnect: func(slug string, peer *extwire.Peer, _ *extwire.RegisterParams) {
 			slog.Info("ext/wire v2 plugin connected", "slug", slug, "transport", peer.TransportKind())

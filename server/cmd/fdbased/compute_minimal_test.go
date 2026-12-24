@@ -18,6 +18,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/realchendahuang/fdbase/server/internal/bootstrap"
 	"github.com/realchendahuang/fdbase/server/internal/config"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
 	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
@@ -32,11 +33,11 @@ func TestControlPlaneRouter_MinimalProfileMountsComputeNodesWithoutDevStudio(t *
 	c := extruntime.NewContainer()
 	reg := registry.New()
 
-	router, _ := buildControlPlaneRouter(controlPlaneRuntime{
-		cfg:             config.Config{Profile: config.ProfileMinimal},
-		extRegistry:     reg,
-		cordisContainer: c,
-		computeNodeHub:  bridge.NewComputeNodeWSHub(),
+	router, _ := bootstrap.BuildControlPlaneRouter(bootstrap.ControlPlaneRuntime{
+		Cfg:             config.Config{Profile: config.ProfileMinimal},
+		ExtRegistry:     reg,
+		CordisContainer: c,
+		ComputeNodeHub:  bridge.NewComputeNodeWSHub(),
 	})
 
 	// Canonical compute_nodes routes MUST be mounted in minimal profile (never 404).
@@ -148,15 +149,15 @@ func TestMinimalProfile_ComputeNodesLifecycle_PG17(t *testing.T) {
 	defer func() { _ = nodeHub.Close() }()
 
 	// Boot router in minimal profile with devStudioSvc == nil.
-	router, _ := buildControlPlaneRouter(controlPlaneRuntime{
-		cfg:             config.Config{Profile: config.ProfileMinimal, Port: "18080", DataDir: t.TempDir()},
-		pool:            pool,
-		store:           store,
-		authSvc:         authSvc,
-		extRegistry:     reg,
-		cordisContainer: c,
-		computeNodeHub:  nodeHub,
-		eventBus:        eventBus,
+	router, _ := bootstrap.BuildControlPlaneRouter(bootstrap.ControlPlaneRuntime{
+		Cfg:             config.Config{Profile: config.ProfileMinimal, Port: "18080", DataDir: t.TempDir()},
+		Pool:            pool,
+		Store:           store,
+		AuthSvc:         authSvc,
+		ExtRegistry:     reg,
+		CordisContainer: c,
+		ComputeNodeHub:  nodeHub,
+		EventBus:        eventBus,
 	})
 	ts := httptest.NewServer(router)
 	defer ts.Close()

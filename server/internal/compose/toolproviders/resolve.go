@@ -8,12 +8,12 @@ import (
 
 	"github.com/realchendahuang/fdbase/server/internal/compose"
 	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
+	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
 	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
-	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
-	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
 	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
 	"github.com/realchendahuang/fdbase/server/internal/modules/projects"
+	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
 	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
@@ -34,7 +34,9 @@ var _ compose.ToolProvider = (*ResourceResolveProvider)(nil)
 
 func (p *ResourceResolveProvider) Name() string { return "resource_resolve" }
 
-func (p *ResourceResolveProvider) Handles(toolName string) bool { return toolName == "resource_resolve" }
+func (p *ResourceResolveProvider) Handles(toolName string) bool {
+	return toolName == "resource_resolve"
+}
 
 func (p *ResourceResolveProvider) ListTools(_ context.Context, _ conversations.RunRequest) []conversations.ToolDef {
 	return []conversations.ToolDef{
