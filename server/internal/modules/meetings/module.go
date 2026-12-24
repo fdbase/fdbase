@@ -292,7 +292,7 @@ func (m *Module) OnEvent(ctx context.Context, evt *extsdk.DomainEvent) error {
 // Sync implements extsdk.SourceExtension, exporting meetings in a space as canonical SourceDocuments
 // with both summary and millisecond-anchored transcript chunks.
 func (m *Module) Sync(ctx context.Context, req extsdk.SourceSyncRequest) (*extsdk.SourceSyncResult, error) {
-	if m == nil || m.service == nil {
+	if m == nil || m.service == nil || m.pool == nil {
 		return &extsdk.SourceSyncResult{Documents: []extsdk.SourceDocument{}}, nil
 	}
 	var spaceID string

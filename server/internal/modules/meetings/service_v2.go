@@ -188,6 +188,9 @@ func (s *Service) AttachAudio(ctx context.Context, id, fileID, filename, mimeTyp
 
 // UpdateTranscriptionState updates the live transcription stage/progress/error state machine on a meeting.
 func (s *Service) UpdateTranscriptionState(ctx context.Context, id, status string, progressPct int, stageMsg, errMsg string) error {
+	if _, err := uuid.Parse(strings.TrimSpace(id)); err != nil {
+		return fmt.Errorf("%w: invalid meeting id %q", ErrInvalidInput, id)
+	}
 	if !isValidStatus(status) {
 		return fmt.Errorf("%w: invalid status %q", ErrInvalidInput, status)
 	}
@@ -721,6 +724,9 @@ func (s *Service) ListAttachments(ctx context.Context, meetingID string) ([]Atta
 func (s *Service) DeleteAttachment(ctx context.Context, meetingID, attID string) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if _, err := uuid.Parse(strings.TrimSpace(meetingID)); err != nil {
+		return fmt.Errorf("%w: invalid meeting id %q", ErrInvalidInput, meetingID)
 	}
 	if _, err := uuid.Parse(strings.TrimSpace(attID)); err != nil {
 		return fmt.Errorf("%w: invalid attachment id %q", ErrInvalidInput, attID)

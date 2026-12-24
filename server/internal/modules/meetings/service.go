@@ -1272,6 +1272,9 @@ func (s *Service) ListRules(ctx context.Context, spaceID, kind string) ([]Meetin
 
 // HandleDomainEvent reacts to subscribed microkernel CloudEvents (e.g. `space.deleted`).
 func (s *Service) HandleDomainEvent(ctx context.Context, evt *extsdk.DomainEvent) error {
+	if s == nil || evt == nil {
+		return nil
+	}
 	if evt.Type == extsdk.EventSpaceDeleted && evt.SpaceID != "" {
 		if _, err := uuid.Parse(evt.SpaceID); err == nil {
 			if ci := s.resolveChunkIndex(); ci != nil {
