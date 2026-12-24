@@ -23,7 +23,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/ext/overlay"
 )
 
-const maxFitoutArchiveUploadBytes int64 = 12 << 20 // 12 MiB raw archive -> <= 16 MiB base64 JSON body
+const maxFitoutArchiveUploadBytes int64 = 11 << 20 // 11 MiB raw archive -> ~14.7 MiB base64 JSON body (safely within 16 MiB server cap)
 
 func cmdFitout(ctx context.Context, env cliEnv, opts cliOptions, args []string) int {
 	if len(args) == 0 {
@@ -130,6 +130,10 @@ func cmdFitoutInit(env cliEnv, opts cliOptions, args []string) int {
 	slug := strings.TrimSpace(pos[0])
 	if err := overlay.ValidateFitoutSlug(slug); err != nil {
 		writeErrJSON(env.stderr, fmt.Sprintf("invalid slug %q: %v", slug, err))
+		return ExitBadArgs
+	}
+	if strings.Contains(slug, "_") || strings.Contains(slug, "--") || strings.HasSuffix(slug, "-") {
+		writeErrJSON(env.stderr, fmt.Sprintf("invalid slug %q: must use lowercase kebab-case without underscores, consecutive hyphens, or trailing hyphens (ManifestV2 compliant)", slug))
 		return ExitBadArgs
 	}
 	schemaName, err := overlay.AppSchemaNameForSlug(slug)
@@ -272,9 +276,9 @@ func buildFitoutScaffoldFiles(slug, displayNameEN, displayNameZH, schemaName str
 					"en":    displayNameEN + " Overview",
 					"zh-CN": displayNameZH + "总览",
 				},
-				"entry":        "./views/overview.tone.json",
-				"order":        20,
-				"requiredRole": "member",
+				"entry":         "./views/overview.tone.json",
+				"order":         20,
+				"required_role": "member",
 			},
 		},
 		"configSchema": map[string]any{
@@ -437,19 +441,19 @@ External FDBase Layer 4 Fit-Out bundle (`+"`%s`"+`).
 # 1. Certify bundle directory (target: Gold)
 fdbase-conformance fitout .
 
-# 2. Generate Ed25519 signing keypair
-fdbase fitout keygen --out-priv ./fitout.key --out-pub ./fitout.pub
+# 2. Generate Ed25519 signing keypair OUTSIDE the bundle directory (never pack private keys!)
+fdbase fitout keygen --out-priv ../fitout.key --out-pub ../fitout.pub
 
-# 3. Pack deterministic signed .fdbpkg archive
-fdbase fitout pack . --out %s-0.1.0.fdbpkg --sign-key ./fitout.key
+# 3. Pack deterministic signed .fdbpkg archive outside the bundle directory
+fdbase fitout pack . --out ../%s-0.1.0.fdbpkg --sign-key ../fitout.key
 
 # 4. Verify offline & certify archive
-fdbase fitout verify %s-0.1.0.fdbpkg --pubkey ./fitout.pub --require-signature
-fdbase-conformance fitout %s-0.1.0.fdbpkg --pubkey ./fitout.pub --require-signature
+fdbase fitout verify ../%s-0.1.0.fdbpkg --pubkey ../fitout.pub --require-signature
+fdbase-conformance fitout ../%s-0.1.0.fdbpkg --pubkey ../fitout.pub --require-signature
 
 # 5. Dry-run plan & install to FDBase
-fdbase fitout plan %s-0.1.0.fdbpkg
-fdbase fitout install %s-0.1.0.fdbpkg --provision-schema
+fdbase fitout plan ../%s-0.1.0.fdbpkg
+fdbase fitout install ../%s-0.1.0.fdbpkg --provision-schema
 `+"```"+`
 `, displayNameEN, slug, slug, slug, slug, slug, slug)
 
@@ -504,6 +508,7 @@ func cmdFitoutKeygen(env cliEnv, opts cliOptions, args []string) int {
 	outPriv := fs.String("out-priv", "", "Path to write Ed25519 private key (mode 0600)")
 	outPub := fs.String("out-pub", "", "Path to write Ed25519 public key (mode 0644)")
 	keyIDFlag := fs.String("key-id", "", "Optional custom key identifier (default: derived from public key)")
+	forceOverwrite := fs.Bool("force", false, "Overwrite existing key files if present")
 
 	if _, err := parseInterspersedFlags(fs, args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -533,16 +538,11 @@ func cmdFitoutKeygen(env cliEnv, opts cliOptions, args []string) int {
 	}
 
 	if p := strings.TrimSpace(*outPriv); p != "" {
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			writeErrJSON(env.stderr, fmt.Sprintf("create parent dir for %q: %v", p, err))
-			return ExitServerError
-		}
-		if err := os.WriteFile(p, []byte(kp.PrivateKeyB64+"\n"), 0o600); err != nil {
+		if err := writeKeyFileSecure(p, []byte(kp.PrivateKeyB64+"\n"), 0o600, *forceOverwrite); err != nil {
 			writeErrJSON(env.stderr, fmt.Sprintf("write private key %q: %v", p, err))
-			return ExitServerError
-		}
-		if err := os.Chmod(p, 0o600); err != nil {
-			writeErrJSON(env.stderr, fmt.Sprintf("chmod private key %q: %v", p, err))
+			if errors.Is(err, os.ErrExist) {
+				return ExitBadArgs
+			}
 			return ExitServerError
 		}
 		res.PrivateKeyPath = p
@@ -551,16 +551,11 @@ func cmdFitoutKeygen(env cliEnv, opts cliOptions, args []string) int {
 	}
 
 	if p := strings.TrimSpace(*outPub); p != "" {
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			writeErrJSON(env.stderr, fmt.Sprintf("create parent dir for %q: %v", p, err))
-			return ExitServerError
-		}
-		if err := os.WriteFile(p, []byte(kp.PublicKeyB64+"\n"), 0o644); err != nil {
+		if err := writeKeyFileSecure(p, []byte(kp.PublicKeyB64+"\n"), 0o644, *forceOverwrite); err != nil {
 			writeErrJSON(env.stderr, fmt.Sprintf("write public key %q: %v", p, err))
-			return ExitServerError
-		}
-		if err := os.Chmod(p, 0o644); err != nil {
-			writeErrJSON(env.stderr, fmt.Sprintf("chmod public key %q: %v", p, err))
+			if errors.Is(err, os.ErrExist) {
+				return ExitBadArgs
+			}
 			return ExitServerError
 		}
 		res.PublicKeyPath = p
@@ -630,6 +625,16 @@ func cmdFitoutPack(env cliEnv, opts cliOptions, args []string) int {
 	}
 
 	srcDir := strings.TrimSpace(pos[0])
+	if inside, err := isPathWithinDir(targetOut, srcDir); err == nil && inside {
+		writeErrJSON(env.stderr, fmt.Sprintf("refusing to write --out %q inside bundle source directory %q (write archive outside source dir)", targetOut, srcDir))
+		return ExitBadArgs
+	}
+	if kp := strings.TrimSpace(*signKeyPath); kp != "" {
+		if inside, err := isPathWithinDir(kp, srcDir); err == nil && inside {
+			writeErrJSON(env.stderr, fmt.Sprintf("refusing to pack bundle containing private signing key %q inside source directory %q (move key outside source dir)", kp, srcDir))
+			return ExitBadArgs
+		}
+	}
 	specRaw, err := os.ReadFile(filepath.Join(srcDir, fitout.SpecFileName))
 	if err != nil {
 		writeErrJSON(env.stderr, fmt.Sprintf("read %s in %q: %v", fitout.SpecFileName, srcDir, err))
@@ -648,8 +653,14 @@ func cmdFitoutPack(env cliEnv, opts cliOptions, args []string) int {
 			writeErrJSON(env.stderr, err.Error())
 			return ExitBadArgs
 		}
+		pub := priv.Public().(ed25519.PublicKey)
+		derivedKID := fitout.KeyIDFromPublicKey(pub)
+		if reqKID := strings.TrimSpace(*keyID); reqKID != "" && reqKID != derivedKID {
+			writeErrJSON(env.stderr, fmt.Sprintf("custom --key-id %q does not match canonical key ID %q derived from --sign-key", reqKID, derivedKID))
+			return ExitBadArgs
+		}
 		packOpts.PrivateKey = priv
-		packOpts.KeyID = strings.TrimSpace(*keyID)
+		packOpts.KeyID = derivedKID
 		packOpts.SignedAt = time.Unix(0, 0).UTC()
 	}
 
@@ -931,6 +942,10 @@ func cmdFitoutReleases(ctx context.Context, env cliEnv, opts cliOptions, args []
 		writeErrJSON(env.stderr, fmt.Sprintf("invalid slug %q: %v", slug, err))
 		return ExitBadArgs
 	}
+	if strings.Contains(slug, "_") || strings.Contains(slug, "--") || strings.HasSuffix(slug, "-") {
+		writeErrJSON(env.stderr, fmt.Sprintf("invalid slug %q: must use lowercase kebab-case without underscores, consecutive hyphens, or trailing hyphens (ManifestV2 compliant)", slug))
+		return ExitBadArgs
+	}
 	u := fmt.Sprintf("%s/api/v1/extensions/fitouts/%s/releases", opts.gatewayURL, url.PathEscape(slug))
 	return doGatewayFormatted(ctx, env, opts, "table", http.MethodGet, u, nil, renderFitoutReleasesTable)
 }
@@ -964,6 +979,10 @@ func cmdFitoutRollback(ctx context.Context, env cliEnv, opts cliOptions, args []
 	slug := strings.TrimSpace(pos[0])
 	if err := overlay.ValidateFitoutSlug(slug); err != nil {
 		writeErrJSON(env.stderr, fmt.Sprintf("invalid slug %q: %v", slug, err))
+		return ExitBadArgs
+	}
+	if strings.Contains(slug, "_") || strings.Contains(slug, "--") || strings.HasSuffix(slug, "-") {
+		writeErrJSON(env.stderr, fmt.Sprintf("invalid slug %q: must use lowercase kebab-case without underscores, consecutive hyphens, or trailing hyphens (ManifestV2 compliant)", slug))
 		return ExitBadArgs
 	}
 
@@ -1003,6 +1022,10 @@ func cmdFitoutUninstall(ctx context.Context, env cliEnv, opts cliOptions, args [
 	slug := strings.TrimSpace(pos[0])
 	if err := overlay.ValidateFitoutSlug(slug); err != nil {
 		writeErrJSON(env.stderr, fmt.Sprintf("invalid slug %q: %v", slug, err))
+		return ExitBadArgs
+	}
+	if strings.Contains(slug, "_") || strings.Contains(slug, "--") || strings.HasSuffix(slug, "-") {
+		writeErrJSON(env.stderr, fmt.Sprintf("invalid slug %q: must use lowercase kebab-case without underscores, consecutive hyphens, or trailing hyphens (ManifestV2 compliant)", slug))
 		return ExitBadArgs
 	}
 
@@ -1222,4 +1245,50 @@ func renderFitoutUninstallTable(body []byte) ([]byte, bool) {
 			strconv.FormatInt(resp.OverlaysPurged, 10),
 		}},
 	), true
+}
+
+// writeKeyFileSecure creates a key file with atomic permissions (O_CREATE|O_EXCL unless force=true)
+// so private keys never experience a WriteFile->Chmod TOCTOU window or silent overwrite.
+func writeKeyFileSecure(path string, data []byte, perm os.FileMode, force bool) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("create parent dir: %w", err)
+	}
+	flags := os.O_WRONLY | os.O_CREATE
+	if force {
+		flags |= os.O_TRUNC
+	} else {
+		flags |= os.O_EXCL
+	}
+	f, err := os.OpenFile(path, flags, perm)
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("%w (pass --force to overwrite)", err)
+		}
+		return err
+	}
+	defer f.Close()
+	if err := f.Chmod(perm); err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		return err
+	}
+	return f.Sync()
+}
+
+// isPathWithinDir reports whether targetPath resolves to dir or any descendant inside dir.
+func isPathWithinDir(targetPath, dir string) (bool, error) {
+	absTarget, err := filepath.Abs(targetPath)
+	if err != nil {
+		return false, err
+	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return false, err
+	}
+	rel, err := filepath.Rel(absDir, absTarget)
+	if err != nil {
+		return false, err
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))), nil
 }

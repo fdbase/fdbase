@@ -405,6 +405,188 @@ func TestFitoutArchiveAdversarialFailures(t *testing.T) {
 	if rep.Passed {
 		t.Fatal("expected archive missing fdbase-extension.json to fail")
 	}
+
+	// 10. Unsigned archive with --pubkey (even WITHOUT --require-signature) MUST fail closed
+	rep = runFitoutTargetSuite(unsignedArchive, fitoutSuiteOptions{
+		PubKey:           kp.PublicKeyB64,
+		RequireSignature: false,
+	})
+	if rep.Passed || rep.Certification != TierFail {
+		t.Fatalf("expected unsigned archive with --pubkey to fail closed, got %+v", rep)
+	}
+	assertCheckStatus(t, rep, "fitout.archive_signature", StatusFail)
+
+	// 11. Signed archive with --require-signature WITHOUT --pubkey MUST fail closed
+	rep = runFitoutTargetSuite(signedArchive, fitoutSuiteOptions{
+		RequireSignature: true,
+	})
+	if rep.Passed || rep.Certification != TierFail {
+		t.Fatalf("expected --require-signature without --pubkey to fail closed, got %+v", rep)
+	}
+	assertCheckStatus(t, rep, "fitout.archive_signature", StatusFail)
+
+	// 12. 0-byte signature.ed25519 MUST fail closed even without --require-signature
+	zeroSigRaw := map[string][]byte{
+		"fitout.json":       []byte(`{"schema_version":"fdbase.fitout/v1","slug":"adv-demo","version":"0.1.0","name":{"en":"A"}}`),
+		"signature.ed25519": []byte{},
+	}
+	sumFitout := sha256.Sum256(zeroSigRaw["fitout.json"])
+	zeroSigRaw["checksums.json"] = []byte(`{"fitout.json":"` + hex.EncodeToString(sumFitout[:]) + `"}`)
+	zeroSigArchive := writeCustomTarGz(t, zeroSigRaw, false)
+	rep = runFitoutTargetSuite(zeroSigArchive, fitoutSuiteOptions{})
+	if rep.Passed {
+		t.Fatal("expected 0-byte signature.ed25519 to fail closed")
+	}
+	assertCheckStatus(t, rep, "fitout.archive_signature", StatusFail)
+
+	// 13. Symlink entry MUST fail fitout.archive_safety
+	symlinkArchive := writeRawTarGzHeaders(t, []rawTarEntry{
+		{hdr: &tar.Header{Typeflag: tar.TypeSymlink, Name: "evil-link", Linkname: "/etc/passwd", Mode: 0o777}},
+	})
+	rep = runFitoutTargetSuite(symlinkArchive, fitoutSuiteOptions{})
+	if rep.Passed {
+		t.Fatal("expected symlink entry to fail")
+	}
+	assertCheckStatus(t, rep, "fitout.archive_safety", StatusFail)
+
+	// 14. Hardlink entry MUST fail fitout.archive_safety
+	hardlinkArchive := writeRawTarGzHeaders(t, []rawTarEntry{
+		{hdr: &tar.Header{Typeflag: tar.TypeLink, Name: "evil-hard", Linkname: "/etc/passwd", Mode: 0o644}},
+	})
+	rep = runFitoutTargetSuite(hardlinkArchive, fitoutSuiteOptions{})
+	if rep.Passed {
+		t.Fatal("expected hardlink entry to fail")
+	}
+	assertCheckStatus(t, rep, "fitout.archive_safety", StatusFail)
+
+	// 15. Duplicate tar entry (including duplicate checksums.json) MUST fail fitout.archive_safety
+	dupArchive := writeRawTarGzHeaders(t, []rawTarEntry{
+		{hdr: &tar.Header{Typeflag: tar.TypeReg, Name: "checksums.json", Mode: 0o644, Size: 2}, data: []byte("{}")},
+		{hdr: &tar.Header{Typeflag: tar.TypeReg, Name: "checksums.json", Mode: 0o644, Size: 2}, data: []byte("{}")},
+	})
+	rep = runFitoutTargetSuite(dupArchive, fitoutSuiteOptions{})
+	if rep.Passed {
+		t.Fatal("expected duplicate checksums.json to fail")
+	}
+	assertCheckStatus(t, rep, "fitout.archive_safety", StatusFail)
+
+	// 16. Windows drive-letter path MUST fail fitout.archive_safety
+	winDriveArchive := writeCustomTarGz(t, map[string][]byte{
+		"C:evil.txt": []byte("evil"),
+	}, true)
+	rep = runFitoutTargetSuite(winDriveArchive, fitoutSuiteOptions{})
+	if rep.Passed {
+		t.Fatal("expected Windows drive-letter path to fail")
+	}
+	assertCheckStatus(t, rep, "fitout.archive_safety", StatusFail)
+
+	// 17. Unlisted extra payload file MUST fail fitout.archive_checksums
+	unlistedRaw := map[string][]byte{
+		"fitout.json":    zeroSigRaw["fitout.json"],
+		"checksums.json": zeroSigRaw["checksums.json"],
+		"extra.txt":      []byte("sneaky"),
+	}
+	unlistedArchive := writeCustomTarGz(t, unlistedRaw, false)
+	rep = runFitoutTargetSuite(unlistedArchive, fitoutSuiteOptions{})
+	if rep.Passed {
+		t.Fatal("expected unlisted payload file to fail checksums")
+	}
+	assertCheckStatus(t, rep, "fitout.archive_checksums", StatusFail)
+
+	// 18. Missing checksummed file MUST fail fitout.archive_checksums
+	missingFileArchive := writeCustomTarGz(t, map[string][]byte{
+		"checksums.json": []byte(`{"ghost.txt":"0000000000000000000000000000000000000000000000000000000000000000"}`),
+	}, false)
+	rep = runFitoutTargetSuite(missingFileArchive, fitoutSuiteOptions{})
+	if rep.Passed {
+		t.Fatal("expected missing checksummed file to fail checksums")
+	}
+	assertCheckStatus(t, rep, "fitout.archive_checksums", StatusFail)
+
+	// 19. storage_isolation="none" MUST PASS Gold; invalid "shared_rls" MUST FAIL spec_validate
+	noneDir := createGoldFitoutBundleDir(t, "none-iso")
+	noneSpec := `{
+  "schema_version": "fdbase.fitout/v1",
+  "slug": "none-iso",
+  "version": "0.1.0",
+  "name": {"en": "None Isolation", "zh-CN": "无独立 Schema"},
+  "storage_isolation": "none",
+  "defaults_file": "defaults.json"
+}`
+	if err := os.WriteFile(filepath.Join(noneDir, "fitout.json"), []byte(noneSpec), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	noneArchive := packFitoutArchiveForTest(t, noneDir, nil, "")
+	rep = runFitoutTargetSuite(noneArchive, fitoutSuiteOptions{})
+	if !rep.Passed || rep.Certification != TierGold {
+		t.Fatalf("expected storage_isolation=none archive to pass Gold, got passed=%v tier=%s checks=%+v", rep.Passed, rep.Certification, rep.Checks)
+	}
+
+	badIsoDir := createGoldFitoutBundleDir(t, "bad-iso")
+	badSpec := `{
+  "schema_version": "fdbase.fitout/v1",
+  "slug": "bad-iso",
+  "version": "0.1.0",
+  "name": {"en": "Bad Isolation", "zh-CN": "非法隔离"},
+  "storage_isolation": "shared_rls",
+  "defaults_file": "defaults.json"
+}`
+	if err := os.WriteFile(filepath.Join(badIsoDir, "fitout.json"), []byte(badSpec), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	badIsoArchive := packFitoutArchiveForTest(t, badIsoDir, nil, "")
+	rep = runFitoutTargetSuite(badIsoArchive, fitoutSuiteOptions{})
+	if rep.Passed {
+		t.Fatal("expected storage_isolation=shared_rls to fail fitout.spec_validate")
+	}
+	assertCheckStatus(t, rep, "fitout.spec_validate", StatusFail)
+}
+
+type rawTarEntry struct {
+	hdr  *tar.Header
+	data []byte
+}
+
+func writeRawTarGzHeaders(t *testing.T, entries []rawTarEntry) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "raw.fdbpkg")
+	f, err := os.Create(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	gz := gzip.NewWriter(f)
+	tw := tar.NewWriter(gz)
+	for _, e := range entries {
+		if err := tw.WriteHeader(e.hdr); err != nil {
+			t.Fatal(err)
+		}
+		if len(e.data) > 0 {
+			if _, err := tw.Write(e.data); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func assertCheckStatus(t *testing.T, rep *Report, id string, want CheckStatus) {
+	t.Helper()
+	for _, c := range rep.Checks {
+		if c.ID == id {
+			if c.Status != want {
+				t.Fatalf("check %q: want status %q, got %q (detail=%s)", id, want, c.Status, c.Detail)
+			}
+			return
+		}
+	}
+	t.Fatalf("check %q not found in report checks=%+v", id, rep.Checks)
 }
 
 func writeCustomTarGz(t *testing.T, entries map[string][]byte, rawNames bool) string {

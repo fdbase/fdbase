@@ -665,4 +665,45 @@ func TestFitoutEdgeCasesAndCoverage(t *testing.T) {
 	if _, _, err := loadPublicKeyInput(""); err == nil {
 		t.Fatal("expected error for empty public key")
 	}
+
+	// Regression guards from adversarial audit:
+	// 1. init rejects underscore & consecutive/trailing hyphens (ManifestV2 compliance)
+	for _, badSlug := range []string{"my_ops", "my--ops", "my-ops-"} {
+		env, _, _ = newFitoutTestEnv(t, nil, "")
+		if code := run(context.Background(), []string{"fitout", "init", badSlug, "--dir", filepath.Join(tmp, "bad-"+badSlug)}, env); code != ExitBadArgs {
+			t.Fatalf("init bad slug %q: want ExitBadArgs, got %d", badSlug, code)
+		}
+	}
+	// 2. keygen refuses overwriting existing private key without --force, succeeds with --force
+	dupKeyPath := filepath.Join(tmp, "dup.key")
+	env, _, _ = newFitoutTestEnv(t, nil, "")
+	if code := run(context.Background(), []string{"fitout", "keygen", "--out-priv", dupKeyPath}, env); code != ExitOK {
+		t.Fatalf("initial keygen failed: %d", code)
+	}
+	env, _, _ = newFitoutTestEnv(t, nil, "")
+	if code := run(context.Background(), []string{"fitout", "keygen", "--out-priv", dupKeyPath}, env); code != ExitBadArgs {
+		t.Fatalf("expected keygen overwrite without --force to fail with ExitBadArgs, got %d", code)
+	}
+	env, _, _ = newFitoutTestEnv(t, nil, "")
+	if code := run(context.Background(), []string{"fitout", "keygen", "--out-priv", dupKeyPath, "--force"}, env); code != ExitOK {
+		t.Fatalf("expected keygen --force to succeed, got %d", code)
+	}
+	// 3. pack refuses writing --out inside srcDir or reading --sign-key from inside srcDir
+	guardDir := filepath.Join(tmp, "pack-guard-bundle")
+	env, _, _ = newFitoutTestEnv(t, nil, "")
+	if code := run(context.Background(), []string{"fitout", "init", "pack-guard", "--dir", guardDir}, env); code != ExitOK {
+		t.Fatalf("init pack-guard failed: %d", code)
+	}
+	env, _, _ = newFitoutTestEnv(t, nil, "")
+	if code := run(context.Background(), []string{"fitout", "pack", guardDir, "--out", filepath.Join(guardDir, "inside.fdbpkg")}, env); code != ExitBadArgs {
+		t.Fatalf("expected pack --out inside srcDir to fail with ExitBadArgs, got %d", code)
+	}
+	insideKey := filepath.Join(guardDir, "leaked.key")
+	if err := os.WriteFile(insideKey, []byte("dummy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env, _, _ = newFitoutTestEnv(t, nil, "")
+	if code := run(context.Background(), []string{"fitout", "pack", guardDir, "--out", filepath.Join(tmp, "out.fdbpkg"), "--sign-key", insideKey}, env); code != ExitBadArgs {
+		t.Fatalf("expected pack --sign-key inside srcDir to fail with ExitBadArgs, got %d", code)
+	}
 }

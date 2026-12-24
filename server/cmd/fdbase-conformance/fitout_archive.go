@@ -34,8 +34,8 @@ var (
 	errArchiveSafety    = errors.New("archive safety violation")
 	errArchiveChecksum  = errors.New("checksum verification failed")
 	errArchiveSignature = errors.New("signature verification failed")
-	fitoutSlugPattern   = regexp.MustCompile(`^[a-z][a-z0-9-]{1,62}$`)
-	fitoutSchemaPattern = regexp.MustCompile(`^app_[a-z][a-z0-9_]{1,58}$`)
+	fitoutSlugPattern    = regexp.MustCompile(`^[a-z][a-z0-9-]{1,46}$`)
+	fitoutSemverPattern  = regexp.MustCompile(`^v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$`)
 )
 
 // fitoutSuiteOptions configures optional signature verification when certifying .fdbpkg archives.
@@ -124,6 +124,10 @@ func loadFitoutPublicKey(raw string) (ed25519.PublicKey, error) {
 	return ed25519.PublicKey(decoded), nil
 }
 
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
 func sanitizeArchiveRelPath(raw string) (string, error) {
 	if raw == "" || strings.ContainsRune(raw, '\x00') || strings.ContainsRune(raw, '\\') {
 		return "", fmt.Errorf("%w: unsafe entry path %q", errArchiveSafety, raw)
@@ -132,17 +136,17 @@ func sanitizeArchiveRelPath(raw string) (string, error) {
 	if trimmed == "" || trimmed == "." {
 		return "", nil
 	}
-	if strings.HasPrefix(trimmed, "/") {
-		return "", fmt.Errorf("%w: absolute path %q forbidden", errArchiveSafety, raw)
+	if strings.HasPrefix(trimmed, "/") || (len(trimmed) >= 2 && isASCIIAlpha(trimmed[0]) && trimmed[1] == ':') {
+		return "", fmt.Errorf("%w: absolute or drive-prefixed path %q forbidden", errArchiveSafety, raw)
+	}
+	for _, seg := range strings.Split(trimmed, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return "", fmt.Errorf("%w: invalid path segment in %q", errArchiveSafety, raw)
+		}
 	}
 	cleaned := path.Clean(trimmed)
 	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
 		return "", fmt.Errorf("%w: path traversal %q forbidden", errArchiveSafety, raw)
-	}
-	for _, seg := range strings.Split(cleaned, "/") {
-		if seg == "" || seg == "." || seg == ".." {
-			return "", fmt.Errorf("%w: invalid path segment in %q", errArchiveSafety, raw)
-		}
 	}
 	return cleaned, nil
 }
@@ -235,7 +239,7 @@ func extractAndVerifyFitoutArchive(r io.Reader, destDir string, trustedKeys []ed
 		}
 	}
 
-	if _, err := io.Copy(io.Discard, io.TeeReader(r, rawHasher)); err != nil {
+	if _, err := io.Copy(io.Discard, io.LimitReader(io.TeeReader(r, rawHasher), 1024)); err != nil {
 		return nil, fmt.Errorf("%w: finalize archive hash: %v", errArchiveSafety, err)
 	}
 	archiveSHA := hex.EncodeToString(rawHasher.Sum(nil))
@@ -266,7 +270,10 @@ func extractAndVerifyFitoutArchive(r io.Reader, destDir string, trustedKeys []ed
 
 	var sigDoc *fitoutSignatureDoc
 	sigVerified := false
-	if sigSeen && len(sigRaw) > 0 {
+	if sigSeen {
+		if len(sigRaw) == 0 {
+			return nil, fmt.Errorf("%w: empty %s", errArchiveSignature, fitoutSignatureFile)
+		}
 		var parsed fitoutSignatureDoc
 		if err := json.Unmarshal(sigRaw, &parsed); err != nil {
 			return nil, fmt.Errorf("%w: invalid %s JSON: %v", errArchiveSignature, fitoutSignatureFile, err)
@@ -292,7 +299,7 @@ func extractAndVerifyFitoutArchive(r io.Reader, destDir string, trustedKeys []ed
 		} else if requireSig {
 			return nil, fmt.Errorf("%w: --require-signature specified without --pubkey", errArchiveSignature)
 		}
-	} else if requireSig {
+	} else if requireSig || len(trustedKeys) > 0 {
 		return nil, fmt.Errorf("%w: missing required %s", errArchiveSignature, fitoutSignatureFile)
 	}
 
@@ -338,28 +345,37 @@ func validateExtractedFitoutSpec(ext *extractedFitoutArchive) (*fitoutSpecDoc, e
 	if strings.TrimSpace(spec.SchemaVersion) != "fdbase.fitout/v1" {
 		return nil, fmt.Errorf("fitout.json schema_version must be %q, got %q", "fdbase.fitout/v1", spec.SchemaVersion)
 	}
-	if !fitoutSlugPattern.MatchString(strings.TrimSpace(spec.Slug)) {
+	slug := strings.TrimSpace(spec.Slug)
+	if !fitoutSlugPattern.MatchString(slug) || strings.Contains(slug, "--") || strings.HasSuffix(slug, "-") {
 		return nil, fmt.Errorf("fitout.json invalid slug %q", spec.Slug)
 	}
-	if strings.TrimSpace(spec.Version) == "" {
-		return nil, fmt.Errorf("fitout.json version is required")
+	ver := strings.TrimSpace(spec.Version)
+	if !fitoutSemverPattern.MatchString(ver) {
+		return nil, fmt.Errorf("fitout.json invalid semver version %q", spec.Version)
 	}
 	if strings.TrimSpace(spec.Name.EN) == "" && strings.TrimSpace(spec.Name.ZhCN) == "" {
 		return nil, fmt.Errorf("fitout.json name (en or zh-CN) is required")
 	}
 	iso := strings.TrimSpace(spec.StorageIsolation)
 	if iso == "" {
-		iso = "shared_rls"
+		iso = "none"
 		spec.StorageIsolation = iso
 	}
+	schemaName := strings.TrimSpace(spec.SchemaName)
 	switch iso {
-	case "shared_rls":
+	case "none":
+		if schemaName != "" {
+			return nil, fmt.Errorf("fitout.json schema_name must be empty when storage_isolation=%q", iso)
+		}
 	case "app_schema":
-		if spec.SchemaName != "" && !fitoutSchemaPattern.MatchString(spec.SchemaName) {
-			return nil, fmt.Errorf("fitout.json invalid schema_name %q", spec.SchemaName)
+		expectedSchema := "app_" + strings.ReplaceAll(slug, "-", "_")
+		if schemaName != "" {
+			if !isValidAppSchemaName(schemaName) || schemaName != expectedSchema {
+				return nil, fmt.Errorf("fitout.json invalid schema_name %q (expected %q)", schemaName, expectedSchema)
+			}
 		}
 	default:
-		return nil, fmt.Errorf("fitout.json unsupported storage_isolation %q", iso)
+		return nil, fmt.Errorf("fitout.json unsupported storage_isolation %q (allowed: none, app_schema)", iso)
 	}
 	if df := strings.TrimSpace(spec.DefaultsFile); df != "" {
 		cleanDF, err := sanitizeArchiveRelPath(df)
