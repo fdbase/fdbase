@@ -118,16 +118,36 @@ func NormalizeMethod(method string) string {
 	}
 }
 
+var (
+	canonicalHeaderPluginToken = http.CanonicalHeaderKey(HeaderPluginToken)
+	canonicalHeaderWireSession = http.CanonicalHeaderKey(HeaderWireSession)
+)
+
+func getHeaderFast(h http.Header, canonicalKey, rawKey string) string {
+	if h == nil {
+		return ""
+	}
+	if vals := h[canonicalKey]; len(vals) > 0 {
+		return vals[0]
+	}
+	if rawKey != canonicalKey {
+		if vals := h[rawKey]; len(vals) > 0 {
+			return vals[0]
+		}
+	}
+	return ""
+}
+
 // ExtractPluginToken extracts a plugin auth secret from X-FDBase-Plugin-Token or Authorization: Bearer.
 func ExtractPluginToken(r *http.Request) string {
 	if r == nil {
 		return ""
 	}
-	if tok := strings.TrimSpace(r.Header.Get(HeaderPluginToken)); tok != "" {
+	if tok := strings.TrimSpace(getHeaderFast(r.Header, canonicalHeaderPluginToken, HeaderPluginToken)); tok != "" {
 		return tok
 	}
-	if auth := strings.TrimSpace(r.Header.Get("Authorization")); auth != "" {
-		if len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
+	if vals := r.Header["Authorization"]; len(vals) > 0 {
+		if auth := strings.TrimSpace(vals[0]); len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
 			return strings.TrimSpace(auth[7:])
 		}
 	}

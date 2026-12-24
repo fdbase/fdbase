@@ -1,9 +1,13 @@
 package wire
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -140,6 +144,56 @@ func BenchmarkWireV2_HTTPStream_1KB(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		if _, _, err := hub.Call(ctx, "bench-http", MethodToolCall, payload); err != nil {
 			b.Fatalf("call: %v", err)
+		}
+	}
+}
+
+type discardFlushWriter struct{}
+
+func (discardFlushWriter) Header() http.Header         { return nil }
+func (discardFlushWriter) Write(p []byte) (int, error) { return len(p), nil }
+func (discardFlushWriter) WriteHeader(int)             {}
+func (discardFlushWriter) Flush()                      {}
+
+func BenchmarkWriteSSEEvent_1KB(b *testing.B) {
+	w := discardFlushWriter{}
+	payload := []byte(`{"jsonrpc":"2.0","id":42,"method":"tool.call","params":{"data":"` + strings.Repeat("x", 960) + `"}}`)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if err := writeSSEEvent(w, w, sseEventFrame, payload); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkReadSSEFrame_1KB(b *testing.B) {
+	wireBlock := []byte("event: frame\ndata: {\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"tool.call\",\"params\":{\"data\":\"" + strings.Repeat("x", 960) + "\"}}\n\n")
+	var sr bytes.Reader
+	br := bufio.NewReaderSize(&sr, 4096)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		sr.Reset(wireBlock)
+		br.Reset(&sr)
+		ev, data, err := readSSEFrame(br, DefaultMaxFrameBytes)
+		if err != nil && err != io.EOF {
+			b.Fatal(err)
+		}
+		if ev != sseEventFrame || len(data) == 0 {
+			b.Fatalf("unexpected frame: %q %d", ev, len(data))
+		}
+	}
+}
+
+func BenchmarkExtractPluginToken(b *testing.B) {
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/ext/wire", nil)
+	req.Header.Set(HeaderPluginToken, "fdb_plug_secret_token_0123456789abcdef")
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if tok := ExtractPluginToken(req); tok == "" {
+			b.Fatal("empty token")
 		}
 	}
 }
