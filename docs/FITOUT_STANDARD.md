@@ -2,7 +2,7 @@
 
 > **文档定位**：本文件是 `fdbase` **Layer 4（行业中立精装房工程体系 · Turnkey Fit-Out Platform）** 的权威工程规范。它定义在 **Layer 1（锁死稳固核）+ Layer 2（锁死协议层）+ Layer 3（自由积木层）全面封版** 之上，外部 FDE 交付团队如何在**零 Fork、零重编译 `fdbased` 核心二进制**的前提下，将多块 L3 积木、声明式行业资产、可选进程外插件与 `app_<slug>` 独立数据隔离打包为可离线验签、可 Dry-Run 预演、可平滑升级、可一键原子回滚、且永不覆盖客户软装（Layer 5）的标准 `.fdbpkg` 精装交付物。
 >
-> **配套阅读**：顶层系统架构总纲见 [ARCHITECTURE.md](ARCHITECTURE.md)；三层自由度定界决策见 [ADR-0002](adr/ADR-0002-three-tier-freedom-and-tdd-sealing.md)；Layer 4 体系拍板记录见 [ADR-0003](adr/ADR-0003-layer4-turnkey-fitout-standard.md) 与 [DECISIONS.md](DECISIONS.md) `#15`；插件协议与安全更新机制分别见 [PLUGIN_ARCHITECTURE.md](PLUGIN_ARCHITECTURE.md) 与 [UPDATE_AND_RELEASE_ARCHITECTURE.md](UPDATE_AND_RELEASE_ARCHITECTURE.md)；官方参考精装样板见 [plugins/packs/fitout-starter-acme/README.md](../plugins/packs/fitout-starter-acme/README.md)。
+> **配套阅读**：顶层系统架构总纲见 [ARCHITECTURE.md](ARCHITECTURE.md)；三层自由度定界决策见 [ADR-0002](adr/ADR-0002-three-tier-freedom-and-tdd-sealing.md)；Layer 4 体系拍板记录见 [ADR-0003](adr/ADR-0003-layer4-turnkey-fitout-standard.md) 与 [DECISIONS.md](DECISIONS.md) `#15`；**可定制四物种正交定界（Plugin vs Template vs Theme vs Headless）、`.fdbpkg` 三档分发与多仓独立演进拓扑见 [ADR-0005](adr/ADR-0005-four-species-extensibility-and-repo-topology.md) 与 [DECISIONS.md](DECISIONS.md) `#21`**；插件协议与安全更新机制分别见 [PLUGIN_ARCHITECTURE.md](PLUGIN_ARCHITECTURE.md) 与 [UPDATE_AND_RELEASE_ARCHITECTURE.md](UPDATE_AND_RELEASE_ARCHITECTURE.md)；官方参考精装样板见 [plugins/packs/fitout-starter-acme/README.md](../plugins/packs/fitout-starter-acme/README.md)。
 
 ---
 
@@ -62,9 +62,17 @@ Layer 4 精装包与 Layer 5 客户软装之间的配置合并由底板 `interna
 
 ---
 
-## 第 2 章：`.fdbpkg` 签名交付包规范（Signed Archive Specification）
+## 第 2 章：`.fdbpkg` 签名交付包规范与三档分发规则（Signed Archive Specification）
 
-`.fdbpkg` 是 FDBase Layer 4 的唯一标准精装交付格式，本质为一个**确定性构建的 `gzip` 压缩 `tar` 归档（Deterministic `tar.gz`）**，支持在线仓库分发与政企离线/气隙（Air-Gapped）机房 U 盘导入。
+`.fdbpkg` 是 FDBase Layer 4 的统一安全签名交付容器，本质为一个**确定性构建的 `gzip` 压缩 `tar` 归档（Deterministic `tar.gz`）**，支持在线签名源（`fdbase/registry`）分发与政企离线/气隙（Air-Gapped）机房 U 盘导入。
+
+按 [ADR-0005](adr/ADR-0005-four-species-extensibility-and-repo-topology.md) 确立的四物种定界，**代码插件（Plugin）**与**无代码业务模板（Template，多维表/Workflow/`SKILL.md`）**及**主题白标（Theme/Brand）**在逻辑与物理上保持清晰分层：业务模板严禁夹带可执行代码，需搭配代码插件时仅在清单中通过 `requiresPlugins` 声明引用；`.fdbpkg` 本身按载体分为 **3 档分发规范**：
+
+| 分发档位 | 适用载体 | 归档命名与形态 | 宿主机落地方式 |
+| :--- | :--- | :--- | :--- |
+| **1 档：纯声明式蓝图 / 模板 / 主题** | 业务模板（多维表 `fld_*` + Workflow + `SKILL.md` + Tone IR）、配置 Overlay、主题 JSON | 单一跨平台轻包：`<slug>-<ver>.fdbpkg`（`≤ 16 MiB`） | 零进程；导入时幂等物化资产至目标 Space，后续由用户自由编辑，L5 软装永不被覆盖。 |
+| **2 档：轻量自包含代码插件（Tier C）** | Go / Rust 静态编译的单一轻量二进制（如 IM 通道、轻连接器，通常 `≤ 50 MiB`） | **按 OS/Arch 分包**：`<slug>-<ver>-<os>-<arch>.fdbpkg`（单包仅含当前目标架构 1 份 `sidecar/bin/<name>`，**严禁多架构胖包**） | **零 Docker 一键安装**：强制信任公钥 Ed25519 验签 → 流式 `multipart/form-data` 上传 → 降权 UID `10002` 托管拉起并自动注入 Wire Token；停用即杀进程并 LIFO 回收。 |
+| **3 档：重型运行时 / 强隔离代码插件（Tier D）** | ONLYOFFICE、Docling/PyTorch、浏览器/多语言大生态或不可信第三方插件 | 轻 `.fdbpkg` 控制面清单（含固定 `@sha256` OCI 镜像指针，不塞大二进制）＋ **OCI 容器镜像** | 经 Docker / K8s 容器强隔离运行并走 `ext/wire` v2 接入；气隙环境由 CLI 打包 `.fdbpkg` + `docker save` 离线合集交付。 |
 
 ### 2.1 确定性归档目录布局
 
@@ -85,9 +93,9 @@ Layer 4 精装包与 Layer 5 客户软装之间的配置合并由底板 `interna
 │   ├── workflows/               #   自动化工作流模板（含 HITL 审批节点标注）
 │   ├── prompts/                 #   行业 Prompt 与回复模板
 │   └── brand/                   #   可选白标 Logo / 配色方案（SVG 经 XSS 净化检查）
-├── sidecar/                     # [可选] Tier C 进程外插件清单或平台制品（走 ext/wire v2）
-│   ├── sidecar-manifest.json    #   进程外运行契约（语言/传输方式/健康检查/所需 app_<slug> 权限）
-│   └── bin/                     #   可选多架构静态二进制或受控启动包（如 linux-amd64 / linux-arm64）
+├── sidecar/                     # [可选，仅 2/3 档代码插件] 进程外运行契约或单架构静态二进制
+│   ├── sidecar-manifest.json    #   进程外运行契约（语言/传输方式/健康检查/所需 app_<slug> 权限；3 档填固定 @sha256 OCI 镜像指针）
+│   └── bin/                     #   [仅 2 档平台专属包] 当前目标 OS/Arch 唯一静态二进制（严禁塞入多架构胖包）
 ├── checksums.json               # [必需] 除自身与签名外全部文件的 SHA-256 清单（规范化 JSON）
 └── signature.ed25519            # [必需] 对 checksums.json 原始字节的 Ed25519 离线签名
 ```

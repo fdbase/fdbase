@@ -23,9 +23,10 @@
 | 你现在要做什么 | 先读哪 1–2 份文档 | 关联机器门禁 |
 | :--- | :--- | :--- |
 | **1 分钟看懂 FDBase 整体架构、什么锁死/什么自由、积木怎么划界** | [docs/ARCHITECTURE.md](ARCHITECTURE.md) | `make check-arch` |
+| **搞清插件（代码）vs 模板（表/流程/Skill）vs 主题 vs 无头的边界与多仓规划** | [docs/adr/ADR-0005-four-species-extensibility-and-repo-topology.md](adr/ADR-0005-four-species-extensibility-and-repo-topology.md)、[docs/ARCHITECTURE.md](ARCHITECTURE.md) §2.4 | `make check-docs` |
 | **查某个方向之前为什么这么定、有没有现成规矩** | [docs/DECISIONS.md](DECISIONS.md) → 对应 [docs/adr/](adr/README.md) | `make check-docs` |
 | **开发或重构一块业务积木 / 外部插件** | [docs/ARCHITECTURE.md](ARCHITECTURE.md) §2–§3、[plugins/README.md](../plugins/README.md)（深水区查 [PLUGIN_ARCHITECTURE.md](PLUGIN_ARCHITECTURE.md)） | `make conformance`、`make check-arch` |
-| **构建、验签、安装、升级或回滚 Layer 4 行业精装包（`.fdbpkg`）** | [docs/FITOUT_STANDARD.md](FITOUT_STANDARD.md)、[docs/adr/ADR-0003-layer4-turnkey-fitout-standard.md](adr/ADR-0003-layer4-turnkey-fitout-standard.md) | `make conformance`、`make check-docs` |
+| **构建、验签、安装、升级或回滚 Layer 4 行业精装包（`.fdbpkg`）** | [docs/FITOUT_STANDARD.md](FITOUT_STANDARD.md)、[docs/adr/ADR-0003-layer4-turnkey-fitout-standard.md](adr/ADR-0003-layer4-turnkey-fitout-standard.md)、[docs/adr/ADR-0005-four-species-extensibility-and-repo-topology.md](adr/ADR-0005-four-species-extensibility-and-repo-topology.md) | `make conformance`、`make check-docs` |
 | **改 Web / Desktop / 官网界面、文案或后端对外报错** | [docs/FRONTEND_DESIGN_PRINCIPLES.md](FRONTEND_DESIGN_PRINCIPLES.md) | `make check-web` |
 | **改 Dockerfile / Compose / systemd / Helm / OEM 部署配置** | [AGENTS.md](../AGENTS.md) §3.3、[docs/DEV_AND_RELEASE.md](DEV_AND_RELEASE.md) | `make verify-deploy` |
 | **改安全升级、离线 `.fdbpkg` 或签名发布流水线** | [docs/UPDATE_AND_RELEASE_ARCHITECTURE.md](UPDATE_AND_RELEASE_ARCHITECTURE.md)、[docs/DEV_AND_RELEASE.md](DEV_AND_RELEASE.md) §5 | `make verify-deploy` |
