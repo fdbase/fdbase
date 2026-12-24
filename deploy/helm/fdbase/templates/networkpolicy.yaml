@@ -1,0 +1,49 @@
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "fdbase.fullname" . }}
+  labels:
+    {{- include "fdbase.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "fdbase.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Egress
+  egress:
+    # Allow cluster DNS resolution (UDP/TCP 53)
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # Allow in-cluster pod-to-pod traffic (RustFS, in-cluster PG17/CNPG, HA peers, Refinery)
+    - to:
+        - namespaceSelector: {}
+    # Allow external IPv4 traffic (external PG17, S3/R2/OSS, LLM APIs HTTPS) EXCEPT cloud IMDS
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 169.254.169.254/32
+              {{- range .Values.networkPolicy.blockedEgressCidrs }}
+              {{- if and (not (contains ":" .)) (ne . "169.254.169.254/32") }}
+              - {{ . }}
+              {{- end }}
+              {{- end }}
+    # Allow external IPv6 traffic EXCEPT cloud IPv6 IMDS
+    - to:
+        - ipBlock:
+            cidr: ::/0
+            except:
+              - fd00:ec2::254/128
+              {{- range .Values.networkPolicy.blockedEgressCidrs }}
+              {{- if and (contains ":" .) (ne . "fd00:ec2::254/128") }}
+              - {{ . }}
+              {{- end }}
+              {{- end }}
+    {{- with .Values.networkPolicy.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}

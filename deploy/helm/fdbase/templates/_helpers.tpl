@@ -69,3 +69,14 @@ Resolve PVC name
 {{- printf "%s-data" (include "fdbase.fullname" .) }}
 {{- end }}
 {{- end }}
+
+{{/*
+Resolve RustFS Secret name
+*/}}
+{{- define "fdbase.rustfsSecretName" -}}
+{{- if .Values.storage.rustfs.existingSecret }}
+{{- .Values.storage.rustfs.existingSecret }}
+{{- else }}
+{{- printf "%s-rustfs-secret" (include "fdbase.fullname" .) }}
+{{- end }}
+{{- end }}

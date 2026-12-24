@@ -26,7 +26,7 @@ const DEFAULT_TTL_DAYS = 30;
 const DEFAULT_MIRRORS = {
   global: "https://fdbase.com/releases",
   cn: "https://cn-releases.fdbase.com/releases",
-  github: "https://github.com/realchendahuang/fdbase/releases/download",
+  github: "https://github.com/fdbase/fdbase/releases/download",
 };
 
 // Pinned offline Ed25519 Root public keys — MUST stay byte-for-byte identical to
@@ -501,7 +501,7 @@ function buildAtomFeed(manifest, { securityOnly = false } = {}) {
 
     const url =
       rel.release_notes?.url ||
-      `https://github.com/realchendahuang/fdbase/releases/tag/v${rel.version}`;
+      `https://github.com/fdbase/fdbase/releases/tag/v${rel.version}`;
     const updated = rel.released_at || manifest.generated_at;
     const summaryParts = [];
     if (rel.yanked) {
@@ -723,25 +723,25 @@ function cmdGenerate(args) {
     },
     security_advisories: advisories,
     release_notes: {
-      url: `https://github.com/realchendahuang/fdbase/releases/tag/v${version}`,
+      url: `https://github.com/fdbase/fdbase/releases/tag/v${version}`,
       highlights_zh: splitHighlights(args["highlights-zh"], [`FDBase v${version} 正式发布`]),
       highlights_en: splitHighlights(args["highlights-en"], [`FDBase v${version} release`]),
     },
     artifacts: {
       docker: {
         full: {
-          ref: `ghcr.io/realchendahuang/fdbase:${version}`,
+          ref: `ghcr.io/fdbase/fdbase:${version}`,
           digest: String(args["docker-full-digest"] || ""),
           platforms: ["linux/amd64", "linux/arm64"],
         },
         slim: {
-          ref: `ghcr.io/realchendahuang/fdbase:${version}-slim`,
+          ref: `ghcr.io/fdbase/fdbase:${version}-slim`,
           digest: String(args["docker-slim-digest"] || ""),
           platforms: ["linux/amd64", "linux/arm64"],
         },
       },
       helm: {
-        chart_ref: "oci://ghcr.io/realchendahuang/charts/fdbase",
+        chart_ref: "oci://ghcr.io/fdbase/charts/fdbase",
         version,
         digest: String(args["helm-digest"] || ""),
       },
