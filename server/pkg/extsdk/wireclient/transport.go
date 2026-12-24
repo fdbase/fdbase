@@ -1,0 +1,490 @@
+package wireclient
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+)
+
+const udsInlineAllocThreshold = 128 * 1024
+
+// Transport abstracts a framed full-duplex wire v2 physical transport
+// (unix_socket, reverse_ws, or streamable_http).
+type Transport interface {
+	Kind() extsdk.TransportType
+	ReadFrame(ctx context.Context) ([]byte, error)
+	WriteFrame(ctx context.Context, payload []byte) error
+	Close() error
+}
+
+// UDSTransport implements length-prefixed Framed JSON-RPC 2.0 over a Unix Domain Socket
+// (4-byte big-endian uint32 length prefix followed by raw UTF-8 JSON bytes).
+type UDSTransport struct {
+	conn        net.Conn
+	maxBytes    uint32
+	readTimeout time.Duration
+
+	readMu  sync.Mutex
+	r       *bufio.Reader
+	writeMu sync.Mutex
+	w       *bufio.Writer
+	hdrBuf  [4]byte
+	rdHdr   [4]byte
+}
+
+// NewUDSTransport wraps an existing net.Conn in a length-prefixed wire v2 transport.
+func NewUDSTransport(conn net.Conn, maxBytes uint32, readTimeout time.Duration) *UDSTransport {
+	if maxBytes == 0 {
+		maxBytes = DefaultMaxFrameBytes
+	}
+	if readTimeout <= 0 {
+		readTimeout = DefaultReadTimeout
+	}
+	return &UDSTransport{
+		conn:        conn,
+		maxBytes:    maxBytes,
+		readTimeout: readTimeout,
+		r:           bufio.NewReaderSize(conn, 64*1024),
+		w:           bufio.NewWriterSize(conn, 64*1024),
+	}
+}
+
+// DialUDS connects to an FDBase host wire v2 Unix Domain Socket.
+func DialUDS(ctx context.Context, socketPath string, maxBytes uint32, readTimeout time.Duration) (*UDSTransport, error) {
+	if strings.TrimSpace(socketPath) == "" {
+		return nil, errors.New("wireclient/uds: socketPath is required")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var d net.Dialer
+	conn, err := d.DialContext(ctx, "unix", socketPath)
+	if err != nil {
+		return nil, fmt.Errorf("wireclient/uds: dial %q: %w", socketPath, err)
+	}
+	return NewUDSTransport(conn, maxBytes, readTimeout), nil
+}
+
+// Kind returns extsdk.TransportUnixSocket.
+func (t *UDSTransport) Kind() extsdk.TransportType { return extsdk.TransportUnixSocket }
+
+// ReadFrame reads a single length-prefixed JSON-RPC frame honoring ctx deadlines and cancellation.
+func (t *UDSTransport) ReadFrame(ctx context.Context) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	t.readMu.Lock()
+	defer t.readMu.Unlock()
+	defer func() { _ = t.conn.SetReadDeadline(time.Time{}) }()
+
+	if dl, ok := ctx.Deadline(); ok {
+		_ = t.conn.SetReadDeadline(dl)
+	} else {
+		_ = t.conn.SetReadDeadline(time.Time{})
+	}
+	if ctx.Done() != nil {
+		stopCancel := context.AfterFunc(ctx, func() {
+			_ = t.conn.SetReadDeadline(time.Now())
+		})
+		defer stopCancel()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+
+	if _, err := io.ReadFull(t.r, t.rdHdr[:]); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, err
+	}
+	n := binary.BigEndian.Uint32(t.rdHdr[:])
+	if n == 0 || n > t.maxBytes {
+		return nil, fmt.Errorf("wireclient/uds: invalid frame length %d (max %d)", n, t.maxBytes)
+	}
+
+	bodyDeadline := time.Now().Add(t.readTimeout)
+	if dl, ok := ctx.Deadline(); ok && dl.Before(bodyDeadline) {
+		bodyDeadline = dl
+	}
+	_ = t.conn.SetReadDeadline(bodyDeadline)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	if n <= udsInlineAllocThreshold {
+		buf := make([]byte, n)
+		if _, err := io.ReadFull(t.r, buf); err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, err
+		}
+		return buf, nil
+	}
+
+	// Large frames: read incrementally to avoid pinning maxBytes before bytes arrive.
+	var buf bytes.Buffer
+	buf.Grow(udsInlineAllocThreshold)
+	if _, err := io.CopyN(&buf, t.r, int64(n)); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// WriteFrame writes a single length-prefixed JSON-RPC frame honoring ctx deadlines.
+func (t *UDSTransport) WriteFrame(ctx context.Context, payload []byte) error {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	if uint32(len(payload)) > t.maxBytes {
+		return fmt.Errorf("wireclient/uds: frame exceeds max bytes (%d > %d)", len(payload), t.maxBytes)
+	}
+	t.writeMu.Lock()
+	defer t.writeMu.Unlock()
+	if ctx != nil {
+		if dl, ok := ctx.Deadline(); ok {
+			_ = t.conn.SetWriteDeadline(dl)
+		} else {
+			_ = t.conn.SetWriteDeadline(time.Time{})
+		}
+	} else {
+		_ = t.conn.SetWriteDeadline(time.Time{})
+	}
+	binary.BigEndian.PutUint32(t.hdrBuf[:], uint32(len(payload)))
+	if _, err := t.w.Write(t.hdrBuf[:]); err != nil {
+		return err
+	}
+	if _, err := t.w.Write(payload); err != nil {
+		return err
+	}
+	return t.w.Flush()
+}
+
+// Close closes the underlying Unix socket connection.
+func (t *UDSTransport) Close() error { return t.conn.Close() }
+
+// WSTransport implements Framed JSON-RPC 2.0 over Reverse WebSocket.
+type WSTransport struct {
+	conn     *websocket.Conn
+	maxBytes uint32
+}
+
+// NewWSTransport wraps an already-established websocket.Conn.
+func NewWSTransport(conn *websocket.Conn, maxBytes uint32) *WSTransport {
+	if maxBytes == 0 {
+		maxBytes = DefaultMaxFrameBytes
+	}
+	conn.SetReadLimit(int64(maxBytes))
+	return &WSTransport{conn: conn, maxBytes: maxBytes}
+}
+
+// DialWS connects to an FDBase host wire v2 Reverse WebSocket endpoint.
+func DialWS(ctx context.Context, wsURL, pluginToken string, maxBytes uint32) (*WSTransport, error) {
+	if strings.TrimSpace(wsURL) == "" {
+		return nil, errors.New("wireclient/ws: endpoint URL is required")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	opts := &websocket.DialOptions{}
+	if tok := strings.TrimSpace(pluginToken); tok != "" {
+		opts.HTTPHeader = http.Header{HeaderPluginToken: []string{tok}}
+	}
+	conn, _, err := websocket.Dial(ctx, wsURL, opts)
+	if err != nil {
+		return nil, fmt.Errorf("wireclient/ws: dial %q: %w", wsURL, err)
+	}
+	return NewWSTransport(conn, maxBytes), nil
+}
+
+// Kind returns extsdk.TransportReverseWS.
+func (t *WSTransport) Kind() extsdk.TransportType { return extsdk.TransportReverseWS }
+
+// ReadFrame reads the next WebSocket message payload.
+func (t *WSTransport) ReadFrame(ctx context.Context) ([]byte, error) {
+	_, data, err := t.conn.Read(ctx)
+	return data, err
+}
+
+// WriteFrame sends payload as a WebSocket text frame.
+func (t *WSTransport) WriteFrame(ctx context.Context, payload []byte) error {
+	if uint32(len(payload)) > t.maxBytes {
+		return fmt.Errorf("wireclient/ws: frame exceeds max bytes (%d > %d)", len(payload), t.maxBytes)
+	}
+	return t.conn.Write(ctx, websocket.MessageText, payload)
+}
+
+// Close closes the underlying WebSocket connection immediately.
+func (t *WSTransport) Close() error { return t.conn.CloseNow() }
+
+// HTTPStreamTransport implements full-duplex Framed JSON-RPC 2.0 over Streamable HTTP
+// (GET SSE for host -> plugin frames, POST for plugin -> host frames, DELETE on close).
+type HTTPStreamTransport struct {
+	endpointURL  string
+	pluginToken  string
+	sessionID    string
+	maxBytes     int
+	client       *http.Client
+	httpTr       *http.Transport
+	streamCancel context.CancelFunc
+	streamBody   io.ReadCloser
+	reader       *bufio.Reader
+	readMu       sync.Mutex
+	closeOnce    sync.Once
+	closed       chan struct{}
+}
+
+// DialHTTPStream connects to an FDBase host wire v2 Streamable HTTP endpoint.
+func DialHTTPStream(ctx context.Context, endpointURL, pluginToken string, maxBytes uint32) (*HTTPStreamTransport, error) {
+	if strings.TrimSpace(endpointURL) == "" {
+		return nil, errors.New("wireclient/http: endpoint URL is required")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if maxBytes == 0 {
+		maxBytes = DefaultMaxFrameBytes
+	}
+
+	httpTr := &http.Transport{
+		MaxIdleConns:        16,
+		MaxIdleConnsPerHost: 16,
+		IdleConnTimeout:     60 * time.Second,
+	}
+	client := &http.Client{Transport: httpTr}
+	streamCtx, streamCancel := context.WithCancel(context.Background())
+	stopDialCancel := context.AfterFunc(ctx, streamCancel)
+
+	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, endpointURL, nil)
+	if err != nil {
+		stopDialCancel()
+		streamCancel()
+		httpTr.CloseIdleConnections()
+		return nil, fmt.Errorf("wireclient/http: build request %q: %w", endpointURL, err)
+	}
+	req.Header.Set("Accept", "text/event-stream")
+	if tok := strings.TrimSpace(pluginToken); tok != "" {
+		req.Header.Set(HeaderPluginToken, tok)
+	}
+	resp, err := client.Do(req)
+	stopDialCancel()
+	if err != nil {
+		streamCancel()
+		httpTr.CloseIdleConnections()
+		return nil, fmt.Errorf("wireclient/http: dial %q: %w", endpointURL, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		streamCancel()
+		httpTr.CloseIdleConnections()
+		return nil, fmt.Errorf("wireclient/http: dial %q returned HTTP %d: %s", endpointURL, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	sessionID := strings.TrimSpace(resp.Header.Get(HeaderWireSession))
+	if sessionID == "" {
+		_ = resp.Body.Close()
+		streamCancel()
+		httpTr.CloseIdleConnections()
+		return nil, errors.New("wireclient/http: response missing " + HeaderWireSession)
+	}
+	return &HTTPStreamTransport{
+		endpointURL:  endpointURL,
+		pluginToken:  strings.TrimSpace(pluginToken),
+		sessionID:    sessionID,
+		maxBytes:     int(maxBytes),
+		client:       client,
+		httpTr:       httpTr,
+		streamCancel: streamCancel,
+		streamBody:   resp.Body,
+		reader:       bufio.NewReaderSize(resp.Body, 64*1024),
+		closed:       make(chan struct{}),
+	}, nil
+}
+
+// Kind returns extsdk.TransportStreamableHTTP.
+func (t *HTTPStreamTransport) Kind() extsdk.TransportType { return extsdk.TransportStreamableHTTP }
+
+// ReadFrame reads the next non-ping SSE frame from the host.
+func (t *HTTPStreamTransport) ReadFrame(ctx context.Context) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	t.readMu.Lock()
+	defer t.readMu.Unlock()
+	for {
+		ev, data, err := readSSEBlock(t.reader, t.maxBytes)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, err
+		}
+		if ev == "ping" || len(data) == 0 {
+			continue
+		}
+		return data, nil
+	}
+}
+
+// WriteFrame delivers a plugin -> host JSON-RPC frame via HTTP POST.
+func (t *HTTPStreamTransport) WriteFrame(ctx context.Context, payload []byte) error {
+	if len(payload) > t.maxBytes {
+		return fmt.Errorf("wireclient/http: frame exceeds max bytes (%d > %d)", len(payload), t.maxBytes)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	select {
+	case <-t.closed:
+		return io.EOF
+	default:
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.endpointURL, bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(HeaderWireSession, t.sessionID)
+	if t.pluginToken != "" {
+		req.Header.Set(HeaderPluginToken, t.pluginToken)
+	}
+	resp, err := t.client.Do(req)
+	if err != nil {
+		return err
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	_ = resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("wireclient/http: POST returned HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// Close shuts down the SSE stream and issues a best-effort HTTP DELETE to release the host session.
+func (t *HTTPStreamTransport) Close() error {
+	t.closeOnce.Do(func() {
+		close(t.closed)
+		t.streamCancel()
+		_ = t.streamBody.Close()
+		delCtx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		if req, err := http.NewRequestWithContext(delCtx, http.MethodDelete, t.endpointURL, nil); err == nil {
+			req.Header.Set(HeaderWireSession, t.sessionID)
+			if t.pluginToken != "" {
+				req.Header.Set(HeaderPluginToken, t.pluginToken)
+			}
+			if resp, err := t.client.Do(req); err == nil {
+				_, _ = io.Copy(io.Discard, resp.Body)
+				_ = resp.Body.Close()
+			}
+		}
+		cancel()
+		t.httpTr.CloseIdleConnections()
+	})
+	return nil
+}
+
+func readSSEBlock(r *bufio.Reader, maxBytes int) (string, []byte, error) {
+	var (
+		event     string
+		dataBuf   bytes.Buffer
+		dataLines int
+	)
+	for {
+		line, err := readBoundedSSELine(r, maxBytes+64)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return "", nil, err
+		}
+		line = bytes.TrimSuffix(line, []byte("\n"))
+		line = bytes.TrimSuffix(line, []byte("\r"))
+		if len(line) == 0 {
+			if dataLines > 0 || event != "" {
+				return event, append([]byte(nil), dataBuf.Bytes()...), nil
+			}
+			if errors.Is(err, io.EOF) {
+				return "", nil, io.EOF
+			}
+			continue
+		}
+		if line[0] == ':' {
+			if errors.Is(err, io.EOF) {
+				return "", nil, io.EOF
+			}
+			continue
+		}
+		switch {
+		case bytes.HasPrefix(line, []byte("event:")):
+			event = strings.TrimSpace(string(line[len("event:"):]))
+		case bytes.HasPrefix(line, []byte("data:")):
+			chunk := line[len("data:"):]
+			if len(chunk) > 0 && chunk[0] == ' ' {
+				chunk = chunk[1:]
+			}
+			if dataLines > 0 {
+				if dataBuf.Len()+1+len(chunk) > maxBytes {
+					return "", nil, fmt.Errorf("wireclient/http: sse frame exceeds max bytes (%d)", maxBytes)
+				}
+				dataBuf.WriteByte('\n')
+			} else if len(chunk) > maxBytes {
+				return "", nil, fmt.Errorf("wireclient/http: sse frame exceeds max bytes (%d)", maxBytes)
+			}
+			dataBuf.Write(chunk)
+			dataLines++
+		}
+		if errors.Is(err, io.EOF) {
+			if dataLines > 0 {
+				return event, append([]byte(nil), dataBuf.Bytes()...), nil
+			}
+			return "", nil, io.EOF
+		}
+	}
+}
+
+func readBoundedSSELine(r *bufio.Reader, maxLine int) ([]byte, error) {
+	var out []byte
+	for {
+		frag, err := r.ReadSlice('\n')
+		if len(out)+len(frag) > maxLine {
+			return nil, fmt.Errorf("wireclient/http: sse line exceeds max bytes (%d)", maxLine)
+		}
+		if err == nil {
+			if len(out) == 0 {
+				return frag, nil
+			}
+			return append(out, frag...), nil
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			out = append(out, frag...)
+			continue
+		}
+		if len(out) == 0 {
+			return frag, err
+		}
+		return append(out, frag...), err
+	}
+}

@@ -1,0 +1,46 @@
+{
+  "schema_version": "fdbase.fitout/v1",
+  "slug": "sales-crm-starter",
+  "version": "0.3.0",
+  "name": {
+    "en": "SMB Sales Leads & Pipeline CRM Starter Pack",
+    "zh-CN": "SMB 销售线索与商机漏斗套件"
+  },
+  "description": {
+    "en": "Pure-declarative L4 Fit-Out starter pack for SMB sales teams featuring immutable fld_* opportunity schemas, Kanban pipeline board, SVG funnel visualization, AI deal qualification, and HITL special-discount approval.",
+    "zh-CN": "纯声明式 SMB 销售线索与商机漏斗 L4 精装套件，内置线索录入、多维表看板漏斗、SVG 转化分析、AI 商机评分与特价折扣 HITL 审批流程。"
+  },
+  "requires_core_version": ">=0.6.0",
+  "required_capabilities": [
+    "ext-tables",
+    "ext-workflows",
+    "ext-conversations"
+  ],
+  "storage_isolation": "none",
+  "defaults": {
+    "default_currency": "USD",
+    "stale_lead_days": 7,
+    "discount_hitl_threshold_pct": 12,
+    "qualification_framework": "BANT"
+  },
+  "assets": {
+    "spaces": [
+      "01-inbound-leads",
+      "02-discovery-notes",
+      "03-proposals",
+      "04-signed-contracts",
+      "05-win-loss-reviews"
+    ],
+    "tables": [
+      "tables/sales_opportunities.json",
+      "tables/customer_accounts.json"
+    ],
+    "tone_blocks": [
+      "blocks/sales-pipeline-workbench.json",
+      "tone-blocks.json"
+    ],
+    "skills": [
+      "SKILL.md"
+    ]
+  }
+}

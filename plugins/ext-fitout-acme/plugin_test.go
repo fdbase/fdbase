@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -18,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
+	"github.com/realchendahuang/fdbase/server/pkg/extsdk/wireclient"
 )
 
 func TestAcmeFitoutPlugin_ConfigAndManifestValidation(t *testing.T) {
@@ -56,14 +56,6 @@ func TestAcmeFitoutPlugin_ConfigAndManifestValidation(t *testing.T) {
 	if err := pWS.ManifestV2().Validate(); err != nil {
 		t.Fatalf("ManifestV2.Validate(ws): %v", err)
 	}
-
-	var nilErr *wireRPCError
-	if nilErr.Error() != "" {
-		t.Fatalf("nil wireRPCError.Error() = %q", nilErr.Error())
-	}
-	if got := (&wireRPCError{Code: codeInvalidParams, Message: "bad"}).Error(); !strings.Contains(got, "-32602") {
-		t.Fatalf("unexpected wireRPCError.Error(): %q", got)
-	}
 }
 
 func TestAcmeFitoutPlugin_ManifestHTTPAndTool(t *testing.T) {
@@ -79,24 +71,24 @@ func TestAcmeFitoutPlugin_ManifestHTTPAndTool(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	pingRes := p.handleHTTP(ctx, wireHTTPInvokeParams{Method: http.MethodGet, Path: "/ping"})
+	pingRes := p.handleHTTP(ctx, wireclient.HTTPInvokeParams{Method: http.MethodGet, Path: "/ping"})
 	if pingRes.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 on /ping, got %d: %s", pingRes.StatusCode, pingRes.Body)
 	}
 
-	listRes := p.handleHTTP(ctx, wireHTTPInvokeParams{Method: http.MethodGet, Path: "/records"})
+	listRes := p.handleHTTP(ctx, wireclient.HTTPInvokeParams{Method: http.MethodGet, Path: "/records"})
 	if listRes.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 on empty GET /records, got %d", listRes.StatusCode)
 	}
 
-	if r := p.handleHTTP(ctx, wireHTTPInvokeParams{Method: http.MethodPost, Path: "/records", Body: json.RawMessage(`{bad`)}); r.StatusCode != http.StatusBadRequest {
+	if r := p.handleHTTP(ctx, wireclient.HTTPInvokeParams{Method: http.MethodPost, Path: "/records", Body: json.RawMessage(`{bad`)}); r.StatusCode != http.StatusBadRequest {
 		t.Fatalf("invalid json: want 400, got %d", r.StatusCode)
 	}
-	if r := p.handleHTTP(ctx, wireHTTPInvokeParams{Method: http.MethodPost, Path: "/records", Body: json.RawMessage(`{"title":"   "}`)}); r.StatusCode != http.StatusBadRequest {
+	if r := p.handleHTTP(ctx, wireclient.HTTPInvokeParams{Method: http.MethodPost, Path: "/records", Body: json.RawMessage(`{"title":"   "}`)}); r.StatusCode != http.StatusBadRequest {
 		t.Fatalf("empty title: want 400, got %d", r.StatusCode)
 	}
 
-	postRes := p.handleHTTP(ctx, wireHTTPInvokeParams{
+	postRes := p.handleHTTP(ctx, wireclient.HTTPInvokeParams{
 		Method: http.MethodPost,
 		Path:   "/records",
 		Body:   json.RawMessage(`{"title":"Q4 Enterprise Deal","stage":"qualified"}`),
@@ -104,7 +96,7 @@ func TestAcmeFitoutPlugin_ManifestHTTPAndTool(t *testing.T) {
 	if postRes.StatusCode != http.StatusCreated {
 		t.Fatalf("expected 201 on POST /records, got %d: %s", postRes.StatusCode, postRes.Body)
 	}
-	postDefault := p.handleHTTP(ctx, wireHTTPInvokeParams{
+	postDefault := p.handleHTTP(ctx, wireclient.HTTPInvokeParams{
 		Method: http.MethodPost,
 		Path:   "/records",
 		Body:   json.RawMessage(`{"title":"Inbound Lead"}`),
@@ -113,27 +105,27 @@ func TestAcmeFitoutPlugin_ManifestHTTPAndTool(t *testing.T) {
 		t.Fatalf("expected default stage=new on POST /records, got %d: %s", postDefault.StatusCode, postDefault.Body)
 	}
 
-	listRes = p.handleHTTP(ctx, wireHTTPInvokeParams{Method: http.MethodGet, Path: "/records"})
+	listRes = p.handleHTTP(ctx, wireclient.HTTPInvokeParams{Method: http.MethodGet, Path: "/records"})
 	if listRes.StatusCode != http.StatusOK || !strings.Contains(string(listRes.Body), "Inbound Lead") {
 		t.Fatalf("unexpected GET /records: %d %s", listRes.StatusCode, listRes.Body)
 	}
 
-	if r := p.handleHTTP(ctx, wireHTTPInvokeParams{Method: http.MethodDelete, Path: "/records"}); r.StatusCode != http.StatusNotFound {
+	if r := p.handleHTTP(ctx, wireclient.HTTPInvokeParams{Method: http.MethodDelete, Path: "/records"}); r.StatusCode != http.StatusNotFound {
 		t.Fatalf("DELETE /records: want 404, got %d", r.StatusCode)
 	}
-	if r := p.handleHTTP(ctx, wireHTTPInvokeParams{Method: http.MethodGet, Path: "/unknown"}); r.StatusCode != http.StatusNotFound {
+	if r := p.handleHTTP(ctx, wireclient.HTTPInvokeParams{Method: http.MethodGet, Path: "/unknown"}); r.StatusCode != http.StatusNotFound {
 		t.Fatalf("GET /unknown: want 404, got %d", r.StatusCode)
 	}
 
-	if raw, rpcErr := p.dispatch(ctx, methodPluginHealth, nil); rpcErr != nil || !strings.Contains(string(raw), `"healthy":true`) {
+	if raw, rpcErr := p.dispatch(ctx, wireclient.MethodPluginHealth, nil); rpcErr != nil || !strings.Contains(string(raw), `"healthy":true`) {
 		t.Fatalf("plugin.health failed: raw=%s err=%v", raw, rpcErr)
 	}
-	if raw, rpcErr := p.dispatch(ctx, methodToolList, nil); rpcErr != nil || !strings.Contains(string(raw), "acme_fitout_summary") {
+	if raw, rpcErr := p.dispatch(ctx, wireclient.MethodToolList, nil); rpcErr != nil || !strings.Contains(string(raw), "acme_fitout_summary") {
 		t.Fatalf("tool.list failed: raw=%s err=%v", raw, rpcErr)
 	}
 
 	invRaw, _ := json.Marshal(extsdk.ToolInvocation{ToolName: "acme_fitout_summary"})
-	resRaw, rpcErr := p.dispatch(ctx, methodToolInvoke, invRaw)
+	resRaw, rpcErr := p.dispatch(ctx, wireclient.MethodToolInvoke, invRaw)
 	if rpcErr != nil {
 		t.Fatalf("tool.invoke failed: %v", rpcErr)
 	}
@@ -145,21 +137,21 @@ func TestAcmeFitoutPlugin_ManifestHTTPAndTool(t *testing.T) {
 		t.Fatalf("unexpected tool result content: %q", tr.Content)
 	}
 
-	if _, rpcErr := p.dispatch(ctx, methodToolCall, json.RawMessage(`{bad`)); rpcErr == nil || rpcErr.Code != codeInvalidParams {
+	if _, rpcErr := p.dispatch(ctx, wireclient.MethodToolCall, json.RawMessage(`{bad`)); rpcErr == nil || rpcErr.Code != wireclient.CodeInvalidParams {
 		t.Fatalf("invalid tool.call params: want -32602, got %v", rpcErr)
 	}
 	unknownInv, _ := json.Marshal(extsdk.ToolInvocation{ToolName: "nonexistent"})
-	if _, rpcErr := p.dispatch(ctx, methodToolInvoke, unknownInv); rpcErr == nil || rpcErr.Code != codeMethodNotFound {
+	if _, rpcErr := p.dispatch(ctx, wireclient.MethodToolInvoke, unknownInv); rpcErr == nil || rpcErr.Code != wireclient.CodeMethodNotFound {
 		t.Fatalf("unknown tool: want -32601, got %v", rpcErr)
 	}
-	if _, rpcErr := p.dispatch(ctx, methodHTTPInvoke, json.RawMessage(`{bad`)); rpcErr == nil || rpcErr.Code != codeInvalidParams {
+	if _, rpcErr := p.dispatch(ctx, wireclient.MethodHTTPInvoke, json.RawMessage(`{bad`)); rpcErr == nil || rpcErr.Code != wireclient.CodeInvalidParams {
 		t.Fatalf("invalid http.invoke params: want -32602, got %v", rpcErr)
 	}
-	httpParams, _ := json.Marshal(wireHTTPInvokeParams{Method: http.MethodGet, Path: "/ping"})
-	if raw, rpcErr := p.dispatch(ctx, methodHTTPInvoke, httpParams); rpcErr != nil || !strings.Contains(string(raw), `"status_code":200`) {
+	httpParams, _ := json.Marshal(wireclient.HTTPInvokeParams{Method: http.MethodGet, Path: "/ping"})
+	if raw, rpcErr := p.dispatch(ctx, wireclient.MethodHTTPInvoke, httpParams); rpcErr != nil || !strings.Contains(string(raw), `"status_code":200`) {
 		t.Fatalf("http.invoke /ping failed: raw=%s err=%v", raw, rpcErr)
 	}
-	if _, rpcErr := p.dispatch(ctx, "unknown.method", nil); rpcErr == nil || rpcErr.Code != codeMethodNotFound {
+	if _, rpcErr := p.dispatch(ctx, "unknown.method", nil); rpcErr == nil || rpcErr.Code != wireclient.CodeMethodNotFound {
 		t.Fatalf("unknown method: want -32601, got %v", rpcErr)
 	}
 }
@@ -184,7 +176,7 @@ func TestAcmeFitoutPlugin_UDSRunLifecycle(t *testing.T) {
 			hostDone <- err
 			return
 		}
-		link := newUDSLink(conn)
+		link := wireclient.NewUDSTransport(conn, 0, 0)
 		defer func() { _ = link.Close() }()
 
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -195,25 +187,25 @@ func TestAcmeFitoutPlugin_UDSRunLifecycle(t *testing.T) {
 			hostDone <- err
 			return
 		}
-		var reg wireFrame
+		var reg wireclient.Frame
 		if err := json.Unmarshal(raw, &reg); err != nil {
 			hostDone <- err
 			return
 		}
-		ack, _ := json.Marshal(wireFrame{
-			JSONRPC: wireJSONRPCVersion,
+		ack, _ := json.Marshal(wireclient.Frame{
+			JSONRPC: wireclient.JSONRPCVersion,
 			ID:      reg.ID,
-			Result:  json.RawMessage(`{"registered":true}`),
+			Result:  json.RawMessage(`{"accepted":true}`),
 		})
 		if err := link.WriteFrame(ctx, ack); err != nil {
 			hostDone <- err
 			return
 		}
 
-		req, _ := json.Marshal(wireFrame{
-			JSONRPC: wireJSONRPCVersion,
+		req, _ := json.Marshal(wireclient.Frame{
+			JSONRPC: wireclient.JSONRPCVersion,
 			ID:      42,
-			Method:  methodPluginHealth,
+			Method:  wireclient.MethodPluginHealth,
 		})
 		if err := link.WriteFrame(ctx, req); err != nil {
 			hostDone <- err
@@ -224,7 +216,7 @@ func TestAcmeFitoutPlugin_UDSRunLifecycle(t *testing.T) {
 			hostDone <- err
 			return
 		}
-		var resp wireFrame
+		var resp wireclient.Frame
 		if err := json.Unmarshal(respRaw, &resp); err != nil {
 			hostDone <- fmt.Errorf("unmarshal response: %w", err)
 			return
@@ -243,9 +235,7 @@ func TestAcmeFitoutPlugin_UDSRunLifecycle(t *testing.T) {
 
 	runCtx, cancel := context.WithCancel(context.Background())
 	runErrCh := make(chan error, 1)
-	go func() {
-		runErrCh <- p.Run(runCtx)
-	}()
+	go func() { runErrCh <- p.Run(runCtx) }()
 
 	select {
 	case <-p.Ready():
@@ -268,7 +258,7 @@ func TestAcmeFitoutPlugin_UDSRunLifecycle(t *testing.T) {
 func TestAcmeFitoutPlugin_WSRunLifecycle(t *testing.T) {
 	hostDone := make(chan error, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get(headerPluginToken) != "tok-123" {
+		if r.Header.Get(wireclient.HeaderPluginToken) != "tok-123" {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
@@ -277,7 +267,7 @@ func TestAcmeFitoutPlugin_WSRunLifecycle(t *testing.T) {
 			hostDone <- err
 			return
 		}
-		link := &wsLink{conn: conn}
+		link := wireclient.NewWSTransport(conn, 0)
 		defer func() { _ = link.Close() }()
 
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
@@ -288,26 +278,25 @@ func TestAcmeFitoutPlugin_WSRunLifecycle(t *testing.T) {
 			hostDone <- err
 			return
 		}
-		var reg wireFrame
+		var reg wireclient.Frame
 		if err := json.Unmarshal(raw, &reg); err != nil {
 			hostDone <- err
 			return
 		}
-		ack, _ := json.Marshal(wireFrame{
-			JSONRPC: wireJSONRPCVersion,
+		ack, _ := json.Marshal(wireclient.Frame{
+			JSONRPC: wireclient.JSONRPCVersion,
 			ID:      reg.ID,
-			Result:  json.RawMessage(`{"registered":true}`),
+			Result:  json.RawMessage(`{"accepted":true}`),
 		})
 		if err := link.WriteFrame(ctx, ack); err != nil {
 			hostDone <- err
 			return
 		}
 
-		// Send rpc.cancel (notification) + tool.list request.
-		cancelNotif, _ := json.Marshal(wireFrame{JSONRPC: wireJSONRPCVersion, Method: methodRPCCancel})
+		cancelNotif, _ := json.Marshal(wireclient.Frame{JSONRPC: wireclient.JSONRPCVersion, Method: wireclient.MethodRPCCancel})
 		_ = link.WriteFrame(ctx, cancelNotif)
 
-		req, _ := json.Marshal(wireFrame{JSONRPC: wireJSONRPCVersion, ID: 7, Method: methodToolList})
+		req, _ := json.Marshal(wireclient.Frame{JSONRPC: wireclient.JSONRPCVersion, ID: 7, Method: wireclient.MethodToolList})
 		if err := link.WriteFrame(ctx, req); err != nil {
 			hostDone <- err
 			return
@@ -317,7 +306,7 @@ func TestAcmeFitoutPlugin_WSRunLifecycle(t *testing.T) {
 			hostDone <- err
 			return
 		}
-		var resp wireFrame
+		var resp wireclient.Frame
 		if err := json.Unmarshal(respRaw, &resp); err != nil {
 			hostDone <- fmt.Errorf("unmarshal ws response: %w", err)
 			return
@@ -360,10 +349,9 @@ func TestAcmeFitoutPlugin_WSRunLifecycle(t *testing.T) {
 	}
 }
 
-func TestAcmeFitoutPlugin_WireErrorPathsAndUDSFraming(t *testing.T) {
+func TestAcmeFitoutPlugin_WireErrorPathsAndHTTPInvoke(t *testing.T) {
 	ctx := context.Background()
 
-	// Invalid UDS socket & unreachable WS dial errors.
 	pBadUDS, err := NewAcmeFitoutPlugin(Config{SocketPath: filepath.Join(t.TempDir(), "nonexistent.sock")})
 	if err != nil {
 		t.Fatalf("NewAcmeFitoutPlugin: %v", err)
@@ -382,7 +370,6 @@ func TestAcmeFitoutPlugin_WireErrorPathsAndUDSFraming(t *testing.T) {
 		t.Fatalf("expected error dialing closed WS endpoint")
 	}
 
-	// Bad DatabaseURL fails initDB cleanly.
 	pBadDB, err := NewAcmeFitoutPlugin(Config{
 		SocketPath:  filepath.Join(t.TempDir(), "x.sock"),
 		DatabaseURL: "postgres://127.0.0.1:1/invalid?connect_timeout=1",
@@ -396,37 +383,6 @@ func TestAcmeFitoutPlugin_WireErrorPathsAndUDSFraming(t *testing.T) {
 		t.Fatalf("expected initDB error for unreachable postgres")
 	}
 
-	// UDS framing edge cases: zero-length and oversized frame headers + cancelled context.
-	c1, c2 := net.Pipe()
-	defer c1.Close()
-	defer c2.Close()
-	link1 := newUDSLink(c1)
-
-	go func() {
-		var hdr [4]byte
-		binary.BigEndian.PutUint32(hdr[:], 0)
-		_, _ = c2.Write(hdr[:])
-	}()
-	if _, err := link1.ReadFrame(ctx); err == nil || !strings.Contains(err.Error(), "invalid frame length") {
-		t.Fatalf("zero-length frame: want invalid frame length, got %v", err)
-	}
-
-	go func() {
-		var hdr [4]byte
-		binary.BigEndian.PutUint32(hdr[:], defaultMaxFrameBytes+1)
-		_, _ = c2.Write(hdr[:])
-	}()
-	if _, err := link1.ReadFrame(ctx); err == nil || !strings.Contains(err.Error(), "invalid frame length") {
-		t.Fatalf("oversized frame: want invalid frame length, got %v", err)
-	}
-
-	cancelCtx, cancelRead := context.WithCancel(ctx)
-	cancelRead()
-	if _, err := link1.ReadFrame(cancelCtx); err == nil {
-		t.Fatalf("expected error on cancelled ReadFrame context")
-	}
-
-	// Register RPC error path + malformed/notification/http.invoke frames over UDS.
 	tmpDir, err := os.MkdirTemp("/tmp", "acme-err-*")
 	if err != nil {
 		t.Fatalf("mkdir temp: %v", err)
@@ -444,7 +400,7 @@ func TestAcmeFitoutPlugin_WireErrorPathsAndUDSFraming(t *testing.T) {
 		if err != nil {
 			return
 		}
-		link := newUDSLink(conn)
+		link := wireclient.NewUDSTransport(conn, 0, 0)
 		defer func() { _ = link.Close() }()
 		hCtx, hCancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer hCancel()
@@ -452,12 +408,12 @@ func TestAcmeFitoutPlugin_WireErrorPathsAndUDSFraming(t *testing.T) {
 		if err != nil {
 			return
 		}
-		var reg wireFrame
+		var reg wireclient.Frame
 		_ = json.Unmarshal(raw, &reg)
-		rej, _ := json.Marshal(wireFrame{
-			JSONRPC: wireJSONRPCVersion,
+		rej, _ := json.Marshal(wireclient.Frame{
+			JSONRPC: wireclient.JSONRPCVersion,
 			ID:      reg.ID,
-			Error:   &wireRPCError{Code: codeInvalidRequest, Message: "registration rejected"},
+			Error:   &wireclient.RPCError{Code: wireclient.CodeInvalidRequest, Message: "registration rejected"},
 		})
 		_ = link.WriteFrame(hCtx, rej)
 	}()
@@ -470,7 +426,6 @@ func TestAcmeFitoutPlugin_WireErrorPathsAndUDSFraming(t *testing.T) {
 		t.Fatalf("expected registration rejected error, got %v", err)
 	}
 
-	// Full UDS session exercising invalid JSON, notification (ID=0), POST /records & tool.call.
 	sockFull := filepath.Join(tmpDir, "full.sock")
 	lnFull, err := net.Listen("unix", sockFull)
 	if err != nil {
@@ -485,7 +440,7 @@ func TestAcmeFitoutPlugin_WireErrorPathsAndUDSFraming(t *testing.T) {
 			hostDone <- err
 			return
 		}
-		link := newUDSLink(conn)
+		link := wireclient.NewUDSTransport(conn, 0, 0)
 		defer func() { _ = link.Close() }()
 		hCtx, hCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer hCancel()
@@ -495,29 +450,27 @@ func TestAcmeFitoutPlugin_WireErrorPathsAndUDSFraming(t *testing.T) {
 			hostDone <- err
 			return
 		}
-		var reg wireFrame
+		var reg wireclient.Frame
 		if err := json.Unmarshal(raw, &reg); err != nil {
 			hostDone <- err
 			return
 		}
-		ack, _ := json.Marshal(wireFrame{JSONRPC: wireJSONRPCVersion, ID: reg.ID, Result: json.RawMessage(`{"ok":true}`)})
+		ack, _ := json.Marshal(wireclient.Frame{JSONRPC: wireclient.JSONRPCVersion, ID: reg.ID, Result: json.RawMessage(`{"accepted":true}`)})
 		if err := link.WriteFrame(hCtx, ack); err != nil {
 			hostDone <- err
 			return
 		}
-		// Malformed JSON frame (must be skipped cleanly).
-		_ = link.WriteFrame(hCtx, []byte(`{not-json`))
 		// Notification with ID=0 (dispatched, no reply).
-		notif, _ := json.Marshal(wireFrame{JSONRPC: wireJSONRPCVersion, Method: methodPluginHealth})
+		notif, _ := json.Marshal(wireclient.Frame{JSONRPC: wireclient.JSONRPCVersion, Method: wireclient.MethodPluginHealth})
 		_ = link.WriteFrame(hCtx, notif)
 
 		// http.invoke POST /records.
-		postParams, _ := json.Marshal(wireHTTPInvokeParams{
+		postParams, _ := json.Marshal(wireclient.HTTPInvokeParams{
 			Method: http.MethodPost,
 			Path:   "/records",
 			Body:   json.RawMessage(`{"title":"Wire Deal","stage":"won"}`),
 		})
-		postReq, _ := json.Marshal(wireFrame{JSONRPC: wireJSONRPCVersion, ID: 101, Method: methodHTTPInvoke, Params: postParams})
+		postReq, _ := json.Marshal(wireclient.Frame{JSONRPC: wireclient.JSONRPCVersion, ID: 101, Method: wireclient.MethodHTTPInvoke, Params: postParams})
 		if err := link.WriteFrame(hCtx, postReq); err != nil {
 			hostDone <- err
 			return
@@ -527,7 +480,7 @@ func TestAcmeFitoutPlugin_WireErrorPathsAndUDSFraming(t *testing.T) {
 			hostDone <- err
 			return
 		}
-		var resp wireFrame
+		var resp wireclient.Frame
 		if err := json.Unmarshal(respRaw, &resp); err != nil || resp.ID != 101 || resp.Error != nil {
 			hostDone <- fmt.Errorf("unexpected post response: err=%v id=%d rpcErr=%v", err, resp.ID, resp.Error)
 			return

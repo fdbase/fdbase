@@ -1,0 +1,23 @@
+{
+  "name": "@fdbase/wireclient",
+  "version": "0.1.0",
+  "description": "Official zero-dependency TypeScript/ESM client SDK for FDBase ext/wire v2 out-of-process plugins.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts"
+  },
+  "keywords": [
+    "fdbase",
+    "wire",
+    "json-rpc",
+    "plugin",
+    "sdk"
+  ]
+}

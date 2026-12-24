@@ -582,11 +582,11 @@ func TestService_EndToEnd_Broadcast_ReverseWS_500msAck_UpdateCard_AndWebhook(t *
 	defer wsServer.Close()
 
 	// Connect real external Reverse WS plugin using encrypted DB webhook_secret via X-FDBase-Plugin-Token.
-	client, err := bridge.DialTestPluginClient(ctx, wsServer.URL+"/api/v1/ext/channels/telegram-bot/ws", http.Header{
+	client, err := dialChannelTestWSClient(ctx, wsServer.URL+"/api/v1/ext/channels/telegram-bot/ws", http.Header{
 		bridge.HeaderPluginToken: []string{tgSecret},
 	})
 	if err != nil {
-		t.Fatalf("DialTestPluginClient failed: %v", err)
+		t.Fatalf("dialChannelTestWSClient failed: %v", err)
 	}
 	defer func() { _ = client.Close() }()
 
@@ -841,7 +841,7 @@ func TestService_MultiAdapterBroadcast_3TierDegradation_AndSourceDriverNormaliza
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	client, err := bridge.DialTestPluginClient(ctx, wsServer.URL+"/api/v1/ext/channels/channel-all/ws", nil)
+	client, err := dialChannelTestWSClient(ctx, wsServer.URL+"/api/v1/ext/channels/channel-all/ws", nil)
 	if err != nil {
 		t.Fatalf("dial channel-all: %v", err)
 	}
