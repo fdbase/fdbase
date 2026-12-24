@@ -41,6 +41,7 @@ services:
       RUNNER_LABELS: "${RUNNER_LABELS:-self-hosted,linux,fdbase-ci}"
       RUNNER_GROUP: "${RUNNER_GROUP:-Default}"
       DOCKER_HOST: "tcp://dind:2376"
+      FDBASE_CI_PG_HOST: "dind"
       DOCKER_TLS_VERIFY: "1"
       DOCKER_CERT_PATH: "/certs/client"
       HTTP_PROXY: "${CI_HTTP_PROXY:-}"
