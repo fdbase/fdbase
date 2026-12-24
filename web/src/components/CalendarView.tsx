@@ -31,7 +31,7 @@ import {
   formatViewHeading,
   getBrowserTimeZone,
   getViewQueryWindow,
-} from "@/lib/calendar-grid";
+} from "@/lib/ext-calendar-grid";
 import { isAbortError } from "@/lib/http";
 import { formatHumanError, type PresentedHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
@@ -145,10 +145,6 @@ export function CalendarView({
           } else {
             for (const id of prev) {
               if (prevKnown.has(id)) next.add(id);
-            }
-            // Automatically show newly created calendars
-            for (const c of list) {
-              if (!prev.has(c.id) && prev.size === 0) next.add(c.id);
             }
             if (next.size === 0 && list.length > 0) {
               for (const c of list) next.add(c.id);

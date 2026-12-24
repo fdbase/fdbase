@@ -190,3 +190,47 @@ func TestCalendarAPI_EnforcesAuthWhenEnabled(t *testing.T) {
 		t.Fatalf("expected 401 when auth is enabled without session, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestCalendarAPI_ZeroAccessibleSpacesCannotBypassACLWithCalendarIDs(t *testing.T) {
+	k, router, svc := setupCalendarAPITest(t, true)
+	ctx := context.Background()
+
+	// Create a private team space and a calendar + secret event inside it.
+	sp := k.CreateSpace(t, "secret-exec", "Executive Space")
+	cal, err := svc.CreateCalendar(ctx, modcal.CreateCalendarInput{
+		OrgID:      k.Org.ID,
+		SpaceID:    sp.ID,
+		Name:       "Board Calendar",
+		Timezone:   "UTC",
+		Visibility: modcal.VisibilityShared,
+	})
+	if err != nil {
+		t.Fatalf("CreateCalendar: %v", err)
+	}
+	if _, err := svc.CreateEvent(ctx, modcal.CreateEventInput{
+		OrgID:      k.Org.ID,
+		SpaceID:    sp.ID,
+		CalendarID: cal.ID,
+		Title:      "Confidential M&A Sync",
+		Start:      "2026-06-01T10:00:00Z",
+		End:        "2026-06-01T11:00:00Z",
+	}); err != nil {
+		t.Fatalf("CreateEvent: %v", err)
+	}
+
+	// Create an authenticated member with ZERO space grants.
+	outsider := k.CreateUser(t, "outsider", "outsider@example.com", "StrongPass123!", auth.RoleMember)
+	principal := auth.Principal{Org: k.Org, User: outsider.User, AuthMethod: auth.AuthMethodCookie}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/calendar/events?start=2026-06-01T00:00:00Z&end=2026-06-02T00:00:00Z&calendar_ids="+cal.ID, nil)
+	req = req.WithContext(auth.WithPrincipal(req.Context(), principal))
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK && rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 200 (empty) or 403, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "Confidential M&A Sync") {
+		t.Fatalf("ACL BYPASS: outsider leaked unauthorized calendar event: %s", rec.Body.String())
+	}
+}

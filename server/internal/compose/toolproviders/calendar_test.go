@@ -167,4 +167,75 @@ func TestCalendarToolProvider_L0L1L2L3RiskAndHITL_PG17(t *testing.T) {
 	if slotsRes.IsError || !strings.Contains(string(slotsRes.Data), `"weekday":"Monday"`) {
 		t.Fatalf("calendar_find_slots failed: %+v", slotsRes)
 	}
+
+	// 8. Regression: calendar_update_event strict RFC 3339, invalid TZ, and L2 HITL when adding RRULE
+	var l1Data struct {
+		Event calendar.CalendarEvent `json:"event"`
+	}
+	_ = json.Unmarshal(l1Res.Data, &l1Data)
+	privEventID := l1Data.Event.ID
+
+	badUpdTime := exec("calendar_update_event", map[string]any{
+		"event_id": privEventID,
+		"start":    "2026-05-04 11:00:00",
+	})
+	if !badUpdTime.IsError || !strings.Contains(badUpdTime.Content, "RFC 3339") {
+		t.Fatalf("expected strict RFC 3339 error on update_event, got %+v", badUpdTime)
+	}
+	badUpdTZ := exec("calendar_update_event", map[string]any{
+		"event_id": privEventID,
+		"start_tz": "Not/A_Timezone",
+	})
+	if !badUpdTZ.IsError {
+		t.Fatalf("expected invalid timezone error on update_event, got %+v", badUpdTZ)
+	}
+	l2AddRRule := exec("calendar_update_event", map[string]any{
+		"event_id": privEventID,
+		"rrule":    "FREQ=DAILY;COUNT=5",
+	})
+	if l2AddRRule.IsError || !strings.Contains(string(l2AddRRule.Data), `"requires_approval":true`) {
+		t.Fatalf("expected L2 HITL approval when adding RRULE to non-recurring event, got %+v", l2AddRRule)
+	}
+
+	// 9. Regression: calendar_delete_event on non-local provider private calendar MUST trigger L2 HITL
+	extCal, err := svc.CreateCalendar(ctx, calendar.CreateCalendarInput{
+		OrgID:      k.Org.ID,
+		SpaceID:    sp.ID,
+		Name:       "CalDAV Private",
+		Timezone:   "UTC",
+		Visibility: calendar.VisibilityPrivate,
+		Provider:   calendar.ProviderCalDAV,
+	})
+	if err != nil {
+		t.Fatalf("create caldav cal: %v", err)
+	}
+	extEv, err := svc.CreateEvent(ctx, calendar.CreateEventInput{
+		OrgID:      k.Org.ID,
+		SpaceID:    sp.ID,
+		CalendarID: extCal.ID,
+		Title:      "External Provider Event",
+		Start:      "2026-05-05T10:00:00Z",
+		End:        "2026-05-05T11:00:00Z",
+	})
+	if err != nil {
+		t.Fatalf("create ext ev: %v", err)
+	}
+	l2ExtDel := exec("calendar_delete_event", map[string]any{
+		"event_id": extEv.ID,
+	})
+	if l2ExtDel.IsError || !strings.Contains(string(l2ExtDel.Data), `"requires_approval":true`) {
+		t.Fatalf("expected L2 HITL approval when deleting from external provider calendar, got %+v", l2ExtDel)
+	}
+
+	// 10. Regression: Cross-Org isolation on get / update / delete / export
+	rawGet, _ := json.Marshal(map[string]any{"event_id": privEventID})
+	crossOrgRes, err := tp.Execute(ctx, conversations.ToolInvocation{
+		OrgID:     "99999999-9999-9999-9999-999999999999",
+		SpaceID:   sp.ID,
+		ToolName:  "calendar_get_event",
+		Arguments: rawGet,
+	})
+	if err != nil || !crossOrgRes.IsError {
+		t.Fatalf("expected cross-org rejection on calendar_get_event, got %+v err=%v", crossOrgRes, err)
+	}
 }

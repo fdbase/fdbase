@@ -631,11 +631,16 @@ func prepareEventFields(in CreateEventInput, cal *Calendar) (*preparedEvent, err
 		return nil, fmt.Errorf("%w: invalid transparency %q", ErrInvalidInput, in.Transparency)
 	}
 
+	confURL, err := ValidateConferenceURL(in.ConferenceURL)
+	if err != nil {
+		return nil, err
+	}
+
 	attendees := normalizeAttendees(in.Attendees)
 	linkedURIs := normalizeLinkedURIs(in.LinkedURIs)
 	reminders := normalizeReminders(in.ReminderMinutes)
 
-	icalUID := strings.TrimSpace(in.ICalUID)
+	icalUID := sanitizeICSSingleLine(in.ICalUID)
 	if icalUID == "" {
 		icalUID = uuid.NewString() + "@fdbase.local"
 	}
@@ -648,7 +653,7 @@ func prepareEventFields(in CreateEventInput, cal *Calendar) (*preparedEvent, err
 		Title:           title,
 		Description:     desc,
 		Location:        locStr,
-		ConferenceURL:   strings.TrimSpace(in.ConferenceURL),
+		ConferenceURL:   confURL,
 		DTStartLocal:    dtStartLocal,
 		DTEndLocal:      dtEndLocal,
 		StartDate:       startDate,
@@ -691,7 +696,7 @@ func normalizeAttendees(in []Attendee) []Attendee {
 	out := make([]Attendee, 0, len(in))
 	seen := make(map[string]bool, len(in))
 	for _, a := range in {
-		email := strings.ToLower(strings.TrimSpace(a.Email))
+		email := strings.ToLower(sanitizeICSSingleLine(a.Email))
 		if email == "" || seen[email] {
 			continue
 		}
@@ -710,7 +715,7 @@ func normalizeAttendees(in []Attendee) []Attendee {
 		}
 		out = append(out, Attendee{
 			Email:      email,
-			Name:       strings.TrimSpace(a.Name),
+			Name:       sanitizeICSSingleLine(a.Name),
 			Status:     st,
 			Role:       role,
 			IsExternal: a.IsExternal,
@@ -961,6 +966,19 @@ func (s *Service) UpdateEvent(ctx context.Context, eventID string, in UpdateEven
 	case ScopeSingle, ScopeSeries, ScopeThisAndFollowing:
 	default:
 		return nil, fmt.Errorf("%w: invalid update scope %q", ErrInvalidInput, in.Scope)
+	}
+
+	// If caller targets an exception override row with series or this_and_following scope,
+	// transparently redirect to the master event so we never corrupt the override row.
+	if cur.MasterEventID != "" && (scope == ScopeSeries || scope == ScopeThisAndFollowing) {
+		if scope == ScopeThisAndFollowing && strings.TrimSpace(in.RecurrenceID) == "" {
+			in.RecurrenceID = cur.RecurrenceID
+		}
+		masterEv, mErr := s.GetEvent(ctx, cur.MasterEventID)
+		if mErr != nil {
+			return nil, mErr
+		}
+		cur = masterEv
 	}
 
 	// Single occurrence override on a recurring master.
@@ -1395,6 +1413,15 @@ func (s *Service) DeleteEvent(ctx context.Context, eventID, scope, recurrenceID 
 		}
 	}
 
+	// If caller deletes an entire series via an exception override's event_id, redirect to the master.
+	if cur.MasterEventID != "" && sc == ScopeSeries {
+		masterEv, mErr := s.GetEvent(ctx, cur.MasterEventID)
+		if mErr != nil {
+			return mErr
+		}
+		cur = masterEv
+	}
+
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -1488,7 +1515,7 @@ func (s *Service) ListEvents(ctx context.Context, filter ListEventsFilter) ([]Ev
 	if filter.End.Sub(filter.Start) > MaxWindowDays*24*time.Hour {
 		return nil, fmt.Errorf("%w: query window exceeds maximum %d days", ErrInvalidInput, MaxWindowDays)
 	}
-	if len(filter.SpaceIDs) == 0 && len(filter.CalendarIDs) == 0 {
+	if (filter.SpaceIDs != nil && len(filter.SpaceIDs) == 0) || (len(filter.SpaceIDs) == 0 && len(filter.CalendarIDs) == 0) {
 		return []EventOccurrence{}, nil
 	}
 	displayLoc, _ := LoadLocationSafe(filter.Timezone)

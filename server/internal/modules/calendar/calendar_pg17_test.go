@@ -228,7 +228,55 @@ func TestTestKernel_CalendarLifecycleCRUDRecurrenceFreeBusyRemindersAndICS(t *te
 		}
 	}
 
-	// 9. SpaceDeleteHook cleanup
+	// 9. Regression: Series & this_and_following mutations targeting an override's event_id redirect cleanly to master.
+	splitMaster, err := svc.CreateEvent(ctx, CreateEventInput{
+		OrgID:      k.Org.ID,
+		SpaceID:    sp.ID,
+		CalendarID: cal.ID,
+		Title:      "Weekly Sync",
+		Start:      "2026-06-01T10:00:00Z",
+		End:        "2026-06-01T11:00:00Z",
+		StartTZ:    "UTC",
+		RRule:      "FREQ=WEEKLY;BYDAY=MO;COUNT=4",
+	})
+	if err != nil {
+		t.Fatalf("CreateEvent splitMaster: %v", err)
+	}
+	ovTitle := "Weekly Sync (Jun 8 Override)"
+	ov2, err := svc.UpdateEvent(ctx, splitMaster.ID, UpdateEventInput{
+		Scope:        ScopeSingle,
+		RecurrenceID: "2026-06-08T10:00:00",
+		Title:        &ovTitle,
+	})
+	if err != nil || ov2.MasterEventID != splitMaster.ID {
+		t.Fatalf("create override ov2: %+v err=%v", ov2, err)
+	}
+	splitTitle := "Weekly Sync v2"
+	splitNew, err := svc.UpdateEvent(ctx, ov2.ID, UpdateEventInput{
+		Scope: ScopeThisAndFollowing,
+		Title: &splitTitle,
+	})
+	if err != nil || splitNew.MasterEventID != "" || splitNew.RRule == "" {
+		t.Fatalf("expected clean series split from override ID, got %+v err=%v", splitNew, err)
+	}
+	// Delete original series via another override's event_id with scope=series -> deletes master & occurrences.
+	ov3Title := "Jun 1 Override"
+	ov3, err := svc.UpdateEvent(ctx, splitMaster.ID, UpdateEventInput{
+		Scope:        ScopeSingle,
+		RecurrenceID: "2026-06-01T10:00:00",
+		Title:        &ov3Title,
+	})
+	if err != nil {
+		t.Fatalf("create ov3: %v", err)
+	}
+	if err := svc.DeleteEvent(ctx, ov3.ID, ScopeSeries, ""); err != nil {
+		t.Fatalf("DeleteEvent(overrideID, series): %v", err)
+	}
+	if _, err := svc.GetEvent(ctx, splitMaster.ID); err != ErrNotFound {
+		t.Fatalf("expected master %s to be deleted when deleting series via override ID, got err=%v", splitMaster.ID, err)
+	}
+
+	// 10. SpaceDeleteHook cleanup
 	if err := svc.DeleteSpaceCalendars(ctx, sp.ID, k.Org.ID); err != nil {
 		t.Fatalf("DeleteSpaceCalendars failed: %v", err)
 	}

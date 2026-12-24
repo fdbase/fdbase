@@ -1,4 +1,8 @@
-import type { CalendarViewMode, EventOccurrence } from "../types/calendar.ts";
+import type {
+  CalendarRecurrenceScope,
+  CalendarViewMode,
+  EventOccurrence,
+} from "../types/calendar.ts";
 
 /**
  * Lightweight headless calendar grid & timezone engine.
@@ -779,4 +783,23 @@ export function extractLocalFormParts(
     date,
     time: `${pad2(Math.floor(mins / 60))}:${pad2(mins % 60)}`,
   };
+}
+
+/**
+ * Resolves the event ID to mutate/delete for a given recurrence scope.
+ * For overridden occurrences (`master_event_id` set), series-wide or split mutations
+ * (`"series"` / `"this_and_following"`) must target the master series rather than the override row.
+ */
+export function resolveRecurringMutationTargetId(
+  occ: Pick<EventOccurrence, "event_id" | "master_event_id" | "is_recurring">,
+  scope?: CalendarRecurrenceScope,
+): string {
+  if (
+    (scope === "series" || scope === "this_and_following") &&
+    occ.master_event_id &&
+    occ.master_event_id.trim().length > 0
+  ) {
+    return occ.master_event_id;
+  }
+  return occ.event_id;
 }

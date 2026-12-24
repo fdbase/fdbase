@@ -502,16 +502,42 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
+		if len(spaceIDs) == 0 {
+			out := &ListEventsOutput{}
+			out.Body.Items = []modcal.EventOccurrence{}
+			out.Body.WindowStart = winStart.UTC().Format(time.RFC3339)
+			out.Body.WindowEnd = winEnd.UTC().Format(time.RFC3339)
+			out.Body.Timezone = tzName
+			return out, nil
+		}
+		spaceSet := make(map[string]bool, len(spaceIDs))
+		for _, sid := range spaceIDs {
+			spaceSet[sid] = true
+		}
 		var calIDs []string
 		if strings.TrimSpace(in.CalendarIDs) != "" {
+			var parsedIDs []string
 			for _, part := range strings.Split(in.CalendarIDs, ",") {
 				id := strings.TrimSpace(part)
 				if id != "" {
 					if _, uErr := uuid.Parse(id); uErr != nil {
 						return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_INPUT", fmt.Sprintf("invalid calendar_id %q", id))
 					}
-					calIDs = append(calIDs, id)
+					parsedIDs = append(parsedIDs, id)
 				}
+			}
+			for _, cid := range parsedIDs {
+				cal, cErr := h.Calendar.GetCalendar(ctx, cid)
+				if cErr != nil {
+					return nil, httpx.MapErr(cErr)
+				}
+				if err := h.checkCalendarAccess(ctx, cal, auth.PermRead); err != nil {
+					return nil, err
+				}
+				if !spaceSet[cal.SpaceID] {
+					return nil, httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", "calendar is outside requested space scope")
+				}
+				calIDs = append(calIDs, cal.ID)
 			}
 		}
 		items, err := h.Calendar.ListEvents(ctx, modcal.ListEventsFilter{

@@ -347,3 +347,45 @@ func TestICSFeedURL_SSRFBlocked(t *testing.T) {
 		}
 	}
 }
+
+func TestICS_CRLFInjectionAndUnsafeConferenceURL(t *testing.T) {
+	for _, bad := range []string{
+		"javascript:alert(1)",
+		"data:text/html,<h1>x</h1>",
+		"https://meet.example.com/room\r\nSUMMARY:INJECTED",
+	} {
+		if _, err := ValidateConferenceURL(bad); !errors.Is(err, ErrInvalidInput) {
+			t.Errorf("expected ErrInvalidInput for conference_url %q, got %v", bad, err)
+		}
+	}
+
+	// Untrusted ICS import drops unsafe javascript: conference URL with warning.
+	icsIn := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:xss-1@ext\r\nDTSTART:20260701T100000Z\r\nDTEND:20260701T110000Z\r\nSUMMARY:Meeting\r\nCONFERENCE;VALUE=URI:javascript:alert(1)\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	parsed, warnings, err := ParseICS(icsIn, "UTC", TrustUntrustedExternal)
+	if err != nil || len(parsed) != 1 {
+		t.Fatalf("ParseICS failed: %+v err=%v", parsed, err)
+	}
+	if parsed[0].ConferenceURL != "" || len(warnings) == 0 {
+		t.Fatalf("expected unsafe conference_url dropped with warning, got url=%q warnings=%v", parsed[0].ConferenceURL, warnings)
+	}
+
+	// SerializeICS must never emit injected properties from CRLF in UID/Timezone/Attendee/ConferenceURL.
+	out := SerializeICS(Calendar{Name: "Cal", Timezone: "UTC\r\nX-EVIL:1"}, []CalendarEvent{{
+		ID:            "ev-1",
+		ICalUID:       "uid-1\r\nSUMMARY:FAKE",
+		Title:         "Clean",
+		ConferenceURL: "https://meet.example.com/ok\r\nX-EVIL:2",
+		StartUTC:      time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC),
+		EndUTC:        time.Date(2026, 7, 1, 11, 0, 0, 0, time.UTC),
+		StartTZ:       "UTC",
+		Attendees: []Attendee{{
+			Email: "alice@example.com\r\nX-EVIL:3",
+			Name:  "Alice\r\nX-EVIL:4",
+		}},
+	}})
+	for _, line := range strings.Split(out, "\r\n") {
+		if strings.HasPrefix(line, "X-EVIL:") || line == "SUMMARY:FAKE" {
+			t.Fatalf("CRLF property injection leaked into serialized ICS line %q:\n%s", line, out)
+		}
+	}
+}

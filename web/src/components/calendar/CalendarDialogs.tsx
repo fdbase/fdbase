@@ -9,7 +9,7 @@ import { ToneL2Disclosure } from "@/components/ui/l2-disclosure";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { toneToast } from "@/components/ui/toaster";
-import { COMMON_IANA_TIMEZONES, normalizeTimeZone } from "@/lib/calendar-grid";
+import { COMMON_IANA_TIMEZONES, normalizeTimeZone } from "@/lib/ext-calendar-grid";
 import { formatHumanError, type PresentedHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";

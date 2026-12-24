@@ -3,6 +3,7 @@ package calendar
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -450,6 +451,26 @@ var (
 	reHTMLComment        = regexp.MustCompile(`(?s)<!--.*?-->`)
 	reHTMLTag            = regexp.MustCompile(`(?s)<[^>]+>`)
 )
+
+// ValidateConferenceURL ensures conference_url uses http(s) and contains no CR/LF characters.
+func ValidateConferenceURL(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", nil
+	}
+	if strings.ContainsAny(s, "\r\n\x00") {
+		return "", fmt.Errorf("%w: conference_url must not contain CR/LF control characters", ErrInvalidInput)
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" {
+		return "", fmt.Errorf("%w: invalid conference_url %q", ErrInvalidInput, raw)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "https" && scheme != "http" {
+		return "", fmt.Errorf("%w: conference_url scheme %q not allowed (http/https only)", ErrInvalidInput, u.Scheme)
+	}
+	return s, nil
+}
 
 // SanitizeUntrustedText strips hidden HTML, script/style blocks, HTML comments, zero-width
 // characters, and Unicode bidi override characters to mitigate indirect prompt injection

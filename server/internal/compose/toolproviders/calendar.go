@@ -269,8 +269,8 @@ func (p *CalendarProvider) execGetEvent(ctx context.Context, svc *calendar.Servi
 	if err != nil {
 		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
-	if inv.SpaceID != "" && ev.SpaceID != inv.SpaceID {
-		return conversations.ToolResult{IsError: true, Content: "event does not belong to current space"}, nil
+	if (inv.OrgID != "" && ev.OrgID != inv.OrgID) || (inv.SpaceID != "" && ev.SpaceID != inv.SpaceID) {
+		return conversations.ToolResult{IsError: true, Content: "event does not belong to current org/space"}, nil
 	}
 	tz := ev.StartTZ
 	if strings.TrimSpace(args.Timezone) != "" {
@@ -414,8 +414,8 @@ func (p *CalendarProvider) execExportICS(ctx context.Context, svc *calendar.Serv
 	if err != nil {
 		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
-	if inv.SpaceID != "" && cal.SpaceID != inv.SpaceID {
-		return conversations.ToolResult{IsError: true, Content: "calendar does not belong to current space"}, nil
+	if (inv.OrgID != "" && cal.OrgID != inv.OrgID) || (inv.SpaceID != "" && cal.SpaceID != inv.SpaceID) {
+		return conversations.ToolResult{IsError: true, Content: "calendar does not belong to current org/space"}, nil
 	}
 	var stPtr, enPtr *time.Time
 	if strings.TrimSpace(args.Start) != "" {
@@ -527,8 +527,8 @@ func (p *CalendarProvider) execCreateEvent(ctx context.Context, svc *calendar.Se
 	if err != nil {
 		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
-	if inv.SpaceID != "" && cal.SpaceID != inv.SpaceID {
-		return conversations.ToolResult{IsError: true, Content: "calendar does not belong to current space"}, nil
+	if (inv.OrgID != "" && cal.OrgID != inv.OrgID) || (inv.SpaceID != "" && cal.SpaceID != inv.SpaceID) {
+		return conversations.ToolResult{IsError: true, Content: "calendar does not belong to current org/space"}, nil
 	}
 	if !args.IsAllDay {
 		if _, err := requireStrictRFC3339(args.Start, "start"); err != nil {
@@ -627,12 +627,28 @@ func (p *CalendarProvider) execUpdateEvent(ctx context.Context, svc *calendar.Se
 	if err != nil {
 		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
-	if inv.SpaceID != "" && ev.SpaceID != inv.SpaceID {
-		return conversations.ToolResult{IsError: true, Content: "event does not belong to current space"}, nil
+	if (inv.OrgID != "" && ev.OrgID != inv.OrgID) || (inv.SpaceID != "" && ev.SpaceID != inv.SpaceID) {
+		return conversations.ToolResult{IsError: true, Content: "event does not belong to current org/space"}, nil
 	}
 	cal, err := svc.GetCalendar(ctx, ev.CalendarID)
 	if err != nil {
 		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+	}
+
+	if args.Start != nil && !ev.IsAllDay {
+		if _, err := requireStrictRFC3339(*args.Start, "start"); err != nil {
+			return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		}
+	}
+	if args.End != nil && !ev.IsAllDay {
+		if _, err := requireStrictRFC3339(*args.End, "end"); err != nil {
+			return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		}
+	}
+	if args.StartTZ != nil && strings.TrimSpace(*args.StartTZ) != "" {
+		if _, _, err := calendar.ValidateTimezone(*args.StartTZ); err != nil {
+			return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		}
 	}
 
 	var reasons []string
@@ -647,6 +663,9 @@ func (p *CalendarProvider) execUpdateEvent(ctx context.Context, svc *calendar.Se
 	}
 	if ev.RRule != "" && (args.Scope == "" || args.Scope == calendar.ScopeSeries || args.Scope == calendar.ScopeThisAndFollowing) {
 		reasons = append(reasons, "recurring series mutation (scope="+args.Scope+")")
+	}
+	if ev.RRule == "" && args.RRule != nil && strings.TrimSpace(*args.RRule) != "" {
+		reasons = append(reasons, "converting event into recurring series")
 	}
 	if len(reasons) > 0 {
 		return p.createHITLApproval(
@@ -726,8 +745,8 @@ func (p *CalendarProvider) execDeleteEvent(ctx context.Context, svc *calendar.Se
 	if err != nil {
 		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
-	if inv.SpaceID != "" && ev.SpaceID != inv.SpaceID {
-		return conversations.ToolResult{IsError: true, Content: "event does not belong to current space"}, nil
+	if (inv.OrgID != "" && ev.OrgID != inv.OrgID) || (inv.SpaceID != "" && ev.SpaceID != inv.SpaceID) {
+		return conversations.ToolResult{IsError: true, Content: "event does not belong to current org/space"}, nil
 	}
 	cal, err := svc.GetCalendar(ctx, ev.CalendarID)
 	if err != nil {
@@ -738,6 +757,9 @@ func (p *CalendarProvider) execDeleteEvent(ctx context.Context, svc *calendar.Se
 	risk := "L2"
 	if cal.Visibility != calendar.VisibilityPrivate {
 		reasons = append(reasons, "shared/public calendar deletion")
+	}
+	if cal.Provider != calendar.ProviderLocal {
+		reasons = append(reasons, "external provider deletion ("+cal.Provider+")")
 	}
 	if hasExternalAttendees(ev.Attendees) {
 		risk = "L3"

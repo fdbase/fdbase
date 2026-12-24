@@ -29,7 +29,12 @@ import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneL2Disclosure } from "@/components/ui/l2-disclosure";
 import { ToneSheet } from "@/components/ui/sheet";
 import { toneToast } from "@/components/ui/toaster";
-import { formatDateLabel, formatDateTimeInTz, addDaysToDateKey } from "@/lib/calendar-grid";
+import {
+  addDaysToDateKey,
+  formatDateLabel,
+  formatDateTimeInTz,
+  resolveRecurringMutationTargetId,
+} from "@/lib/ext-calendar-grid";
 import { formatHumanError, type PresentedHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { type FdbNavigateHandler, formatFdbUriLabel } from "@/lib/navigation";
@@ -77,7 +82,8 @@ export function CalendarEventDetailDrawer({
     setDeleting(true);
     setDeleteError(null);
     try {
-      await calendarApi.deleteCalendarEvent(occurrence.event_id, {
+      const targetEventId = resolveRecurringMutationTargetId(occurrence, scope);
+      await calendarApi.deleteCalendarEvent(targetEventId, {
         scope,
         recurrence_id: scope === "single" ? occurrence.recurrence_id : undefined,
       });

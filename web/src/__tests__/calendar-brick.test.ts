@@ -21,7 +21,8 @@ import {
   groupOccurrencesByDate,
   layoutTimedEventsForDay,
   packAllDayBars,
-} from "../lib/calendar-grid.ts";
+  resolveRecurringMutationTargetId,
+} from "../lib/ext-calendar-grid.ts";
 import { ApiError } from "../lib/http.ts";
 import { formatHumanError } from "../lib/human-error.ts";
 import { en } from "../lib/locales/en.ts";
@@ -76,7 +77,7 @@ function makeOccurrence(overrides: Partial<EventOccurrence> = {}): EventOccurren
   };
 }
 
-describe("Headless Calendar Grid Engine (lib/calendar-grid.ts)", () => {
+describe("Headless Calendar Grid Engine (lib/ext-calendar-grid.ts)", () => {
   it("builds stable 6x7 Month matrices and 7-day Week columns", () => {
     const matrix = buildMonthMatrix("2026-12-24", "2026-12-24", 1);
     assert.equal(matrix.length, 6);
@@ -257,6 +258,24 @@ describe("Headless Calendar Grid Engine (lib/calendar-grid.ts)", () => {
     assert.equal(groups[0].dateKey, "2026-12-22");
     assert.equal(groups[0].occurrences[0].occurrence_id, "ad1");
     assert.equal(groups[0].occurrences[1].occurrence_id, "t1");
+  });
+
+  it("targets master_event_id for series/this_and_following mutations on overridden occurrences", () => {
+    const overrideOcc = makeOccurrence({
+      event_id: "evt-override-1",
+      master_event_id: "evt-master-1",
+      is_recurring: true,
+    });
+    assert.equal(resolveRecurringMutationTargetId(overrideOcc, "single"), "evt-override-1");
+    assert.equal(resolveRecurringMutationTargetId(overrideOcc, undefined), "evt-override-1");
+    assert.equal(resolveRecurringMutationTargetId(overrideOcc, "series"), "evt-master-1");
+    assert.equal(
+      resolveRecurringMutationTargetId(overrideOcc, "this_and_following"),
+      "evt-master-1",
+    );
+
+    const standaloneOcc = makeOccurrence({ event_id: "evt-solo-1", is_recurring: false });
+    assert.equal(resolveRecurringMutationTargetId(standaloneOcc, "series"), "evt-solo-1");
   });
 });
 

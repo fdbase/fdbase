@@ -21,7 +21,7 @@ import {
   isAllDayOrMultiDay,
   layoutTimedEventsForDay,
   packAllDayBars,
-} from "@/lib/calendar-grid";
+} from "@/lib/ext-calendar-grid";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
 import type { EventOccurrence } from "@/types/calendar";

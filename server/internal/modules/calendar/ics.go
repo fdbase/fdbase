@@ -221,6 +221,16 @@ func finalizeParsedICSEvent(ev *ParsedICSEvent, durStr, defaultTZ string, untrus
 			*warnings = append(*warnings, fmt.Sprintf("sanitized hidden HTML or invisible characters in event %q", ev.UID))
 		}
 	}
+	if ev.ConferenceURL != "" {
+		if safeConf, err := ValidateConferenceURL(ev.ConferenceURL); err == nil {
+			ev.ConferenceURL = safeConf
+		} else {
+			if untrusted {
+				*warnings = append(*warnings, fmt.Sprintf("dropped unsafe conference_url in event %q", ev.UID))
+				ev.ConferenceURL = ""
+			}
+		}
+	}
 	if strings.TrimSpace(ev.Title) == "" {
 		ev.Title = "(Untitled Event)"
 	}
@@ -500,6 +510,13 @@ func escapeICSText(s string) string {
 	return s
 }
 
+func sanitizeICSSingleLine(s string) string {
+	s = strings.ReplaceAll(s, "\r", "")
+	s = strings.ReplaceAll(s, "\n", "")
+	s = strings.ReplaceAll(s, "\x00", "")
+	return strings.TrimSpace(s)
+}
+
 // SerializeICS renders a calendar and its events into RFC 5545 / RFC 7986 compliant iCalendar text.
 func SerializeICS(cal Calendar, events []CalendarEvent) string {
 	var lines []string
@@ -510,36 +527,42 @@ func SerializeICS(cal Calendar, events []CalendarEvent) string {
 		"CALSCALE:GREGORIAN",
 		"X-WR-CALNAME:"+escapeICSText(cal.Name),
 	)
-	if cal.Timezone != "" {
-		lines = append(lines, "X-WR-TIMEZONE:"+cal.Timezone)
+	if tz := sanitizeICSSingleLine(cal.Timezone); tz != "" {
+		lines = append(lines, "X-WR-TIMEZONE:"+tz)
 	}
 
 	nowStamp := time.Now().UTC().Format("20060102T150405Z")
 	for _, ev := range events {
 		lines = append(lines, "BEGIN:VEVENT")
-		uid := ev.ICalUID
+		uid := sanitizeICSSingleLine(ev.ICalUID)
 		if uid == "" {
-			uid = ev.ID + "@fdbase.local"
+			uid = sanitizeICSSingleLine(ev.ID) + "@fdbase.local"
 		}
 		lines = append(lines, "UID:"+uid)
 		lines = append(lines, "DTSTAMP:"+nowStamp)
 		lines = append(lines, fmt.Sprintf("SEQUENCE:%d", ev.Sequence))
 
+		startTZ := sanitizeICSSingleLine(ev.StartTZ)
+		endTZ := sanitizeICSSingleLine(ev.EndTZ)
+		if endTZ == "" {
+			endTZ = startTZ
+		}
+
 		if ev.RecurrenceID != "" {
 			if recT, ok := parseLocalWall(ev.RecurrenceID); ok {
 				if ev.IsAllDay {
 					lines = append(lines, "RECURRENCE-ID;VALUE=DATE:"+recT.Format("20060102"))
-				} else if ev.StartTZ == "" || ev.StartTZ == "UTC" {
+				} else if startTZ == "" || startTZ == "UTC" {
 					lines = append(lines, "RECURRENCE-ID:"+recT.Format("20060102T150405Z"))
 				} else {
-					lines = append(lines, fmt.Sprintf("RECURRENCE-ID;TZID=%s:%s", ev.StartTZ, recT.Format("20060102T150405")))
+					lines = append(lines, fmt.Sprintf("RECURRENCE-ID;TZID=%s:%s", startTZ, recT.Format("20060102T150405")))
 				}
 			}
 		}
 
 		if ev.IsAllDay {
-			sd := strings.ReplaceAll(ev.StartDate, "-", "")
-			ed := strings.ReplaceAll(ev.EndDate, "-", "")
+			sd := strings.ReplaceAll(sanitizeICSSingleLine(ev.StartDate), "-", "")
+			ed := strings.ReplaceAll(sanitizeICSSingleLine(ev.EndDate), "-", "")
 			if sd == "" {
 				sd = ev.StartUTC.UTC().Format("20060102")
 			}
@@ -560,15 +583,11 @@ func SerializeICS(cal Calendar, events []CalendarEvent) string {
 			if ev.IsFloating {
 				lines = append(lines, "DTSTART:"+stWall.Format("20060102T150405"))
 				lines = append(lines, "DTEND:"+etWall.Format("20060102T150405"))
-			} else if ev.StartTZ == "" || ev.StartTZ == "UTC" {
+			} else if startTZ == "" || startTZ == "UTC" {
 				lines = append(lines, "DTSTART:"+ev.StartUTC.UTC().Format("20060102T150405Z"))
 				lines = append(lines, "DTEND:"+ev.EndUTC.UTC().Format("20060102T150405Z"))
 			} else {
-				lines = append(lines, fmt.Sprintf("DTSTART;TZID=%s:%s", ev.StartTZ, stWall.Format("20060102T150405")))
-				endTZ := ev.EndTZ
-				if endTZ == "" {
-					endTZ = ev.StartTZ
-				}
+				lines = append(lines, fmt.Sprintf("DTSTART;TZID=%s:%s", startTZ, stWall.Format("20060102T150405")))
 				lines = append(lines, fmt.Sprintf("DTEND;TZID=%s:%s", endTZ, etWall.Format("20060102T150405")))
 			}
 		}
@@ -580,26 +599,25 @@ func SerializeICS(cal Calendar, events []CalendarEvent) string {
 		if ev.Location != "" {
 			lines = append(lines, "LOCATION:"+escapeICSText(ev.Location))
 		}
-		if ev.ConferenceURL != "" {
-			lines = append(lines, "CONFERENCE;VALUE=URI:"+ev.ConferenceURL)
+		if confURL, err := ValidateConferenceURL(ev.ConferenceURL); err == nil && confURL != "" {
+			lines = append(lines, "CONFERENCE;VALUE=URI:"+confURL)
 		}
-		if ev.RRule != "" {
-			rr := strings.TrimPrefix(strings.TrimSpace(ev.RRule), "RRULE:")
+		if rr := sanitizeICSSingleLine(strings.TrimPrefix(strings.TrimSpace(ev.RRule), "RRULE:")); rr != "" {
 			lines = append(lines, "RRULE:"+rr)
 		}
 		for _, ex := range ev.ExDates {
 			if exT, ok := parseLocalWall(ex); ok {
 				if ev.IsAllDay {
 					lines = append(lines, "EXDATE;VALUE=DATE:"+exT.Format("20060102"))
-				} else if ev.StartTZ == "" || ev.StartTZ == "UTC" {
+				} else if startTZ == "" || startTZ == "UTC" {
 					lines = append(lines, "EXDATE:"+exT.Format("20060102T150405Z"))
 				} else {
-					lines = append(lines, fmt.Sprintf("EXDATE;TZID=%s:%s", ev.StartTZ, exT.Format("20060102T150405")))
+					lines = append(lines, fmt.Sprintf("EXDATE;TZID=%s:%s", startTZ, exT.Format("20060102T150405")))
 				}
 			}
 		}
-		if ev.Status != "" {
-			lines = append(lines, "STATUS:"+strings.ToUpper(ev.Status))
+		if st := sanitizeICSSingleLine(ev.Status); st != "" {
+			lines = append(lines, "STATUS:"+strings.ToUpper(st))
 		}
 		if ev.Transparency == TransparencyTransparent {
 			lines = append(lines, "TRANSP:TRANSPARENT")
@@ -607,21 +625,25 @@ func SerializeICS(cal Calendar, events []CalendarEvent) string {
 			lines = append(lines, "TRANSP:OPAQUE")
 		}
 		for _, att := range ev.Attendees {
+			email := sanitizeICSSingleLine(att.Email)
+			if email == "" {
+				continue
+			}
 			var p []string
-			if att.Name != "" {
-				p = append(p, fmt.Sprintf(`CN="%s"`, strings.ReplaceAll(att.Name, `"`, "")))
+			if name := sanitizeICSSingleLine(strings.ReplaceAll(att.Name, `"`, "")); name != "" {
+				p = append(p, fmt.Sprintf(`CN="%s"`, name))
 			}
-			if att.Role != "" {
-				p = append(p, "ROLE="+strings.ToUpper(att.Role))
+			if role := sanitizeICSSingleLine(att.Role); role != "" {
+				p = append(p, "ROLE="+strings.ToUpper(role))
 			}
-			if att.Status != "" {
-				p = append(p, "PARTSTAT="+strings.ToUpper(att.Status))
+			if partstat := sanitizeICSSingleLine(att.Status); partstat != "" {
+				p = append(p, "PARTSTAT="+strings.ToUpper(partstat))
 			}
 			paramStr := ""
 			if len(p) > 0 {
 				paramStr = ";" + strings.Join(p, ";")
 			}
-			lines = append(lines, fmt.Sprintf("ATTENDEE%s:mailto:%s", paramStr, att.Email))
+			lines = append(lines, fmt.Sprintf("ATTENDEE%s:mailto:%s", paramStr, email))
 		}
 		for _, mins := range ev.ReminderMinutes {
 			if mins >= 0 {

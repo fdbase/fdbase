@@ -25,7 +25,8 @@ import {
   COMMON_IANA_TIMEZONES,
   extractLocalFormParts,
   normalizeTimeZone,
-} from "@/lib/calendar-grid";
+  resolveRecurringMutationTargetId,
+} from "@/lib/ext-calendar-grid";
 import { formatHumanError, type PresentedHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { formatFdbUriLabel } from "@/lib/navigation";
@@ -313,8 +314,10 @@ export function CalendarEventFormDialog({
     try {
       let saved: CalendarEvent;
       if (editingOccurrence) {
-        saved = await calendarApi.updateCalendarEvent(editingOccurrence.event_id, {
-          scope: editingOccurrence.is_recurring ? editScope : undefined,
+        const effectiveScope = editingOccurrence.is_recurring ? editScope : undefined;
+        const targetEventId = resolveRecurringMutationTargetId(editingOccurrence, effectiveScope);
+        saved = await calendarApi.updateCalendarEvent(targetEventId, {
+          scope: effectiveScope,
           recurrence_id: editingOccurrence.recurrence_id,
           title: trimmedTitle,
           is_all_day: isAllDay,
