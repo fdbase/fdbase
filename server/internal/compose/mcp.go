@@ -72,6 +72,8 @@ type mcpRuntimeState struct {
 	toolsSyncMu       sync.Mutex
 	syncedToolNames   map[string]struct{}
 	unsubToolsChanged extsdk.Disposer
+	sessionMu         sync.RWMutex
+	sessionOwners     map[string]string
 }
 
 // MCPService is a thin Streamable HTTP MCP adapter directly projecting Cordis's unified
@@ -134,7 +136,12 @@ func (s *MCPService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	switch r.Method {
 	case http.MethodDelete:
-		if strings.TrimSpace(r.Header.Get(MCPSessionHeader)) != "" {
+		if sessID := strings.TrimSpace(r.Header.Get(MCPSessionHeader)); sessID != "" {
+			if !s.verifySessionOwner(r.Context(), sessID) {
+				http.Error(w, "forbidden: mcp session belongs to another principal", http.StatusForbidden)
+				return
+			}
+			s.deleteSessionOwner(sessID)
 			rec := &statusOverrideWriter{ResponseWriter: w}
 			s.state.statefulHandler.ServeHTTP(rec, r)
 			return
@@ -143,7 +150,11 @@ func (s *MCPService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 
 	case http.MethodGet:
-		if strings.TrimSpace(r.Header.Get(MCPSessionHeader)) != "" {
+		if sessID := strings.TrimSpace(r.Header.Get(MCPSessionHeader)); sessID != "" {
+			if !s.verifySessionOwner(r.Context(), sessID) {
+				http.Error(w, "forbidden: mcp session belongs to another principal", http.StatusForbidden)
+				return
+			}
 			s.state.statefulHandler.ServeHTTP(w, r)
 			return
 		}
@@ -151,7 +162,11 @@ func (s *MCPService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 
 	case http.MethodPost:
-		if strings.TrimSpace(r.Header.Get(MCPSessionHeader)) != "" {
+		if sessID := strings.TrimSpace(r.Header.Get(MCPSessionHeader)); sessID != "" {
+			if !s.verifySessionOwner(r.Context(), sessID) {
+				writeMCPJSONRPCError(w, http.StatusForbidden, nil, -32003, "forbidden: mcp session belongs to another principal")
+				return
+			}
 			s.state.statefulHandler.ServeHTTP(w, r)
 			return
 		}
@@ -169,6 +184,9 @@ func (s *MCPService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 		if isMCPInitializePayload(raw) {
 			s.state.statefulHandler.ServeHTTP(w, r)
+			if newSessID := strings.TrimSpace(w.Header().Get(MCPSessionHeader)); newSessID != "" {
+				s.recordSessionOwner(r.Context(), newSessID)
+			}
 			return
 		}
 		s.state.statelessHandler.ServeHTTP(w, r)
@@ -195,6 +213,7 @@ func (s *MCPService) initHandlers() {
 			s.ResolverRegistry = s.Container.Resolvers()
 		}
 		s.state.syncedToolNames = make(map[string]struct{})
+		s.state.sessionOwners = make(map[string]string)
 		s.state.sdkServer = s.buildSingletonSDKServer()
 
 		getServer := func(_ *http.Request) *mcp.Server {
@@ -549,6 +568,51 @@ func (s *MCPService) readResource(ctx context.Context, uri string) (*mcp.ReadRes
 	}, nil
 }
 
+func (s *MCPService) sessionOwnerKey(ctx context.Context) (string, bool) {
+	p, ok := auth.PrincipalFromContext(ctx)
+	if !ok || strings.TrimSpace(p.User.ID) == "" {
+		return "", false
+	}
+	return p.Org.ID + ":" + p.User.ID, true
+}
+
+func (s *MCPService) recordSessionOwner(ctx context.Context, sessID string) {
+	if s.Auth == nil || s.state == nil || sessID == "" {
+		return
+	}
+	if key, ok := s.sessionOwnerKey(ctx); ok {
+		s.state.sessionMu.Lock()
+		if s.state.sessionOwners == nil {
+			s.state.sessionOwners = make(map[string]string)
+		}
+		s.state.sessionOwners[sessID] = key
+		s.state.sessionMu.Unlock()
+	}
+}
+
+func (s *MCPService) verifySessionOwner(ctx context.Context, sessID string) bool {
+	if s.Auth == nil || s.state == nil || sessID == "" {
+		return true
+	}
+	s.state.sessionMu.RLock()
+	ownerKey, exists := s.state.sessionOwners[sessID]
+	s.state.sessionMu.RUnlock()
+	if !exists {
+		return true
+	}
+	callerKey, ok := s.sessionOwnerKey(ctx)
+	return ok && callerKey == ownerKey
+}
+
+func (s *MCPService) deleteSessionOwner(sessID string) {
+	if s.state == nil || sessID == "" {
+		return
+	}
+	s.state.sessionMu.Lock()
+	delete(s.state.sessionOwners, sessID)
+	s.state.sessionMu.Unlock()
+}
+
 func isMCPInitializePayload(raw []byte) bool {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
@@ -687,8 +751,10 @@ func listAccessibleSpacesCompose(ctx context.Context, authSvc *auth.Service, sto
 	if p.User.Status != auth.StatusActive {
 		return []storage.Space{}, nil
 	}
-	requiredRank := auth.PermissionRank(strings.ToLower(strings.TrimSpace(requiredPerm)))
+	requiredPerm = strings.ToLower(strings.TrimSpace(requiredPerm))
+	requiredRank := auth.PermissionRank(requiredPerm)
 	if requiredRank == 0 {
+		requiredPerm = auth.PermRead
 		requiredRank = auth.PermissionRank(auth.PermRead)
 	}
 	if ext, ok := store.(storage.ExtendedStore); ok {

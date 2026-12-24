@@ -12,6 +12,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 
 	"github.com/realchendahuang/fdbase/server/internal/api/httpx"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
@@ -775,9 +776,14 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		}
 		spaceID := strings.TrimSpace(in.SpaceID)
 		if spaceID != "" {
-			resolved, rErr := httpx.ResolveSpaceID(ctx, h.Store, spaceID, spaceID)
-			if rErr == nil && resolved != "" {
-				spaceID = resolved
+			if _, parseErr := uuid.Parse(spaceID); parseErr != nil {
+				resolved, rErr := httpx.ResolveSpaceID(ctx, h.Store, "", spaceID)
+				if rErr != nil {
+					return nil, httpx.MapErr(rErr)
+				}
+				if resolved != "" {
+					spaceID = resolved
+				}
 			}
 		}
 		items, err := h.DevStudio.ListSkills(ctx, moddevstudio.ListSkillsFilter{

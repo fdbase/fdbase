@@ -33,6 +33,7 @@ type CompositeToolRegistry struct {
 	mu           sync.RWMutex
 	providers    []ToolProvider
 	runtimeTools *extruntime.ToolRegistry
+	mirrored     map[string][]extsdk.Disposer
 	snap         atomic.Pointer[toolDispatchSnap]
 }
 
@@ -102,8 +103,16 @@ func (r *CompositeToolRegistry) Register(p ToolProvider) {
 	}
 	r.publishSnapLocked()
 	rt := r.runtimeTools
+	var oldDisposers []extsdk.Disposer
+	if r.mirrored != nil {
+		oldDisposers = r.mirrored[p.Name()]
+		delete(r.mirrored, p.Name())
+	}
 	r.mu.Unlock()
 
+	for i := len(oldDisposers) - 1; i >= 0; i-- {
+		oldDisposers[i]()
+	}
 	if rt != nil {
 		r.mirrorProviderIntoRuntime(rt, p)
 	}
@@ -122,7 +131,16 @@ func (r *CompositeToolRegistry) Unregister(name string) {
 			break
 		}
 	}
+	var oldDisposers []extsdk.Disposer
+	if r.mirrored != nil {
+		oldDisposers = r.mirrored[name]
+		delete(r.mirrored, name)
+	}
 	r.mu.Unlock()
+
+	for i := len(oldDisposers) - 1; i >= 0; i-- {
+		oldDisposers[i]()
+	}
 }
 
 // RegisterInScope registers a ToolProvider bound to Cordis Scope s, mirroring its static tools
@@ -236,6 +254,7 @@ func (r *CompositeToolRegistry) mirrorProviderIntoRuntime(rt *extruntime.ToolReg
 		return
 	}
 	provider := p
+	var disposers []extsdk.Disposer
 	for _, def := range provider.ListTools(context.Background(), conversations.RunRequest{}) {
 		if def.Name == "" {
 			continue
@@ -256,7 +275,7 @@ func (r *CompositeToolRegistry) mirrorProviderIntoRuntime(rt *extruntime.ToolReg
 			InputSchema: schema,
 		}
 		toolName := def.Name
-		_, _ = rt.Register(spec.PluginSlug, spec, func(ctx context.Context, req extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
+		regID, err := rt.Register(spec.PluginSlug, spec, func(ctx context.Context, req extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
 			res, err := provider.Execute(ctx, conversations.ToolInvocation{
 				OrgID:     req.Principal.OrgID,
 				SpaceSlug: req.SpaceSlug,
@@ -274,6 +293,33 @@ func (r *CompositeToolRegistry) mirrorProviderIntoRuntime(rt *extruntime.ToolReg
 				IsError: res.IsError,
 			}, nil
 		})
+		if err == nil && regID != 0 {
+			id := regID
+			disposers = append(disposers, func() { rt.Unregister(id) })
+		}
+	}
+	if len(disposers) == 0 {
+		return
+	}
+	r.mu.Lock()
+	stillPresent := false
+	for _, existing := range r.providers {
+		if existing.Name() == provider.Name() {
+			stillPresent = true
+			break
+		}
+	}
+	if stillPresent {
+		if r.mirrored == nil {
+			r.mirrored = make(map[string][]extsdk.Disposer)
+		}
+		r.mirrored[provider.Name()] = append(r.mirrored[provider.Name()], disposers...)
+		r.mu.Unlock()
+		return
+	}
+	r.mu.Unlock()
+	for i := len(disposers) - 1; i >= 0; i-- {
+		disposers[i]()
 	}
 }
 
