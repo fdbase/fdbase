@@ -7,14 +7,14 @@ type: application
 version: 0.3.0
 appVersion: "0.3.0"
 home: https://fdbase.com
-icon: https://raw.githubusercontent.com/realchendahuang/fdbase/main/brand/fdbase-icon-512.png
+icon: https://raw.githubusercontent.com/fdbase/fdbase/main/brand/fdbase-icon-512.png
 keywords:
   - fdbase
   - ai-workspace
   - pgvector
   - knowledge-base
 sources:
-  - https://github.com/realchendahuang/fdbase
+  - https://github.com/fdbase/fdbase
 maintainers:
   - name: FDBase Maintainers
-    url: https://github.com/realchendahuang/fdbase
+    url: https://github.com/fdbase/fdbase

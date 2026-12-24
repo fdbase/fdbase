@@ -51,7 +51,7 @@ services:
       RUSTFS_ADDRESS: 0.0.0.0:9000
       RUSTFS_CONSOLE_ENABLE: "false"
       RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-fdbase_rustfs}
-      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:-fdbase_casaos_rustfs_change_me}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?RUSTFS_SECRET_KEY must be set}
     volumes:
       - type: bind
         source: /DATA/AppData/fdbase/rustfs
@@ -64,9 +64,24 @@ services:
       start_period: 10s
     networks:
       - fdbase-internal
+    x-casaos:
+      envs:
+        - container: RUSTFS_ACCESS_KEY
+          description:
+            en_us: RustFS S3-compatible object storage access key
+            zh_cn: RustFS S3 对象存储访问账号
+        - container: RUSTFS_SECRET_KEY
+          description:
+            en_us: RustFS S3-compatible object storage secret key (required; set a strong random secret)
+            zh_cn: RustFS S3 对象存储密钥（必填，请设置强随机密钥）
+      volumes:
+        - container: /data
+          description:
+            en_us: RustFS S3-compatible object storage data directory
+            zh_cn: RustFS 对象存储持久化目录
 
   fdbase:
-    image: ghcr.io/realchendahuang/fdbase:${FDBASE_VERSION:-0.3.0}
+    image: ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
@@ -95,7 +110,7 @@ services:
       FDBASE_S3_REGION: ${FDBASE_S3_REGION:-us-east-1}
       FDBASE_S3_BUCKET: ${FDBASE_S3_BUCKET:-fdbase}
       FDBASE_S3_ACCESS_KEY: ${FDBASE_S3_ACCESS_KEY:-${RUSTFS_ACCESS_KEY:-fdbase_rustfs}}
-      FDBASE_S3_SECRET_KEY: ${FDBASE_S3_SECRET_KEY:-${RUSTFS_SECRET_KEY:-fdbase_casaos_rustfs_change_me}}
+      FDBASE_S3_SECRET_KEY: ${FDBASE_S3_SECRET_KEY:-${RUSTFS_SECRET_KEY:?RUSTFS_SECRET_KEY must be set}}
       FDBASE_S3_USE_PATH_STYLE: ${FDBASE_S3_USE_PATH_STYLE:-true}
       FDBASE_S3_ALLOW_PRIVATE_LAN: ${FDBASE_S3_ALLOW_PRIVATE_LAN:-true}
       FDBASE_MASTER_KEY: ${FDBASE_MASTER_KEY:-}
@@ -164,7 +179,7 @@ services:
             zh_cn: FDBase 空间文件、主密钥（0600）、白标配置、会话与备份目录
 
   fdbase-agent-supervisor:
-    image: ghcr.io/realchendahuang/fdbase:${FDBASE_VERSION:-0.3.0}
+    image: ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}
     user: "10002:10002"
     restart: unless-stopped
     security_opt:
@@ -214,8 +229,8 @@ x-casaos:
   port_map: "8080"
   scheme: http
   index: /
-  icon: https://raw.githubusercontent.com/realchendahuang/fdbase/main/brand/fdbase-icon-512.png
-  thumbnail: https://raw.githubusercontent.com/realchendahuang/fdbase/main/brand/fdbase-icon-512.png
+  icon: https://raw.githubusercontent.com/fdbase/fdbase/main/brand/fdbase-icon-512.png
+  thumbnail: https://raw.githubusercontent.com/fdbase/fdbase/main/brand/fdbase-icon-512.png
   title:
     en_us: FDBase
     zh_cn: FDBase
@@ -235,7 +250,9 @@ x-casaos:
   tips:
     before_install:
       en_us: >-
+        Set a strong random RUSTFS_SECRET_KEY (and POSTGRES_PASSWORD) before installing.
         After installation, open FDBase in your browser to finish the /setup onboarding wizard
         (or try the built-in bilingual Zero-API-Key sandbox immediately).
       zh_cn: >-
+        安装前请务必设置强随机 RUSTFS_SECRET_KEY（及 POSTGRES_PASSWORD）。
         安装完成后在浏览器打开 FDBase 完成 /setup 首次引导（支持零 API Key 样板沙盒即刻体验）。

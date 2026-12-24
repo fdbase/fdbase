@@ -7,7 +7,7 @@
 replicaCount: 1
 
 image:
-  repository: ghcr.io/realchendahuang/fdbase
+  repository: ghcr.io/fdbase/fdbase
   pullPolicy: IfNotPresent
   # Overrides the image tag whose default is the chart appVersion.
   # Append "-slim" (e.g. "0.3.0-slim") to run the lightweight image without Node 22 / pi.
@@ -46,8 +46,15 @@ storage:
     enabled: true
     image: "rustfs/rustfs:latest"
     port: 9000
+    # Existing Kubernetes Secret holding RustFS credentials (recommended for production).
+    # When empty, the chart creates a Secret named <fullname>-rustfs-secret using
+    # accessKey/secretKey (auto-generating a random 32-char secretKey via randAlphaNum if empty,
+    # and preserving existing credentials across helm upgrades via lookup).
+    existingSecret: ""
+    accessKeyKey: RUSTFS_ACCESS_KEY
+    secretKeyKey: RUSTFS_SECRET_KEY
     accessKey: "fdbase_rustfs"
-    secretKey: "change_me_strong_rustfs_secret"
+    secretKey: ""
     storageClass: ""
     size: "50Gi"
   s3:
@@ -114,15 +121,17 @@ serviceAccount:
 podAnnotations: {}
 podLabels: {}
 
-# Non-root Dual-UID baseline: control plane runs as fdbased (UID/GID 10001)
+# Non-root Dual-UID baseline: control plane runs as fdbased (UID/GID 10001).
+# Security invariant: NEVER set pod-level fsGroup: 10001 here — Kubernetes applies
+# pod fsGroup as a supplementary GID to EVERY container in the Pod, which would leak
+# control-plane GID 10001 into the unprivileged UID 10002 agent-supervisor sidecar.
+# Exact Dual-UID directory ownership and modes are enforced by the init-dirs container.
 podSecurityContext:
   runAsNonRoot: true
   runAsUser: 10001
   runAsGroup: 10001
-  fsGroup: 10001
   supplementalGroups:
     - 10002
-  fsGroupChangePolicy: OnRootMismatch
   seccompProfile:
     type: RuntimeDefault
 
@@ -259,6 +268,15 @@ upgradeHook:
     limits:
       cpu: "1"
       memory: 1Gi
+
+# Kubernetes NetworkPolicy: blocks egress to cloud Instance Metadata Services (IMDS)
+# while permitting cluster DNS, in-cluster PG17/RustFS/peer traffic, and external HTTPS.
+networkPolicy:
+  enabled: true
+  blockedEgressCidrs:
+    - 169.254.169.254/32
+    - fd00:ec2::254/128
+  extraEgress: []
 
 nodeSelector: {}
 tolerations: []

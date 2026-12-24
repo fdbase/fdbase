@@ -1,4 +1,31 @@
 {{- if and (eq (.Values.storage.backend | default "local") "s3") .Values.storage.rustfs.enabled }}
+{{- if not .Values.storage.rustfs.existingSecret }}
+{{- $secretName := include "fdbase.rustfsSecretName" . }}
+{{- $existingObj := (lookup "v1" "Secret" .Release.Namespace $secretName) | default dict }}
+{{- $existingData := (get $existingObj "data") | default dict }}
+{{- $accessKeyKey := .Values.storage.rustfs.accessKeyKey | default "RUSTFS_ACCESS_KEY" }}
+{{- $secretKeyKey := .Values.storage.rustfs.secretKeyKey | default "RUSTFS_SECRET_KEY" }}
+{{- $accessKey := .Values.storage.rustfs.accessKey | default "fdbase_rustfs" }}
+{{- $secretKey := .Values.storage.rustfs.secretKey }}
+{{- if and (not $secretKey) (hasKey $existingData $secretKeyKey) }}
+{{- $secretKey = index $existingData $secretKeyKey | b64dec }}
+{{- end }}
+{{- if not $secretKey }}
+{{- $secretKey = randAlphaNum 32 }}
+{{- end }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $secretName }}
+  labels:
+    {{- include "fdbase.labels" . | nindent 4 }}
+    app.kubernetes.io/component: rustfs
+type: Opaque
+stringData:
+  {{ $accessKeyKey }}: {{ $accessKey | quote }}
+  {{ $secretKeyKey }}: {{ $secretKey | quote }}
+---
+{{- end }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -73,9 +100,15 @@ spec:
             - name: RUSTFS_CONSOLE_ENABLE
               value: "false"
             - name: RUSTFS_ACCESS_KEY
-              value: {{ .Values.storage.rustfs.accessKey | default "fdbase_rustfs" | quote }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "fdbase.rustfsSecretName" . | quote }}
+                  key: {{ .Values.storage.rustfs.accessKeyKey | default "RUSTFS_ACCESS_KEY" | quote }}
             - name: RUSTFS_SECRET_KEY
-              value: {{ .Values.storage.rustfs.secretKey | quote }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "fdbase.rustfsSecretName" . | quote }}
+                  key: {{ .Values.storage.rustfs.secretKeyKey | default "RUSTFS_SECRET_KEY" | quote }}
           volumeMounts:
             - name: rustfs-data
               mountPath: /data

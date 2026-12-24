@@ -40,22 +40,48 @@ jobs:
         with:
           node-version: 22
 
-      - name: Fetch current manifest.json
+      - name: Fetch & Ed25519-verify current manifest.json (anti-re-sign oracle)
         run: |
           set -euo pipefail
           mkdir -p dist/prev
-          if curl -fsSL -H "Accept: application/json" "https://fdbase.com/releases/manifest.json" -o dist/prev/manifest.json 2>/dev/null; then
-            if python3 -c 'import json; d=json.load(open("dist/prev/manifest.json")); assert d.get("schema_version")==1' 2>/dev/null; then
-              echo "Loaded manifest from fdbase.com/releases/manifest.json"
-              exit 0
+
+          URLS=(
+            "https://fdbase.com/releases/manifest.json"
+            "https://github.com/${GITHUB_REPOSITORY}/releases/download/release-manifest/manifest.json"
+          )
+
+          for url in "${URLS[@]}"; do
+            rm -f dist/prev/manifest.json dist/prev/manifest.json.sig
+            http_code="$(curl -sSL -H "Accept: application/json" -w '%{http_code}' -o dist/prev/manifest.json "${url}" || echo "000")"
+            if [[ "${http_code}" == "404" ]]; then
+              rm -f dist/prev/manifest.json
+              echo "No manifest at ${url} (HTTP 404); checking next mirror..."
+              continue
             fi
-          fi
-          rm -f dist/prev/manifest.json
-          curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/releases/download/release-manifest/manifest.json" -o dist/prev/manifest.json
-          echo "Loaded manifest from GitHub release-manifest tag"
+            if [[ "${http_code}" != "200" ]]; then
+              rm -f dist/prev/manifest.json
+              echo "::warning::Mirror ${url} returned HTTP ${http_code}; checking next mirror..."
+              continue
+            fi
+
+            # Fail-closed: verify detached Ed25519 signature BEFORE parsing or re-signing.
+            if ! curl -fsSL -H "Accept: application/json" "${url}.sig" -o dist/prev/manifest.json.sig; then
+              echo "ERROR: fetched ${url} (HTTP 200) but ${url}.sig was missing/unreachable (fail-closed against unsigned/tampered manifest)." >&2
+              exit 1
+            fi
+            node scripts/build-release-manifest.mjs verify \
+              --manifest dist/prev/manifest.json \
+              --sig dist/prev/manifest.json.sig
+            echo "Verified existing Ed25519-signed manifest from ${url}"
+            exit 0
+          done
+
+          echo "ERROR: could not fetch and verify an existing release manifest from any mirror (fail-closed)." >&2
+          exit 1
 
       - name: Mark release yanked, roll back channel pointer, increment seq & re-sign
         env:
+          DRY_RUN: ${{ inputs.dry_run || false }}
           TARGET_VERSION: ${{ inputs.version }}
           YANK_REASON: ${{ inputs.reason }}
           SUPERSEDED_BY: ${{ inputs.superseded_by }}
@@ -65,6 +91,10 @@ jobs:
           FDBASE_RELEASE_KEY_CERT: ${{ vars.FDBASE_RELEASE_KEY_CERT || '' }}
         run: |
           set -euo pipefail
+          if [[ "${DRY_RUN}" != "true" && -z "${FDBASE_RELEASE_ED25519_KEY}" ]]; then
+            echo "ERROR: FDBASE_RELEASE_ED25519_KEY secret is required to publish yanked manifest (fail-closed)." >&2
+            exit 1
+          fi
           EXTRA_ARGS=()
           if [[ -n "${SUPERSEDED_BY}" ]]; then
             EXTRA_ARGS+=(--superseded-by "${SUPERSEDED_BY}")
@@ -77,11 +107,13 @@ jobs:
             --key-id "${FDBASE_RELEASE_KEY_ID}" \
             --out-dir dist/manifest
 
-          VERIFY_ARGS=(--manifest dist/manifest/manifest.json --sig dist/manifest/manifest.json.sig)
-          if [[ -n "${FDBASE_RELEASE_ED25519_PUB}" ]]; then
-            VERIFY_ARGS+=(--public-key "${FDBASE_RELEASE_ED25519_PUB}")
+          if [[ "${DRY_RUN}" != "true" || -n "${FDBASE_RELEASE_ED25519_KEY}" ]]; then
+            VERIFY_ARGS=(--manifest dist/manifest/manifest.json --sig dist/manifest/manifest.json.sig)
+            if [[ -n "${FDBASE_RELEASE_ED25519_PUB}" ]]; then
+              VERIFY_ARGS+=(--public-key "${FDBASE_RELEASE_ED25519_PUB}")
+            fi
+            node scripts/build-release-manifest.mjs verify "${VERIFY_ARGS[@]}"
           fi
-          node scripts/build-release-manifest.mjs verify "${VERIFY_ARGS[@]}"
 
       - name: Upload yanked manifest audit artifact
         uses: actions/upload-artifact@v4

@@ -17,6 +17,12 @@ manage_etc_hosts: true
 package_update: true
 package_upgrade: false
 
+# Pre-create Dual-UID system groups with pinned GIDs (10001 / 10002) BEFORE
+# cloud-init's users-groups module runs, matching Dockerfile / systemd / Helm.
+bootcmd:
+  - [ sh, -c, "getent group fdbased >/dev/null || groupadd --system --gid 10001 fdbased" ]
+  - [ sh, -c, "getent group fdbase-agent >/dev/null || groupadd --system --gid 10002 fdbase-agent" ]
+
 groups:
   - fdbased: []
   - fdbase-agent: []
@@ -224,6 +230,9 @@ write_files:
       ExecStart=/usr/local/bin/fdbased
       Restart=on-failure
       RestartSec=3s
+      TimeoutStartSec=60s
+      TimeoutStopSec=30s
+      KillMode=mixed
       OOMScoreAdjust=-500
       LimitNOFILE=65536
       ProtectSystem=strict
@@ -233,7 +242,11 @@ write_files:
       ProtectHome=true
       PrivateTmp=true
       NoNewPrivileges=true
+      ProtectKernelTunables=true
+      ProtectKernelModules=true
+      ProtectControlGroups=true
       RestrictSUIDSGID=true
+      LockPersonality=true
 
       [Install]
       WantedBy=multi-user.target
@@ -289,6 +302,14 @@ write_files:
       MemoryDenyWriteExecute=true
 
 runcmd:
+  # 0. Enforce pinned Dual-UID GIDs (10001 / 10002) even if pre-existing groups drifted
+  - |
+    set -eu
+    [ "$(getent group fdbased | cut -d: -f3)" = "10001" ] || groupmod -g 10001 fdbased
+    [ "$(getent group fdbase-agent | cut -d: -f3)" = "10002" ] || groupmod -g 10002 fdbase-agent
+    usermod -g 10001 -aG fdbase-agent fdbased
+    usermod -g 10002 fdbase-agent
+
   # 1. Configure official PostgreSQL PGDG APT repository and install PG17 + pgvector
   - install -d /usr/share/postgresql-common/pgdg
   - curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
