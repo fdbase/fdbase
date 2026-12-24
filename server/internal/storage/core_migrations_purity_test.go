@@ -72,8 +72,8 @@ var forbiddenCoreL3Tables = []string{
 }
 
 var (
-	reCoreDDLTable = regexp.MustCompile(`(?i)\b(?:CREATE\s+TABLE|ALTER\s+TABLE|CREATE\s+(?:UNIQUE\s+)?INDEX(?:\s+CONCURRENTLY)?\s+(?:IF\s+NOT\s+EXISTS\s+)?[^\s(]+\s+ON)\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:"?public"?\.)?"?([a-z][a-z0-9_]*)"?\b`)
-	reCoreFKRef    = regexp.MustCompile(`(?i)\bREFERENCES\s+(?:"?public"?\.)?"?([a-z][a-z0-9_]*)"?\s*\(`)
+	reCoreDDLTable = regexp.MustCompile(`(?i)\b(?:CREATE\s+TABLE|ALTER\s+TABLE|DROP\s+TABLE|CREATE\s+(?:UNIQUE\s+)?INDEX(?:\s+CONCURRENTLY)?(?:\s+IF\s+NOT\s+EXISTS)?(?:\s+[^\s(]+)?\s+ON)\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:"?public"?\.)?"?([a-z][a-z0-9_]*)"?\b`)
+	reCoreFKRef    = regexp.MustCompile(`(?i)\bREFERENCES\s+(?:"?public"?\.)?"?([a-z][a-z0-9_]*)"?\b`)
 	reCoreVector   = regexp.MustCompile(`(?i)(?:\bCREATE\s+EXTENSION\b[^;]*\bvector\b|\bpg_available_extensions\b[^;]*'vector')`)
 )
 
