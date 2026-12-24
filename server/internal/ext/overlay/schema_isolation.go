@@ -134,7 +134,7 @@ func EnsureAppSchemaIsolation(ctx context.Context, pool *pgxpool.Pool, slug stri
 		return nil, fmt.Errorf("overlay: check role %s: %w", roleName, err)
 	}
 	if !roleExists {
-		createRoleSQL := fmt.Sprintf(`CREATE ROLE %s NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT`, roleIdent)
+		createRoleSQL := fmt.Sprintf(`CREATE ROLE %s NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS`, roleIdent)
 		if _, err := pool.Exec(ctx, createRoleSQL); err != nil {
 			// Guard against concurrent creation race.
 			var nowExists bool
@@ -147,6 +147,7 @@ func EnsureAppSchemaIsolation(ctx context.Context, pool *pgxpool.Pool, slug stri
 	// 3. Enforce schema-scoped search_path and explicit REVOKE on public & core tables.
 	stmts := []string{
 		fmt.Sprintf(`ALTER ROLE %s SET search_path = %s`, roleIdent, schemaIdent),
+		`REVOKE CREATE ON SCHEMA public FROM PUBLIC`,
 		fmt.Sprintf(`REVOKE ALL ON SCHEMA public FROM %s`, roleIdent),
 		fmt.Sprintf(`REVOKE ALL ON ALL TABLES IN SCHEMA public FROM %s`, roleIdent),
 		fmt.Sprintf(`REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM %s`, roleIdent),
@@ -246,7 +247,7 @@ func ProvisionAppSchemaCredentials(ctx context.Context, pool *pgxpool.Pool, base
 	// 4. Grant kernel-enforced LOGIN with least-privilege flags and connection limit.
 	roleIdent := pgx.Identifier{iso.RoleName}.Sanitize()
 	alterSQL := fmt.Sprintf(
-		`ALTER ROLE %s WITH LOGIN PASSWORD '%s' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT CONNECTION LIMIT %d`,
+		`ALTER ROLE %s WITH LOGIN PASSWORD '%s' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS CONNECTION LIMIT %d`,
 		roleIdent,
 		hexPassword,
 		DefaultAppSchemaConnectionLimit,
@@ -254,6 +255,9 @@ func ProvisionAppSchemaCredentials(ctx context.Context, pool *pgxpool.Pool, base
 	if _, err := pool.Exec(ctx, alterSQL); err != nil {
 		return nil, fmt.Errorf("overlay: alter role %s login credentials: %w", iso.RoleName, err)
 	}
+
+	// Terminate any pre-existing sessions using the previous password so rotation takes effect immediately.
+	_, _ = pool.Exec(ctx, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1 AND pid <> pg_backend_pid()`, iso.RoleName)
 
 	return &AppSchemaCredentials{
 		SchemaName:        iso.SchemaName,
@@ -263,6 +267,36 @@ func ProvisionAppSchemaCredentials(ctx context.Context, pool *pgxpool.Pool, base
 		ConnectionLimit:   DefaultAppSchemaConnectionLimit,
 		RotatedAt:         time.Now().UTC(),
 	}, nil
+}
+
+// RevokeAppSchemaLogin revokes LOGIN privileges (NOLOGIN + CONNECTION LIMIT 0) and terminates
+// active sessions for role_app_<slug> when a Fit-Out bundle is uninstalled, while preserving
+// app_<slug> schema data for future reinstall or rollback.
+func RevokeAppSchemaLogin(ctx context.Context, pool *pgxpool.Pool, slug string) error {
+	if pool == nil {
+		return fmt.Errorf("%w: pgx pool is nil", ErrInvalidInput)
+	}
+	schemaName, err := AppSchemaNameForSlug(slug)
+	if err != nil {
+		return err
+	}
+	roleName := "role_" + schemaName
+	if !pgRoleNamePattern.MatchString(roleName) {
+		return fmt.Errorf("%w: derived role name %q is invalid", ErrInvalidSchemaName, roleName)
+	}
+	var exists bool
+	if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)`, roleName).Scan(&exists); err != nil {
+		return fmt.Errorf("overlay: check role %s: %w", roleName, err)
+	}
+	if !exists {
+		return nil
+	}
+	roleIdent := pgx.Identifier{roleName}.Sanitize()
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`ALTER ROLE %s WITH NOLOGIN CONNECTION LIMIT 0`, roleIdent)); err != nil {
+		return fmt.Errorf("overlay: revoke login on %s: %w", roleName, err)
+	}
+	_, _ = pool.Exec(ctx, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1 AND pid <> pg_backend_pid()`, roleName)
+	return nil
 }
 
 // ProvisionSchemaCredentials provisions or rotates kernel-enforced LOGIN credentials for

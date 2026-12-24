@@ -476,6 +476,11 @@ func (s *LifecycleStore) Uninstall(ctx context.Context, orgID, slug string, purg
 		return nil, fmt.Errorf("fitout: commit uninstall tx: %w", err)
 	}
 
+	// Revoke LOGIN credentials on role_app_<slug> after uninstall (preserving app_<slug> data).
+	if removed && strings.TrimSpace(prevSchema) != "" {
+		_ = overlay.RevokeAppSchemaLogin(ctx, s.pool, slug)
+	}
+
 	return &UninstallResult{
 		Slug:           slug,
 		Removed:        removed,
