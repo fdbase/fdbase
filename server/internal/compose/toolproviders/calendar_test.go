@@ -1,0 +1,170 @@
+package toolproviders_test
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/realchendahuang/fdbase/server/internal/compose/toolproviders"
+	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
+	"github.com/realchendahuang/fdbase/server/internal/modules/calendar"
+	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
+	"github.com/realchendahuang/fdbase/server/internal/testkernel"
+)
+
+func TestCalendarToolProvider_L0L1L2L3RiskAndHITL_PG17(t *testing.T) {
+	k := testkernel.NewTestKernel(t)
+	ctx := context.Background()
+	if err := calendar.Migrate(ctx, k.Pool); err != nil {
+		t.Fatalf("calendar.Migrate: %v", err)
+	}
+	svc := calendar.NewService(k.Pool, k.EventBus)
+	sp := k.CreateSpace(t, "agent-cal", "Agent Cal")
+
+	privCal, err := svc.CreateCalendar(ctx, calendar.CreateCalendarInput{
+		OrgID:      k.Org.ID,
+		SpaceID:    sp.ID,
+		Name:       "My Private Calendar",
+		Timezone:   "Asia/Shanghai",
+		Visibility: calendar.VisibilityPrivate,
+	})
+	if err != nil {
+		t.Fatalf("create private cal: %v", err)
+	}
+	sharedCal, err := svc.CreateCalendar(ctx, calendar.CreateCalendarInput{
+		OrgID:      k.Org.ID,
+		SpaceID:    sp.ID,
+		Name:       "Team Shared Calendar",
+		Timezone:   "Asia/Shanghai",
+		Visibility: calendar.VisibilityShared,
+	})
+	if err != nil {
+		t.Fatalf("create shared cal: %v", err)
+	}
+
+	tp := &toolproviders.CalendarProvider{
+		GetService: func() *calendar.Service { return svc },
+		Approvals:  k.Approvals,
+		ResolveSpaceSlug: func(context.Context, conversations.ToolInvocation) string {
+			return sp.Slug
+		},
+	}
+
+	if defs := tp.ListTools(ctx, conversations.RunRequest{}); len(defs) != 9 {
+		t.Fatalf("expected 9 calendar tools, got %d", len(defs))
+	}
+
+	exec := func(tool string, args map[string]any) conversations.ToolResult {
+		t.Helper()
+		raw, _ := json.Marshal(args)
+		res, err := tp.Execute(ctx, conversations.ToolInvocation{
+			OrgID:     k.Org.ID,
+			SpaceID:   sp.ID,
+			SpaceSlug: sp.Slug,
+			RunID:     "11111111-1111-1111-1111-111111111111",
+			UserID:    k.Owner.User.ID,
+			ToolName:  tool,
+			Arguments: raw,
+		})
+		if err != nil {
+			t.Fatalf("Execute(%s) returned error: %v", tool, err)
+		}
+		return res
+	}
+
+	// 1. Strict RFC 3339 rejection when offset is missing
+	badRes := exec("calendar_list_events", map[string]any{
+		"start": "2026-05-04 09:00:00",
+		"end":   "2026-05-05T09:00:00Z",
+	})
+	if !badRes.IsError || !strings.Contains(badRes.Content, "RFC 3339") {
+		t.Fatalf("expected strict RFC 3339 error, got %+v", badRes)
+	}
+
+	// 2. L1: Private local calendar single event (0 external attendees) -> executes directly!
+	l1Res := exec("calendar_create_event", map[string]any{
+		"calendar_id": privCal.ID,
+		"title":       "Focus Deep Work",
+		"start":       "2026-05-04T10:00:00+08:00",
+		"end":         "2026-05-04T11:00:00+08:00",
+		"start_tz":    "Asia/Shanghai",
+	})
+	if l1Res.IsError || !strings.Contains(l1Res.Content, "Focus Deep Work") {
+		t.Fatalf("expected L1 private create to succeed directly, got %+v", l1Res)
+	}
+
+	// 3. L2: Shared calendar write -> MUST trigger real HITL approval and NOT create the event!
+	l2Shared := exec("calendar_create_event", map[string]any{
+		"calendar_id": sharedCal.ID,
+		"title":       "Company All-Hands",
+		"start":       "2026-05-04T14:00:00+08:00",
+		"end":         "2026-05-04T15:00:00+08:00",
+		"start_tz":    "Asia/Shanghai",
+	})
+	if l2Shared.IsError || !strings.Contains(string(l2Shared.Data), `"requires_approval":true`) || !strings.Contains(string(l2Shared.Data), `"risk_level":"L2"`) {
+		t.Fatalf("expected L2 HITL approval on shared calendar write, got %+v", l2Shared)
+	}
+
+	// 4. L2: Private calendar WITH external attendee -> MUST trigger real HITL approval!
+	l2Ext := exec("calendar_create_event", map[string]any{
+		"calendar_id": privCal.ID,
+		"title":       "External Sales Call",
+		"start":       "2026-05-04T15:00:00+08:00",
+		"end":         "2026-05-04T16:00:00+08:00",
+		"attendees":   []map[string]any{{"email": "ceo@external.example", "is_external": true}},
+	})
+	if l2Ext.IsError || !strings.Contains(string(l2Ext.Data), `"requires_approval":true`) {
+		t.Fatalf("expected L2 HITL approval for external attendee, got %+v", l2Ext)
+	}
+
+	// 5. L3: Batch delete (> 1 event) -> MUST trigger L3 HITL approval!
+	l3Batch := exec("calendar_delete_event", map[string]any{
+		"event_ids": []string{"00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002"},
+	})
+	if l3Batch.IsError || !strings.Contains(string(l3Batch.Data), `"risk_level":"L3"`) {
+		t.Fatalf("expected L3 HITL approval for batch delete, got %+v", l3Batch)
+	}
+
+	// Verify real approval_requests rows exist in DB (3 pending approvals).
+	pending, err := k.Approvals.List(ctx, approvals.ListFilter{OrgID: k.Org.ID, SpaceID: sp.ID, Status: "pending"})
+	if err != nil || len(pending) != 3 {
+		t.Fatalf("expected 3 real pending approval_requests in DB, got %d err=%v", len(pending), err)
+	}
+
+	// 6. L0: list_events echoes four-tuple (utc, local, timezone, weekday) + untrusted_external metadata
+	if _, err := svc.ImportICS(ctx, sharedCal.ID, "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:untrusted-1@ext\r\nDTSTART:20260504T060000Z\r\nDTEND:20260504T070000Z\r\nSUMMARY:External Invite\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n", calendar.TrustUntrustedExternal, ""); err != nil {
+		t.Fatalf("ImportICS: %v", err)
+	}
+	listRes := exec("calendar_list_events", map[string]any{
+		"start":    "2026-05-04T00:00:00+08:00",
+		"end":      "2026-05-05T00:00:00+08:00",
+		"timezone": "Asia/Shanghai",
+	})
+	dataStr := string(listRes.Data)
+	for _, want := range []string{`"weekday":"Monday"`, `"timezone":"Asia/Shanghai"`, `"trust_level":"untrusted_external"`, `"untrusted_fields"`} {
+		if !strings.Contains(dataStr, want) {
+			t.Errorf("calendar_list_events missing %s in data: %s", want, dataStr)
+		}
+	}
+
+	// 7. L0: freebusy & find_slots
+	fbRes := exec("calendar_freebusy", map[string]any{
+		"start":    "2026-05-04T09:00:00+08:00",
+		"end":      "2026-05-04T18:00:00+08:00",
+		"timezone": "Asia/Shanghai",
+	})
+	if fbRes.IsError || strings.Contains(string(fbRes.Data), "Focus Deep Work") {
+		t.Fatalf("calendar_freebusy failed or leaked title: %+v", fbRes)
+	}
+
+	slotsRes := exec("calendar_find_slots", map[string]any{
+		"start":            "2026-05-04T09:00:00+08:00",
+		"end":              "2026-05-04T12:00:00+08:00",
+		"duration_minutes": 60,
+		"timezone":         "Asia/Shanghai",
+	})
+	if slotsRes.IsError || !strings.Contains(string(slotsRes.Data), `"weekday":"Monday"`) {
+		t.Fatalf("calendar_find_slots failed: %+v", slotsRes)
+	}
+}

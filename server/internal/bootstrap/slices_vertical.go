@@ -9,6 +9,7 @@ import (
 	"time"
 
 	apiagentrooms "github.com/realchendahuang/fdbase/server/internal/api/agentrooms"
+	apicalendar "github.com/realchendahuang/fdbase/server/internal/api/calendar"
 	apicloudassets "github.com/realchendahuang/fdbase/server/internal/api/cloudassets"
 	apicollab "github.com/realchendahuang/fdbase/server/internal/api/collab"
 	apidevstudio "github.com/realchendahuang/fdbase/server/internal/api/devstudio"
@@ -30,6 +31,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
 	"github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
+	"github.com/realchendahuang/fdbase/server/internal/modules/calendar"
 	"github.com/realchendahuang/fdbase/server/internal/modules/cloudassets"
 	"github.com/realchendahuang/fdbase/server/internal/modules/collab"
 	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
@@ -357,6 +359,49 @@ func sliceMeetings() BuiltinSlice {
 				return nil
 			})
 			extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(meetingsHandler))
+			return nil
+		},
+	}
+}
+
+func sliceCalendar() BuiltinSlice {
+	return BuiltinSlice{
+		Slug:             calendar.ModuleSlug,
+		Manifest:         calendar.ManifestV2,
+		OpenAPIRegistrar: func() httpx.RouteRegistrar { return &apicalendar.Handler{} },
+		Apply: func(ctx context.Context, s *extruntime.Scope, st *BuiltinBootstrapState) error {
+			mod := calendar.NewModule(st.DBMgr.Pooled(), st.EventBus, calendar.WithVault(st.Vault))
+			mod.SetMigrationPool(st.DBMgr.Direct())
+			if err := bindExtensionLifecycle(ctx, st, s, mod); err != nil {
+				return err
+			}
+			svc := mod.Service()
+			extruntime.Provide(s, CapCalendarService, svc)
+			RegisterSpaceInUseGuardInScope(s, st.Store, "calendar", svc.HasSpaceCalendars)
+			RegisterSpaceDeleteHookInScope(s, st.Store, "calendar", svc.DeleteSpaceCalendars)
+			s.RegisterSearchProvider(&providers.CalendarSearchProvider{Calendar: svc}, extruntime.WithSearchKinds("calendar", "event"), extruntime.WithSearchPriority(72))
+			s.RegisterResolver([]string{"calendar", calendar.SourceProvider}, &providers.CalendarResolver{Store: st.Store, Calendar: svc})
+			if st.ToolRegistry != nil {
+				st.ToolRegistry.RegisterInScope(s, &toolproviders.CalendarProvider{
+					GetService:       func() *calendar.Service { return svc },
+					Approvals:        st.ApprovalSvc,
+					ResolveSpaceSlug: resolveToolSpaceSlug(st),
+				})
+			}
+			s.RegisterScheduler(extruntime.ScheduledJobSpec{
+				Name: "calendar.reminders", Interval: 30 * time.Second, TickTimeout: 20 * time.Second,
+			}, func(tCtx context.Context) {
+				if n, err := svc.ScanUpcomingReminders(tCtx, time.Now().UTC(), 50); err != nil {
+					slog.Warn("calendar reminder sweep failed", "error", err)
+				} else if n > 0 {
+					slog.Info("calendar upcoming reminders dispatched", "count", n)
+				}
+			})
+			extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(&apicalendar.Handler{
+				Auth:     st.AuthSvc,
+				Store:    st.Store,
+				Calendar: svc,
+			}))
 			return nil
 		},
 	}

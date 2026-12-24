@@ -5,6 +5,7 @@ export type NavKey =
   | "projects"
   | "tables"
   | "meetings"
+  | "calendar"
   | "approvals"
   | "workflows"
   | "dev_studio"
@@ -19,6 +20,8 @@ export type FdbResourceKind =
   | "record"
   | "project"
   | "meeting"
+  | "calendar"
+  | "event"
   | "approval"
   | "workflow"
   | "conversation"
@@ -80,6 +83,7 @@ const FALLBACK_NAV_SLUGS: Record<string, NavKey> = {
   tables: "tables",
   projects: "projects",
   meetings: "meetings",
+  calendar: "calendar",
   approvals: "approvals",
   workflows: "workflows",
   automations: "workflows",
@@ -90,14 +94,14 @@ const FALLBACK_NAV_SLUGS: Record<string, NavKey> = {
 };
 
 const KNOWN_CANONICAL_PROVIDERS = new Set(
-  "vfs,kb,tables,projects,meetings,conversations,chat,workflows,approvals,devstudio,apps,git,gitkb,cloud,cloudassets,collab,system".split(
+  "vfs,kb,tables,projects,meetings,calendar,conversations,chat,workflows,approvals,devstudio,apps,git,gitkb,cloud,cloudassets,collab,system".split(
     ",",
   ),
 );
 
 const GIT_PROVIDERS = new Set(["git", "gitkb", "ext:gitkb", "ext:git"]);
 const THREE_SEGMENT_KINDS = new Set(
-  "file,table,record,project,meeting,approval,workflow,conversation,app,space,code,blob,issue".split(
+  "file,table,record,project,meeting,calendar,event,approval,workflow,conversation,app,space,code,blob,issue".split(
     ",",
   ),
 );
@@ -109,6 +113,8 @@ for (const [canonical, aliases] of [
   ["record", "record,records,row"],
   ["project", "project,projects"],
   ["meeting", "meeting,meetings"],
+  ["calendar", "calendar,calendars"],
+  ["event", "event,events"],
   ["approval", "approval,approvals"],
   ["workflow", "workflow,workflows,automation,automations"],
   ["conversation", "conversation,conversations,chat,hub,session"],
@@ -131,6 +137,8 @@ const DEFAULT_PROVIDER_FOR_KIND: Partial<Record<FdbResourceKind, string>> = {
   record: "tables",
   project: "projects",
   meeting: "meetings",
+  calendar: "ext:calendar",
+  event: "ext:calendar",
   approval: "approvals",
   workflow: "workflows",
   conversation: "conversations",
@@ -148,6 +156,8 @@ const FALLBACK_KIND_TO_NAV: Partial<Record<FdbResourceKind, NavKey>> = {
   project: "projects",
   issue: "projects",
   meeting: "meetings",
+  calendar: "calendar",
+  event: "calendar",
   approval: "approvals",
   workflow: "workflows",
   conversation: "hub",

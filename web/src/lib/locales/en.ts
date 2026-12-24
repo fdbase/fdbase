@@ -1,3 +1,4 @@
+import { extraCalendarEn } from "./extra-calendar.ts";
 import { extraDataEn } from "./extra-data.ts";
 import { extraOpsEn } from "./extra-ops.ts";
 import type { TranslationDict } from "./zh-CN.ts";
@@ -44,6 +45,7 @@ export const en: TranslationDict = {
   "nav.projects": "Projects",
   "nav.tables": "Tables",
   "nav.meetings": "Meetings",
+  "nav.calendar": "Calendar",
   "nav.approvals": "Approvals",
   "nav.dashboard": "Boss Ledger",
   "nav.automations": "Automations",
@@ -2659,6 +2661,7 @@ export const en: TranslationDict = {
   "humanFormat.cron.weekly": "Every {{day}} at {{time}}",
   "humanFormat.cron.monthly": "Day {{day}} of each month at {{time}}",
   "humanFormat.cron.custom": "Custom schedule",
+  ...extraCalendarEn,
   ...extraDataEn,
   ...extraOpsEn,
   "collab.ext.deleteBacklink": "Remove link",

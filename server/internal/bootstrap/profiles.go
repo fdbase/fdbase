@@ -9,6 +9,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/config"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
 	"github.com/realchendahuang/fdbase/server/internal/modules/agentrooms"
+	"github.com/realchendahuang/fdbase/server/internal/modules/calendar"
 	"github.com/realchendahuang/fdbase/server/internal/modules/channels"
 	"github.com/realchendahuang/fdbase/server/internal/modules/cloudassets"
 	"github.com/realchendahuang/fdbase/server/internal/modules/collab"
@@ -41,6 +42,7 @@ func KnownBuiltinModuleMigrations() map[string][]string {
 		devstudio.ModuleSlug:     devstudio.EmbeddedMigrations(),
 		gitkb.ModuleSlug:         gitkb.EmbeddedMigrations(),
 		meetings.ModuleSlug:      meetings.EmbeddedMigrations(),
+		calendar.ModuleSlug:      calendar.EmbeddedMigrations(),
 		projects.ModuleSlug:      projects.EmbeddedMigrations(),
 		workflows.ModuleSlug:     workflows.EmbeddedMigrations(),
 	}
@@ -94,6 +96,7 @@ func ResolveEnabledBuiltinModules(cfg config.Config) (map[string]bool, error) {
 		projects.ModuleSlug:      {"ext-projects", projects.ModuleSlug},
 		gitkb.ModuleSlug:         {"ext-git", gitkb.ModuleSlug},
 		meetings.ModuleSlug:      {"ext-meetings", meetings.ModuleSlug},
+		calendar.ModuleSlug:      {"ext-calendar", "mod-calendar", "calendar", calendar.ModuleSlug},
 		collab.ModuleSlug:        {"ext-collab", collab.ModuleSlug},
 		cloudassets.ModuleSlug:   {"ext-cloudassets", cloudassets.ModuleSlug},
 		kbconnectors.ModuleSlug:  {"ext-kb-connectors", "kbconnectors", kbconnectors.ModuleSlug},

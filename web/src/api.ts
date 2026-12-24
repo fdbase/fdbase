@@ -1,3 +1,4 @@
+import { calendarApi } from "./api/calendar.ts";
 import { devstudioApi } from "./api/devstudio.ts";
 import { hubApi } from "./api/hub.ts";
 import { kbApi } from "./api/kb.ts";
@@ -8,7 +9,17 @@ import { shellApi } from "./api/shell.ts";
 import { tablesApi } from "./api/tables.ts";
 
 export { ApiError, isAbortError, type ApiRequestOptions } from "./lib/http.ts";
-export { devstudioApi, hubApi, kbApi, meetingsApi, projectsApi, settingsApi, shellApi, tablesApi };
+export {
+  calendarApi,
+  devstudioApi,
+  hubApi,
+  kbApi,
+  meetingsApi,
+  projectsApi,
+  settingsApi,
+  shellApi,
+  tablesApi,
+};
 
 /**
  * Backward-compatible unified API facade aggregating all domain API modules.
@@ -19,6 +30,7 @@ export const api = {
   ...kbApi,
   ...tablesApi,
   ...meetingsApi,
+  ...calendarApi,
   ...projectsApi,
   ...hubApi,
   ...devstudioApi,

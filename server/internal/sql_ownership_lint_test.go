@@ -87,6 +87,13 @@ var knownDomainTables = map[string]string{
 	"meeting_attachments": "internal/modules/meetings",
 	"action_items":        "internal/modules/meetings",
 
+	// Module: calendar (`mod-calendar`)
+	"calendars":                    "internal/modules/calendar",
+	"calendar_events":              "internal/modules/calendar",
+	"event_occurrences":            "internal/modules/calendar",
+	"calendar_sync_outbox":         "internal/modules/calendar",
+	"calendar_reminder_dispatches": "internal/modules/calendar",
+
 	// Module: workflows (`mod_workflows`)
 	"workflows":          "internal/modules/workflows",
 	"workflow_runs":      "internal/modules/workflows",

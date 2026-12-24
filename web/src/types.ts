@@ -1,3 +1,4 @@
+export * from "./types/calendar.ts";
 export * from "./types/core.ts";
 export * from "./types/extensions.ts";
 export * from "./types/hub.ts";
