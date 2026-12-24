@@ -334,6 +334,9 @@ func (s *Service) HandleVFSEntryMoved(ctx context.Context, evt drivers.Event) er
 
 // RewriteMovedPaths rewrites path-based fdb:// backlinks and comment target_uris for a moved file or folder.
 func (s *Service) RewriteMovedPaths(ctx context.Context, spaceID, spaceSlug, fromPath, toPath, kind string) error {
+	if s == nil || s.pool == nil {
+		return ErrDatabaseRequired
+	}
 	if spaceID == "" || spaceSlug == "" || fromPath == "" || toPath == "" || fromPath == toPath {
 		return nil
 	}

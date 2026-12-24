@@ -22,6 +22,8 @@ import (
 func init() {
 	httpx.RegisterErrorMapper(func(err error) int {
 		switch {
+		case errors.Is(err, modcollab.ErrForbidden):
+			return http.StatusForbidden
 		case errors.Is(err, modcollab.ErrNotFound):
 			return http.StatusNotFound
 		case errors.Is(err, modcollab.ErrConflict):

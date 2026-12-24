@@ -661,8 +661,10 @@ func listAccessibleSpacesMCP(ctx context.Context, authSvc *auth.Service, store s
 	if p.User.Status != auth.StatusActive {
 		return []storage.Space{}, nil
 	}
-	requiredRank := auth.PermissionRank(strings.ToLower(strings.TrimSpace(requiredPerm)))
+	requiredPerm = strings.ToLower(strings.TrimSpace(requiredPerm))
+	requiredRank := auth.PermissionRank(requiredPerm)
 	if requiredRank == 0 {
+		requiredPerm = auth.PermRead
 		requiredRank = auth.PermissionRank(auth.PermRead)
 	}
 	if ext, ok := store.(storage.ExtendedStore); ok {
