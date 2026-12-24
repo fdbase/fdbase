@@ -84,7 +84,9 @@ export function HeroStage({
                 height={900}
                 loading={activeTab.id === tabs[0]?.id ? "eager" : "lazy"}
                 decoding={activeTab.id === tabs[0]?.id ? "sync" : "async"}
-                className="block aspect-[16/10] w-full object-cover object-top"
+                className={`block aspect-[16/10] w-full object-cover object-top ${
+                  !hasDarkVariant ? "dark:brightness-[0.94] dark:contrast-[1.02]" : ""
+                }`}
               />
             </ToneTransitionPanel>
 
