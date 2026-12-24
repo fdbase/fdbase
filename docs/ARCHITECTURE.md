@@ -1,7 +1,7 @@
 # FDBase 顶层系统架构总纲（三层自由度定界与积木化基座宪法）
 
 > **文档定位**：本文件是 `fdbase` 的**全局架构第一入口（Top-Level Architectural Master Blueprint）**，用一页篇幅讲清整个系统的物种定位、自由与稳固的精确边界、全栈所有组件的归位抽屉、物理代码依赖法则，以及自底向上逐层封版的 TDD 工程方法论。
-> **配套阅读**：历史拍板总账见 [DECISIONS.md](DECISIONS.md)（特别是 `#1`、`#8`、`#10`、`#11`、`#14`、`#15`、`#19` 及 [ADR-0002](adr/ADR-0002-three-tier-freedom-and-tdd-sealing.md)、[ADR-0003](adr/ADR-0003-layer4-turnkey-fitout-standard.md)、[ADR-0004](adr/ADR-0004-open-enterprise-ontology.md)）；Layer 4 行业中立精装房工程体系标准见 [FITOUT_STANDARD.md](FITOUT_STANDARD.md)；插件协议与知识库减法下钻细节见 [PLUGIN_ARCHITECTURE.md](PLUGIN_ARCHITECTURE.md)；前端交互准则见 [FRONTEND_DESIGN_PRINCIPLES.md](FRONTEND_DESIGN_PRINCIPLES.md)；实时施工任务单运行 `make board` 查看 GitHub Issues。
+> **配套阅读**：历史拍板总账见 [DECISIONS.md](DECISIONS.md)（特别是 `#1`、`#8`、`#10`、`#11`、`#14`、`#15`、`#19`、`#21` 及 [ADR-0002](adr/ADR-0002-three-tier-freedom-and-tdd-sealing.md)、[ADR-0003](adr/ADR-0003-layer4-turnkey-fitout-standard.md)、[ADR-0004](adr/ADR-0004-open-enterprise-ontology.md)、[ADR-0005](adr/ADR-0005-four-species-extensibility-and-repo-topology.md)）；Layer 4 行业中立精装房工程体系标准见 [FITOUT_STANDARD.md](FITOUT_STANDARD.md)；插件协议与知识库减法下钻细节见 [PLUGIN_ARCHITECTURE.md](PLUGIN_ARCHITECTURE.md)；前端交互准则见 [FRONTEND_DESIGN_PRINCIPLES.md](FRONTEND_DESIGN_PRINCIPLES.md)；实时施工任务单运行 `make board` 查看 GitHub Issues。
 
 ---
 
@@ -103,6 +103,24 @@ FDBase 是面向 **FDE（Forward Deployed Engineering，前线交付工程）与
    - **行业精装包（外部独立仓库 `.fdbpkg`）**：FDE 施工队在不碰 `fdbase` 主仓源码的前提下，通过 Tier A 声明式套件（`ontology.yaml` + 固定 `fld_*` 多维表 + `evals/*.yaml` + Skill + Workflow + L1 Tone IR 视图）或 Tier C/D 进程外积木（强制限定在 `app_<slug>` 独立 PG Schema + 独立受限 PG Role 下）交付行业解决方案。
    - **客户软装层（Tenant Patch & 治理版 Creator Mode）**：客户入住后的开关裁剪、本体扩展字段、审批阈值微调以及 Agent 生成（经第一层 HITL 审批签发）的微应用，全部只以差量记录在顶层租户 Overlay（`ForkScope`）中。**底层毛坯热升级、中层精装包升版时，顶层客户软装自动叠合、永不被覆盖冲毁。**
 
+### 2.4 可定制「四物种正交定界」与 `github.com/fdbase` 多仓演进拓扑（[ADR-0005](adr/ADR-0005-four-species-extensibility-and-repo-topology.md)）
+
+为彻底杜绝“代码扩展 vs 业务数据蓝图 vs 视觉皮肤”的概念混同，全系统按**是否含可执行代码**与**安全生命周期**将所有定制能力严格切分为四个正交物种：
+
+| 定制物种 | 是否含可执行代码 | 定制内容 | 生命周期与权限边界 |
+| :--- | :---: | :--- | :--- |
+| **1. 插件（Plugin）** | **是（纯代码扩展）** | 给系统新增原子能力：L3 内置积木与外部进程/容器（IM 通道、Office WOPI 预览、腾讯文档/ERP 连接器、高阶解析器） | 管理员管控安装/启停/升级/卸载；强制 Ed25519 验签、双 UID (`10002`) 或容器沙箱隔离与 Cordis LIFO 回收 |
+| **2. 业务模板（Template）** | **否（零代码蓝图）** | 多维表 Schema（`fld_*`）、Workflow 拖拽流、`SKILL.md`、Prompt、Tone IR 看板（绝不含真实业务行数据） | 人人可一键导入（克隆为 Space 普通可编辑资产）与一键导出分享；需要代码插件时仅声明 `requiresPlugins` 引用，**物理不混装** |
+| **3. 主题 / 白标（Theme / Brand）** | **否（纯外观配置）** | Tone UI `--tone-*` CSS Token、明暗色板、字体/圆角/密度、经 XSS 净化的 Logo/壁纸与品牌文案 | 纯 JSON 实时切换与导入导出，**严禁任意可执行 JS 注入**；分「企业白标（管理员）」与「个人皮肤（用户偏好）」 |
+| **4. 无头换壳（Headless Client）** | **外部独立项目** | 彻底替换整个前端交互与界面形态 | 外部项目直接消费 L2 OpenAPI 3.1 + SSE + MCP 自行维护 |
+
+对应地，在 `github.com/fdbase` 组织下采用 **「1 服务端底座 + 2 端侧客户端 + 3 生态资产仓」** 独立演进拓扑：
+- **`fdbase/fdbase`（瘦身主仓）**：纯 Go 控制面 + Web OS + L2 协议与独立零依赖 SDK（`pkg/extsdk` / `sdk/ts` / `sdk/python`）+ L3 毛坯积木 + L4 控制面 + `fdbase-conformance` + 仅留最小协议回归基准；
+- **`fdbase/desktop` & `fdbase/mobile`（端侧客户端独立仓）**：`desktop/` + `edge/` 合体迁入 `fdbase/desktop`（单仓跨平台覆盖 Mac/Win/Linux，承载离线推理、双轨录音、大目录同步、本机 RPA 等重型原生基建并独立发版）；未来原生移动端独立为 `fdbase/mobile`（单仓覆盖 iOS/Android）；云端插件 100% 全端通用（优先走 L1 Tone IR 声明式渲染，重型 L2 iframe 通过 `platforms` 按端降级）；
+- **`fdbase/plugins`（官方云端代码插件仓）**：7 路 IM 通道、外部知识库连接器、Office WOPI 预览等，子目录独立 Tag 发版（产出 2 档分架构轻量二进制 `.fdbpkg` 或 3 档 OCI 镜像）；
+- **`fdbase/templates`（官方零代码模板与主题库）**：官方行业模板（外贸、销售 CRM 等）与主题皮肤 JSON（私有/商业定制精装另开 `fdbase/fitout-<industry>` 私有仓）；
+- **`fdbase/registry`（轻量签名源清单仓）**：零代码索引清单，CI 自动验房后产出带 Ed25519 签名的 `https://fdbase.com/registry/index.json`，对接统一管理员插件中心并支持企业内网私有源与气隙离线模式。
+
 ---
 
 ## 第 3 章：物理代码分层、流量包络与跨积木通信铁律
@@ -128,12 +146,13 @@ FDBase 是面向 **FDE（Forward Deployed Engineering，前线交付工程）与
 
 ---
 
-## 第 4 章：刻在墙上的 4 条反目标（Anti-Goals —— 明确不做什么）
+## 第 4 章：刻在墙上的 5 条反目标（Anti-Goals —— 明确不做什么）
 
 1. **坚决不拆分布式微服务，不引入图数据库或大数据巨兽**：始终坚守「单个 `CGO_ENABLED=0` 静态 Go 二进制 + 标准 PG17 + 标准 S3 对象存储」，四态（Docker Compose / `systemd`+Pigsty / K8s Helm / OEM）同源交付，支持无状态多副本 HA，绝不强塞 Redis / Kafka / Elasticsearch / Spark / Neo4j 运维包袱；外部数据源主路径采用本地 PG17 物化投影 + 受控写回，绝不以脆弱的实时 FDW 跨网 JOIN 绑架核心可用性。
 2. **坚决不做多数据库兼容，也不在现阶段强推内置模块的跨 Schema 物理搬表**：锁死标准 PostgreSQL 17；官方内置积木依托 `sql_ownership_lint_test` 静态门禁实现零跨表穿透，物理独立 Schema（`app_<slug>` + 独立 PG Role）聚焦于外部精装包与 Creator Mode 应用。
 3. **坚决不在官方仓维护第二套对象存储协议或第二套前端 UI 框架**：存储代码只维护标准 S3（+ `local`）；前端官方只维护一套 Tone UI v1.3 安全主壳（重度换壳需求一律走标准 OpenAPI 无头模式由外部自行维护）。
 4. **坚决不在主二进制内引入动态 `.so` 加载，也绝不在卸载积木时自动 `DROP TABLE`**：杜绝 C/Go 动态库内存崩溃风险；积木停用仅按 LIFO 回收运行时挂载，客户已落库的业务数据主权神圣不可侵犯。
+5. **坚决不自研重型协同办公套件，也不开放任意 JS 皮肤脚本注入**：文档解析（`ext-refinery`）与多维表 `.xlsx`/`.csv` 流转归基座本职；Office 三件套网页原样预览/编辑一律走可选 3 档 WOPI 插件 + L2 Sandboxed iframe，绝不自研飞书/腾讯文档式块级协同云文档或私有富文本格式；换肤与白标严格限定为纯声明式 CSS Token / Brand JSON。
 
 ---
 

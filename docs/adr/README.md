@@ -14,6 +14,7 @@
 | **ADR-0002** | `Accepted` | `DECISIONS.md` #11 | [ADR-0002: 三层自由度定界架构与自底向上 TDD 封版路线](ADR-0002-three-tier-freedom-and-tdd-sealing.md) |
 | **ADR-0003** | `Accepted` | `DECISIONS.md` #15 | [ADR-0003: Layer 4 行业中立精装房工程体系标准](ADR-0003-layer4-turnkey-fitout-standard.md) |
 | **ADR-0004** | `Accepted` | `DECISIONS.md` #19 | [ADR-0004: 开源企业数据本体与行动基座（Open Enterprise Ontology × Supabase）](ADR-0004-open-enterprise-ontology.md) |
+| **ADR-0005** | `Accepted` | `DECISIONS.md` #21 | [ADR-0005: 可定制「四物种正交定界」、三档打包规范与多仓独立演进拓扑](ADR-0005-four-species-extensibility-and-repo-topology.md) |
 
 ## 标准模板
 
