@@ -40,7 +40,7 @@
 ## 3. 代码、前端与部署联动规范
 
 1. **接口契约**：改 HTTP 路由或 Schema 必跑 `make openapi` 更新 `docs/openapi.json`。
-2. **前端 HCI v2.0 与 Tone UI v1.3**：遵守 [docs/FRONTEND_DESIGN_PRINCIPLES.md](docs/FRONTEND_DESIGN_PRINCIPLES.md)（L0 零技术黑话且表单 ≤ 4 项、L2 完整保留专业参数、`lib/human-error.ts` 人话错误边界、`tone.mjs audit` Clean、零 `#hex`、用 `@base-ui/react` 禁 `@radix-ui`、禁 `transition-all`、Web 主包 gzip ≤ 200 KB、`desktop/src/*.ts` 非测试 `< 3,000 LOC`、`hci-guardrails.test.ts` 全绿）。
+2. **前端 HCI v2.0 与 Tone UI v1.3**：遵守 [docs/FRONTEND_DESIGN_PRINCIPLES.md](docs/FRONTEND_DESIGN_PRINCIPLES.md)（L0 零技术黑话且表单 ≤ 4 项、L2 完整保留专业参数、`lib/human-error.ts` 人话错误边界、`tone.mjs audit` Clean、零 `#hex`、用 `@base-ui/react` 禁 `@radix-ui`、禁 `transition-all`、Web 主包 gzip ≤ 200 KB、`hci-guardrails.test.ts` 全绿；桌面端 `< 3,000 LOC` 守卫位于 [`fdbase/desktop`](https://github.com/fdbase/desktop)）。
 3. **四态部署联动**：新增环境变量/健康路径/数据目录，必同步 `.env.example`、`docker-compose.yml`、`Dockerfile`、`deploy/compose/`、`deploy/stores/{1panel,casaos}/`、`deploy/systemd/`、`deploy/helm/fdbase/`、`deploy/oem/`。
 4. **插件合规**：改 `plugins/` 清单必过 `fdbase-conformance manifest`。
 

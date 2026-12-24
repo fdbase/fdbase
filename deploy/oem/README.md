@@ -31,7 +31,7 @@ pnpm --dir web install && pnpm --dir web build
 mkdir -p dist
 (cd server && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="${GO_LDFLAGS}" -o ../dist/fdbased ./cmd/fdbased)
 (cd server && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="${GO_LDFLAGS}" -o ../dist/fdbase ./cmd/fdbase)
-(cd plugins && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w -X main.Version=${VERSION}" -o ../dist/fdbase-channel-plugin ./cmd/fdbase-channel-plugin)
+(cd server && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="${GO_LDFLAGS}" -o ../dist/fdbase-conformance ./cmd/fdbase-conformance)
 ```
 
 2. Download a clean Debian 12 or Ubuntu 24.04 LTS cloud image and inject FDBase artifacts:
@@ -42,10 +42,10 @@ wget https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.i
 virt-customize -a fdbase-oem-amd64.img \
   --copy-in dist/fdbased:/usr/local/bin/ \
   --copy-in dist/fdbase:/usr/local/bin/ \
-  --copy-in dist/fdbase-channel-plugin:/usr/local/bin/ \
+  --copy-in dist/fdbase-conformance:/usr/local/bin/ \
   --copy-in web/dist:/usr/share/fdbase/web \
   --copy-in deploy/oem/first-boot.sh:/usr/local/sbin/ \
-  --run-command 'mv /usr/local/sbin/first-boot.sh /usr/local/sbin/fdbase-first-boot.sh && chmod 0755 /usr/local/bin/fdbased /usr/local/bin/fdbase /usr/local/bin/fdbase-channel-plugin /usr/local/sbin/fdbase-first-boot.sh' \
+  --run-command 'mv /usr/local/sbin/first-boot.sh /usr/local/sbin/fdbase-first-boot.sh && chmod 0755 /usr/local/bin/fdbased /usr/local/bin/fdbase /usr/local/bin/fdbase-conformance /usr/local/sbin/fdbase-first-boot.sh' \
   --mkdir /var/lib/cloud/seed/nocloud \
   --copy-in deploy/oem/cloud-init/user-data.yaml:/var/lib/cloud/seed/nocloud/ \
   --run-command 'mv /var/lib/cloud/seed/nocloud/user-data.yaml /var/lib/cloud/seed/nocloud/user-data && printf "instance-id: fdbase-oem-01\nlocal-hostname: fdbase-appliance\n" > /var/lib/cloud/seed/nocloud/meta-data' \
@@ -61,7 +61,7 @@ virt-customize -a fdbase-oem-amd64.img \
 3. Verify FDBase compatibility before mass production:
 
 ```bash
-fdbase-conformance host --url http://<appliance-ip>:8080 --min-extensions 8
+fdbase-conformance host --url http://<appliance-ip>:8080 --min-extensions 0
 ```
 
 ## Dry-Run Self-Check (Safe on Dev Machines)

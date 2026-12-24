@@ -51,7 +51,7 @@ jobs:
       build_time: ${{ steps.ver.outputs.build_time }}
       owner: ${{ steps.ver.outputs.owner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Resolve version from VERSION file & validate tag parity
         id: ver
@@ -120,9 +120,9 @@ jobs:
     needs: [prepare]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
-      - uses: azure/setup-helm@v4
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
         with:
           version: v3.16.4
 
@@ -139,19 +139,19 @@ jobs:
     env:
       IMAGE_NAME: ghcr.io/${{ needs.prepare.outputs.owner }}/fdbase
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
-      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
 
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       - name: Install Cosign for keyless OCI signing
         if: ${{ needs.prepare.outputs.publish == 'true' }}
-        uses: sigstore/cosign-installer@v3
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
 
       - name: Log in to GitHub Container Registry
         if: ${{ needs.prepare.outputs.publish == 'true' }}
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -181,7 +181,7 @@ jobs:
 
       - name: Build & push runtime-full (linux/amd64, linux/arm64)
         id: build-full
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           file: Dockerfile
@@ -207,7 +207,7 @@ jobs:
 
       - name: Build & push runtime-slim (linux/amd64, linux/arm64)
         id: build-slim
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           file: Dockerfile
@@ -243,7 +243,7 @@ jobs:
 
       - name: Attest SLSA build provenance for runtime-full image
         if: ${{ needs.prepare.outputs.publish == 'true' }}
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
           subject-name: ${{ env.IMAGE_NAME }}
           subject-digest: ${{ steps.build-full.outputs.digest }}
@@ -251,7 +251,7 @@ jobs:
 
       - name: Attest SLSA build provenance for runtime-slim image
         if: ${{ needs.prepare.outputs.publish == 'true' }}
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
           subject-name: ${{ env.IMAGE_NAME }}
           subject-digest: ${{ steps.build-slim.outputs.digest }}
@@ -264,19 +264,19 @@ jobs:
     outputs:
       helm_digest: ${{ steps.push-helm.outputs.digest }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
-      - uses: azure/setup-helm@v4
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
         with:
           version: v3.16.4
 
       - name: Install Cosign for OCI Helm signing
         if: ${{ needs.prepare.outputs.publish == 'true' }}
-        uses: sigstore/cosign-installer@v3
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
 
       - name: Log in to GitHub Container Registry (for Cosign)
         if: ${{ needs.prepare.outputs.publish == 'true' }}
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -316,14 +316,14 @@ jobs:
 
       - name: Attest SLSA build provenance for OCI Helm chart
         if: ${{ needs.prepare.outputs.publish == 'true' }}
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
           subject-name: ghcr.io/${{ needs.prepare.outputs.owner }}/charts/fdbase
           subject-digest: ${{ steps.push-helm.outputs.digest }}
           push-to-registry: true
 
       - name: Upload Helm chart archive as workflow artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: fdbase-helm-${{ needs.prepare.outputs.version }}
           path: dist/helm/fdbase-${{ needs.prepare.outputs.version }}.tgz
@@ -335,18 +335,18 @@ jobs:
     needs: [prepare, gate, docker, helm-chart]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 12
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 22
           cache: pnpm
@@ -468,7 +468,7 @@ jobs:
 
       - name: Attest SLSA build provenance for Linux tarballs & .fdbpkg bundles
         if: ${{ needs.prepare.outputs.publish == 'true' }}
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
           subject-path: |
             dist/release/fdbase_${{ needs.prepare.outputs.version }}_linux_*.tar.gz
@@ -476,7 +476,7 @@ jobs:
             dist/release/SHA256SUMS
 
       - name: Upload release tarballs, .fdbpkg & SHA256SUMS as workflow artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: fdbase-release-${{ needs.prepare.outputs.version }}
           path: |
@@ -491,7 +491,7 @@ jobs:
 
       - name: Publish GitHub Release
         if: ${{ needs.prepare.outputs.publish == 'true' }}
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
           name: FDBase ${{ needs.prepare.outputs.tag }}
@@ -513,14 +513,14 @@ jobs:
       group: release-manifest-control-plane
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 22
 
       - name: Download release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: fdbase-release-${{ needs.prepare.outputs.version }}
           path: dist/release
@@ -616,7 +616,7 @@ jobs:
           fi
 
       - name: Upload manifest & Atom feeds as workflow artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: fdbase-manifest-${{ needs.prepare.outputs.version }}
           path: |
@@ -701,7 +701,7 @@ jobs:
 
       - name: Mirror manifest & Atom feeds to GitHub Release tag (release-manifest fallback)
         if: ${{ needs.prepare.outputs.publish == 'true' }}
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: release-manifest
           name: FDBase Release Control Plane Manifest
@@ -718,23 +718,23 @@ jobs:
     if: ${{ needs.prepare.outputs.publish == 'true' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 22
 
-      - uses: sigstore/cosign-installer@v3
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Download published manifest artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: fdbase-manifest-${{ needs.prepare.outputs.version }}
           path: dist/manifest

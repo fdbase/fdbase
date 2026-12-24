@@ -37,7 +37,7 @@ services:
   # Default S3-Compatible Object Storage: Apache-2.0 RustFS (ADR-0001)
   # Replace with any AWS S3 / Cloudflare R2 / OSS / COS endpoint via FDBASE_S3_* or set FDBASE_STORAGE_BACKEND=local.
   rustfs:
-    image: ${FDBASE_RUSTFS_IMAGE:-rustfs/rustfs:latest}
+    image: ${FDBASE_RUSTFS_IMAGE:-rustfs/rustfs:1.1.0}
     container_name: fdbase-rustfs
     restart: unless-stopped
     security_opt:
@@ -224,6 +224,8 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
+    cap_drop:
+      - ALL
     command:
       - --config.file=/etc/prometheus/prometheus.yml
     volumes:

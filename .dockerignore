@@ -20,10 +20,8 @@ server/bin
 coverage/
 
 # Non-image repository directories
-desktop/
 docs/
 deploy/
 brand/
-edge/
 site/
 .github/

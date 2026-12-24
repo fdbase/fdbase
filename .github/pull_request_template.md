@@ -23,6 +23,5 @@
 - [ ] Go / Web 代码改动：已运行 `make check`（前端改动加跑 `pnpm --dir web test && pnpm --dir web build`）
 - [ ] HTTP 路由 / Schema 改动：已运行 `make openapi` 同步 `docs/openapi.json`
 - [ ] `Dockerfile` / `docker-compose*` / `deploy/**` 改动：已同步四态配置并运行 `make verify-deploy`
-- [ ] `plugins/**` 或 `pkg/extsdk/**` 改动：已运行 `make conformance` 及插件单测
-- [ ] `desktop/**` 改动：已运行 `(cd desktop && pnpm run typecheck && pnpm test)`
+- [ ] `plugins/**` 或 `server/pkg/extsdk/**` 改动：已运行 `make conformance` 及插件/子模块单测
 - [ ] 确认无任何敏感凭据、密钥、本机路径或未忽略的运行态文件混入 diff

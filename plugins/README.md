@@ -16,7 +16,7 @@ This `plugins/` directory retains **ONLY the 3 minimal in-repo protocol conforma
 
 Under [docs/PLUGIN_ARCHITECTURE.md](../docs/PLUGIN_ARCHITECTURE.md), FDBase enforces **zero-privilege parity between first-party and third-party plugins**: official capabilities and external extensions share the same open contract (`fdbase.ext`), `fdb://` addressing, permission intersection engine, CloudEvents bus, and UI Shell slot model—with no privileged bypass around the immutable security microkernel (Auth/RBAC, Space ACL, `.master.key` Vault, Dual-UID isolation, HITL Approvals, Audit Ledger).
 
-> **v0.3.0 Honest Baseline**: The 7 out-of-process channel plugins and 2 declarative starter packs in this directory already run cleanly on `fdbase.ext/v1` with zero `internal/*` or DB coupling. Legacy built-in modules in `server/internal/modules/` and domain services split out of `server/internal/core/` are migrating onto the same unified `extRegistry` and Cordis-style `Scope` lifecycle in Wave 1–2.
+> **v0.3.0 Honest Baseline**: The 3 conformance baselines in this directory (`ext-reference`, `ext-fitout-acme`, `packs/fitout-starter-acme`) and the 7 official out-of-process channel plugins in [`github.com/fdbase/plugins`](https://github.com/fdbase/plugins) run cleanly on `fdbase.ext/v1` / `ext/wire` v2 with zero `internal/*` or DB coupling. First-party capabilities in `server/internal/modules/` are registered onto the unified `extRegistry` and Cordis-style `Scope` lifecycle.
 
 | Runtime Tier | Transport | Primary Use Cases | Boundary & Isolation Rules |
 | :--- | :--- | :--- | :--- |
@@ -30,7 +30,7 @@ Under [docs/PLUGIN_ARCHITECTURE.md](../docs/PLUGIN_ARCHITECTURE.md), FDBase enfo
 ## 2. Official Channel Plugins (7/7 Tier C Sidecar — Reference Benchmark)
 
 The 7 channel plugins below serve as the **reference benchmark** for FDBase's out-of-process plugin ecosystem:
-- **Independent Go module** (`plugins/go.mod`) depending only on `github.com/coder/websocket` and `server/pkg/extsdk` (zero `internal/*`, zero database driver, `CGO_ENABLED=0` static binary).
+- **Independent Go module** in [`github.com/fdbase/plugins`](https://github.com/fdbase/plugins) depending only on `github.com/coder/websocket` and `github.com/fdbase/fdbase/server/pkg/extsdk` (zero `internal/*`, zero database driver, `CGO_ENABLED=0` static binary; OCI image `ghcr.io/fdbase/channel-plugin`).
 - **NAT-friendly Reverse WebSocket JSON-RPC 2.0** (`GET /api/v1/ext/channels/{slug}/ws`) with dual-header auth (`X-FDBase-Plugin-Token` / `Authorization: Bearer`), exponential backoff (stopping on terminal `4401`/`4403`), 25s keepalive, 90s stale eviction, and Mode B HMAC Webhook (`X-FDBase-Signature: sha256=<hex>` + `X-FDBase-Timestamp`).
 - **Strict Card & Callback Contract**: `AbstractCardIR` 3-tier graceful degradation with hard `<= 32B` callback tokens.
 
@@ -44,20 +44,24 @@ The 7 channel plugins below serve as the **reference benchmark** for FDBase's ou
 | [`channel-whatsapp-cloud`](https://github.com/fdbase/plugins/blob/main/channel-whatsapp-cloud/fdbase-extension.json) | `whatsapp_cloud` | Tier 2 Inline (`whatsapp_interactive_buttons`: Interactive Reply Buttons) | `<= 32B` | [`fdbase/plugins`](https://github.com/fdbase/plugins) (Official Meta Graph API) |
 | [`channel-teams`](https://github.com/fdbase/plugins/blob/main/channel-teams/fdbase-extension.json) | `teams` | Tier 1 Native (`teams_adaptive_card_1_5`: Bot Framework + Adaptive Card 1.5) | `<= 32B` | [`fdbase/plugins`](https://github.com/fdbase/plugins) (`Apache-2.0`) |
 
-### Out-of-Process Reverse WebSocket Runtime (`cmd/fdbase-channel-plugin`)
+### Out-of-Process Reverse WebSocket Runtime (`fdbase/plugins`)
 
 Current v1.0 JSON-RPC 2.0 methods over `GET /api/v1/ext/channels/{slug}/ws`:
 - Plugin → Control Plane: `channel.register`, `channel.inbound`, `channel.ping`
 - Control Plane → Plugin: `channel.outbound`, `channel.health`
 
+Run via Docker Compose optional profile (`docker compose --profile channels up -d`) or build directly from [`github.com/fdbase/plugins`](https://github.com/fdbase/plugins):
+
 ```bash
-cd plugins
-CGO_ENABLED=0 go vet ./... && go test -race -count=1 ./...
+# In github.com/fdbase/plugins checkout:
 go run ./cmd/fdbase-channel-plugin \
   --server-url http://127.0.0.1:8080 \
   --token "$FDBASE_PLUGIN_TOKEN" \
   --adapter slack \
   --webhook-listen 127.0.0.1:8095
+
+# Validate the 3 in-repo protocol conformance baselines in fdbase/fdbase:
+cd plugins && CGO_ENABLED=0 go vet ./... && go test -race -count=1 ./...
 ```
 
 ---
@@ -70,7 +74,7 @@ go run ./cmd/fdbase-channel-plugin \
   - [`sales-crm-starter`](https://github.com/fdbase/templates/tree/main/templates/sales-crm-starter) — SMB 销售线索与商机漏斗套件 (SMB Sales Leads & Pipeline CRM Starter)
   - [`ontology-trade-starter`](https://github.com/fdbase/templates/tree/main/templates/ontology-trade-starter) — 外贸本体驱动全链路套件 (Ontology Trade Starter)
 
-Both packs are 100% pure-declarative (zero binaries/scripts), use immutable `fld_*` field keys across all multi-dimensional table schemas and `tone.blocks/v1` Tone Blocks IR definitions, and pass static `SKILL.md` security scanning. Under the new constitution, declarative Packs serve as the canonical **Bundle** format (replacing legacy hardcoded sample kits in `server/internal/core/samples/`).
+These starter templates are 100% pure-declarative (zero binaries/scripts), use immutable `fld_*` field keys across all multi-dimensional table schemas and `tone.blocks/v1` Tone Blocks IR definitions, and pass static `SKILL.md` security scanning. Under the new constitution, declarative Packs serve as the canonical **Bundle** format.
 
 ---
 

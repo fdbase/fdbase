@@ -15,22 +15,23 @@ FDBase 坚持 **Docker 解耦、极薄不可变安全微核 + 无特权可组合
 
 | 形态 | 定位与适用场景 | 产物真源 | 核心特性 |
 | :--- | :--- | :--- | :--- |
-| **1. Docker Compose & 应用商店（默认主推）** | 本地体验、中小团队单机自托管、1Panel / CasaOS 一键安装、中小型双机 HA | [Dockerfile](../Dockerfile)、[docker-compose.yml](../docker-compose.yml)、[deploy/compose/docker-compose.prod.yml](../deploy/compose/docker-compose.prod.yml)、[deploy/stores/](../deploy/stores/) | 双目标多阶段构建（默认 `runtime-full` 含 Node 22/`pi`，轻量 `runtime-slim` ~60MB 不含 Node/`pi`），均内置 `/usr/local/bin/fdbase-channel-plugin`；支持 `--profile refinery`（Kreuzberg MIT / Docling Serve）、`observability`（Prometheus `/metrics`）、`ha`（Caddy 粘性负载均衡） |
+| **1. Docker Compose & 应用商店（默认主推）** | 本地体验、中小团队单机自托管、1Panel / CasaOS 一键安装、中小型双机 HA | [Dockerfile](../Dockerfile)、[docker-compose.yml](../docker-compose.yml)、[deploy/compose/docker-compose.prod.yml](../deploy/compose/docker-compose.prod.yml)、[deploy/stores/](../deploy/stores/) | 双目标多阶段构建（默认 `runtime-full` 含 Node 22/`pi`，轻量 `runtime-slim` ~60MB 不含 Node/`pi`）；支持 `--profile channels`（外部 7 通道边车 `ghcr.io/fdbase/channel-plugin`，源码见 [fdbase/plugins](https://github.com/fdbase/plugins)）、`--profile refinery`（Kreuzberg MIT / Docling Serve）、`observability`（Prometheus `/metrics`）、`ha`（Caddy 粘性负载均衡） |
 | **2. Linux 裸机原生（`systemd` + Pigsty PG17）** | 追求极致低开销、已有 Pigsty PG17 高可用集群、禁止/不依赖 Docker 的政企内网 | [deploy/systemd/install.sh](../deploy/systemd/install.sh)、[fdbased.service](../deploy/systemd/fdbased.service)、[pigsty-pg17.env.example](../deploy/systemd/pigsty-pg17.env.example) | 纯静态二进制直跑 + `fdbased --init-dirs` 目录初始化 + 双 UID 隔离 + Pooled（PgBouncer `:6432`）/ Direct（PG17 `:5432`）双 DSN |
 | **3. 云原生 Kubernetes（Helm Chart）** | 企业云原生集群、多副本水平扩缩容（HPA） | [deploy/helm/fdbase/](../deploy/helm/fdbase/) | 无状态 `fdbased` 多副本、HPA、Ingress、PVC 与外置 HA PG 双 DSN（支持 Full 与 `-slim` 镜像） |
 | **4. OEM 软硬一体机预装（Cloud-init）** | x86_64 / ARM64 硬件盒子与边缘设备出厂镜像（`.img` / `.iso`） | [deploy/oem/README.md](../deploy/oem/README.md)、[user-data.yaml](../deploy/oem/cloud-init/user-data.yaml)、[first-boot.sh](../deploy/oem/first-boot.sh) | 基于标准 Debian 12 / Ubuntu 24.04 LTS（不自造 Linux 内核），首次开机通过 `fdbased --init-dirs` 建目录、每机唯一生成 `.master.key` 并注入白标 `brand.json` |
 | **5. FDBase Desktop 轻桌面端（Electron）** | macOS / Windows / Linux 桌面安全壳 + 可选本地算力节点 | [github.com/fdbase/desktop](https://github.com/fdbase/desktop) | 连接远端或本机 FDBase 服务；**严禁在桌面端内嵌 PostgreSQL / `pgvector` 或 Docker** |
 
-### 2. 核心编译产物（5 个独立 Go 二进制 + 1 套 Web 静态包）
+### 2. 核心编译产物（4 个独立 Go 二进制 + 1 套 Web 静态包）
 
 | 产物 | 源码入口 | 作用 |
 | :--- | :--- | :--- |
-| `fdbased` | `server/cmd/fdbased` | 控制面守护进程（支持 `--init-dirs [--data-dir <dir>]` 初始化标准数据目录；`v0.3.0` 现网装配 `platform` + `ext` + `core` + 8 个内置模块并托管 Web OS 与 OpenAPI 3.1.0；按宪法正演进为极薄安全微核 + 统一 `extRegistry` 可组合第一方插件） |
+| `fdbased` | `server/cmd/fdbased` | 控制面守护进程（支持 `--init-dirs [--data-dir <dir>]` 初始化标准数据目录；装配安全微核 + 统一 `extRegistry` 可组合第一方模块并托管 Web OS 与 OpenAPI 3.1.0） |
 | `fdbase` | `server/cmd/fdbase` | 纯 HTTP 零 DB 静态 CLI（`CGO_ENABLED=0`，12 KB 自动落盘 + 退出码 `10` HITL） |
-| `fdbase-conformance` | `server/cmd/fdbase-conformance` | FDBase 开放标准认证器（零 `internal/*` 与 DB 依赖；`v0.3.0` 支持 `host` 12 项与 `manifest` Gold 校验，按宪法规划拆分为 Core Microkernel 与 Flagship Distribution 分层 Profile） |
-| `fdbase-channel-plugin` | `plugins/cmd/fdbase-channel-plugin` | Tier C 多通道 JSON-RPC 2.0 Sidecar 运行时（承载 7 大官方合规通道插件，默认随镜像与 Release Tarball 打包） |
+| `fdbase-conformance` | `server/cmd/fdbase-conformance` | FDBase 开放标准认证器（零 `internal/*` 与 DB 依赖；支持 `host`、`manifest` 与 `ontology` 静态合规校验） |
 | `fdbase-updater` | `server/cmd/fdbase-updater` | Linux `systemd` / OEM 一体机按需 socket 激活特权升级守护进程（`CGO_ENABLED=0`、`SO_PEERCRED` 鉴权、Ed25519 + SHA-256 验签、原子切换与 60s `/readyz` 自动回滚） |
 | `web/dist` | `web/` | React 19 + Tone UI 前端生产构建产物（主包 gzip 硬限 ≤ 200 KB） |
+
+> 独立生态产物：官方 7 通道 IM 边车 `fdbase-channel-plugin` 与 3 个 KB 连接器由 [github.com/fdbase/plugins](https://github.com/fdbase/plugins) 独立编译发版（OCI 镜像 `ghcr.io/fdbase/channel-plugin`）；Electron 轻桌面端与 Rust `fdbase-edge` 由 [github.com/fdbase/desktop](https://github.com/fdbase/desktop) 独立发版。
 
 ---
 
@@ -112,14 +113,14 @@ make dev-web
 | **API 交互式调试** | 浏览器打开 `http://localhost:8080/docs` | Huma 自动生成 OpenAPI 3.1.0 调试页；修改接口后执行 `make openapi` 同步 [docs/openapi.json](openapi.json) |
 | **环境与接口自检** | `make doctor` | 通过 `fdbase` CLI 体检本机依赖与控制面健康度 |
 | **CLI 功能调试** | `(cd server && go run ./cmd/fdbase <subcmd>)` | 纯 HTTP 连接 `FDBASE_GATEWAY_URL`（默认 `http://127.0.0.1:8080`） |
-| **Tier C 通道插件** | `(cd plugins && go test -race -v ./...)` | 独立 Go module，支持 `make build-plugins` 与 `make conformance` 清单校验 |
-| **Electron 轻桌面端** | `(cd desktop && pnpm run typecheck && pnpm test)` | 联调时直接指向本机 `http://localhost:8080`，不启独立数据库 |
+| **协议基准插件与 `extsdk`** | `(cd plugins && go test -race -v ./...)` | 独立 Go module，配合 `make conformance` 校验 3 份仓内协议基准清单；官方 7 通道边车见 [fdbase/plugins](https://github.com/fdbase/plugins) |
+| **Electron 轻桌面端** | 独立仓 [fdbase/desktop](https://github.com/fdbase/desktop) | 联调时直接指向本机 `http://localhost:8080`，严禁内嵌数据库 |
 
 ### 3. 全容器仿真验收（何时使用 `make docker-up`）
 日常写代码**不需要**反复 build Docker 镜像。仅在以下场景使用 `make docker-up` 或生产 Compose 做回归验收：
 1. 验证 **Zero-FOUC 服务端白标直注**（`fdbased` 直接托管 `web/dist` 并向 `index.html` 注入 `window.__FDBASE_BRAND__`，此时访问 `http://localhost:8080`）。
-2. 验证 **双 UID（`10001`/`10002`）隔离**、`/usr/local/bin/fdbase-channel-plugin` 打包与容器内 `pi` Harness 行为，或验证轻量镜像 `docker build --target runtime-slim -t fdbase:slim .`。
-3. 联调可选边车（`--profile refinery` Kreuzberg、`--profile observability` Prometheus）或双节点 `--profile ha`（Caddy 粘性负载均衡 + PG `LISTEN/NOTIFY` 跨节点信令）。
+2. 验证 **双 UID（`10001`/`10002`）隔离**、容器内 `pi` Harness 行为，或验证轻量镜像 `docker build --target runtime-slim -t fdbase:slim .`。
+3. 联调可选边车（`--profile channels` 外部通道插件、`--profile refinery` Kreuzberg、`--profile observability` Prometheus）或双节点 `--profile ha`（Caddy 粘性负载均衡 + PG `LISTEN/NOTIFY` 跨节点信令）。
 
 ---
 
@@ -146,16 +147,15 @@ make conformance
 # 可选：对运行中的本地实例执行完整 12 项宿主一致性认证
 # FDBASE_CONFORMANCE_URL=http://127.0.0.1:8080 make conformance
 
-# 6. 若修改了 plugins/ 或 desktop/
+# 6. 若修改了 plugins/ 或 server/pkg/extsdk/
+(cd server/pkg/extsdk && go vet ./... && go test -race -count=1 ./...)
 (cd plugins && go vet ./... && go test -race -count=1 ./...)
-(cd desktop && pnpm run typecheck && pnpm test)
 ```
 
 ### CI 自动阻断的硬红线（参考 [ci.yml](../.github/workflows/ci.yml)）
-- **Go 控制面**：`go test -p 1 -race -count=1 ./...`（含 `TestArchitectureBoundaryScan` 8 条 AST 依赖守卫）+ 真实拉起 `fdbased` 跑 `fdbase-conformance host --min-extensions 8`（`v0.3.0` 旗舰基线门禁；Wave 1+ 将同步引入 SQL 表归属静态 Lint 与 Core/Flagship 分层 Conformance Profile，详见 [docs/PLUGIN_ARCHITECTURE.md](PLUGIN_ARCHITECTURE.md) §7）。
-- **Web 前端**：`pnpm check` + `pnpm test` + `pnpm build` + 主 JS bundle gzip **≤ 200 KB** + **零 `@radix-ui`** + **零 `transition-all`**。
-- **Desktop 桌面端**：`typecheck` + `test` + **零内嵌 PostgreSQL / `pgvector` 依赖**。
-- **Deploy 交付物**：`scripts/sync-deploy-manifests.sh --check`（版本单一真源 + 4 态联动 + 零死配置/零幽灵边车校验）+ 全部 Compose 文件与 Profiles 配置语法校验 + 全部 `deploy/**/*.sh` / `scripts/**/*.sh` 的 `bash -n` 与 `--dry-run` + 全部 YAML 语法校验 + Helm `lint` 及单机/HA 模板渲染。
+- **Go 控制面（4 路并行分片）**：`go vet ./...` + 3 路分片 `go test -p 4 -race -count=1`（含 `TestArchitectureBoundaryScan` 9 条 AST 依赖守卫、SQL 表归属静态 Lint 与独立 `testkernel`）+ `server-e2e-conformance`（`extsdk`、编译二进制 `-tags e2e`、`docs/openapi.json` 零漂移校验、真实拉起 `fdbased` 跑 `fdbase-conformance host --min-extensions 0` 及 `plugins/` 基准测试）。
+- **Web 前端**：并行执行 `pnpm check` + `pnpm test` + `vite build` + 主 JS bundle gzip **≤ 200 KB** + **零 `@radix-ui`** + **零 `transition-all`**。
+- **SDK 与 Deploy 交付物**：`sdk/ts` 严格 `tsc --noEmit` + 单测、`sdk/python` 单测、`scripts/test_ai_audit.py`、`scripts/sync-deploy-manifests.sh --check`（版本单一真源 + 4 态联动 + 零死配置/零幽灵边车校验）+ 全部 Compose 文件与 Profiles 配置语法校验 + 全部 `deploy/**/*.sh` / `scripts/**/*.sh` 的 `bash -n` 与 `--dry-run` + 全部 YAML 语法校验 + Helm `lint` 及单机/HA 模板渲染。
 
 ---
 
@@ -187,7 +187,7 @@ make verify-deploy
 - [deploy/oem/cloud-init/user-data.yaml](../deploy/oem/cloud-init/user-data.yaml)（Avahi mDNS `version` TXT 记录）
 - [web/package.json](../web/package.json)（Web 前端包版本号；桌面端与 Rust `fdbase-edge` 现由独立仓库 [github.com/fdbase/desktop](https://github.com/fdbase/desktop) 独立发版）
 
-> 注：`fdbased`、`fdbase`、`fdbase-conformance`、`fdbase-updater` 自动通过 `-ldflags` 注入 `config.Version`、`config.Commit`、`config.BuildTime`、`config.ImageVariant`；`fdbase-channel-plugin` 通过 `-X main.Version=$(VERSION)` 注入版本号，均无需手改源码。
+> 注：`fdbased`、`fdbase`、`fdbase-conformance`、`fdbase-updater` 自动通过 `-ldflags` 注入 `config.Version`、`config.Commit`、`config.BuildTime`、`config.ImageVariant`，均无需手改源码。
 
 ### 2. 服务端多形态自动发布与双轨验签（`release.yml`）
 
@@ -199,7 +199,7 @@ make build
 make verify-deploy
 make conformance
 ```
-确认 `git status` 干净，且 GitHub Actions `CI` 工作流在目标提交上 **4 个 Job（`server` / `web` / `desktop` / `deploy`）全绿**。
+确认 `git status` 干净，且 GitHub Actions `CI` 工作流在目标提交上 `CI Gate` 与 `AI Independent Audit` 全绿。
 
 #### Step 2：打 Tag 触发自动构建与发布（或手动 `workflow_dispatch`）
 ```bash
@@ -214,9 +214,9 @@ git push origin "v${VERSION}"
    - Slim 轻量镜像（`target: runtime-slim`）：`ghcr.io/fdbase/fdbase:${VERSION}-slim` + `slim`
    - 自动注入 `VERSION`/`COMMIT`/`BUILD_TIME`/`IMAGE_VARIANT`，执行 Sigstore Cosign 无密钥签名、SLSA 构建溯源与 SPDX SBOM。
 3. **OCI Helm Chart 自动打包推送与签名**：
-   - 推送至 `oci://ghcr.io/realchendahuang/charts/fdbase` 并执行 Cosign 签名与 SLSA 溯源。
+   - 推送至 `oci://ghcr.io/fdbase/charts/fdbase` 并执行 Cosign 签名与 SLSA 溯源。
 4. **Linux 静态 Tarball、`.fdbpkg` 离线包与 Ed25519 签名发布至 GitHub Release**：
-   - `fdbase_${VERSION}_linux_{amd64,arm64}.tar.gz`（含 `fdbased`、`fdbase`、`fdbase-conformance`、`fdbase-channel-plugin`、可选 `fdbase-updater`、`web/dist`、`VERSION`）
+   - `fdbase_${VERSION}_linux_{amd64,arm64}.tar.gz`（含 `fdbased`、`fdbase`、`fdbase-conformance`、可选 `fdbase-updater`、`web/dist`、`VERSION`）
    - `fdbase_${VERSION}_offline_linux_{amd64,arm64}.fdbpkg`（面向政企气隙内网的自包含离线升级包）
    - `SHA256SUMS` 与可选 `SHA256SUMS.sig`（当配置 `FDBASE_RELEASE_ED25519_KEY` Secret 时通过 [scripts/build-release-manifest.mjs](../scripts/build-release-manifest.mjs) 签发）
 5. **原子发布静态控制面清单（`publish-manifest`）与线上冒烟验收（`smoke-verify`）**：
@@ -243,6 +243,6 @@ git push origin "v${VERSION}"
 2. 在 Linux 节点验证 `deploy/systemd/install.sh --version ${VERSION} --dry-run` 及真实安装校验 `SHA256SUMS` 与 `fdbased --init-dirs`。
 3. 对运行中的发布实例执行宿主一致性认证：
    ```bash
-   fdbase-conformance host --url https://<release-host> --token <token> --min-extensions 8
+   fdbase-conformance host --url https://<release-host> --token <token> --min-extensions 0
    ```
 4. 验证冷启动 `/setup` 初始化流程、Zero-FOUC 白标加载及升级场景（旧库数据无缝迁移、不破坏已有 `.master.key` 与加密凭据）。

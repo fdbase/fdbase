@@ -34,9 +34,9 @@ jobs:
     name: Yank v${{ inputs.version }} & Republish Signed Manifest
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 22
 
@@ -116,7 +116,7 @@ jobs:
           fi
 
       - name: Upload yanked manifest audit artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: fdbase-yank-${{ inputs.version }}
           path: |
@@ -181,7 +181,7 @@ jobs:
 
       - name: Mirror yanked manifest to GitHub Release tag (release-manifest)
         if: ${{ !inputs.dry_run }}
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: release-manifest
           name: FDBase Release Control Plane Manifest

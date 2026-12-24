@@ -111,12 +111,13 @@ verify-deploy:
 	docker compose -f docker-compose.yml --profile observability config -q; \
 	docker compose -f deploy/compose/docker-compose.prod.yml config -q; \
 	docker compose -f deploy/compose/docker-compose.prod.yml --profile standalone config -q; \
+	docker compose -f deploy/compose/docker-compose.prod.yml --profile channels config -q; \
 	docker compose -f deploy/compose/docker-compose.prod.yml --profile refinery config -q; \
 	docker compose -f deploy/compose/docker-compose.prod.yml --profile observability config -q; \
 	docker compose -f deploy/compose/docker-compose.prod.yml --profile ha config -q; \
 	RUSTFS_SECRET_KEY=ci-validate-placeholder docker compose -f deploy/stores/1panel/docker-compose.yml config -q; \
 	RUSTFS_SECRET_KEY=ci-validate-placeholder docker compose -f deploy/stores/casaos/docker-compose.yml config -q; \
-	docker compose -f deploy/ci-runner/docker-compose.yml config -q; \
+	if [ -f deploy/ci-runner/docker-compose.yml ]; then docker compose -f deploy/ci-runner/docker-compose.yml config -q; fi; \
 	echo "==> [3/5] Checking shell & release scripts (bash -n, node --check & --dry-run)..."; \
 	for s in $$(find deploy scripts -type f -name '*.sh' | sort); do \
 		bash -n "$$s"; \
@@ -129,7 +130,8 @@ verify-deploy:
 	bash deploy/systemd/install.sh --dry-run >/dev/null; \
 	bash deploy/oem/first-boot.sh --dry-run >/dev/null; \
 	echo "==> [4/5] Validating YAML syntax..."; \
-	YAML_FILES=".github/workflows/ci.yml .github/workflows/ai-audit.yml .github/workflows/release.yml .github/workflows/yank-release.yml .github/workflows/manifest-heartbeat.yml docker-compose.yml deploy/compose/docker-compose.prod.yml deploy/compose/prometheus.yml deploy/ci-runner/docker-compose.yml deploy/stores/1panel/data.yml deploy/stores/1panel/docker-compose.yml deploy/stores/casaos/docker-compose.yml deploy/oem/cloud-init/user-data.yaml deploy/helm/fdbase/Chart.yaml deploy/helm/fdbase/values.yaml"; \
+	YAML_FILES=".github/workflows/ci.yml .github/workflows/cache-warm.yml .github/workflows/ai-audit.yml .github/workflows/release.yml .github/workflows/yank-release.yml .github/workflows/manifest-heartbeat.yml docker-compose.yml deploy/compose/docker-compose.prod.yml deploy/compose/prometheus.yml deploy/stores/1panel/data.yml deploy/stores/1panel/docker-compose.yml deploy/stores/casaos/docker-compose.yml deploy/oem/cloud-init/user-data.yaml deploy/helm/fdbase/Chart.yaml deploy/helm/fdbase/values.yaml"; \
+	if [ -f deploy/ci-runner/docker-compose.yml ]; then YAML_FILES="$$YAML_FILES deploy/ci-runner/docker-compose.yml"; fi; \
 	if python3 -c "import yaml" 2>/dev/null; then \
 		python3 -c 'import sys, yaml; [yaml.safe_load(open(p, encoding="utf-8")) for p in sys.argv[1:]]; print("YAML OK (" + str(len(sys.argv)-1) + " files)")' $$YAML_FILES; \
 	elif command -v ruby >/dev/null 2>&1; then \

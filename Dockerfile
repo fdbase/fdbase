@@ -22,11 +22,12 @@ FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS web-builder
 WORKDIR /app/web
 RUN corepack enable && corepack prepare pnpm@12.21.0 --activate
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml* ./
-RUN pnpm install --frozen-lockfile
+RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
+    pnpm install --frozen-lockfile
 COPY web/ ./
 RUN pnpm build
 
-# 2. Build static Go binaries: fdbased (slim + full variants), fdbase, fdbase-conformance
+# 2. Build static Go binaries: fdbased (slim + full variants), fdbase
 FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS go-builder
 ARG TARGETOS
 ARG TARGETARCH
@@ -37,9 +38,12 @@ WORKDIR /app
 COPY VERSION /app/VERSION
 COPY server/go.mod server/go.sum* /app/server/
 COPY server/pkg/extsdk/go.mod server/pkg/extsdk/go.sum* /app/server/pkg/extsdk/
-RUN cd /app/server && go mod download
+RUN --mount=type=cache,id=go-mod,target=/go/pkg/mod \
+    cd /app/server && go mod download
 COPY server/ /app/server/
-RUN set -eu; \
+RUN --mount=type=cache,id=go-mod,target=/go/pkg/mod \
+    --mount=type=cache,id=go-build,target=/root/.cache/go-build \
+    set -eu; \
     VER="${VERSION:-$(tr -d '[:space:]' < /app/VERSION)}"; \
     BUILD_TS="${BUILD_TIME:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"; \
     BASE_LDFLAGS="-s -w -X github.com/fdbase/fdbase/server/internal/config.Version=${VER} -X github.com/fdbase/fdbase/server/internal/config.Commit=${COMMIT} -X github.com/fdbase/fdbase/server/internal/config.BuildTime=${BUILD_TS}"; \
@@ -52,8 +56,7 @@ RUN set -eu; \
     CGO_ENABLED=0 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" go build -trimpath -buildvcs=false -ldflags="${SLIM_LDFLAGS}" -o /out/fdbased-slim ./cmd/fdbased; \
     CGO_ENABLED=0 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" go build -trimpath -buildvcs=false -ldflags="${FULL_LDFLAGS}" -o /out/fdbased-full ./cmd/fdbased; \
     CGO_ENABLED=0 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" go build -trimpath -buildvcs=false -ldflags="${BASE_LDFLAGS}" -o /out/fdbase ./cmd/fdbase; \
-    CGO_ENABLED=0 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" go build -trimpath -buildvcs=false -ldflags="${BASE_LDFLAGS}" -o /out/fdbase-conformance ./cmd/fdbase-conformance; \
-    chmod 0755 /out/fdbased-slim /out/fdbased-full /out/fdbase /out/fdbase-conformance
+    chmod 0755 /out/fdbased-slim /out/fdbased-full /out/fdbase
 
 # 3a. Lightweight runtime image (debian:bookworm-slim, no Node 22 / pi harness)
 FROM debian:bookworm-slim AS runtime-slim

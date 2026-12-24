@@ -132,7 +132,6 @@ L1_CRITICAL_PREFIXES = (
     "server/internal/storage/",
     "server/internal/arch_boundary_test.go",
     "server/internal/sql_ownership_lint_test.go",
-    "desktop/src/security.ts",
     "Dockerfile",
 )
 
