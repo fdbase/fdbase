@@ -51,9 +51,16 @@ func main() {
 		if sockPath == "" {
 			sockPath = filepath.Join(cfg.DataDir, "runtime", "supervisor", "agent-supervisor.sock")
 		}
+		var allowedPeerUID *int
+		if os.Geteuid() == config.DefaultAgentUID {
+			// Production Dual-UID topology: UID 10002 agent supervisor only accepts commands from UID 10001 fdbased.
+			controlPlaneUID := 10001
+			allowedPeerUID = &controlPlaneUID
+		}
 		srv, err := drivers.NewAgentSupervisorServer(drivers.AgentSupervisorConfig{
-			SocketPath:  sockPath,
-			ExpectedUID: cfg.AgentUID,
+			SocketPath:     sockPath,
+			ExpectedUID:    cfg.AgentUID,
+			AllowedPeerUID: allowedPeerUID,
 		})
 		if err != nil {
 			slog.Error("failed to start agent supervisor", "socket", sockPath, "error", err)

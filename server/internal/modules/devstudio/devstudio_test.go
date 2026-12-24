@@ -21,6 +21,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
 	"github.com/realchendahuang/fdbase/server/internal/platform/crypto"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
+	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
 
@@ -83,6 +84,7 @@ func openTestPG(t *testing.T) testPGFixture {
 		Vault:          vault,
 		EventBus:       bus,
 		AllowSelfDBERP: true,
+		MCPNetPolicy:   &netsec.Policy{AllowLoopback: true, DisableProxy: true},
 	})
 	if err != nil {
 		t.Fatalf("NewService failed: %v", err)

@@ -30,6 +30,10 @@ const (
 	maxSupervisorFrameBytes = 4 << 20 // 4 MiB
 )
 
+// ErrPeerUIDMismatch indicates a Unix domain socket client's kernel-verified UID
+// did not match the supervisor's allowed peer UID.
+var ErrPeerUIDMismatch = errors.New("runtime(supervisor): unauthorized peer uid")
+
 type supervisorSpawnResp struct {
 	PID   int    `json:"pid,omitempty"`
 	Error string `json:"error,omitempty"`
@@ -276,19 +280,22 @@ func (w *supervisorStdinWriter) Close() error {
 
 // AgentSupervisorConfig configures the UID 10002 AgentSupervisorServer UDS listener.
 type AgentSupervisorConfig struct {
-	SocketPath  string
-	SocketGID   int // Optional group ownership for 0660 UDS (e.g. fdbased GID 10001)
-	ExpectedUID int // When > 0, refuses to serve unless os.Geteuid() == ExpectedUID
+	SocketPath     string
+	SocketGID      int  // Optional group ownership for 0660 UDS (e.g. fdbased GID 10001)
+	ExpectedUID    int  // When > 0, refuses to serve unless os.Geteuid() == ExpectedUID
+	AllowedPeerUID *int // Kernel-verified peer UID allowed over UDS; defaults to os.Geteuid() when nil
 }
 
 // AgentSupervisorServer runs as unprivileged UID 10002 (cap_drop=ALL, no-new-privileges=true)
 // and spawns strictly env-whitelisted agent child processes on behalf of UID 10001 fdbased.
 type AgentSupervisorServer struct {
-	cfg      AgentSupervisorConfig
-	listener net.Listener
-	mu       sync.Mutex
-	closed   bool
-	wg       sync.WaitGroup
+	cfg            AgentSupervisorConfig
+	allowedPeerUID int
+	peerUIDFn      func(net.Conn) (int, error)
+	listener       net.Listener
+	mu             sync.Mutex
+	closed         bool
+	wg             sync.WaitGroup
 }
 
 // NewAgentSupervisorServer creates and binds the 0660 Unix Domain Socket listener.
@@ -319,9 +326,15 @@ func NewAgentSupervisorServer(cfg AgentSupervisorConfig) (*AgentSupervisorServer
 		_ = os.Chown(sockPath, -1, cfg.SocketGID)
 	}
 
+	allowedPeerUID := os.Geteuid()
+	if cfg.AllowedPeerUID != nil {
+		allowedPeerUID = *cfg.AllowedPeerUID
+	}
+
 	return &AgentSupervisorServer{
-		cfg:      cfg,
-		listener: ln,
+		cfg:            cfg,
+		allowedPeerUID: allowedPeerUID,
+		listener:       ln,
 	}, nil
 }
 
@@ -379,6 +392,22 @@ func (s *AgentSupervisorServer) handleConn(ctx context.Context, conn net.Conn) {
 	sendResp := func(resp supervisorSpawnResp) {
 		raw, _ := json.Marshal(resp)
 		_ = sendFrame(supervisorFrameSpawnResp, raw)
+	}
+
+	// Authenticate UDS peer UID via kernel credentials (SO_PEERCRED / LOCAL_PEERCRED)
+	// BEFORE reading any command bytes from the connection.
+	peerUIDLookup := getUnixPeerUID
+	if s.peerUIDFn != nil {
+		peerUIDLookup = s.peerUIDFn
+	}
+	peerUID, credErr := peerUIDLookup(conn)
+	if credErr != nil {
+		sendResp(supervisorSpawnResp{Error: fmt.Sprintf("%s: %v", ErrPeerUIDMismatch, credErr)})
+		return
+	}
+	if peerUID != s.allowedPeerUID {
+		sendResp(supervisorSpawnResp{Error: fmt.Sprintf("%s: peer uid %d != allowed uid %d", ErrPeerUIDMismatch, peerUID, s.allowedPeerUID)})
+		return
 	}
 
 	frameType, payload, err := readSupervisorFrame(conn)

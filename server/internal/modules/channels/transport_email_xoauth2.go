@@ -20,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
 )
 
 const (
@@ -119,6 +121,7 @@ type XOAUTH2TokenConfig struct {
 	StaticAccessToken string
 	Scopes            []string
 	HTTPClient        *http.Client
+	NetPolicy         *netsec.Policy
 	Now               func() time.Time
 }
 
@@ -127,6 +130,7 @@ type OAuth2TokenSource struct {
 	cfg        XOAUTH2TokenConfig
 	tokenURL   string
 	httpClient *http.Client
+	netPolicy  netsec.Policy
 	nowFn      func() time.Time
 
 	mu        sync.Mutex
@@ -156,9 +160,20 @@ func NewOAuth2TokenSource(cfg XOAUTH2TokenConfig) (*OAuth2TokenSource, error) {
 		return nil, fmt.Errorf("%w: requires (client_id + refresh_token) or static access_token", ErrXOAUTH2AuthFailed)
 	}
 
+	policy := netsec.Policy{DisableProxy: true}
+	if cfg.NetPolicy != nil {
+		policy = *cfg.NetPolicy
+		policy.DisableProxy = true
+	} else if cfg.HTTPClient != nil {
+		policy = netsec.Policy{AllowLoopback: true, AllowPrivateLAN: true, DisableProxy: true}
+	}
+	if _, err := policy.ValidateURL(tokenURL); err != nil {
+		return nil, fmt.Errorf("%w: unsafe token_url: %w", ErrXOAUTH2AuthFailed, err)
+	}
+
 	client := cfg.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
+		client = netsec.NewSafeHTTPClient(policy, 15*time.Second)
 	}
 	nowFn := cfg.Now
 	if nowFn == nil {
@@ -169,6 +184,7 @@ func NewOAuth2TokenSource(cfg XOAUTH2TokenConfig) (*OAuth2TokenSource, error) {
 		cfg:        cfg,
 		tokenURL:   tokenURL,
 		httpClient: client,
+		netPolicy:  policy,
 		nowFn:      nowFn,
 	}
 	if hasStatic && !hasRefresh {
@@ -205,6 +221,9 @@ func (s *OAuth2TokenSource) Token(ctx context.Context) (string, error) {
 		form.Set("scope", strings.Join(s.cfg.Scopes, " "))
 	}
 
+	if _, err := s.netPolicy.ValidateURL(s.tokenURL); err != nil {
+		return "", fmt.Errorf("%w: unsafe token_url: %w", ErrXOAUTH2AuthFailed, err)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return "", err

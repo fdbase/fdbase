@@ -32,6 +32,9 @@ const (
 	maxAgentPromptWaitTimeout      = 180 * time.Second
 )
 
+// ErrScopeForbidden indicates a workflow step attempted to access a resource outside its org or space scope.
+var ErrScopeForbidden = errors.New("workflows: cross-scope access forbidden")
+
 // Deps supplies kernel and optional module services to BuildHardenedExecutor.
 type Deps struct {
 	Approvals            *approvals.Service
@@ -100,7 +103,14 @@ func BuildHardenedExecutor(deps Deps) workflows.ActionExecutor {
 			}
 
 			tableID := strings.TrimSpace(cfg.TableID)
-			if tableID == "" && strings.TrimSpace(cfg.TableSlug) != "" {
+			var targetTable tables.Table
+			if tableID != "" {
+				tws, err := deps.Tables.GetTableWithSchema(tCtx, tableID)
+				if err != nil {
+					return nil, fmt.Errorf("workflows table_upsert: load table %q: %w", tableID, err)
+				}
+				targetTable = tws.Table
+			} else if strings.TrimSpace(cfg.TableSlug) != "" {
 				spaceRef := strings.TrimSpace(sc.SpaceID)
 				if spaceRef == "" {
 					spaceRef = strings.TrimSpace(sc.SpaceSlug)
@@ -110,9 +120,18 @@ func BuildHardenedExecutor(deps Deps) workflows.ActionExecutor {
 					return nil, fmt.Errorf("workflows table_upsert: resolve table %q: %w", cfg.TableSlug, err)
 				}
 				tableID = tws.Table.ID
+				targetTable = tws.Table
 			}
 			if tableID == "" {
 				return nil, fmt.Errorf("workflows table_upsert: table_id or table_slug is required")
+			}
+			expectedOrg := strings.TrimSpace(sc.OrgID)
+			if expectedOrg == "" || targetTable.OrgID != expectedOrg {
+				return nil, fmt.Errorf("workflows table_upsert: %w: table %q does not belong to workflow org", ErrScopeForbidden, tableID)
+			}
+			expectedSpace := strings.TrimSpace(sc.SpaceID)
+			if expectedSpace != "" && targetTable.SpaceID != expectedSpace {
+				return nil, fmt.Errorf("workflows table_upsert: %w: table %q does not belong to workflow space", ErrScopeForbidden, tableID)
 			}
 
 			actor := tables.Actor{
@@ -439,6 +458,23 @@ func BuildHardenedExecutor(deps Deps) workflows.ActionExecutor {
 					return nil, fmt.Errorf("workflows agent_prompt: create conversation: %w", err)
 				}
 				convID = conv.ID
+			} else {
+				conv, err := deps.Conversations.GetConversation(pCtx, convID)
+				if err != nil {
+					return nil, fmt.Errorf("workflows agent_prompt: load conversation %q: %w", convID, err)
+				}
+				expectedOrg := strings.TrimSpace(sc.OrgID)
+				if expectedOrg == "" || conv.OrgID != expectedOrg {
+					return nil, fmt.Errorf("workflows agent_prompt: %w: conversation %q does not belong to workflow org", ErrScopeForbidden, convID)
+				}
+				expectedSpace := strings.TrimSpace(sc.SpaceID)
+				convSpace := strings.TrimSpace(conv.SpaceID)
+				if expectedSpace != "" && convSpace != expectedSpace {
+					return nil, fmt.Errorf("workflows agent_prompt: %w: conversation %q does not belong to workflow space", ErrScopeForbidden, convID)
+				}
+				if expectedSpace == "" && convSpace != "" {
+					return nil, fmt.Errorf("workflows agent_prompt: %w: unscoped workflow cannot target space-scoped conversation %q", ErrScopeForbidden, convID)
+				}
 			}
 
 			runMode := strings.TrimSpace(cfg.Mode)

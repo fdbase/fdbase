@@ -1,18 +1,17 @@
 package meetingswire
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"strings"
 	"time"
 
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
+	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
 )
 
 // BuildAudioDeleter returns a meetings.AudioDeleter backed by kb.VFSService
@@ -124,44 +123,15 @@ func clipUTF8Runes(s string, maxRunes int) string {
 	return string(runes[:maxRunes]) + "\n...[truncated]"
 }
 
-// BuildLLMEnhancer builds a meetings.Enhancer backed by the organization's configured
-// Gateway LLM provider. Returns (nil, nil) on unconfigured/error so mod-meetings falls back cleanly.
-func BuildLLMEnhancer(gwStore *gateway.Store) meetings.Enhancer {
-	client := &http.Client{Timeout: 90 * time.Second}
+// BuildLLMEnhancer builds a meetings.Enhancer routed through the governed control-plane
+// gateway.Client so all outbound LLM calls enforce netsec SSRF guards, space local_only
+// policies, PII Guard, budgets, and llm_usage_logs metering (never decrypting raw API keys
+// or using naked HTTP clients). Returns (nil, nil) on unconfigured/transient upstream errors
+// so mod-meetings falls back cleanly to its deterministic baseline, while propagating hard
+// security/governance policy rejections.
+func BuildLLMEnhancer(gwClient *gateway.Client) meetings.Enhancer {
 	return meetings.EnhancerFunc(func(ctx context.Context, req meetings.EnhanceRequest) (*meetings.EnhanceOutput, error) {
-		if gwStore == nil || strings.TrimSpace(req.Meeting.OrgID) == "" {
-			return nil, nil
-		}
-		resolved, err := gwStore.ResolveModel(ctx, req.Meeting.OrgID, "default")
-		if err != nil || resolved == nil || resolved.Provider.BaseURL == "" {
-			providers, pErr := gwStore.ListProviders(ctx, req.Meeting.OrgID)
-			if pErr != nil {
-				return nil, nil
-			}
-			for _, p := range providers {
-				if !p.Enabled || p.Protocol != "openai" || strings.TrimSpace(p.BaseURL) == "" {
-					continue
-				}
-				sec, sErr := gwStore.GetProviderDecrypted(ctx, req.Meeting.OrgID, p.ID)
-				if sErr != nil {
-					continue
-				}
-				if sec.APIKey == "" && !p.IsLocal {
-					continue
-				}
-				model := "gpt-4o-mini"
-				if sm, ok := p.Capabilities["default_model"].(string); ok && strings.TrimSpace(sm) != "" {
-					model = strings.TrimSpace(sm)
-				}
-				resolved = &gateway.ResolvedModel{
-					UpstreamModel: model,
-					Provider:      sec.Provider,
-					APIKey:        sec.APIKey,
-				}
-				break
-			}
-		}
-		if resolved == nil || resolved.Provider.Protocol != "openai" || strings.TrimSpace(resolved.Provider.BaseURL) == "" {
+		if gwClient == nil || strings.TrimSpace(req.Meeting.OrgID) == "" {
 			return nil, nil
 		}
 
@@ -192,47 +162,35 @@ func BuildLLMEnhancer(gwStore *gateway.Store) meetings.Enhancer {
 			req.Meeting.Title, req.TemplateKey, tplPrompt, req.Meeting.UserNotesMD, attBuf.String(), transcript,
 		)
 
-		payload, _ := json.Marshal(map[string]any{
-			"model": resolved.UpstreamModel,
-			"messages": []map[string]string{
-				{"role": "system", "content": "You are an enterprise AI meeting analyst. Return strict JSON only."},
-				{"role": "user", "content": userPrompt},
+		callCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+		defer cancel()
+
+		temp := 0.2
+		chatResp, err := gwClient.ChatCompletion(callCtx, gateway.ChatRequest{
+			OrgID:      req.Meeting.OrgID,
+			SpaceID:    req.Meeting.SpaceID,
+			UserID:     req.Meeting.CreatedBy,
+			ModelAlias: "default",
+			Messages: []gateway.ChatMessage{
+				{Role: "system", Content: "You are an enterprise AI meeting analyst. Return strict JSON only."},
+				{Role: "user", Content: userPrompt},
 			},
-			"temperature":     0.2,
-			"response_format": map[string]string{"type": "json_object"},
+			Temperature: &temp,
+			JSONMode:    true,
+			Source:      "meetings_enhance",
 		})
-
-		endpoint := strings.TrimRight(resolved.Provider.BaseURL, "/") + "/chat/completions"
-		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 		if err != nil {
-			return nil, nil
-		}
-		httpReq.Header.Set("Content-Type", "application/json")
-		if resolved.APIKey != "" {
-			httpReq.Header.Set("Authorization", "Bearer "+resolved.APIKey)
-		}
-
-		resp, err := client.Do(httpReq)
-		if err != nil {
-			return nil, nil
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			if errors.Is(err, gateway.ErrLocalOnlyViolation) ||
+				errors.Is(err, gateway.ErrPIIBlocked) ||
+				errors.Is(err, gateway.ErrQuotaExceeded) ||
+				errors.Is(err, gateway.ErrSSRFBlocked) ||
+				errors.Is(err, netsec.ErrSSRFBlocked) {
+				return nil, err
+			}
 			return nil, nil
 		}
 
-		var chatResp struct {
-			Choices []struct {
-				Message struct {
-					Content string `json:"content"`
-				} `json:"message"`
-			} `json:"choices"`
-		}
-		if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&chatResp); err != nil || len(chatResp.Choices) == 0 {
-			return nil, nil
-		}
-
-		content := strings.TrimSpace(chatResp.Choices[0].Message.Content)
+		content := strings.TrimSpace(chatResp.Content)
 		content = strings.TrimPrefix(content, "```json")
 		content = strings.TrimPrefix(content, "```")
 		content = strings.TrimSuffix(content, "```")

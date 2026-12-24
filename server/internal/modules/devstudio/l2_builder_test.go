@@ -434,10 +434,36 @@ printf '/* esbuild-bundled-esm */\nexport const ok = true;\n' > "$OUT"
 	}
 }
 
+func TestL2SandboxCSPDirectives(t *testing.T) {
+	for _, want := range []string{
+		"connect-src 'none'",
+		"form-action 'none'",
+		"object-src 'none'",
+		"base-uri 'self'",
+		"frame-ancestors 'self'",
+		"sandbox allow-scripts allow-forms",
+	} {
+		if !strings.Contains(L2SandboxCSP, want) {
+			t.Errorf("L2SandboxCSP missing required directive %q: %q", want, L2SandboxCSP)
+		}
+	}
+	for _, forbidden := range []string{
+		"allow-same-origin",
+		"allow-top-navigation",
+	} {
+		if strings.Contains(L2SandboxCSP, forbidden) {
+			t.Errorf("L2SandboxCSP must never include %q: %q", forbidden, L2SandboxCSP)
+		}
+	}
+}
+
 func assertSandboxHeaders(t *testing.T, headers map[string]string, wantVersion string) {
 	t.Helper()
 	if headers["Content-Security-Policy"] != L2SandboxCSP {
 		t.Fatalf("unexpected CSP header:\n got: %q\nwant: %q", headers["Content-Security-Policy"], L2SandboxCSP)
+	}
+	if !strings.Contains(headers["Content-Security-Policy"], "form-action 'none'") {
+		t.Fatalf("CSP header must enforce form-action 'none', got %q", headers["Content-Security-Policy"])
 	}
 	if headers["X-Content-Type-Options"] != "nosniff" {
 		t.Fatalf("expected X-Content-Type-Options=nosniff, got %q", headers["X-Content-Type-Options"])

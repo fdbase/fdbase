@@ -70,6 +70,9 @@ func TestAppAssetTokenSignerAndHTMLInjection(t *testing.T) {
 	if !strings.Contains(devstudio.L2SandboxCSP, "connect-src 'none'") {
 		t.Fatalf("L2SandboxCSP must enforce connect-src 'none': %s", devstudio.L2SandboxCSP)
 	}
+	if !strings.Contains(devstudio.L2SandboxCSP, "form-action 'none'") {
+		t.Fatalf("L2SandboxCSP must enforce form-action 'none': %s", devstudio.L2SandboxCSP)
+	}
 	if !strings.Contains(devstudio.L2SandboxCSP, "sandbox allow-scripts allow-forms") {
 		t.Fatalf("L2SandboxCSP must enforce sandbox allow-scripts allow-forms: %s", devstudio.L2SandboxCSP)
 	}

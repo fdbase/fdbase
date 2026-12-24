@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
+	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
 	"github.com/realchendahuang/fdbase/server/internal/testkernel"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
@@ -477,7 +478,11 @@ func TestService_BuiltinsLifecycle_TestChannel_AndSendCardToChannel(t *testing.T
 		t.Fatalf("Migrate: %v", err)
 	}
 	store := NewStore(tk.Pool, tk.Vault)
-	svc := NewService(ServiceConfig{Store: store, EventBus: tk.EventBus})
+	svc := NewService(ServiceConfig{
+		Store:             store,
+		EventBus:          tk.EventBus,
+		OutboundNetPolicy: &netsec.Policy{AllowLoopback: true, DisableProxy: true},
+	})
 
 	if svc.Store() != store {
 		t.Fatalf("Store() mismatch")

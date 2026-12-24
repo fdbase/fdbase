@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import {
   IFRAME_RPC_CHANNEL,
   dispatchIframeRpcMessage,
+  dispatchIframeRpcPortMessage,
   isSafeFdbNavigateUri,
   validateIframeEntryUrl,
 } from "../shell/iframe-security.ts";
@@ -82,37 +83,53 @@ describe("Issue #36: 100% Go<->TS Protocol Parity (12 Slots, 14 Tone IR Blocks, 
 
   it("matches Go extsdk.ParseURI on every shared fdb:// URI vector and blocks traversal in navigate_uri RPC", () => {
     const iframeWindow = { postMessage() {} } as unknown as Window;
+    const mockPort = { postMessage() {} };
     for (const tc of vectors.fdb_uri_cases) {
       assert.equal(
         isSafeFdbNavigateUri(tc.uri),
         tc.valid,
         `isSafeFdbNavigateUri(${JSON.stringify(tc.uri)}) want ${tc.valid}`,
       );
-      const navigated: string[] = [];
+      const envelope = {
+        channel: IFRAME_RPC_CHANNEL,
+        version: 1,
+        id: "parity-1",
+        method: "navigate_uri",
+        params: { uri: tc.uri },
+      };
+
+      // 1. Bound MessageChannel port transport (opaque sandboxed iframes)
+      const portNavigated: string[] = [];
+      const portRes = dispatchIframeRpcPortMessage(envelope, mockPort, {
+        onNavigateUri: (u) => portNavigated.push(u),
+      });
+      assert.equal(
+        portRes.accepted,
+        tc.valid,
+        `navigate_uri port RPC for ${JSON.stringify(tc.uri)} accepted=${portRes.accepted}, want ${tc.valid}`,
+      );
+      assert.equal(portNavigated.length, tc.valid ? 1 : 0);
+
+      // 2. Origin-pinned HTTPS window transport (explicit allowlisted HTTPS origins)
+      const winNavigated: string[] = [];
       const rpcRes = dispatchIframeRpcMessage(
         {
-          origin: "null",
+          origin: "https://app.fdbase.example",
           source: iframeWindow,
-          data: {
-            channel: IFRAME_RPC_CHANNEL,
-            version: 1,
-            id: "parity-1",
-            method: "navigate_uri",
-            params: { uri: tc.uri },
-          },
+          data: envelope,
         },
         {
           iframeWindow,
           expectedOrigin: "https://app.fdbase.example",
-          onNavigateUri: (u) => navigated.push(u),
+          onNavigateUri: (u) => winNavigated.push(u),
         },
       );
       assert.equal(
         rpcRes.accepted,
         tc.valid,
-        `navigate_uri RPC for ${JSON.stringify(tc.uri)} accepted=${rpcRes.accepted}, want ${tc.valid}`,
+        `navigate_uri window RPC for ${JSON.stringify(tc.uri)} accepted=${rpcRes.accepted}, want ${tc.valid}`,
       );
-      assert.equal(navigated.length, tc.valid ? 1 : 0);
+      assert.equal(winNavigated.length, tc.valid ? 1 : 0);
     }
   });
 

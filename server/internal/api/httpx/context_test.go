@@ -715,8 +715,11 @@ func TestErrorMappersAndWritersEdgeCases(t *testing.T) {
 	}
 	var payload map[string]string
 	_ = json.Unmarshal(rec.Body.Bytes(), &payload)
-	if payload["code"] != "INTERNAL_ERROR" || payload["error"] != "raw boom" {
+	if payload["code"] != "INTERNAL_ERROR" || payload["error"] != "internal server error" {
 		t.Fatalf("unexpected WriteRawErr payload: %+v", payload)
+	}
+	if strings.Contains(rec.Body.String(), "raw boom") {
+		t.Fatalf("WriteRawErr leaked internal error detail in body: %s", rec.Body.String())
 	}
 
 	rec = httptest.NewRecorder()

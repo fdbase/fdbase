@@ -54,7 +54,8 @@ import { toneCn } from "@/lib/tone-cn";
 import { useModalStack, useToneBasePortal } from "@/lib/tone-portal";
 import { ToneGlassSurfaceProvider, isImeComposing } from "@/lib/tone-runtime";
 import { useToneVisualViewport } from "@/lib/tone-visual-viewport";
-import { useShellCapabilities } from "@/shell/plugin-registry";
+import { useShellCapabilities, useVisibleShellSlots } from "@/shell/plugin-registry";
+import { resolveCommandProviderEntries } from "@/shell/slot-helpers";
 import type { ResolvedResource, SpaceSummary } from "@/types";
 
 export interface CommandPaletteProps {
@@ -239,6 +240,7 @@ export function CommandPalette({
   const { locale, toneLocale, t } = useI18n();
   const isZh = locale === "zh-CN";
   const shellCaps = useShellCapabilities();
+  const commandProviderSlots = useVisibleShellSlots("command.provider");
   const portal = useToneBasePortal();
   const { isTop, zIndex } = useModalStack(open, onClose, "modal");
   useToneVisualViewport({ enabled: open });
@@ -598,6 +600,31 @@ export function CommandPalette({
           });
         }
       }
+
+      const pluginCommands = resolveCommandProviderEntries(
+        commandProviderSlots,
+        {
+          query: trimmedQuery,
+          selectedSpaceSlug,
+          navigateNav: onNavigateNav,
+          navigateUri: onNavigateUri,
+        },
+        isZh,
+        { hasBuiltinNewChat: Boolean(onNewChat) },
+      );
+      for (const cmd of pluginCommands) {
+        out.push({
+          id: cmd.id,
+          group: cmd.group,
+          label: cmd.label,
+          subtitle: cmd.subtitle,
+          badge: cmd.badge,
+          shortcut: cmd.shortcut,
+          uri: cmd.uri,
+          icon: Blocks,
+          onSelect: () => runAndClose(cmd.run),
+        });
+      }
     }
 
     // 5. Primary Navigation
@@ -725,6 +752,7 @@ export function CommandPalette({
     return out;
   }, [
     bucket,
+    commandProviderSlots,
     isFdbUriQuery,
     isZh,
     onCreateSpace,
@@ -741,6 +769,7 @@ export function CommandPalette({
     runAndClose,
     searchState.hits,
     searchState.query,
+    selectedSpaceSlug,
     shellCaps,
     shouldRemoteSearch,
     spaces,
