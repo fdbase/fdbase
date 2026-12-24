@@ -24,3 +24,11 @@ docker compose up -d --build --scale runner=6 --scale reviewer=4
 Dual-pool isolation on a 24h Mac mini (Apple M4 / 16 GiB RAM, 12 GiB OrbStack VM):
 - **Build pool (`runner`, labels `self-hosted,linux,fdbase-ci`)**: `--scale runner=6` (handles Go/Web/Desktop/Rust/Merge Queue with isolated `docker:27-dind-rootless` PG17).
 - **AI review pool (`reviewer`, labels `self-hosted,linux,fdbase-review`)**: `--scale reviewer=4` (`512m` cap each, zero Docker access, pre-installed `pi` CLI running strict `--tools read,grep,find,ls` cross-file blind audit so heavy builds never block PR reviews).
+
+## Autonomous Merge Queue Loop
+
+Once `SELF_HOSTED_RUNNER_ENABLED=true` and `SELF_HOSTED_MERGE_GROUP_ENABLED=true` are enabled on `fdbase/fdbase`:
+1. Open an Issue and push a PR referencing `Closes #<N>`.
+2. `ci.yml` runs path-filtered fast gates on the self-hosted runner fleet (`CI Gate`).
+3. `ai-audit.yml` runs a read-only blind audit (`deepseek-v4.1-flash`); on `PASS` (0 Blockers), it automatically enables Auto-Merge (`--auto --squash`).
+4. GitHub Merge Queue batches passing PRs, deterministically verifies prior audits (`--verify-merge-group`), runs the full regression suite, and atomically merges into `main` without manual clicks.
