@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
-  contents: read
+  contents: write
   checks: read
   pull-requests: write
   issues: write
@@ -88,3 +88,12 @@ jobs:
             --pr-title "${PR_TITLE}" \
             --pr-body "${PR_BODY}" \
             --github-repo "${{ github.repository }}"
+
+      - name: Auto-enqueue passed PR into GitHub Merge Queue
+        if: success() && github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh pr merge "${{ github.event.pull_request.number }}" -R "${{ github.repository }}" --auto --squash || \
+            echo "INFO: auto-merge already enabled or not applicable for PR #${{ github.event.pull_request.number }}"

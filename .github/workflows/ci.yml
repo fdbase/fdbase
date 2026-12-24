@@ -21,6 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       runner_label: ${{ steps.plan.outputs.runner_label }}
+      use_self_hosted: ${{ steps.plan.outputs.use_self_hosted }}
       mode: ${{ steps.plan.outputs.mode }}
       server: ${{ steps.plan.outputs.server }}
       web: ${{ steps.plan.outputs.web }}
@@ -93,6 +94,7 @@ jobs:
             fi
           fi
 
+          echo "use_self_hosted=${use_self_hosted}" >> "${GITHUB_OUTPUT}"
           if [[ "${use_self_hosted}" == "true" ]]; then
             echo 'runner_label=["self-hosted","linux","fdbase-ci"]' >> "${GITHUB_OUTPUT}"
           else
@@ -146,24 +148,40 @@ jobs:
           POSTGRES_PASSWORD: fdbase_ci_password
           POSTGRES_DB: fdbase
         ports:
-          - 5432:5432
+          - 5432
         options: >-
           --health-cmd "pg_isready -U fdbase -d fdbase"
           --health-interval 3s
           --health-timeout 3s
           --health-retries 15
-    env:
-      FDBASE_DATABASE_URL: postgres://fdbase:fdbase_ci_password@127.0.0.1:5432/fdbase?sslmode=disable
-      FDBASE_DATABASE_DIRECT_URL: postgres://fdbase:fdbase_ci_password@127.0.0.1:5432/fdbase?sslmode=disable
     steps:
+      - name: Resolve CI PostgreSQL endpoint (zero port collision across concurrent runners)
+        env:
+          DYNAMIC_PG_PORT: ${{ job.services.postgres.ports[5432] }}
+        run: |
+          set -euo pipefail
+          PG_HOST="${FDBASE_CI_PG_HOST:-127.0.0.1}"
+          PG_PORT="${DYNAMIC_PG_PORT:-}"
+          if [[ -z "${PG_PORT}" ]]; then
+            echo "ERROR: dynamic PostgreSQL service port (job.services.postgres.ports[5432]) is empty" >&2
+            exit 1
+          fi
+          echo "PG_HOST=${PG_HOST}" >> "${GITHUB_ENV}"
+          echo "PG_PORT=${PG_PORT}" >> "${GITHUB_ENV}"
+          echo "FDBASE_DATABASE_URL=postgres://fdbase:fdbase_ci_password@${PG_HOST}:${PG_PORT}/fdbase?sslmode=disable" >> "${GITHUB_ENV}"
+          echo "FDBASE_DATABASE_DIRECT_URL=postgres://fdbase:fdbase_ci_password@${PG_HOST}:${PG_PORT}/fdbase?sslmode=disable" >> "${GITHUB_ENV}"
+          echo "Using CI PostgreSQL at ${PG_HOST}:${PG_PORT}"
+
       - uses: actions/checkout@v4
 
       - uses: actions/setup-go@v5
+        if: needs.plan.outputs.use_self_hosted != 'true'
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
 
       - name: Restore Go build cache
+        if: needs.plan.outputs.use_self_hosted != 'true'
         uses: actions/cache@v4
         with:
           path: ~/.cache/go-build
@@ -177,7 +195,7 @@ jobs:
             sudo apt-get update -qq
             sudo apt-get install -y -qq postgresql-client
           fi
-          PGPASSWORD=fdbase_ci_password psql -h 127.0.0.1 -U fdbase -d fdbase -c "CREATE EXTENSION IF NOT EXISTS vector;"
+          PGPASSWORD=fdbase_ci_password psql -h "${PG_HOST}" -p "${PG_PORT}" -U fdbase -d fdbase -c "CREATE EXTENSION IF NOT EXISTS vector;"
 
       - name: Go vet (control plane)
         working-directory: server
@@ -218,9 +236,9 @@ jobs:
       - name: Boot real fdbased and run fdbase-conformance host gate
         run: |
           set -euo pipefail
-          PGPASSWORD=fdbase_ci_password psql -h 127.0.0.1 -U fdbase -d postgres -c "DROP DATABASE IF EXISTS fdbase_conf;"
-          PGPASSWORD=fdbase_ci_password psql -h 127.0.0.1 -U fdbase -d postgres -c "CREATE DATABASE fdbase_conf OWNER fdbase;"
-          PGPASSWORD=fdbase_ci_password psql -h 127.0.0.1 -U fdbase -d fdbase_conf -c "CREATE EXTENSION IF NOT EXISTS vector;"
+          PGPASSWORD=fdbase_ci_password psql -h "${PG_HOST}" -p "${PG_PORT}" -U fdbase -d postgres -c "DROP DATABASE IF EXISTS fdbase_conf;"
+          PGPASSWORD=fdbase_ci_password psql -h "${PG_HOST}" -p "${PG_PORT}" -U fdbase -d postgres -c "CREATE DATABASE fdbase_conf OWNER fdbase;"
+          PGPASSWORD=fdbase_ci_password psql -h "${PG_HOST}" -p "${PG_PORT}" -U fdbase -d fdbase_conf -c "CREATE EXTENSION IF NOT EXISTS vector;"
 
           CONF_DATA_DIR="$(mktemp -d)"
           CONF_WEB_DIR="$(mktemp -d)"
@@ -239,8 +257,8 @@ jobs:
           FDBASE_DATA_DIR="${CONF_DATA_DIR}" \
           FDBASE_WEB_DIST_DIR="${CONF_WEB_DIR}" \
           FDBASE_PUBLIC_URL="http://127.0.0.1:18080" \
-          FDBASE_DATABASE_URL="postgres://fdbase:fdbase_ci_password@127.0.0.1:5432/fdbase_conf?sslmode=disable" \
-          FDBASE_DATABASE_DIRECT_URL="postgres://fdbase:fdbase_ci_password@127.0.0.1:5432/fdbase_conf?sslmode=disable" \
+          FDBASE_DATABASE_URL="postgres://fdbase:fdbase_ci_password@${PG_HOST}:${PG_PORT}/fdbase_conf?sslmode=disable" \
+          FDBASE_DATABASE_DIRECT_URL="postgres://fdbase:fdbase_ci_password@${PG_HOST}:${PG_PORT}/fdbase_conf?sslmode=disable" \
           ./server/bin/fdbased > "${CONF_DATA_DIR}/fdbased.log" 2>&1 &
           FDBASE_PID=$!
           trap 'kill "${FDBASE_PID}" 2>/dev/null || true; wait "${FDBASE_PID}" 2>/dev/null || true' EXIT
@@ -299,10 +317,12 @@ jobs:
       - uses: actions/checkout@v4
 
       - uses: pnpm/action-setup@v4
+        if: needs.plan.outputs.use_self_hosted != 'true'
         with:
           version: 12
 
       - uses: actions/setup-node@v4
+        if: needs.plan.outputs.use_self_hosted != 'true'
         with:
           node-version: 22
           cache: pnpm
@@ -370,10 +390,12 @@ jobs:
         run: chmod +x edge/target/release/fdbase-edge
 
       - uses: pnpm/action-setup@v4
+        if: needs.plan.outputs.use_self_hosted != 'true'
         with:
           version: 12
 
       - uses: actions/setup-node@v4
+        if: needs.plan.outputs.use_self_hosted != 'true'
         with:
           node-version: 22
 
@@ -408,6 +430,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Restore Cargo cache
+        if: needs.plan.outputs.use_self_hosted != 'true'
         uses: actions/cache@v4
         with:
           path: |
@@ -454,6 +477,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - uses: azure/setup-helm@v4
+        if: needs.plan.outputs.use_self_hosted != 'true'
         with:
           version: v3.16.4
 
