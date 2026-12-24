@@ -21,6 +21,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
+
 	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
@@ -98,11 +100,11 @@ type PromoteResult struct {
 	SourceURI      string `json:"source_uri"`
 }
 
-// PGKBIndexer adapts db.ChunkIndexStore (resolved from the optional ext-rag-pgvector plugin)
+// PGKBIndexer adapts contracts.ChunkIndexStore (resolved from the optional ext-rag-pgvector plugin)
 // to KBChunkIndexer without embedding any direct chunk-table SQL in mod-agent-rooms.
 type PGKBIndexer struct {
 	pool  *pgxpool.Pool
-	store db.ChunkIndexStore
+	store contracts.ChunkIndexStore
 }
 
 // NewPGKBIndexer constructs a PGKBIndexer backed by the optional ChunkIndexStore driver for pool.
@@ -110,8 +112,8 @@ func NewPGKBIndexer(pool *pgxpool.Pool) *PGKBIndexer {
 	return &PGKBIndexer{pool: pool}
 }
 
-// NewChunkStoreIndexer wraps an explicitly injected db.ChunkIndexStore as a KBChunkIndexer.
-func NewChunkStoreIndexer(store db.ChunkIndexStore) *PGKBIndexer {
+// NewChunkStoreIndexer wraps an explicitly injected contracts.ChunkIndexStore as a KBChunkIndexer.
+func NewChunkStoreIndexer(store contracts.ChunkIndexStore) *PGKBIndexer {
 	return &PGKBIndexer{store: store}
 }
 
@@ -130,7 +132,7 @@ func (idx *PGKBIndexer) UpsertChunk(ctx context.Context, in KBChunkInput) (strin
 	}
 	ftsSource := strings.TrimSpace(strings.Join([]string{in.HeadingPath, in.Content}, " "))
 	parts := db.SplitSearchQuery(ftsSource)
-	chunkID, err := store.UpsertChunk(ctx, db.ChunkRecord{
+	chunkID, err := store.UpsertChunk(ctx, contracts.ChunkRecord{
 		SpaceID:        in.SpaceID,
 		SourceProvider: in.SourceProvider,
 		SourceKind:     in.SourceKind,
@@ -321,7 +323,7 @@ func (s *Service) ImportHistory(ctx context.Context, in ImportInput) (ImportResu
 		"source_prefix": archive.SourcePrefix,
 	})
 
-	records := make([]db.ImportRoomMessageRecord, 0, len(archive.Messages))
+	records := make([]contracts.ImportRoomMessageRecord, 0, len(archive.Messages))
 	for _, msg := range archive.Messages {
 		senderType := msg.SenderType
 		if senderType == "" {
@@ -344,7 +346,7 @@ func (s *Service) ImportHistory(ctx context.Context, in ImportInput) (ImportResu
 				displayName = ck
 			}
 		}
-		records = append(records, db.ImportRoomMessageRecord{
+		records = append(records, contracts.ImportRoomMessageRecord{
 			ExternalID:  msg.ExternalID,
 			ContactKey:  ck,
 			SubjectID:   subjectID,
@@ -356,7 +358,7 @@ func (s *Service) ImportHistory(ctx context.Context, in ImportInput) (ImportResu
 		})
 	}
 
-	merged, err := roomSPI.ImportRoomArchive(ctx, db.ImportRoomArchiveInput{
+	merged, err := roomSPI.ImportRoomArchive(ctx, contracts.ImportRoomArchiveInput{
 		OrgID:             orgID,
 		SpaceID:           spaceID,
 		OwnerID:           ownerID,
@@ -1045,7 +1047,7 @@ func resolveThreadKey(format, explicit, rawID, title string) string {
 	if base == "" {
 		base = "default"
 	}
-	return format + ":" + base + ":" + shortSHA256(format+"|"+strings.TrimSpace(title))[:8]
+	return format + ":" + base + ":" + shortSHA256(format + "|" + strings.TrimSpace(title))[:8]
 }
 
 func deterministicMessageID(prefix, threadKey string, sentAt time.Time, sender, content string, index int) string {

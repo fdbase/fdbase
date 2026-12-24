@@ -1,4 +1,4 @@
-package bridge
+package imcard
 
 import (
 	"crypto/hmac"
@@ -45,8 +45,8 @@ const (
 )
 
 var (
-	ErrNilCard             = errors.New("bridge: abstract card IR is nil")
-	ErrCallbackTokenLength = errors.New("bridge: callback_token exceeds 32-byte protocol limit")
+	ErrNilCard             = errors.New("imcard: abstract card IR is nil")
+	ErrCallbackTokenLength = errors.New("imcard: callback_token exceeds 32-byte protocol limit")
 )
 
 // CardCapability declares the rendering capabilities of a channel driver or external plugin.
@@ -448,7 +448,7 @@ func renderGenericNativeCard(card *extsdk.AbstractCardIR, pwaURL string) (json.R
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
-		return nil, fmt.Errorf("bridge: marshal generic native card: %w", err)
+		return nil, fmt.Errorf("imcard: marshal generic native card: %w", err)
 	}
 	return raw, nil
 }

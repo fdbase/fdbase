@@ -1,4 +1,4 @@
-package bridge
+package imcard
 
 import (
 	"errors"
@@ -31,13 +31,13 @@ const (
 )
 
 var (
-	ErrEmptySecret          = errors.New("bridge: webhook secret must not be empty")
-	ErrMissingTimestamp     = errors.New("bridge: missing X-FDBase-Timestamp header")
-	ErrInvalidTimestamp     = errors.New("bridge: invalid X-FDBase-Timestamp header")
-	ErrTimestampOutOfWindow = errors.New("bridge: webhook timestamp outside allowed ±300s replay window")
-	ErrMissingSignature     = errors.New("bridge: missing X-FDBase-Signature header")
-	ErrInvalidSignature     = errors.New("bridge: invalid webhook HMAC-SHA256 signature")
-	ErrDuplicateDelivery    = errors.New("bridge: duplicate webhook delivery_id")
+	ErrEmptySecret          = errors.New("imcard: webhook secret must not be empty")
+	ErrMissingTimestamp     = errors.New("imcard: missing X-FDBase-Timestamp header")
+	ErrInvalidTimestamp     = errors.New("imcard: invalid X-FDBase-Timestamp header")
+	ErrTimestampOutOfWindow = errors.New("imcard: webhook timestamp outside allowed ±300s replay window")
+	ErrMissingSignature     = errors.New("imcard: missing X-FDBase-Signature header")
+	ErrInvalidSignature     = errors.New("imcard: invalid webhook HMAC-SHA256 signature")
+	ErrDuplicateDelivery    = errors.New("imcard: duplicate webhook delivery_id")
 )
 
 // SignWebhook computes the canonical FDBase Channel Protocol v1.0 HMAC-SHA256 signature

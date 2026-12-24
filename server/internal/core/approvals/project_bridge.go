@@ -7,29 +7,29 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/db"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 )
 
-var _ db.ProjectApprovalBridge = (*Service)(nil)
+var _ contracts.ProjectApprovalBridge = (*Service)(nil)
 
-// ListPendingProjectApprovals implements db.ProjectApprovalBridge using ONLY the Layer 1
+// ListPendingProjectApprovals implements contracts.ProjectApprovalBridge using ONLY the Layer 1
 // `approval_requests` table owned by `internal/core/approvals` (zero cross-layer SQL on `conversations`).
 func (s *Service) ListPendingProjectApprovals(
 	ctx context.Context,
 	spaceID, projectID string,
 	conversationIDs []string,
 	limit int,
-) ([]db.ProjectPendingApproval, error) {
+) ([]contracts.ProjectPendingApproval, error) {
 	if s == nil || s.pool == nil {
-		return []db.ProjectPendingApproval{}, nil
+		return []contracts.ProjectPendingApproval{}, nil
 	}
 	spaceID = strings.TrimSpace(spaceID)
 	projectID = strings.TrimSpace(projectID)
 	if _, err := uuid.Parse(spaceID); err != nil {
-		return []db.ProjectPendingApproval{}, nil
+		return []contracts.ProjectPendingApproval{}, nil
 	}
 	if _, err := uuid.Parse(projectID); err != nil {
-		return []db.ProjectPendingApproval{}, nil
+		return []contracts.ProjectPendingApproval{}, nil
 	}
 	if limit <= 0 {
 		limit = 10
@@ -66,9 +66,9 @@ func (s *Service) ListPendingProjectApprovals(
 	}
 	defer rows.Close()
 
-	out := make([]db.ProjectPendingApproval, 0)
+	out := make([]contracts.ProjectPendingApproval, 0)
 	for rows.Next() {
-		var item db.ProjectPendingApproval
+		var item contracts.ProjectPendingApproval
 		var summaryRaw []byte
 		if err := rows.Scan(&item.ID, &item.Kind, &item.Status, &summaryRaw); err != nil {
 			continue

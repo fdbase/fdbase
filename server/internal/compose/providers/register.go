@@ -5,6 +5,7 @@ import (
 
 	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
 	"github.com/realchendahuang/fdbase/server/internal/modules/collab"
 	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
@@ -14,7 +15,6 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/projects"
 	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
 	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
-	platformdb "github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 )
 
@@ -24,8 +24,8 @@ type CoreDeps struct {
 	Store         storage.Store
 	KBVFS         *kb.VFSService
 	KBSearch      *kb.SearchService
-	KBEmbedder    platformdb.QueryEmbedder
-	ChunkIndex    platformdb.ChunkIndexStore
+	KBEmbedder    contracts.QueryEmbedder
+	ChunkIndex    contracts.ChunkIndexStore
 	Tables        *tables.Store
 	Approvals     *approvals.Service
 	Conversations *conversations.Service

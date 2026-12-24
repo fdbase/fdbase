@@ -5,21 +5,21 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/db"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 )
 
 // MetricScope scopes a DashboardMetricCollector query to an org, optional space, and time window.
-type MetricScope = db.MetricScope
+type MetricScope = contracts.MetricScope
 
 // ModuleMetricSnapshot carries module-owned business impact & health counters.
-type ModuleMetricSnapshot = db.ModuleMetricSnapshot
+type ModuleMetricSnapshot = contracts.ModuleMetricSnapshot
 
 // DashboardMetricCollector lets business modules and core capabilities register their own
 // summary counters on DualLedgerService via Cordis/DI without core/ops querying foreign tables.
-type DashboardMetricCollector = db.DashboardMetricCollector
+type DashboardMetricCollector = contracts.DashboardMetricCollector
 
 // DashboardMetricCollectorFunc adapts a function into a DashboardMetricCollector.
-type DashboardMetricCollectorFunc = db.DashboardMetricCollectorFunc
+type DashboardMetricCollectorFunc = contracts.DashboardMetricCollectorFunc
 
 // RegisterMetricCollector attaches a DashboardMetricCollector to DualLedgerService and returns
 // an idempotent unregister callback suitable for Cordis Scope.Dispose().

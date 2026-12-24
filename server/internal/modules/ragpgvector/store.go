@@ -17,6 +17,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
+
 	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/memory"
 )
@@ -45,8 +47,8 @@ var (
 	hnswDDLSem = make(chan struct{}, 1)
 )
 
-// Compile-time assertion that Store implements the db.ChunkIndexStore SPI.
-var _ db.ChunkIndexStore = (*Store)(nil)
+// Compile-time assertion that Store implements the contracts.ChunkIndexStore SPI.
+var _ contracts.ChunkIndexStore = (*Store)(nil)
 
 // Store is the sole owner of all PostgreSQL `document_chunks` read/write/index/HNSW SQL.
 // When pgvector is absent on a standard PG17 host, vector/HNSW paths automatically degrade
@@ -104,7 +106,7 @@ func (s *Store) HasPGVector(ctx context.Context) bool {
 // ReplaceSourceChunks atomically replaces all chunks for (space_id, source_provider, source_uri)
 // using a single batched UNNEST upsert transaction. Pure FTS writes omit the ::vector cast so
 // standard PG17 without pgvector works cleanly.
-func (s *Store) ReplaceSourceChunks(ctx context.Context, spaceID, provider, sourceURI string, chunks []db.ChunkRecord) (int, error) {
+func (s *Store) ReplaceSourceChunks(ctx context.Context, spaceID, provider, sourceURI string, chunks []contracts.ChunkRecord) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -372,7 +374,7 @@ func (s *Store) ReplaceSourceChunks(ctx context.Context, spaceID, provider, sour
 }
 
 // UpsertChunk atomically upserts a single polymorphic chunk and returns its UUID.
-func (s *Store) UpsertChunk(ctx context.Context, chunk db.ChunkRecord) (string, error) {
+func (s *Store) UpsertChunk(ctx context.Context, chunk contracts.ChunkRecord) (string, error) {
 	if s == nil || s.pool == nil {
 		return "", nil
 	}
@@ -440,7 +442,7 @@ var bulkStageColumns = []string{
 
 // BulkReplaceChunks atomically deletes deleteURIs (if any) and COPY-loads chunks via a
 // transaction-scoped staging table with dual-track FTS (`simple` || `english`).
-func (s *Store) BulkReplaceChunks(ctx context.Context, spaceID, provider string, deleteURIs []string, chunks []db.ChunkRecord) (int, error) {
+func (s *Store) BulkReplaceChunks(ctx context.Context, spaceID, provider string, deleteURIs []string, chunks []contracts.ChunkRecord) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -710,9 +712,9 @@ func (s *Store) RewriteRelPathSubtree(ctx context.Context, spaceID, provider, ol
 }
 
 // ListSourceChunks returns ordered chunks for a single (space_id, provider, source_uri).
-func (s *Store) ListSourceChunks(ctx context.Context, spaceID, provider, sourceURI string) ([]db.ChunkRecord, error) {
+func (s *Store) ListSourceChunks(ctx context.Context, spaceID, provider, sourceURI string) ([]contracts.ChunkRecord, error) {
 	if s == nil || s.pool == nil {
-		return []db.ChunkRecord{}, nil
+		return []contracts.ChunkRecord{}, nil
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT chunk_index, parent_chunk_index, block_type, heading_path, content, anchor_meta
@@ -725,9 +727,9 @@ func (s *Store) ListSourceChunks(ctx context.Context, spaceID, provider, sourceU
 	}
 	defer rows.Close()
 
-	out := make([]db.ChunkRecord, 0)
+	out := make([]contracts.ChunkRecord, 0)
 	for rows.Next() {
-		var rec db.ChunkRecord
+		var rec contracts.ChunkRecord
 		var anchorRaw []byte
 		if err := rows.Scan(&rec.ChunkIndex, &rec.ParentChunkIndex, &rec.BlockType, &rec.HeadingPath, &rec.Content, &anchorRaw); err != nil {
 			continue
@@ -742,11 +744,11 @@ func (s *Store) ListSourceChunks(ctx context.Context, spaceID, provider, sourceU
 }
 
 // LookupFirstByURIs returns the first indexed chunk matching any URI in uris within spaceID.
-func (s *Store) LookupFirstByURIs(ctx context.Context, spaceID string, uris []string) (db.ChunkRecord, bool) {
+func (s *Store) LookupFirstByURIs(ctx context.Context, spaceID string, uris []string) (contracts.ChunkRecord, bool) {
 	if s == nil || s.pool == nil || len(uris) == 0 {
-		return db.ChunkRecord{}, false
+		return contracts.ChunkRecord{}, false
 	}
-	var rec db.ChunkRecord
+	var rec contracts.ChunkRecord
 	var anchorRaw []byte
 	err := s.pool.QueryRow(ctx, `
 		SELECT source_uri, source_rev, heading_path, content, COALESCE(anchor_meta, '{}'::jsonb)
@@ -756,7 +758,7 @@ func (s *Store) LookupFirstByURIs(ctx context.Context, spaceID string, uris []st
 		LIMIT 1
 	`, spaceID, uris).Scan(&rec.SourceURI, &rec.SourceRev, &rec.HeadingPath, &rec.Content, &anchorRaw)
 	if err != nil {
-		return db.ChunkRecord{}, false
+		return contracts.ChunkRecord{}, false
 	}
 	rec.SpaceID = spaceID
 	rec.AnchorMeta = decodeAnchorMap(anchorRaw)
@@ -764,9 +766,9 @@ func (s *Store) LookupFirstByURIs(ctx context.Context, spaceID string, uris []st
 }
 
 // ListByURIs returns up to limit chunks matching any URI in uris within spaceID.
-func (s *Store) ListByURIs(ctx context.Context, spaceID string, uris []string, limit int) ([]db.ChunkRecord, error) {
+func (s *Store) ListByURIs(ctx context.Context, spaceID string, uris []string, limit int) ([]contracts.ChunkRecord, error) {
 	if s == nil || s.pool == nil || len(uris) == 0 {
-		return []db.ChunkRecord{}, nil
+		return []contracts.ChunkRecord{}, nil
 	}
 	if limit <= 0 {
 		limit = 48
@@ -784,9 +786,9 @@ func (s *Store) ListByURIs(ctx context.Context, spaceID string, uris []string, l
 	}
 	defer rows.Close()
 
-	out := make([]db.ChunkRecord, 0)
+	out := make([]contracts.ChunkRecord, 0)
 	for rows.Next() {
-		var rec db.ChunkRecord
+		var rec contracts.ChunkRecord
 		var anchorRaw []byte
 		if err := rows.Scan(&rec.SourceURI, &rec.SourceRev, &rec.HeadingPath, &rec.Content, &anchorRaw); err != nil {
 			continue
@@ -799,12 +801,12 @@ func (s *Store) ListByURIs(ctx context.Context, spaceID string, uris []string, l
 }
 
 // ListVFSFileChunks returns up to limit refined VFS chunks matching fileID or relPath in spaceID.
-func (s *Store) ListVFSFileChunks(ctx context.Context, spaceID, fileID, relPath string, limit int) ([]db.ChunkRecord, error) {
+func (s *Store) ListVFSFileChunks(ctx context.Context, spaceID, fileID, relPath string, limit int) ([]contracts.ChunkRecord, error) {
 	if s == nil || s.pool == nil {
-		return []db.ChunkRecord{}, nil
+		return []contracts.ChunkRecord{}, nil
 	}
 	if strings.TrimSpace(fileID) == "" && strings.TrimSpace(relPath) == "" {
-		return []db.ChunkRecord{}, nil
+		return []contracts.ChunkRecord{}, nil
 	}
 	if limit <= 0 {
 		limit = 12
@@ -826,9 +828,9 @@ func (s *Store) ListVFSFileChunks(ctx context.Context, spaceID, fileID, relPath 
 	}
 	defer rows.Close()
 
-	out := make([]db.ChunkRecord, 0)
+	out := make([]contracts.ChunkRecord, 0)
 	for rows.Next() {
-		var rec db.ChunkRecord
+		var rec contracts.ChunkRecord
 		var anchorRaw []byte
 		if err := rows.Scan(&rec.Content, &rec.SourceURI, &anchorRaw); err != nil {
 			continue
@@ -842,19 +844,19 @@ func (s *Store) ListVFSFileChunks(ctx context.Context, spaceID, fileID, relPath 
 }
 
 // Search executes permission-first dual-track FTS or single-SQL RRF hybrid search over document_chunks.
-func (s *Store) Search(ctx context.Context, in db.ChunkSearchQuery) ([]db.ChunkSearchHit, error) {
+func (s *Store) Search(ctx context.Context, in contracts.ChunkSearchQuery) ([]contracts.ChunkSearchHit, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if s == nil || s.pool == nil {
-		return []db.ChunkSearchHit{}, nil
+		return []contracts.ChunkSearchHit{}, nil
 	}
 	allowedSpaces, err := normalizeUUIDList(in.AllowedSpaceIDs)
 	if err != nil {
 		return nil, err
 	}
 	if len(allowedSpaces) == 0 {
-		return []db.ChunkSearchHit{}, nil
+		return []contracts.ChunkSearchHit{}, nil
 	}
 
 	topK := in.TopK
@@ -889,7 +891,7 @@ func (s *Store) Search(ctx context.Context, in db.ChunkSearchQuery) ([]db.ChunkS
 
 	if len(in.QueryEmbedding) == 0 || !s.HasPGVector(ctx) {
 		if parts.IsEmpty() {
-			return []db.ChunkSearchHit{}, nil
+			return []contracts.ChunkSearchHit{}, nil
 		}
 		return s.searchLexicalOnly(ctx, allowedSpaces, providers, kinds, parts, topK)
 	}
@@ -903,7 +905,7 @@ func (s *Store) searchLexicalOnly(
 	kinds []string,
 	parts db.SearchQueryParts,
 	topK int,
-) ([]db.ChunkSearchHit, error) {
+) ([]contracts.ChunkSearchHit, error) {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, fmt.Errorf("ragpgvector: begin lexical search tx: %w", err)
@@ -987,12 +989,12 @@ func (s *Store) searchHybridRRF(
 	providers []string,
 	kinds []string,
 	parts db.SearchQueryParts,
-	in db.ChunkSearchQuery,
+	in contracts.ChunkSearchQuery,
 	topK int,
 	candLimit int,
 	rrfK int,
 	efSearch int,
-) ([]db.ChunkSearchHit, error) {
+) ([]contracts.ChunkSearchHit, error) {
 	dim := in.EmbeddingDim
 	if dim == 0 {
 		dim = len(in.QueryEmbedding)
@@ -1061,7 +1063,7 @@ func (s *Store) searchHybridRRF(
 			s.pgVectorState.Store(2)
 			_ = tx.Rollback(ctx)
 			if parts.IsEmpty() {
-				return []db.ChunkSearchHit{}, nil
+				return []contracts.ChunkSearchHit{}, nil
 			}
 			return s.searchLexicalOnly(ctx, allowedSpaces, providers, kinds, parts, topK)
 		}
@@ -1074,7 +1076,7 @@ func (s *Store) searchHybridRRF(
 			s.pgVectorState.Store(2)
 			_ = tx.Rollback(ctx)
 			if parts.IsEmpty() {
-				return []db.ChunkSearchHit{}, nil
+				return []contracts.ChunkSearchHit{}, nil
 			}
 			return s.searchLexicalOnly(ctx, allowedSpaces, providers, kinds, parts, topK)
 		}
@@ -1096,7 +1098,7 @@ func (s *Store) searchHybridRRF(
 
 // EnsureHNSWIndex creates a model- and dimension-isolated partial HNSW index concurrently
 // with in-process semaphore + PostgreSQL advisory lock serialization and 40P01 retry.
-func (s *Store) EnsureHNSWIndex(ctx context.Context, indexName, embeddingModel string, embeddingDim int, leaseFn db.MemoryLeaseFunc) error {
+func (s *Store) EnsureHNSWIndex(ctx context.Context, indexName, embeddingModel string, embeddingDim int, leaseFn contracts.MemoryLeaseFunc) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -1309,12 +1311,12 @@ ORDER BY r.rrf_score DESC LIMIT $4`,
 	return sqlStr, args, nil
 }
 
-func scanChunkSearchHits(rows pgx.Rows) ([]db.ChunkSearchHit, error) {
+func scanChunkSearchHits(rows pgx.Rows) ([]contracts.ChunkSearchHit, error) {
 	defer rows.Close()
-	hits := make([]db.ChunkSearchHit, 0)
+	hits := make([]contracts.ChunkSearchHit, 0)
 	for rows.Next() {
 		var (
-			hit       db.ChunkSearchHit
+			hit       contracts.ChunkSearchHit
 			anchorRaw []byte
 		)
 		if err := rows.Scan(

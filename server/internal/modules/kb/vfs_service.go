@@ -28,7 +28,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/xuri/excelize/v2"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/db"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/platform/memory"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
@@ -57,7 +57,7 @@ type VFSConfig struct {
 	DiskStatFn func(dataDir string) (DiskWatermark, error)
 	// ChunkIndex optionally injects the first-party RAG chunk store (ext-rag-pgvector).
 	// When nil and no RAG plugin is active, VFS operates with zero RAG SQL.
-	ChunkIndex db.ChunkIndexStore
+	ChunkIndex contracts.ChunkIndexStore
 	// AssetCacheMaxBytes caps the on-disk LRU cache under <DataDir>/cache/assets (default 512 MiB).
 	AssetCacheMaxBytes int64
 	// CloudFetcher optionally resolves externally mounted cloud asset bytes (e.g. mod-cloud-assets).
@@ -115,7 +115,7 @@ type VFSService struct {
 	hasCloudCols       bool
 
 	chunkMu       sync.RWMutex
-	chunkIndex    db.ChunkIndexStore
+	chunkIndex    contracts.ChunkIndexStore
 	chunkIndexSet bool
 
 	cloudFetcherMu sync.RWMutex
@@ -192,7 +192,7 @@ func NewVFSService(cfg VFSConfig) (*VFSService, error) {
 }
 
 // SetChunkIndex attaches (or detaches when nil) an optional ChunkIndexStore backend.
-func (s *VFSService) SetChunkIndex(store db.ChunkIndexStore) {
+func (s *VFSService) SetChunkIndex(store contracts.ChunkIndexStore) {
 	if s == nil {
 		return
 	}
@@ -202,7 +202,7 @@ func (s *VFSService) SetChunkIndex(store db.ChunkIndexStore) {
 	s.chunkMu.Unlock()
 }
 
-func (s *VFSService) resolveChunkIndex() db.ChunkIndexStore {
+func (s *VFSService) resolveChunkIndex() contracts.ChunkIndexStore {
 	if s == nil {
 		return nil
 	}

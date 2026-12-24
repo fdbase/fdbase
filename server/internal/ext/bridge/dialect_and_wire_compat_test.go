@@ -10,72 +10,7 @@ import (
 	"time"
 
 	extwire "github.com/realchendahuang/fdbase/server/internal/ext/wire"
-	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
-
-func TestCardDialectRegistry_PluggableAndFallback(t *testing.T) {
-	card := sampleApprovalCard("dial123456")
-	const customDialect CardDialect = "custom-im"
-
-	// Unregistered dialect cleanly falls back to universal AbstractCardIR generic schema.
-	fallback, err := RenderCard(card, CardCapability{
-		Tier:               TierNativeCard,
-		Dialect:            customDialect,
-		SupportsNativeCard: true,
-	})
-	if err != nil {
-		t.Fatalf("fallback RenderCard failed: %v", err)
-	}
-	var genericObj map[string]any
-	if err := json.Unmarshal(fallback.NativePayload, &genericObj); err != nil {
-		t.Fatalf("unmarshal fallback payload: %v", err)
-	}
-	if genericObj["schema"] != "fdbase.card/v1" {
-		t.Fatalf("expected universal fallback schema fdbase.card/v1, got %v", genericObj["schema"])
-	}
-
-	// Register custom dialect dynamically -> RenderCard dispatches to it.
-	RegisterCardDialect(customDialect, func(c *extsdk.AbstractCardIR, pwaURL string) (json.RawMessage, error) {
-		return json.Marshal(map[string]any{
-			"dialect": "custom-im",
-			"card_id": c.CardID,
-			"pwa":     pwaURL,
-		})
-	})
-	t.Cleanup(func() { UnregisterCardDialect(customDialect) })
-
-	customRes, err := RenderCard(card, CardCapability{
-		Tier:               TierNativeCard,
-		Dialect:            customDialect,
-		SupportsNativeCard: true,
-	})
-	if err != nil {
-		t.Fatalf("custom RenderCard failed: %v", err)
-	}
-	var customObj map[string]any
-	if err := json.Unmarshal(customRes.NativePayload, &customObj); err != nil {
-		t.Fatalf("unmarshal custom payload: %v", err)
-	}
-	if customObj["dialect"] != "custom-im" || customObj["card_id"] != card.CardID {
-		t.Fatalf("unexpected custom dialect payload: %+v", customObj)
-	}
-
-	// Unregister -> cleanly falls back again.
-	UnregisterCardDialect(customDialect)
-	afterUnreg, err := RenderCard(card, CardCapability{
-		Tier:               TierNativeCard,
-		Dialect:            customDialect,
-		SupportsNativeCard: true,
-	})
-	if err != nil {
-		t.Fatalf("post-unregister RenderCard failed: %v", err)
-	}
-	var genericObj2 map[string]any
-	_ = json.Unmarshal(afterUnreg.NativePayload, &genericObj2)
-	if genericObj2["schema"] != "fdbase.card/v1" {
-		t.Fatalf("expected fallback after UnregisterCardDialect, got %v", genericObj2["schema"])
-	}
-}
 
 func TestReverseWSHub_WireV2CompatAndDynamicAdapterCaps(t *testing.T) {
 	hub := NewReverseWSHub(WithRPCTimeout(2 * time.Second))

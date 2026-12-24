@@ -12,7 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/db"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
@@ -44,7 +44,7 @@ func WithConversationBridge(bridge ConversationBridge) ServiceOption {
 
 // WithConversationRoomBridge injects the Layer 2 ConversationRoomBridge SPI implemented by
 // ext-conversations so mod-agent-rooms performs zero direct SQL against conversations* tables.
-func WithConversationRoomBridge(spi db.ConversationRoomBridge) ServiceOption {
+func WithConversationRoomBridge(spi contracts.ConversationRoomBridge) ServiceOption {
 	return func(s *Service) {
 		s.roomBridge = spi
 	}
@@ -92,7 +92,7 @@ type Service struct {
 	maxImportBytes  int64
 
 	roomMu     sync.RWMutex
-	roomBridge db.ConversationRoomBridge
+	roomBridge contracts.ConversationRoomBridge
 
 	kbMu      sync.RWMutex
 	kbIndexer KBChunkIndexer
@@ -100,7 +100,7 @@ type Service struct {
 }
 
 // SetConversationRoomBridge attaches (or detaches when nil) the Layer 2 ConversationRoomBridge SPI.
-func (s *Service) SetConversationRoomBridge(spi db.ConversationRoomBridge) {
+func (s *Service) SetConversationRoomBridge(spi contracts.ConversationRoomBridge) {
 	if s == nil {
 		return
 	}
@@ -118,7 +118,7 @@ func (s *Service) HasConversationRoomBridge() bool {
 	return s.resolveRoomBridge() != nil
 }
 
-func (s *Service) resolveRoomBridge() db.ConversationRoomBridge {
+func (s *Service) resolveRoomBridge() contracts.ConversationRoomBridge {
 	if s == nil {
 		return nil
 	}
@@ -139,8 +139,8 @@ func (s *Service) SetKBChunkIndexer(idx KBChunkIndexer) {
 	s.kbMu.Unlock()
 }
 
-// SetChunkIndex attaches (or detaches when nil) an optional db.ChunkIndexStore for promoted messages.
-func (s *Service) SetChunkIndex(store db.ChunkIndexStore) {
+// SetChunkIndex attaches (or detaches when nil) an optional contracts.ChunkIndexStore for promoted messages.
+func (s *Service) SetChunkIndex(store contracts.ChunkIndexStore) {
 	if store == nil {
 		s.SetKBChunkIndexer(nil)
 		return
@@ -264,11 +264,11 @@ func mapRoomBridgeError(err error) error {
 		return nil
 	}
 	switch {
-	case errors.Is(err, db.ErrRoomConversationNotFound):
+	case errors.Is(err, contracts.ErrRoomConversationNotFound):
 		return fmt.Errorf("%w: %v", ErrNotFound, err)
-	case errors.Is(err, db.ErrRoomConversationInvalid):
+	case errors.Is(err, contracts.ErrRoomConversationInvalid):
 		return fmt.Errorf("%w: %v", ErrInvalidInput, err)
-	case errors.Is(err, db.ErrRoomConversationConflict):
+	case errors.Is(err, contracts.ErrRoomConversationConflict):
 		return fmt.Errorf("%w: %v", ErrConflict, err)
 	default:
 		return mapPGError(err)

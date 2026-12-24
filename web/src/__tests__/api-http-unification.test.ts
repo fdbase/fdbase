@@ -8,6 +8,7 @@ import { createServer, type ViteDevServer } from "vite";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_ROOT = path.resolve(__dirname, "../..");
+const API_DIR = path.join(WEB_ROOT, "src/api");
 const LIB_DIR = path.join(WEB_ROOT, "src/lib");
 const originalFetch = globalThis.fetch;
 
@@ -84,6 +85,94 @@ describe("Wave 0C (#86): unify lib/api-*.ts onto http.ts:requestJSON", () => {
         );
       }
     }
+  });
+
+  it("Issue #135 static guard: zero duplicated /api/v1/* (METHOD + PATH) endpoints between src/api/*.ts and src/lib/api-*.ts (or across src/lib/api-*.ts)", () => {
+    function extractEndpoints(files: string[]) {
+      const entries: Array<{ file: string; line: number; key: string }> = [];
+      for (const fullPath of files) {
+        const src = fs.readFileSync(fullPath, "utf8");
+        const lines = src.split("\n");
+        const rel = path.relative(WEB_ROOT, fullPath);
+        const re = /(["`])(\/api\/v1\/[^"`]*?)\1/g;
+        let match: RegExpExecArray | null;
+        while ((match = re.exec(src)) !== null) {
+          const idx = match.index;
+          const line = src.slice(0, idx).split("\n").length;
+          const lineText = lines[line - 1] ?? "";
+          if (/description_|^\s*\/\/|^\s*\*/.test(lineText)) continue;
+          const raw = match[2] ?? "";
+          const normPath = raw
+            .split("?")[0]!
+            .replace(/\$\{(?:suffix|q|qs)\}$/, "")
+            .replace(/\$\{[^}]+\}/g, "{param}");
+          const after = src.slice(idx + match[0].length, idx + match[0].length + 260);
+          const before = src.slice(Math.max(0, idx - 120), idx);
+          let method = "GET";
+          if (/return\s+$/.test(before)) {
+            method = "URL";
+          } else {
+            const callChunk = after.split(/\n\s{2,4}(?:async\s+)?\w+\s*\(/)[0] ?? "";
+            const methodMatch = callChunk.match(/method:\s*["'](GET|POST|PUT|PATCH|DELETE)["']/);
+            if (methodMatch?.[1]) method = methodMatch[1];
+          }
+          entries.push({ file: rel, line, key: `${method} ${normPath}` });
+        }
+      }
+      return entries;
+    }
+
+    const apiFiles = fs
+      .readdirSync(API_DIR, { withFileTypes: true })
+      .filter((d) => d.isFile() && d.name.endsWith(".ts"))
+      .map((d) => path.join(API_DIR, d.name));
+    const libApiFiles = fs
+      .readdirSync(LIB_DIR, { withFileTypes: true })
+      .filter((d) => d.isFile() && d.name.startsWith("api-") && d.name.endsWith(".ts"))
+      .map((d) => path.join(LIB_DIR, d.name));
+
+    const apiEntries = extractEndpoints(apiFiles);
+    const libEntries = extractEndpoints(libApiFiles);
+
+    const apiByKey = new Map<string, string[]>();
+    for (const e of apiEntries) {
+      const list = apiByKey.get(e.key) ?? [];
+      list.push(`${e.file}:${e.line}`);
+      apiByKey.set(e.key, list);
+    }
+
+    const crossLayerDupes: string[] = [];
+    const libByKey = new Map<string, Array<{ file: string; loc: string }>>();
+    for (const e of libEntries) {
+      const apiLocs = apiByKey.get(e.key);
+      if (apiLocs) {
+        crossLayerDupes.push(
+          `${e.key} -> api=[${apiLocs.join(", ")}] vs lib=[${e.file}:${e.line}]`,
+        );
+      }
+      const list = libByKey.get(e.key) ?? [];
+      list.push({ file: e.file, loc: `${e.file}:${e.line}` });
+      libByKey.set(e.key, list);
+    }
+
+    const intraLibDupes: string[] = [];
+    for (const [key, list] of libByKey.entries()) {
+      const uniqFiles = new Set(list.map((x) => x.file));
+      if (uniqFiles.size > 1) {
+        intraLibDupes.push(`${key} -> [${list.map((x) => x.loc).join(", ")}]`);
+      }
+    }
+
+    assert.deepEqual(
+      crossLayerDupes,
+      [],
+      `Duplicated /api/v1/* endpoints found between src/api/*.ts and src/lib/api-*.ts:\n${crossLayerDupes.join("\n")}`,
+    );
+    assert.deepEqual(
+      intraLibDupes,
+      [],
+      `Duplicated /api/v1/* endpoints found across src/lib/api-*.ts files:\n${intraLibDupes.join("\n")}`,
+    );
   });
 
   describe("behavioral verification across unified api-* clients (401 auth revocation, RFC 9457 error metadata, FormData)", () => {

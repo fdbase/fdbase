@@ -14,6 +14,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/config"
 	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	"github.com/realchendahuang/fdbase/server/internal/modules/channels"
 	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
@@ -523,7 +524,7 @@ func (a *ChannelApprovalAdapter) DecideByShortID(ctx context.Context, shortID, a
 // to unified conversations.
 type ChannelInboundAdapter struct {
 	VFS      *kb.VFSService
-	Refinery platformdb.RefineryTrigger
+	Refinery contracts.RefineryTrigger
 	Convs    *conversations.Service
 }
 

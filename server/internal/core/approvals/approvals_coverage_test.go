@@ -11,19 +11,19 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/db"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 )
 
 type stubMetricCollector struct {
 	name string
-	snap db.ModuleMetricSnapshot
+	snap contracts.ModuleMetricSnapshot
 	err  error
 }
 
 func (c stubMetricCollector) CollectorName() string { return c.name }
-func (c stubMetricCollector) CollectDashboardMetrics(_ context.Context, _ db.MetricScope) (db.ModuleMetricSnapshot, error) {
+func (c stubMetricCollector) CollectDashboardMetrics(_ context.Context, _ contracts.MetricScope) (contracts.ModuleMetricSnapshot, error) {
 	if c.err != nil {
-		return db.ModuleMetricSnapshot{}, c.err
+		return contracts.ModuleMetricSnapshot{}, c.err
 	}
 	return c.snap, nil
 }
@@ -99,7 +99,7 @@ func TestTypesRiskCardAndHelpersUnit(t *testing.T) {
 	nilSvc.RegisterRiskClassifier("noop", nil)()
 	nilSvc.RegisterMetricCollector(nil)()
 	nilSvc.SetExplicitCollectorsOnly(true)
-	if snap := nilSvc.collectModuleMetrics(context.Background(), db.MetricScope{}); snap != (db.ModuleMetricSnapshot{}) {
+	if snap := nilSvc.collectModuleMetrics(context.Background(), contracts.MetricScope{}); snap != (contracts.ModuleMetricSnapshot{}) {
 		t.Fatalf("nil Service.collectModuleMetrics = %+v, want zero", snap)
 	}
 	if nilSvc.now().IsZero() {
@@ -252,7 +252,7 @@ func TestServicePG17_LifecycleTimelineFiltersAndImpact(t *testing.T) {
 		{Kind: KindToolL3}, // missing space_id and space_slug
 		{Kind: KindToolL3, OrgID: "not-a-uuid", SpaceID: fx.spaceID},
 		{Kind: KindToolL3, SpaceID: "not-a-uuid"},
-		{Kind: KindToolL3, SpaceID: uuid.NewString()}, // unknown space_id -> ErrNotFound
+		{Kind: KindToolL3, SpaceID: uuid.NewString()},              // unknown space_id -> ErrNotFound
 		{Kind: KindToolL3, OrgID: otherOrgID, SpaceID: fx.spaceID}, // cross-org mismatch
 		{Kind: KindToolL3, OrgID: fx.orgID, SpaceSlug: "no-such-slug-xyz"},
 		{Kind: KindToolL3, SpaceID: fx.spaceID, ConversationID: "bad-uuid"},
@@ -516,7 +516,7 @@ func TestServicePG17_LifecycleTimelineFiltersAndImpact(t *testing.T) {
 	svc.RegisterMetricCollector(stubMetricCollector{name: "   "})() // blank name ignored
 	unregGood := svc.RegisterMetricCollector(stubMetricCollector{
 		name: "docs-and-workflows",
-		snap: db.ModuleMetricSnapshot{
+		snap: contracts.ModuleMetricSnapshot{
 			DocumentsProcessed: 10,
 			WorkflowsSucceeded: 4,
 			ExtraHoursSaved:    1.25,

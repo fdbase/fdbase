@@ -1,4 +1,4 @@
-package db
+package contracts
 
 import (
 	"context"
@@ -10,9 +10,9 @@ import (
 // Sentinel errors returned by ConversationRoomBridge implementations so sibling bricks
 // (such as mod-agent-rooms) can map domain conditions without importing internal/modules/conversations.
 var (
-	ErrRoomConversationNotFound = errors.New("db: room conversation not found")
-	ErrRoomConversationInvalid  = errors.New("db: invalid room conversation input")
-	ErrRoomConversationConflict = errors.New("db: room conversation conflict")
+	ErrRoomConversationNotFound = errors.New("contracts: room conversation not found")
+	ErrRoomConversationInvalid  = errors.New("contracts: invalid room conversation input")
+	ErrRoomConversationConflict = errors.New("contracts: room conversation conflict")
 )
 
 // RoomConversationMeta carries read-only room & space governance metadata resolved by

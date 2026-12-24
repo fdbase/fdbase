@@ -15,6 +15,7 @@ import (
 	apimeetings "github.com/realchendahuang/fdbase/server/internal/api/meetings"
 	"github.com/realchendahuang/fdbase/server/internal/bootstrap"
 	"github.com/realchendahuang/fdbase/server/internal/config"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
 	extwire "github.com/realchendahuang/fdbase/server/internal/ext/wire"
@@ -30,7 +31,6 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/refinery"
 	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
 	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
-	platformdb "github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
@@ -442,7 +442,7 @@ func TestResolveRefineryPluginEnabled_ProfilesAndPatch(t *testing.T) {
 }
 
 type noopChunkIndexStore struct {
-	platformdb.ChunkIndexStore
+	contracts.ChunkIndexStore
 }
 
 func TestRefineryPluginActivation_MinimalVsEnterpriseAndReactiveChunkIndex(t *testing.T) {
@@ -488,7 +488,7 @@ func TestRefineryPluginActivation_MinimalVsEnterpriseAndReactiveChunkIndex(t *te
 
 	// Provide bootstrap.CapChunkIndex from a sibling scope and verify reactive injection + LIFO teardown.
 	ragScope := entContainer.RootScope().Fork("plugin:test-rag", extsdk.ScopeLevelHost)
-	extruntime.Provide(ragScope, bootstrap.CapChunkIndex, platformdb.ChunkIndexStore(noopChunkIndexStore{}))
+	extruntime.Provide(ragScope, bootstrap.CapChunkIndex, contracts.ChunkIndexStore(noopChunkIndexStore{}))
 	if ci, ok := extruntime.LookupOne(entContainer, bootstrap.CapChunkIndex); !ok || ci == nil {
 		t.Fatalf("expected bootstrap.CapChunkIndex to be registered in Cordis container")
 	}

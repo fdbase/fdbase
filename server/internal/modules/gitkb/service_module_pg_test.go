@@ -15,38 +15,38 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/db"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/storage"
 	"github.com/realchendahuang/fdbase/server/internal/testkernel"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
-// memChunkIndexStore is a thread-safe in-memory db.ChunkIndexStore test double with error injection,
+// memChunkIndexStore is a thread-safe in-memory contracts.ChunkIndexStore test double with error injection,
 // keeping gitkb tests isolated with zero cross-module imports.
 type memChunkIndexStore struct {
-	db.ChunkIndexStore
+	contracts.ChunkIndexStore
 
 	mu                sync.Mutex
-	chunksByURI       map[string][]db.ChunkRecord
+	chunksByURI       map[string][]contracts.ChunkRecord
 	bulkReplaceCalls  int
 	deleteByURIsCalls [][]string
 	deleteByPrefixHit []string
 	deleteByMetaHit   []string
 
-	bulkReplaceErr   error
-	deleteByURIsErr  error
+	bulkReplaceErr    error
+	deleteByURIsErr   error
 	deleteByPrefixErr error
-	deleteByMetaErr  error
+	deleteByMetaErr   error
 }
 
 func newMemChunkIndexStore() *memChunkIndexStore {
 	return &memChunkIndexStore{
-		chunksByURI: make(map[string][]db.ChunkRecord),
+		chunksByURI: make(map[string][]contracts.ChunkRecord),
 	}
 }
 
-func (m *memChunkIndexStore) BulkReplaceChunks(_ context.Context, _, _ string, deleteURIs []string, chunks []db.ChunkRecord) (int, error) {
+func (m *memChunkIndexStore) BulkReplaceChunks(_ context.Context, _, _ string, deleteURIs []string, chunks []contracts.ChunkRecord) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.bulkReplaceCalls++

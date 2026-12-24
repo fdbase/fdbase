@@ -304,7 +304,7 @@ func TestRenderContextPackMarkdown_ParityAndEdgeCases(t *testing.T) {
 	}
 }
 
-func TestParseSkillFrontmatterForResolve_ParityWithManifest(t *testing.T) {
+func TestResolveProgressiveSkills_ManifestFrontmatterAndSlashEdgeCases(t *testing.T) {
 	cases := []string{
 		"plain body without frontmatter",
 		"---\nname: Simple Skill\ndescription: Does things\ntriggers:\n  - alpha\n  - ALPHA\n  - 报价\nallowed_tools:\n  - kb_search\n  - table_query\n---\nBody text here.",
@@ -322,15 +322,24 @@ func TestParseSkillFrontmatterForResolve_ParityWithManifest(t *testing.T) {
 		"---\n  bad_indent: x\n---\nBody",
 	}
 	for i, tc := range cases {
-		gotFM, gotBody := parseSkillFrontmatterForResolve(tc)
 		wantFM, wantBody := manifest.ParseSkillFrontmatter(tc)
-		if gotBody != wantBody {
-			t.Fatalf("case %d body mismatch:\ngot:  %q\nwant: %q", i, gotBody, wantBody)
+		gotList := resolveProgressiveSkills([]devstudio.Skill{{
+			Slug:      "case-skill",
+			ContentMD: tc,
+		}}, "/case-skill", nil)
+		if len(gotList) != 1 {
+			t.Fatalf("case %d: expected 1 resolved skill, got %d", i, len(gotList))
 		}
-		if gotFM.Name != wantFM.Name || gotFM.Description != wantFM.Description ||
-			!reflect.DeepEqual(gotFM.Triggers, wantFM.Triggers) ||
-			!reflect.DeepEqual(gotFM.AllowedTools, wantFM.AllowedTools) {
-			t.Fatalf("case %d frontmatter mismatch:\ngot:  %+v\nwant: %+v", i, gotFM, wantFM)
+		got := gotList[0]
+		expectedBody := wantBody
+		if expectedBody == "" {
+			expectedBody = tc
+		}
+		if got.PromptMD != expectedBody {
+			t.Fatalf("case %d body mismatch:\ngot:  %q\nwant: %q", i, got.PromptMD, expectedBody)
+		}
+		if !reflect.DeepEqual(got.Triggers, wantFM.Triggers) || !reflect.DeepEqual(got.AllowedTools, wantFM.AllowedTools) {
+			t.Fatalf("case %d triggers/tools mismatch:\ngot:  %+v\nwant: %+v", i, got, wantFM)
 		}
 	}
 

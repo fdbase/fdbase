@@ -2,6 +2,11 @@ import { useCallback } from "react";
 
 import { useI18n } from "@/lib/i18n";
 import { type ExtraDataKey, translateExtraData } from "@/lib/locales/extra-data";
+import { meetingsApi } from "../api/meetings.ts";
+import { projectsApi } from "../api/projects.ts";
+import { tablesApi } from "../api/tables.ts";
+import { apiKb } from "./api-kb.ts";
+import { apiOps } from "./api-ops.ts";
 import { type ApiRequestOptions, requestJSON, unwrapItems } from "./http.ts";
 import type {
   AssetSyncRun,
@@ -438,10 +443,7 @@ export const apiData = {
   },
 
   reindexFile(spaceSlug: string, path: string): Promise<{ queued?: boolean; indexed?: boolean }> {
-    return requestJSON(`/api/v1/spaces/${encodeURIComponent(spaceSlug)}/files/reindex`, {
-      method: "POST",
-      body: JSON.stringify({ path }),
-    });
+    return apiKb.reindexFile<{ queued?: boolean; indexed?: boolean }>(spaceSlug, { path });
   },
 
   // --- GitKB & CloudAssets Extended ---
@@ -589,11 +591,7 @@ export const apiData = {
     fieldId: string,
     force = false,
   ): Promise<{ deleted?: boolean }> {
-    const qs = force ? "?force=true" : "";
-    return requestJSON<{ deleted?: boolean }>(
-      `/api/v1/tables/${encodeURIComponent(tableId)}/fields/${encodeURIComponent(fieldId)}${qs}`,
-      { method: "DELETE" },
-    );
+    return tablesApi.deleteTableField(tableId, fieldId, force);
   },
 
   toggleTableFieldIndex(
@@ -615,12 +613,9 @@ export const apiData = {
     input: TableQueryAdvancedInput = {},
     options?: ApiRequestOptions,
   ): Promise<TableQueryResponse & { next_cursor?: string }> {
-    return requestJSON<TableQueryResponse & { next_cursor?: string }>(
-      `/api/v1/tables/${encodeURIComponent(tableId)}/records/query`,
-      {
-        method: "POST",
-        body: JSON.stringify(input),
-      },
+    return tablesApi.queryTableRecordsRaw<TableQueryResponse & { next_cursor?: string }>(
+      tableId,
+      input as Record<string, unknown>,
       options,
     );
   },
@@ -823,95 +818,63 @@ export const apiData = {
 
   // --- Projects Extended ---
   deleteProject(projectId: string): Promise<void> {
-    return requestJSON<void>(`/api/v1/projects/${encodeURIComponent(projectId)}`, {
-      method: "DELETE",
-    });
+    return projectsApi.deleteProject(projectId);
   },
 
-  async listProjectMembers(projectId: string): Promise<ProjectMemberItem[]> {
-    const res = await requestJSON<{ items?: ProjectMemberItem[] | null }>(
-      `/api/v1/projects/${encodeURIComponent(projectId)}/members`,
-    );
-    return unwrapItems(res);
+  listProjectMembers(projectId: string): Promise<ProjectMemberItem[]> {
+    return projectsApi.listProjectMembers(projectId) as Promise<ProjectMemberItem[]>;
   },
 
   addProjectMember(
     projectId: string,
     input: { user_id: string; role: string },
   ): Promise<ProjectMemberItem> {
-    return requestJSON<ProjectMemberItem>(
-      `/api/v1/projects/${encodeURIComponent(projectId)}/members`,
-      {
-        method: "POST",
-        body: JSON.stringify(input),
-      },
-    );
+    return projectsApi.upsertProjectMember(projectId, input) as Promise<ProjectMemberItem>;
   },
 
   removeProjectMember(projectId: string, userId: string): Promise<void> {
-    return requestJSON<void>(
-      `/api/v1/projects/${encodeURIComponent(projectId)}/members/${encodeURIComponent(userId)}`,
-      { method: "DELETE" },
-    );
+    return projectsApi.removeProjectMember(projectId, userId);
   },
 
-  async listOrgUsers(): Promise<OrgUserSummary[]> {
-    const res = await requestJSON<{ items?: OrgUserSummary[] | null }>("/api/v1/users");
-    return unwrapItems(res);
+  listOrgUsers(): Promise<OrgUserSummary[]> {
+    return apiOps.listUsers() as Promise<OrgUserSummary[]>;
   },
 
   // --- Meetings Extended ---
   getMeetingAudioUrl(id: string): string {
-    return `/api/v1/meetings/${encodeURIComponent(id)}/audio`;
+    return meetingsApi.getMeetingAudioUrl(id);
   },
 
   getMeetingExportUrl(id: string, format: "md" | "srt" | "vtt"): string {
-    return `/api/v1/meetings/${encodeURIComponent(id)}/export?format=${encodeURIComponent(format)}`;
+    return meetingsApi.getMeetingExportUrl(id, format);
   },
 
   getMeetingASRStatus(): Promise<MeetingASRStatus> {
-    return requestJSON<MeetingASRStatus>("/api/v1/meetings/asr/status");
+    return meetingsApi.getMeetingASRStatus();
   },
 
   updateMeeting(id: string, patch: UpdateMeetingRequest): Promise<MeetingItem> {
-    return requestJSON<MeetingItem>(`/api/v1/meetings/${encodeURIComponent(id)}`, {
-      method: "PATCH",
-      body: JSON.stringify(patch),
-    });
+    return meetingsApi.updateMeeting(id, patch);
   },
 
   deleteMeeting(id: string): Promise<{ deleted: string }> {
-    return requestJSON<{ deleted: string }>(`/api/v1/meetings/${encodeURIComponent(id)}`, {
-      method: "DELETE",
-    });
+    return meetingsApi.deleteMeeting(id);
   },
 
   uploadMeetingAudio(id: string, formData: FormData): Promise<MeetingItem> {
-    return requestJSON<MeetingItem>(`/api/v1/meetings/${encodeURIComponent(id)}/audio`, {
-      method: "POST",
-      body: formData,
-    });
+    return meetingsApi.uploadMeetingAudio(id, formData);
   },
 
   retryMeetingTranscribe(id: string, opts?: RetryMeetingTranscribeRequest): Promise<MeetingItem> {
-    return requestJSON<MeetingItem>(`/api/v1/meetings/${encodeURIComponent(id)}/transcribe`, {
-      method: "POST",
-      body: JSON.stringify(opts ?? {}),
-    });
+    return meetingsApi.retryMeetingTranscribe(id, opts);
   },
 
-  async getMeetingSpeakers(id: string): Promise<MeetingSpeakerStat[]> {
-    const res = await requestJSON<{ items?: MeetingSpeakerStat[] | null } | MeetingSpeakerStat[]>(
-      `/api/v1/meetings/${encodeURIComponent(id)}/speakers`,
-    );
-    return unwrapItems(res);
+  getMeetingSpeakers(id: string): Promise<MeetingSpeakerStat[]> {
+    return meetingsApi.getMeetingSpeakers(id);
   },
 
   renameMeetingSpeaker(id: string, input: RenameMeetingSpeakerRequest): Promise<MeetingItem> {
-    return requestJSON<MeetingItem>(`/api/v1/meetings/${encodeURIComponent(id)}/speakers/rename`, {
-      method: "POST",
-      body: JSON.stringify(input),
-    });
+    return meetingsApi.renameMeetingSpeaker(id, input);
   },
 
   updateMeetingSegment(
@@ -919,47 +882,26 @@ export const apiData = {
     segId: string,
     input: UpdateMeetingSegmentRequest,
   ): Promise<MeetingItem> {
-    return requestJSON<MeetingItem>(
-      `/api/v1/meetings/${encodeURIComponent(id)}/segments/${encodeURIComponent(segId)}`,
-      {
-        method: "PATCH",
-        body: JSON.stringify(input),
-      },
-    );
+    return meetingsApi.updateMeetingSegment(id, segId, input);
   },
 
   enhanceMeeting(id: string, opts?: EnhanceMeetingOptions): Promise<MeetingItem> {
-    return requestJSON<MeetingItem>(`/api/v1/meetings/${encodeURIComponent(id)}/enhance`, {
-      method: "POST",
-      body: JSON.stringify(opts ?? {}),
-    });
+    return meetingsApi.enhanceMeeting(id, opts);
   },
 
-  async listMeetingAttachments(id: string): Promise<MeetingAttachment[]> {
-    const res = await requestJSON<{ items?: MeetingAttachment[] | null } | MeetingAttachment[]>(
-      `/api/v1/meetings/${encodeURIComponent(id)}/attachments`,
-    );
-    return unwrapItems(res);
+  listMeetingAttachments(id: string): Promise<MeetingAttachment[]> {
+    return meetingsApi.listMeetingAttachments(id);
   },
 
   uploadMeetingAttachment(
     id: string,
     formData: FormData,
   ): Promise<{ attachment: MeetingAttachment; meeting?: MeetingItem }> {
-    return requestJSON<{ attachment: MeetingAttachment; meeting?: MeetingItem }>(
-      `/api/v1/meetings/${encodeURIComponent(id)}/attachments`,
-      {
-        method: "POST",
-        body: formData,
-      },
-    );
+    return meetingsApi.uploadMeetingAttachment(id, formData);
   },
 
   deleteMeetingAttachment(id: string, attId: string): Promise<{ deleted: string }> {
-    return requestJSON<{ deleted: string }>(
-      `/api/v1/meetings/${encodeURIComponent(id)}/attachments/${encodeURIComponent(attId)}`,
-      { method: "DELETE" },
-    );
+    return meetingsApi.deleteMeetingAttachment(id, attId);
   },
 
   runMeetingRecipe(input: {
@@ -976,13 +918,7 @@ export const apiData = {
     meetingId: string,
     input: CreateMeetingActionItemRequest,
   ): Promise<MeetingItem> {
-    return requestJSON<MeetingItem>(
-      `/api/v1/meetings/${encodeURIComponent(meetingId)}/action-items`,
-      {
-        method: "POST",
-        body: JSON.stringify(input),
-      },
-    );
+    return meetingsApi.createMeetingActionItem(meetingId, input);
   },
 
   updateMeetingActionItem(
@@ -996,20 +932,11 @@ export const apiData = {
       priority?: string;
     },
   ): Promise<MeetingItem> {
-    return requestJSON<MeetingItem>(
-      `/api/v1/meetings/${encodeURIComponent(meetingId)}/action-items/${encodeURIComponent(itemId)}`,
-      {
-        method: "PATCH",
-        body: JSON.stringify(input),
-      },
-    );
+    return meetingsApi.updateMeetingActionItem(meetingId, itemId, input);
   },
 
   deleteMeetingActionItem(meetingId: string, itemId: string): Promise<MeetingItem> {
-    return requestJSON<MeetingItem>(
-      `/api/v1/meetings/${encodeURIComponent(meetingId)}/action-items/${encodeURIComponent(itemId)}`,
-      { method: "DELETE" },
-    );
+    return meetingsApi.deleteMeetingActionItem(meetingId, itemId);
   },
 
   pushMeetingActionItem(
@@ -1017,13 +944,7 @@ export const apiData = {
     itemId: string,
     input: PushMeetingActionItemRequest,
   ): Promise<PushMeetingActionItemResponse> {
-    return requestJSON<PushMeetingActionItemResponse>(
-      `/api/v1/meetings/${encodeURIComponent(meetingId)}/action-items/${encodeURIComponent(itemId)}/push`,
-      {
-        method: "POST",
-        body: JSON.stringify(input),
-      },
-    );
+    return meetingsApi.pushMeetingActionItem(meetingId, itemId, input);
   },
 
   // --- Collab Extended ---
@@ -1035,10 +956,7 @@ export const apiData = {
   },
 
   updateComment(commentId: string, body: string): Promise<CommentItem> {
-    return requestJSON<CommentItem>(`/api/v1/comments/${encodeURIComponent(commentId)}`, {
-      method: "PATCH",
-      body: JSON.stringify({ body }),
-    });
+    return projectsApi.patchComment(commentId, { body });
   },
 
   deleteComment(commentId: string): Promise<void> {

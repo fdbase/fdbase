@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	"github.com/realchendahuang/fdbase/server/internal/platform/crypto"
 	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
@@ -147,12 +148,12 @@ type Service struct {
 	getWorkflowHook func(ctx context.Context, id string) (Workflow, error)
 
 	chunkMu       sync.RWMutex
-	chunkIndex    db.ChunkIndexStore
+	chunkIndex    contracts.ChunkIndexStore
 	chunkIndexSet bool
 }
 
 // SetChunkIndex attaches (or detaches when nil) an optional ChunkIndexStore backend for kb_search steps.
-func (s *Service) SetChunkIndex(store db.ChunkIndexStore) {
+func (s *Service) SetChunkIndex(store contracts.ChunkIndexStore) {
 	if s == nil {
 		return
 	}
@@ -162,7 +163,7 @@ func (s *Service) SetChunkIndex(store db.ChunkIndexStore) {
 	s.chunkMu.Unlock()
 }
 
-func (s *Service) resolveChunkIndex() db.ChunkIndexStore {
+func (s *Service) resolveChunkIndex() contracts.ChunkIndexStore {
 	if s == nil {
 		return nil
 	}
@@ -1526,7 +1527,7 @@ func (s *Service) executeKBSearchStep(ctx context.Context, sc StepContext, confi
 		return out, nil
 	}
 
-	rawHits, err := ci.Search(ctx, db.ChunkSearchQuery{
+	rawHits, err := ci.Search(ctx, contracts.ChunkSearchQuery{
 		AllowedSpaceIDs: []string{sc.SpaceID},
 		Query:           query,
 		TopK:            topK,

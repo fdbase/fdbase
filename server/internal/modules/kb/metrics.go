@@ -6,25 +6,25 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/db"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 )
 
-var _ db.DashboardMetricCollector = (*VFSService)(nil)
+var _ contracts.DashboardMetricCollector = (*VFSService)(nil)
 
 // CollectorName identifies the core VFS dashboard metric collector.
 func (s *VFSService) CollectorName() string { return "vfs" }
 
 // CollectDashboardMetrics counts active space_files updated within scope.
-func (s *VFSService) CollectDashboardMetrics(ctx context.Context, scope db.MetricScope) (db.ModuleMetricSnapshot, error) {
+func (s *VFSService) CollectDashboardMetrics(ctx context.Context, scope contracts.MetricScope) (contracts.ModuleMetricSnapshot, error) {
 	if s == nil || s.pool == nil {
-		return db.ModuleMetricSnapshot{}, nil
+		return contracts.ModuleMetricSnapshot{}, nil
 	}
 	return collectSpaceFilesMetrics(ctx, s.pool, scope)
 }
 
-func collectSpaceFilesMetrics(ctx context.Context, pool *pgxpool.Pool, scope db.MetricScope) (db.ModuleMetricSnapshot, error) {
+func collectSpaceFilesMetrics(ctx context.Context, pool *pgxpool.Pool, scope contracts.MetricScope) (contracts.ModuleMetricSnapshot, error) {
 	if pool == nil || strings.TrimSpace(scope.OrgID) == "" {
-		return db.ModuleMetricSnapshot{}, nil
+		return contracts.ModuleMetricSnapshot{}, nil
 	}
 	var spaceParam any
 	if sid := strings.TrimSpace(scope.SpaceID); sid != "" {
@@ -42,7 +42,7 @@ func collectSpaceFilesMetrics(ctx context.Context, pool *pgxpool.Pool, scope db.
 			  AND sf.rel_path NOT LIKE '.meetings/%'
 			  AND ($3::uuid IS NULL OR sf.space_id = $3::uuid)
 		`, scope.OrgID, scope.Since, spaceParam).Scan(&fileCount); err != nil {
-			return db.ModuleMetricSnapshot{}, err
+			return contracts.ModuleMetricSnapshot{}, err
 		}
 	} else {
 		if err := pool.QueryRow(ctx, `
@@ -56,10 +56,10 @@ func collectSpaceFilesMetrics(ctx context.Context, pool *pgxpool.Pool, scope db.
 			  AND sf.rel_path NOT LIKE '.meetings/%'
 			  AND ($4::uuid IS NULL OR sf.space_id = $4::uuid)
 		`, scope.OrgID, scope.Since, scope.Until, spaceParam).Scan(&fileCount); err != nil {
-			return db.ModuleMetricSnapshot{}, err
+			return contracts.ModuleMetricSnapshot{}, err
 		}
 	}
-	return db.ModuleMetricSnapshot{
+	return contracts.ModuleMetricSnapshot{
 		DocumentsProcessed: fileCount,
 	}, nil
 }

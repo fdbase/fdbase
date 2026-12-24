@@ -761,8 +761,23 @@ type httpStreamClientTransport struct {
 	reader       *bufio.Reader
 
 	readMu    sync.Mutex
+	onAlive   atomic.Pointer[func()]
 	closeOnce sync.Once
 	closed    chan struct{}
+}
+
+func (t *httpStreamClientTransport) SetOnAlive(fn func()) {
+	if fn == nil {
+		t.onAlive.Store(nil)
+		return
+	}
+	t.onAlive.Store(&fn)
+}
+
+func (t *httpStreamClientTransport) notifyAlive() {
+	if fn := t.onAlive.Load(); fn != nil && *fn != nil {
+		(*fn)()
+	}
 }
 
 // DialHTTPStream connects a plugin client to a wire v2 Streamable HTTP endpoint.
@@ -865,7 +880,11 @@ func (t *httpStreamClientTransport) ReadFrame(ctx context.Context) ([]byte, erro
 			}
 			return nil, err
 		}
-		if event == sseEventPing || len(data) == 0 {
+		if event == sseEventPing {
+			t.notifyAlive()
+			continue
+		}
+		if len(data) == 0 {
 			continue
 		}
 		return data, nil

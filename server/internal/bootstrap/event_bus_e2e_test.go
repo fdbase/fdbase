@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/realchendahuang/fdbase/server/internal/config"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
 	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
@@ -16,7 +17,6 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/ragpgvector"
 	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
 	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
-	platformdb "github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	platformmem "github.com/realchendahuang/fdbase/server/internal/platform/memory"
 	"github.com/realchendahuang/fdbase/server/internal/testkernel"
@@ -300,7 +300,7 @@ func TestUnifiedEventBus_VFSFolderDeleteReachesRAGAndProjects_PG17(t *testing.T)
 	}
 	fileURI := fmt.Sprintf("fdb://%s/vfs/file/%s", sp.Slug, fileRec.ID)
 
-	if _, err := ragMod.Store().UpsertChunk(ctx, platformdb.ChunkRecord{
+	if _, err := ragMod.Store().UpsertChunk(ctx, contracts.ChunkRecord{
 		SpaceID:        sp.ID,
 		SourceProvider: "vfs",
 		SourceKind:     "file",

@@ -13,6 +13,7 @@ import (
 
 	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	"github.com/realchendahuang/fdbase/server/internal/modules/collab"
 	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
@@ -22,7 +23,6 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/projects"
 	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
 	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
-	platformdb "github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/testkernel"
 )
 
@@ -72,16 +72,16 @@ func TestSharedHelpers(t *testing.T) {
 }
 
 type stubTPChunkIndex struct {
-	hits []platformdb.ChunkSearchHit
+	hits []contracts.ChunkSearchHit
 }
 
-func (s *stubTPChunkIndex) ReplaceSourceChunks(context.Context, string, string, string, []platformdb.ChunkRecord) (int, error) {
+func (s *stubTPChunkIndex) ReplaceSourceChunks(context.Context, string, string, string, []contracts.ChunkRecord) (int, error) {
 	return 0, nil
 }
-func (s *stubTPChunkIndex) UpsertChunk(context.Context, platformdb.ChunkRecord) (string, error) {
+func (s *stubTPChunkIndex) UpsertChunk(context.Context, contracts.ChunkRecord) (string, error) {
 	return "", nil
 }
-func (s *stubTPChunkIndex) BulkReplaceChunks(context.Context, string, string, []string, []platformdb.ChunkRecord) (int, error) {
+func (s *stubTPChunkIndex) BulkReplaceChunks(context.Context, string, string, []string, []contracts.ChunkRecord) (int, error) {
 	return 0, nil
 }
 func (s *stubTPChunkIndex) DeleteByURIs(context.Context, string, string, []string) (int, error) {
@@ -100,19 +100,19 @@ func (s *stubTPChunkIndex) RewriteRelPath(context.Context, string, string, strin
 func (s *stubTPChunkIndex) RewriteRelPathSubtree(context.Context, string, string, string, string) error {
 	return nil
 }
-func (s *stubTPChunkIndex) ListSourceChunks(context.Context, string, string, string) ([]platformdb.ChunkRecord, error) {
+func (s *stubTPChunkIndex) ListSourceChunks(context.Context, string, string, string) ([]contracts.ChunkRecord, error) {
 	return nil, nil
 }
-func (s *stubTPChunkIndex) LookupFirstByURIs(context.Context, string, []string) (platformdb.ChunkRecord, bool) {
-	return platformdb.ChunkRecord{}, false
+func (s *stubTPChunkIndex) LookupFirstByURIs(context.Context, string, []string) (contracts.ChunkRecord, bool) {
+	return contracts.ChunkRecord{}, false
 }
-func (s *stubTPChunkIndex) ListByURIs(context.Context, string, []string, int) ([]platformdb.ChunkRecord, error) {
+func (s *stubTPChunkIndex) ListByURIs(context.Context, string, []string, int) ([]contracts.ChunkRecord, error) {
 	return nil, nil
 }
-func (s *stubTPChunkIndex) ListVFSFileChunks(context.Context, string, string, string, int) ([]platformdb.ChunkRecord, error) {
+func (s *stubTPChunkIndex) ListVFSFileChunks(context.Context, string, string, string, int) ([]contracts.ChunkRecord, error) {
 	return nil, nil
 }
-func (s *stubTPChunkIndex) Search(_ context.Context, q platformdb.ChunkSearchQuery) ([]platformdb.ChunkSearchHit, error) {
+func (s *stubTPChunkIndex) Search(_ context.Context, q contracts.ChunkSearchQuery) ([]contracts.ChunkSearchHit, error) {
 	if strings.Contains(strings.ToLower(q.Query), "none") {
 		return nil, nil
 	}
@@ -120,7 +120,7 @@ func (s *stubTPChunkIndex) Search(_ context.Context, q platformdb.ChunkSearchQue
 }
 func (s *stubTPChunkIndex) HasPGVector(context.Context) bool { return false }
 func (s *stubTPChunkIndex) SetPGVectorAvailable(bool)        {}
-func (s *stubTPChunkIndex) EnsureHNSWIndex(context.Context, string, string, int, platformdb.MemoryLeaseFunc) error {
+func (s *stubTPChunkIndex) EnsureHNSWIndex(context.Context, string, string, int, contracts.MemoryLeaseFunc) error {
 	return nil
 }
 
@@ -203,7 +203,7 @@ func TestAllToolProviders_PG17Integration(t *testing.T) {
 
 	// Construct live services
 	chunkIdx := &stubTPChunkIndex{
-		hits: []platformdb.ChunkSearchHit{
+		hits: []contracts.ChunkSearchHit{
 			{
 				ID:             "h1",
 				SpaceID:        sp.ID,

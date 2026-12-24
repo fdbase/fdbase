@@ -8,13 +8,13 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/internal/platform/db"
+	"github.com/realchendahuang/fdbase/server/internal/ext/contracts"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/internal/testkernel"
 )
 
 type failingRewriteChunkIndex struct {
-	db.ChunkIndexStore
+	contracts.ChunkIndexStore
 	err error
 }
 
