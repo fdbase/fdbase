@@ -472,6 +472,16 @@ func TestAllToolProviders_PG17Integration(t *testing.T) {
 		if res, _ := kp.Execute(ctx, inv); res.IsError || !strings.Contains(res.Content, "未在当前空间") {
 			t.Fatalf("no-hit kb_search unexpected: %+v", res)
 		}
+		invEN := inv
+		invEN.Locale = "en"
+		if res, _ := kp.Execute(ctx, invEN); res.IsError || !strings.Contains(res.Content, `No matching passages were found in this space's knowledge base for "none".`) {
+			t.Fatalf("no-hit kb_search (en) unexpected: %+v", res)
+		}
+		invZH := inv
+		invZH.Locale = "zh-CN"
+		if res, _ := kp.Execute(ctx, invZH); res.IsError || !strings.Contains(res.Content, "未在当前空间知识库找到") {
+			t.Fatalf("no-hit kb_search (zh-CN) unexpected: %+v", res)
+		}
 		inv.Arguments = json.RawMessage(`{"query":"guide"}`)
 		if res, _ := kp.Execute(ctx, inv); res.IsError || len(res.Citations) != 3 || !strings.Contains(res.Content, "docs/notes.md") {
 			t.Fatalf("kb_search hits unexpected: %+v", res)
