@@ -1,5 +1,5 @@
 import { ArrowLeft } from "lucide-react";
-import { Suspense, lazy } from "react";
+import { Suspense, lazy, useMemo, useState } from "react";
 
 import { ToneButton } from "@/components/ui/button";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
@@ -7,7 +7,13 @@ import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneTransitionPanel } from "@/components/ui/transition-panel";
 import type { KBReindexRequest } from "@/lib/api-kb";
 import type { FdbNavigateHandler } from "@/lib/navigation";
-import { shellPluginRegistry } from "@/shell/plugin-registry";
+import {
+  type ShellSlotEntry,
+  shellPluginRegistry,
+  useVisibleShellSlots,
+} from "@/shell/plugin-registry";
+import { resolveLocalizedSlotTitle } from "@/shell/slot-helpers";
+import { hasToneIRPayload, validateToneIRProps } from "@/shell/tone-ir";
 import type { FileEntry, SpaceSummary } from "@/types";
 import { parseSpaceCollabFileUri, type RightPanelMode } from "./spaces-view-helpers";
 import { type ActiveFilePreview, SpacesFilePreview } from "./SpacesFilePreview";
@@ -18,6 +24,16 @@ const SpacesGitTab = lazy(() =>
 const SpacesCloudTab = lazy(() =>
   import("./SpacesCloudTab").then((m) => ({ default: m.SpacesCloudTab })),
 );
+const LazyL1ToneBlockView = lazy(() =>
+  import("@/shell/L1ToneBlockView").then((m) => ({ default: m.L1ToneBlockView })),
+);
+
+export interface SpaceRightPanelPayload {
+  space: SpaceSummary;
+  preview: ActiveFilePreview | null;
+  isZh: boolean;
+  onNavigateUri?: FdbNavigateHandler;
+}
 
 export interface SpacesRightCanvasProps {
   space: SpaceSummary;
@@ -46,6 +62,90 @@ export interface SpacesRightCanvasProps {
   onNavigateUri?: FdbNavigateHandler;
 }
 
+function SpaceRightPanelSlotBody({
+  slot,
+  payload,
+}: {
+  slot: ShellSlotEntry<SpaceRightPanelPayload>;
+  payload: SpaceRightPanelPayload;
+}) {
+  const title = resolveLocalizedSlotTitle(slot, payload.isZh);
+  if (typeof slot.render === "function") {
+    return <>{slot.render(payload)}</>;
+  }
+  if (slot.component) {
+    const SlotComponent = slot.component;
+    return <SlotComponent />;
+  }
+  if (slot.renderTier === "l1_block" || hasToneIRPayload(slot.meta)) {
+    const validated = validateToneIRProps(slot.meta);
+    if (validated.ok && validated.doc) {
+      return (
+        <Suspense
+          fallback={
+            <div className="py-4">
+              <ToneSkeleton variant="text" lines={3} />
+            </div>
+          }
+        >
+          <LazyL1ToneBlockView
+            doc={validated.doc}
+            title={title}
+            locale={payload.isZh ? "zh-CN" : "en"}
+          />
+        </Suspense>
+      );
+    }
+    return (
+      <div
+        role="alert"
+        className="rounded-[var(--tone-radius-sm)] border border-[var(--tone-danger-border)] bg-[var(--tone-danger-soft)] px-3 py-2 text-[length:var(--tone-text-sm)] text-[var(--tone-danger-ink)]"
+      >
+        {payload.isZh ? "扩展面板声明无效，无法渲染。" : "Invalid extension panel definition."}
+      </div>
+    );
+  }
+
+  const description =
+    (payload.isZh
+      ? typeof slot.meta?.descriptionZh === "string"
+        ? slot.meta.descriptionZh
+        : undefined
+      : typeof slot.meta?.description === "string"
+        ? slot.meta.description
+        : undefined) ?? (typeof slot.meta?.description === "string" ? slot.meta.description : "");
+  const targetUri =
+    typeof slot.meta?.uri === "string"
+      ? slot.meta.uri
+      : slot.uriPattern &&
+          (slot.uriPattern.startsWith("fdb://") || slot.uriPattern.startsWith("#/"))
+        ? slot.uriPattern
+        : slot.path
+          ? slot.path.startsWith("#")
+            ? slot.path
+            : `#${slot.path.startsWith("/") ? slot.path : `/${slot.path}`}`
+          : "";
+
+  return (
+    <div className="space-y-2">
+      {description ? (
+        <p className="text-[length:var(--tone-text-sm)] text-[var(--tone-ink-secondary)]">
+          {description}
+        </p>
+      ) : null}
+      {targetUri && payload.onNavigateUri ? (
+        <ToneButton
+          variant="secondary"
+          size="xs"
+          onClick={() => payload.onNavigateUri?.(targetUri)}
+        >
+          {payload.isZh ? "打开扩展视图" : "Open extension"}
+        </ToneButton>
+      ) : null}
+    </div>
+  );
+}
+
 export function SpacesRightCanvas({
   space,
   currentUserId,
@@ -69,6 +169,19 @@ export function SpacesRightCanvas({
   onRevealPath,
   onNavigateUri,
 }: SpacesRightCanvasProps) {
+  const registeredRightPanels = useVisibleShellSlots<SpaceRightPanelPayload>("space.rightPanel");
+  const pluginPanels = useMemo(
+    () =>
+      registeredRightPanels.filter(
+        (slot) => slot.id !== "space.panel.git" && slot.id !== "space.panel.cloud",
+      ),
+    [registeredRightPanels],
+  );
+  const [selectedPluginIdx, setSelectedPluginIdx] = useState(0);
+  const safePluginIdx =
+    pluginPanels.length > 0 ? Math.min(selectedPluginIdx, pluginPanels.length - 1) : 0;
+  const activePluginPanel = pluginPanels[safePluginIdx];
+
   return (
     <ToneTransitionPanel
       activeKey={effectiveRightPanel}
@@ -138,44 +251,91 @@ export function SpacesRightCanvas({
           </Suspense>
         </div>
       ) : (
-        <SpacesFilePreview
-          spaceSlug={space.slug}
-          preview={preview}
-          loading={loadingPreview}
-          draftContent={draftContent}
-          saving={saving}
-          autoEditPath={autoEditPath}
-          onChangeDraft={onChangeDraft}
-          onSaveTextFile={onSaveTextFile}
-          onLoadSheetPage={(entry, sheet, offset) => onLoadSheetPage(entry, sheet, offset)}
-          onOpenCollab={(uri, title) =>
-            shellPluginRegistry.openResourceDrawer({
-              spaceSlug: space.slug,
-              uri,
-              title,
-              currentUserId,
-              onNavigateUri,
-              onOpenUri: (targetUri) => {
-                const relPath = parseSpaceCollabFileUri(space.slug, targetUri);
-                if (relPath !== null) {
-                  shellPluginRegistry.closeResourceDrawer();
-                  onSetRightPanel("preview");
-                  void onOpenByRelPath(relPath);
-                } else if (onNavigateUri) {
-                  shellPluginRegistry.closeResourceDrawer();
-                  onNavigateUri(targetUri);
-                }
-              },
-            })
-          }
-          onOpenRenameMove={onOpenRenameMove}
-          onOpenVersions={onOpenVersions}
-          onReindexFile={onReindexFile}
-          onAskAiAboutFile={onAskAiAboutFile}
-          onRevealPath={onRevealPath}
-          onOpenGitRepo={() => onSetRightPanel("git")}
-          onNavigateUri={onNavigateUri}
-        />
+        <div className="space-y-4">
+          <SpacesFilePreview
+            spaceSlug={space.slug}
+            preview={preview}
+            loading={loadingPreview}
+            draftContent={draftContent}
+            saving={saving}
+            autoEditPath={autoEditPath}
+            onChangeDraft={onChangeDraft}
+            onSaveTextFile={onSaveTextFile}
+            onLoadSheetPage={(entry, sheet, offset) => onLoadSheetPage(entry, sheet, offset)}
+            onOpenCollab={(uri, title) =>
+              shellPluginRegistry.openResourceDrawer({
+                spaceSlug: space.slug,
+                uri,
+                title,
+                currentUserId,
+                onNavigateUri,
+                onOpenUri: (targetUri) => {
+                  const relPath = parseSpaceCollabFileUri(space.slug, targetUri);
+                  if (relPath !== null) {
+                    shellPluginRegistry.closeResourceDrawer();
+                    onSetRightPanel("preview");
+                    void onOpenByRelPath(relPath);
+                  } else if (onNavigateUri) {
+                    shellPluginRegistry.closeResourceDrawer();
+                    onNavigateUri(targetUri);
+                  }
+                },
+              })
+            }
+            onOpenRenameMove={onOpenRenameMove}
+            onOpenVersions={onOpenVersions}
+            onReindexFile={onReindexFile}
+            onAskAiAboutFile={onAskAiAboutFile}
+            onRevealPath={onRevealPath}
+            onOpenGitRepo={() => onSetRightPanel("git")}
+            onNavigateUri={onNavigateUri}
+          />
+          {activePluginPanel ? (
+            <section
+              data-shell-slot="space.rightPanel"
+              data-slot-id={activePluginPanel.id}
+              aria-label={isZh ? "空间扩展面板" : "Space extension panels"}
+              className="space-y-3 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--tone-border-subtle)] pb-2">
+                <span className="text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
+                  {resolveLocalizedSlotTitle(activePluginPanel, isZh)}
+                </span>
+                {pluginPanels.length > 1 ? (
+                  <div
+                    role="tablist"
+                    aria-label={isZh ? "切换扩展面板" : "Switch extension panels"}
+                    className="flex flex-wrap gap-1.5"
+                  >
+                    {pluginPanels.map((panel, idx) => {
+                      const isSelected = idx === safePluginIdx;
+                      return (
+                        <button
+                          key={panel.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={isSelected}
+                          onClick={() => setSelectedPluginIdx(idx)}
+                          className={
+                            isSelected
+                              ? "tone-focus inline-flex cursor-pointer items-center rounded-[var(--tone-radius-sm)] border border-[var(--tone-accent)] bg-[var(--tone-accent-soft)] px-2 py-0.5 text-xs font-medium text-[var(--tone-accent-ink)] transition-colors duration-150"
+                              : "tone-focus inline-flex cursor-pointer items-center rounded-[var(--tone-radius-sm)] border border-[var(--tone-border)] bg-[var(--tone-bg-elevated)] px-2 py-0.5 text-xs font-medium text-[var(--tone-ink-secondary)] transition-colors duration-150 hover:bg-[var(--tone-bg-hover)]"
+                          }
+                        >
+                          {resolveLocalizedSlotTitle(panel, isZh)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+              </div>
+              <SpaceRightPanelSlotBody
+                slot={activePluginPanel}
+                payload={{ space, preview, isZh, onNavigateUri }}
+              />
+            </section>
+          ) : null}
+        </div>
       )}
     </ToneTransitionPanel>
   );

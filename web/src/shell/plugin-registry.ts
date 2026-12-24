@@ -43,6 +43,119 @@ export const STANDARD_UI_SLOTS = Object.freeze([
 
 export type ShellSlotKind = (typeof STANDARD_UI_SLOTS)[number];
 
+export type ShellSlotLifecycleStatus = "active" | "planned";
+export type ShellSlotWiringMode = "host_rendered" | "capability_flag" | "planned";
+
+export interface ShellSlotMetadata {
+  readonly slot: ShellSlotKind;
+  readonly status: ShellSlotLifecycleStatus;
+  readonly mode: ShellSlotWiringMode;
+  readonly host: string;
+  readonly description: string;
+}
+
+/**
+ * Explicit lifecycle & host wiring inventory for all 12 standard UI slots.
+ * Prevents "phantom slots" by declaring which slots are actively host-rendered,
+ * which drive built-in capability flags, and which remain planned.
+ */
+export const STANDARD_UI_SLOT_METADATA: Readonly<Record<ShellSlotKind, ShellSlotMetadata>> =
+  Object.freeze({
+    "nav.workspace": Object.freeze({
+      slot: "nav.workspace",
+      status: "active",
+      mode: "host_rendered",
+      host: "ShellSidebar",
+      description: "Primary workspace navigation items in the left sidebar and mobile drawer.",
+    }),
+    "nav.operations": Object.freeze({
+      slot: "nav.operations",
+      status: "active",
+      mode: "host_rendered",
+      host: "ShellSidebar",
+      description: "Operations and governance navigation items in the sidebar footer section.",
+    }),
+    "view.route": Object.freeze({
+      slot: "view.route",
+      status: "active",
+      mode: "host_rendered",
+      host: "ShellViewHost",
+      description:
+        "Main canvas route views (builtin React, L1 Tone IR blocks, or sandboxed L2/L3 iframe).",
+    }),
+    "space.rightPanel": Object.freeze({
+      slot: "space.rightPanel",
+      status: "active",
+      mode: "host_rendered",
+      host: "SpacesRightCanvas",
+      description:
+        "Space workspace right-hand extension panels (L1 Tone IR or custom renderers) alongside file preview.",
+    }),
+    "space.previewTab": Object.freeze({
+      slot: "space.previewTab",
+      status: "active",
+      mode: "capability_flag",
+      host: "SpacesFilePreview (via useShellCapabilities)",
+      description:
+        "Capability-flag slot toggling built-in Document Refinery parsed preview and RAG semantic chunks tabs.",
+    }),
+    "space.fileBadge": Object.freeze({
+      slot: "space.fileBadge",
+      status: "active",
+      mode: "host_rendered",
+      host: "SpacesTreeRow",
+      description: "Per-file metadata badges rendered inline on Space file tree rows.",
+    }),
+    "space.fileAction": Object.freeze({
+      slot: "space.fileAction",
+      status: "planned",
+      mode: "planned",
+      host: "SpacesTreeRow (planned)",
+      description:
+        "Planned per-file context menu action extension slot; not yet dynamically rendered.",
+    }),
+    "resource.drawer": Object.freeze({
+      slot: "resource.drawer",
+      status: "active",
+      mode: "host_rendered",
+      host: "ShellResourceDrawerHost",
+      description:
+        "Global fdb:// resource drawer hosting built-in CollabDrawer and registered plugin drawer panels.",
+    }),
+    "hub.toolRenderer": Object.freeze({
+      slot: "hub.toolRenderer",
+      status: "planned",
+      mode: "planned",
+      host: "HubView (planned)",
+      description:
+        "Planned custom AI tool-call output renderer slot in Hub conversations; not yet dynamically rendered.",
+    }),
+    "hub.contextProvider": Object.freeze({
+      slot: "hub.contextProvider",
+      status: "planned",
+      mode: "planned",
+      host: "HubView (planned)",
+      description:
+        "Planned AI conversation context provider slot; built-in entries are declared for discovery only.",
+    }),
+    "command.provider": Object.freeze({
+      slot: "command.provider",
+      status: "active",
+      mode: "host_rendered",
+      host: "CommandPalette",
+      description:
+        "Global Command Palette (Cmd/Ctrl+K) plugin commands, navigation shortcuts, and dynamic providers.",
+    }),
+    "settings.opsSection": Object.freeze({
+      slot: "settings.opsSection",
+      status: "active",
+      mode: "capability_flag",
+      host: "SettingsOpsTab (via useShellCapabilities)",
+      description:
+        "Capability-flag slot controlling built-in operations cards such as Document Refinery status.",
+    }),
+  });
+
 type ExtendedUIManifestSlotContribution = UIManifestSlotContribution & {
   path?: string;
   uri_pattern?: string;
@@ -181,6 +294,7 @@ export interface ResourceDrawerTarget {
   title?: string;
   spaceSlug: string;
   currentUserId?: string;
+  initialSlotId?: string;
   onOpenUri?: (uri: string) => void;
   onNavigateUri?: FdbNavigateHandler;
 }
