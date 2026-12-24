@@ -3,7 +3,7 @@
 FROM ubuntu:24.04
 
 ARG TARGETARCH
-ARG RUNNER_VERSION=2.323.0
+ARG RUNNER_VERSION=2.339.1
 ARG GO_VERSION=1.26.0
 ARG NODE_MAJOR=22
 ARG HELM_VERSION=3.16.4
@@ -36,10 +36,15 @@ RUN install -m 0755 -d /etc/apt/keyrings \
 RUN curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-${TARGETARCH}.tar.gz" \
     | tar -C /usr/local -xzf -
 
-# Node.js 22 + pnpm 12
+# Node.js 22 + pnpm 12 + pi read-only review agent + GitHub CLI (gh)
 RUN curl -fsSL "https://deb.nodesource.com/setup_${NODE_MAJOR}.x" | bash - \
     && apt-get install -y --no-install-recommends nodejs \
-    && npm install -g pnpm@12 \
+    && npm install -g pnpm@12 @earendil-works/pi-coding-agent \
+    && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+    && chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+    && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+       > /etc/apt/sources.list.d/github-cli.list \
+    && apt-get update && apt-get install -y --no-install-recommends gh \
     && rm -rf /var/lib/apt/lists/*
 
 # Helm CLI

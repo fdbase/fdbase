@@ -5,7 +5,7 @@
 #
 # Usage:
 #   cp .env.example .env   # fill in GITHUB_SCOPE, GITHUB_TARGET, GITHUB_ADMIN_TOKEN
-#   docker compose up -d --build --scale runner=6
+#   docker compose up -d --build --scale runner=6 --scale reviewer=4
 services:
   docker:
     image: docker:27-dind-rootless
@@ -60,6 +60,29 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     mem_limit: "${RUNNER_MEM_LIMIT:-2200m}"
+
+  # Dedicated lightweight read-only AI audit pool (`pi --read-only` + CherryBook DeepSeek).
+  # Fully decoupled from heavy build runners and has ZERO Docker daemon / dind access.
+  reviewer:
+    image: fdbase-ci-runner:latest
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      GITHUB_SCOPE: "${GITHUB_SCOPE:-repo}"
+      GITHUB_TARGET: "${GITHUB_TARGET:-fdbase/fdbase}"
+      GITHUB_ADMIN_TOKEN: "${GITHUB_ADMIN_TOKEN:-}"
+      RUNNER_NAME_PREFIX: "${REVIEWER_NAME_PREFIX:-fdbase-macmini-review}"
+      RUNNER_LABELS: "${REVIEWER_LABELS:-self-hosted,linux,fdbase-review}"
+      RUNNER_GROUP: "${RUNNER_GROUP:-Default}"
+      HTTP_PROXY: "${CI_HTTP_PROXY:-}"
+      HTTPS_PROXY: "${CI_HTTPS_PROXY:-}"
+      NO_PROXY: "${CI_NO_PROXY:-localhost,127.0.0.1,host.internal,host.docker.internal}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    mem_limit: "${REVIEWER_MEM_LIMIT:-512m}"
 
 volumes:
   fdbase_ci_dind_certs:
