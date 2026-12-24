@@ -628,9 +628,9 @@ describe("Issue #8 ShellViewHost + builtin-plugins zero-prop-drilling integratio
 
     try {
       // 1. Every builtin route entry must define a hook-connected `component`
-      assert.equal(BUILTIN_SHELL_PLUGIN_IDS.length, 11);
+      assert.equal(BUILTIN_SHELL_PLUGIN_IDS.length, 12);
       const builtinRoutes = scopedReg.getAllRouteEntries();
-      assert.equal(builtinRoutes.length, 11);
+      assert.equal(builtinRoutes.length, 12);
       for (const route of builtinRoutes) {
         assert.equal(
           typeof route.component,
