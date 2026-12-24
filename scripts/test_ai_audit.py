@@ -108,6 +108,49 @@ class TestAIAuditGate(unittest.TestCase):
         ])
         self.assertEqual(nums, [75, 76])
 
+    def test_resolve_audit_engine_and_pi_config(self) -> None:
+        engine, bin_path = ai_audit.resolve_audit_engine("api")
+        self.assertEqual(engine, "api")
+        self.assertIsNone(bin_path)
+
+        cfg = ai_audit.build_pi_models_config(
+            "https://ai.cherrybook.cc/v1/",
+            "test-key-placeholder",
+            "deepseek-v4.1-flash",
+            "responses",
+        )
+        cb = cfg["providers"]["cherrybook"]
+        self.assertEqual(cb["baseUrl"], "https://ai.cherrybook.cc/v1")
+        self.assertEqual(cb["api"], "openai-responses")
+        self.assertEqual(cb["models"][0]["id"], "deepseek-v4.1-flash")
+
+    def test_render_issue_escalation_comment_includes_pr_and_blockers(self) -> None:
+        md = ai_audit.render_issue_escalation_comment(
+            result={
+                "verdict": "ESCALATE",
+                "summary": "2-round deadlock on auth middleware",
+                "blockers": [
+                    {
+                        "severity": "P0",
+                        "file": "server/internal/core/auth/mw.go",
+                        "line": 88,
+                        "rule": "L1-auth",
+                        "detail": "missing tenant check",
+                        "fix": "enforce org_id scope",
+                    }
+                ],
+            },
+            pr_number=81,
+            github_repo="fdbase/fdbase",
+            round_num=2,
+            engine_label="pi-readonly-harness",
+            model="deepseek-v4.1-flash",
+        )
+        self.assertIn("https://github.com/fdbase/fdbase/pull/81", md)
+        self.assertIn("server/internal/core/auth/mw.go:88", md)
+        self.assertIn("pi-readonly-harness", md)
+        self.assertIn("status:needs-human", md)
+
 
 if __name__ == "__main__":
     unittest.main()

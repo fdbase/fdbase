@@ -18,9 +18,9 @@ Containerized, one-shot (`--ephemeral`) GitHub Actions runners built for high-th
 cd deploy/ci-runner
 cp .env.example .env
 # Edit .env with your host-local token and optional proxy
-docker compose up -d --build --scale runner=2
+docker compose up -d --build --scale runner=6 --scale reviewer=4
 ```
 
-Recommended concurrency by host RAM:
-- **16 GiB RAM (e.g. Apple M4 Mac mini)**: `--scale runner=2` (up to `3` with `RUNNER_MEM_LIMIT=3000m`)
-- **32+ GiB RAM / dedicated 16-core Linux**: `--scale runner=6`
+Dual-pool isolation on a 24h Mac mini (Apple M4 / 16 GiB RAM, 12 GiB OrbStack VM):
+- **Build pool (`runner`, labels `self-hosted,linux,fdbase-ci`)**: `--scale runner=6` (handles Go/Web/Desktop/Rust/Merge Queue with isolated `docker:27-dind-rootless` PG17).
+- **AI review pool (`reviewer`, labels `self-hosted,linux,fdbase-review`)**: `--scale reviewer=4` (`512m` cap each, zero Docker access, pre-installed `pi` CLI running strict `--tools read,grep,find,ls` cross-file blind audit so heavy builds never block PR reviews).

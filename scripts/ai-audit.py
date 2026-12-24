@@ -18,8 +18,10 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 from typing import Any
@@ -27,8 +29,10 @@ from typing import Any
 DEFAULT_BASE_URL = "https://ai.cherrybook.cc/v1"
 DEFAULT_MODEL = "deepseek-v4.1-flash"
 DEFAULT_API_MODE = "responses"
+DEFAULT_ENGINE = "auto"
 DEFAULT_MAX_DIFF_CHARS = 120_000
 DEFAULT_MAX_ROUNDS = 2
+DEFAULT_PI_TIMEOUT_SEC = 180
 
 ISSUE_REF_RE = re.compile(
     r"(?:(?:closes|fixes|resolves|refs|issue)\s+|(?:\())#([0-9]+)",
@@ -447,12 +451,180 @@ Body:
 """
 
 
+PI_AGENT_ADDENDUM = """
+AGENTIC READ-ONLY HARNESS INSTRUCTIONS:
+- You are running in a detached read-only worktree of the PR head commit with ONLY read-only tools: read, grep, find, ls.
+- Do NOT guess cross-file behavior from the diff alone: when a PR changes function signatures, interfaces, migrations, schemas, or L1/L2 boundaries, use `grep` and `read` to verify real callers, tests, and referenced ADR/architecture docs.
+- Be disciplined with tool budget: perform at most 6-8 targeted read/grep calls on high-signal files so reviews stay fast and cost-effective.
+- Every item in `blockers` MUST be backed by concrete evidence you verified via diff or `read`/`grep` (real file path + line number).
+- Output ONLY the final JSON object (no surrounding markdown prose).
+"""
+
+
+def resolve_audit_engine(requested: str, pi_bin: str | None = None) -> tuple[str, str | None]:
+    """Select 'pi' (read-only agent harness) or 'api' (direct Responses/Chat HTTP)."""
+    req = (requested or DEFAULT_ENGINE).strip().lower()
+    resolved_pi = pi_bin.strip() if pi_bin else (shutil.which("pi") or "")
+    if not resolved_pi:
+        fallback = Path.home() / ".local" / "bin" / "pi"
+        if fallback.is_file() and os.access(fallback, os.X_OK):
+            resolved_pi = str(fallback)
+
+    if req == "api":
+        return "api", None
+    if req == "pi":
+        if not resolved_pi:
+            raise RuntimeError("AI_AUDIT_ENGINE=pi requested, but 'pi' CLI was not found in PATH.")
+        return "pi", resolved_pi
+    # auto: prefer pi --read-only harness when installed, gracefully fall back to direct API
+    if resolved_pi:
+        return "pi", resolved_pi
+    return "api", None
+
+
+def build_pi_models_config(base_url: str, api_key: str, model: str, api_mode: str) -> dict[str, Any]:
+    api_type = "openai-completions" if api_mode == "chat" else "openai-responses"
+    return {
+        "providers": {
+            "cherrybook": {
+                "baseUrl": base_url.rstrip("/"),
+                "api": api_type,
+                "apiKey": api_key,
+                "models": [
+                    {
+                        "id": model,
+                        "name": model,
+                        "api": api_type,
+                        "reasoning": True,
+                        "input": ["text"],
+                        "contextWindow": 1048576,
+                        "maxTokens": 65536,
+                    }
+                ],
+            }
+        }
+    }
+
+
+def call_pi_audit_agent(
+    pi_bin: str,
+    repo_root: Path,
+    head_sha: str,
+    base_url: str,
+    api_key: str,
+    model: str,
+    api_mode: str,
+    user_prompt: str,
+    reasoning_effort: str = "low",
+    timeout_sec: int = DEFAULT_PI_TIMEOUT_SEC,
+) -> dict[str, Any]:
+    """Run pi CLI in strict read-only tool mode inside an isolated detached worktree."""
+    thinking = reasoning_effort if reasoning_effort in ("off", "minimal", "low", "medium", "high", "max") else "low"
+    system_prompt = SYSTEM_PROMPT + "\n" + PI_AGENT_ADDENDUM
+
+    with tempfile.TemporaryDirectory(prefix="fdbase-pi-agent-") as agent_dir, tempfile.TemporaryDirectory(
+        prefix="fdbase-pi-wt-"
+    ) as wt_parent:
+        os.chmod(agent_dir, 0o700)
+        models_path = Path(agent_dir) / "models.json"
+        models_path.write_text(
+            json.dumps(build_pi_models_config(base_url, api_key, model, api_mode)),
+            encoding="utf-8",
+        )
+        os.chmod(models_path, 0o600)
+
+        wt_dir = Path(wt_parent) / "pr-head"
+        subprocess.run(
+            ["git", "-C", str(repo_root), "worktree", "add", "--detach", "--quiet", str(wt_dir), head_sha],
+            check=True,
+            text=True,
+            capture_output=True,
+        )
+        try:
+            cmd = [
+                pi_bin,
+                "-p",
+                "--no-session",
+                "--no-extensions",
+                "--agent-dir",
+                agent_dir,
+                "--provider",
+                "cherrybook",
+                "--model",
+                model,
+                "--thinking",
+                thinking,
+                "--tools",
+                "read,grep,find,ls",
+                "--system-prompt",
+                system_prompt,
+                user_prompt,
+            ]
+            # Strip sensitive env vars before invoking pi inside the PR worktree
+            clean_env = {
+                k: v
+                for k, v in os.environ.items()
+                if k not in ("AI_AUDIT_API_KEY", "CHERRYBOOK_API_KEY", "GITHUB_TOKEN", "GH_TOKEN")
+            }
+            proc = subprocess.run(
+                cmd,
+                cwd=str(wt_dir),
+                env=clean_env,
+                text=True,
+                capture_output=True,
+                timeout=timeout_sec,
+            )
+            if proc.returncode != 0:
+                stderr_snip = (proc.stderr or proc.stdout or "")[-600:]
+                raise RuntimeError(f"pi --read-only audit exited {proc.returncode}: {stderr_snip}")
+            return parse_audit_json(proc.stdout)
+        finally:
+            subprocess.run(
+                ["git", "-C", str(repo_root), "worktree", "remove", "--force", str(wt_dir)],
+                text=True,
+                capture_output=True,
+            )
+
+
+def render_issue_escalation_comment(
+    result: dict[str, Any],
+    pr_number: int,
+    github_repo: str,
+    round_num: int,
+    engine_label: str,
+    model: str,
+) -> str:
+    """Render silent archival report written back to the linked Issue when a PR stalls/escalates."""
+    pr_link = f"https://github.com/{github_repo}/pull/{pr_number}" if github_repo else f"PR #{pr_number}"
+    lines = [
+        f"<!-- fdbase-issue-escalation pr={pr_number} round={round_num} -->",
+        f"### AI Audit Escalation Archived · PR #{pr_number} (`status:needs-human`)",
+        f"- **PR**: {pr_link} · **Engine**: `{engine_label}` (`{model}`) · **Round**: `{round_num}`",
+        f"- **Status**: 本次实现 PR 经自动审查未能收敛，已按异步闭环协议静默挂起并归档卡点至本 Issue（未合入 `main`，不阻塞其他并行队列）。",
+        f"- **Summary**: {result['summary']}",
+    ]
+    if result["blockers"]:
+        lines.append("\n#### Archived Blockers & Next Direction")
+        for idx, b in enumerate(result["blockers"], 1):
+            sev = b.get("severity", "P1")
+            fpath = b.get("file", "unknown")
+            line = b.get("line", 0)
+            rule = b.get("rule", "")
+            detail = b.get("detail", "")
+            fix = b.get("fix", "")
+            lines.append(f"{idx}. **[{sev}]** `{fpath}:{line}` ({rule}) — {detail}")
+            if fix:
+                lines.append(f"   - Suggested Fix: {fix}")
+    return "\n".join(lines) + "\n"
+
+
 def render_pr_comment(
     result: dict[str, Any],
     round_num: int,
     model: str,
     risk_tier: str,
     linked_issue_nums: list[int],
+    engine_label: str = "responses-api",
 ) -> str:
     verdict = result["verdict"]
     badge = {"PASS": "PASS (0 Blocker)", "BLOCK": "BLOCK", "ESCALATE": "ESCALATE -> Needs Human"}[verdict]
@@ -461,7 +633,7 @@ def render_pr_comment(
     lines = [
         f"<!-- fdbase-ai-audit round={round_num} verdict={verdict} -->",
         f"### Independent AI Audit · `{badge}`",
-        f"- **Model**: `{model}` · **Risk Tier**: `{risk_tier}` · **Round**: `{round_num}` · **Linked Issues**: {issues_str}",
+        f"- **Engine**: `{engine_label}` · **Model**: `{model}` · **Risk Tier**: `{risk_tier}` · **Round**: `{round_num}` · **Linked Issues**: {issues_str}",
         f"- **Summary**: {result['summary']}",
     ]
 
@@ -577,6 +749,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pr-title", default="", help="Pull request title")
     parser.add_argument("--pr-body", default="", help="Pull request body")
     parser.add_argument("--github-repo", default=os.environ.get("GITHUB_REPOSITORY", ""), help="owner/repo")
+    parser.add_argument("--engine", default=os.environ.get("AI_AUDIT_ENGINE", DEFAULT_ENGINE), choices=["auto", "pi", "api"], help="Audit engine: auto (prefer pi --read-only), pi, or api")
+    parser.add_argument("--pi-bin", default=os.environ.get("AI_AUDIT_PI_BIN", ""), help="Optional explicit path to pi binary")
     parser.add_argument("--verify-merge-group", action="store_true", help="Fast-verify constituent PR audits in merge_group")
     parser.add_argument("--dry-run", action="store_true", help="Skip GitHub comment/label writebacks")
     args = parser.parse_args(argv)
@@ -659,16 +833,39 @@ def main(argv: list[str] | None = None) -> int:
     if not reasoning_effort:
         reasoning_effort = "low"
 
-    raw_result = call_audit_model(
-        base_url,
-        api_key,
-        model,
-        api_mode,
-        user_prompt,
-        reasoning_effort=reasoning_effort,
-    )
+    engine, resolved_pi = resolve_audit_engine(args.engine, args.pi_bin or None)
+    if engine == "pi" and resolved_pi:
+        engine_label = "pi-readonly-harness"
+        raw_result = call_pi_audit_agent(
+            pi_bin=resolved_pi,
+            repo_root=repo_root,
+            head_sha=args.head_sha,
+            base_url=base_url,
+            api_key=api_key,
+            model=model,
+            api_mode=api_mode,
+            user_prompt=user_prompt,
+            reasoning_effort=reasoning_effort,
+        )
+    else:
+        engine_label = f"direct-{api_mode}-api"
+        raw_result = call_audit_model(
+            base_url,
+            api_key,
+            model,
+            api_mode,
+            user_prompt,
+            reasoning_effort=reasoning_effort,
+        )
     final_result, round_num = apply_circuit_breaker(raw_result, prior_block_rounds, max_rounds=max_rounds)
-    comment_md = render_pr_comment(final_result, round_num, model, risk_tier, linked_issue_nums)
+    comment_md = render_pr_comment(
+        final_result,
+        round_num,
+        model,
+        risk_tier,
+        linked_issue_nums,
+        engine_label=engine_label,
+    )
     print(comment_md)
 
     if not args.dry_run and gh_token and args.github_repo and args.pr_number > 0:
@@ -687,7 +884,35 @@ def main(argv: list[str] | None = None) -> int:
                     {"labels": ["status:needs-human"]},
                 )
             except Exception as exc:
-                print(f"WARN: failed to add status:needs-human label: {exc}", file=sys.stderr)
+                print(f"WARN: failed to add status:needs-human label on PR: {exc}", file=sys.stderr)
+
+            # Silent Issue archival loop: record stalled PR blockers back onto each linked Issue
+            issue_report = render_issue_escalation_comment(
+                result=final_result,
+                pr_number=args.pr_number,
+                github_repo=args.github_repo,
+                round_num=round_num,
+                engine_label=engine_label,
+                model=model,
+            )
+            for issue_num in linked_issue_nums[:3]:
+                if issue_num == args.pr_number:
+                    continue
+                try:
+                    github_api_request(
+                        "POST",
+                        f"https://api.github.com/repos/{args.github_repo}/issues/{issue_num}/comments",
+                        gh_token,
+                        {"body": issue_report},
+                    )
+                    github_api_request(
+                        "POST",
+                        f"https://api.github.com/repos/{args.github_repo}/issues/{issue_num}/labels",
+                        gh_token,
+                        {"labels": ["status:needs-human"]},
+                    )
+                except Exception as exc:
+                    print(f"WARN: failed to archive escalation to linked Issue #{issue_num}: {exc}", file=sys.stderr)
 
     return 0 if final_result["verdict"] == "PASS" else 1
 
