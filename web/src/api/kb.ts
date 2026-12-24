@@ -13,11 +13,13 @@ import type {
   AssetSyncRun,
   BindGitRepositoryRequest,
   CreateAssetStoreRequest,
+  FederatedSearchItem,
   FileContent,
   FileEntry,
   GitIssue,
   GitRepository,
   GitSyncRun,
+  ResolvedFdbResource,
   SearchHit,
   SheetPreviewResponse,
   SpaceSummary,
@@ -88,11 +90,48 @@ export const kbApi = {
     );
   },
 
-  writeFile(slug: string, path: string, content: string): Promise<FileEntry> {
+  writeFile(
+    slug: string,
+    path: string,
+    content: string,
+    options?: { expectedSha256?: string },
+  ): Promise<FileEntry> {
+    const expectedSha256 = options?.expectedSha256?.trim();
+    const payload: { path: string; content: string; expected_sha256?: string } = { path, content };
+    const headers: Record<string, string> = {};
+    if (expectedSha256) {
+      payload.expected_sha256 = expectedSha256;
+      headers["If-Match"] = expectedSha256;
+    }
     return requestJSON<FileEntry>(`/api/v1/spaces/${encodeURIComponent(slug)}/file`, {
       method: "PUT",
-      body: JSON.stringify({ path, content }),
+      headers: Object.keys(headers).length > 0 ? headers : undefined,
+      body: JSON.stringify(payload),
     });
+  },
+
+  async searchFederated(
+    query: string,
+    opts?: { space?: string; types?: string; limit?: number; signal?: AbortSignal },
+  ): Promise<FederatedSearchItem[]> {
+    const sp = new URLSearchParams();
+    sp.set("q", query);
+    if (opts?.space && opts.space !== "all") sp.set("space", opts.space);
+    if (opts?.types && opts.types !== "all") sp.set("types", opts.types);
+    sp.set("limit", String(opts?.limit ?? 10));
+    const res = await requestJSON<{ items?: FederatedSearchItem[] }>(
+      `/api/v1/search?${sp.toString()}`,
+      signalInit(opts),
+    );
+    return Array.isArray(res?.items) ? res.items : [];
+  },
+
+  resolveResource(uri: string, options?: ApiRequestOptions): Promise<ResolvedFdbResource> {
+    const sp = new URLSearchParams({ uri });
+    return requestJSON<ResolvedFdbResource>(
+      `/api/v1/resources/resolve?${sp.toString()}`,
+      signalInit(options),
+    );
   },
 
   deleteEntry(slug: string, path: string): Promise<{ deleted: string }> {

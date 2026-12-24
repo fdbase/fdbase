@@ -34,7 +34,8 @@ func init() {
 			errors.Is(err, modkb.ErrUploadNotFound),
 			errors.Is(err, modkb.ErrSheetNotFound):
 			return http.StatusNotFound, "NOT_FOUND"
-		case errors.Is(err, modkb.ErrPathConflict):
+		case errors.Is(err, modkb.ErrPathConflict),
+			errors.Is(err, modkb.ErrVersionConflict):
 			return http.StatusConflict, "CONFLICT"
 		case errors.Is(err, modkb.ErrDiskFull),
 			errors.Is(err, modkb.ErrQuotaExceeded):
@@ -300,10 +301,12 @@ type ReadSpaceFileOutput struct {
 }
 
 type WriteSpaceFileInput struct {
-	Slug string `path:"slug"`
-	Body struct {
-		Path    string `json:"path" minLength:"1"`
-		Content string `json:"content"`
+	Slug    string `path:"slug"`
+	IfMatch string `header:"If-Match"`
+	Body    struct {
+		Path           string `json:"path" minLength:"1"`
+		Content        string `json:"content"`
+		ExpectedSHA256 string `json:"expected_sha256,omitempty"`
 	}
 }
 
@@ -1119,7 +1122,11 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 		if err := httpx.CheckSpacePermission(ctx, h.Auth, sp.ID, auth.PermWrite); err != nil {
 			return nil, err
 		}
-		sf, err := h.KBVFS.WriteFile(ctx, sp.Slug, in.Body.Path, []byte(in.Body.Content), "", httpx.CurrentUserID(ctx))
+		expectedSHA := strings.TrimSpace(in.Body.ExpectedSHA256)
+		if expectedSHA == "" {
+			expectedSHA = strings.TrimSpace(in.IfMatch)
+		}
+		sf, err := h.KBVFS.WriteFileWithExpectedSHA256(ctx, sp.Slug, in.Body.Path, []byte(in.Body.Content), "", httpx.CurrentUserID(ctx), expectedSHA)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -1132,6 +1139,7 @@ func (h *Handler) registerSpaceRoutes(api huma.API) {
 			IsDir:     false,
 			SizeBytes: sf.SizeBytes,
 			MimeType:  sf.MimeType,
+			SHA256:    sf.SHA256,
 			UpdatedAt: sf.UpdatedAt,
 		}}, nil
 	})

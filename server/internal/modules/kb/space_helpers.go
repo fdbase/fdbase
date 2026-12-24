@@ -2,6 +2,8 @@ package kb
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -61,6 +63,7 @@ type FileContent struct {
 	Name      string    `json:"name"`
 	SizeBytes int64     `json:"size_bytes"`
 	MimeType  string    `json:"mime_type"`
+	SHA256    string    `json:"sha256,omitempty"`
 	Content   string    `json:"content"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -204,6 +207,7 @@ func (s *VFSService) ReadTextFile(ctx context.Context, spaceSlug, relPath string
 	}
 	mimeType := detectMimeType(cleanPath)
 	updatedAt := info.ModTime
+	fileSHA256 := ""
 	if meta != nil {
 		if meta.MimeType != "" {
 			mimeType = meta.MimeType
@@ -211,12 +215,18 @@ func (s *VFSService) ReadTextFile(ctx context.Context, spaceSlug, relPath string
 		if !meta.UpdatedAt.IsZero() {
 			updatedAt = meta.UpdatedAt
 		}
+		fileSHA256 = meta.SHA256
+	}
+	if fileSHA256 == "" {
+		sum := sha256.Sum256(raw)
+		fileSHA256 = hex.EncodeToString(sum[:])
 	}
 	return FileContent{
 		RelPath:   cleanPath,
 		Name:      filepath.Base(cleanPath),
 		SizeBytes: int64(len(raw)),
 		MimeType:  mimeType,
+		SHA256:    fileSHA256,
 		Content:   string(raw),
 		UpdatedAt: updatedAt,
 	}, nil

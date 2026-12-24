@@ -75,6 +75,7 @@ var (
 	ErrSpaceNotFound      = errors.New("kb: space not found")
 	ErrFileNotFound       = errors.New("kb: file not found")
 	ErrPathConflict       = errors.New("kb: an active file already exists at this path")
+	ErrVersionConflict    = errors.New("kb: file was modified since last read")
 	ErrUploadNotFound     = errors.New("kb: upload session not found")
 	ErrUploadIncomplete   = errors.New("kb: upload session is missing required parts")
 	ErrUploadSizeMismatch = errors.New("kb: merged upload size does not match declared total size")
@@ -238,6 +239,7 @@ type FileEntry struct {
 	IsDir     bool      `json:"is_dir"`
 	SizeBytes int64     `json:"size_bytes"`
 	MimeType  string    `json:"mime_type"`
+	SHA256    string    `json:"sha256,omitempty"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
 

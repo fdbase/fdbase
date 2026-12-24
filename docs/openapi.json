@@ -9363,6 +9363,9 @@
           "rel_path": {
             "type": "string"
           },
+          "sha256": {
+            "type": "string"
+          },
           "size_bytes": {
             "format": "int64",
             "type": "integer"
@@ -9404,6 +9407,9 @@
             "type": "string"
           },
           "rel_path": {
+            "type": "string"
+          },
+          "sha256": {
             "type": "string"
           },
           "size_bytes": {
@@ -26341,6 +26347,9 @@
           "content": {
             "type": "string"
           },
+          "expected_sha256": {
+            "type": "string"
+          },
           "path": {
             "minLength": 1,
             "type": "string"
@@ -38063,6 +38072,13 @@
             "in": "path",
             "name": "slug",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
             "schema": {
               "type": "string"
             }

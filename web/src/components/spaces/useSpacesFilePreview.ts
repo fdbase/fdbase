@@ -1,6 +1,6 @@
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 
-import { api, isAbortError } from "@/api";
+import { ApiError, api, isAbortError } from "@/api";
 import { toneToast } from "@/components/ui/toaster";
 import { apiData } from "@/lib/api-data";
 import type { KBTreeEntry } from "@/lib/api-kb";
@@ -18,6 +18,13 @@ import {
 import type { ActiveFilePreview } from "./SpacesFilePreview";
 
 type TranslateFn = (key: TranslationKey, vars?: Record<string, string | number>) => string;
+
+export interface SaveConflictState {
+  path: string;
+  localContent: string;
+  serverContent: string;
+  serverSha256?: string;
+}
 
 export interface UseSpacesFilePreviewOptions {
   spaceSlug: string;
@@ -59,6 +66,7 @@ export function useSpacesFilePreview({
   const [saving, setSaving] = useState(false);
   const [autoEditPath, setAutoEditPath] = useState<string | null>(null);
   const [pendingNavAction, setPendingNavAction] = useState<(() => void) | null>(null);
+  const [conflictState, setConflictState] = useState<SaveConflictState | null>(null);
 
   useEffect(() => {
     return () => {
@@ -156,10 +164,11 @@ export function useSpacesFilePreview({
         setPreview({
           kind: "text",
           file: fc,
-          sha256: entry.sha256,
+          sha256: fc.sha256 || entry.sha256,
           refineryStatus: nextRefineryStatus,
         });
         setDraftContent(fc.content);
+        setConflictState(null);
       } catch (err) {
         if (isAbortError(err) || controller.signal.aborted) return;
         setPreview({
@@ -291,8 +300,9 @@ export function useSpacesFilePreview({
         try {
           const fc = await api.readFile(spaceSlug, info.normalized, { signal: controller.signal });
           if (!active) return;
-          setPreview({ kind: "text", file: fc });
+          setPreview({ kind: "text", file: fc, sha256: fc.sha256 });
           setDraftContent(fc.content);
+          setConflictState(null);
         } catch (err) {
           if (!active || isAbortError(err)) return;
           setPreview({ kind: "binary", entry: syntheticEntry });
@@ -349,43 +359,108 @@ export function useSpacesFilePreview({
     [guardDirtyNavigation, onError, onSetMobilePane, onSetRightPanel, tRef],
   );
 
-  const handleSaveFile = useCallback(async () => {
-    if (!preview || preview.kind !== "text") return;
-    const currentFile = preview.file;
-    const contentToSave = draftContent;
-    setSaving(true);
-    onError(null);
-    try {
-      const savedEntry = await api.writeFile(spaceSlug, currentFile.rel_path, contentToSave);
+  const handleSaveFile = useCallback(
+    async (opts?: { forceSha256?: string; contentOverride?: string }) => {
+      if (!preview || preview.kind !== "text") return;
+      const currentFile = preview.file;
+      const contentToSave = opts?.contentOverride ?? draftContent;
+      const expectedSha256 = opts?.forceSha256 ?? preview.sha256 ?? currentFile.sha256;
+      setSaving(true);
+      onError(null);
       try {
-        const refreshed = await api.readFile(spaceSlug, currentFile.rel_path);
-        setPreview({
-          kind: "text",
-          file: refreshed,
-          sha256: preview.sha256,
-          refineryStatus: refineryEnabled ? preview.refineryStatus : undefined,
-        });
-        setDraftContent(refreshed.content);
-      } catch {
-        setPreview({
-          kind: "text",
-          file: {
-            ...currentFile,
-            content: contentToSave,
-            size_bytes: savedEntry?.size_bytes ?? contentToSave.length,
-          },
-          sha256: preview.sha256,
-          refineryStatus: refineryEnabled ? preview.refineryStatus : undefined,
-        });
+        const savedEntry = await api.writeFile(
+          spaceSlug,
+          currentFile.rel_path,
+          contentToSave,
+          expectedSha256 ? { expectedSha256 } : undefined,
+        );
+        setConflictState(null);
+        try {
+          const refreshed = await api.readFile(spaceSlug, currentFile.rel_path);
+          setPreview({
+            kind: "text",
+            file: refreshed,
+            sha256: refreshed.sha256 || savedEntry?.sha256 || preview.sha256,
+            refineryStatus: refineryEnabled ? preview.refineryStatus : undefined,
+          });
+          setDraftContent(refreshed.content);
+        } catch {
+          setPreview({
+            kind: "text",
+            file: {
+              ...currentFile,
+              content: contentToSave,
+              sha256: savedEntry?.sha256 || currentFile.sha256,
+              size_bytes: savedEntry?.size_bytes ?? contentToSave.length,
+            },
+            sha256: savedEntry?.sha256 || preview.sha256,
+            refineryStatus: refineryEnabled ? preview.refineryStatus : undefined,
+          });
+          setDraftContent(contentToSave);
+        }
+        onRefreshTree();
+        toneToast.success(tRef.current("vault.savedToast"));
+      } catch (err) {
+        if (err instanceof ApiError && (err.status === 409 || err.code === "CONFLICT")) {
+          try {
+            const latest = await api.readFile(spaceSlug, currentFile.rel_path);
+            setConflictState({
+              path: currentFile.rel_path,
+              localContent: contentToSave,
+              serverContent: latest.content,
+              serverSha256: latest.sha256,
+            });
+            toneToast.warning(tRef.current("wiki.conflict.toast"));
+            return;
+          } catch {
+            // Fall through to standard humanized error when latest copy cannot be fetched.
+          }
+        }
+        onError(formatHumanError(err, tRef.current, "vault.saveFailed").message);
+      } finally {
+        setSaving(false);
       }
-      onRefreshTree();
-      toneToast.success(tRef.current("vault.savedToast"));
-    } catch (err) {
-      onError(formatHumanError(err, tRef.current, "vault.saveFailed").message);
-    } finally {
-      setSaving(false);
-    }
-  }, [draftContent, onError, onRefreshTree, preview, refineryEnabled, spaceSlug, tRef]);
+    },
+    [draftContent, onError, onRefreshTree, preview, refineryEnabled, spaceSlug, tRef],
+  );
+
+  const acceptServerConflict = useCallback(() => {
+    if (!conflictState || !preview || preview.kind !== "text") return;
+    setPreview({
+      ...preview,
+      file: {
+        ...preview.file,
+        content: conflictState.serverContent,
+        sha256: conflictState.serverSha256 ?? preview.file.sha256,
+      },
+      sha256: conflictState.serverSha256 ?? preview.sha256,
+    });
+    setDraftContent(conflictState.serverContent);
+    setConflictState(null);
+  }, [conflictState, preview]);
+
+  const overwriteWithLocalConflict = useCallback(async () => {
+    if (!conflictState) return;
+    await handleSaveFile({
+      forceSha256: conflictState.serverSha256 ?? "",
+      contentOverride: conflictState.localContent,
+    });
+  }, [conflictState, handleSaveFile]);
+
+  const saveMergedConflict = useCallback(
+    async (mergedContent: string) => {
+      if (!conflictState) return;
+      await handleSaveFile({
+        forceSha256: conflictState.serverSha256 ?? "",
+        contentOverride: mergedContent,
+      });
+    },
+    [conflictState, handleSaveFile],
+  );
+
+  const dismissConflict = useCallback(() => {
+    setConflictState(null);
+  }, []);
 
   return {
     preview,
@@ -398,6 +473,11 @@ export function useSpacesFilePreview({
     hasDirtyTextDraft,
     pendingNavAction,
     setPendingNavAction,
+    conflictState,
+    acceptServerConflict,
+    overwriteWithLocalConflict,
+    saveMergedConflict,
+    dismissConflict,
     loadSheetPage,
     openEntry,
     openByRelPath,

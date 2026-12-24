@@ -658,6 +658,11 @@ export function SpacesView({
       draftContent={previewState.draftContent}
       saving={previewState.saving}
       autoEditPath={previewState.autoEditPath}
+      conflictState={previewState.conflictState}
+      onAcceptServerConflict={previewState.acceptServerConflict}
+      onOverwriteLocalConflict={previewState.overwriteWithLocalConflict}
+      onSaveMergedConflict={previewState.saveMergedConflict}
+      onDismissConflict={previewState.dismissConflict}
       onSetRightPanel={setRightPanel}
       onSourcesCountChange={treeState.bumpSourcesTick}
       onChangeDraft={previewState.setDraftContent}
