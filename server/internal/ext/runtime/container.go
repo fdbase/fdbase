@@ -11,6 +11,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
@@ -81,12 +82,19 @@ func WithPGCapabilities(caps ...string) ContainerOption {
 	}
 }
 
+// WithDriverEventBus bidirectionally bridges the Container's Cordis EventBus with a platform
+// drivers.EventBus for the lifetime of the Container (automatically torn down on Shutdown).
+func WithDriverEventBus(bus drivers.EventBus) ContainerOption {
+	return func(c *Container) { c.driverBus = bus }
+}
+
 // Container is the FDBase Cordis plugin runtime orchestrating capability tokens,
 // DAG topological activation, optional hot-plug injection, dependency cascade draining,
 // dynamic routing, unified O(1) tools, CloudEvents, namespaced jobs, and UI manifests.
 type Container struct {
-	kernel KernelFacade
-	root   *Scope
+	kernel           KernelFacade
+	driverBus        drivers.EventBus
+	root             *Scope
 	router     *DynamicRouter
 	tools      *ToolRegistry
 	search     *SearchRegistry
@@ -144,6 +152,11 @@ func NewContainer(opts ...ContainerOption) *Container {
 		}
 	}
 	c.root = newScope(context.Background(), nil, "host", "", extsdk.ScopeLevelHost, c.kernel, c)
+	if c.driverBus != nil {
+		if br, err := c.events.BridgeDriverBus(c.driverBus); err == nil && br != nil {
+			c.root.Defer(func(context.Context) error { return br.Close() })
+		}
+	}
 	emptyCapSnap := make(map[capTokenKey][]*capProviderEntry)
 	c.capSnap.Store(&emptyCapSnap)
 	return c

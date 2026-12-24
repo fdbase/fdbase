@@ -1909,10 +1909,50 @@ func (s *Service) MarkStaleBySourceURI(ctx context.Context, sourceURI, reason st
 	return affected, nil
 }
 
+// MarkStaleBySourceURIPrefix marks all active project_memory entries whose source_links
+// cite prefixURI or any nested path/anchor beneath it (e.g. folder soft-deletes).
+func (s *Service) MarkStaleBySourceURIPrefix(ctx context.Context, prefixURI, reason string) (int64, error) {
+	if err := s.requirePool(); err != nil {
+		return 0, err
+	}
+	baseURI := strings.TrimRight(stripURIAnchor(strings.TrimSpace(prefixURI)), "/")
+	if baseURI == "" {
+		return 0, nil
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "source updated: " + baseURI
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE project_memory
+		SET stale = true,
+		    stale_reason = $2,
+		    updated_at = now()
+		WHERE status = 'active'
+		  AND EXISTS (
+		      SELECT 1
+		      FROM jsonb_array_elements_text(source_links) AS elem
+		      WHERE elem = $1 OR elem LIKE ($1 || '/%') OR elem LIKE ($1 || '#%')
+		  )
+	`, baseURI, reason)
+	if err != nil {
+		return 0, fmt.Errorf("projects: mark stale by source uri prefix: %w", err)
+	}
+	affected := tag.RowsAffected()
+	if affected > 0 {
+		s.publishEvent(ctx, "ext.projects.memory.stale", "", "", baseURI, map[string]any{
+			"source_uri":     baseURI,
+			"reason":         reason,
+			"affected_count": affected,
+		})
+	}
+	return affected, nil
+}
+
 // HandleDomainEvent processes subscribed CloudEvents (vfs.file.upserted, kb.source.indexed,
-// vfs.file.deleted, vfs.file.moved, vfs.entry.moved):
+// vfs.file.deleted, vfs.entry.deleted, vfs.file.moved, vfs.entry.moved):
 //   - On upsert/index/delete: marks all active project memories citing either UUID-based or path-based
-//     URIs for that resource as stale without rewriting content.
+//     URIs for that resource (or folder subtree) as stale without rewriting content.
 //   - On move/rename: rewrites matching path-based URIs in project_links and project_memory.source_links
 //     when old_path/from_path is present, and otherwise marks affected memories stale.
 func (s *Service) HandleDomainEvent(ctx context.Context, evt *extsdk.DomainEvent) error {
@@ -1920,16 +1960,23 @@ func (s *Service) HandleDomainEvent(ctx context.Context, evt *extsdk.DomainEvent
 		return nil
 	}
 	switch evt.Type {
-	case extsdk.EventVFSFileUpserted, extsdk.EventKBSourceIndexed, "vfs.file.deleted":
+	case extsdk.EventVFSFileUpserted, extsdk.EventKBSourceIndexed, extsdk.EventVFSFileDeleted, "vfs.entry.deleted":
 		uris := s.extractEventCandidateURIs(ctx, evt)
-		if len(uris) == 0 {
-			return nil
+		primaryURI := ""
+		if len(uris) > 0 {
+			primaryURI = uris[0]
 		}
-		primaryURI := uris[0]
 		reason := buildStaleReason(evt, primaryURI)
 		for _, u := range uris {
 			if _, err := s.MarkStaleBySourceURI(ctx, u, reason); err != nil {
 				return err
+			}
+		}
+		if evt.Type == extsdk.EventVFSFileDeleted || evt.Type == "vfs.entry.deleted" {
+			for _, prefixURI := range extractDeletedFolderPrefixes(evt) {
+				if _, err := s.MarkStaleBySourceURIPrefix(ctx, prefixURI, buildStaleReason(evt, prefixURI)); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
@@ -2000,15 +2047,19 @@ func (s *Service) extractEventCandidateURIs(ctx context.Context, evt *extsdk.Dom
 	add(evt.Subject)
 
 	var spaceSlug, fileID, relPath string
+	var deletedFileIDs, deletedFileURIs, deletedRelPaths []string
 	if len(evt.Data) > 0 {
 		var payload struct {
-			SourceURI string `json:"source_uri"`
-			TargetURI string `json:"target_uri"`
-			URI       string `json:"uri"`
-			SpaceSlug string `json:"space_slug"`
-			FileID    string `json:"file_id"`
-			RelPath   string `json:"rel_path"`
-			Path      string `json:"path"`
+			SourceURI       string   `json:"source_uri"`
+			TargetURI       string   `json:"target_uri"`
+			URI             string   `json:"uri"`
+			SpaceSlug       string   `json:"space_slug"`
+			FileID          string   `json:"file_id"`
+			RelPath         string   `json:"rel_path"`
+			Path            string   `json:"path"`
+			DeletedFileIDs  []string `json:"deleted_file_ids"`
+			DeletedFileURIs []string `json:"deleted_file_uris"`
+			DeletedRelPaths []string `json:"deleted_rel_paths"`
 		}
 		if json.Unmarshal(evt.Data, &payload) == nil {
 			add(payload.SourceURI)
@@ -2020,6 +2071,9 @@ func (s *Service) extractEventCandidateURIs(ctx context.Context, evt *extsdk.Dom
 			if relPath == "" {
 				relPath = strings.TrimSpace(payload.Path)
 			}
+			deletedFileIDs = payload.DeletedFileIDs
+			deletedFileURIs = payload.DeletedFileURIs
+			deletedRelPaths = payload.DeletedRelPaths
 		}
 	}
 
@@ -2069,6 +2123,69 @@ func (s *Service) extractEventCandidateURIs(ctx context.Context, evt *extsdk.Dom
 		for _, u := range buildPathFileURIs(spaceSlug, relPath) {
 			add(u)
 		}
+	}
+	for _, u := range deletedFileURIs {
+		add(u)
+	}
+	if spaceSlug != "" {
+		for _, fid := range deletedFileIDs {
+			if fid = strings.TrimSpace(fid); fid != "" {
+				add(fmt.Sprintf("fdb://%s/vfs/file/%s", spaceSlug, fid))
+			}
+		}
+		for _, rp := range deletedRelPaths {
+			for _, u := range buildPathFileURIs(spaceSlug, rp) {
+				add(u)
+			}
+		}
+	}
+	return out
+}
+
+func extractDeletedFolderPrefixes(evt *extsdk.DomainEvent) []string {
+	if evt == nil || len(evt.Data) == 0 {
+		return nil
+	}
+	var payload struct {
+		SpaceSlug string `json:"space_slug"`
+		RelPath   string `json:"rel_path"`
+		Path      string `json:"path"`
+		Kind      string `json:"kind"`
+	}
+	if json.Unmarshal(evt.Data, &payload) != nil || strings.TrimSpace(payload.Kind) != "folder" {
+		return nil
+	}
+	spaceSlug := strings.TrimSpace(payload.SpaceSlug)
+	if spaceSlug == "" {
+		if parsed, err := extsdk.ParseURI(strings.TrimSpace(evt.SubjectURI)); err == nil {
+			spaceSlug = parsed.Space
+		}
+	}
+	relPath := strings.TrimPrefix(strings.TrimSuffix(strings.TrimSpace(payload.RelPath), "/"), "/")
+	if relPath == "" {
+		relPath = strings.TrimPrefix(strings.TrimSuffix(strings.TrimSpace(payload.Path), "/"), "/")
+	}
+	if spaceSlug == "" || relPath == "" {
+		return nil
+	}
+	seen := make(map[string]struct{}, 4)
+	out := make([]string, 0, 4)
+	add := func(u string) {
+		if u == "" {
+			return
+		}
+		if _, ok := seen[u]; ok {
+			return
+		}
+		seen[u] = struct{}{}
+		out = append(out, u)
+	}
+	for _, u := range buildPathFileURIs(spaceSlug, relPath) {
+		add(u)
+	}
+	add(fmt.Sprintf("fdb://%s/vfs/folder/%s", spaceSlug, relPath))
+	if enc := encodeVFSRelPathForURI(relPath); enc != "" {
+		add(fmt.Sprintf("fdb://%s/vfs/folder/%s", spaceSlug, enc))
 	}
 	return out
 }

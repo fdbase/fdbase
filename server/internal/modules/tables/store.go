@@ -22,6 +22,7 @@ import (
 
 	"github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
+	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
 // StoreOption configures optional Store collaborators.
@@ -3117,21 +3118,49 @@ func (s *Store) publishRecordEvent(ctx context.Context, tbl Table, rec Record) {
 	if s.bus == nil {
 		return
 	}
-	payload, _ := json.Marshal(map[string]any{
-		"table_id":     tbl.ID,
-		"space_id":     tbl.SpaceID,
-		"record_id":    rec.ID,
-		"auto_number":  rec.AutoNumber,
-		"data_version": rec.DataVersion,
+	spaceSlug := s.resolveSpaceSlug(ctx, tbl.SpaceID, "")
+	subjectSpace := spaceSlug
+	if subjectSpace == "" {
+		subjectSpace = tbl.SpaceID
+	}
+	subjectTable := strings.TrimSpace(tbl.Slug)
+	if subjectTable == "" {
+		subjectTable = tbl.ID
+	}
+	op := "update"
+	if rec.DataVersion <= 1 {
+		op = "create"
+	}
+	title := ""
+	if rec.Data != nil {
+		for _, k := range []string{"title", "name"} {
+			if v, ok := rec.Data[k].(string); ok && strings.TrimSpace(v) != "" {
+				title = strings.TrimSpace(v)
+				break
+			}
+		}
+	}
+	payload, _ := json.Marshal(extsdk.BaseRecordUpsertedPayload{
+		TableID:     tbl.ID,
+		TableSlug:   tbl.Slug,
+		SpaceID:     tbl.SpaceID,
+		SpaceSlug:   spaceSlug,
+		RecordID:    rec.ID,
+		Title:       title,
+		Op:          op,
+		Fields:      rec.Data,
+		Data:        rec.Data,
+		AutoNumber:  rec.AutoNumber,
+		DataVersion: rec.DataVersion,
 	})
 	_ = s.bus.Publish(ctx, drivers.Event{
 		SpecVersion: drivers.CloudEventsSpecVersion,
 		ID:          uuid.NewString(),
 		Source:      "fdbase://core/tables",
-		Type:        "table.record.upserted",
+		Type:        extsdk.EventBaseRecordUpserted,
 		OrgID:       tbl.OrgID,
 		SpaceID:     tbl.SpaceID,
-		SubjectURI:  fmt.Sprintf("fdb://%s/tables/%s/%s", tbl.SpaceID, tbl.ID, rec.ID),
+		SubjectURI:  fmt.Sprintf("fdb://%s/tables/record/%s/%s", subjectSpace, subjectTable, rec.ID),
 		Time:        time.Now().UTC(),
 		Data:        payload,
 	})

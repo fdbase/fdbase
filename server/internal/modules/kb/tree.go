@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"path"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
+	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
 var likePrefixReplacer = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
@@ -1410,6 +1412,7 @@ func (s *VFSService) SoftDeleteEntry(ctx context.Context, spaceSlug, relPath, ac
 
 	var deletedFolders int64
 	var deletedFileIDs []string
+	var deletedRelPaths []string
 
 	if kind == "folder" {
 		fTag, err := tx.Exec(ctx, `
@@ -1451,18 +1454,21 @@ func (s *VFSService) SoftDeleteEntry(ctx context.Context, spaceSlug, relPath, ac
 			    updated_at = now()
 			WHERE space_id = $1::uuid AND deleted_at IS NULL
 			  AND rel_path LIKE $2 ESCAPE '\'
-			RETURNING id::text
+			RETURNING id::text, rel_path
 		`, space.ID, prefixLike, batchID, nullableUUID(actorID))
 		if err != nil {
 			return nil, fmt.Errorf("kb: soft delete space_files subtree: %w", err)
 		}
 		for rows.Next() {
-			var fid string
-			if err := rows.Scan(&fid); err != nil {
+			var fid, rp string
+			if err := rows.Scan(&fid, &rp); err != nil {
 				rows.Close()
 				return nil, err
 			}
 			deletedFileIDs = append(deletedFileIDs, fid)
+			if rp != "" {
+				deletedRelPaths = append(deletedRelPaths, rp)
+			}
 		}
 		rows.Close()
 	}
@@ -1471,14 +1477,15 @@ func (s *VFSService) SoftDeleteEntry(ctx context.Context, spaceSlug, relPath, ac
 		return nil, fmt.Errorf("kb: commit folder soft delete tx: %w", err)
 	}
 
-	// Purge optional RAG index entries for every deleted file in the subtree.
+	var deletedFileURIs []string
 	if len(deletedFileIDs) > 0 {
+		deletedFileURIs = make([]string, len(deletedFileIDs))
+		for i, fid := range deletedFileIDs {
+			deletedFileURIs[i] = BuildFileSourceURI(space.Slug, fid)
+		}
+		// Purge optional RAG index entries for every deleted file in the subtree.
 		if ci := s.resolveChunkIndex(); ci != nil {
-			uris := make([]string, len(deletedFileIDs))
-			for i, fid := range deletedFileIDs {
-				uris[i] = BuildFileSourceURI(space.Slug, fid)
-			}
-			if _, err := ci.DeleteByURIs(ctx, space.ID, SourceProviderVFS, uris); err != nil {
+			if _, err := ci.DeleteByURIs(ctx, space.ID, SourceProviderVFS, deletedFileURIs); err != nil {
 				return nil, fmt.Errorf("kb: purge subtree chunks: %w", err)
 			}
 		}
@@ -1497,22 +1504,28 @@ func (s *VFSService) SoftDeleteEntry(ctx context.Context, spaceSlug, relPath, ac
 	}
 
 	if s.eventBus != nil {
-		payload, _ := json.Marshal(map[string]any{
-			"space_id":       space.ID,
-			"space_slug":     space.Slug,
-			"rel_path":       cleanPath,
-			"kind":           kind,
-			"trash_batch_id": batchID,
-			"deleted_count":  deletedCount,
-			"actor_id":       actorID,
+		payload, _ := json.Marshal(extsdk.VFSFileDeletedPayload{
+			SpaceID:         space.ID,
+			SpaceSlug:       space.Slug,
+			RelPath:         cleanPath,
+			Kind:            kind,
+			TrashBatchID:    batchID,
+			DeletedCount:    deletedCount,
+			DeletedFileIDs:  deletedFileIDs,
+			DeletedFileURIs: deletedFileURIs,
+			DeletedRelPaths: deletedRelPaths,
+			ActorID:         actorID,
 		})
 		_ = s.eventBus.Publish(ctx, drivers.Event{
-			Type:       "vfs.entry.deleted",
-			Source:     "/core/kb/vfs",
-			OrgID:      space.OrgID,
-			SpaceID:    space.ID,
-			SubjectURI: fmt.Sprintf("fdb://%s/%s/%s/%s", space.Slug, SourceProviderVFS, kind, cleanPath),
-			Data:       payload,
+			SpecVersion: drivers.CloudEventsSpecVersion,
+			ID:          uuid.NewString(),
+			Type:        extsdk.EventVFSFileDeleted,
+			Source:      "/core/kb/vfs",
+			OrgID:       space.OrgID,
+			SpaceID:     space.ID,
+			SubjectURI:  buildVFSEntrySubjectURI(space.Slug, kind, cleanPath),
+			Time:        time.Now().UTC(),
+			Data:        payload,
 		})
 	}
 
@@ -1715,18 +1728,34 @@ func (s *VFSService) publishEntryMovedEvent(ctx context.Context, space spaceReco
 	if err != nil {
 		return
 	}
-	subjectURI := fmt.Sprintf("fdb://%s/%s/%s/%s", space.Slug, SourceProviderVFS, res.Kind, res.ToPath)
+	subjectURI := buildVFSEntrySubjectURI(space.Slug, res.Kind, res.ToPath)
 	if fileID != "" {
 		subjectURI = BuildFileSourceURI(space.Slug, fileID)
 	}
 	_ = s.eventBus.Publish(ctx, drivers.Event{
-		Type:       EventVFSEntryMoved,
-		Source:     "/core/kb/vfs",
-		OrgID:      space.OrgID,
-		SpaceID:    space.ID,
-		SubjectURI: subjectURI,
-		Data:       payload,
+		SpecVersion: drivers.CloudEventsSpecVersion,
+		ID:          uuid.NewString(),
+		Type:        EventVFSEntryMoved,
+		Source:      "/core/kb/vfs",
+		OrgID:       space.OrgID,
+		SpaceID:     space.ID,
+		SubjectURI:  subjectURI,
+		Time:        time.Now().UTC(),
+		Data:        payload,
 	})
+}
+
+func buildVFSEntrySubjectURI(spaceSlug, kind, relPath string) string {
+	clean := strings.TrimPrefix(strings.TrimSpace(relPath), "/")
+	raw := fmt.Sprintf("fdb://%s/%s/%s/%s", spaceSlug, SourceProviderVFS, kind, clean)
+	if _, err := extsdk.ParseURI(raw); err == nil {
+		return raw
+	}
+	segs := strings.Split(clean, "/")
+	for i, seg := range segs {
+		segs[i] = url.PathEscape(seg)
+	}
+	return fmt.Sprintf("fdb://%s/%s/%s/%s", spaceSlug, SourceProviderVFS, kind, strings.Join(segs, "/"))
 }
 
 func compareLowerCase(a, b string) int {
