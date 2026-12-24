@@ -1404,7 +1404,7 @@ func (h *Handler) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	coreauth.SetSessionCookie(w, r, res.SessionToken, res.ExpiresAt, h.TrustedProxies...)
+	coreauth.SetSessionCookieWithPublicURL(w, r, res.SessionToken, res.ExpiresAt, h.PublicURL, h.TrustedProxies...)
 
 	accept := strings.ToLower(r.Header.Get("Accept"))
 	if strings.Contains(accept, "application/json") && !strings.Contains(accept, "text/html") {

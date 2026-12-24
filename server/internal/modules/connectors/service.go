@@ -414,6 +414,43 @@ func (s *Service) ListSources(ctx context.Context, orgID, spaceID string) ([]Con
 	return out, rows.Err()
 }
 
+// ListSourcesBySpaces lists connector sources across an explicit allowlist of space IDs
+// within orgID. Returns an empty slice when spaceIDs is empty (fail-closed).
+func (s *Service) ListSourcesBySpaces(ctx context.Context, orgID string, spaceIDs []string) ([]ConnectorSource, error) {
+	if s == nil || s.pool == nil {
+		return nil, ErrDatabaseRequired
+	}
+	cleanIDs := cleanUUIDSlice(spaceIDs)
+	if len(cleanIDs) == 0 {
+		return []ConnectorSource{}, nil
+	}
+	const q = `
+		SELECT id::text, org_id::text, space_id::text, slug, name, driver, plugin_slug,
+		       source_table, sync_mode, cursor_column, sync_interval_sec, supports_writeback,
+		       writeback_operations, egress_domains, config_json,
+		       (secrets_enc IS NOT NULL AND secrets_enc <> ''), secret_keys, cursor_state,
+		       status, last_synced_at, last_error, COALESCE(created_by::text, ''), created_at, updated_at
+		FROM connector_sources
+		WHERE space_id = ANY($1::uuid[]) AND ($2 = '' OR org_id = $2::uuid)
+		ORDER BY created_at ASC
+	`
+	rows, err := s.pool.Query(ctx, q, cleanIDs, strings.TrimSpace(orgID))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]ConnectorSource, 0)
+	for rows.Next() {
+		src, err := scanConnectorSource(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *src)
+	}
+	return out, rows.Err()
+}
+
 // UpdateSource updates mutable connector source properties and optionally rotates Vault-encrypted secrets.
 func (s *Service) UpdateSource(ctx context.Context, orgID, id string, in UpdateSourceInput) (*ConnectorSource, error) {
 	existing, err := s.GetSource(ctx, orgID, id)
@@ -608,6 +645,23 @@ func (s *Service) DeleteSource(ctx context.Context, orgID, id string) error {
 // QueryProjections implements extsdk.ProjectionReader for L3 cross-brick queries (e.g. modules/ontology)
 // and REST API projection inspection with strict space isolation and lineage columns.
 func (s *Service) QueryProjections(ctx context.Context, filter extsdk.ProjectionQueryFilter) ([]extsdk.ProjectionRow, int64, error) {
+	return s.queryProjections(ctx, filter, nil)
+}
+
+// QueryProjectionsInSpaces queries materialized projection rows restricted to an explicit allowlist
+// of authorized space IDs. Returns an empty slice when spaceIDs is empty (fail-closed).
+func (s *Service) QueryProjectionsInSpaces(ctx context.Context, filter extsdk.ProjectionQueryFilter, spaceIDs []string) ([]extsdk.ProjectionRow, int64, error) {
+	if s == nil || s.pool == nil {
+		return nil, 0, ErrDatabaseRequired
+	}
+	cleanIDs := cleanUUIDSlice(spaceIDs)
+	if len(cleanIDs) == 0 {
+		return []extsdk.ProjectionRow{}, 0, nil
+	}
+	return s.queryProjections(ctx, filter, cleanIDs)
+}
+
+func (s *Service) queryProjections(ctx context.Context, filter extsdk.ProjectionQueryFilter, allowedSpaceIDs []string) ([]extsdk.ProjectionRow, int64, error) {
 	if s == nil || s.pool == nil {
 		return nil, 0, ErrDatabaseRequired
 	}
@@ -635,6 +689,10 @@ func (s *Service) QueryProjections(ctx context.Context, filter extsdk.Projection
 	if spaceID := strings.TrimSpace(filter.SpaceID); spaceID != "" {
 		conds = append(conds, fmt.Sprintf("p.space_id = $%d::uuid", argPos))
 		args = append(args, spaceID)
+		argPos++
+	} else if len(allowedSpaceIDs) > 0 {
+		conds = append(conds, fmt.Sprintf("p.space_id = ANY($%d::uuid[])", argPos))
+		args = append(args, allowedSpaceIDs)
 		argPos++
 	}
 	if connID := strings.TrimSpace(filter.ConnectorID); connID != "" {
@@ -894,6 +952,29 @@ func scanConfigForPlaintextSecrets(val any, depth int) error {
 		}
 	}
 	return nil
+}
+
+func cleanUUIDSlice(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, err := uuid.Parse(id); err != nil {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
 }
 
 func normalizeStringSlice(in []string) []string {

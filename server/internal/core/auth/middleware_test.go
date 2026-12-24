@@ -51,6 +51,52 @@ func TestSessionCookie_AdaptiveSecure(t *testing.T) {
 	}
 }
 
+func TestIsRequestSecureWithPublicURL_AndSessionCookies(t *testing.T) {
+	exp := time.Now().UTC().Add(time.Hour)
+
+	// 1. HTTPS FDBASE_PUBLIC_URL behind TLS-terminating reverse proxy (no TLS, no FDBASE_TRUSTED_PROXIES):
+	//    both login and logout cookies MUST include Secure.
+	reqBehindProxy := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/api/v1/auth/login", nil)
+	reqBehindProxy.RemoteAddr = "172.18.0.1:54321"
+	reqBehindProxy.Header.Set("X-Forwarded-Proto", "https")
+	if !IsRequestSecureWithPublicURL(reqBehindProxy, "https://box.fdbase.com") {
+		t.Fatalf("expected IsRequestSecureWithPublicURL=true when FDBASE_PUBLIC_URL is https://")
+	}
+	recLogin := httptest.NewRecorder()
+	SetSessionCookieWithPublicURL(recLogin, reqBehindProxy, "tok_https_pub", exp, "https://box.fdbase.com")
+	if c := recLogin.Result().Cookies()[0]; !c.Secure || !c.HttpOnly || c.SameSite != http.SameSiteLaxMode {
+		t.Fatalf("expected Secure HttpOnly Lax cookie for https publicURL, got %+v", c)
+	}
+	recLogout := httptest.NewRecorder()
+	ClearSessionCookieWithPublicURL(recLogout, reqBehindProxy, "https://box.fdbase.com")
+	if c := recLogout.Result().Cookies()[0]; !c.Secure || c.MaxAge != -1 || c.Value != "" {
+		t.Fatalf("expected Secure cleared cookie for https publicURL, got %+v", c)
+	}
+
+	// 2. Plain HTTP localhost dev mode: Secure MUST remain false even if spoofed X-Forwarded-Proto is sent.
+	reqLocal := httptest.NewRequest(http.MethodPost, "http://localhost:8080/api/v1/auth/login", nil)
+	reqLocal.RemoteAddr = "127.0.0.1:51234"
+	reqLocal.Header.Set("X-Forwarded-Proto", "https")
+	if IsRequestSecureWithPublicURL(reqLocal, "http://localhost:8080") {
+		t.Fatalf("expected IsRequestSecureWithPublicURL=false for http://localhost:8080 without trusted proxies")
+	}
+	recLocal := httptest.NewRecorder()
+	SetSessionCookieWithPublicURL(recLocal, reqLocal, "tok_local", exp, "http://localhost:8080")
+	if c := recLocal.Result().Cookies()[0]; c.Secure {
+		t.Fatalf("expected Secure=false for http://localhost:8080 dev cookie, got %+v", c)
+	}
+
+	// 3. Trusted proxy with X-Forwarded-Proto: https -> Secure=true even when publicURL is http:// or empty.
+	if !IsRequestSecureWithPublicURL(reqLocal, "http://localhost:8080", "127.0.0.1/32") {
+		t.Fatalf("expected IsRequestSecureWithPublicURL=true for trusted proxy with X-Forwarded-Proto: https")
+	}
+
+	// 4. Nil request MUST return false even with https publicURL.
+	if IsRequestSecureWithPublicURL(nil, "https://box.fdbase.com") {
+		t.Fatalf("expected IsRequestSecureWithPublicURL(nil, https) = false")
+	}
+}
+
 func TestVerifySameOriginCSRF(t *testing.T) {
 	cases := []struct {
 		name      string

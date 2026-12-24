@@ -1171,8 +1171,13 @@ func (s *VFSService) ServeDownloadForView(w http.ResponseWriter, r *http.Request
 		if isUnsafeInlineExtension(cleanPath) || isUnsafeInlineMime(mimeType) {
 			w.Header().Set("Content-Disposition", formatAttachmentDisposition(baseName))
 			w.Header().Set("Content-Security-Policy", "sandbox")
+			w.Header().Set("X-Frame-Options", "DENY")
 		} else if r.URL != nil && r.URL.Query().Get("download") == "1" {
 			w.Header().Set("Content-Disposition", formatAttachmentDisposition(baseName))
+			w.Header().Set("X-Frame-Options", "DENY")
+		} else {
+			// Safe inline previews (e.g. PDFs rendered in same-origin Spaces / Tables / Hub iframes).
+			w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 		}
 		http.ServeContent(w, r, baseName, modTime, bytes.NewReader(raw))
 		return nil
@@ -1277,8 +1282,13 @@ func (s *VFSService) ServeDownload(w http.ResponseWriter, r *http.Request, space
 	if isUnsafeInlineExtension(cleanPath) || isUnsafeInlineMime(mimeType) {
 		w.Header().Set("Content-Disposition", formatAttachmentDisposition(baseName))
 		w.Header().Set("Content-Security-Policy", "sandbox")
+		w.Header().Set("X-Frame-Options", "DENY")
 	} else if r.URL != nil && r.URL.Query().Get("download") == "1" {
 		w.Header().Set("Content-Disposition", formatAttachmentDisposition(baseName))
+		w.Header().Set("X-Frame-Options", "DENY")
+	} else {
+		// Safe inline previews (e.g. PDFs rendered in same-origin Spaces / Tables / Hub iframes).
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 	}
 
 	http.ServeContent(w, r, baseName, modTime, contentReader)

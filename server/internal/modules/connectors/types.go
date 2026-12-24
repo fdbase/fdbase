@@ -158,6 +158,7 @@ type TriggerSyncInput struct {
 type WritebackListFilter struct {
 	OrgID       string
 	SpaceID     string
+	SpaceIDs    []string
 	ConnectorID string
 	Status      string
 	Limit       int

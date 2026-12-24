@@ -726,6 +726,7 @@ func (s *Service) SendUserMessage(ctx context.Context, actor Actor, convID, cont
 		Run:              run,
 		UserMessage:      userMsg,
 		Actor:            actor,
+		Locale:           strings.TrimSpace(actor.Locale),
 		Mode:             mode,
 		ModelAlias:       modelAlias,
 		StreamingMode:    actor.StreamingMode,

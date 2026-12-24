@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
 )
@@ -699,6 +701,120 @@ func (r *GatewayRunner) Run(ctx context.Context, req RunRequest, emit func(RunEv
 	}, nil
 }
 
+type localAssistantCopy struct {
+	resolvedResourceHeading string
+	kbResultsHeading        string
+	projectContextHeading   string
+	workspaceTablesHeading  string
+	tablePreviewHeading     string
+	recentMeetingsHeading   string
+	workspaceOverviewHeader string
+	sourcesHeading          string
+	introFormat             string
+	emptyStateMessage       string
+	zeroKeyNotice           string
+}
+
+func getLocalAssistantCopy(locale string) localAssistantCopy {
+	if locale == "zh-CN" {
+		return localAssistantCopy{
+			resolvedResourceHeading: "### 资源定位\n",
+			kbResultsHeading:        "### 知识库检索结果\n",
+			projectContextHeading:   "### 关联项目上下文\n",
+			workspaceTablesHeading:  "### 空间数据表\n",
+			tablePreviewHeading:     "### 表格记录预览\n",
+			recentMeetingsHeading:   "### 近期会议纪要\n",
+			workspaceOverviewHeader: "### 当前工作区概览\n",
+			sourcesHeading:          "### 引用来源\n",
+			introFormat:             "针对「%s」，已通过本地工具完成工作区检索：\n\n",
+			emptyStateMessage:       "当前空间暂未检索到直接匹配的文档或表格记录。你可以先上传文档到知识库或导入示例套件（如 CRM 数据表），再继续提问。\n\n",
+			zeroKeyNotice:           "> 当前处于**零密钥本地检索模式**（已自动调用工作区工具）。前往「系统设置 → 模型网关」配置任意上游模型或本地 Ollama 后，即可开启流式深度推理与多步自动执行。",
+		}
+	}
+	return localAssistantCopy{
+		resolvedResourceHeading: "### Resolved Resource\n",
+		kbResultsHeading:        "### Knowledge Base Results\n",
+		projectContextHeading:   "### Project Context\n",
+		workspaceTablesHeading:  "### Workspace Tables\n",
+		tablePreviewHeading:     "### Table Records Preview\n",
+		recentMeetingsHeading:   "### Recent Meetings\n",
+		workspaceOverviewHeader: "### Workspace Overview\n",
+		sourcesHeading:          "### Sources\n",
+		introFormat:             "Completed local workspace retrieval for \"%s\":\n\n",
+		emptyStateMessage:       "No matching documents or table records were found in this space yet. Upload documents to the Knowledge Base or import a starter kit (such as CRM tables), then try asking again.\n\n",
+		zeroKeyNotice:           "> Running in **Zero-Key Local Retrieval Mode** (workspace tools were invoked automatically). Configure any upstream LLM provider or local Ollama in **Settings → Model Gateway** to enable streaming deep reasoning and multi-step execution.",
+	}
+}
+
+// resolveLocalAssistantLocale resolves the output locale ("en" or "zh-CN") from explicit
+// request/actor locale hints (supporting both bare tags like "en", "zh-CN" and HTTP
+// Accept-Language headers with quality weights), falling back to query script detection.
+func resolveLocalAssistantLocale(req RunRequest, query string) string {
+	for _, raw := range []string{req.Locale, req.Actor.Locale} {
+		if norm := normalizeAssistantLocale(raw); norm != "" {
+			return norm
+		}
+	}
+	if containsHanRune(query) {
+		return "zh-CN"
+	}
+	return "en"
+}
+
+func normalizeAssistantLocale(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	bestTag := ""
+	bestQ := -1.0
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		tagPart, params, hasParams := strings.Cut(part, ";")
+		tag := strings.ToLower(strings.TrimSpace(strings.ReplaceAll(tagPart, "_", "-")))
+		if tag == "" || tag == "*" {
+			continue
+		}
+		q := 1.0
+		if hasParams {
+			for _, param := range strings.Split(params, ";") {
+				k, v, ok := strings.Cut(strings.TrimSpace(param), "=")
+				if ok && strings.EqualFold(strings.TrimSpace(k), "q") {
+					if parsed, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil {
+						q = parsed
+					}
+				}
+			}
+		}
+		if q <= 0 {
+			continue
+		}
+		if q > bestQ {
+			bestQ = q
+			bestTag = tag
+		}
+	}
+	if bestTag == "" {
+		return ""
+	}
+	if bestTag == "zh" || strings.HasPrefix(bestTag, "zh-") {
+		return "zh-CN"
+	}
+	return "en"
+}
+
+func containsHanRune(s string) bool {
+	for _, r := range s {
+		if unicode.Is(unicode.Han, r) {
+			return true
+		}
+	}
+	return false
+}
+
 // runGroundedLocalAssistant executes deterministic local retrieval tools (KB search, tables,
 // project context pack, meetings) when no LLM API key is configured, producing a genuinely
 // useful Markdown answer with real clickable fdb:// citations.
@@ -711,6 +827,8 @@ func (r *GatewayRunner) runGroundedLocalAssistant(
 	emit func(RunEvent),
 ) (RunResult, error) {
 	query := strings.TrimSpace(req.UserMessage.ContentMD)
+	locale := resolveLocalAssistantLocale(req, query)
+	copyText := getLocalAssistantCopy(locale)
 	toolIndex := make(map[string]struct{}, len(toolDefs))
 	for _, td := range toolDefs {
 		toolIndex[td.Name] = struct{}{}
@@ -793,7 +911,7 @@ func (r *GatewayRunner) runGroundedLocalAssistant(
 	// 1. Direct fdb:// URI resolution if user referenced one explicitly.
 	if uris := extractFDBURIs(query); len(uris) > 0 && hasTool("resource_resolve") {
 		if res, err := invoke("resource_resolve", map[string]any{"uri": uris[0]}); err == nil && !res.IsError && strings.TrimSpace(res.Content) != "" {
-			sections = append(sections, "### 资源定位\n"+strings.TrimSpace(res.Content))
+			sections = append(sections, copyText.resolvedResourceHeading+strings.TrimSpace(res.Content))
 		}
 	}
 
@@ -801,17 +919,17 @@ func (r *GatewayRunner) runGroundedLocalAssistant(
 	if query != "" && hasTool("kb_search") {
 		if res, err := invoke("kb_search", map[string]any{"query": query, "top_k": 5}); err == nil && !res.IsError && strings.TrimSpace(res.Content) != "" {
 			if !strings.Contains(res.Content, "未找到") && !strings.Contains(strings.ToLower(res.Content), "no matching") {
-				sections = append(sections, "### 知识库检索结果\n"+strings.TrimSpace(res.Content))
+				sections = append(sections, copyText.kbResultsHeading+strings.TrimSpace(res.Content))
 			}
 		}
 	}
 
 	// 3. Project Context Pack if conversation is bound to a project.
 	if strings.TrimSpace(pctx.ProjectContextMD) != "" {
-		sections = append(sections, "### 关联项目上下文\n"+truncateRunes(strings.TrimSpace(pctx.ProjectContextMD), 900))
+		sections = append(sections, copyText.projectContextHeading+truncateRunes(strings.TrimSpace(pctx.ProjectContextMD), 900))
 	} else if req.Conversation.ProjectID != "" && hasTool("project_context_pack") {
 		if res, err := invoke("project_context_pack", map[string]any{"project_id": req.Conversation.ProjectID}); err == nil && !res.IsError && strings.TrimSpace(res.Content) != "" {
-			sections = append(sections, "### 关联项目上下文\n"+truncateRunes(strings.TrimSpace(res.Content), 900))
+			sections = append(sections, copyText.projectContextHeading+truncateRunes(strings.TrimSpace(res.Content), 900))
 		}
 	}
 
@@ -829,7 +947,7 @@ func (r *GatewayRunner) runGroundedLocalAssistant(
 				_ = json.Unmarshal(res.Data, &listPayload)
 			}
 			if len(listPayload.Tables) > 0 {
-				sections = append(sections, "### 空间数据表\n"+strings.TrimSpace(res.Content))
+				sections = append(sections, copyText.workspaceTablesHeading+strings.TrimSpace(res.Content))
 				if hasTool("table_query") {
 					lq := strings.ToLower(query)
 					targetTableID := ""
@@ -844,7 +962,7 @@ func (r *GatewayRunner) runGroundedLocalAssistant(
 					}
 					if targetTableID != "" {
 						if qRes, qErr := invoke("table_query", map[string]any{"table_id": targetTableID, "query": query, "limit": 5}); qErr == nil && !qRes.IsError && strings.TrimSpace(qRes.Content) != "" {
-							sections = append(sections, "### 表格记录预览\n"+strings.TrimSpace(qRes.Content))
+							sections = append(sections, copyText.tablePreviewHeading+strings.TrimSpace(qRes.Content))
 						}
 					}
 				}
@@ -855,28 +973,28 @@ func (r *GatewayRunner) runGroundedLocalAssistant(
 	// 5. Meetings lookup when query mentions meetings / action items.
 	if looksLikeMeetingQuery(strings.ToLower(query)) && hasTool("meeting_list") {
 		if res, err := invoke("meeting_list", map[string]any{"limit": 5}); err == nil && !res.IsError && strings.TrimSpace(res.Content) != "" {
-			sections = append(sections, "### 近期会议纪要\n"+strings.TrimSpace(res.Content))
+			sections = append(sections, copyText.recentMeetingsHeading+strings.TrimSpace(res.Content))
 		}
 	}
 
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "针对「%s」，已通过本地工具完成工作区检索：\n\n", truncateRunes(singleLine(query), 80))
+	fmt.Fprintf(&sb, copyText.introFormat, truncateRunes(singleLine(query), 80))
 	if len(sections) > 0 {
 		sb.WriteString(strings.Join(sections, "\n\n"))
 		sb.WriteString("\n\n")
 	} else {
 		if strings.TrimSpace(pctx.WorkspaceSummary) != "" {
-			sb.WriteString("### 当前工作区概览\n")
+			sb.WriteString(copyText.workspaceOverviewHeader)
 			sb.WriteString(strings.TrimSpace(pctx.WorkspaceSummary))
 			sb.WriteString("\n\n")
 		} else {
-			sb.WriteString("当前空间暂未检索到直接匹配的文档或表格记录。你可以先上传文档到知识库或导入示例套件（如 CRM 数据表），再继续提问。\n\n")
+			sb.WriteString(copyText.emptyStateMessage)
 		}
 	}
 
 	mergedCitations := mergeCitations(citations, extractFDBURIs(sb.String()))
 	if len(mergedCitations) > 0 {
-		sb.WriteString("### 引用来源\n")
+		sb.WriteString(copyText.sourcesHeading)
 		for _, c := range mergedCitations {
 			if c.Title != "" {
 				fmt.Fprintf(&sb, "- %s (`%s`)\n", c.Title, c.URI)
@@ -886,7 +1004,7 @@ func (r *GatewayRunner) runGroundedLocalAssistant(
 		}
 		sb.WriteString("\n")
 	}
-	sb.WriteString("> 当前处于**零密钥本地检索模式**（已自动调用工作区工具）。前往「系统设置 → 模型网关」配置任意上游模型或本地 Ollama 后，即可开启流式深度推理与多步自动执行。")
+	sb.WriteString(copyText.zeroKeyNotice)
 
 	finalMD := strings.TrimSpace(sb.String())
 	emit(RunEvent{Type: RunEventTextDelta, Delta: finalMD})

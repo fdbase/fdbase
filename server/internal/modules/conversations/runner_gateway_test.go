@@ -345,3 +345,90 @@ func TestGatewayRunner_OptionalPiRPCDelegation(t *testing.T) {
 		t.Fatalf("expected pi_rpc delegation, piCalled=%v content=%q", piCalled, res.ContentMD)
 	}
 }
+
+func TestGatewayRunner_ZeroKeyLocalAssistant_LocalizedENAndZH(t *testing.T) {
+	chatClient := &fakeGatewayChatClient{
+		handler: func(_ int, _ gateway.ChatRequest, _ func(gateway.ChatDelta)) (gateway.ChatResponse, error) {
+			return gateway.ChatResponse{}, gateway.ErrNoUsableModel
+		},
+	}
+	toolExec := &fakeToolExecutor{
+		tools: []ToolDef{
+			{Name: "kb_search", Description: "Search KB"},
+			{Name: "table_list", Description: "List tables"},
+		},
+		exec: func(_ ToolInvocation) (ToolResult, error) {
+			return ToolResult{Content: ""}, nil
+		},
+	}
+	runner := NewGatewayRunner(GatewayRunnerConfig{
+		Client: chatClient,
+		Tools:  toolExec,
+	})
+
+	// 1. English UI locale ("en" and Accept-Language "en-US,en;q=0.9") produces clean English output.
+	for _, loc := range []string{"en", "en-US,en;q=0.9", "zh-CN;q=0.5, en-US;q=0.9"} {
+		res, err := runner.Run(context.Background(), RunRequest{
+			OrgID:        "org-1",
+			SpaceID:      "space-1",
+			Locale:       loc,
+			Conversation: Conversation{ID: "conv-en", SpaceSlug: "org-all"},
+			Run:          AgentRun{ID: "run-en"},
+			UserMessage:  Message{ID: 1, Seq: 1, SenderType: SenderUser, ContentMD: "smoke ping"},
+		}, nil)
+		if err != nil {
+			t.Fatalf("Run(locale=%q) failed: %v", loc, err)
+		}
+		for _, want := range []string{
+			`Completed local workspace retrieval for "smoke ping"`,
+			"Zero-Key Local Retrieval Mode",
+			"Settings → Model Gateway",
+		} {
+			if !strings.Contains(res.ContentMD, want) {
+				t.Fatalf("locale=%q expected English output containing %q, got:\n%s", loc, want, res.ContentMD)
+			}
+		}
+		if strings.Contains(res.ContentMD, "零密钥本地检索模式") {
+			t.Fatalf("locale=%q must NOT render hardcoded Simplified Chinese, got:\n%s", loc, res.ContentMD)
+		}
+	}
+
+	// 2. Simplified Chinese locale ("zh-CN" and Accept-Language "zh-CN,zh;q=0.9,en;q=0.8") renders Simplified Chinese.
+	for _, loc := range []string{"zh-CN", "zh", "zh-CN,zh;q=0.9,en;q=0.8", "en-US;q=0.5, zh-CN;q=0.9"} {
+		res, err := runner.Run(context.Background(), RunRequest{
+			OrgID:        "org-1",
+			SpaceID:      "space-1",
+			Locale:       loc,
+			Conversation: Conversation{ID: "conv-zh", SpaceSlug: "org-all"},
+			Run:          AgentRun{ID: "run-zh"},
+			UserMessage:  Message{ID: 1, Seq: 1, SenderType: SenderUser, ContentMD: "smoke ping"},
+		}, nil)
+		if err != nil {
+			t.Fatalf("Run(locale=%q) failed: %v", loc, err)
+		}
+		for _, want := range []string{
+			"针对「smoke ping」",
+			"零密钥本地检索模式",
+			"系统设置 → 模型网关",
+		} {
+			if !strings.Contains(res.ContentMD, want) {
+				t.Fatalf("locale=%q expected zh-CN output containing %q, got:\n%s", loc, want, res.ContentMD)
+			}
+		}
+	}
+
+	// 3. No explicit locale hint + English query defaults to English (no hardcoded Chinese).
+	resDefaultEN, err := runner.Run(context.Background(), RunRequest{
+		OrgID:        "org-1",
+		SpaceID:      "space-1",
+		Conversation: Conversation{ID: "conv-default-en", SpaceSlug: "org-all"},
+		Run:          AgentRun{ID: "run-default-en"},
+		UserMessage:  Message{ID: 1, Seq: 1, SenderType: SenderUser, ContentMD: "smoke ping"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Run(default EN) failed: %v", err)
+	}
+	if !strings.Contains(resDefaultEN.ContentMD, "Zero-Key Local Retrieval Mode") || strings.Contains(resDefaultEN.ContentMD, "零密钥本地检索模式") {
+		t.Fatalf("expected English fallback for English query without locale hint, got:\n%s", resDefaultEN.ContentMD)
+	}
+}

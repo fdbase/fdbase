@@ -191,6 +191,7 @@ func NewRouter(cfg ShellConfig, registrars ...httpx.RouteRegistrar) (chi.Router,
 	r.Use(middleware.RequestID)
 	r.Use(middleware.Recoverer)
 	r.Use(bootIDMiddleware())
+	r.Use(securityHeadersMiddleware())
 	r.Use(httpx.CaptureRequestMeta(cfg.Config.TrustedProxies, cfg.Config.PublicURL))
 	r.Use(httpx.ServerErrorLogger())
 	if cfg.Metrics != nil {
@@ -799,6 +800,23 @@ func bootIDMiddleware() func(http.Handler) http.Handler {
 				if bid := config.CurrentBootID(); bid != "" {
 					w.Header().Set("X-FDBase-Boot-Id", bid)
 				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// securityHeadersMiddleware applies standard defense-in-depth HTTP response headers across
+// all routes (including /api/v1/* JSON/SSE endpoints), while preserving route-specific framing
+// and Referrer-Policy overrides for sandboxed iframe previews under /apps/*.
+func securityHeadersMiddleware() func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h := w.Header()
+			h.Set("X-Content-Type-Options", "nosniff")
+			h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+			if !strings.HasPrefix(r.URL.Path, "/apps/") {
+				h.Set("X-Frame-Options", "DENY")
 			}
 			next.ServeHTTP(w, r)
 		})

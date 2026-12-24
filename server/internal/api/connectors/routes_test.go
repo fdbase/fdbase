@@ -216,3 +216,149 @@ func TestConnectorsAPI_FullLifecycle_SpaceIsolation403_SSRF_AndZeroSecretLeakage
 		t.Fatalf("delete source failed: %d", delResp.StatusCode)
 	}
 }
+
+func TestConnectorsAPI_OmittedSpaceFilter_ACLSafeAcrossAccessibleSpaces(t *testing.T) {
+	tk, _ := setupConnectorsAPI(t)
+	ctx := context.Background()
+
+	spA := tk.CreateSpace(t, "conn-alpha", "Conn Alpha")
+	spB := tk.CreateSpace(t, "conn-beta", "Conn Beta")
+	spSecret := tk.CreateSpace(t, "conn-secret", "Conn Secret")
+
+	memberA := tk.CreateUser(t, "conn-member-a", "conn-a@example.com", "StrongPass!123", "member")
+	memberB := tk.CreateUser(t, "conn-member-b", "conn-b@example.com", "StrongPass!123", "member")
+	memberEmpty := tk.CreateUser(t, "conn-member-empty", "conn-empty@example.com", "StrongPass!123", "member")
+	tk.GrantSpaceAccess(t, spA.Slug, memberA.User.ID, "write")
+	tk.GrantSpaceAccess(t, spB.Slug, memberB.User.ID, "write")
+
+	seedSpaceConnector := func(actor testkernel.TestActor, spaceSlug, spaceID, slug, wbKey string) (string, string) {
+		t.Helper()
+		resp, body := tk.AuthRequest(t, actor, http.MethodPost, "/api/v1/connectors/sources", map[string]any{
+			"space_slug":           spaceSlug,
+			"slug":                 slug,
+			"name":                 "Connector " + slug,
+			"driver":               "mock_erp",
+			"source_table":         "sales_orders",
+			"supports_writeback":   true,
+			"writeback_operations": []string{"approve_discount"},
+		})
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("create connector %s failed: %d %s", slug, resp.StatusCode, string(body))
+		}
+		var src modconnectors.ConnectorSource
+		if err := json.Unmarshal(body, &src); err != nil {
+			t.Fatalf("unmarshal source: %v", err)
+		}
+		syncResp, syncBody := tk.AuthRequest(t, actor, http.MethodPost, "/api/v1/connectors/sources/"+src.ID+"/sync", map[string]any{})
+		if syncResp.StatusCode != http.StatusOK {
+			t.Fatalf("sync connector %s failed: %d %s", slug, syncResp.StatusCode, string(syncBody))
+		}
+		appPayload, _ := json.Marshal(map[string]any{"connector_slug": slug, "operation": "approve_discount"})
+		app, err := tk.Approvals.Create(ctx, approvals.CreateInput{
+			OrgID: tk.Org.ID, SpaceID: spaceID, SpaceSlug: spaceSlug,
+			Kind: "ext.connectors.writeback", Payload: appPayload, RequestedBy: actor.User.ID,
+		})
+		if err != nil {
+			t.Fatalf("create approval for %s: %v", slug, err)
+		}
+		if _, err := tk.Approvals.Decide(ctx, app.ID, tk.Owner.User.ID, approvals.DecisionApproved, "ok"); err != nil {
+			t.Fatalf("approve %s: %v", slug, err)
+		}
+		wbResp, wbBody := tk.AuthRequest(t, actor, http.MethodPost, "/api/v1/connectors/writebacks", map[string]any{
+			"space_slug":      spaceSlug,
+			"connector_id":    src.ID,
+			"idempotency_key": wbKey,
+			"operation":       "approve_discount",
+			"approval_id":     app.ID,
+			"payload":         map[string]any{"order_no": "SO-1"},
+		})
+		if wbResp.StatusCode != http.StatusCreated {
+			t.Fatalf("enqueue writeback for %s failed: %d %s", slug, wbResp.StatusCode, string(wbBody))
+		}
+		var wb struct {
+			ID string `json:"id"`
+		}
+		_ = json.Unmarshal(wbBody, &wb)
+		return src.ID, wb.ID
+	}
+
+	srcA, wbA := seedSpaceConnector(memberA, spA.Slug, spA.ID, "erp-alpha", "wb-alpha-1")
+	srcB, wbB := seedSpaceConnector(memberB, spB.Slug, spB.ID, "erp-beta", "wb-beta-1")
+	srcSecret, wbSecret := seedSpaceConnector(tk.Owner, spSecret.Slug, spSecret.ID, "erp-secret", "wb-secret-1")
+
+	// 1. memberA omits space_id/space_slug -> 200 OK with ONLY spA resources (ZERO leak of spB or spSecret).
+	rSrcA, bSrcA := tk.AuthRequest(t, memberA, http.MethodGet, "/api/v1/connectors/sources", nil)
+	if rSrcA.StatusCode != http.StatusOK {
+		t.Fatalf("GET /sources (memberA) status=%d body=%s", rSrcA.StatusCode, string(bSrcA))
+	}
+	if !strings.Contains(string(bSrcA), srcA) || strings.Contains(string(bSrcA), srcB) || strings.Contains(string(bSrcA), srcSecret) {
+		t.Fatalf("ACL violation in GET /sources (memberA): %s", string(bSrcA))
+	}
+
+	rProjA, bProjA := tk.AuthRequest(t, memberA, http.MethodGet, "/api/v1/connectors/projections", nil)
+	if rProjA.StatusCode != http.StatusOK {
+		t.Fatalf("GET /projections (memberA) status=%d body=%s", rProjA.StatusCode, string(bProjA))
+	}
+	var projOutA struct {
+		Items []struct {
+			SpaceID string `json:"space_id"`
+		} `json:"items"`
+		Total int64 `json:"total"`
+	}
+	if err := json.Unmarshal(bProjA, &projOutA); err != nil {
+		t.Fatalf("unmarshal projections: %v", err)
+	}
+	if projOutA.Total != 3 || len(projOutA.Items) != 3 {
+		t.Fatalf("expected 3 projections for memberA, got total=%d len=%d", projOutA.Total, len(projOutA.Items))
+	}
+	for _, it := range projOutA.Items {
+		if it.SpaceID != spA.ID {
+			t.Fatalf("ACL violation in GET /projections (memberA): leaked space_id=%s", it.SpaceID)
+		}
+	}
+
+	rWBA, bWBA := tk.AuthRequest(t, memberA, http.MethodGet, "/api/v1/connectors/writebacks", nil)
+	if rWBA.StatusCode != http.StatusOK {
+		t.Fatalf("GET /writebacks (memberA) status=%d body=%s", rWBA.StatusCode, string(bWBA))
+	}
+	if !strings.Contains(string(bWBA), wbA) || strings.Contains(string(bWBA), wbB) || strings.Contains(string(bWBA), wbSecret) {
+		t.Fatalf("ACL violation in GET /writebacks (memberA): %s", string(bWBA))
+	}
+
+	// 2. memberEmpty (no access to spA, spB, spSecret) -> 200 OK with empty items (zero leak).
+	for _, ep := range []string{"/api/v1/connectors/sources", "/api/v1/connectors/projections", "/api/v1/connectors/writebacks"} {
+		resp, body := tk.AuthRequest(t, memberEmpty, http.MethodGet, ep, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s (memberEmpty) status=%d body=%s", ep, resp.StatusCode, string(body))
+		}
+		if strings.Contains(string(body), srcA) || strings.Contains(string(body), srcB) || strings.Contains(string(body), srcSecret) {
+			t.Fatalf("ACL violation for memberEmpty on %s: %s", ep, string(body))
+		}
+	}
+
+	// 3. Owner omits space filter -> 200 OK spanning spA, spB, and spSecret.
+	rSrcOwner, bSrcOwner := tk.AuthRequest(t, tk.Owner, http.MethodGet, "/api/v1/connectors/sources", nil)
+	if rSrcOwner.StatusCode != http.StatusOK {
+		t.Fatalf("GET /sources (owner) status=%d body=%s", rSrcOwner.StatusCode, string(bSrcOwner))
+	}
+	for _, wantID := range []string{srcA, srcB, srcSecret} {
+		if !strings.Contains(string(bSrcOwner), wantID) {
+			t.Fatalf("owner GET /sources missing expected source %s: %s", wantID, string(bSrcOwner))
+		}
+	}
+
+	// 4. Invalid space_id and missing space on POST return clean 400 validation errors without "auth:" prefix.
+	badResp, badBody := tk.AuthRequest(t, memberA, http.MethodGet, "/api/v1/connectors/sources?space_id=not-a-uuid", nil)
+	if badResp.StatusCode != http.StatusBadRequest || strings.Contains(string(badBody), "auth:") {
+		t.Fatalf("expected clean 400 without auth: prefix for invalid space_id, got %d: %s", badResp.StatusCode, string(badBody))
+	}
+	postNoSpace, postNoSpaceBody := tk.AuthRequest(t, memberA, http.MethodPost, "/api/v1/connectors/sources", map[string]any{
+		"slug":         "no-space",
+		"name":         "No Space",
+		"driver":       "mock_erp",
+		"source_table": "orders",
+	})
+	if postNoSpace.StatusCode != http.StatusBadRequest || strings.Contains(string(postNoSpaceBody), "auth:") {
+		t.Fatalf("expected clean 400 without auth: prefix for missing space on POST, got %d: %s", postNoSpace.StatusCode, string(postNoSpaceBody))
+	}
+}

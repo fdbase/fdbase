@@ -602,6 +602,7 @@ type Actor struct {
 	OrgID             string
 	DisplayName       string
 	Role              string
+	Locale            string
 	Engine            string
 	ModelAlias        string
 	ComputeNodeID     string
@@ -659,6 +660,7 @@ type RunRequest struct {
 	Run              AgentRun
 	UserMessage      Message
 	Actor            Actor
+	Locale           string
 	Mode             string
 	ModelAlias       string
 	StreamingMode    string

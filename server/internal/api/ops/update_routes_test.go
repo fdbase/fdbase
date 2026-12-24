@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -445,5 +446,125 @@ func TestOpsUpdateRoutes_OfflineAndUpdaterUnavailableStatusCodes(t *testing.T) {
 	router.ServeHTTP(rec, rbReq)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 for rollback when updater socket unavailable, got %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+type sseFlushRecorder struct {
+	mu      sync.Mutex
+	header  http.Header
+	code    int
+	buf     bytes.Buffer
+	flushed chan string
+}
+
+func newSSEFlushRecorder() *sseFlushRecorder {
+	return &sseFlushRecorder{
+		header:  make(http.Header),
+		flushed: make(chan string, 32),
+	}
+}
+
+func (r *sseFlushRecorder) Header() http.Header { return r.header }
+
+func (r *sseFlushRecorder) WriteHeader(statusCode int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.code == 0 {
+		r.code = statusCode
+	}
+}
+
+func (r *sseFlushRecorder) Write(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.code == 0 {
+		r.code = http.StatusOK
+	}
+	return r.buf.Write(p)
+}
+
+func (r *sseFlushRecorder) Flush() {
+	r.mu.Lock()
+	snap := r.buf.String()
+	r.mu.Unlock()
+	select {
+	case r.flushed <- snap:
+	default:
+	}
+}
+
+func (r *sseFlushRecorder) Snapshot() (int, http.Header, string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.code, r.header.Clone(), r.buf.String()
+}
+
+func TestOpsUpdateEventsSSE_ImmediateConnectedAndKeepalive(t *testing.T) {
+	dataDir := t.TempDir()
+	updateSvc, err := coreops.NewUpdateService(coreops.UpdateServiceConfig{
+		DataDir:            dataDir,
+		CurrentVersion:     "0.3.0",
+		DeployMode:         "docker",
+		OfflineMode:        true,
+		UpdateCheckEnabled: true,
+	})
+	if err != nil {
+		t.Fatalf("NewUpdateService: %v", err)
+	}
+	router := mountOpsTestRouter(&Handler{
+		DataDir:             dataDir,
+		Updates:             updateSvc,
+		UpgradeSSEHeartbeat: 25 * time.Millisecond,
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/system/update/events", nil).WithContext(ctx)
+	rec := newSSEFlushRecorder()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		router.ServeHTTP(rec, req)
+	}()
+
+	// 1. Immediate `: connected\n\n` frame must arrive right away even when no upgrade file exists.
+	deadline := time.After(2 * time.Second)
+	var sawConnected, sawKeepalive bool
+	for !(sawConnected && sawKeepalive) {
+		select {
+		case snap := <-rec.flushed:
+			if strings.Contains(snap, ": connected\n\n") {
+				sawConnected = true
+			}
+			if strings.Contains(snap, ": keepalive\n\n") {
+				sawKeepalive = true
+			}
+		case <-deadline:
+			_, _, body := rec.Snapshot()
+			t.Fatalf("timed out waiting for SSE frames (connected=%v keepalive=%v), body=%q", sawConnected, sawKeepalive, body)
+		}
+	}
+
+	// 2. Cancel request context and confirm handler exits cleanly with required SSE headers.
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("SSE handler did not exit promptly after context cancellation")
+	}
+
+	code, hdr, _ := rec.Snapshot()
+	if code != http.StatusOK {
+		t.Fatalf("SSE status = %d, want 200", code)
+	}
+	if hdr.Get("X-Accel-Buffering") != "no" {
+		t.Fatalf("X-Accel-Buffering = %q, want no", hdr.Get("X-Accel-Buffering"))
+	}
+	if hdr.Get("Cache-Control") != "no-cache" {
+		t.Fatalf("Cache-Control = %q, want no-cache", hdr.Get("Cache-Control"))
+	}
+	if !strings.Contains(hdr.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("Content-Type = %q, want text/event-stream", hdr.Get("Content-Type"))
 	}
 }

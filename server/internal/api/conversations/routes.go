@@ -196,6 +196,7 @@ type SendConversationMessageInput struct {
 		StreamingBehavior string   `json:"streaming_behavior,omitempty"`
 		ExternalMessageID string   `json:"external_message_id,omitempty"`
 		Mentions          []string `json:"mentions,omitempty"`
+		Locale            string   `json:"locale,omitempty"`
 	}
 }
 
@@ -820,9 +821,11 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		}
 
 		spacePolicy := h.resolveSpaceModelPolicy(ctx, conv.SpaceID)
+		meta := httpx.MetaFromContext(ctx)
 
 		actor := coreconv.Actor{
 			OrgID:             orgID,
+			Locale:            firstNonEmpty(in.Body.Locale, meta.Locale, meta.AcceptLanguage),
 			Engine:            engine,
 			ModelAlias:        modelAlias,
 			ComputeNodeID:     computeNodeID,
@@ -843,6 +846,9 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			actor.UserID = p.User.ID
 			actor.DisplayName = p.User.DisplayName
 			actor.Role = p.User.Role
+			if actor.Locale == "" {
+				actor.Locale = firstNonEmpty(p.User.Locale, p.Org.DefaultLocale)
+			}
 		}
 
 		res, err := h.Conversations.SendUserMessage(ctx, actor, conv.ID, text, in.Body.Mode)
@@ -1008,6 +1014,15 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		})
 		return &KillSwitchOutput{Body: res}, nil
 	})
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" && s != "*" {
+			return s
+		}
+	}
+	return ""
 }
 
 func buildAgentPolicyFromProfile(prof modagentrooms.AgentProfile) *coreconv.AgentPolicy {

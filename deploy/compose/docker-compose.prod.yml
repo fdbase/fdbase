@@ -48,6 +48,8 @@ x-fdbase-env: &fdbase-env
   FDBASE_WEB_DIST_DIR: /app/web/dist
   FDBASE_PI_BIN: pi
   FDBASE_PUBLIC_URL: ${FDBASE_PUBLIC_URL:-http://localhost:8080}
+  # Comma-separated trusted reverse-proxy IPs/CIDRs (prefer exact proxy IPs, e.g. "127.0.0.1/32,<proxy-ip>/32") for X-Forwarded-Proto/For
+  FDBASE_TRUSTED_PROXIES: ${FDBASE_TRUSTED_PROXIES:-}
   FDBASE_GATEWAY_URL: http://127.0.0.1:8080
   # Pooled + Direct dual DSN (defaults to bundled PG17; point to Pigsty PgBouncer:6432 + Direct:5432 for HA)
   FDBASE_DATABASE_URL: ${FDBASE_DATABASE_URL:-postgres://${POSTGRES_USER:-fdbase}:${POSTGRES_PASSWORD:-change_me_strong_password}@postgres:5432/${POSTGRES_DB:-fdbase}?sslmode=disable}
@@ -186,7 +188,7 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
-    init: true
+    # Note: Dockerfile already sets ENTRYPOINT ["/usr/bin/tini", "--"] as PID 1.
     network_mode: "service:fdbase"
     depends_on:
       fdbase:
@@ -347,7 +349,7 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
-    init: true
+    # Note: Dockerfile already sets ENTRYPOINT ["/usr/bin/tini", "--"] as PID 1.
     network_mode: "service:fdbase-a"
     depends_on:
       fdbase-a:
@@ -407,7 +409,7 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
-    init: true
+    # Note: Dockerfile already sets ENTRYPOINT ["/usr/bin/tini", "--"] as PID 1.
     network_mode: "service:fdbase-b"
     depends_on:
       fdbase-b:

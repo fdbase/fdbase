@@ -812,3 +812,34 @@ func TestErrorMappersAndWritersEdgeCases(t *testing.T) {
 		t.Fatalf("expected truncation suffix, got len=%d", len(got))
 	}
 }
+
+func TestCaptureRequestMeta_HTTPSPublicURLAndLocale(t *testing.T) {
+	var gotSecure RequestMeta
+	mwHTTPS := CaptureRequestMeta(nil, "https://box.fdbase.com")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotSecure = MetaFromContext(r.Context())
+		w.WriteHeader(http.StatusOK)
+	}))
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/api/v1/auth/login", nil)
+	req.RemoteAddr = "172.18.0.1:45678"
+	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
+	req.Header.Set("X-FDBase-Locale", "en")
+	mwHTTPS.ServeHTTP(httptest.NewRecorder(), req)
+	if !gotSecure.IsSecure {
+		t.Fatalf("expected meta.IsSecure=true when publicURL is https://")
+	}
+	if gotSecure.AcceptLanguage != "en-US,en;q=0.9" || gotSecure.Locale != "en" {
+		t.Fatalf("expected AcceptLanguage and Locale captured, got %+v", gotSecure)
+	}
+
+	var gotLocal RequestMeta
+	mwHTTP := CaptureRequestMeta(nil, "http://localhost:8080")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotLocal = MetaFromContext(r.Context())
+		w.WriteHeader(http.StatusOK)
+	}))
+	reqLocal := httptest.NewRequest(http.MethodPost, "http://localhost:8080/api/v1/auth/login", nil)
+	reqLocal.RemoteAddr = "127.0.0.1:45678"
+	mwHTTP.ServeHTTP(httptest.NewRecorder(), reqLocal)
+	if gotLocal.IsSecure {
+		t.Fatalf("expected meta.IsSecure=false for http://localhost:8080 dev mode")
+	}
+}
