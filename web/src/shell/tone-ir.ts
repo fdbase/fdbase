@@ -1,6 +1,8 @@
 export const TONE_BLOCKS_SCHEMA_VERSION_V1 = "tone.blocks/v1";
 export const MAX_TONE_BLOCK_DEPTH = 16;
 export const MAX_TONE_BLOCK_COUNT = 200;
+export const MAX_TONE_IR_RAW_BYTES = 512 * 1024;
+const MAX_TONE_WRAPPER_DEPTH = 4;
 
 export const STANDARD_TONE_BLOCK_TYPES = Object.freeze([
   "AppPage",
@@ -35,15 +37,45 @@ export const STANDARD_TONE_CHART_TYPES = Object.freeze([
 
 export type CanonicalToneChartType = (typeof STANDARD_TONE_CHART_TYPES)[number];
 
-const ALLOWED_BLOCK_SET = new Set<string>(STANDARD_TONE_BLOCK_TYPES);
-const ALLOWED_CHART_SET = new Set<string>(STANDARD_TONE_CHART_TYPES);
+const ALLOWED_BLOCK_SET: ReadonlySet<string> = new Set<string>(STANDARD_TONE_BLOCK_TYPES);
+const ALLOWED_CHART_SET: ReadonlySet<string> = new Set<string>(STANDARD_TONE_CHART_TYPES);
+const ALLOWED_PAPER_SIZES: ReadonlySet<string> = new Set<string>(["A4", "Letter"]);
+const BINDING_ARRAY_KEYS: ReadonlySet<string> = new Set<string>([
+  "filter_fields",
+  "context_fields",
+  "field_keys",
+  "fieldkeys",
+]);
+const BINDING_OBJECT_LIST_KEYS: ReadonlySet<string> = new Set<string>([
+  "columns",
+  "metrics",
+  "form_fields",
+]);
+const PROPS_SINGLE_FIELD_KEYS: ReadonlySet<string> = new Set<string>([
+  "field_key",
+  "fieldkey",
+  "group_by_field_key",
+  "x_field_key",
+  "y_field_key",
+  "value_field_key",
+]);
+const PROPS_ARRAY_FIELD_KEYS: ReadonlySet<string> = new Set<string>([
+  "field_keys",
+  "fieldkeys",
+  "filter_fields",
+  "context_fields",
+]);
 const IMMUTABLE_FIELD_KEY_RE = /^fld_[a-zA-Z0-9_]{1,60}$/;
+const UNSAFE_PAYLOAD_RE = /<(?:script|iframe|svg|object|embed)|(?:java|vb)script:|data:text\/html/i;
 const INLINE_EVENT_HANDLER_RE = /(?:^|[\s"'</;])on[a-z]{2,24}\s*=/i;
+const hasOwn = Object.prototype.hasOwnProperty;
 
 export interface ToneIRNode {
   id?: string;
   type: CanonicalToneBlockType;
   title?: string;
+  label?: string;
+  description?: string;
   binding?: Record<string, unknown>;
   chart?: Record<string, unknown>;
   action?: Record<string, unknown>;
@@ -79,30 +111,19 @@ export function isValidFieldKey(key: unknown): key is string {
 
 export function hasUnsafeToneIRPayload(value: string): boolean {
   if (value.length < 4) return false;
-  if (!value.includes("<") && !value.includes(":") && !value.includes("=")) return false;
-  const lower = value.toLowerCase();
-  if (
-    lower.includes("<script") ||
-    lower.includes("<iframe") ||
-    lower.includes("<svg") ||
-    lower.includes("<object") ||
-    lower.includes("<embed") ||
-    lower.includes("javascript:") ||
-    lower.includes("vbscript:") ||
-    lower.includes("data:text/html")
-  ) {
-    return true;
-  }
-  return lower.includes("=") && INLINE_EVENT_HANDLER_RE.test(lower);
-}
-
-export function hasToneIRPayload(meta?: Record<string, unknown> | null): boolean {
-  if (!meta || typeof meta !== "object" || Array.isArray(meta)) return false;
-  return "tone_ir" in meta || "root" in meta || "blocks" in meta;
+  const hasEq = value.includes("=");
+  if (!hasEq && !value.includes("<") && !value.includes(":")) return false;
+  if (UNSAFE_PAYLOAD_RE.test(value)) return true;
+  return hasEq && INLINE_EVENT_HANDLER_RE.test(value);
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return Boolean(v) && typeof v === "object" && !Array.isArray(v);
+}
+
+export function hasToneIRPayload(meta?: Record<string, unknown> | null): boolean {
+  if (!isPlainObject(meta)) return false;
+  return "tone_ir" in meta || "root" in meta || "blocks" in meta;
 }
 
 function checkNoXSS(value: unknown, depth: number): string | null {
@@ -120,11 +141,12 @@ function checkNoXSS(value: unknown, depth: number): string | null {
     return null;
   }
   if (isPlainObject(value)) {
-    for (const [k, v] of Object.entries(value)) {
+    for (const k in value) {
+      if (!hasOwn.call(value, k)) continue;
       if (hasUnsafeToneIRPayload(k)) {
         return "tone ir contains disallowed script/XSS payload in object key";
       }
-      const err = checkNoXSS(v, depth + 1);
+      const err = checkNoXSS(value[k], depth + 1);
       if (err) return err;
     }
   }
@@ -132,28 +154,27 @@ function checkNoXSS(value: unknown, depth: number): string | null {
 }
 
 function validateBindings(obj: Record<string, unknown>): string | null {
-  for (const [k, v] of Object.entries(obj)) {
+  for (const k in obj) {
+    if (!hasOwn.call(obj, k)) continue;
+    const v = obj[k];
     const lk = k.toLowerCase();
     if (lk.endsWith("field_key") || lk === "fieldkey") {
       if (typeof v === "string" && v !== "" && !isValidFieldKey(v)) {
         return `tone ir ${k} ${JSON.stringify(v)} must use immutable fld_* key`;
       }
-    } else if (
-      lk === "filter_fields" ||
-      lk === "context_fields" ||
-      lk === "field_keys" ||
-      lk === "fieldkeys"
-    ) {
+    } else if (BINDING_ARRAY_KEYS.has(lk)) {
       if (Array.isArray(v)) {
-        for (const item of v) {
+        for (let i = 0; i < v.length; i++) {
+          const item = v[i];
           if (typeof item !== "string" || (item !== "" && !isValidFieldKey(item))) {
             return `tone ir ${k} entry must use immutable fld_* key`;
           }
         }
       }
-    } else if (lk === "columns" || lk === "metrics" || lk === "form_fields") {
+    } else if (BINDING_OBJECT_LIST_KEYS.has(lk)) {
       if (Array.isArray(v)) {
-        for (const item of v) {
+        for (let i = 0; i < v.length; i++) {
+          const item = v[i];
           if (isPlainObject(item) && typeof item.field_key === "string" && item.field_key !== "") {
             if (!isValidFieldKey(item.field_key)) {
               return `tone ir ${k} field_key must use immutable fld_* key`;
@@ -171,33 +192,23 @@ function validatePropsNested(prefix: string, value: unknown, depth: number): str
     return "tone ir props nesting exceeds limit";
   }
   if (isPlainObject(value)) {
-    for (const [k, child] of Object.entries(value)) {
+    for (const k in value) {
+      if (!hasOwn.call(value, k)) continue;
+      const child = value[k];
       const lk = k.toLowerCase();
       const path = prefix ? `${prefix}.${k}` : k;
-      if (
-        lk === "field_key" ||
-        lk === "fieldkey" ||
-        lk === "group_by_field_key" ||
-        lk === "x_field_key" ||
-        lk === "y_field_key" ||
-        lk === "value_field_key"
-      ) {
+      if (PROPS_SINGLE_FIELD_KEYS.has(lk)) {
         if (!isValidFieldKey(child)) {
           return `tone ir props.${path} must use immutable fld_* key`;
         }
         continue;
       }
-      if (
-        lk === "field_keys" ||
-        lk === "fieldkeys" ||
-        lk === "filter_fields" ||
-        lk === "context_fields"
-      ) {
+      if (PROPS_ARRAY_FIELD_KEYS.has(lk)) {
         if (!Array.isArray(child)) {
           return `tone ir props.${path} must be an array of fld_* keys`;
         }
-        for (const item of child) {
-          if (!isValidFieldKey(item)) {
+        for (let i = 0; i < child.length; i++) {
+          if (!isValidFieldKey(child[i])) {
             return `tone ir props.${path} entry must use immutable fld_* key`;
           }
         }
@@ -244,7 +255,7 @@ function validateNode(
     const err = validateBindings(node.action);
     if (err) return err;
     const paper = node.action.paper_size;
-    if (typeof paper === "string" && paper !== "" && paper !== "A4" && paper !== "Letter") {
+    if (typeof paper === "string" && paper !== "" && !ALLOWED_PAPER_SIZES.has(paper)) {
       return `tone ir action.paper_size ${JSON.stringify(paper)} must be A4 or Letter`;
     }
   }
@@ -284,12 +295,14 @@ function validatePropsInternal(doc: unknown, unwrapDepth: number): ToneIRValidat
   if (!isPlainObject(doc)) {
     return { ok: false, error: "tone ir document must be a JSON object" };
   }
-  if (unwrapDepth > 4) {
+  if (unwrapDepth > MAX_TONE_WRAPPER_DEPTH) {
     return { ok: false, error: "tone ir wrapper nesting exceeds limit" };
   }
-  const xssErr = checkNoXSS(doc, 0);
-  if (xssErr) {
-    return { ok: false, error: xssErr };
+  if (unwrapDepth === 0) {
+    const xssErr = checkNoXSS(doc, 0);
+    if (xssErr) {
+      return { ok: false, error: xssErr };
+    }
   }
   if ("tone_ir" in doc) {
     if (!isPlainObject(doc.tone_ir)) {
@@ -358,6 +371,12 @@ export function validateToneIRProps(doc: unknown): ToneIRValidationResult {
 export function validateToneIRDocument(raw: string): ToneIRValidationResult {
   if (!raw || !raw.trim()) {
     return { ok: false, error: "tone ir document is empty" };
+  }
+  if (raw.length > MAX_TONE_IR_RAW_BYTES) {
+    return {
+      ok: false,
+      error: `tone ir document exceeds max size ${MAX_TONE_IR_RAW_BYTES} bytes`,
+    };
   }
   try {
     const parsed: unknown = JSON.parse(raw);

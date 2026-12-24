@@ -2,7 +2,7 @@
 
 > **文档定位**：本文件是 `fdbase` 插件开放协议、Cordis 容器机制与知识库减法革命的**领域专题架构宪法**。**全系统顶层「三层自由度定界模型（锁死稳固 · 锁死协议 · 自由积木）」、组件归位总表与自底向上 TDD 封版路线，请优先阅读全局总纲 [docs/ARCHITECTURE.md](ARCHITECTURE.md) 与 [ADR-0002](adr/ADR-0002-three-tier-freedom-and-tdd-sealing.md)。**
 >
-> **状态声明（演进对齐）**：下文中标注“现网实况（v0.3.0）”的章节保留了重构前的对照基线；其中 **Wave 1–Wave 2 核心目标（标准 PG17 优先、微核 5 原语锁定、Cordis `Token[T]`/`Scope`、中立 `BlobStore`/RustFS、前端 `ui-manifest` 裁剪）已在 `main` 收口**（详见 [docs/DECISIONS.md](DECISIONS.md) `#8`、`#10`、`#11`），剩余归位与 TDD 封版施工进度统一以 `make board`（GitHub Issues）为准。
+> **状态声明（演进对齐）**：下文中标注“现网实况（v0.3.0）”的章节保留了重构前的对照基线；目前 **Layer 1 稳固安全微核与 Layer 2 开放协议层已全面 TDD 封版收口**（详见 [docs/DECISIONS.md](DECISIONS.md) `#8`、`#10`、`#11`、`#13`）：标准 PG17 优先、微核 5 原语锁定、Cordis `Token[T]`/`Scope`、中立 `BlobStore`/RustFS、`pkg/extsdk` 统一 SSOT（12 标准 `ui-manifest` 槽位 + 14 种 Tone IR 积木与 Go↔TS 共享校验向量）、`ext/wire` v2 全双工 Streamable HTTP（`/api/v1/ext/wire/stream`）与 Reverse WS / UDS、`fdbase-conformance` 四子命令（`host --profile core`、`manifest`、`fitout`、`openapi`），以及面向第三层积木独立开发的 `server/internal/testkernel`（`NewTestKernel(t)`）单积木 TDD 宿主均已就绪；第三层业务积木并行归位进度统一以 `make board`（GitHub Issues）为准。
 > 配套工程与发版规则见 [AGENTS.md](../AGENTS.md)、[docs/README.md](README.md)、[docs/DEV_AND_RELEASE.md](DEV_AND_RELEASE.md) 与 [plugins/README.md](../plugins/README.md)。
 
 ---
@@ -205,7 +205,7 @@ Cordis / `dsh` 面向单机开发者自举环境，允许插件近乎接管一�
 | :--- | :--- | :--- | :--- |
 | **Tier A `declarative`** | `none` | 行业套件 Bundle（`plugins/packs/*`）、Prompt/Skill 包、多维表模板、L1 Tone Block 视图 | 零二进制/零脚本；强制通过 `fdbase-conformance manifest` 与 `SKILL.md` 静态安全扫描；使用不可变 `fld_*` 键。 |
 | **Tier B `in_process`** | `builtin` | 低延迟、强事务或单二进制极简交付（Linux `systemd`/OEM/Slim 镜像）所需的官方第一方插件（如 `ext-vfs`/`ext-tables`/`ext-projects`/`ext-collab`/`ext-rag-pgvector`） | 仅限宽松开源协议；**零跨插件 Go import、零跨表 SQL**；经 `Scope` 托管生命周期，支持按 Profile/Patch 开关启停甚至完全不装配。 |
-| **Tier C `sidecar`** | `reverse_ws` / `unix_socket` / `http_webhook` / `streamable_http` | 非 Go 运行时或重依赖组件（Kreuzberg/Docling、Python/Node AI 工具、ASR/OCR）、IM 通道插件（如 `plugins/channel-*`）、高风险或非官方协议扩展 | 独立进程边界（无需公网入站端口的 Reverse WS 为首选）；强制 Token 鉴权、心跳与陈旧驱逐；断连时微核自动 LIFO `Unwind` 其注册副作用。 |
+| **Tier C `sidecar`** | `reverse_ws`（`/api/v1/ext/wire/ws`） / `unix_socket`（UDS） / `streamable_http`（`/api/v1/ext/wire/stream`） / `http_webhook` | 非 Go 运行时或重依赖组件（Kreuzberg/Docling、Python/Node AI 工具、ASR/OCR）、IM 通道插件（如 `plugins/channel-*`）、高风险或非官方协议扩展 | 独立进程边界（无需公网入站端口的 Reverse WS、UDS 与全双工 Streamable HTTP `/api/v1/ext/wire/stream` 平权并行）；强制 Token 鉴权、心跳与陈旧驱逐；断连时微核自动 LIFO `Unwind` 其注册副作用。 |
 | **Tier D `container`** | `container` / `reverse_ws` / `streamable_http` | 第三方不受信任代码、非宽松许可证（GPL/AGPL/闭源）插件、租户自研 L2/L3 完整应用 | 容器级 cgroup/UID/`cap_drop: [ALL]` 隔离 + 出网 `egressDomains` 白名单 + 独立 PG Schema/Role 或独立数据库。 |
 
 ### 5.3 PostgreSQL 4 级存储隔离（`PGIsolationMode`）
@@ -228,9 +228,9 @@ Cordis / `dsh` 面向单机开发者自举环境，允许插件近乎接管一�
 3. **补齐 Registry 与升格一等协议槽位**：
    - 在现有 8 个静态槽位（`storage / source / operator / channel / harness / tool / ui / app`）基础上，补齐 `ext/registry` 缺失的 `Storages()` / `Operators()` / `Harnesses()` 查询入口；
    - 将 **`ResourceResolver`**（按 `fdb://` provider 解析资源元数据、预览与路由提示）、**`SearchProvider`**（联邦检索扇出单元）、**`ToolProvider`**（Agent + MCP 统一工具注册）、**`ApprovalHook`**（自定义审批执行回调）、**`ContextProvider`**（对话上下文组装）与 **`UISlot`** 升格为通过 `Scope` 注册的一等协议契约。
-4. **泛化通用进程外插件总线**：
-   - **v0.3.0 现状**：`server/internal/ext/bridge/reverse_ws.go:31-39` 与 `plugins/cmd/fdbase-channel-plugin` 仅定义了 5 个通道专用 JSON-RPC 2.0 方法（`channel.register`、`channel.inbound`、`channel.ping`、`channel.outbound`、`channel.health`），且 `reverse_ws.go`/`card_degrade.go` 硬编码了 7 个官方通道名与飞书/企微方言。
-   - **目标演进**：保持 `channel.*` 向后兼容，向上泛化为**通用进程外插件总线**（增加 `plugin.register`、`plugin.health`、`tool.invoke`、`resource.resolve`、`search.query`、`event.deliver`），使 `source` / `operator` / `tool` / `search` / `harness` 插件均能零阻力运行在 Tier C/D；同时将通道方言卡片渲染器下沉回各通道插件自身。
+4. **泛化通用进程外插件总线（Layer 2 已封版）**：
+   - **v0.3.0 基线**：`server/internal/ext/bridge/reverse_ws.go` 与 `plugins/cmd/fdbase-channel-plugin` 早期仅定义了 5 个通道专用 JSON-RPC 2.0 方法（`channel.*`）。
+   - **已封版 `ext/wire` v2 契约**：保持 `channel.*` 向后兼容，向上泛化为通用进程外插件 JSON-RPC 2.0 总线（`plugin.register`、`plugin.health`、`tool.invoke`、`resource.resolve`、`search.query`、`event.deliver`），并同时提供三种平权全双工传输：**Reverse WebSocket**（`/api/v1/ext/wire/ws`）、**Unix Domain Socket（UDS）** 与 **全双工 Streamable HTTP**（`/api/v1/ext/wire/stream`，长连接 SSE 下行 + 携带 `X-FDBase-Wire-Session` 的认证 `POST` 上行）；同时以 `server/pkg/extsdk` 作为全栈唯一真源（SSOT）锁定 **12 标准 `ui-manifest` 槽位**与 **14 种 L1 Tone IR 积木类型**（配合 `server/pkg/extsdk/testdata_parity_vectors.json` 与 `web/src/__tests__/seal36-go-ts-parity.test.ts` 的 Go↔TS 共享校验向量确保双端零漂移）。
 
 ---
 
@@ -245,23 +245,23 @@ Cordis / `dsh` 面向单机开发者自举环境，允许插件近乎接管一�
 - **核心控制面宿主**：`AppShell`（导航框架、移动端底栏、`ErrorBoundary`、Leader-Tab SSE 总线 `sse-leader.ts`、Desktop Bridge `desktop-bridge.ts`）、`ApprovalsView`（HITL 不可被插件绕过）、核心 Settings 骨架（模型网关/审计/运维/版本）与 DevStudio 插件管理/密钥管理。
 - **统一地址与交互骨架**：`fdb://` 通用解析与分派器、`SafeMarkdown` + `FdbUriPill`、`CommandPalette` 宿主骨架、`HubView` 对话线程核心壳层（流式消息、审批卡、SSE 状态机）。
 
-**`GET /api/v1/extensions/ui-manifest` 驱动的标准槽位模型**：
-前端启动时拉取整合了 `capabilities` 与已启用插件贡献的 `ui-manifest`，初始化 `ShellPluginRegistry`。官方第一方模块与第三方插件使用同一套 Slot 契约挂载：
+**`GET /api/v1/extensions/ui-manifest` 驱动的 12 个标准槽位（`pkg/extsdk` SSOT，Go↔TS 共享校验向量锁定）**：
+前端启动时拉取整合了 `capabilities`、`allowed_entry_origins` 与已启用插件贡献的 `ui-manifest`，初始化 `ShellPluginRegistry`。官方第一方模块与第三方插件使用同一套 12 槽位契约挂载：
 
-| 槽位命名空间 | 职责 | 消除的现网硬编码 |
+| 标准槽位（共 12 个，SSOT 锁定） | 职责 | 消除的现网硬编码 |
 | :--- | :--- | :--- |
-| `nav.workspace` / `nav.operations` | 注册侧边栏与移动端入口（`id`/`label`/`icon`/`order`/`requiredRole`/`badgeSource`）及路由目标 | 取代 `App.tsx` 10 个死枚举视图分支与 `navigation.ts` 的 `NavKey` / `FdbResourceKind` / `fdbUriToHashRoute` 巨型 `switch` |
-| `space.sourceTree` / `space.rightPanel` | 向 Space 空间注入数据源树与右侧工作面板（如 `gitkb`、`cloudassets`） | 取代 `SpacesView.tsx` 写死 `RightPanelMode = "preview" \| "git" \| "cloud"` 与无条件拉取 Git/Cloud 接口 |
-| `space.fileBadge` / `space.fileAction` / `space.previewTab` | 向文件树、操作菜单与预览页按需注入徽章、动作与标签页 | **彻底消除前端对 Refinery/切片的强假设**：仅当 `ext-rag-pgvector`/`ext-refinery` 启用时才渲染 `refinery_status`、`reindex` 菜单与 `parsed`/`chunks` 标签页 |
-| `resource.drawer` / `resource.viewer` / `resource.badge` | 全局通用 `fdb://` 资源抽屉、预览/溯源器与徽章 | 统一托管 `CollabDrawer`（消除 5 个视图各自 `lazy` 重复挂载），并将 `SourceBboxViewer` 抽象为通用 `fdb://` 锚点预览器 |
-| `hub.toolRenderer` / `hub.inspectorTab` / `hub.contextProvider` / `hub.chatMode` | 工具卡片渲染器（按 `tool_name` 或 `ui_hint`）、检查器标签页、`@` 上下文检索源、对话模式（如 `agentrooms`） | 取代 `ToolCallTimeline.tsx` 的正则猜测、`HubView.tsx` 硬写 `BUILTIN_AGENT_TOOLS` / `types: ["file","table","meeting"]`，推动 7,000 行 `HubView.tsx` 瘦身并守住主包 gzip ≤ 200 KB（目标压向 < 100 KB） |
-| `command.provider` / `settings.opsSection` | 命令面板（`⌘K`）动态搜索桶/快捷动作；运维页扩展卡片 | 取代 `CommandPalette.tsx` 8 桶 12 类型死枚举，以及 `SettingsOpsTab.tsx` 固定渲染 Kreuzberg Refinery 卡片 |
+| `nav.workspace` / `nav.operations` / `view.route` | 注册侧边栏与移动端入口（`id`/`label`/`icon`/`order`/`requiredRole`/`badgeSource`）及动态路由视图（支持内置组件、L1 Tone IR 与 L2 Sandboxed iframe） | 取代 `App.tsx` 死枚举视图分支与 `navigation.ts` 静态 `switch` |
+| `space.rightPanel` / `space.previewTab` | 向 Space 空间注入右侧工作面板（如 `gitkb`、`cloudassets`）与预览标签页（如 `parsed`/`chunks`） | 取代 `SpacesView.tsx` 静态面板枚举与对 Refinery/切片预览页的强假设 |
+| `space.fileBadge` / `space.fileAction` | 向文件树与操作菜单按需注入徽章与动作（如索引状态徽章、`reindex` 菜单） | 仅当 `ext-rag-pgvector`/`ext-refinery` 启用时才渲染相关元素 |
+| `resource.drawer` | 全局通用 `fdb://` 资源抽屉与反链/评论面板 | 统一托管 `CollabDrawer`，消除多视图重复挂载 |
+| `hub.toolRenderer` / `hub.contextProvider` | 工具卡片渲染器（按 `tool_name` 或 `ui_hint`）与 `@` 上下文检索源 | 取代 `ToolCallTimeline.tsx` 正则猜测与 `HubView.tsx` 硬写上下文源，守住 Web 主包 gzip ≤ 200 KB（当前控制在 ≤ 57 KB） |
+| `command.provider` / `settings.opsSection` | 命令面板（`⌘K`）动态搜索桶/快捷动作；运维页扩展卡片 | 取代 `CommandPalette.tsx` 死枚举桶与 `SettingsOpsTab.tsx` 固定 Refinery 卡片 |
 
 ### 6.2 三层前端面板渲染协议（复用现有资产）
 
 1. **Tier 0（内置同协议组件）**：官方第一方模块以标准 `SlotPlugin` 接口在构建时注册，运行时严格受 `ui-manifest` 的启停与权限控制，支持按需懒加载。
-2. **Tier 1（声明式 Tone Block / Card IR）**：复用并演进现有 `ConfigSchemaForm.tsx`（JSON Schema 表单自动生成）与 `L1BlockComposer.tsx`（`ToneIRBlock`：`MetricStrip` / `DataGridBlock` / `ApprovalActionCard`），零 JS 注入、自动继承 Tone UI 规范（零 `@radix-ui`、零 `transition-all`）与白标/暗黑主题，支持第三方插件与治理版 Creator Mode 安全渲染。
-3. **Tier 2（Sandboxed iframe + 白名单 `postMessage` RPC）**：复用现有 `DevStudioL2L3Drawer.tsx` 的严格 CSP + `sandbox="allow-scripts"` 隔离容器，仅经白名单 RPC 桥暴露 `fdb://` 跳转、主题变量与受权只读接口，严禁触碰主窗口 Cookie/Token。
+2. **Tier 1（声明式 Tone IR 积木，`tone.blocks/v1`）**：由 `server/pkg/extsdk` 统一 SSOT 锁定 **14 种标准 Tone IR 积木类型**（`AppPage`、`SplitMasterDetail`、`TabsContainer`、`PropertyDrawer`、`MetricStrip`、`ChartBlock`、`DataGridBlock`、`KanbanBlock`、`FilterBarBlock`、`FormBlock`、`DiffReviewBlock`、`ApprovalActionCard`、`ExportDocButton`、`RunAgentButton`）与 **9 种 SVG 图表类型**（`LineArea`、`Bar`、`Combo`、`Donut`、`Funnel`、`Heatmap`、`MatrixHeatmap`、`RadialGauge`、`BreakdownBar`），前端经 `web/src/shell/tone-ir.ts`（与 Go 共享校验向量 100% 对齐，强制不可变 `fld_*` 键与零 XSS）校验后由懒加载的 `web/src/shell/L1ToneBlockView.tsx` 安全渲染（零 JS 注入、自动继承 Tone UI v1.3 语义 Token 与暗黑/白标主题，对主包零字节增量）。
+3. **Tier 2（Sandboxed iframe + 白名单 `postMessage` RPC）**：经 `allowed_entry_origins` 与路径防穿越校验后，在严格 `sandbox="allow-scripts"` 容器中渲染，仅经白名单 RPC 桥暴露 `fdb://` 跳转、主题变量与受权只读接口，严禁触碰主窗口 Cookie/Token。
 
 ### 6.3 全链路端侧对齐（Web / Desktop / Edge / Server）
 
@@ -304,6 +304,9 @@ Cordis / `dsh` 面向单机开发者自举环境，允许插件近乎接管一�
    - 在现有 8 条规则（Rule 1–8）基础上，随 Wave 1–2 补齐三项盲区：(a) 禁止 `internal/ext/*` 反向依赖任何业务域 `core/*`；(b) 禁止 `internal/compose/*` 与 `internal/api/*` 跨插件静态硬编码 import；(c) 约束微核内部子包间的单向依赖白名单。
 2. **新增静态 SQL 表归属 Lint（填补纯 Go AST 盲区）**：
    - 扫描 Go 源码 SQL 语句与 `migrations/*.sql`：强制校验表归属映射，**拦截非索引插件读写 `document_chunks`**、**拦截微核 `core/*` 直查插件私有表**（如 `meetings`/`workflow_runs`）、**拦截插件间跨表直查与跨边界外键**。
-3. **分层 Conformance 认证（`fdbase-conformance`）**：
-   - **Core Microkernel Profile**：仅校验 `healthz`/`readyz`/`metrics`/`openapi`/`brand`(Zero-FOUC)/`setup`/`auth`/`extensions` 与基础协议不变量，允许零业务插件、无 `pgvector` 的纯微核通过认证；
-   - **Flagship Distribution Profile**：在 Core Profile 之上校验官方插件集（含 `--min-extensions` 与各一等能力槽位），同时保留 `manifest` Gold 静态合规校验。
+3. **分层 Conformance 认证（`fdbase-conformance` 四子命令）与单积木隔离 TDD 宿主（`testkernel`）**：
+   - **`host`（`--profile core` / `--profile flagship`）**：`core` 模式仅校验 `healthz`/`readyz`/`metrics`/`openapi`/`brand`(Zero-FOUC)/`setup`/`auth`/`extensions` 与 `/api/v1/ext/wire/{ws,stream}` 等底板不变量，允许零业务插件、无 `pgvector` 的纯微核通过认证；`flagship` 模式在此之上校验官方旗舰插件集；
+   - **`manifest`**：静态 Gold 规范校验插件清单（含 `x-secret` 脱敏、`SKILL.md` 扫描、12 标准槽位与权限声明）；
+   - **`fitout`**：对外部行业精装包（`.fdbpkg` / Bundle）执行全量安全与协议验房（含不可变 `fld_*` 键、14 种 Tone IR 校验、零硬编码凭据与 `SKILL.md` 静态扫描）；
+   - **`openapi`**：校验运行时/契约 `docs/openapi.json` 的路径、安全方案（`bearerAuth`/`cookieAuth`）与头号无头接口完整性；
+   - **单积木 TDD 宿主（`server/internal/testkernel`）**：已提供可复用的 `NewTestKernel(t)`，按需拉起隔离临时 PG17 库（仅含 Layer 1 核心迁移，零 Layer 3 业务表、零 `pgvector`）、真实 Auth/RBAC/Space ACL、Vault、Gateway、Approvals、Cordis Container 与 `httptest.Server`，供所有 Layer 3 业务积木开展亚秒级单插件隔离 TDD。
