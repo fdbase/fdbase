@@ -298,7 +298,7 @@ export function CalendarImportIcsDialog({
   const [targetCalId, setTargetCalId] = useState(preferredCalId);
   const [icsContent, setIcsContent] = useState("");
   const [importing, setImporting] = useState(false);
-  const [error, setError] = useState<PresentedHumanError | null>(null);
+  const [importError, setImportError] = useState<PresentedHumanError | null>(null);
   const [result, setResult] = useState<ImportICSResponse | null>(null);
 
   const importKey = open ? `${initialCalendarId ?? ""}:${preferredCalId}` : "closed";
@@ -306,7 +306,7 @@ export function CalendarImportIcsDialog({
   if (prevImportKey !== importKey) {
     setPrevImportKey(importKey);
     if (open) {
-      setError(null);
+      setImportError(null);
       setResult(null);
       setIcsContent("");
       setTargetCalId(preferredCalId);
@@ -324,15 +324,15 @@ export function CalendarImportIcsDialog({
     try {
       const text = await file.text();
       setIcsContent(text);
-      setError(null);
+      setImportError(null);
     } catch (err: unknown) {
-      setError(formatHumanError(err, t, "calendar.importFailed"));
+      setImportError(formatHumanError(err, t, "calendar.importFailed"));
     }
   }
 
   async function handleImport() {
     if (!targetCalId) {
-      setError({
+      setImportError({
         title: t("humanError.title.validation"),
         message: t("calendar.field.calendarRequired"),
         retryable: false,
@@ -340,7 +340,7 @@ export function CalendarImportIcsDialog({
       return;
     }
     if (!icsContent.trim()) {
-      setError({
+      setImportError({
         title: t("humanError.title.validation"),
         message: t("calendar.ics.contentRequired"),
         retryable: false,
@@ -348,7 +348,7 @@ export function CalendarImportIcsDialog({
       return;
     }
     setImporting(true);
-    setError(null);
+    setImportError(null);
     try {
       const res = await calendarApi.importCalendarIcs(targetCalId, {
         ics_content: icsContent,
@@ -364,7 +364,7 @@ export function CalendarImportIcsDialog({
       );
       onImported(res);
     } catch (err: unknown) {
-      setError(formatHumanError(err, t, "calendar.importFailed"));
+      setImportError(formatHumanError(err, t, "calendar.importFailed"));
     } finally {
       setImporting(false);
     }
@@ -394,13 +394,13 @@ export function CalendarImportIcsDialog({
       }
     >
       <div className="space-y-4">
-        {error && (
-          <ToneAlert tone="destructive" title={error.title}>
-            <p>{error.message}</p>
-            {error.technicalDetail && (
-              <ToneL2Disclosure className="mt-2" copyValue={error.technicalDetail}>
+        {importError && (
+          <ToneAlert tone="destructive" title={importError.title}>
+            <p>{importError.message}</p>
+            {importError.technicalDetail && (
+              <ToneL2Disclosure className="mt-2" copyValue={importError.technicalDetail}>
                 <pre className="whitespace-pre-wrap break-all font-mono text-[length:var(--tone-text-xs)]">
-                  {error.technicalDetail}
+                  {importError.technicalDetail}
                 </pre>
               </ToneL2Disclosure>
             )}
