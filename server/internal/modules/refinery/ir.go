@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -68,6 +69,19 @@ type IRBlock struct {
 	Extra       map[string]any `json:"extra,omitempty"`
 }
 
+func formatBlockID(seq int) string {
+	if seq >= 0 && seq < 10000 {
+		var buf [5]byte
+		buf[0] = 'b'
+		buf[1] = byte('0' + (seq/1000)%10)
+		buf[2] = byte('0' + (seq/100)%10)
+		buf[3] = byte('0' + (seq/10)%10)
+		buf[4] = byte('0' + seq%10)
+		return string(buf[:])
+	}
+	return "b" + strconv.Itoa(seq)
+}
+
 // ComputeProfileHash produces a deterministic 16-hex-char cache key isolating refinement profiles
 // (tier, engine, ocr) so lower-tier cache entries never shadow higher-tier re-refinements.
 func ComputeProfileHash(tier, engine string, ocr bool) string {
@@ -79,8 +93,19 @@ func ComputeProfileHash(tier, engine string, ocr bool) string {
 	if e == "" {
 		e = "default"
 	}
-	key := fmt.Sprintf("ir-v1|tier=%s|engine=%s|ocr=%t", t, e, ocr)
-	sum := sha256.Sum256([]byte(key))
+	var buf [128]byte
+	b := buf[:0]
+	b = append(b, "ir-v1|tier="...)
+	b = append(b, t...)
+	b = append(b, "|engine="...)
+	b = append(b, e...)
+	b = append(b, "|ocr="...)
+	if ocr {
+		b = append(b, "true"...)
+	} else {
+		b = append(b, "false"...)
+	}
+	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:8])
 }
 
@@ -89,7 +114,12 @@ func (ir *CanonicalIR) RenderMarkdown() string {
 	if ir == nil || len(ir.Blocks) == 0 {
 		return ""
 	}
+	estBytes := 0
+	for i := range ir.Blocks {
+		estBytes += len(ir.Blocks[i].Markdown) + 4
+	}
 	var sb strings.Builder
+	sb.Grow(estBytes)
 	var lastAnchor AnchorMeta
 	for i, blk := range ir.Blocks {
 		md := strings.TrimSpace(blk.Markdown)
@@ -102,7 +132,7 @@ func (ir *CanonicalIR) RenderMarkdown() string {
 		if hasExplicitLocationAnchor(blk.Anchor) && !locationAnchorsEqual(blk.Anchor, lastAnchor) {
 			if comment := formatAnchorComment(blk.Anchor); comment != "" {
 				sb.WriteString(comment)
-				sb.WriteString("\n")
+				sb.WriteByte('\n')
 				lastAnchor = blk.Anchor
 			}
 		}
@@ -163,15 +193,26 @@ func BuildCanonicalIRFromMarkdown(markdown string, meta IRDocMeta) *CanonicalIR 
 		Blocks:  []IRBlock{},
 	}
 
-	trimmed := strings.TrimSpace(strings.ReplaceAll(markdown, "\r\n", "\n"))
+	normalized := markdown
+	if strings.IndexByte(markdown, '\r') >= 0 {
+		normalized = strings.ReplaceAll(markdown, "\r\n", "\n")
+	}
+	trimmed := strings.TrimSpace(normalized)
 	if trimmed == "" {
 		return ir
 	}
 
-	lines := strings.Split(trimmed, "\n")
+	// Pre-size blocks conservatively to avoid repeated slice growths on large documents.
+	estBlocks := len(trimmed)/256 + 4
+	if estBlocks > 4096 {
+		estBlocks = 4096
+	}
+	ir.Blocks = make([]IRBlock, 0, estBlocks)
+
 	headingStack := make([]string, 0, 6)
+	curHeadingPath := ""
 	curAnchor := AnchorMeta{RelPath: meta.RelPath}
-	pageChars := make(map[int]int)
+	var pageChars map[int]int
 	blockSeq := 0
 
 	addBlock := func(blockType, content string) {
@@ -181,93 +222,127 @@ func BuildCanonicalIRFromMarkdown(markdown string, meta IRDocMeta) *CanonicalIR 
 		}
 		blockSeq++
 		ir.Blocks = append(ir.Blocks, IRBlock{
-			ID:          fmt.Sprintf("b%04d", blockSeq),
+			ID:          formatBlockID(blockSeq),
 			Type:        blockType,
-			HeadingPath: strings.Join(headingStack, " > "),
+			HeadingPath: curHeadingPath,
 			Markdown:    text,
 			Anchor:      curAnchor,
 		})
 		if curAnchor.Page > 0 {
+			if pageChars == nil {
+				pageChars = make(map[int]int, 8)
+			}
 			pageChars[curAnchor.Page] += utf8.RuneCountInString(text)
 		}
 	}
 
-	var paraLines []string
+	paraStart := -1
+	paraEnd := 0
 	flushPara := func() {
-		if len(paraLines) > 0 {
-			addBlock(BlockTypeParagraph, strings.Join(paraLines, "\n"))
-			paraLines = paraLines[:0]
+		if paraStart >= 0 {
+			addBlock(BlockTypeParagraph, trimmed[paraStart:paraEnd])
+			paraStart = -1
 		}
 	}
 
-	i := 0
-	for i < len(lines) {
-		line := lines[i]
+	nextLine := func(pos int) (lineStart, lineEnd, nextPos int) {
+		lineStart = pos
+		if nl := strings.IndexByte(trimmed[pos:], '\n'); nl >= 0 {
+			lineEnd = pos + nl
+			nextPos = lineEnd + 1
+		} else {
+			lineEnd = len(trimmed)
+			nextPos = len(trimmed)
+		}
+		return lineStart, lineEnd, nextPos
+	}
+
+	pos := 0
+	for pos < len(trimmed) {
+		lineStart, lineEnd, nextPos := nextLine(pos)
+		line := trimmed[lineStart:lineEnd]
 		trimLine := strings.TrimSpace(line)
 
 		// 1. Fenced code block (never split mid-fence, never treat # comments inside as headings).
 		if fenceMarker, ok := detectFenceStart(trimLine); ok {
 			flushPara()
-			codeLines := []string{line}
-			i++
-			for i < len(lines) {
-				codeLines = append(codeLines, lines[i])
-				if isFenceEnd(strings.TrimSpace(lines[i]), fenceMarker) {
-					i++
+			codeStart := lineStart
+			codeEnd := lineEnd
+			pos = nextPos
+			for pos < len(trimmed) {
+				cs, ce, np := nextLine(pos)
+				codeEnd = ce
+				pos = np
+				if isFenceEnd(strings.TrimSpace(trimmed[cs:ce]), fenceMarker) {
 					break
 				}
-				i++
 			}
-			addBlock(BlockTypeCode, strings.Join(codeLines, "\n"))
+			addBlock(BlockTypeCode, trimmed[codeStart:codeEnd])
 			continue
 		}
 
-		// 2. Anchor comment.
-		if m := anchorCommentRe.FindStringSubmatch(trimLine); len(m) == 2 {
-			flushPara()
-			curAnchor = parseAnchorComment(m[1], curAnchor)
-			i++
-			continue
+		// 2. Anchor comment (fast guard avoids regex on 99.9% of lines).
+		if len(trimLine) >= 14 && strings.Contains(trimLine, "<!--") {
+			if m := anchorCommentRe.FindStringSubmatch(trimLine); len(m) == 2 {
+				flushPara()
+				curAnchor = parseAnchorComment(m[1], curAnchor)
+				pos = nextPos
+				continue
+			}
 		}
 
 		// 3. ATX Heading.
-		if level, title, isHeading := parseMarkdownHeading(trimLine); isHeading {
-			flushPara()
-			if level <= len(headingStack) {
-				headingStack = headingStack[:level-1]
+		if len(trimLine) >= 3 && trimLine[0] == '#' {
+			if level, title, isHeading := parseMarkdownHeading(trimLine); isHeading {
+				flushPara()
+				if level <= len(headingStack) {
+					headingStack = headingStack[:level-1]
+				}
+				headingStack = append(headingStack, title)
+				curHeadingPath = strings.Join(headingStack, " > ")
+				addBlock(BlockTypeHeading, line)
+				pos = nextPos
+				continue
 			}
-			headingStack = append(headingStack, title)
-			addBlock(BlockTypeHeading, line)
-			i++
-			continue
 		}
 
 		// 4. Markdown Table (header row + separator row + body rows).
-		if i+1 < len(lines) && isMarkdownTableHeaderPair(lines[i], lines[i+1]) {
-			flushPara()
-			tableLines := []string{lines[i], lines[i+1]}
-			i += 2
-			for i < len(lines) && isMarkdownTableRow(lines[i]) {
-				tableLines = append(tableLines, lines[i])
-				i++
+		if nextPos < len(trimmed) && len(trimLine) > 1 && trimLine[0] == '|' {
+			ns, ne, afterSep := nextLine(nextPos)
+			if isMarkdownTableHeaderPair(line, trimmed[ns:ne]) {
+				flushPara()
+				tblStart := lineStart
+				tblEnd := ne
+				pos = afterSep
+				for pos < len(trimmed) {
+					rs, re, np := nextLine(pos)
+					if !isMarkdownTableRow(trimmed[rs:re]) {
+						break
+					}
+					tblEnd = re
+					pos = np
+				}
+				bType := BlockTypeTable
+				if curAnchor.Sheet != "" {
+					bType = BlockTypeSheetRows
+				}
+				addBlock(bType, trimmed[tblStart:tblEnd])
+				continue
 			}
-			bType := BlockTypeTable
-			if curAnchor.Sheet != "" {
-				bType = BlockTypeSheetRows
-			}
-			addBlock(bType, strings.Join(tableLines, "\n"))
-			continue
 		}
 
 		// 5. Blank line separates paragraphs.
 		if trimLine == "" {
 			flushPara()
-			i++
+			pos = nextPos
 			continue
 		}
 
-		paraLines = append(paraLines, line)
-		i++
+		if paraStart < 0 {
+			paraStart = lineStart
+		}
+		paraEnd = lineEnd
+		pos = nextPos
 	}
 	flushPara()
 
@@ -281,6 +356,7 @@ func BuildCanonicalIRFromMarkdown(markdown string, meta IRDocMeta) *CanonicalIR 
 		if maxPage > ir.DocMeta.PageCount {
 			ir.DocMeta.PageCount = maxPage
 		}
+		ir.Pages = make([]IRPage, 0, maxPage)
 		for p := 1; p <= maxPage; p++ {
 			ir.Pages = append(ir.Pages, IRPage{
 				PageNo:    p,
@@ -306,6 +382,7 @@ func ChunkCanonicalIR(ir *CanonicalIR, fileID, relPath string, maxRunes int) []D
 
 	chunks := make([]DocumentChunk, 0, len(ir.Blocks))
 	var buf strings.Builder
+	buf.Grow(min(maxRunes, 2048))
 	bufRunes := 0
 	var bufHeading string
 	var bufAnchor AnchorMeta
@@ -598,22 +675,44 @@ func splitMarkdownTableWithHeader(tableMD string, maxRunes int) []string {
 	if utf8.RuneCountInString(tableMD) <= maxRunes {
 		return []string{tableMD}
 	}
-	lines := strings.Split(strings.TrimSpace(tableMD), "\n")
-	if len(lines) < 3 || !isMarkdownTableHeaderPair(lines[0], lines[1]) {
+	trimmed := strings.TrimSpace(tableMD)
+	nl1 := strings.IndexByte(trimmed, '\n')
+	if nl1 < 0 {
+		return splitOversizedBlock(tableMD, maxRunes)
+	}
+	rest1 := trimmed[nl1+1:]
+	nl2 := strings.IndexByte(rest1, '\n')
+	if nl2 < 0 {
+		return splitOversizedBlock(tableMD, maxRunes)
+	}
+	headerLine := trimmed[:nl1]
+	sepLine := rest1[:nl2]
+	if !isMarkdownTableHeaderPair(headerLine, sepLine) {
 		return splitOversizedBlock(tableMD, maxRunes)
 	}
 
-	headerPrefix := lines[0] + "\n" + lines[1]
+	headerPrefix := trimmed[:nl1+1+nl2]
 	headerRunes := utf8.RuneCountInString(headerPrefix)
-	bodyRows := lines[2:]
+	rem := rest1[nl2+1:]
 
 	var out []string
 	var cur strings.Builder
+	cur.Grow(min(maxRunes*2, len(trimmed)))
 	cur.WriteString(headerPrefix)
 	curRunes := headerRunes
 	curRows := 0
 
-	for _, row := range bodyRows {
+	for {
+		var row string
+		var more bool
+		if nl := strings.IndexByte(rem, '\n'); nl >= 0 {
+			row = rem[:nl]
+			rem = rem[nl+1:]
+			more = true
+		} else {
+			row = rem
+			rem = ""
+		}
 		rRunes := utf8.RuneCountInString(row)
 		if curRows > 0 && curRunes+1+rRunes > maxRunes {
 			out = append(out, cur.String())
@@ -626,6 +725,9 @@ func splitMarkdownTableWithHeader(tableMD string, maxRunes int) []string {
 		cur.WriteString(row)
 		curRunes += 1 + rRunes
 		curRows++
+		if !more {
+			break
+		}
 	}
 	if curRows > 0 {
 		out = append(out, cur.String())

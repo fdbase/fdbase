@@ -8,8 +8,9 @@ import (
 	"fmt"
 	"math"
 	"net/url"
-	"sort"
+	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -108,50 +109,96 @@ func EstimateTokens(text string) int {
 	return textutil.EstimateTokens(text)
 }
 
+func calcEstimateTokens(cjkCount, otherBytes int) int {
+	tokens := (cjkCount*3+3)/4 + (otherBytes+3)/4
+	if tokens < 1 {
+		return 1
+	}
+	return tokens
+}
+
 // TruncateToTokens truncates text along valid UTF-8 rune boundaries so EstimateTokens(result) <= maxTokens.
 func TruncateToTokens(text string, maxTokens int) string {
 	if maxTokens <= 0 || text == "" {
 		return ""
 	}
 	trimmed := strings.TrimSpace(text)
-	if EstimateTokens(trimmed) <= maxTokens {
-		return trimmed
-	}
-
-	runes := []rune(trimmed)
-	// Reserve room for ellipsis "…" (2 conservative tokens).
-	const ellipsis = "…"
-	if maxTokens <= 2 {
-		// Fit as many leading runes as possible within maxTokens without ellipsis.
-		lo, hi := 0, len(runes)
-		for lo < hi {
-			mid := (lo + hi + 1) / 2
-			if EstimateTokens(string(runes[:mid])) <= maxTokens {
-				lo = mid
-			} else {
-				hi = mid - 1
-			}
-		}
-		if lo == 0 {
-			return ""
-		}
-		return string(runes[:lo])
-	}
-
-	lo, hi := 0, len(runes)
-	for lo < hi {
-		mid := (lo + hi + 1) / 2
-		candidate := strings.TrimSpace(string(runes[:mid])) + ellipsis
-		if EstimateTokens(candidate) <= maxTokens {
-			lo = mid
-		} else {
-			hi = mid - 1
-		}
-	}
-	if lo == 0 {
+	if trimmed == "" {
 		return ""
 	}
-	return strings.TrimSpace(string(runes[:lo])) + ellipsis
+
+	const ellipsis = "…"
+	const ellipsisBytes = len(ellipsis) // 3 non-CJK UTF-8 bytes
+
+	var (
+		cjkCount          int
+		otherBytes        int
+		bestNoEllipsisEnd int
+		bestEllipsisEnd   int
+		hasInvalidUTF8    bool
+	)
+
+	sliceOut := func(end int) string {
+		if end == 0 {
+			return ""
+		}
+		sub := trimmed[:end]
+		if hasInvalidUTF8 {
+			return string([]rune(sub))
+		}
+		return sub
+	}
+
+	for i := 0; i < len(trimmed); {
+		b := trimmed[i]
+		var sz int
+		var isSpace bool
+		if b < utf8.RuneSelf {
+			sz = 1
+			otherBytes++
+			isSpace = b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\v' || b == '\f'
+		} else {
+			var r rune
+			r, sz = utf8.DecodeRuneInString(trimmed[i:])
+			if r == utf8.RuneError && sz == 1 {
+				hasInvalidUTF8 = true
+			}
+			isSpace = unicode.IsSpace(r)
+			if unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul) {
+				cjkCount++
+			} else {
+				n := utf8.RuneLen(r)
+				if n < 1 {
+					n = 1
+				}
+				otherBytes += n
+			}
+		}
+
+		next := i + sz
+		if !isSpace {
+			toks := calcEstimateTokens(cjkCount, otherBytes)
+			if toks > maxTokens {
+				if maxTokens <= 2 {
+					return sliceOut(bestNoEllipsisEnd)
+				}
+				if bestEllipsisEnd == 0 {
+					return ""
+				}
+				return sliceOut(bestEllipsisEnd) + ellipsis
+			}
+			bestNoEllipsisEnd = next
+			if maxTokens > 2 && calcEstimateTokens(cjkCount, otherBytes+ellipsisBytes) <= maxTokens {
+				bestEllipsisEnd = next
+			}
+		} else if maxTokens <= 2 && bestNoEllipsisEnd > 0 {
+			// Trailing spaces after a fitting prefix do not increase EstimateTokens (which trims).
+			bestNoEllipsisEnd = next
+		}
+		i = next
+	}
+
+	return trimmed
 }
 
 func estimateItemTokens(item ContextItem) int {
@@ -708,6 +755,27 @@ func authorityRank(a string) int {
 	}
 }
 
+func sectionKeepPriorityValue(secKey string) int {
+	switch secKey {
+	case SectionSessions:
+		return 1
+	case SectionSources:
+		return 2
+	case SectionTasks:
+		return 3
+	case SectionGlossary:
+		return 4
+	case SectionBrief:
+		return 5
+	case SectionDecisions:
+		return 6
+	case SectionConstraints:
+		return 7
+	default:
+		return sectionKeepPriority[secKey]
+	}
+}
+
 // itemKeepScore computes a deterministic retention score.
 // Lower scores are compressed and evicted FIRST when the Context Pack overflows budget:
 //   - stale items are ALWAYS below non-stale items;
@@ -722,29 +790,46 @@ func itemKeepScore(secKey string, item ContextItem) int {
 	if item.Pinned {
 		pinnedBoost = 1
 	}
-	secPri := sectionKeepPriority[secKey]
 	return staleBand*10000 +
 		authorityRank(item.Authority)*1000 +
 		freshnessRank(item.Freshness)*100 +
 		pinnedBoost*20 +
-		secPri
+		sectionKeepPriorityValue(secKey)
 }
 
 func sortContextItemsDeterministic(items []ContextItem) {
-	sort.SliceStable(items, func(i, j int) bool {
+	if len(items) <= 1 {
+		return
+	}
+	slices.SortStableFunc(items, func(a, b ContextItem) int {
 		// Higher keep priority first (fresh human pinned before agent/inferred/stale).
-		si := itemKeepScore(SectionSources, items[i])
-		sj := itemKeepScore(SectionSources, items[j])
-		if si != sj {
-			return si > sj
+		sa := itemKeepScore(SectionSources, a)
+		sb := itemKeepScore(SectionSources, b)
+		if sa != sb {
+			if sa > sb {
+				return -1
+			}
+			return 1
 		}
-		if items[i].Title != items[j].Title {
-			return items[i].Title < items[j].Title
+		if a.Title != b.Title {
+			if a.Title < b.Title {
+				return -1
+			}
+			return 1
 		}
-		if items[i].Citation != items[j].Citation {
-			return items[i].Citation < items[j].Citation
+		if a.Citation != b.Citation {
+			if a.Citation < b.Citation {
+				return -1
+			}
+			return 1
 		}
-		return items[i].ID < items[j].ID
+		if a.ID < b.ID {
+			return -1
+		}
+		if a.ID > b.ID {
+			return 1
+		}
+		return 0
 	})
 }
 
@@ -773,7 +858,8 @@ func enforceBudget(sections []ContextSection, budget, l1Tokens int) {
 		remainingBudget = 0
 	}
 
-	if totalSectionTokens(sections) <= remainingBudget {
+	globalTokens := totalSectionTokens(sections)
+	if globalTokens <= remainingBudget {
 		return
 	}
 
@@ -788,30 +874,50 @@ func enforceBudget(sections []ContextSection, budget, l1Tokens int) {
 
 	// Build candidate list sorted from lowest keepScore (evict/compress first) to highest.
 	buildRefs := func() []itemRef {
-		refs := make([]itemRef, 0)
+		totalItems := 0
 		for si := range sections {
-			for ii := range sections[si].Items {
+			totalItems += len(sections[si].Items)
+		}
+		refs := make([]itemRef, 0, totalItems)
+		for si := range sections {
+			secKey := sections[si].Key
+			items := sections[si].Items
+			for ii := range items {
 				refs = append(refs, itemRef{
 					secIdx:  si,
 					itemIdx: ii,
-					score:   itemKeepScore(sections[si].Key, sections[si].Items[ii]),
+					score:   itemKeepScore(secKey, items[ii]),
 				})
 			}
 		}
-		sort.SliceStable(refs, func(i, j int) bool {
-			a, b := refs[i], refs[j]
+		slices.SortStableFunc(refs, func(a, b itemRef) int {
 			if a.score != b.score {
-				return a.score < b.score
+				if a.score < b.score {
+					return -1
+				}
+				return 1
 			}
-			ia := sections[a.secIdx].Items[a.itemIdx]
-			ib := sections[b.secIdx].Items[b.itemIdx]
+			ia := &sections[a.secIdx].Items[a.itemIdx]
+			ib := &sections[b.secIdx].Items[b.itemIdx]
 			if ia.Tokens != ib.Tokens {
-				return ia.Tokens > ib.Tokens // compress/drop larger low-priority items first
+				if ia.Tokens > ib.Tokens {
+					return -1 // compress/drop larger low-priority items first
+				}
+				return 1
 			}
 			if ia.Citation != ib.Citation {
-				return ia.Citation > ib.Citation
+				if ia.Citation > ib.Citation {
+					return -1
+				}
+				return 1
 			}
-			return ia.ID > ib.ID
+			if ia.ID > ib.ID {
+				return -1
+			}
+			if ia.ID < ib.ID {
+				return 1
+			}
+			return 0
 		})
 		return refs
 	}
@@ -820,6 +926,9 @@ func enforceBudget(sections []ContextSection, budget, l1Tokens int) {
 	// section cannot starve sibling sections before global compression/eviction kicks in.
 	const minCompactContentTokens = 24
 	for si := range sections {
+		if globalTokens <= remainingBudget {
+			return
+		}
 		alloc := sections[si].AllocatedTokens
 		if alloc <= 0 || len(sections[si].Items) == 0 {
 			continue
@@ -832,23 +941,36 @@ func enforceBudget(sections []ContextSection, budget, l1Tokens int) {
 			continue
 		}
 		// Order items within this section from lowest keepScore (compress first) to highest.
-		secRefs := make([]itemRef, 0, len(sections[si].Items))
-		for ii := range sections[si].Items {
-			secRefs = append(secRefs, itemRef{
+		secKey := sections[si].Key
+		secItems := sections[si].Items
+		secRefs := make([]itemRef, len(secItems))
+		for ii := range secItems {
+			secRefs[ii] = itemRef{
 				secIdx:  si,
 				itemIdx: ii,
-				score:   itemKeepScore(sections[si].Key, sections[si].Items[ii]),
-			})
-		}
-		sort.SliceStable(secRefs, func(i, j int) bool {
-			if secRefs[i].score != secRefs[j].score {
-				return secRefs[i].score < secRefs[j].score
+				score:   itemKeepScore(secKey, secItems[ii]),
 			}
-			return sections[si].Items[secRefs[i].itemIdx].Tokens > sections[si].Items[secRefs[j].itemIdx].Tokens
+		}
+		slices.SortStableFunc(secRefs, func(a, b itemRef) int {
+			if a.score != b.score {
+				if a.score < b.score {
+					return -1
+				}
+				return 1
+			}
+			ta := secItems[a.itemIdx].Tokens
+			tb := secItems[b.itemIdx].Tokens
+			if ta > tb {
+				return -1
+			}
+			if ta < tb {
+				return 1
+			}
+			return 0
 		})
 		for _, ref := range secRefs {
 			secExcess := secTok - alloc
-			globalExcess := totalSectionTokens(sections) - remainingBudget
+			globalExcess := globalTokens - remainingBudget
 			if secExcess <= 0 || globalExcess <= 0 {
 				break
 			}
@@ -856,11 +978,19 @@ func enforceBudget(sections []ContextSection, budget, l1Tokens int) {
 			if globalExcess < trimNeed {
 				trimNeed = globalExcess
 			}
-			item := &sections[si].Items[ref.itemIdx]
-			titleTokens := EstimateTokens(item.Title)
-			contentTokens := EstimateTokens(item.Content)
-			if contentTokens <= minCompactContentTokens {
+			item := &secItems[ref.itemIdx]
+			if item.Tokens <= minCompactContentTokens {
 				continue
+			}
+			titleTokens := EstimateTokens(item.Title)
+			contentTokens := item.Tokens - titleTokens
+			if contentTokens <= minCompactContentTokens {
+				contentTokens = EstimateTokens(item.Content)
+				if contentTokens <= minCompactContentTokens {
+					continue
+				}
+			} else if contentTokens <= 0 {
+				contentTokens = EstimateTokens(item.Content)
 			}
 			targetContentTokens := contentTokens - trimNeed
 			if targetContentTokens < minCompactContentTokens {
@@ -873,28 +1003,36 @@ func enforceBudget(sections []ContextSection, budget, l1Tokens int) {
 					item.Content = newContent
 					item.Compressed = true
 					item.Tokens = titleTokens + EstimateTokens(item.Content)
-					secTok -= (oldTok - item.Tokens)
+					delta := oldTok - item.Tokens
+					secTok -= delta
+					globalTokens -= delta
 					sections[si].CompressedCount++
 				}
 			}
 		}
 	}
 
-	if totalSectionTokens(sections) <= remainingBudget {
+	if globalTokens <= remainingBudget {
 		return
 	}
 
 	// Phase 1: Soft-compress verbose low-priority items down to compact excerpts.
 	for _, ref := range buildRefs() {
-		excess := totalSectionTokens(sections) - remainingBudget
+		excess := globalTokens - remainingBudget
 		if excess <= 0 {
 			return
 		}
 		item := &sections[ref.secIdx].Items[ref.itemIdx]
-		titleTokens := EstimateTokens(item.Title)
-		contentTokens := EstimateTokens(item.Content)
-		if contentTokens <= minCompactContentTokens {
+		if item.Tokens <= minCompactContentTokens {
 			continue
+		}
+		titleTokens := EstimateTokens(item.Title)
+		contentTokens := item.Tokens - titleTokens
+		if contentTokens <= minCompactContentTokens {
+			contentTokens = EstimateTokens(item.Content)
+			if contentTokens <= minCompactContentTokens {
+				continue
+			}
 		}
 		targetContentTokens := contentTokens - excess
 		if targetContentTokens < minCompactContentTokens {
@@ -903,58 +1041,90 @@ func enforceBudget(sections []ContextSection, budget, l1Tokens int) {
 		if targetContentTokens < contentTokens {
 			newContent := TruncateToTokens(item.Content, targetContentTokens)
 			if newContent != item.Content && utf8.ValidString(newContent) {
+				oldTok := item.Tokens
 				item.Content = newContent
 				item.Compressed = true
 				item.Tokens = titleTokens + EstimateTokens(item.Content)
+				globalTokens -= (oldTok - item.Tokens)
 				sections[ref.secIdx].CompressedCount++
 			}
 		}
 	}
 
-	if totalSectionTokens(sections) <= remainingBudget {
+	if globalTokens <= remainingBudget {
 		return
 	}
 
-	// Phase 2: Evict lowest-priority items until within remainingBudget.
-	for totalSectionTokens(sections) > remainingBudget {
-		refs := buildRefs()
-		if len(refs) == 0 {
+	// Phase 2: Evict lowest-priority items in a single O(M log M) pass until within remainingBudget.
+	refs := buildRefs()
+	if len(refs) == 0 {
+		return
+	}
+
+	dropped := make([][]bool, len(sections))
+	anyDropped := make([]bool, len(sections))
+	remainingCount := len(refs)
+
+	for _, victim := range refs {
+		if globalTokens <= remainingBudget {
 			break
 		}
 
 		// If only one item remains across all sections and it alone exceeds remainingBudget,
 		// try compressing it to fit instead of dropping it (unless even its title doesn't fit).
-		if len(refs) == 1 {
-			ref := refs[0]
-			item := &sections[ref.secIdx].Items[ref.itemIdx]
+		if remainingCount == 1 {
+			item := &sections[victim.secIdx].Items[victim.itemIdx]
 			titleTokens := EstimateTokens(item.Title)
 			if remainingBudget > titleTokens {
+				oldTok := item.Tokens
 				contentBudget := remainingBudget - titleTokens
 				item.Content = TruncateToTokens(item.Content, contentBudget)
 				item.Compressed = true
 				item.Tokens = estimateItemTokens(*item)
-				sections[ref.secIdx].CompressedCount++
-				if totalSectionTokens(sections) <= remainingBudget {
-					return
+				globalTokens -= (oldTok - item.Tokens)
+				sections[victim.secIdx].CompressedCount++
+				if globalTokens <= remainingBudget {
+					break
 				}
 			}
 			// Even title alone exceeds remainingBudget -> compress title or drop.
 			if remainingBudget >= 3 {
+				oldTok := item.Tokens
 				item.Title = TruncateToTokens(item.Title, remainingBudget)
 				item.Content = ""
 				item.Compressed = true
 				item.Tokens = estimateItemTokens(*item)
-				sections[ref.secIdx].CompressedCount++
-				if totalSectionTokens(sections) <= remainingBudget {
-					return
+				globalTokens -= (oldTok - item.Tokens)
+				sections[victim.secIdx].CompressedCount++
+				if globalTokens <= remainingBudget {
+					break
 				}
 			}
 		}
 
-		victim := refs[0]
-		sec := &sections[victim.secIdx]
-		sec.Items = append(sec.Items[:victim.itemIdx], sec.Items[victim.itemIdx+1:]...)
-		sec.DroppedCount++
+		if dropped[victim.secIdx] == nil {
+			dropped[victim.secIdx] = make([]bool, len(sections[victim.secIdx].Items))
+		}
+		dropped[victim.secIdx][victim.itemIdx] = true
+		anyDropped[victim.secIdx] = true
+		globalTokens -= sections[victim.secIdx].Items[victim.itemIdx].Tokens
+		sections[victim.secIdx].DroppedCount++
+		remainingCount--
+	}
+
+	for si := range sections {
+		if !anyDropped[si] {
+			continue
+		}
+		mask := dropped[si]
+		items := sections[si].Items
+		dst := items[:0]
+		for ii := range items {
+			if !mask[ii] {
+				dst = append(dst, items[ii])
+			}
+		}
+		sections[si].Items = dst
 	}
 }
 

@@ -1,6 +1,7 @@
 package workflows
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -2217,16 +2218,21 @@ func unmarshalStepsSafe(raw []byte) []WorkflowStep {
 	return steps
 }
 
+var dedupeWindowKeyBytes = []byte("dedupe_window")
+
 func parseDedupeWindow(triggerConfig json.RawMessage) time.Duration {
-	if len(triggerConfig) == 0 {
+	if len(triggerConfig) == 0 || !bytes.Contains(triggerConfig, dedupeWindowKeyBytes) {
 		return 0
 	}
-	var m map[string]any
-	if err := json.Unmarshal(triggerConfig, &m); err != nil {
+	var cfg struct {
+		DedupeWindowSeconds any `json:"dedupe_window_seconds"`
+		DedupeWindow        any `json:"dedupe_window"`
+	}
+	if err := json.Unmarshal(triggerConfig, &cfg); err != nil {
 		return 0
 	}
-	if v, ok := m["dedupe_window_seconds"]; ok {
-		switch n := v.(type) {
+	if cfg.DedupeWindowSeconds != nil {
+		switch n := cfg.DedupeWindowSeconds.(type) {
 		case float64:
 			if n > 0 {
 				return time.Duration(n * float64(time.Second))
@@ -2237,8 +2243,8 @@ func parseDedupeWindow(triggerConfig json.RawMessage) time.Duration {
 			}
 		}
 	}
-	if v, ok := m["dedupe_window"]; ok {
-		switch x := v.(type) {
+	if cfg.DedupeWindow != nil {
+		switch x := cfg.DedupeWindow.(type) {
 		case string:
 			if d, err := time.ParseDuration(strings.TrimSpace(x)); err == nil && d > 0 {
 				return d
@@ -2253,31 +2259,41 @@ func parseDedupeWindow(triggerConfig json.RawMessage) time.Duration {
 }
 
 func extractStringField(raw json.RawMessage, key string) string {
-	if len(raw) == 0 {
+	if len(raw) == 0 || key == "" || !bytes.Contains(raw, []byte(key)) {
 		return ""
 	}
-	var m map[string]any
+	var m map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return ""
 	}
-	if v, ok := m[key].(string); ok {
-		return strings.TrimSpace(v)
+	valRaw, ok := m[key]
+	if !ok {
+		return ""
 	}
-	return ""
+	var s string
+	if err := json.Unmarshal(valRaw, &s); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(s)
 }
 
 func extractIntField(raw json.RawMessage, key string) int {
-	if len(raw) == 0 {
+	if len(raw) == 0 || key == "" || !bytes.Contains(raw, []byte(key)) {
 		return 0
 	}
-	var m map[string]any
+	var m map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return 0
 	}
-	if v, ok := m[key].(float64); ok {
-		return int(v)
+	valRaw, ok := m[key]
+	if !ok {
+		return 0
 	}
-	return 0
+	var f float64
+	if err := json.Unmarshal(valRaw, &f); err != nil {
+		return 0
+	}
+	return int(f)
 }
 
 func stepOutputKey(step WorkflowStep, index int) string {

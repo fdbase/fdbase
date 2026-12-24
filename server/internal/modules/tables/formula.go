@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"sort"
 	"strconv"
@@ -40,7 +41,8 @@ type compiledSchemaEntry struct {
 }
 
 // FormulaEngine compiles and evaluates table formulas inside a strict expr-lang/expr sandbox,
-// caching compiled *vm.Program sets by (table_id, schema_version) with bounded LRU eviction.
+// caching compiled *vm.Program sets by (table_id, schema_version) with bounded LRU eviction
+// and caching compiled expressions + fast-path ASTs in a bounded sharded LRU cache.
 type FormulaEngine struct {
 	fx        FXRateProvider
 	cacheMu   sync.RWMutex
@@ -49,6 +51,15 @@ type FormulaEngine struct {
 	cacheSeq  atomic.Int64
 	cacheHits atomic.Int64
 	cacheMiss atomic.Int64
+
+	exprShards   [exprCacheShardCount]exprCacheShard
+	exprCacheMax atomic.Int64
+	exprCacheSeq atomic.Int64
+	exprHits     atomic.Int64
+	exprMiss     atomic.Int64
+
+	compileOptsOnce sync.Once
+	compileOpts     []expr.Option
 }
 
 // NewFormulaEngine constructs a sandboxed FormulaEngine. When fx is nil, DefaultFXProvider() is used.
@@ -56,11 +67,13 @@ func NewFormulaEngine(fx FXRateProvider) *FormulaEngine {
 	if fx == nil {
 		fx = DefaultFXProvider()
 	}
-	return &FormulaEngine{
+	eng := &FormulaEngine{
 		fx:       fx,
 		cache:    make(map[formulaCacheKey]*compiledSchemaEntry),
 		cacheMax: DefaultFormulaCacheSize,
 	}
+	eng.initExprCacheLocked(DefaultExprCacheSize)
+	return eng
 }
 
 // SetCacheSize configures the maximum number of (table_id, schema_version) entries retained in memory.
@@ -123,19 +136,32 @@ func (e *FormulaEngine) evictOldestLocked() {
 // definitions so any formula, field rename, or lookup/rollup change immediately invalidates cache.
 func ComputeSchemaVersion(fields []Field) string {
 	h := sha256.New()
+	var sum [sha256.Size]byte
 	for _, f := range fields {
-		_, _ = fmt.Fprintf(h, "%s|%s|%s|%s|", f.FieldKey, f.Name, f.Type, GetFormulaExpression(f))
+		_, _ = io.WriteString(h, f.FieldKey)
+		_, _ = io.WriteString(h, "|")
+		_, _ = io.WriteString(h, f.Name)
+		_, _ = io.WriteString(h, "|")
+		_, _ = io.WriteString(h, f.Type)
+		_, _ = io.WriteString(h, "|")
+		_, _ = io.WriteString(h, GetFormulaExpression(f))
+		_, _ = io.WriteString(h, "|")
 		if f.Options != nil {
-			for _, k := range []string{"link_field_key", "source_field_key", "target_field_key", "aggregation"} {
+			for _, k := range schemaVersionOptionKeys {
 				if v, ok := f.Options[k].(string); ok && v != "" {
-					_, _ = fmt.Fprintf(h, "%s=%s;", k, v)
+					_, _ = io.WriteString(h, k)
+					_, _ = io.WriteString(h, "=")
+					_, _ = io.WriteString(h, v)
+					_, _ = io.WriteString(h, ";")
 				}
 			}
 		}
-		_, _ = h.Write([]byte{'\n'})
+		_, _ = io.WriteString(h, "\n")
 	}
-	return hex.EncodeToString(h.Sum(nil)[:12])
+	return hex.EncodeToString(h.Sum(sum[:0])[:12])
 }
+
+var schemaVersionOptionKeys = [...]string{"link_field_key", "source_field_key", "target_field_key", "aggregation"}
 
 // ValidateAndSortComputedFieldsCached looks up or compiles and caches topologically sorted
 // computed fields and *vm.Program instances keyed by (tableID, schemaVersion).
@@ -414,13 +440,31 @@ func ExtractExpressionIdentifiers(expression string) ([]string, error) {
 	return idents, err
 }
 
-// Compile compiles a formula expression with all default builtins disabled, AST node cap <= 200,
-// and only the whitelisted business functions registered.
-func (e *FormulaEngine) Compile(expression string) (*vm.Program, error) {
+func (e *FormulaEngine) getCompileOptions() []expr.Option {
+	e.compileOptsOnce.Do(func() {
+		fnOpts := e.functionOptions()
+		opts := make([]expr.Option, 0, 3+len(fnOpts))
+		opts = append(opts,
+			expr.DisableAllBuiltins(),
+			expr.MaxNodes(MaxFormulaASTNodes),
+			expr.AllowUndefinedVariables(),
+		)
+		opts = append(opts, fnOpts...)
+		e.compileOpts = opts
+	})
+	return e.compileOpts
+}
+
+func (e *FormulaEngine) compileWithMeta(expression string) (*compiledExprEntry, error) {
 	trimmed := strings.TrimSpace(expression)
 	if trimmed == "" {
 		return nil, fmt.Errorf("%w: empty expression", ErrFormulaInvalid)
 	}
+
+	if cached := e.lookupExprEntry(trimmed); cached != nil {
+		return cached, nil
+	}
+	e.exprMiss.Add(1)
 
 	// Pre-parse to enforce strict AST node cap and disallow predicate/loop nodes.
 	tree, err := parser.Parse(trimmed)
@@ -436,38 +480,95 @@ func (e *FormulaEngine) Compile(expression string) (*vm.Program, error) {
 		return nil, fmt.Errorf("%w: %d nodes > max %d", ErrFormulaTooComplex, counter.count, MaxFormulaASTNodes)
 	}
 
-	opts := append([]expr.Option{
-		expr.DisableAllBuiltins(),
-		expr.MaxNodes(MaxFormulaASTNodes),
-		expr.AllowUndefinedVariables(),
-	}, e.functionOptions()...)
+	collector := &astIdentCollector{idents: make(map[string]struct{})}
+	ast.Walk(&tree.Node, collector)
+	idents := make([]string, 0, len(collector.idents))
+	for ident := range collector.idents {
+		if _, isBuiltin := formulaBuiltinNames[ident]; isBuiltin {
+			continue
+		}
+		idents = append(idents, ident)
+	}
+	sort.Strings(idents)
 
-	prog, err := expr.Compile(trimmed, opts...)
+	prog, err := expr.Compile(trimmed, e.getCompileOptions()...)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "exceeds maximum allowed nodes") {
 			return nil, fmt.Errorf("%w: %v", ErrFormulaTooComplex, err)
 		}
 		return nil, fmt.Errorf("%w: %v", ErrFormulaInvalid, err)
 	}
-	return prog, nil
+
+	entry := &compiledExprEntry{
+		expr:     trimmed,
+		prog:     prog,
+		fast:     compileFastAST(tree.Node),
+		idents:   idents,
+		astNodes: counter.count,
+	}
+	return e.storeExprEntry(entry), nil
 }
 
-// Eval compiles and runs a single formula expression against the provided variable environment.
-func (e *FormulaEngine) Eval(expression string, env map[string]any) (any, error) {
-	prog, err := e.Compile(expression)
+// Compile compiles a formula expression with all default builtins disabled, AST node cap <= 200,
+// and only the whitelisted business functions registered.
+func (e *FormulaEngine) Compile(expression string) (*vm.Program, error) {
+	entry, err := e.compileWithMeta(expression)
 	if err != nil {
 		return nil, err
 	}
-	return e.RunProgram(prog, env)
+	return entry.prog, nil
 }
+
+// Eval compiles (with bounded sharded caching) and runs a single formula expression against env.
+func (e *FormulaEngine) Eval(expression string, env map[string]any) (any, error) {
+	entry, err := e.compileWithMeta(expression)
+	if err != nil {
+		return nil, err
+	}
+	if env == nil {
+		env = emptyFormulaEnv
+	}
+	if entry.fast != nil {
+		res, fErr := e.evalFastNode(entry.fast, env)
+		if fErr == nil {
+			return normalizeFormulaResult(res), nil
+		}
+		if !errors.Is(fErr, errFastFallback) {
+			return nil, fmt.Errorf("%w: %v", ErrFormulaInvalid, fErr)
+		}
+	}
+	return e.runVMProgram(entry.prog, env)
+}
+
+var emptyFormulaEnv = map[string]any{}
 
 // RunProgram executes a compiled formula program with a bounded VM memory budget.
 func (e *FormulaEngine) RunProgram(prog *vm.Program, env map[string]any) (any, error) {
 	if env == nil {
-		env = map[string]any{}
+		env = emptyFormulaEnv
 	}
-	machine := &vm.VM{MemoryBudget: DefaultFormulaMemoryBudget}
+	if prog != nil {
+		if src := prog.Source().String(); src != "" {
+			if entry := e.lookupExprEntry(src); entry != nil && entry.prog == prog && entry.fast != nil {
+				res, fErr := e.evalFastNode(entry.fast, env)
+				if fErr == nil {
+					return normalizeFormulaResult(res), nil
+				}
+				if !errors.Is(fErr, errFastFallback) {
+					return nil, fmt.Errorf("%w: %v", ErrFormulaInvalid, fErr)
+				}
+			}
+		}
+	}
+	return e.runVMProgram(prog, env)
+}
+
+func (e *FormulaEngine) runVMProgram(prog *vm.Program, env map[string]any) (any, error) {
+	machine := formulaVMPool.Get().(*vm.VM)
+	machine.MemoryBudget = DefaultFormulaMemoryBudget
 	res, err := machine.Run(prog, env)
+	clear(machine.Variables)
+	formulaVMPool.Put(machine)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrFormulaInvalid, err)
 	}
@@ -523,17 +624,12 @@ func (e *FormulaEngine) ValidateAndSortComputedFields(fields []Field) ([]Field, 
 			if expression == "" {
 				continue
 			}
-			prog, err := e.Compile(expression)
+			entry, err := e.compileWithMeta(expression)
 			if err != nil {
 				return nil, nil, fmt.Errorf("field %s: %w", f.FieldKey, err)
 			}
-			programs[f.FieldKey] = prog
-
-			idents, err := ExtractExpressionIdentifiers(expression)
-			if err != nil {
-				return nil, nil, fmt.Errorf("field %s: %w", f.FieldKey, err)
-			}
-			for _, ident := range idents {
+			programs[f.FieldKey] = entry.prog
+			for _, ident := range entry.idents {
 				if target := resolveFieldKey(ident); target != "" {
 					depKeys = append(depKeys, target)
 				}
@@ -1221,6 +1317,27 @@ func normalizeFormulaResult(v any) any {
 	return v
 }
 
+func canWriteComputedFieldName(fields []Field, target Field) bool {
+	if target.Name == "" || target.Name == target.FieldKey {
+		return false
+	}
+	seenTarget := false
+	for i := range fields {
+		f := &fields[i]
+		if f.FieldKey == target.Name {
+			return false
+		}
+		if f.FieldKey == target.FieldKey {
+			seenTarget = true
+			continue
+		}
+		if !seenTarget && f.Name == target.Name {
+			return false
+		}
+	}
+	return true
+}
+
 // EvaluateRecordComputed evaluates all lookup/rollup/formula fields for a single record in topological order.
 // lookupValues maps field_key -> slice of linked target values (when available from table_record_links).
 func (e *FormulaEngine) EvaluateRecordComputed(
@@ -1232,7 +1349,62 @@ func (e *FormulaEngine) EvaluateRecordComputed(
 	lookupValues map[string][]any,
 ) (map[string]any, map[string]error) {
 	computed := make(map[string]any, len(sortedComputed))
-	errs := make(map[string]error)
+	var errs map[string]error
+
+	// Lazily construct the evaluation env ONCE per record (only if any formula field runs),
+	// then update computed field bindings incrementally in topological order.
+	var env map[string]any
+	ensureEnv := func() {
+		if env != nil {
+			return
+		}
+		env = make(map[string]any, len(fields)*2+2)
+		env["auto_number"] = autoNumber
+		for i := range fields {
+			f := fields[i]
+			var raw any
+			switch {
+			case f.Type == FieldTypeAutoNumber:
+				raw = autoNumber
+			case IsComputedFieldType(f.Type):
+				if v, ok := computed[f.FieldKey]; ok {
+					raw = v
+				}
+			default:
+				if data != nil {
+					raw = data[f.FieldKey]
+				}
+			}
+			val := unwrapFieldValueForFormula(f, raw)
+			env[f.FieldKey] = val
+			if f.Name != "" {
+				if _, exists := env[f.Name]; !exists {
+					env[f.Name] = val
+				}
+			}
+			if f.Type == FieldTypeCurrency {
+				if m, ok := raw.(map[string]any); ok {
+					if cur, ok := m["currency"].(string); ok {
+						env[f.FieldKey+"_currency"] = cur
+					}
+				} else if f.Options != nil {
+					if cur, ok := f.Options["currency"].(string); ok {
+						env[f.FieldKey+"_currency"] = cur
+					}
+				}
+			}
+		}
+	}
+
+	updateComputedEnv := func(f Field, val any) {
+		if env == nil {
+			return
+		}
+		env[f.FieldKey] = val
+		if canWriteComputedFieldName(fields, f) {
+			env[f.Name] = val
+		}
+	}
 
 	for _, f := range sortedComputed {
 		switch f.Type {
@@ -1242,6 +1414,7 @@ func (e *FormulaEngine) EvaluateRecordComputed(
 				vals = []any{}
 			}
 			computed[f.FieldKey] = vals
+			updateComputedEnv(f, vals)
 		case FieldTypeRollup:
 			vals := lookupValues[f.FieldKey]
 			agg := "sum"
@@ -1250,20 +1423,27 @@ func (e *FormulaEngine) EvaluateRecordComputed(
 					agg = strings.ToLower(strings.TrimSpace(raw))
 				}
 			}
-			computed[f.FieldKey] = aggregateRollup(agg, vals)
+			val := aggregateRollup(agg, vals)
+			computed[f.FieldKey] = val
+			updateComputedEnv(f, val)
 		case FieldTypeFormula:
 			prog, ok := programs[f.FieldKey]
 			if !ok {
 				continue
 			}
-			env := BuildEvalEnv(fields, autoNumber, data, computed)
+			ensureEnv()
 			res, err := e.RunProgram(prog, env)
 			if err != nil {
+				if errs == nil {
+					errs = make(map[string]error, 1)
+				}
 				errs[f.FieldKey] = err
 				computed[f.FieldKey] = nil
+				updateComputedEnv(f, nil)
 				continue
 			}
 			computed[f.FieldKey] = res
+			updateComputedEnv(f, res)
 		}
 	}
 	return computed, errs
@@ -1274,46 +1454,34 @@ func aggregateRollup(agg string, vals []any) any {
 	case "count":
 		return len(vals)
 	case "sum":
-		nums := flattenNumericArgs(vals)
-		var total float64
-		for _, n := range nums {
-			total += n
-		}
-		return total
+		var sum, minVal, maxVal float64
+		var cnt int
+		accumulateNumericArgs(vals, &sum, &cnt, &minVal, &maxVal)
+		return sum
 	case "avg":
-		nums := flattenNumericArgs(vals)
-		if len(nums) == 0 {
+		var sum, minVal, maxVal float64
+		var cnt int
+		accumulateNumericArgs(vals, &sum, &cnt, &minVal, &maxVal)
+		if cnt == 0 {
 			return 0.0
 		}
-		var total float64
-		for _, n := range nums {
-			total += n
-		}
-		return total / float64(len(nums))
+		return sum / float64(cnt)
 	case "min":
-		nums := flattenNumericArgs(vals)
-		if len(nums) == 0 {
+		var sum, minVal, maxVal float64
+		var cnt int
+		accumulateNumericArgs(vals, &sum, &cnt, &minVal, &maxVal)
+		if cnt == 0 {
 			return nil
 		}
-		best := nums[0]
-		for _, n := range nums[1:] {
-			if n < best {
-				best = n
-			}
-		}
-		return best
+		return minVal
 	case "max":
-		nums := flattenNumericArgs(vals)
-		if len(nums) == 0 {
+		var sum, minVal, maxVal float64
+		var cnt int
+		accumulateNumericArgs(vals, &sum, &cnt, &minVal, &maxVal)
+		if cnt == 0 {
 			return nil
 		}
-		best := nums[0]
-		for _, n := range nums[1:] {
-			if n > best {
-				best = n
-			}
-		}
-		return best
+		return maxVal
 	default:
 		return vals
 	}
