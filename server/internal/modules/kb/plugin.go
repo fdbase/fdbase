@@ -451,12 +451,21 @@ func (p *Plugin) registerTools(
 			if spaceSlug == "" {
 				return &extsdk.ToolResult{IsError: true, Content: "space_slug is required"}, nil
 			}
-			entries, err := vfsSvc.ListFiles(ctx, spaceSlug, strings.TrimSpace(args.Path))
+			space, err := vfsSvc.lookupSpace(ctx, spaceSlug)
 			if err != nil {
 				return &extsdk.ToolResult{IsError: true, Content: err.Error()}, nil
 			}
-			raw, _ := json.Marshal(map[string]any{"space_slug": spaceSlug, "entries": entries})
-			return &extsdk.ToolResult{Content: fmt.Sprintf("Listed %d entries in %s", len(entries), spaceSlug), Data: raw}, nil
+			caller := vfsSvc.ResolveCallerIdentity(ctx, req.Principal)
+			l1Perm, err := vfsSvc.ResolveCallerSpacePerm(ctx, space, caller)
+			if err != nil || aclPermRank(l1Perm) < aclPermRank(ACLPermRead) {
+				return &extsdk.ToolResult{IsError: true, Content: ErrACLForbidden.Error()}, nil
+			}
+			listing, err := vfsSvc.ListTreeChildrenForCaller(ctx, spaceSlug, strings.TrimSpace(args.Path), false, caller, l1Perm)
+			if err != nil {
+				return &extsdk.ToolResult{IsError: true, Content: err.Error()}, nil
+			}
+			raw, _ := json.Marshal(map[string]any{"space_slug": spaceSlug, "entries": listing.Entries})
+			return &extsdk.ToolResult{Content: fmt.Sprintf("Listed %d entries in %s", len(listing.Entries), spaceSlug), Data: raw}, nil
 		})
 
 		s.RegisterTool(extsdk.ToolSpec{
@@ -489,7 +498,20 @@ func (p *Plugin) registerTools(
 			if spaceSlug == "" || relPath == "" {
 				return &extsdk.ToolResult{IsError: true, Content: "space_slug and path are required"}, nil
 			}
-			fc, err := vfsSvc.ReadTextFile(ctx, spaceSlug, relPath)
+			space, err := vfsSvc.lookupSpace(ctx, spaceSlug)
+			if err != nil {
+				return &extsdk.ToolResult{IsError: true, Content: err.Error()}, nil
+			}
+			caller := vfsSvc.ResolveCallerIdentity(ctx, req.Principal)
+			l1Perm, err := vfsSvc.ResolveCallerSpacePerm(ctx, space, caller)
+			if err != nil || aclPermRank(l1Perm) < aclPermRank(ACLPermRead) {
+				return &extsdk.ToolResult{IsError: true, Content: ErrACLForbidden.Error()}, nil
+			}
+			effPerm, err := vfsSvc.EnforcePathACL(ctx, space.ID, relPath, false, caller, l1Perm, ACLPermRead)
+			if err != nil {
+				return &extsdk.ToolResult{IsError: true, Content: err.Error()}, nil
+			}
+			fc, err := vfsSvc.ReadTextFileForView(ctx, spaceSlug, relPath, effPerm, "")
 			if err != nil {
 				return &extsdk.ToolResult{IsError: true, Content: err.Error()}, nil
 			}
@@ -527,16 +549,63 @@ func (p *Plugin) registerTools(
 			if query == "" {
 				return &extsdk.ToolResult{IsError: true, Content: "query is required"}, nil
 			}
-			var spaceIDs []string
+			var targetSpaces []spaceRecord
 			if sid := strings.TrimSpace(args.SpaceID); sid != "" {
-				spaceIDs = []string{sid}
-			} else if strings.TrimSpace(req.SpaceSlug) != "" && p.cfg.Store != nil {
-				if sp, err := p.cfg.Store.GetSpaceBySlug(ctx, req.Principal.OrgID, strings.TrimSpace(req.SpaceSlug)); err == nil {
-					spaceIDs = []string{sp.ID}
+				if vfsSvc != nil {
+					if rec, err := vfsSvc.lookupSpaceByID(ctx, sid); err == nil {
+						targetSpaces = append(targetSpaces, rec)
+					}
+				} else if p.cfg.Store != nil {
+					if spaces, err := p.cfg.Store.ListSpaces(ctx); err == nil {
+						for _, sp := range spaces {
+							if sp.ID == sid {
+								targetSpaces = append(targetSpaces, spaceRecord{ID: sp.ID, OrgID: sp.OrgID, Slug: sp.Slug})
+								break
+							}
+						}
+					}
+				}
+			} else if slug := strings.TrimSpace(req.SpaceSlug); slug != "" {
+				if p.cfg.Store != nil {
+					if sp, err := p.cfg.Store.GetSpaceBySlug(ctx, req.Principal.OrgID, slug); err == nil {
+						targetSpaces = append(targetSpaces, spaceRecord{ID: sp.ID, OrgID: sp.OrgID, Slug: sp.Slug})
+					}
+				} else if vfsSvc != nil {
+					if rec, err := vfsSvc.lookupSpace(ctx, slug); err == nil {
+						targetSpaces = append(targetSpaces, rec)
+					}
 				}
 			}
-			if len(spaceIDs) == 0 {
+			if len(targetSpaces) == 0 {
 				return &extsdk.ToolResult{IsError: true, Content: "space_id or resolvable space_slug is required"}, nil
+			}
+			// Enforce L1 space permission before querying FTS/RAG; fail-closed if caller lacks read permission.
+			var caller CallerIdentity
+			permBySpace := make(map[string]string, len(targetSpaces))
+			spaceIDs := make([]string, 0, len(targetSpaces))
+			if vfsSvc != nil {
+				caller = vfsSvc.ResolveCallerIdentity(ctx, req.Principal)
+				for _, rec := range targetSpaces {
+					l1Perm, pErr := vfsSvc.ResolveCallerSpacePerm(ctx, rec, caller)
+					if pErr != nil || aclPermRank(l1Perm) < aclPermRank(ACLPermRead) {
+						continue
+					}
+					permBySpace[rec.ID] = l1Perm
+					spaceIDs = append(spaceIDs, rec.ID)
+				}
+				if len(spaceIDs) == 0 {
+					return &extsdk.ToolResult{IsError: true, Content: ErrACLForbidden.Error()}, nil
+				}
+			} else {
+				for _, rec := range targetSpaces {
+					if req.Principal.OrgID != "" && rec.OrgID != "" && !strings.EqualFold(req.Principal.OrgID, rec.OrgID) {
+						continue
+					}
+					spaceIDs = append(spaceIDs, rec.ID)
+				}
+				if len(spaceIDs) == 0 {
+					return &extsdk.ToolResult{IsError: true, Content: ErrACLForbidden.Error()}, nil
+				}
 			}
 			in := SearchInput{
 				AllowedSpaceIDs: spaceIDs,
@@ -550,9 +619,38 @@ func (p *Plugin) registerTools(
 					in.EmbeddingDim = dim
 				}
 			}
-			hits, err := searchSvc.Search(ctx, in)
+			rawHits, err := searchSvc.Search(ctx, in)
 			if err != nil {
 				return &extsdk.ToolResult{IsError: true, Content: err.Error()}, nil
+			}
+			hits := rawHits
+			if vfsSvc != nil && len(rawHits) > 0 {
+				filtered := make([]SearchHit, 0, len(rawHits))
+				for _, h := range rawHits {
+					relPath := ""
+					if h.AnchorMeta != nil {
+						if rp, ok := h.AnchorMeta["rel_path"].(string); ok {
+							relPath = strings.TrimSpace(rp)
+						}
+					}
+					if relPath == "" && strings.TrimSpace(h.SourceURI) != "" {
+						if parsedURI, uErr := extsdk.ParseURI(h.SourceURI); uErr == nil {
+							if meta, ok := vfsSvc.LookupSpaceFile(ctx, h.SpaceID, parsedURI.ResourceID); ok && meta != nil {
+								relPath = strings.TrimSpace(meta.RelPath)
+							}
+						}
+					}
+					// Fail-closed: drop any hit whose path cannot be verified against intersection ACL.
+					if relPath == "" {
+						continue
+					}
+					l1Perm := permBySpace[h.SpaceID]
+					if _, aclErr := vfsSvc.EnforcePathACL(ctx, h.SpaceID, relPath, false, caller, l1Perm, ACLPermRead); aclErr != nil {
+						continue
+					}
+					filtered = append(filtered, h)
+				}
+				hits = filtered
 			}
 			raw, _ := json.Marshal(map[string]any{"query": query, "hits": hits})
 			return &extsdk.ToolResult{Content: fmt.Sprintf("Found %d matches for %q", len(hits), query), Data: raw}, nil
@@ -793,22 +891,28 @@ func (p *vfsSearchProvider) Search(ctx context.Context, principal extsdk.Princip
 					relPath = strings.TrimSpace(rp)
 				}
 			}
-			if relPath == "" && h.SourceURI != "" {
+			if relPath == "" && strings.TrimSpace(h.SourceURI) != "" {
 				if parsedURI, uErr := extsdk.ParseURI(h.SourceURI); uErr == nil {
 					if meta, ok := p.vfs.LookupSpaceFile(ctx, h.SpaceID, parsedURI.ResourceID); ok && meta != nil {
-						relPath = meta.RelPath
+						relPath = strings.TrimSpace(meta.RelPath)
 					}
 				}
 			}
-			if relPath != "" {
-				l1Perm, cached := permBySpace[h.SpaceID]
-				if !cached {
-					l1Perm, _ = p.vfs.ResolveCallerSpacePerm(ctx, spaceRecord{ID: h.SpaceID, OrgID: principal.OrgID, Slug: spaceSlugByID[h.SpaceID]}, caller)
-					permBySpace[h.SpaceID] = l1Perm
+			// Fail-closed: drop any document hit whose path cannot be verified against intersection ACL.
+			if relPath == "" {
+				continue
+			}
+			l1Perm, cached := permBySpace[h.SpaceID]
+			if !cached {
+				var pErr error
+				l1Perm, pErr = p.vfs.ResolveCallerSpacePerm(ctx, spaceRecord{ID: h.SpaceID, OrgID: principal.OrgID, Slug: spaceSlugByID[h.SpaceID]}, caller)
+				if pErr != nil {
+					l1Perm = ""
 				}
-				if _, aclErr := p.vfs.EnforcePathACL(ctx, h.SpaceID, relPath, false, caller, l1Perm, ACLPermRead); aclErr != nil {
-					continue
-				}
+				permBySpace[h.SpaceID] = l1Perm
+			}
+			if _, aclErr := p.vfs.EnforcePathACL(ctx, h.SpaceID, relPath, false, caller, l1Perm, ACLPermRead); aclErr != nil {
+				continue
 			}
 		}
 		hits = append(hits, extsdk.SearchHit{

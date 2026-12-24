@@ -11,6 +11,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
 	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
 	modkb "github.com/realchendahuang/fdbase/server/internal/modules/kb"
+	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
 
 // --- Enterprise KB Governance, Taxonomy & Fine-Grained ACL Schemas ---
@@ -200,8 +201,16 @@ func (h *Handler) filterSearchHitsForCaller(ctx context.Context, hits []modkb.Se
 				relPath = strings.TrimSpace(rp)
 			}
 		}
+		if relPath == "" && strings.TrimSpace(hit.SourceURI) != "" {
+			if parsedURI, uErr := extsdk.ParseURI(hit.SourceURI); uErr == nil {
+				if meta, ok := h.KBVFS.LookupSpaceFile(ctx, hit.SpaceID, parsedURI.ResourceID); ok && meta != nil {
+					relPath = strings.TrimSpace(meta.RelPath)
+				}
+			}
+		}
+		// Fail-closed: if rel_path cannot be resolved from AnchorMeta or SourceURI, drop the hit
+		// rather than bypassing fine-grained intersection ACL.
 		if relPath == "" {
-			out = append(out, hit)
 			continue
 		}
 		l1Perm, cached := permCache[hit.SpaceID]

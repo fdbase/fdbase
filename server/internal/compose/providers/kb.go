@@ -89,22 +89,24 @@ func (p *KBSearchProvider) Search(ctx context.Context, principal extsdk.Principa
 			}
 		}
 		if p.VFS != nil {
-			if relPath == "" && h.SourceURI != "" {
+			if relPath == "" && strings.TrimSpace(h.SourceURI) != "" {
 				if parsedURI, uErr := extsdk.ParseURI(h.SourceURI); uErr == nil {
 					if meta, ok := p.VFS.LookupSpaceFile(ctx, h.SpaceID, parsedURI.ResourceID); ok && meta != nil {
-						relPath = meta.RelPath
+						relPath = strings.TrimSpace(meta.RelPath)
 					}
 				}
 			}
-			if relPath != "" {
-				l1Perm, cached := permBySpace[h.SpaceID]
-				if !cached {
-					l1Perm = p.resolveSpacePermForSearch(ctx, sp, caller, sc.IsAdminOrOwner)
-					permBySpace[h.SpaceID] = l1Perm
-				}
-				if _, aclErr := p.VFS.EnforcePathACL(ctx, h.SpaceID, relPath, false, caller, l1Perm, kb.ACLPermRead); aclErr != nil {
-					continue
-				}
+			// Fail-closed: drop any document hit whose path cannot be verified against intersection ACL.
+			if relPath == "" {
+				continue
+			}
+			l1Perm, cached := permBySpace[h.SpaceID]
+			if !cached {
+				l1Perm = p.resolveSpacePermForSearch(ctx, sp, caller, sc.IsAdminOrOwner)
+				permBySpace[h.SpaceID] = l1Perm
+			}
+			if _, aclErr := p.VFS.EnforcePathACL(ctx, h.SpaceID, relPath, false, caller, l1Perm, kb.ACLPermRead); aclErr != nil {
+				continue
 			}
 		}
 		meta := SetHitHints(map[string]any{
@@ -132,15 +134,19 @@ func (p *KBSearchProvider) Search(ctx context.Context, principal extsdk.Principa
 
 func (p *KBSearchProvider) resolveSpacePermForSearch(ctx context.Context, sp storage.Space, caller kb.CallerIdentity, isAdmin bool) string {
 	if p.VFS == nil {
-		return kb.ACLPermRead
+		return ""
 	}
-	if perm, err := p.VFS.ResolveCallerSpacePermByID(ctx, sp.ID, sp.OrgID, caller); err == nil && perm != "" {
+	perm, err := p.VFS.ResolveCallerSpacePermByID(ctx, sp.ID, sp.OrgID, caller)
+	if err != nil {
+		return ""
+	}
+	if perm != "" {
 		return perm
 	}
-	if isAdmin {
+	if isAdmin && caller.UserID != "" {
 		return kb.ACLPermAdmin
 	}
-	return kb.ACLPermRead
+	return ""
 }
 
 // VFSFileResolver resolves `fdb://<space>/kb/doc/<file_id>[#v<ver>|#sec-<slug>]`,

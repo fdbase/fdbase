@@ -2,6 +2,7 @@ package kb_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
@@ -261,6 +262,98 @@ func TestACL_FineGrainedIntersection_TreePruning_AntiIDOR_AndPrincipalsProjectio
 	}
 	if sResA, sErr := provSearch.Search(searchCtx, principalA, extsdk.SearchQuery{Query: "payroll", Limit: 10}); sErr != nil || len(sResA.Hits) == 0 {
 		t.Fatalf("KBSearchProvider expected hit for Dept A, got (%+v, %v)", sResA, sErr)
+	}
+
+	// Regression (Audit P1 #2): Agent/MCP tools (vfs.list_files, vfs.read_file, vfs.search)
+	// MUST enforce both L1 space_grants and L2 fine-grained intersection path ACL.
+	toolPrincipalA := extsdk.Principal{UserID: userA.User.ID, OrgID: tk.Org.ID, Role: coreauth.RoleMember, Scopes: []string{"space:read"}}
+	toolPrincipalB := extsdk.Principal{UserID: userB.User.ID, OrgID: tk.Org.ID, Role: coreauth.RoleMember, Scopes: []string{"space:read"}}
+	principalOutsider := extsdk.Principal{UserID: outsider.User.ID, OrgID: tk.Org.ID, Role: coreauth.RoleMember, Scopes: []string{"space:read"}}
+
+	// vfs.list_files root for Dept B MUST prune restricted `finance` folder while keeping `public`.
+	listRootB, err := tk.Container.Tools().Execute(ctx, extsdk.ToolInvocation{
+		ToolName:  "vfs.list_files",
+		SpaceSlug: sp.Slug,
+		Principal: toolPrincipalB,
+		Arguments: json.RawMessage(`{"path":""}`),
+	})
+	if err != nil || listRootB.IsError {
+		t.Fatalf("vfs.list_files root for Dept B failed: res=%+v err=%v", listRootB, err)
+	}
+	if strings.Contains(string(listRootB.Data), "finance") {
+		t.Fatalf("SECURITY: vfs.list_files leaked restricted folder finance to Dept B: %s", listRootB.Data)
+	}
+	if !strings.Contains(string(listRootB.Data), "public") {
+		t.Fatalf("vfs.list_files root for Dept B should still contain public: %s", listRootB.Data)
+	}
+	// vfs.list_files directly targeting restricted `finance` MUST deny Dept B, and allow Dept A.
+	listFinB, err := tk.Container.Tools().Execute(ctx, extsdk.ToolInvocation{
+		ToolName:  "vfs.list_files",
+		SpaceSlug: sp.Slug,
+		Principal: toolPrincipalB,
+		Arguments: json.RawMessage(`{"path":"finance"}`),
+	})
+	if err != nil || !listFinB.IsError {
+		t.Fatalf("SECURITY: vfs.list_files on restricted finance MUST fail for Dept B, got res=%+v err=%v", listFinB, err)
+	}
+	listFinA, err := tk.Container.Tools().Execute(ctx, extsdk.ToolInvocation{
+		ToolName:  "vfs.list_files",
+		SpaceSlug: sp.Slug,
+		Principal: toolPrincipalA,
+		Arguments: json.RawMessage(`{"path":"finance"}`),
+	})
+	if err != nil || listFinA.IsError || !strings.Contains(string(listFinA.Data), "payroll.md") {
+		t.Fatalf("vfs.list_files on finance expected payroll.md for Dept A, got res=%+v err=%v", listFinA, err)
+	}
+
+	// vfs.read_file MUST deny Dept B on finance/payroll.md and allow Dept A.
+	readFinB, err := tk.Container.Tools().Execute(ctx, extsdk.ToolInvocation{
+		ToolName:  "vfs.read_file",
+		SpaceSlug: sp.Slug,
+		Principal: toolPrincipalB,
+		Arguments: json.RawMessage(`{"path":"finance/payroll.md"}`),
+	})
+	if err != nil || !readFinB.IsError || strings.Contains(readFinB.Content, "Confidential") {
+		t.Fatalf("SECURITY: vfs.read_file leaked restricted doc to Dept B: res=%+v err=%v", readFinB, err)
+	}
+	readFinA, err := tk.Container.Tools().Execute(ctx, extsdk.ToolInvocation{
+		ToolName:  "vfs.read_file",
+		SpaceSlug: sp.Slug,
+		Principal: toolPrincipalA,
+		Arguments: json.RawMessage(`{"path":"finance/payroll.md"}`),
+	})
+	if err != nil || readFinA.IsError || !strings.Contains(readFinA.Content, "Confidential") {
+		t.Fatalf("vfs.read_file expected success for Dept A: res=%+v err=%v", readFinA, err)
+	}
+
+	// vfs.search MUST enforce L1 space_grants (deny outsider) AND L2 path ACL (prune finance for Dept B, allow Dept A).
+	searchArgsByID, _ := json.Marshal(map[string]any{"space_id": sp.ID, "query": "payroll", "top_k": 10})
+	searchOut, err := tk.Container.Tools().Execute(ctx, extsdk.ToolInvocation{
+		ToolName:  "vfs.search",
+		Principal: principalOutsider,
+		Arguments: searchArgsByID,
+	})
+	if err != nil || !searchOut.IsError {
+		t.Fatalf("SECURITY: vfs.search allowed outsider without L1 space permission: res=%+v err=%v", searchOut, err)
+	}
+	searchB, err := tk.Container.Tools().Execute(ctx, extsdk.ToolInvocation{
+		ToolName:  "vfs.search",
+		Principal: toolPrincipalB,
+		Arguments: searchArgsByID,
+	})
+	if err != nil || searchB.IsError {
+		t.Fatalf("vfs.search for Dept B err=%v res=%+v", err, searchB)
+	}
+	if strings.Contains(string(searchB.Data), "payroll.md") || strings.Contains(string(searchB.Data), "Confidential") {
+		t.Fatalf("SECURITY: vfs.search leaked restricted doc to Dept B: %s", searchB.Data)
+	}
+	searchA, err := tk.Container.Tools().Execute(ctx, extsdk.ToolInvocation{
+		ToolName:  "vfs.search",
+		Principal: toolPrincipalA,
+		Arguments: searchArgsByID,
+	})
+	if err != nil || searchA.IsError || !strings.Contains(string(searchA.Data), "payroll.md") {
+		t.Fatalf("vfs.search expected payroll.md hit for Dept A, got res=%+v err=%v", searchA, err)
 	}
 
 	// Blocker 2 regression: even if Dept B has L1 PermWrite on space, PATCH /entries/pin & POST /files/restore

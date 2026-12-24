@@ -511,6 +511,9 @@ func (h *Handler) registerKBRoutes(api huma.API) {
 		if (sess.SpaceID != "" && sess.SpaceID != sp.ID) || sess.SpaceSlug != sp.Slug {
 			return nil, httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", "upload session does not belong to space")
 		}
+		if _, err := h.enforcePathACL(ctx, sp.ID, sess.RelPath, false, auth.PermWrite); err != nil {
+			return nil, err
+		}
 		file, err := h.KBVFS.CompleteUpload(ctx, in.UploadID, httpx.CurrentUserID(ctx))
 		if err != nil {
 			return nil, httpx.MapErr(err)

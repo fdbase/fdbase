@@ -44,7 +44,7 @@ func RegisterCoreInScope(s *extruntime.Scope, d CoreDeps) {
 		return
 	}
 	if d.KBSearch != nil {
-		s.RegisterSearchProvider(&KBSearchProvider{KBSearch: d.KBSearch, Embedder: d.KBEmbedder}, extruntime.WithSearchKinds("documents"), extruntime.WithSearchPriority(90))
+		s.RegisterSearchProvider(&KBSearchProvider{KBSearch: d.KBSearch, VFS: d.KBVFS, Embedder: d.KBEmbedder}, extruntime.WithSearchKinds("documents"), extruntime.WithSearchPriority(90))
 	}
 	if d.Tables != nil {
 		s.RegisterSearchProvider(&TablesSearchProvider{Tables: d.Tables}, extruntime.WithSearchKinds("tables"), extruntime.WithSearchPriority(85))
@@ -103,7 +103,7 @@ type LegacyDeps struct {
 func RegisterMissingIntoRegistries(sr *extruntime.SearchRegistry, rr *extruntime.ResolverRegistry, d LegacyDeps) {
 	if sr != nil {
 		if d.KBSearch != nil && !sr.Has("documents") {
-			_, _ = sr.Register("core-kb", &KBSearchProvider{KBSearch: d.KBSearch, Embedder: d.KBEmbedder}, extruntime.WithSearchKinds("documents"), extruntime.WithSearchPriority(90))
+			_, _ = sr.Register("core-kb", &KBSearchProvider{KBSearch: d.KBSearch, VFS: d.KBVFS, Embedder: d.KBEmbedder}, extruntime.WithSearchKinds("documents"), extruntime.WithSearchPriority(90))
 		}
 		if d.Tables != nil && !sr.Has("tables") {
 			_, _ = sr.Register("core-tables", &TablesSearchProvider{Tables: d.Tables}, extruntime.WithSearchKinds("tables"), extruntime.WithSearchPriority(85))
