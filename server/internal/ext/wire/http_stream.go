@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,7 +32,54 @@ const (
 	sseEventPing                 = "ping"
 )
 
-var errHTTPStreamQueueFull = errors.New("wire/http: session inbound queue byte limit exceeded")
+var (
+	errHTTPStreamQueueFull = errors.New("wire/http: session inbound queue byte limit exceeded")
+
+	sseFramePrefix     = []byte("event: frame\ndata: ")
+	ssePingFrame       = []byte("event: ping\ndata: {}\n\n")
+	sseEventPrefix     = []byte("event:")
+	sseDataPrefix      = []byte("data:")
+	sseEventFrameBytes = []byte(sseEventFrame)
+	sseEventPingBytes  = []byte(sseEventPing)
+	sseDoubleNL        = []byte("\n\n")
+	httpAcceptedBody   = []byte(`{"ok":true}`)
+	jsonContentTypeVal = []string{"application/json"}
+
+	sseDoneChPool = sync.Pool{
+		New: func() any {
+			return make(chan error, 1)
+		},
+	}
+
+	sseTimerPool = sync.Pool{
+		New: func() any {
+			t := time.NewTimer(time.Hour)
+			if !t.Stop() {
+				select {
+				case <-t.C:
+				default:
+				}
+			}
+			return t
+		},
+	}
+)
+
+func acquireSSETimer(d time.Duration) *time.Timer {
+	t := sseTimerPool.Get().(*time.Timer)
+	t.Reset(d)
+	return t
+}
+
+func releaseSSETimer(t *time.Timer) {
+	if !t.Stop() {
+		select {
+		case <-t.C:
+		default:
+		}
+	}
+	sseTimerPool.Put(t)
+}
 
 type sseOutboundItem struct {
 	event   string
@@ -141,30 +189,114 @@ func (t *httpStreamServerTransport) WriteFrame(ctx context.Context, payload []by
 	return t.sendSSE(ctx, sseEventFrame, payload)
 }
 
+// WriteFrameDeadline implements deadlineWriter so Peer.writerLoop avoids allocating
+// a per-frame context.WithTimeout on the Streamable HTTP SSE hot path.
+func (t *httpStreamServerTransport) WriteFrameDeadline(deadline time.Time, payload []byte) error {
+	if uint32(len(payload)) > t.maxBytes {
+		return fmt.Errorf("wire/http: frame exceeds max bytes (%d > %d)", len(payload), t.maxBytes)
+	}
+	return t.sendSSEDeadline(deadline, sseEventFrame, payload)
+}
+
 func (t *httpStreamServerTransport) Ping(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return t.sendSSE(ctx, sseEventPing, []byte("{}"))
+	return t.sendSSE(ctx, sseEventPing, nil)
 }
 
 func (t *httpStreamServerTransport) sendSSE(ctx context.Context, event string, payload []byte) error {
-	done := make(chan error, 1)
+	done := sseDoneChPool.Get().(chan error)
 	item := sseOutboundItem{event: event, payload: payload, done: done}
 	select {
 	case t.outboundCh <- item:
 	case <-t.closed:
+		sseDoneChPool.Put(done)
 		return ErrPeerClosed
 	case <-ctx.Done():
+		sseDoneChPool.Put(done)
 		return ctx.Err()
 	}
 	select {
 	case err := <-done:
+		sseDoneChPool.Put(done)
 		return err
 	case <-t.closed:
 		return ErrPeerClosed
 	case <-ctx.Done():
 		return ctx.Err()
+	}
+}
+
+func (t *httpStreamServerTransport) sendSSEDeadline(deadline time.Time, event string, payload []byte) error {
+	done := sseDoneChPool.Get().(chan error)
+	item := sseOutboundItem{event: event, payload: payload, done: done}
+
+	// Fast path: non-blocking enqueue when outboundCh has capacity and transport is open.
+	select {
+	case <-t.closed:
+		sseDoneChPool.Put(done)
+		return ErrPeerClosed
+	default:
+	}
+
+	var timer *time.Timer
+	var timeoutCh <-chan time.Time
+	ensureTimer := func() error {
+		if deadline.IsZero() || timer != nil {
+			return nil
+		}
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			return context.DeadlineExceeded
+		}
+		timer = acquireSSETimer(rem)
+		timeoutCh = timer.C
+		return nil
+	}
+	defer func() {
+		if timer != nil {
+			releaseSSETimer(timer)
+		}
+	}()
+
+	select {
+	case t.outboundCh <- item:
+	default:
+		if err := ensureTimer(); err != nil {
+			sseDoneChPool.Put(done)
+			return err
+		}
+		select {
+		case t.outboundCh <- item:
+		case <-t.closed:
+			sseDoneChPool.Put(done)
+			return ErrPeerClosed
+		case <-timeoutCh:
+			sseDoneChPool.Put(done)
+			return context.DeadlineExceeded
+		}
+	}
+
+	// Fast path check before arming a timer: if serveSSE is already waiting, done arrives promptly.
+	select {
+	case err := <-done:
+		sseDoneChPool.Put(done)
+		return err
+	default:
+	}
+
+	if err := ensureTimer(); err != nil {
+		return err
+	}
+	select {
+	case err := <-done:
+		sseDoneChPool.Put(done)
+		return err
+	case <-t.closed:
+		return ErrPeerClosed
+	case <-timeoutCh:
+		return context.DeadlineExceeded
 	}
 }
 
@@ -205,7 +337,8 @@ func (t *httpStreamServerTransport) Close() error {
 
 var sseBufPool = sync.Pool{
 	New: func() any {
-		return bytes.NewBuffer(make([]byte, 0, 4096))
+		b := make([]byte, 0, 4096)
+		return &b
 	},
 }
 
@@ -222,7 +355,7 @@ func (t *httpStreamServerTransport) serveSSE(ctx context.Context, w http.Respons
 				_ = rc.SetWriteDeadline(time.Now().Add(t.writeTimeout))
 			}
 			err := writeSSEEvent(w, flusher, item.event, item.payload)
-			if t.writeTimeout > 0 {
+			if t.writeTimeout > 0 && len(t.outboundCh) == 0 {
 				_ = rc.SetWriteDeadline(time.Time{})
 			}
 			item.done <- err
@@ -234,36 +367,66 @@ func (t *httpStreamServerTransport) serveSSE(ctx context.Context, w http.Respons
 }
 
 func writeSSEEvent(w http.ResponseWriter, flusher http.Flusher, event string, payload []byte) error {
-	buf := sseBufPool.Get().(*bytes.Buffer)
-	buf.Reset()
+	if event == sseEventPing && len(payload) == 0 {
+		if _, err := w.Write(ssePingFrame); err != nil {
+			return err
+		}
+		flusher.Flush()
+		return nil
+	}
+
+	bp := sseBufPool.Get().(*[]byte)
+	buf := (*bp)[:0]
 	defer func() {
-		if buf.Cap() <= 256*1024 {
-			sseBufPool.Put(buf)
+		if cap(buf) <= 256*1024 {
+			*bp = buf[:0]
+			sseBufPool.Put(bp)
 		}
 	}()
 
-	if event != "" {
-		buf.WriteString("event: ")
-		buf.WriteString(event)
-		buf.WriteByte('\n')
-	}
-	// Split embedded newlines defensively so arbitrary JSON payloads stay valid SSE.
-	if bytes.IndexByte(payload, '\n') < 0 && bytes.IndexByte(payload, '\r') < 0 {
-		buf.WriteString("data: ")
-		buf.Write(payload)
-		buf.WriteString("\n\n")
-	} else {
-		clean := bytes.ReplaceAll(payload, []byte("\r\n"), []byte("\n"))
-		clean = bytes.ReplaceAll(clean, []byte("\r"), []byte("\n"))
-		for _, line := range bytes.Split(clean, []byte("\n")) {
-			buf.WriteString("data: ")
-			buf.Write(line)
-			buf.WriteByte('\n')
+	noNewlines := bytes.IndexByte(payload, '\n') < 0 && bytes.IndexByte(payload, '\r') < 0
+	if event == sseEventFrame && noNewlines {
+		need := len(sseFramePrefix) + len(payload) + len(sseDoubleNL)
+		if cap(buf) < need {
+			buf = make([]byte, 0, need)
 		}
-		buf.WriteByte('\n')
+		buf = append(buf, sseFramePrefix...)
+		buf = append(buf, payload...)
+		buf = append(buf, sseDoubleNL...)
+	} else {
+		if event != "" {
+			buf = append(buf, "event: "...)
+			buf = append(buf, event...)
+			buf = append(buf, '\n')
+		}
+		if noNewlines {
+			buf = append(buf, "data: "...)
+			buf = append(buf, payload...)
+			buf = append(buf, sseDoubleNL...)
+		} else {
+			// Single-pass newline splitting without intermediate ReplaceAll/Split allocations.
+			for i := 0; ; {
+				lineStart := i
+				for i < len(payload) && payload[i] != '\n' && payload[i] != '\r' {
+					i++
+				}
+				buf = append(buf, "data: "...)
+				buf = append(buf, payload[lineStart:i]...)
+				buf = append(buf, '\n')
+				if i >= len(payload) {
+					break
+				}
+				if payload[i] == '\r' && i+1 < len(payload) && payload[i+1] == '\n' {
+					i += 2
+				} else {
+					i++
+				}
+			}
+			buf = append(buf, '\n')
+		}
 	}
 
-	if _, err := w.Write(buf.Bytes()); err != nil {
+	if _, err := w.Write(buf); err != nil {
 		return err
 	}
 	flusher.Flush()
@@ -364,7 +527,14 @@ func (s *httpStreamRegistry) authorizeSession(tr *httpStreamServerTransport, aut
 		if tok == "" {
 			return false
 		}
-		got := sha256.Sum256([]byte(tok))
+		var got [32]byte
+		if len(tok) <= 256 {
+			var stackBuf [256]byte
+			n := copy(stackBuf[:], tok)
+			got = sha256.Sum256(stackBuf[:n])
+		} else {
+			got = sha256.Sum256([]byte(tok))
+		}
 		if subtle.ConstantTimeCompare(tr.tokenHash[:], got[:]) != 1 {
 			return false
 		}
@@ -435,8 +605,40 @@ func (s *httpStreamRegistry) handleSSE(w http.ResponseWriter, r *http.Request, a
 	<-peer.Closed()
 }
 
+func readBoundedRequestBody(r *http.Request, maxBytes int64) ([]byte, error) {
+	if cl := r.ContentLength; cl > 0 && cl <= maxBytes {
+		buf := make([]byte, cl)
+		n, err := io.ReadFull(r.Body, buf)
+		if err != nil {
+			if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
+				return buf[:n], nil
+			}
+			return nil, err
+		}
+		// Check whether extra trailing bytes exist beyond Content-Length (defensive).
+		var extra [1]byte
+		m, rerr := r.Body.Read(extra[:])
+		if m == 0 && (rerr == nil || errors.Is(rerr, io.EOF)) {
+			return buf, nil
+		}
+		if m > 0 {
+			rest, err := io.ReadAll(r.Body)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]byte, len(buf)+m+len(rest))
+			copy(out, buf)
+			out[len(buf)] = extra[0]
+			copy(out[len(buf)+1:], rest)
+			return out, nil
+		}
+		return nil, rerr
+	}
+	return io.ReadAll(r.Body)
+}
+
 func (s *httpStreamRegistry) handlePost(w http.ResponseWriter, r *http.Request, authedSlug string) {
-	sessionID := strings.TrimSpace(r.Header.Get(HeaderWireSession))
+	sessionID := strings.TrimSpace(getHeaderFast(r.Header, canonicalHeaderWireSession, HeaderWireSession))
 	if sessionID == "" {
 		http.Error(w, "missing "+HeaderWireSession+" header", http.StatusBadRequest)
 		return
@@ -450,14 +652,20 @@ func (s *httpStreamRegistry) handlePost(w http.ResponseWriter, r *http.Request, 
 		http.Error(w, "wire session not found", http.StatusNotFound)
 		return
 	}
-	if !s.authorizeSession(tr, authedSlug, ExtractPluginToken(r)) {
-		http.Error(w, "session slug mismatch", http.StatusForbidden)
-		return
+	if s.auth != nil {
+		var reqToken string
+		if tr.authPinnedSlug == "" && tr.hasTokenHash {
+			reqToken = ExtractPluginToken(r)
+		}
+		if !s.authorizeSession(tr, authedSlug, reqToken) {
+			http.Error(w, "session slug mismatch", http.StatusForbidden)
+			return
+		}
 	}
 
 	maxBytes := int64(s.maxFrameBytes())
 	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
-	body, err := io.ReadAll(r.Body)
+	body, err := readBoundedRequestBody(r, maxBytes)
 	if err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
@@ -485,18 +693,21 @@ func (s *httpStreamRegistry) handlePost(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
+	w.Header()["Content-Type"] = jsonContentTypeVal
 	w.WriteHeader(http.StatusAccepted)
-	_, _ = w.Write([]byte(`{"ok":true}`))
+	_, _ = w.Write(httpAcceptedBody)
 }
 
 func (s *httpStreamRegistry) handleDelete(w http.ResponseWriter, r *http.Request, authedSlug string) {
-	sessionID := strings.TrimSpace(r.Header.Get(HeaderWireSession))
+	sessionID := strings.TrimSpace(getHeaderFast(r.Header, canonicalHeaderWireSession, HeaderWireSession))
 	if sessionID == "" {
 		http.Error(w, "missing "+HeaderWireSession+" header", http.StatusBadRequest)
 		return
 	}
-	reqToken := ExtractPluginToken(r)
+	var reqToken string
+	if s.auth != nil {
+		reqToken = ExtractPluginToken(r)
+	}
 	s.mu.Lock()
 	tr, ok := s.sessions[sessionID]
 	authorized := ok && s.authorizeSession(tr, authedSlug, reqToken)
@@ -516,12 +727,32 @@ func (s *httpStreamRegistry) handleDelete(w http.ResponseWriter, r *http.Request
 	w.WriteHeader(http.StatusNoContent)
 }
 
+type sliceReadCloser struct {
+	b []byte
+	i int
+}
+
+func (r *sliceReadCloser) Read(p []byte) (int, error) {
+	if r.i >= len(r.b) {
+		return 0, io.EOF
+	}
+	n := copy(p, r.b[r.i:])
+	r.i += n
+	return n, nil
+}
+
+func (r *sliceReadCloser) Close() error { return nil }
+
 // httpStreamClientTransport connects a plugin Peer to a wire v2 Streamable HTTP endpoint.
 type httpStreamClientTransport struct {
 	endpointURL string
+	parsedURL   *url.URL
 	pluginToken string
 	sessionID   string
 	maxBytes    uint32
+
+	sessionHeaderVal []string
+	tokenHeaderVal   []string
 
 	client       *http.Client
 	httpTr       *http.Transport
@@ -593,16 +824,21 @@ func DialHTTPStream(ctx context.Context, endpointURL string, pluginToken string,
 	}
 
 	tr := &httpStreamClientTransport{
-		endpointURL:  endpointURL,
-		pluginToken:  pluginToken,
-		sessionID:    sessionID,
-		maxBytes:     maxBytes,
-		client:       client,
-		httpTr:       httpTr,
-		streamCancel: streamCancel,
-		streamBody:   resp.Body,
-		reader:       bufio.NewReaderSize(resp.Body, 64*1024),
-		closed:       make(chan struct{}),
+		endpointURL:      endpointURL,
+		parsedURL:        req.URL,
+		pluginToken:      pluginToken,
+		sessionID:        sessionID,
+		maxBytes:         maxBytes,
+		sessionHeaderVal: []string{sessionID},
+		client:           client,
+		httpTr:           httpTr,
+		streamCancel:     streamCancel,
+		streamBody:       resp.Body,
+		reader:           bufio.NewReaderSize(resp.Body, 64*1024),
+		closed:           make(chan struct{}),
+	}
+	if pluginToken != "" {
+		tr.tokenHeaderVal = []string{pluginToken}
 	}
 	return NewPeer(tr, opts), nil
 }
@@ -649,21 +885,66 @@ func (t *httpStreamClientTransport) WriteFrame(ctx context.Context, payload []by
 	default:
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.endpointURL, bytes.NewReader(payload))
-	if err != nil {
-		return err
+	hdrCap := 2
+	if len(t.tokenHeaderVal) > 0 {
+		hdrCap = 3
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set(HeaderWireSession, t.sessionID)
-	if t.pluginToken != "" {
-		req.Header.Set(HeaderPluginToken, t.pluginToken)
+	hdr := make(http.Header, hdrCap)
+	hdr["Content-Type"] = jsonContentTypeVal
+	hdr[canonicalHeaderWireSession] = t.sessionHeaderVal
+	if len(t.tokenHeaderVal) > 0 {
+		hdr[canonicalHeaderPluginToken] = t.tokenHeaderVal
 	}
 
-	resp, err := t.client.Do(req)
+	u := t.parsedURL
+	var req *http.Request
+	if u != nil {
+		r := &http.Request{
+			Method:        http.MethodPost,
+			URL:           u,
+			Proto:         "HTTP/1.1",
+			ProtoMajor:    1,
+			ProtoMinor:    1,
+			Header:        hdr,
+			Body:          &sliceReadCloser{b: payload},
+			ContentLength: int64(len(payload)),
+			Host:          u.Host,
+		}
+		if ctx != context.Background() {
+			r = r.WithContext(ctx)
+		}
+		req = r
+	} else {
+		var err error
+		req, err = http.NewRequestWithContext(ctx, http.MethodPost, t.endpointURL, &sliceReadCloser{b: payload})
+		if err != nil {
+			return err
+		}
+		req.Header = hdr
+		req.ContentLength = int64(len(payload))
+	}
+
+	var (
+		resp *http.Response
+		err  error
+	)
+	if t.httpTr != nil {
+		resp, err = t.httpTr.RoundTrip(req)
+	} else {
+		resp, err = t.client.Do(req)
+	}
 	if err != nil {
 		return err
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	// Drain small JSON ack body with zero heap allocations so HTTP/1.1 keep-alive reuses the conn.
+	var drain [256]byte
+	for total := 0; total < 4096; {
+		n, rerr := resp.Body.Read(drain[:])
+		total += n
+		if rerr != nil {
+			break
+		}
+	}
 	_ = resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -703,9 +984,20 @@ func readSSEFrame(r *bufio.Reader, maxBytes int) (event string, data []byte, err
 		maxBytes = DefaultMaxFrameBytes
 	}
 	var (
+		firstData []byte
 		dataBuf   bytes.Buffer
 		dataLines int
 	)
+
+	finishData := func() []byte {
+		if dataLines == 0 {
+			return nil
+		}
+		if dataLines == 1 {
+			return firstData
+		}
+		return append([]byte(nil), dataBuf.Bytes()...)
+	}
 
 	for {
 		line, readErr := readBoundedLine(r, maxBytes+64)
@@ -714,12 +1006,16 @@ func readSSEFrame(r *bufio.Reader, maxBytes int) (event string, data []byte, err
 		}
 
 		// Strip trailing \r\n or \n.
-		line = bytes.TrimSuffix(line, []byte("\n"))
-		line = bytes.TrimSuffix(line, []byte("\r"))
+		if n := len(line); n > 0 && line[n-1] == '\n' {
+			line = line[:n-1]
+		}
+		if n := len(line); n > 0 && line[n-1] == '\r' {
+			line = line[:n-1]
+		}
 
 		if len(line) == 0 {
 			if dataLines > 0 || event != "" {
-				return event, append([]byte(nil), dataBuf.Bytes()...), nil
+				return event, finishData(), nil
 			}
 			if errors.Is(readErr, io.EOF) {
 				return "", nil, io.EOF
@@ -736,28 +1032,48 @@ func readSSEFrame(r *bufio.Reader, maxBytes int) (event string, data []byte, err
 		}
 
 		switch {
-		case bytes.HasPrefix(line, []byte("event:")):
-			event = strings.TrimSpace(string(line[len("event:"):]))
-		case bytes.HasPrefix(line, []byte("data:")):
-			chunk := line[len("data:"):]
+		case bytes.HasPrefix(line, sseEventPrefix):
+			evBytes := bytes.TrimSpace(line[len(sseEventPrefix):])
+			switch {
+			case bytes.Equal(evBytes, sseEventFrameBytes):
+				event = sseEventFrame
+			case bytes.Equal(evBytes, sseEventPingBytes):
+				event = sseEventPing
+			default:
+				event = string(evBytes)
+			}
+		case bytes.HasPrefix(line, sseDataPrefix):
+			chunk := line[len(sseDataPrefix):]
 			if len(chunk) > 0 && chunk[0] == ' ' {
 				chunk = chunk[1:]
 			}
-			if dataLines > 0 {
-				if dataBuf.Len()+1+len(chunk) > maxBytes {
+			if dataLines == 0 {
+				if len(chunk) > maxBytes {
+					return "", nil, fmt.Errorf("wire/http: sse frame exceeds max bytes (%d)", maxBytes)
+				}
+				// Fast path: single-line data frame (99.9% of frames) allocates once directly.
+				firstData = make([]byte, len(chunk))
+				copy(firstData, chunk)
+			} else {
+				if dataLines == 1 {
+					if len(firstData)+1+len(chunk) > maxBytes {
+						return "", nil, fmt.Errorf("wire/http: sse frame exceeds max bytes (%d)", maxBytes)
+					}
+					dataBuf.Grow(len(firstData) + 1 + len(chunk))
+					dataBuf.Write(firstData)
+					firstData = nil
+				} else if dataBuf.Len()+1+len(chunk) > maxBytes {
 					return "", nil, fmt.Errorf("wire/http: sse frame exceeds max bytes (%d)", maxBytes)
 				}
 				dataBuf.WriteByte('\n')
-			} else if len(chunk) > maxBytes {
-				return "", nil, fmt.Errorf("wire/http: sse frame exceeds max bytes (%d)", maxBytes)
+				dataBuf.Write(chunk)
 			}
-			dataBuf.Write(chunk)
 			dataLines++
 		}
 
 		if errors.Is(readErr, io.EOF) {
 			if dataLines > 0 {
-				return event, append([]byte(nil), dataBuf.Bytes()...), nil
+				return event, finishData(), nil
 			}
 			return "", nil, io.EOF
 		}

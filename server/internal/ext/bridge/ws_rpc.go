@@ -379,7 +379,7 @@ func canonicalWSRPCID(raw json.RawMessage) string {
 		}
 	}
 	if trimmed[0] == '-' || (trimmed[0] >= '0' && trimmed[0] <= '9') {
-		if n, err := strconv.ParseInt(string(trimmed), 10, 64); err == nil {
+		if n, ok := parseASCIIInt64(trimmed); ok {
 			var buf [24]byte
 			buf[0] = 'n'
 			buf[1] = ':'
@@ -388,4 +388,44 @@ func canonicalWSRPCID(raw json.RawMessage) string {
 		}
 	}
 	return "r:" + string(trimmed)
+}
+
+func parseASCIIInt64(b []byte) (int64, bool) {
+	if len(b) == 0 {
+		return 0, false
+	}
+	i := 0
+	neg := false
+	if b[0] == '-' {
+		neg = true
+		i = 1
+		if i >= len(b) {
+			return 0, false
+		}
+	}
+	var n uint64
+	const maxPos = uint64(1<<63 - 1)
+	const maxNeg = uint64(1 << 63)
+	limit := maxPos
+	if neg {
+		limit = maxNeg
+	}
+	for ; i < len(b); i++ {
+		c := b[i]
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		d := uint64(c - '0')
+		if n > (limit-d)/10 {
+			return 0, false
+		}
+		n = n*10 + d
+	}
+	if neg {
+		if n == maxNeg {
+			return -1 << 63, true
+		}
+		return -int64(n), true
+	}
+	return int64(n), true
 }

@@ -218,7 +218,7 @@ type computeNodeConn struct {
 	metaMu sync.RWMutex
 	info   drivers.OnlineComputeNode
 
-	runsMu sync.Mutex
+	runsMu sync.RWMutex
 	runs   map[string]*nodeRunSession
 
 	// Bounded per-connection concurrency controls to prevent goroutine-flood DoS.
@@ -499,27 +499,25 @@ func (h *ComputeNodeWSHub) handleInboundFrame(ctx context.Context, nc *computeNo
 		}
 		nc.info.ActiveSlots = payload.ActiveSlots
 		if payload.LocalCapabilities != nil {
-			lm := make(map[string]bool, len(payload.LocalCapabilities))
-			for k, v := range payload.LocalCapabilities {
-				lm[k] = v
-			}
-			nc.info.LocalCapabilities = lm
+			nc.info.LocalCapabilities = payload.LocalCapabilities
 		}
 		if payload.Capabilities != nil {
 			nc.info.Capabilities = payload.Capabilities
 		}
-		nc.info.InstalledAgents = append([]drivers.RemoteInstalledAgent(nil), payload.InstalledAgents...)
-		nc.info.LocalModels = append([]drivers.RemoteLocalModel(nil), payload.LocalModels...)
+		nc.info.InstalledAgents = payload.InstalledAgents
+		nc.info.LocalModels = payload.LocalModels
 		nc.info.AllowedRootsCount = payload.AllowedRootsCount
 		nc.metaMu.Unlock()
 
-		snap := nc.snapshot()
 		if hasID {
-			resRaw, _ := json.Marshal(map[string]any{"ok": true, "slug": nc.slug})
+			resRaw, _ := json.Marshal(struct {
+				OK   bool   `json:"ok"`
+				Slug string `json:"slug"`
+			}{OK: true, Slug: nc.slug})
 			_ = nc.sess.enqueue(ctx, wsRPCFrame{JSONRPC: JSONRPCVersion, ID: frame.ID, Result: resRaw})
 		}
 		if h.onCapabilities != nil {
-			h.enqueueCapabilitiesCallback(ctx, nc, snap)
+			h.enqueueCapabilitiesCallback(ctx, nc, nc.snapshot())
 		}
 
 	case MethodRunEvent:
@@ -534,11 +532,11 @@ func (h *ComputeNodeWSHub) handleInboundFrame(ctx context.Context, nc *computeNo
 					h.handleRunPermissionRequest(ctx, nc, frame.ID, frame.Params)
 				}()
 			default:
-				resRaw, _ := json.Marshal(map[string]any{
-					"approved": false,
-					"note":     "too many concurrent permission requests",
+				_ = nc.sess.enqueue(ctx, wsRPCFrame{
+					JSONRPC: JSONRPCVersion,
+					ID:      frame.ID,
+					Result:  json.RawMessage(`{"approved":false,"note":"too many concurrent permission requests"}`),
 				})
-				_ = nc.sess.enqueue(ctx, wsRPCFrame{JSONRPC: JSONRPCVersion, ID: frame.ID, Result: resRaw})
 			}
 		}
 
@@ -607,7 +605,515 @@ func firstTrimmedNonEmpty(vals ...string) string {
 	return ""
 }
 
+func skipBridgeJSONWS(b []byte, i int) int {
+	for i < len(b) {
+		switch b[i] {
+		case ' ', '\t', '\r', '\n':
+			i++
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+// scanBridgeUnescapedString scans a JSON string literal with no backslash escapes.
+// Multi-byte UTF-8 characters (>= 0x80) are accepted verbatim since valid UTF-8
+// requires no JSON unescaping.
+func scanBridgeUnescapedString(b []byte, i int) (val []byte, next int, ok bool) {
+	if i >= len(b) || b[i] != '"' {
+		return nil, 0, false
+	}
+	i++
+	start := i
+	for i < len(b) {
+		c := b[i]
+		if c == '"' {
+			return b[start:i], i + 1, true
+		}
+		if c < 0x20 || c == '\\' {
+			return nil, 0, false
+		}
+		i++
+	}
+	return nil, 0, false
+}
+
+func scanBridgeJSONInt64(b []byte, i int) (int64, int, bool) {
+	if i >= len(b) {
+		return 0, 0, false
+	}
+	neg := false
+	if b[i] == '-' {
+		neg = true
+		i++
+		if i >= len(b) {
+			return 0, 0, false
+		}
+	}
+	if b[i] < '0' || b[i] > '9' {
+		return 0, 0, false
+	}
+	var n uint64
+	for i < len(b) && b[i] >= '0' && b[i] <= '9' {
+		d := uint64(b[i] - '0')
+		if n > (1<<63-1-d)/10 {
+			return 0, 0, false
+		}
+		n = n*10 + d
+		i++
+	}
+	if i < len(b) && (b[i] == '.' || b[i] == 'e' || b[i] == 'E') {
+		return 0, 0, false
+	}
+	if neg {
+		return -int64(n), i, true
+	}
+	return int64(n), i, true
+}
+
+func skipBridgeJSONValue(b []byte, i int) (start, end int, ok bool) {
+	if i >= len(b) {
+		return 0, 0, false
+	}
+	start = i
+	switch b[i] {
+	case '{', '[':
+		depth := 0
+		for i < len(b) {
+			switch b[i] {
+			case '"':
+				i++
+				for i < len(b) {
+					if b[i] == '"' {
+						break
+					}
+					if b[i] == '\\' {
+						i += 2
+						continue
+					}
+					i++
+				}
+				if i >= len(b) {
+					return 0, 0, false
+				}
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+				if depth == 0 {
+					return start, i + 1, true
+				}
+			}
+			i++
+		}
+		return 0, 0, false
+	case '"':
+		i++
+		for i < len(b) {
+			if b[i] == '"' {
+				return start, i + 1, true
+			}
+			if b[i] == '\\' {
+				i += 2
+				continue
+			}
+			i++
+		}
+		return 0, 0, false
+	default:
+		for i < len(b) {
+			switch b[i] {
+			case ',', '}', ']', ' ', '\t', '\r', '\n':
+				if i == start {
+					return 0, 0, false
+				}
+				return start, i, true
+			}
+			i++
+		}
+		return start, i, i > start
+	}
+}
+
+func normalizeEventKindFast(raw []byte) string {
+	b := bytes.TrimSpace(raw)
+	switch string(b) {
+	case "text_delta":
+		return "text_delta"
+	case "agent_message_chunk":
+		return "agent_message_chunk"
+	case "thinking_delta":
+		return "thinking_delta"
+	case "agent_thought_chunk":
+		return "agent_thought_chunk"
+	case "tool_start":
+		return "tool_start"
+	case "tool_call":
+		return "tool_call"
+	case "tool_update":
+		return "tool_update"
+	case "tool_call_update":
+		return "tool_call_update"
+	case "tool_end":
+		return "tool_end"
+	case "tool_result":
+		return "tool_result"
+	case "completed":
+		return "completed"
+	case "done":
+		return "done"
+	case "failed":
+		return "failed"
+	case "error":
+		return "error"
+	default:
+		return strings.ToLower(string(b))
+	}
+}
+
+type fastRunEventEnvelope struct {
+	runID   []byte
+	convID  []byte
+	seq     int64
+	kind    []byte
+	payload []byte
+}
+
+func parseRunEventEnvelopeFast(raw []byte) (fastRunEventEnvelope, bool) {
+	var out fastRunEventEnvelope
+	n := len(raw)
+	i := skipBridgeJSONWS(raw, 0)
+	if i >= n || raw[i] != '{' {
+		return out, false
+	}
+	i = skipBridgeJSONWS(raw, i+1)
+	if i < n && raw[i] == '}' {
+		i = skipBridgeJSONWS(raw, i+1)
+		return out, i == n
+	}
+	for {
+		key, next, ok := scanBridgeUnescapedString(raw, i)
+		if !ok {
+			return out, false
+		}
+		i = skipBridgeJSONWS(raw, next)
+		if i >= n || raw[i] != ':' {
+			return out, false
+		}
+		i = skipBridgeJSONWS(raw, i+1)
+		if i >= n {
+			return out, false
+		}
+		switch string(key) {
+		case "run_id":
+			v, np, ok := scanBridgeUnescapedString(raw, i)
+			if !ok {
+				return out, false
+			}
+			out.runID = v
+			i = np
+		case "conversation_id":
+			v, np, ok := scanBridgeUnescapedString(raw, i)
+			if !ok {
+				return out, false
+			}
+			out.convID = v
+			i = np
+		case "seq":
+			v, np, ok := scanBridgeJSONInt64(raw, i)
+			if !ok {
+				return out, false
+			}
+			out.seq = v
+			i = np
+		case "kind":
+			v, np, ok := scanBridgeUnescapedString(raw, i)
+			if !ok {
+				return out, false
+			}
+			out.kind = v
+			i = np
+		case "payload":
+			s, e, ok := skipBridgeJSONValue(raw, i)
+			if !ok {
+				return out, false
+			}
+			out.payload = raw[s:e]
+			i = e
+		default:
+			_, e, ok := skipBridgeJSONValue(raw, i)
+			if !ok {
+				return out, false
+			}
+			i = e
+		}
+		i = skipBridgeJSONWS(raw, i)
+		if i >= n {
+			return out, false
+		}
+		if raw[i] == ',' {
+			i = skipBridgeJSONWS(raw, i+1)
+			continue
+		}
+		if raw[i] == '}' {
+			i = skipBridgeJSONWS(raw, i+1)
+			return out, i == n
+		}
+		return out, false
+	}
+}
+
+type fastRunEventPayloadBytes struct {
+	delta           []byte
+	text            []byte
+	contentMD       []byte
+	message         []byte
+	errMsg          []byte
+	convID          []byte
+	toolCallID      []byte
+	toolCallIDCamel []byte
+	toolName        []byte
+	toolNameCamel   []byte
+	name            []byte
+	title           []byte
+}
+
+func parseRunEventPayloadFast(raw []byte) (fastRunEventPayloadBytes, bool) {
+	var out fastRunEventPayloadBytes
+	n := len(raw)
+	i := skipBridgeJSONWS(raw, 0)
+	if i >= n || raw[i] != '{' {
+		return out, false
+	}
+	i = skipBridgeJSONWS(raw, i+1)
+	if i < n && raw[i] == '}' {
+		i = skipBridgeJSONWS(raw, i+1)
+		return out, i == n
+	}
+	for {
+		key, next, ok := scanBridgeUnescapedString(raw, i)
+		if !ok {
+			return out, false
+		}
+		i = skipBridgeJSONWS(raw, next)
+		if i >= n || raw[i] != ':' {
+			return out, false
+		}
+		i = skipBridgeJSONWS(raw, i+1)
+		if i >= n {
+			return out, false
+		}
+		switch string(key) {
+		case "delta":
+			v, np, ok := scanBridgeUnescapedString(raw, i)
+			if !ok {
+				return out, false
+			}
+			out.delta = v
+			i = np
+		case "text":
+			v, np, ok := scanBridgeUnescapedString(raw, i)
+			if !ok {
+				return out, false
+			}
+			out.text = v
+			i = np
+		case "content_md":
+			v, np, ok := scanBridgeUnescapedString(raw, i)
+			if !ok {
+				return out, false
+			}
+			out.contentMD = v
+			i = np
+		case "message":
+			v, np, ok := scanBridgeUnescapedString(raw, i)
+			if !ok {
+				return out, false
+			}
+			out.message = v
+			i = np
+		case "error":
+			v, np, ok := scanBridgeUnescapedString(raw, i)
+			if !ok {
+				return out, false
+			}
+			out.errMsg = v
+			i = np
+		case "conversation_id":
+			v, np, ok := scanBridgeUnescapedString(raw, i)
+			if !ok {
+				return out, false
+			}
+			out.convID = v
+			i = np
+		case "tool_call_id":
+			v, np, ok := scanBridgeUnescapedString(raw, i)
+			if !ok {
+				return out, false
+			}
+			out.toolCallID = v
+			i = np
+		case "toolCallId":
+			v, np, ok := scanBridgeUnescapedString(raw, i)
+			if !ok {
+				return out, false
+			}
+			out.toolCallIDCamel = v
+			i = np
+		case "tool_name":
+			v, np, ok := scanBridgeUnescapedString(raw, i)
+			if !ok {
+				return out, false
+			}
+			out.toolName = v
+			i = np
+		case "toolName":
+			v, np, ok := scanBridgeUnescapedString(raw, i)
+			if !ok {
+				return out, false
+			}
+			out.toolNameCamel = v
+			i = np
+		case "name":
+			v, np, ok := scanBridgeUnescapedString(raw, i)
+			if !ok {
+				return out, false
+			}
+			out.name = v
+			i = np
+		case "title":
+			v, np, ok := scanBridgeUnescapedString(raw, i)
+			if !ok {
+				return out, false
+			}
+			out.title = v
+			i = np
+		default:
+			_, e, ok := skipBridgeJSONValue(raw, i)
+			if !ok {
+				return out, false
+			}
+			i = e
+		}
+		i = skipBridgeJSONWS(raw, i)
+		if i >= n {
+			return out, false
+		}
+		if raw[i] == ',' {
+			i = skipBridgeJSONWS(raw, i+1)
+			continue
+		}
+		if raw[i] == '}' {
+			i = skipBridgeJSONWS(raw, i+1)
+			return out, i == n
+		}
+		return out, false
+	}
+}
+
+func firstNonEmptyBytes(vals ...[]byte) []byte {
+	for _, v := range vals {
+		if len(v) > 0 {
+			return v
+		}
+	}
+	return nil
+}
+
+func firstTrimmedBytesString(vals ...[]byte) string {
+	for _, v := range vals {
+		if trimmed := bytes.TrimSpace(v); len(trimmed) > 0 {
+			return string(trimmed)
+		}
+	}
+	return ""
+}
+
 func (h *ComputeNodeWSHub) handleRunEvent(nc *computeNodeConn, params json.RawMessage) {
+	if env, ok := parseRunEventEnvelopeFast(params); ok {
+		if len(bytes.TrimSpace(env.runID)) == 0 {
+			return
+		}
+		trimmedPayload := bytes.TrimSpace(env.payload)
+		if len(trimmedPayload) == 0 || trimmedPayload[0] == '{' {
+			var fp fastRunEventPayloadBytes
+			payloadOK := len(trimmedPayload) == 0
+			if !payloadOK {
+				fp, payloadOK = parseRunEventPayloadFast(trimmedPayload)
+			}
+			if payloadOK {
+				kind := normalizeEventKindFast(env.kind)
+
+				nc.runsMu.RLock()
+				rs, hasRun := nc.runs[string(env.runID)]
+				nc.runsMu.RUnlock()
+
+				if !hasRun {
+					h.mu.RLock()
+					obs := h.onExternalRunEvent
+					h.mu.RUnlock()
+					if obs == nil {
+						return
+					}
+					text := string(firstNonEmptyBytes(fp.delta, fp.text, fp.contentMD, fp.message))
+					builtEvent := buildBridgeRunEventFast(kind, text, &fp, env.payload)
+					obs(ExternalRunEvent{
+						NodeSlug:       nc.slug,
+						RunID:          string(bytes.TrimSpace(env.runID)),
+						ConversationID: firstTrimmedBytesString(env.convID, fp.convID),
+						Seq:            env.seq,
+						Kind:           kind,
+						Event:          builtEvent,
+						Payload:        env.payload,
+					})
+					return
+				}
+
+				switch kind {
+				case "completed", "done":
+					rs.finish(drivers.RunResult{ContentMD: string(firstNonEmptyBytes(fp.delta, fp.text, fp.contentMD, fp.message))}, nil)
+				case "failed", "error":
+					msg := firstTrimmedBytesString(fp.errMsg, fp.message)
+					if msg == "" {
+						msg = "remote compute node run failed"
+					}
+					rs.finish(drivers.RunResult{}, errors.New(msg))
+				case "text_delta", "agent_message_chunk":
+					deltaBytes := firstNonEmptyBytes(fp.delta, fp.text, fp.contentMD, fp.message)
+					if len(deltaBytes) == 0 {
+						return
+					}
+					delta := string(deltaBytes)
+					rs.mu.Lock()
+					if rs.maxContentBytes <= 0 {
+						rs.content.WriteString(delta)
+					} else if remaining := rs.maxContentBytes - rs.content.Len(); remaining > 0 {
+						toWrite := delta
+						if len(toWrite) > remaining {
+							toWrite = truncateUTF8Bytes(toWrite, remaining)
+						}
+						rs.content.WriteString(toWrite)
+					}
+					rs.mu.Unlock()
+					if rs.emit != nil {
+						rs.emit(drivers.RunEvent{Type: drivers.RunEventTextDelta, Delta: delta, Payload: env.payload})
+					}
+				default:
+					var text string
+					if kind == "thinking_delta" || kind == "agent_thought_chunk" ||
+						(kind != "tool_start" && kind != "tool_call" && kind != "tool_update" && kind != "tool_call_update" && kind != "tool_end" && kind != "tool_result") {
+						text = string(firstNonEmptyBytes(fp.delta, fp.text, fp.contentMD, fp.message))
+					}
+					if rs.emit != nil {
+						rs.emit(buildBridgeRunEventFast(kind, text, &fp, env.payload))
+					}
+				}
+				return
+			}
+		}
+	}
+
 	var ev struct {
 		RunID          string          `json:"run_id"`
 		ConversationID string          `json:"conversation_id,omitempty"`
@@ -628,9 +1134,9 @@ func (h *ComputeNodeWSHub) handleRunEvent(nc *computeNodeConn, params json.RawMe
 	text := parsed.text(ev.Payload)
 	builtEvent := buildBridgeRunEventParsed(kind, text, &parsed, ev.Payload)
 
-	nc.runsMu.Lock()
+	nc.runsMu.RLock()
 	rs, ok := nc.runs[ev.RunID]
-	nc.runsMu.Unlock()
+	nc.runsMu.RUnlock()
 	if !ok {
 		h.mu.RLock()
 		obs := h.onExternalRunEvent
@@ -682,6 +1188,38 @@ func (h *ComputeNodeWSHub) handleRunEvent(nc *computeNodeConn, params json.RawMe
 	}
 }
 
+func buildBridgeRunEventFast(kind, text string, fp *fastRunEventPayloadBytes, rawPayload json.RawMessage) drivers.RunEvent {
+	switch kind {
+	case "text_delta", "agent_message_chunk":
+		return drivers.RunEvent{Type: drivers.RunEventTextDelta, Delta: text, Payload: rawPayload}
+	case "thinking_delta", "agent_thought_chunk":
+		return drivers.RunEvent{Type: drivers.RunEventThinkingDelta, Delta: text, Payload: rawPayload}
+	case "tool_start", "tool_call":
+		return drivers.RunEvent{
+			Type:       drivers.RunEventToolStart,
+			ToolCallID: firstTrimmedBytesString(fp.toolCallID, fp.toolCallIDCamel),
+			ToolName:   firstTrimmedBytesString(fp.toolName, fp.toolNameCamel, fp.name, fp.title),
+			Payload:    rawPayload,
+		}
+	case "tool_update", "tool_call_update":
+		return drivers.RunEvent{
+			Type:       drivers.RunEventToolUpdate,
+			ToolCallID: firstTrimmedBytesString(fp.toolCallID, fp.toolCallIDCamel),
+			ToolName:   firstTrimmedBytesString(fp.toolName, fp.toolNameCamel, fp.name, fp.title),
+			Payload:    rawPayload,
+		}
+	case "tool_end", "tool_result":
+		return drivers.RunEvent{
+			Type:       drivers.RunEventToolEnd,
+			ToolCallID: firstTrimmedBytesString(fp.toolCallID, fp.toolCallIDCamel),
+			ToolName:   firstTrimmedBytesString(fp.toolName, fp.toolNameCamel, fp.name, fp.title),
+			Payload:    rawPayload,
+		}
+	default:
+		return drivers.RunEvent{Type: drivers.RunEventStatus, Delta: text, Payload: rawPayload}
+	}
+}
+
 func buildBridgeRunEventParsed(kind, text string, p *runEventPayload, rawPayload json.RawMessage) drivers.RunEvent {
 	switch kind {
 	case "text_delta", "agent_message_chunk":
@@ -725,9 +1263,9 @@ func (h *ComputeNodeWSHub) handleRunPermissionRequest(ctx context.Context, nc *c
 	}
 	_ = json.Unmarshal(params, &req)
 
-	nc.runsMu.Lock()
+	nc.runsMu.RLock()
 	rs := nc.runs[strings.TrimSpace(req.RunID)]
-	nc.runsMu.Unlock()
+	nc.runsMu.RUnlock()
 
 	var approve drivers.HITLApprovalFunc
 	var fallbackConvID, fallbackSpaceID string
@@ -747,10 +1285,14 @@ func (h *ComputeNodeWSHub) handleRunPermissionRequest(ctx context.Context, nc *c
 				note = "denied"
 			}
 		}
-		resRaw, _ := json.Marshal(map[string]any{
-			"approval_id": dec.ApprovalID,
-			"approved":    approved,
-			"note":        note,
+		resRaw, _ := json.Marshal(struct {
+			ApprovalID string `json:"approval_id"`
+			Approved   bool   `json:"approved"`
+			Note       string `json:"note"`
+		}{
+			ApprovalID: dec.ApprovalID,
+			Approved:   approved,
+			Note:       note,
 		})
 		_ = nc.sess.enqueue(ctx, wsRPCFrame{JSONRPC: JSONRPCVersion, ID: id, Result: resRaw})
 	}
@@ -832,26 +1374,29 @@ func (h *ComputeNodeWSHub) DispatchRun(
 		nc.runsMu.Unlock()
 	}()
 
-	params := map[string]any{
-		"run_id": runID,
-		"engine": req.Engine,
-		"args":   nonNilStrings(req.Args),
-		"cwd":    req.WorkDir,
+	type runDispatchRPCParams struct {
+		RunID          string            `json:"run_id"`
+		ConversationID string            `json:"conversation_id,omitempty"`
+		SpaceID        string            `json:"space_id,omitempty"`
+		Engine         string            `json:"engine"`
+		Args           []string          `json:"args"`
+		Cwd            string            `json:"cwd"`
+		Prompt         string            `json:"prompt,omitempty"`
+		Env            map[string]string `json:"env,omitempty"`
+		TimeoutMs      int64             `json:"timeout_ms,omitempty"`
 	}
-	if v := strings.TrimSpace(req.ConversationID); v != "" {
-		params["conversation_id"] = v
-	}
-	if v := strings.TrimSpace(req.SpaceID); v != "" {
-		params["space_id"] = v
-	}
-	if req.Prompt != "" {
-		params["prompt"] = req.Prompt
-	}
-	if len(req.Env) > 0 {
-		params["env"] = req.Env
+	params := runDispatchRPCParams{
+		RunID:          runID,
+		ConversationID: strings.TrimSpace(req.ConversationID),
+		SpaceID:        strings.TrimSpace(req.SpaceID),
+		Engine:         req.Engine,
+		Args:           nonNilStrings(req.Args),
+		Cwd:            req.WorkDir,
+		Prompt:         req.Prompt,
+		Env:            req.Env,
 	}
 	if req.Timeout > 0 {
-		params["timeout_ms"] = req.Timeout.Milliseconds()
+		params.TimeoutMs = req.Timeout.Milliseconds()
 	}
 
 	rawResult, err := nc.callRPC(ctx, MethodRunDispatch, params)
@@ -896,9 +1441,12 @@ func (h *ComputeNodeWSHub) CancelRun(ctx context.Context, nodeSlug, runID, reaso
 	if err != nil {
 		return err
 	}
-	params := map[string]any{"run_id": strings.TrimSpace(runID)}
-	if strings.TrimSpace(reason) != "" {
-		params["reason"] = strings.TrimSpace(reason)
+	params := struct {
+		RunID  string `json:"run_id"`
+		Reason string `json:"reason,omitempty"`
+	}{
+		RunID:  strings.TrimSpace(runID),
+		Reason: strings.TrimSpace(reason),
 	}
 	_, err = nc.callRPC(ctx, MethodRunCancel, params)
 	return err
