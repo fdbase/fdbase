@@ -119,7 +119,9 @@ export function useTablesSpaceAndViews({
       setActiveSavedViewId(view.id);
       setPage(1);
       const nextKind: ActiveTableViewMode =
-        view.kind === "kanban" || view.kind === "form" ? view.kind : "grid";
+        view.kind === "kanban" || view.kind === "calendar" || view.kind === "form"
+          ? view.kind
+          : "grid";
       setViewMode(nextKind);
       const parsed = parseTableViewConfig(view.config);
       const localWidths = loadLocalColumnWidths(tableIdForWidths ?? selectedTableIdRef.current);

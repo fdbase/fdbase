@@ -27,6 +27,9 @@ import type { TablesSpaceAndViewsSlice } from "./useTablesSpaceAndViews";
 const TablesKanban = lazy(() =>
   import("./TablesKanban").then((m) => ({ default: m.TablesKanban })),
 );
+const TablesCalendarView = lazy(() =>
+  import("./TablesCalendarView").then((m) => ({ default: m.TablesCalendarView })),
+);
 const TablesFormView = lazy(() =>
   import("./TablesFormView").then((m) => ({ default: m.TablesFormView })),
 );
@@ -123,6 +126,21 @@ export function TablesWorkspaceBody({
     ai.setDetailError(null);
     ai.setDetailRecordId(rec.id);
   };
+
+  const hasAnyActiveFilter =
+    Boolean(debouncedSearch) || hasActiveServerFilters || viewConfig.anomaly_filter !== "all";
+
+  const resetAllFilters = () => {
+    setRowSearch("");
+    setDebouncedSearch("");
+    setViewConfig((prev) => ({ ...prev, filters: [], anomaly_filter: "all" }));
+  };
+
+  const lazyViewFallback = (
+    <div className="space-y-3 py-6">
+      <ToneSkeleton className="h-48 w-full" />
+    </div>
+  );
 
   const copyRecordRef = (rec: TableRecord) => {
     const uri = buildFdbUri({
@@ -341,23 +359,13 @@ export function TablesWorkspaceBody({
               )}
             </div>
           ) : viewMode === "kanban" ? (
-            <Suspense
-              fallback={
-                <div className="space-y-3 py-6">
-                  <ToneSkeleton className="h-48 w-full" />
-                </div>
-              }
-            >
+            <Suspense fallback={lazyViewFallback}>
               <TablesKanban
                 fields={orderedFields}
                 records={displayRecords}
                 totalRecords={totalRecords}
                 maxLimit={500}
-                hasActiveFilters={
-                  Boolean(debouncedSearch) ||
-                  hasActiveServerFilters ||
-                  viewConfig.anomaly_filter !== "all"
-                }
+                hasActiveFilters={hasAnyActiveFilter}
                 preferredGroupFieldKey={viewConfig.kanban.group_field}
                 kanbanConfig={viewConfig.kanban}
                 onChangeKanbanConfig={(patch) =>
@@ -389,26 +397,39 @@ export function TablesWorkspaceBody({
                 onDuplicateRecord={(rec) => void rc.handleDuplicateRecord(rec)}
                 onCopyRecordRef={copyRecordRef}
                 onDeleteRecord={(rec) => rc.setPendingDeleteRecord(rec)}
-                onResetFilters={() => {
-                  setRowSearch("");
-                  setDebouncedSearch("");
-                  setViewConfig((prev) => ({
-                    ...prev,
-                    filters: [],
-                    anomaly_filter: "all",
-                  }));
-                }}
+                onResetFilters={resetAllFilters}
                 onQuickAddRow={() => void rc.handleQuickAddRow()}
               />
             </Suspense>
+          ) : viewMode === "calendar" ? (
+            <Suspense fallback={lazyViewFallback}>
+              <TablesCalendarView
+                fields={orderedFields}
+                records={displayRecords}
+                totalRecords={totalRecords}
+                maxLimit={500}
+                hasActiveFilters={hasAnyActiveFilter}
+                calendarConfig={viewConfig.calendar}
+                onChangeCalendarConfig={(patch) =>
+                  setViewConfig((prev) => ({
+                    ...prev,
+                    calendar: { ...prev.calendar, ...patch },
+                  }))
+                }
+                onOpenRecordDetail={openRecordDetail}
+                onCreateRecordOnDate={async (dateField, dateValue) => {
+                  await rc.handleQuickAddRow({ [dateField.field_key]: dateValue });
+                }}
+                onAddDateField={() => {
+                  sm.setEditingField(null);
+                  sm.setFieldModalErr(null);
+                  sm.setFieldModalOpen(true);
+                }}
+                onResetFilters={resetAllFilters}
+              />
+            </Suspense>
           ) : (
-            <Suspense
-              fallback={
-                <div className="space-y-3 py-6">
-                  <ToneSkeleton className="h-48 w-full" />
-                </div>
-              }
-            >
+            <Suspense fallback={lazyViewFallback}>
               <TablesFormView
                 spaceSlug={selectedSpaceSlug}
                 tableId={selectedTableId}

@@ -519,6 +519,15 @@ export interface KanbanViewConfig {
   collapsed_lanes?: string[];
 }
 
+export interface CalendarViewConfig {
+  date_field?: string;
+  end_date_field?: string;
+  title_field?: string;
+  color_field?: string;
+  sub_view?: "month" | "agenda";
+  week_starts_on?: 0 | 1;
+}
+
 export interface NormalizedTableViewConfig {
   filters: TableFilterRule[];
   filter_conjunction: "and" | "or";
@@ -532,6 +541,7 @@ export interface NormalizedTableViewConfig {
   freeze_primary: boolean;
   summaries: Record<string, ColumnSummaryFn>;
   kanban: KanbanViewConfig;
+  calendar: CalendarViewConfig;
   form?: Record<string, unknown>;
 }
 
@@ -548,6 +558,7 @@ export function createDefaultViewConfig(): NormalizedTableViewConfig {
     freeze_primary: true,
     summaries: {},
     kanban: {},
+    calendar: {},
   };
 }
 
@@ -694,6 +705,31 @@ export function parseTableViewConfig(
       : {}),
   };
 
+  const rawCalendar =
+    raw.calendar && typeof raw.calendar === "object" && !Array.isArray(raw.calendar)
+      ? (raw.calendar as Record<string, unknown>)
+      : {};
+  const calendar: CalendarViewConfig = {
+    ...(typeof rawCalendar.date_field === "string" && rawCalendar.date_field
+      ? { date_field: rawCalendar.date_field }
+      : {}),
+    ...(typeof rawCalendar.end_date_field === "string" && rawCalendar.end_date_field
+      ? { end_date_field: rawCalendar.end_date_field }
+      : {}),
+    ...(typeof rawCalendar.title_field === "string" && rawCalendar.title_field
+      ? { title_field: rawCalendar.title_field }
+      : {}),
+    ...(typeof rawCalendar.color_field === "string" && rawCalendar.color_field
+      ? { color_field: rawCalendar.color_field }
+      : {}),
+    ...(rawCalendar.sub_view === "month" || rawCalendar.sub_view === "agenda"
+      ? { sub_view: rawCalendar.sub_view }
+      : {}),
+    ...(rawCalendar.week_starts_on === 0 || rawCalendar.week_starts_on === 1
+      ? { week_starts_on: rawCalendar.week_starts_on }
+      : {}),
+  };
+
   return {
     filters,
     filter_conjunction: filterConj,
@@ -707,6 +743,7 @@ export function parseTableViewConfig(
     freeze_primary,
     summaries,
     kanban,
+    calendar,
     ...(raw.form && typeof raw.form === "object" && !Array.isArray(raw.form)
       ? { form: raw.form as Record<string, unknown> }
       : {}),
@@ -714,6 +751,7 @@ export function parseTableViewConfig(
 }
 
 export function serializeTableViewConfig(cfg: NormalizedTableViewConfig): Record<string, unknown> {
+  const calendarEntries = Object.entries(cfg.calendar).filter(([, v]) => v !== undefined);
   return {
     filters: cfg.filters.map(({ field, op, value }) => ({ field, op, value })),
     filter_conjunction: cfg.filter_conjunction,
@@ -727,6 +765,7 @@ export function serializeTableViewConfig(cfg: NormalizedTableViewConfig): Record
     freeze_primary: cfg.freeze_primary,
     summaries: cfg.summaries,
     kanban: cfg.kanban,
+    ...(calendarEntries.length > 0 ? { calendar: Object.fromEntries(calendarEntries) } : {}),
     ...(cfg.kanban.card_fields ? { kanban_card_fields: cfg.kanban.card_fields } : {}),
     ...(cfg.kanban.summary_field ? { kanban_summary_field: cfg.kanban.summary_field } : {}),
     ...(cfg.form ? { form: cfg.form } : {}),
