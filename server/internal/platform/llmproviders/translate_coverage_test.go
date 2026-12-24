@@ -1,4 +1,4 @@
-package gateway
+package llmproviders
 
 import (
 	"bytes"
@@ -24,17 +24,17 @@ func (f *failingWriter) Write(p []byte) (int, error) {
 
 func TestStreamingPIIRestorer_ChunksAndFlush(t *testing.T) {
 	// Empty map (or empty-key-only map) returns nil restorer; 1-byte placeholder keys restore cleanly.
-	if r := newStreamingPIIRestorer(nil); r != nil {
+	if r := NewStreamingPIIRestorer(nil); r != nil {
 		t.Fatalf("expected nil for nil map")
 	}
-	if r := newStreamingPIIRestorer(map[string]string{"": "y"}); r != nil {
+	if r := NewStreamingPIIRestorer(map[string]string{"": "y"}); r != nil {
 		t.Fatalf("expected nil for empty-key-only map")
 	}
-	if r := newStreamingPIIRestorer(map[string]string{"x": "y"}); r == nil || r.WriteString("axb") != "ayb" {
+	if r := NewStreamingPIIRestorer(map[string]string{"x": "y"}); r == nil || r.WriteString("axb") != "ayb" {
 		t.Fatalf("expected 1-byte placeholder key to restore cleanly")
 	}
 
-	var nilRestorer *streamingPIIRestorer
+	var nilRestorer *StreamingPIIRestorer
 	if got := nilRestorer.WriteString("hello"); got != "hello" {
 		t.Fatalf("nil WriteString = %q", got)
 	}
@@ -48,7 +48,7 @@ func TestStreamingPIIRestorer_ChunksAndFlush(t *testing.T) {
 		t.Fatalf("nil Flush = %v", got)
 	}
 
-	r := newStreamingPIIRestorer(map[string]string{
+	r := NewStreamingPIIRestorer(map[string]string{
 		"[PII_PHONE_1]": "13800138000",
 	})
 	if got := r.Write(nil); got != nil {
@@ -66,7 +66,7 @@ func TestStreamingPIIRestorer_ChunksAndFlush(t *testing.T) {
 	}
 
 	// Partial prefix that never completes should flush literally
-	r2 := newStreamingPIIRestorer(map[string]string{
+	r2 := NewStreamingPIIRestorer(map[string]string{
 		"[PII_EMAIL_1]": "a@b.com",
 	})
 	p1 := r2.WriteString("hi [PII_")
@@ -786,13 +786,13 @@ func TestTranslateHelpers(t *testing.T) {
 	if v := jsonIntField(map[string]any{"c": "str"}, "c"); v != 0 {
 		t.Fatalf("jsonIntField str = %d", v)
 	}
-	if w5, w1 := splitAnthropicCacheWrite(100, true, 30, 70); w5 != 30 || w1 != 70 {
+	if w5, w1 := SplitAnthropicCacheWrite(100, true, 30, 70); w5 != 30 || w1 != 70 {
 		t.Fatalf("splitAnthropicCacheWrite detailed = %d,%d", w5, w1)
 	}
-	if w5, w1 := splitAnthropicCacheWrite(100, false, 0, 0); w5 != 100 || w1 != 0 {
+	if w5, w1 := SplitAnthropicCacheWrite(100, false, 0, 0); w5 != 100 || w1 != 0 {
 		t.Fatalf("splitAnthropicCacheWrite total = %d,%d", w5, w1)
 	}
-	if w5, w1 := splitAnthropicCacheWrite(0, false, 0, 0); w5 != 0 || w1 != 0 {
+	if w5, w1 := SplitAnthropicCacheWrite(0, false, 0, 0); w5 != 0 || w1 != 0 {
 		t.Fatalf("splitAnthropicCacheWrite zero = %d,%d", w5, w1)
 	}
 

@@ -1,4 +1,4 @@
-package gateway
+package llmproviders
 
 import (
 	"bytes"
@@ -22,16 +22,16 @@ func RewriteRequest(profile string, body []byte) ([]byte, error) {
 
 // RewriteRequestWithOptions rewrites a JSON LLM request body according to profile and options.
 func RewriteRequestWithOptions(profile string, body []byte, opts RewriteOptions) ([]byte, error) {
-	normProfile := normalizeRewriteProfile(profile)
+	normProfile := NormalizeRewriteProfile(profile)
 	if normProfile == "" || len(bytes.TrimSpace(body)) == 0 {
 		return body, nil
 	}
 
-	payload, err := decodeJSONMap(body)
+	payload, err := DecodeJSONMap(body)
 	if err != nil {
 		return nil, fmt.Errorf("gateway: compat decode request body: %w", err)
 	}
-	if !rewriteProfileMap(normProfile, payload, opts) {
+	if !RewriteProfileMap(normProfile, payload, opts) {
 		return body, nil
 	}
 
@@ -42,13 +42,13 @@ func RewriteRequestWithOptions(profile string, body []byte, opts RewriteOptions)
 	return out, nil
 }
 
-// rewriteProfileMap applies a vendor rewrite profile directly to an already-decoded JSON map.
+// RewriteProfileMap applies a vendor rewrite profile directly to an already-decoded JSON map.
 // Returns true if profile matched a supported rewriter.
-func rewriteProfileMap(profile string, payload map[string]any, opts RewriteOptions) bool {
+func RewriteProfileMap(profile string, payload map[string]any, opts RewriteOptions) bool {
 	if payload == nil {
 		return false
 	}
-	switch normalizeRewriteProfile(profile) {
+	switch NormalizeRewriteProfile(profile) {
 	case "deepseek":
 		rewriteDeepSeek(payload)
 		return true
@@ -69,8 +69,8 @@ func rewriteProfileMap(profile string, payload map[string]any, opts RewriteOptio
 	}
 }
 
-// replaceModelInMap replaces the top-level "model" field in an already-decoded JSON map.
-func replaceModelInMap(payload map[string]any, upstreamModel string) bool {
+// ReplaceModelInMap replaces the top-level "model" field in an already-decoded JSON map.
+func ReplaceModelInMap(payload map[string]any, upstreamModel string) bool {
 	if payload == nil || upstreamModel == "" {
 		return false
 	}
@@ -81,7 +81,7 @@ func replaceModelInMap(payload map[string]any, upstreamModel string) bool {
 	return true
 }
 
-func normalizeRewriteProfile(profile string) string {
+func NormalizeRewriteProfile(profile string) string {
 	switch strings.ToLower(strings.TrimSpace(profile)) {
 	case "", "none", "passthrough":
 		return ""
@@ -100,7 +100,7 @@ func normalizeRewriteProfile(profile string) string {
 	}
 }
 
-func decodeJSONMap(body []byte) (map[string]any, error) {
+func DecodeJSONMap(body []byte) (map[string]any, error) {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
 	var m map[string]any
@@ -396,18 +396,18 @@ func ApplyCompatFlags(protocol string, flags map[string]any, body []byte) ([]byt
 	if len(flags) == 0 || len(bytes.TrimSpace(body)) == 0 {
 		return body, nil
 	}
-	m, err := decodeJSONMap(body)
+	m, err := DecodeJSONMap(body)
 	if err != nil {
 		return body, nil
 	}
-	if !applyCompatFlagsMap(protocol, flags, m) {
+	if !ApplyCompatFlagsMap(protocol, flags, m) {
 		return body, nil
 	}
 	return json.Marshal(m)
 }
 
-// applyCompatFlagsMap applies per-provider compat_flags overrides directly to an already-decoded JSON map.
-func applyCompatFlagsMap(protocol string, flags map[string]any, m map[string]any) bool {
+// ApplyCompatFlagsMap applies per-provider compat_flags overrides directly to an already-decoded JSON map.
+func ApplyCompatFlagsMap(protocol string, flags map[string]any, m map[string]any) bool {
 	if len(flags) == 0 || m == nil {
 		return false
 	}

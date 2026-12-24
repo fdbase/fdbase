@@ -1,4 +1,4 @@
-package gateway
+package llmproviders
 
 import (
 	"encoding/json"
@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/realchendahuang/fdbase/server/internal/core/gateway/catalogdata"
+	"github.com/realchendahuang/fdbase/server/internal/platform/llmproviders/catalogdata"
 )
 
 const maxPasteInputBytes = 128 * 1024 // 128 KiB hard ceiling for in-memory parsing
@@ -43,11 +43,11 @@ type PasteParseResult struct {
 // ParsePaste parses raw pasted credentials or snippets purely in memory without writing to disk
 // or logging secrets. Supported formats: single/multi API keys, curl commands, .env / export
 // blocks, JSON objects, and YAML configuration snippets.
-// Returns *GatewayError with ErrCodeInvalidPasteInput when raw cannot be recognized.
+// Returns *Error with ErrCodeInvalidPasteInput when raw cannot be recognized.
 func ParsePaste(raw string) (PasteParseResult, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || len(trimmed) > maxPasteInputBytes {
-		return PasteParseResult{}, NewGatewayError(ErrCodeInvalidPasteInput, "paste input is empty or exceeds size limit")
+		return PasteParseResult{}, NewError(ErrCodeInvalidPasteInput, "paste input is empty or exceeds size limit")
 	}
 
 	var (
@@ -69,12 +69,12 @@ func ParsePaste(raw string) (PasteParseResult, error) {
 	}
 
 	if !ok {
-		return PasteParseResult{}, NewGatewayError(ErrCodeInvalidPasteInput, "could not recognize API key, curl, .env, JSON, or YAML configuration from pasted text")
+		return PasteParseResult{}, NewError(ErrCodeInvalidPasteInput, "could not recognize API key, curl, .env, JSON, or YAML configuration from pasted text")
 	}
 
 	finalizePasteResult(&res)
 	if !res.HasAPIKey && res.BaseURL == "" && res.Model == "" {
-		return PasteParseResult{}, NewGatewayError(ErrCodeInvalidPasteInput, "no recognizable API key, base URL, or model found in pasted text")
+		return PasteParseResult{}, NewError(ErrCodeInvalidPasteInput, "no recognizable API key, base URL, or model found in pasted text")
 	}
 	return res, nil
 }

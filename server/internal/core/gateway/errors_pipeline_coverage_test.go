@@ -162,13 +162,13 @@ func TestPipelineHelpers_TransportScanUsageAndOutbound(t *testing.T) {
 		t.Fatalf("expected callback error, got %v", err)
 	}
 
-	// rawAnthropicUsage nil + detailed splitCacheWrite + applyDeltaTo all fields
+	// rawAnthropicUsage nil + detailed SplitCacheWrite + ApplyDeltaTo all fields
 	var nilAnthro *rawAnthropicUsage
-	if w5, w1 := nilAnthro.splitCacheWrite(); w5 != 0 || w1 != 0 {
-		t.Fatalf("nil splitCacheWrite = %d,%d", w5, w1)
+	if w5, w1 := nilAnthro.SplitCacheWrite(); w5 != 0 || w1 != 0 {
+		t.Fatalf("nil SplitCacheWrite = %d,%d", w5, w1)
 	}
-	nilAnthro.applyStartTo(nil)
-	nilAnthro.applyDeltaTo(nil)
+	nilAnthro.ApplyStartTo(nil)
+	nilAnthro.ApplyDeltaTo(nil)
 
 	var m UsageMetrics
 	(&rawAnthropicUsage{
@@ -177,9 +177,9 @@ func TestPipelineHelpers_TransportScanUsageAndOutbound(t *testing.T) {
 		CacheReadInputTokens:     2,
 		CacheCreationInputTokens: 30,
 		CacheCreation:            &rawAnthropicCacheCreation{Ephemeral5mInputTokens: 12, Ephemeral1hInputTokens: 18},
-	}).applyStartTo(&m)
+	}).ApplyStartTo(&m)
 	if m.CacheWrite5mTokens != 12 || m.CacheWrite1hTokens != 18 || m.CompletionTokens != 5 {
-		t.Fatalf("applyStartTo unexpected: %+v", m)
+		t.Fatalf("ApplyStartTo unexpected: %+v", m)
 	}
 	var m2 UsageMetrics
 	(&rawAnthropicUsage{
@@ -187,9 +187,9 @@ func TestPipelineHelpers_TransportScanUsageAndOutbound(t *testing.T) {
 		OutputTokens:             15,
 		CacheReadInputTokens:     7,
 		CacheCreationInputTokens: 9,
-	}).applyDeltaTo(&m2)
+	}).ApplyDeltaTo(&m2)
 	if m2.PromptTokens != 20 || m2.CompletionTokens != 15 || m2.CachedTokens != 7 || m2.CacheWrite5mTokens != 9 {
-		t.Fatalf("applyDeltaTo unexpected: %+v", m2)
+		t.Fatalf("ApplyDeltaTo unexpected: %+v", m2)
 	}
 
 	// usageTracker Finish() with trailing unterminated SSE line + non-stream JSON

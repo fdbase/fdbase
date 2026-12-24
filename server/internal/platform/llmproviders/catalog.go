@@ -1,4 +1,4 @@
-package gateway
+package llmproviders
 
 import (
 	"context"
@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/realchendahuang/fdbase/server/internal/core/gateway/catalogdata"
+	"github.com/realchendahuang/fdbase/server/internal/platform/llmproviders/catalogdata"
 	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
 )
 
@@ -50,7 +50,7 @@ func FetchCatalogSnapshot(ctx context.Context, rawURL string, allowPrivateLAN bo
 	policy := netsec.PolicyForProvider(false, allowPrivateLAN)
 	if client == nil {
 		if _, err := policy.ValidateURL(target); err != nil {
-			return nil, mapNetsecError(err, false)
+			return nil, MapNetsecError(err, false)
 		}
 		client = netsec.NewSafeHTTPClient(policy, 15*time.Second)
 	}
@@ -123,9 +123,9 @@ func MatchKeyPrefix(apiKey string) (CatalogEntry, bool) {
 	return catalogdata.MatchKeyPrefix(apiKey)
 }
 
-// lookupPresetOrCatalog resolves provider defaults first from the 11 canonical BuiltinPresets
+// LookupPresetOrCatalog resolves provider defaults first from the 11 canonical BuiltinPresets
 // and then falls back to the 200+ embedded catalogdata entries.
-func lookupPresetOrCatalog(slug string) (ProviderPreset, bool) {
+func LookupPresetOrCatalog(slug string) (ProviderPreset, bool) {
 	if p, ok := LookupPreset(slug); ok {
 		return p, true
 	}

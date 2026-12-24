@@ -70,9 +70,6 @@ func TestStoreHelpers_Unit(t *testing.T) {
 			t.Fatalf("MaskAPIKey(%q) = %q, want %q", in, got, want)
 		}
 	}
-	if maskSingleKey("") != "" {
-		t.Fatalf("empty maskSingleKey should be empty")
-	}
 
 	// validateBaseURL
 	if err := validateBaseURL(""); err == nil {
@@ -193,14 +190,14 @@ func TestStoreHelpers_Unit(t *testing.T) {
 		t.Fatalf("explicit overrides failed: %d, %d", cm, cc)
 	}
 	cm2, _ := CalculateCostMicros(UsageRecord{
-		Protocol:             ProtocolAnthropic,
-		PromptTokens:         1_000_000,
-		CompletionTokens:     1_000_000,
-		CachedTokens:         1_000_000,
-		CacheWrite5mTokens:   1_000_000,
-		CacheWrite1hTokens:   1_000_000,
-		ReasoningTokens:      1_000_000,
-		InputPricePer1MCents: 100,
+		Protocol:              ProtocolAnthropic,
+		PromptTokens:          1_000_000,
+		CompletionTokens:      1_000_000,
+		CachedTokens:          1_000_000,
+		CacheWrite5mTokens:    1_000_000,
+		CacheWrite1hTokens:    1_000_000,
+		ReasoningTokens:       1_000_000,
+		InputPricePer1MCents:  100,
 		OutputPricePer1MCents: 200,
 		PricingOverrides: map[string]any{
 			"cache_write_5m_price_per_1m_cents": 125.0,

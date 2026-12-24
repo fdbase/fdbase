@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/realchendahuang/fdbase/server/internal/core/gateway/catalogdata"
+	"github.com/realchendahuang/fdbase/server/internal/platform/llmproviders/catalogdata"
 )
 
 func repoRoot(t *testing.T) string {
@@ -20,7 +20,7 @@ func repoRoot(t *testing.T) string {
 	if !ok {
 		t.Fatal("failed to resolve caller path")
 	}
-	// file = <repo>/server/internal/core/gateway/catalogdata/catalog_test.go
+	// file = <repo>/server/internal/platform/llmproviders/catalogdata/catalog_test.go
 	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..", "..", "..", ".."))
 }
 

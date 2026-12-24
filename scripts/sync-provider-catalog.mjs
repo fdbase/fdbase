@@ -3,7 +3,7 @@
  * Reproducible provider catalog & static brand icon sync pipeline for FDBase.
  *
  * Generates:
- *   1. server/internal/core/gateway/catalogdata/catalog.json   (embedded via //go:embed)
+ *   1. server/internal/platform/llmproviders/catalogdata/catalog.json   (embedded via //go:embed)
  *   2. web/public/provider-icons/<icon>.<svg|webp>             (static icons, zero JS bundle bloat)
  *
  * Provenance & Licenses:
@@ -29,7 +29,7 @@ import { gzipSync } from 'node:zlib'
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = resolve(SCRIPT_DIR, '..')
 const DEFAULT_SOURCE = process.env.DSH_PROVIDER_STUDIO_DIR || resolve(REPO_ROOT, '../../dsh-provider-studio')
-const CATALOG_PATH = join(REPO_ROOT, 'server/internal/core/gateway/catalogdata/catalog.json')
+const CATALOG_PATH = join(REPO_ROOT, 'server/internal/platform/llmproviders/catalogdata/catalog.json')
 const ICONS_OUT_DIR = join(REPO_ROOT, 'web/public/provider-icons')
 
 const VALID_REGIONS = new Set(['cn', 'global', 'local'])

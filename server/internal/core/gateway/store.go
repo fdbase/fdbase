@@ -67,42 +67,6 @@ func DefaultFXRate(fromCurrency, toCurrency string) float64 {
 	return toPerUSD / fromPerUSD
 }
 
-// MaskAPIKey returns a redacted display mask (e.g. "sk-***xxxx") and never exposes the full secret.
-// For comma/newline-separated key pools, masks the primary key and appends a pool count indicator when > 1.
-func MaskAPIKey(plain string) string {
-	s := strings.TrimSpace(plain)
-	if s == "" {
-		return ""
-	}
-	keys := SplitAPIKeys(s)
-	if len(keys) > 1 {
-		return maskSingleKey(keys[0])
-	}
-	if len(keys) == 1 {
-		s = keys[0]
-	}
-	return maskSingleKey(s)
-}
-
-func maskSingleKey(s string) string {
-	if s == "" {
-		return ""
-	}
-	if len(s) <= 4 {
-		return "****"
-	}
-	if strings.HasPrefix(s, "sk-") {
-		if len(s) <= 7 {
-			return "sk-***"
-		}
-		return "sk-***" + s[len(s)-4:]
-	}
-	if len(s) <= 6 {
-		return "***"
-	}
-	return "***" + s[len(s)-4:]
-}
-
 // FallbackTarget describes a single hop in model_aliases.fallback_chain.
 type FallbackTarget struct {
 	ProviderID   string   `json:"provider_id,omitempty"`

@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -11,7 +10,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/realchendahuang/fdbase/server/internal/platform/netsec"
@@ -131,176 +129,8 @@ func classifyProxyTransportError(err error) (status int, errType, code, msg stri
 }
 
 // ============================================================================
-// Shared SSE Stream Scanner
-// ============================================================================
-
-const sseScannerInitBufSize = 64 * 1024
-
-var sseScannerBufPool = sync.Pool{
-	New: func() any {
-		b := make([]byte, 0, sseScannerInitBufSize)
-		return &b
-	},
-}
-
-// scanSSEEvents scans a Server-Sent Events stream line by line with a 4 MiB max frame buffer,
-// invoking onEvent for each non-empty data payload (stopping on "[DONE]", EOF, or ctx cancel).
-func scanSSEEvents(ctx context.Context, r io.Reader, onEvent func(eventType, data string) (stop bool, err error)) error {
-	return scanSSEEventBytes(ctx, r, func(eventType, data []byte) (bool, error) {
-		return onEvent(string(eventType), string(data))
-	})
-}
-
-// scanSSEEventBytes is the zero-copy byte-slice counterpart of scanSSEEvents.
-// Callers must not retain eventType or data beyond the callback return.
-func scanSSEEventBytes(ctx context.Context, r io.Reader, onEvent func(eventType, data []byte) (stop bool, err error)) error {
-	scanner := bufio.NewScanner(r)
-	bufPtr := sseScannerBufPool.Get().(*[]byte)
-	buf := (*bufPtr)[:0]
-	scanner.Buffer(buf, maxClientSSELineBytes)
-	defer func() {
-		if cap(buf) == sseScannerInitBufSize {
-			*bufPtr = buf[:0]
-			sseScannerBufPool.Put(bufPtr)
-		}
-	}()
-
-	var eventStack [64]byte
-	currentEvent := eventStack[:0]
-	for scanner.Scan() {
-		if ctx != nil {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-		}
-		line := bytes.TrimRight(scanner.Bytes(), "\r")
-		if len(line) == 0 {
-			currentEvent = currentEvent[:0]
-			continue
-		}
-		if line[0] == ':' {
-			continue
-		}
-		if bytes.HasPrefix(line, sseEventPrefixBytes) {
-			ev := bytes.TrimSpace(line[len(sseEventPrefixBytes):])
-			currentEvent = append(currentEvent[:0], ev...)
-			continue
-		}
-		if !bytes.HasPrefix(line, sseDataPrefixBytes) {
-			continue
-		}
-		data := bytes.TrimSpace(line[len(sseDataPrefixBytes):])
-		if len(data) == 0 {
-			continue
-		}
-		if bytes.Equal(data, sseDoneBytes) {
-			break
-		}
-		stop, err := onEvent(currentEvent, data)
-		if err != nil {
-			return err
-		}
-		if stop {
-			break
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		if ctx != nil && ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return err
-	}
-	return nil
-}
-
-// ============================================================================
 // Shared 6-Dimensional Usage Accounting Core
 // ============================================================================
-
-type rawOpenAIUsage struct {
-	PromptTokens         int `json:"prompt_tokens"`
-	CompletionTokens     int `json:"completion_tokens"`
-	PromptCacheHitTokens int `json:"prompt_cache_hit_tokens"`
-	PromptTokensDetails  *struct {
-		CachedTokens int `json:"cached_tokens"`
-	} `json:"prompt_tokens_details"`
-	CompletionTokensDetails *struct {
-		ReasoningTokens int `json:"reasoning_tokens"`
-	} `json:"completion_tokens_details"`
-}
-
-func (u *rawOpenAIUsage) applyTo(m *UsageMetrics) {
-	if u == nil || m == nil {
-		return
-	}
-	m.PromptTokens = u.PromptTokens
-	m.CompletionTokens = u.CompletionTokens
-	cached := u.PromptCacheHitTokens
-	if u.PromptTokensDetails != nil && u.PromptTokensDetails.CachedTokens > cached {
-		cached = u.PromptTokensDetails.CachedTokens
-	}
-	m.CachedTokens = cached
-	if u.CompletionTokensDetails != nil {
-		m.ReasoningTokens = u.CompletionTokensDetails.ReasoningTokens
-	}
-	m.Exact = true
-}
-
-type rawAnthropicCacheCreation struct {
-	Ephemeral5mInputTokens int `json:"ephemeral_5m_input_tokens"`
-	Ephemeral1hInputTokens int `json:"ephemeral_1h_input_tokens"`
-}
-
-type rawAnthropicUsage struct {
-	InputTokens              int                        `json:"input_tokens"`
-	OutputTokens             int                        `json:"output_tokens"`
-	CacheCreationInputTokens int                        `json:"cache_creation_input_tokens"`
-	CacheReadInputTokens     int                        `json:"cache_read_input_tokens"`
-	CacheCreation            *rawAnthropicCacheCreation `json:"cache_creation"`
-}
-
-func (u *rawAnthropicUsage) splitCacheWrite() (w5m, w1h int) {
-	if u == nil {
-		return 0, 0
-	}
-	var e5, e1 int
-	if u.CacheCreation != nil {
-		e5 = u.CacheCreation.Ephemeral5mInputTokens
-		e1 = u.CacheCreation.Ephemeral1hInputTokens
-	}
-	return splitAnthropicCacheWrite(u.CacheCreationInputTokens, u.CacheCreation != nil, e5, e1)
-}
-
-func (u *rawAnthropicUsage) applyStartTo(m *UsageMetrics) {
-	if u == nil || m == nil {
-		return
-	}
-	m.PromptTokens = u.InputTokens
-	m.CachedTokens = u.CacheReadInputTokens
-	m.CacheWrite5mTokens, m.CacheWrite1hTokens = u.splitCacheWrite()
-	if u.OutputTokens > m.CompletionTokens {
-		m.CompletionTokens = u.OutputTokens
-	}
-	m.PromptExcludesCache = true
-}
-
-func (u *rawAnthropicUsage) applyDeltaTo(m *UsageMetrics) {
-	if u == nil || m == nil {
-		return
-	}
-	if u.OutputTokens > 0 {
-		m.CompletionTokens = u.OutputTokens
-	}
-	if u.InputTokens > 0 {
-		m.PromptTokens = u.InputTokens
-	}
-	if u.CacheReadInputTokens > 0 {
-		m.CachedTokens = u.CacheReadInputTokens
-	}
-	if u.CacheCreationInputTokens > 0 && m.CacheWrite5mTokens == 0 && m.CacheWrite1hTokens == 0 {
-		m.CacheWrite5mTokens = u.CacheCreationInputTokens
-	}
-}
 
 type usageLedgerInput struct {
 	OrgID                     string
@@ -675,124 +505,6 @@ func scanOpenAIDeltaObject(raw []byte, i int) (int, int, bool) {
 	}
 }
 
-func skipJSONWS(raw []byte, i int) int {
-	for i < len(raw) && (raw[i] == ' ' || raw[i] == '\t' || raw[i] == '\r' || raw[i] == '\n') {
-		i++
-	}
-	return i
-}
-
-func scanJSONSimpleKey(raw []byte, i int) ([]byte, int, bool) {
-	if i >= len(raw) || raw[i] != '"' {
-		return nil, 0, false
-	}
-	start := i + 1
-	for j := start; j < len(raw); j++ {
-		c := raw[j]
-		if c == '\\' || c < 0x20 {
-			return nil, 0, false
-		}
-		if c == '"' {
-			return raw[start:j], j + 1, true
-		}
-	}
-	return nil, 0, false
-}
-
-func scanJSONStringByteLen(raw []byte, i int) (int, int, bool) {
-	if i >= len(raw) || raw[i] != '"' {
-		return 0, 0, false
-	}
-	i++
-	n := 0
-	for i < len(raw) {
-		c := raw[i]
-		if c == '"' {
-			return n, i + 1, true
-		}
-		if c < 0x20 {
-			return 0, 0, false
-		}
-		if c == '\\' {
-			i++
-			if i >= len(raw) || raw[i] == 'u' {
-				return 0, 0, false
-			}
-			n++
-			i++
-			continue
-		}
-		n++
-		i++
-	}
-	return 0, 0, false
-}
-
-func skipJSONValue(raw []byte, i int) (int, bool) {
-	i = skipJSONWS(raw, i)
-	if i >= len(raw) {
-		return 0, false
-	}
-	switch raw[i] {
-	case '"':
-		i++
-		for i < len(raw) {
-			c := raw[i]
-			if c == '"' {
-				return i + 1, true
-			}
-			if c == '\\' {
-				i += 2
-				continue
-			}
-			if c < 0x20 {
-				return 0, false
-			}
-			i++
-		}
-		return 0, false
-	case '{', '[':
-		depth := 0
-		inStr := false
-		for i < len(raw) {
-			c := raw[i]
-			if inStr {
-				if c == '\\' {
-					i += 2
-					continue
-				}
-				if c == '"' {
-					inStr = false
-				}
-				i++
-				continue
-			}
-			switch c {
-			case '"':
-				inStr = true
-			case '{', '[':
-				depth++
-			case '}', ']':
-				depth--
-				if depth == 0 {
-					return i + 1, true
-				}
-			}
-			i++
-		}
-		return 0, false
-	default:
-		start := i
-		for i < len(raw) && raw[i] != ',' && raw[i] != '}' && raw[i] != ']' && raw[i] != ' ' && raw[i] != '\t' && raw[i] != '\r' && raw[i] != '\n' {
-			i++
-		}
-		if i == start {
-			return 0, false
-		}
-		return i, true
-	}
-}
-
 func (u *usageTracker) processSSELineBytes(line []byte) {
 	if len(line) == 0 {
 		u.currentEvent = ""
@@ -922,12 +634,12 @@ func (u *usageTracker) parseJSONPayload(raw []byte) {
 	}
 
 	if evType == "message_start" && msg.Message != nil && msg.Message.Usage != nil {
-		msg.Message.Usage.applyStartTo(&u.metrics)
+		msg.Message.Usage.ApplyStartTo(&u.metrics)
 		u.anthroSawStart = true
 		return
 	}
 	if evType == "message_delta" && msg.Usage != nil {
-		msg.Usage.rawAnthropicUsage.applyDeltaTo(&u.metrics)
+		msg.Usage.rawAnthropicUsage.ApplyDeltaTo(&u.metrics)
 		u.anthroSawDelta = true
 		return
 	}
@@ -948,14 +660,14 @@ func (u *usageTracker) parseJSONPayload(raw []byte) {
 
 	if msg.Usage != nil {
 		if u.protocol == ProtocolAnthropic && !u.isSSE {
-			msg.Usage.rawAnthropicUsage.applyStartTo(&u.metrics)
+			msg.Usage.rawAnthropicUsage.ApplyStartTo(&u.metrics)
 			u.metrics.CompletionTokens = msg.Usage.OutputTokens
 			u.anthroSawStart = true
 			u.anthroSawDelta = true
 			return
 		}
 		if msg.Usage.PromptTokens > 0 || msg.Usage.CompletionTokens > 0 {
-			msg.Usage.rawOpenAIUsage.applyTo(&u.metrics)
+			msg.Usage.rawOpenAIUsage.ApplyTo(&u.metrics)
 		} else if msg.Usage.InputTokens > 0 || msg.Usage.OutputTokens > 0 {
 			u.metrics.PromptTokens = msg.Usage.InputTokens
 			u.metrics.CompletionTokens = msg.Usage.OutputTokens
