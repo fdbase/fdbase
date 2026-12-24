@@ -6,6 +6,14 @@
 - **命名规则**：`ADR-XXXX-<short-kebab-slug>.md`（四位递增编号，与 `docs/DECISIONS.md` 对应条目相互链接）。
 - **不可变原则**：已 `Accepted` 的 ADR 不直接抹去历史结论；如后续推翻或演进，新建后续 ADR 并将旧 ADR 顶部状态改为 `Superseded by ADR-YYYY`。
 
+## ADR 目录索引
+
+| 编号 | 状态 | 决策索引 | 文档 |
+| :--- | :--- | :--- | :--- |
+| **ADR-0001** | `Accepted` | `DECISIONS.md` #8 | [ADR-0001: 中立 `BlobStore` 抽象与默认 RustFS](ADR-0001-blobstore-and-rustfs-default.md) |
+| **ADR-0002** | `Accepted` | `DECISIONS.md` #11 | [ADR-0002: 三层自由度定界架构与自底向上 TDD 封版路线](ADR-0002-three-tier-freedom-and-tdd-sealing.md) |
+| **ADR-0003** | `Accepted` | `DECISIONS.md` #15 | [ADR-0003: Layer 4 行业中立精装房工程体系标准](ADR-0003-layer4-turnkey-fitout-standard.md) |
+
 ## 标准模板
 
 ```markdown
