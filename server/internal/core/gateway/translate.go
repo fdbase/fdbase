@@ -60,15 +60,24 @@ func RestoreRedactedText(s string, restoreMap map[string]string) string {
 	if len(restoreMap) == 0 || s == "" {
 		return s
 	}
+	// Zero-alloc fast path: if no non-empty placeholder key exists in s, skip sorting
+	// and strings.NewReplacer construction completely.
+	found := false
+	for k := range restoreMap {
+		if k != "" && strings.Contains(s, k) {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return s
+	}
 	keys := sortedRestoreKeys(restoreMap)
 	if len(keys) == 0 {
 		return s
 	}
 	if len(keys) == 1 {
 		k := keys[0]
-		if !strings.Contains(s, k) {
-			return s
-		}
 		return strings.ReplaceAll(s, k, restoreMap[k])
 	}
 	pairs := make([]string, 0, len(keys)*2)
@@ -176,6 +185,7 @@ func (r *streamingPIIRestorer) WriteString(chunk string) string {
 	// keys are sorted longest-first so complete matches win deterministically, while any
 	// trailing proper prefix of a key is held in r.pending for the next chunk.
 	var sb strings.Builder
+	grew := false
 	litStart := 0
 	i := 0
 	n := len(src)
@@ -191,6 +201,10 @@ func (r *streamingPIIRestorer) WriteString(chunk string) string {
 			for _, k := range r.keys {
 				if len(rem) < len(k) && strings.HasPrefix(k, rem) {
 					if i > litStart {
+						if !grew {
+							sb.Grow(i)
+							grew = true
+						}
 						sb.WriteString(src[litStart:i])
 					}
 					r.pending = rem
@@ -211,6 +225,10 @@ func (r *streamingPIIRestorer) WriteString(chunk string) string {
 			}
 		}
 		if matchedKey != "" {
+			if !grew {
+				sb.Grow(n + 32)
+				grew = true
+			}
 			if i > litStart {
 				sb.WriteString(src[litStart:i])
 			}
@@ -1499,6 +1517,191 @@ func TranslateOpenAIChatResponseToAnthropic(body []byte, model string) ([]byte, 
 	return encoded, metrics, err
 }
 
+// extractOpenAIChatTextDeltaFast strictly walks a simple single-choice OpenAI
+// chat.completion.chunk frame containing only a plain text delta (no usage, no non-null
+// finish_reason, no reasoning/tool_calls, no backslash escapes) with zero allocations.
+func extractOpenAIChatTextDeltaFast(raw []byte) (id, model, txt []byte, ok bool) {
+	i := skipJSONWS(raw, 0)
+	if i >= len(raw) || raw[i] != '{' {
+		return nil, nil, nil, false
+	}
+	i++
+	var (
+		hasChoices bool
+		hasContent bool
+		firstTop   = true
+	)
+	for {
+		i = skipJSONWS(raw, i)
+		if i >= len(raw) {
+			return nil, nil, nil, false
+		}
+		if raw[i] == '}' {
+			i = skipJSONWS(raw, i+1)
+			return id, model, txt, hasChoices && hasContent && i == len(raw)
+		}
+		if !firstTop {
+			if raw[i] != ',' {
+				return nil, nil, nil, false
+			}
+			i = skipJSONWS(raw, i+1)
+		}
+		firstTop = false
+		key, next, keyOK := scanJSONSimpleKey(raw, i)
+		if !keyOK {
+			return nil, nil, nil, false
+		}
+		i = skipJSONWS(raw, next)
+		if i >= len(raw) || raw[i] != ':' {
+			return nil, nil, nil, false
+		}
+		i = skipJSONWS(raw, i+1)
+		switch string(key) {
+		case "id":
+			val, vNext, vOK := scanJSONSimpleKey(raw, i)
+			if !vOK {
+				return nil, nil, nil, false
+			}
+			id = val
+			i = vNext
+		case "model":
+			val, vNext, vOK := scanJSONSimpleKey(raw, i)
+			if !vOK {
+				return nil, nil, nil, false
+			}
+			model = val
+			i = vNext
+		case "object", "created", "system_fingerprint", "service_tier":
+			vNext, vOK := skipJSONValue(raw, i)
+			if !vOK {
+				return nil, nil, nil, false
+			}
+			i = vNext
+		case "usage":
+			if i+4 <= len(raw) && string(raw[i:i+4]) == "null" {
+				i += 4
+			} else {
+				return nil, nil, nil, false
+			}
+		case "choices":
+			if hasChoices || i >= len(raw) || raw[i] != '[' {
+				return nil, nil, nil, false
+			}
+			i = skipJSONWS(raw, i+1)
+			if i >= len(raw) || raw[i] != '{' {
+				return nil, nil, nil, false
+			}
+			i++
+			firstCh := true
+			for {
+				i = skipJSONWS(raw, i)
+				if i >= len(raw) {
+					return nil, nil, nil, false
+				}
+				if raw[i] == '}' {
+					i++
+					break
+				}
+				if !firstCh {
+					if raw[i] != ',' {
+						return nil, nil, nil, false
+					}
+					i = skipJSONWS(raw, i+1)
+				}
+				firstCh = false
+				cKey, cNext, cOK := scanJSONSimpleKey(raw, i)
+				if !cOK {
+					return nil, nil, nil, false
+				}
+				i = skipJSONWS(raw, cNext)
+				if i >= len(raw) || raw[i] != ':' {
+					return nil, nil, nil, false
+				}
+				i = skipJSONWS(raw, i+1)
+				switch string(cKey) {
+				case "index", "logprobs":
+					vNext, vOK := skipJSONValue(raw, i)
+					if !vOK {
+						return nil, nil, nil, false
+					}
+					i = vNext
+				case "finish_reason":
+					if i+4 <= len(raw) && string(raw[i:i+4]) == "null" {
+						i += 4
+					} else if i+2 <= len(raw) && raw[i] == '"' && raw[i+1] == '"' {
+						i += 2
+					} else {
+						return nil, nil, nil, false
+					}
+				case "delta":
+					if i >= len(raw) || raw[i] != '{' {
+						return nil, nil, nil, false
+					}
+					i++
+					firstD := true
+					for {
+						i = skipJSONWS(raw, i)
+						if i >= len(raw) {
+							return nil, nil, nil, false
+						}
+						if raw[i] == '}' {
+							i++
+							break
+						}
+						if !firstD {
+							if raw[i] != ',' {
+								return nil, nil, nil, false
+							}
+							i = skipJSONWS(raw, i+1)
+						}
+						firstD = false
+						dKey, dNext, dOK := scanJSONSimpleKey(raw, i)
+						if !dOK {
+							return nil, nil, nil, false
+						}
+						i = skipJSONWS(raw, dNext)
+						if i >= len(raw) || raw[i] != ':' {
+							return nil, nil, nil, false
+						}
+						i = skipJSONWS(raw, i+1)
+						switch string(dKey) {
+						case "content":
+							if hasContent {
+								return nil, nil, nil, false
+							}
+							val, vNext, vOK := scanJSONSimpleKey(raw, i)
+							if !vOK {
+								return nil, nil, nil, false
+							}
+							txt = val
+							hasContent = true
+							i = vNext
+						case "role":
+							vNext, vOK := skipJSONValue(raw, i)
+							if !vOK {
+								return nil, nil, nil, false
+							}
+							i = vNext
+						default:
+							return nil, nil, nil, false
+						}
+					}
+				default:
+					return nil, nil, nil, false
+				}
+			}
+			i = skipJSONWS(raw, i)
+			if i >= len(raw) || raw[i] != ']' {
+				return nil, nil, nil, false
+			}
+			i++
+			hasChoices = true
+		default:
+			return nil, nil, nil, false
+		}
+	}
+}
+
 // StreamOpenAIChatToAnthropic translates an OpenAI SSE stream frame-by-frame into Anthropic Messages SSE
 // with cross-chunk PII restoration and zero per-chunk map/fmt allocations.
 func StreamOpenAIChatToAnthropic(
@@ -1520,9 +1723,9 @@ func StreamOpenAIChatToAnthropic(
 		textIdx        = 0
 		nextIdx        = 0
 		finishReason   = "end_turn"
-		toolIdxMap     = make(map[int]int)
+		toolIdxMap     map[int]int
 		toolOrder      []int
-		toolRestorers  = make(map[int]*streamingPIIRestorer)
+		toolRestorers  map[int]*streamingPIIRestorer
 		textRestorer   = newStreamingPIIRestorer(restoreMap)
 		thinkRestorer  = newStreamingPIIRestorer(restoreMap)
 		jsonRestoreMap = jsonEscapedRestoreMap(restoreMap)
@@ -1579,6 +1782,16 @@ func StreamOpenAIChatToAnthropic(
 		return writeRaw(buf)
 	}
 
+	writeTextDeltaBytes := func(idx int, txt []byte) error {
+		buf := append(writeBuf[:0], "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":"...)
+		buf = strconv.AppendInt(buf, int64(idx), 10)
+		buf = append(buf, `,"delta":{"type":"text_delta","text":`...)
+		buf = appendJSONBytes(buf, txt)
+		buf = append(buf, "}}\n\n"...)
+		writeBuf = buf
+		return writeRaw(buf)
+	}
+
 	writeInputJSONDelta := func(idx int, partial string) error {
 		buf := append(writeBuf[:0], "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":"...)
 		buf = strconv.AppendInt(buf, int64(idx), 10)
@@ -1589,24 +1802,35 @@ func StreamOpenAIChatToAnthropic(
 		return writeRaw(buf)
 	}
 
+	writeBlockStop := func(idx int) error {
+		buf := append(writeBuf[:0], "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":"...)
+		buf = strconv.AppendInt(buf, int64(idx), 10)
+		buf = append(buf, "}\n\n"...)
+		writeBuf = buf
+		return writeRaw(buf)
+	}
+
+	writeTextBlockStart := func(idx int) error {
+		buf := append(writeBuf[:0], "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":"...)
+		buf = strconv.AppendInt(buf, int64(idx), 10)
+		buf = append(buf, `,"content_block":{"type":"text","text":""}}`+"\n\n"...)
+		writeBuf = buf
+		return writeRaw(buf)
+	}
+
 	ensureMessageStart := func() error {
 		if started {
 			return nil
 		}
-		return writeEvent("message_start", map[string]any{
-			"type": "message_start",
-			"message": map[string]any{
-				"id":      msgID,
-				"type":    "message",
-				"role":    "assistant",
-				"model":   respModel,
-				"content": []any{},
-				"usage": map[string]any{
-					"input_tokens":  metrics.PromptTokens,
-					"output_tokens": 0,
-				},
-			},
-		})
+		buf := append(writeBuf[:0], "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":"...)
+		buf = appendJSONString(buf, msgID)
+		buf = append(buf, `,"type":"message","role":"assistant","model":`...)
+		buf = appendJSONString(buf, respModel)
+		buf = append(buf, `,"content":[],"usage":{"input_tokens":`...)
+		buf = strconv.AppendInt(buf, int64(metrics.PromptTokens), 10)
+		buf = append(buf, `,"output_tokens":0}}}`+"\n\n"...)
+		writeBuf = buf
+		return writeRaw(buf)
 	}
 
 	flushThinkTail := func() error {
@@ -1651,11 +1875,7 @@ func StreamOpenAIChatToAnthropic(
 			textIdx = nextIdx
 			nextIdx++
 			textOpen = true
-			if err := writeEvent("content_block_start", map[string]any{
-				"type":          "content_block_start",
-				"index":         textIdx,
-				"content_block": map[string]any{"type": "text", "text": ""},
-			}); err != nil {
+			if err := writeTextBlockStart(textIdx); err != nil {
 				return err
 			}
 		}
@@ -1664,6 +1884,45 @@ func StreamOpenAIChatToAnthropic(
 	}
 
 	err := scanSSEEventBytes(nil, r, func(_, data []byte) (bool, error) {
+		// Zero-alloc hot path for plain single-choice text delta chunks.
+		if fID, fModel, fTxt, ok := extractOpenAIChatTextDeltaFast(data); ok {
+			if len(fID) > 0 && !started {
+				msgID = string(fID)
+			}
+			if len(fModel) > 0 && !started {
+				respModel = string(fModel)
+			}
+			if len(fTxt) == 0 {
+				return false, nil
+			}
+			if err := flushThinkTail(); err != nil {
+				return false, err
+			}
+			if thinkOpen {
+				_ = writeBlockStop(thinkIdx)
+				thinkOpen = false
+			}
+			if textRestorer != nil {
+				fTxt = textRestorer.Write(fTxt)
+			}
+			if len(fTxt) == 0 {
+				return false, nil
+			}
+			if err := ensureMessageStart(); err != nil {
+				return false, err
+			}
+			if !textOpen {
+				textIdx = nextIdx
+				nextIdx++
+				textOpen = true
+				if err := writeTextBlockStart(textIdx); err != nil {
+					return false, err
+				}
+			}
+			metrics.OutputBytes += len(fTxt)
+			return false, writeTextDeltaBytes(textIdx, fTxt)
+		}
+
 		var chunk struct {
 			ID      string `json:"id"`
 			Model   string `json:"model"`
@@ -1716,7 +1975,7 @@ func StreamOpenAIChatToAnthropic(
 						if err := flushTextTail(); err != nil {
 							return false, err
 						}
-						_ = writeEvent("content_block_stop", map[string]any{"type": "content_block_stop", "index": textIdx})
+						_ = writeBlockStop(textIdx)
 						textOpen = false
 					}
 					if !thinkOpen {
@@ -1742,7 +2001,7 @@ func StreamOpenAIChatToAnthropic(
 					return false, err
 				}
 				if thinkOpen {
-					_ = writeEvent("content_block_stop", map[string]any{"type": "content_block_stop", "index": thinkIdx})
+					_ = writeBlockStop(thinkIdx)
 					thinkOpen = false
 				}
 				txt := ch.Delta.Content
@@ -1757,11 +2016,7 @@ func StreamOpenAIChatToAnthropic(
 						textIdx = nextIdx
 						nextIdx++
 						textOpen = true
-						if err := writeEvent("content_block_start", map[string]any{
-							"type":          "content_block_start",
-							"index":         textIdx,
-							"content_block": map[string]any{"type": "text", "text": ""},
-						}); err != nil {
+						if err := writeTextBlockStart(textIdx); err != nil {
 							return false, err
 						}
 					}
@@ -1772,11 +2027,15 @@ func StreamOpenAIChatToAnthropic(
 				}
 			}
 			for _, tc := range ch.Delta.ToolCalls {
+				if toolIdxMap == nil {
+					toolIdxMap = make(map[int]int, 2)
+					toolRestorers = make(map[int]*streamingPIIRestorer, 2)
+				}
 				if err := flushThinkTail(); err != nil {
 					return false, err
 				}
 				if thinkOpen {
-					_ = writeEvent("content_block_stop", map[string]any{"type": "content_block_stop", "index": thinkIdx})
+					_ = writeBlockStop(thinkIdx)
 					thinkOpen = false
 				}
 				if err := flushTextTail(); err != nil {
@@ -2479,6 +2738,79 @@ func TranslateGeminiResponseToOpenAIChat(body []byte, model string) ([]byte, Usa
 	return encoded, metrics, err
 }
 
+var respEvOutputTextDelta = []byte("response.output_text.delta")
+
+// extractResponsesTextDeltaFast strictly walks an OpenAI Responses API
+// `response.output_text.delta` SSE frame with zero allocations. Any unknown fields,
+// non-text event types, or backslash escapes return (nil, false) to fall back to json.Unmarshal.
+func extractResponsesTextDeltaFast(raw []byte) ([]byte, bool) {
+	i := skipJSONWS(raw, 0)
+	if i >= len(raw) || raw[i] != '{' {
+		return nil, false
+	}
+	i++
+	var (
+		hasType  bool
+		hasDelta bool
+		txtBytes []byte
+		firstTop = true
+	)
+	for {
+		i = skipJSONWS(raw, i)
+		if i >= len(raw) {
+			return nil, false
+		}
+		if raw[i] == '}' {
+			i = skipJSONWS(raw, i+1)
+			return txtBytes, hasType && hasDelta && i == len(raw)
+		}
+		if !firstTop {
+			if raw[i] != ',' {
+				return nil, false
+			}
+			i = skipJSONWS(raw, i+1)
+		}
+		firstTop = false
+		key, next, ok := scanJSONSimpleKey(raw, i)
+		if !ok {
+			return nil, false
+		}
+		i = skipJSONWS(raw, next)
+		if i >= len(raw) || raw[i] != ':' {
+			return nil, false
+		}
+		i = skipJSONWS(raw, i+1)
+		switch string(key) {
+		case "type":
+			val, vNext, ok := scanJSONSimpleKey(raw, i)
+			if !ok || !bytes.Equal(val, respEvOutputTextDelta) {
+				return nil, false
+			}
+			hasType = true
+			i = vNext
+		case "delta":
+			if hasDelta {
+				return nil, false
+			}
+			val, vNext, ok := scanJSONSimpleKey(raw, i)
+			if !ok {
+				return nil, false
+			}
+			txtBytes = val
+			hasDelta = true
+			i = vNext
+		case "item_id", "output_index", "content_index", "sequence_number", "logprobs", "obfuscation":
+			vNext, ok := skipJSONValue(raw, i)
+			if !ok {
+				return nil, false
+			}
+			i = vNext
+		default:
+			return nil, false
+		}
+	}
+}
+
 // StreamResponsesToOpenAIChat converts an OpenAI /v1/responses SSE stream into OpenAI
 // Chat Completions SSE chunks (chat.completion.chunk), restoring split PII placeholders and
 // preserving cached & reasoning token counts with zero per-chunk map allocations.
@@ -2498,15 +2830,23 @@ func StreamResponsesToOpenAIChat(
 		finishSent     bool
 		finishReason   = "stop"
 		nextToolIdx    int
-		toolIdxByItem  = make(map[string]int)
-		toolIdxByOut   = make(map[int]int)
-		toolSawDelta   = make(map[int]bool)
-		toolRestorers  = make(map[int]*streamingPIIRestorer)
+		toolIdxByItem  map[string]int
+		toolIdxByOut   map[int]int
+		toolSawDelta   map[int]bool
+		toolRestorers  map[int]*streamingPIIRestorer
 		textRestorer   = newStreamingPIIRestorer(restoreMap)
 		thinkRestorer  = newStreamingPIIRestorer(restoreMap)
 		jsonRestoreMap = jsonEscapedRestoreMap(restoreMap)
 		cw             = newOpenAISSEChunkWriter(w, flusher, msgID, model, now.Unix(), onFirstChunk)
 	)
+	ensureToolMaps := func() {
+		if toolIdxByItem == nil {
+			toolIdxByItem = make(map[string]int, 2)
+			toolIdxByOut = make(map[int]int, 2)
+			toolSawDelta = make(map[int]bool, 2)
+			toolRestorers = make(map[int]*streamingPIIRestorer, 2)
+		}
+	}
 
 	emitRoleIfNeeded := func() error {
 		if sawRole {
@@ -2640,6 +2980,25 @@ func StreamResponsesToOpenAIChat(
 	}
 
 	err := scanSSEEventBytes(nil, r, func(currentEvent, rawData []byte) (bool, error) {
+		if len(currentEvent) == 0 || bytes.Equal(currentEvent, respEvOutputTextDelta) {
+			if txtBytes, ok := extractResponsesTextDeltaFast(rawData); ok {
+				if len(txtBytes) == 0 {
+					return false, nil
+				}
+				if textRestorer != nil {
+					txtBytes = textRestorer.Write(txtBytes)
+					if len(txtBytes) == 0 {
+						return false, nil
+					}
+				}
+				metrics.OutputBytes += len(txtBytes)
+				if err := emitRoleIfNeeded(); err != nil {
+					return false, err
+				}
+				return false, cw.writeTextDeltaBytes(txtBytes)
+			}
+		}
+
 		var ev responsesSSEEvent
 		if err := json.Unmarshal(rawData, &ev); err != nil {
 			return false, nil
@@ -2660,6 +3019,7 @@ func StreamResponsesToOpenAIChat(
 
 		case "response.output_item.added":
 			if ev.Item != nil && ev.Item.Type == "function_call" {
+				ensureToolMaps()
 				tIdx := nextToolIdx
 				nextToolIdx++
 				if ev.Item.ID != "" {
@@ -2696,6 +3056,7 @@ func StreamResponsesToOpenAIChat(
 			if delta == "" {
 				return false, nil
 			}
+			ensureToolMaps()
 			tIdx, exists := resolveRespToolIdx(ev.ItemID, ev.OutputIndex)
 			if !exists {
 				tIdx = nextToolIdx
@@ -2841,6 +3202,204 @@ func StreamResponsesToOpenAIChat(
 	return metrics, nil
 }
 
+// extractGeminiTextDeltaFast strictly walks a simple single-candidate, single-part
+// Gemini text SSE chunk (no usageMetadata, no finishReason, no error, no thought/functionCall,
+// no backslash escapes) with zero heap allocations.
+func extractGeminiTextDeltaFast(raw []byte) ([]byte, bool) {
+	i := skipJSONWS(raw, 0)
+	if i >= len(raw) || raw[i] != '{' {
+		return nil, false
+	}
+	i++
+	var (
+		hasCandidates bool
+		hasText       bool
+		txtBytes      []byte
+		firstTop      = true
+	)
+	for {
+		i = skipJSONWS(raw, i)
+		if i >= len(raw) {
+			return nil, false
+		}
+		if raw[i] == '}' {
+			i = skipJSONWS(raw, i+1)
+			return txtBytes, hasCandidates && hasText && i == len(raw)
+		}
+		if !firstTop {
+			if raw[i] != ',' {
+				return nil, false
+			}
+			i = skipJSONWS(raw, i+1)
+		}
+		firstTop = false
+		key, next, ok := scanJSONSimpleKey(raw, i)
+		if !ok {
+			return nil, false
+		}
+		i = skipJSONWS(raw, next)
+		if i >= len(raw) || raw[i] != ':' {
+			return nil, false
+		}
+		i = skipJSONWS(raw, i+1)
+		switch string(key) {
+		case "modelVersion", "responseId":
+			vNext, ok := skipJSONValue(raw, i)
+			if !ok {
+				return nil, false
+			}
+			i = vNext
+		case "candidates":
+			if hasCandidates || i >= len(raw) || raw[i] != '[' {
+				return nil, false
+			}
+			i = skipJSONWS(raw, i+1)
+			if i >= len(raw) || raw[i] != '{' {
+				return nil, false
+			}
+			i++
+			firstCand := true
+			for {
+				i = skipJSONWS(raw, i)
+				if i >= len(raw) {
+					return nil, false
+				}
+				if raw[i] == '}' {
+					i++
+					break
+				}
+				if !firstCand {
+					if raw[i] != ',' {
+						return nil, false
+					}
+					i = skipJSONWS(raw, i+1)
+				}
+				firstCand = false
+				cKey, cNext, ok := scanJSONSimpleKey(raw, i)
+				if !ok {
+					return nil, false
+				}
+				i = skipJSONWS(raw, cNext)
+				if i >= len(raw) || raw[i] != ':' {
+					return nil, false
+				}
+				i = skipJSONWS(raw, i+1)
+				switch string(cKey) {
+				case "index":
+					vNext, ok := skipJSONValue(raw, i)
+					if !ok {
+						return nil, false
+					}
+					i = vNext
+				case "content":
+					if i >= len(raw) || raw[i] != '{' {
+						return nil, false
+					}
+					i++
+					firstCont := true
+					for {
+						i = skipJSONWS(raw, i)
+						if i >= len(raw) {
+							return nil, false
+						}
+						if raw[i] == '}' {
+							i++
+							break
+						}
+						if !firstCont {
+							if raw[i] != ',' {
+								return nil, false
+							}
+							i = skipJSONWS(raw, i+1)
+						}
+						firstCont = false
+						ctKey, ctNext, ok := scanJSONSimpleKey(raw, i)
+						if !ok {
+							return nil, false
+						}
+						i = skipJSONWS(raw, ctNext)
+						if i >= len(raw) || raw[i] != ':' {
+							return nil, false
+						}
+						i = skipJSONWS(raw, i+1)
+						switch string(ctKey) {
+						case "role":
+							vNext, ok := skipJSONValue(raw, i)
+							if !ok {
+								return nil, false
+							}
+							i = vNext
+						case "parts":
+							if i >= len(raw) || raw[i] != '[' {
+								return nil, false
+							}
+							i = skipJSONWS(raw, i+1)
+							if i >= len(raw) || raw[i] != '{' {
+								return nil, false
+							}
+							i++
+							firstPart := true
+							for {
+								i = skipJSONWS(raw, i)
+								if i >= len(raw) {
+									return nil, false
+								}
+								if raw[i] == '}' {
+									i++
+									break
+								}
+								if !firstPart {
+									if raw[i] != ',' {
+										return nil, false
+									}
+									i = skipJSONWS(raw, i+1)
+								}
+								firstPart = false
+								pKey, pNext, ok := scanJSONSimpleKey(raw, i)
+								if !ok {
+									return nil, false
+								}
+								i = skipJSONWS(raw, pNext)
+								if i >= len(raw) || raw[i] != ':' {
+									return nil, false
+								}
+								i = skipJSONWS(raw, i+1)
+								if string(pKey) != "text" || hasText {
+									return nil, false
+								}
+								val, vNext, ok := scanJSONSimpleKey(raw, i)
+								if !ok {
+									return nil, false
+								}
+								txtBytes = val
+								hasText = true
+								i = vNext
+							}
+							i = skipJSONWS(raw, i)
+							if i >= len(raw) || raw[i] != ']' {
+								return nil, false
+							}
+							i++
+						default:
+							return nil, false
+						}
+					}
+				default:
+					return nil, false
+				}
+			}
+			i = skipJSONWS(raw, i)
+			if i >= len(raw) || raw[i] != ']' {
+				return nil, false
+			}
+			i++
+			hasCandidates = true
+		default:
+			return nil, false
+		}
+	}
+}
+
 // StreamGeminiToOpenAIChat converts a native Gemini streamGenerateContent?alt=sse stream
 // into OpenAI Chat Completions SSE chunks, restoring split PII placeholders, preserving
 // thoughtsTokenCount, cachedContentTokenCount, and functionCall tool invocations with zero
@@ -2874,6 +3433,23 @@ func StreamGeminiToOpenAIChat(
 	}
 
 	err := scanSSEEventBytes(nil, r, func(_, rawData []byte) (bool, error) {
+		if txtBytes, ok := extractGeminiTextDeltaFast(rawData); ok {
+			if len(txtBytes) == 0 {
+				return false, nil
+			}
+			if textRestorer != nil {
+				txtBytes = textRestorer.Write(txtBytes)
+				if len(txtBytes) == 0 {
+					return false, nil
+				}
+			}
+			metrics.OutputBytes += len(txtBytes)
+			if err := emitRoleIfNeeded(); err != nil {
+				return false, err
+			}
+			return false, cw.writeTextDeltaBytes(txtBytes)
+		}
+
 		var chunk struct {
 			Candidates []struct {
 				FinishReason string `json:"finishReason"`

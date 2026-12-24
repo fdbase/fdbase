@@ -45,10 +45,36 @@ declare module "node:fs" {
     isFile(): boolean;
   }
 
+  export interface Stats {
+    isFile(): boolean;
+    isDirectory(): boolean;
+  }
+
   export function readdirSync(path: string, options: { withFileTypes: true }): Dirent[];
   export function readFileSync(path: string, encoding: "utf8"): string;
   export function readFileSync(path: string): Uint8Array;
   export function existsSync(path: string): boolean;
+  export function statSync(path: string): Stats;
+}
+
+declare module "node:module" {
+  export interface RegisterHooksOptions {
+    resolve?: (
+      specifier: string,
+      context: { parentURL?: string },
+      nextResolve: (specifier: string, context?: { parentURL?: string }) => { url: string },
+    ) => { url: string; shortCircuit?: boolean };
+    load?: (
+      url: string,
+      context: { format?: string },
+      nextLoad: (
+        url: string,
+        context?: { format?: string },
+      ) => { format: string; source?: string | Uint8Array },
+    ) => { format: string; source?: string | Uint8Array; shortCircuit?: boolean };
+  }
+
+  export function registerHooks(hooks: RegisterHooksOptions): { deregister(): void };
 }
 
 declare module "node:zlib" {
@@ -64,4 +90,5 @@ declare module "node:path" {
 
 declare module "node:url" {
   export function fileURLToPath(url: string | URL): string;
+  export function pathToFileURL(path: string): URL;
 }

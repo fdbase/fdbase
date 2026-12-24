@@ -82,11 +82,11 @@ FDBase 是面向 **FDE（Forward Deployed Engineering，前线交付工程）与
 | :--- | :--- | :--- |
 | **对象存储协议** | `platform/drivers.BlobStore`：**标准 S3 API**（基于 `aws-sdk-go-v2` + SSRF 防护）+ `LocalCAS` 本地盘兜底；**零厂商私有 SDK** | 默认编排自带 **RustFS**（Apache-2.0）开箱即用；客户不想用 RustFS 时，改环境变量即可无缝切换 **阿里云 OSS / 腾讯云 COS / AWS S3 / R2 / Ceph / MinIO** 或退回 `local` 本地盘。 |
 | **模型与身份协议** | LLM Gateway 统一推理/Embedding 契约；Auth 标准 **OIDC / OAuth2** 契约 | 背后可随时切换 DeepSeek / OpenAI / Claude / Gemini / 本地 vLLM / Ollama；登录零代码对接飞书 / 企微 / 钉钉 / Okta / Keycloak。 |
-| **积木标准卡扣协议** | `pkg/extsdk`：**`fdb://<space>/<provider>/<kind>/<id>[#<anchor>]` 统一门牌** + `ManifestV2`（`provides`/`requires`）+ 6 大一等契约（`ResourceResolver` / `SearchProvider` / `ToolProvider`[MCP 合一] / `CloudEvents v1.0` / `ApprovalHook` / `SpaceDeleteHook`） | 官方内置积木与外部施工队积木使用完全相同的卡扣；新行业对象只要实现 `fdb://` 解析器，自动获得 `@` 引用、`⌘K` 全局搜索、反链与权限保护。 |
-| **跨语言进程外总线** | `ext/wire` v2：基于 Reverse WebSocket / Unix Domain Socket / Streamable HTTP 的 **JSON-RPC 2.0 通用插件总线**与心跳断连契约 | 彻底解放开发语言：内置积木用 Go，外部行业连接器/AI 算子可用 **Python / TypeScript / Rust / Go** 独立仓库开发，插上即用，拔掉自动 LIFO 回滚。 |
+| **积木标准卡扣协议** | `pkg/extsdk` SSOT：**`fdb://<space>/<provider>/<kind>/<id>[#<anchor>]` 统一门牌** + `ManifestV2`（`provides`/`requires`）+ 6 大一等契约（`ResourceResolver` / `SearchProvider` / `ToolProvider`[MCP 合一] / `CloudEvents v1.0` / `ApprovalHook` / `SpaceDeleteHook`）+ **12 标准 `ui-manifest` 槽位 & 14 种 Tone IR 积木**（Go↔TS 共享校验向量 100% 对齐） | 官方内置积木与外部施工队积木使用完全相同的卡扣；新行业对象只要实现 `fdb://` 解析器，自动获得 `@` 引用、`⌘K` 全局搜索、反链与权限保护。 |
+| **跨语言进程外总线** | `ext/wire` v2：基于 **Reverse WebSocket（`/api/v1/ext/wire/ws`）** / **Unix Domain Socket（UDS）** / **全双工 Streamable HTTP（`/api/v1/ext/wire/stream`，SSE 下行 + `POST` `X-FDBase-Wire-Session` 上行）** 的 **JSON-RPC 2.0 通用插件总线**与心跳断连契约 | 彻底解放开发语言：内置积木用 Go，外部行业连接器/AI 算子可用 **Python / TypeScript / Rust / Go** 独立仓库开发，插上即用，拔掉自动 LIFO 回滚。 |
 | **Harness 与算力节点协议** | Agent 执行器监督契约（`RunToken` + Append-Only `SessionEvent` 轨迹流）+ 远端/端侧算力节点接入协议 | 自由挂载 `pi_rpc`、`codex_app_server`、`claude_byok`、`acp_stdio` 以及跨平台 Rust `edge/` 本地硬件与音频算力节点。 |
-| **UI 扩展与无头消费协议** | • 壳内协议：`GET /api/v1/extensions/ui-manifest` **12 标准槽位** + `brand.json` 白标 + **L1 Tone IR 声明式积木** + **L2 Sandboxed iframe RPC**<br>• 壳外协议：**OpenAPI 3.1**（[openapi.json](openapi.json)）+ SSE + MCP + `cmd/fdbase` 纯 HTTP CLI | • 90% 定制需求在官方壳内通过白标 + 槽位裁剪 + L1 声明式积木零前端编译完成；<br>• 10% 想彻底换自家 ERP/App 前端壳的重度客户，直接把 FDBase 当 **Headless 无头内核**调标准 OpenAPI（官方绝不维护第二套 UI 壳）。 |
-| **强制自动验房协议** | `cmd/fdbase-conformance`（仅依赖协议契约层的独立静态二进制） | 对裸底板（Core Profile）与外部行业精装包（Manifest / Fit-out Profile）执行机器强制验房，不过检不准交付上线。 |
+| **UI 扩展与无头消费协议** | • 壳内协议：`GET /api/v1/extensions/ui-manifest` **12 标准槽位**（`pkg/extsdk` SSOT）+ `brand.json` 白标 + **14 种 L1 Tone IR 声明式积木**（`tone.blocks/v1` + 9 种 SVG 图表，Go↔TS 共享校验向量验证）+ **L2 Sandboxed iframe RPC**<br>• 壳外协议：**OpenAPI 3.1**（[openapi.json](openapi.json)）+ SSE + MCP + `cmd/fdbase` 纯 HTTP CLI | • 90% 定制需求在官方壳内通过白标 + 槽位裁剪 + L1 声明式积木零前端编译完成；<br>• 10% 想彻底换自家 ERP/App 前端壳的重度客户，直接把 FDBase 当 **Headless 无头内核**调标准 OpenAPI（官方绝不维护第二套 UI 壳）。 |
+| **强制自动验房协议** | `cmd/fdbase-conformance`（仅依赖协议契约层的独立静态二进制），内置 4 条标准验房子命令：**`host --profile core`（及 `flagship`）**、**`manifest`**、**`fitout`**、**`openapi`** | 对裸底板（Core Profile）、插件清单（Manifest）、外部行业精装包（Fit-out）与无头契约（OpenAPI）执行机器强制验房，不过检不准交付上线。 |
 
 ### 2.3 🟢 第三层：完全自由积木层（乐高积木库与三层叠合装配）
 
@@ -142,11 +142,11 @@ FDBase 是面向 **FDE（Forward Deployed Engineering，前线交付工程）与
 
 在既有代码基线上，我们**绝不推倒重写**，而是执行 **「自底向上逐层契约封版 TDD（Bottom-Up Layer Sealing）」**——打牢一层、用自动化测试焊死一层，再往上走：
 
-1. **第一步：TDD 焊死「第一层 + 第二层 · 裸底板」（`TestBareKernel` 标尺）**
-   - 协议与驱动层（`extsdk` / `platform` / `ext/runtime` / `ext/wire`）：纯函数 Fuzz 测试、驱动契约套件（同一套测试同时验 `LocalCAS` 与 S3）、容器并发 `-race` 与断连 LIFO 零残留测试。
-   - 安全微核裸核验收（**`TestBareKernel`**）：**一块第三层业务积木都不挂载**，单独启动底板，100% 跑通初始化、登录/OIDC、Space 创建与越权 403 拦截、LLM 网关 `RunToken` 代理与预算/隐私拦截、HITL 审批挂起放行、不可篡改审计落盘及 `fdbase-conformance` 核心认证。
-2. **第二步：单积木隔离沙箱 TDD（`NewTestKernel` 标尺）与并行标准化**
-   - 提供仅含第一、二层底板的轻量测试宿主 `NewTestKernel(t)`；开发或整修任意第三层积木时，**测试中只挂载当前这一块积木**（不启动其余十几个模块），实现亚秒级 TDD 反馈，且任何隐式跨模块依赖当场暴露；多块积木之间可由多名工程师或多路 AI 100% 并行推进、零冲突。
+1. **第一步：TDD 焊死「第一层 + 第二层 · 裸底板」（`TestBareKernel` 标尺，已封版）**
+   - 协议与驱动层（`pkg/extsdk` SSOT / `platform` / `ext/runtime` / `ext/wire` v2 含 `/api/v1/ext/wire/stream`、Reverse WS 与 UDS）：纯函数 Fuzz 测试、Go↔TS 共享校验向量（12 槽位 + 14 Tone IR 积木）、驱动契约套件（同一套测试同时验 `LocalCAS` 与 S3）、容器并发 `-race` 与断连 LIFO 零残留测试。
+   - 安全微核裸核验收（**`TestBareKernel`**）：**一块第三层业务积木都不挂载**，单独启动底板，100% 跑通初始化、登录/OIDC、Space 创建与越权 403 拦截、LLM 网关 `RunToken` 代理与预算/隐私拦截、HITL 审批挂起放行、不可篡改审计落盘及 `fdbase-conformance` 四子命令（`host --profile core`、`manifest`、`fitout`、`openapi`）认证。
+2. **第二步：单积木隔离沙箱 TDD（`server/internal/testkernel` `NewTestKernel(t)`，已就绪待 Layer 3 开工）**
+   - `server/internal/testkernel` 已实现仅含第一、二层底板的轻量测试宿主 **`NewTestKernel(t)`**（独立临时 PG17 库、仅核心迁移、零 Layer 3 表与零 `pgvector`、真实 Auth/RBAC/Space ACL/Vault/Gateway/Approvals/Cordis Container/`httptest.Server`）；开发或整修任意第三层积木时，**测试中只挂载当前这一块积木**（不启动其余十几个模块），实现亚秒级 TDD 反馈，且任何隐式跨模块依赖当场暴露；多块积木之间可由多名工程师或多路 AI 100% 并行推进、零冲突。
 
 ### 附：当前代码基线向理想三层收敛的 5 个精确归位靶心
 

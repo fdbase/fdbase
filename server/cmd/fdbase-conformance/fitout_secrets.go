@@ -170,14 +170,22 @@ func readBoundedBundleFile(evalRoot, path string, isSymlink bool, maxBytes int64
 		return nil, false, false, false, openErr
 	}
 	defer f.Close()
-	buf, readErr := io.ReadAll(io.LimitReader(f, maxBytes+1))
-	if readErr != nil {
+	initCap := int(st.Size()) + 1
+	if initCap < 64 {
+		initCap = 64
+	}
+	if int64(initCap) > maxBytes+1 {
+		initCap = int(maxBytes) + 1
+	}
+	buf := bytes.NewBuffer(make([]byte, 0, initCap))
+	if _, readErr := buf.ReadFrom(io.LimitReader(f, maxBytes+1)); readErr != nil {
 		return nil, false, false, false, readErr
 	}
-	if int64(len(buf)) > maxBytes {
+	raw := buf.Bytes()
+	if int64(len(raw)) > maxBytes {
 		return nil, false, true, false, nil
 	}
-	return buf, false, false, false, nil
+	return raw, false, false, false, nil
 }
 
 func checkFitoutBundleSecrets(bundleDir string) CheckResult {
@@ -296,11 +304,20 @@ func scanBytesForSecrets(relFile string, data []byte) []fitoutFinding {
 		return nil
 	}
 	if bytes.IndexByte(data, 0) < 0 {
-		return scanTextForSecrets(relFile, string(data))
+		// Zero-allocation fast path: run AC DFA directly on []byte before allocating a string copy.
+		docMask, _ := acSecretHints.matchMaskBytes(data)
+		if docMask.isZero() {
+			return nil
+		}
+		return scanTextForSecretsWithMask(relFile, string(data), docMask)
+	}
+	docMask, _ := acSecretHints.matchMaskBytesFoldNUL(data)
+	if docMask.isZero() {
+		return nil
 	}
 	// Replace NUL bytes with spaces so prepending \x00 to a text file cannot evade scanning.
 	cleaned := bytes.ReplaceAll(data, []byte{0}, []byte{' '})
-	return scanTextForSecrets(relFile, string(cleaned))
+	return scanTextForSecretsWithMask(relFile, string(cleaned), docMask)
 }
 
 // scanTextForSecrets scans file text with a single-pass Aho-Corasick DFA pre-filter (O(n), 0 allocs).
@@ -314,6 +331,10 @@ func scanTextForSecrets(relFile, text string) []fitoutFinding {
 	if docMask.isZero() {
 		return nil
 	}
+	return scanTextForSecretsWithMask(relFile, text, docMask)
+}
+
+func scanTextForSecretsWithMask(relFile, text string, docMask ruleBitset) []fitoutFinding {
 
 	var findings []fitoutFinding
 	lineNum := 0
@@ -372,6 +393,8 @@ func scanTextForSecrets(relFile, text string) []fitoutFinding {
 	return findings
 }
 
+var safePlaceholderSubstrings = [...]string{"example", "placeholder", "your_", "dummy", "redacted", "xxxx"}
+
 func isSafePlaceholderSecret(val string) bool {
 	lower := strings.ToLower(strings.TrimSpace(val))
 	if lower == "" {
@@ -389,7 +412,7 @@ func isSafePlaceholderSecret(val string) bool {
 	if lower == "postgres" || lower == "password" || lower == "changeme" || lower == "change_me" {
 		return true
 	}
-	for _, safe := range []string{"example", "placeholder", "your_", "dummy", "redacted", "xxxx"} {
+	for _, safe := range safePlaceholderSubstrings {
 		if strings.Contains(lower, safe) {
 			return true
 		}
@@ -502,6 +525,7 @@ func scanZipArchiveForSecrets(relArchive string, data []byte) []fitoutFinding {
 		})
 		return findings
 	}
+	var entryBuf bytes.Buffer
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() {
 			continue
@@ -524,7 +548,8 @@ func scanZipArchiveForSecrets(relArchive string, data []byte) []fitoutFinding {
 			})
 			continue
 		}
-		buf, readErr := io.ReadAll(io.LimitReader(rc, maxFitoutScanFileBytes+1))
+		entryBuf.Reset()
+		_, readErr := entryBuf.ReadFrom(io.LimitReader(rc, maxFitoutScanFileBytes+1))
 		_ = rc.Close()
 		if readErr != nil {
 			findings = append(findings, fitoutFinding{
@@ -534,6 +559,7 @@ func scanZipArchiveForSecrets(relArchive string, data []byte) []fitoutFinding {
 			})
 			continue
 		}
+		buf := entryBuf.Bytes()
 		if int64(len(buf)) > maxFitoutScanFileBytes {
 			findings = append(findings, fitoutFinding{
 				RuleID: "SECRET-SIZE-001",
@@ -563,6 +589,7 @@ func scanTarArchiveForSecrets(relArchive string, data []byte) []fitoutFinding {
 	var findings []fitoutFinding
 	var totalBytes int64
 	entries := 0
+	var entryBuf bytes.Buffer
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -597,7 +624,8 @@ func scanTarArchiveForSecrets(relArchive string, data []byte) []fitoutFinding {
 			})
 			continue
 		}
-		buf, readErr := io.ReadAll(io.LimitReader(tr, maxFitoutScanFileBytes+1))
+		entryBuf.Reset()
+		_, readErr := entryBuf.ReadFrom(io.LimitReader(tr, maxFitoutScanFileBytes+1))
 		if readErr != nil {
 			findings = append(findings, fitoutFinding{
 				RuleID: "SECRET-ARCHIVE-001",
@@ -606,6 +634,7 @@ func scanTarArchiveForSecrets(relArchive string, data []byte) []fitoutFinding {
 			})
 			continue
 		}
+		buf := entryBuf.Bytes()
 		if int64(len(buf)) > maxFitoutScanFileBytes {
 			findings = append(findings, fitoutFinding{
 				RuleID: "SECRET-SIZE-001",

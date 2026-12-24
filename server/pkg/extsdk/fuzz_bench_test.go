@@ -550,3 +550,94 @@ func BenchmarkNewDomainEvent(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkScanSkillMarkdown_BenignASCII(b *testing.B) {
+	doc := strings.Repeat("# Trade Quote Helper\nInspect `fld_margin_pct` and prepare Proforma Invoice PDF inside Space.\nCheck Incoterms 2020 FOB/CIF totals and request HITL approval when margin < 15%.\n\n", 40)
+	opts := extsdk.SkillScanOptions{
+		CheckFrontmatterEnvelopes: true,
+		DeclaredScopes:            map[string]bool{"table:read": true, "table:write": true},
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		rep := extsdk.ScanSkillMarkdownWithOptions(doc, opts)
+		if !rep.Safe {
+			b.Fatalf("unexpected findings: %+v", rep.Findings)
+		}
+	}
+}
+
+func BenchmarkScanSkillMarkdown_BenignUTF8(b *testing.B) {
+	doc := strings.Repeat("---\nname: trade-helper\npermissions: [table:read]\n---\n# 外贸报价助手\n核对 `fld_margin_pct` 与 FOB/CIF 报价单，毛利率低于 15% 时必须发起人工审批。\n\n", 20)
+	opts := extsdk.SkillScanOptions{
+		CheckFrontmatterEnvelopes: true,
+		DeclaredScopes:            map[string]bool{"table:read": true},
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		rep := extsdk.ScanSkillMarkdownWithOptions(doc, opts)
+		if !rep.Safe {
+			b.Fatalf("unexpected findings: %+v", rep.Findings)
+		}
+	}
+}
+
+func BenchmarkValidateToneIRDocument(b *testing.B) {
+	doc := []byte(`{"schema_version":"tone.blocks/v1","title":"Quote Workbench","root":{"id":"r1","type":"AppPage","children":[{"id":"f1","type":"FilterBarBlock","binding":{"filter_fields":["fld_stage","fld_region"]}},{"id":"k1","type":"MetricStrip","binding":{"metrics":[{"field_key":"fld_total_usd"},{"field_key":"fld_margin_pct"}]}},{"id":"c1","type":"ChartBlock","chart":{"chart_type":"LineArea"},"binding":{"x_field_key":"fld_date","y_field_key":"fld_total_usd"}},{"id":"g1","type":"DataGridBlock","binding":{"columns":[{"field_key":"fld_quote_no"},{"field_key":"fld_customer"}]},"props":{"nested":{"field_key":"fld_quote_no","chart_type":"Bar"}}}]}}`)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		n, err := extsdk.ValidateToneIRDocument(doc)
+		if err != nil || n != 5 {
+			b.Fatalf("n=%d err=%v", n, err)
+		}
+	}
+}
+
+func BenchmarkValidateToneIRProps(b *testing.B) {
+	var doc map[string]any
+	raw := []byte(`{"schema_version":"tone.blocks/v1","title":"Quote Workbench","root":{"id":"r1","type":"AppPage","children":[{"id":"f1","type":"FilterBarBlock","binding":{"filter_fields":["fld_stage","fld_region"]}},{"id":"k1","type":"MetricStrip","binding":{"metrics":[{"field_key":"fld_total_usd"},{"field_key":"fld_margin_pct"}]}},{"id":"c1","type":"ChartBlock","chart":{"chart_type":"LineArea"},"binding":{"x_field_key":"fld_date","y_field_key":"fld_total_usd"}},{"id":"g1","type":"DataGridBlock","binding":{"columns":[{"field_key":"fld_quote_no"},{"field_key":"fld_customer"}]},"props":{"nested":{"field_key":"fld_quote_no","chart_type":"Bar"}}}]}}`)
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		n, err := extsdk.ValidateToneIRProps(doc)
+		if err != nil || n != 5 {
+			b.Fatalf("n=%d err=%v", n, err)
+		}
+	}
+}
+
+func BenchmarkValidateUIEntryURL_Relative(b *testing.B) {
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, ok := extsdk.ValidateUIEntryURL("/apps/quote-calc/index.html?tab=1#top"); !ok {
+			b.Fatal("expected valid")
+		}
+	}
+}
+
+func BenchmarkValidateUIEntryURL_HTTPS(b *testing.B) {
+	origins := []string{"https://plugins.corp.example", "https://port.corp.example:8443"}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, ok := extsdk.ValidateUIEntryURL("https://PLUGINS.CORP.EXAMPLE:443/app/index.html?v=2", origins...); !ok {
+			b.Fatal("expected valid")
+		}
+	}
+}
+
+func BenchmarkNormalizeHTTPSOrigin(b *testing.B) {
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, ok := extsdk.NormalizeHTTPSOrigin("https://plugins.corp.example:443/app/index.html"); !ok {
+			b.Fatal("expected valid")
+		}
+	}
+}

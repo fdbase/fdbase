@@ -2,16 +2,31 @@ package testkernel
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
+	"github.com/realchendahuang/fdbase/server/internal/core/auth"
 	extruntime "github.com/realchendahuang/fdbase/server/internal/ext/runtime"
+	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	CleanupTemplates()
+	os.Exit(code)
+}
 
 type stubFatal struct{ msg string }
 
@@ -22,7 +37,7 @@ type spyTB struct {
 
 func (s *spyTB) Helper() {}
 func (s *spyTB) Fatal(args ...any) {
-	s.failedMsg = "fatal"
+	s.failedMsg = fmt.Sprint(args...)
 	panic(stubFatal{msg: s.failedMsg})
 }
 func (s *spyTB) Fatalf(format string, args ...any) {
@@ -439,4 +454,339 @@ func TestTestKernel_Probes_SpacePolicyUpdate_AndMountErrors(t *testing.T) {
 	k.MountPlugin(t, okPlug)
 	expectFatal(t, func(tb testing.TB) { k.MountPlugin(tb, okPlug) })
 	k.UnmountPlugin(t, "ext-dup-active")
+
+	// UnmountPlugin fails fast when a plugin's Scope.Defer cleanup returns an error.
+	badDisposePlug := inlinePlugin{
+		manifest: extsdk.ManifestV2{
+			SchemaVersion: extsdk.SchemaVersionV2,
+			ID:            "com.test.ext-bad-dispose",
+			Slug:          "ext-bad-dispose",
+			Version:       "1.0.0",
+			Name:          map[string]string{"en": "BadDispose"},
+			License:       "Apache-2.0",
+			Runtime:       extsdk.RuntimeSpec{Tier: extsdk.TierInProcess, Transport: extsdk.TransportBuiltin},
+		},
+		applyFn: func(s *extruntime.Scope) error {
+			s.Defer(func(context.Context) error { return errors.New("dispose boom") })
+			return nil
+		},
+	}
+	k.MountPlugin(t, badDisposePlug)
+	expectFatal(t, func(tb testing.TB) { k.UnmountPlugin(tb, "ext-bad-dispose") })
+	_ = k.Container.Unregister("ext-bad-dispose")
+
+	// Exercise bootstrapDefaultOwner (already bootstrapped -> 409) & loginActor (bad password -> 401).
+	expectFatal(t, func(tb testing.TB) { k.bootstrapDefaultOwner(tb) })
+	expectFatal(t, func(tb testing.TB) { k.loginActor(tb, k.Owner.User, "wrong-password-123") })
+
+	// Exercise ApprovalHooks bridge edge paths: invalid JSON payload & nil DecidedAt.
+	hookCh := make(chan struct{}, 1)
+	ahID, _ := k.Container.ApprovalHooks().Register("ext-hook", hookFunc{
+		fn: func(context.Context, extsdk.ApprovalEvent) error {
+			select {
+			case hookCh <- struct{}{}:
+			default:
+			}
+			return nil
+		},
+	})
+	_ = k.EventBus.Publish(context.Background(), drivers.Event{
+		Type:   approvals.EventApprovalDecided,
+		Source: "testkernel",
+		Data:   json.RawMessage(`{invalid`),
+	})
+	_ = k.EventBus.Publish(context.Background(), drivers.Event{
+		Type:   approvals.EventApprovalDecided,
+		Source: "testkernel",
+		Data:   json.RawMessage(`{"approval_id":"00000000-0000-0000-0000-000000000001","kind":"k","status":"approved"}`),
+	})
+	select {
+	case <-hookCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for ApprovalHooks bridge dispatch")
+	}
+	k.Container.ApprovalHooks().Unregister(ahID)
+
+	// Exercise GetSecret decrypt failure on corrupted ciphertext + Authorize DB error (canceled ctx) + SpaceRoot MkdirAll failure.
+	if f, ok := k.KernelFacade.(*tkKernelFacade); ok {
+		f.secMu.Lock()
+		f.secrets["corrupt-key"] = "not-valid-ciphertext"
+		f.secMu.Unlock()
+		if _, err := f.GetSecret(context.Background(), "corrupt-key"); err == nil {
+			t.Fatal("expected GetSecret decrypt error on corrupted ciphertext")
+		}
+		// Authorize error path when CanAccessSpace fails (canceled context for a non-owner member).
+		cCtx, cCancel := context.WithCancel(context.Background())
+		cCancel()
+		cCtx = auth.WithPrincipal(cCtx, auth.Principal{User: auth.User{
+			ID:       "00000000-0000-0000-0000-000000000001",
+			OrgID:    k.Org.ID,
+			Username: "member-canceled",
+			Role:     auth.RoleMember,
+		}})
+		if _, err := f.Authorize(cCtx, sp.ID, "vfs:read"); err == nil {
+			t.Fatal("expected Authorize error on canceled context")
+		}
+		// SpaceRoot MkdirAll error when dataDir is a regular file.
+		blockerFile := filepath.Join(t.TempDir(), "not-a-dir")
+		_ = os.WriteFile(blockerFile, []byte("x"), 0o600)
+		badFSFacade := &tkKernelFacade{dataDir: blockerFile, roots: map[string]*os.Root{}}
+		if _, err := badFSFacade.SpaceRoot(context.Background(), "sp-blocked"); err == nil {
+			t.Fatal("expected SpaceRoot MkdirAll error when dataDir is a file")
+		}
+	}
+}
+
+type hookFunc struct {
+	fn func(context.Context, extsdk.ApprovalEvent) error
+}
+
+func (h hookFunc) HandlesApprovalKind(string) bool { return true }
+func (h hookFunc) OnApprovalDecided(ctx context.Context, e extsdk.ApprovalEvent) error {
+	return h.fn(ctx, e)
+}
+
+func TestTemplateDB_ParallelBoots_Fallback_StaleReap_AndZeroLeaks(t *testing.T) {
+	dsn := resolvePGDSN(t)
+	ctx := context.Background()
+
+	// 1. Helper edge branches: pgServerKey, isProcessAlive, connectDBPool, getOrCreate, cachedPing.
+	if got := pgServerKey("://bad url"); got != "://bad url" {
+		t.Fatalf("pgServerKey invalid = %q", got)
+	}
+	if !isProcessAlive(os.Getpid()) || isProcessAlive(0) || isProcessAlive(99999999) {
+		t.Fatal("isProcessAlive mismatch")
+	}
+	if _, err := connectDBPool(ctx, "://bad", "db", 2); err == nil {
+		t.Fatal("expected connectDBPool invalid URL error")
+	}
+	if _, err := connectDBPool(ctx, "postgres://user:pass@127.0.0.1:5435/db?sslmode=bogus", "db", 2); err == nil {
+		t.Fatal("expected connectDBPool invalid sslmode error")
+	}
+	if _, err := tkTemplates.getOrCreate(ctx, "postgres://user:pass@127.0.0.1:5435/db?sslmode=bogus"); err == nil {
+		t.Fatal("expected getOrCreate ParseConfig error")
+	}
+	if _, err := tkTemplates.getOrCreate(ctx, "postgres://bad:bad@127.0.0.1:1/nope?sslmode=disable"); err == nil {
+		t.Fatal("expected getOrCreate ping error")
+	}
+	if err := pingPG("postgres://user:pass@127.0.0.1:5435/db?sslmode=bogus"); err == nil {
+		t.Fatal("expected pingPG ParseConfig error")
+	}
+	if hit, _ := tkTemplates.cachedPing("postgres://uncached@127.0.0.1:1/x"); hit {
+		t.Fatal("expected cachedPing miss for unknown server")
+	}
+	// Exercise dropped-entry error branches on ensureCoreTemplate, ensureBootstrappedTemplate, drop idempotency, cachedPing, and createTempPGDB.
+	droppedEntry := &pgTemplateEntry{dropped: true}
+	droppedEntry.drop() // idempotent when already dropped
+	if _, err := droppedEntry.ensureCoreTemplate(ctx); err == nil {
+		t.Fatal("expected ensureCoreTemplate error on dropped entry")
+	}
+	if _, _, err := (&pgTemplateEntry{dropped: true}).ensureBootstrappedTemplate(ctx); err == nil {
+		t.Fatal("expected ensureBootstrappedTemplate error when core fails")
+	}
+	expectFatal(t, func(tb testing.TB) {
+		createTempPGDB(tb, "postgres://bad:bad@127.0.0.1:1/nope?sslmode=disable", "fdbase_tk", false)
+	})
+	tkTemplates.mu.Lock()
+	tkTemplates.entries["postgres://dropped-test@127.0.0.1:1"] = droppedEntry
+	tkTemplates.mu.Unlock()
+	if hit, _ := tkTemplates.cachedPing("postgres://dropped-test@127.0.0.1:1/x"); hit {
+		t.Fatal("expected cachedPing miss for dropped entry")
+	}
+	expectFatal(t, func(tb testing.TB) {
+		createTempPGDB(tb, "postgres://dropped-test@127.0.0.1:1/x", "fdbase_tk", false)
+	})
+	tkTemplates.mu.Lock()
+	delete(tkTemplates.entries, "postgres://dropped-test@127.0.0.1:1")
+	tkTemplates.mu.Unlock()
+
+	// 2. Parallel NewTestKernel(t) boots under -race sharing the process-scoped PG17 templates.
+	// Warm the template once first, then boot 4 kernels concurrently in parallel subtests.
+	warmStart := time.Now()
+	warmK := NewTestKernel(t)
+	warmK.AssertZeroL3Tables(t)
+	t.Logf("warm/initial NewTestKernel boot: %v", time.Since(warmStart))
+
+	var (
+		mu      sync.Mutex
+		dbNames = map[string]bool{warmK.DBName: true}
+		total   time.Duration
+	)
+	t.Run("parallel-group", func(t *testing.T) {
+		for i := 0; i < 4; i++ {
+			idx := i
+			t.Run(fmt.Sprintf("worker-%d", idx), func(t *testing.T) {
+				t.Parallel()
+				start := time.Now()
+				var k *TestKernel
+				if idx == 3 {
+					k = NewTestKernel(t, WithSkipBootstrap())
+				} else {
+					k = NewTestKernel(t)
+				}
+				elapsed := time.Since(start)
+				k.AssertZeroL3Tables(t)
+				if idx != 3 {
+					sp := k.CreateSpace(t, fmt.Sprintf("par-sp-%d", idx), fmt.Sprintf("Parallel %d", idx))
+					if sp.ID == "" {
+						t.Fatal("expected created space ID")
+					}
+				}
+				mu.Lock()
+				if dbNames[k.DBName] {
+					t.Errorf("duplicate DBName %q across parallel TestKernels", k.DBName)
+				}
+				dbNames[k.DBName] = true
+				total += elapsed
+				mu.Unlock()
+			})
+		}
+	})
+	t.Logf("4 parallel NewTestKernel boots avg wall time: %v", total/4)
+
+	// 3. Clean fallback path when CREATE DATABASE ... TEMPLATE fails (exercises runCoreMigrations + bootstrapDefaultOwner).
+	t.Run("template-fallback", func(t *testing.T) {
+		tkTemplates.mu.Lock()
+		tkTemplates.forceTemplateFail = true
+		tkTemplates.mu.Unlock()
+		defer func() {
+			tkTemplates.mu.Lock()
+			tkTemplates.forceTemplateFail = false
+			tkTemplates.mu.Unlock()
+		}()
+
+		fbK := NewTestKernel(t)
+		fbK.AssertZeroL3Tables(t)
+		if fbK.Owner.Cookie == nil || fbK.Owner.BearerToken == "" {
+			t.Fatal("fallback NewTestKernel missing bootstrapped Owner")
+		}
+		resp, _ := fbK.AuthRequest(t, fbK.Owner, http.MethodGet, "/api/v1/spaces", nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("fallback Owner GET /api/v1/spaces = %d", resp.StatusCode)
+		}
+	})
+
+	// 4. Stale dead-PID template reaping + dropTempPGDB fallback + CleanupTemplates zero-leak verification.
+	entry, err := tkTemplates.getOrCreate(ctx, dsn)
+	if err != nil {
+		t.Fatalf("getOrCreate: %v", err)
+	}
+	const staleDB = "fdbase_tk_tpl_99999999_deadbeef"
+	_, _ = entry.adminPool.Exec(ctx, fmt.Sprintf(`DROP DATABASE IF EXISTS %s WITH (FORCE)`, staleDB))
+	if _, err := entry.adminPool.Exec(ctx, fmt.Sprintf(`CREATE DATABASE %s`, staleDB)); err != nil {
+		t.Fatalf("create synthetic stale template %s: %v", staleDB, err)
+	}
+	defer dropTempPGDB(nil, dsn, staleDB)
+	reapStaleTemplates(ctx, nil) // nil-safe
+	reapStaleTemplates(ctx, entry.adminPool)
+	var staleExists bool
+	if err := entry.adminPool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_database WHERE datname = $1)`, staleDB).Scan(&staleExists); err != nil {
+		t.Fatalf("check stale template dropped: %v", err)
+	}
+	if staleExists {
+		t.Fatalf("expected reapStaleTemplates to drop dead-PID template %s", staleDB)
+	}
+
+	// Exercise dropTempPGDB fallback connection path, buildTemplateDB auto-drop on populate error,
+	// runCoreMigrations canceled-context error, and AssertZeroL3Tables + readyz on closed pool.
+	dropTempPGDB(nil, dsn, "fdbase_tk_nonexistent_drop_check")
+	dropTempPGDB(nil, "://bad-dsn", "fdbase_tk_nonexistent_drop_check")
+
+	const failPopDB = "fdbase_tk_tpl_failpop_check"
+	if err := entry.buildTemplateDB(ctx, failPopDB, fmt.Sprintf(`CREATE DATABASE %s`, failPopDB), func(*pgxpool.Pool) error {
+		return errors.New("synthetic populate fail")
+	}); err == nil {
+		t.Fatal("expected buildTemplateDB populate error")
+	}
+	var failPopExists bool
+	if err := entry.adminPool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_database WHERE datname = $1)`, failPopDB).Scan(&failPopExists); err != nil || failPopExists {
+		t.Fatalf("expected failed buildTemplateDB to auto-drop %s (exists=%v err=%v)", failPopDB, failPopExists, err)
+	}
+	if err := (&pgTemplateEntry{dropped: true}).buildTemplateDB(ctx, "x", "CREATE DATABASE x", func(*pgxpool.Pool) error { return nil }); err == nil {
+		t.Fatal("expected buildTemplateDB error on dropped entry")
+	}
+	canceledCtx, cancelNow := context.WithCancel(ctx)
+	cancelNow()
+	expectFatal(t, func(tb testing.TB) { runCoreMigrations(tb, canceledCtx, warmK.Pool) })
+	if _, err := seedDefaultOwnerIntoDB(canceledCtx, warmK.Pool); err == nil {
+		t.Fatal("expected seedDefaultOwnerIntoDB error on canceled ctx")
+	}
+	reapStaleTemplates(canceledCtx, entry.adminPool) // canceled query error path
+
+	// Verify AssertZeroL3Tables rejects an empty public schema (0 tables).
+	const emptyDB = "fdbase_tk_empty_schema_check"
+	_, _ = entry.adminPool.Exec(ctx, fmt.Sprintf(`DROP DATABASE IF EXISTS %s WITH (FORCE)`, emptyDB))
+	if _, err := entry.adminPool.Exec(ctx, fmt.Sprintf(`CREATE DATABASE %s`, emptyDB)); err != nil {
+		t.Fatalf("create emptyDB: %v", err)
+	}
+	defer dropTempPGDB(nil, dsn, emptyDB)
+	emptyPool, err := connectDBPool(ctx, dsn, emptyDB, 2)
+	if err != nil {
+		t.Fatalf("connect emptyDB: %v", err)
+	}
+	emptyTK := &TestKernel{Pool: emptyPool}
+	if msg := expectFatal(t, func(tb testing.TB) { emptyTK.AssertZeroL3Tables(tb) }); !strings.Contains(msg, "found 0") {
+		emptyPool.Close()
+		t.Fatalf("expected AssertZeroL3Tables 0-table failure, got %q", msg)
+	}
+	emptyPool.Close()
+	_, _ = entry.adminPool.Exec(ctx, fmt.Sprintf(`DROP DATABASE IF EXISTS %s WITH (FORCE)`, emptyDB))
+
+	// Exercise ensureBootstrappedTemplate failure when core succeeds but boot clone fails on dropped entry.
+	bootFailEntry := &pgTemplateEntry{dropped: true}
+	bootFailEntry.coreOnce.Do(func() { bootFailEntry.coreName = "fake_core" })
+	if _, _, err := bootFailEntry.ensureBootstrappedTemplate(ctx); err == nil {
+		t.Fatal("expected ensureBootstrappedTemplate boot clone error")
+	}
+
+	// Verify /api/v1/readyz reports down & AssertZeroL3Tables fails cleanly when pool is closed.
+	t.Run("closed-pool-probes", func(t *testing.T) {
+		pk := NewTestKernel(t, WithSkipBootstrap())
+		pk.Pool.Close()
+		resp, _ := pk.DoRequest(t, http.MethodGet, "/api/v1/readyz", nil, "", nil, nil)
+		if resp.StatusCode == http.StatusOK {
+			t.Fatalf("expected /api/v1/readyz non-200 on closed pool, got %d", resp.StatusCode)
+		}
+		expectFatal(t, func(tb testing.TB) { pk.AssertZeroL3Tables(tb) })
+	})
+
+	// Facade nil defaultOrgID & SpaceRoot traversal + cache-hit edge branches.
+	if f, ok := warmK.KernelFacade.(*tkKernelFacade); ok {
+		emptyFacade := &tkKernelFacade{dataDir: warmK.DataDir, roots: map[string]*os.Root{}}
+		if emptyFacade.resolveOrgID(ctx) != "" {
+			t.Fatal("expected empty orgID when defaultOrgID nil")
+		}
+		for _, badSpace := range []string{"", " ", ".", "../evil", "a/b", `a\b`, "a\x00b"} {
+			if _, err := f.SpaceRoot(ctx, badSpace); err == nil {
+				t.Fatalf("expected SpaceRoot(%q) rejected", badSpace)
+			}
+		}
+		if _, err := f.SpaceRoot(ctx, "valid-space-id"); err != nil {
+			t.Fatalf("SpaceRoot first open: %v", err)
+		}
+		if _, err := f.SpaceRoot(ctx, "valid-space-id"); err != nil {
+			t.Fatalf("SpaceRoot cached open: %v", err)
+		}
+	}
+
+	// Verify CleanupTemplates() drops all fdbase_tk_tpl_* databases and leaves ZERO template leaks!
+	CleanupTemplates()
+	CleanupTemplates() // idempotent second call
+	// Re-checking cachedPing after CleanupTemplates returns miss cleanly.
+	if hit, _ := tkTemplates.cachedPing(dsn); hit {
+		t.Fatal("expected cachedPing miss after CleanupTemplates")
+	}
+
+	checkPool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open verification pool: %v", err)
+	}
+	defer checkPool.Close()
+	var tplRemaining int
+	if err := checkPool.QueryRow(ctx, `SELECT count(*) FROM pg_catalog.pg_database WHERE datname LIKE 'fdbase_tk_tpl_%'`).Scan(&tplRemaining); err != nil {
+		t.Fatalf("count remaining template DBs: %v", err)
+	}
+	if tplRemaining != 0 {
+		t.Fatalf("expected 0 remaining fdbase_tk_tpl_* databases after CleanupTemplates, found %d", tplRemaining)
+	}
 }

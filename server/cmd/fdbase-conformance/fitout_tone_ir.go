@@ -42,7 +42,7 @@ func checkFitoutToneIRFiles(bundleDir string, mV2 *extsdk.ManifestV2, mV1 *extsd
 			if wErr != nil || d == nil || d.IsDir() {
 				return nil
 			}
-			if strings.HasSuffix(strings.ToLower(d.Name()), ".json") {
+			if hasJSONSuffixFold(d.Name()) {
 				candidates[filepath.Clean(path)] = true
 			}
 			return nil
@@ -66,7 +66,7 @@ func checkFitoutToneIRFiles(bundleDir string, mV2 *extsdk.ManifestV2, mV1 *extsd
 	if mV2 != nil {
 		for i, sl := range mV2.UISlots {
 			entry := strings.TrimSpace(sl.Entry)
-			if entry != "" && !strings.HasPrefix(entry, "/") && strings.HasSuffix(strings.ToLower(entry), ".json") && isSafeFitoutEntryURL(entry) {
+			if entry != "" && !strings.HasPrefix(entry, "/") && hasJSONSuffixFold(entry) && isSafeFitoutEntryURL(entry) {
 				candidates[filepath.Clean(filepath.Join(absRoot, entry))] = true
 			}
 			if hasInlineToneIR(sl.Props) {
@@ -188,4 +188,8 @@ func hasInlineToneIR(props map[string]any) bool {
 // validateToneIRBytes delegates to extsdk.ValidateToneIRDocument (canonical SSOT).
 func validateToneIRBytes(raw []byte) (int, error) {
 	return extsdk.ValidateToneIRDocument(raw)
+}
+
+func hasJSONSuffixFold(s string) bool {
+	return len(s) >= 5 && strings.EqualFold(s[len(s)-5:], ".json")
 }

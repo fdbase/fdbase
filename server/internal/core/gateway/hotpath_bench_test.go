@@ -288,3 +288,135 @@ func BenchmarkUsageTrackerSSE(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkRestoreRedactedText(b *testing.B) {
+	restoreMap := map[string]string{
+		"[REDACTED_EMAIL_1]":   "alice@example.com",
+		"[REDACTED_PHONE_1]":   "13800138000",
+		"[REDACTED_API_KEY_1]": "sk-proj-1234567890abcdef",
+	}
+	clean := "Please summarize the quarterly architecture roadmap and service SLO targets."
+	dirty := "Contact [REDACTED_EMAIL_1] or call [REDACTED_PHONE_1] with key [REDACTED_API_KEY_1]."
+
+	b.Run("Clean", func(b *testing.B) {
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			if got := RestoreRedactedText(clean, restoreMap); got != clean {
+				b.Fatalf("unexpected: %q", got)
+			}
+		}
+	})
+	b.Run("WithPII", func(b *testing.B) {
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			if got := RestoreRedactedText(dirty, restoreMap); got == dirty {
+				b.Fatal("expected restore")
+			}
+		}
+	})
+}
+
+func BenchmarkRestoreRedactedJSON(b *testing.B) {
+	restoreMap := map[string]string{
+		"[REDACTED_EMAIL_1]":   "alice@example.com",
+		"[REDACTED_PHONE_1]":   "13800138000",
+		"[REDACTED_API_KEY_1]": `sk-proj-"quoted"\line`,
+	}
+	cleanJSON := []byte(`{"id":"chatcmpl-123","object":"chat.completion","created":1735000000,"model":"gpt-4.1","choices":[{"index":0,"message":{"role":"assistant","content":"Here is the architecture summary with zero PII tokens and normal prose."},"finish_reason":"stop"}],"usage":{"prompt_tokens":1200,"completion_tokens":80,"total_tokens":1280}}`)
+	dirtyJSON := []byte(`{"id":"chatcmpl-123","object":"chat.completion","created":1735000000,"model":"gpt-4.1","choices":[{"index":0,"message":{"role":"assistant","content":"Reach [REDACTED_EMAIL_1] via [REDACTED_PHONE_1].","tool_calls":[{"id":"call_1","type":"function","function":{"name":"send","arguments":"{\"key\":\"[REDACTED_API_KEY_1]\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":1200,"completion_tokens":80,"total_tokens":1280}}`)
+
+	b.Run("CleanJSON_NoPII", func(b *testing.B) {
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			out := restoreRedactedJSON(cleanJSON, restoreMap)
+			if len(out) == 0 {
+				b.Fatal("empty out")
+			}
+		}
+	})
+
+	b.Run("DirtyJSON_WithNestedToolArgs", func(b *testing.B) {
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			out := restoreRedactedJSON(dirtyJSON, restoreMap)
+			if len(out) == 0 {
+				b.Fatal("empty out")
+			}
+		}
+	})
+}
+
+func BenchmarkSSEPassthroughPIIRestorer(b *testing.B) {
+	restoreMap := map[string]string{
+		"[REDACTED_EMAIL_1]":   "alice@example.com",
+		"[REDACTED_PHONE_1]":   "13800138000",
+		"[REDACTED_API_KEY_1]": "sk-proj-1234567890abcdef",
+	}
+	var cleanOpenAI strings.Builder
+	for i := 0; i < 40; i++ {
+		cleanOpenAI.WriteString(`data: {"id":"chatcmpl-1","model":"gpt-4.1","choices":[{"index":0,"delta":{"content":"normal streaming token chunk "}}]}` + "\n\n")
+	}
+	cleanOpenAI.WriteString(`data: {"id":"chatcmpl-1","model":"gpt-4.1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}` + "\n\n")
+	cleanOpenAI.WriteString("data: [DONE]\n\n")
+	cleanOpenAIBytes := []byte(cleanOpenAI.String())
+
+	var cleanAnthro strings.Builder
+	cleanAnthro.WriteString("event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"model\":\"claude-sonnet-4\"}}\n\n")
+	for i := 0; i < 40; i++ {
+		cleanAnthro.WriteString("event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"normal streaming token chunk \"}}\n\n")
+	}
+	cleanAnthro.WriteString("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+	cleanAnthroBytes := []byte(cleanAnthro.String())
+
+	splitFrames := [][]byte{
+		[]byte(`data: {"id":"chatcmpl-1","model":"gpt-4.1","choices":[{"index":0,"delta":{"content":"Email is [REDACTED_EM"}}]}` + "\n\n"),
+		[]byte(`data: {"id":"chatcmpl-1","model":"gpt-4.1","choices":[{"index":0,"delta":{"content":"AIL_1] confirmed."}}]}` + "\n\n"),
+		[]byte("data: [DONE]\n\n"),
+	}
+
+	b.Run("OpenAI_40Frames_Clean", func(b *testing.B) {
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			r := newSSEPassthroughPIIRestorer(ProtocolOpenAI, restoreMap)
+			out := r.Write(cleanOpenAIBytes)
+			tail := r.Flush()
+			if len(out)+len(tail) == 0 {
+				b.Fatal("empty out")
+			}
+		}
+	})
+
+	b.Run("Anthropic_40Frames_Clean", func(b *testing.B) {
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			r := newSSEPassthroughPIIRestorer(ProtocolAnthropic, restoreMap)
+			out := r.Write(cleanAnthroBytes)
+			tail := r.Flush()
+			if len(out)+len(tail) == 0 {
+				b.Fatal("empty out")
+			}
+		}
+	})
+
+	b.Run("OpenAI_SplitPII", func(b *testing.B) {
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			r := newSSEPassthroughPIIRestorer(ProtocolOpenAI, restoreMap)
+			total := 0
+			for _, f := range splitFrames {
+				total += len(r.Write(f))
+			}
+			total += len(r.Flush())
+			if total == 0 {
+				b.Fatal("empty out")
+			}
+		}
+	})
+}
