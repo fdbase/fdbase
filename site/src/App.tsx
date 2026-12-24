@@ -174,6 +174,7 @@ export function App() {
   }, []);
 
   const navLinks = [
+    { href: "#ontology", label: t.nav.ontology },
     { href: "#modules", label: t.nav.modules },
     { href: "#architecture", label: t.nav.architecture },
     { href: "#deploy", label: t.nav.deploy },
@@ -296,7 +297,10 @@ export function App() {
           <main className="flex-1">
             {/* Hero + Above-the-Fold Interactive Product Stage */}
             <section className={`${CONTAINER} pt-10 pb-16 sm:pt-14 sm:pb-20`}>
-              <div className="max-w-[760px]">
+              <div className="max-w-[780px]">
+                <p className="mb-3 font-mono text-[12.5px] font-medium tracking-wide text-[var(--tone-ink-muted)]">
+                  {t.hero.eyebrow}
+                </p>
                 <h1
                   className={
                     locale === "zh"
@@ -341,12 +345,71 @@ export function App() {
               />
             </section>
 
+            {/* Open Enterprise Ontology — 6 Core Pillars & 3 Progressive Profiles */}
+            <section id="ontology" className={`${CONTAINER} scroll-mt-16 pb-16 sm:pb-24`}>
+              <div className="border-t border-[var(--tone-border-subtle)] pt-12 sm:pt-16">
+                <div className="max-w-[740px]">
+                  <h2 className="text-[24px] leading-[1.24] font-semibold text-[var(--tone-ink)] sm:text-[28px]">
+                    {t.ontologySection.title}
+                  </h2>
+                  <p className="mt-3 text-[15px] leading-relaxed text-[var(--tone-ink-secondary)]">
+                    {t.ontologySection.subtitle}
+                  </p>
+                </div>
+
+                <div className="mt-8 grid gap-x-8 gap-y-7 border-t border-b border-[var(--tone-border-subtle)] py-8 sm:grid-cols-2 lg:grid-cols-3">
+                  {t.ontologySection.pillars.map((pillar) => (
+                    <div key={pillar.title} className="space-y-1.5">
+                      <div className="font-mono text-[12px] font-medium text-[var(--tone-ink-muted)]">
+                        {pillar.tag}
+                      </div>
+                      <h3 className="text-[15.5px] font-semibold text-[var(--tone-ink)]">
+                        {pillar.title}
+                      </h3>
+                      <p className="text-[14px] leading-relaxed text-[var(--tone-ink-secondary)]">
+                        {pillar.detail}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="mt-10">
+                  <h3 className="text-[16px] font-semibold text-[var(--tone-ink)]">
+                    {t.ontologySection.profilesTitle}
+                  </h3>
+                  <div className="mt-4 grid gap-4 md:grid-cols-3">
+                    {t.ontologySection.profiles.map((profile) => (
+                      <article
+                        key={profile.id}
+                        className="tone-card flex flex-col gap-2 px-5 py-4"
+                      >
+                        <code className="w-fit rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] px-2 py-0.5 font-mono text-[12px] text-[var(--tone-ink-secondary)]">
+                          {profile.badge}
+                        </code>
+                        <h4 className="text-[15px] font-semibold text-[var(--tone-ink)]">
+                          {profile.title}
+                        </h4>
+                        <p className="text-[13.5px] leading-relaxed text-[var(--tone-ink-muted)]">
+                          {profile.summary}
+                        </p>
+                      </article>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </section>
+
             {/* Remaining 6 Real Surfaces — ToneNote Showcase-style 2x3 Grid (Zero Duplicates) */}
             <section id="modules" className={`${CONTAINER} scroll-mt-16 pb-16 sm:pb-24`}>
               <div className="border-t border-[var(--tone-border-subtle)] pt-12 sm:pt-16">
-                <h2 className="text-[24px] leading-[1.24] font-semibold text-[var(--tone-ink)] sm:text-[28px]">
-                  {t.modulesSection.title}
-                </h2>
+                <div className="max-w-[740px]">
+                  <h2 className="text-[24px] leading-[1.24] font-semibold text-[var(--tone-ink)] sm:text-[28px]">
+                    {t.modulesSection.title}
+                  </h2>
+                  <p className="mt-2.5 text-[14.5px] leading-relaxed text-[var(--tone-ink-secondary)]">
+                    {t.modulesSection.subtitle}
+                  </p>
+                </div>
 
                 <div className="mt-8 grid gap-6 md:grid-cols-2">
                   {t.modulesSection.items.map((item) => {
