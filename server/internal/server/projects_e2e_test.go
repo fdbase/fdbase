@@ -23,6 +23,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/core/brand"
 	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
+	"github.com/realchendahuang/fdbase/server/internal/modules/refinery"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
 	"github.com/realchendahuang/fdbase/server/internal/modules/collab"
 	"github.com/realchendahuang/fdbase/server/internal/modules/projects"
@@ -110,7 +111,7 @@ func TestProjectsAndSpacesFullE2E(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = kbVFS.Close() })
 
-	kbRefinery, err := kb.NewRefineryService(kb.RefineryConfig{DataDir: dir, Pool: pool, VFS: kbVFS, EventBus: bus, Admission: memAdm})
+	kbRefinery, err := refinery.NewRefineryService(refinery.RefineryConfig{DataDir: dir, VFS: kbVFS, EventBus: bus, Admission: memAdm})
 	if err != nil {
 		t.Fatalf("kb.NewRefineryService: %v", err)
 	}

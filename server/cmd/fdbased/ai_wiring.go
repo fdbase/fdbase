@@ -21,6 +21,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
+	"github.com/realchendahuang/fdbase/server/internal/modules/refinery"
 	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
 	"github.com/realchendahuang/fdbase/server/internal/ext/manifest"
 	"github.com/realchendahuang/fdbase/server/internal/ext/registry"
@@ -32,6 +33,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
 	"github.com/realchendahuang/fdbase/server/internal/modules/projects"
 	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
+	platformdb "github.com/realchendahuang/fdbase/server/internal/platform/db"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
 )
@@ -54,7 +56,7 @@ type AIWiringDeps struct {
 	RunnerRegistry *conversations.RunnerRegistry
 	KBVFS          *kb.VFSService
 	KBSearch       *kb.SearchService
-	KBEmbedder     *kb.GatewayEmbedder
+	KBEmbedder     *refinery.GatewayEmbedder
 	TablesStore    *tables.Store
 	ApprovalsSvc   *approvals.Service
 	ExtRegistry     *registry.Registry
@@ -138,7 +140,7 @@ func (d *AIWiringDeps) runtimeToolRegistry() *extruntime.ToolRegistry {
 
 // SetKBEmbedder attaches the GatewayEmbedder after construction so kb_search automatically
 // activates PG17 RRF hybrid search whenever an embedding model is configured.
-func (d *AIWiringDeps) SetKBEmbedder(emb *kb.GatewayEmbedder) {
+func (d *AIWiringDeps) SetKBEmbedder(emb *refinery.GatewayEmbedder) {
 	if d == nil {
 		return
 	}
@@ -159,7 +161,7 @@ func (d *AIWiringDeps) gatewayClient() *gateway.Client {
 	return d.GatewayClient
 }
 
-func (d *AIWiringDeps) snapshotModules() (*projects.Service, *meetings.Service, *workflows.Service, *devstudio.Service, *kb.GatewayEmbedder) {
+func (d *AIWiringDeps) snapshotModules() (*projects.Service, *meetings.Service, *workflows.Service, *devstudio.Service, *refinery.GatewayEmbedder) {
 	if d == nil {
 		return nil, nil, nil, nil, nil
 	}
@@ -168,15 +170,15 @@ func (d *AIWiringDeps) snapshotModules() (*projects.Service, *meetings.Service, 
 	return d.ProjectsSvc, d.MeetingsSvc, d.WorkflowsSvc, d.DevStudioSvc, d.KBEmbedder
 }
 
-// BuildKBEmbedder creates an optional OpenAI-compatible GatewayEmbedder for kb.RefineryService
+// BuildKBEmbedder creates an optional OpenAI-compatible GatewayEmbedder for refinery.RefineryService
 // and hybrid RRF search. Gracefully degrades to FTS-only no-op when no embedding provider is configured.
-func BuildKBEmbedder(deps *AIWiringDeps) *kb.GatewayEmbedder {
+func BuildKBEmbedder(deps *AIWiringDeps) *refinery.GatewayEmbedder {
 	if deps == nil {
-		return kb.NewGatewayEmbedder(kb.GatewayEmbedderConfig{})
+		return refinery.NewGatewayEmbedder(refinery.GatewayEmbedderConfig{})
 	}
 	client := deps.gatewayClient()
 	pool := deps.Pool
-	emb := kb.NewGatewayEmbedder(kb.GatewayEmbedderConfig{
+	emb := refinery.NewGatewayEmbedder(refinery.GatewayEmbedderConfig{
 		Client:     client,
 		ModelAlias: "embedding",
 		OrgIDResolver: func(ctx context.Context) string {
@@ -1210,7 +1212,13 @@ func BuildToolRegistry(deps *AIWiringDeps) *compose.CompositeToolRegistry {
 	reg.Register(&toolproviders.KBProvider{
 		Search:           deps.KBSearch,
 		VFS:              deps.KBVFS,
-		GetEmbedder:      func() *kb.GatewayEmbedder { _, _, _, _, emb := deps.snapshotModules(); return emb },
+		GetEmbedder: func() platformdb.QueryEmbedder {
+			_, _, _, _, emb := deps.snapshotModules()
+			if emb == nil {
+				return nil
+			}
+			return emb
+		},
 		ResolveSpaceSlug: resolveSpaceSlug,
 		NormalizeURI:     normalizeURI,
 	})

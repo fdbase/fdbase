@@ -20,6 +20,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
 	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
+	"github.com/realchendahuang/fdbase/server/internal/modules/refinery"
 	"github.com/realchendahuang/fdbase/server/internal/modules/samples"
 	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
 	"github.com/realchendahuang/fdbase/server/internal/modules/devstudio"
@@ -149,7 +150,7 @@ func TestB3SecurityAndOverhaulEndpoints_PG17(t *testing.T) {
 		t.Fatalf("NewVFSService: %v", err)
 	}
 	defer vfsSvc.Close()
-	refinerySvc, err := kb.NewRefineryService(kb.RefineryConfig{Pool: pool, VFS: vfsSvc, DataDir: dir, EventBus: bus, Admission: memAdm})
+	refinerySvc, err := refinery.NewRefineryService(refinery.RefineryConfig{VFS: vfsSvc, DataDir: dir, EventBus: bus, Admission: memAdm})
 	if err != nil {
 		t.Fatalf("NewRefineryService: %v", err)
 	}

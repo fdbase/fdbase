@@ -14,8 +14,10 @@ import (
 	"github.com/xuri/excelize/v2"
 
 	apikb "github.com/realchendahuang/fdbase/server/internal/api/kb"
+	apirefinery "github.com/realchendahuang/fdbase/server/internal/api/refinery"
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
 	modkb "github.com/realchendahuang/fdbase/server/internal/modules/kb"
+	modrefinery "github.com/realchendahuang/fdbase/server/internal/modules/refinery"
 	platformjobs "github.com/realchendahuang/fdbase/server/internal/platform/jobs"
 	"github.com/realchendahuang/fdbase/server/internal/testkernel"
 )
@@ -30,10 +32,11 @@ func (stubEmbedClient) Embed(_ context.Context, req gateway.EmbedRequest) (gatew
 	return gateway.EmbedResponse{Model: "stub-embed-v1", Dim: 4, Embeddings: vecs}, nil
 }
 
-func setupKBAPIKernel(t *testing.T, withJobs bool) (*testkernel.TestKernel, *apikb.Handler, string) {
+func setupKBAPIKernel(t *testing.T, withJobs bool) (*testkernel.TestKernel, *apikb.Handler, *apirefinery.Handler, string) {
 	t.Helper()
 	h := &apikb.Handler{}
-	tk := testkernel.NewTestKernel(t, testkernel.WithExtraRegistrars(h))
+	rh := &apirefinery.Handler{}
+	tk := testkernel.NewTestKernel(t, testkernel.WithExtraRegistrars(h, rh))
 	ctx := context.Background()
 
 	if err := modkb.Migrate(ctx, tk.Pool); err != nil {
@@ -51,18 +54,17 @@ func setupKBAPIKernel(t *testing.T, withJobs bool) (*testkernel.TestKernel, *api
 	}
 	t.Cleanup(func() { _ = vfs.Close() })
 
-	refinery, err := modkb.NewRefineryService(modkb.RefineryConfig{
-		Pool:     tk.Pool,
+	refinerySvc, err := modrefinery.NewRefineryService(modrefinery.RefineryConfig{
 		VFS:      vfs,
 		EventBus: tk.EventBus,
 	})
 	if err != nil {
 		t.Fatalf("NewRefineryService: %v", err)
 	}
-	t.Cleanup(func() { _ = refinery.Close() })
+	t.Cleanup(func() { _ = refinerySvc.Close() })
 
 	searchSvc := modkb.NewSearchService(tk.Pool)
-	embedder := modkb.NewGatewayEmbedder(modkb.GatewayEmbedderConfig{
+	embedder := modrefinery.NewGatewayEmbedder(modrefinery.GatewayEmbedderConfig{
 		Client:       stubEmbedClient{},
 		DefaultOrgID: tk.Org.ID,
 	})
@@ -71,9 +73,13 @@ func setupKBAPIKernel(t *testing.T, withJobs bool) (*testkernel.TestKernel, *api
 	h.Store = tk.Store
 	h.Audit = tk.Audit
 	h.KBVFS = vfs
-	h.KBRefinery = refinery
+	h.RefineryTrigger = refinerySvc
 	h.KBSearch = searchSvc
 	h.KBEmbedder = embedder
+
+	rh.Auth = tk.Auth
+	rh.Store = tk.Store
+	rh.Refinery = refinerySvc
 
 	if withJobs {
 		if err := platformjobs.EnsureSchema(ctx, tk.Pool); err != nil {
@@ -90,10 +96,11 @@ func setupKBAPIKernel(t *testing.T, withJobs bool) (*testkernel.TestKernel, *api
 			t.Fatalf("platformjobs.NewWorkerPool: %v", wpErr)
 		}
 		h.Jobs = wp
+		rh.Jobs = wp
 	}
 
 	sp := tk.CreateSpace(t, "api-kb-"+uuid.NewString()[:6], "API KB Space")
-	return tk, h, sp.Slug
+	return tk, h, rh, sp.Slug
 }
 
 func doRawHTTP(t *testing.T, tk *testkernel.TestKernel, actor testkernel.TestActor, method, path string, body []byte, contentType string) (*http.Response, []byte) {
@@ -127,7 +134,7 @@ func doRawHTTP(t *testing.T, tk *testkernel.TestKernel, actor testkernel.TestAct
 }
 
 func TestKBAPI_FullFileTreeVersionsTrashRestoreAndBatchLifecycle(t *testing.T) {
-	tk, _, slug := setupKBAPIKernel(t, false)
+	tk, _, _, slug := setupKBAPIKernel(t, false)
 
 	// 1. Create folder.
 	resp, raw := tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/spaces/"+slug+"/folders", map[string]any{
@@ -299,7 +306,7 @@ func TestKBAPI_FullFileTreeVersionsTrashRestoreAndBatchLifecycle(t *testing.T) {
 }
 
 func TestKBAPI_ChunkedUploadDownloadSheetPreviewRefineryAndSearch(t *testing.T) {
-	tk, h, slug := setupKBAPIKernel(t, true)
+	tk, h, rh, slug := setupKBAPIKernel(t, true)
 	otherSpace := tk.CreateSpace(t, "api-kb-other-"+uuid.NewString()[:6], "Other KB Space")
 
 	// Build a real XLSX workbook for chunked upload + async refinery queue + sheet preview.
@@ -435,8 +442,9 @@ func TestKBAPI_ChunkedUploadDownloadSheetPreviewRefineryAndSearch(t *testing.T) 
 		t.Fatalf("batch async reindex expected 200, got %d: %s", resp.StatusCode, raw)
 	}
 
-	// Sync reindex (set h.Jobs = nil) -> 200 OK.
+	// Sync reindex (set rh.Jobs = nil) -> 200 OK.
 	h.Jobs = nil
+	rh.Jobs = nil
 	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/spaces/"+slug+"/files/reindex", map[string]any{
 		"path":  "notes/release.md",
 		"force": true,
@@ -464,7 +472,7 @@ func TestKBAPI_ChunkedUploadDownloadSheetPreviewRefineryAndSearch(t *testing.T) 
 }
 
 func TestKBAPI_RBACSpaceIsolationAndServiceUnavailable(t *testing.T) {
-	tk, h, slug := setupKBAPIKernel(t, false)
+	tk, h, rh, slug := setupKBAPIKernel(t, false)
 
 	// Seed a file as owner.
 	resp, raw := tk.AuthRequest(t, tk.Owner, http.MethodPut, "/api/v1/spaces/"+slug+"/file", map[string]any{
@@ -519,10 +527,10 @@ func TestKBAPI_RBACSpaceIsolationAndServiceUnavailable(t *testing.T) {
 		}
 	}
 
-	// Service unavailable (503) guards when KBVFS / KBRefinery / KBSearch are nil.
-	origVFS, origRef, origSearch := h.KBVFS, h.KBRefinery, h.KBSearch
+	// Service unavailable / 404 guards when KBVFS / Refinery / KBSearch are nil.
+	origVFS, origRef, origTrigger, origSearch := h.KBVFS, rh.Refinery, h.RefineryTrigger, h.KBSearch
 	defer func() {
-		h.KBVFS, h.KBRefinery, h.KBSearch = origVFS, origRef, origSearch
+		h.KBVFS, rh.Refinery, h.RefineryTrigger, h.KBSearch = origVFS, origRef, origTrigger, origSearch
 	}()
 
 	h.KBSearch = nil
@@ -535,7 +543,8 @@ func TestKBAPI_RBACSpaceIsolationAndServiceUnavailable(t *testing.T) {
 		t.Fatalf("nil KBSearch global search expected 200 empty, got %d: %s", resp.StatusCode, raw)
 	}
 
-	h.KBRefinery = nil
+	rh.SetRefinery(nil)
+	h.SetRefineryTrigger(nil)
 	for _, ep := range []struct {
 		method string
 		path   string
@@ -546,8 +555,8 @@ func TestKBAPI_RBACSpaceIsolationAndServiceUnavailable(t *testing.T) {
 		{http.MethodPost, "/api/v1/spaces/" + slug + "/files/reindex", map[string]any{"path": "secret.md"}},
 	} {
 		resp, _ = tk.AuthRequest(t, tk.Owner, ep.method, ep.path, ep.body)
-		if resp.StatusCode != http.StatusServiceUnavailable {
-			t.Fatalf("nil KBRefinery %s %s expected 503, got %d", ep.method, ep.path, resp.StatusCode)
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("unmounted ext-refinery %s %s expected 404, got %d", ep.method, ep.path, resp.StatusCode)
 		}
 	}
 

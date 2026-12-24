@@ -25,6 +25,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/core/auth"
 	"github.com/realchendahuang/fdbase/server/internal/core/brand"
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
+	"github.com/realchendahuang/fdbase/server/internal/modules/refinery"
 	"github.com/realchendahuang/fdbase/server/internal/modules/cloudassets"
 	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
 	platformcrypto "github.com/realchendahuang/fdbase/server/internal/platform/crypto"
@@ -40,7 +41,7 @@ type p1TestEnv struct {
 	vault          *platformcrypto.Vault
 	eventBus       *drivers.MemoryEventBus
 	kbVFS          *kb.VFSService
-	kbRefinery     *kb.RefineryService
+	kbRefinery     *refinery.RefineryService
 	kbSearch       *kb.SearchService
 	cloudAssetsSvc *cloudassets.Service
 	meetingsSvc    *meetings.Service
@@ -50,7 +51,7 @@ type p1TestEnv struct {
 	spaceSlug      string
 }
 
-func setupP1TestEnv(t *testing.T, extRefinery *kb.ExternalRefineryClient, asrClient meetings.ASRClient) *p1TestEnv {
+func setupP1TestEnv(t *testing.T, extRefinery *refinery.ExternalRefineryClient, asrClient meetings.ASRClient) *p1TestEnv {
 	t.Helper()
 
 	baseDSN := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
@@ -138,9 +139,8 @@ func setupP1TestEnv(t *testing.T, extRefinery *kb.ExternalRefineryClient, asrCli
 	}
 	t.Cleanup(func() { _ = kbVFS.Close() })
 
-	kbRefinery, err := kb.NewRefineryService(kb.RefineryConfig{
+	kbRefinery, err := refinery.NewRefineryService(refinery.RefineryConfig{
 		DataDir:        dataDir,
-		Pool:           pool,
 		VFS:            kbVFS,
 		EventBus:       evBus,
 		Admission:      memAdmission,
@@ -357,10 +357,10 @@ func TestP1_ExternalDoclingRefinery_BBoxPersistAndSearch_PG17(t *testing.T) {
 	}))
 	t.Cleanup(doclingSrv.Close)
 
-	extClient, err := kb.NewExternalRefineryClient(kb.ExternalRefineryConfig{
+	extClient, err := refinery.NewExternalRefineryClient(refinery.ExternalRefineryConfig{
 		BaseURL:              doclingSrv.URL,
 		APIKey:               "docling-p1-secret",
-		Engine:               kb.RefineryEngineDocling,
+		Engine:               refinery.RefineryEngineDocling,
 		AllowPrivateLoopback: true,
 	})
 	if err != nil {

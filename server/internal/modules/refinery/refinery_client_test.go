@@ -1,4 +1,4 @@
-package kb
+package refinery
 
 import (
 	"context"
@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
 	"github.com/realchendahuang/fdbase/server/internal/modules/ragpgvector"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
 )
@@ -278,12 +279,12 @@ func TestExternalRefineryPGAnchorsAndGracefulFallback(t *testing.T) {
 	}
 	defer sub.Unsubscribe()
 
-	vfs, err := NewVFSService(VFSConfig{
+	vfs, err := kb.NewVFSService(kb.VFSConfig{
 		DataDir:  dataDir,
 		Pool:     pool,
 		EventBus: bus,
-		DiskStatFn: func(p string) (DiskWatermark, error) {
-			return DiskWatermark{Path: p, TotalBytes: 100 << 30, AvailBytes: 80 << 30, UsedBytes: 20 << 30, UsedPercent: 20.0}, nil
+		DiskStatFn: func(p string) (kb.DiskWatermark, error) {
+			return kb.DiskWatermark{Path: p, TotalBytes: 100 << 30, AvailBytes: 80 << 30, UsedBytes: 20 << 30, UsedPercent: 20.0}, nil
 		},
 	})
 	if err != nil {
@@ -362,7 +363,6 @@ func TestExternalRefineryPGAnchorsAndGracefulFallback(t *testing.T) {
 
 	refinery, err := NewRefineryService(RefineryConfig{
 		DataDir:  dataDir,
-		Pool:     pool,
 		VFS:      vfs,
 		EventBus: bus,
 	})
@@ -370,11 +370,14 @@ func TestExternalRefineryPGAnchorsAndGracefulFallback(t *testing.T) {
 		t.Fatalf("NewRefineryService: %v", err)
 	}
 	defer refinery.Close()
+	if err := ragpgvector.Migrate(ctx, pool); err != nil {
+		t.Fatalf("ragpgvector.Migrate: %v", err)
+	}
 	chunkIdx := ragpgvector.NewStore(pool, nil)
 	refinery.SetChunkIndex(chunkIdx)
 	refinery.SetExternalClient(extClient)
 
-	searchSvc := NewSearchServiceWithIndex(pool, chunkIdx)
+	searchSvc := kb.NewSearchServiceWithIndex(pool, chunkIdx)
 
 	// 1. PDF refined via external Docling -> verify page=2, bbox=[0.12,0.34,0.88,0.46], engine="docling" in PG17.
 	pdfBytes := []byte("%PDF-1.7\x00binary-docling-payload-v1")
@@ -389,7 +392,7 @@ func TestExternalRefineryPGAnchorsAndGracefulFallback(t *testing.T) {
 		t.Fatalf("expected external docling non-fallback result, got %+v", pdfRes)
 	}
 
-	hits, err := searchSvc.Search(ctx, SearchInput{
+	hits, err := searchSvc.Search(ctx, kb.SearchInput{
 		AllowedSpaceIDs: []string{spaceID},
 		Query:           "AlphaTurbinePDF2026",
 		TopK:            5,

@@ -30,6 +30,7 @@ import (
 	apimeetings "github.com/realchendahuang/fdbase/server/internal/api/meetings"
 	apiops "github.com/realchendahuang/fdbase/server/internal/api/ops"
 	apiprojects "github.com/realchendahuang/fdbase/server/internal/api/projects"
+	apirefinery "github.com/realchendahuang/fdbase/server/internal/api/refinery"
 	apisamples "github.com/realchendahuang/fdbase/server/internal/api/samples"
 	apisearch "github.com/realchendahuang/fdbase/server/internal/api/search"
 	apispaces "github.com/realchendahuang/fdbase/server/internal/api/spaces"
@@ -58,6 +59,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/meetings"
 	"github.com/realchendahuang/fdbase/server/internal/modules/projects"
 	"github.com/realchendahuang/fdbase/server/internal/modules/ragpgvector"
+	"github.com/realchendahuang/fdbase/server/internal/modules/refinery"
 	"github.com/realchendahuang/fdbase/server/internal/modules/workflows"
 	"github.com/realchendahuang/fdbase/server/internal/platform/compute"
 	"github.com/realchendahuang/fdbase/server/internal/platform/drivers"
@@ -88,9 +90,9 @@ type TestDeps struct {
 	ComputeNodeHub      *bridge.ComputeNodeWSHub
 	LocalModelProbe     func(ctx context.Context) []conversations.RemoteLocalModel
 	KBVFS               *kb.VFSService
-	KBRefinery          *kb.RefineryService
+	KBRefinery          *refinery.RefineryService
 	KBSearch            *kb.SearchService
-	KBEmbedder          *kb.GatewayEmbedder
+	KBEmbedder          *refinery.GatewayEmbedder
 	Tables              *tables.Store
 	Approvals           *approvals.Service
 	Workflows           *workflows.Service
@@ -634,14 +636,20 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 			OnSpaceCreated:      onSpaceCreated,
 		},
 		&apikb.Handler{
-			Auth:       d.Auth,
-			Store:      d.Store,
-			Audit:      auditSvc,
-			KBVFS:      d.KBVFS,
-			KBRefinery: d.KBRefinery,
-			KBSearch:   d.KBSearch,
-			KBEmbedder: d.KBEmbedder,
-			Jobs:       d.Jobs,
+			Auth:            d.Auth,
+			Store:           d.Store,
+			Audit:           auditSvc,
+			KBVFS:           d.KBVFS,
+			RefineryTrigger: d.KBRefinery,
+			KBSearch:        d.KBSearch,
+			KBEmbedder:      d.KBEmbedder,
+			Jobs:            d.Jobs,
+		},
+		&apirefinery.Handler{
+			Auth:     d.Auth,
+			Store:    d.Store,
+			Refinery: d.KBRefinery,
+			Jobs:     d.Jobs,
 		},
 		&apigitkb.Handler{
 			Auth:  d.Auth,

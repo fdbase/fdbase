@@ -30,6 +30,7 @@ import (
 	"github.com/realchendahuang/fdbase/server/internal/modules/conversations"
 	"github.com/realchendahuang/fdbase/server/internal/core/gateway"
 	"github.com/realchendahuang/fdbase/server/internal/modules/kb"
+	"github.com/realchendahuang/fdbase/server/internal/modules/refinery"
 	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
 	"github.com/realchendahuang/fdbase/server/internal/modules/tables"
 	"github.com/realchendahuang/fdbase/server/internal/ext/bridge"
@@ -948,9 +949,8 @@ func TestRouterM3Spine_PG17(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = kbVFS.Close() })
 
-	kbRef, err := kb.NewRefineryService(kb.RefineryConfig{
+	kbRef, err := refinery.NewRefineryService(refinery.RefineryConfig{
 		DataDir:   dir,
-		Pool:      pool,
 		VFS:       kbVFS,
 		EventBus:  bus,
 		Admission: memAdm,
@@ -1734,7 +1734,7 @@ func TestRouterM5ModulesAndCrossSourceKB_PG17(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = kbVFS.Close() })
 
-	kbRefinery, err := kb.NewRefineryService(kb.RefineryConfig{DataDir: dir, Pool: pool, VFS: kbVFS, EventBus: bus, Admission: memAdm})
+	kbRefinery, err := refinery.NewRefineryService(refinery.RefineryConfig{DataDir: dir, VFS: kbVFS, EventBus: bus, Admission: memAdm})
 	if err != nil {
 		t.Fatal(err)
 	}
