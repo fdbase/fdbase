@@ -859,7 +859,12 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Summary:     "Sync checkpoint or terminal state for an externally executed run (desktop_local)",
 		Tags:        []string{"Conversations"},
 	}, func(ctx context.Context, in *SyncConversationRunInput) (*SyncConversationRunOutput, error) {
-		access, err := h.requireConversationAccess(ctx, in.ID, auth.PermWrite)
+		access, err := h.requireConversationAccessWithPrivateErr(
+			ctx,
+			in.ID,
+			auth.PermWrite,
+			httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", "only the run initiator or org admin may sync this run"),
+		)
 		if err != nil {
 			return nil, err
 		}

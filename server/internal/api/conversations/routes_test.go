@@ -366,12 +366,12 @@ func TestConversationsAPI_TestKernel_FullLifecycle_ACL_Sync_SSE_AndHA(t *testing
 	var dlSendRes coreconv.SendUserMessageResult
 	_ = json.Unmarshal(raw, &dlSendRes)
 
-	// Non-member (writer2) cannot even discover writer's private DM via /sync -> 404 anti-IDOR
+	// Non-member (writer2) cannot sync writer's private DM run -> 403 FORBIDDEN (fail-closed before run lookup)
 	resp, _ = tk.AuthRequest(t, writer2, http.MethodPost, "/api/v1/conversations/"+conv.ID+"/runs/"+dlSendRes.Run.ID+"/sync", map[string]any{
 		"lease_epoch": 1, "phase": "checkpoint", "status": "running",
 	})
-	if resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("non-member sync on private DM expected 404, got %d", resp.StatusCode)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("non-member sync on private DM expected 403, got %d", resp.StatusCode)
 	}
 	// Once invited as participant, non-initiator member (writer2) still cannot sync writer's desktop_local run -> 403
 	if _, pErr := pgStore.UpsertParticipant(ctx, coreconv.UpsertParticipantInput{

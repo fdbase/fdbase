@@ -29,6 +29,15 @@ type convAccessContext struct {
 //   - Layer 2: For visibility='private' (private channels & DMs), caller MUST hold a non-left user participant
 //     record (or match conv.OwnerID for legacy DMs without a participant row), else 404 NOT_FOUND anti-enumeration.
 func (h *Handler) requireConversationAccess(ctx context.Context, convID, requiredPerm string) (convAccessContext, error) {
+	return h.requireConversationAccessWithPrivateErr(
+		ctx,
+		convID,
+		requiredPerm,
+		httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "conversation not found"),
+	)
+}
+
+func (h *Handler) requireConversationAccessWithPrivateErr(ctx context.Context, convID, requiredPerm string, privateDenyErr error) (convAccessContext, error) {
 	if h.Conversations == nil {
 		return convAccessContext{}, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "conversations service requires PostgreSQL backend")
 	}
@@ -84,7 +93,7 @@ func (h *Handler) requireConversationAccess(ctx context.Context, convID, require
 		isActiveMember := partPtr != nil && partPtr.Status != coreconv.ParticipantStatusLeft
 		isLegacyDMOwner := partPtr == nil && conv.Kind == coreconv.KindDM && conv.OwnerID != "" && conv.OwnerID == p.User.ID
 		if !isActiveMember && !isLegacyDMOwner {
-			return convAccessContext{}, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "conversation not found")
+			return convAccessContext{}, privateDenyErr
 		}
 	}
 
