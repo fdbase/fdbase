@@ -432,7 +432,7 @@ func TestOntologyModule_NewTestKernel_FullLifecycleSecurityHITLAndMCP(t *testing
 		WireActions:        wireMock,
 		Approvals:          &ontologywire.ApprovalsAdapter{Approvals: tk.Approvals},
 		Audit:              &ontologywire.AuditAdapter{Audit: tk.Audit},
-		Spaces:             &ontologywire.SpaceStoreAdapter{Store: tk.Store},
+		Spaces:             &ontologywire.SpaceStoreAdapter{Store: tk.Store, Auth: tk.Auth},
 		MountHTTP: func(s *extruntime.Scope, svc *ontology.Service) error {
 			ontHandler.Auth = tk.Auth
 			ontHandler.Store = tk.Store
@@ -448,9 +448,11 @@ func TestOntologyModule_NewTestKernel_FullLifecycleSecurityHITLAndMCP(t *testing
 	tk.MountPlugin(t, ontPlugin)
 	svc := ontPlugin.Service()
 
-	// Create space + outsider user (no access) + approver admin user.
+	// Create space + outsider user (no access) + euSales (read-only) + approver admin user.
 	sp := tk.CreateSpace(t, "trade-space-"+uuid.NewString()[:6], "Trade Space")
 	outsider := tk.CreateUser(t, "outsider", "outsider@test.local", "OutsiderPass!2026", "member")
+	euSalesUser := tk.CreateUser(t, "eusales", "eusales@test.local", "EuSalesPass!2026", "member")
+	tk.GrantSpaceAccess(t, sp.Slug, euSalesUser.User.ID, "read")
 	approver := tk.CreateUser(t, "approver", "approver@test.local", "ApproverPass!2026", "admin")
 	tk.GrantSpaceAccess(t, sp.Slug, approver.User.ID, "admin")
 
@@ -507,10 +509,16 @@ func TestOntologyModule_NewTestKernel_FullLifecycleSecurityHITLAndMCP(t *testing
 
 	// 4. Unified Semantic Query across all 3 backing sources + Aggregations + Formula + OSP/PSP!
 	euSalesPrincipal := extsdk.Principal{
-		UserID: outsider.User.ID,
+		UserID: euSalesUser.User.ID,
 		OrgID:  tk.Org.ID,
 		Role:   "member",
 		Attrs:  map[string]any{"regions": []string{"EU"}, "department": "sales"},
+	}
+	outsiderPrincipal := extsdk.Principal{
+		UserID: outsider.User.ID,
+		OrgID:  tk.Org.ID,
+		Role:   "member",
+		Attrs:  map[string]any{"regions": []string{"EU"}},
 	}
 	ownerPrincipal := tk.PrincipalOf(tk.Owner, "*")
 
@@ -559,13 +567,26 @@ func TestOntologyModule_NewTestKernel_FullLifecycleSecurityHITLAndMCP(t *testing
 		t.Fatalf("OSP FAILURE: EU sales rep accessed US order directly via GetObject")
 	}
 
-	// 4d. Attempting to filter/aggregate on PSP-restricted fld_cost_price MUST fail with ErrForbidden.
+	// 4d. Attempting to filter, aggregate, OR sort on PSP-restricted fld_cost_price MUST fail with ErrForbidden.
 	if _, err := svc.QueryObjects(ctx, sp.ID, sp.Slug, euSalesPrincipal, ontology.QueryObjectsInput{
 		Namespace:  "trade",
 		ObjectType: "sales_order",
 		Aggregates: []ontology.AggregateSpec{{Alias: "cost_sum", Op: "sum", Property: "fld_cost_price"}},
 	}); err == nil {
 		t.Fatalf("PSP FAILURE: sales member aggregated restricted fld_cost_price")
+	}
+	if _, err := svc.QueryObjects(ctx, sp.ID, sp.Slug, euSalesPrincipal, ontology.QueryObjectsInput{
+		Namespace:  "trade",
+		ObjectType: "sales_order",
+		Sort:       []ontology.SortSpec{{Property: "fld_cost_price", Desc: true}},
+	}); err == nil {
+		t.Fatalf("PSP FAILURE: sales member sorted on restricted fld_cost_price")
+	}
+
+	// 4d2. Cross-space ResolveResource by unauthorized outsider MUST fail with ErrForbidden.
+	euURI, _ := extsdk.ParseURI(ontology.FormatObjectURI(sp.Slug, "trade", "sales_order", "ord_eu_1"))
+	if _, err := svc.ResolveResource(ctx, outsiderPrincipal, euURI); err == nil {
+		t.Fatalf("ACL FAILURE: unauthorized outsider resolved object via ResolveResource")
 	}
 
 	// 4e. External Projection query returns lineage; VFS Asset query returns contract PDF.
@@ -710,6 +731,34 @@ func TestOntologyModule_NewTestKernel_FullLifecycleSecurityHITLAndMCP(t *testing
 		t.Fatalf("HITL REJECT FAILURE: rejected action mutated fld_discount_pct to %v", rowAfterRej.Properties["fld_discount_pct"])
 	}
 
+	// 6e2. HITL TOCTOU Guard: target order becomes 'closed' while approval is pending -> approval MUST reject!
+	hitlToctou, err := svc.ExecuteAction(ctx, tk.Org.ID, sp.ID, sp.Slug, ownerPrincipal, ontology.ActionExecuteInput{
+		Namespace:  "trade",
+		ActionType: "request_special_discount",
+		Parameters: map[string]any{"order_id": "ord_eu_1", "discount_pct": 22.0, "reason": "toctou check"},
+	})
+	if err != nil || hitlToctou.Status != ontology.ActionStatusPendingApproval {
+		t.Fatalf("expected TOCTOU pending_approval, got err=%v res=%+v", err, hitlToctou)
+	}
+	// Close the order while approval is pending.
+	_, _ = tablesMock.UpsertTableRow(ctx, sp.ID, "sales_orders", ownerPrincipal, "ord_eu_1", map[string]any{"fld_status": "closed"})
+	if _, err := tk.Approvals.Decide(ctx, hitlToctou.ApprovalID, approver.User.ID, approvals.DecisionApproved, "Late approval"); err != nil {
+		t.Fatalf("L1 Approvals.Decide(toctou): %v", err)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		rec, _ := svc.GetActionExecution(ctx, sp.ID, hitlToctou.ExecutionID)
+		if rec != nil && rec.Status == ontology.ActionStatusRejected {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if rec, _ := svc.GetActionExecution(ctx, sp.ID, hitlToctou.ExecutionID); rec == nil || rec.Status != ontology.ActionStatusRejected {
+		t.Fatalf("TOCTOU FAILURE: expected pending action on newly-closed order to reject on approval, got %+v", rec)
+	}
+	// Restore order status to open for subsequent wire_function test.
+	_, _ = tablesMock.UpsertTableRow(ctx, sp.ID, "sales_orders", ownerPrincipal, "ord_eu_1", map[string]any{"fld_status": "open"})
+
 	// 6f. Function-Backed Action (`wire_function` via ext/wire v2 `action.execute`).
 	wireRes, err := svc.ExecuteAction(ctx, tk.Org.ID, sp.ID, sp.Slug, ownerPrincipal, ontology.ActionExecuteInput{
 		Namespace:  "trade",
@@ -752,6 +801,28 @@ func TestOntologyModule_NewTestKernel_FullLifecycleSecurityHITLAndMCP(t *testing
 	}
 	if strings.Contains(mcpOut.Content, "fld_cost_price") || strings.Contains(mcpOut.Content, "SO-US-001") {
 		t.Fatalf("MCP SECURITY FAILURE: sensitive cost or unauthorized US row leaked to LLM tool output: %s", mcpOut.Content)
+	}
+
+	// Negative security check: unauthorized outsider invoking MCP query tool MUST fail closed!
+	mcpDenied, err := tk.Container.Tools().Execute(ctx, extsdk.ToolInvocation{
+		ToolName:  "ontology_query_trade_sales_order",
+		Principal: outsiderPrincipal,
+		SpaceSlug: sp.Slug,
+		Arguments: json.RawMessage(`{}`),
+	})
+	if err != nil || mcpDenied == nil || !mcpDenied.IsError {
+		t.Fatalf("MCP ACL FAILURE: unauthorized outsider queried space via MCP tool: err=%v out=%+v", err, mcpDenied)
+	}
+
+	// Negative security check: read-only member invoking mutating MCP action tool MUST fail closed!
+	mcpWriteDenied, err := tk.Container.Tools().Execute(ctx, extsdk.ToolInvocation{
+		ToolName:  "action_trade_request_special_discount",
+		Principal: euSalesPrincipal,
+		SpaceSlug: sp.Slug,
+		Arguments: json.RawMessage(`{"order_id":"ord_eu_1","discount_pct":5,"reason":"unauthorized write"}`),
+	})
+	if err != nil || mcpWriteDenied == nil || !mcpWriteDenied.IsError {
+		t.Fatalf("MCP ACL FAILURE: read-only member executed mutating MCP action: err=%v out=%+v", err, mcpWriteDenied)
 	}
 
 	// Invoke MCP action tool triggering HITL -> MUST return NeedsHITL=true + ApprovalID!

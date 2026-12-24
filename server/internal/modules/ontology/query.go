@@ -47,10 +47,15 @@ func (s *Service) QueryObjects(
 	}
 
 	// Apply structured query filters (against evaluated properties).
-	// Also reject filters probing PSP-masked properties when caller is not allowed to see them.
+	// Also reject filters and sort specs probing PSP-masked properties when caller is not allowed to see them.
 	for _, flt := range in.Filters {
 		if flt.Property != "" && !IsPropertyAllowedForPrincipal(objDef, principal, nil, flt.Property) {
 			return nil, fmt.Errorf("%w: cannot filter on restricted property %q", ErrForbidden, flt.Property)
+		}
+	}
+	for _, sp := range in.Sort {
+		if sp.Property != "" && !IsPropertyAllowedForPrincipal(objDef, principal, nil, sp.Property) {
+			return nil, fmt.Errorf("%w: cannot sort on restricted property %q", ErrForbidden, sp.Property)
 		}
 	}
 
@@ -389,6 +394,9 @@ func (s *Service) ResolveResource(ctx context.Context, principal extsdk.Principa
 	if err != nil {
 		return nil, err
 	}
+	if err := spaces.CheckSpacePermission(ctx, principal, spaceID, "read"); err != nil {
+		return nil, err
+	}
 	inst, err := s.GetObject(ctx, spaceID, uri.Space, principal, ns, uri.Kind, objID)
 	if err != nil {
 		return nil, err
@@ -464,6 +472,7 @@ func (s *Service) fetchAuthorizedRows(
 			return nil, fmt.Errorf("%w: native_table backend is not connected", ErrBackingUnavailable)
 		}
 		backingRows, err = nativeTbl.QueryTableRows(ctx, spaceID, objDef.Backing.TableSlug, TableQueryRequest{
+			SpaceSlug:    spaceSlug,
 			OSPWhereSQL:  compiledOSP.SQL,
 			OSPWhereArgs: compiledOSP.Args,
 		})

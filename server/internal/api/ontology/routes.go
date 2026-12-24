@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"sort"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -160,6 +161,7 @@ type QueryObjectsHTTPInput struct {
 	ObjectType string `path:"objectType"`
 	Body       struct {
 		Filters    []modontology.FilterClause  `json:"filters,omitempty"`
+		Where      map[string]any              `json:"where,omitempty"`
 		Sort       []modontology.SortSpec      `json:"sort,omitempty"`
 		Aggregates []modontology.AggregateSpec `json:"aggregates,omitempty"`
 		Limit      int                         `json:"limit,omitempty"`
@@ -286,13 +288,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		return out, nil
 	})
 
-	huma.Register(api, huma.Operation{
-		OperationID: "upsert-ontology-schema",
-		Method:      http.MethodPut,
-		Path:        "/api/v1/ontology/spaces/{slug}/schemas",
-		Summary:     "Register or upgrade an fdbase.ontology/v1 schema while preserving L5 Tenant Overlay",
-		Tags:        []string{"Ontology"},
-	}, func(ctx context.Context, in *UpsertSchemaInput) (*UpsertSchemaOutput, error) {
+	upsertSchemaHandler := func(ctx context.Context, in *UpsertSchemaInput) (*UpsertSchemaOutput, error) {
 		sp, err := h.resolveAuthorizedSpace(ctx, in.Slug, auth.PermWrite)
 		if err != nil {
 			return nil, err
@@ -309,7 +305,23 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		out.Body.Record = *rec
 		out.Body.Diff = *diff
 		return out, nil
-	})
+	}
+
+	huma.Register(api, huma.Operation{
+		OperationID: "apply-ontology-schema",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/ontology/spaces/{slug}/schemas",
+		Summary:     "Apply (register or upgrade) an fdbase.ontology/v1 schema while preserving L5 Tenant Overlay",
+		Tags:        []string{"Ontology"},
+	}, upsertSchemaHandler)
+
+	huma.Register(api, huma.Operation{
+		OperationID: "upsert-ontology-schema",
+		Method:      http.MethodPut,
+		Path:        "/api/v1/ontology/spaces/{slug}/schemas",
+		Summary:     "Register or upgrade an fdbase.ontology/v1 schema while preserving L5 Tenant Overlay",
+		Tags:        []string{"Ontology"},
+	}, upsertSchemaHandler)
 
 	huma.Register(api, huma.Operation{
 		OperationID: "plan-ontology-schema",
@@ -445,10 +457,21 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
+		filters := append([]modontology.FilterClause(nil), in.Body.Filters...)
+		if len(in.Body.Where) > 0 {
+			keys := make([]string, 0, len(in.Body.Where))
+			for k := range in.Body.Where {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				filters = append(filters, modontology.FilterClause{Property: k, Op: "eq", Value: in.Body.Where[k]})
+			}
+		}
 		res, err := h.Ontology.QueryObjects(ctx, sp.ID, sp.Slug, currentSDKPrincipal(ctx), modontology.QueryObjectsInput{
 			Namespace:  in.Namespace,
 			ObjectType: in.ObjectType,
-			Filters:    in.Body.Filters,
+			Filters:    filters,
 			Sort:       in.Body.Sort,
 			Aggregates: in.Body.Aggregates,
 			Limit:      in.Body.Limit,

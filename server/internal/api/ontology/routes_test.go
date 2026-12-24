@@ -69,7 +69,7 @@ func TestOntologyHTTPAPI_EndToEndRESTContractAndSecurity(t *testing.T) {
 		NativeTables: tbl,
 		Approvals:    &ontologywire.ApprovalsAdapter{Approvals: tk.Approvals},
 		Audit:        &ontologywire.AuditAdapter{Audit: tk.Audit},
-		Spaces:       &ontologywire.SpaceStoreAdapter{Store: tk.Store},
+		Spaces:       &ontologywire.SpaceStoreAdapter{Store: tk.Store, Auth: tk.Auth},
 		MountHTTP: func(s *extruntime.Scope, svc *modontology.Service) error {
 			handler.Auth = tk.Auth
 			handler.Store = tk.Store
@@ -133,10 +133,10 @@ actionTypes:
         patch:
           fld_discount: "params.pct"
 `
-	// 1. Register via raw YAML.
-	resp, raw := tk.AuthRequest(t, tk.Owner, http.MethodPut, "/api/v1/ontology/spaces/"+sp.Slug+"/schemas", map[string]any{"raw": rawYAML})
+	// 1. Register via raw YAML (both POST and PUT supported).
+	resp, raw := tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/ontology/spaces/"+sp.Slug+"/schemas", map[string]any{"raw": rawYAML})
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("PUT yaml schema expected 200, got %d: %s", resp.StatusCode, raw)
+		t.Fatalf("POST yaml schema expected 200, got %d: %s", resp.StatusCode, raw)
 	}
 
 	// 2. Cross-space unauthorized outsider -> 403.

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"sort"
+	"strings"
 
 	"github.com/realchendahuang/fdbase/server/internal/ext/overlay"
 	"github.com/realchendahuang/fdbase/server/pkg/extsdk"
@@ -49,8 +50,12 @@ func MergeOntologyWithOverlay(base *extsdk.OntologySchema, tenantOverlay map[str
 }
 
 // enforceOverlaySecurityInvariants ensures an L5 Tenant Overlay can never weaken mandatory
-// base security controls (removing a base OSP rowFilter, removing base PSP propertyMasks,
-// or disabling base HITL AlwaysRequire).
+// base security controls:
+//   - Base OSP rowFilter cannot be cleared or weakened (must match base or strictly tighten via `(<base>) && (...)`)
+//   - Base PSP propertyMasks cannot be removed or weakened
+//   - Base property sensitivity cannot be downgraded and base property types cannot be mutated
+//   - Base ActionType validations cannot be dropped
+//   - Base ActionType HITL AlwaysRequire cannot be disabled
 func enforceOverlaySecurityInvariants(base, effective *extsdk.OntologySchema) error {
 	effObjs := indexObjects(effective)
 	for _, bo := range base.ObjectTypes {
@@ -58,20 +63,42 @@ func enforceOverlaySecurityInvariants(base, effective *extsdk.OntologySchema) er
 		if !ok {
 			continue
 		}
+		// 1. Base property sensitivity & type protection.
+		effProps := make(map[string]extsdk.PropertyDef, len(eo.Properties))
+		for _, p := range eo.Properties {
+			effProps[p.Key] = p
+		}
+		for _, bp := range bo.Properties {
+			ep, exists := effProps[bp.Key]
+			if !exists {
+				return fmt.Errorf("%w: tenant overlay cannot remove base property %q on objectType %q", ErrPolicyViolation, bp.Key, bo.ID)
+			}
+			if ep.Type != bp.Type {
+				return fmt.Errorf("%w: tenant overlay cannot change type of base property %q on objectType %q", ErrPolicyViolation, bp.Key, bo.ID)
+			}
+			if sensitivityRank(ep.Sensitivity) < sensitivityRank(bp.Sensitivity) {
+				return fmt.Errorf("%w: tenant overlay cannot downgrade sensitivity of property %q on objectType %q (%q -> %q)",
+					ErrPolicyViolation, bp.Key, bo.ID, bp.Sensitivity, ep.Sensitivity)
+			}
+		}
+		// 2. Base OSP rowFilter & PSP propertyMasks protection.
 		if bo.Policies != nil {
-			if bo.Policies.RowFilter != "" && (eo.Policies == nil || eo.Policies.RowFilter == "") {
-				return fmt.Errorf("%w: tenant overlay cannot clear base rowFilter on objectType %q", ErrPolicyViolation, bo.ID)
+			if strings.TrimSpace(bo.Policies.RowFilter) != "" {
+				if eo.Policies == nil || !isStrictPolicyTightening(bo.Policies.RowFilter, eo.Policies.RowFilter) {
+					return fmt.Errorf("%w: tenant overlay cannot clear or weaken base rowFilter on objectType %q", ErrPolicyViolation, bo.ID)
+				}
 			}
 			if len(bo.Policies.PropertyMasks) > 0 {
-				effMasks := make(map[string]bool)
+				effMasks := make(map[string]extsdk.PropertyMaskDef)
 				if eo.Policies != nil {
 					for _, m := range eo.Policies.PropertyMasks {
-						effMasks[m.Property] = true
+						effMasks[m.Property] = m
 					}
 				}
 				for _, bm := range bo.Policies.PropertyMasks {
-					if !effMasks[bm.Property] {
-						return fmt.Errorf("%w: tenant overlay cannot remove base propertyMask %q on objectType %q", ErrPolicyViolation, bm.Property, bo.ID)
+					em, ok := effMasks[bm.Property]
+					if !ok || !isStrictPolicyTightening(bm.AllowWhen, em.AllowWhen) {
+						return fmt.Errorf("%w: tenant overlay cannot remove or weaken base propertyMask %q on objectType %q", ErrPolicyViolation, bm.Property, bo.ID)
 					}
 				}
 			}
@@ -79,14 +106,59 @@ func enforceOverlaySecurityInvariants(base, effective *extsdk.OntologySchema) er
 	}
 	effActs := indexActions(effective)
 	for _, ba := range base.ActionTypes {
+		ea, ok := effActs[ba.ID]
+		if !ok {
+			continue
+		}
+		// 3. Base ActionType validations must be preserved.
+		if len(ba.Validations) > 0 {
+			effValExprs := make(map[string]bool, len(ea.Validations))
+			for _, v := range ea.Validations {
+				effValExprs[strings.TrimSpace(v.Expr)] = true
+			}
+			for _, bv := range ba.Validations {
+				if !effValExprs[strings.TrimSpace(bv.Expr)] {
+					return fmt.Errorf("%w: tenant overlay cannot drop base validation %q on actionType %q", ErrPolicyViolation, bv.Expr, ba.ID)
+				}
+			}
+		}
+		// 4. Base HITL AlwaysRequire cannot be disabled.
 		if ba.HITL != nil && ba.HITL.AlwaysRequire {
-			ea, ok := effActs[ba.ID]
-			if !ok || ea.HITL == nil || !ea.HITL.AlwaysRequire {
+			if ea.HITL == nil || !ea.HITL.AlwaysRequire {
 				return fmt.Errorf("%w: tenant overlay cannot disable mandatory HITL alwaysRequire on actionType %q", ErrPolicyViolation, ba.ID)
 			}
 		}
 	}
 	return nil
+}
+
+func sensitivityRank(s extsdk.PropertySensitivity) int {
+	switch s {
+	case extsdk.SensitivityConfidential:
+		return 3
+	case extsdk.SensitivityRestricted:
+		return 2
+	case extsdk.SensitivityInternal:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// isStrictPolicyTightening returns true if effExpr equals baseExpr or wraps baseExpr
+// conjunctively as `(<baseExpr>) && (<extra>)` so the effective predicate can never
+// admit rows/properties denied by baseExpr.
+func isStrictPolicyTightening(baseExpr, effExpr string) bool {
+	b := strings.TrimSpace(baseExpr)
+	e := strings.TrimSpace(effExpr)
+	if e == "" {
+		return false
+	}
+	if e == b {
+		return true
+	}
+	prefix := "(" + b + ") &&"
+	return strings.HasPrefix(e, prefix)
 }
 
 func semanticMergeOntologyMap(base, patch map[string]any) map[string]any {

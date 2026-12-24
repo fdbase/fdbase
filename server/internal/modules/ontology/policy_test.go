@@ -257,3 +257,101 @@ func TestMergeOntologyWithOverlay_PreservesTenantCustomizationsAcrossUpgrades(t 
 		t.Fatalf("SECURITY FAILURE: tenant overlay weakened mandatory base HITL alwaysRequire")
 	}
 }
+
+func TestPolicyValueIn_RejectsStringSubstringBypass(t *testing.T) {
+	p := extsdk.Principal{
+		UserID: "u1",
+		Role:   "member",
+		Attrs:  map[string]any{"regions": "EU"}, // string, NOT a slice!
+	}
+	ok, err := EvalPolicyExpr("object.fld_region in principal.attrs.regions", p, map[string]any{"fld_region": ""})
+	if err != nil {
+		t.Fatalf("EvalPolicyExpr: %v", err)
+	}
+	if ok {
+		t.Fatalf("SECURITY FAILURE: empty string matched string haystack via substring bypass")
+	}
+	ok, err = EvalPolicyExpr("object.fld_region in principal.attrs.regions", p, map[string]any{"fld_region": "E"})
+	if err != nil || ok {
+		t.Fatalf("SECURITY FAILURE: single char matched string haystack: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestMergeOntologyWithOverlay_ForbidsWeakeningBasePoliciesAndValidations(t *testing.T) {
+	base := &extsdk.OntologySchema{
+		SchemaVersion: extsdk.OntologySchemaVersionV1,
+		Namespace:     "trade",
+		ObjectTypes: []extsdk.ObjectTypeDef{
+			{
+				ID:         "sales_order",
+				Backing:    extsdk.BackingSourceDef{Kind: extsdk.BackingKindNativeTable, TableSlug: "sales_orders"},
+				PrimaryKey: "fld_id",
+				Properties: []extsdk.PropertyDef{
+					{Key: "fld_id", Type: extsdk.PropTypeText, Required: true},
+					{Key: "fld_region", Type: extsdk.PropTypeText},
+					{Key: "fld_cost", Type: extsdk.PropTypeCurrency, Sensitivity: extsdk.SensitivityConfidential},
+				},
+				Policies: &extsdk.ObjectPoliciesDef{
+					RowFilter: "principal.role == 'admin' || object.fld_region in principal.attrs.regions",
+					PropertyMasks: []extsdk.PropertyMaskDef{
+						{Property: "fld_cost", AllowWhen: "principal.role == 'admin'"},
+					},
+				},
+			},
+		},
+		ActionTypes: []extsdk.ActionTypeDef{
+			{
+				ID: "discount",
+				Parameters: []extsdk.ActionParamDef{
+					{Name: "order_id", Type: extsdk.ActionParamObjectRef, ObjectType: "sales_order", Required: true},
+				},
+				Validations: []extsdk.ActionValidationDef{
+					{Expr: "target.order_id.fld_region != 'BLOCKED'", Message: "Blocked region"},
+				},
+				Effects: []extsdk.ActionEffectDef{
+					{Kind: extsdk.EffectMutateObject, Target: "order_id", Patch: map[string]any{"fld_region": "EU"}},
+				},
+			},
+		},
+	}
+
+	// 1. Weakening rowFilter to "true" MUST fail.
+	if _, _, err := MergeOntologyWithOverlay(base, map[string]any{
+		"objectTypes": []any{map[string]any{"id": "sales_order", "policies": map[string]any{"rowFilter": "true"}}},
+	}); err == nil {
+		t.Errorf("expected error when tenant overlay weakens rowFilter to true")
+	}
+
+	// 2. Weakening propertyMask allowWhen to "true" MUST fail.
+	if _, _, err := MergeOntologyWithOverlay(base, map[string]any{
+		"objectTypes": []any{map[string]any{"id": "sales_order", "policies": map[string]any{
+			"propertyMasks": []any{map[string]any{"property": "fld_cost", "allowWhen": "true"}},
+		}}},
+	}); err == nil {
+		t.Errorf("expected error when tenant overlay weakens propertyMask allowWhen to true")
+	}
+
+	// 3. Downgrading property sensitivity confidential -> public MUST fail.
+	if _, _, err := MergeOntologyWithOverlay(base, map[string]any{
+		"objectTypes": []any{map[string]any{"id": "sales_order", "properties": []any{
+			map[string]any{"key": "fld_cost", "sensitivity": "public"},
+		}}},
+	}); err == nil {
+		t.Errorf("expected error when tenant overlay downgrades sensitivity confidential -> public")
+	}
+
+	// 4. Dropping base ActionType validation MUST fail.
+	if _, _, err := MergeOntologyWithOverlay(base, map[string]any{
+		"actionTypes": []any{map[string]any{"id": "discount", "validations": []any{}}},
+	}); err == nil {
+		t.Errorf("expected error when tenant overlay drops base ActionType validations")
+	}
+
+	// 5. Conjunctive tightening of base rowFilter MUST succeed.
+	tightened := "(" + base.ObjectTypes[0].Policies.RowFilter + ") && (object.fld_region != 'RESTRICTED')"
+	if _, _, err := MergeOntologyWithOverlay(base, map[string]any{
+		"objectTypes": []any{map[string]any{"id": "sales_order", "policies": map[string]any{"rowFilter": tightened}}},
+	}); err != nil {
+		t.Errorf("expected conjunctive rowFilter tightening to succeed, got: %v", err)
+	}
+}

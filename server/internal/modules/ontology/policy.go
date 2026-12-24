@@ -743,8 +743,6 @@ func policyValueIn(needle, haystack any) bool {
 				return true
 			}
 		}
-	case string:
-		return strings.Contains(hs, fmt.Sprint(needle))
 	}
 	return false
 }

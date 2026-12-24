@@ -209,33 +209,45 @@ func (s *Service) disposeAllNamespaceTools() {
 	}
 }
 
-func (s *Service) resolveMCPTargetSpace(ctx context.Context, defaultSpaceID, defaultSpaceSlug, argSpaceSlug string, req extsdk.ToolInvocation) (spaceID, spaceSlug, orgID string, err error) {
+func (s *Service) resolveMCPTargetSpace(ctx context.Context, defaultSpaceID, defaultSpaceSlug, argSpaceSlug, requiredPerm string, req extsdk.ToolInvocation) (spaceID, spaceSlug, orgID string, err error) {
 	slug := strings.TrimSpace(argSpaceSlug)
 	if slug == "" {
 		slug = strings.TrimSpace(req.SpaceSlug)
 	}
 	_, _, spaces, _ := s.getGovBridges()
-	if slug != "" && slug != defaultSpaceSlug && spaces != nil {
+	spaceID = defaultSpaceID
+	spaceSlug = defaultSpaceSlug
+	orgID = req.Principal.OrgID
+
+	if slug != "" && slug != defaultSpaceSlug {
+		if spaces == nil {
+			return "", "", "", fmt.Errorf("%w: space resolver unavailable", ErrForbidden)
+		}
 		id, rErr := spaces.ResolveSpaceBySlug(ctx, req.Principal.OrgID, slug)
 		if rErr != nil {
 			return "", "", "", rErr
 		}
-		_, resolvedOrg, _ := spaces.ResolveSpaceSlug(ctx, id)
-		if resolvedOrg == "" {
-			resolvedOrg = req.Principal.OrgID
+		spaceID = id
+		spaceSlug = slug
+		if _, resolvedOrg, sErr := spaces.ResolveSpaceSlug(ctx, id); sErr == nil && resolvedOrg != "" {
+			orgID = resolvedOrg
 		}
-		return id, slug, resolvedOrg, nil
-	}
-	orgID = req.Principal.OrgID
-	if orgID == "" && spaces != nil {
+	} else if orgID == "" && spaces != nil {
 		if sl, oID, sErr := spaces.ResolveSpaceSlug(ctx, defaultSpaceID); sErr == nil {
-			if defaultSpaceSlug == "" {
-				defaultSpaceSlug = sl
+			if spaceSlug == "" {
+				spaceSlug = sl
 			}
 			orgID = oID
 		}
 	}
-	return defaultSpaceID, defaultSpaceSlug, orgID, nil
+
+	// Enforce Space ACL on EVERY MCP tool invocation (fail-closed cross-space IDOR protection).
+	if spaces != nil {
+		if err := spaces.CheckSpacePermission(ctx, req.Principal, spaceID, requiredPerm); err != nil {
+			return "", "", "", err
+		}
+	}
+	return spaceID, spaceSlug, orgID, nil
 }
 
 func (s *Service) invokeQueryTool(ctx context.Context, defaultSpaceID, defaultSpaceSlug, ns, objType string, req extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
@@ -252,7 +264,7 @@ func (s *Service) invokeQueryTool(ctx context.Context, defaultSpaceID, defaultSp
 			return &extsdk.ToolResult{IsError: true, Content: "invalid arguments: " + err.Error()}, nil
 		}
 	}
-	spaceID, spaceSlug, _, err := s.resolveMCPTargetSpace(ctx, defaultSpaceID, defaultSpaceSlug, args.SpaceSlug, req)
+	spaceID, spaceSlug, _, err := s.resolveMCPTargetSpace(ctx, defaultSpaceID, defaultSpaceSlug, args.SpaceSlug, "read", req)
 	if err != nil {
 		return &extsdk.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
@@ -286,7 +298,7 @@ func (s *Service) invokeTraverseTool(ctx context.Context, defaultSpaceID, defaul
 			return &extsdk.ToolResult{IsError: true, Content: "invalid arguments: " + err.Error()}, nil
 		}
 	}
-	spaceID, spaceSlug, _, err := s.resolveMCPTargetSpace(ctx, defaultSpaceID, defaultSpaceSlug, args.SpaceSlug, req)
+	spaceID, spaceSlug, _, err := s.resolveMCPTargetSpace(ctx, defaultSpaceID, defaultSpaceSlug, args.SpaceSlug, "read", req)
 	if err != nil {
 		return &extsdk.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
@@ -327,7 +339,11 @@ func (s *Service) invokeActionTool(ctx context.Context, defaultSpaceID, defaultS
 		}
 	}
 
-	spaceID, spaceSlug, orgID, err := s.resolveMCPTargetSpace(ctx, defaultSpaceID, defaultSpaceSlug, argSpaceSlug, req)
+	perm := "write"
+	if dryRun {
+		perm = "read"
+	}
+	spaceID, spaceSlug, orgID, err := s.resolveMCPTargetSpace(ctx, defaultSpaceID, defaultSpaceSlug, argSpaceSlug, perm, req)
 	if err != nil {
 		return &extsdk.ToolResult{IsError: true, Content: err.Error()}, nil
 	}

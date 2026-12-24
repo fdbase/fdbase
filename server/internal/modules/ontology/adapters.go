@@ -33,6 +33,7 @@ type BackingRecord struct {
 // TableQueryRequest carries optional OSP-compiled parameterized SQL pushdown predicates
 // to a NativeTableBackend implementation.
 type TableQueryRequest struct {
+	SpaceSlug    string
 	OSPWhereSQL  string
 	OSPWhereArgs []any
 	Limit        int
@@ -117,8 +118,9 @@ type AuditBridge interface {
 	RecordAudit(ctx context.Context, params AuditRecordParams) error
 }
 
-// SpaceResolver maps spaceID <-> spaceSlug & orgID using L1 storage without cross-layer SQL.
+// SpaceResolver maps spaceID <-> spaceSlug & orgID and enforces Space ACL using L1 auth/storage.
 type SpaceResolver interface {
 	ResolveSpaceSlug(ctx context.Context, spaceID string) (spaceSlug string, orgID string, err error)
 	ResolveSpaceBySlug(ctx context.Context, orgID, spaceSlug string) (spaceID string, err error)
+	CheckSpacePermission(ctx context.Context, principal extsdk.Principal, spaceID, perm string) error
 }

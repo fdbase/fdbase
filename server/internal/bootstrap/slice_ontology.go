@@ -41,7 +41,7 @@ func sliceOntology() BuiltinSlice {
 				SkipMigrate: true,
 				Approvals:   &ontologywire.ApprovalsAdapter{Approvals: st.ApprovalSvc},
 				Audit:       &ontologywire.AuditAdapter{Audit: st.AuditSvc},
-				Spaces:      &ontologywire.SpaceStoreAdapter{Store: st.Store},
+				Spaces:      &ontologywire.SpaceStoreAdapter{Store: st.Store, Auth: st.AuthSvc},
 				WireActions: &ontologywire.WireAdapter{Hub: wireHub},
 				MountHTTP: func(s *extruntime.Scope, svc *ontology.Service) error {
 					extruntime.Inject(s, CapTablesStore, func(c *extruntime.Scope, ts *tables.Store) error {

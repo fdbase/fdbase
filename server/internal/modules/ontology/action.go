@@ -99,7 +99,7 @@ func (s *Service) ExecuteAction(
 	}
 
 	// 4. Compute deterministic Staging Diff preview (and pre-execution snapshot).
-	stagingDiff, snapshotBefore, err := s.computeStagingDiff(ctx, spaceSlug, in.Namespace, execID, actDef, params, targetsMap, targetMeta, evalEnv, principal, in.DryRun)
+	stagingDiff, snapshotBefore, err := s.computeStagingDiff(ctx, spaceSlug, in.Namespace, execID, &rec.Effective, actDef, params, targetsMap, targetMeta, evalEnv, principal, in.DryRun)
 	if err != nil {
 		return nil, err
 	}
@@ -309,6 +309,36 @@ func (s *Service) OnApprovalDecided(ctx context.Context, evt extsdk.ApprovalEven
 	}
 	projectedMap := buildProjectedTargets(actDef, params, targetsMap, principal)
 	evalEnv := buildActionEvalEnv(params, targetsMap, projectedMap, principal)
+
+	// Re-validate business preconditions right before commit (prevents TOCTOU if target changed while pending).
+	valFailures, err := evaluateActionValidations(actDef, evalEnv)
+	if err != nil {
+		s.markExecutionFailed(ctx, execID, err.Error())
+		return err
+	}
+	if len(valFailures) > 0 {
+		_, _ = s.pool.Exec(ctx, `
+			UPDATE ontology_action_executions
+			SET status = 'rejected', error_message = $1, completed_at = now()
+			WHERE id = $2::uuid
+		`, valFailures[0].Message, execID)
+		s.recordAudit(ctx, AuditRecordParams{
+			OrgID:      orgID,
+			SpaceID:    spaceID,
+			ActorType:  "user",
+			ActorID:    evt.ActorID,
+			Action:     "ontology.action.rejected",
+			TargetType: "ontology_action",
+			TargetID:   extsdk.FormatActionURI(namespace, actionType),
+			Detail: map[string]any{
+				"execution_id":      execID,
+				"approval_id":       evt.ApprovalID,
+				"validation_errors": valFailures,
+				"reason":            "precondition_changed_before_commit",
+			},
+		})
+		return nil
+	}
 
 	_, err = s.commitActionEffects(ctx, orgID, spaceID, spaceSlug, execID, evt.ApprovalID, principal, &rec.Effective, actDef, params, targetsMap, targetMeta, evalEnv, stagingDiff, snapshotBefore)
 	return err
@@ -551,21 +581,52 @@ func (s *Service) commitActionEffects(
 				s.markExecutionFailed(ctx, execID, msg)
 				return nil, fmt.Errorf("%w: %s", ErrActionFailed, msg)
 			}
-			// Apply mutations, writebacks, and events returned by the Function-Backed Action!
+			// Apply mutations, writebacks, and events returned by the Function-Backed Action
+			// with strict schema validation, OSP row authorization, and anti-spoofing overrides.
 			if wResp != nil {
 				for _, m := range wResp.Mutations {
-					if objDef, ok := findObjectType(schema, m.ObjectType); ok && objDef.Backing.Kind == extsdk.BackingKindNativeTable && nativeTbl != nil {
-						switch m.Kind {
-						case extsdk.EffectMutateObject, extsdk.EffectCreateObject:
-							if _, mErr := nativeTbl.UpsertTableRow(ctx, spaceID, objDef.Backing.TableSlug, principal, m.ObjectID, m.Patch); mErr != nil {
-								s.markExecutionFailed(ctx, execID, mErr.Error())
-								return nil, mErr
+					objDef, ok := findObjectType(schema, m.ObjectType)
+					if !ok {
+						err := fmt.Errorf("%w: wire_function returned undeclared objectType %q", ErrPolicyViolation, m.ObjectType)
+						s.markExecutionFailed(ctx, execID, err.Error())
+						return nil, err
+					}
+					if objDef.Backing.Kind != extsdk.BackingKindNativeTable || nativeTbl == nil {
+						err := fmt.Errorf("%w: wire_function mutation requires native_table for %q", ErrBackingUnavailable, m.ObjectType)
+						s.markExecutionFailed(ctx, execID, err.Error())
+						return nil, err
+					}
+					// Validate every patch key against ObjectType schema.
+					if len(m.Patch) > 0 {
+						allowedKeys := make(map[string]struct{}, len(objDef.Properties))
+						for _, p := range objDef.Properties {
+							allowedKeys[p.Key] = struct{}{}
+						}
+						for k := range m.Patch {
+							if _, exists := allowedKeys[k]; !exists {
+								err := fmt.Errorf("%w: wire_function patch references unknown property %q on %q", ErrPolicyViolation, k, m.ObjectType)
+								s.markExecutionFailed(ctx, execID, err.Error())
+								return nil, err
 							}
-						case extsdk.EffectDeleteObject:
-							if mErr := nativeTbl.DeleteTableRow(ctx, spaceID, objDef.Backing.TableSlug, m.ObjectID, principal); mErr != nil {
-								s.markExecutionFailed(ctx, execID, mErr.Error())
-								return nil, mErr
-							}
+						}
+					}
+					// Enforce OSP on targeted existing objects before mutate/delete!
+					if m.Kind == extsdk.EffectMutateObject || m.Kind == extsdk.EffectDeleteObject {
+						if _, ospErr := s.fetchSingleAuthorizedRow(ctx, spaceID, spaceSlug, principal, objDef, m.ObjectID); ospErr != nil {
+							s.markExecutionFailed(ctx, execID, ospErr.Error())
+							return nil, ospErr
+						}
+					}
+					switch m.Kind {
+					case extsdk.EffectMutateObject, extsdk.EffectCreateObject:
+						if _, mErr := nativeTbl.UpsertTableRow(ctx, spaceID, objDef.Backing.TableSlug, principal, m.ObjectID, m.Patch); mErr != nil {
+							s.markExecutionFailed(ctx, execID, mErr.Error())
+							return nil, mErr
+						}
+					case extsdk.EffectDeleteObject:
+						if mErr := nativeTbl.DeleteTableRow(ctx, spaceID, objDef.Backing.TableSlug, m.ObjectID, principal); mErr != nil {
+							s.markExecutionFailed(ctx, execID, mErr.Error())
+							return nil, mErr
 						}
 					}
 				}
@@ -573,12 +634,11 @@ func (s *Service) commitActionEffects(
 					if wb.RequestID == "" {
 						wb.RequestID = fmt.Sprintf("%s:%d:wb:%d", execID, idx, wbIdx)
 					}
-					if wb.SpaceSlug == "" {
-						wb.SpaceSlug = spaceSlug
-					}
-					if wb.ApprovalID == "" {
-						wb.ApprovalID = approvalID
-					}
+					// Unconditionally override security-critical fields so a sidecar cannot spoof approval/actor/space.
+					wb.SpaceSlug = spaceSlug
+					wb.ApprovalID = approvalID
+					wb.ActorID = principal.UserID
+					wb.ActionID = schema.Namespace + "." + actDef.ID
 					if _, wbErr := s.dispatchWriteback(ctx, orgID, spaceID, principal, wb, extProj, wireExec); wbErr != nil {
 						s.markExecutionFailed(ctx, execID, wbErr.Error())
 						return nil, wbErr
@@ -698,7 +758,13 @@ func (s *Service) dispatchWriteback(
 	}
 	if wireExec != nil {
 		resp, err := wireExec.ExecuteConnectorWriteback(ctx, req.ConnectorID, principal, req)
-		if err == nil && resp != nil {
+		if err != nil {
+			// Only fall back to async EventBus outbox if no live wire peer is connected;
+			// propagate real writeback execution failures to the caller!
+			if !errors.Is(err, ErrBackingUnavailable) && !strings.Contains(strings.ToLower(err.Error()), "offline") {
+				return EffectOutcome{}, fmt.Errorf("ontology: wire writeback %s.%s: %w", req.ConnectorID, req.Operation, err)
+			}
+		} else if resp != nil {
 			return EffectOutcome{
 				Kind:        extsdk.EffectConnectorWriteback,
 				Status:      string(resp.Status),
@@ -979,6 +1045,7 @@ func evaluateHITLGate(actDef extsdk.ActionTypeDef, env map[string]any) (bool, []
 func (s *Service) computeStagingDiff(
 	ctx context.Context,
 	spaceSlug, namespace, execID string,
+	schema *extsdk.OntologySchema,
 	actDef extsdk.ActionTypeDef,
 	params map[string]any,
 	targetsMap map[string]map[string]any,
@@ -1028,12 +1095,16 @@ func (s *Service) computeStagingDiff(
 
 		case extsdk.EffectCreateObject:
 			patch := evalPatchMap(eff.Patch, evalEnv)
+			masked := patch
+			if objDef, ok := findObjectType(schema, eff.ObjectType); ok {
+				masked, _ = ApplyPSP(objDef, principal, patch)
+			}
 			diffs = append(diffs, StagingDiffItem{
 				Index:      idx,
 				Kind:       eff.Kind,
 				ObjectType: eff.ObjectType,
-				After:      patch,
-				Patch:      patch,
+				After:      masked,
+				Patch:      masked,
 			})
 
 		case extsdk.EffectDeleteObject:

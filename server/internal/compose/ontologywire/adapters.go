@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/realchendahuang/fdbase/server/internal/core/approvals"
+	"github.com/realchendahuang/fdbase/server/internal/core/auth"
 	coreops "github.com/realchendahuang/fdbase/server/internal/core/ops"
 	extwire "github.com/realchendahuang/fdbase/server/internal/ext/wire"
 	"github.com/realchendahuang/fdbase/server/internal/modules/collab"
@@ -32,21 +33,39 @@ func (a *TablesAdapter) QueryTableRows(ctx context.Context, spaceID, tableSlug s
 	if err != nil {
 		return nil, err
 	}
-	limit := req.Limit
-	if limit <= 0 || limit > 1000 {
-		limit = 500
+	spaceSeg := strings.TrimSpace(req.SpaceSlug)
+	if spaceSeg == "" {
+		spaceSeg = spaceID
 	}
-	res, err := a.Store.QueryRecords(ctx, tws.Table.ID, tables.QueryRecordsInput{
-		Limit:            limit,
-		Offset:           req.Offset,
-		CanViewSensitive: true, // PSP enforcement happens deterministically inside modules/ontology
-	})
-	if err != nil {
-		return nil, err
-	}
-	out := make([]ontology.BackingRecord, 0, len(res.Items))
-	for _, r := range res.Items {
-		out = append(out, tableRecordToBacking(tws.Table.ID, r))
+	// Paginate across cursor pages so tables with >500 rows never silently drop OSP-authorized rows.
+	const (
+		pageSize = 500
+		maxScan  = 5000
+	)
+	var (
+		out    []ontology.BackingRecord
+		cursor string
+	)
+	for len(out) < maxScan {
+		res, err := a.Store.QueryRecords(ctx, tws.Table.ID, tables.QueryRecordsInput{
+			Limit:            pageSize,
+			Cursor:           cursor,
+			CanViewSensitive: true, // PSP enforcement happens deterministically inside modules/ontology
+			SkipTotal:        true,
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range res.Items {
+			out = append(out, tableRecordToBacking(spaceSeg, tws.Table.ID, r))
+			if len(out) >= maxScan {
+				break
+			}
+		}
+		if res.NextCursor == "" || len(res.Items) < pageSize {
+			break
+		}
+		cursor = res.NextCursor
 	}
 	return out, nil
 }
@@ -63,7 +82,7 @@ func (a *TablesAdapter) GetTableRow(ctx context.Context, spaceID, tableSlug, rec
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ontology.ErrNotFound, err)
 	}
-	br := tableRecordToBacking(tws.Table.ID, rec)
+	br := tableRecordToBacking(spaceID, tws.Table.ID, rec)
 	return &br, nil
 }
 
@@ -85,7 +104,7 @@ func (a *TablesAdapter) UpsertTableRow(ctx context.Context, spaceID, tableSlug s
 	if err != nil {
 		return nil, err
 	}
-	br := tableRecordToBacking(tws.Table.ID, rec)
+	br := tableRecordToBacking(spaceID, tws.Table.ID, rec)
 	return &br, nil
 }
 
@@ -103,7 +122,7 @@ func (a *TablesAdapter) DeleteTableRow(ctx context.Context, spaceID, tableSlug, 
 	})
 }
 
-func tableRecordToBacking(tableID string, r tables.Record) ontology.BackingRecord {
+func tableRecordToBacking(spaceSlugOrID, tableID string, r tables.Record) ontology.BackingRecord {
 	props := make(map[string]any, len(r.Data)+len(r.Computed)+1)
 	for k, v := range r.Data {
 		props[k] = v
@@ -115,7 +134,7 @@ func tableRecordToBacking(tableID string, r tables.Record) ontology.BackingRecor
 	t := r.UpdatedAt
 	return ontology.BackingRecord{
 		ID:         r.ID,
-		BackingURI: fmt.Sprintf("fdb://%s/tables/record/%s:%s", r.SpaceID, tableID, r.ID),
+		BackingURI: fmt.Sprintf("fdb://%s/tables/record/%s:%s", spaceSlugOrID, tableID, r.ID),
 		Properties: props,
 		UpdatedAt:  &t,
 	}
@@ -330,9 +349,10 @@ func (a *AuditAdapter) RecordAudit(ctx context.Context, params ontology.AuditRec
 	return nil
 }
 
-// SpaceStoreAdapter adapts L1 storage.Store to ontology.SpaceResolver.
+// SpaceStoreAdapter adapts L1 storage.Store + auth.Service to ontology.SpaceResolver.
 type SpaceStoreAdapter struct {
 	Store storage.Store
+	Auth  *auth.Service
 }
 
 func (a *SpaceStoreAdapter) ResolveSpaceSlug(ctx context.Context, spaceID string) (string, string, error) {
@@ -360,6 +380,29 @@ func (a *SpaceStoreAdapter) ResolveSpaceBySlug(ctx context.Context, orgID, space
 		return "", err
 	}
 	return sp.ID, nil
+}
+
+func (a *SpaceStoreAdapter) CheckSpacePermission(ctx context.Context, principal extsdk.Principal, spaceID, perm string) error {
+	if strings.TrimSpace(principal.UserID) == "" {
+		return fmt.Errorf("%w: authentication required for space access", ontology.ErrForbidden)
+	}
+	if a == nil || a.Auth == nil {
+		return fmt.Errorf("%w: auth service unavailable for space ACL verification", ontology.ErrForbidden)
+	}
+	u := auth.User{
+		ID:     principal.UserID,
+		OrgID:  principal.OrgID,
+		Role:   principal.Role,
+		Status: auth.StatusActive,
+	}
+	allowed, err := a.Auth.CanAccessSpace(ctx, u, spaceID, perm)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return fmt.Errorf("%w: principal lacks %q permission on space", ontology.ErrForbidden, perm)
+	}
+	return nil
 }
 
 // WireAdapter adapts *extwire.Hub to ontology.WireActionExecutor.
