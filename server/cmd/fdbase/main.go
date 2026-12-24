@@ -285,6 +285,8 @@ func run(ctx context.Context, args []string, env cliEnv) int {
 		return cmdApprove(ctx, env, opts, subArgs)
 	case "ext":
 		return cmdExt(ctx, env, opts, subArgs)
+	case "fitout":
+		return cmdFitout(ctx, env, opts, subArgs)
 	case "cluster":
 		return cmdCluster(ctx, env, opts, subArgs)
 	case "update":
@@ -352,6 +354,7 @@ Core Commands (M2/M3):
 
 Platform, Extension & Module Commands (M4-M8):
   ext list                                                List registered FDBase extensions and health
+  fitout <init|keygen|pack|verify|list|plan|install|releases|rollback|uninstall>  Layer 4 Fit-Out toolchain & lifecycle
   cluster status                                          Inspect HA node ID, control bus, and peers
   update check [--cached] [--json|--table]                Check for signed FDBase updates (/api/v1/system/update)
   update plan [--target <ver>] [--json|--table]           Show multi-hop upgrade plan, risk, and commands
