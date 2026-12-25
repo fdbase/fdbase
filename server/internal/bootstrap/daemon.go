@@ -375,6 +375,11 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 	}
 	subscribeApprovalCardRequests(eventBus, cordisContainer, approvalSvc, cfg.PublicURL)
 	dualLedgerSvc, gdprSvc := coreops.NewDualLedgerService(dbMgr.Pooled()), coreops.NewGDPRService(dbMgr.Pooled(), eventBus)
+	webhookSvc := platformwebhooks.NewService(platformwebhooks.Config{Pool: dbMgr.Pooled(), Vault: vault, AllowPrivateWebhooks: cfg.GatewayAllowPrivateLAN, BlockedPorts: blockedGatewayPorts})
+	if _, whErr := webhookSvc.SubscribeSystemUpdateEvents(eventBus); whErr != nil {
+		slog.Warn("failed to subscribe outbound webhooks to system update events", "error", whErr)
+	}
+	SetService(bag, CapWebhookService, webhookSvc)
 	bs := &BuiltinBootstrapState{
 		Cfg: cfg, DBMgr: dbMgr, Store: store, Vault: vault, EventBus: eventBus, ExtRegistry: extRegistry,
 		Container: cordisContainer, AuthSvc: authSvc, GWStore: gwStore, ComputeSvc: computeSvc, ApprovalSvc: approvalSvc,
@@ -415,10 +420,6 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 	backupMgr, err := coreops.NewBackupManager(coreops.BackupConfig{DataDir: backupDataDir, Pool: dbMgr.Pooled(), DirectDSN: cfg.EffectiveDirectDatabaseURL(), ExternalDBBackup: cfg.ExternalDBBackup})
 	if err != nil {
 		return nil, fmt.Errorf("initialize pg17 backup manager: %w", err)
-	}
-	webhookSvc := platformwebhooks.NewService(platformwebhooks.Config{Pool: dbMgr.Pooled(), Vault: vault, AllowPrivateWebhooks: cfg.GatewayAllowPrivateLAN, BlockedPorts: blockedGatewayPorts})
-	if _, whErr := webhookSvc.SubscribeSystemUpdateEvents(eventBus); whErr != nil {
-		slog.Warn("failed to subscribe outbound webhooks to system update events", "error", whErr)
 	}
 	updateSvc, err := coreops.NewUpdateService(coreops.UpdateServiceConfig{
 		DataDir: cfg.DataDir, CurrentVersion: config.Version, Commit: config.Commit, BuildTime: config.BuildTime,

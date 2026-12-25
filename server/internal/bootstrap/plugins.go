@@ -46,6 +46,7 @@ import (
 	platformha "github.com/fdbase/fdbase/server/internal/platform/ha"
 	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
 	platformmem "github.com/fdbase/fdbase/server/internal/platform/memory"
+	platformwebhooks "github.com/fdbase/fdbase/server/internal/platform/webhooks"
 	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/internal/server"
 	"github.com/fdbase/fdbase/server/internal/storage"
@@ -78,6 +79,7 @@ var (
 	CapKBConnectorsService = extruntime.NewToken[*kbconnectors.Service]("mod.svc.kbconnectors", "v2")
 	CapWireHub             = extruntime.NewToken[*extwire.Hub]("core.svc.wire_hub", "v2")
 	CapBlobStore           = extruntime.NewToken[drivers.BlobStore]("core.svc.blob_store", "v2")
+	CapWebhookService      = extruntime.NewToken[*platformwebhooks.Service]("core.svc.webhooks", "v2")
 	CapDevStudioService    = extruntime.NewToken[*devstudio.Service]("mod.svc.devstudio", "v2")
 
 	// Narrow cross-layer adapter tokens provided exclusively by enabled Layer 3 module Scopes

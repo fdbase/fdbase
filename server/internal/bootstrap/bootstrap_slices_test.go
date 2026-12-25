@@ -31,6 +31,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	platformha "github.com/fdbase/fdbase/server/internal/platform/ha"
 	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
+	platformwebhooks "github.com/fdbase/fdbase/server/internal/platform/webhooks"
 	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/internal/storage"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
@@ -717,5 +718,36 @@ func TestRouterAndDaemonHelpers_Coverage(t *testing.T) {
 	// Ensure unused os import stays clean via temp check.
 	if _, err := os.Stat(tk.DataDir); err != nil || !strings.HasPrefix(tk.DataDir, "/") {
 		t.Fatalf("unexpected DataDir: %q err=%v", tk.DataDir, err)
+	}
+}
+
+func TestResolveWebhookService_SharedInjectionAndBlockedPortsFallback(t *testing.T) {
+	shared := platformwebhooks.NewService(platformwebhooks.Config{
+		AllowPrivateWebhooks: true,
+		BlockedPorts:         []int{8080},
+	})
+	bag := NewServiceBag()
+	SetService(bag, CapWebhookService, shared)
+
+	got := resolveWebhookService(&BuiltinBootstrapState{
+		Cfg:      config.Config{Port: "8080", GatewayAllowPrivateLAN: true},
+		Services: bag,
+	})
+	if got != shared {
+		t.Fatalf("expected resolveWebhookService to reuse injected shared WebhookSvc, got %p != %p", got, shared)
+	}
+
+	// Fallback path without injected ServiceBag entry MUST still block daemon's own listen port.
+	fallback := resolveWebhookService(&BuiltinBootstrapState{
+		Cfg: config.Config{Port: "18080", GatewayAllowPrivateLAN: true},
+	})
+	if fallback == nil {
+		t.Fatal("expected non-nil fallback webhook service")
+	}
+	if _, err := fallback.ValidateURL("http://127.0.0.1:18080/api/v1/healthz"); err == nil {
+		t.Fatal("expected fallback resolveWebhookService to block self listen port 18080 even with GatewayAllowPrivateLAN=true")
+	}
+	if got := fallback.Policy().BlockedPorts; len(got) != 1 || got[0] != 18080 {
+		t.Fatalf("expected fallback BlockedPorts=[18080], got %v", got)
 	}
 }

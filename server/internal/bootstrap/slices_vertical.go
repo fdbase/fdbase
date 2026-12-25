@@ -30,6 +30,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/modules/kbconnectors"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
+	"github.com/fdbase/fdbase/server/internal/platform/netsec"
 	platformwebhooks "github.com/fdbase/fdbase/server/internal/platform/webhooks"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
@@ -49,6 +50,25 @@ func resolveExtToolRegistry(st *BuiltinBootstrapState) *extruntime.ToolRegistry 
 		return st.Container.Tools()
 	}
 	return nil
+}
+
+func resolveWebhookService(st *BuiltinBootstrapState) *platformwebhooks.Service {
+	if svc, ok := GetService(st.Services, CapWebhookService); ok && svc != nil {
+		return svc
+	}
+	var blockedPorts []int
+	if listenPort := netsec.ParseListenPort(st.Cfg.Port); listenPort > 0 {
+		blockedPorts = []int{listenPort}
+	}
+	cfg := platformwebhooks.Config{
+		Vault:                st.Vault,
+		AllowPrivateWebhooks: st.Cfg.GatewayAllowPrivateLAN,
+		BlockedPorts:         blockedPorts,
+	}
+	if st.DBMgr != nil {
+		cfg.Pool = st.DBMgr.Pooled()
+	}
+	return platformwebhooks.NewService(cfg)
 }
 
 func sliceWorkflows() BuiltinSlice {
@@ -135,11 +155,7 @@ func sliceWorkflows() BuiltinSlice {
 				slog.Warn("workflows mcp publisher initial sync failed", "error", err)
 			}
 			s.Defer(func(context.Context) error { mcpPub.Close(); return nil })
-			whSvc := platformwebhooks.NewService(platformwebhooks.Config{
-				Pool:                 st.DBMgr.Pooled(),
-				Vault:                st.Vault,
-				AllowPrivateWebhooks: st.Cfg.GatewayAllowPrivateLAN,
-			})
+			whSvc := resolveWebhookService(st)
 			wfHandler := &apiworkflows.Handler{Auth: st.AuthSvc, Store: st.Store, Workflows: svc, Vault: st.Vault, Webhooks: whSvc, NodeCatalog: wfExecutor.ToolBridge(), MCPPublisher: mcpPub}
 			extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(wfHandler))
 			return nil
@@ -300,11 +316,7 @@ func sliceDevStudio() BuiltinSlice {
 				return err
 			}
 			svc := mod.Service()
-			whSvc := platformwebhooks.NewService(platformwebhooks.Config{
-				Pool:                 st.DBMgr.Pooled(),
-				Vault:                st.Vault,
-				AllowPrivateWebhooks: st.Cfg.GatewayAllowPrivateLAN,
-			})
+			whSvc := resolveWebhookService(st)
 			extruntime.Provide(s, CapDevStudioService, svc)
 			extruntime.Provide(s, extruntime.CapSkillCatalogReader, apibridge.NewSkillCatalog(svc))
 			extruntime.Provide(s, CapExtDevStudioLister, buildExtDevStudioLister(svc))
