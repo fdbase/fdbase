@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"path/filepath"
 	"strings"
 
@@ -12,36 +11,31 @@ import (
 
 	apiapprovals "github.com/fdbase/fdbase/server/internal/api/approvals"
 	apichannels "github.com/fdbase/fdbase/server/internal/api/channels"
-	apiconv "github.com/fdbase/fdbase/server/internal/api/conversations"
 	apiext "github.com/fdbase/fdbase/server/internal/api/extensions"
 	"github.com/fdbase/fdbase/server/internal/api/httpx"
 	apikb "github.com/fdbase/fdbase/server/internal/api/kb"
 	apiops "github.com/fdbase/fdbase/server/internal/api/ops"
+	apirefinery "github.com/fdbase/fdbase/server/internal/api/refinery"
 	apisamples "github.com/fdbase/fdbase/server/internal/api/samples"
 	apitables "github.com/fdbase/fdbase/server/internal/api/tables"
-	"github.com/fdbase/fdbase/server/internal/compose"
-	"github.com/fdbase/fdbase/server/internal/compose/aiwiring"
 	"github.com/fdbase/fdbase/server/internal/compose/apibridge"
 	"github.com/fdbase/fdbase/server/internal/compose/clusterbridge"
 	"github.com/fdbase/fdbase/server/internal/compose/ontologywire"
 	"github.com/fdbase/fdbase/server/internal/compose/providers"
-	"github.com/fdbase/fdbase/server/internal/compose/toolproviders"
 	"github.com/fdbase/fdbase/server/internal/config"
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
 	"github.com/fdbase/fdbase/server/internal/ext/bridge"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
-	"github.com/fdbase/fdbase/server/internal/modules/agentrooms"
 	"github.com/fdbase/fdbase/server/internal/modules/channels"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
+	"github.com/fdbase/fdbase/server/internal/modules/ragpgvector"
+	"github.com/fdbase/fdbase/server/internal/modules/refinery"
 	"github.com/fdbase/fdbase/server/internal/modules/samples"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	platformcrypto "github.com/fdbase/fdbase/server/internal/platform/crypto"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
-	"github.com/fdbase/fdbase/server/internal/runtime/agent"
-	"github.com/fdbase/fdbase/server/internal/server"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
@@ -207,8 +201,8 @@ func sliceChannels() BuiltinSlice {
 					Store: channels.NewStore(st.DBMgr.Pooled(), st.Vault), Hub: wsHub, WebhookVerifier: bridge.NewWebhookVerifier(), EventBus: st.EventBus,
 					Locker: drivers.NewMemoryLocker(), InboundSink: &ChannelInboundAdapter{
 						VFS: resolveService(st, CapKBVFS), Refinery: resolveService(st, CapRefineryTrigger),
-						GetConvs: func() *conversations.Service {
-							c, _ := extruntime.LookupOne(st.Container, CapConversationsService)
+						GetSink: func() contracts.ChannelConversationSink {
+							c, _ := extruntime.LookupOne(st.Container, CapChannelConversationSink)
 							return c
 						},
 					},
@@ -236,108 +230,75 @@ func sliceChannels() BuiltinSlice {
 	}
 }
 
-type convRunControlAdapter struct {
-	svc *conversations.Service
-}
-
-func (a convRunControlAdapter) AbortConversation(ctx context.Context, convID string) error {
-	return a.svc.AbortConversation(ctx, convID)
-}
-
-func (a convRunControlAdapter) KillSwitchAll(ctx context.Context, orgID string) error {
-	_, err := a.svc.KillSwitchAll(ctx, orgID)
-	return err
-}
-
-func sliceConversations() BuiltinSlice {
-	return BuiltinSlice{
-		Slug:             conversations.ModuleSlug,
-		Manifest:         conversations.ManifestV2,
-		OpenAPIRegistrar: func() httpx.RouteRegistrar { return &apiconv.Handler{} },
-		BuildPlugin: func(ctx context.Context, st *BuiltinBootstrapState) extruntime.Plugin {
-			var pool *pgxpool.Pool
-			if st.DBMgr != nil {
-				pool = st.DBMgr.Pooled()
+// ActivateRAGPluginIfEnabled activates optional ext-rag-pgvector when enabled.
+func ActivateRAGPluginIfEnabled(ctx context.Context, st *BuiltinBootstrapState) error {
+	if st == nil || st.Container == nil || !st.RAGEnabled || st.DBMgr == nil {
+		return nil
+	}
+	ragPlugin := builtinPlugin{
+		manifest: ragpgvector.ManifestV2(),
+		apply: func(s *extruntime.Scope) error {
+			mod := ragpgvector.NewModule(ragpgvector.Config{Pool: st.DBMgr.Pooled(), DirectPool: st.DBMgr.Direct(), EventBus: st.EventBus, Admission: st.MemAdmission})
+			if err := mod.Init(ctx, nil); err != nil {
+				return fmt.Errorf("init %s: %w", ragpgvector.ModuleSlug, err)
 			}
-			convSvc, _ := GetService(st.Services, CapConversationsService)
-			convHub, _ := GetService(st.Services, CapConversationsHub)
-			runnerReg := resolveService(st, CapRunnerRegistry)
-			ownedSvc := false
-			var convStore *conversations.PGStore
-
-			if convSvc == nil && pool != nil {
-				runtimeDriver, _ := GetService(st.Services, capRuntimeDriver)
-				cBridge, _ := GetService(st.Services, capClusterBridge)
-				computeNodeHub, _ := GetService(st.Services, capComputeNodeHub)
-				runTokens, _ := GetService(st.Services, capRunTokens)
-				nodeID, _ := GetService(st.Services, capNodeID)
-				if runnerReg == nil {
-					InitCoreAgentKernel(st, runtimeDriver, cBridge, runTokens, nodeID)
-					runnerReg = resolveService(st, CapRunnerRegistry)
-				}
-				convStore = conversations.NewPGStore(pool)
-				if convHub == nil {
-					convHub = conversations.NewHub(0)
-				}
-				if st.AIDeps != nil {
-					st.AIDeps.RunnerRegistry, st.AIDeps.ConvStore, st.AIDeps.ConvHub = runnerReg, convStore, convHub
-				}
-				convSvc = conversations.NewService(convStore, convHub, st.MemAdmission, aiwiring.BuildUnifiedConversationRunner(st.AIDeps), conversations.WithOwnerNode(nodeID), conversations.WithEventBus(st.EventBus))
-				ownedSvc = true
-				aiwiring.AttachDesktopMirroredRunBridge(computeNodeHub, agent.NewPGStore(pool), convHub)
-				probe := server.ProbePiRuntime(ctx, st.Cfg.PiBin)
-				slog.Info("conversations module activated", "pi_available", probe.Available, "pi_version", probe.Version)
+			if err := mod.Start(ctx); err != nil {
+				return fmt.Errorf("start %s: %w", ragpgvector.ModuleSlug, err)
 			}
-
-			return conversations.NewPlugin(conversations.PluginConfig{
-				Pool: pool, Service: convSvc, Hub: convHub, RunnerRegistry: runnerReg,
-				MountExtra: func(s *extruntime.Scope, svc *conversations.Service, reg *agent.RunnerRegistry) error {
-					if ownedSvc && svc != nil {
-						s.Defer(func(dCtx context.Context) error { return svc.Close(dCtx) })
-					}
-					if convStore != nil && st.ToolRegistry != nil {
-						st.ToolRegistry.RegisterInScope(s, &toolproviders.ConversationsProvider{Store: convStore, ResolveSpaceSlug: resolveToolSpaceSlug(st)})
-					}
-					if svc != nil {
-						extruntime.Provide(s, CapConversationsRunCtrl, ConversationsRunControl(convRunControlAdapter{svc: svc}))
-						extruntime.Provide(s, CapSearchEnricher, SearchEnricher(func(ss *compose.SearchService) { ss.Conversations = svc }))
-						RegisterSpaceInUseGuardInScope(s, st.Store, "conversations", svc.HasSpaceConversations)
-						s.RegisterSearchProvider(&providers.ConversationsSearchProvider{Conversations: svc}, extruntime.WithSearchKinds("conversations"), extruntime.WithSearchPriority(70))
-						s.RegisterResolver([]string{"conversations", "chat", "conv"}, &providers.ConversationsResolver{
-							Store: st.Store, Conversations: svc,
-							CheckProjectAccess: func(cCtx context.Context, projectID string) error {
-								projSvc, _ := extruntime.LookupOne(st.Container, CapProjectsService)
-								return providers.CheckProjectIDAccess(cCtx, st.AuthSvc, projSvc, projectID, false)
-							},
-						})
-					}
-					if reg != nil {
-						providers.RegisterMCPRuntimeToolsInScope(s, providers.MCPBuiltinDeps{Auth: st.AuthSvc, Store: st.Store, Gateway: st.GWStore, RunnerRegistry: reg})
-					}
-					if st.GDPRSvc != nil && pool != nil {
-						unsub := st.GDPRSvc.RegisterDSARHook(conversations.ModuleSlug, conversations.NewDSARHook(pool))
-						s.Defer(func(context.Context) error { unsub(); return nil })
-					}
-					convHandler := &apiconv.Handler{
-						Auth: st.AuthSvc, Store: st.Store, Gateway: st.GWStore, Audit: st.AuditSvc,
-						Conversations: svc, Compute: st.ComputeSvc, HA: st.HABus,
-						CheckProjectAccess: func(cCtx context.Context, projectID, spaceID string) error {
-							projSvc, _ := extruntime.LookupOne(st.Container, CapProjectsService)
-							return httpx.CheckProjectBridgeReadAccess(cCtx, st.AuthSvc, apibridge.NewProjects(projSvc), projectID, spaceID)
-						},
-					}
-					extruntime.Inject(s, CapAgentRoomsService, func(child *extruntime.Scope, ar *agentrooms.Service) error {
-						convHandler.SetAgentRooms(apibridge.NewAgentProfiles(ar))
-						child.Defer(func(context.Context) error { convHandler.SetAgentRooms(nil); return nil })
-						return nil
-					})
-					extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(convHandler))
-					s.MountRoute("/api/v1/ext/routes/"+conversations.ModuleSlug, PluginStatusHandler(conversations.ModuleSlug))
-					return nil
-				},
-			})
+			if err := registerBuiltinModuleInScope(st, s, mod); err != nil {
+				_ = mod.Stop(ctx)
+				return fmt.Errorf("register %s in extRegistry: %w", ragpgvector.ModuleSlug, err)
+			}
+			s.Defer(func(dCtx context.Context) error { return mod.Stop(dCtx) })
+			s.MountRoute("/api/v1/ext/routes/"+ragpgvector.ModuleSlug, PluginStatusHandler(ragpgvector.ModuleSlug))
+			chunkStore := mod.Store()
+			extruntime.Provide(s, CapChunkIndex, contracts.ChunkIndexStore(chunkStore))
+			if st.Store != nil {
+				s.RegisterResolver(nil, &providers.DocumentChunkFallbackResolver{Store: st.Store, ChunkIndex: chunkStore})
+			}
+			return nil
 		},
 	}
+	if err := st.Container.Register(ragPlugin); err != nil {
+		return err
+	}
+	return st.Container.ActivatePlugin(ctx, ragpgvector.ModuleSlug)
+}
+
+// ActivateRefineryPluginIfEnabled registers and activates optional ext-refinery when RefineryActive is true.
+func ActivateRefineryPluginIfEnabled(ctx context.Context, st *BuiltinBootstrapState) error {
+	if st == nil || st.Container == nil || !st.RefineryActive {
+		return nil
+	}
+	kbRefinery, _ := GetService(st.Services, CapRefineryService)
+	if kbRefinery == nil {
+		return nil
+	}
+	kbEmbedder, _ := GetService(st.Services, CapKBEmbedder)
+	var qEmb contracts.QueryEmbedder
+	if kbEmbedder != nil {
+		qEmb = kbEmbedder
+	}
+	kbVFS, _ := GetService(st.Services, CapKBVFS)
+	var vfsBridge contracts.VFSRefineryBridge
+	if kbVFS != nil {
+		vfsBridge = kbVFS
+	}
+	refPlugin := refinery.NewPlugin(refinery.PluginConfig{
+		Version: config.Version, DataDir: st.Cfg.DataDir, VFS: vfsBridge, EventBus: st.EventBus,
+		Admission: st.MemAdmission, Embedder: kbEmbedder, QueryEmbedder: qEmb, Service: kbRefinery,
+		MountHTTP: func(s *extruntime.Scope, svc *refinery.RefineryService, _ contracts.QueryEmbedder) error {
+			RegisterRefineryJobHandlers(st.JobPool, svc)
+			h := &apirefinery.Handler{Auth: st.AuthSvc, Store: st.Store, Refinery: svc, Jobs: st.JobPool}
+			s.Defer(func(context.Context) error { h.SetRefinery(nil); return nil })
+			extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(h))
+			return nil
+		},
+	})
+	if err := st.Container.Register(refPlugin); err != nil {
+		return err
+	}
+	return st.Container.ActivatePlugin(ctx, refinery.ModuleSlug)
 }
 
 func sliceSamples() BuiltinSlice {
@@ -436,20 +397,20 @@ func buildExtChannelLister(chSvc *channels.Service) func(context.Context, string
 }
 
 // ChannelInboundAdapter persists inbound channel attachments to Space VFS and messages
-// to unified conversations.
+// to an optional conversations sink via Layer 2 contracts.
 type ChannelInboundAdapter struct {
 	VFS      *kb.VFSService
 	Refinery contracts.RefineryTrigger
-	Convs    *conversations.Service
-	GetConvs func() *conversations.Service
+	Sink     contracts.ChannelConversationSink
+	GetSink  func() contracts.ChannelConversationSink
 }
 
-func (s *ChannelInboundAdapter) resolveConvs() *conversations.Service {
-	if s.Convs != nil {
-		return s.Convs
+func (s *ChannelInboundAdapter) resolveSink() contracts.ChannelConversationSink {
+	if s.Sink != nil {
+		return s.Sink
 	}
-	if s.GetConvs != nil {
-		return s.GetConvs()
+	if s.GetSink != nil {
+		return s.GetSink()
 	}
 	return nil
 }
@@ -476,52 +437,20 @@ func (s *ChannelInboundAdapter) RecordInbound(ctx context.Context, in channels.I
 		}
 	}
 
-	res := channels.InboundRecordResult{
-		AttachmentURIs: attachmentURIs,
-	}
-	convs := s.resolveConvs()
-	if convs == nil {
+	res := channels.InboundRecordResult{AttachmentURIs: attachmentURIs}
+	sink := s.resolveSink()
+	if sink == nil {
 		return res, nil
 	}
-
-	title := in.SenderName
-	if title == "" {
-		title = in.ExternalThreadKey
-	}
-	if title == "" {
-		title = "Channel Thread"
-	}
-	conv, err := convs.EnsureExternalThreadConversation(ctx, conversations.CreateConversationInput{
-		OrgID:             in.OrgID,
-		SpaceSlug:         spaceSlug,
-		Origin:            conversations.OriginChannel,
-		SourceDriver:      in.SourceDriver,
-		ChannelID:         in.ChannelID,
-		ExternalThreadKey: in.ExternalThreadKey,
-		ContactKey:        in.SenderHandle,
-		Title:             title,
-		Kind:              conversations.KindChannel,
-		Mode:              conversations.ModeDirect,
+	rec, err := sink.RecordChannelInbound(ctx, contracts.ChannelInboundConversationInput{
+		OrgID: in.OrgID, SpaceSlug: spaceSlug, SourceDriver: in.SourceDriver,
+		ChannelID: in.ChannelID, ExternalThreadKey: in.ExternalThreadKey,
+		SenderHandle: in.SenderHandle, SenderName: in.SenderName,
+		ExternalMessageID: in.ExternalMessageID, ContentMarkdown: in.ContentMarkdown,
 	})
 	if err != nil {
 		return res, err
 	}
-	res.ConversationID = conv.ID
-	if strings.TrimSpace(in.ContentMarkdown) != "" {
-		actorOrgID := strings.TrimSpace(in.OrgID)
-		if actorOrgID == "" {
-			actorOrgID = conv.OrgID
-		}
-		sendRes, sendErr := convs.SendUserMessage(ctx, conversations.Actor{
-			OrgID:             actorOrgID,
-			DisplayName:       in.SenderName,
-			ExternalMessageID: in.ExternalMessageID,
-		}, conv.ID, in.ContentMarkdown, conversations.RunModeExecute)
-		if sendErr != nil {
-			return res, sendErr
-		}
-		res.MessageSeq = sendRes.UserMessage.Seq
-		res.Deduplicated = sendRes.UserMessage.Deduplicated
-	}
+	res.ConversationID, res.MessageSeq, res.Deduplicated = rec.ConversationID, rec.MessageSeq, rec.Deduplicated
 	return res, nil
 }

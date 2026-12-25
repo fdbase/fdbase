@@ -543,13 +543,14 @@ type UpdateRunSyncInput struct {
 
 // ListRunsFilter filters `agent_runs` records returned by ListRunsByFilter.
 type ListRunsFilter struct {
-	OrgID           string
-	SpaceID         string
-	AllowedSpaceIDs []string
-	ConversationID  string
-	Status          string
-	Limit           int
-	Offset          int
+	OrgID                  string
+	SpaceID                string
+	AllowedSpaceIDs        []string
+	ConversationID         string
+	Status                 string
+	PrivateConvOwnerUserID string
+	Limit                  int
+	Offset                 int
 }
 
 // AbortedRunRef pairs an aborted run ID with its optional conversation ID for SSE fan-out.
@@ -564,4 +565,31 @@ type KillSwitchResult struct {
 	AbortedCount  int      `json:"aborted_count"`
 	AbortedRunIDs []string `json:"aborted_run_ids"`
 	ElapsedMs     int64    `json:"elapsed_ms"`
+}
+
+// ChannelInboundConversationInput carries normalized inbound channel metadata
+// from mod-channels to an optional conversations provider via Layer 2 contracts.
+type ChannelInboundConversationInput struct {
+	OrgID             string
+	SpaceSlug         string
+	SourceDriver      string
+	ChannelID         string
+	ExternalThreadKey string
+	SenderHandle      string
+	SenderName        string
+	ExternalMessageID string
+	ContentMarkdown   string
+}
+
+// ChannelInboundConversationResult returns the persisted conversation/message metadata.
+type ChannelInboundConversationResult struct {
+	ConversationID string
+	MessageSeq     int64
+	Deduplicated   bool
+}
+
+// ChannelConversationSink decouples bootstrap/slices_foundation.go's channel inbound adapter
+// from concrete internal/modules/conversations types.
+type ChannelConversationSink interface {
+	RecordChannelInbound(ctx context.Context, in ChannelInboundConversationInput) (ChannelInboundConversationResult, error)
 }

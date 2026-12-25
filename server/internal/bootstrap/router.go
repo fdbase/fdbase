@@ -476,9 +476,7 @@ func buildHACallbacks(rt ControlPlaneRuntime, authEvents *auth.EventHub, compute
 				cCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 				defer cancel()
 				if ctrl, ok := extruntime.LookupOne(rt.CordisContainer, CapConversationsRunCtrl); ok && ctrl != nil && sig.ConvID != "" {
-					if err := ctrl.AbortConversation(cCtx, sig.ConvID); err != nil {
-						slog.Warn("ha remote run_cancel local abort failed", "conversation_id", sig.ConvID, "error", err)
-					}
+					_ = ctrl.AbortConversation(cCtx, sig.ConvID)
 				}
 				if ag, ok := extruntime.LookupOne(rt.CordisContainer, CapAgentService); ok && ag != nil && sig.RunID != "" {
 					_, _ = ag.CancelRun(cCtx, sig.RunID, sig.Reason)
@@ -490,9 +488,7 @@ func buildHACallbacks(rt ControlPlaneRuntime, authEvents *auth.EventHub, compute
 				ksCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 				defer cancel()
 				if ctrl, ok := extruntime.LookupOne(rt.CordisContainer, CapConversationsRunCtrl); ok && ctrl != nil {
-					if err := ctrl.KillSwitchAll(ksCtx, sig.OrgID); err != nil {
-						slog.Warn("ha remote kill_switch local execution failed", "org_id", sig.OrgID, "error", err)
-					}
+					_ = ctrl.KillSwitchAll(ksCtx, sig.OrgID)
 				}
 				if ag, ok := extruntime.LookupOne(rt.CordisContainer, CapAgentService); ok && ag != nil {
 					_, _ = ag.KillSwitchAll(ksCtx, sig.OrgID)

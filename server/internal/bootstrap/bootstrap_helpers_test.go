@@ -276,7 +276,7 @@ func TestRuntimeHelpersAndBootstrapWiringPG17(t *testing.T) {
 		return conversations.RunResult{ContentMD: "ack"}, nil
 	}))
 
-	inbound := &ChannelInboundAdapter{VFS: vfs, Convs: convSvc}
+	inbound := &ChannelInboundAdapter{VFS: vfs, Sink: conversations.NewChannelConversationSink(convSvc)}
 	inRes, err := inbound.RecordInbound(ctx, channels.InboundRecordInput{
 		OrgID:             tk.Org.ID,
 		ChannelSlug:       "slack",
