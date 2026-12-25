@@ -708,6 +708,16 @@ func TestAdoptExternal_PG17_RealBuiltinMigrationsAdoptRestartAndRollback(t *test
 		}
 	}
 
+	// Simulate pre-#198 legacy hosts where public.agent_runs still held physical FKs to
+	// conversations & conversation_participants so incoming FK detection/softening stays covered.
+	if _, err := tk.Pool.Exec(ctx, `
+		ALTER TABLE public.agent_runs
+			ADD CONSTRAINT agent_runs_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES public.conversations(id) ON DELETE CASCADE,
+			ADD CONSTRAINT agent_runs_participant_id_fkey FOREIGN KEY (participant_id) REFERENCES public.conversation_participants(id) ON DELETE SET NULL
+	`); err != nil {
+		t.Fatalf("attach legacy agent_runs FKs: %v", err)
+	}
+
 	// 3. DryRun on workspace-hub-chat MUST detect BOTH incoming FKs from public.agent_runs
 	//    (conversation_id already indexed; participant_id unindexed) and plan space_slug backfill!
 	hubDry, err := overlay.AdoptExternalPluginTables(ctx, tk.Pool, overlay.AdoptExternalOptions{

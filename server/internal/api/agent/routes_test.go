@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -459,4 +460,113 @@ func TestHeadlessAgentRunsAPI_FullLifecycle_ACL_Sync_SSE_KillSwitch_PG17(t *test
 	if err := json.Unmarshal(raw, &ksRes); err != nil || ksRes.AbortedCount < 1 {
 		t.Fatalf("expected kill-switch aborted_count >= 1, got %s err=%v", raw, err)
 	}
+
+	// 9. Hardening guards: work_dir locality restriction, AgentProfile space/policy checks,
+	//    and approval_mode anti-downgrade rank check.
+	runnerDelay.Store(0)
+	resp, raw = tk.AuthRequest(t, writer, http.MethodPost, "/api/v1/agent/runs", map[string]any{
+		"space_slug": sp.Slug,
+		"prompt":     "server work_dir should fail",
+		"work_dir":   "/etc/shadow",
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("work_dir on default/server_process run expected 400, got %d: %s", resp.StatusCode, raw)
+	}
+
+	otherSpace := tk.CreateSpace(t, "agent-other-sp", "Other Space")
+	profSameSpaceID := uuid.NewString()
+	profOtherSpaceID := uuid.NewString()
+	profBlockedPolicyID := uuid.NewString()
+	h.SetAgentRooms(&stubAgentProfileLookup{
+		profiles: map[string]contracts.AgentProfileBridgeSnapshot{
+			profSameSpaceID: {
+				ID:            profSameSpaceID,
+				SpaceID:       sp.ID,
+				Slug:          "strict-coder",
+				Name:          "Strict Coder",
+				Engine:        "pi",
+				ModelAlias:    "default",
+				DefaultPolicy: json.RawMessage(`{"approval_mode":"confirm_write"}`),
+			},
+			profOtherSpaceID: {
+				ID:      profOtherSpaceID,
+				SpaceID: otherSpace.ID,
+				Slug:    "other-space-agent",
+				Name:    "Other Space Agent",
+			},
+			profBlockedPolicyID: {
+				ID:      profBlockedPolicyID,
+				SpaceID: sp.ID,
+				Slug:    "cloud-only-agent",
+				Name:    "Cloud Only Agent",
+			},
+		},
+		validateErrByID: map[string]error{
+			profBlockedPolicyID: errors.New("profile violates space local_only policy"),
+		},
+	})
+	t.Cleanup(func() { h.SetAgentRooms(nil) })
+
+	// Cross-space AgentProfile MUST be rejected with 404.
+	resp, raw = tk.AuthRequest(t, writer, http.MethodPost, "/api/v1/agent/runs", map[string]any{
+		"space_slug":       sp.Slug,
+		"prompt":           "cross-space profile attempt",
+		"agent_profile_id": profOtherSpaceID,
+	})
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("cross-space agent_profile_id expected 404, got %d: %s", resp.StatusCode, raw)
+	}
+
+	// Policy-violating AgentProfile MUST be rejected with 403.
+	resp, raw = tk.AuthRequest(t, writer, http.MethodPost, "/api/v1/agent/runs", map[string]any{
+		"space_slug":       sp.Slug,
+		"prompt":           "blocked policy profile attempt",
+		"agent_profile_id": profBlockedPolicyID,
+	})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("ValidateProfileForSpace failure expected 403, got %d: %s", resp.StatusCode, raw)
+	}
+
+	// Loosening approval_mode from profile's confirm_write -> auto MUST be rejected with 403.
+	resp, raw = tk.AuthRequest(t, writer, http.MethodPost, "/api/v1/agent/runs", map[string]any{
+		"space_slug":       sp.Slug,
+		"prompt":           "downgrade approval attempt",
+		"agent_profile_id": profSameSpaceID,
+		"approval_mode":    "auto",
+	})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("approval_mode downgrade (confirm_write -> auto) expected 403, got %d: %s", resp.StatusCode, raw)
+	}
+
+	// Tightening approval_mode from profile's confirm_write -> confirm_all MUST succeed -> 202.
+	resp, raw = tk.AuthRequest(t, writer, http.MethodPost, "/api/v1/agent/runs", map[string]any{
+		"space_slug":       sp.Slug,
+		"prompt":           "tighten approval ok",
+		"agent_profile_id": profSameSpaceID,
+		"approval_mode":    "confirm_all",
+		"wait":             true,
+	})
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("approval_mode tightening (confirm_write -> confirm_all) expected 202, got %d: %s", resp.StatusCode, raw)
+	}
+}
+
+type stubAgentProfileLookup struct {
+	profiles        map[string]contracts.AgentProfileBridgeSnapshot
+	validateErrByID map[string]error
+}
+
+func (s *stubAgentProfileLookup) GetProfile(_ context.Context, _, profileID string) (*contracts.AgentProfileBridgeSnapshot, error) {
+	p, ok := s.profiles[profileID]
+	if !ok {
+		return nil, runtimeagent.ErrNotFound
+	}
+	return &p, nil
+}
+
+func (s *stubAgentProfileLookup) ValidateProfileForSpace(prof contracts.AgentProfileBridgeSnapshot, _ string) error {
+	if err := s.validateErrByID[prof.ID]; err != nil {
+		return err
+	}
+	return nil
 }
