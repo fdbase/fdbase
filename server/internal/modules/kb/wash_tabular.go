@@ -26,7 +26,11 @@ var (
 	reAuditPercent = regexp.MustCompile(`\d+(?:\.\d+)?\s*%`)
 	reAuditMoney   = regexp.MustCompile(`[¥￥$€£]\s*\d[\d,]*(?:\.\d+)?(?:\s*[万亿千百kKmM])?|\d[\d,]*(?:\.\d+)?\s*(?:万元|亿元|元|美元|USD|RMB|CNY|万|亿)`)
 	reAuditNumber  = regexp.MustCompile(`\b\d[\d,]*(?:\.\d+)?\b`)
+	reAuditFDBURI  = regexp.MustCompile(`fdb://[^\s)]+`)
+	reAuditHexHash = regexp.MustCompile(`\b[0-9a-fA-F]{16,64}\b`)
 )
+
+const maxTabularPreviewScanRows = 5000
 
 // AuditNumericFidelity deterministically extracts amounts, percentages, dates, clause numbers,
 // and significant numerals from rawText vs cleanedMD to detect LLM hallucination or silent omissions.
@@ -92,8 +96,8 @@ func extractAuditTokens(text string) map[string]string {
 		return tokens
 	}
 	// Strip fdb:// URIs and hex hashes so UUID digits don't trigger false alarms.
-	sanitized := regexp.MustCompile(`fdb://[^\s)]+`).ReplaceAllString(text, " ")
-	sanitized = regexp.MustCompile(`\b[0-9a-fA-F]{16,64}\b`).ReplaceAllString(sanitized, " ")
+	sanitized := reAuditFDBURI.ReplaceAllString(text, " ")
+	sanitized = reAuditHexHash.ReplaceAllString(sanitized, " ")
 
 	add := func(norm, raw string) {
 		if norm == "" {
@@ -154,7 +158,7 @@ type tabularSample struct {
 
 func (s *VFSService) extractTabularSample(ctx context.Context, format string, data []byte, sheetName string, maxSample int) (tabularSample, error) {
 	if format == "csv" || format == "tsv" {
-		rows, total, err := readCSVRows(data, format == "tsv", maxSample)
+		rows, total, err := readCSVRowsBounded(data, format == "tsv", maxSample, maxTabularPreviewScanRows)
 		if err != nil {
 			return tabularSample{}, err
 		}
@@ -222,6 +226,9 @@ func (s *VFSService) extractTabularSample(ctx context.Context, format string, da
 			sampleRows = append(sampleRows, cols)
 		}
 		rowIdx++
+		if rowIdx >= maxTabularPreviewScanRows {
+			break
+		}
 	}
 	if err := rowsIter.Error(); err != nil {
 		return tabularSample{}, err
@@ -311,6 +318,10 @@ func (s *VFSService) extractAllTabularRows(ctx context.Context, format string, d
 }
 
 func readCSVRows(data []byte, isTSV bool, limit int) ([][]string, int, error) {
+	return readCSVRowsBounded(data, isTSV, limit, 0)
+}
+
+func readCSVRowsBounded(data []byte, isTSV bool, limit, maxScan int) ([][]string, int, error) {
 	// Strip UTF-8 BOM if present.
 	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
 	r := csv.NewReader(bytes.NewReader(data))
@@ -333,8 +344,49 @@ func readCSVRows(data []byte, isTSV bool, limit int) ([][]string, int, error) {
 			rows = append(rows, rec)
 		}
 		total++
+		if maxScan > 0 && total >= maxScan {
+			break
+		}
 	}
 	return rows, total, nil
+}
+
+// isFormulaInjectionCell reports whether a cell value starts with a spreadsheet formula trigger
+// (=, +, -, @, \t, \r after optional leading whitespace) excluding plain signed numbers like "-12.5".
+func isFormulaInjectionCell(raw string) bool {
+	if raw == "" {
+		return false
+	}
+	if raw[0] == '\t' || raw[0] == '\r' {
+		return true
+	}
+	trimmed := strings.TrimLeftFunc(raw, unicode.IsSpace)
+	if trimmed == "" {
+		return false
+	}
+	switch trimmed[0] {
+	case '=', '@':
+		return true
+	case '+', '-':
+		if _, ok := ParseChineseCurrencyNumber(trimmed); ok {
+			return false
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+func countFormulaInjectionCells(rows [][]string) int {
+	n := 0
+	for _, row := range rows {
+		for _, cell := range row {
+			if isFormulaInjectionCell(cell) {
+				n++
+			}
+		}
+	}
+	return n
 }
 
 // InferTableWashPlanDeterministic analyzes only the first <=20 sample rows + merge-cell statistics

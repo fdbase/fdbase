@@ -99,6 +99,10 @@ export function normalizeInitialPanel(initialTab?: string | null): RightPanelMod
   return null;
 }
 
+export function isProposalsInitialTab(initialTab?: string | null): boolean {
+  return (initialTab ?? "").trim().toLowerCase() === "proposals";
+}
+
 export function resolveEffectiveRightPanel(
   rightPanel: RightPanelMode,
   caps: { gitEnabled: boolean; cloudEnabled: boolean; connectorsEnabled?: boolean },
@@ -109,28 +113,46 @@ export function resolveEffectiveRightPanel(
   return rightPanel;
 }
 
+const MOBILE_DETAIL_TITLES_ZH = {
+  git: "外部同步来源",
+  cloud: "外部云盘",
+  connectors: "外部知识库连接器",
+  topicHome: "分类首页",
+  spaceHome: "知识馆首页",
+} as const;
+
+const MOBILE_DETAIL_TITLES_EN = {
+  git: "External Sync Sources",
+  cloud: "Cloud Drives",
+  connectors: "External KB Connectors",
+  topicHome: "Topic Home",
+  spaceHome: "Space Home",
+} as const;
+
 export function resolveMobileDetailTitle(opts: {
   rightPanel: RightPanelMode;
   activeFilePath: string | null;
+  activeFolderPath?: string | null;
   activeGitKey: string | null;
   isZh: boolean;
 }): string {
-  if (opts.rightPanel === "git") {
-    return opts.isZh ? "Git 知识库" : "Git Repositories";
-  }
-  if (opts.rightPanel === "cloud") {
-    return opts.isZh ? "外部云盘" : "Cloud Drives";
-  }
-  if (opts.rightPanel === "connectors") {
-    return opts.isZh ? "外部知识库连接器" : "External KB Connectors";
-  }
+  const labels = opts.isZh ? MOBILE_DETAIL_TITLES_ZH : MOBILE_DETAIL_TITLES_EN;
+  if (opts.rightPanel === "git") return labels.git;
+  if (opts.rightPanel === "cloud") return labels.cloud;
+  if (opts.rightPanel === "connectors") return labels.connectors;
   if (opts.activeFilePath) {
-    return opts.activeFilePath.split("/").pop() || opts.activeFilePath;
+    const leaf = opts.activeFilePath.split("/").pop() || opts.activeFilePath;
+    if (leaf.toLowerCase() === "readme.md") return labels.topicHome;
+    return leaf;
   }
   if (opts.activeGitKey) {
     return opts.activeGitKey.split("/").pop() || opts.activeGitKey;
   }
-  return opts.isZh ? "文件预览" : "File Preview";
+  const cleanFolder = (opts.activeFolderPath ?? "").replace(/^\/+|\/+$/g, "");
+  if (cleanFolder) {
+    return cleanFolder.split("/").pop() || cleanFolder;
+  }
+  return labels.spaceHome;
 }
 
 export function extractActivePreviewRelPath(

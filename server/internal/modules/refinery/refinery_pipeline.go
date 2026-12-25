@@ -178,13 +178,15 @@ func (r *RefineryService) ExtractDocument(ctx context.Context, req ParseRequest,
 	}
 
 	var chunks []DocumentChunk
-	if ir != nil && len(ir.Blocks) > 0 {
-		chunks = ChunkCanonicalIR(ir, "", req.RelPath, r.chunkMaxRunes)
-	} else {
-		chunks = ChunkMarkdown(markdown, "", req.RelPath, r.chunkMaxRunes)
-	}
-	if engineName != "" || len(anchors) > 0 || fallback {
-		applySourceAnchors(chunks, anchors, engineName, fallback, fallbackReason)
+	if !opts.SkipChunking {
+		if ir != nil && len(ir.Blocks) > 0 {
+			chunks = ChunkCanonicalIR(ir, "", req.RelPath, r.chunkMaxRunes)
+		} else {
+			chunks = ChunkMarkdown(markdown, "", req.RelPath, r.chunkMaxRunes)
+		}
+		if engineName != "" || len(anchors) > 0 || fallback {
+			applySourceAnchors(chunks, anchors, engineName, fallback, fallbackReason)
+		}
 	}
 
 	var pageCount int

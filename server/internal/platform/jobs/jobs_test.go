@@ -1050,6 +1050,163 @@ func TestWorkerPoolUnlistensConnectionOnStop(t *testing.T) {
 	}
 }
 
+func TestDefaultQueuesIncludesKBGardener(t *testing.T) {
+	dq := DefaultQueues()
+	qc, ok := dq[QueueKBGardener]
+	if !ok {
+		t.Fatalf("expected DefaultQueues() to include %q, got %+v", QueueKBGardener, dq)
+	}
+	if qc.MaxWorkers != 4 {
+		t.Fatalf("DefaultQueues()[%q].MaxWorkers = %d, want 4", QueueKBGardener, qc.MaxWorkers)
+	}
+}
+
+func TestEnqueueDebouncedSlidingWindowAndRunningConflict(t *testing.T) {
+	pool, _ := openTempJobsDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	t1 := time.Now().UTC().Add(5 * time.Minute).Truncate(time.Microsecond)
+	first, err := EnqueueDebounced(ctx, pool, JobInput{
+		Queue:     QueueKBGardener,
+		Kind:      "kb.gardener.scan_folder",
+		DedupeKey: "gardener:space-1:docs",
+		RunAt:     t1,
+		Payload:   json.RawMessage(`{"dirty_since":"2026-01-01T00:00:00Z","seq":1}`),
+	})
+	if err != nil {
+		t.Fatalf("first EnqueueDebounced: %v", err)
+	}
+
+	// Second debounced enqueue with later RunAt extends run_at and refreshes payload in place.
+	t2 := t1.Add(3 * time.Minute)
+	second, err := EnqueueDebounced(ctx, pool, JobInput{
+		Queue:     QueueKBGardener,
+		Kind:      "kb.gardener.scan_folder",
+		DedupeKey: "gardener:space-1:docs",
+		RunAt:     t2,
+		Payload:   json.RawMessage(`{"dirty_since":"2026-01-01T00:00:00Z","seq":2}`),
+	})
+	if err != nil {
+		t.Fatalf("second EnqueueDebounced expected nil error on pending update, got %v", err)
+	}
+	if second.ID != first.ID {
+		t.Fatalf("expected same job ID %s, got %s", first.ID, second.ID)
+	}
+	if !second.RunAt.Equal(t2) {
+		t.Fatalf("expected run_at extended to %v, got %v", t2, second.RunAt)
+	}
+	var p2 struct {
+		Seq int `json:"seq"`
+	}
+	if err := json.Unmarshal(second.Payload, &p2); err != nil || p2.Seq != 2 {
+		t.Fatalf("expected updated payload with seq=2, got %s (err=%v)", string(second.Payload), err)
+	}
+
+	// Third debounced enqueue with EARLIER RunAt must keep GREATEST(run_at) while updating payload.
+	tEarlier := t1.Add(1 * time.Minute)
+	third, err := EnqueueWithOptions(ctx, pool, JobInput{
+		Queue:     QueueKBGardener,
+		Kind:      "kb.gardener.scan_folder",
+		DedupeKey: "gardener:space-1:docs",
+		RunAt:     tEarlier,
+		Payload:   json.RawMessage(`{"dirty_since":"2026-01-01T00:00:00Z","seq":3}`),
+	}, EnqueueOptions{UpdatePendingOnConflict: true})
+	if err != nil {
+		t.Fatalf("third EnqueueWithOptions: %v", err)
+	}
+	if third.ID != first.ID || !third.RunAt.Equal(t2) {
+		t.Fatalf("expected GREATEST run_at=%v preserved, got id=%s run_at=%v", t2, third.ID, third.RunAt)
+	}
+	var p3 struct {
+		Seq int `json:"seq"`
+	}
+	if err := json.Unmarshal(third.Payload, &p3); err != nil || p3.Seq != 3 {
+		t.Fatalf("expected payload seq=3, got %s (err=%v)", string(third.Payload), err)
+	}
+
+	// Once running, EnqueueDebouncedTx must NOT overwrite the running job and must keep tx healthy.
+	if _, err := pool.Exec(ctx, `UPDATE fdbase_jobs SET state='running', leased_by='w1' WHERE id=$1`, first.ID); err != nil {
+		t.Fatalf("mark running: %v", err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin tx: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	conflictJob, err := EnqueueDebouncedTx(ctx, tx, JobInput{
+		Queue:     QueueKBGardener,
+		Kind:      "kb.gardener.scan_folder",
+		DedupeKey: "gardener:space-1:docs",
+		RunAt:     t2.Add(5 * time.Minute),
+		Payload:   json.RawMessage(`{"seq":4}`),
+	})
+	if !errors.Is(err, ErrDuplicateJob) || conflictJob == nil || conflictJob.ID != first.ID {
+		t.Fatalf("expected (first, ErrDuplicateJob) while running, got (%+v, %v)", conflictJob, err)
+	}
+	var alive int
+	if err := tx.QueryRow(ctx, `SELECT 1`).Scan(&alive); err != nil || alive != 1 {
+		t.Fatalf("caller tx aborted after running conflict: alive=%d err=%v", alive, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit healthy tx: %v", err)
+	}
+}
+
+func TestDynamicRegisterAfterStartConsumesQueue(t *testing.T) {
+	pool, directPool := openTempJobsDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	wp, err := NewWorkerPool(WorkerPoolConfig{
+		Pool:         pool,
+		DirectPool:   directPool,
+		WorkerID:     "worker-dyn-register",
+		Channel:      "fdbase_jobs_dyn_reg",
+		Queues:       map[string]QueueConfig{QueueRefinery: {MaxWorkers: 1}},
+		PollInterval: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewWorkerPool: %v", err)
+	}
+	if err := wp.Start(ctx); err != nil {
+		t.Fatalf("wp.Start: %v", err)
+	}
+	t.Cleanup(func() {
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stopCancel()
+		_ = wp.Stop(stopCtx)
+	})
+	if err := wp.WaitReady(ctx); err != nil {
+		t.Fatalf("wp.WaitReady: %v", err)
+	}
+
+	// Register a brand-new queue AFTER Start has already been called.
+	handled := make(chan string, 1)
+	wp.Register("ext.dynamic.queue", "dyn.task", func(_ context.Context, job *Job) error {
+		handled <- job.ID
+		return nil
+	})
+
+	job, err := wp.Enqueue(ctx, JobInput{
+		Queue:   "ext.dynamic.queue",
+		Kind:    "dyn.task",
+		Payload: json.RawMessage(`{"ok":true}`),
+	})
+	if err != nil {
+		t.Fatalf("wp.Enqueue dynamic queue: %v", err)
+	}
+
+	select {
+	case gotID := <-handled:
+		if gotID != job.ID {
+			t.Fatalf("handled job %s, want %s", gotID, job.ID)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for dynamically registered queue handler after Start()")
+	}
+}
+
 func waitUntil(t *testing.T, timeout time.Duration, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)

@@ -837,6 +837,13 @@ export function HubView({
             sourceChannelId={capturePayload.sourceChannelId}
             sourceMessageRef={capturePayload.sourceMessageRef}
             onClose={() => setCapturePayload(null)}
+            onCaptured={(info) => {
+              if (!onNavigateUri) return;
+              const targetStatus = info.status === "quarantined" ? "quarantined" : "pending";
+              onNavigateUri(
+                `fdb://${encodeURIComponent(info.spaceSlug)}?tab=proposals&proposal=${encodeURIComponent(info.proposalId)}&status=${encodeURIComponent(targetStatus)}`,
+              );
+            }}
           />
         </Suspense>
       )}

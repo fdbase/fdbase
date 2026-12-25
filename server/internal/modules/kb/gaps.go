@@ -2,13 +2,17 @@ package kb
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -113,15 +117,59 @@ func NormalizeGapQuery(raw string) (sample string, fingerprint string) {
 	return sample, hex.EncodeToString(sum[:])
 }
 
-// HashGapAsker computes sha256(org_id + ":" + user_id) so raw user IDs are never stored in kb_knowledge_gaps.
+var (
+	gapAskerHMACMu   sync.RWMutex
+	gapAskerHMACOnce sync.Once
+	gapAskerHMACKey  []byte
+)
+
+func resolveGapAskerHMACKey() []byte {
+	gapAskerHMACOnce.Do(func() {
+		gapAskerHMACMu.Lock()
+		defer gapAskerHMACMu.Unlock()
+		if len(gapAskerHMACKey) > 0 {
+			return
+		}
+		for _, envName := range []string{"FDBASE_GAP_HMAC_KEY", "FDBASE_VAULT_MASTER_KEY", "FDBASE_JWT_SECRET", "FDBASE_SECRET_KEY"} {
+			if val := strings.TrimSpace(os.Getenv(envName)); val != "" {
+				sum := sha256.Sum256([]byte("fdbase:kb:gap-asker:" + val))
+				gapAskerHMACKey = sum[:]
+				return
+			}
+		}
+		buf := make([]byte, 32)
+		_, _ = rand.Read(buf)
+		gapAskerHMACKey = buf
+	})
+	gapAskerHMACMu.RLock()
+	key := gapAskerHMACKey
+	gapAskerHMACMu.RUnlock()
+	return key
+}
+
+// SetGapAskerHMACKey allows composition roots or tests to inject an explicit Vault-derived
+// server secret key for HMAC-SHA256 asker anonymization.
+func SetGapAskerHMACKey(secret []byte) {
+	if len(secret) == 0 {
+		return
+	}
+	sum := sha256.Sum256(append([]byte("fdbase:kb:gap-asker:"), secret...))
+	gapAskerHMACMu.Lock()
+	gapAskerHMACKey = sum[:]
+	gapAskerHMACMu.Unlock()
+}
+
+// HashGapAsker computes HMAC-SHA256(serverSecret, org_id + ":" + user_id) so raw user IDs
+// are never stored and cannot be inverted via offline rainbow/dictionary attacks.
 func HashGapAsker(orgID, userID string) string {
 	uid := strings.TrimSpace(userID)
 	if uid == "" {
 		return ""
 	}
 	oid := strings.TrimSpace(orgID)
-	sum := sha256.Sum256([]byte(oid + ":" + uid))
-	return hex.EncodeToString(sum[:])
+	mac := hmac.New(sha256.New, resolveGapAskerHMACKey())
+	_, _ = mac.Write([]byte(oid + ":" + uid))
+	return hex.EncodeToString(mac.Sum(nil))
 }
 
 func isValidGapReason(r string) bool {
@@ -236,12 +284,16 @@ func (s *VFSService) RecordKnowledgeGap(ctx context.Context, in RecordKnowledgeG
 				hit_count = kb_knowledge_gaps.hit_count + 1,
 				last_seen_at = now(),
 				asker_hashes = CASE
-					WHEN $7 <> '' AND NOT (kb_knowledge_gaps.asker_hashes @> jsonb_build_array($7::text))
+					WHEN kb_knowledge_gaps.unique_askers < $8
+					 AND $7 <> ''
+					 AND NOT (kb_knowledge_gaps.asker_hashes @> jsonb_build_array($7::text))
 					THEN kb_knowledge_gaps.asker_hashes || jsonb_build_array($7::text)
 					ELSE kb_knowledge_gaps.asker_hashes
 				END,
 				unique_askers = CASE
-					WHEN $7 <> '' AND NOT (kb_knowledge_gaps.asker_hashes @> jsonb_build_array($7::text))
+					WHEN kb_knowledge_gaps.unique_askers < $8
+					 AND $7 <> ''
+					 AND NOT (kb_knowledge_gaps.asker_hashes @> jsonb_build_array($7::text))
 					THEN jsonb_array_length(kb_knowledge_gaps.asker_hashes) + 1
 					ELSE kb_knowledge_gaps.unique_askers
 				END
@@ -249,7 +301,7 @@ func (s *VFSService) RecordKnowledgeGap(ctx context.Context, in RecordKnowledgeG
 		)
 		SELECT u.id, u.hit_count, u.unique_askers, COALESCE((SELECT unique_askers FROM prev), 0)
 		FROM upserted u
-	`, orgID, spaceID, fingerprint, sample, reason, strings.TrimSpace(in.SampleSourceURI), askerHash).
+	`, orgID, spaceID, fingerprint, sample, reason, strings.TrimSpace(in.SampleSourceURI), askerHash, KAnonymityMinAskers).
 		Scan(&gapID, &hitCount, &uniqueAskers, &prevUnique)
 	if err != nil {
 		return nil, fmt.Errorf("kb: record knowledge gap: %w", err)
@@ -316,18 +368,10 @@ func (s *VFSService) ListKnowledgeGaps(ctx context.Context, spaceSlug, status st
 		limit = maxGapsLimit
 	}
 
-	var (
-		rows            pgx.Rows
-		suppressedCount int
-	)
+	// Red Team S3: NEVER expose exact count of suppressed (< k) rows to eliminate single-user
+	// differential existence side-channels; keep suppressed_count=0 in DTO for backwards compatibility.
+	var rows pgx.Rows
 	if status != "" {
-		if err := s.pool.QueryRow(ctx, `
-			SELECT COUNT(*)
-			FROM kb_knowledge_gaps
-			WHERE space_id = $1::uuid AND status = $2 AND unique_askers < $3
-		`, space.ID, status, KAnonymityMinAskers).Scan(&suppressedCount); err != nil {
-			return nil, fmt.Errorf("kb: count suppressed gaps: %w", err)
-		}
 		rows, err = s.pool.Query(ctx, `
 			SELECT id::text, space_id::text, sample_query, reason, hit_count, unique_askers,
 			       status, resolved_target_uri, pinned_answer_md, last_seen_at,
@@ -338,13 +382,6 @@ func (s *VFSService) ListKnowledgeGaps(ctx context.Context, spaceSlug, status st
 			LIMIT $4
 		`, space.ID, status, KAnonymityMinAskers, limit)
 	} else {
-		if err := s.pool.QueryRow(ctx, `
-			SELECT COUNT(*)
-			FROM kb_knowledge_gaps
-			WHERE space_id = $1::uuid AND unique_askers < $2
-		`, space.ID, KAnonymityMinAskers).Scan(&suppressedCount); err != nil {
-			return nil, fmt.Errorf("kb: count suppressed gaps: %w", err)
-		}
 		rows, err = s.pool.Query(ctx, `
 			SELECT id::text, space_id::text, sample_query, reason, hit_count, unique_askers,
 			       status, resolved_target_uri, pinned_answer_md, last_seen_at,
@@ -386,7 +423,7 @@ func (s *VFSService) ListKnowledgeGaps(ctx context.Context, spaceSlug, status st
 	return &ListKnowledgeGapsResult{
 		SpaceSlug:       space.Slug,
 		KThreshold:      KAnonymityMinAskers,
-		SuppressedCount: suppressedCount,
+		SuppressedCount: 0,
 		Items:           items,
 	}, nil
 }

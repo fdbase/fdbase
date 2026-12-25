@@ -549,9 +549,19 @@ func (s *VFSService) ListSpaceGovernance(ctx context.Context, spaceSlug string, 
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	for i := range out {
-		tags, _ := s.listFileTags(ctx, out[i].FileID)
-		out[i].Tags = tags
+	if len(out) > 0 {
+		fileIDs := make([]string, len(out))
+		for i := range out {
+			fileIDs[i] = out[i].FileID
+		}
+		tagMap, _ := s.listFileTagsBatch(ctx, fileIDs)
+		for i := range out {
+			if tags, ok := tagMap[out[i].FileID]; ok {
+				out[i].Tags = tags
+			} else {
+				out[i].Tags = []FileTag{}
+			}
+		}
 	}
 	return out, nil
 }
@@ -1248,32 +1258,78 @@ func (s *VFSService) applyDocumentDeprecated(
 	return gov, nil
 }
 
-// SweepReviewSLA performs a multi-replica-safe SLA review sweep using s.now():
+const (
+	reviewSLASweepAdvisoryLockKey int64 = 704218913421
+	reviewSLASweepBatchLimit            = 200
+)
+
+// SweepReviewSLA performs a single-leader, bounded (LIMIT 200) SLA review sweep using a PG advisory lock:
+//   - Acquires pg_try_advisory_lock so multi-replica schedulers never stampede the same batch.
 //   - Transitions ok -> due_soon for documents entering the 7-day window and emits kb.doc.review_due.
 //   - Transitions ok|due_soon -> overdue for documents past next_review_at and emits kb.doc.review_overdue.
+//   - Always closes pgx.Rows BEFORE publishing events to eliminate connection pool deadlock risk.
 func (s *VFSService) SweepReviewSLA(ctx context.Context) (*SweepReviewSLAResult, error) {
 	if s == nil || s.pool == nil || !s.hasGovernanceTables(ctx) {
 		return &SweepReviewSLAResult{}, nil
 	}
+	conn, err := s.pool.Acquire(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("kb: acquire conn for review SLA sweep: %w", err)
+	}
+	defer conn.Release()
+
+	var locked bool
+	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1)`, reviewSLASweepAdvisoryLockKey).Scan(&locked); err != nil {
+		return nil, fmt.Errorf("kb: acquire review SLA advisory lock: %w", err)
+	}
+	if !locked {
+		return &SweepReviewSLAResult{}, nil
+	}
+	defer func() {
+		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = conn.Exec(unlockCtx, `SELECT pg_advisory_unlock($1)`, reviewSLASweepAdvisoryLockKey)
+	}()
+
 	now := s.now()
 	dueHorizon := now.Add(DefaultReviewDueWindow)
 	res := &SweepReviewSLAResult{}
 
-	// 1. Atomic overdue sweep (only the replica that flips review_state emits the event).
-	overdueRows, err := s.pool.Query(ctx, `
+	type slaEventRecord struct {
+		evtType   string
+		space     spaceRecord
+		fileID    string
+		relPath   string
+		ownerID   string
+		state     string
+		nextAtRFC string
+	}
+	var pendingEvents []slaEventRecord
+
+	// 1. Atomic overdue sweep (bounded LIMIT 200 with FOR UPDATE SKIP LOCKED).
+	overdueRows, err := conn.Query(ctx, `
+		WITH target AS (
+			SELECT g.file_id
+			FROM kb_doc_governance g
+			JOIN space_files sf ON sf.id = g.file_id
+			WHERE sf.deleted_at IS NULL
+			  AND g.lifecycle_status NOT IN ('deprecated', 'archived')
+			  AND g.next_review_at IS NOT NULL
+			  AND g.next_review_at <= $1
+			  AND g.review_state <> 'overdue'
+			ORDER BY g.next_review_at ASC
+			LIMIT $2
+			FOR UPDATE OF g SKIP LOCKED
+		)
 		UPDATE kb_doc_governance g
 		SET review_state = 'overdue', updated_at = $1
-		FROM space_files sf, spaces sp
-		WHERE g.file_id = sf.id
+		FROM target t, space_files sf, spaces sp
+		WHERE g.file_id = t.file_id
+		  AND sf.id = g.file_id
 		  AND sp.id = g.space_id
-		  AND sf.deleted_at IS NULL
-		  AND g.lifecycle_status NOT IN ('deprecated', 'archived')
-		  AND g.next_review_at IS NOT NULL
-		  AND g.next_review_at <= $1
-		  AND g.review_state <> 'overdue'
 		RETURNING g.file_id::text, g.space_id::text, sp.org_id::text, sp.slug, sf.rel_path,
 		          COALESCE(g.owner_id::text, ''), g.next_review_at
-	`, now)
+	`, now, reviewSLASweepBatchLimit)
 	if err != nil {
 		return nil, fmt.Errorf("kb: sweep overdue reviews: %w", err)
 	}
@@ -1286,14 +1342,14 @@ func (s *VFSService) SweepReviewSLA(ctx context.Context) (*SweepReviewSLAResult,
 		}
 		res.OverdueCount++
 		res.OverdueFileIDs = append(res.OverdueFileIDs, fileID)
-		s.publishGovernanceEvent(ctx, EventKBDocReviewOverdue, spaceRecord{ID: spaceID, OrgID: orgID, Slug: spaceSlug}, fileID, relPath, map[string]any{
-			"file_id":        fileID,
-			"space_id":       spaceID,
-			"space_slug":     spaceSlug,
-			"rel_path":       relPath,
-			"owner_id":       ownerID,
-			"review_state":   ReviewStateOverdue,
-			"next_review_at": nextAt.UTC().Format(time.RFC3339),
+		pendingEvents = append(pendingEvents, slaEventRecord{
+			evtType:   EventKBDocReviewOverdue,
+			space:     spaceRecord{ID: spaceID, OrgID: orgID, Slug: spaceSlug},
+			fileID:    fileID,
+			relPath:   relPath,
+			ownerID:   ownerID,
+			state:     ReviewStateOverdue,
+			nextAtRFC: nextAt.UTC().Format(time.RFC3339),
 		})
 	}
 	overdueRows.Close()
@@ -1301,22 +1357,31 @@ func (s *VFSService) SweepReviewSLA(ctx context.Context) (*SweepReviewSLAResult,
 		return nil, err
 	}
 
-	// 2. Atomic due_soon sweep (next_review_at within 7 days, still > now).
-	dueRows, err := s.pool.Query(ctx, `
+	// 2. Atomic due_soon sweep (bounded LIMIT 200 with FOR UPDATE SKIP LOCKED).
+	dueRows, err := conn.Query(ctx, `
+		WITH target AS (
+			SELECT g.file_id
+			FROM kb_doc_governance g
+			JOIN space_files sf ON sf.id = g.file_id
+			WHERE sf.deleted_at IS NULL
+			  AND g.lifecycle_status NOT IN ('deprecated', 'archived')
+			  AND g.next_review_at IS NOT NULL
+			  AND g.next_review_at > $1
+			  AND g.next_review_at <= $2
+			  AND g.review_state = 'ok'
+			ORDER BY g.next_review_at ASC
+			LIMIT $3
+			FOR UPDATE OF g SKIP LOCKED
+		)
 		UPDATE kb_doc_governance g
 		SET review_state = 'due_soon', updated_at = $1
-		FROM space_files sf, spaces sp
-		WHERE g.file_id = sf.id
+		FROM target t, space_files sf, spaces sp
+		WHERE g.file_id = t.file_id
+		  AND sf.id = g.file_id
 		  AND sp.id = g.space_id
-		  AND sf.deleted_at IS NULL
-		  AND g.lifecycle_status NOT IN ('deprecated', 'archived')
-		  AND g.next_review_at IS NOT NULL
-		  AND g.next_review_at > $1
-		  AND g.next_review_at <= $2
-		  AND g.review_state = 'ok'
 		RETURNING g.file_id::text, g.space_id::text, sp.org_id::text, sp.slug, sf.rel_path,
 		          COALESCE(g.owner_id::text, ''), g.next_review_at
-	`, now, dueHorizon)
+	`, now, dueHorizon, reviewSLASweepBatchLimit)
 	if err != nil {
 		return nil, fmt.Errorf("kb: sweep due_soon reviews: %w", err)
 	}
@@ -1329,19 +1394,32 @@ func (s *VFSService) SweepReviewSLA(ctx context.Context) (*SweepReviewSLAResult,
 		}
 		res.DueSoonCount++
 		res.DueSoonFileIDs = append(res.DueSoonFileIDs, fileID)
-		s.publishGovernanceEvent(ctx, EventKBDocReviewDue, spaceRecord{ID: spaceID, OrgID: orgID, Slug: spaceSlug}, fileID, relPath, map[string]any{
-			"file_id":        fileID,
-			"space_id":       spaceID,
-			"space_slug":     spaceSlug,
-			"rel_path":       relPath,
-			"owner_id":       ownerID,
-			"review_state":   ReviewStateDueSoon,
-			"next_review_at": nextAt.UTC().Format(time.RFC3339),
+		pendingEvents = append(pendingEvents, slaEventRecord{
+			evtType:   EventKBDocReviewDue,
+			space:     spaceRecord{ID: spaceID, OrgID: orgID, Slug: spaceSlug},
+			fileID:    fileID,
+			relPath:   relPath,
+			ownerID:   ownerID,
+			state:     ReviewStateDueSoon,
+			nextAtRFC: nextAt.UTC().Format(time.RFC3339),
 		})
 	}
 	dueRows.Close()
 	if err := dueRows.Err(); err != nil {
 		return nil, err
+	}
+
+	// Emit events strictly AFTER all pgx.Rows cursors are closed to eliminate pool deadlock risk.
+	for _, ev := range pendingEvents {
+		s.publishGovernanceEvent(ctx, ev.evtType, ev.space, ev.fileID, ev.relPath, map[string]any{
+			"file_id":        ev.fileID,
+			"space_id":       ev.space.ID,
+			"space_slug":     ev.space.Slug,
+			"rel_path":       ev.relPath,
+			"owner_id":       ev.ownerID,
+			"review_state":   ev.state,
+			"next_review_at": ev.nextAtRFC,
+		})
 	}
 
 	return res, nil
@@ -1576,71 +1654,8 @@ func sanitizeTextForFTS(content []byte) string {
 	return s
 }
 
-// buildUnifiedDiff produces a compact standard unified diff and human-readable change summary
-// comparing previous published version against candidate version for L1 HITL reviewers.
+// buildUnifiedDiff produces a compact standard multi-hunk unified diff using Myers line-level
+// diff with UTF-8 / line-boundary safe truncation (see diff.go).
 func buildUnifiedDiff(relPath string, oldVer, newVer int, oldText, newText string) (diffText string, summary string) {
-	oldLines := splitLinesForDiff(oldText)
-	newLines := splitLinesForDiff(newText)
-
-	var b strings.Builder
-	oldLabel := fmt.Sprintf("a/%s (v%d)", relPath, oldVer)
-	if oldVer == 0 {
-		oldLabel = "/dev/null"
-	}
-	fmt.Fprintf(&b, "--- %s\n+++ b/%s (v%d)\n@@ -1,%d +1,%d @@\n", oldLabel, relPath, newVer, len(oldLines), len(newLines))
-
-	// Simple LCS/prefix-suffix diff bounded for review readability.
-	prefix := 0
-	for prefix < len(oldLines) && prefix < len(newLines) && oldLines[prefix] == newLines[prefix] {
-		prefix++
-	}
-	suffix := 0
-	for suffix < len(oldLines)-prefix && suffix < len(newLines)-prefix &&
-		oldLines[len(oldLines)-1-suffix] == newLines[len(newLines)-1-suffix] {
-		suffix++
-	}
-
-	added := 0
-	removed := 0
-	ctxStart := prefix - 2
-	if ctxStart < 0 {
-		ctxStart = 0
-	}
-	for i := ctxStart; i < prefix; i++ {
-		b.WriteString(" " + oldLines[i] + "\n")
-	}
-	for i := prefix; i < len(oldLines)-suffix; i++ {
-		removed++
-		b.WriteString("-" + oldLines[i] + "\n")
-	}
-	for i := prefix; i < len(newLines)-suffix; i++ {
-		added++
-		b.WriteString("+" + newLines[i] + "\n")
-	}
-	ctxEnd := len(newLines) - suffix + 2
-	if ctxEnd > len(newLines) {
-		ctxEnd = len(newLines)
-	}
-	for i := len(newLines) - suffix; i < ctxEnd; i++ {
-		b.WriteString(" " + newLines[i] + "\n")
-	}
-
-	diffText = b.String()
-	if len(diffText) > maxUnifiedDiffBytes {
-		diffText = diffText[:maxUnifiedDiffBytes] + "\n... [diff truncated]\n"
-	}
-	if oldVer == 0 {
-		summary = fmt.Sprintf("Initial publish of %s (v%d): +%d lines", relPath, newVer, added)
-	} else {
-		summary = fmt.Sprintf("Update %s (v%d -> v%d): +%d / -%d lines", relPath, oldVer, newVer, added, removed)
-	}
-	return diffText, summary
-}
-
-func splitLinesForDiff(s string) []string {
-	if s == "" {
-		return nil
-	}
-	normalized := strings.ReplaceAll(s, "\r\n", "\n")
-	return strings.Split(strings.TrimSuffix(normalized, "\n"), "\n")
+	return buildMyersUnifiedDiff(relPath, oldVer, newVer, oldText, newText)
 }

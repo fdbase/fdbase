@@ -608,49 +608,86 @@ func (s *VFSService) buildStorefrontSubfolders(
 			}
 		}
 
-		// Batch check direct README.md / index.md / _index.md (or explicit storefront files) inside child subfolders.
+		// P1-1: Push storefront candidate resolution down into PG17 using DISTINCT ON (sf.parent_path)
+		// filtering ONLY README.md / index.md / _index.md or explicit storefront_file_path — turning a
+		// 100k-file subtree scan into <= len(paths) rows!
+		explicitPaths := make([]string, 0)
+		for parentPath, m := range metaByPath {
+			if strings.TrimSpace(m.StorefrontFilePath) != "" {
+				if expPath, rErr := resolveExplicitStorefrontPath(parentPath, m.StorefrontFilePath); rErr == nil && expPath != "" {
+					explicitPaths = append(explicitPaths, strings.ToLower(expPath))
+				}
+			}
+		}
+		policies, _ := s.loadSpaceRestrictedPolicies(ctx, space.ID)
+
 		var sfQuery string
 		if s.hasGovernanceTables(ctx) {
 			sfQuery = `
-				SELECT sf.parent_path, sf.rel_path,
+				SELECT DISTINCT ON (sf.parent_path)
+				       sf.parent_path, sf.rel_path,
 				       COALESCE(g.lifecycle_status, ''), g.published_version_no
 				FROM space_files sf
 				LEFT JOIN kb_doc_governance g ON g.file_id = sf.id
 				WHERE sf.space_id = $1::uuid
 				  AND sf.deleted_at IS NULL
 				  AND sf.parent_path = ANY($2::text[])
+				  AND (
+					  lower(substring(sf.rel_path FROM '[^/]+$')) IN ('readme.md', 'index.md', '_index.md')
+					  OR (cardinality($3::text[]) > 0 AND lower(sf.rel_path) = ANY($3::text[]))
+				  )
+				  AND (
+					  NOT $4
+					  OR COALESCE(g.lifecycle_status, '') = ''
+					  OR g.published_version_no IS NOT NULL
+					  OR COALESCE(g.lifecycle_status, '') NOT IN ('draft', 'in_review')
+				  )
+				ORDER BY sf.parent_path,
+				         CASE
+				             WHEN cardinality($3::text[]) > 0 AND lower(sf.rel_path) = ANY($3::text[]) THEN 0
+				             WHEN lower(substring(sf.rel_path FROM '[^/]+$')) = 'readme.md' THEN 1
+				             WHEN lower(substring(sf.rel_path FROM '[^/]+$')) = 'index.md' THEN 2
+				             WHEN lower(substring(sf.rel_path FROM '[^/]+$')) = '_index.md' THEN 3
+				             ELSE 4
+				         END,
+				         sf.rel_path ASC
 			`
 		} else {
 			sfQuery = `
-				SELECT sf.parent_path, sf.rel_path, '', NULL::int
+				SELECT DISTINCT ON (sf.parent_path)
+				       sf.parent_path, sf.rel_path, '', NULL::int
 				FROM space_files sf
 				WHERE sf.space_id = $1::uuid
 				  AND sf.deleted_at IS NULL
 				  AND sf.parent_path = ANY($2::text[])
+				  AND (
+					  lower(substring(sf.rel_path FROM '[^/]+$')) IN ('readme.md', 'index.md', '_index.md')
+					  OR (cardinality($3::text[]) > 0 AND lower(sf.rel_path) = ANY($3::text[]))
+				  )
+				ORDER BY sf.parent_path,
+				         CASE
+				             WHEN cardinality($3::text[]) > 0 AND lower(sf.rel_path) = ANY($3::text[]) THEN 0
+				             WHEN lower(substring(sf.rel_path FROM '[^/]+$')) = 'readme.md' THEN 1
+				             WHEN lower(substring(sf.rel_path FROM '[^/]+$')) = 'index.md' THEN 2
+				             WHEN lower(substring(sf.rel_path FROM '[^/]+$')) = '_index.md' THEN 3
+				             ELSE 4
+				         END,
+				         sf.rel_path ASC
 			`
 		}
-		sfRows, fErr := s.pool.Query(ctx, sfQuery, space.ID, paths)
+		var sfRows pgx.Rows
+		var fErr error
+		if s.hasGovernanceTables(ctx) {
+			sfRows, fErr = s.pool.Query(ctx, sfQuery, space.ID, paths, explicitPaths, wantPublished)
+		} else {
+			sfRows, fErr = s.pool.Query(ctx, sfQuery, space.ID, paths, explicitPaths)
+		}
 		if fErr == nil {
 			defer sfRows.Close()
 			for sfRows.Next() {
 				var parentPath, relPath, ls string
 				var pubVer sql.NullInt32
 				if sErr := sfRows.Scan(&parentPath, &relPath, &ls, &pubVer); sErr != nil {
-					continue
-				}
-				if hasStorefrontByPath[parentPath] {
-					continue
-				}
-				baseName := path.Base(relPath)
-				matched := storefrontCandidateRank(baseName) > 0
-				if !matched {
-					if m, ok := metaByPath[parentPath]; ok && strings.TrimSpace(m.StorefrontFilePath) != "" {
-						if expPath, rErr := resolveExplicitStorefrontPath(parentPath, m.StorefrontFilePath); rErr == nil && strings.EqualFold(expPath, relPath) {
-							matched = true
-						}
-					}
-				}
-				if !matched {
 					continue
 				}
 				var pvPtr *int
@@ -661,7 +698,12 @@ func (s *VFSService) buildStorefrontSubfolders(
 				if wantPublished && ls != "" && isUnpublishedWIP(ls, pvPtr) {
 					continue
 				}
-				if _, aclErr := s.EnforcePathACL(ctx, space.ID, relPath, false, caller, l1SpacePerm, ACLPermRead); aclErr == nil {
+				if len(policies) > 0 {
+					eff, _ := evaluatePathWithPolicies(policies, relPath, false, caller, l1SpacePerm)
+					if aclPermRank(eff) >= aclPermRank(ACLPermRead) {
+						hasStorefrontByPath[parentPath] = true
+					}
+				} else if aclPermRank(l1SpacePerm) >= aclPermRank(ACLPermRead) {
 					hasStorefrontByPath[parentPath] = true
 				}
 			}

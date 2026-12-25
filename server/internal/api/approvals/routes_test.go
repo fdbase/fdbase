@@ -108,6 +108,29 @@ func TestApprovalsHandler_NilServiceDegradedPaths(t *testing.T) {
 	}
 }
 
+func TestApprovalsHandler_RejectsReservedKBKindsOnExternalCreate(t *testing.T) {
+	h := &Handler{
+		PublicURL: "https://approvals.example.com",
+		Approvals: coreapprovals.NewService(nil, nil),
+	}
+	router := mountApprovalsRouter(h, &auth.Principal{
+		Org:        auth.Organization{ID: "org-1"},
+		User:       auth.User{ID: "u-member", OrgID: "org-1", Role: auth.RoleMember, Status: auth.StatusActive},
+		AuthMethod: auth.AuthMethodCookie,
+	})
+
+	for _, kind := range []string{"kb:proposal_apply", "kb:doc_publish", "KB:proposal_apply", "kb:custom"} {
+		body := fmt.Sprintf(`{"kind":%q,"summary":"forged kb approval","context_summary":{"risk_level":"low"}}`, kind)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/approvals", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("POST /api/v1/approvals with kind=%q expected 403 Forbidden, got %d body=%s", kind, rec.Code, rec.Body.String())
+		}
+	}
+}
+
 func openIsolatedApprovalsPG(t *testing.T) (*auth.Service, *storage.PostgresStore, *coreapprovals.Service) {
 	t.Helper()
 	var candidates []string

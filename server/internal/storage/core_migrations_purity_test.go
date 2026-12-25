@@ -65,7 +65,7 @@ var forbiddenCoreL3Tables = []string{
 	"external_db_connectors",
 	// agentrooms (1)
 	"agent_profiles",
-	// kb (12)
+	// kb (13)
 	"space_folders",
 	"space_files",
 	"space_file_versions",
@@ -78,6 +78,7 @@ var forbiddenCoreL3Tables = []string{
 	"space_file_fts",
 	"kb_knowledge_gaps",
 	"kb_proposals",
+	"kb_proposal_evidences",
 	// channels (1)
 	"im_channels",
 	// conversations (5 — agent_runs belongs to core Agent Execution Kernel internal/runtime/agent)

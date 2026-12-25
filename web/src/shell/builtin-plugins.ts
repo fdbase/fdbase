@@ -135,6 +135,8 @@ function renderSpacesElement(
     currentUserId: args.currentUserId,
     initialFilePath: args.vaultTargetFile,
     initialTab: args.routeQuery?.tab ?? null,
+    initialProposalId: args.routeQuery?.proposal ?? null,
+    initialStatusFilter: args.routeQuery?.status ?? null,
     onInitialFileHandled: () => args.setVaultTargetFile(null),
     onInitialTabHandled: () => args.setRouteQuery(null),
     onStartAgentInSpace: (slug: string) => {

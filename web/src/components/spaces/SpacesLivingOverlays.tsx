@@ -1,6 +1,8 @@
 import { Suspense, lazy } from "react";
 
+import type { KBKnowledgeGap, ProposalStatus } from "@/lib/api-kb-living";
 import type { FdbNavigateHandler } from "@/lib/navigation";
+import type { ProposalStatusFilter } from "./proposal-format";
 
 const LazyKbHealthPanel = lazy(() =>
   import("./KbHealthPanel").then((m) => ({ default: m.KbHealthPanel })),
@@ -12,16 +14,25 @@ const LazyWashOnIngestModal = lazy(() =>
   import("./WashOnIngestModal").then((m) => ({ default: m.WashOnIngestModal })),
 );
 
+export interface OpenProposalsOptions {
+  statusFilter?: ProposalStatusFilter | ProposalStatus | string | null;
+  proposalId?: string | null;
+}
+
 export interface SpacesLivingOverlaysProps {
   spaceSlug: string;
   healthOpen: boolean;
   onCloseHealth: () => void;
   proposalsOpen: boolean;
+  proposalsInitialStatusFilter?: ProposalStatusFilter | ProposalStatus | string | null;
+  proposalsInitialId?: string | null;
   onCloseProposals: () => void;
   washTargetPath: string | null;
   onCloseWash: () => void;
-  onOpenDocument: (relPath: string) => void;
-  onOpenProposals: () => void;
+  onOpenDocument: (relPath: string, opts?: { page?: number; sheet?: string }) => void;
+  onOpenProposals: (opts?: OpenProposalsOptions) => void;
+  onCreateHandbookForGap?: (gap: KBKnowledgeGap) => void;
+  onWashCommitted?: (sourceRelPath: string) => void;
   onPendingProposalsCountChange: (count: number) => void;
   onRefreshAfterMutation: () => void;
   onNavigateUri?: FdbNavigateHandler;
@@ -32,11 +43,15 @@ export function SpacesLivingOverlays({
   healthOpen,
   onCloseHealth,
   proposalsOpen,
+  proposalsInitialStatusFilter,
+  proposalsInitialId,
   onCloseProposals,
   washTargetPath,
   onCloseWash,
   onOpenDocument,
   onOpenProposals,
+  onCreateHandbookForGap,
+  onWashCommitted,
   onPendingProposalsCountChange,
   onRefreshAfterMutation,
   onNavigateUri,
@@ -49,7 +64,8 @@ export function SpacesLivingOverlays({
             open={healthOpen}
             spaceSlug={spaceSlug}
             onClose={onCloseHealth}
-            onOpenDocument={onOpenDocument}
+            onOpenDocument={(relPath) => onOpenDocument(relPath)}
+            onCreateHandbookForGap={onCreateHandbookForGap}
           />
         </Suspense>
       )}
@@ -58,11 +74,14 @@ export function SpacesLivingOverlays({
           <LazyKbProposalsDrawer
             open={proposalsOpen}
             spaceSlug={spaceSlug}
+            initialStatusFilter={proposalsInitialStatusFilter}
+            initialProposalId={proposalsInitialId}
             onClose={onCloseProposals}
-            onOpenSourceFile={(relPath) => onOpenDocument(relPath)}
+            onOpenSourceFile={(relPath, opts) => onOpenDocument(relPath, opts)}
             onProposalApplied={onRefreshAfterMutation}
             onBatchApplied={onRefreshAfterMutation}
             onPendingCountChange={onPendingProposalsCountChange}
+            onNavigateUri={onNavigateUri}
           />
         </Suspense>
       )}
@@ -73,10 +92,13 @@ export function SpacesLivingOverlays({
             spaceSlug={spaceSlug}
             relPath={washTargetPath}
             onClose={onCloseWash}
-            onOpenHandbook={onOpenDocument}
+            onOpenHandbook={(relPath) => onOpenDocument(relPath)}
             onOpenProposals={onOpenProposals}
             onNavigateUri={onNavigateUri}
-            onCommitted={onRefreshAfterMutation}
+            onCommitted={(res) => {
+              onWashCommitted?.(res.source_rel_path);
+              onRefreshAfterMutation();
+            }}
           />
         </Suspense>
       )}

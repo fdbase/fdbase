@@ -683,12 +683,19 @@ func (h *Handler) registerKBRoutes(api huma.API) {
 		if topK <= 0 {
 			topK = in.Body.Limit
 		}
+		scope := strings.ToLower(strings.TrimSpace(in.Body.ContextScope))
+		isExplicitPublic := scope == "public" && !strings.EqualFold(sp.Kind, "personal")
 		searchIn := modkb.SearchInput{
 			AllowedSpaceIDs: []string{sp.ID},
 			Query:           q,
 			SourceProviders: in.Body.SourceProviders,
 			SourceKinds:     in.Body.SourceKinds,
 			TopK:            topK,
+		}
+		if isExplicitPublic {
+			// Red Team S3 + DECISIONS #20: explicit public search MUST narrow retrieval strictly to
+			// public channel principals so restricted documents cannot form an existence oracle.
+			searchIn.AllowedPrincipals = modkb.BuildPublicChannelPrincipals(sp.ID)
 		}
 		if emb := h.queryEmbedder(); emb != nil && q != "" {
 			if vec, model, dim, ok := emb.EmbedQuery(ctx, httpx.CurrentOrgID(ctx), sp.ID, q); ok {
@@ -701,26 +708,26 @@ func (h *Handler) registerKBRoutes(api huma.API) {
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
-		hits = h.filterSearchHitsForCaller(ctx, hits)
+		if isExplicitPublic {
+			hits = h.filterSearchHitsForPublicChannel(ctx, sp.ID, hits)
+		} else {
+			hits = h.filterSearchHitsForCaller(ctx, hits)
+		}
 		if hits == nil {
 			hits = []modkb.SearchHit{}
 		}
-		// Red Team S3: record zero-hit search gaps ONLY in public space contexts
-		// (never in personal spaces, DMs, or private contexts) and NEVER probe restricted docs.
-		if len(hits) == 0 && q != "" && h.KBVFS != nil {
-			scope := strings.ToLower(strings.TrimSpace(in.Body.ContextScope))
-			isPublicContext := !strings.EqualFold(sp.Kind, "personal") && scope != "private" && scope != "dm"
-			if isPublicContext {
-				_, _ = h.KBVFS.RecordKnowledgeGap(ctx, modkb.RecordKnowledgeGapInput{
-					OrgID:           sp.OrgID,
-					SpaceID:         sp.ID,
-					SpaceSlug:       sp.Slug,
-					UserID:          httpx.CurrentUserID(ctx),
-					Query:           q,
-					Reason:          modkb.GapReasonZeroHit,
-					IsPublicContext: true,
-				})
-			}
+		// Red Team S3: record zero-hit search gaps ONLY when caller explicitly passes context_scope="public"
+		// in a non-personal space and search executed under BuildPublicChannelPrincipals.
+		if isExplicitPublic && len(hits) == 0 && q != "" && h.KBVFS != nil {
+			_, _ = h.KBVFS.RecordKnowledgeGap(ctx, modkb.RecordKnowledgeGapInput{
+				OrgID:           sp.OrgID,
+				SpaceID:         sp.ID,
+				SpaceSlug:       sp.Slug,
+				UserID:          httpx.CurrentUserID(ctx),
+				Query:           q,
+				Reason:          modkb.GapReasonZeroHit,
+				IsPublicContext: true,
+			})
 		}
 		out := &KBSearchOutput{}
 		out.Body.Query = q

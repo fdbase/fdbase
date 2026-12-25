@@ -2928,6 +2928,8 @@ export const en: TranslationDict = {
   "wiki.conflict.saveAsSuggestion": "Save as my update suggestion (keep teammate's version)",
   "wiki.conflict.savedAsSuggestionToast":
     "Saved as an update suggestion; your teammate's version was kept",
+  "wiki.conflict.savedAsQuarantinedToast":
+    "Suggestion was quarantined for safety review; your local draft has been kept",
 
   // Living KB L0 Lexicon (SSOT: Knowledge Space / Topic Home / Source Files / Live & Draft / Update Suggestion / External Sync Sources)
   "kbLiving.spaceTitle": "Knowledge Space",
@@ -3145,6 +3147,8 @@ export const en: TranslationDict = {
   "kbLiving.capture.rationalePlaceholder": "Add source context or applicable scope…",
   "kbLiving.capture.submit": "Submit Update Suggestion",
   "kbLiving.capture.successToast": "Submitted as an update suggestion for quick review",
+  "kbLiving.capture.quarantinedToast":
+    "Suggestion created but quarantined by safety check. Please review in Quarantined.",
   "kbLiving.capture.failed": "Could not save to Knowledge Space. Please try again.",
   "kbLiving.capture.titleRequired": "Please enter a title",
   "kbLiving.capture.contentRequired": "Please enter content to save",
@@ -3204,4 +3208,128 @@ export const en: TranslationDict = {
     "Help improve FDBase (send redacted crash reports & anonymous version telemetry)",
   "setup.diagnostics.desc":
     "Never includes workspace content, prompts, or secrets. Uncheck here or turn off anytime in Ops Settings.",
+  "kbLiving.capture.folderSuggestionsLabel": "Quick-pick existing topic",
+
+  // 100x Living KB: Wash staged progress, cancel, L0 security & reason copy
+  "kbLiving.wash.cancelCommit": "Cancel Import",
+  "kbLiving.wash.commitCancelled": "Import cancelled",
+  "kbLiving.wash.previewRefreshFailed":
+    "Could not refresh preview for the selected option. Showing the previous preview.",
+  "kbLiving.wash.committingTitle": "Organizing content and archiving original file…",
+  "kbLiving.wash.stageExtract": "Extracting structure",
+  "kbLiving.wash.stageRefine": "Smart cleaning & number check",
+  "kbLiving.wash.stageArchive": "Saving & archiving original",
+  "kbLiving.wash.reasonHandbook":
+    "Well-structured document — recommended to import as a live handbook for easy maintenance",
+  "kbLiving.wash.reasonTable":
+    "Structured table detected (~{{rows}} rows, {{cols}} columns) — recommended to convert into an online table",
+  "kbLiving.wash.reasonTableGeneric":
+    "Structured table detected — recommended to convert into an online table",
+  "kbLiving.wash.reasonSummaryCard":
+    "Complex layout or merged cells detected — recommended as a summary handbook card with original archived",
+  "kbLiving.wash.reasonRestrictedSummary":
+    "This file has restricted access, so a summary handbook card in the same topic is recommended to avoid widening visibility",
+  "kbLiving.wash.reasonCustomMode": "Preview prepared using your selected import format",
+  "kbLiving.wash.irregularEmpty":
+    "Worksheet is empty or has no structured rows — recommended as a summary handbook card",
+  "kbLiving.wash.irregularSingleColumn":
+    "Single-column layout detected — recommended as a structured summary handbook card",
+  "kbLiving.wash.irregularMerged":
+    "{{count}} merged cells detected (complex report layout) — recommended as a summary handbook card with original archived",
+  "kbLiving.wash.irregularMergedSparse":
+    "{{count}} merged cells and sparse rows detected — recommended as a summary handbook card with original archived",
+  "kbLiving.security.alertIgnoreInstructions":
+    "Detected suspicious instructions attempting to override system rules in the source file",
+  "kbLiving.security.alertAutoApplyBypass":
+    "Detected suspicious instructions attempting to bypass human review and force auto-publishing",
+  "kbLiving.security.alertSystemRoleSpoof":
+    "Detected suspicious instructions attempting to impersonate a system role",
+  "kbLiving.security.alertSecretExfiltration":
+    "Detected suspicious instructions attempting to exfiltrate sensitive information",
+  "kbLiving.security.alertGeneric":
+    "Detected a potential security risk in the source file. Please review manually before applying.",
+
+  // 100x Living KB: Upload cancel & multi-file washable queue
+  "kbLiving.upload.cancel": "Cancel Upload",
+  "kbLiving.upload.cancelled": "File upload cancelled",
+  "kbLiving.upload.washableListTitle": "Uploaded files ready for Smart Clean ({{count}})",
+  "kbLiving.upload.washableClear": "Dismiss",
+
+  // 100x Living KB: Storefront filter/pagination, portal meta & quarantined scan
+  "kbLiving.storefront.filterPlaceholder": "Filter subtopics, handbooks, or source files…",
+  "kbLiving.storefront.filterEmpty": "No matching materials found. Try another keyword.",
+  "kbLiving.storefront.showMore": "Show more ({{count}} remaining)",
+  "kbLiving.storefront.portalVisibleLabel": "Show this topic in external reading portal",
+  "kbLiving.storefront.portalVisibleHint":
+    "When enabled, visitors to the external reading portal can browse public pages in this topic.",
+  "kbLiving.storefront.storefrontPathLabel": "Custom topic home document path (optional)",
+  "kbLiving.storefront.storefrontPathPlaceholder":
+    "Leave blank for default topic home, e.g. pricing/overview.md",
+  "kbLiving.gardener.scanQuarantined":
+    "Scanned {{sources}} files — {{quarantined}} suggestion(s) were quarantined by safety check",
+  "kbLiving.gardener.scanPartialQuarantined":
+    "Scanned {{sources}} files and created {{count}} suggestions ({{quarantined}} quarantined)",
+  "kbLiving.gardener.viewQuarantined": "Review Quarantined",
+
+  // 100x Living KB: Health panel pagination, retry, draft loop & localized alert
+  "kbLiving.health.gapsLoadMore": "Load more unanswered questions",
+  "kbLiving.health.gapsLoadFailed":
+    "Could not load recurring unanswered questions. Please try again.",
+  "kbLiving.health.gapsDraftAction": "Draft Handbook",
+  "kbLiving.health.gapsDraftPlaceholder":
+    "Write a concise answer or policy guidance to submit as an update suggestion…",
+  "kbLiving.health.gapsDraftSubmit": "Submit Suggestion",
+  "kbLiving.health.gapsDraftSuccess":
+    "Created an update suggestion for this question. Review and publish it from Suggestions.",
+  "kbLiving.health.securityAlertDefaultReason":
+    "Visibility of a referenced source file was tightened. Please review and remove any sensitive excerpts.",
+
+  // 100x Living KB: Drawer dual-pane, pagination, edit-before-apply, batch reject & S0 zero-jargon
+  "kbLiving.proposals.countSummary": "Showing {{loaded}} of {{total}}",
+  "kbLiving.proposals.loadMore": "Load more",
+  "kbLiving.proposals.loadingDetail": "Loading change details…",
+  "kbLiving.proposals.detailLoadFailed": "Unable to load proposal details",
+  "kbLiving.proposals.batchReject": "Batch ignore ({{count}})",
+  "kbLiving.proposals.batchRejectDoneToast": "Ignored {{succeeded}} suggestions",
+  "kbLiving.proposals.batchRejectPartialToast": "Ignored {{succeeded}}, {{failed}} failed",
+  "kbLiving.proposals.editBeforeApply": "Edit before applying",
+  "kbLiving.proposals.cancelEdit": "Cancel edit",
+  "kbLiving.proposals.editContentLabel": "Edited content to publish",
+  "kbLiving.proposals.editContentHint":
+    "Click Apply & Publish below to publish your edited content.",
+  "kbLiving.proposals.backToList": "Back to list",
+  "kbLiving.proposals.regenerateCountToast": "Generated {{count}} updated suggestions",
+  "kbLiving.proposals.regenerateQuarantinedToast":
+    "Rescan triggered safety quarantine; switched to Quarantined view",
+  "kbLiving.proposals.regenerateNoChangesToast": "Rescan finished; content is already up to date",
+  "kbLiving.proposals.alert.promptInjection":
+    "Detected suspicious instruction-override text; quarantined to protect KB answers",
+  "kbLiving.proposals.alert.roleHijack":
+    "Detected suspicious role-hijacking text; manual review required",
+  "kbLiving.proposals.alert.dataExfiltration":
+    "Detected content attempting to exfiltrate sensitive data; blocked automatically",
+  "kbLiving.proposals.alert.aclTightened":
+    "Source visibility was restricted; please check for sensitive excerpts",
+  "kbLiving.proposals.alert.unverifiedSource":
+    "Referenced source could not be verified or has changed; please check before applying",
+  "kbLiving.proposals.alert.generic":
+    "Potential safety risk detected; quarantined for manual review",
+  "kbLiving.proposals.conflictReason.concurrentEdit":
+    "A teammate updated this page in the meantime. Regenerate based on the latest version.",
+  "kbLiving.proposals.conflictReason.sourceMovedOrDeleted":
+    "The target page or source file was moved or deleted. Please verify or ignore.",
+  "kbLiving.proposals.conflictReason.visibilityChanged":
+    "Visibility settings changed for the target or source; automatic merge paused.",
+  "kbLiving.capture.openReviewAction": "Review now",
+  "kbLiving.manageExternalSources": "Manage Sources",
+  "kbLiving.copyDocLink": "Copy Document Link",
+  "kbLiving.crud.movedItems": "Moved {{count}} items",
+  "kbLiving.crud.pinnedItem": "Pinned {{name}}",
+  "kbLiving.crud.unpinnedItem": "Unpinned {{name}}",
+  "kbLiving.crud.queuedReindex": "Queued reindex for {{count}} items",
+  "kbLiving.crud.movedToTrash": "Moved {{count}} items to Trash",
+  "kbLiving.uploadFailedTitle": "Upload failed",
+  "kbLiving.actionFailedTitle": "Knowledge Base action failed",
+  "kbLiving.backToFiles": "Back to Files",
+  "kbLiving.cancelUpload": "Cancel upload",
 };

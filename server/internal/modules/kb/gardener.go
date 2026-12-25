@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"log/slog"
 	"path"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
@@ -18,9 +20,11 @@ import (
 )
 
 const (
-	gardenerDebounceWindow = 5 * time.Minute
-	gardenerJobKindScan    = "kb.gardener.scan_folder"
-	gardenerMaxSourceFiles = 12
+	gardenerDebounceWindow  = 5 * time.Minute
+	gardenerCoalesceWindow  = 30 * time.Second
+	gardenerJobKindScan     = "kb.gardener.scan_folder"
+	gardenerMaxSourceFiles  = 12
+	gardenerMaxSnippetBytes = 4096
 )
 
 // GardenerScanInput configures POST /api/v1/spaces/{slug}/kb/gardener/scan (immediate escape hatch)
@@ -32,6 +36,7 @@ type GardenerScanInput struct {
 	TriggerSource    string         `json:"trigger_source,omitempty"`
 	TriggerEventID   string         `json:"trigger_event_id,omitempty"`
 	OriginActorID    string         `json:"origin_actor_id,omitempty"`
+	DirtySince       *time.Time     `json:"dirty_since,omitempty"`
 	EnforceCallerACL bool           `json:"-"`
 	Caller           CallerIdentity `json:"-"`
 	L1SpacePerm      string         `json:"-"`
@@ -59,17 +64,19 @@ type CaptureToKBInput struct {
 }
 
 type gardenerJobPayload struct {
-	SpaceID        string   `json:"space_id"`
-	SpaceSlug      string   `json:"space_slug"`
-	FolderPath     string   `json:"folder_path"`
-	SourceRelPaths []string `json:"source_rel_paths,omitempty"`
-	TriggerSource  string   `json:"trigger_source"`
-	TriggerEventID string   `json:"trigger_event_id,omitempty"`
-	OriginActorID  string   `json:"origin_actor_id,omitempty"`
+	SpaceID        string     `json:"space_id"`
+	SpaceSlug      string     `json:"space_slug"`
+	FolderPath     string     `json:"folder_path"`
+	DirtySince     *time.Time `json:"dirty_since,omitempty"`
+	SourceRelPaths []string   `json:"source_rel_paths,omitempty"` // Legacy compatibility only; debounced jobs scan by folder + dirty_since.
+	TriggerSource  string     `json:"trigger_source"`
+	TriggerEventID string     `json:"trigger_event_id,omitempty"`
+	OriginActorID  string     `json:"origin_actor_id,omitempty"`
 }
 
-// EnqueueGardenerDebounced enqueues a 5-minute debounced Knowledge Gardener scan in PG17 fdbase_jobs
-// using DedupeKey + RunAt = now() + 5m so burst uploads in the same folder coalesce into one scan.
+// EnqueueGardenerDebounced enqueues a 5-minute sliding-debounced Knowledge Gardener scan in PG17
+// fdbase_jobs using directory-level dirty_since (NEVER stuffing a single file into SourceRelPaths,
+// so burst uploads of 1,000 files never drop the remaining 999) + 30s in-process coalescing.
 func (s *VFSService) EnqueueGardenerDebounced(ctx context.Context, spaceID, spaceSlug, folderPath, sourceRelPath, triggerSource, eventID, originActorID string) (*platformjobs.Job, error) {
 	if s == nil || s.pool == nil {
 		return nil, ErrDatabaseRequired
@@ -78,30 +85,44 @@ func (s *VFSService) EnqueueGardenerDebounced(ctx context.Context, spaceID, spac
 	if err != nil {
 		return nil, err
 	}
+	now := s.now()
+	coalesceKey := spaceID + ":" + normFolder
+	if prevRaw, ok := s.gardenerCoalesce.Load(coalesceKey); ok {
+		if prevAt, okType := prevRaw.(time.Time); okType && now.Sub(prevAt) >= 0 && now.Sub(prevAt) < gardenerCoalesceWindow {
+			// Recently enqueued within 30s in this process; skip redundant DB round-trip.
+			return nil, nil
+		}
+	}
+
+	dirtySince := now
 	payload := gardenerJobPayload{
 		SpaceID:        spaceID,
 		SpaceSlug:      spaceSlug,
 		FolderPath:     normFolder,
+		DirtySince:     &dirtySince,
 		TriggerSource:  triggerSource,
 		TriggerEventID: eventID,
 		OriginActorID:  originActorID,
 	}
-	if strings.TrimSpace(sourceRelPath) != "" {
-		payload.SourceRelPaths = []string{strings.TrimSpace(sourceRelPath)}
-	}
 	rawPayload, _ := json.Marshal(payload)
 	dedupeKey := fmt.Sprintf("gardener:%s:%s", spaceID, normFolder)
-	job, err := platformjobs.Enqueue(ctx, s.pool, platformjobs.JobInput{
+	job, err := platformjobs.EnqueueDebounced(ctx, s.pool, platformjobs.JobInput{
 		Queue:     QueueKBGardener,
 		Kind:      gardenerJobKindScan,
 		Payload:   rawPayload,
-		RunAt:     s.now().Add(gardenerDebounceWindow),
+		RunAt:     now.Add(gardenerDebounceWindow),
 		DedupeKey: dedupeKey,
 	})
 	if errors.Is(err, platformjobs.ErrDuplicateJob) {
+		s.gardenerCoalesce.Store(coalesceKey, now)
 		return job, nil
 	}
-	return job, err
+	if err != nil {
+		slog.Warn("kb gardener debounced enqueue failed", "space_id", spaceID, "folder", normFolder, "error", err)
+		return nil, err
+	}
+	s.gardenerCoalesce.Store(coalesceKey, now)
+	return job, nil
 }
 
 // RunGardenerScan executes Knowledge Gardener immediately (skipping 5-minute debounce when invoked via
@@ -228,6 +249,22 @@ func (s *VFSService) RunGardenerScan(ctx context.Context, spaceSlug, actorID str
 		}
 		safeEntries = callerSafe
 	}
+	// Sort candidate entries by UpdatedAt DESC so recently modified files are always prioritized.
+	sort.SliceStable(safeEntries, func(i, j int) bool {
+		return safeEntries[i].UpdatedAt.After(safeEntries[j].UpdatedAt)
+	})
+	if len(in.SourceRelPaths) == 0 && in.DirtySince != nil && len(safeEntries) > 0 {
+		cutoff := in.DirtySince.Add(-5 * time.Second)
+		recent := make([]TreeEntry, 0, len(safeEntries))
+		for _, e := range safeEntries {
+			if !e.UpdatedAt.Before(cutoff) {
+				recent = append(recent, e)
+			}
+		}
+		if len(recent) > 0 {
+			safeEntries = recent
+		}
+	}
 	if len(safeEntries) > gardenerMaxSourceFiles {
 		safeEntries = safeEntries[:gardenerMaxSourceFiles]
 	}
@@ -255,12 +292,24 @@ func (s *VFSService) RunGardenerScan(ctx context.Context, spaceSlug, actorID str
 		}
 	}
 
-	// Extract concise safe digests + build verified EvidenceRefs.
+	// Extract concise safe digests + build verified EvidenceRefs, bounding per-file size & RAM.
 	digests := make([]gardenerSourceDigest, 0, len(safeEntries))
 	evidence := make([]EvidenceRef, 0, len(safeEntries))
+	var preScannedAlerts []string
+	seenAlert := make(map[string]struct{})
 	for _, entry := range safeEntries {
+		statMeta, stErr := s.StatFile(ctx, space.Slug, entry.RelPath)
+		if stErr != nil || statMeta == nil {
+			slog.Warn("kb gardener stat source failed", "space", space.Slug, "rel_path", entry.RelPath, "error", stErr)
+			continue
+		}
+		if statMeta.SizeBytes > MaxWashDocumentBytes {
+			slog.Warn("kb gardener skipping oversized source file", "space", space.Slug, "rel_path", entry.RelPath, "size_bytes", statMeta.SizeBytes)
+			continue
+		}
 		rawBytes, meta, rErr := s.ReadFile(ctx, space.Slug, entry.RelPath)
 		if rErr != nil || meta == nil {
+			slog.Warn("kb gardener read source failed", "space", space.Slug, "rel_path", entry.RelPath, "error", rErr)
 			continue
 		}
 		uri := BuildDocSourceURI(space.Slug, meta.ID)
@@ -272,12 +321,29 @@ func (s *VFSService) RunGardenerScan(ctx context.Context, spaceSlug, actorID str
 		if fmtKind == "xlsx" || fmtKind == "csv" || fmtKind == "tsv" {
 			if sample, sErr := s.extractTabularSample(ctx, fmtKind, rawBytes, "", 8); sErr == nil {
 				text = flattenTabularSampleText(sample.sampleRows)
+			} else {
+				slog.Warn("kb gardener tabular sample failed", "space", space.Slug, "rel_path", meta.RelPath, "error", sErr)
 			}
 		} else {
-			md, _, _, _ := s.extractDocumentMarkdownStage1(ctx, space.Slug, meta.RelPath, meta.MimeType, meta.SHA256, rawBytes)
+			md, _, _, eErr := s.extractDocumentMarkdownStage1(ctx, space.Slug, meta.RelPath, meta.MimeType, meta.SHA256, rawBytes)
+			if eErr != nil {
+				slog.Warn("kb gardener extract markdown failed", "space", space.Slug, "rel_path", meta.RelPath, "error", eErr)
+				continue
+			}
 			text = md
 		}
-		excerpt := truncatePluginSnippet(text, 240)
+		// Scan full extracted text for S5 prompt injection BEFORE truncating snippet to <= 4KB!
+		if inj, sigs := DetectPromptInjection(text); inj {
+			for _, sig := range sigs {
+				if _, dup := seenAlert[sig]; !dup {
+					seenAlert[sig] = struct{}{}
+					preScannedAlerts = append(preScannedAlerts, sig)
+				}
+			}
+		}
+		// Immediately truncate rawText to <= 4KB to bound memory across large directory scans.
+		boundedText := truncateUTF8Bytes(text, gardenerMaxSnippetBytes)
+		excerpt := truncatePluginSnippet(boundedText, 240)
 		ev := EvidenceRef{
 			URI:     uri,
 			RelPath: meta.RelPath,
@@ -289,7 +355,7 @@ func (s *VFSService) RunGardenerScan(ctx context.Context, spaceSlug, actorID str
 		digests = append(digests, gardenerSourceDigest{
 			ref:     ev,
 			excerpt: excerpt,
-			rawText: text,
+			rawText: boundedText,
 		})
 	}
 	if len(digests) == 0 {
@@ -308,12 +374,16 @@ func (s *VFSService) RunGardenerScan(ctx context.Context, spaceSlug, actorID str
 	var proposedContent string
 	var summaryPoints []string
 
-	// Check if any source text itself contains prompt injection before calling LLM (S5).
-	rawTexts := make([]string, 0, len(digests))
-	for _, d := range digests {
-		rawTexts = append(rawTexts, d.rawText)
+	// Merge any full-text S5 injection hits with bounded snippet scan.
+	sourceFlagged := len(preScannedAlerts) > 0
+	sourceAlerts := preScannedAlerts
+	if !sourceFlagged {
+		rawTexts := make([]string, 0, len(digests))
+		for _, d := range digests {
+			rawTexts = append(rawTexts, d.rawText)
+		}
+		sourceFlagged, sourceAlerts = DetectPromptInjection(rawTexts...)
 	}
-	sourceFlagged, sourceAlerts := DetectPromptInjection(rawTexts...)
 
 	if !sourceFlagged {
 		if llm := s.resolveWashLLMRunner(); llm != nil {
@@ -562,7 +632,10 @@ func (s *VFSService) HandleSourceUpsertedEvent(ctx context.Context, evt drivers.
 		RelPath   string `json:"rel_path"`
 		ActorID   string `json:"actor_id"`
 	}
-	_ = json.Unmarshal(evt.Data, &payload)
+	if err := json.Unmarshal(evt.Data, &payload); err != nil {
+		slog.Warn("kb gardener source upserted invalid payload", "event_id", evt.ID, "error", err)
+		return nil
+	}
 	relPath := strings.TrimSpace(payload.RelPath)
 	if relPath == "" {
 		return nil
@@ -615,8 +688,13 @@ func (s *VFSService) BindGardenerJobHandler(jp *platformjobs.WorkerPool) {
 		if p.SpaceSlug == "" {
 			return nil
 		}
+		// Preserve the earliest dirty timestamp across sliding-debounce updates: fdbase_jobs.created_at
+		// is never overwritten by ON CONFLICT DO UPDATE, so min(job.CreatedAt, p.DirtySince) guarantees
+		// files uploaded at the beginning of a burst window are never dropped!
+		effectiveDirtySince := ResolveGardenerJobDirtySince(job.CreatedAt, p.DirtySince)
 		_, err := s.RunGardenerScan(ctx, p.SpaceSlug, p.OriginActorID, GardenerScanInput{
 			FolderPath:     p.FolderPath,
+			DirtySince:     effectiveDirtySince,
 			SourceRelPaths: p.SourceRelPaths,
 			TriggerSource:  p.TriggerSource,
 			TriggerEventID: p.TriggerEventID,
@@ -627,6 +705,20 @@ func (s *VFSService) BindGardenerJobHandler(jp *platformjobs.WorkerPool) {
 		}
 		return err
 	})
+}
+
+// ResolveGardenerJobDirtySince returns min(jobCreatedAt, payloadDirtySince) so sliding-debounce
+// payload renewals never advance the scan cutoff past earlier files in the same burst window.
+func ResolveGardenerJobDirtySince(jobCreatedAt time.Time, payloadDirtySince *time.Time) *time.Time {
+	if jobCreatedAt.IsZero() {
+		return payloadDirtySince
+	}
+	createdUTC := jobCreatedAt.UTC()
+	if payloadDirtySince == nil || payloadDirtySince.IsZero() || createdUTC.Before(payloadDirtySince.UTC()) {
+		return &createdUTC
+	}
+	pUTC := payloadDirtySince.UTC()
+	return &pUTC
 }
 
 type gardenerSourceDigest struct {
@@ -703,4 +795,15 @@ func fallbackStr(s, fb string) string {
 		return fb
 	}
 	return s
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }

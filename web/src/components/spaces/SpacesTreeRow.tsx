@@ -382,7 +382,7 @@ function SpacesTreeRowInner({
           },
           {
             id: "copy-uri",
-            label: isZh ? "复制 fdb:// 引用" : "Copy fdb:// URI",
+            label: isZh ? "复制文档链接" : "Copy Document Link",
             icon: (
               <Link2 className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
             ),
@@ -528,7 +528,7 @@ function SpacesTreeRowInner({
               "min-w-0 flex-1 truncate",
               isSelected ? "font-medium text-[var(--tone-ink)]" : "font-normal",
             )}
-            title={row.relPath}
+            title={row.displayName}
           >
             {row.displayName}
           </span>

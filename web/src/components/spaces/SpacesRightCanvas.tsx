@@ -18,6 +18,7 @@ import { resolveLocalizedSlotTitle } from "@/shell/slot-helpers";
 import { hasToneIRPayload, validateToneIRProps } from "@/shell/tone-ir";
 import type { FileEntry, SpaceSummary } from "@/types";
 import { DocGovernanceHeader } from "./DocGovernanceHeader";
+import type { OpenProposalsOptions } from "./SpacesLivingOverlays";
 import { parseSpaceCollabFileUri, type RightPanelMode } from "./spaces-view-helpers";
 import { type ActiveFilePreview, SpacesFilePreview } from "./SpacesFilePreview";
 import type { SaveConflictState } from "./useSpacesFilePreview";
@@ -69,20 +70,20 @@ export interface SpacesRightCanvasProps {
   onLoadSheetPage: (entry: FileEntry, sheet?: string, offset?: number) => Promise<void>;
   onOpenByRelPath: (
     rawRelPath: string,
-    opts?: { enterEdit?: boolean; skipDirtyCheck?: boolean },
+    opts?: { enterEdit?: boolean; skipDirtyCheck?: boolean; page?: number; sheet?: string },
   ) => Promise<void>;
   onOpenRenameMove: (relPath: string) => void;
   onOpenVersions: (relPath: string) => void;
   onReindexFile: (relPath: string, tier?: KBReindexRequest["tier"]) => void;
   onAskAiAboutFile: (relPath: string) => void;
   onRevealPath: (dirPath: string) => void;
-  onSelectFolder?: (folderPath: string) => void;
+  onSelectFolder?: (folderPath: string, opts?: { expand?: boolean }) => void;
   onUploadToFolder?: (folderPath: string) => void;
   onCreateHandbookInFolder?: (folderPath: string) => void;
   onCreateStorefront?: (folderPath: string, defaultTitle: string) => Promise<void>;
   onFolderMetaUpdated?: () => void;
   onWashFile?: (relPath: string) => void;
-  onOpenProposals?: () => void;
+  onOpenProposals?: (opts?: OpenProposalsOptions) => void;
   onProposalsCreated?: (count: number) => void;
   onNavigateUri?: FdbNavigateHandler;
 }

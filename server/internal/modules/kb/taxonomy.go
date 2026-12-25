@@ -273,6 +273,34 @@ func (s *VFSService) listFileTags(ctx context.Context, fileID string) ([]FileTag
 	return out, rows.Err()
 }
 
+// listFileTagsBatch fetches tags for a batch of file IDs in a single ANY($1::uuid[]) query
+// (eliminating N+1 queries in ListSpaceGovernance).
+func (s *VFSService) listFileTagsBatch(ctx context.Context, fileIDs []string) (map[string][]FileTag, error) {
+	out := make(map[string][]FileTag, len(fileIDs))
+	if s == nil || s.pool == nil || len(fileIDs) == 0 || !s.hasGovernanceTables(ctx) {
+		return out, nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT file_id::text, COALESCE(term_id::text, ''), tag_name, created_at
+		FROM kb_file_tags
+		WHERE file_id = ANY($1::uuid[])
+		ORDER BY file_id ASC, tag_name ASC
+	`, fileIDs)
+	if err != nil {
+		return nil, fmt.Errorf("kb: batch list file tags: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var t FileTag
+		if err := rows.Scan(&t.FileID, &t.TermID, &t.TagName, &t.CreatedAt); err != nil {
+			return nil, err
+		}
+		t.CreatedAt = t.CreatedAt.UTC()
+		out[t.FileID] = append(out[t.FileID], t)
+	}
+	return out, rows.Err()
+}
+
 // LookupCollection resolves a taxonomy term or folder collection by UUID, slug, or rel_path
 // for `fdb://<space>/kb/collection/<term_or_folder_id>`.
 func (s *VFSService) LookupCollection(ctx context.Context, spaceID, spaceSlug, idOrSlug string) (*CollectionRef, bool) {

@@ -61,9 +61,15 @@ func (s *VFSService) SoftDeleteFile(ctx context.Context, spaceSlug, relPath stri
 		return nil, fmt.Errorf("kb: soft delete space_files: %w", err)
 	}
 
+	expiredApprovals, expErr := s.expireProposalsForDeleteTx(ctx, tx, space.ID, cleanPath, false)
+	if expErr != nil {
+		return nil, expErr
+	}
+
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("kb: commit soft delete: %w", err)
 	}
+	s.cancelProposalApprovalsPostCommit(ctx, expiredApprovals, actorID, "target file deleted")
 
 	if ci := s.resolveChunkIndex(); ci != nil {
 		sourceURI := BuildFileSourceURI(space.Slug, sf.ID)
@@ -375,6 +381,9 @@ func (s *VFSService) MoveFile(ctx context.Context, spaceSlug, fromPath, toPath, 
 	if err := s.rewriteFTSRelPathForMoveTx(ctx, tx, space.ID, srcClean, dstClean, false); err != nil {
 		return nil, err
 	}
+	if err := s.rewriteProposalsForMoveTx(ctx, tx, space.ID, srcClean, dstClean, false); err != nil {
+		return nil, err
+	}
 
 	handle, err := s.getSpaceHandleForSpace(space)
 	if err != nil {
@@ -395,6 +404,7 @@ func (s *VFSService) MoveFile(ctx context.Context, spaceSlug, fromPath, toPath, 
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("kb: commit move tx: %w", err)
 	}
+	s.invalidateACLPolicyCache(space.ID)
 
 	if ci := s.resolveChunkIndex(); ci != nil {
 		sourceURI := BuildFileSourceURI(space.Slug, sf.ID)
