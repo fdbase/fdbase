@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 )
@@ -34,6 +35,8 @@ const (
 	// Organization operating modes.
 	ModeOPC        = "opc"
 	ModeEnterprise = "enterprise"
+	// DefaultOrgMode is the unified fallback operating mode across setup, auth, and shell bootstrap.
+	DefaultOrgMode = ModeOPC
 
 	// User lifecycle statuses.
 	StatusActive   = "active"
@@ -96,7 +99,24 @@ var (
 	ErrPasswordLoginDisabled = fmt.Errorf("%w: password login is disabled for this organization", ErrForbidden)
 	// ErrInvalidChallenge is returned when a one-time auth challenge code is missing, expired, or already consumed (HTTP 401).
 	ErrInvalidChallenge = errors.New("auth: invalid or expired challenge code")
+	// ErrOrgDowngradeRequiresSingleMember is returned when a multi-member organization (active users > 1)
+	// attempts to switch back to personal (opc) mode (HTTP 409).
+	ErrOrgDowngradeRequiresSingleMember error = &codedStatusError{
+		msg:    "auth: cannot switch to personal mode while organization has more than one active member",
+		status: http.StatusConflict,
+		code:   "ORG_DOWNGRADE_REQUIRES_SINGLE_MEMBER",
+	}
 )
+
+type codedStatusError struct {
+	msg    string
+	status int
+	code   string
+}
+
+func (e *codedStatusError) Error() string     { return e.msg }
+func (e *codedStatusError) HTTPStatus() int   { return e.status }
+func (e *codedStatusError) ErrorCode() string { return e.code }
 
 // RateLimitError wraps ErrRateLimited with a RetryAfter duration for HTTP 429 responses.
 type RateLimitError struct {
@@ -128,6 +148,16 @@ func ValidRole(role string) bool {
 // ValidMode returns true if mode is "opc" or "enterprise".
 func ValidMode(mode string) bool {
 	return mode == ModeOPC || mode == ModeEnterprise
+}
+
+// NormalizeMode returns a canonical operating mode ("opc" or "enterprise"),
+// falling back to DefaultOrgMode ("opc") when empty or unrecognized.
+func NormalizeMode(mode string) string {
+	m := strings.ToLower(strings.TrimSpace(mode))
+	if ValidMode(m) {
+		return m
+	}
+	return DefaultOrgMode
 }
 
 // PermissionRank returns the strictly ordered numeric rank: read(1) < write(2) < admin(3).

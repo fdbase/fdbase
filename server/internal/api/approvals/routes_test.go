@@ -506,3 +506,123 @@ func TestApprovalsHandler_PG17_FullLifecycleRBACAndBatch(t *testing.T) {
 		t.Fatalf("unexpected impact summary: %+v", impact)
 	}
 }
+
+func TestApprovalsHandler_PG17_OPCSingleOwnerSelfConfirmAndEnterpriseEnforcement(t *testing.T) {
+	authSvc, pgStore, apprvSvc := openIsolatedApprovalsPG(t)
+	ctx := context.Background()
+
+	// Bootstrap personal (opc) org with 1 owner.
+	boot, err := authSvc.Bootstrap(ctx, auth.BootstrapInput{
+		OrgName:     "Personal Vault",
+		Mode:        auth.ModeOPC,
+		Username:    "solo_owner",
+		DisplayName: "Solo Owner",
+		Password:    "StrongPass!1234",
+	})
+	if err != nil {
+		t.Fatalf("Bootstrap: %v", err)
+	}
+
+	h := &Handler{
+		PublicURL: "https://approvals.example.com",
+		Auth:      authSvc,
+		Store:     pgStore,
+		Approvals: apprvSvc,
+	}
+	ownerP := auth.Principal{Org: boot.Org, User: boot.User, AuthMethod: auth.AuthMethodCookie}
+	ownerRouter := mountApprovalsRouter(h, &ownerP)
+
+	// Create a high-risk approval (git_write) requested by the sole owner.
+	createHighRisk := func(summary string) string {
+		t.Helper()
+		body := fmt.Sprintf(`{"space_slug":%q,"kind":"git_write","summary":%q,"context_summary":{"risk_level":"high"}}`, boot.PersonalSpaceSlug, summary)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/approvals", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		ownerRouter.ServeHTTP(rec, req)
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("create high-risk approval expected 202, got %d body=%s", rec.Code, rec.Body.String())
+		}
+		var out struct {
+			ApprovalID string `json:"approval_id"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || out.ApprovalID == "" {
+			t.Fatalf("decode create response: %s", rec.Body.String())
+		}
+		return out.ApprovalID
+	}
+
+	apv1 := createHighRisk("Force push release tag")
+
+	// List approvals reports can_decide=true and requires_self_confirm=true for sole OPC owner.
+	rec := httptest.NewRecorder()
+	ownerRouter.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/approvals?status=pending", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /approvals expected 200, got %d", rec.Code)
+	}
+	var listResp struct {
+		Items []coreapprovals.ApprovalRequest `json:"items"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &listResp)
+	if len(listResp.Items) != 1 || !listResp.Items[0].CanDecide || !listResp.Items[0].RequiresSelfConfirm {
+		t.Fatalf("expected sole OPC owner item can_decide=true requires_self_confirm=true, got %+v", listResp.Items)
+	}
+
+	// 1. Decide without self_confirm_ack -> 400 APPROVAL_SELF_CONFIRM_REQUIRED.
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/approvals/"+apv1+"/decide", strings.NewReader(`{"decision":"approve","note":"no ack"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	ownerRouter.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"APPROVAL_SELF_CONFIRM_REQUIRED"`) {
+		t.Fatalf("OPC without ack expected 400 APPROVAL_SELF_CONFIRM_REQUIRED, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Decide with self_confirm_ack=true -> 200 approved + audit timeline carries single_owner_self_approved.
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/approvals/"+apv1+"/decide", strings.NewReader(`{"decision":"approve","note":"confirmed","self_confirm_ack":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	ownerRouter.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"approved"`) {
+		t.Fatalf("OPC with ack expected 200 approved, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	ownerRouter.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/approvals/"+apv1+"/timeline", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"single_owner_self_approved":true`) {
+		t.Fatalf("timeline expected single_owner_self_approved=true, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 3. Upgrade org to enterprise (still 1 owner!) -> 403 APPROVAL_SELF_APPROVAL_FORBIDDEN even with self_confirm_ack=true.
+	entMode := auth.ModeEnterprise
+	if _, err := authSvc.UpdateOrganization(ctx, auth.UpdateOrganizationInput{OrgID: boot.Org.ID, Mode: &entMode}); err != nil {
+		t.Fatalf("upgrade to enterprise: %v", err)
+	}
+	apv2 := createHighRisk("Enterprise high-risk op")
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/approvals/"+apv2+"/decide", strings.NewReader(`{"decision":"approve","self_confirm_ack":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	ownerRouter.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"APPROVAL_SELF_APPROVAL_FORBIDDEN"`) {
+		t.Fatalf("SECURITY: enterprise 1-owner self-approval expected 403 APPROVAL_SELF_APPROVAL_FORBIDDEN, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Switch back to OPC while still 1 user, then add a 2nd active admin -> 403 APPROVAL_SELF_APPROVAL_FORBIDDEN even with self_confirm_ack=true.
+	opcMode := auth.ModeOPC
+	if _, err := authSvc.UpdateOrganization(ctx, auth.UpdateOrganizationInput{OrgID: boot.Org.ID, Mode: &opcMode}); err != nil {
+		t.Fatalf("switch back to opc: %v", err)
+	}
+	if _, err := authSvc.CreateUser(ctx, boot.User, auth.CreateUserInput{
+		Username:    "co_admin",
+		DisplayName: "Co Admin",
+		Password:    "StrongPass!1234",
+		Role:        auth.RoleAdmin,
+	}); err != nil {
+		t.Fatalf("CreateUser co_admin: %v", err)
+	}
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/approvals/"+apv2+"/decide", strings.NewReader(`{"decision":"approve","self_confirm_ack":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	ownerRouter.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"APPROVAL_SELF_APPROVAL_FORBIDDEN"`) {
+		t.Fatalf("SECURITY: OPC 2-approver self-approval expected 403 APPROVAL_SELF_APPROVAL_FORBIDDEN, got %d body=%s", rec.Code, rec.Body.String())
+	}
+}

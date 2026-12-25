@@ -612,7 +612,7 @@ stage_release() {
       for cand_dir in "${SCRIPT_DIR}/systemd" "${SCRIPT_DIR}"; do
         if [[ -f "${cand_dir}/fdbased.service" && -f "${cand_dir}/fdbase-agent-supervisor.service" ]]; then
           mkdir -p "${release_dir}/systemd"
-          for asset in fdbased.service fdbase-agent-supervisor.service fdbase-updater.service fdbase-updater.socket pigsty-pg17.env.example; do
+          for asset in fdbased.service fdbase-agent-supervisor.service fdbase-plugin-supervisor.service fdbase-updater.service fdbase-updater.socket pigsty-pg17.env.example; do
             if [[ -f "${cand_dir}/${asset}" ]]; then
               install -m 0644 "${cand_dir}/${asset}" "${release_dir}/systemd/${asset}"
             fi
@@ -722,7 +722,7 @@ prepare_directories_and_master_key() {
 
   run_cmd mkdir -p "$CONFIG_DIR" "$(dirname "$WEB_DIST_DIR")"
   run_cmd "${BIN_DIR}/fdbased" --init-dirs --data-dir "$DATA_DIR"
-  run_cmd mkdir -p "${DATA_DIR}/cache/updates" "${DATA_DIR}/trusted-esm"
+  run_cmd mkdir -p "${DATA_DIR}/cache/updates" "${DATA_DIR}/trusted-esm" "${DATA_DIR}/runtime/plugins"
 
   run_cmd chown -R "${FDBASED_USER}:${FDBASED_USER}" "$DATA_DIR"
   run_cmd chown "${FDBASED_USER}:${AGENT_USER}" \
@@ -731,6 +731,7 @@ prepare_directories_and_master_key() {
     "${DATA_DIR}/runtime" \
     "${DATA_DIR}/runtime/sessions" \
     "${DATA_DIR}/runtime/supervisor" \
+    "${DATA_DIR}/runtime/plugins" \
     "${DATA_DIR}/runtime/tokens" \
     "${DATA_DIR}/shared-cache" \
     "${DATA_DIR}/skills"
@@ -749,6 +750,7 @@ prepare_directories_and_master_key() {
     "${DATA_DIR}/cache/updates" \
     "${DATA_DIR}/git" \
     "${DATA_DIR}/runtime" \
+    "${DATA_DIR}/runtime/plugins" \
     "${DATA_DIR}/runtime/tokens" \
     "${DATA_DIR}/runtime/git" \
     "${DATA_DIR}/runtime/pids" \
@@ -807,6 +809,8 @@ install_config_and_units() {
   local unit_dst="${SYSTEMD_DIR}/fdbased.service"
   local supervisor_unit_src="${unit_dir}/fdbase-agent-supervisor.service"
   local supervisor_unit_dst="${SYSTEMD_DIR}/fdbase-agent-supervisor.service"
+  local plugin_supervisor_unit_src="${unit_dir}/fdbase-plugin-supervisor.service"
+  local plugin_supervisor_unit_dst="${SYSTEMD_DIR}/fdbase-plugin-supervisor.service"
   local updater_sock_src="${unit_dir}/fdbase-updater.socket"
   local updater_svc_src="${unit_dir}/fdbase-updater.service"
 
@@ -814,11 +818,14 @@ install_config_and_units() {
     printf '[dry-run] install -m 0600 -o %s -g %s %s %s (if absent)\n' \
       "$FDBASED_USER" "$FDBASED_USER" "$env_template" "$env_target"
     printf '[dry-run] install -m 0644 %s %s\n' "$supervisor_unit_src" "$supervisor_unit_dst"
+    if [[ -f "$plugin_supervisor_unit_src" ]]; then
+      printf '[dry-run] install -m 0644 %s %s\n' "$plugin_supervisor_unit_src" "$plugin_supervisor_unit_dst"
+    fi
     printf '[dry-run] install -m 0644 %s %s\n' "$unit_src" "$unit_dst"
     if [[ -f "$updater_sock_src" && -f "$updater_svc_src" ]]; then
       printf '[dry-run] install -m 0644 %s %s %s/\n' "$updater_sock_src" "$updater_svc_src" "$SYSTEMD_DIR"
     fi
-    printf '[dry-run] systemctl daemon-reload && systemctl enable fdbase-agent-supervisor.service fdbased.service\n'
+    printf '[dry-run] systemctl daemon-reload && systemctl enable fdbase-agent-supervisor.service fdbase-plugin-supervisor.service fdbased.service\n'
     if [[ "$ENABLE_UPDATER" == "true" ]]; then
       printf '[dry-run] systemctl enable --now fdbase-updater.socket\n'
     fi
@@ -833,6 +840,9 @@ install_config_and_units() {
   fi
 
   install -m 0644 "$supervisor_unit_src" "$supervisor_unit_dst"
+  if [[ -f "$plugin_supervisor_unit_src" ]]; then
+    install -m 0644 "$plugin_supervisor_unit_src" "$plugin_supervisor_unit_dst"
+  fi
   install -m 0644 "$unit_src" "$unit_dst"
   if [[ -f "$updater_sock_src" && -f "$updater_svc_src" ]]; then
     install -m 0644 "$updater_sock_src" "${SYSTEMD_DIR}/fdbase-updater.socket"
@@ -841,12 +851,16 @@ install_config_and_units() {
 
   if command -v systemctl >/dev/null 2>&1; then
     systemctl daemon-reload
-    systemctl enable fdbase-agent-supervisor.service fdbased.service
+    if [[ -f "$plugin_supervisor_unit_dst" ]]; then
+      systemctl enable fdbase-agent-supervisor.service fdbase-plugin-supervisor.service fdbased.service
+    else
+      systemctl enable fdbase-agent-supervisor.service fdbased.service
+    fi
     if [[ "$ENABLE_UPDATER" == "true" && -f "${SYSTEMD_DIR}/fdbase-updater.socket" ]]; then
       systemctl enable --now fdbase-updater.socket
       log "Enabled socket-activated fdbase-updater.socket (zero-idle footprint)."
     fi
-    log "systemd units installed & enabled. Start with: systemctl start fdbase-agent-supervisor fdbased"
+    log "systemd units installed & enabled. Start with: systemctl start fdbase-agent-supervisor fdbase-plugin-supervisor fdbased"
   else
     warn "systemctl not found; installed units to ${SYSTEMD_DIR} without reloading."
   fi
@@ -1031,9 +1045,13 @@ do_upgrade() {
   refresh_avahi_txt "$VERSION"
 
   if [[ "$DRY_RUN" == "true" ]]; then
-    printf '[dry-run] systemctl restart fdbase-agent-supervisor.service fdbased.service\n'
+    printf '[dry-run] systemctl restart fdbase-agent-supervisor.service fdbase-plugin-supervisor.service fdbased.service\n'
   elif command -v systemctl >/dev/null 2>&1; then
-    systemctl restart fdbase-agent-supervisor.service fdbased.service
+    if [[ -f "${SYSTEMD_DIR}/fdbase-plugin-supervisor.service" ]]; then
+      systemctl restart fdbase-agent-supervisor.service fdbase-plugin-supervisor.service fdbased.service
+    else
+      systemctl restart fdbase-agent-supervisor.service fdbased.service
+    fi
   fi
 
   if ! poll_readyz_watchdog "$VERSION"; then
@@ -1042,7 +1060,11 @@ do_upgrade() {
       activate_release_symlinks "$prev_dir"
       refresh_avahi_txt "$prev_ver"
       if command -v systemctl >/dev/null 2>&1; then
-        systemctl restart fdbase-agent-supervisor.service fdbased.service || true
+        if [[ -f "${SYSTEMD_DIR}/fdbase-plugin-supervisor.service" ]]; then
+          systemctl restart fdbase-agent-supervisor.service fdbase-plugin-supervisor.service fdbased.service || true
+        else
+          systemctl restart fdbase-agent-supervisor.service fdbased.service || true
+        fi
         journalctl -u fdbased.service -n 50 --no-pager >&2 || true
       fi
       poll_readyz_watchdog "$prev_ver" || warn "Rolled-back release v${prev_ver} did not pass readyz; inspect journalctl -u fdbased"
@@ -1060,7 +1082,7 @@ do_rollback() {
 
   if [[ "$DRY_RUN" == "true" ]]; then
     printf '[dry-run] resolve %s -> atomic swap %s -> previous target\n' "$previous_link" "$current_link"
-    printf '[dry-run] refresh Avahi TXT & systemctl restart fdbase-agent-supervisor.service fdbased.service\n'
+    printf '[dry-run] refresh Avahi TXT & systemctl restart fdbase-agent-supervisor.service fdbase-plugin-supervisor.service fdbased.service\n'
     printf '[dry-run] poll /api/v1/readyz watchdog (timeout=%ss)\n' "$WATCHDOG_TIMEOUT"
     return 0
   fi
@@ -1076,7 +1098,11 @@ do_rollback() {
   refresh_avahi_txt "$target_ver"
 
   if command -v systemctl >/dev/null 2>&1; then
-    systemctl restart fdbase-agent-supervisor.service fdbased.service
+    if [[ -f "${SYSTEMD_DIR}/fdbase-plugin-supervisor.service" ]]; then
+      systemctl restart fdbase-agent-supervisor.service fdbase-plugin-supervisor.service fdbased.service
+    else
+      systemctl restart fdbase-agent-supervisor.service fdbased.service
+    fi
   fi
 
   poll_readyz_watchdog "$target_ver" || die "Rollback to v${target_ver} failed readyz check; inspect 'journalctl -u fdbased -n 80'."

@@ -2266,6 +2266,9 @@
           "requested_by_name": {
             "type": "string"
           },
+          "requires_self_confirm": {
+            "type": "boolean"
+          },
           "risk_level": {
             "type": "string"
           },
@@ -9344,6 +9347,10 @@
           },
           "reason": {
             "type": "string"
+          },
+          "self_confirm_ack": {
+            "description": "Explicit secondary confirmation required for single-owner high-risk self-approval in personal (opc) mode",
+            "type": "boolean"
           }
         },
         "required": [

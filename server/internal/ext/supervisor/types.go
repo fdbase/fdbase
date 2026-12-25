@@ -103,6 +103,14 @@ type WireTokenIssuer interface {
 	RevokePluginToken(ctx context.Context, tokenID string) error
 }
 
+// SystemWireTokenIssuer is an optional extension of WireTokenIssuer used during headless
+// control-plane startup recovery (RestoreFromDisk) when no HTTP user Principal exists.
+// Implementations MUST restrict issued tokens strictly to the single-plugin scope `ext:manage:<slug>`.
+type SystemWireTokenIssuer interface {
+	WireTokenIssuer
+	IssueSystemPluginToken(ctx context.Context, slug string) (IssuedToken, error)
+}
+
 // SchemaIsolator provisions and revokes kernel-enforced `app_<slug>` PostgreSQL schema credentials.
 type SchemaIsolator interface {
 	ProvisionAppSchemaCredentials(ctx context.Context, schemaTarget string) (*overlay.AppSchemaCredentials, error)
@@ -126,6 +134,10 @@ type Config struct {
 	// AgentUID / AgentGID are the target unprivileged credentials (default 10002:10002).
 	AgentUID int
 	AgentGID int
+	// PluginSupervisorSocket optionally delegates Tier 2 plugin process execution to the dedicated
+	// UID 10002 plugin supervisor UDS (FDBASE_PLUGIN_SUPERVISOR_SOCKET). When empty, falls back to
+	// AgentSupervisorSocket for backwards compatibility.
+	PluginSupervisorSocket string
 	// AgentSupervisorSocket optionally delegates process execution to the UID 10002 supervisor UDS.
 	AgentSupervisorSocket string
 	// RequireDualUID enforces strict non-root Dual-UID separation (fail-closed if UID switch is impossible).
@@ -218,6 +230,7 @@ type VerifiedPackage struct {
 	SignatureKeyID    string             `json:"signature_key_id,omitempty"`
 	InstallDir        string             `json:"install_dir,omitempty"`
 	EntrypointAbs     string             `json:"entrypoint_abs,omitempty"`
+	FileChecksums     map[string]string  `json:"file_checksums,omitempty"`
 }
 
 // ManagedPluginStatus is the secret-free operational view of a supervised Tier 2 plugin.
@@ -302,6 +315,13 @@ func ResolveAppSchemaTarget(manifest *extsdk.ManifestV2) (string, bool, error) {
 		return "", true, err
 	}
 	return target, true, nil
+}
+
+func (c Config) effectiveSupervisorSocket() string {
+	if v := strings.TrimSpace(c.PluginSupervisorSocket); v != "" {
+		return v
+	}
+	return strings.TrimSpace(c.AgentSupervisorSocket)
 }
 
 func defaultAgentUID(uid int) int {

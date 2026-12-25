@@ -518,6 +518,32 @@ func TestPluginLocalExecEnabledAndPluginsDir(t *testing.T) {
 	}
 }
 
+func TestPluginSupervisorSocketPrecedenceAndFallback(t *testing.T) {
+	clearConfigEnv(t)
+	t.Setenv("FDBASE_AGENT_SUPERVISOR_SOCKET", "")
+	t.Setenv("FDBASE_PLUGIN_SUPERVISOR_SOCKET", "")
+
+	cfgEmpty := Load()
+	if cfgEmpty.PluginSupervisorSocket != "" || cfgEmpty.EffectivePluginSupervisorSocket() != "" {
+		t.Fatalf("expected empty plugin supervisor socket by default, got %q / %q", cfgEmpty.PluginSupervisorSocket, cfgEmpty.EffectivePluginSupervisorSocket())
+	}
+
+	t.Setenv("FDBASE_AGENT_SUPERVISOR_SOCKET", "/data/runtime/supervisor/agent-supervisor.sock")
+	cfgFallback := Load()
+	if got := cfgFallback.EffectivePluginSupervisorSocket(); got != "/data/runtime/supervisor/agent-supervisor.sock" {
+		t.Fatalf("EffectivePluginSupervisorSocket fallback = %q, want agent socket", got)
+	}
+
+	t.Setenv("FDBASE_PLUGIN_SUPERVISOR_SOCKET", "/data/runtime/supervisor/plugin-supervisor.sock")
+	cfgDedicated := Load()
+	if cfgDedicated.PluginSupervisorSocket != "/data/runtime/supervisor/plugin-supervisor.sock" {
+		t.Fatalf("PluginSupervisorSocket = %q, want dedicated plugin socket", cfgDedicated.PluginSupervisorSocket)
+	}
+	if got := cfgDedicated.EffectivePluginSupervisorSocket(); got != "/data/runtime/supervisor/plugin-supervisor.sock" {
+		t.Fatalf("EffectivePluginSupervisorSocket dedicated = %q, want dedicated plugin socket", got)
+	}
+}
+
 func TestConnectorsEnableMockERPDefaultFalse(t *testing.T) {
 	clearConfigEnv(t)
 	t.Setenv("FDBASE_CONNECTORS_ENABLE_MOCK_ERP", "")

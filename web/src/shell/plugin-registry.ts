@@ -324,11 +324,39 @@ export interface ResourceDrawerTarget {
   onNavigateUri?: FdbNavigateHandler;
 }
 
+export type ShellOrgMode = "opc" | "enterprise" | "";
+
+const PERSONAL_NAV_STORAGE_KEY = "fdbase_personal_nav_v1";
+
+function readStoredPersonalNavSet(): Set<string> {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return new Set();
+    const raw = window.localStorage.getItem(PERSONAL_NAV_STORAGE_KEY);
+    if (!raw) return new Set();
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((v): v is string => typeof v === "string" && v.trim().length > 0));
+  } catch {
+    return new Set();
+  }
+}
+
+function writeStoredPersonalNavSet(keys: ReadonlySet<string>): void {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return;
+    window.localStorage.setItem(PERSONAL_NAV_STORAGE_KEY, JSON.stringify(Array.from(keys)));
+  } catch {
+    // Ignore storage quota/privacy mode failures
+  }
+}
+
 export interface ShellCapabilitiesSnapshot {
   /** True when `/api/v1/extensions/ui-manifest` succeeded and drives slot visibility. */
   manifestLoaded: boolean;
   /** Profile reported by backend (e.g. `minimal`, `workspace`, `enterprise`). */
   profile: string;
+  /** Active organization operating mode (`"opc"`, `"enterprise"`, or `""` before auth loads). */
+  orgMode: ShellOrgMode;
   /** Explicit capability booleans from ui-manifest / bootstrap / capabilities endpoint. */
   capabilities: Readonly<Record<string, boolean>>;
   /** Allowlisted HTTPS origins for L2/L3 plugin iframes propagated from server ui-manifest. */
@@ -349,6 +377,8 @@ export interface ShellCapabilitiesSnapshot {
   isExtensionEnabled: (slug: string, aliases?: ReadonlyArray<string>) => boolean;
   /** Whether a specific capability key or extension capability is enabled. */
   hasCapability: (capability: string) => boolean;
+  /** Whether a quiet personal-mode nav item (`approvals` / `dashboard`) is pinned by the user. */
+  isPersonalNavEnabled: (navKey: string) => boolean;
 }
 
 export interface ShellCapabilitiesContextValue extends ShellCapabilitiesSnapshot {
@@ -780,6 +810,9 @@ export class ShellPluginRegistry {
 
   private manifestLoaded = false;
   private profile = "";
+  private orgMode: ShellOrgMode = "";
+  private pendingApprovalsCount = 0;
+  private personalNavEnabled = readStoredPersonalNavSet();
   private baseCapabilitiesMap: Record<string, boolean> = {};
   private capabilitiesMap: Record<string, boolean> = {};
   private allowedEntryOrigins: ReadonlyArray<string> = Object.freeze([]);
@@ -856,6 +889,51 @@ export class ShellPluginRegistry {
   openResourceDrawer(target: ResourceDrawerTarget): void {
     this.drawerTarget = target;
     this.emitDrawer();
+  }
+
+  /** Synchronizes the active organization operating mode (`opc` vs `enterprise`) into slot visibility. */
+  setOrgMode(mode: string | null | undefined): void {
+    const raw = (mode ?? "").trim().toLowerCase();
+    const next: ShellOrgMode = raw === "opc" || raw === "enterprise" ? raw : "";
+    if (next === this.orgMode) return;
+    this.orgMode = next;
+    this.emit();
+  }
+
+  getOrgMode(): ShellOrgMode {
+    return this.orgMode;
+  }
+
+  /** Updates pending approval count so personal mode can surface `approvals` nav automatically when > 0. */
+  setPendingApprovalsCount(count: number): void {
+    const next = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+    const prevVisible = this.pendingApprovalsCount > 0;
+    const nextVisible = next > 0;
+    this.pendingApprovalsCount = next;
+    if (this.orgMode === "opc" && prevVisible !== nextVisible) {
+      this.emit();
+    }
+  }
+
+  /** Allows personal-mode users to opt in/out of pinning optional nav items (`approvals`, `dashboard`). */
+  setPersonalNavEnabled(navKey: string, enabled: boolean): void {
+    const key = navKey.trim();
+    if (!key) return;
+    const has = this.personalNavEnabled.has(key);
+    if (has === enabled) return;
+    const next = new Set(this.personalNavEnabled);
+    if (enabled) {
+      next.add(key);
+    } else {
+      next.delete(key);
+    }
+    this.personalNavEnabled = next;
+    writeStoredPersonalNavSet(next);
+    this.emit();
+  }
+
+  isPersonalNavEnabled(navKey: string): boolean {
+    return this.personalNavEnabled.has(navKey.trim());
   }
 
   closeResourceDrawer(): void {
@@ -987,7 +1065,26 @@ export class ShellPluginRegistry {
   isEntryEnabled(entry: ShellSlotEntry): boolean {
     if (entry.alwaysEnabled) return true;
     const navKey = entry.navKey?.trim();
-    if (navKey === "approvals" || navKey === "dashboard" || navKey === "settings") return true;
+    if (navKey === "settings") return true;
+
+    if (navKey) {
+      if (this.capabilitiesMap[navKey] === false || this.disabledExtensions.has(navKey)) {
+        return false;
+      }
+    }
+
+    if (
+      this.orgMode === "opc" &&
+      (entry.slot === "nav.operations" || entry.slot === "nav.workspace") &&
+      (navKey === "approvals" || navKey === "dashboard")
+    ) {
+      const explicitlyEnabled =
+        this.capabilitiesMap[navKey] === true || this.personalNavEnabled.has(navKey);
+      const surfacedByPending = navKey === "approvals" && this.pendingApprovalsCount > 0;
+      if (!explicitlyEnabled && !surfacedByPending) {
+        return false;
+      }
+    }
 
     const cap = entry.requiredCapability ?? entry.capability;
     if (cap) {
@@ -1635,7 +1732,8 @@ export class ShellPluginRegistry {
     };
 
     const isNavEnabled = (navKey: string): boolean => {
-      if (navKey === "approvals" || navKey === "dashboard" || navKey === "settings") return true;
+      if (navKey === "settings") return true;
+      if (caps[navKey] === false || disabledExts.has(navKey)) return false;
       for (const slotKind of ["view.route", "nav.workspace", "nav.operations"] as const) {
         const hits = this.slots.get(slotKind)?.filter((e) => e.navKey === navKey);
         if (hits && hits.length > 0) {
@@ -1653,7 +1751,8 @@ export class ShellPluginRegistry {
       }
       // Excised Stage 3A office-suite nav keys (`hub`, `projects`, `calendar`) are disabled unless
       // mounted dynamically via ui-manifest by an external sidecar plugin (e.g. workspace-suite).
-      // `meetings` stays enabled when its builtin plugin is mounted, and disabled when pruned.
+      // `meetings` stays enabled when its builtin plugin is mounted, and disabled when pruned
+      // (e.g. VITE_FDBASE_STRIP_WORKSPACE=1 compile-time pruning).
       if (
         navKey === "hub" ||
         navKey === "projects" ||
@@ -1695,9 +1794,14 @@ export class ShellPluginRegistry {
                 ? "dashboard"
                 : "settings";
 
+    const personalNavSnapshot = new Set(this.personalNavEnabled);
+    const isPersonalNavEnabled = (navKey: string): boolean =>
+      personalNavSnapshot.has(navKey.trim());
+
     return Object.freeze({
       manifestLoaded: this.manifestLoaded,
       profile: this.profile,
+      orgMode: this.orgMode,
       capabilities: caps,
       allowedEntryOrigins: this.allowedEntryOrigins,
       enabledExtensions: exts,
@@ -1708,6 +1812,7 @@ export class ShellPluginRegistry {
       isNavEnabled,
       isExtensionEnabled,
       hasCapability,
+      isPersonalNavEnabled,
     });
   }
 
@@ -1721,6 +1826,9 @@ export class ShellPluginRegistry {
       this.manifestScope = null;
       this.manifestLoaded = false;
       this.profile = "";
+      this.orgMode = "";
+      this.pendingApprovalsCount = 0;
+      this.personalNavEnabled = new Set();
       this.baseCapabilitiesMap = {};
       this.capabilitiesMap = {};
       this.allowedEntryOrigins = Object.freeze([]);

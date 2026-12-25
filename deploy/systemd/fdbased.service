@@ -1,8 +1,8 @@
 [Unit]
 Description=FDBase Control Plane Daemon (FDBase Reference Implementation)
 Documentation=https://github.com/fdbase/fdbase/tree/main/docs
-After=network-online.target postgresql.service fdbase-agent-supervisor.service
-Wants=network-online.target fdbase-agent-supervisor.service
+After=network-online.target postgresql.service fdbase-agent-supervisor.service fdbase-plugin-supervisor.service
+Wants=network-online.target fdbase-agent-supervisor.service fdbase-plugin-supervisor.service
 
 [Service]
 Type=simple
@@ -11,6 +11,7 @@ Group=fdbased
 SupplementaryGroups=fdbase-agent
 WorkingDirectory=/var/lib/fdbase
 Environment=FDBASE_AGENT_SUPERVISOR_SOCKET=/run/fdbase-agent/supervisor.sock
+Environment=FDBASE_PLUGIN_SUPERVISOR_SOCKET=/run/fdbase-plugin/supervisor.sock
 EnvironmentFile=-/etc/fdbase/fdbase.env
 ExecStart=/usr/local/bin/fdbased
 Restart=on-failure
@@ -29,6 +30,7 @@ LimitNOFILE=65536
 ProtectSystem=strict
 ReadWritePaths=/var/lib/fdbase
 ReadWritePaths=-/run/fdbase-agent
+ReadWritePaths=-/run/fdbase-plugin
 ReadWritePaths=-/run/fdbase-updater
 ProtectHome=true
 PrivateTmp=true
