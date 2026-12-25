@@ -15,37 +15,348 @@ import (
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 )
 
-func (s *Service) persistStepSucceededTx(
+type skippedNodeRecord struct {
+	StepIndex  int
+	StepType   string
+	OutputJSON json.RawMessage
+}
+
+// startStepNode atomically advances workflow_runs.current_step_index and inserts the
+// running workflow_node_runs row in a single CTE round-trip.
+func (s *Service) startStepNode(
+	ctx context.Context,
+	runID string,
+	stepIndex int,
+	stepType string,
+	stepCfg json.RawMessage,
+	attempt int,
+) (string, error) {
+	var nodeID string
+	if attempt <= 1 {
+		if err := s.pool.QueryRow(ctx, `
+			WITH run_upd AS (
+				UPDATE workflow_runs
+				SET current_step_index = $2,
+				    updated_at = now()
+				WHERE id = $1::uuid
+			)
+			INSERT INTO workflow_node_runs (run_id, step_index, step_type, status, input_json, output_json, attempt)
+			VALUES ($1::uuid, $2, $3, 'running', $4::jsonb, '{}'::jsonb, $5)
+			RETURNING id::text
+		`, runID, stepIndex, stepType, string(stepCfg), attempt).Scan(&nodeID); err != nil {
+			return "", fmt.Errorf("workflows: start node run step %d: %w", stepIndex, err)
+		}
+		return nodeID, nil
+	}
+	if err := s.pool.QueryRow(ctx, `
+		INSERT INTO workflow_node_runs (run_id, step_index, step_type, status, input_json, output_json, attempt)
+		VALUES ($1::uuid, $2, $3, 'running', $4::jsonb, '{}'::jsonb, $5)
+		RETURNING id::text
+	`, runID, stepIndex, stepType, string(stepCfg), attempt).Scan(&nodeID); err != nil {
+		return "", fmt.Errorf("workflows: insert retry node run step %d attempt %d: %w", stepIndex, attempt, err)
+	}
+	return nodeID, nil
+}
+
+// persistStepSucceeded atomically marks a node succeeded and incrementally merges its
+// output patch into workflow_runs.context_json via PG17 `||` in a single SQL CTE.
+// When markRunDone is true, the workflow_runs row also transitions to 'succeeded' in the same RTT.
+func (s *Service) persistStepSucceeded(
 	ctx context.Context,
 	nodeID, runID string,
-	nodeOut, ctxBytes json.RawMessage,
+	stepIndex int,
+	nodeOut, ctxPatch json.RawMessage,
+	markRunDone bool,
 ) error {
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return fmt.Errorf("workflows: begin step advance tx: %w", err)
+	if len(ctxPatch) == 0 {
+		ctxPatch = emptyJSONObject
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	if _, err := tx.Exec(ctx, `
-		UPDATE workflow_node_runs
-		SET status = 'succeeded',
-		    output_json = $2::jsonb,
-		    finished_at = now()
-		WHERE id = $1::uuid
-	`, nodeID, string(nodeOut)); err != nil {
-		return fmt.Errorf("workflows: mark node succeeded: %w", err)
+	if markRunDone {
+		if _, err := s.pool.Exec(ctx, `
+			WITH node_upd AS (
+				UPDATE workflow_node_runs
+				SET status = 'succeeded',
+				    output_json = $2::jsonb,
+				    finished_at = now()
+				WHERE id = $1::uuid
+			)
+			UPDATE workflow_runs
+			SET status = 'succeeded',
+			    current_step_index = $4,
+			    waiting_approval_id = '',
+			    context_json = COALESCE(context_json, '{}'::jsonb) || $5::jsonb,
+			    finished_at = now(),
+			    updated_at = now()
+			WHERE id = $3::uuid
+		`, nodeID, string(nodeOut), runID, stepIndex, string(ctxPatch)); err != nil {
+			return fmt.Errorf("workflows: persist final step transition: %w", err)
+		}
+		return nil
 	}
-
-	if _, err := tx.Exec(ctx, `
+	if _, err := s.pool.Exec(ctx, `
+		WITH node_upd AS (
+			UPDATE workflow_node_runs
+			SET status = 'succeeded',
+			    output_json = $2::jsonb,
+			    finished_at = now()
+			WHERE id = $1::uuid
+		)
 		UPDATE workflow_runs
-		SET context_json = $2::jsonb, updated_at = now()
-		WHERE id = $1::uuid
-	`, runID, string(ctxBytes)); err != nil {
-		return fmt.Errorf("workflows: persist step context: %w", err)
+		SET current_step_index = $4,
+		    context_json = COALESCE(context_json, '{}'::jsonb) || $5::jsonb,
+		    updated_at = now()
+		WHERE id = $3::uuid
+	`, nodeID, string(nodeOut), runID, stepIndex, string(ctxPatch)); err != nil {
+		return fmt.Errorf("workflows: persist step transition: %w", err)
 	}
+	return nil
+}
 
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("workflows: commit step advance tx: %w", err)
+// persistConditionStep inserts a completed in-memory condition node and incrementally
+// patches workflow_runs.context_json in a single SQL CTE (1 RTT total).
+func (s *Service) persistConditionStep(
+	ctx context.Context,
+	runID string,
+	stepIndex, nextStepIndex int,
+	stepCfg, nodeOut, ctxPatch json.RawMessage,
+	markRunDone bool,
+) error {
+	if len(ctxPatch) == 0 {
+		ctxPatch = emptyJSONObject
+	}
+	if markRunDone {
+		if _, err := s.pool.Exec(ctx, `
+			WITH node_ins AS (
+				INSERT INTO workflow_node_runs (run_id, step_index, step_type, status, input_json, output_json, attempt, finished_at)
+				VALUES ($1::uuid, $2, 'condition', 'succeeded', $3::jsonb, $4::jsonb, 1, now())
+			)
+			UPDATE workflow_runs
+			SET status = 'succeeded',
+			    current_step_index = $5,
+			    waiting_approval_id = '',
+			    context_json = COALESCE(context_json, '{}'::jsonb) || $6::jsonb,
+			    finished_at = now(),
+			    updated_at = now()
+			WHERE id = $1::uuid
+		`, runID, stepIndex, string(stepCfg), string(nodeOut), nextStepIndex, string(ctxPatch)); err != nil {
+			return fmt.Errorf("workflows: persist final condition step: %w", err)
+		}
+		return nil
+	}
+	if _, err := s.pool.Exec(ctx, `
+		WITH node_ins AS (
+			INSERT INTO workflow_node_runs (run_id, step_index, step_type, status, input_json, output_json, attempt, finished_at)
+			VALUES ($1::uuid, $2, 'condition', 'succeeded', $3::jsonb, $4::jsonb, 1, now())
+		)
+		UPDATE workflow_runs
+		SET current_step_index = $5,
+		    context_json = COALESCE(context_json, '{}'::jsonb) || $6::jsonb,
+		    updated_at = now()
+		WHERE id = $1::uuid
+	`, runID, stepIndex, string(stepCfg), string(nodeOut), nextStepIndex, string(ctxPatch)); err != nil {
+		return fmt.Errorf("workflows: persist condition step: %w", err)
+	}
+	return nil
+}
+
+// persistConditionStepFailed inserts a failed condition node and marks the run failed in 1 CTE.
+func (s *Service) persistConditionStepFailed(
+	ctx context.Context,
+	runID string,
+	stepIndex int,
+	stepCfg, nodeOut json.RawMessage,
+	errMsg string,
+) error {
+	if len(nodeOut) == 0 {
+		nodeOut = emptyJSONObject
+	}
+	if _, err := s.pool.Exec(ctx, `
+		WITH node_ins AS (
+			INSERT INTO workflow_node_runs (run_id, step_index, step_type, status, input_json, output_json, attempt, error, finished_at)
+			VALUES ($1::uuid, $2, 'condition', 'failed', $3::jsonb, $4::jsonb, 1, $5, now())
+		)
+		UPDATE workflow_runs
+		SET status = 'failed',
+		    current_step_index = $2,
+		    waiting_approval_id = '',
+		    error = $5,
+		    finished_at = now(),
+		    updated_at = now()
+		WHERE id = $1::uuid
+	`, runID, stepIndex, string(stepCfg), string(nodeOut), errMsg); err != nil {
+		return fmt.Errorf("workflows: persist failed condition step: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) recordSkippedNodesBatch(ctx context.Context, runID string, items []skippedNodeRecord) {
+	if len(items) == 0 {
+		return
+	}
+	stepIndices := make([]int, len(items))
+	stepTypes := make([]string, len(items))
+	outputs := make([]string, len(items))
+	for i, it := range items {
+		stepIndices[i] = it.StepIndex
+		stepTypes[i] = it.StepType
+		if len(it.OutputJSON) == 0 {
+			outputs[i] = "{}"
+		} else {
+			outputs[i] = string(it.OutputJSON)
+		}
+	}
+	_, _ = s.pool.Exec(ctx, `
+		INSERT INTO workflow_node_runs (run_id, step_index, step_type, status, input_json, output_json, attempt, finished_at)
+		SELECT $1::uuid, u.step_index, u.step_type, 'skipped', '{}'::jsonb, u.output_json::jsonb, 1, now()
+		FROM UNNEST($2::int[], $3::text[], $4::text[]) AS u(step_index, step_type, output_json)
+	`, runID, stepIndices, stepTypes, outputs)
+}
+
+func (s *Service) startWaveNodes(
+	ctx context.Context,
+	runID string,
+	currentStepIndex int,
+	stepIndices []int,
+	stepTypes []string,
+	stepInputs []string,
+) (map[int]string, error) {
+	rows, err := s.pool.Query(ctx, `
+		WITH run_upd AS (
+			UPDATE workflow_runs
+			SET current_step_index = $2,
+			    updated_at = now()
+			WHERE id = $1::uuid
+		)
+		INSERT INTO workflow_node_runs (run_id, step_index, step_type, status, input_json, output_json, attempt)
+		SELECT $1::uuid, u.step_index, u.step_type, 'running', u.input_json::jsonb, '{}'::jsonb, 1
+		FROM UNNEST($3::int[], $4::text[], $5::text[]) AS u(step_index, step_type, input_json)
+		RETURNING step_index, id::text
+	`, runID, currentStepIndex, stepIndices, stepTypes, stepInputs)
+	if err != nil {
+		return nil, fmt.Errorf("workflows: start wave nodes: %w", err)
+	}
+	defer rows.Close()
+
+	nodeIDs := make(map[int]string, len(stepIndices))
+	for rows.Next() {
+		var idx int
+		var id string
+		if err := rows.Scan(&idx, &id); err != nil {
+			return nil, fmt.Errorf("workflows: scan wave node id: %w", err)
+		}
+		nodeIDs[idx] = id
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("workflows: iterate wave node ids: %w", err)
+	}
+	return nodeIDs, nil
+}
+
+func (s *Service) persistWaveSucceeded(
+	ctx context.Context,
+	runID string,
+	nextStepIndex int,
+	nodeIDs []string,
+	nodeOuts []string,
+	ctxPatch json.RawMessage,
+	markRunDone bool,
+) error {
+	if len(ctxPatch) == 0 {
+		ctxPatch = emptyJSONObject
+	}
+	if markRunDone {
+		if _, err := s.pool.Exec(ctx, `
+			WITH node_upd AS (
+				UPDATE workflow_node_runs n
+				SET status = 'succeeded',
+				    output_json = u.output_json::jsonb,
+				    finished_at = now()
+				FROM UNNEST($1::uuid[], $2::text[]) AS u(id, output_json)
+				WHERE n.id = u.id
+			)
+			UPDATE workflow_runs
+			SET status = 'succeeded',
+			    current_step_index = $4,
+			    waiting_approval_id = '',
+			    context_json = COALESCE(context_json, '{}'::jsonb) || $5::jsonb,
+			    finished_at = now(),
+			    updated_at = now()
+			WHERE id = $3::uuid
+		`, nodeIDs, nodeOuts, runID, nextStepIndex, string(ctxPatch)); err != nil {
+			return fmt.Errorf("workflows: persist final wave transition: %w", err)
+		}
+		return nil
+	}
+	if _, err := s.pool.Exec(ctx, `
+		WITH node_upd AS (
+			UPDATE workflow_node_runs n
+			SET status = 'succeeded',
+			    output_json = u.output_json::jsonb,
+			    finished_at = now()
+			FROM UNNEST($1::uuid[], $2::text[]) AS u(id, output_json)
+			WHERE n.id = u.id
+		)
+		UPDATE workflow_runs
+		SET current_step_index = $4,
+		    context_json = COALESCE(context_json, '{}'::jsonb) || $5::jsonb,
+		    updated_at = now()
+		WHERE id = $3::uuid
+	`, nodeIDs, nodeOuts, runID, nextStepIndex, string(ctxPatch)); err != nil {
+		return fmt.Errorf("workflows: persist wave transition: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) persistWaveFailed(
+	ctx context.Context,
+	runID string,
+	failStepIndex int,
+	errMsg string,
+	nodeIDs []string,
+	nodeStatuses []string,
+	nodeOuts []string,
+	nodeErrors []string,
+	ctxPatch json.RawMessage,
+) error {
+	if len(ctxPatch) == 0 {
+		ctxPatch = emptyJSONObject
+	}
+	if len(nodeIDs) == 0 {
+		if _, err := s.pool.Exec(ctx, `
+			UPDATE workflow_runs
+			SET status = 'failed',
+			    current_step_index = $2,
+			    waiting_approval_id = '',
+			    error = $3,
+			    finished_at = now(),
+			    updated_at = now()
+			WHERE id = $1::uuid
+		`, runID, failStepIndex, errMsg); err != nil {
+			return fmt.Errorf("workflows: persist wave failure: %w", err)
+		}
+		return nil
+	}
+	if _, err := s.pool.Exec(ctx, `
+		WITH node_upd AS (
+			UPDATE workflow_node_runs n
+			SET status = u.status,
+			    output_json = u.output_json::jsonb,
+			    error = u.error,
+			    finished_at = now()
+			FROM UNNEST($1::uuid[], $2::text[], $3::text[], $4::text[]) AS u(id, status, output_json, error)
+			WHERE n.id = u.id
+		)
+		UPDATE workflow_runs
+		SET status = 'failed',
+		    current_step_index = $6,
+		    waiting_approval_id = '',
+		    error = $7,
+		    context_json = COALESCE(context_json, '{}'::jsonb) || $8::jsonb,
+		    finished_at = now(),
+		    updated_at = now()
+		WHERE id = $5::uuid
+	`, nodeIDs, nodeStatuses, nodeOuts, nodeErrors, runID, failStepIndex, errMsg, string(ctxPatch)); err != nil {
+		return fmt.Errorf("workflows: persist wave failure: %w", err)
 	}
 	return nil
 }
@@ -55,37 +366,27 @@ func (s *Service) persistApprovalSuspensionTx(
 	nodeID, runID string,
 	stepIndex int,
 	approvalID string,
-	outNorm, ctxBytes json.RawMessage,
+	outNorm, ctxPatch json.RawMessage,
 ) error {
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return fmt.Errorf("workflows: begin approval suspension tx: %w", err)
+	if len(ctxPatch) == 0 {
+		ctxPatch = emptyJSONObject
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	if _, err := tx.Exec(ctx, `
-		UPDATE workflow_node_runs
-		SET status = 'waiting_approval',
-		    output_json = $2::jsonb
-		WHERE id = $1::uuid
-	`, nodeID, string(outNorm)); err != nil {
-		return fmt.Errorf("workflows: mark node waiting_approval: %w", err)
-	}
-
-	if _, err := tx.Exec(ctx, `
+	if _, err := s.pool.Exec(ctx, `
+		WITH node_upd AS (
+			UPDATE workflow_node_runs
+			SET status = 'waiting_approval',
+			    output_json = $2::jsonb
+			WHERE id = $1::uuid
+		)
 		UPDATE workflow_runs
 		SET status = 'waiting_approval',
-		    current_step_index = $2,
-		    waiting_approval_id = $3,
-		    context_json = $4::jsonb,
+		    current_step_index = $4,
+		    waiting_approval_id = $5,
+		    context_json = COALESCE(context_json, '{}'::jsonb) || $6::jsonb,
 		    updated_at = now()
-		WHERE id = $1::uuid
-	`, runID, stepIndex, approvalID, string(ctxBytes)); err != nil {
-		return fmt.Errorf("workflows: mark run waiting_approval: %w", err)
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("workflows: commit approval suspension tx: %w", err)
+		WHERE id = $3::uuid
+	`, nodeID, string(outNorm), runID, stepIndex, approvalID, string(ctxPatch)); err != nil {
+		return fmt.Errorf("workflows: persist approval suspension: %w", err)
 	}
 	return nil
 }
@@ -97,37 +398,24 @@ func (s *Service) persistRejectedGateTx(
 	gateOutput json.RawMessage,
 	errMsg string,
 ) error {
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return fmt.Errorf("workflows: begin rejected gate tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	if _, err := tx.Exec(ctx, `
-		UPDATE workflow_node_runs
-		SET status = 'failed',
-		    output_json = $3::jsonb,
-		    error = $4,
-		    finished_at = now()
-		WHERE run_id = $1::uuid AND step_index = $2 AND status = 'waiting_approval'
-	`, runID, stepIndex, string(gateOutput), errMsg); err != nil {
-		return fmt.Errorf("workflows: update rejected gate node: %w", err)
-	}
-
-	if _, err := tx.Exec(ctx, `
+	if _, err := s.pool.Exec(ctx, `
+		WITH node_upd AS (
+			UPDATE workflow_node_runs
+			SET status = 'failed',
+			    output_json = $3::jsonb,
+			    error = $4,
+			    finished_at = now()
+			WHERE run_id = $1::uuid AND step_index = $2 AND status = 'waiting_approval'
+		)
 		UPDATE workflow_runs
 		SET status = 'failed',
 		    waiting_approval_id = '',
-		    error = $2,
+		    error = $4,
 		    finished_at = now(),
 		    updated_at = now()
 		WHERE id = $1::uuid
-	`, runID, errMsg); err != nil {
-		return fmt.Errorf("workflows: mark rejected run failed: %w", err)
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("workflows: commit rejected gate tx: %w", err)
+	`, runID, stepIndex, string(gateOutput), errMsg); err != nil {
+		return fmt.Errorf("workflows: persist rejected gate: %w", err)
 	}
 	return nil
 }
@@ -136,36 +424,26 @@ func (s *Service) persistApprovedGateTx(
 	ctx context.Context,
 	runID string,
 	stepIndex int,
-	gateOutput, ctxBytes json.RawMessage,
+	gateOutput, ctxPatch json.RawMessage,
 ) error {
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return fmt.Errorf("workflows: begin approved gate tx: %w", err)
+	if len(ctxPatch) == 0 {
+		ctxPatch = emptyJSONObject
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	if _, err := tx.Exec(ctx, `
-		UPDATE workflow_node_runs
-		SET status = 'succeeded',
-		    output_json = $3::jsonb,
-		    finished_at = now()
-		WHERE run_id = $1::uuid AND step_index = $2 AND status = 'waiting_approval'
-	`, runID, stepIndex, string(gateOutput)); err != nil {
-		return fmt.Errorf("workflows: update approved gate node: %w", err)
-	}
-
-	if _, err := tx.Exec(ctx, `
+	if _, err := s.pool.Exec(ctx, `
+		WITH node_upd AS (
+			UPDATE workflow_node_runs
+			SET status = 'succeeded',
+			    output_json = $3::jsonb,
+			    finished_at = now()
+			WHERE run_id = $1::uuid AND step_index = $2 AND status = 'waiting_approval'
+		)
 		UPDATE workflow_runs
 		SET waiting_approval_id = '',
-		    context_json = $2::jsonb,
+		    context_json = COALESCE(context_json, '{}'::jsonb) || $4::jsonb,
 		    updated_at = now()
 		WHERE id = $1::uuid
-	`, runID, string(ctxBytes)); err != nil {
-		return fmt.Errorf("workflows: update resumed run context: %w", err)
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("workflows: commit approved gate tx: %w", err)
+	`, runID, stepIndex, string(gateOutput), string(ctxPatch)); err != nil {
+		return fmt.Errorf("workflows: persist approved gate: %w", err)
 	}
 	return nil
 }
@@ -182,41 +460,38 @@ func (s *Service) failRun(
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 
-	tx, err := s.pool.BeginTx(persistCtx, pgx.TxOptions{})
-	if err != nil {
-		slog.Error("workflows: failRun begin tx failed", "run_id", run.ID, "error", err)
-	} else {
-		defer func() { _ = tx.Rollback(persistCtx) }()
-		txOK := true
-		if nodeID != "" {
-			if _, err := tx.Exec(persistCtx, `
+	if nodeID != "" {
+		if _, err := s.pool.Exec(persistCtx, `
+			WITH node_upd AS (
 				UPDATE workflow_node_runs
-				SET status = 'failed', error = $2, finished_at = now()
-				WHERE id = $1::uuid
-			`, nodeID, errMsg); err != nil {
-				txOK = false
-				slog.Warn("workflows: failRun update node status failed", "run_id", run.ID, "node_id", nodeID, "error", err)
-			}
-		}
-		if txOK {
-			if _, err := tx.Exec(persistCtx, `
-				UPDATE workflow_runs
 				SET status = 'failed',
-				    current_step_index = $2,
-				    waiting_approval_id = '',
-				    error = $3,
-				    finished_at = now(),
-				    updated_at = now()
+				    error = $2,
+				    finished_at = now()
 				WHERE id = $1::uuid
-			`, run.ID, stepIndex, errMsg); err != nil {
-				txOK = false
-				slog.Error("workflows: failRun update run status failed", "run_id", run.ID, "error", err)
-			}
+			)
+			UPDATE workflow_runs
+			SET status = 'failed',
+			    current_step_index = $4,
+			    waiting_approval_id = '',
+			    error = $2,
+			    finished_at = now(),
+			    updated_at = now()
+			WHERE id = $3::uuid
+		`, nodeID, errMsg, run.ID, stepIndex); err != nil {
+			slog.Error("workflows: failRun CTE failed", "run_id", run.ID, "node_id", nodeID, "error", err)
 		}
-		if txOK {
-			if err := tx.Commit(persistCtx); err != nil {
-				slog.Error("workflows: failRun commit tx failed", "run_id", run.ID, "error", err)
-			}
+	} else {
+		if _, err := s.pool.Exec(persistCtx, `
+			UPDATE workflow_runs
+			SET status = 'failed',
+			    current_step_index = $2,
+			    waiting_approval_id = '',
+			    error = $3,
+			    finished_at = now(),
+			    updated_at = now()
+			WHERE id = $1::uuid
+		`, run.ID, stepIndex, errMsg); err != nil {
+			slog.Error("workflows: failRun update run status failed", "run_id", run.ID, "error", err)
 		}
 	}
 
@@ -239,25 +514,14 @@ func (s *Service) markRunFailedBestEffort(ctx context.Context, run WorkflowRun, 
 	persistCtx, cancel := context.WithTimeout(baseCtx, 10*time.Second)
 	defer cancel()
 
-	tx, err := s.pool.BeginTx(persistCtx, pgx.TxOptions{})
-	if err != nil {
-		slog.Error("workflows: markRunFailedBestEffort begin tx failed", "run_id", run.ID, "error", err)
-		return
-	}
-	defer func() { _ = tx.Rollback(persistCtx) }()
-
-	if _, err := tx.Exec(persistCtx, `
-		UPDATE workflow_node_runs
-		SET status = 'failed',
-		    error = $3,
-		    finished_at = now()
-		WHERE run_id = $1::uuid AND step_index = $2 AND status IN ('running', 'waiting_approval')
-	`, run.ID, run.CurrentStepIndex, errMsg); err != nil {
-		slog.Warn("workflows: markRunFailedBestEffort update node failed", "run_id", run.ID, "error", err)
-		return
-	}
-
-	if _, err := tx.Exec(persistCtx, `
+	if _, err := s.pool.Exec(persistCtx, `
+		WITH node_upd AS (
+			UPDATE workflow_node_runs
+			SET status = 'failed',
+			    error = $2,
+			    finished_at = now()
+			WHERE run_id = $1::uuid AND status IN ('running', 'waiting_approval')
+		)
 		UPDATE workflow_runs
 		SET status = 'failed',
 		    waiting_approval_id = '',
@@ -266,12 +530,7 @@ func (s *Service) markRunFailedBestEffort(ctx context.Context, run WorkflowRun, 
 		    updated_at = now()
 		WHERE id = $1::uuid
 	`, run.ID, errMsg); err != nil {
-		slog.Error("workflows: markRunFailedBestEffort update run failed", "run_id", run.ID, "error", err)
-		return
-	}
-
-	if err := tx.Commit(persistCtx); err != nil {
-		slog.Error("workflows: markRunFailedBestEffort commit tx failed", "run_id", run.ID, "error", err)
+		slog.Error("workflows: markRunFailedBestEffort CTE failed", "run_id", run.ID, "error", err)
 		return
 	}
 

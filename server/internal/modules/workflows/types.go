@@ -97,7 +97,9 @@ func IsValidMisfirePolicy(policy string) bool {
 	return policy == MisfirePolicySkip || policy == MisfirePolicyFireOnce
 }
 
-// WorkflowStep defines a single ordered step inside a workflow state machine.
+// WorkflowStep defines a single step inside a workflow state machine.
+// When neither DependsOn nor ParallelGroup is set on any step, the workflow executes
+// strictly sequentially to preserve implicit side-effect ordering and approval_gate barriers.
 type WorkflowStep struct {
 	ID             string          `json:"id,omitempty"`
 	Name           string          `json:"name,omitempty"`
@@ -105,6 +107,8 @@ type WorkflowStep struct {
 	Config         json.RawMessage `json:"config,omitempty"`
 	MaxRetries     int             `json:"max_retries,omitempty"`
 	RetryBackoffMS int             `json:"retry_backoff_ms,omitempty"`
+	DependsOn      []string        `json:"depends_on,omitempty"`
+	ParallelGroup  string          `json:"parallel_group,omitempty"`
 }
 
 // WorkflowRunSummary is a lightweight summary of the most recent run for a workflow,
@@ -388,6 +392,11 @@ func validateStepsForSchema(steps []WorkflowStep, allowDAGTypes bool) error {
 		}
 		if len(step.Config) > 0 && !json.Valid(step.Config) {
 			return fmt.Errorf("%w: steps[%d].config is not valid JSON", ErrInvalidInput, i)
+		}
+	}
+	if hasExplicitDAG(steps) {
+		if _, err := BuildDAGPlan(steps); err != nil {
+			return err
 		}
 	}
 	return nil

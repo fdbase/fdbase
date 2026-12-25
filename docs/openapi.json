@@ -36572,6 +36572,15 @@
         "additionalProperties": false,
         "properties": {
           "config": {},
+          "depends_on": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "id": {
             "type": "string"
           },
@@ -36580,6 +36589,9 @@
             "type": "integer"
           },
           "name": {
+            "type": "string"
+          },
+          "parallel_group": {
             "type": "string"
           },
           "retry_backoff_ms": {

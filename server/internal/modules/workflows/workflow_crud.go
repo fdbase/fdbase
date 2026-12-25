@@ -690,55 +690,65 @@ func (s *Service) ClaimDueSchedules(ctx context.Context, now time.Time, limit in
 
 	const misfireGraceWindow = 5 * time.Minute
 	claims := make([]DueScheduleClaim, 0, len(locked))
-	for _, item := range locked {
-		scheduledFor := now
-		if item.sched.NextRunAt != nil {
-			scheduledFor = item.sched.NextRunAt.UTC()
-		}
+	if len(locked) > 0 {
+		ids := make([]string, 0, len(locked))
+		nextRuns := make([]*time.Time, 0, len(locked))
+		setLastRuns := make([]bool, 0, len(locked))
 
-		nextAt, err := s.NextScheduledRun(ctx, item.orgID, item.sched, now)
-		if err != nil {
-			// Invalid/unresolvable schedule: disable next_run_at so it does not spin forever.
-			_, _ = tx.Exec(ctx, `
-				UPDATE workflow_schedules
-				SET next_run_at = NULL, updated_at = now()
-				WHERE id = $1::uuid
-			`, item.sched.ID)
-			continue
-		}
-
-		misfireSkipped := item.sched.MisfirePolicy == MisfirePolicySkip && now.Sub(scheduledFor) > misfireGraceWindow
-		if misfireSkipped {
-			if _, err := tx.Exec(ctx, `
-				UPDATE workflow_schedules
-				SET next_run_at = $2, updated_at = now()
-				WHERE id = $1::uuid
-			`, item.sched.ID, nextAt); err != nil {
-				return nil, fmt.Errorf("workflows: advance misfired schedule %s: %w", item.sched.ID, err)
+		for _, item := range locked {
+			scheduledFor := now
+			if item.sched.NextRunAt != nil {
+				scheduledFor = item.sched.NextRunAt.UTC()
 			}
-			continue
+
+			nextAt, err := s.NextScheduledRun(ctx, item.orgID, item.sched, now)
+			if err != nil {
+				// Invalid/unresolvable schedule: clear next_run_at so it does not spin forever.
+				ids = append(ids, item.sched.ID)
+				nextRuns = append(nextRuns, nil)
+				setLastRuns = append(setLastRuns, false)
+				continue
+			}
+
+			misfireSkipped := item.sched.MisfirePolicy == MisfirePolicySkip && now.Sub(scheduledFor) > misfireGraceWindow
+			if misfireSkipped {
+				nextCopy := nextAt
+				ids = append(ids, item.sched.ID)
+				nextRuns = append(nextRuns, &nextCopy)
+				setLastRuns = append(setLastRuns, false)
+				continue
+			}
+
+			nextCopy := nextAt
+			ids = append(ids, item.sched.ID)
+			nextRuns = append(nextRuns, &nextCopy)
+			setLastRuns = append(setLastRuns, true)
+
+			lastRunCopy := now
+			item.sched.LastRunAt = &lastRunCopy
+			item.sched.NextRunAt = &nextCopy
+			claims = append(claims, DueScheduleClaim{
+				Schedule:     item.sched,
+				WorkflowID:   item.sched.WorkflowID,
+				OrgID:        item.orgID,
+				SpaceID:      item.spaceID,
+				ScheduledFor: scheduledFor,
+				NextRunAt:    nextAt,
+			})
 		}
 
-		if _, err := tx.Exec(ctx, `
-			UPDATE workflow_schedules
-			SET last_run_at = $2,
-			    next_run_at = $3,
-			    updated_at = now()
-			WHERE id = $1::uuid
-		`, item.sched.ID, now, nextAt); err != nil {
-			return nil, fmt.Errorf("workflows: claim schedule %s: %w", item.sched.ID, err)
+		if len(ids) > 0 {
+			if _, err := tx.Exec(ctx, `
+				UPDATE workflow_schedules sc
+				SET last_run_at = CASE WHEN u.set_last_run THEN $4::timestamptz ELSE sc.last_run_at END,
+				    next_run_at = u.next_run_at,
+				    updated_at  = now()
+				FROM UNNEST($1::uuid[], $2::timestamptz[], $3::boolean[]) AS u(id, next_run_at, set_last_run)
+				WHERE sc.id = u.id
+			`, ids, nextRuns, setLastRuns, now); err != nil {
+				return nil, fmt.Errorf("workflows: batch claim due schedules: %w", err)
+			}
 		}
-
-		item.sched.LastRunAt = &now
-		item.sched.NextRunAt = &nextAt
-		claims = append(claims, DueScheduleClaim{
-			Schedule:     item.sched,
-			WorkflowID:   item.sched.WorkflowID,
-			OrgID:        item.orgID,
-			SpaceID:      item.spaceID,
-			ScheduledFor: scheduledFor,
-			NextRunAt:    nextAt,
-		})
 	}
 
 	if err := tx.Commit(ctx); err != nil {

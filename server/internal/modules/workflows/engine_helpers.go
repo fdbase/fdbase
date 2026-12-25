@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"time"
@@ -248,6 +249,79 @@ func cloneOutputsMap(src map[string]json.RawMessage) map[string]json.RawMessage 
 		dst[k] = json.RawMessage(cp)
 	}
 	return dst
+}
+
+// snapshotOutputsMap returns a shallow copy of the read-only step outputs map without
+// deep-copying immutable json.RawMessage payloads, eliminating O(S^2) payload copies.
+func snapshotOutputsMap(src map[string]json.RawMessage) map[string]json.RawMessage {
+	if len(src) == 0 {
+		return make(map[string]json.RawMessage)
+	}
+	return maps.Clone(src)
+}
+
+type outputPatchEntry struct {
+	Key string
+	Val json.RawMessage
+}
+
+// marshalOutputPatch encodes a single key -> raw JSON value pair as a minimal JSON object
+// for PostgreSQL incremental `COALESCE(context_json, '{}'::jsonb) || $patch::jsonb` merges.
+func marshalOutputPatch(key string, val json.RawMessage) json.RawMessage {
+	if len(val) == 0 {
+		val = emptyJSONObject
+	}
+	keyBytes, err := json.Marshal(key)
+	if err != nil {
+		return emptyJSONObject
+	}
+	buf := make([]byte, 0, len(keyBytes)+len(val)+3)
+	buf = append(buf, '{')
+	buf = append(buf, keyBytes...)
+	buf = append(buf, ':')
+	buf = append(buf, val...)
+	buf = append(buf, '}')
+	return json.RawMessage(buf)
+}
+
+// marshalMultiOutputPatch deterministically encodes multiple ordered key -> raw JSON pairs
+// into a single JSON object for batch wave `COALESCE(context_json, '{}'::jsonb) || $patch::jsonb` merges.
+func marshalMultiOutputPatch(entries []outputPatchEntry) json.RawMessage {
+	if len(entries) == 0 {
+		return emptyJSONObject
+	}
+	if len(entries) == 1 {
+		return marshalOutputPatch(entries[0].Key, entries[0].Val)
+	}
+	totalLen := 2
+	for _, e := range entries {
+		totalLen += len(e.Key) + len(e.Val) + 5
+	}
+	buf := make([]byte, 0, totalLen)
+	buf = append(buf, '{')
+	wrote := 0
+	for _, e := range entries {
+		keyBytes, err := json.Marshal(e.Key)
+		if err != nil {
+			continue
+		}
+		val := e.Val
+		if len(val) == 0 {
+			val = emptyJSONObject
+		}
+		if wrote > 0 {
+			buf = append(buf, ',')
+		}
+		buf = append(buf, keyBytes...)
+		buf = append(buf, ':')
+		buf = append(buf, val...)
+		wrote++
+	}
+	buf = append(buf, '}')
+	if wrote == 0 {
+		return emptyJSONObject
+	}
+	return json.RawMessage(buf)
 }
 
 func normalizeApprovalRiskLevel(raw string) string {
