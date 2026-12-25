@@ -108,6 +108,7 @@ type discoveredPluginCatalog struct {
 	packs    []ExtensionCatalogPackItem
 	sidecars []ExtensionCatalogSidecarItem
 	themes   []ExtensionCatalogThemeItem
+	presets  []RegistryPreset
 }
 
 type catalogEnvFingerprint struct {
@@ -748,6 +749,7 @@ type registryIndexPayload struct {
 	Plugins   []registryIndexEntry `json:"plugins"`
 	Templates []registryIndexEntry `json:"templates"`
 	Themes    []registryIndexEntry `json:"themes"`
+	Presets   []rawRegistryPreset  `json:"presets"`
 	// Legacy top-level arrays:
 	Items      []registryIndexEntry `json:"items"`
 	Extensions []registryIndexEntry `json:"extensions"`
@@ -787,8 +789,9 @@ type registryIndexEntry struct {
 	Repository      string                `json:"repository"`
 	License         string                `json:"license"`
 	Platforms       []string              `json:"platforms"`
-	Scope           string                `json:"scope"`
-	RequiresPlugins []string              `json:"requiresPlugins"`
+	Scope              string   `json:"scope"`
+	RequiresPlugins    []string `json:"requiresPlugins"`
+	RequiresPluginsAlt []string `json:"requires_plugins"`
 }
 
 func fetchRegistryCatalog(rawURL string, policy netsec.Policy) (discoveredPluginCatalog, error) {
@@ -883,6 +886,10 @@ func extractRegistryMeta(e registryIndexEntry, defaultSpecies, effectiveCategory
 	if minHost == "" {
 		minHost = strings.TrimSpace(e.MinHostAlt)
 	}
+	reqPlugins := e.RequiresPlugins
+	if len(reqPlugins) == 0 {
+		reqPlugins = e.RequiresPluginsAlt
+	}
 	return RegistryEntryMeta{
 		Species:         species,
 		Category:        effectiveCategory,
@@ -895,7 +902,7 @@ func extractRegistryMeta(e registryIndexEntry, defaultSpecies, effectiveCategory
 		Artifacts:       parseRegistryArtifacts(e.Artifacts),
 		Status:          strings.ToLower(strings.TrimSpace(e.Status)),
 		Scope:           strings.ToLower(strings.TrimSpace(e.Scope)),
-		RequiresPlugins: cloneNonEmptyStrings(e.RequiresPlugins),
+		RequiresPlugins: cloneNonEmptyStrings(reqPlugins),
 	}
 }
 
@@ -1049,6 +1056,9 @@ func parseRegistryIndexBytes(raw []byte) (discoveredPluginCatalog, error) {
 	appendEntries(payload.Channels, "plugin", "channel")
 	appendEntries(payload.Packs, "template", "pack")
 	appendEntries(payload.Sidecars, "plugin", "sidecar")
+
+	// Declarative ADR-0014 Presets section (optional for legacy index compatibility).
+	cat.presets = parseRegistryPresets(payload.Presets)
 	return cat, nil
 }
 
@@ -1155,6 +1165,7 @@ func mergeDiscoveredCatalogs(base, extra discoveredPluginCatalog) discoveredPlug
 		packs:    append([]ExtensionCatalogPackItem(nil), base.packs...),
 		sidecars: append([]ExtensionCatalogSidecarItem(nil), base.sidecars...),
 		themes:   append([]ExtensionCatalogThemeItem(nil), base.themes...),
+		presets:  cloneRegistryPresets(base.presets),
 	}
 	seenCh := make(map[string]bool, len(out.channels))
 	for _, c := range out.channels {
@@ -1205,6 +1216,19 @@ func mergeDiscoveredCatalogs(base, extra discoveredPluginCatalog) discoveredPlug
 		if th.Manifest != nil && !seenTh[th.Manifest.Slug] {
 			seenTh[th.Manifest.Slug] = true
 			out.themes = append(out.themes, th)
+		}
+	}
+
+	seenPr := make(map[string]bool, len(out.presets))
+	for _, pr := range out.presets {
+		if pr.ID != "" {
+			seenPr[pr.ID] = true
+		}
+	}
+	for _, pr := range extra.presets {
+		if pr.ID != "" && !seenPr[pr.ID] {
+			seenPr[pr.ID] = true
+			out.presets = append(out.presets, cloneRegistryPresets([]RegistryPreset{pr})[0])
 		}
 	}
 	return out

@@ -45,6 +45,8 @@ type PlanInput struct {
 	Assets               FitoutAssets
 	RequiresCoreVersion  string
 	RequiredCapabilities []string
+	RequiresPlugins      []string
+	ActivePlugins        map[string]bool
 }
 
 // InstallInput defines parameters for an atomic Fit-Out install or upgrade.
@@ -60,6 +62,8 @@ type InstallInput struct {
 	Manifest             map[string]any
 	RequiresCoreVersion  string
 	RequiredCapabilities []string
+	RequiresPlugins      []string
+	ActivePlugins        map[string]bool
 	Spec                 *Spec
 	ArchiveFiles         map[string][]byte
 	BundleSHA256         string
@@ -230,9 +234,18 @@ func (s *LifecycleStore) PlanWithSpec(ctx context.Context, in PlanInput) (*Trans
 	if incomingVersion == "" {
 		return nil, fmt.Errorf("%w: version is required", ErrInvalidInput)
 	}
+	if len(in.RequiresPlugins) > 0 {
+		normPlugins, err := normalizeAndValidateRequiresPlugins(slug, in.RequiresPlugins)
+		if err != nil {
+			return nil, err
+		}
+		in.RequiresPlugins = normPlugins
+	}
 	if err := s.CheckCompatibility(CompatibilityInput{
 		RequiresCoreVersion:  in.RequiresCoreVersion,
 		RequiredCapabilities: in.RequiredCapabilities,
+		RequiresPlugins:      in.RequiresPlugins,
+		ActivePlugins:        in.ActivePlugins,
 	}); err != nil {
 		return nil, err
 	}
@@ -281,6 +294,7 @@ func (s *LifecycleStore) InstallOrUpgrade(ctx context.Context, in InstallInput) 
 	}
 	reqCoreVer := strings.TrimSpace(in.RequiresCoreVersion)
 	reqCaps := in.RequiredCapabilities
+	reqPlugins := in.RequiresPlugins
 	if in.Spec != nil {
 		if reqCoreVer == "" {
 			reqCoreVer = strings.TrimSpace(in.Spec.RequiresCoreVersion)
@@ -288,10 +302,22 @@ func (s *LifecycleStore) InstallOrUpgrade(ctx context.Context, in InstallInput) 
 		if len(reqCaps) == 0 && len(in.Spec.RequiredCapabilities) > 0 {
 			reqCaps = in.Spec.RequiredCapabilities
 		}
+		if len(reqPlugins) == 0 && len(in.Spec.RequiresPlugins) > 0 {
+			reqPlugins = in.Spec.RequiresPlugins
+		}
+	}
+	if len(reqPlugins) > 0 {
+		normPlugins, err := normalizeAndValidateRequiresPlugins(slug, reqPlugins)
+		if err != nil {
+			return nil, err
+		}
+		reqPlugins = normPlugins
 	}
 	if err := s.CheckCompatibility(CompatibilityInput{
 		RequiresCoreVersion:  reqCoreVer,
 		RequiredCapabilities: reqCaps,
+		RequiresPlugins:      reqPlugins,
+		ActivePlugins:        in.ActivePlugins,
 	}); err != nil {
 		return nil, err
 	}
@@ -319,6 +345,7 @@ func (s *LifecycleStore) InstallOrUpgrade(ctx context.Context, in InstallInput) 
 			Name:                 LocalizedText{EN: in.DisplayName},
 			RequiresCoreVersion:  reqCoreVer,
 			RequiredCapabilities: reqCaps,
+			RequiresPlugins:      reqPlugins,
 			Defaults:             normDefaults,
 			Assets:               in.Assets,
 		}

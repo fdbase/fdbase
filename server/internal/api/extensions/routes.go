@@ -80,6 +80,7 @@ type ExtensionCatalogItem struct {
 	License         string             `json:"license,omitempty"`
 	Platforms       []string           `json:"platforms,omitempty"`
 	EgressDomains   []string           `json:"egress_domains,omitempty"`
+	RequiresPlugins []string           `json:"requires_plugins,omitempty"`
 	Artifacts       *RegistryArtifacts `json:"artifacts,omitempty"`
 	Status          string             `json:"status,omitempty"`
 	Scope           string             `json:"scope,omitempty"`
@@ -187,6 +188,9 @@ type Handler struct {
 	OverlayStore            *overlay.Store
 	FitoutLifecycle         *fitout.LifecycleStore
 	PluginSupervisor        *supervisor.PluginProcessSupervisor
+	BuiltinToggler          BuiltinModuleToggler
+	ThemeApplier            func(ctx context.Context, orgID, themeSlug string) error
+	OnUIManifestChanged     func(ctx context.Context, reason string, slugs []string)
 	FitoutTrustedPublicKeys []ed25519.PublicKey
 	TrustedESM              *TrustedESMStore
 	TrustedESMDir           string
@@ -219,6 +223,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 	h.registerFitoutOverlayRoutes(api)
 	h.registerFitoutLifecycleRoutes(api)
 	h.registerSupervisorHumaRoutes(api)
+	h.registerRegistryInstallAndPresetRoutes(api)
 	h.registerRawOpenAPIOperations(api)
 }
 
@@ -671,6 +676,7 @@ func (h *Handler) registerExtensionCatalogAndValidationRoutes(api huma.API) {
 				License:         firstNonEmptyExtString(cp.Meta.License, m.License),
 				Platforms:       cloneNonEmptyStrings(cp.Meta.Platforms),
 				EgressDomains:   firstNonEmptyStrings(cp.Meta.EgressDomains, m.Permissions.EgressDomains),
+				RequiresPlugins: cloneNonEmptyStrings(cp.Meta.RequiresPlugins),
 				Artifacts:       cp.Meta.Artifacts,
 				Status:          cp.Meta.Status,
 				Slots:           slots,
@@ -793,9 +799,10 @@ func (h *Handler) registerExtensionCatalogAndValidationRoutes(api huma.API) {
 				Certification:  pk.Meta.Certification,
 				MinHostVersion: pk.Meta.MinHostVersion,
 				Repository:     pk.Meta.Repository,
-				License:        firstNonEmptyExtString(pk.Meta.License, m.License),
-				Platforms:      cloneNonEmptyStrings(pk.Meta.Platforms),
-				Artifacts:      pk.Meta.Artifacts,
+				License:         firstNonEmptyExtString(pk.Meta.License, m.License),
+				Platforms:       cloneNonEmptyStrings(pk.Meta.Platforms),
+				RequiresPlugins: cloneNonEmptyStrings(pk.Meta.RequiresPlugins),
+				Artifacts:       pk.Meta.Artifacts,
 				Status:         pk.Meta.Status,
 				Slots:          manifestSlotsStrings(m),
 				Permissions:    nonNilStringSlice(m.Permissions.Scopes),
@@ -831,9 +838,10 @@ func (h *Handler) registerExtensionCatalogAndValidationRoutes(api huma.API) {
 				Certification:  th.Meta.Certification,
 				MinHostVersion: th.Meta.MinHostVersion,
 				Repository:     th.Meta.Repository,
-				License:        firstNonEmptyExtString(th.Meta.License, m.License),
-				Platforms:      cloneNonEmptyStrings(th.Meta.Platforms),
-				Artifacts:      th.Meta.Artifacts,
+				License:         firstNonEmptyExtString(th.Meta.License, m.License),
+				Platforms:       cloneNonEmptyStrings(th.Meta.Platforms),
+				RequiresPlugins: cloneNonEmptyStrings(th.Meta.RequiresPlugins),
+				Artifacts:       th.Meta.Artifacts,
 				Status:         th.Meta.Status,
 				Scope:          th.Meta.Scope,
 				Slots:          []string{"theme"},
@@ -884,9 +892,10 @@ func (h *Handler) registerExtensionCatalogAndValidationRoutes(api huma.API) {
 				MinHostVersion: sc.Meta.MinHostVersion,
 				Repository:     sc.Meta.Repository,
 				License:        firstNonEmptyExtString(sc.Meta.License, m.License),
-				Platforms:      cloneNonEmptyStrings(sc.Meta.Platforms),
-				EgressDomains:  firstNonEmptyStrings(sc.Meta.EgressDomains, m.Permissions.EgressDomains),
-				Artifacts:      sc.Meta.Artifacts,
+				Platforms:       cloneNonEmptyStrings(sc.Meta.Platforms),
+				EgressDomains:   firstNonEmptyStrings(sc.Meta.EgressDomains, m.Permissions.EgressDomains),
+				RequiresPlugins: cloneNonEmptyStrings(sc.Meta.RequiresPlugins),
+				Artifacts:       sc.Meta.Artifacts,
 				Status:         sc.Meta.Status,
 				Slots:          slots,
 				Permissions:    nonNilStringSlice(m.Permissions.Scopes),
