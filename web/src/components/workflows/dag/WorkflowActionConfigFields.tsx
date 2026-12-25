@@ -4,13 +4,7 @@ import { ToneLabel } from "@/components/ui/label";
 import { ToneSelect } from "@/components/ui/select";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { pickLocalized } from "@/lib/i18n";
-import type {
-  AgentProfile,
-  ChannelItem,
-  TableSummary,
-  WorkflowNode,
-  WorkflowNodeCatalogItem,
-} from "@/types";
+import type { ChannelItem, TableSummary, WorkflowNode, WorkflowNodeCatalogItem } from "@/types";
 
 import { WorkflowBranchPortsEditor } from "./WorkflowNodeConfigFields";
 
@@ -19,7 +13,7 @@ export interface WorkflowActionConfigFieldsProps {
   toneLocale: "zh" | "en";
   cfg: Record<string, unknown>;
   catalogMatch?: WorkflowNodeCatalogItem;
-  agents: AgentProfile[];
+  agents?: Array<{ id: string; name: string }>;
   channels: ChannelItem[];
   tables: TableSummary[];
   jsonDrafts: Record<string, string>;
@@ -35,7 +29,7 @@ export function WorkflowActionConfigFields({
   toneLocale,
   cfg,
   catalogMatch,
-  agents,
+  agents = [],
   channels,
   tables,
   jsonDrafts,

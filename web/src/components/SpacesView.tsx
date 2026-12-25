@@ -16,7 +16,7 @@ import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { FdbNavigateHandler } from "@/lib/navigation";
 import { useShellCapabilities } from "@/shell/plugin-registry";
-import type { ProjectItem, SpaceSummary } from "@/types";
+import type { SpaceSummary } from "@/types";
 import { buildFileFdbUri } from "./spaces/space-utils";
 import {
   type RightPanelMode,
@@ -27,7 +27,6 @@ import {
   resolveEffectiveRightPanel,
   resolveMobileDetailTitle,
   resolveRenameTargetPath,
-  selectDefaultProjectForMount,
 } from "./spaces/spaces-view-helpers";
 import { SpacesActionDialogs } from "./spaces/SpacesActionDialogs";
 import { SpacesDrawers } from "./spaces/SpacesDrawers";
@@ -78,18 +77,10 @@ export function SpacesView({
     "git-kb",
     "gitkb",
   ]);
-  const cloudEnabled = shellCaps.isExtensionEnabled("mod-cloud-assets", [
-    "ext-cloud-assets",
-    "cloud-assets",
-    "cloudassets",
-  ]);
   const connectorsEnabled = shellCaps.isExtensionEnabled("kb-connectors", [
     "ext-kb-connectors",
+    "mod-kb-connectors",
     "kbconnectors",
-  ]);
-  const projectsEnabled = shellCaps.isExtensionEnabled("mod-projects", [
-    "ext-projects",
-    "projects",
   ]);
 
   const normalizedInitialPanel = normalizeInitialPanel(initialTab);
@@ -140,7 +131,6 @@ export function SpacesView({
     rightPanel,
     normalizedInitialPanel,
     gitEnabled,
-    cloudEnabled,
     tRef,
     onError: setError,
   });
@@ -216,66 +206,6 @@ export function SpacesView({
   const [moveSourcePaths, setMoveSourcePaths] = useState<string[] | null>(null);
   const [moveTargetInput, setMoveTargetInput] = useState("");
   const [moving, setMoving] = useState(false);
-
-  // Mount file to project dialog state
-  const [mountFileTarget, setMountFileTarget] = useState<KBTreeEntry | null>(null);
-  const [spaceProjects, setSpaceProjects] = useState<ProjectItem[]>([]);
-  const [loadingSpaceProjects, setLoadingSpaceProjects] = useState(false);
-  const [mountProjectId, setMountProjectId] = useState("");
-  const [mountRelation, setMountRelation] = useState("source");
-  const [mountPinned, setMountPinned] = useState(false);
-  const [mountNote, setMountNote] = useState("");
-  const [mountingToProject, setMountingToProject] = useState(false);
-  const [mountError, setMountError] = useState<string | null>(null);
-
-  function openMountToProjectDialog(entry: KBTreeEntry) {
-    if (!projectsEnabled) return;
-    setMountFileTarget(entry);
-    setMountRelation("source");
-    setMountPinned(false);
-    setMountNote("");
-    setMountError(null);
-    setLoadingSpaceProjects(true);
-    api
-      .listProjects(space.slug)
-      .then((list) => {
-        const { usable, defaultProjectId } = selectDefaultProjectForMount(list);
-        setSpaceProjects(usable);
-        setMountProjectId(defaultProjectId);
-      })
-      .catch((err: unknown) => {
-        setMountError(formatHumanError(err, tRef.current, "projects.loadFailed").message);
-        setSpaceProjects([]);
-        setMountProjectId("");
-      })
-      .finally(() => {
-        setLoadingSpaceProjects(false);
-      });
-  }
-
-  async function handleMountFileToProject() {
-    if (!mountFileTarget || !mountProjectId || mountingToProject) return;
-    setMountingToProject(true);
-    setMountError(null);
-    try {
-      const targetUri = buildFileFdbUri(space.slug, mountFileTarget.rel_path);
-      await api.addProjectLink(mountProjectId, {
-        target_uri: targetUri,
-        relation: mountRelation,
-        pinned: mountPinned,
-        note: mountNote.trim() || undefined,
-      });
-      const proj = spaceProjects.find((p) => p.id === mountProjectId);
-      setMountFileTarget(null);
-      toneToast.success(
-        t("projects.ext.mountToProjectSuccess", { name: proj?.name ?? mountProjectId }),
-      );
-    } catch (err) {
-      setMountError(formatHumanError(err, t, "projects.linkRequiredError").message);
-    } finally {
-      setMountingToProject(false);
-    }
-  }
 
   function handleCopyFileUri(relPath: string) {
     const uri = buildFileFdbUri(space.slug, relPath);
@@ -610,7 +540,6 @@ export function SpacesView({
 
   const effectiveRightPanel = resolveEffectiveRightPanel(rightPanel, {
     gitEnabled,
-    cloudEnabled,
     connectorsEnabled,
   });
   const mobileDetailTitle = resolveMobileDetailTitle({
@@ -637,7 +566,6 @@ export function SpacesView({
       gitRepos={treeState.gitRepos}
       gitTreeByKey={treeState.gitTreeByKey}
       loadingGitKeys={treeState.loadingGitKeys}
-      cloudStores={treeState.cloudStores}
       isInitialLoading={treeState.isInitialLoading}
       onToggleDir={treeState.handleToggleDir}
       onExpandDir={treeState.handleExpandDir}
@@ -663,7 +591,6 @@ export function SpacesView({
       onDeleteSingle={(entry) => setPendingDelete(entry)}
       onDownloadFile={handleDownloadFile}
       onCopyUri={handleCopyFileUri}
-      onMountToProject={openMountToProjectDialog}
       onCreateInDir={(mode, targetDir) => {
         setCreateTargetDir(targetDir);
         setCreatingMode(mode);
@@ -681,11 +608,6 @@ export function SpacesView({
       onToggleCompactFolders={() => treeState.setCompactFolders((prev) => !prev)}
       onRefresh={treeState.refreshTree}
       onOpenTrash={() => void drawersState.openTrashDrawer()}
-      onOpenCloudPanel={() => {
-        treeState.setCloudSourcesRequested(true);
-        setRightPanel("cloud");
-        setMobilePane("detail");
-      }}
       onOpenGitPanel={() => {
         treeState.setGitSourcesRequested(true);
         setRightPanel("git");
@@ -695,7 +617,6 @@ export function SpacesView({
         setRightPanel("connectors");
         setMobilePane("detail");
       }}
-      onExpandCloudSection={() => treeState.setCloudSourcesRequested(true)}
       onExpandGitSection={() => treeState.setGitSourcesRequested(true)}
       onToggleGitFolder={(repo, dirPath) => void treeState.handleToggleGitFolder(repo, dirPath)}
       onOpenGitBlob={previewState.handleOpenGitBlob}
@@ -942,22 +863,6 @@ export function SpacesView({
         onRemoveUploadFile={uploadState.removeUploadItem}
         onRetryUploadFile={uploadState.handleRetryUploadItem}
         onWashUploadedFile={livingP1.setWashTargetPath}
-        mountFileTarget={mountFileTarget}
-        spaceProjects={spaceProjects}
-        loadingSpaceProjects={loadingSpaceProjects}
-        mountProjectId={mountProjectId}
-        mountRelation={mountRelation}
-        mountPinned={mountPinned}
-        mountNote={mountNote}
-        mountingToProject={mountingToProject}
-        mountError={mountError}
-        onCloseMountDialog={() => setMountFileTarget(null)}
-        onDismissMountError={() => setMountError(null)}
-        onChangeMountProjectId={setMountProjectId}
-        onChangeMountRelation={setMountRelation}
-        onChangeMountNote={setMountNote}
-        onChangeMountPinned={setMountPinned}
-        onSubmitMountToProject={() => void handleMountFileToProject()}
         moveSourcePaths={moveSourcePaths}
         moveTargetInput={moveTargetInput}
         moving={moving}

@@ -1,8 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { HubThreadView } from "@/components/hub/HubThreadView";
-import type { ActiveChat } from "@/components/hub/hub-types";
 import { CaptureToKbDialog } from "@/components/spaces/CaptureToKbDialog";
 import { FolderStorefrontView } from "@/components/spaces/FolderStorefrontView";
 import { KbProposalsDrawer } from "@/components/spaces/KbProposalsDrawer";
@@ -791,99 +789,5 @@ describe("CaptureToKbDialog, FolderStorefront immediate scan & Conflict gentle g
     });
     expect(scanBodies[0]).toEqual({ folder_path: "pricing" });
     expect(onProposalsCreated).toHaveBeenCalledWith(1);
-  });
-
-  it("HubThreadView supports onCaptureToKB across backends and preserves onPromoteToKB fallback", () => {
-    window.localStorage.setItem("fdbase-locale", "zh-CN");
-    const makeChat = (backend: ActiveChat["backend"]): ActiveChat => ({
-      id: `chat-${backend}`,
-      backend,
-      spaceSlug: "sales",
-      title: "Q2 渠道返点讨论",
-      mode: "execute",
-      status: "idle",
-      lastSeq: 2,
-      messages: [
-        {
-          id: "m-2",
-          seq: 2,
-          role: "assistant",
-          content: "单笔满 50 万返点 8%，有效期至 Q2 末。",
-          status: "done",
-          created_at: "2026-12-25T00:00:00Z",
-        },
-      ],
-    });
-    const baseProps = {
-      selectedSpaceSlug: "sales",
-      spaceTitle: "销售知识馆",
-      isRunning: false,
-      submitting: false,
-      isMultiAiRoomTurn: false,
-      isDesktopWide: false,
-      threadSearchQuery: "",
-      promotingTarget: null,
-      inspectorTarget: null,
-      activeProviderBrandKey: "",
-      activeModelValue: "",
-      starterPrompts: [],
-      enabledSkills: [],
-      onAbort: vi.fn(),
-      onEditUserMessage: vi.fn(),
-      onInspectDiff: vi.fn(),
-      onOpenSource: vi.fn(),
-      onOpenArtifact: vi.fn(),
-      onRegenerateFromIndex: vi.fn(),
-      onSmartNavigateUri: vi.fn(),
-      onSelectStarter: vi.fn(),
-      onSelectSkillPrompt: vi.fn(),
-      onCloseInspector: vi.fn(),
-    };
-
-    const onCaptureToKB = vi.fn();
-    const onPromoteToKB = vi.fn();
-    const { rerender } = render(
-      <I18nProvider initialLocale="zh-CN">
-        <HubThreadView
-          {...baseProps}
-          activeChat={makeChat("sessions")}
-          onPromoteToKB={onPromoteToKB}
-          onCaptureToKB={onCaptureToKB}
-        />
-      </I18nProvider>,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: /存入知识馆/ }));
-    expect(onCaptureToKB).toHaveBeenCalledWith({
-      title: "Q2 渠道返点讨论",
-      content: "单笔满 50 万返点 8%，有效期至 Q2 末。",
-      sourceChannelId: "chat-sessions",
-      sourceMessageRef: "seq:2",
-    });
-
-    // Without onCaptureToKB: conversations falls back to legacy onPromoteToKB(seq)
-    rerender(
-      <I18nProvider initialLocale="zh-CN">
-        <HubThreadView
-          {...baseProps}
-          activeChat={makeChat("conversations")}
-          onPromoteToKB={onPromoteToKB}
-        />
-      </I18nProvider>,
-    );
-    fireEvent.click(screen.getByRole("button", { name: /存入知识库/ }));
-    expect(onPromoteToKB).toHaveBeenCalledWith(2);
-
-    // Without onCaptureToKB on non-conversations backend: button hidden
-    rerender(
-      <I18nProvider initialLocale="zh-CN">
-        <HubThreadView
-          {...baseProps}
-          activeChat={makeChat("sessions")}
-          onPromoteToKB={onPromoteToKB}
-        />
-      </I18nProvider>,
-    );
-    expect(screen.queryByRole("button", { name: /存入知识/ })).toBeNull();
   });
 });

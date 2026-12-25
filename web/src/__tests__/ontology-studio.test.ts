@@ -763,9 +763,10 @@ describe("Progressive Profile UI Navigation Gating (base / fde / workspace / min
         slots: [],
       });
       const entCaps = registry.getCapabilitiesSnapshot();
-      assert.equal(entCaps.defaultNav, "hub");
+      assert.equal(entCaps.defaultNav, "ontology");
       assert.equal(entCaps.isNavEnabled("meetings"), true);
       assert.equal(entCaps.isNavEnabled("ontology"), true);
+      assert.equal(entCaps.isNavEnabled("hub"), false);
     } finally {
       dispose();
     }

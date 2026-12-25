@@ -13,7 +13,7 @@ import { ToneTextarea } from "@/components/ui/textarea";
 import { formatHumanError } from "@/lib/human-error";
 import { pickLocalized, useI18n } from "@/lib/i18n";
 import type { WorkflowEventCatalogItem } from "@/lib/api-workflows-studio";
-import type { AgentProfile, ChannelItem, TableSummary } from "@/types";
+import type { ChannelItem, TableSummary } from "@/types";
 
 import {
   buildUpstreamVariables,
@@ -32,7 +32,7 @@ export interface WorkflowStepInspectorProps {
   onUpdateStep: (patch: Partial<WorkflowStepV2>) => void;
   onUpdateConfig: (patch: Record<string, unknown>) => void;
   eventCatalog: WorkflowEventCatalogItem[];
-  agents: AgentProfile[];
+  agents?: Array<{ id: string; name: string }>;
   channels: ChannelItem[];
   tables: TableSummary[];
 }
@@ -64,7 +64,7 @@ export function WorkflowStepInspector({
   onUpdateStep,
   onUpdateConfig,
   eventCatalog,
-  agents,
+  agents = [],
   channels,
   tables,
 }: WorkflowStepInspectorProps) {

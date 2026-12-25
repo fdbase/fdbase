@@ -42,7 +42,7 @@ import type { TranslationKey } from "@/lib/locales/zh-CN";
 import type { WorkflowEventCatalogItem } from "@/lib/api-workflows-studio";
 import { toneCn } from "@/lib/tone-cn";
 import { isImeComposing } from "@/lib/tone-runtime";
-import type { AgentProfile, ChannelItem, TableSummary, WorkflowGraph, WorkflowStep } from "@/types";
+import type { ChannelItem, TableSummary, WorkflowGraph, WorkflowStep } from "@/types";
 
 import { WorkflowDryRunModal } from "./WorkflowDryRunModal";
 import { WorkflowStepInspector } from "./WorkflowStepInspector";
@@ -72,7 +72,7 @@ export interface WorkflowCanvasEditorProps {
   saving: boolean;
   onSave: () => Promise<void> | void;
   eventCatalog: WorkflowEventCatalogItem[];
-  agents: AgentProfile[];
+  agents?: Array<{ id: string; name: string }>;
   channels: ChannelItem[];
   tables: TableSummary[];
   onWebhookRotated?: (workflowId: string, token: string) => void;
@@ -160,7 +160,7 @@ export function WorkflowCanvasEditor({
   saving,
   onSave,
   eventCatalog,
-  agents,
+  agents = [],
   channels,
   tables,
   onWebhookRotated,

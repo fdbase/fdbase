@@ -53,7 +53,6 @@ import { pickLocalized, useI18n } from "@/lib/i18n";
 import { buildFdbUri, type FdbNavigateHandler } from "@/lib/navigation";
 import { isImeComposing } from "@/lib/tone-runtime";
 import type {
-  AgentProfile,
   ChannelItem,
   CreateWorkflowRequest,
   HolidayCheckResponse,
@@ -138,7 +137,6 @@ export function WorkflowsView({
   const [reloadTick, setReloadTick] = useState(0);
   const [loadedKey, setLoadedKey] = useState("");
   const loading = Boolean(selectedSpaceSlug) && loadedKey !== `${selectedSpaceSlug}:${reloadTick}`;
-  const [agents, setAgents] = useState<AgentProfile[]>([]);
   const [channels, setChannels] = useState<ChannelItem[]>([]);
   const [tables, setTables] = useState<TableSummary[]>([]);
   const [eventCatalog, setEventCatalog] = useState<WorkflowEventCatalogItem[]>([]);
@@ -197,18 +195,15 @@ export function WorkflowsView({
     if (!selectedSpaceSlug) return;
     let active = true;
     const key = `${selectedSpaceSlug}:${reloadTick}`;
-    const currentSpace = spaces.find((s) => s.slug === selectedSpaceSlug);
     void Promise.all([
       api.listWorkflows(selectedSpaceSlug),
       api.listTables(selectedSpaceSlug).catch(() => []),
-      api.listAgentProfiles(currentSpace?.id).catch(() => []),
       api.listChannels().catch(() => []),
     ])
-      .then(([wfList, tblList, agList, chList]) => {
+      .then(([wfList, tblList, chList]) => {
         if (!active) return;
         setWorkflows((wfList || []) as EnrichedWorkflow[]);
         setTables(tblList || []);
-        setAgents(agList || []);
         setChannels(chList || []);
       })
       .catch((err) => {
@@ -408,7 +403,6 @@ export function WorkflowsView({
             saving={saving}
             onSave={handleSaveDraft}
             eventCatalog={eventCatalog}
-            agents={agents}
             channels={channels}
             tables={tables}
             onWebhookRotated={(wfId, token) =>
@@ -891,7 +885,6 @@ export function WorkflowsView({
             saving={saving}
             onSave={handleSaveDraft}
             eventCatalog={eventCatalog}
-            agents={agents}
             channels={channels}
             tables={tables}
             onWebhookRotated={(wfId, token) =>

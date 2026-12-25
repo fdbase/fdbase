@@ -5,7 +5,6 @@ import { afterEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 
-import { ApiError, api } from "../api.ts";
 import {
   type FDBaseDesktopBridge,
   formatDesktopPathTail,
@@ -266,107 +265,5 @@ describe("desktop-bridge browser degradation & desktop detection", () => {
 describe("desktop local execution & external run sync API contract", () => {
   afterEach(() => {
     restoreGlobals();
-  });
-
-  it("forwards execution_locality, billing_mode, work_dir, engine, and compute_node_slug on sendConversationMessage", async () => {
-    const calls: Array<{ url: string; method?: string; body?: Record<string, unknown> }> = [];
-    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input.toString();
-      const body =
-        typeof init?.body === "string"
-          ? (JSON.parse(init.body) as Record<string, unknown>)
-          : undefined;
-      calls.push({ url, method: init?.method, body });
-      return new Response(
-        JSON.stringify({
-          run: {
-            id: "run-local-1",
-            status: "running",
-            execution_locality: "desktop_local",
-            billing_mode: "byos_subscription",
-            runner_meta: { lease_epoch: 1 },
-          },
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      );
-    }) as typeof fetch;
-
-    const res = await api.sendConversationMessage("conv-42", {
-      content: "Refactor parser",
-      mode: "execute",
-      engine: "codex",
-      execution_locality: "desktop_local",
-      billing_mode: "byos_subscription",
-      work_dir: "/Users/dev/FDBase",
-      compute_node_slug: "desk-mbp-1a2b3c",
-    });
-
-    assert.equal(calls.length, 1);
-    assert.equal(calls[0].url, "/api/v1/conversations/conv-42/messages");
-    assert.equal(calls[0].method, "POST");
-    assert.equal(calls[0].body?.execution_locality, "desktop_local");
-    assert.equal(calls[0].body?.billing_mode, "byos_subscription");
-    assert.equal(calls[0].body?.engine, "codex");
-    assert.equal(calls[0].body?.work_dir, "/Users/dev/FDBase");
-    assert.equal(calls[0].body?.compute_node_slug, "desk-mbp-1a2b3c");
-    assert.equal(res.run?.id, "run-local-1");
-    assert.equal(res.run?.runner_meta?.lease_epoch, 1);
-  });
-
-  it("posts idempotent checkpoint & final payloads to syncExternalRun and surfaces 409 ERR_LEASE_STALE", async () => {
-    const calls: Array<{ url: string; method?: string; body?: Record<string, unknown> }> = [];
-    let reqCount = 0;
-    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      reqCount += 1;
-      const url = typeof input === "string" ? input : input.toString();
-      const body =
-        typeof init?.body === "string"
-          ? (JSON.parse(init.body) as Record<string, unknown>)
-          : undefined;
-      calls.push({ url, method: init?.method, body });
-      if (reqCount === 2) {
-        return new Response(
-          JSON.stringify({ ok: false, code: "ERR_LEASE_STALE", message: "lease expired" }),
-          { status: 409, headers: { "Content-Type": "application/json" } },
-        );
-      }
-      return new Response(
-        JSON.stringify({
-          run: { id: "run-local-1", status: "completed" },
-          deduplicated: false,
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      );
-    }) as typeof fetch;
-
-    const synced = await api.syncExternalRun("conv-42", "run-local-1", {
-      lease_epoch: 1,
-      phase: "final",
-      status: "completed",
-      content_md: "Done.",
-      content_json: { thinking: "checked AST" },
-      external_message_id: "local-msg-run-local-1",
-      external_session_id: "sess-codex-9",
-      billing_mode: "byos_subscription",
-    });
-
-    assert.equal(calls[0].url, "/api/v1/conversations/conv-42/runs/run-local-1/sync");
-    assert.equal(calls[0].method, "POST");
-    assert.equal(calls[0].body?.lease_epoch, 1);
-    assert.equal(calls[0].body?.phase, "final");
-    assert.equal(calls[0].body?.external_message_id, "local-msg-run-local-1");
-    assert.equal(synced.run?.status, "completed");
-
-    await assert.rejects(
-      () =>
-        api.syncExternalRun("conv-42", "run-local-1", {
-          lease_epoch: 1,
-          phase: "checkpoint",
-          status: "running",
-          content_md: "stale",
-        }),
-      (err: unknown) =>
-        err instanceof ApiError && err.status === 409 && err.code === "ERR_LEASE_STALE",
-    );
   });
 });

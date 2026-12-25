@@ -587,7 +587,6 @@ export const migratedInlineEn: Record<keyof typeof migratedInlineZh, string> = {
   "spaces.acl.add": "Add",
   "spaces.acl.currentlyInheritsVisibilityFromParent":
     "Currently inherits visibility from parent folders and space grants.",
-  "hub.timeline.inspectDiff": "Inspect diff",
   "settings.usage.dailyTokenUsageTrend": "Daily token usage trend",
   "settings.usage.totalTokens2": "Total Tokens",
   "settings.usage.cached": "Cached",

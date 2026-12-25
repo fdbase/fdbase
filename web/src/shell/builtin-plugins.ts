@@ -41,11 +41,6 @@ export interface SpaceRightPanelBuiltinPayload {
 const SpacesView = lazy(() =>
   import("../components/SpacesView.tsx").then((m) => ({ default: m.SpacesView })),
 );
-const SpacesCloudTab = lazy(() =>
-  import("../components/spaces/SpacesCloudTab.tsx").then((m) => ({
-    default: m.SpacesCloudTab,
-  })),
-);
 const SpacesConnectorsTab = lazy(() =>
   import("../components/spaces/SpacesConnectorsTab.tsx").then((m) => ({
     default: m.SpacesConnectorsTab,
@@ -491,25 +486,6 @@ const CORE_SHELL_PLUGINS: ReadonlyArray<ShellPluginDefinition> = [
         extensionSlug: "ext-vfs",
         extensionAliases: ["mod-vfs", "spaces", "vfs"],
         renderTier: "builtin",
-      });
-      ctx.registerSlot<SpaceRightPanelBuiltinPayload>({
-        id: "space.panel.cloud",
-        slot: "space.rightPanel",
-        order: 20,
-        title: "Cloud Drives & Sync Conflicts",
-        titleZh: "外部云盘与同步冲突",
-        icon: "cloud",
-        extensionSlug: "mod-cloud-assets",
-        extensionAliases: ["ext-cloud-assets", "ext-cloudassets", "cloud-assets", "cloudassets"],
-        renderTier: "builtin",
-        lazyComponent: SpacesCloudTab,
-        render: (payload) =>
-          createElement(SpacesCloudTab, {
-            spaceSlug: payload.space.slug,
-            isLocalOnlySpace: payload.space.model_policy === "local_only",
-            onCountChange: payload.onCountChange,
-            onOpenConflictFile: payload.onOpenConflictFile ?? (() => {}),
-          }),
       });
       ctx.registerSlot<SpaceRightPanelBuiltinPayload>({
         id: "spaces.kb-connectors",

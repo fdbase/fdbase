@@ -28,7 +28,6 @@ import {
 import {
   type AppGate,
   type SetupDefaults,
-  buildAgentCompletedSseNotification,
   buildApprovalNativeNotification,
   buildMeetingReadySseNotification,
   canUserReadSystemInfo,
@@ -465,11 +464,6 @@ function AuthenticatedApp() {
             () => {},
           );
           return;
-        }
-        if (eventType === "agent_run_completed") {
-          void notifyNative(buildAgentCompletedSseNotification(rawData, localeRef.current)).catch(
-            () => {},
-          );
         }
       },
     });

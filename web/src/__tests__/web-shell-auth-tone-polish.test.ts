@@ -11,7 +11,7 @@ function readSrc(relPath: string): string {
   return fs.readFileSync(path.join(WEB_ROOT, "src", relPath), "utf8");
 }
 
-describe("Web Shell, Auth, Hub, Approvals, Settings & Fit-Out Tone UI v1.3 11-principle guards", () => {
+describe("Web Shell, Auth, Approvals, Settings & Fit-Out Tone UI v1.3 11-principle guards", () => {
   it("P0-01: AccountSecurityView and RuntimesPairedNodesSection avoid boxed icon wrappers next to titles", () => {
     const acct = readSrc("components/AccountSecurityView.tsx");
     const runtimes = readSrc("components/settings/runtimes/RuntimesPairedNodesSection.tsx");
@@ -35,7 +35,6 @@ describe("Web Shell, Auth, Hub, Approvals, Settings & Fit-Out Tone UI v1.3 11-pr
   it("P0-04: Zero translucent /opacity surface modifiers and zero nested bordered cards in Fit-Out & Upgrade Console", () => {
     const palette = readSrc("components/CommandPalette.tsx");
     const approvals = readSrc("components/ApprovalsView.tsx");
-    const timeline = readSrc("components/hub/ToolCallTimeline.tsx");
     const fitoutCenter = readSrc("components/fitout/FitoutCenterTab.tsx");
     const fitoutPlan = readSrc("components/fitout/FitoutPlanPreview.tsx");
     const upgradeConsole = readSrc(
@@ -44,7 +43,6 @@ describe("Web Shell, Auth, Hub, Approvals, Settings & Fit-Out Tone UI v1.3 11-pr
 
     assert.equal(/bg-\[var\(--tone-[^\]]+\)\]\/\d+/.test(palette), false);
     assert.equal(/bg-\[var\(--tone-[^\]]+\)\]\/\d+/.test(approvals), false);
-    assert.equal(/bg-\[var\(--tone-[^\]]+\)\]\/\d+/.test(timeline), false);
     assert.equal((fitoutCenter.match(/surface=\{false\}/g) ?? []).length >= 2, true);
     assert.equal(fitoutPlan.includes("<ToneCard"), false);
     assert.equal(

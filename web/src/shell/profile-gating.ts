@@ -19,7 +19,6 @@ const FDE_PROFILE_ALLOWED_NAVS: ReadonlySet<string> = new Set([
 ]);
 
 const EXTENSION_OR_PLUGIN_TO_NAV: Readonly<Record<string, string>> = Object.freeze({
-  "builtin:hub": "hub",
   "ext-conversations": "hub",
   "mod-conversations": "hub",
   conversations: "hub",
@@ -29,7 +28,6 @@ const EXTENSION_OR_PLUGIN_TO_NAV: Readonly<Record<string, string>> = Object.free
   "mod-vfs": "spaces",
   vfs: "spaces",
   spaces: "spaces",
-  "builtin:projects": "projects",
   "mod-projects": "projects",
   "ext-projects": "projects",
   projects: "projects",
@@ -48,7 +46,6 @@ const EXTENSION_OR_PLUGIN_TO_NAV: Readonly<Record<string, string>> = Object.free
   "mod-meetings": "meetings",
   "ext-meetings": "meetings",
   meetings: "meetings",
-  "builtin:calendar": "calendar",
   "mod-calendar": "calendar",
   "ext-calendar": "calendar",
   calendar: "calendar",

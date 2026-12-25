@@ -1,6 +1,5 @@
 import { FileCheck2 } from "lucide-react";
 
-import { ToneAlert } from "@/components/ui/alert";
 import { ToneButton } from "@/components/ui/button";
 import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ToneDialog } from "@/components/ui/dialog";
@@ -8,13 +7,9 @@ import { ToneFileDropzone, type ToneUploadFile } from "@/components/ui/file-drop
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneLabel } from "@/components/ui/label";
-import { ToneSelect } from "@/components/ui/select";
-import { ToneSkeleton } from "@/components/ui/skeleton";
-import { ToneSwitch } from "@/components/ui/switch";
 import type { KBTreeEntry } from "@/lib/api-kb";
 import { useI18n } from "@/lib/i18n";
 import { shouldIgnoreEnterForIME } from "@/lib/tables-ux";
-import type { ProjectItem } from "@/types";
 import type { UploadProgressState } from "./spaces-view-helpers";
 
 export interface SpacesActionDialogsProps {
@@ -28,23 +23,6 @@ export interface SpacesActionDialogsProps {
   onRemoveUploadFile: (id: string) => void;
   onRetryUploadFile: (id: string) => void;
   onWashUploadedFile?: (relPath: string) => void;
-
-  mountFileTarget: KBTreeEntry | null;
-  spaceProjects: ProjectItem[];
-  loadingSpaceProjects: boolean;
-  mountProjectId: string;
-  mountRelation: string;
-  mountPinned: boolean;
-  mountNote: string;
-  mountingToProject: boolean;
-  mountError: string | null;
-  onCloseMountDialog: () => void;
-  onDismissMountError: () => void;
-  onChangeMountProjectId: (val: string) => void;
-  onChangeMountRelation: (val: string) => void;
-  onChangeMountNote: (val: string) => void;
-  onChangeMountPinned: (val: boolean) => void;
-  onSubmitMountToProject: () => void;
 
   moveSourcePaths: string[] | null;
   moveTargetInput: string;
@@ -83,22 +61,6 @@ export function SpacesActionDialogs({
   onRemoveUploadFile,
   onRetryUploadFile,
   onWashUploadedFile,
-  mountFileTarget,
-  spaceProjects,
-  loadingSpaceProjects,
-  mountProjectId,
-  mountRelation,
-  mountPinned,
-  mountNote,
-  mountingToProject,
-  mountError,
-  onCloseMountDialog,
-  onDismissMountError,
-  onChangeMountProjectId,
-  onChangeMountRelation,
-  onChangeMountNote,
-  onChangeMountPinned,
-  onSubmitMountToProject,
   moveSourcePaths,
   moveTargetInput,
   moving,
@@ -176,116 +138,6 @@ export function SpacesActionDialogs({
           onRetryFile={onRetryUploadFile}
           locale={toneLocale}
         />
-      </ToneDialog>
-
-      {/* Mount File to Project Dialog */}
-      <ToneDialog
-        open={mountFileTarget !== null}
-        onClose={() => {
-          if (!mountingToProject) onCloseMountDialog();
-        }}
-        closeDisabled={mountingToProject}
-        title={t("projects.ext.mountToProjectTitle")}
-        maxWidth="sm"
-        locale={toneLocale}
-        footer={
-          <>
-            <ToneButton
-              variant="secondary"
-              size="sm"
-              disabled={mountingToProject}
-              onClick={onCloseMountDialog}
-            >
-              {t("common.cancel")}
-            </ToneButton>
-            <ToneButton
-              variant="primary"
-              size="sm"
-              loading={mountingToProject}
-              disabled={!mountProjectId || spaceProjects.length === 0}
-              onClick={onSubmitMountToProject}
-            >
-              {t("projects.linkAdd")}
-            </ToneButton>
-          </>
-        }
-      >
-        <div className="space-y-4">
-          {mountError && (
-            <ToneAlert
-              tone="destructive"
-              title={isZh ? "挂载到项目失败" : "Could not mount to project"}
-              dismissible
-              onDismiss={onDismissMountError}
-            >
-              {mountError}
-            </ToneAlert>
-          )}
-          {mountFileTarget && (
-            <div className="truncate rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
-              {mountFileTarget.rel_path}
-            </div>
-          )}
-          {loadingSpaceProjects ? (
-            <ToneSkeleton variant="text" lines={2} />
-          ) : spaceProjects.length === 0 ? (
-            <p className="text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
-              {t("projects.ext.mountToProjectEmpty")}
-            </p>
-          ) : (
-            <>
-              <div className="space-y-1.5">
-                <ToneLabel htmlFor="vault-mount-project">{t("nav.projects")}</ToneLabel>
-                <ToneSelect
-                  id="vault-mount-project"
-                  value={mountProjectId}
-                  onValueChange={onChangeMountProjectId}
-                  placeholder={t("projects.ext.mountToProjectSelect")}
-                  aria-label={t("nav.projects")}
-                  options={spaceProjects.map((p) => ({
-                    value: p.id,
-                    label: p.name,
-                    description: p.slug,
-                  }))}
-                />
-              </div>
-              <div className="space-y-1.5">
-                <ToneLabel htmlFor="vault-mount-relation">{t("collab.relationLabel")}</ToneLabel>
-                <ToneSelect
-                  id="vault-mount-relation"
-                  value={mountRelation}
-                  onValueChange={onChangeMountRelation}
-                  aria-label={t("collab.relationLabel")}
-                  options={[
-                    { value: "source", label: t("projects.ext.relation.source") },
-                    { value: "deliverable", label: t("projects.ext.relation.deliverable") },
-                    { value: "decision", label: t("projects.ext.relation.decision") },
-                    { value: "reference", label: t("projects.ext.relation.reference") },
-                    { value: "task", label: t("projects.ext.relation.task") },
-                    { value: "stakeholder", label: t("projects.ext.relation.stakeholder") },
-                  ]}
-                />
-              </div>
-              <div className="space-y-1.5">
-                <ToneLabel htmlFor="vault-mount-note" optionalLabel={t("common.optional")}>
-                  {t("projects.linkNotePlaceholder")}
-                </ToneLabel>
-                <ToneInput
-                  id="vault-mount-note"
-                  size="sm"
-                  value={mountNote}
-                  onChange={(e) => onChangeMountNote(e.target.value)}
-                  placeholder={t("projects.linkNotePlaceholder")}
-                />
-              </div>
-              <ToneSwitch
-                checked={mountPinned}
-                onCheckedChange={onChangeMountPinned}
-                label={t("projects.linkPinned")}
-              />
-            </>
-          )}
-        </div>
       </ToneDialog>
 
       {/* Rename / Move (Single or Batch) Dialog */}

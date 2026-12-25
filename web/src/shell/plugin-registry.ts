@@ -1651,15 +1651,14 @@ export class ShellPluginRegistry {
         }
         return false;
       }
-      // When builtin core plugins are mounted without the optional workspace suite
-      // (e.g. VITE_FDBASE_PROFILE=base|fde compile-time pruning), treat unmounted
-      // workspace navs as disabled so defaultNav resolves cleanly to ontology.
+      // Excised Stage 3A office-suite nav keys (`hub`, `projects`, `calendar`) are disabled unless
+      // mounted dynamically via ui-manifest by an external sidecar plugin (e.g. workspace-suite).
+      // `meetings` stays enabled when its builtin plugin is mounted, and disabled when pruned.
       if (
-        this.hasPlugin("builtin:settings") &&
-        (navKey === "hub" ||
-          navKey === "projects" ||
-          navKey === "meetings" ||
-          navKey === "calendar")
+        navKey === "hub" ||
+        navKey === "projects" ||
+        navKey === "calendar" ||
+        (this.hasPlugin("builtin:settings") && navKey === "meetings")
       ) {
         return false;
       }
@@ -1686,10 +1685,10 @@ export class ShellPluginRegistry {
     const defaultNav: NavKey =
       preferredNav && isNavEnabled(preferredNav)
         ? preferredNav
-        : isNavEnabled("hub")
-          ? "hub"
-          : isNavEnabled("ontology")
-            ? "ontology"
+        : isNavEnabled("ontology")
+          ? "ontology"
+          : isNavEnabled("hub")
+            ? "hub"
             : isNavEnabled("approvals")
               ? "approvals"
               : isNavEnabled("dashboard")

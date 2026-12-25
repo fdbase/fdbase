@@ -1,5 +1,4 @@
-import { hubApi } from "../api/hub.ts";
-import { projectsApi } from "../api/projects.ts";
+import { kbApi } from "../api/kb.ts";
 import { requestJSON } from "./http.ts";
 
 // --- Approvals V2 ---
@@ -431,7 +430,7 @@ export const apiGovOps = {
     uri: string,
     signal?: AbortSignal,
   ): Promise<CollabBacklinksGraphResponse> {
-    const res = await projectsApi.fetchSpaceBacklinksRaw<Partial<CollabBacklinksGraphResponse>>(
+    const res = await kbApi.fetchSpaceBacklinksRaw<Partial<CollabBacklinksGraphResponse>>(
       spaceSlug,
       uri,
       signal ? { signal } : undefined,
@@ -451,7 +450,7 @@ export const apiGovOps = {
     uri: string,
     signal?: AbortSignal,
   ): Promise<CollabCommentV2[]> {
-    return (await projectsApi.listComments(
+    return (await kbApi.listComments(
       spaceSlug,
       uri,
       signal ? { signal } : undefined,
@@ -468,11 +467,11 @@ export const apiGovOps = {
       anchor_json?: Record<string, unknown>;
     },
   ): Promise<CollabCommentV2> {
-    return projectsApi.createComment(spaceSlug, input) as Promise<CollabCommentV2>;
+    return kbApi.createComment(spaceSlug, input) as Promise<CollabCommentV2>;
   },
 
   toggleCommentResolved(id: string, resolved: boolean): Promise<CollabCommentV2> {
-    return projectsApi.patchComment<CollabCommentV2>(id, { resolved });
+    return kbApi.patchComment<CollabCommentV2>(id, { resolved });
   },
 
   async listMentionableUsers(
@@ -522,7 +521,7 @@ export const apiGovOps = {
     }>;
     counts: Record<string, number>;
   }> {
-    const res = await hubApi.requestSearchRaw<{
+    const res = await kbApi.requestSearchRaw<{
       items?: Array<{
         type: string;
         id: string;

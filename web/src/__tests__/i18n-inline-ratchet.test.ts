@@ -12,7 +12,7 @@ const SRC_DIR = path.resolve(__dirname, "..");
  * Baseline before Wave 3 cleanup: 2,107 occurrences across 181 files.
  * Lower these numbers whenever more files are migrated to useI18n(); never raise them.
  */
-const MAX_TOTAL_INLINE_IS_ZH = 1215;
+const MAX_TOTAL_INLINE_IS_ZH = 1138;
 
 const ZERO_LOCKED_FILES = [
   "components/dev-studio/PluginCenterTab.tsx",
@@ -46,7 +46,6 @@ const ZERO_LOCKED_FILES = [
   "components/workflows/WorkflowDryRunModal.tsx",
   "components/spaces/DocAclDialog.tsx",
   "components/spaces/DocGovernanceHeader.tsx",
-  "components/hub/ToolCallTimeline.tsx",
   "components/settings/SettingsUsageTab.tsx",
   "components/dev-studio/ApiMcpPlaygroundTab.tsx",
 ] as const;
@@ -79,10 +78,6 @@ const PER_FILE_IS_ZH_BUDGET: Readonly<Record<string, number>> = {
   "components/dashboard/dashboard-utils.ts": 11,
   "components/dev-studio/CodeSnippetPanel.tsx": 1,
   "components/dev-studio/L1BlockComposer.tsx": 5,
-  "components/hub/AgentRoomWorkbench.tsx": 27,
-  "components/hub/HubExport.tsx": 7,
-  "components/hub/HubInspectorPane.tsx": 21,
-  "components/hub/hub-utils.ts": 8,
   "components/meetings/MeetingLiveRecorderDialog.tsx": 18,
   "components/meetings/MeetingTranscriptPane.tsx": 1,
   "components/meetings/meeting-utils.ts": 3,
@@ -103,17 +98,17 @@ const PER_FILE_IS_ZH_BUDGET: Readonly<Record<string, number>> = {
   "components/setup/SetupStepAccount.tsx": 1,
   "components/setup/SetupStepModelBody.tsx": 4,
   "components/setup/SetupStepWorkspace.tsx": 4,
-  "components/spaces/SpacesActionDialogs.tsx": 4,
+  "components/spaces/SpacesActionDialogs.tsx": 3,
   "components/spaces/SpacesDrawers.tsx": 2,
-  "components/spaces/SpacesFileHeader.tsx": 11,
+  "components/spaces/SpacesFileHeader.tsx": 10,
   "components/spaces/SpacesFilePreview.tsx": 2,
   "components/spaces/SpacesMediaPreview.tsx": 3,
   "components/spaces/SpacesRefinedPane.tsx": 15,
-  "components/spaces/SpacesRightCanvas.tsx": 12,
+  "components/spaces/SpacesRightCanvas.tsx": 8,
   "components/spaces/SpacesTree.tsx": 14,
-  "components/spaces/SpacesTreeRow.tsx": 22,
-  "components/spaces/SpacesTreeSections.tsx": 29,
-  "components/spaces/spaces-view-helpers.ts": 4,
+  "components/spaces/SpacesTreeRow.tsx": 21,
+  "components/spaces/SpacesTreeSections.tsx": 25,
+  "components/spaces/spaces-view-helpers.ts": 3,
   "components/tables/table-diff-utils.ts": 1,
   "components/tables/table-format.ts": 1,
   "components/tone/agent-graph.tsx": 12,
@@ -204,7 +199,7 @@ const PER_FILE_IS_ZH_BUDGET: Readonly<Record<string, number>> = {
   "lib/markdown.tsx": 12,
   "shell/L1ToneBlockView.tsx": 3,
   "shell/ResourceDrawerHost.tsx": 5,
-  "shell/app-shell-utils.ts": 6,
+  "shell/app-shell-utils.ts": 4,
   "shell/slot-helpers.ts": 14,
   "shell/tone-blocks-charts.tsx": 2,
   "shell/tone-blocks-interactive.tsx": 24,

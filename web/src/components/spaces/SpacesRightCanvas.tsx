@@ -223,10 +223,6 @@ export function SpacesRightCanvas({
 }: SpacesRightCanvasProps) {
   const { t } = useI18n();
   const registeredRightPanels = useVisibleShellSlots<SpaceRightPanelPayload>("space.rightPanel");
-  const cloudPanelSlot = useMemo(
-    () => registeredRightPanels.find((slot) => slot.id === "space.panel.cloud"),
-    [registeredRightPanels],
-  );
   const connectorsPanelSlot = useMemo(
     () => registeredRightPanels.find((slot) => slot.id === "spaces.kb-connectors"),
     [registeredRightPanels],
@@ -234,10 +230,7 @@ export function SpacesRightCanvas({
   const pluginPanels = useMemo(
     () =>
       registeredRightPanels.filter(
-        (slot) =>
-          slot.id !== "space.panel.git" &&
-          slot.id !== "space.panel.cloud" &&
-          slot.id !== "spaces.kb-connectors",
+        (slot) => slot.id !== "space.panel.git" && slot.id !== "spaces.kb-connectors",
       ),
     [registeredRightPanels],
   );
@@ -287,46 +280,6 @@ export function SpacesRightCanvas({
               onCountChange={onSourcesCountChange}
               onNavigateUri={onNavigateUri}
             />
-          </Suspense>
-        </div>
-      ) : effectiveRightPanel === "cloud" ? (
-        <div className="space-y-3">
-          <div className="flex items-center justify-between border-b border-[var(--tone-border)] pb-2.5">
-            <span className="text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
-              {isZh ? "外部云盘与同步冲突" : "Cloud Drives & Sync Conflicts"}
-            </span>
-            <ToneButton variant="ghost" size="xs" onClick={() => onSetRightPanel("preview")}>
-              <ArrowLeft
-                className="h-3.5 w-3.5"
-                strokeWidth={TONE_ICON_STROKE}
-                absoluteStrokeWidth
-              />
-              {isZh ? "返回文件预览" : "Back to Preview"}
-            </ToneButton>
-          </div>
-          <Suspense
-            fallback={
-              <div className="py-6">
-                <ToneSkeleton variant="text" lines={4} />
-              </div>
-            }
-          >
-            {cloudPanelSlot ? (
-              <SpaceRightPanelSlotBody
-                slot={cloudPanelSlot}
-                payload={{
-                  space,
-                  preview,
-                  isZh,
-                  onNavigateUri,
-                  onCountChange: onSourcesCountChange,
-                  onOpenConflictFile: (relPath) => {
-                    onSetRightPanel("preview");
-                    void onOpenByRelPath(relPath);
-                  },
-                }}
-              />
-            ) : null}
           </Suspense>
         </div>
       ) : effectiveRightPanel === "connectors" ? (

@@ -5,7 +5,6 @@ import { afterEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { shellApi } from "../api/shell.ts";
-import { createHubStreamingStore } from "../components/hub/streaming-store.ts";
 import { clearEtagCache, createAbortRegistry, requestJSON } from "../lib/http.ts";
 import { broadcastAuthRevoked } from "../lib/sse-leader.ts";
 import { ShellPluginRegistry } from "../shell/plugin-registry.ts";
@@ -228,7 +227,6 @@ describe("ShellPluginRegistry & ui-manifest slot lifecycle", () => {
 
   it("enforces ui-manifest capability gating across high-frequency views (zero unguarded optional module fetches)", () => {
     const guardedFiles = [
-      "components/HubView.tsx",
       "components/SpacesView.tsx",
       "components/spaces/SpacesFilePreview.tsx",
       "components/spaces/SpacesSearchBar.tsx",
@@ -469,39 +467,7 @@ describe("Thin HTTP core (ETag/304, AbortRegistry) & 1-RTT shell bootstrap fallb
   });
 });
 
-describe("O(1) HubStreamingStore & frontend shell architecture guardrails", () => {
-  it("coalesces text/thinking deltas, deduplicates seqs, and flushes cleanly for commit", () => {
-    const store = createHubStreamingStore();
-    let updates = 0;
-    const unsub = store.subscribe(() => {
-      updates += 1;
-    });
-
-    store.start("conv-1", "msg-tail");
-    store.pushThinkingDelta("conv-1", "Analyzing ", 1, "msg-tail");
-    store.pushThinkingDelta("conv-1", "query", 2, "msg-tail");
-    store.pushTextDelta("conv-1", "Hello ", 3, "msg-tail");
-    store.pushTextDelta("conv-1", "duplicate", 3, "msg-tail");
-    store.pushTextDelta("conv-1", "world!", 4, "msg-tail");
-
-    const snap = store.getSnapshot();
-    assert.equal(snap.active, true);
-    assert.equal(snap.chatId, "conv-1");
-    assert.equal(snap.thinking, "Analyzing query");
-    assert.equal(snap.content, "Hello world!");
-    assert.equal(snap.lastSeq, 4);
-    assert.ok(updates >= 1);
-
-    const committed = store.flushForCommit("conv-1");
-    assert.equal(committed?.content, "Hello world!");
-    assert.equal(committed?.thinking, "Analyzing query");
-    assert.equal(committed?.lastSeq, 4);
-
-    store.complete("conv-1");
-    assert.equal(store.getSnapshot().active, false);
-    unsub();
-  });
-
+describe("Frontend shell architecture guardrails", () => {
   it("enforces entry shell decoupling, single global CollabDrawer, pure-CSS ToneChatThread, and SpacesView bug fix", () => {
     const appSrc = fs.readFileSync(path.join(SRC_DIR, "App.tsx"), "utf8");
     assert.equal(
@@ -530,12 +496,10 @@ describe("O(1) HubStreamingStore & frontend shell architecture guardrails", () =
       "App.tsx must not run 30s approval polling interval",
     );
 
-    // Ensure all 6 feature views use the single global resource.drawer host instead of duplicating CollabDrawer
+    // Ensure retained feature views use the single global resource.drawer host instead of duplicating CollabDrawer
     for (const view of [
-      "HubView.tsx",
       "SpacesView.tsx",
       "TablesView.tsx",
-      "ProjectsView.tsx",
       "MeetingsView.tsx",
       "ApprovalsView.tsx",
     ]) {

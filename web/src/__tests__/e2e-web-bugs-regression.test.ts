@@ -10,19 +10,16 @@ import type { ViteDevServer } from "vite";
 
 import { createTestViteServer } from "./helpers/vite-test-server.ts";
 
-import { formatViewHeading } from "../lib/ext-calendar-grid.ts";
 import { registerBuiltinShellPlugins } from "../shell/builtin-plugins.ts";
 import { ShellPluginRegistry, type ShellSlotEntry } from "../shell/plugin-registry.ts";
 import { resolveDeclarativeFileBadge, type SpaceFileBadgePayload } from "../shell/slot-helpers.ts";
-import type { SpaceSummary } from "../types.ts";
-import type { Calendar } from "../types/calendar.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_ROOT = path.resolve(__dirname, "../..");
 const SRC_DIR = path.join(WEB_ROOT, "src");
 
-describe("#166 P0 Regression: partial ui-manifest nav.workspace slots preserve all enabled builtin modules", () => {
-  it("keeps all 12 enterprise modules visible and routable when ui-manifest emits partial nav.workspace slots (including calendar-nav without nav_key)", () => {
+describe("#166 P0 Regression: partial ui-manifest nav.workspace slots preserve all enabled Stage 3A builtin modules", () => {
+  it("keeps all 9 Stage 3A enterprise modules visible and routable when ui-manifest emits partial nav.workspace slots", () => {
     const registry = new ShellPluginRegistry();
     const dispose = registerBuiltinShellPlugins(registry, { connectNavigation: false });
 
@@ -31,13 +28,10 @@ describe("#166 P0 Regression: partial ui-manifest nav.workspace slots preserve a
         profile: "enterprise",
         capabilities: { fts: true, native_tools: true, refinery: true, rag_pgvector: true },
         extensions: [
-          { slug: "ext-conversations", enabled: true },
           { slug: "ext-vfs", enabled: true },
-          { slug: "mod-projects", enabled: true },
           { slug: "mod-tables", enabled: true },
           { slug: "mod-ontology", enabled: true },
           { slug: "mod-meetings", enabled: true },
-          { slug: "mod-calendar", enabled: true },
           { slug: "mod-workflows", enabled: true },
           { slug: "mod-dev-studio", enabled: true },
           { slug: "ext-refinery", enabled: true },
@@ -53,15 +47,6 @@ describe("#166 P0 Regression: partial ui-manifest nav.workspace slots preserve a
             title_zh: "知识空间",
             order: 20,
           },
-          {
-            id: "calendar-nav",
-            extension: "mod-calendar",
-            slot: "nav.workspace",
-            path: "/calendar",
-            title: "Calendar",
-            title_zh: "日历",
-            order: 46,
-          },
         ],
       });
 
@@ -72,29 +57,26 @@ describe("#166 P0 Regression: partial ui-manifest nav.workspace slots preserve a
 
       assert.equal(
         caps.defaultNav,
-        "hub",
-        "Post-login defaultNav must remain hub when Hub is enabled",
+        "ontology",
+        "Post-login defaultNav must resolve to ontology in Stage 3A",
       );
       assert.deepEqual(
         workspaceKeys,
-        ["hub", "spaces", "projects", "tables", "ontology", "meetings", "calendar"],
-        "All 7 workspace modules must remain visible with zero duplicate calendar-nav entry",
+        ["spaces", "tables", "ontology", "meetings"],
+        "All 4 Stage 3A workspace modules must remain visible",
       );
       assert.deepEqual(
         opsKeys,
         ["approvals", "workflows", "dev_studio", "dashboard", "settings"],
         "All 5 operations modules must remain visible",
       );
-      assert.equal(routeKeys.length, 12, "All 12 view.route entries must remain routable");
+      assert.equal(routeKeys.length, 9, "All 9 Stage 3A view.route entries must remain routable");
 
       for (const nav of [
-        "hub",
         "spaces",
-        "projects",
         "tables",
         "ontology",
         "meetings",
-        "calendar",
         "workflows",
         "dev_studio",
         "approvals",
@@ -109,9 +91,8 @@ describe("#166 P0 Regression: partial ui-manifest nav.workspace slots preserve a
       registry.applyUIManifest({
         profile: "enterprise",
         extensions: [
-          { slug: "ext-conversations", enabled: true },
           { slug: "ext-vfs", enabled: true },
-          { slug: "mod-projects", enabled: true },
+          { slug: "mod-tables", enabled: true },
           { slug: "mod-meetings", enabled: false },
           { slug: "ext-crm", enabled: true },
         ],
@@ -131,9 +112,8 @@ describe("#166 P0 Regression: partial ui-manifest nav.workspace slots preserve a
       });
 
       const capsWithThirdParty = registry.getCapabilitiesSnapshot();
-      assert.equal(capsWithThirdParty.isNavEnabled("hub"), true);
       assert.equal(capsWithThirdParty.isNavEnabled("spaces"), true);
-      assert.equal(capsWithThirdParty.isNavEnabled("projects"), true);
+      assert.equal(capsWithThirdParty.isNavEnabled("tables"), true);
       assert.equal(capsWithThirdParty.isNavEnabled("crm"), true);
       assert.equal(
         capsWithThirdParty.isNavEnabled("meetings"),
@@ -143,45 +123,6 @@ describe("#166 P0 Regression: partial ui-manifest nav.workspace slots preserve a
     } finally {
       dispose();
     }
-  });
-});
-
-describe("#173 P2 Regression: Calendar Week view heading formats cleanly in en and zh-CN", () => {
-  it("formats same-month, cross-month, and cross-year week ranges without ICU (day: ...) artifacts", () => {
-    // Same-month week: Mon Dec 21 – Sun Dec 27, 2026
-    const enSame = formatViewHeading("week", "2026-12-24", "en", 1);
-    const enUsSame = formatViewHeading("week", "2026-12-24", "en-US", 1);
-    const zhSame = formatViewHeading("week", "2026-12-24", "zh-CN", 1);
-    for (const heading of [enSame, enUsSame]) {
-      assert.equal(heading.includes("(day:"), false, `Malformed heading: ${heading}`);
-      assert.match(heading, /Dec\s+21/);
-      assert.match(heading, /27/);
-      assert.match(heading, /2026/);
-    }
-    assert.equal(zhSame.includes("(day:"), false);
-    assert.match(zhSame, /2026.*12.*21/);
-    assert.match(zhSame, /27/);
-
-    // Cross-month week: Mon Nov 30 – Sun Dec 6, 2026
-    const enCrossMonth = formatViewHeading("week", "2026-12-02", "en", 1);
-    const zhCrossMonth = formatViewHeading("week", "2026-12-02", "zh-CN", 1);
-    assert.equal(enCrossMonth.includes("(day:"), false);
-    assert.match(enCrossMonth, /Nov\s+30/);
-    assert.match(enCrossMonth, /Dec\s+6/);
-    assert.match(enCrossMonth, /2026/);
-    assert.equal(zhCrossMonth.includes("(day:"), false);
-    assert.match(zhCrossMonth, /11.*30/);
-    assert.match(zhCrossMonth, /12.*6/);
-
-    // Cross-year week: Mon Dec 28, 2026 – Sun Jan 3, 2027
-    const enCrossYear = formatViewHeading("week", "2026-12-30", "en", 1);
-    const zhCrossYear = formatViewHeading("week", "2026-12-30", "zh-CN", 1);
-    assert.equal(enCrossYear.includes("(day:"), false);
-    assert.match(enCrossYear, /Dec\s+28,\s+2026/);
-    assert.match(enCrossYear, /Jan\s+3,\s+2027/);
-    assert.equal(zhCrossYear.includes("(day:"), false);
-    assert.match(zhCrossYear, /2026.*12.*28/);
-    assert.match(zhCrossYear, /2027.*1.*3/);
   });
 });
 
@@ -239,7 +180,7 @@ describe("#175 P2 Regression: Spaces refinery file badge slot resolves actual st
   });
 });
 
-describe("SSR & Static Regression Suite for #167 (CSP RollingNumber), #174 (Calendar Layout), #175 (Spaces Polish), #176 (Sidebar Footer)", () => {
+describe("SSR & Static Regression Suite for #167 (CSP RollingNumber), #175 (Spaces Polish), #176 (Sidebar Footer)", () => {
   let vite: ViteDevServer;
 
   before(async () => {
@@ -341,105 +282,6 @@ describe("SSR & Static Regression Suite for #167 (CSP RollingNumber), #174 (Cale
       /<style\b/i.test(kpiHtml),
       false,
       "Rendered KPI HTML must contain zero <style> tags forbidden by production Go style-src CSP",
-    );
-  });
-
-  it("#174 keeps Calendar header actions on one row on desktop and prevents date input clipping in New event dialog", async () => {
-    const [
-      { I18nProvider },
-      { TonePortalProvider },
-      { CalendarView },
-      { CalendarEventFormDialog },
-    ] = await Promise.all([
-      vite.ssrLoadModule("/src/lib/i18n.tsx") as Promise<{
-        I18nProvider: React.ComponentType<{ children: React.ReactNode }>;
-      }>,
-      vite.ssrLoadModule("/src/lib/tone-portal.tsx") as Promise<{
-        TonePortalProvider: React.ComponentType<{ inline?: boolean; children?: React.ReactNode }>;
-      }>,
-      vite.ssrLoadModule("/src/components/CalendarView.tsx") as Promise<
-        typeof import("../components/CalendarView.tsx")
-      >,
-      vite.ssrLoadModule("/src/components/calendar/CalendarEventFormDialog.tsx") as Promise<
-        typeof import("../components/calendar/CalendarEventFormDialog.tsx")
-      >,
-    ]);
-
-    const space: SpaceSummary = {
-      id: "sp-1",
-      slug: "sales",
-      name: "Sales Space",
-      kind: "department",
-      description: "",
-      mount_path: "/spaces/sales",
-      created_at: "2026-01-01T00:00:00Z",
-    };
-    const sampleCal: Calendar = {
-      id: "cal-1",
-      org_id: "org-1",
-      space_id: "sp-1",
-      space_slug: "sales",
-      owner_id: "u-1",
-      name: "Team",
-      description: "",
-      color_token: "info",
-      timezone: "UTC",
-      visibility: "shared",
-      provider: "local",
-      is_read_only: false,
-      uri: "fdb://sales/ext:calendar/calendar/cal-1",
-      created_at: "2026-01-01T00:00:00Z",
-      updated_at: "2026-01-01T00:00:00Z",
-    };
-
-    const wrap = (el: React.ReactElement) =>
-      renderToStaticMarkup(
-        React.createElement(
-          TonePortalProvider,
-          { inline: true },
-          React.createElement(I18nProvider, null, el),
-        ),
-      );
-
-    const calHtml = wrap(
-      React.createElement(CalendarView, {
-        spaces: [space],
-        selectedSpaceSlug: "sales",
-        onSelectSpace: () => {},
-        initialView: "week",
-      }),
-    );
-    assert.match(
-      calHtml,
-      /sm:flex-nowrap/,
-      "Calendar header actions must stay on one row on desktop",
-    );
-    assert.match(
-      calHtml,
-      /data-tone-input-root=""[^>]*sm:w-\[220px\][^>]*sm:shrink-0/,
-      "Calendar search input wrapper must constrain width on desktop instead of full-width wrapping",
-    );
-
-    const dialogHtml = wrap(
-      React.createElement(CalendarEventFormDialog, {
-        open: true,
-        onClose: () => {},
-        calendars: [sampleCal],
-        displayTz: "UTC",
-        editingOccurrence: null,
-        seed: { dateKey: "2026-12-25", startTime: "09:00", endTime: "10:00" },
-        onSaved: () => {},
-      }),
-    );
-    assert.match(
-      dialogHtml,
-      /data-tone-input-root=""[^>]*min-w-\[160px\] flex-1/,
-      "Date input wrapper must have >= 160px flexible width so YYYY/MM/DD never clips",
-    );
-    assert.match(
-      dialogHtml,
-      /data-tone-input-root=""[^>]*w-\[132px\] shrink-0/,
-      "Time input wrapper must have fixed shrink-0 width so it does not crush the date input",
     );
   });
 

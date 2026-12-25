@@ -63,7 +63,6 @@ import type {
   MeetingItem,
   MeetingKeyword,
   MeetingRule,
-  ProjectItem,
   SpaceSummary,
   TableSummary,
 } from "@/types";
@@ -114,7 +113,6 @@ export function MeetingsView({
   const [meetingSearch, setMeetingSearch] = useState("");
   const [rules, setRules] = useState<MeetingRule[]>([]);
   const [spaceTables, setSpaceTables] = useState<TableSummary[]>([]);
-  const [spaceProjects, setSpaceProjects] = useState<ProjectItem[]>([]);
   const [asrStatus, setAsrStatus] = useState<MeetingASRStatus | null>(null);
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
@@ -178,7 +176,7 @@ export function MeetingsView({
     setRefreshTick((tick) => tick + 1);
   }, []);
 
-  // Load workspace meetings, rules, tables, projects, and ASR status
+  // Load workspace meetings, rules, tables, and ASR status
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
@@ -188,15 +186,13 @@ export function MeetingsView({
       api.listMeetings(activeSpaceSlug, { signal: controller.signal }),
       api.listMeetingRules(activeSpaceSlug, { signal: controller.signal }).catch(() => []),
       api.listTables(activeSpaceSlug, { signal: controller.signal }).catch(() => []),
-      api.listProjects(activeSpaceSlug, { signal: controller.signal }).catch(() => []),
       api.getMeetingASRStatus({ signal: controller.signal }).catch(() => null),
     ])
-      .then(([meetingList, ruleList, tableList, projectList, asr]) => {
+      .then(([meetingList, ruleList, tableList, asr]) => {
         if (!active) return;
         setMeetings((prev) => mergeMeetingListsPreservingDetail(prev, meetingList));
         setRules(ruleList);
         setSpaceTables(tableList);
-        setSpaceProjects(projectList);
         setAsrStatus(asr);
         setError(null);
         setRetryAction(null);
@@ -954,7 +950,7 @@ export function MeetingsView({
             selectedMeeting={selectedMeeting}
             rules={rules}
             spaceTables={spaceTables}
-            spaceProjects={spaceProjects}
+            spaceProjects={[]}
             asrStatus={asrStatus}
             toneLocale={toneLocale}
             onNavigateUri={onNavigateUri}
