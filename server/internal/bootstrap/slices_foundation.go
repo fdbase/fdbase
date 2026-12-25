@@ -21,6 +21,7 @@ import (
 	apitables "github.com/fdbase/fdbase/server/internal/api/tables"
 	"github.com/fdbase/fdbase/server/internal/compose"
 	"github.com/fdbase/fdbase/server/internal/compose/aiwiring"
+	"github.com/fdbase/fdbase/server/internal/compose/apibridge"
 	"github.com/fdbase/fdbase/server/internal/compose/clusterbridge"
 	"github.com/fdbase/fdbase/server/internal/compose/providers"
 	"github.com/fdbase/fdbase/server/internal/compose/toolproviders"
@@ -195,8 +196,8 @@ func sliceTables() BuiltinSlice {
 				Store:    st.Store,
 				Tables:   tblStore,
 				Gateway:  st.GWStore,
-				KBVFS:    resolveService(st, CapKBVFS),
-				KBSearch: resolveService(st, CapKBSearch),
+				KBVFS:    apibridge.NewKBVFS(resolveService(st, CapKBVFS)),
+				KBSearch: apibridge.NewKBSearch(resolveService(st, CapKBSearch)),
 			}))
 			s.MountRoute("/api/v1/ext/routes/"+tables.ModuleSlug, PluginStatusHandler(tables.ModuleSlug))
 			return nil
@@ -356,7 +357,7 @@ func sliceConversations() BuiltinSlice {
 						},
 					}
 					extruntime.Inject(s, CapAgentRoomsService, func(child *extruntime.Scope, ar *agentrooms.Service) error {
-						convHandler.SetAgentRooms(ar)
+						convHandler.SetAgentRooms(apibridge.NewAgentProfiles(ar))
 						child.Defer(func(context.Context) error { convHandler.SetAgentRooms(nil); return nil })
 						return nil
 					})
@@ -379,8 +380,8 @@ func sliceSamples() BuiltinSlice {
 				Auth:      st.AuthSvc,
 				Store:     st.Store,
 				Approvals: st.ApprovalSvc,
-				Tables:    resolveService(st, CapTablesStore),
-				KBVFS:     resolveService(st, CapKBVFS),
+				Tables:    apibridge.NewTables(resolveService(st, CapTablesStore)),
+				KBVFS:     apibridge.NewKBVFS(resolveService(st, CapKBVFS)),
 			}
 			extruntime.Inject(s, CapRefineryTrigger, func(child *extruntime.Scope, trig contracts.RefineryTrigger) error {
 				samplesHandler.SetKBRefinery(trig)

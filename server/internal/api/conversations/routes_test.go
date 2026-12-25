@@ -16,6 +16,8 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/fdbase/fdbase/server/internal/api/httpx"
+	"github.com/fdbase/fdbase/server/internal/compose/apibridge"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	modagentrooms "github.com/fdbase/fdbase/server/internal/modules/agentrooms"
 	coreconv "github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/platform/ha"
@@ -49,7 +51,7 @@ func TestConversationsHandler_NilServiceAndHelpers(t *testing.T) {
 		t.Fatalf("isActiveAgentRunStatus mismatch")
 	}
 	autoComp := true
-	pol := buildAgentPolicyFromProfile(modagentrooms.AgentProfile{
+	pol := buildAgentPolicyFromProfile(contracts.AgentProfileBridgeSnapshot{
 		ID:            "p1",
 		Slug:          "coder",
 		Name:          "Coder",
@@ -170,7 +172,7 @@ func TestConversationsAPI_TestKernel_FullLifecycle_ACL_Sync_SSE_AndHA(t *testing
 	h.Gateway = tk.GatewayStore
 	h.Audit = tk.Audit
 	h.Conversations = convSvc
-	h.AgentRooms = arSvc
+	h.AgentRooms = apibridge.NewAgentProfiles(arSvc)
 	h.Compute = tk.Compute
 	h.HA = bus
 	h.CheckProjectAccess = func(_ context.Context, projectID, _ string) error {

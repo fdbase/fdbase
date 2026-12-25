@@ -18,20 +18,20 @@ import (
 )
 
 func init() {
-	httpx.RegisterErrorMapper(func(err error) int {
+	httpx.RegisterCodedErrorMapper(func(err error) (int, string) {
 		switch {
 		case errors.Is(err, modcollab.ErrForbidden):
-			return http.StatusForbidden
+			return http.StatusForbidden, "FORBIDDEN"
 		case errors.Is(err, modcollab.ErrNotFound):
-			return http.StatusNotFound
+			return http.StatusNotFound, "NOT_FOUND"
 		case errors.Is(err, modcollab.ErrConflict):
-			return http.StatusConflict
+			return http.StatusConflict, "CONFLICT"
 		case errors.Is(err, modcollab.ErrInvalidInput):
-			return http.StatusBadRequest
+			return http.StatusBadRequest, "INVALID_INPUT"
 		case errors.Is(err, modcollab.ErrDatabaseRequired):
-			return http.StatusServiceUnavailable
+			return http.StatusServiceUnavailable, "DATABASE_REQUIRED"
 		default:
-			return 0
+			return 0, ""
 		}
 	})
 }

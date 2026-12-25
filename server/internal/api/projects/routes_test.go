@@ -13,6 +13,7 @@ import (
 
 	"github.com/fdbase/fdbase/server/internal/api/httpx"
 	apiprojects "github.com/fdbase/fdbase/server/internal/api/projects"
+	"github.com/fdbase/fdbase/server/internal/compose/apibridge"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
@@ -711,7 +712,7 @@ func TestProjectsHTTPErrorMappingsAndKBSearchEvidence(t *testing.T) {
 			},
 		},
 	}
-	handler.KBSearch = kb.NewSearchServiceWithIndex(tk.Pool, stubIdx)
+	handler.KBSearch = apibridge.NewKBSearch(kb.NewSearchServiceWithIndex(tk.Pool, stubIdx))
 
 	resp, raw = tk.AuthRequest(t, reader, http.MethodPost, "/api/v1/projects/"+proj.ID+"/context/pack", map[string]any{
 		"query": "margin floor",

@@ -243,7 +243,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 
 func (h *Handler) handleChannelPluginWS(w http.ResponseWriter, r *http.Request) {
 	if h.Channels == nil {
-		http.Error(w, "channels service unavailable", http.StatusServiceUnavailable)
+		httpx.WriteJSONStatusError(w, http.StatusServiceUnavailable, "channels service unavailable")
 		return
 	}
 	slug := strings.TrimSpace(chi.URLParam(r, "slug"))
@@ -254,13 +254,13 @@ func (h *Handler) handleChannelPluginWS(w http.ResponseWriter, r *http.Request) 
 
 func (h *Handler) handleChannelPluginWebhook(w http.ResponseWriter, r *http.Request) {
 	if h.Channels == nil {
-		http.Error(w, "channels service unavailable", http.StatusServiceUnavailable)
+		httpx.WriteJSONStatusError(w, http.StatusServiceUnavailable, "channels service unavailable")
 		return
 	}
 	slug := strings.TrimSpace(chi.URLParam(r, "slug"))
 	body, err := io.ReadAll(io.LimitReader(r.Body, 2<<20))
 	if err != nil {
-		http.Error(w, "failed to read webhook body", http.StatusBadRequest)
+		httpx.WriteJSONStatusError(w, http.StatusBadRequest, "failed to read webhook body")
 		return
 	}
 	tsHeader := r.Header.Get(bridge.HeaderTimestamp)

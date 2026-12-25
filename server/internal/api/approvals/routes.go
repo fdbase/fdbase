@@ -657,21 +657,7 @@ func (h *Handler) resolveSpaceAccessFilter(ctx context.Context) (bool, []string,
 	if h.Auth == nil || h.Store == nil {
 		return false, nil, nil
 	}
-	p, ok := auth.PrincipalFromContext(ctx)
-	if !ok || httpx.IsAdminRole(p.User.Role) {
-		return false, nil, nil
-	}
-	accessible, err := httpx.ListAccessibleSpaces(ctx, h.Auth, h.Store, auth.PermRead)
-	if err != nil {
-		return true, nil, err
-	}
-	ids := make([]string, 0, len(accessible))
-	for _, sp := range accessible {
-		if sp.ID != "" {
-			ids = append(ids, sp.ID)
-		}
-	}
-	return true, ids, nil
+	return httpx.ResolveSpaceAccessFilter(ctx, h.Auth, h.Store)
 }
 
 func (h *Handler) dispatchDecisionSideEffects(

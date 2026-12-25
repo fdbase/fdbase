@@ -18,6 +18,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/fdbase/fdbase/server/internal/api/httpx"
+	"github.com/fdbase/fdbase/server/internal/compose/apibridge"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
@@ -92,9 +93,9 @@ func newDevStudioTestEnv(t *testing.T, withAuxModules bool) *devStudioTestEnv {
 		Auth:      tk.Auth,
 		Store:     tk.Store,
 		DevStudio: svc,
-		Tables:    tblStore,
-		KBVFS:     vfsSvc,
-		Workflows: wfSvc,
+		Tables:    apibridge.NewTables(tblStore),
+		KBVFS:     apibridge.NewKBVFS(vfsSvc),
+		Workflows: apibridge.NewWorkflowExport(wfSvc),
 	}
 
 	r := chi.NewRouter()

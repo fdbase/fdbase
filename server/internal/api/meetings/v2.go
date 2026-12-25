@@ -19,9 +19,8 @@ import (
 
 	"github.com/fdbase/fdbase/server/internal/api/httpx"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	modmeetings "github.com/fdbase/fdbase/server/internal/modules/meetings"
-	modprojects "github.com/fdbase/fdbase/server/internal/modules/projects"
-	"github.com/fdbase/fdbase/server/internal/modules/tables"
 )
 
 // --- Request / Response DTOs for Meetings v2 ---
@@ -576,7 +575,7 @@ func (h *Handler) registerMeetingV2Routes(api huma.API) {
 			if srcURI == "" {
 				srcURI = modmeetings.BuildMeetingURIWithMS(existing.SpaceSlug, existing.ID, item.StartMS)
 			}
-			cs := tables.CellSource{
+			cs := contracts.TableBridgeCellSource{
 				URI:         srcURI,
 				SourceURI:   srcURI,
 				SourceTitle: existing.Title,
@@ -584,13 +583,13 @@ func (h *Handler) registerMeetingV2Routes(api huma.API) {
 				Snippet:     item.Title,
 				Confidence:  item.Confidence,
 			}
-			cellSources := make(map[string]tables.CellSource, len(rowData))
+			cellSources := make(map[string]contracts.TableBridgeCellSource, len(rowData))
 			for k := range rowData {
 				cellSources[k] = cs
 			}
 
 			actor := httpx.CurrentActor(ctx)
-			rec, uErr := h.Tables.UpsertRecord(ctx, tws.Table.ID, tables.Actor{Type: actor.Type, ID: actor.ID}, tables.UpsertRecordInput{
+			rec, uErr := h.Tables.UpsertRecord(ctx, tws.Table.ID, actor.Type, actor.ID, contracts.TableBridgeUpsertRecordInput{
 				Data:        rowData,
 				CellSources: cellSources,
 			})
@@ -623,7 +622,7 @@ func (h *Handler) registerMeetingV2Routes(api huma.API) {
 			if item.DueDate != "" {
 				note += " · 截止: " + item.DueDate
 			}
-			link, lErr := projSvc.AddLink(ctx, modprojects.AddLinkInput{
+			link, lErr := projSvc.AddLink(ctx, contracts.ProjectBridgeAddLinkInput{
 				ProjectID: proj.ID,
 				TargetURI: targetURI,
 				Relation:  "source",
@@ -1109,7 +1108,7 @@ func inferAudioMimeType(filename string) string {
 
 // mapActionItemToTableData maps a meeting action item onto matching columns of an arbitrary business table,
 // falling back gracefully to the primary text column so any user-created task table works out of the box.
-func mapActionItemToTableData(m *modmeetings.Meeting, item modmeetings.ActionItem, fields []tables.Field) map[string]any {
+func mapActionItemToTableData(m *modmeetings.Meeting, item modmeetings.ActionItem, fields []contracts.TableBridgeField) map[string]any {
 	data := make(map[string]any)
 	srcURI := item.SourceURI
 	if srcURI == "" {

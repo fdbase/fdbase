@@ -13,9 +13,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
-	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	modsamples "github.com/fdbase/fdbase/server/internal/modules/samples"
-	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/storage"
 )
 
@@ -45,8 +43,8 @@ type Handler struct {
 	Auth       *auth.Service
 	Store      storage.Store
 	Approvals  *approvals.Service
-	Tables     *tables.Store
-	KBVFS      *kb.VFSService
+	Tables     contracts.TablesBridge
+	KBVFS      contracts.KBVFSBridge
 	KBRefinery contracts.RefineryTrigger
 
 	mu sync.RWMutex
@@ -194,7 +192,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 }
 
 type kbSampleFileWriter struct {
-	vfs      *kb.VFSService
+	vfs      contracts.KBVFSBridge
 	refinery contracts.RefineryTrigger
 }
 
@@ -203,7 +201,7 @@ func (w *kbSampleFileWriter) WriteAndIndexFile(ctx context.Context, in modsample
 	if err != nil {
 		return modsamples.FileWriteResult{}, err
 	}
-	sourceURI := kb.BuildFileSourceURI(in.SpaceSlug, sf.ID)
+	sourceURI := w.vfs.BuildFileSourceURI(in.SpaceSlug, sf.ID)
 	if w.refinery != nil {
 		if refRes, refErr := w.refinery.TriggerRefine(ctx, in.SpaceSlug, in.RelPath, false); refErr == nil && refRes != nil && refRes.SourceURI != "" {
 			sourceURI = refRes.SourceURI
@@ -219,7 +217,7 @@ func (w *kbSampleFileWriter) WriteAndIndexFile(ctx context.Context, in modsample
 }
 
 type pgSampleTableSeeder struct {
-	store *tables.Store
+	store contracts.TablesBridge
 }
 
 func (s *pgSampleTableSeeder) EnsureSampleTable(ctx context.Context, in modsamples.TableSeedInput) (modsamples.TableSeedResult, error) {
@@ -233,14 +231,14 @@ func (s *pgSampleTableSeeder) EnsureSampleTable(ctx context.Context, in modsampl
 			Slug:    existing.Table.Slug,
 			Created: false,
 		}, nil
-	} else if !errors.Is(err, tables.ErrNotFound) {
+	} else if !errors.Is(err, contracts.ErrSynergyNotFound) {
 		return modsamples.TableSeedResult{}, err
 	}
 
-	fields := make([]tables.AddFieldInput, 0, len(in.Fields))
+	fields := make([]contracts.TableBridgeAddFieldInput, 0, len(in.Fields))
 	for _, f := range in.Fields {
 		pos := f.Position
-		fields = append(fields, tables.AddFieldInput{
+		fields = append(fields, contracts.TableBridgeAddFieldInput{
 			FieldKey:      f.FieldKey,
 			Name:          f.Name,
 			Type:          f.Type,
@@ -251,7 +249,7 @@ func (s *pgSampleTableSeeder) EnsureSampleTable(ctx context.Context, in modsampl
 		})
 	}
 
-	created, err := s.store.CreateTable(ctx, tables.CreateTableInput{
+	created, err := s.store.CreateTable(ctx, contracts.TableBridgeCreateInput{
 		OrgID:              in.OrgID,
 		SpaceID:            in.SpaceID,
 		SpaceSlug:          in.SpaceSlug,
@@ -266,17 +264,18 @@ func (s *pgSampleTableSeeder) EnsureSampleTable(ctx context.Context, in modsampl
 		return modsamples.TableSeedResult{}, err
 	}
 
-	actor := tables.Actor{Type: tables.ActorImport, ID: in.ActorID}
-	if actor.ID == "" {
-		actor.ID = "sample_kit_installer"
+	actorID := in.ActorID
+	if actorID == "" {
+		actorID = "sample_kit_installer"
 	}
 
 	var firstRecID, lowMarginID string
 	seeded := 0
+	minMarginPct := s.store.DefaultMinMarginPct()
 	for _, r := range in.Records {
-		csMap := make(map[string]tables.CellSource, len(r.CellSources))
+		csMap := make(map[string]contracts.TableBridgeCellSource, len(r.CellSources))
 		for col, raw := range r.CellSources {
-			cs := tables.CellSource{}
+			cs := contracts.TableBridgeCellSource{}
 			if v, ok := raw["uri"].(string); ok {
 				cs.URI = v
 			} else if v, ok := raw["source_uri"].(string); ok {
@@ -299,7 +298,7 @@ func (s *pgSampleTableSeeder) EnsureSampleTable(ctx context.Context, in modsampl
 			csMap[col] = cs
 		}
 
-		rec, err := s.store.UpsertRecord(ctx, created.Table.ID, actor, tables.UpsertRecordInput{
+		rec, err := s.store.UpsertRecord(ctx, created.Table.ID, "import", actorID, contracts.TableBridgeUpsertRecordInput{
 			Data:        r.Data,
 			CellSources: csMap,
 		})
@@ -310,7 +309,7 @@ func (s *pgSampleTableSeeder) EnsureSampleTable(ctx context.Context, in modsampl
 		if firstRecID == "" {
 			firstRecID = rec.ID
 		}
-		if mp, ok := rec.Computed["margin_pct"].(float64); ok && mp < tables.DefaultMinMarginPct {
+		if mp, ok := rec.Computed["margin_pct"].(float64); ok && mp < minMarginPct {
 			lowMarginID = rec.ID
 		}
 	}

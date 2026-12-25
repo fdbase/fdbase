@@ -19,24 +19,26 @@ import (
 )
 
 func init() {
-	httpx.RegisterErrorMapper(func(err error) int {
+	httpx.RegisterCodedErrorMapper(func(err error) (int, string) {
 		switch {
 		case errors.Is(err, modcal.ErrNotFound):
-			return http.StatusNotFound
-		case errors.Is(err, modcal.ErrInvalidInput),
-			errors.Is(err, modcal.ErrUnsafeFeedURL):
-			return http.StatusBadRequest
-		case errors.Is(err, modcal.ErrForbidden),
-			errors.Is(err, modcal.ErrReadOnly):
-			return http.StatusForbidden
+			return http.StatusNotFound, "NOT_FOUND"
+		case errors.Is(err, modcal.ErrUnsafeFeedURL):
+			return http.StatusBadRequest, "CALENDAR_UNSAFE_FEED_URL"
+		case errors.Is(err, modcal.ErrInvalidInput):
+			return http.StatusBadRequest, "INVALID_INPUT"
+		case errors.Is(err, modcal.ErrReadOnly):
+			return http.StatusForbidden, "CALENDAR_READ_ONLY"
+		case errors.Is(err, modcal.ErrForbidden):
+			return http.StatusForbidden, "FORBIDDEN"
 		case errors.Is(err, modcal.ErrConflict):
-			return http.StatusConflict
+			return http.StatusConflict, "CONFLICT"
 		case errors.Is(err, modcal.ErrPayloadTooLarge):
-			return http.StatusRequestEntityTooLarge
+			return http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE"
 		case errors.Is(err, modcal.ErrDatabaseRequired):
-			return http.StatusServiceUnavailable
+			return http.StatusServiceUnavailable, "DATABASE_REQUIRED"
 		default:
-			return 0
+			return 0, ""
 		}
 	})
 }
@@ -281,28 +283,7 @@ func (h *Handler) checkEventAccess(ctx context.Context, ev *modcal.CalendarEvent
 }
 
 func (h *Handler) resolveAuthorizedSpaces(ctx context.Context, spaceID, spaceSlug string) ([]string, error) {
-	if strings.TrimSpace(spaceID) != "" || strings.TrimSpace(spaceSlug) != "" {
-		resolvedID, err := httpx.ResolveSpaceID(ctx, h.Store, spaceID, spaceSlug)
-		if err != nil {
-			return nil, httpx.MapErr(err)
-		}
-		if resolvedID == "" {
-			return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "space not found")
-		}
-		if err := httpx.CheckSpacePermission(ctx, h.Auth, resolvedID, auth.PermRead); err != nil {
-			return nil, err
-		}
-		return []string{resolvedID}, nil
-	}
-	spaces, err := httpx.ListAccessibleSpaces(ctx, h.Auth, h.Store, auth.PermRead)
-	if err != nil {
-		return nil, err
-	}
-	ids := make([]string, 0, len(spaces))
-	for _, sp := range spaces {
-		ids = append(ids, sp.ID)
-	}
-	return ids, nil
+	return httpx.ResolveAuthorizedSpaceIDs(ctx, h.Auth, h.Store, spaceID, spaceSlug, auth.PermRead)
 }
 
 func (h *Handler) authorizeCalendarIDs(ctx context.Context, requested []string) ([]string, error) {

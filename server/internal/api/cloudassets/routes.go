@@ -18,25 +18,28 @@ import (
 )
 
 func init() {
-	httpx.RegisterErrorMapper(func(err error) int {
+	httpx.RegisterCodedErrorMapper(func(err error) (int, string) {
 		switch {
 		case errors.Is(err, corecloudassets.ErrAuthFailed):
-			return http.StatusUnauthorized
-		case errors.Is(err, corecloudassets.ErrPublicCloudForbidden),
-			errors.Is(err, corecloudassets.ErrSSRFBlocked):
-			return http.StatusForbidden
+			return http.StatusUnauthorized, "AUTH_UNAUTHORIZED"
+		case errors.Is(err, corecloudassets.ErrPublicCloudForbidden):
+			return http.StatusForbidden, "CLOUDASSETS_PUBLIC_CLOUD_FORBIDDEN"
+		case errors.Is(err, corecloudassets.ErrSSRFBlocked):
+			return http.StatusForbidden, "CLOUDASSETS_SSRF_BLOCKED"
 		case errors.Is(err, corecloudassets.ErrNotFound):
-			return http.StatusNotFound
+			return http.StatusNotFound, "NOT_FOUND"
 		case errors.Is(err, corecloudassets.ErrConflict):
-			return http.StatusConflict
-		case errors.Is(err, corecloudassets.ErrInvalidInput),
-			errors.Is(err, corecloudassets.ErrUnsupportedExport):
-			return http.StatusBadRequest
-		case errors.Is(err, corecloudassets.ErrDatabaseRequired),
-			errors.Is(err, corecloudassets.ErrVaultRequired):
-			return http.StatusServiceUnavailable
+			return http.StatusConflict, "CONFLICT"
+		case errors.Is(err, corecloudassets.ErrUnsupportedExport):
+			return http.StatusBadRequest, "UNSUPPORTED_FORMAT"
+		case errors.Is(err, corecloudassets.ErrInvalidInput):
+			return http.StatusBadRequest, "INVALID_INPUT"
+		case errors.Is(err, corecloudassets.ErrDatabaseRequired):
+			return http.StatusServiceUnavailable, "DATABASE_REQUIRED"
+		case errors.Is(err, corecloudassets.ErrVaultRequired):
+			return http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE"
 		default:
-			return 0
+			return 0, ""
 		}
 	})
 }

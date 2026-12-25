@@ -267,7 +267,7 @@ func (h *Handler) RegisterRaw(r chi.Router, mountStreaming httpx.StreamingMounte
 
 func (h *Handler) handleSupportBundleDownload(w http.ResponseWriter, r *http.Request) {
 	if h.SupportBundle == nil {
-		http.Error(w, "support bundle service unavailable", http.StatusServiceUnavailable)
+		httpx.WriteJSONStatusError(w, http.StatusServiceUnavailable, "support bundle service unavailable")
 		return
 	}
 	if _, err := httpx.RequireAdminOrOwner(r.Context(), h.Auth); err != nil {

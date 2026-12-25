@@ -37,6 +37,7 @@ import (
 	apitables "github.com/fdbase/fdbase/server/internal/api/tables"
 	apiworkflows "github.com/fdbase/fdbase/server/internal/api/workflows"
 	"github.com/fdbase/fdbase/server/internal/compose"
+	"github.com/fdbase/fdbase/server/internal/compose/apibridge"
 	"github.com/fdbase/fdbase/server/internal/config"
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
@@ -643,7 +644,7 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 			Gateway:       d.Gateway,
 			Audit:         auditSvc,
 			Conversations: d.Conversations,
-			AgentRooms:    d.AgentRooms,
+			AgentRooms:    apibridge.NewAgentProfiles(d.AgentRooms),
 			Compute:       computeSvc,
 			HA:            d.HA,
 			CheckProjectAccess: func(ctx context.Context, projectID, spaceID string) error {
@@ -654,7 +655,7 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 			Auth:          d.Auth,
 			Store:         d.Store,
 			AgentRooms:    d.AgentRooms,
-			Conversations: d.Conversations,
+			Conversations: apibridge.NewRoomConversations(d.Conversations),
 		},
 		&apispaces.Handler{
 			Auth:                d.Auth,
@@ -694,8 +695,8 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 			Store:    d.Store,
 			Tables:   d.Tables,
 			Gateway:  d.Gateway,
-			KBVFS:    d.KBVFS,
-			KBSearch: d.KBSearch,
+			KBVFS:    apibridge.NewKBVFS(d.KBVFS),
+			KBSearch: apibridge.NewKBSearch(d.KBSearch),
 		},
 		&apiapprovals.Handler{
 			PublicURL:         d.Config.PublicURL,
@@ -710,8 +711,8 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 			Auth:       d.Auth,
 			Store:      d.Store,
 			Approvals:  d.Approvals,
-			Tables:     d.Tables,
-			KBVFS:      d.KBVFS,
+			Tables:     apibridge.NewTables(d.Tables),
+			KBVFS:      apibridge.NewKBVFS(d.KBVFS),
 			KBRefinery: d.KBRefinery,
 		},
 		&apiworkflows.Handler{
@@ -728,17 +729,24 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 			Auth:       d.Auth,
 			Store:      d.Store,
 			Projects:   d.Projects,
-			KBSearch:   d.KBSearch,
+			KBSearch:   apibridge.NewKBSearch(d.KBSearch),
 			KBEmbedder: d.KBEmbedder,
 		},
 		&apimeetings.Handler{
 			Auth:     d.Auth,
 			Store:    d.Store,
 			Meetings: d.Meetings,
-			KBVFS:    d.KBVFS,
-			Tables:   d.Tables,
-			Projects: d.Projects,
-			CheckProjectAccess: func(ctx context.Context, proj *projects.Project, write bool) error {
+			KBVFS:    apibridge.NewKBVFS(d.KBVFS),
+			Tables:   apibridge.NewTables(d.Tables),
+			Projects: apibridge.NewProjects(d.Projects),
+			CheckProjectAccess: func(ctx context.Context, projectID string, write bool) error {
+				if d.Projects == nil {
+					return nil
+				}
+				proj, err := d.Projects.GetProject(ctx, projectID)
+				if err != nil {
+					return httpx.MapErr(err)
+				}
 				return apiprojects.CheckProjectAccess(ctx, d.Auth, d.Projects, proj, write)
 			},
 		},
@@ -789,11 +797,11 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 			PublicURL:      d.Config.PublicURL,
 			TrustedProxies: d.Config.TrustedProxies,
 			Auth:           d.Auth,
-			Store:     d.Store,
-			DevStudio: d.DevStudio,
-			Tables:    d.Tables,
-			KBVFS:     d.KBVFS,
-			Workflows: d.Workflows,
+			Store:          d.Store,
+			DevStudio:      d.DevStudio,
+			Tables:         apibridge.NewTables(d.Tables),
+			KBVFS:          apibridge.NewKBVFS(d.KBVFS),
+			Workflows:      apibridge.NewWorkflowExport(d.Workflows),
 		},
 		&apiops.Handler{
 			DataDir:       d.Config.DataDir,

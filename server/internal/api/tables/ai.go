@@ -14,7 +14,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/api/httpx"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
-	"github.com/fdbase/fdbase/server/internal/modules/kb"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	coretables "github.com/fdbase/fdbase/server/internal/modules/tables"
 )
 
@@ -104,7 +104,7 @@ func (h *Handler) registerAIRoutes(api huma.API) {
 
 		if h.KBSearch != nil {
 			extractIn.SearchKB = func(sCtx context.Context, spaceID, query string, topK int) ([]coretables.AIExtractEvidenceChunk, error) {
-				hits, sErr := h.KBSearch.Search(sCtx, kb.SearchInput{
+				hits, sErr := h.KBSearch.Search(sCtx, contracts.KBSearchBridgeInput{
 					AllowedSpaceIDs: []string{spaceID},
 					Query:           query,
 					TopK:            topK,

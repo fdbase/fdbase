@@ -13,26 +13,26 @@ import (
 	"github.com/fdbase/fdbase/server/internal/api/httpx"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
-	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	modprojects "github.com/fdbase/fdbase/server/internal/modules/projects"
 	"github.com/fdbase/fdbase/server/internal/storage"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 func init() {
-	httpx.RegisterErrorMapper(func(err error) int {
+	httpx.RegisterCodedErrorMapper(func(err error) (int, string) {
 		switch {
 		case errors.Is(err, modprojects.ErrForbidden):
-			return http.StatusForbidden
+			return http.StatusForbidden, "FORBIDDEN"
 		case errors.Is(err, modprojects.ErrNotFound):
-			return http.StatusNotFound
-		case errors.Is(err, modprojects.ErrConflict),
-			errors.Is(err, modprojects.ErrInvalidState):
-			return http.StatusConflict
+			return http.StatusNotFound, "NOT_FOUND"
+		case errors.Is(err, modprojects.ErrInvalidState):
+			return http.StatusConflict, "PROJECTS_INVALID_STATE"
+		case errors.Is(err, modprojects.ErrConflict):
+			return http.StatusConflict, "CONFLICT"
 		case errors.Is(err, modprojects.ErrInvalidInput):
-			return http.StatusBadRequest
+			return http.StatusBadRequest, "INVALID_INPUT"
 		default:
-			return 0
+			return 0, ""
 		}
 	})
 }
@@ -42,7 +42,7 @@ type Handler struct {
 	Auth       *auth.Service
 	Store      storage.Store
 	Projects   *modprojects.Service
-	KBSearch   *kb.SearchService
+	KBSearch   contracts.KBSearchBridge
 	KBEmbedder contracts.QueryEmbedder
 }
 
@@ -761,7 +761,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		var fetcher modprojects.EvidenceFetcher
 		if h.KBSearch != nil && strings.TrimSpace(in.Body.Query) != "" {
 			fetcher = func(fCtx context.Context, p *modprojects.Project, _ []modprojects.ProjectLink, query string) ([]modprojects.ContextItem, error) {
-				searchIn := kb.SearchInput{
+				searchIn := contracts.KBSearchBridgeInput{
 					AllowedSpaceIDs: []string{p.SpaceID},
 					Query:           query,
 					TopK:            6,

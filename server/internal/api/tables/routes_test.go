@@ -16,6 +16,7 @@ import (
 	"github.com/xuri/excelize/v2"
 
 	apitables "github.com/fdbase/fdbase/server/internal/api/tables"
+	"github.com/fdbase/fdbase/server/internal/compose/apibridge"
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
@@ -876,8 +877,8 @@ func TestTablesHTTP_AIExtractWithKBVFSAndSearch(t *testing.T) {
 	h.Auth = tk.Auth
 	h.Store = tk.Store
 	h.Tables = coretables.NewStore(tk.Pool)
-	h.KBVFS = vfsSvc
-	h.KBSearch = kb.NewSearchServiceWithIndex(tk.Pool, chunkIdx)
+	h.KBVFS = apibridge.NewKBVFS(vfsSvc)
+	h.KBSearch = apibridge.NewKBSearch(kb.NewSearchServiceWithIndex(tk.Pool, chunkIdx))
 
 	resp, raw := tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/spaces/kbspace/tables", map[string]any{
 		"name": "KB Deals",
@@ -1010,8 +1011,8 @@ func TestTablesHTTP_ListTablesSpaceACL_Pagination_AndStructuredRawErrors(t *test
 	if ct := rawResp.Header.Get("Content-Type"); !strings.Contains(ct, "application/json") {
 		t.Fatalf("import preview bad json expected application/json Content-Type, got %q (body=%s)", ct, rawBody)
 	}
-	var errPayload map[string]string
-	if err := json.Unmarshal(rawBody, &errPayload); err != nil || errPayload["error"] == "" || errPayload["code"] != "INVALID_INPUT" {
+	var errPayload map[string]any
+	if err := json.Unmarshal(rawBody, &errPayload); err != nil || errPayload["error"] == "" || errPayload["detail"] == "" || errPayload["code"] != "INVALID_INPUT" || errPayload["status"] != float64(http.StatusBadRequest) {
 		t.Fatalf("expected structured JSON error with code=INVALID_INPUT, got %s (err=%v)", rawBody, err)
 	}
 
@@ -1022,8 +1023,8 @@ func TestTablesHTTP_ListTablesSpaceACL_Pagination_AndStructuredRawErrors(t *test
 	if ct := rawResp.Header.Get("Content-Type"); !strings.Contains(ct, "application/json") {
 		t.Fatalf("import commit bad json expected application/json Content-Type, got %q (body=%s)", ct, rawBody)
 	}
-	errPayload = map[string]string{}
-	if err := json.Unmarshal(rawBody, &errPayload); err != nil || errPayload["error"] == "" || errPayload["code"] != "INVALID_INPUT" {
+	errPayload = map[string]any{}
+	if err := json.Unmarshal(rawBody, &errPayload); err != nil || errPayload["error"] == "" || errPayload["detail"] == "" || errPayload["code"] != "INVALID_INPUT" || errPayload["status"] != float64(http.StatusBadRequest) {
 		t.Fatalf("expected structured JSON error with code=INVALID_INPUT on commit, got %s (err=%v)", rawBody, err)
 	}
 }
