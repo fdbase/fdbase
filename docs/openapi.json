@@ -2032,6 +2032,122 @@
         },
         "type": "object"
       },
+      "ApplyPresetInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ApplyPresetInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "auto_start": {
+            "description": "Automatically start installed Tier 2 plugins (default true)",
+            "type": "boolean"
+          },
+          "dry_run": {
+            "description": "When true, return human-readable change plan without mutating state",
+            "type": "boolean"
+          },
+          "preset_id": {
+            "description": "Declarative Preset ID to preview or apply",
+            "type": "string"
+          }
+        },
+        "required": [
+          "preset_id"
+        ],
+        "type": "object"
+      },
+      "ApplyPresetOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ApplyPresetOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "applied": {
+            "type": "boolean"
+          },
+          "disabled_builtin": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "enabled_builtin": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "installed": {
+            "items": {
+              "$ref": "#/components/schemas/RegistryInstalledStep"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "plan": {
+            "$ref": "#/components/schemas/PresetApplyPlan"
+          },
+          "preset_id": {
+            "type": "string"
+          },
+          "skipped_builtin": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "skipped_items": {
+            "items": {
+              "$ref": "#/components/schemas/PresetSkippedItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "theme_applied": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "preset_id",
+          "dry_run",
+          "applied",
+          "plan",
+          "enabled_builtin",
+          "disabled_builtin",
+          "skipped_builtin",
+          "installed",
+          "skipped_items"
+        ],
+        "type": "object"
+      },
       "ApplyUpdateInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -12358,6 +12474,15 @@
           "repository": {
             "type": "string"
           },
+          "requires_plugins": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "risk_level": {
             "type": "string"
           },
@@ -18625,6 +18750,33 @@
         ],
         "type": "object"
       },
+      "ListPresetsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListPresetsOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PresetCatalogItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "ListProposalsResult": {
         "additionalProperties": false,
         "properties": {
@@ -23821,6 +23973,258 @@
         ],
         "type": "object"
       },
+      "PresetApplyPlan": {
+        "additionalProperties": false,
+        "properties": {
+          "already_installed": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "apply_theme": {
+            "type": "string"
+          },
+          "disable_builtin_modules": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "enable_builtin_modules": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "install_order": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "install_plugins": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "install_templates": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "mode": {
+            "type": "string"
+          },
+          "name": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "preset_id": {
+            "type": "string"
+          },
+          "skipped_items": {
+            "items": {
+              "$ref": "#/components/schemas/PresetSkippedItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "summary": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "preset_id",
+          "mode",
+          "name",
+          "enable_builtin_modules",
+          "disable_builtin_modules",
+          "install_plugins",
+          "install_templates",
+          "install_order",
+          "already_installed",
+          "skipped_items",
+          "summary"
+        ],
+        "type": "object"
+      },
+      "PresetCatalogItem": {
+        "additionalProperties": false,
+        "properties": {
+          "builtin_modules": {
+            "$ref": "#/components/schemas/RegistryPresetBuiltinModules"
+          },
+          "description": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "id": {
+            "type": "string"
+          },
+          "installed": {
+            "type": "boolean"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "name": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "plugins": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "source": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/PresetInstallStatus"
+          },
+          "templates": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "theme": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "mode",
+          "name",
+          "description",
+          "builtin_modules",
+          "plugins",
+          "templates",
+          "source",
+          "installed",
+          "status"
+        ],
+        "type": "object"
+      },
+      "PresetInstallStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "builtin_modules_disabled": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "builtin_modules_enabled": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "fully_applied": {
+            "type": "boolean"
+          },
+          "plugins_installed": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "templates_installed": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "theme_applied": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "builtin_modules_enabled",
+          "builtin_modules_disabled",
+          "plugins_installed",
+          "templates_installed",
+          "theme_applied",
+          "fully_applied"
+        ],
+        "type": "object"
+      },
+      "PresetSkippedItem": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "slug",
+          "reason"
+        ],
+        "type": "object"
+      },
       "PreviewOpenAPISpecBodyInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -26123,6 +26527,110 @@
         },
         "type": "object"
       },
+      "RegistryInstallInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/RegistryInstallInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "auto_start": {
+            "description": "Automatically start Tier 2 code plugins after verification (default true)",
+            "type": "boolean"
+          },
+          "slug": {
+            "description": "Extension slug from the signed registry catalog",
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug"
+        ],
+        "type": "object"
+      },
+      "RegistryInstallOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/RegistryInstallOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "install_order": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "slug": {
+            "type": "string"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/RegistryInstalledStep"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "slug",
+          "install_order",
+          "steps"
+        ],
+        "type": "object"
+      },
+      "RegistryInstalledStep": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "signature_verified": {
+            "type": "boolean"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "species": {
+            "type": "string"
+          },
+          "tier": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug",
+          "species",
+          "tier",
+          "action",
+          "signature_verified"
+        ],
+        "type": "object"
+      },
       "RegistryOCIArtifact": {
         "additionalProperties": false,
         "properties": {
@@ -26135,6 +26643,89 @@
         },
         "required": [
           "image"
+        ],
+        "type": "object"
+      },
+      "RegistryPresetBuiltinModules": {
+        "additionalProperties": false,
+        "properties": {
+          "disable": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "enable": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "enable",
+          "disable"
+        ],
+        "type": "object"
+      },
+      "RegistryUninstallInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/RegistryUninstallInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "slug": {
+            "description": "Installed extension slug to uninstall (never drops database tables)",
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug"
+        ],
+        "type": "object"
+      },
+      "RegistryUninstallOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/RegistryUninstallOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "schema_preserved": {
+            "type": "boolean"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "uninstalled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "slug",
+          "uninstalled",
+          "kind",
+          "schema_preserved"
         ],
         "type": "object"
       },
@@ -29720,6 +30311,15 @@
           },
           "requires_core_version": {
             "type": "string"
+          },
+          "requires_plugins": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "schema_name": {
             "type": "string"
@@ -42236,6 +42836,172 @@
           }
         },
         "summary": "Federated OpenAPI 3.1 route discovery across registered out-of-process plugins mounted under /api/v1/ext/routes/\u003cslug\u003e/*",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
+    "/api/v1/extensions/presets": {
+      "get": {
+        "operationId": "list-extension-presets",
+        "parameters": [
+          {
+            "description": "Optional mode filter: opc | enterprise",
+            "explode": false,
+            "in": "query",
+            "name": "mode",
+            "schema": {
+              "description": "Optional mode filter: opc | enterprise",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListPresetsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List declarative ADR-0014 Preset combination manifests (with offline built-in fallback and live install state)",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
+    "/api/v1/extensions/presets/apply": {
+      "post": {
+        "operationId": "apply-extension-preset",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApplyPresetInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApplyPresetOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Preview (dry_run=true) or apply an ADR-0014 declarative Preset in Kahn topological order",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
+    "/api/v1/extensions/registry/install": {
+      "post": {
+        "operationId": "install-registry-extension",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegistryInstallInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegistryInstallOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "1-click install an extension from the signed registry with Kahn dependency ordering, SSRF guard, SHA-256 \u0026 Ed25519 verification",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
+    "/api/v1/extensions/registry/uninstall": {
+      "post": {
+        "operationId": "uninstall-registry-extension",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegistryUninstallInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegistryUninstallOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "1-click uninstall a managed Tier 2 plugin or Tier 1 Fit-Out bundle while preserving all database tables and schemas",
         "tags": [
           "Extensions"
         ]
