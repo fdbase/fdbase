@@ -106,23 +106,12 @@ func sliceKB() BuiltinSlice {
 					}
 					if searchSvc != nil {
 						s.RegisterSearchProvider(&providers.KBSearchProvider{KBSearch: searchSvc, VFS: vfsSvc, Embedder: staticQueryEmb}, extruntime.WithSearchKinds("documents"), extruntime.WithSearchPriority(90))
-						providers.RegisterMCPKBToolsInScope(s, providers.MCPBuiltinDeps{
-							Auth:     st.AuthSvc,
-							Store:    st.Store,
-							KBSearch: searchSvc,
-						})
+						providers.RegisterMCPKBToolsInScope(s, providers.MCPBuiltinDeps{Auth: st.AuthSvc, Store: st.Store, KBSearch: searchSvc})
 					}
 					kbHandler := &apikb.Handler{
-						Auth:        st.AuthSvc,
-						Store:       st.Store,
-						Audit:       st.AuditSvc,
-						Vault:       st.Vault,
-						ExtRegistry: st.ExtRegistry,
-						Container:   st.Container,
-						KBVFS:       vfsSvc,
-						KBSearch:    searchSvc,
-						KBEmbedder:  staticQueryEmb,
-						Jobs:        st.JobPool,
+						Auth: st.AuthSvc, Store: st.Store, Audit: st.AuditSvc, Vault: st.Vault,
+						ExtRegistry: st.ExtRegistry, Container: st.Container,
+						KBVFS: vfsSvc, KBSearch: searchSvc, KBEmbedder: staticQueryEmb, Jobs: st.JobPool,
 					}
 					extruntime.Inject(s, CapRefineryTrigger, func(child *extruntime.Scope, trig contracts.RefineryTrigger) error {
 						kbHandler.SetRefineryTrigger(trig)
@@ -183,12 +172,7 @@ func sliceTables() BuiltinSlice {
 				s.RegisterSearchProvider(&providers.TablesSearchProvider{Tables: tblStore}, extruntime.WithSearchKinds("tables"), extruntime.WithSearchPriority(85))
 				s.RegisterSearchProvider(&providers.TableRecordsSearchProvider{Tables: tblStore, Auth: st.AuthSvc}, extruntime.WithSearchKinds("records"), extruntime.WithSearchPriority(80))
 				s.RegisterResolver([]string{"tables"}, &providers.TablesResolver{Store: st.Store, Auth: st.AuthSvc, Tables: tblStore})
-				providers.RegisterMCPTablesToolsInScope(s, providers.MCPBuiltinDeps{
-					Auth:      st.AuthSvc,
-					Store:     st.Store,
-					Tables:    tblStore,
-					Approvals: st.ApprovalSvc,
-				})
+				providers.RegisterMCPTablesToolsInScope(s, providers.MCPBuiltinDeps{Auth: st.AuthSvc, Store: st.Store, Tables: tblStore, Approvals: st.ApprovalSvc})
 				extruntime.Provide(s, CapStagedBatchLister, buildStagedBatchLister(tblStore))
 				extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci contracts.ChunkIndexStore) error {
 					tblStore.SetChunkIndex(ci)
@@ -197,12 +181,8 @@ func sliceTables() BuiltinSlice {
 				})
 			}
 			extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(&apitables.Handler{
-				Auth:     st.AuthSvc,
-				Store:    st.Store,
-				Tables:   tblStore,
-				Gateway:  st.GWStore,
-				KBVFS:    apibridge.NewKBVFS(resolveService(st, CapKBVFS)),
-				KBSearch: apibridge.NewKBSearch(resolveService(st, CapKBSearch)),
+				Auth: st.AuthSvc, Store: st.Store, Tables: tblStore, Gateway: st.GWStore,
+				KBVFS: apibridge.NewKBVFS(resolveService(st, CapKBVFS)), KBSearch: apibridge.NewKBSearch(resolveService(st, CapKBSearch)),
 			}))
 			s.MountRoute("/api/v1/ext/routes/"+tables.ModuleSlug, PluginStatusHandler(tables.ModuleSlug))
 			return nil
@@ -244,16 +224,10 @@ func sliceChannels() BuiltinSlice {
 				}
 			}
 			if st.SupportBundleSvc != nil && st.DBMgr != nil && st.DBMgr.Pooled() != nil {
-				unsub := st.SupportBundleSvc.RegisterSectionProvider(
-					channels.SupportBundleSectionFilename,
-					channels.NewSupportBundleSectionProvider(st.DBMgr.Pooled()),
-				)
+				unsub := st.SupportBundleSvc.RegisterSectionProvider(channels.SupportBundleSectionFilename, channels.NewSupportBundleSectionProvider(st.DBMgr.Pooled()))
 				s.Defer(func(context.Context) error { unsub(); return nil })
 			}
-			extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(&apichannels.Handler{
-				Auth:     st.AuthSvc,
-				Channels: chSvc,
-			}))
+			extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(&apichannels.Handler{Auth: st.AuthSvc, Channels: chSvc}))
 			s.MountRoute("/api/v1/ext/routes/"+channels.ModuleSlug, PluginStatusHandler(channels.ModuleSlug))
 			return nil
 		},
@@ -401,11 +375,8 @@ func sliceSamples() BuiltinSlice {
 		OpenAPIRegistrar: func() httpx.RouteRegistrar { return &apisamples.Handler{} },
 		Apply: func(_ context.Context, s *extruntime.Scope, st *BuiltinBootstrapState) error {
 			samplesHandler := &apisamples.Handler{
-				Auth:      st.AuthSvc,
-				Store:     st.Store,
-				Approvals: st.ApprovalSvc,
-				Tables:    apibridge.NewTables(resolveService(st, CapTablesStore)),
-				KBVFS:     apibridge.NewKBVFS(resolveService(st, CapKBVFS)),
+				Auth: st.AuthSvc, Store: st.Store, Approvals: st.ApprovalSvc,
+				Tables: apibridge.NewTables(resolveService(st, CapTablesStore)), KBVFS: apibridge.NewKBVFS(resolveService(st, CapKBVFS)),
 			}
 			extruntime.Inject(s, CapRefineryTrigger, func(child *extruntime.Scope, trig contracts.RefineryTrigger) error {
 				samplesHandler.SetKBRefinery(trig)

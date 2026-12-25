@@ -7,7 +7,6 @@ import { TONE_ICON_STROKE } from "@/components/ui/icon-constants";
 import { ToneL2Disclosure } from "@/components/ui/l2-disclosure";
 import { ToneSegmentedControl } from "@/components/ui/segmented-control";
 import { ToneSkeleton } from "@/components/ui/skeleton";
-import { useDataT } from "@/lib/api-data";
 import { type ScopedFileTicketMode, issueScopedFileTicket } from "@/lib/api-kb";
 import { isAbortError, requestJSON } from "@/lib/http";
 import { formatHumanError } from "@/lib/human-error";
@@ -58,7 +57,7 @@ interface PreviewPaneErrorState {
 }
 
 class PluginPreviewErrorBoundary extends Component<
-  { isZh: boolean; onFallback?: () => void; children: ReactNode },
+  { errorMessage: string; fallbackLabel: string; onFallback?: () => void; children: ReactNode },
   { hasError: boolean }
 > {
   state = { hasError: false };
@@ -82,13 +81,11 @@ class PluginPreviewErrorBoundary extends Component<
             absoluteStrokeWidth
           />
           <p className="text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]">
-            {this.props.isZh
-              ? "预览组件发生异常，已自动隔离"
-              : "Preview component encountered an issue and was isolated"}
+            {this.props.errorMessage}
           </p>
           {this.props.onFallback && (
             <ToneButton variant="secondary" size="sm" onClick={this.props.onFallback}>
-              {this.props.isZh ? "返回原文" : "Back to Original"}
+              {this.props.fallbackLabel}
             </ToneButton>
           )}
         </ToneCard>
@@ -113,7 +110,6 @@ export function SpacesPluginPreviewPane({
   onFallbackToOriginal,
 }: SpacesPluginPreviewPaneProps) {
   const { locale, toneLocale, t } = useI18n();
-  const td = useDataT();
   const isZh = toneLocale === "zh";
   const { allowedEntryOrigins } = useShellCapabilities();
 
@@ -232,9 +228,7 @@ export function SpacesPluginPreviewPane({
               key: requestKey,
               launch: null,
               error: {
-                message: isZh
-                  ? "预览服务的接口地址未通过安全校验"
-                  : "Preview service address failed security verification",
+                message: t("vault.preview.invalidEndpoint"),
               },
             });
             return;
@@ -268,9 +262,7 @@ export function SpacesPluginPreviewPane({
               key: requestKey,
               launch: null,
               error: {
-                message: isZh
-                  ? "无法获取安全的预览内容地址"
-                  : "Could not obtain a valid preview stream address",
+                message: t("vault.preview.invalidStreamUrl"),
               },
             });
             return;
@@ -327,9 +319,7 @@ export function SpacesPluginPreviewPane({
           key: requestKey,
           launch: null,
           error: {
-            message: isZh
-              ? "预览插件未返回可用的展示地址"
-              : "Preview plugin did not return a displayable session",
+            message: t("vault.preview.noSession"),
           },
         });
       } catch (err: unknown) {
@@ -357,7 +347,6 @@ export function SpacesPluginPreviewPane({
     fileName,
     isDirectIframe,
     isLocalCustomRenderer,
-    isZh,
     meta.sessionEndpoint,
     mimeType,
     pluginId,
@@ -373,7 +362,11 @@ export function SpacesPluginPreviewPane({
   if (isLocalCustomRenderer) {
     const SlotComponent = slot.component;
     return (
-      <PluginPreviewErrorBoundary isZh={isZh} onFallback={onFallbackToOriginal}>
+      <PluginPreviewErrorBoundary
+        errorMessage={t("vault.preview.boundaryError")}
+        fallbackLabel={t("vault.preview.backToOriginal")}
+        onFallback={onFallbackToOriginal}
+      >
         <div
           data-shell-slot="space.previewTab"
           data-slot-id={slot.id}
@@ -421,7 +414,7 @@ export function SpacesPluginPreviewPane({
       />
       <div className="space-y-1">
         <h4 className="text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
-          {isZh ? "暂时无法加载预览" : "Unable to load preview"}
+          {t("vault.preview.unableToLoad")}
         </h4>
         <p className="max-w-md text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
           {failure.message}
@@ -430,11 +423,11 @@ export function SpacesPluginPreviewPane({
       <div className="flex flex-wrap items-center justify-center gap-2">
         <ToneButton variant="secondary" size="sm" onClick={() => setRetryTick((n) => n + 1)}>
           <RefreshCw className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-          {isZh ? "重试" : "Retry"}
+          {t("vault.preview.retry")}
         </ToneButton>
         {onFallbackToOriginal && (
           <ToneButton variant="ghost" size="sm" onClick={onFallbackToOriginal}>
-            {isZh ? "返回原文" : "Back to Original"}
+            {t("vault.preview.backToOriginal")}
           </ToneButton>
         )}
         {downloadUrl && (
@@ -451,7 +444,7 @@ export function SpacesPluginPreviewPane({
       {failure.technicalDetail && (
         <div className="w-full max-w-md text-left">
           <ToneL2Disclosure
-            label={isZh ? "查看技术详情" : "Technical details"}
+            label={t("vault.preview.technicalDetails")}
             copyValue={failure.technicalDetail}
             locale={toneLocale}
           >
@@ -485,7 +478,7 @@ export function SpacesPluginPreviewPane({
   if (activeError || !activeLaunch) {
     return renderUnavailableCard(
       activeError ?? {
-        message: isZh ? "预览内容暂不可用，请稍后重试" : "Preview is currently unavailable",
+        message: t("vault.preview.unavailable"),
       },
     );
   }
@@ -494,9 +487,7 @@ export function SpacesPluginPreviewPane({
     const streamUrl = activeLaunch.streamUrl;
     if (pdfFrameFailedKey === requestKey) {
       return renderUnavailableCard({
-        message: isZh
-          ? "当前浏览器无法直接内嵌展示预览，请在新标签页打开或下载查看"
-          : "Your browser cannot embed this preview inline. Open it in a new tab or download the file.",
+        message: t("vault.preview.browserNoEmbed"),
       });
     }
     return (
@@ -519,7 +510,7 @@ export function SpacesPluginPreviewPane({
         <div className="flex flex-wrap items-center justify-end gap-1.5">
           <ToneButton variant="ghost" size="xs" onClick={() => setRetryTick((n) => n + 1)}>
             <RefreshCw className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-            {isZh ? "重新生成预览" : "Refresh preview"}
+            {t("vault.preview.refresh")}
           </ToneButton>
           <ToneButton
             variant="ghost"
@@ -531,7 +522,7 @@ export function SpacesPluginPreviewPane({
               strokeWidth={TONE_ICON_STROKE}
               absoluteStrokeWidth
             />
-            {td("vault.ext.openInNewTab")}
+            {t("vault.ext.openInNewTab")}
           </ToneButton>
         </div>
       </div>
@@ -539,9 +530,7 @@ export function SpacesPluginPreviewPane({
   }
 
   const securityBlockedFallback = renderUnavailableCard({
-    message: isZh
-      ? "预览服务来源未在允许列表中，已出于安全原因阻止加载"
-      : "Preview origin is not allowlisted and was blocked for security",
+    message: t("vault.preview.originBlocked"),
   });
 
   return (
@@ -555,12 +544,12 @@ export function SpacesPluginPreviewPane({
         <div className="flex items-center justify-end">
           <ToneSegmentedControl
             size="sm"
-            aria-label={isZh ? "切换查看或编辑模式" : "Switch view or edit mode"}
+            aria-label={t("vault.preview.switchModeAria")}
             value={activeMode}
             onChange={(nextMode) => setAccessModeState({ key: modeScopeKey, mode: nextMode })}
             options={[
-              { value: "view", label: isZh ? "只读预览" : "View" },
-              { value: "edit", label: isZh ? "在线编辑" : "Edit" },
+              { value: "view", label: t("vault.preview.modeView") },
+              { value: "edit", label: t("vault.preview.modeEdit") },
             ]}
           />
         </div>
