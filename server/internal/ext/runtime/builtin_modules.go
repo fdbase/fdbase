@@ -90,7 +90,6 @@ func DefaultBuiltinModuleCatalog() []BuiltinModuleDescriptor {
 		{Slug: "agent-rooms", Aliases: []string{"agentrooms", "ext-agentrooms"}, Name: "Agent Rooms", NameZH: "多智能体房间", Category: "workspace"},
 		{Slug: "channels", Aliases: []string{"ext-channels"}, Name: "IM Channels", NameZH: "外部 IM 通道", Category: "integration"},
 		{Slug: "cloud-assets", Aliases: []string{"cloudassets", "ext-cloudassets"}, Name: "Cloud Assets Sync", NameZH: "云盘资产同步", Category: "integration"},
-		{Slug: "samples", Aliases: []string{"ext-samples"}, Name: "Starter Samples", NameZH: "行业示例模板", Category: "workspace"},
 	}
 }
 

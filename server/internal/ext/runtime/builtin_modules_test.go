@@ -87,6 +87,11 @@ func TestBuiltinModuleController_CatalogAliasesAndCoreLocked(t *testing.T) {
 	if _, err := ctrl.SetBuiltinModuleEnabled(ctx, "does-not-exist", true, "owner-1"); !errors.Is(err, ErrBuiltinModuleNotFound) {
 		t.Fatalf("unknown slug: got err=%v, want ErrBuiltinModuleNotFound", err)
 	}
+	for _, retired := range []string{"samples", "ext-samples"} {
+		if slug, ok := ctrl.ResolveSlug(retired); ok {
+			t.Fatalf("retired slug %q must not exist in DefaultBuiltinModuleCatalog (resolved to %q)", retired, slug)
+		}
+	}
 }
 
 func TestBuiltinModuleController_ToggleLifecycleUIManifestAndEvents(t *testing.T) {
