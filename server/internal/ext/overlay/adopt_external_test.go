@@ -11,15 +11,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/fdbase/fdbase/server/internal/ext/overlay"
-	"github.com/fdbase/fdbase/server/internal/modules/meetings"
 	"github.com/fdbase/fdbase/server/internal/storage"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
 )
 
-// Canonical legacy built-in module slugs for the 4 Stage 3A excised office modules
-// (mod-meetings remains built-in during Stage 3A for ADR-0011 voice/voiceprint governance).
+// Canonical legacy built-in module slugs for all 5 Stage 3A/3B excised office modules.
 const (
 	legacyCalendarModuleSlug      = "mod-calendar"
+	legacyMeetingsModuleSlug      = "meetings"
 	legacyProjectsModuleSlug      = "projects"
 	legacyConversationsModuleSlug = "conversations"
 	legacyAgentRoomsModuleSlug    = "agent-rooms"
@@ -217,16 +216,175 @@ func seedLegacyAgentRoomsSchema(ctx context.Context, pool *pgxpool.Pool) error {
 	return err
 }
 
+func seedLegacyMeetingsSchema(ctx context.Context, pool *pgxpool.Pool) error {
+	if err := ensureLegacyModuleSchemaMigrationsTable(ctx, pool); err != nil {
+		return err
+	}
+	_, err := pool.Exec(ctx, `
+		CREATE TABLE IF NOT EXISTS public.meetings (
+			id                       UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+			org_id                   UUID NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
+			space_id                 UUID NOT NULL REFERENCES public.spaces(id) ON DELETE CASCADE,
+			title                    TEXT NOT NULL,
+			source                   TEXT NOT NULL DEFAULT 'upload',
+			status                   TEXT NOT NULL DEFAULT 'ready',
+			search_tokens            TSVECTOR,
+			raw_segments_json        JSONB NOT NULL DEFAULT '[]'::jsonb,
+			speaker_centroids_json   JSONB NOT NULL DEFAULT '{}'::jsonb,
+			speaker_matches_json     JSONB NOT NULL DEFAULT '{}'::jsonb,
+			promoted_from_meeting_id UUID REFERENCES public.meetings(id) ON DELETE SET NULL,
+			promoted_by              UUID REFERENCES public.users(id) ON DELETE SET NULL,
+			promoted_at              TIMESTAMPTZ,
+			created_by               UUID REFERENCES public.users(id) ON DELETE SET NULL,
+			created_at               TIMESTAMPTZ NOT NULL DEFAULT now(),
+			updated_at               TIMESTAMPTZ NOT NULL DEFAULT now()
+		);
+		CREATE TABLE IF NOT EXISTS public.meeting_rules (
+			id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+			org_id          UUID NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
+			space_id        UUID NOT NULL REFERENCES public.spaces(id) ON DELETE CASCADE,
+			kind            TEXT NOT NULL,
+			name            TEXT NOT NULL,
+			prompt_template TEXT NOT NULL DEFAULT '',
+			enabled         BOOLEAN NOT NULL DEFAULT true,
+			created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+			updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+		);
+		CREATE TABLE IF NOT EXISTS public.meeting_attachments (
+			id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+			meeting_id UUID NOT NULL REFERENCES public.meetings(id) ON DELETE CASCADE,
+			org_id     UUID NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
+			space_id   UUID NOT NULL REFERENCES public.spaces(id) ON DELETE CASCADE,
+			filename   TEXT NOT NULL,
+			created_by UUID REFERENCES public.users(id) ON DELETE SET NULL,
+			created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+			updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+		);
+		CREATE TABLE IF NOT EXISTS public.org_voiceprint_policies (
+			org_id     UUID PRIMARY KEY REFERENCES public.organizations(id) ON DELETE CASCADE,
+			policy     TEXT NOT NULL DEFAULT 'disabled',
+			updated_by UUID REFERENCES public.users(id) ON DELETE SET NULL,
+			updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+		);
+		CREATE TABLE IF NOT EXISTS public.speaker_voiceprints (
+			id                 UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+			org_id             UUID NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
+			owner_user_id      UUID REFERENCES public.users(id) ON DELETE CASCADE,
+			linked_user_id     UUID REFERENCES public.users(id) ON DELETE SET NULL,
+			display_name       TEXT NOT NULL,
+			role               TEXT NOT NULL DEFAULT 'contact',
+			embedding_model_id TEXT NOT NULL DEFAULT 'campp-192-v1',
+			centroid_vec       BYTEA NOT NULL,
+			created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+			updated_at         TIMESTAMPTZ NOT NULL DEFAULT now()
+		);
+		CREATE TABLE IF NOT EXISTS public.voiceprint_prototypes (
+			id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+			voiceprint_id UUID NOT NULL REFERENCES public.speaker_voiceprints(id) ON DELETE CASCADE,
+			org_id        UUID NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
+			source_tag    TEXT NOT NULL DEFAULT '',
+			proto_vec     BYTEA NOT NULL,
+			created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+		);
+		CREATE TABLE IF NOT EXISTS public.asr_glossary_terms (
+			id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+			org_id     UUID NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
+			space_id   UUID REFERENCES public.spaces(id) ON DELETE CASCADE,
+			kind       TEXT NOT NULL DEFAULT 'hotword',
+			term       TEXT NOT NULL DEFAULT '',
+			created_by UUID REFERENCES public.users(id) ON DELETE SET NULL,
+			created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+			updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+		);
+		CREATE TABLE IF NOT EXISTS public.asr_evolution_candidates (
+			id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+			org_id      UUID NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
+			space_id    UUID REFERENCES public.spaces(id) ON DELETE CASCADE,
+			meeting_id  UUID REFERENCES public.meetings(id) ON DELETE SET NULL,
+			wrong_text  TEXT NOT NULL,
+			right_text  TEXT NOT NULL,
+			status      TEXT NOT NULL DEFAULT 'pending',
+			reviewed_by UUID REFERENCES public.users(id) ON DELETE SET NULL,
+			created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+			updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+		);
+		CREATE TABLE IF NOT EXISTS public.capture_sessions (
+			id                 UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+			org_id             UUID NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
+			space_id           UUID NOT NULL REFERENCES public.spaces(id) ON DELETE CASCADE,
+			user_id            UUID REFERENCES public.users(id) ON DELETE SET NULL,
+			device_id          TEXT NOT NULL DEFAULT '',
+			source_type        TEXT NOT NULL DEFAULT 'webhook',
+			status             TEXT NOT NULL DEFAULT 'recording',
+			meeting_id         UUID REFERENCES public.meetings(id) ON DELETE SET NULL,
+			primary_session_id UUID REFERENCES public.capture_sessions(id) ON DELETE SET NULL,
+			coverage_gaps      JSONB NOT NULL DEFAULT '[]'::jsonb,
+			created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+			updated_at         TIMESTAMPTZ NOT NULL DEFAULT now()
+		);
+		ALTER TABLE public.meetings
+			ADD COLUMN IF NOT EXISTS capture_session_id UUID REFERENCES public.capture_sessions(id) ON DELETE SET NULL;
+		CREATE TABLE IF NOT EXISTS public.audio_segments (
+			id                      UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+			session_id              UUID NOT NULL REFERENCES public.capture_sessions(id) ON DELETE CASCADE,
+			org_id                  UUID NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
+			seq_no                  INT NOT NULL DEFAULT 0,
+			sha256                  TEXT NOT NULL,
+			duplicate_of_segment_id UUID REFERENCES public.audio_segments(id) ON DELETE SET NULL,
+			created_at              TIMESTAMPTZ NOT NULL DEFAULT now()
+		);
+		CREATE TABLE IF NOT EXISTS public.meeting_action_proposals (
+			id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+			org_id       UUID NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
+			space_id     UUID NOT NULL REFERENCES public.spaces(id) ON DELETE CASCADE,
+			meeting_id   UUID NOT NULL REFERENCES public.meetings(id) ON DELETE CASCADE,
+			created_by   UUID REFERENCES public.users(id) ON DELETE SET NULL,
+			decided_by   UUID REFERENCES public.users(id) ON DELETE SET NULL,
+			title        TEXT NOT NULL DEFAULT '',
+			evidence_uri TEXT NOT NULL,
+			action_uri   TEXT NOT NULL,
+			status       TEXT NOT NULL DEFAULT 'draft',
+			created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+			updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+		);
+		CREATE TABLE IF NOT EXISTS public.meeting_evidence_links (
+			id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+			org_id       UUID NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
+			space_id     UUID NOT NULL REFERENCES public.spaces(id) ON DELETE CASCADE,
+			meeting_id   UUID NOT NULL REFERENCES public.meetings(id) ON DELETE CASCADE,
+			quote        TEXT NOT NULL DEFAULT '',
+			deep_link    TEXT NOT NULL DEFAULT '',
+			target_kind  TEXT NOT NULL DEFAULT 'ontology_object',
+			target_type  TEXT NOT NULL DEFAULT 'Task',
+			created_by   UUID REFERENCES public.users(id) ON DELETE SET NULL,
+			created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+			updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+		);
+		INSERT INTO public.module_schema_migrations (module_slug, version, risk, min_server_version)
+		VALUES
+			('meetings', '0001_mod_meetings.sql', 'safe', ''),
+			('meetings', '0002_mod_meetings_v2.sql', 'safe', ''),
+			('meetings', '0003_soften_cross_module_fks.sql', 'safe', ''),
+			('meetings', '0004_voice_plugins_and_voiceprints.sql', 'safe', ''),
+			('meetings', '0005_capture_sessions_and_promotion.sql', 'safe', ''),
+			('meetings', '0005_extend_meeting_sources.sql', 'safe', ''),
+			('meetings', '0006_step3_honest_retrieval_and_action_proposals.sql', 'safe', ''),
+			('meetings', '0007_meeting_evidence_links.sql', 'safe', '')
+		ON CONFLICT (module_slug, version) DO NOTHING;
+	`)
+	return err
+}
+
 func TestAdoptExternal_WhitelistAndProtectedCoreGuards(t *testing.T) {
 	plugins := overlay.ListAdoptableExternalPlugins()
 	if len(plugins) != 4 {
 		t.Fatalf("expected 4 allowlisted workspace plugins, got %d", len(plugins))
 	}
 
-	// Verify exact ADR-0006 §4.2 table mappings.
+	// Verify exact ADR-0006 §4.2 & ADR-0011 (0001..0007) table mappings.
 	expectedCounts := map[string]int{
 		"workspace-calendar": 5,
-		"workspace-meetings": 3,
+		"workspace-meetings": 12,
 		"workspace-projects": 4,
 		"workspace-hub-chat": 6,
 	}
@@ -242,6 +400,35 @@ func TestAdoptExternal_WhitelistAndProtectedCoreGuards(t *testing.T) {
 			if overlay.IsProtectedCoreTable(tbl) {
 				t.Fatalf("allowlisted table %q for plugin %q must NOT overlap protected core tables", tbl, slug)
 			}
+		}
+	}
+
+	// Explicitly assert every single ADR-0011 meetings migration table (0001..0006) is covered.
+	mtgSpec, err := overlay.LookupExternalPluginTables("workspace-meetings")
+	if err != nil {
+		t.Fatalf("LookupExternalPluginTables(workspace-meetings): %v", err)
+	}
+	wantMeetingTables := []string{
+		"meetings",
+		"meeting_rules",
+		"meeting_attachments",
+		"org_voiceprint_policies",
+		"speaker_voiceprints",
+		"voiceprint_prototypes",
+		"asr_glossary_terms",
+		"asr_evolution_candidates",
+		"capture_sessions",
+		"audio_segments",
+		"meeting_action_proposals",
+		"meeting_evidence_links",
+	}
+	mtgSet := make(map[string]bool, len(mtgSpec.Tables))
+	for _, tbl := range mtgSpec.Tables {
+		mtgSet[tbl] = true
+	}
+	for _, wantTbl := range wantMeetingTables {
+		if !mtgSet[wantTbl] {
+			t.Fatalf("workspace-meetings adoption whitelist missing ADR-0011 table %q (got %v)", wantTbl, mtgSpec.Tables)
 		}
 	}
 
@@ -302,7 +489,7 @@ func TestAdoptExternal_ModuleSlugsParityWithBuiltinModules(t *testing.T) {
 	// canonical ModuleSlug constant written to module_schema_migrations.
 	wantByPlugin := map[string][]string{
 		"workspace-calendar": {legacyCalendarModuleSlug},
-		"workspace-meetings": {meetings.ModuleSlug},
+		"workspace-meetings": {legacyMeetingsModuleSlug},
 		"workspace-projects": {legacyProjectsModuleSlug},
 		"workspace-hub-chat": {legacyConversationsModuleSlug, legacyAgentRoomsModuleSlug},
 	}
@@ -790,7 +977,7 @@ func TestAdoptExternal_PG17_RealBuiltinMigrationsAdoptRestartAndRollback(t *test
 		fn   func(context.Context, *pgxpool.Pool) error
 	}{
 		{legacyCalendarModuleSlug, seedLegacyCalendarSchema},
-		{meetings.ModuleSlug, meetings.Migrate},
+		{legacyMeetingsModuleSlug, seedLegacyMeetingsSchema},
 		{legacyProjectsModuleSlug, seedLegacyProjectsSchema},
 		{legacyConversationsModuleSlug, seedLegacyConversationsSchema},
 		{legacyAgentRoomsModuleSlug, seedLegacyAgentRoomsSchema},
@@ -824,11 +1011,21 @@ func TestAdoptExternal_PG17_RealBuiltinMigrationsAdoptRestartAndRollback(t *test
 	// 2. Seed realistic legacy host data across ALL 8 space_slug-needing tables + public.agent_runs
 	//    (with both conversation_id and participant_id FKs populated).
 	const (
-		calID        = "10000000-0000-4000-8000-000000000001"
-		calEventID   = "10000000-0000-4000-8000-000000000002"
-		meetingID    = "20000000-0000-4000-8000-000000000001"
-		meetingRule  = "20000000-0000-4000-8000-000000000002"
-		projectID    = "30000000-0000-4000-8000-000000000001"
+		calID            = "10000000-0000-4000-8000-000000000001"
+		calEventID       = "10000000-0000-4000-8000-000000000002"
+		meetingID        = "20000000-0000-4000-8000-000000000001"
+		meetingRule      = "20000000-0000-4000-8000-000000000002"
+		meetingAttachID  = "20000000-0000-4000-8000-000000000003"
+		voiceprintID     = "20000000-0000-4000-8000-000000000004"
+		protoID          = "20000000-0000-4000-8000-000000000005"
+		glossarySpaceID  = "20000000-0000-4000-8000-000000000006"
+		glossaryOrgID    = "20000000-0000-4000-8000-000000000007"
+		evoCandID        = "20000000-0000-4000-8000-000000000008"
+		captureSessID    = "20000000-0000-4000-8000-000000000009"
+		audioSegID       = "20000000-0000-4000-8000-000000000010"
+		actionProposalID = "20000000-0000-4000-8000-000000000011"
+		evidenceLinkID   = "20000000-0000-4000-8000-000000000012"
+		projectID        = "30000000-0000-4000-8000-000000000001"
 		groupID      = "40000000-0000-4000-8000-000000000001"
 		convID       = "40000000-0000-4000-8000-000000000002"
 		partID       = "40000000-0000-4000-8000-000000000003"
@@ -857,6 +1054,50 @@ func TestAdoptExternal_PG17_RealBuiltinMigrationsAdoptRestartAndRollback(t *test
 		{
 			`INSERT INTO public.meeting_rules (id, org_id, space_id, kind, name) VALUES ($1, $2, $3, 'template', 'Standup Template')`,
 			[]any{meetingRule, orgID, engSpaceID},
+		},
+		{
+			`INSERT INTO public.meeting_attachments (id, meeting_id, org_id, space_id, filename, created_by) VALUES ($1, $2, $3, $4, 'agenda.pdf', $5)`,
+			[]any{meetingAttachID, meetingID, orgID, defaultSpaceID, userID},
+		},
+		{
+			`INSERT INTO public.org_voiceprint_policies (org_id, policy, updated_by) VALUES ($1, 'personal_only', $2)`,
+			[]any{orgID, userID},
+		},
+		{
+			`INSERT INTO public.speaker_voiceprints (id, org_id, owner_user_id, display_name, role, centroid_vec) VALUES ($1, $2, $3, 'Alice', 'me', $4)`,
+			[]any{voiceprintID, orgID, userID, []byte{1, 2, 3, 4}},
+		},
+		{
+			`INSERT INTO public.voiceprint_prototypes (id, voiceprint_id, org_id, source_tag, proto_vec) VALUES ($1, $2, $3, 'enroll', $4)`,
+			[]any{protoID, voiceprintID, orgID, []byte{1, 2, 3, 4}},
+		},
+		{
+			`INSERT INTO public.asr_glossary_terms (id, org_id, space_id, kind, term, created_by) VALUES ($1, $2, $3, 'hotword', 'FDBase', $4)`,
+			[]any{glossarySpaceID, orgID, engSpaceID, userID},
+		},
+		{
+			`INSERT INTO public.asr_glossary_terms (id, org_id, space_id, kind, term, created_by) VALUES ($1, $2, NULL, 'hotword', 'OrgTerm', $3)`,
+			[]any{glossaryOrgID, orgID, userID},
+		},
+		{
+			`INSERT INTO public.asr_evolution_candidates (id, org_id, space_id, meeting_id, wrong_text, right_text) VALUES ($1, $2, $3, $4, 'FD Base', 'FDBase')`,
+			[]any{evoCandID, orgID, engSpaceID, meetingID},
+		},
+		{
+			`INSERT INTO public.capture_sessions (id, org_id, space_id, user_id, device_id, source_type, meeting_id) VALUES ($1, $2, $3, $4, 'mac-1', 'desktop_dual_track', $5)`,
+			[]any{captureSessID, orgID, engSpaceID, userID, meetingID},
+		},
+		{
+			`INSERT INTO public.audio_segments (id, session_id, org_id, seq_no, sha256) VALUES ($1, $2, $3, 0, 'abc123')`,
+			[]any{audioSegID, captureSessID, orgID},
+		},
+		{
+			`INSERT INTO public.meeting_action_proposals (id, org_id, space_id, meeting_id, created_by, title, evidence_uri, action_uri) VALUES ($1, $2, $3, $4, $5, 'Create PO', 'fdb://org-all/ext:meetings/meeting/1#t=1000-2000', 'action://erp/create_po')`,
+			[]any{actionProposalID, orgID, engSpaceID, meetingID, userID},
+		},
+		{
+			`INSERT INTO public.meeting_evidence_links (id, org_id, space_id, meeting_id, quote, deep_link, target_kind, target_type, created_by) VALUES ($1, $2, $3, $4, 'Ship Stage 3B', 'fdb://org-all/ext:workspace-meetings/meeting/1#t=1000-2000', 'ontology_object', 'Task', $5)`,
+			[]any{evidenceLinkID, orgID, engSpaceID, meetingID, userID},
 		},
 		{
 			`INSERT INTO public.projects (id, org_id, space_id, slug, name, owner_id) VALUES ($1, $2, $3, 'alpha', 'Project Alpha', $4)`,
@@ -963,7 +1204,7 @@ func TestAdoptExternal_PG17_RealBuiltinMigrationsAdoptRestartAndRollback(t *test
 		schema  string
 	}{
 		{legacyCalendarModuleSlug, "app_workspace_calendar"},
-		{meetings.ModuleSlug, "app_workspace_meetings"},
+		{legacyMeetingsModuleSlug, "app_workspace_meetings"},
 		{legacyProjectsModuleSlug, "app_workspace_projects"},
 		{legacyConversationsModuleSlug, "app_workspace_hub_chat"},
 		{legacyAgentRoomsModuleSlug, "app_workspace_hub_chat"},
@@ -1006,6 +1247,12 @@ func TestAdoptExternal_PG17_RealBuiltinMigrationsAdoptRestartAndRollback(t *test
 		{"app_workspace_calendar", "calendar_events", calEventID, engSpaceSlug},
 		{"app_workspace_meetings", "meetings", meetingID, defaultSpaceSlug},
 		{"app_workspace_meetings", "meeting_rules", meetingRule, engSpaceSlug},
+		{"app_workspace_meetings", "asr_glossary_terms", glossarySpaceID, engSpaceSlug},
+		{"app_workspace_meetings", "asr_glossary_terms", glossaryOrgID, ""},
+		{"app_workspace_meetings", "asr_evolution_candidates", evoCandID, engSpaceSlug},
+		{"app_workspace_meetings", "capture_sessions", captureSessID, engSpaceSlug},
+		{"app_workspace_meetings", "meeting_action_proposals", actionProposalID, engSpaceSlug},
+		{"app_workspace_meetings", "meeting_evidence_links", evidenceLinkID, engSpaceSlug},
 		{"app_workspace_projects", "projects", projectID, engSpaceSlug},
 		{"app_workspace_hub_chat", "conversation_groups", groupID, engSpaceSlug},
 		{"app_workspace_hub_chat", "conversations", convID, engSpaceSlug},
@@ -1081,24 +1328,74 @@ func TestAdoptExternal_PG17_RealBuiltinMigrationsAdoptRestartAndRollback(t *test
 		t.Fatalf("expected retained public.agent_runs row intact after conversation deletion, count=%d err=%v", retainedRunCount, err)
 	}
 
+	// Verify ALL 11 ADR-0011 workspace-meetings tables live in app_workspace_meetings with
+	// 100% row preservation, intra-plugin FKs intact, and least-privilege role_app_workspace_meetings access.
+	mtgSpecLive, _ := overlay.LookupExternalPluginTables("workspace-meetings")
+	for _, tbl := range mtgSpecLive.Tables {
+		var pubExists, appExists bool
+		_ = tk.Pool.QueryRow(ctx, `SELECT to_regclass('public.' || $1) IS NOT NULL`, tbl).Scan(&pubExists)
+		_ = tk.Pool.QueryRow(ctx, `SELECT to_regclass('app_workspace_meetings.' || $1) IS NOT NULL`, tbl).Scan(&appExists)
+		if pubExists || !appExists {
+			t.Fatalf("workspace-meetings table %s expected in app_workspace_meetings only: pub=%v app=%v", tbl, pubExists, appExists)
+		}
+		var cnt int64
+		if err := tk.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM app_workspace_meetings.`+tbl).Scan(&cnt); err != nil || cnt < 1 {
+			t.Fatalf("workspace-meetings table %s row preservation check failed: count=%d err=%v", tbl, cnt, err)
+		}
+	}
+	var mtgIntraFKCount int
+	if err := tk.Pool.QueryRow(ctx, `
+		SELECT COUNT(*)
+		FROM pg_constraint c
+		JOIN pg_class cl ON cl.oid = c.conrelid
+		JOIN pg_namespace sn ON sn.oid = cl.relnamespace
+		JOIN pg_class rc ON rc.oid = c.confrelid
+		JOIN pg_namespace rn ON rn.oid = rc.relnamespace
+		WHERE c.contype = 'f'
+		  AND sn.nspname = 'app_workspace_meetings'
+		  AND rn.nspname = 'app_workspace_meetings'
+	`).Scan(&mtgIntraFKCount); err != nil || mtgIntraFKCount < 7 {
+		t.Fatalf("expected >= 7 intra-plugin FKs preserved inside app_workspace_meetings (0001..0006), got %d err=%v", mtgIntraFKCount, err)
+	}
+	mtgCreds, err := overlay.ProvisionAppSchemaCredentials(ctx, tk.Pool, tk.DSN, "workspace-meetings")
+	if err != nil {
+		t.Fatalf("ProvisionAppSchemaCredentials(workspace-meetings): %v", err)
+	}
+	mtgPool, err := pgxpool.New(ctx, mtgCreds.ScopedDatabaseURL)
+	if err != nil {
+		t.Fatalf("connect as role_app_workspace_meetings: %v", err)
+	}
+	var gotPropTitle string
+	if err := mtgPool.QueryRow(ctx, `SELECT title FROM meeting_action_proposals WHERE space_slug = $1`, engSpaceSlug).Scan(&gotPropTitle); err != nil || gotPropTitle != "Create PO" {
+		mtgPool.Close()
+		t.Fatalf("role_app_workspace_meetings SELECT meeting_action_proposals failed: title=%q err=%v", gotPropTitle, err)
+	}
+	var gotPolicy string
+	if err := mtgPool.QueryRow(ctx, `SELECT policy FROM org_voiceprint_policies WHERE org_id = $1`, orgID).Scan(&gotPolicy); err != nil || gotPolicy != "personal_only" {
+		mtgPool.Close()
+		t.Fatalf("role_app_workspace_meetings SELECT org_voiceprint_policies failed: policy=%q err=%v", gotPolicy, err)
+	}
+	if _, err := mtgPool.Exec(ctx, `SELECT count(*) FROM public.users`); err == nil {
+		mtgPool.Close()
+		t.Fatalf("SECURITY VIOLATION: role_app_workspace_meetings was allowed to query public.users")
+	}
+	mtgPool.Close()
+
 	// 8. Simulate server restart with external_owned:
-	//    (a) schema_guard passes even when extracted modules are absent from binary;
-	//    (b) re-running all 5 built-in module migrations skips cleanly and creates ZERO tables in public!
+	//    schema_guard passes even when all extracted modules (including meetings) are absent from binary,
+	//    and ZERO adopted tables exist in public!
 	if _, err := storage.CheckSchemaCompatibility(ctx, tk.Pool, "0.6.0", storage.CheckSchemaCompatibilityOptions{
 		KnownCoreMigrations:   storage.EmbeddedCoreMigrations(),
 		KnownModuleMigrations: map[string][]string{},
 	}); err != nil {
 		t.Fatalf("CheckSchemaCompatibility after full adoption failed: %v", err)
 	}
-	if err := meetings.Migrate(ctx, tk.Pool); err != nil {
-		t.Fatalf("restart builtin %s.Migrate with external_owned failed: %v", meetings.ModuleSlug, err)
-	}
 	for _, spec := range overlay.ListAdoptableExternalPlugins() {
 		for _, tbl := range spec.Tables {
 			var pubExists bool
 			_ = tk.Pool.QueryRow(ctx, `SELECT to_regclass('public.' || $1) IS NOT NULL`, tbl).Scan(&pubExists)
 			if pubExists {
-				t.Fatalf("REGRESSION: restart recreated adopted table public.%s while external_owned!", tbl)
+				t.Fatalf("REGRESSION: adopted table public.%s still exists while external_owned!", tbl)
 			}
 		}
 	}
@@ -1117,9 +1414,9 @@ func TestAdoptExternal_PG17_RealBuiltinMigrationsAdoptRestartAndRollback(t *test
 		}
 	}
 
-	// Verify all 18 tables returned to `public`, external_owned cleared on all 5 real slugs,
-	// AND legacy built-in INSERT omitting `space_slug` works transparently (DEFAULT '') and re-adopt backfills it!
-	for _, modSlug := range []string{legacyCalendarModuleSlug, meetings.ModuleSlug, legacyProjectsModuleSlug, legacyConversationsModuleSlug, legacyAgentRoomsModuleSlug} {
+	// Verify all 26 tables (5 calendar + 11 meetings + 4 projects + 6 hub-chat) returned to `public`,
+	// external_owned cleared on all 5 real slugs, AND legacy built-in INSERT omitting `space_slug` works transparently!
+	for _, modSlug := range []string{legacyCalendarModuleSlug, legacyMeetingsModuleSlug, legacyProjectsModuleSlug, legacyConversationsModuleSlug, legacyAgentRoomsModuleSlug} {
 		owned, _, err := storage.IsModuleExternalOwned(ctx, tk.Pool, modSlug)
 		if err != nil || owned {
 			t.Fatalf("expected module %q external_owned cleared after rollback, got owned=%v err=%v", modSlug, owned, err)

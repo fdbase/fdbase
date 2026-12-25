@@ -15,7 +15,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/modules/gitkb"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/kbconnectors"
-	"github.com/fdbase/fdbase/server/internal/modules/meetings"
 	"github.com/fdbase/fdbase/server/internal/modules/ontology"
 	"github.com/fdbase/fdbase/server/internal/modules/ragpgvector"
 	"github.com/fdbase/fdbase/server/internal/modules/refinery"
@@ -36,7 +35,6 @@ func KnownBuiltinModuleMigrations() map[string][]string {
 		connectors.ModuleSlug:   connectors.EmbeddedMigrations(),
 		devstudio.ModuleSlug:    devstudio.EmbeddedMigrations(),
 		gitkb.ModuleSlug:        gitkb.EmbeddedMigrations(),
-		meetings.ModuleSlug:     meetings.EmbeddedMigrations(),
 		ontology.ModuleSlug:     ontology.EmbeddedMigrations(),
 		workflows.ModuleSlug:    workflows.EmbeddedMigrations(),
 	}
@@ -86,7 +84,6 @@ func ResolveEnabledBuiltinModules(cfg config.Config) (map[string]bool, error) {
 		channels.ModuleSlug:     {"ext-channels", channels.ModuleSlug},
 		workflows.ModuleSlug:    {"ext-workflows", workflows.ModuleSlug},
 		gitkb.ModuleSlug:        {"ext-git", gitkb.ModuleSlug},
-		meetings.ModuleSlug:     {"ext-meetings", meetings.ModuleSlug},
 		collab.ModuleSlug:       {"ext-collab", collab.ModuleSlug},
 		kbconnectors.ModuleSlug: {"ext-kb-connectors", "kbconnectors", kbconnectors.ModuleSlug},
 		connectors.ModuleSlug:   {"ext-connectors", "mod-connectors", connectors.ModuleSlug},

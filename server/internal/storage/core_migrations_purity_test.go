@@ -17,19 +17,6 @@ var forbiddenCoreL3Tables = []string{
 	"git_repositories",
 	"git_sync_runs",
 	"git_issues",
-	// meetings (12 — retained in Stage 3A for ADR-0011 voice/voiceprint governance, Step 2 capture sessions & Step 3 action proposals/evidence links)
-	"meetings",
-	"meeting_rules",
-	"meeting_attachments",
-	"org_voiceprint_policies",
-	"speaker_voiceprints",
-	"voiceprint_prototypes",
-	"asr_glossary_terms",
-	"asr_evolution_candidates",
-	"capture_sessions",
-	"audio_segments",
-	"meeting_action_proposals",
-	"meeting_evidence_links",
 	// workflows (8)
 	"workflows",
 	"workflow_runs",
@@ -99,11 +86,15 @@ var forbiddenCoreL3Tables = []string{
 	"connector_sync_conflicts",
 }
 
-// excisedStage3AOfficeTables are the 17 tables belonging to the 5 physically excised Stage 3A
-// office/cloud-drive modules (calendar, projects, cloudassets, agentrooms, conversations excluding
-// core-retained agent_runs). Core migrations MUST NEVER create, alter, or DROP TABLE them.
-var excisedStage3AOfficeTables = []string{
+// excisedStage3OfficeTables are the 29 tables belonging to ALL 6 physically excised Stage 3A+3B
+// office/cloud-drive modules (calendar, meetings [ADR-0011 0001..0007], projects, cloudassets,
+// agentrooms, conversations excluding core-retained agent_runs). Core migrations MUST NEVER
+// create, alter, or DROP TABLE them.
+var excisedStage3OfficeTables = []string{
 	"calendars", "calendar_events", "event_occurrences", "calendar_sync_outbox", "calendar_reminder_dispatches",
+	"meetings", "meeting_rules", "meeting_attachments", "org_voiceprint_policies", "speaker_voiceprints",
+	"voiceprint_prototypes", "asr_glossary_terms", "asr_evolution_candidates", "capture_sessions",
+	"audio_segments", "meeting_action_proposals", "meeting_evidence_links",
 	"projects", "project_members", "project_links", "project_memory",
 	"asset_stores", "asset_store_sync_runs",
 	"agent_profiles",
@@ -118,14 +109,14 @@ var (
 )
 
 // TestCoreMigrationsZeroL3Tables statically verifies that Layer 1 core migrations create
-// ZERO Layer 3 business tables, ZERO excised Stage 3A office tables, ZERO DROP TABLE statements,
+// ZERO Layer 3 business tables, ZERO excised Stage 3A+3B office tables, ZERO DROP TABLE statements,
 // ZERO pgvector extensions, and ZERO L1->L3 physical FKs.
 func TestCoreMigrationsZeroL3Tables(t *testing.T) {
-	forbiddenSet := make(map[string]bool, len(forbiddenCoreL3Tables)+len(excisedStage3AOfficeTables))
+	forbiddenSet := make(map[string]bool, len(forbiddenCoreL3Tables)+len(excisedStage3OfficeTables))
 	for _, tbl := range forbiddenCoreL3Tables {
 		forbiddenSet[tbl] = true
 	}
-	for _, tbl := range excisedStage3AOfficeTables {
+	for _, tbl := range excisedStage3OfficeTables {
 		forbiddenSet[tbl] = true
 	}
 

@@ -14,18 +14,18 @@ import (
 	"github.com/fdbase/fdbase/server/internal/config"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
-	"github.com/fdbase/fdbase/server/internal/modules/meetings"
+	"github.com/fdbase/fdbase/server/internal/modules/channels"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
 )
 
 // TestBuiltinModuleRuntimeToggle_EndToEndPG17 verifies the complete ADR-0014 P0-2 / #243 loop:
-//  1. First boot seeds `instance_plugin_states` from FDBASE_PROFILE=fde (workflows=on, meetings=off).
+//  1. First boot seeds `instance_plugin_states` from FDBASE_PROFILE=fde (workflows=on, channels=off).
 //  2. Enabled module route returns 200; disabled module routes return 404 with stable code MODULE_DISABLED.
 //  3. Disabling workflows immediately blocks its HTTP route (404 MODULE_DISABLED), updates ui-manifest ETag,
 //     writes immutable audit_logs, broadcasts SSE ui_manifest_changed, and NEVER executes DROP TABLE.
 //  4. Re-enabling workflows restores 200 and preserves existing workflow rows intact.
-//  5. Enabling a previously disabled module (meetings) idempotently runs its single-module migration and returns 200.
+//  5. Enabling a previously disabled module (channels) idempotently runs its single-module migration and returns 200.
 //  6. Non-admin member receives 403; disabling core_locked module returns 409 MODULE_CORE_LOCKED.
 //  7. Rebooting a fresh Daemon on the same PG17 DB restores persisted `instance_plugin_states` over FDBASE_PROFILE.
 func TestBuiltinModuleRuntimeToggle_EndToEndPG17(t *testing.T) {
@@ -88,12 +88,12 @@ func TestBuiltinModuleRuntimeToggle_EndToEndPG17(t *testing.T) {
 		return rec
 	}
 
-	// 1. Verify initial FDE state: workflows enabled (200), meetings disabled (404 MODULE_DISABLED), core spaces enabled (200).
+	// 1. Verify initial FDE state: workflows enabled (200), channels disabled (404 MODULE_DISABLED), core spaces enabled (200).
 	if rec := doReq(d1.Router(), http.MethodGet, "/api/v1/workflows/templates", ""); rec.Code != http.StatusOK {
 		t.Fatalf("initial GET /api/v1/workflows/templates = %d body=%s, want 200", rec.Code, rec.Body.String())
 	}
-	if rec := doReq(d1.Router(), http.MethodGet, "/api/v1/spaces/org-all/meetings", ""); rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "MODULE_DISABLED") {
-		t.Fatalf("initial GET /api/v1/spaces/org-all/meetings = %d body=%s, want 404 MODULE_DISABLED", rec.Code, rec.Body.String())
+	if rec := doReq(d1.Router(), http.MethodGet, "/api/v1/channels", ""); rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "MODULE_DISABLED") {
+		t.Fatalf("initial GET /api/v1/channels = %d body=%s, want 404 MODULE_DISABLED", rec.Code, rec.Body.String())
 	}
 	if rec := doReq(d1.Router(), http.MethodGet, "/api/v1/spaces", ""); rec.Code != http.StatusOK {
 		t.Fatalf("core GET /api/v1/spaces = %d body=%s, want 200", rec.Code, rec.Body.String())
@@ -222,18 +222,18 @@ func TestBuiltinModuleRuntimeToggle_EndToEndPG17(t *testing.T) {
 		t.Fatalf("after re-enable GET /api/v1/workflows/templates = %d body=%s, want 200", rec.Code, rec.Body.String())
 	}
 
-	// 6. Enable meetings (which was disabled at initial FDE boot!) -> runs single-module migration & activates -> 200!
-	if rec := doReq(d1.Router(), http.MethodPost, "/api/v1/extensions/builtin/meetings/enable", ""); rec.Code != http.StatusOK {
-		t.Fatalf("POST enable meetings = %d body=%s", rec.Code, rec.Body.String())
+	// 6. Enable channels (which was disabled at initial FDE boot!) -> runs single-module migration & activates -> 200!
+	if rec := doReq(d1.Router(), http.MethodPost, "/api/v1/extensions/builtin/channels/enable", ""); rec.Code != http.StatusOK {
+		t.Fatalf("POST enable channels = %d body=%s", rec.Code, rec.Body.String())
 	}
-	if rec := doReq(d1.Router(), http.MethodGet, "/api/v1/spaces/org-all/meetings", ""); rec.Code != http.StatusOK {
-		t.Fatalf("after enable GET /api/v1/spaces/org-all/meetings = %d body=%s, want 200", rec.Code, rec.Body.String())
+	if rec := doReq(d1.Router(), http.MethodGet, "/api/v1/channels", ""); rec.Code != http.StatusOK {
+		t.Fatalf("after enable GET /api/v1/channels = %d body=%s, want 200", rec.Code, rec.Body.String())
 	}
-	if !d1.Container().IsActive(meetings.ModuleSlug) {
-		t.Fatalf("expected meetings active in Cordis container")
+	if !d1.Container().IsActive(channels.ModuleSlug) {
+		t.Fatalf("expected channels active in Cordis container")
 	}
 
-	// 7. Disable workflows again, keep meetings enabled, close Daemon #1, boot Daemon #2 with same FDE profile ->
+	// 7. Disable workflows again, keep channels enabled, close Daemon #1, boot Daemon #2 with same FDE profile ->
 	//    persisted instance_plugin_states MUST override FDBASE_PROFILE=fde!
 	if rec := doReq(d1.Router(), http.MethodPost, "/api/v1/extensions/builtin/workflows/disable", ""); rec.Code != http.StatusOK {
 		t.Fatalf("POST second disable workflows = %d body=%s", rec.Code, rec.Body.String())
@@ -255,13 +255,13 @@ func TestBuiltinModuleRuntimeToggle_EndToEndPG17(t *testing.T) {
 	if d2.Container().IsActive(workflows.ModuleSlug) {
 		t.Fatalf("restart #2: expected workflows to remain DISABLED from instance_plugin_states")
 	}
-	if !d2.Container().IsActive(meetings.ModuleSlug) {
-		t.Fatalf("restart #2: expected meetings to remain ENABLED from instance_plugin_states")
+	if !d2.Container().IsActive(channels.ModuleSlug) {
+		t.Fatalf("restart #2: expected channels to remain ENABLED from instance_plugin_states")
 	}
 	if rec := doReq(d2.Router(), http.MethodGet, "/api/v1/workflows/templates", ""); rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "MODULE_DISABLED") {
 		t.Fatalf("restart #2 GET /api/v1/workflows/templates = %d body=%s, want 404 MODULE_DISABLED", rec.Code, rec.Body.String())
 	}
-	if rec := doReq(d2.Router(), http.MethodGet, "/api/v1/spaces/org-all/meetings", ""); rec.Code != http.StatusOK {
-		t.Fatalf("restart #2 GET /api/v1/spaces/org-all/meetings = %d body=%s, want 200", rec.Code, rec.Body.String())
+	if rec := doReq(d2.Router(), http.MethodGet, "/api/v1/channels", ""); rec.Code != http.StatusOK {
+		t.Fatalf("restart #2 GET /api/v1/channels = %d body=%s, want 200", rec.Code, rec.Body.String())
 	}
 }

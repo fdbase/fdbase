@@ -37,18 +37,6 @@ export interface ProbeAliasResult {
   hops: AliasProbeHopResult[];
 }
 
-export interface MeetingASRTestResult {
-  ok: boolean;
-  configured: boolean;
-  source: string;
-  provider_name?: string;
-  model?: string;
-  latency_ms: number;
-  text_preview?: string;
-  error?: string;
-  hint?: string;
-}
-
 export interface DailyUsagePoint {
   date: string;
   requests: number;
@@ -380,12 +368,6 @@ export const apiSettingsOps = {
       `/api/v1/gateway/aliases/${encodeURIComponent(alias)}/probe`,
       { method: "POST" },
     );
-  },
-
-  testMeetingASR(): Promise<MeetingASRTestResult> {
-    return requestJSON<MeetingASRTestResult>("/api/v1/meetings/asr/test", {
-      method: "POST",
-    });
   },
 
   getUsageSummaryExtended(days: number): Promise<UsageSummaryExtended> {

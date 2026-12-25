@@ -3,7 +3,6 @@ package bootstrap
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -14,12 +13,9 @@ import (
 	apigitkb "github.com/fdbase/fdbase/server/internal/api/gitkb"
 	"github.com/fdbase/fdbase/server/internal/api/httpx"
 	apikbconnectors "github.com/fdbase/fdbase/server/internal/api/kbconnectors"
-	apimeetings "github.com/fdbase/fdbase/server/internal/api/meetings"
-	apiops "github.com/fdbase/fdbase/server/internal/api/ops"
 	apiworkflows "github.com/fdbase/fdbase/server/internal/api/workflows"
 	"github.com/fdbase/fdbase/server/internal/compose"
 	"github.com/fdbase/fdbase/server/internal/compose/apibridge"
-	"github.com/fdbase/fdbase/server/internal/compose/meetingswire"
 	"github.com/fdbase/fdbase/server/internal/compose/providers"
 	"github.com/fdbase/fdbase/server/internal/compose/toolproviders"
 	"github.com/fdbase/fdbase/server/internal/compose/workflowexec"
@@ -32,8 +28,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 	"github.com/fdbase/fdbase/server/internal/modules/gitkb"
 	"github.com/fdbase/fdbase/server/internal/modules/kbconnectors"
-	"github.com/fdbase/fdbase/server/internal/modules/meetings"
-	"github.com/fdbase/fdbase/server/internal/modules/ontology"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	platformwebhooks "github.com/fdbase/fdbase/server/internal/platform/webhooks"
@@ -194,98 +188,6 @@ func sliceGitKB() BuiltinSlice {
 				Store: st.Store,
 				GitKB: svc,
 			}))
-			return nil
-		},
-	}
-}
-
-func sliceMeetings() BuiltinSlice {
-	return BuiltinSlice{
-		Slug:             meetings.ModuleSlug,
-		Manifest:         meetings.ManifestV2,
-		OpenAPIRegistrar: func() httpx.RouteRegistrar { return &apimeetings.Handler{} },
-		Apply: func(ctx context.Context, s *extruntime.Scope, st *BuiltinBootstrapState) error {
-			kbVFS := resolveService(st, CapKBVFS)
-			var meetingOpts []meetings.ServiceOption
-			if gwClient := resolveGatewayClient(st); gwClient != nil {
-				meetingOpts = append(meetingOpts, meetings.WithEnhancer(meetingswire.BuildLLMEnhancer(gwClient)))
-			}
-			if st.GWStore != nil {
-				meetingOpts = append(meetingOpts, meetings.WithASRResolver(meetingswire.BuildASRResolver(st.GWStore)))
-			}
-			meetingOpts = append(meetingOpts, meetingswire.BuildVoiceServiceOptions(meetingswire.VoiceServiceDeps{
-				Auth: st.AuthSvc, Store: st.Store, VFS: kbVFS, Vault: st.Vault, Audit: st.AuditSvc,
-				ExtRegistry: st.ExtRegistry, Container: st.Container, WireHub: resolveService(st, CapWireHub), PublicBaseURL: st.Cfg.PublicURL,
-			})...)
-			if strings.TrimSpace(st.Cfg.ASRURL) != "" {
-				asrClient, err := meetings.NewOpenAICompatibleASRClient(meetings.ASRConfig{
-					BaseURL: st.Cfg.ASRURL,
-					APIKey:  st.Cfg.ASRAPIKey,
-					Model:   st.Cfg.ASRModel,
-				})
-				if err != nil {
-					return fmt.Errorf("init meetings ASR client: %w", err)
-				}
-				extruntime.Provide(s, CapMeetingsASRClient, meetings.ASRClient(asrClient))
-				meetingOpts = append(meetingOpts, meetings.WithASRClient(asrClient))
-			}
-			actionBridge := meetingswire.NewActionApprovalBridge(st.ApprovalSvc, nil, st.AuthSvc)
-			meetingOpts = append(meetingOpts, meetings.WithActionApprovalBridge(actionBridge))
-			if st.Container != nil {
-				meetingOpts = append(meetingOpts, meetings.WithResolverRegistry(st.Container.Resolvers()))
-			}
-			mod := meetings.NewModule(st.DBMgr.Pooled(), st.EventBus, meetingOpts...)
-			mod.SetMigrationPool(st.DBMgr.Direct())
-			if err := bindExtensionLifecycle(ctx, st, s, mod); err != nil {
-				return err
-			}
-			svc := mod.Service()
-			svc.RegisterTranscriptionJobHandler(st.JobPool)
-			meetingswire.BindEvidenceBridgesInScope(s, svc, CapOntologyService, st.ApprovalSvc, st.EventBus)
-			s.RegisterApprovalHook(svc)
-			extruntime.Inject(s, CapOntologyService, func(child *extruntime.Scope, ontSvc *ontology.Service) error {
-				actionBridge.SetOntology(ontSvc)
-				child.Defer(func(context.Context) error { actionBridge.SetOntology(nil); return nil })
-				return nil
-			})
-			extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci contracts.ChunkIndexStore) error {
-				svc.SetChunkIndex(ci)
-				child.Defer(func(context.Context) error { svc.SetChunkIndex(nil); return nil })
-				return nil
-			})
-			extruntime.Provide(s, CapMeetingsService, svc)
-			extruntime.Provide(s, CapASRStatusProbe, apiops.ASRStatusProbe(func(pCtx context.Context, orgID string) (bool, string, string) {
-				_, status := svc.ResolveASR(pCtx, orgID)
-				return status.Configured, status.Source, status.Model
-			}))
-			extruntime.Provide(s, CapSearchEnricher, SearchEnricher(func(ss *compose.SearchService) { ss.Meetings = svc }))
-			RegisterDashboardCollectorInScope(s, st.DualLedgerSvc, st.ApprovalSvc, svc)
-			RegisterSpaceInUseGuardInScope(s, st.Store, "meetings", svc.HasSpaceMeetings)
-			s.RegisterSearchProvider(&providers.MeetingsSearchProvider{Meetings: svc}, extruntime.WithSearchKinds("meetings"), extruntime.WithSearchPriority(75))
-			s.RegisterResolver([]string{"meetings", "ext:meetings"}, &providers.MeetingsResolver{Store: st.Store, Meetings: svc})
-			if st.ToolRegistry != nil {
-				st.ToolRegistry.RegisterInScope(s, &toolproviders.MeetingsProvider{
-					GetService:       func() *meetings.Service { return svc },
-					ResolveSpaceSlug: resolveToolSpaceSlug(st),
-				})
-			}
-			s.RegisterScheduler(extruntime.ScheduledJobSpec{
-				Name: "meetings.purge_raw", Interval: 5 * time.Minute, TickTimeout: 60 * time.Second,
-			}, func(tCtx context.Context) {
-				if res, err := svc.PurgeExpiredRaw(tCtx, time.Now().UTC()); err != nil {
-					slog.Warn("meetings raw retention purge failed", "error", err)
-				} else if res != nil && res.PurgedCount > 0 {
-					slog.Info("purged expired raw meetings", "purged", res.PurgedCount, "audio_deleted", res.AudioFilesDeleted)
-				}
-			})
-			meetingsHandler := &apimeetings.Handler{
-				Auth:     st.AuthSvc,
-				Store:    st.Store,
-				Meetings: svc,
-				KBVFS:    apibridge.NewKBVFS(kbVFS),
-				Tables:   apibridge.NewTables(resolveService(st, CapTablesStore)),
-			}
-			extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(meetingsHandler))
 			return nil
 		},
 	}

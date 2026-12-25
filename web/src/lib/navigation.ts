@@ -86,7 +86,6 @@ const FALLBACK_NAV_SLUGS: Record<string, NavKey> = {
   tables: "tables",
   ontology: "ontology",
   "data-foundation": "ontology",
-  meetings: "meetings",
   approvals: "approvals",
   workflows: "workflows",
   automations: "workflows",

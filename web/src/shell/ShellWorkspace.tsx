@@ -836,9 +836,6 @@ function ShellWorkspaceInner(props: ShellWorkspaceProps) {
                 { spaceSlug: slug },
               );
             }}
-            onOpenMeeting={(slug, meetingId) => {
-              onNavigateTo("meetings", { spaceSlug: slug, target: meetingId });
-            }}
           />
         </Suspense>
       )}

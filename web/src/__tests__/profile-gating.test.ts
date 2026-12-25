@@ -239,7 +239,7 @@ describe("Profile Gating & Optional Backend Module Slugs (#200)", () => {
         false,
       );
 
-      // Enterprise with meetings, channels, kb-connectors enabled -> all retained slots visible; excised hub & cloud stay absent
+      // Enterprise with channels & kb-connectors enabled -> all retained slots visible; excised hub, meetings & cloud stay absent
       registry.applyUIManifest({
         profile: "enterprise",
         capabilities: {},
@@ -254,7 +254,7 @@ describe("Profile Gating & Optional Backend Module Slugs (#200)", () => {
       });
       const enabledCaps = registry.getCapabilitiesSnapshot();
       assert.equal(enabledCaps.isNavEnabled("hub"), false);
-      assert.equal(enabledCaps.isNavEnabled("meetings"), true);
+      assert.equal(enabledCaps.isNavEnabled("meetings"), false);
       assert.equal(enabledCaps.defaultNav, "ontology");
       assert.equal(
         enabledCaps.isExtensionEnabled("ext-channels", ["mod-channels", "channels"]),

@@ -18,8 +18,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_ROOT = path.resolve(__dirname, "../..");
 const SRC_DIR = path.join(WEB_ROOT, "src");
 
-describe("#166 P0 Regression: partial ui-manifest nav.workspace slots preserve all enabled Stage 3A builtin modules", () => {
-  it("keeps all 9 Stage 3A enterprise modules visible and routable when ui-manifest emits partial nav.workspace slots", () => {
+describe("#166 P0 Regression: partial ui-manifest nav.workspace slots preserve all enabled Stage 3B builtin modules", () => {
+  it("keeps all 8 Stage 3B enterprise modules visible and routable when ui-manifest emits partial nav.workspace slots", () => {
     const registry = new ShellPluginRegistry();
     const dispose = registerBuiltinShellPlugins(registry, { connectNavigation: false });
 
@@ -31,7 +31,6 @@ describe("#166 P0 Regression: partial ui-manifest nav.workspace slots preserve a
           { slug: "ext-vfs", enabled: true },
           { slug: "mod-tables", enabled: true },
           { slug: "mod-ontology", enabled: true },
-          { slug: "mod-meetings", enabled: true },
           { slug: "mod-workflows", enabled: true },
           { slug: "mod-dev-studio", enabled: true },
           { slug: "ext-refinery", enabled: true },
@@ -58,25 +57,24 @@ describe("#166 P0 Regression: partial ui-manifest nav.workspace slots preserve a
       assert.equal(
         caps.defaultNav,
         "ontology",
-        "Post-login defaultNav must resolve to ontology in Stage 3A",
+        "Post-login defaultNav must resolve to ontology in Stage 3B",
       );
       assert.deepEqual(
         workspaceKeys,
-        ["spaces", "tables", "ontology", "meetings"],
-        "All 4 Stage 3A workspace modules must remain visible",
+        ["spaces", "tables", "ontology"],
+        "All 3 Stage 3B core workspace modules must remain visible",
       );
       assert.deepEqual(
         opsKeys,
         ["approvals", "workflows", "dev_studio", "dashboard", "settings"],
         "All 5 operations modules must remain visible",
       );
-      assert.equal(routeKeys.length, 9, "All 9 Stage 3A view.route entries must remain routable");
+      assert.equal(routeKeys.length, 8, "All 8 Stage 3B view.route entries must remain routable");
 
       for (const nav of [
         "spaces",
         "tables",
         "ontology",
-        "meetings",
         "workflows",
         "dev_studio",
         "approvals",
@@ -86,6 +84,11 @@ describe("#166 P0 Regression: partial ui-manifest nav.workspace slots preserve a
         assert.equal(caps.isNavEnabled(nav), true, `${nav} must be enabled`);
         assert.ok(registry.getRouteEntry(nav), `${nav} route must not redirect to #/approvals`);
       }
+      assert.equal(
+        caps.isNavEnabled("meetings"),
+        false,
+        "Excised Stage 3B meetings must remain disabled without external sidecar slot",
+      );
 
       // Third-party plugin nav.workspace contribution appends cleanly alongside builtins
       registry.applyUIManifest({

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -20,7 +21,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/modules/collab"
 	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
-	"github.com/fdbase/fdbase/server/internal/modules/meetings"
 	_ "github.com/fdbase/fdbase/server/internal/modules/ragpgvector"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
@@ -85,8 +85,7 @@ type SearchService struct {
 	ResolverRegistry *extruntime.ResolverRegistry
 
 	// Optional enrichment collaborators (nil-safe when disabled).
-	Collab   *collab.Service
-	Meetings *meetings.Service
+	Collab *collab.Service
 
 	// Legacy fields preserved solely for zero-breakage compatibility with existing test wiring.
 	KBVFS      *kb.VFSService
@@ -131,7 +130,6 @@ func (s *SearchService) ensureRegistries() (*extruntime.SearchRegistry, *extrunt
 					Tables:     s.Tables,
 					Approvals:  s.Approvals,
 				},
-				Meetings:  s.Meetings,
 				Workflows: s.Workflows,
 				DevStudio: s.DevStudio,
 				Collab:    s.Collab,
@@ -149,7 +147,7 @@ func (s *SearchService) ensureRegistries() (*extruntime.SearchRegistry, *extrunt
 
 func (s *SearchService) hasLegacyFields() bool {
 	return s.KBVFS != nil || s.KBSearch != nil || s.Tables != nil || s.Approvals != nil ||
-		s.Meetings != nil || s.Workflows != nil ||
+		s.Workflows != nil ||
 		s.DevStudio != nil || s.Collab != nil
 }
 
@@ -699,12 +697,6 @@ func (s *SearchService) resolveChunkTitleAndRoute(
 		if title, ok := meetingCache[meetingID]; ok && title != "" {
 			return title, routeHint
 		}
-		if s.Meetings != nil && meetingID != "" {
-			if m, err := s.Meetings.GetMeeting(ctx, meetingID); err == nil && strings.TrimSpace(m.Title) != "" {
-				meetingCache[meetingID] = strings.TrimSpace(m.Title)
-				return meetingCache[meetingID], routeHint
-			}
-		}
 		if metaTitle != "" {
 			return metaTitle, routeHint
 		}
@@ -784,11 +776,69 @@ func extractAnchorStartMS(anchorMeta map[string]any) int64 {
 		}
 	}
 	if tStr, ok := anchorMeta["t"].(string); ok {
-		if ms, ok2 := meetings.ParseAnchorTimeMS(tStr); ok2 && ms > 0 {
+		if ms, ok2 := parseAnchorTimeMS(tStr); ok2 && ms > 0 {
 			return ms
 		}
 	}
 	return 0
+}
+
+func parseAnchorTimeMS(raw string) (int64, bool) {
+	s := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "t="))
+	if s == "" {
+		return 0, false
+	}
+	if !strings.Contains(s, ":") && !strings.ContainsAny(s, ".,") {
+		v, err := strconv.ParseInt(s, 10, 64)
+		if err != nil || v < 0 {
+			return 0, false
+		}
+		return v, true
+	}
+	var fracMS int64
+	if idx := strings.IndexAny(s, ".,"); idx >= 0 {
+		frac := strings.TrimSpace(s[idx+1:])
+		s = s[:idx]
+		if frac != "" {
+			if len(frac) > 3 {
+				frac = frac[:3]
+			}
+			for len(frac) < 3 {
+				frac += "0"
+			}
+			v, err := strconv.ParseInt(frac, 10, 64)
+			if err != nil || v < 0 {
+				return 0, false
+			}
+			fracMS = v
+		}
+	}
+	if !strings.Contains(s, ":") {
+		v, err := strconv.ParseInt(s, 10, 64)
+		if err != nil || v < 0 {
+			return 0, false
+		}
+		return v*1000 + fracMS, true
+	}
+	parts := strings.Split(s, ":")
+	if len(parts) == 2 {
+		m, err1 := strconv.ParseInt(parts[0], 10, 64)
+		sec, err2 := strconv.ParseInt(parts[1], 10, 64)
+		if err1 != nil || err2 != nil || m < 0 || sec < 0 || sec >= 60 {
+			return 0, false
+		}
+		return (m*60+sec)*1000 + fracMS, true
+	}
+	if len(parts) == 3 {
+		h, err1 := strconv.ParseInt(parts[0], 10, 64)
+		m, err2 := strconv.ParseInt(parts[1], 10, 64)
+		sec, err3 := strconv.ParseInt(parts[2], 10, 64)
+		if err1 != nil || err2 != nil || err3 != nil || h < 0 || m < 0 || m >= 60 || sec < 0 || sec >= 60 {
+			return 0, false
+		}
+		return (h*3600+m*60+sec)*1000 + fracMS, true
+	}
+	return 0, false
 }
 
 func extsdkPrincipalFromContext(ctx context.Context, authSvc *auth.Service) extsdk.Principal {

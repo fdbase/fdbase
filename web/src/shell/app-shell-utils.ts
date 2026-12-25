@@ -42,7 +42,7 @@ export interface NativeNotificationPayload {
   body: string;
   routePath: string;
   tag: string;
-  category: "approval" | "meeting";
+  category: "approval";
 }
 
 export type ResolvedUriAction =
@@ -281,27 +281,6 @@ export function parseApprovalSseCount(rawData: string): number | null {
   } catch {
     return null;
   }
-}
-
-export function buildMeetingReadySseNotification(
-  rawData: string,
-  locale: string,
-): NativeNotificationPayload {
-  let meetingTitle = "";
-  try {
-    const parsed = JSON.parse(rawData || "{}") as { title?: string };
-    meetingTitle = typeof parsed.title === "string" ? parsed.title.trim() : "";
-  } catch {
-    // Ignore malformed SSE payload.
-  }
-  const isZh = locale.toLowerCase().startsWith("zh");
-  return {
-    title: isZh ? "FDBase · 会议转写与纪要已完成" : "FDBase · Meeting Transcript Ready",
-    body: meetingTitle || (isZh ? "点击查看最新会议纪要与行动项" : "Click to open meeting summary"),
-    routePath: "/meetings",
-    tag: `meeting-ready-${meetingTitle || "latest"}`,
-    category: "meeting",
-  };
 }
 
 export function resolveNavFromUri(

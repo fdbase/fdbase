@@ -11,7 +11,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/ext/registry"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
-	"github.com/fdbase/fdbase/server/internal/modules/meetings"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
@@ -24,7 +23,6 @@ type ResourceResolveProvider struct {
 	Approvals   *approvals.Service
 	ConvStore   contracts.ConversationReadStore
 	ExtRegistry *registry.Registry
-	GetMeetings func() *meetings.Service
 	GetWorkflow func() *workflows.Service
 }
 
@@ -90,10 +88,6 @@ func (p *ResourceResolveProvider) Execute(ctx context.Context, inv contracts.Too
 		"target":     target,
 	}
 
-	var meetingsSvc *meetings.Service
-	if p.GetMeetings != nil {
-		meetingsSvc = p.GetMeetings()
-	}
 	var workflowsSvc *workflows.Service
 	if p.GetWorkflow != nil {
 		workflowsSvc = p.GetWorkflow()
@@ -135,13 +129,6 @@ func (p *ResourceResolveProvider) Execute(ctx context.Context, inv contracts.Too
 						meta["record"] = rec
 					}
 				}
-			}
-		}
-	case "meeting":
-		if meetingsSvc != nil {
-			if m, err := meetingsSvc.GetMeeting(ctx, target); err == nil && m != nil {
-				summary = fmt.Sprintf("会议 **%s** (行动项=%d)", m.Title, len(m.ActionItems))
-				meta["meeting"] = m
 			}
 		}
 	case "workflow":

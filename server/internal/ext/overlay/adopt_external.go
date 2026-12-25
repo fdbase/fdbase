@@ -116,6 +116,15 @@ var externalPluginTableWhitelist = map[string]ExternalPluginTableSpec{
 			"meetings",
 			"meeting_rules",
 			"meeting_attachments",
+			"org_voiceprint_policies",
+			"speaker_voiceprints",
+			"voiceprint_prototypes",
+			"asr_glossary_terms",
+			"asr_evolution_candidates",
+			"capture_sessions",
+			"audio_segments",
+			"meeting_action_proposals",
+			"meeting_evidence_links",
 		},
 	},
 	"workspace-projects": {
@@ -146,14 +155,19 @@ var externalPluginTableWhitelist = map[string]ExternalPluginTableSpec{
 // whereas external workspace-suite plugin PGStore queries unconditionally reference
 // `space_slug TEXT NOT NULL DEFAULT ”`.
 var spaceSlugBackfillTables = map[string]struct{}{
-	"calendars":           {},
-	"calendar_events":     {},
-	"meetings":            {},
-	"meeting_rules":       {},
-	"projects":            {},
-	"conversations":       {},
-	"conversation_groups": {},
-	"agent_profiles":      {},
+	"calendars":                {},
+	"calendar_events":          {},
+	"meetings":                 {},
+	"meeting_rules":            {},
+	"asr_glossary_terms":       {},
+	"asr_evolution_candidates": {},
+	"capture_sessions":         {},
+	"meeting_action_proposals": {},
+	"meeting_evidence_links":   {},
+	"projects":                 {},
+	"conversations":            {},
+	"conversation_groups":      {},
+	"agent_profiles":           {},
 }
 
 // protectedCoreTables explicitly blocks any attempt to move or alter core kernel or

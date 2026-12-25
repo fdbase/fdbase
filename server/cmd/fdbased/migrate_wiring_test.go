@@ -27,7 +27,6 @@ func TestKnownBuiltinModuleMigrations_AllRetainedModulesRegistered(t *testing.T)
 		"dev-studio",
 		"git-kb",
 		"kb-connectors",
-		"meetings",
 		"ontology",
 		"workflows",
 	}
@@ -43,9 +42,9 @@ func TestKnownBuiltinModuleMigrations_AllRetainedModulesRegistered(t *testing.T)
 			t.Fatalf("expected embedded migrations for module %q, got none", slug)
 		}
 	}
-	for _, excised := range []string{"agent-rooms", "cloud-assets", "conversations", "mod-calendar", "projects"} {
+	for _, excised := range []string{"agent-rooms", "cloud-assets", "conversations", "meetings", "mod-calendar", "projects"} {
 		if _, ok := mods[excised]; ok {
-			t.Fatalf("Stage 3A excised module %q must not be registered in knownBuiltinModuleMigrations", excised)
+			t.Fatalf("Stage 3A/3B excised module %q must not be registered in knownBuiltinModuleMigrations", excised)
 		}
 	}
 }

@@ -137,6 +137,14 @@ func TestDataFoundationProfiles_BaseFDEWorkspaceAndBackwardCompat(t *testing.T) 
 			t.Errorf("enterprise profile missing canonical plugin %q", req)
 		}
 	}
+	// Stage 3B: mod-meetings / ext-meetings is permanently excised from all built-in profiles.
+	for name, cfg := range builtin {
+		for _, excised := range []string{"ext-meetings", "mod-meetings", "meetings"} {
+			if slices.Contains(cfg.EnabledPlugins, excised) || slices.Contains(cfg.OptionalPlugins, excised) {
+				t.Errorf("profile %q must not reference excised %q in EnabledPlugins/OptionalPlugins", name, excised)
+			}
+		}
+	}
 
 	// 7. Helper classifiers.
 	if got, ok := extsdk.NormalizeProfileName("  FDE "); !ok || got != extsdk.ProfileFDE {

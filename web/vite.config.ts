@@ -2,54 +2,11 @@ import { fileURLToPath, URL } from "node:url";
 
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { defineConfig, loadEnv, type Plugin } from "vite";
+import { defineConfig } from "vite";
 
-const VIRTUAL_EMPTY_WORKSPACE_PLUGINS_ID = "\0fdbase:builtin-plugins-workspace-empty";
-
-/**
- * Explicit opt-in compile-time workspace stripping (`VITE_FDBASE_STRIP_WORKSPACE=1`).
- * By default (including `base` / `fde` / `workspace` / `enterprise` builds), FDBase ships
- * a single full lazy-loaded Web bundle where Workspace Suite views stay code-split in async
- * chunks (0 B impact on the main `dist/assets/index-*.js` entry bundle).
- * Only when `VITE_FDBASE_STRIP_WORKSPACE=1|true` is explicitly set does Rollup redirect
- * `builtin-plugins-workspace.ts` to an empty virtual stub.
- */
-function fdbaseWorkspaceProfilePlugin(pruneWorkspaceSuite: boolean): Plugin {
+export default defineConfig(() => {
   return {
-    name: "fdbase-workspace-profile-prune",
-    enforce: "pre",
-    resolveId(source, importer) {
-      if (!pruneWorkspaceSuite) return null;
-      if (
-        importer &&
-        /builtin-plugins(?:\.ts)?$/.test(importer) &&
-        /(?:^|\/)builtin-plugins-workspace(?:\.ts)?$/.test(source)
-      ) {
-        return VIRTUAL_EMPTY_WORKSPACE_PLUGINS_ID;
-      }
-      return null;
-    },
-    load(id) {
-      if (id === VIRTUAL_EMPTY_WORKSPACE_PLUGINS_ID) {
-        return [
-          "export const WORKSPACE_SHELL_PLUGIN_IDS = Object.freeze([]);",
-          "export function createWorkspaceShellPlugins() { return []; }",
-        ].join("\n");
-      }
-      return null;
-    },
-  };
-}
-
-export default defineConfig(({ mode }) => {
-  const env = loadEnv(mode, process.cwd(), "VITE_");
-  const rawStripWorkspace =
-    process.env.VITE_FDBASE_STRIP_WORKSPACE ?? env.VITE_FDBASE_STRIP_WORKSPACE ?? "";
-  const stripWorkspace = rawStripWorkspace.trim().toLowerCase();
-  const pruneWorkspaceSuite = stripWorkspace === "1" || stripWorkspace === "true";
-
-  return {
-    plugins: [fdbaseWorkspaceProfilePlugin(pruneWorkspaceSuite), react(), tailwindcss()],
+    plugins: [react(), tailwindcss()],
     resolve: {
       alias: {
         "@": fileURLToPath(new URL("./src", import.meta.url)),

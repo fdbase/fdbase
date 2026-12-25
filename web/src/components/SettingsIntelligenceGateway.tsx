@@ -1,16 +1,4 @@
-import {
-  Activity,
-  ArrowLeft,
-  ArrowUpRight,
-  Filter,
-  Mic,
-  Plus,
-  Radio,
-  RefreshCw,
-  Save,
-  Trash2,
-  X,
-} from "lucide-react";
+import { Activity, ArrowLeft, Filter, Plus, Radio, RefreshCw, Save, Trash2, X } from "lucide-react";
 import { type KeyboardEvent, useEffect, useMemo, useState } from "react";
 
 import { api } from "@/api";
@@ -19,7 +7,6 @@ import {
   ProbePulseIndicator,
 } from "@/components/fabric-visuals/GatewayTelemetryVisual";
 import { ToneButton } from "@/components/ui/button";
-import { ToneCallout } from "@/components/ui/callout";
 import { ToneCard } from "@/components/ui/card";
 import { ToneEmptyState } from "@/components/ui/empty-state";
 import { TONE_ICON_STROKE, ToneStatusIcon } from "@/components/ui/icons";
@@ -29,14 +16,12 @@ import { ToneSeparator } from "@/components/ui/separator";
 import { ToneStatefulButton } from "@/components/ui/stateful-button";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneTransitionPanel } from "@/components/ui/transition-panel";
-import { apiSettingsOps, type MeetingASRTestResult } from "@/lib/api-settings-ops";
+import { apiSettingsOps } from "@/lib/api-settings-ops";
 import { FALLBACK_GATEWAY_PRESETS, resolveGatewayErrorMessage } from "@/lib/gateway-presets";
-import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
-import type { CatalogEntry, MeetingASRStatus, ModelProvider } from "@/types";
+import type { CatalogEntry, ModelProvider } from "@/types";
 
-import { resolveAsrUnconfiguredHint } from "./meetings/meeting-utils";
 import { ProviderLogo } from "./ProviderLogo";
 import { GatewayAdvancedSection } from "./settings/gateway/GatewayAdvancedSection";
 import { GatewayCoreForm } from "./settings/gateway/GatewayCoreForm";
@@ -58,60 +43,14 @@ export function SettingsIntelligenceGateway({
   providers,
   defaultCurrency,
   onProvidersChanged,
-  onNavigateRouting,
 }: SettingsIntelligenceGatewayProps) {
-  const { locale, toneLocale, t } = useI18n();
+  const { locale, t } = useI18n();
   const isZh = locale === "zh-CN";
 
-  const [asrStatus, setAsrStatus] = useState<MeetingASRStatus | null>(null);
-  const [testingAsr, setTestingAsr] = useState(false);
-  const [asrTestResult, setAsrTestResult] = useState<MeetingASRTestResult | null>(null);
   const [probingAllProviders, setProbingAllProviders] = useState<{
     done: number;
     total: number;
   } | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    api
-      .getMeetingASRStatus()
-      .then((res) => {
-        if (active) setAsrStatus(res);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [providers.length]);
-
-  async function handleTestAsr() {
-    if (testingAsr) return;
-    setTestingAsr(true);
-    try {
-      const res = await apiSettingsOps.testMeetingASR();
-      setAsrTestResult(res);
-      if (res.ok) {
-        toneToast.success(
-          t("settings.asr.probePassedToast", {
-            latency: res.latency_ms,
-            provider: res.model || res.source || "ASR",
-          }),
-        );
-      } else {
-        toneToast.error(
-          resolveAsrUnconfiguredHint(
-            res.error || res.hint,
-            isZh,
-            t("settings.asr.probeFailedToast"),
-          ),
-        );
-      }
-    } catch (err) {
-      toneToast.error(formatHumanError(err, t, "settings.asr.probeFailedToast").message);
-    } finally {
-      setTestingAsr(false);
-    }
-  }
 
   async function handleProbeAllProviders() {
     const enabled = providers.filter((p) => p.enabled);
@@ -333,95 +272,6 @@ export function SettingsIntelligenceGateway({
           </ToneCard>
         </div>
       )}
-
-      {/* Voice ASR Endpoint Diagnostics & Live Probe */}
-      <ToneCard className="min-w-0 space-y-3 p-4">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <Mic
-              className="h-4 w-4 shrink-0 text-[var(--tone-ink-secondary)]"
-              strokeWidth={TONE_ICON_STROKE}
-              absoluteStrokeWidth
-            />
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[length:var(--tone-text-caption)] font-semibold text-[var(--tone-ink)]">
-                  {t("settings.asr.title")}
-                </span>
-                <span className="inline-flex items-center gap-1.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
-                  <ToneStatusIcon tone={asrStatus?.configured ? "success" : "neutral"} size={13} />
-                  <span>
-                    {asrStatus?.configured
-                      ? t("settings.asr.statusConfigured")
-                      : t("settings.asr.statusUnconfigured")}
-                  </span>
-                </span>
-                {asrStatus?.model && (
-                  <span className="font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                    {asrStatus.model}
-                  </span>
-                )}
-              </div>
-              <p className="mt-0.5 text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-                {asrStatus?.configured
-                  ? t("settings.asr.activeBackend", {
-                      provider: asrStatus.provider_name || asrStatus.source || "ASR",
-                    })
-                  : resolveAsrUnconfiguredHint(
-                      asrStatus?.hint,
-                      isZh,
-                      t("settings.asr.unconfiguredHint"),
-                    )}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            {onNavigateRouting && (
-              <ToneButton variant="ghost" size="xs" onClick={onNavigateRouting}>
-                {t("settings.asr.configureSlot")}
-                <ArrowUpRight
-                  className="h-3.5 w-3.5"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-              </ToneButton>
-            )}
-            <ToneButton
-              variant="secondary"
-              size="xs"
-              loading={testingAsr}
-              onClick={() => void handleTestAsr()}
-            >
-              <Activity
-                className="h-3.5 w-3.5"
-                strokeWidth={TONE_ICON_STROKE}
-                absoluteStrokeWidth
-              />
-              {t("settings.asr.testEndpoint")}
-            </ToneButton>
-          </div>
-        </div>
-
-        {asrTestResult && (
-          <ToneCallout
-            tone={asrTestResult.ok ? "success" : "warning"}
-            title={null}
-            locale={toneLocale}
-          >
-            {asrTestResult.ok
-              ? t("settings.asr.probeSucceeded", {
-                  latency: asrTestResult.latency_ms,
-                  provider: `${asrTestResult.provider_name || asrTestResult.source}${asrTestResult.model ? ` (${asrTestResult.model})` : ""}`,
-                })
-              : resolveAsrUnconfiguredHint(
-                  asrTestResult.error || asrTestResult.hint,
-                  isZh,
-                  t("settings.asr.unreachable"),
-                )}
-          </ToneCallout>
-        )}
-      </ToneCard>
 
       <GatewayDialogs
         catalogOpen={catalogOpen}

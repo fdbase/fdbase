@@ -1,5 +1,4 @@
 import { kbApi } from "../api/kb.ts";
-import { meetingsApi } from "../api/meetings.ts";
 import { tablesApi } from "../api/tables.ts";
 import { apiKb } from "./api-kb.ts";
 import { apiOps } from "./api-ops.ts";
@@ -9,18 +8,7 @@ import type {
   BatchProposeResponse,
   CellSource,
   CommentItem,
-  CreateMeetingActionItemRequest,
-  EnhanceMeetingOptions,
   GitSyncRun,
-  MeetingASRStatus,
-  MeetingActionItem,
-  MeetingAttachment,
-  MeetingItem,
-  MeetingSpeakerStat,
-  PushMeetingActionItemRequest,
-  PushMeetingActionItemResponse,
-  RenameMeetingSpeakerRequest,
-  RetryMeetingTranscribeRequest,
   TableField,
   TableFieldType,
   TableQueryResponse,
@@ -28,8 +16,6 @@ import type {
   TableSummary,
   TableView,
   TableViewKind,
-  UpdateMeetingRequest,
-  UpdateMeetingSegmentRequest,
 } from "@/types";
 
 export interface FileVersionItem {
@@ -452,16 +438,6 @@ export interface TableAggregateResponse {
 }
 
 export type TableAggregateAdvancedResponse = TableAggregateResponse;
-
-export interface MeetingRecipeRunResult {
-  recipe_id?: string;
-  recipe_name: string;
-  meeting_ids: string[];
-  summary_md: string;
-  action_items: MeetingActionItem[];
-  proposed_rows: Array<Record<string, unknown>>;
-  target_table_id?: string;
-}
 
 export interface OrgUserSummary {
   id: string;
@@ -1004,113 +980,6 @@ export const apiData = {
       options,
     );
     return unwrapItems(res);
-  },
-
-  // --- Meetings Extended ---
-  getMeetingAudioUrl(id: string): string {
-    return meetingsApi.getMeetingAudioUrl(id);
-  },
-
-  getMeetingExportUrl(id: string, format: "md" | "srt" | "vtt"): string {
-    return meetingsApi.getMeetingExportUrl(id, format);
-  },
-
-  getMeetingASRStatus(): Promise<MeetingASRStatus> {
-    return meetingsApi.getMeetingASRStatus();
-  },
-
-  updateMeeting(id: string, patch: UpdateMeetingRequest): Promise<MeetingItem> {
-    return meetingsApi.updateMeeting(id, patch);
-  },
-
-  deleteMeeting(id: string): Promise<{ deleted: string }> {
-    return meetingsApi.deleteMeeting(id);
-  },
-
-  uploadMeetingAudio(id: string, formData: FormData): Promise<MeetingItem> {
-    return meetingsApi.uploadMeetingAudio(id, formData);
-  },
-
-  retryMeetingTranscribe(id: string, opts?: RetryMeetingTranscribeRequest): Promise<MeetingItem> {
-    return meetingsApi.retryMeetingTranscribe(id, opts);
-  },
-
-  getMeetingSpeakers(id: string): Promise<MeetingSpeakerStat[]> {
-    return meetingsApi.getMeetingSpeakers(id);
-  },
-
-  renameMeetingSpeaker(id: string, input: RenameMeetingSpeakerRequest): Promise<MeetingItem> {
-    return meetingsApi.renameMeetingSpeaker(id, input);
-  },
-
-  updateMeetingSegment(
-    id: string,
-    segId: string,
-    input: UpdateMeetingSegmentRequest,
-  ): Promise<MeetingItem> {
-    return meetingsApi.updateMeetingSegment(id, segId, input);
-  },
-
-  enhanceMeeting(id: string, opts?: EnhanceMeetingOptions): Promise<MeetingItem> {
-    return meetingsApi.enhanceMeeting(id, opts);
-  },
-
-  listMeetingAttachments(id: string): Promise<MeetingAttachment[]> {
-    return meetingsApi.listMeetingAttachments(id);
-  },
-
-  uploadMeetingAttachment(
-    id: string,
-    formData: FormData,
-  ): Promise<{ attachment: MeetingAttachment; meeting?: MeetingItem }> {
-    return meetingsApi.uploadMeetingAttachment(id, formData);
-  },
-
-  deleteMeetingAttachment(id: string, attId: string): Promise<{ deleted: string }> {
-    return meetingsApi.deleteMeetingAttachment(id, attId);
-  },
-
-  runMeetingRecipe(input: {
-    recipe_id: string;
-    meeting_ids: string[];
-  }): Promise<MeetingRecipeRunResult> {
-    return requestJSON<MeetingRecipeRunResult>("/api/v1/meetings/recipes/run", {
-      method: "POST",
-      body: JSON.stringify(input),
-    });
-  },
-
-  createMeetingActionItem(
-    meetingId: string,
-    input: CreateMeetingActionItemRequest,
-  ): Promise<MeetingItem> {
-    return meetingsApi.createMeetingActionItem(meetingId, input);
-  },
-
-  updateMeetingActionItem(
-    meetingId: string,
-    itemId: string,
-    input: {
-      status?: string;
-      title?: string;
-      owner?: string;
-      due_date?: string;
-      priority?: string;
-    },
-  ): Promise<MeetingItem> {
-    return meetingsApi.updateMeetingActionItem(meetingId, itemId, input);
-  },
-
-  deleteMeetingActionItem(meetingId: string, itemId: string): Promise<MeetingItem> {
-    return meetingsApi.deleteMeetingActionItem(meetingId, itemId);
-  },
-
-  pushMeetingActionItem(
-    meetingId: string,
-    itemId: string,
-    input: PushMeetingActionItemRequest,
-  ): Promise<PushMeetingActionItemResponse> {
-    return meetingsApi.pushMeetingActionItem(meetingId, itemId, input);
   },
 
   // --- Collab Extended ---

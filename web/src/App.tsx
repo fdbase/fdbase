@@ -30,7 +30,6 @@ import {
   type AppGate,
   type SetupDefaults,
   buildApprovalNativeNotification,
-  buildMeetingReadySseNotification,
   canUserReadSystemInfo,
   computePostSnoozeUpdateStatus,
   computeRouteStateFromHash,
@@ -420,9 +419,6 @@ function AuthenticatedApp() {
         "approval_created",
         "approval_pending",
         "approval_decided",
-        "meeting_transcribed",
-        "meeting_ready",
-        "agent_run_completed",
         "ui_manifest_changed",
       ],
       onAuthRevoked: () => handleAuthRevoked(),
@@ -456,14 +452,6 @@ function AuthenticatedApp() {
               if (nextManifest) shellPluginRegistry.applyUIManifest(nextManifest);
             })
             .catch(() => {});
-          return;
-        }
-        const notifyNative = getDesktopBridge()?.notifyNative;
-        if (typeof notifyNative !== "function") return;
-        if (eventType === "meeting_transcribed" || eventType === "meeting_ready") {
-          void notifyNative(buildMeetingReadySseNotification(rawData, localeRef.current)).catch(
-            () => {},
-          );
           return;
         }
       },

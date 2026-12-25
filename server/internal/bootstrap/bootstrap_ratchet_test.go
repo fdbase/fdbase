@@ -21,7 +21,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/modules/gitkb"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/kbconnectors"
-	"github.com/fdbase/fdbase/server/internal/modules/meetings"
 	"github.com/fdbase/fdbase/server/internal/modules/ontology"
 	"github.com/fdbase/fdbase/server/internal/modules/ragpgvector"
 	"github.com/fdbase/fdbase/server/internal/modules/refinery"
@@ -192,7 +191,6 @@ func TestAllFirstPartyModules_AuthoritativeManifestSSOT(t *testing.T) {
 		{"gitkb", gitkb.Manifest, gitkb.ManifestV2},
 		{"kb", kb.Manifest, kb.ManifestV2},
 		{"kbconnectors", kbconnectors.Manifest, kbconnectors.ManifestV2},
-		{"meetings", meetings.Manifest, meetings.ManifestV2},
 		{"ontology", ontology.Manifest, ontology.ManifestV2},
 		{"ragpgvector", ragpgvector.Manifest, ragpgvector.ManifestV2},
 		{"refinery", refinery.Manifest, refinery.ManifestV2},
@@ -273,16 +271,17 @@ func TestProfiles_MinimalFDEWorkspaceEnterprise_BootCleanlyWithAuthoritativeMani
 		{
 			name:           config.ProfileFDE,
 			expectActive:   []string{ontology.ModuleSlug, connectors.ModuleSlug, kb.ModuleSlug, tables.ModuleSlug, collab.ModuleSlug, devstudio.ModuleSlug, workflows.ModuleSlug, gitkb.ModuleSlug, kbconnectors.ModuleSlug},
-			expectInactive: []string{channels.ModuleSlug, meetings.ModuleSlug},
+			expectInactive: []string{channels.ModuleSlug, "meetings"},
 		},
 		{
 			name:           config.ProfileWorkspace,
 			expectActive:   []string{kb.ModuleSlug, tables.ModuleSlug, channels.ModuleSlug, collab.ModuleSlug, ontology.ModuleSlug},
-			expectInactive: []string{devstudio.ModuleSlug, gitkb.ModuleSlug, workflows.ModuleSlug, meetings.ModuleSlug},
+			expectInactive: []string{devstudio.ModuleSlug, gitkb.ModuleSlug, workflows.ModuleSlug, "meetings"},
 		},
 		{
-			name:         config.ProfileEnterprise,
-			expectActive: []string{kb.ModuleSlug, tables.ModuleSlug, channels.ModuleSlug, devstudio.ModuleSlug, workflows.ModuleSlug, gitkb.ModuleSlug, collab.ModuleSlug, kbconnectors.ModuleSlug, connectors.ModuleSlug, meetings.ModuleSlug, ontology.ModuleSlug},
+			name:           config.ProfileEnterprise,
+			expectActive:   []string{kb.ModuleSlug, tables.ModuleSlug, channels.ModuleSlug, devstudio.ModuleSlug, workflows.ModuleSlug, gitkb.ModuleSlug, collab.ModuleSlug, kbconnectors.ModuleSlug, connectors.ModuleSlug, ontology.ModuleSlug},
+			expectInactive: []string{"meetings"},
 		},
 	}
 

@@ -170,8 +170,9 @@ func BuiltinProfiles() map[ProfileName]ProfileConfig {
 //   - base:       Data Foundation core (Ontology, Connectors, VFS, Tables, Collab, DevStudio)
 //   - fde:        Base + Workflows + GitKB + KB Connectors + optional Refinery/RAG (Fit-Out ready, zero office UI)
 //   - workspace:  Polymorphic knowledge & collaboration suite (VFS, Tables, Conversations, Projects,
-//                 Collab, Channels, Samples, Ontology + optional Git/Meetings/Calendar/Refinery/RAG)
-//   - enterprise: Full built-in platform (all 17 built-in modules + optional Refinery/RAG)
+//                 Collab, Channels, Samples, Ontology + optional Git/Calendar/Refinery/RAG)
+//   - enterprise: Full built-in platform (retained built-in modules + optional Refinery/RAG;
+//                 office meetings/calendar/projects/hub-chat delivered via external workspace-suite)
 func DefaultProfile(name ProfileName) (ProfileConfig, bool) {
 	switch name {
 	case ProfileMinimal:
@@ -233,7 +234,6 @@ func DefaultProfile(name ProfileName) (ProfileConfig, bool) {
 			},
 			OptionalPlugins: []string{
 				"ext-git",
-				"ext-meetings",
 				"ext-calendar",
 				"ext-refinery",
 				"ext-rag-pgvector",
@@ -243,7 +243,7 @@ func DefaultProfile(name ProfileName) (ProfileConfig, bool) {
 	case ProfileEnterprise:
 		return ProfileConfig{
 			Name:        ProfileEnterprise,
-			Description: "Full workspace plus Ontology, Connectors, Git, Meetings, Calendar, Workflows, AgentRooms, CloudAssets, KB Connectors, DevStudio, Channels, and optional Refinery/RAG.",
+			Description: "Full workspace plus Ontology, Connectors, Git, Calendar, Workflows, AgentRooms, CloudAssets, KB Connectors, DevStudio, Channels, and optional Refinery/RAG.",
 			EnabledPlugins: []string{
 				"ext-vfs",
 				"ext-tables",
@@ -254,7 +254,6 @@ func DefaultProfile(name ProfileName) (ProfileConfig, bool) {
 				"ext-ontology",
 				"ext-connectors",
 				"ext-git",
-				"ext-meetings",
 				"ext-calendar",
 				"ext-workflows",
 				"ext-agentrooms",

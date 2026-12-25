@@ -427,27 +427,16 @@ describe("P0 Regression: TablesView query/aggregate single-fire & zero fields lo
   });
 });
 
-describe("P3 Polish Guardrails: Settings ASR i18n, Meetings search width, Mobile Hub truncation & CreateSpaceDialog hash close", () => {
-  it("localizes Settings ASR endpoint cleanly and auto-closes CreateSpaceDialog on route/hash navigation", () => {
+describe("P3 Polish Guardrails: Excised Gateway ASR cleanup & CreateSpaceDialog hash close", () => {
+  it("keeps SettingsIntelligenceGateway decoupled from excised meetings ASR and auto-closes CreateSpaceDialog on hash navigation", () => {
     const settingsSrc = fs.readFileSync(
       path.join(SRC_DIR, "components/SettingsIntelligenceGateway.tsx"),
       "utf8",
     );
-    assert.ok(
-      settingsSrc.includes("resolveAsrUnconfiguredHint("),
-      "SettingsIntelligenceGateway must filter backend Chinese ASR hints via resolveAsrUnconfiguredHint",
-    );
-    assert.ok(settingsSrc.includes('t("settings.asr.unconfiguredHint")'));
+    assert.equal(settingsSrc.includes("meeting-utils"), false);
+    assert.equal(settingsSrc.includes("getMeetingASRStatus"), false);
+    assert.equal(settingsSrc.includes("testMeetingASR"), false);
     assert.equal(settingsSrc.includes("未检测到语音转写服务"), false);
-
-    const meetingsPaneSrc = fs.readFileSync(
-      path.join(SRC_DIR, "components/meetings/MeetingTranscriptPane.tsx"),
-      "utf8",
-    );
-    assert.ok(
-      meetingsPaneSrc.includes("min-w-[200px]") && meetingsPaneSrc.includes("sm:w-56"),
-      "MeetingTranscriptPane search box must enforce min-w-[200px] / sm:w-56 to avoid placeholder truncation",
-    );
 
     const appSrc = fs.readFileSync(path.join(SRC_DIR, "App.tsx"), "utf8");
     const onHashIdx = appSrc.indexOf("const onHashChange = () => {");
