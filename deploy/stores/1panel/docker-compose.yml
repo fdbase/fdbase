@@ -155,6 +155,34 @@ services:
     labels:
       createdBy: "Apps"
 
+  # Optional Profile: --profile ext-dify (UID 10002 Dify .difypkg plugin runtime sidecar)
+  fdbase-dify-runtime:
+    image: ${FDBASE_DIFY_RUNTIME_IMAGE:-ghcr.io/fdbase/ext-dify-runtime:latest}
+    profiles: ["ext-dify"]
+    user: "10002:10002"
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    pids_limit: 256
+    tmpfs:
+      - /tmp:size=256M,noexec,nosuid,nodev
+      - /var/lib/fdbase-dify:size=1024M,nosuid,nodev
+    environment:
+      FDBASE_WIRE_URL: ${FDBASE_DIFY_RUNTIME_WIRE_URL:-ws://fdbase:8080/api/v1/ext/wire}
+      FDBASE_WIRE_TOKEN: ${FDBASE_DIFY_RUNTIME_WIRE_TOKEN:-}
+      MAX_WARM_PLUGINS: ${FDBASE_DIFY_RUNTIME_MAX_WARM:-8}
+      IDLE_TTL: ${FDBASE_DIFY_RUNTIME_IDLE_TTL:-10m}
+      HTTP_PROXY: ${FDBASE_DIFY_RUNTIME_HTTP_PROXY:-http://fdbase:8080/api/v1/ext/netsec-proxy}
+      HTTPS_PROXY: ${FDBASE_DIFY_RUNTIME_HTTPS_PROXY:-http://fdbase:8080/api/v1/ext/netsec-proxy}
+      NO_PROXY: fdbase,localhost,127.0.0.1
+    networks:
+      - fdbase-net
+    labels:
+      createdBy: "Apps"
+
 networks:
   fdbase-net:
     driver: bridge

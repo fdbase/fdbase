@@ -1,0 +1,44 @@
+[Unit]
+Description=FDBase Dify Plugin Runtime Sidecar (Optional ext-dify, UID 10002 Isolation)
+Documentation=https://github.com/fdbase/plugins/tree/main/ext-dify-runtime
+After=network-online.target fdbased.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=fdbase-agent
+Group=fdbase-agent
+WorkingDirectory=/var/lib/fdbase-dify
+StateDirectory=fdbase-dify
+StateDirectoryMode=0750
+Environment=FDBASE_WIRE_URL=ws://127.0.0.1:8080/api/v1/ext/wire
+Environment=MAX_WARM_PLUGINS=8
+Environment=IDLE_TTL=10m
+Environment=HTTP_PROXY=http://127.0.0.1:8080/api/v1/ext/netsec-proxy
+Environment=HTTPS_PROXY=http://127.0.0.1:8080/api/v1/ext/netsec-proxy
+Environment=NO_PROXY=localhost,127.0.0.1
+ExecStart=/usr/local/bin/fdbase-dify-runtime
+Restart=on-failure
+RestartSec=3s
+TimeoutStartSec=30s
+TimeoutStopSec=30s
+TasksMax=256
+LimitNOFILE=65536
+
+# Zero-Secret Dual-UID Hardening:
+# - Never loads /etc/fdbase/fdbase.env (cannot read control-plane DB DSN or .master.key).
+# - Runs exclusively as unprivileged fdbase-agent (UID/GID 10002) with read-only rootfs.
+ProtectSystem=strict
+ReadWritePaths=/var/lib/fdbase-dify
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

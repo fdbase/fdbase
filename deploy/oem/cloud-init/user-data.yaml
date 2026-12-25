@@ -348,6 +348,12 @@ runcmd:
     FDBASE_AGENT_GID=10002
     FDBASE_AGENT_SUPERVISOR_SOCKET=/run/fdbase-agent/supervisor.sock
     FDBASE_REQUIRE_DUAL_UID=true
+    # Optional Dify plugin runtime sidecar (ext-dify, UID 10002)
+    # FDBASE_DIFY_RUNTIME_IMAGE=ghcr.io/fdbase/ext-dify-runtime:latest
+    # FDBASE_DIFY_RUNTIME_MAX_WARM=8
+    # FDBASE_DIFY_RUNTIME_IDLE_TTL=10m
+    # FDBASE_DIFY_RUNTIME_HTTP_PROXY=http://127.0.0.1:8080/api/v1/ext/netsec-proxy
+    # FDBASE_DIFY_RUNTIME_HTTPS_PROXY=http://127.0.0.1:8080/api/v1/ext/netsec-proxy
     FDBASE_DEPLOY_MODE=oem
     FDBASE_OFFLINE_MODE=false
     FDBASE_UPDATE_CHECK_ENABLED=true

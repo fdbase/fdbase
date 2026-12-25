@@ -444,4 +444,76 @@ describe("Workflow v2 DAG compat, SSR safety, API contract & module LOC budget",
     assert.equal(calls[4].url, "/api/v1/workflow-credentials/cred-2");
     assert.equal(calls[4].method, "DELETE");
   });
+
+  it("wires Dify YAML import API contract and renders WorkflowImportWizard SSR-safely under 550 LOC", async () => {
+    const wizardPath = path.join(DAG_DIR, "WorkflowImportWizard.tsx");
+    const src = fs.readFileSync(wizardPath, "utf8");
+    const loc = src.endsWith("\n") ? src.split("\n").length - 1 : src.split("\n").length;
+    assert.ok(loc <= 550, `WorkflowImportWizard.tsx LOC ${loc} > 550`);
+    assert.ok(src.includes("isImeComposing"), "WorkflowImportWizard must include P1-11 IME guard");
+    assert.ok(src.includes("formatHumanError"), "WorkflowImportWizard must use formatHumanError");
+
+    const { apiWorkflowsStudio } = (await vite.ssrLoadModule(
+      "/src/lib/api-workflows-studio.ts",
+    )) as typeof import("../lib/api-workflows-studio.ts");
+
+    let capturedUrl = "";
+    let capturedBody = "";
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      capturedUrl =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      capturedBody = typeof init?.body === "string" ? init.body : "";
+      return new Response(
+        JSON.stringify({
+          dry_run: true,
+          result: {
+            dsl_version: "0.7.0",
+            workflow_name: "Imported Dify Flow",
+            description: "",
+            trigger_type: "manual",
+            trigger_config: {},
+            graph: { schema_version: 2, nodes: [], edges: [] },
+            mapped_nodes: 4,
+            total_nodes: 5,
+            coverage_percent: 80,
+            missing_credentials: [],
+            missing_knowledge_bases: [{ node_id: "kb1", node_name: "KB", reason: "rebind" }],
+            unsupported_nodes: [],
+            warnings: [],
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }) as typeof fetch;
+
+    const resp = await apiWorkflowsStudio.importDifyWorkflow("ops space", {
+      yaml: "version: '0.7.0'",
+      dry_run: true,
+    });
+    assert.equal(capturedUrl, "/api/v1/spaces/ops%20space/workflows/import/dify");
+    assert.ok(capturedBody.includes('"dry_run":true'));
+    assert.equal(resp.result.mapped_nodes, 4);
+    assert.equal(resp.result.coverage_percent, 80);
+
+    const { I18nProvider } = (await vite.ssrLoadModule("/src/lib/i18n.tsx")) as {
+      I18nProvider: React.ComponentType<{ children: React.ReactNode }>;
+    };
+    const { WorkflowImportWizard } = (await vite.ssrLoadModule(
+      "/src/components/workflows/dag/WorkflowImportWizard.tsx",
+    )) as typeof import("../components/workflows/dag/WorkflowImportWizard.tsx");
+
+    const closedHtml = renderToStaticMarkup(
+      React.createElement(
+        I18nProvider,
+        null,
+        React.createElement(WorkflowImportWizard, {
+          open: false,
+          onOpenChange: () => {},
+          spaceSlug: "ops",
+          onImported: () => {},
+        }),
+      ),
+    );
+    assert.equal(typeof closedHtml, "string");
+  });
 });

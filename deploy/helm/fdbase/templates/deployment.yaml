@@ -352,6 +352,42 @@ spec:
             - name: agent-supervisor-run
               mountPath: /run/fdbase-agent
         {{- end }}
+        {{- if and .Values.extDify .Values.extDify.enabled }}
+        - name: fdbase-dify-runtime
+          securityContext:
+            {{- toYaml .Values.extDify.securityContext | nindent 12 }}
+          image: "{{ .Values.extDify.image.repository }}:{{ .Values.extDify.image.tag | default "latest" }}"
+          imagePullPolicy: {{ .Values.extDify.image.pullPolicy | default "IfNotPresent" }}
+          env:
+            - name: FDBASE_WIRE_URL
+              value: {{ .Values.extDify.wireUrl | default "ws://127.0.0.1:8080/api/v1/ext/wire" | quote }}
+            - name: MAX_WARM_PLUGINS
+              value: {{ .Values.extDify.maxWarmPlugins | default 8 | quote }}
+            - name: IDLE_TTL
+              value: {{ .Values.extDify.idleTTL | default "10m" | quote }}
+            - name: HTTP_PROXY
+              value: {{ .Values.extDify.httpProxy | default "http://127.0.0.1:8080/api/v1/ext/netsec-proxy" | quote }}
+            - name: HTTPS_PROXY
+              value: {{ .Values.extDify.httpsProxy | default "http://127.0.0.1:8080/api/v1/ext/netsec-proxy" | quote }}
+            - name: NO_PROXY
+              value: "localhost,127.0.0.1"
+            {{- if .Values.extDify.existingSecret }}
+            - name: FDBASE_WIRE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.extDify.existingSecret | quote }}
+                  key: {{ .Values.extDify.wireTokenKey | default "FDBASE_DIFY_RUNTIME_WIRE_TOKEN" | quote }}
+            {{- end }}
+          {{- with .Values.extDify.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: dify-runtime-tmp
+              mountPath: /tmp
+            - name: dify-runtime-plugins
+              mountPath: /var/lib/fdbase-dify
+        {{- end }}
       volumes:
         - name: data
           {{- if .Values.persistence.enabled }}
@@ -362,6 +398,12 @@ spec:
           {{- end }}
         {{- if .Values.agentSupervisor.enabled }}
         - name: agent-supervisor-run
+          emptyDir: {}
+        {{- end }}
+        {{- if and .Values.extDify .Values.extDify.enabled }}
+        - name: dify-runtime-tmp
+          emptyDir: {}
+        - name: dify-runtime-plugins
           emptyDir: {}
         {{- end }}
       {{- with .Values.nodeSelector }}

@@ -14,6 +14,7 @@ import {
   ShieldAlert,
   Layers,
   Trash2,
+  Upload,
   Webhook,
 } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
@@ -90,6 +91,11 @@ const LazyWorkflowRunTraceSheet = lazy(() =>
     default: m.WorkflowRunTraceSheet,
   })),
 );
+const LazyWorkflowImportWizard = lazy(() =>
+  import("./workflows/dag/WorkflowImportWizard").then((m) => ({
+    default: m.WorkflowImportWizard,
+  })),
+);
 
 export interface WorkflowsViewProps {
   spaces: SpaceSummary[];
@@ -148,6 +154,7 @@ export function WorkflowsView({
 
   // Modals / Sheets
   const [templateOpen, setTemplateOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [editorOpen, setEditorOpen] = useState(false);
   const [mobileShowEditor, setMobileShowEditor] = useState(false);
   const [isDesktop, setIsDesktop] = useState(() =>
@@ -441,6 +448,15 @@ export function WorkflowsView({
                 >
                   <CalendarCheck2 className="mr-1.5 h-4 w-4" strokeWidth={TONE_ICON_STROKE} />
                   {t("workflows.ui.holidays")}
+                </ToneButton>
+                <ToneButton
+                  variant="secondary"
+                  size="sm"
+                  className="min-h-[44px] sm:min-h-0"
+                  onClick={() => setImportOpen(true)}
+                >
+                  <Upload className="mr-1.5 h-4 w-4" strokeWidth={TONE_ICON_STROKE} />
+                  {isZh ? "导入 Dify" : "Import Dify"}
                 </ToneButton>
                 {(loading || workflows.length > 0) && (
                   <>
@@ -860,6 +876,20 @@ export function WorkflowsView({
       )}
 
       {/* Lazy Modals & Sheets */}
+      <Suspense fallback={null}>
+        {importOpen && (
+          <LazyWorkflowImportWizard
+            open={importOpen}
+            onOpenChange={setImportOpen}
+            spaceSlug={selectedSpaceSlug}
+            onImported={(wf) => {
+              loadWorkflows();
+              openEditor(workflowToDraft(wf));
+            }}
+          />
+        )}
+      </Suspense>
+
       <Suspense fallback={null}>
         {templateOpen && (
           <LazyWorkflowTemplateGallery
