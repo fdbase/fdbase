@@ -7,7 +7,6 @@ import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneInputGroup, ToneInputGroupAddon } from "@/components/ui/input-group";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
-import { useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import type {
   ConditionalFormatRule,
@@ -83,7 +82,6 @@ export function TablesActionStrip({
   onQuickAddRow,
 }: TablesActionStripProps) {
   const { toneLocale, t } = useI18n();
-  const td = useDataT();
 
   const kanbanGroupFieldOptions = useMemo<ReadonlyArray<ToneSelectOption>>(() => {
     const candidates = fields.filter(
@@ -92,10 +90,10 @@ export function TablesActionStrip({
         (isSingleSelectField(f) || f.type === "text" || f.type === "checkbox"),
     );
     return [
-      { value: "__auto__", label: td("tables.ext.kanbanGroupBy") },
+      { value: "__auto__", label: t("tables.ext.kanbanGroupBy") },
       ...candidates.map((f) => ({ value: f.field_key, label: f.name })),
     ];
-  }, [fields, td]);
+  }, [fields, t]);
 
   const anomalyMenuItems = useMemo<ReadonlyArray<ToneDropdownMenuItem>>(
     () => [
@@ -201,7 +199,7 @@ export function TablesActionStrip({
                   locale={toneLocale}
                   value={viewConfig.kanban.group_field ?? "__auto__"}
                   options={kanbanGroupFieldOptions}
-                  aria-label={td("tables.ext.kanbanGroupBy")}
+                  aria-label={t("tables.ext.kanbanGroupBy")}
                   onValueChange={(val) =>
                     onChangeKanbanConfig({
                       group_field: val === "__auto__" ? undefined : val,
@@ -242,7 +240,7 @@ export function TablesActionStrip({
                 />
                 <span className="tone-tabular">
                   {viewConfig.anomaly_filter === "all"
-                    ? td("tables.ext.anomalyPill", {
+                    ? t("tables.ext.anomalyPill", {
                         count: recordAnomalyStats.anomalyRows,
                       })
                     : viewConfig.anomaly_filter === "critical"
@@ -273,7 +271,7 @@ export function TablesActionStrip({
               size="sm"
               value={rowSearch}
               onChange={(e) => onChangeRowSearch(e.target.value)}
-              placeholder={td("tables.ext.searchPlaceholder")}
+              placeholder={t("tables.ext.searchPlaceholder")}
               aria-label={t("tables.searchRows")}
             />
             {rowSearch && (

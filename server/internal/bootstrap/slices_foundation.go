@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -39,6 +40,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/samples"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
+	platformcrypto "github.com/fdbase/fdbase/server/internal/platform/crypto"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	"github.com/fdbase/fdbase/server/internal/server"
 	"github.com/fdbase/fdbase/server/internal/storage"
@@ -105,20 +107,12 @@ func sliceKB() BuiltinSlice {
 					}
 					if searchSvc != nil {
 						s.RegisterSearchProvider(&providers.KBSearchProvider{KBSearch: searchSvc, VFS: vfsSvc, Embedder: staticQueryEmb}, extruntime.WithSearchKinds("documents"), extruntime.WithSearchPriority(90))
-						providers.RegisterMCPKBToolsInScope(s, providers.MCPBuiltinDeps{
-							Auth:     st.AuthSvc,
-							Store:    st.Store,
-							KBSearch: searchSvc,
-						})
+						providers.RegisterMCPKBToolsInScope(s, providers.MCPBuiltinDeps{Auth: st.AuthSvc, Store: st.Store, KBSearch: searchSvc})
 					}
 					kbHandler := &apikb.Handler{
-						Auth:       st.AuthSvc,
-						Store:      st.Store,
-						Audit:      st.AuditSvc,
-						KBVFS:      vfsSvc,
-						KBSearch:   searchSvc,
-						KBEmbedder: staticQueryEmb,
-						Jobs:       st.JobPool,
+						Auth: st.AuthSvc, Store: st.Store, Audit: st.AuditSvc, Vault: st.Vault,
+						ExtRegistry: st.ExtRegistry, Container: st.Container,
+						KBVFS: vfsSvc, KBSearch: searchSvc, KBEmbedder: staticQueryEmb, Jobs: st.JobPool,
 					}
 					extruntime.Inject(s, CapRefineryTrigger, func(child *extruntime.Scope, trig contracts.RefineryTrigger) error {
 						kbHandler.SetRefineryTrigger(trig)
@@ -179,12 +173,7 @@ func sliceTables() BuiltinSlice {
 				s.RegisterSearchProvider(&providers.TablesSearchProvider{Tables: tblStore}, extruntime.WithSearchKinds("tables"), extruntime.WithSearchPriority(85))
 				s.RegisterSearchProvider(&providers.TableRecordsSearchProvider{Tables: tblStore, Auth: st.AuthSvc}, extruntime.WithSearchKinds("records"), extruntime.WithSearchPriority(80))
 				s.RegisterResolver([]string{"tables"}, &providers.TablesResolver{Store: st.Store, Auth: st.AuthSvc, Tables: tblStore})
-				providers.RegisterMCPTablesToolsInScope(s, providers.MCPBuiltinDeps{
-					Auth:      st.AuthSvc,
-					Store:     st.Store,
-					Tables:    tblStore,
-					Approvals: st.ApprovalSvc,
-				})
+				providers.RegisterMCPTablesToolsInScope(s, providers.MCPBuiltinDeps{Auth: st.AuthSvc, Store: st.Store, Tables: tblStore, Approvals: st.ApprovalSvc})
 				extruntime.Provide(s, CapStagedBatchLister, buildStagedBatchLister(tblStore))
 				extruntime.Inject(s, CapChunkIndex, func(child *extruntime.Scope, ci contracts.ChunkIndexStore) error {
 					tblStore.SetChunkIndex(ci)
@@ -194,12 +183,8 @@ func sliceTables() BuiltinSlice {
 				ontologywire.BindTableGovernanceInScope(s, tblStore, st.ApprovalSvc, st.EventBus)
 			}
 			extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(&apitables.Handler{
-				Auth:     st.AuthSvc,
-				Store:    st.Store,
-				Tables:   tblStore,
-				Gateway:  st.GWStore,
-				KBVFS:    apibridge.NewKBVFS(resolveService(st, CapKBVFS)),
-				KBSearch: apibridge.NewKBSearch(resolveService(st, CapKBSearch)),
+				Auth: st.AuthSvc, Store: st.Store, Tables: tblStore, Gateway: st.GWStore,
+				KBVFS: apibridge.NewKBVFS(resolveService(st, CapKBVFS)), KBSearch: apibridge.NewKBSearch(resolveService(st, CapKBSearch)),
 			}))
 			s.MountRoute("/api/v1/ext/routes/"+tables.ModuleSlug, PluginStatusHandler(tables.ModuleSlug))
 			return nil
@@ -214,24 +199,37 @@ func sliceChannels() BuiltinSlice {
 		OpenAPIRegistrar: func() httpx.RouteRegistrar { return &apichannels.Handler{} },
 		Apply: func(_ context.Context, s *extruntime.Scope, st *BuiltinBootstrapState) error {
 			chSvc, _ := GetService(st.Services, CapChannelsService)
+			if chSvc == nil && st.DBMgr != nil && st.DBMgr.Pooled() != nil && st.Vault != nil {
+				wsHub := buildChannelReverseWSHub(st.Cfg, st.ExtRegistry)
+				s.Defer(func(context.Context) error { _ = wsHub.Close(); return nil })
+				pwaKey, _ := st.Vault.DeriveKey(platformcrypto.DomainAppHMAC, 32)
+				chSvc = channels.NewService(channels.ServiceConfig{
+					Store: channels.NewStore(st.DBMgr.Pooled(), st.Vault), Hub: wsHub, WebhookVerifier: bridge.NewWebhookVerifier(), EventBus: st.EventBus,
+					Locker: drivers.NewMemoryLocker(), InboundSink: &ChannelInboundAdapter{
+						VFS: resolveService(st, CapKBVFS), Refinery: resolveService(st, CapRefineryTrigger),
+						GetConvs: func() *conversations.Service {
+							c, _ := extruntime.LookupOne(st.Container, CapConversationsService)
+							return c
+						},
+					},
+					ApprovalDecider: &ChannelApprovalAdapter{Approvals: st.ApprovalSvc, PublicURL: st.Cfg.PublicURL},
+					PublicBaseURL:   st.Cfg.PublicURL, PWASignSecret: string(pwaKey), DefaultSpace: "org-all",
+				})
+			}
 			if chSvc != nil {
 				extruntime.Provide(s, CapChannelsService, chSvc)
+				extruntime.Provide(s, extruntime.CapIMChannelCardPoster, channels.NewCardPosterAdapter(chSvc))
+				channels.BindCloudEventSubscriptions(s, st.EventBus, chSvc)
 				if chSvc.Store() != nil {
 					extruntime.Provide(s, CapChannelStatusProbe, buildChannelStatusProbe(chSvc))
 					extruntime.Provide(s, CapExtChannelLister, buildExtChannelLister(chSvc))
 				}
 			}
 			if st.SupportBundleSvc != nil && st.DBMgr != nil && st.DBMgr.Pooled() != nil {
-				unsub := st.SupportBundleSvc.RegisterSectionProvider(
-					channels.SupportBundleSectionFilename,
-					channels.NewSupportBundleSectionProvider(st.DBMgr.Pooled()),
-				)
+				unsub := st.SupportBundleSvc.RegisterSectionProvider(channels.SupportBundleSectionFilename, channels.NewSupportBundleSectionProvider(st.DBMgr.Pooled()))
 				s.Defer(func(context.Context) error { unsub(); return nil })
 			}
-			extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(&apichannels.Handler{
-				Auth:     st.AuthSvc,
-				Channels: chSvc,
-			}))
+			extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(&apichannels.Handler{Auth: st.AuthSvc, Channels: chSvc}))
 			s.MountRoute("/api/v1/ext/routes/"+channels.ModuleSlug, PluginStatusHandler(channels.ModuleSlug))
 			return nil
 		},
@@ -379,11 +377,8 @@ func sliceSamples() BuiltinSlice {
 		OpenAPIRegistrar: func() httpx.RouteRegistrar { return &apisamples.Handler{} },
 		Apply: func(_ context.Context, s *extruntime.Scope, st *BuiltinBootstrapState) error {
 			samplesHandler := &apisamples.Handler{
-				Auth:      st.AuthSvc,
-				Store:     st.Store,
-				Approvals: st.ApprovalSvc,
-				Tables:    apibridge.NewTables(resolveService(st, CapTablesStore)),
-				KBVFS:     apibridge.NewKBVFS(resolveService(st, CapKBVFS)),
+				Auth: st.AuthSvc, Store: st.Store, Approvals: st.ApprovalSvc,
+				Tables: apibridge.NewTables(resolveService(st, CapTablesStore)), KBVFS: apibridge.NewKBVFS(resolveService(st, CapKBVFS)),
 			}
 			extruntime.Inject(s, CapRefineryTrigger, func(child *extruntime.Scope, trig contracts.RefineryTrigger) error {
 				samplesHandler.SetKBRefinery(trig)
@@ -468,4 +463,95 @@ func buildExtChannelLister(chSvc *channels.Service) func(context.Context, string
 		}
 		return out, nil
 	}
+}
+
+// ChannelInboundAdapter persists inbound channel attachments to Space VFS and messages
+// to unified conversations.
+type ChannelInboundAdapter struct {
+	VFS      *kb.VFSService
+	Refinery contracts.RefineryTrigger
+	Convs    *conversations.Service
+	GetConvs func() *conversations.Service
+}
+
+func (s *ChannelInboundAdapter) resolveConvs() *conversations.Service {
+	if s.Convs != nil {
+		return s.Convs
+	}
+	if s.GetConvs != nil {
+		return s.GetConvs()
+	}
+	return nil
+}
+
+func (s *ChannelInboundAdapter) RecordInbound(ctx context.Context, in channels.InboundRecordInput) (channels.InboundRecordResult, error) {
+	spaceSlug := strings.TrimSpace(in.SpaceSlug)
+	if spaceSlug == "" {
+		spaceSlug = "org-all"
+	}
+
+	var attachmentURIs []string
+	if s.VFS != nil {
+		for _, att := range in.Attachments {
+			if len(att.Content) == 0 || strings.TrimSpace(att.FileName) == "" {
+				continue
+			}
+			relPath := filepath.ToSlash(filepath.Join("inbox", in.ChannelSlug, filepath.Base(att.FileName)))
+			if sf, err := s.VFS.WriteFile(ctx, spaceSlug, relPath, att.Content, att.MimeType, in.SenderHandle); err == nil {
+				attachmentURIs = append(attachmentURIs, kb.BuildFileSourceURI(spaceSlug, sf.ID))
+				if s.Refinery != nil {
+					_, _ = s.Refinery.TriggerRefine(ctx, spaceSlug, sf.RelPath, false)
+				}
+			}
+		}
+	}
+
+	res := channels.InboundRecordResult{
+		AttachmentURIs: attachmentURIs,
+	}
+	convs := s.resolveConvs()
+	if convs == nil {
+		return res, nil
+	}
+
+	title := in.SenderName
+	if title == "" {
+		title = in.ExternalThreadKey
+	}
+	if title == "" {
+		title = "Channel Thread"
+	}
+	conv, err := convs.EnsureExternalThreadConversation(ctx, conversations.CreateConversationInput{
+		OrgID:             in.OrgID,
+		SpaceSlug:         spaceSlug,
+		Origin:            conversations.OriginChannel,
+		SourceDriver:      in.SourceDriver,
+		ChannelID:         in.ChannelID,
+		ExternalThreadKey: in.ExternalThreadKey,
+		ContactKey:        in.SenderHandle,
+		Title:             title,
+		Kind:              conversations.KindChannel,
+		Mode:              conversations.ModeDirect,
+	})
+	if err != nil {
+		return res, err
+	}
+	res.ConversationID = conv.ID
+	if strings.TrimSpace(in.ContentMarkdown) != "" {
+		actorOrgID := strings.TrimSpace(in.OrgID)
+		if actorOrgID == "" {
+			actorOrgID = conv.OrgID
+		}
+		sendRes, sendErr := convs.SendUserMessage(ctx, conversations.Actor{
+			OrgID:             actorOrgID,
+			DisplayName:       in.SenderName,
+			ExternalMessageID: in.ExternalMessageID,
+		}, conv.ID, in.ContentMarkdown, conversations.RunModeExecute)
+		if sendErr != nil {
+			return res, sendErr
+		}
+		res.MessageSeq = sendRes.UserMessage.Seq
+		res.Deduplicated = sendRes.UserMessage.Deduplicated
+	}
+	return res, nil
 }

@@ -6,7 +6,7 @@ import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSeparator } from "@/components/ui/separator";
 import { ToneTextarea } from "@/components/ui/textarea";
-import { type OrgUserSummary, useDataT } from "@/lib/api-data";
+import { type OrgUserSummary } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import { SafeMarkdown } from "@/lib/markdown";
 import type { FdbNavigateHandler } from "@/lib/navigation";
@@ -65,7 +65,6 @@ export function ProjectOverviewTab({
   onRemoveMember,
 }: ProjectOverviewTabProps) {
   const { t } = useI18n();
-  const td = useDataT();
 
   return (
     <div className="space-y-6">
@@ -96,7 +95,7 @@ export function ProjectOverviewTab({
           title={t("projects.briefPlaceholder")}
           action={
             <ToneButton variant="secondary" size="sm" onClick={() => onChangeBriefMode("edit")}>
-              {td("projects.ext.editBrief")}
+              {t("projects.ext.editBrief")}
             </ToneButton>
           }
         />
@@ -113,7 +112,7 @@ export function ProjectOverviewTab({
               strokeWidth={TONE_ICON_STROKE}
               absoluteStrokeWidth
             />
-            {td("projects.ext.membersTitle")}
+            {t("projects.ext.membersTitle")}
           </span>
           <span className="font-sans tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
             {members.length}
@@ -127,8 +126,8 @@ export function ProjectOverviewTab({
                 size="sm"
                 value={newMemberUserId}
                 onValueChange={onChangeNewMemberUserId}
-                placeholder={td("projects.ext.selectUserPlaceholder")}
-                aria-label={td("projects.ext.selectUserPlaceholder")}
+                placeholder={t("projects.ext.selectUserPlaceholder")}
+                aria-label={t("projects.ext.selectUserPlaceholder")}
                 options={orgUsers
                   .filter((u) => !members.some((m) => m.user_id === u.id))
                   .map((u) => ({
@@ -143,7 +142,7 @@ export function ProjectOverviewTab({
                 size="sm"
                 value={newMemberRole}
                 onValueChange={onChangeNewMemberRole}
-                aria-label={td("projects.ext.membersTitle")}
+                aria-label={t("projects.ext.membersTitle")}
                 options={memberRoleOptions}
               />
             </div>
@@ -155,20 +154,20 @@ export function ProjectOverviewTab({
               onClick={onAddMember}
             >
               <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-              {td("projects.ext.addMember")}
+              {t("projects.ext.addMember")}
             </ToneButton>
           </div>
         ) : (
           orgUsersUnavailable && (
             <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-              {td("projects.ext.membersDirectoryUnavailable")}
+              {t("projects.ext.membersDirectoryUnavailable")}
             </p>
           )
         )}
 
         {members.length === 0 ? (
           <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-            {td("projects.ext.membersEmpty")}
+            {t("projects.ext.membersEmpty")}
           </p>
         ) : (
           <div className="divide-y divide-[var(--tone-border-subtle)] border-t border-[var(--tone-border-subtle)]">
@@ -201,7 +200,7 @@ export function ProjectOverviewTab({
                         value={member.role}
                         disabled={updatingMemberId === member.user_id}
                         onValueChange={(nextRole) => onChangeMemberRole(member, nextRole)}
-                        aria-label={roleKey ? td(roleKey) : member.role}
+                        aria-label={roleKey ? t(roleKey) : member.role}
                         options={memberRoleOptions}
                       />
                     </div>

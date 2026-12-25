@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net/http"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -133,9 +131,29 @@ type Principal struct {
 	UserID     string            `json:"user_id"`
 	OrgID      string            `json:"org_id,omitempty"`
 	Role       string            `json:"role,omitempty"`
+	SpaceSlug  string            `json:"space_slug,omitempty"`
 	Scopes     []string          `json:"scopes,omitempty"`
 	SpaceRoles map[string]string `json:"space_roles,omitempty"`
 	Attrs      map[string]any    `json:"attrs,omitempty"`
+}
+
+type principalContextKey struct{}
+
+// WithPrincipal attaches an authenticated extsdk.Principal to ctx.
+func WithPrincipal(ctx context.Context, p Principal) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, principalContextKey{}, p)
+}
+
+// PrincipalFromContext retrieves the authenticated extsdk.Principal attached to ctx, if present.
+func PrincipalFromContext(ctx context.Context) (Principal, bool) {
+	if ctx == nil {
+		return Principal{}, false
+	}
+	p, ok := ctx.Value(principalContextKey{}).(Principal)
+	return p, ok
 }
 
 // Attr returns the named ABAC attribute from the principal's attribute envelope.
@@ -192,6 +210,69 @@ func cloneSDKAttrValue(v any, depth int) any {
 		return cp
 	default:
 		return v
+	}
+}
+
+// IsPublicChannelVisibility reports whether visibility denotes a space-wide public #channel
+// ("space") subject to DECISIONS #20 minimal public visibility downgrade.
+func IsPublicChannelVisibility(visibility string) bool {
+	return strings.EqualFold(strings.TrimSpace(visibility), "space")
+}
+
+// IsPublicChannelPrincipal reports whether this principal has been downgraded to the
+// synthetic channel_public least-privilege execution identity.
+func (p Principal) IsPublicChannelPrincipal() bool {
+	return strings.EqualFold(strings.TrimSpace(p.Role), RoleChannelPublic)
+}
+
+// DerivePublicChannelPrincipal derives a least-privilege extsdk.Principal for tool and
+// ontology executions triggered inside a space-wide public #channel (visibility="space",
+// DECISIONS #20 / L2-06).
+//
+// Invariants enforced:
+//   - Role is unconditionally downgraded to RoleChannelPublic ("channel_public"), never admin/owner.
+//   - UserID is replaced by the synthetic space subject "space:<spaceID>" (or "" if spaceID is empty)
+//     so caller-owned private records cannot leak via `object.owner_id == principal.user_id`.
+//   - All private Attrs from base (e.g. department, department_id, clearance, regions) are stripped.
+//   - Only optional caller-supplied space-public scope attributes (deep-copied) plus canonical
+//     public-channel markers ("visibility", "public_space_id", "caller_principals") are retained.
+//   - Scopes are narrowed to read-only ["read"] and SpaceRoles is restricted to {spaceID: "read"}.
+func DerivePublicChannelPrincipal(base Principal, spaceID string, publicScopeAttrs map[string]any) Principal {
+	sid := strings.TrimSpace(spaceID)
+	orgID := strings.TrimSpace(base.OrgID)
+	spaceSlug := strings.TrimSpace(base.SpaceSlug)
+
+	var attrs map[string]any
+	if len(publicScopeAttrs) > 0 {
+		attrs = cloneSDKAttrMap(publicScopeAttrs, 0)
+	}
+	if attrs == nil {
+		attrs = make(map[string]any, 3)
+	}
+	attrs["visibility"] = "space"
+
+	var (
+		userID     string
+		spaceRoles map[string]string
+	)
+	if sid != "" {
+		userID = "space:" + sid
+		attrs["public_space_id"] = sid
+		attrs["caller_principals"] = []string{userID}
+		spaceRoles = map[string]string{sid: "read"}
+	} else {
+		delete(attrs, "public_space_id")
+		delete(attrs, "caller_principals")
+	}
+
+	return Principal{
+		UserID:     userID,
+		OrgID:      orgID,
+		Role:       RoleChannelPublic,
+		SpaceSlug:  spaceSlug,
+		Scopes:     []string{"read"},
+		SpaceRoles: spaceRoles,
+		Attrs:      attrs,
 	}
 }
 
@@ -1186,289 +1267,179 @@ type TextProjector interface {
 	ProjectText(ctx context.Context, uri ResourceURI) (io.ReadCloser, TextProjectionMeta, error)
 }
 
-// UISlotContribution declares a dynamic UI extension point rendered by the thin UI Shell.
-type UISlotContribution struct {
-	ID             string            `json:"id" yaml:"id"`
-	PluginSlug     string            `json:"plugin_slug,omitempty" yaml:"plugin_slug,omitempty"`
-	Slot           string            `json:"slot" yaml:"slot"`
-	RenderMode     UIRenderMode      `json:"renderMode,omitempty" yaml:"renderMode,omitempty"`
-	HostSDKRange   string            `json:"hostSdkRange,omitempty" yaml:"hostSdkRange,omitempty"`
-	Title          map[string]string `json:"title,omitempty" yaml:"title,omitempty"`
-	Icon           string            `json:"icon,omitempty" yaml:"icon,omitempty"`
-	Path           string            `json:"path,omitempty" yaml:"path,omitempty"`
-	Entry          string            `json:"entry,omitempty" yaml:"entry,omitempty"`
-	URIPattern     string            `json:"uri_pattern,omitempty" yaml:"uri_pattern,omitempty"`
-	Order          int               `json:"order,omitempty" yaml:"order,omitempty"`
-	RequiredRole   string            `json:"required_role,omitempty" yaml:"required_role,omitempty"`
-	RequiredScopes []string          `json:"required_scopes,omitempty" yaml:"required_scopes,omitempty"`
-	Props          map[string]any    `json:"props,omitempty" yaml:"props,omitempty"`
-}
-
-// Validate checks UISlotContribution invariants.
-func (u UISlotContribution) Validate() error {
-	if isBlank(u.ID) {
-		return errors.New("ui slot id is required")
-	}
-	if isBlank(u.Slot) {
-		return errors.New("ui slot target is required")
-	}
-	if _, ok := ResolveUISlot(u.Slot, false); !ok {
-		return fmt.Errorf("ui slot target %q is not one of the 12 canonical UI Shell slots", u.Slot)
-	}
-	if !IsValidUIRenderMode(u.RenderMode) {
-		return fmt.Errorf("ui slot renderMode %q is invalid", u.RenderMode)
-	}
-	if u.HostSDKRange != "" {
-		if err := ValidateSemVerRangeSyntax(u.HostSDKRange); err != nil {
-			return fmt.Errorf("ui slot hostSdkRange: %w", err)
-		}
-	}
-	if strings.Contains(u.Entry, "..") {
-		return fmt.Errorf("ui slot entry %q must not contain path traversal", u.Entry)
-	}
-	if u.RenderMode == RenderModeTrustedESM && u.Entry != "" && !isSafeTrustedESMEntry(u.Entry) {
-		return fmt.Errorf("ui slot entry %q must be a safe relative or same-origin /api/v1/ext/trusted-esm/ path", u.Entry)
-	}
-	if u.URIPattern != "" {
-		if err := ValidateURIPattern(u.URIPattern); err != nil {
-			return fmt.Errorf("ui slot uri_pattern: %w", err)
-		}
-	}
-	if u.RequiredRole != "" && !IsValidRole(u.RequiredRole) {
-		return fmt.Errorf("ui slot required_role %q is invalid", u.RequiredRole)
-	}
-	return nil
-}
-
-// UISlotContributor dynamically provides UI slot contributions.
-type UISlotContributor interface {
-	UISlots() []UISlotContribution
-}
-
-// PluginHost is the minimal public surface passed to extsdk.Plugin.Apply so plugins
-// can register routes, tools, events, jobs, and UI slots with automatic LIFO disposal.
-type PluginHost interface {
-	Context() context.Context
-	PluginSlug() string
-	Level() ScopeLevel
-	Defer(fn func(context.Context) error)
-	MountRoute(prefix string, h http.Handler) Disposer
-	RegisterTool(spec ToolSpec, fn ToolHandler) Disposer
-	OnEvent(pattern string, fn EventHandlerFunc) Disposer
-	RegisterJob(queueSuffix, kind string, fn JobHandler) Disposer
-	RegisterUISlot(slot UISlotContribution) Disposer
-}
-
-// Plugin is the universal v2 extension entry point implemented by Tier B in-process
-// plugins and Tier C/D wire bridge adapters alike.
-type Plugin interface {
-	ManifestV2() ManifestV2
-	Apply(host PluginHost) error
-}
-
-// --- Declarative Profile / Patch Assembly ---
-
-// ProfileName identifies a built-in FDBase runtime assembly profile.
-type ProfileName string
-
+// Standard UI slot metadata constants for generic file preview / slot rendering (L2 protocol, zero domain hardcoding).
 const (
-	ProfileMinimal    ProfileName = "minimal"
-	ProfileBase       ProfileName = "base"
-	ProfileFDE        ProfileName = "fde"
-	ProfileWorkspace  ProfileName = "workspace"
-	ProfileEnterprise ProfileName = "enterprise"
+	PreviewRenderModeStreamPDF = "stream_pdf"
+	PreviewRenderModeIframe    = "iframe"
+
+	PreviewModeView = "view"
+	PreviewModeEdit = "edit"
+
+	PlatformWeb     = "web"
+	PlatformDesktop = "desktop"
+	PlatformMobile  = "mobile"
 )
 
-// ProfileConfig declares the default plugin set and PG capabilities for a named profile.
-type ProfileConfig struct {
-	Name            ProfileName `json:"name" yaml:"name"`
-	Description     string      `json:"description,omitempty" yaml:"description,omitempty"`
-	EnabledPlugins  []string    `json:"enabled_plugins,omitempty" yaml:"enabled_plugins,omitempty"`
-	OptionalPlugins []string    `json:"optional_plugins,omitempty" yaml:"optional_plugins,omitempty"`
-	RequirePGVector bool        `json:"require_pgvector,omitempty" yaml:"require_pgvector,omitempty"`
+// SlotFileMatch describes generic file matching criteria carried in space.previewTab slot Props/meta.
+type SlotFileMatch struct {
+	Extensions []string `json:"extensions,omitempty" yaml:"extensions,omitempty"`
+	MimeTypes  []string `json:"mime_types,omitempty" yaml:"mime_types,omitempty"`
+	MaxBytes   int64    `json:"max_bytes,omitempty" yaml:"max_bytes,omitempty"`
 }
 
-// PatchConfig overlays deployment or tenant-level customizations on top of a base ProfileConfig.
-type PatchConfig struct {
-	Profile ProfileName               `json:"profile,omitempty" yaml:"profile,omitempty"`
-	Bundles []string                  `json:"bundles,omitempty" yaml:"bundles,omitempty"`
-	Enable  []string                  `json:"enable,omitempty" yaml:"enable,omitempty"`
-	Disable []string                  `json:"disable,omitempty" yaml:"disable,omitempty"`
-	Config  map[string]map[string]any `json:"config,omitempty" yaml:"config,omitempty"`
+// SlotMobileFallback describes graceful native fallback presentation on mobile clients.
+type SlotMobileFallback struct {
+	Mode          string `json:"mode,omitempty" yaml:"mode,omitempty"`
+	TitleZH       string `json:"title_zh,omitempty" yaml:"title_zh,omitempty"`
+	TitleEN       string `json:"title_en,omitempty" yaml:"title_en,omitempty"`
+	HintZH        string `json:"hint_zh,omitempty" yaml:"hint_zh,omitempty"`
+	HintEN        string `json:"hint_en,omitempty" yaml:"hint_en,omitempty"`
+	ActionLabelZH string `json:"action_label_zh,omitempty" yaml:"action_label_zh,omitempty"`
+	ActionLabelEN string `json:"action_label_en,omitempty" yaml:"action_label_en,omitempty"`
 }
 
-// Validate checks PatchConfig values.
-func (p PatchConfig) Validate() error {
-	if p.Profile != "" {
-		if _, ok := DefaultProfile(p.Profile); !ok {
-			return fmt.Errorf("unknown profile %q: expected minimal|base|fde|workspace|enterprise", p.Profile)
+// ValidateUISlotSessionEndpoint validates a same-origin relative session_endpoint path declared
+// in UI slot Props/meta (must start with "/", disallow protocol-relative "//", traversal, controls,
+// backslashes, and percent-encoded traversal).
+func ValidateUISlotSessionEndpoint(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > 512 || s[0] != '/' {
+		return "", false
+	}
+	if len(s) >= 2 && s[1] == '/' {
+		return "", false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c <= 0x20 || c >= 0x7f || c == '\\' {
+			return "", false
+		}
+		if c == '%' && i+2 < len(s) {
+			b1 := s[i+1] | 0x20
+			b2 := s[i+2] | 0x20
+			if (b1 == '2' && b2 == 'e') || (b1 == '5' && b2 == 'c') || (s[i+1] == '0' && s[i+2] == '0') {
+				return "", false
+			}
 		}
 	}
-	for i, slug := range p.Enable {
-		if !isValidExtSlug(slug) {
-			return fmt.Errorf("patch.enable[%d] invalid plugin slug %q", i, slug)
+	pathPart := s
+	if q := strings.IndexAny(s, "?#"); q >= 0 {
+		pathPart = s[:q]
+	}
+	if hasDotPathSegment(pathPart) {
+		return "", false
+	}
+	return s, true
+}
+
+func validatePreviewSlotProps(props map[string]any) error {
+	if len(props) == 0 {
+		return nil
+	}
+	if rawRM, ok := props["render_mode"]; ok && rawRM != nil {
+		rm, ok := rawRM.(string)
+		if !ok {
+			return errors.New("ui slot props.render_mode must be a string")
+		}
+		rm = strings.TrimSpace(rm)
+		if rm != "" && rm != PreviewRenderModeStreamPDF && rm != PreviewRenderModeIframe {
+			return fmt.Errorf("ui slot props.render_mode %q must be %q or %q", rm, PreviewRenderModeStreamPDF, PreviewRenderModeIframe)
 		}
 	}
-	for i, slug := range p.Disable {
-		if !isValidExtSlug(slug) {
-			return fmt.Errorf("patch.disable[%d] invalid plugin slug %q", i, slug)
+	if rawSE, ok := props["session_endpoint"]; ok && rawSE != nil {
+		se, ok := rawSE.(string)
+		if !ok {
+			return errors.New("ui slot props.session_endpoint must be a string")
+		}
+		if strings.TrimSpace(se) != "" {
+			if _, valid := ValidateUISlotSessionEndpoint(se); !valid {
+				return fmt.Errorf("ui slot props.session_endpoint %q must be a safe same-origin relative path", se)
+			}
+		}
+	}
+	if rawModes, ok := props["modes"]; ok && rawModes != nil {
+		modes, ok := toStringSlice(rawModes)
+		if !ok {
+			return errors.New("ui slot props.modes must be a string array")
+		}
+		for _, m := range modes {
+			if m != PreviewModeView && m != PreviewModeEdit {
+				return fmt.Errorf("ui slot props.modes contains invalid mode %q (expected view or edit)", m)
+			}
+		}
+	}
+	if rawPlatforms, ok := props["platforms"]; ok && rawPlatforms != nil {
+		platforms, ok := toStringSlice(rawPlatforms)
+		if !ok {
+			return errors.New("ui slot props.platforms must be a string array")
+		}
+		for _, p := range platforms {
+			if p != PlatformWeb && p != PlatformDesktop && p != PlatformMobile {
+				return fmt.Errorf("ui slot props.platforms contains invalid platform %q (expected web, desktop, or mobile)", p)
+			}
+		}
+	}
+	if rawFM, ok := props["file_match"]; ok && rawFM != nil {
+		switch fm := rawFM.(type) {
+		case map[string]any:
+			if exts, exists := fm["extensions"]; exists && exts != nil {
+				if _, ok := toStringSlice(exts); !ok {
+					return errors.New("ui slot props.file_match.extensions must be a string array")
+				}
+			}
+			if mimes, exists := fm["mime_types"]; exists && mimes != nil {
+				if _, ok := toStringSlice(mimes); !ok {
+					return errors.New("ui slot props.file_match.mime_types must be a string array")
+				}
+			}
+			if mb, exists := fm["max_bytes"]; exists && mb != nil {
+				switch n := mb.(type) {
+				case int:
+					if n < 0 {
+						return errors.New("ui slot props.file_match.max_bytes must be >= 0")
+					}
+				case int64:
+					if n < 0 {
+						return errors.New("ui slot props.file_match.max_bytes must be >= 0")
+					}
+				case float64:
+					if n < 0 {
+						return errors.New("ui slot props.file_match.max_bytes must be >= 0")
+					}
+				default:
+					return errors.New("ui slot props.file_match.max_bytes must be a number")
+				}
+			}
+		case SlotFileMatch:
+			if fm.MaxBytes < 0 {
+				return errors.New("ui slot props.file_match.max_bytes must be >= 0")
+			}
+		case *SlotFileMatch:
+			if fm != nil && fm.MaxBytes < 0 {
+				return errors.New("ui slot props.file_match.max_bytes must be >= 0")
+			}
+		default:
+			return errors.New("ui slot props.file_match must be an object")
 		}
 	}
 	return nil
 }
 
-// BuiltinProfiles returns the canonical minimal, workspace, and enterprise profiles.
-func BuiltinProfiles() map[ProfileName]ProfileConfig {
-	pMin, _ := DefaultProfile(ProfileMinimal)
-	pWS, _ := DefaultProfile(ProfileWorkspace)
-	pEnt, _ := DefaultProfile(ProfileEnterprise)
-	return map[ProfileName]ProfileConfig{
-		ProfileMinimal:    pMin,
-		ProfileWorkspace:  pWS,
-		ProfileEnterprise: pEnt,
-	}
-}
-
-// DefaultProfile is the single source of truth for all 5 FDBase assembly profiles:
-//   - minimal:    Layer 1+2 security microkernel only (0 Layer 3 plugins)
-//   - base:       Data Foundation core (Ontology, Connectors, VFS, Tables, Collab, DevStudio)
-//   - fde:        Base + Workflows + GitKB + optional Refinery/RAG (Fit-Out ready, zero office UI)
-//   - workspace:  Polymorphic knowledge & collaboration suite (VFS, Tables, Conversations, Projects,
-//                 Collab, Channels, Samples, Ontology + optional Git/Meetings/Calendar/Refinery/RAG)
-//   - enterprise: Full built-in platform (all 17 built-in modules + optional Refinery/RAG)
-func DefaultProfile(name ProfileName) (ProfileConfig, bool) {
-	switch name {
-	case ProfileMinimal:
-		return ProfileConfig{
-			Name:            ProfileMinimal,
-			Description:     "Security microkernel only (Auth/RBAC/Space/Vault/Audit/Gateway/Approvals). Standard PG17, zero pgvector.",
-			EnabledPlugins:  nil,
-			OptionalPlugins: nil,
-			RequirePGVector: false,
-		}, true
-	case ProfileBase:
-		return ProfileConfig{
-			Name:        ProfileBase,
-			Description: "Open Enterprise Ontology & Data Foundation core (Ontology, Connectors, VFS, Tables, Collab, DevStudio). Zero office suite clutter.",
-			EnabledPlugins: []string{
-				"ext-ontology",
-				"ext-connectors",
-				"ext-vfs",
-				"ext-tables",
-				"ext-collab",
-				"ext-devstudio",
-			},
-			OptionalPlugins: nil,
-			RequirePGVector: false,
-		}, true
-	case ProfileFDE:
-		return ProfileConfig{
-			Name:        ProfileFDE,
-			Description: "Forward-Deployed Engineering (FDE) profile: Base plus Workflows, GitKB, Fit-Out runtime, and optional Refinery/RAG.",
-			EnabledPlugins: []string{
-				"ext-ontology",
-				"ext-connectors",
-				"ext-vfs",
-				"ext-tables",
-				"ext-collab",
-				"ext-devstudio",
-				"ext-workflows",
-				"ext-git",
-			},
-			OptionalPlugins: []string{
-				"ext-refinery",
-				"ext-rag-pgvector",
-			},
-			RequirePGVector: false,
-		}, true
-	case ProfileWorkspace:
-		return ProfileConfig{
-			Name:        ProfileWorkspace,
-			Description: "Native polymorphic knowledge suite (VFS, Tables, Conversations, Projects, Collab, Channels, Samples, Ontology). Standard PG17, zero pgvector.",
-			EnabledPlugins: []string{
-				"ext-vfs",
-				"ext-tables",
-				"ext-conversations",
-				"ext-projects",
-				"ext-collab",
-				"ext-channels",
-				"ext-samples",
-				"ext-ontology",
-			},
-			OptionalPlugins: []string{
-				"ext-git",
-				"ext-meetings",
-				"ext-calendar",
-				"ext-refinery",
-				"ext-rag-pgvector",
-			},
-			RequirePGVector: false,
-		}, true
-	case ProfileEnterprise:
-		return ProfileConfig{
-			Name:        ProfileEnterprise,
-			Description: "Full workspace plus Ontology, Connectors, Git, Meetings, Calendar, Workflows, AgentRooms, CloudAssets, KB Connectors, DevStudio, Channels, Samples, and optional Refinery/RAG.",
-			EnabledPlugins: []string{
-				"ext-vfs",
-				"ext-tables",
-				"ext-conversations",
-				"ext-projects",
-				"ext-collab",
-				"ext-channels",
-				"ext-samples",
-				"ext-ontology",
-				"ext-connectors",
-				"ext-git",
-				"ext-meetings",
-				"ext-calendar",
-				"ext-workflows",
-				"ext-agentrooms",
-				"ext-cloudassets",
-				"ext-kb-connectors",
-				"ext-devstudio",
-			},
-			OptionalPlugins: []string{
-				"ext-refinery",
-				"ext-rag-pgvector",
-			},
-			RequirePGVector: false,
-		}, true
+func toStringSlice(v any) ([]string, bool) {
+	switch x := v.(type) {
+	case []string:
+		return x, true
+	case []any:
+		out := make([]string, len(x))
+		for i, item := range x {
+			s, ok := item.(string)
+			if !ok {
+				return nil, false
+			}
+			out[i] = s
+		}
+		return out, true
 	default:
-		return ProfileConfig{}, false
+		return nil, false
 	}
-}
-
-// ResolveEffectivePlugins computes the deterministic sorted list of enabled plugin slugs
-// by applying patch.Enable and patch.Disable on top of the selected profile.
-// Disable takes precedence over Enable when a slug appears in both lists.
-func ResolveEffectivePlugins(patch PatchConfig) ([]string, error) {
-	if err := patch.Validate(); err != nil {
-		return nil, err
-	}
-	profileName := patch.Profile
-	if profileName == "" {
-		profileName = ProfileWorkspace
-	}
-	prof, ok := DefaultProfile(profileName)
-	if !ok {
-		return nil, fmt.Errorf("unknown profile %q", profileName)
-	}
-
-	enabled := make(map[string]struct{}, len(prof.EnabledPlugins)+len(patch.Enable))
-	for _, slug := range prof.EnabledPlugins {
-		enabled[slug] = struct{}{}
-	}
-	for _, slug := range patch.Enable {
-		enabled[slug] = struct{}{}
-	}
-	for _, slug := range patch.Disable {
-		delete(enabled, slug)
-	}
-
-	out := make([]string, 0, len(enabled))
-	for slug := range enabled {
-		out = append(out, slug)
-	}
-	sort.Strings(out)
-	return out, nil
 }

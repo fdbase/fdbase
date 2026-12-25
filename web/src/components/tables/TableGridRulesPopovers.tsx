@@ -7,7 +7,6 @@ import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { TonePopover } from "@/components/ui/popover";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
-import { useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import {
   type ConditionalFormatRule,
@@ -120,7 +119,6 @@ export function ConditionalFormatPopover({
   onChangeRules,
 }: ConditionalFormatPopoverProps) {
   const { toneLocale, t } = useI18n();
-  const td = useDataT();
   const [open, setOpen] = useState(false);
 
   const fieldMap = useMemo(() => {
@@ -246,7 +244,7 @@ export function ConditionalFormatPopover({
                       value={rule.op}
                       options={ops.map((o) => ({
                         value: o,
-                        label: td(`tables.ext.filterOp.${o}` as Parameters<typeof td>[0]),
+                        label: t(`tables.ext.filterOp.${o}` as Parameters<typeof t>[0]),
                       }))}
                       onValueChange={(val) => updateRule(rule.id, { op: val as FilterOperator })}
                     />
@@ -255,7 +253,7 @@ export function ConditionalFormatPopover({
                         size="sm"
                         value={rule.value}
                         onChange={(e) => updateRule(rule.id, { value: e.target.value })}
-                        placeholder={td("tables.ext.filterValuePlaceholder")}
+                        placeholder={t("tables.ext.filterValuePlaceholder")}
                       />
                     ) : (
                       <span className="px-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-faint)]">

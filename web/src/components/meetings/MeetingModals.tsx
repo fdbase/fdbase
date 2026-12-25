@@ -10,7 +10,6 @@ import { ToneInput } from "@/components/ui/input";
 import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
 import { ToneSelect } from "@/components/ui/select";
 import { toneToast } from "@/components/ui/toaster";
-import { useDataT } from "@/lib/api-data";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { FdbNavigateHandler } from "@/lib/navigation";
@@ -86,7 +85,6 @@ export function MeetingModals({
   onRuleCreated,
 }: MeetingModalsProps) {
   const { t } = useI18n();
-  const td = useDataT();
 
   // Rename meeting state
   const [renameDraft, setRenameDraft] = useState<string | null>(null);
@@ -121,10 +119,10 @@ export function MeetingModals({
 
   const pushKindOptions = useMemo<ReadonlyArray<ToneSegmentedOption<"table" | "project">>>(
     () => [
-      { value: "table", label: td("meetings.ext.pushToTable") },
-      { value: "project", label: td("meetings.ext.pushToProject") },
+      { value: "table", label: t("meetings.ext.pushToTable") },
+      { value: "project", label: t("meetings.ext.pushToProject") },
     ],
-    [td],
+    [t],
   );
 
   async function handleConfirmRename() {
@@ -136,7 +134,7 @@ export function MeetingModals({
         title: activeRenameDraft.trim(),
       });
       onMeetingUpdated(updated);
-      toneToast.success(td("meetings.ext.renamedToast"));
+      toneToast.success(t("meetings.ext.renamedToast"));
       handleCloseRenameDialog();
     } catch (err) {
       setRenameError(formatHumanError(err, t, "meetings.loadFailed").message);
@@ -157,7 +155,7 @@ export function MeetingModals({
         target_id: targetId,
       });
       if (res.meeting) onMeetingUpdated(res.meeting);
-      toneToast.success(td("meetings.ext.pushSuccessToast"));
+      toneToast.success(t("meetings.ext.pushSuccessToast"));
       handleClosePushDialog();
     } catch (err) {
       setPushError(formatHumanError(err, t, "meetings.loadFailed").message);
@@ -201,7 +199,7 @@ export function MeetingModals({
           if (!renaming) handleCloseRenameDialog();
         }}
         closeDisabled={renaming}
-        title={td("meetings.ext.renameMeeting")}
+        title={t("meetings.ext.renameMeeting")}
         maxWidth="sm"
         locale={toneLocale}
         footer={
@@ -262,7 +260,7 @@ export function MeetingModals({
           if (!pushingAction) handleClosePushDialog();
         }}
         closeDisabled={pushingAction}
-        title={td("meetings.ext.pushActionTitle")}
+        title={t("meetings.ext.pushActionTitle")}
         maxWidth="sm"
         locale={toneLocale}
         footer={
@@ -282,7 +280,7 @@ export function MeetingModals({
               disabled={activePushKind === "table" ? !activePushTableId : !activePushProjectId}
               onClick={() => void handleConfirmPushAction()}
             >
-              {td("meetings.ext.pushConfirm")}
+              {t("meetings.ext.pushConfirm")}
             </ToneButton>
           </>
         }
@@ -313,10 +311,10 @@ export function MeetingModals({
             options={pushKindOptions}
             value={activePushKind}
             onChange={setPushKind}
-            aria-label={td("meetings.ext.pushActionTitle")}
+            aria-label={t("meetings.ext.pushActionTitle")}
           />
           {activePushKind === "table" ? (
-            <ToneField htmlFor="push-table" label={td("meetings.ext.pushTargetTable")}>
+            <ToneField htmlFor="push-table" label={t("meetings.ext.pushTargetTable")}>
               <ToneSelect
                 id="push-table"
                 value={activePushTableId}
@@ -326,7 +324,7 @@ export function MeetingModals({
               />
             </ToneField>
           ) : (
-            <ToneField htmlFor="push-project" label={td("meetings.ext.pushTargetProject")}>
+            <ToneField htmlFor="push-project" label={t("meetings.ext.pushTargetProject")}>
               <ToneSelect
                 id="push-project"
                 value={activePushProjectId}

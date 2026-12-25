@@ -11,7 +11,6 @@ import { ToneScrollArea } from "@/components/ui/scroll-area";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneSwitch } from "@/components/ui/switch";
-import { useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import type { FdbNavigateHandler } from "@/lib/navigation";
 import { isImeComposing } from "@/lib/tone-runtime";
@@ -90,7 +89,6 @@ export function ProjectSourcesTab({
   onRemoveLink,
 }: ProjectSourcesTabProps) {
   const { toneLocale, t } = useI18n();
-  const td = useDataT();
 
   return (
     <div className="space-y-4">
@@ -111,7 +109,7 @@ export function ProjectSourcesTab({
                   if (hasCandidateSourceInput) onAddLink(effectiveSourceRaw);
                 }
               }}
-              placeholder={td("projects.ext.pickSourcePlaceholder")}
+              placeholder={t("projects.ext.pickSourcePlaceholder")}
               aria-label={t("projects.linksTitle")}
             />
           </ToneInputGroup>
@@ -151,14 +149,14 @@ export function ProjectSourcesTab({
                 <ToneButton
                   variant="secondary"
                   size="sm"
-                  aria-label={td("projects.ext.pickSourcePlaceholder")}
+                  aria-label={t("projects.ext.pickSourcePlaceholder")}
                 >
                   <Search
                     className="h-3.5 w-3.5"
                     strokeWidth={TONE_ICON_STROKE}
                     absoluteStrokeWidth
                   />
-                  {td("projects.ext.pickSourcePlaceholder").replace(/\.\.\.$/, "")}
+                  {t("projects.ext.pickSourcePlaceholder").replace(/\.\.\.$/, "")}
                 </ToneButton>
               }
             >
@@ -174,12 +172,12 @@ export function ProjectSourcesTab({
                       if (first) onPickCandidate(first);
                     }
                   }}
-                  placeholder={td("projects.ext.pickSourcePlaceholder")}
-                  aria-label={td("projects.ext.pickSourcePlaceholder")}
+                  placeholder={t("projects.ext.pickSourcePlaceholder")}
+                  aria-label={t("projects.ext.pickSourcePlaceholder")}
                 />
                 {filteredSourceCandidates.length === 0 ? (
                   <p className="py-2 text-center text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-                    {td("projects.ext.pickSourceEmpty")}
+                    {t("projects.ext.pickSourceEmpty")}
                   </p>
                 ) : (
                   <ToneScrollArea maxHeight="14rem" viewportClassName="space-y-0.5">
@@ -216,7 +214,7 @@ export function ProjectSourcesTab({
                           </span>
                         </span>
                         <span className="shrink-0 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-faint)]">
-                          {td(getSourceKindKey(item.kind))}
+                          {t(getSourceKindKey(item.kind))}
                         </span>
                       </ToneButton>
                     ))}
@@ -295,7 +293,7 @@ export function ProjectSourcesTab({
                         {label}
                       </a>
                     )}
-                    <ToneBadge tone="neutral">{td(getRelationKey(link.relation))}</ToneBadge>
+                    <ToneBadge tone="neutral">{t(getRelationKey(link.relation))}</ToneBadge>
                     {link.pinned && (
                       <Pin
                         className="h-3 w-3 shrink-0 text-[var(--tone-info-ink)]"
@@ -315,7 +313,7 @@ export function ProjectSourcesTab({
                     <ToneButton
                       variant="ghost"
                       size="icon-sm"
-                      aria-label={td("projects.ext.previewSource")}
+                      aria-label={t("projects.ext.previewSource")}
                       onClick={() => onPreviewSource(link)}
                       className="tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
                     >
@@ -347,7 +345,7 @@ export function ProjectSourcesTab({
                   <ToneButton
                     variant="ghost"
                     size="icon-sm"
-                    aria-label={td("projects.ext.editLink")}
+                    aria-label={t("projects.ext.editLink")}
                     onClick={() => onOpenEditLink(link)}
                     className="tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-hover)] hover:text-[var(--tone-ink)]"
                   >

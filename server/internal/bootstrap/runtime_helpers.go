@@ -15,9 +15,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/config"
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
-	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/modules/channels"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/refinery"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
@@ -26,6 +24,7 @@ import (
 	platformdb "github.com/fdbase/fdbase/server/internal/platform/db"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
+	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/internal/storage"
 )
 
@@ -152,17 +151,17 @@ func ResolveAgentGatewayURL(cfg config.Config) string {
 }
 
 // BuildPiRPCRunner constructs the production PiRPCRunner bound to RuntimeDriver and RunTokens.
-func BuildPiRPCRunner(cfg config.Config, runtimeDriver drivers.RuntimeDriver, gwStore *gateway.Store, runTokens *gateway.RunTokenManager) (*conversations.PiRPCRunner, error) {
+func BuildPiRPCRunner(cfg config.Config, runtimeDriver drivers.RuntimeDriver, gwStore *gateway.Store, runTokens *gateway.RunTokenManager) (*agent.PiRPCRunner, error) {
 	gatewayURL := ResolveAgentGatewayURL(cfg)
 	tokenDir := filepath.Join(cfg.DataDir, "runtime", "tokens")
 
-	return conversations.NewPiRPCRunner(conversations.PiRunnerConfig{
+	return agent.NewPiRPCRunner(agent.PiRunnerConfig{
 		Driver:         runtimeDriver,
 		Binary:         cfg.PiBin,
 		TokenDir:       tokenDir,
 		GatewayURL:     gatewayURL,
 		DefaultWorkDir: cfg.DataDir,
-		WorkDirResolver: func(req conversations.RunRequest) string {
+		WorkDirResolver: func(req agent.RunRequest) string {
 			slug := strings.TrimSpace(req.Conversation.SpaceSlug)
 			if slug == "" {
 				slug = "org-all"
@@ -172,7 +171,7 @@ func BuildPiRPCRunner(cfg config.Config, runtimeDriver drivers.RuntimeDriver, gw
 			}
 			return cfg.DataDir
 		},
-		TokenIssuer: func(tCtx context.Context, req conversations.RunRequest) (string, func(), error) {
+		TokenIssuer: func(tCtx context.Context, req agent.RunRequest) (string, func(), error) {
 			if runTokens == nil {
 				return "", nil, fmt.Errorf("run token manager unavailable")
 			}
@@ -210,15 +209,15 @@ func BuildPiRPCRunner(cfg config.Config, runtimeDriver drivers.RuntimeDriver, gw
 
 // RegisterServerACPRunners registers allowlisted open-source BYOK ACP CLI runners installed on PATH.
 func RegisterServerACPRunners(
-	reg *conversations.RunnerRegistry,
+	reg *agent.RunnerRegistry,
 	cfg config.Config,
 	runtimeDriver drivers.RuntimeDriver,
-	hitlApprover conversations.HITLApprovalFunc,
+	hitlApprover agent.HITLApprovalFunc,
 ) {
 	if reg == nil {
 		return
 	}
-	workDirResolver := func(req conversations.RunRequest) string {
+	workDirResolver := func(req agent.RunRequest) string {
 		slug := strings.TrimSpace(req.Conversation.SpaceSlug)
 		if slug == "" {
 			slug = "org-all"
@@ -228,14 +227,14 @@ func RegisterServerACPRunners(
 		}
 		return cfg.DataDir
 	}
-	for _, spec := range conversations.DefaultLocalCLIAgentSpecs {
-		if spec.Protocol != "acp-stdio" || len(spec.ACPArgs) == 0 || spec.BillingMode != conversations.BillingModeBYOK {
+	for _, spec := range agent.DefaultLocalCLIAgentSpecs {
+		if spec.Protocol != "acp-stdio" || len(spec.ACPArgs) == 0 || spec.BillingMode != agent.BillingModeBYOK {
 			continue
 		}
 		if _, err := exec.LookPath(spec.Binary); err != nil {
 			continue
 		}
-		r, err := conversations.NewACPRunner(conversations.ACPRunnerConfig{
+		r, err := agent.NewACPRunner(agent.ACPRunnerConfig{
 			Engine:            spec.Engine,
 			DisplayName:       spec.DisplayName,
 			Binary:            spec.Binary,
@@ -536,95 +535,4 @@ func (a *ChannelApprovalAdapter) DecideByShortID(ctx context.Context, shortID, a
 		DecisionNote: updated.DecisionNote,
 		UpdatedCard:  card,
 	}, nil
-}
-
-// ChannelInboundAdapter persists inbound channel attachments to Space VFS and messages
-// to unified conversations.
-type ChannelInboundAdapter struct {
-	VFS      *kb.VFSService
-	Refinery contracts.RefineryTrigger
-	Convs    *conversations.Service
-	GetConvs func() *conversations.Service
-}
-
-func (s *ChannelInboundAdapter) resolveConvs() *conversations.Service {
-	if s.Convs != nil {
-		return s.Convs
-	}
-	if s.GetConvs != nil {
-		return s.GetConvs()
-	}
-	return nil
-}
-
-func (s *ChannelInboundAdapter) RecordInbound(ctx context.Context, in channels.InboundRecordInput) (channels.InboundRecordResult, error) {
-	spaceSlug := strings.TrimSpace(in.SpaceSlug)
-	if spaceSlug == "" {
-		spaceSlug = "org-all"
-	}
-
-	var attachmentURIs []string
-	if s.VFS != nil {
-		for _, att := range in.Attachments {
-			if len(att.Content) == 0 || strings.TrimSpace(att.FileName) == "" {
-				continue
-			}
-			relPath := filepath.ToSlash(filepath.Join("inbox", in.ChannelSlug, filepath.Base(att.FileName)))
-			if sf, err := s.VFS.WriteFile(ctx, spaceSlug, relPath, att.Content, att.MimeType, in.SenderHandle); err == nil {
-				attachmentURIs = append(attachmentURIs, kb.BuildFileSourceURI(spaceSlug, sf.ID))
-				if s.Refinery != nil {
-					_, _ = s.Refinery.TriggerRefine(ctx, spaceSlug, sf.RelPath, false)
-				}
-			}
-		}
-	}
-
-	res := channels.InboundRecordResult{
-		AttachmentURIs: attachmentURIs,
-	}
-	convs := s.resolveConvs()
-	if convs == nil {
-		return res, nil
-	}
-
-	title := in.SenderName
-	if title == "" {
-		title = in.ExternalThreadKey
-	}
-	if title == "" {
-		title = "Channel Thread"
-	}
-	conv, err := convs.EnsureExternalThreadConversation(ctx, conversations.CreateConversationInput{
-		OrgID:             in.OrgID,
-		SpaceSlug:         spaceSlug,
-		Origin:            conversations.OriginChannel,
-		SourceDriver:      in.SourceDriver,
-		ChannelID:         in.ChannelID,
-		ExternalThreadKey: in.ExternalThreadKey,
-		ContactKey:        in.SenderHandle,
-		Title:             title,
-		Kind:              conversations.KindChannel,
-		Mode:              conversations.ModeDirect,
-	})
-	if err != nil {
-		return res, err
-	}
-	res.ConversationID = conv.ID
-	if strings.TrimSpace(in.ContentMarkdown) != "" {
-		actorOrgID := strings.TrimSpace(in.OrgID)
-		if actorOrgID == "" {
-			actorOrgID = conv.OrgID
-		}
-		sendRes, sendErr := convs.SendUserMessage(ctx, conversations.Actor{
-			OrgID:             actorOrgID,
-			DisplayName:       in.SenderName,
-			ExternalMessageID: in.ExternalMessageID,
-		}, conv.ID, in.ContentMarkdown, conversations.RunModeExecute)
-		if sendErr != nil {
-			return res, sendErr
-		}
-		res.MessageSeq = sendRes.UserMessage.Seq
-		res.Deduplicated = sendRes.UserMessage.Deduplicated
-	}
-	return res, nil
 }

@@ -307,6 +307,20 @@ func BuildUIManifest(ctx context.Context, opts UIManifestOptions) UIManifestPayl
 						continue
 					}
 				}
+				if c.Props != nil {
+					if rawSE, exists := c.Props["session_endpoint"]; exists && rawSE != nil {
+						se, ok := rawSE.(string)
+						if !ok {
+							continue
+						}
+						if strings.TrimSpace(se) != "" {
+							if _, valid := extsdk.ValidateUISlotSessionEndpoint(se); !valid {
+								// Fail-closed: drop slots with unsafe or external session_endpoint.
+								continue
+							}
+						}
+					}
+				}
 				title := c.Title["en"]
 				titleZH := c.Title["zh-CN"]
 				if title == "" {

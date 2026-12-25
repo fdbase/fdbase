@@ -1,12 +1,5 @@
-import {
-  ArrowLeft,
-  FilePlus2,
-  FolderPlus,
-  MessageSquarePlus,
-  RefreshCw,
-  Upload,
-} from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { ArrowLeft } from "lucide-react";
+import { Suspense, lazy, useEffect, useRef, useState } from "react";
 
 import { api } from "@/api";
 import { TonePageHeader } from "@/components/tone/page-header";
@@ -17,8 +10,7 @@ import { ToneCard } from "@/components/ui/card";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneProgressRing } from "@/components/ui/progress-ring";
 import { toneToast } from "@/components/ui/toaster";
-import { ToneTooltip } from "@/components/ui/tooltip";
-import { apiData, useDataT } from "@/lib/api-data";
+import { apiData } from "@/lib/api-data";
 import { type KBReindexRequest, type KBTreeEntry, apiKb } from "@/lib/api-kb";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
@@ -39,6 +31,7 @@ import {
 } from "./spaces/spaces-view-helpers";
 import { SpacesActionDialogs } from "./spaces/SpacesActionDialogs";
 import { SpacesDrawers } from "./spaces/SpacesDrawers";
+import { SpacesHeaderActions } from "./spaces/SpacesHeaderActions";
 import { SpacesRightCanvas } from "./spaces/SpacesRightCanvas";
 import { SpacesSearchBar } from "./spaces/SpacesSearchBar";
 import { SpacesTree } from "./spaces/SpacesTree";
@@ -46,6 +39,10 @@ import { useSpacesFilePreview } from "./spaces/useSpacesFilePreview";
 import { useSpacesTreeState } from "./spaces/useSpacesTreeState";
 import { useSpacesUpload } from "./spaces/useSpacesUpload";
 import { useSpacesVersionsAndTrash } from "./spaces/useSpacesVersionsAndTrash";
+
+const LazyKbHealthPanel = lazy(() =>
+  import("./spaces/KbHealthPanel").then((m) => ({ default: m.KbHealthPanel })),
+);
 
 interface SpacesViewProps {
   space: SpaceSummary;
@@ -75,7 +72,6 @@ export function SpacesView({
     tRef.current = t;
   }, [t]);
 
-  const td = useDataT();
   const shellCaps = useShellCapabilities();
   const { refineryEnabled } = shellCaps;
   const gitEnabled = shellCaps.isExtensionEnabled("mod-git-kb", [
@@ -116,6 +112,15 @@ export function SpacesView({
   }, [normalizedInitialPanel, onInitialTabHandled]);
 
   const [error, setError] = useState<string | null>(null);
+  const [activeFolderPath, setActiveFolderPath] = useState("");
+  const [healthDrawerOpen, setHealthDrawerOpen] = useState(false);
+  const [storefrontTick, setStorefrontTick] = useState(0);
+  const [prevSpaceSlug, setPrevSpaceSlug] = useState(space.slug);
+  if (prevSpaceSlug !== space.slug) {
+    setPrevSpaceSlug(space.slug);
+    setActiveFolderPath("");
+    setHealthDrawerOpen(false);
+  }
   const [isDesktopMd, setIsDesktopMd] = useState(() =>
     typeof window !== "undefined" ? window.matchMedia("(min-width: 768px)").matches : true,
   );
@@ -181,7 +186,6 @@ export function SpacesView({
     activeFilePath,
     hasDirtyTextDraft: previewState.hasDirtyTextDraft,
     tRef,
-    td,
     onOpenByRelPath: previewState.openByRelPath,
     onRefreshTree: treeState.refreshTree,
     onError: setError,
@@ -254,7 +258,7 @@ export function SpacesView({
       const proj = spaceProjects.find((p) => p.id === mountProjectId);
       setMountFileTarget(null);
       toneToast.success(
-        td("projects.ext.mountToProjectSuccess", { name: proj?.name ?? mountProjectId }),
+        t("projects.ext.mountToProjectSuccess", { name: proj?.name ?? mountProjectId }),
       );
     } catch (err) {
       setMountError(formatHumanError(err, t, "projects.linkRequiredError").message);
@@ -288,15 +292,15 @@ export function SpacesView({
     if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
       void navigator.clipboard
         .writeText(uri)
-        .then(() => toneToast.success(td("vault.ext.copiedUri")))
+        .then(() => toneToast.success(t("vault.ext.copiedUri")))
         .catch(() => {
-          if (fallbackCopy()) toneToast.success(td("vault.ext.copiedUri"));
+          if (fallbackCopy()) toneToast.success(t("vault.ext.copiedUri"));
           else toneToast.error(t("vault.copyFailed"));
         });
       return;
     }
 
-    if (fallbackCopy()) toneToast.success(td("vault.ext.copiedUri"));
+    if (fallbackCopy()) toneToast.success(t("vault.ext.copiedUri"));
     else toneToast.error(t("vault.copyFailed"));
   }
 
@@ -377,7 +381,7 @@ export function SpacesView({
       } catch {
         await apiData.moveFile(space.slug, { from_path: fromPath, to_path: toPath });
       }
-      toneToast.success(td("vault.ext.movedToast", { path: toPath }));
+      toneToast.success(t("vault.ext.movedToast", { path: toPath }));
       treeState.refreshTree();
       if (activeFilePath === fromPath) {
         void previewState.openByRelPath(toPath, { skipDirtyCheck: true });
@@ -405,7 +409,7 @@ export function SpacesView({
             to_path: singleMove.to,
           });
         }
-        toneToast.success(td("vault.ext.movedToast", { path: singleMove.to }));
+        toneToast.success(t("vault.ext.movedToast", { path: singleMove.to }));
       } else {
         try {
           const res = await apiKb.batchEntries(space.slug, {
@@ -448,7 +452,7 @@ export function SpacesView({
         }
         setMoveSourcePaths(null);
         setMoveTargetInput("");
-        toneToast.success(td("vault.ext.movedToast", { path: rawTarget }));
+        toneToast.success(t("vault.ext.movedToast", { path: rawTarget }));
         treeState.refreshTree();
         if (activeFilePath === fromPath) {
           await previewState.openByRelPath(rawTarget, { skipDirtyCheck: true });
@@ -502,7 +506,7 @@ export function SpacesView({
         for (const p of paths) {
           await apiData.reindexFile(space.slug, p);
         }
-        toneToast.success(td("vault.ext.reindexedToast"));
+        toneToast.success(t("vault.ext.reindexedToast"));
       }
       treeState.refreshTree();
     } catch (err) {
@@ -545,10 +549,39 @@ export function SpacesView({
         return;
       }
       await apiData.reindexFile(space.slug, relPath);
-      toneToast.success(td("vault.ext.reindexedToast"));
+      toneToast.success(t("vault.ext.reindexedToast"));
       treeState.refreshTree();
     } catch (err) {
       setError(formatHumanError(err, t, "vault.searchFailed").message);
+    }
+  }
+
+  function handleSelectFolder(folderPath: string) {
+    const clean = folderPath.replace(/^\/+|\/+$/g, "");
+    const openFolder = () => {
+      previewState.setPreview(null);
+      setActiveFolderPath(clean);
+      setRightPanel("preview");
+      setMobilePane("detail");
+      if (clean) treeState.handleExpandDir(clean);
+    };
+    if (previewState.hasDirtyTextDraft) {
+      previewState.setPendingNavAction(() => openFolder);
+      return;
+    }
+    openFolder();
+  }
+
+  async function handleCreateStorefront(folderPath: string, defaultTitle: string) {
+    const clean = folderPath.replace(/^\/+|\/+$/g, "");
+    const targetPath = clean ? `${clean}/README.md` : "README.md";
+    try {
+      await api.writeFile(space.slug, targetPath, `# ${defaultTitle}\n\n`);
+      treeState.refreshTree();
+      setStorefrontTick((n) => n + 1);
+      await previewState.openByRelPath(targetPath, { enterEdit: true, skipDirtyCheck: true });
+    } catch (err) {
+      setError(formatHumanError(err, t, "vault.createFailed").message);
     }
   }
 
@@ -556,7 +589,7 @@ export function SpacesView({
     if (!shellCaps.isNavEnabled("hub")) return;
     if (onNavigateUri) {
       const uri = buildFileFdbUri(space.slug, relPath);
-      const prompt = td("vault.ext.askAiFilePrompt", { uri });
+      const prompt = t("vault.ext.askAiFilePrompt", { uri });
       onNavigateUri(
         `fdb://${encodeURIComponent(space.slug)}/conversation?prompt=${encodeURIComponent(prompt)}`,
       );
@@ -588,6 +621,7 @@ export function SpacesView({
       sortBy={treeState.sortBy}
       compactFolders={treeState.compactFolders}
       activeFilePath={activeFilePath}
+      activeFolderPath={activeFolderPath}
       activeGitKey={activeGitKey}
       activePanel={rightPanel}
       gitRepos={treeState.gitRepos}
@@ -597,10 +631,11 @@ export function SpacesView({
       isInitialLoading={treeState.isInitialLoading}
       onToggleDir={treeState.handleToggleDir}
       onExpandDir={treeState.handleExpandDir}
+      onSelectFolder={handleSelectFolder}
       onOpenFile={previewState.openEntry}
       onOpenPinned={(entry) => {
         if (entry.is_dir || entry.kind === "folder") {
-          setRightPanel("preview");
+          handleSelectFolder(entry.rel_path);
           void treeState.revealPath(entry.rel_path);
         } else {
           previewState.openEntry(entry);
@@ -663,6 +698,8 @@ export function SpacesView({
       currentUserId={currentUserId}
       isZh={isZh}
       effectiveRightPanel={effectiveRightPanel}
+      activeFolderPath={activeFolderPath}
+      storefrontTick={storefrontTick}
       preview={previewState.preview}
       loadingPreview={previewState.loadingPreview}
       draftContent={previewState.draftContent}
@@ -687,6 +724,22 @@ export function SpacesView({
       onReindexFile={(relPath, tier) => void handleReindexFile(relPath, tier)}
       onAskAiAboutFile={handleAskAiAboutFile}
       onRevealPath={(dirPath) => void treeState.revealPath(dirPath)}
+      onSelectFolder={handleSelectFolder}
+      onUploadToFolder={(targetDir) => {
+        uploadState.setUploadTargetDir(targetDir);
+        uploadState.setUploadDialogOpen(true);
+      }}
+      onCreateHandbookInFolder={(targetDir) => {
+        setCreateTargetDir(targetDir);
+        setCreatingMode("file");
+        setNewName("");
+        setCreateError(null);
+      }}
+      onCreateStorefront={handleCreateStorefront}
+      onFolderMetaUpdated={() => {
+        treeState.refreshTree();
+        setStorefrontTick((n) => n + 1);
+      }}
       onNavigateUri={onNavigateUri}
     />
   );
@@ -697,89 +750,34 @@ export function SpacesView({
         title={space.name || t("nav.vault")}
         bordered={false}
         actions={
-          <div className="flex max-w-full flex-wrap items-center gap-1.5 sm:gap-2">
-            <ToneButton
-              variant={previewState.hasDirtyTextDraft ? "secondary" : "primary"}
-              size="sm"
-              className="tone-touch-target"
-              disabled={Boolean(uploadState.uploadProgress)}
-              loading={Boolean(uploadState.uploadProgress)}
-              onClick={() => {
-                uploadState.setUploadTargetDir("");
-                uploadState.setUploadDialogOpen(true);
-              }}
-            >
-              <Upload className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-              {t("vault.uploadFile")}
-            </ToneButton>
-            <ToneButton
-              variant="secondary"
-              size="sm"
-              className="tone-touch-target"
-              onClick={() => {
-                setCreateTargetDir("");
-                setCreatingMode("folder");
-                setNewName("");
-                setCreateError(null);
-              }}
-            >
-              <FolderPlus
-                className="h-3.5 w-3.5"
-                strokeWidth={TONE_ICON_STROKE}
-                absoluteStrokeWidth
-              />
-              {t("vault.newFolder")}
-            </ToneButton>
-            <ToneButton
-              variant="secondary"
-              size="sm"
-              className="tone-touch-target"
-              onClick={() => {
-                setCreateTargetDir("");
-                setCreatingMode("file");
-                setNewName("");
-                setCreateError(null);
-              }}
-            >
-              <FilePlus2
-                className="h-3.5 w-3.5"
-                strokeWidth={TONE_ICON_STROKE}
-                absoluteStrokeWidth
-              />
-              {t("vault.newDoc")}
-            </ToneButton>
-            {shellCaps.isNavEnabled("hub") && (
-              <ToneButton
-                variant="secondary"
-                size="sm"
-                className="tone-touch-target"
-                onClick={() => onStartAgentInSpace(space.slug)}
-              >
-                <MessageSquarePlus
-                  className="h-3.5 w-3.5"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-                {t("vault.askAssistant")}
-              </ToneButton>
-            )}
-            <ToneTooltip content={t("vault.refreshDir")}>
-              <ToneButton
-                variant="ghost"
-                size="icon-sm"
-                loading={treeState.isInitialLoading}
-                onClick={treeState.refreshTree}
-                aria-label={t("vault.refreshDir")}
-                className="tone-touch-target"
-              >
-                <RefreshCw
-                  className="h-3.5 w-3.5"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-              </ToneButton>
-            </ToneTooltip>
-          </div>
+          <SpacesHeaderActions
+            hasDirtyTextDraft={previewState.hasDirtyTextDraft}
+            uploading={Boolean(uploadState.uploadProgress)}
+            refreshing={treeState.isInitialLoading}
+            hubEnabled={shellCaps.isNavEnabled("hub")}
+            onUpload={() => {
+              uploadState.setUploadTargetDir(activeFolderPath);
+              uploadState.setUploadDialogOpen(true);
+            }}
+            onNewFolder={() => {
+              setCreateTargetDir(activeFolderPath);
+              setCreatingMode("folder");
+              setNewName("");
+              setCreateError(null);
+            }}
+            onNewDoc={() => {
+              setCreateTargetDir(activeFolderPath);
+              setCreatingMode("file");
+              setNewName("");
+              setCreateError(null);
+            }}
+            onAskAssistant={() => onStartAgentInSpace(space.slug)}
+            onOpenHealth={() => setHealthDrawerOpen(true)}
+            onRefresh={() => {
+              treeState.refreshTree();
+              setStorefrontTick((n) => n + 1);
+            }}
+          />
         }
       />
 
@@ -878,7 +876,7 @@ export function SpacesView({
           storageKey="fdbase-spaces-split"
           collapsible="first"
           firstLabel={t("vault.tab.files")}
-          secondLabel={td("vault.ext.previewMode")}
+          secondLabel={t("vault.ext.previewMode")}
           locale={toneLocale}
           firstClassName="overflow-hidden"
           secondClassName="tone-scrollbar overflow-y-auto p-4 sm:p-5"
@@ -991,6 +989,21 @@ export function SpacesView({
         onRefreshTrash={() => void drawersState.openTrashDrawer()}
         onRestoreTrashedFile={(item) => void drawersState.handleRestoreTrashedFile(item)}
       />
+
+      {healthDrawerOpen && (
+        <Suspense fallback={null}>
+          <LazyKbHealthPanel
+            open={healthDrawerOpen}
+            spaceSlug={space.slug}
+            onClose={() => setHealthDrawerOpen(false)}
+            onOpenDocument={(relPath) => {
+              setRightPanel("preview");
+              setMobilePane("detail");
+              void previewState.openByRelPath(relPath);
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

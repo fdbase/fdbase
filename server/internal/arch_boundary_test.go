@@ -332,6 +332,28 @@ func checkImportViolation(srcPkg, importPath string) string {
 		}
 	}
 
+	// Rule 10: Agent execution kernel (internal/runtime/agent/*) must NEVER reverse-import
+	// Layer 3 business modules (internal/modules/*), internal/compose/*, internal/api/*,
+	// internal/server/*, internal/bootstrap/*, or huma/chi HTTP routing frameworks.
+	if srcPkg == "internal/runtime/agent" || strings.HasPrefix(srcPkg, "internal/runtime/agent/") {
+		if isInternalModuleImport {
+			for _, forbidden := range []string{
+				"internal/modules",
+				"internal/compose",
+				"internal/api",
+				"internal/server",
+				"internal/bootstrap",
+			} {
+				if relImport == forbidden || strings.HasPrefix(relImport, forbidden+"/") {
+					return fmt.Sprintf("Rule 10: %s must never depend on %s/*", srcPkg, forbidden)
+				}
+			}
+		}
+		if isHTTPFrameworkImport(importPath) {
+			return fmt.Sprintf("Rule 10: %s must not depend on huma/chi HTTP routing frameworks", srcPkg)
+		}
+	}
+
 	return ""
 }
 
@@ -681,6 +703,14 @@ func TestArchitectureBoundaryRulesCatchViolations(t *testing.T) {
 		{"Rule 9b: ext/contracts imports chi", "internal/ext/contracts", "github.com/go-chi/chi/v5"},
 		{"Rule 4: ext/imcard imports modules", "internal/ext/imcard", modulePrefix + "internal/modules/channels"},
 		{"Rule 4: ext/imcard imports compose", "internal/ext/imcard", modulePrefix + "internal/compose"},
+		{"Rule 10: runtime/agent imports modules/conversations", "internal/runtime/agent", modulePrefix + "internal/modules/conversations"},
+		{"Rule 10: runtime/agent imports modules/kb", "internal/runtime/agent", modulePrefix + "internal/modules/kb"},
+		{"Rule 10: runtime/agent imports compose", "internal/runtime/agent", modulePrefix + "internal/compose"},
+		{"Rule 10: runtime/agent imports api", "internal/runtime/agent", modulePrefix + "internal/api/conversations"},
+		{"Rule 10: runtime/agent imports server", "internal/runtime/agent", modulePrefix + "internal/server"},
+		{"Rule 10: runtime/agent imports bootstrap", "internal/runtime/agent", modulePrefix + "internal/bootstrap"},
+		{"Rule 10: runtime/agent imports huma", "internal/runtime/agent", "github.com/danielgtaylor/huma/v2"},
+		{"Rule 10: runtime/agent imports chi", "internal/runtime/agent", "github.com/go-chi/chi/v5"},
 	}
 
 	for _, tc := range forbiddenCases {
@@ -727,11 +757,165 @@ func TestArchitectureBoundaryRulesCatchViolations(t *testing.T) {
 		{"ext/contracts imports pgx", "internal/ext/contracts", "github.com/jackc/pgx/v5"},
 		{"ext/imcard imports extsdk", "internal/ext/imcard", modulePrefix + "pkg/extsdk"},
 		{"ext/imcard imports platform/crypto", "internal/ext/imcard", modulePrefix + "internal/platform/crypto"},
+		{"ext/contracts imports platform/drivers", "internal/ext/contracts", modulePrefix + "internal/platform/drivers"},
+		{"runtime/agent imports ext/contracts", "internal/runtime/agent", modulePrefix + "internal/ext/contracts"},
+		{"runtime/agent imports core/gateway", "internal/runtime/agent", modulePrefix + "internal/core/gateway"},
+		{"runtime/agent imports platform/drivers", "internal/runtime/agent", modulePrefix + "internal/platform/drivers"},
+		{"runtime/agent imports platform/textutil", "internal/runtime/agent", modulePrefix + "internal/platform/textutil"},
 	}
 
 	for _, tc := range allowedCases {
 		if reason := checkImportViolation(tc.srcPkg, tc.imp); reason != "" {
 			t.Errorf("%s: expected allowed import %s -> %s, got violation: %s", tc.name, tc.srcPkg, tc.imp, reason)
 		}
+	}
+}
+
+// conversationsExternalImportAllowlist is a strict shrink-only ratchet of external production Go
+// files still permitted to import internal/modules/conversations during ADR-0006 P1→P4 transition.
+//
+// Rules:
+//   - NEVER add new files to this map.
+//   - toolproviders/*, compose/tools.go, compose/mcp.go, clusterbridge/*, providers/mcp_builtin.go,
+//     bootstrap/runtime_helpers.go, api/fabric/*, and runtime/agent/* are PERMANENTLY forbidden from
+//     importing internal/modules/conversations (must use internal/ext/contracts + internal/runtime/agent).
+var conversationsExternalImportAllowlist = map[string]bool{
+	// Own Layer 3 HTTP adapter for mod-conversations.
+	"internal/api/conversations/channels_routes.go": true,
+	"internal/api/conversations/routes.go":          true,
+
+	// Bootstrap composition root wiring for mod-conversations plugin lifecycle.
+	"internal/bootstrap/daemon.go":            true,
+	"internal/bootstrap/migrate.go":           true,
+	"internal/bootstrap/plugins.go":           true,
+	"internal/bootstrap/profiles.go":          true,
+	"internal/bootstrap/slices_foundation.go": true,
+
+	// Transitional compose wiring (shrunk further by ADR-0006 P2/P4).
+	"internal/compose/aiwiring/ai_wiring.go":      true,
+	"internal/compose/aiwiring/rooms_runner.go":   true,
+	"internal/compose/apibridge/apibridge.go":     true,
+	"internal/compose/providers/conversations.go": true,
+	"internal/compose/providers/register.go":      true,
+	"internal/compose/search_resolve.go":          true,
+	"internal/compose/workflowexec/executor.go":   true,
+}
+
+func checkConversationsExternalImport(relFile, importPath string) string {
+	relFile = filepath.ToSlash(strings.Trim(relFile, "/"))
+	if strings.HasPrefix(relFile, "internal/modules/conversations/") {
+		return ""
+	}
+	if !strings.HasPrefix(importPath, modulePrefix) {
+		return ""
+	}
+	relImport := strings.TrimPrefix(importPath, modulePrefix)
+	if relImport != "internal/modules/conversations" && !strings.HasPrefix(relImport, "internal/modules/conversations/") {
+		return ""
+	}
+	if conversationsExternalImportAllowlist[relFile] {
+		return ""
+	}
+	return fmt.Sprintf("ADR-0006 P1 ratchet: %s must not import %s (use internal/ext/contracts or internal/runtime/agent)", relFile, relImport)
+}
+
+// TestConversationsModuleExternalImportRatchet locks the ADR-0006 P1 surgical split so no external
+// package outside the explicit shrink-only transition allowlist may import internal/modules/conversations.
+func TestConversationsModuleExternalImportRatchet(t *testing.T) {
+	serverRoot, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatalf("resolve server root: %v", err)
+	}
+
+	scanRoots := []string{
+		filepath.Join(serverRoot, "internal"),
+		filepath.Join(serverRoot, "pkg"),
+		filepath.Join(serverRoot, "cmd"),
+	}
+
+	fset := token.NewFileSet()
+	var violations []string
+	var filesScanned int
+
+	for _, root := range scanRoots {
+		if _, err := os.Stat(root); os.IsNotExist(err) {
+			continue
+		}
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if d.IsDir() {
+				if strings.HasPrefix(d.Name(), ".") || d.Name() == "testdata" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
+				return nil
+			}
+			relFile, err := filepath.Rel(serverRoot, path)
+			if err != nil {
+				return err
+			}
+			relSlash := filepath.ToSlash(relFile)
+			f, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+			if err != nil {
+				return fmt.Errorf("parse %s: %w", relSlash, err)
+			}
+			filesScanned++
+			for _, imp := range f.Imports {
+				impPath, err := strconv.Unquote(imp.Path.Value)
+				if err != nil {
+					return fmt.Errorf("unquote import in %s: %w", relSlash, err)
+				}
+				if reason := checkConversationsExternalImport(relSlash, impPath); reason != "" {
+					violations = append(violations, reason)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk %s: %v", root, err)
+		}
+	}
+
+	if filesScanned == 0 {
+		t.Fatalf("expected to scan Go source files under %s, scanned 0", serverRoot)
+	}
+	if len(violations) > 0 {
+		t.Fatalf("conversations external import ratchet violations (%d):\n  - %s", len(violations), strings.Join(violations, "\n  - "))
+	}
+
+	// Negative self-tests: decoupled packages must NEVER re-import internal/modules/conversations.
+	convImp := modulePrefix + "internal/modules/conversations"
+	forbiddenFiles := []string{
+		"internal/compose/aiwiring/context_pack.go",
+		"internal/compose/aiwiring/hitl_waiter.go",
+		"internal/compose/aiwiring/skills_loader.go",
+		"internal/compose/toolproviders/kb.go",
+		"internal/compose/toolproviders/conversations.go",
+		"internal/compose/toolproviders/resolve.go",
+		"internal/compose/toolproviders/shared.go",
+		"internal/compose/tools.go",
+		"internal/compose/mcp.go",
+		"internal/compose/clusterbridge/bridge.go",
+		"internal/compose/providers/mcp_builtin.go",
+		"internal/bootstrap/runtime_helpers.go",
+		"internal/api/fabric/routes.go",
+		"internal/runtime/agent/runner.go",
+	}
+	for _, f := range forbiddenFiles {
+		if reason := checkConversationsExternalImport(f, convImp); reason == "" {
+			t.Errorf("expected ratchet violation for %s importing %s, got none", f, convImp)
+		}
+	}
+
+	// Positive self-tests: internal/modules/conversations itself and explicit allowlist entries pass.
+	if reason := checkConversationsExternalImport("internal/modules/conversations/service.go", convImp); reason != "" {
+		t.Errorf("expected own package allowed, got: %s", reason)
+	}
+	if reason := checkConversationsExternalImport("internal/api/conversations/routes.go", convImp); reason != "" {
+		t.Errorf("expected own API adapter allowed, got: %s", reason)
 	}
 }

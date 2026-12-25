@@ -31,6 +31,7 @@ var (
 	CapVFSRefineryBridge = extruntime.NewToken[extcontracts.VFSRefineryBridge]("mod.svc.vfs_refinery_bridge", "v2")
 	CapProjectVFSBridge  = extruntime.NewToken[extcontracts.ProjectVFSBridge]("mod.svc.project_vfs_bridge", "v2")
 	CapCloudFileWriter   = extruntime.NewToken[extcontracts.CloudFileWriter]("mod.svc.cloud_file_writer", "v2")
+	CapCloudAssetFetcher = extruntime.CapCloudAssetFetcher
 	CapChunkIndex        = extruntime.NewToken[extcontracts.ChunkIndexStore]("mod.svc.chunk_index", "v2")
 	CapQueryEmbedder     = extruntime.NewToken[extcontracts.QueryEmbedder]("mod.svc.query_embedder", "v2")
 	CapRefineryTrigger   = extruntime.NewToken[extcontracts.RefineryTrigger]("mod.svc.refinery_trigger", "v2")
@@ -262,6 +263,18 @@ func (p *Plugin) Apply(s *extruntime.Scope) error {
 				if searchSvc != nil {
 					searchSvc.SetChunkIndex(nil)
 				}
+				return nil
+			})
+			return nil
+		})
+	}
+
+	// 2b. Reactive optional CloudAssetFetcher injection (mod-cloud-assets) with LIFO zeroing on unload.
+	if vfsSvc != nil {
+		extruntime.Inject(s, CapCloudAssetFetcher, func(child *extruntime.Scope, fetcher extcontracts.CloudAssetFetcher) error {
+			vfsSvc.SetCloudAssetFetcher(fetcher)
+			child.Defer(func(context.Context) error {
+				vfsSvc.SetCloudAssetFetcher(nil)
 				return nil
 			})
 			return nil
@@ -677,6 +690,24 @@ func (p *Plugin) registerTools(
 					filtered = append(filtered, h)
 				}
 				hits = filtered
+			}
+			// Red Team S3: record zero-hit gaps ONLY in public space channel context (never DMs/private)
+			// and NEVER probe restricted documents to avoid existence oracles.
+			if len(hits) == 0 && isPublicChannel && vfsSvc != nil && len(spaceIDs) == 1 {
+				for _, rec := range targetSpaces {
+					if rec.ID == spaceIDs[0] {
+						_, _ = vfsSvc.RecordKnowledgeGap(ctx, RecordKnowledgeGapInput{
+							OrgID:           rec.OrgID,
+							SpaceID:         rec.ID,
+							SpaceSlug:       rec.Slug,
+							UserID:          caller.UserID,
+							Query:           query,
+							Reason:          GapReasonZeroHit,
+							IsPublicContext: true,
+						})
+						break
+					}
+				}
 			}
 			raw, _ := json.Marshal(map[string]any{"query": query, "hits": hits})
 			return &extsdk.ToolResult{Content: fmt.Sprintf("Found %d matches for %q", len(hits), query), Data: raw}, nil

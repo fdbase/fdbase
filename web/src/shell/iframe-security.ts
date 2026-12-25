@@ -1,6 +1,102 @@
 export const IFRAME_SANDBOX_ATTR = "allow-scripts allow-forms";
+export const IFRAME_CROSS_ORIGIN_TRUSTED_SANDBOX_ATTR =
+  "allow-scripts allow-same-origin allow-forms allow-downloads allow-modals";
 export const IFRAME_RPC_CHANNEL = "fdbase.shell.rpc";
 export const IFRAME_RPC_INIT_TYPE = "fdbase:rpc-init";
+export const IFRAME_RPC_THEME_EVENT = "theme_state_changed";
+
+const BOUND_PLUGIN_SLUG_RE = /^[a-z][a-z0-9-]{0,46}[a-z0-9]$|^[a-z]$/;
+const API_PROXY_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+const API_PROXY_ENCODED_FORBIDDEN_RE = /%(?:2e|2f|5c|00|0a|0d)/i;
+const API_PROXY_ALLOWED_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
+const API_PROXY_ALLOWED_REQ_HEADERS = new Set([
+  "accept",
+  "accept-language",
+  "content-type",
+  "idempotency-key",
+  "if-match",
+  "if-none-match",
+  "if-modified-since",
+]);
+const API_PROXY_STRIPPED_RES_HEADERS = new Set([
+  "set-cookie",
+  "set-cookie2",
+  "access-control-allow-origin",
+  "access-control-allow-credentials",
+  "content-security-policy",
+  "content-security-policy-report-only",
+  "x-frame-options",
+  "strict-transport-security",
+  "www-authenticate",
+  "proxy-authenticate",
+  "location",
+]);
+const MAX_API_PROXY_PATH_LENGTH = 2048;
+const MAX_API_PROXY_BODY_BYTES = 4 * 1024 * 1024;
+const CORE_TONE_CSS_VARS: ReadonlyArray<string> = [
+  "--tone-bg",
+  "--tone-canvas-base",
+  "--tone-bg-stage",
+  "--tone-bg-recessed",
+  "--tone-bg-sidebar",
+  "--tone-bg-subtle",
+  "--tone-bg-muted",
+  "--tone-bg-surface",
+  "--tone-bg-card",
+  "--tone-bg-elevated",
+  "--tone-bg-popover",
+  "--tone-bg-input",
+  "--tone-bg-hover",
+  "--tone-bg-active",
+  "--tone-bg-selected",
+  "--tone-border",
+  "--tone-border-subtle",
+  "--tone-border-strong",
+  "--tone-border-control",
+  "--tone-border-hover",
+  "--tone-ink",
+  "--tone-ink-secondary",
+  "--tone-ink-muted",
+  "--tone-ink-faint",
+  "--tone-primary",
+  "--tone-primary-hover",
+  "--tone-ink-on-primary",
+  "--tone-secondary",
+  "--tone-secondary-hover",
+  "--tone-ink-on-secondary",
+  "--tone-accent",
+  "--tone-accent-solid",
+  "--tone-accent-hover",
+  "--tone-accent-soft",
+  "--tone-accent-border",
+  "--tone-accent-ink",
+  "--tone-ink-on-accent",
+  "--tone-ring",
+  "--tone-success",
+  "--tone-success-soft",
+  "--tone-success-border",
+  "--tone-success-ink",
+  "--tone-warning",
+  "--tone-warning-soft",
+  "--tone-warning-border",
+  "--tone-warning-ink",
+  "--tone-danger",
+  "--tone-danger-soft",
+  "--tone-danger-border",
+  "--tone-danger-ink",
+  "--tone-info",
+  "--tone-info-soft",
+  "--tone-info-border",
+  "--tone-info-ink",
+  "--tone-ai",
+  "--tone-ai-soft",
+  "--tone-ai-border",
+  "--tone-ai-ink",
+  "--tone-radius-sm",
+  "--tone-radius-md",
+  "--tone-radius-lg",
+  "--tone-radius-pill",
+];
 
 function hasControlOrSpaceChar(value: string): boolean {
   for (let i = 0; i < value.length; i++) {
@@ -160,16 +256,447 @@ export function resolveIframeExpectedOrigin(
   }
 }
 
+/**
+ * Validates a same-origin relative `session_endpoint` declared in `space.previewTab` slot meta.
+ * Mirrors Go `extsdk.ValidateUISlotSessionEndpoint`: must start with "/", reject "//",
+ * control/whitespace chars, backslashes, encoded traversal, and dot path segments.
+ */
+export function validateSessionEndpoint(raw?: string | null): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 512 || !trimmed.startsWith("/") || trimmed.startsWith("//")) {
+    return null;
+  }
+  if (hasControlOrSpaceChar(trimmed) || trimmed.includes("\\")) return null;
+  if (ENCODED_TRAVERSAL_RE.test(trimmed)) return null;
+  const pathPart = trimmed.split(/[?#]/, 1)[0] ?? "";
+  if (hasDotPathSegment(pathPart)) return null;
+  return trimmed;
+}
+
+/**
+ * Returns true if the URL carries `access_token` in its query string or fragment.
+ * Tokens for cross-origin POST launch MUST travel exclusively in hidden POST form fields.
+ */
+export function hasForbiddenTokenInUrlQuery(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl, "https://fdbase.invalid");
+    for (const key of parsed.searchParams.keys()) {
+      if (key.toLowerCase() === "access_token") {
+        return true;
+      }
+    }
+    if (parsed.hash && /(?:^|[#&?])access_token=/i.test(parsed.hash)) {
+      return true;
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+export interface ResolvedSlotIframeSecurity {
+  readonly entryUrl: string;
+  readonly expectedOrigin: string | null;
+  readonly isSameOrigin: boolean;
+  readonly isTrustedCrossOrigin: boolean;
+  readonly sandbox: string;
+}
+
+/**
+ * Dual-track sandbox security resolver for plugin iframes:
+ * - Same-origin (`entryOrigin === currentOrigin` or relative `/apps/...`, `/api/v1/ext/...`):
+ *   STRICTLY forbids `allow-same-origin`, locking `sandbox="allow-scripts allow-forms"`.
+ * - Trusted allowlisted cross-origin HTTPS (`entryOrigin !== currentOrigin` and in `allowedOrigins`):
+ *   Permits controlled `allow-scripts allow-same-origin allow-forms allow-downloads allow-modals`
+ *   (strictly disabling `allow-top-navigation`).
+ */
+export function resolveSlotIframeSecurity(
+  rawEntryUrl: string | null | undefined,
+  allowedOrigins: ReadonlyArray<string> = [],
+  currentOrigin?: string,
+): ResolvedSlotIframeSecurity | null {
+  const validated = validateIframeEntryUrl(rawEntryUrl, allowedOrigins);
+  if (!validated) return null;
+
+  const expectedOrigin = resolveIframeExpectedOrigin(validated, currentOrigin);
+
+  let normalizedCurrentOrigin: string | null = null;
+  if (currentOrigin && currentOrigin !== "null") {
+    try {
+      normalizedCurrentOrigin = new URL(currentOrigin).origin;
+    } catch {
+      normalizedCurrentOrigin = null;
+    }
+  }
+
+  if (validated.startsWith("/")) {
+    return {
+      entryUrl: validated,
+      expectedOrigin,
+      isSameOrigin: true,
+      isTrustedCrossOrigin: false,
+      sandbox: IFRAME_SANDBOX_ATTR,
+    };
+  }
+
+  if (expectedOrigin && normalizedCurrentOrigin && expectedOrigin === normalizedCurrentOrigin) {
+    return {
+      entryUrl: validated,
+      expectedOrigin,
+      isSameOrigin: true,
+      isTrustedCrossOrigin: false,
+      sandbox: IFRAME_SANDBOX_ATTR,
+    };
+  }
+
+  const isTrustedCrossOrigin = Boolean(
+    isCanonicalHttpsOrigin(expectedOrigin) &&
+    normalizedCurrentOrigin !== null &&
+    expectedOrigin !== normalizedCurrentOrigin,
+  );
+
+  return {
+    entryUrl: validated,
+    expectedOrigin,
+    isSameOrigin: false,
+    isTrustedCrossOrigin,
+    sandbox: isTrustedCrossOrigin ? IFRAME_CROSS_ORIGIN_TRUSTED_SANDBOX_ATTR : IFRAME_SANDBOX_ATTR,
+  };
+}
+
+/**
+ * Validates a cross-origin POST form `action_url` (e.g. WOPI launch):
+ * - Must be an allowlisted cross-origin HTTPS URL (never same-origin)
+ * - Must never leak `access_token` in URL query or hash
+ * - If `expectedEngineOrigin` is provided, its origin must match `action_url`
+ */
+export function validateTrustedPostActionUrl(
+  rawActionUrl: string | null | undefined,
+  allowedOrigins: ReadonlyArray<string> = [],
+  currentOrigin?: string,
+  expectedEngineOrigin?: string | null,
+): ResolvedSlotIframeSecurity | null {
+  if (typeof rawActionUrl !== "string" || hasForbiddenTokenInUrlQuery(rawActionUrl)) {
+    return null;
+  }
+  const resolved = resolveSlotIframeSecurity(rawActionUrl, allowedOrigins, currentOrigin);
+  if (!resolved || !resolved.isTrustedCrossOrigin || !resolved.expectedOrigin) {
+    return null;
+  }
+  if (expectedEngineOrigin && expectedEngineOrigin.trim()) {
+    try {
+      const engineOrigin = new URL(expectedEngineOrigin.trim()).origin;
+      if (engineOrigin !== resolved.expectedOrigin) {
+        return null;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return resolved;
+}
+
 export interface IframeRpcMessageEventLike {
   readonly origin: string;
   readonly source: MessageEventSource | null;
   readonly data: unknown;
 }
 
+export interface IframeRpcFileContext {
+  readonly spaceSlug: string;
+  readonly relPath: string;
+  readonly fdbUri: string;
+  readonly fileName: string;
+  readonly mimeType: string;
+  readonly sha256?: string;
+  readonly canWrite: boolean;
+}
+
+export interface IframeRpcResourceSessionRequest {
+  readonly mode?: "read" | "write";
+  readonly ttlSeconds?: number;
+}
+
+export interface IframeThemeStateSnapshot {
+  readonly mode: "light" | "dark";
+  readonly tokens: Readonly<Record<string, string>>;
+}
+
+export interface IframeResourceDrawerRequest {
+  readonly uri: string;
+  readonly spaceSlug: string;
+  readonly title?: string;
+  readonly initialSlotId?: string;
+}
+
+export interface IframeRpcErrorDetail {
+  readonly code: string;
+  readonly message: string;
+}
+
+export type ApiProxyPathValidationResult =
+  | { readonly ok: true; readonly targetUrl: string; readonly normalizedPath: string }
+  | { readonly ok: false; readonly code: string; readonly message: string };
+
+/** Reports whether slug is a canonical external plugin slug safe for route prefix binding. */
+export function isValidBoundPluginSlug(slug?: string | null): slug is string {
+  if (typeof slug !== "string") return false;
+  return !slug.includes("--") && BOUND_PLUGIN_SLUG_RE.test(slug);
+}
+
+/**
+ * Extracts a validated plugin slug from a same-origin entry URL under
+ * `/apps/<slug>...` or `/api/v1/ext/routes/<slug>...`.
+ */
+export function extractBoundPluginSlugFromEntryUrl(entryUrl?: string | null): string | null {
+  if (typeof entryUrl !== "string" || !entryUrl.startsWith("/")) return null;
+  const pathPart = entryUrl.split(/[?#]/, 1)[0] ?? "";
+  let rest = "";
+  if (pathPart.startsWith("/apps/")) {
+    rest = pathPart.slice("/apps/".length);
+  } else if (pathPart.startsWith("/api/v1/ext/routes/")) {
+    rest = pathPart.slice("/api/v1/ext/routes/".length);
+  } else {
+    return null;
+  }
+  const slug = rest.split("/", 1)[0] ?? "";
+  return isValidBoundPluginSlug(slug) ? slug : null;
+}
+
+/**
+ * Resolves the authoritative bound plugin slug for `api_proxy` with fail-closed conflict detection:
+ * - If both `explicitSlug` and the slug derived from `entryUrl` are non-empty and disagree,
+ *   returns `undefined` so `api_proxy` fails closed instead of binding a conflicting slug.
+ * - If `explicitSlug` is non-empty and invalid, returns `undefined`.
+ */
+export function resolveSafeBoundPluginSlug(
+  explicitSlug?: string | null,
+  entryUrl?: string | null,
+): string | undefined {
+  const trimmedExplicit = typeof explicitSlug === "string" ? explicitSlug.trim() : "";
+  const derived = extractBoundPluginSlugFromEntryUrl(entryUrl);
+  if (trimmedExplicit) {
+    if (!isValidBoundPluginSlug(trimmedExplicit)) {
+      return undefined;
+    }
+    if (derived && derived !== trimmedExplicit) {
+      return undefined;
+    }
+    return trimmedExplicit;
+  }
+  return derived ?? undefined;
+}
+
+/**
+ * Normalizes and validates an `api_proxy` request path against the bound plugin slug:
+ * - Rejects absolute URLs (`http:`, `https:`, `javascript:`, `//...`)
+ * - Rejects raw/encoded/double-encoded path traversal (`..`, `%2e`, `%2f`, `%5c`, `\`, control chars)
+ * - Hard-locks the normalized path to `/api/v1/ext/routes/<boundSlug>` or `/api/v1/ext/routes/<boundSlug>/*`
+ */
+export function validateApiProxyTarget(
+  rawPath: unknown,
+  boundPluginSlug: string | null | undefined,
+  rawQuery?: unknown,
+): ApiProxyPathValidationResult {
+  if (!isValidBoundPluginSlug(boundPluginSlug)) {
+    return { ok: false, code: "PROXY_UNBOUND", message: "No bound plugin slug for api_proxy" };
+  }
+  if (typeof rawPath !== "string") {
+    return { ok: false, code: "INVALID_PATH", message: "Request path must be a non-empty string" };
+  }
+  const trimmed = rawPath.trim();
+  if (
+    !trimmed ||
+    trimmed !== rawPath ||
+    trimmed.length > MAX_API_PROXY_PATH_LENGTH ||
+    hasControlOrSpaceChar(trimmed) ||
+    trimmed.includes("#")
+  ) {
+    return {
+      ok: false,
+      code: "INVALID_PATH",
+      message: "Request path contains forbidden characters",
+    };
+  }
+  if (API_PROXY_SCHEME_RE.test(trimmed) || trimmed.startsWith("//")) {
+    return {
+      ok: false,
+      code: "ABSOLUTE_URL_FORBIDDEN",
+      message: "Absolute or protocol-relative URLs are forbidden in api_proxy",
+    };
+  }
+  if (!trimmed.startsWith("/")) {
+    return {
+      ok: false,
+      code: "INVALID_PATH",
+      message: "Request path must be same-origin relative",
+    };
+  }
+
+  const qIdx = trimmed.indexOf("?");
+  const pathPart = qIdx >= 0 ? trimmed.slice(0, qIdx) : trimmed;
+  const embeddedQuery = qIdx >= 0 ? trimmed.slice(qIdx + 1) : "";
+
+  if (
+    pathPart.includes("\\") ||
+    pathPart.includes("//") ||
+    API_PROXY_ENCODED_FORBIDDEN_RE.test(pathPart) ||
+    hasDotPathSegment(pathPart)
+  ) {
+    return {
+      ok: false,
+      code: "PATH_TRAVERSAL_FORBIDDEN",
+      message: "Path traversal or encoded traversal sequence is forbidden",
+    };
+  }
+
+  // Iteratively decode percent-encoding (up to 3 rounds) to defeat double/triple-encoded traversal.
+  let decoded = pathPart;
+  for (let pass = 0; pass < 3; pass++) {
+    let next: string;
+    try {
+      next = decodeURIComponent(decoded);
+    } catch {
+      return {
+        ok: false,
+        code: "PATH_TRAVERSAL_FORBIDDEN",
+        message: "Malformed percent-encoding in request path",
+      };
+    }
+    if (next === decoded) break;
+    if (
+      hasControlOrSpaceChar(next) ||
+      next.includes("\\") ||
+      next.includes("//") ||
+      hasDotPathSegment(next)
+    ) {
+      return {
+        ok: false,
+        code: "PATH_TRAVERSAL_FORBIDDEN",
+        message: "Encoded path traversal sequence is forbidden",
+      };
+    }
+    decoded = next;
+  }
+
+  let normalizedPath: string;
+  try {
+    const parsed = new URL(pathPart, "https://fdbase.invalid");
+    if (parsed.origin !== "https://fdbase.invalid" || parsed.pathname !== pathPart) {
+      return {
+        ok: false,
+        code: "PATH_TRAVERSAL_FORBIDDEN",
+        message: "Request path failed canonical normalization check",
+      };
+    }
+    normalizedPath = parsed.pathname;
+  } catch {
+    return { ok: false, code: "INVALID_PATH", message: "Invalid request path" };
+  }
+
+  const requiredPrefix = `/api/v1/ext/routes/${boundPluginSlug}`;
+  const matchesPrefix =
+    normalizedPath === requiredPrefix || normalizedPath.startsWith(`${requiredPrefix}/`);
+  if (!matchesPrefix) {
+    if (normalizedPath.startsWith("/api/v1/ext/routes/")) {
+      return {
+        ok: false,
+        code: "CROSS_PLUGIN_FORBIDDEN",
+        message: `Access outside bound plugin route prefix ${requiredPrefix}/* is forbidden`,
+      };
+    }
+    return {
+      ok: false,
+      code: "PATH_FORBIDDEN",
+      message: `Target path must be under ${requiredPrefix}/*`,
+    };
+  }
+
+  const searchParams = new URLSearchParams(embeddedQuery);
+  if (typeof rawQuery === "string" && rawQuery.trim() !== "") {
+    const qStr = rawQuery.startsWith("?") ? rawQuery.slice(1) : rawQuery;
+    if (hasControlOrSpaceChar(qStr)) {
+      return { ok: false, code: "INVALID_QUERY", message: "Query string contains forbidden chars" };
+    }
+    for (const [k, v] of new URLSearchParams(qStr).entries()) {
+      searchParams.append(k, v);
+    }
+  } else if (rawQuery && typeof rawQuery === "object" && !Array.isArray(rawQuery)) {
+    for (const [k, v] of Object.entries(rawQuery as Record<string, unknown>)) {
+      if (v === undefined || v === null) continue;
+      const sv =
+        typeof v === "string" || typeof v === "number" || typeof v === "boolean" ? String(v) : "";
+      if (sv === "" && v !== "") continue;
+      searchParams.append(k, sv);
+    }
+  }
+
+  const qs = searchParams.toString();
+  return {
+    ok: true,
+    normalizedPath,
+    targetUrl: qs ? `${normalizedPath}?${qs}` : normalizedPath,
+  };
+}
+
+/**
+ * Reads the active host light/dark mode and resolved `--tone-*` CSS variables from `documentElement`
+ * so sandboxed L2 plugin iframes synchronize visually with zero FOUC.
+ */
+export function readHostThemeState(doc?: Document | null): IframeThemeStateSnapshot {
+  const targetDoc = doc ?? (typeof document !== "undefined" ? document : null);
+  const root = targetDoc?.documentElement ?? null;
+  if (!root) {
+    return { mode: "light", tokens: {} };
+  }
+  const isDark =
+    root.getAttribute("data-theme") === "dark" ||
+    root.getAttribute("data-tone-mode") === "dark" ||
+    root.getAttribute("data-tn-mode") === "dark" ||
+    root.classList.contains("dark");
+
+  const tokens: Record<string, string> = {};
+  const win = targetDoc?.defaultView ?? (typeof window !== "undefined" ? window : null);
+  const computed =
+    win && typeof win.getComputedStyle === "function" ? win.getComputedStyle(root) : null;
+
+  const collectVar = (name: string) => {
+    if (!name.startsWith("--tone-") || name in tokens) return;
+    const inlineVal = root.style?.getPropertyValue(name)?.trim() ?? "";
+    const resolvedVal = inlineVal || computed?.getPropertyValue(name)?.trim() || "";
+    if (resolvedVal) {
+      tokens[name] = resolvedVal;
+    }
+  };
+
+  for (const varName of CORE_TONE_CSS_VARS) {
+    collectVar(varName);
+  }
+  if (root.style) {
+    for (let i = 0; i < root.style.length; i++) {
+      const prop = root.style.item(i);
+      if (prop.startsWith("--tone-")) {
+        collectVar(prop);
+      }
+    }
+  }
+  return { mode: isDark ? "dark" : "light", tokens };
+}
+
 export interface IframeRpcContextSnapshot {
   readonly locale?: string;
   readonly spaceSlug?: string;
+  /** Bound external plugin slug enforcing `/api/v1/ext/routes/<boundPluginSlug>/*` for `api_proxy`. */
+  readonly boundPluginSlug?: string;
+  readonly file?: IframeRpcFileContext;
   readonly onNavigateUri?: (uri: string) => void;
+  readonly onOpenResourceDrawer?: (req: IframeResourceDrawerRequest) => void;
+  readonly getThemeState?: () => IframeThemeStateSnapshot;
+  readonly fetchImpl?: typeof fetch;
+  readonly onRequestResourceSession?: (
+    params: IframeRpcResourceSessionRequest,
+  ) => Promise<unknown> | unknown;
 }
 
 export interface IframeRpcHostOptions extends IframeRpcContextSnapshot {
@@ -217,6 +744,8 @@ export interface IframeRpcChannelHost {
    *   and refuses to transfer a new port.
    */
   handleIframeLoad(iframeWindow: Window | null): boolean;
+  /** Pushes an updated theme state snapshot over the active bound MessagePort (zero broadcast). */
+  pushThemeState(theme?: IframeThemeStateSnapshot): boolean;
   /** Permanently closes the bound `MessagePort` and detaches handlers. */
   dispose(): void;
   /** Current lifecycle state of this per-mount RPC channel. */
@@ -238,15 +767,51 @@ interface IframeRpcReplyEnvelope {
   readonly ok: boolean;
   readonly result?: unknown;
   readonly error?: string;
+  readonly errorDetail?: IframeRpcErrorDetail;
 }
 
 const RPC_ACCEPTED: IframeRpcDispatchResult = Object.freeze({ accepted: true });
 const rpcReject = (reason: string): IframeRpcDispatchResult => ({ accepted: false, reason });
 
+function sanitizeApiProxyRequestHeaders(raw: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v !== "string") continue;
+    const lk = k.trim().toLowerCase();
+    if (!API_PROXY_ALLOWED_REQ_HEADERS.has(lk)) continue;
+    if (hasControlOrSpaceChar(lk) || /[\r\n\0]/.test(v)) continue;
+    out[k.trim()] = v;
+  }
+  return out;
+}
+
+function sanitizeApiProxyResponseHeaders(headers: Headers): Record<string, string> {
+  const out: Record<string, string> = {};
+  headers.forEach((value, key) => {
+    const lk = key.trim().toLowerCase();
+    if (!lk || API_PROXY_STRIPPED_RES_HEADERS.has(lk)) return;
+    out[lk] = value;
+  });
+  return out;
+}
+
+function extractSpaceFromFdbUri(uri: string): string {
+  if (!uri.startsWith("fdb://")) return "";
+  const rest = uri.slice("fdb://".length);
+  const slashIdx = rest.indexOf("/");
+  return slashIdx > 0 ? rest.slice(0, slashIdx) : "";
+}
+
 function handleIframeRpcPayload(
   data: unknown,
   opts: IframeRpcContextSnapshot,
   sendReply: (payload: IframeRpcReplyEnvelope) => void,
+  channelControls?: {
+    readonly allowApiProxy: boolean;
+    readonly isActive?: () => boolean;
+    readonly signal?: AbortSignal;
+  },
 ): IframeRpcDispatchResult {
   if (!data || typeof data !== "object" || Array.isArray(data)) {
     return rpcReject("invalid_payload");
@@ -256,15 +821,23 @@ function handleIframeRpcPayload(
     return rpcReject("invalid_envelope");
   }
 
-  const reply = (ok: boolean, result?: unknown, error?: string) => {
+  const reply = (ok: boolean, result?: unknown, error?: string, errorMessage?: string) => {
     if (typeof msg.id !== "string" && typeof msg.id !== "number") return;
+    if (channelControls?.isActive && !channelControls.isActive()) return;
     try {
       sendReply({
         channel: IFRAME_RPC_CHANNEL,
         version: 1,
         id: msg.id,
         ok,
-        ...(ok ? { result } : { error }),
+        ...(ok
+          ? { result }
+          : {
+              error,
+              ...(error && errorMessage
+                ? { errorDetail: { code: error, message: errorMessage } }
+                : {}),
+            }),
       });
     } catch {
       // Ignore detached iframe or closed MessagePort failures
@@ -277,8 +850,231 @@ function handleIframeRpcPayload(
   }
 
   if (msg.method === "get_context") {
-    reply(true, { locale: opts.locale ?? "en", spaceSlug: opts.spaceSlug ?? "" });
+    const result: Record<string, unknown> = {
+      locale: opts.locale ?? "en",
+      spaceSlug: opts.file?.spaceSlug ?? opts.spaceSlug ?? "",
+    };
+    if (opts.file) {
+      result.relPath = opts.file.relPath;
+      result.fdbUri = opts.file.fdbUri;
+      result.fileName = opts.file.fileName;
+      result.mimeType = opts.file.mimeType;
+      result.sha256 = opts.file.sha256 ?? "";
+      result.canWrite = Boolean(opts.file.canWrite);
+    }
+    reply(true, result);
     return RPC_ACCEPTED;
+  }
+
+  if (msg.method === "get_theme_state") {
+    const theme =
+      typeof opts.getThemeState === "function" ? opts.getThemeState() : readHostThemeState();
+    reply(true, theme);
+    return RPC_ACCEPTED;
+  }
+
+  if (msg.method === "open_resource_drawer") {
+    const params =
+      msg.params && typeof msg.params === "object" && !Array.isArray(msg.params)
+        ? (msg.params as Record<string, unknown>)
+        : null;
+    const rawUri = typeof params?.uri === "string" ? params.uri.trim() : "";
+    if (!isSafeFdbNavigateUri(rawUri)) {
+      reply(false, undefined, "INVALID_URI", "Only valid fdb:// resource URIs are allowed");
+      return rpcReject("invalid_uri");
+    }
+    if (typeof opts.onOpenResourceDrawer !== "function") {
+      reply(
+        false,
+        undefined,
+        "DRAWER_UNAVAILABLE",
+        "Host resource drawer callback is not configured",
+      );
+      return rpcReject("drawer_unavailable");
+    }
+    const rawTitle = typeof params?.title === "string" ? params.title.trim().slice(0, 200) : "";
+    const rawSlotId =
+      typeof params?.initialSlotId === "string" ? params.initialSlotId.trim().slice(0, 128) : "";
+    const spaceSlug =
+      extractSpaceFromFdbUri(rawUri) ||
+      (typeof params?.spaceSlug === "string" ? params.spaceSlug.trim() : "") ||
+      opts.spaceSlug ||
+      "";
+    opts.onOpenResourceDrawer({
+      uri: rawUri,
+      spaceSlug,
+      ...(rawTitle ? { title: rawTitle } : {}),
+      ...(rawSlotId ? { initialSlotId: rawSlotId } : {}),
+    });
+    reply(true, { opened: true, uri: rawUri });
+    return RPC_ACCEPTED;
+  }
+
+  if (msg.method === "api_proxy") {
+    if (!channelControls?.allowApiProxy) {
+      reply(
+        false,
+        undefined,
+        "API_PROXY_PORT_REQUIRED",
+        "api_proxy requires a bound MessageChannel port",
+      );
+      return rpcReject("api_proxy_port_required");
+    }
+    const params =
+      msg.params && typeof msg.params === "object" && !Array.isArray(msg.params)
+        ? (msg.params as Record<string, unknown>)
+        : null;
+    if (!params) {
+      reply(false, undefined, "INVALID_PARAMS", "api_proxy params object is required");
+      return rpcReject("invalid_params");
+    }
+    const method =
+      typeof params.method === "string" && params.method.trim()
+        ? params.method.trim().toUpperCase()
+        : "GET";
+    if (!API_PROXY_ALLOWED_METHODS.has(method)) {
+      reply(false, undefined, "INVALID_METHOD", `HTTP method ${method} is not allowed`);
+      return rpcReject("invalid_method");
+    }
+    const validated = validateApiProxyTarget(params.path, opts.boundPluginSlug, params.query);
+    if (!validated.ok) {
+      reply(false, undefined, validated.code, validated.message);
+      return rpcReject(validated.code.toLowerCase());
+    }
+
+    const reqHeaders = sanitizeApiProxyRequestHeaders(params.headers);
+    let serializedBody: string | undefined;
+    if (params.body !== undefined && params.body !== null) {
+      if (method === "GET" || method === "HEAD") {
+        reply(false, undefined, "INVALID_BODY", `${method} requests must not carry a body`);
+        return rpcReject("invalid_body");
+      }
+      if (typeof params.body === "string") {
+        serializedBody = params.body;
+      } else {
+        try {
+          serializedBody = JSON.stringify(params.body);
+        } catch {
+          reply(false, undefined, "INVALID_BODY", "Request body could not be serialized");
+          return rpcReject("invalid_body");
+        }
+        const hasContentType = Object.keys(reqHeaders).some(
+          (k) => k.toLowerCase() === "content-type",
+        );
+        if (!hasContentType) {
+          reqHeaders["Content-Type"] = "application/json";
+        }
+      }
+      if (serializedBody.length > MAX_API_PROXY_BODY_BYTES) {
+        reply(false, undefined, "PAYLOAD_TOO_LARGE", "Request body exceeds proxy size limit");
+        return rpcReject("payload_too_large");
+      }
+    }
+
+    const fetcher =
+      opts.fetchImpl ?? (typeof globalThis.fetch === "function" ? globalThis.fetch : null);
+    if (!fetcher) {
+      reply(false, undefined, "PROXY_UNAVAILABLE", "Host fetch is unavailable");
+      return rpcReject("proxy_unavailable");
+    }
+
+    void Promise.resolve()
+      .then(() =>
+        fetcher(validated.targetUrl, {
+          method,
+          headers: reqHeaders,
+          ...(serializedBody !== undefined ? { body: serializedBody } : {}),
+          credentials: "same-origin",
+          redirect: "manual",
+          ...(channelControls.signal ? { signal: channelControls.signal } : {}),
+        }),
+      )
+      .then(async (res) => {
+        if (channelControls.isActive && !channelControls.isActive()) return;
+        if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) {
+          reply(
+            false,
+            undefined,
+            "REDIRECT_FORBIDDEN",
+            "Proxied plugin endpoints must not redirect",
+          );
+          return;
+        }
+        const safeHeaders = sanitizeApiProxyResponseHeaders(res.headers);
+        const contentType = safeHeaders["content-type"] ?? "";
+        let responseBody: unknown = null;
+        if (method !== "HEAD" && res.status !== 204 && res.status !== 304) {
+          const text = await res.text();
+          if (text.length > 0) {
+            if (contentType.toLowerCase().includes("json")) {
+              try {
+                responseBody = JSON.parse(text);
+              } catch {
+                responseBody = text;
+              }
+            } else {
+              responseBody = text;
+            }
+          }
+        }
+        reply(true, {
+          status: res.status,
+          ok: res.ok,
+          headers: safeHeaders,
+          contentType,
+          body: responseBody,
+        });
+      })
+      .catch(() => {
+        reply(false, undefined, "PROXY_FETCH_FAILED", "Host proxy request failed");
+      });
+    return RPC_ACCEPTED;
+  }
+
+  if (msg.method === "request_resource_session") {
+    if (typeof opts.onRequestResourceSession !== "function") {
+      reply(false, undefined, "SESSION_UNAVAILABLE");
+      return rpcReject("session_unavailable");
+    }
+    const params =
+      msg.params && typeof msg.params === "object" && !Array.isArray(msg.params)
+        ? (msg.params as Record<string, unknown>)
+        : {};
+    const rawMode = typeof params.mode === "string" ? params.mode.trim().toLowerCase() : "read";
+    if (rawMode !== "read" && rawMode !== "write") {
+      reply(false, undefined, "INVALID_MODE");
+      return rpcReject("invalid_mode");
+    }
+    if (rawMode === "write" && opts.file && !opts.file.canWrite) {
+      reply(false, undefined, "FORBIDDEN");
+      return rpcReject("forbidden");
+    }
+    const rawTtl =
+      typeof params.ttl_seconds === "number"
+        ? params.ttl_seconds
+        : typeof params.ttlSeconds === "number"
+          ? params.ttlSeconds
+          : undefined;
+    const ttlSeconds =
+      rawTtl !== undefined && Number.isFinite(rawTtl) ? Math.trunc(rawTtl) : undefined;
+    try {
+      const sessionResult = opts.onRequestResourceSession({
+        mode: rawMode,
+        ...(ttlSeconds !== undefined ? { ttlSeconds } : {}),
+      });
+      if (sessionResult && typeof (sessionResult as Promise<unknown>).then === "function") {
+        void (sessionResult as Promise<unknown>).then(
+          (resolved) => reply(true, resolved),
+          () => reply(false, undefined, "SESSION_FAILED"),
+        );
+      } else {
+        reply(true, sessionResult);
+      }
+      return RPC_ACCEPTED;
+    } catch {
+      reply(false, undefined, "SESSION_FAILED");
+      return rpcReject("session_failed");
+    }
   }
 
   if (msg.method === "navigate_uri") {
@@ -308,28 +1104,51 @@ export function dispatchIframeRpcPortMessage(
   data: unknown,
   port: Pick<IframeRpcMessagePortLike, "postMessage"> | null,
   opts: IframeRpcContextSnapshot,
+  channelControls?: {
+    readonly isActive?: () => boolean;
+    readonly signal?: AbortSignal;
+  },
 ): IframeRpcDispatchResult {
   if (!port) {
     return rpcReject("port_detached");
   }
-  return handleIframeRpcPayload(data, opts, (payload) => {
-    port.postMessage(payload);
-  });
+  return handleIframeRpcPayload(
+    data,
+    opts,
+    (payload) => {
+      port.postMessage(payload);
+    },
+    {
+      allowApiProxy: true,
+      isActive: channelControls?.isActive,
+      signal: channelControls?.signal,
+    },
+  );
 }
 
 /**
  * Creates a per-mount `MessageChannel` RPC host for a sandboxed L2/L3 iframe.
  * Transfers `port2` at most once on initial load, processes RPC strictly on `port1.onmessage`,
- * and immediately tears down the port on any subsequent load (navigation/reload) or unmount.
+ * and immediately tears down the port (and aborts any in-flight `api_proxy` requests)
+ * on any subsequent load (navigation/reload) or unmount.
  */
 export function createIframeRpcChannelHost(
   opts: IframeRpcChannelHostOptions,
 ): IframeRpcChannelHost {
   let state: "pending" | "bound" | "closed" = "pending";
   let activePort: IframeRpcMessagePortLike | null = null;
+  let activeAbort: AbortController | null = null;
 
   const dispose = () => {
     state = "closed";
+    if (activeAbort) {
+      try {
+        activeAbort.abort();
+      } catch {
+        // Ignore abort errors
+      }
+      activeAbort = null;
+    }
     if (activePort) {
       activePort.onmessage = null;
       try {
@@ -365,11 +1184,16 @@ export function createIframeRpcChannelHost(
       }
 
       const port1 = channel.port1;
+      const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
       activePort = port1;
+      activeAbort = controller;
       state = "bound";
       port1.onmessage = (event) => {
         if (state !== "bound" || activePort !== port1) return;
-        const result = dispatchIframeRpcPortMessage(event.data, port1, opts.getContext());
+        const result = dispatchIframeRpcPortMessage(event.data, port1, opts.getContext(), {
+          isActive: () => state === "bound" && activePort === port1,
+          signal: controller?.signal,
+        });
         opts.onDispatchResult?.(result);
       };
       port1.start?.();
@@ -397,6 +1221,26 @@ export function createIframeRpcChannelHost(
           // Ignore close errors
         }
         dispose();
+        return false;
+      }
+    },
+    pushThemeState(theme?: IframeThemeStateSnapshot): boolean {
+      if (state !== "bound" || !activePort) {
+        return false;
+      }
+      const ctx = opts.getContext();
+      const snapshot =
+        theme ??
+        (typeof ctx.getThemeState === "function" ? ctx.getThemeState() : readHostThemeState());
+      try {
+        activePort.postMessage({
+          channel: IFRAME_RPC_CHANNEL,
+          version: 1,
+          event: IFRAME_RPC_THEME_EVENT,
+          params: snapshot,
+        });
+        return true;
+      } catch {
         return false;
       }
     },
@@ -447,7 +1291,12 @@ export function dispatchIframeRpcMessage(
     return rpcReject("origin_mismatch");
   }
 
-  return handleIframeRpcPayload(event.data, opts, (payload) => {
-    opts.iframeWindow?.postMessage(payload, event.origin);
-  });
+  return handleIframeRpcPayload(
+    event.data,
+    opts,
+    (payload) => {
+      opts.iframeWindow?.postMessage(payload, event.origin);
+    },
+    { allowApiProxy: false },
+  );
 }

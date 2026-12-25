@@ -11,19 +11,19 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
-	"github.com/fdbase/fdbase/server/internal/modules/agentrooms"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
+	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/internal/modules/conversations"
-	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 )
 
-// BuildAgentRoomsSSEObserver adapts agentrooms.PGConversationBridge message appends into
-// live conversations.EventMessageCreated broadcasts on conversations.Hub.
-func BuildAgentRoomsSSEObserver(hub *conversations.Hub) agentrooms.MessageObserver {
+// BuildAgentRoomMessagePublisher adapts neutral AgentRoomMessage appends into live
+// conversations.EventMessageCreated broadcasts on conversations.Hub with zero agentrooms import.
+func BuildAgentRoomMessagePublisher(hub *conversations.Hub) contracts.AgentRoomMessagePublisher {
 	if hub == nil {
 		return nil
 	}
-	return func(_ context.Context, rm agentrooms.RoomMessage) {
+	return func(_ context.Context, rm contracts.AgentRoomMessage) {
 		if strings.TrimSpace(rm.ConversationID) == "" {
 			return
 		}
@@ -51,240 +51,272 @@ func BuildAgentRoomsSSEObserver(hub *conversations.Hub) agentrooms.MessageObserv
 	}
 }
 
-// BuildAgentRoomsTurnExecutor constructs a production agentrooms.RealTurnExecutor backed by
-// conversations.RunnerRegistry (for ACP/CLI/remote compute-node profiles) and core/gateway.Client
-// (for LLM-backed personas), falling back gracefully to workspace-grounded local synthesis when
-// no upstream LLM API key is configured.
-func BuildAgentRoomsTurnExecutor(deps *Deps) agentrooms.TurnExecutor {
-	return agentrooms.NewRealTurnExecutor(agentrooms.RealTurnExecutorConfig{
-		RunWithRunner: func(ctx context.Context, req agentrooms.AgentTurnRequest, prompt string) (agentrooms.AgentTurnResponse, error) {
-			if deps == nil || deps.RunnerRegistry == nil {
-				return agentrooms.AgentTurnResponse{}, agentrooms.ErrRunnerNotApplicable
-			}
-			targetNode := agentrooms.ExtractTargetNodeSlug(req.Agent.NodeSelector)
-			engine := strings.ToLower(strings.TrimSpace(req.Agent.Engine))
-			if targetNode == "" && !strings.HasPrefix(engine, "acp:") && !strings.HasPrefix(engine, "cli:") {
-				return agentrooms.AgentTurnResponse{}, agentrooms.ErrRunnerNotApplicable
-			}
-
-			orgID := strings.TrimSpace(req.OrgID)
-			if orgID == "" {
-				orgID = strings.TrimSpace(req.Agent.OrgID)
-			}
-			runReq := conversations.RunRequest{
-				OrgID:           orgID,
-				SpaceID:         req.SpaceID,
-				ComputeNodeSlug: targetNode,
-				Conversation: conversations.Conversation{
-					ID:      req.ConversationID,
-					OrgID:   orgID,
-					SpaceID: req.SpaceID,
-				},
-				Run: conversations.AgentRun{
-					ID:             uuid.NewString(),
-					OrgID:          orgID,
-					SpaceID:        req.SpaceID,
-					ConversationID: req.ConversationID,
-					Engine:         engine,
-					ModelAlias:     strings.TrimSpace(req.Agent.ModelAlias),
-					Mode:           conversations.RunModeExecute,
-				},
-				UserMessage: conversations.Message{
-					ContentMD: prompt,
-				},
-				Actor: conversations.Actor{
-					OrgID:           orgID,
-					Engine:          engine,
-					ModelAlias:      strings.TrimSpace(req.Agent.ModelAlias),
-					ComputeNodeSlug: targetNode,
-				},
-				Mode:       conversations.RunModeExecute,
-				ModelAlias: strings.TrimSpace(req.Agent.ModelAlias),
-			}
-			if approver := BuildTierAHITLApprover(deps.ApprovalsSvc, deps.EventBus); approver != nil && conversations.HITLApprovalFromContext(ctx) == nil {
-				ctx = conversations.WithHITLApproval(ctx, approver)
-			}
-			res, err := deps.RunnerRegistry.Run(ctx, runReq, nil)
-			if err != nil {
-				if errors.Is(err, conversations.ErrRunnerUnavailable) {
-					return agentrooms.AgentTurnResponse{}, agentrooms.ErrRunnerNotApplicable
-				}
-				return agentrooms.AgentTurnResponse{}, err
-			}
-			content := strings.TrimSpace(res.ContentMD)
-			if content == "" {
-				content = fmt.Sprintf("[%s] 已完成评估。", req.Agent.Name)
-			}
-			mentions := extractMentionSlugs(content)
-			var assigned []string
-			if req.StepRole == "moderator_dispatch" || req.StepRole == "moderator_plan" {
-				assigned = mentions
-			}
-			return agentrooms.AgentTurnResponse{
-				ContentMD:      content,
-				Mentions:       mentions,
-				AssignedAgents: assigned,
-			}, nil
-		},
-		CompleteWithGateway: func(ctx context.Context, req agentrooms.AgentTurnRequest, _ string, _ string) (agentrooms.AgentTurnResponse, error) {
-			client := deps.gatewayClient()
-			if client == nil {
-				return agentrooms.AgentTurnResponse{}, agentrooms.ErrRunnerNotApplicable
-			}
-			orgID := strings.TrimSpace(req.OrgID)
-			if orgID == "" {
-				orgID = strings.TrimSpace(req.Agent.OrgID)
-			}
-			if orgID == "" && deps != nil && deps.ConvStore != nil && strings.TrimSpace(req.ConversationID) != "" {
-				if conv, err := deps.ConvStore.GetConversation(ctx, req.ConversationID); err == nil {
-					orgID = strings.TrimSpace(conv.OrgID)
-				}
-			}
-			if orgID == "" {
-				return agentrooms.AgentTurnResponse{}, agentrooms.ErrRunnerNotApplicable
-			}
-
-			modelAlias := strings.TrimSpace(req.Agent.ModelAlias)
-			if modelAlias == "" {
-				modelAlias = "default"
-			}
-			agentPolicy := buildAgentPolicyFromRoomProfile(req.Agent)
-			messages := buildAgentRoomMessagesWithSkills(ctx, deps, req, agentPolicy)
-
-			toolReg := BuildToolRegistry(deps)
-			toolReq := conversations.RunRequest{
-				OrgID:          orgID,
-				SpaceID:        req.SpaceID,
-				Conversation:   conversations.Conversation{ID: req.ConversationID, OrgID: orgID, SpaceID: req.SpaceID},
-				Mode:           conversations.RunModeExecute,
-				ModelAlias:     modelAlias,
-				AgentProfileID: req.Agent.ID,
-				AgentPolicy:    agentPolicy,
-			}
-			rawTools := filterRoomTools(toolReg.ListTools(ctx, toolReq), agentPolicy)
-			gwTools := make([]gateway.ChatToolDef, 0, len(rawTools))
-			allowedRoomTools := make(map[string]struct{}, len(rawTools))
-			for _, td := range rawTools {
-				allowedRoomTools[td.Name] = struct{}{}
-				gwTools = append(gwTools, gateway.ChatToolDef{
-					Name:        td.Name,
-					Description: td.Description,
-					Parameters:  td.Parameters,
-				})
-			}
-
-			const maxRoomToolTurns = 3
-			var (
-				totalPromptTokens     int64
-				totalCompletionTokens int64
-				totalCostCents        int64
-				finalContent          strings.Builder
-			)
-			for turn := 0; turn <= maxRoomToolTurns; turn++ {
-				turnTools := gwTools
-				if turn == maxRoomToolTurns {
-					turnTools = nil
-				}
-				chatResp, err := client.ChatCompletion(ctx, gateway.ChatRequest{
-					OrgID:          orgID,
-					SpaceID:        req.SpaceID,
-					ConversationID: req.ConversationID,
-					ModelAlias:     modelAlias,
-					Messages:       messages,
-					Tools:          turnTools,
-					Source:         "agent_rooms",
-				})
-				if err != nil {
-					if turn == 0 && (errors.Is(err, gateway.ErrNoUsableModel) || errors.Is(err, gateway.ErrModelNotFound)) {
-						return agentrooms.AgentTurnResponse{}, agentrooms.ErrRunnerNotApplicable
-					}
-					if ctx.Err() != nil {
-						return agentrooms.AgentTurnResponse{}, ctx.Err()
-					}
-					if finalContent.Len() > 0 {
-						break
-					}
-					return buildGroundedLocalRoomReply(ctx, deps, req, fmt.Sprintf("上游模型调用降级（%v）", err)), nil
-				}
-				totalPromptTokens += int64(chatResp.Usage.PromptTokens)
-				totalCompletionTokens += int64(chatResp.Usage.CompletionTokens)
-				totalCostCents += chatResp.Usage.EstimatedCostCents
-
-				if txt := strings.TrimSpace(chatResp.Content); txt != "" {
-					if finalContent.Len() > 0 && len(chatResp.ToolCalls) == 0 {
-						finalContent.WriteString("\n\n")
-					}
-					finalContent.WriteString(txt)
-				}
-				if len(chatResp.ToolCalls) == 0 || turn == maxRoomToolTurns {
-					break
-				}
-				messages = append(messages, gateway.ChatMessage{
-					Role:             "assistant",
-					Content:          chatResp.Content,
-					ReasoningContent: chatResp.ReasoningContent,
-					ToolCalls:        chatResp.ToolCalls,
-				})
-				for idx, tc := range chatResp.ToolCalls {
-					callID := strings.TrimSpace(tc.ID)
-					if callID == "" {
-						callID = fmt.Sprintf("room_call_%d_%d", turn+1, idx+1)
-					}
-					var outStr string
-					if _, ok := allowedRoomTools[tc.Function.Name]; !ok {
-						outStr = fmt.Sprintf("Tool %q is not permitted by this agent's tool_scope.", tc.Function.Name)
-					} else {
-						tCtx, tCancel := context.WithTimeout(ctx, conversations.DefaultGatewayToolTimeout)
-						tRes, tErr := toolReg.ExecuteTool(tCtx, conversations.ToolInvocation{
-							OrgID:          orgID,
-							SpaceID:        req.SpaceID,
-							ConversationID: req.ConversationID,
-							ToolCallID:     callID,
-							ToolName:       tc.Function.Name,
-							Arguments:      json.RawMessage(tc.Function.Arguments),
-						})
-						tCancel()
-						if tErr != nil {
-							outStr = fmt.Sprintf("Tool error (%s): %v", tc.Function.Name, tErr)
-						} else {
-							outStr = tRes.Content
-						}
-					}
-					messages = append(messages, gateway.ChatMessage{
-						Role:       "tool",
-						ToolCallID: callID,
-						Name:       tc.Function.Name,
-						Content:    clipRunes(outStr, 4000),
-					})
-				}
-			}
-
-			content := strings.TrimSpace(finalContent.String())
-			if content == "" {
-				content = fmt.Sprintf("[%s] 已完成评估。", req.Agent.Name)
-			}
-			mentions := extractMentionSlugs(content)
-			var assigned []string
-			if req.StepRole == "moderator_dispatch" || req.StepRole == "moderator_plan" {
-				assigned = mentions
-			}
-			return agentrooms.AgentTurnResponse{
-				ContentMD:        content,
-				PromptTokens:     totalPromptTokens,
-				CompletionTokens: totalCompletionTokens,
-				CostCents:        totalCostCents,
-				Mentions:         mentions,
-				AssignedAgents:   assigned,
-			}, nil
-		},
-		Fallback: agentrooms.TurnExecutorFunc(func(ctx context.Context, req agentrooms.AgentTurnRequest) (agentrooms.AgentTurnResponse, error) {
-			return buildGroundedLocalRoomReply(ctx, deps, req, ""), nil
-		}),
-		AllowFallback: true,
-	})
+type agentRoomRunnerBridge struct {
+	deps *Deps
 }
 
-func buildAgentPolicyFromRoomProfile(prof agentrooms.AgentProfile) *conversations.AgentPolicy {
+// BuildAgentRoomRunnerBridge constructs a business-neutral contracts.AgentRoomRunnerBridge
+// backed by conversations.RunnerRegistry, core/gateway.Client, and workspace-grounded KB fallback,
+// with zero compile-time dependency on internal/modules/agentrooms.
+func BuildAgentRoomRunnerBridge(deps *Deps) contracts.AgentRoomRunnerBridge {
+	return &agentRoomRunnerBridge{deps: deps}
+}
+
+func (b *agentRoomRunnerBridge) RunWithRunner(ctx context.Context, req contracts.AgentRoomTurnRequest, prompt string) (contracts.AgentRoomTurnResponse, error) {
+	deps := b.deps
+	if deps == nil || deps.RunnerRegistry == nil {
+		return contracts.AgentRoomTurnResponse{}, contracts.ErrAgentRoomRunnerNotApplicable
+	}
+	targetNode := strings.TrimSpace(req.Agent.TargetNodeSlug)
+	if targetNode == "" {
+		targetNode = extractTargetNodeSlugFromJSON(req.Agent.NodeSelector)
+	}
+	engine := strings.ToLower(strings.TrimSpace(req.Agent.Engine))
+	if targetNode == "" && !strings.HasPrefix(engine, "acp:") && !strings.HasPrefix(engine, "cli:") {
+		return contracts.AgentRoomTurnResponse{}, contracts.ErrAgentRoomRunnerNotApplicable
+	}
+
+	orgID := strings.TrimSpace(req.OrgID)
+	if orgID == "" {
+		orgID = strings.TrimSpace(req.Agent.OrgID)
+	}
+	runReq := conversations.RunRequest{
+		OrgID:           orgID,
+		SpaceID:         req.SpaceID,
+		ComputeNodeSlug: targetNode,
+		Conversation: conversations.Conversation{
+			ID:      req.ConversationID,
+			OrgID:   orgID,
+			SpaceID: req.SpaceID,
+		},
+		Run: conversations.AgentRun{
+			ID:             uuid.NewString(),
+			OrgID:          orgID,
+			SpaceID:        req.SpaceID,
+			ConversationID: req.ConversationID,
+			Engine:         engine,
+			ModelAlias:     strings.TrimSpace(req.Agent.ModelAlias),
+			Mode:           conversations.RunModeExecute,
+		},
+		UserMessage: conversations.Message{
+			ContentMD: prompt,
+		},
+		Actor: conversations.Actor{
+			OrgID:           orgID,
+			Engine:          engine,
+			ModelAlias:      strings.TrimSpace(req.Agent.ModelAlias),
+			ComputeNodeSlug: targetNode,
+		},
+		Mode:       conversations.RunModeExecute,
+		ModelAlias: strings.TrimSpace(req.Agent.ModelAlias),
+	}
+	if approver := BuildTierAHITLApprover(deps.ApprovalsSvc, deps.EventBus); approver != nil && conversations.HITLApprovalFromContext(ctx) == nil {
+		ctx = conversations.WithHITLApproval(ctx, approver)
+	}
+	res, err := deps.RunnerRegistry.Run(ctx, runReq, nil)
+	if err != nil {
+		if errors.Is(err, conversations.ErrRunnerUnavailable) {
+			return contracts.AgentRoomTurnResponse{}, contracts.ErrAgentRoomRunnerNotApplicable
+		}
+		return contracts.AgentRoomTurnResponse{}, err
+	}
+	content := strings.TrimSpace(res.ContentMD)
+	if content == "" {
+		content = fmt.Sprintf("[%s] 已完成评估。", req.Agent.Name)
+	}
+	mentions := extractMentionSlugs(content)
+	var assigned []string
+	if req.StepRole == "moderator_dispatch" || req.StepRole == "moderator_plan" {
+		assigned = mentions
+	}
+	return contracts.AgentRoomTurnResponse{
+		ContentMD:      content,
+		Mentions:       mentions,
+		AssignedAgents: assigned,
+	}, nil
+}
+
+func (b *agentRoomRunnerBridge) CompleteWithGateway(ctx context.Context, req contracts.AgentRoomTurnRequest, _ string, _ string) (contracts.AgentRoomTurnResponse, error) {
+	deps := b.deps
+	client := deps.gatewayClient()
+	if client == nil {
+		return contracts.AgentRoomTurnResponse{}, contracts.ErrAgentRoomRunnerNotApplicable
+	}
+	orgID := strings.TrimSpace(req.OrgID)
+	if orgID == "" {
+		orgID = strings.TrimSpace(req.Agent.OrgID)
+	}
+	var convVisibility, convSpaceSlug string
+	if deps != nil && deps.ConvStore != nil && strings.TrimSpace(req.ConversationID) != "" {
+		if conv, err := deps.ConvStore.GetConversation(ctx, req.ConversationID); err == nil {
+			if orgID == "" {
+				orgID = strings.TrimSpace(conv.OrgID)
+			}
+			convVisibility = strings.TrimSpace(conv.Visibility)
+			convSpaceSlug = strings.TrimSpace(conv.SpaceSlug)
+		}
+	}
+	if orgID == "" {
+		return contracts.AgentRoomTurnResponse{}, contracts.ErrAgentRoomRunnerNotApplicable
+	}
+
+	modelAlias := strings.TrimSpace(req.Agent.ModelAlias)
+	if modelAlias == "" {
+		modelAlias = "default"
+	}
+	agentPolicy := buildAgentPolicyFromRoomProfile(req.Agent)
+	messages := buildAgentRoomMessagesWithSkills(ctx, deps, req, agentPolicy)
+
+	toolReg := BuildToolRegistry(deps)
+	toolReq := conversations.RunRequest{
+		OrgID:          orgID,
+		SpaceID:        req.SpaceID,
+		Conversation:   conversations.Conversation{ID: req.ConversationID, OrgID: orgID, SpaceID: req.SpaceID, SpaceSlug: convSpaceSlug, Visibility: convVisibility},
+		Mode:           conversations.RunModeExecute,
+		ModelAlias:     modelAlias,
+		AgentProfileID: req.Agent.ID,
+		AgentPolicy:    agentPolicy,
+	}
+	rawTools := filterRoomTools(toolReg.ListTools(ctx, toolReq), agentPolicy)
+	gwTools := make([]gateway.ChatToolDef, 0, len(rawTools))
+	allowedRoomTools := make(map[string]struct{}, len(rawTools))
+	for _, td := range rawTools {
+		allowedRoomTools[td.Name] = struct{}{}
+		gwTools = append(gwTools, gateway.ChatToolDef{
+			Name:        td.Name,
+			Description: td.Description,
+			Parameters:  td.Parameters,
+		})
+	}
+
+	const maxRoomToolTurns = 3
+	var (
+		totalPromptTokens     int64
+		totalCompletionTokens int64
+		totalCostCents        int64
+		finalContent          strings.Builder
+	)
+	for turn := 0; turn <= maxRoomToolTurns; turn++ {
+		turnTools := gwTools
+		if turn == maxRoomToolTurns {
+			turnTools = nil
+		}
+		chatResp, err := client.ChatCompletion(ctx, gateway.ChatRequest{
+			OrgID:          orgID,
+			SpaceID:        req.SpaceID,
+			ConversationID: req.ConversationID,
+			ModelAlias:     modelAlias,
+			Messages:       messages,
+			Tools:          turnTools,
+			Source:         "agent_rooms",
+		})
+		if err != nil {
+			if turn == 0 && (errors.Is(err, gateway.ErrNoUsableModel) || errors.Is(err, gateway.ErrModelNotFound)) {
+				return contracts.AgentRoomTurnResponse{}, contracts.ErrAgentRoomRunnerNotApplicable
+			}
+			if ctx.Err() != nil {
+				return contracts.AgentRoomTurnResponse{}, ctx.Err()
+			}
+			if finalContent.Len() > 0 {
+				break
+			}
+			return buildGroundedLocalRoomReply(ctx, deps, req, fmt.Sprintf("上游模型调用降级（%v）", err)), nil
+		}
+		totalPromptTokens += int64(chatResp.Usage.PromptTokens)
+		totalCompletionTokens += int64(chatResp.Usage.CompletionTokens)
+		totalCostCents += chatResp.Usage.EstimatedCostCents
+
+		if txt := strings.TrimSpace(chatResp.Content); txt != "" {
+			if finalContent.Len() > 0 && len(chatResp.ToolCalls) == 0 {
+				finalContent.WriteString("\n\n")
+			}
+			finalContent.WriteString(txt)
+		}
+		if len(chatResp.ToolCalls) == 0 || turn == maxRoomToolTurns {
+			break
+		}
+		messages = append(messages, gateway.ChatMessage{
+			Role:             "assistant",
+			Content:          chatResp.Content,
+			ReasoningContent: chatResp.ReasoningContent,
+			ToolCalls:        chatResp.ToolCalls,
+		})
+		for idx, tc := range chatResp.ToolCalls {
+			callID := strings.TrimSpace(tc.ID)
+			if callID == "" {
+				callID = fmt.Sprintf("room_call_%d_%d", turn+1, idx+1)
+			}
+			var outStr string
+			if _, ok := allowedRoomTools[tc.Function.Name]; !ok {
+				outStr = fmt.Sprintf("Tool %q is not permitted by this agent's tool_scope.", tc.Function.Name)
+			} else {
+				tCtx, tCancel := context.WithTimeout(ctx, conversations.DefaultGatewayToolTimeout)
+				tRes, tErr := toolReg.ExecuteTool(tCtx, conversations.ToolInvocation{
+					OrgID:                  orgID,
+					SpaceID:                req.SpaceID,
+					SpaceSlug:              convSpaceSlug,
+					ConversationID:         req.ConversationID,
+					ConversationVisibility: convVisibility,
+					ToolCallID:             callID,
+					ToolName:               tc.Function.Name,
+					Arguments:              json.RawMessage(tc.Function.Arguments),
+				})
+				tCancel()
+				if tErr != nil {
+					outStr = fmt.Sprintf("Tool error (%s): %v", tc.Function.Name, tErr)
+				} else {
+					outStr = tRes.Content
+				}
+			}
+			messages = append(messages, gateway.ChatMessage{
+				Role:       "tool",
+				ToolCallID: callID,
+				Name:       tc.Function.Name,
+				Content:    clipRunes(outStr, 4000),
+			})
+		}
+	}
+
+	content := strings.TrimSpace(finalContent.String())
+	if content == "" {
+		content = fmt.Sprintf("[%s] 已完成评估。", req.Agent.Name)
+	}
+	mentions := extractMentionSlugs(content)
+	var assigned []string
+	if req.StepRole == "moderator_dispatch" || req.StepRole == "moderator_plan" {
+		assigned = mentions
+	}
+	return contracts.AgentRoomTurnResponse{
+		ContentMD:        content,
+		PromptTokens:     totalPromptTokens,
+		CompletionTokens: totalCompletionTokens,
+		CostCents:        totalCostCents,
+		Mentions:         mentions,
+		AssignedAgents:   assigned,
+	}, nil
+}
+
+func (b *agentRoomRunnerBridge) BuildGroundedFallback(ctx context.Context, req contracts.AgentRoomTurnRequest) (contracts.AgentRoomTurnResponse, error) {
+	return buildGroundedLocalRoomReply(ctx, b.deps, req, ""), nil
+}
+
+func extractTargetNodeSlugFromJSON(nodeSelector json.RawMessage) string {
+	if len(nodeSelector) == 0 {
+		return ""
+	}
+	var m map[string]any
+	if json.Unmarshal(nodeSelector, &m) != nil || m == nil {
+		return ""
+	}
+	for _, key := range []string{"node_slug", "compute_node_slug", "slug"} {
+		if v, ok := m[key].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+func buildAgentPolicyFromRoomProfile(prof contracts.AgentProfileBridgeSnapshot) *conversations.AgentPolicy {
 	policy := &conversations.AgentPolicy{
 		ProfileID:   prof.ID,
 		ProfileSlug: prof.Slug,
@@ -386,15 +418,15 @@ func filterRoomTools(defs []conversations.ToolDef, policy *conversations.AgentPo
 func buildAgentRoomMessagesWithSkills(
 	ctx context.Context,
 	deps *Deps,
-	req agentrooms.AgentTurnRequest,
+	req contracts.AgentRoomTurnRequest,
 	policy *conversations.AgentPolicy,
 ) []gateway.ChatMessage {
 	msgs := buildAgentRoomMessages(req)
-	if len(msgs) == 0 || deps == nil {
+	if len(msgs) == 0 || deps == nil || deps.Container == nil {
 		return msgs
 	}
-	_, _, _, devStudioSvc, _ := deps.snapshotModules()
-	if devStudioSvc == nil {
+	skillCatalog, ok := extruntime.LookupOne(deps.Container, extruntime.CapSkillCatalogReader)
+	if !ok || skillCatalog == nil {
 		return msgs
 	}
 	orgID := strings.TrimSpace(req.OrgID)
@@ -404,12 +436,7 @@ func buildAgentRoomMessagesWithSkills(
 	if orgID == "" {
 		return msgs
 	}
-	skills, err := devStudioSvc.ListSkills(ctx, devstudio.ListSkillsFilter{
-		OrgID:       orgID,
-		SpaceID:     req.SpaceID,
-		EnabledOnly: true,
-		Limit:       100,
-	})
+	skills, err := skillCatalog.ListEnabledSkills(ctx, orgID, req.SpaceID, 100)
 	if err != nil || len(skills) == 0 {
 		return msgs
 	}
@@ -426,7 +453,7 @@ func buildAgentRoomMessagesWithSkills(
 	return msgs
 }
 
-func buildAgentRoomMessages(req agentrooms.AgentTurnRequest) []gateway.ChatMessage {
+func buildAgentRoomMessages(req contracts.AgentRoomTurnRequest) []gateway.ChatMessage {
 	var sys strings.Builder
 	fmt.Fprintf(&sys, "你是多 AI 协同房间中的成员 **%s**（slug: `@%s`）。\n", req.Agent.Name, req.Agent.Slug)
 	if strings.TrimSpace(req.Agent.PersonaMD) != "" {
@@ -491,7 +518,7 @@ func buildAgentRoomMessages(req agentrooms.AgentTurnRequest) []gateway.ChatMessa
 	return msgs
 }
 
-func buildGroundedLocalRoomReply(ctx context.Context, deps *Deps, req agentrooms.AgentTurnRequest, note string) agentrooms.AgentTurnResponse {
+func buildGroundedLocalRoomReply(ctx context.Context, deps *Deps, req contracts.AgentRoomTurnRequest, note string) contracts.AgentRoomTurnResponse {
 	if req.StepRole == "moderator_synthesis" || req.StepRole == "judge" {
 		var sb strings.Builder
 		fmt.Fprintf(&sb, "### %s · 综合结论（%s）\n\n", req.Agent.Name, req.StepRole)
@@ -503,7 +530,7 @@ func buildGroundedLocalRoomReply(ctx context.Context, deps *Deps, req agentrooms
 		if note != "" {
 			fmt.Fprintf(&sb, "\n\n> %s", note)
 		}
-		return agentrooms.AgentTurnResponse{
+		return contracts.AgentRoomTurnResponse{
 			ContentMD:        strings.TrimSpace(sb.String()),
 			PromptTokens:     80,
 			CompletionTokens: 60,
@@ -544,7 +571,7 @@ func buildGroundedLocalRoomReply(ctx context.Context, deps *Deps, req agentrooms
 	if note != "" {
 		fmt.Fprintf(&sb, "\n> %s", note)
 	}
-	return agentrooms.AgentTurnResponse{
+	return contracts.AgentRoomTurnResponse{
 		ContentMD:        strings.TrimSpace(sb.String()),
 		PromptTokens:     40,
 		CompletionTokens: 30,

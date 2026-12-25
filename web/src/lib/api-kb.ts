@@ -150,6 +150,30 @@ export interface KBRefineryStatusResponse {
   };
 }
 
+export type ScopedFileTicketMode = "read" | "write";
+
+export interface ScopedFileTicketRequest {
+  rel_path: string;
+  plugin_id: string;
+  mode?: ScopedFileTicketMode;
+  ttl_seconds?: number;
+}
+
+export interface ScopedFileTicketResponse {
+  ticket: string;
+  expires_at: string;
+  mode: ScopedFileTicketMode | string;
+  space_slug: string;
+  rel_path: string;
+  plugin_id: string;
+  sha256: string;
+  size_bytes: number;
+  mime_type: string;
+  stream_url: string;
+  preview_stream_url: string;
+  preview_upload_url: string;
+}
+
 function normalizeTreeEntry(raw: Partial<KBTreeEntry>): KBTreeEntry {
   const isDir = raw.is_dir ?? raw.kind === "folder";
   const relPath = (raw.rel_path ?? "").replace(/^\/+/, "");
@@ -374,4 +398,32 @@ export const apiKb = {
     });
     return `/api/v1/spaces/${encodeURIComponent(slug)}/files/page-image?${params.toString()}`;
   },
+
+  issueScopedFileTicket(
+    spaceSlug: string,
+    body: ScopedFileTicketRequest,
+    opts?: ApiRequestOptions,
+  ): Promise<ScopedFileTicketResponse> {
+    return requestJSON<ScopedFileTicketResponse>(
+      `/api/v1/spaces/${encodeURIComponent(spaceSlug)}/files/scoped-ticket`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          rel_path: body.rel_path,
+          plugin_id: body.plugin_id,
+          ...(body.mode ? { mode: body.mode } : {}),
+          ...(typeof body.ttl_seconds === "number" ? { ttl_seconds: body.ttl_seconds } : {}),
+        }),
+      },
+      opts,
+    );
+  },
 };
+
+export function issueScopedFileTicket(
+  spaceSlug: string,
+  body: ScopedFileTicketRequest,
+  opts?: ApiRequestOptions,
+): Promise<ScopedFileTicketResponse> {
+  return apiKb.issueScopedFileTicket(spaceSlug, body, opts);
+}

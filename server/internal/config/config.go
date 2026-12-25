@@ -187,6 +187,7 @@ var StandardDataDirs = []string{
 	"runtime",
 	"runtime/sessions",
 	"runtime/supervisor",
+	"runtime/plugins",
 	"runtime/git",
 	"runtime/pids",
 	"runtime/tokens",
@@ -214,8 +215,9 @@ type Config struct {
 	HostMemoryLimitMB int
 	AgentUID              int
 	AgentGID              int
-	AgentSupervisorSocket string
-	RequireDualUID        *bool // nil = auto (true in production deploy modes, false in local binary dev)
+	AgentSupervisorSocket  string
+	RequireDualUID         *bool // nil = auto (true in production deploy modes, false in local binary dev)
+	PluginLocalExecEnabled *bool // nil = auto (false in kubernetes/helm pure-container modes, true otherwise)
 
 	// Model gateway outbound SSRF policy: allows non-local providers to reach RFC1918/ULA/Tailnet
 	// private LAN gateways when explicitly enabled (FDBASE_GATEWAY_ALLOW_PRIVATE_LAN, default false).
@@ -311,6 +313,7 @@ func Load() Config {
 		AgentGID:               envIntOrDefaultFirst(DefaultAgentGID, 0, "FDBASE_AGENT_GID"),
 		AgentSupervisorSocket:  envFirstNonEmpty("FDBASE_AGENT_SUPERVISOR_SOCKET"),
 		RequireDualUID:         envOptionalBoolFirst("FDBASE_REQUIRE_DUAL_UID"),
+		PluginLocalExecEnabled: envOptionalBoolFirst("FDBASE_PLUGIN_LOCAL_EXEC_ENABLED"),
 		GatewayAllowPrivateLAN: envBoolOrDefaultFirst(false, "FDBASE_GATEWAY_ALLOW_PRIVATE_LAN"),
 		ACPAllowedBins:         envCSVFirst("FDBASE_ACP_ALLOWED_BINS"),
 		CatalogRefreshURL:      envFirstNonEmpty("FDBASE_CATALOG_REFRESH_URL"),
@@ -367,6 +370,22 @@ func (c Config) EffectiveRequireDualUID() bool {
 	}
 	mode := strings.TrimSpace(c.DeployMode)
 	return mode != "" && mode != DeployModeBinary
+}
+
+// EffectivePluginLocalExecEnabled reports whether local Tier 2 binary .fdbpkg plugin execution
+// via PluginProcessSupervisor is permitted. Explicit FDBASE_PLUGIN_LOCAL_EXEC_ENABLED always wins;
+// otherwise defaults to false in pure-container orchestrator modes (kubernetes, helm) and true elsewhere.
+func (c Config) EffectivePluginLocalExecEnabled() bool {
+	if c.PluginLocalExecEnabled != nil {
+		return *c.PluginLocalExecEnabled
+	}
+	mode := strings.ToLower(strings.TrimSpace(c.DeployMode))
+	return mode != DeployModeKubernetes && mode != DeployModeHelm
+}
+
+// EffectivePluginsDir returns the persistent directory for Tier 2 managed plugin packages (<DataDir>/runtime/plugins).
+func (c Config) EffectivePluginsDir() string {
+	return filepath.Join(c.DataDir, "runtime", "plugins")
 }
 
 // StandardDataDirMode returns the canonical least-privilege POSIX permission mode for a
@@ -430,7 +449,7 @@ func (c Config) EffectiveDirectDatabaseURL() string {
 // StandardDataDirGroupShared reports whether sub is shared with fdbase-agent (GID 10002).
 func StandardDataDirGroupShared(sub string) bool {
 	switch sub {
-	case "spaces", "sessions", "runtime", "runtime/sessions", "runtime/supervisor", "runtime/tokens", "shared-cache", "skills":
+	case "spaces", "sessions", "runtime", "runtime/sessions", "runtime/supervisor", "runtime/plugins", "runtime/tokens", "shared-cache", "skills":
 		return true
 	default:
 		return false

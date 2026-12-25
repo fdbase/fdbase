@@ -18,7 +18,6 @@ import { ToneThinkingShimmer } from "@/components/ui/thinking-shimmer";
 import { SearchRadarIllustration } from "@/components/visuals/WorkspaceIllustrations";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
-import { useDataT } from "@/lib/api-data";
 import { type FdbNavigateHandler, buildFdbUri } from "@/lib/navigation";
 import { shouldIgnoreEnterForIME } from "@/lib/tables-ux";
 import { useShellCapabilities } from "@/shell/plugin-registry";
@@ -45,7 +44,6 @@ export function SpacesSearchBar({
   onNavigateUri,
 }: SpacesSearchBarProps) {
   const { toneLocale, t } = useI18n();
-  const td = useDataT();
   const shellCaps = useShellCapabilities();
   const gitEnabled = shellCaps.isExtensionEnabled("mod-git-kb", [
     "ext-git-kb",
@@ -388,7 +386,7 @@ export function SpacesSearchBar({
                             strokeWidth={TONE_ICON_STROKE}
                             absoluteStrokeWidth
                           />
-                          {td("vault.ext.openResult")}
+                          {t("vault.ext.openResult")}
                         </ToneButton>
                       )}
                     </div>

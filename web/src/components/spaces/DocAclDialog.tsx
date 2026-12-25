@@ -37,11 +37,10 @@ export function DocAclDialog({
   spaceSlug,
   targetKind,
   targetPath,
-  isZh,
   onClose,
   onSaved,
 }: DocAclDialogProps) {
-  const { t } = useI18n();
+  const { toneLocale, t } = useI18n();
   const [mode, setMode] = useState<ACLMode>("inherit");
   const [entries, setEntries] = useState<KBACLEntry[]>([]);
   const [loadedKey, setLoadedKey] = useState<string>("");
@@ -99,7 +98,7 @@ export function DocAclDialog({
         e.subject_type === newSubjectType && e.subject_id.toLowerCase() === trimmed.toLowerCase(),
     );
     if (duplicate) {
-      setErrorMsg(isZh ? "该主体规则已存在" : "Rule for this subject already exists");
+      setErrorMsg(t("spaces.acl.ruleForThisSubjectAlready"));
       return;
     }
     setEntries((prev) => [
@@ -164,10 +163,10 @@ export function DocAclDialog({
         if (!saving) onClose();
       }}
       closeDisabled={saving}
-      title={isZh ? "细粒度访问权限" : "Fine-Grained Access Control"}
+      title={t("spaces.acl.fineGrainedAccessControl")}
       description={targetPath}
       maxWidth="md"
-      locale={isZh ? "zh" : "en"}
+      locale={toneLocale}
       footer={
         <div className="flex w-full items-center justify-between gap-2">
           <ToneButton
@@ -176,11 +175,11 @@ export function DocAclDialog({
             disabled={saving || loading}
             onClick={() => void handleResetInherit()}
           >
-            {isZh ? "恢复空间继承" : "Reset to Inherit"}
+            {t("spaces.acl.resetToInherit")}
           </ToneButton>
           <div className="flex items-center gap-2">
             <ToneButton variant="secondary" size="sm" disabled={saving} onClick={onClose}>
-              {isZh ? "取消" : "Cancel"}
+              {t("spaces.acl.cancel")}
             </ToneButton>
             <ToneButton
               variant="primary"
@@ -189,7 +188,7 @@ export function DocAclDialog({
               disabled={loading}
               onClick={() => void handleSave()}
             >
-              {isZh ? "保存权限" : "Save Access"}
+              {t("spaces.acl.saveAccess")}
             </ToneButton>
           </div>
         </div>
@@ -203,7 +202,7 @@ export function DocAclDialog({
         )}
 
         <div className="space-y-1.5">
-          <ToneLabel>{isZh ? "访问模式" : "Access Mode"}</ToneLabel>
+          <ToneLabel>{t("spaces.acl.accessMode")}</ToneLabel>
           <ToneSelect
             value={mode}
             onValueChange={(val) => setMode(val as ACLMode)}
@@ -211,21 +210,17 @@ export function DocAclDialog({
             options={[
               {
                 value: "inherit",
-                label: isZh
-                  ? "继承空间权限（全空间成员按空间授权访问）"
-                  : "Inherit space permissions",
+                label: t("spaces.acl.inheritSpacePermissions"),
               },
               {
                 value: "restricted",
-                label: isZh ? "受限白名单（仅指定部门/成员可见）" : "Restricted allowlist only",
+                label: t("spaces.acl.restrictedAllowlistOnly"),
               },
             ]}
-            locale={isZh ? "zh" : "en"}
+            locale={toneLocale}
           />
           <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-            {isZh
-              ? "采用严格交集规则：不能放大空间授权；受限文档在公开频道 @AI 时默认零泄密隐藏。"
-              : "Strict intersection with space grants. Restricted docs stay hidden from public channel @AI queries."}
+            {t("spaces.acl.strictIntersectionWithSpaceGrants")}
           </p>
         </div>
 
@@ -233,14 +228,12 @@ export function DocAclDialog({
           <div className="space-y-3 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-3">
             <div className="flex items-center gap-1.5 text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]">
               <Lock className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-              {isZh ? "主体权限规则" : "Subject Rules"}
+              {t("spaces.acl.subjectRules")}
             </div>
 
             {entries.length === 0 ? (
               <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-                {isZh
-                  ? "暂未添加白名单主体（保存后除显式授权主体外均不可访问）。"
-                  : "No subject rules added yet."}
+                {t("spaces.acl.noSubjectRulesAddedYet")}
               </p>
             ) : (
               <ul className="space-y-1.5">
@@ -254,22 +247,12 @@ export function DocAclDialog({
                         tone={entry.effect === "deny" ? "destructive" : "success"}
                         size="sm"
                       >
-                        {entry.effect === "deny"
-                          ? isZh
-                            ? "拒绝"
-                            : "Deny"
-                          : isZh
-                            ? "允许"
-                            : "Allow"}
+                        {entry.effect === "deny" ? t("spaces.acl.deny") : t("spaces.acl.allow")}
                       </ToneBadge>
                       <ToneBadge tone="neutral" size="sm" icon={null}>
                         {entry.subject_type === "department"
-                          ? isZh
-                            ? "部门"
-                            : "Dept"
-                          : isZh
-                            ? "成员"
-                            : "User"}
+                          ? t("spaces.acl.dept")
+                          : t("spaces.acl.user")}
                       </ToneBadge>
                       <span className="font-mono text-[var(--tone-ink)]">{entry.subject_id}</span>
                       <ToneBadge tone="info" size="sm" icon={null}>
@@ -279,7 +262,7 @@ export function DocAclDialog({
                     <ToneButton
                       variant="ghost"
                       size="icon-xs"
-                      aria-label={isZh ? "移除规则" : "Remove rule"}
+                      aria-label={t("spaces.acl.removeRule")}
                       onClick={() => handleRemoveEntry(idx)}
                     >
                       <Trash2
@@ -299,15 +282,15 @@ export function DocAclDialog({
                 onValueChange={(v) => setNewSubjectType(v as ACLSubjectType)}
                 size="sm"
                 options={[
-                  { value: "department", label: isZh ? "部门" : "Department" },
-                  { value: "user", label: isZh ? "成员" : "User" },
+                  { value: "department", label: t("spaces.acl.department") },
+                  { value: "user", label: t("spaces.acl.user") },
                 ]}
-                locale={isZh ? "zh" : "en"}
+                locale={toneLocale}
               />
               <ToneInput
                 value={newSubjectId}
                 onChange={(e) => setNewSubjectId(e.target.value)}
-                placeholder={isZh ? "输入部门或成员 ID" : "Department or user ID"}
+                placeholder={t("spaces.acl.departmentOrUserId")}
                 size="sm"
               />
               <ToneSelect
@@ -315,10 +298,10 @@ export function DocAclDialog({
                 onValueChange={(v) => setNewEffect(v as ACLEffect)}
                 size="sm"
                 options={[
-                  { value: "allow", label: isZh ? "允许" : "Allow" },
-                  { value: "deny", label: isZh ? "显式拒绝" : "Deny" },
+                  { value: "allow", label: t("spaces.acl.allow") },
+                  { value: "deny", label: t("spaces.acl.deny2") },
                 ]}
-                locale={isZh ? "zh" : "en"}
+                locale={toneLocale}
               />
               <div className="flex items-center gap-1.5">
                 <ToneSelect
@@ -327,11 +310,11 @@ export function DocAclDialog({
                   size="sm"
                   className="flex-1"
                   options={[
-                    { value: "read", label: isZh ? "只读" : "Read" },
-                    { value: "write", label: isZh ? "编辑" : "Write" },
-                    { value: "admin", label: isZh ? "管理" : "Admin" },
+                    { value: "read", label: t("spaces.acl.read") },
+                    { value: "write", label: t("spaces.acl.write") },
+                    { value: "admin", label: t("spaces.acl.admin") },
                   ]}
-                  locale={isZh ? "zh" : "en"}
+                  locale={toneLocale}
                 />
                 <ToneButton
                   variant="secondary"
@@ -344,7 +327,7 @@ export function DocAclDialog({
                     strokeWidth={TONE_ICON_STROKE}
                     absoluteStrokeWidth
                   />
-                  {isZh ? "添加" : "Add"}
+                  {t("spaces.acl.add")}
                 </ToneButton>
               </div>
             </div>
@@ -358,11 +341,7 @@ export function DocAclDialog({
               strokeWidth={TONE_ICON_STROKE}
               absoluteStrokeWidth
             />
-            <span>
-              {isZh
-                ? "当前沿用上级目录与知识空间的默认可见范围。"
-                : "Currently inherits visibility from parent folders and space grants."}
-            </span>
+            <span>{t("spaces.acl.currentlyInheritsVisibilityFromParent")}</span>
           </div>
         )}
       </div>

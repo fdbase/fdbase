@@ -296,7 +296,131 @@ export class ObjectQueryBuilder<
   }
 }
 
+export class InterfaceQueryBuilder<
+  TInterface extends Record<string, unknown>,
+  TFilter extends Record<string, unknown>,
+> {
+  private readonly cfg: RequestConfig;
+  private readonly namespace: string;
+  private readonly interfaceId: string;
+  private readonly filters: Record<string, unknown>;
+  private readonly limitValue?: number;
+  private readonly offsetValue?: number;
+
+  constructor(
+    cfg: RequestConfig,
+    namespace: string,
+    interfaceId: string,
+    filters: Record<string, unknown> = {},
+    limitValue?: number,
+    offsetValue?: number,
+  ) {
+    this.cfg = cfg;
+    this.namespace = namespace;
+    this.interfaceId = interfaceId;
+    this.filters = filters;
+    this.limitValue = limitValue;
+    this.offsetValue = offsetValue;
+  }
+
+  public where(filter: Partial<TFilter>): InterfaceQueryBuilder<TInterface, TFilter> {
+    return new InterfaceQueryBuilder<TInterface, TFilter>(
+      this.cfg,
+      this.namespace,
+      this.interfaceId,
+      { ...this.filters, ...filter },
+      this.limitValue,
+      this.offsetValue,
+    );
+  }
+
+  public limit(n: number): InterfaceQueryBuilder<TInterface, TFilter> {
+    return new InterfaceQueryBuilder<TInterface, TFilter>(
+      this.cfg,
+      this.namespace,
+      this.interfaceId,
+      { ...this.filters },
+      n,
+      this.offsetValue,
+    );
+  }
+
+  public offset(n: number): InterfaceQueryBuilder<TInterface, TFilter> {
+    return new InterfaceQueryBuilder<TInterface, TFilter>(
+      this.cfg,
+      this.namespace,
+      this.interfaceId,
+      { ...this.filters },
+      this.limitValue,
+      n,
+    );
+  }
+
+  public async list(): Promise<TInterface[]> {
+    const filterClauses = Object.keys(this.filters)
+      .sort()
+      .map((property) => ({ property, op: "eq", value: this.filters[property] }));
+    const body: Record<string, unknown> = {};
+    if (filterClauses.length > 0) {
+      body["filters"] = filterClauses;
+    }
+    if (this.limitValue !== undefined) {
+      body["limit"] = this.limitValue;
+    }
+    if (this.offsetValue !== undefined) {
+      body["offset"] = this.offsetValue;
+    }
+    const path =
+      "/api/v1/ontology/spaces/" +
+      encodeURIComponent(this.cfg.spaceSlug) +
+      "/namespaces/" +
+      encodeURIComponent(this.namespace) +
+      "/interfaces/" +
+      encodeURIComponent(this.interfaceId) +
+      "/query";
+    const { data } = await requestJson<{ items?: unknown[]; data?: unknown[] } | unknown[]>(this.cfg, "POST", path, body);
+    const rawItems = Array.isArray(data)
+      ? data
+      : Array.isArray(data.items)
+        ? data.items
+        : Array.isArray(data.data)
+          ? data.data
+          : [];
+    return rawItems.map((it) => unwrapObjectInstance<TInterface>(it));
+  }
+
+  public async first(): Promise<TInterface | null> {
+    const rows = await this.limit(1).list();
+    return rows.length > 0 ? rows[0] : null;
+  }
+}
+
 `)
+
+	// Emit polymorphic Interface types and Filters.
+	for _, iface := range s.Interfaces {
+		typeName := interfaceTypeName(s, iface.ID)
+		propDefs := s.InterfacePropDefs[iface.ID]
+		fmt.Fprintf(&b, "export interface %s extends Record<string, unknown> {\n", typeName)
+		for _, propKey := range iface.Properties {
+			prop := propDefs[propKey]
+			if prop.Key == "" {
+				prop = extsdk.PropertyDef{Key: propKey, Type: extsdk.PropTypeText}
+			}
+			fmt.Fprintf(&b, "  %s?: %s;\n", propKey, tsTypeForProperty(prop))
+		}
+		fmt.Fprintf(&b, "}\n\n")
+
+		fmt.Fprintf(&b, "export type %sFilter = Partial<{\n", typeName)
+		for _, propKey := range iface.Properties {
+			prop := propDefs[propKey]
+			if prop.Key == "" {
+				prop = extsdk.PropertyDef{Key: propKey, Type: extsdk.PropTypeText}
+			}
+			fmt.Fprintf(&b, "  %s: %s;\n", propKey, tsTypeForProperty(prop))
+		}
+		fmt.Fprintf(&b, "}>;\n\n")
+	}
 
 	// Emit ObjectType interfaces and Link unions.
 	for _, obj := range s.ObjectTypes {
@@ -356,6 +480,14 @@ export class ObjectQueryBuilder<
 	}
 	fmt.Fprintf(&b, "}\n\n")
 
+	fmt.Fprintf(&b, "export interface %sInterfacesClient {\n", toPascalCase(s.Namespace))
+	for _, iface := range s.Interfaces {
+		typeName := interfaceTypeName(s, iface.ID)
+		fmt.Fprintf(&b, "  readonly %s: InterfaceQueryBuilder<%s, %sFilter>;\n",
+			toCamelCase(iface.ID), typeName, typeName)
+	}
+	fmt.Fprintf(&b, "}\n\n")
+
 	fmt.Fprintf(&b, "export interface %sActionsClient {\n", toPascalCase(s.Namespace))
 	for _, act := range s.ActionTypes {
 		paramsType := toPascalCase(act.ID) + "Params"
@@ -367,6 +499,7 @@ export class ObjectQueryBuilder<
 	fmt.Fprintf(&b, "export interface %sClient {\n", toPascalCase(s.Namespace))
 	fmt.Fprintf(&b, "  readonly namespace: %q;\n", s.Namespace)
 	fmt.Fprintf(&b, "  readonly objects: %sObjectsClient;\n", toPascalCase(s.Namespace))
+	fmt.Fprintf(&b, "  readonly interfaces: %sInterfacesClient;\n", toPascalCase(s.Namespace))
 	fmt.Fprintf(&b, "  readonly actions: %sActionsClient;\n", toPascalCase(s.Namespace))
 	fmt.Fprintf(&b, "}\n\n")
 
@@ -384,6 +517,14 @@ export class ObjectQueryBuilder<
 		typeName := toPascalCase(obj.ID)
 		fmt.Fprintf(&b, "    %s: new ObjectQueryBuilder<%s, %sFilter, %sLink>(cfg, namespace, %q),\n",
 			toCamelCase(obj.ID), typeName, typeName, typeName, obj.ID)
+	}
+	fmt.Fprintf(&b, "  };\n\n")
+
+	fmt.Fprintf(&b, "  const interfaces: %sInterfacesClient = {\n", toPascalCase(s.Namespace))
+	for _, iface := range s.Interfaces {
+		typeName := interfaceTypeName(s, iface.ID)
+		fmt.Fprintf(&b, "    %s: new InterfaceQueryBuilder<%s, %sFilter>(cfg, namespace, %q),\n",
+			toCamelCase(iface.ID), typeName, typeName, iface.ID)
 	}
 	fmt.Fprintf(&b, "  };\n\n")
 
@@ -422,7 +563,7 @@ export class ObjectQueryBuilder<
 		fmt.Fprintf(&b, "    },\n")
 	}
 	fmt.Fprintf(&b, "  };\n\n")
-	fmt.Fprintf(&b, "  return { namespace, objects, actions };\n")
+	fmt.Fprintf(&b, "  return { namespace, objects, interfaces, actions };\n")
 	fmt.Fprintf(&b, "}\n")
 
 	return map[string][]byte{

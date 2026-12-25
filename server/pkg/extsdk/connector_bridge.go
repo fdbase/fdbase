@@ -10,6 +10,7 @@ const (
 	EventConnectorProjectionSynced   = "ext.connectors.projection.synced"
 	EventConnectorWritebackCompleted = "ext.connectors.writeback.completed"
 	EventConnectorWritebackFailed    = "ext.connectors.writeback.failed"
+	EventConnectorSyncPaused         = "ext.connectors.sync.paused"
 )
 
 // ProjectionSort specifies a deterministic ORDER BY clause on a projection payload property or source_pk.
@@ -51,6 +52,7 @@ type ProjectionRow struct {
 	Payload        map[string]any `json:"payload"`
 	CursorValue    string         `json:"cursor_value,omitempty"`
 	SourceChecksum string         `json:"source_checksum,omitempty"`
+	SourceETag     string         `json:"source_etag,omitempty"`
 	SyncRunID      string         `json:"sync_run_id,omitempty"`
 	SyncedAt       time.Time      `json:"synced_at"`
 	DeletedAt      *time.Time     `json:"deleted_at,omitempty"`
@@ -67,18 +69,22 @@ type ProjectionReader interface {
 // WritebackEnqueueInput describes an approval-gated writeback request submitted to the
 // transactional connector writeback outbox.
 type WritebackEnqueueInput struct {
-	OrgID          string         `json:"org_id"`
-	SpaceID        string         `json:"space_id"`
-	SpaceSlug      string         `json:"space_slug,omitempty"`
-	ConnectorID    string         `json:"connector_id,omitempty"`
-	ConnectorSlug  string         `json:"connector_slug,omitempty"`
-	IdempotencyKey string         `json:"idempotency_key"`
-	Operation      string         `json:"operation"`
-	ApprovalID     string         `json:"approval_id"`
-	ActionID       string         `json:"action_id,omitempty"`
-	ActorID        string         `json:"actor_id,omitempty"`
-	Payload        map[string]any `json:"payload,omitempty"`
-	MaxAttempts    int            `json:"max_attempts,omitempty"`
+	OrgID             string         `json:"org_id"`
+	SpaceID           string         `json:"space_id"`
+	SpaceSlug         string         `json:"space_slug,omitempty"`
+	ConnectorID       string         `json:"connector_id,omitempty"`
+	ConnectorSlug     string         `json:"connector_slug,omitempty"`
+	IdempotencyKey    string         `json:"idempotency_key"`
+	Operation         string         `json:"operation"`
+	ApprovalID        string         `json:"approval_id"`
+	ApprovalPolicy    string         `json:"approval_policy,omitempty"`
+	TriggerSource     string         `json:"trigger_source,omitempty"`
+	ChannelVisibility string         `json:"channel_visibility,omitempty"`
+	PrincipalRole     string         `json:"principal_role,omitempty"`
+	ActionID          string         `json:"action_id,omitempty"`
+	ActorID           string         `json:"actor_id,omitempty"`
+	Payload           map[string]any `json:"payload,omitempty"`
+	MaxAttempts       int            `json:"max_attempts,omitempty"`
 }
 
 // WritebackOutboxItem is the L2 view of a persisted transactional writeback outbox record.

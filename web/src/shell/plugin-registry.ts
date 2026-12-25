@@ -8,7 +8,11 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import type { UIManifestResponse, UIManifestSlotContribution } from "../api/shell.ts";
+import type {
+  PreviewTabSlotMeta,
+  UIManifestResponse,
+  UIManifestSlotContribution,
+} from "../api/shell.ts";
 import type { TranslationKey } from "../lib/locales/zh-CN.ts";
 import type {
   FdbNavigateHandler,
@@ -47,6 +51,17 @@ export const STANDARD_UI_SLOTS = Object.freeze([
 ] as const);
 
 export type ShellSlotKind = (typeof STANDARD_UI_SLOTS)[number];
+
+/**
+ * Frontend host-internal extension slots (not part of the 12 Go<->TS protocol `STANDARD_UI_SLOTS`).
+ * Enables first-party and future settings tabs to mount declaratively through `ShellPluginRegistry`
+ * without hardcoding cross-view component imports inside `SettingsView`.
+ */
+export const HOST_UI_SLOTS = Object.freeze(["settings.tab"] as const);
+
+export type HostUISlotKind = (typeof HOST_UI_SLOTS)[number];
+
+export type AnyShellSlotKind = ShellSlotKind | HostUISlotKind;
 
 export type ShellSlotLifecycleStatus = "active" | "planned";
 export type ShellSlotWiringMode = "host_rendered" | "capability_flag" | "planned";
@@ -230,7 +245,7 @@ export interface ShellViewRenderContext {
 
 export interface ShellSlotEntry<TPayload = unknown> {
   id: string;
-  slot: ShellSlotKind;
+  slot: AnyShellSlotKind;
   pluginId: string;
   order: number;
   title?: string;
@@ -270,7 +285,7 @@ export interface ShellSlotEntry<TPayload = unknown> {
   keepNavOnSpaceSwitch?: boolean;
   renderTier?: "builtin" | "l1_block" | "l2_iframe" | "l3_iframe" | string;
   entryUrl?: string;
-  meta?: Record<string, unknown>;
+  meta?: PreviewTabSlotMeta | Record<string, unknown>;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   lazyComponent?: LazyExoticComponent<ComponentType<any>>;
   /** Granular hook-connected React component for built-in and modern plugin route views. */
@@ -334,10 +349,10 @@ export interface ShellCapabilitiesSnapshot {
 export interface ShellCapabilitiesContextValue extends ShellCapabilitiesSnapshot {
   readonly registry: ShellPluginRegistry;
   readonly getSlots: <TPayload = unknown>(
-    slot: ShellSlotKind,
+    slot: AnyShellSlotKind,
   ) => ReadonlyArray<ShellSlotEntry<TPayload>>;
   readonly getVisibleSlots: <TPayload = unknown>(
-    slot: ShellSlotKind,
+    slot: AnyShellSlotKind,
   ) => ReadonlyArray<ShellSlotEntry<TPayload>>;
 }
 
@@ -461,11 +476,11 @@ function normalizeCapabilities(
 }
 
 export class ShellPluginRegistry {
-  private readonly slots = new Map<ShellSlotKind, ShellSlotEntry[]>();
+  private readonly slots = new Map<AnyShellSlotKind, ShellSlotEntry[]>();
   private readonly scopes = new Map<string, () => void>();
   private readonly listeners = new Set<() => void>();
-  private readonly slotCache = new Map<ShellSlotKind, ReadonlyArray<ShellSlotEntry>>();
-  private readonly visibleSlotCache = new Map<ShellSlotKind, ReadonlyArray<ShellSlotEntry>>();
+  private readonly slotCache = new Map<AnyShellSlotKind, ReadonlyArray<ShellSlotEntry>>();
+  private readonly visibleSlotCache = new Map<AnyShellSlotKind, ReadonlyArray<ShellSlotEntry>>();
   private readonly snapshotGetters = new Map<string, () => ReadonlyArray<ShellSlotEntry>>();
   private visibleRouteIndex: Map<string, ShellSlotEntry> | null = null;
   private manifestScope: ShellPluginContext | null = null;
@@ -650,7 +665,7 @@ export class ShellPluginRegistry {
     return this.scopes.has(pluginId);
   }
 
-  getSlots<TPayload = unknown>(slot: ShellSlotKind): ReadonlyArray<ShellSlotEntry<TPayload>> {
+  getSlots<TPayload = unknown>(slot: AnyShellSlotKind): ReadonlyArray<ShellSlotEntry<TPayload>> {
     const cached = this.slotCache.get(slot);
     if (cached) return cached as ReadonlyArray<ShellSlotEntry<TPayload>>;
     const raw = this.slots.get(slot);
@@ -660,7 +675,7 @@ export class ShellPluginRegistry {
   }
 
   getSnapshotGetter<TPayload = unknown>(
-    slot: ShellSlotKind,
+    slot: AnyShellSlotKind,
     visible: boolean,
   ): () => ReadonlyArray<ShellSlotEntry<TPayload>> {
     const key = visible ? `v:${slot}` : slot;
@@ -775,7 +790,7 @@ export class ShellPluginRegistry {
    * the builtin entry is kept (preserving its React icon/i18n/lazy loader) while merging remote order/meta overrides.
    */
   getVisibleSlots<TPayload = unknown>(
-    slot: ShellSlotKind,
+    slot: AnyShellSlotKind,
   ): ReadonlyArray<ShellSlotEntry<TPayload>> {
     const cached = this.visibleSlotCache.get(slot);
     if (cached) return cached as ReadonlyArray<ShellSlotEntry<TPayload>>;
@@ -830,6 +845,10 @@ export class ShellPluginRegistry {
     const frozen = Object.freeze(merged);
     this.visibleSlotCache.set(slot, frozen);
     return frozen as ReadonlyArray<ShellSlotEntry<TPayload>>;
+  }
+
+  getPreviewTabSlots(): ReadonlyArray<ShellSlotEntry> {
+    return this.getVisibleSlots("space.previewTab");
   }
 
   getRouteEntry(navKey: string): ShellSlotEntry | undefined {
@@ -1044,7 +1063,7 @@ export class ShellPluginRegistry {
     });
   }
 
-  private hasSlot(slot: ShellSlotKind, predicate?: (entry: ShellSlotEntry) => boolean): boolean {
+  private hasSlot(slot: AnyShellSlotKind, predicate?: (entry: ShellSlotEntry) => boolean): boolean {
     const entries = this.slots.get(slot);
     if (!entries || entries.length === 0) return false;
     return predicate ? entries.some(predicate) : true;
@@ -1070,7 +1089,7 @@ export class ShellPluginRegistry {
       undefined;
 
     const hasSlotMatching = (
-      slot: ShellSlotKind,
+      slot: AnyShellSlotKind,
       ids: readonly string[],
       capSet: readonly string[],
     ) =>
@@ -1159,6 +1178,18 @@ export class ShellPluginRegistry {
         if (this.manifestHasExtensionsList) {
           return exts.has(navKey) || exts.has(`mod-${navKey}`) || exts.has(`ext-${navKey}`);
         }
+        return false;
+      }
+      // When builtin core plugins are mounted without the optional workspace suite
+      // (e.g. VITE_FDBASE_PROFILE=base|fde compile-time pruning), treat unmounted
+      // workspace navs as disabled so defaultNav resolves cleanly to ontology.
+      if (
+        this.hasPlugin("builtin:settings") &&
+        (navKey === "hub" ||
+          navKey === "projects" ||
+          navKey === "meetings" ||
+          navKey === "calendar")
+      ) {
         return false;
       }
       return true;
@@ -1257,7 +1288,7 @@ export interface UseShellCapabilitiesOptions {
 }
 
 export function useShellSlots<TPayload = unknown>(
-  slot: ShellSlotKind,
+  slot: AnyShellSlotKind,
 ): ReadonlyArray<ShellSlotEntry<TPayload>> {
   const ctxRegistry = useContext(ShellRegistryContext);
   const activeRegistry = isProvidedShellRegistry(ctxRegistry) ? ctxRegistry : shellPluginRegistry;
@@ -1266,7 +1297,7 @@ export function useShellSlots<TPayload = unknown>(
 }
 
 export function useVisibleShellSlots<TPayload = unknown>(
-  slot: ShellSlotKind,
+  slot: AnyShellSlotKind,
 ): ReadonlyArray<ShellSlotEntry<TPayload>> {
   const ctxRegistry = useContext(ShellRegistryContext);
   const activeRegistry = isProvidedShellRegistry(ctxRegistry) ? ctxRegistry : shellPluginRegistry;
@@ -1293,9 +1324,9 @@ export function useShellCapabilities(
       Object.freeze({
         ...snapshot,
         registry: activeRegistry,
-        getSlots: <TPayload = unknown>(slot: ShellSlotKind) =>
+        getSlots: <TPayload = unknown>(slot: AnyShellSlotKind) =>
           activeRegistry.getSlots<TPayload>(slot),
-        getVisibleSlots: <TPayload = unknown>(slot: ShellSlotKind) =>
+        getVisibleSlots: <TPayload = unknown>(slot: AnyShellSlotKind) =>
           activeRegistry.getVisibleSlots<TPayload>(slot),
       }),
     [activeRegistry, snapshot],

@@ -9,7 +9,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/compose"
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
 	"github.com/fdbase/fdbase/server/internal/ext/registry"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/meetings"
 	"github.com/fdbase/fdbase/server/internal/modules/projects"
@@ -23,7 +23,7 @@ type ResourceResolveProvider struct {
 	KBVFS       *kb.VFSService
 	Tables      *tables.Store
 	Approvals   *approvals.Service
-	ConvStore   conversations.Store
+	ConvStore   contracts.ConversationReadStore
 	ExtRegistry *registry.Registry
 	GetProjects func() *projects.Service
 	GetMeetings func() *meetings.Service
@@ -38,8 +38,8 @@ func (p *ResourceResolveProvider) Handles(toolName string) bool {
 	return toolName == "resource_resolve"
 }
 
-func (p *ResourceResolveProvider) ListTools(_ context.Context, _ conversations.RunRequest) []conversations.ToolDef {
-	return []conversations.ToolDef{
+func (p *ResourceResolveProvider) ListTools(_ context.Context, _ contracts.RunRequest) []contracts.ToolDef {
+	return []contracts.ToolDef{
 		{
 			Name:        "resource_resolve",
 			Description: "解析任意 fdb://<space>/<provider>/<kind>/<id> 规范资源链接，返回对象元数据、摘要与可用扩展动作。",
@@ -48,14 +48,14 @@ func (p *ResourceResolveProvider) ListTools(_ context.Context, _ conversations.R
 	}
 }
 
-func (p *ResourceResolveProvider) Execute(ctx context.Context, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+func (p *ResourceResolveProvider) Execute(ctx context.Context, inv contracts.ToolInvocation) (contracts.ToolResult, error) {
 	var args struct {
 		URI string `json:"uri"`
 	}
 	_ = json.Unmarshal(inv.Arguments, &args)
 	rawURI := strings.TrimSpace(args.URI)
 	if !strings.HasPrefix(rawURI, "fdb://") {
-		return conversations.ToolResult{IsError: true, Content: "uri must start with fdb://"}, nil
+		return contracts.ToolResult{IsError: true, Content: "uri must start with fdb://"}, nil
 	}
 
 	var spaceSlug, provider, kind, target string
@@ -71,7 +71,7 @@ func (p *ResourceResolveProvider) Execute(ctx context.Context, inv conversations
 		}
 		parts := strings.Split(strings.Trim(trimmed, "/"), "/")
 		if len(parts) < 3 {
-			return conversations.ToolResult{IsError: true, Content: fmt.Sprintf("invalid fdb:// URI %q", rawURI)}, nil
+			return contracts.ToolResult{IsError: true, Content: fmt.Sprintf("invalid fdb:// URI %q", rawURI)}, nil
 		}
 		spaceSlug = parts[0]
 		if len(parts) >= 4 {
@@ -147,7 +147,7 @@ func (p *ResourceResolveProvider) Execute(ctx context.Context, inv conversations
 		if projectsSvc != nil {
 			if proj, err := projectsSvc.GetProject(ctx, target); err == nil && proj != nil {
 				if permErr := CheckToolProjectReadAccess(ctx, projectsSvc, inv, proj); permErr != nil {
-					return conversations.ToolResult{IsError: true, Content: permErr.Error()}, nil
+					return contracts.ToolResult{IsError: true, Content: permErr.Error()}, nil
 				}
 				summary = fmt.Sprintf("项目 **%s** (状态=%s)", proj.Name, proj.Status)
 				meta["project"] = proj
@@ -158,7 +158,7 @@ func (p *ResourceResolveProvider) Execute(ctx context.Context, inv conversations
 			if mem, err := projectsSvc.GetMemoryByID(ctx, target); err == nil && mem != nil {
 				if proj, pErr := projectsSvc.GetProject(ctx, mem.ProjectID); pErr == nil && proj != nil {
 					if permErr := CheckToolProjectReadAccess(ctx, projectsSvc, inv, proj); permErr != nil {
-						return conversations.ToolResult{IsError: true, Content: permErr.Error()}, nil
+						return contracts.ToolResult{IsError: true, Content: permErr.Error()}, nil
 					}
 					summary = fmt.Sprintf("项目记忆 **%s** (kind=%s, status=%s, v%d)", mem.Title, mem.Kind, mem.Status, mem.Version)
 					meta["memory"] = mem
@@ -208,9 +208,9 @@ func (p *ResourceResolveProvider) Execute(ctx context.Context, inv conversations
 	if summary == "" {
 		summary = fmt.Sprintf("资源 `%s`（space=`%s`, kind=`%s`, target=`%s`）", rawURI, spaceSlug, kind, target)
 	}
-	return conversations.ToolResult{
+	return contracts.ToolResult{
 		Content:   summary,
-		Citations: []conversations.CitationRef{{URI: rawURI, Title: target, Kind: kind, Snippet: summary}},
-		Data:      conversations.FormatJSON(meta),
+		Citations: []contracts.CitationRef{{URI: rawURI, Title: target, Kind: kind, Snippet: summary}},
+		Data:      contracts.FormatJSON(meta),
 	}, nil
 }

@@ -179,6 +179,21 @@ export function buildDashboardBuckets(params: {
   }));
 }
 
+const DASHBOARD_KPI_COPY = {
+  zh: {
+    totalRecords: "总记录数",
+    avg: "均值",
+    sum: "合计",
+    filled: (pct: string) => `已填 ${pct}%`,
+  },
+  en: {
+    totalRecords: "Total Records",
+    avg: "Avg",
+    sum: "Sum",
+    filled: (pct: string) => `${pct}% filled`,
+  },
+} as const;
+
 /**
  * Builds up to 4 cross-column KPI summary cards from server `column_summaries` or local rows.
  */
@@ -190,12 +205,12 @@ export function buildDashboardKpiCards(params: {
   locale: string;
 }): DashboardKpiItem[] {
   const { fields, records, totalRecords, columnSummaries, locale } = params;
-  const isZh = locale.startsWith("zh");
+  const copy = locale.startsWith("zh") ? DASHBOARD_KPI_COPY.zh : DASHBOARD_KPI_COPY.en;
 
   const items: DashboardKpiItem[] = [
     {
       id: "kpi-total",
-      label: isZh ? "总记录数" : "Total Records",
+      label: copy.totalRecords,
       value: totalRecords,
       decimals: 0,
     },
@@ -211,15 +226,11 @@ export function buildDashboardKpiCards(params: {
       isPct && metricVal > -1 && metricVal < 1 && metricVal !== 0 ? metricVal * 100 : metricVal;
     items.push({
       id: `kpi-${field.field_key}`,
-      label: isPct
-        ? `${field.name} (${isZh ? "均值" : "Avg"})`
-        : `${field.name} (${isZh ? "合计" : "Sum"})`,
+      label: isPct ? `${field.name} (${copy.avg})` : `${field.name} (${copy.sum})`,
       value: Number.isFinite(displayVal) ? displayVal : 0,
       suffix: isPct ? "%" : undefined,
       decimals: isPct ? 1 : 2,
-      sublabel: isZh
-        ? `已填 ${summary.percent_filled.toFixed(0)}%`
-        : `${summary.percent_filled.toFixed(0)}% filled`,
+      sublabel: copy.filled(summary.percent_filled.toFixed(0)),
     });
   }
 

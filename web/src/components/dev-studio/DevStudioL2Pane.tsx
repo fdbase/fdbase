@@ -28,7 +28,6 @@ import {
   ToneToolbarLink,
   ToneToolbarSeparator,
 } from "@/components/ui/toolbar";
-import { useOpsT } from "@/lib/api-ops";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
 import type { DevAppItem, L2BuildResult } from "@/types";
@@ -104,7 +103,6 @@ export function DevStudioL2Pane({
   onInputKeyDown,
 }: DevStudioL2PaneProps) {
   const { toneLocale, t } = useI18n();
-  const tOps = useOpsT();
 
   return (
     <div className="space-y-4">
@@ -317,8 +315,8 @@ export function DevStudioL2Pane({
                   />
                 )}
                 {expandedPreview
-                  ? tOps("ops.devStudio.l2.compactPreview")
-                  : tOps("ops.devStudio.l2.expandPreview")}
+                  ? t("ops.devStudio.l2.compactPreview")
+                  : t("ops.devStudio.l2.expandPreview")}
               </ToneToolbarButton>
               <ToneToolbarButton onClick={onReloadPreview}>
                 <RefreshCw
@@ -359,8 +357,8 @@ export function DevStudioL2Pane({
             <ToneEmptyState
               compact
               illustration="empty"
-              title={tOps("ops.devStudio.l2.unbuiltTitle")}
-              description={tOps("ops.devStudio.l2.unbuiltDesc")}
+              title={t("ops.devStudio.l2.unbuiltTitle")}
+              description={t("ops.devStudio.l2.unbuiltDesc")}
               action={
                 <ToneButton
                   variant="primary"
@@ -374,7 +372,7 @@ export function DevStudioL2Pane({
                     strokeWidth={TONE_ICON_STROKE}
                     absoluteStrokeWidth
                   />
-                  {buildingL2 ? t("devStudio.l2.building") : tOps("ops.devStudio.l2.buildNowBtn")}
+                  {buildingL2 ? t("devStudio.l2.building") : t("ops.devStudio.l2.buildNowBtn")}
                 </ToneButton>
               }
             />

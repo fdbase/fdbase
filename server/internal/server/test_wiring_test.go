@@ -668,6 +668,8 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 			Auth:            d.Auth,
 			Store:           d.Store,
 			Audit:           auditSvc,
+			ExtRegistry:     d.ExtRegistry,
+			Container:       d.Container,
 			KBVFS:           d.KBVFS,
 			RefineryTrigger: d.KBRefinery,
 			KBSearch:        d.KBSearch,

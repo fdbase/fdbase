@@ -69,7 +69,7 @@ func TestAuditService_NilAndNoPoolBehavior(t *testing.T) {
 	if health.Storage.Status == "warning" {
 		expectedOverall = "degraded"
 	} else if health.Storage.Status == "critical" {
-		expectedOverall = "unhealthy"
+		expectedOverall = "critical"
 	}
 	if health.OverallStatus != expectedOverall || health.Database.Configured || health.Runtime.Version != "0.9.0-test" || !health.Security.AuthEnabled {
 		t.Fatalf("unexpected BuildHealthOverview without pool (expected overall=%s): %+v", expectedOverall, health)

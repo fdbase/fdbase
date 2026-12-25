@@ -4,7 +4,6 @@ import { ToneBadge } from "@/components/ui/badge";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneListCell } from "@/components/ui/list-cell";
 import { ToneSeparator } from "@/components/ui/separator";
-import { useOpsT } from "@/lib/api-ops";
 import { useI18n } from "@/lib/i18n";
 
 export interface RuntimesHarnessDiagnosticsProps {
@@ -13,7 +12,6 @@ export interface RuntimesHarnessDiagnosticsProps {
 
 export function RuntimesHarnessDiagnostics({ readyCount }: RuntimesHarnessDiagnosticsProps) {
   const { t } = useI18n();
-  const tOps = useOpsT();
 
   return (
     <>
@@ -21,10 +19,10 @@ export function RuntimesHarnessDiagnostics({ readyCount }: RuntimesHarnessDiagno
       <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-muted)]">
-            {tOps("ops.settings.runtimes.harnessTitle")}
+            {t("ops.settings.runtimes.harnessTitle")}
           </span>
           <ToneBadge tone="neutral" className="tone-tabular">
-            {tOps("ops.settings.runtimes.harnessReadyCount", { count: readyCount })}
+            {t("ops.settings.runtimes.harnessReadyCount", { count: readyCount })}
           </ToneBadge>
         </div>
         <div className="divide-y divide-[var(--tone-border-subtle)]">
@@ -40,10 +38,10 @@ export function RuntimesHarnessDiagnostics({ readyCount }: RuntimesHarnessDiagno
             }
             title={
               <span className="text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)]">
-                {tOps("ops.settings.runtimes.harnessGatewayLabel")}
+                {t("ops.settings.runtimes.harnessGatewayLabel")}
               </span>
             }
-            description={tOps("ops.settings.runtimes.harnessGatewayValue")}
+            description={t("ops.settings.runtimes.harnessGatewayValue")}
             trailing={<ToneBadge tone="success">{t("fabric.engines.alwaysReady")}</ToneBadge>}
             className="min-h-[44px] px-0 py-1.5 first:pt-0"
           />
@@ -59,10 +57,10 @@ export function RuntimesHarnessDiagnostics({ readyCount }: RuntimesHarnessDiagno
             }
             title={
               <span className="text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)]">
-                {tOps("ops.settings.runtimes.harnessBudgetLabel")}
+                {t("ops.settings.runtimes.harnessBudgetLabel")}
               </span>
             }
-            description={tOps("ops.settings.runtimes.harnessBudgetValue")}
+            description={t("ops.settings.runtimes.harnessBudgetValue")}
             className="min-h-[44px] px-0 py-1.5"
           />
           <ToneListCell
@@ -77,10 +75,10 @@ export function RuntimesHarnessDiagnostics({ readyCount }: RuntimesHarnessDiagno
             }
             title={
               <span className="text-[length:var(--tone-text-caption)] font-medium text-[var(--tone-ink)]">
-                {tOps("ops.settings.runtimes.harnessSandboxLabel")}
+                {t("ops.settings.runtimes.harnessSandboxLabel")}
               </span>
             }
-            description={tOps("ops.settings.runtimes.harnessSandboxValue")}
+            description={t("ops.settings.runtimes.harnessSandboxValue")}
             className="min-h-[44px] px-0 py-1.5 last:pb-0"
           />
         </div>

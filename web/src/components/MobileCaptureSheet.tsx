@@ -13,7 +13,6 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "@/api";
-import { formatMsToTimecode } from "@/components/meetings/meeting-utils";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCallout } from "@/components/ui/callout";
@@ -29,8 +28,8 @@ import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneThinkingShimmer } from "@/components/ui/thinking-shimmer";
 import { toneToast } from "@/components/ui/toaster";
 import { MeetingsWaveIllustration } from "@/components/visuals/WorkspaceIllustrations";
-import { useDataT } from "@/lib/api-data";
 import { formatHumanError } from "@/lib/human-error";
+import { formatMsToTimecode } from "@/lib/human-format";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
 import { useShellCapabilities } from "@/shell/plugin-registry";
@@ -103,7 +102,6 @@ export function MobileCaptureSheet({
   onOpenMeeting,
 }: MobileCaptureSheetProps) {
   const { toneLocale, t } = useI18n();
-  const td = useDataT();
   const { isExtensionEnabled } = useShellCapabilities();
   const meetingsEnabled = isExtensionEnabled("mod-meetings", ["ext-meetings", "meetings"]);
   const activeSpaceSlug = selectedSpaceSlug || spaces[0]?.slug || "org-all";
@@ -167,7 +165,7 @@ export function MobileCaptureSheet({
   // Anti-accidental close protection while recording
   useEffect(() => {
     if (!recording) return;
-    const msg = td("meetings.ext.recorderUnloadGuard");
+    const msg = t("meetings.ext.recorderUnloadGuard");
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       e.preventDefault();
       e.returnValue = msg;
@@ -175,7 +173,7 @@ export function MobileCaptureSheet({
     };
     window.addEventListener("beforeunload", onBeforeUnload);
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
-  }, [recording, td]);
+  }, [recording, t]);
 
   useEffect(() => {
     return () => {
@@ -244,7 +242,7 @@ export function MobileCaptureSheet({
       setUploadPercent(100);
       setLastCreatedMeetingId(created.id);
       setRecentFiles((prev) => [created.title, ...prev].slice(0, 6));
-      toneToast.success(td("capture.ext.meetingCreatedToast"));
+      toneToast.success(t("capture.ext.meetingCreatedToast"));
     } catch (err) {
       const msg = formatHumanError(err, t, "humanError.unknown").message;
       lastFailedUploadRef.current = { file, fileName, mimeType, asMeeting: true };
@@ -457,7 +455,7 @@ export function MobileCaptureSheet({
               checked={createAsMeeting}
               disabled={recording || Boolean(uploadingLabel)}
               onCheckedChange={setCreateAsMeeting}
-              label={td("capture.ext.createMeetingToggle")}
+              label={t("capture.ext.createMeetingToggle")}
             />
           )}
         </div>
@@ -657,7 +655,7 @@ export function MobileCaptureSheet({
                     className="tone-touch-target min-h-11 min-w-11"
                     onClick={handlePauseResumeRecord}
                     aria-label={
-                      paused ? td("capture.ext.resumeRecord") : td("capture.ext.pauseRecord")
+                      paused ? t("capture.ext.resumeRecord") : t("capture.ext.pauseRecord")
                     }
                   >
                     {paused ? (
@@ -716,7 +714,7 @@ export function MobileCaptureSheet({
                   }}
                 >
                   <Mic className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-                  {td("capture.ext.openMeeting")}
+                  {t("capture.ext.openMeeting")}
                 </ToneButton>
               )}
               <ToneButton

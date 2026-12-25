@@ -140,7 +140,7 @@ var knownDomainTables = map[string]string{
 	// Module: agentrooms (`mod_agent_rooms`)
 	"agent_profiles": "internal/modules/agentrooms",
 
-	// Module: kb (VFS, enterprise governance, taxonomy, ACL, native FTS & knowledge gaps)
+	// Module: kb (VFS, enterprise governance, taxonomy, ACL, native FTS, knowledge gaps & living proposals)
 	"space_files":         "internal/modules/kb",
 	"space_folders":       "internal/modules/kb",
 	"space_file_versions": "internal/modules/kb",
@@ -152,6 +152,7 @@ var knownDomainTables = map[string]string{
 	"kb_acl_entries":      "internal/modules/kb",
 	"space_file_fts":      "internal/modules/kb",
 	"kb_knowledge_gaps":   "internal/modules/kb",
+	"kb_proposals":        "internal/modules/kb",
 
 	// Module: tables
 	"tables":                 "internal/modules/tables",
@@ -205,10 +206,13 @@ var knownDomainTables = map[string]string{
 	"ontology_links":             "internal/modules/ontology",
 
 	// Module: connectors
-	"connector_sources":          "internal/modules/connectors",
-	"connector_projections":      "internal/modules/connectors",
-	"connector_sync_runs":        "internal/modules/connectors",
-	"connector_writeback_outbox": "internal/modules/connectors",
+	"connector_sources":              "internal/modules/connectors",
+	"connector_projections":          "internal/modules/connectors",
+	"connector_sync_runs":            "internal/modules/connectors",
+	"connector_writeback_outbox":     "internal/modules/connectors",
+	"connector_writeback_echo_cache": "internal/modules/connectors",
+	"connector_webhook_deliveries":   "internal/modules/connectors",
+	"connector_sync_conflicts":       "internal/modules/connectors",
 }
 
 // sharedKernelCoreTables enumerates Layer 1 identity/tenancy/partition tables that are

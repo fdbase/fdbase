@@ -1,7 +1,11 @@
-import { extraCalendarZh } from "./extra-calendar.ts";
-import { extraDataZh } from "./extra-data.ts";
-import { extraOntologyZh } from "./extra-ontology.ts";
-import { extraOpsZh } from "./extra-ops.ts";
+import { extraCalendarZh } from "./zh-CN/extra-calendar.ts";
+import { extraDataZh } from "./zh-CN/extra-data.ts";
+import { extraOntologyZh } from "./zh-CN/extra-ontology.ts";
+import { extraOpsZh } from "./zh-CN/extra-ops.ts";
+import { fitoutZh } from "./zh-CN/fitout.ts";
+import { migratedViewsZh } from "./zh-CN/migrated-views.ts";
+import { migratedInlineZh } from "./zh-CN/migrated-inline.ts";
+import { migratedHelpersZh } from "./zh-CN/migrated-helpers.ts";
 
 export const zhCN = {
   // Common
@@ -2689,6 +2693,10 @@ export const zhCN = {
   ...extraDataZh,
   ...extraOntologyZh,
   ...extraOpsZh,
+  ...fitoutZh,
+  ...migratedViewsZh,
+  ...migratedInlineZh,
+  ...migratedHelpersZh,
   "collab.ext.deleteBacklink": "移除关联",
   "wiki.mode.aria": "切换文档编辑视图",
   "wiki.mode.visual": "可视化",
@@ -2752,6 +2760,83 @@ export const zhCN = {
   "wiki.conflict.showDiff": "查看差异对比",
   "wiki.conflict.keepMine": "覆盖保存我的修改",
   "wiki.conflict.saveMerged": "保存合并结果",
+
+  // Living KB L0 Lexicon (SSOT: 知识馆 / 分类首页 / 资料柜 / 正式版・修改中 / 更新建议 / 外部同步来源)
+  "kbLiving.spaceTitle": "知识馆",
+  "kbLiving.topicHome": "分类首页",
+  "kbLiving.handbookPage": "活手册",
+  "kbLiving.sourceFiles": "资料柜",
+  "kbLiving.sourceFile": "原件",
+  "kbLiving.externalSources": "外部同步来源",
+  "kbLiving.backToSpace": "返回知识馆",
+  "kbLiving.statusLive": "正式版",
+  "kbLiving.statusDraft": "修改中",
+  "kbLiving.statusInReview": "审核中",
+  "kbLiving.statusDeprecated": "已停用",
+  "kbLiving.statusArchived": "已归档",
+  "kbLiving.updateSuggestions": "更新建议",
+  "kbLiving.previewOriginal": "原件",
+  "kbLiving.previewAiSummary": "AI 提要",
+  "kbLiving.gov.draftNotice": "当前有未发布修改，发布后全员和 AI 将同步生效",
+  "kbLiving.gov.inReviewNotice": "正在等待主管确认发布",
+  "kbLiving.gov.deprecatedNotice": "该内容已停用，仅供历史查阅",
+  "kbLiving.gov.overdueNotice": "内容已超过复审周期，请确认是否仍然有效",
+  "kbLiving.gov.dueSoonNotice": "内容即将到期复审，请顺手确认是否有效",
+  "kbLiving.gov.restrictedNotice": "仅限指定成员或部门可见",
+  "kbLiving.gov.publishAction": "发布生效",
+  "kbLiving.gov.verifyAction": "确认有效",
+  "kbLiving.gov.versionsAction": "历史版本",
+  "kbLiving.gov.accessAction": "可见范围",
+  "kbLiving.gov.deprecateAction": "停用内容",
+  "kbLiving.gov.moreActions": "文档治理与更多操作",
+  "kbLiving.gov.publishedToast": "正式版已发布生效",
+  "kbLiving.gov.submittedToast": "已提交审核，确认后将发布生效",
+  "kbLiving.gov.verifiedToast": "已确认内容有效并顺延复审周期",
+  "kbLiving.gov.deprecatedToast": "已停用该内容",
+  "kbLiving.gov.deprecateSubmittedToast": "已提交停用审核请求",
+  "kbLiving.storefront.createHome": "创建分类首页",
+  "kbLiving.storefront.editHome": "编辑分类首页",
+  "kbLiving.storefront.editMeta": "编辑简介",
+  "kbLiving.storefront.saveMeta": "保存简介",
+  "kbLiving.storefront.titleLabel": "分类名称",
+  "kbLiving.storefront.summaryLabel": "分类简介",
+  "kbLiving.storefront.summaryPlaceholder": "一句话介绍这个分类存放的业务规则或核心资料…",
+  "kbLiving.storefront.metaSaved": "分类简介已更新",
+  "kbLiving.storefront.metaSaveFailed": "无法保存分类简介，请稍后重试",
+  "kbLiving.storefront.loadFailed": "暂时无法加载分类首页",
+  "kbLiving.storefront.emptyGuideTitle": "尚未编写分类首页",
+  "kbLiving.storefront.emptyGuideDesc":
+    "写一页简明的分类总览，帮助同事一眼看懂本类重点口径与常用入口。",
+  "kbLiving.storefront.itemsTitle": "本类资料",
+  "kbLiving.storefront.subfoldersTitle": "下级分类",
+  "kbLiving.storefront.handbooksTitle": "活手册",
+  "kbLiving.storefront.sourcesTitle": "资料柜（原件凭证）",
+  "kbLiving.storefront.emptyItems": "当前分类暂无资料，可拖入或上传原件，或新建活手册。",
+  "kbLiving.storefront.uploadSource": "上传资料",
+  "kbLiving.storefront.newHandbook": "新建活手册",
+  "kbLiving.storefront.rootHome": "知识馆首页",
+  "kbLiving.storefront.itemCount": "{{count}} 项",
+  "kbLiving.health.button": "健康度",
+  "kbLiving.health.title": "知识健康与缺口",
+  "kbLiving.health.desc": "查看本知识馆的内容鲜活度、待复审清单与高频未搜到的问题。",
+  "kbLiving.health.freshness": "内容鲜活度",
+  "kbLiving.health.published": "正式版",
+  "kbLiving.health.needsReview": "待复审 / 过期",
+  "kbLiving.health.openGaps": "高频未搜到",
+  "kbLiving.health.attentionTitle": "待复审与过期内容",
+  "kbLiving.health.attentionEmpty": "所有内容均在有效复审期内，状态良好。",
+  "kbLiving.health.overdueBadge": "已过期",
+  "kbLiving.health.dueSoonBadge": "即将到期",
+  "kbLiving.health.gapsTitle": "高频未搜到的问题",
+  "kbLiving.health.gapsEmpty": "暂未发现达到多人提问门槛的未命中问题。",
+  "kbLiving.health.gapsSuppressedHint": "另有 {{count}} 条零散查询因隐私保护阈值暂未展示原文",
+  "kbLiving.health.gapsAskCount": "{{count}} 位同事问过",
+  "kbLiving.health.gapsHitCount": "检索 {{count}} 次",
+  "kbLiving.health.gapsResolve": "标为已解决",
+  "kbLiving.health.gapsDismiss": "忽略",
+  "kbLiving.health.gapsUpdated": "已更新该问题状态",
+  "kbLiving.health.gapsUpdateFailed": "更新问题状态失败，请稍后重试",
+  "kbLiving.health.loadFailed": "暂时无法加载健康度数据",
 } as const;
 
 export type TranslationKey = keyof typeof zhCN;

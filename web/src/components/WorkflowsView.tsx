@@ -48,7 +48,8 @@ import {
 import { apiOps } from "@/lib/api-ops";
 import { apiWorkflowsStudio, type WorkflowEventCatalogItem } from "@/lib/api-workflows-studio";
 import { formatHumanError } from "@/lib/human-error";
-import { useI18n } from "@/lib/i18n";
+import { formatCronExpression, formatRunStatus } from "@/lib/human-format";
+import { pickLocalized, useI18n } from "@/lib/i18n";
 import { buildFdbUri, type FdbNavigateHandler } from "@/lib/navigation";
 import { isImeComposing } from "@/lib/tone-runtime";
 import type {
@@ -128,59 +129,6 @@ function runStatusTone(status?: string): ToneBadgeTone {
   }
 }
 
-function formatRunStatusLabel(status: string | undefined, isZh: boolean): string {
-  switch ((status || "").toLowerCase()) {
-    case "succeeded":
-      return isZh ? "已成功" : "Succeeded";
-    case "failed":
-      return isZh ? "执行失败" : "Failed";
-    case "waiting_approval":
-      return isZh ? "等待审批" : "Awaiting Approval";
-    case "running":
-      return isZh ? "运行中" : "Running";
-    case "queued":
-      return isZh ? "排队中" : "Queued";
-    case "cancelled":
-      return isZh ? "已取消" : "Cancelled";
-    case "skipped":
-      return isZh ? "已跳过" : "Skipped";
-    default:
-      return status || (isZh ? "未知状态" : "Unknown");
-  }
-}
-
-const WEEKDAY_NAMES_ZH = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
-const WEEKDAY_NAMES_EN = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-
-function formatCronHuman(expr: string | undefined, isZh: boolean): string {
-  const raw = (expr || "").trim();
-  if (!raw) return isZh ? "定时执行" : "Scheduled";
-  const parts = raw.split(/\s+/);
-  if (parts.length !== 5) return isZh ? "定时执行" : "Scheduled";
-  const [min, hour, dom, mon, dow] = parts;
-  if (dom === "*" && mon === "*") {
-    const everyMin = min.match(/^\*\/(\d+)$/);
-    if (everyMin && hour === "*" && dow === "*") {
-      return isZh ? `每 ${everyMin[1]} 分钟` : `Every ${everyMin[1]}m`;
-    }
-    if (min === "0" && hour === "*" && dow === "*") {
-      return isZh ? "每小时整点" : "Hourly";
-    }
-    if (/^\d{1,2}$/.test(min) && /^\d{1,2}$/.test(hour)) {
-      const hhmm = `${hour.padStart(2, "0")}:${min.padStart(2, "0")}`;
-      if (dow === "*") return isZh ? `每天 ${hhmm}` : `Daily ${hhmm}`;
-      if (dow === "1-5") return isZh ? `工作日 ${hhmm}` : `Weekdays ${hhmm}`;
-      if (/^[0-6]$/.test(dow)) {
-        const dayIdx = Number(dow);
-        return isZh
-          ? `每${WEEKDAY_NAMES_ZH[dayIdx]} ${hhmm}`
-          : `Every ${WEEKDAY_NAMES_EN[dayIdx]} ${hhmm}`;
-      }
-    }
-  }
-  return isZh ? "自定义定时" : "Custom Schedule";
-}
-
 export function WorkflowsView({
   spaces,
   selectedSpaceSlug,
@@ -190,7 +138,6 @@ export function WorkflowsView({
   initialTargetId,
 }: WorkflowsViewProps) {
   const { toneLocale, t } = useI18n();
-  const isZh = toneLocale === "zh";
 
   const [workflows, setWorkflows] = useState<EnrichedWorkflow[]>([]);
   const [reloadTick, setReloadTick] = useState(0);
@@ -324,12 +271,8 @@ export function WorkflowsView({
       setWorkflows((prev) => prev.map((w) => (w.id === wf.id ? { ...w, enabled } : w)));
       toneToast.success(
         enabled
-          ? isZh
-            ? `已启用：${wf.name}`
-            : `Enabled: ${wf.name}`
-          : isZh
-            ? `已暂停：${wf.name}`
-            : `Paused: ${wf.name}`,
+          ? t("workflows.ui.enabled", { name: wf.name })
+          : t("workflows.ui.paused", { name: wf.name }),
       );
     } catch (err) {
       toneToast.error(formatHumanError(err, t).message);
@@ -370,10 +313,10 @@ export function WorkflowsView({
 
       if (draft.id) {
         await apiOps.updateWorkflow(draft.id, payload);
-        toneToast.success(isZh ? "流程已更新" : "Workflow updated");
+        toneToast.success(t("workflows.ui.workflowUpdated"));
       } else {
         const created = (await api.createWorkflow(selectedSpaceSlug, payload)) as EnrichedWorkflow;
-        toneToast.success(isZh ? "自动流程已创建" : "Workflow created");
+        toneToast.success(t("workflows.ui.workflowCreated"));
         if (created.trigger_type === "webhook" && created.webhook_token) {
           setDraft(workflowToDraft(created));
         }
@@ -392,7 +335,7 @@ export function WorkflowsView({
     setDeleting(true);
     try {
       await apiOps.deleteWorkflow(deleteTarget.id);
-      toneToast.success(isZh ? "流程已删除" : "Workflow deleted");
+      toneToast.success(t("workflows.ui.workflowDeleted"));
       setDeleteTarget(null);
       await loadWorkflows();
     } catch (err) {
@@ -423,9 +366,10 @@ export function WorkflowsView({
         ics: holidayIcs,
       });
       toneToast.success(
-        isZh
-          ? `已导入 ${res.imported} 条节假日记录 (${res.country_code})`
-          : `Imported ${res.imported} holiday entries (${res.country_code})`,
+        t("workflows.ui.importedHolidayEntries", {
+          imported: res.imported,
+          country_code: res.country_code,
+        }),
       );
       setHolidayIcs("");
     } catch (err) {
@@ -473,7 +417,7 @@ export function WorkflowsView({
       ) : (
         <>
           <TonePageHeader
-            title={isZh ? "自动流程" : "Workflows"}
+            title={t("workflows.ui.workflows")}
             actions={
               <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
                 {spaces.length > 1 && (
@@ -492,7 +436,7 @@ export function WorkflowsView({
                   onClick={() => setHolidayOpen(true)}
                 >
                   <CalendarCheck2 className="mr-1.5 h-4 w-4" strokeWidth={TONE_ICON_STROKE} />
-                  {isZh ? "节假日日历" : "Holidays"}
+                  {t("workflows.ui.holidays")}
                 </ToneButton>
                 {(loading || workflows.length > 0) && (
                   <>
@@ -503,7 +447,7 @@ export function WorkflowsView({
                       onClick={() => setTemplateOpen(true)}
                     >
                       <Layers className="mr-1.5 h-4 w-4" strokeWidth={TONE_ICON_STROKE} />
-                      {isZh ? "模板库" : "Templates"}
+                      {t("workflows.ui.templates")}
                     </ToneButton>
                     <ToneButton
                       variant="primary"
@@ -512,7 +456,7 @@ export function WorkflowsView({
                       onClick={() => openEditor(createEmptyDraft())}
                     >
                       <Plus className="mr-1.5 h-4 w-4" strokeWidth={TONE_ICON_STROKE} />
-                      {isZh ? "新建流程" : "New Workflow"}
+                      {t("workflows.ui.newWorkflow")}
                     </ToneButton>
                   </>
                 )}
@@ -524,25 +468,25 @@ export function WorkflowsView({
           {workflows.length > 0 && (
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 sm:gap-3">
               <ToneKpiCard
-                label={isZh ? "全部流程" : "Total"}
+                label={t("workflows.ui.total")}
                 value={stats.total}
                 locale={toneLocale}
                 className="min-w-0 p-3 sm:p-[var(--tone-card-p)]"
               />
               <ToneKpiCard
-                label={isZh ? "运行中" : "Active"}
+                label={t("workflows.ui.active")}
                 value={stats.active}
                 locale={toneLocale}
                 className="min-w-0 p-3 sm:p-[var(--tone-card-p)]"
               />
               <ToneKpiCard
-                label={isZh ? "自动触发" : "Automated"}
+                label={t("workflows.ui.automated")}
                 value={stats.automated}
                 locale={toneLocale}
                 className="min-w-0 p-3 sm:p-[var(--tone-card-p)]"
               />
               <ToneKpiCard
-                label={isZh ? "待审批 / 异常" : "Needs Attention"}
+                label={t("workflows.ui.needsAttention")}
                 value={stats.alerts}
                 deltaTone={stats.alerts > 0 ? "danger" : "neutral"}
                 locale={toneLocale}
@@ -557,16 +501,16 @@ export function WorkflowsView({
               <ToneSegmentedControl
                 size="sm"
                 locale={toneLocale}
-                aria-label={isZh ? "按触发类型筛选" : "Filter by trigger type"}
+                aria-label={t("workflows.ui.filterByTriggerType")}
                 value={triggerFilter}
                 onChange={setTriggerFilter}
                 className="w-max"
                 options={[
-                  { value: "all", label: isZh ? "全部" : "All" },
-                  { value: "event", label: isZh ? "事件触发" : "Event" },
-                  { value: "schedule", label: isZh ? "定时执行" : "Schedule" },
-                  { value: "webhook", label: isZh ? "外部触发" : "External" },
-                  { value: "manual", label: isZh ? "手动" : "Manual" },
+                  { value: "all", label: t("workflows.ui.all") },
+                  { value: "event", label: t("workflows.ui.event") },
+                  { value: "schedule", label: t("workflows.ui.schedule") },
+                  { value: "webhook", label: t("workflows.ui.external") },
+                  { value: "manual", label: t("workflows.ui.manual") },
                 ]}
               />
             </div>
@@ -585,8 +529,8 @@ export function WorkflowsView({
                       setSearchQuery("");
                     }
                   }}
-                  placeholder={isZh ? "搜索流程名称或描述..." : "Search workflows..."}
-                  aria-label={isZh ? "搜索流程" : "Search workflows"}
+                  placeholder={t("workflows.ui.searchWorkflows")}
+                  aria-label={t("workflows.ui.searchWorkflows2")}
                   leadingIcon={
                     <Search
                       aria-hidden="true"
@@ -597,14 +541,14 @@ export function WorkflowsView({
                   }
                 />
               </div>
-              <ToneTooltip content={isZh ? "刷新" : "Refresh"}>
+              <ToneTooltip content={t("workflows.ui.refresh")}>
                 <ToneButton
                   size="icon-sm"
                   variant="ghost"
                   loading={loading}
                   className="tone-touch-target shrink-0"
                   onClick={loadWorkflows}
-                  aria-label={isZh ? "刷新" : "Refresh"}
+                  aria-label={t("workflows.ui.refresh")}
                 >
                   <RefreshCw
                     className="h-3.5 w-3.5"
@@ -633,18 +577,10 @@ export function WorkflowsView({
               }
               title={
                 workflows.length === 0
-                  ? isZh
-                    ? "还没有自动流程"
-                    : "No workflows yet"
-                  : isZh
-                    ? "没有匹配的流程"
-                    : "No matching workflows"
+                  ? t("workflows.ui.noWorkflowsYet")
+                  : t("workflows.ui.noMatchingWorkflows")
               }
-              description={
-                isZh
-                  ? "从精选业务模板一键起步（如会议纪要自动分发待办、表单入表自动 AI 分类），或打开可视化画布自由编排。"
-                  : "Start from curated templates (meeting action dispatch, AI record triage, doc digest) or build from scratch."
-              }
+              description={t("workflows.ui.startFromCuratedTemplatesMeeting")}
               action={
                 workflows.length === 0 ? (
                   <div className="flex flex-wrap justify-center gap-2">
@@ -654,7 +590,7 @@ export function WorkflowsView({
                       onClick={() => setTemplateOpen(true)}
                     >
                       <Layers className="mr-1.5 h-4 w-4" />
-                      {isZh ? "浏览模板库" : "Browse Templates"}
+                      {t("workflows.ui.browseTemplates")}
                     </ToneButton>
                     <ToneButton
                       variant="secondary"
@@ -662,7 +598,7 @@ export function WorkflowsView({
                       onClick={() => openEditor(createEmptyDraft())}
                     >
                       <Plus className="mr-1.5 h-4 w-4" />
-                      {isZh ? "新建空白流程" : "Create Blank"}
+                      {t("workflows.ui.createBlank")}
                     </ToneButton>
                   </div>
                 ) : (
@@ -675,7 +611,7 @@ export function WorkflowsView({
                       setTriggerFilter("all");
                     }}
                   >
-                    {isZh ? "重置筛选" : "Reset Filters"}
+                    {t("workflows.ui.resetFilters")}
                   </ToneButton>
                 )
               }
@@ -698,7 +634,7 @@ export function WorkflowsView({
                                 {wf.name}
                               </h3>
                               {!wf.enabled && (
-                                <ToneBadge tone="neutral">{isZh ? "已暂停" : "Paused"}</ToneBadge>
+                                <ToneBadge tone="neutral">{t("workflows.ui.paused2")}</ToneBadge>
                               )}
 
                               {/* Trigger Badge — bounded max-w-full prevents overflow on 375px */}
@@ -714,7 +650,7 @@ export function WorkflowsView({
                                     className="truncate"
                                     title={wf.schedule?.cron_expr || undefined}
                                   >
-                                    {formatCronHuman(wf.schedule?.cron_expr, isZh)}
+                                    {formatCronExpression(wf.schedule?.cron_expr, t)}
                                   </span>
                                 </ToneBadge>
                               )}
@@ -732,12 +668,12 @@ export function WorkflowsView({
                                       (ev) => ev.event_type === rawType,
                                     );
                                     const humanLabel = matched
-                                      ? isZh
-                                        ? matched.label_zh
-                                        : matched.label_en
-                                      : isZh
-                                        ? "事件触发"
-                                        : "Event Trigger";
+                                      ? pickLocalized(
+                                          toneLocale,
+                                          matched.label_zh,
+                                          matched.label_en,
+                                        )
+                                      : t("workflows.ui.eventTrigger");
                                     return (
                                       <span className="truncate" title={rawType || undefined}>
                                         {humanLabel}
@@ -753,7 +689,7 @@ export function WorkflowsView({
                                     <Webhook strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
                                   }
                                 >
-                                  {isZh ? "外部触发" : "External Trigger"}
+                                  {t("workflows.ui.externalTrigger")}
                                 </ToneBadge>
                               )}
                               {wf.trigger_type === "manual" && (
@@ -761,7 +697,7 @@ export function WorkflowsView({
                                   tone="neutral"
                                   icon={<Play strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />}
                                 >
-                                  {isZh ? "手动触发" : "Manual"}
+                                  {t("workflows.ui.manual2")}
                                 </ToneBadge>
                               )}
                             </div>
@@ -797,7 +733,9 @@ export function WorkflowsView({
                                     </span>
                                     <span className="break-words">
                                       {st.name ||
-                                        (meta ? (isZh ? meta.labelZh : meta.labelEn) : st.type)}
+                                        (meta
+                                          ? pickLocalized(toneLocale, meta.labelZh, meta.labelEn)
+                                          : st.type)}
                                     </span>
                                   </span>
                                   {idx < wf.steps.length - 1 && (
@@ -819,8 +757,8 @@ export function WorkflowsView({
                             {lastRun ? (
                               <>
                                 <ToneBadge tone={runStatusTone(lastRun.status)} className="text-xs">
-                                  {isZh ? "最近执行：" : "Last: "}
-                                  {formatRunStatusLabel(lastRun.status, isZh)}
+                                  {t("workflows.ui.last")}
+                                  {formatRunStatus(lastRun.status, t)}
                                 </ToneBadge>
                                 <span className="tone-tabular text-xs">
                                   {new Date(lastRun.started_at).toLocaleString()}
@@ -841,13 +779,13 @@ export function WorkflowsView({
                                     }
                                   >
                                     <ShieldAlert className="mr-1 h-3.5 w-3.5 text-[var(--tone-warning-ink)]" />
-                                    {isZh ? "前往审批" : "Review Approval"}
+                                    {t("workflows.ui.reviewApproval")}
                                     <ArrowUpRight className="ml-0.5 h-3 w-3" />
                                   </ToneButton>
                                 )}
                               </>
                             ) : (
-                              <span className="text-xs">{isZh ? "尚未执行" : "Never run"}</span>
+                              <span className="text-xs">{t("workflows.ui.neverRun")}</span>
                             )}
                           </div>
 
@@ -862,7 +800,7 @@ export function WorkflowsView({
                                 className="mr-1 h-3.5 w-3.5 shrink-0"
                                 strokeWidth={TONE_ICON_STROKE}
                               />
-                              {isZh ? "试跑 / 触发" : "Test / Run"}
+                              {t("workflows.ui.testRun")}
                             </ToneButton>
                             <ToneButton
                               size="sm"
@@ -874,7 +812,7 @@ export function WorkflowsView({
                                 className="mr-1 h-3.5 w-3.5 shrink-0"
                                 strokeWidth={TONE_ICON_STROKE}
                               />
-                              {isZh ? "执行追踪" : "Trace"}
+                              {t("workflows.ui.trace")}
                             </ToneButton>
                             <ToneButton
                               size="sm"
@@ -886,15 +824,15 @@ export function WorkflowsView({
                                 className="mr-1 h-3.5 w-3.5 shrink-0"
                                 strokeWidth={TONE_ICON_STROKE}
                               />
-                              {isZh ? "画布编排" : "Edit Canvas"}
+                              {t("workflows.ui.editCanvas")}
                             </ToneButton>
-                            <ToneTooltip content={isZh ? "删除流程" : "Delete workflow"}>
+                            <ToneTooltip content={t("workflows.ui.deleteWorkflow")}>
                               <ToneButton
                                 size="icon-sm"
                                 variant="ghost"
                                 className="tone-touch-target shrink-0"
                                 onClick={() => setDeleteTarget(wf)}
-                                aria-label={isZh ? "删除流程" : "Delete workflow"}
+                                aria-label={t("workflows.ui.deleteWorkflow")}
                               >
                                 <Trash2
                                   className="h-3.5 w-3.5 text-[var(--tone-danger)]"
@@ -999,17 +937,13 @@ export function WorkflowsView({
       <ToneConfirmDialog
         open={Boolean(deleteTarget)}
         onClose={() => setDeleteTarget(null)}
-        title={isZh ? "确认删除自动流程？" : "Delete Workflow?"}
+        title={t("workflows.ui.deleteWorkflow2")}
         message={
           deleteTarget
-            ? isZh
-              ? `将永久删除「${deleteTarget.name}」及其定时调度任务，历史运行轨迹将同步移除。`
-              : `Permanently delete "${deleteTarget.name}" and its schedule.`
+            ? t("workflows.ui.permanentlyDeleteAndItsSchedule", { name: deleteTarget.name })
             : ""
         }
-        confirmLabel={
-          deleting ? (isZh ? "删除中..." : "Deleting...") : isZh ? "确认删除" : "Delete"
-        }
+        confirmLabel={deleting ? t("workflows.ui.deleting") : t("workflows.ui.delete")}
         destructive
         loading={deleting}
         locale={toneLocale}
@@ -1022,17 +956,13 @@ export function WorkflowsView({
         onClose={() => setHolidayOpen(false)}
         maxWidth="md"
         locale={toneLocale}
-        title={isZh ? "节假日与工作日日历" : "Holiday & Workday Calendar"}
-        description={
-          isZh
-            ? "查询指定日期是否为工作日（支持中国调休补班），也可按需导入企业自定义假期。"
-            : "Verify whether a date is a workday, or optionally import custom organization holidays."
-        }
+        title={t("workflows.ui.holidayWorkdayCalendar")}
+        description={t("workflows.ui.verifyWhetherADateIs")}
       >
         <div className="space-y-4">
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
             <div className="space-y-1">
-              <ToneLabel>{isZh ? "国家/地区" : "Country"}</ToneLabel>
+              <ToneLabel>{t("workflows.ui.country")}</ToneLabel>
               <ToneSelect
                 value={holidayCountry}
                 onValueChange={setHolidayCountry}
@@ -1043,7 +973,7 @@ export function WorkflowsView({
               />
             </div>
             <div className="space-y-1">
-              <ToneLabel>{isZh ? "日期" : "Date"}</ToneLabel>
+              <ToneLabel>{t("workflows.ui.date")}</ToneLabel>
               <ToneInput
                 type="date"
                 value={holidayDate}
@@ -1058,7 +988,7 @@ export function WorkflowsView({
                 onClick={handleCheckHoliday}
                 disabled={holidayBusy}
               >
-                {isZh ? "校验工作日" : "Check Date"}
+                {t("workflows.ui.checkDate")}
               </ToneButton>
             </div>
           </div>
@@ -1070,13 +1000,7 @@ export function WorkflowsView({
                   {holidayResult.date} ({holidayResult.country_code})
                 </span>
                 <ToneBadge tone={holidayResult.is_workday ? "success" : "warning"}>
-                  {holidayResult.is_workday
-                    ? isZh
-                      ? "工作日（触发调度）"
-                      : "Workday"
-                    : isZh
-                      ? "休息/节假日（跳过）"
-                      : "Off Day"}
+                  {holidayResult.is_workday ? t("workflows.ui.workday") : t("workflows.ui.offDay")}
                 </ToneBadge>
               </div>
               {holidayResult.name && (
@@ -1089,16 +1013,12 @@ export function WorkflowsView({
           <ToneCollapsible
             trigger={
               <span className="text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
-                {isZh
-                  ? "高级：导入企业自定义假期（.ics 日历）"
-                  : "Advanced: Import Custom Holidays (.ics)"}
+                {t("workflows.ui.advancedImportCustomHolidaysIcs")}
               </span>
             }
           >
             <div className="space-y-2 pt-1.5">
-              <ToneLabel>
-                {isZh ? "粘贴标准 .ics 日历内容" : "Paste .ics Calendar Content"}
-              </ToneLabel>
+              <ToneLabel>{t("workflows.ui.pasteIcsCalendarContent")}</ToneLabel>
               <ToneTextarea
                 rows={4}
                 value={holidayIcs}
@@ -1113,7 +1033,7 @@ export function WorkflowsView({
                   onClick={handleImportIcs}
                   disabled={holidayBusy || !holidayIcs.trim()}
                 >
-                  {isZh ? "导入自定义假期" : "Import ICS"}
+                  {t("workflows.ui.importIcs")}
                 </ToneButton>
               </div>
             </div>

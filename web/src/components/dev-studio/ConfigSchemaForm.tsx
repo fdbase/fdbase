@@ -8,7 +8,6 @@ import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSwitch } from "@/components/ui/switch";
-import { useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import type { ExtensionConfigSchema, ExtensionConfigSchemaProperty } from "@/types";
 
@@ -145,7 +144,6 @@ export function ConfigSchemaForm({
   collapseOptional = true,
 }: ConfigSchemaFormProps) {
   const { toneLocale, t } = useI18n();
-  const tData = useDataT();
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const fields = useMemo(() => normalizeSchemaFields(schema), [schema]);
@@ -168,7 +166,7 @@ export function ConfigSchemaForm({
   if (fields.length === 0) {
     return (
       <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-        {tData("ext.center.schemaNoFields")}
+        {t("ext.center.schemaNoFields")}
       </p>
     );
   }
@@ -289,7 +287,7 @@ export function ConfigSchemaForm({
             {field.secret && (
               <ToneBadge tone="neutral" className="inline-flex items-center gap-1">
                 <Lock className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-                {tData("ext.center.schemaSecretBadge")}
+                {t("ext.center.schemaSecretBadge")}
               </ToneBadge>
             )}
           </span>
@@ -325,7 +323,7 @@ export function ConfigSchemaForm({
           onOpenChange={setAdvancedOpen}
           trigger={
             <span className="text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
-              {tData("ext.center.schemaAdvancedToggle", { count: advancedFields.length })}
+              {t("ext.center.schemaAdvancedToggle", { count: advancedFields.length })}
             </span>
           }
         >

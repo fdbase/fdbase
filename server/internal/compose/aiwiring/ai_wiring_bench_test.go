@@ -4,9 +4,8 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/modules/conversations"
-	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
-	"github.com/fdbase/fdbase/server/internal/modules/projects"
 )
 
 var (
@@ -94,9 +93,9 @@ func BenchmarkExtractMentionSlugs(b *testing.B) {
 }
 
 func BenchmarkResolveProgressiveSkills(b *testing.B) {
-	skills := make([]devstudio.Skill, 0, 40)
+	skills := make([]contracts.SkillEntry, 0, 40)
 	for i := 0; i < 40; i++ {
-		skills = append(skills, devstudio.Skill{
+		skills = append(skills, contracts.SkillEntry{
 			Slug:        fmt.Sprintf("skill-domain-%02d", i),
 			Name:        fmt.Sprintf("Domain Skill %02d", i),
 			Description: fmt.Sprintf("Handles workflow domain %02d operations", i),
@@ -119,15 +118,15 @@ func BenchmarkResolveProgressiveSkills(b *testing.B) {
 }
 
 func BenchmarkRenderContextPackMarkdown(b *testing.B) {
-	sections := make([]projects.ContextSection, 0, 4)
+	sections := make([]contracts.ContextPackSection, 0, 4)
 	for s := 0; s < 4; s++ {
-		items := make([]projects.ContextItem, 0, 8)
+		items := make([]contracts.ContextEvidenceItem, 0, 8)
 		for j := 0; j < 8; j++ {
-			freshness := projects.FreshnessFresh
+			freshness := "fresh"
 			if j%3 == 0 {
 				freshness = "stale"
 			}
-			items = append(items, projects.ContextItem{
+			items = append(items, contracts.ContextEvidenceItem{
 				ID:        fmt.Sprintf("item-%d-%d", s, j),
 				Title:     fmt.Sprintf("Section %d Evidence #%d", s+1, j+1),
 				Content:   "  这是一段包含   多余空格、\n换行符\t以及中英文混合内容的工作区上下文条目，用于测试 Context Pack Markdown 渲染与 Rune 截断在高频调用下的吞吐量与内存分配表现。Repeated context details for realistic payload length and whitespace normalization verification across multiple clauses.  ",
@@ -135,13 +134,13 @@ func BenchmarkRenderContextPackMarkdown(b *testing.B) {
 				Freshness: freshness,
 			})
 		}
-		sections = append(sections, projects.ContextSection{
+		sections = append(sections, contracts.ContextPackSection{
 			Key:   fmt.Sprintf("sec_%d", s+1),
 			Title: fmt.Sprintf("知识切片分栏 %d", s+1),
 			Items: items,
 		})
 	}
-	pack := &projects.ContextPack{
+	pack := &contracts.ContextPackDocument{
 		L1Invariants: []string{
 			"All Layer 3 plugins must isolate storage in app_<slug> schemas.",
 			"Zero cross-brick SQL joins; use Layer 2 SPI bridges only.",

@@ -11,7 +11,6 @@ import (
 
 	"github.com/fdbase/fdbase/server/internal/compose"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
@@ -33,17 +32,17 @@ func (p *KBProvider) Handles(toolName string) bool {
 	return toolName == "kb_search" || toolName == "space_read_file"
 }
 
-func (p *KBProvider) ListTools(_ context.Context, _ conversations.RunRequest) []conversations.ToolDef {
-	var defs []conversations.ToolDef
+func (p *KBProvider) ListTools(_ context.Context, _ contracts.RunRequest) []contracts.ToolDef {
+	var defs []contracts.ToolDef
 	if p.Search != nil {
-		defs = append(defs, conversations.ToolDef{
+		defs = append(defs, contracts.ToolDef{
 			Name:        "kb_search",
 			Description: "检索当前空间知识库（文档、会议纪要、Git 代码库、对话记录），返回高相关片段与 fdb:// 引用链接。",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"query":{"type":"string","description":"检索关键词或自然语言问题"},"top_k":{"type":"integer","description":"返回条数，默认 5，最大 20"}},"required":["query"]}`),
 		})
 	}
 	if p.VFS != nil {
-		defs = append(defs, conversations.ToolDef{
+		defs = append(defs, contracts.ToolDef{
 			Name:        "space_read_file",
 			Description: "读取当前空间 VFS 中的文本/Markdown 文件内容，或当 path 为空时列出空间根目录文件列表。",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"path":{"type":"string","description":"空间内相对文件路径，如 docs/plan.md；留空列出根目录"}},"required":[]}`),
@@ -52,18 +51,18 @@ func (p *KBProvider) ListTools(_ context.Context, _ conversations.RunRequest) []
 	return defs
 }
 
-func (p *KBProvider) Execute(ctx context.Context, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+func (p *KBProvider) Execute(ctx context.Context, inv contracts.ToolInvocation) (contracts.ToolResult, error) {
 	switch inv.ToolName {
 	case "kb_search":
 		return p.execKBSearch(ctx, inv)
 	case "space_read_file":
 		return p.execSpaceReadFile(ctx, inv)
 	default:
-		return conversations.ToolResult{IsError: true, Content: fmt.Sprintf("unknown kb tool %q", inv.ToolName)}, nil
+		return contracts.ToolResult{IsError: true, Content: fmt.Sprintf("unknown kb tool %q", inv.ToolName)}, nil
 	}
 }
 
-func (p *KBProvider) resolveCaller(ctx context.Context, inv conversations.ToolInvocation) kb.CallerIdentity {
+func (p *KBProvider) resolveCaller(ctx context.Context, inv contracts.ToolInvocation) kb.CallerIdentity {
 	orgID := strings.TrimSpace(inv.CallerIdentity.OrgID)
 	if orgID == "" {
 		orgID = strings.TrimSpace(inv.OrgID)
@@ -140,9 +139,9 @@ func (p *KBProvider) resolveHitRelPath(ctx context.Context, h kb.SearchHit) stri
 	return ""
 }
 
-func (p *KBProvider) execKBSearch(ctx context.Context, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+func (p *KBProvider) execKBSearch(ctx context.Context, inv contracts.ToolInvocation) (contracts.ToolResult, error) {
 	if p.Search == nil {
-		return conversations.ToolResult{IsError: true, Content: "kb_search service not configured"}, nil
+		return contracts.ToolResult{IsError: true, Content: "kb_search service not configured"}, nil
 	}
 	var args struct {
 		Query string `json:"query"`
@@ -151,7 +150,7 @@ func (p *KBProvider) execKBSearch(ctx context.Context, inv conversations.ToolInv
 	_ = json.Unmarshal(inv.Arguments, &args)
 	query := strings.TrimSpace(args.Query)
 	if query == "" {
-		return conversations.ToolResult{IsError: true, Content: "query is required"}, nil
+		return contracts.ToolResult{IsError: true, Content: "query is required"}, nil
 	}
 	topK := args.TopK
 	if topK <= 0 {
@@ -167,7 +166,7 @@ func (p *KBProvider) execKBSearch(ctx context.Context, inv conversations.ToolInv
 	if p.VFS != nil {
 		perm, err := p.VFS.ResolveCallerSpacePermByID(ctx, inv.SpaceID, caller.OrgID, caller)
 		if err != nil || perm == "" || perm == "none" {
-			return conversations.ToolResult{IsError: true, Content: kb.ErrACLForbidden.Error()}, nil
+			return contracts.ToolResult{IsError: true, Content: kb.ErrACLForbidden.Error()}, nil
 		}
 		l1Perm = perm
 	}
@@ -198,7 +197,7 @@ func (p *KBProvider) execKBSearch(ctx context.Context, inv conversations.ToolInv
 
 	hits, err := p.Search.Search(ctx, searchIn)
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 	if p.VFS != nil && len(hits) > 0 {
 		filtered := make([]kb.SearchHit, 0, len(hits))
@@ -227,14 +226,14 @@ func (p *KBProvider) execKBSearch(ctx context.Context, inv conversations.ToolInv
 		if loc := strings.ToLower(strings.TrimSpace(inv.Locale)); loc != "" && loc != "zh" && !strings.HasPrefix(loc, "zh-") {
 			msg = fmt.Sprintf("No matching passages were found in this space's knowledge base for %q.", query)
 		}
-		return conversations.ToolResult{
+		return contracts.ToolResult{
 			Content: msg,
 			Data:    json.RawMessage(`{"hits":[]}`),
 		}, nil
 	}
 
 	var sb strings.Builder
-	citations := make([]conversations.CitationRef, 0, len(hits))
+	citations := make([]contracts.CitationRef, 0, len(hits))
 	for i, h := range hits {
 		citeURI := normalizeCitation(ctx, p.NormalizeURI, h.SourceURI, h.AnchorMeta)
 		title := h.HeadingPath
@@ -248,23 +247,23 @@ func (p *KBProvider) execKBSearch(ctx context.Context, inv conversations.ToolInv
 			}
 		}
 		fmt.Fprintf(&sb, "%d. **%s** (`%s`, score=%.3f)\n   %s\n", i+1, title, citeURI, h.Score, CollapseWhitespace(h.Snippet))
-		citations = append(citations, conversations.CitationRef{
+		citations = append(citations, contracts.CitationRef{
 			URI:     citeURI,
 			Title:   title,
 			Kind:    h.SourceKind,
 			Snippet: ClipRunes(CollapseWhitespace(h.Snippet), 160),
 		})
 	}
-	return conversations.ToolResult{
+	return contracts.ToolResult{
 		Content:   strings.TrimSpace(sb.String()),
 		Citations: citations,
-		Data:      conversations.FormatJSON(map[string]any{"hits": hits}),
+		Data:      contracts.FormatJSON(map[string]any{"hits": hits}),
 	}, nil
 }
 
-func (p *KBProvider) execSpaceReadFile(ctx context.Context, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+func (p *KBProvider) execSpaceReadFile(ctx context.Context, inv contracts.ToolInvocation) (contracts.ToolResult, error) {
 	if p.VFS == nil {
-		return conversations.ToolResult{IsError: true, Content: "VFS service not configured"}, nil
+		return contracts.ToolResult{IsError: true, Content: "VFS service not configured"}, nil
 	}
 	var args struct {
 		Path string `json:"path"`
@@ -277,7 +276,7 @@ func (p *KBProvider) execSpaceReadFile(ctx context.Context, inv conversations.To
 	isPublicChannel := kb.IsPublicChannelVisibility(inv.ConversationVisibility)
 	l1Perm, err := p.VFS.ResolveCallerSpacePermByID(ctx, inv.SpaceID, caller.OrgID, caller)
 	if err != nil || l1Perm == "" || l1Perm == "none" {
-		return conversations.ToolResult{IsError: true, Content: kb.ErrACLForbidden.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: kb.ErrACLForbidden.Error()}, nil
 	}
 
 	if relPath == "" {
@@ -288,13 +287,13 @@ func (p *KBProvider) execSpaceReadFile(ctx context.Context, inv conversations.To
 			listing, err = p.VFS.ListTreeChildrenForCaller(ctx, spaceSlug, "", false, caller, l1Perm)
 		}
 		if err != nil {
-			return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+			return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 		}
 		if listing == nil || len(listing.Entries) == 0 {
-			return conversations.ToolResult{Content: fmt.Sprintf("空间 `%s` 暂无文件。", spaceSlug)}, nil
+			return contracts.ToolResult{Content: fmt.Sprintf("空间 `%s` 暂无文件。", spaceSlug)}, nil
 		}
 		var sb strings.Builder
-		citations := make([]conversations.CitationRef, 0, len(listing.Entries))
+		citations := make([]contracts.CitationRef, 0, len(listing.Entries))
 		for i, e := range listing.Entries {
 			if i >= 30 {
 				break
@@ -306,13 +305,13 @@ func (p *KBProvider) execSpaceReadFile(ctx context.Context, inv conversations.To
 			}
 			fmt.Fprintf(&sb, "- [%s] %s (`%s`, %d bytes)\n", kind, e.RelPath, uri, e.SizeBytes)
 			if !e.IsDir {
-				citations = append(citations, conversations.CitationRef{URI: uri, Title: e.Name, Kind: "file"})
+				citations = append(citations, contracts.CitationRef{URI: uri, Title: e.Name, Kind: "file"})
 			}
 		}
-		return conversations.ToolResult{
+		return contracts.ToolResult{
 			Content:   strings.TrimSpace(sb.String()),
 			Citations: citations,
-			Data:      conversations.FormatJSON(map[string]any{"entries": listing.Entries}),
+			Data:      contracts.FormatJSON(map[string]any{"entries": listing.Entries}),
 		}, nil
 	}
 
@@ -323,7 +322,7 @@ func (p *KBProvider) execSpaceReadFile(ctx context.Context, inv conversations.To
 		effPerm, err = p.VFS.EnforcePathACL(ctx, inv.SpaceID, relPath, false, caller, l1Perm, kb.ACLPermRead)
 	}
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 
 	fc, err := p.VFS.ReadTextFileForView(ctx, spaceSlug, relPath, effPerm, "")
@@ -336,7 +335,7 @@ func (p *KBProvider) execSpaceReadFile(ctx context.Context, inv conversations.To
 			} else {
 				raw, sf, rErr := p.VFS.ReadFile(ctx, spaceSlug, relPath)
 				if rErr != nil {
-					return conversations.ToolResult{IsError: true, Content: rErr.Error()}, nil
+					return contracts.ToolResult{IsError: true, Content: rErr.Error()}, nil
 				}
 				if sf != nil && strings.TrimSpace(sf.RelPath) != "" {
 					cleanRelPath = strings.TrimPrefix(strings.TrimSpace(sf.RelPath), "/")
@@ -344,7 +343,7 @@ func (p *KBProvider) execSpaceReadFile(ctx context.Context, inv conversations.To
 				text = ClipRunes(string(raw), 6000)
 			}
 		} else {
-			return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+			return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 		}
 	} else {
 		if strings.TrimSpace(fc.RelPath) != "" {
@@ -353,8 +352,8 @@ func (p *KBProvider) execSpaceReadFile(ctx context.Context, inv conversations.To
 		text = ClipRunes(fc.Content, 6000)
 	}
 	uri := fmt.Sprintf("fdb://%s/vfs/file/%s", spaceSlug, cleanRelPath)
-	return conversations.ToolResult{
+	return contracts.ToolResult{
 		Content:   fmt.Sprintf("文件 `%s` (`%s`):\n\n%s", relPath, uri, text),
-		Citations: []conversations.CitationRef{{URI: uri, Title: relPath, Kind: "file"}},
+		Citations: []contracts.CitationRef{{URI: uri, Title: relPath, Kind: "file"}},
 	}, nil
 }

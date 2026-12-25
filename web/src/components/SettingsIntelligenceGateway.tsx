@@ -29,7 +29,6 @@ import { ToneSeparator } from "@/components/ui/separator";
 import { ToneStatefulButton } from "@/components/ui/stateful-button";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneTransitionPanel } from "@/components/ui/transition-panel";
-import { useOpsT } from "@/lib/api-ops";
 import { apiSettingsOps, type MeetingASRTestResult } from "@/lib/api-settings-ops";
 import { FALLBACK_GATEWAY_PRESETS, resolveGatewayErrorMessage } from "@/lib/gateway-presets";
 import { formatHumanError } from "@/lib/human-error";
@@ -470,7 +469,6 @@ interface ProviderDetailEditorProps {
 
 function ProviderDetailEditor(props: ProviderDetailEditorProps) {
   const { locale, toneLocale, t } = useI18n();
-  const tOps = useOpsT();
   const state = useProviderEditorState(props);
 
   const authModeOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
@@ -510,7 +508,7 @@ function ProviderDetailEditor(props: ProviderDetailEditorProps) {
           {state.isDirty && (
             <span className="inline-flex shrink-0 items-center gap-1.5 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-warning)]">
               <ToneStatusIcon tone="warning" size={13} />
-              {tOps("ops.settings.providers.unsavedBadge")}
+              {t("ops.settings.providers.unsavedBadge")}
             </span>
           )}
           {state.activeProvider?.health_status === "unhealthy" ? (

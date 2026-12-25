@@ -73,7 +73,6 @@ function parseOpenAPIEndpoints(spec: Record<string, unknown>): OpenAPIEndpoint[]
 
 export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlaygroundTabProps) {
   const { toneLocale, t } = useI18n();
-  const isZh = toneLocale === "zh";
 
   const [mode, setMode] = useState<"mcp" | "rest">("mcp");
 
@@ -359,19 +358,19 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
           <ToneSegmentedControl
             size="sm"
             locale={toneLocale}
-            aria-label={isZh ? "调试模式" : "Playground mode"}
+            aria-label={t("devStudio.playground.playgroundMode")}
             value={mode}
             onChange={setMode}
             className="max-w-full"
             options={[
               {
                 value: "mcp",
-                label: isZh ? "MCP 工具与资源调试台" : "MCP Tool & Resource Playground",
+                label: t("devStudio.playground.mcpToolResourcePlayground"),
                 icon: <Plug className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />,
               },
               {
                 value: "rest",
-                label: isZh ? "REST API 在线调试 (OpenAPI)" : "REST API Explorer (OpenAPI)",
+                label: t("devStudio.playground.restApiExplorerOpenapi"),
                 icon: <Globe className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} />,
               },
             ]}
@@ -386,7 +385,7 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
             disabled={catalogLoading}
           >
             <RefreshCw className={`mr-1 h-3.5 w-3.5 ${catalogLoading ? "animate-spin" : ""}`} />
-            {isZh ? "刷新目录" : "Refresh Catalog"}
+            {t("devStudio.playground.refreshCatalog")}
           </ToneButton>
         )}
       </div>
@@ -399,21 +398,21 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
             <ToneCard className="min-w-0 lg:col-span-5">
               <ToneCardHeader className="pb-2">
                 <ToneCardTitle className="text-sm">
-                  {isZh ? "选择 MCP 服务端与工具" : "MCP Server & Tools"}
+                  {t("devStudio.playground.mcpServerTools")}
                 </ToneCardTitle>
               </ToneCardHeader>
               <ToneCardContent className="min-w-0 space-y-3">
                 <div className="min-w-0 space-y-1">
-                  <ToneLabel>{isZh ? "目标 MCP 服务" : "Target MCP Server"}</ToneLabel>
+                  <ToneLabel>{t("devStudio.playground.targetMcpServer")}</ToneLabel>
                   <ToneSelect
                     value={selectedServerId}
                     onValueChange={setSelectedServerId}
                     options={[
                       {
                         value: "__builtin__",
-                        label: isZh
-                          ? `FDBase 内置 MCP (${mcpCatalog?.tools?.length ?? 0} 工具)`
-                          : `FDBase Built-in MCP (${mcpCatalog?.tools?.length ?? 0} tools)`,
+                        label: t("devStudio.playground.fdbaseBuiltInMcpTools", {
+                          value: mcpCatalog?.tools?.length ?? 0,
+                        }),
                       },
                       ...mcpServers.map((s) => ({
                         value: s.id,
@@ -434,7 +433,7 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
                       className="shrink-0"
                       onClick={handleRunResourceList}
                     >
-                      {isZh ? "探测 fdb:// 资源" : "List fdb:// Resources"}
+                      {t("devStudio.playground.listFdbResources")}
                     </ToneButton>
                   </div>
                 )}
@@ -445,16 +444,14 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
                   ) : availableTools.length === 0 ? (
                     <ToneAlert
                       tone="info"
-                      title={isZh ? "未发现可用工具" : "No tools discovered"}
+                      title={t("devStudio.playground.noToolsDiscovered")}
                       action={
                         <ToneButton size="xs" variant="secondary" onClick={loadMCPCatalog}>
-                          {isZh ? "重新拉取" : "Retry"}
+                          {t("devStudio.playground.retry")}
                         </ToneButton>
                       }
                     >
-                      {isZh
-                        ? "如果是外部 MCP 服务，请先在「技能与 MCP」标签页点击「探测 (Probe)」拉取工具清单。"
-                        : "For external MCP servers, click Probe in the Skills & MCP tab first."}
+                      {t("devStudio.playground.forExternalMcpServersClick")}
                     </ToneAlert>
                   ) : (
                     availableTools.map((tool) => {
@@ -484,9 +481,7 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
                 {/* MCP Client Config Copy */}
                 <div className="min-w-0 max-w-full border-t border-[var(--tone-border-subtle)] pt-3">
                   <ToneCodeBlock
-                    title={
-                      isZh ? "外部 AI 客户端 mcp.json 配置" : "External Client mcp.json Config"
-                    }
+                    title={t("devStudio.playground.externalClientMcpJsonConfig")}
                     language="json"
                     code={clientMcpConfig}
                     showLineNumbers={false}
@@ -509,14 +504,14 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
                       strokeWidth={TONE_ICON_STROKE}
                     />
                     <span className="min-w-0 break-all sm:truncate">
-                      {activeTool ? activeTool.name : isZh ? "请选择工具" : "Select a Tool"}
+                      {activeTool ? activeTool.name : t("devStudio.playground.selectATool")}
                     </span>
                   </ToneCardTitle>
                   <div className="flex flex-wrap items-center gap-2">
                     <ToneSegmentedControl
                       size="sm"
                       locale={toneLocale}
-                      aria-label={isZh ? "参数输入方式" : "Argument input mode"}
+                      aria-label={t("devStudio.playground.argumentInputMode")}
                       value={mcpInputMode}
                       onChange={(next) => {
                         if (next === "json") {
@@ -525,7 +520,7 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
                         setMcpInputMode(next);
                       }}
                       options={[
-                        { value: "form", label: isZh ? "表单参数" : "Form" },
+                        { value: "form", label: t("devStudio.playground.form") },
                         { value: "json", label: "JSON" },
                       ]}
                     />
@@ -538,12 +533,8 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
                     >
                       <Play className="mr-1 h-3.5 w-3.5" />
                       {mcpRunning
-                        ? isZh
-                          ? "调用中..."
-                          : "Calling..."
-                        : isZh
-                          ? "立即调用"
-                          : "Invoke Tool"}
+                        ? t("devStudio.playground.calling")
+                        : t("devStudio.playground.invokeTool")}
                     </ToneButton>
                   </div>
                 </ToneCardHeader>
@@ -579,9 +570,7 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
 
                   {mcpRunning && (
                     <div role="status" aria-live="polite" className="pt-1">
-                      <ToneThinkingShimmer
-                        text={isZh ? "正在调用 MCP 工具…" : "Invoking MCP tool…"}
-                      />
+                      <ToneThinkingShimmer text={t("devStudio.playground.invokingMcpTool")} />
                     </div>
                   )}
 
@@ -589,7 +578,7 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
                     <div className="min-w-0 max-w-full space-y-2 border-t border-[var(--tone-border-subtle)] pt-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
-                          {isZh ? "工具执行结果" : "Tool Execution Result"}
+                          {t("devStudio.playground.toolExecutionResult")}
                         </span>
                         <ToneTokenMeter
                           usedTokens={Math.max(
@@ -620,9 +609,7 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
                           mcpResponse.isError
                             ? typeof (mcpResponse.body as { error?: unknown })?.error === "string"
                               ? String((mcpResponse.body as { error?: unknown }).error)
-                              : isZh
-                                ? "MCP 工具返回错误"
-                                : "MCP tool returned an error"
+                              : t("devStudio.playground.mcpToolReturnedAnError")
                             : undefined
                         }
                         onRetry={() => void handleRunMCPTool()}
@@ -639,7 +626,7 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
                   defaultLang="mcp"
                   mcpToolName={activeTool.name}
                   mcpToolArgs={parsedMcpArgs}
-                  title={isZh ? "复制此 MCP 工具调用片段" : "Copy MCP Tool Call Snippet"}
+                  title={t("devStudio.playground.copyMcpToolCallSnippet")}
                 />
               )}
             </div>
@@ -652,7 +639,7 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
             <ToneCard className="min-w-0 lg:col-span-5">
               <ToneCardHeader className="pb-2">
                 <ToneCardTitle className="text-sm">
-                  {isZh ? "OpenAPI 端点目录" : "OpenAPI Endpoints"}
+                  {t("devStudio.playground.openapiEndpoints")}
                 </ToneCardTitle>
               </ToneCardHeader>
               <ToneCardContent className="min-w-0 space-y-2.5">
@@ -662,8 +649,8 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
                   value={endpointSearch}
                   onChange={(e) => setEndpointSearch(e.target.value)}
                   onClear={() => setEndpointSearch("")}
-                  placeholder={isZh ? "搜索路径、标签或摘要..." : "Filter paths, tags..."}
-                  aria-label={isZh ? "搜索端点" : "Filter endpoints"}
+                  placeholder={t("devStudio.playground.filterPathsTags")}
+                  aria-label={t("devStudio.playground.filterEndpoints")}
                   leadingIcon={
                     <Search
                       aria-hidden="true"
@@ -722,7 +709,7 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
               <ToneCard className="min-w-0">
                 <ToneCardHeader className="pb-2">
                   <ToneCardTitle className="text-sm">
-                    {isZh ? "在线发送请求（自动复用当前登录会话）" : "Live Request Runner"}
+                    {t("devStudio.playground.liveRequestRunner")}
                   </ToneCardTitle>
                 </ToneCardHeader>
                 <ToneCardContent className="min-w-0 space-y-3">
@@ -750,13 +737,15 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
                       disabled={restRunning || !restPath.trim()}
                     >
                       <Play className="mr-1.5 h-3.5 w-3.5" />
-                      {restRunning ? (isZh ? "请求中..." : "Sending...") : isZh ? "发送" : "Send"}
+                      {restRunning
+                        ? t("devStudio.playground.sending")
+                        : t("devStudio.playground.send")}
                     </ToneButton>
                   </div>
 
                   {restMethod !== "GET" && restMethod !== "DELETE" && (
                     <div className="min-w-0 space-y-1">
-                      <ToneLabel>{isZh ? "请求体 JSON" : "Request JSON Body"}</ToneLabel>
+                      <ToneLabel>{t("devStudio.playground.requestJsonBody")}</ToneLabel>
                       <ToneTextarea
                         rows={5}
                         value={restBody}
@@ -807,7 +796,7 @@ export function ApiMcpPlaygroundTab({ mcpServers, initialServerId }: ApiMcpPlayg
                 method={restMethod}
                 path={restPath}
                 body={restMethod !== "GET" && restBody.trim() ? restBody : undefined}
-                title={isZh ? "同步生成的 SDK / cURL 片段" : "Generated SDK / cURL Snippet"}
+                title={t("devStudio.playground.generatedSdkCurlSnippet")}
               />
             </div>
           </div>

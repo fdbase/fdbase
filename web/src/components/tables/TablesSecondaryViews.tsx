@@ -2,7 +2,7 @@ import { Suspense, lazy, type Dispatch, type SetStateAction } from "react";
 
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { toneToast } from "@/components/ui/toaster";
-import { type TableQueryFilter, useDataT } from "@/lib/api-data";
+import { type TableQueryFilter } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import type { NormalizedTableViewConfig } from "@/lib/tables-ux";
 import type { TableField, TableRecord, TableSummary, TableView } from "@/types";
@@ -82,7 +82,6 @@ export function TablesSecondaryViews({
   onFormSubmitted,
 }: TablesSecondaryViewsProps) {
   const { t } = useI18n();
-  const td = useDataT();
   const fallback = (
     <div className="space-y-3 py-6">
       <ToneSkeleton className="h-48 w-full" />
@@ -111,7 +110,7 @@ export function TablesSecondaryViews({
             if (!ok) return false;
             toneToast.success(
               nextLaneLabel
-                ? td("tables.ext.cardMovedToast", { lane: nextLaneLabel })
+                ? t("tables.ext.cardMovedToast", { lane: nextLaneLabel })
                 : t("tables.cellSavedToast"),
             );
             return true;

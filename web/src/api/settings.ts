@@ -25,9 +25,6 @@ import type {
   CatalogResponse,
   ChangePasswordRequest,
   ChangePasswordResponse,
-  ChannelItem,
-  ChannelTestResult,
-  CreateChannelRequest,
   CreateProviderRequest,
   DSAREraseResponse,
   DSARExportResponse,
@@ -54,7 +51,6 @@ import type {
   SystemUpgradePlan,
   SystemUpgradeRollbackRequest,
   UpdateChannel,
-  UpdateChannelRequest,
   UpdateMeRequest,
   UpdateMeResponse,
   UpdateProviderRequest,
@@ -64,6 +60,9 @@ import type {
   UpdateOrganizationResponse,
   UsageSummaryResponse,
 } from "../types.ts";
+import { channelsApi } from "./channels.ts";
+
+export { channelsApi };
 
 export const settingsApi = {
   bootstrapSetup(input: SetupBootstrapRequest): Promise<SetupBootstrapResponse> {
@@ -435,44 +434,7 @@ export const settingsApi = {
     });
   },
 
-  async listChannels(): Promise<ChannelItem[]> {
-    const data = await requestJSON<{ items?: ChannelItem[] } | ChannelItem[]>("/api/v1/channels");
-    return unwrapItems(data);
-  },
-
-  async createChannel(input: CreateChannelRequest): Promise<ChannelItem> {
-    const data = await requestJSON<{ channel?: ChannelItem } & Partial<ChannelItem>>(
-      "/api/v1/channels",
-      {
-        method: "POST",
-        body: JSON.stringify(input),
-      },
-    );
-    return (data.channel ?? data) as ChannelItem;
-  },
-
-  async updateChannel(id: string, input: UpdateChannelRequest): Promise<ChannelItem> {
-    const data = await requestJSON<{ channel?: ChannelItem } & Partial<ChannelItem>>(
-      `/api/v1/channels/${encodeURIComponent(id)}`,
-      {
-        method: "PATCH",
-        body: JSON.stringify(input),
-      },
-    );
-    return (data.channel ?? data) as ChannelItem;
-  },
-
-  testChannel(id: string): Promise<ChannelTestResult> {
-    return requestJSON<ChannelTestResult>(`/api/v1/channels/${encodeURIComponent(id)}/test`, {
-      method: "POST",
-    });
-  },
-
-  deleteChannel(id: string): Promise<void> {
-    return requestJSON<void>(`/api/v1/channels/${encodeURIComponent(id)}`, {
-      method: "DELETE",
-    });
-  },
+  ...channelsApi,
 
   async listPublicOIDCProviders(all = false): Promise<OIDCProviderItem[]> {
     const suffix = all ? "?all=1" : "";

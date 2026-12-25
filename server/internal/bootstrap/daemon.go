@@ -17,6 +17,7 @@ import (
 	_ "time/tzdata"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 
 	"github.com/fdbase/fdbase/server/internal/compose"
 	"github.com/fdbase/fdbase/server/internal/compose/aiwiring"
@@ -31,7 +32,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/ext/registry"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
-	"github.com/fdbase/fdbase/server/internal/modules/channels"
 	"github.com/fdbase/fdbase/server/internal/modules/connectors"
 	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
@@ -301,8 +301,6 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 	var kbRefinery *refinery.RefineryService
 	var extRefinery *refinery.ExternalRefineryClient
 	var tablesStore *tables.Store
-	var channelsSvc *channels.Service
-	var wsHub *bridge.ReverseWSHub
 	if enabledModules[kb.ModuleSlug] {
 		kbVFS, err = kb.NewVFSService(kb.VFSConfig{DataDir: cfg.DataDir, Pool: dbMgr.Pooled(), EventBus: eventBus, Admission: memAdmission, BlobStore: blobStore})
 		if err != nil {
@@ -359,29 +357,7 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 	if tablesStore != nil {
 		unsubTablesHA = tablesStore.AttachHABroadcaster(haBus)
 	}
-	if enabledModules[channels.ModuleSlug] {
-		wsHub = buildChannelReverseWSHub(cfg, extRegistry)
-		pwaKey, _ := vault.DeriveKey(platformcrypto.DomainAppHMAC, 32)
-		var inboundRefTrigger contracts.RefineryTrigger
-		if kbRefinery != nil {
-			inboundRefTrigger = kbRefinery
-		}
-		channelsSvc = channels.NewService(channels.ServiceConfig{
-			Store: channels.NewStore(dbMgr.Pooled(), vault), Hub: wsHub, WebhookVerifier: bridge.NewWebhookVerifier(), EventBus: eventBus,
-			Locker: drivers.NewMemoryLocker(), InboundSink: &ChannelInboundAdapter{
-				VFS:      kbVFS,
-				Refinery: inboundRefTrigger,
-				GetConvs: func() *conversations.Service {
-					c, _ := extruntime.LookupOne(cordisContainer, CapConversationsService)
-					return c
-				},
-			},
-			ApprovalDecider: &ChannelApprovalAdapter{Approvals: approvalSvc, PublicURL: cfg.PublicURL},
-			PublicBaseURL:   cfg.PublicURL, PWASignSecret: string(pwaKey), DefaultSpace: "org-all",
-		})
-		SetService(bag, CapChannelsService, channelsSvc)
-		subscribeChannelApprovalCards(eventBus, approvalSvc, channelsSvc, cfg.PublicURL)
-	}
+	subscribeApprovalCardRequests(eventBus, cordisContainer, approvalSvc, cfg.PublicURL)
 	dualLedgerSvc, gdprSvc := coreops.NewDualLedgerService(dbMgr.Pooled()), coreops.NewGDPRService(dbMgr.Pooled(), eventBus)
 	bs := &BuiltinBootstrapState{
 		Cfg: cfg, DBMgr: dbMgr, Store: store, Vault: vault, EventBus: eventBus, ExtRegistry: extRegistry,
@@ -401,16 +377,8 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 	if err := RegisterAndBootBuiltinModules(ctx, bs, enabledModules); err != nil {
 		return nil, fmt.Errorf("boot builtin modules in Cordis container: %w", err)
 	}
-	wfSvc, _ := extruntime.LookupOne(cordisContainer, CapWorkflowsService)
-	projectsSvc, _ := extruntime.LookupOne(cordisContainer, CapProjectsService)
-	gitKBSvc, _ := extruntime.LookupOne(cordisContainer, CapGitKBService)
-	meetingsSvc, _ := extruntime.LookupOne(cordisContainer, CapMeetingsService)
 	asrClient, _ := extruntime.LookupOne(cordisContainer, CapMeetingsASRClient)
-	collabSvc, _ := extruntime.LookupOne(cordisContainer, CapCollabService)
-	devStudioSvc, _ := extruntime.LookupOne(cordisContainer, CapDevStudioService)
 	opsProbe.SetMigrating(false)
-	aiDeps.AttachModules(projectsSvc, meetingsSvc, wfSvc, devStudioSvc)
-	aiDeps.AttachNativeModules(gitKBSvc, collabSvc)
 	registerEmbeddedNodeHeartbeat(ctx, dbMgr, computeSvc, computeRuntimeLabel, cfg.PublicURL)
 	_ = extRegistry.CheckAllHealth(ctx)
 	RegisterCoreHITLJobHandler(jobPool, approvalSvc, eventBus, func() *workflows.Service {
@@ -439,15 +407,7 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 		Channel: cfg.UpdateChannel, ExternalDBBackup: cfg.ExternalDBBackup, UpdaterSocketPath: cfg.UpdaterSocketPath,
 		DirectPool: dbMgr.Direct(), ControlBus: haBus, Peers: haPeers, EventBus: eventBus,
 		NoticeCallback: func(nCtx context.Context, notice coreops.SystemUpdateNotice) error {
-			if channelsSvc == nil {
-				return nil
-			}
-			_, _, bErr := channelsSvc.BroadcastSystemNoticeCard(nCtx, channels.SystemNotice{
-				NoticeKey: notice.NoticeKey, Kind: notice.Kind, Severity: notice.Severity, Title: notice.Title, Summary: notice.Summary,
-				CurrentVersion: notice.CurrentVersion, TargetVersion: notice.TargetVersion, DeployMode: notice.DeployMode,
-				MigrationRisk: notice.MigrationRisk, Highlights: notice.Highlights, CVEIDs: notice.CVEIDs,
-			})
-			return bErr
+			return publishSystemUpdateNoticeEvent(nCtx, cordisContainer, eventBus, notice)
 		},
 	})
 	if err != nil {
@@ -484,9 +444,6 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 		addCleanup(func(context.Context) { unsubTablesHA() })
 	}
 	addCleanup(func(context.Context) { _ = computeNodeHub.Close() })
-	if wsHub != nil {
-		addCleanup(func(context.Context) { _ = wsHub.Close() })
-	}
 	addCleanup(warnClose("cordis container shutdown returned error", cordisContainer.Shutdown))
 	addCleanup(func(context.Context) { _ = wireHub.Close() })
 	addCleanup(func(context.Context) { updateSvc.Stop() })
@@ -692,15 +649,53 @@ func buildChannelReverseWSHub(cfg config.Config, extRegistry *registry.Registry)
 	return wsHub
 }
 
-func subscribeChannelApprovalCards(eventBus drivers.EventBus, approvalSvc *approvals.Service, channelsSvc *channels.Service, publicURL string) {
+func publishCloudEvent(ctx context.Context, container *extruntime.Container, eventBus drivers.EventBus, eventType, source, orgID, spaceID string, payload any) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	eventID, orgID, spaceID := uuid.NewString(), strings.TrimSpace(orgID), strings.TrimSpace(spaceID)
+	var errs []error
+	if container != nil {
+		if evt, err := extsdk.NewDomainEvent(eventID, eventType, source, orgID, spaceID, "", payload); err != nil {
+			errs = append(errs, err)
+		} else if err := container.RootScope().PublishEvent(ctx, evt); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if eventBus != nil && (container == nil || !container.Events().IsBridgedTo(eventBus)) {
+		if raw, err := json.Marshal(payload); err != nil {
+			errs = append(errs, err)
+		} else if err := eventBus.Publish(ctx, drivers.Event{
+			SpecVersion: drivers.CloudEventsSpecVersion, ID: eventID, Type: eventType, Source: source,
+			OrgID: orgID, SpaceID: spaceID, Time: time.Now().UTC(), Data: raw,
+		}); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func publishSystemUpdateNoticeEvent(ctx context.Context, container *extruntime.Container, eventBus drivers.EventBus, n coreops.SystemUpdateNotice) error {
+	return publishCloudEvent(ctx, container, eventBus, contracts.EventSystemUpdateNotice, "fdbase/core/ops/updater", "", "", contracts.SystemUpdateNoticeEvent{
+		NoticeKey: n.NoticeKey, Kind: n.Kind, Severity: n.Severity, Title: n.Title, Summary: n.Summary,
+		CurrentVersion: n.CurrentVersion, TargetVersion: n.TargetVersion, DeployMode: n.DeployMode,
+		MigrationRisk: n.MigrationRisk, Highlights: n.Highlights, CVEIDs: n.CVEIDs,
+	})
+}
+
+func subscribeApprovalCardRequests(eventBus drivers.EventBus, container *extruntime.Container, approvalSvc *approvals.Service, publicURL string) {
+	if eventBus == nil || approvalSvc == nil {
+		return
+	}
 	_, _ = eventBus.Subscribe(approvals.EventApprovalCreated, func(eCtx context.Context, ev drivers.Event) {
-		var payload approvals.ApprovalEventData
-		if json.Unmarshal(ev.Data, &payload) != nil || payload.ApprovalID == "" {
+		var p approvals.ApprovalEventData
+		if json.Unmarshal(ev.Data, &p) != nil || p.ApprovalID == "" {
 			return
 		}
-		if req, err := approvalSvc.Get(eCtx, payload.ApprovalID); err == nil {
+		if req, err := approvalSvc.Get(eCtx, p.ApprovalID); err == nil {
 			if card, cErr := approvalSvc.BuildAbstractCard(req, publicURL); cErr == nil && card != nil {
-				_, _ = channelsSvc.BroadcastApprovalCard(eCtx, card)
+				_ = publishCloudEvent(eCtx, container, eventBus, contracts.EventApprovalCardRequested, "fdbase/core/approvals", req.OrgID, req.SpaceID,
+					contracts.ApprovalCardRequestedEvent{ApprovalID: req.ID, OrgID: req.OrgID, SpaceID: req.SpaceID, PublicURL: publicURL, Card: card})
 			}
 		}
 	})

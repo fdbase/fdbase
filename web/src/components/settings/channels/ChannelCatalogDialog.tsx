@@ -3,7 +3,6 @@ import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneDialog } from "@/components/ui/dialog";
 import { ToneListCell, ToneListGroup } from "@/components/ui/list-cell";
-import { useOpsT } from "@/lib/api-ops";
 import { useI18n } from "@/lib/i18n";
 
 import {
@@ -29,7 +28,6 @@ export function ChannelCatalogDialog({
 }: ChannelCatalogDialogProps) {
   const { locale, toneLocale, t } = useI18n();
   const isZh = locale === "zh-CN";
-  const tOps = useOpsT();
 
   return (
     <ToneDialog
@@ -80,7 +78,7 @@ export function ChannelCatalogDialog({
 
         <div className="space-y-2">
           <div className="text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-muted)]">
-            {tOps("ops.settings.channels.officialPluginsTitle")}
+            {t("ops.settings.channels.officialPluginsTitle")}
           </div>
           <ToneListGroup>
             {OFFICIAL_PLUGIN_PRESETS.map((preset) => (
@@ -94,18 +92,18 @@ export function ChannelCatalogDialog({
                 leadingIcon={
                   <ChannelLogo
                     channel={preset.provider}
-                    name={tOps(preset.titleKey)}
+                    name={t(preset.titleKey)}
                     size={20}
                     variant="duotone"
                   />
                 }
                 title={
                   <span className="inline-flex flex-wrap items-center gap-2">
-                    <span>{tOps(preset.titleKey)}</span>
-                    <ToneBadge tone="neutral">{tOps(preset.cardTierKey)}</ToneBadge>
+                    <span>{t(preset.titleKey)}</span>
+                    <ToneBadge tone="neutral">{t(preset.cardTierKey)}</ToneBadge>
                   </span>
                 }
-                description={tOps(preset.descKey)}
+                description={t(preset.descKey)}
                 value={
                   <span className="font-mono text-[length:var(--tone-text-xs)]">
                     {preset.badge}

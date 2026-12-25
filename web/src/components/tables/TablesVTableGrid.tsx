@@ -12,7 +12,7 @@ import { ToneButton } from "@/components/ui/button";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { toneToast } from "@/components/ui/toaster";
-import { type TableColumnSummary, useDataT } from "@/lib/api-data";
+import { type TableColumnSummary } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import {
   type AnomalyFilterMode,
@@ -190,7 +190,6 @@ export function TablesVTableGrid(props: TablesVTableGridProps) {
   } = props;
 
   const { locale, t } = useI18n();
-  const td = useDataT();
   const canvasSupported = useMemo(() => isCanvas2DSupported(), []);
   const [preferClassicGrid, setPreferClassicGrid] = useState(false);
 
@@ -517,7 +516,7 @@ export function TablesVTableGrid(props: TablesVTableGridProps) {
           e.preventDefault();
           void navigator.clipboard
             .writeText(serializeCellsToTsv(matrix))
-            .then(() => toneToast.success(td("tables.ext.copiedValue")));
+            .then(() => toneToast.success(t("tables.ext.copiedValue")));
         }
         return;
       }
@@ -549,7 +548,7 @@ export function TablesVTableGrid(props: TablesVTableGridProps) {
       openEditorForCell,
       records,
       selectionRange,
-      td,
+      t,
     ],
   );
 
@@ -639,7 +638,7 @@ export function TablesVTableGrid(props: TablesVTableGridProps) {
                 className="h-6 gap-1 px-1.5"
               >
                 <Eye className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-                {td("tables.ext.openDetails")}
+                {t("tables.ext.openDetails")}
               </ToneButton>
               {hasSourceAnchor(focusedSource) && focusedSource && (
                 <ToneButton

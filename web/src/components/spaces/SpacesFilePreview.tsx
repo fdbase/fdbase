@@ -18,8 +18,16 @@ import { useI18n } from "@/lib/i18n";
 import { SafeMarkdown } from "@/lib/markdown";
 import type { FdbNavigateHandler } from "@/lib/navigation";
 import { isImeComposing } from "@/lib/tone-runtime";
-import { useShellCapabilities } from "@/shell/plugin-registry";
+import { useShellCapabilities, useVisibleShellSlots } from "@/shell/plugin-registry";
 import type { FileContent, FileEntry, GitRepository, SheetPreviewResponse } from "@/types";
+import {
+  type PreviewViewTab,
+  extractPreviewFileDescriptor,
+  getPreviewTabSlotTitle,
+  matchPreviewSlots,
+  resolveDefaultPreviewTab,
+  resolveEffectivePreviewTab,
+} from "./preview-slot-utils";
 import { buildFileFdbUri, formatBytes, isMarkdownFile } from "./space-utils";
 import { SpacesFileHeader } from "./SpacesFileHeader";
 import { SpacesMediaPreview } from "./SpacesMediaPreview";
@@ -32,6 +40,11 @@ const LazyWikiEditorShell = lazy(() =>
 const LazyWikiConflictMerge = lazy(() =>
   import("./WikiConflictMerge").then((m) => ({ default: m.WikiConflictMerge })),
 );
+const LazySpacesPluginPreviewPane = lazy(() =>
+  import("./SpacesPluginPreviewPane").then((m) => ({ default: m.SpacesPluginPreviewPane })),
+);
+
+export type { PreviewViewTab };
 
 export type ActiveFilePreview =
   | { kind: "text"; file: FileContent; sha256?: string; refineryStatus?: string }
@@ -49,8 +62,6 @@ export type ActiveFilePreview =
   | { kind: "video"; entry: FileEntry; sha256?: string; refineryStatus?: string }
   | { kind: "binary"; entry: FileEntry; sha256?: string; refineryStatus?: string }
   | { kind: "git-blob"; repo: GitRepository; blob: GitFileBlob };
-
-export type PreviewViewTab = "original" | "parsed" | "chunks";
 
 function mapRefineryStatusToIconStatus(status?: string): FileIconStatus | null {
   switch (status) {
@@ -95,6 +106,7 @@ export interface SpacesFilePreviewProps {
   onRevealPath?: (dirPath: string) => void;
   onOpenGitRepo?: (repoId: string) => void;
   onNavigateUri?: FdbNavigateHandler;
+  canWrite?: boolean;
 }
 
 export function SpacesFilePreview({
@@ -120,56 +132,56 @@ export function SpacesFilePreview({
   onRevealPath,
   onOpenGitRepo,
   onNavigateUri,
+  canWrite,
 }: SpacesFilePreviewProps) {
   const { toneLocale, t } = useI18n();
   const isZh = toneLocale === "zh";
   const { refineryEnabled, ragChunksEnabled, isExtensionEnabled } = useShellCapabilities();
+  const previewTabSlots = useVisibleShellSlots("space.previewTab");
   const collabEnabled = isExtensionEnabled("mod-collab", ["ext-collab", "collab"]);
 
   const isGitBlob = preview?.kind === "git-blob";
-  const relPath =
-    preview?.kind === "text"
-      ? preview.file.rel_path
-      : preview?.kind === "git-blob"
-        ? preview.blob.path
-        : preview
-          ? preview.entry.rel_path
-          : "";
-  const fileName =
-    preview?.kind === "text"
-      ? preview.file.name
-      : preview?.kind === "git-blob"
-        ? (preview.blob.path.split("/").pop() ?? preview.blob.path)
-        : preview
-          ? preview.entry.name
-          : "";
-  const mimeType =
-    preview?.kind === "text"
-      ? preview.file.mime_type
-      : preview?.kind === "git-blob"
-        ? ""
-        : preview
-          ? preview.entry.mime_type
-          : "";
-  const fileSha256 = preview && preview.kind !== "git-blob" ? preview.sha256 : undefined;
+  const fileDesc = useMemo(() => extractPreviewFileDescriptor(preview), [preview]);
+  const relPath = fileDesc?.relPath ?? "";
+  const fileName = fileDesc?.name ?? "";
+  const mimeType = fileDesc?.mimeType ?? "";
+  const fileSizeBytes = fileDesc?.sizeBytes ?? 0;
+  const fileSha256 = fileDesc?.sha256;
   const entryRefineryStatus =
     preview && preview.kind !== "git-blob" ? preview.refineryStatus : undefined;
   const isMd = Boolean(
     preview?.kind === "text" && isMarkdownFile(preview.file.rel_path, preview.file.mime_type),
   );
 
-  const [viewTabState, setViewTabState] = useState<{ path: string; tab: PreviewViewTab }>({
-    path: relPath,
-    tab: "original",
+  const previewKind = preview?.kind ?? null;
+  const matchedPreviewSlots = useMemo(
+    () => (fileDesc && relPath ? matchPreviewSlots(previewTabSlots, fileDesc) : []),
+    [fileDesc, previewTabSlots, relPath],
+  );
+  const pluginPreviewTabs = useMemo(
+    () =>
+      matchedPreviewSlots.map((slot) => ({
+        id: slot.id,
+        label: getPreviewTabSlotTitle(slot, isZh),
+      })),
+    [isZh, matchedPreviewSlots],
+  );
+  const defaultViewTab = useMemo(
+    () => resolveDefaultPreviewTab(previewKind, matchedPreviewSlots),
+    [matchedPreviewSlots, previewKind],
+  );
+
+  const [viewTabState, setViewTabState] = useState<{ path: string; tab: PreviewViewTab } | null>(
+    null,
+  );
+  const { viewTab, activePluginSlot } = resolveEffectivePreviewTab({
+    isGitBlob,
+    selectedTab: viewTabState && viewTabState.path === relPath ? viewTabState.tab : null,
+    defaultTab: defaultViewTab,
+    refineryEnabled,
+    ragChunksEnabled,
+    matchedSlots: matchedPreviewSlots,
   });
-  const rawViewTab: PreviewViewTab =
-    !isGitBlob && viewTabState.path === relPath ? viewTabState.tab : "original";
-  const viewTab: PreviewViewTab =
-    rawViewTab === "parsed" && !refineryEnabled
-      ? "original"
-      : rawViewTab === "chunks" && !ragChunksEnabled
-        ? "original"
-        : rawViewTab;
   const setViewTab = (tab: PreviewViewTab) => setViewTabState({ path: relPath, tab });
 
   const [mdModeState, setMdModeState] = useState<{ path: string; mode: "preview" | "edit" }>({
@@ -325,16 +337,18 @@ export function SpacesFilePreview({
     ? mapRefineryStatusToIconStatus(effectiveRefineryStatus)
     : null;
   const showDiagnosticBar =
-    refineryEnabled &&
     !isGitBlob &&
-    (viewTab !== "original" ||
-      Boolean(refinedData?.refinery_error) ||
-      Boolean(refinedData?.refinery_warnings.length) ||
-      Boolean(refinedData?.needs_ocr) ||
-      effectiveRefineryStatus === "partial" ||
-      effectiveRefineryStatus === "failed" ||
-      effectiveRefineryStatus === "parsing" ||
-      effectiveRefineryStatus === "queued");
+    ((refineryEnabled &&
+      (viewTab === "parsed" ||
+        viewTab === "chunks" ||
+        Boolean(refinedData?.refinery_error) ||
+        Boolean(refinedData?.refinery_warnings.length) ||
+        Boolean(refinedData?.needs_ocr) ||
+        effectiveRefineryStatus === "partial" ||
+        effectiveRefineryStatus === "failed" ||
+        effectiveRefineryStatus === "parsing" ||
+        effectiveRefineryStatus === "queued")) ||
+      (ragChunksEnabled && (viewTab === "chunks" || !refineryEnabled)));
 
   const activeConflict = conflictState && conflictState.path === relPath ? conflictState : null;
 
@@ -351,6 +365,7 @@ export function SpacesFilePreview({
         saving={saving}
         viewTab={viewTab}
         onChangeViewTab={setViewTab}
+        pluginPreviewTabs={pluginPreviewTabs}
         mdMode={mdMode}
         onChangeMdMode={setMdMode}
         iconStatus={iconStatus}
@@ -401,7 +416,24 @@ export function SpacesFilePreview({
         </Suspense>
       )}
 
-      {!isGitBlob && refineryEnabled && viewTab === "parsed" ? (
+      {!isGitBlob && activePluginSlot ? (
+        <Suspense fallback={<ToneSkeleton className="min-h-[360px] w-full" rounded="md" />}>
+          <LazySpacesPluginPreviewPane
+            slot={activePluginSlot}
+            spaceSlug={spaceSlug}
+            relPath={relPath}
+            fileName={fileName}
+            mimeType={mimeType}
+            sizeBytes={fileSizeBytes}
+            sha256={fileSha256}
+            fdbUri={fdbUri}
+            canWrite={canWrite ?? !isGitBlob}
+            downloadUrl={downloadUrl}
+            onNavigateUri={onNavigateUri}
+            onFallbackToOriginal={() => setViewTab("original")}
+          />
+        </Suspense>
+      ) : !isGitBlob && refineryEnabled && viewTab === "parsed" ? (
         <SpacesRefinedPane
           mode="parsed"
           fileName={fileName}

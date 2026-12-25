@@ -40,7 +40,6 @@ import { TonePopover } from "@/components/ui/popover";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSpinner } from "@/components/ui/spinner";
 import { toneToast } from "@/components/ui/toaster";
-import { useDataT } from "@/lib/api-data";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { GalleryViewConfig } from "@/lib/tables-ux";
@@ -92,7 +91,6 @@ export function TablesGalleryView({
   onQuickAddRow,
 }: TablesGalleryViewProps) {
   const { locale, toneLocale, t } = useI18n();
-  const td = useDataT();
   const [creating, setCreating] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
   const scrollParentRef = useRef<HTMLDivElement | null>(null);
@@ -182,7 +180,7 @@ export function TablesGalleryView({
     const menuItems: ToneDropdownMenuItem[] = [
       {
         id: "open-detail",
-        label: td("tables.ext.openDetails"),
+        label: t("tables.ext.openDetails"),
         icon: <Eye className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
         onSelect: () => onOpenRecordDetail(record),
       },
@@ -190,7 +188,7 @@ export function TablesGalleryView({
         ? [
             {
               id: "duplicate-row",
-              label: td("tables.ext.duplicateRow"),
+              label: t("tables.ext.duplicateRow"),
               icon: (
                 <Copy className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
               ),
@@ -202,7 +200,7 @@ export function TablesGalleryView({
         ? [
             {
               id: "copy-ref",
-              label: td("vault.ext.copyUri"),
+              label: t("vault.ext.copyUri"),
               icon: (
                 <Link2 className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
               ),
@@ -215,7 +213,7 @@ export function TablesGalleryView({
             { type: "separator" as const },
             {
               id: "delete-row",
-              label: td("tables.ext.deleteRow"),
+              label: t("tables.ext.deleteRow"),
               destructive: true,
               disabled: Boolean(record.locked),
               icon: (
@@ -304,7 +302,7 @@ export function TablesGalleryView({
                       <ToneButton
                         variant="ghost"
                         size="icon-sm"
-                        aria-label={`${card.title} ${td("vault.ext.moreActions")}`}
+                        aria-label={`${card.title} ${t("vault.ext.moreActions")}`}
                         className="h-6 w-6 text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
                       >
                         <MoreHorizontal
@@ -407,7 +405,7 @@ export function TablesGalleryView({
           >
             <span className="tone-tabular font-medium">#{record.auto_number}</span>
             <span className="text-[var(--tone-ink-secondary)] opacity-0 transition-opacity duration-[var(--tone-dur-micro)] group-hover:opacity-100 group-focus-within:opacity-100">
-              {td("tables.ext.openDetails")}
+              {t("tables.ext.openDetails")}
             </span>
           </ToneCardFooter>
         </ToneCard>

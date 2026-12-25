@@ -1,7 +1,6 @@
 import { Suspense, lazy, useMemo, type Dispatch, type SetStateAction } from "react";
 
 import type { ToneSelectOption } from "@/components/ui/select";
-import { useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import { buildFdbUri, type FdbNavigateHandler } from "@/lib/navigation";
 import { shellPluginRegistry } from "@/shell/plugin-registry";
@@ -81,28 +80,27 @@ export function TablesLazyOverlays({
   sm,
 }: TablesLazyOverlaysProps) {
   const { t } = useI18n();
-  const td = useDataT();
 
   const fieldTypeOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
     () => [
       { value: "text", label: t("tables.fieldType.text") },
-      { value: "long_text", label: td("tables.ext.fieldType.long_text") },
+      { value: "long_text", label: t("tables.ext.fieldType.long_text") },
       { value: "number", label: t("tables.fieldType.number") },
       { value: "currency", label: t("tables.fieldType.currency") },
       { value: "percent", label: t("tables.fieldType.percent") },
       { value: "single_select", label: t("tables.fieldType.select") },
-      { value: "multi_select", label: td("tables.ext.fieldType.multi_select") },
+      { value: "multi_select", label: t("tables.ext.fieldType.multi_select") },
       { value: "checkbox", label: t("tables.fieldType.checkbox") },
       { value: "date", label: t("tables.fieldType.date") },
-      { value: "datetime", label: td("tables.ext.fieldType.datetime") },
-      { value: "url", label: td("tables.ext.fieldType.url") },
-      { value: "email", label: td("tables.ext.fieldType.email") },
-      { value: "link", label: td("tables.ext.fieldType.link") },
-      { value: "lookup", label: td("tables.ext.fieldType.lookup") },
-      { value: "rollup", label: td("tables.ext.fieldType.rollup") },
+      { value: "datetime", label: t("tables.ext.fieldType.datetime") },
+      { value: "url", label: t("tables.ext.fieldType.url") },
+      { value: "email", label: t("tables.ext.fieldType.email") },
+      { value: "link", label: t("tables.ext.fieldType.link") },
+      { value: "lookup", label: t("tables.ext.fieldType.lookup") },
+      { value: "rollup", label: t("tables.ext.fieldType.rollup") },
       { value: "formula", label: t("tables.fieldType.formula") },
     ],
-    [t, td],
+    [t],
   );
 
   const resolvedTableName = tableDetail?.name || t("tables.title");
@@ -214,7 +212,7 @@ export function TablesLazyOverlays({
                       target: selectedTableId,
                       subTarget: rec.id,
                     });
-                    const prompt = td("tables.ext.askAiRecordPrompt", { uri });
+                    const prompt = t("tables.ext.askAiRecordPrompt", { uri });
                     ai.setDetailRecordId(null);
                     onNavigateUri(
                       `fdb://${encodeURIComponent(selectedSpaceSlug)}/conversation?prompt=${encodeURIComponent(prompt)}`,

@@ -74,8 +74,8 @@ func (m *mockTransport) Close() error {
 
 func TestProtocolHelpersAndTokenExtraction(t *testing.T) {
 	prims := CanonicalPrimitives()
-	if len(prims) != 14 {
-		t.Fatalf("expected 14 canonical primitives, got %v", prims)
+	if len(prims) != 22 {
+		t.Fatalf("expected 22 canonical primitives, got %d: %v", len(prims), prims)
 	}
 	for _, m := range prims {
 		if !IsSupportedMethod(m) {

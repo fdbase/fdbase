@@ -111,6 +111,11 @@ type Client struct {
 	connectorSyncBatchHandler ConnectorSyncBatchHandler
 	connectorWritebackHandler ConnectorWritebackHandler
 	actionExecuteHandler      ActionExecuteHandler
+	ontologyQueryHandler      OntologyQueryHandler
+	ontologyGetHandler        OntologyGetHandler
+	ontologyMutateHandler     OntologyMutateHandler
+	approvalDecidedHandler    ApprovalDecidedHandler
+	spaceLifecycleHandler     SpaceLifecycleHandler
 	rawHandlers               map[string]RawHandler
 
 	sessMu sync.RWMutex
@@ -627,6 +632,11 @@ func (c *Client) buildRegisterParams(kind extsdk.TransportType) RegisterParams {
 	hasRes := c.resourceHandler != nil
 	hasEvent := c.eventHandler != nil
 	hasCmd := len(c.commandHandlers) > 0 || c.defaultCommand != nil
+	hasOntQuery := c.ontologyQueryHandler != nil
+	hasOntGet := c.ontologyGetHandler != nil
+	hasOntMutate := c.ontologyMutateHandler != nil
+	hasApprovalDecided := c.approvalDecidedHandler != nil
+	hasSpaceLifecycle := c.spaceLifecycleHandler != nil
 	searchProv := c.searchProvider
 	resProvs := append([]string(nil), c.resourceProvs...)
 	c.mu.RUnlock()
@@ -655,6 +665,21 @@ func (c *Client) buildRegisterParams(kind extsdk.TransportType) RegisterParams {
 		}
 		if hasCmd {
 			capSet[MethodCommandInvoke] = true
+		}
+		if hasOntQuery {
+			capSet[MethodOntologyQuery] = true
+		}
+		if hasOntGet {
+			capSet[MethodOntologyGet] = true
+		}
+		if hasOntMutate {
+			capSet[MethodOntologyMutate] = true
+		}
+		if hasApprovalDecided {
+			capSet[MethodApprovalDecided] = true
+		}
+		if hasSpaceLifecycle {
+			capSet[MethodSpaceLifecycle] = true
 		}
 		for k := range capSet {
 			caps = append(caps, k)
@@ -937,6 +962,113 @@ func (c *Client) Dispatch(ctx context.Context, method string, params json.RawMes
 			return nil, &RPCError{Code: CodeInvalidParams, Message: "invalid event.deliver params: " + err.Error()}
 		}
 		if err := fn(ctx, ed.Event); err != nil {
+			return nil, toRPCError(err)
+		}
+		return json.RawMessage(`{"ok":true}`), nil
+
+	case MethodOntologyQuery:
+		c.mu.RLock()
+		fn := c.ontologyQueryHandler
+		c.mu.RUnlock()
+		if fn == nil {
+			return nil, &RPCError{Code: CodeMethodNotFound, Message: fmt.Sprintf("no handler registered for %q", method)}
+		}
+		var req OntologyQueryParams
+		if err := json.Unmarshal(params, &req); err != nil {
+			return nil, &RPCError{Code: CodeInvalidParams, Message: "invalid ontology.query params: " + err.Error()}
+		}
+		if err := req.Request.Validate(); err != nil {
+			return nil, &RPCError{Code: CodeInvalidParams, Message: err.Error()}
+		}
+		out, err := fn(ctx, req.Request)
+		if err != nil {
+			return nil, toRPCError(err)
+		}
+		b, err := json.Marshal(out)
+		if err != nil {
+			return nil, &RPCError{Code: CodeInternalError, Message: err.Error()}
+		}
+		return b, nil
+
+	case MethodOntologyGet:
+		c.mu.RLock()
+		fn := c.ontologyGetHandler
+		c.mu.RUnlock()
+		if fn == nil {
+			return nil, &RPCError{Code: CodeMethodNotFound, Message: fmt.Sprintf("no handler registered for %q", method)}
+		}
+		var req OntologyGetParams
+		if err := json.Unmarshal(params, &req); err != nil {
+			return nil, &RPCError{Code: CodeInvalidParams, Message: "invalid ontology.get params: " + err.Error()}
+		}
+		if err := req.Request.Validate(); err != nil {
+			return nil, &RPCError{Code: CodeInvalidParams, Message: err.Error()}
+		}
+		out, err := fn(ctx, req.Request)
+		if err != nil {
+			return nil, toRPCError(err)
+		}
+		b, err := json.Marshal(out)
+		if err != nil {
+			return nil, &RPCError{Code: CodeInternalError, Message: err.Error()}
+		}
+		return b, nil
+
+	case MethodOntologyMutate:
+		c.mu.RLock()
+		fn := c.ontologyMutateHandler
+		c.mu.RUnlock()
+		if fn == nil {
+			return nil, &RPCError{Code: CodeMethodNotFound, Message: fmt.Sprintf("no handler registered for %q", method)}
+		}
+		var req OntologyMutateParams
+		if err := json.Unmarshal(params, &req); err != nil {
+			return nil, &RPCError{Code: CodeInvalidParams, Message: "invalid ontology.mutate params: " + err.Error()}
+		}
+		if err := req.Request.Validate(); err != nil {
+			return nil, &RPCError{Code: CodeInvalidParams, Message: err.Error()}
+		}
+		out, err := fn(ctx, req.Request)
+		if err != nil {
+			return nil, toRPCError(err)
+		}
+		b, err := json.Marshal(out)
+		if err != nil {
+			return nil, &RPCError{Code: CodeInternalError, Message: err.Error()}
+		}
+		return b, nil
+
+	case MethodApprovalDecided:
+		c.mu.RLock()
+		fn := c.approvalDecidedHandler
+		c.mu.RUnlock()
+		if fn == nil {
+			return nil, &RPCError{Code: CodeMethodNotFound, Message: fmt.Sprintf("no handler registered for %q", method)}
+		}
+		var req ApprovalDecidedParams
+		if err := json.Unmarshal(params, &req); err != nil {
+			return nil, &RPCError{Code: CodeInvalidParams, Message: "invalid approval.decided params: " + err.Error()}
+		}
+		if err := fn(ctx, req.Notification); err != nil {
+			return nil, toRPCError(err)
+		}
+		return json.RawMessage(`{"ok":true}`), nil
+
+	case MethodSpaceLifecycle:
+		c.mu.RLock()
+		fn := c.spaceLifecycleHandler
+		c.mu.RUnlock()
+		if fn == nil {
+			return nil, &RPCError{Code: CodeMethodNotFound, Message: fmt.Sprintf("no handler registered for %q", method)}
+		}
+		var req SpaceLifecycleParams
+		if err := json.Unmarshal(params, &req); err != nil {
+			return nil, &RPCError{Code: CodeInvalidParams, Message: "invalid space.lifecycle params: " + err.Error()}
+		}
+		if err := req.Event.Validate(); err != nil {
+			return nil, &RPCError{Code: CodeInvalidParams, Message: err.Error()}
+		}
+		if err := fn(ctx, req.Event); err != nil {
 			return nil, toRPCError(err)
 		}
 		return json.RawMessage(`{"ok":true}`), nil

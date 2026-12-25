@@ -161,12 +161,16 @@ export function SpacesRefinedDiagnostics({
             <ToneButton
               variant="ghost"
               size="xs"
-              onClick={() => onChangeViewTab(viewTab === "chunks" ? "parsed" : "chunks")}
+              onClick={() =>
+                onChangeViewTab(
+                  viewTab === "chunks" ? (refinedData?.markdown ? "parsed" : "original") : "chunks",
+                )
+              }
             >
               {viewTab === "chunks"
                 ? isZh
-                  ? "返回纯文本"
-                  : "Back to text"
+                  ? "返回文件视图"
+                  : "Back to file"
                 : isZh
                   ? "查看索引片段"
                   : "Inspect segments"}

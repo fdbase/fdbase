@@ -17,7 +17,7 @@ import { TONE_ICON_STROKE } from "@/components/ui/icon-constants";
 import { ToneStatusIcon } from "@/components/ui/icons";
 import { ToneTable, ToneTableBody, ToneTableCell, ToneTableRow } from "@/components/ui/table";
 import { toneToast } from "@/components/ui/toaster";
-import { type TableColumnSummary, useDataT } from "@/lib/api-data";
+import { type TableColumnSummary } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import {
   type AnomalyFilterMode,
@@ -215,7 +215,6 @@ export function TablesGrid({
   onQuickAddRow,
 }: TablesGridProps) {
   const { locale, t } = useI18n();
-  const td = useDataT();
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [scrollState, setScrollState] = useState<{ key?: string; top: number; left: number }>({
@@ -591,7 +590,7 @@ export function TablesGrid({
     e.preventDefault();
     const tsv = serializeCellsToTsv(matrix);
     e.clipboardData.setData("text/plain", tsv);
-    toneToast.success(td("tables.ext.copiedSelection", { cells: count }));
+    toneToast.success(t("tables.ext.copiedSelection", { cells: count }));
   }
 
   function handleGridPaste(e: React.ClipboardEvent<HTMLDivElement>) {
@@ -731,14 +730,14 @@ export function TablesGrid({
                       size="sm"
                       checked={isSelected}
                       onCheckedChange={(checked) => onToggleSelectRow(record.id, checked)}
-                      aria-label={td("tables.ext.selectRow", { num: record.auto_number })}
+                      aria-label={t("tables.ext.selectRow", { num: record.auto_number })}
                     />
                     <ToneButton
                       variant="ghost"
                       size="xs"
                       onClick={() => onOpenRecordDetail(record)}
-                      title={td("tables.ext.openDetails")}
-                      aria-label={`${td("tables.ext.openDetails")} #${record.auto_number}`}
+                      title={t("tables.ext.openDetails")}
+                      aria-label={`${t("tables.ext.openDetails")} #${record.auto_number}`}
                       className="tone-touch-target h-auto gap-1 px-1 py-0.5 font-normal text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
                     >
                       {rowLevel !== "none" && (
@@ -843,7 +842,7 @@ export function TablesGrid({
                       absoluteStrokeWidth
                     />
                   )}
-                  <span>{td("tables.ext.quickAddRow")}</span>
+                  <span>{t("tables.ext.quickAddRow")}</span>
                 </ToneButton>
               </ToneTableCell>
             </ToneTableRow>

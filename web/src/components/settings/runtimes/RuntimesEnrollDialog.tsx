@@ -8,7 +8,6 @@ import { ToneDialog } from "@/components/ui/dialog";
 import { ToneField } from "@/components/ui/field";
 import { ToneInput } from "@/components/ui/input";
 import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
-import { useOpsT } from "@/lib/api-ops";
 import { useI18n } from "@/lib/i18n";
 import type { ComputeNodeEnrollResponse } from "@/types";
 
@@ -50,7 +49,6 @@ export function RuntimesEnrollDialog({
   onSubmit,
 }: RuntimesEnrollDialogProps) {
   const { toneLocale, t } = useI18n();
-  const tOps = useOpsT();
 
   function handleEnrollKeyDown(e: KeyboardEvent<HTMLInputElement>) {
     if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
@@ -100,7 +98,7 @@ export function RuntimesEnrollDialog({
             {t("fabric.engines.enrollTokenNotice")}
           </ToneCallout>
 
-          <ToneField label={tOps("ops.settings.runtimes.nodeTokenLabel")}>
+          <ToneField label={t("ops.settings.runtimes.nodeTokenLabel")}>
             <div className="flex min-w-0 items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2">
               <code className="min-w-0 flex-1 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]">
                 {enrollResult.node_token}
@@ -125,7 +123,7 @@ export function RuntimesEnrollDialog({
             );
             return (
               <>
-                <ToneField label={tOps("ops.settings.runtimes.fullWsUrlLabel")}>
+                <ToneField label={t("ops.settings.runtimes.fullWsUrlLabel")}>
                   <div className="flex min-w-0 items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2">
                     <code className="min-w-0 flex-1 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]">
                       {fullWsUrl}
@@ -142,7 +140,7 @@ export function RuntimesEnrollDialog({
                   </div>
                 </ToneField>
 
-                <ToneField label={tOps("ops.settings.runtimes.cliCommandLabel")}>
+                <ToneField label={t("ops.settings.runtimes.cliCommandLabel")}>
                   <div className="flex min-w-0 items-center justify-between gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2">
                     <code className="min-w-0 flex-1 truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
                       {cliCmd}

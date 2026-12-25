@@ -17,6 +17,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	coreops "github.com/fdbase/fdbase/server/internal/core/ops"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	extwire "github.com/fdbase/fdbase/server/internal/ext/wire"
 	"github.com/fdbase/fdbase/server/internal/modules/collab"
@@ -771,6 +772,30 @@ func (a *SpaceStoreAdapter) ResolveSpaceBySlug(ctx context.Context, orgID, space
 }
 
 func (a *SpaceStoreAdapter) CheckSpacePermission(ctx context.Context, principal extsdk.Principal, spaceID, perm string) error {
+	if principal.IsPublicChannelPrincipal() {
+		// L2-06 / DECISIONS #20: a downgraded channel_public principal is strictly read-only
+		// and bound solely to its single originating public space within the same organization.
+		if !strings.EqualFold(strings.TrimSpace(perm), auth.PermRead) {
+			return fmt.Errorf("%w: public channel principal is read-only", ontology.ErrForbidden)
+		}
+		sid := strings.TrimSpace(spaceID)
+		orgID := strings.TrimSpace(principal.OrgID)
+		pubSpaceID, _ := principal.Attr("public_space_id")
+		pubSpaceStr, _ := pubSpaceID.(string)
+		if sid == "" || orgID == "" || pubSpaceStr != sid || principal.SpaceRoles[sid] != auth.PermRead {
+			return fmt.Errorf("%w: public channel principal is not authorized for space %q", ontology.ErrForbidden, sid)
+		}
+		if a != nil && a.Store != nil {
+			_, spOrgID, err := lookupSpaceByID(ctx, a.Store, sid)
+			if err != nil {
+				return fmt.Errorf("%w: space lookup failed for public channel principal", ontology.ErrForbidden)
+			}
+			if spOrgID != "" && spOrgID != orgID {
+				return fmt.Errorf("%w: cross-organization space access forbidden", ontology.ErrForbidden)
+			}
+		}
+		return nil
+	}
 	if strings.TrimSpace(principal.UserID) == "" {
 		return fmt.Errorf("%w: authentication required for space access", ontology.ErrForbidden)
 	}
@@ -1193,6 +1218,9 @@ func BindScopeBackends(
 		})
 		return nil
 	})
+	if svc != nil {
+		extruntime.Provide(s, extruntime.CapOntologyInterfaceQuerier, contracts.OntologyInterfaceQuerier(&InterfaceQuerierAdapter{Ontology: svc}))
+	}
 }
 
 // WireAdapter adapts *extwire.Hub to ontology.WireActionExecutor.

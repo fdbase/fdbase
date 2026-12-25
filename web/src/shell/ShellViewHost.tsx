@@ -1,27 +1,23 @@
 import { Plus, RefreshCw } from "lucide-react";
-import {
-  type ReactNode,
-  type SyntheticEvent,
-  Suspense,
-  lazy,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-} from "react";
+import { type ReactNode, Suspense, lazy, useMemo, useRef } from "react";
 
 import { TONE_ICON_STROKE } from "@/components/ui/icon-constants";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { useI18n } from "@/lib/i18n";
 import {
   IFRAME_SANDBOX_ATTR,
+  type IframeResourceDrawerRequest,
   type IframeRpcChannelHost,
   createIframeRpcChannelHost,
-  dispatchIframeRpcMessage,
-  resolveIframeExpectedOrigin,
+  resolveSafeBoundPluginSlug,
   validateIframeEntryUrl,
 } from "@/shell/iframe-security";
-import type { ShellSlotEntry, ShellViewRenderContext } from "@/shell/plugin-registry";
+import {
+  type ShellSlotEntry,
+  type ShellViewRenderContext,
+  shellPluginRegistry,
+} from "@/shell/plugin-registry";
+import { SandboxedSlotIframe } from "@/shell/SandboxedSlotIframe";
 import {
   ShellCompatContextBridge,
   buildCompatViewRenderContext,
@@ -97,7 +93,7 @@ function ShellViewHostInner() {
   const visibleRoutes = useVisibleShellSlots("view.route");
   const workspaceNavSlots = useVisibleShellSlots("nav.workspace");
   const opsNavSlots = useVisibleShellSlots("nav.operations");
-  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const iframeHostsRef = useRef<WeakMap<HTMLIFrameElement, IframeRpcChannelHost>>(new WeakMap());
 
   const exactActiveRoute: ShellSlotEntry | undefined = useMemo(
     () => visibleRoutes.find((entry) => entry.navKey === activeNav),
@@ -145,80 +141,28 @@ function ShellViewHostInner() {
         : null,
     [isRemoteIframeView, remoteEntryUrl, shellCapabilities.allowedEntryOrigins],
   );
-  const expectedIframeOrigin = useMemo(
-    () =>
-      safeRemoteEntryUrl
-        ? resolveIframeExpectedOrigin(
-            safeRemoteEntryUrl,
-            typeof window !== "undefined" ? window.location.origin : undefined,
-          )
-        : null,
-    [safeRemoteEntryUrl],
+  const boundPluginSlug = resolveSafeBoundPluginSlug(
+    exactActiveRoute?.extensionSlug ?? activeNavEntry?.extensionSlug,
+    safeRemoteEntryUrl,
   );
-
-  const rpcContextRef = useRef({
-    locale,
-    spaceSlug: selectedSpaceSlug,
-    onNavigateUri,
-  });
-  useEffect(() => {
-    rpcContextRef.current = {
+  const iframeRpcContext = useMemo(
+    () => ({
       locale,
       spaceSlug: selectedSpaceSlug,
+      ...(boundPluginSlug ? { boundPluginSlug } : {}),
       onNavigateUri,
-    };
-  }, [locale, onNavigateUri, selectedSpaceSlug]);
-
-  const isExplicitHttpsEntry = Boolean(
-    safeRemoteEntryUrl &&
-    !safeRemoteEntryUrl.startsWith("/") &&
-    expectedIframeOrigin?.startsWith("https://"),
+      onOpenResourceDrawer: (req: IframeResourceDrawerRequest) => {
+        shellPluginRegistry.openResourceDrawer({
+          uri: req.uri,
+          spaceSlug: req.spaceSlug || selectedSpaceSlug,
+          title: req.title,
+          initialSlotId: req.initialSlotId,
+          onNavigateUri,
+        });
+      },
+    }),
+    [boundPluginSlug, locale, onNavigateUri, selectedSpaceSlug],
   );
-  const iframeHostsRef = useRef<WeakMap<HTMLIFrameElement, IframeRpcChannelHost>>(new WeakMap());
-  const setIframeElement = useCallback((el: HTMLIFrameElement | null) => {
-    const prev = iframeRef.current;
-    if (prev && prev !== el) {
-      iframeHostsRef.current.get(prev)?.dispose();
-      iframeHostsRef.current.delete(prev);
-    }
-    iframeRef.current = el;
-    if (el && !iframeHostsRef.current.has(el)) {
-      iframeHostsRef.current.set(
-        el,
-        createIframeRpcChannelHost({
-          getContext: () => rpcContextRef.current,
-        }),
-      );
-    }
-  }, []);
-  const handleIframeLoad = useCallback((event: SyntheticEvent<HTMLIFrameElement>) => {
-    const el = event.currentTarget;
-    const host = iframeHostsRef.current.get(el);
-    if (!host) return;
-    host.handleIframeLoad(el.contentWindow ?? null);
-  }, []);
-
-  useEffect(() => {
-    if (!isExplicitHttpsEntry || !expectedIframeOrigin || typeof window === "undefined") {
-      return;
-    }
-
-    const onMessage = (event: MessageEvent) => {
-      const latest = rpcContextRef.current;
-      dispatchIframeRpcMessage(event, {
-        iframeWindow: iframeRef.current?.contentWindow ?? null,
-        expectedOrigin: expectedIframeOrigin,
-        locale: latest.locale,
-        spaceSlug: latest.spaceSlug,
-        onNavigateUri: latest.onNavigateUri,
-      });
-    };
-    window.addEventListener("message", onMessage);
-
-    return () => {
-      window.removeEventListener("message", onMessage);
-    };
-  }, [expectedIframeOrigin, isExplicitHttpsEntry]);
 
   if (isRemoteL1BlockView) {
     if (!validatedL1Doc?.ok || !validatedL1Doc.doc) {
@@ -275,18 +219,17 @@ function ShellViewHostInner() {
       activeNavEntry?.title ??
       activeNav;
     return (
-      <div className="flex min-h-[640px] flex-1 flex-col overflow-hidden rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)]">
-        <iframe
-          key={safeRemoteEntryUrl}
-          ref={setIframeElement}
-          src={safeRemoteEntryUrl}
-          title={title}
-          sandbox={IFRAME_SANDBOX_ATTR}
-          referrerPolicy="no-referrer"
-          onLoad={handleIframeLoad}
-          className="min-h-[640px] w-full flex-1 border-0"
-        />
-      </div>
+      <SandboxedSlotIframe
+        entryUrl={safeRemoteEntryUrl}
+        title={title}
+        allowedOrigins={shellCapabilities.allowedEntryOrigins}
+        sandboxPolicy="strict"
+        strictSandbox={IFRAME_SANDBOX_ATTR}
+        rpcContext={iframeRpcContext}
+        iframeHostsRef={iframeHostsRef}
+        createChannelHost={createIframeRpcChannelHost}
+        onLoad={() => undefined}
+      />
     );
   }
 

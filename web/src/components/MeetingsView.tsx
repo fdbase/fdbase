@@ -52,7 +52,6 @@ import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneToolbar, ToneToolbarButton } from "@/components/ui/toolbar";
 import { ToneTooltip } from "@/components/ui/tooltip";
 import { MeetingsWaveIllustration } from "@/components/visuals/WorkspaceIllustrations";
-import { useDataT } from "@/lib/api-data";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { FdbNavigateHandler } from "@/lib/navigation";
@@ -109,7 +108,6 @@ export function MeetingsView({
   initialTimestamp,
 }: MeetingsViewProps) {
   const { toneLocale, t } = useI18n();
-  const td = useDataT();
   const activeSpaceSlug = selectedSpaceSlug || spaces[0]?.slug || "org-all";
 
   const [meetings, setMeetings] = useState<MeetingItem[]>([]);
@@ -456,7 +454,6 @@ export function MeetingsView({
     setMobileDetailOpen,
     setDeleteConfirmOpen,
     t,
-    td,
   });
 
   function commitSelectMeeting(meeting: MeetingItem) {
@@ -504,14 +501,14 @@ export function MeetingsView({
     () => [
       {
         id: "copy-md",
-        label: td("meetings.ext.copyMarkdown"),
+        label: t("meetings.ext.copyMarkdown"),
         icon: <Copy className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
         onSelect: () => void mutations.handleCopyMarkdown(),
       },
       { type: "separator", id: "sep-exp" },
       {
         id: "exp-md",
-        label: td("meetings.ext.exportMarkdown"),
+        label: t("meetings.ext.exportMarkdown"),
         icon: (
           <Download className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
         ),
@@ -519,7 +516,7 @@ export function MeetingsView({
       },
       {
         id: "exp-srt",
-        label: td("meetings.ext.exportSrt"),
+        label: t("meetings.ext.exportSrt"),
         icon: (
           <Download className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
         ),
@@ -527,7 +524,7 @@ export function MeetingsView({
       },
       {
         id: "exp-vtt",
-        label: td("meetings.ext.exportVtt"),
+        label: t("meetings.ext.exportVtt"),
         icon: (
           <Download className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
         ),
@@ -535,14 +532,14 @@ export function MeetingsView({
       },
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [selectedMeeting, notesDraft, normalizedSegments, td],
+    [selectedMeeting, notesDraft, normalizedSegments],
   );
 
   const moreMenuItems = useMemo<ReadonlyArray<ToneDropdownMenuItem>>(
     () => [
       {
         id: "rename",
-        label: td("meetings.ext.renameMeeting"),
+        label: t("meetings.ext.renameMeeting"),
         icon: (
           <PenLine className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
         ),
@@ -554,13 +551,13 @@ export function MeetingsView({
       { type: "separator", id: "sep-more" },
       {
         id: "delete",
-        label: td("meetings.ext.deleteMeeting"),
+        label: t("meetings.ext.deleteMeeting"),
         destructive: true,
         icon: <Trash2 className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
         onSelect: () => setDeleteConfirmOpen(true),
       },
     ],
-    [td],
+    [t],
   );
 
   const spaceOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
@@ -570,10 +567,10 @@ export function MeetingsView({
 
   const mobilePaneOptions = useMemo<ReadonlyArray<ToneSegmentedOption<"transcript" | "analysis">>>(
     () => [
-      { value: "transcript", label: td("meetings.ext.mobileWorkspaceTab.transcript") },
-      { value: "analysis", label: td("meetings.ext.mobileWorkspaceTab.analysis") },
+      { value: "transcript", label: t("meetings.ext.mobileWorkspaceTab.transcript") },
+      { value: "analysis", label: t("meetings.ext.mobileWorkspaceTab.analysis") },
     ],
-    [td],
+    [t],
   );
 
   const keywordSegmentIdSet = useMemo(() => {
@@ -595,20 +592,20 @@ export function MeetingsView({
     (status: string): string => {
       switch (status) {
         case "uploaded":
-          return td("meetings.ext.status.uploaded");
+          return t("meetings.ext.status.uploaded");
         case "transcribing":
-          return td("meetings.ext.status.transcribing");
+          return t("meetings.ext.status.transcribing");
         case "analyzing":
-          return td("meetings.ext.status.analyzing");
+          return t("meetings.ext.status.analyzing");
         case "audio_only":
-          return td("meetings.ext.status.audio_only");
+          return t("meetings.ext.status.audio_only");
         case "failed":
-          return td("meetings.ext.status.failed");
+          return t("meetings.ext.status.failed");
         default:
-          return td("meetings.ext.status.ready");
+          return t("meetings.ext.status.ready");
       }
     },
-    [td],
+    [t],
   );
 
   const selectedMeetingUri = selectedMeeting
@@ -693,7 +690,7 @@ export function MeetingsView({
                   strokeWidth={TONE_ICON_STROKE}
                   absoluteStrokeWidth
                 />
-                {td("meetings.ext.recordBtn")}
+                {t("meetings.ext.recordBtn")}
               </ToneButton>
             )}
 
@@ -749,8 +746,8 @@ export function MeetingsView({
                 setMeetingSearch("");
               }
             }}
-            placeholder={td("meetings.ext.searchPlaceholder")}
-            aria-label={td("meetings.ext.searchPlaceholder")}
+            placeholder={t("meetings.ext.searchPlaceholder")}
+            aria-label={t("meetings.ext.searchPlaceholder")}
           />
         </div>
       </div>
@@ -994,9 +991,9 @@ export function MeetingsView({
             commitSelectMeeting(target);
           }
         }}
-        title={td("meetings.ext.unsavedNotesTitle")}
-        message={td("meetings.ext.unsavedNotesMessage")}
-        confirmLabel={td("meetings.ext.discardAndSwitch")}
+        title={t("meetings.ext.unsavedNotesTitle")}
+        message={t("meetings.ext.unsavedNotesMessage")}
+        confirmLabel={t("meetings.ext.discardAndSwitch")}
         cancelLabel={t("common.cancel")}
         destructive
         locale={toneLocale}
@@ -1009,8 +1006,8 @@ export function MeetingsView({
           if (!mutations.deletingMeeting) setDeleteConfirmOpen(false);
         }}
         onConfirm={() => void mutations.handleDeleteMeeting()}
-        title={td("meetings.ext.deleteConfirmTitle")}
-        message={td("meetings.ext.deleteConfirmMsg", { title: selectedMeeting?.title ?? "" })}
+        title={t("meetings.ext.deleteConfirmTitle")}
+        message={t("meetings.ext.deleteConfirmMsg", { title: selectedMeeting?.title ?? "" })}
         confirmLabel={t("common.delete")}
         cancelLabel={t("common.cancel")}
         destructive

@@ -258,7 +258,50 @@ func runOntologyBytesSuite(target string, data []byte) *Report {
 		})
 	}
 
-	// 5. Gold-tier hygiene checks (non-blocking warnings -> Silver if any missing).
+	// 5. Wire-provider static contract verification (when any objectType uses kind: wire_provider).
+	wpStart := time.Now()
+	var wpCount int
+	var wpErrors []string
+	for _, obj := range schema.ObjectTypes {
+		if obj.Backing.Kind != extsdk.BackingKindWireProvider {
+			continue
+		}
+		wpCount++
+		if strings.TrimSpace(obj.Backing.ResolvedPluginSlug()) == "" {
+			wpErrors = append(wpErrors, fmt.Sprintf("objectType %q missing wire_provider pluginSlug/plugin", obj.ID))
+		}
+		if strings.TrimSpace(obj.Backing.ResolvedResourceType()) == "" {
+			wpErrors = append(wpErrors, fmt.Sprintf("objectType %q missing wire_provider resourceType/resourceKind", obj.ID))
+		}
+		if strings.TrimSpace(obj.PrimaryKey) == "" {
+			wpErrors = append(wpErrors, fmt.Sprintf("objectType %q wire_provider requires primaryKey", obj.ID))
+		}
+	}
+	if wpCount > 0 {
+		if len(wpErrors) > 0 {
+			rep.addCheck(CheckResult{
+				ID:         "ontology.wire_provider_contract",
+				Category:   "ontology",
+				Name:       "Wire Provider Backing Contract (pluginSlug + resourceType + primaryKey)",
+				Status:     StatusFail,
+				Required:   true,
+				Detail:     strings.Join(wpErrors, "; "),
+				DurationMS: time.Since(wpStart).Milliseconds(),
+			})
+		} else {
+			rep.addCheck(CheckResult{
+				ID:         "ontology.wire_provider_contract",
+				Category:   "ontology",
+				Name:       "Wire Provider Backing Contract (pluginSlug + resourceType + primaryKey)",
+				Status:     StatusPass,
+				Required:   true,
+				Detail:     fmt.Sprintf("verified %d wire_provider objectType(s) with valid pluginSlug, resourceType, and primaryKey", wpCount),
+				DurationMS: time.Since(wpStart).Milliseconds(),
+			})
+		}
+	}
+
+	// 6. Gold-tier hygiene checks (non-blocking warnings -> Silver if any missing).
 	goldStart := time.Now()
 	var goldWarnings []string
 	for _, obj := range schema.ObjectTypes {

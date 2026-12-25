@@ -27,6 +27,7 @@ type PluginConfig struct {
 	ExternalProjection ExternalProjectionBackend
 	CollabLinks        CollabLinkBackend
 	WireActions        WireActionExecutor
+	WireObjects        WireObjectBackend
 	Approvals          ApprovalBridge
 	Audit              AuditBridge
 	Spaces             SpaceResolver
@@ -137,6 +138,13 @@ func (p *Plugin) Apply(s *extruntime.Scope) error {
 		resolvers = s.Container().Resolvers()
 	}
 
+	wireObjects := p.cfg.WireObjects
+	if wireObjects == nil {
+		if wb, ok := p.cfg.WireActions.(WireObjectBackend); ok {
+			wireObjects = wb
+		}
+	}
+
 	svc := NewService(ServiceConfig{
 		Pool:               p.cfg.Pool,
 		DirectPool:         directPool,
@@ -146,6 +154,7 @@ func (p *Plugin) Apply(s *extruntime.Scope) error {
 		ExternalProjection: p.cfg.ExternalProjection,
 		CollabLinks:        p.cfg.CollabLinks,
 		WireActions:        p.cfg.WireActions,
+		WireObjects:        wireObjects,
 		Approvals:          p.cfg.Approvals,
 		Audit:              p.cfg.Audit,
 		Spaces:             p.cfg.Spaces,
@@ -191,6 +200,11 @@ func (p *Plugin) Apply(s *extruntime.Scope) error {
 	extruntime.Inject(s, CapWireActionExecutor, func(child *extruntime.Scope, w WireActionExecutor) error {
 		svc.SetWireActionExecutor(w)
 		child.Defer(func(context.Context) error { svc.SetWireActionExecutor(nil); return nil })
+		return nil
+	})
+	extruntime.Inject(s, CapWireObjectBackend, func(child *extruntime.Scope, b WireObjectBackend) error {
+		svc.SetWireObjectBackend(b)
+		child.Defer(func(context.Context) error { svc.SetWireObjectBackend(nil); return nil })
 		return nil
 	})
 

@@ -17,6 +17,9 @@ data:
   {{- if .Values.config.trustedProxies }}
   FDBASE_TRUSTED_PROXIES: {{ .Values.config.trustedProxies | quote }}
   {{- end }}
+  {{- if .Values.config.allowedUiEntryOrigins }}
+  FDBASE_ALLOWED_UI_ENTRY_ORIGINS: {{ .Values.config.allowedUiEntryOrigins | quote }}
+  {{- end }}
   FDBASE_GATEWAY_URL: {{ printf "http://127.0.0.1:%v" .Values.config.port | quote }}
   FDBASE_HOST_MEMORY_LIMIT_MB: {{ .Values.config.hostMemoryLimitMB | quote }}
   FDBASE_AGENT_UID: {{ .Values.config.agentUid | quote }}

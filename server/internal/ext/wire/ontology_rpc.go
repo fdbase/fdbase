@@ -176,3 +176,132 @@ func executeActionPeer(
 	}
 	return &resp, nil
 }
+
+// QueryOntology invokes `ontology.query` on the connected wire_provider plugin for slug,
+// forwarding a cloned Principal and enforcing request validation.
+func (h *Hub) QueryOntology(
+	ctx context.Context,
+	slug string,
+	req extsdk.OntologyQueryRequest,
+) (*extsdk.OntologyQueryResponse, error) {
+	if !isValidWireSlug(slug) {
+		return nil, fmt.Errorf("wire: invalid ontology.query plugin slug %q", slug)
+	}
+	if err := req.Validate(); err != nil {
+		return nil, fmt.Errorf("wire: invalid ontology.query request: %w", err)
+	}
+	peer, ok := h.GetPeer(slug)
+	if !ok || peer == nil {
+		return nil, fmt.Errorf("%w: %s", ErrPluginOffline, slug)
+	}
+	req.Principal = cloneForwardedPrincipal(req.Principal)
+	return queryOntologyPeer(ctx, peer, req)
+}
+
+func queryOntologyPeer(
+	ctx context.Context,
+	peer *Peer,
+	req extsdk.OntologyQueryRequest,
+) (*extsdk.OntologyQueryResponse, error) {
+	payload, err := json.Marshal(OntologyQueryParams{Request: req})
+	if err != nil {
+		return nil, fmt.Errorf("wire: marshal ontology.query: %w", err)
+	}
+	raw, _, err := peer.Call(ctx, MethodOntologyQuery, payload)
+	if err != nil {
+		return nil, err
+	}
+	var resp extsdk.OntologyQueryResponse
+	if len(raw) > 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			return nil, fmt.Errorf("wire: decode ontology.query result: %w", err)
+		}
+	}
+	return &resp, nil
+}
+
+// GetOntologyObject invokes `ontology.get` on the connected wire_provider plugin for slug,
+// forwarding a cloned Principal and enforcing request validation.
+func (h *Hub) GetOntologyObject(
+	ctx context.Context,
+	slug string,
+	req extsdk.OntologyGetRequest,
+) (*extsdk.OntologyGetResponse, error) {
+	if !isValidWireSlug(slug) {
+		return nil, fmt.Errorf("wire: invalid ontology.get plugin slug %q", slug)
+	}
+	if err := req.Validate(); err != nil {
+		return nil, fmt.Errorf("wire: invalid ontology.get request: %w", err)
+	}
+	peer, ok := h.GetPeer(slug)
+	if !ok || peer == nil {
+		return nil, fmt.Errorf("%w: %s", ErrPluginOffline, slug)
+	}
+	req.Principal = cloneForwardedPrincipal(req.Principal)
+	return getOntologyObjectPeer(ctx, peer, req)
+}
+
+func getOntologyObjectPeer(
+	ctx context.Context,
+	peer *Peer,
+	req extsdk.OntologyGetRequest,
+) (*extsdk.OntologyGetResponse, error) {
+	payload, err := json.Marshal(OntologyGetParams{Request: req})
+	if err != nil {
+		return nil, fmt.Errorf("wire: marshal ontology.get: %w", err)
+	}
+	raw, _, err := peer.Call(ctx, MethodOntologyGet, payload)
+	if err != nil {
+		return nil, err
+	}
+	var resp extsdk.OntologyGetResponse
+	if len(raw) > 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			return nil, fmt.Errorf("wire: decode ontology.get result: %w", err)
+		}
+	}
+	return &resp, nil
+}
+
+// MutateOntologyObject invokes `ontology.mutate` on the connected wire_provider plugin for slug,
+// forwarding a cloned Principal and enforcing request validation.
+func (h *Hub) MutateOntologyObject(
+	ctx context.Context,
+	slug string,
+	req extsdk.OntologyMutateRequest,
+) (*extsdk.OntologyMutateResponse, error) {
+	if !isValidWireSlug(slug) {
+		return nil, fmt.Errorf("wire: invalid ontology.mutate plugin slug %q", slug)
+	}
+	if err := req.Validate(); err != nil {
+		return nil, fmt.Errorf("wire: invalid ontology.mutate request: %w", err)
+	}
+	peer, ok := h.GetPeer(slug)
+	if !ok || peer == nil {
+		return nil, fmt.Errorf("%w: %s", ErrPluginOffline, slug)
+	}
+	req.Principal = cloneForwardedPrincipal(req.Principal)
+	return mutateOntologyObjectPeer(ctx, peer, req)
+}
+
+func mutateOntologyObjectPeer(
+	ctx context.Context,
+	peer *Peer,
+	req extsdk.OntologyMutateRequest,
+) (*extsdk.OntologyMutateResponse, error) {
+	payload, err := json.Marshal(OntologyMutateParams{Request: req})
+	if err != nil {
+		return nil, fmt.Errorf("wire: marshal ontology.mutate: %w", err)
+	}
+	raw, _, err := peer.Call(ctx, MethodOntologyMutate, payload)
+	if err != nil {
+		return nil, err
+	}
+	var resp extsdk.OntologyMutateResponse
+	if len(raw) > 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			return nil, fmt.Errorf("wire: decode ontology.mutate result: %w", err)
+		}
+	}
+	return &resp, nil
+}

@@ -8,7 +8,6 @@ import { ToneLabel } from "@/components/ui/label";
 import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
 import { ToneSeparator } from "@/components/ui/separator";
 import { ToneTextarea } from "@/components/ui/textarea";
-import { useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import { isImeComposing } from "@/lib/tone-runtime";
 import type { ProjectVisibility } from "@/types";
@@ -53,7 +52,6 @@ export function ProjectCreateDialog({
   onConfirm,
 }: ProjectCreateDialogProps) {
   const { toneLocale, t } = useI18n();
-  const td = useDataT();
 
   return (
     <ToneDialog
@@ -127,7 +125,7 @@ export function ProjectCreateDialog({
               htmlFor="proj-slug"
               label={t("projects.dialog.slug")}
               optionalLabel={t("common.optional")}
-              description={td("projects.ext.slugAutoHint")}
+              description={t("projects.ext.slugAutoHint")}
               invalid={Boolean(newSlug.trim() && !PROJECT_SLUG_RE.test(newSlug.trim()))}
             >
               <ToneInput

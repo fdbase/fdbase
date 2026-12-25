@@ -58,6 +58,9 @@ func TestSPACSPFrameSrcDefaultSelf(t *testing.T) {
 	if got != "frame-src 'self'" {
 		t.Fatalf("default frame-src mismatch: got %q, want %q (full CSP=%q)", got, "frame-src 'self'", csp)
 	}
+	if gotForm := extractCSPDirective(csp, "form-action"); gotForm != "form-action 'self'" {
+		t.Fatalf("default form-action mismatch: got %q, want %q (full CSP=%q)", gotForm, "form-action 'self'", csp)
+	}
 }
 
 func TestSPACSPFrameSrcValidAllowedEntryOrigins(t *testing.T) {
@@ -81,6 +84,11 @@ func TestSPACSPFrameSrcValidAllowedEntryOrigins(t *testing.T) {
 	if got != want {
 		t.Fatalf("frame-src mismatch:\n got: %q\nwant: %q\nfull CSP: %q", got, want, csp)
 	}
+	gotForm := extractCSPDirective(csp, "form-action")
+	wantForm := "form-action 'self' https://[::1] https://[::1]:8443 https://a.corp.example:8443 https://b.corp.example https://plugins.corp.example"
+	if gotForm != wantForm {
+		t.Fatalf("form-action mismatch:\n got: %q\nwant: %q\nfull CSP: %q", gotForm, wantForm, csp)
+	}
 }
 
 func TestSPACSPFrameSrcEnvVarFallback(t *testing.T) {
@@ -98,6 +106,11 @@ func TestSPACSPFrameSrcEnvVarFallback(t *testing.T) {
 	want := "frame-src 'self' https://env-a.corp.example:8443 https://env-b.corp.example"
 	if got != want {
 		t.Fatalf("env fallback frame-src mismatch:\n got: %q\nwant: %q\nfull CSP: %q", got, want, csp)
+	}
+	gotForm := extractCSPDirective(csp, "form-action")
+	wantForm := "form-action 'self' https://env-a.corp.example:8443 https://env-b.corp.example"
+	if gotForm != wantForm {
+		t.Fatalf("env fallback form-action mismatch:\n got: %q\nwant: %q\nfull CSP: %q", gotForm, wantForm, csp)
 	}
 }
 
@@ -134,7 +147,7 @@ func TestSPACSPFrameSrcRejectsInvalidHTTPWildcardAndInjectionOrigins(t *testing.
 		"https://",
 	}
 
-	// 1. Only invalid origins configured -> falls back cleanly to frame-src 'self' (without leaking env var).
+	// 1. Only invalid origins configured -> falls back cleanly to frame-src 'self' & form-action 'self' (without leaking env var).
 	routerOnlyBad, _ := NewRouter(ShellConfig{
 		Config:              config.Config{WebDistDir: distDir},
 		AllowedEntryOrigins: malicious,
@@ -142,6 +155,9 @@ func TestSPACSPFrameSrcRejectsInvalidHTTPWildcardAndInjectionOrigins(t *testing.
 	cspOnlyBad := fetchSPACSP(t, routerOnlyBad)
 	if got := extractCSPDirective(cspOnlyBad, "frame-src"); got != "frame-src 'self'" {
 		t.Fatalf("expected strictly frame-src 'self' when all configured origins are invalid, got %q", got)
+	}
+	if got := extractCSPDirective(cspOnlyBad, "form-action"); got != "form-action 'self'" {
+		t.Fatalf("expected strictly form-action 'self' when all configured origins are invalid, got %q", got)
 	}
 	if strings.ContainsAny(cspOnlyBad, "\r\n") || strings.Contains(cspOnlyBad, "evil.example") || strings.Contains(cspOnlyBad, "should-not-leak") {
 		t.Fatalf("malicious or env origin leaked into CSP: %q", cspOnlyBad)
@@ -157,5 +173,27 @@ func TestSPACSPFrameSrcRejectsInvalidHTTPWildcardAndInjectionOrigins(t *testing.
 	wantMixed := "frame-src 'self' https://trusted.corp.example"
 	if got := extractCSPDirective(cspMixed, "frame-src"); got != wantMixed {
 		t.Fatalf("mixed frame-src mismatch:\n got: %q\nwant: %q\nfull CSP: %q", got, wantMixed, cspMixed)
+	}
+	wantFormMixed := "form-action 'self' https://trusted.corp.example"
+	if got := extractCSPDirective(cspMixed, "form-action"); got != wantFormMixed {
+		t.Fatalf("mixed form-action mismatch:\n got: %q\nwant: %q\nfull CSP: %q", got, wantFormMixed, cspMixed)
+	}
+}
+
+func TestSecurityHeaders_ExtRoutesSameOriginAndCoreRoutesDeny(t *testing.T) {
+	router, _ := NewRouter(ShellConfig{
+		Config: config.Config{DataDir: t.TempDir()},
+	})
+
+	recHealth := httptest.NewRecorder()
+	router.ServeHTTP(recHealth, httptest.NewRequest(http.MethodGet, "/api/v1/health", nil))
+	if got := recHealth.Header().Get("X-Frame-Options"); got != "DENY" {
+		t.Fatalf("/api/v1/health X-Frame-Options = %q, want DENY", got)
+	}
+
+	recExt := httptest.NewRecorder()
+	router.ServeHTTP(recExt, httptest.NewRequest(http.MethodGet, "/api/v1/ext/routes/ext-demo/ui", nil))
+	if got := recExt.Header().Get("X-Frame-Options"); got != "SAMEORIGIN" {
+		t.Fatalf("/api/v1/ext/routes/* X-Frame-Options = %q, want SAMEORIGIN", got)
 	}
 }

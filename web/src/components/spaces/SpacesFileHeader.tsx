@@ -23,7 +23,6 @@ import { TONE_ICON_STROKE } from "@/components/ui/icon-constants";
 import { ToneSegmentedControl } from "@/components/ui/segmented-control";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { toneToast } from "@/components/ui/toaster";
-import { useDataT } from "@/lib/api-data";
 import type { KBReindexRequest } from "@/lib/api-kb";
 import { useI18n } from "@/lib/i18n";
 import type { FileEntry } from "@/types";
@@ -40,6 +39,7 @@ export interface SpacesFileHeaderProps {
   saving: boolean;
   viewTab: PreviewViewTab;
   onChangeViewTab: (tab: PreviewViewTab) => void;
+  pluginPreviewTabs?: ReadonlyArray<{ id: string; label: string }>;
   mdMode: "preview" | "edit";
   onChangeMdMode: (mode: "preview" | "edit") => void;
   iconStatus: FileIconStatus | null;
@@ -74,11 +74,11 @@ export function SpacesFileHeader({
   saving,
   viewTab,
   onChangeViewTab,
+  pluginPreviewTabs,
   mdMode,
   onChangeMdMode,
   iconStatus,
   refineryEnabled,
-  ragChunksEnabled,
   collabEnabled,
   reindexing,
   canNativeOpen,
@@ -97,21 +97,40 @@ export function SpacesFileHeader({
   onOpenGitRepo,
 }: SpacesFileHeaderProps) {
   const { toneLocale, t } = useI18n();
-  const td = useDataT();
   const isZh = toneLocale === "zh";
 
   const previewModeOptions = useMemo(() => {
+    const originalLabel = t("kbLiving.previewOriginal");
+    const summaryLabel = t("kbLiving.previewAiSummary");
     const opts: Array<{ value: PreviewViewTab; label: string }> = [
-      { value: "original", label: isZh ? "原文" : "Original" },
+      {
+        value: "original",
+        label:
+          originalLabel === "kbLiving.previewOriginal"
+            ? isZh
+              ? "原件"
+              : "Original"
+            : originalLabel,
+      },
     ];
-    if (refineryEnabled) {
-      opts.push({ value: "parsed", label: isZh ? "纯文本内容" : "Extracted text" });
+    if (pluginPreviewTabs && pluginPreviewTabs.length > 0) {
+      for (const tab of pluginPreviewTabs) {
+        opts.push({ value: `slot:${tab.id}`, label: tab.label });
+      }
     }
-    if (ragChunksEnabled && !refineryEnabled) {
-      opts.push({ value: "chunks", label: isZh ? "索引片段" : "Segments" });
+    if (refineryEnabled) {
+      opts.push({
+        value: "parsed",
+        label:
+          summaryLabel === "kbLiving.previewAiSummary"
+            ? isZh
+              ? "AI 提要"
+              : "AI Summary"
+            : summaryLabel,
+      });
     }
     return opts;
-  }, [isZh, ragChunksEnabled, refineryEnabled]);
+  }, [isZh, pluginPreviewTabs, refineryEnabled, t]);
 
   const sheetOptions = useMemo<ReadonlyArray<ToneSelectOption>>(() => {
     if (preview.kind !== "sheet") return [];
@@ -166,7 +185,7 @@ export function SpacesFileHeader({
     const items: ToneDropdownMenuItem[] = [
       {
         id: "ask-ai",
-        label: td("vault.ext.askAiFile"),
+        label: t("vault.ext.askAiFile"),
         icon: (
           <MessageSquarePlus
             className="h-3.5 w-3.5"
@@ -189,7 +208,7 @@ export function SpacesFileHeader({
       { type: "separator" },
       {
         id: "rename-move",
-        label: td("vault.ext.renameMove"),
+        label: t("vault.ext.renameMove"),
         icon: (
           <FolderInput className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
         ),
@@ -197,7 +216,7 @@ export function SpacesFileHeader({
       },
       {
         id: "versions",
-        label: td("vault.ext.versions"),
+        label: t("vault.ext.versions"),
         icon: (
           <History className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
         ),
@@ -207,7 +226,7 @@ export function SpacesFileHeader({
     if (refineryEnabled) {
       items.push({
         id: "reindex",
-        label: td("vault.ext.reindex"),
+        label: t("vault.ext.reindex"),
         icon: (
           <RefreshCw className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
         ),
@@ -245,7 +264,6 @@ export function SpacesFileHeader({
     refineryEnabled,
     relPath,
     t,
-    td,
   ]);
 
   return (
@@ -306,8 +324,8 @@ export function SpacesFileHeader({
             value={mdMode}
             onChange={onChangeMdMode}
             options={[
-              { value: "preview", label: td("vault.ext.previewMode") },
-              { value: "edit", label: td("vault.ext.editMode") },
+              { value: "preview", label: t("vault.ext.previewMode") },
+              { value: "edit", label: t("vault.ext.editMode") },
             ]}
           />
         )}
@@ -386,11 +404,11 @@ export function SpacesFileHeader({
         {fdbUri && (
           <ToneCopyButton
             value={fdbUri}
-            label={td("vault.ext.copyUri")}
+            label={t("vault.ext.copyUri")}
             variant="ghost"
             size="xs"
             locale={toneLocale}
-            onCopied={() => toneToast.success(td("vault.ext.copiedUri"))}
+            onCopied={() => toneToast.success(t("vault.ext.copiedUri"))}
           />
         )}
 
@@ -410,7 +428,7 @@ export function SpacesFileHeader({
               <ToneButton
                 variant="ghost"
                 size="icon-sm"
-                aria-label={td("vault.ext.moreActions")}
+                aria-label={t("vault.ext.moreActions")}
                 className="tone-touch-target"
               >
                 <MoreHorizontal

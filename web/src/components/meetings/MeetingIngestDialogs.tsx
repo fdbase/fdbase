@@ -18,7 +18,6 @@ import { ToneTagInput } from "@/components/ui/tag-input";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { ToneThinkingShimmer } from "@/components/ui/thinking-shimmer";
 import { toneToast } from "@/components/ui/toaster";
-import { useDataT } from "@/lib/api-data";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
@@ -63,7 +62,6 @@ export function MeetingIngestDialogs({
   onMeetingCreated,
 }: MeetingIngestDialogsProps) {
   const { t } = useI18n();
-  const td = useDataT();
 
   // Import Transcript state
   const [impUploadFiles, setImpUploadFiles] = useState<ToneUploadFile[]>([]);
@@ -130,8 +128,8 @@ export function MeetingIngestDialogs({
   );
 
   const presetTemplateOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
-    () => MEETING_PRESET_TEMPLATES.map((tpl) => ({ value: tpl.key, label: td(tpl.labelKey) })),
-    [td],
+    () => MEETING_PRESET_TEMPLATES.map((tpl) => ({ value: tpl.key, label: t(tpl.labelKey) })),
+    [t],
   );
 
   const asrUploadFiles = useMemo<ReadonlyArray<ToneUploadFile>>(() => {
@@ -252,7 +250,7 @@ export function MeetingIngestDialogs({
       setAsrRetention("keep");
       setAsrConsentAck(false);
       if (created.status === "audio_only") {
-        toneToast.success(td("meetings.ext.recorderCreatedAudioOnly"));
+        toneToast.success(t("meetings.ext.recorderCreatedAudioOnly"));
       } else {
         toneToast.success(t("meetings.transcribeDialog.successToast", { title: created.title }));
       }
@@ -487,7 +485,7 @@ export function MeetingIngestDialogs({
               {resolveAsrUnconfiguredHint(
                 asrStatus.hint,
                 toneLocale === "zh",
-                td("meetings.ext.audioOnlyNotice"),
+                t("meetings.ext.audioOnlyNotice"),
               )}
             </ToneCallout>
           )}
@@ -589,7 +587,7 @@ export function MeetingIngestDialogs({
 
               <ToneField
                 htmlFor="asr-hotwords"
-                label={td("meetings.ext.recorderHotwords")}
+                label={t("meetings.ext.recorderHotwords")}
                 optionalLabel={t("common.optional")}
               >
                 <ToneTagInput
@@ -599,7 +597,7 @@ export function MeetingIngestDialogs({
                   locale={toneLocale}
                   value={asrHotwords}
                   onChange={setAsrHotwords}
-                  placeholder={td("meetings.ext.recorderHotwordsPlaceholder")}
+                  placeholder={t("meetings.ext.recorderHotwordsPlaceholder")}
                 />
               </ToneField>
 

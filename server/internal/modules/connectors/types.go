@@ -17,6 +17,7 @@ const (
 	EventProjectionSynced   = extsdk.EventConnectorProjectionSynced
 	EventWritebackCompleted = extsdk.EventConnectorWritebackCompleted
 	EventWritebackFailed    = extsdk.EventConnectorWritebackFailed
+	EventSyncPaused         = extsdk.EventConnectorSyncPaused
 
 	eventSourceConnectors = "fdbase/modules/connectors"
 )
@@ -51,8 +52,16 @@ var (
 	ErrApprovalRequired     = errors.New("connectors: verified approval_id is required for writeback")
 	ErrApprovalNotApproved  = errors.New("connectors: approval request is not approved for this space")
 	ErrWritebackUnsupported = errors.New("connectors: connector does not support requested writeback operation")
-	ErrUnsupportedDriver    = errors.New("connectors: unsupported connector driver")
-	ErrSidecarUnavailable   = errors.New("connectors: wire sidecar plugin unavailable")
+	ErrUnsupportedDriver          = errors.New("connectors: unsupported connector driver")
+	ErrSidecarUnavailable         = errors.New("connectors: wire sidecar plugin unavailable")
+	ErrStaleETag                  = errors.New("connectors: stale source_etag conflict")
+	ErrSyncPaused                 = errors.New("connectors: sync paused")
+	ErrWebhookUnauthorized        = errors.New("connectors: webhook verification failed")
+	ErrWebhookReplay              = errors.New("connectors: webhook replay rejected")
+	ErrWebhookPayloadTooLarge     = errors.New("connectors: webhook payload exceeds 1 MiB limit")
+	ErrAutoApproveDenied          = errors.New("connectors: policy:auto_l1 denied")
+	ErrAutoApproveRateLimited     = errors.New("connectors: policy:auto_l1 rate limit exceeded")
+	ErrAutoApprovePayloadTooLarge = errors.New("connectors: policy:auto_l1 payload exceeds 8 KiB limit")
 )
 
 // ConnectorSource is the public metadata view of an external data connector.
@@ -69,15 +78,20 @@ type ConnectorSource struct {
 	SyncMode            extsdk.SyncMode            `json:"sync_mode"`
 	CursorColumn        string                     `json:"cursor_column,omitempty"`
 	SyncIntervalSec     int                        `json:"sync_interval_sec"`
-	SupportsWriteback   bool                       `json:"supports_writeback"`
-	WritebackOperations []string                   `json:"writeback_operations"`
-	EgressDomains       []string                   `json:"egress_domains"`
-	Config              map[string]any             `json:"config"`
-	HasSecrets          bool                       `json:"has_secrets"`
-	SecretKeys          []string                   `json:"secret_keys"`
-	CursorState         *extsdk.SyncCursor         `json:"cursor_state,omitempty"`
-	Status              string                     `json:"status"`
-	LastSyncedAt        *time.Time                 `json:"last_synced_at,omitempty"`
+	SupportsWriteback     bool                       `json:"supports_writeback"`
+	WritebackOperations   []string                   `json:"writeback_operations"`
+	AutoApproveOperations []string                   `json:"auto_approve_operations"`
+	EgressDomains         []string                   `json:"egress_domains"`
+	Config                map[string]any             `json:"config"`
+	HasSecrets            bool                       `json:"has_secrets"`
+	SecretKeys            []string                   `json:"secret_keys"`
+	HasWebhookToken       bool                       `json:"has_webhook_token"`
+	CursorState           *extsdk.SyncCursor         `json:"cursor_state,omitempty"`
+	Status                string                     `json:"status"`
+	SyncPaused            bool                       `json:"sync_paused"`
+	SyncPausedReason      string                     `json:"sync_paused_reason,omitempty"`
+	SyncPausedAt          *time.Time                 `json:"sync_paused_at,omitempty"`
+	LastSyncedAt          *time.Time                 `json:"last_synced_at,omitempty"`
 	LastError           string                     `json:"last_error,omitempty"`
 	CreatedBy           string                     `json:"created_by,omitempty"`
 	CreatedAt           time.Time                  `json:"created_at"`
@@ -96,9 +110,10 @@ type CreateSourceInput struct {
 	SyncMode            extsdk.SyncMode            `json:"sync_mode,omitempty"`
 	CursorColumn        string                     `json:"cursor_column,omitempty"`
 	SyncIntervalSec     int                        `json:"sync_interval_sec,omitempty"`
-	SupportsWriteback   bool                       `json:"supports_writeback,omitempty"`
-	WritebackOperations []string                   `json:"writeback_operations,omitempty"`
-	EgressDomains       []string                   `json:"egress_domains,omitempty"`
+	SupportsWriteback     bool                       `json:"supports_writeback,omitempty"`
+	WritebackOperations   []string                   `json:"writeback_operations,omitempty"`
+	AutoApproveOperations []string                   `json:"auto_approve_operations,omitempty"`
+	EgressDomains         []string                   `json:"egress_domains,omitempty"`
 	Config              map[string]any             `json:"config,omitempty"`
 	Secrets             map[string]string          `json:"secrets,omitempty"`
 	CreatedBy           string                     `json:"created_by,omitempty"`
@@ -111,13 +126,15 @@ type UpdateSourceInput struct {
 	SyncMode            *extsdk.SyncMode  `json:"sync_mode,omitempty"`
 	CursorColumn        *string           `json:"cursor_column,omitempty"`
 	SyncIntervalSec     *int              `json:"sync_interval_sec,omitempty"`
-	SupportsWriteback   *bool             `json:"supports_writeback,omitempty"`
-	WritebackOperations []string          `json:"writeback_operations,omitempty"`
-	EgressDomains       []string          `json:"egress_domains,omitempty"`
-	Config              map[string]any    `json:"config,omitempty"`
-	Secrets             map[string]string `json:"secrets,omitempty"`
-	ClearSecrets        bool              `json:"clear_secrets,omitempty"`
-	Status              *string           `json:"status,omitempty"`
+	SupportsWriteback     *bool             `json:"supports_writeback,omitempty"`
+	WritebackOperations   []string          `json:"writeback_operations,omitempty"`
+	AutoApproveOperations []string          `json:"auto_approve_operations,omitempty"`
+	EgressDomains         []string          `json:"egress_domains,omitempty"`
+	Config                map[string]any    `json:"config,omitempty"`
+	Secrets               map[string]string `json:"secrets,omitempty"`
+	ClearSecrets          bool              `json:"clear_secrets,omitempty"`
+	Status                *string           `json:"status,omitempty"`
+	SyncPaused            *bool             `json:"sync_paused,omitempty"`
 }
 
 // SyncRun represents a persisted row in connector_sync_runs.
@@ -171,10 +188,23 @@ type WireDispatcher interface {
 	ExecuteConnectorWriteback(ctx context.Context, slug string, principal extsdk.Principal, req extsdk.WritebackRequest) (*extsdk.WritebackResponse, error)
 }
 
+// WebhookWireDispatcher extends WireDispatcher with inbound webhook verification and CDC ingestion.
+type WebhookWireDispatcher interface {
+	IngestConnectorWebhook(ctx context.Context, slug string, principal extsdk.Principal, req extsdk.IngestWebhookRequest) (*extsdk.IngestWebhookResponse, error)
+}
+
 // ApprovalVerifier decouples writeback HITL verification & audit logging from concrete approvals.Service.
 type ApprovalVerifier interface {
 	Get(ctx context.Context, id string) (approvals.ApprovalRequest, error)
 	RecordAudit(ctx context.Context, entry approvals.AuditEntry) error
+}
+
+// AutoApprovalIssuer extends ApprovalVerifier with Create and Decide so policy:auto_l1 can issue
+// real persisted approval_requests and audit_logs records via L1 core/approvals.
+type AutoApprovalIssuer interface {
+	ApprovalVerifier
+	Create(ctx context.Context, in approvals.CreateInput) (approvals.ApprovalRequest, error)
+	Decide(ctx context.Context, id, actor, decision, note string) (approvals.ApprovalRequest, error)
 }
 
 // CompensationHook is invoked when a writeback outbox item transitions to dead_letter so

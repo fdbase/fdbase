@@ -16,7 +16,6 @@ import {
 import { toneToast } from "@/components/ui/toaster";
 import { requestResponse } from "@/lib/http";
 import { formatHumanError } from "@/lib/human-error";
-import type { ExtraDataKey } from "@/lib/locales/extra-data";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
 import type { CreateMeetingActionItemRequest, MeetingActionItem, MeetingItem } from "@/types";
 
@@ -37,7 +36,6 @@ export interface UseMeetingMutationsParams {
   setMobileDetailOpen: Dispatch<SetStateAction<boolean>>;
   setDeleteConfirmOpen: Dispatch<SetStateAction<boolean>>;
   t: (key: TranslationKey, vars?: Record<string, string | number>) => string;
-  td: (key: ExtraDataKey, vars?: Record<string, string | number>) => string;
 }
 
 export function useMeetingMutations({
@@ -57,7 +55,6 @@ export function useMeetingMutations({
   setMobileDetailOpen,
   setDeleteConfirmOpen,
   t,
-  td,
 }: UseMeetingMutationsParams) {
   const [savingNotes, setSavingNotes] = useState(false);
   const [enhancing, setEnhancing] = useState(false);
@@ -118,7 +115,7 @@ export function useMeetingMutations({
         auto_enhance: true,
       });
       upsertMeeting(updated);
-      toneToast.success(td("meetings.ext.retryStartedToast"));
+      toneToast.success(t("meetings.ext.retryStartedToast"));
     } catch (err) {
       setError(formatHumanError(err, t, "meetings.loadFailed").message);
     } finally {
@@ -135,7 +132,7 @@ export function useMeetingMutations({
         segment_ids: input.segmentIds,
       });
       upsertMeeting(updated);
-      toneToast.success(td("meetings.ext.speakerRenamedToast", { name: input.to }));
+      toneToast.success(t("meetings.ext.speakerRenamedToast", { name: input.to }));
     } catch (err) {
       setError(formatHumanError(err, t, "meetings.loadFailed").message);
     }
@@ -148,7 +145,7 @@ export function useMeetingMutations({
         text: nextText,
       });
       upsertMeeting(updated);
-      toneToast.success(td("meetings.ext.segmentSavedToast"));
+      toneToast.success(t("meetings.ext.segmentSavedToast"));
     } catch (err) {
       setError(formatHumanError(err, t, "meetings.loadFailed").message);
       throw err;
@@ -164,7 +161,7 @@ export function useMeetingMutations({
         status: checked ? "done" : "open",
       });
       upsertMeeting(updated);
-      toneToast.success(td("meetings.ext.actionUpdatedToast"));
+      toneToast.success(t("meetings.ext.actionUpdatedToast"));
     } catch (err) {
       setError(formatHumanError(err, t, "meetings.loadFailed").message);
     } finally {
@@ -177,7 +174,7 @@ export function useMeetingMutations({
     try {
       const updated = await api.createMeetingActionItem(selectedMeeting.id, input);
       upsertMeeting(updated);
-      toneToast.success(td("meetings.ext.actionAddedToast"));
+      toneToast.success(t("meetings.ext.actionAddedToast"));
     } catch (err) {
       setError(formatHumanError(err, t, "meetings.loadFailed").message);
       throw err;
@@ -192,7 +189,7 @@ export function useMeetingMutations({
     try {
       const updated = await api.updateMeetingActionItem(selectedMeeting.id, itemId, patch);
       upsertMeeting(updated);
-      toneToast.success(td("meetings.ext.actionUpdatedToast"));
+      toneToast.success(t("meetings.ext.actionUpdatedToast"));
     } catch (err) {
       setError(formatHumanError(err, t, "meetings.loadFailed").message);
       throw err;
@@ -204,7 +201,7 @@ export function useMeetingMutations({
     try {
       const updated = await api.deleteMeetingActionItem(selectedMeeting.id, itemId);
       upsertMeeting(updated);
-      toneToast.success(td("meetings.ext.actionDeletedToast"));
+      toneToast.success(t("meetings.ext.actionDeletedToast"));
     } catch (err) {
       setError(formatHumanError(err, t, "meetings.loadFailed").message);
     }
@@ -237,7 +234,7 @@ export function useMeetingMutations({
           attachments: refreshedAtts ?? refreshed.attachments ?? [res.attachment],
         });
       }
-      toneToast.success(td("meetings.ext.attachmentUploadedToast", { name: file.name }));
+      toneToast.success(t("meetings.ext.attachmentUploadedToast", { name: file.name }));
     } catch (err) {
       setError(formatHumanError(err, t, "meetings.loadFailed").message);
     } finally {
@@ -256,7 +253,7 @@ export function useMeetingMutations({
             : m,
         ),
       );
-      toneToast.success(td("meetings.ext.attachmentDeletedToast"));
+      toneToast.success(t("meetings.ext.attachmentDeletedToast"));
     } catch (err) {
       setError(formatHumanError(err, t, "meetings.loadFailed").message);
     }
@@ -276,7 +273,7 @@ export function useMeetingMutations({
       setNotesDraft(next?.user_notes_md ?? "");
       setMobileDetailOpen(false);
       setDeleteConfirmOpen(false);
-      toneToast.success(td("meetings.ext.deletedToast"));
+      toneToast.success(t("meetings.ext.deletedToast"));
     } catch (err) {
       setError(formatHumanError(err, t, "meetings.loadFailed").message);
     } finally {
@@ -326,7 +323,7 @@ export function useMeetingMutations({
     });
     try {
       await navigator.clipboard.writeText(md);
-      toneToast.success(td("meetings.ext.copiedMarkdown"));
+      toneToast.success(t("meetings.ext.copiedMarkdown"));
     } catch {
       // Ignore clipboard permission errors
     }

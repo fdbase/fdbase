@@ -16,7 +16,6 @@ import {
   ToneTableHeader,
   ToneTableRow,
 } from "@/components/ui/table";
-import { useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import { SafeMarkdown } from "@/lib/markdown";
 import type { FdbNavigateHandler } from "@/lib/navigation";
@@ -36,15 +35,14 @@ export function ProjectSourcePreviewSheet({
   onNavigateUri,
   onOpenCitationUrl,
 }: ProjectSourcePreviewSheetProps) {
-  const { toneLocale } = useI18n();
-  const td = useDataT();
+  const { toneLocale, t } = useI18n();
 
   return (
     <ToneSheet
       open={previewState !== null}
       onClose={onClose}
       side="right"
-      title={previewState?.title ?? td("projects.ext.previewSource")}
+      title={previewState?.title ?? t("projects.ext.previewSource")}
       locale={toneLocale}
       className="w-full max-w-full sm:max-w-xl"
       footer={
@@ -63,7 +61,7 @@ export function ProjectSourcePreviewSheet({
               strokeWidth={TONE_ICON_STROKE}
               absoluteStrokeWidth
             />
-            {td("projects.ext.openOriginal")}
+            {t("projects.ext.openOriginal")}
           </ToneButton>
         ) : undefined
       }
@@ -139,7 +137,7 @@ export function ProjectSourcePreviewSheet({
             <ToneEmptyState
               compact
               illustration="empty"
-              title={td("projects.ext.previewUnsupported")}
+              title={t("projects.ext.previewUnsupported")}
             />
           )}
         </div>

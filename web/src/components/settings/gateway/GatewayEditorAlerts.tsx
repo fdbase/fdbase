@@ -1,7 +1,6 @@
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneButton } from "@/components/ui/button";
 import { ToneCallout } from "@/components/ui/callout";
-import { useOpsT } from "@/lib/api-ops";
 import type { ProviderTestResult } from "@/lib/api-settings-ops";
 import { useI18n } from "@/lib/i18n";
 import type { ModelProvider } from "@/types";
@@ -28,7 +27,6 @@ export function GatewayEditorAlerts({
   onRetryFailedAction,
 }: GatewayEditorAlertsProps) {
   const { locale, toneLocale, t } = useI18n();
-  const tOps = useOpsT();
 
   return (
     <>
@@ -65,7 +63,7 @@ export function GatewayEditorAlerts({
             ? locale === "zh-CN"
               ? "实例主密钥已更换，旧密文无法解密。请在下方重新填写 API Key 并保存，或移除该供应商。"
               : "The instance master key changed and the stored key can no longer be decrypted. Enter a new API key below and save, or remove this provider."
-            : tOps("ops.settings.providers.lastProbeError", {
+            : t("ops.settings.providers.lastProbeError", {
                 error: activeProvider.last_probe_error,
               })}
         </ToneAlert>

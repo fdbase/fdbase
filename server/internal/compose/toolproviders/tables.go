@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/fdbase/fdbase/server/internal/compose"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 )
 
@@ -31,11 +31,11 @@ func (p *TablesProvider) Handles(toolName string) bool {
 	}
 }
 
-func (p *TablesProvider) ListTools(_ context.Context, _ conversations.RunRequest) []conversations.ToolDef {
+func (p *TablesProvider) ListTools(_ context.Context, _ contracts.RunRequest) []contracts.ToolDef {
 	if p.Store == nil {
 		return nil
 	}
-	return []conversations.ToolDef{
+	return []contracts.ToolDef{
 		{
 			Name:        "table_list",
 			Description: "列出当前空间内的结构化数据表及其 slug、名称与描述。",
@@ -59,9 +59,9 @@ func (p *TablesProvider) ListTools(_ context.Context, _ conversations.RunRequest
 	}
 }
 
-func (p *TablesProvider) Execute(ctx context.Context, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+func (p *TablesProvider) Execute(ctx context.Context, inv contracts.ToolInvocation) (contracts.ToolResult, error) {
 	if p.Store == nil {
-		return conversations.ToolResult{IsError: true, Content: "tables store not configured"}, nil
+		return contracts.ToolResult{IsError: true, Content: "tables store not configured"}, nil
 	}
 	switch inv.ToolName {
 	case "table_list":
@@ -73,11 +73,11 @@ func (p *TablesProvider) Execute(ctx context.Context, inv conversations.ToolInvo
 	case "table_propose_upsert":
 		return p.execTableProposeUpsert(ctx, inv)
 	default:
-		return conversations.ToolResult{IsError: true, Content: fmt.Sprintf("unknown table tool %q", inv.ToolName)}, nil
+		return contracts.ToolResult{IsError: true, Content: fmt.Sprintf("unknown table tool %q", inv.ToolName)}, nil
 	}
 }
 
-func (p *TablesProvider) execTableList(ctx context.Context, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+func (p *TablesProvider) execTableList(ctx context.Context, inv contracts.ToolInvocation) (contracts.ToolResult, error) {
 	var args struct {
 		Limit int `json:"limit"`
 	}
@@ -88,17 +88,17 @@ func (p *TablesProvider) execTableList(ctx context.Context, inv conversations.To
 	}
 	tbls, err := p.Store.ListTables(ctx, tables.ListTablesFilter{OrgID: inv.OrgID, SpaceID: inv.SpaceID})
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 	if len(tbls) == 0 {
-		return conversations.ToolResult{Content: "当前空间暂无数据表。", Data: json.RawMessage(`{"tables":[]}`)}, nil
+		return contracts.ToolResult{Content: "当前空间暂无数据表。", Data: json.RawMessage(`{"tables":[]}`)}, nil
 	}
 	if len(tbls) > limit {
 		tbls = tbls[:limit]
 	}
 	spaceSlug := resolveSlug(ctx, p.ResolveSpaceSlug, inv)
 	var sb strings.Builder
-	citations := make([]conversations.CitationRef, 0, len(tbls))
+	citations := make([]contracts.CitationRef, 0, len(tbls))
 	for _, t := range tbls {
 		uri := fmt.Sprintf("fdb://%s/tables/table/%s", spaceSlug, t.ID)
 		desc := strings.TrimSpace(t.Description)
@@ -107,16 +107,16 @@ func (p *TablesProvider) execTableList(ctx context.Context, inv conversations.To
 		} else {
 			fmt.Fprintf(&sb, "- **%s** (`%s`) — `%s`\n", t.Name, t.Slug, uri)
 		}
-		citations = append(citations, conversations.CitationRef{URI: uri, Title: t.Name, Kind: "table"})
+		citations = append(citations, contracts.CitationRef{URI: uri, Title: t.Name, Kind: "table"})
 	}
-	return conversations.ToolResult{
+	return contracts.ToolResult{
 		Content:   strings.TrimSpace(sb.String()),
 		Citations: citations,
-		Data:      conversations.FormatJSON(map[string]any{"tables": tbls}),
+		Data:      contracts.FormatJSON(map[string]any{"tables": tbls}),
 	}, nil
 }
 
-func (p *TablesProvider) execTableQuery(ctx context.Context, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+func (p *TablesProvider) execTableQuery(ctx context.Context, inv contracts.ToolInvocation) (contracts.ToolResult, error) {
 	var args struct {
 		TableID           string               `json:"table_id"`
 		Query             string               `json:"query"`
@@ -127,7 +127,7 @@ func (p *TablesProvider) execTableQuery(ctx context.Context, inv conversations.T
 	_ = json.Unmarshal(inv.Arguments, &args)
 	target := strings.TrimSpace(args.TableID)
 	if target == "" {
-		return conversations.ToolResult{IsError: true, Content: "table_id is required"}, nil
+		return contracts.ToolResult{IsError: true, Content: "table_id is required"}, nil
 	}
 	limit := args.Limit
 	if limit <= 0 {
@@ -141,11 +141,11 @@ func (p *TablesProvider) execTableQuery(ctx context.Context, inv conversations.T
 	if err != nil {
 		tblSchema, err = p.Store.GetTableBySlug(ctx, spaceSlug, target)
 		if err != nil {
-			return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+			return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 		}
 	}
 	if strings.TrimSpace(inv.SpaceID) != "" && tblSchema.Table.SpaceID != strings.TrimSpace(inv.SpaceID) {
-		return conversations.ToolResult{IsError: true, Content: "table does not belong to the active space"}, nil
+		return contracts.ToolResult{IsError: true, Content: "table does not belong to the active space"}, nil
 	}
 	res, err := p.Store.QueryRecords(ctx, tblSchema.Table.ID, tables.QueryRecordsInput{
 		Limit:             limit,
@@ -155,14 +155,14 @@ func (p *TablesProvider) execTableQuery(ctx context.Context, inv conversations.T
 		CanViewSensitive:  false,
 	})
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 	matched := res.Items
 	if matched == nil {
 		matched = []tables.Record{}
 	}
 	tableURI := fmt.Sprintf("fdb://%s/tables/table/%s", spaceSlug, tblSchema.Table.ID)
-	citations := []conversations.CitationRef{{URI: tableURI, Title: tblSchema.Table.Name, Kind: "table"}}
+	citations := []contracts.CitationRef{{URI: tableURI, Title: tblSchema.Table.Name, Kind: "table"}}
 	fields := res.Fields
 	if len(fields) == 0 {
 		fields = tblSchema.Fields
@@ -173,21 +173,21 @@ func (p *TablesProvider) execTableQuery(ctx context.Context, inv conversations.T
 		recURI := fmt.Sprintf("fdb://%s/tables/record/%s/%s", spaceSlug, tblSchema.Table.ID, rec.ID)
 		summary := FormatRecordSummary(rec.Data, rec.Computed, fields)
 		fmt.Fprintf(&sb, "- #%d: %s (`%s`)\n", rec.AutoNumber, summary, recURI)
-		citations = append(citations, conversations.CitationRef{
+		citations = append(citations, contracts.CitationRef{
 			URI:     recURI,
 			Title:   fmt.Sprintf("%s #%d", tblSchema.Table.Name, rec.AutoNumber),
 			Kind:    "record",
 			Snippet: ClipRunes(summary, 140),
 		})
 	}
-	return conversations.ToolResult{
+	return contracts.ToolResult{
 		Content:   strings.TrimSpace(sb.String()),
 		Citations: citations,
-		Data:      conversations.FormatJSON(map[string]any{"table": tblSchema.Table, "total": res.Total, "items": matched}),
+		Data:      contracts.FormatJSON(map[string]any{"table": tblSchema.Table, "total": res.Total, "items": matched}),
 	}, nil
 }
 
-func (p *TablesProvider) execTableAggregate(ctx context.Context, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+func (p *TablesProvider) execTableAggregate(ctx context.Context, inv contracts.ToolInvocation) (contracts.ToolResult, error) {
 	var args struct {
 		TableID                string               `json:"table_id"`
 		GroupBy                string               `json:"group_by"`
@@ -200,18 +200,18 @@ func (p *TablesProvider) execTableAggregate(ctx context.Context, inv conversatio
 	_ = json.Unmarshal(inv.Arguments, &args)
 	target := strings.TrimSpace(args.TableID)
 	if target == "" {
-		return conversations.ToolResult{IsError: true, Content: "table_id is required"}, nil
+		return contracts.ToolResult{IsError: true, Content: "table_id is required"}, nil
 	}
 	spaceSlug := resolveSlug(ctx, p.ResolveSpaceSlug, inv)
 	tblSchema, err := p.Store.GetTableWithSchema(ctx, target)
 	if err != nil {
 		tblSchema, err = p.Store.GetTableBySlug(ctx, spaceSlug, target)
 		if err != nil {
-			return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+			return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 		}
 	}
 	if strings.TrimSpace(inv.SpaceID) != "" && tblSchema.Table.SpaceID != strings.TrimSpace(inv.SpaceID) {
-		return conversations.ToolResult{IsError: true, Content: "table does not belong to the active space"}, nil
+		return contracts.ToolResult{IsError: true, Content: "table does not belong to the active space"}, nil
 	}
 	includeSummaries := true
 	if args.IncludeColumnSummaries != nil {
@@ -227,7 +227,7 @@ func (p *TablesProvider) execTableAggregate(ctx context.Context, inv conversatio
 		CanViewSensitive:       false,
 	})
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 	tableURI := fmt.Sprintf("fdb://%s/tables/table/%s", spaceSlug, tblSchema.Table.ID)
 	var sb strings.Builder
@@ -251,36 +251,36 @@ func (p *TablesProvider) execTableAggregate(ctx context.Context, inv conversatio
 			}
 		}
 	}
-	return conversations.ToolResult{
+	return contracts.ToolResult{
 		Content:   strings.TrimSpace(sb.String()),
-		Citations: []conversations.CitationRef{{URI: tableURI, Title: tblSchema.Table.Name, Kind: "table"}},
-		Data:      conversations.FormatJSON(res),
+		Citations: []contracts.CitationRef{{URI: tableURI, Title: tblSchema.Table.Name, Kind: "table"}},
+		Data:      contracts.FormatJSON(res),
 	}, nil
 }
 
-func (p *TablesProvider) execTableProposeUpsert(ctx context.Context, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+func (p *TablesProvider) execTableProposeUpsert(ctx context.Context, inv contracts.ToolInvocation) (contracts.ToolResult, error) {
 	var args struct {
 		TableID string                 `json:"table_id"`
 		Summary string                 `json:"summary"`
 		Rows    []tables.BatchRowInput `json:"rows"`
 	}
 	if err := json.Unmarshal(inv.Arguments, &args); err != nil {
-		return conversations.ToolResult{IsError: true, Content: "invalid arguments: " + err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: "invalid arguments: " + err.Error()}, nil
 	}
 	target := strings.TrimSpace(args.TableID)
 	if target == "" || len(args.Rows) == 0 {
-		return conversations.ToolResult{IsError: true, Content: "table_id and non-empty rows are required"}, nil
+		return contracts.ToolResult{IsError: true, Content: "table_id and non-empty rows are required"}, nil
 	}
 	spaceSlug := resolveSlug(ctx, p.ResolveSpaceSlug, inv)
 	tblSchema, err := p.Store.GetTableWithSchema(ctx, target)
 	if err != nil {
 		tblSchema, err = p.Store.GetTableBySlug(ctx, spaceSlug, target)
 		if err != nil {
-			return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+			return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 		}
 	}
 	if strings.TrimSpace(inv.SpaceID) != "" && tblSchema.Table.SpaceID != strings.TrimSpace(inv.SpaceID) {
-		return conversations.ToolResult{IsError: true, Content: "table does not belong to the active space"}, nil
+		return contracts.ToolResult{IsError: true, Content: "table does not belong to the active space"}, nil
 	}
 	sensitiveKeys := make(map[string]struct{})
 	for _, f := range tblSchema.Fields {
@@ -308,12 +308,12 @@ func (p *TablesProvider) execTableProposeUpsert(ctx context.Context, inv convers
 		})
 	}
 	if len(cleanRows) == 0 {
-		return conversations.ToolResult{IsError: true, Content: "no writable non-sensitive fields in proposed rows"}, nil
+		return contracts.ToolResult{IsError: true, Content: "no writable non-sensitive fields in proposed rows"}, nil
 	}
 	actor := tables.Actor{Type: tables.ActorAgent, ID: "ai-hub", RunID: inv.RunID}
 	prop, err := p.Store.ProposeUpsertBatch(ctx, tblSchema.Table.ID, actor, cleanRows)
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 	summaryText := strings.TrimSpace(args.Summary)
 	if summaryText == "" {
@@ -333,9 +333,9 @@ func (p *TablesProvider) execTableProposeUpsert(ctx context.Context, inv convers
 	tableURI := fmt.Sprintf("fdb://%s/tables/table/%s", spaceSlug, tblSchema.Table.ID)
 	msg := fmt.Sprintf("已为数据表 **%s** 创建暂存 Diff 提案（`proposal_id=%s`）：共 %d 行（新增 %d / 更新 %d，异常格 %d 个）。请前往数据表审阅并一键落库。",
 		tblSchema.Table.Name, prop.ProposalID, prop.Summary.TotalRows, prop.Summary.InsertCount, prop.Summary.UpdateCount, prop.ExceptionCount)
-	return conversations.ToolResult{
+	return contracts.ToolResult{
 		Content:   msg,
-		Citations: []conversations.CitationRef{{URI: tableURI, Title: tblSchema.Table.Name, Kind: "table"}},
-		Data:      conversations.FormatJSON(prop),
+		Citations: []contracts.CitationRef{{URI: tableURI, Title: tblSchema.Table.Name, Kind: "table"}},
+		Data:      contracts.FormatJSON(prop),
 	}, nil
 }

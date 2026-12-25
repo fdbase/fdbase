@@ -10,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fdbase/fdbase/server/internal/compose/apibridge"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
+	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/internal/modules/agentrooms"
 	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
@@ -18,6 +21,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	platformmem "github.com/fdbase/fdbase/server/internal/platform/memory"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 func TestValidateWebhookURL_SSRFProtection(t *testing.T) {
@@ -241,7 +245,7 @@ func TestBuildHardenedExecutor_KernelActionsPG17(t *testing.T) {
 		Approvals:            tk.Approvals,
 		Tables:               tblStore,
 		Conversations:        convSvc,
-		AgentRooms:           arSvc,
+		AgentProfiles:        apibridge.NewAgentProfiles(arSvc),
 		KBSearch:             kbSearch,
 		EventBus:             tk.EventBus,
 		AllowPrivateWebhooks: true,
@@ -614,5 +618,107 @@ func TestBuildHardenedExecutor_CrossSpaceAndCrossOrgIDORPG17(t *testing.T) {
 	})
 	if out, err := exec.AgentPrompt(ctx, scSpaceA, sameSpaceConvCfg); err != nil || !strings.Contains(string(out), "legit same-space prompt") {
 		t.Fatalf("expected same-space AgentPrompt to succeed, got out=%s err=%v", out, err)
+	}
+}
+
+type stubChannelCardPoster struct {
+	sent      []string
+	broadcast int
+}
+
+func (s *stubChannelCardPoster) SendCardToChannel(_ context.Context, _, channelSlug, _ string, _ *extsdk.AbstractCardIR) (contracts.ExternalChannelDeliveryResult, error) {
+	s.sent = append(s.sent, channelSlug)
+	return contracts.ExternalChannelDeliveryResult{Slug: channelSlug, OK: true}, nil
+}
+
+func (s *stubChannelCardPoster) BroadcastApprovalCard(_ context.Context, _ *extsdk.AbstractCardIR) ([]contracts.ExternalChannelDeliveryResult, error) {
+	s.broadcast++
+	return []contracts.ExternalChannelDeliveryResult{{Slug: "feishu", OK: true}}, nil
+}
+
+type stubProfileReader struct {
+	prof *contracts.AgentProfileBridgeSnapshot
+}
+
+func (s stubProfileReader) GetProfile(_ context.Context, _, _ string) (*contracts.AgentProfileBridgeSnapshot, error) {
+	return s.prof, nil
+}
+
+func TestBuildHardenedExecutor_CordisDynamicDiscoveryAndGracefulDegradation(t *testing.T) {
+	ctx := context.Background()
+	bus := drivers.NewMemoryEventBus()
+	t.Cleanup(func() { _ = bus.Close() })
+	c := extruntime.NewContainer()
+
+	sc := workflows.StepContext{
+		OrgID:        "org-1",
+		SpaceID:      "space-1",
+		SpaceSlug:    "org-all",
+		WorkflowID:   "wf-cordis",
+		WorkflowName: "Cordis Decoupled WF",
+		RunID:        "run-cordis",
+		StepIndex:    2,
+	}
+
+	exec := BuildHardenedExecutor(Deps{
+		Container: c,
+		EventBus:  bus,
+		PublicURL: "https://fdbase.example",
+	})
+
+	// 1. Channels disabled: Notify still publishes EventBus event and degrades cleanly to 0 channels_delivered.
+	raw, err := exec.Notify(ctx, sc, json.RawMessage(`{"channel_slugs":["slack"],"message":"hello"}`))
+	if err != nil {
+		t.Fatalf("Notify without channels failed: %v", err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil || out["delivered"] != true || out["channels_delivered"] != float64(0) {
+		t.Fatalf("unexpected degraded Notify output: %s err=%v", raw, err)
+	}
+
+	// 2. Channels hot-mounted via Cordis CapIMChannelCardPoster: Notify discovers poster dynamically.
+	poster := &stubChannelCardPoster{}
+	disposePoster := extruntime.Provide(c.RootScope(), extruntime.CapIMChannelCardPoster, contracts.IMChannelCardPoster(poster))
+	rawTargeted, err := exec.Notify(ctx, sc, json.RawMessage(`{"channel_slugs":["slack","feishu"],"message":"alert"}`))
+	if err != nil {
+		t.Fatalf("Notify with Cordis poster failed: %v", err)
+	}
+	if err := json.Unmarshal(rawTargeted, &out); err != nil || out["channels_delivered"] != float64(2) || len(poster.sent) != 2 {
+		t.Fatalf("expected 2 targeted deliveries, got out=%s sent=%v err=%v", rawTargeted, poster.sent, err)
+	}
+	rawBroadcast, err := exec.Notify(ctx, sc, json.RawMessage(`{"broadcast_channel":true,"message":"broadcast"}`))
+	if err != nil {
+		t.Fatalf("Notify broadcast failed: %v", err)
+	}
+	if err := json.Unmarshal(rawBroadcast, &out); err != nil || out["channels_delivered"] != float64(1) || poster.broadcast != 1 {
+		t.Fatalf("expected 1 broadcast delivery, got out=%s broadcast=%d err=%v", rawBroadcast, poster.broadcast, err)
+	}
+
+	// 3. Unmount poster -> returns cleanly to 0 channels_delivered.
+	disposePoster()
+	rawAfter, err := exec.Notify(ctx, sc, json.RawMessage(`{"broadcast_channel":true,"message":"after-unmount"}`))
+	if err != nil {
+		t.Fatalf("Notify after unmount failed: %v", err)
+	}
+	if err := json.Unmarshal(rawAfter, &out); err != nil || out["channels_delivered"] != float64(0) {
+		t.Fatalf("expected 0 deliveries after unmount, got %s err=%v", rawAfter, err)
+	}
+
+	// 4. Verify dynamic CapAgentProfileReader resolution via Container.
+	deps := Deps{Container: c}
+	if deps.resolveAgentProfiles() != nil {
+		t.Fatalf("expected nil AgentProfileReader before provide")
+	}
+	dispProf := extruntime.Provide(c.RootScope(), extruntime.CapAgentProfileReader, contracts.AgentProfileReader(stubProfileReader{
+		prof: &contracts.AgentProfileBridgeSnapshot{ID: "p1", Name: "Analyst", TargetNodeSlug: "gpu-1"},
+	}))
+	if r := deps.resolveAgentProfiles(); r == nil {
+		t.Fatalf("expected dynamic AgentProfileReader from Container")
+	} else if got, err := r.GetProfile(ctx, "org-1", "p1"); err != nil || got.TargetNodeSlug != "gpu-1" {
+		t.Fatalf("unexpected profile lookup: %+v err=%v", got, err)
+	}
+	dispProf()
+	if deps.resolveAgentProfiles() != nil {
+		t.Fatalf("expected nil AgentProfileReader after dispose")
 	}
 }

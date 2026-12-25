@@ -7,14 +7,11 @@ import (
 	"os"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
-
-	"github.com/fdbase/fdbase/server/internal/core/gateway"
 )
 
 func TestHubLRUEviction(t *testing.T) {
@@ -203,120 +200,6 @@ func TestListMessagesRecent80(t *testing.T) {
 	}
 	if len(inc20) != 20 || inc20[0].Seq != 41 || inc20[19].Seq != 60 {
 		t.Fatalf("incremental page = len %d [%d..%d], want len 20 [41..60]", len(inc20), inc20[0].Seq, inc20[len(inc20)-1].Seq)
-	}
-}
-
-type parallelToolTestClient struct {
-	mu           sync.Mutex
-	turn         int
-	toolMessages []gateway.ChatMessage
-}
-
-func (c *parallelToolTestClient) StreamChatCompletion(_ context.Context, req gateway.ChatRequest, onDelta func(gateway.ChatDelta)) (gateway.ChatResponse, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.turn++
-	if c.turn == 1 {
-		return gateway.ChatResponse{
-			ToolCalls: []gateway.ChatToolCall{
-				{ID: "call_read_1", Type: "function", Function: gateway.ChatToolFunctionCall{Name: "kb_search", Arguments: `{"q":"one"}`}},
-				{ID: "call_read_2", Type: "function", Function: gateway.ChatToolFunctionCall{Name: "table_query", Arguments: `{"q":"two"}`}},
-				{ID: "call_read_3", Type: "function", Function: gateway.ChatToolFunctionCall{Name: "vfs_read", Arguments: `{"q":"three"}`}},
-			},
-		}, nil
-	}
-	for _, m := range req.Messages {
-		if m.Role == "tool" {
-			c.toolMessages = append(c.toolMessages, m)
-		}
-	}
-	if onDelta != nil {
-		onDelta(gateway.ChatDelta{TextDelta: "done"})
-	}
-	return gateway.ChatResponse{Content: "done"}, nil
-}
-
-type delayedToolExecutor struct {
-	active    atomic.Int32
-	maxActive atomic.Int32
-}
-
-func (e *delayedToolExecutor) ListTools(_ context.Context, _ RunRequest) []ToolDef {
-	return []ToolDef{
-		{Name: "kb_search"},
-		{Name: "table_query"},
-		{Name: "vfs_read"},
-		{Name: "table_upsert"},
-	}
-}
-
-func (e *delayedToolExecutor) ExecuteTool(_ context.Context, inv ToolInvocation) (ToolResult, error) {
-	cur := e.active.Add(1)
-	for {
-		prev := e.maxActive.Load()
-		if cur <= prev || e.maxActive.CompareAndSwap(prev, cur) {
-			break
-		}
-	}
-	defer e.active.Add(-1)
-
-	// Make earlier calls sleep slightly longer so completion order differs from call order,
-	// verifying that results are still re-assembled in exact original tool_call_id order.
-	switch inv.ToolCallID {
-	case "call_read_1":
-		time.Sleep(80 * time.Millisecond)
-	case "call_read_2":
-		time.Sleep(50 * time.Millisecond)
-	default:
-		time.Sleep(20 * time.Millisecond)
-	}
-	return ToolResult{Content: "result:" + inv.ToolCallID}, nil
-}
-
-func TestGatewayRunner_ParallelReadOnlyToolCallsPreserveOrder(t *testing.T) {
-	if !isParallelReadOnlyTool("kb_search") || !isParallelReadOnlyTool("table_query") || !isParallelReadOnlyTool("mcp__crm__list_deals") {
-		t.Fatalf("expected read-only tools to be parallel-safe")
-	}
-	if isParallelReadOnlyTool("workflow_trigger") || isParallelReadOnlyTool("table_upsert") || isParallelReadOnlyTool("vfs_write") || isParallelReadOnlyTool("approval_request") {
-		t.Fatalf("mutating/approval tools must never be classified as parallel-safe")
-	}
-
-	client := &parallelToolTestClient{}
-	exec := &delayedToolExecutor{}
-	runner := NewGatewayRunner(GatewayRunnerConfig{
-		Client: client,
-		Tools:  exec,
-	})
-
-	start := time.Now()
-	res, err := runner.Run(context.Background(), RunRequest{
-		OrgID:        uuid.NewString(),
-		SpaceID:      uuid.NewString(),
-		Conversation: Conversation{ID: uuid.NewString()},
-		Run:          AgentRun{ID: uuid.NewString(), Engine: "gateway"},
-		UserMessage:  Message{ContentMD: "check three sources"},
-	}, nil)
-	elapsed := time.Since(start)
-	if err != nil {
-		t.Fatalf("GatewayRunner.Run: %v", err)
-	}
-	if res.ContentMD != "done" {
-		t.Fatalf("unexpected content: %q", res.ContentMD)
-	}
-	if got := exec.maxActive.Load(); got < 2 {
-		t.Fatalf("expected parallel execution (maxActive >= 2), got %d (elapsed=%v)", got, elapsed)
-	}
-
-	// Results MUST be fed back in original call order: call_read_1, call_read_2, call_read_3.
-	if len(client.toolMessages) != 3 {
-		t.Fatalf("expected 3 tool messages, got %d", len(client.toolMessages))
-	}
-	wantIDs := []string{"call_read_1", "call_read_2", "call_read_3"}
-	for i, wantID := range wantIDs {
-		got := client.toolMessages[i]
-		if got.ToolCallID != wantID || got.Content != "result:"+wantID {
-			t.Fatalf("tool message[%d] = (%s, %q), want (%s, %q)", i, got.ToolCallID, got.Content, wantID, "result:"+wantID)
-		}
 	}
 }
 

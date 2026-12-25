@@ -30,14 +30,24 @@ type BindOptions struct {
 	OnMount func(slug string, scope *extruntime.Scope, params *RegisterParams)
 	// OnUnmount is invoked after a disconnected peer's Scope has been disposed.
 	OnUnmount func(slug string)
+	// PrincipalResolver optionally resolves the authenticated extsdk.Principal for incoming
+	// /api/v1/ext/routes/<slug> requests before forwarding via http.invoke. When nil or returning
+	// ok=false, the proxy falls back to extsdk.PrincipalFromContext(r.Context()).
+	PrincipalResolver func(r *http.Request) (extsdk.Principal, bool)
+	// EventPublisher optionally receives validated plugin -> host `event.publish` domain events.
+	EventPublisher func(ctx context.Context, pluginSlug string, evt *extsdk.DomainEvent) error
+	// ApprovalCreator creates persistent L1 `core/approvals` requests for plugin -> host `approval.create`.
+	ApprovalCreator func(ctx context.Context, pluginSlug string, req extsdk.ApprovalCreateRequest) (*extsdk.ApprovalCreateResponse, error)
 }
 
 type runtimeBinding struct {
-	container       *extruntime.Container
-	reg             *registry.Registry
-	toolListTimeout time.Duration
-	onMount         func(slug string, scope *extruntime.Scope, params *RegisterParams)
-	onUnmount       func(slug string)
+	container         *extruntime.Container
+	reg               *registry.Registry
+	toolListTimeout   time.Duration
+	onMount           func(slug string, scope *extruntime.Scope, params *RegisterParams)
+	onUnmount         func(slug string)
+	principalResolver func(r *http.Request) (extsdk.Principal, bool)
+	hookScope         *extruntime.Scope
 
 	mu     sync.Mutex
 	scopes map[*Peer]*peerScopeEntry
@@ -63,16 +73,33 @@ func (h *Hub) BindRuntime(opts BindOptions) {
 		timeout = 2 * time.Second
 	}
 	b := &runtimeBinding{
-		container:       opts.Container,
-		reg:             opts.Registry,
-		toolListTimeout: timeout,
-		onMount:         opts.OnMount,
-		onUnmount:       opts.OnUnmount,
-		scopes:          make(map[*Peer]*peerScopeEntry),
+		container:         opts.Container,
+		reg:               opts.Registry,
+		toolListTimeout:   timeout,
+		onMount:           opts.OnMount,
+		onUnmount:         opts.OnUnmount,
+		principalResolver: opts.PrincipalResolver,
+		scopes:            make(map[*Peer]*peerScopeEntry),
+	}
+	if opts.Container != nil {
+		hookScope := opts.Container.RootScope().Fork(fmt.Sprintf("wire-hub-hooks:%p", h), extsdk.ScopeLevelHost)
+		hookScope.RegisterApprovalHook(h)
+		hookScope.RegisterSpaceDeleteHook(h)
+		b.hookScope = hookScope
 	}
 	h.mu.Lock()
+	prevBinding := h.binding
 	h.binding = b
+	if opts.EventPublisher != nil {
+		h.eventPublisher = opts.EventPublisher
+	}
+	if opts.ApprovalCreator != nil {
+		h.approvalCreator = opts.ApprovalCreator
+	}
 	h.mu.Unlock()
+	if prevBinding != nil && prevBinding.hookScope != nil {
+		_ = prevBinding.hookScope.Dispose(context.Background())
+	}
 }
 
 func isAllowedWireProvider(slug, provider string) bool {
@@ -271,12 +298,16 @@ func (b *runtimeBinding) mountPeerWithTools(ctx context.Context, slug string, pe
 		}
 	}
 
-	// 7. Mount remote HTTP route proxy (/api/v1/ext/routes/<slug>) when plugin declares http.invoke.
+	// 7. Mount remote HTTP route proxy (/api/v1/ext/routes/<slug>) when plugin declares http.invoke,
+	// and optional read-only static assets proxy (/apps/<slug>/*) when plugin declares UI assets.
 	if hasCapTag(params, MethodHTTPInvoke, "http.route", "http") {
 		routePrefix := "/api/v1/ext/routes/" + slug
-		if _, err := pluginScope.MountRouteE(routePrefix, newPeerHTTPProxy(routePrefix, peer)); err != nil {
+		if _, err := pluginScope.MountRouteE(routePrefix, newPeerHTTPProxy(routePrefix, peer, b.principalResolver)); err != nil {
 			return rollback(fmt.Errorf("wire: mount http route %q: %w", routePrefix, err))
 		}
+	}
+	if err := mountPeerStaticAssets(hostScope, slug, peer, params); err != nil {
+		return rollback(err)
 	}
 
 	if peer.IsClosed() || (ctx != nil && ctx.Err() != nil) {
@@ -332,6 +363,11 @@ func (b *runtimeBinding) closeAll() error {
 			if b.onUnmount != nil {
 				b.onUnmount(entry.slug)
 			}
+		}
+	}
+	if b.hookScope != nil {
+		if err := b.hookScope.Dispose(context.Background()); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
@@ -827,6 +863,7 @@ var (
 		"x-fdbase-org-id":       true,
 		"x-fdbase-user-id":      true,
 		"x-fdbase-user-role":    true,
+		"x-fdbase-space-slug":   true,
 	}
 	proxyStrippedResponseHeaders = map[string]bool{
 		"set-cookie":                       true,
@@ -837,7 +874,27 @@ var (
 	}
 )
 
-func newPeerHTTPProxy(routePrefix string, peer *Peer) http.Handler {
+func cloneForwardedPrincipal(p extsdk.Principal) extsdk.Principal {
+	out := extsdk.Principal{
+		UserID:    strings.TrimSpace(p.UserID),
+		OrgID:     strings.TrimSpace(p.OrgID),
+		Role:      strings.TrimSpace(p.Role),
+		SpaceSlug: strings.TrimSpace(p.SpaceSlug),
+		Attrs:     p.CloneAttrs(),
+	}
+	if len(p.Scopes) > 0 {
+		out.Scopes = append([]string(nil), p.Scopes...)
+	}
+	if len(p.SpaceRoles) > 0 {
+		out.SpaceRoles = make(map[string]string, len(p.SpaceRoles))
+		for k, v := range p.SpaceRoles {
+			out.SpaceRoles[k] = v
+		}
+	}
+	return out
+}
+
+func newPeerHTTPProxy(routePrefix string, peer *Peer, principalResolver func(*http.Request) (extsdk.Principal, bool)) http.Handler {
 	const maxProxyBodyBytes = 4 << 20
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		relPath := strings.TrimPrefix(r.URL.Path, routePrefix)
@@ -873,34 +930,28 @@ func newPeerHTTPProxy(routePrefix string, peer *Peer) http.Handler {
 				hdrs[k] = vals[0]
 			}
 		}
+		var principal extsdk.Principal
+		if principalResolver != nil {
+			if resolved, ok := principalResolver(r); ok {
+				principal = cloneForwardedPrincipal(resolved)
+			} else if ctxPrincipal, ok := extsdk.PrincipalFromContext(r.Context()); ok {
+				principal = cloneForwardedPrincipal(ctxPrincipal)
+			}
+		} else if ctxPrincipal, ok := extsdk.PrincipalFromContext(r.Context()); ok {
+			principal = cloneForwardedPrincipal(ctxPrincipal)
+		}
 		res, err := invokePeerHTTP(r.Context(), peer, HTTPInvokeParams{
-			Method:  r.Method,
-			Path:    relPath,
-			Query:   r.URL.RawQuery,
-			Headers: hdrs,
-			Body:    bodyRaw,
+			Principal: principal,
+			Method:    r.Method,
+			Path:      relPath,
+			Query:     r.URL.RawQuery,
+			Headers:   hdrs,
+			Body:      bodyRaw,
 		})
 		if err != nil {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusBadGateway)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			writeProxyError(w, http.StatusBadGateway, err.Error())
 			return
 		}
-		for k, v := range res.Headers {
-			lk := strings.ToLower(strings.TrimSpace(k))
-			if lk == "" || hopByHopHeaders[lk] || proxyStrippedResponseHeaders[lk] {
-				continue
-			}
-			w.Header().Set(k, v)
-		}
-		trimmedResBody := bytes.TrimSpace(res.Body)
-		hasBody := len(trimmedResBody) > 0 && !bytes.Equal(trimmedResBody, []byte("null"))
-		if w.Header().Get("Content-Type") == "" && hasBody {
-			w.Header().Set("Content-Type", "application/json")
-		}
-		w.WriteHeader(res.StatusCode)
-		if hasBody {
-			_, _ = w.Write(res.Body)
-		}
+		writePeerHTTPInvokeResponse(w, res)
 	})
 }

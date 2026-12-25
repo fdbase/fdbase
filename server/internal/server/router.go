@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -39,6 +38,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	"github.com/fdbase/fdbase/server/internal/platform/ha"
 	"github.com/fdbase/fdbase/server/internal/storage"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // nodeTokenPrefix references Layer 1 compute.NodeTokenPrefix (zero optional module imports).
@@ -200,6 +200,9 @@ func NewRouter(cfg ShellConfig, registrars ...httpx.RouteRegistrar) (chi.Router,
 	r.Use(middleware.Recoverer)
 	r.Use(bootIDMiddleware())
 	r.Use(securityHeadersMiddleware())
+	if cfg.Container != nil {
+		r.Use(pluginStaticAssetsMiddleware(cfg.Container))
+	}
 	r.Use(httpx.CaptureRequestMeta(cfg.Config.TrustedProxies, cfg.Config.PublicURL))
 	r.Use(httpx.ServerErrorLogger())
 	if cfg.Metrics != nil {
@@ -326,7 +329,7 @@ func NewRouter(cfg ShellConfig, registrars ...httpx.RouteRegistrar) (chi.Router,
 
 	// Dynamic Cordis plugin HTTP routes mounted via Scope.MountRoute (unmounting immediately returns 404).
 	if cfg.Container != nil {
-		var extHandler http.Handler = cfg.Container.Router()
+		var extHandler http.Handler = attachExtsdkPrincipalMiddleware(cfg.Auth, cfg.Store)(cfg.Container.Router())
 		if cfg.Auth != nil {
 			extHandler = auth.RequireAuth(cfg.Auth, cfg.Config.PublicURL, cfg.Config.TrustedProxies...)(extHandler)
 		}
@@ -849,16 +852,57 @@ func bootIDMiddleware() func(http.Handler) http.Handler {
 	}
 }
 
+// attachExtsdkPrincipalMiddleware projects the verified Layer 1 auth.Principal (and optional
+// ACL-verified space_slug) into extsdk.Principal on the request context so out-of-process
+// ext/wire http.invoke peers receive authenticated identity without ever trusting client headers.
+func attachExtsdkPrincipalMiddleware(authSvc *auth.Service, store storage.Store) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			p, authed := auth.PrincipalFromContext(r.Context())
+			extP := httpx.ExtsdkPrincipalFromAuth(p, authed, authSvc != nil)
+
+			reqSpaceSlug := ""
+			if r.URL != nil && r.URL.RawQuery != "" {
+				reqSpaceSlug = strings.TrimSpace(r.URL.Query().Get("space_slug"))
+			}
+			if reqSpaceSlug == "" {
+				reqSpaceSlug = strings.TrimSpace(r.Header.Get("X-FDBase-Space-Slug"))
+			}
+			if reqSpaceSlug != "" && store != nil {
+				orgID := extP.OrgID
+				if orgID == "" {
+					orgID = httpx.DefaultOrgID
+				}
+				if sp, err := store.GetSpaceBySlug(r.Context(), orgID, reqSpaceSlug); err == nil {
+					if authSvc == nil {
+						extP.SpaceSlug = sp.Slug
+						extP.SpaceRoles = map[string]string{sp.Slug: auth.PermAdmin}
+					} else if authed {
+						if perm, pErr := authSvc.EffectiveSpacePerm(r.Context(), p.User.ID, sp.ID); pErr == nil && perm != "" && perm != auth.PermNone {
+							extP.SpaceSlug = sp.Slug
+							extP.SpaceRoles = map[string]string{sp.Slug: perm}
+						}
+					}
+				}
+			}
+
+			next.ServeHTTP(w, r.WithContext(extsdk.WithPrincipal(r.Context(), extP)))
+		})
+	}
+}
+
 // securityHeadersMiddleware applies standard defense-in-depth HTTP response headers across
 // all routes (including /api/v1/* JSON/SSE endpoints), while preserving route-specific framing
-// and Referrer-Policy overrides for sandboxed iframe previews under /apps/*.
+// and Referrer-Policy overrides for sandboxed iframe previews under /apps/* and same-origin
+// L2 plugin UI routes under /api/v1/ext/routes/*.
 func securityHeadersMiddleware() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			h := w.Header()
 			h.Set("X-Content-Type-Options", "nosniff")
 			h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
-			if strings.HasPrefix(r.URL.Path, "/api/v1/ext/tables-olap-sandbox/") {
+			if strings.HasPrefix(r.URL.Path, "/api/v1/ext/routes/") ||
+				strings.HasPrefix(r.URL.Path, "/api/v1/ext/tables-olap-sandbox/") {
 				h.Set("X-Frame-Options", "SAMEORIGIN")
 			} else if !strings.HasPrefix(r.URL.Path, "/apps/") {
 				h.Set("X-Frame-Options", "DENY")
@@ -1197,7 +1241,7 @@ func isValidCSPOriginHost(host string) bool {
 	return true
 }
 
-func buildSPAFrameSrcDirective(configured []string) string {
+func resolveValidatedCSPOrigins(configured []string) []string {
 	var rawCandidates []string
 	if len(configured) > 0 {
 		rawCandidates = configured
@@ -1205,7 +1249,7 @@ func buildSPAFrameSrcDirective(configured []string) string {
 		rawCandidates = strings.Split(rawEnv, ",")
 	}
 	if len(rawCandidates) == 0 {
-		return "frame-src 'self'"
+		return nil
 	}
 	seen := make(map[string]struct{}, len(rawCandidates))
 	origins := make([]string, 0, len(rawCandidates))
@@ -1221,10 +1265,26 @@ func buildSPAFrameSrcDirective(configured []string) string {
 		origins = append(origins, norm)
 	}
 	if len(origins) == 0 {
-		return "frame-src 'self'"
+		return nil
 	}
 	sort.Strings(origins)
+	return origins
+}
+
+func buildSPAFrameSrcDirective(configured []string) string {
+	origins := resolveValidatedCSPOrigins(configured)
+	if len(origins) == 0 {
+		return "frame-src 'self'"
+	}
 	return "frame-src 'self' " + strings.Join(origins, " ")
+}
+
+func buildSPAFormActionDirective(configured []string) string {
+	origins := resolveValidatedCSPOrigins(configured)
+	if len(origins) == 0 {
+		return "form-action 'self'"
+	}
+	return "form-action 'self' " + strings.Join(origins, " ")
 }
 
 func mountSPA(r chi.Router, distDir string, brandMgr *brand.Manager, allowedEntryOrigins []string) {
@@ -1289,7 +1349,9 @@ func mountSPA(r chi.Router, distDir string, brandMgr *brand.Manager, allowedEntr
 	)
 	spaCSPSuffix := "'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss:; media-src 'self' blob:; " +
 		buildSPAFrameSrcDirective(allowedEntryOrigins) +
-		"; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+		"; object-src 'none'; base-uri 'self'; " +
+		buildSPAFormActionDirective(allowedEntryOrigins) +
+		"; frame-ancestors 'none'"
 	setSPASecurityHeaders := func(w http.ResponseWriter, nonce string) {
 		h := w.Header()
 		h.Set("X-Frame-Options", "DENY")
@@ -1421,69 +1483,4 @@ func NewDedicatedMetricsServer(addr string, cfg ShellConfig) *http.Server {
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
-}
-
-const (
-	TablesOLAPSandboxPrefix        = "/api/v1/ext/tables-olap-sandbox/"
-	TablesOLAPSandboxCSP           = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'none'; img-src 'none'; style-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
-	defaultTrustedESMImportMapJSON = `{"imports":{"@fdbase/shell-sdk":"/assets/shell-sdk-bridge.js","@fdbase/tone-ui":"/assets/tone-ui-bridge.js"}}`
-	olapSandboxIndexHTML           = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>FDBase OLAP Sandbox</title></head><body><script type="module" src="/api/v1/ext/tables-olap-sandbox/worker-host.js"></script></body></html>`
-	olapSandboxWorkerHostJS        = `globalThis.addEventListener("message",function(ev){if(!ev.data||ev.data.type!=="fdbase:olap:ping")return;if(ev.source&&typeof ev.source.postMessage==="function"){ev.source.postMessage({type:"fdbase:olap:pong",sandbox:"tables-olap-sandbox"},ev.origin||"*");}});`
-)
-
-var moduleScriptTagRe = regexp.MustCompile(`(?i)<script\b[^>]*\btype\s*=\s*["']?module["']?`)
-
-// injectTrustedESMImportMap injects <script type="importmap" nonce="..."> before any module script.
-func injectTrustedESMImportMap(rendered []byte, nonce string) []byte {
-	if len(rendered) == 0 {
-		return rendered
-	}
-	nonceAttr := ""
-	if n := strings.TrimSpace(nonce); n != "" {
-		nonceAttr = ` nonce="` + n + `"`
-	}
-	snippet := []byte(`<script type="importmap"` + nonceAttr + `>` + defaultTrustedESMImportMapJSON + "</script>\n")
-	insertIdx := -1
-	if loc := moduleScriptTagRe.FindIndex(rendered); loc != nil {
-		insertIdx = loc[0]
-	}
-	if headEnd := bytes.Index(bytes.ToLower(rendered), []byte("</head>")); headEnd >= 0 && (insertIdx < 0 || headEnd < insertIdx) {
-		insertIdx = headEnd
-	}
-	if insertIdx < 0 {
-		return append(snippet, rendered...)
-	}
-	out := make([]byte, 0, len(rendered)+len(snippet))
-	return append(append(append(out, rendered[:insertIdx]...), snippet...), rendered[insertIdx:]...)
-}
-
-func mountTablesOLAPSandbox(r chi.Router) {
-	handle := func(w http.ResponseWriter, req *http.Request) {
-		h := w.Header()
-		h.Set("Content-Security-Policy", TablesOLAPSandboxCSP)
-		h.Set("X-Content-Type-Options", "nosniff")
-		h.Set("X-Frame-Options", "SAMEORIGIN")
-		h.Set("Cache-Control", "no-store")
-		h.Set("Vary", "Cookie, Authorization")
-		h.Set("Cross-Origin-Resource-Policy", "same-origin")
-		h.Set("X-FDBase-Sandbox-Auth", "none")
-		if strings.TrimSpace(req.Header.Get("Cookie")) != "" || strings.TrimSpace(req.Header.Get("Authorization")) != "" {
-			httpx.WriteCodedStatusError(w, http.StatusForbidden, "SANDBOX_AUTH_CREDENTIALS_FORBIDDEN", "cookieless OLAP sandbox rejects cookies and authorization credentials")
-			return
-		}
-		switch strings.TrimSpace(chi.URLParam(req, "asset")) {
-		case "", "index.html":
-			h.Set("Content-Type", "text/html; charset=utf-8")
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(olapSandboxIndexHTML))
-		case "worker-host.js":
-			h.Set("Content-Type", "application/javascript; charset=utf-8")
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(olapSandboxWorkerHostJS))
-		default:
-			http.NotFound(w, req)
-		}
-	}
-	r.Get("/api/v1/ext/tables-olap-sandbox/", handle)
-	r.Get("/api/v1/ext/tables-olap-sandbox/{asset}", handle)
 }

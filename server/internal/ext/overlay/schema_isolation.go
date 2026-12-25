@@ -15,8 +15,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+type pgExecQueryer interface {
+	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
 
 // DefaultAppSchemaConnectionLimit caps concurrent PostgreSQL connections per isolated app_<slug> role.
 const DefaultAppSchemaConnectionLimit = 20
@@ -115,6 +121,13 @@ func EnsureAppSchemaIsolation(ctx context.Context, pool *pgxpool.Pool, slug stri
 	if pool == nil {
 		return nil, fmt.Errorf("%w: pgx pool is nil", ErrInvalidInput)
 	}
+	return ensureAppSchemaIsolationExec(ctx, pool, slug)
+}
+
+func ensureAppSchemaIsolationExec(ctx context.Context, exec pgExecQueryer, slug string) (*SchemaIsolationResult, error) {
+	if exec == nil {
+		return nil, fmt.Errorf("%w: pg executor is nil", ErrInvalidInput)
+	}
 	schemaName, err := AppSchemaNameForSlug(slug)
 	if err != nil {
 		return nil, err
@@ -128,24 +141,24 @@ func EnsureAppSchemaIsolation(ctx context.Context, pool *pgxpool.Pool, slug stri
 	roleIdent := pgx.Identifier{roleName}.Sanitize()
 
 	// 1. Create dedicated schema app_<slug>.
-	if _, err := pool.Exec(ctx, fmt.Sprintf(`CREATE SCHEMA IF NOT EXISTS %s`, schemaIdent)); err != nil {
+	if _, err := exec.Exec(ctx, fmt.Sprintf(`CREATE SCHEMA IF NOT EXISTS %s`, schemaIdent)); err != nil {
 		return nil, fmt.Errorf("overlay: create schema %s: %w", schemaName, err)
 	}
 
-	// 2. Create dedicated least-privilege NOLOGIN role if absent.
-	var roleExists bool
-	if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)`, roleName).Scan(&roleExists); err != nil {
-		return nil, fmt.Errorf("overlay: check role %s: %w", roleName, err)
-	}
-	if !roleExists {
-		createRoleSQL := fmt.Sprintf(`CREATE ROLE %s NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS`, roleIdent)
-		if _, err := pool.Exec(ctx, createRoleSQL); err != nil {
-			// Guard against concurrent creation race.
-			var nowExists bool
-			if err2 := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)`, roleName).Scan(&nowExists); err2 != nil || !nowExists {
-				return nil, fmt.Errorf("overlay: create role %s: %w", roleName, err)
-			}
-		}
+	// 2. Create dedicated least-privilege NOLOGIN role if absent (transaction-safe against duplicate races).
+	createRoleDO := fmt.Sprintf(`
+		DO $fdbase_role$
+		BEGIN
+			IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '%s') THEN
+				CREATE ROLE %s NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
+			END IF;
+		EXCEPTION WHEN duplicate_object THEN
+			NULL;
+		END
+		$fdbase_role$;
+	`, roleName, roleIdent)
+	if _, err := exec.Exec(ctx, createRoleDO); err != nil {
+		return nil, fmt.Errorf("overlay: create role %s: %w", roleName, err)
 	}
 
 	// 3. Enforce schema-scoped search_path and explicit REVOKE on public & core tables.
@@ -168,7 +181,7 @@ func EnsureAppSchemaIsolation(ctx context.Context, pool *pgxpool.Pool, slug stri
 		fmt.Sprintf(`ALTER DEFAULT PRIVILEGES IN SCHEMA %s GRANT ALL ON SEQUENCES TO %s`, schemaIdent, roleIdent),
 	}
 	for _, stmt := range stmts {
-		if _, err := pool.Exec(ctx, stmt); err != nil {
+		if _, err := exec.Exec(ctx, stmt); err != nil {
 			return nil, fmt.Errorf("overlay: apply isolation statement %q: %w", stmt, err)
 		}
 	}
@@ -193,7 +206,9 @@ func EnsureAppSchemaIsolation(ctx context.Context, pool *pgxpool.Pool, slug stri
 				'auth_sessions',
 				'model_providers',
 				'model_aliases',
-				'approval_requests'
+				'approval_requests',
+				'agent_runs',
+				'im_channels'
 			] LOOP
 				IF to_regclass('public.' || quote_ident(tbl)) IS NOT NULL THEN
 					EXECUTE format('REVOKE ALL ON TABLE public.%%I FROM PUBLIC', tbl);
@@ -203,7 +218,7 @@ func EnsureAppSchemaIsolation(ctx context.Context, pool *pgxpool.Pool, slug stri
 		END
 		$fdbase_iso$;
 	`, roleIdent)
-	if _, err := pool.Exec(ctx, revokeCoreDO); err != nil {
+	if _, err := exec.Exec(ctx, revokeCoreDO); err != nil {
 		return nil, fmt.Errorf("overlay: revoke core tables from PUBLIC and %s: %w", roleName, err)
 	}
 
@@ -354,4 +369,13 @@ func (s *Store) ProvisionSchemaCredentials(ctx context.Context, baseDatabaseURL,
 		return nil, fmt.Errorf("%w: overlay store not initialized", ErrInvalidInput)
 	}
 	return ProvisionAppSchemaCredentials(ctx, s.pool, baseDatabaseURL, slug)
+}
+
+// RevokeSchemaLogin revokes PostgreSQL LOGIN privileges (NOLOGIN + CONNECTION LIMIT 0) for
+// role_app_<slug> while preserving all app_<slug> schema data (never executes DROP TABLE/SCHEMA).
+func (s *Store) RevokeSchemaLogin(ctx context.Context, slug string) error {
+	if s == nil || s.pool == nil {
+		return fmt.Errorf("%w: overlay store not initialized", ErrInvalidInput)
+	}
+	return RevokeAppSchemaLogin(ctx, s.pool, slug)
 }

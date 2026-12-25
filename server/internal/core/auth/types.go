@@ -15,6 +15,11 @@ const (
 	RoleFDE    = "fde"
 	RoleMember = "member"
 
+	// RoleChannelPublic is the synthetic least-privilege role derived for @Agent
+	// tool/ontology invocations inside space-wide public #channels (DECISIONS #20 / L2-06).
+	// It is intentionally NOT accepted by ValidRole and can never be persisted to users.role.
+	RoleChannelPublic = "channel_public"
+
 	// Space grant permissions (strictly ordered: none(0) < read(1) < write(2) < admin(3)).
 	PermNone  = "none"
 	PermRead  = "read"
@@ -35,8 +40,9 @@ const (
 	StatusDisabled = "disabled"
 
 	// Auth methods attached to Principal.
-	AuthMethodCookie = "cookie"
-	AuthMethodBearer = "bearer"
+	AuthMethodCookie  = "cookie"
+	AuthMethodBearer  = "bearer"
+	AuthMethodDerived = "derived"
 
 	// SessionCookieName is the HttpOnly session cookie name.
 	SessionCookieName = "fdbase_session"
@@ -431,6 +437,66 @@ func cloneAttrValue(v any, depth int) any {
 	}
 }
 
+// IsPublicChannelVisibility reports whether visibility denotes a space-wide public #channel
+// ("space") subject to DECISIONS #20 minimal public visibility downgrade.
+func IsPublicChannelVisibility(visibility string) bool {
+	return strings.EqualFold(strings.TrimSpace(visibility), "space")
+}
+
+// IsPublicChannelPrincipal reports whether this principal has been downgraded to the
+// synthetic channel_public least-privilege execution identity.
+func (p Principal) IsPublicChannelPrincipal() bool {
+	return strings.EqualFold(strings.TrimSpace(p.User.Role), RoleChannelPublic)
+}
+
+// DerivePublicChannelPrincipal derives a least-privilege auth.Principal for tool and
+// ontology executions triggered inside a space-wide public #channel (visibility="space",
+// DECISIONS #20 / L2-06). It never mutates base or publicScopeAttrs.
+func DerivePublicChannelPrincipal(base Principal, spaceID string, publicScopeAttrs map[string]any) Principal {
+	sid := strings.TrimSpace(spaceID)
+	orgID := strings.TrimSpace(base.Org.ID)
+	if orgID == "" {
+		orgID = strings.TrimSpace(base.User.OrgID)
+	}
+
+	var attrs map[string]any
+	if len(publicScopeAttrs) > 0 {
+		attrs = cloneAttrMap(publicScopeAttrs, 0)
+	}
+	if attrs == nil {
+		attrs = make(map[string]any, 3)
+	}
+	attrs["visibility"] = "space"
+
+	var userID string
+	if sid != "" {
+		userID = "space:" + sid
+		attrs["public_space_id"] = sid
+		attrs["caller_principals"] = []string{userID}
+	} else {
+		delete(attrs, "public_space_id")
+		delete(attrs, "caller_principals")
+	}
+
+	return Principal{
+		User: User{
+			ID:     userID,
+			OrgID:  orgID,
+			Role:   RoleChannelPublic,
+			Status: StatusActive,
+		},
+		Org: Organization{
+			ID:   orgID,
+			Slug: strings.TrimSpace(base.Org.Slug),
+			Name: strings.TrimSpace(base.Org.Name),
+			Mode: strings.TrimSpace(base.Org.Mode),
+		},
+		AuthMethod: AuthMethodDerived,
+		Scopes:     []string{PermRead},
+		Attrs:      attrs,
+	}
+}
+
 // IsDesktopToken reports whether this principal authenticated using a scoped fdb_dt_ Desktop Bearer Token.
 func (p Principal) IsDesktopToken() bool {
 	return p.AuthMethod == AuthMethodBearer && strings.HasPrefix(p.TokenPrefix, DesktopTokenPrefix)
@@ -438,7 +504,7 @@ func (p Principal) IsDesktopToken() bool {
 
 // HasScope reports whether this principal's token grants scope (or wildcard "*").
 func (p Principal) HasScope(scope string) bool {
-	if p.AuthMethod == AuthMethodCookie {
+	if p.AuthMethod == AuthMethodCookie && !p.IsPublicChannelPrincipal() {
 		return true
 	}
 	want := strings.TrimSpace(scope)

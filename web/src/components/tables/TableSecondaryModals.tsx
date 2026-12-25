@@ -8,7 +8,7 @@ import { ToneDialog } from "@/components/ui/dialog";
 import { ToneFileDropzone, type ToneUploadFile } from "@/components/ui/file-dropzone";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneTextarea } from "@/components/ui/textarea";
-import { apiData, type TableFieldImpact, useDataT } from "@/lib/api-data";
+import { apiData, type TableFieldImpact } from "@/lib/api-data";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { TableField } from "@/types";
@@ -32,7 +32,6 @@ export function DeleteFieldImpactModal({
   onConfirmDelete,
 }: DeleteFieldImpactModalProps) {
   const { t, toneLocale } = useI18n();
-  const td = useDataT();
   const [impactRetryTick, setImpactRetryTick] = useState(0);
   const impactKey = open && field && tableId ? `${tableId}:${field.id}:${impactRetryTick}` : null;
   const [impactState, setImpactState] = useState<{
@@ -88,7 +87,7 @@ export function DeleteFieldImpactModal({
         if (!deleting) onClose();
       }}
       closeDisabled={deleting}
-      title={field ? td("tables.ext.deleteFieldTitle", { name: field.name }) : ""}
+      title={field ? t("tables.ext.deleteFieldTitle", { name: field.name }) : ""}
       maxWidth="sm"
       footer={
         <>
@@ -110,7 +109,7 @@ export function DeleteFieldImpactModal({
       }
     >
       <div className="space-y-3 text-[length:var(--tone-text-sm)] text-[var(--tone-ink-secondary)]">
-        <p>{td("tables.ext.deleteFieldConfirm")}</p>
+        <p>{t("tables.ext.deleteFieldConfirm")}</p>
         {loadingImpact ? (
           <div className="py-2">
             <ToneSkeleton variant="text" lines={2} />
@@ -141,14 +140,14 @@ export function DeleteFieldImpactModal({
                   locale={toneLocale}
                   title={toneLocale === "zh" ? "存在依赖关系" : "Dependent items found"}
                 >
-                  {td("tables.ext.deleteFieldDeps", { deps: deps.join(", ") })}
+                  {t("tables.ext.deleteFieldDeps", { deps: deps.join(", ") })}
                 </ToneAlert>
               )}
               <ToneCheckbox
                 size="sm"
                 checked={forceConfirmed}
                 onCheckedChange={(v) => setForceState({ key: impactKey, force: v })}
-                label={td("tables.ext.forceDeleteField")}
+                label={t("tables.ext.forceDeleteField")}
               />
             </div>
           )
@@ -174,7 +173,6 @@ export function TableCsvImportModal({
   onImport,
 }: CsvImportModalProps) {
   const { toneLocale, t } = useI18n();
-  const td = useDataT();
   const [csvState, setCsvState] = useState<{
     open: boolean;
     text: string;
@@ -219,7 +217,7 @@ export function TableCsvImportModal({
         if (!importing) onClose();
       }}
       closeDisabled={importing}
-      title={td("tables.ext.importCsvTitle")}
+      title={t("tables.ext.importCsvTitle")}
       maxWidth="lg"
       footer={
         <>
@@ -233,7 +231,7 @@ export function TableCsvImportModal({
             disabled={!csvText.trim()}
             onClick={() => void onImport(csvText)}
           >
-            {td("tables.ext.importCsvSubmit")}
+            {t("tables.ext.importCsvSubmit")}
           </ToneButton>
         </>
       }
@@ -254,7 +252,7 @@ export function TableCsvImportModal({
           multiple={false}
           maxFiles={1}
           disabled={importing}
-          hint={td("tables.ext.importCsvHint")}
+          hint={t("tables.ext.importCsvHint")}
           locale={toneLocale}
           onFilesSelected={(files) => void handleFilesSelected(files)}
           onRemoveFile={() => setCsvState({ open, text: "", files: [] })}

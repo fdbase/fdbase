@@ -7,7 +7,6 @@ import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneInputGroup, ToneInputGroupAddon } from "@/components/ui/input-group";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
-import { useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import { isImeComposing } from "@/lib/tone-runtime";
 
@@ -45,7 +44,6 @@ export function ProjectsTopBar({
   onRefresh,
 }: ProjectsTopBarProps) {
   const { t } = useI18n();
-  const td = useDataT();
 
   return (
     <TonePageHeader
@@ -75,7 +73,7 @@ export function ProjectsTopBar({
               value={statusFilter}
               onValueChange={(v) => onChangeStatusFilter(v as StatusFilter)}
               options={statusFilterOptions}
-              aria-label={td("projects.ext.statusFilterAll")}
+              aria-label={t("projects.ext.statusFilterAll")}
             />
           </div>
           <div className="min-w-0 flex-1 basis-[160px] sm:w-48 sm:flex-none">
@@ -98,8 +96,8 @@ export function ProjectsTopBar({
                     onChangeSearch("");
                   }
                 }}
-                placeholder={td("projects.ext.searchPlaceholder")}
-                aria-label={td("projects.ext.searchPlaceholder")}
+                placeholder={t("projects.ext.searchPlaceholder")}
+                aria-label={t("projects.ext.searchPlaceholder")}
               />
               {projectSearch && (
                 <ToneInputGroupAddon align="inline-end" className="bg-transparent px-1">

@@ -30,13 +30,16 @@ import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSidebarNav, type ToneSidebarNavGroup } from "@/components/ui/sidebar-nav";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneTransitionPanel } from "@/components/ui/transition-panel";
-import { useOpsT } from "@/lib/api-ops";
 import { apiSettingsOps, type OpsHealthOverview } from "@/lib/api-settings-ops";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { FdbNavigateHandler } from "@/lib/navigation";
 import { shouldShowL0UpdateDot } from "@/lib/system-update";
-import { useShellCapabilities } from "@/shell/plugin-registry";
+import {
+  type ShellSlotEntry,
+  useShellCapabilities,
+  useVisibleShellSlots,
+} from "@/shell/plugin-registry";
 import type {
   AuthMeResponse,
   AuthOrg,
@@ -64,9 +67,6 @@ const LazySettingsIntelligenceRouting = lazy(() =>
 );
 const LazySettingsUsageTab = lazy(() =>
   import("./settings/SettingsUsageTab").then((mod) => ({ default: mod.SettingsUsageTab })),
-);
-const LazySettingsChannelsTab = lazy(() =>
-  import("./SettingsChannelsTab").then((mod) => ({ default: mod.SettingsChannelsTab })),
 );
 const LazySettingsTeamTab = lazy(() =>
   import("./settings/SettingsTeamTab").then((mod) => ({ default: mod.SettingsTeamTab })),
@@ -199,6 +199,28 @@ function buildSettingsErrorState(
   };
 }
 
+interface SettingsTabSlotPayload {
+  refreshTick: number;
+}
+
+function renderSettingsTabSlot(
+  slot: ShellSlotEntry<SettingsTabSlotPayload>,
+  payload: SettingsTabSlotPayload,
+) {
+  if (typeof slot.render === "function") {
+    return slot.render(payload);
+  }
+  if (slot.lazyComponent) {
+    const LazyTabComponent = slot.lazyComponent;
+    return <LazyTabComponent refreshTick={payload.refreshTick} />;
+  }
+  if (slot.component) {
+    const TabComponent = slot.component;
+    return <TabComponent />;
+  }
+  return null;
+}
+
 function PanelFallback() {
   return (
     <ToneCard className="space-y-4 p-5">
@@ -225,12 +247,19 @@ export function SettingsView({
 }: SettingsViewProps) {
   const { locale, toneLocale, t } = useI18n();
   const isZh = locale === "zh-CN";
-  const tOps = useOpsT();
   const shellCapabilities = useShellCapabilities();
-  const channelsEnabled = shellCapabilities.isExtensionEnabled("ext-channels", [
-    "mod-channels",
-    "channels",
-  ]);
+  const registeredSettingsTabs = useVisibleShellSlots<SettingsTabSlotPayload>("settings.tab");
+  const channelsTabSlot = useMemo(
+    () =>
+      registeredSettingsTabs.find(
+        (slot) => slot.id === "settings.tab.channels" || slot.meta?.tabKey === "channels",
+      ),
+    [registeredSettingsTabs],
+  );
+  const channelsEnabled = Boolean(
+    channelsTabSlot &&
+    shellCapabilities.isExtensionEnabled("ext-channels", ["mod-channels", "channels"]),
+  );
 
   const tRef = useRef(t);
   useEffect(() => {
@@ -380,14 +409,14 @@ export function SettingsView({
     if (canEditOrgPrefs) {
       dailyItems.push({
         id: "workspace",
-        label: tOps("ops.settings.tab.workspace"),
+        label: t("ops.settings.tab.workspace"),
         icon: <Building2 {...iconProps} />,
       });
     }
     if (showTeamTab) {
       dailyItems.push({
         id: "team",
-        label: tOps("ops.settings.tab.team"),
+        label: t("ops.settings.tab.team"),
         icon: <Users {...iconProps} />,
       });
     }
@@ -460,7 +489,7 @@ export function SettingsView({
         items: [
           {
             id: "account",
-            label: tOps("ops.settings.tab.account"),
+            label: t("ops.settings.tab.account"),
             icon: <UserCircle2 {...iconProps} />,
           },
         ],
@@ -476,7 +505,6 @@ export function SettingsView({
     providers.length,
     showTeamTab,
     t,
-    tOps,
     updateStatus,
   ]);
 
@@ -558,7 +586,7 @@ export function SettingsView({
           <>
             {activeTab === "usage" && (
               <ToneButton variant="ghost" size="sm" onClick={handleOpenDashboard}>
-                {tOps("ops.settings.openUsageDashboard")}
+                {t("ops.settings.openUsageDashboard")}
                 <ArrowUpRight
                   className="h-3.5 w-3.5"
                   strokeWidth={TONE_ICON_STROKE}
@@ -800,9 +828,9 @@ export function SettingsView({
               </Suspense>
             )}
 
-            {activeTab === "channels" && channelsEnabled && (
+            {activeTab === "channels" && channelsEnabled && channelsTabSlot && (
               <Suspense fallback={<PanelFallback />}>
-                <LazySettingsChannelsTab refreshTick={channelsRefreshTick} />
+                {renderSettingsTabSlot(channelsTabSlot, { refreshTick: channelsRefreshTick })}
               </Suspense>
             )}
 

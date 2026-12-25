@@ -18,6 +18,7 @@ var (
 	CapExternalProjectionBackend = extruntime.NewToken[ExternalProjectionBackend]("mod.bridge.ontology_external_projection", "v2")
 	CapCollabLinkBackend         = extruntime.NewToken[CollabLinkBackend]("mod.bridge.ontology_collab_link", "v2")
 	CapWireActionExecutor        = extruntime.NewToken[WireActionExecutor]("mod.bridge.ontology_wire_action", "v2")
+	CapWireObjectBackend         = extruntime.NewToken[WireObjectBackend]("mod.bridge.ontology_wire_object", "v2")
 )
 
 // BackingRecord is the normalized row returned by any backing source adapter
@@ -150,6 +151,16 @@ type BatchCollabLinkBackend interface {
 type WireActionExecutor interface {
 	ExecuteAction(ctx context.Context, slug string, req extsdk.ActionExecuteRequest) (*extsdk.ActionExecuteResponse, error)
 	ExecuteConnectorWriteback(ctx context.Context, slug string, principal extsdk.Principal, req extsdk.WritebackRequest) (*extsdk.WritebackResponse, error)
+}
+
+// WireObjectBackend abstracts `wire_provider` out-of-process plugin reads and mutations
+// over `ext/wire` v2 (`ontology.query`, `ontology.get`, `ontology.mutate`) without importing `internal/ext/wire`.
+// Host-side modules/ontology ALWAYS enforces in-memory OSP row filtering and deterministic PSP field masking
+// on every record returned by a WireObjectBackend implementation.
+type WireObjectBackend interface {
+	QueryWireObjects(ctx context.Context, pluginSlug string, req extsdk.OntologyQueryRequest) (*extsdk.OntologyQueryResponse, error)
+	GetWireObject(ctx context.Context, pluginSlug string, req extsdk.OntologyGetRequest) (*extsdk.OntologyGetResponse, error)
+	MutateWireObject(ctx context.Context, pluginSlug string, req extsdk.OntologyMutateRequest) (*extsdk.OntologyMutateResponse, error)
 }
 
 // ApprovalCreateParams describes a HITL approval gate request routed to L1 `core/approvals`.

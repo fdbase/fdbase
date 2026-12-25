@@ -101,6 +101,7 @@ func (m *Module) Manifest() *extsdk.Manifest {
 				EventProjectionSynced,
 				EventWritebackCompleted,
 				EventWritebackFailed,
+				EventSyncPaused,
 			},
 		},
 		Permissions: extsdk.Permissions{

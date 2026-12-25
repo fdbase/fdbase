@@ -16,6 +16,7 @@ import type * as AgentRoomWorkbenchMod from "../components/hub/AgentRoomWorkbenc
 import type * as HubExportMod from "../components/hub/HubExport.tsx";
 import type * as HubInspectorPaneMod from "../components/hub/HubInspectorPane.tsx";
 import type * as ToolCallTimelineMod from "../components/hub/ToolCallTimeline.tsx";
+import type * as I18nMod from "../lib/i18n.tsx";
 import type { EnrichedApprovalItem } from "../lib/api-gov-ops.ts";
 import type { AgentProfile, MessageView, ToolCallView } from "../types.ts";
 
@@ -24,6 +25,7 @@ const WEB_ROOT = path.resolve(__dirname, "../..");
 
 describe("Hub, AgentRooms, Approvals & MobileCaptureSheet Tone AI adoption", () => {
   let server: ViteDevServer;
+  let i18nMod: typeof I18nMod;
   let toolTimelineMod: typeof ToolCallTimelineMod;
   let inspectorMod: typeof HubInspectorPaneMod;
   let roomMod: typeof AgentRoomWorkbenchMod;
@@ -33,22 +35,32 @@ describe("Hub, AgentRooms, Approvals & MobileCaptureSheet Tone AI adoption", () 
 
   before(async () => {
     server = await createTestViteServer(WEB_ROOT);
-    [toolTimelineMod, inspectorMod, roomMod, exportMod, approvalDetailMod, approvalDiffMod] =
-      (await Promise.all([
-        server.ssrLoadModule("/src/components/hub/ToolCallTimeline.tsx"),
-        server.ssrLoadModule("/src/components/hub/HubInspectorPane.tsx"),
-        server.ssrLoadModule("/src/components/hub/AgentRoomWorkbench.tsx"),
-        server.ssrLoadModule("/src/components/hub/HubExport.tsx"),
-        server.ssrLoadModule("/src/components/approvals/ApprovalDetailPane.tsx"),
-        server.ssrLoadModule("/src/components/approvals/ApprovalDiffViewer.tsx"),
-      ])) as [
-        typeof ToolCallTimelineMod,
-        typeof HubInspectorPaneMod,
-        typeof AgentRoomWorkbenchMod,
-        typeof HubExportMod,
-        typeof ApprovalDetailPaneMod,
-        typeof ApprovalDiffViewerMod,
-      ];
+    [
+      i18nMod,
+      toolTimelineMod,
+      inspectorMod,
+      roomMod,
+      exportMod,
+      approvalDetailMod,
+      approvalDiffMod,
+    ] = (await Promise.all([
+      server.ssrLoadModule("/src/lib/i18n.tsx"),
+      server.ssrLoadModule("/src/components/hub/ToolCallTimeline.tsx"),
+      server.ssrLoadModule("/src/components/hub/HubInspectorPane.tsx"),
+      server.ssrLoadModule("/src/components/hub/AgentRoomWorkbench.tsx"),
+      server.ssrLoadModule("/src/components/hub/HubExport.tsx"),
+      server.ssrLoadModule("/src/components/approvals/ApprovalDetailPane.tsx"),
+      server.ssrLoadModule("/src/components/approvals/ApprovalDiffViewer.tsx"),
+    ])) as [
+      typeof I18nMod,
+      typeof ToolCallTimelineMod,
+      typeof HubInspectorPaneMod,
+      typeof AgentRoomWorkbenchMod,
+      typeof HubExportMod,
+      typeof ApprovalDetailPaneMod,
+      typeof ApprovalDiffViewerMod,
+    ];
+    await Promise.all([i18nMod.loadLocaleDict("zh-CN"), i18nMod.loadLocaleDict("en")]);
   });
 
   after(async () => {
@@ -67,10 +79,14 @@ describe("Hub, AgentRooms, Approvals & MobileCaptureSheet Tone AI adoption", () 
       },
     ];
     const singleHtml = renderToStaticMarkup(
-      React.createElement(toolTimelineMod.ToolCallTimeline, {
-        toolCalls: singleCall,
-        locale: "en",
-      }),
+      React.createElement(
+        i18nMod.I18nProvider,
+        { initialLocale: "en" },
+        React.createElement(toolTimelineMod.ToolCallTimeline, {
+          toolCalls: singleCall,
+          locale: "en",
+        }),
+      ),
     );
     assert.match(singleHtml, /data-slot="tone-tool-call-card"/);
     assert.match(singleHtml, /kb_search/);
@@ -91,10 +107,14 @@ describe("Hub, AgentRooms, Approvals & MobileCaptureSheet Tone AI adoption", () 
     assert.equal(traceSteps[1]?.diff?.length, 2);
 
     const multiHtml = renderToStaticMarkup(
-      React.createElement(toolTimelineMod.ToolCallTimeline, {
-        toolCalls: multiCalls,
-        locale: "zh",
-      }),
+      React.createElement(
+        i18nMod.I18nProvider,
+        { initialLocale: "zh-CN" },
+        React.createElement(toolTimelineMod.ToolCallTimeline, {
+          toolCalls: multiCalls,
+          locale: "zh",
+        }),
+      ),
     );
     assert.match(multiHtml, /data-slot="tone-tool-trace"/);
     assert.match(multiHtml, /执行轨迹/);
@@ -294,28 +314,32 @@ describe("Hub, AgentRooms, Approvals & MobileCaptureSheet Tone AI adoption", () 
     assert.match(diffHtml, /<ins[^>]*>135<\/ins>/);
 
     const detailHtml = renderToStaticMarkup(
-      React.createElement(approvalDetailMod.ApprovalDetailPane, {
-        item: sampleApproval,
-        spaces: [
-          {
-            id: "sp-1",
-            slug: "sales",
-            name: "Sales",
-            kind: "department",
-            description: "",
-            mount_path: "",
-          },
-        ],
-        locale: "en-US",
-        isZh: false,
-        canDecide: true,
-        noteValue: "",
-        onNoteChange: () => {},
-        submitting: false,
-        batchBusy: false,
-        onDecide: () => {},
-        onCancel: () => {},
-      }),
+      React.createElement(
+        i18nMod.I18nProvider,
+        { initialLocale: "en" },
+        React.createElement(approvalDetailMod.ApprovalDetailPane, {
+          item: sampleApproval,
+          spaces: [
+            {
+              id: "sp-1",
+              slug: "sales",
+              name: "Sales",
+              kind: "department",
+              description: "",
+              mount_path: "",
+            },
+          ],
+          locale: "en-US",
+          isZh: false,
+          canDecide: true,
+          noteValue: "",
+          onNoteChange: () => {},
+          submitting: false,
+          batchBusy: false,
+          onDecide: () => {},
+          onCancel: () => {},
+        }),
+      ),
     );
     assert.match(detailHtml, /data-slot="tone-approval-card"/);
     assert.match(detailHtml, /data-slot="tone-inline-review"/);

@@ -13,7 +13,6 @@ import { ToneInput } from "@/components/ui/input";
 import { ToneInputGroup, ToneInputGroupAddon } from "@/components/ui/input-group";
 import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
-import { useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import type { FdbNavigateHandler } from "@/lib/navigation";
 import { isImeComposing } from "@/lib/tone-runtime";
@@ -68,7 +67,6 @@ export function ProjectMemoryTab({
   onOpenCitationUrl,
 }: ProjectMemoryTabProps) {
   const { toneLocale, t } = useI18n();
-  const td = useDataT();
 
   return (
     <div className="space-y-4">
@@ -98,8 +96,8 @@ export function ProjectMemoryTab({
                   onChangeMemorySearch("");
                 }
               }}
-              placeholder={td("projects.ext.memorySearchPlaceholder")}
-              aria-label={td("projects.ext.memorySearchPlaceholder")}
+              placeholder={t("projects.ext.memorySearchPlaceholder")}
+              aria-label={t("projects.ext.memorySearchPlaceholder")}
             />
             {memorySearch && (
               <ToneInputGroupAddon align="inline-end" className="bg-transparent px-1">
@@ -212,7 +210,7 @@ export function ProjectMemoryTab({
                               strokeWidth={TONE_ICON_STROKE}
                               absoluteStrokeWidth
                             />
-                            {td("projects.ext.memoryRevise")}
+                            {t("projects.ext.memoryRevise")}
                           </ToneButton>
                           <ToneButton
                             variant="ghost"
@@ -225,7 +223,7 @@ export function ProjectMemoryTab({
                               strokeWidth={TONE_ICON_STROKE}
                               absoluteStrokeWidth
                             />
-                            {td("projects.ext.memoryArchive")}
+                            {t("projects.ext.memoryArchive")}
                           </ToneButton>
                         </div>
                       )}
@@ -250,7 +248,7 @@ export function ProjectMemoryTab({
                       mem.supersedes_id
                         ? [
                             {
-                              key: td("projects.ext.memoryDiffTitle"),
+                              key: t("projects.ext.memoryDiffTitle"),
                               value: mem.supersedes_id.slice(0, 8),
                             },
                           ]
@@ -274,7 +272,7 @@ export function ProjectMemoryTab({
                         size="xs"
                         onClick={() => onOpenProposeMemory(mem)}
                       >
-                        {td("projects.ext.memoryRevise")}
+                        {t("projects.ext.memoryRevise")}
                       </ToneButton>
                     }
                   >
@@ -297,12 +295,12 @@ export function ProjectMemoryTab({
                     defaultOpen={mem.status === "proposed"}
                     trigger={
                       <span className="font-sans tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
-                        {td("projects.ext.memoryDiffTitle")} · v{prevMem.version} → v{mem.version}
+                        {t("projects.ext.memoryDiffTitle")} · v{prevMem.version} → v{mem.version}
                       </span>
                     }
                   >
                     <ToneDiffViewer
-                      filename={`${td("projects.ext.memoryDiffTitle")} · v${prevMem.version} → v${mem.version}`}
+                      filename={`${t("projects.ext.memoryDiffTitle")} · v${prevMem.version} → v${mem.version}`}
                       oldCode={prevMem.content_md}
                       newCode={mem.content_md}
                       collapseThreshold={0}

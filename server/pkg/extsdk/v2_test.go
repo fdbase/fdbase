@@ -252,3 +252,83 @@ func TestTrustedESMManifestV2AndHostSDKRange(t *testing.T) {
 		t.Fatalf("expected structured *HostSDKIncompatibleError, got %#v", err)
 	}
 }
+
+func TestPrincipalContextHelpers(t *testing.T) {
+	if _, ok := extsdk.PrincipalFromContext(nil); ok {
+		t.Fatal("expected false for nil context")
+	}
+	if _, ok := extsdk.PrincipalFromContext(t.Context()); ok {
+		t.Fatal("expected false for empty context")
+	}
+	want := extsdk.Principal{
+		UserID:     "u-42",
+		OrgID:      "org-1",
+		Role:       extsdk.RoleMember,
+		SpaceSlug:  "sales-dept",
+		Scopes:     []string{"space:read"},
+		SpaceRoles: map[string]string{"sales-dept": "write"},
+	}
+	ctx := extsdk.WithPrincipal(t.Context(), want)
+	got, ok := extsdk.PrincipalFromContext(ctx)
+	if !ok {
+		t.Fatal("expected principal in context")
+	}
+	if got.UserID != want.UserID || got.Role != want.Role || got.SpaceSlug != want.SpaceSlug || got.SpaceRoles["sales-dept"] != "write" {
+		t.Fatalf("unexpected principal round-trip: %+v", got)
+	}
+}
+
+func TestPreviewTabSlotPropsValidation(t *testing.T) {
+	validSlot := extsdk.UISlotContribution{
+		ID:    "generic-doc-preview",
+		Slot:  extsdk.UISlotSpacePreviewTab,
+		Title: map[string]string{"en": "Document Preview", "zh-CN": "文档预览"},
+		Props: map[string]any{
+			"file_match": map[string]any{
+				"extensions": []string{".pdf", ".bin"},
+				"mime_types": []string{"application/pdf"},
+				"max_bytes":  int64(50 << 20),
+			},
+			"default_for_binary": true,
+			"render_mode":        extsdk.PreviewRenderModeStreamPDF,
+			"modes":              []string{extsdk.PreviewModeView},
+			"platforms":          []string{extsdk.PlatformWeb, extsdk.PlatformDesktop, extsdk.PlatformMobile},
+			"mobile_fallback": map[string]any{
+				"mode":            "summary_card",
+				"title_zh":        "文档预览",
+				"title_en":        "Document Preview",
+				"hint_zh":         "请在桌面或 Web 端查看",
+				"hint_en":         "Open on Web or Desktop",
+				"action_label_zh": "在浏览器中打开",
+				"action_label_en": "Open in browser",
+			},
+			"session_endpoint": "/api/v1/ext/routes/ext-preview/session",
+		},
+	}
+	if err := validSlot.Validate(); err != nil {
+		t.Fatalf("expected valid space.previewTab slot, got %v", err)
+	}
+
+	invalidCases := []struct {
+		name  string
+		props map[string]any
+	}{
+		{"bad_render_mode", map[string]any{"render_mode": "raw_html"}},
+		{"bad_mode", map[string]any{"modes": []string{"view", "delete"}}},
+		{"bad_platform", map[string]any{"platforms": []string{"web", "watchos"}}},
+		{"negative_max_bytes", map[string]any{"file_match": map[string]any{"max_bytes": -1}}},
+		{"external_session_endpoint", map[string]any{"session_endpoint": "https://evil.example/session"}},
+		{"protocol_relative_session_endpoint", map[string]any{"session_endpoint": "//evil.example/session"}},
+		{"traversal_session_endpoint", map[string]any{"session_endpoint": "/api/v1/ext/routes/../secret"}},
+		{"javascript_session_endpoint", map[string]any{"session_endpoint": "javascript:alert(1)"}},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			slot := validSlot
+			slot.Props = tc.props
+			if err := slot.Validate(); err == nil {
+				t.Fatalf("expected validation error for %s, got nil", tc.name)
+			}
+		})
+	}
+}

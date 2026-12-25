@@ -89,7 +89,23 @@ type Service struct {
 
 	syncMu     sync.Mutex
 	syncActive map[string]struct{}
+
+	nowFn func() time.Time
+
+	bounceMu      sync.Mutex
+	bounceHistory map[string][]time.Time
+
+	autoL1RateMu   sync.Mutex
+	autoL1RateHits map[string][]time.Time
 }
+
+const connectorSourceSelectCols = `id::text, org_id::text, space_id::text, slug, name, driver, plugin_slug,
+	source_table, sync_mode, cursor_column, sync_interval_sec, supports_writeback,
+	writeback_operations, auto_approve_operations, egress_domains, config_json,
+	(secrets_enc IS NOT NULL AND secrets_enc <> ''), secret_keys,
+	(webhook_token IS NOT NULL AND webhook_token <> ''), cursor_state,
+	status, sync_paused, sync_paused_reason, sync_paused_at,
+	last_synced_at, last_error, COALESCE(created_by::text, ''), created_at, updated_at`
 
 // Compile-time assertions proving Service implements L2 zero-import cross-brick interfaces.
 var (
@@ -311,6 +327,10 @@ func (s *Service) CreateSource(ctx context.Context, in CreateSourceInput) (*Conn
 			return nil, fmt.Errorf("%w: invalid writeback operation %q", ErrInvalidInput, op)
 		}
 	}
+	autoApproveOps := normalizeStringSlice(in.AutoApproveOperations)
+	if err := validateAutoApproveOperations(autoApproveOps); err != nil {
+		return nil, err
+	}
 	egressDomains := normalizeStringSlice(in.EgressDomains)
 
 	cfgMap := in.Config
@@ -350,6 +370,7 @@ func (s *Service) CreateSource(ctx context.Context, in CreateSourceInput) (*Conn
 		return nil, fmt.Errorf("%w: marshal config: %v", ErrInvalidInput, err)
 	}
 	wbOpsJSON, _ := json.Marshal(wbOps)
+	autoOpsJSON, _ := json.Marshal(autoApproveOps)
 	egressJSON, _ := json.Marshal(egressDomains)
 	secretKeysJSON, _ := json.Marshal(secretKeys)
 
@@ -364,25 +385,21 @@ func (s *Service) CreateSource(ctx context.Context, in CreateSourceInput) (*Conn
 		INSERT INTO connector_sources (
 			id, org_id, space_id, slug, name, driver, plugin_slug, source_table,
 			sync_mode, cursor_column, sync_interval_sec, supports_writeback,
-			writeback_operations, egress_domains, config_json, secrets_enc, secret_keys,
+			writeback_operations, auto_approve_operations, egress_domains, config_json, secrets_enc, secret_keys,
 			status, created_by
 		)
 		VALUES (
 			$1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8,
 			$9, $10, $11, $12,
-			$13::jsonb, $14::jsonb, $15::jsonb, $16, $17::jsonb,
-			$18, $19::uuid
+			$13::jsonb, $14::jsonb, $15::jsonb, $16::jsonb, $17, $18::jsonb,
+			$19, $20::uuid
 		)
-		RETURNING id::text, org_id::text, space_id::text, slug, name, driver, plugin_slug,
-		          source_table, sync_mode, cursor_column, sync_interval_sec, supports_writeback,
-		          writeback_operations, egress_domains, config_json,
-		          (secrets_enc IS NOT NULL AND secrets_enc <> ''), secret_keys, cursor_state,
-		          status, last_synced_at, last_error, COALESCE(created_by::text, ''), created_at, updated_at
+		RETURNING ` + connectorSourceSelectCols + `
 	`
 	src, err := scanConnectorSource(s.pool.QueryRow(ctx, q,
 		id, orgID, spaceID, slug, name, string(in.Driver), pluginSlug, sourceTable,
 		string(syncMode), strings.TrimSpace(in.CursorColumn), syncInterval, in.SupportsWriteback,
-		wbOpsJSON, egressJSON, cfgJSON, secretsEnc, secretKeysJSON,
+		wbOpsJSON, autoOpsJSON, egressJSON, cfgJSON, secretsEnc, secretKeysJSON,
 		SourceStatusReady, createdBy,
 	))
 	if err != nil {
@@ -403,11 +420,7 @@ func (s *Service) GetSource(ctx context.Context, orgID, id string) (*ConnectorSo
 		return nil, ErrNotFound
 	}
 	const q = `
-		SELECT id::text, org_id::text, space_id::text, slug, name, driver, plugin_slug,
-		       source_table, sync_mode, cursor_column, sync_interval_sec, supports_writeback,
-		       writeback_operations, egress_domains, config_json,
-		       (secrets_enc IS NOT NULL AND secrets_enc <> ''), secret_keys, cursor_state,
-		       status, last_synced_at, last_error, COALESCE(created_by::text, ''), created_at, updated_at
+		SELECT ` + connectorSourceSelectCols + `
 		FROM connector_sources
 		WHERE id = $1::uuid AND ($2 = '' OR org_id = $2::uuid)
 	`
@@ -427,11 +440,7 @@ func (s *Service) GetSourceBySlug(ctx context.Context, orgID, spaceID, slug stri
 		return nil, ErrDatabaseRequired
 	}
 	const q = `
-		SELECT id::text, org_id::text, space_id::text, slug, name, driver, plugin_slug,
-		       source_table, sync_mode, cursor_column, sync_interval_sec, supports_writeback,
-		       writeback_operations, egress_domains, config_json,
-		       (secrets_enc IS NOT NULL AND secrets_enc <> ''), secret_keys, cursor_state,
-		       status, last_synced_at, last_error, COALESCE(created_by::text, ''), created_at, updated_at
+		SELECT ` + connectorSourceSelectCols + `
 		FROM connector_sources
 		WHERE space_id = $1::uuid AND slug = $2 AND ($3 = '' OR org_id = $3::uuid)
 	`
@@ -451,11 +460,7 @@ func (s *Service) ListSources(ctx context.Context, orgID, spaceID string) ([]Con
 		return nil, ErrDatabaseRequired
 	}
 	const q = `
-		SELECT id::text, org_id::text, space_id::text, slug, name, driver, plugin_slug,
-		       source_table, sync_mode, cursor_column, sync_interval_sec, supports_writeback,
-		       writeback_operations, egress_domains, config_json,
-		       (secrets_enc IS NOT NULL AND secrets_enc <> ''), secret_keys, cursor_state,
-		       status, last_synced_at, last_error, COALESCE(created_by::text, ''), created_at, updated_at
+		SELECT ` + connectorSourceSelectCols + `
 		FROM connector_sources
 		WHERE space_id = $1::uuid AND ($2 = '' OR org_id = $2::uuid)
 		ORDER BY created_at ASC
@@ -488,11 +493,7 @@ func (s *Service) ListSourcesBySpaces(ctx context.Context, orgID string, spaceID
 		return []ConnectorSource{}, nil
 	}
 	const q = `
-		SELECT id::text, org_id::text, space_id::text, slug, name, driver, plugin_slug,
-		       source_table, sync_mode, cursor_column, sync_interval_sec, supports_writeback,
-		       writeback_operations, egress_domains, config_json,
-		       (secrets_enc IS NOT NULL AND secrets_enc <> ''), secret_keys, cursor_state,
-		       status, last_synced_at, last_error, COALESCE(created_by::text, ''), created_at, updated_at
+		SELECT ` + connectorSourceSelectCols + `
 		FROM connector_sources
 		WHERE space_id = ANY($1::uuid[]) AND ($2 = '' OR org_id = $2::uuid)
 		ORDER BY created_at ASC
@@ -569,6 +570,13 @@ func (s *Service) UpdateSource(ctx context.Context, orgID, id string, in UpdateS
 	if supportsWB && len(wbOps) == 0 {
 		return nil, fmt.Errorf("%w: supports_writeback requires at least one writeback_operation", ErrInvalidInput)
 	}
+	autoApproveOps := existing.AutoApproveOperations
+	if in.AutoApproveOperations != nil {
+		autoApproveOps = normalizeStringSlice(in.AutoApproveOperations)
+		if err := validateAutoApproveOperations(autoApproveOps); err != nil {
+			return nil, err
+		}
+	}
 	egressDomains := existing.EgressDomains
 	if in.EgressDomains != nil {
 		egressDomains = normalizeStringSlice(in.EgressDomains)
@@ -588,6 +596,28 @@ func (s *Service) UpdateSource(ctx context.Context, orgID, id string, in UpdateS
 			status = st
 		default:
 			return nil, fmt.Errorf("%w: invalid status %q", ErrInvalidInput, st)
+		}
+	}
+	syncPaused := existing.SyncPaused
+	syncPausedReason := existing.SyncPausedReason
+	syncPausedAt := existing.SyncPausedAt
+	if in.SyncPaused != nil {
+		syncPaused = *in.SyncPaused
+		if !syncPaused {
+			syncPausedReason = ""
+			syncPausedAt = nil
+			if status == SourceStatusPaused {
+				status = SourceStatusReady
+			}
+		} else {
+			now := s.now()
+			if syncPausedAt == nil {
+				syncPausedAt = &now
+			}
+			if syncPausedReason == "" {
+				syncPausedReason = "paused by operator"
+			}
+			status = SourceStatusPaused
 		}
 	}
 
@@ -613,6 +643,7 @@ func (s *Service) UpdateSource(ctx context.Context, orgID, id string, in UpdateS
 		return nil, fmt.Errorf("%w: marshal config: %v", ErrInvalidInput, err)
 	}
 	wbOpsJSON, _ := json.Marshal(wbOps)
+	autoOpsJSON, _ := json.Marshal(autoApproveOps)
 	egressJSON, _ := json.Marshal(egressDomains)
 
 	var (
@@ -640,18 +671,16 @@ func (s *Service) UpdateSource(ctx context.Context, orgID, id string, in UpdateS
 			UPDATE connector_sources
 			SET name = $1, source_table = $2, sync_mode = $3, cursor_column = $4,
 			    sync_interval_sec = $5, supports_writeback = $6, writeback_operations = $7::jsonb,
-			    egress_domains = $8::jsonb, config_json = $9::jsonb, status = $10,
-			    secrets_enc = $11, secret_keys = $12::jsonb, updated_at = now()
-			WHERE id = $13::uuid AND org_id = $14::uuid
-			RETURNING id::text, org_id::text, space_id::text, slug, name, driver, plugin_slug,
-			          source_table, sync_mode, cursor_column, sync_interval_sec, supports_writeback,
-			          writeback_operations, egress_domains, config_json,
-			          (secrets_enc IS NOT NULL AND secrets_enc <> ''), secret_keys, cursor_state,
-			          status, last_synced_at, last_error, COALESCE(created_by::text, ''), created_at, updated_at
+			    auto_approve_operations = $8::jsonb, egress_domains = $9::jsonb, config_json = $10::jsonb,
+			    status = $11, sync_paused = $12, sync_paused_reason = $13, sync_paused_at = $14,
+			    secrets_enc = $15, secret_keys = $16::jsonb, updated_at = now()
+			WHERE id = $17::uuid AND org_id = $18::uuid
+			RETURNING ` + connectorSourceSelectCols + `
 		`
 		row = s.pool.QueryRow(ctx, q,
 			name, sourceTable, string(syncMode), cursorCol,
-			syncInterval, supportsWB, wbOpsJSON, egressJSON, cfgJSON, status,
+			syncInterval, supportsWB, wbOpsJSON, autoOpsJSON, egressJSON, cfgJSON,
+			status, syncPaused, syncPausedReason, syncPausedAt,
 			secretsEnc, secretKeysJSON, existing.ID, existing.OrgID,
 		)
 	} else {
@@ -659,18 +688,16 @@ func (s *Service) UpdateSource(ctx context.Context, orgID, id string, in UpdateS
 			UPDATE connector_sources
 			SET name = $1, source_table = $2, sync_mode = $3, cursor_column = $4,
 			    sync_interval_sec = $5, supports_writeback = $6, writeback_operations = $7::jsonb,
-			    egress_domains = $8::jsonb, config_json = $9::jsonb, status = $10,
+			    auto_approve_operations = $8::jsonb, egress_domains = $9::jsonb, config_json = $10::jsonb,
+			    status = $11, sync_paused = $12, sync_paused_reason = $13, sync_paused_at = $14,
 			    updated_at = now()
-			WHERE id = $11::uuid AND org_id = $12::uuid
-			RETURNING id::text, org_id::text, space_id::text, slug, name, driver, plugin_slug,
-			          source_table, sync_mode, cursor_column, sync_interval_sec, supports_writeback,
-			          writeback_operations, egress_domains, config_json,
-			          (secrets_enc IS NOT NULL AND secrets_enc <> ''), secret_keys, cursor_state,
-			          status, last_synced_at, last_error, COALESCE(created_by::text, ''), created_at, updated_at
+			WHERE id = $15::uuid AND org_id = $16::uuid
+			RETURNING ` + connectorSourceSelectCols + `
 		`
 		row = s.pool.QueryRow(ctx, q,
 			name, sourceTable, string(syncMode), cursorCol,
-			syncInterval, supportsWB, wbOpsJSON, egressJSON, cfgJSON, status,
+			syncInterval, supportsWB, wbOpsJSON, autoOpsJSON, egressJSON, cfgJSON,
+			status, syncPaused, syncPausedReason, syncPausedAt,
 			existing.ID, existing.OrgID,
 		)
 	}
@@ -857,7 +884,7 @@ func (s *Service) queryProjections(ctx context.Context, filter extsdk.Projection
 	listSQL := fmt.Sprintf(`
 		SELECT p.id::text, p.org_id::text, p.space_id::text, p.connector_id::text, cs.slug,
 		       p.source_system, p.source_table, p.source_pk, p.payload_jsonb,
-		       p.cursor_value, p.source_checksum, COALESCE(p.sync_run_id::text, ''),
+		       p.cursor_value, p.source_checksum, p.source_etag, COALESCE(p.sync_run_id::text, ''),
 		       p.synced_at, p.deleted_at
 		FROM connector_projections p
 		JOIN connector_sources cs ON cs.id = p.connector_id
@@ -882,7 +909,7 @@ func (s *Service) queryProjections(ctx context.Context, filter extsdk.Projection
 		if err := rows.Scan(
 			&r.ID, &r.OrgID, &r.SpaceID, &r.ConnectorID, &r.ConnectorSlug,
 			&r.SourceSystem, &r.SourceTable, &r.SourcePK, &rawPayload,
-			&r.CursorValue, &r.SourceChecksum, &r.SyncRunID,
+			&r.CursorValue, &r.SourceChecksum, &r.SourceETag, &r.SyncRunID,
 			&r.SyncedAt, &r.DeletedAt,
 		); err != nil {
 			return nil, 0, err
@@ -1098,33 +1125,41 @@ func normalizeStringSlice(in []string) []string {
 
 func scanConnectorSource(row pgx.Row) (*ConnectorSource, error) {
 	var (
-		src        ConnectorSource
-		driverStr  string
-		syncStr    string
-		wbOpsRaw   []byte
-		egressRaw  []byte
-		cfgRaw     []byte
-		keysRaw    []byte
-		cursorRaw  []byte
-		lastSyncAt *time.Time
+		src          ConnectorSource
+		driverStr    string
+		syncStr      string
+		wbOpsRaw     []byte
+		autoOpsRaw   []byte
+		egressRaw    []byte
+		cfgRaw       []byte
+		keysRaw      []byte
+		cursorRaw    []byte
+		syncPausedAt *time.Time
+		lastSyncAt   *time.Time
 	)
 	err := row.Scan(
 		&src.ID, &src.OrgID, &src.SpaceID, &src.Slug, &src.Name, &driverStr, &src.PluginSlug,
 		&src.SourceTable, &syncStr, &src.CursorColumn, &src.SyncIntervalSec, &src.SupportsWriteback,
-		&wbOpsRaw, &egressRaw, &cfgRaw,
-		&src.HasSecrets, &keysRaw, &cursorRaw,
-		&src.Status, &lastSyncAt, &src.LastError, &src.CreatedBy, &src.CreatedAt, &src.UpdatedAt,
+		&wbOpsRaw, &autoOpsRaw, &egressRaw, &cfgRaw,
+		&src.HasSecrets, &keysRaw, &src.HasWebhookToken, &cursorRaw,
+		&src.Status, &src.SyncPaused, &src.SyncPausedReason, &syncPausedAt,
+		&lastSyncAt, &src.LastError, &src.CreatedBy, &src.CreatedAt, &src.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
 	}
 	src.Driver = extsdk.ConnectorDriverKind(driverStr)
 	src.SyncMode = extsdk.SyncMode(syncStr)
+	src.SyncPausedAt = syncPausedAt
 	src.LastSyncedAt = lastSyncAt
 
 	_ = json.Unmarshal(wbOpsRaw, &src.WritebackOperations)
 	if src.WritebackOperations == nil {
 		src.WritebackOperations = []string{}
+	}
+	_ = json.Unmarshal(autoOpsRaw, &src.AutoApproveOperations)
+	if src.AutoApproveOperations == nil {
+		src.AutoApproveOperations = []string{}
 	}
 	_ = json.Unmarshal(egressRaw, &src.EgressDomains)
 	if src.EgressDomains == nil {

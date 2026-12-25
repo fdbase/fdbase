@@ -16,10 +16,10 @@ import (
 
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/ext/bridge"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/platform/compute"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	"github.com/fdbase/fdbase/server/internal/platform/ha"
+	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 )
 
 type stubRemoteBridge struct {
@@ -96,7 +96,7 @@ func TestInternalClusterEndpoints_TamperedBodyAndReplayRejected(t *testing.T) {
 
 func TestListRuntimes_FailClosedOnDBError(t *testing.T) {
 	// Simulate an authenticated user while Compute.ListNodes fails (nil PG pool -> ErrDatabaseRequired).
-	reg := conversations.NewRunnerRegistry(conversations.WithNodeBridge(&stubRemoteBridge{
+	reg := agent.NewRunnerRegistry(agent.WithNodeBridge(&stubRemoteBridge{
 		nodes: []drivers.OnlineComputeNode{
 			{
 				Slug: "other-org-secret-node",
@@ -112,8 +112,8 @@ func TestListRuntimes_FailClosedOnDBError(t *testing.T) {
 		Auth:           auth.NewService(nil, nil),
 		Compute:        compute.NewService(compute.Config{}), // nil pool -> ListNodes returns error
 		RunnerRegistry: reg,
-		LocalModelProbe: func(context.Context) []conversations.RemoteLocalModel {
-			return []conversations.RemoteLocalModel{}
+		LocalModelProbe: func(context.Context) []drivers.RemoteLocalModel {
+			return []drivers.RemoteLocalModel{}
 		},
 	}
 

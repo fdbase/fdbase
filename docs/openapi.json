@@ -1069,6 +1069,162 @@
         ],
         "type": "object"
       },
+      "AdoptExternalMigrationInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/AdoptExternalMigrationInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "dry_run": {
+            "description": "Inspect table existence, row counts, and cross-schema FKs without modifying PostgreSQL",
+            "type": "boolean"
+          },
+          "plugin_slug": {
+            "description": "Allowlisted extracted workspace plugin slug (workspace-calendar, workspace-meetings, workspace-projects, workspace-hub-chat)",
+            "type": "string"
+          },
+          "rollback": {
+            "description": "Move tables back from app_\u003cslug\u003e to public and clear the external_owned marker",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "plugin_slug"
+        ],
+        "type": "object"
+      },
+      "AdoptExternalResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/AdoptExternalResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "applied": {
+            "type": "boolean"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "executed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "external_owned_marked": {
+            "type": "boolean"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "module_slugs": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "planned_actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "plugin_slug": {
+            "type": "string"
+          },
+          "role_name": {
+            "type": "string"
+          },
+          "tables": {
+            "items": {
+              "$ref": "#/components/schemas/AdoptTableReport"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "target_schema": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "plugin_slug",
+          "module_slugs",
+          "target_schema",
+          "role_name",
+          "mode",
+          "dry_run",
+          "applied",
+          "external_owned_marked",
+          "tables",
+          "executed_at"
+        ],
+        "type": "object"
+      },
+      "AdoptTableReport": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "cross_schema_fks": {
+            "items": {
+              "$ref": "#/components/schemas/CrossSchemaFKInfo"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "final_location": {
+            "type": "string"
+          },
+          "initial_location": {
+            "type": "string"
+          },
+          "preserved_indexes": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "row_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "table_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "table_name",
+          "initial_location",
+          "final_location",
+          "row_count",
+          "action"
+        ],
+        "type": "object"
+      },
       "AgentOutput": {
         "additionalProperties": false,
         "properties": {
@@ -2812,6 +2968,18 @@
             "type": "string"
           },
           "pathGlob": {
+            "type": "string"
+          },
+          "plugin": {
+            "type": "string"
+          },
+          "pluginSlug": {
+            "type": "string"
+          },
+          "resourceKind": {
+            "type": "string"
+          },
+          "resourceType": {
             "type": "string"
           },
           "sourceTable": {
@@ -5679,6 +5847,15 @@
             "readOnly": true,
             "type": "string"
           },
+          "auto_approve_operations": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "config": {
             "additionalProperties": {},
             "type": "object"
@@ -5709,6 +5886,9 @@
             ]
           },
           "has_secrets": {
+            "type": "boolean"
+          },
+          "has_webhook_token": {
             "type": "boolean"
           },
           "id": {
@@ -5761,6 +5941,16 @@
           "sync_mode": {
             "type": "string"
           },
+          "sync_paused": {
+            "type": "boolean"
+          },
+          "sync_paused_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "sync_paused_reason": {
+            "type": "string"
+          },
           "updated_at": {
             "format": "date-time",
             "type": "string"
@@ -5787,11 +5977,14 @@
           "sync_interval_sec",
           "supports_writeback",
           "writeback_operations",
+          "auto_approve_operations",
           "egress_domains",
           "config",
           "has_secrets",
           "secret_keys",
+          "has_webhook_token",
           "status",
+          "sync_paused",
           "created_at",
           "updated_at"
         ],
@@ -7862,6 +8055,52 @@
         },
         "type": "object"
       },
+      "CreateScopedFileTicketInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/CreateScopedFileTicketInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "mode": {
+            "default": "read",
+            "description": "Ticket access mode (read or write)",
+            "enum": [
+              "",
+              "read",
+              "write"
+            ],
+            "type": "string"
+          },
+          "path": {
+            "description": "Optional alias for rel_path",
+            "type": "string"
+          },
+          "plugin_id": {
+            "description": "Target plugin slug or extension ID",
+            "minLength": 1,
+            "type": "string"
+          },
+          "rel_path": {
+            "description": "Space-relative path to the target file",
+            "type": "string"
+          },
+          "ttl_seconds": {
+            "description": "Optional TTL in seconds (clamped to 30..900, default 300)",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "plugin_id"
+        ],
+        "type": "object"
+      },
       "CreateSkillBodyInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -7919,6 +8158,15 @@
             "format": "uri",
             "readOnly": true,
             "type": "string"
+          },
+          "auto_approve_operations": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "config": {
             "additionalProperties": {},
@@ -8421,6 +8669,47 @@
           "enabled",
           "created_at",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "CrossSchemaFKInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "columns": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "constraint_name": {
+            "type": "string"
+          },
+          "created_index": {
+            "type": "string"
+          },
+          "dropped": {
+            "type": "boolean"
+          },
+          "has_index": {
+            "type": "boolean"
+          },
+          "ref_schema": {
+            "type": "string"
+          },
+          "ref_table": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "constraint_name",
+          "columns",
+          "ref_schema",
+          "ref_table",
+          "has_index",
+          "dropped"
         ],
         "type": "object"
       },
@@ -10755,7 +11044,12 @@
             "type": "string"
           },
           "approval_id": {
-            "minLength": 1,
+            "type": "string"
+          },
+          "approval_policy": {
+            "type": "string"
+          },
+          "channel_visibility": {
             "type": "string"
           },
           "connector_id": {
@@ -10788,12 +11082,14 @@
           },
           "space_slug": {
             "type": "string"
+          },
+          "trigger_source": {
+            "type": "string"
           }
         },
         "required": [
           "idempotency_key",
-          "operation",
-          "approval_id"
+          "operation"
         ],
         "type": "object"
       },
@@ -11657,6 +11953,98 @@
         ],
         "type": "object"
       },
+      "FederatedOpenAPIDocument": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/FederatedOpenAPIDocument.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "components": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "info": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "openapi": {
+            "type": "string"
+          },
+          "paths": {
+            "additionalProperties": {
+              "additionalProperties": {},
+              "type": "object"
+            },
+            "type": "object"
+          },
+          "x-fdbase-plugins": {
+            "items": {
+              "$ref": "#/components/schemas/FederatedPluginSummary"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "openapi",
+          "info",
+          "paths",
+          "components",
+          "x-fdbase-plugins"
+        ],
+        "type": "object"
+      },
+      "FederatedPluginSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "assets_path": {
+            "type": "string"
+          },
+          "base_path": {
+            "type": "string"
+          },
+          "methods": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "path_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "spec_source": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug",
+          "base_path",
+          "spec_source",
+          "path_count"
+        ],
+        "type": "object"
+      },
       "Field": {
         "additionalProperties": false,
         "properties": {
@@ -11728,6 +12116,21 @@
           "sensitive",
           "created_at",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "FieldConflict": {
+        "additionalProperties": false,
+        "properties": {
+          "base": {},
+          "field": {
+            "type": "string"
+          },
+          "local": {},
+          "remote": {}
+        },
+        "required": [
+          "field"
         ],
         "type": "object"
       },
@@ -12285,6 +12688,168 @@
           "bundle_config",
           "installed_at",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "FolderMeta": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/FolderMeta.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "display_title": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "parent_path": {
+            "type": "string"
+          },
+          "portal_sort_order": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "portal_visible": {
+            "type": "boolean"
+          },
+          "rel_path": {
+            "type": "string"
+          },
+          "space_slug": {
+            "type": "string"
+          },
+          "storefront_file_path": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "space_slug",
+          "rel_path",
+          "parent_path",
+          "display_title",
+          "summary",
+          "storefront_file_path",
+          "portal_visible",
+          "portal_sort_order",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "FolderStorefront": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/FolderStorefront.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "can_edit": {
+            "type": "boolean"
+          },
+          "content_md": {
+            "type": "string"
+          },
+          "display_title": {
+            "type": "string"
+          },
+          "folder_name": {
+            "type": "string"
+          },
+          "folder_path": {
+            "type": "string"
+          },
+          "handbooks": {
+            "items": {
+              "$ref": "#/components/schemas/StorefrontItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "has_storefront": {
+            "type": "boolean"
+          },
+          "is_root": {
+            "type": "boolean"
+          },
+          "portal_sort_order": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "portal_visible": {
+            "type": "boolean"
+          },
+          "source_files": {
+            "items": {
+              "$ref": "#/components/schemas/StorefrontItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "space_slug": {
+            "type": "string"
+          },
+          "storefront_file": {
+            "$ref": "#/components/schemas/StorefrontFileInfo"
+          },
+          "storefront_file_path": {
+            "type": "string"
+          },
+          "subfolders": {
+            "items": {
+              "$ref": "#/components/schemas/StorefrontSubfolder"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "summary": {
+            "type": "string"
+          },
+          "view": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "space_slug",
+          "folder_path",
+          "folder_name",
+          "is_root",
+          "view",
+          "can_edit",
+          "display_title",
+          "summary",
+          "storefront_file_path",
+          "portal_visible",
+          "portal_sort_order",
+          "has_storefront",
+          "content_md",
+          "subfolders",
+          "handbooks",
+          "source_files"
         ],
         "type": "object"
       },
@@ -13148,6 +13713,50 @@
         "required": [
           "engine",
           "available"
+        ],
+        "type": "object"
+      },
+      "HealthAttentionDoc": {
+        "additionalProperties": false,
+        "properties": {
+          "authority_tier": {
+            "type": "string"
+          },
+          "file_id": {
+            "type": "string"
+          },
+          "lifecycle_status": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "next_review_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "owner_id": {
+            "type": "string"
+          },
+          "rel_path": {
+            "type": "string"
+          },
+          "review_state": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file_id",
+          "rel_path",
+          "name",
+          "lifecycle_status",
+          "review_state",
+          "authority_tier",
+          "updated_at"
         ],
         "type": "object"
       },
@@ -15085,6 +15694,78 @@
         ],
         "type": "object"
       },
+      "KnowledgeGap": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/KnowledgeGap.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "hit_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_seen_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "pinned_answer_md": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "resolved_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "resolved_by": {
+            "type": "string"
+          },
+          "resolved_target_uri": {
+            "type": "string"
+          },
+          "sample_query": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "unique_askers": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "space_id",
+          "sample_query",
+          "reason",
+          "hit_count",
+          "unique_askers",
+          "status",
+          "resolved_target_uri",
+          "pinned_answer_md",
+          "last_seen_at",
+          "created_at"
+        ],
+        "type": "object"
+      },
       "L2BuildResult": {
         "additionalProperties": false,
         "properties": {
@@ -16073,6 +16754,33 @@
         ],
         "type": "object"
       },
+      "ListConflictsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListConflictsOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SyncConflict"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "ListConnectorSyncRunsOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -16550,6 +17258,47 @@
           }
         },
         "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ListKnowledgeGapsResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListKnowledgeGapsResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/KnowledgeGap"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "k_threshold": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "space_slug": {
+            "type": "string"
+          },
+          "suppressed_count": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "space_slug",
+          "k_threshold",
+          "suppressed_count",
           "items"
         ],
         "type": "object"
@@ -17262,6 +18011,37 @@
           }
         },
         "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ListSupervisedPluginsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListSupervisedPluginsOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ManagedPluginStatus"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "local_exec_enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "local_exec_enabled",
           "items"
         ],
         "type": "object"
@@ -18092,6 +18872,102 @@
         },
         "required": [
           "name"
+        ],
+        "type": "object"
+      },
+      "ManagedPluginStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ManagedPluginStatus.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "healthy": {
+            "type": "boolean"
+          },
+          "installed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "last_error": {
+            "type": "string"
+          },
+          "last_health_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "package_sha256": {
+            "type": "string"
+          },
+          "pg_isolation": {
+            "type": "string"
+          },
+          "pid": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "platform_arch": {
+            "type": "string"
+          },
+          "platform_os": {
+            "type": "string"
+          },
+          "restart_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "schema_name": {
+            "type": "string"
+          },
+          "schema_role": {
+            "type": "string"
+          },
+          "signature_key_id": {
+            "type": "string"
+          },
+          "signature_verified": {
+            "type": "boolean"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "stopped_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "wire_token_id": {
+            "type": "string"
+          },
+          "wire_token_scope": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug",
+          "version",
+          "state",
+          "restart_count",
+          "platform_os",
+          "platform_arch",
+          "package_sha256",
+          "signature_verified",
+          "installed_at",
+          "healthy"
         ],
         "type": "object"
       },
@@ -20567,6 +21443,43 @@
         },
         "type": "object"
       },
+      "PatchFolderMetaInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/PatchFolderMetaInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "display_title": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "portal_sort_order": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "portal_visible": {
+            "type": "boolean"
+          },
+          "storefront_file_path": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
       "PatchRecordCellsInput": {
         "additionalProperties": false,
         "properties": {
@@ -20612,6 +21525,38 @@
         "required": [
           "cells"
         ],
+        "type": "object"
+      },
+      "PatchSpaceKBGapInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/PatchSpaceKBGapInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "pinned_answer_md": {
+            "type": "string"
+          },
+          "resolved_target_uri": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "",
+              "open",
+              "resolved",
+              "dismissed",
+              "in_progress",
+              "ignored"
+            ],
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "PathFilters": {
@@ -21508,6 +22453,9 @@
             "type": "object"
           },
           "source_checksum": {
+            "type": "string"
+          },
+          "source_etag": {
             "type": "string"
           },
           "source_pk": {
@@ -22917,6 +23865,9 @@
           "source_checksum": {
             "type": "string"
           },
+          "source_etag": {
+            "type": "string"
+          },
           "source_pk": {
             "type": "string"
           },
@@ -23882,6 +24833,32 @@
         ],
         "type": "object"
       },
+      "ResolveConflictInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ResolveConflictInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "merged_payload": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "resolution": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "resolution"
+        ],
+        "type": "object"
+      },
       "ResolveResourceOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -24199,6 +25176,35 @@
         "required": [
           "ok",
           "revoked_sessions"
+        ],
+        "type": "object"
+      },
+      "RevokePluginSchemaLoginOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/RevokePluginSchemaLoginOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "revoked": {
+            "type": "boolean"
+          },
+          "schema_preserved": {
+            "type": "boolean"
+          },
+          "slug": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug",
+          "revoked",
+          "schema_preserved"
         ],
         "type": "object"
       },
@@ -24626,6 +25632,72 @@
         ],
         "type": "object"
       },
+      "RotatePluginSchemaCredentialsInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/RotatePluginSchemaCredentialsInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "schema_name": {
+            "description": "Optional explicit app_\u003cslug\u003e schema override for Tier 3 container plugins",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RotatePluginSchemaCredentialsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/RotatePluginSchemaCredentialsOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "connection_limit": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "role_name": {
+            "type": "string"
+          },
+          "rotated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "schema_name": {
+            "type": "string"
+          },
+          "scoped_database_url": {
+            "type": "string"
+          },
+          "search_path": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug",
+          "schema_name",
+          "role_name",
+          "search_path",
+          "scoped_database_url",
+          "connection_limit",
+          "rotated_at"
+        ],
+        "type": "object"
+      },
       "RotateWebhookResult": {
         "additionalProperties": false,
         "properties": {
@@ -24668,6 +25740,35 @@
           "signature_header",
           "timestamp_header",
           "delivery_id_header"
+        ],
+        "type": "object"
+      },
+      "RotateWebhookTokenResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/RotateWebhookTokenResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "connector_id": {
+            "type": "string"
+          },
+          "webhook_path": {
+            "type": "string"
+          },
+          "webhook_token": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "connector_id",
+          "webhook_token",
+          "webhook_path"
         ],
         "type": "object"
       },
@@ -25366,6 +26467,73 @@
             "type": "object"
           }
         },
+        "type": "object"
+      },
+      "ScopedFileTicketResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ScopedFileTicketResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "mime_type": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "plugin_id": {
+            "type": "string"
+          },
+          "preview_stream_url": {
+            "type": "string"
+          },
+          "preview_upload_url": {
+            "type": "string"
+          },
+          "rel_path": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "space_slug": {
+            "type": "string"
+          },
+          "stream_url": {
+            "type": "string"
+          },
+          "ticket": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ticket",
+          "expires_at",
+          "mode",
+          "space_slug",
+          "rel_path",
+          "plugin_id",
+          "sha256",
+          "size_bytes",
+          "mime_type",
+          "stream_url",
+          "preview_stream_url",
+          "preview_upload_url"
+        ],
         "type": "object"
       },
       "SearchGatewayCatalogOutputBody": {
@@ -26589,6 +27757,82 @@
         ],
         "type": "object"
       },
+      "SpaceKBHealth": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/SpaceKBHealth.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "attention_docs": {
+            "items": {
+              "$ref": "#/components/schemas/HealthAttentionDoc"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "deprecated_docs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "draft_docs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "freshness_rate": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "in_review_docs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "open_gaps_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "published_docs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "review_due_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "review_overdue_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "space_slug": {
+            "type": "string"
+          },
+          "total_docs": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "space_slug",
+          "total_docs",
+          "published_docs",
+          "draft_docs",
+          "in_review_docs",
+          "deprecated_docs",
+          "freshness_rate",
+          "review_due_count",
+          "review_overdue_count",
+          "open_gaps_count",
+          "attention_docs"
+        ],
+        "type": "object"
+      },
       "SpaceKBSearchInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -26599,6 +27843,15 @@
             ],
             "format": "uri",
             "readOnly": true,
+            "type": "string"
+          },
+          "context_scope": {
+            "enum": [
+              "",
+              "public",
+              "private",
+              "dm"
+            ],
             "type": "string"
           },
           "limit": {
@@ -27118,6 +28371,170 @@
         ],
         "type": "object"
       },
+      "StorefrontFileInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "authority_tier": {
+            "type": "string"
+          },
+          "candidate_version_no": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "file_id": {
+            "type": "string"
+          },
+          "lifecycle_status": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "published_version_no": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "rel_path": {
+            "type": "string"
+          },
+          "review_state": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rel_path",
+          "name",
+          "size_bytes",
+          "updated_at",
+          "lifecycle_status",
+          "review_state",
+          "authority_tier"
+        ],
+        "type": "object"
+      },
+      "StorefrontItem": {
+        "additionalProperties": false,
+        "properties": {
+          "acl_restricted": {
+            "type": "boolean"
+          },
+          "authority_tier": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "item_kind": {
+            "type": "string"
+          },
+          "lifecycle_status": {
+            "type": "string"
+          },
+          "mime_type": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "pinned": {
+            "type": "boolean"
+          },
+          "published_version_no": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "rel_path": {
+            "type": "string"
+          },
+          "review_state": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "rel_path",
+          "item_kind",
+          "mime_type",
+          "size_bytes",
+          "pinned",
+          "lifecycle_status",
+          "review_state",
+          "authority_tier",
+          "acl_restricted",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "StorefrontSubfolder": {
+        "additionalProperties": false,
+        "properties": {
+          "child_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "display_title": {
+            "type": "string"
+          },
+          "has_storefront": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "pinned": {
+            "type": "boolean"
+          },
+          "portal_sort_order": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "portal_visible": {
+            "type": "boolean"
+          },
+          "rel_path": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rel_path",
+          "name",
+          "display_title",
+          "summary",
+          "child_count",
+          "has_storefront",
+          "pinned",
+          "portal_visible",
+          "portal_sort_order",
+          "updated_at"
+        ],
+        "type": "object"
+      },
       "SummaryData": {
         "additionalProperties": false,
         "properties": {
@@ -27210,6 +28627,99 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "SyncConflict": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/SyncConflict.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "base_payload": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "conflicting_fields": {
+            "items": {
+              "$ref": "#/components/schemas/FieldConflict"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "connector_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "local_etag": {
+            "type": "string"
+          },
+          "local_payload": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "remote_etag": {
+            "type": "string"
+          },
+          "remote_payload": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "resolved_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "resolved_by": {
+            "type": "string"
+          },
+          "source_pk": {
+            "type": "string"
+          },
+          "source_table": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "space_id",
+          "connector_id",
+          "source_table",
+          "source_pk",
+          "base_payload",
+          "local_payload",
+          "remote_payload",
+          "conflicting_fields",
+          "status",
+          "created_at",
+          "updated_at"
+        ],
         "type": "object"
       },
       "SyncConnectorInputBody": {
@@ -29120,6 +30630,35 @@
         ],
         "type": "object"
       },
+      "UninstallSupervisedPluginOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/UninstallSupervisedPluginOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "schema_preserved": {
+            "type": "boolean"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "uninstalled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "slug",
+          "uninstalled",
+          "schema_preserved"
+        ],
+        "type": "object"
+      },
       "UnreadSummary": {
         "additionalProperties": false,
         "properties": {
@@ -30212,6 +31751,15 @@
             "readOnly": true,
             "type": "string"
           },
+          "auto_approve_operations": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "clear_secrets": {
             "type": "boolean"
           },
@@ -30255,6 +31803,9 @@
           },
           "sync_mode": {
             "type": "string"
+          },
+          "sync_paused": {
+            "type": "boolean"
           },
           "writeback_operations": {
             "items": {
@@ -36526,6 +38077,57 @@
         ]
       }
     },
+    "/api/v1/connectors/conflicts/{id}/resolve": {
+      "post": {
+        "operationId": "resolve-connector-sync-conflict",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveConflictInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncConflict"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Resolve a queued concurrent sync conflict",
+        "tags": [
+          "Connectors"
+        ]
+      }
+    },
     "/api/v1/connectors/projections": {
       "get": {
         "operationId": "query-connector-projections",
@@ -36860,6 +38462,75 @@
         ]
       }
     },
+    "/api/v1/connectors/sources/{id}/conflicts": {
+      "get": {
+        "operationId": "list-connector-sync-conflicts",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "offset",
+            "schema": {
+              "default": 0,
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListConflictsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List concurrent sync conflicts queued for human arbitration",
+        "tags": [
+          "Connectors"
+        ]
+      }
+    },
     "/api/v1/connectors/sources/{id}/projections": {
       "get": {
         "operationId": "list-connector-source-projections",
@@ -36940,6 +38611,47 @@
           }
         },
         "summary": "List materialized projection rows with lineage for a specific connector source",
+        "tags": [
+          "Connectors"
+        ]
+      }
+    },
+    "/api/v1/connectors/sources/{id}/resume": {
+      "post": {
+        "operationId": "resume-connector-sync",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorSource"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Resume synchronization for a connector paused by the loop circuit breaker",
         "tags": [
           "Connectors"
         ]
@@ -37042,6 +38754,47 @@
           }
         },
         "summary": "Trigger an immediate full or incremental cursor synchronization run",
+        "tags": [
+          "Connectors"
+        ]
+      }
+    },
+    "/api/v1/connectors/sources/{id}/webhook/rotate": {
+      "post": {
+        "operationId": "rotate-connector-webhook-token",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotateWebhookTokenResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Generate or rotate the inbound CDC webhook URL token for a connector source",
         "tags": [
           "Connectors"
         ]
@@ -39567,6 +41320,42 @@
         ]
       }
     },
+    "/api/v1/ext/preview-stream/{ticket}": {
+      "put": {
+        "operationId": "put-ext-preview-stream",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "ticket",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Preview artifact cached"
+          },
+          "401": {
+            "description": "Invalid or expired scoped ticket"
+          },
+          "403": {
+            "description": "Plugin token mismatch"
+          },
+          "413": {
+            "description": "Preview artifact exceeds 64 MiB limit"
+          },
+          "415": {
+            "description": "Disallowed or mismatched Content-Type (HTML/SVG strictly blocked)"
+          }
+        },
+        "summary": "Upload a rendered read-only preview artifact (strictly allowlisted PDF/raster image MIME, \u003c= 64 MiB) bound to a scoped ticket",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
     "/api/v1/ext/trusted-esm/{plugin_id}/{sha256}/{asset}": {
       "get": {
         "operationId": "get-ext-trusted-esm-asset",
@@ -39614,6 +41403,87 @@
           }
         },
         "summary": "Serve SHA-256 verified official Tier 1.5 Trusted ESM plugin bundle assets from os.Root jail",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
+    "/api/v1/ext/vfs-stream/{ticket}": {
+      "get": {
+        "operationId": "get-ext-vfs-stream",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "ticket",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Raw file byte stream (supports HTTP Range)"
+          },
+          "401": {
+            "description": "Invalid or expired scoped ticket"
+          },
+          "403": {
+            "description": "Plugin token mismatch"
+          },
+          "404": {
+            "description": "File not found"
+          }
+        },
+        "summary": "Stream-read the single VFS file bound to a signed short-lived scoped ticket",
+        "tags": [
+          "Extensions"
+        ]
+      },
+      "put": {
+        "operationId": "put-ext-vfs-stream",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "ticket",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Expected-SHA256",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Updated file metadata with new SHA-256"
+          },
+          "401": {
+            "description": "Invalid or expired scoped ticket"
+          },
+          "403": {
+            "description": "Ticket is read-only or plugin token mismatch"
+          },
+          "409": {
+            "description": "Optimistic lock version conflict"
+          },
+          "413": {
+            "description": "Payload exceeds 64 MiB limit"
+          }
+        },
+        "summary": "Atomically write back the single VFS file bound to a mode=write scoped ticket with optimistic SHA-256 locking and audit logging",
         "tags": [
           "Extensions"
         ]
@@ -40329,6 +42199,458 @@
           }
         },
         "summary": "Provision or rotate kernel-enforced PostgreSQL LOGIN credentials scoped strictly to app_\u003cslug\u003e",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
+    "/api/v1/extensions/openapi.json": {
+      "get": {
+        "operationId": "get-federated-extensions-openapi",
+        "parameters": [
+          {
+            "description": "Optional plugin slug to filter federated OpenAPI paths",
+            "explode": false,
+            "in": "query",
+            "name": "slug",
+            "schema": {
+              "description": "Optional plugin slug to filter federated OpenAPI paths",
+              "type": "string"
+            }
+          },
+          {
+            "description": "When true, also probe connected plugins declaring openapi_path over ext/wire http.invoke",
+            "explode": false,
+            "in": "query",
+            "name": "live",
+            "schema": {
+              "description": "When true, also probe connected plugins declaring openapi_path over ext/wire http.invoke",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FederatedOpenAPIDocument"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Federated OpenAPI 3.1 route discovery across registered out-of-process plugins mounted under /api/v1/ext/routes/\u003cslug\u003e/*",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
+    "/api/v1/extensions/runtime/packages/install": {
+      "post": {
+        "operationId": "install-supervised-plugin-package",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "properties": {
+                  "auto_start": {
+                    "description": "Start plugin immediately after verification",
+                    "type": "boolean"
+                  },
+                  "package": {
+                    "contentMediaType": "application/octet-stream",
+                    "description": "Single-arch .fdbpkg code plugin archive (\u003c= 50 MiB)",
+                    "format": "binary",
+                    "type": "string"
+                  },
+                  "require_signature": {
+                    "description": "Require Ed25519 signature verification",
+                    "type": "boolean"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Verified and installed managed plugin status"
+          },
+          "400": {
+            "description": "Invalid package, signature failure, unsafe path, multi-arch fat package, or arch mismatch"
+          },
+          "403": {
+            "description": "Pure-container mode (local binary execution disabled) or insufficient privileges"
+          },
+          "413": {
+            "description": "Package exceeds 50 MiB limit"
+          }
+        },
+        "summary": "Stream-upload, Ed25519-verify, and stage a single-arch Tier 2 .fdbpkg code plugin (\u003c= 50 MiB)",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
+    "/api/v1/extensions/runtime/plugins": {
+      "get": {
+        "operationId": "list-supervised-plugins",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListSupervisedPluginsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List all locally supervised Tier 2 code plugins and local execution mode status",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
+    "/api/v1/extensions/runtime/plugins/{slug}": {
+      "delete": {
+        "operationId": "uninstall-supervised-plugin",
+        "parameters": [
+          {
+            "description": "Managed Tier 2 code plugin slug",
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "description": "Managed Tier 2 code plugin slug",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UninstallSupervisedPluginOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Uninstall a supervised Tier 2 code plugin (stops process group, revokes Wire token \u0026 PG login, preserves app_\u003cslug\u003e data)",
+        "tags": [
+          "Extensions"
+        ]
+      },
+      "get": {
+        "operationId": "get-supervised-plugin",
+        "parameters": [
+          {
+            "description": "Managed Tier 2 code plugin slug",
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "description": "Managed Tier 2 code plugin slug",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedPluginStatus"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get live operational status of a supervised Tier 2 code plugin",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
+    "/api/v1/extensions/runtime/plugins/{slug}/rotate-token": {
+      "post": {
+        "operationId": "rotate-supervised-plugin-wire-token",
+        "parameters": [
+          {
+            "description": "Managed Tier 2 code plugin slug",
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "description": "Managed Tier 2 code plugin slug",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedPluginStatus"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Rotate single-plugin bound ext:manage:\u003cslug\u003e Wire Token and restart supervised process",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
+    "/api/v1/extensions/runtime/plugins/{slug}/schema-credentials/revoke": {
+      "post": {
+        "operationId": "revoke-plugin-schema-login",
+        "parameters": [
+          {
+            "description": "Code plugin slug",
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "description": "Code plugin slug",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional explicit app_\u003cslug\u003e schema override",
+            "explode": false,
+            "in": "query",
+            "name": "schema_name",
+            "schema": {
+              "description": "Optional explicit app_\u003cslug\u003e schema override",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevokePluginSchemaLoginOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Revoke PG17 LOGIN privileges (NOLOGIN) for app_\u003cslug\u003e role while preserving schema data",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
+    "/api/v1/extensions/runtime/plugins/{slug}/schema-credentials/rotate": {
+      "post": {
+        "operationId": "rotate-plugin-schema-credentials",
+        "parameters": [
+          {
+            "description": "Code plugin slug",
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "description": "Code plugin slug",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RotatePluginSchemaCredentialsInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotatePluginSchemaCredentialsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Provision or rotate least-privilege app_\u003cslug\u003e PG17 SCRAM-SHA-256 credentials for Tier 2 or Tier 3 code plugins",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
+    "/api/v1/extensions/runtime/plugins/{slug}/start": {
+      "post": {
+        "operationId": "start-supervised-plugin",
+        "parameters": [
+          {
+            "description": "Managed Tier 2 code plugin slug",
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "description": "Managed Tier 2 code plugin slug",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedPluginStatus"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Start a supervised Tier 2 code plugin (auto-issues Wire token and provisions app_\u003cslug\u003e schema when declared)",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
+    "/api/v1/extensions/runtime/plugins/{slug}/stop": {
+      "post": {
+        "operationId": "stop-supervised-plugin",
+        "parameters": [
+          {
+            "description": "Managed Tier 2 code plugin slug",
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "description": "Managed Tier 2 code plugin slug",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedPluginStatus"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Stop a supervised Tier 2 code plugin (kills process group, revokes Wire token and app_\u003cslug\u003e PG login while preserving data)",
         "tags": [
           "Extensions"
         ]
@@ -44816,6 +47138,47 @@
         ]
       }
     },
+    "/api/v1/ops/migrations/adopt-external": {
+      "post": {
+        "operationId": "adopt-external-plugin-tables",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdoptExternalMigrationInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdoptExternalResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Adopt or roll back allowlisted legacy public tables into isolated app_\u003cslug\u003e PG17 schema via zero-copy SET SCHEMA (owner/admin cookie-only)",
+        "tags": [
+          "Ops"
+        ]
+      }
+    },
     "/api/v1/ops/sessions": {
       "get": {
         "operationId": "list-org-sessions",
@@ -47691,6 +50054,47 @@
         ]
       }
     },
+    "/api/v1/spaces/{slug}/files/preview-stream/{ticket}": {
+      "get": {
+        "operationId": "get-space-file-preview-stream",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "ticket",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Rendered preview stream (PDF or raster image)"
+          },
+          "401": {
+            "description": "Unauthenticated or invalid/expired ticket"
+          },
+          "403": {
+            "description": "Cross-space, cross-user, or ACL denied"
+          },
+          "404": {
+            "description": "Preview artifact not yet uploaded or expired"
+          }
+        },
+        "summary": "Stream a cached read-only preview artifact to the authenticated same-origin user (X-Frame-Options: SAMEORIGIN, safe MIME allowlist)",
+        "tags": [
+          "Spaces"
+        ]
+      }
+    },
     "/api/v1/spaces/{slug}/files/publish": {
       "post": {
         "operationId": "publish-space-file",
@@ -47908,6 +50312,57 @@
         ]
       }
     },
+    "/api/v1/spaces/{slug}/files/scoped-ticket": {
+      "post": {
+        "operationId": "issue-space-file-scoped-ticket",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateScopedFileTicketInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScopedFileTicketResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Issue a short-lived single-file HMAC ticket (UserRBAC ∩ SpaceACL ∩ PluginScopes) for streaming VFS/preview data planes",
+        "tags": [
+          "Spaces"
+        ]
+      }
+    },
     "/api/v1/spaces/{slug}/files/trash": {
       "get": {
         "operationId": "list-space-trashed-files",
@@ -48108,6 +50563,119 @@
         "summary": "Create folder inside a space",
         "tags": [
           "Spaces"
+        ]
+      }
+    },
+    "/api/v1/spaces/{slug}/folders/meta": {
+      "patch": {
+        "operationId": "patch-space-folder-meta",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchFolderMetaInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FolderMeta"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Update storefront metadata (title, summary, explicit storefront file, portal visibility/order) for a non-root folder",
+        "tags": [
+          "KB"
+        ]
+      }
+    },
+    "/api/v1/spaces/{slug}/folders/storefront": {
+      "get": {
+        "operationId": "get-space-folder-storefront",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "view",
+            "schema": {
+              "enum": [
+                "",
+                "published",
+                "draft"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FolderStorefront"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get folder storefront metadata, resolved README/index Markdown body, and ACL-filtered children",
+        "tags": [
+          "KB"
         ]
       }
     },
@@ -48895,6 +51463,132 @@
         ]
       }
     },
+    "/api/v1/spaces/{slug}/kb/gaps": {
+      "get": {
+        "operationId": "list-space-kb-gaps",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "enum": [
+                "",
+                "open",
+                "resolved",
+                "dismissed",
+                "in_progress",
+                "ignored"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListKnowledgeGapsResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List k-anonymized knowledge gaps (unique_askers \u003e= 3) for space administrators",
+        "tags": [
+          "KB"
+        ]
+      }
+    },
+    "/api/v1/spaces/{slug}/kb/gaps/{id}": {
+      "patch": {
+        "operationId": "patch-space-kb-gap",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchSpaceKBGapInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeGap"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Update status, resolved target URI, or pinned answer for a k-anonymized knowledge gap",
+        "tags": [
+          "KB"
+        ]
+      }
+    },
     "/api/v1/spaces/{slug}/kb/governance": {
       "get": {
         "operationId": "list-space-kb-governance",
@@ -48997,6 +51691,55 @@
           }
         },
         "summary": "List enterprise KB document governance records filtered by lifecycle_status, review_state, owner_id, or tag",
+        "tags": [
+          "KB"
+        ]
+      }
+    },
+    "/api/v1/spaces/{slug}/kb/health": {
+      "get": {
+        "operationId": "get-space-kb-health",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpaceKBHealth"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get aggregated knowledge base health metrics, freshness rate, and ACL-filtered attention documents",
         "tags": [
           "KB"
         ]

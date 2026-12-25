@@ -12,7 +12,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/compose"
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
 	"github.com/fdbase/fdbase/server/internal/modules/calendar"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 )
 
 // CalendarProvider exposes L0-L3 calendar tools with strict RFC 3339 / IANA TZ validation,
@@ -43,11 +43,11 @@ func (p *CalendarProvider) Handles(toolName string) bool {
 	return calendarToolNames[toolName]
 }
 
-func (p *CalendarProvider) ListTools(_ context.Context, _ conversations.RunRequest) []conversations.ToolDef {
+func (p *CalendarProvider) ListTools(_ context.Context, _ contracts.RunRequest) []contracts.ToolDef {
 	if p.GetService == nil || p.GetService() == nil {
 		return nil
 	}
-	return []conversations.ToolDef{
+	return []contracts.ToolDef{
 		{
 			Name:        "calendar_list_calendars",
 			Description: "列出当前空间可见的所有日历及其 IANA 时区、可见性与只读状态（L0 只读）。",
@@ -96,13 +96,13 @@ func (p *CalendarProvider) ListTools(_ context.Context, _ conversations.RunReque
 	}
 }
 
-func (p *CalendarProvider) Execute(ctx context.Context, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+func (p *CalendarProvider) Execute(ctx context.Context, inv contracts.ToolInvocation) (contracts.ToolResult, error) {
 	var svc *calendar.Service
 	if p.GetService != nil {
 		svc = p.GetService()
 	}
 	if svc == nil {
-		return conversations.ToolResult{IsError: true, Content: "calendar module not enabled"}, nil
+		return contracts.ToolResult{IsError: true, Content: "calendar module not enabled"}, nil
 	}
 	switch inv.ToolName {
 	case "calendar_list_calendars":
@@ -124,7 +124,7 @@ func (p *CalendarProvider) Execute(ctx context.Context, inv conversations.ToolIn
 	case "calendar_delete_event":
 		return p.execDeleteEvent(ctx, svc, inv)
 	default:
-		return conversations.ToolResult{IsError: true, Content: fmt.Sprintf("unknown calendar tool %q", inv.ToolName)}, nil
+		return contracts.ToolResult{IsError: true, Content: fmt.Sprintf("unknown calendar tool %q", inv.ToolName)}, nil
 	}
 }
 
@@ -159,10 +159,10 @@ func isCalendarAdminRole(role string) bool {
 	return r == "owner" || r == "admin"
 }
 
-func (p *CalendarProvider) execListCalendars(ctx context.Context, svc *calendar.Service, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+func (p *CalendarProvider) execListCalendars(ctx context.Context, svc *calendar.Service, inv contracts.ToolInvocation) (contracts.ToolResult, error) {
 	allItems, err := svc.ListCalendars(ctx, inv.OrgID, []string{inv.SpaceID})
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 	isAdmin := isCalendarAdminRole(inv.UserRole)
 	items := make([]calendar.Calendar, 0, len(allItems))
@@ -173,22 +173,22 @@ func (p *CalendarProvider) execListCalendars(ctx context.Context, svc *calendar.
 		items = append(items, allItems[i])
 	}
 	if len(items) == 0 {
-		return conversations.ToolResult{Content: "当前空间暂无日历。", Data: json.RawMessage(`{"calendars":[]}`)}, nil
+		return contracts.ToolResult{Content: "当前空间暂无日历。", Data: json.RawMessage(`{"calendars":[]}`)}, nil
 	}
 	var sb strings.Builder
-	citations := make([]conversations.CitationRef, 0, len(items))
+	citations := make([]contracts.CitationRef, 0, len(items))
 	for _, c := range items {
 		fmt.Fprintf(&sb, "- **%s** (`%s`, tz=%s, visibility=%s, provider=%s, read_only=%v)\n", c.Name, c.URI, c.Timezone, c.Visibility, c.Provider, c.IsReadOnly)
-		citations = append(citations, conversations.CitationRef{URI: c.URI, Title: c.Name, Kind: calendar.SourceKindCalendar})
+		citations = append(citations, contracts.CitationRef{URI: c.URI, Title: c.Name, Kind: calendar.SourceKindCalendar})
 	}
-	return conversations.ToolResult{
+	return contracts.ToolResult{
 		Content:   strings.TrimSpace(sb.String()),
 		Citations: citations,
-		Data:      conversations.FormatJSON(map[string]any{"calendars": items}),
+		Data:      contracts.FormatJSON(map[string]any{"calendars": items}),
 	}, nil
 }
 
-func (p *CalendarProvider) execListEvents(ctx context.Context, svc *calendar.Service, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+func (p *CalendarProvider) execListEvents(ctx context.Context, svc *calendar.Service, inv contracts.ToolInvocation) (contracts.ToolResult, error) {
 	var args struct {
 		Start       string   `json:"start"`
 		End         string   `json:"end"`
@@ -197,22 +197,22 @@ func (p *CalendarProvider) execListEvents(ctx context.Context, svc *calendar.Ser
 		Query       string   `json:"q"`
 	}
 	if err := json.Unmarshal(inv.Arguments, &args); err != nil {
-		return conversations.ToolResult{IsError: true, Content: "invalid arguments: " + err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: "invalid arguments: " + err.Error()}, nil
 	}
 	start, err := requireStrictRFC3339(args.Start, "start")
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 	end, err := requireStrictRFC3339(args.End, "end")
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 	if end.Sub(start) > calendar.MaxToolWindowDays*24*time.Hour {
-		return conversations.ToolResult{IsError: true, Content: fmt.Sprintf("window exceeds agent tool cap of %d days", calendar.MaxToolWindowDays)}, nil
+		return contracts.ToolResult{IsError: true, Content: fmt.Sprintf("window exceeds agent tool cap of %d days", calendar.MaxToolWindowDays)}, nil
 	}
 	_, tzName, err := calendar.ValidateTimezone(args.Timezone)
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 	occs, err := svc.ListEvents(ctx, calendar.ListEventsFilter{
 		OrgID:         inv.OrgID,
@@ -227,11 +227,11 @@ func (p *CalendarProvider) execListEvents(ctx context.Context, svc *calendar.Ser
 		ViewerIsAdmin: isCalendarAdminRole(inv.UserRole),
 	})
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 
 	enriched := make([]map[string]any, 0, len(occs))
-	citations := make([]conversations.CitationRef, 0, len(occs))
+	citations := make([]contracts.CitationRef, 0, len(occs))
 	var sb strings.Builder
 	for _, o := range occs {
 		stTuple := calendar.BuildTimeFourTuple(o.StartUTC, tzName)
@@ -260,40 +260,40 @@ func (p *CalendarProvider) execListEvents(ctx context.Context, svc *calendar.Ser
 			trustTag = " [UNTRUSTED_EXTERNAL]"
 		}
 		fmt.Fprintf(&sb, "- **%s**%s | %s (%s) → %s | `%s`\n", o.Title, trustTag, stTuple.Local, stTuple.Weekday, enTuple.Local, o.URI)
-		citations = append(citations, conversations.CitationRef{URI: o.URI, Title: o.Title, Kind: calendar.SourceKindEvent})
+		citations = append(citations, contracts.CitationRef{URI: o.URI, Title: o.Title, Kind: calendar.SourceKindEvent})
 	}
 	if len(enriched) == 0 {
 		sb.WriteString("该时间窗内暂无日程。")
 	}
-	return conversations.ToolResult{
+	return contracts.ToolResult{
 		Content:   strings.TrimSpace(sb.String()),
 		Citations: citations,
-		Data:      conversations.FormatJSON(map[string]any{"timezone": tzName, "events": enriched}),
+		Data:      contracts.FormatJSON(map[string]any{"timezone": tzName, "events": enriched}),
 	}, nil
 }
 
-func (p *CalendarProvider) execGetEvent(ctx context.Context, svc *calendar.Service, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+func (p *CalendarProvider) execGetEvent(ctx context.Context, svc *calendar.Service, inv contracts.ToolInvocation) (contracts.ToolResult, error) {
 	var args struct {
 		EventID  string `json:"event_id"`
 		Timezone string `json:"timezone"`
 	}
 	_ = json.Unmarshal(inv.Arguments, &args)
 	if strings.TrimSpace(args.EventID) == "" {
-		return conversations.ToolResult{IsError: true, Content: "event_id is required"}, nil
+		return contracts.ToolResult{IsError: true, Content: "event_id is required"}, nil
 	}
 	ev, err := svc.GetEvent(ctx, args.EventID)
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 	if (inv.OrgID != "" && ev.OrgID != inv.OrgID) || (inv.SpaceID != "" && ev.SpaceID != inv.SpaceID) {
-		return conversations.ToolResult{IsError: true, Content: "event does not belong to current org/space"}, nil
+		return contracts.ToolResult{IsError: true, Content: "event does not belong to current org/space"}, nil
 	}
 	cal, err := svc.GetCalendar(ctx, ev.CalendarID)
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 	if !calendar.CanAccessPrivateCalendar(cal, inv.UserID, isCalendarAdminRole(inv.UserRole)) {
-		return conversations.ToolResult{IsError: true, Content: "private calendar event is accessible only to its owner"}, nil
+		return contracts.ToolResult{IsError: true, Content: "private calendar event is accessible only to its owner"}, nil
 	}
 	tz := ev.StartTZ
 	if strings.TrimSpace(args.Timezone) != "" {
@@ -309,14 +309,14 @@ func (p *CalendarProvider) execGetEvent(ctx context.Context, svc *calendar.Servi
 		"end":            enTuple,
 		"trust_metadata": untrustedMetadata(ev.TrustLevel),
 	}
-	return conversations.ToolResult{
+	return contracts.ToolResult{
 		Content:   fmt.Sprintf("# %s (`%s`)\n时间：%s (%s) → %s (%s)\n信任等级：`%s`", ev.Title, ev.URI, stTuple.Local, stTuple.Weekday, enTuple.Local, stTuple.Timezone, ev.TrustLevel),
-		Citations: []conversations.CitationRef{{URI: ev.URI, Title: ev.Title, Kind: calendar.SourceKindEvent}},
-		Data:      conversations.FormatJSON(payload),
+		Citations: []contracts.CitationRef{{URI: ev.URI, Title: ev.Title, Kind: calendar.SourceKindEvent}},
+		Data:      contracts.FormatJSON(payload),
 	}, nil
 }
 
-func (p *CalendarProvider) execFreeBusy(ctx context.Context, svc *calendar.Service, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+func (p *CalendarProvider) execFreeBusy(ctx context.Context, svc *calendar.Service, inv contracts.ToolInvocation) (contracts.ToolResult, error) {
 	var args struct {
 		CalendarIDs []string `json:"calendar_ids"`
 		Start       string   `json:"start"`
@@ -324,23 +324,23 @@ func (p *CalendarProvider) execFreeBusy(ctx context.Context, svc *calendar.Servi
 		Timezone    string   `json:"timezone"`
 	}
 	if err := json.Unmarshal(inv.Arguments, &args); err != nil {
-		return conversations.ToolResult{IsError: true, Content: "invalid arguments: " + err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: "invalid arguments: " + err.Error()}, nil
 	}
 	start, err := requireStrictRFC3339(args.Start, "start")
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 	end, err := requireStrictRFC3339(args.End, "end")
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 	_, tzName, err := calendar.ValidateTimezone(args.Timezone)
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 	calIDs, err := p.resolveSpaceCalendarIDs(ctx, svc, inv, args.CalendarIDs)
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 	fb, err := svc.FreeBusy(ctx, calendar.FreeBusyInput{
 		OrgID:       inv.OrgID,
@@ -350,7 +350,7 @@ func (p *CalendarProvider) execFreeBusy(ctx context.Context, svc *calendar.Servi
 		Timezone:    tzName,
 	})
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 	mergedTuples := make([]map[string]any, 0, len(fb.MergedBusy))
 	for _, b := range fb.MergedBusy {
@@ -359,13 +359,13 @@ func (p *CalendarProvider) execFreeBusy(ctx context.Context, svc *calendar.Servi
 			"end":   calendar.BuildTimeFourTuple(b.EndUTC, tzName),
 		})
 	}
-	return conversations.ToolResult{
+	return contracts.ToolResult{
 		Content: fmt.Sprintf("查询到 %d 个忙碌时段（不透明忙闲，不含事件标题）。", len(fb.MergedBusy)),
-		Data:    conversations.FormatJSON(map[string]any{"freebusy": fb, "merged_busy_tuples": mergedTuples}),
+		Data:    contracts.FormatJSON(map[string]any{"freebusy": fb, "merged_busy_tuples": mergedTuples}),
 	}, nil
 }
 
-func (p *CalendarProvider) execFindSlots(ctx context.Context, svc *calendar.Service, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+func (p *CalendarProvider) execFindSlots(ctx context.Context, svc *calendar.Service, inv contracts.ToolInvocation) (contracts.ToolResult, error) {
 	var args struct {
 		CalendarIDs     []string `json:"calendar_ids"`
 		Start           string   `json:"start"`
@@ -378,23 +378,23 @@ func (p *CalendarProvider) execFindSlots(ctx context.Context, svc *calendar.Serv
 		MaxResults      int      `json:"max_results"`
 	}
 	if err := json.Unmarshal(inv.Arguments, &args); err != nil {
-		return conversations.ToolResult{IsError: true, Content: "invalid arguments: " + err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: "invalid arguments: " + err.Error()}, nil
 	}
 	start, err := requireStrictRFC3339(args.Start, "start")
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 	end, err := requireStrictRFC3339(args.End, "end")
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 	_, tzName, err := calendar.ValidateTimezone(args.Timezone)
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 	calIDs, err := p.resolveSpaceCalendarIDs(ctx, svc, inv, args.CalendarIDs)
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 	res, err := svc.FindSlots(ctx, calendar.FindSlotsInput{
 		OrgID:           inv.OrgID,
@@ -409,7 +409,7 @@ func (p *CalendarProvider) execFindSlots(ctx context.Context, svc *calendar.Serv
 		MaxResults:      args.MaxResults,
 	})
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 	var sb strings.Builder
 	if len(res.Slots) == 0 {
@@ -420,13 +420,13 @@ func (p *CalendarProvider) execFindSlots(ctx context.Context, svc *calendar.Serv
 			fmt.Fprintf(&sb, "- %s (%s) → %s\n", sl.StartLocal, sl.Weekday, sl.EndLocal)
 		}
 	}
-	return conversations.ToolResult{
+	return contracts.ToolResult{
 		Content: strings.TrimSpace(sb.String()),
-		Data:    conversations.FormatJSON(res),
+		Data:    contracts.FormatJSON(res),
 	}, nil
 }
 
-func (p *CalendarProvider) execExportICS(ctx context.Context, svc *calendar.Service, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+func (p *CalendarProvider) execExportICS(ctx context.Context, svc *calendar.Service, inv contracts.ToolInvocation) (contracts.ToolResult, error) {
 	var args struct {
 		CalendarID string `json:"calendar_id"`
 		Start      string `json:"start"`
@@ -435,36 +435,36 @@ func (p *CalendarProvider) execExportICS(ctx context.Context, svc *calendar.Serv
 	_ = json.Unmarshal(inv.Arguments, &args)
 	cal, err := svc.GetCalendar(ctx, args.CalendarID)
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 	if (inv.OrgID != "" && cal.OrgID != inv.OrgID) || (inv.SpaceID != "" && cal.SpaceID != inv.SpaceID) {
-		return conversations.ToolResult{IsError: true, Content: "calendar does not belong to current org/space"}, nil
+		return contracts.ToolResult{IsError: true, Content: "calendar does not belong to current org/space"}, nil
 	}
 	if !calendar.CanAccessPrivateCalendar(cal, inv.UserID, isCalendarAdminRole(inv.UserRole)) {
-		return conversations.ToolResult{IsError: true, Content: "private calendar is accessible only to its owner"}, nil
+		return contracts.ToolResult{IsError: true, Content: "private calendar is accessible only to its owner"}, nil
 	}
 	var stPtr, enPtr *time.Time
 	if strings.TrimSpace(args.Start) != "" {
 		t, err := requireStrictRFC3339(args.Start, "start")
 		if err != nil {
-			return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+			return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 		}
 		stPtr = &t
 	}
 	if strings.TrimSpace(args.End) != "" {
 		t, err := requireStrictRFC3339(args.End, "end")
 		if err != nil {
-			return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+			return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 		}
 		enPtr = &t
 	}
 	ics, _, err := svc.ExportICS(ctx, cal.ID, stPtr, enPtr)
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
-	return conversations.ToolResult{
+	return contracts.ToolResult{
 		Content: fmt.Sprintf("已导出日历 **%s** 的 RFC 5545 .ics 内容（%d 字节）。", cal.Name, len(ics)),
-		Data:    conversations.FormatJSON(map[string]any{"calendar_id": cal.ID, "ics": ics}),
+		Data:    contracts.FormatJSON(map[string]any{"calendar_id": cal.ID, "ics": ics}),
 	}, nil
 }
 
@@ -479,15 +479,15 @@ func hasExternalAttendees(atts []calendar.Attendee) bool {
 	return false
 }
 
-func (p *CalendarProvider) createHITLApproval(ctx context.Context, inv conversations.ToolInvocation, riskLevel, title, summary string, payload map[string]any) (conversations.ToolResult, error) {
+func (p *CalendarProvider) createHITLApproval(ctx context.Context, inv contracts.ToolInvocation, riskLevel, title, summary string, payload map[string]any) (contracts.ToolResult, error) {
 	if p.Approvals == nil {
-		return conversations.ToolResult{
+		return contracts.ToolResult{
 			IsError: true,
 			Content: fmt.Sprintf("operation requires %s HITL approval but approvals service is not configured", riskLevel),
 		}, nil
 	}
 	spaceSlug := resolveSlug(ctx, p.ResolveSpaceSlug, inv)
-	ctxSummary := conversations.FormatJSON(map[string]any{
+	ctxSummary := contracts.FormatJSON(map[string]any{
 		"title":      title,
 		"summary":    summary,
 		"risk_level": riskLevel,
@@ -508,19 +508,19 @@ func (p *CalendarProvider) createHITLApproval(ctx context.Context, inv conversat
 		RunID:          validUUID(inv.RunID),
 		Kind:           "calendar_mutation",
 		ContextSummary: ctxSummary,
-		Payload:        conversations.FormatJSON(payload),
+		Payload:        contracts.FormatJSON(payload),
 		RequestedBy:    validUUID(inv.UserID),
 		ActorType:      "agent",
 		ActorID:        inv.RunID,
 	})
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: "failed to create HITL approval: " + err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: "failed to create HITL approval: " + err.Error()}, nil
 	}
 	uri := fmt.Sprintf("fdb://%s/approvals/approval/%s", spaceSlug, req.ID)
-	return conversations.ToolResult{
+	return contracts.ToolResult{
 		Content:   fmt.Sprintf("该操作属于 **%s** 高风险日程变更，已挂起等待人工审批（`%s`）：%s", riskLevel, uri, summary),
-		Citations: []conversations.CitationRef{{URI: uri, Title: title, Kind: "approval"}},
-		Data: conversations.FormatJSON(map[string]any{
+		Citations: []contracts.CitationRef{{URI: uri, Title: title, Kind: "approval"}},
+		Data: contracts.FormatJSON(map[string]any{
 			"requires_approval": true,
 			"risk_level":        riskLevel,
 			"approval_id":       req.ID,
@@ -530,7 +530,7 @@ func (p *CalendarProvider) createHITLApproval(ctx context.Context, inv conversat
 	}, nil
 }
 
-func (p *CalendarProvider) execCreateEvent(ctx context.Context, svc *calendar.Service, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+func (p *CalendarProvider) execCreateEvent(ctx context.Context, svc *calendar.Service, inv contracts.ToolInvocation) (contracts.ToolResult, error) {
 	var args struct {
 		CalendarID       string              `json:"calendar_id"`
 		Title            string              `json:"title"`
@@ -547,26 +547,26 @@ func (p *CalendarProvider) execCreateEvent(ctx context.Context, svc *calendar.Se
 		SourceProvenance string              `json:"source_provenance"`
 	}
 	if err := json.Unmarshal(inv.Arguments, &args); err != nil {
-		return conversations.ToolResult{IsError: true, Content: "invalid arguments: " + err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: "invalid arguments: " + err.Error()}, nil
 	}
 	cal, err := svc.GetCalendar(ctx, args.CalendarID)
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 	if (inv.OrgID != "" && cal.OrgID != inv.OrgID) || (inv.SpaceID != "" && cal.SpaceID != inv.SpaceID) {
-		return conversations.ToolResult{IsError: true, Content: "calendar does not belong to current org/space"}, nil
+		return contracts.ToolResult{IsError: true, Content: "calendar does not belong to current org/space"}, nil
 	}
 	if !args.IsAllDay {
 		if _, err := requireStrictRFC3339(args.Start, "start"); err != nil {
-			return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+			return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 		}
 		if _, err := requireStrictRFC3339(args.End, "end"); err != nil {
-			return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+			return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 		}
 	}
 	if args.StartTZ != "" {
 		if _, _, err := calendar.ValidateTimezone(args.StartTZ); err != nil {
-			return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+			return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 		}
 	}
 
@@ -622,18 +622,18 @@ func (p *CalendarProvider) execCreateEvent(ctx context.Context, svc *calendar.Se
 		CreatedBy:     inv.UserID,
 	})
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 	stTuple := calendar.BuildTimeFourTuple(ev.StartUTC, ev.StartTZ)
 	enTuple := calendar.BuildTimeFourTuple(ev.EndUTC, ev.EndTZ)
-	return conversations.ToolResult{
+	return contracts.ToolResult{
 		Content:   fmt.Sprintf("已创建私有日程 **%s**（%s %s → %s，`%s`）。", ev.Title, stTuple.Local, stTuple.Weekday, enTuple.Local, ev.URI),
-		Citations: []conversations.CitationRef{{URI: ev.URI, Title: ev.Title, Kind: calendar.SourceKindEvent}},
-		Data:      conversations.FormatJSON(map[string]any{"event": ev, "start": stTuple, "end": enTuple}),
+		Citations: []contracts.CitationRef{{URI: ev.URI, Title: ev.Title, Kind: calendar.SourceKindEvent}},
+		Data:      contracts.FormatJSON(map[string]any{"event": ev, "start": stTuple, "end": enTuple}),
 	}, nil
 }
 
-func (p *CalendarProvider) execUpdateEvent(ctx context.Context, svc *calendar.Service, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+func (p *CalendarProvider) execUpdateEvent(ctx context.Context, svc *calendar.Service, inv contracts.ToolInvocation) (contracts.ToolResult, error) {
 	var args struct {
 		EventID          string               `json:"event_id"`
 		Scope            string               `json:"scope"`
@@ -649,33 +649,33 @@ func (p *CalendarProvider) execUpdateEvent(ctx context.Context, svc *calendar.Se
 		SourceProvenance string               `json:"source_provenance"`
 	}
 	if err := json.Unmarshal(inv.Arguments, &args); err != nil {
-		return conversations.ToolResult{IsError: true, Content: "invalid arguments: " + err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: "invalid arguments: " + err.Error()}, nil
 	}
 	ev, err := svc.GetEvent(ctx, args.EventID)
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 	if (inv.OrgID != "" && ev.OrgID != inv.OrgID) || (inv.SpaceID != "" && ev.SpaceID != inv.SpaceID) {
-		return conversations.ToolResult{IsError: true, Content: "event does not belong to current org/space"}, nil
+		return contracts.ToolResult{IsError: true, Content: "event does not belong to current org/space"}, nil
 	}
 	cal, err := svc.GetCalendar(ctx, ev.CalendarID)
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 
 	if args.Start != nil && !ev.IsAllDay {
 		if _, err := requireStrictRFC3339(*args.Start, "start"); err != nil {
-			return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+			return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 		}
 	}
 	if args.End != nil && !ev.IsAllDay {
 		if _, err := requireStrictRFC3339(*args.End, "end"); err != nil {
-			return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+			return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 		}
 	}
 	if args.StartTZ != nil && strings.TrimSpace(*args.StartTZ) != "" {
 		if _, _, err := calendar.ValidateTimezone(*args.StartTZ); err != nil {
-			return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+			return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 		}
 	}
 
@@ -726,18 +726,18 @@ func (p *CalendarProvider) execUpdateEvent(ctx context.Context, svc *calendar.Se
 		Attendees:    args.Attendees,
 	})
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 	stTuple := calendar.BuildTimeFourTuple(updated.StartUTC, updated.StartTZ)
 	enTuple := calendar.BuildTimeFourTuple(updated.EndUTC, updated.EndTZ)
-	return conversations.ToolResult{
+	return contracts.ToolResult{
 		Content:   fmt.Sprintf("已更新私有日程 **%s**（%s %s → %s，`%s`）。", updated.Title, stTuple.Local, stTuple.Weekday, enTuple.Local, updated.URI),
-		Citations: []conversations.CitationRef{{URI: updated.URI, Title: updated.Title, Kind: calendar.SourceKindEvent}},
-		Data:      conversations.FormatJSON(map[string]any{"event": updated, "start": stTuple, "end": enTuple}),
+		Citations: []contracts.CitationRef{{URI: updated.URI, Title: updated.Title, Kind: calendar.SourceKindEvent}},
+		Data:      contracts.FormatJSON(map[string]any{"event": updated, "start": stTuple, "end": enTuple}),
 	}, nil
 }
 
-func (p *CalendarProvider) execDeleteEvent(ctx context.Context, svc *calendar.Service, inv conversations.ToolInvocation) (conversations.ToolResult, error) {
+func (p *CalendarProvider) execDeleteEvent(ctx context.Context, svc *calendar.Service, inv contracts.ToolInvocation) (contracts.ToolResult, error) {
 	var args struct {
 		EventID          string   `json:"event_id"`
 		EventIDs         []string `json:"event_ids"`
@@ -746,7 +746,7 @@ func (p *CalendarProvider) execDeleteEvent(ctx context.Context, svc *calendar.Se
 		SourceProvenance string   `json:"source_provenance"`
 	}
 	if err := json.Unmarshal(inv.Arguments, &args); err != nil {
-		return conversations.ToolResult{IsError: true, Content: "invalid arguments: " + err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: "invalid arguments: " + err.Error()}, nil
 	}
 
 	// L3: Batch deletion (> 1 event) ALWAYS requires HITL approval with diff preview.
@@ -769,18 +769,18 @@ func (p *CalendarProvider) execDeleteEvent(ctx context.Context, svc *calendar.Se
 		targetID = strings.TrimSpace(args.EventIDs[0])
 	}
 	if targetID == "" {
-		return conversations.ToolResult{IsError: true, Content: "event_id is required"}, nil
+		return contracts.ToolResult{IsError: true, Content: "event_id is required"}, nil
 	}
 	ev, err := svc.GetEvent(ctx, targetID)
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 	if (inv.OrgID != "" && ev.OrgID != inv.OrgID) || (inv.SpaceID != "" && ev.SpaceID != inv.SpaceID) {
-		return conversations.ToolResult{IsError: true, Content: "event does not belong to current org/space"}, nil
+		return contracts.ToolResult{IsError: true, Content: "event does not belong to current org/space"}, nil
 	}
 	cal, err := svc.GetCalendar(ctx, ev.CalendarID)
 	if err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
 
 	var reasons []string
@@ -818,15 +818,15 @@ func (p *CalendarProvider) execDeleteEvent(ctx context.Context, svc *calendar.Se
 	}
 
 	if err := svc.DeleteEvent(ctx, ev.ID, args.Scope, args.RecurrenceID); err != nil {
-		return conversations.ToolResult{IsError: true, Content: err.Error()}, nil
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
-	return conversations.ToolResult{
+	return contracts.ToolResult{
 		Content: fmt.Sprintf("已删除私有日程 **%s**。", ev.Title),
-		Data:    conversations.FormatJSON(map[string]any{"deleted": true, "event_id": ev.ID}),
+		Data:    contracts.FormatJSON(map[string]any{"deleted": true, "event_id": ev.ID}),
 	}, nil
 }
 
-func (p *CalendarProvider) resolveSpaceCalendarIDs(ctx context.Context, svc *calendar.Service, inv conversations.ToolInvocation, requested []string) ([]string, error) {
+func (p *CalendarProvider) resolveSpaceCalendarIDs(ctx context.Context, svc *calendar.Service, inv contracts.ToolInvocation, requested []string) ([]string, error) {
 	spaceCals, err := svc.ListCalendars(ctx, inv.OrgID, []string{inv.SpaceID})
 	if err != nil {
 		return nil, err

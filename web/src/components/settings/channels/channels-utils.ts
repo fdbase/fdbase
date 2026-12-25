@@ -1,4 +1,3 @@
-import type { ExtraOpsKey } from "../../../lib/locales/extra-ops.ts";
 import type { TranslationKey } from "../../../lib/locales/zh-CN.ts";
 import type {
   ChannelDriver,
@@ -31,9 +30,9 @@ export interface OfficialPluginPreset {
   id: string;
   slug: string;
   provider: string;
-  titleKey: ExtraOpsKey;
-  descKey: ExtraOpsKey;
-  cardTierKey: ExtraOpsKey;
+  titleKey: TranslationKey;
+  descKey: TranslationKey;
+  cardTierKey: TranslationKey;
   badge: string;
   fields: ReadonlyArray<PluginSchemaField>;
 }

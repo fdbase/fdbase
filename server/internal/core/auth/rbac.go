@@ -438,7 +438,7 @@ func (s *Service) CanAccessSpace(ctx context.Context, user User, spaceID, requir
 	if requiredRank == 0 {
 		return false, fmt.Errorf("%w: invalid permission %q", ErrInvalidInput, requiredPerm)
 	}
-	if user.Status != StatusActive {
+	if user.Status != StatusActive || strings.EqualFold(strings.TrimSpace(user.Role), RoleChannelPublic) {
 		return false, nil
 	}
 	if _, err := uuid.Parse(spaceID); err != nil {
