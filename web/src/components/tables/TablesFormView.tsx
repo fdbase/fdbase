@@ -10,9 +10,9 @@ import {
   ShieldCheck,
   Trash2,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
-import { api } from "@/api";
+import { ApprovalRequiredError, api, isAbortError, isApprovalRequiredError } from "@/api";
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
@@ -28,6 +28,7 @@ import { ToneSelect } from "@/components/ui/select";
 import { ToneSwitch } from "@/components/ui/switch";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { toneToast } from "@/components/ui/toaster";
+import { apiData, type TablePublicForm } from "@/lib/api-data";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { TableField, TableRecord, TableView } from "@/types";
@@ -49,8 +50,6 @@ export interface TableFormConfig {
   visible_fields?: string[];
   hidden_fields?: string[];
   required_fields?: string[];
-  public_enabled?: boolean;
-  public_token?: string;
   conditional_rules?: FormConditionalVisibilityRule[];
 }
 
@@ -82,13 +81,6 @@ function isEmptyFieldValue(value: unknown): boolean {
   if (Array.isArray(value)) return value.length === 0;
   if (typeof value === "string") return value.trim() === "";
   return false;
-}
-
-function generatePublicFormToken(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return crypto.randomUUID().replace(/-/g, "");
-  }
-  return `pf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
 }
 
 export function TablesFormView({
@@ -133,6 +125,26 @@ export function TablesFormView({
 
   const [configOpen, setConfigOpen] = useState(false);
   const [savingConfig, setSavingConfig] = useState(false);
+  const publicFormScopeKey = `${tableId}:${activeView?.id ?? "__default__"}`;
+  const [publicFormState, setPublicFormState] = useState<{
+    scopeKey: string;
+    loadedKey: string | null;
+    form: TablePublicForm | null;
+  }>({
+    scopeKey: "",
+    loadedKey: null,
+    form: null,
+  });
+  const publicForm = publicFormState.scopeKey === publicFormScopeKey ? publicFormState.form : null;
+  const loadingPublicForm = Boolean(tableId) && publicFormState.loadedKey !== publicFormScopeKey;
+  const setPublicForm = (form: TablePublicForm | null) => {
+    setPublicFormState({
+      scopeKey: publicFormScopeKey,
+      loadedKey: publicFormScopeKey,
+      form,
+    });
+  };
+  const [publicFormBusy, setPublicFormBusy] = useState(false);
   const [draftConfigState, setDraftConfigState] = useState<{
     key: string;
     title: string;
@@ -141,8 +153,6 @@ export function TablesFormView({
     successMessage: string;
     visibleKeys: string[];
     requiredKeys: string[];
-    publicEnabled: boolean;
-    publicToken: string;
     conditionalRules: FormConditionalVisibilityRule[];
   }>({
     key: "",
@@ -152,24 +162,45 @@ export function TablesFormView({
     successMessage: "",
     visibleKeys: [],
     requiredKeys: [],
-    publicEnabled: false,
-    publicToken: "",
     conditionalRules: [],
   });
+
+  useEffect(() => {
+    if (!tableId) return;
+    let active = true;
+    const controller = new AbortController();
+    const scope = publicFormScopeKey;
+    apiData
+      .listTablePublicForms(tableId, { signal: controller.signal })
+      .then((items) => {
+        if (!active) return;
+        const matched =
+          (activeView?.id ? items.find((f) => f.view_id === activeView.id) : undefined) ??
+          items[0] ??
+          null;
+        setPublicFormState({ scopeKey: scope, loadedKey: scope, form: matched });
+      })
+      .catch((err: unknown) => {
+        if (!active || isAbortError(err)) return;
+        setPublicFormState({ scopeKey: scope, loadedKey: scope, form: null });
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [activeView?.id, publicFormScopeKey, tableId]);
 
   const activeConfig =
     draftConfigState.key === configKey
       ? draftConfigState
       : {
           key: configKey,
-          title: savedConfig.title ?? "",
-          description: savedConfig.description ?? "",
+          title: savedConfig.title ?? publicForm?.title ?? "",
+          description: savedConfig.description ?? publicForm?.description ?? "",
           submitLabel: savedConfig.submit_label ?? "",
           successMessage: savedConfig.success_message ?? "",
           visibleKeys: defaultVisibleKeys,
           requiredKeys: defaultRequiredKeys,
-          publicEnabled: Boolean(savedConfig.public_enabled),
-          publicToken: savedConfig.public_token ?? "",
           conditionalRules: Array.isArray(savedConfig.conditional_rules)
             ? savedConfig.conditional_rules
             : [],
@@ -191,6 +222,10 @@ export function TablesFormView({
   const [values, setValues] = useState<Record<string, unknown>>({});
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [approvalNotice, setApprovalNotice] = useState<{
+    approvalId?: string;
+    message?: string;
+  } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [submittedRecord, setSubmittedRecord] = useState<TableRecord | null>(null);
 
@@ -207,14 +242,14 @@ export function TablesFormView({
     });
   }, [activeConfig.conditionalRules, values, visibleKeySet, writableFields]);
 
-  const publicApiShareUrl = useMemo(() => {
-    if (!activeConfig.publicEnabled || !activeConfig.publicToken) return "";
-    const path = `/api/v1/public/forms/${encodeURIComponent(activeConfig.publicToken)}`;
+  const publicShareUrl = useMemo(() => {
+    if (!publicForm?.enabled || !publicForm.public_token) return "";
+    const path = `/f/${encodeURIComponent(publicForm.public_token)}`;
     if (typeof window !== "undefined" && window.location?.origin) {
       return `${window.location.origin}${path}`;
     }
     return path;
-  }, [activeConfig.publicEnabled, activeConfig.publicToken]);
+  }, [publicForm]);
 
   const formShareUrl = useMemo(() => {
     const hashPath = `#/tables/${encodeURIComponent(spaceSlug)}/${encodeURIComponent(tableId)}?view=form`;
@@ -266,9 +301,93 @@ export function TablesFormView({
     return true;
   }
 
+  function buildPublicFormConfigPayload(): Record<string, unknown> {
+    const hiddenKeys = writableFields
+      .filter((f) => !visibleKeySet.has(f.field_key))
+      .map((f) => f.field_key);
+    return {
+      visible_fields: activeConfig.visibleKeys,
+      hidden_fields: hiddenKeys,
+      required_fields: activeConfig.requiredKeys,
+      ...(activeConfig.submitLabel.trim() ? { submit_label: activeConfig.submitLabel.trim() } : {}),
+      ...(activeConfig.successMessage.trim()
+        ? { success_message: activeConfig.successMessage.trim() }
+        : {}),
+      ...(activeConfig.conditionalRules.length > 0
+        ? { conditional_rules: activeConfig.conditionalRules }
+        : {}),
+    };
+  }
+
+  async function handleTogglePublicShare(enabled: boolean) {
+    if (!tableId || publicFormBusy) return;
+    setPublicFormBusy(true);
+    try {
+      const cfg = buildPublicFormConfigPayload();
+      if (!publicForm) {
+        if (!enabled) return;
+        const created = await apiData.createTablePublicForm(tableId, {
+          ...(activeView?.id ? { view_id: activeView.id } : {}),
+          title: resolvedTitle,
+          description: resolvedDesc,
+          enabled: true,
+          config: cfg,
+        });
+        setPublicForm(created);
+        toneToast.success(t("tables.form.publicLinkCreated"));
+      } else {
+        const updated = await apiData.updateTablePublicForm(tableId, publicForm.id, {
+          enabled,
+          title: resolvedTitle,
+          description: resolvedDesc,
+          config: cfg,
+        });
+        setPublicForm(updated);
+        toneToast.success(
+          enabled ? t("tables.form.publicLinkEnabled") : t("tables.form.publicLinkDisabled"),
+        );
+      }
+    } catch (err) {
+      toneToast.error(formatHumanError(err, t, "tables.loadFailed").message);
+    } finally {
+      setPublicFormBusy(false);
+    }
+  }
+
+  async function handleRotatePublicToken() {
+    if (!tableId || !publicForm || publicFormBusy) return;
+    setPublicFormBusy(true);
+    try {
+      const updated = await apiData.updateTablePublicForm(tableId, publicForm.id, {
+        rotate_token: true,
+      });
+      setPublicForm(updated);
+      toneToast.success(t("tables.form.tokenRotated"));
+    } catch (err) {
+      toneToast.error(formatHumanError(err, t, "tables.loadFailed").message);
+    } finally {
+      setPublicFormBusy(false);
+    }
+  }
+
+  async function handleDeletePublicForm() {
+    if (!tableId || !publicForm || publicFormBusy) return;
+    setPublicFormBusy(true);
+    try {
+      await apiData.deleteTablePublicForm(tableId, publicForm.id);
+      setPublicForm(null);
+      toneToast.success(t("tables.form.publicLinkDeleted"));
+    } catch (err) {
+      toneToast.error(formatHumanError(err, t, "tables.loadFailed").message);
+    } finally {
+      setPublicFormBusy(false);
+    }
+  }
+
   async function handleSubmit() {
     if (!tableId || submitting) return;
     setSubmitError(null);
+    setApprovalNotice(null);
     if (!validateForm()) return;
 
     setSubmitting(true);
@@ -287,6 +406,18 @@ export function TablesFormView({
       toneToast.success(t("tables.recordCreatedToast"));
       onSubmitted(created);
     } catch (err) {
+      if (isApprovalRequiredError(err)) {
+        const approvalId = err instanceof ApprovalRequiredError ? err.approvalId : undefined;
+        setApprovalNotice({ approvalId, message: err.message });
+        setValues({});
+        setFieldErrors({});
+        toneToast.info(
+          approvalId
+            ? t("tables.approval.queuedWithId", { id: approvalId })
+            : t("tables.approval.queued"),
+        );
+        return;
+      }
       setSubmitError(formatHumanError(err, t, "tables.recordCreateFailed").message);
     } finally {
       setSubmitting(false);
@@ -308,15 +439,21 @@ export function TablesFormView({
         visible_fields: activeConfig.visibleKeys,
         hidden_fields: hiddenKeys,
         required_fields: activeConfig.requiredKeys,
-        public_enabled: activeConfig.publicEnabled,
-        public_token: activeConfig.publicEnabled
-          ? activeConfig.publicToken || generatePublicFormToken()
-          : undefined,
         conditional_rules:
           activeConfig.conditionalRules.length > 0 ? activeConfig.conditionalRules : undefined,
       });
+      if (publicForm) {
+        const synced = await apiData.updateTablePublicForm(tableId, publicForm.id, {
+          title: resolvedTitle,
+          description: resolvedDesc,
+          config: buildPublicFormConfigPayload(),
+        });
+        setPublicForm(synced);
+      }
       toneToast.success(t("tables.form.configSaved"));
       setConfigOpen(false);
+    } catch (err) {
+      toneToast.error(formatHumanError(err, t, "tables.loadFailed").message);
     } finally {
       setSavingConfig(false);
     }
@@ -475,32 +612,25 @@ export function TablesFormView({
                 <ToneLabel>{t("tables.form.publicShareTitle")}</ToneLabel>
               </div>
               <ToneSwitch
-                checked={activeConfig.publicEnabled}
-                onCheckedChange={(checked) =>
-                  patchConfig({
-                    publicEnabled: checked,
-                    publicToken:
-                      checked && !activeConfig.publicToken
-                        ? generatePublicFormToken()
-                        : activeConfig.publicToken,
-                  })
-                }
+                checked={Boolean(publicForm?.enabled)}
+                disabled={loadingPublicForm || publicFormBusy}
+                onCheckedChange={(checked) => void handleTogglePublicShare(checked)}
                 label={t("tables.form.publicShareToggle")}
               />
             </div>
 
-            {activeConfig.publicEnabled && (
+            {publicForm?.enabled && publicShareUrl && (
               <div className="space-y-2 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <ToneInput
                     size="sm"
                     readOnly
-                    value={publicApiShareUrl}
+                    value={publicShareUrl}
                     aria-label={t("tables.form.publicLinkLabel")}
                     className="min-w-0 flex-1 font-mono text-[length:var(--tone-text-xs)]"
                   />
                   <ToneCopyButton
-                    value={publicApiShareUrl}
+                    value={publicShareUrl}
                     label={t("tables.form.copyPublicLink")}
                     copiedLabel={t("tables.form.copiedLink")}
                     variant="secondary"
@@ -508,9 +638,23 @@ export function TablesFormView({
                     locale={toneLocale}
                   />
                   <ToneButton
+                    variant="secondary"
+                    size="xs"
+                    render={<a href={publicShareUrl} target="_blank" rel="noopener noreferrer" />}
+                    aria-label={t("tables.form.openPublicLink")}
+                  >
+                    <ExternalLink
+                      className="h-3.5 w-3.5"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                    {t("tables.form.openPublicLink")}
+                  </ToneButton>
+                  <ToneButton
                     variant="ghost"
                     size="xs"
-                    onClick={() => patchConfig({ publicToken: generatePublicFormToken() })}
+                    disabled={publicFormBusy}
+                    onClick={() => void handleRotatePublicToken()}
                     aria-label={t("tables.form.rotateToken")}
                   >
                     <RefreshCw
@@ -519,6 +663,19 @@ export function TablesFormView({
                       absoluteStrokeWidth
                     />
                     {t("tables.form.rotateToken")}
+                  </ToneButton>
+                  <ToneButton
+                    variant="ghost"
+                    size="xs"
+                    disabled={publicFormBusy}
+                    onClick={() => void handleDeletePublicForm()}
+                    aria-label={t("tables.form.deletePublicLink")}
+                  >
+                    <Trash2
+                      className="h-3.5 w-3.5 text-[var(--tone-danger-ink)]"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
                   </ToneButton>
                 </div>
                 <ToneAlert
@@ -710,11 +867,25 @@ export function TablesFormView({
               </p>
             </div>
 
+            {approvalNotice && (
+              <ToneAlert
+                tone="warning"
+                locale={toneLocale}
+                title={t("tables.approval.bannerTitle")}
+                dismissible
+                onDismiss={() => setApprovalNotice(null)}
+              >
+                {approvalNotice.approvalId
+                  ? t("tables.approval.bannerDescWithId", { id: approvalNotice.approvalId })
+                  : t("tables.approval.bannerDesc")}
+              </ToneAlert>
+            )}
+
             {submitError && (
               <ToneAlert
                 tone="destructive"
                 locale={toneLocale}
-                title={toneLocale === "zh" ? "表单提交失败" : "Submission failed"}
+                title={t("tables.form.submitFailedTitle")}
                 dismissible
                 onDismiss={() => setSubmitError(null)}
               >

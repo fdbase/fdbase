@@ -345,11 +345,13 @@ func isPublicFormWritableField(f Field) bool {
 	if f.Sensitive {
 		return false
 	}
-	if f.Type == FieldTypeAutoNumber || IsComputedFieldType(f.Type) || IsAIFieldType(f.Type) {
+	ft := NormalizeFieldType(f.Type)
+	if ft == FieldTypeAutoNumber || IsComputedFieldType(ft) || IsAIFieldType(ft) {
 		return false
 	}
-	// Never expose internal relation/user/attachment selectors that leak workspace directory IDs.
-	if f.Type == FieldTypeLink || f.Type == FieldTypeUser {
+	// Never expose internal relation/user/attachment selectors that leak workspace directory IDs
+	// or allow anonymous visitors to forge internal VFS URIs.
+	if ft == FieldTypeLink || ft == FieldTypeUser || ft == FieldTypeAttachment {
 		return false
 	}
 	return true

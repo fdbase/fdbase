@@ -325,6 +325,90 @@ Prepare accurate Incoterms 2020 export quotations.
 	}
 }
 
+func TestMaterializerPG17_SevenViewsAndBackingModeIdempotent(t *testing.T) {
+	ctx := context.Background()
+	tk, tblStore, _, _, mat := setupFitoutwireEnv(t)
+
+	sevenViewTableJSON := `{
+		"slug": "crm_deals_7v",
+		"name": "CRM Deals Projection",
+		"description": "External projection with all 7 views",
+		"backing_mode": "external_projection",
+		"fields": [
+			{ "field_key": "fld_deal", "name": "Deal", "type": "text" },
+			{ "field_key": "fld_stage", "name": "Stage", "type": "single_select" },
+			{ "field_key": "fld_start", "name": "Start", "type": "date" },
+			{ "field_key": "fld_end", "name": "End", "type": "date" }
+		],
+		"views": [
+			{ "slug": "v_grid", "name": "All Deals", "type": "grid", "config": { "frozen_columns": 1 } },
+			{ "slug": "v_kanban", "name": "Pipeline", "type": "kanban", "config": { "group_by_field_key": "fld_stage" } },
+			{ "slug": "v_calendar", "name": "Close Calendar", "type": "calendar", "config": { "start_date_field_key": "fld_start" } },
+			{ "slug": "v_gallery", "name": "Cards", "type": "gallery", "config": { "title_field_key": "fld_deal" } },
+			{ "slug": "v_gantt", "name": "Delivery Gantt", "type": "gantt", "config": { "start_date_field_key": "fld_start", "end_date_field_key": "fld_end" } },
+			{ "slug": "v_form", "name": "Intake Form", "type": "form", "config": { "is_public": true } },
+			{ "slug": "v_dash", "name": "BI Dashboard", "type": "dashboard", "config": { "widgets": [] } }
+		]
+	}`
+
+	spec := fitout.Spec{
+		SchemaVersion: fitout.SpecSchemaVersion,
+		Slug:          "crm-7v-pack",
+		Version:       "1.0.0",
+		Name:          fitout.LocalizedText{EN: "CRM 7 Views"},
+		Assets:        fitout.FitoutAssets{Tables: []string{"tables/crm_deals_7v.json"}},
+	}
+	files := map[string][]byte{"tables/crm_deals_7v.json": []byte(sevenViewTableJSON)}
+
+	rep1, err := mat.Materialize(ctx, fitout.MaterializeRequest{
+		OrgID: tk.Org.ID, Slug: spec.Slug, Version: spec.Version, Actor: tk.Owner.User.ID, Spec: spec, Files: files,
+	})
+	if err != nil {
+		t.Fatalf("Materialize 7-view table: %v", err)
+	}
+	if rep1.Tables.Created != 1 {
+		t.Fatalf("expected 1 created table, got %+v", rep1.Tables)
+	}
+
+	got, err := tblStore.GetTableBySlug(ctx, "org-all", "crm_deals_7v")
+	if err != nil {
+		t.Fatalf("GetTableBySlug crm_deals_7v: %v", err)
+	}
+	if got.Table.BackingMode != tables.BackingModeExternalProjection {
+		t.Fatalf("expected backing_mode=%q, got %q", tables.BackingModeExternalProjection, got.Table.BackingMode)
+	}
+	if len(got.Views) != 7 {
+		t.Fatalf("expected all 7 materialized views, got %d: %+v", len(got.Views), got.Views)
+	}
+	seenKinds := make(map[string]bool, len(got.Views))
+	for _, v := range got.Views {
+		seenKinds[v.Kind] = true
+	}
+	for _, wantKind := range []string{
+		tables.ViewKindGrid, tables.ViewKindKanban, tables.ViewKindCalendar,
+		tables.ViewKindGallery, tables.ViewKindGantt, tables.ViewKindForm, tables.ViewKindDashboard,
+	} {
+		if !seenKinds[wantKind] {
+			t.Fatalf("missing materialized view kind %q (seen=%v)", wantKind, seenKinds)
+		}
+	}
+
+	// Idempotent re-run MUST reuse table & all 7 views with 0 created / 0 updated.
+	rep2, err := mat.Materialize(ctx, fitout.MaterializeRequest{
+		OrgID: tk.Org.ID, Slug: spec.Slug, Version: spec.Version, Actor: tk.Owner.User.ID, Spec: spec, Files: files,
+	})
+	if err != nil {
+		t.Fatalf("idempotent re-materialize 7-view table: %v", err)
+	}
+	if rep2.Tables.Created != 0 || rep2.Tables.Updated != 0 || rep2.Tables.Reused != 1 {
+		t.Fatalf("expected 0 created, 0 updated, 1 reused, got %+v", rep2.Tables)
+	}
+	gotAfter, err := tblStore.GetTableBySlug(ctx, "org-all", "crm_deals_7v")
+	if err != nil || len(gotAfter.Views) != 7 {
+		t.Fatalf("expected 7 views preserved after idempotent re-run, got %d err=%v", len(gotAfter.Views), err)
+	}
+}
+
 func TestMaterializer_RejectsMaliciousSkillAndInvalidToneIR(t *testing.T) {
 	ctx := context.Background()
 	tk, _, _, _, mat := setupFitoutwireEnv(t)

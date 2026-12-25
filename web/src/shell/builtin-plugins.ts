@@ -177,6 +177,8 @@ function renderTablesElement(
     | "onRefreshPendingApprovals"
     | "routeTargetId"
     | "routeSubTarget"
+    | "routeQuery"
+    | "setRouteQuery"
     | "navigateTo"
     | "onNavigateUri"
   > & { currentUserId: string | undefined },
@@ -193,6 +195,8 @@ function renderTablesElement(
     onNavigateUri: args.onNavigateUri,
     initialTargetId: args.routeTargetId ?? undefined,
     initialRecordId: args.routeSubTarget ?? undefined,
+    initialView: args.routeQuery?.view ?? undefined,
+    onInitialViewHandled: () => args.setRouteQuery(null),
   });
 }
 
@@ -200,7 +204,8 @@ function BuiltinTablesRouteView() {
   const { currentUserId } = useShellAuth();
   const { spaces, selectedSpaceSlug, setSelectedSpaceSlug, onRefreshPendingApprovals } =
     useShellSpace();
-  const { routeTargetId, routeSubTarget, navigateTo, onNavigateUri } = useShellNavigation();
+  const { routeTargetId, routeSubTarget, routeQuery, setRouteQuery, navigateTo, onNavigateUri } =
+    useShellNavigation();
   return renderTablesElement({
     spaces,
     selectedSpaceSlug,
@@ -209,6 +214,8 @@ function BuiltinTablesRouteView() {
     onRefreshPendingApprovals,
     routeTargetId,
     routeSubTarget,
+    routeQuery,
+    setRouteQuery,
     navigateTo,
     onNavigateUri,
   });

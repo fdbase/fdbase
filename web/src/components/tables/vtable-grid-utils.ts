@@ -6,11 +6,14 @@
  * can import and verify all functions directly.
  */
 
+import type { TableColumnSummary } from "../../lib/api-data.ts";
 import {
   classifyCellAnomaly,
+  computeLocalColumnSummary,
   getRecordFieldValue,
   hasSourceAnchor,
   resolveCellConditionalTone,
+  type ColumnSummaryFn,
   type ConditionalFormatRule,
 } from "../../lib/tables-ux.ts";
 import type { TableField, TableRecord } from "../../types.ts";
@@ -22,6 +25,7 @@ import {
   normalizeCellSource,
   resolveSelectChoice,
 } from "./table-format.ts";
+import type { TableCollaboratorPresence } from "./table-realtime-utils.ts";
 import {
   isAttachmentField,
   isUserField,
@@ -34,6 +38,8 @@ export interface VTableFlatRow {
   __recordId: string;
   __rowIndex: number;
   __autoNumber: string;
+  __selected?: boolean;
+  __isSummaryRow?: boolean;
   __groupKey?: string;
   [fieldKey: string]: unknown;
 }
@@ -44,6 +50,8 @@ export interface VTableCellResolvedStyle {
   fontWeight?: number;
   textAlign?: "left" | "right" | "center";
   fontFamily?: string;
+  borderColor?: string;
+  borderLineWidth?: number;
 }
 
 /**
@@ -92,6 +100,7 @@ export function buildVTableFlatRows(
   fields: ReadonlyArray<TableField>,
   locale: string,
   groupByField?: TableField | null,
+  selectedRowIds?: ReadonlySet<string>,
 ): VTableFlatRow[] {
   const ungroupedLabel = locale.startsWith("zh") ? "未分组" : "Ungrouped";
   return records.map((rec, rowIndex) => {
@@ -99,6 +108,7 @@ export function buildVTableFlatRows(
       __recordId: rec.id,
       __rowIndex: rowIndex,
       __autoNumber: `#${rec.auto_number}`,
+      __selected: Boolean(selectedRowIds?.has(rec.id)),
     };
     for (const field of fields) {
       const val = getRecordFieldValue(rec, field);
@@ -117,6 +127,93 @@ export function buildVTableFlatRows(
     }
     return row;
   });
+}
+
+function formatVTableSummaryMetric(
+  summary: TableColumnSummary,
+  fn: ColumnSummaryFn,
+  locale: string,
+): string {
+  const fmtNum = (n: number | undefined): string => {
+    if (typeof n !== "number" || !Number.isFinite(n)) return "—";
+    return new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(n);
+  };
+  switch (fn) {
+    case "count":
+      return fmtNum(summary.count);
+    case "non_empty":
+      return fmtNum(summary.non_empty_count);
+    case "empty":
+      return fmtNum(summary.empty_count);
+    case "percent_filled":
+      return `${summary.percent_filled.toFixed(1)}%`;
+    case "sum":
+      return fmtNum(summary.sum);
+    case "avg":
+      return fmtNum(summary.avg);
+    case "min":
+      return fmtNum(summary.min);
+    case "max":
+      return fmtNum(summary.max);
+    default:
+      return "";
+  }
+}
+
+/**
+ * Builds a bottom-frozen summary row for VTable Canvas mode when any column summary is enabled.
+ */
+export function buildVTableSummaryRow(params: {
+  records: ReadonlyArray<TableRecord>;
+  fields: ReadonlyArray<TableField>;
+  summaries?: Readonly<Record<string, ColumnSummaryFn>>;
+  serverColumnSummaries?: Readonly<Record<string, TableColumnSummary>>;
+  showSummaries?: boolean;
+  locale: string;
+}): VTableFlatRow | null {
+  const { records, fields, summaries = {}, serverColumnSummaries, showSummaries, locale } = params;
+  const hasExplicit = Object.values(summaries).some((fn) => fn && fn !== "none");
+  if (!showSummaries && !hasExplicit) return null;
+
+  const summaryLabel = locale.startsWith("zh") ? "汇总" : "Σ";
+  const row: VTableFlatRow = {
+    __recordId: "__summary__",
+    __rowIndex: -1,
+    __autoNumber: summaryLabel,
+    __selected: false,
+    __isSummaryRow: true,
+  };
+  for (const field of fields) {
+    const configured = summaries[field.field_key];
+    const effectiveFn: ColumnSummaryFn =
+      configured ?? (showSummaries ? (isNumericFieldType(field) ? "sum" : "count") : "none");
+    if (!effectiveFn || effectiveFn === "none") {
+      row[field.field_key] = "";
+      continue;
+    }
+    const summaryData =
+      serverColumnSummaries?.[field.field_key] ?? computeLocalColumnSummary(field, records);
+    const valStr = formatVTableSummaryMetric(summaryData, effectiveFn, locale);
+    row[field.field_key] = valStr ? `${effectiveFn.toUpperCase()}: ${valStr}` : "—";
+  }
+  return row;
+}
+
+/**
+ * Finds the first active remote collaborator focusing or editing a given cell.
+ */
+export function resolvePeerForCell(
+  peers: ReadonlyArray<TableCollaboratorPresence> | undefined,
+  recordId: string,
+  fieldKey: string,
+): TableCollaboratorPresence | null {
+  if (!peers || peers.length === 0) return null;
+  for (const peer of peers) {
+    if (peer.record_id === recordId && peer.field_key === fieldKey) {
+      return peer;
+    }
+  }
+  return null;
 }
 
 /**
@@ -146,8 +243,9 @@ export function resolveVTableCellStyle(params: {
   conditionalRules?: ReadonlyArray<ConditionalFormatRule>;
   palette: VTableTonePalette;
   locale: "zh-CN" | "en";
+  activePeer?: TableCollaboratorPresence | null;
 }): VTableCellResolvedStyle {
-  const { record, field, fieldMap, conditionalRules, palette, locale } = params;
+  const { record, field, fieldMap, conditionalRules, palette, locale, activePeer } = params;
   const val = getRecordFieldValue(record, field);
   const src = normalizeCellSource(record.cell_sources?.[field.field_key]);
   const anomaly = classifyCellAnomaly(field, val, src, locale);
@@ -161,6 +259,12 @@ export function resolveVTableCellStyle(params: {
     textAlign: field.type === "checkbox" ? "center" : isRightAligned ? "right" : "left",
     fontFamily: isRightAligned ? palette.fontMono : palette.fontSans,
   };
+
+  if (activePeer) {
+    style.bgColor = activePeer.editing ? palette.accentSoft : palette.infoSoft;
+    style.borderColor = activePeer.editing ? palette.accent : palette.infoInk;
+    style.borderLineWidth = 2;
+  }
 
   if (condTone) {
     const colors = resolveConditionalToneColors(condTone, palette);

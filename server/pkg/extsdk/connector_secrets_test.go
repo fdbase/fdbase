@@ -45,12 +45,29 @@ func TestConnectorSecrets_SanitizeLogValuerAndScrub(t *testing.T) {
 		RawBody:     []byte(`{"ok":true}`),
 		Secrets:     extsdk.CloneSecrets(secrets),
 	}
+	discReq := extsdk.DiscoverSchemaRequest{
+		ConnectorID:  "conn-1",
+		SpaceSlug:    "ops",
+		SourceURL:    "https://example.feishu.cn/base/app123",
+		IncludeViews: true,
+		Secrets:      extsdk.CloneSecrets(secrets),
+	}
+
+	// 0. DiscoverSchemaRequest JSON round-trip preserves Secrets for RPC wire transport.
+	var decodedDisc extsdk.DiscoverSchemaRequest
+	if err := json.Unmarshal(mustJSON(t, discReq), &decodedDisc); err != nil {
+		t.Fatalf("unmarshal DiscoverSchemaRequest: %v", err)
+	}
+	if decodedDisc.Secrets["api_token"] != apiToken || decodedDisc.Secrets["webhook_secret"] != webhookSecret {
+		t.Fatalf("DiscoverSchemaRequest.Secrets JSON round-trip failed: %+v", decodedDisc.Secrets)
+	}
 
 	// 1. Sanitized() strips secrets before any audit serialization.
 	for _, raw := range [][]byte{
 		mustJSON(t, syncReq.Sanitized()),
 		mustJSON(t, wbReq.Sanitized()),
 		mustJSON(t, whReq.Sanitized()),
+		mustJSON(t, discReq.Sanitized()),
 	} {
 		if strings.Contains(string(raw), apiToken) || strings.Contains(string(raw), webhookSecret) {
 			t.Fatalf("sanitized request leaked secret: %s", string(raw))
@@ -60,7 +77,7 @@ func TestConnectorSecrets_SanitizeLogValuerAndScrub(t *testing.T) {
 	// 2. slog.LogValuer MUST NEVER emit plaintext secrets.
 	var logBuf bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
-	logger.Info("connector rpc", "sync", syncReq, "wb", wbReq, "wh", whReq)
+	logger.Info("connector rpc", "sync", syncReq, "wb", wbReq, "wh", whReq, "discover", discReq)
 	logged := logBuf.String()
 	if strings.Contains(logged, apiToken) || strings.Contains(logged, webhookSecret) {
 		t.Fatalf("slog output leaked secret: %s", logged)

@@ -4,13 +4,13 @@ import type {
   ListTableConstructorOptions,
   TYPES as VTableTypes,
 } from "@visactor/vtable";
-import { AlertTriangle, Eye, Layers, LocateFixed, Plus, Table2, X } from "lucide-react";
+import { AlertTriangle, Eye, Layers, LocateFixed, Pencil, Plus, Table2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
-import { ToneInput } from "@/components/ui/input";
+import { ToneSpinner } from "@/components/ui/spinner";
 import { toneToast } from "@/components/ui/toaster";
 import { type TableColumnSummary } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
@@ -26,17 +26,12 @@ import {
   getRecordFieldValue,
   hasSourceAnchor,
   parseSpreadsheetClipboard,
-  resolveInlineEditKeyAction,
   serializeCellsToTsv,
-  shouldIgnoreEnterForIME,
 } from "@/lib/tables-ux";
 import type { CellSource, TableField, TableFieldType, TableRecord } from "@/types";
-import { InlineSelectCellPopover } from "./table-cells";
 import {
   formatCellValue,
-  isMultiSelectField,
   isRelationField,
-  isSingleSelectField,
   normalizeCellSource,
   rawEditValue,
 } from "./table-format";
@@ -47,14 +42,24 @@ import {
   isCellReadOnly,
   type TableSortState,
 } from "./table-grid-utils";
+import type { ActiveCellDraft, TableCollaboratorPresence } from "./table-realtime-utils";
 import { isAttachmentField, isUserField } from "./table-rich-fields";
-import { TableFieldEditor } from "./TableFieldEditor";
 import { TablesGrid } from "./TablesGrid";
 import {
+  TablesVTableOverlays,
+  clampFixedOverlayCoords,
+  type VTableCanvasContextMenuState,
+  type VTableFloatingEditorState,
+} from "./TablesVTableOverlays";
+import {
   buildVTableFlatRows,
+  buildVTableSummaryRow,
+  formatVTableCellText,
   formatVTableGroupHeader,
   isCanvas2DSupported,
+  resolvePeerForCell,
   resolveVTableCellStyle,
+  type VTableFlatRow,
 } from "./vtable-grid-utils";
 import {
   observeToneThemeChanges,
@@ -81,9 +86,14 @@ export interface TablesVTableGridProps {
   freezePrimary?: boolean;
   columnWidths?: Readonly<Record<string, number>>;
   summaries?: Readonly<Record<string, ColumnSummaryFn>>;
+  showSummaries?: boolean;
   serverColumnSummaries?: Readonly<Record<string, TableColumnSummary>>;
   totalRecords?: number;
+  hasMoreRecords?: boolean;
+  loadingMore?: boolean;
+  onLoadMore?: () => void;
   relationLabels?: ReadonlyMap<string, string>;
+  peers?: ReadonlyArray<TableCollaboratorPresence>;
   onChangeSort: (next: TableSortState | null) => void;
   onChangeColumnWidth?: (fieldKey: string, width: number) => void;
   onChangeColumnSummary?: (fieldKey: string, fn: ColumnSummaryFn) => void;
@@ -135,20 +145,10 @@ export interface TablesVTableGridProps {
   onClearSearch?: () => void;
   onClearFilters?: () => void;
   onQuickAddRow: () => Promise<void> | void;
-  onFocusedCellChange?: (cell: { recordId: string; fieldKey: string } | null) => void;
-}
-
-interface FloatingEditorState {
-  record: TableRecord;
-  field: TableField;
-  rowIndex: number;
-  colIndex: number;
-  left: number;
-  top: number;
-  width: number;
-  height: number;
-  draftText: string;
-  draftRich: unknown;
+  onFocusedCellChange?: (
+    cell: { recordId: string; fieldKey: string; editing?: boolean } | null,
+  ) => void;
+  onActiveDraftChange?: (draft: ActiveCellDraft | null) => void;
 }
 
 interface FocusedCanvasCell {
@@ -156,8 +156,11 @@ interface FocusedCanvasCell {
   field: TableField;
   rowIndex: number;
   colIndex: number;
+  vCol: number;
+  vRow: number;
 }
 
+const DATA_COL_OFFSET = 2; // col 0 = checkbox, col 1 = # auto_number
 const MIN_CANVAS_HEIGHT = 360;
 const MAX_CANVAS_HEIGHT = 640;
 
@@ -167,15 +170,28 @@ export function TablesVTableGrid(props: TablesVTableGridProps) {
     spaceSlug,
     fields,
     records,
+    resetScrollKey,
     sortState,
     groupBy,
     conditionalRules,
+    selectedRowIds,
     rowDensity = "default",
     freezePrimary = true,
     columnWidths = {},
+    summaries,
+    showSummaries = false,
+    serverColumnSummaries,
     totalRecords,
+    hasMoreRecords = false,
+    loadingMore = false,
+    onLoadMore,
+    peers,
     onChangeSort,
     onChangeColumnWidth,
+    onChangeColumnSummary,
+    onHideField,
+    onToggleSelectRow,
+    onToggleSelectAll,
     onCommitCell,
     onCommitCellValue,
     onCommitMultiSelect,
@@ -183,10 +199,16 @@ export function TablesVTableGrid(props: TablesVTableGridProps) {
     onClearRange,
     onToggleCheckbox,
     onOpenRecordDetail,
+    onDuplicateRecord,
+    onCopyRecordRef,
+    onDeleteRecord,
     onOpenSourceInspector,
     onOpenDiffSheetForException,
+    onEditField,
+    onDeleteField,
     onQuickAddRow,
     onFocusedCellChange,
+    onActiveDraftChange,
   } = props;
 
   const { locale, t } = useI18n();
@@ -195,13 +217,15 @@ export function TablesVTableGrid(props: TablesVTableGridProps) {
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const vtableRef = useRef<VTableListTable | null>(null);
+  const lastScrollResetRef = useRef<string | undefined>(resetScrollKey);
+  const loadMoreTriggeredRef = useRef<number>(0);
+
   const [palette, setPalette] = useState<VTableTonePalette>(() => resolveVTableTonePalette());
-  const [floatingEditor, setFloatingEditor] = useState<FloatingEditorState | null>(null);
+  const [floatingEditor, setFloatingEditor] = useState<VTableFloatingEditorState | null>(null);
   const [focusedCell, setFocusedCell] = useState<FocusedCanvasCell | null>(null);
   const [selectionRange, setSelectionRange] = useState<GridSelectionRange | null>(null);
+  const [contextMenu, setContextMenu] = useState<VTableCanvasContextMenuState | null>(null);
   const [liveStatus, setLiveStatus] = useState("");
-  const imeComposingRef = useRef(false);
-  const imeEndAtRef = useRef(0);
 
   const fieldMap = useMemo(() => {
     const map = new Map<string, TableField>();
@@ -220,7 +244,6 @@ export function TablesVTableGrid(props: TablesVTableGridProps) {
     [fieldMap, groupBy],
   );
 
-  // Observe light/dark & white-label theme changes dynamically
   useEffect(() => {
     if (!canvasSupported || preferClassicGrid) return;
     return observeToneThemeChanges((nextPalette) => {
@@ -229,16 +252,37 @@ export function TablesVTableGrid(props: TablesVTableGridProps) {
   }, [canvasSupported, preferClassicGrid]);
 
   const flatRows = useMemo(
-    () => buildVTableFlatRows(records, fields, locale, groupByField),
-    [fields, groupByField, locale, records],
+    () => buildVTableFlatRows(records, fields, locale, groupByField, selectedRowIds),
+    [fields, groupByField, locale, records, selectedRowIds],
+  );
+
+  const summaryRow = useMemo(
+    () =>
+      groupByField
+        ? null
+        : buildVTableSummaryRow({
+            records,
+            fields,
+            summaries,
+            serverColumnSummaries,
+            showSummaries,
+            locale,
+          }),
+    [fields, groupByField, locale, records, serverColumnSummaries, showSummaries, summaries],
+  );
+
+  const rowsForTable = useMemo<VTableFlatRow[]>(
+    () => (summaryRow ? [...flatRows, summaryRow] : flatRows),
+    [flatRows, summaryRow],
   );
 
   const rowHeight = TABLE_ROW_HEIGHT_BY_DENSITY[rowDensity] ?? 48;
   const computedCanvasHeight = useMemo(() => {
     const headerH = 40;
-    const est = headerH + Math.max(records.length, 4) * rowHeight + 24;
+    const extraSummary = summaryRow ? rowHeight : 0;
+    const est = headerH + Math.max(records.length, 4) * rowHeight + extraSummary + 24;
     return Math.max(MIN_CANVAS_HEIGHT, Math.min(MAX_CANVAS_HEIGHT, est));
-  }, [records.length, rowHeight]);
+  }, [records.length, rowHeight, summaryRow]);
 
   const openEditorForCell = useCallback(
     (
@@ -256,99 +300,226 @@ export function TablesVTableGrid(props: TablesVTableGridProps) {
         return;
       }
       const inst = vtableRef.current;
-      const rect = inst?.getCellRelativeRect?.(vCol, vRow) ?? {
-        left: 72 + colIndex * 160,
+      const containerRect = containerRef.current?.getBoundingClientRect();
+      const relRect = inst?.getCellRelativeRect?.(vCol, vRow) ?? {
+        left: 112 + colIndex * 160,
         top: 40 + rowIndex * rowHeight,
         width: 184,
         height: rowHeight,
       };
+      const isRichPopup = isUserField(field) || isAttachmentField(field) || isRelationField(field);
+      const editorW = isRichPopup ? 304 : Math.max(176, relRect.width);
+      const editorH = isRichPopup ? 220 : Math.max(rowHeight, relRect.height);
+      const rawLeft = (containerRect?.left ?? 0) + relRect.left;
+      const rawTop = (containerRect?.top ?? 0) + relRect.top;
+      const { left: fixedLeft, top: fixedTop } = clampFixedOverlayCoords(
+        rawLeft,
+        rawTop,
+        editorW,
+        editorH,
+      );
       const curVal = getRecordFieldValue(rec, field);
+      const rawText = rawEditValue(field, curVal);
+
+      setContextMenu(null);
       setFloatingEditor({
         record: rec,
         field,
         rowIndex,
         colIndex,
-        left: Math.max(4, rect.left),
-        top: Math.max(4, rect.top),
-        width: Math.max(168, rect.width),
-        height: Math.max(rowHeight, rect.height),
-        draftText: rawEditValue(field, curVal),
+        vCol,
+        vRow,
+        fixedLeft,
+        fixedTop,
+        width: Math.max(176, relRect.width),
+        height: Math.max(rowHeight, relRect.height),
+        draftText: rawText,
         draftRich: curVal,
       });
+      onActiveDraftChange?.({
+        recordId: rec.id,
+        fieldKey: field.field_key,
+        localValue: curVal,
+        baseVersion: rec.data_version,
+      });
+      onFocusedCellChange?.({ recordId: rec.id, fieldKey: field.field_key, editing: true });
     },
-    [onToggleCheckbox, rowHeight],
+    [onActiveDraftChange, onFocusedCellChange, onToggleCheckbox, rowHeight],
   );
+
+  const closeFloatingEditor = useCallback(() => {
+    setFloatingEditor(null);
+    onActiveDraftChange?.(null);
+  }, [onActiveDraftChange]);
 
   const commitFloatingText = useCallback(async () => {
     if (!floatingEditor) return;
-    const { record, field, draftText } = floatingEditor;
-    setFloatingEditor(null);
-    await onCommitCell(record, field, draftText);
-  }, [floatingEditor, onCommitCell]);
+    const { record, field, draftText, vCol, vRow } = floatingEditor;
+    closeFloatingEditor();
+    const ok = await onCommitCell(record, field, draftText);
+    if (ok !== false) {
+      const inst = vtableRef.current;
+      if (inst && typeof inst.changeCellValue === "function") {
+        const previewText = formatVTableCellText(field, draftText, record, locale);
+        try {
+          inst.changeCellValue(vCol, vRow, previewText, false, false, true);
+        } catch {
+          // Next setRecords sync will refresh cleanly.
+        }
+      }
+    }
+  }, [closeFloatingEditor, floatingEditor, locale, onCommitCell]);
 
-  // Mount & synchronize VisActor ListTable Canvas instance
+  // Keep a stable ref of all dynamic props/callbacks so VTable NEVER destroys & rebuilds Canvas!
+  const latestRef = useRef({
+    fields,
+    fieldMap,
+    records,
+    recordById,
+    sortState,
+    columnWidths,
+    conditionalRules,
+    palette,
+    locale,
+    peers,
+    groupByField,
+    hasMoreRecords,
+    loadingMore,
+    onLoadMore,
+    onChangeSort,
+    onChangeColumnWidth,
+    onToggleSelectRow,
+    onToggleSelectAll,
+    onToggleCheckbox,
+    onOpenRecordDetail,
+    onFocusedCellChange,
+    openEditorForCell,
+  });
   useEffect(() => {
-    if (!canvasSupported || preferClassicGrid) return;
+    latestRef.current = {
+      fields,
+      fieldMap,
+      records,
+      recordById,
+      sortState,
+      columnWidths,
+      conditionalRules,
+      palette,
+      locale,
+      peers,
+      groupByField,
+      hasMoreRecords,
+      loadingMore,
+      onLoadMore,
+      onChangeSort,
+      onChangeColumnWidth,
+      onToggleSelectRow,
+      onToggleSelectAll,
+      onToggleCheckbox,
+      onOpenRecordDetail,
+      onFocusedCellChange,
+      openEditorForCell,
+    };
+  });
+
+  const buildColumns = useCallback((): ColumnsDefine => {
+    const cur = latestRef.current;
+    return [
+      {
+        field: "__selected",
+        title: "",
+        headerType: "checkbox",
+        cellType: "checkbox",
+        width: 42,
+        disableColumnResize: true,
+        style: {
+          textAlign: "center",
+          bgColor: cur.palette.bgSubtle,
+        },
+      },
+      {
+        field: "__autoNumber",
+        title: "#",
+        cellType: "text",
+        width: 64,
+        disableColumnResize: true,
+        style: {
+          color: cur.palette.inkMuted,
+          fontFamily: cur.palette.fontMono,
+          fontSize: 12,
+          textAlign: "right",
+          bgColor: cur.palette.bgSubtle,
+        },
+      },
+      ...cur.fields.map((field) => {
+        const isSorted = cur.sortState?.fieldKey === field.field_key;
+        const sortIndicator = isSorted ? (cur.sortState?.dir === "asc" ? " ↑" : " ↓") : "";
+        const width = cur.columnWidths[field.field_key] ?? getDefaultColumnWidth(field);
+        return {
+          field: field.field_key,
+          title: `${field.name}${sortIndicator}`,
+          cellType: "text" as const,
+          width,
+          style: (args: VTableTypes.StylePropertyFunctionArg) => {
+            const snap = latestRef.current;
+            const rawRec =
+              typeof args.row === "number"
+                ? (args.table.getRecordByCell(1, args.row) as VTableFlatRow | undefined)
+                : undefined;
+            if (rawRec?.__isSummaryRow) {
+              return {
+                bgColor: snap.palette.bgSubtle,
+                color: snap.palette.inkSecondary,
+                fontWeight: 600,
+                fontFamily: snap.palette.fontMono,
+                fontSize: 12,
+              };
+            }
+            const rec = rawRec?.__recordId ? snap.recordById.get(rawRec.__recordId) : undefined;
+            if (!rec) return {};
+            const activePeer = resolvePeerForCell(snap.peers, rec.id, field.field_key);
+            return resolveVTableCellStyle({
+              record: rec,
+              field,
+              fieldMap: snap.fieldMap,
+              conditionalRules: snap.conditionalRules,
+              palette: snap.palette,
+              locale: snap.locale === "zh-CN" ? "zh-CN" : "en",
+              activePeer,
+            });
+          },
+        };
+      }),
+    ];
+  }, []);
+
+  const hasFields = fields.length > 0;
+  const groupByKey = groupByField?.field_key ?? "";
+
+  // Effect 1: Mount/Unmount VisActor ListTable ONCE per tableId / groupByKey (zero rebuild on edits!)
+  useEffect(() => {
+    if (!canvasSupported || preferClassicGrid || !hasFields) return;
     const container = containerRef.current;
-    if (!container || fields.length === 0) return;
+    if (!container) return;
 
     let disposed = false;
     let instance: VTableListTable | null = null;
 
     void import("@visactor/vtable").then(({ ListTable }) => {
       if (disposed || !containerRef.current) return;
-
-      const columns: ColumnsDefine = [
-        {
-          field: "__autoNumber",
-          title: "#",
-          cellType: "text",
-          width: 68,
-          disableColumnResize: true,
-          style: {
-            color: palette.inkMuted,
-            fontFamily: palette.fontMono,
-            fontSize: 12,
-            textAlign: "right",
-            bgColor: palette.bgSubtle,
-          },
-        },
-        ...fields.map((field) => {
-          const isSorted = sortState?.fieldKey === field.field_key;
-          const sortIndicator = isSorted ? (sortState.dir === "asc" ? " ↑" : " ↓") : "";
-          const width = columnWidths[field.field_key] ?? getDefaultColumnWidth(field);
-          return {
-            field: field.field_key,
-            title: `${field.name}${sortIndicator}`,
-            cellType: "text" as const,
-            width,
-            style: (args: VTableTypes.StylePropertyFunctionArg) => {
-              const rawRec =
-                typeof args.row === "number"
-                  ? (args.table.getRecordByCell(1, args.row) as { __recordId?: string } | undefined)
-                  : undefined;
-              const rec = rawRec?.__recordId ? recordById.get(rawRec.__recordId) : undefined;
-              if (!rec) return {};
-              return resolveVTableCellStyle({
-                record: rec,
-                field,
-                fieldMap,
-                conditionalRules,
-                palette,
-                locale: locale === "zh-CN" ? "zh-CN" : "en",
-              });
-            },
-          };
-        }),
-      ];
+      const snap = latestRef.current;
+      const columns = buildColumns();
 
       const options: ListTableConstructorOptions = {
         container: containerRef.current,
-        records: flatRows,
+        records: rowsForTable,
         columns,
         defaultRowHeight: rowHeight,
         defaultHeaderRowHeight: 40,
-        frozenColCount: freezePrimary ? Math.min(2, columns.length) : 1,
+        frozenColCount: freezePrimary
+          ? Math.min(DATA_COL_OFFSET + 1, columns.length)
+          : DATA_COL_OFFSET,
+        bottomFrozenRowCount: summaryRow ? 1 : 0,
         columnResizeMode: "header",
         hover: { highlightMode: "row" },
         select: { headerSelectMode: "inline" },
@@ -357,8 +528,8 @@ export function TablesVTableGrid(props: TablesVTableGridProps) {
           copySelected: false,
           pasteValueToCell: false,
         },
-        theme: resolveVTableToneTheme(palette),
-        ...(groupByField
+        theme: resolveVTableToneTheme(snap.palette),
+        ...(snap.groupByField
           ? {
               groupConfig: {
                 groupBy: ["__groupKey"],
@@ -367,8 +538,8 @@ export function TablesVTableGrid(props: TablesVTableGridProps) {
                   formatVTableGroupHeader(
                     rec?.vtableMergeName,
                     Array.isArray(rec?.children) ? rec.children.length : 0,
-                    groupByField.name,
-                    locale,
+                    latestRef.current.groupByField?.name ?? "",
+                    latestRef.current.locale,
                   ),
               },
             }
@@ -380,42 +551,67 @@ export function TablesVTableGrid(props: TablesVTableGridProps) {
 
       instance.on("resize_column_end", (ev: { col?: number; width?: number }) => {
         if (typeof ev.col !== "number" || typeof ev.width !== "number") return;
-        const field = fields[ev.col - 1];
-        if (field && onChangeColumnWidth) {
-          onChangeColumnWidth(field.field_key, Math.round(ev.width));
+        const field = latestRef.current.fields[ev.col - DATA_COL_OFFSET];
+        if (field && latestRef.current.onChangeColumnWidth) {
+          latestRef.current.onChangeColumnWidth(field.field_key, Math.round(ev.width));
         }
       });
 
+      instance.on(
+        "checkbox_state_change",
+        (ev: { col?: number; row?: number; checked?: boolean }) => {
+          if (ev.col !== 0) return;
+          if (ev.row === 0) {
+            latestRef.current.onToggleSelectAll(Boolean(ev.checked));
+            return;
+          }
+          if (typeof ev.row !== "number") return;
+          const rawRec = instance?.getRecordByCell?.(1, ev.row) as VTableFlatRow | undefined;
+          if (!rawRec?.__recordId || rawRec.__isSummaryRow) return;
+          latestRef.current.onToggleSelectRow(rawRec.__recordId, Boolean(ev.checked));
+        },
+      );
+
       instance.on("click_cell", (ev: { col?: number; row?: number }) => {
+        setContextMenu(null);
         if (typeof ev.col !== "number" || typeof ev.row !== "number") return;
-        if (ev.row === 0 && ev.col > 0) {
-          const field = fields[ev.col - 1];
-          if (field) {
-            onChangeSort(computeNextSortState(sortState, field.field_key));
+        const cur = latestRef.current;
+        if (ev.row === 0) {
+          if (ev.col >= DATA_COL_OFFSET) {
+            const field = cur.fields[ev.col - DATA_COL_OFFSET];
+            if (field) {
+              cur.onChangeSort(computeNextSortState(cur.sortState, field.field_key));
+            }
           }
           return;
         }
-        const rawRec = instance?.getRecordByRowCol?.(ev.col, ev.row) as
-          | { __recordId?: string; __rowIndex?: number }
-          | undefined;
-        if (!rawRec?.__recordId) return;
-        const rec = recordById.get(rawRec.__recordId);
+        if (ev.col === 0) return;
+        const rawRec = instance?.getRecordByCell?.(ev.col, ev.row) as VTableFlatRow | undefined;
+        if (!rawRec?.__recordId || rawRec.__isSummaryRow) return;
+        const rec = cur.recordById.get(rawRec.__recordId);
         if (!rec) return;
-        if (ev.col === 0) {
-          onOpenRecordDetail(rec);
+        if (ev.col === 1) {
+          cur.onOpenRecordDetail(rec);
           return;
         }
-        const field = fields[ev.col - 1];
+        const field = cur.fields[ev.col - DATA_COL_OFFSET];
         if (!field) return;
         const rIdx = rawRec.__rowIndex ?? 0;
-        const cIdx = ev.col - 1;
-        setFocusedCell({ record: rec, field, rowIndex: rIdx, colIndex: cIdx });
+        const cIdx = ev.col - DATA_COL_OFFSET;
+        setFocusedCell({
+          record: rec,
+          field,
+          rowIndex: rIdx,
+          colIndex: cIdx,
+          vCol: ev.col,
+          vRow: ev.row,
+        });
         setSelectionRange({ startRow: rIdx, startCol: cIdx, endRow: rIdx, endCol: cIdx });
-        onFocusedCellChange?.({ recordId: rec.id, fieldKey: field.field_key });
-        const valText = formatCellValue(field, getRecordFieldValue(rec, field), rec, locale);
+        cur.onFocusedCellChange?.({ recordId: rec.id, fieldKey: field.field_key, editing: false });
+        const valText = formatCellValue(field, getRecordFieldValue(rec, field), rec, cur.locale);
         setLiveStatus(`#${rec.auto_number} ${field.name}: ${valText}`);
         if (field.type === "checkbox" && !rec.locked) {
-          void onToggleCheckbox(rec, field, !getRecordFieldValue(rec, field));
+          void cur.onToggleCheckbox(rec, field, !getRecordFieldValue(rec, field));
         }
       });
 
@@ -424,17 +620,48 @@ export function TablesVTableGrid(props: TablesVTableGridProps) {
           typeof ev.col !== "number" ||
           typeof ev.row !== "number" ||
           ev.row === 0 ||
-          ev.col === 0
+          ev.col < DATA_COL_OFFSET
         ) {
           return;
         }
-        const rawRec = instance?.getRecordByRowCol?.(ev.col, ev.row) as
-          | { __recordId?: string; __rowIndex?: number }
-          | undefined;
-        const rec = rawRec?.__recordId ? recordById.get(rawRec.__recordId) : undefined;
-        const field = fields[ev.col - 1];
+        const cur = latestRef.current;
+        const rawRec = instance?.getRecordByCell?.(ev.col, ev.row) as VTableFlatRow | undefined;
+        if (!rawRec?.__recordId || rawRec.__isSummaryRow) return;
+        const rec = cur.recordById.get(rawRec.__recordId);
+        const field = cur.fields[ev.col - DATA_COL_OFFSET];
         if (!rec || !field) return;
-        openEditorForCell(rec, field, rawRec?.__rowIndex ?? 0, ev.col - 1, ev.col, ev.row);
+        cur.openEditorForCell(
+          rec,
+          field,
+          rawRec.__rowIndex ?? 0,
+          ev.col - DATA_COL_OFFSET,
+          ev.col,
+          ev.row,
+        );
+      });
+
+      instance.on("contextmenu_cell", (ev) => {
+        if (typeof ev.col !== "number" || typeof ev.row !== "number") return;
+        ev.event?.preventDefault?.();
+        const cur = latestRef.current;
+        const mouseEvt = ev.event && "clientX" in ev.event ? ev.event : null;
+        const clientX = mouseEvt?.clientX ?? 200;
+        const clientY = mouseEvt?.clientY ?? 200;
+        if (ev.row === 0 && ev.col >= DATA_COL_OFFSET) {
+          const field = cur.fields[ev.col - DATA_COL_OFFSET];
+          if (field) {
+            setContextMenu({ kind: "column", field, x: clientX, y: clientY });
+          }
+          return;
+        }
+        if (ev.row > 0) {
+          const rawRec = instance?.getRecordByCell?.(ev.col, ev.row) as VTableFlatRow | undefined;
+          if (!rawRec?.__recordId || rawRec.__isSummaryRow) return;
+          const rec = cur.recordById.get(rawRec.__recordId);
+          if (rec) {
+            setContextMenu({ kind: "row", record: rec, x: clientX, y: clientY });
+          }
+        }
       });
 
       instance.on(
@@ -447,11 +674,47 @@ export function TablesVTableGrid(props: TablesVTableGridProps) {
         }) => {
           const first = ev.ranges?.[0];
           if (!first) return;
-          const startCol = Math.max(0, first.start.col - 1);
-          const endCol = Math.max(0, first.end.col - 1);
-          const startRow = Math.max(0, first.start.row - 1);
-          const endRow = Math.max(0, first.end.row - 1);
+          const startCol = Math.max(0, first.start.col - DATA_COL_OFFSET);
+          const endCol = Math.max(0, first.end.col - DATA_COL_OFFSET);
+          const startRaw = instance?.getRecordByCell?.(1, first.start.row) as
+            | VTableFlatRow
+            | undefined;
+          const endRaw = instance?.getRecordByCell?.(1, first.end.row) as VTableFlatRow | undefined;
+          const startRow =
+            typeof startRaw?.__rowIndex === "number" && startRaw.__rowIndex >= 0
+              ? startRaw.__rowIndex
+              : Math.max(0, first.start.row - 1);
+          const endRow =
+            typeof endRaw?.__rowIndex === "number" && endRaw.__rowIndex >= 0
+              ? endRaw.__rowIndex
+              : Math.max(0, first.end.row - 1);
           setSelectionRange({ startRow, startCol, endRow, endCol });
+        },
+      );
+
+      instance.on(
+        "scroll",
+        (ev: {
+          scrollDirection?: "horizontal" | "vertical";
+          scrollTop?: number;
+          scrollHeight?: number;
+          scrollRatioY?: number;
+        }) => {
+          if (ev.scrollDirection !== "vertical") return;
+          const cur = latestRef.current;
+          if (!cur.hasMoreRecords || cur.loadingMore || !cur.onLoadMore) return;
+          const now = Date.now();
+          if (now - loadMoreTriggeredRef.current < 350) return;
+          const ratioNearBottom = typeof ev.scrollRatioY === "number" && ev.scrollRatioY >= 0.82;
+          const pxNearBottom =
+            typeof ev.scrollTop === "number" &&
+            typeof ev.scrollHeight === "number" &&
+            containerRef.current &&
+            ev.scrollHeight - ev.scrollTop - containerRef.current.clientHeight < 240;
+          if (ratioNearBottom || pxNearBottom) {
+            loadMoreTriggeredRef.current = now;
+            cur.onLoadMore();
+          }
         },
       );
     });
@@ -463,30 +726,76 @@ export function TablesVTableGrid(props: TablesVTableGridProps) {
         vtableRef.current = null;
       }
     };
+    // Intentionally mounted ONLY per table/groupBy lifecycle — incremental updates handled below!
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canvasSupported, groupByKey, hasFields, preferClassicGrid, tableId]);
+
+  // Effect 2: Incremental records & bottom-frozen summary row sync (preserves scroll position!)
+  useEffect(() => {
+    const inst = vtableRef.current;
+    if (!inst) return;
+    const shouldResetScroll = lastScrollResetRef.current !== resetScrollKey;
+    lastScrollResetRef.current = resetScrollKey;
+    const prevTop = shouldResetScroll ? 0 : (inst.scrollTop ?? 0);
+    const prevLeft = shouldResetScroll ? 0 : (inst.scrollLeft ?? 0);
+    inst.bottomFrozenRowCount = summaryRow ? 1 : 0;
+    inst.setRecords(rowsForTable);
+    if (!shouldResetScroll && (prevTop > 0 || prevLeft > 0)) {
+      inst.setScrollTop(prevTop);
+      inst.setScrollLeft(prevLeft);
+    }
+  }, [resetScrollKey, rowsForTable, summaryRow]);
+
+  // Effect 3: Incremental columns / sort indicator / widths / frozen col sync
+  useEffect(() => {
+    const inst = vtableRef.current;
+    if (!inst || fields.length === 0) return;
+    const cols = buildColumns();
+    inst.updateColumns(cols);
+    inst.setFrozenColCount(
+      freezePrimary ? Math.min(DATA_COL_OFFSET + 1, cols.length) : DATA_COL_OFFSET,
+    );
   }, [
-    canvasSupported,
+    buildColumns,
     columnWidths,
     conditionalRules,
-    fieldMap,
     fields,
-    flatRows,
     freezePrimary,
-    groupByField,
     locale,
-    onChangeColumnWidth,
-    onChangeSort,
-    onFocusedCellChange,
-    onOpenRecordDetail,
-    onToggleCheckbox,
-    openEditorForCell,
-    palette,
-    preferClassicGrid,
-    recordById,
-    rowHeight,
+    peers,
     sortState,
   ]);
 
-  // Keyboard shortcuts on Canvas wrapper: Enter edit, Copy/Paste matrix, Clear range
+  // Effect 4: Incremental theme sync (light/dark / white-label)
+  useEffect(() => {
+    const inst = vtableRef.current;
+    if (!inst) return;
+    inst.updateTheme(resolveVTableToneTheme(palette));
+  }, [palette]);
+
+  // Effect 5: Incremental row density sync
+  useEffect(() => {
+    const inst = vtableRef.current;
+    if (!inst) return;
+    inst.defaultRowHeight = rowHeight;
+    inst.renderWithRecreateCells();
+  }, [rowHeight]);
+
+  // Dismiss context menu on outside click or Escape
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setContextMenu(null);
+    };
+    window.addEventListener("mousedown", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [contextMenu]);
+
   const handleContainerKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLDivElement>) => {
       if (floatingEditor) return;
@@ -535,8 +844,8 @@ export function TablesVTableGrid(props: TablesVTableGridProps) {
           focusedCell.field,
           focusedCell.rowIndex,
           focusedCell.colIndex,
-          focusedCell.colIndex + 1,
-          focusedCell.rowIndex + 1,
+          focusedCell.vCol,
+          focusedCell.vRow,
         );
       }
     },
@@ -565,7 +874,6 @@ export function TablesVTableGrid(props: TablesVTableGridProps) {
     [floatingEditor, focusedCell, onPasteMatrix],
   );
 
-  // Graceful fallback to lightweight DOM TablesGrid in non-Canvas/SSR/test or classic mode
   if (!canvasSupported || preferClassicGrid || records.length === 0) {
     return (
       <div className="min-w-0 max-w-full">
@@ -601,15 +909,23 @@ export function TablesVTableGrid(props: TablesVTableGridProps) {
         locale === "zh-CN" ? "zh-CN" : "en",
       )
     : null;
+  const focusedPeer = focusedCell
+    ? resolvePeerForCell(peers, focusedCell.record.id, focusedCell.field.field_key)
+    : null;
 
   return (
     <div
       tabIndex={0}
       onKeyDown={handleContainerKeyDown}
       onPaste={handleContainerPaste}
+      onBlur={(e) => {
+        const nextTarget = e.relatedTarget as Node | null;
+        if (!floatingEditor && !e.currentTarget.contains(nextTarget)) {
+          onFocusedCellChange?.(null);
+        }
+      }}
       className="tone-focus relative min-w-0 max-w-full"
     >
-      {/* Hidden live region for keyboard / screen-reader cell focus announcements */}
       <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
         {liveStatus}
       </div>
@@ -627,10 +943,15 @@ export function TablesVTableGrid(props: TablesVTableGridProps) {
             </ToneBadge>
           )}
           {focusedCell && (
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <span className="tone-tabular text-[var(--tone-ink-muted)]">
                 #{focusedCell.record.auto_number} · {focusedCell.field.name}
               </span>
+              {focusedPeer && (
+                <ToneBadge tone="info" size="sm">
+                  {t("tables.vtable.peerEditingBadge", { name: focusedPeer.display_name })}
+                </ToneBadge>
+              )}
               <ToneButton
                 variant="ghost"
                 size="xs"
@@ -639,6 +960,15 @@ export function TablesVTableGrid(props: TablesVTableGridProps) {
               >
                 <Eye className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
                 {t("tables.ext.openDetails")}
+              </ToneButton>
+              <ToneButton
+                variant="ghost"
+                size="xs"
+                onClick={() => onEditField(focusedCell.field)}
+                className="h-6 gap-1 px-1.5"
+              >
+                <Pencil className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                {t("tables.ext.editField")}
               </ToneButton>
               {hasSourceAnchor(focusedSource) && focusedSource && (
                 <ToneButton
@@ -711,133 +1041,60 @@ export function TablesVTableGrid(props: TablesVTableGridProps) {
       </div>
 
       {/* VisActor VTable 60fps Canvas Viewport */}
-      <div className="relative w-full overflow-hidden">
+      <div className="relative w-full">
         <div
           ref={containerRef}
           data-testid="tables-vtable-canvas"
           style={{ height: `${computedCanvasHeight}px` }}
           className="w-full"
         />
-
-        {/* Exact-coordinate Tone UI DOM Floating Overlay Editor */}
-        {floatingEditor && (
-          <div
-            data-testid="vtable-floating-editor"
-            style={{
-              left: `${floatingEditor.left}px`,
-              top: `${floatingEditor.top}px`,
-              minWidth: `${floatingEditor.width}px`,
-              minHeight: `${floatingEditor.height}px`,
-            }}
-            className="absolute z-30 flex items-center rounded-[var(--tone-radius-sm)] border-2 border-[var(--tone-accent)] bg-[var(--tone-bg-popover)] p-1 shadow-[var(--tone-shadow-md)]"
-          >
-            {isSingleSelectField(floatingEditor.field) ||
-            isMultiSelectField(floatingEditor.field) ? (
-              <InlineSelectCellPopover
-                field={floatingEditor.field}
-                mode={isMultiSelectField(floatingEditor.field) ? "multi" : "single"}
-                value={floatingEditor.draftRich}
-                open
-                onOpenChange={(open) => {
-                  if (!open) setFloatingEditor(null);
-                }}
-                onCommitSingle={(nextVal) => {
-                  void onCommitCell(floatingEditor.record, floatingEditor.field, nextVal);
-                  setFloatingEditor(null);
-                }}
-                onCommitMulti={(nextVals) => {
-                  setFloatingEditor((prev) => (prev ? { ...prev, draftRich: nextVals } : null));
-                  if (onCommitMultiSelect) {
-                    void onCommitMultiSelect(floatingEditor.record, floatingEditor.field, nextVals);
-                  }
-                }}
-                trigger={
-                  <ToneButton variant="secondary" size="xs" className="w-full justify-between">
-                    <span className="truncate">{floatingEditor.field.name}</span>
-                  </ToneButton>
-                }
-              />
-            ) : isUserField(floatingEditor.field) ||
-              isAttachmentField(floatingEditor.field) ||
-              isRelationField(floatingEditor.field) ? (
-              <div className="w-72 space-y-2 p-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink)]">
-                    {floatingEditor.field.name}
-                  </span>
-                  <ToneButton
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label={t("common.close")}
-                    onClick={() => setFloatingEditor(null)}
-                  >
-                    <X className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-                  </ToneButton>
-                </div>
-                <TableFieldEditor
-                  tableId={tableId}
-                  spaceSlug={spaceSlug}
-                  field={floatingEditor.field}
-                  value={floatingEditor.draftRich}
-                  record={floatingEditor.record}
-                  onChange={(nextVal) => {
-                    setFloatingEditor((prev) => (prev ? { ...prev, draftRich: nextVal } : null));
-                    if (onCommitCellValue) {
-                      void onCommitCellValue(floatingEditor.record, floatingEditor.field, nextVal);
-                    }
-                  }}
-                />
-              </div>
-            ) : (
-              <ToneInput
-                size="sm"
-                autoFocus
-                value={floatingEditor.draftText}
-                onCompositionStart={() => {
-                  imeComposingRef.current = true;
-                }}
-                onCompositionEnd={() => {
-                  imeComposingRef.current = false;
-                  imeEndAtRef.current = Date.now();
-                }}
-                onChange={(e) =>
-                  setFloatingEditor((prev) =>
-                    prev ? { ...prev, draftText: e.target.value } : null,
-                  )
-                }
-                onBlur={() => void commitFloatingText()}
-                onKeyDown={(e) => {
-                  if (shouldIgnoreEnterForIME(e, imeComposingRef.current, imeEndAtRef.current)) {
-                    return;
-                  }
-                  const action = resolveInlineEditKeyAction(
-                    e,
-                    imeComposingRef.current,
-                    imeEndAtRef.current,
-                  );
-                  if (action === "commit") {
-                    e.preventDefault();
-                    void commitFloatingText();
-                  } else if (action === "cancel") {
-                    e.preventDefault();
-                    setFloatingEditor(null);
-                  }
-                }}
-                className="h-8 w-full border-0 bg-transparent shadow-none focus-visible:ring-0"
-              />
-            )}
-          </div>
-        )}
       </div>
 
-      {/* Bottom Summary Hint Strip */}
+      <TablesVTableOverlays
+        tableId={tableId}
+        spaceSlug={spaceSlug}
+        floatingEditor={floatingEditor}
+        setFloatingEditor={setFloatingEditor}
+        closeFloatingEditor={closeFloatingEditor}
+        commitFloatingText={commitFloatingText}
+        contextMenu={contextMenu}
+        setContextMenu={setContextMenu}
+        summaries={summaries}
+        onChangeSort={onChangeSort}
+        onChangeColumnSummary={onChangeColumnSummary}
+        onHideField={onHideField}
+        onEditField={onEditField}
+        onDeleteField={onDeleteField}
+        onCommitCell={onCommitCell}
+        onCommitCellValue={onCommitCellValue}
+        onCommitMultiSelect={onCommitMultiSelect}
+        onOpenRecordDetail={onOpenRecordDetail}
+        onDuplicateRecord={onDuplicateRecord}
+        onCopyRecordRef={onCopyRecordRef}
+        onDeleteRecord={onDeleteRecord}
+        onActiveDraftChange={onActiveDraftChange}
+      />
+
+      {/* Bottom Summary & Keyset Infinite Load Strip */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] px-3 py-1.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-        <span className="tone-tabular">
-          {t("tables.vtable.rowCountSummary", {
-            loaded: records.length,
-            total: totalRecords ?? records.length,
-          })}
-        </span>
+        <div className="flex items-center gap-2">
+          <span className="tone-tabular">
+            {t("tables.vtable.rowCountSummary", {
+              loaded: records.length,
+              total: totalRecords ?? records.length,
+            })}
+          </span>
+          {loadingMore ? (
+            <span className="inline-flex items-center gap-1 text-[var(--tone-ink-secondary)]">
+              <ToneSpinner size="xs" />
+              {t("tables.vtable.loadingMore")}
+            </span>
+          ) : hasMoreRecords && onLoadMore ? (
+            <ToneButton variant="ghost" size="xs" className="h-5 px-1.5" onClick={onLoadMore}>
+              {t("tables.vtable.loadMoreBtn")}
+            </ToneButton>
+          ) : null}
+        </div>
         <span>{t("tables.vtable.dblClickEditHint")}</span>
       </div>
     </div>

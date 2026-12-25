@@ -5,8 +5,7 @@ import {
   type AnomalyLevel,
   type GridSelectionRange,
 } from "../../lib/tables-ux.ts";
-import type { FdbNavigateHandler } from "@/lib/navigation";
-import type { BatchDiffItem, CellSource, SpaceSummary, TableField, TableRecord } from "@/types";
+import type { BatchDiffItem, CellSource, TableField, TableRecord } from "@/types";
 
 import {
   coerceInputValue,
@@ -25,17 +24,7 @@ export const DEFAULT_SAMPLE_KIT = "trade-quote-bilingual";
 const EMPTY_RECORD: Readonly<Record<string, unknown>> = Object.freeze({});
 const hasOwn = Object.prototype.hasOwnProperty;
 
-export interface TablesViewProps {
-  spaces: SpaceSummary[];
-  selectedSpaceSlug: string;
-  currentUserId?: string;
-  onSelectSpace: (slug: string) => void;
-  onOpenSourceFile: (spaceSlug: string, relPath: string) => void;
-  onSampleInstalled?: () => void;
-  onNavigateUri?: FdbNavigateHandler;
-  initialTargetId?: string;
-  initialRecordId?: string;
-}
+export type { TablesViewProps } from "./useTableKeysetLoader";
 
 export interface SourceInspectorParams {
   rowLabel: string;

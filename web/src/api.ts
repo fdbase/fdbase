@@ -11,7 +11,14 @@ import { settingsApi } from "./api/settings.ts";
 import { shellApi } from "./api/shell.ts";
 import { tablesApi } from "./api/tables.ts";
 
-export { ApiError, isAbortError, type ApiRequestOptions } from "./lib/http.ts";
+export {
+  ApiError,
+  ApprovalRequiredError,
+  isAbortError,
+  isApprovalRequiredError,
+  type ApiRequestOptions,
+  type ApprovalRequiredInfo,
+} from "./lib/http.ts";
 export {
   agentroomsApi,
   calendarApi,

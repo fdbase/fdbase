@@ -97,7 +97,7 @@ func (s *Store) SyncReadonlyView(ctx context.Context, tableID string) (string, e
 
 	ddlPool := s.directPool(nil)
 	if !schema.Table.ReadonlyViewEnabled {
-		if _, err := ddlPool.Exec(ctx, fmt.Sprintf(`DROP VIEW IF EXISTS %s CASCADE`, viewName)); err != nil {
+		if _, err := ddlPool.Exec(ctx, fmt.Sprintf(`DROP VIEW IF EXISTS %s`, viewName)); err != nil {
 			return "", mapPGError(err)
 		}
 		return "", nil
@@ -114,11 +114,23 @@ func (s *Store) SyncReadonlyView(ctx context.Context, tableID string) (string, e
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	if _, err := tx.Exec(ctx, fmt.Sprintf(`DROP VIEW IF EXISTS %s CASCADE`, viewName)); err != nil {
+	// Prefer non-destructive CREATE OR REPLACE VIEW first so downstream BI views stay intact;
+	// fall back to DROP VIEW (without CASCADE) + CREATE VIEW only when column removal/retype requires it.
+	if _, err := tx.Exec(ctx, `SAVEPOINT sp_replace_view`); err != nil {
 		return "", mapPGError(err)
 	}
-	if _, err := tx.Exec(ctx, fmt.Sprintf(`CREATE VIEW %s AS %s`, viewName, selectSQL)); err != nil {
-		return "", mapPGError(err)
+	if _, err := tx.Exec(ctx, fmt.Sprintf(`CREATE OR REPLACE VIEW %s AS %s`, viewName, selectSQL)); err != nil {
+		if _, rbErr := tx.Exec(ctx, `ROLLBACK TO SAVEPOINT sp_replace_view`); rbErr != nil {
+			return "", mapPGError(rbErr)
+		}
+		if _, dropErr := tx.Exec(ctx, fmt.Sprintf(`DROP VIEW IF EXISTS %s`, viewName)); dropErr != nil {
+			return "", mapPGError(dropErr)
+		}
+		if _, createErr := tx.Exec(ctx, fmt.Sprintf(`CREATE VIEW %s AS %s`, viewName, selectSQL)); createErr != nil {
+			return "", mapPGError(createErr)
+		}
+	} else {
+		_, _ = tx.Exec(ctx, `RELEASE SAVEPOINT sp_replace_view`)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return "", fmt.Errorf("commit sync readonly view tx: %w", err)
@@ -168,9 +180,9 @@ func buildReadonlyViewSelectSQL(schema TableWithSchema) (string, error) {
 		usedAliases[alias] = true
 
 		if isPhysical {
-			projections = append(projections, fmt.Sprintf(`%s AS %s`, physicalViewColExpr(f), alias))
+			projections = append(projections, fmt.Sprintf(`%s AS %s`, physicalViewColExpr(f), quotePhysicalIdent(alias)))
 		} else {
-			projections = append(projections, fmt.Sprintf(`%s AS %s`, jsonbViewColExpr(f), alias))
+			projections = append(projections, fmt.Sprintf(`%s AS %s`, jsonbViewColExpr(f), quotePhysicalIdent(alias)))
 		}
 	}
 
@@ -215,7 +227,7 @@ func physicalViewColExpr(f Field) string {
 		return jsonbViewColExpr(f)
 	}
 	if isSafePhysicalColName(f.PhysicalCol) {
-		return f.PhysicalCol
+		return quotePhysicalIdent(f.PhysicalCol)
 	}
 	return fmt.Sprintf("_extra -> '%s'", f.FieldKey)
 }

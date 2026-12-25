@@ -8,7 +8,6 @@ import {
   Pencil,
   Plus,
   RefreshCw,
-  RotateCcw,
   Table2,
   Trash2,
   Upload,
@@ -17,7 +16,6 @@ import { useMemo } from "react";
 
 import { api } from "@/api";
 import { TonePageHeader } from "@/components/tone/page-header";
-import { ToneAlert } from "@/components/ui/alert";
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
 import { ToneDropdownMenu, type ToneDropdownMenuItem } from "@/components/ui/dropdown-menu";
@@ -38,7 +36,9 @@ import {
   triggerUrlDownload,
   type CommittedBatchInfo,
 } from "./table-diff-utils";
+import { TablesStatusBanners } from "./TablesStatusBanners";
 import type { TableAiDiffBatchesSlice } from "./useTableAiDiffBatches";
+import type { PendingApprovalNotice } from "./useTableRecordsAndBatches";
 import type { TableSchemaMutationsSlice } from "./useTableSchemaMutations";
 import type { TablesSpaceAndViewsSlice } from "./useTablesSpaceAndViews";
 
@@ -51,6 +51,7 @@ export interface TablesTopHeaderAndBannersProps {
   totalRecords: number;
   loadingData: boolean;
   lastCommittedBatch: CommittedBatchInfo | null;
+  pendingApprovalNotice?: PendingApprovalNotice | null;
   error: string | null;
   hasNavigateUri: boolean;
   sv: TablesSpaceAndViewsSlice;
@@ -59,6 +60,8 @@ export interface TablesTopHeaderAndBannersProps {
   onSelectSpace: (slug: string) => void;
   onRefreshTable: () => void;
   onDismissCommittedBatch: () => void;
+  onDismissPendingApproval?: () => void;
+  onOpenApproval?: (approvalId?: string) => void;
   onDismissError: () => void;
 }
 
@@ -71,6 +74,7 @@ export function TablesTopHeaderAndBanners({
   totalRecords,
   loadingData,
   lastCommittedBatch,
+  pendingApprovalNotice,
   error,
   hasNavigateUri,
   sv,
@@ -79,6 +83,8 @@ export function TablesTopHeaderAndBanners({
   onSelectSpace,
   onRefreshTable,
   onDismissCommittedBatch,
+  onDismissPendingApproval,
+  onOpenApproval,
   onDismissError,
 }: TablesTopHeaderAndBannersProps) {
   const { toneLocale, t } = useI18n();
@@ -375,55 +381,20 @@ export function TablesTopHeaderAndBanners({
         </div>
       )}
 
-      {lastCommittedBatch && (
-        <ToneAlert
-          tone="success"
-          title={toneLocale === "zh" ? "批量写入已提交" : "Batch changes applied"}
-          action={
-            <ToneButton
-              variant="secondary"
-              size="xs"
-              loading={ai.undoingBatch}
-              onClick={() => void ai.handleUndoBatch(lastCommittedBatch.batchId)}
-            >
-              <RotateCcw
-                className="h-3.5 w-3.5"
-                strokeWidth={TONE_ICON_STROKE}
-                absoluteStrokeWidth
-              />
-              {ai.undoingBatch ? t("tables.undoing") : t("tables.undoAction")}
-            </ToneButton>
-          }
-          dismissible
-          onDismiss={onDismissCommittedBatch}
-        >
-          <span className="tone-tabular">
-            {t("tables.undoBanner", { count: lastCommittedBatch.count })}
-          </span>
-        </ToneAlert>
-      )}
-
-      {error && (
-        <ToneAlert
-          tone="destructive"
-          title={toneLocale === "zh" ? "数据表操作失败" : "Table operation failed"}
-          dismissible
-          onDismiss={onDismissError}
-          action={
-            <ToneButton
-              variant="secondary"
-              size="xs"
-              onClick={
-                selectedTableId ? onRefreshTable : () => sv.loadTablesForSpace(selectedSpaceSlug)
-              }
-            >
-              {t("common.refresh")}
-            </ToneButton>
-          }
-        >
-          {error}
-        </ToneAlert>
-      )}
+      <TablesStatusBanners
+        pendingApprovalNotice={pendingApprovalNotice}
+        lastCommittedBatch={lastCommittedBatch}
+        error={error}
+        undoingBatch={ai.undoingBatch}
+        onDismissPendingApproval={onDismissPendingApproval}
+        onOpenApproval={onOpenApproval}
+        onUndoBatch={(batchId) => void ai.handleUndoBatch(batchId)}
+        onDismissCommittedBatch={onDismissCommittedBatch}
+        onDismissError={onDismissError}
+        onRetryError={
+          selectedTableId ? onRefreshTable : () => sv.loadTablesForSpace(selectedSpaceSlug)
+        }
+      />
 
       {sv.loadingTables ? (
         <div className="space-y-3 py-6">

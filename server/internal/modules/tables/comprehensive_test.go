@@ -839,15 +839,18 @@ func TestPG17_TablesMigrateSpaceHooksAndFullCRUDLifecycle(t *testing.T) {
 	if err := store.SoftDeleteRecord(ctx, tws.Table.ID, rec.ID, actor); !errors.Is(err, ErrRecordLocked) {
 		t.Fatalf("expected ErrRecordLocked on SoftDeleteRecord, got %v", err)
 	}
-	// Unlock and soft-delete
+	// Unlock -> unapproved SoftDeleteRecord must hit approval_lock_fields gate, approved succeeds
 	lockFalse := false
 	if _, err := store.UpsertRecord(ctx, tws.Table.ID, actor, UpsertRecordInput{RecordID: rec.ID, Data: map[string]any{"name": "Acme Deal"}, Locked: &lockFalse}); err != nil {
 		t.Fatalf("unlock record: %v", err)
 	}
-	if err := store.SoftDeleteRecord(ctx, tws.Table.ID, rec.ID, actor); err != nil {
+	if err := store.SoftDeleteRecord(ctx, tws.Table.ID, rec.ID, actor); !errors.Is(err, ErrApprovalRequired) {
+		t.Fatalf("expected ErrApprovalRequired on SoftDeleteRecord with locked field amount, got %v", err)
+	}
+	if err := store.SoftDeleteRecord(WithApprovedExecution(ctx, "test-approved-delete"), tws.Table.ID, rec.ID, actor); err != nil {
 		t.Fatalf("SoftDeleteRecord: %v", err)
 	}
-	if err := store.SoftDeleteRecord(ctx, tws.Table.ID, rec.ID, actor); !errors.Is(err, ErrNotFound) {
+	if err := store.SoftDeleteRecord(WithApprovedExecution(ctx, "test-approved-delete-2"), tws.Table.ID, rec.ID, actor); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound on second SoftDeleteRecord, got %v", err)
 	}
 

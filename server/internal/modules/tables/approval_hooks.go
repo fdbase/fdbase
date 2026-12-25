@@ -7,7 +7,11 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
@@ -17,6 +21,11 @@ import (
 // ApprovalKindTableMutation is the canonical L1 core/approvals kind for HITL-gated mutations
 // targeting tables.approval_lock_fields or Ontology TableGovernancePolicy.ApprovalRules.
 const ApprovalKindTableMutation = "table.mutation"
+
+const (
+	extractModeApprovalLock              = "approval_lock"
+	extractModeApprovalCommittedWritebck = "approval_committed_pending_writeback"
+)
 
 // ErrApprovalRequired is returned whenever a mutation touches approval_lock_fields or triggers
 // an HITL approval rule without a verified approved execution context.
@@ -71,39 +80,94 @@ func (fn ApprovalRequesterFunc) CreateTableApproval(ctx context.Context, req Tab
 	return fn(ctx, req)
 }
 
-type tableApprovalPayload struct {
-	TableID      string   `json:"table_id"`
-	TableSlug    string   `json:"table_slug,omitempty"`
-	SpaceID      string   `json:"space_id"`
-	BatchID      string   `json:"batch_id"`
-	LockedFields []string `json:"locked_fields,omitempty"`
-	ActorID      string   `json:"actor_id,omitempty"`
-	ActorType    string   `json:"actor_type,omitempty"`
-	ActorRunID   string   `json:"actor_run_id,omitempty"`
-	RowCount     int      `json:"row_count,omitempty"`
+type externalConnectorSlugCtxKey struct{}
+
+// WithExternalConnectorSlug attaches an explicit connector slug override for external_projection writebacks.
+func WithExternalConnectorSlug(ctx context.Context, slug string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, externalConnectorSlugCtxKey{}, strings.TrimSpace(slug))
 }
 
-// checkAndStageApprovalIfRequired intercepts mutations on UpsertRecord, PatchRecordCells,
-// BulkRecords, and CommitBatch whenever any modified field hits tables.approval_lock_fields
-// or bound TableGovernancePolicy.ApprovalLockFields / ApprovalRules.
-func (s *Store) checkAndStageApprovalIfRequired(
-	ctx context.Context,
+func externalConnectorSlugFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	s, _ := ctx.Value(externalConnectorSlugCtxKey{}).(string)
+	return strings.TrimSpace(s)
+}
+
+type tableApprovalPayload struct {
+	TableID         string   `json:"table_id"`
+	TableSlug       string   `json:"table_slug,omitempty"`
+	SpaceID         string   `json:"space_id"`
+	BatchID         string   `json:"batch_id"`
+	Operation       string   `json:"operation,omitempty"` // "" / "upsert" | "delete" | "undo"
+	ReplaceData     bool     `json:"replace_data,omitempty"`
+	DeleteRecordIDs []string `json:"delete_record_ids,omitempty"`
+	UndoBatchID     string   `json:"undo_batch_id,omitempty"`
+	ConnectorSlug   string   `json:"connector_slug,omitempty"`
+	LockedFields    []string `json:"locked_fields,omitempty"`
+	ActorID         string   `json:"actor_id,omitempty"`
+	ActorType       string   `json:"actor_type,omitempty"`
+	ActorRunID      string   `json:"actor_run_id,omitempty"`
+	RowCount        int      `json:"row_count,omitempty"`
+}
+
+type approvalMutationOptions struct {
+	ReplaceData     bool
+	Operation       string
+	DeleteRecordIDs []string
+	UndoBatchID     string
+}
+
+// resolveExternalConnectorSlug resolves the target connector slug for external_projection writebacks,
+// preferring explicit external_connector_slug metadata over falling back to schema.Table.Slug.
+func resolveExternalConnectorSlug(ctx context.Context, schema TableWithSchema, payload tableApprovalPayload) string {
+	if s := strings.TrimSpace(payload.ConnectorSlug); s != "" {
+		return s
+	}
+	if s := externalConnectorSlugFromContext(ctx); s != "" {
+		return s
+	}
+	extractFromMap := func(m map[string]any) string {
+		if len(m) == 0 {
+			return ""
+		}
+		for _, k := range []string{"external_connector_slug", "connector_slug"} {
+			if raw, ok := m[k].(string); ok && strings.TrimSpace(raw) != "" {
+				return strings.TrimSpace(raw)
+			}
+		}
+		for _, nestedKey := range []string{"external_config", "settings"} {
+			if sub, ok := m[nestedKey].(map[string]any); ok {
+				for _, k := range []string{"external_connector_slug", "connector_slug"} {
+					if raw, ok := sub[k].(string); ok && strings.TrimSpace(raw) != "" {
+						return strings.TrimSpace(raw)
+					}
+				}
+			}
+		}
+		return ""
+	}
+	for _, v := range schema.Views {
+		if s := extractFromMap(v.Config); s != "" {
+			return s
+		}
+	}
+	for _, f := range schema.Fields {
+		if s := extractFromMap(f.Options); s != "" {
+			return s
+		}
+	}
+	return schema.Table.Slug
+}
+
+func collectTableApprovalPolicy(
 	schema TableWithSchema,
-	actor Actor,
-	rows []BatchRowInput,
-) error {
-	if s == nil || len(rows) == 0 {
-		return nil
-	}
-	if _, approved := ApprovedExecutionFromContext(ctx); approved {
-		return nil
-	}
-
-	govPol, principal, govErr := s.resolveGovernance(ctx, schema)
-	if govErr != nil {
-		return govErr
-	}
-
+	govPol *contracts.TableGovernancePolicy,
+) (map[string]struct{}, []contracts.TableApprovalRule) {
 	lockSet := make(map[string]struct{}, len(schema.Table.ApprovalLockFields))
 	for _, f := range schema.Table.ApprovalLockFields {
 		if fk := strings.TrimSpace(f); fk != "" {
@@ -119,11 +183,92 @@ func (s *Store) checkAndStageApprovalIfRequired(
 		}
 		approvalRules = govPol.ApprovalRules
 	}
+	return lockSet, approvalRules
+}
+
+func evaluateApprovalHits(
+	lockSet map[string]struct{},
+	approvalRules []contracts.TableApprovalRule,
+	principal extsdk.Principal,
+	changedKeys map[string]struct{},
+	mergedRow map[string]any,
+	hitSet map[string]struct{},
+) {
+	if len(changedKeys) == 0 {
+		return
+	}
+	for k := range changedKeys {
+		if _, locked := lockSet[k]; locked {
+			hitSet[k] = struct{}{}
+		}
+	}
+	for _, rule := range approvalRules {
+		matchedKeys := matchApprovalRuleFields(rule, changedKeys)
+		if len(matchedKeys) == 0 {
+			continue
+		}
+		if rule.AlwaysRequire {
+			for _, k := range matchedKeys {
+				hitSet[k] = struct{}{}
+			}
+			continue
+		}
+		if expr := strings.TrimSpace(rule.RequireApprovalWhen); expr != "" {
+			triggered, err := evalApprovalRuleWhen(expr, principal, mergedRow)
+			// Fail-closed: malformed approval predicate still triggers HITL gate.
+			if err != nil || triggered {
+				for _, k := range matchedKeys {
+					hitSet[k] = struct{}{}
+				}
+			}
+		}
+	}
+}
+
+// checkAndStageApprovalIfRequired intercepts mutations on UpsertRecord, PatchRecordCells,
+// BulkRecords, CommitBatch, and CommitImport whenever any modified field hits
+// tables.approval_lock_fields or bound TableGovernancePolicy.ApprovalLockFields / ApprovalRules.
+func (s *Store) checkAndStageApprovalIfRequired(
+	ctx context.Context,
+	schema TableWithSchema,
+	actor Actor,
+	rows []BatchRowInput,
+) error {
+	return s.checkAndStageApproval(ctx, schema, actor, rows, approvalMutationOptions{})
+}
+
+func (s *Store) checkAndStageApproval(
+	ctx context.Context,
+	schema TableWithSchema,
+	actor Actor,
+	rows []BatchRowInput,
+	opts approvalMutationOptions,
+) error {
+	if s == nil || len(rows) == 0 {
+		return nil
+	}
+	if _, approved := ApprovedExecutionFromContext(ctx); approved {
+		return nil
+	}
+
+	govPol, principal, govErr := s.resolveGovernance(ctx, schema)
+	if govErr != nil {
+		return govErr
+	}
+	lockSet, approvalRules := collectTableApprovalPolicy(schema, govPol)
 	if len(lockSet) == 0 && len(approvalRules) == 0 {
 		return nil
 	}
 
-	// Pre-load existing rows for updates so unchanged locked values do not false-trigger approval.
+	nonUserClearable := make(map[string]struct{})
+	for _, f := range schema.Fields {
+		if f.Type == FieldTypeAutoNumber || IsComputedFieldType(f.Type) {
+			nonUserClearable[f.FieldKey] = struct{}{}
+		}
+	}
+
+	// Pre-load existing rows for updates so unchanged locked values do not false-trigger approval,
+	// while ReplaceData:true omissions of locked fields ARE caught as clearing changes.
 	existingByID := make(map[string]Record)
 	driver := s.driverFor(schema.Table)
 	for _, row := range rows {
@@ -139,11 +284,12 @@ func (s *Store) checkAndStageApprovalIfRequired(
 		}
 	}
 
+	stagedRows := make([]BatchRowInput, len(rows))
 	hitSet := make(map[string]struct{})
-	for _, row := range rows {
-		if len(row.Data) == 0 {
-			continue
-		}
+	for i, row := range rows {
+		stagedRow := row
+		stagedRow.Data = cloneMap(row.Data)
+
 		var existingData map[string]any
 		if rid := strings.TrimSpace(row.RecordID); rid != "" {
 			if ex, ok := existingByID[rid]; ok {
@@ -151,8 +297,25 @@ func (s *Store) checkAndStageApprovalIfRequired(
 			}
 		}
 
+		if len(row.Data) == 0 && (!opts.ReplaceData || len(existingData) == 0) {
+			stagedRows[i] = stagedRow
+			continue
+		}
+
 		changedKeys := make(map[string]struct{}, len(row.Data))
 		mergedRow := cloneMap(existingData)
+		if opts.ReplaceData && existingData != nil {
+			for k, prev := range existingData {
+				if _, skip := nonUserClearable[k]; skip {
+					continue
+				}
+				if _, provided := row.Data[k]; !provided && prev != nil {
+					changedKeys[k] = struct{}{}
+					mergedRow[k] = nil
+					stagedRow.Data[k] = nil
+				}
+			}
+		}
 		for k, v := range row.Data {
 			mergedRow[k] = v
 			if existingData != nil {
@@ -164,61 +327,203 @@ func (s *Store) checkAndStageApprovalIfRequired(
 			}
 			changedKeys[k] = struct{}{}
 		}
-		if len(changedKeys) == 0 {
-			continue
-		}
+		stagedRows[i] = stagedRow
 
-		for k := range changedKeys {
-			if _, locked := lockSet[k]; locked {
-				hitSet[k] = struct{}{}
-			}
-		}
-
-		for _, rule := range approvalRules {
-			matchedKeys := matchApprovalRuleFields(rule, changedKeys)
-			if len(matchedKeys) == 0 {
-				continue
-			}
-			if rule.AlwaysRequire {
-				for _, k := range matchedKeys {
-					hitSet[k] = struct{}{}
-				}
-				continue
-			}
-			if expr := strings.TrimSpace(rule.RequireApprovalWhen); expr != "" {
-				triggered, err := evalApprovalRuleWhen(expr, principal, mergedRow)
-				// Fail-closed: malformed approval predicate still triggers HITL gate.
-				if err != nil || triggered {
-					for _, k := range matchedKeys {
-						hitSet[k] = struct{}{}
-					}
-				}
-			}
-		}
+		evaluateApprovalHits(lockSet, approvalRules, principal, changedKeys, mergedRow, hitSet)
 	}
 
 	if len(hitSet) == 0 {
 		return nil
 	}
+	return s.stageOrRejectApproval(ctx, schema, actor, stagedRows, hitSet, opts)
+}
 
+// checkAndStageDeleteApprovalIfRequired intercepts SoftDeleteRecord and BulkRecords(action="delete")
+// whenever deleting active row(s) destroys non-nil approval-locked fields or triggers HITL rules.
+// Checks record.Locked first so ErrRecordLocked takes precedence over approval staging.
+func (s *Store) checkAndStageDeleteApprovalIfRequired(
+	ctx context.Context,
+	schema TableWithSchema,
+	actor Actor,
+	recordIDs []string,
+) error {
+	if s == nil || len(recordIDs) == 0 {
+		return nil
+	}
+	if _, approved := ApprovedExecutionFromContext(ctx); approved {
+		return nil
+	}
+
+	govPol, principal, govErr := s.resolveGovernance(ctx, schema)
+	if govErr != nil {
+		return govErr
+	}
+	lockSet, approvalRules := collectTableApprovalPolicy(schema, govPol)
+	if len(lockSet) == 0 && len(approvalRules) == 0 {
+		return nil
+	}
+
+	driver := s.driverFor(schema.Table)
+	hitSet := make(map[string]struct{})
+	deleteIDs := make([]string, 0, len(recordIDs))
+	stagedRows := make([]BatchRowInput, 0, len(recordIDs))
+	seen := make(map[string]struct{}, len(recordIDs))
+
+	for _, rawID := range recordIDs {
+		rid := strings.TrimSpace(rawID)
+		if rid == "" {
+			continue
+		}
+		if _, dup := seen[rid]; dup {
+			continue
+		}
+		seen[rid] = struct{}{}
+
+		existing, err := driver.GetRecord(ctx, schema, rid)
+		if errors.Is(err, ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if existing.Locked {
+			return fmt.Errorf("%w: record %s", ErrRecordLocked, rid)
+		}
+		deleteIDs = append(deleteIDs, existing.ID)
+		stagedRows = append(stagedRows, BatchRowInput{
+			RecordID: existing.ID,
+			Data:     map[string]any{},
+		})
+
+		changedKeys := make(map[string]struct{}, len(existing.Data))
+		for k, v := range existing.Data {
+			if v != nil {
+				changedKeys[k] = struct{}{}
+			}
+		}
+		evaluateApprovalHits(lockSet, approvalRules, principal, changedKeys, existing.Data, hitSet)
+	}
+
+	if len(hitSet) == 0 {
+		return nil
+	}
+	return s.stageOrRejectApproval(ctx, schema, actor, stagedRows, hitSet, approvalMutationOptions{
+		Operation:       "delete",
+		DeleteRecordIDs: deleteIDs,
+	})
+}
+
+type undoApprovalRow struct {
+	RecordID    string
+	ChangedKeys map[string]struct{}
+	MergedRow   map[string]any
+}
+
+// checkAndStageUndoApprovalIfRequired intercepts UndoBatch whenever restoring or soft-deleting
+// rows in a batch modifies approval_lock_fields or triggers HITL ApprovalRules.
+func (s *Store) checkAndStageUndoApprovalIfRequired(
+	ctx context.Context,
+	schema TableWithSchema,
+	actor Actor,
+	undoBatchID string,
+	changes []undoApprovalRow,
+) error {
+	if s == nil || len(changes) == 0 {
+		return nil
+	}
+	if _, approved := ApprovedExecutionFromContext(ctx); approved {
+		return nil
+	}
+
+	govPol, principal, govErr := s.resolveGovernance(ctx, schema)
+	if govErr != nil {
+		return govErr
+	}
+	lockSet, approvalRules := collectTableApprovalPolicy(schema, govPol)
+	if len(lockSet) == 0 && len(approvalRules) == 0 {
+		return nil
+	}
+
+	hitSet := make(map[string]struct{})
+	stagedRows := make([]BatchRowInput, 0, len(changes))
+	for _, ch := range changes {
+		evaluateApprovalHits(lockSet, approvalRules, principal, ch.ChangedKeys, ch.MergedRow, hitSet)
+		stagedRows = append(stagedRows, BatchRowInput{
+			RecordID: ch.RecordID,
+			Data:     map[string]any{},
+		})
+	}
+	if len(hitSet) == 0 {
+		return nil
+	}
+	return s.stageOrRejectApproval(ctx, schema, actor, stagedRows, hitSet, approvalMutationOptions{
+		Operation:   "undo",
+		UndoBatchID: undoBatchID,
+	})
+}
+
+func (s *Store) stageOrRejectApproval(
+	ctx context.Context,
+	schema TableWithSchema,
+	actor Actor,
+	rows []BatchRowInput,
+	hitSet map[string]struct{},
+	opts approvalMutationOptions,
+) error {
 	hitFields := make([]string, 0, len(hitSet))
 	for k := range hitSet {
 		hitFields = append(hitFields, k)
 	}
 	sort.Strings(hitFields)
 
-	// Stage the blocked mutation into durable table_staged_batches for HITL review & atomic commit.
-	proposal, err := s.ProposeUpsertBatch(WithSystemGovernanceBypass(ctx), schema.Table.ID, actor, rows)
-	if err != nil {
-		return fmt.Errorf("stage approval-locked batch proposal: %w", err)
-	}
 	summaryText := fmt.Sprintf("Approval required for locked fields: %s", strings.Join(hitFields, ", "))
+	if opts.Operation == "delete" {
+		summaryText = fmt.Sprintf("Approval required to delete record(s) containing locked fields: %s", strings.Join(hitFields, ", "))
+	} else if opts.Operation == "undo" {
+		summaryText = fmt.Sprintf("Approval required to undo batch affecting locked fields: %s", strings.Join(hitFields, ", "))
+	}
+
+	// Never persist permanent orphan staged batches when no ApprovalRequester is configured.
+	requester := s.resolveApprovalRequester()
+	if requester == nil {
+		return &ApprovalRequiredError{
+			ApprovalID:   "",
+			BatchID:      "",
+			Status:       "approval_service_unavailable",
+			LockedFields: hitFields,
+			Message:      summaryText,
+		}
+	}
+
+	var (
+		batchID     string
+		proposal    BatchProposal
+		extractMode = extractModeApprovalLock
+	)
+	if opts.Operation == "delete" || opts.Operation == "undo" {
+		batchID = uuid.NewString()
+		extractMode = extractModeApprovalLock + ":" + opts.Operation
+		proposal = BatchProposal{
+			ProposalID: batchID,
+			TableID:    schema.Table.ID,
+			Summary:    BatchProposalSummary{TotalRows: len(rows)},
+			Rows:       []ProposedRow{},
+		}
+	} else {
+		prop, err := s.ProposeUpsertBatch(WithSystemGovernanceBypass(ctx), schema.Table.ID, actor, rows)
+		if err != nil {
+			return fmt.Errorf("stage approval-locked batch proposal: %w", err)
+		}
+		batchID = prop.ProposalID
+		proposal = prop
+	}
+
 	stagedRec := StagedBatchRecord{
-		ID:          proposal.ProposalID,
+		ID:          batchID,
 		TableID:     schema.Table.ID,
 		SpaceID:     schema.Table.SpaceID,
 		SummaryText: summaryText,
-		ExtractMode: "approval_lock",
+		ExtractMode: extractMode,
 		Rows:        rows,
 		Proposal:    proposal,
 		CreatedBy:   actor.ID,
@@ -230,57 +535,60 @@ func (s *Store) checkAndStageApprovalIfRequired(
 	}
 
 	spaceSlug := s.resolveSpaceSlug(ctx, schema.Table.SpaceID, "")
+	connectorSlug := resolveExternalConnectorSlug(ctx, schema, tableApprovalPayload{})
 	payloadBytes, _ := json.Marshal(tableApprovalPayload{
-		TableID:      schema.Table.ID,
-		TableSlug:    schema.Table.Slug,
-		SpaceID:      schema.Table.SpaceID,
-		BatchID:      proposal.ProposalID,
-		LockedFields: hitFields,
-		ActorID:      actor.ID,
-		ActorType:    normalizeRecordActorType(actor.Type),
-		ActorRunID:   actor.RunID,
-		RowCount:     len(rows),
+		TableID:         schema.Table.ID,
+		TableSlug:       schema.Table.Slug,
+		SpaceID:         schema.Table.SpaceID,
+		BatchID:         batchID,
+		Operation:       opts.Operation,
+		ReplaceData:     opts.ReplaceData,
+		DeleteRecordIDs: opts.DeleteRecordIDs,
+		UndoBatchID:     opts.UndoBatchID,
+		ConnectorSlug:   connectorSlug,
+		LockedFields:    hitFields,
+		ActorID:         actor.ID,
+		ActorType:       normalizeRecordActorType(actor.Type),
+		ActorRunID:      actor.RunID,
+		RowCount:        len(rows),
 	})
 	ctxSummaryBytes, _ := json.Marshal(map[string]any{
 		"table_id":      schema.Table.ID,
 		"table_name":    schema.Table.Name,
 		"table_slug":    schema.Table.Slug,
-		"batch_id":      proposal.ProposalID,
+		"batch_id":      batchID,
+		"operation":     opts.Operation,
 		"locked_fields": hitFields,
 		"row_count":     len(rows),
 		"summary":       summaryText,
 	})
 
-	approvalID := ""
+	approvalID, st, reqErr := requester.CreateTableApproval(ctx, TableApprovalRequest{
+		OrgID:          schema.Table.OrgID,
+		SpaceID:        schema.Table.SpaceID,
+		SpaceSlug:      spaceSlug,
+		TableID:        schema.Table.ID,
+		TableSlug:      schema.Table.Slug,
+		BatchID:        batchID,
+		Kind:           ApprovalKindTableMutation,
+		Actor:          actor,
+		LockedFields:   hitFields,
+		Summary:        summaryText,
+		ContextSummary: ctxSummaryBytes,
+		Payload:        payloadBytes,
+	})
+	if reqErr != nil {
+		_, _ = s.DeleteStagedBatch(ctx, schema.Table.ID, batchID)
+		return fmt.Errorf("create HITL approval ticket: %w", reqErr)
+	}
 	status := "pending"
-	if requester := s.resolveApprovalRequester(); requester != nil {
-		appID, st, reqErr := requester.CreateTableApproval(ctx, TableApprovalRequest{
-			OrgID:          schema.Table.OrgID,
-			SpaceID:        schema.Table.SpaceID,
-			SpaceSlug:      spaceSlug,
-			TableID:        schema.Table.ID,
-			TableSlug:      schema.Table.Slug,
-			BatchID:        proposal.ProposalID,
-			Kind:           ApprovalKindTableMutation,
-			Actor:          actor,
-			LockedFields:   hitFields,
-			Summary:        summaryText,
-			ContextSummary: ctxSummaryBytes,
-			Payload:        payloadBytes,
-		})
-		if reqErr != nil {
-			_, _ = s.DeleteStagedBatch(ctx, schema.Table.ID, proposal.ProposalID)
-			return fmt.Errorf("create HITL approval ticket: %w", reqErr)
-		}
-		approvalID = appID
-		if strings.TrimSpace(st) != "" {
-			status = st
-		}
+	if strings.TrimSpace(st) != "" {
+		status = st
 	}
 
 	return &ApprovalRequiredError{
 		ApprovalID:   approvalID,
-		BatchID:      proposal.ProposalID,
+		BatchID:      batchID,
 		Status:       status,
 		LockedFields: hitFields,
 		Message:      summaryText,
@@ -314,7 +622,8 @@ func evalApprovalRuleWhen(expr string, principal extsdk.Principal, rowData map[s
 // approved staged batches (and delegate external_projection writebacks via L2 WritebackEnqueuer)
 // or discard rejected batches with zero production data pollution.
 type TableApprovalHook struct {
-	store *Store
+	store      *Store
+	batchLocks sync.Map // batchID -> *sync.Mutex
 }
 
 var _ extsdk.ApprovalHook = (*TableApprovalHook)(nil)
@@ -329,7 +638,15 @@ func (h *TableApprovalHook) HandlesApprovalKind(kind string) bool {
 	return strings.TrimSpace(kind) == ApprovalKindTableMutation
 }
 
-// OnApprovalDecided implements extsdk.ApprovalHook.
+func (h *TableApprovalHook) lockBatch(batchID string) func() {
+	actual, _ := h.batchLocks.LoadOrStore(batchID, &sync.Mutex{})
+	mu := actual.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
+// OnApprovalDecided implements extsdk.ApprovalHook with atomic transaction-scoped batch consumption
+// and idempotent external writeback recovery.
 func (h *TableApprovalHook) OnApprovalDecided(ctx context.Context, evt extsdk.ApprovalEvent) error {
 	if h == nil || h.store == nil || !h.HandlesApprovalKind(evt.Kind) {
 		return nil
@@ -338,70 +655,265 @@ func (h *TableApprovalHook) OnApprovalDecided(ctx context.Context, evt extsdk.Ap
 	if len(evt.Payload) > 0 {
 		_ = json.Unmarshal(evt.Payload, &p)
 	}
-	if strings.TrimSpace(p.TableID) == "" || strings.TrimSpace(p.BatchID) == "" {
+	tableID := strings.TrimSpace(p.TableID)
+	batchID := strings.TrimSpace(p.BatchID)
+	if tableID == "" || batchID == "" {
 		return nil
 	}
+
+	unlock := h.lockBatch(batchID)
+	defer unlock()
 
 	status := strings.ToLower(strings.TrimSpace(evt.Status))
 	switch status {
 	case "rejected", "cancelled", "expired":
-		_, err := h.store.DeleteStagedBatch(ctx, p.TableID, p.BatchID)
+		_, err := h.store.DeleteStagedBatch(ctx, tableID, batchID)
 		return err
 	case "approved":
-		batch, found, err := h.store.GetStagedBatch(ctx, p.TableID, p.BatchID)
-		if err != nil {
-			return err
-		}
-		if !found {
-			// Idempotent no-op if already committed by another delivery channel.
-			return nil
-		}
-		commitActor := Actor{
-			Type:  normalizeRecordActorType(p.ActorType),
-			ID:    strings.TrimSpace(p.ActorID),
-			RunID: strings.TrimSpace(p.ActorRunID),
-		}
-		if commitActor.ID == "" {
-			commitActor.ID = strings.TrimSpace(evt.ActorID)
-		}
-		approvedCtx := WithApprovedExecution(WithSystemGovernanceBypass(ctx), evt.ApprovalID)
-		commitRes, err := h.store.CommitBatch(approvedCtx, p.TableID, commitActor, batch.ID, batch.Rows)
-		if err != nil {
-			return err
-		}
-		_, _ = h.store.DeleteStagedBatch(ctx, p.TableID, p.BatchID)
-
-		// Delegate external_projection writeback to modules/connectors via L2 extsdk.WritebackEnqueuer
-		// (zero cross-module import of modules/connectors, zero cross-table SQL).
-		schema, sErr := h.store.GetTableWithSchema(ctx, p.TableID)
-		if sErr == nil && schema.Table.BackingMode == BackingModeExternalProjection {
-			if enq := h.store.resolveWritebackEnqueuer(); enq != nil {
-				spaceSlug := h.store.resolveSpaceSlug(ctx, schema.Table.SpaceID, "")
-				_, wbErr := enq.EnqueueWriteback(ctx, extsdk.WritebackEnqueueInput{
-					OrgID:          schema.Table.OrgID,
-					SpaceID:        schema.Table.SpaceID,
-					SpaceSlug:      spaceSlug,
-					ConnectorSlug:  schema.Table.Slug,
-					IdempotencyKey: batch.ID,
-					Operation:      "table_batch_upsert",
-					ApprovalID:     evt.ApprovalID,
-					ActionID:       ApprovalKindTableMutation,
-					ActorID:        commitActor.ID,
-					Payload: map[string]any{
-						"table_id":   schema.Table.ID,
-						"table_slug": schema.Table.Slug,
-						"batch_id":   commitRes.BatchID,
-						"record_ids": commitRes.RecordIDs,
-						"rows":       batch.Rows,
-					},
-				})
-				if wbErr != nil {
-					return wbErr
-				}
-			}
-		}
-		return nil
+		return h.applyApprovedBatchAtomically(ctx, evt, p, tableID, batchID)
 	default:
 		return nil
 	}
+}
+
+func (h *TableApprovalHook) applyApprovedBatchAtomically(
+	ctx context.Context,
+	evt extsdk.ApprovalEvent,
+	p tableApprovalPayload,
+	tableID, batchID string,
+) error {
+	if h.store.pooled == nil {
+		return fmt.Errorf("%w: database pool is nil", ErrInvalid)
+	}
+	schema, err := h.store.GetTableWithSchema(ctx, tableID)
+	if err != nil {
+		return err
+	}
+
+	commitActor := Actor{
+		Type:  normalizeRecordActorType(p.ActorType),
+		ID:    strings.TrimSpace(p.ActorID),
+		RunID: strings.TrimSpace(p.ActorRunID),
+	}
+	if commitActor.ID == "" {
+		commitActor.ID = strings.TrimSpace(evt.ActorID)
+	}
+	approvedCtx := WithApprovedExecution(WithSystemGovernanceBypass(ctx), evt.ApprovalID)
+
+	enq := h.store.resolveWritebackEnqueuer()
+	needsWriteback := schema.Table.BackingMode == BackingModeExternalProjection && enq != nil
+
+	tx, err := h.store.pooled.Begin(approvedCtx)
+	if err != nil {
+		return fmt.Errorf("begin approved batch commit tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(approvedCtx) }()
+
+	var (
+		staged      StagedBatchRecord
+		rowsRaw     []byte
+		propRaw     []byte
+		createdBy   *string
+		extractMode string
+	)
+	err = tx.QueryRow(approvedCtx, `
+		SELECT id::text, table_id::text, space_id::text, summary_text, extract_mode,
+		       rows_json, proposal_json, created_by::text, created_at, expires_at
+		FROM table_staged_batches
+		WHERE id = $1::uuid AND table_id = $2::uuid
+		FOR UPDATE
+	`, batchID, tableID).Scan(
+		&staged.ID, &staged.TableID, &staged.SpaceID, &staged.SummaryText, &extractMode,
+		&rowsRaw, &propRaw, &createdBy, &staged.CreatedAt, &staged.ExpiresAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// Idempotent no-op: already committed and consumed by another delivery.
+		return nil
+	}
+	if err != nil {
+		return mapPGError(err)
+	}
+	staged.ExtractMode = extractMode
+	_ = json.Unmarshal(rowsRaw, &staged.Rows)
+	_ = json.Unmarshal(propRaw, &staged.Proposal)
+
+	var (
+		recordIDs    []string
+		recalcIDs    []string
+		deletedRecs  []Record
+		notifyEnv    RealtimeEnvelope
+		didLocalMut  bool
+		wbOp         = "table_batch_upsert"
+	)
+
+	if extractMode == extractModeApprovalCommittedWritebck {
+		// Previous attempt committed local DB data atomically, then failed before writeback cleanup.
+		// Reuse recorded IDs and retry ONLY writeback without duplicating local mutations.
+		for _, pr := range staged.Proposal.Rows {
+			if pr.RecordID != "" {
+				recordIDs = append(recordIDs, pr.RecordID)
+			}
+		}
+		if p.Operation == "delete" {
+			wbOp = "table_batch_delete"
+		} else if p.Operation == "undo" {
+			wbOp = "table_batch_undo"
+		}
+		_ = tx.Rollback(approvedCtx)
+	} else {
+		switch strings.ToLower(strings.TrimSpace(p.Operation)) {
+		case "delete":
+			wbOp = "table_batch_delete"
+			driver := h.store.driverFor(schema.Table)
+			targetIDs := p.DeleteRecordIDs
+			if len(targetIDs) == 0 {
+				for _, r := range staged.Rows {
+					if rid := strings.TrimSpace(r.RecordID); rid != "" {
+						targetIDs = append(targetIDs, rid)
+					}
+				}
+			}
+			for _, rid := range targetIDs {
+				delRec, dErr := driver.SoftDeleteRecordTx(approvedCtx, tx, schema, rid, commitActor)
+				if errors.Is(dErr, ErrNotFound) {
+					continue
+				}
+				if dErr != nil {
+					return dErr
+				}
+				recordIDs = append(recordIDs, delRec.ID)
+				deletedRecs = append(deletedRecs, delRec)
+			}
+			if len(recordIDs) > 0 {
+				notifyEnv, err = h.store.notifyTableChangeTx(approvedCtx, tx, RealtimeEnvelope{
+					TableID: schema.Table.ID,
+					Op:      RealtimeOpRecordDelete,
+					RowIDs:  recordIDs,
+					ActorID: commitActor.ID,
+					BatchID: batchID,
+				})
+				if err != nil {
+					return err
+				}
+			}
+
+		case "undo":
+			wbOp = "table_batch_undo"
+			undoRes, touched, rIDs, nEnv, uErr := h.store.executeUndoBatchTx(approvedCtx, tx, schema, commitActor, p.UndoBatchID)
+			if uErr != nil {
+				return uErr
+			}
+			_ = undoRes
+			recordIDs = touched
+			recalcIDs = rIDs
+			notifyEnv = nEnv
+
+		default:
+			for _, row := range staged.Rows {
+				rec, uErr := h.store.upsertRecordTx(approvedCtx, tx, schema, commitActor, UpsertRecordInput{
+					RecordID:            row.RecordID,
+					ExpectedDataVersion: row.ExpectedDataVersion,
+					Data:                row.Data,
+					CellSources:         row.CellSources,
+					ReplaceData:         p.ReplaceData && len(staged.Rows) == 1,
+					BatchID:             batchID,
+					SkipRecalc:          true,
+				})
+				if uErr != nil {
+					return uErr
+				}
+				recordIDs = append(recordIDs, rec.ID)
+				recalcIDs = append(recalcIDs, rec.ID)
+			}
+			if len(recordIDs) > 0 {
+				notifyEnv, err = h.store.notifyTableChangeTx(approvedCtx, tx, RealtimeEnvelope{
+					TableID: schema.Table.ID,
+					Op:      RealtimeOpRecordUpsert,
+					RowIDs:  recordIDs,
+					ActorID: commitActor.ID,
+					BatchID: batchID,
+				})
+				if err != nil {
+					return err
+				}
+			}
+		}
+
+		// Atomically mark consumed (or delete if no writeback needed) inside the SAME transaction!
+		if needsWriteback {
+			markerProp := BatchProposal{
+				ProposalID: batchID,
+				TableID:    schema.Table.ID,
+				Rows:       make([]ProposedRow, 0, len(recordIDs)),
+			}
+			for i, rid := range recordIDs {
+				markerProp.Rows = append(markerProp.Rows, ProposedRow{RowIndex: i, RecordID: rid})
+			}
+			markerJSON, _ := json.Marshal(markerProp)
+			if _, err := tx.Exec(approvedCtx, `
+				UPDATE table_staged_batches
+				SET extract_mode = $1, proposal_json = $2::jsonb
+				WHERE id = $3::uuid AND table_id = $4::uuid
+			`, extractModeApprovalCommittedWritebck, markerJSON, batchID, tableID); err != nil {
+				return mapPGError(err)
+			}
+		} else {
+			if _, err := tx.Exec(approvedCtx, `
+				DELETE FROM table_staged_batches
+				WHERE id = $1::uuid AND table_id = $2::uuid
+			`, batchID, tableID); err != nil {
+				return mapPGError(err)
+			}
+		}
+
+		if err := tx.Commit(approvedCtx); err != nil {
+			return fmt.Errorf("commit approved batch tx: %w", err)
+		}
+		didLocalMut = true
+	}
+
+	if didLocalMut {
+		if notifyEnv.TableID != "" {
+			h.store.dispatchRealtimeAfterCommit(notifyEnv)
+		}
+		if hasComputedFields(schema.Fields) && len(recalcIDs) > 0 {
+			if _, err := h.store.RecalculateRecords(approvedCtx, schema.Table.ID, recalcIDs); err != nil {
+				return err
+			}
+		}
+		if len(recordIDs) > 0 {
+			h.store.recalculateReverseLinkedTables(approvedCtx, schema.Table.ID, recordIDs)
+		}
+		for _, delRec := range deletedRecs {
+			h.store.publishRecordDeletedEvent(approvedCtx, schema.Table, delRec, commitActor, batchID)
+		}
+	}
+
+	if needsWriteback {
+		spaceSlug := h.store.resolveSpaceSlug(ctx, schema.Table.SpaceID, "")
+		connectorSlug := resolveExternalConnectorSlug(ctx, schema, p)
+		_, wbErr := enq.EnqueueWriteback(ctx, extsdk.WritebackEnqueueInput{
+			OrgID:          schema.Table.OrgID,
+			SpaceID:        schema.Table.SpaceID,
+			SpaceSlug:      spaceSlug,
+			ConnectorSlug:  connectorSlug,
+			IdempotencyKey: batchID,
+			Operation:      wbOp,
+			ApprovalID:     evt.ApprovalID,
+			ActionID:       ApprovalKindTableMutation,
+			ActorID:        commitActor.ID,
+			Payload: map[string]any{
+				"table_id":   schema.Table.ID,
+				"table_slug": schema.Table.Slug,
+				"batch_id":   batchID,
+				"record_ids": recordIDs,
+				"rows":       staged.Rows,
+			},
+		})
+		if wbErr != nil {
+			return wbErr
+		}
+		_, _ = h.store.DeleteStagedBatch(ctx, tableID, batchID)
+	}
+	return nil
 }

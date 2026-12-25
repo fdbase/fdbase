@@ -63,6 +63,37 @@ func TestServeIndexInjectsNonceImportMapBeforeModuleScriptAndStrictShellCSP(t *t
 		Config: config.Config{WebDistDir: distDir},
 	})
 
+	// 1. Production default (no FDBASE_TRUSTED_ESM_IMPORTMAP and no bridge scripts):
+	// MUST NOT inject broken 404 importmap into HTML, while preserving strict Shell CSP.
+	recDefault := httptest.NewRecorder()
+	router.ServeHTTP(recDefault, httptest.NewRequest(http.MethodGet, "/", nil))
+	if recDefault.Code != http.StatusOK {
+		t.Fatalf("GET / (default) status = %d, want 200", recDefault.Code)
+	}
+	defaultBody := recDefault.Body.String()
+	if strings.Contains(defaultBody, `<script type="importmap"`) || strings.Contains(defaultBody, "/assets/shell-sdk-bridge.js") {
+		t.Fatalf("P0-6 REGRESSION: default HTML must NOT inject nonexistent bridge importmap, got:\n%s", defaultBody)
+	}
+	defaultCSP := recDefault.Header().Get("Content-Security-Policy")
+	if strings.Contains(defaultCSP, "'wasm-unsafe-eval'") {
+		t.Fatalf("SECURITY FAILURE: main shell CSP must NEVER contain 'wasm-unsafe-eval', got %q", defaultCSP)
+	}
+
+	// 2. When bridge scripts exist on disk, injectTrustedESMImportMapForDist injects nonce-protected importmap.
+	if out := string(injectTrustedESMImportMapForDist([]byte(html), "n123", distDir)); strings.Contains(out, `type="importmap"`) {
+		t.Fatalf("expected injectTrustedESMImportMapForDist to skip when bridge assets are missing")
+	}
+	if err := os.MkdirAll(filepath.Join(distDir, "assets"), 0o755); err != nil {
+		t.Fatalf("mkdir assets: %v", err)
+	}
+	_ = os.WriteFile(filepath.Join(distDir, "assets", "shell-sdk-bridge.js"), []byte("export {};"), 0o644)
+	_ = os.WriteFile(filepath.Join(distDir, "assets", "tone-ui-bridge.js"), []byte("export {};"), 0o644)
+	if out := string(injectTrustedESMImportMapForDist([]byte(html), "n123", distDir)); !strings.Contains(out, `<script type="importmap" nonce="n123">`) {
+		t.Fatalf("expected injectTrustedESMImportMapForDist to inject when both bridge assets exist, got:\n%s", out)
+	}
+
+	// 3. Explicit opt-in via FDBASE_TRUSTED_ESM_IMPORTMAP=1 injects nonce-protected importmap before module script.
+	t.Setenv(TrustedESMImportMapEnvVar, "1")
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 	if rec.Code != http.StatusOK {

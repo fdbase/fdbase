@@ -505,6 +505,27 @@ type DiscoverSchemaRequest struct {
 	SourceTable  string         `json:"source_table,omitempty"`
 	IncludeViews bool           `json:"include_views,omitempty"`
 	Config       map[string]any `json:"config,omitempty"`
+	// Secrets carries transient, per-RPC decrypted Vault credentials in memory only.
+	// Callers MUST NEVER persist Secrets to disk, audit logs, or error stacks.
+	Secrets map[string]string `json:"secrets,omitempty"`
+}
+
+// Sanitized returns a shallow copy of DiscoverSchemaRequest with transient Secrets stripped
+// so it is safe to serialize into audit logs or diagnostics.
+func (r DiscoverSchemaRequest) Sanitized() DiscoverSchemaRequest {
+	r.Secrets = nil
+	return r
+}
+
+// LogValue implements slog.LogValuer to guarantee transient Secrets are never emitted to logs.
+func (r DiscoverSchemaRequest) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.String("connector_id", r.ConnectorID),
+		slog.String("space_slug", r.SpaceSlug),
+		slog.String("source_table", r.SourceTable),
+		slog.Bool("include_views", r.IncludeViews),
+		slog.String("secrets", redactedSecretKeysSummary(r.Secrets)),
+	)
 }
 
 // Validate checks DiscoverSchemaRequest invariants.

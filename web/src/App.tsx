@@ -20,7 +20,11 @@ import {
   shouldShowL2SecurityBanner,
 } from "@/lib/system-update";
 import { useToneColorMode } from "@/lib/theme";
-import { AppLoadingSpinner, renderAppGateScreen } from "@/shell/AppGateScreens";
+import {
+  AppLoadingSpinner,
+  PublicFormRouteGate,
+  renderAppGateScreen,
+} from "@/shell/AppGateScreens";
 import {
   type AppGate,
   type SetupDefaults,
@@ -65,6 +69,14 @@ const ShellWorkspace = lazy(() =>
 let explicitSignOutInFlight = false;
 
 export function App() {
+  return (
+    <PublicFormRouteGate>
+      <AuthenticatedApp />
+    </PublicFormRouteGate>
+  );
+}
+
+function AuthenticatedApp() {
   const { preference: colorMode, setPreference: setColorMode } = useToneColorMode();
   const { locale, toneLocale, setLocale, hasExplicitLocale, updateBrand, t } = useI18n();
 

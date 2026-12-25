@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -34,7 +36,7 @@ func physicalSelectList(fields []Field) (string, []Field) {
 		if !isPhysicalDataField(f) || !isSafePhysicalColName(f.PhysicalCol) {
 			continue
 		}
-		cols = append(cols, f.PhysicalCol)
+		cols = append(cols, quotePhysicalIdent(f.PhysicalCol))
 		physFields = append(physFields, f)
 	}
 	return strings.Join(cols, ", "), physFields
@@ -199,7 +201,7 @@ func (d *physicalStorageDriver) UpsertRecordTx(
 		}
 		args := []any{autoNum, []byte("{}"), extraJSON, RecalcStatusIdle, 1, locked, actorArg, actorArg, recActorType}
 		for _, f := range physFields {
-			cols = append(cols, f.PhysicalCol)
+			cols = append(cols, quotePhysicalIdent(f.PhysicalCol))
 			args = append(args, coerceValueForPhysicalCol(f.Type, data[f.FieldKey]))
 		}
 		placeholders := make([]string, len(cols))
@@ -303,7 +305,7 @@ func (d *physicalStorageDriver) UpsertRecordTx(
 	args := []any{extraJSON, newVersion, newLocked, actorArg, recActorType}
 	for _, f := range physFields {
 		args = append(args, coerceValueForPhysicalCol(f.Type, merged[f.FieldKey]))
-		sets = append(sets, fmt.Sprintf("%s = $%d", f.PhysicalCol, len(args)))
+		sets = append(sets, fmt.Sprintf("%s = $%d", quotePhysicalIdent(f.PhysicalCol), len(args)))
 	}
 	args = append(args, existing.ID)
 	rec, err := scanPhysicalRecord(tx.QueryRow(ctx, fmt.Sprintf(
@@ -423,7 +425,7 @@ func (d *physicalStorageDriver) RestoreRecordTx(
 	args := []any{extraJSON, nextVer, actorArg, normalizeRecordActorType(actor.Type)}
 	for _, f := range physFields {
 		args = append(args, coerceValueForPhysicalCol(f.Type, data[f.FieldKey]))
-		sets = append(sets, fmt.Sprintf("%s = $%d", f.PhysicalCol, len(args)))
+		sets = append(sets, fmt.Sprintf("%s = $%d", quotePhysicalIdent(f.PhysicalCol), len(args)))
 	}
 	args = append(args, recordID)
 	_, err = tx.Exec(ctx, fmt.Sprintf(`UPDATE %s SET %s WHERE id = $%d::uuid`, physName, strings.Join(sets, ", "), len(args)), args...)
@@ -589,21 +591,22 @@ func physicalFieldExpr(f Field) (expr string, kind FieldSQLExprKind) {
 		return c.QueryExpr(), c.Kind
 	}
 	if isSafePhysicalColName(f.PhysicalCol) {
+		qcol := quotePhysicalIdent(f.PhysicalCol)
 		switch NormalizeFieldType(f.Type) {
 		case FieldTypeNumber, FieldTypePercent:
-			return f.PhysicalCol, FieldSQLExprNumeric
+			return qcol, FieldSQLExprNumeric
 		case FieldTypeCurrency:
-			return fmt.Sprintf("COALESCE(fdbase_jsonb_num(%s), fdbase_jsonb_num((%s) -> 'amount'))", f.PhysicalCol, f.PhysicalCol), FieldSQLExprNumeric
-		case FieldTypeDate:
-			return fmt.Sprintf("to_char(%s, 'YYYY-MM-DD')", f.PhysicalCol), FieldSQLExprDate
-		case FieldTypeDateTime:
-			return fmt.Sprintf("to_char(%s AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')", f.PhysicalCol), FieldSQLExprDate
+			return fmt.Sprintf("COALESCE(fdbase_jsonb_num(%s), fdbase_jsonb_num((%s) -> 'amount'))", qcol, qcol), FieldSQLExprNumeric
+		case FieldTypeDate, FieldTypeDateTime:
+			// Return raw typed DATE / TIMESTAMPTZ column directly so PG17 B-Tree indexes remain 100% usable.
+			return qcol, FieldSQLExprDate
 		case FieldTypeCheckbox:
-			return f.PhysicalCol + "::text", FieldSQLExprText
+			// Return raw typed BOOLEAN column directly so PG17 B-Tree indexes remain 100% usable.
+			return qcol, FieldSQLExprText
 		case FieldTypeText, FieldTypeLongText, FieldTypeSingleSelect, FieldTypeURL, FieldTypeEmail, FieldTypeUser, FieldTypeAI:
-			return f.PhysicalCol, FieldSQLExprText
+			return qcol, FieldSQLExprText
 		default:
-			return fmt.Sprintf("fdbase_jsonb_text(%s)", f.PhysicalCol), FieldSQLExprText
+			return fmt.Sprintf("fdbase_jsonb_text(%s)", qcol), FieldSQLExprText
 		}
 	}
 	// Overflow column in _extra JSONB.
@@ -672,7 +675,8 @@ func buildPhysicalWhereSQL(fields []Field, in QueryRecordsInput) (*db.Builder, e
 		b.WriteString(`) `)
 	}
 	if extraSQL := strings.TrimSpace(in.ExtraWhereSQL); extraSQL != "" {
-		if err := appendExtraWherePredicateSQL(b, extraSQL, in.ExtraWhereArgs); err != nil {
+		rewritten := rewriteJSONBExtraWhereForPhysical(extraSQL, fieldByKey)
+		if err := appendExtraWherePredicateSQL(b, rewritten, in.ExtraWhereArgs); err != nil {
 			return nil, err
 		}
 	}
@@ -708,12 +712,36 @@ func appendPhysicalFilterSQL(b *db.Builder, flt QueryFilter, fieldByKey map[stri
 		return fmt.Errorf("%w: cannot filter on sensitive field %q", ErrForbidden, f.FieldKey)
 	}
 	expr, kind := physicalFieldExpr(f)
+	nt := NormalizeFieldType(f.Type)
+	hasNativeCol := isPhysicalDataField(f) && isSafePhysicalColName(f.PhysicalCol)
+
+	// Index-preserving native DATE / TIMESTAMPTZ / BOOLEAN / JSONB-array predicates on Tier-2 columns.
+	if hasNativeCol {
+		qcol := quotePhysicalIdent(f.PhysicalCol)
+		switch nt {
+		case FieldTypeDate, FieldTypeDateTime:
+			return appendPhysicalTemporalFilterSQL(b, qcol, nt == FieldTypeDate, op, flt.Value)
+		case FieldTypeCheckbox:
+			return appendPhysicalBoolFilterSQL(b, qcol, op, flt.Value)
+		case FieldTypeMultiSelect, FieldTypeLink, FieldTypeAttachment:
+			return appendPhysicalJSONBArrayFilterSQL(b, qcol, op, flt.Value)
+		}
+	}
+
 	switch op {
 	case "is_empty":
-		b.WriteString(fmt.Sprintf(` (%s IS NULL OR (%s)::text = '') `, expr, expr))
+		if hasNativeCol && (nt == FieldTypeNumber || nt == FieldTypePercent) {
+			b.WriteString(fmt.Sprintf(` (%s IS NULL) `, expr))
+		} else {
+			b.WriteString(fmt.Sprintf(` (%s IS NULL OR (%s)::text = '') `, expr, expr))
+		}
 		return nil
 	case "not_empty", "is_not_empty":
-		b.WriteString(fmt.Sprintf(` (%s IS NOT NULL AND (%s)::text <> '') `, expr, expr))
+		if hasNativeCol && (nt == FieldTypeNumber || nt == FieldTypePercent) {
+			b.WriteString(fmt.Sprintf(` (%s IS NOT NULL) `, expr))
+		} else {
+			b.WriteString(fmt.Sprintf(` (%s IS NOT NULL AND (%s)::text <> '') `, expr, expr))
+		}
 		return nil
 	}
 	if kind == FieldSQLExprNumeric && op != "in" && op != "not_in" {
@@ -816,9 +844,326 @@ func appendPhysicalKeysetCursor(b *db.Builder, p *keysetCursorPayload, fieldByKe
 		}
 		expr, kind := physicalFieldExpr(f)
 		cast := ""
-		if kind == FieldSQLExprNumeric {
+		if isPhysicalDataField(f) && isSafePhysicalColName(f.PhysicalCol) {
+			switch NormalizeFieldType(f.Type) {
+			case FieldTypeDate:
+				cast = "::date"
+			case FieldTypeDateTime:
+				cast = "::timestamptz"
+			case FieldTypeCheckbox:
+				cast = "::boolean"
+			case FieldTypeNumber, FieldTypePercent, FieldTypeCurrency:
+				cast = "::double precision"
+			}
+		} else if kind == FieldSQLExprNumeric {
 			cast = "::double precision"
 		}
 		return expr, cast, true, nil
+	})
+}
+
+func parsePhysicalDateArg(raw any) (string, bool) {
+	s := strings.TrimSpace(toStringVal(raw))
+	if s == "" {
+		return "", false
+	}
+	if len(s) >= 10 {
+		if _, err := time.Parse("2006-01-02", s[:10]); err == nil {
+			return s[:10], true
+		}
+	}
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t.UTC().Format("2006-01-02"), true
+	}
+	return "", false
+}
+
+func parsePhysicalTimestampArg(raw any) (string, bool) {
+	s := strings.TrimSpace(toStringVal(raw))
+	if s == "" {
+		return "", false
+	}
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t.UTC().Format(time.RFC3339Nano), true
+	}
+	if len(s) == 10 {
+		if t, err := time.Parse("2006-01-02", s); err == nil {
+			return t.UTC().Format(time.RFC3339), true
+		}
+	}
+	return "", false
+}
+
+func parsePhysicalBoolArg(raw any) (bool, bool) {
+	switch v := raw.(type) {
+	case bool:
+		return v, true
+	case float64:
+		return v != 0, true
+	case int:
+		return v != 0, true
+	case string:
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "true", "1", "yes":
+			return true, true
+		case "false", "0", "no":
+			return false, true
+		}
+	}
+	return false, false
+}
+
+func appendPhysicalTemporalFilterSQL(b *db.Builder, qcol string, isDateOnly bool, op string, raw any) error {
+	castType := "timestamptz"
+	textExpr := fmt.Sprintf("to_char(%s AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')", qcol)
+	parseFn := parsePhysicalTimestampArg
+	if isDateOnly {
+		castType = "date"
+		textExpr = fmt.Sprintf("to_char(%s, 'YYYY-MM-DD')", qcol)
+		parseFn = parsePhysicalDateArg
+	}
+	switch op {
+	case "is_empty":
+		b.WriteString(fmt.Sprintf(` (%s IS NULL) `, qcol))
+		return nil
+	case "not_empty", "is_not_empty":
+		b.WriteString(fmt.Sprintf(` (%s IS NOT NULL) `, qcol))
+		return nil
+	case "contains":
+		b.WriteString(fmt.Sprintf(` %s ILIKE `, textExpr)).WriteArg("%" + escapeLike(toStringVal(raw)) + "%").WriteString(` `)
+		return nil
+	case "not_contains":
+		b.WriteString(fmt.Sprintf(` (%s IS NULL OR %s NOT ILIKE `, qcol, textExpr)).WriteArg("%" + escapeLike(toStringVal(raw)) + "%").WriteString(`) `)
+		return nil
+	case "starts_with":
+		b.WriteString(fmt.Sprintf(` %s ILIKE `, textExpr)).WriteArg(escapeLike(toStringVal(raw)) + "%").WriteString(` `)
+		return nil
+	case "in", "not_in":
+		rawVals := extractFilterStringList(raw)
+		parsed := make([]string, 0, len(rawVals))
+		for _, v := range rawVals {
+			if pv, ok := parseFn(v); ok {
+				parsed = append(parsed, pv)
+			}
+		}
+		if len(parsed) == 0 {
+			if op == "in" {
+				b.WriteString(` FALSE `)
+			} else {
+				b.WriteString(` TRUE `)
+			}
+			return nil
+		}
+		if op == "in" {
+			b.WriteString(fmt.Sprintf(` %s = ANY(`, qcol)).WriteArg(parsed).WriteString(fmt.Sprintf(`::%s[]) `, castType))
+		} else {
+			b.WriteString(fmt.Sprintf(` (%s IS NULL OR NOT (%s = ANY(`, qcol, qcol)).WriteArg(parsed).WriteString(fmt.Sprintf(`::%s[]))) `, castType))
+		}
+		return nil
+	case "eq", "=", "neq", "!=", "gt", ">", "gte", ">=", "lt", "<", "lte", "<=":
+		pv, ok := parseFn(raw)
+		if !ok {
+			if op == "neq" || op == "!=" {
+				b.WriteString(` TRUE `)
+			} else {
+				b.WriteString(` FALSE `)
+			}
+			return nil
+		}
+		if op == "neq" || op == "!=" {
+			b.WriteString(fmt.Sprintf(` (%s IS NULL OR %s <> `, qcol, qcol)).WriteArg(pv).WriteString(fmt.Sprintf(`::%s) `, castType))
+			return nil
+		}
+		sqlOp, err := mapComparisonOp(op)
+		if err != nil {
+			return err
+		}
+		b.WriteString(fmt.Sprintf(` %s %s `, qcol, sqlOp)).WriteArg(pv).WriteString(fmt.Sprintf(`::%s `, castType))
+		return nil
+	default:
+		return fmt.Errorf("%w: unsupported filter operator %q", ErrInvalid, op)
+	}
+}
+
+func appendPhysicalBoolFilterSQL(b *db.Builder, qcol, op string, raw any) error {
+	switch op {
+	case "is_empty":
+		b.WriteString(fmt.Sprintf(` (%s IS NULL) `, qcol))
+		return nil
+	case "not_empty", "is_not_empty":
+		b.WriteString(fmt.Sprintf(` (%s IS NOT NULL) `, qcol))
+		return nil
+	case "eq", "=":
+		bv, ok := parsePhysicalBoolArg(raw)
+		if !ok {
+			b.WriteString(` FALSE `)
+			return nil
+		}
+		b.WriteString(fmt.Sprintf(` %s = `, qcol)).WriteArg(bv).WriteString(` `)
+		return nil
+	case "neq", "!=":
+		bv, ok := parsePhysicalBoolArg(raw)
+		if !ok {
+			b.WriteString(` TRUE `)
+			return nil
+		}
+		b.WriteString(fmt.Sprintf(` (%s IS NULL OR %s <> `, qcol, qcol)).WriteArg(bv).WriteString(`) `)
+		return nil
+	case "in", "not_in":
+		rawVals := extractFilterStringList(raw)
+		bools := make([]bool, 0, len(rawVals))
+		for _, v := range rawVals {
+			if bv, ok := parsePhysicalBoolArg(v); ok {
+				bools = append(bools, bv)
+			}
+		}
+		if len(bools) == 0 {
+			if op == "in" {
+				b.WriteString(` FALSE `)
+			} else {
+				b.WriteString(` TRUE `)
+			}
+			return nil
+		}
+		if op == "in" {
+			b.WriteString(fmt.Sprintf(` %s = ANY(`, qcol)).WriteArg(bools).WriteString(`::boolean[]) `)
+		} else {
+			b.WriteString(fmt.Sprintf(` (%s IS NULL OR NOT (%s = ANY(`, qcol, qcol)).WriteArg(bools).WriteString(`::boolean[]))) `)
+		}
+		return nil
+	case "contains":
+		b.WriteString(fmt.Sprintf(` (%s)::text ILIKE `, qcol)).WriteArg("%" + escapeLike(toStringVal(raw)) + "%").WriteString(` `)
+		return nil
+	case "not_contains":
+		b.WriteString(fmt.Sprintf(` (%s IS NULL OR (%s)::text NOT ILIKE `, qcol, qcol)).WriteArg("%" + escapeLike(toStringVal(raw)) + "%").WriteString(`) `)
+		return nil
+	case "starts_with":
+		b.WriteString(fmt.Sprintf(` (%s)::text ILIKE `, qcol)).WriteArg(escapeLike(toStringVal(raw)) + "%").WriteString(` `)
+		return nil
+	default:
+		return fmt.Errorf("%w: unsupported filter operator %q", ErrInvalid, op)
+	}
+}
+
+func appendPhysicalJSONBArrayFilterSQL(b *db.Builder, qcol, op string, raw any) error {
+	switch op {
+	case "is_empty":
+		b.WriteString(fmt.Sprintf(
+			` (%s IS NULL OR %s = 'null'::jsonb OR (jsonb_typeof(%s) = 'array' AND jsonb_array_length(%s) = 0) OR (jsonb_typeof(%s) <> 'array' AND COALESCE(fdbase_jsonb_text(%s), '') = '')) `,
+			qcol, qcol, qcol, qcol, qcol, qcol,
+		))
+		return nil
+	case "not_empty", "is_not_empty":
+		b.WriteString(fmt.Sprintf(
+			` (%s IS NOT NULL AND %s <> 'null'::jsonb AND ((jsonb_typeof(%s) = 'array' AND jsonb_array_length(%s) > 0) OR (jsonb_typeof(%s) <> 'array' AND COALESCE(fdbase_jsonb_text(%s), '') <> ''))) `,
+			qcol, qcol, qcol, qcol, qcol, qcol,
+		))
+		return nil
+	case "eq", "=":
+		valStr := strings.TrimSpace(toStringVal(raw))
+		b.WriteString(fmt.Sprintf(` (%s ? `, qcol)).WriteArg(valStr).WriteString(fmt.Sprintf(` OR fdbase_jsonb_text(%s) = `, qcol)).WriteArg(valStr).WriteString(`) `)
+		return nil
+	case "neq", "!=":
+		valStr := strings.TrimSpace(toStringVal(raw))
+		b.WriteString(fmt.Sprintf(` (%s IS NULL OR NOT (%s ? `, qcol, qcol)).WriteArg(valStr).WriteString(fmt.Sprintf(` OR COALESCE(fdbase_jsonb_text(%s), '') = `, qcol)).WriteArg(valStr).WriteString(`)) `)
+		return nil
+	case "contains":
+		pat := "%" + escapeLike(strings.TrimSpace(toStringVal(raw))) + "%"
+		b.WriteString(fmt.Sprintf(` ((jsonb_typeof(%s) = 'array' AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(%s) elem WHERE elem ILIKE `, qcol, qcol)).WriteArg(pat).WriteString(fmt.Sprintf(`)) OR fdbase_jsonb_text(%s) ILIKE `, qcol)).WriteArg(pat).WriteString(`) `)
+		return nil
+	case "not_contains":
+		pat := "%" + escapeLike(strings.TrimSpace(toStringVal(raw))) + "%"
+		b.WriteString(fmt.Sprintf(` (%s IS NULL OR NOT ((jsonb_typeof(%s) = 'array' AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(%s) elem WHERE elem ILIKE `, qcol, qcol, qcol)).WriteArg(pat).WriteString(fmt.Sprintf(`)) OR COALESCE(fdbase_jsonb_text(%s), '') ILIKE `, qcol)).WriteArg(pat).WriteString(`)) `)
+		return nil
+	case "in", "not_in":
+		vals := extractFilterStringList(raw)
+		if len(vals) == 0 {
+			if op == "in" {
+				b.WriteString(` FALSE `)
+			} else {
+				b.WriteString(` TRUE `)
+			}
+			return nil
+		}
+		if op == "in" {
+			b.WriteString(fmt.Sprintf(` (%s ?| `, qcol)).WriteArg(vals).WriteString(fmt.Sprintf(`::text[] OR fdbase_jsonb_text(%s) = ANY(`, qcol)).WriteArg(vals).WriteString(`::text[])) `)
+		} else {
+			b.WriteString(fmt.Sprintf(` (%s IS NULL OR NOT (%s ?| `, qcol, qcol)).WriteArg(vals).WriteString(fmt.Sprintf(`::text[] OR COALESCE(fdbase_jsonb_text(%s), '') = ANY(`, qcol)).WriteArg(vals).WriteString(`::text[]))) `)
+		}
+		return nil
+	default:
+		return fmt.Errorf("%w: unsupported filter operator %q", ErrInvalid, op)
+	}
+}
+
+var (
+	reJSONBDataAmountRef = regexp.MustCompile(`\bdata\s*->\s*'([a-zA-Z_][a-zA-Z0-9_]{0,62})'\s*->>\s*'amount'`)
+	reJSONBDataTextRef   = regexp.MustCompile(`\bdata\s*->>\s*'([a-zA-Z_][a-zA-Z0-9_]{0,62})'`)
+)
+
+// rewriteJSONBExtraWhereForPhysical translates legacy Tier-1 JSONB `(data->>'<key>')` and
+// `(data->'<key>'->>'amount')` predicates (e.g. from Ontology callers that did not inspect
+// StorageTier) into valid Tier-2 physical column / `_extra` / `computed` expressions so
+// Tier-2 tables never fail with PG 42703 `column "data" does not exist`.
+func rewriteJSONBExtraWhereForPhysical(rawSQL string, fieldByKey map[string]Field) string {
+	if !strings.Contains(rawSQL, "data") {
+		return rawSQL
+	}
+	sqlStr := reJSONBDataAmountRef.ReplaceAllStringFunc(rawSQL, func(m string) string {
+		sub := reJSONBDataAmountRef.FindStringSubmatch(m)
+		if len(sub) != 2 {
+			return m
+		}
+		key := sub[1]
+		f, ok := fieldByKey[key]
+		if !ok {
+			return fmt.Sprintf("_extra->'%s'->>'amount'", key)
+		}
+		if IsComputedFieldType(f.Type) {
+			return fmt.Sprintf("computed->'%s'->>'amount'", key)
+		}
+		if isPhysicalDataField(f) && isSafePhysicalColName(f.PhysicalCol) {
+			qcol := quotePhysicalIdent(f.PhysicalCol)
+			if NormalizeFieldType(f.Type) == FieldTypeCurrency {
+				return fmt.Sprintf("(%s->>'amount')", qcol)
+			}
+			return fmt.Sprintf("(%s)::text", qcol)
+		}
+		return fmt.Sprintf("_extra->'%s'->>'amount'", key)
+	})
+	return reJSONBDataTextRef.ReplaceAllStringFunc(sqlStr, func(m string) string {
+		sub := reJSONBDataTextRef.FindStringSubmatch(m)
+		if len(sub) != 2 {
+			return m
+		}
+		key := sub[1]
+		f, ok := fieldByKey[key]
+		if !ok {
+			return fmt.Sprintf("_extra->>'%s'", key)
+		}
+		if f.Type == FieldTypeAutoNumber {
+			return "(auto_number)::text"
+		}
+		if IsComputedFieldType(f.Type) {
+			return fmt.Sprintf("computed->>'%s'", key)
+		}
+		if isPhysicalDataField(f) && isSafePhysicalColName(f.PhysicalCol) {
+			qcol := quotePhysicalIdent(f.PhysicalCol)
+			switch NormalizeFieldType(f.Type) {
+			case FieldTypeText, FieldTypeLongText, FieldTypeSingleSelect, FieldTypeURL, FieldTypeEmail, FieldTypeUser, FieldTypeAI:
+				return qcol
+			case FieldTypeCurrency:
+				return fmt.Sprintf("COALESCE(fdbase_jsonb_text(%s), %s->>'amount')", qcol, qcol)
+			case FieldTypeDate:
+				return fmt.Sprintf("to_char(%s, 'YYYY-MM-DD')", qcol)
+			case FieldTypeDateTime:
+				return fmt.Sprintf("to_char(%s AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')", qcol)
+			case FieldTypeNumber, FieldTypePercent, FieldTypeCheckbox:
+				return fmt.Sprintf("(%s)::text", qcol)
+			default:
+				return fmt.Sprintf("fdbase_jsonb_text(%s)", qcol)
+			}
+		}
+		return fmt.Sprintf("_extra->>'%s'", key)
 	})
 }

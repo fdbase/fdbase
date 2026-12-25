@@ -39,7 +39,7 @@ import { ToneEmptyState } from "@/components/ui/empty-state";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneTooltip } from "@/components/ui/tooltip";
-import { apiData } from "@/lib/api-data";
+import { apiData, type TableQueryFilter } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import {
   type KanbanViewConfig,
@@ -81,6 +81,9 @@ interface TablesKanbanProps {
   totalRecords?: number;
   maxLimit?: number;
   hasActiveFilters?: boolean;
+  search?: string;
+  serverFilters?: ReadonlyArray<TableQueryFilter>;
+  filterConjunction?: "and" | "or";
   preferredGroupFieldKey?: string;
   kanbanConfig?: KanbanViewConfig;
   relationLabels?: ReadonlyMap<string, string>;
@@ -162,6 +165,9 @@ export function TablesKanban({
   totalRecords,
   maxLimit = 500,
   hasActiveFilters = false,
+  search,
+  serverFilters,
+  filterConjunction = "and",
   preferredGroupFieldKey,
   kanbanConfig = {},
   relationLabels,
@@ -180,19 +186,102 @@ export function TablesKanban({
   const boardRef = useRef<HTMLDivElement | null>(null);
   const [draggingRecordId, setDraggingRecordId] = useState<string | null>(null);
   const [dragOverLane, setDragOverLane] = useState<string | null>(null);
-  const [optimisticLanes, setOptimisticLanes] = useState<Record<string, string>>({});
   const [liveAnnouncement, setLiveAnnouncement] = useState("");
   const [localCollapsed, setLocalCollapsed] = useState<Set<string>>(() => new Set());
   const [quickCreateLane, setQuickCreateLane] = useState<string | null>(null);
   const [quickCardTitle, setQuickCardTitle] = useState("");
   const [creatingCard, setCreatingCard] = useState(false);
-  const [extraLaneRecords, setExtraLaneRecords] = useState<Record<string, TableRecord[]>>({});
-  const [laneCursors, setLaneCursors] = useState<
-    Record<string, { offset: number; total?: number; exhausted?: boolean }>
-  >({});
   const [loadingLane, setLoadingLane] = useState<string | null>(null);
   const imeComposingRef = useRef(false);
   const imeEndAtRef = useRef(0);
+
+  const filterResetSig = useMemo(
+    () => JSON.stringify({ s: search ?? "", f: serverFilters ?? [], c: filterConjunction }),
+    [filterConjunction, search, serverFilters],
+  );
+  const laneCacheScopeKey = `${tableId ?? ""}\0${preferredGroupFieldKey ?? kanbanConfig.group_field ?? ""}\0${filterResetSig}`;
+
+  const [scopedLaneState, setScopedLaneState] = useState<{
+    scopeKey: string;
+    optimisticLanes: Record<string, string>;
+    extraLaneRecords: Record<string, TableRecord[]>;
+    laneCursors: Record<string, { offset: number; total?: number; exhausted?: boolean }>;
+  }>({
+    scopeKey: "",
+    optimisticLanes: {},
+    extraLaneRecords: {},
+    laneCursors: {},
+  });
+
+  const activeLaneState = useMemo(
+    () =>
+      scopedLaneState.scopeKey === laneCacheScopeKey
+        ? scopedLaneState
+        : {
+            scopeKey: laneCacheScopeKey,
+            optimisticLanes: {} as Record<string, string>,
+            extraLaneRecords: {} as Record<string, TableRecord[]>,
+            laneCursors: {} as Record<
+              string,
+              { offset: number; total?: number; exhausted?: boolean }
+            >,
+          },
+    [laneCacheScopeKey, scopedLaneState],
+  );
+  const { optimisticLanes, extraLaneRecords, laneCursors } = activeLaneState;
+
+  const setOptimisticLanes = (
+    updater: (prev: Record<string, string>) => Record<string, string>,
+  ) => {
+    setScopedLaneState((prev) => {
+      const base =
+        prev.scopeKey === laneCacheScopeKey
+          ? prev
+          : {
+              scopeKey: laneCacheScopeKey,
+              optimisticLanes: {},
+              extraLaneRecords: {},
+              laneCursors: {},
+            };
+      return { ...base, optimisticLanes: updater(base.optimisticLanes) };
+    });
+  };
+
+  const setExtraLaneRecords = (
+    updater: (prev: Record<string, TableRecord[]>) => Record<string, TableRecord[]>,
+  ) => {
+    setScopedLaneState((prev) => {
+      const base =
+        prev.scopeKey === laneCacheScopeKey
+          ? prev
+          : {
+              scopeKey: laneCacheScopeKey,
+              optimisticLanes: {},
+              extraLaneRecords: {},
+              laneCursors: {},
+            };
+      return { ...base, extraLaneRecords: updater(base.extraLaneRecords) };
+    });
+  };
+
+  const setLaneCursors = (
+    updater: (
+      prev: Record<string, { offset: number; total?: number; exhausted?: boolean }>,
+    ) => Record<string, { offset: number; total?: number; exhausted?: boolean }>,
+  ) => {
+    setScopedLaneState((prev) => {
+      const base =
+        prev.scopeKey === laneCacheScopeKey
+          ? prev
+          : {
+              scopeKey: laneCacheScopeKey,
+              optimisticLanes: {},
+              extraLaneRecords: {},
+              laneCursors: {},
+            };
+      return { ...base, laneCursors: updater(base.laneCursors) };
+    });
+  };
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
@@ -449,14 +538,18 @@ export function TablesKanban({
     const nextOffset = curState?.offset ?? lane.records.length;
     setLoadingLane(laneKey);
     try {
+      const laneFilter: TableQueryFilter = lane.value
+        ? { field: kanbanGroupField.field_key, op: "eq", value: lane.value }
+        : { field: kanbanGroupField.field_key, op: "is_empty" };
+      const extraFilters =
+        serverFilters && serverFilters.length > 0 && filterConjunction === "and"
+          ? [...serverFilters]
+          : [];
       const res = await apiData.queryTableRecords(tableId, {
         limit: LANE_PAGE_BATCH,
         offset: nextOffset,
-        filters: [
-          lane.value
-            ? { field: kanbanGroupField.field_key, op: "eq", value: lane.value }
-            : { field: kanbanGroupField.field_key, op: "is_empty" },
-        ],
+        ...(search?.trim() ? { search: search.trim() } : {}),
+        filters: [laneFilter, ...extraFilters],
         filter_conjunction: "and",
       });
       const fetched = res.items ?? [];
@@ -508,11 +601,7 @@ export function TablesKanban({
       </div>
 
       {isTruncated && (
-        <ToneAlert
-          tone="info"
-          locale={toneLocale}
-          title={toneLocale === "zh" ? "看板已截断显示" : "Board view truncated"}
-        >
+        <ToneAlert tone="info" locale={toneLocale} title={t("tables.ext.kanbanTruncatedTitle")}>
           <span className="tone-tabular">
             {t("tables.ext.kanbanTruncatedNotice", { shown: maxLimit, total: totalRecords })}
           </span>

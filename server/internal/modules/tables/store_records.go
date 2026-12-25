@@ -49,14 +49,23 @@ func (s *Store) UpsertRecord(ctx context.Context, tableID string, actor Actor, i
 	if err != nil {
 		return Record{}, err
 	}
+	pol, principal, err := s.resolveGovernance(ctx, schema)
+	if err != nil {
+		return Record{}, err
+	}
+	if rid := strings.TrimSpace(in.RecordID); rid != "" {
+		if err := s.ensureRecordVisibleByOSP(ctx, schema, pol, rid); err != nil {
+			return Record{}, err
+		}
+	}
 
-	// Enforce approval_lock_fields / Ontology HITL rules before mutating storage.
-	if err := s.checkAndStageApprovalIfRequired(ctx, schema, actor, []BatchRowInput{{
+	// Enforce approval_lock_fields / Ontology HITL rules before mutating storage (including ReplaceData omissions).
+	if err := s.checkAndStageApproval(ctx, schema, actor, []BatchRowInput{{
 		RecordID:            in.RecordID,
 		ExpectedDataVersion: in.ExpectedDataVersion,
 		Data:                in.Data,
 		CellSources:         in.CellSources,
-	}}); err != nil {
+	}}, approvalMutationOptions{ReplaceData: in.ReplaceData}); err != nil {
 		return Record{}, err
 	}
 
@@ -79,16 +88,17 @@ func (s *Store) UpsertRecord(ctx context.Context, tableID string, actor Actor, i
 	}
 
 	beforeDiff, afterDiff := computeMapDiff(beforeData, rec.Data)
-	notifyEnv, err := s.notifyTableChangeTx(ctx, tx, RealtimeEnvelope{
+	notifyEnv, err := s.notifyTableChangeTx(ctx, tx, stripSensitiveFieldsFromNotifyEnvelope(schema.Fields, RealtimeEnvelope{
 		TableID:       schema.Table.ID,
 		Op:            RealtimeOpRecordUpsert,
 		RecordID:      rec.ID,
 		RowIDs:        []string{rec.ID},
 		DataVersion:   rec.DataVersion,
+		ChangedKeys:   collectSortedMapKeys(afterDiff),
 		ChangedFields: afterDiff,
 		ActorID:       actor.ID,
 		BatchID:       in.BatchID,
-	})
+	}))
 	if err != nil {
 		return Record{}, err
 	}
@@ -115,6 +125,7 @@ func (s *Store) UpsertRecord(ctx context.Context, tableID string, actor Actor, i
 	}
 
 	s.publishRecordUpsertedEvent(ctx, schema.Table, rec, actor, beforeDiff, afterDiff, in.BatchID)
+	applyGovernancePSPToRecord(pol, principal, &rec)
 	return rec, nil
 }
 
@@ -173,6 +184,16 @@ func (s *Store) SoftDeleteRecord(ctx context.Context, tableID, recordID string, 
 	}
 	schema, err := s.GetTableWithSchema(ctx, tableID)
 	if err != nil {
+		return err
+	}
+	pol, _, err := s.resolveGovernance(ctx, schema)
+	if err != nil {
+		return err
+	}
+	if err := s.ensureRecordVisibleByOSP(ctx, schema, pol, recordID); err != nil {
+		return err
+	}
+	if err := s.checkAndStageDeleteApprovalIfRequired(ctx, schema, actor, []string{recordID}); err != nil {
 		return err
 	}
 	tx, err := s.pooled.Begin(ctx)

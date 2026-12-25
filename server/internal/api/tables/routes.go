@@ -864,7 +864,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		}
 		res, err := h.Tables.UndoBatch(ctx, in.ID, currentTableActor(ctx), in.BatchID)
 		if err != nil {
-			return nil, httpx.MapErr(err)
+			return nil, mapTableMutationErr(err)
 		}
 		out := &BatchUndoOutput{}
 		out.Body.BatchID = res.BatchID
@@ -1143,7 +1143,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 			return nil, err
 		}
 		if err := h.Tables.SoftDeleteRecord(ctx, in.ID, in.RecordID, currentTableActor(ctx)); err != nil {
-			return nil, httpx.MapErr(err)
+			return nil, mapTableMutationErr(err)
 		}
 		out := &httpx.DeletedOutput{}
 		out.Body.Deleted = in.RecordID
@@ -1195,7 +1195,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		}
 		rec, err := h.Tables.DuplicateRecord(ctx, in.ID, in.RecordID, currentTableActor(ctx))
 		if err != nil {
-			return nil, httpx.MapErr(err)
+			return nil, mapTableMutationErr(err)
 		}
 		coretables.StripSensitiveRecord(tws.Fields, &rec, httpx.CanViewSensitiveColumns(ctx, h.Auth))
 		return &TableRecordOutput{Body: rec}, nil
@@ -1278,7 +1278,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		actor.Type = coretables.ActorImport
 		res, err := h.Tables.ImportCSV(ctx, in.ID, actor, strings.NewReader(in.Body.CSV))
 		if err != nil {
-			return nil, httpx.MapErr(err)
+			return nil, mapTableMutationErr(err)
 		}
 		return &ImportTableCSVOutput{Body: res}, nil
 	})
@@ -1623,7 +1623,7 @@ func (h *Handler) handleTableImportCommit() http.HandlerFunc {
 		actor.Type = coretables.ActorImport
 		res, err := h.Tables.CommitImport(r.Context(), tableID, actor, commitIn)
 		if err != nil {
-			httpx.WriteRawErr(w, err)
+			writeRawTableMutationErr(w, err)
 			return
 		}
 

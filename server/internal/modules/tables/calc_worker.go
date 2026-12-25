@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const (
@@ -16,6 +17,7 @@ const (
 	DefaultCalcWorkerBatchSize    = 1000
 	DefaultCalcWorkerJobTimeout   = 30 * time.Second
 	DefaultCalcWorkerMaxAttempts  = 3
+	DefaultCalcWorkerLeaseBuffer  = 15 * time.Second
 )
 
 // CalcJob represents a single queued recalculation task in `table_calc_jobs`.
@@ -31,11 +33,12 @@ type CalcJob struct {
 
 // CalcWorkerOptions tunes the PG17 SKIP LOCKED async recalculation worker pool.
 type CalcWorkerOptions struct {
-	Concurrency  int
-	PollInterval time.Duration
-	BatchSize    int
-	JobTimeout   time.Duration
-	MaxAttempts  int
+	Concurrency   int
+	PollInterval  time.Duration
+	BatchSize     int
+	JobTimeout    time.Duration
+	LeaseDuration time.Duration
+	MaxAttempts   int
 }
 
 // CalcWorker polls `table_calc_jobs` using PG17 `FOR UPDATE SKIP LOCKED`, recalculates dirty rows
@@ -59,6 +62,13 @@ func NewCalcWorker(store *Store, opts CalcWorkerOptions) *CalcWorker {
 	}
 	if opts.JobTimeout <= 0 {
 		opts.JobTimeout = DefaultCalcWorkerJobTimeout
+	}
+	if opts.LeaseDuration <= 0 {
+		if opts.JobTimeout >= 5*time.Second {
+			opts.LeaseDuration = opts.JobTimeout + DefaultCalcWorkerLeaseBuffer
+		} else {
+			opts.LeaseDuration = opts.JobTimeout * 2
+		}
 	}
 	if opts.MaxAttempts <= 0 {
 		opts.MaxAttempts = DefaultCalcWorkerMaxAttempts
@@ -151,7 +161,9 @@ func (w *CalcWorker) claimAndProcess(ctx context.Context, ignoreAvailableAt bool
 
 	runErr := w.executeJob(jobCtx, job)
 	if runErr != nil {
-		_ = w.markJobFailure(ctx, job, runErr)
+		if markErr := w.markJobFailure(ctx, job, runErr); markErr != nil {
+			return true, errors.Join(runErr, markErr)
+		}
 		return true, runErr
 	}
 	if err := w.markJobDone(ctx, job.ID); err != nil {
@@ -160,11 +172,61 @@ func (w *CalcWorker) claimAndProcess(ctx context.Context, ignoreAvailableAt bool
 	return true, nil
 }
 
+// ReclaimExpiredJobs recovers zombie `running` jobs whose `locked_until` lease has expired
+// (e.g. due to a crashed worker), safely merging dirty rows into any existing pending job
+// for the same (table_id, field_key) without colliding on idx_table_calc_jobs_pending_unique.
+func (w *CalcWorker) ReclaimExpiredJobs(ctx context.Context) (int, error) {
+	if w == nil || w.store == nil || w.store.pooled == nil {
+		return 0, fmt.Errorf("%w: calc worker store is nil", ErrInvalid)
+	}
+	leaseMs := max(int64(1), w.opts.LeaseDuration.Milliseconds())
+	rows, err := w.store.pooled.Query(ctx, `
+		SELECT id::text, table_id::text, field_key,
+		       COALESCE(dirty_record_ids::text[], '{}'::text[]),
+		       full_table_scan, hop_count, attempts
+		FROM table_calc_jobs
+		WHERE status = 'running'
+		  AND (
+		      (locked_until IS NOT NULL AND locked_until <= now())
+		      OR (locked_until IS NULL AND updated_at <= now() - ($1::bigint * interval '1 millisecond'))
+		  )
+		ORDER BY updated_at ASC
+		LIMIT 64
+	`, leaseMs)
+	if err != nil {
+		return 0, mapPGError(err)
+	}
+	var expired []CalcJob
+	for rows.Next() {
+		var j CalcJob
+		if scanErr := rows.Scan(&j.ID, &j.TableID, &j.FieldKey, &j.DirtyRecordIDs, &j.FullTableScan, &j.HopCount, &j.Attempts); scanErr != nil {
+			rows.Close()
+			return 0, scanErr
+		}
+		expired = append(expired, j)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	reclaimed := 0
+	for _, j := range expired {
+		if err := w.requeueOrFailJob(ctx, j, time.Now(), "calc worker lease expired"); err != nil {
+			return reclaimed, err
+		}
+		reclaimed++
+	}
+	return reclaimed, nil
+}
+
 func (w *CalcWorker) claimNextJob(ctx context.Context, ignoreAvailableAt bool) (CalcJob, bool, error) {
+	_, _ = w.ReclaimExpiredJobs(ctx)
+
 	availCond := "AND available_at <= now()"
 	if ignoreAvailableAt {
 		availCond = ""
 	}
+	leaseMs := max(int64(1), w.opts.LeaseDuration.Milliseconds())
 	query := fmt.Sprintf(`
 		WITH next_job AS (
 			SELECT id
@@ -177,6 +239,7 @@ func (w *CalcWorker) claimNextJob(ctx context.Context, ignoreAvailableAt bool) (
 		UPDATE table_calc_jobs AS j
 		SET status = 'running',
 		    attempts = j.attempts + 1,
+		    locked_until = now() + ($1::bigint * interval '1 millisecond'),
 		    updated_at = now()
 		FROM next_job
 		WHERE j.id = next_job.id
@@ -186,7 +249,7 @@ func (w *CalcWorker) claimNextJob(ctx context.Context, ignoreAvailableAt bool) (
 	`, availCond)
 
 	var job CalcJob
-	err := w.store.pooled.QueryRow(ctx, query).Scan(
+	err := w.store.pooled.QueryRow(ctx, query, leaseMs).Scan(
 		&job.ID, &job.TableID, &job.FieldKey,
 		&job.DirtyRecordIDs, &job.FullTableScan, &job.HopCount, &job.Attempts,
 	)
@@ -304,28 +367,144 @@ func (w *CalcWorker) executeJob(ctx context.Context, job CalcJob) error {
 func (w *CalcWorker) markJobDone(ctx context.Context, jobID string) error {
 	_, err := w.store.pooled.Exec(ctx, `
 		UPDATE table_calc_jobs
-		SET status = 'done', last_error = '', updated_at = now()
+		SET status = 'done', locked_until = NULL, last_error = '', updated_at = now()
 		WHERE id = $1::uuid
 	`, jobID)
 	return mapPGError(err)
 }
 
 func (w *CalcWorker) markJobFailure(ctx context.Context, job CalcJob, runErr error) error {
-	nextStatus := "failed"
-	if job.Attempts < w.opts.MaxAttempts {
-		nextStatus = "pending"
-	}
-	errMsg := runErr.Error()
+	return w.requeueOrFailJob(ctx, job, time.Now().Add(time.Second), runErr.Error())
+}
+
+// requeueOrFailJob transitions a `running` job to either `failed` (when attempts >= MaxAttempts)
+// or back to `pending` with collision-safe coalescing into any existing `pending` job on the
+// same (table_id, field_key), guaranteeing zero idx_table_calc_jobs_pending_unique violations
+// and zero lost dirty_record_ids.
+func (w *CalcWorker) requeueOrFailJob(ctx context.Context, job CalcJob, nextAvailAt time.Time, errMsg string) error {
 	if len(errMsg) > 2000 {
 		errMsg = errMsg[:2000]
 	}
-	_, err := w.store.pooled.Exec(ctx, `
-		UPDATE table_calc_jobs
-		SET status = $1,
-		    last_error = $2,
-		    available_at = CASE WHEN $1 = 'pending' THEN now() + interval '1 second' ELSE available_at END,
-		    updated_at = now()
-		WHERE id = $3::uuid
-	`, nextStatus, errMsg, job.ID)
-	return mapPGError(err)
+
+	tx, err := w.store.pooled.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var cur CalcJob
+	err = tx.QueryRow(ctx, `
+		SELECT id::text, table_id::text, field_key,
+		       COALESCE(dirty_record_ids::text[], '{}'::text[]),
+		       full_table_scan, hop_count, attempts
+		FROM table_calc_jobs
+		WHERE id = $1::uuid AND status = 'running'
+		FOR UPDATE
+	`, job.ID).Scan(
+		&cur.ID, &cur.TableID, &cur.FieldKey,
+		&cur.DirtyRecordIDs, &cur.FullTableScan, &cur.HopCount, &cur.Attempts,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return tx.Commit(ctx)
+	}
+	if err != nil {
+		return mapPGError(err)
+	}
+
+	if cur.Attempts >= w.opts.MaxAttempts {
+		if _, err := tx.Exec(ctx, `
+			UPDATE table_calc_jobs
+			SET status = 'failed', locked_until = NULL, last_error = $1, updated_at = now()
+			WHERE id = $2::uuid
+		`, errMsg, cur.ID); err != nil {
+			return mapPGError(err)
+		}
+		return tx.Commit(ctx)
+	}
+
+	dirtyIDs := deduplicateValidUUIDs(cur.DirtyRecordIDs)
+	fullScan := cur.FullTableScan
+	if fullScan || len(dirtyIDs) > CalcJobFullScanFoldThreshold {
+		fullScan = true
+		dirtyIDs = []string{}
+	}
+
+	for retry := 0; retry < 3; retry++ {
+		var existingPendingID string
+		qErr := tx.QueryRow(ctx, `
+			SELECT id::text
+			FROM table_calc_jobs
+			WHERE table_id = $1::uuid AND field_key = $2 AND status = 'pending'
+			FOR UPDATE
+		`, cur.TableID, cur.FieldKey).Scan(&existingPendingID)
+		if qErr != nil && !errors.Is(qErr, pgx.ErrNoRows) {
+			return mapPGError(qErr)
+		}
+
+		if existingPendingID != "" {
+			// Merge failed/expired running job's dirty rows safely into the existing pending row.
+			if _, err := tx.Exec(ctx, `
+				UPDATE table_calc_jobs
+				SET dirty_record_ids = CASE
+						WHEN full_table_scan
+						  OR $1
+						  OR cardinality(dirty_record_ids) + cardinality($2::uuid[]) > $3
+						THEN '{}'::uuid[]
+						ELSE (
+							SELECT COALESCE(array_agg(DISTINCT u), '{}'::uuid[])
+							FROM unnest(array_cat(dirty_record_ids, $2::uuid[])) AS u
+						)
+					END,
+					full_table_scan = (
+						full_table_scan
+						OR $1
+						OR cardinality(dirty_record_ids) + cardinality($2::uuid[]) > $3
+					),
+					hop_count = GREATEST(hop_count, $4),
+					attempts = GREATEST(attempts, $5),
+					last_error = $6,
+					available_at = LEAST(available_at, $7),
+					updated_at = now()
+				WHERE id = $8::uuid
+			`, fullScan, dirtyIDs, CalcJobFullScanFoldThreshold, cur.HopCount, cur.Attempts, errMsg, nextAvailAt, existingPendingID); err != nil {
+				return mapPGError(err)
+			}
+			if _, err := tx.Exec(ctx, `
+				UPDATE table_calc_jobs
+				SET status = 'done', locked_until = NULL, last_error = $1, updated_at = now()
+				WHERE id = $2::uuid
+			`, errMsg, cur.ID); err != nil {
+				return mapPGError(err)
+			}
+			return tx.Commit(ctx)
+		}
+
+		// No pending row existed: flip this job back to pending inside a savepoint so a concurrent
+		// EnqueueCalcJob inserting a pending row triggers a clean merge on the next iteration.
+		if _, err := tx.Exec(ctx, `SAVEPOINT sp_requeue_pending`); err != nil {
+			return mapPGError(err)
+		}
+		_, uErr := tx.Exec(ctx, `
+			UPDATE table_calc_jobs
+			SET status = 'pending',
+			    locked_until = NULL,
+			    last_error = $1,
+			    available_at = $2,
+			    updated_at = now()
+			WHERE id = $3::uuid
+		`, errMsg, nextAvailAt, cur.ID)
+		if uErr == nil {
+			_, _ = tx.Exec(ctx, `RELEASE SAVEPOINT sp_requeue_pending`)
+			return tx.Commit(ctx)
+		}
+		var pgErr *pgconn.PgError
+		if errors.As(uErr, &pgErr) && pgErr.Code == "23505" {
+			if _, rbErr := tx.Exec(ctx, `ROLLBACK TO SAVEPOINT sp_requeue_pending`); rbErr != nil {
+				return mapPGError(rbErr)
+			}
+			continue
+		}
+		return mapPGError(uErr)
+	}
+	return fmt.Errorf("%w: could not requeue calc job %s after retries", ErrConflict, cur.ID)
 }

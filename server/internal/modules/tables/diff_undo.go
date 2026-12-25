@@ -12,6 +12,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/fdbase/fdbase/server/pkg/extsdk/policy"
 )
 
 // ProposeUpsertBatch stages a batch of AI or bulk record upserts without writing to the database.
@@ -342,10 +345,65 @@ func (s *Store) CommitBatch(
 	return result, nil
 }
 
+type undoRevItem struct {
+	id          int64
+	recordID    string
+	dataVersion int
+	beforeDiff  map[string]any
+	afterDiff   map[string]any
+}
+
+func loadBatchRevisions(ctx context.Context, q querier, tableID, batchID string) ([]undoRevItem, error) {
+	rows, err := q.Query(ctx, `
+		SELECT id, record_id::text, data_version, before_diff, after_diff
+		FROM table_record_revisions
+		WHERE table_id = $1::uuid AND batch_id = $2::uuid
+		ORDER BY id DESC
+	`, tableID, batchID)
+	if err != nil {
+		return nil, mapPGError(err)
+	}
+	defer rows.Close()
+
+	var revs []undoRevItem
+	for rows.Next() {
+		var it undoRevItem
+		var beforeRaw, afterRaw []byte
+		if err := rows.Scan(&it.id, &it.recordID, &it.dataVersion, &beforeRaw, &afterRaw); err != nil {
+			return nil, err
+		}
+		it.beforeDiff = decodeJSONMap(beforeRaw)
+		it.afterDiff = decodeJSONMap(afterRaw)
+		revs = append(revs, it)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return revs, nil
+}
+
+func computeUndoRestoredData(currData, beforeDiff, afterDiff map[string]any) map[string]any {
+	restored := cloneMap(currData)
+	for k, prevVal := range beforeDiff {
+		if prevVal == nil {
+			delete(restored, k)
+		} else {
+			restored[k] = prevVal
+		}
+	}
+	for k := range afterDiff {
+		if _, existedInBefore := beforeDiff[k]; !existedInBefore {
+			delete(restored, k)
+		}
+	}
+	return restored
+}
+
 // UndoBatch atomically reverses all revisions associated with batchID in reverse chronological order:
+//   - Enforces OSP rowFilter, record Locked protection, and approval_lock_fields HITL gating;
 //   - Newly inserted rows (data_version = 1 and empty before_diff) are soft-deleted (deleted_at = now());
 //   - Modified rows are restored using before_diff;
-//   - Each reversed row writes a new audit revision under a fresh UndoBatchID.
+//   - Emits PG17 LISTEN/NOTIFY realtime invalidation and writes new audit revisions under UndoBatchID.
 func (s *Store) UndoBatch(
 	ctx context.Context,
 	tableID string,
@@ -363,6 +421,80 @@ func (s *Store) UndoBatch(
 	if err != nil {
 		return BatchUndoResult{}, err
 	}
+	pol, principal, err := s.resolveGovernance(ctx, schema)
+	if err != nil {
+		return BatchUndoResult{}, err
+	}
+
+	revs, err := loadBatchRevisions(ctx, s.pooled, schema.Table.ID, batchID)
+	if err != nil {
+		return BatchUndoResult{}, err
+	}
+	if len(revs) == 0 {
+		return BatchUndoResult{}, fmt.Errorf("%w: batch %s", ErrNotFound, batchID)
+	}
+
+	// Pre-validate OSP scope, locked records, and HITL approval_lock_fields before mutating storage.
+	driver := s.driverFor(schema.Table)
+	var approvalChanges []undoApprovalRow
+	checkTx, err := s.pooled.Begin(ctx)
+	if err != nil {
+		return BatchUndoResult{}, fmt.Errorf("begin undo precheck tx: %w", err)
+	}
+	for _, rev := range revs {
+		curr, lErr := driver.LoadRecordForUpdateTx(ctx, checkTx, schema, rev.recordID, true)
+		if errors.Is(lErr, ErrNotFound) {
+			continue
+		}
+		if lErr != nil {
+			_ = checkTx.Rollback(ctx)
+			return BatchUndoResult{}, lErr
+		}
+		if pol != nil && strings.TrimSpace(pol.RowFilter) != "" {
+			allowed, evalErr := policy.EvalExpr(pol.RowFilter, principal, curr.Data)
+			if evalErr != nil || !allowed {
+				_ = checkTx.Rollback(ctx)
+				return BatchUndoResult{}, fmt.Errorf("%w: record %s outside OSP scope", ErrForbidden, curr.ID)
+			}
+		}
+		if curr.Locked {
+			_ = checkTx.Rollback(ctx)
+			return BatchUndoResult{}, fmt.Errorf("%w: record %s", ErrRecordLocked, curr.ID)
+		}
+
+		isOriginalInsert := rev.dataVersion == 1 && len(rev.beforeDiff) == 0
+		changedKeys := make(map[string]struct{})
+		merged := cloneMap(curr.Data)
+		if isOriginalInsert {
+			for k, v := range curr.Data {
+				if v != nil {
+					changedKeys[k] = struct{}{}
+				}
+			}
+		} else {
+			restored := computeUndoRestoredData(curr.Data, rev.beforeDiff, rev.afterDiff)
+			undoBefore, undoAfter := computeMapDiff(curr.Data, restored)
+			for k := range undoBefore {
+				changedKeys[k] = struct{}{}
+			}
+			for k := range undoAfter {
+				changedKeys[k] = struct{}{}
+			}
+			merged = restored
+		}
+		if len(changedKeys) > 0 {
+			approvalChanges = append(approvalChanges, undoApprovalRow{
+				RecordID:    curr.ID,
+				ChangedKeys: changedKeys,
+				MergedRow:   merged,
+			})
+		}
+	}
+	_ = checkTx.Rollback(ctx)
+
+	if err := s.checkAndStageUndoApprovalIfRequired(ctx, schema, actor, batchID, approvalChanges); err != nil {
+		return BatchUndoResult{}, err
+	}
 
 	tx, err := s.pooled.Begin(ctx)
 	if err != nil {
@@ -370,41 +502,45 @@ func (s *Store) UndoBatch(
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	rows, err := tx.Query(ctx, `
-		SELECT id, record_id::text, data_version, before_diff, after_diff
-		FROM table_record_revisions
-		WHERE table_id = $1::uuid AND batch_id = $2::uuid
-		ORDER BY id DESC
-	`, schema.Table.ID, batchID)
+	res, touchedIDs, recalcIDs, notifyEnv, err := s.executeUndoBatchTx(ctx, tx, schema, actor, batchID)
 	if err != nil {
-		return BatchUndoResult{}, mapPGError(err)
-	}
-
-	type revItem struct {
-		id          int64
-		recordID    string
-		dataVersion int
-		beforeDiff  map[string]any
-		afterDiff   map[string]any
-	}
-	var revs []revItem
-	for rows.Next() {
-		var it revItem
-		var beforeRaw, afterRaw []byte
-		if err := rows.Scan(&it.id, &it.recordID, &it.dataVersion, &beforeRaw, &afterRaw); err != nil {
-			rows.Close()
-			return BatchUndoResult{}, err
-		}
-		it.beforeDiff = decodeJSONMap(beforeRaw)
-		it.afterDiff = decodeJSONMap(afterRaw)
-		revs = append(revs, it)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
 		return BatchUndoResult{}, err
 	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return BatchUndoResult{}, fmt.Errorf("commit undo batch tx: %w", err)
+	}
+
+	if notifyEnv.TableID != "" {
+		s.dispatchRealtimeAfterCommit(notifyEnv)
+	}
+
+	// Recompute computed columns for restored active records without incrementing data_version.
+	if hasComputedFields(schema.Fields) && len(recalcIDs) > 0 {
+		if _, err := s.RecalculateRecords(ctx, schema.Table.ID, recalcIDs); err != nil {
+			return BatchUndoResult{}, err
+		}
+	}
+	if len(touchedIDs) > 0 {
+		s.recalculateReverseLinkedTables(ctx, schema.Table.ID, touchedIDs)
+	}
+
+	return res, nil
+}
+
+func (s *Store) executeUndoBatchTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	schema TableWithSchema,
+	actor Actor,
+	batchID string,
+) (BatchUndoResult, []string, []string, RealtimeEnvelope, error) {
+	revs, err := loadBatchRevisions(ctx, tx, schema.Table.ID, batchID)
+	if err != nil {
+		return BatchUndoResult{}, nil, nil, RealtimeEnvelope{}, err
+	}
 	if len(revs) == 0 {
-		return BatchUndoResult{}, fmt.Errorf("%w: batch %s", ErrNotFound, batchID)
+		return BatchUndoResult{}, nil, nil, RealtimeEnvelope{}, fmt.Errorf("%w: batch %s", ErrNotFound, batchID)
 	}
 
 	undoBatchID := uuid.NewString()
@@ -418,25 +554,30 @@ func (s *Store) UndoBatch(
 		UndoBatchID: undoBatchID,
 	}
 	var recalcIDs []string
+	var touchedIDs []string
 
+	driver := s.driverFor(schema.Table)
 	for _, rev := range revs {
-		driver := s.driverFor(schema.Table)
 		curr, err := driver.LoadRecordForUpdateTx(ctx, tx, schema, rev.recordID, true)
 		if errors.Is(err, ErrNotFound) {
 			continue
 		}
 		if err != nil {
-			return BatchUndoResult{}, err
+			return BatchUndoResult{}, nil, nil, RealtimeEnvelope{}, err
+		}
+		if curr.Locked {
+			return BatchUndoResult{}, nil, nil, RealtimeEnvelope{}, fmt.Errorf("%w: record %s", ErrRecordLocked, curr.ID)
 		}
 
 		isOriginalInsert := rev.dataVersion == 1 && len(rev.beforeDiff) == 0
 		nextVer := curr.DataVersion + 1
+		touchedIDs = append(touchedIDs, curr.ID)
 
 		if isOriginalInsert {
 			if schema.Table.StorageTier == StorageTierPhysical {
 				physName, pErr := PhysicalTableName(schema.Table.ID)
 				if pErr != nil {
-					return BatchUndoResult{}, pErr
+					return BatchUndoResult{}, nil, nil, RealtimeEnvelope{}, pErr
 				}
 				if _, err := tx.Exec(ctx, fmt.Sprintf(`
 					UPDATE %s
@@ -444,7 +585,7 @@ func (s *Store) UndoBatch(
 					    updated_by_type = $3, updated_at = now()
 					WHERE id = $4::uuid
 				`, physName), nextVer, actorUUID, recActorType, curr.ID); err != nil {
-					return BatchUndoResult{}, mapPGError(err)
+					return BatchUndoResult{}, nil, nil, RealtimeEnvelope{}, mapPGError(err)
 				}
 			} else {
 				if _, err := tx.Exec(ctx, `
@@ -453,7 +594,7 @@ func (s *Store) UndoBatch(
 					    updated_by_type = $3, updated_at = now()
 					WHERE id = $4::uuid AND table_id = $5::uuid
 				`, nextVer, actorUUID, recActorType, curr.ID, schema.Table.ID); err != nil {
-					return BatchUndoResult{}, mapPGError(err)
+					return BatchUndoResult{}, nil, nil, RealtimeEnvelope{}, mapPGError(err)
 				}
 			}
 
@@ -465,45 +606,30 @@ func (s *Store) UndoBatch(
 				)
 				VALUES ($1::uuid, $2::uuid, $3::uuid, NULLIF($4, '')::uuid, $5, $6::jsonb, '{}'::jsonb, $7, $8)
 			`, schema.Table.ID, curr.ID, undoBatchID, runUUID, nextVer, beforeJSON, revActorType, actor.ID); err != nil {
-				return BatchUndoResult{}, mapPGError(err)
+				return BatchUndoResult{}, nil, nil, RealtimeEnvelope{}, mapPGError(err)
 			}
 			res.Deleted++
 			res.RevisionsCreated++
 			continue
 		}
 
-		// Restore modified row by replaying before_diff onto current data.
-		restored := cloneMap(curr.Data)
-		for k, prevVal := range rev.beforeDiff {
-			if prevVal == nil {
-				delete(restored, k)
-			} else {
-				restored[k] = prevVal
-			}
-		}
-		// Remove keys introduced in after_diff that were absent from before_diff.
-		for k := range rev.afterDiff {
-			if _, existedInBefore := rev.beforeDiff[k]; !existedInBefore {
-				delete(restored, k)
-			}
-		}
-
+		restored := computeUndoRestoredData(curr.Data, rev.beforeDiff, rev.afterDiff)
 		undoBeforeDiff, undoAfterDiff := computeMapDiff(curr.Data, restored)
 		undoBeforeJSON, err := json.Marshal(undoBeforeDiff)
 		if err != nil {
-			return BatchUndoResult{}, err
+			return BatchUndoResult{}, nil, nil, RealtimeEnvelope{}, err
 		}
 		undoAfterJSON, err := json.Marshal(undoAfterDiff)
 		if err != nil {
-			return BatchUndoResult{}, err
+			return BatchUndoResult{}, nil, nil, RealtimeEnvelope{}, err
 		}
 
 		if err := driver.RestoreRecordTx(ctx, tx, schema, curr.ID, restored, nextVer, actor); err != nil {
-			return BatchUndoResult{}, err
+			return BatchUndoResult{}, nil, nil, RealtimeEnvelope{}, err
 		}
 
 		if err := syncRecordLinksTx(ctx, tx, schema, curr.ID, restored); err != nil {
-			return BatchUndoResult{}, err
+			return BatchUndoResult{}, nil, nil, RealtimeEnvelope{}, err
 		}
 
 		if _, err := tx.Exec(ctx, `
@@ -513,7 +639,7 @@ func (s *Store) UndoBatch(
 			)
 			VALUES ($1::uuid, $2::uuid, $3::uuid, NULLIF($4, '')::uuid, $5, $6::jsonb, $7::jsonb, $8, $9)
 		`, schema.Table.ID, curr.ID, undoBatchID, runUUID, nextVer, undoBeforeJSON, undoAfterJSON, revActorType, actor.ID); err != nil {
-			return BatchUndoResult{}, mapPGError(err)
+			return BatchUndoResult{}, nil, nil, RealtimeEnvelope{}, mapPGError(err)
 		}
 
 		res.Restored++
@@ -521,25 +647,27 @@ func (s *Store) UndoBatch(
 		recalcIDs = append(recalcIDs, curr.ID)
 	}
 
-	if err := tx.Commit(ctx); err != nil {
-		return BatchUndoResult{}, fmt.Errorf("commit undo batch tx: %w", err)
-	}
-
-	// Recompute computed columns for restored active records without incrementing data_version.
-	if hasComputedFields(schema.Fields) && len(recalcIDs) > 0 {
-		if _, err := s.RecalculateRecords(ctx, schema.Table.ID, recalcIDs); err != nil {
-			return BatchUndoResult{}, err
+	var notifyEnv RealtimeEnvelope
+	if len(touchedIDs) > 0 {
+		notifyOp := RealtimeOpBatchInvalidation
+		if res.Restored == 0 && res.Deleted > 0 {
+			notifyOp = RealtimeOpRecordDelete
+		} else if res.Deleted == 0 && res.Restored > 0 {
+			notifyOp = RealtimeOpRecordUpsert
+		}
+		notifyEnv, err = s.notifyTableChangeTx(ctx, tx, RealtimeEnvelope{
+			TableID: schema.Table.ID,
+			Op:      notifyOp,
+			RowIDs:  touchedIDs,
+			ActorID: actor.ID,
+			BatchID: undoBatchID,
+		})
+		if err != nil {
+			return BatchUndoResult{}, nil, nil, RealtimeEnvelope{}, err
 		}
 	}
-	touchedIDs := make([]string, 0, len(revs))
-	for _, r := range revs {
-		touchedIDs = append(touchedIDs, r.recordID)
-	}
-	if len(touchedIDs) > 0 {
-		s.recalculateReverseLinkedTables(ctx, schema.Table.ID, touchedIDs)
-	}
 
-	return res, nil
+	return res, touchedIDs, recalcIDs, notifyEnv, nil
 }
 
 // loadProposalLookupValues resolves target record values for lookup/rollup fields based on

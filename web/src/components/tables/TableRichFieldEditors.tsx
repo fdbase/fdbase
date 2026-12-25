@@ -42,15 +42,17 @@ import {
   type UserFieldValue,
 } from "./table-rich-fields";
 
-let cachedOrgUsers: OrgUserSummary[] | null = null;
+const cachedUsersByScope = new Map<string, OrgUserSummary[]>();
 
 export function UserFieldEditor({
+  spaceSlug,
   field,
   value,
   disabled,
   id,
   onChange,
 }: {
+  spaceSlug?: string;
   field: TableField;
   value: unknown;
   disabled: boolean;
@@ -60,36 +62,59 @@ export function UserFieldEditor({
   const { toneLocale, t } = useI18n();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const [users, setUsers] = useState<OrgUserSummary[]>(() => cachedOrgUsers ?? []);
-  const [loadedOrgUsers, setLoadedOrgUsers] = useState<boolean>(() => Boolean(cachedOrgUsers));
+  const scopeKey = spaceSlug?.trim() ? `space:${spaceSlug.trim()}` : "org";
+  const cachedForScope = cachedUsersByScope.get(scopeKey);
+  const [users, setUsers] = useState<OrgUserSummary[]>(() => cachedForScope ?? []);
+  const [loadedScope, setLoadedScope] = useState<string | null>(() =>
+    cachedForScope ? scopeKey : null,
+  );
 
   const allowMultiple = field.options?.multiple !== false;
   const selected = useMemo(() => normalizeUserFieldValues(value), [value]);
   const selectedIdSet = useMemo(() => new Set(selected.map((u) => u.id)), [selected]);
-  const shouldLoadUsers = (open || selected.length > 0) && !cachedOrgUsers && !loadedOrgUsers;
-  const effectiveUsers = cachedOrgUsers ?? users;
+  const shouldLoadUsers =
+    (open || selected.length > 0) && !cachedForScope && loadedScope !== scopeKey;
+  const effectiveUsers = cachedForScope ?? users;
   const loading = shouldLoadUsers;
 
   useEffect(() => {
     if (!shouldLoadUsers) return;
     let active = true;
-    apiData
-      .listOrgUsers()
+    const controller = new AbortController();
+    const fetchDirectory = async (): Promise<OrgUserSummary[]> => {
+      const cleanSpace = spaceSlug?.trim();
+      if (cleanSpace) {
+        try {
+          return await apiData.listSpaceMentionableUsers(
+            cleanSpace,
+            { limit: 200 },
+            { signal: controller.signal },
+          );
+        } catch {
+          // Fallback to org users only if mentionable-users is unavailable; never fail noisily on 403.
+        }
+      }
+      try {
+        return await apiData.listOrgUsers();
+      } catch {
+        return [];
+      }
+    };
+    void fetchDirectory()
       .then((list) => {
         if (!active) return;
-        cachedOrgUsers = list ?? [];
-        setUsers(cachedOrgUsers);
-      })
-      .catch(() => {
-        if (active) setUsers([]);
+        const normalized = Array.isArray(list) ? list : [];
+        cachedUsersByScope.set(scopeKey, normalized);
+        setUsers(normalized);
       })
       .finally(() => {
-        if (active) setLoadedOrgUsers(true);
+        if (active) setLoadedScope(scopeKey);
       });
     return () => {
       active = false;
+      controller.abort();
     };
-  }, [shouldLoadUsers]);
+  }, [scopeKey, shouldLoadUsers, spaceSlug]);
 
   const userMap = useMemo(() => {
     const map = new Map<string, OrgUserSummary>();
@@ -295,28 +320,27 @@ export function AttachmentFieldEditor({
   async function handleFiles(fileList: FileList | File[]) {
     const files = Array.from(fileList);
     if (files.length === 0 || disabled || uploading) return;
+    const targetSpace = spaceSlug?.trim();
+    if (!targetSpace) {
+      toneToast.error(t("tables.richField.attachmentNoSpace"));
+      return;
+    }
     setUploading(true);
     try {
       const uploaded: AttachmentFieldItem[] = [];
-      const targetSpace = spaceSlug?.trim() || "default";
       for (const file of allowMultiple ? files : files.slice(0, 1)) {
         const safeName = file.name.replace(/[/\\]/g, "_");
         const relPath = `attachments/${Date.now()}-${safeName}`;
-        let fileId = relPath;
-        let resolvedPath = relPath;
-        if (spaceSlug) {
-          const init = await api.initUpload(targetSpace, {
-            path: relPath,
-            size_bytes: file.size,
-            mime_type: file.type || "application/octet-stream",
-          });
-          await api.uploadPart(targetSpace, init.upload_id, 1, file);
-          const done = await api.completeUpload(targetSpace, init.upload_id);
-          resolvedPath = done.rel_path || done.file?.rel_path || relPath;
-          fileId = resolvedPath;
-        }
+        const init = await api.initUpload(targetSpace, {
+          path: relPath,
+          size_bytes: file.size,
+          mime_type: file.type || "application/octet-stream",
+        });
+        await api.uploadPart(targetSpace, init.upload_id, 1, file);
+        const done = await api.completeUpload(targetSpace, init.upload_id);
+        const resolvedPath = done.rel_path || done.file?.rel_path || relPath;
         uploaded.push({
-          id: fileId,
+          id: resolvedPath,
           name: file.name,
           uri: buildVfsAttachmentUri(targetSpace, resolvedPath),
           path: resolvedPath,

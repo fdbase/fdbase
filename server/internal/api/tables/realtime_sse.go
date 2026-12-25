@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -109,12 +110,19 @@ func mapTableMutationErr(err error) error {
 type TablePresenceInput struct {
 	ID   string `path:"id"`
 	Body struct {
-		RecordID    string `json:"record_id,omitempty"`
-		FieldKey    string `json:"field_key,omitempty"`
-		Editing     bool   `json:"editing,omitempty"`
-		Leaving     bool   `json:"leaving,omitempty"`
-		DisplayName string `json:"display_name,omitempty"`
+		RecordID    *string `json:"record_id,omitempty"`
+		FieldKey    *string `json:"field_key,omitempty"`
+		Editing     bool    `json:"editing,omitempty"`
+		Leaving     bool    `json:"leaving,omitempty"`
+		DisplayName *string `json:"display_name,omitempty"`
 	}
+}
+
+func derefTrimString(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return strings.TrimSpace(*p)
 }
 
 type TablePresenceOutput struct {
@@ -154,7 +162,7 @@ func (h *Handler) registerRealtimeAndAdminRoutes(api huma.API) {
 		}
 
 		actorID := httpx.CurrentUserID(ctx)
-		displayName := strings.TrimSpace(in.Body.DisplayName)
+		displayName := derefTrimString(in.Body.DisplayName)
 		if p, ok := auth.PrincipalFromContext(ctx); ok {
 			if actorID == "" {
 				actorID = p.User.ID
@@ -177,17 +185,19 @@ func (h *Handler) registerRealtimeAndAdminRoutes(api huma.API) {
 		hub.UpdatePresence(in.ID, coretables.PresenceState{
 			ActorID:     actorID,
 			DisplayName: displayName,
-			RecordID:    strings.TrimSpace(in.Body.RecordID),
-			FieldKey:    strings.TrimSpace(in.Body.FieldKey),
+			RecordID:    derefTrimString(in.Body.RecordID),
+			FieldKey:    derefTrimString(in.Body.FieldKey),
 			Editing:     in.Body.Editing,
 			Leaving:     in.Body.Leaving,
 		})
 		out := &TablePresenceOutput{}
 		out.Body.OK = true
-		out.Body.Peers = hub.ListPresence(in.ID)
-		if out.Body.Peers == nil {
-			out.Body.Peers = []coretables.PresenceState{}
+		rawPeers := hub.ListPresence(in.ID)
+		filteredPeers := make([]coretables.PresenceState, 0, len(rawPeers))
+		for _, peer := range rawPeers {
+			filteredPeers = append(filteredPeers, h.Tables.FilterPresenceForSubscriber(ctx, in.ID, peer))
 		}
+		out.Body.Peers = filteredPeers
 		return out, nil
 	})
 
@@ -208,11 +218,18 @@ func (h *Handler) registerRealtimeAndAdminRoutes(api huma.API) {
 		if err := httpx.CheckSpacePermission(ctx, h.Auth, tws.Table.SpaceID, auth.PermWrite); err != nil {
 			return nil, err
 		}
+		canViewSensitive := httpx.CanViewSensitiveColumns(ctx, h.Auth)
 		rec, err := h.Tables.PatchRecordCells(ctx, in.ID, in.RecordID, currentTableActor(ctx), in.Body)
 		if err != nil {
+			if !canViewSensitive {
+				var conflictErr *coretables.CellConflictError
+				if errors.As(err, &conflictErr) {
+					scrubSensitiveCellConflicts(tws.Fields, conflictErr)
+				}
+			}
 			return nil, mapTableMutationErr(err)
 		}
-		coretables.StripSensitiveRecord(tws.Fields, &rec, httpx.CanViewSensitiveColumns(ctx, h.Auth))
+		coretables.StripSensitiveRecord(tws.Fields, &rec, canViewSensitive)
 		return &TableRecordOutput{Body: rec}, nil
 	})
 
@@ -265,17 +282,10 @@ func (h *Handler) handleTableEventsSSE() http.HandlerFunc {
 		}
 
 		canViewSensitive := httpx.CanViewSensitiveColumns(r.Context(), h.Auth)
-		sensitiveKeys := make(map[string]struct{})
-		if !canViewSensitive {
-			for _, f := range tws.Fields {
-				if f.Sensitive {
-					sensitiveKeys[f.FieldKey] = struct{}{}
-				}
-			}
-		}
+		sinceRev := parseSSESinceRev(r)
 
 		hub := h.Tables.EnsureRealtimeHub()
-		ch, peers, unsub := hub.Subscribe(tableID)
+		ch, peers, missed, needsInvalidation, currentRev, unsub := hub.SubscribeSince(tableID, sinceRev)
 		defer unsub()
 
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -286,8 +296,30 @@ func (h *Handler) handleTableEventsSSE() http.HandlerFunc {
 		_, _ = fmt.Fprintf(w, ": connected table=%s\n\n", tableID)
 
 		for _, peer := range peers {
-			raw, _ := json.Marshal(peer)
+			safePeer := h.Tables.FilterPresenceForSubscriber(r.Context(), tableID, peer)
+			raw, _ := json.Marshal(safePeer)
 			_, _ = fmt.Fprintf(w, "event: presence\ndata: %s\n\n", raw)
+		}
+		if needsInvalidation {
+			invRev := currentRev
+			if invRev <= sinceRev {
+				invRev = sinceRev + 1
+			}
+			inv := coretables.RealtimeEnvelope{
+				TableID: tableID,
+				Rev:     invRev,
+				Op:      coretables.RealtimeOpBatchInvalidation,
+			}
+			raw, _ := json.Marshal(inv)
+			_, _ = fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", inv.Rev, inv.Op, raw)
+		} else {
+			for _, env := range missed {
+				safeEnv, visible := h.Tables.FilterRealtimeEnvelopeForSubscriber(r.Context(), tableID, canViewSensitive, env)
+				if !visible {
+					continue
+				}
+				writeSSEEnvelope(w, safeEnv)
+			}
 		}
 		flusher.Flush()
 
@@ -306,45 +338,87 @@ func (h *Handler) handleTableEventsSSE() http.HandlerFunc {
 					return
 				}
 				if env.Op == coretables.RealtimeOpPresence && env.Presence != nil {
-					raw, _ := json.Marshal(env.Presence)
+					safePeer := h.Tables.FilterPresenceForSubscriber(r.Context(), tableID, *env.Presence)
+					raw, _ := json.Marshal(safePeer)
 					_, _ = fmt.Fprintf(w, "event: presence\ndata: %s\n\n", raw)
 					flusher.Flush()
 					continue
 				}
-				safeEnv := sanitizeSSEEnvelope(env, sensitiveKeys)
-				raw, _ := json.Marshal(safeEnv)
-				if safeEnv.Rev > 0 {
-					_, _ = fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", safeEnv.Rev, safeEnv.Op, raw)
-				} else {
-					_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", safeEnv.Op, raw)
+				safeEnv, visible := h.Tables.FilterRealtimeEnvelopeForSubscriber(r.Context(), tableID, canViewSensitive, env)
+				if !visible {
+					continue
 				}
+				writeSSEEnvelope(w, safeEnv)
 				flusher.Flush()
 			}
 		}
 	}
 }
 
-func sanitizeSSEEnvelope(env coretables.RealtimeEnvelope, sensitiveKeys map[string]struct{}) coretables.RealtimeEnvelope {
-	if len(sensitiveKeys) == 0 {
-		return env
+func parseSSESinceRev(r *http.Request) int64 {
+	if r == nil {
+		return 0
 	}
-	if len(env.ChangedFields) > 0 {
-		clean := make(map[string]any, len(env.ChangedFields))
-		for k, v := range env.ChangedFields {
-			if _, blocked := sensitiveKeys[k]; !blocked {
-				clean[k] = v
-			}
+	raw := strings.TrimSpace(r.URL.Query().Get("since"))
+	if raw == "" {
+		raw = strings.TrimSpace(r.Header.Get("Last-Event-ID"))
+	}
+	if raw == "" {
+		return 0
+	}
+	v, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || v < 0 {
+		return 0
+	}
+	return v
+}
+
+func writeSSEEnvelope(w http.ResponseWriter, env coretables.RealtimeEnvelope) {
+	raw, _ := json.Marshal(env)
+	if env.Rev > 0 {
+		_, _ = fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", env.Rev, env.Op, raw)
+	} else {
+		_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", env.Op, raw)
+	}
+}
+
+func scrubSensitiveCellConflicts(fields []coretables.Field, conflictErr *coretables.CellConflictError) {
+	if conflictErr == nil || len(conflictErr.Conflicts) == 0 {
+		return
+	}
+	sens := make(map[string]struct{})
+	for _, f := range fields {
+		if f.Sensitive {
+			sens[f.FieldKey] = struct{}{}
 		}
-		env.ChangedFields = clean
 	}
-	if len(env.Computed) > 0 {
-		clean := make(map[string]any, len(env.Computed))
-		for k, v := range env.Computed {
-			if _, blocked := sensitiveKeys[k]; !blocked {
-				clean[k] = v
-			}
+	if len(sens) == 0 {
+		return
+	}
+	for i := range conflictErr.Conflicts {
+		if _, blocked := sens[conflictErr.Conflicts[i].FieldKey]; blocked {
+			conflictErr.Conflicts[i].CurrentValue = nil
+			conflictErr.Conflicts[i].CurrentHash = ""
 		}
-		env.Computed = clean
 	}
-	return env
+}
+
+// writeRawTableMutationErr writes structured HTTP 202 APPROVAL_REQUIRED / 409 CELL_CONFLICT JSON
+// for raw chi endpoints (such as POST /import/commit).
+func writeRawTableMutationErr(w http.ResponseWriter, err error) {
+	var appErr *coretables.ApprovalRequiredError
+	if errors.As(err, &appErr) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusAccepted)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code":          "APPROVAL_REQUIRED",
+			"status":        appErr.Status,
+			"approval_id":   appErr.ApprovalID,
+			"batch_id":      appErr.BatchID,
+			"locked_fields": appErr.LockedFields,
+			"message":       appErr.Message,
+		})
+		return
+	}
+	httpx.WriteRawErr(w, err)
 }

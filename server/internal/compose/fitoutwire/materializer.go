@@ -379,8 +379,18 @@ type tableAssetJSON struct {
 	Slug               string            `json:"slug"`
 	Name               string            `json:"name"`
 	Description        string            `json:"description"`
+	BackingMode        string            `json:"backing_mode"`
 	ApprovalLockFields []string          `json:"approval_lock_fields"`
 	Fields             []tableFieldAsset `json:"fields"`
+	Views              []tableViewAsset  `json:"views"`
+}
+
+type tableViewAsset struct {
+	Slug   string         `json:"slug"`
+	Name   string         `json:"name"`
+	Kind   string         `json:"kind"`
+	Type   string         `json:"type"`
+	Config map[string]any `json:"config"`
 }
 
 type tableFieldAsset struct {
@@ -442,6 +452,14 @@ func (m *Materializer) materializeTables(
 		if err != nil {
 			return err
 		}
+		declaredViews, err := parseTableViews(refPath, doc.Views)
+		if err != nil {
+			return err
+		}
+		backingMode := strings.TrimSpace(doc.BackingMode)
+		if backingMode != "" && backingMode != tables.BackingModeNativeTable && backingMode != tables.BackingModeExternalProjection {
+			return fmt.Errorf("table asset %q invalid backing_mode %q", refPath, backingMode)
+		}
 
 		spaceKey := targetSpace.ID
 		if spaceKey == "" {
@@ -466,6 +484,17 @@ func (m *Materializer) materializeTables(
 			if cErr != nil {
 				return fmt.Errorf("create table %q (%s): %w", tblSlug, refPath, cErr)
 			}
+			if backingMode != "" && created.Table.BackingMode != backingMode {
+				bm := backingMode
+				if _, uErr := m.deps.Tables.UpdateTable(ctx, created.Table.ID, tables.UpdateTableInput{
+					BackingMode: &bm,
+				}); uErr != nil {
+					return fmt.Errorf("set backing_mode %q on table %q: %w", backingMode, tblSlug, uErr)
+				}
+			}
+			if _, vErr := m.syncTableViews(ctx, created.Table.ID, tblSlug, created.Views, declaredViews, true); vErr != nil {
+				return vErr
+			}
 			summary.Created++
 			summary.IDs = append(summary.IDs, created.Table.ID)
 			continue
@@ -474,13 +503,20 @@ func (m *Materializer) materializeTables(
 		// Table already exists: apply strictly non-destructive additive updates only.
 		// Existing columns, extra user fields, and all table_records are 100% preserved.
 		changed := false
-		if existing.Table.Name != tblName || existing.Table.Description != tblDesc {
+		needsMetaUpdate := existing.Table.Name != tblName || existing.Table.Description != tblDesc ||
+			(backingMode != "" && existing.Table.BackingMode != backingMode)
+		if needsMetaUpdate {
 			n, d := tblName, tblDesc
-			if _, uErr := m.deps.Tables.UpdateTable(ctx, existing.Table.ID, tables.UpdateTableInput{
+			updTbl := tables.UpdateTableInput{
 				Name:               &n,
 				Description:        &d,
 				ApprovalLockFields: doc.ApprovalLockFields,
-			}); uErr != nil {
+			}
+			if backingMode != "" && existing.Table.BackingMode != backingMode {
+				bm := backingMode
+				updTbl.BackingMode = &bm
+			}
+			if _, uErr := m.deps.Tables.UpdateTable(ctx, existing.Table.ID, updTbl); uErr != nil {
 				return fmt.Errorf("update table metadata %q: %w", tblSlug, uErr)
 			}
 			changed = true
@@ -521,6 +557,12 @@ func (m *Materializer) materializeTables(
 			}
 		}
 
+		if viewsChanged, vErr := m.syncTableViews(ctx, existing.Table.ID, tblSlug, existing.Views, declaredViews, false); vErr != nil {
+			return vErr
+		} else if viewsChanged {
+			changed = true
+		}
+
 		if changed {
 			summary.Updated++
 		} else {
@@ -529,6 +571,121 @@ func (m *Materializer) materializeTables(
 		summary.IDs = append(summary.IDs, existing.Table.ID)
 	}
 	return nil
+}
+
+type parsedTableView struct {
+	Slug   string
+	Name   string
+	Kind   string
+	Config map[string]any
+}
+
+func parseTableViews(assetPath string, rawViews []tableViewAsset) ([]parsedTableView, error) {
+	if len(rawViews) == 0 {
+		return nil, nil
+	}
+	out := make([]parsedTableView, 0, len(rawViews))
+	for i, v := range rawViews {
+		kind := strings.ToLower(strings.TrimSpace(firstNonEmpty(v.Kind, v.Type)))
+		if kind == "" {
+			kind = tables.ViewKindGrid
+		}
+		if !tables.IsValidViewKind(kind) {
+			return nil, fmt.Errorf("table asset %q view[%d] has unsupported kind %q", assetPath, i, kind)
+		}
+		slug := strings.TrimSpace(v.Slug)
+		name := strings.TrimSpace(v.Name)
+		if name == "" {
+			name = humanizeSlug(slug)
+		}
+		if name == "" {
+			name = kind
+		}
+		cfg := make(map[string]any, len(v.Config)+1)
+		for k, val := range v.Config {
+			cfg[k] = val
+		}
+		if slug != "" {
+			if _, exists := cfg["slug"]; !exists {
+				cfg["slug"] = slug
+			}
+		}
+		out = append(out, parsedTableView{Slug: slug, Name: name, Kind: kind, Config: cfg})
+	}
+	return out, nil
+}
+
+func (m *Materializer) syncTableViews(
+	ctx context.Context,
+	tableID, tblSlug string,
+	existingViews []tables.View,
+	declared []parsedTableView,
+	isNewTable bool,
+) (bool, error) {
+	if len(declared) == 0 {
+		return false, nil
+	}
+	changed := false
+	if isNewTable && len(existingViews) == 1 {
+		first := declared[0]
+		n, k, pos := first.Name, first.Kind, 0
+		if _, err := m.deps.Tables.UpdateView(ctx, tableID, existingViews[0].ID, tables.UpdateViewInput{
+			Name:     &n,
+			Kind:     &k,
+			Config:   first.Config,
+			Position: &pos,
+		}); err != nil {
+			return false, fmt.Errorf("update default view %q on table %q: %w", first.Name, tblSlug, err)
+		}
+		for _, v := range declared[1:] {
+			if _, err := m.deps.Tables.CreateView(ctx, tableID, v.Name, v.Kind, v.Config); err != nil {
+				return false, fmt.Errorf("create view %q (%s) on table %q: %w", v.Name, v.Kind, tblSlug, err)
+			}
+		}
+		return true, nil
+	}
+
+	bySlug := make(map[string]tables.View, len(existingViews))
+	byNameKind := make(map[string]tables.View, len(existingViews))
+	for _, ev := range existingViews {
+		if sl, ok := ev.Config["slug"].(string); ok && strings.TrimSpace(sl) != "" {
+			bySlug[strings.TrimSpace(sl)] = ev
+		}
+		byNameKind[ev.Kind+"\x00"+ev.Name] = ev
+	}
+	for _, dv := range declared {
+		var match *tables.View
+		if dv.Slug != "" {
+			if ev, ok := bySlug[dv.Slug]; ok {
+				match = &ev
+			}
+		}
+		if match == nil {
+			if ev, ok := byNameKind[dv.Kind+"\x00"+dv.Name]; ok {
+				match = &ev
+			}
+		}
+		if match == nil {
+			if _, err := m.deps.Tables.CreateView(ctx, tableID, dv.Name, dv.Kind, dv.Config); err != nil {
+				return false, fmt.Errorf("create view %q (%s) on table %q: %w", dv.Name, dv.Kind, tblSlug, err)
+			}
+			changed = true
+			continue
+		}
+		mergedCfg := mergeMapCopy(match.Config, dv.Config)
+		if match.Name != dv.Name || match.Kind != dv.Kind || !jsonMapsEqual(match.Config, mergedCfg) {
+			n, k := dv.Name, dv.Kind
+			if _, err := m.deps.Tables.UpdateView(ctx, tableID, match.ID, tables.UpdateViewInput{
+				Name:   &n,
+				Kind:   &k,
+				Config: mergedCfg,
+			}); err != nil {
+				return false, fmt.Errorf("update view %q (%s) on table %q: %w", dv.Name, dv.Kind, tblSlug, err)
+			}
+			changed = true
+		}
+	}
+	return changed, nil
 }
 
 func parseTableFields(assetPath string, rawFields []tableFieldAsset) ([]tables.AddFieldInput, error) {

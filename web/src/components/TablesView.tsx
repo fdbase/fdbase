@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { api, isAbortError } from "@/api";
+import { isAbortError } from "@/api";
 import { apiData, type TableColumnSummary } from "@/lib/api-data";
 import { getTodayDateKey, parseDateKey } from "@/lib/calendar-grid";
 import { formatHumanError } from "@/lib/human-error";
@@ -17,15 +17,13 @@ import {
   toServerQueryFilters,
   type NormalizedTableViewConfig,
 } from "@/lib/tables-ux";
-import type { CellSource, TableField, TableRecord, TableSummary, TableView } from "@/types";
+import type { TableField, TableRecord, TableSummary, TableView } from "@/types";
 
-import { buildEffectiveQueryFiltersForView } from "./tables/table-calendar-utils";
 import {
-  TABLE_PAGE_SIZE,
-  type CommittedBatchInfo,
-  type TablesViewProps,
-} from "./tables/table-diff-utils";
-import { normalizeCellSource } from "./tables/table-format";
+  buildEffectiveQueryFiltersForView,
+  filterRecordsByOrPredicates,
+} from "./tables/table-calendar-utils";
+import { type CommittedBatchInfo, type TablesViewProps } from "./tables/table-diff-utils";
 import { TablesCrudDialogs } from "./tables/TablesCrudDialogs";
 import type { StagedBatchWithMeta } from "./tables/TablesDiffSheet";
 import type { TableSortState } from "./tables/TablesGrid";
@@ -34,6 +32,13 @@ import { TablesTopHeaderAndBanners } from "./tables/TablesTopHeaderAndBanners";
 import { TablesWorkspaceBody } from "./tables/TablesWorkspaceBody";
 import type { ActiveTableViewMode } from "./tables/TableViewBar";
 import { useTableAiDiffBatches } from "./tables/useTableAiDiffBatches";
+import {
+  buildTableApprovalUri,
+  computeTableQueryWindow,
+  normalizeTableRecordList,
+  useTableKeysetAppend,
+  useTableSchemaAndInitialView,
+} from "./tables/useTableKeysetLoader";
 import { useTableRealtimeSync } from "./tables/useTableRealtimeSync";
 import { useTableRecordsAndBatches } from "./tables/useTableRecordsAndBatches";
 import { useTableSchemaMutations } from "./tables/useTableSchemaMutations";
@@ -51,12 +56,11 @@ export function TablesView({
   onNavigateUri,
   initialTargetId,
   initialRecordId,
+  initialView,
+  onInitialViewHandled,
 }: TablesViewProps) {
   const { locale, t } = useI18n();
   const tRef = useRef(t);
-  useEffect(() => {
-    tRef.current = t;
-  }, [t]);
 
   const [tables, setTables] = useState<TableSummary[]>([]);
   const [selectedTableId, setSelectedTableId] = useState<string>(initialTargetId ?? "");
@@ -101,13 +105,12 @@ export function TablesView({
   const [lastCommittedBatch, setLastCommittedBatch] = useState<CommittedBatchInfo | null>(null);
 
   const selectedTableIdRef = useRef<string>(selectedTableId);
-  useEffect(() => {
-    selectedTableIdRef.current = selectedTableId;
-  }, [selectedTableId]);
   const activeSavedViewIdRef = useRef<string | null>(activeSavedViewId);
   useEffect(() => {
+    tRef.current = t;
+    selectedTableIdRef.current = selectedTableId;
     activeSavedViewIdRef.current = activeSavedViewId;
-  }, [activeSavedViewId]);
+  }, [activeSavedViewId, selectedTableId, t]);
   const lastBatchesFetchedRef = useRef<{ tableId: string; ts: number } | null>(null);
   const recordVersionsRef = useRef<Map<string, number>>(new Map());
 
@@ -178,23 +181,23 @@ export function TablesView({
   );
   const sortKey = useMemo(() => JSON.stringify(serverQuerySorts), [serverQuerySorts]);
 
-  const effectiveLimit =
-    viewMode === "kanban" || viewMode === "calendar" || viewMode === "gantt"
-      ? 500
-      : TABLE_PAGE_SIZE;
-  const effectiveOffset =
-    viewMode === "kanban" || viewMode === "calendar" || viewMode === "gantt"
-      ? 0
-      : (page - 1) * TABLE_PAGE_SIZE;
+  const { isKeysetGridMode, effectiveLimit, effectiveOffset } = computeTableQueryWindow(
+    viewMode,
+    page,
+  );
   const tableLoadKey = `${selectedTableId}\0${effectiveLimit}\0${effectiveOffset}\0${debouncedSearch}\0${filterKey}\0${sortKey}\0${tableRefreshTick}`;
   const loadingData = Boolean(selectedTableId) && loadedTableKey !== tableLoadKey;
 
   const displayRecords = useMemo(() => {
-    if (viewConfig.anomaly_filter === "all") return records;
-    return filterRecordsForReview(records, fields, {
+    const afterOr =
+      effectiveQueryFilters.clientOrFilters.length > 0
+        ? filterRecordsByOrPredicates(records, effectiveQueryFilters.clientOrFilters)
+        : records;
+    if (viewConfig.anomaly_filter === "all") return afterOr;
+    return filterRecordsForReview(afterOr, fields, {
       anomalyFilter: viewConfig.anomaly_filter,
     });
-  }, [fields, records, viewConfig.anomaly_filter]);
+  }, [effectiveQueryFilters.clientOrFilters, fields, records, viewConfig.anomaly_filter]);
 
   const recordAnomalyStats = useMemo(
     () => countRecordAnomalies(records, fields),
@@ -317,54 +320,52 @@ export function TablesView({
     tableId: selectedTableId,
     currentUserId,
     enabled: Boolean(selectedTableId && schemaReadyTableId === selectedTableId),
+    records,
+    recordVersionsRef,
     setRecords,
     onNeedsViewportRefresh: refreshRecordsOnly,
   });
 
   const { applySavedView } = sv;
 
-  // Effect A: Table schema, views & pending AI batches
-  useEffect(() => {
-    if (!selectedTableId) return;
-    let active = true;
-    const controller = new AbortController();
-    Promise.all([
-      api.getTable(selectedTableId, { signal: controller.signal }),
-      apiData.listTableBatches(selectedTableId, { signal: controller.signal }).catch(() => []),
-    ])
-      .then(([detail, batchList]) => {
-        if (!active) return;
-        setTableDetail(detail.table);
-        const viewsList = detail.views ?? [];
-        setSavedViews(viewsList);
-        const nextFields = detail.fields ?? [];
-        setFields((prev) => (areTableFieldsEquivalent(prev, nextFields) ? prev : nextFields));
-        setPendingBatches(batchList);
-        lastBatchesFetchedRef.current = { tableId: selectedTableId, ts: Date.now() };
-        setSelectedBatchId((prev) =>
-          prev && batchList.some((b) => b.batch_id === prev)
-            ? prev
-            : (batchList[0]?.batch_id ?? null),
-        );
-        if (!activeSavedViewIdRef.current && viewsList.length > 0) {
-          const defaultGrid = viewsList.find((v) => v.kind === "grid") ?? viewsList[0]!;
-          applySavedView(defaultGrid, selectedTableId);
-        }
-        setSchemaReadyTableId(selectedTableId);
-      })
-      .catch((err: unknown) => {
-        if (!active || isAbortError(err)) return;
-        setError(formatHumanError(err, tRef.current, "tables.loadFailed").message);
-        setSchemaReadyTableId(selectedTableId);
-      });
-    return () => {
-      active = false;
-      controller.abort();
-    };
-  }, [applySavedView, schemaRefreshTick, selectedTableId]);
+  useTableSchemaAndInitialView({
+    selectedTableId,
+    schemaRefreshTick,
+    schemaReadyTableId,
+    savedViews,
+    initialView,
+    onInitialViewHandled,
+    activeSavedViewIdRef,
+    lastBatchesFetchedRef,
+    applySavedView,
+    setTableDetail,
+    setSavedViews,
+    setFields,
+    setPendingBatches,
+    setSelectedBatchId,
+    setActiveSavedViewId,
+    setViewMode,
+    setSchemaReadyTableId,
+    setError,
+    tRef,
+  });
 
-  // Effect B: Server-side cross-page records query (waits for schemaReadyTableId so default saved view never aborts & refetches;
-  // depends strictly on primitive filterKey/sortKey so fields updates never re-trigger an infinite query loop)
+  const { hasMoreRecords, loadingMore, recordNextCursor, handleLoadMoreRecords } =
+    useTableKeysetAppend({
+      selectedTableId,
+      isKeysetGridMode,
+      tableLoadKey,
+      debouncedSearch,
+      filterKey,
+      sortKey,
+      recordsLength: records.length,
+      totalRecords,
+      recordVersionsRef,
+      setRecords,
+      setTotalRecords,
+    });
+
+  // Effect B: Server-side records query (Keyset initial window in Grid mode; depends strictly on primitive filterKey/sortKey)
   useEffect(() => {
     if (!selectedTableId || schemaReadyTableId !== selectedTableId) return;
     let active = true;
@@ -379,12 +380,7 @@ export function TablesView({
           limit: effectiveLimit,
           offset: effectiveOffset,
           ...(debouncedSearch ? { search: debouncedSearch } : {}),
-          ...(filters.length > 0
-            ? {
-                filters,
-                filter_conjunction: conjunction,
-              }
-            : {}),
+          ...(filters.length > 0 ? { filters, filter_conjunction: conjunction } : {}),
           ...(sorts.length > 0 ? { sorts } : {}),
         },
         { signal: controller.signal },
@@ -395,20 +391,10 @@ export function TablesView({
           const nextFields = queryRes.fields;
           setFields((prev) => (areTableFieldsEquivalent(prev, nextFields) ? prev : nextFields));
         }
-        const normalizedRecords = (queryRes.items ?? []).map((rec) => {
-          if (typeof rec.data_version === "number") {
-            recordVersionsRef.current.set(rec.id, rec.data_version);
-          }
-          if (!rec.cell_sources) return rec;
-          const nextSources: Record<string, CellSource> = {};
-          for (const [fk, src] of Object.entries(rec.cell_sources)) {
-            const norm = normalizeCellSource(src);
-            if (norm) nextSources[fk] = norm;
-          }
-          return { ...rec, cell_sources: nextSources };
-        });
-        setRecords(normalizedRecords);
-        setTotalRecords(queryRes.total ?? normalizedRecords.length);
+        const normalized = normalizeTableRecordList(queryRes.items ?? [], recordVersionsRef);
+        setRecords(normalized);
+        setTotalRecords(queryRes.total ?? normalized.length);
+        recordNextCursor(key, queryRes.next_cursor);
         setSelectedRowIds(new Set());
         setError(null);
       })
@@ -428,6 +414,7 @@ export function TablesView({
     effectiveLimit,
     effectiveOffset,
     filterKey,
+    recordNextCursor,
     schemaReadyTableId,
     selectedTableId,
     sortKey,
@@ -496,6 +483,7 @@ export function TablesView({
         totalRecords={totalRecords}
         loadingData={loadingData}
         lastCommittedBatch={lastCommittedBatch}
+        pendingApprovalNotice={rc.pendingApprovalNotice}
         error={error}
         hasNavigateUri={Boolean(onNavigateUri)}
         sv={sv}
@@ -504,6 +492,12 @@ export function TablesView({
         onSelectSpace={onSelectSpace}
         onRefreshTable={() => loadSelectedTableData(selectedTableId)}
         onDismissCommittedBatch={() => setLastCommittedBatch(null)}
+        onDismissPendingApproval={rc.dismissPendingApprovalNotice}
+        onOpenApproval={
+          onNavigateUri
+            ? (approvalId) => onNavigateUri(buildTableApprovalUri(selectedSpaceSlug, approvalId))
+            : undefined
+        }
         onDismissError={() => setError(null)}
       />
 
@@ -528,6 +522,9 @@ export function TablesView({
           records={records}
           displayRecords={displayRecords}
           totalRecords={totalRecords}
+          hasMoreRecords={hasMoreRecords}
+          loadingMore={loadingMore}
+          onLoadMore={() => void handleLoadMoreRecords()}
           page={page}
           setPage={setPage}
           effectiveOffset={effectiveOffset}

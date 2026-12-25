@@ -436,17 +436,27 @@ func (c *sqlCompiler) compilePhysicalFieldVsConst(f resolvedField, op polTokKind
 	}
 
 	switch {
+	case f.fieldType == "currency":
+		return c.compilePhysicalCurrency(col, op, negated, rv)
 	case isNumericFieldType(f.fieldType):
 		return c.compilePhysicalNumeric(col, op, negated, rv)
 	case isBooleanFieldType(f.fieldType):
 		return c.compilePhysicalBoolean(col, op, negated, rv)
 	case isTemporalFieldType(f.fieldType):
-		return c.compilePhysicalTemporal(col, op, negated, rv)
+		return c.compilePhysicalTemporal(col, f.fieldType, op, negated, rv)
+	case isJSONBArrayFieldType(f.fieldType):
+		return c.compilePhysicalJSONBArray(col, op, negated, rv)
 	case isArrayFieldType(f.fieldType):
 		return c.compilePhysicalArray(col, op, negated, rv)
 	default:
 		return c.compilePhysicalText(col, op, negated, rv)
 	}
+}
+
+func (c *sqlCompiler) compilePhysicalCurrency(col string, op polTokKind, negated bool, rv any) (sqlBoolFrag, error) {
+	// Tier-2 physical currency columns are JSONB storing either a scalar JSON number or {"amount": N, "currency": "..."}.
+	numExpr := fmt.Sprintf("COALESCE(fdbase_jsonb_num(%s), fdbase_jsonb_num((%s)->'amount'))", col, col)
+	return c.compilePhysicalNumeric(numExpr, op, negated, rv)
 }
 
 func (c *sqlCompiler) compilePhysicalNumeric(col string, op polTokKind, negated bool, rv any) (sqlBoolFrag, error) {
@@ -524,7 +534,11 @@ func (c *sqlCompiler) compilePhysicalBoolean(col string, op polTokKind, negated 
 	return sqlBoolFrag{}, fmt.Errorf("%w: unsupported boolean comparison operator", ErrPolicyViolation)
 }
 
-func (c *sqlCompiler) compilePhysicalTemporal(col string, op polTokKind, negated bool, rv any) (sqlBoolFrag, error) {
+func (c *sqlCompiler) compilePhysicalTemporal(col, fieldType string, op polTokKind, negated bool, rv any) (sqlBoolFrag, error) {
+	castType := "timestamptz"
+	if fieldType == "date" {
+		castType = "date"
+	}
 	switch op {
 	case tokIn:
 		list := toStringSlice(rv)
@@ -536,32 +550,60 @@ func (c *sqlCompiler) compilePhysicalTemporal(col string, op polTokKind, negated
 		}
 		ph := c.addArg(list)
 		if negated {
-			return sqlBoolFrag{sql: fmt.Sprintf("(%s IS NULL OR NOT (%s = ANY(%s::timestamptz[])))", col, col, ph)}, nil
+			return sqlBoolFrag{sql: fmt.Sprintf("(%s IS NULL OR NOT (%s = ANY(%s::%s[])))", col, col, ph, castType)}, nil
 		}
-		return sqlBoolFrag{sql: fmt.Sprintf("(%s = ANY(%s::timestamptz[]))", col, ph)}, nil
+		return sqlBoolFrag{sql: fmt.Sprintf("(%s = ANY(%s::%s[]))", col, ph, castType)}, nil
 	case tokEq:
 		s, ok := rv.(string)
 		if !ok || strings.TrimSpace(s) == "" {
 			return sqlBoolFrag{sql: "FALSE", isConst: true, constVal: false}, nil
 		}
 		ph := c.addArg(s)
-		return sqlBoolFrag{sql: fmt.Sprintf("(%s = %s::timestamptz)", col, ph)}, nil
+		return sqlBoolFrag{sql: fmt.Sprintf("(%s = %s::%s)", col, ph, castType)}, nil
 	case tokNeq:
 		s, ok := rv.(string)
 		if !ok || strings.TrimSpace(s) == "" {
 			return sqlBoolFrag{sql: "TRUE", isConst: true, constVal: true}, nil
 		}
 		ph := c.addArg(s)
-		return sqlBoolFrag{sql: fmt.Sprintf("(%s IS NULL OR %s <> %s::timestamptz)", col, col, ph)}, nil
+		return sqlBoolFrag{sql: fmt.Sprintf("(%s IS NULL OR %s <> %s::%s)", col, col, ph, castType)}, nil
 	case tokLt, tokLte, tokGt, tokGte:
 		s, ok := rv.(string)
 		if !ok || strings.TrimSpace(s) == "" {
 			return sqlBoolFrag{sql: "FALSE", isConst: true, constVal: false}, nil
 		}
 		ph := c.addArg(s)
-		return sqlBoolFrag{sql: fmt.Sprintf("(%s %s %s::timestamptz)", col, orderedSQLOp(op), ph)}, nil
+		return sqlBoolFrag{sql: fmt.Sprintf("(%s %s %s::%s)", col, orderedSQLOp(op), ph, castType)}, nil
 	}
 	return sqlBoolFrag{}, fmt.Errorf("%w: unsupported temporal comparison operator", ErrPolicyViolation)
+}
+
+func (c *sqlCompiler) compilePhysicalJSONBArray(col string, op polTokKind, negated bool, rv any) (sqlBoolFrag, error) {
+	// Tier-2 multi_select/link/attachment columns are PG17 JSONB (GIN-indexed), so use ?| and ? operators.
+	switch op {
+	case tokIn:
+		list := toStringSlice(rv)
+		if len(list) == 0 {
+			if negated {
+				return sqlBoolFrag{sql: "TRUE", isConst: true, constVal: true}, nil
+			}
+			return sqlBoolFrag{sql: "FALSE", isConst: true, constVal: false}, nil
+		}
+		ph := c.addArg(list)
+		if negated {
+			return sqlBoolFrag{sql: fmt.Sprintf("(%s IS NULL OR NOT (%s ?| %s::text[]))", col, col, ph)}, nil
+		}
+		return sqlBoolFrag{sql: fmt.Sprintf("(%s ?| %s::text[])", col, ph)}, nil
+	case tokEq:
+		ph := c.addArg(fmt.Sprint(rv))
+		return sqlBoolFrag{sql: fmt.Sprintf("(%s ? %s)", col, ph)}, nil
+	case tokNeq:
+		ph := c.addArg(fmt.Sprint(rv))
+		return sqlBoolFrag{sql: fmt.Sprintf("(%s IS NULL OR NOT (%s ? %s))", col, col, ph)}, nil
+	case tokLt, tokLte, tokGt, tokGte:
+		return sqlBoolFrag{sql: "FALSE", isConst: true, constVal: false}, nil
+	}
+	return sqlBoolFrag{}, fmt.Errorf("%w: unsupported jsonb array comparison operator", ErrPolicyViolation)
 }
 
 func (c *sqlCompiler) compilePhysicalArray(col string, op polTokKind, negated bool, rv any) (sqlBoolFrag, error) {
@@ -676,9 +718,18 @@ func isTemporalFieldType(t string) bool {
 	}
 }
 
+func isJSONBArrayFieldType(t string) bool {
+	switch t {
+	case "multi_select", "link", "attachment":
+		return true
+	default:
+		return false
+	}
+}
+
 func isArrayFieldType(t string) bool {
 	switch t {
-	case "multi_select", "text[]", "string_list":
+	case "text[]", "string_list":
 		return true
 	default:
 		return false

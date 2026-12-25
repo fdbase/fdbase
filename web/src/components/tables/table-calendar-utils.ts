@@ -183,6 +183,28 @@ export function isDateTimeTableField(field: TableField | null): boolean {
 }
 
 /**
+ * Replaces ONLY the civil date (`YYYY-MM-DD`) portion of a stored date/datetime value
+ * while preserving the original `HH:mm:ss` and timezone suffix when present.
+ */
+export function replaceDateKeyPreservingTime(
+  rawValue: unknown,
+  targetDateKey: DateKey,
+  includeTime: boolean,
+): string {
+  if (typeof rawValue === "string") {
+    const trimmed = rawValue.trim();
+    const m =
+      /^(\d{4}-\d{2}-\d{2})([T\s]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)$/.exec(
+        trimmed,
+      );
+    if (m?.[2]) {
+      return `${targetDateKey}${m[2]}`;
+    }
+  }
+  return includeTime ? `${targetDateKey}T09:00:00` : targetDateKey;
+}
+
+/**
  * Projects table records into spanning calendar items (dated) + undated records.
  */
 export function projectRecordsToCalendar(
@@ -438,8 +460,78 @@ export function mergeCalendarRangeFilters(
   };
 }
 
+function matchesSingleServerFilter(record: TableRecord, filter: ServerQueryFilterItem): boolean {
+  const raw = record.data?.[filter.field];
+  const empty =
+    raw === null || raw === undefined || raw === "" || (Array.isArray(raw) && raw.length === 0);
+  const op = filter.op;
+  if (op === "is_empty") return empty;
+  if (op === "is_not_empty" || op === "not_empty") return !empty;
+  if (empty) return op === "neq" || op === "not_contains" || op === "not_in";
+
+  const rawStr = Array.isArray(raw) ? raw.join(", ") : String(raw);
+  const targetStr = filter.value === null || filter.value === undefined ? "" : String(filter.value);
+
+  switch (op) {
+    case "eq":
+      return rawStr.toLowerCase() === targetStr.toLowerCase();
+    case "neq":
+      return rawStr.toLowerCase() !== targetStr.toLowerCase();
+    case "contains":
+      return rawStr.toLowerCase().includes(targetStr.toLowerCase());
+    case "not_contains":
+      return !rawStr.toLowerCase().includes(targetStr.toLowerCase());
+    case "starts_with":
+      return rawStr.toLowerCase().startsWith(targetStr.toLowerCase());
+    case "gt":
+    case "gte":
+    case "lt":
+    case "lte": {
+      const aNum = Number(raw);
+      const bNum = Number(filter.value);
+      const cmp =
+        Number.isFinite(aNum) && Number.isFinite(bNum)
+          ? aNum - bNum
+          : rawStr.localeCompare(targetStr);
+      if (op === "gt") return cmp > 0;
+      if (op === "gte") return cmp >= 0;
+      if (op === "lt") return cmp < 0;
+      return cmp <= 0;
+    }
+    case "in":
+    case "not_in": {
+      const list = Array.isArray(filter.value)
+        ? filter.value.map((v) => String(v).toLowerCase())
+        : targetStr
+            .split(",")
+            .map((v) => v.trim().toLowerCase())
+            .filter(Boolean);
+      const hit = Array.isArray(raw)
+        ? raw.some((v) => list.includes(String(v).toLowerCase()))
+        : list.includes(rawStr.toLowerCase());
+      return op === "in" ? hit : !hit;
+    }
+    default:
+      return true;
+  }
+}
+
+/**
+ * Evaluates a set of `OR` filters on records client-side so Calendar view can keep pushing
+ * its visible month `gte`/`lte` bounds to the server via `AND` without corrupting `OR` logic.
+ */
+export function filterRecordsByOrPredicates(
+  records: ReadonlyArray<TableRecord>,
+  orFilters: ReadonlyArray<ServerQueryFilterItem>,
+): TableRecord[] {
+  if (orFilters.length === 0) return records as TableRecord[];
+  return records.filter((rec) => orFilters.some((f) => matchesSingleServerFilter(rec, f)));
+}
+
 /**
  * Resolves the effective server query filter payload for calendar mode (or returns user filters unchanged).
+ * When Calendar mode has `OR` user filters, pushes the month range `[gte, lte]` to the server with `AND`
+ * and returns `clientOrFilters` so the month window is strictly preserved while evaluating `OR` accurately.
  */
 export function buildEffectiveQueryFiltersForView(params: {
   viewMode: string;
@@ -450,9 +542,17 @@ export function buildEffectiveQueryFiltersForView(params: {
   locale: string;
   userFilters: ReadonlyArray<ServerQueryFilterItem>;
   conjunction: "and" | "or";
-}): { filters: ServerQueryFilterItem[]; conjunction: "and" | "or" } {
+}): {
+  filters: ServerQueryFilterItem[];
+  conjunction: "and" | "or";
+  clientOrFilters: ServerQueryFilterItem[];
+} {
   if (params.viewMode !== "calendar") {
-    return { filters: [...params.userFilters], conjunction: params.conjunction };
+    return {
+      filters: [...params.userFilters],
+      conjunction: params.conjunction,
+      clientOrFilters: [],
+    };
   }
   const weekStartsOn: WeekStartDay =
     params.calendarConfig.week_starts_on ?? (params.locale.startsWith("zh") ? 1 : 0);
@@ -463,5 +563,16 @@ export function buildEffectiveQueryFiltersForView(params: {
     weekStartsOn,
     dateField,
   );
-  return mergeCalendarRangeFilters(params.userFilters, params.conjunction, range);
+  if (range && params.conjunction === "or" && params.userFilters.length > 0) {
+    return {
+      filters: [
+        { field: range.fieldKey, op: "gte", value: range.rangeStart },
+        { field: range.fieldKey, op: "lte", value: range.rangeEnd },
+      ],
+      conjunction: "and",
+      clientOrFilters: [...params.userFilters],
+    };
+  }
+  const merged = mergeCalendarRangeFilters(params.userFilters, params.conjunction, range);
+  return { ...merged, clientOrFilters: [] };
 }

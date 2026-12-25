@@ -94,6 +94,40 @@ export interface TableFieldImpact {
 
 export type TableViewKindExtended = TableViewKind | "gallery" | "gantt" | "dashboard";
 
+export interface TablePublicForm {
+  id: string;
+  table_id: string;
+  view_id?: string;
+  public_token: string;
+  enabled: boolean;
+  title: string;
+  description: string;
+  config: Record<string, unknown>;
+  rate_limit_per_min: number;
+  created_by?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateTablePublicFormInput {
+  view_id?: string;
+  title?: string;
+  description?: string;
+  enabled?: boolean;
+  config?: Record<string, unknown>;
+  rate_limit_per_min?: number;
+}
+
+export interface UpdateTablePublicFormInput {
+  view_id?: string;
+  title?: string;
+  description?: string;
+  enabled?: boolean;
+  config?: Record<string, unknown>;
+  rate_limit_per_min?: number;
+  rotate_token?: boolean;
+}
+
 export interface TableUpdateInput {
   name?: string;
   description?: string;
@@ -507,6 +541,54 @@ export const apiData = {
     );
   },
 
+  async listTablePublicForms(
+    tableId: string,
+    options?: ApiRequestOptions,
+  ): Promise<TablePublicForm[]> {
+    const res = await requestJSON<{ items?: TablePublicForm[] | null } | TablePublicForm[]>(
+      `/api/v1/tables/${encodeURIComponent(tableId)}/public-forms`,
+      undefined,
+      options,
+    );
+    return unwrapItems(res);
+  },
+
+  createTablePublicForm(
+    tableId: string,
+    input: CreateTablePublicFormInput,
+  ): Promise<TablePublicForm> {
+    return requestJSON<TablePublicForm>(
+      `/api/v1/tables/${encodeURIComponent(tableId)}/public-forms`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+    );
+  },
+
+  updateTablePublicForm(
+    tableId: string,
+    formId: string,
+    input: UpdateTablePublicFormInput,
+  ): Promise<TablePublicForm> {
+    return requestJSON<TablePublicForm>(
+      `/api/v1/tables/${encodeURIComponent(tableId)}/public-forms/${encodeURIComponent(formId)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(input),
+      },
+    );
+  },
+
+  deleteTablePublicForm(tableId: string, formId: string): Promise<{ deleted?: string }> {
+    return requestJSON<{ deleted?: string }>(
+      `/api/v1/tables/${encodeURIComponent(tableId)}/public-forms/${encodeURIComponent(formId)}`,
+      { method: "DELETE" },
+    );
+  },
+
+  patchTableRecordCells: tablesApi.patchTableRecordCells,
+
   getFieldImpact(
     tableId: string,
     fieldId: string,
@@ -811,6 +893,23 @@ export const apiData = {
 
   listOrgUsers(): Promise<OrgUserSummary[]> {
     return apiOps.listUsers() as Promise<OrgUserSummary[]>;
+  },
+
+  async listSpaceMentionableUsers(
+    spaceSlug: string,
+    params?: { q?: string; limit?: number },
+    options?: ApiRequestOptions,
+  ): Promise<OrgUserSummary[]> {
+    const qs = new URLSearchParams();
+    if (params?.q?.trim()) qs.set("q", params.q.trim());
+    if (params?.limit) qs.set("limit", String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    const res = await requestJSON<{ items?: OrgUserSummary[] | null } | OrgUserSummary[]>(
+      `/api/v1/spaces/${encodeURIComponent(spaceSlug)}/mentionable-users${suffix}`,
+      undefined,
+      options,
+    );
+    return unwrapItems(res);
   },
 
   // --- Meetings Extended ---

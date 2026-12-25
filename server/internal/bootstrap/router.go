@@ -1,7 +1,9 @@
 package bootstrap
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
 	"log/slog"
 	"net/http"
 	"os"
@@ -33,6 +35,7 @@ import (
 	coreops "github.com/fdbase/fdbase/server/internal/core/ops"
 	"github.com/fdbase/fdbase/server/internal/ext/bridge"
 	"github.com/fdbase/fdbase/server/internal/ext/fitout"
+	"github.com/fdbase/fdbase/server/internal/ext/manifest"
 	"github.com/fdbase/fdbase/server/internal/ext/overlay"
 	"github.com/fdbase/fdbase/server/internal/ext/registry"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
@@ -220,8 +223,7 @@ func BuildControlPlaneRouter(rt ControlPlaneRuntime) (chi.Router, huma.API) {
 		onSpaceCreated    func(ctx context.Context, sp storage.Space) error
 	)
 	if rt.CordisContainer != nil {
-		toolReg = rt.CordisContainer.Tools()
-		resolverReg = rt.CordisContainer.Resolvers()
+		toolReg, resolverReg = rt.CordisContainer.Tools(), rt.CordisContainer.Resolvers()
 		for _, enrich := range extruntime.Lookup(rt.CordisContainer, CapSearchEnricher) {
 			if enrich != nil {
 				enrich(searchSvc)
@@ -353,25 +355,11 @@ func BuildControlPlaneRouter(rt ControlPlaneRuntime) (chi.Router, huma.API) {
 	}
 
 	shellCfg := server.ShellConfig{
-		Config:                rt.Cfg,
-		Store:                 rt.Store,
-		Ops:                   rt.OpsProbe,
-		Auth:                  rt.AuthSvc,
-		OIDC:                  rt.OIDCSvc,
-		Brand:                 rt.BrandMgr,
-		GatewayProxy:          rt.GWProxy,
-		Metrics:               rt.Metrics,
-		Updates:               rt.UpdateSvc,
-		Diagnostics:           rt.Diagnostics,
-		HA:                    rt.HABus,
-		EventBus:              rt.EventBus,
-		Approvals:             rt.ApprovalSvc,
-		ExtRegistry:           rt.ExtRegistry,
-		Container:             rt.CordisContainer,
-		CountPendingApprovals: countPendingApprovals,
-		HasPGVector:           rt.HasPGVector,
-		RefineryEnabled:       rt.RefineryEnabled,
-		HACallbacks:           buildHACallbacks(rt, authEvents, computeSvc),
+		Config: rt.Cfg, Store: rt.Store, Ops: rt.OpsProbe, Auth: rt.AuthSvc, OIDC: rt.OIDCSvc, Brand: rt.BrandMgr,
+		GatewayProxy: rt.GWProxy, Metrics: rt.Metrics, Updates: rt.UpdateSvc, Diagnostics: rt.Diagnostics, HA: rt.HABus, EventBus: rt.EventBus,
+		Approvals: rt.ApprovalSvc, ExtRegistry: rt.ExtRegistry, Container: rt.CordisContainer,
+		CountPendingApprovals: countPendingApprovals, HasPGVector: rt.HasPGVector, RefineryEnabled: rt.RefineryEnabled,
+		HACallbacks: buildHACallbacks(rt, authEvents, computeSvc),
 	}
 
 	return server.NewRouter(shellCfg, registrars...)
@@ -399,12 +387,12 @@ func buildExtensionsHandler(
 		WithMaterializer(fitoutwire.NewMaterializer(fitoutwire.Deps{
 			Store: rt.Store, Tables: tablesStore, Workflows: wfSvc, DevStudio: dsSvc, Ontology: ontSvc, Container: rt.CordisContainer, ExtRegistry: rt.ExtRegistry,
 		}))
-	trustedKeys := supervisor.ParseTrustedPublicKeysCSV(os.Getenv("FDBASE_FITOUT_TRUSTED_PUBKEYS"))
 	deployMode := strings.TrimSpace(rt.Cfg.DeployMode)
 	if deployMode == "" {
 		deployMode = config.DetectDeployMode()
 	}
 	allowUnsigned := strings.EqualFold(strings.TrimSpace(os.Getenv("FDBASE_ALLOW_UNSIGNED_FITOUT")), "true") || strings.TrimSpace(os.Getenv("FDBASE_ALLOW_UNSIGNED_FITOUT")) == "1"
+	trustedKeys := resolveDefaultTrustedPublicKeys(os.Getenv("FDBASE_FITOUT_TRUSTED_PUBKEYS"), allowUnsigned)
 	pluginSup := supervisor.NewFromHost(supervisor.HostOptions{
 		Cfg: rt.Cfg, Auth: rt.AuthSvc, WireHub: rt.WireHub, OverlayStore: ovStore, DirectPool: fitoutPool,
 		TrustedPublicKeys: trustedKeys, AllowUnsigned: allowUnsigned,
@@ -419,6 +407,29 @@ func buildExtensionsHandler(
 		DatabaseURL: rt.Cfg.EffectiveDirectDatabaseURL(), ListChannels: listExtChannels, ListDevStudio: listExtDevStudio,
 		Profile: rt.Cfg.Profile, HasPGVector: rt.HasPGVector, RefineryEnabled: rt.RefineryEnabled,
 	}
+}
+
+// resolveDefaultTrustedPublicKeys trusts manifest.OfficialRootPublicKeys() by default across
+// all 4 deployment modes unless FDBASE_ALLOW_UNSIGNED_FITOUT=true, merged with FDBASE_FITOUT_TRUSTED_PUBKEYS.
+func resolveDefaultTrustedPublicKeys(envCSV string, allowUnsigned bool) []ed25519.PublicKey {
+	envKeys := supervisor.ParseTrustedPublicKeysCSV(envCSV)
+	if allowUnsigned {
+		return envKeys
+	}
+	merged := manifest.OfficialRootPublicKeys()
+	for _, k := range envKeys {
+		dup := false
+		for _, existing := range merged {
+			if bytes.Equal(existing, k) {
+				dup = true
+				break
+			}
+		}
+		if len(k) == ed25519.PublicKeySize && !dup {
+			merged = append(merged, k)
+		}
+	}
+	return merged
 }
 
 func buildHACallbacks(rt ControlPlaneRuntime, authEvents *auth.EventHub, computeSvc *compute.Service) server.HACallbacks {

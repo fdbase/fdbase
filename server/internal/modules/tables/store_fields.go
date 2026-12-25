@@ -399,6 +399,21 @@ func (s *Store) UpdateField(ctx context.Context, tableID, fieldID string, in Upd
 
 	var storageTier string
 	_ = tx.QueryRow(ctx, `SELECT storage_tier FROM tables WHERE id = $1::uuid`, tableID).Scan(&storageTier)
+
+	typeChanged := updated.Type != curr.Type
+	if storageTier == StorageTierPhysical && typeChanged {
+		if curr.Type == FieldTypeAutoNumber || updated.Type == FieldTypeAutoNumber {
+			return Field{}, fmt.Errorf("%w: cannot change auto_number field type on physical table", ErrInvalid)
+		}
+	}
+	needsPhysicalColTypeMigration := storageTier == StorageTierPhysical && typeChanged &&
+		isPhysicalDataField(curr) && isPhysicalDataField(updated) &&
+		physicalColumnType(curr.Type) != physicalColumnType(updated.Type)
+	needsPhysicalColAdd := storageTier == StorageTierPhysical && typeChanged &&
+		!isPhysicalDataField(curr) && isPhysicalDataField(updated)
+	needsPhysicalColClear := storageTier == StorageTierPhysical && typeChanged &&
+		isPhysicalDataField(curr) && !isPhysicalDataField(updated)
+
 	compiledSQLExpr := ""
 	if updated.Type == FieldTypeFormula {
 		if compiled, cErr := CompileFormulaToSQL(GetFormulaExpression(updated), fields, storageTier); cErr == nil {
@@ -416,17 +431,28 @@ func (s *Store) UpdateField(ctx context.Context, tableID, fieldID string, in Upd
 		aiPreset = &p
 	}
 
+	// Defer changing table_fields.type until MigratePhysicalColumnType backfills & swaps physical_col atomically
+	// so reads/writes never observe a mismatched type vs PG column type.
+	txType := updated.Type
+	if needsPhysicalColTypeMigration {
+		txType = curr.Type
+	}
+	txPhysicalCol := curr.PhysicalCol
+	if needsPhysicalColClear {
+		txPhysicalCol = ""
+	}
+
 	var out Field
 	var outPreset *string
 	var outOptsRaw []byte
 	err = tx.QueryRow(ctx, `
 		UPDATE table_fields
 		SET name = $1, type = $2, ai_block_preset = $3, options = $4::jsonb,
-		    position = $5, sensitive = $6, sql_expr = $7, updated_at = now()
-		WHERE id = $8::uuid AND table_id = $9::uuid
+		    position = $5, sensitive = $6, sql_expr = $7, physical_col = $8, updated_at = now()
+		WHERE id = $9::uuid AND table_id = $10::uuid
 		RETURNING id::text, table_id::text, field_key, name, type, ai_block_preset,
 		          options, position, indexed, sensitive, physical_col, sql_expr, created_at, updated_at
-	`, updated.Name, updated.Type, aiPreset, optsJSON, updated.Position, updated.Sensitive, compiledSQLExpr, fieldID, tableID).Scan(
+	`, updated.Name, txType, aiPreset, optsJSON, updated.Position, updated.Sensitive, compiledSQLExpr, txPhysicalCol, fieldID, tableID).Scan(
 		&out.ID, &out.TableID, &out.FieldKey, &out.Name, &out.Type, &outPreset,
 		&outOptsRaw, &out.Position, &out.Indexed, &out.Sensitive, &out.PhysicalCol, &out.SQLExpr, &out.CreatedAt, &out.UpdatedAt,
 	)
@@ -437,7 +463,7 @@ func (s *Store) UpdateField(ctx context.Context, tableID, fieldID string, in Upd
 		out.AIBlockPreset = *outPreset
 	}
 	out.Options = decodeJSONMap(outOptsRaw)
-	fields[idx] = out
+	fields[idx] = updated
 	if err := s.SyncFieldDependenciesTx(ctx, tx, tableID, fields); err != nil {
 		return Field{}, err
 	}
@@ -447,6 +473,31 @@ func (s *Store) UpdateField(ctx context.Context, tableID, fieldID string, in Upd
 	}
 	s.formula.InvalidateTable(tableID)
 	s.InvalidateTableSchema(tableID)
+
+	if needsPhysicalColTypeMigration {
+		wasIndexed := curr.Indexed
+		if wasIndexed {
+			_, _ = s.ToggleFieldIndex(ctx, nil, tableID, fieldID, false)
+		}
+		newCol, mErr := s.MigratePhysicalColumnType(ctx, tableID, fieldID, updated.Type)
+		if mErr != nil {
+			return Field{}, mErr
+		}
+		out.Type = updated.Type
+		out.PhysicalCol = newCol
+		if wasIndexed {
+			if _, iErr := s.ToggleFieldIndex(ctx, nil, tableID, fieldID, true); iErr == nil {
+				out.Indexed = true
+			}
+		}
+	} else if needsPhysicalColAdd {
+		col, aErr := s.AddPhysicalColumn(ctx, tableID, out)
+		if aErr != nil {
+			return Field{}, aErr
+		}
+		out.PhysicalCol = col
+	}
+
 	if tblSchema, sErr := s.GetTableWithSchema(ctx, tableID); sErr == nil {
 		if tblSchema.Table.ReadonlyViewEnabled {
 			_, _ = s.SyncReadonlyView(ctx, tableID)
@@ -504,6 +555,12 @@ func (s *Store) DeleteField(ctx context.Context, tableID, fieldID string, force 
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("%w: field %s", ErrNotFound, fieldID)
 	}
+	// Clean up zombie DAG edges referencing the deleted field.
+	_, _ = s.pooled.Exec(ctx, `
+		DELETE FROM table_field_deps
+		WHERE (table_id = $1::uuid AND field_key = $2)
+		   OR (depends_on_table_id = $1::uuid AND depends_on_field_key = $2)
+	`, tableID, deletedField.FieldKey)
 	s.formula.InvalidateTable(tableID)
 	s.InvalidateTableSchema(tableID)
 	if schema.Table.ReadonlyViewEnabled {

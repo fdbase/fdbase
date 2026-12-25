@@ -268,7 +268,7 @@ func (h *Handler) handleInstallSupervisedPackage(w http.ResponseWriter, r *http.
 
 	effectiveRequireSig := h.mustRequireFitoutSignature(clientReqSig)
 	var trustedKeys []ed25519.PublicKey
-	if len(h.FitoutTrustedPublicKeys) > 0 {
+	if len(h.FitoutTrustedPublicKeys) > 0 && (!h.AllowUnsignedFitout || effectiveRequireSig) {
 		trustedKeys = h.FitoutTrustedPublicKeys
 	} else {
 		if effectiveRequireSig {

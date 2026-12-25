@@ -11,9 +11,16 @@ import { ToneLabel } from "@/components/ui/label";
 import { TonePopover } from "@/components/ui/popover";
 import { ToneSegmentedControl } from "@/components/ui/segmented-control";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
+import { toneToast } from "@/components/ui/toaster";
+import { getTodayDateKey, toDateKey } from "@/lib/calendar-grid";
 import { useI18n } from "@/lib/i18n";
-import type { GanttViewConfig, GanttZoomScale } from "@/lib/tables-ux";
+import { getRecordFieldValue, type GanttViewConfig, type GanttZoomScale } from "@/lib/tables-ux";
 import type { TableField, TableRecord } from "@/types";
+import {
+  isDateFieldWritable,
+  isDateTimeTableField,
+  replaceDateKeyPreservingTime,
+} from "./table-calendar-utils";
 import { getSelectToneStyle, isSingleSelectField } from "./table-format";
 import {
   buildGanttTimelineScales,
@@ -35,8 +42,36 @@ export interface TablesGanttViewProps {
   ganttConfig?: GanttViewConfig;
   onChangeGanttConfig?: (patch: Partial<GanttViewConfig>) => void;
   onOpenRecordDetail: (record: TableRecord) => void;
+  onRescheduleRecord?: (
+    record: TableRecord,
+    patch: Record<string, unknown>,
+  ) => Promise<boolean | void>;
   onAddDateField?: () => void;
   onResetFilters?: () => void;
+}
+
+function resolveGanttBarColorForStatus(
+  statusColor: string | undefined,
+  palette: VTableTonePalette,
+): { barColor: string; borderColor: string } {
+  switch (statusColor) {
+    case "green":
+    case "emerald":
+      return { barColor: palette.successSoft, borderColor: palette.successInk };
+    case "amber":
+    case "yellow":
+    case "orange":
+      return { barColor: palette.warningSoft, borderColor: palette.warningInk };
+    case "red":
+    case "rose":
+      return { barColor: palette.dangerSoft, borderColor: palette.dangerInk };
+    case "blue":
+    case "cyan":
+    case "indigo":
+      return { barColor: palette.infoSoft, borderColor: palette.infoInk };
+    default:
+      return { barColor: palette.accentSoft, borderColor: palette.accent };
+  }
 }
 
 export function TablesGanttView({
@@ -46,6 +81,7 @@ export function TablesGanttView({
   ganttConfig = {},
   onChangeGanttConfig,
   onOpenRecordDetail,
+  onRescheduleRecord,
   onAddDateField,
   onResetFilters,
 }: TablesGanttViewProps) {
@@ -80,6 +116,23 @@ export function TablesGanttView({
     return observeToneThemeChanges((next) => setPalette(next));
   }, [canvasSupported]);
 
+  const latestGanttRef = useRef({
+    onOpenRecordDetail,
+    onRescheduleRecord,
+    resolved,
+    taskById,
+    t,
+  });
+  useEffect(() => {
+    latestGanttRef.current = {
+      onOpenRecordDetail,
+      onRescheduleRecord,
+      resolved,
+      taskById,
+      t,
+    };
+  }, [onOpenRecordDetail, onRescheduleRecord, resolved, t, taskById]);
+
   // Mount VisActor VTable-Gantt on Canvas-capable browsers
   useEffect(() => {
     if (!canvasSupported || tasks.length === 0 || !containerRef.current) return;
@@ -90,12 +143,18 @@ export function TablesGanttView({
       if (disposed || !containerRef.current) return;
       const ganttTheme = resolveGanttToneTheme(palette);
       const { colWidth, scales } = buildGanttTimelineScales(zoom);
+      const canDragReschedule = Boolean(
+        latestGanttRef.current.onRescheduleRecord &&
+        isDateFieldWritable(latestGanttRef.current.resolved.startField),
+      );
       const ganttRecords = tasks.map((item) => ({
         id: item.id,
         title: item.title,
         start: item.start,
         end: item.end,
         status: item.statusLabel ?? "—",
+        statusColor: item.statusColor,
+        locked: Boolean(item.record.locked),
       }));
 
       const options: GanttConstructorOptions = {
@@ -142,19 +201,28 @@ export function TablesGanttView({
           startDateField: "start",
           endDateField: "end",
           labelText: "{title}",
+          moveable: canDragReschedule
+            ? (args: { taskRecord?: { locked?: boolean } }) => !args?.taskRecord?.locked
+            : false,
+          resizable: canDragReschedule
+            ? (args: { taskRecord?: { locked?: boolean } }) => !args?.taskRecord?.locked
+            : false,
           labelTextStyle: {
             fontFamily: palette.fontSans,
             fontSize: 12,
             color: ganttTheme.taskBar.labelColor,
             textOverflow: "ellipsis",
           },
-          barStyle: {
-            width: 22,
-            barColor: ganttTheme.taskBar.barColor,
-            completedBarColor: ganttTheme.taskBar.completedBarColor,
-            cornerRadius: 6,
-            borderLineWidth: 1,
-            borderColor: ganttTheme.taskBar.barBorderColor,
+          barStyle: (args: { taskRecord?: { statusColor?: string } }) => {
+            const colors = resolveGanttBarColorForStatus(args?.taskRecord?.statusColor, palette);
+            return {
+              width: 22,
+              barColor: colors.barColor,
+              completedBarColor: colors.borderColor,
+              cornerRadius: 6,
+              borderLineWidth: 1,
+              borderColor: colors.borderColor,
+            };
           },
         },
         timelineHeader: {
@@ -175,7 +243,7 @@ export function TablesGanttView({
         },
         markLine: [
           {
-            date: new Date().toISOString().slice(0, 10),
+            date: getTodayDateKey(),
             style: {
               lineWidth: 1.5,
               lineColor: ganttTheme.markLineColor,
@@ -187,9 +255,55 @@ export function TablesGanttView({
       instance = new Gantt(containerRef.current, options);
       instance.on("click_task_bar", (args: { record?: { id?: string } }) => {
         const id = args?.record?.id;
-        const rec = id ? taskById.get(id) : undefined;
-        if (rec) onOpenRecordDetail(rec);
+        const rec = id ? latestGanttRef.current.taskById.get(id) : undefined;
+        if (rec) latestGanttRef.current.onOpenRecordDetail(rec);
       });
+      instance.on(
+        "change_date_range",
+        (args: { startDate?: Date; endDate?: Date; record?: { id?: string } }) => {
+          const cur = latestGanttRef.current;
+          const id = args?.record?.id;
+          const rec = id ? cur.taskById.get(id) : undefined;
+          const startField = cur.resolved.startField;
+          const endField = cur.resolved.endField;
+          if (
+            !rec ||
+            rec.locked ||
+            !cur.onRescheduleRecord ||
+            !startField ||
+            !isDateFieldWritable(startField)
+          ) {
+            return;
+          }
+          if (!(args.startDate instanceof Date) || Number.isNaN(args.startDate.getTime())) return;
+          const nextStartKey = toDateKey(args.startDate);
+          const patch: Record<string, unknown> = {
+            [startField.field_key]: replaceDateKeyPreservingTime(
+              getRecordFieldValue(rec, startField),
+              nextStartKey,
+              isDateTimeTableField(startField),
+            ),
+          };
+          if (
+            endField &&
+            isDateFieldWritable(endField) &&
+            args.endDate instanceof Date &&
+            !Number.isNaN(args.endDate.getTime())
+          ) {
+            const nextEndKey = toDateKey(args.endDate);
+            patch[endField.field_key] = replaceDateKeyPreservingTime(
+              getRecordFieldValue(rec, endField),
+              nextEndKey,
+              isDateTimeTableField(endField),
+            );
+          }
+          void cur.onRescheduleRecord(rec, patch).then((ok) => {
+            if (ok !== false) {
+              toneToast.success(cur.t("tables.calendar.rescheduledToast", { date: nextStartKey }));
+            }
+          });
+        },
+      );
     });
 
     return () => {
@@ -198,13 +312,11 @@ export function TablesGanttView({
     };
   }, [
     canvasSupported,
-    onOpenRecordDetail,
     palette,
     resolved.endField?.name,
     resolved.startField?.name,
     resolved.titleField?.name,
     t,
-    taskById,
     tasks,
     zoom,
   ]);

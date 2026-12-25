@@ -124,6 +124,36 @@ func (s *Store) commitImportCopyFrom(
 		}
 	}
 
+	// Enforce OSP rowFilter on targeted updates before approval staging or storage mutation.
+	pol, _, govErr := s.resolveGovernance(ctx, schema)
+	if govErr != nil {
+		return BatchCommitResult{}, govErr
+	}
+	if pol != nil && strings.TrimSpace(pol.RowFilter) != "" {
+		var updateTargets []string
+		for _, r := range rows {
+			if rid := strings.TrimSpace(r.RecordID); rid != "" {
+				updateTargets = append(updateTargets, rid)
+			}
+		}
+		if len(updateTargets) > 0 {
+			visibleSet, oErr := s.filterRecordIDsByOSP(ctx, schema, pol, updateTargets)
+			if oErr != nil {
+				return BatchCommitResult{}, oErr
+			}
+			for _, rid := range updateTargets {
+				if _, ok := visibleSet[rid]; !ok {
+					return BatchCommitResult{}, fmt.Errorf("%w: record %s", ErrNotFound, rid)
+				}
+			}
+		}
+	}
+
+	// Enforce approval_lock_fields / HITL rules across BOTH Tier-1 and Tier-2 imports.
+	if err := s.checkAndStageApprovalIfRequired(ctx, schema, actor, rows); err != nil {
+		return BatchCommitResult{}, err
+	}
+
 	// Tier-2 physical tables delegate cleanly through chunked transactional batching
 	// so every strongly typed physical column stays 100% consistent.
 	if schema.Table.StorageTier == StorageTierPhysical {
@@ -371,22 +401,28 @@ func (s *Store) commitImportCopyFrom(
 			}
 		}
 
+		notifyEnv, err := s.notifyTableChangeTx(ctx, tx, RealtimeEnvelope{
+			TableID: schema.Table.ID,
+			Op:      RealtimeOpRecordUpsert,
+			RowIDs:  chunkRecIDs,
+			ActorID: actor.ID,
+			BatchID: batchID,
+		})
+		if err != nil {
+			_ = tx.Rollback(ctx)
+			return BatchCommitResult{}, err
+		}
+
 		if err := tx.Commit(ctx); err != nil {
 			return BatchCommitResult{}, fmt.Errorf("commit copy import chunk: %w", err)
 		}
+		s.dispatchRealtimeAfterCommit(notifyEnv)
 		res.RecordIDs = append(res.RecordIDs, chunkRecIDs...)
 	}
 
 	if hasComputedFields(schema.Fields) && len(res.RecordIDs) > 0 {
-		if len(res.RecordIDs) <= SyncCalcRowThreshold {
-			if _, err := s.RecalculateRecords(ctx, schema.Table.ID, res.RecordIDs); err != nil {
-				return BatchCommitResult{}, err
-			}
-		} else {
-			// For large imports, enqueue async DAG jobs or stream recalc without blocking OOM.
-			if _, err := s.RecalculateRecords(ctx, schema.Table.ID, res.RecordIDs); err != nil {
-				return BatchCommitResult{}, err
-			}
+		if _, err := s.RecalculateRecords(ctx, schema.Table.ID, res.RecordIDs); err != nil {
+			return BatchCommitResult{}, err
 		}
 	}
 	if len(res.RecordIDs) > 0 {

@@ -133,10 +133,36 @@ func resolveTableActor(ctx context.Context, principal extsdk.Principal) tables.A
 	}
 }
 
-// TablesAdapter adapts *tables.Store to ontology.NativeTableBackend and PagedNativeTableBackend.
+// TablesAdapter adapts *tables.Store to ontology.NativeTableBackend, PagedNativeTableBackend,
+// and NativeTableStorageInspector.
 type TablesAdapter struct {
 	Store       *tables.Store
 	MaxScanRows int // defaults to DefaultMaxTableScanRows when <= 0
+}
+
+var _ ontology.NativeTableStorageInspector = (*TablesAdapter)(nil)
+
+func (a *TablesAdapter) InspectTableStorage(ctx context.Context, spaceID, tableSlug string) (*ontology.TableStorageInfo, error) {
+	if a == nil || a.Store == nil {
+		return nil, ontology.ErrBackingUnavailable
+	}
+	tws, err := a.Store.GetTableBySlug(ctx, spaceID, tableSlug)
+	if err != nil {
+		return nil, err
+	}
+	colMap := make(map[string]string, len(tws.Fields))
+	fieldTypes := make(map[string]string, len(tws.Fields))
+	for _, f := range tws.Fields {
+		if strings.TrimSpace(f.PhysicalCol) != "" {
+			colMap[f.FieldKey] = f.PhysicalCol
+		}
+		fieldTypes[f.FieldKey] = tables.NormalizeFieldType(f.Type)
+	}
+	return &ontology.TableStorageInfo{
+		StorageTier: tws.Table.StorageTier,
+		ColumnMap:   colMap,
+		FieldTypes:  fieldTypes,
+	}, nil
 }
 
 func (a *TablesAdapter) maxScanRows() int {
@@ -408,6 +434,11 @@ func (a *TablesAdapter) UpsertTableRow(ctx context.Context, spaceID, tableSlug s
 	if a == nil || a.Store == nil {
 		return nil, ontology.ErrBackingUnavailable
 	}
+	if strings.TrimSpace(actor.UserID) != "" || strings.TrimSpace(actor.Role) != "" || len(actor.Attrs) > 0 {
+		ctx = tables.WithPrincipal(ctx, actor)
+	} else {
+		ctx = a.withPrincipalCtx(ctx)
+	}
 	tws, err := a.Store.GetTableBySlug(ctx, spaceID, tableSlug)
 	if err != nil {
 		return nil, err
@@ -430,6 +461,11 @@ func (a *TablesAdapter) UpsertTableRow(ctx context.Context, spaceID, tableSlug s
 func (a *TablesAdapter) DeleteTableRow(ctx context.Context, spaceID, tableSlug, recordID string, actor extsdk.Principal) error {
 	if a == nil || a.Store == nil {
 		return ontology.ErrBackingUnavailable
+	}
+	if strings.TrimSpace(actor.UserID) != "" || strings.TrimSpace(actor.Role) != "" || len(actor.Attrs) > 0 {
+		ctx = tables.WithPrincipal(ctx, actor)
+	} else {
+		ctx = a.withPrincipalCtx(ctx)
 	}
 	tws, err := a.Store.GetTableBySlug(ctx, spaceID, tableSlug)
 	if err != nil {

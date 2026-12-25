@@ -33,6 +33,70 @@ export class ApiError extends Error {
   }
 }
 
+export interface ApprovalRequiredInfo {
+  code: "APPROVAL_REQUIRED";
+  status?: string;
+  approval_id?: string;
+  batch_id?: string;
+  locked_fields: string[];
+  message: string;
+}
+
+export class ApprovalRequiredError extends ApiError {
+  readonly approvalId?: string;
+  readonly batchId?: string;
+  readonly lockedFields: ReadonlyArray<string>;
+  readonly approvalStatus?: string;
+
+  constructor(info: ApprovalRequiredInfo) {
+    super(202, info.message, info.message, "APPROVAL_REQUIRED");
+    this.name = "ApprovalRequiredError";
+    this.approvalId = info.approval_id;
+    this.batchId = info.batch_id;
+    this.lockedFields = info.locked_fields;
+    this.approvalStatus = info.status;
+  }
+}
+
+export function parseApprovalRequiredPayload(
+  raw: unknown,
+  _httpStatus?: number,
+): ApprovalRequiredInfo | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const code = typeof obj.code === "string" ? obj.code.trim() : "";
+  const status = typeof obj.status === "string" ? obj.status.trim() : "";
+  if (code !== "APPROVAL_REQUIRED") return null;
+  const lockedFields = Array.isArray(obj.locked_fields)
+    ? obj.locked_fields.filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+    : [];
+  const approvalId =
+    typeof obj.approval_id === "string" && obj.approval_id.trim()
+      ? obj.approval_id.trim()
+      : undefined;
+  const batchId =
+    typeof obj.batch_id === "string" && obj.batch_id.trim() ? obj.batch_id.trim() : undefined;
+  const message =
+    (typeof obj.message === "string" && obj.message.trim()) ||
+    (typeof obj.detail === "string" && obj.detail.trim()) ||
+    "Approval required before changes are applied";
+  return {
+    code: "APPROVAL_REQUIRED",
+    ...(status ? { status } : {}),
+    ...(approvalId ? { approval_id: approvalId } : {}),
+    ...(batchId ? { batch_id: batchId } : {}),
+    locked_fields: lockedFields,
+    message,
+  };
+}
+
+export function isApprovalRequiredError(err: unknown): err is ApprovalRequiredError {
+  return (
+    err instanceof ApprovalRequiredError ||
+    (err instanceof ApiError && (err.status === 202 || err.code === "APPROVAL_REQUIRED"))
+  );
+}
+
 export function extractErrorMessage(
   status: number,
   rawText: string,
@@ -417,7 +481,12 @@ export async function requestFormData<T>(
   if (!text.trim()) {
     return undefined as T;
   }
-  return JSON.parse(text) as T;
+  const parsed = JSON.parse(text) as T;
+  const approvalInfo = parseApprovalRequiredPayload(parsed, res.status);
+  if (approvalInfo && options?.throwOnError !== false) {
+    throw new ApprovalRequiredError(approvalInfo);
+  }
+  return parsed;
 }
 
 export async function requestJSON<T>(
@@ -478,6 +547,10 @@ export async function requestJSON<T>(
     return undefined as T;
   }
   const parsed = JSON.parse(text) as T;
+  const approvalInfo = parseApprovalRequiredPayload(parsed, res.status);
+  if (approvalInfo && options?.throwOnError !== false) {
+    throw new ApprovalRequiredError(approvalInfo);
+  }
 
   if (useEtag) {
     const etag = res.headers?.get?.("etag") || res.headers?.get?.("ETag");

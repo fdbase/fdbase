@@ -72,7 +72,13 @@ export interface TablesGalleryViewProps {
 }
 
 const GALLERY_VIRTUAL_THRESHOLD = 24;
-const GALLERY_VIRTUAL_COLS = 4;
+
+function computeGalleryColumnsForWidth(width: number): number {
+  if (width >= 1120) return 4;
+  if (width >= 820) return 3;
+  if (width >= 540) return 2;
+  return 1;
+}
 
 export function TablesGalleryView({
   spaceSlug,
@@ -94,6 +100,10 @@ export function TablesGalleryView({
   const [creating, setCreating] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
   const scrollParentRef = useRef<HTMLDivElement | null>(null);
+  const virtualizerRef = useRef<Virtualizer<HTMLDivElement, Element> | null>(null);
+  const [virtualCols, setVirtualCols] = useState<number>(() =>
+    typeof window !== "undefined" ? computeGalleryColumnsForWidth(window.innerWidth) : 4,
+  );
 
   const resolved = useMemo(
     () => resolveGalleryFields(fields, visibleFields, galleryConfig),
@@ -124,14 +134,36 @@ export function TablesGalleryView({
   );
 
   const shouldVirtualize = cards.length > GALLERY_VIRTUAL_THRESHOLD;
+
+  useEffect(() => {
+    if (!shouldVirtualize) return;
+    const node = scrollParentRef.current;
+    if (!node) return;
+    const updateCols = (width: number) => {
+      if (width > 0) {
+        const nextCols = computeGalleryColumnsForWidth(width);
+        setVirtualCols((prev) => (prev === nextCols ? prev : nextCols));
+      }
+    };
+    updateCols(node.clientWidth);
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width ?? node.clientWidth;
+      updateCols(width);
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [shouldVirtualize]);
+
   const virtualRows = useMemo(() => {
     if (!shouldVirtualize) return [] as GalleryCardModel[][];
+    const cols = Math.max(1, virtualCols);
     const rows: GalleryCardModel[][] = [];
-    for (let i = 0; i < cards.length; i += GALLERY_VIRTUAL_COLS) {
-      rows.push(cards.slice(i, i + GALLERY_VIRTUAL_COLS));
+    for (let i = 0; i < cards.length; i += cols) {
+      rows.push(cards.slice(i, i + cols));
     }
     return rows;
-  }, [cards, shouldVirtualize]);
+  }, [cards, shouldVirtualize, virtualCols]);
 
   const [virtualSnapshot, setVirtualSnapshot] = useState<{
     totalSize: number;
@@ -139,8 +171,11 @@ export function TablesGalleryView({
   }>({ totalSize: 0, items: [] });
 
   useEffect(() => {
-    if (!shouldVirtualize) return;
-    const rowEstimate = resolved.coverField ? 340 : 228;
+    if (!shouldVirtualize) {
+      virtualizerRef.current = null;
+      return;
+    }
+    const rowEstimate = resolved.coverField ? 348 : 236;
     const instance = new Virtualizer<HTMLDivElement, Element>({
       count: virtualRows.length,
       getScrollElement: () => scrollParentRef.current,
@@ -156,12 +191,16 @@ export function TablesGalleryView({
         });
       },
     });
+    virtualizerRef.current = instance;
     const cleanup = instance._didMount();
     instance._willUpdate();
     return () => {
       cleanup();
+      if (virtualizerRef.current === instance) {
+        virtualizerRef.current = null;
+      }
     };
-  }, [resolved.coverField, shouldVirtualize, virtualRows.length]);
+  }, [resolved.coverField, shouldVirtualize, virtualCols, virtualRows.length]);
 
   async function handleQuickCreate() {
     if (!onQuickAddRow || creating) return;
@@ -467,118 +506,153 @@ export function TablesGalleryView({
 
   return (
     <div className="min-w-0 max-w-full space-y-2.5">
-      {onChangeGalleryConfig && (
-        <div className="flex items-center justify-end">
-          <TonePopover
-            open={configOpen}
-            onOpenChange={setConfigOpen}
-            locale={toneLocale}
-            align="end"
-            title={t("tables.gallery.configTitle")}
-            showClose
-            className="w-72 max-w-[calc(100vw-1.5rem)]"
-            trigger={
-              <ToneButton variant="secondary" size="xs" className="gap-1.5">
-                <SlidersHorizontal
-                  className="h-3.5 w-3.5"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-                <span>{t("tables.gallery.configTitle")}</span>
-              </ToneButton>
-            }
-          >
-            <div className="space-y-3">
-              {attachmentFields.length > 0 && (
+      {(onChangeGalleryConfig || (shouldVirtualize && onQuickAddRow)) && (
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {shouldVirtualize && onQuickAddRow && (
+            <ToneButton
+              variant="secondary"
+              size="xs"
+              loading={creating}
+              onClick={() => void handleQuickCreate()}
+              className="gap-1.5"
+            >
+              <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+              <span>{t("tables.gallery.newCard")}</span>
+            </ToneButton>
+          )}
+          {onChangeGalleryConfig && (
+            <TonePopover
+              open={configOpen}
+              onOpenChange={setConfigOpen}
+              locale={toneLocale}
+              align="end"
+              title={t("tables.gallery.configTitle")}
+              showClose
+              className="w-72 max-w-[calc(100vw-1.5rem)]"
+              trigger={
+                <ToneButton variant="secondary" size="xs" className="gap-1.5">
+                  <SlidersHorizontal
+                    className="h-3.5 w-3.5"
+                    strokeWidth={TONE_ICON_STROKE}
+                    absoluteStrokeWidth
+                  />
+                  <span>{t("tables.gallery.configTitle")}</span>
+                </ToneButton>
+              }
+            >
+              <div className="space-y-3">
+                {attachmentFields.length > 0 && (
+                  <div className="space-y-1.5">
+                    <ToneLabel>{t("tables.gallery.coverField")}</ToneLabel>
+                    <ToneSelect
+                      size="sm"
+                      locale={toneLocale}
+                      value={resolved.coverField?.field_key ?? "__none__"}
+                      options={coverFieldOptions}
+                      onValueChange={(val) => onChangeGalleryConfig({ cover_field: val })}
+                    />
+                  </div>
+                )}
+
                 <div className="space-y-1.5">
-                  <ToneLabel>{t("tables.gallery.coverField")}</ToneLabel>
+                  <ToneLabel>{t("tables.gallery.titleField")}</ToneLabel>
                   <ToneSelect
                     size="sm"
                     locale={toneLocale}
-                    value={resolved.coverField?.field_key ?? "__none__"}
-                    options={coverFieldOptions}
-                    onValueChange={(val) => onChangeGalleryConfig({ cover_field: val })}
+                    value={galleryConfig.title_field ?? "__auto__"}
+                    options={titleFieldOptions}
+                    onValueChange={(val) =>
+                      onChangeGalleryConfig({ title_field: val === "__auto__" ? undefined : val })
+                    }
                   />
                 </div>
-              )}
 
-              <div className="space-y-1.5">
-                <ToneLabel>{t("tables.gallery.titleField")}</ToneLabel>
-                <ToneSelect
-                  size="sm"
-                  locale={toneLocale}
-                  value={galleryConfig.title_field ?? "__auto__"}
-                  options={titleFieldOptions}
-                  onValueChange={(val) =>
-                    onChangeGalleryConfig({ title_field: val === "__auto__" ? undefined : val })
-                  }
-                />
-              </div>
-
-              <div className="space-y-1.5 border-t border-[var(--tone-border-subtle)] pt-2">
-                <ToneLabel>{t("tables.gallery.cardFields")}</ToneLabel>
-                <div className="tone-scrollbar max-h-44 space-y-1 overflow-y-auto">
-                  {fields
-                    .filter((f) => f.id !== resolved.titleField?.id && f.type !== "auto_number")
-                    .map((f) => {
-                      const checked = activeCardFieldKeys.has(f.field_key);
-                      return (
-                        <ToneCheckbox
-                          key={f.id}
-                          size="sm"
-                          checked={checked}
-                          label={f.name}
-                          onCheckedChange={(nextChecked) => {
-                            const nextSet = new Set(activeCardFieldKeys);
-                            if (nextChecked) nextSet.add(f.field_key);
-                            else nextSet.delete(f.field_key);
-                            onChangeGalleryConfig({ card_fields: Array.from(nextSet) });
-                          }}
-                        />
-                      );
-                    })}
+                <div className="space-y-1.5 border-t border-[var(--tone-border-subtle)] pt-2">
+                  <ToneLabel>{t("tables.gallery.cardFields")}</ToneLabel>
+                  <div className="tone-scrollbar max-h-44 space-y-1 overflow-y-auto">
+                    {fields
+                      .filter((f) => f.id !== resolved.titleField?.id && f.type !== "auto_number")
+                      .map((f) => {
+                        const checked = activeCardFieldKeys.has(f.field_key);
+                        return (
+                          <ToneCheckbox
+                            key={f.id}
+                            size="sm"
+                            checked={checked}
+                            label={f.name}
+                            onCheckedChange={(nextChecked) => {
+                              const nextSet = new Set(activeCardFieldKeys);
+                              if (nextChecked) nextSet.add(f.field_key);
+                              else nextSet.delete(f.field_key);
+                              onChangeGalleryConfig({ card_fields: Array.from(nextSet) });
+                            }}
+                          />
+                        );
+                      })}
+                  </div>
                 </div>
               </div>
-            </div>
-          </TonePopover>
+            </TonePopover>
+          )}
         </div>
       )}
 
       {shouldVirtualize ? (
-        <div
-          ref={scrollParentRef}
-          role="list"
-          aria-label={t("tables.gallery.gridAria")}
-          className="tone-scrollbar max-h-[680px] min-w-0 max-w-full overflow-y-auto pr-1"
-        >
+        <div className="space-y-2.5">
           <div
-            style={{
-              height: `${virtualSnapshot.totalSize || virtualRows.length * (resolved.coverField ? 340 : 228)}px`,
-            }}
-            className="relative w-full"
+            ref={scrollParentRef}
+            role="list"
+            aria-label={t("tables.gallery.gridAria")}
+            className="tone-scrollbar max-h-[680px] min-w-0 max-w-full overflow-y-auto pr-1"
           >
-            {(virtualSnapshot.items.length > 0
-              ? virtualSnapshot.items
-              : virtualRows.slice(0, 6).map((_, idx) => ({
-                  key: idx,
-                  index: idx,
-                  start: idx * (resolved.coverField ? 340 : 228),
-                }))
-            ).map((vRow) => {
-              const rowCards = virtualRows[vRow.index] ?? [];
-              return (
-                <div
-                  key={String(vRow.key)}
-                  style={{
-                    transform: `translateY(${vRow.start}px)`,
-                  }}
-                  className="absolute top-0 left-0 grid w-full grid-cols-1 gap-3 pb-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
-                >
-                  {rowCards.map((card) => renderGalleryCard(card))}
-                </div>
-              );
-            })}
+            <div
+              style={{
+                height: `${virtualSnapshot.totalSize || virtualRows.length * (resolved.coverField ? 348 : 236)}px`,
+              }}
+              className="relative w-full"
+            >
+              {(virtualSnapshot.items.length > 0
+                ? virtualSnapshot.items
+                : virtualRows.slice(0, 6).map((_, idx) => ({
+                    key: idx,
+                    index: idx,
+                    start: idx * (resolved.coverField ? 348 : 236),
+                  }))
+              ).map((vRow) => {
+                const rowCards = virtualRows[vRow.index] ?? [];
+                return (
+                  <div
+                    key={String(vRow.key)}
+                    data-index={vRow.index}
+                    ref={(el) => {
+                      if (el) virtualizerRef.current?.measureElement(el);
+                    }}
+                    style={{
+                      transform: `translateY(${vRow.start}px)`,
+                      gridTemplateColumns: `repeat(${virtualCols}, minmax(0, 1fr))`,
+                    }}
+                    className="absolute top-0 left-0 grid w-full gap-3 pb-3"
+                  >
+                    {rowCards.map((card) => renderGalleryCard(card))}
+                  </div>
+                );
+              })}
+            </div>
           </div>
+          {onQuickAddRow && (
+            <div className="flex justify-center">
+              <ToneButton
+                variant="secondary"
+                size="sm"
+                loading={creating}
+                onClick={() => void handleQuickCreate()}
+                className="gap-1.5"
+              >
+                <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                {t("tables.gallery.newCard")}
+              </ToneButton>
+            </div>
+          )}
         </div>
       ) : (
         <div
