@@ -94,6 +94,34 @@ function isSafeImageSrc(src: string): boolean {
 }
 
 /**
+ * Strips a leading Markdown H1 (`# Heading`) when it duplicates a header title
+ * already rendered directly above the document body (e.g. Storefront / Public Portal).
+ */
+export function stripLeadingDuplicateHeading(markdown: string, headerTitle: string): string {
+  const normHeader = headerTitle.trim().replace(/\s+/g, " ").toLowerCase();
+  if (!normHeader || !markdown) return markdown;
+
+  const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
+  let firstNonEmpty = 0;
+  while (firstNonEmpty < lines.length && lines[firstNonEmpty].trim() === "") {
+    firstNonEmpty += 1;
+  }
+  if (firstNonEmpty >= lines.length) return markdown;
+
+  const h1Match = lines[firstNonEmpty].match(/^\s*#\s+(.+?)\s*#*\s*$/);
+  if (!h1Match) return markdown;
+
+  const h1Text = h1Match[1].trim().replace(/\s+/g, " ").toLowerCase();
+  if (h1Text !== normHeader) return markdown;
+
+  let nextIdx = firstNonEmpty + 1;
+  while (nextIdx < lines.length && lines[nextIdx].trim() === "") {
+    nextIdx += 1;
+  }
+  return lines.slice(nextIdx).join("\n");
+}
+
+/**
  * Gently heals unclosed inline markdown delimiters at the tail of an active streaming
  * block so bold/code/strike/links/math never flash raw markers while tokens arrive.
  */

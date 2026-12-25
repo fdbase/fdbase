@@ -104,7 +104,11 @@ export function formatWashIrregularReason(
   locale?: "zh" | "en",
 ): string {
   const trimmed = (raw ?? "").trim();
-  if (!trimmed) return t("kbLiving.wash.irregularHint");
+  if (!trimmed) {
+    return mergedCellCount > 0
+      ? t("kbLiving.wash.irregularMerged", { count: mergedCellCount })
+      : "";
+  }
 
   if (/Restricted|精细权限|越权泄露|\bACL\b/i.test(trimmed)) {
     return t("kbLiving.wash.reasonRestrictedSummary");
@@ -128,4 +132,24 @@ export function formatWashIrregularReason(
   }
 
   return trimmed;
+}
+
+/**
+ * Derives an updated Markdown target path from a user-edited target title while keeping
+ * the original suggested folder prefix intact.
+ */
+export function deriveWashTargetPath(title: string, baseSuggestedPath: string): string {
+  const cleanTitle = title
+    .trim()
+    .replace(/[\\/:*?"<>|]+/g, "-")
+    .replace(/\.{2,}/g, ".")
+    .replace(/^\.+|\.+$/g, "")
+    .trim();
+  if (!cleanTitle) return baseSuggestedPath;
+
+  const baseNorm = (baseSuggestedPath || "").replace(/\\/g, "/").replace(/^\/+/, "");
+  const lastSlash = baseNorm.lastIndexOf("/");
+  const parentDir = lastSlash >= 0 ? baseNorm.slice(0, lastSlash) : "";
+  const fileName = /\.md$/i.test(cleanTitle) ? cleanTitle : `${cleanTitle}.md`;
+  return parentDir ? `${parentDir}/${fileName}` : fileName;
 }

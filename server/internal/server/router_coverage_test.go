@@ -283,12 +283,12 @@ func TestRouterEdgeCases_SPA_Icons_DesktopReleases_SystemModules_AndAuthGate(t *
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Cache-Control"), "max-age=3600") {
 		t.Fatalf("GET /robots.txt: %d cc=%q", rec.Code, rec.Header().Get("Cache-Control"))
 	}
-	// API/Gateway/Apps paths must NOT fall back to index.html (404)
-	for _, p := range []string{"/api/v1/does-not-exist", "/gateway/v1/missing", "/apps/missing"} {
+	// API/Gateway/Apps/missing hashed static /assets/* paths must NOT fall back to index.html (404)
+	for _, p := range []string{"/api/v1/does-not-exist", "/gateway/v1/missing", "/apps/missing", "/assets/stale-chunk-deadbeef.js", "/assets/missing-style.css"} {
 		rec = httptest.NewRecorder()
 		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, p, nil))
 		if rec.Code != http.StatusNotFound {
-			t.Fatalf("expected 404 (no SPA fallback) for %s, got %d", p, rec.Code)
+			t.Fatalf("expected 404 (no SPA fallback) for %s, got %d (content-type=%q)", p, rec.Code, rec.Header().Get("Content-Type"))
 		}
 	}
 

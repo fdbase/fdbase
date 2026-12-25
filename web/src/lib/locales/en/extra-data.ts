@@ -4,7 +4,7 @@ export const extraDataEn: Record<keyof typeof extraDataZh, string> = {
   "vault.ext.dropHint": "Drop files here to upload",
   "vault.ext.previewMode": "Preview",
   "vault.ext.editMode": "Edit",
-  "vault.ext.copyUri": "Copy fdb:// link",
+  "vault.ext.copyUri": "Copy document link",
   "vault.ext.copiedUri": "Link copied",
   "vault.ext.askAiFile": "Ask AI about file",
   "vault.ext.renameMove": "Rename / Move",

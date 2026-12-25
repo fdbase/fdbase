@@ -272,10 +272,10 @@ describe("SSR & Static Regression Suite for #167 (CSP RollingNumber), #175 (Spac
     assert.match(kpiHtml, /font-variant-numeric:tabular-nums/);
 
     // Verify Go production CSP allows style-src-attr while forbidding injected <style> elements
-    const routerSrc = fs.readFileSync(
-      path.join(WEB_ROOT, "../server/internal/server/router.go"),
-      "utf8",
-    );
+    const routerSrc =
+      fs.readFileSync(path.join(WEB_ROOT, "../server/internal/server/router.go"), "utf8") +
+      "\n" +
+      fs.readFileSync(path.join(WEB_ROOT, "../server/internal/server/router_spa.go"), "utf8");
     assert.match(routerSrc, /style-src 'self' 'nonce-/);
     assert.match(routerSrc, /style-src-attr 'unsafe-inline'/);
     assert.equal(

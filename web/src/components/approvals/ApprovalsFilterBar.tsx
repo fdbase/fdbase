@@ -90,6 +90,8 @@ export function ApprovalsFilterBar({
   const kindOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
     () => [
       { value: "all", label: t("approvals.filter.allTypes") },
+      { value: "kb:doc_publish", label: t("approvals.filter.kind.kbDocPublish") },
+      { value: "kb:proposal_apply", label: t("approvals.filter.kind.kbProposalApply") },
       { value: "tool_l3", label: t("approvals.filter.kind.toolL3") },
       { value: "workflow_gate", label: t("approvals.filter.kind.workflowGate") },
       { value: "extract_import", label: t("approvals.filter.kind.extractImport") },

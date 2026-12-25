@@ -1,5 +1,5 @@
-import { CheckCircle2, RotateCcw, Send } from "lucide-react";
-import { Component, Suspense, lazy, type ErrorInfo, type ReactNode } from "react";
+import { AlertTriangle, Check, CheckCircle2, Copy, RotateCcw, Send } from "lucide-react";
+import { Component, type ErrorInfo, type ReactNode } from "react";
 
 import { TONE_ICON_STROKE } from "@/components/ui/icon-constants";
 import {
@@ -11,12 +11,84 @@ import {
 } from "@/lib/crash-capture";
 import type { ToneLocale } from "@/lib/tone-format";
 
-const LazyToneStatusView = lazy(() =>
-  import("@/components/ui/status-view").then((m) => ({ default: m.ToneStatusView })),
-);
-const LazyToneL2Disclosure = lazy(() =>
-  import("@/components/ui/l2-disclosure").then((m) => ({ default: m.ToneL2Disclosure })),
-);
+const CHUNK_RELOAD_STORAGE_KEY = "fdbase:chunk-reload-once";
+const CHUNK_RELOAD_WINDOW_MS = 60_000;
+
+const CHUNK_LOAD_ERROR_PATTERNS = [
+  /failed to fetch dynamically imported module/i,
+  /importing a module script failed/i,
+  /error loading dynamically imported module/i,
+  /loading chunk [\w-]+ failed/i,
+  /loading css chunk [\w-]+ failed/i,
+  /chunkloaderror/i,
+  /expected a javascript-or-wasm module script/i,
+];
+
+/**
+ * Returns true when an error looks like a stale/missing dynamic import chunk
+ * (e.g. an older cached index.html requesting hashed assets removed by a new deploy).
+ */
+export function isChunkLoadError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const candidate = error as { name?: unknown; message?: unknown };
+  const text = `${String(candidate.name ?? "")} ${String(candidate.message ?? "")}`;
+  return CHUNK_LOAD_ERROR_PATTERNS.some((re) => re.test(text));
+}
+
+/**
+ * Performs at most one automatic page reload within a 60s window per route when a dynamic
+ * import chunk fails to load, preventing infinite reload loops while seamlessly recovering
+ * stale browser sessions after a server release.
+ */
+export function tryAutoReloadOnceForChunkError(
+  error: unknown,
+  opts?: {
+    storage?: Pick<Storage, "getItem" | "setItem"> | null;
+    routeKey?: string;
+    nowMs?: number;
+    reload?: () => void;
+  },
+): boolean {
+  if (!isChunkLoadError(error)) return false;
+  const storage =
+    opts && "storage" in opts
+      ? opts.storage
+      : typeof window !== "undefined"
+        ? window.sessionStorage
+        : null;
+  const routeKey =
+    opts?.routeKey ??
+    (typeof window !== "undefined" ? `${window.location.pathname}${window.location.hash}` : "/");
+  const nowMs = opts?.nowMs ?? Date.now();
+  const reload =
+    opts?.reload ?? (typeof window !== "undefined" ? () => window.location.reload() : undefined);
+
+  if (!reload) return false;
+
+  if (storage) {
+    try {
+      const raw = storage.getItem(CHUNK_RELOAD_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { key?: string; ts?: number };
+        if (
+          parsed.key === routeKey &&
+          typeof parsed.ts === "number" &&
+          nowMs - parsed.ts >= 0 &&
+          nowMs - parsed.ts < CHUNK_RELOAD_WINDOW_MS
+        ) {
+          return false;
+        }
+      }
+      storage.setItem(CHUNK_RELOAD_STORAGE_KEY, JSON.stringify({ key: routeKey, ts: nowMs }));
+    } catch {
+      // Storage unavailable (e.g. private browsing quota): skip auto-reload to avoid loops.
+      return false;
+    }
+  }
+
+  reload();
+  return true;
+}
 
 export interface ErrorBoundaryProps {
   children: ReactNode;
@@ -38,10 +110,20 @@ interface ErrorBoundaryState {
   sendingNote: boolean;
   autoReported: boolean;
   reportOffline: boolean;
+  reloadingForUpdate: boolean;
+  copiedDiag: boolean;
 }
 
-const CRASH_FEEDBACK_COPY = {
+const BOUNDARY_COPY = {
   zh: {
+    defaultTitle: "页面暂时无法显示",
+    defaultDesc: "请尝试重新加载，或返回首页继续工作。",
+    chunkTitle: "系统已更新，需要刷新页面",
+    chunkDesc: "检测到新版本资源，请刷新页面以加载最新界面。",
+    chunkReloadingDesc: "检测到新版本资源，正在为您自动刷新页面…",
+    retryLabel: "重新加载",
+    refreshPageLabel: "刷新页面",
+    homeLabel: "返回 AI 指挥中心",
     savedOffline: "离线模式下已保存脱敏崩溃记录，可在帮助与反馈中导出离线包。",
     sentOk: "崩溃反馈已提交，感谢帮助我们快速修复！",
     autoHint: "已自动记录脱敏崩溃摘要。如有余力，可以补充一句刚才的操作帮助我们更快复现：",
@@ -49,8 +131,19 @@ const CRASH_FEEDBACK_COPY = {
     placeholder: "刚才点按了什么？（选填）",
     sending: "提交中…",
     send: "发送崩溃反馈",
+    detailsLabel: "查看脱敏技术详情与将发送的数据（供管理员排障）",
+    copyDiag: "复制脱敏诊断 JSON",
+    copiedDiag: "已复制",
   },
   en: {
+    defaultTitle: "This page ran into a problem",
+    defaultDesc: "Try reloading this page, or return to the home workspace.",
+    chunkTitle: "A new version is available",
+    chunkDesc: "Updated application assets were detected. Refresh the page to continue.",
+    chunkReloadingDesc: "Updated application assets were detected. Refreshing automatically…",
+    retryLabel: "Reload view",
+    refreshPageLabel: "Refresh page",
+    homeLabel: "Back to AI Hub",
     savedOffline:
       "Saved locally in offline mode. You can export an offline bundle via Help & Feedback.",
     sentOk: "Crash report sent. Thank you for helping us fix this!",
@@ -59,6 +152,9 @@ const CRASH_FEEDBACK_COPY = {
     placeholder: "What were you doing just now? (optional)",
     sending: "Sending…",
     send: "Send report",
+    detailsLabel: "Redacted technical details & report payload",
+    copyDiag: "Copy redacted JSON",
+    copiedDiag: "Copied",
   },
 } as const;
 
@@ -72,6 +168,8 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     sendingNote: false,
     autoReported: false,
     reportOffline: false,
+    reloadingForUpdate: false,
+    copiedDiag: false,
   };
 
   static getDerivedStateFromError(error: Error): Partial<ErrorBoundaryState> {
@@ -83,6 +181,8 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
       sendingNote: false,
       autoReported: false,
       reportOffline: false,
+      reloadingForUpdate: false,
+      copiedDiag: false,
     };
   }
 
@@ -91,7 +191,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     state: ErrorBoundaryState,
   ): Partial<ErrorBoundaryState> | null {
     if (props.resetKey !== state.prevResetKey) {
-      return { error: null, prevResetKey: props.resetKey };
+      return { error: null, prevResetKey: props.resetKey, reloadingForUpdate: false };
     }
     return null;
   }
@@ -99,6 +199,12 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error("[FDBase ErrorBoundary]", error, info.componentStack);
     recordBreadcrumb("error_boundary", error.message || error.name || "render_error");
+
+    if (tryAutoReloadOnceForChunkError(error)) {
+      this.setState({ reloadingForUpdate: true });
+      return;
+    }
+
     const crashId = this.state.crashId || generateClientUuid();
     const payload = buildClientCrashPayload({
       crashId,
@@ -118,7 +224,27 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   }
 
   private handleReset = () => {
-    this.setState({ error: null, userNote: "", noteSubmitted: false, sendingNote: false });
+    if (this.state.error && isChunkLoadError(this.state.error) && typeof window !== "undefined") {
+      window.location.reload();
+      return;
+    }
+    this.setState({
+      error: null,
+      userNote: "",
+      noteSubmitted: false,
+      sendingNote: false,
+      reloadingForUpdate: false,
+    });
+  };
+
+  private handleCopyDiag = async (diagnosticText: string) => {
+    try {
+      await navigator.clipboard.writeText(diagnosticText);
+      this.setState({ copiedDiag: true });
+      window.setTimeout(() => this.setState({ copiedDiag: false }), 2000);
+    } catch {
+      // Clipboard API unavailable in non-secure contexts
+    }
   };
 
   private handleSubmitNote = async () => {
@@ -143,21 +269,33 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   };
 
   render() {
-    const { error, crashId, userNote, noteSubmitted, sendingNote, autoReported, reportOffline } =
-      this.state;
+    const {
+      error,
+      crashId,
+      userNote,
+      noteSubmitted,
+      sendingNote,
+      autoReported,
+      reportOffline,
+      reloadingForUpdate,
+      copiedDiag,
+    } = this.state;
     if (!error) return this.props.children;
 
-    const isZh = this.props.locale === "zh";
-    const {
-      title = isZh ? "页面暂时无法显示" : "This page ran into a problem",
-      description = isZh
-        ? "请尝试重新加载，或返回首页继续工作。"
-        : "Try reloading this page, or return to the home workspace.",
-      retryLabel = isZh ? "重新加载" : "Reload view",
-      homeLabel = isZh ? "返回 AI 指挥中心" : "Back to AI Hub",
-      locale,
-      onGoHome,
-    } = this.props;
+    const copy = BOUNDARY_COPY[this.props.locale === "zh" ? "zh" : "en"];
+    const chunkErr = isChunkLoadError(error);
+    const title = chunkErr ? copy.chunkTitle : (this.props.title ?? copy.defaultTitle);
+    const description = chunkErr
+      ? reloadingForUpdate
+        ? copy.chunkReloadingDesc
+        : copy.chunkDesc
+      : (this.props.description ?? copy.defaultDesc);
+    const retryLabel = chunkErr
+      ? copy.refreshPageLabel
+      : (this.props.retryLabel ?? copy.retryLabel);
+    const homeLabel = this.props.homeLabel ?? copy.homeLabel;
+    const { onGoHome } = this.props;
+
     const rawDetail = [error.name, error.message].filter(Boolean).join(": ") || String(error);
     const errorDetail = redactSensitiveText(rawDetail);
     const previewPayload = buildClientCrashPayload({
@@ -170,100 +308,71 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     });
     const diagnosticText = JSON.stringify(previewPayload, null, 2);
 
-    const minimalFallback = (
-      <div
-        role="alert"
-        className="space-y-3 rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-6 text-center"
-      >
-        <h2 className="text-[length:var(--tone-text-base)] font-semibold text-[var(--tone-ink)]">
-          {title}
-        </h2>
-        <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-          {description}
-        </p>
-        <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-          <button
-            type="button"
-            onClick={this.handleReset}
-            className="tone-focus inline-flex items-center gap-1.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-accent-solid)] px-3 py-1.5 text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink-on-accent)]"
-          >
-            <RotateCcw
-              className="h-3.5 w-3.5"
+    // Inline zero-lazy fallback UI: NEVER depends on React.lazy chunks so stale deploy
+    // asset errors can never cascade into a blank white screen.
+    return (
+      <div className="mx-auto my-8 max-w-lg space-y-3 px-4" data-slot="error-boundary-fallback">
+        <div
+          role="alert"
+          className="space-y-3 rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-6 text-center"
+        >
+          <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] text-[var(--tone-danger-ink)]">
+            <AlertTriangle
+              className="h-5 w-5"
               strokeWidth={TONE_ICON_STROKE}
               absoluteStrokeWidth
               aria-hidden="true"
             />
-            {retryLabel}
-          </button>
-          {onGoHome && (
+          </div>
+          <h2 className="text-[length:var(--tone-text-base)] font-semibold text-[var(--tone-ink)]">
+            {title}
+          </h2>
+          <p className="text-[length:var(--tone-text-caption)] leading-relaxed text-[var(--tone-ink-muted)]">
+            {description}
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
             <button
               type="button"
-              onClick={() => {
-                this.setState({ error: null });
-                onGoHome();
-              }}
-              className="tone-focus inline-flex items-center rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] px-3 py-1.5 text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]"
+              onClick={this.handleReset}
+              className="tone-focus inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-accent-solid)] px-3.5 py-1.5 text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink-on-accent)] transition-opacity duration-[var(--tone-dur-micro)] hover:opacity-90"
             >
-              {homeLabel}
+              <RotateCcw
+                className="h-3.5 w-3.5"
+                strokeWidth={TONE_ICON_STROKE}
+                absoluteStrokeWidth
+                aria-hidden="true"
+              />
+              {retryLabel}
             </button>
-          )}
+            {onGoHome && !chunkErr && (
+              <button
+                type="button"
+                onClick={() => {
+                  this.setState({ error: null });
+                  onGoHome();
+                }}
+                className="tone-focus inline-flex cursor-pointer items-center rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] px-3.5 py-1.5 text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)] transition-colors duration-[var(--tone-dur-micro)] hover:bg-[var(--tone-bg-hover)]"
+              >
+                {homeLabel}
+              </button>
+            )}
+          </div>
         </div>
-      </div>
-    );
 
-    return (
-      <div className="mx-auto my-8 max-w-lg space-y-3">
-        <Suspense fallback={minimalFallback}>
-          <LazyToneStatusView
-            status="500"
-            code=""
-            locale={locale}
-            title={title}
-            description={description}
-            primaryAction={{
-              label: retryLabel,
-              onClick: this.handleReset,
-              icon: (
-                <RotateCcw
-                  className="h-3.5 w-3.5"
+        {!chunkErr && (
+          <div className="space-y-2.5 rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-4">
+            {noteSubmitted ? (
+              <div className="flex items-center gap-2 text-[length:var(--tone-text-sm)] text-[var(--tone-success)]">
+                <CheckCircle2
+                  className="h-4 w-4 shrink-0"
                   strokeWidth={TONE_ICON_STROKE}
                   absoluteStrokeWidth
-                  aria-hidden="true"
                 />
-              ),
-            }}
-            secondaryAction={
-              onGoHome
-                ? {
-                    label: homeLabel,
-                    onClick: () => {
-                      this.setState({ error: null });
-                      onGoHome();
-                    },
-                  }
-                : undefined
-            }
-          />
-        </Suspense>
-
-        <div className="space-y-2.5 rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-4">
-          {(() => {
-            const copy = CRASH_FEEDBACK_COPY[locale === "zh" ? "zh" : "en"];
-            if (noteSubmitted) {
-              return (
-                <div className="flex items-center gap-2 text-[length:var(--tone-text-sm)] text-[var(--tone-success)]">
-                  <CheckCircle2
-                    className="h-4 w-4 shrink-0"
-                    strokeWidth={TONE_ICON_STROKE}
-                    absoluteStrokeWidth
-                  />
-                  <span>{reportOffline ? copy.savedOffline : copy.sentOk}</span>
-                </div>
-              );
-            }
-            return (
+                <span>{reportOffline ? copy.savedOffline : copy.sentOk}</span>
+              </div>
+            ) : (
               <>
-                <p className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
+                <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-secondary)]">
                   {autoReported ? copy.autoHint : copy.manualHint}
                 </p>
                 <div className="flex flex-col gap-2 sm:flex-row">
@@ -278,7 +387,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
                     type="button"
                     disabled={sendingNote}
                     onClick={() => void this.handleSubmitNote()}
-                    className="tone-focus inline-flex shrink-0 items-center justify-center gap-1.5 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-3 py-1.5 text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)] transition-colors duration-[var(--tone-dur-micro)] hover:bg-[var(--tone-bg-hover)] disabled:opacity-60"
+                    className="tone-focus inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-3 py-1.5 text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)] transition-colors duration-[var(--tone-dur-micro)] hover:bg-[var(--tone-bg-hover)] disabled:opacity-60"
                   >
                     <Send
                       className="h-3.5 w-3.5"
@@ -290,28 +399,43 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
                   </button>
                 </div>
               </>
-            );
-          })()}
-        </div>
+            )}
+          </div>
+        )}
 
         {errorDetail && (
-          <Suspense fallback={null}>
-            <LazyToneL2Disclosure
-              variant="bordered"
-              label={
-                isZh
-                  ? "查看脱敏技术详情与将发送的数据（供管理员排障）"
-                  : "Redacted technical details & report payload"
-              }
-              copyValue={diagnosticText}
-              copyLabel={isZh ? "复制脱敏诊断 JSON" : "Copy redacted JSON"}
-              locale={locale}
-            >
-              <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+          <details className="rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] px-4 py-3">
+            <summary className="cursor-pointer select-none text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink-secondary)]">
+              {copy.detailsLabel}
+            </summary>
+            <div className="mt-2.5 space-y-2">
+              <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-[var(--tone-radius-sm)] bg-[var(--tone-bg-subtle)] p-2.5 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
                 {errorDetail}
               </pre>
-            </LazyToneL2Disclosure>
-          </Suspense>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => void this.handleCopyDiag(diagnosticText)}
+                  className="tone-focus inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--tone-radius-sm)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-2.5 py-1 text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink)] transition-colors duration-[var(--tone-dur-micro)] hover:bg-[var(--tone-bg-hover)]"
+                >
+                  {copiedDiag ? (
+                    <Check
+                      className="h-3.5 w-3.5 text-[var(--tone-success)]"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                  ) : (
+                    <Copy
+                      className="h-3.5 w-3.5"
+                      strokeWidth={TONE_ICON_STROKE}
+                      absoluteStrokeWidth
+                    />
+                  )}
+                  {copiedDiag ? copy.copiedDiag : copy.copyDiag}
+                </button>
+              </div>
+            </div>
+          </details>
         )}
       </div>
     );

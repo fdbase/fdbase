@@ -148,7 +148,10 @@ export function SpacesView({
     onSetMobilePane: setMobilePane,
     onToggleDir: treeState.handleToggleDir,
     onRevealPath: treeState.revealPath,
-    onRefreshTree: treeState.refreshTree,
+    onRefreshTree: () => {
+      treeState.refreshTree();
+      setStorefrontTick((n) => n + 1);
+    },
     onError: setError,
   });
 
@@ -179,7 +182,10 @@ export function SpacesView({
     spaceSlug: space.slug,
     t,
     onExpandDir: treeState.handleExpandDir,
-    onRefreshTree: treeState.refreshTree,
+    onRefreshTree: () => {
+      treeState.refreshTree();
+      setStorefrontTick((n) => n + 1);
+    },
     onError: setError,
     onWashFile: livingP1.setWashTargetPath,
   });
@@ -196,7 +202,10 @@ export function SpacesView({
     hasDirtyTextDraft: previewState.hasDirtyTextDraft,
     tRef,
     onOpenByRelPath: previewState.openByRelPath,
-    onRefreshTree: treeState.refreshTree,
+    onRefreshTree: () => {
+      treeState.refreshTree();
+      setStorefrontTick((n) => n + 1);
+    },
     onError: setError,
   });
 
@@ -375,7 +384,14 @@ export function SpacesView({
   return (
     <div className="min-w-0 max-w-full space-y-4">
       <TonePageHeader
-        title={space.name || t("nav.vault")}
+        title={
+          <span
+            className="block min-w-0 truncate whitespace-nowrap"
+            title={space.name || t("nav.vault")}
+          >
+            {space.name || t("nav.vault")}
+          </span>
+        }
         bordered={false}
         actions={
           <SpacesHeaderActions

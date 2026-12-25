@@ -54,6 +54,9 @@ const KIND_LABELS: Readonly<Record<string, { zh: string; en: string }>> = {
   extract_import: { zh: "AI 提取入表", en: "Extract & Import" },
   dev_work_publish: { zh: "应用发布上线", en: "App Publish" },
   git_write: { zh: "代码仓写入", en: "Git Write" },
+  "kb:doc_publish": { zh: "发布正式版手册", en: "Publish Handbook" },
+  "kb:doc_deprecate": { zh: "归档下线手册", en: "Deprecate Handbook" },
+  "kb:proposal_apply": { zh: "采纳知识更新建议", en: "Apply KB Update" },
 };
 
 export function formatApprovalKind(kind: string, isZh: boolean): string {

@@ -15,7 +15,7 @@ import {
 import { isAbortError } from "@/lib/http";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
-import { SafeMarkdown } from "@/lib/markdown";
+import { SafeMarkdown, stripLeadingDuplicateHeading } from "@/lib/markdown";
 import type { FdbNavigateHandler } from "@/lib/navigation";
 import { StorefrontMaterialsSection } from "./StorefrontMaterialsSection";
 import { StorefrontMetaDialog } from "./StorefrontMetaDialog";
@@ -354,7 +354,10 @@ export function FolderStorefrontView({
           data-slot="storefront-markdown"
           className="min-w-0 max-w-[72ch] [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto"
         >
-          <SafeMarkdown content={data.content_md} onNavigateUri={onNavigateUri} />
+          <SafeMarkdown
+            content={stripLeadingDuplicateHeading(data.content_md, heading)}
+            onNavigateUri={onNavigateUri}
+          />
         </article>
       ) : (
         <div className="rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-4 py-4">

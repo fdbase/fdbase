@@ -33,7 +33,11 @@ import { useI18n } from "@/lib/i18n";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
 import type { FdbNavigateHandler } from "@/lib/navigation";
 import { formatSecurityAlertText } from "./living-kb-p1-utils";
-import { formatWashIrregularReason, formatWashRecommendationReason } from "./wash-format";
+import {
+  deriveWashTargetPath,
+  formatWashIrregularReason,
+  formatWashRecommendationReason,
+} from "./wash-format";
 import { WashMarkdownPreview } from "./WashMarkdownPreview";
 import { WashTablePlanPreview } from "./WashTablePlanPreview";
 
@@ -87,6 +91,7 @@ export function WashOnIngestModal({
 
   const [titleDraft, setTitleDraft] = useState("");
   const [targetPathDraft, setTargetPathDraft] = useState("");
+  const [targetPathTouched, setTargetPathTouched] = useState(false);
   const [markdownDraft, setMarkdownDraft] = useState("");
   const [mdTab, setMdTab] = useState<"preview" | "edit">("preview");
   const [submitAsProposal, setSubmitAsProposal] = useState(false);
@@ -141,6 +146,7 @@ export function WashOnIngestModal({
         setFetchState({ key: requestKey, data: res, error: null });
         setTitleDraft(res.suggested_title || "");
         setTargetPathDraft(res.suggested_target_path || "");
+        setTargetPathTouched(false);
         setMarkdownDraft(res.markdown_preview?.cleaned_markdown || "");
         setCommitResult(null);
       })
@@ -238,15 +244,6 @@ export function WashOnIngestModal({
 
   const numericAudit = preview?.markdown_preview?.numeric_audit;
   const tablePlan = preview?.table_plan;
-  const isIrregularTable = Boolean(
-    tablePlan &&
-    (tablePlan.recommended_mode === "summary_card" ||
-      Boolean(tablePlan.irregular_reason) ||
-      tablePlan.merged_cell_count > 0),
-  );
-  const formattedReason = preview
-    ? formatWashRecommendationReason(preview.recommendation_reason, preview, t, toneLocale)
-    : "";
   const formattedIrregularReason = tablePlan
     ? formatWashIrregularReason(
         tablePlan.irregular_reason,
@@ -254,6 +251,14 @@ export function WashOnIngestModal({
         t,
         toneLocale,
       )
+    : "";
+  const isIrregularTable = Boolean(
+    tablePlan &&
+    formattedIrregularReason &&
+    (Boolean(tablePlan.irregular_reason?.trim()) || tablePlan.merged_cell_count > 0),
+  );
+  const formattedReason = preview
+    ? formatWashRecommendationReason(preview.recommendation_reason, preview, t, toneLocale)
     : "";
 
   return (
@@ -567,7 +572,14 @@ export function WashOnIngestModal({
                   size="sm"
                   disabled={committing}
                   value={titleDraft}
-                  onChange={(e) => setTitleDraft(e.target.value)}
+                  onChange={(e) => {
+                    const nextTitle = e.target.value;
+                    setTitleDraft(nextTitle);
+                    if (!targetPathTouched && effectiveMode !== "table") {
+                      const basePath = preview?.suggested_target_path || targetPathDraft;
+                      setTargetPathDraft(deriveWashTargetPath(nextTitle, basePath));
+                    }
+                  }}
                 />
               </div>
               {effectiveMode !== "table" && (
@@ -580,7 +592,10 @@ export function WashOnIngestModal({
                     size="sm"
                     disabled={committing}
                     value={targetPathDraft}
-                    onChange={(e) => setTargetPathDraft(e.target.value)}
+                    onChange={(e) => {
+                      setTargetPathTouched(true);
+                      setTargetPathDraft(e.target.value);
+                    }}
                     className="font-mono"
                   />
                 </div>

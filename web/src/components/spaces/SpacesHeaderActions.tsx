@@ -56,11 +56,14 @@ export function SpacesHeaderActions({
     Boolean(onOpenProposals) && (!isPersonal || pendingProposalsCount > 0);
 
   return (
-    <div className="flex max-w-full flex-wrap items-center gap-1.5 sm:gap-2">
+    <div
+      data-slot="spaces-header-actions"
+      className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 sm:gap-2"
+    >
       <ToneButton
         variant={hasDirtyTextDraft ? "secondary" : "primary"}
         size="sm"
-        className="tone-touch-target"
+        className="tone-touch-target shrink-0 whitespace-nowrap"
         disabled={uploading}
         loading={uploading}
         onClick={onUpload}
@@ -68,11 +71,21 @@ export function SpacesHeaderActions({
         <Upload className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
         {t("vault.uploadFile")}
       </ToneButton>
-      <ToneButton variant="secondary" size="sm" className="tone-touch-target" onClick={onNewFolder}>
+      <ToneButton
+        variant="secondary"
+        size="sm"
+        className="tone-touch-target shrink-0 whitespace-nowrap"
+        onClick={onNewFolder}
+      >
         <FolderPlus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
         {t("vault.newFolder")}
       </ToneButton>
-      <ToneButton variant="secondary" size="sm" className="tone-touch-target" onClick={onNewDoc}>
+      <ToneButton
+        variant="secondary"
+        size="sm"
+        className="tone-touch-target shrink-0 whitespace-nowrap"
+        onClick={onNewDoc}
+      >
         <FilePlus2 className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
         {t("vault.newDoc")}
       </ToneButton>
@@ -80,7 +93,7 @@ export function SpacesHeaderActions({
         <ToneButton
           variant="secondary"
           size="sm"
-          className="tone-touch-target"
+          className="tone-touch-target shrink-0 whitespace-nowrap"
           onClick={onAskAssistant}
         >
           <MessageSquarePlus
@@ -95,7 +108,7 @@ export function SpacesHeaderActions({
         <ToneButton
           variant={pendingProposalsCount > 0 ? "secondary" : "ghost"}
           size="sm"
-          className="tone-touch-target"
+          className="tone-touch-target shrink-0 whitespace-nowrap"
           onClick={onOpenProposals}
           data-slot="spaces-proposals-trigger"
         >
@@ -112,7 +125,12 @@ export function SpacesHeaderActions({
           )}
         </ToneButton>
       )}
-      <ToneButton variant="ghost" size="sm" className="tone-touch-target" onClick={onOpenHealth}>
+      <ToneButton
+        variant="ghost"
+        size="sm"
+        className="tone-touch-target shrink-0 whitespace-nowrap"
+        onClick={onOpenHealth}
+      >
         <Activity className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
         {t("kbLiving.health.button")}
       </ToneButton>
@@ -120,7 +138,7 @@ export function SpacesHeaderActions({
         <ToneButton
           variant="ghost"
           size="sm"
-          className="tone-touch-target"
+          className="tone-touch-target shrink-0 whitespace-nowrap"
           onClick={onOpenSharePortal}
           data-slot="spaces-share-portal-trigger"
         >
@@ -135,7 +153,7 @@ export function SpacesHeaderActions({
           loading={refreshing}
           onClick={onRefresh}
           aria-label={t("vault.refreshDir")}
-          className="tone-touch-target"
+          className="tone-touch-target shrink-0"
         >
           <RefreshCw className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
         </ToneButton>

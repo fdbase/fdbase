@@ -427,6 +427,7 @@ describe("WashOnIngestModal 3-second confirmation card", () => {
         header_row_index: 2,
         skip_rows: [0, 1],
         exclude_summary_rows: true,
+        dropped_summary_rows: 1,
         columns: [
           { source_idx: 0, key: "sku", name: "产品型号", field_type: "text" },
           {
