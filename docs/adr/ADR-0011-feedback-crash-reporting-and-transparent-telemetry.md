@@ -1,8 +1,8 @@
-# ADR-0009: 全端崩溃自动捕获反馈、常驻帮助支持与透明可控产品遥测（`ingest.fdbase.com`）
+# ADR-0011: 全端崩溃自动捕获反馈、常驻帮助支持与透明可控产品遥测（`ingest.fdbase.com`）
 
 - **状态**：`Accepted`
 - **日期**：2026-12-25
-- **决策索引**：`docs/DECISIONS.md` #30
+- **决策索引**：`docs/DECISIONS.md` #33
 - **影响范围**：`fdbase`（`server/` · `web/` · `deploy/` · `docs/`）· `fdbase-desktop`（`edge/` · `desktop/`）· `fdbase-mobile`（`android/` · `ios/` · `shared/`）· `fdbase-site`（`ingest-worker/` · `src/pages/SecurityPage.tsx`）
 
 ---
@@ -82,7 +82,7 @@ FDBase 已完成三层架构封版与「1 底座 + 2 客户端 + 生态仓 + 官
 
 ## 5. 分阶段落地与迁移路径
 
-1. **Wave 0**：落盘 `ADR-0009`、`DECISIONS.md #30` 与跨端脱敏黄金向量 `docs/contracts/diagnostics-redaction-golden.json`。
+1. **Wave 0**：落盘 `ADR-0011`、`DECISIONS.md #33` 与跨端脱敏黄金向量 `docs/contracts/diagnostics-redaction-golden.json`。
 2. **Wave 1（`fdbase-site`）**：实现并测试 `ingest-worker/`（Worker + D1 Schema + R2 + 限流 + 脱敏 + 告警 + 内部管理台）及更新 `SecurityPage.tsx`。
 3. **Wave 2（`fdbase`）**：实现服务端 `core/ops` + `api/ops` + OpenAPI + 四态部署联动，完成 Web 端崩溃引导、常驻反馈抽屉、初始化向导与设置开关。
 4. **Wave 3（`fdbase-desktop` & `fdbase-mobile`）**：并行完成 Rust `edge-core` + Electron 薄钩子、Android Kotlin + iOS Swift 原生闭环。

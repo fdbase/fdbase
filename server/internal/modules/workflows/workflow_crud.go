@@ -43,12 +43,48 @@ func (s *Service) CreateWorkflow(ctx context.Context, in CreateWorkflowInput) (W
 	if steps == nil {
 		steps = make([]WorkflowStep, 0)
 	}
-	if err := validateSteps(steps); err != nil {
+	schemaVersion := in.SchemaVersion
+	if schemaVersion == 0 {
+		if in.Graph != nil && len(in.Graph.Nodes) > 0 {
+			schemaVersion = 2
+		} else {
+			schemaVersion = 1
+		}
+	}
+	if schemaVersion != 1 && schemaVersion != 2 {
+		return Workflow{}, fmt.Errorf("%w: unsupported schema_version %d", ErrInvalidInput, schemaVersion)
+	}
+	allowDAGStepTypes := schemaVersion == 2 || (in.Graph != nil && len(in.Graph.Nodes) > 0)
+	if err := validateStepsForSchema(steps, allowDAGStepTypes); err != nil {
 		return Workflow{}, err
 	}
 	stepsJSON, err := json.Marshal(steps)
 	if err != nil {
 		return Workflow{}, fmt.Errorf("workflows: marshal steps: %w", err)
+	}
+
+	graphJSON := json.RawMessage(`{}`)
+	if in.Graph != nil && len(in.Graph.Nodes) > 0 {
+		normGraph := NormalizeWorkflowGraph(*in.Graph)
+		if err := ValidateWorkflowGraph(normGraph); err != nil {
+			return Workflow{}, err
+		}
+		b, err := json.Marshal(normGraph)
+		if err != nil {
+			return Workflow{}, fmt.Errorf("workflows: marshal graph: %w", err)
+		}
+		graphJSON = b
+	} else if schemaVersion == 2 {
+		return Workflow{}, fmt.Errorf("%w: schema_version=2 requires non-empty graph.nodes", ErrInvalidGraph)
+	}
+
+	publishedAsTool := false
+	if in.PublishedAsTool != nil {
+		publishedAsTool = *in.PublishedAsTool
+	}
+	toolSchema, err := normalizeJSONObject("tool_schema", in.ToolSchema)
+	if err != nil {
+		return Workflow{}, err
 	}
 
 	runAsSP := true
@@ -61,28 +97,38 @@ func (s *Service) CreateWorkflow(ctx context.Context, in CreateWorkflowInput) (W
 	}
 
 	var (
-		wf         Workflow
-		rawSteps   []byte
-		rawTrigCfg []byte
+		wf            Workflow
+		rawSteps      []byte
+		rawTrigCfg    []byte
+		rawGraph      []byte
+		rawToolSchema []byte
 	)
 	err = s.pool.QueryRow(ctx, `
 		INSERT INTO workflows (
 			org_id, space_id, name, description,
-			run_as_service_principal, trigger_type, trigger_config, steps, enabled, version
+			run_as_service_principal, trigger_type, trigger_config, steps,
+			schema_version, graph_json, published_as_tool, tool_schema_json,
+			enabled, version
 		) VALUES (
 			$1::uuid, $2::uuid, $3, $4,
-			$5, $6, $7::jsonb, $8::jsonb, $9, 1
+			$5, $6, $7::jsonb, $8::jsonb,
+			$9, $10::jsonb, $11, $12::jsonb,
+			$13, 1
 		)
 		RETURNING
 			id::text, org_id::text, space_id::text, name, description,
-			run_as_service_principal, trigger_type, trigger_config, steps, enabled, version,
-			created_at, updated_at
+			run_as_service_principal, trigger_type, trigger_config, steps,
+			schema_version, graph_json, published_as_tool, tool_schema_json,
+			enabled, version, created_at, updated_at
 	`, orgID, spaceID, name, strings.TrimSpace(in.Description),
-		runAsSP, triggerType, string(triggerCfg), string(stepsJSON), enabled,
+		runAsSP, triggerType, string(triggerCfg), string(stepsJSON),
+		schemaVersion, string(graphJSON), publishedAsTool, string(toolSchema),
+		enabled,
 	).Scan(
 		&wf.ID, &wf.OrgID, &wf.SpaceID, &wf.Name, &wf.Description,
-		&wf.RunAsServicePrincipal, &wf.TriggerType, &rawTrigCfg, &rawSteps, &wf.Enabled, &wf.Version,
-		&wf.CreatedAt, &wf.UpdatedAt,
+		&wf.RunAsServicePrincipal, &wf.TriggerType, &rawTrigCfg, &rawSteps,
+		&wf.SchemaVersion, &rawGraph, &wf.PublishedAsTool, &rawToolSchema,
+		&wf.Enabled, &wf.Version, &wf.CreatedAt, &wf.UpdatedAt,
 	)
 	if err != nil {
 		return Workflow{}, fmt.Errorf("workflows: insert workflow: %w", err)
@@ -90,6 +136,10 @@ func (s *Service) CreateWorkflow(ctx context.Context, in CreateWorkflowInput) (W
 	wf.SpaceSlug = spaceSlug
 	wf.TriggerConfig = json.RawMessage(rawTrigCfg)
 	wf.Steps = unmarshalStepsSafe(rawSteps)
+	wf.Graph = unmarshalGraphSafe(rawGraph)
+	if len(rawToolSchema) > 2 {
+		wf.ToolSchema = json.RawMessage(rawToolSchema)
+	}
 
 	if in.Schedule != nil {
 		schedIn := *in.Schedule
@@ -144,7 +194,9 @@ func (s *Service) ListWorkflows(ctx context.Context, filter ListWorkflowsFilter)
 		SELECT
 			w.id::text, w.org_id::text, w.space_id::text, COALESCE(sp.slug, ''),
 			w.name, w.description, w.run_as_service_principal,
-			w.trigger_type, w.trigger_config, w.steps, w.enabled, w.version,
+			w.trigger_type, w.trigger_config, w.steps,
+			w.schema_version, w.graph_json, w.published_as_tool, w.tool_schema_json,
+			w.enabled, w.version,
 			COALESCE(w.webhook_token, ''), (COALESCE(w.webhook_secret_enc, '') <> ''),
 			w.created_at, w.updated_at,
 			COALESCE(sc.id::text, ''), COALESCE(sc.cron_expr, ''), COALESCE(sc.timezone, ''),
@@ -210,7 +262,9 @@ func (s *Service) GetWorkflow(ctx context.Context, id string) (Workflow, error) 
 		SELECT
 			w.id::text, w.org_id::text, w.space_id::text, COALESCE(sp.slug, ''),
 			w.name, w.description, w.run_as_service_principal,
-			w.trigger_type, w.trigger_config, w.steps, w.enabled, w.version,
+			w.trigger_type, w.trigger_config, w.steps,
+			w.schema_version, w.graph_json, w.published_as_tool, w.tool_schema_json,
+			w.enabled, w.version,
 			COALESCE(w.webhook_token, ''), (COALESCE(w.webhook_secret_enc, '') <> ''),
 			w.created_at, w.updated_at,
 			COALESCE(sc.id::text, ''), COALESCE(sc.cron_expr, ''), COALESCE(sc.timezone, ''),
@@ -293,19 +347,67 @@ func (s *Service) UpdateWorkflow(ctx context.Context, id string, in UpdateWorkfl
 			return Workflow{}, err
 		}
 	}
+	schemaVersion := cur.SchemaVersion
+	if schemaVersion <= 0 {
+		schemaVersion = 1
+	}
+	if in.SchemaVersion != nil {
+		if *in.SchemaVersion != 1 && *in.SchemaVersion != 2 {
+			return Workflow{}, fmt.Errorf("%w: unsupported schema_version %d", ErrInvalidInput, *in.SchemaVersion)
+		}
+		schemaVersion = *in.SchemaVersion
+	}
+	graph := cur.Graph
+	if in.Graph != nil {
+		if len(in.Graph.Nodes) > 0 {
+			norm := NormalizeWorkflowGraph(*in.Graph)
+			if err := ValidateWorkflowGraph(norm); err != nil {
+				return Workflow{}, err
+			}
+			graph = &norm
+			if in.SchemaVersion == nil {
+				schemaVersion = 2
+			}
+		} else {
+			graph = nil
+		}
+	}
 	steps := cur.Steps
 	if in.Steps != nil {
 		steps = *in.Steps
 		if steps == nil {
 			steps = make([]WorkflowStep, 0)
 		}
-		if err := validateSteps(steps); err != nil {
+		allowDAGStepTypes := schemaVersion == 2 || (graph != nil && len(graph.Nodes) > 0)
+		if err := validateStepsForSchema(steps, allowDAGStepTypes); err != nil {
 			return Workflow{}, err
 		}
 	}
 	stepsJSON, err := json.Marshal(steps)
 	if err != nil {
 		return Workflow{}, fmt.Errorf("workflows: marshal steps: %w", err)
+	}
+	graphJSON := json.RawMessage(`{}`)
+	if graph != nil && len(graph.Nodes) > 0 {
+		b, err := json.Marshal(graph)
+		if err != nil {
+			return Workflow{}, fmt.Errorf("workflows: marshal graph: %w", err)
+		}
+		graphJSON = b
+	}
+	publishedAsTool := cur.PublishedAsTool
+	if in.PublishedAsTool != nil {
+		publishedAsTool = *in.PublishedAsTool
+	}
+	toolSchema := cur.ToolSchema
+	if len(in.ToolSchema) > 0 {
+		toolSchema, err = normalizeJSONObject("tool_schema", in.ToolSchema)
+		if err != nil {
+			return Workflow{}, err
+		}
+	}
+	if len(toolSchema) == 0 {
+		toolSchema = json.RawMessage(`{}`)
 	}
 	enabled := cur.Enabled
 	if in.Enabled != nil {
@@ -320,11 +422,16 @@ func (s *Service) UpdateWorkflow(ctx context.Context, id string, in UpdateWorkfl
 		    trigger_type = $5,
 		    trigger_config = $6::jsonb,
 		    steps = $7::jsonb,
-		    enabled = $8,
+		    schema_version = $8,
+		    graph_json = $9::jsonb,
+		    published_as_tool = $10,
+		    tool_schema_json = $11::jsonb,
+		    enabled = $12,
 		    version = version + 1,
 		    updated_at = now()
 		WHERE id = $1::uuid
-	`, id, name, description, runAsSP, triggerType, string(triggerCfg), string(stepsJSON), enabled)
+	`, id, name, description, runAsSP, triggerType, string(triggerCfg), string(stepsJSON),
+		schemaVersion, string(graphJSON), publishedAsTool, string(toolSchema), enabled)
 	if err != nil {
 		return Workflow{}, fmt.Errorf("workflows: update workflow: %w", err)
 	}

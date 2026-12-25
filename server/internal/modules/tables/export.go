@@ -28,6 +28,11 @@ func (s *Store) ExportXLSX(ctx context.Context, tableID string, canViewSensitive
 		return err
 	}
 
+	govPol, principal, err := s.resolveGovernance(ctx, schema)
+	if err != nil {
+		return err
+	}
+
 	visibleFields := make([]Field, 0, len(schema.Fields))
 	for _, f := range schema.Fields {
 		if f.Sensitive && !canViewSensitive {
@@ -35,6 +40,7 @@ func (s *Store) ExportXLSX(ctx context.Context, tableID string, canViewSensitive
 		}
 		visibleFields = append(visibleFields, f)
 	}
+	visibleFields = filterExportFieldsByPSP(govPol, principal, visibleFields)
 
 	f := excelize.NewFile()
 	defer func() { _ = f.Close() }()
@@ -62,16 +68,23 @@ func (s *Store) ExportXLSX(ctx context.Context, tableID string, canViewSensitive
 		return fmt.Errorf("write xlsx header row: %w", err)
 	}
 
-	// Stream records in bounded batches to keep memory flat.
+	// Stream records in bounded Keyset cursor batches (O(N) via auto_number > cursor) to keep memory flat.
 	rowIdx := 2
-	offset := 0
+	var (
+		hasCursor      bool
+		lastAutoNumber int64
+	)
 	for {
-		res, err := s.QueryRecords(ctx, schema.Table.ID, QueryRecordsInput{
+		qIn := QueryRecordsInput{
 			Limit:            exportBatchSize,
-			Offset:           offset,
 			CanViewSensitive: canViewSensitive,
+			SkipTotal:        true,
 			Sorts:            []QuerySort{{Field: "auto_number", Desc: false}},
-		})
+		}
+		if hasCursor {
+			qIn.Filters = []QueryFilter{{Field: "auto_number", Op: "gt", Value: lastAutoNumber}}
+		}
+		res, err := s.QueryRecords(ctx, schema.Table.ID, qIn)
 		if err != nil {
 			return err
 		}
@@ -104,8 +117,9 @@ func (s *Store) ExportXLSX(ctx context.Context, tableID string, canViewSensitive
 			rowIdx++
 		}
 
-		offset += len(res.Items)
-		if int64(offset) >= res.Total || len(res.Items) < exportBatchSize {
+		lastAutoNumber = res.Items[len(res.Items)-1].AutoNumber
+		hasCursor = true
+		if len(res.Items) < exportBatchSize || res.NextCursor == "" {
 			break
 		}
 	}

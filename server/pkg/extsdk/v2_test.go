@@ -1,6 +1,7 @@
 package extsdk_test
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -165,6 +166,90 @@ func TestPrincipalRoleAndScopeChecks(t *testing.T) {
 	}
 	if !p.HasScope("space:read") || !p.HasScope("git:pull") || p.HasScope("tables:write") {
 		t.Fatal("unexpected HasScope behavior")
+	}
+}
+
+func TestTrustedESMManifestV2AndHostSDKRange(t *testing.T) {
+	validJSON := []byte(`{
+	  "schemaVersion": "fdbase.ext/v2",
+	  "id": "fdbase.plugin-tables-pro",
+	  "slug": "plugin-tables-pro",
+	  "version": "1.0.0",
+	  "name": { "en": "Tables Pro" },
+	  "license": "Apache-2.0",
+	  "runtime": { "tier": "declarative", "transport": "none" },
+	  "ui": {
+	    "renderMode": "trusted_esm",
+	    "hostSdkRange": ">=1.0.0 <2.0.0",
+	    "entry": "/api/v1/ext/trusted-esm/plugin-tables-pro/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/entry.mjs"
+	  }
+	}`)
+	m, err := extsdk.ParseManifestV2(validJSON)
+	if err != nil {
+		t.Fatalf("ParseManifestV2 trusted_esm failed: %v", err)
+	}
+	if !m.UsesTrustedESM() {
+		t.Fatal("expected UsesTrustedESM() = true")
+	}
+	if m.EffectiveHostSDKRange() != ">=1.0.0 <2.0.0" {
+		t.Fatalf("EffectiveHostSDKRange() = %q", m.EffectiveHostSDKRange())
+	}
+
+	// Missing hostSdkRange on trusted_esm MUST fail validation.
+	missingRange := []byte(`{
+	  "schemaVersion": "fdbase.ext/v2",
+	  "id": "fdbase.plugin-tables-pro",
+	  "slug": "plugin-tables-pro",
+	  "version": "1.0.0",
+	  "name": { "en": "Tables Pro" },
+	  "license": "Apache-2.0",
+	  "runtime": { "tier": "declarative", "transport": "none" },
+	  "ui": { "renderMode": "trusted_esm" }
+	}`)
+	if _, err := extsdk.ParseManifestV2(missingRange); err == nil || !strings.Contains(err.Error(), "hostSdkRange") {
+		t.Fatalf("expected missing hostSdkRange error, got %v", err)
+	}
+
+	// External origin entry URL on trusted_esm MUST fail validation.
+	externalEntry := []byte(`{
+	  "schemaVersion": "fdbase.ext/v2",
+	  "id": "fdbase.plugin-tables-pro",
+	  "slug": "plugin-tables-pro",
+	  "version": "1.0.0",
+	  "name": { "en": "Tables Pro" },
+	  "license": "Apache-2.0",
+	  "runtime": { "tier": "declarative", "transport": "none" },
+	  "ui": {
+	    "renderMode": "trusted_esm",
+	    "hostSdkRange": ">=1.0.0 <2.0.0",
+	    "entry": "https://evil.example/bundle.mjs"
+	  }
+	}`)
+	if _, err := extsdk.ParseManifestV2(externalEntry); err == nil {
+		t.Fatal("expected external https entry URL on trusted_esm to be rejected")
+	}
+
+	// HostSDKRange SemVer range checks.
+	if err := extsdk.ValidateHostSDKRange("1.0.0", ">=1.0.0 <2.0.0"); err != nil {
+		t.Fatalf("expected 1.0.0 to satisfy >=1.0.0 <2.0.0: %v", err)
+	}
+	if err := extsdk.ValidateHostSDKRange("1.5.2", "^1.0.0"); err != nil {
+		t.Fatalf("expected 1.5.2 to satisfy ^1.0.0: %v", err)
+	}
+	if err := extsdk.ValidateHostSDKRange("1.2.9", "~1.2.0"); err != nil {
+		t.Fatalf("expected 1.2.9 to satisfy ~1.2.0: %v", err)
+	}
+	if err := extsdk.ValidateHostSDKRange("2.1.0", ">=1.0.0 <1.5.0 || >=2.0.0 <3.0.0"); err != nil {
+		t.Fatalf("expected 2.1.0 to satisfy OR range: %v", err)
+	}
+
+	err = extsdk.ValidateHostSDKRange("2.0.0", ">=1.0.0 <2.0.0")
+	if !errors.Is(err, extsdk.ErrIncompatibleHostSDK) {
+		t.Fatalf("expected ErrIncompatibleHostSDK, got %v", err)
+	}
+	var incompat *extsdk.HostSDKIncompatibleError
+	if !errors.As(err, &incompat) || incompat.HostVersion != "2.0.0" {
+		t.Fatalf("expected structured *HostSDKIncompatibleError, got %#v", err)
 	}
 }
 

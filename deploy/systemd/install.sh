@@ -722,7 +722,7 @@ prepare_directories_and_master_key() {
 
   run_cmd mkdir -p "$CONFIG_DIR" "$(dirname "$WEB_DIST_DIR")"
   run_cmd "${BIN_DIR}/fdbased" --init-dirs --data-dir "$DATA_DIR"
-  run_cmd mkdir -p "${DATA_DIR}/cache/updates"
+  run_cmd mkdir -p "${DATA_DIR}/cache/updates" "${DATA_DIR}/trusted-esm"
 
   run_cmd chown -R "${FDBASED_USER}:${FDBASED_USER}" "$DATA_DIR"
   run_cmd chown "${FDBASED_USER}:${AGENT_USER}" \
@@ -755,7 +755,8 @@ prepare_directories_and_master_key() {
     "${DATA_DIR}/shared-cache" \
     "${DATA_DIR}/skills" \
     "${DATA_DIR}/brand" \
-    "${DATA_DIR}/apps"
+    "${DATA_DIR}/apps" \
+    "${DATA_DIR}/trusted-esm"
   run_cmd chmod 0770 "${DATA_DIR}/spaces" "${DATA_DIR}/sessions" "${DATA_DIR}/runtime/sessions" "${DATA_DIR}/runtime/supervisor"
 
   local key_file="${DATA_DIR}/.master.key"

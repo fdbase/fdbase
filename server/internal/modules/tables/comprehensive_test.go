@@ -799,9 +799,14 @@ func TestPG17_TablesMigrateSpaceHooksAndFullCRUDLifecycle(t *testing.T) {
 		t.Fatalf("expected ErrInvalid for unknown field_id in reorder, got %v", err)
 	}
 
-	// UpsertRecord + EventBus + GetRecord + SoftDeleteRecord + locked protection
+	// UpsertRecord + approval_lock_fields enforcement + EventBus + GetRecord + SoftDeleteRecord + locked protection
 	actor := Actor{Type: ActorUser, ID: env.userID}
-	rec, err := store.UpsertRecord(ctx, tws.Table.ID, actor, UpsertRecordInput{
+	if _, lockErr := store.UpsertRecord(ctx, tws.Table.ID, actor, UpsertRecordInput{
+		Data: map[string]any{"name": "Acme Deal", "amount": 1000.0, "cost": 400.0},
+	}); !errors.Is(lockErr, ErrApprovalRequired) {
+		t.Fatalf("expected ErrApprovalRequired when writing locked field amount, got %v", lockErr)
+	}
+	rec, err := store.UpsertRecord(WithApprovedExecution(ctx, "test-approved-crud"), tws.Table.ID, actor, UpsertRecordInput{
 		Data: map[string]any{"name": "Acme Deal", "amount": 1000.0, "cost": 400.0},
 	})
 	if err != nil {

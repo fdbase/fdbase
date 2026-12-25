@@ -1,5 +1,5 @@
 import { AlertTriangle, ExternalLink, LocateFixed } from "lucide-react";
-import type { MutableRefObject } from "react";
+import { memo, type MutableRefObject } from "react";
 
 import { ToneBadge } from "@/components/ui/badge";
 import { ToneButton } from "@/components/ui/button";
@@ -86,7 +86,7 @@ export interface TablesGridCellProps {
   onOpenDiffSheetForException: () => void;
 }
 
-export function TablesGridCell({
+export const TablesGridCell = memo(function TablesGridCell({
   record,
   field,
   rowIdx,
@@ -462,4 +462,6 @@ export function TablesGridCell({
       )}
     </ToneTableCell>
   );
-}
+});
+
+TablesGridCell.displayName = "TablesGridCell";

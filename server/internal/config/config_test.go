@@ -222,6 +222,7 @@ func TestEnsureDataDirsPreservesStrictPermissions(t *testing.T) {
 		"runtime/pids",
 		"shared-cache",
 		"skills",
+		"trusted-esm",
 	}
 	for _, sub := range groupScoped0750 {
 		info, err := os.Stat(filepath.Join(root, sub))
@@ -231,6 +232,12 @@ func TestEnsureDataDirsPreservesStrictPermissions(t *testing.T) {
 		if perm := info.Mode().Perm(); perm != 0o750 {
 			t.Fatalf("group-scoped dir %s perm = %04o, want 0750", sub, perm)
 		}
+	}
+	if StandardDataDirGroupShared("trusted-esm") {
+		t.Fatalf("trusted-esm must NOT be group-shared with fdbase-agent (UID 10002)")
+	}
+	if got := cfg.EffectiveTrustedESMDir(); got != filepath.Join(root, "trusted-esm") {
+		t.Fatalf("EffectiveTrustedESMDir() = %q, want %q", got, filepath.Join(root, "trusted-esm"))
 	}
 
 	agentShared0770 := []string{

@@ -1,5 +1,5 @@
 import { ArrowLeft } from "lucide-react";
-import { Suspense, lazy, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { api } from "@/api";
 import { TonePageHeader } from "@/components/tone/page-header";
@@ -32,17 +32,15 @@ import {
 import { SpacesActionDialogs } from "./spaces/SpacesActionDialogs";
 import { SpacesDrawers } from "./spaces/SpacesDrawers";
 import { SpacesHeaderActions } from "./spaces/SpacesHeaderActions";
+import { SpacesLivingOverlays } from "./spaces/SpacesLivingOverlays";
 import { SpacesRightCanvas } from "./spaces/SpacesRightCanvas";
 import { SpacesSearchBar } from "./spaces/SpacesSearchBar";
 import { SpacesTree } from "./spaces/SpacesTree";
 import { useSpacesFilePreview } from "./spaces/useSpacesFilePreview";
+import { useSpacesLivingP1 } from "./spaces/useSpacesLivingP1";
 import { useSpacesTreeState } from "./spaces/useSpacesTreeState";
 import { useSpacesUpload } from "./spaces/useSpacesUpload";
 import { useSpacesVersionsAndTrash } from "./spaces/useSpacesVersionsAndTrash";
-
-const LazyKbHealthPanel = lazy(() =>
-  import("./spaces/KbHealthPanel").then((m) => ({ default: m.KbHealthPanel })),
-);
 
 interface SpacesViewProps {
   space: SpaceSummary;
@@ -165,6 +163,17 @@ export function SpacesView({
     onError: setError,
   });
 
+  // Living KB P1 proposals drawer, wash modal & pending count
+  const livingP1 = useSpacesLivingP1({
+    spaceSlug: space.slug,
+    t,
+    onAcceptServerConflict: previewState.acceptServerConflict,
+    onRefreshAfterChange: () => {
+      treeState.refreshTree();
+      setStorefrontTick((n) => n + 1);
+    },
+  });
+
   // Upload queue & chunked progress
   const uploadState = useSpacesUpload({
     spaceSlug: space.slug,
@@ -172,6 +181,7 @@ export function SpacesView({
     onExpandDir: treeState.handleExpandDir,
     onRefreshTree: treeState.refreshTree,
     onError: setError,
+    onWashFile: livingP1.setWashTargetPath,
   });
 
   const activeFilePath = extractActivePreviewRelPath(previewState.preview);
@@ -709,6 +719,9 @@ export function SpacesView({
       onAcceptServerConflict={previewState.acceptServerConflict}
       onOverwriteLocalConflict={previewState.overwriteWithLocalConflict}
       onSaveMergedConflict={previewState.saveMergedConflict}
+      onSaveConflictAsSuggestion={() =>
+        livingP1.saveConflictAsSuggestion(previewState.conflictState)
+      }
       onDismissConflict={previewState.dismissConflict}
       onSetRightPanel={setRightPanel}
       onSourcesCountChange={treeState.bumpSourcesTick}
@@ -740,6 +753,9 @@ export function SpacesView({
         treeState.refreshTree();
         setStorefrontTick((n) => n + 1);
       }}
+      onWashFile={livingP1.setWashTargetPath}
+      onOpenProposals={() => livingP1.setProposalsDrawerOpen(true)}
+      onProposalsCreated={() => livingP1.refreshProposalCount()}
       onNavigateUri={onNavigateUri}
     />
   );
@@ -755,6 +771,7 @@ export function SpacesView({
             uploading={Boolean(uploadState.uploadProgress)}
             refreshing={treeState.isInitialLoading}
             hubEnabled={shellCaps.isNavEnabled("hub")}
+            pendingProposalsCount={livingP1.pendingProposalsCount}
             onUpload={() => {
               uploadState.setUploadTargetDir(activeFolderPath);
               uploadState.setUploadDialogOpen(true);
@@ -772,6 +789,7 @@ export function SpacesView({
               setCreateError(null);
             }}
             onAskAssistant={() => onStartAgentInSpace(space.slug)}
+            onOpenProposals={() => livingP1.setProposalsDrawerOpen(true)}
             onOpenHealth={() => setHealthDrawerOpen(true)}
             onRefresh={() => {
               treeState.refreshTree();
@@ -916,12 +934,14 @@ export function SpacesView({
         uploadTargetDir={uploadState.uploadTargetDir}
         uploadQueue={uploadState.uploadQueue}
         uploadProgress={uploadState.uploadProgress}
+        lastUploadedWashablePath={uploadState.lastUploadedWashablePath}
         onCloseUploadDialog={() => uploadState.setUploadDialogOpen(false)}
         onSelectUploadFiles={(files) =>
           void uploadState.handleFileSelect(files, undefined, uploadState.uploadTargetDir)
         }
         onRemoveUploadFile={uploadState.removeUploadItem}
         onRetryUploadFile={uploadState.handleRetryUploadItem}
+        onWashUploadedFile={livingP1.setWashTargetPath}
         mountFileTarget={mountFileTarget}
         spaceProjects={spaceProjects}
         loadingSpaceProjects={loadingSpaceProjects}
@@ -990,20 +1010,28 @@ export function SpacesView({
         onRestoreTrashedFile={(item) => void drawersState.handleRestoreTrashedFile(item)}
       />
 
-      {healthDrawerOpen && (
-        <Suspense fallback={null}>
-          <LazyKbHealthPanel
-            open={healthDrawerOpen}
-            spaceSlug={space.slug}
-            onClose={() => setHealthDrawerOpen(false)}
-            onOpenDocument={(relPath) => {
-              setRightPanel("preview");
-              setMobilePane("detail");
-              void previewState.openByRelPath(relPath);
-            }}
-          />
-        </Suspense>
-      )}
+      <SpacesLivingOverlays
+        spaceSlug={space.slug}
+        healthOpen={healthDrawerOpen}
+        onCloseHealth={() => setHealthDrawerOpen(false)}
+        proposalsOpen={livingP1.proposalsDrawerOpen}
+        onCloseProposals={() => livingP1.setProposalsDrawerOpen(false)}
+        washTargetPath={livingP1.washTargetPath}
+        onCloseWash={() => livingP1.setWashTargetPath(null)}
+        onOpenDocument={(relPath) => {
+          setRightPanel("preview");
+          setMobilePane("detail");
+          void previewState.openByRelPath(relPath);
+        }}
+        onOpenProposals={() => livingP1.setProposalsDrawerOpen(true)}
+        onPendingProposalsCountChange={livingP1.setPendingProposalsCount}
+        onRefreshAfterMutation={() => {
+          treeState.refreshTree();
+          setStorefrontTick((n) => n + 1);
+          livingP1.refreshProposalCount();
+        }}
+        onNavigateUri={onNavigateUri}
+      />
     </div>
   );
 }

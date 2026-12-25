@@ -1,5 +1,5 @@
 import type { ToneBadgeTone } from "@/components/ui/badge";
-import type { WorkflowItem, WorkflowStep, WorkflowTriggerType } from "@/types";
+import type { WorkflowGraph, WorkflowItem, WorkflowStep, WorkflowTriggerType } from "@/types";
 import type { WorkflowEventCatalogItem, WorkflowScheduleDraft } from "@/lib/api-workflows-studio";
 
 export interface WorkflowStepV2 extends Omit<WorkflowStep, "config"> {
@@ -21,6 +21,9 @@ export interface WorkflowDraft {
   enabled: boolean;
   webhook_token?: string;
   steps: WorkflowStepV2[];
+  schema_version?: 1 | 2;
+  graph?: WorkflowGraph | null;
+  published_as_tool?: boolean;
   sample_trigger_event?: Record<string, unknown>;
 }
 
@@ -111,6 +114,111 @@ export const STEP_TYPE_META: Record<
   },
 };
 
+export const DAG_NODE_TYPE_META: Record<
+  string,
+  { labelZh: string; labelEn: string; descZh: string; descEn: string; tone: ToneBadgeTone }
+> = {
+  ...STEP_TYPE_META,
+  http_request: {
+    labelZh: "HTTP 请求",
+    labelEn: "HTTP Request",
+    descZh: "向外部接口发起受安全网关保护的请求",
+    descEn: "Send guarded HTTP request with JSON parsing and credentials",
+    tone: "neutral",
+  },
+  switch: {
+    labelZh: "多路分流",
+    labelEn: "Switch Router",
+    descZh: "按表达式匹配多个分支路径并行或路由执行",
+    descEn: "Route execution across multiple named branch cases",
+    tone: "warning",
+  },
+  merge: {
+    labelZh: "分支汇聚",
+    labelEn: "Merge",
+    descZh: "等待多条并行分支完成后汇聚数据",
+    descEn: "Join multiple parallel branches before continuing",
+    tone: "neutral",
+  },
+  code: {
+    labelZh: "脚本计算",
+    labelEn: "Code Transform",
+    descZh: "在隔离沙盒中执行数据转换与聚合逻辑",
+    descEn: "Transform and aggregate data inside an isolated sandbox",
+    tone: "info",
+  },
+  tool: {
+    labelZh: "工具与集成",
+    labelEn: "Tool & Integration",
+    descZh: "调用本体动作、外部 MCP 或生态扩展工具",
+    descEn: "Invoke ontology actions, MCP tools, or ecosystem connectors",
+    tone: "info",
+  },
+  llm_classify: {
+    labelZh: "AI 意图分类",
+    labelEn: "AI Classifier",
+    descZh: "由大模型判别意图并路由到对应分支",
+    descEn: "Classify input intent and route to the matched branch",
+    tone: "info",
+  },
+  llm_extract: {
+    labelZh: "AI 结构化提取",
+    labelEn: "AI Extractor",
+    descZh: "按预设字段结构从文本提取可靠数据",
+    descEn: "Extract structured fields from text with schema validation",
+    tone: "info",
+  },
+  llm_chat: {
+    labelZh: "AI 轻量生成",
+    labelEn: "AI Prompt",
+    descZh: "无状态快速生成摘要、文案或分析结论",
+    descEn: "Fast stateless generation for summaries, copy, or analysis",
+    tone: "info",
+  },
+  wait_timer: {
+    labelZh: "定时等待",
+    labelEn: "Wait Timer",
+    descZh: "挂起流程并在指定时间后自动恢复执行",
+    descEn: "Pause workflow and resume automatically after a delay",
+    tone: "warning",
+  },
+  wait_webhook: {
+    labelZh: "等待外部回调",
+    labelEn: "Wait Callback",
+    descZh: "挂起流程直到收到签名回调事件再继续",
+    descEn: "Pause workflow until a signed callback resumes it",
+    tone: "warning",
+  },
+  iteration: {
+    labelZh: "批量迭代",
+    labelEn: "Iteration",
+    descZh: "对列表每项并行映射执行子步骤",
+    descEn: "Iterate over list items with isolated execution frames",
+    tone: "info",
+  },
+  loop: {
+    labelZh: "条件循环",
+    labelEn: "Loop",
+    descZh: "按退出条件重复执行直到满足目标",
+    descEn: "Repeat steps until a break condition or limit is met",
+    tone: "warning",
+  },
+  sub_workflow: {
+    labelZh: "子流程调用",
+    labelEn: "Sub-Workflow",
+    descZh: "复用同一空间内已发布的自动流程",
+    descEn: "Invoke another published workflow in this space",
+    tone: "info",
+  },
+  end: {
+    labelZh: "结束输出",
+    labelEn: "End",
+    descZh: "汇总最终输出并结束当前流程分支",
+    descEn: "Finalize workflow outputs and end this branch",
+    tone: "success",
+  },
+};
+
 export function createDefaultStep(type: WorkflowStep["type"], index: number): WorkflowStepV2 {
   const id = `${type}_${index + 1}`;
   switch (type) {
@@ -126,7 +234,12 @@ export function createDefaultStep(type: WorkflowStep["type"], index: number): Wo
         id,
         name: "AI Process",
         type,
-        config: { prompt: "Summarize the input:\n{{trigger}}", max_turns: 2 },
+        config: {
+          agent_profile_id: "",
+          prompt: "Summarize the input:\n{{trigger}}",
+          timeout_seconds: 120,
+          max_turns: 2,
+        },
       };
     case "condition":
       return {
@@ -241,6 +354,13 @@ export function workflowToDraft(wf: WorkflowItem): WorkflowDraft {
           config: s.config && typeof s.config === "object" ? { ...s.config } : {},
         }))
       : [],
+    schema_version:
+      wf.schema_version === 2 ||
+      (wf.graph && Array.isArray(wf.graph.nodes) && wf.graph.nodes.length > 0)
+        ? 2
+        : 1,
+    graph: wf.graph && Array.isArray(wf.graph.nodes) && wf.graph.nodes.length > 0 ? wf.graph : null,
+    published_as_tool: Boolean(wf.published_as_tool),
   };
 }
 
@@ -322,13 +442,20 @@ export function buildUpstreamVariables(
         });
         break;
       case "http_webhook":
+      case "http_request":
         items.push(
           {
             token: `{{steps.${refId}.status_code}}`,
             label: `${refId}.status_code`,
-            source: "http_webhook",
+            source: st.type,
           },
-          { token: `{{steps.${refId}.body}}`, label: `${refId}.body`, source: "http_webhook" },
+          { token: `{{steps.${refId}.body}}`, label: `${refId}.body`, source: st.type },
+          {
+            token: `{{steps.${refId}.response_body}}`,
+            label: `${refId}.response_body`,
+            source: st.type,
+          },
+          { token: `{{steps.${refId}.headers}}`, label: `${refId}.headers`, source: st.type },
         );
         break;
       default:

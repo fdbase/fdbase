@@ -3,9 +3,13 @@ package bootstrap
 import (
 	"log/slog"
 
+	"github.com/fdbase/fdbase/server/internal/compose/providers"
+	"github.com/fdbase/fdbase/server/internal/core/approvals"
+	"github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/ext/registry"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	extwire "github.com/fdbase/fdbase/server/internal/ext/wire"
+	"github.com/fdbase/fdbase/server/internal/storage"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
@@ -29,4 +33,13 @@ func NewCordisWireHub(container *extruntime.Container, extRegistry *registry.Reg
 		})
 	}
 	return hub
+}
+
+// BindCordisWireApprovals connects the host L1 approvals service to hub so plugins
+// calling `approval.create` over Cordis Wire create scoped L1 approval records.
+func BindCordisWireApprovals(hub *extwire.Hub, approvalSvc *approvals.Service, authSvc *auth.Service, store storage.Store) {
+	if hub == nil || approvalSvc == nil {
+		return
+	}
+	hub.SetApprovalCreator(providers.NewWireApprovalCreator(approvalSvc, authSvc, store))
 }

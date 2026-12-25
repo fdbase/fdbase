@@ -78,8 +78,41 @@ const (
 	EventKBDocReviewOverdue   = "kb.doc.review_overdue"
 
 	// Canonical L1 HITL approval kinds handled by ext-vfs ApprovalHook.
-	ApprovalKindDocPublish   = "kb:doc_publish"
-	ApprovalKindDocDeprecate = "kb:doc_deprecate"
+	ApprovalKindDocPublish    = "kb:doc_publish"
+	ApprovalKindDocDeprecate  = "kb:doc_deprecate"
+	ApprovalKindProposalApply = "kb:proposal_apply"
+
+	// KB Proposal types, statuses, and trigger sources (ADR-0007 P1).
+	ProposalTypeUpdateDoc        = "update_doc"
+	ProposalTypeCreateDoc        = "create_doc"
+	ProposalTypeUpdateStorefront = "update_storefront"
+	ProposalTypeDeprecateDoc     = "deprecate_doc"
+	ProposalTypeFillGap          = "fill_gap"
+	ProposalTypeVerifyRenew      = "verify_renew"
+
+	ProposalStatusPending     = "pending"
+	ProposalStatusApproved    = "approved"
+	ProposalStatusApplied     = "applied"
+	ProposalStatusRejected    = "rejected"
+	ProposalStatusSuperseded  = "superseded"
+	ProposalStatusConflict    = "conflict"
+	ProposalStatusExpired     = "expired"
+	ProposalStatusQuarantined = "quarantined"
+
+	TriggerSourceManual          = "manual"
+	TriggerSourceSourceUpsert    = "source_upsert"
+	TriggerSourceConnectorSync   = "connector_sync"
+	TriggerSourceGapCluster      = "gap_cluster"
+	TriggerSourceSLAReview       = "sla_review"
+	TriggerSourceMeetingFeedback = "meeting_feedback"
+	TriggerSourceScheduledDigest = "scheduled_digest"
+
+	// QueueKBGardener is the PG17 fdbase_jobs queue name for Knowledge Gardener debounced scans.
+	QueueKBGardener = "ext.kb.gardener"
+
+	// Source roles persisted in space_files.source_role for Wash-on-Ingest.
+	SourceRoleRawArchive     = "raw_archive"
+	SourceRoleLivingHandbook = "living_handbook"
 
 	// Document governance lifecycle states.
 	LifecycleDraft      = "draft"
@@ -149,7 +182,11 @@ var (
 	ErrPolicyNotFound       = errors.New("kb: acl policy not found")
 	ErrFolderNotFound       = errors.New("kb: folder not found")
 	ErrGapNotFound          = errors.New("kb: knowledge gap not found")
+	ErrProposalNotFound     = errors.New("kb: proposal not found")
+	ErrProposalConflict     = errors.New("kb: proposal target modified concurrently")
+	ErrSelfApprovalBlocked  = errors.New("kb: origin actor cannot self-approve high-risk proposal")
 	ErrApprovalsUnavailable = errors.New("kb: HITL approvals service unavailable")
+	ErrTableWashUnavailable = errors.New("kb: table wash writer service unavailable")
 )
 
 // DiskWatermark reports host filesystem utilization for disk self-protection (85% warn / 95% block).

@@ -98,11 +98,14 @@ var knownDomainTables = map[string]string{
 	"calendar_reminder_dispatches": "internal/modules/calendar",
 
 	// Module: workflows (`mod_workflows`)
-	"workflows":          "internal/modules/workflows",
-	"workflow_runs":      "internal/modules/workflows",
-	"workflow_node_runs": "internal/modules/workflows",
-	"workflow_schedules": "internal/modules/workflows",
-	"calendar_holidays":  "internal/modules/workflows",
+	"workflows":            "internal/modules/workflows",
+	"workflow_runs":        "internal/modules/workflows",
+	"workflow_node_runs":   "internal/modules/workflows",
+	"workflow_schedules":   "internal/modules/workflows",
+	"calendar_holidays":    "internal/modules/workflows",
+	"workflow_run_waits":   "internal/modules/workflows",
+	"workflow_credentials": "internal/modules/workflows",
+	"workflow_plugin_kv":   "internal/modules/workflows",
 
 	// Module: projects (`mod_projects`)
 	"projects":        "internal/modules/projects",
@@ -163,6 +166,10 @@ var knownDomainTables = map[string]string{
 	"table_record_revisions": "internal/modules/tables",
 	"table_sequences":        "internal/modules/tables",
 	"table_staged_batches":   "internal/modules/tables",
+	"table_cell_provenance":  "internal/modules/tables",
+	"table_field_deps":       "internal/modules/tables",
+	"table_calc_jobs":        "internal/modules/tables",
+	"table_public_forms":     "internal/modules/tables",
 
 	// Module: conversations
 	"conversations":             "internal/modules/conversations",
@@ -1035,5 +1042,121 @@ func TestBootstrapZeroDirectDomainSQL(t *testing.T) {
 	if len(violations) > 0 {
 		sort.Strings(violations)
 		t.Fatalf("internal/bootstrap direct SQL violations (%d):\n  - %s", len(violations), strings.Join(violations, "\n  - "))
+	}
+}
+
+var reModTablesSchemaRef = regexp.MustCompile(`(?i)\b(mod_tables_data|mod_tables_views)\b`)
+
+func fileContainsModTablesSchemaRef(fset *token.FileSet, filePath string, src any) ([]string, error) {
+	f, err := parser.ParseFile(fset, filePath, src, 0)
+	if err != nil {
+		return nil, err
+	}
+	var hits []string
+	checkVal := func(pos token.Pos, val string) {
+		if m := reModTablesSchemaRef.FindStringSubmatch(val); len(m) > 1 {
+			hits = append(hits, fmt.Sprintf("line %d (%s)", fset.Position(pos).Line, strings.ToLower(m[1])))
+		}
+	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		if bin, ok := n.(*ast.BinaryExpr); ok {
+			if val, ok := collectStringExpr(bin); ok {
+				checkVal(bin.Pos(), val)
+				return false
+			}
+		}
+		if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+			if val, err := strconv.Unquote(lit.Value); err == nil {
+				checkVal(lit.Pos(), val)
+			}
+		}
+		return true
+	})
+	return hits, nil
+}
+
+// TestModTablesSchemasOwnershipRatchet enforces that the dedicated dynamic physical-table schema
+// (`mod_tables_data`) and opt-in readonly view schema (`mod_tables_views`) may ONLY be accessed
+// by `internal/modules/tables`.
+func TestModTablesSchemasOwnershipRatchet(t *testing.T) {
+	serverRoot, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatalf("resolve server root: %v", err)
+	}
+
+	scanRoots := []string{
+		filepath.Join(serverRoot, "internal"),
+		filepath.Join(serverRoot, "pkg"),
+		filepath.Join(serverRoot, "cmd"),
+	}
+
+	fset := token.NewFileSet()
+	var violations []string
+	var filesScanned int
+
+	for _, root := range scanRoots {
+		if _, err := os.Stat(root); os.IsNotExist(err) {
+			continue
+		}
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if d.IsDir() {
+				if strings.HasPrefix(d.Name(), ".") || d.Name() == "testdata" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
+				return nil
+			}
+
+			relFile, err := filepath.Rel(serverRoot, path)
+			if err != nil {
+				return err
+			}
+			relFile = filepath.ToSlash(relFile)
+			filesScanned++
+
+			if strings.HasPrefix(relFile, "internal/modules/tables/") {
+				return nil
+			}
+
+			hits, err := fileContainsModTablesSchemaRef(fset, path, nil)
+			if err != nil {
+				return fmt.Errorf("parse %s: %w", relFile, err)
+			}
+			if len(hits) > 0 {
+				violations = append(violations, fmt.Sprintf("%s (%s): forbidden mod_tables_data/mod_tables_views reference outside internal/modules/tables/", relFile, strings.Join(hits, ", ")))
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk %s: %v", root, err)
+		}
+	}
+
+	if filesScanned == 0 {
+		t.Fatalf("expected to scan Go source files under %s, scanned 0", serverRoot)
+	}
+	if len(violations) > 0 {
+		sort.Strings(violations)
+		t.Fatalf("mod_tables schema ownership violations (%d):\n  - %s", len(violations), strings.Join(violations, "\n  - "))
+	}
+
+	// Self-test: cross-package references to mod_tables_data or mod_tables_views must be caught.
+	badCases := []string{
+		"package ops\nconst q = `SELECT * FROM mod_tables_data.t_abc123`",
+		"package api\nconst q = \"SELECT * FROM \" + \"mod_tables_views.v_sales\"",
+	}
+	for i, src := range badCases {
+		hits, err := fileContainsModTablesSchemaRef(fset, fmt.Sprintf("bad_schema_%d.go", i), src)
+		if err != nil {
+			t.Fatalf("self-test case %d parse error: %v", i, err)
+		}
+		if len(hits) == 0 {
+			t.Fatalf("self-test case %d expected schema ownership hit, got none", i)
+		}
 	}
 }

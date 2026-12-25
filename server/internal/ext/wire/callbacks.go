@@ -307,11 +307,21 @@ func (h *Hub) handleApprovalCreate(ctx context.Context, peer *Peer, rawParams js
 		return nil, nil, &RPCError{Code: CodeInternalError, Message: "host approval creator returned empty approval_id"}
 	}
 
+	orgID := strings.TrimSpace(req.OrgID)
+	if orgID == "" {
+		orgID = strings.TrimSpace(req.Principal.OrgID)
+	}
 	h.mu.Lock()
 	if h.approvalOwners == nil {
 		h.approvalOwners = make(map[string]string)
 	}
 	h.approvalOwners[resp.ApprovalID] = slug
+	if orgID != "" {
+		if h.approvalOrgs == nil {
+			h.approvalOrgs = make(map[string]string)
+		}
+		h.approvalOrgs[resp.ApprovalID] = orgID
+	}
 	h.mu.Unlock()
 
 	out, err := json.Marshal(resp)
@@ -366,6 +376,7 @@ func (h *Hub) DispatchApprovalDecided(ctx context.Context, evt extsdk.ApprovalEv
 
 	h.mu.RLock()
 	ownerSlug, ok := h.approvalOwners[approvalID]
+	orgID := h.approvalOrgs[approvalID]
 	peer := h.peers[ownerSlug]
 	h.mu.RUnlock()
 	if !ok || ownerSlug == "" {
@@ -375,14 +386,19 @@ func (h *Hub) DispatchApprovalDecided(ctx context.Context, evt extsdk.ApprovalEv
 		return fmt.Errorf("%w: %s", ErrPluginOffline, ownerSlug)
 	}
 
+	decidedAt := evt.DecidedAt
+	if decidedAt.IsZero() {
+		decidedAt = time.Now().UTC()
+	}
 	note := extsdk.ApprovalDecidedNotification{
 		ApprovalID: approvalID,
 		Kind:       strings.TrimSpace(evt.Kind),
+		OrgID:      orgID,
 		SpaceID:    strings.TrimSpace(evt.SpaceID),
 		SubjectURI: strings.TrimSpace(evt.SubjectURI),
 		Status:     strings.TrimSpace(evt.Status),
 		DecidedBy:  strings.TrimSpace(evt.ActorID),
-		DecidedAt:  time.Now().UTC(),
+		DecidedAt:  decidedAt,
 	}
 	payload, err := json.Marshal(ApprovalDecidedParams{Notification: note})
 	if err != nil {
@@ -394,6 +410,7 @@ func (h *Hub) DispatchApprovalDecided(ctx context.Context, evt extsdk.ApprovalEv
 
 	h.mu.Lock()
 	delete(h.approvalOwners, approvalID)
+	delete(h.approvalOrgs, approvalID)
 	h.mu.Unlock()
 	return nil
 }

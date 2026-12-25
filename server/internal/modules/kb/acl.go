@@ -1492,13 +1492,10 @@ func (s *VFSService) ReprojectACLForTarget(ctx context.Context, space spaceRecor
 	return affectedIDs, representativePrincipals, nil
 }
 
-func (s *VFSService) publishACLEvent(
-	ctx context.Context,
-	space spaceRecord,
-	policyID, targetKind, targetPath, mode string,
-	affectedFileIDs, allowedPrincipals []string,
-	actorID string,
-) {
+func (s *VFSService) publishACLEvent(ctx context.Context, space spaceRecord, policyID, targetKind, targetPath, mode string, affectedFileIDs, allowedPrincipals []string, actorID string) {
+	if mode == ACLModeRestricted {
+		_ = s.OnACLPolicyTightened(ctx, space, targetKind, targetPath, actorID)
+	}
 	if s.eventBus == nil {
 		return
 	}

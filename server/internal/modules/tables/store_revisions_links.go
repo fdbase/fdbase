@@ -222,8 +222,8 @@ func syncRecordLinksTx(ctx context.Context, tx pgx.Tx, schema TableWithSchema, f
 		}
 
 		// Verify target table exists in the same space to prevent cross-space IDOR links.
-		var targetSpaceID string
-		if err := tx.QueryRow(ctx, `SELECT space_id::text FROM tables WHERE id = $1::uuid`, targetTableID).Scan(&targetSpaceID); err != nil {
+		var targetSpaceID, targetTier string
+		if err := tx.QueryRow(ctx, `SELECT space_id::text, storage_tier FROM tables WHERE id = $1::uuid`, targetTableID).Scan(&targetSpaceID, &targetTier); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				continue
 			}
@@ -250,12 +250,24 @@ func syncRecordLinksTx(ctx context.Context, tx pgx.Tx, schema TableWithSchema, f
 			continue
 		}
 
-		// Verify every target record actually belongs to targetTableID and is active.
-		checkRows, err := tx.Query(ctx, `
-			SELECT id::text
-			FROM table_records
-			WHERE table_id = $1::uuid AND id = ANY($2::uuid[]) AND deleted_at IS NULL
-		`, targetTableID, validUUIDs)
+		// Verify every target record actually belongs to targetTableID and is active (supports Tier-1 & Tier-2).
+		var checkRows pgx.Rows
+		var err error
+		if targetTier == StorageTierPhysical {
+			physName, pErr := PhysicalTableName(targetTableID)
+			if pErr != nil {
+				return pErr
+			}
+			checkRows, err = tx.Query(ctx, fmt.Sprintf(
+				`SELECT id::text FROM %s WHERE id = ANY($1::uuid[]) AND deleted_at IS NULL`, physName,
+			), validUUIDs)
+		} else {
+			checkRows, err = tx.Query(ctx, `
+				SELECT id::text
+				FROM table_records
+				WHERE table_id = $1::uuid AND id = ANY($2::uuid[]) AND deleted_at IS NULL
+			`, targetTableID, validUUIDs)
+		}
 		if err != nil {
 			return mapPGError(err)
 		}

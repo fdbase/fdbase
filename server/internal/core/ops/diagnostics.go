@@ -271,6 +271,26 @@ func (s *DiagnosticsService) ApplyConsentCallback() func(crashReporting, telemet
 	}
 }
 
+// PluginSummaryEntry is a minimal structural view of an extension entry for anonymized telemetry.
+type PluginSummaryEntry struct {
+	ID       string
+	Slug     string
+	External bool
+}
+
+// ClassifyOfficialPlugins splits active extensions into official slugs and third-party count.
+func ClassifyOfficialPlugins(entries []PluginSummaryEntry) (official []string, thirdParty int) {
+	for _, e := range entries {
+		id := strings.ToLower(strings.TrimSpace(e.ID))
+		if !e.External || strings.HasPrefix(id, "fdbase.") || strings.HasPrefix(id, "com.fdbase.") {
+			official = append(official, e.Slug)
+		} else {
+			thirdParty++
+		}
+	}
+	return official, thirdParty
+}
+
 // NewDiagnosticsServiceFromConfig constructs DiagnosticsService directly from app config.
 func NewDiagnosticsServiceFromConfig(cfg config.Config, sb *SupportBundleService, plugins OfficialPluginsProvider) (*DiagnosticsService, error) {
 	return NewDiagnosticsService(DiagnosticsConfig{
@@ -346,6 +366,16 @@ func NewDiagnosticsService(cfg DiagnosticsConfig) (*DiagnosticsService, error) {
 
 	svc.loadStateBestEffort()
 	return svc, nil
+}
+
+// SetOfficialPluginsLister wires a compact lister so composition roots stay minimal.
+func (s *DiagnosticsService) SetOfficialPluginsLister(fn func() []PluginSummaryEntry) {
+	if s == nil || fn == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cfg.OfficialPluginsProvider = func() ([]string, int) { return ClassifyOfficialPlugins(fn()) }
 }
 
 // RegisterMetricProvider attaches an optional Layer 3 anonymized telemetry metric contributor.

@@ -1,8 +1,11 @@
+import { FileCheck2 } from "lucide-react";
+
 import { ToneAlert } from "@/components/ui/alert";
 import { ToneButton } from "@/components/ui/button";
 import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ToneDialog } from "@/components/ui/dialog";
 import { ToneFileDropzone, type ToneUploadFile } from "@/components/ui/file-dropzone";
+import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneLabel } from "@/components/ui/label";
 import { ToneSelect } from "@/components/ui/select";
@@ -19,10 +22,12 @@ export interface SpacesActionDialogsProps {
   uploadTargetDir: string;
   uploadQueue: ToneUploadFile[];
   uploadProgress: UploadProgressState | null;
+  lastUploadedWashablePath?: string | null;
   onCloseUploadDialog: () => void;
   onSelectUploadFiles: (files: FileList | File[]) => void;
   onRemoveUploadFile: (id: string) => void;
   onRetryUploadFile: (id: string) => void;
+  onWashUploadedFile?: (relPath: string) => void;
 
   mountFileTarget: KBTreeEntry | null;
   spaceProjects: ProjectItem[];
@@ -72,10 +77,12 @@ export function SpacesActionDialogs({
   uploadTargetDir,
   uploadQueue,
   uploadProgress,
+  lastUploadedWashablePath,
   onCloseUploadDialog,
   onSelectUploadFiles,
   onRemoveUploadFile,
   onRetryUploadFile,
+  onWashUploadedFile,
   mountFileTarget,
   spaceProjects,
   loadingSpaceProjects,
@@ -132,14 +139,33 @@ export function SpacesActionDialogs({
         maxWidth="md"
         locale={toneLocale}
         footer={
-          <ToneButton
-            variant="secondary"
-            size="sm"
-            disabled={Boolean(uploadProgress)}
-            onClick={onCloseUploadDialog}
-          >
-            {t("common.close")}
-          </ToneButton>
+          <>
+            {!uploadProgress && lastUploadedWashablePath && onWashUploadedFile && (
+              <ToneButton
+                variant="primary"
+                size="sm"
+                onClick={() => {
+                  onCloseUploadDialog();
+                  onWashUploadedFile(lastUploadedWashablePath);
+                }}
+              >
+                <FileCheck2
+                  className="h-3.5 w-3.5"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+                {t("kbLiving.wash.uploadGuide")}
+              </ToneButton>
+            )}
+            <ToneButton
+              variant="secondary"
+              size="sm"
+              disabled={Boolean(uploadProgress)}
+              onClick={onCloseUploadDialog}
+            >
+              {t("common.close")}
+            </ToneButton>
+          </>
         }
       >
         <ToneFileDropzone

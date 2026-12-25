@@ -1,12 +1,14 @@
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import { ToneAlert } from "@/components/ui/alert";
+import { ToneCheckbox } from "@/components/ui/checkbox";
 import { ToneCollapsible } from "@/components/ui/collapsible";
 import { ToneInput } from "@/components/ui/input";
 import { ToneLabel } from "@/components/ui/label";
 import { ToneSelect } from "@/components/ui/select";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneSwitch } from "@/components/ui/switch";
+import { ToneTextarea } from "@/components/ui/textarea";
 import { useI18n } from "@/lib/i18n";
 import type { TableField, TableSummary } from "@/types";
 import { isRelationField, isSelectField } from "./table-format";
@@ -65,6 +67,11 @@ export function TableFieldTypeConfigSection({
     linkFieldKey,
     targetFieldKey,
     rollupAgg,
+    userMultiple,
+    attachmentMultiple,
+    aiInputFields,
+    aiPrompt,
+    aiAutoRun,
     required,
     description,
     sensitive,
@@ -255,6 +262,78 @@ export function TableFieldTypeConfigSection({
               )}
             </>
           )}
+        </div>
+      )}
+
+      {/* User (Member) Config */}
+      {type === "user" && (
+        <div className="space-y-2">
+          <ToneSwitch
+            checked={userMultiple !== false}
+            onCheckedChange={(v) => onPatchForm({ userMultiple: v })}
+            label={t("tables.richField.userMultipleToggle")}
+          />
+        </div>
+      )}
+
+      {/* Attachment (VFS) Config */}
+      {type === "attachment" && (
+        <div className="space-y-2">
+          <ToneSwitch
+            checked={attachmentMultiple !== false}
+            onCheckedChange={(v) => onPatchForm({ attachmentMultiple: v })}
+            label={t("tables.richField.attachmentMultipleToggle")}
+          />
+        </div>
+      )}
+
+      {/* AI Autofill Column Config */}
+      {type === "ai" && (
+        <div className="space-y-3">
+          <div className="space-y-1.5">
+            <ToneLabel>{t("tables.richField.aiInputFieldsLabel")}</ToneLabel>
+            <div className="tone-scrollbar max-h-36 space-y-1 overflow-y-auto rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] p-2">
+              {fields
+                .filter((f) => f.id !== editingField?.id && f.type !== "ai")
+                .map((f) => {
+                  const selectedList = aiInputFields ?? [];
+                  const checked = selectedList.includes(f.field_key);
+                  return (
+                    <ToneCheckbox
+                      key={f.id}
+                      size="sm"
+                      checked={checked}
+                      label={f.name}
+                      onCheckedChange={(nextChecked) => {
+                        const next = nextChecked
+                          ? Array.from(new Set([...selectedList, f.field_key]))
+                          : selectedList.filter((k) => k !== f.field_key);
+                        onPatchForm({ aiInputFields: next });
+                      }}
+                    />
+                  );
+                })}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <ToneLabel htmlFor="tbl-ai-prompt" required>
+              {t("tables.richField.aiPromptLabel")}
+            </ToneLabel>
+            <ToneTextarea
+              id="tbl-ai-prompt"
+              rows={3}
+              value={aiPrompt ?? ""}
+              onChange={(e) => onPatchForm({ aiPrompt: e.target.value })}
+              placeholder={t("tables.richField.aiPromptPlaceholder")}
+            />
+          </div>
+
+          <ToneSwitch
+            checked={aiAutoRun !== false}
+            onCheckedChange={(v) => onPatchForm({ aiAutoRun: v })}
+            label={t("tables.richField.aiAutoRunToggle")}
+          />
         </div>
       )}
 

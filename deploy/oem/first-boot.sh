@@ -162,14 +162,14 @@ prepare_data_dir() {
   fi
 
   run_cmd "$FDBASED_BIN" --init-dirs --data-dir "$DATA_DIR"
-  run_cmd mkdir -p "${DATA_DIR}/cache/updates"
+  run_cmd mkdir -p "${DATA_DIR}/cache/updates" "${DATA_DIR}/trusted-esm"
 
   if [[ "$DRY_RUN" == "true" ]]; then
     printf '[dry-run] chown -R %s:%s %s\n' "$FDBASED_USER" "$FDBASED_USER" "$DATA_DIR"
     printf '[dry-run] chown %s:%s %s/{spaces,sessions,runtime,runtime/sessions,runtime/supervisor,runtime/tokens,shared-cache,skills}\n' \
       "$FDBASED_USER" "$AGENT_USER" "$DATA_DIR"
     printf '[dry-run] chmod 0700 %s/{backups,blobs,meetings,agents,refinery,refinery/.cache,cache/assets,cache/blobs}\n' "$DATA_DIR"
-    printf '[dry-run] chmod 0750 %s/{cache,cache/updates,git,runtime,runtime/tokens,runtime/git,runtime/pids,shared-cache,skills,brand,apps}\n' "$DATA_DIR"
+    printf '[dry-run] chmod 0750 %s/{cache,cache/updates,git,runtime,runtime/tokens,runtime/git,runtime/pids,shared-cache,skills,brand,apps,trusted-esm}\n' "$DATA_DIR"
     printf '[dry-run] chmod 0770 %s/{spaces,sessions,runtime/sessions,runtime/supervisor}\n' "$DATA_DIR"
   elif id -u "$FDBASED_USER" >/dev/null 2>&1; then
     chown -R "${FDBASED_USER}:${FDBASED_USER}" "$DATA_DIR"
@@ -204,7 +204,8 @@ prepare_data_dir() {
       "${DATA_DIR}/shared-cache" \
       "${DATA_DIR}/skills" \
       "${DATA_DIR}/brand" \
-      "${DATA_DIR}/apps"
+      "${DATA_DIR}/apps" \
+      "${DATA_DIR}/trusted-esm"
     chmod 0770 "${DATA_DIR}/spaces" "${DATA_DIR}/sessions" "${DATA_DIR}/runtime/sessions" "${DATA_DIR}/runtime/supervisor"
   fi
 }

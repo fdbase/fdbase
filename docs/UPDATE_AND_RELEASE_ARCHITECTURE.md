@@ -485,7 +485,7 @@ sequenceDiagram
    - 本地持久化 `notified_versions` 去重（同版本同级别仅推 1 次）；支持 Snooze 7/30 天或忽略特定版本（高危 CVE 自动穿透）；默认 **Notify-Only**，仅允许 systemd/OEM 管理员在显式配置维护窗口后开启“安全 Patch 自动应用”（需同时满足 Patch 递增 + `migration_risk == safe` + 无活跃任务 + 备份成功）。
 3. **更新控制面零遥测与 `OFFLINE_MODE` 硬熔断**：
    - 更新控制面（`releases-worker`）外呼请求仅携带固定 `User-Agent: FDBase-Updater/1` 与 `If-None-Match`，绝不携带实例 UUID、域名、当前版本号或任何统计字段。
-   - 独立的崩溃报告、帮助反馈与匿名产品遥测通道（`ingest.fdbase.com`）与更新源物理隔离，详见 [ADR-0009](adr/ADR-0009-feedback-crash-reporting-and-transparent-telemetry.md)，同样受 `FDBASE_OFFLINE_MODE=true` 物理硬熔断约束。
+   - 独立的崩溃报告、帮助反馈与匿名产品遥测通道（`ingest.fdbase.com`）与更新源物理隔离，详见 [ADR-0011](adr/ADR-0011-feedback-crash-reporting-and-transparent-telemetry.md)，同样受 `FDBASE_OFFLINE_MODE=true` 物理硬熔断约束。
    - 当 `FDBASE_OFFLINE_MODE=true`（或 `FDBASE_UPDATE_CHECK_ENABLED=false`）时，构造期直接注入 `NoopFetcher`，全生命周期 **0 次 DNS、0 次公网连接**，纳入单元测试与 `fdbase doctor` 检查项。
 
 ---

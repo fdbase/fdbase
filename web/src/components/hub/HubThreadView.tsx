@@ -36,6 +36,13 @@ const LazyHubInspectorPane = lazy(() =>
   import("@/components/hub/HubInspectorPane").then((m) => ({ default: m.HubInspectorPane })),
 );
 
+export interface HubCaptureToKbPayload {
+  title?: string;
+  content: string;
+  sourceChannelId?: string;
+  sourceMessageRef?: string;
+}
+
 export interface HubThreadViewProps {
   activeChat: ActiveChat | null;
   selectedSpaceSlug: string;
@@ -59,6 +66,7 @@ export interface HubThreadViewProps {
   onOpenArtifact: (payload: MarkdownArtifactOpenPayload) => void;
   onRegenerateFromIndex: (idx: number) => void;
   onPromoteToKB: (seq?: number) => void;
+  onCaptureToKB?: (payload: HubCaptureToKbPayload) => void;
   onSmartNavigateUri: FdbNavigateHandler;
   onNavigateUri?: FdbNavigateHandler;
   onSelectStarter: (starter: string) => void;
@@ -89,6 +97,7 @@ export function HubThreadView({
   onOpenArtifact,
   onRegenerateFromIndex,
   onPromoteToKB,
+  onCaptureToKB,
   onSmartNavigateUri,
   onNavigateUri,
   onSelectStarter,
@@ -183,23 +192,43 @@ export function HubThreadView({
         showFeedback: !isErrorBubble,
         onRegenerate: !isMsgStreaming ? () => onRegenerateFromIndex(idx) : undefined,
         actions:
-          activeChat.backend === "conversations" &&
-          !isMsgStreaming &&
-          !isErrorBubble &&
-          Boolean(effectiveBodyText) ? (
-            <ToneButton
-              variant="ghost"
-              size="xs"
-              loading={Boolean(msg.seq && promotingTarget === `seq:${msg.seq}`)}
-              onClick={() => onPromoteToKB(msg.seq)}
-            >
-              <BookmarkPlus
-                className="h-3.5 w-3.5"
-                strokeWidth={TONE_ICON_STROKE}
-                absoluteStrokeWidth
-              />
-              {t("hub.saveToKb")}
-            </ToneButton>
+          !isMsgStreaming && !isErrorBubble && Boolean(effectiveBodyText) ? (
+            onCaptureToKB ? (
+              <ToneButton
+                type="button"
+                variant="ghost"
+                size="xs"
+                onClick={() =>
+                  onCaptureToKB({
+                    title: activeChat.title,
+                    content: effectiveBodyText,
+                    sourceChannelId: activeChat.id,
+                    sourceMessageRef: msg.seq ? `seq:${msg.seq}` : msg.id,
+                  })
+                }
+              >
+                <BookmarkPlus
+                  className="h-3.5 w-3.5"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+                {t("kbLiving.capture.button")}
+              </ToneButton>
+            ) : activeChat.backend === "conversations" ? (
+              <ToneButton
+                variant="ghost"
+                size="xs"
+                loading={Boolean(msg.seq && promotingTarget === `seq:${msg.seq}`)}
+                onClick={() => onPromoteToKB(msg.seq)}
+              >
+                <BookmarkPlus
+                  className="h-3.5 w-3.5"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+                {t("hub.saveToKb")}
+              </ToneButton>
+            ) : undefined
           ) : undefined,
       };
     });
@@ -221,6 +250,7 @@ export function HubThreadView({
     onOpenArtifact,
     onOpenSource,
     onPromoteToKB,
+    onCaptureToKB,
     onRegenerateFromIndex,
     onSmartNavigateUri,
     promotingTarget,

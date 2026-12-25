@@ -3,8 +3,11 @@ package supervisor
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
+
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // ErrForbiddenEnvLeak is returned if an environment variable key or value violates
@@ -74,9 +77,19 @@ func BuildPluginEnv(in PluginEnvInput) (map[string]string, []string, error) {
 	}
 	if u := strings.TrimSpace(in.WireURL); u != "" {
 		env[PluginWireURLEnvKey] = u
+		env[PluginWireEndpointEnvKey] = u
+		if isWebSocketWireURL(u) {
+			env[PluginWireTransportEnvKey] = string(extsdk.TransportReverseWS)
+		}
 	}
 	if sock := strings.TrimSpace(in.WireSocketPath); sock != "" {
 		env[PluginWireSocketEnvKey] = sock
+		if _, hasEndpoint := env[PluginWireEndpointEnvKey]; !hasEndpoint {
+			env[PluginWireEndpointEnvKey] = sock
+		}
+		if _, hasTransport := env[PluginWireTransportEnvKey]; !hasTransport {
+			env[PluginWireTransportEnvKey] = string(extsdk.TransportUnixSocket)
+		}
 	}
 	if dsn := strings.TrimSpace(in.ScopedDatabaseURL); dsn != "" {
 		env[PluginDatabaseURLEnvKey] = dsn
@@ -93,7 +106,13 @@ func BuildPluginEnv(in PluginEnvInput) (map[string]string, []string, error) {
 		}
 		// Never allow callers to overwrite supervisor-controlled security env keys.
 		switch strings.ToUpper(key) {
-		case PluginWireTokenEnvKey, PluginDatabaseURLEnvKey, PluginSlugEnvKey, PluginWireURLEnvKey, PluginWireSocketEnvKey:
+		case PluginWireTokenEnvKey,
+			PluginDatabaseURLEnvKey,
+			PluginSlugEnvKey,
+			PluginWireURLEnvKey,
+			PluginWireEndpointEnvKey,
+			PluginWireTransportEnvKey,
+			PluginWireSocketEnvKey:
 			return nil, nil, fmt.Errorf("%w: reserved supervisor env key %q cannot be overridden", ErrForbiddenEnvLeak, key)
 		}
 		env[key] = val
@@ -128,6 +147,15 @@ func BuildPluginEnv(in PluginEnvInput) (map[string]string, []string, error) {
 		slice = append(slice, k+"="+env[k])
 	}
 	return env, slice, nil
+}
+
+func isWebSocketWireURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	return (scheme == "ws" || scheme == "wss") && strings.TrimSpace(u.Host) != ""
 }
 
 // IsForbiddenPluginEnvKey reports whether key is strictly prohibited in managed plugin environments.

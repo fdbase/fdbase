@@ -104,6 +104,27 @@ export default defineConfig(({ mode }) => {
             if (id.includes("/@lexical/") || id.includes("/lexical/")) {
               return "wiki-editor";
             }
+            if (id.includes("/@visactor/vtable-gantt/")) {
+              return "tables-vtable-gantt";
+            }
+            if (id.includes("/@visactor/vtable/")) {
+              return "tables-vtable";
+            }
+            if (id.includes("/@visactor/")) {
+              return "tables-visactor-core";
+            }
+            if (id.includes("/@dnd-kit/")) {
+              return "tables-dnd-kit";
+            }
+            if (
+              id.includes("/@tanstack/react-virtual/") ||
+              id.includes("/@tanstack/virtual-core/")
+            ) {
+              return "tables-virtual";
+            }
+            if (id.includes("/@xyflow/") || id.includes("/zustand/")) {
+              return "workflow-canvas";
+            }
             if (
               id.includes("/node_modules/react/") ||
               id.includes("/node_modules/react-dom/") ||

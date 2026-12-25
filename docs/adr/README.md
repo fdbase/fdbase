@@ -18,7 +18,9 @@
 | **ADR-0006** | `Accepted` | `DECISIONS.md` #27 | [ADR-0006: 战略冻结办公套件与外部通道模块抽离独立扩展仓架构评估](ADR-0006-workspace-suite-extraction-assessment.md) |
 | **ADR-0007** | `Accepted` | `DECISIONS.md` #28 | [ADR-0007: 「入库即洗 × 双净源 Git 化底座 × 零黑话活手册」可生长企业知识库架构](ADR-0007-living-enterprise-kb.md) |
 | **ADR-0008** | `Accepted` | `DECISIONS.md` #29 | [ADR-0008: 100% 纯外置官方项目管理插件（`ext-pm`）、外部 PM 生态矩阵与 L2 通用重型应用插件底座](ADR-0008-pure-plugin-project-management.md) |
-| **ADR-0009** | `Accepted` | `DECISIONS.md` #30 | [ADR-0009: 全端崩溃自动捕获反馈、常驻帮助支持与透明可控产品遥测（`ingest.fdbase.com`）](ADR-0009-feedback-crash-reporting-and-transparent-telemetry.md) |
+| **ADR-0009** | `Accepted` | `DECISIONS.md` #30 | [ADR-0009: 多维表格升格为 Open Enterprise Ontology 官方旗舰可视化工作台插件（100x 架构重构）](ADR-0009-100x-tables-official-plugin.md) |
+| **ADR-0010** | `Accepted` | `DECISIONS.md` #32 | [ADR-0010: Workflow v2 原生 Go DAG 内核、三层沙盒与 Dify / Activepieces / n8n 生态兼容架构](ADR-0010-workflow-v2-and-ecosystem-compat.md) |
+| **ADR-0011** | `Accepted` | `DECISIONS.md` #33 | [ADR-0011: 全端崩溃自动捕获反馈、常驻帮助支持与透明可控产品遥测（`ingest.fdbase.com`）](ADR-0011-feedback-crash-reporting-and-transparent-telemetry.md) |
 
 ## 标准模板
 

@@ -328,6 +328,9 @@ func NewRouter(cfg ShellConfig, registrars ...httpx.RouteRegistrar) (chi.Router,
 		}
 	}
 
+	// Cookieless same-origin OLAP compute sandbox (isolated localized CSP for DuckDB-Wasm).
+	mountTablesOLAPSandbox(r)
+
 	// Dynamic Cordis plugin HTTP routes mounted via Scope.MountRoute (unmounting immediately returns 404).
 	if cfg.Container != nil {
 		var extHandler http.Handler = attachExtsdkPrincipalMiddleware(cfg.Auth, cfg.Store)(cfg.Container.Router())
@@ -397,6 +400,14 @@ func apiAuthGate(authSvc *auth.Service, publicURL, setupToken string, trustedPro
 				return
 			}
 			if isPublicAPIRequestIndexed(r, publicPluginMap) {
+				if isPublicFormAPIPath(r.Method, r.URL.Path) {
+					sanitized := r.Clone(r.Context())
+					sanitized.Header = r.Header.Clone()
+					sanitized.Header.Del("Cookie")
+					sanitized.Header.Del("Authorization")
+					next.ServeHTTP(w, sanitized)
+					return
+				}
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -505,7 +516,37 @@ func isPublicAPIRequestCore(r *http.Request) bool {
 	case "/api/v1/gateway/presets", "/api/v1/gateway/catalog":
 		return method == http.MethodGet
 	}
+	if isPublicFormAPIPath(method, path) {
+		return true
+	}
 	return strings.HasPrefix(path, "/schemas/") && method == http.MethodGet
+}
+
+func isPublicFormAPIPath(method, path string) bool {
+	if method != http.MethodGet && method != http.MethodPost {
+		return false
+	}
+	rest, ok := strings.CutPrefix(path, "/api/v1/public/forms/")
+	if !ok || rest == "" || strings.Contains(rest, "..") || strings.Contains(rest, "\\") {
+		return false
+	}
+	token := rest
+	if tok, suffix, hasSlash := strings.Cut(rest, "/"); hasSlash {
+		if suffix != "submit" {
+			return false
+		}
+		token = tok
+	}
+	if len(token) == 0 || len(token) > 128 || token[0] == '.' {
+		return false
+	}
+	for i := 0; i < len(token); i++ {
+		c := token[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') {
+			return false
+		}
+	}
+	return true
 }
 
 func isPublicAPIRequest(r *http.Request, pluginPublicRoutes []httpx.PublicRoute) bool {
@@ -864,7 +905,8 @@ func securityHeadersMiddleware() func(http.Handler) http.Handler {
 			h := w.Header()
 			h.Set("X-Content-Type-Options", "nosniff")
 			h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
-			if strings.HasPrefix(r.URL.Path, "/api/v1/ext/routes/") {
+			if strings.HasPrefix(r.URL.Path, "/api/v1/ext/routes/") ||
+				strings.HasPrefix(r.URL.Path, "/api/v1/ext/tables-olap-sandbox/") {
 				h.Set("X-Frame-Options", "SAMEORIGIN")
 			} else if !strings.HasPrefix(r.URL.Path, "/apps/") {
 				h.Set("X-Frame-Options", "DENY")
@@ -1351,6 +1393,7 @@ func mountSPA(r chi.Router, distDir string, brandMgr *brand.Manager, allowedEntr
 		} else {
 			rendered = brand.InjectHTMLWithNonce(brand.DefaultConfig(), rawHTML, locale, nonce)
 		}
+		rendered = injectTrustedESMImportMap(rendered, nonce)
 		setSPASecurityHeaders(w, nonce)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-cache")

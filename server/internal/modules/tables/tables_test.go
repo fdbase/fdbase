@@ -905,6 +905,16 @@ func TestPG17_DynamicConcurrentIndexesAndLookupRollup(t *testing.T) {
 			{FieldKey: "f5_sel", Name: "Status", Type: FieldTypeSingleSelect},
 			{FieldKey: "f6_user", Name: "Owner", Type: FieldTypeUser},
 			{FieldKey: "f7_extra", Name: "Region", Type: FieldTypeText},
+			{FieldKey: "f8_text", Name: "Channel", Type: FieldTypeText},
+			{FieldKey: "f9_text", Name: "Segment", Type: FieldTypeText},
+			{FieldKey: "f10_text", Name: "Country", Type: FieldTypeText},
+			{FieldKey: "f11_text", Name: "City", Type: FieldTypeText},
+			{FieldKey: "f12_num", Name: "Weight", Type: FieldTypeNumber},
+			{FieldKey: "f13_num", Name: "Volume", Type: FieldTypeNumber},
+			{FieldKey: "f14_date", Name: "Ship Date", Type: FieldTypeDate},
+			{FieldKey: "f15_text", Name: "Carrier", Type: FieldTypeText},
+			{FieldKey: "f16_text", Name: "Incoterm", Type: FieldTypeText},
+			{FieldKey: "f17_over", Name: "Overflow", Type: FieldTypeText},
 			{FieldKey: "items", Name: "Items", Type: FieldTypeLink, Options: map[string]any{"target_table_id": childTbl.Table.ID}},
 			{FieldKey: "item_names", Name: "Item Names", Type: FieldTypeLookup, Options: map[string]any{"link_field_key": "items", "target_field_key": "item_name"}},
 			{FieldKey: "items_total", Name: "Items Total", Type: FieldTypeRollup, Options: map[string]any{"link_field_key": "items", "target_field_key": "subtotal", "aggregation": "sum"}},
@@ -931,8 +941,8 @@ func TestPG17_DynamicConcurrentIndexesAndLookupRollup(t *testing.T) {
 		t.Fatalf("expected rollup items_total=200.0, got %v", parentRec.Computed["items_total"])
 	}
 
-	// 2. Dynamic CONCURRENTLY partial B-Tree expression indexes on Direct pool (up to 6).
-	createdIdxs := make([]string, 0, 6)
+	// 2. Dynamic CONCURRENTLY partial B-Tree expression indexes on Direct pool (up to MaxIndexedFieldsPerTable=16).
+	createdIdxs := make([]string, 0, MaxIndexedFieldsPerTable)
 	t.Cleanup(func() {
 		for _, idxName := range createdIdxs {
 			_ = execConcurrentDDL(context.Background(), env.direct, fmt.Sprintf(`DROP INDEX CONCURRENTLY IF EXISTS %s`, idxName))
@@ -960,9 +970,9 @@ func TestPG17_DynamicConcurrentIndexesAndLookupRollup(t *testing.T) {
 		}
 	}
 
-	// 7th indexed column MUST be rejected with ErrIndexLimitExceeded.
-	if _, err := env.store.ToggleFieldIndex(ctx, env.direct, parentTbl.Table.ID, parentTbl.Fields[6].ID, true); !errors.Is(err, ErrIndexLimitExceeded) {
-		t.Fatalf("expected ErrIndexLimitExceeded on 7th indexed field, got %v", err)
+	// (MaxIndexedFieldsPerTable+1)th indexed column MUST be rejected with ErrIndexLimitExceeded.
+	if _, err := env.store.ToggleFieldIndex(ctx, env.direct, parentTbl.Table.ID, parentTbl.Fields[MaxIndexedFieldsPerTable].ID, true); !errors.Is(err, ErrIndexLimitExceeded) {
+		t.Fatalf("expected ErrIndexLimitExceeded on %dth indexed field, got %v", MaxIndexedFieldsPerTable+1, err)
 	}
 
 	// Disable 1 index via DROP INDEX CONCURRENTLY.

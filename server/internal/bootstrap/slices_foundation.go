@@ -24,6 +24,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/compose/aiwiring"
 	"github.com/fdbase/fdbase/server/internal/compose/apibridge"
 	"github.com/fdbase/fdbase/server/internal/compose/clusterbridge"
+	"github.com/fdbase/fdbase/server/internal/compose/ontologywire"
 	"github.com/fdbase/fdbase/server/internal/compose/providers"
 	"github.com/fdbase/fdbase/server/internal/compose/toolproviders"
 	"github.com/fdbase/fdbase/server/internal/config"
@@ -91,6 +92,7 @@ func sliceKB() BuiltinSlice {
 				Admission:                    st.MemAdmission,
 				Approvals:                    st.ApprovalSvc,
 				Auth:                         st.AuthSvc,
+				JobPool:                      st.JobPool,
 				SkipMigrate:                  true,
 				VFS:                          kbVFS,
 				Search:                       kbSearch,
@@ -166,6 +168,7 @@ func sliceTables() BuiltinSlice {
 			tblStore, _ := GetService(st.Services, CapTablesStore)
 			if tblStore != nil {
 				extruntime.Provide(s, CapTablesStore, tblStore)
+				extruntime.Provide(s, tables.CapTableWashWriter, contracts.TableWashWriter(tblStore))
 				RegisterTablesJobHandler(st.JobPool, tblStore)
 				RegisterSpaceInUseGuardInScope(s, st.Store, "tables", tblStore.HasSpaceTables)
 				RegisterSpaceDeleteHookInScope(s, st.Store, "tables", tblStore.OnSpaceDelete)
@@ -179,6 +182,7 @@ func sliceTables() BuiltinSlice {
 					child.Defer(func(context.Context) error { tblStore.SetChunkIndex(nil); return nil })
 					return nil
 				})
+				ontologywire.BindTableGovernanceInScope(s, tblStore, st.ApprovalSvc, st.EventBus)
 			}
 			extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(&apitables.Handler{
 				Auth: st.AuthSvc, Store: st.Store, Tables: tblStore, Gateway: st.GWStore,

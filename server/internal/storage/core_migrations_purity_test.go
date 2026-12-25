@@ -27,12 +27,15 @@ var forbiddenCoreL3Tables = []string{
 	"event_occurrences",
 	"calendar_sync_outbox",
 	"calendar_reminder_dispatches",
-	// workflows (5)
+	// workflows (8)
 	"workflows",
 	"workflow_runs",
 	"workflow_node_runs",
 	"workflow_schedules",
 	"calendar_holidays",
+	"workflow_run_waits",
+	"workflow_credentials",
+	"workflow_plugin_kv",
 	// projects (4)
 	"projects",
 	"project_members",
@@ -79,7 +82,7 @@ var forbiddenCoreL3Tables = []string{
 	"conversation_messages",
 	"conversation_groups",
 	"conversation_thread_reads",
-	// tables (8)
+	// tables (12)
 	"tables",
 	"table_fields",
 	"table_views",
@@ -88,6 +91,10 @@ var forbiddenCoreL3Tables = []string{
 	"table_record_links",
 	"table_sequences",
 	"table_staged_batches",
+	"table_cell_provenance",
+	"table_field_deps",
+	"table_calc_jobs",
+	"table_public_forms",
 	// ontology (4)
 	"ontology_schemas",
 	"ontology_deployments",

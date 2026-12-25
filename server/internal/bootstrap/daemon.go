@@ -281,6 +281,7 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 	}
 	cordisContainer := extruntime.NewContainer(containerOpts...)
 	wireHub := NewCordisWireHub(cordisContainer, extRegistry)
+	BindCordisWireApprovals(wireHub, approvalSvc, authSvc, store)
 	aiDeps := &aiwiring.Deps{
 		ResolveDefaultOrgID: resolveDefaultOrgID,
 		ResolveSpaceSlug: func(rCtx context.Context, spaceID string) string {
@@ -332,6 +333,7 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 	}
 	if enabledModules[tables.ModuleSlug] {
 		tablesStore = tables.NewStoreWithPools(dbMgr.Pooled(), dbMgr.Direct(), tables.WithEventBus(eventBus))
+		tables.StartRuntimeWorkers(bgCtx, tablesStore, dbMgr.Direct())
 		aiDeps.TablesStore = tablesStore
 		SetService(bag, CapTablesStore, tablesStore)
 	}
@@ -413,19 +415,7 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 		return nil, fmt.Errorf("initialize system update service: %w", err)
 	}
 	updateSvc.Start(bgCtx)
-	diagnosticsSvc, err := coreops.NewDiagnosticsServiceFromConfig(cfg, supportBundleSvc, func() ([]string, int) {
-		var official []string
-		var thirdParty int
-		for _, e := range extRegistry.List() {
-			id := strings.ToLower(strings.TrimSpace(e.ID))
-			if !e.External || strings.HasPrefix(id, "fdbase.") || strings.HasPrefix(id, "com.fdbase.") {
-				official = append(official, e.Slug)
-			} else {
-				thirdParty++
-			}
-		}
-		return official, thirdParty
-	})
+	diagnosticsSvc, err := coreops.NewDiagnosticsServiceFromConfig(cfg, supportBundleSvc, nil)
 	if err != nil {
 		return nil, fmt.Errorf("initialize diagnostics service: %w", err)
 	}

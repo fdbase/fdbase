@@ -50,10 +50,14 @@ type AdoptExternalOptions struct {
 	DryRun     bool   `json:"dry_run"`
 }
 
-// CrossSchemaFKInfo describes a foreign key on a migrated table referencing a table that
-// remains in the `public` schema (such as organizations, spaces, users, or agent_runs).
+// CrossSchemaFKInfo describes a cross-schema foreign key (either outgoing from an adopted
+// table to a table remaining in `public`, or incoming from a retained `public` table such as
+// `public.agent_runs` into an adopted table).
 type CrossSchemaFKInfo struct {
 	ConstraintName string   `json:"constraint_name"`
+	Direction      string   `json:"direction,omitempty"`     // "outgoing" or "incoming"
+	SourceSchema   string   `json:"source_schema,omitempty"` // schema owning the FK constraint
+	SourceTable    string   `json:"source_table,omitempty"`  // table owning the FK constraint
 	Columns        []string `json:"columns"`
 	RefSchema      string   `json:"ref_schema"`
 	RefTable       string   `json:"ref_table"`
@@ -71,6 +75,8 @@ type AdoptTableReport struct {
 	Action           string              `json:"action"` // "adopted", "would_adopt", "already_in_target", "rolled_back", "would_rollback", "already_in_public", "missing"
 	CrossSchemaFKs   []CrossSchemaFKInfo `json:"cross_schema_fks,omitempty"`
 	PreservedIndexes []string            `json:"preserved_indexes,omitempty"`
+	SpaceSlugAdded   bool                `json:"space_slug_added,omitempty"`
+	SpaceSlugUpdated int64               `json:"space_slug_updated,omitempty"`
 }
 
 // AdoptExternalResult summarizes a dry-run plan or applied execution of zero-downtime
@@ -94,7 +100,7 @@ type AdoptExternalResult struct {
 var externalPluginTableWhitelist = map[string]ExternalPluginTableSpec{
 	"workspace-calendar": {
 		PluginSlug:  "workspace-calendar",
-		ModuleSlugs: []string{"calendar"},
+		ModuleSlugs: []string{"mod-calendar"},
 		Tables: []string{
 			"calendars",
 			"calendar_events",
@@ -124,7 +130,7 @@ var externalPluginTableWhitelist = map[string]ExternalPluginTableSpec{
 	},
 	"workspace-hub-chat": {
 		PluginSlug:  "workspace-hub-chat",
-		ModuleSlugs: []string{"conversations", "agentrooms"},
+		ModuleSlugs: []string{"conversations", "agent-rooms"},
 		Tables: []string{
 			"conversations",
 			"conversation_participants",
@@ -134,6 +140,20 @@ var externalPluginTableWhitelist = map[string]ExternalPluginTableSpec{
 			"agent_profiles",
 		},
 	},
+}
+
+// spaceSlugBackfillTables enumerates the legacy public tables that lack `space_slug`,
+// whereas external workspace-suite plugin PGStore queries unconditionally reference
+// `space_slug TEXT NOT NULL DEFAULT ”`.
+var spaceSlugBackfillTables = map[string]struct{}{
+	"calendars":           {},
+	"calendar_events":     {},
+	"meetings":            {},
+	"meeting_rules":       {},
+	"projects":            {},
+	"conversations":       {},
+	"conversation_groups": {},
+	"agent_profiles":      {},
 }
 
 // protectedCoreTables explicitly blocks any attempt to move or alter core kernel or
@@ -238,10 +258,12 @@ func LookupExternalPluginTables(pluginSlug string) (ExternalPluginTableSpec, err
 //     writing to PostgreSQL, returning an actionable execution plan.
 //  3. In live mode (single PostgreSQL transaction + advisory lock):
 //     - Provisions isolated schema `app_<slug>` and least-privilege role `role_app_<slug>` via
-//       schema_isolation.go.
-//     - Softens outgoing physical FKs targeting tables remaining in `public` (organizations, spaces,
-//       users, agent_runs, etc.) while preserving or creating covering B-Tree indexes.
+//     schema_isolation.go.
+//     - Softens both outgoing physical FKs targeting tables remaining in `public` (organizations, spaces,
+//     users, agent_runs, etc.) and incoming physical FKs from retained `public` tables (such as
+//     `public.agent_runs`) while preserving or creating covering B-Tree indexes.
 //     - Moves each table via zero-copy `ALTER TABLE public.<tbl> SET SCHEMA app_<slug>` (NEVER drops tables).
+//     - Idempotently adds and backfills `space_slug` from `public.spaces.slug` on legacy workspace tables.
 //     - Grants least-privilege DML/sequence permissions on adopted tables to `role_app_<slug>`.
 //     - Marks associated module_schema_migrations rows as `external_owned`.
 func AdoptExternalPluginTables(ctx context.Context, pool *pgxpool.Pool, opts AdoptExternalOptions) (*AdoptExternalResult, error) {
@@ -331,13 +353,20 @@ func AdoptExternalPluginTables(ctx context.Context, pool *pgxpool.Pool, opts Ado
 			}
 			tblReport.RowCount = cnt
 
-			// Idempotently soften any residual cross-schema FKs and ensure grants on target table.
-			fks, indexes, err := softenCrossSchemaFKsTx(ctx, tx, iso.SchemaName, tbl, pluginTableSet)
+			// Idempotently soften any residual outgoing/incoming cross-schema FKs, ensure space_slug
+			// column + backfill, and ensure least-privilege grants on the target table.
+			fks, indexes, err := softenCrossSchemaFKsTx(ctx, tx, iso.SchemaName, tbl, iso.SchemaName, pluginTableSet)
 			if err != nil {
 				return nil, err
 			}
 			tblReport.CrossSchemaFKs = fks
 			tblReport.PreservedIndexes = indexes
+			slugAdded, slugUpdated, err := ensureSpaceSlugColumnAndBackfillTx(ctx, tx, iso.SchemaName, tbl)
+			if err != nil {
+				return nil, err
+			}
+			tblReport.SpaceSlugAdded = slugAdded
+			tblReport.SpaceSlugUpdated = slugUpdated
 			if err := grantAdoptedTableLeastPrivilegeTx(ctx, tx, iso.SchemaName, tbl, roleIdent); err != nil {
 				return nil, err
 			}
@@ -351,8 +380,8 @@ func AdoptExternalPluginTables(ctx context.Context, pool *pgxpool.Pool, opts Ado
 			}
 			tblReport.RowCount = cnt
 
-			// 1. Soften outgoing FKs targeting tables remaining in `public` while guaranteeing covering indexes.
-			fks, indexes, err := softenCrossSchemaFKsTx(ctx, tx, "public", tbl, pluginTableSet)
+			// 1. Soften both outgoing and incoming cross-schema FKs while guaranteeing covering indexes.
+			fks, indexes, err := softenCrossSchemaFKsTx(ctx, tx, "public", tbl, iso.SchemaName, pluginTableSet)
 			if err != nil {
 				return nil, err
 			}
@@ -366,7 +395,15 @@ func AdoptExternalPluginTables(ctx context.Context, pool *pgxpool.Pool, opts Ado
 				return nil, fmt.Errorf("overlay: move public.%s to %s: %w", tbl, iso.SchemaName, err)
 			}
 
-			// 3. Grant least-privilege DML + owned sequence permissions to role_app_<slug>.
+			// 3. Idempotently add and backfill space_slug from public.spaces.slug for legacy tables.
+			slugAdded, slugUpdated, err := ensureSpaceSlugColumnAndBackfillTx(ctx, tx, iso.SchemaName, tbl)
+			if err != nil {
+				return nil, err
+			}
+			tblReport.SpaceSlugAdded = slugAdded
+			tblReport.SpaceSlugUpdated = slugUpdated
+
+			// 4. Grant least-privilege DML + owned sequence permissions to role_app_<slug>.
 			if err := grantAdoptedTableLeastPrivilegeTx(ctx, tx, iso.SchemaName, tbl, roleIdent); err != nil {
 				return nil, err
 			}
@@ -594,19 +631,18 @@ func inspectAdoptExternalPlan(
 				return nil, err
 			}
 			tblReport.RowCount = cnt
-			fks, indexes, err := inspectCrossSchemaFKs(ctx, pool, targetSchema, tbl, pluginTableSet)
+			fks, indexes, err := inspectCrossSchemaFKs(ctx, pool, targetSchema, tbl, targetSchema, pluginTableSet)
 			if err != nil {
 				return nil, err
 			}
 			tblReport.CrossSchemaFKs = fks
 			tblReport.PreservedIndexes = indexes
-			for _, fk := range fks {
-				if !fk.HasIndex {
-					idxName := buildSoftenedFKIndexName(tbl, fk.Columns)
-					res.PlannedActions = append(res.PlannedActions, fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s ON %s.%s (%s)", idxName, targetSchema, tbl, strings.Join(fk.Columns, ", ")))
-				}
-				res.PlannedActions = append(res.PlannedActions, fmt.Sprintf("ALTER TABLE %s.%s DROP CONSTRAINT %s", targetSchema, tbl, fk.ConstraintName))
+			appendPlannedFKActions(&res.PlannedActions, targetSchema, tbl, fks)
+			slugActions, err := planSpaceSlugBackfillActions(ctx, pool, targetSchema, targetSchema, tbl)
+			if err != nil {
+				return nil, err
 			}
+			res.PlannedActions = append(res.PlannedActions, slugActions...)
 			res.PlannedActions = append(res.PlannedActions, fmt.Sprintf("GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE %s.%s TO %s", targetSchema, tbl, roleName))
 		case inPublic:
 			tblReport.InitialLocation = "public"
@@ -617,21 +653,22 @@ func inspectAdoptExternalPlan(
 				return nil, err
 			}
 			tblReport.RowCount = cnt
-			fks, indexes, err := inspectCrossSchemaFKs(ctx, pool, "public", tbl, pluginTableSet)
+			fks, indexes, err := inspectCrossSchemaFKs(ctx, pool, "public", tbl, targetSchema, pluginTableSet)
 			if err != nil {
 				return nil, err
 			}
 			tblReport.CrossSchemaFKs = fks
 			tblReport.PreservedIndexes = indexes
-			for _, fk := range fks {
-				if !fk.HasIndex {
-					idxName := buildSoftenedFKIndexName(tbl, fk.Columns)
-					res.PlannedActions = append(res.PlannedActions, fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s ON public.%s (%s)", idxName, tbl, strings.Join(fk.Columns, ", ")))
-				}
-				res.PlannedActions = append(res.PlannedActions, fmt.Sprintf("ALTER TABLE public.%s DROP CONSTRAINT %s", tbl, fk.ConstraintName))
-			}
+			appendPlannedFKActions(&res.PlannedActions, "public", tbl, fks)
 			res.PlannedActions = append(res.PlannedActions,
 				fmt.Sprintf("ALTER TABLE public.%s SET SCHEMA %s", tbl, targetSchema),
+			)
+			slugActions, err := planSpaceSlugBackfillActions(ctx, pool, "public", targetSchema, tbl)
+			if err != nil {
+				return nil, err
+			}
+			res.PlannedActions = append(res.PlannedActions, slugActions...)
+			res.PlannedActions = append(res.PlannedActions,
 				fmt.Sprintf("GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE %s.%s TO %s", targetSchema, tbl, roleName),
 			)
 		}
@@ -744,10 +781,154 @@ type pgQueryer interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
+func isIntraPluginTable(schemaName, tableName, targetSchema string, pluginTableSet map[string]struct{}) bool {
+	if _, ok := pluginTableSet[strings.ToLower(tableName)]; !ok {
+		return false
+	}
+	return schemaName == "public" || schemaName == targetSchema
+}
+
+func appendPlannedFKActions(actions *[]string, defaultSchema, defaultTable string, fks []CrossSchemaFKInfo) {
+	for _, fk := range fks {
+		ownerSchema := fk.SourceSchema
+		ownerTable := fk.SourceTable
+		if ownerSchema == "" {
+			ownerSchema = defaultSchema
+		}
+		if ownerTable == "" {
+			ownerTable = defaultTable
+		}
+		if !fk.HasIndex && len(fk.Columns) > 0 {
+			idxName := buildSoftenedFKIndexName(ownerTable, fk.Columns)
+			*actions = append(*actions, fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s ON %s.%s (%s)", idxName, ownerSchema, ownerTable, strings.Join(fk.Columns, ", ")))
+		}
+		*actions = append(*actions, fmt.Sprintf("ALTER TABLE %s.%s DROP CONSTRAINT %s", ownerSchema, ownerTable, fk.ConstraintName))
+	}
+}
+
+func requiresSpaceSlugBackfill(tableName string) bool {
+	_, ok := spaceSlugBackfillTables[strings.ToLower(strings.TrimSpace(tableName))]
+	return ok
+}
+
+func columnExistsInTable(ctx context.Context, exec pgExecQueryer, schemaName, tableName, columnName string) (bool, error) {
+	var exists bool
+	err := exec.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM pg_attribute a
+			JOIN pg_class c ON c.oid = a.attrelid
+			JOIN pg_namespace n ON n.oid = c.relnamespace
+			WHERE n.nspname = $1
+			  AND c.relname = $2
+			  AND a.attname = $3
+			  AND a.attnum > 0
+			  AND NOT a.attisdropped
+		)
+	`, schemaName, tableName, columnName).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("overlay: check column %s.%s.%s: %w", schemaName, tableName, columnName, err)
+	}
+	return exists, nil
+}
+
+func planSpaceSlugBackfillActions(ctx context.Context, exec pgExecQueryer, currentSchema, targetSchema, tableName string) ([]string, error) {
+	if !requiresSpaceSlugBackfill(tableName) {
+		return nil, nil
+	}
+	hasSpaceSlug, err := columnExistsInTable(ctx, exec, currentSchema, tableName, "space_slug")
+	if err != nil {
+		return nil, err
+	}
+	var actions []string
+	if !hasSpaceSlug {
+		actions = append(actions,
+			fmt.Sprintf("ALTER TABLE %s.%s ADD COLUMN IF NOT EXISTS space_slug TEXT NOT NULL DEFAULT ''", targetSchema, tableName),
+			fmt.Sprintf("UPDATE %s.%s SET space_slug = public.spaces.slug FROM public.spaces WHERE space_id = public.spaces.id AND space_slug = ''", targetSchema, tableName),
+		)
+		return actions, nil
+	}
+	hasSpaceID, err := columnExistsInTable(ctx, exec, currentSchema, tableName, "space_id")
+	if err != nil || !hasSpaceID {
+		return nil, err
+	}
+	hasSpaces, err := relationExistsInSchema(ctx, exec, "public", "spaces")
+	if err != nil || !hasSpaces {
+		return nil, err
+	}
+	var pending int64
+	countSQL := fmt.Sprintf(`
+		SELECT COUNT(*)
+		FROM %s.%s AS t
+		JOIN public.spaces AS s ON t.space_id = s.id
+		WHERE (t.space_slug IS NULL OR t.space_slug = '')
+		  AND COALESCE(s.slug, '') <> ''
+	`, pgx.Identifier{currentSchema}.Sanitize(), pgx.Identifier{tableName}.Sanitize())
+	if err := exec.QueryRow(ctx, countSQL).Scan(&pending); err != nil {
+		return nil, fmt.Errorf("overlay: count pending space_slug backfill in %s.%s: %w", currentSchema, tableName, err)
+	}
+	if pending > 0 {
+		actions = append(actions,
+			fmt.Sprintf("UPDATE %s.%s SET space_slug = public.spaces.slug FROM public.spaces WHERE space_id = public.spaces.id AND space_slug = ''", targetSchema, tableName),
+		)
+	}
+	return actions, nil
+}
+
+// ensureSpaceSlugColumnAndBackfillTx idempotently adds `space_slug TEXT NOT NULL DEFAULT ”`
+// (metadata-only DDL on PG11+, safe on rollback because legacy built-in queries omit it and
+// inherit DEFAULT ”) and backfills empty rows from `public.spaces.slug`.
+func ensureSpaceSlugColumnAndBackfillTx(ctx context.Context, tx pgx.Tx, schemaName, tableName string) (bool, int64, error) {
+	if !requiresSpaceSlugBackfill(tableName) {
+		return false, 0, nil
+	}
+	hadCol, err := columnExistsInTable(ctx, tx, schemaName, tableName, "space_slug")
+	if err != nil {
+		return false, 0, err
+	}
+	schemaIdent := pgx.Identifier{schemaName}.Sanitize()
+	tblIdent := pgx.Identifier{tableName}.Sanitize()
+	if !hadCol {
+		addColSQL := fmt.Sprintf(`ALTER TABLE %s.%s ADD COLUMN IF NOT EXISTS space_slug TEXT NOT NULL DEFAULT ''`, schemaIdent, tblIdent)
+		if _, err := tx.Exec(ctx, addColSQL); err != nil {
+			return false, 0, fmt.Errorf("overlay: add space_slug column to %s.%s: %w", schemaName, tableName, err)
+		}
+	}
+
+	hasSpaceID, err := columnExistsInTable(ctx, tx, schemaName, tableName, "space_id")
+	if err != nil {
+		return !hadCol, 0, err
+	}
+	if !hasSpaceID {
+		return !hadCol, 0, nil
+	}
+	hasSpaces, err := relationExistsInSchema(ctx, tx, "public", "spaces")
+	if err != nil {
+		return !hadCol, 0, err
+	}
+	if !hasSpaces {
+		return !hadCol, 0, nil
+	}
+
+	backfillSQL := fmt.Sprintf(`
+		UPDATE %s.%s AS t
+		SET space_slug = COALESCE(s.slug, '')
+		FROM public.spaces AS s
+		WHERE t.space_id = s.id
+		  AND (t.space_slug IS NULL OR t.space_slug = '')
+		  AND COALESCE(s.slug, '') <> ''
+	`, schemaIdent, tblIdent)
+	tag, err := tx.Exec(ctx, backfillSQL)
+	if err != nil {
+		return !hadCol, 0, fmt.Errorf("overlay: backfill space_slug on %s.%s: %w", schemaName, tableName, err)
+	}
+	return !hadCol, tag.RowsAffected(), nil
+}
+
 func inspectCrossSchemaFKs(
 	ctx context.Context,
 	q pgQueryer,
-	schemaName, tableName string,
+	schemaName, tableName, targetSchema string,
 	pluginTableSet map[string]struct{},
 ) ([]CrossSchemaFKInfo, []string, error) {
 	indexes, err := listTableIndexes(ctx, q, schemaName, tableName)
@@ -762,6 +943,12 @@ func inspectCrossSchemaFKs(
 	rows, err := q.Query(ctx, `
 		SELECT
 			c.conname,
+			CASE
+				WHEN sn.nspname = $1 AND cl.relname = $2 THEN 'outgoing'
+				ELSE 'incoming'
+			END AS direction,
+			sn.nspname AS src_schema,
+			cl.relname AS src_table,
 			rn.nspname AS ref_schema,
 			rc.relname AS ref_table,
 			ARRAY(
@@ -772,47 +959,83 @@ func inspectCrossSchemaFKs(
 			) AS cols
 		FROM pg_constraint c
 		JOIN pg_class cl ON cl.oid = c.conrelid
-		JOIN pg_namespace n ON n.oid = cl.relnamespace
+		JOIN pg_namespace sn ON sn.oid = cl.relnamespace
 		JOIN pg_class rc ON rc.oid = c.confrelid
 		JOIN pg_namespace rn ON rn.oid = rc.relnamespace
 		WHERE c.contype = 'f'
-		  AND n.nspname = $1
-		  AND cl.relname = $2
-		ORDER BY c.conname ASC
+		  AND (
+			(sn.nspname = $1 AND cl.relname = $2)
+			OR
+			(rn.nspname = $1 AND rc.relname = $2)
+		  )
+		ORDER BY direction DESC, sn.nspname ASC, cl.relname ASC, c.conname ASC
 	`, schemaName, tableName)
 	if err != nil {
 		return nil, nil, fmt.Errorf("overlay: inspect foreign keys on %s.%s: %w", schemaName, tableName, err)
 	}
-	defer rows.Close()
 
 	var crossFKs []CrossSchemaFKInfo
 	for rows.Next() {
 		var fk CrossSchemaFKInfo
-		if err := rows.Scan(&fk.ConstraintName, &fk.RefSchema, &fk.RefTable, &fk.Columns); err != nil {
+		if err := rows.Scan(
+			&fk.ConstraintName,
+			&fk.Direction,
+			&fk.SourceSchema,
+			&fk.SourceTable,
+			&fk.RefSchema,
+			&fk.RefTable,
+			&fk.Columns,
+		); err != nil {
+			rows.Close()
 			return nil, nil, fmt.Errorf("overlay: scan foreign key on %s.%s: %w", schemaName, tableName, err)
 		}
 		// Keep intra-plugin FKs intact (they move together into app_<slug>).
-		// Soften FKs targeting tables that remain in `public` (e.g. organizations, spaces, users, agent_runs).
-		if fk.RefSchema == "public" {
-			if _, samePlugin := pluginTableSet[strings.ToLower(fk.RefTable)]; !samePlugin {
+		// Soften both outgoing FKs targeting non-plugin tables (e.g. public.{organizations,spaces,users,agent_runs})
+		// and incoming FKs from non-plugin tables (e.g. public.agent_runs -> conversations/conversation_participants).
+		if fk.Direction == "outgoing" {
+			if !isIntraPluginTable(fk.RefSchema, fk.RefTable, targetSchema, pluginTableSet) {
 				fk.HasIndex = hasCoveringPrefixIndex(indexes, fk.Columns)
+				crossFKs = append(crossFKs, fk)
+			}
+		} else {
+			if !isIntraPluginTable(fk.SourceSchema, fk.SourceTable, targetSchema, pluginTableSet) {
 				crossFKs = append(crossFKs, fk)
 			}
 		}
 	}
+	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, nil, fmt.Errorf("overlay: iterate foreign keys on %s.%s: %w", schemaName, tableName, err)
 	}
+
+	// Evaluate covering index existence on each incoming FK's owning table (after closing rows).
+	incomingIndexCache := make(map[string][]tableIndexInfo)
+	for i := range crossFKs {
+		if crossFKs[i].Direction != "incoming" {
+			continue
+		}
+		cacheKey := crossFKs[i].SourceSchema + "." + crossFKs[i].SourceTable
+		srcIndexes, ok := incomingIndexCache[cacheKey]
+		if !ok {
+			srcIndexes, err = listTableIndexes(ctx, q, crossFKs[i].SourceSchema, crossFKs[i].SourceTable)
+			if err != nil {
+				return nil, nil, err
+			}
+			incomingIndexCache[cacheKey] = srcIndexes
+		}
+		crossFKs[i].HasIndex = hasCoveringPrefixIndex(srcIndexes, crossFKs[i].Columns)
+	}
+
 	return crossFKs, indexNames, nil
 }
 
 func softenCrossSchemaFKsTx(
 	ctx context.Context,
 	tx pgx.Tx,
-	schemaName, tableName string,
+	schemaName, tableName, targetSchema string,
 	pluginTableSet map[string]struct{},
 ) ([]CrossSchemaFKInfo, []string, error) {
-	fks, indexNames, err := inspectCrossSchemaFKs(ctx, tx, schemaName, tableName, pluginTableSet)
+	fks, indexNames, err := inspectCrossSchemaFKs(ctx, tx, schemaName, tableName, targetSchema, pluginTableSet)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -820,15 +1043,24 @@ func softenCrossSchemaFKsTx(
 		return nil, indexNames, nil
 	}
 
-	schemaIdent := pgx.Identifier{schemaName}.Sanitize()
-	tblIdent := pgx.Identifier{tableName}.Sanitize()
 	indexSeen := toStringSet(indexNames)
 
 	for i := range fks {
 		fk := &fks[i]
-		// Ensure a covering B-Tree index exists before dropping the physical cross-schema FK.
+		ownerSchema := fk.SourceSchema
+		ownerTable := fk.SourceTable
+		if ownerSchema == "" {
+			ownerSchema = schemaName
+		}
+		if ownerTable == "" {
+			ownerTable = tableName
+		}
+		ownerSchemaIdent := pgx.Identifier{ownerSchema}.Sanitize()
+		ownerTblIdent := pgx.Identifier{ownerTable}.Sanitize()
+
+		// Ensure a covering B-Tree index exists on the FK-owning table before dropping the physical cross-schema FK.
 		if !fk.HasIndex && len(fk.Columns) > 0 {
-			idxName := buildSoftenedFKIndexName(tableName, fk.Columns)
+			idxName := buildSoftenedFKIndexName(ownerTable, fk.Columns)
 			colIdents := make([]string, len(fk.Columns))
 			for j, col := range fk.Columns {
 				colIdents[j] = pgx.Identifier{col}.Sanitize()
@@ -836,29 +1068,31 @@ func softenCrossSchemaFKsTx(
 			createIdxSQL := fmt.Sprintf(
 				`CREATE INDEX IF NOT EXISTS %s ON %s.%s (%s)`,
 				pgx.Identifier{idxName}.Sanitize(),
-				schemaIdent,
-				tblIdent,
+				ownerSchemaIdent,
+				ownerTblIdent,
 				strings.Join(colIdents, ", "),
 			)
 			if _, err := tx.Exec(ctx, createIdxSQL); err != nil {
-				return nil, nil, fmt.Errorf("overlay: create covering index %s on %s.%s: %w", idxName, schemaName, tableName, err)
+				return nil, nil, fmt.Errorf("overlay: create covering index %s on %s.%s: %w", idxName, ownerSchema, ownerTable, err)
 			}
 			fk.HasIndex = true
 			fk.CreatedIndex = idxName
-			if _, exists := indexSeen[idxName]; !exists {
-				indexSeen[idxName] = struct{}{}
-				indexNames = append(indexNames, idxName)
+			if ownerSchema == schemaName && ownerTable == tableName {
+				if _, exists := indexSeen[idxName]; !exists {
+					indexSeen[idxName] = struct{}{}
+					indexNames = append(indexNames, idxName)
+				}
 			}
 		}
 
 		dropFKSQL := fmt.Sprintf(
 			`ALTER TABLE %s.%s DROP CONSTRAINT IF EXISTS %s`,
-			schemaIdent,
-			tblIdent,
+			ownerSchemaIdent,
+			ownerTblIdent,
 			pgx.Identifier{fk.ConstraintName}.Sanitize(),
 		)
 		if _, err := tx.Exec(ctx, dropFKSQL); err != nil {
-			return nil, nil, fmt.Errorf("overlay: drop cross-schema FK %s on %s.%s: %w", fk.ConstraintName, schemaName, tableName, err)
+			return nil, nil, fmt.Errorf("overlay: drop cross-schema FK %s on %s.%s: %w", fk.ConstraintName, ownerSchema, ownerTable, err)
 		}
 		fk.Dropped = true
 	}

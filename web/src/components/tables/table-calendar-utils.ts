@@ -8,6 +8,7 @@
 import {
   addDays,
   addMonths,
+  buildMonthGrid,
   compareDateKeys,
   formatShortTime,
   makeDateKey,
@@ -22,6 +23,7 @@ import {
   getRowAnomalyLevel,
   type AnomalyLevel,
   type CalendarViewConfig,
+  type ServerQueryFilterItem,
 } from "../../lib/tables-ux.ts";
 import type { TableField, TableRecord } from "../../types.ts";
 import {
@@ -59,6 +61,18 @@ export interface TableCalendarEntry {
 export interface AgendaDayGroup {
   dateKey: DateKey;
   entries: TableCalendarEntry[];
+}
+
+export interface CalendarVisibleRange {
+  fieldKey: string;
+  /** Inclusive lower bound pushed to server `gte` filter */
+  rangeStart: string;
+  /** Inclusive upper bound pushed to server `lte` filter */
+  rangeEnd: string;
+  /** First visible cell date in the 6-week grid */
+  visibleStart: DateKey;
+  /** Last visible cell date in the 6-week grid */
+  visibleEnd: DateKey;
 }
 
 export type CalendarKeyboardAction =
@@ -354,4 +368,100 @@ export function resolveCalendarGridKeyboardAction(
   if (key === "a" || key === "A") return { type: "subview", mode: "agenda" };
 
   return { type: "none" };
+}
+
+/**
+ * Computes the server pushdown date bounds `[rangeStart, rangeEnd]` for the visible
+ * 6-week calendar window so changing months queries the server instead of truncating
+ * against the newest 500 records.
+ */
+export function computeCalendarVisibleRange(
+  year: number,
+  monthIndex: number,
+  weekStartsOn: WeekStartDay,
+  dateField: TableField | null,
+): CalendarVisibleRange | null {
+  if (!dateField || !dateField.field_key) return null;
+  const weeks = buildMonthGrid(year, monthIndex, { weekStartsOn });
+  const visibleStart = weeks[0]?.startKey;
+  const visibleEnd = weeks[weeks.length - 1]?.endKey;
+  if (!visibleStart || !visibleEnd) return null;
+
+  // DateTime fields stored in UTC may shift +/-1 calendar day across local timezones,
+  // and string comparison against ISO timestamps needs the end-of-day suffix so
+  // `2026-05-10T08:30:00Z <= 2026-05-10T23:59:59.999Z` matches reliably.
+  if (isDateTimeTableField(dateField)) {
+    return {
+      fieldKey: dateField.field_key,
+      rangeStart: addDays(visibleStart, -1),
+      rangeEnd: `${addDays(visibleEnd, 1)}T23:59:59.999Z`,
+      visibleStart,
+      visibleEnd,
+    };
+  }
+
+  return {
+    fieldKey: dateField.field_key,
+    rangeStart: visibleStart,
+    rangeEnd: `${visibleEnd}T23:59:59.999Z`,
+    visibleStart,
+    visibleEnd,
+  };
+}
+
+/**
+ * Merges calendar visible-range `gte` / `lte` filters with user-configured view filters.
+ * When the user has active `OR` filters, preserves their `OR` clause untouched rather than
+ * mixing `gte`/`lte` into a flat `OR` group (which would invert the range restriction).
+ */
+export function mergeCalendarRangeFilters(
+  userFilters: ReadonlyArray<ServerQueryFilterItem>,
+  conjunction: "and" | "or",
+  range: CalendarVisibleRange | null,
+): { filters: ServerQueryFilterItem[]; conjunction: "and" | "or" } {
+  if (!range) {
+    return { filters: [...userFilters], conjunction };
+  }
+  const rangeFilters: ServerQueryFilterItem[] = [
+    { field: range.fieldKey, op: "gte", value: range.rangeStart },
+    { field: range.fieldKey, op: "lte", value: range.rangeEnd },
+  ];
+  if (userFilters.length === 0) {
+    return { filters: rangeFilters, conjunction: "and" };
+  }
+  if (conjunction === "or") {
+    return { filters: [...userFilters], conjunction: "or" };
+  }
+  return {
+    filters: [...userFilters, ...rangeFilters],
+    conjunction: "and",
+  };
+}
+
+/**
+ * Resolves the effective server query filter payload for calendar mode (or returns user filters unchanged).
+ */
+export function buildEffectiveQueryFiltersForView(params: {
+  viewMode: string;
+  fields: ReadonlyArray<TableField>;
+  calendarConfig: CalendarViewConfig;
+  calendarYear: number;
+  calendarMonth: number;
+  locale: string;
+  userFilters: ReadonlyArray<ServerQueryFilterItem>;
+  conjunction: "and" | "or";
+}): { filters: ServerQueryFilterItem[]; conjunction: "and" | "or" } {
+  if (params.viewMode !== "calendar") {
+    return { filters: [...params.userFilters], conjunction: params.conjunction };
+  }
+  const weekStartsOn: WeekStartDay =
+    params.calendarConfig.week_starts_on ?? (params.locale.startsWith("zh") ? 1 : 0);
+  const { dateField } = resolveCalendarFields(params.fields, params.calendarConfig);
+  const range = computeCalendarVisibleRange(
+    params.calendarYear,
+    params.calendarMonth,
+    weekStartsOn,
+    dateField,
+  );
+  return mergeCalendarRangeFilters(params.userFilters, params.conjunction, range);
 }

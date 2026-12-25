@@ -23,7 +23,7 @@ import (
 func init() {
 	httpx.RegisterCodedErrorMapper(func(err error) (int, string) {
 		switch {
-		case errors.Is(err, modworkflows.ErrNotFound):
+		case errors.Is(err, modworkflows.ErrNotFound), errors.Is(err, modworkflows.ErrNodeNotFound):
 			return http.StatusNotFound, "NOT_FOUND"
 		case errors.Is(err, modworkflows.ErrRunNotWaiting):
 			return http.StatusConflict, "WORKFLOW_RUN_NOT_WAITING"
@@ -33,6 +33,18 @@ func init() {
 			return http.StatusBadRequest, "WORKFLOW_MAX_DEPTH_EXCEEDED"
 		case errors.Is(err, modworkflows.ErrInvalidCron):
 			return http.StatusBadRequest, "WORKFLOW_INVALID_CRON"
+		case errors.Is(err, modworkflows.ErrGraphCycle):
+			return http.StatusBadRequest, "WORKFLOW_GRAPH_CYCLE"
+		case errors.Is(err, modworkflows.ErrInvalidGraph):
+			return http.StatusBadRequest, "WORKFLOW_INVALID_GRAPH"
+		case errors.Is(err, modworkflows.ErrCredentialDomainDenied):
+			return http.StatusForbidden, "CREDENTIAL_DOMAIN_DENIED"
+		case errors.Is(err, modworkflows.ErrSandboxTimeout):
+			return http.StatusRequestTimeout, "WORKFLOW_SANDBOX_TIMEOUT"
+		case errors.Is(err, modworkflows.ErrSandboxOOM):
+			return http.StatusBadRequest, "WORKFLOW_SANDBOX_OOM"
+		case errors.Is(err, modworkflows.ErrVaultRequired):
+			return http.StatusServiceUnavailable, "VAULT_REQUIRED"
 		case errors.Is(err, modworkflows.ErrInvalidInput):
 			return http.StatusBadRequest, "INVALID_INPUT"
 		default:
@@ -50,10 +62,11 @@ type WebhookDeliveryRecorder interface {
 
 // Handler exposes Workflows & Multi-Country Holidays HTTP endpoints.
 type Handler struct {
-	Auth      *auth.Service
-	Store     storage.Store
-	Workflows *modworkflows.Service
-	DevStudio WebhookDeliveryRecorder
+	Auth        *auth.Service
+	Store       storage.Store
+	Workflows   *modworkflows.Service
+	DevStudio   WebhookDeliveryRecorder
+	NodeCatalog NodeCatalogProvider
 
 	mu sync.RWMutex
 }
@@ -100,7 +113,11 @@ type CreateWorkflowBodyInput struct {
 		RunAsServicePrincipal *bool                             `json:"run_as_service_principal,omitempty"`
 		TriggerType           string                            `json:"trigger_type,omitempty" default:"manual"`
 		TriggerConfig         json.RawMessage                   `json:"trigger_config,omitempty"`
-		Steps                 []modworkflows.WorkflowStep       `json:"steps"`
+		Steps                 []modworkflows.WorkflowStep       `json:"steps,omitempty"`
+		SchemaVersion         int                               `json:"schema_version,omitempty"`
+		Graph                 *modworkflows.WorkflowGraph       `json:"graph,omitempty"`
+		PublishedAsTool       *bool                             `json:"published_as_tool,omitempty"`
+		ToolSchema            json.RawMessage                   `json:"tool_schema,omitempty"`
 		Enabled               *bool                             `json:"enabled,omitempty"`
 		Schedule              *modworkflows.UpsertScheduleInput `json:"schedule,omitempty"`
 	}
@@ -353,6 +370,10 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			TriggerType:           normalizeWorkflowTriggerType(in.Body.TriggerType),
 			TriggerConfig:         in.Body.TriggerConfig,
 			Steps:                 in.Body.Steps,
+			SchemaVersion:         in.Body.SchemaVersion,
+			Graph:                 in.Body.Graph,
+			PublishedAsTool:       in.Body.PublishedAsTool,
+			ToolSchema:            in.Body.ToolSchema,
 			Enabled:               in.Body.Enabled,
 			Schedule:              in.Body.Schedule,
 		})
@@ -381,6 +402,9 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		existing, err := h.Workflows.GetWorkflow(ctx, in.ID)
 		if err != nil {
 			return nil, httpx.MapErr(err)
+		}
+		if h.Auth != nil && existing.OrgID != "" && existing.OrgID != httpx.CurrentOrgID(ctx) {
+			return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "workflow not found")
 		}
 		if err := httpx.CheckSpacePermission(ctx, h.Auth, existing.SpaceID, auth.PermWrite); err != nil {
 			return nil, err
@@ -411,6 +435,9 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		existing, err := h.Workflows.GetWorkflow(ctx, in.ID)
 		if err != nil {
 			return nil, httpx.MapErr(err)
+		}
+		if h.Auth != nil && existing.OrgID != "" && existing.OrgID != httpx.CurrentOrgID(ctx) {
+			return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "workflow not found")
 		}
 		if err := httpx.CheckSpacePermission(ctx, h.Auth, existing.SpaceID, auth.PermWrite); err != nil {
 			return nil, err
@@ -447,6 +474,9 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		existing, err := h.Workflows.GetWorkflow(ctx, in.ID)
 		if err != nil {
 			return nil, httpx.MapErr(err)
+		}
+		if h.Auth != nil && existing.OrgID != "" && existing.OrgID != httpx.CurrentOrgID(ctx) {
+			return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "workflow not found")
 		}
 		if err := httpx.CheckSpacePermission(ctx, h.Auth, existing.SpaceID, auth.PermRead); err != nil {
 			return nil, err
@@ -685,6 +715,9 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
+		if h.Auth != nil && existing.OrgID != "" && existing.OrgID != httpx.CurrentOrgID(ctx) {
+			return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "workflow not found")
+		}
 		if err := httpx.CheckSpacePermission(ctx, h.Auth, existing.SpaceID, auth.PermWrite); err != nil {
 			return nil, err
 		}
@@ -869,4 +902,6 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		out.Body.Run = run
 		return out, nil
 	})
+
+	h.registerV2Routes(api)
 }

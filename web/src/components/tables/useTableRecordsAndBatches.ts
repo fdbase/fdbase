@@ -161,6 +161,61 @@ export function useTableRecordsAndBatches({
     }
   }
 
+  async function commitInlineCellValue(
+    record: TableRecord,
+    field: TableField,
+    nextValue: unknown,
+  ): Promise<boolean> {
+    if (!selectedTableId) return false;
+    const cellId = `${record.id}:${field.field_key}`;
+    setSavingCellKey(cellId);
+    try {
+      const updated = await runSerializedRecordPatch(record, { [field.field_key]: nextValue });
+      setRecords((prev) =>
+        prev.map((r) =>
+          r.id === record.id
+            ? {
+                ...r,
+                ...updated,
+                data: { ...r.data, ...(updated.data ?? { [field.field_key]: nextValue }) },
+              }
+            : r,
+        ),
+      );
+      return true;
+    } catch (err) {
+      if (!handleVersionConflict(err)) {
+        toneToast.error(formatHumanError(err, t, "tables.saveCellFailed").message);
+      }
+      return false;
+    } finally {
+      setSavingCellKey(null);
+    }
+  }
+
+  async function handleRescheduleRecord(
+    record: TableRecord,
+    patch: Record<string, unknown>,
+  ): Promise<boolean> {
+    if (!selectedTableId) return false;
+    try {
+      const updated = await runSerializedRecordPatch(record, patch);
+      setRecords((prev) =>
+        prev.map((r) =>
+          r.id === record.id
+            ? { ...r, ...updated, data: { ...r.data, ...(updated.data ?? patch) } }
+            : r,
+        ),
+      );
+      return true;
+    } catch (err) {
+      if (!handleVersionConflict(err)) {
+        toneToast.error(formatHumanError(err, t, "tables.saveCellFailed").message);
+      }
+      return false;
+    }
+  }
+
   async function commitInlineMultiSelect(
     record: TableRecord,
     field: TableField,
@@ -421,7 +476,9 @@ export function useTableRecordsAndBatches({
     bulkDeleting,
     handleQuickAddRow,
     commitInlineCell,
+    commitInlineCellValue,
     commitInlineMultiSelect,
+    handleRescheduleRecord,
     handlePasteMatrix,
     handleClearRange,
     handleToggleCheckbox,

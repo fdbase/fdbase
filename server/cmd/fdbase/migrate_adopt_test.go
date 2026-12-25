@@ -40,7 +40,7 @@ func TestMigrateAdoptExternalCLI(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{
 				"plugin_slug": "workspace-calendar",
-				"module_slugs": ["calendar"],
+				"module_slugs": ["mod-calendar"],
 				"target_schema": "app_workspace_calendar",
 				"role_name": "role_app_workspace_calendar",
 				"mode": "adopt",

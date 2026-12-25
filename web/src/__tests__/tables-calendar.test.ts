@@ -10,8 +10,10 @@ import { createServer, type ViteDevServer } from "vite";
 
 import {
   buildMonthlyAgendaGroups,
+  computeCalendarVisibleRange,
   isDateFieldWritable,
   isDateTimeTableField,
+  mergeCalendarRangeFilters,
   projectRecordsToCalendar,
   resolveCalendarFields,
   resolveCalendarGridKeyboardAction,
@@ -412,6 +414,66 @@ describe("tables-ux & table-calendar-utils: view config persistence, projection,
       mode: "agenda",
     });
   });
+
+  it("computes server-pushdown visible date ranges for date & datetime fields and safely merges filters", () => {
+    const dateField = makeField({ id: "f-d", field_key: "due_date", name: "Due", type: "date" });
+    const dtField = makeField({
+      id: "f-dt",
+      field_key: "meeting_at",
+      name: "Meeting At",
+      type: "datetime",
+    });
+
+    // April 2026 Monday-start 6-week grid: 2026-03-30 .. 2026-05-10
+    const dateRange = computeCalendarVisibleRange(2026, 3, 1, dateField);
+    assert.deepEqual(dateRange, {
+      fieldKey: "due_date",
+      rangeStart: "2026-03-30",
+      rangeEnd: "2026-05-10T23:59:59.999Z",
+      visibleStart: "2026-03-30",
+      visibleEnd: "2026-05-10",
+    });
+
+    // DateTime expands +/- 1 day to absorb UTC timezone offsets cleanly
+    const dtRange = computeCalendarVisibleRange(2026, 3, 1, dtField);
+    assert.deepEqual(dtRange, {
+      fieldKey: "meeting_at",
+      rangeStart: "2026-03-29",
+      rangeEnd: "2026-05-11T23:59:59.999Z",
+      visibleStart: "2026-03-30",
+      visibleEnd: "2026-05-10",
+    });
+
+    assert.equal(computeCalendarVisibleRange(2026, 3, 1, null), null);
+
+    // Filter merging: empty user filters -> pushes gte + lte with AND
+    const pushedOnly = mergeCalendarRangeFilters([], "and", dateRange);
+    assert.equal(pushedOnly.conjunction, "and");
+    assert.deepEqual(pushedOnly.filters, [
+      { field: "due_date", op: "gte", value: "2026-03-30" },
+      { field: "due_date", op: "lte", value: "2026-05-10T23:59:59.999Z" },
+    ]);
+
+    // Filter merging: AND user filters -> appends gte + lte
+    const mergedAnd = mergeCalendarRangeFilters(
+      [{ field: "status", op: "eq", value: "open" }],
+      "and",
+      dateRange,
+    );
+    assert.equal(mergedAnd.conjunction, "and");
+    assert.equal(mergedAnd.filters.length, 3);
+    assert.equal(mergedAnd.filters[1]?.op, "gte");
+    assert.equal(mergedAnd.filters[2]?.op, "lte");
+
+    // Filter merging: OR user filters -> keeps OR intact without corrupting predicate logic
+    const preservedOr = mergeCalendarRangeFilters(
+      [{ field: "status", op: "eq", value: "open" }],
+      "or",
+      dateRange,
+    );
+    assert.equal(preservedOr.conjunction, "or");
+    assert.equal(preservedOr.filters.length, 1);
+  });
 });
 
 describe("TablesCalendarView SSR & Tone UI / HCI static guardrails", () => {
@@ -509,6 +571,25 @@ describe("TablesCalendarView SSR & Tone UI / HCI static guardrails", () => {
     assert.match(agendaHtml, /Alpha Launch/);
     assert.match(agendaHtml, /Delta Overflow/);
     assert.equal(agendaHtml.includes('role="grid"'), false);
+
+    // 4. Controlled historical month viewYear/viewMonth renders requested month without resetting to today
+    const historicHtml = wrap(
+      React.createElement(TablesCalendarView, {
+        fields: calFields,
+        records: [
+          makeRecord("r-old", 99, {
+            title: "Historic Milestone",
+            start_date: "2024-02-14",
+            stage: "active",
+          }),
+        ],
+        viewYear: 2024,
+        viewMonth: 1,
+        onOpenRecordDetail: () => {},
+      }),
+    );
+    assert.match(historicHtml, /2024/);
+    assert.match(historicHtml, /Historic Milestone/);
   });
 
   it("enforces LOC budget, zero #hex, zero @radix-ui, zero catch-all transitions, and zero @/ aliases in pure helpers", () => {

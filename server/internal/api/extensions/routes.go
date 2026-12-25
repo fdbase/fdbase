@@ -188,6 +188,8 @@ type Handler struct {
 	FitoutLifecycle         *fitout.LifecycleStore
 	PluginSupervisor        *supervisor.PluginProcessSupervisor
 	FitoutTrustedPublicKeys []ed25519.PublicKey
+	TrustedESM              *TrustedESMStore
+	TrustedESMDir           string
 	DeployMode              string
 	AllowUnsignedFitout     bool
 	DatabaseURL             string // Never serialized or logged; used strictly to derive least-privilege scoped DSNs.
@@ -204,6 +206,7 @@ var _ httpx.RouteRegistrar = (*Handler)(nil)
 
 func (h *Handler) RegisterRaw(r chi.Router, mountStreaming httpx.StreamingMounter) {
 	r.Get("/api/v1/extensions/ui-manifest", h.handleUIManifest)
+	r.Get("/api/v1/ext/trusted-esm/{plugin_id}/{sha256}/{asset}", h.handleTrustedESMAsset)
 	r.Handle("/api/v1/ext/wire/ws", extwire.WSHandler(h.WireHub, h.authenticateWireWS, extwire.PeerOptions{}))
 	r.Handle("/api/v1/ext/wire/stream", extwire.HTTPStreamHandler(h.WireHub, h.authenticateWireWS, extwire.PeerOptions{}))
 	h.registerSupervisorRawRoutes(r, mountStreaming)
@@ -331,6 +334,25 @@ func (h *Handler) registerRawOpenAPIOperations(api huma.API) {
 		Responses: map[string]*huma.Response{
 			"200": {Description: "Dynamic UI manifest payload"},
 			"304": {Description: "Not Modified (matching If-None-Match ETag)"},
+		},
+	})
+	api.OpenAPI().AddOperation(&huma.Operation{
+		OperationID: "get-ext-trusted-esm-asset",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/ext/trusted-esm/{plugin_id}/{sha256}/{asset}",
+		Summary:     "Serve SHA-256 verified official Tier 1.5 Trusted ESM plugin bundle assets from os.Root jail",
+		Tags:        []string{"Extensions"},
+		Parameters: []*huma.Param{
+			{Name: "plugin_id", In: "path", Required: true, Schema: &huma.Schema{Type: huma.TypeString}},
+			{Name: "sha256", In: "path", Required: true, Schema: &huma.Schema{Type: huma.TypeString}},
+			{Name: "asset", In: "path", Required: true, Schema: &huma.Schema{Type: huma.TypeString}},
+		},
+		Responses: map[string]*huma.Response{
+			"200": {Description: "Verified immutable ESM asset"},
+			"304": {Description: "Not Modified (matching If-None-Match ETag)"},
+			"400": {Description: "Invalid plugin_id, sha256, or asset name"},
+			"404": {Description: "Trusted ESM asset not found"},
+			"409": {Description: "SHA-256 integrity verification failed"},
 		},
 	})
 	api.OpenAPI().AddOperation(&huma.Operation{

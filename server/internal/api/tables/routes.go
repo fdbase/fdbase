@@ -3,7 +3,6 @@ package tables
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,36 +21,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/storage"
 )
 
-func init() {
-	httpx.RegisterCodedErrorMapper(func(err error) (int, string) {
-		switch {
-		case errors.Is(err, coretables.ErrForbidden):
-			return http.StatusForbidden, "FORBIDDEN"
-		case errors.Is(err, coretables.ErrNotFound):
-			return http.StatusNotFound, "NOT_FOUND"
-		case errors.Is(err, coretables.ErrVersionConflict):
-			return http.StatusConflict, "VERSION_CONFLICT"
-		case errors.Is(err, coretables.ErrFieldHasDependents):
-			return http.StatusConflict, "FIELD_HAS_DEPENDENTS"
-		case errors.Is(err, coretables.ErrRecordLocked):
-			return http.StatusConflict, "RECORD_LOCKED"
-		case errors.Is(err, coretables.ErrConflict),
-			errors.Is(err, coretables.ErrIndexLimitExceeded):
-			return http.StatusConflict, "CONFLICT"
-		case errors.Is(err, coretables.ErrCellValueTooLarge):
-			return http.StatusBadRequest, "PAYLOAD_TOO_LARGE"
-		case errors.Is(err, coretables.ErrCyclicFormula),
-			errors.Is(err, coretables.ErrFormulaInvalid),
-			errors.Is(err, coretables.ErrFormulaTooComplex):
-			return http.StatusBadRequest, "FORMULA_INVALID"
-		case errors.Is(err, coretables.ErrInvalid):
-			return http.StatusBadRequest, "INVALID_INPUT"
-		default:
-			return 0, ""
-		}
-	})
-}
-
 func currentTableActor(ctx context.Context) coretables.Actor {
 	a := httpx.CurrentActor(ctx)
 	return coretables.Actor{
@@ -66,12 +35,13 @@ type SpaceSlugPathInput struct {
 
 // Handler exposes Multi-Dimensional Tables & AI Extract HTTP endpoints.
 type Handler struct {
-	Auth     *auth.Service
-	Store    storage.Store
-	Tables   *coretables.Store
-	Gateway  *gateway.Store
-	KBVFS    contracts.KBVFSBridge
-	KBSearch contracts.KBSearchBridge
+	Auth              *auth.Service
+	Store             storage.Store
+	Tables            *coretables.Store
+	Gateway           *gateway.Store
+	KBVFS             contracts.KBVFSBridge
+	KBSearch          contracts.KBSearchBridge
+	PublicFormLimiter *publicFormRateLimiter
 }
 
 var _ httpx.RouteRegistrar = (*Handler)(nil)
@@ -79,13 +49,18 @@ var _ httpx.RouteRegistrar = (*Handler)(nil)
 func (h *Handler) RegisterHuma(api huma.API) {
 	h.registerTableRoutes(api)
 	h.registerAIRoutes(api)
+	h.registerRealtimeAndAdminRoutes(api)
+	h.registerPublicFormAdminRoutes(api)
 }
 
-func (h *Handler) RegisterRaw(_ chi.Router, mountStreaming httpx.StreamingMounter) {
+func (h *Handler) RegisterRaw(r chi.Router, mountStreaming httpx.StreamingMounter) {
+	mountStreaming(http.MethodGet, "/api/v1/tables/{id}/events", h.handleTableEventsSSE())
+	mountStreaming(http.MethodGet, "/api/v1/tables/{id}/realtime", h.handleTableEventsSSE())
 	mountStreaming(http.MethodGet, "/api/v1/tables/{id}/export.xlsx", h.handleTableExportXLSX())
 	mountStreaming(http.MethodGet, "/api/v1/tables/{id}/export/csv", h.handleTableExportCSV())
 	mountStreaming(http.MethodPost, "/api/v1/tables/{id}/import/preview", h.handleTableImportPreview())
 	mountStreaming(http.MethodPost, "/api/v1/tables/{id}/import/commit", h.handleTableImportCommit())
+	h.registerPublicFormAnonymousRoutes(r)
 }
 
 func (h *Handler) persistStagedProposal(
@@ -640,7 +615,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 			CellSources: in.Body.CellSources,
 		})
 		if err != nil {
-			return nil, httpx.MapErr(err)
+			return nil, mapTableMutationErr(err)
 		}
 		coretables.StripSensitiveRecord(tws.Fields, &rec, httpx.CanViewSensitiveColumns(ctx, h.Auth))
 		return &TableRecordOutput{Body: rec}, nil
@@ -676,7 +651,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 			Locked:              in.Body.Locked,
 		})
 		if err != nil {
-			return nil, httpx.MapErr(err)
+			return nil, mapTableMutationErr(err)
 		}
 		coretables.StripSensitiveRecord(tws.Fields, &rec, httpx.CanViewSensitiveColumns(ctx, h.Auth))
 		return &TableRecordOutput{Body: rec}, nil
@@ -837,14 +812,18 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		if len(rows) == 0 {
 			rows = in.Body.Operations
 		}
+		commitCtx := ctx
 		if len(rows) == 0 && batchID != "" {
 			if dbRec, found, dbErr := h.Tables.GetStagedBatch(ctx, in.ID, batchID); dbErr == nil && found && len(dbRec.Rows) > 0 {
 				rows = dbRec.Rows
+				if dbRec.ExtractMode != "approval_lock" && httpx.CheckSpacePermission(ctx, h.Auth, tws.Table.SpaceID, auth.PermAdmin) == nil {
+					commitCtx = coretables.WithApprovedExecution(ctx, "staged_admin_commit:"+batchID)
+				}
 			}
 		}
-		res, err := h.Tables.CommitBatch(ctx, in.ID, currentTableActor(ctx), batchID, rows)
+		res, err := h.Tables.CommitBatch(commitCtx, in.ID, currentTableActor(ctx), batchID, rows)
 		if err != nil {
-			return nil, httpx.MapErr(err)
+			return nil, mapTableMutationErr(err)
 		}
 		if batchID != "" {
 			_, _ = h.Tables.DeleteStagedBatch(ctx, in.ID, batchID)
@@ -911,7 +890,11 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
-		if err := httpx.CheckSpacePermission(ctx, h.Auth, tws.Table.SpaceID, auth.PermWrite); err != nil {
+		perm := auth.PermWrite
+		if in.Body.ReadonlyViewEnabled != nil || in.Body.BackingMode != nil {
+			perm = auth.PermAdmin
+		}
+		if err := httpx.CheckSpacePermission(ctx, h.Auth, tws.Table.SpaceID, perm); err != nil {
 			return nil, err
 		}
 		tbl, err := h.Tables.UpdateTable(ctx, in.ID, in.Body)
@@ -1186,7 +1169,7 @@ func (h *Handler) registerTableRoutes(api huma.API) {
 		}
 		res, err := h.Tables.BulkRecords(ctx, in.ID, currentTableActor(ctx), in.Body)
 		if err != nil {
-			return nil, httpx.MapErr(err)
+			return nil, mapTableMutationErr(err)
 		}
 		res.Records = coretables.StripSensitive(tws.Fields, res.Records, httpx.CanViewSensitiveColumns(ctx, h.Auth))
 		return &BulkTableRecordsOutput{Body: res}, nil
