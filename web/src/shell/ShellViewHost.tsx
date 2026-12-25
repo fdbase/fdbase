@@ -6,11 +6,17 @@ import { ToneSkeleton } from "@/components/ui/skeleton";
 import { useI18n } from "@/lib/i18n";
 import {
   IFRAME_SANDBOX_ATTR,
+  type IframeResourceDrawerRequest,
   type IframeRpcChannelHost,
   createIframeRpcChannelHost,
+  extractBoundPluginSlugFromEntryUrl,
   validateIframeEntryUrl,
 } from "@/shell/iframe-security";
-import type { ShellSlotEntry, ShellViewRenderContext } from "@/shell/plugin-registry";
+import {
+  type ShellSlotEntry,
+  type ShellViewRenderContext,
+  shellPluginRegistry,
+} from "@/shell/plugin-registry";
 import { SandboxedSlotIframe } from "@/shell/SandboxedSlotIframe";
 import {
   ShellCompatContextBridge,
@@ -135,13 +141,28 @@ function ShellViewHostInner() {
         : null,
     [isRemoteIframeView, remoteEntryUrl, shellCapabilities.allowedEntryOrigins],
   );
+  const boundPluginSlug =
+    exactActiveRoute?.extensionSlug ??
+    activeNavEntry?.extensionSlug ??
+    extractBoundPluginSlugFromEntryUrl(safeRemoteEntryUrl) ??
+    undefined;
   const iframeRpcContext = useMemo(
     () => ({
       locale,
       spaceSlug: selectedSpaceSlug,
+      ...(boundPluginSlug ? { boundPluginSlug } : {}),
       onNavigateUri,
+      onOpenResourceDrawer: (req: IframeResourceDrawerRequest) => {
+        shellPluginRegistry.openResourceDrawer({
+          uri: req.uri,
+          spaceSlug: req.spaceSlug || selectedSpaceSlug,
+          title: req.title,
+          initialSlotId: req.initialSlotId,
+          onNavigateUri,
+        });
+      },
     }),
-    [locale, onNavigateUri, selectedSpaceSlug],
+    [boundPluginSlug, locale, onNavigateUri, selectedSpaceSlug],
   );
 
   if (isRemoteL1BlockView) {

@@ -200,6 +200,9 @@ func NewRouter(cfg ShellConfig, registrars ...httpx.RouteRegistrar) (chi.Router,
 	r.Use(middleware.Recoverer)
 	r.Use(bootIDMiddleware())
 	r.Use(securityHeadersMiddleware())
+	if cfg.Container != nil {
+		r.Use(pluginStaticAssetsMiddleware(cfg.Container))
+	}
 	r.Use(httpx.CaptureRequestMeta(cfg.Config.TrustedProxies, cfg.Config.PublicURL))
 	r.Use(httpx.ServerErrorLogger())
 	if cfg.Metrics != nil {

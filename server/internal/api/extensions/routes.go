@@ -209,6 +209,7 @@ func (h *Handler) RegisterRaw(r chi.Router, _ httpx.StreamingMounter) {
 func (h *Handler) RegisterHuma(api huma.API) {
 	h.registerExtensionRoutes(api)
 	h.registerExtensionCatalogAndValidationRoutes(api)
+	h.registerFederatedOpenAPIRoutes(api)
 	h.registerFitoutOverlayRoutes(api)
 	h.registerFitoutLifecycleRoutes(api)
 	h.registerRawOpenAPIOperations(api)

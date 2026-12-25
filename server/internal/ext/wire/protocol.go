@@ -619,10 +619,14 @@ type HTTPInvokeParams struct {
 }
 
 // HTTPInvokeResult is the wire v2 RPC response for `http.invoke`.
+// Plugins may return JSON via Body, or non-JSON text/binary transparent payloads
+// via BodyBase64 / BodyText paired with an allowlisted Content-Type header.
 type HTTPInvokeResult struct {
 	StatusCode int               `json:"status_code"`
 	Headers    map[string]string `json:"headers,omitempty"`
 	Body       json.RawMessage   `json:"body,omitempty"`
+	BodyBase64 string            `json:"body_base64,omitempty"`
+	BodyText   string            `json:"body_text,omitempty"`
 }
 
 // RegisterResult acknowledges a successful `plugin.register` handshake.
