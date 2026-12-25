@@ -846,6 +846,9 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			actor.UserID = p.User.ID
 			actor.DisplayName = p.User.DisplayName
 			actor.Role = p.User.Role
+			if p.User.DepartmentID != nil {
+				actor.DepartmentID = strings.TrimSpace(*p.User.DepartmentID)
+			}
 			if actor.Locale == "" {
 				actor.Locale = firstNonEmpty(p.User.Locale, p.Org.DefaultLocale)
 			}

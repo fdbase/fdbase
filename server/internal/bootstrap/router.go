@@ -398,8 +398,7 @@ func buildExtensionsHandler(
 		}))
 	var trustedKeys []ed25519.PublicKey
 	for _, raw := range strings.Split(strings.TrimSpace(os.Getenv("FDBASE_FITOUT_TRUSTED_PUBKEYS")), ",") {
-		raw = strings.TrimSpace(raw)
-		if raw == "" {
+		if raw = strings.TrimSpace(raw); raw == "" {
 			continue
 		}
 		if pub, err := fitout.ParsePublicKeyBase64(raw); err == nil {
@@ -408,20 +407,17 @@ func buildExtensionsHandler(
 			slog.Warn("ignoring invalid FDBASE_FITOUT_TRUSTED_PUBKEYS entry", "err", err)
 		}
 	}
+	deployMode := strings.TrimSpace(rt.Cfg.DeployMode)
+	if deployMode == "" {
+		deployMode = config.DetectDeployMode()
+	}
+	allowUnsigned := strings.EqualFold(strings.TrimSpace(os.Getenv("FDBASE_ALLOW_UNSIGNED_FITOUT")), "true") || strings.TrimSpace(os.Getenv("FDBASE_ALLOW_UNSIGNED_FITOUT")) == "1"
 	return &apiext.Handler{
-		Auth:                    rt.AuthSvc,
-		ExtRegistry:             rt.ExtRegistry,
-		Container:               rt.CordisContainer,
-		WireHub:                 rt.WireHub,
-		OverlayStore:            ovStore,
-		FitoutLifecycle:         lifecycle,
-		FitoutTrustedPublicKeys: trustedKeys,
-		DatabaseURL:             rt.Cfg.EffectiveDirectDatabaseURL(),
-		ListChannels:            listExtChannels,
-		ListDevStudio:           listExtDevStudio,
-		Profile:                 rt.Cfg.Profile,
-		HasPGVector:             rt.HasPGVector,
-		RefineryEnabled:         rt.RefineryEnabled,
+		Auth: rt.AuthSvc, Audit: coreops.NewAuditService(rt.Pool), ExtRegistry: rt.ExtRegistry,
+		Container: rt.CordisContainer, WireHub: rt.WireHub, OverlayStore: ovStore, FitoutLifecycle: lifecycle,
+		FitoutTrustedPublicKeys: trustedKeys, DeployMode: deployMode, AllowUnsignedFitout: allowUnsigned,
+		DatabaseURL: rt.Cfg.EffectiveDirectDatabaseURL(), ListChannels: listExtChannels, ListDevStudio: listExtDevStudio,
+		Profile: rt.Cfg.Profile, HasPGVector: rt.HasPGVector, RefineryEnabled: rt.RefineryEnabled,
 	}
 }
 

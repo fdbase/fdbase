@@ -2,7 +2,11 @@ package overlay
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/pbkdf2"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"net/url"
@@ -145,9 +149,14 @@ func EnsureAppSchemaIsolation(ctx context.Context, pool *pgxpool.Pool, slug stri
 	}
 
 	// 3. Enforce schema-scoped search_path and explicit REVOKE on public & core tables.
+	// Preserve USAGE on schema public and EXECUTE on public functions for the main application
+	// connection role (current_user) before revoking them from PUBLIC so isolated app roles
+	// cannot enumerate or invoke objects in public while the host application stays unaffected.
 	stmts := []string{
 		fmt.Sprintf(`ALTER ROLE %s SET search_path = %s`, roleIdent, schemaIdent),
-		`REVOKE CREATE ON SCHEMA public FROM PUBLIC`,
+		`DO $fdbase_pub_keep$ BEGIN EXECUTE format('GRANT USAGE ON SCHEMA public TO %I', current_user); EXECUTE format('GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO %I', current_user); END $fdbase_pub_keep$`,
+		`REVOKE USAGE, CREATE ON SCHEMA public FROM PUBLIC`,
+		`REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC`,
 		fmt.Sprintf(`REVOKE ALL ON SCHEMA public FROM %s`, roleIdent),
 		fmt.Sprintf(`REVOKE ALL ON ALL TABLES IN SCHEMA public FROM %s`, roleIdent),
 		fmt.Sprintf(`REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM %s`, roleIdent),
@@ -205,6 +214,40 @@ func EnsureAppSchemaIsolation(ctx context.Context, pool *pgxpool.Pool, slug stri
 	}, nil
 }
 
+// BuildSCRAMSHA256Verifier precomputes a PostgreSQL-compatible SCRAM-SHA-256 password verifier
+// (RFC 7677, 4096 iterations, 128-bit random salt) so plaintext role passwords never appear in
+// ALTER ROLE DDL statements, PostgreSQL query logs, or pg_stat_statements.
+func BuildSCRAMSHA256Verifier(password string) (string, error) {
+	if password == "" {
+		return "", fmt.Errorf("%w: role password is empty", ErrInvalidInput)
+	}
+	const iterations = 4096
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		return "", fmt.Errorf("overlay: generate scram salt: %w", err)
+	}
+	saltedPassword, err := pbkdf2.Key(sha256.New, password, salt, iterations, 32)
+	if err != nil {
+		return "", fmt.Errorf("overlay: derive scram salted password: %w", err)
+	}
+	clientMAC := hmac.New(sha256.New, saltedPassword)
+	_, _ = clientMAC.Write([]byte("Client Key"))
+	clientKey := clientMAC.Sum(nil)
+	storedKey := sha256.Sum256(clientKey)
+
+	serverMAC := hmac.New(sha256.New, saltedPassword)
+	_, _ = serverMAC.Write([]byte("Server Key"))
+	serverKey := serverMAC.Sum(nil)
+
+	return fmt.Sprintf(
+		"SCRAM-SHA-256$%d:%s$%s:%s",
+		iterations,
+		base64.StdEncoding.EncodeToString(salt),
+		base64.StdEncoding.EncodeToString(storedKey[:]),
+		base64.StdEncoding.EncodeToString(serverKey),
+	), nil
+}
+
 // ProvisionAppSchemaCredentials ensures app_<slug> schema isolation and provisions or rotates
 // a kernel-enforced PostgreSQL LOGIN password for role_app_<slug> with CONNECTION LIMIT 20.
 // The returned ScopedDatabaseURL must never be logged.
@@ -244,12 +287,17 @@ func ProvisionAppSchemaCredentials(ctx context.Context, pool *pgxpool.Pool, base
 		return nil, err
 	}
 
-	// 4. Grant kernel-enforced LOGIN with least-privilege flags and connection limit.
+	// 4. Grant kernel-enforced LOGIN with precomputed SCRAM-SHA-256 verifier (never sends plaintext
+	//    password in DDL text), least-privilege flags, and connection limit.
+	scramVerifier, err := BuildSCRAMSHA256Verifier(hexPassword)
+	if err != nil {
+		return nil, fmt.Errorf("overlay: build scram verifier for %s: %w", iso.RoleName, err)
+	}
 	roleIdent := pgx.Identifier{iso.RoleName}.Sanitize()
 	alterSQL := fmt.Sprintf(
 		`ALTER ROLE %s WITH LOGIN PASSWORD '%s' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS CONNECTION LIMIT %d`,
 		roleIdent,
-		hexPassword,
+		scramVerifier,
 		DefaultAppSchemaConnectionLimit,
 	)
 	if _, err := pool.Exec(ctx, alterSQL); err != nil {

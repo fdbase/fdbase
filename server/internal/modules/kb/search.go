@@ -9,10 +9,12 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/platform/memory"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 const defaultSnippetMaxRunes = 320
@@ -25,6 +27,7 @@ const defaultSnippetMaxRunes = 320
 type SearchService struct {
 	pool          *pgxpool.Pool
 	pgVectorState atomic.Int32 // 0=unknown, 1=installed, 2=absent
+	ftsTableState atomic.Int32 // 0=unknown, 1=present
 
 	chunkMu       sync.RWMutex
 	chunkIndex    contracts.ChunkIndexStore
@@ -131,6 +134,11 @@ func (s *SearchService) Search(ctx context.Context, in SearchInput) ([]SearchHit
 	if len(allowedSpaces) == 0 {
 		return []SearchHit{}, nil
 	}
+	filterPrincipals := in.AllowedPrincipals != nil
+	allowedPrincipals := normalizeStringList(in.AllowedPrincipals)
+	if filterPrincipals && len(allowedPrincipals) == 0 {
+		return []SearchHit{}, nil
+	}
 
 	topK := in.TopK
 	if topK <= 0 {
@@ -142,20 +150,27 @@ func (s *SearchService) Search(ctx context.Context, in SearchInput) ([]SearchHit
 
 	if ci := s.resolveChunkIndex(); ci != nil {
 		rawHits, err := ci.Search(ctx, contracts.ChunkSearchQuery{
-			AllowedSpaceIDs: allowedSpaces,
-			SourceProviders: in.SourceProviders,
-			SourceKinds:     in.SourceKinds,
-			Query:           in.Query,
-			QueryEmbedding:  in.QueryEmbedding,
-			EmbeddingModel:  in.EmbeddingModel,
-			EmbeddingDim:    in.EmbeddingDim,
-			TopK:            topK,
-			CandidateLimit:  in.CandidateLimit,
-			RRFK:            in.RRFK,
-			EfSearch:        in.EfSearch,
+			AllowedSpaceIDs:   allowedSpaces,
+			AllowedPrincipals: allowedPrincipals,
+			SourceProviders:   in.SourceProviders,
+			SourceKinds:       in.SourceKinds,
+			Query:             in.Query,
+			QueryEmbedding:    in.QueryEmbedding,
+			EmbeddingModel:    in.EmbeddingModel,
+			EmbeddingDim:      in.EmbeddingDim,
+			TopK:              topK,
+			CandidateLimit:    in.CandidateLimit,
+			RRFK:              in.RRFK,
+			EfSearch:          in.EfSearch,
 		})
 		if err != nil {
 			return nil, err
+		}
+		if filterPrincipals && len(rawHits) > 0 {
+			rawHits, err = s.filterChunkHitsByPrincipals(ctx, allowedSpaces, allowedPrincipals, rawHits)
+			if err != nil {
+				return nil, err
+			}
 		}
 		hits := make([]SearchHit, 0, len(rawHits))
 		for _, h := range rawHits {
@@ -180,13 +195,201 @@ func (s *SearchService) Search(ctx context.Context, in SearchInput) ([]SearchHit
 		return hits, nil
 	}
 
-	// Native VFS fallback when RAG plugin is absent/disabled: search active space_files by rel_path.
-	return s.searchNativeSpaceFiles(ctx, allowedSpaces, normalizeStringList(in.SourceProviders), in.Query, topK)
+	// Native VFS fallback when RAG plugin is absent/disabled: search active space_files by rel_path
+	// with SQL-level allowed_principals pushdown via space_file_fts GIN index.
+	return s.searchNativeSpaceFiles(ctx, allowedSpaces, allowedPrincipals, filterPrincipals, normalizeStringList(in.SourceProviders), in.Query, topK)
+}
+
+func (s *SearchService) hasSpaceFileFTSTable(ctx context.Context) bool {
+	if s == nil || s.pool == nil {
+		return false
+	}
+	if s.ftsTableState.Load() == 1 {
+		return true
+	}
+	var exists bool
+	if err := s.pool.QueryRow(ctx, `SELECT to_regclass('public.space_file_fts') IS NOT NULL`).Scan(&exists); err == nil && exists {
+		s.ftsTableState.Store(1)
+		return true
+	}
+	return false
+}
+
+func (s *SearchService) filterChunkHitsByPrincipals(
+	ctx context.Context,
+	allowedSpaces []string,
+	allowedPrincipals []string,
+	rawHits []contracts.ChunkSearchHit,
+) ([]contracts.ChunkSearchHit, error) {
+	if s == nil || s.pool == nil || len(rawHits) == 0 || !s.hasSpaceFileFTSTable(ctx) {
+		return rawHits, nil
+	}
+	principalSet := make(map[string]struct{}, len(allowedPrincipals))
+	for _, p := range allowedPrincipals {
+		principalSet[p] = struct{}{}
+	}
+
+	fileIDs := make([]string, 0, len(rawHits))
+	relPaths := make([]string, 0, len(rawHits))
+	seenFID := make(map[string]struct{})
+	seenRP := make(map[string]struct{})
+
+	type hitKey struct {
+		isVFS   bool
+		fileID  string
+		relPath string
+	}
+	keys := make([]hitKey, len(rawHits))
+	hasVFS := false
+
+	for i, h := range rawHits {
+		if h.SourceProvider != SourceProviderVFS && h.SourceProvider != "kb" {
+			continue
+		}
+		hasVFS = true
+		hk := hitKey{isVFS: true}
+		if h.AnchorMeta != nil {
+			if fid, ok := h.AnchorMeta["file_id"].(string); ok {
+				if parsed, err := uuid.Parse(strings.TrimSpace(fid)); err == nil {
+					hk.fileID = parsed.String()
+				}
+			}
+			if rp, ok := h.AnchorMeta["rel_path"].(string); ok {
+				hk.relPath = strings.TrimLeft(strings.TrimSpace(rp), "/")
+			}
+		}
+		if strings.TrimSpace(h.SourceURI) != "" {
+			if parsedURI, err := extsdk.ParseURI(h.SourceURI); err == nil {
+				rid := strings.TrimSpace(parsedURI.ResourceID)
+				if u, uErr := uuid.Parse(rid); uErr == nil {
+					if hk.fileID == "" {
+						hk.fileID = u.String()
+					}
+				} else if hk.relPath == "" && (parsedURI.Kind == "file" || parsedURI.Kind == "doc") {
+					hk.relPath = strings.TrimLeft(rid, "/")
+				}
+			}
+		}
+		keys[i] = hk
+		if hk.fileID != "" {
+			if _, ok := seenFID[hk.fileID]; !ok {
+				seenFID[hk.fileID] = struct{}{}
+				fileIDs = append(fileIDs, hk.fileID)
+			}
+		}
+		if hk.relPath != "" {
+			if _, ok := seenRP[hk.relPath]; !ok {
+				seenRP[hk.relPath] = struct{}{}
+				relPaths = append(relPaths, hk.relPath)
+			}
+		}
+	}
+	if !hasVFS {
+		return rawHits, nil
+	}
+
+	type spacePathKey struct {
+		spaceID string
+		val     string
+	}
+	byFileID := make(map[spacePathKey]bool)
+	byRelPath := make(map[spacePathKey]bool)
+
+	if len(fileIDs) > 0 || len(relPaths) > 0 {
+		rows, err := s.pool.Query(ctx, `
+			SELECT file_id::text, space_id::text, rel_path, (allowed_principals && $2::text[]) AS allowed
+			FROM space_file_fts
+			WHERE space_id = ANY($1::uuid[])
+			  AND (
+			      (cardinality($3::uuid[]) > 0 AND file_id = ANY($3::uuid[]))
+			      OR (cardinality($4::text[]) > 0 AND rel_path = ANY($4::text[]))
+			  )
+		`, allowedSpaces, allowedPrincipals, fileIDs, relPaths)
+		if err != nil {
+			return nil, fmt.Errorf("kb: filter chunk hits by allowed_principals: %w", err)
+		}
+		for rows.Next() {
+			var fid, sid, rp string
+			var allowed bool
+			if err := rows.Scan(&fid, &sid, &rp, &allowed); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("kb: scan allowed_principals filter: %w", err)
+			}
+			byFileID[spacePathKey{spaceID: sid, val: fid}] = allowed
+			byRelPath[spacePathKey{spaceID: sid, val: rp}] = allowed
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+	}
+
+	// Load restricted policies for fallback check when a VFS hit has no space_file_fts row (e.g. stub index).
+	var restrictedPolicies []ACLPolicy
+	polRows, err := s.pool.Query(ctx, `
+		SELECT space_id::text, target_kind, target_path
+		FROM kb_acl_policies
+		WHERE space_id = ANY($1::uuid[]) AND mode = 'restricted'
+	`, allowedSpaces)
+	if err == nil {
+		for polRows.Next() {
+			var p ACLPolicy
+			p.Mode = ACLModeRestricted
+			if scanErr := polRows.Scan(&p.SpaceID, &p.TargetKind, &p.TargetPath); scanErr == nil {
+				restrictedPolicies = append(restrictedPolicies, p)
+			}
+		}
+		polRows.Close()
+	}
+
+	filtered := make([]contracts.ChunkSearchHit, 0, len(rawHits))
+	for i, h := range rawHits {
+		hk := keys[i]
+		if !hk.isVFS {
+			filtered = append(filtered, h)
+			continue
+		}
+		if hk.fileID != "" {
+			if allowed, ok := byFileID[spacePathKey{spaceID: h.SpaceID, val: hk.fileID}]; ok {
+				if allowed {
+					filtered = append(filtered, h)
+				}
+				continue
+			}
+		}
+		if hk.relPath != "" {
+			if allowed, ok := byRelPath[spacePathKey{spaceID: h.SpaceID, val: hk.relPath}]; ok {
+				if allowed {
+					filtered = append(filtered, h)
+				}
+				continue
+			}
+		}
+		// Fallback for hits without a space_file_fts row: fail-closed unless space principal
+		// is present AND no restricted policy covers relPath.
+		if _, hasSpace := principalSet["space:"+h.SpaceID]; !hasSpace || hk.relPath == "" {
+			continue
+		}
+		blocked := false
+		for _, p := range restrictedPolicies {
+			if p.SpaceID == h.SpaceID && policyCoversPath(p, hk.relPath, false) {
+				blocked = true
+				break
+			}
+		}
+		if !blocked {
+			filtered = append(filtered, h)
+		}
+	}
+	return filtered, nil
 }
 
 func (s *SearchService) searchNativeSpaceFiles(
 	ctx context.Context,
 	allowedSpaces []string,
+	allowedPrincipals []string,
+	filterPrincipals bool,
 	providers []string,
 	query string,
 	topK int,
@@ -211,16 +414,57 @@ func (s *SearchService) searchNativeSpaceFiles(
 		return []SearchHit{}, nil
 	}
 
-	rows, err := s.pool.Query(ctx, `
-		SELECT sf.id::text, sf.space_id::text, sp.slug, sf.rel_path, COALESCE(sf.sha256, '')
-		FROM space_files sf
-		JOIN spaces sp ON sp.id = sf.space_id
-		WHERE sf.space_id = ANY($1::uuid[])
-		  AND sf.deleted_at IS NULL
-		  AND sf.rel_path ILIKE '%' || $2 || '%'
-		ORDER BY sf.updated_at DESC
-		LIMIT $3
-	`, allowedSpaces, q, topK)
+	var (
+		rows pgx.Rows
+		err  error
+	)
+	if filterPrincipals && s.hasSpaceFileFTSTable(ctx) {
+		rows, err = s.pool.Query(ctx, `
+			SELECT sf.id::text, sf.space_id::text, sp.slug, sf.rel_path, COALESCE(sf.sha256, ''),
+			       COALESCE(fts.excerpt, '')
+			FROM space_files sf
+			JOIN spaces sp ON sp.id = sf.space_id
+			LEFT JOIN space_file_fts fts ON fts.file_id = sf.id
+			WHERE sf.space_id = ANY($1::uuid[])
+			  AND sf.deleted_at IS NULL
+			  AND (
+			      sf.rel_path ILIKE '%' || $2 || '%'
+			      OR COALESCE(fts.title, '') ILIKE '%' || $2 || '%'
+			      OR COALESCE(fts.excerpt, '') ILIKE '%' || $2 || '%'
+			      OR (fts.search_tokens IS NOT NULL AND fts.search_tokens @@ plainto_tsquery('simple', $2))
+			  )
+			  AND (
+			      CASE
+			          WHEN fts.file_id IS NOT NULL THEN fts.allowed_principals && $3::text[]
+			          ELSE (
+			              ('space:' || sf.space_id::text) = ANY($3::text[])
+			              AND NOT EXISTS (
+			                  SELECT 1 FROM kb_acl_policies p
+			                  WHERE p.space_id = sf.space_id
+			                    AND p.mode = 'restricted'
+			                    AND (
+			                        (p.target_kind = 'file' AND p.target_path = sf.rel_path)
+			                        OR (p.target_kind = 'folder' AND (p.target_path = '' OR sf.rel_path = p.target_path OR sf.rel_path LIKE p.target_path || '/%'))
+			                    )
+			              )
+			          )
+			      END
+			  )
+			ORDER BY sf.updated_at DESC
+			LIMIT $4
+		`, allowedSpaces, q, allowedPrincipals, topK)
+	} else {
+		rows, err = s.pool.Query(ctx, `
+			SELECT sf.id::text, sf.space_id::text, sp.slug, sf.rel_path, COALESCE(sf.sha256, ''), ''
+			FROM space_files sf
+			JOIN spaces sp ON sp.id = sf.space_id
+			WHERE sf.space_id = ANY($1::uuid[])
+			  AND sf.deleted_at IS NULL
+			  AND sf.rel_path ILIKE '%' || $2 || '%'
+			ORDER BY sf.updated_at DESC
+			LIMIT $3
+		`, allowedSpaces, q, topK)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("kb: native space_files search: %w", err)
 	}
@@ -228,9 +472,13 @@ func (s *SearchService) searchNativeSpaceFiles(
 
 	hits := make([]SearchHit, 0)
 	for rows.Next() {
-		var fileID, spaceID, spaceSlug, relPath, sha string
-		if err := rows.Scan(&fileID, &spaceID, &spaceSlug, &relPath, &sha); err != nil {
+		var fileID, spaceID, spaceSlug, relPath, sha, excerpt string
+		if err := rows.Scan(&fileID, &spaceID, &spaceSlug, &relPath, &sha, &excerpt); err != nil {
 			return nil, fmt.Errorf("kb: scan native space_files hit: %w", err)
+		}
+		snippet := relPath
+		if strings.TrimSpace(excerpt) != "" {
+			snippet = buildSnippet(excerpt, q, defaultSnippetMaxRunes)
 		}
 		hits = append(hits, SearchHit{
 			ChunkID:        fileID,
@@ -241,7 +489,7 @@ func (s *SearchService) searchNativeSpaceFiles(
 			SourceRev:      sha,
 			ChunkIndex:     0,
 			HeadingPath:    relPath,
-			Snippet:        relPath,
+			Snippet:        snippet,
 			AnchorMeta: map[string]any{
 				"file_id":  fileID,
 				"rel_path": relPath,

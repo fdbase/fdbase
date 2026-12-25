@@ -460,7 +460,12 @@ func (p *Plugin) registerTools(
 			if err != nil || aclPermRank(l1Perm) < aclPermRank(ACLPermRead) {
 				return &extsdk.ToolResult{IsError: true, Content: ErrACLForbidden.Error()}, nil
 			}
-			listing, err := vfsSvc.ListTreeChildrenForCaller(ctx, spaceSlug, strings.TrimSpace(args.Path), false, caller, l1Perm)
+			var listing *TreeListing
+			if IsPublicChannelVisibility(toolInvocationVisibility(req)) {
+				listing, err = vfsSvc.ListTreeChildrenForPublicChannel(ctx, spaceSlug, strings.TrimSpace(args.Path), false, l1Perm)
+			} else {
+				listing, err = vfsSvc.ListTreeChildrenForCaller(ctx, spaceSlug, strings.TrimSpace(args.Path), false, caller, l1Perm)
+			}
 			if err != nil {
 				return &extsdk.ToolResult{IsError: true, Content: err.Error()}, nil
 			}
@@ -507,7 +512,12 @@ func (p *Plugin) registerTools(
 			if err != nil || aclPermRank(l1Perm) < aclPermRank(ACLPermRead) {
 				return &extsdk.ToolResult{IsError: true, Content: ErrACLForbidden.Error()}, nil
 			}
-			effPerm, err := vfsSvc.EnforcePathACL(ctx, space.ID, relPath, false, caller, l1Perm, ACLPermRead)
+			var effPerm string
+			if IsPublicChannelVisibility(toolInvocationVisibility(req)) {
+				effPerm, err = vfsSvc.EnforcePublicChannelPathACL(ctx, space.ID, relPath, false, l1Perm)
+			} else {
+				effPerm, err = vfsSvc.EnforcePathACL(ctx, space.ID, relPath, false, caller, l1Perm, ACLPermRead)
+			}
 			if err != nil {
 				return &extsdk.ToolResult{IsError: true, Content: err.Error()}, nil
 			}
@@ -607,10 +617,20 @@ func (p *Plugin) registerTools(
 					return &extsdk.ToolResult{IsError: true, Content: ErrACLForbidden.Error()}, nil
 				}
 			}
+			isPublicChannel := IsPublicChannelVisibility(toolInvocationVisibility(req))
+			allowedPrincipals := make([]string, 0, len(spaceIDs)*3)
+			for _, sid := range spaceIDs {
+				if isPublicChannel {
+					allowedPrincipals = append(allowedPrincipals, BuildPublicChannelPrincipals(sid)...)
+				} else {
+					allowedPrincipals = append(allowedPrincipals, BuildCallerPrincipals(sid, caller.UserID, caller.DepartmentID)...)
+				}
+			}
 			in := SearchInput{
-				AllowedSpaceIDs: spaceIDs,
-				Query:           query,
-				TopK:            args.TopK,
+				AllowedSpaceIDs:   spaceIDs,
+				AllowedPrincipals: allowedPrincipals,
+				Query:             query,
+				TopK:              args.TopK,
 			}
 			if emb := getEmbedder(); emb != nil && searchSvc.HasPGVector(ctx) {
 				if vec, model, dim, ok := emb.EmbedQuery(ctx, req.Principal.OrgID, spaceIDs[0], query); ok {
@@ -645,8 +665,14 @@ func (p *Plugin) registerTools(
 						continue
 					}
 					l1Perm := permBySpace[h.SpaceID]
-					if _, aclErr := vfsSvc.EnforcePathACL(ctx, h.SpaceID, relPath, false, caller, l1Perm, ACLPermRead); aclErr != nil {
-						continue
+					if isPublicChannel {
+						if _, aclErr := vfsSvc.EnforcePublicChannelPathACL(ctx, h.SpaceID, relPath, false, l1Perm); aclErr != nil {
+							continue
+						}
+					} else {
+						if _, aclErr := vfsSvc.EnforcePathACL(ctx, h.SpaceID, relPath, false, caller, l1Perm, ACLPermRead); aclErr != nil {
+							continue
+						}
 					}
 					filtered = append(filtered, h)
 				}
@@ -851,10 +877,20 @@ func (p *vfsSearchProvider) Search(ctx context.Context, principal extsdk.Princip
 	if limit <= 0 {
 		limit = 12
 	}
+	caller := CallerIdentity{}
+	var allowedPrincipals []string
+	if p.vfs != nil {
+		caller = p.vfs.ResolveCallerIdentity(ctx, principal)
+		allowedPrincipals = make([]string, 0, len(allowedIDs)*3)
+		for _, sid := range allowedIDs {
+			allowedPrincipals = append(allowedPrincipals, BuildCallerPrincipals(sid, caller.UserID, caller.DepartmentID)...)
+		}
+	}
 	searchIn := SearchInput{
-		AllowedSpaceIDs: allowedIDs,
-		Query:           q.Query,
-		TopK:            limit,
+		AllowedSpaceIDs:   allowedIDs,
+		AllowedPrincipals: allowedPrincipals,
+		Query:             q.Query,
+		TopK:              limit,
 	}
 	if p.getEmbedder != nil && p.search.HasPGVector(ctx) {
 		if emb := p.getEmbedder(); emb != nil {
@@ -876,10 +912,6 @@ func (p *vfsSearchProvider) Search(ctx context.Context, principal extsdk.Princip
 	rawHits, err := p.search.Search(ctx, searchIn)
 	if err != nil || len(rawHits) == 0 {
 		return &extsdk.SearchResponse{}, err
-	}
-	caller := CallerIdentity{}
-	if p.vfs != nil {
-		caller = p.vfs.ResolveCallerIdentity(ctx, principal)
 	}
 	permBySpace := make(map[string]string, len(allowedIDs))
 	hits := make([]extsdk.SearchHit, 0, len(rawHits))
@@ -927,6 +959,18 @@ func (p *vfsSearchProvider) Search(ctx context.Context, principal extsdk.Princip
 		})
 	}
 	return &extsdk.SearchResponse{Hits: hits}, nil
+}
+
+func toolInvocationVisibility(req extsdk.ToolInvocation) string {
+	if v := strings.TrimSpace(req.ConversationVisibility); v != "" {
+		return v
+	}
+	if req.Principal.Attrs != nil {
+		if v, ok := req.Principal.Attrs["conversation_visibility"].(string); ok {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
 }
 
 func truncatePluginSnippet(s string, maxRunes int) string {

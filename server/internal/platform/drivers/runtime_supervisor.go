@@ -321,7 +321,9 @@ func NewAgentSupervisorServer(cfg AgentSupervisorConfig) (*AgentSupervisorServer
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, fmt.Errorf("runtime(supervisor): create socket dir: %w", err)
 	}
-	_ = os.Remove(sockPath)
+	if err := removeStaleSocket(sockPath); err != nil {
+		return nil, err
+	}
 
 	ln, err := net.Listen("unix", sockPath)
 	if err != nil {
@@ -386,8 +388,27 @@ func (s *AgentSupervisorServer) Close() error {
 	s.mu.Unlock()
 
 	err := s.listener.Close()
-	_ = os.Remove(s.cfg.SocketPath)
+	_ = removeStaleSocket(s.cfg.SocketPath)
 	return err
+}
+
+// removeStaleSocket verifies via os.Lstat that an existing path is a Unix domain socket
+// before removing it, refusing to unlink regular files, directories, or symlinks.
+func removeStaleSocket(sockPath string) error {
+	fi, err := os.Lstat(sockPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("runtime(supervisor): lstat socket %s: %w", sockPath, err)
+	}
+	if fi.Mode()&os.ModeSocket == 0 {
+		return fmt.Errorf("runtime(supervisor): refusing to remove non-socket path %s (mode %s)", sockPath, fi.Mode())
+	}
+	if err := os.Remove(sockPath); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("runtime(supervisor): remove stale socket %s: %w", sockPath, err)
+	}
+	return nil
 }
 
 func (s *AgentSupervisorServer) handleConn(ctx context.Context, conn net.Conn) {

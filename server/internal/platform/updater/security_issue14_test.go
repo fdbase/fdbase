@@ -20,6 +20,7 @@ import (
 func TestVerifyManifest_AirGapEnforcesSigningTimeWithinKeyCertWindow(t *testing.T) {
 	kb := newTestKeyBundle(t)
 	m := sampleManifest(70, kb.now.Add(10*24*time.Hour), kb.releaseID)
+	m.PublishedAt = kb.now
 	mBytes, err := json.Marshal(m)
 	if err != nil {
 		t.Fatal(err)

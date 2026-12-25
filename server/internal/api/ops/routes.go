@@ -292,6 +292,9 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Summary:     "Boss dual-ledger report aggregating multi-currency Cost/Security and Impact ROI metrics",
 		Tags:        []string{"Ops"},
 	}, func(ctx context.Context, in *DualLedgerInput) (*DualLedgerOutput, error) {
+		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
+			return nil, err
+		}
 		days := httpx.DefaultDays(in.Days, 7)
 		if h.DualLedger == nil {
 			return &DualLedgerOutput{Body: coreops.DualLedgerReport{
@@ -318,6 +321,9 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Summary:     "Executive dashboard overview with dual ledger, period deltas, daily sparklines, governance health, and zero-token brief",
 		Tags:        []string{"Ops"},
 	}, func(ctx context.Context, in *DashboardOverviewInput) (*DashboardOverviewOutput, error) {
+		if err := h.requireOrgAdminIfUnscopedSpace(ctx, in.SpaceSlug); err != nil {
+			return nil, err
+		}
 		ov, err := h.dashboard().GetOverview(ctx, httpx.CurrentOrgID(ctx), in.Days, in.SpaceSlug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
@@ -332,6 +338,9 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Summary:     "Aggregate operational governance health signals (approvals SLA, dead-letter jobs, workflow failures, backup freshness)",
 		Tags:        []string{"Ops"},
 	}, func(ctx context.Context, in *DashboardOverviewInput) (*DashboardGovernanceOutput, error) {
+		if err := h.requireOrgAdminIfUnscopedSpace(ctx, in.SpaceSlug); err != nil {
+			return nil, err
+		}
 		gov, err := h.dashboard().GetGovernanceHealth(ctx, httpx.CurrentOrgID(ctx), in.Days, in.SpaceSlug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
@@ -346,6 +355,9 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Summary:     "Generate zero-token executive briefing and anomaly radar with AI follow-up prompt",
 		Tags:        []string{"Ops"},
 	}, func(ctx context.Context, in *DashboardOverviewInput) (*DashboardBriefOutput, error) {
+		if err := h.requireOrgAdminIfUnscopedSpace(ctx, in.SpaceSlug); err != nil {
+			return nil, err
+		}
 		brief, err := h.dashboard().GetBrief(ctx, httpx.CurrentOrgID(ctx), in.Days, in.SpaceSlug)
 		if err != nil {
 			return nil, httpx.MapErr(err)
@@ -360,6 +372,9 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Summary:     "Drill-down audit events feed for security, approval, and business impact ledger cards",
 		Tags:        []string{"Ops"},
 	}, func(ctx context.Context, in *DashboardAuditEventsInput) (*DashboardAuditEventsOutput, error) {
+		if err := h.requireOrgAdminIfUnscopedSpace(ctx, in.SpaceSlug); err != nil {
+			return nil, err
+		}
 		items, total, err := h.dashboard().ListAuditEvents(ctx, httpx.CurrentOrgID(ctx), in.SpaceSlug, in.Category, in.Days, in.Limit, in.Offset)
 		if err != nil {
 			return nil, httpx.MapErr(err)
@@ -889,6 +904,16 @@ func (h *Handler) RegisterHuma(api huma.API) {
 	})
 
 	h.registerUpdateHumaRoutes(api)
+}
+
+func (h *Handler) requireOrgAdminIfUnscopedSpace(ctx context.Context, spaceSlug string) error {
+	trimmed := strings.TrimSpace(spaceSlug)
+	if trimmed == "" || strings.EqualFold(trimmed, "all") || h.Dashboard == nil {
+		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (h *Handler) dashboard() DashboardProvider {

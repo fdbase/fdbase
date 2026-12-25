@@ -26,17 +26,18 @@ type ChunkRecord struct {
 
 // ChunkSearchQuery configures permission-first lexical or hybrid search over an optional chunk index.
 type ChunkSearchQuery struct {
-	AllowedSpaceIDs []string
-	SourceProviders []string
-	SourceKinds     []string
-	Query           string
-	QueryEmbedding  []float32
-	EmbeddingModel  string
-	EmbeddingDim    int
-	TopK            int
-	CandidateLimit  int
-	RRFK            int
-	EfSearch        int
+	AllowedSpaceIDs   []string
+	AllowedPrincipals []string
+	SourceProviders   []string
+	SourceKinds       []string
+	Query             string
+	QueryEmbedding    []float32
+	EmbeddingModel    string
+	EmbeddingDim      int
+	TopK              int
+	CandidateLimit    int
+	RRFK              int
+	EfSearch          int
 }
 
 // ChunkSearchHit is a single scored chunk returned by ChunkIndexStore.Search.

@@ -44,20 +44,31 @@ type ToolDef struct {
 	Parameters  json.RawMessage `json:"parameters,omitempty"`
 }
 
+// CallerIdentity carries the authenticated caller's org, user, department, and role
+// into tool executions (needed for L2 KB ACL intersection and DECISIONS #20).
+type CallerIdentity struct {
+	OrgID        string
+	UserID       string
+	DepartmentID string
+	Role         string
+}
+
 // ToolInvocation carries scoped execution metadata and JSON arguments for a single tool call.
 type ToolInvocation struct {
-	OrgID          string
-	SpaceID        string
-	SpaceSlug      string
-	ProjectID      string
-	ConversationID string
-	UserID         string
-	UserRole       string
-	Locale         string
-	RunID          string
-	ToolCallID     string
-	ToolName       string
-	Arguments      json.RawMessage
+	OrgID                  string
+	SpaceID                string
+	SpaceSlug              string
+	ProjectID              string
+	ConversationID         string
+	ConversationVisibility string
+	UserID                 string
+	UserRole               string
+	CallerIdentity         CallerIdentity
+	Locale                 string
+	RunID                  string
+	ToolCallID             string
+	ToolName               string
+	Arguments              json.RawMessage
 }
 
 // CitationRef links an AI answer back to a canonical fdb:// resource URI.
@@ -522,18 +533,25 @@ func (r *GatewayRunner) Run(ctx context.Context, req RunRequest, emit func(RunEv
 							startTool := time.Now()
 							toolCtx, toolCancel := context.WithTimeout(ctx, r.cfg.ToolTimeout)
 							tRes, tErr := r.safeExecuteTool(toolCtx, ToolInvocation{
-								OrgID:          req.OrgID,
-								SpaceID:        req.SpaceID,
-								SpaceSlug:      req.Conversation.SpaceSlug,
-								ProjectID:      req.Conversation.ProjectID,
-								ConversationID: req.Conversation.ID,
-								UserID:         req.Actor.UserID,
-								UserRole:       req.Actor.Role,
-								Locale:         resolveLocalAssistantLocale(req, req.UserMessage.ContentMD),
-								RunID:          req.Run.ID,
-								ToolCallID:     call.callID,
-								ToolName:       call.tc.Function.Name,
-								Arguments:      call.argsRaw,
+								OrgID:                  req.OrgID,
+								SpaceID:                req.SpaceID,
+								SpaceSlug:              req.Conversation.SpaceSlug,
+								ProjectID:              req.Conversation.ProjectID,
+								ConversationID:         req.Conversation.ID,
+								ConversationVisibility: strings.TrimSpace(req.Conversation.Visibility),
+								UserID:                 req.Actor.UserID,
+								UserRole:               req.Actor.Role,
+								CallerIdentity: CallerIdentity{
+									OrgID:        strings.TrimSpace(req.OrgID),
+									UserID:       strings.TrimSpace(req.Actor.UserID),
+									DepartmentID: strings.TrimSpace(req.Actor.DepartmentID),
+									Role:         strings.TrimSpace(req.Actor.Role),
+								},
+								Locale:     resolveLocalAssistantLocale(req, req.UserMessage.ContentMD),
+								RunID:      req.Run.ID,
+								ToolCallID: call.callID,
+								ToolName:   call.tc.Function.Name,
+								Arguments:  call.argsRaw,
 							})
 							toolCancel()
 							outcomes[slot] = parOutcome{
@@ -623,36 +641,50 @@ func (r *GatewayRunner) Run(ctx context.Context, req RunRequest, emit func(RunEv
 				} else {
 					toolCtx, toolCancel := context.WithTimeout(ctx, r.cfg.ToolTimeout)
 					tRes, tErr = r.safeExecuteTool(toolCtx, ToolInvocation{
-						OrgID:          req.OrgID,
-						SpaceID:        req.SpaceID,
-						SpaceSlug:      req.Conversation.SpaceSlug,
-						ProjectID:      req.Conversation.ProjectID,
-						ConversationID: req.Conversation.ID,
-						UserID:         req.Actor.UserID,
-						UserRole:       req.Actor.Role,
-						Locale:         resolveLocalAssistantLocale(req, req.UserMessage.ContentMD),
-						RunID:          req.Run.ID,
-						ToolCallID:     callID,
-						ToolName:       tc.Function.Name,
-						Arguments:      argsRaw,
+						OrgID:                  req.OrgID,
+						SpaceID:                req.SpaceID,
+						SpaceSlug:              req.Conversation.SpaceSlug,
+						ProjectID:              req.Conversation.ProjectID,
+						ConversationID:         req.Conversation.ID,
+						ConversationVisibility: strings.TrimSpace(req.Conversation.Visibility),
+						UserID:                 req.Actor.UserID,
+						UserRole:               req.Actor.Role,
+						CallerIdentity: CallerIdentity{
+							OrgID:        strings.TrimSpace(req.OrgID),
+							UserID:       strings.TrimSpace(req.Actor.UserID),
+							DepartmentID: strings.TrimSpace(req.Actor.DepartmentID),
+							Role:         strings.TrimSpace(req.Actor.Role),
+						},
+						Locale:     resolveLocalAssistantLocale(req, req.UserMessage.ContentMD),
+						RunID:      req.Run.ID,
+						ToolCallID: callID,
+						ToolName:   tc.Function.Name,
+						Arguments:  argsRaw,
 					})
 					toolCancel()
 				}
 			} else {
 				toolCtx, toolCancel := context.WithTimeout(ctx, r.cfg.ToolTimeout)
 				tRes, tErr = r.safeExecuteTool(toolCtx, ToolInvocation{
-					OrgID:          req.OrgID,
-					SpaceID:        req.SpaceID,
-					SpaceSlug:      req.Conversation.SpaceSlug,
-					ProjectID:      req.Conversation.ProjectID,
-					ConversationID: req.Conversation.ID,
-					UserID:         req.Actor.UserID,
-					UserRole:       req.Actor.Role,
-					Locale:         resolveLocalAssistantLocale(req, req.UserMessage.ContentMD),
-					RunID:          req.Run.ID,
-					ToolCallID:     callID,
-					ToolName:       tc.Function.Name,
-					Arguments:      argsRaw,
+					OrgID:                  req.OrgID,
+					SpaceID:                req.SpaceID,
+					SpaceSlug:              req.Conversation.SpaceSlug,
+					ProjectID:              req.Conversation.ProjectID,
+					ConversationID:         req.Conversation.ID,
+					ConversationVisibility: strings.TrimSpace(req.Conversation.Visibility),
+					UserID:                 req.Actor.UserID,
+					UserRole:               req.Actor.Role,
+					CallerIdentity: CallerIdentity{
+						OrgID:        strings.TrimSpace(req.OrgID),
+						UserID:       strings.TrimSpace(req.Actor.UserID),
+						DepartmentID: strings.TrimSpace(req.Actor.DepartmentID),
+						Role:         strings.TrimSpace(req.Actor.Role),
+					},
+					Locale:     resolveLocalAssistantLocale(req, req.UserMessage.ContentMD),
+					RunID:      req.Run.ID,
+					ToolCallID: callID,
+					ToolName:   tc.Function.Name,
+					Arguments:  argsRaw,
 				})
 				toolCancel()
 			}
@@ -864,18 +896,25 @@ func (r *GatewayRunner) runGroundedLocalAssistant(
 		})
 		start := time.Now()
 		res, err := r.safeExecuteTool(ctx, ToolInvocation{
-			OrgID:          req.OrgID,
-			SpaceID:        req.SpaceID,
-			SpaceSlug:      req.Conversation.SpaceSlug,
-			ProjectID:      req.Conversation.ProjectID,
-			ConversationID: req.Conversation.ID,
-			UserID:         req.Actor.UserID,
-			UserRole:       req.Actor.Role,
-			Locale:         locale,
-			RunID:          req.Run.ID,
-			ToolCallID:     callID,
-			ToolName:       name,
-			Arguments:      argsRaw,
+			OrgID:                  req.OrgID,
+			SpaceID:                req.SpaceID,
+			SpaceSlug:              req.Conversation.SpaceSlug,
+			ProjectID:              req.Conversation.ProjectID,
+			ConversationID:         req.Conversation.ID,
+			ConversationVisibility: strings.TrimSpace(req.Conversation.Visibility),
+			UserID:                 req.Actor.UserID,
+			UserRole:               req.Actor.Role,
+			CallerIdentity: CallerIdentity{
+				OrgID:        strings.TrimSpace(req.OrgID),
+				UserID:       strings.TrimSpace(req.Actor.UserID),
+				DepartmentID: strings.TrimSpace(req.Actor.DepartmentID),
+				Role:         strings.TrimSpace(req.Actor.Role),
+			},
+			Locale:     locale,
+			RunID:      req.Run.ID,
+			ToolCallID: callID,
+			ToolName:   name,
+			Arguments:  argsRaw,
 		})
 		elapsed := time.Since(start).Milliseconds()
 		isErr := err != nil || res.IsError

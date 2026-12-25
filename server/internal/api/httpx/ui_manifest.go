@@ -608,10 +608,16 @@ func AuthenticateOptional(r *http.Request, authSvc *auth.Service) (auth.Principa
 	if authSvc == nil {
 		return auth.Principal{}, false
 	}
-	if bearer := ExtractBearerToken(r); bearer != "" {
+	if rawAuth := strings.TrimSpace(r.Header.Get("Authorization")); len(rawAuth) >= 6 && strings.EqualFold(rawAuth[:6], "Bearer") && (len(rawAuth) == 6 || rawAuth[6] == ' ' || rawAuth[6] == '\t') {
+		bearer := strings.TrimSpace(rawAuth[6:])
+		if bearer == "" {
+			return auth.Principal{}, false
+		}
 		if p, err := authSvc.AuthenticateAPIToken(r.Context(), bearer); err == nil {
 			return p, true
 		}
+		// Never silently fall back to a session cookie when a Bearer header was explicitly presented and failed.
+		return auth.Principal{}, false
 	}
 	if c, err := r.Cookie(auth.SessionCookieName); err == nil {
 		if raw := strings.TrimSpace(c.Value); raw != "" {

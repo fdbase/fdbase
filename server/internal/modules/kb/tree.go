@@ -326,6 +326,38 @@ func (s *VFSService) ListTreeChildrenForCaller(ctx context.Context, spaceSlug, p
 	return listing, nil
 }
 
+// ListTreeChildrenForPublicChannel lists directory children under DECISIONS #20 public #channel
+// semantics (visibility='space'): rejects restricted parent directories and prunes every
+// restricted child folder/file regardless of caller privilege.
+func (s *VFSService) ListTreeChildrenForPublicChannel(ctx context.Context, spaceSlug, parentPath string, includeCounts bool, l1SpacePerm string) (*TreeListing, error) {
+	normParent, err := normalizeParentPath(parentPath)
+	if err != nil {
+		return nil, err
+	}
+	space, err := s.lookupSpace(ctx, spaceSlug)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.EnforcePublicChannelPathACL(ctx, space.ID, normParent, true, l1SpacePerm); err != nil {
+		return nil, err
+	}
+	listing, err := s.ListTreeChildren(ctx, spaceSlug, normParent, includeCounts)
+	if err != nil {
+		return nil, err
+	}
+	listing.Entries, err = s.FilterTreeEntriesForPublicChannel(ctx, space.ID, listing.Entries, l1SpacePerm)
+	if err != nil {
+		return nil, err
+	}
+	listing.Pinned, err = s.FilterTreeEntriesForPublicChannel(ctx, space.ID, listing.Pinned, l1SpacePerm)
+	if err != nil {
+		return nil, err
+	}
+	s.enrichTreeEntriesGovernance(ctx, space.ID, listing.Entries)
+	s.enrichTreeEntriesGovernance(ctx, space.ID, listing.Pinned)
+	return listing, nil
+}
+
 // ListTreeBatchForCaller lists multiple directories while pruning restricted entries inaccessible to caller.
 func (s *VFSService) ListTreeBatchForCaller(ctx context.Context, spaceSlug string, paths []string, includeCounts bool, caller CallerIdentity, l1SpacePerm string) (*TreeBatchResult, error) {
 	space, err := s.lookupSpace(ctx, spaceSlug)

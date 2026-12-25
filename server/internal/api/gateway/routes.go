@@ -754,6 +754,9 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		Summary:     "Aggregate multi-currency model usage and cache savings",
 		Tags:        []string{"Gateway"},
 	}, func(ctx context.Context, in *UsageSummaryInput) (*UsageSummaryOutput, error) {
+		if _, err := httpx.RequireAdminOrOwner(ctx, h.Auth); err != nil {
+			return nil, err
+		}
 		days := httpx.DefaultDays(in.Days, 30)
 		if h.Gateway == nil {
 			return &UsageSummaryOutput{Body: coregateway.UsageSummaryReport{

@@ -91,7 +91,13 @@ func BuildCallerPrincipals(spaceID, userID, deptID string) []string {
 	return out
 }
 
-// BuildPublicChannelPrincipals implements Decision #19 (zero-leak default in public #channels):
+// IsPublicChannelVisibility reports whether a conversation visibility represents a
+// space-wide public #channel ("space") subject to DECISIONS #20 minimal public visibility.
+func IsPublicChannelVisibility(visibility string) bool {
+	return strings.EqualFold(strings.TrimSpace(visibility), "space")
+}
+
+// BuildPublicChannelPrincipals implements DECISIONS #20 (zero-leak default in public #channels):
 // narrows caller principals strictly to ['space:<space_id>'] so high-privilege members
 // cannot leak restricted documents via @Agent inside public space channels.
 func BuildPublicChannelPrincipals(spaceID string) []string {
@@ -338,7 +344,12 @@ func (s *VFSService) ResolveCallerIdentity(ctx context.Context, principal extsdk
 		UserID: strings.TrimSpace(principal.UserID),
 		Role:   strings.TrimSpace(principal.Role),
 	}
-	if caller.UserID != "" && s != nil && s.pool != nil {
+	if principal.Attrs != nil {
+		if dept, ok := principal.Attrs["department_id"].(string); ok {
+			caller.DepartmentID = strings.TrimSpace(dept)
+		}
+	}
+	if caller.DepartmentID == "" && caller.UserID != "" && s != nil && s.pool != nil {
 		if deptID, err := s.lookupUserDepartment(ctx, caller.OrgID, caller.UserID); err == nil {
 			caller.DepartmentID = deptID
 		}
@@ -484,6 +495,66 @@ func (s *VFSService) EnforcePathACL(ctx context.Context, spaceID, relPath string
 		return "", ErrACLForbidden
 	}
 	return eff, nil
+}
+
+// EnforcePublicChannelPathACL enforces DECISIONS #20 zero-leak default for public #channels
+// (visibility='space'): only paths NOT covered by any mode='restricted' ACL policy are readable,
+// regardless of whether the invoking user is an org owner/admin or explicitly allowed on the path.
+// Always caps the effective permission to ACLPermRead so unpublished drafts are not exposed.
+func (s *VFSService) EnforcePublicChannelPathACL(ctx context.Context, spaceID, relPath string, isDir bool, l1SpacePerm string) (string, error) {
+	if aclPermRank(l1SpacePerm) < aclPermRank(ACLPermRead) {
+		return "", ErrACLForbidden
+	}
+	policies, err := s.loadSpaceRestrictedPolicies(ctx, spaceID)
+	if err != nil {
+		return "", err
+	}
+	kind := ACLTargetFile
+	if isDir {
+		kind = ACLTargetFolder
+	}
+	normPath, normErr := normalizeACLTargetPath(kind, relPath)
+	if normErr != nil {
+		return "", normErr
+	}
+	for _, p := range policies {
+		if p.Mode == ACLModeRestricted && policyCoversPath(p, normPath, isDir) {
+			return "", ErrACLForbidden
+		}
+	}
+	return ACLPermRead, nil
+}
+
+// FilterTreeEntriesForPublicChannel prunes ALL entries covered by any mode='restricted' policy
+// for DECISIONS #20 public #channel listings (even when invoked by an owner/admin).
+func (s *VFSService) FilterTreeEntriesForPublicChannel(ctx context.Context, spaceID string, entries []TreeEntry, l1SpacePerm string) ([]TreeEntry, error) {
+	if aclPermRank(l1SpacePerm) < aclPermRank(ACLPermRead) {
+		return []TreeEntry{}, nil
+	}
+	if len(entries) == 0 {
+		return entries, nil
+	}
+	policies, err := s.loadSpaceRestrictedPolicies(ctx, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	if len(policies) == 0 {
+		return entries, nil
+	}
+	filtered := make([]TreeEntry, 0, len(entries))
+	for _, entry := range entries {
+		restricted := false
+		for _, p := range policies {
+			if p.Mode == ACLModeRestricted && policyCoversPath(p, entry.RelPath, entry.IsDir) {
+				restricted = true
+				break
+			}
+		}
+		if !restricted {
+			filtered = append(filtered, entry)
+		}
+	}
+	return filtered, nil
 }
 
 // EnforceMoveACL enforces intersection ACL for move/rename operations and prevents
