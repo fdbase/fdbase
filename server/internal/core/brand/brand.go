@@ -11,6 +11,10 @@ const (
 
 	// DefaultFilename is the brand configuration file inside FDBASE_DATA_DIR.
 	DefaultFilename = "brand.json"
+
+	// PoweredByLabel is the mandatory attribution text locked in the open-source edition
+	// under the FDBase Open Source License (removal requires a commercial white-label license).
+	PoweredByLabel = "Powered by FDBase"
 )
 
 // LocaleBrand defines locale-specific brand display strings.
@@ -86,9 +90,11 @@ type Config struct {
 // InjectedBrand is serialized into window.__FDBASE_BRAND__ for 0ms Zero-FOUC rendering.
 type InjectedBrand struct {
 	Config
-	ActiveLocale    string `json:"activeLocale"`
-	ActiveBrandName string `json:"activeBrandName"`
-	ActiveTagline   string `json:"activeTagline"`
+	ActiveLocale      string `json:"activeLocale"`
+	ActiveBrandName   string `json:"activeBrandName"`
+	ActiveTagline     string `json:"activeTagline"`
+	AttributionLocked bool   `json:"attributionLocked"`
+	PoweredBy         string `json:"poweredBy"`
 }
 
 var defaultPalette = Palette{
@@ -112,15 +118,15 @@ func DefaultConfig() Config {
 		BrandName:     "FDBase",
 		BrandNameZh:   "FDBase",
 		DefaultLocale: "en",
-		Tagline:       "The 100% Apache-2.0 Open-Source AI Workspace: File Vault × AI Base × Full-Power Agent",
+		Tagline:       "The Open-Source Enterprise Data & Action Foundation for FDEs",
 		Locales: map[string]LocaleBrand{
 			"en": {
 				BrandName: "FDBase",
-				Tagline:   "The 100% Apache-2.0 Open-Source AI Workspace: File Vault × AI Base × Full-Power Agent",
+				Tagline:   "The Open-Source Enterprise Data & Action Foundation for FDEs",
 			},
 			"zh-CN": {
 				BrandName: "FDBase",
-				Tagline:   "100% 免费开源的全球企业级私有 AI 工作台：空间网盘 × AI 多维表格 × 满血原生 AI 员工",
+				Tagline:   "开源企业级数据本体与 AI 行动基座",
 			},
 		},
 		Ecosystem: "FDBase",

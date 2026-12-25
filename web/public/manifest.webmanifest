@@ -1,7 +1,7 @@
 {
   "name": "FDBase",
   "short_name": "FDBase",
-  "description": "100% Apache-2.0 Open-Source AI Workspace: File Vault × AI Base × Full-Power Agent",
+  "description": "Open-Source Enterprise Data & Action Foundation for FDEs",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

@@ -691,6 +691,17 @@ export function LoginView({
                 )}
               </ToneCardContent>
             </ToneCard>
+
+            <div className="mt-4 flex items-center justify-center">
+              <a
+                href="https://fdbase.com"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] transition-colors duration-[var(--tone-dur-micro)] hover:text-[var(--tone-ink)]"
+              >
+                Powered by FDBase
+              </a>
+            </div>
           </div>
         </main>
       </div>

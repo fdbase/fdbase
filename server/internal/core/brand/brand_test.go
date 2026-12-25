@@ -239,3 +239,34 @@ func TestInjectHTML_NoLiteralBackslashNewline(t *testing.T) {
 		}
 	}
 }
+
+func TestInjectHTML_OpenSourceAttributionLocked(t *testing.T) {
+	templateHTML := []byte(`<!doctype html><html><head><!--FDBASE_BRAND--></head><body></body></html>`)
+	cfg := DefaultConfig()
+	cfg.BrandName = "Custom Workspace"
+	cfg.Ecosystem = "CustomOrg"
+	cfg.Locales["zh-CN"] = LocaleBrand{BrandName: "定制工作台", Tagline: "内部使用"}
+
+	out := InjectHTML(cfg, templateHTML, "zh-CN")
+	startMarker := []byte("window.__FDBASE_BRAND__=")
+	startIdx := bytes.Index(out, startMarker)
+	if startIdx < 0 {
+		t.Fatalf("missing window.__FDBASE_BRAND__ assignment")
+	}
+	rest := out[startIdx+len(startMarker):]
+	endIdx := bytes.Index(rest, []byte(";</script>"))
+	if endIdx < 0 {
+		t.Fatalf("missing script terminator")
+	}
+
+	var decoded InjectedBrand
+	if err := json.Unmarshal(rest[:endIdx], &decoded); err != nil {
+		t.Fatalf("unmarshal injected brand: %v", err)
+	}
+	if !decoded.AttributionLocked {
+		t.Fatalf("expected AttributionLocked=true in open-source edition")
+	}
+	if decoded.PoweredBy != PoweredByLabel {
+		t.Fatalf("PoweredBy = %q, want %q", decoded.PoweredBy, PoweredByLabel)
+	}
+}

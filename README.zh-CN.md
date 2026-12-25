@@ -15,7 +15,7 @@
   <br />
   声明式本体（<code>ObjectType</code> / <code>LinkType</code> / <code>Interface</code>） &middot; 动力层 <code>ActionType</code> + L1 HITL 审批 &middot; 企业数据源连接器 &middot; OSP/PSP 行列动态安全 &middot; Ontology-as-MCP &amp; 强类型 OSDK &middot; <code>fdbase eval</code> 沙箱评测
   <br />
-  100% Apache-2.0 永久开源 &middot; 双端双语零闪烁免费白标 &middot; 单静态 Go 二进制 + 标准 PostgreSQL 17 + 标准 S3 &middot; 512&nbsp;MB 内存即可运行
+  FDBase 开源协议（Apache-2.0 附加商业条款） &middot; 单企业私有化免费自用 &middot; 单静态 Go 二进制 + 标准 PostgreSQL 17 + 标准 S3 &middot; 512&nbsp;MB 内存即可运行
 </p>
 
 <p>
@@ -33,7 +33,7 @@
 </p>
 
 <p>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-006fca?style=flat-square" alt="Apache-2.0 协议"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-FDBase%20Open%20Source-006fca?style=flat-square" alt="FDBase 开源协议"></a>
   <a href="https://github.com/fdbase/fdbase/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/fdbase/fdbase/ci.yml?branch=main&style=flat-square&label=CI" alt="CI 构建状态"></a>
   <a href="https://github.com/fdbase/fdbase/stargazers"><img src="https://img.shields.io/github/stars/fdbase/fdbase?style=flat-square&color=006fca" alt="GitHub Stars"></a>
   <a href="https://github.com/fdbase/fdbase/network/members"><img src="https://img.shields.io/github/forks/fdbase/fdbase?style=flat-square" alt="GitHub Forks"></a>
@@ -47,7 +47,7 @@
   <img src="https://img.shields.io/badge/PostgreSQL-17-4169E1?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL 17">
   <img src="https://img.shields.io/badge/Ontology-fdbase.ontology%2Fv1-09090b?style=flat-square" alt="fdbase.ontology/v1">
   <img src="https://img.shields.io/badge/MCP-Streamable%20HTTP-09090b?style=flat-square" alt="Streamable HTTP MCP">
-  <img src="https://img.shields.io/badge/White--Label-100%25%20Free-006fca?style=flat-square" alt="免费商业白标">
+  <a href="COMMERCIAL_LICENSE.md"><img src="https://img.shields.io/badge/Commercial%20License-白标与多租户授权-006fca?style=flat-square" alt="商业授权说明"></a>
 </p>
 
 <br />
@@ -240,8 +240,8 @@ flowchart TB
       <p align="center"><strong>治理与成本看板（Executive Cockpit）</strong><br /><sub>全员 Token 账本、本地算力分流、审批响应耗时与自动化执行遥测。</sub></p>
     </td>
     <td width="50%" valign="top">
-      <img alt="系统设置与免费白标" src="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/settings-control-plane-light.webp" width="100%">
-      <p align="center"><strong>系统控制面与免费双语白标</strong><br /><sub>健康遥测、多模型网关路由、OIDC/RBAC 与零闪烁 <code>brand.json</code> 商业换标。</sub></p>
+      <img alt="系统设置与品牌主题" src="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/settings-control-plane-light.webp" width="100%">
+      <p align="center"><strong>系统控制面与品牌主题配置</strong><br /><sub>健康遥测、多模型网关路由、OIDC/RBAC 与零闪烁 <code>brand.json</code> 主题定制（商业去标白标需授权）。</sub></p>
     </td>
   </tr>
 </table>
@@ -421,7 +421,8 @@ make verify-deploy    # 校验 Compose / 应用商店模板 / systemd (--dry-run
 ## 参与贡献与开源协议
 
 - 提交 PR 前请先阅读 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)、[AGENTS.md](AGENTS.md) 与 [docs/DEV_AND_RELEASE.md](docs/DEV_AND_RELEASE.md)，并跑绿 `make check`，前往 [Issues](https://github.com/fdbase/fdbase/issues) 或 [Pull Requests](https://github.com/fdbase/fdbase/pulls) 参与共建。
-- 本项目基于 **[Apache License 2.0](LICENSE)** 100% 永久免费开源，支持免费商业使用与双端免费商业白标；第三方声明见 [NOTICE](NOTICE)。
+- 本项目版权与商标归属**宁波星核创智科技有限公司**，基于 **[FDBase 开源许可协议](LICENSE)**（Apache License 2.0 附加商业条款）发布：个人学习、单一企业/组织内部私有化自用，以及保留官方品牌标识的单客户部署与行业定制服务均永久免费；去除/替换官方界面品牌标识（商业白标）、提供多租户 SaaS/云托管或竞品化/OEM 打包转售须获取 [商业授权](COMMERCIAL_LICENSE.md)。
+- 官方扩展 SDK（[`server/pkg/extsdk`](server/pkg/extsdk/LICENSE)、[`sdk/ts`](sdk/ts/LICENSE)、[`sdk/python`](sdk/python/LICENSE)）保持纯 **Apache-2.0** 协议，外部插件与行业模板可自由开源或闭源商用；商标规则见 [TRADEMARK.md](TRADEMARK.md)，第三方声明见 [NOTICE](NOTICE)。
 
 <div align="center">
   <br />

@@ -17,7 +17,7 @@
 - **浅色模式（Light）**：画布 `#ffffff`（`--tone-bg`）、卡片 `#ffffff`（`--tone-bg-surface`）、次级凹槽 `#fafafa`（`--tone-bg-subtle`）、主墨 `#09090b`（`--tone-ink` / `--tone-primary`）、主题色蔚蓝 `#006fca`（`--tone-accent` / `--tone-accent-solid`，文本链接 `#1d5796`，柔底 `#f2f6fb`）、次级交互字 `#323236`（`--tone-ink-secondary`）、辅助字 `#505056`（`--tone-ink-muted`）、细边 `#e8e8eb`（`--tone-border`）；
 - **深色模式（Dark）**：画布 `#0a0a0b`（`--tone-bg`）、卡片 `#171719`（`--tone-bg-surface`，配 `1px` 顶沿高光 `--tone-specular-top`）、主墨 `#fafafa`（`--tone-ink`）、主题色蔚蓝 `#0068c0`（`--tone-accent` / `--tone-accent-solid`，文本高亮 `#70b8ff`）、次级交互字 `#d4d4d8`（`--tone-ink-secondary`）、辅助字 `#b4b4ba`（`--tone-ink-muted`）、细边 `#262629`（`--tone-border`）；
 - **自托管双语字体栈（`@tone/fonts` · 零热链）**：展示标题 `Instrument Sans Variable` + 正文西文 `Inter v4.1 opsz` + 中文默认 `MiSans VF`（可一键切换 `HarmonyOS Sans` / `OPPO Sans 4.0` / `System Native`）+ 代码等宽 `IBM Plex Mono`；严格遵守 `400 / 500 / 600` 三阶字重与 `12px` 字号底线；
-- 下游 OEM 厂商可完全免费替换 [`brand.json`](brand.json) 为自有品牌资产与任意 OKLCH `accentColor`；官方认证徽章（`FDBase Compatible` / `Works with FDBase`）始终保持纯黑白中性极简，确保与任意主机外观零色差冲突。
+- 开源版允许企业通过 [`brand.json`](brand.json) 配置自有工作空间名称与配色主题，但须保留界面中的 `FDBase` / `Powered by FDBase` 版权标识；完整去标白标与 OEM 包装须先取得**宁波星核创智科技有限公司**书面商业授权（详见 [COMMERCIAL_LICENSE.md](../COMMERCIAL_LICENSE.md) 与 [TRADEMARK.md](../TRADEMARK.md)）。官方认证徽章（`FDBase Compatible` / `Works with FDBase`）始终保持纯黑白中性极简，确保与任意主机外观零色差冲突。
 
 ## 3. 资产清单
 

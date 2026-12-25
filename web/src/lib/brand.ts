@@ -30,22 +30,24 @@ export interface BrandConfig {
   palette?: BrandPalette;
 }
 
+export const POWERED_BY_LABEL = "Powered by FDBase";
+export const POWERED_BY_URL = "https://fdbase.com";
+
 export const DEFAULT_BRAND: BrandConfig = {
   schemaVersion: "1.0",
   brandName: "FDBase",
   brandNameZh: "FDBase",
   defaultLocale: "zh-CN",
-  tagline: "The 100% Apache-2.0 Open-Source AI Workspace: File Vault × AI Base × Full-Power Agent",
+  tagline: "The Open-Source Enterprise Data & Action Foundation for FDEs",
   ecosystem: "FDBase",
   locales: {
     en: {
       brandName: "FDBase",
-      tagline:
-        "The 100% Apache-2.0 Open-Source AI Workspace: File Vault × AI Base × Full-Power Agent",
+      tagline: "The Open-Source Enterprise Data & Action Foundation for FDEs",
     },
     "zh-CN": {
       brandName: "FDBase",
-      tagline: "100% 免费开源的全球企业级私有 AI 工作台：空间网盘 × AI 多维表格 × 满血原生 AI 员工",
+      tagline: "开源企业级数据本体与 AI 行动基座",
     },
   },
 };

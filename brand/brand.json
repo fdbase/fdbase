@@ -3,15 +3,15 @@
   "brandName": "FDBase",
   "brandNameZh": "FDBase",
   "defaultLocale": "en",
-  "tagline": "The 100% Apache-2.0 Open-Source AI Workspace: File Vault × AI Base × Full-Power Agent",
+  "tagline": "The Open-Source Enterprise Data & Action Foundation for FDEs",
   "locales": {
     "en": {
       "brandName": "FDBase",
-      "tagline": "The 100% Apache-2.0 Open-Source AI Workspace: File Vault × AI Base × Full-Power Agent"
+      "tagline": "The Open-Source Enterprise Data & Action Foundation for FDEs"
     },
     "zh-CN": {
       "brandName": "FDBase",
-      "tagline": "100% 免费开源的全球企业级私有 AI 工作台：空间网盘 × AI 多维表格 × 满血原生 AI 员工"
+      "tagline": "开源企业级数据本体与 AI 行动基座"
     }
   },
   "ecosystem": "FDBase",

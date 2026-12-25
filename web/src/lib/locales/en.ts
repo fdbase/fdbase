@@ -813,9 +813,9 @@ export const en: TranslationDict = {
     "Multi-currency costs and prompt cache savings will appear here once tasks run.",
   "settings.usage.breakdownModel": "By Model",
   "settings.usage.tokensUnit": "Tokens",
-  "settings.brand.title": "White-Label Brand",
+  "settings.brand.title": "Brand & Theme",
   "settings.brand.desc":
-    "Driven by server-injected brand.json for zero-FOUC bilingual white-labeling.",
+    "Driven by server-injected brand.json for zero-FOUC workspace theming. Removing FDBase attribution requires a commercial white-label license.",
   "settings.brand.nameEn": "English Name",
   "settings.brand.nameZh": "Chinese Name",
   "settings.brand.tagline": "Tagline",
@@ -1743,7 +1743,7 @@ export const en: TranslationDict = {
   "devStudio.sqpkg.spaceLabel": "Target Vault",
   "devStudio.sqpkg.exportTitle": "Export Current Vault as .sqpkg.zip",
   "devStudio.sqpkg.exportDesc":
-    "Generates a declarative industry kit stripped of secrets and runtime credentials for white-label delivery.",
+    "Generates a declarative industry kit stripped of secrets and runtime credentials for turnkey delivery.",
   "devStudio.sqpkg.exportBtn": "Export .sqpkg.zip",
   "devStudio.sqpkg.exporting": "Packaging…",
   "devStudio.sqpkg.exportSuccess": "Exported industry kit {{filename}}",

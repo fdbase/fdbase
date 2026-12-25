@@ -48,10 +48,12 @@ func InjectHTMLWithNonce(cfg Config, indexHTML []byte, locale string, cspNonce s
 	effectiveLocale, activeName, activeTagline := normalized.ResolveLocale(locale)
 
 	injected := InjectedBrand{
-		Config:          normalized,
-		ActiveLocale:    effectiveLocale,
-		ActiveBrandName: activeName,
-		ActiveTagline:   activeTagline,
+		Config:            normalized,
+		ActiveLocale:      effectiveLocale,
+		ActiveBrandName:   activeName,
+		ActiveTagline:     activeTagline,
+		AttributionLocked: true,
+		PoweredBy:         PoweredByLabel,
 	}
 
 	snippet := buildInjectionSnippet(injected, sanitizeCSPNonce(cspNonce))

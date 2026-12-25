@@ -650,25 +650,37 @@ export function ShellSidebar({
             </ToneButton>
           }
         />
-        {!compact && appVersionDisplay && (
-          <div className="flex items-center justify-between px-2 pt-0.5">
-            {canReadSystemInfo ? (
-              <button
-                type="button"
-                onClick={() => {
-                  onNavigate("settings", { target: "version" });
-                  onCloseMobileNav();
-                }}
-                title={t("update.footer.versionTooltip")}
-                className="tone-focus inline-flex items-center gap-1.5 rounded-[var(--tone-radius-sm)] font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] transition-colors duration-[var(--tone-dur-micro)] hover:text-[var(--tone-ink)]"
-              >
-                <span className="tone-tabular">v{appVersionDisplay}</span>
-              </button>
+        {!compact && (
+          <div className="flex items-center justify-between gap-2 px-2 pt-0.5">
+            {appVersionDisplay ? (
+              canReadSystemInfo ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onNavigate("settings", { target: "version" });
+                    onCloseMobileNav();
+                  }}
+                  title={t("update.footer.versionTooltip")}
+                  className="tone-focus inline-flex items-center gap-1.5 rounded-[var(--tone-radius-sm)] font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] transition-colors duration-[var(--tone-dur-micro)] hover:text-[var(--tone-ink)]"
+                >
+                  <span className="tone-tabular">v{appVersionDisplay}</span>
+                </button>
+              ) : (
+                <span className="tone-tabular font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+                  v{appVersionDisplay}
+                </span>
+              )
             ) : (
-              <span className="tone-tabular font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                v{appVersionDisplay}
-              </span>
+              <span />
             )}
+            <a
+              href="https://fdbase.com"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="truncate text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)] transition-colors duration-[var(--tone-dur-micro)] hover:text-[var(--tone-ink)]"
+            >
+              Powered by FDBase
+            </a>
           </div>
         )}
       </div>

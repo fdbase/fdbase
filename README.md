@@ -15,7 +15,7 @@
   <br />
   Declarative Ontology (<code>ObjectType</code> / <code>LinkType</code> / <code>Interface</code>) &middot; Kinetic <code>ActionType</code> + L1 HITL &middot; Enterprise Data Connectors &middot; OSP/PSP Dynamic Security &middot; Ontology-as-MCP &amp; Typed OSDK &middot; <code>fdbase eval</code>
   <br />
-  100% Apache-2.0 licensed, free bilingual white-labeling, single static Go binary + standard PostgreSQL 17 + S3, runs in 512&nbsp;MB RAM.
+  FDBase Open Source License (Apache-2.0 with Commercial Conditions) &middot; Single-Tenant Self-Hosting Free &middot; Single Static Go Binary + Standard PostgreSQL 17 + S3 &middot; Runs in 512&nbsp;MB RAM.
 </p>
 
 <p>
@@ -33,7 +33,7 @@
 </p>
 
 <p>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-006fca?style=flat-square" alt="Apache-2.0 License"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-FDBase%20Open%20Source-006fca?style=flat-square" alt="FDBase Open Source License"></a>
   <a href="https://github.com/fdbase/fdbase/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/fdbase/fdbase/ci.yml?branch=main&style=flat-square&label=CI" alt="CI Status"></a>
   <a href="https://github.com/fdbase/fdbase/stargazers"><img src="https://img.shields.io/github/stars/fdbase/fdbase?style=flat-square&color=006fca" alt="GitHub Stars"></a>
   <a href="https://github.com/fdbase/fdbase/network/members"><img src="https://img.shields.io/github/forks/fdbase/fdbase?style=flat-square" alt="GitHub Forks"></a>
@@ -47,7 +47,7 @@
   <img src="https://img.shields.io/badge/PostgreSQL-17-4169E1?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL 17">
   <img src="https://img.shields.io/badge/Ontology-fdbase.ontology%2Fv1-09090b?style=flat-square" alt="fdbase.ontology/v1">
   <img src="https://img.shields.io/badge/MCP-Streamable%20HTTP-09090b?style=flat-square" alt="Streamable HTTP MCP">
-  <img src="https://img.shields.io/badge/White--Label-100%25%20Free-006fca?style=flat-square" alt="100% Free White-Label">
+  <a href="COMMERCIAL_LICENSE.md"><img src="https://img.shields.io/badge/Commercial%20License-White--Label%20%26%20Multi--Tenant-006fca?style=flat-square" alt="Commercial License"></a>
 </p>
 
 <br />
@@ -240,8 +240,8 @@ flowchart TB
       <p align="center"><strong>Executive Governance Cockpit</strong><br /><sub>Track LLM token spend, local offload, approval turnaround, and automation throughput.</sub></p>
     </td>
     <td width="50%" valign="top">
-      <img alt="System Control Plane and White-Label Settings" src="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/settings-control-plane-light.webp" width="100%">
-      <p align="center"><strong>Control Plane &amp; Free White-Label</strong><br /><sub>Health telemetry, LLM gateway routing, OIDC/RBAC, and zero-FOUC <code>brand.json</code> customization.</sub></p>
+      <img alt="System Control Plane and Brand Settings" src="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/settings-control-plane-light.webp" width="100%">
+      <p align="center"><strong>Control Plane &amp; Brand Customization</strong><br /><sub>Health telemetry, LLM gateway routing, OIDC/RBAC, and zero-FOUC <code>brand.json</code> theming.</sub></p>
     </td>
   </tr>
 </table>
@@ -421,7 +421,8 @@ make verify-deploy    # Validate Compose, app store templates, systemd (--dry-ru
 ## Contributing & License
 
 - Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [AGENTS.md](AGENTS.md), and [docs/DEV_AND_RELEASE.md](docs/DEV_AND_RELEASE.md), then run `make check` before opening a [Pull Request](https://github.com/fdbase/fdbase/pulls) or [Issue](https://github.com/fdbase/fdbase/issues).
-- 100% open-source under the **[Apache License 2.0](LICENSE)** (including free commercial use and free bilingual white-labeling). Third-party notices are listed in [NOTICE](NOTICE).
+- Licensed under the **[FDBase Open Source License](LICENSE)** (Apache License 2.0 with Additional Conditions) by **Ningbo Xinghe Chuangzhi Technology Co., Ltd. (宁波星核创智科技有限公司)**: free for personal use, single-organization internal deployment, and single-client consulting/delivery (with official FDBase branding preserved). Removing/modifying official UI branding (white-labeling), multi-tenant SaaS/cloud hosting, or OEM/competitive repackaging requires a [Commercial License](COMMERCIAL_LICENSE.md).
+- Official ecosystem SDKs ([`server/pkg/extsdk`](server/pkg/extsdk/LICENSE), [`sdk/ts`](sdk/ts/LICENSE), [`sdk/python`](sdk/python/LICENSE)) remain pure **Apache-2.0** so external plugins and templates can be licensed freely. Trademarks are governed by [TRADEMARK.md](TRADEMARK.md); third-party attributions are listed in [NOTICE](NOTICE).
 
 <div align="center">
   <br />
