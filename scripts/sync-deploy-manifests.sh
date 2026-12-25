@@ -508,6 +508,101 @@ helm_deploy = (root / "deploy/helm/fdbase/templates/deployment.yaml").read_text(
 if "agent-supervisor" not in helm_deploy:
     errors.append("deploy/helm/fdbase/templates/deployment.yaml missing required token: 'agent-supervisor'")
 
+# 11. Workspace Suite 4-sidecar production compose symmetry & security invariants
+ws_compose = root / "deploy/compose/docker-compose.workspace.yml"
+if not ws_compose.is_file():
+    errors.append("Missing deploy/compose/docker-compose.workspace.yml")
+else:
+    wstxt = ws_compose.read_text(encoding="utf-8")
+    ws_doc = None
+    try:
+        import yaml
+        ws_doc = yaml.safe_load(wstxt) or {}
+    except ImportError:
+        import json, shutil, subprocess
+        if shutil.which("ruby"):
+            res = subprocess.run(
+                ["ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.safe_load(STDIN.read, aliases: true))"],
+                input=wstxt,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                ws_doc = json.loads(res.stdout)
+    expected_ws_services = {
+        "workspace-calendar": ("WORKSPACE_CALENDAR_PLUGIN_TOKEN", "WORKSPACE_CALENDAR_APP_SCHEMA_DSN", "ext:manage:workspace-calendar", "role_app_workspace_calendar"),
+        "workspace-meetings": ("WORKSPACE_MEETINGS_PLUGIN_TOKEN", "WORKSPACE_MEETINGS_APP_SCHEMA_DSN", "ext:manage:workspace-meetings", "role_app_workspace_meetings"),
+        "workspace-projects": ("WORKSPACE_PROJECTS_PLUGIN_TOKEN", "WORKSPACE_PROJECTS_APP_SCHEMA_DSN", "ext:manage:workspace-projects", "role_app_workspace_projects"),
+        "workspace-hub-chat": ("WORKSPACE_HUB_CHAT_PLUGIN_TOKEN", "WORKSPACE_HUB_CHAT_APP_SCHEMA_DSN", "ext:manage:workspace-hub-chat", "role_app_workspace_hub_chat"),
+    }
+    if isinstance(ws_doc, dict):
+        ws_services = ws_doc.get("services") or {}
+        for svc_name, (tok_var, dsn_var, scope_hint, role_hint) in expected_ws_services.items():
+            svc = ws_services.get(svc_name)
+            if not isinstance(svc, dict):
+                errors.append(f"deploy/compose/docker-compose.workspace.yml missing required sidecar service {svc_name!r}")
+                continue
+            if str(svc.get("user") or "").strip() != "10002:10002":
+                errors.append(f"deploy/compose/docker-compose.workspace.yml: {svc_name} must run as user '10002:10002'")
+            if svc.get("read_only") is not True:
+                errors.append(f"deploy/compose/docker-compose.workspace.yml: {svc_name} must set read_only: true")
+            if "ALL" not in (svc.get("cap_drop") or []):
+                errors.append(f"deploy/compose/docker-compose.workspace.yml: {svc_name} must set cap_drop: [ALL]")
+            if "no-new-privileges:true" not in (svc.get("security_opt") or []):
+                errors.append(f"deploy/compose/docker-compose.workspace.yml: {svc_name} must set security_opt: [no-new-privileges:true]")
+            if not isinstance(svc.get("healthcheck"), dict):
+                errors.append(f"deploy/compose/docker-compose.workspace.yml: {svc_name} must define a healthcheck")
+            env_map = svc.get("environment") or {}
+            if not isinstance(env_map, dict):
+                errors.append(f"deploy/compose/docker-compose.workspace.yml: {svc_name} environment must be a mapping")
+                continue
+            if env_map.get("FDBASE_PLUGIN_SLUG") != svc_name:
+                errors.append(f"deploy/compose/docker-compose.workspace.yml: {svc_name} must pin FDBASE_PLUGIN_SLUG={svc_name!r}")
+            tok_expr = str(env_map.get("FDBASE_PLUGIN_TOKEN") or "")
+            dsn_expr = str(env_map.get("FDBASE_APP_SCHEMA_DSN") or "")
+            if f"{tok_var}:?" not in tok_expr or scope_hint not in tok_expr:
+                errors.append(f"deploy/compose/docker-compose.workspace.yml: {svc_name} must fail-closed on single-slug {tok_var} ({scope_hint})")
+            if f"{dsn_var}:?" not in dsn_expr or role_hint not in dsn_expr:
+                errors.append(f"deploy/compose/docker-compose.workspace.yml: {svc_name} must fail-closed on least-privilege {dsn_var} ({role_hint})")
+    else:
+        for svc_name, (tok_var, dsn_var, scope_hint, role_hint) in expected_ws_services.items():
+            for tok in (svc_name, tok_var, dsn_var, scope_hint, role_hint):
+                if tok not in wstxt:
+                    errors.append(f"deploy/compose/docker-compose.workspace.yml missing token {tok!r}")
+    import shutil as _shutil, subprocess as _subprocess
+    if _shutil.which("docker"):
+        clean_env = {k: v for k, v in os.environ.items() if not k.startswith("WORKSPACE_")}
+        fail_closed = _subprocess.run(
+            ["docker", "compose", "-f", str(ws_compose), "config", "-q"],
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if fail_closed.returncode == 0:
+            errors.append("deploy/compose/docker-compose.workspace.yml must fail-closed when required per-slug tokens/DSNs are unset")
+        valid_env = dict(clean_env)
+        valid_env.update({
+            "WORKSPACE_CALENDAR_PLUGIN_TOKEN": "ci-cal-tok",
+            "WORKSPACE_MEETINGS_PLUGIN_TOKEN": "ci-mtg-tok",
+            "WORKSPACE_PROJECTS_PLUGIN_TOKEN": "ci-prj-tok",
+            "WORKSPACE_HUB_CHAT_PLUGIN_TOKEN": "ci-hub-tok",
+            "WORKSPACE_CALENDAR_APP_SCHEMA_DSN": "postgres://role_app_workspace_calendar:ci@postgres:5432/fdbase",
+            "WORKSPACE_MEETINGS_APP_SCHEMA_DSN": "postgres://role_app_workspace_meetings:ci@postgres:5432/fdbase",
+            "WORKSPACE_PROJECTS_APP_SCHEMA_DSN": "postgres://role_app_workspace_projects:ci@postgres:5432/fdbase",
+            "WORKSPACE_HUB_CHAT_APP_SCHEMA_DSN": "postgres://role_app_workspace_hub_chat:ci@postgres:5432/fdbase",
+        })
+        ok_cfg = _subprocess.run(
+            ["docker", "compose", "-f", str(ws_compose), "config", "-q"],
+            env=valid_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if ok_cfg.returncode != 0:
+            errors.append(f"deploy/compose/docker-compose.workspace.yml failed `docker compose config -q`: {ok_cfg.stderr.strip()}")
+
 if errors:
     print(f"DEPLOY MANIFEST VERIFICATION FAILED ({len(errors)} issue(s)):", file=sys.stderr)
     for err in errors:
