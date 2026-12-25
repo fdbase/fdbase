@@ -21,6 +21,11 @@ type Driver interface {
 	Writeback(ctx context.Context, src *ConnectorSource, secrets map[string]string, principal extsdk.Principal, req extsdk.WritebackRequest) (*extsdk.WritebackResponse, error)
 }
 
+// WebhookDriver is optionally implemented by drivers that verify inbound webhooks and normalize CDC records.
+type WebhookDriver interface {
+	IngestWebhook(ctx context.Context, src *ConnectorSource, secrets map[string]string, principal extsdk.Principal, req extsdk.IngestWebhookRequest) (*extsdk.IngestWebhookResponse, error)
+}
+
 // DriverError wraps an upstream driver error with explicit retryability metadata.
 type DriverError struct {
 	Retryable bool
@@ -54,7 +59,10 @@ func IsRetryableDriverError(err error) bool {
 		return false
 	}
 	if errors.Is(err, ErrSSRFBlocked) || errors.Is(err, ErrEgressDenied) ||
-		errors.Is(err, ErrInvalidInput) || errors.Is(err, ErrWritebackUnsupported) {
+		errors.Is(err, ErrInvalidInput) || errors.Is(err, ErrWritebackUnsupported) ||
+		errors.Is(err, ErrStaleETag) || errors.Is(err, ErrSyncPaused) ||
+		errors.Is(err, ErrWebhookUnauthorized) || errors.Is(err, ErrWebhookReplay) ||
+		errors.Is(err, ErrAutoApproveDenied) || errors.Is(err, ErrAutoApprovePayloadTooLarge) {
 		return false
 	}
 	var de *DriverError
@@ -108,20 +116,85 @@ func ValidateEndpointURL(rawURL string, policy netsec.Policy, egressDomains []st
 	return u, nil
 }
 
-// ComputeRecordChecksum computes a deterministic SHA-256 hex digest over a record payload.
+var volatileChecksumKeys = map[string]bool{
+	"synced_at":       true,
+	"source_checksum": true,
+	"sync_run_id":     true,
+	"fetched_at":      true,
+	"origin_tag":      true,
+	"_origin_tag":     true,
+	"source_etag":     true,
+}
+
+// ComputeRecordChecksum computes a deterministic, normalized SHA-256 hex digest over a record
+// payload after stripping volatile sync metadata keys so identical logical states short-circuit cleanly.
 func ComputeRecordChecksum(payload map[string]any, deleted bool) string {
+	norm := normalizeChecksumMap(payload, 0)
 	b, err := json.Marshal(struct {
 		Deleted bool           `json:"deleted"`
 		Payload map[string]any `json:"payload"`
 	}{
 		Deleted: deleted,
-		Payload: payload,
+		Payload: norm,
 	})
 	if err != nil {
 		return ""
 	}
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
+}
+
+func normalizeChecksumMap(in map[string]any, depth int) map[string]any {
+	out := make(map[string]any, len(in))
+	if in == nil || depth > 16 {
+		return out
+	}
+	for k, v := range in {
+		if depth == 0 && volatileChecksumKeys[strings.ToLower(strings.TrimSpace(k))] {
+			continue
+		}
+		out[k] = normalizeChecksumValue(v, depth+1)
+	}
+	return out
+}
+
+func normalizeChecksumValue(v any, depth int) any {
+	if v == nil || depth > 16 {
+		return nil
+	}
+	switch val := v.(type) {
+	case map[string]any:
+		return normalizeChecksumMap(val, depth)
+	case []any:
+		cp := make([]any, len(val))
+		for i, item := range val {
+			cp[i] = normalizeChecksumValue(item, depth+1)
+		}
+		return cp
+	case json.Number:
+		if f, err := val.Float64(); err == nil {
+			return f
+		}
+		return val.String()
+	case int:
+		return float64(val)
+	case int32:
+		return float64(val)
+	case int64:
+		return float64(val)
+	case uint:
+		return float64(val)
+	case uint64:
+		return float64(val)
+	case float32:
+		return float64(val)
+	default:
+		return v
+	}
+}
+
+func scrubSecrets(msg string, secrets map[string]string) string {
+	return extsdk.ScrubSecrets(msg, secrets)
 }
 
 func configString(cfg map[string]any, key string) string {

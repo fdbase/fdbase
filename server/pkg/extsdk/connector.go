@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 )
@@ -14,6 +15,9 @@ const (
 
 	// MaxConnectorBatchSize caps records returned in a single sync batch RPC frame.
 	MaxConnectorBatchSize = 5000
+
+	// MaxConnectorWebhookBodyBytes caps inbound connector webhook payloads (1 MiB).
+	MaxConnectorWebhookBodyBytes = 1 << 20
 )
 
 // ConnectorDriverKind identifies the driver implementing an Enterprise Data Connector.
@@ -178,6 +182,28 @@ type SyncBatchRequest struct {
 	Cursor      *SyncCursor    `json:"cursor,omitempty"`
 	BatchSize   int            `json:"batch_size,omitempty"`
 	Config      map[string]any `json:"config,omitempty"`
+	// Secrets carries transient, per-RPC decrypted Vault credentials in memory only.
+	// Callers MUST NEVER persist Secrets to disk, audit logs, or error stacks.
+	Secrets map[string]string `json:"secrets,omitempty"`
+}
+
+// Sanitized returns a shallow copy of SyncBatchRequest with transient Secrets stripped
+// so it is safe to serialize into audit logs or diagnostics.
+func (r SyncBatchRequest) Sanitized() SyncBatchRequest {
+	r.Secrets = nil
+	return r
+}
+
+// LogValue implements slog.LogValuer to guarantee transient Secrets are never emitted to logs.
+func (r SyncBatchRequest) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.String("connector_id", r.ConnectorID),
+		slog.String("space_slug", r.SpaceSlug),
+		slog.String("source_table", r.SourceTable),
+		slog.String("sync_mode", string(r.SyncMode)),
+		slog.Int("batch_size", r.BatchSize),
+		slog.String("secrets", redactedSecretKeysSummary(r.Secrets)),
+	)
 }
 
 // Validate checks SyncBatchRequest invariants.
@@ -207,6 +233,7 @@ type RecordLineage struct {
 	SourcePK       string    `json:"source_pk"`
 	SyncedAt       time.Time `json:"synced_at"`
 	SourceChecksum string    `json:"source_checksum,omitempty"`
+	SourceETag     string    `json:"source_etag,omitempty"`
 	SyncRunID      string    `json:"sync_run_id,omitempty"`
 }
 
@@ -271,7 +298,33 @@ type WritebackRequest struct {
 	ApprovalID  string         `json:"approval_id,omitempty"`
 	ActionID    string         `json:"action_id,omitempty"`
 	ActorID     string         `json:"actor_id,omitempty"`
+	IfMatchETag string         `json:"if_match_etag,omitempty"`
+	OriginTag   string         `json:"origin_tag,omitempty"`
 	Payload     map[string]any `json:"payload,omitempty"`
+	// Secrets carries transient, per-RPC decrypted Vault credentials in memory only.
+	// Callers MUST NEVER persist Secrets to disk, audit logs, or error stacks.
+	Secrets map[string]string `json:"secrets,omitempty"`
+}
+
+// Sanitized returns a shallow copy of WritebackRequest with transient Secrets stripped
+// so it is safe to serialize into audit logs or diagnostics.
+func (r WritebackRequest) Sanitized() WritebackRequest {
+	r.Secrets = nil
+	return r
+}
+
+// LogValue implements slog.LogValuer to guarantee transient Secrets are never emitted to logs.
+func (r WritebackRequest) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.String("request_id", r.RequestID),
+		slog.String("connector_id", r.ConnectorID),
+		slog.String("space_slug", r.SpaceSlug),
+		slog.String("operation", r.Operation),
+		slog.String("approval_id", r.ApprovalID),
+		slog.String("if_match_etag", r.IfMatchETag),
+		slog.String("origin_tag", r.OriginTag),
+		slog.String("secrets", redactedSecretKeysSummary(r.Secrets)),
+	)
 }
 
 // Validate checks WritebackRequest invariants.
@@ -296,10 +349,79 @@ type WritebackResponse struct {
 	RequestID   string          `json:"request_id"`
 	Status      WritebackStatus `json:"status"`
 	ExternalRef string          `json:"external_ref,omitempty"`
+	NewETag     string          `json:"new_etag,omitempty"`
+	OriginTag   string          `json:"origin_tag,omitempty"`
+	ErrorCode   string          `json:"error_code,omitempty"`
 	Message     string          `json:"message,omitempty"`
 	Retryable   bool            `json:"retryable,omitempty"`
 	Result      map[string]any  `json:"result,omitempty"`
+	UpdatedData map[string]any  `json:"updated_data,omitempty"`
 	CompletedAt time.Time       `json:"completed_at,omitempty"`
+}
+
+// IngestWebhookRequest delivers an inbound webhook HTTP payload to a connector driver or wire v2
+// sidecar (`connector.ingest_webhook`) for platform-specific signature verification and CDC normalization.
+type IngestWebhookRequest struct {
+	ConnectorID string            `json:"connector_id"`
+	SpaceSlug   string            `json:"space_slug"`
+	SourceTable string            `json:"source_table"`
+	DeliveryID  string            `json:"delivery_id,omitempty"`
+	Timestamp   string            `json:"timestamp,omitempty"`
+	Headers     map[string]string `json:"headers,omitempty"`
+	RawBody     []byte            `json:"raw_body"`
+	Config      map[string]any    `json:"config,omitempty"`
+	// Secrets carries transient, per-RPC decrypted Vault credentials (such as webhook_secret)
+	// in memory only. Callers MUST NEVER persist Secrets to disk, audit logs, or error stacks.
+	Secrets map[string]string `json:"secrets,omitempty"`
+}
+
+// Sanitized returns a shallow copy of IngestWebhookRequest with transient Secrets stripped.
+func (r IngestWebhookRequest) Sanitized() IngestWebhookRequest {
+	r.Secrets = nil
+	return r
+}
+
+// LogValue implements slog.LogValuer to guarantee transient Secrets are never emitted to logs.
+func (r IngestWebhookRequest) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.String("connector_id", r.ConnectorID),
+		slog.String("space_slug", r.SpaceSlug),
+		slog.String("source_table", r.SourceTable),
+		slog.String("delivery_id", r.DeliveryID),
+		slog.Int("body_bytes", len(r.RawBody)),
+		slog.String("secrets", redactedSecretKeysSummary(r.Secrets)),
+	)
+}
+
+// Validate checks IngestWebhookRequest invariants.
+func (r IngestWebhookRequest) Validate() error {
+	if strings.TrimSpace(r.ConnectorID) == "" {
+		return errors.New("ingest webhook request requires connector_id")
+	}
+	if !isValidSpaceSegment(r.SpaceSlug) {
+		return fmt.Errorf("ingest webhook request has invalid space_slug %q", r.SpaceSlug)
+	}
+	if !isValidSourceTableIdent(r.SourceTable) {
+		return fmt.Errorf("ingest webhook request has invalid source_table %q", r.SourceTable)
+	}
+	if len(r.RawBody) > MaxConnectorWebhookBodyBytes {
+		return fmt.Errorf("ingest webhook request body %d bytes exceeds limit %d", len(r.RawBody), MaxConnectorWebhookBodyBytes)
+	}
+	return nil
+}
+
+// IngestWebhookResponse is the structured output of `connector.ingest_webhook`.
+// Signature verification is fail-closed: hosts MUST reject the webhook with HTTP 401
+// unless Verified is true and Rejected is false.
+type IngestWebhookResponse struct {
+	Verified   bool              `json:"verified"`
+	Rejected   bool              `json:"rejected,omitempty"`
+	Reason     string            `json:"reason,omitempty"`
+	DeliveryID string            `json:"delivery_id,omitempty"`
+	EventType  string            `json:"event_type,omitempty"`
+	OriginTag  string            `json:"origin_tag,omitempty"`
+	Ignored    bool              `json:"ignored,omitempty"`
+	Records    []ProjectedRecord `json:"records,omitempty"`
 }
 
 // ActionExecuteRequest invokes a wire-function-backed Kinetic ActionType (`action.execute`).

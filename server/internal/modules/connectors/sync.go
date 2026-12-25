@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
@@ -39,6 +38,9 @@ func (s *Service) TriggerSync(ctx context.Context, in TriggerSyncInput) (*SyncRu
 	}
 	if in.SpaceID != "" && src.SpaceID != in.SpaceID {
 		return nil, ErrNotFound
+	}
+	if src.SyncPaused {
+		return nil, fmt.Errorf("%w: %s", ErrSyncPaused, firstNonEmpty(src.SyncPausedReason, "connector sync is paused"))
 	}
 	driver, err := s.getDriverForSource(src)
 	if err != nil {
@@ -136,9 +138,10 @@ func (s *Service) TriggerSync(ctx context.Context, in TriggerSyncInput) (*SyncRu
 
 	secrets, secErr := s.decryptSecrets(ctx, src.OrgID, src.ID)
 	if secErr != nil {
-		run := s.failSyncRun(ctx, src, runID, trigger, syncMode, cursorBefore, startedAt, 0, 0, 0, secErr)
+		run := s.failSyncRun(ctx, src, runID, trigger, syncMode, cursorBefore, startedAt, 0, 0, 0, secErr, nil)
 		return run, secErr
 	}
+	defer extsdk.ClearSecrets(secrets)
 
 	var (
 		currentCursor = cursorBefore
@@ -159,7 +162,7 @@ func (s *Service) TriggerSync(ctx context.Context, in TriggerSyncInput) (*SyncRu
 		}
 		resp, batchErr := driver.SyncBatch(ctx, src, secrets, in.Principal, batchReq)
 		if batchErr != nil {
-			run := s.failSyncRun(ctx, src, runID, trigger, syncMode, cursorBefore, startedAt, totalFetched, totalUpserted, totalDeleted, batchErr)
+			run := s.failSyncRun(ctx, src, runID, trigger, syncMode, cursorBefore, startedAt, totalFetched, totalUpserted, totalDeleted, batchErr, secrets)
 			return run, batchErr
 		}
 		if resp == nil {
@@ -168,7 +171,7 @@ func (s *Service) TriggerSync(ctx context.Context, in TriggerSyncInput) (*SyncRu
 
 		upserted, deleted, upsertErr := s.upsertProjectedBatch(ctx, src, runID, sourceTable, resp.Records)
 		if upsertErr != nil {
-			run := s.failSyncRun(ctx, src, runID, trigger, syncMode, cursorBefore, startedAt, totalFetched, totalUpserted, totalDeleted, upsertErr)
+			run := s.failSyncRun(ctx, src, runID, trigger, syncMode, cursorBefore, startedAt, totalFetched, totalUpserted, totalDeleted, upsertErr, secrets)
 			return run, upsertErr
 		}
 
@@ -213,7 +216,7 @@ func (s *Service) TriggerSync(ctx context.Context, in TriggerSyncInput) (*SyncRu
 		WHERE id = $7::uuid
 	`, cursorAfterJSON, totalFetched, totalUpserted, totalDeleted, durationMS, finishedAt, runID)
 	if err != nil {
-		run := s.failSyncRun(ctx, src, runID, trigger, syncMode, cursorBefore, startedAt, totalFetched, totalUpserted, totalDeleted, err)
+		run := s.failSyncRun(ctx, src, runID, trigger, syncMode, cursorBefore, startedAt, totalFetched, totalUpserted, totalDeleted, err, secrets)
 		return run, err
 	}
 
@@ -223,7 +226,7 @@ func (s *Service) TriggerSync(ctx context.Context, in TriggerSyncInput) (*SyncRu
 		WHERE id = $4::uuid AND status = $5
 	`, cursorAfterJSON, SourceStatusReady, finishedAt, src.ID, SourceStatusSyncing)
 	if err != nil {
-		run := s.failSyncRun(ctx, src, runID, trigger, syncMode, cursorBefore, startedAt, totalFetched, totalUpserted, totalDeleted, err)
+		run := s.failSyncRun(ctx, src, runID, trigger, syncMode, cursorBefore, startedAt, totalFetched, totalUpserted, totalDeleted, err, secrets)
 		return run, err
 	}
 
@@ -271,103 +274,8 @@ func (s *Service) upsertProjectedBatch(
 	defaultTable string,
 	records []extsdk.ProjectedRecord,
 ) (upserted int, deleted int, err error) {
-	if len(records) == 0 {
-		return 0, 0, nil
-	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return 0, 0, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	const upsertSQL = `
-		INSERT INTO connector_projections (
-			org_id, space_id, connector_id, source_system, source_table, source_pk,
-			payload_jsonb, cursor_value, source_checksum, sync_run_id, synced_at, deleted_at, updated_at
-		) VALUES (
-			$1::uuid, $2::uuid, $3::uuid, $4, $5, $6,
-			$7::jsonb, $8, $9, $10::uuid, $11, $12, now()
-		)
-		ON CONFLICT (connector_id, source_table, source_pk)
-		DO UPDATE SET
-			source_system   = EXCLUDED.source_system,
-			payload_jsonb   = EXCLUDED.payload_jsonb,
-			cursor_value    = EXCLUDED.cursor_value,
-			source_checksum = EXCLUDED.source_checksum,
-			sync_run_id     = EXCLUDED.sync_run_id,
-			synced_at       = EXCLUDED.synced_at,
-			deleted_at      = EXCLUDED.deleted_at,
-			updated_at      = now()
-	`
-
-	cursorCol := strings.TrimSpace(src.CursorColumn)
-	batch := &pgx.Batch{}
-	for _, rec := range records {
-		if rec.Lineage.SyncedAt.IsZero() {
-			rec.Lineage.SyncedAt = time.Now().UTC()
-		}
-		if strings.TrimSpace(rec.Lineage.SourceSystem) == "" {
-			rec.Lineage.SourceSystem = string(src.Driver) + ":" + src.Slug
-		}
-		if strings.TrimSpace(rec.Lineage.SourcePK) == "" {
-			rec.Lineage.SourcePK = rec.SourcePK
-		}
-		if err := rec.Validate(); err != nil {
-			return 0, 0, fmt.Errorf("%w: invalid projected record: %v", ErrInvalidInput, err)
-		}
-		tbl := strings.TrimSpace(rec.Lineage.SourceTable)
-		if tbl == "" {
-			tbl = defaultTable
-		}
-		data := rec.Data
-		if data == nil {
-			data = map[string]any{}
-		}
-		payloadJSON, mErr := json.Marshal(data)
-		if mErr != nil {
-			return 0, 0, mErr
-		}
-		checksum := strings.TrimSpace(rec.Lineage.SourceChecksum)
-		if checksum == "" {
-			checksum = ComputeRecordChecksum(data, rec.Deleted)
-		}
-		curVal := ""
-		if cursorCol != "" {
-			if v, ok := data[cursorCol]; ok && v != nil {
-				curVal = strings.TrimSpace(fmt.Sprintf("%v", v))
-			}
-		}
-		var deletedAt *time.Time
-		if rec.Deleted {
-			now := rec.Lineage.SyncedAt
-			deletedAt = &now
-			deleted++
-		} else {
-			upserted++
-		}
-
-		batch.Queue(upsertSQL,
-			src.OrgID, src.SpaceID, src.ID,
-			rec.Lineage.SourceSystem, tbl, rec.SourcePK,
-			payloadJSON, curVal, checksum, runID, rec.Lineage.SyncedAt, deletedAt,
-		)
-	}
-
-	br := tx.SendBatch(ctx, batch)
-	for i := 0; i < batch.Len(); i++ {
-		if _, execErr := br.Exec(); execErr != nil {
-			_ = br.Close()
-			return upserted, deleted, execErr
-		}
-	}
-	if closeErr := br.Close(); closeErr != nil {
-		return upserted, deleted, closeErr
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return upserted, deleted, err
-	}
-	return upserted, deleted, nil
+	outcome, err := s.applyProjectedRecords(ctx, src, runID, defaultTable, records, "", false)
+	return outcome.upserted, outcome.deleted, err
 }
 
 func (s *Service) failSyncRun(
@@ -379,10 +287,11 @@ func (s *Service) failSyncRun(
 	startedAt time.Time,
 	fetched, upserted, deleted int,
 	cause error,
+	secrets map[string]string,
 ) *SyncRun {
 	finishedAt := time.Now().UTC()
 	durationMS := finishedAt.Sub(startedAt).Milliseconds()
-	errMsg := cause.Error()
+	errMsg := scrubSecrets(cause.Error(), secrets)
 	if len(errMsg) > 1024 {
 		errMsg = errMsg[:1024]
 	}
@@ -500,6 +409,7 @@ func (s *Service) SyncDueSources(ctx context.Context, limit int) (int, error) {
 		SELECT id::text, org_id::text, space_id::text
 		FROM connector_sources
 		WHERE status IN ('ready', 'pending', 'error')
+		  AND sync_paused = FALSE
 		  AND sync_interval_sec > 0
 		  AND (last_synced_at IS NULL OR last_synced_at + make_interval(secs => sync_interval_sec) <= now())
 		ORDER BY COALESCE(last_synced_at, to_timestamp(0)) ASC

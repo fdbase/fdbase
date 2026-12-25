@@ -81,6 +81,7 @@ func CanonicalPrimitives() []string {
 		MethodHTTPInvoke,
 		MethodConnectorSyncBatch,
 		MethodConnectorWriteback,
+		MethodConnectorIngestWebhook,
 		MethodActionExecute,
 		MethodRPCCancel,
 	}
@@ -101,6 +102,7 @@ func IsSupportedMethod(method string) bool {
 		MethodHTTPInvoke,
 		MethodConnectorSyncBatch,
 		MethodConnectorWriteback,
+		MethodConnectorIngestWebhook,
 		MethodActionExecute,
 		MethodRPCCancel:
 		return true
@@ -333,6 +335,8 @@ func internWireString(b []byte) string {
 		return MethodConnectorSyncBatch
 	case MethodConnectorWriteback:
 		return MethodConnectorWriteback
+	case MethodConnectorIngestWebhook:
+		return MethodConnectorIngestWebhook
 	case MethodActionExecute:
 		return MethodActionExecute
 	case MethodRPCCancel:

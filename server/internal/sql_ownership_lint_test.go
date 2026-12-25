@@ -202,10 +202,13 @@ var knownDomainTables = map[string]string{
 	"ontology_links":             "internal/modules/ontology",
 
 	// Module: connectors
-	"connector_sources":          "internal/modules/connectors",
-	"connector_projections":      "internal/modules/connectors",
-	"connector_sync_runs":        "internal/modules/connectors",
-	"connector_writeback_outbox": "internal/modules/connectors",
+	"connector_sources":              "internal/modules/connectors",
+	"connector_projections":          "internal/modules/connectors",
+	"connector_sync_runs":            "internal/modules/connectors",
+	"connector_writeback_outbox":     "internal/modules/connectors",
+	"connector_writeback_echo_cache": "internal/modules/connectors",
+	"connector_webhook_deliveries":   "internal/modules/connectors",
+	"connector_sync_conflicts":       "internal/modules/connectors",
 }
 
 // sharedKernelCoreTables enumerates Layer 1 identity/tenancy/partition tables that are
