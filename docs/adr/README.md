@@ -21,7 +21,7 @@
 | **ADR-0009** | `Accepted` | `DECISIONS.md` #30 | [ADR-0009: 多维表格升格为 Open Enterprise Ontology 官方旗舰可视化工作台插件（100x 架构重构）](ADR-0009-100x-tables-official-plugin.md) |
 | **ADR-0010** | `Accepted` | `DECISIONS.md` #32 | [ADR-0010: Workflow v2 原生 Go DAG 内核、三层沙盒与 Dify / Activepieces / n8n 生态兼容架构](ADR-0010-workflow-v2-and-ecosystem-compat.md) |
 | **ADR-0011** | `Accepted` | `DECISIONS.md` #33 | [ADR-0011: 100% 纯软件四层全插件化语音架构、`ext-local-asr` 与企业声纹策略治理](ADR-0011-pure-software-voice-plugins-and-enterprise-voiceprints.md) |
-| **ADR-0012** | `Accepted` | `DECISIONS.md` #34 | [ADR-0012: 全端崩溃自动捕获反馈、常驻帮助支持与透明可控产品遥测（`ingest.fdbase.com`）](ADR-0012-feedback-crash-reporting-and-transparent-telemetry.md) |
+| **ADR-0012** | `Accepted` | `DECISIONS.md` #35 | [ADR-0012: 全端崩溃自动捕获反馈、常驻帮助支持与透明可控产品遥测（`ingest.fdbase.com`）](ADR-0012-feedback-crash-reporting-and-transparent-telemetry.md) |
 
 ## 标准模板
 
