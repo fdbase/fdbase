@@ -17935,6 +17935,37 @@
         ],
         "type": "object"
       },
+      "ListSupervisedPluginsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListSupervisedPluginsOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ManagedPluginStatus"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "local_exec_enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "local_exec_enabled",
+          "items"
+        ],
+        "type": "object"
+      },
       "ListSyncRunsOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -18761,6 +18792,102 @@
         },
         "required": [
           "name"
+        ],
+        "type": "object"
+      },
+      "ManagedPluginStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ManagedPluginStatus.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "healthy": {
+            "type": "boolean"
+          },
+          "installed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "last_error": {
+            "type": "string"
+          },
+          "last_health_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "package_sha256": {
+            "type": "string"
+          },
+          "pg_isolation": {
+            "type": "string"
+          },
+          "pid": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "platform_arch": {
+            "type": "string"
+          },
+          "platform_os": {
+            "type": "string"
+          },
+          "restart_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "schema_name": {
+            "type": "string"
+          },
+          "schema_role": {
+            "type": "string"
+          },
+          "signature_key_id": {
+            "type": "string"
+          },
+          "signature_verified": {
+            "type": "boolean"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "stopped_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "wire_token_id": {
+            "type": "string"
+          },
+          "wire_token_scope": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug",
+          "version",
+          "state",
+          "restart_count",
+          "platform_os",
+          "platform_arch",
+          "package_sha256",
+          "signature_verified",
+          "installed_at",
+          "healthy"
         ],
         "type": "object"
       },
@@ -24778,6 +24905,35 @@
         ],
         "type": "object"
       },
+      "RevokePluginSchemaLoginOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/RevokePluginSchemaLoginOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "revoked": {
+            "type": "boolean"
+          },
+          "schema_preserved": {
+            "type": "boolean"
+          },
+          "slug": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug",
+          "revoked",
+          "schema_preserved"
+        ],
+        "type": "object"
+      },
       "RollbackAppBodyInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -25162,6 +25318,72 @@
             "description": "A URL to the JSON Schema for this object.",
             "examples": [
               "https://example.com/schemas/RotateFitoutSchemaCredentialsOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "connection_limit": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "role_name": {
+            "type": "string"
+          },
+          "rotated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "schema_name": {
+            "type": "string"
+          },
+          "scoped_database_url": {
+            "type": "string"
+          },
+          "search_path": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug",
+          "schema_name",
+          "role_name",
+          "search_path",
+          "scoped_database_url",
+          "connection_limit",
+          "rotated_at"
+        ],
+        "type": "object"
+      },
+      "RotatePluginSchemaCredentialsInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/RotatePluginSchemaCredentialsInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "schema_name": {
+            "description": "Optional explicit app_\u003cslug\u003e schema override for Tier 3 container plugins",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RotatePluginSchemaCredentialsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/RotatePluginSchemaCredentialsOutputBody.json"
             ],
             "format": "uri",
             "readOnly": true,
@@ -30061,6 +30283,35 @@
           "slug",
           "removed",
           "overlays_purged"
+        ],
+        "type": "object"
+      },
+      "UninstallSupervisedPluginOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/UninstallSupervisedPluginOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "schema_preserved": {
+            "type": "boolean"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "uninstalled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "slug",
+          "uninstalled",
+          "schema_preserved"
         ],
         "type": "object"
       },
@@ -41561,6 +41812,405 @@
           }
         },
         "summary": "Federated OpenAPI 3.1 route discovery across registered out-of-process plugins mounted under /api/v1/ext/routes/\u003cslug\u003e/*",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
+    "/api/v1/extensions/runtime/packages/install": {
+      "post": {
+        "operationId": "install-supervised-plugin-package",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "properties": {
+                  "auto_start": {
+                    "description": "Start plugin immediately after verification",
+                    "type": "boolean"
+                  },
+                  "package": {
+                    "contentMediaType": "application/octet-stream",
+                    "description": "Single-arch .fdbpkg code plugin archive (\u003c= 50 MiB)",
+                    "format": "binary",
+                    "type": "string"
+                  },
+                  "require_signature": {
+                    "description": "Require Ed25519 signature verification",
+                    "type": "boolean"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Verified and installed managed plugin status"
+          },
+          "400": {
+            "description": "Invalid package, signature failure, unsafe path, multi-arch fat package, or arch mismatch"
+          },
+          "403": {
+            "description": "Pure-container mode (local binary execution disabled) or insufficient privileges"
+          },
+          "413": {
+            "description": "Package exceeds 50 MiB limit"
+          }
+        },
+        "summary": "Stream-upload, Ed25519-verify, and stage a single-arch Tier 2 .fdbpkg code plugin (\u003c= 50 MiB)",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
+    "/api/v1/extensions/runtime/plugins": {
+      "get": {
+        "operationId": "list-supervised-plugins",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListSupervisedPluginsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List all locally supervised Tier 2 code plugins and local execution mode status",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
+    "/api/v1/extensions/runtime/plugins/{slug}": {
+      "delete": {
+        "operationId": "uninstall-supervised-plugin",
+        "parameters": [
+          {
+            "description": "Managed Tier 2 code plugin slug",
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "description": "Managed Tier 2 code plugin slug",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UninstallSupervisedPluginOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Uninstall a supervised Tier 2 code plugin (stops process group, revokes Wire token \u0026 PG login, preserves app_\u003cslug\u003e data)",
+        "tags": [
+          "Extensions"
+        ]
+      },
+      "get": {
+        "operationId": "get-supervised-plugin",
+        "parameters": [
+          {
+            "description": "Managed Tier 2 code plugin slug",
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "description": "Managed Tier 2 code plugin slug",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedPluginStatus"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get live operational status of a supervised Tier 2 code plugin",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
+    "/api/v1/extensions/runtime/plugins/{slug}/rotate-token": {
+      "post": {
+        "operationId": "rotate-supervised-plugin-wire-token",
+        "parameters": [
+          {
+            "description": "Managed Tier 2 code plugin slug",
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "description": "Managed Tier 2 code plugin slug",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedPluginStatus"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Rotate single-plugin bound ext:manage:\u003cslug\u003e Wire Token and restart supervised process",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
+    "/api/v1/extensions/runtime/plugins/{slug}/schema-credentials/revoke": {
+      "post": {
+        "operationId": "revoke-plugin-schema-login",
+        "parameters": [
+          {
+            "description": "Code plugin slug",
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "description": "Code plugin slug",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Optional explicit app_\u003cslug\u003e schema override",
+            "explode": false,
+            "in": "query",
+            "name": "schema_name",
+            "schema": {
+              "description": "Optional explicit app_\u003cslug\u003e schema override",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevokePluginSchemaLoginOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Revoke PG17 LOGIN privileges (NOLOGIN) for app_\u003cslug\u003e role while preserving schema data",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
+    "/api/v1/extensions/runtime/plugins/{slug}/schema-credentials/rotate": {
+      "post": {
+        "operationId": "rotate-plugin-schema-credentials",
+        "parameters": [
+          {
+            "description": "Code plugin slug",
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "description": "Code plugin slug",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RotatePluginSchemaCredentialsInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotatePluginSchemaCredentialsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Provision or rotate least-privilege app_\u003cslug\u003e PG17 SCRAM-SHA-256 credentials for Tier 2 or Tier 3 code plugins",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
+    "/api/v1/extensions/runtime/plugins/{slug}/start": {
+      "post": {
+        "operationId": "start-supervised-plugin",
+        "parameters": [
+          {
+            "description": "Managed Tier 2 code plugin slug",
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "description": "Managed Tier 2 code plugin slug",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedPluginStatus"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Start a supervised Tier 2 code plugin (auto-issues Wire token and provisions app_\u003cslug\u003e schema when declared)",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
+    "/api/v1/extensions/runtime/plugins/{slug}/stop": {
+      "post": {
+        "operationId": "stop-supervised-plugin",
+        "parameters": [
+          {
+            "description": "Managed Tier 2 code plugin slug",
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "description": "Managed Tier 2 code plugin slug",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedPluginStatus"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Stop a supervised Tier 2 code plugin (kills process group, revokes Wire token and app_\u003cslug\u003e PG login while preserving data)",
         "tags": [
           "Extensions"
         ]
