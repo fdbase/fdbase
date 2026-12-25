@@ -359,10 +359,15 @@ func (s *Service) UpdateSegment(ctx context.Context, meetingID, segID string, in
 		return nil, fmt.Errorf("%w: segment %q", ErrNotFound, segID)
 	}
 
+	prevText := segs[found].Text
+	textChanged := false
 	if in.Text != nil {
 		txt := strings.TrimSpace(*in.Text)
 		if txt == "" {
 			return nil, fmt.Errorf("%w: segment text cannot be empty", ErrInvalidInput)
+		}
+		if txt != prevText {
+			textChanged = true
 		}
 		segs[found].Text = txt
 		segs[found].Edited = true
@@ -375,7 +380,20 @@ func (s *Service) UpdateSegment(ctx context.Context, meetingID, segID string, in
 	}
 
 	segs = normalizeSegments(segs)
-	return s.persistSegmentsAndReindex(ctx, m, segs, m.ActionItems)
+	updated, err := s.persistSegmentsAndReindex(ctx, m, segs, m.ActionItems)
+	if err != nil {
+		return nil, err
+	}
+	if textChanged && prevText != "" && in.Text != nil {
+		// Best-effort glossary self-evolution flywheel: capture manual segment edits into `asr_evolution_candidates`.
+		_, _ = s.ExtractAndQueueEvolveDiff(ctx, EvolveDiffInput{
+			OrgID:      updated.OrgID,
+			MeetingID:  updated.ID,
+			RawText:    prevText,
+			EditedText: strings.TrimSpace(*in.Text),
+		})
+	}
+	return updated, nil
 }
 
 // RenameSpeaker renames one speaker across all (or specified) segments in a single meeting,

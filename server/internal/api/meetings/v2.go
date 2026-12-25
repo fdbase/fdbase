@@ -731,6 +731,7 @@ func (h *Handler) registerMeetingV2Routes(api huma.API) {
 
 	h.registerVoiceprintAndGlossaryRoutes(api)
 	h.registerCaptureAndPromoteRoutes(api)
+	h.registerStep3Routes(api)
 
 	// Document streaming endpoints in OpenAPI so `make openapi` stays 100% synchronized.
 	api.OpenAPI().AddOperation(&huma.Operation{

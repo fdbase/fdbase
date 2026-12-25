@@ -4,6 +4,7 @@ package ontologywire
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -725,6 +726,47 @@ func (a *ApprovalsAdapter) CreateApproval(ctx context.Context, params ontology.A
 		return "", "", err
 	}
 	return req.ID, req.Status, nil
+}
+
+// VerifyPreApproval implements ontology.PreApprovalVerifier by live-reading Layer 1
+// core/approvals to confirm the approval is real, approved, tenant/space-scoped,
+// decided by a non-empty human actor, and bound to the target action_uri.
+func (a *ApprovalsAdapter) VerifyPreApproval(ctx context.Context, params ontology.PreApprovalVerifyParams) (string, error) {
+	if a == nil || a.Approvals == nil {
+		return "", ontology.ErrBackingUnavailable
+	}
+	apvID := strings.TrimSpace(params.ApprovalID)
+	if apvID == "" {
+		return "", fmt.Errorf("%w: pre-approval id is required", ontology.ErrForbidden)
+	}
+	apv, err := a.Approvals.Get(ctx, apvID)
+	if err != nil {
+		return "", fmt.Errorf("%w: load pre-approval %s: %v", ontology.ErrForbidden, apvID, err)
+	}
+	if apv.Status != approvals.StatusApproved {
+		return "", fmt.Errorf("%w: approval %s is not approved (status=%s)", ontology.ErrForbidden, apvID, apv.Status)
+	}
+	if strings.TrimSpace(params.OrgID) == "" || apv.OrgID != strings.TrimSpace(params.OrgID) {
+		return "", fmt.Errorf("%w: approval %s org mismatch", ontology.ErrForbidden, apvID)
+	}
+	if strings.TrimSpace(params.SpaceID) == "" || apv.SpaceID != strings.TrimSpace(params.SpaceID) {
+		return "", fmt.Errorf("%w: approval %s space mismatch", ontology.ErrForbidden, apvID)
+	}
+	decidedBy := strings.TrimSpace(apv.DecidedBy)
+	if decidedBy == "" {
+		return "", fmt.Errorf("%w: approval %s has no decided_by actor", ontology.ErrForbidden, apvID)
+	}
+	if apv.Kind == "meetings.action_proposal" && strings.TrimSpace(params.ActionURI) != "" {
+		var payload map[string]any
+		if err := json.Unmarshal(apv.Payload, &payload); err != nil {
+			return "", fmt.Errorf("%w: invalid approval %s payload", ontology.ErrForbidden, apvID)
+		}
+		boundURI, _ := payload["action_uri"].(string)
+		if strings.TrimSpace(boundURI) != strings.TrimSpace(params.ActionURI) {
+			return "", fmt.Errorf("%w: approval %s action_uri mismatch (%q != %q)", ontology.ErrForbidden, apvID, boundURI, params.ActionURI)
+		}
+	}
+	return decidedBy, nil
 }
 
 // AuditAdapter adapts L1 *coreops.AuditService to ontology.AuditBridge.

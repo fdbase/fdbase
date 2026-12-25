@@ -124,8 +124,27 @@ func (s *Service) ExecuteAction(
 		}, nil
 	}
 
-	// Route through L1 core/approvals when HITL gate triggers.
-	if requiresApproval {
+	// Route through L1 core/approvals when HITL gate triggers (unless backed by a live-verified, single-use upstream L1 approval).
+	preApprovedID := strings.TrimSpace(in.PreApprovedID)
+	if preApprovedID != "" {
+		approvalBridge, _, _, _ := s.getGovBridges()
+		verifier, ok := approvalBridge.(PreApprovalVerifier)
+		if !ok || verifier == nil {
+			return nil, fmt.Errorf("%w: pre-approval verifier not configured for %s", ErrForbidden, actionURI)
+		}
+		if decidedBy, vErr := verifier.VerifyPreApproval(ctx, PreApprovalVerifyParams{
+			ApprovalID: preApprovedID,
+			OrgID:      orgID,
+			SpaceID:    spaceID,
+			ActionURI:  actionURI,
+		}); vErr != nil || strings.TrimSpace(decidedBy) == "" {
+			if vErr != nil {
+				return nil, vErr
+			}
+			return nil, fmt.Errorf("%w: pre-approval %s missing decider", ErrForbidden, preApprovedID)
+		}
+	}
+	if requiresApproval && preApprovedID == "" {
 		approvalBridge, _, _, _ := s.getGovBridges()
 		if approvalBridge == nil {
 			return nil, fmt.Errorf("%w: HITL approval required for %s but approvals bridge is not configured", ErrActionFailed, actionURI)
@@ -198,9 +217,15 @@ func (s *Service) ExecuteAction(
 		}, nil
 	}
 
-	// 6. Direct atomic commit (no HITL required).
-	s.recordActionExecutionRow(ctx, execID, orgID, spaceID, in.Namespace, actDef.ID, ActionStatusExecuting, principal, params, stagingDiff, snapshotBefore, nil, "", "", false)
-	return s.commitActionEffects(ctx, orgID, spaceID, spaceSlug, execID, "", principal, &rec.Effective, actDef, params, targetsMap, targetMeta, evalEnv, stagingDiff, snapshotBefore)
+	// 6. Direct atomic commit (no HITL required, or live-verified single-use upstream L1 approval).
+	if preApprovedID != "" {
+		if err := s.claimPreApprovedExecutionRow(ctx, execID, orgID, spaceID, in.Namespace, actDef.ID, principal, params, stagingDiff, snapshotBefore, preApprovedID); err != nil {
+			return nil, err
+		}
+	} else {
+		s.recordActionExecutionRow(ctx, execID, orgID, spaceID, in.Namespace, actDef.ID, ActionStatusExecuting, principal, params, stagingDiff, snapshotBefore, nil, "", "", false)
+	}
+	return s.commitActionEffects(ctx, orgID, spaceID, spaceSlug, execID, preApprovedID, principal, &rec.Effective, actDef, params, targetsMap, targetMeta, evalEnv, stagingDiff, snapshotBefore)
 }
 
 // --- extsdk.ApprovalHook implementation (resumes or rejects HITL-gated actions) ---
