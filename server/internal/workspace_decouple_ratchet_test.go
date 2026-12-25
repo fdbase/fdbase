@@ -245,19 +245,20 @@ func TestWorkspaceDecoupleRatchet(t *testing.T) {
 	}
 }
 
-// TestStage3PhysicalExcisionRatchet permanently locks ADR-0006 Option B Stage 3A (DECISIONS #27, #29 & #33):
-//  1. The 5 excised office/cloud-drive packages (agentrooms, calendar, cloudassets, conversations,
-//     projects) and their deleted compose/api wiring MUST NOT exist anywhere under server/
-//     (mod-meetings is intentionally retained in Stage 3A for ADR-0011 voice/voiceprint governance
-//     until Stage 3B migration).
+// TestStage3PhysicalExcisionRatchet permanently locks ADR-0006 Option B Stage 3B final state (DECISIONS #27, #29 & #33):
+//  1. ALL 6 excised office/cloud-drive packages (agentrooms, calendar, cloudassets, conversations,
+//     meetings, projects) and their deleted compose/api wiring MUST NOT exist anywhere under server/
+//     (core backend built-in office suite is permanently ZERO).
 //  2. The 3 excised builtin channel transport drivers (drivers_builtin.go, transport_feishu.go,
 //     transport_wecom.go, transport_email_xoauth2.go) MUST NOT exist under internal/modules/channels/.
-//  3. Zero Go files (production or test) under server/ may import any of the 5 excised modules/apis.
+//  3. Zero Go files (production or test) under server/ may import any of the 6 excised modules/apis
+//     or compose/meetingswire.
 //  4. Zero SQL migration files anywhere under server/ may contain DROP TABLE (production tables are
 //     handed over to workspace-suite zero-downtime via `fdbase migrate-adopt-external`).
-//  5. Required retained capabilities remain intact: `agent_runs` core kernel migration + runtime/agent,
-//     mod-meetings (ADR-0011), kbconnectors, channels pure protocol gateway, adopt_external, L2 /apps
-//     proxy, and default `fde` profile (with enterprise/workspace backward compatibility).
+//  5. Required retained host capabilities remain intact: `agent_runs` core kernel migration + runtime/agent,
+//     L2 voice/scoped-ticket contracts (`internal/ext/contracts/voice_bridges.go`), `adopt_external.go`,
+//     kbconnectors, channels pure protocol gateway, L2 /apps proxy, and default `fde` profile
+//     (with enterprise/workspace backward compatibility).
 func TestStage3PhysicalExcisionRatchet(t *testing.T) {
 	serverRoot, err := filepath.Abs("..")
 	if err != nil {
@@ -269,18 +270,22 @@ func TestStage3PhysicalExcisionRatchet(t *testing.T) {
 		"calendar",
 		"cloudassets",
 		"conversations",
+		"meetings",
 		"projects",
 	}
 
 	// 1. Excised module/api directories and deleted compose files must be physically absent.
 	forbiddenPaths := []string{
 		"internal/compose/aiwiring/rooms_runner.go",
+		"internal/compose/meetingswire",
 		"internal/compose/providers/agentrooms.go",
 		"internal/compose/providers/calendar.go",
 		"internal/compose/providers/conversations.go",
+		"internal/compose/providers/meetings.go",
 		"internal/compose/providers/projects.go",
 		"internal/compose/toolproviders/calendar.go",
 		"internal/compose/toolproviders/conversations.go",
+		"internal/compose/toolproviders/meetings.go",
 		"internal/compose/toolproviders/projects.go",
 		// 2. Excised builtin channel transport drivers (pure protocol gateway retained).
 		"internal/modules/channels/drivers_builtin.go",
@@ -300,7 +305,7 @@ func TestStage3PhysicalExcisionRatchet(t *testing.T) {
 		}
 	}
 
-	// 3. Zero Go files under server/ may import any of the 5 excised internal/modules/* or internal/api/* packages.
+	// 3. Zero Go files under server/ may import any of the 6 excised internal/modules/*, internal/api/*, or compose/meetingswire packages.
 	fset := token.NewFileSet()
 	var importViolations []string
 	err = filepath.WalkDir(serverRoot, func(path string, d fs.DirEntry, walkErr error) error {
@@ -335,6 +340,9 @@ func TestStage3PhysicalExcisionRatchet(t *testing.T) {
 				continue
 			}
 			relImp := strings.TrimPrefix(impPath, modulePrefix)
+			if relImp == "internal/compose/meetingswire" || strings.HasPrefix(relImp, "internal/compose/meetingswire/") {
+				importViolations = append(importViolations, relSlash+" imports excised package "+impPath)
+			}
 			for _, mod := range excisedModules {
 				for _, prefix := range []string{"internal/modules/" + mod, "internal/api/" + mod} {
 					if relImp == prefix || strings.HasPrefix(relImp, prefix+"/") {
@@ -397,14 +405,14 @@ func TestStage3PhysicalExcisionRatchet(t *testing.T) {
 		t.Errorf("Stage 3 redline violation: forbidden DROP TABLE found in migration(s): %v", dropViolations)
 	}
 
-	// 5. Required retained capabilities and default FDBASE_PROFILE=fde remain intact.
+	// 5. Required retained host capabilities and default FDBASE_PROFILE=fde remain intact.
 	requiredRetainedPaths := []string{
 		"internal/storage/migrations/0013_agent_runs_core.sql",
 		"internal/runtime/agent/service.go",
 		"internal/runtime/agent/store.go",
 		"internal/api/agent/routes.go",
-		"internal/modules/meetings",
-		"internal/modules/meetings/migrations/0004_voice_plugins_and_voiceprints.sql",
+		"internal/ext/contracts/voice_bridges.go",
+		"internal/ext/overlay/adopt_external.go",
 		"internal/modules/kbconnectors",
 		"internal/modules/channels",
 		"internal/storage/migrate_cli.go",

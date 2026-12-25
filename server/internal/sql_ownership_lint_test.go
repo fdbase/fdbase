@@ -85,20 +85,6 @@ var knownDomainTables = map[string]string{
 	"git_sync_runs":    "internal/modules/gitkb",
 	"git_issues":       "internal/modules/gitkb",
 
-	// Module: meetings (`mod_meetings` — retained in Stage 3A for ADR-0011 voice/voiceprint governance)
-	"meetings":                 "internal/modules/meetings",
-	"meeting_rules":            "internal/modules/meetings",
-	"meeting_attachments":      "internal/modules/meetings",
-	"org_voiceprint_policies":  "internal/modules/meetings",
-	"speaker_voiceprints":      "internal/modules/meetings",
-	"voiceprint_prototypes":    "internal/modules/meetings",
-	"asr_glossary_terms":       "internal/modules/meetings",
-	"asr_evolution_candidates": "internal/modules/meetings",
-	"capture_sessions":         "internal/modules/meetings",
-	"audio_segments":           "internal/modules/meetings",
-	"meeting_action_proposals": "internal/modules/meetings",
-	"meeting_evidence_links":   "internal/modules/meetings",
-
 	// Module: workflows (`mod_workflows`)
 	"workflows":            "internal/modules/workflows",
 	"workflow_runs":        "internal/modules/workflows",

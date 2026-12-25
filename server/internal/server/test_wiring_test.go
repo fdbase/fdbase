@@ -25,7 +25,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/api/httpx"
 	apikb "github.com/fdbase/fdbase/server/internal/api/kb"
 	apimcp "github.com/fdbase/fdbase/server/internal/api/mcp"
-	apimeetings "github.com/fdbase/fdbase/server/internal/api/meetings"
 	apiops "github.com/fdbase/fdbase/server/internal/api/ops"
 	apirefinery "github.com/fdbase/fdbase/server/internal/api/refinery"
 	apisearch "github.com/fdbase/fdbase/server/internal/api/search"
@@ -49,7 +48,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 	"github.com/fdbase/fdbase/server/internal/modules/gitkb"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
-	"github.com/fdbase/fdbase/server/internal/modules/meetings"
 	"github.com/fdbase/fdbase/server/internal/modules/ragpgvector"
 	"github.com/fdbase/fdbase/server/internal/modules/refinery"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
@@ -93,7 +91,6 @@ type TestDeps struct {
 	Approvals           *approvals.Service
 	Workflows           *workflows.Service
 	GitKB               *gitkb.Service
-	Meetings            *meetings.Service
 	ExtRegistry         *registry.Registry
 	Container           *extruntime.Container
 	WireHub             *extwire.Hub
@@ -156,7 +153,7 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 
 	if pool != nil {
 		// Wire optional Layer 3 RAG ChunkIndex and SupportBundle hook explicitly for full-stack test harnesses.
-		if d.KBVFS != nil || d.KBRefinery != nil || d.KBSearch != nil || d.GitKB != nil || d.Meetings != nil {
+		if d.KBVFS != nil || d.KBRefinery != nil || d.KBSearch != nil || d.GitKB != nil {
 			chunkIdx := ragpgvector.NewStore(pool, nil)
 			if d.KBVFS != nil {
 				d.KBVFS.SetChunkIndex(chunkIdx)
@@ -169,9 +166,6 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 			}
 			if d.GitKB != nil {
 				d.GitKB.SetChunkIndex(chunkIdx)
-			}
-			if d.Meetings != nil {
-				d.Meetings.SetChunkIndex(chunkIdx)
 			}
 		}
 		if d.SupportBundle != nil && d.Channels != nil {
@@ -329,7 +323,6 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 		Tables:      d.Tables,
 		Approvals:   d.Approvals,
 		Workflows:   d.Workflows,
-		Meetings:    d.Meetings,
 		DevStudio:   d.DevStudio,
 		Collab:      d.Collab,
 		ExtRegistry: d.ExtRegistry,
@@ -604,13 +597,6 @@ func NewTestRouter(d TestDeps) (chi.Router, huma.API) {
 			Store:    d.Store,
 			Refinery: d.KBRefinery,
 			Jobs:     d.Jobs,
-		},
-		&apimeetings.Handler{
-			Auth:     d.Auth,
-			Store:    d.Store,
-			Meetings: d.Meetings,
-			KBVFS:    apibridge.NewKBVFS(d.KBVFS),
-			Tables:   apibridge.NewTables(d.Tables),
 		},
 		&apigitkb.Handler{
 			Auth:  d.Auth,

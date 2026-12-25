@@ -19,7 +19,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/modules/gitkb"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/kbconnectors"
-	"github.com/fdbase/fdbase/server/internal/modules/meetings"
 	"github.com/fdbase/fdbase/server/internal/modules/ontology"
 	"github.com/fdbase/fdbase/server/internal/modules/ragpgvector"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
@@ -68,7 +67,6 @@ func builtinModuleMigrators() []builtinMigrator {
 		{ragpgvector.ModuleSlug, ragpgvector.Migrate},
 		{workflows.ModuleSlug, workflows.Migrate},
 		{gitkb.ModuleSlug, gitkb.Migrate},
-		{meetings.ModuleSlug, meetings.Migrate},
 		{collab.ModuleSlug, collab.Migrate},
 		{kbconnectors.ModuleSlug, kbconnectors.Migrate},
 		{connectors.ModuleSlug, connectors.Migrate},

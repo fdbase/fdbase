@@ -113,13 +113,13 @@ func TestResolveEnabledBuiltinModules_ProfilesAndPatch(t *testing.T) {
 		t.Fatalf("unexpected workspace modules: %+v", wsMods)
 	}
 
-	// enterprise (legacy compat) -> all 11 retained builtin L3 modules (5 office/cloud-drive modules excised to workspace-suite + samples retired; mod-meetings retained in Stage 3A for ADR-0011)
+	// enterprise (legacy compat) -> all 10 retained builtin L3 modules (all 6 office/cloud-drive modules excised to workspace-suite in Stage 3A+3B + samples retired)
 	entMods, err := bootstrap.ResolveEnabledBuiltinModules(config.Config{Profile: config.ProfileEnterprise})
 	if err != nil {
 		t.Fatalf("enterprise profile: %v", err)
 	}
-	if len(entMods) != 11 {
-		t.Fatalf("enterprise profile expected 11 retained modules, got %d (%+v)", len(entMods), entMods)
+	if len(entMods) != 10 {
+		t.Fatalf("enterprise profile expected 10 retained modules, got %d (%+v)", len(entMods), entMods)
 	}
 
 	// patch file overlay: minimal + enable ext-git

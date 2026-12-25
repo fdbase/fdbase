@@ -398,7 +398,6 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 		return MigrateSingleModuleLocked(mCtx, dbMgr.Direct(), slug)
 	})
 	extruntime.Provide(cordisContainer.RootScope(), extruntime.CapBuiltinModuleController, builtinCtrl)
-	asrClient, _ := extruntime.LookupOne(cordisContainer, CapMeetingsASRClient)
 	opsProbe.SetMigrating(false)
 	registerEmbeddedNodeHeartbeat(ctx, dbMgr, computeSvc, computeRuntimeLabel, cfg.PublicURL)
 	_ = extRegistry.CheckAllHealth(ctx)
@@ -475,7 +474,7 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 		"apps_dir", cfg.EffectiveAppsDir(), "gateway_enabled", gwProxy != nil, "headless_agent_enabled", headlessAgentEnabled,
 		"dual_dsn_split", dbMgr.IsSplit(), "node_id", cfg.NodeID, "ha_enabled", haBus != nil, "jobs_enabled", jobPool != nil,
 		"external_refinery_enabled", extRefinery != nil, "refinery_engine", cfg.RefineryEngine,
-		"asr_enabled", asrClient != nil, "asr_model", cfg.ASRModel, "cluster_channel", cfg.ClusterChannel,
+		"asr_enabled", strings.TrimSpace(cfg.ASRURL) != "", "asr_model", cfg.ASRModel, "cluster_channel", cfg.ClusterChannel,
 		"vault_key_id", vault.PrimaryKeyID(), "host_memory_mb", memSnap.HostMemoryMB, "memory_budget_mb", memSnap.TotalBudgetMB,
 		"hnsw_maintenance_work_mem_mb", memSnap.MaintenanceWorkMemMB, "registered_extensions", len(extRegistry.List()),
 		"profile", cfg.Profile, "pgvector_enabled", pgCaps.PGVector, "runtime_driver", runtimeDriver.Name(),

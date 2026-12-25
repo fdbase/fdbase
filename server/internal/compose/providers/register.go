@@ -8,7 +8,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/modules/collab"
 	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
-	"github.com/fdbase/fdbase/server/internal/modules/meetings"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
 	"github.com/fdbase/fdbase/server/internal/storage"
@@ -72,7 +71,6 @@ func RegisterCoreInScope(s *extruntime.Scope, d CoreDeps) {
 // LegacyDeps bundles all optional fields passed on compose.SearchService in legacy/test wiring.
 type LegacyDeps struct {
 	CoreDeps
-	Meetings  *meetings.Service
 	Workflows *workflows.Service
 	DevStudio *devstudio.Service
 	Collab    *collab.Service
@@ -90,9 +88,6 @@ func RegisterMissingIntoRegistries(sr *extruntime.SearchRegistry, rr *extruntime
 		}
 		if d.Tables != nil && !sr.Has("records") {
 			_, _ = sr.Register("core-tables", &TableRecordsSearchProvider{Tables: d.Tables, Auth: d.Auth}, extruntime.WithSearchKinds("records"), extruntime.WithSearchPriority(80))
-		}
-		if d.Meetings != nil && !sr.Has("meetings") {
-			_, _ = sr.Register("mod-meetings", &MeetingsSearchProvider{Meetings: d.Meetings}, extruntime.WithSearchKinds("meetings"), extruntime.WithSearchPriority(75))
 		}
 		if d.Approvals != nil && !sr.Has("approvals") {
 			_, _ = sr.Register("core-approvals", &ApprovalsSearchProvider{Approvals: d.Approvals}, extruntime.WithSearchKinds("approvals"), extruntime.WithSearchPriority(65))
@@ -122,9 +117,6 @@ func RegisterMissingIntoRegistries(sr *extruntime.SearchRegistry, rr *extruntime
 		}
 		if d.Tables != nil && !rr.HasProvider("tables") {
 			_, _ = rr.Register("core-tables", []string{"tables"}, &TablesResolver{Store: d.Store, Auth: d.Auth, Tables: d.Tables})
-		}
-		if d.Meetings != nil && !rr.HasProvider("meetings") {
-			_, _ = rr.Register("mod-meetings", []string{"meetings", "ext:meetings"}, &MeetingsResolver{Store: d.Store, Meetings: d.Meetings})
 		}
 		if d.Workflows != nil && !rr.HasProvider("workflows") {
 			_, _ = rr.Register("mod-workflows", []string{"workflows", "ext:workflows"}, &WorkflowsResolver{Store: d.Store, Workflows: d.Workflows})

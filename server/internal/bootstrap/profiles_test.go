@@ -12,15 +12,14 @@ import (
 	"github.com/fdbase/fdbase/server/internal/modules/gitkb"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/kbconnectors"
-	"github.com/fdbase/fdbase/server/internal/modules/meetings"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
 )
 
 func TestKnownBuiltinModuleMigrations(t *testing.T) {
 	migs := KnownBuiltinModuleMigrations()
-	if len(migs) < 12 {
-		t.Fatalf("expected at least 12 built-in module migration sets, got %d", len(migs))
+	if len(migs) < 11 {
+		t.Fatalf("expected at least 11 built-in module migration sets, got %d", len(migs))
 	}
 	for slug, sqls := range migs {
 		if len(sqls) == 0 {
@@ -55,10 +54,13 @@ func TestResolveEnabledBuiltinModules_MatrixAndPatchOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatalf("profile enterprise: %v", err)
 	}
-	for _, want := range []string{kb.ModuleSlug, tables.ModuleSlug, meetings.ModuleSlug, workflows.ModuleSlug, devstudio.ModuleSlug} {
+	for _, want := range []string{kb.ModuleSlug, tables.ModuleSlug, workflows.ModuleSlug, devstudio.ModuleSlug} {
 		if !ent[want] {
 			t.Errorf("enterprise profile missing expected module %q", want)
 		}
+	}
+	if ent["meetings"] {
+		t.Errorf("enterprise profile must not enable excised meetings module")
 	}
 
 	tmpDir := t.TempDir()
@@ -70,20 +72,20 @@ func TestResolveEnabledBuiltinModules_MatrixAndPatchOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatalf("enablePatch: %v", err)
 	}
-	if !patchedMin[kb.ModuleSlug] || !patchedMin[tables.ModuleSlug] || patchedMin[meetings.ModuleSlug] {
+	if !patchedMin[kb.ModuleSlug] || !patchedMin[tables.ModuleSlug] || patchedMin[workflows.ModuleSlug] {
 		t.Fatalf("unexpected patched minimal modules: %v", patchedMin)
 	}
 
 	disablePatch := filepath.Join(tmpDir, "disable.yaml")
-	if err := os.WriteFile(disablePatch, []byte("disable:\n  - ext-meetings\n  - ext-channels\n"), 0o600); err != nil {
+	if err := os.WriteFile(disablePatch, []byte("disable:\n  - ext-workflows\n  - ext-channels\n"), 0o600); err != nil {
 		t.Fatalf("write disablePatch: %v", err)
 	}
 	patchedEnt, err := ResolveEnabledBuiltinModules(config.Config{Profile: "enterprise", PatchFile: disablePatch})
 	if err != nil {
 		t.Fatalf("disablePatch: %v", err)
 	}
-	if patchedEnt[meetings.ModuleSlug] || patchedEnt[channels.ModuleSlug] {
-		t.Fatalf("expected meetings and channels disabled by patch, got %v", patchedEnt)
+	if patchedEnt[workflows.ModuleSlug] || patchedEnt[channels.ModuleSlug] {
+		t.Fatalf("expected workflows and channels disabled by patch, got %v", patchedEnt)
 	}
 
 	if _, err := ResolveEnabledBuiltinModules(config.Config{Profile: "standard", PatchFile: filepath.Join(tmpDir, "missing.yaml")}); err == nil {
@@ -106,7 +108,7 @@ func TestResolveEnabledBuiltinModules_BaseAndFDEProfiles(t *testing.T) {
 		gitkb.ModuleSlug,
 		kbconnectors.ModuleSlug,
 		"conversations",
-		meetings.ModuleSlug,
+		"meetings",
 		"projects",
 		"agent-rooms",
 		channels.ModuleSlug,
@@ -138,7 +140,7 @@ func TestResolveEnabledBuiltinModules_BaseAndFDEProfiles(t *testing.T) {
 	}
 	for _, forbidden := range []string{
 		"conversations",
-		meetings.ModuleSlug,
+		"meetings",
 		"projects",
 		"agent-rooms",
 		channels.ModuleSlug,
@@ -176,7 +178,7 @@ func TestProfileSSOTParity_AllFiveProfiles(t *testing.T) {
 		{"  BASE ", config.ProfileBase, 6},
 		{"FDE", config.ProfileFDE, 9},
 		{"workspace", config.ProfileWorkspace, 5},
-		{"enterprise", config.ProfileEnterprise, 11},
+		{"enterprise", config.ProfileEnterprise, 10},
 		{"unknown-legacy", config.DefaultProfile, 9},
 	}
 	for _, tc := range cases {

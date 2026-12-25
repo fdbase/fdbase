@@ -549,54 +549,21 @@ func TestLayer3_Bricks_RealBinary_E2E(t *testing.T) {
 			t.Fatalf("expected recomputed formula total=350 after update, got %v (%s)", queryOut.Items[0].Computed["total"], string(qRaw))
 		}
 
-		// 3. Meetings (Zero Cross-Brick FK): ingest meeting with synthetic audio_file_id (no FK to space_files) and verify canonical fdb:// URIs.
-		syntheticAudioID := "11111111-2222-4333-8444-555555555555"
-		status, mtgRaw := doAuthedJSON(t, ctx, h.httpClient, http.MethodPost,
-			h.baseURL+"/api/v1/spaces/"+spaceSlug+"/meetings", h.ownerPAT,
-			map[string]any{
-				"title":          "Q4 Pricing Alignment Sync",
-				"audio_file_id":  syntheticAudioID,
-				"transcript_raw": "[00:00:08] Alice: We agreed to lock Acme Widget unit price at 25 USD.\n[00:00:32] Bob: Action: @Alice will publish the Q4 pricing memo.",
-				"format":         "text",
-				"consent_ack":    true,
-			},
-		)
-		if status != http.StatusCreated {
-			t.Fatalf("create meeting expected 201, got %d: %s", status, string(mtgRaw))
-		}
-		var mtg struct {
-			ID           string `json:"id"`
-			AudioFileID  string `json:"audio_file_id"`
-			AudioFileURI string `json:"audio_file_uri"`
-			SourceURI    string `json:"source_uri"`
-		}
-		if err := json.Unmarshal(mtgRaw, &mtg); err != nil || mtg.ID == "" {
-			t.Fatalf("decode meeting: %v (%s)", err, string(mtgRaw))
-		}
-		wantAudioURI := "fdb://files/" + syntheticAudioID
-		wantMeetingURI := "fdb://" + spaceSlug + "/ext:meetings/meeting/" + mtg.ID
-		if mtg.AudioFileURI != wantAudioURI || mtg.SourceURI != wantMeetingURI {
-			t.Fatalf("meeting canonical URI mismatch: got audio=%q source=%q, want audio=%q source=%q",
-				mtg.AudioFileURI, mtg.SourceURI, wantAudioURI, wantMeetingURI)
-		}
-
-		status, getMtgRaw := doAuthedJSON(t, ctx, h.httpClient, http.MethodGet,
-			h.baseURL+"/api/v1/meetings/"+mtg.ID, h.ownerPAT, nil)
-		if status != http.StatusOK || !strings.Contains(string(getMtgRaw), wantAudioURI) || !strings.Contains(string(getMtgRaw), wantMeetingURI) {
-			t.Fatalf("GET meeting did not persist canonical URIs: status=%d body=%s", status, string(getMtgRaw))
-		}
-
-		// 4. ADR-0006 Stage 3A physical excision verification: excised office/cloud-drive routes MUST 404,
+		// 3. ADR-0006 Stage 3A+3B physical excision verification: all 6 excised office/cloud-drive routes
+		// (projects, calendars, conversations, agent-profiles, meetings, voiceprints, asr-glossary) MUST 404,
 		// while core agent_runs kernel API remains live.
 		for _, excisedURL := range []string{
 			h.baseURL + "/api/v1/spaces/" + spaceSlug + "/projects",
 			h.baseURL + "/api/v1/spaces/" + localSlug + "/calendars",
+			h.baseURL + "/api/v1/spaces/" + spaceSlug + "/meetings",
+			h.baseURL + "/api/v1/meetings/voiceprints",
+			h.baseURL + "/api/v1/meetings/glossary",
 			h.baseURL + "/api/v1/conversations",
 			h.baseURL + "/api/v1/agent-profiles",
 		} {
 			st, _ := doAuthedJSON(t, ctx, h.httpClient, http.MethodGet, excisedURL, h.ownerPAT, nil)
 			if st != http.StatusNotFound {
-				t.Fatalf("Stage 3A excised route %s expected 404, got %d", excisedURL, st)
+				t.Fatalf("Stage 3A+3B excised route %s expected 404, got %d", excisedURL, st)
 			}
 		}
 		runsStatus, runsRaw := doAuthedJSON(t, ctx, h.httpClient, http.MethodGet,

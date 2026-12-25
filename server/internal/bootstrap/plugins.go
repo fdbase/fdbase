@@ -36,7 +36,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/modules/gitkb"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/kbconnectors"
-	"github.com/fdbase/fdbase/server/internal/modules/meetings"
 	"github.com/fdbase/fdbase/server/internal/modules/refinery"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
@@ -75,8 +74,6 @@ var (
 	CapChannelsService     = extruntime.NewToken[*channels.Service]("mod.svc.channels", "v2")
 	CapWorkflowsService    = extruntime.NewToken[*workflows.Service]("mod.svc.workflows", "v2")
 	CapGitKBService        = extruntime.NewToken[*gitkb.Service]("mod.svc.gitkb", "v2")
-	CapMeetingsService     = extruntime.NewToken[*meetings.Service]("mod.svc.meetings", "v2")
-	CapMeetingsASRClient   = extruntime.NewToken[meetings.ASRClient]("mod.svc.meetings_asr", "v2")
 	CapCollabService       = extruntime.NewToken[*collab.Service]("mod.svc.collab", "v2")
 	CapKBConnectorsService = extruntime.NewToken[*kbconnectors.Service]("mod.svc.kbconnectors", "v2")
 	CapWireHub             = extruntime.NewToken[*extwire.Hub]("core.svc.wire_hub", "v2")
@@ -416,7 +413,7 @@ func OpenAPIRouteRegistrars() []httpx.RouteRegistrar {
 	return append(DefaultModuleRegistrar().OpenAPIRegistrars(), &apirefinery.Handler{})
 }
 
-// DefaultModuleRegistrar returns the canonical ordered BuiltinSlice registry for all 14 profile-controlled
+// DefaultModuleRegistrar returns the canonical ordered BuiltinSlice registry for all 11 profile-controlled
 // first-party Layer 3 modules. Every slice loads its authoritative ManifestV2 directly from its own module.
 func DefaultModuleRegistrar() *ModuleRegistrar {
 	return NewModuleRegistrar(
@@ -426,7 +423,6 @@ func DefaultModuleRegistrar() *ModuleRegistrar {
 		sliceDevStudio(),
 		sliceWorkflows(),
 		sliceGitKB(),
-		sliceMeetings(),
 		sliceCollab(),
 		sliceKBConnectors(),
 		sliceOntology(),
