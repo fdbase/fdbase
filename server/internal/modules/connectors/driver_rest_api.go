@@ -28,7 +28,55 @@ type RestAPIDriver struct {
 	timeout time.Duration
 }
 
-var _ SessionDriver = (*RestAPIDriver)(nil)
+var (
+	_ SessionDriver          = (*RestAPIDriver)(nil)
+	_ WritebackSessionDriver = (*RestAPIDriver)(nil)
+)
+
+type restAPIWritebackSession struct {
+	driver  *RestAPIDriver
+	src     *ConnectorSource
+	secrets map[string]string
+	client  *http.Client
+}
+
+// OpenWritebackSession opens a batch-scoped keep-alive HTTP client safely reused across
+// concurrent writeback dispatches for a single REST connector.
+func (d *RestAPIDriver) OpenWritebackSession(
+	_ context.Context,
+	src *ConnectorSource,
+	secrets map[string]string,
+) (WritebackSession, error) {
+	if src == nil {
+		return nil, fmt.Errorf("%w: connector source is nil", ErrInvalidInput)
+	}
+	client := netsec.NewSafeHTTPClient(d.policy, d.timeout)
+	if tr, ok := client.Transport.(*http.Transport); ok && tr != nil {
+		if tr.MaxIdleConnsPerHost < maxWritebackConcurrency {
+			tr.MaxIdleConnsPerHost = maxWritebackConcurrency
+		}
+		if tr.MaxIdleConns < maxWritebackConcurrency*2 {
+			tr.MaxIdleConns = maxWritebackConcurrency * 2
+		}
+	}
+	return &restAPIWritebackSession{
+		driver:  d,
+		src:     src,
+		secrets: secrets,
+		client:  client,
+	}, nil
+}
+
+func (s *restAPIWritebackSession) Writeback(ctx context.Context, _ extsdk.Principal, req extsdk.WritebackRequest) (*extsdk.WritebackResponse, error) {
+	return s.driver.writebackWithClient(ctx, s.client, s.src, s.secrets, req)
+}
+
+func (s *restAPIWritebackSession) Close(_ context.Context) error {
+	if s != nil && s.client != nil {
+		s.client.CloseIdleConnections()
+	}
+	return nil
+}
 
 type restAPISyncSession struct {
 	driver  *RestAPIDriver
@@ -178,6 +226,18 @@ func (d *RestAPIDriver) Writeback(
 	_ extsdk.Principal,
 	req extsdk.WritebackRequest,
 ) (*extsdk.WritebackResponse, error) {
+	client := netsec.NewSafeHTTPClient(d.policy, d.timeout)
+	defer client.CloseIdleConnections()
+	return d.writebackWithClient(ctx, client, src, secrets, req)
+}
+
+func (d *RestAPIDriver) writebackWithClient(
+	ctx context.Context,
+	client *http.Client,
+	src *ConnectorSource,
+	secrets map[string]string,
+	req extsdk.WritebackRequest,
+) (*extsdk.WritebackResponse, error) {
 	if src == nil {
 		return nil, fmt.Errorf("%w: connector source is nil", ErrInvalidInput)
 	}
@@ -233,7 +293,6 @@ func (d *RestAPIDriver) Writeback(
 	}
 	applyRESTSecrets(httpReq, src.Config, secrets)
 
-	client := netsec.NewSafeHTTPClient(d.policy, d.timeout)
 	resp, err := client.Do(httpReq)
 	if err != nil {
 		if netsec.IsSSRFBlocked(err) {

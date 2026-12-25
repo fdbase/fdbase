@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -51,26 +52,36 @@ var (
 )
 
 const (
-	defaultSyncIntervalSec = 300
-	defaultSyncBatchSize   = 500
-	maxSyncBatchesPerRun   = 100
-	defaultRetryBase       = 5 * time.Second
-	defaultRetryMax        = 30 * time.Minute
-	defaultMaxAttempts     = 5
+	defaultSyncIntervalSec        = 300
+	defaultSyncBatchSize          = 2000
+	defaultMaxSyncBatchesPerRun   = 10000
+	defaultCheckpointEveryBatches = 10
+	defaultColdBackfillThreshold  = 100000
+	defaultSyncPipelineBuffer     = 2
+	maxSyncPipelineBuffer         = 2
+	defaultWritebackConcurrency   = 6
+	maxWritebackConcurrency       = 8
+	defaultRetryBase              = 5 * time.Second
+	defaultRetryMax               = 30 * time.Minute
+	defaultMaxAttempts            = 5
 )
 
 // ServiceConfig configures the Enterprise Data Connectors service.
 type ServiceConfig struct {
-	Pool         *pgxpool.Pool
-	DirectPool   *pgxpool.Pool
-	Vault        *platformcrypto.Vault
-	EventBus     drivers.EventBus
-	Approvals    ApprovalVerifier
-	Wire         WireDispatcher
-	JobPool      *platformjobs.WorkerPool
-	NetsecPolicy netsec.Policy
-	RetryBase    time.Duration
-	RetryMax     time.Duration
+	Pool                   *pgxpool.Pool
+	DirectPool             *pgxpool.Pool
+	Vault                  *platformcrypto.Vault
+	EventBus               drivers.EventBus
+	Approvals              ApprovalVerifier
+	Wire                   WireDispatcher
+	JobPool                *platformjobs.WorkerPool
+	NetsecPolicy           netsec.Policy
+	RetryBase              time.Duration
+	RetryMax               time.Duration
+	MaxSyncBatchesPerRun   int
+	CheckpointEveryBatches int
+	ColdBackfillThreshold  int
+	WritebackConcurrency   int
 	// EnableMockERP explicitly registers the deterministic MockERPDriver for dev/test/demo environments.
 	// Defaults to false (fail-closed) so production instances reject mock_erp source creation.
 	EnableMockERP bool
@@ -79,14 +90,18 @@ type ServiceConfig struct {
 // Service implements connector source management, materialized projection sync/query,
 // and approval-gated transactional writeback outbox dispatch.
 type Service struct {
-	pool         *pgxpool.Pool
-	directPool   *pgxpool.Pool
-	vault        *platformcrypto.Vault
-	eventBus     drivers.EventBus
-	jobPool      *platformjobs.WorkerPool
-	netsecPolicy netsec.Policy
-	retryBase    time.Duration
-	retryMax     time.Duration
+	pool                   *pgxpool.Pool
+	directPool             *pgxpool.Pool
+	vault                  *platformcrypto.Vault
+	eventBus               drivers.EventBus
+	jobPool                *platformjobs.WorkerPool
+	netsecPolicy           netsec.Policy
+	retryBase              time.Duration
+	retryMax               time.Duration
+	maxSyncBatchesPerRun   int
+	checkpointEveryBatches int
+	coldBackfillThreshold  int
+	writebackConcurrency   int
 
 	mu               sync.RWMutex
 	approvals        ApprovalVerifier
@@ -105,6 +120,12 @@ type Service struct {
 
 	autoL1RateMu   sync.Mutex
 	autoL1RateHits map[string][]time.Time
+
+	// Lightweight atomic batch telemetry counters (used for observability and white-box tests).
+	wbGetSourceCalls   atomic.Int64
+	wbDecryptCalls     atomic.Int64
+	wbSessionOpenCalls atomic.Int64
+	wbBatchCommitCalls atomic.Int64
 }
 
 const connectorSourceSelectCols = `id::text, org_id::text, space_id::text, slug, name, driver, plugin_slug,
@@ -137,19 +158,43 @@ func NewService(cfg ServiceConfig) *Service {
 		pol.DisableProxy = true
 	}
 
+	maxBatches := cfg.MaxSyncBatchesPerRun
+	if maxBatches == 0 {
+		maxBatches = defaultMaxSyncBatchesPerRun
+	}
+	checkpointEvery := cfg.CheckpointEveryBatches
+	if checkpointEvery == 0 {
+		checkpointEvery = defaultCheckpointEveryBatches
+	}
+	coldThreshold := cfg.ColdBackfillThreshold
+	if coldThreshold == 0 {
+		coldThreshold = defaultColdBackfillThreshold
+	}
+	wbConc := cfg.WritebackConcurrency
+	if wbConc <= 0 {
+		wbConc = defaultWritebackConcurrency
+	}
+	if wbConc > maxWritebackConcurrency {
+		wbConc = maxWritebackConcurrency
+	}
+
 	s := &Service{
-		pool:         cfg.Pool,
-		directPool:   cfg.DirectPool,
-		vault:        cfg.Vault,
-		eventBus:     cfg.EventBus,
-		jobPool:      cfg.JobPool,
-		netsecPolicy: pol,
-		retryBase:    retryBase,
-		retryMax:     retryMax,
-		approvals:    cfg.Approvals,
-		wire:         cfg.Wire,
-		drivers:      make(map[extsdk.ConnectorDriverKind]Driver, 6),
-		syncActive:   make(map[string]struct{}),
+		pool:                   cfg.Pool,
+		directPool:             cfg.DirectPool,
+		vault:                  cfg.Vault,
+		eventBus:               cfg.EventBus,
+		jobPool:                cfg.JobPool,
+		netsecPolicy:           pol,
+		retryBase:              retryBase,
+		retryMax:               retryMax,
+		maxSyncBatchesPerRun:   maxBatches,
+		checkpointEveryBatches: checkpointEvery,
+		coldBackfillThreshold:  coldThreshold,
+		writebackConcurrency:   wbConc,
+		approvals:              cfg.Approvals,
+		wire:                   cfg.Wire,
+		drivers:                make(map[extsdk.ConnectorDriverKind]Driver, 6),
+		syncActive:             make(map[string]struct{}),
 	}
 
 	s.drivers[extsdk.ConnectorDriverRestAPI] = NewRestAPIDriver(pol)
@@ -791,81 +836,26 @@ func (s *Service) queryProjections(ctx context.Context, filter extsdk.Projection
 		offset = 0
 	}
 
-	conds := make([]string, 0, 8)
-	args := make([]any, 0, 8)
-	argPos := 1
-
-	if orgID := strings.TrimSpace(filter.OrgID); orgID != "" {
-		conds = append(conds, fmt.Sprintf("p.org_id = $%d::uuid", argPos))
-		args = append(args, orgID)
-		argPos++
-	}
-	if spaceID := strings.TrimSpace(filter.SpaceID); spaceID != "" {
-		conds = append(conds, fmt.Sprintf("p.space_id = $%d::uuid", argPos))
-		args = append(args, spaceID)
-		argPos++
-	} else if len(allowedSpaceIDs) > 0 {
-		conds = append(conds, fmt.Sprintf("p.space_id = ANY($%d::uuid[])", argPos))
-		args = append(args, allowedSpaceIDs)
-		argPos++
-	}
-	if connID := strings.TrimSpace(filter.ConnectorID); connID != "" {
-		if _, err := uuid.Parse(connID); err != nil {
-			return []extsdk.ProjectionRow{}, 0, nil
-		}
-		conds = append(conds, fmt.Sprintf("p.connector_id = $%d::uuid", argPos))
-		args = append(args, connID)
-		argPos++
-	}
-	if connSlug := strings.ToLower(strings.TrimSpace(filter.ConnectorSlug)); connSlug != "" {
-		conds = append(conds, fmt.Sprintf("cs.slug = $%d", argPos))
-		args = append(args, connSlug)
-		argPos++
-	}
-	if tbl := strings.TrimSpace(filter.SourceTable); tbl != "" {
-		conds = append(conds, fmt.Sprintf("p.source_table = $%d", argPos))
-		args = append(args, tbl)
-		argPos++
-	}
-	if pk := strings.TrimSpace(filter.SourcePK); pk != "" {
-		conds = append(conds, fmt.Sprintf("p.source_pk = $%d", argPos))
-		args = append(args, pk)
-		argPos++
-	}
 	afterPK := strings.TrimSpace(filter.AfterSourcePK)
-	if afterPK != "" {
-		conds = append(conds, fmt.Sprintf("p.source_pk > $%d", argPos))
-		args = append(args, afterPK)
-		argPos++
+	whereClause, args, argPos, emptyMatch, err := buildProjectionWhereClause(projectionWhereInput{
+		orgID:           filter.OrgID,
+		spaceID:         filter.SpaceID,
+		allowedSpaceIDs: allowedSpaceIDs,
+		connectorID:     filter.ConnectorID,
+		connectorSlug:   filter.ConnectorSlug,
+		sourceTable:     filter.SourceTable,
+		sourcePK:        filter.SourcePK,
+		afterSourcePK:   afterPK,
+		includeDeleted:  filter.IncludeDeleted,
+		filters:         filter.Filters,
+		extraWhereSQL:   filter.ExtraWhereSQL,
+		extraWhereArgs:  filter.ExtraWhereArgs,
+	})
+	if err != nil {
+		return nil, 0, err
 	}
-	if !filter.IncludeDeleted {
-		conds = append(conds, "p.deleted_at IS NULL")
-	}
-	if len(filter.Filters) > 0 {
-		// Validate keys and use JSONB containment (@>) backed by GIN jsonb_path_ops index.
-		cleanFilter := make(map[string]any, len(filter.Filters))
-		for k, v := range filter.Filters {
-			if !reFilterFieldKey.MatchString(k) {
-				return nil, 0, fmt.Errorf("%w: invalid projection filter key %q", ErrInvalidInput, k)
-			}
-			cleanFilter[k] = v
-		}
-		rawFilter, err := json.Marshal(cleanFilter)
-		if err != nil {
-			return nil, 0, fmt.Errorf("%w: invalid filters: %v", ErrInvalidInput, err)
-		}
-		conds = append(conds, fmt.Sprintf("p.payload_jsonb @> $%d::jsonb", argPos))
-		args = append(args, rawFilter)
-		argPos++
-	}
-	if extraSQL := strings.TrimSpace(filter.ExtraWhereSQL); extraSQL != "" {
-		boundSQL, boundArgs, err := bindSafeProjectionExtraWhereSQL(extraSQL, filter.ExtraWhereArgs, argPos)
-		if err != nil {
-			return nil, 0, err
-		}
-		conds = append(conds, "("+boundSQL+")")
-		args = append(args, boundArgs...)
-		argPos += len(boundArgs)
+	if emptyMatch {
+		return []extsdk.ProjectionRow{}, 0, nil
 	}
 
 	orderSQL := "p.synced_at DESC, p.source_pk ASC"
@@ -893,8 +883,8 @@ func (s *Service) queryProjections(ctx context.Context, filter extsdk.Projection
 				}
 			} else if sp.Numeric {
 				orderParts = append(orderParts, fmt.Sprintf(
-					"CASE WHEN (p.payload_jsonb->>'%s') ~ '^-?[0-9]+(\\.[0-9]+)?$' THEN (p.payload_jsonb->>'%s')::double precision ELSE NULL END %s NULLS LAST",
-					prop, prop, dir,
+					"fdbase_jsonb_num(p.payload_jsonb -> '%s') %s NULLS LAST",
+					prop, dir,
 				))
 			} else {
 				orderParts = append(orderParts, fmt.Sprintf("(p.payload_jsonb->>'%s') %s NULLS LAST", prop, dir))
@@ -904,11 +894,6 @@ func (s *Service) queryProjections(ctx context.Context, filter extsdk.Projection
 			orderParts = append(orderParts, "p.source_pk ASC")
 		}
 		orderSQL = strings.Join(orderParts, ", ")
-	}
-
-	whereClause := "TRUE"
-	if len(conds) > 0 {
-		whereClause = strings.Join(conds, " AND ")
 	}
 
 	// When SkipTotal is false on the first page without keyset cursor, fetch limit+1 rows so

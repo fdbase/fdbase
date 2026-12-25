@@ -160,16 +160,21 @@ type SyncRun struct {
 
 // TriggerSyncInput configures a manual, scheduled, or job-driven sync run.
 type TriggerSyncInput struct {
-	OrgID       string          `json:"org_id"`
-	SpaceID     string          `json:"space_id"`
-	SpaceSlug   string          `json:"space_slug,omitempty"`
-	ConnectorID string          `json:"connector_id"`
-	SourceTable string          `json:"source_table,omitempty"`
-	SyncMode    extsdk.SyncMode `json:"sync_mode,omitempty"`
-	Trigger     string          `json:"trigger,omitempty"`
-	BatchSize   int             `json:"batch_size,omitempty"`
-	ResetCursor bool            `json:"reset_cursor,omitempty"`
-	Principal   extsdk.Principal
+	OrgID                  string          `json:"org_id"`
+	SpaceID                string          `json:"space_id"`
+	SpaceSlug              string          `json:"space_slug,omitempty"`
+	ConnectorID            string          `json:"connector_id"`
+	SourceTable            string          `json:"source_table,omitempty"`
+	SyncMode               extsdk.SyncMode `json:"sync_mode,omitempty"`
+	Trigger                string          `json:"trigger,omitempty"`
+	BatchSize              int             `json:"batch_size,omitempty"`
+	ResetCursor            bool            `json:"reset_cursor,omitempty"`
+	MaxBatches             int             `json:"max_batches,omitempty"`
+	CheckpointEveryBatches int             `json:"checkpoint_every_batches,omitempty"`
+	ColdBackfill           bool            `json:"cold_backfill,omitempty"`
+	ColdBackfillThreshold  int             `json:"-"`
+	PipelineBufferSize     int             `json:"-"`
+	Principal              extsdk.Principal
 }
 
 // WritebackListFilter filters writeback outbox queries.

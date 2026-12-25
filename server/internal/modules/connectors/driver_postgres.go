@@ -13,7 +13,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/fdbase/fdbase/server/internal/platform/netsec"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
@@ -38,7 +40,14 @@ type pgQueryer interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
-var _ SessionDriver = (*PostgresDriver)(nil)
+type pgExecer interface {
+	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+}
+
+var (
+	_ SessionDriver          = (*PostgresDriver)(nil)
+	_ WritebackSessionDriver = (*PostgresDriver)(nil)
+)
 
 // NewPostgresDriver creates an SSRF-protected external PostgreSQL connector driver.
 func NewPostgresDriver(policy netsec.Policy) *PostgresDriver {
@@ -156,17 +165,25 @@ func validateSingleDMLTemplateSQL(op, sqlStmt string) error {
 	return nil
 }
 
-func (d *PostgresDriver) connect(ctx context.Context, src *ConnectorSource, secrets map[string]string) (*pgx.Conn, error) {
+func (d *PostgresDriver) resolveDSN(src *ConnectorSource, secrets map[string]string) (string, error) {
 	dsn := strings.TrimSpace(secrets["dsn"])
 	if dsn == "" {
 		var err error
 		dsn, err = buildPostgresDSNFromParts(src.Config, secrets)
 		if err != nil {
-			return nil, err
+			return "", err
 		}
 	}
 	if dsn == "" {
-		return nil, &DriverError{Retryable: false, Err: fmt.Errorf("%w: postgres driver requires vault secret 'dsn' or connection credentials", ErrInvalidInput)}
+		return "", &DriverError{Retryable: false, Err: fmt.Errorf("%w: postgres driver requires vault secret 'dsn' or connection credentials", ErrInvalidInput)}
+	}
+	return dsn, nil
+}
+
+func (d *PostgresDriver) parseValidatedConnConfig(src *ConnectorSource, secrets map[string]string) (*pgx.ConnConfig, error) {
+	dsn, err := d.resolveDSN(src, secrets)
+	if err != nil {
+		return nil, err
 	}
 	connCfg, err := pgx.ParseConfig(dsn)
 	if err != nil {
@@ -180,6 +197,14 @@ func (d *PostgresDriver) connect(ctx context.Context, src *ConnectorSource, secr
 	if connCfg.ConnectTimeout <= 0 {
 		connCfg.ConnectTimeout = 10 * time.Second
 	}
+	return connCfg, nil
+}
+
+func (d *PostgresDriver) connect(ctx context.Context, src *ConnectorSource, secrets map[string]string) (*pgx.Conn, error) {
+	connCfg, err := d.parseValidatedConnConfig(src, secrets)
+	if err != nil {
+		return nil, err
+	}
 	conn, err := pgx.ConnectConfig(ctx, connCfg)
 	if err != nil {
 		if netsec.IsSSRFBlocked(err) {
@@ -188,6 +213,72 @@ func (d *PostgresDriver) connect(ctx context.Context, src *ConnectorSource, secr
 		return nil, &DriverError{Retryable: true, Message: fmt.Sprintf("external postgres connect failed: %v", err), Err: err}
 	}
 	return conn, nil
+}
+
+type postgresWritebackSession struct {
+	driver *PostgresDriver
+	src    *ConnectorSource
+	pool   *pgxpool.Pool
+}
+
+// OpenWritebackSession opens a bounded reusable *pgxpool.Pool for a batch of concurrent
+// writeback statements against one external PostgreSQL connector.
+func (d *PostgresDriver) OpenWritebackSession(
+	ctx context.Context,
+	src *ConnectorSource,
+	secrets map[string]string,
+) (WritebackSession, error) {
+	if src == nil {
+		return nil, fmt.Errorf("%w: connector source is nil", ErrInvalidInput)
+	}
+	dsn, err := d.resolveDSN(src, secrets)
+	if err != nil {
+		return nil, err
+	}
+	poolCfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, &DriverError{Retryable: false, Err: fmt.Errorf("%w: invalid postgres dsn", ErrInvalidInput)}
+	}
+	if err := validatePostgresConnConfig(poolCfg.ConnConfig, d.policy, src.EgressDomains); err != nil {
+		return nil, err
+	}
+	poolCfg.ConnConfig.DialFunc = netsec.SafeDialContext(d.policy)
+	if poolCfg.ConnConfig.ConnectTimeout <= 0 {
+		poolCfg.ConnConfig.ConnectTimeout = 10 * time.Second
+	}
+	poolCfg.MaxConns = int32(defaultWritebackConcurrency)
+	poolCfg.MinConns = 1
+	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
+	if err != nil {
+		if netsec.IsSSRFBlocked(err) {
+			return nil, fmt.Errorf("%w: %v", ErrSSRFBlocked, err)
+		}
+		return nil, &DriverError{Retryable: true, Message: fmt.Sprintf("external postgres writeback pool failed: %v", err), Err: err}
+	}
+	if err := pool.Ping(ctx); err != nil {
+		pool.Close()
+		if netsec.IsSSRFBlocked(err) {
+			return nil, fmt.Errorf("%w: %v", ErrSSRFBlocked, err)
+		}
+		return nil, &DriverError{Retryable: true, Message: fmt.Sprintf("external postgres connect failed: %v", err), Err: err}
+	}
+	return &postgresWritebackSession{
+		driver: d,
+		src:    src,
+		pool:   pool,
+	}, nil
+}
+
+func (s *postgresWritebackSession) Writeback(ctx context.Context, _ extsdk.Principal, req extsdk.WritebackRequest) (*extsdk.WritebackResponse, error) {
+	return s.driver.writebackWithExec(ctx, s.pool, s.src, req)
+}
+
+func (s *postgresWritebackSession) Close(_ context.Context) error {
+	if s != nil && s.pool != nil {
+		s.pool.Close()
+		s.pool = nil
+	}
+	return nil
 }
 
 type pgColumnTypeMeta struct {
@@ -692,24 +783,50 @@ func (d *PostgresDriver) Writeback(
 	_ extsdk.Principal,
 	req extsdk.WritebackRequest,
 ) (*extsdk.WritebackResponse, error) {
+	sqlStmt, args, err := preparePostgresWritebackDML(src, req)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := d.connect(ctx, src, secrets)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	return execPostgresWritebackDML(ctx, conn, req, sqlStmt, args)
+}
+
+func (d *PostgresDriver) writebackWithExec(
+	ctx context.Context,
+	execer pgExecer,
+	src *ConnectorSource,
+	req extsdk.WritebackRequest,
+) (*extsdk.WritebackResponse, error) {
+	sqlStmt, args, err := preparePostgresWritebackDML(src, req)
+	if err != nil {
+		return nil, err
+	}
+	return execPostgresWritebackDML(ctx, execer, req, sqlStmt, args)
+}
+
+func preparePostgresWritebackDML(src *ConnectorSource, req extsdk.WritebackRequest) (string, []any, error) {
 	if src == nil {
-		return nil, fmt.Errorf("%w: connector source is nil", ErrInvalidInput)
+		return "", nil, fmt.Errorf("%w: connector source is nil", ErrInvalidInput)
 	}
 	if err := req.Validate(); err != nil {
-		return nil, &DriverError{Retryable: false, Err: fmt.Errorf("%w: %v", ErrInvalidInput, err)}
+		return "", nil, &DriverError{Retryable: false, Err: fmt.Errorf("%w: %v", ErrInvalidInput, err)}
 	}
 
 	templates, _ := src.Config["writeback_templates"].(map[string]any)
 	tplRaw, ok := templates[req.Operation].(map[string]any)
 	if !ok || tplRaw == nil {
-		return nil, &DriverError{
+		return "", nil, &DriverError{
 			Retryable: false,
 			Err:       fmt.Errorf("%w: postgres driver has no writeback_template for operation %q", ErrWritebackUnsupported, req.Operation),
 		}
 	}
 	sqlStmt, _ := tplRaw["sql"].(string)
 	if err := validateSingleDMLTemplateSQL(req.Operation, sqlStmt); err != nil {
-		return nil, &DriverError{Retryable: false, Err: err}
+		return "", nil, &DriverError{Retryable: false, Err: err}
 	}
 
 	var args []any
@@ -719,7 +836,7 @@ func (d *PostgresDriver) Writeback(
 			key := strings.TrimSpace(fmt.Sprintf("%v", k))
 			val, present := req.Payload[key]
 			if !present {
-				return nil, &DriverError{
+				return "", nil, &DriverError{
 					Retryable: false,
 					Err:       fmt.Errorf("%w: writeback payload missing required parameter %q", ErrInvalidInput, key),
 				}
@@ -727,14 +844,17 @@ func (d *PostgresDriver) Writeback(
 			args = append(args, val)
 		}
 	}
+	return strings.TrimSpace(sqlStmt), args, nil
+}
 
-	conn, err := d.connect(ctx, src, secrets)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = conn.Close(ctx) }()
-
-	tag, err := conn.Exec(ctx, strings.TrimSpace(sqlStmt), args...)
+func execPostgresWritebackDML(
+	ctx context.Context,
+	execer pgExecer,
+	req extsdk.WritebackRequest,
+	sqlStmt string,
+	args []any,
+) (*extsdk.WritebackResponse, error) {
+	tag, err := execer.Exec(ctx, sqlStmt, args...)
 	if err != nil {
 		return nil, &DriverError{Retryable: true, Message: fmt.Sprintf("postgres writeback failed: %v", err), Err: err}
 	}
