@@ -466,6 +466,30 @@ func (c *wireASRPluginClient) Available(_ context.Context) (string, bool) {
 	return "", false
 }
 
+func resolveASRToolPrincipal(ctx context.Context) extsdk.Principal {
+	p, ok := extsdk.PrincipalFromContext(ctx)
+	if !ok {
+		return extsdk.Principal{
+			UserID: "system:meetings",
+			Role:   extsdk.RoleMember,
+			Scopes: []string{"space:read"},
+		}
+	}
+	if strings.TrimSpace(p.UserID) == "" {
+		p.UserID = "system:meetings"
+	}
+	if !p.HasMinRole(extsdk.RoleMember) {
+		p.Role = extsdk.RoleMember
+	}
+	if !p.HasScope("space:read") {
+		scopes := make([]string, len(p.Scopes), len(p.Scopes)+1)
+		copy(scopes, p.Scopes)
+		scopes = append(scopes, "space:read")
+		p.Scopes = scopes
+	}
+	return p
+}
+
 func (c *wireASRPluginClient) invokeTool(ctx context.Context, toolName string, args any, out any) error {
 	rawArgs, err := json.Marshal(args)
 	if err != nil {
@@ -474,6 +498,7 @@ func (c *wireASRPluginClient) invokeTool(ctx context.Context, toolName string, a
 	inv := extsdk.ToolInvocation{
 		ToolName:  toolName,
 		Arguments: rawArgs,
+		Principal: resolveASRToolPrincipal(ctx),
 	}
 
 	var res *extsdk.ToolResult
