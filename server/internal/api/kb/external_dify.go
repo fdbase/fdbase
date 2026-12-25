@@ -90,6 +90,35 @@ type DifyExternalRetrievalOutput struct {
 	}
 }
 
+var _ httpx.PublicRouteDeclarer = (*Handler)(nil)
+
+// PublicRoutes bypasses the generic apiAuthGate for Dify External Knowledge `/retrieval`
+// so the endpoint can enforce strict Bearer PAT authentication, read-only KB PAT scopes
+// (`kb:read`/`read`/`spaces:read`), and Dify-standard error codes (1001/1002/2001).
+func (h *Handler) PublicRoutes() []httpx.PublicRoute {
+	return []httpx.PublicRoute{
+		{Method: http.MethodPost, Path: "/api/v1/kb/external/dify/retrieval"},
+	}
+}
+
+func hasDifyKBReadScope(p auth.Principal) bool {
+	if len(p.Scopes) == 0 {
+		return true
+	}
+	isDesktop := p.IsDesktopToken()
+	for _, raw := range p.Scopes {
+		switch strings.TrimSpace(raw) {
+		case "*", "read", "write", "cli", "kb:read", "spaces:read":
+			return true
+		case "desktop":
+			if isDesktop {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (h *Handler) registerExternalDifyRoutes(api huma.API) {
 	huma.Register(api, huma.Operation{
 		OperationID: "dify-external-knowledge-retrieval",
@@ -98,7 +127,7 @@ func (h *Handler) registerExternalDifyRoutes(api huma.API) {
 		Summary:     "Dify External Knowledge API compatible retrieval endpoint with Space Read ACL enforcement",
 		Tags:        []string{"KB"},
 	}, func(ctx context.Context, in *DifyExternalRetrievalInput) (*DifyExternalRetrievalOutput, error) {
-		// 1. Validate Authorization header format (Dify code 1001) and resolve Bearer PAT principal (Dify code 1002).
+		// 1. Strictly require Authorization: Bearer <api-key> (Dify code 1001); never trust/fallback to session cookies.
 		rawAuth := strings.TrimSpace(in.Authorization)
 		if rawAuth != "" {
 			if len(rawAuth) < 7 || !strings.EqualFold(rawAuth[:7], "Bearer ") || strings.TrimSpace(rawAuth[7:]) == "" {
@@ -111,21 +140,19 @@ func (h *Handler) registerExternalDifyRoutes(api huma.API) {
 		}
 
 		if h.Auth != nil {
-			if _, ok := auth.PrincipalFromContext(ctx); !ok {
-				if rawAuth == "" {
-					return nil, newDifyExternalError(
-						http.StatusForbidden,
-						DifyErrInvalidAuthHeader,
-						"Invalid Authorization header format. Expected 'Bearer <api-key>' format.",
-					)
-				}
-				bearer := strings.TrimSpace(rawAuth[7:])
-				p, err := h.Auth.AuthenticateAPIToken(ctx, bearer)
-				if err != nil {
-					return nil, newDifyExternalError(http.StatusForbidden, DifyErrAuthFailed, "Authorization failed")
-				}
-				ctx = auth.WithPrincipal(ctx, p)
+			if rawAuth == "" {
+				return nil, newDifyExternalError(
+					http.StatusForbidden,
+					DifyErrInvalidAuthHeader,
+					"Invalid Authorization header format. Expected 'Bearer <api-key>' format.",
+				)
 			}
+			bearer := strings.TrimSpace(rawAuth[7:])
+			p, err := h.Auth.AuthenticateAPIToken(ctx, bearer)
+			if err != nil || p.User.MustChangePassword || !hasDifyKBReadScope(p) {
+				return nil, newDifyExternalError(http.StatusForbidden, DifyErrAuthFailed, "Authorization failed")
+			}
+			ctx = auth.WithPrincipal(ctx, p)
 		}
 
 		knowledgeID := strings.TrimSpace(in.Body.KnowledgeID)
