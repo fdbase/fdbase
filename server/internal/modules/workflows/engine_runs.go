@@ -310,6 +310,9 @@ func (s *Service) ListRuns(ctx context.Context, workflowID string, limit int) ([
 			id::text, workflow_id::text, org_id::text, space_id::text,
 			status, depth, dedupe_key, current_step_index, waiting_approval_id,
 			COALESCE(is_dry_run, false), COALESCE(parent_run_id::text, ''),
+			COALESCE(engine_version, 1), frontier_json, pin_data_json,
+			COALESCE(lease_owner, ''), lease_expires_at,
+			COALESCE(is_partial_run, false), COALESCE(target_node_id, ''),
 			trigger_event, context_json, error, started_at, finished_at, updated_at
 		FROM workflow_runs
 		WHERE workflow_id = $1::uuid
@@ -324,17 +327,26 @@ func (s *Service) ListRuns(ctx context.Context, workflowID string, limit int) ([
 	runs := make([]WorkflowRun, 0)
 	for rows.Next() {
 		var r WorkflowRun
-		var rawTrig, rawCtx []byte
+		var rawTrig, rawCtx, rawFrontier, rawPin []byte
 		if err := rows.Scan(
 			&r.ID, &r.WorkflowID, &r.OrgID, &r.SpaceID,
 			&r.Status, &r.Depth, &r.DedupeKey, &r.CurrentStepIndex, &r.WaitingApprovalID,
 			&r.IsDryRun, &r.ParentRunID,
+			&r.EngineVersion, &rawFrontier, &rawPin,
+			&r.LeaseOwner, &r.LeaseExpiresAt,
+			&r.IsPartialRun, &r.TargetNodeID,
 			&rawTrig, &rawCtx, &r.Error, &r.StartedAt, &r.FinishedAt, &r.UpdatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("workflows: scan run: %w", err)
 		}
 		r.TriggerEvent = json.RawMessage(rawTrig)
 		r.ContextJSON = json.RawMessage(rawCtx)
+		if len(rawFrontier) > 2 {
+			r.FrontierJSON = json.RawMessage(rawFrontier)
+		}
+		if len(rawPin) > 2 {
+			r.PinDataJSON = json.RawMessage(rawPin)
+		}
 		runs = append(runs, r)
 	}
 	if err := rows.Err(); err != nil {
@@ -369,12 +381,15 @@ func (s *Service) GetRunWithNodes(ctx context.Context, runID string) (WorkflowRu
 	}
 
 	var out WorkflowRunWithNodes
-	var rawTrig, rawCtx []byte
+	var rawTrig, rawCtx, rawFrontier, rawPin []byte
 	err := s.pool.QueryRow(ctx, `
 		SELECT
 			id::text, workflow_id::text, org_id::text, space_id::text,
 			status, depth, dedupe_key, current_step_index, waiting_approval_id,
 			COALESCE(is_dry_run, false), COALESCE(parent_run_id::text, ''),
+			COALESCE(engine_version, 1), frontier_json, pin_data_json,
+			COALESCE(lease_owner, ''), lease_expires_at,
+			COALESCE(is_partial_run, false), COALESCE(target_node_id, ''),
 			trigger_event, context_json, error, started_at, finished_at, updated_at
 		FROM workflow_runs
 		WHERE id = $1::uuid
@@ -382,6 +397,9 @@ func (s *Service) GetRunWithNodes(ctx context.Context, runID string) (WorkflowRu
 		&out.ID, &out.WorkflowID, &out.OrgID, &out.SpaceID,
 		&out.Status, &out.Depth, &out.DedupeKey, &out.CurrentStepIndex, &out.WaitingApprovalID,
 		&out.IsDryRun, &out.ParentRunID,
+		&out.EngineVersion, &rawFrontier, &rawPin,
+		&out.LeaseOwner, &out.LeaseExpiresAt,
+		&out.IsPartialRun, &out.TargetNodeID,
 		&rawTrig, &rawCtx, &out.Error, &out.StartedAt, &out.FinishedAt, &out.UpdatedAt,
 	)
 	if err != nil {
@@ -392,14 +410,23 @@ func (s *Service) GetRunWithNodes(ctx context.Context, runID string) (WorkflowRu
 	}
 	out.TriggerEvent = json.RawMessage(rawTrig)
 	out.ContextJSON = json.RawMessage(rawCtx)
+	if len(rawFrontier) > 2 {
+		out.FrontierJSON = json.RawMessage(rawFrontier)
+	}
+	if len(rawPin) > 2 {
+		out.PinDataJSON = json.RawMessage(rawPin)
+	}
 
 	rows, err := s.pool.Query(ctx, `
 		SELECT
-			id::text, run_id::text, step_index, step_type, status,
-			input_json, output_json, attempt, error, started_at, finished_at
+			id::text, run_id::text, step_index, COALESCE(node_id, ''), step_type,
+			COALESCE(branch_handle, ''), COALESCE(iteration_index, 0),
+			COALESCE(parent_node_run_id::text, ''), status,
+			input_json, output_json, COALESCE(output_blob_uri, ''),
+			attempt, error, started_at, finished_at
 		FROM workflow_node_runs
 		WHERE run_id = $1::uuid
-		ORDER BY step_index ASC, attempt ASC
+		ORDER BY step_index ASC, iteration_index ASC, attempt ASC
 	`, runID)
 	if err != nil {
 		return WorkflowRunWithNodes{}, fmt.Errorf("workflows: list node runs: %w", err)
@@ -411,8 +438,10 @@ func (s *Service) GetRunWithNodes(ctx context.Context, runID string) (WorkflowRu
 		var n WorkflowNodeRun
 		var rawIn, rawOut []byte
 		if err := rows.Scan(
-			&n.ID, &n.RunID, &n.StepIndex, &n.StepType, &n.Status,
-			&rawIn, &rawOut, &n.Attempt, &n.Error, &n.StartedAt, &n.FinishedAt,
+			&n.ID, &n.RunID, &n.StepIndex, &n.NodeID, &n.StepType,
+			&n.BranchHandle, &n.IterationIndex, &n.ParentNodeRunID, &n.Status,
+			&rawIn, &rawOut, &n.OutputBlobURI,
+			&n.Attempt, &n.Error, &n.StartedAt, &n.FinishedAt,
 		); err != nil {
 			return WorkflowRunWithNodes{}, fmt.Errorf("workflows: scan node run: %w", err)
 		}
@@ -424,6 +453,9 @@ func (s *Service) GetRunWithNodes(ctx context.Context, runID string) (WorkflowRu
 		return WorkflowRunWithNodes{}, fmt.Errorf("workflows: iterate node runs: %w", err)
 	}
 	out.Nodes = nodes
+	if waits, wErr := s.ListRunWaits(ctx, runID); wErr == nil && len(waits) > 0 {
+		out.Waits = waits
+	}
 	return out, nil
 }
 

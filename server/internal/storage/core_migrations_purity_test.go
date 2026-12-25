@@ -27,12 +27,15 @@ var forbiddenCoreL3Tables = []string{
 	"event_occurrences",
 	"calendar_sync_outbox",
 	"calendar_reminder_dispatches",
-	// workflows (5)
+	// workflows (8)
 	"workflows",
 	"workflow_runs",
 	"workflow_node_runs",
 	"workflow_schedules",
 	"calendar_holidays",
+	"workflow_run_waits",
+	"workflow_credentials",
+	"workflow_plugin_kv",
 	// projects (4)
 	"projects",
 	"project_members",

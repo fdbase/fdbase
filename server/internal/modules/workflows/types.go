@@ -30,17 +30,20 @@ const (
 	StepTypeKBSearch     = "kb_search"
 
 	// Workflow run statuses.
-	RunStatusQueued          = "queued"
-	RunStatusRunning         = "running"
-	RunStatusWaitingApproval = "waiting_approval"
-	RunStatusSucceeded       = "succeeded"
-	RunStatusFailed          = "failed"
-	RunStatusDeduped         = "deduped"
+	RunStatusQueued           = "queued"
+	RunStatusRunning          = "running"
+	RunStatusWaitingApproval  = "waiting_approval"
+	RunStatusWaiting          = "waiting"
+	RunStatusSucceeded        = "succeeded"
+	RunStatusPartialSucceeded = "partial_succeeded"
+	RunStatusFailed           = "failed"
+	RunStatusDeduped          = "deduped"
 
 	// Workflow node run statuses.
 	NodeStatusQueued          = "queued"
 	NodeStatusRunning         = "running"
 	NodeStatusWaitingApproval = "waiting_approval"
+	NodeStatusWaiting         = "waiting"
 	NodeStatusSucceeded       = "succeeded"
 	NodeStatusFailed          = "failed"
 	NodeStatusSkipped         = "skipped"
@@ -129,6 +132,10 @@ type Workflow struct {
 	TriggerType           string              `json:"trigger_type"`
 	TriggerConfig         json.RawMessage     `json:"trigger_config"`
 	Steps                 []WorkflowStep      `json:"steps"`
+	SchemaVersion         int                 `json:"schema_version"`
+	Graph                 *WorkflowGraph      `json:"graph,omitempty"`
+	PublishedAsTool       bool                `json:"published_as_tool,omitempty"`
+	ToolSchema            json.RawMessage     `json:"tool_schema,omitempty"`
 	Enabled               bool                `json:"enabled"`
 	Version               int                 `json:"version"`
 	WebhookToken          string              `json:"webhook_token,omitempty"`
@@ -168,6 +175,13 @@ type WorkflowRun struct {
 	WaitingApprovalID string          `json:"waiting_approval_id,omitempty"`
 	IsDryRun          bool            `json:"is_dry_run,omitempty"`
 	ParentRunID       string          `json:"parent_run_id,omitempty"`
+	EngineVersion     int             `json:"engine_version,omitempty"`
+	FrontierJSON      json.RawMessage `json:"frontier_json,omitempty"`
+	PinDataJSON       json.RawMessage `json:"pin_data_json,omitempty"`
+	LeaseOwner        string          `json:"lease_owner,omitempty"`
+	LeaseExpiresAt    *time.Time      `json:"lease_expires_at,omitempty"`
+	IsPartialRun      bool            `json:"is_partial_run,omitempty"`
+	TargetNodeID      string          `json:"target_node_id,omitempty"`
 	TriggerEvent      json.RawMessage `json:"trigger_event"`
 	ContextJSON       json.RawMessage `json:"context_json,omitempty"`
 	Error             string          `json:"error,omitempty"`
@@ -178,23 +192,29 @@ type WorkflowRun struct {
 
 // WorkflowNodeRun represents the execution record of a single step within a WorkflowRun.
 type WorkflowNodeRun struct {
-	ID         string          `json:"id"`
-	RunID      string          `json:"run_id"`
-	StepIndex  int             `json:"step_index"`
-	StepType   string          `json:"step_type"`
-	Status     string          `json:"status"`
-	InputJSON  json.RawMessage `json:"input_json"`
-	OutputJSON json.RawMessage `json:"output_json"`
-	Attempt    int             `json:"attempt"`
-	Error      string          `json:"error,omitempty"`
-	StartedAt  time.Time       `json:"started_at"`
-	FinishedAt *time.Time      `json:"finished_at,omitempty"`
+	ID              string          `json:"id"`
+	RunID           string          `json:"run_id"`
+	StepIndex       int             `json:"step_index"`
+	NodeID          string          `json:"node_id,omitempty"`
+	StepType        string          `json:"step_type"`
+	BranchHandle    string          `json:"branch_handle,omitempty"`
+	IterationIndex  int             `json:"iteration_index,omitempty"`
+	ParentNodeRunID string          `json:"parent_node_run_id,omitempty"`
+	Status          string          `json:"status"`
+	InputJSON       json.RawMessage `json:"input_json"`
+	OutputJSON      json.RawMessage `json:"output_json"`
+	OutputBlobURI   string          `json:"output_blob_uri,omitempty"`
+	Attempt         int             `json:"attempt"`
+	Error           string          `json:"error,omitempty"`
+	StartedAt       time.Time       `json:"started_at"`
+	FinishedAt      *time.Time      `json:"finished_at,omitempty"`
 }
 
 // WorkflowRunWithNodes combines a WorkflowRun with its ordered step execution history.
 type WorkflowRunWithNodes struct {
 	WorkflowRun
 	Nodes []WorkflowNodeRun `json:"nodes"`
+	Waits []WorkflowRunWait `json:"waits,omitempty"`
 }
 
 // HolidayEntry represents a single calendar date override (either holiday off-day or makeup workday).
@@ -228,6 +248,10 @@ type CreateWorkflowInput struct {
 	TriggerType           string               `json:"trigger_type,omitempty"`             // defaults to manual
 	TriggerConfig         json.RawMessage      `json:"trigger_config,omitempty"`
 	Steps                 []WorkflowStep       `json:"steps"`
+	SchemaVersion         int                  `json:"schema_version,omitempty"`
+	Graph                 *WorkflowGraph       `json:"graph,omitempty"`
+	PublishedAsTool       *bool                `json:"published_as_tool,omitempty"`
+	ToolSchema            json.RawMessage      `json:"tool_schema,omitempty"`
 	Enabled               *bool                `json:"enabled,omitempty"` // defaults to true
 	Schedule              *UpsertScheduleInput `json:"schedule,omitempty"`
 }
@@ -240,6 +264,10 @@ type UpdateWorkflowInput struct {
 	TriggerType           *string              `json:"trigger_type,omitempty"`
 	TriggerConfig         json.RawMessage      `json:"trigger_config,omitempty"`
 	Steps                 *[]WorkflowStep      `json:"steps,omitempty"`
+	SchemaVersion         *int                 `json:"schema_version,omitempty"`
+	Graph                 *WorkflowGraph       `json:"graph,omitempty"`
+	PublishedAsTool       *bool                `json:"published_as_tool,omitempty"`
+	ToolSchema            json.RawMessage      `json:"tool_schema,omitempty"`
 	Enabled               *bool                `json:"enabled,omitempty"`
 	Schedule              *UpsertScheduleInput `json:"schedule,omitempty"`
 }
@@ -345,9 +373,17 @@ func normalizeJSONObject(field string, raw json.RawMessage) (json.RawMessage, er
 }
 
 func validateSteps(steps []WorkflowStep) error {
+	return validateStepsForSchema(steps, false)
+}
+
+func validateStepsForSchema(steps []WorkflowStep, allowDAGTypes bool) error {
 	for i, step := range steps {
 		st := strings.TrimSpace(step.Type)
-		if !IsValidStepType(st) {
+		valid := IsValidStepType(st)
+		if !valid && allowDAGTypes {
+			valid = IsValidDAGNodeType(st)
+		}
+		if !valid {
 			return fmt.Errorf("%w: steps[%d].type %q is not supported", ErrInvalidInput, i, step.Type)
 		}
 		if len(step.Config) > 0 && !json.Valid(step.Config) {

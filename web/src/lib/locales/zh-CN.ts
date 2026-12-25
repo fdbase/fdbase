@@ -2585,6 +2585,7 @@ export const zhCN = {
   "humanError.field.provider": "服务商",
   "humanError.field.model": "模型",
   "humanFormat.status.succeeded": "已成功",
+  "humanFormat.status.partialSucceeded": "部分成功",
   "humanFormat.status.running": "运行中",
   "humanFormat.status.pending": "等待中",
   "humanFormat.status.waitingApproval": "待审批",

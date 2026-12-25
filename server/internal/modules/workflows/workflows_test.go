@@ -183,8 +183,8 @@ func TestMigrateIdempotentAndFiveTables(t *testing.T) {
 	`).Scan(&migCount); err != nil {
 		t.Fatalf("query module_schema_migrations: %v", err)
 	}
-	if migCount != 2 {
-		t.Fatalf("expected 2 recorded migrations for module_slug=workflows, got %d", migCount)
+	if migCount != len(EmbeddedMigrations()) {
+		t.Fatalf("expected %d recorded migrations for module_slug=workflows, got %d", len(EmbeddedMigrations()), migCount)
 	}
 
 	expectedTables := []string{
@@ -193,6 +193,9 @@ func TestMigrateIdempotentAndFiveTables(t *testing.T) {
 		"workflow_runs",
 		"workflow_node_runs",
 		"calendar_holidays",
+		"workflow_run_waits",
+		"workflow_credentials",
+		"workflow_plugin_kv",
 	}
 	for _, tbl := range expectedTables {
 		var exists bool

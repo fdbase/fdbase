@@ -16,6 +16,8 @@ var (
 	}{
 		{" not_contains ", "not_contains"},
 		{" contains ", "contains"},
+		{" starts_with ", "starts_with"},
+		{" ends_with ", "ends_with"},
 		{"!=", "not_equals"},
 		{"==", "equals"},
 		{">=", "gte"},
@@ -64,9 +66,9 @@ func (lc *lazyTemplateContext) resolvePath(path string) (any, bool) {
 			}
 		}
 		cur = lc.triggerVal
-	case "steps":
+	case "steps", "nodes":
 		if rest == "" {
-			// Full steps map requested.
+			// Full steps/nodes map requested.
 			all := make(map[string]any, len(lc.sc.PreviousOutputs))
 			for k := range lc.sc.PreviousOutputs {
 				all[k] = lc.loadStepOutput(k)
@@ -88,6 +90,30 @@ func (lc *lazyTemplateContext) resolvePath(path string) (any, bool) {
 			return nil, false
 		}
 		cur = lc.loadStepOutput(stepKey)
+	case "vars":
+		if lc.sc.Vars == nil {
+			return nil, false
+		}
+		cur = lc.sc.Vars
+	case "item":
+		if lc.sc.LoopItem == nil {
+			return nil, false
+		}
+		cur = lc.sc.LoopItem
+	case "index":
+		if lc.sc.LoopIndex == nil {
+			return lc.sc.IterationIndex, true
+		}
+		return *lc.sc.LoopIndex, true
+	case "loop":
+		idxVal := lc.sc.IterationIndex
+		if lc.sc.LoopIndex != nil {
+			idxVal = *lc.sc.LoopIndex
+		}
+		cur = map[string]any{
+			"item":  lc.sc.LoopItem,
+			"index": idxVal,
+		}
 	case "workflow":
 		if rest == "" {
 			return map[string]any{"id": lc.sc.WorkflowID, "name": lc.sc.WorkflowName}, true
@@ -265,6 +291,10 @@ func buildTemplateRoot(sc StepContext) map[string]any {
 	return map[string]any{
 		"trigger": triggerVal,
 		"steps":   stepsMap,
+		"nodes":   stepsMap,
+		"vars":    sc.Vars,
+		"item":    sc.LoopItem,
+		"index":   sc.IterationIndex,
 		"workflow": map[string]any{
 			"id":   sc.WorkflowID,
 			"name": sc.WorkflowName,
@@ -513,6 +543,18 @@ func parseConditionExpression(expr string) (any, string, any) {
 	if strings.HasPrefix(lower, "not_empty ") {
 		return strings.TrimSpace(s[len("not_empty "):]), "not_empty", nil
 	}
+	if strings.HasPrefix(lower, "is_not_empty ") {
+		return strings.TrimSpace(s[len("is_not_empty "):]), "not_empty", nil
+	}
+	if strings.HasPrefix(lower, "not_exists ") {
+		return strings.TrimSpace(s[len("not_exists "):]), "not_exists", nil
+	}
+	if strings.HasPrefix(lower, "exists ") {
+		return strings.TrimSpace(s[len("exists "):]), "exists", nil
+	}
+	if strings.HasPrefix(lower, "is_empty ") {
+		return strings.TrimSpace(s[len("is_empty "):]), "is_empty", nil
+	}
 	if strings.HasPrefix(lower, "empty ") {
 		return strings.TrimSpace(s[len("empty "):]), "empty", nil
 	}
@@ -562,10 +604,20 @@ func compareConditionValues(left any, op string, right any) (bool, error) {
 		c, _ := compareConditionValues(left, "contains", right)
 		return !c, nil
 
-	case "not_empty", "exists":
+	case "starts_with":
+		ls := strings.ToLower(stringifyTemplateValue(left))
+		rs := strings.ToLower(stringifyTemplateValue(right))
+		return rs != "" && strings.HasPrefix(ls, rs), nil
+
+	case "ends_with":
+		ls := strings.ToLower(stringifyTemplateValue(left))
+		rs := strings.ToLower(stringifyTemplateValue(right))
+		return rs != "" && strings.HasSuffix(ls, rs), nil
+
+	case "not_empty", "is_not_empty", "exists":
 		return !isConditionValueEmpty(left), nil
 
-	case "empty":
+	case "empty", "is_empty", "not_exists":
 		return isConditionValueEmpty(left), nil
 
 	case "truthy":

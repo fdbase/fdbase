@@ -122,6 +122,9 @@ export default defineConfig(({ mode }) => {
             ) {
               return "tables-virtual";
             }
+            if (id.includes("/@xyflow/") || id.includes("/zustand/")) {
+              return "workflow-canvas";
+            }
             if (
               id.includes("/node_modules/react/") ||
               id.includes("/node_modules/react-dom/") ||

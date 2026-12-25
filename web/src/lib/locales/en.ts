@@ -2693,6 +2693,7 @@ export const en: TranslationDict = {
   "humanError.field.provider": "Provider",
   "humanError.field.model": "Model",
   "humanFormat.status.succeeded": "Succeeded",
+  "humanFormat.status.partialSucceeded": "Partial Succeeded",
   "humanFormat.status.running": "Running",
   "humanFormat.status.pending": "Waiting",
   "humanFormat.status.waitingApproval": "Waiting for approval",

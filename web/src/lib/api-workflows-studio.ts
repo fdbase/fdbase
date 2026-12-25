@@ -1,5 +1,13 @@
 import type { WorkflowNodeRunDetail, WorkflowRunDetail } from "@/lib/api-ops";
-import type { WorkflowStep, WorkflowTriggerType } from "@/types";
+import type {
+  CreateWorkflowCredentialRequest,
+  PartialRunRequest,
+  WorkflowCredentialSummary,
+  WorkflowGraph,
+  WorkflowNodeCatalogItem,
+  WorkflowStep,
+  WorkflowTriggerType,
+} from "@/types";
 import { notifyUnauthorizedResponse, requestJSON } from "./http.ts";
 
 // =============================================================================
@@ -26,6 +34,8 @@ export interface WorkflowTemplate {
   trigger_config: Record<string, unknown>;
   schedule?: WorkflowScheduleDraft | null;
   steps: WorkflowStep[];
+  schema_version?: number;
+  graph?: WorkflowGraph | null;
   sample_trigger_event: Record<string, unknown>;
   tags: string[];
 }
@@ -79,6 +89,9 @@ export interface WorkflowStepPayload {
 export interface DryRunWorkflowRequest {
   trigger_event?: Record<string, unknown>;
   steps?: WorkflowStepPayload[];
+  schema_version?: number;
+  graph?: WorkflowGraph;
+  pin_data?: Record<string, unknown>;
 }
 
 export interface DryRunDraftRequest {
@@ -86,6 +99,9 @@ export interface DryRunDraftRequest {
   trigger_type?: WorkflowTriggerType;
   trigger_config?: Record<string, unknown>;
   steps: WorkflowStepPayload[];
+  schema_version?: number;
+  graph?: WorkflowGraph;
+  pin_data?: Record<string, unknown>;
   trigger_event?: Record<string, unknown>;
 }
 
@@ -431,6 +447,50 @@ export const apiWorkflowsStudio = {
     requestJSON<RotateWorkflowWebhookResult>(
       `/api/v1/workflows/${encodeURIComponent(workflowId)}/webhook/rotate`,
       { method: "POST" },
+    ),
+
+  listWorkflowNodeCatalog: async (spaceSlug: string): Promise<WorkflowNodeCatalogItem[]> => {
+    const res = await requestJSON<
+      { items?: WorkflowNodeCatalogItem[] } | WorkflowNodeCatalogItem[]
+    >(`/api/v1/spaces/${encodeURIComponent(spaceSlug)}/workflows/node-catalog`);
+    if (Array.isArray(res)) return res;
+    return Array.isArray(res?.items) ? res.items : [];
+  },
+
+  partialRunWorkflow: (workflowId: string, body: PartialRunRequest) =>
+    requestJSON<WorkflowRunDetailV2>(
+      `/api/v1/workflows/${encodeURIComponent(workflowId)}/partial-run`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      },
+    ),
+
+  listWorkflowCredentials: async (spaceSlug: string): Promise<WorkflowCredentialSummary[]> => {
+    const res = await requestJSON<
+      { items?: WorkflowCredentialSummary[] } | WorkflowCredentialSummary[]
+    >(`/api/v1/spaces/${encodeURIComponent(spaceSlug)}/workflow-credentials`);
+    if (Array.isArray(res)) return res;
+    return Array.isArray(res?.items) ? res.items : [];
+  },
+
+  createWorkflowCredential: async (
+    spaceSlug: string,
+    body: CreateWorkflowCredentialRequest,
+  ): Promise<WorkflowCredentialSummary> => {
+    const res = await requestJSON<
+      { credential?: WorkflowCredentialSummary } & Partial<WorkflowCredentialSummary>
+    >(`/api/v1/spaces/${encodeURIComponent(spaceSlug)}/workflow-credentials`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+    return (res.credential ?? res) as WorkflowCredentialSummary;
+  },
+
+  deleteWorkflowCredential: (credentialId: string) =>
+    requestJSON<{ deleted?: string }>(
+      `/api/v1/workflow-credentials/${encodeURIComponent(credentialId)}`,
+      { method: "DELETE" },
     ),
 
   // --- PAT / API Tokens ---

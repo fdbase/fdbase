@@ -1,0 +1,179 @@
+/* Workflow v2 DAG Canvas — Tone UI v1.3 Opaque Paper Overrides
+ * - Strictly uses declared var(--tone-*) tokens from styles/tone-tokens.css
+ * - Zero #hex literals, zero catch-all transitions, zero backdrop-filter, >= 12px font floor
+ */
+
+.wf-dag-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-height: 520px;
+  height: 100%;
+  overflow: hidden;
+  border: 1px solid var(--tone-border);
+  border-radius: var(--tone-radius-lg);
+  background-color: var(--tone-bg-subtle);
+  font-family: var(--tone-font-sans);
+  font-size: var(--tone-text-xs);
+}
+
+.wf-dag-shell .react-flow {
+  --xy-background-color: var(--tone-bg-subtle);
+  --xy-node-background-color: var(--tone-bg-surface);
+  --xy-node-border: 1px solid var(--tone-border);
+  --xy-node-border-radius: var(--tone-radius-md);
+  --xy-node-boxshadow-hover: var(--tone-shadow-sm);
+  --xy-node-boxshadow-selected: var(--tone-shadow-md);
+  --xy-edge-stroke: var(--tone-border-strong);
+  --xy-edge-stroke-width: 1.75;
+  --xy-edge-stroke-selected: var(--tone-accent);
+  --xy-connectionline-stroke: var(--tone-accent);
+  --xy-connectionline-stroke-width: 2;
+  --xy-handle-background-color: var(--tone-bg-surface);
+  --xy-handle-border-color: var(--tone-border-control);
+  --xy-minimap-background-color: var(--tone-bg-surface);
+  --xy-minimap-mask-background-color: var(--tone-bg-muted);
+  --xy-controls-button-background-color: var(--tone-bg-surface);
+  --xy-controls-button-background-color-hover: var(--tone-bg-hover);
+  --xy-controls-button-color: var(--tone-ink);
+  --xy-controls-button-border-color: var(--tone-border);
+  font-family: var(--tone-font-sans);
+  font-size: var(--tone-text-xs);
+}
+
+.wf-dag-shell .react-flow__node {
+  font-size: var(--tone-text-xs);
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  padding: 0;
+}
+
+.wf-dag-shell .react-flow__attribution {
+  display: none;
+  font-size: 12px;
+}
+
+.wf-dag-shell .react-flow__panel {
+  font-size: var(--tone-text-xs);
+}
+
+.wf-dag-shell .react-flow__edge-text {
+  font-size: 12px;
+  fill: var(--tone-ink-secondary);
+}
+
+.wf-dag-shell .react-flow__edge-textbg {
+  fill: var(--tone-bg-surface);
+}
+
+.wf-dag-shell .react-flow__minimap {
+  border: 1px solid var(--tone-border);
+  border-radius: var(--tone-radius-md);
+  background-color: var(--tone-bg-surface);
+  box-shadow: var(--tone-shadow-xs);
+  overflow: hidden;
+}
+
+.wf-dag-shell .react-flow__handle.wf-dag-handle {
+  width: 12px;
+  height: 12px;
+  border-width: 2px;
+  border-style: solid;
+  border-color: var(--tone-bg-surface);
+  background-color: var(--tone-border-control);
+  transition:
+    transform var(--tone-dur-control) var(--tone-ease-out),
+    background-color var(--tone-dur-control) var(--tone-ease-out);
+}
+
+.wf-dag-shell .react-flow__handle.wf-dag-handle:hover {
+  transform: scale(1.18);
+  background-color: var(--tone-accent);
+}
+
+.wf-dag-shell .react-flow__handle.wf-dag-handle-success {
+  background-color: var(--tone-success);
+}
+
+.wf-dag-shell .react-flow__handle.wf-dag-handle-warning {
+  background-color: var(--tone-warning);
+}
+
+.wf-dag-shell .react-flow__handle.wf-dag-handle-danger {
+  background-color: var(--tone-danger);
+}
+
+.wf-dag-shell .react-flow__handle.wf-dag-handle-info {
+  background-color: var(--tone-info);
+}
+
+.wf-dag-shell .wf-dag-edge-taken .react-flow__edge-path {
+  stroke: var(--tone-success);
+  stroke-width: 2.25;
+}
+
+.wf-dag-shell .wf-dag-edge-skipped .react-flow__edge-path {
+  stroke: var(--tone-border-strong);
+  stroke-dasharray: 5 4;
+}
+
+.wf-dag-shell .wf-dag-edge-error .react-flow__edge-path {
+  stroke: var(--tone-danger);
+  stroke-dasharray: 4 3;
+  stroke-width: 2;
+}
+
+.wf-dag-shell .wf-dag-edge-running .react-flow__edge-path {
+  stroke: var(--tone-info);
+  stroke-width: 2.25;
+}
+
+.wf-dag-toolbar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--tone-border);
+  border-radius: var(--tone-radius-md);
+  background-color: var(--tone-bg-surface);
+  box-shadow: var(--tone-shadow-sm);
+}
+
+.wf-dag-node-card {
+  width: 248px;
+  border: 1px solid var(--tone-border);
+  border-radius: var(--tone-radius-md);
+  background-color: var(--tone-bg-surface);
+  box-shadow: var(--tone-shadow-card);
+  transition:
+    border-color var(--tone-dur-control) var(--tone-ease-out),
+    box-shadow var(--tone-dur-control) var(--tone-ease-out);
+}
+
+.wf-dag-node-card:hover {
+  border-color: var(--tone-border-strong);
+  box-shadow: var(--tone-shadow-sm);
+}
+
+.wf-dag-node-card-selected {
+  border-color: var(--tone-accent);
+  box-shadow: var(--tone-shadow-input-focus);
+}
+
+.wf-dag-node-card-succeeded {
+  border-color: var(--tone-success-border);
+}
+
+.wf-dag-node-card-failed {
+  border-color: var(--tone-danger-border);
+}
+
+.wf-dag-node-card-waiting {
+  border-color: var(--tone-warning-border);
+}
+
+.wf-dag-node-card-running {
+  border-color: var(--tone-info-border);
+}
