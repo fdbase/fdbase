@@ -33,6 +33,16 @@ import (
 func init() {
 	httpx.RegisterCodedErrorMapper(func(err error) (int, string) {
 		switch {
+		case errors.Is(err, modkb.ErrPortalNotFound):
+			return http.StatusNotFound, "PORTAL_NOT_FOUND"
+		case errors.Is(err, modkb.ErrPortalDocNotFound):
+			return http.StatusNotFound, "PORTAL_DOC_NOT_FOUND"
+		case errors.Is(err, modkb.ErrPortalLocked):
+			return http.StatusUnauthorized, "PORTAL_LOCKED"
+		case errors.Is(err, modkb.ErrPortalInvalidPassword):
+			return http.StatusUnauthorized, "PORTAL_INVALID_PASSWORD"
+		case errors.Is(err, modkb.ErrPortalRateLimited):
+			return http.StatusTooManyRequests, "PORTAL_RATE_LIMITED"
 		case errors.Is(err, modkb.ErrSpaceNotFound),
 			errors.Is(err, modkb.ErrFileNotFound),
 			errors.Is(err, modkb.ErrFolderNotFound),
@@ -100,6 +110,7 @@ type Handler struct {
 	fallbackTicketKey []byte
 	previewCache      *previewStreamCache
 	collabHub         *collabRoomHub
+	portalLimiter     *portalUnlockLimiter
 }
 
 // SetRefineryTrigger safely attaches or detaches the optional ext-refinery trigger callback.
@@ -475,6 +486,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 	h.registerLivingRoutes(api)
 	h.registerProposalRoutes(api)
 	h.registerWashRoutes(api)
+	h.registerPortalRoutes(api)
 	h.registerScopedTicketRoutes(api)
 	h.registerCollabChannelRoutes(api)
 }
