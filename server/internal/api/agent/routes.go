@@ -268,7 +268,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 				return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_INPUT", "invalid parent_run_id")
 			}
 			parentRun, pErr := h.Agent.GetRun(ctx, parentRunID)
-			if pErr != nil || parentRun.OrgID != orgID || parentRun.SpaceID != spaceID {
+			if pErr != nil || parentRun.OrgID != orgID || parentRun.SpaceID != spaceID || !h.canAccessConversationBoundRun(ctx, parentRun) {
 				return nil, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "parent run not found")
 			}
 		}
@@ -432,6 +432,11 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			}
 			if restrict {
 				filter.AllowedSpaceIDs = allowedIDs
+			}
+		}
+		if h.Auth != nil {
+			if p, ok := auth.PrincipalFromContext(ctx); ok && !httpx.IsAdminRole(p.User.Role) {
+				filter.PrivateConvOwnerUserID = p.User.ID
 			}
 		}
 		items, err := h.Agent.ListRuns(ctx, filter)
@@ -657,7 +662,24 @@ func (h *Handler) requireRunAccess(ctx context.Context, runID, requiredPerm stri
 	if err := httpx.CheckSpacePermission(ctx, h.Auth, run.SpaceID, requiredPerm); err != nil {
 		return runtimeagent.AgentRun{}, err
 	}
+	if !h.canAccessConversationBoundRun(ctx, run) {
+		return runtimeagent.AgentRun{}, httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", "conversation-bound run access requires run initiator or org admin")
+	}
 	return run, nil
+}
+
+func (h *Handler) canAccessConversationBoundRun(ctx context.Context, run runtimeagent.AgentRun) bool {
+	if h.Auth == nil || strings.TrimSpace(run.ConversationID) == "" {
+		return true
+	}
+	p, ok := auth.PrincipalFromContext(ctx)
+	if !ok {
+		return false
+	}
+	if httpx.IsAdminRole(p.User.Role) {
+		return true
+	}
+	return run.TriggeredByUserID != "" && run.TriggeredByUserID == p.User.ID
 }
 
 func (h *Handler) resolveComputeNode(ctx context.Context, orgID, computeNodeID, computeNodeSlug string) (string, string, error) {

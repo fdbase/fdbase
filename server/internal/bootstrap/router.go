@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -417,14 +418,7 @@ func resolveDefaultTrustedPublicKeys(envCSV string, allowUnsigned bool) []ed2551
 	}
 	merged := manifest.OfficialRootPublicKeys()
 	for _, k := range envKeys {
-		dup := false
-		for _, existing := range merged {
-			if bytes.Equal(existing, k) {
-				dup = true
-				break
-			}
-		}
-		if len(k) == ed25519.PublicKeySize && !dup {
+		if len(k) == ed25519.PublicKeySize && !slices.ContainsFunc(merged, func(existing ed25519.PublicKey) bool { return bytes.Equal(existing, k) }) {
 			merged = append(merged, k)
 		}
 	}

@@ -49,7 +49,7 @@ var forbiddenCoreL3Tables = []string{
 	"mcp_servers",
 	"dev_works",
 	"external_db_connectors",
-	// kb (12)
+	// kb (13)
 	"space_folders",
 	"space_files",
 	"space_file_versions",
@@ -62,6 +62,7 @@ var forbiddenCoreL3Tables = []string{
 	"space_file_fts",
 	"kb_knowledge_gaps",
 	"kb_proposals",
+	"kb_proposal_evidences",
 	// channels (1)
 	"im_channels",
 	// tables (12)

@@ -1,4 +1,4 @@
-import { FileCheck2 } from "lucide-react";
+import { FileCheck2, X } from "lucide-react";
 
 import { ToneButton } from "@/components/ui/button";
 import { ToneConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -18,11 +18,14 @@ export interface SpacesActionDialogsProps {
   uploadQueue: ToneUploadFile[];
   uploadProgress: UploadProgressState | null;
   lastUploadedWashablePath?: string | null;
+  uploadedWashablePaths?: string[];
   onCloseUploadDialog: () => void;
+  onCancelUpload?: () => void;
   onSelectUploadFiles: (files: FileList | File[]) => void;
   onRemoveUploadFile: (id: string) => void;
   onRetryUploadFile: (id: string) => void;
   onWashUploadedFile?: (relPath: string) => void;
+  onClearWashablePath?: (relPath: string) => void;
 
   moveSourcePaths: string[] | null;
   moveTargetInput: string;
@@ -56,11 +59,14 @@ export function SpacesActionDialogs({
   uploadQueue,
   uploadProgress,
   lastUploadedWashablePath,
+  uploadedWashablePaths,
   onCloseUploadDialog,
+  onCancelUpload,
   onSelectUploadFiles,
   onRemoveUploadFile,
   onRetryUploadFile,
   onWashUploadedFile,
+  onClearWashablePath,
   moveSourcePaths,
   moveTargetInput,
   moving,
@@ -85,6 +91,12 @@ export function SpacesActionDialogs({
 }: SpacesActionDialogsProps) {
   const { toneLocale, t } = useI18n();
   const isZh = toneLocale === "zh";
+  const effectiveWashablePaths =
+    uploadedWashablePaths !== undefined
+      ? uploadedWashablePaths
+      : lastUploadedWashablePath
+        ? [lastUploadedWashablePath]
+        : [];
 
   return (
     <>
@@ -102,21 +114,9 @@ export function SpacesActionDialogs({
         locale={toneLocale}
         footer={
           <>
-            {!uploadProgress && lastUploadedWashablePath && onWashUploadedFile && (
-              <ToneButton
-                variant="primary"
-                size="sm"
-                onClick={() => {
-                  onCloseUploadDialog();
-                  onWashUploadedFile(lastUploadedWashablePath);
-                }}
-              >
-                <FileCheck2
-                  className="h-3.5 w-3.5"
-                  strokeWidth={TONE_ICON_STROKE}
-                  absoluteStrokeWidth
-                />
-                {t("kbLiving.wash.uploadGuide")}
+            {uploadProgress && onCancelUpload && (
+              <ToneButton variant="destructive" size="sm" onClick={onCancelUpload}>
+                {t("kbLiving.upload.cancel")}
               </ToneButton>
             )}
             <ToneButton
@@ -130,14 +130,101 @@ export function SpacesActionDialogs({
           </>
         }
       >
-        <ToneFileDropzone
-          files={uploadQueue}
-          disabled={Boolean(uploadProgress)}
-          onFilesSelected={onSelectUploadFiles}
-          onRemoveFile={onRemoveUploadFile}
-          onRetryFile={onRetryUploadFile}
-          locale={toneLocale}
-        />
+        <div className="space-y-4">
+          {uploadProgress && (
+            <div
+              data-slot="upload-dialog-progress"
+              role="status"
+              aria-live="polite"
+              className="flex items-center justify-between gap-3 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-3.5 py-2.5 text-[length:var(--tone-text-xs)]"
+            >
+              <span className="tone-tabular truncate font-medium text-[var(--tone-ink)]">
+                {t("vault.uploadingPart", {
+                  name: uploadProgress.fileName,
+                  part: uploadProgress.part,
+                  total: uploadProgress.totalParts,
+                  percent: uploadProgress.percent,
+                })}
+              </span>
+              <span className="tone-tabular shrink-0 font-medium text-[var(--tone-ink-muted)]">
+                {uploadProgress.percent}%
+              </span>
+            </div>
+          )}
+
+          <ToneFileDropzone
+            files={uploadQueue}
+            disabled={Boolean(uploadProgress)}
+            onFilesSelected={onSelectUploadFiles}
+            onRemoveFile={onRemoveUploadFile}
+            onRetryFile={onRetryUploadFile}
+            locale={toneLocale}
+          />
+
+          {!uploadProgress && effectiveWashablePaths.length > 0 && onWashUploadedFile && (
+            <div
+              data-slot="upload-washable-list"
+              className="space-y-2 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-3"
+            >
+              <div className="text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-secondary)]">
+                {t("kbLiving.upload.washableListTitle", {
+                  count: effectiveWashablePaths.length,
+                })}
+              </div>
+              <div className="max-h-40 space-y-1.5 overflow-y-auto">
+                {effectiveWashablePaths.map((relPath) => {
+                  const fileName = relPath.split("/").pop() || relPath;
+                  return (
+                    <div
+                      key={relPath}
+                      className="flex items-center justify-between gap-2 rounded-[var(--tone-radius-sm)] border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-surface)] px-2.5 py-1.5"
+                    >
+                      <span
+                        title={relPath}
+                        className="min-w-0 truncate text-[length:var(--tone-text-xs)] font-medium text-[var(--tone-ink)]"
+                      >
+                        {fileName}
+                      </span>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <ToneButton
+                          type="button"
+                          variant="primary"
+                          size="xs"
+                          onClick={() => {
+                            onCloseUploadDialog();
+                            onWashUploadedFile(relPath);
+                          }}
+                        >
+                          <FileCheck2
+                            className="h-3.5 w-3.5"
+                            strokeWidth={TONE_ICON_STROKE}
+                            absoluteStrokeWidth
+                          />
+                          {t("kbLiving.wash.action")}
+                        </ToneButton>
+                        {onClearWashablePath && (
+                          <ToneButton
+                            type="button"
+                            variant="ghost"
+                            size="xs"
+                            aria-label={`${t("kbLiving.upload.washableClear")} ${fileName}`}
+                            onClick={() => onClearWashablePath(relPath)}
+                          >
+                            <X
+                              className="h-3.5 w-3.5"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                            />
+                          </ToneButton>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
       </ToneDialog>
 
       {/* Rename / Move (Single or Batch) Dialog */}

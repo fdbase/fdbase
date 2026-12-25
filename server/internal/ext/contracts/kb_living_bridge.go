@@ -1,6 +1,14 @@
 package contracts
 
-import "context"
+import (
+	"context"
+	"errors"
+)
+
+// ErrUnavailable signals that an optional Living KB runtime dependency (such as WashLLMRunner
+// when no model provider is configured or its circuit breaker is open) is temporarily unavailable
+// and callers should gracefully fall back to deterministic processing.
+var ErrUnavailable = errors.New("contracts: living kb capability unavailable")
 
 // Canonical Cordis token IDs for Living KB P1 L2 bridges (Rule 9b pure string constants).
 const (

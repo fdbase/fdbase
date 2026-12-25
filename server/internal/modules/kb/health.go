@@ -84,9 +84,19 @@ func (s *VFSService) GetSpaceKBHealth(
 	if err != nil {
 		return nil, err
 	}
+	// Preload space restricted ACL policies ONCE for the entire health summary (eliminates 70+ redundant DB lookups).
+	policies, err := s.loadSpaceRestrictedPolicies(ctx, space.ID)
+	if err != nil {
+		return nil, err
+	}
 	if normPath != "" {
-		if _, err := s.EnforcePathACL(ctx, space.ID, normPath, true, caller, l1SpacePerm, ACLPermRead); err != nil {
-			return nil, err
+		if len(policies) > 0 {
+			eff, _ := evaluatePathWithPolicies(policies, normPath, true, caller, l1SpacePerm)
+			if aclPermRank(eff) < aclPermRank(ACLPermRead) {
+				return nil, ErrACLForbidden
+			}
+		} else if aclPermRank(l1SpacePerm) < aclPermRank(ACLPermRead) {
+			return nil, ErrACLForbidden
 		}
 	}
 
@@ -261,7 +271,12 @@ func (s *VFSService) GetSpaceKBHealth(
 		); err != nil {
 			return nil, fmt.Errorf("kb: scan attention doc: %w", err)
 		}
-		if _, aclErr := s.EnforcePathACL(ctx, space.ID, doc.RelPath, false, caller, l1SpacePerm, ACLPermRead); aclErr != nil {
+		if len(policies) > 0 {
+			eff, _ := evaluatePathWithPolicies(policies, doc.RelPath, false, caller, l1SpacePerm)
+			if aclPermRank(eff) < aclPermRank(ACLPermRead) {
+				continue
+			}
+		} else if aclPermRank(l1SpacePerm) < aclPermRank(ACLPermRead) {
 			continue
 		}
 		doc.Name = path.Base(doc.RelPath)
@@ -278,7 +293,6 @@ func (s *VFSService) GetSpaceKBHealth(
 
 	// Count pending proposals (ACL-filtered) & query S1 desensitization security alerts (ACL-filtered).
 	if s.hasProposalsTable(ctx) {
-		policies, _ := s.loadSpaceRestrictedPolicies(ctx, space.ID)
 		if len(policies) == 0 {
 			if normPath == "" {
 				_ = s.pool.QueryRow(ctx, `
@@ -342,7 +356,12 @@ func (s *VFSService) GetSpaceKBHealth(
 			if scanErr := secRows.Scan(&a.FileID, &a.RelPath, &a.Reason, &a.UpdatedAt); scanErr != nil {
 				continue
 			}
-			if _, aclErr := s.EnforcePathACL(ctx, space.ID, a.RelPath, false, caller, l1SpacePerm, ACLPermRead); aclErr != nil {
+			if len(policies) > 0 {
+				eff, _ := evaluatePathWithPolicies(policies, a.RelPath, false, caller, l1SpacePerm)
+				if aclPermRank(eff) < aclPermRank(ACLPermRead) {
+					continue
+				}
+			} else if aclPermRank(l1SpacePerm) < aclPermRank(ACLPermRead) {
 				continue
 			}
 			a.Name = path.Base(a.RelPath)

@@ -153,9 +153,19 @@ func (s *VFSService) SoftDeleteEntry(ctx context.Context, spaceSlug, relPath, ac
 		rows.Close()
 	}
 
+	var expiredApprovals []string
+	if kind == "folder" {
+		expIDs, expErr := s.expireProposalsForDeleteTx(ctx, tx, space.ID, cleanPath, true)
+		if expErr != nil {
+			return nil, expErr
+		}
+		expiredApprovals = expIDs
+	}
+
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("kb: commit folder soft delete tx: %w", err)
 	}
+	s.cancelProposalApprovalsPostCommit(ctx, expiredApprovals, actorID, "target folder deleted")
 
 	var deletedFileURIs []string
 	if len(deletedFileIDs) > 0 {

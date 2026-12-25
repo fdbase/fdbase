@@ -34,6 +34,14 @@ export function WikiConflictMerge({
   const { t, toneLocale } = useI18n();
   const [manualMode, setManualMode] = useState(false);
   const [mergedDraft, setMergedDraft] = useState(localContent);
+  const [prevConflictInputs, setPrevConflictInputs] = useState({ localContent, serverContent });
+  if (
+    prevConflictInputs.localContent !== localContent ||
+    prevConflictInputs.serverContent !== serverContent
+  ) {
+    setPrevConflictInputs({ localContent, serverContent });
+    setMergedDraft(localContent);
+  }
   const [savingSuggestion, setSavingSuggestion] = useState(false);
 
   const busy = saving || savingSuggestion;
@@ -155,10 +163,12 @@ export function WikiConflictMerge({
         </div>
       ) : (
         <ToneDiffViewer
+          key={`${fileName}:${serverContent.length}:${localContent.length}`}
           filename={fileName}
           oldCode={serverContent}
           newCode={localContent}
           defaultViewMode="split"
+          readOnly
           locale={toneLocale}
           className="max-h-[320px] overflow-y-auto"
         />

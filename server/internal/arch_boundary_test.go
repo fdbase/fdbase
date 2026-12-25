@@ -884,6 +884,7 @@ func TestConversationsModuleExternalImportRatchet(t *testing.T) {
 		"internal/compose/providers/mcp_builtin.go",
 		"internal/bootstrap/daemon.go",
 		"internal/bootstrap/runtime_helpers.go",
+		"internal/bootstrap/slices_foundation.go",
 		"internal/api/agent/routes.go",
 		"internal/api/fabric/routes.go",
 		"internal/runtime/agent/runner.go",

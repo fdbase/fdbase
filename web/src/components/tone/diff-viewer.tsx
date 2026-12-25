@@ -52,6 +52,8 @@ export interface ToneDiffViewerProps {
   defaultViewMode?: "unified" | "split";
   onViewModeChange?: (mode: "unified" | "split") => void;
   onDecision?: (hunkId: string, decision: "accepted" | "rejected" | "pending") => void;
+  /** Read-only display mode: hides per-hunk accept/reject buttons and header "Accept all" button. */
+  readOnly?: boolean;
   /** Optional raw before/after text to auto-generate Myers diff hunks via `diff` (`structuredPatch`). */
   oldCode?: string;
   newCode?: string;
@@ -59,6 +61,46 @@ export interface ToneDiffViewerProps {
   locale?: ToneLocale;
   className?: string;
 }
+
+const MAX_INLINE_DIFF_PAIRS = 120;
+const LARGE_DIFF_BYTES = 100_000;
+const LARGE_DIFF_LINES = 1_500;
+const INITIAL_VISIBLE_LINES = 300;
+const INITIAL_VISIBLE_HUNKS = 8;
+
+const DIFF_LABELS_ZH = {
+  changedFiles: "变更文件列表",
+  viewMode: "差异视图模式",
+  unified: "合并视图",
+  split: "分栏对比",
+  acceptAll: "全部接受",
+  reject: "拒绝",
+  accept: "接受",
+  accepted: "已接受",
+  rejected: "已拒绝",
+  undo: "撤销",
+  expandHidden: (count: number) => `展开隐藏的 ${count} 行上下文`,
+  largeDiffNotice: (lines: number, hunks: number) =>
+    `变更内容较长，已优先展示前段差异（剩余 ${lines} 行 / ${hunks} 段）`,
+  expandRemaining: "展开剩余变更",
+} as const;
+
+const DIFF_LABELS_EN = {
+  changedFiles: "Changed files",
+  viewMode: "Diff view mode",
+  unified: "Unified",
+  split: "Side-by-Side",
+  acceptAll: "Accept all",
+  reject: "Reject",
+  accept: "Accept",
+  accepted: "Accepted",
+  rejected: "Rejected",
+  undo: "Undo",
+  expandHidden: (count: number) => `Expand ${count} hidden lines`,
+  largeDiffNotice: (lines: number, hunks: number) =>
+    `Large diff truncated for responsiveness (${lines} lines / ${hunks} hunks remaining)`,
+  expandRemaining: "Expand remaining changes",
+} as const;
 
 interface WordDiffSegment {
   text: string;
@@ -134,10 +176,14 @@ function computeWordDiffPair(
   };
 }
 
-function computeInlineDiffMap(lines: ReadonlyArray<ToneDiffLine>): Map<number, WordDiffSegment[]> {
+function computeInlineDiffMap(
+  lines: ReadonlyArray<ToneDiffLine>,
+  pairBudget: { remaining: number } = { remaining: MAX_INLINE_DIFF_PAIRS },
+): Map<number, WordDiffSegment[]> {
   const segMap = new Map<number, WordDiffSegment[]>();
+  if (pairBudget.remaining <= 0) return segMap;
   let i = 0;
-  while (i < lines.length) {
+  while (i < lines.length && pairBudget.remaining > 0) {
     if (lines[i].kind === "context") {
       i += 1;
       continue;
@@ -151,11 +197,13 @@ function computeInlineDiffMap(lines: ReadonlyArray<ToneDiffLine>): Map<number, W
     }
     const pairCount = Math.min(delIndices.length, addIndices.length);
     for (let k = 0; k < pairCount; k += 1) {
+      if (pairBudget.remaining <= 0) break;
       const delIdx = delIndices[k]!;
       const addIdx = addIndices[k]!;
       const oldLine = lines[delIdx]!.content;
       const newLine = lines[addIdx]!.content;
       if (oldLine.length + newLine.length > 2_000) continue;
+      pairBudget.remaining -= 1;
       const { oldSegs, newSegs } = computeWordDiffPair(oldLine, newLine);
       segMap.set(delIdx, oldSegs);
       segMap.set(addIdx, newSegs);
@@ -332,6 +380,56 @@ function countFileDiffStats(hunks: ReadonlyArray<ToneDiffHunk>): { adds: number;
   return { adds, dels };
 }
 
+function measureHunksSize(hunks: ReadonlyArray<ToneDiffHunk>): { lines: number; bytes: number } {
+  let lines = 0;
+  let bytes = 0;
+  for (const h of hunks) {
+    lines += h.lines.length;
+    for (const l of h.lines) {
+      bytes += l.content.length + 2;
+    }
+  }
+  return { lines, bytes };
+}
+
+function sliceVisibleHunks(hunks: ReadonlyArray<ToneDiffHunk>): {
+  visibleHunks: ReadonlyArray<ToneDiffHunk>;
+  hiddenLines: number;
+  hiddenHunks: number;
+} {
+  const visible: ToneDiffHunk[] = [];
+  let lineCount = 0;
+  let hiddenLines = 0;
+  let hiddenHunks = 0;
+
+  for (let idx = 0; idx < hunks.length; idx += 1) {
+    const hunk = hunks[idx]!;
+    if (visible.length >= INITIAL_VISIBLE_HUNKS || lineCount >= INITIAL_VISIBLE_LINES) {
+      hiddenHunks += 1;
+      hiddenLines += hunk.lines.length;
+      continue;
+    }
+    const remainingBudget = INITIAL_VISIBLE_LINES - lineCount;
+    if (hunk.lines.length <= remainingBudget) {
+      visible.push(hunk);
+      lineCount += hunk.lines.length;
+    } else if (visible.length === 0 || remainingBudget >= 30) {
+      visible.push({
+        ...hunk,
+        lines: hunk.lines.slice(0, remainingBudget),
+      });
+      lineCount += remainingBudget;
+      hiddenLines += hunk.lines.length - remainingBudget;
+      hiddenHunks += 1;
+    } else {
+      hiddenHunks += 1;
+      hiddenLines += hunk.lines.length;
+    }
+  }
+
+  return { visibleHunks: visible, hiddenLines, hiddenHunks };
+}
+
 export function ToneDiffViewer({
   filename,
   language,
@@ -346,17 +444,21 @@ export function ToneDiffViewer({
   defaultViewMode = "unified",
   onViewModeChange,
   onDecision,
+  readOnly = false,
   onApplyAll,
   locale: localeProp,
   className = "",
 }: ToneDiffViewerProps) {
   const isZh = isToneZhLocale(useToneLocale(localeProp));
+  const labels = isZh ? DIFF_LABELS_ZH : DIFF_LABELS_EN;
+  const interactive = !readOnly && Boolean(onDecision);
   const [internalMode, setInternalMode] = React.useState<"unified" | "split">(defaultViewMode);
   const [internalDecisions, setInternalDecisions] = React.useState<
     Record<string, "pending" | "accepted" | "rejected">
   >({});
   const [internalFileId, setInternalFileId] = React.useState<string>(() => files?.[0]?.id ?? "");
   const [expandedContexts, setExpandedContexts] = React.useState<Set<string>>(() => new Set());
+  const [expandedLargeFiles, setExpandedLargeFiles] = React.useState<Set<string>>(() => new Set());
 
   const computedHunks = React.useMemo(() => {
     if (hunks && hunks.length > 0) return hunks;
@@ -416,6 +518,21 @@ export function ToneDiffViewer({
   };
 
   const stats = React.useMemo(() => countFileDiffStats(activeHunks), [activeHunks]);
+  const diffSize = React.useMemo(() => measureHunksSize(activeHunks), [activeHunks]);
+  const rawInputBytes = (oldCode?.length ?? 0) + (newCode?.length ?? 0);
+  const isLargeDiff =
+    diffSize.lines > LARGE_DIFF_LINES ||
+    diffSize.bytes > LARGE_DIFF_BYTES ||
+    rawInputBytes > LARGE_DIFF_BYTES;
+  const largeDiffKey = `${activeFile.id}::${activeHunks.length}::${diffSize.lines}`;
+  const isLargeDiffExpanded = expandedLargeFiles.has(largeDiffKey);
+  const { visibleHunks, hiddenLines, hiddenHunks } = React.useMemo(() => {
+    if (!isLargeDiff || isLargeDiffExpanded) {
+      return { visibleHunks: activeHunks, hiddenLines: 0, hiddenHunks: 0 };
+    }
+    return sliceVisibleHunks(activeHunks);
+  }, [activeHunks, isLargeDiff, isLargeDiffExpanded]);
+
   const fileStatsById = React.useMemo(() => {
     const map = new Map<string, { adds: number; dels: number }>();
     if (files) {
@@ -425,12 +542,15 @@ export function ToneDiffViewer({
   }, [files]);
   const segMapsByHunkKey = React.useMemo(() => {
     const map = new Map<string, Map<number, WordDiffSegment[]>>();
-    for (const hunk of activeHunks) {
-      map.set(`${activeFile.id}::${hunk.id}`, computeInlineDiffMap(hunk.lines));
+    const pairBudget = { remaining: MAX_INLINE_DIFF_PAIRS };
+    for (const hunk of visibleHunks) {
+      map.set(`${activeFile.id}::${hunk.id}`, computeInlineDiffMap(hunk.lines, pairBudget));
     }
     return map;
-  }, [activeFile.id, activeHunks]);
-  const pendingCount = activeHunks.filter((h) => getDecision(h) === "pending").length;
+  }, [activeFile.id, visibleHunks]);
+  const pendingCount = interactive
+    ? activeHunks.filter((h) => getDecision(h) === "pending").length
+    : 0;
 
   return (
     <div data-slot="tone-diff-viewer" className={toneCn("tone-card overflow-hidden", className)}>
@@ -438,7 +558,7 @@ export function ToneDiffViewer({
       {hasMultiFiles && files && files.length > 1 && (
         <div className="tone-scrollbar overflow-x-auto border-b border-[var(--tone-border)] bg-[var(--tone-bg-recessed)] px-2.5 py-1.5">
           <ToneSegmentedControl<string>
-            ariaLabel={isZh ? "变更文件列表" : "Changed files"}
+            ariaLabel={labels.changedFiles}
             size="sm"
             value={activeFile.id}
             onChange={selectFile}
@@ -500,16 +620,16 @@ export function ToneDiffViewer({
 
         <div className="flex flex-wrap items-center gap-2">
           <ToneSegmentedControl<"unified" | "split">
-            ariaLabel={isZh ? "差异视图模式" : "Diff view mode"}
+            ariaLabel={labels.viewMode}
             size="sm"
             value={mode}
             onChange={setMode}
             options={[
-              { value: "unified", label: isZh ? "合并视图" : "Unified" },
-              { value: "split", label: isZh ? "分栏对比" : "Side-by-Side" },
+              { value: "unified", label: labels.unified },
+              { value: "split", label: labels.split },
             ]}
           />
-          {pendingCount > 0 && (
+          {interactive && pendingCount > 0 && (
             <ToneButton
               variant="primary"
               size="sm"
@@ -521,7 +641,7 @@ export function ToneDiffViewer({
               }}
             >
               <Check size={12} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-              <span>{isZh ? "全部接受" : "Accept all"}</span>
+              <span>{labels.acceptAll}</span>
             </ToneButton>
           )}
         </div>
@@ -529,8 +649,8 @@ export function ToneDiffViewer({
 
       {/* Hunks */}
       <div className="divide-y divide-[var(--tone-border)]">
-        {activeHunks.map((hunk) => {
-          const decision = getDecision(hunk);
+        {visibleHunks.map((hunk) => {
+          const decision = interactive ? getDecision(hunk) : "pending";
           const hunkKey = `${activeFile.id}::${hunk.id}`;
           const segMap = segMapsByHunkKey.get(hunkKey) ?? new Map<number, WordDiffSegment[]>();
           const unifiedEntries =
@@ -553,48 +673,44 @@ export function ToneDiffViewer({
                   {hunk.header}
                 </code>
 
-                <div className="flex shrink-0 items-center gap-1.5">
-                  {decision === "pending" ? (
-                    <>
-                      <ToneButton
-                        variant="secondary"
-                        size="sm"
-                        onClick={() => handleDecision(hunk.id, "rejected")}
-                      >
-                        <X size={12} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-                        <span>{isZh ? "拒绝" : "Reject"}</span>
-                      </ToneButton>
-                      <ToneButton
-                        variant="primary"
-                        size="sm"
-                        onClick={() => handleDecision(hunk.id, "accepted")}
-                      >
-                        <Check size={12} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-                        <span>{isZh ? "接受" : "Accept"}</span>
-                      </ToneButton>
-                    </>
-                  ) : (
-                    <div className="inline-flex items-center gap-2">
-                      <ToneBadge tone={decision === "accepted" ? "success" : "destructive"}>
-                        {decision === "accepted"
-                          ? isZh
-                            ? "已接受"
-                            : "Accepted"
-                          : isZh
-                            ? "已拒绝"
-                            : "Rejected"}
-                      </ToneBadge>
-                      <ToneButton
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => handleDecision(hunk.id, "pending")}
-                      >
-                        <RotateCcw size={11} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-                        <span>{isZh ? "撤销" : "Undo"}</span>
-                      </ToneButton>
-                    </div>
-                  )}
-                </div>
+                {interactive && (
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {decision === "pending" ? (
+                      <>
+                        <ToneButton
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => handleDecision(hunk.id, "rejected")}
+                        >
+                          <X size={12} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                          <span>{labels.reject}</span>
+                        </ToneButton>
+                        <ToneButton
+                          variant="primary"
+                          size="sm"
+                          onClick={() => handleDecision(hunk.id, "accepted")}
+                        >
+                          <Check size={12} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                          <span>{labels.accept}</span>
+                        </ToneButton>
+                      </>
+                    ) : (
+                      <div className="inline-flex items-center gap-2">
+                        <ToneBadge tone={decision === "accepted" ? "success" : "destructive"}>
+                          {decision === "accepted" ? labels.accepted : labels.rejected}
+                        </ToneBadge>
+                        <ToneButton
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => handleDecision(hunk.id, "pending")}
+                        >
+                          <RotateCcw size={11} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+                          <span>{labels.undo}</span>
+                        </ToneButton>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Code Lines */}
@@ -623,11 +739,7 @@ export function ToneDiffViewer({
                               strokeWidth={TONE_ICON_STROKE}
                               absoluteStrokeWidth
                             />
-                            <span className="tone-tabular">
-                              {isZh
-                                ? `展开隐藏的 ${entry.count} 行上下文`
-                                : `Expand ${entry.count} hidden lines`}
-                            </span>
+                            <span className="tone-tabular">{labels.expandHidden(entry.count)}</span>
                           </button>
                         );
                       }
@@ -694,11 +806,7 @@ export function ToneDiffViewer({
                               strokeWidth={TONE_ICON_STROKE}
                               absoluteStrokeWidth
                             />
-                            <span className="tone-tabular">
-                              {isZh
-                                ? `展开隐藏的 ${row.count} 行上下文`
-                                : `Expand ${row.count} hidden lines`}
-                            </span>
+                            <span className="tone-tabular">{labels.expandHidden(row.count)}</span>
                           </button>
                         );
                       }
@@ -786,6 +894,33 @@ export function ToneDiffViewer({
             </div>
           );
         })}
+        {hiddenLines > 0 && (
+          <div
+            data-slot="tone-diff-truncated"
+            className="flex flex-wrap items-center justify-between gap-2 bg-[var(--tone-bg-subtle)] px-3.5 py-2.5"
+          >
+            <span className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
+              {labels.largeDiffNotice(hiddenLines, hiddenHunks)}
+            </span>
+            <ToneButton
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                triggerToneHaptic("selection");
+                triggerToneSound("tick");
+                setExpandedLargeFiles((prev) => {
+                  const next = new Set(prev);
+                  next.add(largeDiffKey);
+                  return next;
+                });
+              }}
+            >
+              <UnfoldVertical size={12} strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+              <span>{labels.expandRemaining}</span>
+            </ToneButton>
+          </div>
+        )}
       </div>
     </div>
   );

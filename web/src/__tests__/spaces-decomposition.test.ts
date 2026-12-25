@@ -123,7 +123,7 @@ describe("SpacesView pure helpers (spaces-view-helpers.ts)", () => {
         activeGitKey: null,
         isZh: true,
       }),
-      "Git 知识库",
+      "外部同步来源",
     );
     assert.equal(
       resolveMobileDetailTitle({
@@ -132,7 +132,7 @@ describe("SpacesView pure helpers (spaces-view-helpers.ts)", () => {
         activeGitKey: null,
         isZh: false,
       }),
-      "Git Repositories",
+      "External Sync Sources",
     );
     assert.equal(
       resolveMobileDetailTitle({
@@ -168,7 +168,7 @@ describe("SpacesView pure helpers (spaces-view-helpers.ts)", () => {
         activeGitKey: null,
         isZh: true,
       }),
-      "文件预览",
+      "知识馆首页",
     );
   });
 

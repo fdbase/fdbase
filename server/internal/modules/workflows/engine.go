@@ -337,14 +337,28 @@ func (s *Service) HandleDomainEvent(ctx context.Context, evt *extsdk.DomainEvent
 		}
 		return err
 
-	case extsdk.EventVFSFileUpserted, extsdk.EventBaseRecordUpserted,
-		extsdk.EventKBSourceIndexed, extsdk.EventAgentRunFinished,
+	case extsdk.EventVFSFileUpserted, "vfs.entry.moved",
+		extsdk.EventBaseRecordUpserted,
+		extsdk.EventKBSourceIndexed,
+		extsdk.EventKBDocDraftCreated,
+		extsdk.EventKBDocReviewRequested,
+		extsdk.EventKBDocPublished,
+		extsdk.EventKBDocDeprecated,
+		extsdk.EventKBDocACLChanged,
+		extsdk.EventKBDocReviewDue,
+		extsdk.EventKBDocReviewOverdue,
+		extsdk.EventKBGapDetected,
+		extsdk.EventAgentRunFinished,
 		"ext.meetings.ingested", "ext.meetings.enhanced", "ext.meetings.action_item.updated":
-		if strings.TrimSpace(evt.SpaceID) == "" {
+		spaceID := strings.TrimSpace(evt.SpaceID)
+		if spaceID == "" {
+			spaceID = extractStringField(evt.Data, "space_id")
+		}
+		if spaceID == "" {
 			return nil
 		}
 		wfs, err := s.ListWorkflows(ctx, ListWorkflowsFilter{
-			SpaceID:     evt.SpaceID,
+			SpaceID:     spaceID,
 			TriggerType: TriggerEvent,
 			EnabledOnly: true,
 		})

@@ -15,6 +15,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/api/httpx"
 	apikb "github.com/fdbase/fdbase/server/internal/api/kb"
 	apiops "github.com/fdbase/fdbase/server/internal/api/ops"
+	apirefinery "github.com/fdbase/fdbase/server/internal/api/refinery"
 	apisamples "github.com/fdbase/fdbase/server/internal/api/samples"
 	apitables "github.com/fdbase/fdbase/server/internal/api/tables"
 	"github.com/fdbase/fdbase/server/internal/compose/apibridge"
@@ -29,6 +30,8 @@ import (
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/internal/modules/channels"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
+	"github.com/fdbase/fdbase/server/internal/modules/ragpgvector"
+	"github.com/fdbase/fdbase/server/internal/modules/refinery"
 	"github.com/fdbase/fdbase/server/internal/modules/samples"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	platformcrypto "github.com/fdbase/fdbase/server/internal/platform/crypto"
@@ -223,6 +226,76 @@ func sliceChannels() BuiltinSlice {
 	}
 }
 
+// ActivateRAGPluginIfEnabled activates optional ext-rag-pgvector when enabled.
+func ActivateRAGPluginIfEnabled(ctx context.Context, st *BuiltinBootstrapState) error {
+	if st == nil || st.Container == nil || !st.RAGEnabled || st.DBMgr == nil {
+		return nil
+	}
+	ragPlugin := builtinPlugin{
+		manifest: ragpgvector.ManifestV2(),
+		apply: func(s *extruntime.Scope) error {
+			mod := ragpgvector.NewModule(ragpgvector.Config{Pool: st.DBMgr.Pooled(), DirectPool: st.DBMgr.Direct(), EventBus: st.EventBus, Admission: st.MemAdmission})
+			if err := mod.Init(ctx, nil); err != nil {
+				return fmt.Errorf("init %s: %w", ragpgvector.ModuleSlug, err)
+			}
+			if err := mod.Start(ctx); err != nil {
+				return fmt.Errorf("start %s: %w", ragpgvector.ModuleSlug, err)
+			}
+			if err := registerBuiltinModuleInScope(st, s, mod); err != nil {
+				_ = mod.Stop(ctx)
+				return fmt.Errorf("register %s in extRegistry: %w", ragpgvector.ModuleSlug, err)
+			}
+			s.Defer(func(dCtx context.Context) error { return mod.Stop(dCtx) })
+			s.MountRoute("/api/v1/ext/routes/"+ragpgvector.ModuleSlug, PluginStatusHandler(ragpgvector.ModuleSlug))
+			chunkStore := mod.Store()
+			extruntime.Provide(s, CapChunkIndex, contracts.ChunkIndexStore(chunkStore))
+			if st.Store != nil {
+				s.RegisterResolver(nil, &providers.DocumentChunkFallbackResolver{Store: st.Store, ChunkIndex: chunkStore})
+			}
+			return nil
+		},
+	}
+	if err := st.Container.Register(ragPlugin); err != nil {
+		return err
+	}
+	return st.Container.ActivatePlugin(ctx, ragpgvector.ModuleSlug)
+}
+
+// ActivateRefineryPluginIfEnabled registers and activates optional ext-refinery when RefineryActive is true.
+func ActivateRefineryPluginIfEnabled(ctx context.Context, st *BuiltinBootstrapState) error {
+	if st == nil || st.Container == nil || !st.RefineryActive {
+		return nil
+	}
+	kbRefinery, _ := GetService(st.Services, CapRefineryService)
+	if kbRefinery == nil {
+		return nil
+	}
+	kbEmbedder, _ := GetService(st.Services, CapKBEmbedder)
+	var qEmb contracts.QueryEmbedder
+	if kbEmbedder != nil {
+		qEmb = kbEmbedder
+	}
+	kbVFS, _ := GetService(st.Services, CapKBVFS)
+	var vfsBridge contracts.VFSRefineryBridge
+	if kbVFS != nil {
+		vfsBridge = kbVFS
+	}
+	refPlugin := refinery.NewPlugin(refinery.PluginConfig{
+		Version: config.Version, DataDir: st.Cfg.DataDir, VFS: vfsBridge, EventBus: st.EventBus,
+		Admission: st.MemAdmission, Embedder: kbEmbedder, QueryEmbedder: qEmb, Service: kbRefinery,
+		MountHTTP: func(s *extruntime.Scope, svc *refinery.RefineryService, _ contracts.QueryEmbedder) error {
+			RegisterRefineryJobHandlers(st.JobPool, svc)
+			h := &apirefinery.Handler{Auth: st.AuthSvc, Store: st.Store, Refinery: svc, Jobs: st.JobPool}
+			s.Defer(func(context.Context) error { h.SetRefinery(nil); return nil })
+			extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(h))
+			return nil
+		},
+	})
+	if err := st.Container.Register(refPlugin); err != nil {
+		return err
+	}
+	return st.Container.ActivatePlugin(ctx, refinery.ModuleSlug)
+}
 func sliceSamples() BuiltinSlice {
 	return BuiltinSlice{
 		Slug:             samples.ModuleSlug,

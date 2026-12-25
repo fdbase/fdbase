@@ -139,8 +139,9 @@ var knownDomainTables = map[string]string{
 	"kb_acl_policies":     "internal/modules/kb",
 	"kb_acl_entries":      "internal/modules/kb",
 	"space_file_fts":      "internal/modules/kb",
-	"kb_knowledge_gaps":   "internal/modules/kb",
-	"kb_proposals":        "internal/modules/kb",
+	"kb_knowledge_gaps":     "internal/modules/kb",
+	"kb_proposals":          "internal/modules/kb",
+	"kb_proposal_evidences": "internal/modules/kb",
 
 	// Module: tables
 	"tables":                 "internal/modules/tables",

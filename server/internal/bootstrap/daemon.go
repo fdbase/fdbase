@@ -259,9 +259,10 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 	}
 	for _, pair := range []struct {
 		mod, q string
-	}{{tables.ModuleSlug, platformjobs.QueueTableRecalc}, {workflows.ModuleSlug, platformjobs.QueueWorkflowAsync}, {connectors.ModuleSlug, connectors.QueueConnectorSync}} {
+		w      int
+	}{{kb.ModuleSlug, platformjobs.QueueKBGardener, 4}, {tables.ModuleSlug, platformjobs.QueueTableRecalc, 2}, {workflows.ModuleSlug, platformjobs.QueueWorkflowAsync, 2}, {connectors.ModuleSlug, connectors.QueueConnectorSync, 2}} {
 		if enabledModules[pair.mod] {
-			jobQueues[pair.q] = platformjobs.QueueConfig{MaxWorkers: 2}
+			jobQueues[pair.q] = platformjobs.QueueConfig{MaxWorkers: pair.w}
 		}
 	}
 	jobPool, err := platformjobs.NewWorkerPool(platformjobs.WorkerPoolConfig{

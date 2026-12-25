@@ -48149,6 +48149,15 @@
           {
             "explode": false,
             "in": "query",
+            "name": "summary_only",
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
             "name": "limit",
             "schema": {
               "default": 50,

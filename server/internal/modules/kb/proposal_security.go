@@ -3,10 +3,17 @@ package kb
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"path"
 	"regexp"
 	"strings"
+	"unicode"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
@@ -74,8 +81,47 @@ var promptInjectionRules = []injectionRule{
 	},
 }
 
+// isInvisibleInjectionObfuscationRune reports whether r is a zero-width, soft-hyphen,
+// BiDi override/isolate, or invisible formatting character commonly used to evade regex guards.
+func isInvisibleInjectionObfuscationRune(r rune) bool {
+	switch {
+	case r == 0x00AD || r == 0x034F || r == 0x061C || r == 0x180E || r == 0xFEFF:
+		return true
+	case r >= 0x200B && r <= 0x200F: // ZWSP, ZWNJ, ZWJ, LRM, RLM
+		return true
+	case r >= 0x202A && r <= 0x202E: // LRE, RLE, PDF, LRO, RLO
+		return true
+	case r >= 0x2060 && r <= 0x2069: // WJ, invisible math ops, LRI/RLI/FSI/PDI
+		return true
+	case r >= 0xE0000 && r <= 0xE007F: // Unicode Tags block
+		return true
+	case unicode.Is(unicode.Cf, r):
+		return true
+	default:
+		return false
+	}
+}
+
+// normalizeTextForInjectionScan strips zero-width / BiDi invisible characters and applies
+// Unicode NFKC normalization so full-width / compatibility homoglyph obfuscations cannot evade S5.
+func normalizeTextForInjectionScan(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(raw))
+	for _, r := range raw {
+		if isInvisibleInjectionObfuscationRune(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return norm.NFKC.String(b.String())
+}
+
 // DetectPromptInjection deterministically scans external document/proposal text for indirect
-// prompt injection signals (ADR-0007 S5). Zero LLM involvement; fail-safe pattern matching.
+// prompt injection signals (ADR-0007 S5) after Unicode NFKC normalization and invisible/BiDi
+// character stripping. Zero LLM involvement; fail-safe pattern matching.
 func DetectPromptInjection(texts ...string) (bool, []string) {
 	seen := make(map[string]struct{})
 	var signals []string
@@ -83,8 +129,9 @@ func DetectPromptInjection(texts ...string) (bool, []string) {
 		if strings.TrimSpace(raw) == "" {
 			continue
 		}
+		cleaned := normalizeTextForInjectionScan(raw)
 		for _, r := range promptInjectionRules {
-			if r.re.MatchString(raw) {
+			if r.re.MatchString(cleaned) || (cleaned != raw && r.re.MatchString(raw)) {
 				key := r.id + ": " + r.msg
 				if _, dup := seen[key]; !dup {
 					seen[key] = struct{}{}
@@ -94,6 +141,33 @@ func DetectPromptInjection(texts ...string) (bool, []string) {
 		}
 	}
 	return len(signals) > 0, signals
+}
+
+// collectEvidenceScanTexts extracts all user-controllable text fields from EvidenceRef slices
+// so prompt injections hidden inside evidence_uris metadata cannot smuggle into proposals.
+func collectEvidenceScanTexts(evidence []EvidenceRef) []string {
+	if len(evidence) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(evidence)*4)
+	for _, ev := range evidence {
+		if ev.Title != "" {
+			out = append(out, ev.Title)
+		}
+		if ev.Excerpt != "" {
+			out = append(out, ev.Excerpt)
+		}
+		if ev.Anchor != "" {
+			out = append(out, ev.Anchor)
+		}
+		if ev.URI != "" {
+			out = append(out, ev.URI)
+		}
+		if ev.RelPath != "" {
+			out = append(out, ev.RelPath)
+		}
+	}
+	return out
 }
 
 // --- S2 Deterministic Risk Calculation (Fail-Closed) ---
@@ -140,11 +214,29 @@ func ComputeProposalRiskLevel(spaceKind, authorityTier, proposalType string, cha
 }
 
 // ProposalRiskClassifier returns an approvals.RiskClassifier for kb:proposal_apply
-// enforcing Fail-Closed RiskHigh whenever ContextSummary omits a valid risk_level (ADR-0007 S2).
+// enforcing Fail-Closed RiskHigh whenever server-generated Payload omits or corrupts risk_level (ADR-0007 S2).
+// Combined with approvals.ClassifyRiskWith taking max(ctxRisk, classifierRisk), untrusted
+// context_summary.risk_level="low" can never downgrade a server-classified high-risk proposal,
+// while legitimate server-classified low/medium proposals remain eligible for batch approval.
 func ProposalRiskClassifier() approvals.RiskClassifier {
 	return func(req approvals.ApprovalRequest) (string, bool) {
 		if req.Kind != ApprovalKindProposalApply {
 			return "", false
+		}
+		if len(req.Payload) > 0 {
+			var payload kbProposalApprovalPayload
+			if json.Unmarshal(req.Payload, &payload) == nil {
+				switch strings.ToLower(strings.TrimSpace(payload.RiskLevel)) {
+				case approvals.RiskLow:
+					return approvals.RiskLow, true
+				case approvals.RiskMedium:
+					return approvals.RiskMedium, true
+				case approvals.RiskHigh:
+					return approvals.RiskHigh, true
+				case approvals.RiskCritical:
+					return approvals.RiskCritical, true
+				}
+			}
 		}
 		return approvals.RiskHigh, true
 	}
@@ -209,7 +301,7 @@ func (s *VFSService) FilterSourcesForTargetACL(ctx context.Context, spaceID, tar
 	if len(entries) == 0 {
 		return entries, 0, nil
 	}
-	policies, err := s.loadSpaceRestrictedPolicies(ctx, spaceID)
+	policies, err := s.loadSpaceRestrictedPoliciesFresh(ctx, spaceID)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -219,7 +311,6 @@ func (s *VFSService) FilterSourcesForTargetACL(ctx context.Context, spaceID, tar
 
 	targetNorm, err := sanitizeRelPath(targetRelPath, false)
 	if err != nil {
-		// Try folder path fallback if targetRelPath is a folder path.
 		targetNorm, err = normalizeParentPath(targetRelPath)
 		if err != nil {
 			return nil, 0, err
@@ -265,7 +356,6 @@ func (s *VFSService) FilterSourcesForTargetACL(ctx context.Context, spaceID, tar
 			}
 		}
 		if !srcRestricted {
-			// Public source is visible to the entire space, hence dominates any restricted target in the same space.
 			out = append(out, entry)
 			continue
 		}
@@ -288,11 +378,11 @@ func (s *VFSService) FilterSourcesForTargetACL(ctx context.Context, spaceID, tar
 }
 
 // CheckACLDominance enforces ADR-0007 S1 Security Lattice on all evidence_uris referenced by a proposal
-// or wash commit:
+// or wash commit using fresh authoritative ACL policies from PostgreSQL:
 //   - Every evidence URI must belong to the same space (cross-space references rejected fail-closed).
 //   - If targetRelPath is public, NO evidence source may be covered by any mode='restricted' policy.
 //   - If targetRelPath is restricted, every evidence source must satisfy AllowedSet(target) ⊆ AllowedSet(source).
-//   - If an evidence ref specifies a SHA-256, it is verified against space_files / space_file_versions.
+//   - Every resolved file evidence MUST supply a verified SHA-256 matching space_files or space_file_versions.
 func (s *VFSService) CheckACLDominance(ctx context.Context, spaceID, targetRelPath string, evidence []EvidenceRef) error {
 	if len(evidence) == 0 {
 		return nil
@@ -301,15 +391,30 @@ func (s *VFSService) CheckACLDominance(ctx context.Context, spaceID, targetRelPa
 	if err != nil {
 		return err
 	}
+	policies, err := s.loadSpaceRestrictedPoliciesFresh(ctx, space.ID)
+	if err != nil {
+		return err
+	}
+	userDeptCache := s.preloadPolicyUserDepartments(ctx, space.OrgID, policies)
+	return s.checkACLDominanceWithPolicies(ctx, space, targetRelPath, evidence, policies, userDeptCache, true)
+}
+
+func (s *VFSService) checkACLDominanceWithPolicies(
+	ctx context.Context,
+	space spaceRecord,
+	targetRelPath string,
+	evidence []EvidenceRef,
+	policies []ACLPolicy,
+	userDeptCache map[string]string,
+	requireSHA bool,
+) error {
+	if len(evidence) == 0 {
+		return nil
+	}
 	targetNorm, err := sanitizeRelPath(targetRelPath, false)
 	if err != nil {
 		return err
 	}
-	policies, err := s.loadSpaceRestrictedPolicies(ctx, space.ID)
-	if err != nil {
-		return err
-	}
-
 	targetRestricted := false
 	for _, p := range policies {
 		if p.Mode == ACLModeRestricted && policyCoversPath(p, targetNorm, false) {
@@ -317,7 +422,6 @@ func (s *VFSService) CheckACLDominance(ctx context.Context, spaceID, targetRelPa
 			break
 		}
 	}
-	userDeptCache := s.preloadPolicyUserDepartments(ctx, space.OrgID, policies)
 	var targetPrincipals []string
 	if targetRestricted {
 		_, targetPrincipals, err = s.computeAllowedPrincipalsWithPoliciesCached(ctx, space, targetNorm, policies, userDeptCache)
@@ -327,34 +431,67 @@ func (s *VFSService) CheckACLDominance(ctx context.Context, spaceID, targetRelPa
 	}
 
 	for _, ev := range evidence {
-		srcPath, resolveErr := s.resolveAndVerifyEvidenceRef(ctx, space, ev)
+		srcPath, resolveErr := s.resolveAndVerifyEvidenceRef(ctx, space, ev, requireSHA)
 		if resolveErr != nil {
 			return resolveErr
 		}
 		if srcPath == "" {
 			continue
 		}
-		if !targetRestricted {
-			// Public target: any restricted source is strictly forbidden (DECISIONS #20 + S1).
-			if _, aclErr := s.EnforcePublicChannelPathACL(ctx, space.ID, srcPath, false, ACLPermRead); aclErr != nil {
-				return fmt.Errorf("%w: restricted source %q cannot be compiled into public target %q", ErrACLForbidden, srcPath, targetNorm)
-			}
-			continue
-		}
-		// Restricted target: AllowedSet(target) ⊆ AllowedSet(source).
-		_, srcPrincipals, pErr := s.computeAllowedPrincipalsWithPoliciesCached(ctx, space, srcPath, policies, userDeptCache)
-		if pErr != nil {
-			return pErr
-		}
-		if !s.principalSetDominates(ctx, space.OrgID, space.ID, targetPrincipals, srcPrincipals, userDeptCache) {
-			return fmt.Errorf("%w: source %q ACL does not dominate target %q ACL", ErrACLForbidden, srcPath, targetNorm)
+		if err := s.checkSourcePathDominance(ctx, space, targetNorm, targetRestricted, targetPrincipals, srcPath, policies, userDeptCache); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// resolveAndVerifyEvidenceRef checks URI format, space ownership, file existence, and optional SHA-256.
-func (s *VFSService) resolveAndVerifyEvidenceRef(ctx context.Context, space spaceRecord, ev EvidenceRef) (string, error) {
+func (s *VFSService) checkSourcePathDominance(
+	ctx context.Context,
+	space spaceRecord,
+	targetNorm string,
+	targetRestricted bool,
+	targetPrincipals []string,
+	srcPath string,
+	policies []ACLPolicy,
+	userDeptCache map[string]string,
+) error {
+	srcNorm, err := sanitizeRelPath(srcPath, false)
+	if err != nil {
+		return err
+	}
+	if !targetRestricted {
+		// Public target: any restricted source is strictly forbidden (DECISIONS #20 + S1).
+		for _, p := range policies {
+			if p.Mode == ACLModeRestricted && policyCoversPath(p, srcNorm, false) {
+				return fmt.Errorf("%w: restricted source %q cannot be compiled into public target %q", ErrACLForbidden, srcNorm, targetNorm)
+			}
+		}
+		return nil
+	}
+	// Restricted target: AllowedSet(target) ⊆ AllowedSet(source).
+	_, srcPrincipals, pErr := s.computeAllowedPrincipalsWithPoliciesCached(ctx, space, srcNorm, policies, userDeptCache)
+	if pErr != nil {
+		return pErr
+	}
+	if !s.principalSetDominates(ctx, space.OrgID, space.ID, targetPrincipals, srcPrincipals, userDeptCache) {
+		return fmt.Errorf("%w: source %q ACL does not dominate target %q ACL", ErrACLForbidden, srcNorm, targetNorm)
+	}
+	return nil
+}
+
+func isAllowedNonFileEvidenceProvider(provider string) bool {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "conversations", "hub":
+		return true
+	default:
+		return false
+	}
+}
+
+// resolveAndVerifyEvidenceRef enforces strict URI/RelPath binding, provider allowlist,
+// space ownership, file existence (NEVER falling back from an unresolvable kb/vfs URI
+// to a client-supplied RelPath), and mandatory SHA-256 verification.
+func (s *VFSService) resolveAndVerifyEvidenceRef(ctx context.Context, space spaceRecord, ev EvidenceRef, requireSHA bool) (string, error) {
 	uriStr := strings.TrimSpace(ev.URI)
 	relPath := strings.TrimSpace(ev.RelPath)
 	expectedSHA := strings.ToLower(strings.TrimSpace(ev.SHA256))
@@ -368,10 +505,18 @@ func (s *VFSService) resolveAndVerifyEvidenceRef(ctx context.Context, space spac
 		if !strings.EqualFold(parsed.Space, space.Slug) {
 			return "", fmt.Errorf("%w: cross-space evidence uri %q is forbidden", ErrACLForbidden, uriStr)
 		}
-		// Non-KB/VFS resource references (e.g. conversation thread capture) do not map to space_files.
-		if parsed.Provider != "kb" && parsed.Provider != "vfs" {
+		provider := strings.ToLower(strings.TrimSpace(parsed.Provider))
+		if provider != "kb" && provider != "vfs" {
+			if !isAllowedNonFileEvidenceProvider(provider) {
+				return "", fmt.Errorf("%w: unsupported evidence provider %q", ErrACLForbidden, parsed.Provider)
+			}
+			if relPath != "" {
+				return "", fmt.Errorf("%w: non-file evidence uri %q must not specify rel_path", ErrACLForbidden, uriStr)
+			}
 			return "", nil
 		}
+
+		// Explicit kb/vfs URI: resolve strictly by parsed.ResourceID; NEVER fall back to client ev.RelPath!
 		if meta, ok := s.LookupSpaceFile(ctx, space.ID, parsed.ResourceID); ok && meta != nil {
 			resolvedFile = &SpaceFile{
 				ID:      meta.ID,
@@ -379,23 +524,7 @@ func (s *VFSService) resolveAndVerifyEvidenceRef(ctx context.Context, space spac
 				RelPath: meta.RelPath,
 				SHA256:  meta.SHA256,
 			}
-			relPath = meta.RelPath
-		} else if relPath != "" {
-			clean, cErr := sanitizeRelPath(relPath, false)
-			if cErr != nil {
-				return "", cErr
-			}
-			sf, deletedOnly, mErr := s.lookupFileMeta(ctx, space, clean)
-			if mErr != nil {
-				return "", mErr
-			}
-			if deletedOnly || sf == nil {
-				return "", fmt.Errorf("%w: evidence file %q not found", ErrFileNotFound, clean)
-			}
-			resolvedFile = sf
-			relPath = sf.RelPath
-		} else {
-			// Fallback: treat ResourceID as relative path if not UUID.
+		} else if _, uuidErr := uuid.Parse(strings.TrimSpace(parsed.ResourceID)); uuidErr != nil {
 			clean, cErr := sanitizeRelPath(parsed.ResourceID, false)
 			if cErr != nil {
 				return "", fmt.Errorf("%w: evidence resource %q not found", ErrFileNotFound, parsed.ResourceID)
@@ -408,8 +537,21 @@ func (s *VFSService) resolveAndVerifyEvidenceRef(ctx context.Context, space spac
 				return "", fmt.Errorf("%w: evidence file %q not found", ErrFileNotFound, clean)
 			}
 			resolvedFile = sf
-			relPath = sf.RelPath
+		} else {
+			return "", fmt.Errorf("%w: evidence resource %q not found", ErrFileNotFound, parsed.ResourceID)
 		}
+
+		// When both URI and client RelPath are provided, enforce strict path equality (anti-mismatch bypass).
+		if relPath != "" {
+			cleanRel, cErr := sanitizeRelPath(relPath, false)
+			if cErr != nil {
+				return "", cErr
+			}
+			if !strings.EqualFold(cleanRel, resolvedFile.RelPath) {
+				return "", fmt.Errorf("%w: evidence uri path %q mismatches rel_path %q", ErrACLForbidden, resolvedFile.RelPath, cleanRel)
+			}
+		}
+		relPath = resolvedFile.RelPath
 	} else if relPath != "" {
 		clean, cErr := sanitizeRelPath(relPath, false)
 		if cErr != nil {
@@ -424,21 +566,28 @@ func (s *VFSService) resolveAndVerifyEvidenceRef(ctx context.Context, space spac
 		}
 		resolvedFile = sf
 		relPath = sf.RelPath
+	} else {
+		return "", fmt.Errorf("%w: evidence ref must specify uri or rel_path", ErrInvalidInput)
 	}
 
-	if resolvedFile != nil && expectedSHA != "" && !strings.EqualFold(resolvedFile.SHA256, expectedSHA) {
-		// Allow matching a historical version snapshot SHA-256 of the same file.
-		var verMatch bool
-		if s.pool != nil {
-			_ = s.pool.QueryRow(ctx, `
-				SELECT EXISTS(
-					SELECT 1 FROM space_file_versions
-					WHERE file_id = $1::uuid AND lower(sha256) = $2
-				)
-			`, resolvedFile.ID, expectedSHA).Scan(&verMatch)
+	if resolvedFile != nil {
+		if requireSHA && expectedSHA == "" {
+			return "", fmt.Errorf("%w: evidence sha256 is required for %s", ErrInvalidInput, resolvedFile.RelPath)
 		}
-		if !verMatch {
-			return "", fmt.Errorf("%w: evidence sha256 mismatch for %s", ErrVersionConflict, resolvedFile.RelPath)
+		if expectedSHA != "" && !strings.EqualFold(resolvedFile.SHA256, expectedSHA) {
+			// Allow matching a historical version snapshot SHA-256 of the same file.
+			var verMatch bool
+			if s.pool != nil {
+				_ = s.pool.QueryRow(ctx, `
+					SELECT EXISTS(
+						SELECT 1 FROM space_file_versions
+						WHERE file_id = $1::uuid AND lower(sha256) = $2
+					)
+				`, resolvedFile.ID, expectedSHA).Scan(&verMatch)
+			}
+			if !verMatch {
+				return "", fmt.Errorf("%w: evidence sha256 mismatch for %s", ErrVersionConflict, resolvedFile.RelPath)
+			}
 		}
 	}
 	return relPath, nil
@@ -455,18 +604,15 @@ func (s *VFSService) principalSetDominates(
 	srcSet := make(map[string]struct{}, len(sourcePrincipals))
 	for _, p := range sourcePrincipals {
 		if p == spacePrincipal {
-			// Source is open to the entire space -> dominates any subset in the space.
 			return true
 		}
 		srcSet[p] = struct{}{}
 	}
 	if len(targetPrincipals) == 0 {
-		// Nobody can access target -> vacuously dominated.
 		return true
 	}
 	for _, tp := range targetPrincipals {
 		if tp == spacePrincipal {
-			// Target is open to entire space, but source is restricted (we already returned true if source had spacePrincipal).
 			return false
 		}
 		if _, ok := srcSet[tp]; ok {
@@ -488,112 +634,278 @@ func (s *VFSService) principalSetDominates(
 
 // OnACLPolicyTightened implements ADR-0007 S1 reverse-invalidation hook when an administrator
 // creates or tightens a mode='restricted' ACL policy:
-//  1. Automatically expires all pending proposals whose evidence_uris violate the tightened ACL.
-//  2. Flags published/applied wider-scope documents referencing the tightened path with
-//     security_review_required=true so KbHealthPanel displays a red desensitization alert.
+//  1. Uses kb_proposal_evidences index (plus fallback for legacy unindexed rows) with preloaded
+//     ACL policies to expire ALL pending & approved proposals whose sources violate the tightened ACL,
+//     cancelling paired L1 HITL approval requests.
+//  2. Flags already-applied proposals AND directly washed living handbooks (space_files.wash_metadata)
+//     referencing the tightened path with security_review_required=true on kb_doc_governance.
 func (s *VFSService) OnACLPolicyTightened(ctx context.Context, space spaceRecord, targetKind, targetPath, actorID string) error {
-	if s == nil || s.pool == nil || !s.hasProposalsTable(ctx) {
+	if s == nil || s.pool == nil {
 		return nil
 	}
 	now := s.now()
-
-	// 1. Re-check all pending proposals in this space for S1 ACL dominance.
-	rows, err := s.pool.Query(ctx, `
-		SELECT id::text, target_rel_path, evidence_uris, COALESCE(approval_id::text, '')
-		FROM kb_proposals
-		WHERE space_id = $1::uuid AND status = 'pending'
-	`, space.ID)
+	policies, err := s.loadSpaceRestrictedPoliciesFresh(ctx, space.ID)
 	if err != nil {
-		return fmt.Errorf("kb: query pending proposals on acl tighten: %w", err)
+		return fmt.Errorf("kb: load acl policies on tighten: %w", err)
 	}
-	type pendingRow struct {
-		id         string
-		targetPath string
-		evRaw      []byte
-		approvalID string
-	}
-	var pending []pendingRow
-	for rows.Next() {
-		var r pendingRow
-		if scanErr := rows.Scan(&r.id, &r.targetPath, &r.evRaw, &r.approvalID); scanErr == nil {
-			pending = append(pending, r)
-		}
-	}
-	rows.Close()
+	userDeptCache := s.preloadPolicyUserDepartments(ctx, space.OrgID, policies)
 
-	for _, pr := range pending {
-		var evs []EvidenceRef
-		_ = json.Unmarshal(pr.evRaw, &evs)
-		if len(evs) == 0 {
-			continue
+	normTarget := strings.Trim(strings.TrimSpace(targetPath), "/")
+	prefixLike := escapeLikePrefix(normTarget) + "/%"
+	var firstErr error
+	recordErr := func(op string, e error) {
+		if e == nil {
+			return
 		}
-		if domErr := s.CheckACLDominance(ctx, space.ID, pr.targetPath, evs); domErr != nil {
-			reason := fmt.Sprintf("引用的原件权限已收紧（%s），提案已自动作废以防越权泄密", targetPath)
-			_, _ = s.pool.Exec(ctx, `
-				UPDATE kb_proposals
-				SET status = 'expired',
-				    conflict_reason = $2,
-				    updated_at = $3
-				WHERE id = $1::uuid AND status = 'pending'
-			`, pr.id, reason, now)
-			if s.approvals != nil && pr.approvalID != "" {
-				decider := strings.TrimSpace(actorID)
-				if decider == "" {
-					decider = "system:acl-guard"
+		slog.Warn("kb: OnACLPolicyTightened step failed", "op", op, "space_id", space.ID, "target_path", targetPath, "error", e)
+		if firstErr == nil {
+			firstErr = e
+		}
+	}
+
+	if s.hasProposalsTable(ctx) {
+		hasEvTable := s.hasProposalEvidencesTable(ctx)
+
+		// 1. Re-check pending AND approved proposals referencing the tightened path.
+		type activeProposalRow struct {
+			id         string
+			targetPath string
+			evRaw      []byte
+			approvalID string
+		}
+		var rows pgx.Rows
+		if hasEvTable && normTarget != "" {
+			rows, err = s.pool.Query(ctx, `
+				SELECT p.id::text, p.target_rel_path, p.evidence_uris, COALESCE(p.approval_id::text, '')
+				FROM kb_proposals p
+				WHERE p.space_id = $1::uuid
+				  AND p.status IN ('pending', 'approved')
+				  AND (
+					  EXISTS (
+						  SELECT 1 FROM kb_proposal_evidences e
+						  WHERE e.proposal_id = p.id
+						    AND (e.source_rel_path = $2 OR e.source_rel_path LIKE $3 ESCAPE '\')
+					  )
+					  OR NOT EXISTS (
+						  SELECT 1 FROM kb_proposal_evidences e WHERE e.proposal_id = p.id
+					  )
+				  )
+			`, space.ID, normTarget, prefixLike)
+		} else {
+			rows, err = s.pool.Query(ctx, `
+				SELECT id::text, target_rel_path, evidence_uris, COALESCE(approval_id::text, '')
+				FROM kb_proposals
+				WHERE space_id = $1::uuid AND status IN ('pending', 'approved')
+			`, space.ID)
+		}
+		if err != nil {
+			return fmt.Errorf("kb: query active proposals on acl tighten: %w", err)
+		}
+		var active []activeProposalRow
+		for rows.Next() {
+			var r activeProposalRow
+			if scanErr := rows.Scan(&r.id, &r.targetPath, &r.evRaw, &r.approvalID); scanErr != nil {
+				recordErr("scan_active_proposal", scanErr)
+				continue
+			}
+			active = append(active, r)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			recordErr("iter_active_proposals", err)
+		}
+
+		decider := strings.TrimSpace(actorID)
+		if decider == "" {
+			decider = "system:acl-guard"
+		}
+		for _, pr := range active {
+			var evs []EvidenceRef
+			if uErr := json.Unmarshal(pr.evRaw, &evs); uErr != nil {
+				recordErr("unmarshal_active_evidence", uErr)
+				continue
+			}
+			if len(evs) == 0 {
+				continue
+			}
+			if domErr := s.checkACLDominanceWithPolicies(ctx, space, pr.targetPath, evs, policies, userDeptCache, false); domErr != nil {
+				reason := fmt.Sprintf("引用的原件权限已收紧（%s），提案已自动作废以防越权泄密", targetPath)
+				if _, uErr := s.pool.Exec(ctx, `
+					UPDATE kb_proposals
+					SET status = 'expired',
+					    conflict_reason = $2,
+					    updated_at = $3
+					WHERE id = $1::uuid AND status IN ('pending', 'approved')
+				`, pr.id, reason, now); uErr != nil {
+					recordErr("expire_proposal", uErr)
 				}
-				_, _ = s.approvals.Decide(ctx, pr.approvalID, decider, approvals.DecisionRejected, reason)
+				if s.approvals != nil && pr.approvalID != "" {
+					if _, dErr := s.approvals.Decide(ctx, pr.approvalID, decider, approvals.DecisionRejected, reason); dErr != nil && !errors.Is(dErr, approvals.ErrAlreadyDecided) && !errors.Is(dErr, approvals.ErrExpired) && !errors.Is(dErr, approvals.ErrNotFound) {
+						recordErr("cancel_paired_approval", dErr)
+					}
+				}
+			}
+		}
+
+		// 2. Check applied proposals referencing the tightened path.
+		var appliedRows pgx.Rows
+		if hasEvTable && normTarget != "" {
+			appliedRows, err = s.pool.Query(ctx, `
+				SELECT DISTINCT p.target_rel_path, p.evidence_uris
+				FROM kb_proposals p
+				WHERE p.space_id = $1::uuid
+				  AND p.status = 'applied'
+				  AND (
+					  EXISTS (
+						  SELECT 1 FROM kb_proposal_evidences e
+						  WHERE e.proposal_id = p.id
+						    AND (e.source_rel_path = $2 OR e.source_rel_path LIKE $3 ESCAPE '\')
+					  )
+					  OR NOT EXISTS (
+						  SELECT 1 FROM kb_proposal_evidences e WHERE e.proposal_id = p.id
+					  )
+				  )
+			`, space.ID, normTarget, prefixLike)
+		} else {
+			appliedRows, err = s.pool.Query(ctx, `
+				SELECT DISTINCT target_rel_path, evidence_uris
+				FROM kb_proposals
+				WHERE space_id = $1::uuid AND status = 'applied'
+			`, space.ID)
+		}
+		if err != nil {
+			recordErr("query_applied_proposals", err)
+		} else {
+			type appliedRow struct {
+				targetPath string
+				evRaw      []byte
+			}
+			var applied []appliedRow
+			for appliedRows.Next() {
+				var ar appliedRow
+				if scanErr := appliedRows.Scan(&ar.targetPath, &ar.evRaw); scanErr != nil {
+					recordErr("scan_applied_proposal", scanErr)
+					continue
+				}
+				applied = append(applied, ar)
+			}
+			appliedRows.Close()
+			if err := appliedRows.Err(); err != nil {
+				recordErr("iter_applied_proposals", err)
+			}
+
+			flaggedTargets := make(map[string]struct{})
+			for _, ar := range applied {
+				if _, done := flaggedTargets[ar.targetPath]; done {
+					continue
+				}
+				var evs []EvidenceRef
+				if uErr := json.Unmarshal(ar.evRaw, &evs); uErr != nil {
+					recordErr("unmarshal_applied_evidence", uErr)
+					continue
+				}
+				if len(evs) == 0 {
+					continue
+				}
+				if domErr := s.checkACLDominanceWithPolicies(ctx, space, ar.targetPath, evs, policies, userDeptCache, false); domErr != nil {
+					flaggedTargets[ar.targetPath] = struct{}{}
+					reason := fmt.Sprintf("关联原件（%s）已被设为受限权限，请复核本页是否存在需脱敏内容", targetPath)
+					if _, uErr := s.pool.Exec(ctx, `
+						UPDATE kb_doc_governance g
+						SET security_review_required = true,
+						    security_review_reason = $3,
+						    updated_at = $4
+						FROM space_files sf
+						WHERE g.file_id = sf.id
+						  AND sf.space_id = $1::uuid
+						  AND sf.rel_path = $2
+						  AND sf.deleted_at IS NULL
+					`, space.ID, ar.targetPath, reason, now); uErr != nil {
+						recordErr("flag_applied_doc", uErr)
+					}
+				}
 			}
 		}
 	}
 
-	// 2. Check already-applied proposals in this space: if a wider-scope doc previously compiled
-	//    from a now-restricted source, flag security_review_required=true on kb_doc_governance.
-	appliedRows, err := s.pool.Query(ctx, `
-		SELECT DISTINCT target_rel_path, evidence_uris
-		FROM kb_proposals
-		WHERE space_id = $1::uuid AND status = 'applied'
-	`, space.ID)
-	if err != nil {
-		return nil
-	}
-	type appliedRow struct {
-		targetPath string
-		evRaw      []byte
-	}
-	var applied []appliedRow
-	for appliedRows.Next() {
-		var ar appliedRow
-		if scanErr := appliedRows.Scan(&ar.targetPath, &ar.evRaw); scanErr == nil {
-			applied = append(applied, ar)
+	// 3. Also inspect directly washed living handbooks tracked via space_files.wash_metadata
+	//    (files materialized without a proposal in non-enterprise spaces).
+	if s.hasGovernanceTables(ctx) {
+		var washRows pgx.Rows
+		var wErr error
+		if normTarget != "" {
+			washRows, wErr = s.pool.Query(ctx, `
+				SELECT id::text, rel_path, COALESCE(wash_metadata->>'source_rel_path', '')
+				FROM space_files
+				WHERE space_id = $1::uuid
+				  AND deleted_at IS NULL
+				  AND wash_metadata ? 'source_rel_path'
+				  AND (
+					  wash_metadata->>'source_rel_path' = $2
+					  OR wash_metadata->>'source_rel_path' LIKE $3 ESCAPE '\'
+				  )
+			`, space.ID, normTarget, prefixLike)
+		} else {
+			washRows, wErr = s.pool.Query(ctx, `
+				SELECT id::text, rel_path, COALESCE(wash_metadata->>'source_rel_path', '')
+				FROM space_files
+				WHERE space_id = $1::uuid
+				  AND deleted_at IS NULL
+				  AND wash_metadata ? 'source_rel_path'
+			`, space.ID)
 		}
-	}
-	appliedRows.Close()
+		if wErr != nil {
+			// Ignore undefined_column on pre-0004 schemas; record real DB failures.
+			if !strings.Contains(wErr.Error(), "wash_metadata") {
+				recordErr("query_washed_docs", wErr)
+			}
+		} else {
+			type washedDoc struct {
+				fileID        string
+				targetRelPath string
+				sourceRelPath string
+			}
+			var docs []washedDoc
+			for washRows.Next() {
+				var d washedDoc
+				if scanErr := washRows.Scan(&d.fileID, &d.targetRelPath, &d.sourceRelPath); scanErr == nil && d.sourceRelPath != "" {
+					docs = append(docs, d)
+				}
+			}
+			washRows.Close()
 
-	flaggedTargets := make(map[string]struct{})
-	for _, ar := range applied {
-		if _, done := flaggedTargets[ar.targetPath]; done {
-			continue
-		}
-		var evs []EvidenceRef
-		_ = json.Unmarshal(ar.evRaw, &evs)
-		if len(evs) == 0 {
-			continue
-		}
-		if domErr := s.CheckACLDominance(ctx, space.ID, ar.targetPath, evs); domErr != nil {
-			flaggedTargets[ar.targetPath] = struct{}{}
-			reason := fmt.Sprintf("关联原件（%s）已被设为受限权限，请复核本页是否存在需脱敏内容", targetPath)
-			_, _ = s.pool.Exec(ctx, `
-				UPDATE kb_doc_governance g
-				SET security_review_required = true,
-				    security_review_reason = $3,
-				    updated_at = $4
-				FROM space_files sf
-				WHERE g.file_id = sf.id
-				  AND sf.space_id = $1::uuid
-				  AND sf.rel_path = $2
-				  AND sf.deleted_at IS NULL
-			`, space.ID, ar.targetPath, reason, now)
+			for _, d := range docs {
+				targetNorm, tErr := sanitizeRelPath(d.targetRelPath, false)
+				if tErr != nil {
+					continue
+				}
+				targetRestricted := false
+				for _, p := range policies {
+					if p.Mode == ACLModeRestricted && policyCoversPath(p, targetNorm, false) {
+						targetRestricted = true
+						break
+					}
+				}
+				var targetPrincipals []string
+				if targetRestricted {
+					_, targetPrincipals, _ = s.computeAllowedPrincipalsWithPoliciesCached(ctx, space, targetNorm, policies, userDeptCache)
+				}
+				if domErr := s.checkSourcePathDominance(ctx, space, targetNorm, targetRestricted, targetPrincipals, d.sourceRelPath, policies, userDeptCache); domErr != nil {
+					reason := fmt.Sprintf("关联原件（%s）已被设为受限权限，请复核本页是否存在需脱敏内容", targetPath)
+					if _, uErr := s.pool.Exec(ctx, `
+						INSERT INTO kb_doc_governance (file_id, space_id, security_review_required, security_review_reason, updated_at)
+						VALUES ($1::uuid, $2::uuid, true, $3, $4)
+						ON CONFLICT (file_id) DO UPDATE SET
+							security_review_required = true,
+							security_review_reason = EXCLUDED.security_review_reason,
+							updated_at = EXCLUDED.updated_at
+					`, d.fileID, space.ID, reason, now); uErr != nil {
+						recordErr("flag_washed_doc", uErr)
+					}
+				}
+			}
 		}
 	}
-	return nil
+
+	return firstErr
 }

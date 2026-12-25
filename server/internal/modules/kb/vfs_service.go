@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -140,10 +141,14 @@ type VFSService struct {
 	blobColMu        sync.RWMutex
 	blobColChecked   time.Time
 	hasBlobKeyCol    bool
-	govTablesMu      sync.RWMutex
-	govTablesChecked time.Time
-	hasGovTables     bool
-	assetCache       *AssetCache
+	govTablesMu                 sync.RWMutex
+	govTablesChecked            time.Time
+	hasGovTables                bool
+	proposalsTableReady         atomic.Bool
+	proposalEvidencesTableReady atomic.Bool
+	aclCache                    *aclPolicyCache
+	gardenerCoalesce            sync.Map // map[string]time.Time (key: spaceID + ":" + folder)
+	assetCache                  *AssetCache
 	approvals        *approvals.Service
 	auth             *coreauth.Service
 	jobPool          *platformjobs.WorkerPool
@@ -212,8 +217,9 @@ func NewVFSService(cfg VFSConfig) (*VFSService, error) {
 		chunkIndex:    cfg.ChunkIndex,
 		chunkIndexSet: cfg.ChunkIndex != nil,
 		cloudFetcher:  cfg.CloudFetcher,
-		blobStore:     cfg.BlobStore,
-		assetCache:    assetCache,
+		blobStore:       cfg.BlobStore,
+		aclCache:        newACLPolicyCache(),
+		assetCache:      assetCache,
 		approvals:       cfg.Approvals,
 		auth:            cfg.Auth,
 		jobPool:         cfg.JobPool,

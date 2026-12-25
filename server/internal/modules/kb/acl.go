@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path"
 	"sort"
 	"strings"
@@ -166,11 +167,27 @@ func normalizeACLTargetPath(targetKind, rawPath string) (string, error) {
 }
 
 // loadSpaceRestrictedPolicies loads all mode='restricted' ACL policies and their entries for spaceID
-// in a single query for O(1) batched evaluation across tree listings and path checks.
+// using an event-invalidated short-TTL in-process cache to cut 95%+ redundant PG queries on read paths.
 func (s *VFSService) loadSpaceRestrictedPolicies(ctx context.Context, spaceID string) ([]ACLPolicy, error) {
 	if s == nil || s.pool == nil || !s.hasGovernanceTables(ctx) {
 		return nil, nil
 	}
+	if s.aclCache != nil {
+		if cached, hit := s.aclCache.Get(spaceID, s.now()); hit {
+			return cached, nil
+		}
+	}
+	out, err := s.querySpaceRestrictedPolicies(ctx, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	if s.aclCache != nil {
+		s.aclCache.Set(spaceID, out, s.now())
+	}
+	return out, nil
+}
+
+func (s *VFSService) querySpaceRestrictedPolicies(ctx context.Context, spaceID string) ([]ACLPolicy, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT p.id::text, p.space_id::text, p.target_kind, p.target_path, p.mode,
 		       COALESCE(p.updated_by::text, ''), p.updated_at,
@@ -486,7 +503,12 @@ func (s *VFSService) ResolveRestoreTargetPaths(ctx context.Context, spaceID, fil
 }
 
 // EnforcePathACL enforces EffectivePerm(caller, relPath) >= requiredPerm.
+// Security write/admin operations bypass the short read cache to prevent stale-ACL writes
+// across multi-replica or async-event windows.
 func (s *VFSService) EnforcePathACL(ctx context.Context, spaceID, relPath string, isDir bool, caller CallerIdentity, l1SpacePerm, requiredPerm string) (string, error) {
+	if aclPermRank(requiredPerm) >= aclPermRank(ACLPermWrite) {
+		return s.enforcePathACLFresh(ctx, spaceID, relPath, isDir, caller, l1SpacePerm, requiredPerm)
+	}
 	eff, _, err := s.EvaluatePathACL(ctx, spaceID, relPath, isDir, caller, l1SpacePerm)
 	if err != nil {
 		return "", err
@@ -557,28 +579,30 @@ func (s *VFSService) FilterTreeEntriesForPublicChannel(ctx context.Context, spac
 	return filtered, nil
 }
 
-// EnforceMoveACL enforces intersection ACL for move/rename operations and prevents
-// non-admin writers from declassifying restricted files/folders by moving them outside
-// a restricted policy scope or relocating restricted policy roots.
+// EnforceMoveACL enforces intersection ACL for move/rename operations using a single fresh
+// loadSpaceRestrictedPoliciesFresh query (zero stale-cache window) and prevents non-admin writers
+// from declassifying restricted files/folders by moving them outside a restricted policy scope.
 func (s *VFSService) EnforceMoveACL(ctx context.Context, spaceID, fromPath, toPath string, caller CallerIdentity, l1SpacePerm string) error {
-	srcEff, _, err := s.EvaluatePathACL(ctx, spaceID, fromPath, false, caller, l1SpacePerm)
+	if aclPermRank(l1SpacePerm) == 0 {
+		return ErrACLForbidden
+	}
+	policies, err := s.loadSpaceRestrictedPoliciesFresh(ctx, spaceID)
+	if err != nil {
+		return err
+	}
+	srcEff, _, err := evaluatePathACLWithPolicies(policies, fromPath, false, caller, l1SpacePerm)
 	if err != nil {
 		return err
 	}
 	if aclPermRank(srcEff) < aclPermRank(ACLPermWrite) {
 		return ErrACLForbidden
 	}
-	dstEff, _, err := s.EvaluatePathACL(ctx, spaceID, toPath, false, caller, l1SpacePerm)
+	dstEff, _, err := evaluatePathACLWithPolicies(policies, toPath, false, caller, l1SpacePerm)
 	if err != nil {
 		return err
 	}
 	if aclPermRank(dstEff) < aclPermRank(ACLPermWrite) {
 		return ErrACLForbidden
-	}
-
-	policies, err := s.loadSpaceRestrictedPolicies(ctx, spaceID)
-	if err != nil {
-		return err
 	}
 	if len(policies) == 0 {
 		return nil
@@ -1269,6 +1293,7 @@ func (s *VFSService) UpsertACLPolicy(ctx context.Context, spaceSlug, actorID str
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("kb: commit upsert acl tx: %w", err)
 	}
+	s.invalidateACLPolicyCache(space.ID)
 
 	affectedIDs, samplePrincipals, err := s.ReprojectACLForTarget(ctx, space, kind, normPath)
 	if err != nil {
@@ -1318,6 +1343,7 @@ func (s *VFSService) DeleteACLPolicy(ctx context.Context, spaceSlug, actorID, po
 		return fmt.Errorf("kb: delete acl policy: %w", err)
 	}
 
+	s.invalidateACLPolicyCache(space.ID)
 	affectedIDs, samplePrincipals, err := s.ReprojectACLForTarget(ctx, space, deletedKind, deletedPath)
 	if err != nil {
 		return err
@@ -1332,7 +1358,7 @@ func (s *VFSService) ReprojectACLForTarget(ctx context.Context, space spaceRecor
 	if s == nil || s.pool == nil || !s.hasGovernanceTables(ctx) {
 		return nil, nil, nil
 	}
-	policies, err := s.loadSpaceRestrictedPolicies(ctx, space.ID)
+	policies, err := s.loadSpaceRestrictedPoliciesFresh(ctx, space.ID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1386,13 +1412,7 @@ func (s *VFSService) ReprojectACLForTarget(ctx context.Context, space spaceRecor
 	}
 	chainCache := make(map[string]chainOutcome)
 
-	type fileProjection struct {
-		id         string
-		relPath    string
-		scopeID    string
-		principals []string
-	}
-	projections := make([]fileProjection, 0, len(files))
+	projections := make([]aclFileProjection, 0, len(files))
 	affectedIDs := make([]string, 0, len(files))
 	var representativePrincipals []string
 
@@ -1418,7 +1438,7 @@ func (s *VFSService) ReprojectACLForTarget(ctx context.Context, space spaceRecor
 			representativePrincipals = outcome.principals
 		}
 		affectedIDs = append(affectedIDs, f.id)
-		projections = append(projections, fileProjection{
+		projections = append(projections, aclFileProjection{
 			id:         f.id,
 			relPath:    f.relPath,
 			scopeID:    outcome.scopeID,
@@ -1426,55 +1446,9 @@ func (s *VFSService) ReprojectACLForTarget(ctx context.Context, space spaceRecor
 		})
 	}
 
-	if len(projections) > 0 {
-		tx, err := s.pool.Begin(ctx)
-		if err != nil {
-			return nil, nil, fmt.Errorf("kb: begin acl reproject tx: %w", err)
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
-
-		const batchChunk = 500
-		for start := 0; start < len(projections); start += batchChunk {
-			end := start + batchChunk
-			if end > len(projections) {
-				end = len(projections)
-			}
-			batch := &pgx.Batch{}
-			for _, pr := range projections[start:end] {
-				batch.Queue(`
-					UPDATE kb_doc_governance
-					SET acl_scope_id = $2::uuid, updated_at = now()
-					WHERE file_id = $1::uuid
-				`, pr.id, nullableUUID(pr.scopeID))
-				batch.Queue(`
-					INSERT INTO space_file_fts (file_id, space_id, rel_path, title, lifecycle_status, acl_scope_id, allowed_principals, updated_at)
-					VALUES (
-						$1::uuid, $2::uuid, $3, $3,
-						COALESCE((SELECT lifecycle_status FROM kb_doc_governance WHERE file_id = $1::uuid), 'draft'),
-						$4::uuid, $5::text[], now()
-					)
-					ON CONFLICT (file_id) DO UPDATE SET
-						rel_path = EXCLUDED.rel_path,
-						acl_scope_id = EXCLUDED.acl_scope_id,
-						allowed_principals = EXCLUDED.allowed_principals,
-						updated_at = now()
-				`, pr.id, space.ID, pr.relPath, nullableUUID(pr.scopeID), pr.principals)
-			}
-			br := tx.SendBatch(ctx, batch)
-			for i := 0; i < batch.Len(); i++ {
-				if _, execErr := br.Exec(); execErr != nil {
-					_ = br.Close()
-					return nil, nil, fmt.Errorf("kb: batch reproject acl index: %w", execErr)
-				}
-			}
-			if closeErr := br.Close(); closeErr != nil {
-				return nil, nil, fmt.Errorf("kb: close acl reproject batch: %w", closeErr)
-			}
-		}
-
-		if err := tx.Commit(ctx); err != nil {
-			return nil, nil, fmt.Errorf("kb: commit acl reproject tx: %w", err)
-		}
+	// Commit reprojections in short 1,000-row transactions (via acl_cache.go) to avoid 100k-row lock storms.
+	if err := s.commitACLReprojectionsBatched(ctx, space.ID, projections); err != nil {
+		return nil, nil, err
 	}
 
 	if representativePrincipals == nil {
@@ -1494,7 +1468,9 @@ func (s *VFSService) ReprojectACLForTarget(ctx context.Context, space spaceRecor
 
 func (s *VFSService) publishACLEvent(ctx context.Context, space spaceRecord, policyID, targetKind, targetPath, mode string, affectedFileIDs, allowedPrincipals []string, actorID string) {
 	if mode == ACLModeRestricted {
-		_ = s.OnACLPolicyTightened(ctx, space, targetKind, targetPath, actorID)
+		if err := s.OnACLPolicyTightened(ctx, space, targetKind, targetPath, actorID); err != nil {
+			slog.Warn("kb: OnACLPolicyTightened completed with errors", "space_id", space.ID, "target_path", targetPath, "error", err)
+		}
 	}
 	if s.eventBus == nil {
 		return

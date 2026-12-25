@@ -37,7 +37,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/kbconnectors"
 	"github.com/fdbase/fdbase/server/internal/modules/meetings"
-	"github.com/fdbase/fdbase/server/internal/modules/ragpgvector"
 	"github.com/fdbase/fdbase/server/internal/modules/refinery"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
@@ -268,11 +267,10 @@ func ActivateCoreCapabilities(st *BuiltinBootstrapState) {
 		coreScope.RegisterResolver([]string{"approvals"}, &providers.ApprovalsResolver{Store: st.Store, Approvals: st.ApprovalSvc})
 	}
 
-	providers.RegisterMCPCoreToolsInScope(coreScope, providers.MCPCoreDeps{
-		Auth:      st.AuthSvc,
-		Store:     st.Store,
-		Approvals: st.ApprovalSvc,
-	})
+	providers.RegisterMCPCoreToolsInScope(coreScope, providers.MCPCoreDeps{Auth: st.AuthSvc, Store: st.Store, Approvals: st.ApprovalSvc})
+	if washLLM := aiwiring.BuildWashLLMRunner(st.AIDeps, st.GWStore, st.Cfg.GatewayAllowPrivateLAN); washLLM != nil {
+		extruntime.Provide(coreScope, aiwiring.CapWashLLMRunner, washLLM)
+	}
 	if _, err := synergy.MountHostRouter(st.Container); err != nil {
 		slog.Warn("failed to mount host-scoped synergy router", "error", err)
 	}
@@ -283,11 +281,7 @@ func ActivateCoreCapabilities(st *BuiltinBootstrapState) {
 			BindCordisWireApprovals(wh, approvalSvc, st.AuthSvc, st.Store)
 		}
 		providers.BindApprovalHooksBridge(coreScope, st.EventBus, approvalSvc, st.Container.ApprovalHooks())
-		coreScope.RegisterScheduler(extruntime.ScheduledJobSpec{
-			Name:        "approvals.expire",
-			Interval:    30 * time.Second,
-			TickTimeout: 20 * time.Second,
-		}, func(tCtx context.Context) {
+		coreScope.RegisterScheduler(extruntime.ScheduledJobSpec{Name: "approvals.expire", Interval: 30 * time.Second, TickTimeout: 20 * time.Second}, func(tCtx context.Context) {
 			if n, err := approvalSvc.ExpirePending(tCtx); err != nil {
 				slog.Warn("approvals expire sweep failed", "error", err)
 			} else if n > 0 {
@@ -353,98 +347,6 @@ func RegisterSpaceDeleteHookInScope(s *extruntime.Scope, st storage.Store, name 
 	}
 	unsub := pgStore.RegisterSpaceDeleteHook(name, hook)
 	s.Defer(func(context.Context) error { unsub(); return nil })
-}
-
-// ActivateRAGPluginIfEnabled activates the optional first-party ext-rag-pgvector plugin inside
-// its own Cordis Scope when enabled by Profile/Patch & PG capabilities, loading its manifest
-// directly from ragpgvector.ManifestV2().
-func ActivateRAGPluginIfEnabled(ctx context.Context, st *BuiltinBootstrapState) error {
-	if st == nil || st.Container == nil || !st.RAGEnabled || st.DBMgr == nil {
-		return nil
-	}
-	ragPlugin := builtinPlugin{
-		manifest: ragpgvector.ManifestV2(),
-		apply: func(s *extruntime.Scope) error {
-			mod := ragpgvector.NewModule(ragpgvector.Config{
-				Pool:       st.DBMgr.Pooled(),
-				DirectPool: st.DBMgr.Direct(),
-				EventBus:   st.EventBus,
-				Admission:  st.MemAdmission,
-			})
-			if err := mod.Init(ctx, nil); err != nil {
-				return fmt.Errorf("init %s: %w", ragpgvector.ModuleSlug, err)
-			}
-			if err := mod.Start(ctx); err != nil {
-				return fmt.Errorf("start %s: %w", ragpgvector.ModuleSlug, err)
-			}
-			if err := registerBuiltinModuleInScope(st, s, mod); err != nil {
-				_ = mod.Stop(ctx)
-				return fmt.Errorf("register %s in extRegistry: %w", ragpgvector.ModuleSlug, err)
-			}
-			s.Defer(func(dCtx context.Context) error { return mod.Stop(dCtx) })
-			s.MountRoute("/api/v1/ext/routes/"+ragpgvector.ModuleSlug, PluginStatusHandler(ragpgvector.ModuleSlug))
-
-			chunkStore := mod.Store()
-			extruntime.Provide(s, CapChunkIndex, contracts.ChunkIndexStore(chunkStore))
-			if st.Store != nil {
-				s.RegisterResolver(nil, &providers.DocumentChunkFallbackResolver{Store: st.Store, ChunkIndex: chunkStore})
-			}
-			return nil
-		},
-	}
-	if err := st.Container.Register(ragPlugin); err != nil {
-		return err
-	}
-	return st.Container.ActivatePlugin(ctx, ragpgvector.ModuleSlug)
-}
-
-// ActivateRefineryPluginIfEnabled registers the optional first-party document refinery plugin
-// ("ext-refinery") via its vertical refinery.NewPlugin() entrypoint and activates it only when
-// RefineryActive is true.
-func ActivateRefineryPluginIfEnabled(ctx context.Context, st *BuiltinBootstrapState) error {
-	if st == nil || st.Container == nil || !st.RefineryActive {
-		return nil
-	}
-	kbRefinery, _ := GetService(st.Services, CapRefineryService)
-	if kbRefinery == nil {
-		return nil
-	}
-	kbEmbedder, _ := GetService(st.Services, CapKBEmbedder)
-	var qEmb contracts.QueryEmbedder
-	if kbEmbedder != nil {
-		qEmb = kbEmbedder
-	}
-	kbVFS, _ := GetService(st.Services, CapKBVFS)
-	var vfsBridge contracts.VFSRefineryBridge
-	if kbVFS != nil {
-		vfsBridge = kbVFS
-	}
-	refPlugin := refinery.NewPlugin(refinery.PluginConfig{
-		Version:       config.Version,
-		DataDir:       st.Cfg.DataDir,
-		VFS:           vfsBridge,
-		EventBus:      st.EventBus,
-		Admission:     st.MemAdmission,
-		Embedder:      kbEmbedder,
-		QueryEmbedder: qEmb,
-		Service:       kbRefinery,
-		MountHTTP: func(s *extruntime.Scope, svc *refinery.RefineryService, _ contracts.QueryEmbedder) error {
-			RegisterRefineryJobHandlers(st.JobPool, svc)
-			h := &apirefinery.Handler{
-				Auth:     st.AuthSvc,
-				Store:    st.Store,
-				Refinery: svc,
-				Jobs:     st.JobPool,
-			}
-			s.Defer(func(context.Context) error { h.SetRefinery(nil); return nil })
-			extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(h))
-			return nil
-		},
-	})
-	if err := st.Container.Register(refPlugin); err != nil {
-		return err
-	}
-	return st.Container.ActivatePlugin(ctx, refinery.ModuleSlug)
 }
 
 func resolveService[T any](st *BuiltinBootstrapState, tok extruntime.Token[T]) T {

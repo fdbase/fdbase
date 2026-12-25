@@ -74,6 +74,19 @@ export interface FlattenVisibleTreeOptions<T extends KBTreeNodeLike = KBTreeNode
   sortBy?: TreeSortBy;
   compactFolders?: boolean;
   filterQuery?: string;
+  /** Optional friendly label for `README.md` storefront index files in S0 UI (e.g. "分类首页"). */
+  topicHomeLabel?: string;
+}
+
+export function formatFriendlyEntryName(
+  name: string,
+  isDir: boolean,
+  topicHomeLabel?: string,
+): string {
+  if (!isDir && topicHomeLabel && name.toLowerCase() === "readme.md") {
+    return topicHomeLabel;
+  }
+  return name;
 }
 
 function matchesFilterQuery(name: string, relPath: string, queryLower: string): boolean {
@@ -96,6 +109,7 @@ export function flattenVisibleTree<T extends KBTreeNodeLike = KBTreeNodeLike>({
   sortBy = "name",
   compactFolders = false,
   filterQuery = "",
+  topicHomeLabel,
 }: FlattenVisibleTreeOptions<T>): FlattenedTreeRow<T>[] {
   const queryLower = filterQuery.trim().toLowerCase();
 
@@ -106,7 +120,12 @@ export function flattenVisibleTree<T extends KBTreeNodeLike = KBTreeNodeLike>({
     for (const list of Object.values(childrenByParent)) {
       for (const item of list) {
         if (seen.has(item.rel_path)) continue;
-        if (matchesFilterQuery(item.name, item.rel_path, queryLower)) {
+        const itemIsDir = item.is_dir || item.kind === "folder";
+        const friendlyName = formatFriendlyEntryName(item.name, itemIsDir, topicHomeLabel);
+        if (
+          matchesFilterQuery(item.name, item.rel_path, queryLower) ||
+          matchesFilterQuery(friendlyName, item.rel_path, queryLower)
+        ) {
           seen.add(item.rel_path);
           allMatched.push(item);
         }
@@ -120,13 +139,14 @@ export function flattenVisibleTree<T extends KBTreeNodeLike = KBTreeNodeLike>({
       const loadedChildren = childrenByParent[entry.rel_path];
       const hasChildren =
         isDir && (loadedChildren ? loadedChildren.length > 0 : (entry.child_count ?? 1) > 0);
+      const displayName = formatFriendlyEntryName(entry.name, isDir, topicHomeLabel);
       return {
         rowKey: entry.rel_path,
         relPath: entry.rel_path,
         parentPath,
         entry,
-        displayName: entry.name,
-        compactSegments: [{ name: entry.name, rel_path: entry.rel_path }],
+        displayName,
+        compactSegments: [{ name: displayName, rel_path: entry.rel_path }],
         depth: 0,
         guideColumns: [],
         posInSet: idx + 1,
@@ -188,7 +208,9 @@ export function flattenVisibleTree<T extends KBTreeNodeLike = KBTreeNodeLike>({
         relPath: effectiveEntry.rel_path,
         parentPath,
         entry: effectiveEntry,
-        displayName: compactSegments.map((s) => s.name).join(" / "),
+        displayName: isDir
+          ? compactSegments.map((s) => s.name).join(" / ")
+          : formatFriendlyEntryName(effectiveEntry.name, false, topicHomeLabel),
         compactSegments,
         depth,
         guideColumns: ancestorGuides,

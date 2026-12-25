@@ -3,7 +3,9 @@ package tables
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
@@ -15,11 +17,12 @@ var CapTableWashWriter = extruntime.NewToken[contracts.TableWashWriter](contract
 
 var _ contracts.TableWashWriter = (*Store)(nil)
 
-const washBulkChunkSize = 500
+const washRollbackTimeout = 10 * time.Second
 
-// CreateTableWithRows implements contracts.TableWashWriter by atomically creating a strongly-typed
-// FDBase table and batch-inserting Go-normalized rows via BulkRecords (each chunk tagged with a
-// shared batch_id for auditability and 1-click Undo).
+// CreateTableWithRows implements contracts.TableWashWriter by creating a strongly-typed
+// FDBase table and ingesting Go-normalized rows via high-throughput pgx.CopyFrom in
+// 5,000-row chunks under a single shared batch_id. If any chunk fails, the newly created
+// table is compensated via DeleteTable so zero orphan tables remain.
 func (s *Store) CreateTableWithRows(ctx context.Context, in contracts.WashCreateTableInput) (*contracts.WashCreateTableResult, error) {
 	if s == nil {
 		return nil, fmt.Errorf("%w: tables store unavailable", ErrInvalid)
@@ -67,39 +70,33 @@ func (s *Store) CreateTableWithRows(ctx context.Context, in contracts.WashCreate
 		actor.ID = "kb-wash"
 	}
 
-	inserted := 0
-	var lastBatchID string
-	for start := 0; start < len(in.Rows); start += washBulkChunkSize {
-		end := start + washBulkChunkSize
-		if end > len(in.Rows) {
-			end = len(in.Rows)
-		}
-		items := make([]BulkRowValue, 0, end-start)
-		for _, row := range in.Rows[start:end] {
-			if len(row) == 0 {
-				continue
-			}
-			items = append(items, BulkRowValue{Data: row})
-		}
-		if len(items) == 0 {
+	batchRows := make([]BatchRowInput, 0, len(in.Rows))
+	for _, row := range in.Rows {
+		if len(row) == 0 {
 			continue
 		}
-		bulkRes, err := s.BulkRecords(ctx, tbl.Table.ID, actor, BulkRecordsInput{
-			Action:     "update",
-			ValuesList: items,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("tables: bulk ingest washed rows [%d:%d]: %w", start, end, err)
+		batchRows = append(batchRows, BatchRowInput{Data: row})
+	}
+
+	commitRes, err := s.commitImportCopyFrom(ctx, tbl, actor, batchRows)
+	if err != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), washRollbackTimeout)
+		defer cancel()
+		if delErr := s.DeleteTable(cleanupCtx, tbl.Table.ID); delErr != nil {
+			slog.Warn("tables: failed to rollback orphan table after wash copy-import error",
+				"table_id", tbl.Table.ID,
+				"rollback_error", delErr,
+				"cause", err,
+			)
 		}
-		inserted += bulkRes.Inserted
-		lastBatchID = bulkRes.BatchID
+		return nil, fmt.Errorf("tables: copy-import washed rows into table %s: %w", tbl.Table.ID, err)
 	}
 
 	return &contracts.WashCreateTableResult{
 		TableID:      tbl.Table.ID,
 		TableSlug:    tbl.Table.Slug,
 		TableName:    tbl.Table.Name,
-		RecordsCount: inserted,
-		BatchID:      lastBatchID,
+		RecordsCount: commitRes.Inserted,
+		BatchID:      commitRes.BatchID,
 	}, nil
 }

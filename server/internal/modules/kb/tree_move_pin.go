@@ -104,6 +104,9 @@ func (s *VFSService) MoveEntry(ctx context.Context, spaceSlug, fromPath, toPath,
 		if err := s.rewriteFTSRelPathForMoveTx(ctx, tx, space.ID, srcClean, dstClean, false); err != nil {
 			return nil, err
 		}
+		if err := s.rewriteProposalsForMoveTx(ctx, tx, space.ID, srcClean, dstClean, false); err != nil {
+			return nil, err
+		}
 
 		renamedOnDisk := false
 		if _, statErr := handle.root.Lstat(srcClean); statErr == nil {
@@ -134,6 +137,7 @@ func (s *VFSService) MoveEntry(ctx context.Context, spaceSlug, fromPath, toPath,
 			return nil, fmt.Errorf("kb: commit file move tx: %w", err)
 		}
 
+		s.invalidateACLPolicyCache(space.ID)
 		if ci := s.resolveChunkIndex(); ci != nil {
 			sourceURI := BuildFileSourceURI(space.Slug, sf.ID)
 			if err := ci.RewriteRelPath(ctx, space.ID, SourceProviderVFS, sourceURI, srcClean, dstClean); err != nil {
@@ -283,6 +287,9 @@ func (s *VFSService) MoveEntry(ctx context.Context, spaceSlug, fromPath, toPath,
 	if err := s.rewriteFTSRelPathForMoveTx(ctx, tx, space.ID, srcClean, dstClean, true); err != nil {
 		return nil, err
 	}
+	if err := s.rewriteProposalsForMoveTx(ctx, tx, space.ID, srcClean, dstClean, true); err != nil {
+		return nil, err
+	}
 
 	// Move physical directory via os.Root.Rename.
 	renamedOnDisk := false
@@ -314,6 +321,7 @@ func (s *VFSService) MoveEntry(ctx context.Context, spaceSlug, fromPath, toPath,
 		return nil, fmt.Errorf("kb: commit folder move tx: %w", err)
 	}
 
+	s.invalidateACLPolicyCache(space.ID)
 	// Rewrite optional RAG index rel_path metadata for the moved subtree.
 	if ci := s.resolveChunkIndex(); ci != nil {
 		if err := ci.RewriteRelPathSubtree(ctx, space.ID, SourceProviderVFS, srcClean, dstClean); err != nil {

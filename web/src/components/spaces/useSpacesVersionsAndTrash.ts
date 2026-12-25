@@ -3,6 +3,7 @@ import { type RefObject, useEffect, useRef, useState } from "react";
 import { isAbortError } from "@/api";
 import { toneToast } from "@/components/ui/toaster";
 import { apiData, type FileVersionItem, type TrashedFileItem } from "@/lib/api-data";
+import { createAbortRegistry } from "@/lib/http";
 import { formatHumanError } from "@/lib/human-error";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
 
@@ -30,8 +31,9 @@ export function useSpacesVersionsAndTrash({
   onRefreshTree,
   onError,
 }: UseSpacesVersionsAndTrashOptions) {
+  const [abortRegistry] = useState(() => createAbortRegistry());
   const versionsReqSeqRef = useRef(0);
-  const versionsAbortRef = useRef<AbortController | null>(null);
+  const trashReqSeqRef = useRef(0);
 
   const [versionsPath, setVersionsPath] = useState<string | null>(null);
   const [versionsList, setVersionsList] = useState<FileVersionItem[]>([]);
@@ -47,14 +49,14 @@ export function useSpacesVersionsAndTrash({
 
   useEffect(() => {
     return () => {
-      versionsAbortRef.current?.abort();
+      versionsReqSeqRef.current += 1;
+      trashReqSeqRef.current += 1;
+      abortRegistry.abortAll();
     };
-  }, []);
+  }, [abortRegistry, spaceSlug]);
 
   async function openVersionsDrawer(relPath: string) {
-    versionsAbortRef.current?.abort();
-    const controller = new AbortController();
-    versionsAbortRef.current = controller;
+    const signal = abortRegistry.next("versions");
     const reqSeq = ++versionsReqSeqRef.current;
     setVersionsPath(relPath);
     setVersionsList([]);
@@ -62,12 +64,12 @@ export function useSpacesVersionsAndTrash({
     setLoadingVersions(true);
     try {
       const list = await apiData.listFileVersions(spaceSlug, relPath, {
-        signal: controller.signal,
+        signal,
       });
-      if (reqSeq !== versionsReqSeqRef.current) return;
+      if (signal.aborted || reqSeq !== versionsReqSeqRef.current) return;
       setVersionsList(list);
     } catch (err) {
-      if (reqSeq !== versionsReqSeqRef.current || isAbortError(err)) return;
+      if (signal.aborted || reqSeq !== versionsReqSeqRef.current || isAbortError(err)) return;
       setVersionsList([]);
       setVersionsError(formatHumanError(err, tRef.current, "vault.readFileFailed").message);
     } finally {
@@ -95,17 +97,23 @@ export function useSpacesVersionsAndTrash({
   }
 
   async function openTrashDrawer() {
+    const signal = abortRegistry.next("trash");
+    const reqSeq = ++trashReqSeqRef.current;
     setTrashOpen(true);
     setTrashError(null);
     setLoadingTrash(true);
     try {
-      const list = await apiData.listTrashedFiles(spaceSlug);
+      const list = await apiData.listTrashedFiles(spaceSlug, { signal });
+      if (signal.aborted || reqSeq !== trashReqSeqRef.current) return;
       setTrashedFiles(list);
     } catch (err) {
+      if (signal.aborted || reqSeq !== trashReqSeqRef.current || isAbortError(err)) return;
       setTrashedFiles([]);
       setTrashError(formatHumanError(err, tRef.current, "vault.loadDirFailed").message);
     } finally {
-      setLoadingTrash(false);
+      if (reqSeq === trashReqSeqRef.current) {
+        setLoadingTrash(false);
+      }
     }
   }
 
@@ -118,9 +126,15 @@ export function useSpacesVersionsAndTrash({
       setTrashedFiles((prev) => prev.filter((f) => f.id !== item.id));
       toneToast.success(tRef.current("vault.ext.trashRestoredToast", { path: item.rel_path }));
       onRefreshTree();
+      const signal = abortRegistry.next("trash");
+      const reqSeq = ++trashReqSeqRef.current;
       void apiData
-        .listTrashedFiles(spaceSlug)
-        .then((list) => setTrashedFiles(list))
+        .listTrashedFiles(spaceSlug, { signal })
+        .then((list) => {
+          if (!signal.aborted && reqSeq === trashReqSeqRef.current) {
+            setTrashedFiles(list);
+          }
+        })
         .catch(() => {});
       if (!hasDirtyTextDraft && (!activeFilePath || activeFilePath === item.rel_path)) {
         await onOpenByRelPath(item.rel_path, { skipDirtyCheck: true });

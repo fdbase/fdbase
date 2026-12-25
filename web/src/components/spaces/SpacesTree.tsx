@@ -70,7 +70,7 @@ export interface SpacesTreeProps {
   isInitialLoading: boolean;
   onToggleDir: (relPath: string) => void;
   onExpandDir: (relPath: string) => void;
-  onSelectFolder?: (relPath: string) => void;
+  onSelectFolder?: (relPath: string, opts?: { expand?: boolean }) => void;
   onOpenFile: (entry: KBTreeEntry) => void;
   onOpenPinned: (entry: KBTreeEntry) => void;
   onTogglePin: (entry: KBTreeEntry) => void;
@@ -140,8 +140,9 @@ export function SpacesTree({
   onToggleGitFolder,
   onOpenGitBlob,
 }: SpacesTreeProps) {
-  const { toneLocale } = useI18n();
+  const { toneLocale, t } = useI18n();
   const isZh = toneLocale === "zh";
+  const topicHomeLabel = t("kbLiving.topicHome");
   const { refineryEnabled, isExtensionEnabled } = useShellCapabilities();
   const fileBadgeSlots = useVisibleShellSlots<SpaceFileBadgePayload>("space.fileBadge");
   const gitEnabled = isExtensionEnabled("mod-git-kb", ["ext-git-kb", "ext-git", "git-kb", "gitkb"]);
@@ -200,8 +201,9 @@ export function SpacesTree({
         sortBy,
         compactFolders,
         filterQuery,
+        topicHomeLabel,
       }),
-    [childrenByParent, compactFolders, expandedPaths, filterQuery, sortBy],
+    [childrenByParent, compactFolders, expandedPaths, filterQuery, sortBy, topicHomeLabel],
   );
 
   const virtual = useFixedVirtualList({
@@ -319,7 +321,7 @@ export function SpacesTree({
     lastClickedIndexRef.current = index;
     if (row.isDir) {
       onToggleDir(row.relPath);
-      onSelectFolder?.(row.relPath);
+      onSelectFolder?.(row.relPath, { expand: false });
     } else {
       onOpenFile(row.entry);
     }
@@ -534,6 +536,7 @@ export function SpacesTree({
         entries={effectivePinned}
         open={sectionOpen.pinned}
         isZh={isZh}
+        topicHomeLabel={topicHomeLabel}
         refineryEnabled={refineryEnabled}
         activePanel={activePanel}
         activeFilePath={activeFilePath}

@@ -3,6 +3,7 @@ import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } fro
 import { api, isAbortError } from "@/api";
 import { toneToast } from "@/components/ui/toaster";
 import { type GitTreeEntry, type KBQuota, type KBTreeEntry, apiKb } from "@/lib/api-kb";
+import { createAbortRegistry } from "@/lib/http";
 import { formatHumanError } from "@/lib/human-error";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
 import type { GitRepository } from "@/types";
@@ -79,9 +80,29 @@ export function useSpacesTreeState({
 
   const loadedSpaceSlugRef = useRef<string | null>(null);
   const expandedRef = useRef(expandedPaths);
+  const [abortRegistry] = useState(() => createAbortRegistry());
+  const reqSeqMapRef = useRef<Map<string, number>>(new Map());
+  const spaceEpochRef = useRef(0);
+
   useEffect(() => {
     expandedRef.current = expandedPaths;
   }, [expandedPaths]);
+
+  useEffect(() => {
+    const seqMap = reqSeqMapRef.current;
+    spaceEpochRef.current += 1;
+    return () => {
+      spaceEpochRef.current += 1;
+      abortRegistry.abortAll();
+      seqMap.clear();
+    };
+  }, [abortRegistry, spaceSlug]);
+
+  const nextSeq = useCallback((key: string): number => {
+    const next = (reqSeqMapRef.current.get(key) ?? 0) + 1;
+    reqSeqMapRef.current.set(key, next);
+    return next;
+  }, []);
 
   const refreshTree = useCallback(() => {
     onError(null);
@@ -96,7 +117,8 @@ export function useSpacesTreeState({
   // Uses loadedSpaceSlugRef (not state dependency) so setting loadedSpaceSlug never triggers a second fetch.
   useEffect(() => {
     let active = true;
-    const controller = new AbortController();
+    const signal = abortRegistry.next("tree:all");
+    const reqSeq = nextSeq("tree:all");
     const pathsToLoad = ["", ...Array.from(expandedRef.current)];
 
     const loadAll = async () => {
@@ -104,9 +126,10 @@ export function useSpacesTreeState({
         if (pathsToLoad.length > 1) {
           try {
             const batch = await apiKb.getTreeBatch(spaceSlug, pathsToLoad, {
-              signal: controller.signal,
+              signal,
             });
-            if (!active) return;
+            if (!active || signal.aborted || reqSeq !== reqSeqMapRef.current.get("tree:all"))
+              return;
             setChildrenByParent((prev) => ({
               ...(loadedSpaceSlugRef.current === spaceSlug ? prev : {}),
               ...batch.children_by_path,
@@ -118,25 +141,23 @@ export function useSpacesTreeState({
             setLoadedSpaceSlug(spaceSlug);
             return;
           } catch (batchErr) {
-            if (!active || isAbortError(batchErr)) return;
+            if (!active || signal.aborted || isAbortError(batchErr)) return;
             // Fallback to individual getTreeWithFallback calls
           }
         }
 
         const rootRes = await apiKb.getTreeWithFallback(spaceSlug, "", {
-          signal: controller.signal,
+          signal,
         });
-        if (!active) return;
+        if (!active || signal.aborted || reqSeq !== reqSeqMapRef.current.get("tree:all")) return;
 
         const nextMap: Record<string, KBTreeEntry[]> = { "": rootRes.entries };
         const extraDirs = pathsToLoad.filter((p) => p !== "");
         if (extraDirs.length > 0) {
           const results = await Promise.allSettled(
-            extraDirs.map((dir) =>
-              apiKb.getTreeWithFallback(spaceSlug, dir, { signal: controller.signal }),
-            ),
+            extraDirs.map((dir) => apiKb.getTreeWithFallback(spaceSlug, dir, { signal })),
           );
-          if (!active) return;
+          if (!active || signal.aborted || reqSeq !== reqSeqMapRef.current.get("tree:all")) return;
           results.forEach((res, idx) => {
             if (res.status === "fulfilled") {
               nextMap[extraDirs[idx]] = res.value.entries;
@@ -150,7 +171,14 @@ export function useSpacesTreeState({
         loadedSpaceSlugRef.current = spaceSlug;
         setLoadedSpaceSlug(spaceSlug);
       } catch (err) {
-        if (!active || isAbortError(err)) return;
+        if (
+          !active ||
+          signal.aborted ||
+          reqSeq !== reqSeqMapRef.current.get("tree:all") ||
+          isAbortError(err)
+        ) {
+          return;
+        }
         onError(formatHumanError(err, tRef.current, "vault.loadDirFailed").message);
         loadedSpaceSlugRef.current = spaceSlug;
         setLoadedSpaceSlug(spaceSlug);
@@ -160,9 +188,9 @@ export function useSpacesTreeState({
     void loadAll();
     return () => {
       active = false;
-      controller.abort();
+      abortRegistry.abort("tree:all");
     };
-  }, [onError, refreshTick, spaceSlug, tRef]);
+  }, [abortRegistry, nextSeq, onError, refreshTick, spaceSlug, tRef]);
 
   // Lazy-load Git repositories only when mod-git-kb is active and Git panel/section is opened
   useEffect(() => {
@@ -183,29 +211,50 @@ export function useSpacesTreeState({
 
   const loadDirectoryChildren = useCallback(
     async (dirPath: string) => {
+      const reqKey = `dir:${dirPath}`;
+      const signal = abortRegistry.next(reqKey);
+      const reqSeq = nextSeq(reqKey);
+      const epoch = spaceEpochRef.current;
       setLoadingDirs((prev) => {
         const next = new Set(prev);
         next.add(dirPath);
         return next;
       });
       try {
-        const res = await apiKb.getTreeWithFallback(spaceSlug, dirPath);
+        const res = await apiKb.getTreeWithFallback(spaceSlug, dirPath, { signal });
+        if (
+          signal.aborted ||
+          epoch !== spaceEpochRef.current ||
+          reqSeq !== reqSeqMapRef.current.get(reqKey)
+        ) {
+          return;
+        }
         setChildrenByParent((prev) => ({ ...prev, [dirPath]: res.entries }));
         if (res.pinned.length > 0) setPinnedEntries(res.pinned);
         if (res.quota.limit_bytes > 0 || res.quota.used_bytes > 0 || res.quota.trash_count > 0) {
           setQuota(res.quota);
         }
       } catch (err) {
+        if (
+          isAbortError(err) ||
+          signal.aborted ||
+          epoch !== spaceEpochRef.current ||
+          reqSeq !== reqSeqMapRef.current.get(reqKey)
+        ) {
+          return;
+        }
         onError(formatHumanError(err, tRef.current, "vault.loadDirFailed").message);
       } finally {
-        setLoadingDirs((prev) => {
-          const next = new Set(prev);
-          next.delete(dirPath);
-          return next;
-        });
+        if (epoch === spaceEpochRef.current && reqSeq === reqSeqMapRef.current.get(reqKey)) {
+          setLoadingDirs((prev) => {
+            const next = new Set(prev);
+            next.delete(dirPath);
+            return next;
+          });
+        }
       }
     },
-    [onError, spaceSlug, tRef],
+    [abortRegistry, nextSeq, onError, spaceSlug, tRef],
   );
 
   const handleExpandDir = useCallback(
@@ -273,6 +322,10 @@ export function useSpacesTreeState({
     async (repo: GitRepository, dirPath: string) => {
       const key = `${repo.id}:${dirPath}`;
       if (gitTreeByKey[key] || loadingGitKeys.has(key)) return;
+      const reqKey = `git:${key}`;
+      const signal = abortRegistry.next(reqKey);
+      const reqSeq = nextSeq(reqKey);
+      const epoch = spaceEpochRef.current;
       setLoadingGitKeys((prev) => {
         const next = new Set(prev);
         next.add(key);
@@ -282,19 +335,37 @@ export function useSpacesTreeState({
         const res = await apiKb.getGitTree(repo.id, {
           ref: repo.default_ref || undefined,
           path: dirPath || undefined,
+          signal,
         });
+        if (
+          signal.aborted ||
+          epoch !== spaceEpochRef.current ||
+          reqSeq !== reqSeqMapRef.current.get(reqKey)
+        ) {
+          return;
+        }
         setGitTreeByKey((prev) => ({ ...prev, [key]: res.entries }));
       } catch (err) {
+        if (
+          isAbortError(err) ||
+          signal.aborted ||
+          epoch !== spaceEpochRef.current ||
+          reqSeq !== reqSeqMapRef.current.get(reqKey)
+        ) {
+          return;
+        }
         toneToast.error(formatHumanError(err, tRef.current, "vault.loadDirFailed").message);
       } finally {
-        setLoadingGitKeys((prev) => {
-          const next = new Set(prev);
-          next.delete(key);
-          return next;
-        });
+        if (epoch === spaceEpochRef.current && reqSeq === reqSeqMapRef.current.get(reqKey)) {
+          setLoadingGitKeys((prev) => {
+            const next = new Set(prev);
+            next.delete(key);
+            return next;
+          });
+        }
       }
     },
-    [gitTreeByKey, loadingGitKeys, tRef],
+    [abortRegistry, gitTreeByKey, loadingGitKeys, nextSeq, tRef],
   );
 
   return {

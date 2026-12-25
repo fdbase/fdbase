@@ -402,6 +402,9 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			return nil, httpx.ErrDatabaseRequired("approvals service")
 		}
 		kind := strings.TrimSpace(in.Body.Kind)
+		if strings.HasPrefix(strings.ToLower(kind), "kb:") {
+			return nil, huma.Error403Forbidden("reserved internal kb:* approval kind cannot be created via external API")
+		}
 		if !approvals.IsValidKind(kind) {
 			kind = approvals.KindToolL3
 		}

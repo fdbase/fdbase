@@ -42,6 +42,28 @@ func normalizeRiskTier(raw string) (string, bool) {
 	}
 }
 
+func riskTierRank(tier string) int {
+	switch tier {
+	case RiskLow:
+		return 1
+	case RiskMedium:
+		return 2
+	case RiskHigh:
+		return 3
+	case RiskCritical:
+		return 4
+	default:
+		return 0
+	}
+}
+
+func maxRiskTier(a, b string) string {
+	if riskTierRank(b) > riskTierRank(a) {
+		return b
+	}
+	return a
+}
+
 // ClassifyRisk returns the unified risk tier ("low", "medium", "high", or "critical") for an approval request
 // using pure Layer 1 microkernel rules (explicit ContextSummary risk_level/risk + generic defaults).
 // Domain-specific vertical heuristics belong in Layer 3 RiskClassifier hooks registered via Service.RegisterRiskClassifier.
@@ -49,34 +71,43 @@ func ClassifyRisk(req ApprovalRequest) string {
 	return ClassifyRiskWith(req)
 }
 
-// ClassifyRiskWith evaluates explicit ContextSummary risk tags, then optional pluggable
-// RiskClassifier hooks, and finally falls back to generic kind defaults.
+// ClassifyRiskWith evaluates explicit ContextSummary risk tags and all pluggable RiskClassifier
+// hooks, returning max(ctxRisk, classifierRisk) whenever any classifier matches so untrusted
+// context_summary.risk_level="low" can never downgrade a domain-classified high/critical risk.
 func ClassifyRiskWith(req ApprovalRequest, classifiers ...RiskClassifier) string {
 	var ctxMap map[string]any
 	if len(req.ContextSummary) > 0 {
 		_ = json.Unmarshal(req.ContextSummary, &ctxMap)
 	}
+	var ctxRisk string
 	if ctxMap != nil {
 		if raw, ok := ctxMap["risk_level"].(string); ok {
 			if norm, valid := normalizeRiskTier(raw); valid {
-				return norm
+				ctxRisk = maxRiskTier(ctxRisk, norm)
 			}
 		}
 		if raw, ok := ctxMap["risk"].(string); ok {
 			if norm, valid := normalizeRiskTier(raw); valid {
-				return norm
+				ctxRisk = maxRiskTier(ctxRisk, norm)
 			}
 		}
 	}
+	var classifierRisk string
 	for _, fn := range classifiers {
 		if fn == nil {
 			continue
 		}
 		if raw, matched := fn(req); matched {
 			if norm, valid := normalizeRiskTier(raw); valid {
-				return norm
+				classifierRisk = maxRiskTier(classifierRisk, norm)
 			}
 		}
+	}
+	if classifierRisk != "" {
+		return maxRiskTier(ctxRisk, classifierRisk)
+	}
+	if ctxRisk != "" {
+		return ctxRisk
 	}
 	switch req.Kind {
 	case KindGitWrite, KindDevWorkPublish:
