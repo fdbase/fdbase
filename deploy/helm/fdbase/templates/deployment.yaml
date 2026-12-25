@@ -94,6 +94,7 @@ spec:
                   "$DATA_DIR/runtime/pids" \
                   "$DATA_DIR/brand" \
                   "$DATA_DIR/apps"
+                chmod 0751 "$DATA_DIR"
                 if [ -f "$DATA_DIR/.master.key" ]; then
                   chown "${FDBASED_UID}:${FDBASED_GID}" "$DATA_DIR/.master.key"
                   chmod 0600 "$DATA_DIR/.master.key"

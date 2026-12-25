@@ -59,25 +59,64 @@ jobs:
           PR_BODY: ${{ github.event.pull_request.body }}
         run: |
           set -euo pipefail
-          if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
-            meta="$(gh api "repos/${GITHUB_REPO}/pulls/${INPUT_PR_NUMBER}")"
-            PR_NUMBER="${INPUT_PR_NUMBER}"
-            BASE_SHA="$(printf '%s' "${meta}" | python3 -c 'import json,sys; print(json.load(sys.stdin)["base"]["sha"])')"
-            HEAD_SHA="$(printf '%s' "${meta}" | python3 -c 'import json,sys; print(json.load(sys.stdin)["head"]["sha"])')"
-            PR_TITLE="$(printf '%s' "${meta}" | python3 -c 'import json,sys; print(json.load(sys.stdin)["title"])')"
-            PR_BODY="$(printf '%s' "${meta}" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("body") or "")')"
-          fi
-          {
-            echo "number=${PR_NUMBER}"
-            echo "base_sha=${BASE_SHA}"
-            echo "head_sha=${HEAD_SHA}"
-            echo "title<<__FDBASE_PR_TITLE__"
-            printf '%s\n' "${PR_TITLE}"
-            echo "__FDBASE_PR_TITLE__"
-            echo "body<<__FDBASE_PR_BODY__"
-            printf '%s\n' "${PR_BODY}"
-            echo "__FDBASE_PR_BODY__"
-          } >> "${GITHUB_OUTPUT}"
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import secrets
+          import subprocess
+          import sys
+
+          event_name = os.environ["EVENT_NAME"]
+          github_repo = os.environ["GITHUB_REPO"]
+          github_output = os.environ["GITHUB_OUTPUT"]
+
+          if event_name == "workflow_dispatch":
+              pr_number = (os.environ.get("INPUT_PR_NUMBER") or "").strip()
+              if not re.fullmatch(r"[0-9]+", pr_number):
+                  print(f"ERROR: invalid pr_number (must match ^[0-9]+$): {pr_number!r}", file=sys.stderr)
+                  sys.exit(1)
+              meta_raw = subprocess.check_output(
+                  ["gh", "api", f"repos/{github_repo}/pulls/{pr_number}"],
+                  text=True,
+              )
+              meta = json.loads(meta_raw)
+              base_sha = str(meta["base"]["sha"]).strip()
+              head_sha = str(meta["head"]["sha"]).strip()
+              pr_title = str(meta.get("title") or "")
+              pr_body = str(meta.get("body") or "")
+          else:
+              pr_number = (os.environ.get("PR_NUMBER") or "").strip()
+              base_sha = (os.environ.get("BASE_SHA") or "").strip()
+              head_sha = (os.environ.get("HEAD_SHA") or "").strip()
+              pr_title = os.environ.get("PR_TITLE") or ""
+              pr_body = os.environ.get("PR_BODY") or ""
+
+          if not re.fullmatch(r"[0-9]+", pr_number):
+              print(f"ERROR: invalid PR number (must match ^[0-9]+$): {pr_number!r}", file=sys.stderr)
+              sys.exit(1)
+          if not re.fullmatch(r"[0-9a-f]{40}", base_sha):
+              print(f"ERROR: invalid base_sha (must match ^[0-9a-f]{{40}}$): {base_sha!r}", file=sys.stderr)
+              sys.exit(1)
+          if not re.fullmatch(r"[0-9a-f]{40}", head_sha):
+              print(f"ERROR: invalid head_sha (must match ^[0-9a-f]{{40}}$): {head_sha!r}", file=sys.stderr)
+              sys.exit(1)
+
+          def write_multiline(fh, key: str, value: str) -> None:
+              delim = f"EOF_{secrets.token_hex(16)}"
+              while delim in value:
+                  delim = f"EOF_{secrets.token_hex(16)}"
+              fh.write(f"{key}<<{delim}\n{value}\n{delim}\n")
+
+          # Write untrusted PR text FIRST with per-run CSPRNG delimiters, then validated
+          # numeric/hex metadata LAST so untrusted PR text can never hijack number/base_sha/head_sha.
+          with open(github_output, "a", encoding="utf-8") as fh:
+              write_multiline(fh, "title", pr_title)
+              write_multiline(fh, "body", pr_body)
+              fh.write(f"number={pr_number}\n")
+              fh.write(f"base_sha={base_sha}\n")
+              fh.write(f"head_sha={head_sha}\n")
+          PY
 
       - name: Setup Node.js 22 & pinned pi --read-only CLI
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6

@@ -209,35 +209,42 @@ for f in scan_files:
         if re.search(pat, txt):
             errors.append(f"Forbidden {label} found in {rel}")
 
-# 2b. Expand stale ghcr.io/realchendahuang ban scan across server/ and web/
+# 2b. Expand stale ghcr.io/realchendahuang ban scan across server/ and web/ (os.walk pruning heavy dirs)
+import os
 skip_dirs = {".git", "node_modules", "dist", "bin", ".venv", "__pycache__"}
 for directory in ("server", "web"):
     d = root / directory
     if not d.is_dir():
         continue
-    for f in sorted(d.rglob("*")):
-        if not f.is_file():
-            continue
-        if any(part in skip_dirs for part in f.relative_to(root).parts):
-            continue
-        if f.suffix.lower() in {".png", ".jpg", ".jpeg", ".gif", ".ico", ".woff", ".woff2", ".ttf", ".gz", ".zip"}:
-            continue
-        txt = f.read_text(encoding="utf-8", errors="replace")
-        if re.search(r"ghcr\.io/realchendahuang\b", txt):
-            errors.append(
-                f"Forbidden stale ghcr.io/realchendahuang namespace found in {f.relative_to(root).as_posix()}"
-            )
+    for dirpath, dirnames, filenames in os.walk(d):
+        dirnames[:] = sorted(dn for dn in dirnames if dn not in skip_dirs)
+        for fname in sorted(filenames):
+            f = pathlib.Path(dirpath) / fname
+            if f.suffix.lower() in {".png", ".jpg", ".jpeg", ".gif", ".ico", ".woff", ".woff2", ".ttf", ".gz", ".zip"}:
+                continue
+            txt = f.read_text(encoding="utf-8", errors="replace")
+            if re.search(r"ghcr\.io/realchendahuang\b", txt):
+                errors.append(
+                    f"Forbidden stale ghcr.io/realchendahuang namespace found in {f.relative_to(root).as_posix()}"
+                )
 
 # 2c. Workspace private release-key safety guard (*.priv.pem / .release-keys must NEVER reside in workspace)
-for p in sorted(root.rglob("*")):
-    rel_parts = p.relative_to(root).parts
-    if any(part in {".git", "node_modules"} for part in rel_parts):
-        continue
-    if p.name == ".release-keys" or (p.is_file() and p.name.endswith(".priv.pem")):
+ws_skip_dirs = {".git", "node_modules"}
+for dirpath, dirnames, filenames in os.walk(root):
+    if ".release-keys" in dirnames:
+        rel_rk = (pathlib.Path(dirpath) / ".release-keys").relative_to(root).as_posix()
         errors.append(
-            f"SECURITY BLOCK: private release key material found in workspace ({p.relative_to(root).as_posix()}); "
+            f"SECURITY BLOCK: private release key material found in workspace ({rel_rk}); "
             "move *.priv.pem / .release-keys outside the repository immediately"
         )
+    dirnames[:] = sorted(dn for dn in dirnames if dn not in ws_skip_dirs and dn != ".release-keys")
+    for fname in sorted(filenames):
+        if fname == ".release-keys" or fname.endswith(".priv.pem"):
+            rel_kp = (pathlib.Path(dirpath) / fname).relative_to(root).as_posix()
+            errors.append(
+                f"SECURITY BLOCK: private release key material found in workspace ({rel_kp}); "
+                "move *.priv.pem / .release-keys outside the repository immediately"
+            )
 
 # 3. Compose / 1Panel / CasaOS shared security & configuration invariants
 compose_targets = [
