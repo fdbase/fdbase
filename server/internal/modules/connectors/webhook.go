@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -43,6 +44,8 @@ type RotateWebhookTokenResult struct {
 // echo suppression, checksum short-circuiting, and materialized projection upsert.
 type IngestWebhookInput struct {
 	Token           string
+	Method          string
+	Query           map[string]string
 	DeliveryID      string
 	TimestampHeader string
 	Headers         map[string]string
@@ -67,6 +70,9 @@ type IngestWebhookResult struct {
 	RecordsShortCircuited int    `json:"records_short_circuited"`
 	CircuitBreakerTripped bool   `json:"circuit_breaker_tripped,omitempty"`
 	SyncPaused            bool   `json:"sync_paused,omitempty"`
+	ChallengePlaintext    string `json:"challenge_plaintext,omitempty"`
+	ResponseContentType   string `json:"response_content_type,omitempty"`
+	ResponseBody          string `json:"response_body,omitempty"`
 }
 
 // RotateWebhookToken generates and persists a fresh high-entropy webhook_token for connectorID.
@@ -172,10 +178,17 @@ func (s *Service) IngestWebhook(ctx context.Context, in IngestWebhookInput) (*In
 	}
 	deliveryID := resolveWebhookDeliveryID(in.DeliveryID, in.Headers)
 
+	method := strings.ToUpper(strings.TrimSpace(in.Method))
+	if method == "" {
+		method = http.MethodPost
+	}
+
 	rpcReq := extsdk.IngestWebhookRequest{
 		ConnectorID: src.ID,
 		SpaceSlug:   spaceSlug,
 		SourceTable: sourceTable,
+		Method:      method,
+		Query:       in.Query,
 		DeliveryID:  deliveryID,
 		Timestamp:   tsHeader,
 		Headers:     in.Headers,
@@ -201,6 +214,20 @@ func (s *Service) IngestWebhook(ctx context.Context, in IngestWebhookInput) (*In
 		return nil, fmt.Errorf("%w: %s", ErrWebhookUnauthorized, reason)
 	}
 
+	if method == http.MethodGet {
+		return &IngestWebhookResult{
+			Accepted:            true,
+			ConnectorID:         src.ID,
+			ConnectorSlug:       src.Slug,
+			DeliveryID:          deliveryID,
+			EventType:           resp.EventType,
+			Ignored:             resp.Ignored,
+			ChallengePlaintext:  resp.ChallengePlaintext,
+			ResponseContentType: resp.ResponseContentType,
+			ResponseBody:        resp.ResponseBody,
+		}, nil
+	}
+
 	if deliveryID == "" {
 		deliveryID = strings.TrimSpace(resp.DeliveryID)
 	}
@@ -222,13 +249,16 @@ func (s *Service) IngestWebhook(ctx context.Context, in IngestWebhookInput) (*In
 	}
 
 	res := &IngestWebhookResult{
-		Accepted:        true,
-		ConnectorID:     src.ID,
-		ConnectorSlug:   src.Slug,
-		DeliveryID:      deliveryID,
-		EventType:       resp.EventType,
-		Ignored:         resp.Ignored,
-		RecordsReceived: len(resp.Records),
+		Accepted:            true,
+		ConnectorID:         src.ID,
+		ConnectorSlug:       src.Slug,
+		DeliveryID:          deliveryID,
+		EventType:           resp.EventType,
+		Ignored:             resp.Ignored,
+		RecordsReceived:     len(resp.Records),
+		ChallengePlaintext:  resp.ChallengePlaintext,
+		ResponseContentType: resp.ResponseContentType,
+		ResponseBody:        resp.ResponseBody,
 	}
 	if resp.Ignored || len(resp.Records) == 0 {
 		return res, nil

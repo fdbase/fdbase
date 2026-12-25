@@ -238,7 +238,13 @@ func ActivateRAGPluginIfEnabled(ctx context.Context, st *BuiltinBootstrapState) 
 	ragPlugin := builtinPlugin{
 		manifest: ragpgvector.ManifestV2(),
 		apply: func(s *extruntime.Scope) error {
-			mod := ragpgvector.NewModule(ragpgvector.Config{Pool: st.DBMgr.Pooled(), DirectPool: st.DBMgr.Direct(), EventBus: st.EventBus, Admission: st.MemAdmission})
+			mod := ragpgvector.NewModule(ragpgvector.Config{
+				Pool:       st.DBMgr.Pooled(),
+				DirectPool: st.DBMgr.Direct(),
+				EventBus:   st.EventBus,
+				Admission:  st.MemAdmission,
+				BlobStore:  resolveService(st, CapBlobStore),
+			})
 			if err := mod.Init(ctx, nil); err != nil {
 				return fmt.Errorf("init %s: %w", ragpgvector.ModuleSlug, err)
 			}
@@ -250,6 +256,11 @@ func ActivateRAGPluginIfEnabled(ctx context.Context, st *BuiltinBootstrapState) 
 				return fmt.Errorf("register %s in extRegistry: %w", ragpgvector.ModuleSlug, err)
 			}
 			s.Defer(func(dCtx context.Context) error { return mod.Stop(dCtx) })
+			extruntime.Inject(s, CapQueryEmbedder, func(child *extruntime.Scope, emb contracts.QueryEmbedder) error {
+				mod.SetEmbedder(emb)
+				child.Defer(func(context.Context) error { mod.SetEmbedder(nil); return nil })
+				return nil
+			})
 			s.MountRoute("/api/v1/ext/routes/"+ragpgvector.ModuleSlug, PluginStatusHandler(ragpgvector.ModuleSlug))
 			chunkStore := mod.Store()
 			extruntime.Provide(s, CapChunkIndex, contracts.ChunkIndexStore(chunkStore))

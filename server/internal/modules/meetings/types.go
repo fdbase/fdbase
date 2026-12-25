@@ -30,6 +30,8 @@ const (
 	SourceUpload           = "upload"
 	SourceIMImport         = "im_import"
 	SourceAudioIngest      = "audio_ingest"
+	SourceTencentMeeting   = "tencent_meeting"
+	SourceExternalSync     = "external_sync"
 )
 
 // Supported meeting processing statuses.
@@ -575,7 +577,7 @@ func normalizeSummaryData(s SummaryData) SummaryData {
 
 func isValidSource(src string) bool {
 	switch src {
-	case SourceDesktopDualTrack, SourceUpload, SourceIMImport, SourceAudioIngest:
+	case SourceDesktopDualTrack, SourceUpload, SourceIMImport, SourceAudioIngest, SourceTencentMeeting, SourceExternalSync:
 		return true
 	default:
 		return false

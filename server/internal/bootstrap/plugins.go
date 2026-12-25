@@ -73,6 +73,7 @@ var (
 	CapProjectConversationBridge = conversations.CapProjectConversationBridge
 	CapKBVFS                     = kb.CapVFSService
 	CapKBSearch                  = kb.CapSearchService
+	CapConnectorDocReader        = kb.CapConnectorDocReader
 	CapKBEmbedder                = extruntime.NewToken[*refinery.GatewayEmbedder]("mod.svc.kb_embedder", "v2")
 	CapRefineryService           = refinery.CapRefineryService
 	CapRefineryTrigger           = refinery.CapRefineryTrigger

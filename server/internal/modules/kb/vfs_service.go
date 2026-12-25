@@ -74,6 +74,8 @@ type VFSConfig struct {
 	TableWashWriter contracts.TableWashWriter
 	// WashLLMRunner optionally injects bounded LLM completion via L2 contract (nil => deterministic fallback).
 	WashLLMRunner contracts.WashLLMRunner
+	// ConnectorDocReader optionally injects mirrored external connector docs via L2 contract for Gardener P1.
+	ConnectorDocReader contracts.ConnectorDocReader
 	// Now optionally overrides wall-clock time (primarily for deterministic TTL/LRU/SLA testing).
 	Now func() time.Time
 }
@@ -152,10 +154,11 @@ type VFSService struct {
 	approvals        *approvals.Service
 	auth             *coreauth.Service
 	jobPool          *platformjobs.WorkerPool
-	washMu           sync.RWMutex
-	mdExtractor      contracts.MarkdownExtractor
-	tableWashWriter  contracts.TableWashWriter
-	washLLMRunner    contracts.WashLLMRunner
+	washMu             sync.RWMutex
+	mdExtractor        contracts.MarkdownExtractor
+	tableWashWriter    contracts.TableWashWriter
+	washLLMRunner      contracts.WashLLMRunner
+	connectorDocReader contracts.ConnectorDocReader
 	nowMu            sync.RWMutex
 	nowFn            func() time.Time
 }
@@ -223,9 +226,10 @@ func NewVFSService(cfg VFSConfig) (*VFSService, error) {
 		approvals:       cfg.Approvals,
 		auth:            cfg.Auth,
 		jobPool:         cfg.JobPool,
-		mdExtractor:     cfg.MarkdownExtractor,
-		tableWashWriter: cfg.TableWashWriter,
-		washLLMRunner:   cfg.WashLLMRunner,
+		mdExtractor:        cfg.MarkdownExtractor,
+		tableWashWriter:    cfg.TableWashWriter,
+		washLLMRunner:      cfg.WashLLMRunner,
+		connectorDocReader: cfg.ConnectorDocReader,
 		nowFn:           nowFn,
 	}, nil
 }
@@ -376,6 +380,26 @@ func (s *VFSService) resolveTableWashWriter() contracts.TableWashWriter {
 	w := s.tableWashWriter
 	s.washMu.RUnlock()
 	return w
+}
+
+// SetConnectorDocReader attaches (or detaches when nil) the L2 ConnectorDocReader bridge for Gardener P1.
+func (s *VFSService) SetConnectorDocReader(r contracts.ConnectorDocReader) {
+	if s == nil {
+		return
+	}
+	s.washMu.Lock()
+	s.connectorDocReader = r
+	s.washMu.Unlock()
+}
+
+func (s *VFSService) resolveConnectorDocReader() contracts.ConnectorDocReader {
+	if s == nil {
+		return nil
+	}
+	s.washMu.RLock()
+	r := s.connectorDocReader
+	s.washMu.RUnlock()
+	return r
 }
 
 // SetWashLLMRunner attaches (or detaches when nil) the L2 WashLLMRunner bridge.
