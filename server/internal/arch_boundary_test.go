@@ -792,16 +792,13 @@ var conversationsExternalImportAllowlist = map[string]bool{
 	"internal/bootstrap/slices_foundation.go": true,
 
 	// Transitional compose wiring (shrunk further by ADR-0006 P2/P4).
-	"internal/compose/aiwiring/ai_wiring.go":     true,
-	"internal/compose/aiwiring/context_pack.go":  true,
-	"internal/compose/aiwiring/hitl_waiter.go":   true,
-	"internal/compose/aiwiring/rooms_runner.go":  true,
-	"internal/compose/aiwiring/skills_loader.go": true,
-	"internal/compose/apibridge/apibridge.go":    true,
+	"internal/compose/aiwiring/ai_wiring.go":      true,
+	"internal/compose/aiwiring/rooms_runner.go":   true,
+	"internal/compose/apibridge/apibridge.go":     true,
 	"internal/compose/providers/conversations.go": true,
-	"internal/compose/providers/register.go":     true,
-	"internal/compose/search_resolve.go":         true,
-	"internal/compose/workflowexec/executor.go":  true,
+	"internal/compose/providers/register.go":      true,
+	"internal/compose/search_resolve.go":          true,
+	"internal/compose/workflowexec/executor.go":   true,
 }
 
 func checkConversationsExternalImport(relFile, importPath string) string {
@@ -893,6 +890,9 @@ func TestConversationsModuleExternalImportRatchet(t *testing.T) {
 	// Negative self-tests: decoupled packages must NEVER re-import internal/modules/conversations.
 	convImp := modulePrefix + "internal/modules/conversations"
 	forbiddenFiles := []string{
+		"internal/compose/aiwiring/context_pack.go",
+		"internal/compose/aiwiring/hitl_waiter.go",
+		"internal/compose/aiwiring/skills_loader.go",
 		"internal/compose/toolproviders/kb.go",
 		"internal/compose/toolproviders/conversations.go",
 		"internal/compose/toolproviders/resolve.go",

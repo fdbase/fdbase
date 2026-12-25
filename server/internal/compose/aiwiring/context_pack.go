@@ -13,7 +13,6 @@ import (
 
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
@@ -23,8 +22,8 @@ type fdbaseContextProvider struct {
 	deps *Deps
 }
 
-func (p *fdbaseContextProvider) BuildContext(ctx context.Context, req conversations.RunRequest) (conversations.PromptContext, error) {
-	var out conversations.PromptContext
+func (p *fdbaseContextProvider) BuildContext(ctx context.Context, req contracts.RunRequest) (contracts.PromptContext, error) {
+	var out contracts.PromptContext
 	if p == nil || p.deps == nil {
 		return out, nil
 	}
@@ -36,10 +35,10 @@ func (p *fdbaseContextProvider) BuildContext(ctx context.Context, req conversati
 	}
 
 	var (
-		history          []conversations.Message
+		history          []contracts.Message
 		spaceMemoryMD    string
 		projectContextMD string
-		skillsPrompt     []conversations.SkillPrompt
+		skillsPrompt     []contracts.SkillPrompt
 		spaceTables      []tables.Table
 	)
 
@@ -49,7 +48,7 @@ func (p *fdbaseContextProvider) BuildContext(ctx context.Context, req conversati
 	if p.deps.ConvStore != nil && strings.TrimSpace(req.Conversation.ID) != "" {
 		g.Go(func() error {
 			if recentStore, ok := p.deps.ConvStore.(interface {
-				ListRecentMessages(ctx context.Context, convID string, limit int) ([]conversations.Message, error)
+				ListRecentMessages(ctx context.Context, convID string, limit int) ([]contracts.Message, error)
 			}); ok {
 				if msgs, err := recentStore.ListRecentMessages(gCtx, req.Conversation.ID, 80); err == nil {
 					history = msgs

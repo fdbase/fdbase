@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 )
 
@@ -14,11 +14,11 @@ import (
 // record (Kind=tool_l3, TTL=5m) so it surfaces across Web/PWA/Channels, subscribes to
 // `approvals.EventApprovalDecided` (plus a 1s DB poll fallback), and enforces default-deny on
 // timeout or context cancellation.
-func BuildTierAHITLApprover(approvalSvc *approvals.Service, eventBus drivers.EventBus) conversations.HITLApprovalFunc {
+func BuildTierAHITLApprover(approvalSvc *approvals.Service, eventBus drivers.EventBus) contracts.HITLApprovalFunc {
 	if approvalSvc == nil {
 		return nil
 	}
-	return func(ctx context.Context, req conversations.HITLPermissionRequest) (conversations.HITLPermissionDecision, error) {
+	return func(ctx context.Context, req contracts.HITLPermissionRequest) (contracts.HITLPermissionDecision, error) {
 		summaryRaw, _ := json.Marshal(map[string]any{
 			"action":    "tier_a_permission",
 			"tool_name": req.ToolName,
@@ -29,7 +29,7 @@ func BuildTierAHITLApprover(approvalSvc *approvals.Service, eventBus drivers.Eve
 		if len(payload) == 0 {
 			payload = json.RawMessage(`{}`)
 		}
-		expiresAt := time.Now().UTC().Add(conversations.DefaultACPHITLTimeout)
+		expiresAt := time.Now().UTC().Add(contracts.DefaultACPHITLTimeout)
 		created, err := approvalSvc.Create(ctx, approvals.CreateInput{
 			SpaceID:        req.SpaceID,
 			ConversationID: req.ConversationID,
@@ -40,11 +40,11 @@ func BuildTierAHITLApprover(approvalSvc *approvals.Service, eventBus drivers.Eve
 			ExpiresAt:      &expiresAt,
 		})
 		if err != nil {
-			return conversations.HITLPermissionDecision{Approved: false, Note: err.Error()}, err
+			return contracts.HITLPermissionDecision{Approved: false, Note: err.Error()}, err
 		}
 
-		decCh := make(chan conversations.HITLPermissionDecision, 1)
-		sendOnce := func(d conversations.HITLPermissionDecision) {
+		decCh := make(chan contracts.HITLPermissionDecision, 1)
+		sendOnce := func(d contracts.HITLPermissionDecision) {
 			select {
 			case decCh <- d:
 			default:
@@ -66,12 +66,12 @@ func BuildTierAHITLApprover(approvalSvc *approvals.Service, eventBus drivers.Eve
 			}
 		}
 
-		checkDB := func() (conversations.HITLPermissionDecision, bool) {
+		checkDB := func() (contracts.HITLPermissionDecision, bool) {
 			gCtx, gCancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer gCancel()
 			row, gErr := approvalSvc.Get(gCtx, created.ID)
 			if gErr != nil {
-				return conversations.HITLPermissionDecision{}, false
+				return contracts.HITLPermissionDecision{}, false
 			}
 			return mapApprovalStatusToDecision(row.ID, row.Status, row.DecisionNote)
 		}
@@ -90,27 +90,27 @@ func BuildTierAHITLApprover(approvalSvc *approvals.Service, eventBus drivers.Eve
 					return d, nil
 				}
 			case <-ctx.Done():
-				return conversations.HITLPermissionDecision{ApprovalID: created.ID, Approved: false, Note: "denied (timeout)"}, conversations.ErrHITLTimeout
+				return contracts.HITLPermissionDecision{ApprovalID: created.ID, Approved: false, Note: "denied (timeout)"}, contracts.ErrHITLTimeout
 			}
 		}
 	}
 }
 
-func mapApprovalStatusToDecision(approvalID, status, decisionNote string) (conversations.HITLPermissionDecision, bool) {
+func mapApprovalStatusToDecision(approvalID, status, decisionNote string) (contracts.HITLPermissionDecision, bool) {
 	switch status {
 	case approvals.StatusApproved:
 		note := decisionNote
 		if note == "" {
 			note = approvals.StatusApproved
 		}
-		return conversations.HITLPermissionDecision{ApprovalID: approvalID, Approved: true, Note: note}, true
+		return contracts.HITLPermissionDecision{ApprovalID: approvalID, Approved: true, Note: note}, true
 	case approvals.StatusRejected, approvals.StatusExpired, approvals.StatusCancelled:
 		note := decisionNote
 		if note == "" {
 			note = status
 		}
-		return conversations.HITLPermissionDecision{ApprovalID: approvalID, Approved: false, Note: note}, true
+		return contracts.HITLPermissionDecision{ApprovalID: approvalID, Approved: false, Note: note}, true
 	default:
-		return conversations.HITLPermissionDecision{}, false
+		return contracts.HITLPermissionDecision{}, false
 	}
 }
