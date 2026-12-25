@@ -104,22 +104,15 @@ func (m *Module) Store() *Store {
 	return m.store
 }
 
-// Manifest returns the authoritative v1 extension manifest for ext-rag-pgvector.
-func Manifest() extsdk.Manifest {
+// ManifestV2 returns the authoritative Cordis v2 manifest for ext-rag-pgvector.
+func ManifestV2() extsdk.ManifestV2 {
 	return *(&Module{}).Manifest()
 }
 
-// ManifestV2 returns the authoritative Cordis v2 manifest for ext-rag-pgvector.
-func ManifestV2() extsdk.ManifestV2 {
-	v2 := *extsdk.FromManifestV1((&Module{}).Manifest())
-	v2.Provides = append(v2.Provides, "cap.rag.pgvector", "cap.chunk_index")
-	return v2
-}
-
-// Manifest declares the canonical fdbase-extension.json manifest for ext-rag-pgvector.
-func (m *Module) Manifest() *extsdk.Manifest {
-	return &extsdk.Manifest{
-		SchemaVersion: extsdk.SchemaVersionV1,
+// Manifest declares the canonical fdbase-extension.json v2 manifest for ext-rag-pgvector.
+func (m *Module) Manifest() *extsdk.ManifestV2 {
+	return &extsdk.ManifestV2{
+		SchemaVersion: extsdk.SchemaVersionV2,
 		ID:            ModuleID,
 		Slug:          ModuleSlug,
 		Version:       "1.0.0",
@@ -139,6 +132,7 @@ func (m *Module) Manifest() *extsdk.Manifest {
 		Storage: &extsdk.StorageSpec{
 			PGIsolation: extsdk.IsolationModuleNamespace,
 		},
+		Provides: []string{"cap.rag.pgvector", "cap.chunk_index"},
 		Events: &extsdk.EventHooks{
 			Subscribes: []string{
 				extsdk.EventSpaceDeleted,

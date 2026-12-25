@@ -48,15 +48,6 @@ func TestManifestV2ParseAndValidate(t *testing.T) {
 	if m.RequiresPGCapability("pg.extension:pg_trgm") {
 		t.Fatal("expected RequiresPGCapability(pg.extension:pg_trgm) = false")
 	}
-
-	v1 := m.ToManifestV1()
-	if err := v1.Validate(); err != nil {
-		t.Fatalf("ToManifestV1().Validate() failed: %v", err)
-	}
-	roundtrip := extsdk.FromManifestV1(v1)
-	if err := roundtrip.Validate(); err != nil {
-		t.Fatalf("FromManifestV1().Validate() failed: %v", err)
-	}
 }
 
 func TestManifestV2ValidationErrors(t *testing.T) {
@@ -79,7 +70,7 @@ func TestManifestV2ValidationErrors(t *testing.T) {
 	}{
 		{
 			name:   "wrong schema version",
-			mutate: func(m *extsdk.ManifestV2) { m.SchemaVersion = extsdk.SchemaVersionV1 },
+			mutate: func(m *extsdk.ManifestV2) { m.SchemaVersion = "fdbase.ext/v1" },
 			want:   "schemaVersion",
 		},
 		{

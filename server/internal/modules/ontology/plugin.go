@@ -95,12 +95,6 @@ func NewPlugin(cfg PluginConfig) *Plugin {
 	}
 }
 
-// Manifest returns the authoritative v1 extension manifest for modules/ontology.
-func Manifest() extsdk.Manifest {
-	v2 := ManifestV2()
-	return *v2.ToManifestV1()
-}
-
 // ManifestV2 returns the authoritative Cordis v2 manifest for modules/ontology.
 func ManifestV2() extsdk.ManifestV2 {
 	return NewPlugin(PluginConfig{}).Manifest()

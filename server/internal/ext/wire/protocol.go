@@ -35,11 +35,11 @@ const (
 
 // The canonical universal ext/wire v2 RPC primitives.
 const (
-	MethodPluginRegister          = "plugin.register"
-	MethodPluginHealth            = "plugin.health"
-	MethodToolList                = "tool.list"
-	MethodToolInvoke              = "tool.invoke"
-	MethodToolOptions             = extsdk.WireMethodToolOptions
+	MethodPluginRegister     = "plugin.register"
+	MethodPluginHealth       = "plugin.health"
+	MethodToolList           = "tool.list"
+	MethodToolInvoke         = "tool.invoke"
+	MethodToolOptions        = extsdk.WireMethodToolOptions
 	MethodResourceResolve    = "resource.resolve"
 	MethodSearchQuery        = "search.query"
 	MethodEventDeliver       = "event.deliver"
@@ -944,7 +944,7 @@ func unmarshalFrameFast(raw []byte, dst *Frame) bool {
 	}
 }
 
-// RegisterParams is the payload for canonical `plugin.register` (fdbase.ext/v2).
+// RegisterParams is the payload for `plugin.register`.
 type RegisterParams struct {
 	PluginSlug          string              `json:"plugin_slug,omitempty"`
 	Version             string              `json:"version,omitempty"`
@@ -959,7 +959,7 @@ type RegisterParams struct {
 	Metadata            map[string]string   `json:"metadata,omitempty"`
 }
 
-// ResolvedSlug returns the normalized canonical plugin_slug.
+// ResolvedSlug returns the normalized plugin slug from PluginSlug.
 func (p RegisterParams) ResolvedSlug() string {
 	return strings.TrimSpace(p.PluginSlug)
 }

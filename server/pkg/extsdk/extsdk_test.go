@@ -8,9 +8,9 @@ import (
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
-func TestParseManifestCanonicalExample(t *testing.T) {
+func TestParseManifestV2CanonicalExample(t *testing.T) {
 	raw := []byte(`{
-	  "schemaVersion": "fdbase.ext/v1",
+	  "schemaVersion": "fdbase.ext/v2",
 	  "id": "fdbase.git-kb",
 	  "slug": "git-kb",
 	  "version": "1.0.0",
@@ -33,18 +33,11 @@ func TestParseManifestCanonicalExample(t *testing.T) {
 	    "schemaName": "app_git_kb",
 	    "migrationsDir": "./migrations"
 	  },
-	  "contributes": {
-	    "sources": [
-	      { "provider": "ext:git-kb", "kinds": ["code", "issue"], "supportsIncremental": true }
-	    ],
-	    "tools": [
-	      { "protocol": "mcp_streamable_http", "path": "/mcp", "defaultRiskLevel": "L0" }
-	    ],
-	    "ui": {
-	      "panels": [{ "id": "code-viewer", "uriPattern": "fdb://*/ext:git-kb/code/*", "entry": "./dist/panel.js" }],
-	      "actions": [{ "id": "assign-issue", "target": "fdb://*/ext:git-kb/issue/*", "label": { "en": "Assign to AI", "zh-CN": "交给 AI 处理" } }]
-	    }
-	  },
+	  "provides": ["ext.git-kb.source", "ext.git-kb.tool"],
+	  "uiSlots": [
+	    { "id": "code-viewer", "slot": "space.rightPanel", "uri_pattern": "fdb://*/ext:git-kb/code/*", "entry": "./dist/panel.js" },
+	    { "id": "assign-issue", "slot": "space.fileAction", "uri_pattern": "fdb://*/ext:git-kb/issue/*", "title": { "en": "Assign to AI", "zh-CN": "交给 AI 处理" } }
+	  ],
 	  "events": {
 	    "subscribes": ["space.deleted", "approval.decided"],
 	    "emits": ["ext.git-kb.repo.synced", "ext.git-kb.issue.updated"]
@@ -56,23 +49,22 @@ func TestParseManifestCanonicalExample(t *testing.T) {
 	  }
 	}`)
 
-	m, err := extsdk.ParseManifest(raw)
+	m, err := extsdk.ParseManifestV2(raw)
 	if err != nil {
-		t.Fatalf("ParseManifest failed: %v", err)
+		t.Fatalf("ParseManifestV2 failed: %v", err)
 	}
 	if m.Slug != "git-kb" || m.Runtime.Tier != extsdk.TierInProcess {
 		t.Fatalf("unexpected manifest fields: slug=%q tier=%q", m.Slug, m.Runtime.Tier)
 	}
-	slots := m.ContributedSlots()
-	if len(slots) != 3 {
-		t.Fatalf("expected 3 contributed slots (source, tool, ui), got %v", slots)
+	if len(m.Provides) != 2 || len(m.UISlots) != 2 {
+		t.Fatalf("expected 2 provides and 2 uiSlots, got provides=%v uiSlots=%v", m.Provides, m.UISlots)
 	}
 }
 
 func TestManifestValidationErrors(t *testing.T) {
-	base := func() extsdk.Manifest {
-		return extsdk.Manifest{
-			SchemaVersion: extsdk.SchemaVersionV1,
+	base := func() extsdk.ManifestV2 {
+		return extsdk.ManifestV2{
+			SchemaVersion: extsdk.SchemaVersionV2,
 			ID:            "fdbase.sample",
 			Slug:          "sample-ext",
 			Version:       "1.2.3",
@@ -87,32 +79,32 @@ func TestManifestValidationErrors(t *testing.T) {
 
 	cases := []struct {
 		name   string
-		mutate func(*extsdk.Manifest)
+		mutate func(*extsdk.ManifestV2)
 		want   string
 	}{
 		{
 			name:   "wrong schemaVersion",
-			mutate: func(m *extsdk.Manifest) { m.SchemaVersion = "fdbase.ext/v2" },
+			mutate: func(m *extsdk.ManifestV2) { m.SchemaVersion = "fdbase.ext/v1" },
 			want:   "schemaVersion",
 		},
 		{
 			name:   "invalid slug uppercase",
-			mutate: func(m *extsdk.Manifest) { m.Slug = "Bad_Slug" },
+			mutate: func(m *extsdk.ManifestV2) { m.Slug = "Bad_Slug" },
 			want:   "slug",
 		},
 		{
 			name:   "invalid semver",
-			mutate: func(m *extsdk.Manifest) { m.Version = "v1.0" },
+			mutate: func(m *extsdk.ManifestV2) { m.Version = "v1.0" },
 			want:   "semver",
 		},
 		{
 			name:   "empty i18n name",
-			mutate: func(m *extsdk.Manifest) { m.Name = map[string]string{"en": "   "} },
+			mutate: func(m *extsdk.ManifestV2) { m.Name = map[string]string{"en": "   "} },
 			want:   "name",
 		},
 		{
 			name: "in_process forbids AGPL license",
-			mutate: func(m *extsdk.Manifest) {
+			mutate: func(m *extsdk.ManifestV2) {
 				m.License = "AGPL-3.0"
 				m.Runtime = extsdk.RuntimeSpec{Tier: extsdk.TierInProcess, Transport: extsdk.TransportBuiltin}
 			},
@@ -120,65 +112,44 @@ func TestManifestValidationErrors(t *testing.T) {
 		},
 		{
 			name: "sidecar forbids builtin transport",
-			mutate: func(m *extsdk.Manifest) {
+			mutate: func(m *extsdk.ManifestV2) {
 				m.Runtime = extsdk.RuntimeSpec{Tier: extsdk.TierSidecar, Transport: extsdk.TransportBuiltin}
 			},
 			want: "sidecar tier",
 		},
 		{
 			name: "app_schema must prefix app_",
-			mutate: func(m *extsdk.Manifest) {
+			mutate: func(m *extsdk.ManifestV2) {
 				m.Storage = &extsdk.StorageSpec{PGIsolation: extsdk.IsolationAppSchema, SchemaName: "public"}
 			},
 			want: "app_",
 		},
 		{
-			name: "channel callback token > 32 bytes rejected",
-			mutate: func(m *extsdk.Manifest) {
-				m.Contributes.Channels = []extsdk.ChannelContribution{
-					{Driver: "telegram", MaxCallbackTokenBytes: 64},
-				}
-			},
-			want: "maxCallbackTokenBytes",
-		},
-		{
-			name: "unofficial channel cannot run in_process",
-			mutate: func(m *extsdk.Manifest) {
-				m.Runtime = extsdk.RuntimeSpec{Tier: extsdk.TierInProcess, Transport: extsdk.TransportBuiltin}
-				m.Contributes.Channels = []extsdk.ChannelContribution{
-					{Driver: "wechat-unofficial", Unofficial: true},
-				}
-			},
-			want: "unofficial",
-		},
-		{
 			name: "wildcard egress domain rejected",
-			mutate: func(m *extsdk.Manifest) {
+			mutate: func(m *extsdk.ManifestV2) {
 				m.Permissions.EgressDomains = []string{"*"}
 			},
 			want: "egressDomains",
 		},
 		{
 			name: "invalid requiredRole rejected",
-			mutate: func(m *extsdk.Manifest) {
+			mutate: func(m *extsdk.ManifestV2) {
 				m.Permissions.RequiredRole = "superadmin"
 			},
 			want: "requiredRole",
 		},
 		{
-			name: "invalid panel uriPattern rejected",
-			mutate: func(m *extsdk.Manifest) {
-				m.Contributes.UI = &extsdk.UIContributions{
-					Panels: []extsdk.UIPanelContribution{
-						{ID: "p1", URIPattern: "http://evil.com/x", Entry: "./panel.js"},
-					},
+			name: "invalid ui slot uri_pattern rejected",
+			mutate: func(m *extsdk.ManifestV2) {
+				m.UISlots = []extsdk.UISlotContribution{
+					{ID: "p1", Slot: extsdk.UISlotSpaceRightPanel, URIPattern: "http://evil.com/x", Entry: "./panel.js"},
 				}
 			},
-			want: "uriPattern",
+			want: "uri_pattern",
 		},
 		{
 			name: "emit wildcard event rejected",
-			mutate: func(m *extsdk.Manifest) {
+			mutate: func(m *extsdk.ManifestV2) {
 				m.Events = &extsdk.EventHooks{Emits: []string{"ext.sample.*"}}
 			},
 			want: "concrete event type",

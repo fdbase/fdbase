@@ -60,7 +60,7 @@ type peerScopeEntry struct {
 
 // BindRuntime attaches Cordis Scope and ext/registry lifecycle management to Hub.
 // When any external plugin completes `plugin.register` (over UDS or Reverse WS),
-// Hub forks a dedicated Cordis Scope, mounts its ManifestV2, tools (`tool.invoke`),
+// Hub forks a dedicated Cordis Scope, mounts its manifest, tools (`tool.invoke` / `tool.call`),
 // search provider (`search.query`), resource resolver (`resource.resolve`), UI slots,
 // and event subscriptions (`event.deliver`).
 // On disconnect or Hub.Close, the peer's Scope is immediately disposed in strict LIFO order.
@@ -129,7 +129,7 @@ func validateRegisterParams(slug string, params *RegisterParams, requireManifest
 		}
 	}
 	if requireManifest && params.Manifest == nil {
-		return errors.New("validated manifest (fdbase.ext/v2) is required for runtime mounting")
+		return errors.New("validated manifest v2 is required for runtime mounting")
 	}
 
 	if sp := strings.TrimSpace(params.SearchProvider); sp != "" {
@@ -205,7 +205,7 @@ func (b *runtimeBinding) mountPeerWithTools(ctx context.Context, slug string, pe
 
 	// 1. Register manifest + live health probe into ext/registry (if configured).
 	if b.reg != nil {
-		m := resolveV1Manifest(slug, peer, params)
+		m := resolveManifestV2(slug, peer, params)
 		if m != nil {
 			if err := b.reg.UpsertManifestInScope(pluginScope, m, func(ctx context.Context) extsdk.HealthStatus {
 				return checkPeerHealth(ctx, peer)
@@ -226,7 +226,7 @@ func (b *runtimeBinding) mountPeerWithTools(ctx context.Context, slug string, pe
 		}
 	}
 
-	// 3. Register remote tools (`tool.invoke`).
+	// 3. Register remote tools (`tool.invoke` with automatic fallback to `tool.call`).
 	for _, spec := range tools {
 		toolSpec := spec
 		toolSpec.PluginSlug = slug
@@ -369,7 +369,7 @@ func (h *Hub) ListTools(ctx context.Context, slug string) ([]extsdk.ToolSpec, er
 	return listPeerTools(ctx, p)
 }
 
-// InvokeTool invokes a tool on slug via canonical `tool.invoke`.
+// InvokeTool invokes a tool on slug via `tool.invoke` (falling back to `tool.call` if the peer
 // only implements the legacy alias).
 func (h *Hub) InvokeTool(ctx context.Context, slug string, req extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
 	p, ok := h.GetPeer(slug)
@@ -706,19 +706,16 @@ func checkPeerHealth(ctx context.Context, peer *Peer) extsdk.HealthStatus {
 	return decodeHealthStatus(raw, now)
 }
 
-func resolveV1Manifest(slug string, peer *Peer, params *RegisterParams) *extsdk.Manifest {
+func resolveManifestV2(slug string, peer *Peer, params *RegisterParams) *extsdk.ManifestV2 {
 	if params != nil && params.Manifest != nil {
-		m := params.Manifest.ToManifestV1()
-		if m != nil {
-			return m
-		}
+		return params.Manifest
 	}
 	version := "0.1.0"
 	if params != nil && strings.TrimSpace(params.Version) != "" {
 		version = strings.TrimSpace(params.Version)
 	}
-	return &extsdk.Manifest{
-		SchemaVersion: extsdk.SchemaVersionV1,
+	return &extsdk.ManifestV2{
+		SchemaVersion: extsdk.SchemaVersionV2,
 		ID:            "wire." + slug,
 		Slug:          slug,
 		Version:       version,

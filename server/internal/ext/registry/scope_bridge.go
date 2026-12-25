@@ -79,7 +79,7 @@ func (r *Registry) RegisterInScope(s *runtime.Scope, ext extsdk.Extension) error
 
 // RegisterManifestInScope registers a standalone external plugin manifest into the Registry
 // and attaches a LIFO disposer to s so s.Dispose(ctx) automatically unregisters it.
-func (r *Registry) RegisterManifestInScope(s *runtime.Scope, manifest *extsdk.Manifest, probe HealthProbe) error {
+func (r *Registry) RegisterManifestInScope(s *runtime.Scope, manifest *extsdk.ManifestV2, probe HealthProbe) error {
 	if s == nil {
 		return errors.New("registry: runtime scope is nil")
 	}
@@ -96,7 +96,7 @@ func (r *Registry) RegisterManifestInScope(s *runtime.Scope, manifest *extsdk.Ma
 
 // UpsertManifestInScope upserts a standalone external plugin manifest into the Registry
 // and attaches a LIFO disposer to s so s.Dispose(ctx) automatically unregisters it.
-func (r *Registry) UpsertManifestInScope(s *runtime.Scope, manifest *extsdk.Manifest, probe HealthProbe) error {
+func (r *Registry) UpsertManifestInScope(s *runtime.Scope, manifest *extsdk.ManifestV2, probe HealthProbe) error {
 	if s == nil {
 		return errors.New("registry: runtime scope is nil")
 	}

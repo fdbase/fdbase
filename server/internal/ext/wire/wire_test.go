@@ -92,7 +92,7 @@ func TestWireV2_UDS_AllPrimitivesAndAttachments(t *testing.T) {
 		t.Fatalf("unexpected health status: %+v", st)
 	}
 
-	// 3. Canonical wire v2 primitives: tool.list, tool.invoke, resource.resolve, search.query, event.deliver
+	// 3. tool.list, tool.invoke, resource.resolve, search.query, event.deliver
 	for _, method := range []string{
 		wire.MethodToolList,
 		wire.MethodToolInvoke,
@@ -134,7 +134,7 @@ func TestWireV2_UDS_AllPrimitivesAndAttachments(t *testing.T) {
 	}
 }
 
-func TestWireV2_ReverseWS_CanonicalAndLegacyRejected(t *testing.T) {
+func TestWireV2_ReverseWS_AndChannelNodeCompatibility(t *testing.T) {
 	ctx := context.Background()
 	hub := wire.NewHub(wire.HubOptions{})
 	defer func() { _ = hub.Close() }()
@@ -155,8 +155,7 @@ func TestWireV2_ReverseWS_CanonicalAndLegacyRejected(t *testing.T) {
 		t.Fatal("expected unauthorized DialWS to fail")
 	}
 
-	// Valid token connects; legacy channel.register/node.register aliases are rejected (-32601),
-	// while canonical plugin.register + tool.invoke succeed.
+	// Valid token connects and registers using canonical `plugin.register`.
 	client, err := wire.DialWS(ctx, wsURL, "secret-tok", wire.PeerOptions{Handler: echoPluginHandler})
 	if err != nil {
 		t.Fatalf("DialWS failed: %v", err)
@@ -164,11 +163,6 @@ func TestWireV2_ReverseWS_CanonicalAndLegacyRejected(t *testing.T) {
 	defer func() { _ = client.Close() }()
 
 	regPayload, _ := json.Marshal(wire.RegisterParams{PluginSlug: "channel-feishu", Version: "1.0.0"})
-	for _, legacy := range []string{"channel.register", "node.register"} {
-		if _, _, err := client.Call(ctx, legacy, regPayload); err == nil {
-			t.Fatalf("expected retired legacy alias %q to be rejected", legacy)
-		}
-	}
 	if _, _, err := client.Call(ctx, wire.MethodPluginRegister, regPayload); err != nil {
 		t.Fatalf("plugin.register failed: %v", err)
 	}
@@ -248,19 +242,13 @@ func TestWireV2_PluginHealthHeartbeat(t *testing.T) {
 		t.Fatalf("unexpected empty plugin.health ack: %+v err=%v", emptyAck, err)
 	}
 
-	// 4. Retired legacy health aliases (`channel.health` / `node.health`) are rejected;
-	// canonical `plugin.health` reports degraded status.
+	// 4. Degraded `plugin.health` update overwrites cached health cleanly.
 	healthyFalse := false
 	degradedParams, _ := json.Marshal(wire.HealthReportParams{
 		Healthy: &healthyFalse,
 		State:   "degraded",
 		Message: "upstream slow",
 	})
-	for _, legacy := range []string{"channel.health", "node.health"} {
-		if _, _, err := client.Call(ctx, legacy, degradedParams); err == nil {
-			t.Fatalf("expected retired legacy alias %q to be rejected", legacy)
-		}
-	}
 	if _, _, err := client.Call(ctx, wire.MethodPluginHealth, degradedParams); err != nil {
 		t.Fatalf("plugin.health degraded heartbeat failed: %v", err)
 	}

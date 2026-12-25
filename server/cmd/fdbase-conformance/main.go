@@ -383,7 +383,7 @@ Suites:
                2. OpenAPI 3.1 contract (/openapi.json with core paths)
                3. Zero-FOUC bilingual white-label contract (/api/v1/brand & GET /)
                4. Cold-start setup & auth boundary (/api/v1/setup/status & /api/v1/auth/me)
-               5. Open extension registry (/api/v1/extensions via extsdk.Manifest.Validate)
+               5. Open extension registry (/api/v1/extensions via extsdk.ManifestV2.Validate)
                6. Local protocol invariants (fdb:// URI, AbstractCardIR <=32B token, CloudEvents v1.0, Reverse WS JSON-RPC 2.0, Wire v2 Ecosystem & Host-RPC)
 
   wire       Verify Wire v2 ecosystem & Host-RPC protocol invariants (offline deterministic vectors):
@@ -391,8 +391,8 @@ Suites:
                - Adversarial negative vectors: namespace spoofing, recursion depth cap, 1 MiB KV / 4 MiB inline file ceilings, tenant/space/plugin isolation, replay defense & secret redaction
 
   manifest   Verify an extension manifest for "Works with FDBase" certification (Gold / Silver / Fail):
-               - schemaVersion ("fdbase.ext/v1"), extsdk.ParseManifest + Validate()
-               - 8 orthogonal slots contract, fdb:// URI pattern safety
+               - schemaVersion ("fdbase.ext/v2"), extsdk.ParseManifestV2 + Validate()
+               - Capabilities (provides) & 12-slot UI contract, fdb:// URI pattern safety
                - License & runtime tier boundary, channel <=32B callback token & Reverse WS JSON-RPC 2.0 contract
                - Gold criteria: bilingual i18n, least-privilege permissions, unified /api/v1/ext/channels/{slug}/ws endpoint, x-secret hygiene
 

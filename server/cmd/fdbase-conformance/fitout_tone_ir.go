@@ -12,7 +12,7 @@ import (
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
-func checkFitoutToneIRFiles(bundleDir string, mV2 *extsdk.ManifestV2, mV1 *extsdk.Manifest) CheckResult {
+func checkFitoutToneIRFiles(bundleDir string, mV2 *extsdk.ManifestV2) CheckResult {
 	start := time.Now()
 	res := CheckResult{
 		ID:       "fitout.tone_ir",
@@ -47,16 +47,6 @@ func checkFitoutToneIRFiles(bundleDir string, mV2 *extsdk.ManifestV2, mV1 *extsd
 			}
 			return nil
 		})
-	}
-
-	if mV1 != nil && mV1.Contributes.UI != nil {
-		for _, blk := range mV1.Contributes.UI.Blocks {
-			if blk.Kind == "tone_blocks_ir" && strings.TrimSpace(blk.Entry) != "" {
-				if isSafeFitoutEntryURL(blk.Entry) && !strings.HasPrefix(blk.Entry, "/") {
-					candidates[filepath.Clean(filepath.Join(absRoot, blk.Entry))] = true
-				}
-			}
-		}
 	}
 
 	// Also inspect ManifestV2.UISlots relative .json entries and inline Tone IR props!

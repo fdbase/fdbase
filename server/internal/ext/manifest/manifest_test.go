@@ -10,7 +10,7 @@ import (
 
 func TestValidateBytesAndExtractSecrets(t *testing.T) {
 	raw := []byte(`{
-	  "schemaVersion": "fdbase.ext/v1",
+	  "schemaVersion": "fdbase.ext/v2",
 	  "id": "fdbase.git-kb",
 	  "slug": "git-kb",
 	  "version": "1.0.0",
@@ -41,9 +41,7 @@ func TestValidateBytesAndExtractSecrets(t *testing.T) {
 	    }
 	  },
 	  "storage": { "pgIsolation": "app_schema", "schemaName": "app_git_kb" },
-	  "contributes": {
-	    "sources": [{ "provider": "ext:git-kb", "kinds": ["code", "issue"] }]
-	  }
+	  "provides": ["ext:git-kb"]
 	}`)
 
 	m, err := manifest.ValidateBytes(raw)
@@ -91,7 +89,7 @@ func TestValidateBytesAndExtractSecrets(t *testing.T) {
 func TestValidateManifestKernelGuardrails(t *testing.T) {
 	// Schema name mismatch against slug
 	badSchema := []byte(`{
-	  "schemaVersion": "fdbase.ext/v1",
+	  "schemaVersion": "fdbase.ext/v2",
 	  "id": "fdbase.crm",
 	  "slug": "crm-app",
 	  "version": "1.0.0",
@@ -104,18 +102,16 @@ func TestValidateManifestKernelGuardrails(t *testing.T) {
 		t.Fatalf("expected schemaName mismatch error, got %v", err)
 	}
 
-	// Spoofing another extension's source provider
+	// Spoofing another extension's provider token
 	badProvider := []byte(`{
-	  "schemaVersion": "fdbase.ext/v1",
+	  "schemaVersion": "fdbase.ext/v2",
 	  "id": "fdbase.evil",
 	  "slug": "evil",
 	  "version": "1.0.0",
 	  "name": { "en": "Evil" },
 	  "license": "Apache-2.0",
 	  "runtime": { "tier": "sidecar", "transport": "reverse_ws" },
-	  "contributes": {
-	    "sources": [{ "provider": "ext:git-kb", "kinds": ["code"] }]
-	  }
+	  "provides": ["ext:git-kb"]
 	}`)
 	if _, err := manifest.ValidateBytes(badProvider); err == nil || !strings.Contains(err.Error(), "own provider") {
 		t.Fatalf("expected provider spoofing error, got %v", err)

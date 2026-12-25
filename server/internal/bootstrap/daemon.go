@@ -581,25 +581,31 @@ func buildChannelReverseWSHub(cfg config.Config, extRegistry *registry.Registry)
 		if ver == "" {
 			ver = config.Version
 		}
-		channelContribs := make([]extsdk.ChannelContribution, 0, len(info.Adapters)+1)
+		provides := make([]string, 0, len(info.Adapters)+3)
 		seenAdapters := make(map[string]bool, len(info.Adapters)+1)
 		supportsCards := info.CardCap.SupportsNativeCard || info.CardCap.Tier == ""
 		supportsButtons := info.CardCap.SupportsInlineButtons || supportsCards
+		if supportsCards {
+			provides = append(provides, "channel.cards")
+		}
+		if supportsButtons {
+			provides = append(provides, "channel.buttons")
+		}
 		for _, adapter := range info.Adapters {
-			if drv := strings.TrimSpace(adapter); drv != "" && !seenAdapters[drv] {
+			if drv := strings.ToLower(strings.TrimSpace(adapter)); drv != "" && !seenAdapters[drv] {
 				seenAdapters[drv] = true
-				channelContribs = append(channelContribs, extsdk.ChannelContribution{Driver: drv, SupportsCards: supportsCards, SupportsButtons: supportsButtons})
+				provides = append(provides, "channel.driver:"+drv)
 			}
 		}
-		if len(channelContribs) == 0 {
-			channelContribs = append(channelContribs, extsdk.ChannelContribution{Driver: slug, SupportsCards: supportsCards, SupportsButtons: supportsButtons})
+		if len(seenAdapters) == 0 {
+			provides = append(provides, "channel.driver:"+slug)
 		}
-		m := &extsdk.Manifest{
-			SchemaVersion: extsdk.SchemaVersionV1, ID: "ext.channel." + slug, Slug: slug, Version: ver,
+		m := &extsdk.ManifestV2{
+			SchemaVersion: extsdk.SchemaVersionV2, ID: "ext.channel." + slug, Slug: slug, Version: ver,
 			Name: map[string]string{"en": slug, "zh-CN": slug}, Description: map[string]string{"en": "Connected Reverse WebSocket JSON-RPC 2.0 channel plugin"},
-			License:     "Apache-2.0",
-			Runtime:     extsdk.RuntimeSpec{Tier: extsdk.TierSidecar, Transport: extsdk.TransportReverseWS, Endpoint: BuildReverseWSEndpointURL(cfg, slug)},
-			Contributes: extsdk.Contributes{Channels: channelContribs},
+			License:  "Apache-2.0",
+			Runtime:  extsdk.RuntimeSpec{Tier: extsdk.TierSidecar, Transport: extsdk.TransportReverseWS, Endpoint: BuildReverseWSEndpointURL(cfg, slug)},
+			Provides: provides,
 		}
 		if err := extRegistry.UpsertManifest(m, func(hCtx context.Context) extsdk.HealthStatus {
 			if res, err := wsHub.CheckHealth(hCtx, slug); err != nil || !res.OK {

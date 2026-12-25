@@ -146,7 +146,7 @@ RUN /usr/local/bin/fdbased --init-dirs --data-dir /data \
 ENV FDBASE_PORT=8080 \
     FDBASE_DATA_DIR=/data \
     FDBASE_WEB_DIST_DIR=/app/web/dist \
-    FDBASE_PROFILE=enterprise \
+    FDBASE_PROFILE=fde \
     FDBASE_PATCH_FILE="" \
     FDBASE_TRUSTED_PROXIES="" \
     FDBASE_GATEWAY_URL=http://127.0.0.1:8080 \
@@ -235,7 +235,7 @@ ENV FDBASE_PORT=8080 \
     FDBASE_DATA_DIR=/data \
     FDBASE_WEB_DIST_DIR=/app/web/dist \
     FDBASE_PI_BIN=pi \
-    FDBASE_PROFILE=enterprise \
+    FDBASE_PROFILE=fde \
     FDBASE_PATCH_FILE="" \
     FDBASE_TRUSTED_PROXIES="" \
     FDBASE_GATEWAY_URL=http://127.0.0.1:8080 \

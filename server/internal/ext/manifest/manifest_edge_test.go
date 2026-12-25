@@ -15,7 +15,7 @@ func TestValidateBytesAndManifestEdgeCases(t *testing.T) {
 
 	// Valid SDK manifest, but fails microkernel ValidateManifest (app_schema mismatch).
 	mismatchJSON := []byte(`{
-	  "schemaVersion": "fdbase.ext/v1",
+	  "schemaVersion": "fdbase.ext/v2",
 	  "id": "fdbase.demo",
 	  "slug": "demo-ext",
 	  "version": "1.0.0",
@@ -29,7 +29,7 @@ func TestValidateBytesAndManifestEdgeCases(t *testing.T) {
 	}
 
 	// Direct ValidateManifest with invalid SDK manifest
-	if err := ValidateManifest(&extsdk.Manifest{}); err == nil || !strings.Contains(err.Error(), "schemaVersion") {
+	if err := ValidateManifest(&extsdk.ManifestV2{}); err == nil || !strings.Contains(err.Error(), "schemaVersion") {
 		t.Fatalf("expected SDK validation error, got %v", err)
 	}
 }

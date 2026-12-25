@@ -218,7 +218,7 @@ func (discardFlushWriter) Flush()                      {}
 
 func BenchmarkWriteSSEEvent_1KB(b *testing.B) {
 	w := discardFlushWriter{}
-	payload := []byte(`{"jsonrpc":"2.0","id":42,"method":"tool.call","params":{"data":"` + strings.Repeat("x", 960) + `"}}`)
+	payload := []byte(`{"jsonrpc":"2.0","id":42,"method":"tool.invoke","params":{"data":"` + strings.Repeat("x", 960) + `"}}`)
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {

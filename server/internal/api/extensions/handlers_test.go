@@ -34,9 +34,9 @@ type stubRegExtension struct {
 	healthy bool
 }
 
-func (e *stubRegExtension) Manifest() *extsdk.Manifest {
-	return &extsdk.Manifest{
-		SchemaVersion: extsdk.SchemaVersionV1,
+func (e *stubRegExtension) Manifest() *extsdk.ManifestV2 {
+	return &extsdk.ManifestV2{
+		SchemaVersion: extsdk.SchemaVersionV2,
 		ID:            "fdbase." + e.slug,
 		Slug:          e.slug,
 		Version:       "1.2.3",
@@ -183,7 +183,7 @@ func TestExtensionsHandler_HTTPAllEndpointsAndEdgeCases(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	rec = httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `invalid JSON`) {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"valid":false`) {
 		t.Fatalf("validate malformed json: %d %s", rec.Code, rec.Body.String())
 	}
 
@@ -231,7 +231,7 @@ func TestExtensionsHandler_HTTPAllEndpointsAndEdgeCases(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	rec = httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `must have type string`) {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `must have type`) {
 		t.Fatalf("validate bad secret field: %d %s", rec.Code, rec.Body.String())
 	}
 
@@ -271,23 +271,14 @@ func TestExtensionsHandler_HTTPAllEndpointsAndEdgeCases(t *testing.T) {
 	if firstNonEmptyExtString("", "  ") != "" {
 		t.Fatal("blank strings should return empty")
 	}
-	if ct, _ := deriveChannelCardTierAndBadge(extsdk.ChannelContribution{SupportsButtons: true}); ct != "inline" {
+	if ct, _ := deriveChannelCardTierAndBadge([]string{"channel.buttons"}); ct != "inline" {
 		t.Fatalf("expected inline cardTier, got %q", ct)
 	}
-	if ct, _ := deriveChannelCardTierAndBadge(extsdk.ChannelContribution{}); ct != "degraded" {
+	if ct, _ := deriveChannelCardTierAndBadge(nil); ct != "degraded" {
 		t.Fatalf("expected degraded cardTier, got %q", ct)
 	}
 	if empty := scanPluginsCatalog(""); len(empty.channels) != 0 || len(empty.packs) != 0 {
 		t.Fatalf("empty dir scan should be empty: %+v", empty)
-	}
-	if _, err := parseAnyManifestV1Projection([]byte("{invalid")); err == nil {
-		t.Fatal("expected parse error for invalid JSON")
-	}
-	if _, err := parseAnyManifestV1Projection([]byte(`{"schemaVersion":"fdbase.ext/v2"}`)); err == nil {
-		t.Fatal("expected parse error for incomplete v2 manifest")
-	}
-	if v2m, err := parseAnyManifestV1Projection([]byte(`{"schemaVersion":"fdbase.ext/v2","id":"x.y","slug":"x-y","version":"1.0.0","name":{"en":"XY"},"license":"MIT","runtime":{"tier":"sidecar","transport":"reverse_ws"}}`)); err != nil || v2m.Slug != "x-y" {
-		t.Fatalf("expected valid v2 projection, got (%+v,%v)", v2m, err)
 	}
 	_ = loadOfficialSidecarCatalog()
 }

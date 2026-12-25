@@ -160,7 +160,7 @@ func TestDispatchAndProtocolHelpers(t *testing.T) {
 
 	// tool.invoke + tool.call + errors
 	invRaw, _ := json.Marshal(extsdk.ToolInvocation{ToolName: "demo_echo", Arguments: json.RawMessage(`"hi"`)})
-	resRaw, rpcErr := c.Dispatch(ctx, MethodToolCall, invRaw)
+	resRaw, rpcErr := c.Dispatch(ctx, MethodToolInvoke, invRaw)
 	if rpcErr != nil || !strings.Contains(string(resRaw), `echo:\"hi\"`) {
 		t.Fatalf("tool.call: raw=%s err=%v", resRaw, rpcErr)
 	}

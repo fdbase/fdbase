@@ -62,22 +62,14 @@ func (m *Module) Service() *Service {
 	return m.service
 }
 
-// Manifest declares the canonical fdbase-extension.json v1.0 manifest for mod-git-kb.
-// Manifest returns the authoritative v1 extension manifest for mod-git-kb.
-func Manifest() extsdk.Manifest {
+// ManifestV2 returns the authoritative Cordis v2 manifest for mod-git-kb.
+func ManifestV2() extsdk.ManifestV2 {
 	return *(&Module{}).Manifest()
 }
 
-// ManifestV2 returns the authoritative Cordis v2 manifest for mod-git-kb.
-func ManifestV2() extsdk.ManifestV2 {
-	v2 := *extsdk.FromManifestV1((&Module{}).Manifest())
-	v2.Provides = append(v2.Provides, "cap.gitkb")
-	return v2
-}
-
-func (m *Module) Manifest() *extsdk.Manifest {
-	return &extsdk.Manifest{
-		SchemaVersion: extsdk.SchemaVersionV1,
+func (m *Module) Manifest() *extsdk.ManifestV2 {
+	return &extsdk.ManifestV2{
+		SchemaVersion: extsdk.SchemaVersionV2,
 		ID:            ModuleID,
 		Slug:          ModuleSlug,
 		Version:       "1.0.0",
@@ -111,42 +103,27 @@ func (m *Module) Manifest() *extsdk.Manifest {
 			PGIsolation:   extsdk.IsolationModuleNamespace,
 			MigrationsDir: "./migrations",
 		},
-		Contributes: extsdk.Contributes{
-			Sources: []extsdk.SourceContribution{
-				{
-					Provider:            SourceProvider,
-					Kinds:               []string{SourceKindCode, SourceKindIssue},
-					SupportsIncremental: true,
+		Provides: []string{"cap.gitkb"},
+		UISlots: []extsdk.UISlotContribution{
+			{
+				ID:         "code-viewer",
+				PluginSlug: ModuleSlug,
+				Slot:       extsdk.UISlotSpaceRightPanel,
+				URIPattern: "fdb://*/ext:git-kb/code/*",
+				Entry:      "./dist/code-viewer.js",
+				Title: map[string]string{
+					"en":    "Code Viewer",
+					"zh-CN": "代码预览",
 				},
 			},
-			Tools: []extsdk.ToolContribution{
-				{
-					Protocol:         "cli",
-					Path:             "git",
-					DefaultRiskLevel: extsdk.RiskL0,
-				},
-			},
-			UI: &extsdk.UIContributions{
-				Panels: []extsdk.UIPanelContribution{
-					{
-						ID:         "code-viewer",
-						URIPattern: "fdb://*/ext:git-kb/code/*",
-						Entry:      "./dist/code-viewer.js",
-						Title: map[string]string{
-							"en":    "Code Viewer",
-							"zh-CN": "代码预览",
-						},
-					},
-				},
-				Actions: []extsdk.UIActionContribution{
-					{
-						ID:     "assign-issue",
-						Target: "fdb://*/ext:git-kb/issue/*",
-						Label: map[string]string{
-							"en":    "Assign to AI",
-							"zh-CN": "交给 AI 处理",
-						},
-					},
+			{
+				ID:         "assign-issue",
+				PluginSlug: ModuleSlug,
+				Slot:       extsdk.UISlotSpaceFileAction,
+				URIPattern: "fdb://*/ext:git-kb/issue/*",
+				Title: map[string]string{
+					"en":    "Assign to AI",
+					"zh-CN": "交给 AI 处理",
 				},
 			},
 		},

@@ -47,26 +47,14 @@ func (m *Module) Service() *Service {
 	return m.service
 }
 
-// Manifest returns the authoritative v1 extension manifest for mod-connectors.
-func Manifest() extsdk.Manifest {
+// ManifestV2 returns the authoritative Cordis v2 manifest for mod-connectors.
+func ManifestV2() extsdk.ManifestV2 {
 	return *(&Module{}).Manifest()
 }
 
-// ManifestV2 returns the authoritative Cordis v2 manifest for mod-connectors.
-func ManifestV2() extsdk.ManifestV2 {
-	v2 := *extsdk.FromManifestV1((&Module{}).Manifest())
-	v2.Provides = append(v2.Provides,
-		"cap.connectors",
-		"ext-connectors",
-		"mod.connectors.projection_reader",
-		"mod.connectors.writeback_enqueuer",
-	)
-	return v2
-}
-
-func (m *Module) Manifest() *extsdk.Manifest {
-	return &extsdk.Manifest{
-		SchemaVersion: extsdk.SchemaVersionV1,
+func (m *Module) Manifest() *extsdk.ManifestV2 {
+	return &extsdk.ManifestV2{
+		SchemaVersion: extsdk.SchemaVersionV2,
 		ID:            ModuleID,
 		Slug:          ModuleSlug,
 		Version:       "1.0.0",
@@ -95,6 +83,12 @@ func (m *Module) Manifest() *extsdk.Manifest {
 		Storage: &extsdk.StorageSpec{
 			PGIsolation:   extsdk.IsolationModuleNamespace,
 			MigrationsDir: "./migrations",
+		},
+		Provides: []string{
+			"cap.connectors",
+			"ext-connectors",
+			"mod.connectors.projection_reader",
+			"mod.connectors.writeback_enqueuer",
 		},
 		Events: &extsdk.EventHooks{
 			Emits: []string{

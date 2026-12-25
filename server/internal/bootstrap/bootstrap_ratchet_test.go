@@ -176,26 +176,25 @@ func TestBootstrapSlimmingRatchet(t *testing.T) {
 }
 
 // TestAllFirstPartyModules_AuthoritativeManifestSSOT verifies every single first-party
-// module under server/internal/modules/* exposes valid, unique authoritative Manifest() and
-// ManifestV2() definitions and that DefaultModuleRegistrar loads them with zero drift.
+// module under server/internal/modules/* exposes a valid, unique authoritative ManifestV2()
+// definition and that DefaultModuleRegistrar loads them with zero drift.
 func TestAllFirstPartyModules_AuthoritativeManifestSSOT(t *testing.T) {
 	modules := []struct {
 		name string
-		v1   func() extsdk.Manifest
 		v2   func() extsdk.ManifestV2
 	}{
-		{"channels", channels.Manifest, channels.ManifestV2},
-		{"collab", collab.Manifest, collab.ManifestV2},
-		{"connectors", connectors.Manifest, connectors.ManifestV2},
-		{"devstudio", devstudio.Manifest, devstudio.ManifestV2},
-		{"gitkb", gitkb.Manifest, gitkb.ManifestV2},
-		{"kb", kb.Manifest, kb.ManifestV2},
-		{"kbconnectors", kbconnectors.Manifest, kbconnectors.ManifestV2},
-		{"ontology", ontology.Manifest, ontology.ManifestV2},
-		{"ragpgvector", ragpgvector.Manifest, ragpgvector.ManifestV2},
-		{"refinery", refinery.Manifest, refinery.ManifestV2},
-		{"tables", tables.Manifest, tables.ManifestV2},
-		{"workflows", workflows.Manifest, workflows.ManifestV2},
+		{"channels", channels.ManifestV2},
+		{"collab", collab.ManifestV2},
+		{"connectors", connectors.ManifestV2},
+		{"devstudio", devstudio.ManifestV2},
+		{"gitkb", gitkb.ManifestV2},
+		{"kb", kb.ManifestV2},
+		{"kbconnectors", kbconnectors.ManifestV2},
+		{"ontology", ontology.ManifestV2},
+		{"ragpgvector", ragpgvector.ManifestV2},
+		{"refinery", refinery.ManifestV2},
+		{"tables", tables.ManifestV2},
+		{"workflows", workflows.ManifestV2},
 	}
 
 	// Verify the list covers every module directory under server/internal/modules/.
@@ -218,16 +217,9 @@ func TestAllFirstPartyModules_AuthoritativeManifestSSOT(t *testing.T) {
 	bySlug := make(map[string]extsdk.ManifestV2, len(modules))
 
 	for _, mod := range modules {
-		m1 := mod.v1()
-		if err := m1.Validate(); err != nil {
-			t.Errorf("module %s Manifest().Validate() failed: %v", mod.name, err)
-		}
 		m2 := mod.v2()
 		if err := m2.Validate(); err != nil {
 			t.Errorf("module %s ManifestV2().Validate() failed: %v", mod.name, err)
-		}
-		if m1.ID != m2.ID || m1.Slug != m2.Slug {
-			t.Errorf("module %s v1/v2 drift: v1=(%s,%s) v2=(%s,%s)", mod.name, m1.ID, m1.Slug, m2.ID, m2.Slug)
 		}
 		if prev, dup := seenIDs[m2.ID]; dup {
 			t.Errorf("duplicate manifest ID %q shared by %s and %s", m2.ID, prev, mod.name)

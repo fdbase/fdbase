@@ -405,27 +405,19 @@ func TestSeal39_FitoutSkillToneIRManifestAndOpenAPICoverage(t *testing.T) {
 		t.Fatal("empty fitout entry URL must be false")
 	}
 
-	// 2. checkFitoutSkillFiles: unsafe path, missing file, escaping symlink, dir symlink, oversized SKILL.md.
+	// 2. checkFitoutSkillFiles: escaping symlink, dir symlink, oversized SKILL.md.
 	skillDir := t.TempDir()
 	outside := filepath.Join(t.TempDir(), "outside.md")
 	_ = os.WriteFile(outside, []byte("# outside\n"), 0o644)
 	subDir := filepath.Join(skillDir, "dir_target")
 	_ = os.MkdirAll(subDir, 0o755)
+	_ = os.MkdirAll(filepath.Join(skillDir, "s1"), 0o755)
+	_ = os.MkdirAll(filepath.Join(skillDir, "s2"), 0o755)
 	_ = os.Symlink(outside, filepath.Join(skillDir, "SKILL.md"))
-	_ = os.Symlink(subDir, filepath.Join(skillDir, "dir_skill.md"))
-	_ = os.WriteFile(filepath.Join(skillDir, "huge_skill.md"), bytes.Repeat([]byte{'a'}, maxFitoutScanFileBytes+10), 0o644)
-	mV1Skills := &extsdk.Manifest{
-		Contributes: extsdk.Contributes{
-			Tools: []extsdk.ToolContribution{
-				{SkillFile: "../escape.md"},
-				{SkillFile: "./missing.md"},
-				{SkillFile: "./dir_skill.md"},
-				{SkillFile: "./huge_skill.md"},
-			},
-		},
-	}
-	if chk := checkFitoutSkillFiles(skillDir, nil, mV1Skills); chk.Status != StatusFail {
-		t.Fatalf("expected checkFitoutSkillFiles to fail on symlink/dir/size/path violations, got %+v", chk)
+	_ = os.Symlink(subDir, filepath.Join(skillDir, "s1", "SKILL.md"))
+	_ = os.WriteFile(filepath.Join(skillDir, "s2", "SKILL.md"), bytes.Repeat([]byte{'a'}, maxFitoutScanFileBytes+10), 0o644)
+	if chk := checkFitoutSkillFiles(skillDir, nil); chk.Status != StatusFail {
+		t.Fatalf("expected checkFitoutSkillFiles to fail on symlink/dir/size violations, got %+v", chk)
 	}
 
 	// 3. checkFitoutToneIRFiles: escaping symlink, dir symlink, oversized, inline valid blocks/root.
@@ -435,7 +427,7 @@ func TestSeal39_FitoutSkillToneIRManifestAndOpenAPICoverage(t *testing.T) {
 	_ = os.Symlink(subDir, filepath.Join(irDir, "blocks", "dir.json"))
 	_ = os.WriteFile(filepath.Join(irDir, "blocks", "huge.json"), bytes.Repeat([]byte{' '}, maxFitoutScanFileBytes+10), 0o644)
 	_ = os.WriteFile(filepath.Join(irDir, "blocks", "readme.txt"), []byte("ignore me"), 0o644)
-	if chk := checkFitoutToneIRFiles(irDir, nil, nil); chk.Status != StatusFail {
+	if chk := checkFitoutToneIRFiles(irDir, nil); chk.Status != StatusFail {
 		t.Fatalf("expected checkFitoutToneIRFiles to fail on symlink/dir/size, got %+v", chk)
 	}
 	// Valid inline V2 Tone IR (both root & blocks forms)
@@ -447,7 +439,7 @@ func TestSeal39_FitoutSkillToneIRManifestAndOpenAPICoverage(t *testing.T) {
 			{ID: "i3", Slot: extsdk.UISlotNavWorkspace, Props: map[string]any{"plain": true}},
 		},
 	}
-	if chk := checkFitoutToneIRFiles(okIRDir, validInlineV2, nil); chk.Status != StatusPass {
+	if chk := checkFitoutToneIRFiles(okIRDir, validInlineV2); chk.Status != StatusPass {
 		t.Fatalf("expected valid inline V2 Tone IR pass, got %+v", chk)
 	}
 
@@ -469,26 +461,19 @@ func TestSeal39_FitoutSkillToneIRManifestAndOpenAPICoverage(t *testing.T) {
 	}}); chk.Status != StatusFail {
 		t.Fatal("unsafe V2 slot entry must fail")
 	}
-	if chk := checkManifestURIPatterns(&extsdk.Manifest{Contributes: extsdk.Contributes{UI: &extsdk.UIContributions{
-		Panels: []extsdk.UIPanelContribution{{ID: "p1", URIPattern: "http://bad"}},
-	}}}); chk.Status != StatusFail {
+	if chk := checkManifestURIPatterns(&extsdk.ManifestV2{UISlots: []extsdk.UISlotContribution{
+		{ID: "p1", Slot: extsdk.UISlotSpaceRightPanel, URIPattern: "http://bad"},
+	}}); chk.Status != StatusFail {
 		t.Fatal("invalid panel uriPattern must fail")
 	}
-	if chk := checkManifestURIPatterns(&extsdk.Manifest{Contributes: extsdk.Contributes{UI: &extsdk.UIContributions{
-		Actions: []extsdk.UIActionContribution{{ID: "a1", Target: "http://bad"}},
-	}}}); chk.Status != StatusFail {
-		t.Fatal("invalid action target must fail")
-	}
-	if chk := checkManifestChannelTokenLimit(&extsdk.Manifest{Contributes: extsdk.Contributes{
-		Channels: []extsdk.ChannelContribution{{Driver: "tg", MaxCallbackTokenBytes: 64}},
+	if chk := checkManifestURIPatterns(&extsdk.ManifestV2{UISlots: []extsdk.UISlotContribution{
+		{ID: "a1", Slot: extsdk.UISlotSpaceFileAction, URIPattern: "http://bad"},
 	}}); chk.Status != StatusFail {
-		t.Fatal("maxCallbackTokenBytes > 32 must fail")
+		t.Fatal("invalid action uriPattern must fail")
 	}
-	if chk := checkManifestChannelTokenLimit(&extsdk.Manifest{
-		Runtime: extsdk.RuntimeSpec{Transport: extsdk.TransportReverseWS},
-		Contributes: extsdk.Contributes{
-			Channels: []extsdk.ChannelContribution{{Driver: "tg", MaxCallbackTokenBytes: 32}},
-		},
+	if chk := checkManifestChannelTokenLimit(&extsdk.ManifestV2{
+		Runtime:  extsdk.RuntimeSpec{Transport: extsdk.TransportReverseWS},
+		Provides: []string{"channel:tg"},
 	}); chk.Status != StatusPass {
 		t.Fatalf("expected reverse_ws channel token check pass, got %+v", chk)
 	}

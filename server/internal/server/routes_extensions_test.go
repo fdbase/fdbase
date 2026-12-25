@@ -14,9 +14,9 @@ func TestExtensionsValidateManifestAndCatalogEndpoints(t *testing.T) {
 	handler, cleanup := newTestRouter(t)
 	defer cleanup()
 
-	t.Run("POST /api/v1/extensions/validate-manifest validates fdbase.ext/v1 and extracts x-secret", func(t *testing.T) {
+	t.Run("POST /api/v1/extensions/validate-manifest validates fdbase.ext/v2 and extracts x-secret", func(t *testing.T) {
 		validManifest := `{
-			"schemaVersion": "fdbase.ext/v1",
+			"schemaVersion": "fdbase.ext/v2",
 			"id": "acme.channel-demo",
 			"slug": "channel-demo",
 			"version": "1.0.0",
@@ -26,12 +26,10 @@ func TestExtensionsValidateManifestAndCatalogEndpoints(t *testing.T) {
 			"runtime": {
 				"tier": "sidecar",
 				"transport": "reverse_ws",
-				"endpoint": "ws://127.0.0.1:8080/api/v1/channels/plugins/channel-demo/ws",
+				"endpoint": "ws://127.0.0.1:8080/api/v1/ext/channels/channel-demo/ws",
 				"healthcheck": "/healthz"
 			},
-			"contributes": {
-				"channels": [{ "driver": "demo", "supportsCards": true, "supportsButtons": true, "maxCallbackTokenBytes": 32 }]
-			},
+			"provides": ["channel.cards", "channel.buttons", "channel.driver:demo"],
 			"permissions": {
 				"requiredRole": "member",
 				"scopes": ["channel:send"]

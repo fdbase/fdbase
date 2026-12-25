@@ -120,8 +120,8 @@ func TestModuleManifestAndRegistry(t *testing.T) {
 	if err := manifest.Validate(); err != nil {
 		t.Fatalf("Manifest.Validate() failed: %v", err)
 	}
-	if manifest.SchemaVersion != extsdk.SchemaVersionV1 {
-		t.Fatalf("expected schemaVersion %q, got %q", extsdk.SchemaVersionV1, manifest.SchemaVersion)
+	if manifest.SchemaVersion != extsdk.SchemaVersionV2 {
+		t.Fatalf("expected schemaVersion %q, got %q", extsdk.SchemaVersionV2, manifest.SchemaVersion)
 	}
 	if manifest.ID != "fdbase.collab" || manifest.Slug != "collab" {
 		t.Fatalf("unexpected id/slug: %s / %s", manifest.ID, manifest.Slug)

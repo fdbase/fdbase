@@ -134,9 +134,9 @@ func (w *loopUnwrapWriter) Unwrap() http.ResponseWriter { return w }
 
 type fakeRegExt struct{ slug string }
 
-func (f *fakeRegExt) Manifest() *extsdk.Manifest {
-	return &extsdk.Manifest{
-		SchemaVersion: extsdk.SchemaVersionV1,
+func (f *fakeRegExt) Manifest() *extsdk.ManifestV2 {
+	return &extsdk.ManifestV2{
+		SchemaVersion: extsdk.SchemaVersionV2,
 		ID:            "fdbase." + f.slug,
 		Slug:          f.slug,
 		Name:          map[string]string{"en": "Reg Demo"},

@@ -269,28 +269,19 @@ func TestResourceURIEdgeCases(t *testing.T) {
 	}
 }
 
-func TestManifestV1ComprehensiveValidationAndSlots(t *testing.T) {
-	if _, err := extsdk.ParseManifest(nil); err == nil || !strings.Contains(err.Error(), "empty") {
+func TestManifestV2ComprehensiveValidation(t *testing.T) {
+	if _, err := extsdk.ParseManifestV2(nil); err == nil || !strings.Contains(err.Error(), "empty") {
 		t.Fatalf("expected empty payload error, got %v", err)
 	}
-	if _, err := extsdk.ParseManifest([]byte(`{not-json`)); err == nil || !strings.Contains(err.Error(), "parse manifest json") {
+	if _, err := extsdk.ParseManifestV2([]byte(`{not-json`)); err == nil || !strings.Contains(err.Error(), "parse manifest v2 json") {
 		t.Fatalf("expected json error, got %v", err)
 	}
-	if _, err := extsdk.ParseManifest([]byte(`{"schemaVersion":"bad"}`)); err == nil || !strings.Contains(err.Error(), "schemaVersion") {
-		t.Fatalf("expected validation error from ParseManifest, got %v", err)
+	if _, err := extsdk.ParseManifestV2([]byte(`{"schemaVersion":"fdbase.ext/v1"}`)); err == nil || !strings.Contains(err.Error(), "schemaVersion") {
+		t.Fatalf("expected v1 schemaVersion rejection from ParseManifestV2, got %v", err)
 	}
 
-	var nilManifest *extsdk.Manifest
-	if slots := nilManifest.ContributedSlots(); slots != nil {
-		t.Fatalf("expected nil slots for nil manifest, got %v", slots)
-	}
-	if err := nilManifest.Validate(); err == nil || !strings.Contains(err.Error(), "nil") {
-		t.Fatalf("expected nil manifest error, got %v", err)
-	}
-
-	// Full 8-slot valid manifest
-	full := extsdk.Manifest{
-		SchemaVersion: extsdk.SchemaVersionV1,
+	full := extsdk.ManifestV2{
+		SchemaVersion: extsdk.SchemaVersionV2,
 		ID:            "fdbase.all-slots",
 		Slug:          "all-slots",
 		Version:       "1.0.0-alpha.1+build.2",
@@ -307,23 +298,10 @@ func TestManifestV1ComprehensiveValidationAndSlots(t *testing.T) {
 			SchemaName:    "app_all_slots",
 			MigrationsDir: "./migrations",
 		},
-		Contributes: extsdk.Contributes{
-			Storages:  []extsdk.StorageContribution{{Provider: "s3-custom"}},
-			Sources:   []extsdk.SourceContribution{{Provider: "ext:all-slots", Kinds: []string{"doc"}}},
-			Operators: []extsdk.OperatorContribution{{ID: "ocr-v1"}},
-			Channels:  []extsdk.ChannelContribution{{Driver: "feishu", MaxCallbackTokenBytes: 32, Unofficial: true}},
-			Harnesses: []extsdk.HarnessContribution{{Engine: "codex"}},
-			Tools:     []extsdk.ToolContribution{{Protocol: "cli", SkillFile: "./SKILL.md", DefaultRiskLevel: extsdk.RiskL2}},
-			UI: &extsdk.UIContributions{
-				Nav:     []extsdk.UINavContribution{{ID: "n1", Path: "/all", Label: map[string]string{"en": "All"}}},
-				Blocks:  []extsdk.UIBlockContribution{{ID: "b1", Kind: "card"}},
-				Panels:  []extsdk.UIPanelContribution{{ID: "p1", URIPattern: "fdb://*/ext:all-slots/doc/*", Entry: "./panel.js"}},
-				Views:   []extsdk.UIViewContribution{{ID: "v1", Kind: "kanban", Entry: "./view.js"}},
-				Widgets: []extsdk.UIWidgetContribution{{ID: "w1", Entry: "./widget.js"}},
-				Actions: []extsdk.UIActionContribution{{ID: "a1", Target: "fdb://*/ext:all-slots/doc/*", Label: map[string]string{"en": "Run"}}},
-				Themes:  []extsdk.UIThemeContribution{{ID: "t1", BrandFile: "./brand.json"}},
-			},
-			App: &extsdk.AppContribution{BasePath: "/apps/all", LLMDailyBudgetCents: 100},
+		Provides: []string{"ext.all-slots.tool", "ext.all-slots.search"},
+		UISlots: []extsdk.UISlotContribution{
+			{ID: "p1", Slot: extsdk.UISlotSpaceRightPanel, URIPattern: "fdb://*/ext:all-slots/doc/*", Entry: "./panel.js"},
+			{ID: "a1", Slot: extsdk.UISlotSpaceFileAction, URIPattern: "fdb://*/ext:all-slots/doc/*", Title: map[string]string{"en": "Run"}},
 		},
 		Events: &extsdk.EventHooks{
 			Subscribes: []string{"*", "vfs.*"},
@@ -338,13 +316,10 @@ func TestManifestV1ComprehensiveValidationAndSlots(t *testing.T) {
 	if err := full.Validate(); err != nil {
 		t.Fatalf("full manifest should be valid, got: %v", err)
 	}
-	if got := full.ContributedSlots(); len(got) != len(extsdk.AllSlots) {
-		t.Fatalf("expected all %d slots, got %v", len(extsdk.AllSlots), got)
-	}
 
-	base := func() extsdk.Manifest {
-		return extsdk.Manifest{
-			SchemaVersion: extsdk.SchemaVersionV1,
+	base := func() extsdk.ManifestV2 {
+		return extsdk.ManifestV2{
+			SchemaVersion: extsdk.SchemaVersionV2,
 			ID:            "fdbase.sample",
 			Slug:          "sample",
 			Version:       "1.0.0",
@@ -356,119 +331,44 @@ func TestManifestV1ComprehensiveValidationAndSlots(t *testing.T) {
 
 	cases := []struct {
 		name   string
-		mutate func(*extsdk.Manifest)
+		mutate func(*extsdk.ManifestV2)
 		want   string
 	}{
-		{"invalid id", func(m *extsdk.Manifest) { m.ID = "BAD ID" }, "extension id"},
-		{"empty name map", func(m *extsdk.Manifest) { m.Name = nil }, "at least one locale"},
-		{"empty locale key", func(m *extsdk.Manifest) { m.Name = map[string]string{"": "x"} }, "empty locale key"},
-		{"empty license", func(m *extsdk.Manifest) { m.License = "   " }, "license is required"},
-		{"declarative invalid transport", func(m *extsdk.Manifest) { m.Runtime.Transport = extsdk.TransportReverseWS }, "declarative tier"},
-		{"in_process invalid transport", func(m *extsdk.Manifest) {
+		{"invalid id", func(m *extsdk.ManifestV2) { m.ID = "BAD ID" }, "extension id"},
+		{"empty name map", func(m *extsdk.ManifestV2) { m.Name = nil }, "at least one locale"},
+		{"empty locale key", func(m *extsdk.ManifestV2) { m.Name = map[string]string{"": "x"} }, "empty locale key"},
+		{"empty license", func(m *extsdk.ManifestV2) { m.License = "   " }, "license is required"},
+		{"declarative invalid transport", func(m *extsdk.ManifestV2) { m.Runtime.Transport = extsdk.TransportReverseWS }, "declarative tier"},
+		{"in_process invalid transport", func(m *extsdk.ManifestV2) {
 			m.Runtime = extsdk.RuntimeSpec{Tier: extsdk.TierInProcess, Transport: extsdk.TransportUnixSocket}
 		}, "in_process tier must use builtin"},
-		{"container invalid transport", func(m *extsdk.Manifest) {
+		{"container invalid transport", func(m *extsdk.ManifestV2) {
 			m.Runtime = extsdk.RuntimeSpec{Tier: extsdk.TierContainer, Transport: extsdk.TransportUnixSocket}
 		}, "container tier"},
-		{"unknown tier", func(m *extsdk.Manifest) { m.Runtime.Tier = "wasm" }, "invalid runtime tier"},
-		{"endpoint missing scheme", func(m *extsdk.Manifest) { m.Runtime.Endpoint = "/relative/no-scheme" }, "invalid runtime endpoint"},
-		{"endpoint unsupported scheme", func(m *extsdk.Manifest) { m.Runtime.Endpoint = "ftp://example.com" }, "unsupported runtime endpoint scheme"},
-		{"healthcheck no leading slash", func(m *extsdk.Manifest) { m.Runtime.Healthcheck = "healthz" }, "must start with '/'"},
-		{"invalid pgIsolation", func(m *extsdk.Manifest) { m.Storage = &extsdk.StorageSpec{PGIsolation: "magic"} }, "pgIsolation"},
-		{"invalid schemaName", func(m *extsdk.Manifest) {
+		{"unknown tier", func(m *extsdk.ManifestV2) { m.Runtime.Tier = "wasm" }, "invalid runtime tier"},
+		{"endpoint missing scheme", func(m *extsdk.ManifestV2) { m.Runtime.Endpoint = "/relative/no-scheme" }, "invalid runtime endpoint"},
+		{"endpoint unsupported scheme", func(m *extsdk.ManifestV2) { m.Runtime.Endpoint = "ftp://example.com" }, "unsupported runtime endpoint scheme"},
+		{"healthcheck no leading slash", func(m *extsdk.ManifestV2) { m.Runtime.Healthcheck = "healthz" }, "must start with '/'"},
+		{"invalid pgIsolation", func(m *extsdk.ManifestV2) { m.Storage = &extsdk.StorageSpec{PGIsolation: "magic"} }, "pgIsolation"},
+		{"invalid schemaName", func(m *extsdk.ManifestV2) {
 			m.Storage = &extsdk.StorageSpec{PGIsolation: extsdk.IsolationModuleNamespace, SchemaName: "BAD-SCHEMA"}
 		}, "schemaName"},
-		{"migrationsDir traversal", func(m *extsdk.Manifest) {
+		{"migrationsDir traversal", func(m *extsdk.ManifestV2) {
 			m.Storage = &extsdk.StorageSpec{PGIsolation: extsdk.IsolationNone, MigrationsDir: "../evil"}
 		}, "path traversal"},
-		{"storage empty provider", func(m *extsdk.Manifest) {
-			m.Contributes.Storages = []extsdk.StorageContribution{{Provider: ""}}
-		}, "storages[0].provider"},
-		{"source invalid provider", func(m *extsdk.Manifest) {
-			m.Contributes.Sources = []extsdk.SourceContribution{{Provider: "BAD", Kinds: []string{"doc"}}}
-		}, "sources[0].provider"},
-		{"source empty kinds", func(m *extsdk.Manifest) {
-			m.Contributes.Sources = []extsdk.SourceContribution{{Provider: "ext:sample"}}
-		}, "kinds must not be empty"},
-		{"source invalid kind", func(m *extsdk.Manifest) {
-			m.Contributes.Sources = []extsdk.SourceContribution{{Provider: "ext:sample", Kinds: []string{"BAD KIND"}}}
-		}, "invalid kind"},
-		{"operator empty id", func(m *extsdk.Manifest) {
-			m.Contributes.Operators = []extsdk.OperatorContribution{{ID: ""}}
-		}, "operators[0].id"},
-		{"channel empty driver", func(m *extsdk.Manifest) {
-			m.Contributes.Channels = []extsdk.ChannelContribution{{Driver: ""}}
-		}, "channels[0].driver"},
-		{"channel negative callback bytes", func(m *extsdk.Manifest) {
-			m.Contributes.Channels = []extsdk.ChannelContribution{{Driver: "slack", MaxCallbackTokenBytes: -1}}
-		}, "maxCallbackTokenBytes"},
-		{"harness empty engine", func(m *extsdk.Manifest) {
-			m.Contributes.Harnesses = []extsdk.HarnessContribution{{Engine: ""}}
-		}, "harnesses[0].engine"},
-		{"tool empty protocol", func(m *extsdk.Manifest) {
-			m.Contributes.Tools = []extsdk.ToolContribution{{Protocol: ""}}
-		}, "tools[0].protocol"},
-		{"tool invalid risk level", func(m *extsdk.Manifest) {
-			m.Contributes.Tools = []extsdk.ToolContribution{{Protocol: "cli", DefaultRiskLevel: "L9"}}
-		}, "defaultRiskLevel"},
-		{"tool skillFile traversal", func(m *extsdk.Manifest) {
-			m.Contributes.Tools = []extsdk.ToolContribution{{Protocol: "skill_md", SkillFile: "../SKILL.md"}}
-		}, "path traversal"},
-		{"app bad basePath", func(m *extsdk.Manifest) {
-			m.Contributes.App = &extsdk.AppContribution{BasePath: "relative"}
-		}, "basePath"},
-		{"app negative llm budget", func(m *extsdk.Manifest) {
-			m.Contributes.App = &extsdk.AppContribution{BasePath: "/app", LLMDailyBudgetCents: -10}
-		}, "llmDailyBudgetCents"},
-		{"ui nav missing path", func(m *extsdk.Manifest) {
-			m.Contributes.UI = &extsdk.UIContributions{Nav: []extsdk.UINavContribution{{ID: "n1"}}}
-		}, "ui.nav[0] requires id and path"},
-		{"ui nav missing label", func(m *extsdk.Manifest) {
-			m.Contributes.UI = &extsdk.UIContributions{Nav: []extsdk.UINavContribution{{ID: "n1", Path: "/x"}}}
-		}, "ui.nav[0].label"},
-		{"ui block missing kind", func(m *extsdk.Manifest) {
-			m.Contributes.UI = &extsdk.UIContributions{Blocks: []extsdk.UIBlockContribution{{ID: "b1"}}}
-		}, "ui.blocks[0]"},
-		{"ui panel missing id", func(m *extsdk.Manifest) {
-			m.Contributes.UI = &extsdk.UIContributions{Panels: []extsdk.UIPanelContribution{{Entry: "./p.js", URIPattern: "fdb://*/*/*/*"}}}
-		}, "ui.panels[0].id"},
-		{"ui panel traversal entry", func(m *extsdk.Manifest) {
-			m.Contributes.UI = &extsdk.UIContributions{Panels: []extsdk.UIPanelContribution{{ID: "p1", Entry: "../p.js", URIPattern: "fdb://*/*/*/*"}}}
-		}, "ui.panels[0].entry"},
-		{"ui view missing entry", func(m *extsdk.Manifest) {
-			m.Contributes.UI = &extsdk.UIContributions{Views: []extsdk.UIViewContribution{{ID: "v1", Kind: "grid"}}}
-		}, "ui.views[0]"},
-		{"ui widget missing entry", func(m *extsdk.Manifest) {
-			m.Contributes.UI = &extsdk.UIContributions{Widgets: []extsdk.UIWidgetContribution{{ID: "w1"}}}
-		}, "ui.widgets[0]"},
-		{"ui action missing id", func(m *extsdk.Manifest) {
-			m.Contributes.UI = &extsdk.UIContributions{Actions: []extsdk.UIActionContribution{{Target: "fdb://*/*/*/*", Label: map[string]string{"en": "X"}}}}
-		}, "ui.actions[0].id"},
-		{"ui action invalid target", func(m *extsdk.Manifest) {
-			m.Contributes.UI = &extsdk.UIContributions{Actions: []extsdk.UIActionContribution{{ID: "a1", Target: "bad", Label: map[string]string{"en": "X"}}}}
-		}, "ui.actions[0].target"},
-		{"ui action missing label", func(m *extsdk.Manifest) {
-			m.Contributes.UI = &extsdk.UIContributions{Actions: []extsdk.UIActionContribution{{ID: "a1", Target: "fdb://*/*/*/*"}}}
-		}, "ui.actions[0].label"},
-		{"ui theme missing id", func(m *extsdk.Manifest) {
-			m.Contributes.UI = &extsdk.UIContributions{Themes: []extsdk.UIThemeContribution{{BrandFile: "./b.json"}}}
-		}, "ui.themes[0].id"},
-		{"ui theme traversal brandFile", func(m *extsdk.Manifest) {
-			m.Contributes.UI = &extsdk.UIContributions{Themes: []extsdk.UIThemeContribution{{ID: "t1", BrandFile: "../b.json"}}}
-		}, "ui.themes[0].brandFile"},
-		{"events invalid subscribe", func(m *extsdk.Manifest) {
+		{"events invalid subscribe", func(m *extsdk.ManifestV2) {
 			m.Events = &extsdk.EventHooks{Subscribes: []string{"BAD EVENT"}}
 		}, "events.subscribes[0]"},
-		{"permissions invalid scope", func(m *extsdk.Manifest) {
+		{"permissions invalid scope", func(m *extsdk.ManifestV2) {
 			m.Permissions.Scopes = []string{"not-a-scope"}
 		}, "permissions.scopes[0]"},
-		{"egress double wildcard", func(m *extsdk.Manifest) {
+		{"egress double wildcard", func(m *extsdk.ManifestV2) {
 			m.Permissions.EgressDomains = []string{"*.*.example.com"}
 		}, "egressDomains[0]"},
-		{"egress single label", func(m *extsdk.Manifest) {
+		{"egress single label", func(m *extsdk.ManifestV2) {
 			m.Permissions.EgressDomains = []string{"localhost"}
 		}, "egressDomains[0]"},
-		{"egress invalid label", func(m *extsdk.Manifest) {
+		{"egress invalid label", func(m *extsdk.ManifestV2) {
 			m.Permissions.EgressDomains = []string{"-bad.example.com"}
 		}, "egressDomains[0]"},
 	}
@@ -536,28 +436,6 @@ func TestV2EdgeCasesPrincipalToolSpecUISlotAndPatch(t *testing.T) {
 	}
 	if nilV2.RequiresPGCapability("pg.extension:vector") {
 		t.Fatal("nil v2 should return false for RequiresPGCapability")
-	}
-	if nilV2.ToManifestV1() != nil {
-		t.Fatal("nil v2 ToManifestV1 should return nil")
-	}
-	if extsdk.FromManifestV1(nil) != nil {
-		t.Fatal("FromManifestV1(nil) should return nil")
-	}
-
-	// FromManifestV1 with slots -> provides fdb.v1.<slot>
-	v1WithSlots := &extsdk.Manifest{
-		SchemaVersion: extsdk.SchemaVersionV1,
-		ID:            "fdbase.s1",
-		Slug:          "s1",
-		Version:       "1.0.0",
-		Name:          map[string]string{"en": "S1"},
-		License:       "MIT",
-		Runtime:       extsdk.RuntimeSpec{Tier: extsdk.TierDeclarative},
-		Contributes:   extsdk.Contributes{Operators: []extsdk.OperatorContribution{{ID: "op1"}}},
-	}
-	upgraded := extsdk.FromManifestV1(v1WithSlots)
-	if len(upgraded.Provides) != 1 || upgraded.Provides[0] != "fdb.v1.operator" {
-		t.Fatalf("expected upgraded provides [fdb.v1.operator], got %v", upgraded.Provides)
 	}
 
 	// Additional ManifestV2.Validate failure branches

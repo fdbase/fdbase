@@ -381,25 +381,12 @@ func parseCodePluginManifest(raw []byte) (*extsdk.ManifestV2, error) {
 	if err := json.Unmarshal(raw, &probe); err != nil {
 		return nil, fmt.Errorf("%w: invalid JSON in %s: %v", ErrInvalidManifest, ManifestFileName, err)
 	}
-	var m2 *extsdk.ManifestV2
-	switch probe.SchemaVersion {
-	case extsdk.SchemaVersionV2:
-		parsed, err := extsdk.ParseManifestV2(raw)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrInvalidManifest, err)
-		}
-		m2 = parsed
-	case extsdk.SchemaVersionV1:
-		var m1 extsdk.Manifest
-		if err := json.Unmarshal(raw, &m1); err != nil {
-			return nil, fmt.Errorf("%w: parse v1 manifest: %v", ErrInvalidManifest, err)
-		}
-		if err := m1.Validate(); err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrInvalidManifest, err)
-		}
-		m2 = extsdk.FromManifestV1(&m1)
-	default:
-		return nil, fmt.Errorf("%w: unsupported schemaVersion %q", ErrInvalidManifest, probe.SchemaVersion)
+	if probe.SchemaVersion != extsdk.SchemaVersionV2 {
+		return nil, fmt.Errorf("%w: unsupported schemaVersion %q (expected %q)", ErrInvalidManifest, probe.SchemaVersion, extsdk.SchemaVersionV2)
+	}
+	m2, err := extsdk.ParseManifestV2(raw)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidManifest, err)
 	}
 	if m2.Runtime.Tier != extsdk.TierSidecar {
 		return nil, fmt.Errorf("%w: Tier 2 binary package requires runtime.tier=%q, got %q", ErrInvalidManifest, extsdk.TierSidecar, m2.Runtime.Tier)

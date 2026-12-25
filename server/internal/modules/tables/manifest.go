@@ -4,10 +4,10 @@ import (
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
-// Manifest returns the authoritative v1 extension manifest for mod-tables.
-func Manifest() extsdk.Manifest {
-	return extsdk.Manifest{
-		SchemaVersion: extsdk.SchemaVersionV1,
+// ManifestV2 returns the authoritative Cordis v2 manifest for mod-tables.
+func ManifestV2() extsdk.ManifestV2 {
+	return extsdk.ManifestV2{
+		SchemaVersion: extsdk.SchemaVersionV2,
 		ID:            ModuleID,
 		Slug:          ModuleSlug,
 		Version:       "1.0.0",
@@ -28,6 +28,7 @@ func Manifest() extsdk.Manifest {
 			PGIsolation:   extsdk.IsolationModuleNamespace,
 			MigrationsDir: "./migrations",
 		},
+		Provides: []string{"cap.tables"},
 		Events: &extsdk.EventHooks{
 			Emits: []string{
 				extsdk.EventBaseRecordUpserted,
@@ -36,12 +37,4 @@ func Manifest() extsdk.Manifest {
 			},
 		},
 	}
-}
-
-// ManifestV2 returns the authoritative Cordis v2 manifest for mod-tables.
-func ManifestV2() extsdk.ManifestV2 {
-	m := Manifest()
-	v2 := *extsdk.FromManifestV1(&m)
-	v2.Provides = append(v2.Provides, "cap.tables")
-	return v2
 }

@@ -134,10 +134,6 @@ func FuzzManifestV2Validate(f *testing.F) {
 		if err := m.Validate(); err != nil {
 			t.Fatalf("re-validation of accepted ManifestV2 failed: %v", err)
 		}
-		// Projection to v1 must also validate cleanly.
-		if err := m.ToManifestV1().Validate(); err != nil {
-			t.Fatalf("ToManifestV1().Validate() failed for accepted ManifestV2: %v", err)
-		}
 	})
 }
 

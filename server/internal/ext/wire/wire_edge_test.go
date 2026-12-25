@@ -82,10 +82,11 @@ func TestProtocolHelpersAndTokenExtraction(t *testing.T) {
 			t.Fatalf("expected primitive %q to be supported", m)
 		}
 	}
-	for _, retired := range []string{"tool.call", "channel.register", "channel.health", "channel.inbound", "node.register", "node.health", "node.exec", "channel.", "node.", "evil.exec"} {
-		if IsSupportedMethod(retired) {
-			t.Fatalf("expected retired/unknown method %q to be rejected by IsSupportedMethod", retired)
-		}
+	if IsSupportedMethod("channel.inbound") || IsSupportedMethod("node.exec") || IsSupportedMethod("tool.call") {
+		t.Fatal("expected removed legacy channel.*/node.*/tool.call aliases to be rejected")
+	}
+	if IsSupportedMethod("channel.") || IsSupportedMethod("node.") || IsSupportedMethod("evil.exec") {
+		t.Fatal("expected bare prefixes and unknown methods to be rejected")
 	}
 
 	// ExtractPluginToken
@@ -116,8 +117,8 @@ func TestProtocolHelpersAndTokenExtraction(t *testing.T) {
 	if got := (&RPCError{Code: CodeCanceled, Message: "stop"}).Error(); !strings.Contains(got, "-32800") {
 		t.Fatalf("unexpected RPCError.Error(): %q", got)
 	}
-	if s := (RegisterParams{PluginSlug: "canonical-slug"}).ResolvedSlug(); s != "canonical-slug" {
-		t.Fatalf("ResolvedSlug() = %q, want canonical-slug", s)
+	if s := (RegisterParams{PluginSlug: "  v2-slug  "}).ResolvedSlug(); s != "v2-slug" {
+		t.Fatalf("ResolvedSlug() = %q, want v2-slug", s)
 	}
 }
 
@@ -585,15 +586,12 @@ func TestHubAndLifecycleTypedRPCHelpersAndValidation(t *testing.T) {
 	if err := validateRegisterParams("demo", &RegisterParams{Manifest: goodV2OtherSlug}, true); err == nil || !strings.Contains(err.Error(), "does not match") {
 		t.Fatalf("expected v2 slug mismatch error, got %v", err)
 	}
-	if err := validateRegisterParams("demo", &RegisterParams{}, true); err == nil {
-		t.Fatal("expected missing manifest v2 error")
-	}
 	if !isAllowedWireProvider("ext-foo", "ext-foo") || isAllowedWireProvider("ext-foo", "") {
 		t.Fatal("unexpected isAllowedWireProvider behavior")
 	}
 
-	// Start UDS server and connect a real sidecar plugin peer with canonical ManifestV2:
-	// testing ManifestV2 + resolveV1Manifest + collectResourceProviders + tool.list wrapped envelope + canonical tool.invoke.
+	// Start UDS server and connect a real sidecar plugin peer with ManifestV2:
+	// tests tool.list wrapped envelope + tool.invoke + search + resource.resolve + event.deliver.
 	sockDir, err := os.MkdirTemp("/tmp", "wire-*")
 	if err != nil {
 		t.Fatalf("MkdirTemp: %v", err)
@@ -614,7 +612,7 @@ func TestHubAndLifecycleTypedRPCHelpersAndValidation(t *testing.T) {
 			case MethodToolList:
 				// Return wrapped {"tools": [...]} envelope
 				b, err := json.Marshal(map[string]any{
-					"tools": []extsdk.ToolSpec{{Name: "ext.legacy.echo", Description: "echo"}},
+					"tools": []extsdk.ToolSpec{{Name: "ext.demo.echo", Description: "echo"}},
 				})
 				return b, nil, err
 			case MethodToolInvoke:
@@ -623,11 +621,11 @@ func TestHubAndLifecycleTypedRPCHelpersAndValidation(t *testing.T) {
 				return b, nil, err
 			case MethodSearchQuery:
 				b, err := json.Marshal(extsdk.SearchResponse{
-					Hits: []extsdk.SearchHit{{URI: "fdb://sp/ext:legacy-ext/doc/1", Title: "Hit1"}},
+					Hits: []extsdk.SearchHit{{URI: "fdb://sp/ext:v2-ext/doc/1", Title: "Hit1"}},
 				})
 				return b, nil, err
 			case MethodResourceResolve:
-				b, err := json.Marshal(extsdk.ResolvedResource{URI: "fdb://sp/ext:legacy-ext/doc/1", Title: "Doc1"})
+				b, err := json.Marshal(extsdk.ResolvedResource{URI: "fdb://sp/ext:v2-ext/doc/1", Title: "Doc1"})
 				return b, nil, err
 			case MethodEventDeliver:
 				eventDelivered.Store(true)
@@ -644,12 +642,12 @@ func TestHubAndLifecycleTypedRPCHelpersAndValidation(t *testing.T) {
 	}
 	defer pluginPeer.Close()
 
-	manifestV2 := &extsdk.ManifestV2{
+	v2M := &extsdk.ManifestV2{
 		SchemaVersion: extsdk.SchemaVersionV2,
-		ID:            "fdbase.legacy-ext",
-		Slug:          "legacy-ext",
+		ID:            "fdbase.v2-ext",
+		Slug:          "v2-ext",
 		Version:       "1.0.0",
-		Name:          map[string]string{"en": "Legacy"},
+		Name:          map[string]string{"en": "V2 Ext"},
 		License:       "MIT",
 		Runtime:       extsdk.RuntimeSpec{Tier: extsdk.TierSidecar, Transport: extsdk.TransportUnixSocket},
 		Events:        &extsdk.EventHooks{Subscribes: []string{"ext.demo.ping"}},
@@ -657,48 +655,48 @@ func TestHubAndLifecycleTypedRPCHelpersAndValidation(t *testing.T) {
 
 	// Register with Capabilities=["tools", "search"] so collectPeerTools invokes tool.list!
 	regPayload, _ := json.Marshal(RegisterParams{
-		PluginSlug:        "legacy-ext",
+		PluginSlug:        "v2-ext",
 		Capabilities:      []string{"tools", "search"},
-		ResourceProviders: []string{"ext:legacy-ext"},
-		Manifest:          manifestV2,
+		ResourceProviders: []string{"ext:v2-ext"},
+		Manifest:          v2M,
 	})
 	if _, _, err := pluginPeer.Call(ctx, MethodPluginRegister, regPayload); err != nil {
 		t.Fatalf("plugin.register failed: %v", err)
 	}
 
 	// Check ConnectedSlugs & PeerRegistration
-	if slugs := hub.ConnectedSlugs(); len(slugs) != 1 || slugs[0] != "legacy-ext" {
+	if slugs := hub.ConnectedSlugs(); len(slugs) != 1 || slugs[0] != "v2-ext" {
 		t.Fatalf("ConnectedSlugs = %v", slugs)
 	}
-	if meta, ok := hub.PeerRegistration("legacy-ext"); !ok || meta.PluginSlug != "legacy-ext" {
+	if meta, ok := hub.PeerRegistration("v2-ext"); !ok || meta.PluginSlug != "v2-ext" {
 		t.Fatalf("PeerRegistration got (%+v, %v)", meta, ok)
 	}
 
 	// Exercise all typed Hub RPC helpers on live peer
-	tools, err := hub.ListTools(ctx, "legacy-ext")
-	if err != nil || len(tools) != 1 || tools[0].Name != "ext.legacy.echo" {
+	tools, err := hub.ListTools(ctx, "v2-ext")
+	if err != nil || len(tools) != 1 || tools[0].Name != "ext.demo.echo" {
 		t.Fatalf("ListTools = (%+v, %v)", tools, err)
 	}
-	tRes, err := hub.InvokeTool(ctx, "legacy-ext", extsdk.ToolInvocation{ToolName: "ext.legacy.echo"})
+	tRes, err := hub.InvokeTool(ctx, "v2-ext", extsdk.ToolInvocation{ToolName: "ext.demo.echo"})
 	if err != nil || tRes.Content != "via-tool-invoke" || !toolInvokeUsed.Load() {
 		t.Fatalf("InvokeTool failed: res=%+v err=%v used=%v", tRes, err, toolInvokeUsed.Load())
 	}
-	sRes, err := hub.Search(ctx, "legacy-ext", extsdk.Principal{}, extsdk.SearchQuery{Query: "q"})
+	sRes, err := hub.Search(ctx, "v2-ext", extsdk.Principal{}, extsdk.SearchQuery{Query: "q"})
 	if err != nil || len(sRes.Hits) != 1 {
 		t.Fatalf("Search = (%+v, %v)", sRes, err)
 	}
-	rRes, err := hub.ResolveResource(ctx, "legacy-ext", extsdk.Principal{}, extsdk.ResourceURI{Space: "sp", Provider: "ext:legacy-ext", Kind: "doc", ResourceID: "1"})
+	rRes, err := hub.ResolveResource(ctx, "v2-ext", extsdk.Principal{}, extsdk.ResourceURI{Space: "sp", Provider: "ext:v2-ext", Kind: "doc", ResourceID: "1"})
 	if err != nil || rRes.Title != "Doc1" {
 		t.Fatalf("ResolveResource = (%+v, %v)", rRes, err)
 	}
 	evt, _ := extsdk.NewDomainEvent("e1", "ext.demo.ping", "test", "", "", "", nil)
-	if err := hub.DeliverEvent(ctx, "legacy-ext", evt); err != nil || !eventDelivered.Load() {
+	if err := hub.DeliverEvent(ctx, "v2-ext", evt); err != nil || !eventDelivered.Load() {
 		t.Fatalf("DeliverEvent failed: err=%v delivered=%v", err, eventDelivered.Load())
 	}
-	if err := hub.Notify(ctx, "legacy-ext", MethodPluginHealth, nil); err != nil {
+	if err := hub.Notify(ctx, "v2-ext", MethodPluginHealth, nil); err != nil {
 		t.Fatalf("hub.Notify failed: %v", err)
 	}
-	if st := hub.CheckHealth(ctx, "legacy-ext"); !st.Healthy || st.State != "ready" {
+	if st := hub.CheckHealth(ctx, "v2-ext"); !st.Healthy || st.State != "ready" {
 		t.Fatalf("expected default ready health, got %+v", st)
 	}
 
@@ -711,7 +709,7 @@ func TestHubAndLifecycleTypedRPCHelpersAndValidation(t *testing.T) {
 	if _, _, err := pluginPeer.Call(ctx, MethodPluginHealth, hbPayload); err != nil {
 		t.Fatalf("health heartbeat failed: %v", err)
 	}
-	lastH, ok := hub.LastReportedHealth("legacy-ext")
+	lastH, ok := hub.LastReportedHealth("v2-ext")
 	if !ok || lastH.Healthy || lastH.State != "unhealthy" || lastH.Details["queue"] != "full" {
 		t.Fatalf("unexpected LastReportedHealth: %+v ok=%v", lastH, ok)
 	}
@@ -744,12 +742,12 @@ func TestHubAndLifecycleTypedRPCHelpersAndValidation(t *testing.T) {
 func TestHubRegisterReplacementRollbackAndDecodeErrors(t *testing.T) {
 	ctx := context.Background()
 
-	// Helper unit coverage for resolveV1Manifest fallback and collectResourceProviders cap-tag inference
+	// Helper unit coverage for resolveManifestV2 fallback and collectResourceProviders cap-tag inference
 	mtStub := newMockTransport(extsdk.TransportUnixSocket)
 	pStub := newPeer(mtStub, PeerOptions{})
-	syn := resolveV1Manifest("demo-syn", pStub, &RegisterParams{Version: "2.3.4"})
+	syn := resolveManifestV2("demo-syn", pStub, &RegisterParams{Version: "2.3.4"})
 	if syn.Slug != "demo-syn" || syn.Version != "2.3.4" || syn.Runtime.Transport != extsdk.TransportUnixSocket {
-		t.Fatalf("unexpected synthetic v1 manifest: %+v", syn)
+		t.Fatalf("unexpected synthetic v2 manifest: %+v", syn)
 	}
 	rpExt := collectResourceProviders("ext-docs", &RegisterParams{Capabilities: []string{MethodResourceResolve}})
 	if !rpExt["ext-docs"] {

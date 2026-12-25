@@ -35,37 +35,6 @@ func (b *bridgedExt) Invoke(_ context.Context, req extsdk.ToolCallRequest) (*ext
 	}, nil
 }
 
-func TestRegistryStoragesOperatorsHarnesses(t *testing.T) {
-	reg := registry.New()
-	if err := reg.RegisterManifest(makeContainerSuiteManifest(), nil); err != nil {
-		t.Fatalf("RegisterManifest omni-suite: %v", err)
-	}
-
-	storages := reg.Storages()
-	if len(storages) != 1 || storages[0].Contribution.Provider != "ext:omni-drive" {
-		t.Fatalf("unexpected Storages(): %+v", storages)
-	}
-	if st, ok := reg.StorageByProvider("ext:omni-drive"); !ok || st.Slug != "omni-suite" {
-		t.Fatalf("StorageByProvider failed: ok=%v st=%+v", ok, st)
-	}
-
-	operators := reg.Operators()
-	if len(operators) != 1 || operators[0].Contribution.ID != "pdf-ocr" {
-		t.Fatalf("unexpected Operators(): %+v", operators)
-	}
-	if op, ok := reg.OperatorByID("pdf-ocr"); !ok || op.Slug != "omni-suite" {
-		t.Fatalf("OperatorByID failed: ok=%v op=%+v", ok, op)
-	}
-
-	harnesses := reg.Harnesses()
-	if len(harnesses) != 1 || harnesses[0].Contribution.Engine != "acp:codex" {
-		t.Fatalf("unexpected Harnesses(): %+v", harnesses)
-	}
-	if h, ok := reg.HarnessByEngine("ACP:CODEX"); !ok || h.Slug != "omni-suite" {
-		t.Fatalf("HarnessByEngine failed: ok=%v h=%+v", ok, h)
-	}
-}
-
 func TestRegistryRuntimeScopeBridge(t *testing.T) {
 	ctx := context.Background()
 	reg := registry.New()

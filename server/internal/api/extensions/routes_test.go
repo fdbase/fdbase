@@ -32,7 +32,7 @@ func TestDynamicPluginCatalogDiscovery_SingleSourceOfTruth(t *testing.T) {
 		t.Fatalf("mkdir channel-demo-slack: %v", err)
 	}
 	chManifest := `{
-  "schemaVersion": "fdbase.ext/v1",
+  "schemaVersion": "fdbase.ext/v2",
   "id": "fdbase.channel-demo-slack",
   "slug": "channel-demo-slack",
   "version": "0.3.0",
@@ -41,7 +41,7 @@ func TestDynamicPluginCatalogDiscovery_SingleSourceOfTruth(t *testing.T) {
   "license": "Apache-2.0",
   "runtime": {"tier": "sidecar", "transport": "reverse_ws", "endpoint": "ws://127.0.0.1:8080/api/v1/ext/channels/channel-demo-slack/ws", "healthcheck": "/healthz"},
   "configSchema": {"type": "object", "properties": {"bot_token": {"type": "string", "x-secret": true}}},
-  "contributes": {"channels": [{"driver": "slack", "supportsCards": true, "supportsButtons": true, "maxCallbackTokenBytes": 32}]},
+  "provides": ["channel.driver:slack", "channel.card"],
   "permissions": {"requiredRole": "admin", "scopes": ["channel:send"]}
 }`
 	if err := os.WriteFile(filepath.Join(chDir, "fdbase-extension.json"), []byte(chManifest), 0o644); err != nil {
@@ -78,7 +78,7 @@ func TestScaffoldAndValidate_WireV2AndLegacyV1(t *testing.T) {
 	chObj, _ := buildScaffoldManifest("channel_sidecar", "channel-demo", "Demo Channel", "演示通道", "Desc", "")
 	chRaw, _ := json.Marshal(chObj)
 	chVal := validateManifestBytes(chRaw)
-	if !chVal.Valid || chVal.APIVersion != extsdk.SchemaVersionV1 || !strings.Contains(string(chRaw), "/api/v1/ext/channels/channel-demo/ws") {
+	if !chVal.Valid || chVal.APIVersion != extsdk.SchemaVersionV2 || !strings.Contains(string(chRaw), "/api/v1/ext/channels/channel-demo/ws") {
 		t.Fatalf("channel_sidecar scaffold invalid: %+v raw=%s", chVal, string(chRaw))
 	}
 }

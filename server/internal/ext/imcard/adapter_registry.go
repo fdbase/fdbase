@@ -104,34 +104,65 @@ func ResolveAdapterCardCapability(adapter string) (CardCapability, bool) {
 	return cap, ok
 }
 
-// CardCapabilityFromChannelContribution derives a 3-tier CardCapability directly from an
-// fdbase-extension.json channel contribution manifest entry.
-func CardCapabilityFromChannelContribution(ch extsdk.ChannelContribution) CardCapability {
-	maxBytes := ch.MaxCallbackTokenBytes
-	if maxBytes <= 0 || maxBytes > extsdk.MaxCallbackTokenBytes {
-		maxBytes = extsdk.MaxCallbackTokenBytes
+// CardCapabilityFromManifestV2 derives a 3-tier CardCapability from a v2 channel plugin manifest's
+// declared capability tokens (e.g. "channel.cards", "channel.buttons", "channel.plaintext").
+func CardCapabilityFromManifestV2(m *extsdk.ManifestV2) (CardCapability, []string) {
+	if m == nil {
+		return CardCapability{}, nil
 	}
+	var (
+		isChannel       bool
+		supportsCards   bool
+		supportsButtons bool
+		drivers         []string
+	)
+	if strings.HasPrefix(m.Slug, "channel-") {
+		isChannel = true
+		drivers = append(drivers, strings.TrimPrefix(m.Slug, "channel-"))
+	}
+	for _, p := range m.Provides {
+		lp := strings.ToLower(strings.TrimSpace(p))
+		switch {
+		case lp == "channel" || strings.HasPrefix(lp, "channel.") || strings.HasPrefix(lp, "cap.channel"):
+			isChannel = true
+		}
+		switch {
+		case strings.Contains(lp, "native_card") || strings.HasSuffix(lp, ".cards") || lp == "channel.card":
+			supportsCards = true
+			supportsButtons = true
+		case strings.Contains(lp, "buttons") || strings.Contains(lp, "inline"):
+			supportsButtons = true
+		case strings.HasPrefix(lp, "channel.driver:"):
+			if drv := strings.TrimSpace(strings.TrimPrefix(lp, "channel.driver:")); drv != "" {
+				drivers = append(drivers, drv)
+			}
+		}
+	}
+	if !isChannel {
+		return CardCapability{}, nil
+	}
+	drivers = append(drivers, m.Slug)
 	switch {
-	case ch.SupportsCards:
+	case supportsCards:
 		return CardCapability{
 			Tier:                  TierNativeCard,
 			SupportsNativeCard:    true,
-			SupportsInlineButtons: ch.SupportsButtons,
+			SupportsInlineButtons: true,
 			SupportsUpdate:        true,
-			MaxCallbackBytes:      maxBytes,
-		}
-	case ch.SupportsButtons:
+			MaxCallbackBytes:      extsdk.MaxCallbackTokenBytes,
+		}, drivers
+	case supportsButtons:
 		return CardCapability{
 			Tier:                  TierInlineButtons,
 			SupportsInlineButtons: true,
 			SupportsUpdate:        true,
-			MaxCallbackBytes:      maxBytes,
-		}
+			MaxCallbackBytes:      extsdk.MaxCallbackTokenBytes,
+		}, drivers
 	default:
 		return CardCapability{
 			Tier:             TierPlaintextCommand,
-			MaxCallbackBytes: maxBytes,
-		}
+			MaxCallbackBytes: extsdk.MaxCallbackTokenBytes,
+		}, drivers
 	}
 }
 
@@ -156,13 +187,15 @@ func (r *AdapterRegistry) ensureManifestDefaults() {
 			if err != nil {
 				continue
 			}
-			m, err := extsdk.ParseManifest(raw)
-			if err != nil || len(m.Contributes.Channels) == 0 {
+			m, err := extsdk.ParseManifestV2(raw)
+			if err != nil {
 				continue
 			}
-			ch := m.Contributes.Channels[0]
-			cap := CardCapabilityFromChannelContribution(ch)
-			for _, candidate := range []string{m.Slug, ch.Driver} {
+			cap, candidates := CardCapabilityFromManifestV2(m)
+			if len(candidates) == 0 {
+				continue
+			}
+			for _, candidate := range candidates {
 				k := normalizeBaseKey(candidate)
 				if mapped, ok := r.aliases[k]; ok {
 					k = mapped

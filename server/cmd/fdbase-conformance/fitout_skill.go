@@ -12,7 +12,7 @@ import (
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
-func checkFitoutSkillFiles(bundleDir string, declaredScopes map[string]bool, mV1 *extsdk.Manifest) CheckResult {
+func checkFitoutSkillFiles(bundleDir string, declaredScopes map[string]bool) CheckResult {
 	start := time.Now()
 	res := CheckResult{
 		ID:       "fitout.skill_safety",
@@ -49,46 +49,7 @@ func checkFitoutSkillFiles(bundleDir string, declaredScopes map[string]bool, mV1
 		return nil
 	})
 
-	// Also include any custom contributes.tools[].skillFile paths declared in the manifest.
 	var findings []fitoutFinding
-	if mV1 != nil {
-		for _, tool := range mV1.Contributes.Tools {
-			sf := strings.TrimSpace(tool.SkillFile)
-			if sf == "" {
-				continue
-			}
-			if !isSafeRelativeEntry(sf) {
-				findings = append(findings, fitoutFinding{
-					RuleID: "SKILL-PATH-001",
-					File:   sf,
-					Detail: fmt.Sprintf("unsafe contributes.tools[].skillFile path %q", sf),
-				})
-				continue
-			}
-			joined := filepath.Clean(filepath.Join(absRoot, sf))
-			if !isWithinDir(absRoot, joined) {
-				findings = append(findings, fitoutFinding{
-					RuleID: "SKILL-PATH-001",
-					File:   sf,
-					Detail: fmt.Sprintf("contributes.tools[].skillFile %q escapes bundle root", sf),
-				})
-				continue
-			}
-			linfo, lErr := os.Lstat(joined)
-			if lErr != nil {
-				findings = append(findings, fitoutFinding{
-					RuleID: "SKILL-IO-001",
-					File:   sf,
-					Detail: fmt.Sprintf("declared skillFile missing or unreadable: %v", lErr),
-				})
-				continue
-			}
-			candidateMap[joined] = skillCandidate{
-				path:      joined,
-				isSymlink: linfo.Mode()&os.ModeSymlink != 0,
-			}
-		}
-	}
 
 	skillPaths := make([]string, 0, len(candidateMap))
 	for p := range candidateMap {

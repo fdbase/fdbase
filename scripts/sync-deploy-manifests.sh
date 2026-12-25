@@ -387,7 +387,7 @@ for tok in (
     "/data/runtime/supervisor",
     "/data/runtime/plugins",
     "github.com/fdbase/fdbase/server/internal/config.Version=",
-    "FDBASE_PROFILE=enterprise",
+    "FDBASE_PROFILE=fde",
     "FDBASE_PATCH_FILE=",
     "FDBASE_TRUSTED_PROXIES=",
     "FDBASE_REQUIRE_DUAL_UID=true",

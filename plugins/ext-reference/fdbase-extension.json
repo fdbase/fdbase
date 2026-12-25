@@ -1,5 +1,5 @@
 {
-  "schemaVersion": "fdbase.ext/v1",
+  "schemaVersion": "fdbase.ext/v2",
   "id": "fdbase.ext-reference",
   "slug": "ext-reference",
   "version": "0.3.0",
@@ -18,6 +18,12 @@
     "endpoint": "unix:///tmp/fdbase-wire.sock",
     "healthcheck": "/healthz"
   },
+  "provides": [
+    "ext.ext-reference.tool",
+    "ext.ext-reference.search",
+    "ext.ext-reference.resolver",
+    "ext:ext-reference"
+  ],
   "configSchema": {
     "type": "object",
     "properties": {
@@ -36,23 +42,6 @@
         "x-secret": true
       }
     }
-  },
-  "contributes": {
-    "tools": [
-      {
-        "protocol": "cli",
-        "defaultRiskLevel": "L0"
-      }
-    ],
-    "sources": [
-      {
-        "provider": "ext:ext-reference",
-        "kinds": [
-          "doc"
-        ],
-        "supportsIncremental": false
-      }
-    ]
   },
   "events": {
     "subscribes": [

@@ -87,7 +87,7 @@ func defaultMockHostOptions() mockHostOptions {
 					"id":       validManifest.ID,
 					"version":  validManifest.Version,
 					"tier":     validManifest.Runtime.Tier,
-					"slots":    validManifest.ContributedSlots(),
+					"slots":    validManifest.Provides,
 					"manifest": validManifest,
 					"health": map[string]any{
 						"healthy": true,
@@ -284,9 +284,9 @@ func startMockHost(t *testing.T, opts mockHostOptions) *httptest.Server {
 	return srv
 }
 
-func sampleGoldManifest() *extsdk.Manifest {
-	return &extsdk.Manifest{
-		SchemaVersion: extsdk.SchemaVersionV1,
+func sampleGoldManifest() *extsdk.ManifestV2 {
+	return &extsdk.ManifestV2{
+		SchemaVersion: extsdk.SchemaVersionV2,
 		ID:            "fdbase.git-kb",
 		Slug:          "git-kb",
 		Version:       "1.0.0",
@@ -320,27 +320,19 @@ func sampleGoldManifest() *extsdk.Manifest {
 			PGIsolation:   extsdk.IsolationModuleNamespace,
 			MigrationsDir: "./migrations",
 		},
-		Contributes: extsdk.Contributes{
-			Sources: []extsdk.SourceContribution{
-				{Provider: "ext:git-kb", Kinds: []string{"code", "issue"}, SupportsIncremental: true},
+		Provides: []string{"source:ext:git-kb", "channel:git-notify", "tool:mcp_streamable_http"},
+		UISlots: []extsdk.UISlotContribution{
+			{
+				ID:         "code-viewer",
+				Slot:       extsdk.UISlotSpaceRightPanel,
+				URIPattern: "fdb://*/ext:git-kb/code/*",
+				Entry:      "./dist/panel.js",
 			},
-			Channels: []extsdk.ChannelContribution{
-				{Driver: "git-notify", SupportsCards: true, SupportsButtons: true, MaxCallbackTokenBytes: 32},
-			},
-			Tools: []extsdk.ToolContribution{
-				{Protocol: "mcp_streamable_http", Path: "/mcp", DefaultRiskLevel: extsdk.RiskL0},
-			},
-			UI: &extsdk.UIContributions{
-				Panels: []extsdk.UIPanelContribution{
-					{ID: "code-viewer", URIPattern: "fdb://*/ext:git-kb/code/*", Entry: "./dist/panel.js"},
-				},
-				Actions: []extsdk.UIActionContribution{
-					{
-						ID:     "assign-issue",
-						Target: "fdb://*/ext:git-kb/issue/*",
-						Label:  map[string]string{"en": "Assign to AI", "zh-CN": "交给 AI 处理"},
-					},
-				},
+			{
+				ID:         "assign-issue",
+				Slot:       extsdk.UISlotSpaceFileAction,
+				URIPattern: "fdb://*/ext:git-kb/issue/*",
+				Title:      map[string]string{"en": "Assign to AI", "zh-CN": "交给 AI 处理"},
 			},
 		},
 		Events: &extsdk.EventHooks{
@@ -671,8 +663,8 @@ func TestManifestConformanceGoldAndSilver(t *testing.T) {
 	}
 
 	// 2. Silver certification (valid manifest, single-locale name, missing x-secret annotation on api_token)
-	silver := &extsdk.Manifest{
-		SchemaVersion: extsdk.SchemaVersionV1,
+	silver := &extsdk.ManifestV2{
+		SchemaVersion: extsdk.SchemaVersionV2,
 		ID:            "community.crm-sync",
 		Slug:          "crm-sync",
 		Version:       "0.5.0",
@@ -688,11 +680,7 @@ func TestManifestConformanceGoldAndSilver(t *testing.T) {
 				"api_token": map[string]any{"type": "string"},
 			},
 		},
-		Contributes: extsdk.Contributes{
-			Tools: []extsdk.ToolContribution{
-				{Protocol: "mcp_streamable_http", Path: "/mcp", DefaultRiskLevel: extsdk.RiskL1},
-			},
-		},
+		Provides: []string{"tool:mcp_streamable_http"},
 	}
 	silverPath := writeTempManifest(t, silver)
 
@@ -721,8 +709,8 @@ func TestManifestConformanceGoldAndSilver(t *testing.T) {
 	}
 
 	// 3. Reverse WS channel plugin manifest with unified /api/v1/ext/channels/{slug}/ws endpoint -> Gold.
-	wsChannel := &extsdk.Manifest{
-		SchemaVersion: extsdk.SchemaVersionV1,
+	wsChannel := &extsdk.ManifestV2{
+		SchemaVersion: extsdk.SchemaVersionV2,
 		ID:            "fdbase.channel-telegram",
 		Slug:          "channel-telegram",
 		Version:       "0.3.0",
@@ -741,11 +729,7 @@ func TestManifestConformanceGoldAndSilver(t *testing.T) {
 				"bot_token": map[string]any{"type": "string", "x-secret": true},
 			},
 		},
-		Contributes: extsdk.Contributes{
-			Channels: []extsdk.ChannelContribution{
-				{Driver: "telegram", SupportsButtons: true, MaxCallbackTokenBytes: 32},
-			},
-		},
+		Provides: []string{"channel:telegram"},
 		Permissions: extsdk.Permissions{
 			RequiredRole: extsdk.RoleMember,
 			Scopes:       []string{"channel:send", "channel:receive"},
@@ -779,12 +763,12 @@ func TestManifestConformanceGoldAndSilver(t *testing.T) {
 func TestManifestConformanceNegativeCases(t *testing.T) {
 	cases := []struct {
 		name       string
-		build      func() *extsdk.Manifest
+		build      func() *extsdk.ManifestV2
 		wantFailID string
 	}{
 		{
 			name: "wrong schemaVersion",
-			build: func() *extsdk.Manifest {
+			build: func() *extsdk.ManifestV2 {
 				m := sampleGoldManifest()
 				m.SchemaVersion = "fdbase.ext/v99"
 				return m
@@ -792,8 +776,17 @@ func TestManifestConformanceNegativeCases(t *testing.T) {
 			wantFailID: "manifest.schema_version",
 		},
 		{
+			name: "legacy v1 schemaVersion rejected",
+			build: func() *extsdk.ManifestV2 {
+				m := sampleGoldManifest()
+				m.SchemaVersion = "fdbase.ext/v1"
+				return m
+			},
+			wantFailID: "manifest.schema_version",
+		},
+		{
 			name: "GPL license on in_process tier",
-			build: func() *extsdk.Manifest {
+			build: func() *extsdk.ManifestV2 {
 				m := sampleGoldManifest()
 				m.License = "GPL-3.0"
 				return m
@@ -801,59 +794,38 @@ func TestManifestConformanceNegativeCases(t *testing.T) {
 			wantFailID: "manifest.license_boundary",
 		},
 		{
-			name: "unofficial channel on in_process tier",
-			build: func() *extsdk.Manifest {
-				m := sampleGoldManifest()
-				m.Contributes.Channels = []extsdk.ChannelContribution{
-					{Driver: "wechat-unofficial", Unofficial: true, MaxCallbackTokenBytes: 32},
-				}
-				return m
-			},
-			wantFailID: "manifest.license_boundary",
-		},
-		{
-			name: "channel callback token exceeds 32 bytes",
-			build: func() *extsdk.Manifest {
-				m := sampleGoldManifest()
-				m.Contributes.Channels = []extsdk.ChannelContribution{
-					{Driver: "slack-ext", SupportsButtons: true, MaxCallbackTokenBytes: 64},
-				}
-				return m
-			},
-			wantFailID: "manifest.channel_token_limit",
-		},
-		{
 			name: "URI pattern path traversal",
-			build: func() *extsdk.Manifest {
+			build: func() *extsdk.ManifestV2 {
 				m := sampleGoldManifest()
-				m.Contributes.UI.Panels[0].URIPattern = "fdb://*/vfs/file/../secret"
+				m.UISlots[0].URIPattern = "fdb://*/vfs/file/../secret"
 				return m
 			},
 			wantFailID: "manifest.uri_patterns",
 		},
 		{
-			name: "empty contributes (0 slots)",
-			build: func() *extsdk.Manifest {
+			name: "empty provides and uiSlots (0 slots)",
+			build: func() *extsdk.ManifestV2 {
 				m := sampleGoldManifest()
-				m.Contributes = extsdk.Contributes{}
+				m.Provides = nil
+				m.UISlots = nil
 				return m
 			},
 			wantFailID: "manifest.slots_contract",
 		},
 		{
-			name: "duplicate ui panel ID",
-			build: func() *extsdk.Manifest {
+			name: "duplicate ui slot ID",
+			build: func() *extsdk.ManifestV2 {
 				m := sampleGoldManifest()
-				m.Contributes.UI.Panels = append(m.Contributes.UI.Panels, m.Contributes.UI.Panels[0])
+				m.UISlots = append(m.UISlots, m.UISlots[0])
 				return m
 			},
 			wantFailID: "manifest.slots_contract",
 		},
 		{
-			name: "unsafe javascript entry in ui panel",
-			build: func() *extsdk.Manifest {
+			name: "unsafe javascript entry in ui slot",
+			build: func() *extsdk.ManifestV2 {
 				m := sampleGoldManifest()
-				m.Contributes.UI.Panels[0].Entry = "javascript:alert(1)"
+				m.UISlots[0].Entry = "javascript:alert(1)"
 				return m
 			},
 			wantFailID: "manifest.slots_contract",
