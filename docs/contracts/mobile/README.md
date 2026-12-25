@@ -9,6 +9,7 @@ This directory is the upstream Single Source of Truth (SSOT) for shared contract
 
 | File | Purpose |
 | :--- | :--- |
+| [`MOBILE_PLUGIN_PROTOCOL.md`](MOBILE_PLUGIN_PROTOCOL.md) | Unified cross-repo mobile external plugin protocol (`render_tier`/`render_mode` derivation, `tone_ir_endpoint` security contract, `mobile_fallback` allowlist, `ToneIRCallbacks`, and `org.mode` behavior). |
 | [`tone-tokens.json`](tone-tokens.json) | Tone UI v1.3 design token source for deterministic native code generation (`ToneTokens.swift` / `ToneTokens.kt`). |
 | [`tone-ir-golden.json`](tone-ir-golden.json) | L1 Tone IR 14-block / 9-chart cross-client conformance test vectors. |
 | [`diagnostics-redaction-golden.json`](diagnostics-redaction-golden.json) | Native crash/feedback/telemetry PII & secret redaction golden test vectors. |

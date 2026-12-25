@@ -332,3 +332,143 @@ func TestPreviewTabSlotPropsValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateToneIREndpoint(t *testing.T) {
+	validCases := []struct {
+		slug string
+		raw  string
+		want string
+	}{
+		{"ext-pm", "/api/v1/ext/routes/ext-pm/mobile/summary", "/api/v1/ext/routes/ext-pm/mobile/summary"},
+		{"ext-pm", "  /api/v1/ext/routes/ext-pm/mobile/milestones?limit=10  ", "/api/v1/ext/routes/ext-pm/mobile/milestones?limit=10"},
+		{"workspace-calendar", "/api/v1/ext/routes/workspace-calendar/mobile/summary", "/api/v1/ext/routes/workspace-calendar/mobile/summary"},
+		{"a", "/api/v1/ext/routes/a/s", "/api/v1/ext/routes/a/s"},
+	}
+	for _, tc := range validCases {
+		got, ok := extsdk.ValidateToneIREndpoint(tc.raw, tc.slug)
+		if !ok || got != tc.want {
+			t.Fatalf("ValidateToneIREndpoint(%q, %q) = (%q, %v), want (%q, true)", tc.raw, tc.slug, got, ok, tc.want)
+		}
+	}
+
+	invalidCases := []struct {
+		name string
+		slug string
+		raw  string
+	}{
+		{"empty_path", "ext-pm", ""},
+		{"empty_slug", "", "/api/v1/ext/routes/ext-pm/mobile/summary"},
+		{"invalid_slug", "../evil", "/api/v1/ext/routes/../evil/mobile/summary"},
+		{"cross_plugin", "ext-pm", "/api/v1/ext/routes/workspace-calendar/mobile/summary"},
+		{"sibling_prefix_spoof", "ext-pm", "/api/v1/ext/routes/ext-pm-admin/mobile/summary"},
+		{"missing_subpath", "ext-pm", "/api/v1/ext/routes/ext-pm/"},
+		{"missing_trailing_slash", "ext-pm", "/api/v1/ext/routes/ext-pm"},
+		{"wrong_base_path", "ext-pm", "/api/v1/spaces/org-all/files"},
+		{"https_ssrf", "ext-pm", "https://evil.example/api/v1/ext/routes/ext-pm/mobile/summary"},
+		{"http_metadata_ssrf", "ext-pm", "http://169.254.169.254/latest/meta-data"},
+		{"javascript_scheme", "ext-pm", "javascript:alert(1)"},
+		{"protocol_relative", "ext-pm", "//evil.example/api/v1/ext/routes/ext-pm/mobile/summary"},
+		{"double_slash_in_path", "ext-pm", "/api/v1/ext/routes/ext-pm//mobile/summary"},
+		{"dotdot_traversal", "ext-pm", "/api/v1/ext/routes/ext-pm/../other/secret"},
+		{"dot_segment", "ext-pm", "/api/v1/ext/routes/ext-pm/./mobile/summary"},
+		{"percent_encoded_dotdot", "ext-pm", "/api/v1/ext/routes/ext-pm/%2e%2e/other/secret"},
+		{"percent_encoded_slash", "ext-pm", "/api/v1/ext/routes/ext-pm/mobile%2f..%2fsecret"},
+		{"percent_encoded_null", "ext-pm", "/api/v1/ext/routes/ext-pm/mobile%00summary"},
+		{"percent_encoded_backslash", "ext-pm", "/api/v1/ext/routes/ext-pm/mobile%5csummary"},
+		{"backslash", "ext-pm", `/api/v1/ext/routes/ext-pm/mobile\summary`},
+		{"newline_control", "ext-pm", "/api/v1/ext/routes/ext-pm/mobile\nsummary"},
+		{"space_in_path", "ext-pm", "/api/v1/ext/routes/ext-pm/mobile summary"},
+		{"fragment", "ext-pm", "/api/v1/ext/routes/ext-pm/mobile/summary#frag"},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, ok := extsdk.ValidateToneIREndpoint(tc.raw, tc.slug); ok {
+				t.Fatalf("expected ValidateToneIREndpoint(%q, %q) to reject, got (%q, true)", tc.raw, tc.slug, got)
+			}
+		})
+	}
+}
+
+func TestValidateMobileFallbackAndManifestV2MobileProps(t *testing.T) {
+	for _, mode := range []string{"summary_card", "link", "hidden", "hide", "SUMMARY_CARD"} {
+		if _, ok := extsdk.ValidateMobileFallback(mode); !ok {
+			t.Fatalf("expected mobile_fallback %q to be valid", mode)
+		}
+	}
+	if _, ok := extsdk.ValidateMobileFallback(map[string]any{"mode": "summary_card", "title_zh": "摘要"}); !ok {
+		t.Fatal("expected structured mobile_fallback object to be valid")
+	}
+	for _, bad := range []any{"webview", "raw_html", "", 123, map[string]any{"mode": "eval"}, map[string]any{"mode": "summary_card", "title_zh": 99}} {
+		if _, ok := extsdk.ValidateMobileFallback(bad); ok {
+			t.Fatalf("expected mobile_fallback %#v to be rejected", bad)
+		}
+	}
+
+	if got := extsdk.DeriveSlotRenderTier("", "iframe", "", "/apps/ext-pm/index.html"); got != extsdk.RenderTierL2Iframe {
+		t.Fatalf("DeriveSlotRenderTier(iframe) = %q, want l2_iframe", got)
+	}
+	if got := extsdk.DeriveSlotRenderTier("", "", "", "/apps/workspace-calendar/index.html"); got != extsdk.RenderTierL2Iframe {
+		t.Fatalf("DeriveSlotRenderTier(/apps/) = %q, want l2_iframe", got)
+	}
+	if got := extsdk.DeriveSlotRenderTier("", "", extsdk.RenderModeToneIR, ""); got != extsdk.RenderTierL1Block {
+		t.Fatalf("DeriveSlotRenderTier(tone_ir) = %q, want l1_block", got)
+	}
+	if got := extsdk.DeriveSlotRenderTier("l1_block", "", "", ""); got != "l1_block" {
+		t.Fatalf("DeriveSlotRenderTier(explicit) = %q, want l1_block", got)
+	}
+
+	validManifest := extsdk.ManifestV2{
+		SchemaVersion: extsdk.SchemaVersionV2,
+		ID:            "fdbase.ext-pm",
+		Slug:          "ext-pm",
+		Version:       "1.0.0",
+		Name:          map[string]string{"en": "PM"},
+		License:       "Apache-2.0",
+		Runtime:       extsdk.RuntimeSpec{Tier: extsdk.TierSidecar, Transport: extsdk.TransportUnixSocket},
+		UISlots: []extsdk.UISlotContribution{
+			{
+				ID:    "pm-workspace",
+				Slot:  extsdk.UISlotViewRoute,
+				Entry: "/apps/ext-pm/index.html",
+				Props: map[string]any{
+					"render_mode":      "iframe",
+					"mobile_fallback":  "summary_card",
+					"tone_ir_endpoint": "/api/v1/ext/routes/ext-pm/mobile/summary",
+				},
+			},
+		},
+	}
+	if err := validManifest.Validate(); err != nil {
+		t.Fatalf("expected valid mobile plugin manifest, got %v", err)
+	}
+
+	crossPluginManifest := validManifest
+	crossPluginManifest.UISlots = []extsdk.UISlotContribution{
+		{
+			ID:    "pm-workspace",
+			Slot:  extsdk.UISlotViewRoute,
+			Entry: "/apps/ext-pm/index.html",
+			Props: map[string]any{
+				"tone_ir_endpoint": "/api/v1/ext/routes/other-plugin/mobile/summary",
+			},
+		},
+	}
+	if err := crossPluginManifest.Validate(); err == nil {
+		t.Fatal("expected ManifestV2.Validate to reject cross-plugin tone_ir_endpoint")
+	}
+
+	badFallbackManifest := validManifest
+	badFallbackManifest.UISlots = []extsdk.UISlotContribution{
+		{
+			ID:    "pm-workspace",
+			Slot:  extsdk.UISlotViewRoute,
+			Entry: "/apps/ext-pm/index.html",
+			Props: map[string]any{
+				"mobile_fallback": "webview",
+			},
+		},
+	}
+	if err := badFallbackManifest.Validate(); err == nil {
+		t.Fatal("expected ManifestV2.Validate to reject non-allowlisted mobile_fallback")
+	}
+}

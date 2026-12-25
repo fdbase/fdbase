@@ -752,3 +752,206 @@ func TestRegistryArtifactDownload_ProductionSSRFBlocksLoopbackAndPrivateIPs(t *t
 		}
 	}
 }
+
+type strictStage3ABuiltinToggler struct {
+	mu      sync.Mutex
+	allowed map[string]bool
+	enabled map[string]bool
+}
+
+func newStrictStage3ABuiltinToggler() *strictStage3ABuiltinToggler {
+	compiled := []string{
+		"kb", "tables", "ontology", "connectors", "collab",
+		"dev-studio", "workflows", "git-kb", "kb-connectors",
+		"ext-refinery", "rag-pgvector", "channels",
+	}
+	allowed := make(map[string]bool, len(compiled))
+	enabled := make(map[string]bool, len(compiled))
+	for _, s := range compiled {
+		allowed[s] = true
+		enabled[s] = true
+	}
+	return &strictStage3ABuiltinToggler{allowed: allowed, enabled: enabled}
+}
+
+func (s *strictStage3ABuiltinToggler) EnableBuiltinModule(_ context.Context, slug string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.allowed[slug] {
+		return errors.New("unknown or retired builtin module: " + slug)
+	}
+	s.enabled[slug] = true
+	return nil
+}
+
+func (s *strictStage3ABuiltinToggler) DisableBuiltinModule(_ context.Context, slug string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.allowed[slug] {
+		return errors.New("unknown or retired builtin module: " + slug)
+	}
+	s.enabled[slug] = false
+	return nil
+}
+
+func (s *strictStage3ABuiltinToggler) IsBuiltinModuleEnabled(_ context.Context, slug string) (bool, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.allowed[slug] {
+		return false, false
+	}
+	return s.enabled[slug], true
+}
+
+func TestBuiltinDefaultPresets_Stage3AAlignedDryRunAndApplyAllFour(t *testing.T) {
+	t.Setenv("FDBASE_REGISTRY_OFFLINE", "true")
+	t.Setenv("FDBASE_REGISTRY_INDEX_URL", "")
+	extensions.ResetCatalogCacheForTest()
+	t.Cleanup(extensions.ResetCatalogCacheForTest)
+
+	retired := map[string]bool{
+		"conversations": true,
+		"meetings":      true,
+		"mod-calendar":  true,
+		"projects":      true,
+		"agent-rooms":   true,
+		"cloud-assets":  true,
+	}
+	presets := extensions.BuiltinDefaultPresets()
+	if len(presets) != 4 {
+		t.Fatalf("expected 4 builtin default presets, got %d", len(presets))
+	}
+	for _, p := range presets {
+		for _, slug := range append(append([]string(nil), p.BuiltinModules.Enable...), p.BuiltinModules.Disable...) {
+			if retired[slug] {
+				t.Fatalf("preset %q still references retired Stage 3A/3B built-in module %q", p.ID, slug)
+			}
+		}
+		if p.ID == "enterprise-collab-suite" {
+			wantPlugins := []string{"workspace-hub-chat", "workspace-calendar", "workspace-meetings", "workspace-projects", "ext-approval-flow", "ext-pm"}
+			if strings.Join(p.Plugins, ",") != strings.Join(wantPlugins, ",") {
+				t.Fatalf("enterprise-collab-suite plugins = %v, want %v", p.Plugins, wantPlugins)
+			}
+		}
+	}
+
+	tk := testkernel.NewTestKernel(t)
+	strictToggler := newStrictStage3ABuiltinToggler()
+	tk.ExtHandler.BuiltinToggler = strictToggler
+
+	// Verify BOTH dry_run=true and dry_run=false return 200 with zero errors for ALL 4 offline presets!
+	for _, p := range presets {
+		for _, dryRun := range []bool{true, false} {
+			resp, raw := tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/extensions/presets/apply", map[string]any{
+				"preset_id": p.ID,
+				"dry_run":   dryRun,
+			})
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("POST /presets/apply (%s, dry_run=%v) expected 200, got %d: %s", p.ID, dryRun, resp.StatusCode, raw)
+			}
+			var out struct {
+				PresetID       string   `json:"preset_id"`
+				DryRun         bool     `json:"dry_run"`
+				Applied        bool     `json:"applied"`
+				SkippedBuiltin []string `json:"skipped_builtin"`
+			}
+			if err := json.Unmarshal(raw, &out); err != nil {
+				t.Fatalf("decode preset apply (%s): %v", p.ID, err)
+			}
+			if out.PresetID != p.ID || out.DryRun != dryRun || out.Applied != !dryRun {
+				t.Fatalf("unexpected preset apply output (%s, dry_run=%v): %+v", p.ID, dryRun, out)
+			}
+			if len(out.SkippedBuiltin) != 0 {
+				t.Fatalf("expected 0 skipped_builtin for %s, got %v", p.ID, out.SkippedBuiltin)
+			}
+		}
+	}
+
+	// Verify online signed catalog with status="upcoming" workspace-* plugins also applies with 0 errors (skipped gracefully).
+	regPub, regPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	indexDoc := map[string]any{
+		"schemaVersion": "fdbase.registry.index/v1",
+		"plugins": []map[string]any{
+			{
+				"schemaVersion": "fdbase.registry.entry/v1",
+				"slug":          "workspace-hub-chat",
+				"id":            "fdbase.workspace-hub-chat",
+				"species":       "plugin",
+				"category":      "workspace",
+				"tier":          "tier2",
+				"status":        "upcoming",
+				"version":       "0.9.0",
+				"name":          map[string]string{"en": "Workspace Hub Chat", "zh-CN": "协作对话"},
+			},
+			{
+				"schemaVersion": "fdbase.registry.entry/v1",
+				"slug":          "workspace-calendar",
+				"id":            "fdbase.workspace-calendar",
+				"species":       "plugin",
+				"category":      "workspace",
+				"tier":          "tier2",
+				"status":        "upcoming",
+				"version":       "0.9.0",
+				"name":          map[string]string{"en": "Workspace Calendar", "zh-CN": "协作日历"},
+			},
+		},
+		"presets": []map[string]any{
+			{
+				"schemaVersion": "fdbase.registry.preset/v1",
+				"id":            "enterprise-collab-suite",
+				"version":       "1.0.0",
+				"mode":          "enterprise",
+				"name":          map[string]string{"en": "Enterprise Collaboration Suite", "zh-CN": "企业团队协作台"},
+				"description":   map[string]string{"en": "Collab suite", "zh-CN": "协作台"},
+				"builtin_modules": map[string]any{
+					"enable":  []string{"kb", "tables", "collab", "workflows", "channels", "dev-studio"},
+					"disable": []string{},
+				},
+				"plugins":   []string{"workspace-hub-chat", "workspace-calendar"},
+				"templates": []string{},
+			},
+		},
+	}
+	rawIdx, _ := json.Marshal(indexDoc)
+	sig := base64.StdEncoding.EncodeToString(ed25519.Sign(regPriv, rawIdx)) + "\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/index.json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(rawIdx)
+		case "/index.json.sig":
+			_, _ = w.Write([]byte(sig))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	restorePolicy := extensions.SetCatalogNetsecPolicyForTest(netsec.Policy{AllowLoopback: true, DisableProxy: true})
+	t.Cleanup(restorePolicy)
+	t.Setenv("FDBASE_REGISTRY_OFFLINE", "false")
+	t.Setenv("FDBASE_REGISTRY_INDEX_URL", srv.URL+"/index.json")
+	t.Setenv("FDBASE_REGISTRY_PUBLIC_KEY", encodeEd25519SPKIPEM(t, regPub))
+	extensions.ResetCatalogCacheForTest()
+
+	resp, raw := tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/extensions/presets/apply", map[string]any{
+		"preset_id": "enterprise-collab-suite",
+		"dry_run":   false,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("online preset apply with upcoming plugins expected 200, got %d: %s", resp.StatusCode, raw)
+	}
+	var onlineOut struct {
+		Applied      bool                           `json:"applied"`
+		SkippedItems []extensions.PresetSkippedItem `json:"skipped_items"`
+	}
+	if err := json.Unmarshal(raw, &onlineOut); err != nil {
+		t.Fatalf("decode online preset apply: %v", err)
+	}
+	if !onlineOut.Applied || len(onlineOut.SkippedItems) != 2 {
+		t.Fatalf("expected applied=true and 2 skipped upcoming items, got %+v", onlineOut)
+	}
+}
