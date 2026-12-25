@@ -861,3 +861,129 @@ func TestUIManifestContract_CalendarNavKeyPropagation(t *testing.T) {
 		t.Fatalf("calendar-view NavKey = %q, want %q", gotViewKey, "calendar")
 	}
 }
+
+func TestUIManifestContract_SpacePreviewTabMetadataPassthrough(t *testing.T) {
+	ctx := context.Background()
+	c := extruntime.NewContainer()
+	defer func() { _ = c.Shutdown(ctx) }()
+
+	previewProps := map[string]any{
+		"file_match": map[string]any{
+			"extensions": []any{".bin", ".dat"},
+			"mime_types": []any{"application/octet-stream"},
+			"max_bytes":  float64(64 << 20),
+		},
+		"default_for_binary": true,
+		"render_mode":        extsdk.PreviewRenderModeStreamPDF,
+		"modes":              []any{extsdk.PreviewModeView, extsdk.PreviewModeEdit},
+		"platforms":          []any{extsdk.PlatformWeb, extsdk.PlatformDesktop, extsdk.PlatformMobile},
+		"mobile_fallback": map[string]any{
+			"mode":            "summary_card",
+			"title_zh":        "通用预览",
+			"title_en":        "Generic Preview",
+			"hint_zh":         "可在移动端原生查看",
+			"hint_en":         "Native mobile view",
+			"action_label_zh": "打开",
+			"action_label_en": "Open",
+		},
+		"session_endpoint": "/api/v1/ext/routes/ext-preview-demo/session",
+	}
+
+	if err := c.Register(&fakeUnsafeUIPlugin{
+		slug: "ext-preview-demo",
+		slots: []extsdk.UISlotContribution{
+			{
+				ID:         "preview-tab-stream",
+				PluginSlug: "ext-preview-demo",
+				Slot:       extsdk.UISlotSpacePreviewTab,
+				Title:      map[string]string{"en": "Rendered Preview", "zh-CN": "渲染预览"},
+				Icon:       "file-text",
+				Order:      10,
+				Props:      previewProps,
+			},
+			{
+				ID:         "preview-tab-iframe",
+				PluginSlug: "ext-preview-demo",
+				Slot:       extsdk.UISlotSpacePreviewTab,
+				Title:      map[string]string{"en": "Interactive Editor", "zh-CN": "在线编辑"},
+				Entry:      "/api/v1/ext/routes/ext-preview-demo/frame",
+				Order:      20,
+				Props: map[string]any{
+					"render_mode":      extsdk.PreviewRenderModeIframe,
+					"modes":            []any{extsdk.PreviewModeView, extsdk.PreviewModeEdit},
+					"platforms":        []any{extsdk.PlatformWeb, extsdk.PlatformDesktop},
+					"session_endpoint": "/api/v1/ext/routes/ext-preview-demo/edit-session",
+				},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("register preview plugin: %v", err)
+	}
+	if err := c.ActivatePlugin(ctx, "ext-preview-demo"); err != nil {
+		t.Fatalf("activate preview plugin: %v", err)
+	}
+
+	opts := UIManifestOptions{
+		Profile:   "enterprise",
+		Container: c,
+		Principal: extsdk.Principal{Role: extsdk.RoleMember, Scopes: []string{"*"}},
+	}
+	m1 := BuildUIManifest(ctx, opts)
+	m2 := BuildUIManifest(ctx, opts)
+	if m1.ETag == "" || m1.ETag != m2.ETag {
+		t.Fatalf("expected stable deterministic ETag, got %q vs %q", m1.ETag, m2.ETag)
+	}
+
+	raw, err := json.Marshal(m1)
+	if err != nil {
+		t.Fatalf("marshal UIManifest: %v", err)
+	}
+	var decoded UIManifestPayload
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal UIManifest: %v", err)
+	}
+
+	var foundStream, foundIframe *UIManifestSlotContribution
+	for i := range decoded.Slots {
+		switch decoded.Slots[i].ID {
+		case "preview-tab-stream":
+			foundStream = &decoded.Slots[i]
+		case "preview-tab-iframe":
+			foundIframe = &decoded.Slots[i]
+		}
+	}
+	if foundStream == nil || foundIframe == nil {
+		t.Fatalf("expected both previewTab slots in manifest, got %+v", decoded.Slots)
+	}
+	if foundStream.Slot != extsdk.UISlotSpacePreviewTab {
+		t.Fatalf("unexpected slot %q", foundStream.Slot)
+	}
+	for _, key := range []string{
+		"file_match",
+		"default_for_binary",
+		"render_mode",
+		"modes",
+		"platforms",
+		"mobile_fallback",
+		"session_endpoint",
+	} {
+		if _, ok := foundStream.Meta[key]; !ok {
+			t.Fatalf("expected meta.%s to pass through untouched, got %+v", key, foundStream.Meta)
+		}
+	}
+	if foundStream.Meta["render_mode"] != extsdk.PreviewRenderModeStreamPDF {
+		t.Fatalf("render_mode = %v, want stream_pdf", foundStream.Meta["render_mode"])
+	}
+	if foundStream.Meta["default_for_binary"] != true {
+		t.Fatalf("default_for_binary = %v, want true", foundStream.Meta["default_for_binary"])
+	}
+	if foundStream.Meta["session_endpoint"] != "/api/v1/ext/routes/ext-preview-demo/session" {
+		t.Fatalf("session_endpoint = %v", foundStream.Meta["session_endpoint"])
+	}
+	if foundIframe.EntryURL != "/api/v1/ext/routes/ext-preview-demo/frame" {
+		t.Fatalf("iframe entry_url = %q", foundIframe.EntryURL)
+	}
+	if foundIframe.Meta["render_mode"] != extsdk.PreviewRenderModeIframe {
+		t.Fatalf("iframe render_mode = %v, want iframe", foundIframe.Meta["render_mode"])
+	}
+}

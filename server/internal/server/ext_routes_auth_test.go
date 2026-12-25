@@ -56,13 +56,18 @@ func TestIssue12_CordisExtRoutesAndWireWS_AuthAndRBAC_PG17(t *testing.T) {
 			http.Error(w, "missing principal in context", http.StatusInternalServerError)
 			return
 		}
+		extP, hasExtP := extsdk.PrincipalFromContext(r.Context())
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"ok":      true,
-			"method":  r.Method,
-			"user_id": p.User.ID,
-			"role":    p.User.Role,
+			"ok":             true,
+			"method":         r.Method,
+			"user_id":        p.User.ID,
+			"role":           p.User.Role,
+			"has_ext_p":      hasExtP,
+			"ext_user_id":    extP.UserID,
+			"ext_role":       extP.Role,
+			"ext_space_slug": extP.SpaceSlug,
 		})
 	}))
 
@@ -180,18 +185,33 @@ func TestIssue12_CordisExtRoutesAndWireWS_AuthAndRBAC_PG17(t *testing.T) {
 			t.Fatalf("cross-origin cookie POST %s expected 403, got %d: %s", targetURL, resp.StatusCode, body)
 		}
 
-		// 3. Same-origin authenticated cookie GET returns 200 with Principal attached.
-		resp, body = bkDoJSON(t, http.MethodGet, targetURL, ownerCookie, "", nil, nil)
+		// 3. Same-origin authenticated cookie GET returns 200 with Principal + extsdk.Principal attached.
+		resp, body = bkDoJSON(t, http.MethodGet, targetURL+"?space_slug=org-all", ownerCookie, "", nil, nil)
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("authenticated cookie GET %s expected 200, got %d: %s", targetURL, resp.StatusCode, body)
 		}
 		var out struct {
-			OK     bool   `json:"ok"`
-			UserID string `json:"user_id"`
-			Role   string `json:"role"`
+			OK           bool   `json:"ok"`
+			UserID       string `json:"user_id"`
+			Role         string `json:"role"`
+			HasExtP      bool   `json:"has_ext_p"`
+			ExtUserID    string `json:"ext_user_id"`
+			ExtRole      string `json:"ext_role"`
+			ExtSpaceSlug string `json:"ext_space_slug"`
 		}
-		if err := json.Unmarshal(body, &out); err != nil || !out.OK || out.UserID != bootOut.User.ID || out.Role != auth.RoleOwner {
-			t.Fatalf("expected Principal attached in handler, got %+v raw=%s", out, body)
+		if err := json.Unmarshal(body, &out); err != nil || !out.OK || out.UserID != bootOut.User.ID || out.Role != auth.RoleOwner || !out.HasExtP || out.ExtUserID != bootOut.User.ID || out.ExtRole != auth.RoleOwner || out.ExtSpaceSlug != "org-all" {
+			t.Fatalf("expected Principal + verified extsdk.Principal attached in handler, got %+v raw=%s", out, body)
+		}
+		// 3b. Forged / nonexistent space_slug must NOT be attached to extsdk.Principal.SpaceSlug.
+		resp, body = bkDoJSON(t, http.MethodGet, targetURL+"?space_slug=forged-secret-space", ownerCookie, "", nil, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET with forged space_slug expected 200, got %d: %s", resp.StatusCode, body)
+		}
+		var forgedOut struct {
+			ExtSpaceSlug string `json:"ext_space_slug"`
+		}
+		if err := json.Unmarshal(body, &forgedOut); err != nil || forgedOut.ExtSpaceSlug != "" {
+			t.Fatalf("expected forged space_slug to be stripped, got %q raw=%s", forgedOut.ExtSpaceSlug, body)
 		}
 
 		// 4. Bearer PAT POST succeeds with Principal attached.

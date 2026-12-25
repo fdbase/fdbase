@@ -18,6 +18,39 @@ import type {
   SystemUpdateStatus,
 } from "../types.ts";
 
+export type PreviewRenderMode = "stream_pdf" | "iframe";
+export type PreviewAccessMode = "view" | "edit";
+export type PreviewSlotPlatform = "web" | "desktop" | "mobile";
+
+export interface SlotFileMatch {
+  extensions?: string[];
+  mime_types?: string[];
+  max_bytes?: number;
+}
+
+export interface SlotMobileFallback {
+  mode?: string;
+  title_zh?: string;
+  title_en?: string;
+  hint_zh?: string;
+  hint_en?: string;
+  action_label_zh?: string;
+  action_label_en?: string;
+}
+
+export interface PreviewTabSlotMeta extends Record<string, unknown> {
+  render_mode?: PreviewRenderMode | string;
+  default_for_binary?: boolean;
+  file_match?: SlotFileMatch;
+  modes?: Array<PreviewAccessMode | string>;
+  platforms?: Array<PreviewSlotPlatform | string>;
+  mobile_fallback?: SlotMobileFallback;
+  session_endpoint?: string;
+  render_tool?: string;
+  session_tool?: string;
+  status_tool?: string;
+}
+
 export interface UIManifestSlotContribution {
   id: string;
   slot: string;
@@ -25,17 +58,20 @@ export interface UIManifestSlotContribution {
   title?: string;
   title_zh?: string;
   icon?: string;
+  path?: string;
+  uri_pattern?: string;
   nav_key?: string;
   order?: number;
   capability?: string;
   render_tier?: "builtin" | "l1_block" | "l2_iframe" | "l3_iframe" | string;
   entry_url?: string;
-  meta?: Record<string, unknown>;
+  meta?: PreviewTabSlotMeta | Record<string, unknown>;
 }
 
 export interface UIManifestResponse {
   profile?: string;
   etag?: string;
+  allowed_entry_origins?: string[];
   capabilities?: Record<string, boolean> | string[];
   extensions?: Array<{
     slug: string;

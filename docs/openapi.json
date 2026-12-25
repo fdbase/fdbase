@@ -7827,6 +7827,52 @@
         ],
         "type": "object"
       },
+      "CreateScopedFileTicketInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/CreateScopedFileTicketInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "mode": {
+            "default": "read",
+            "description": "Ticket access mode (read or write)",
+            "enum": [
+              "",
+              "read",
+              "write"
+            ],
+            "type": "string"
+          },
+          "path": {
+            "description": "Optional alias for rel_path",
+            "type": "string"
+          },
+          "plugin_id": {
+            "description": "Target plugin slug or extension ID",
+            "minLength": 1,
+            "type": "string"
+          },
+          "rel_path": {
+            "description": "Space-relative path to the target file",
+            "type": "string"
+          },
+          "ttl_seconds": {
+            "description": "Optional TTL in seconds (clamped to 30..900, default 300)",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "plugin_id"
+        ],
+        "type": "object"
+      },
       "CreateSkillBodyInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -25106,6 +25152,73 @@
         },
         "type": "object"
       },
+      "ScopedFileTicketResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ScopedFileTicketResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "mime_type": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "plugin_id": {
+            "type": "string"
+          },
+          "preview_stream_url": {
+            "type": "string"
+          },
+          "preview_upload_url": {
+            "type": "string"
+          },
+          "rel_path": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "space_slug": {
+            "type": "string"
+          },
+          "stream_url": {
+            "type": "string"
+          },
+          "ticket": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ticket",
+          "expires_at",
+          "mode",
+          "space_slug",
+          "rel_path",
+          "plugin_id",
+          "sha256",
+          "size_bytes",
+          "mime_type",
+          "stream_url",
+          "preview_stream_url",
+          "preview_upload_url"
+        ],
+        "type": "object"
+      },
       "SearchGatewayCatalogOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -39191,6 +39304,123 @@
         ]
       }
     },
+    "/api/v1/ext/preview-stream/{ticket}": {
+      "put": {
+        "operationId": "put-ext-preview-stream",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "ticket",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Preview artifact cached"
+          },
+          "401": {
+            "description": "Invalid or expired scoped ticket"
+          },
+          "403": {
+            "description": "Plugin token mismatch"
+          },
+          "413": {
+            "description": "Preview artifact exceeds 64 MiB limit"
+          },
+          "415": {
+            "description": "Disallowed or mismatched Content-Type (HTML/SVG strictly blocked)"
+          }
+        },
+        "summary": "Upload a rendered read-only preview artifact (strictly allowlisted PDF/raster image MIME, \u003c= 64 MiB) bound to a scoped ticket",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
+    "/api/v1/ext/vfs-stream/{ticket}": {
+      "get": {
+        "operationId": "get-ext-vfs-stream",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "ticket",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Raw file byte stream (supports HTTP Range)"
+          },
+          "401": {
+            "description": "Invalid or expired scoped ticket"
+          },
+          "403": {
+            "description": "Plugin token mismatch"
+          },
+          "404": {
+            "description": "File not found"
+          }
+        },
+        "summary": "Stream-read the single VFS file bound to a signed short-lived scoped ticket",
+        "tags": [
+          "Extensions"
+        ]
+      },
+      "put": {
+        "operationId": "put-ext-vfs-stream",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "ticket",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Expected-SHA256",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Updated file metadata with new SHA-256"
+          },
+          "401": {
+            "description": "Invalid or expired scoped ticket"
+          },
+          "403": {
+            "description": "Ticket is read-only or plugin token mismatch"
+          },
+          "409": {
+            "description": "Optimistic lock version conflict"
+          },
+          "413": {
+            "description": "Payload exceeds 64 MiB limit"
+          }
+        },
+        "summary": "Atomically write back the single VFS file bound to a mode=write scoped ticket with optimistic SHA-256 locking and audit logging",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
     "/api/v1/ext/wire/stream": {
       "post": {
         "operationId": "connect-ext-wire-v2-stream",
@@ -47263,6 +47493,47 @@
         ]
       }
     },
+    "/api/v1/spaces/{slug}/files/preview-stream/{ticket}": {
+      "get": {
+        "operationId": "get-space-file-preview-stream",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "ticket",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Rendered preview stream (PDF or raster image)"
+          },
+          "401": {
+            "description": "Unauthenticated or invalid/expired ticket"
+          },
+          "403": {
+            "description": "Cross-space, cross-user, or ACL denied"
+          },
+          "404": {
+            "description": "Preview artifact not yet uploaded or expired"
+          }
+        },
+        "summary": "Stream a cached read-only preview artifact to the authenticated same-origin user (X-Frame-Options: SAMEORIGIN, safe MIME allowlist)",
+        "tags": [
+          "Spaces"
+        ]
+      }
+    },
     "/api/v1/spaces/{slug}/files/publish": {
       "post": {
         "operationId": "publish-space-file",
@@ -47475,6 +47746,57 @@
           }
         },
         "summary": "Restore a soft-deleted file from space trash (by file_id/path) or roll back to a historical version_id",
+        "tags": [
+          "Spaces"
+        ]
+      }
+    },
+    "/api/v1/spaces/{slug}/files/scoped-ticket": {
+      "post": {
+        "operationId": "issue-space-file-scoped-ticket",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateScopedFileTicketInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScopedFileTicketResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Issue a short-lived single-file HMAC ticket (UserRBAC ∩ SpaceACL ∩ PluginScopes) for streaming VFS/preview data planes",
         "tags": [
           "Spaces"
         ]
