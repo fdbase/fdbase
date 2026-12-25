@@ -340,7 +340,8 @@ func (s *Service) ListWritebacks(ctx context.Context, filter WritebackListFilter
 }
 
 // ProcessDueWritebacks claims due `pending` outbox items with `FOR UPDATE SKIP LOCKED`,
-// dispatches them to their driver, and handles exponential backoff retry or dead-lettering.
+// groups them by connector_id (1 GetSource + 1 Vault decrypt + 1 reused pooled client per connector),
+// dispatches concurrently with bounded workers (4-8), and commits all final statuses in one UNNEST UPDATE.
 func (s *Service) ProcessDueWritebacks(ctx context.Context, limit int) (int, error) {
 	if s == nil || s.pool == nil {
 		return 0, nil
@@ -352,15 +353,10 @@ func (s *Service) ProcessDueWritebacks(ctx context.Context, limit int) (int, err
 	if err != nil {
 		return 0, err
 	}
-	processed := 0
-	for i := range claimed {
-		if err := s.executeClaimedWriteback(ctx, &claimed[i]); err == nil {
-			processed++
-		} else {
-			processed++
-		}
+	if len(claimed) == 0 {
+		return 0, nil
 	}
-	return processed, nil
+	return s.executeWritebackBatch(ctx, claimed)
 }
 
 // notifyWriteback emits a PostgreSQL NOTIFY on WritebackNotifyChannel to wake listening workers.

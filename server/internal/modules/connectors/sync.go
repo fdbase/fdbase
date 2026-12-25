@@ -1,7 +1,6 @@
 package connectors
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -145,13 +144,6 @@ func (s *Service) TriggerSync(ctx context.Context, in TriggerSyncInput) (*SyncRu
 	}
 	defer extsdk.ClearSecrets(secrets)
 
-	var (
-		currentCursor = cursorBefore
-		totalFetched  int
-		totalUpserted int
-		totalDeleted  int
-	)
-
 	var session SyncSession
 	if sd, ok := driver.(SessionDriver); ok {
 		var openErr error
@@ -167,64 +159,47 @@ func (s *Service) TriggerSync(ctx context.Context, in TriggerSyncInput) (*SyncRu
 		}()
 	}
 
-	for batchIdx := 0; batchIdx < maxSyncBatchesPerRun; batchIdx++ {
-		batchReq := extsdk.SyncBatchRequest{
-			ConnectorID: src.ID,
-			SpaceSlug:   spaceSlug,
-			SourceTable: sourceTable,
-			SyncMode:    syncMode,
-			Cursor:      currentCursor,
-			BatchSize:   batchSize,
-			Config:      src.Config,
-		}
-		var (
-			resp     *extsdk.SyncBatchResponse
-			batchErr error
-		)
-		if session != nil {
-			resp, batchErr = session.SyncBatch(ctx, batchReq)
-		} else {
-			resp, batchErr = driver.SyncBatch(ctx, src, secrets, in.Principal, batchReq)
-		}
-		if batchErr != nil {
-			run := s.failSyncRun(ctx, src, runID, trigger, syncMode, cursorBefore, startedAt, totalFetched, totalUpserted, totalDeleted, batchErr, secrets)
-			return run, batchErr
-		}
-		if resp == nil {
-			break
-		}
-
-		upserted, deleted, upsertErr := s.upsertProjectedBatch(ctx, src, runID, sourceTable, resp.Records)
-		if upsertErr != nil {
-			run := s.failSyncRun(ctx, src, runID, trigger, syncMode, cursorBefore, startedAt, totalFetched, totalUpserted, totalDeleted, upsertErr, secrets)
-			return run, upsertErr
-		}
-
-		totalFetched += len(resp.Records)
-		totalUpserted += upserted
-		totalDeleted += deleted
-
-		prevCursorVal := ""
-		if currentCursor != nil {
-			prevCursorVal = currentCursor.Value + "|" + currentCursor.OpaqueToken
-		}
-		if resp.NextCursor != nil {
-			cp := *resp.NextCursor
-			currentCursor = &cp
-		}
-		nextCursorVal := ""
-		if currentCursor != nil {
-			nextCursorVal = currentCursor.Value + "|" + currentCursor.OpaqueToken
-		}
-
-		if !resp.HasMore {
-			break
-		}
-		// Guard against non-advancing cursor infinite loops.
-		if len(resp.Records) == 0 && nextCursorVal == prevCursorVal {
-			break
-		}
+	maxBatches := in.MaxBatches
+	if maxBatches == 0 {
+		maxBatches = configInt(src.Config, "max_batches", s.maxSyncBatchesPerRun)
 	}
+	checkpointEvery := in.CheckpointEveryBatches
+	if checkpointEvery == 0 {
+		checkpointEvery = configInt(src.Config, "checkpoint_every_batches", s.checkpointEveryBatches)
+	}
+	coldThreshold := in.ColdBackfillThreshold
+	if coldThreshold == 0 {
+		coldThreshold = configInt(src.Config, "cold_backfill_threshold", s.coldBackfillThreshold)
+	}
+	coldBackfill := in.ColdBackfill || configBool(src.Config, "cold_backfill")
+
+	pipeRes, pipeErr := s.runSyncPipeline(ctx, syncPipelineConfig{
+		src:                   src,
+		driver:                driver,
+		session:               session,
+		secrets:               secrets,
+		principal:             in.Principal,
+		runID:                 runID,
+		spaceSlug:             spaceSlug,
+		sourceTable:           sourceTable,
+		syncMode:              syncMode,
+		cursorBefore:          cursorBefore,
+		batchSize:             batchSize,
+		maxBatches:            maxBatches,
+		checkpointEvery:       checkpointEvery,
+		pipelineBuffer:        in.PipelineBufferSize,
+		coldBackfill:          coldBackfill,
+		coldBackfillThreshold: coldThreshold,
+	})
+	if pipeErr != nil {
+		run := s.failSyncRun(ctx, src, runID, trigger, syncMode, cursorBefore, startedAt, pipeRes.rowsFetched, pipeRes.rowsUpserted, pipeRes.rowsDeleted, pipeErr, secrets)
+		return run, pipeErr
+	}
+
+	currentCursor := pipeRes.cursorAfter
+	totalFetched := pipeRes.rowsFetched
+	totalUpserted := pipeRes.rowsUpserted
+	totalDeleted := pipeRes.rowsDeleted
 
 	finishedAt := time.Now().UTC()
 	durationMS := finishedAt.Sub(startedAt).Milliseconds()
@@ -316,107 +291,12 @@ func (s *Service) upsertProjectedBatch(
 	defaultTable string,
 	records []extsdk.ProjectedRecord,
 ) (upserted int, deleted int, err error) {
-	if len(records) == 0 {
-		return 0, 0, nil
+	rows, err := prepareProjectedBatchRows(src, defaultTable, records)
+	if err != nil {
+		return 0, 0, err
 	}
-
-	cursorCol := strings.TrimSpace(src.CursorColumn)
-	defaultSourceSystem := string(src.Driver) + ":" + src.Slug
-	fallbackNow := time.Now().UTC()
-
-	// Validate, prepare raw JSON payloads (zero-decode when RawJSON is provided), and
-	// deduplicate by (source_table, source_pk) keeping last-write-wins so PG UNNEST
-	// ON CONFLICT DO UPDATE never hits SQLSTATE 21000 on duplicate keys within one batch.
-	rows := make([]projectedBatchRow, 0, len(records))
-	seen := make(map[projectedBatchKey]int, len(records))
-
-	for _, rec := range records {
-		if rec.Lineage.SyncedAt.IsZero() {
-			rec.Lineage.SyncedAt = fallbackNow
-		}
-		if strings.TrimSpace(rec.Lineage.SourceSystem) == "" {
-			rec.Lineage.SourceSystem = defaultSourceSystem
-		}
-		if strings.TrimSpace(rec.Lineage.SourcePK) == "" {
-			rec.Lineage.SourcePK = rec.SourcePK
-		}
-		if err := rec.Validate(); err != nil {
-			return 0, 0, fmt.Errorf("%w: invalid projected record: %v", ErrInvalidInput, err)
-		}
-		tbl := strings.TrimSpace(rec.Lineage.SourceTable)
-		if tbl == "" {
-			tbl = defaultTable
-		}
-
-		var payloadJSON json.RawMessage
-		if len(rec.RawJSON) > 0 {
-			payloadJSON = bytes.TrimSpace(rec.RawJSON)
-		} else {
-			data := rec.Data
-			if data == nil {
-				data = map[string]any{}
-			}
-			marshaled, mErr := json.Marshal(data)
-			if mErr != nil {
-				return 0, 0, mErr
-			}
-			payloadJSON = marshaled
-		}
-
-		etag := strings.TrimSpace(rec.Lineage.SourceETag)
-		if etag == "" {
-			if rec.Data != nil {
-				if rawETag, ok := rec.Data["source_etag"].(string); ok {
-					etag = strings.TrimSpace(rawETag)
-				}
-			} else if len(payloadJSON) > 0 {
-				etag = extractTopLevelJSONString(payloadJSON, "source_etag")
-			}
-		}
-
-		checksum := strings.TrimSpace(rec.Lineage.SourceChecksum)
-		if checksum == "" {
-			if len(rec.RawJSON) > 0 {
-				checksum = ComputeRecordChecksumRaw(payloadJSON, rec.Deleted)
-			} else {
-				checksum = ComputeRecordChecksum(rec.Data, rec.Deleted)
-			}
-		}
-
-		curVal := ""
-		if cursorCol != "" {
-			if rec.Data != nil {
-				if v, ok := rec.Data[cursorCol]; ok && v != nil {
-					curVal = strings.TrimSpace(fmt.Sprintf("%v", v))
-				}
-			} else if len(payloadJSON) > 0 {
-				curVal = extractTopLevelJSONString(payloadJSON, cursorCol)
-			}
-		}
-
-		var deletedAt pgtype.Timestamptz
-		if rec.Deleted {
-			deletedAt = pgtype.Timestamptz{Time: rec.Lineage.SyncedAt, Valid: true}
-		}
-
-		row := projectedBatchRow{
-			sourceSystem: rec.Lineage.SourceSystem,
-			sourceTable:  tbl,
-			sourcePK:     rec.SourcePK,
-			payloadJSON:  payloadJSON,
-			cursorValue:  curVal,
-			checksum:     checksum,
-			sourceETag:   etag,
-			syncedAt:     rec.Lineage.SyncedAt,
-			deletedAt:    deletedAt,
-		}
-		key := projectedBatchKey{table: tbl, pk: rec.SourcePK}
-		if idx, dup := seen[key]; dup {
-			rows[idx] = row
-		} else {
-			seen[key] = len(rows)
-			rows = append(rows, row)
-		}
+	if len(rows) == 0 {
+		return 0, 0, nil
 	}
 
 	n := len(rows)

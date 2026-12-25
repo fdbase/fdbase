@@ -41,6 +41,20 @@ type SessionDriver interface {
 	OpenSyncSession(ctx context.Context, src *ConnectorSource, secrets map[string]string, principal extsdk.Principal) (SyncSession, error)
 }
 
+// WritebackSession represents a batch-scoped reusable pooled client/connection for a single
+// connector source. Implementations MUST be safe for concurrent Writeback calls from bounded workers.
+type WritebackSession interface {
+	Writeback(ctx context.Context, principal extsdk.Principal, req extsdk.WritebackRequest) (*extsdk.WritebackResponse, error)
+	Close(ctx context.Context) error
+}
+
+// WritebackSessionDriver is an optional interface implemented by Drivers that support
+// reusing a single pooled client/connection across a grouped batch of concurrent writebacks.
+type WritebackSessionDriver interface {
+	Driver
+	OpenWritebackSession(ctx context.Context, src *ConnectorSource, secrets map[string]string) (WritebackSession, error)
+}
+
 // DriverError wraps an upstream driver error with explicit retryability metadata.
 type DriverError struct {
 	Retryable bool
