@@ -15,6 +15,8 @@ import {
   type IframeRpcContextSnapshot,
   createIframeRpcChannelHost,
   dispatchIframeRpcMessage,
+  readHostThemeState,
+  resolveSafeBoundPluginSlug,
   resolveSlotIframeSecurity,
   validateTrustedPostActionUrl,
 } from "@/shell/iframe-security";
@@ -103,18 +105,67 @@ export function SandboxedSlotIframe({
   );
 
   const resolved = postLaunch ? postSecurity : directSecurity;
+  // Same-origin plugin iframes are permanently locked to `allow-scripts allow-forms`
+  // (NEVER `allow-same-origin`), even if a caller passes a relaxed strictSandbox prop.
   const effectiveSandbox = !resolved
-    ? strictSandbox
-    : postLaunch
-      ? resolved.sandbox
-      : sandboxPolicy === "auto"
+    ? IFRAME_SANDBOX_ATTR
+    : resolved.isSameOrigin
+      ? IFRAME_SANDBOX_ATTR
+      : postLaunch
         ? resolved.sandbox
-        : strictSandbox;
+        : sandboxPolicy === "auto"
+          ? resolved.sandbox
+          : strictSandbox;
 
-  const rpcContextRef = useRef<IframeRpcContextSnapshot>(rpcContext ?? {});
+  const derivedBoundSlug = useMemo(
+    () =>
+      resolved?.isSameOrigin
+        ? resolveSafeBoundPluginSlug(rpcContext?.boundPluginSlug, resolved.entryUrl)
+        : undefined,
+    [resolved, rpcContext?.boundPluginSlug],
+  );
+
+  const enrichedRpcContext = useMemo<IframeRpcContextSnapshot>(
+    () => ({
+      ...rpcContext,
+      boundPluginSlug: derivedBoundSlug,
+      getThemeState: rpcContext?.getThemeState ?? readHostThemeState,
+    }),
+    [derivedBoundSlug, rpcContext],
+  );
+
+  const rpcContextRef = useRef<IframeRpcContextSnapshot>(enrichedRpcContext);
   useEffect(() => {
-    rpcContextRef.current = rpcContext ?? {};
-  }, [rpcContext]);
+    rpcContextRef.current = enrichedRpcContext;
+  }, [enrichedRpcContext]);
+
+  // Push live theme_state_changed updates over the bound MessagePort whenever the host toggles
+  // light/dark mode or reloads Tone/brand CSS variables on documentElement.
+  useEffect(() => {
+    if (typeof document === "undefined" || typeof MutationObserver === "undefined") {
+      return;
+    }
+    const root = document.documentElement;
+    if (!root) return;
+    let lastSig = JSON.stringify(
+      rpcContextRef.current.getThemeState?.() ?? readHostThemeState(document),
+    );
+    const observer = new MutationObserver(() => {
+      const el = iframeRef.current;
+      const host = el ? activeHostsRef.current.get(el) : undefined;
+      if (!host || host.getState() !== "bound") return;
+      const nextTheme = rpcContextRef.current.getThemeState?.() ?? readHostThemeState(document);
+      const nextSig = JSON.stringify(nextTheme);
+      if (nextSig === lastSig) return;
+      lastSig = nextSig;
+      host.pushThemeState(nextTheme);
+    });
+    observer.observe(root, {
+      attributes: true,
+      attributeFilter: ["class", "data-theme", "data-tone-mode", "data-tn-mode", "style"],
+    });
+    return () => observer.disconnect();
+  }, [activeHostsRef]);
 
   const setIframeElement = useCallback(
     (el: HTMLIFrameElement | null) => {

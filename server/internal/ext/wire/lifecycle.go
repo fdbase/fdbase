@@ -277,12 +277,16 @@ func (b *runtimeBinding) mountPeerWithTools(ctx context.Context, slug string, pe
 		}
 	}
 
-	// 7. Mount remote HTTP route proxy (/api/v1/ext/routes/<slug>) when plugin declares http.invoke.
+	// 7. Mount remote HTTP route proxy (/api/v1/ext/routes/<slug>) when plugin declares http.invoke,
+	// and optional read-only static assets proxy (/apps/<slug>/*) when plugin declares UI assets.
 	if hasCapTag(params, MethodHTTPInvoke, "http.route", "http") {
 		routePrefix := "/api/v1/ext/routes/" + slug
 		if _, err := pluginScope.MountRouteE(routePrefix, newPeerHTTPProxy(routePrefix, peer, b.principalResolver)); err != nil {
 			return rollback(fmt.Errorf("wire: mount http route %q: %w", routePrefix, err))
 		}
+	}
+	if err := mountPeerStaticAssets(hostScope, slug, peer, params); err != nil {
+		return rollback(err)
 	}
 
 	if peer.IsClosed() || (ctx != nil && ctx.Err() != nil) {
@@ -919,26 +923,9 @@ func newPeerHTTPProxy(routePrefix string, peer *Peer, principalResolver func(*ht
 			Body:      bodyRaw,
 		})
 		if err != nil {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusBadGateway)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			writeProxyError(w, http.StatusBadGateway, err.Error())
 			return
 		}
-		for k, v := range res.Headers {
-			lk := strings.ToLower(strings.TrimSpace(k))
-			if lk == "" || hopByHopHeaders[lk] || proxyStrippedResponseHeaders[lk] {
-				continue
-			}
-			w.Header().Set(k, v)
-		}
-		trimmedResBody := bytes.TrimSpace(res.Body)
-		hasBody := len(trimmedResBody) > 0 && !bytes.Equal(trimmedResBody, []byte("null"))
-		if w.Header().Get("Content-Type") == "" && hasBody {
-			w.Header().Set("Content-Type", "application/json")
-		}
-		w.WriteHeader(res.StatusCode)
-		if hasBody {
-			_, _ = w.Write(res.Body)
-		}
+		writePeerHTTPInvokeResponse(w, res)
 	})
 }

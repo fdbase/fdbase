@@ -11906,6 +11906,98 @@
         ],
         "type": "object"
       },
+      "FederatedOpenAPIDocument": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/FederatedOpenAPIDocument.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "components": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "info": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "openapi": {
+            "type": "string"
+          },
+          "paths": {
+            "additionalProperties": {
+              "additionalProperties": {},
+              "type": "object"
+            },
+            "type": "object"
+          },
+          "x-fdbase-plugins": {
+            "items": {
+              "$ref": "#/components/schemas/FederatedPluginSummary"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "openapi",
+          "info",
+          "paths",
+          "components",
+          "x-fdbase-plugins"
+        ],
+        "type": "object"
+      },
+      "FederatedPluginSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "assets_path": {
+            "type": "string"
+          },
+          "base_path": {
+            "type": "string"
+          },
+          "methods": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "path_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "spec_source": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug",
+          "base_path",
+          "spec_source",
+          "path_count"
+        ],
+        "type": "object"
+      },
       "Field": {
         "additionalProperties": false,
         "properties": {
@@ -41416,6 +41508,59 @@
           }
         },
         "summary": "Provision or rotate kernel-enforced PostgreSQL LOGIN credentials scoped strictly to app_\u003cslug\u003e",
+        "tags": [
+          "Extensions"
+        ]
+      }
+    },
+    "/api/v1/extensions/openapi.json": {
+      "get": {
+        "operationId": "get-federated-extensions-openapi",
+        "parameters": [
+          {
+            "description": "Optional plugin slug to filter federated OpenAPI paths",
+            "explode": false,
+            "in": "query",
+            "name": "slug",
+            "schema": {
+              "description": "Optional plugin slug to filter federated OpenAPI paths",
+              "type": "string"
+            }
+          },
+          {
+            "description": "When true, also probe connected plugins declaring openapi_path over ext/wire http.invoke",
+            "explode": false,
+            "in": "query",
+            "name": "live",
+            "schema": {
+              "description": "When true, also probe connected plugins declaring openapi_path over ext/wire http.invoke",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FederatedOpenAPIDocument"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Federated OpenAPI 3.1 route discovery across registered out-of-process plugins mounted under /api/v1/ext/routes/\u003cslug\u003e/*",
         "tags": [
           "Extensions"
         ]
