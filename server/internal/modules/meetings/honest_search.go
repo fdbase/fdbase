@@ -67,11 +67,14 @@ type HonestSearchInput struct {
 	SpaceID                string
 	SpaceSlug              string
 	AllowedSpaceIDs        []string
+	RestrictedSpaceIDs     []string
 	ActorUserID            string
 	Query                  string
 	Speaker                string
 	FromUTCMS              *int64
 	ToUTCMS                *int64
+	From                   *time.Time
+	To                     *time.Time
 	Limit                  int
 	FeatureDisabled        bool
 	PermissionDenied       bool
@@ -102,9 +105,17 @@ type HonestSearchResult struct {
 	Query            string            `json:"query"`
 	TotalHits        int               `json:"total_hits"`
 	Truncated        bool              `json:"truncated"`
-	Matches          []HonestSearchHit `json:"matches"`
-	MissingIntervals []MissingInterval `json:"missing_intervals,omitempty"`
-	PromptDataBlock  string            `json:"prompt_data_block,omitempty"`
+	Matches               []HonestSearchHit       `json:"matches"`
+	MissingIntervals      []MissingInterval       `json:"missing_intervals,omitempty"`
+	PromptDataBlock       string                  `json:"prompt_data_block,omitempty"`
+	RetrievalState        RetrievalState          `json:"retrieval_state" enum:"answered_exact,answered_partial,ambiguous_conflict,processing_pending,raw_burned,permission_restricted,no_coverage"`
+	HonestReason          string                  `json:"honest_reason"`
+	SearchedMeetingsCount int                     `json:"searched_meetings_count"`
+	TimeRange             HonestSearchTimeRange   `json:"time_range"`
+	CoverageGaps          []string                `json:"coverage_gaps,omitempty"`
+	Coverage              HonestSearchCoverage    `json:"coverage"`
+	Anchors               []MeetingEvidenceAnchor `json:"anchors"`
+	ConflictPairs         []EvidenceConflictPair  `json:"conflict_pairs,omitempty"`
 }
 
 // FormatUntrustedTranscriptBlock isolates untrusted meeting transcript text inside an explicit
@@ -194,6 +205,23 @@ func normalizeCoverageGaps(in []CoverageGap) []CoverageGap {
 //   - `found`: matching evidence hits returned with canonical `#t=start_ms-end_ms` anchors
 //   - `not_found`: coverage exists and permissions are valid, but no transcript/notes matched
 func (s *Service) SearchMeetingsHonest(ctx context.Context, in HonestSearchInput) (*HonestSearchResult, error) {
+	if in.FromUTCMS == nil && in.From != nil {
+		ms := in.From.UTC().UnixMilli()
+		in.FromUTCMS = &ms
+	}
+	if in.ToUTCMS == nil && in.To != nil {
+		ms := in.To.UTC().UnixMilli()
+		in.ToUTCMS = &ms
+	}
+	res, err := s.searchMeetingsHonestCore(ctx, in)
+	if err != nil || res == nil {
+		return res, err
+	}
+	s.enrichHonestSearchResult(ctx, in, res)
+	return res, nil
+}
+
+func (s *Service) searchMeetingsHonestCore(ctx context.Context, in HonestSearchInput) (*HonestSearchResult, error) {
 	q := strings.TrimSpace(in.Query)
 	if in.FeatureDisabled || s == nil || s.pool == nil {
 		return &HonestSearchResult{

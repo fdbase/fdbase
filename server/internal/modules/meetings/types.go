@@ -22,6 +22,12 @@ var (
 	ErrVoiceprintForbidden = errors.New("meetings: cross-meeting biometric voiceprint database is disabled by compliance policy")
 	// ErrRawPurged indicates raw audio/transcript media has been permanently purged under retention policy.
 	ErrRawPurged = errors.New("meetings: raw audio has been purged under retention policy")
+	// ErrEvidenceQuoteMismatch indicates submitted quote or millisecond bounds do not match the meeting transcript (anti-hallucination guardrail).
+	ErrEvidenceQuoteMismatch = errors.New("meetings: submitted quote or timestamp range does not match ground-truth transcript")
+	// ErrEvidenceRawBurned indicates evidence verification failed because raw transcript segments were purged under burn_24h/burn_7d retention.
+	ErrEvidenceRawBurned = errors.New("meetings: raw transcript has been burned under retention policy and cannot verify millisecond evidence")
+	// ErrApprovalBridgeUnavailable indicates L1 HITL approval is required but no approval bridge is wired.
+	ErrApprovalBridgeUnavailable = errors.New("meetings: HITL approval bridge is not configured")
 )
 
 // Supported meeting ingestion sources.

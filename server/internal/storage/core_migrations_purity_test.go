@@ -17,7 +17,7 @@ var forbiddenCoreL3Tables = []string{
 	"git_repositories",
 	"git_sync_runs",
 	"git_issues",
-	// meetings (11 — retained in Stage 3A for ADR-0011 voice/voiceprint governance, Step 2 capture sessions & Step 3 action proposals)
+	// meetings (12 — retained in Stage 3A for ADR-0011 voice/voiceprint governance, Step 2 capture sessions & Step 3 action proposals/evidence links)
 	"meetings",
 	"meeting_rules",
 	"meeting_attachments",
@@ -29,6 +29,7 @@ var forbiddenCoreL3Tables = []string{
 	"capture_sessions",
 	"audio_segments",
 	"meeting_action_proposals",
+	"meeting_evidence_links",
 	// workflows (8)
 	"workflows",
 	"workflow_runs",

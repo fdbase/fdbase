@@ -240,6 +240,7 @@ func sliceMeetings() BuiltinSlice {
 			}
 			svc := mod.Service()
 			svc.RegisterTranscriptionJobHandler(st.JobPool)
+			meetingswire.BindEvidenceBridgesInScope(s, svc, CapOntologyService, st.ApprovalSvc, st.EventBus)
 			s.RegisterApprovalHook(svc)
 			extruntime.Inject(s, CapOntologyService, func(child *extruntime.Scope, ontSvc *ontology.Service) error {
 				actionBridge.SetOntology(ontSvc)
