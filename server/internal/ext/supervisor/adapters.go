@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"path"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -14,22 +16,32 @@ import (
 
 	"github.com/fdbase/fdbase/server/internal/config"
 	coreauth "github.com/fdbase/fdbase/server/internal/core/auth"
+	coreops "github.com/fdbase/fdbase/server/internal/core/ops"
 	"github.com/fdbase/fdbase/server/internal/ext/fitout"
 	"github.com/fdbase/fdbase/server/internal/ext/overlay"
 	extwire "github.com/fdbase/fdbase/server/internal/ext/wire"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
+const wireWSEndpointPath = "/api/v1/ext/wire/ws"
+
 // AuthTokenIssuer adapts Layer 1 core/auth.Service to issue and revoke single-plugin bound
 // `ext:manage:<slug>` API tokens for supervised Tier 2 plugins.
 type AuthTokenIssuer struct {
-	Auth *coreauth.Service
+	Auth  *coreauth.Service
+	Pool  *pgxpool.Pool
+	Audit *coreops.AuditService
+
+	// SystemActorResolver optionally overrides default active owner/admin lookup used by
+	// IssueSystemPluginToken during headless startup recovery.
+	SystemActorResolver func(ctx context.Context) (coreauth.User, error)
 
 	mu     sync.Mutex
 	actors map[string]coreauth.User // tokenID -> issuing owner/admin actor for clean revocation
 }
 
 var _ WireTokenIssuer = (*AuthTokenIssuer)(nil)
+var _ SystemWireTokenIssuer = (*AuthTokenIssuer)(nil)
 
 // NewAuthTokenIssuer creates a WireTokenIssuer backed by core/auth.Service.
 func NewAuthTokenIssuer(authSvc *coreauth.Service) *AuthTokenIssuer {
@@ -42,19 +54,64 @@ func NewAuthTokenIssuer(authSvc *coreauth.Service) *AuthTokenIssuer {
 	}
 }
 
+// WithPool attaches a PostgreSQL pool used by IssueSystemPluginToken to resolve the active
+// control-plane owner/admin during headless startup recovery.
+func (a *AuthTokenIssuer) WithPool(pool *pgxpool.Pool) *AuthTokenIssuer {
+	if a != nil {
+		a.Pool = pool
+	}
+	return a
+}
+
+// WithAudit attaches an AuditService for recording headless system plugin token issuances.
+func (a *AuthTokenIssuer) WithAudit(audit *coreops.AuditService) *AuthTokenIssuer {
+	if a != nil {
+		a.Audit = audit
+	}
+	return a
+}
+
+func validatePluginTokenSlug(raw string) (string, error) {
+	slug := strings.TrimSpace(raw)
+	if slug == "" || len(slug) > 128 {
+		return "", fmt.Errorf("%w: invalid plugin slug %q for wire token", ErrInvalidManifest, raw)
+	}
+	if strings.Contains(slug, "..") {
+		return "", fmt.Errorf("%w: invalid plugin slug %q for wire token", ErrInvalidManifest, raw)
+	}
+	for i := 0; i < len(slug); i++ {
+		c := slug[i]
+		isLower := c >= 'a' && c <= 'z'
+		isDigit := c >= '0' && c <= '9'
+		isSep := i > 0 && (c == '-' || c == '_' || c == '.')
+		if !isLower && !isDigit && !isSep {
+			return "", fmt.Errorf("%w: invalid plugin slug %q for wire token", ErrInvalidManifest, raw)
+		}
+	}
+	return slug, nil
+}
+
 // IssuePluginToken creates an `ext:manage:<slug>` API token under the acting owner/admin principal.
 func (a *AuthTokenIssuer) IssuePluginToken(ctx context.Context, slug string) (IssuedToken, error) {
 	if a == nil || a.Auth == nil {
 		return IssuedToken{}, ErrTokenIssuerUnavailable
 	}
+	normSlug, err := validatePluginTokenSlug(slug)
+	if err != nil {
+		return IssuedToken{}, err
+	}
 	p, ok := coreauth.PrincipalFromContext(ctx)
 	if !ok || strings.TrimSpace(p.User.ID) == "" {
 		return IssuedToken{}, fmt.Errorf("%w: authenticated owner/admin principal required to issue wire token", ErrTokenIssuerUnavailable)
 	}
-	scope := "ext:manage:" + strings.TrimSpace(slug)
-	created, err := a.Auth.CreateAPIToken(ctx, p.User, "supervisor:"+slug, []string{scope}, nil)
+	scope := "ext:manage:" + normSlug
+	created, err := a.Auth.CreateAPIToken(ctx, p.User, "supervisor:"+normSlug, []string{scope}, nil)
 	if err != nil {
 		return IssuedToken{}, err
+	}
+	if len(created.Token.Scopes) != 1 || created.Token.Scopes[0] != scope {
+		_ = a.Auth.RevokeAPIToken(ctx, p.User, created.Token.ID)
+		return IssuedToken{}, fmt.Errorf("%w: issued token scope mismatch", ErrTokenIssuerUnavailable)
 	}
 	a.mu.Lock()
 	a.actors[created.Token.ID] = p.User
@@ -65,6 +122,113 @@ func (a *AuthTokenIssuer) IssuePluginToken(ctx context.Context, slug string) (Is
 		Scope:    scope,
 		IssuedAt: created.Token.CreatedAt,
 	}, nil
+}
+
+// IssueSystemPluginToken issues a headless least-privilege `ext:manage:<slug>` Wire API token
+// during control-plane startup recovery (RestoreFromDisk) without requiring an HTTP user Principal.
+// Tokens are strictly bound to the single scope `ext:manage:<slug>`, persisted via core/auth's
+// SHA-256 api_tokens store, and recorded in the tamper-evident audit log.
+func (a *AuthTokenIssuer) IssueSystemPluginToken(ctx context.Context, slug string) (IssuedToken, error) {
+	if a == nil || a.Auth == nil {
+		return IssuedToken{}, ErrTokenIssuerUnavailable
+	}
+	normSlug, err := validatePluginTokenSlug(slug)
+	if err != nil {
+		return IssuedToken{}, err
+	}
+	actor, err := a.resolveSystemActor(ctx)
+	if err != nil {
+		return IssuedToken{}, err
+	}
+	scope := "ext:manage:" + normSlug
+	created, err := a.Auth.CreateAPIToken(ctx, actor, "supervisor:system:"+normSlug, []string{scope}, nil)
+	if err != nil {
+		return IssuedToken{}, err
+	}
+	if len(created.Token.Scopes) != 1 || created.Token.Scopes[0] != scope {
+		_ = a.Auth.RevokeAPIToken(ctx, actor, created.Token.ID)
+		return IssuedToken{}, fmt.Errorf("%w: issued system token scope mismatch", ErrTokenIssuerUnavailable)
+	}
+	a.mu.Lock()
+	a.actors[created.Token.ID] = actor
+	a.mu.Unlock()
+	if a.Audit != nil {
+		a.Audit.Record(ctx, coreops.AuditWriteInput{
+			OrgID:      actor.OrgID,
+			ActorType:  "system",
+			ActorID:    "plugin-supervisor",
+			Action:     "ext.supervisor.system_token_issued",
+			TargetType: "plugin",
+			TargetID:   normSlug,
+			Detail: map[string]any{
+				"token_id":       created.Token.ID,
+				"scope":          scope,
+				"owner_actor_id": actor.ID,
+				"headless_boot":  true,
+			},
+		})
+	}
+	return IssuedToken{
+		ID:       created.Token.ID,
+		RawToken: created.RawToken,
+		Scope:    scope,
+		IssuedAt: created.Token.CreatedAt,
+	}, nil
+}
+
+func (a *AuthTokenIssuer) resolveSystemActor(ctx context.Context) (coreauth.User, error) {
+	if a.SystemActorResolver != nil {
+		actor, err := a.SystemActorResolver(ctx)
+		if err != nil {
+			return coreauth.User{}, fmt.Errorf("%w: %v", ErrTokenIssuerUnavailable, err)
+		}
+		if err := validateSystemIssuerActor(actor); err != nil {
+			return coreauth.User{}, err
+		}
+		return actor, nil
+	}
+	if a.Pool == nil {
+		return coreauth.User{}, fmt.Errorf("%w: database pool required to resolve system actor for headless wire token", ErrTokenIssuerUnavailable)
+	}
+	orgID := strings.TrimSpace(coreauth.LookupDefaultOrgIDPG(ctx, a.Pool))
+	if orgID == "" {
+		return coreauth.User{}, fmt.Errorf("%w: no bootstrapped organization available for headless wire token", ErrTokenIssuerUnavailable)
+	}
+	users, err := a.Auth.ListUsers(ctx, orgID)
+	if err != nil {
+		return coreauth.User{}, fmt.Errorf("%w: list organization users for headless wire token: %v", ErrTokenIssuerUnavailable, err)
+	}
+	var fallbackAdmin *coreauth.User
+	for i := range users {
+		u := users[i]
+		if u.Status != coreauth.StatusActive {
+			continue
+		}
+		if u.Role == coreauth.RoleOwner {
+			return u, nil
+		}
+		if u.Role == coreauth.RoleAdmin && fallbackAdmin == nil {
+			cp := u
+			fallbackAdmin = &cp
+		}
+	}
+	if fallbackAdmin != nil {
+		return *fallbackAdmin, nil
+	}
+	return coreauth.User{}, fmt.Errorf("%w: no active owner/admin available for headless wire token", ErrTokenIssuerUnavailable)
+}
+
+func validateSystemIssuerActor(u coreauth.User) error {
+	if strings.TrimSpace(u.ID) == "" || strings.TrimSpace(u.OrgID) == "" {
+		return fmt.Errorf("%w: system actor missing user/org id", ErrTokenIssuerUnavailable)
+	}
+	if u.Status != "" && u.Status != coreauth.StatusActive {
+		return fmt.Errorf("%w: system actor is not active", ErrTokenIssuerUnavailable)
+	}
+	if u.Role != coreauth.RoleOwner && u.Role != coreauth.RoleAdmin {
+		return fmt.Errorf("%w: system actor must have owner or admin role", ErrTokenIssuerUnavailable)
+	}
+	return nil
 }
 
 // RevokePluginToken revokes a previously issued plugin Wire Token by ID.
@@ -200,6 +364,7 @@ func ParseTrustedPublicKeysCSV(rawCSV string) []ed25519.PublicKey {
 type HostOptions struct {
 	Cfg               config.Config
 	Auth              *coreauth.Service
+	Audit             *coreops.AuditService
 	WireHub           *extwire.Hub
 	OverlayStore      *overlay.Store
 	DirectPool        *pgxpool.Pool
@@ -217,7 +382,11 @@ func NewFromHost(opts HostOptions) *PluginProcessSupervisor {
 
 	var tokIssuer WireTokenIssuer
 	if opts.Auth != nil {
-		tokIssuer = NewAuthTokenIssuer(opts.Auth)
+		auditSvc := opts.Audit
+		if auditSvc == nil && opts.DirectPool != nil {
+			auditSvc = coreops.NewAuditService(opts.DirectPool)
+		}
+		tokIssuer = NewAuthTokenIssuer(opts.Auth).WithPool(opts.DirectPool).WithAudit(auditSvc)
 	}
 	var schemaIso SchemaIsolator
 	directDSN := opts.Cfg.EffectiveDirectDatabaseURL()
@@ -230,36 +399,99 @@ func NewFromHost(opts HostOptions) *PluginProcessSupervisor {
 	}
 
 	return New(Config{
-		PluginsDir:            pluginsDir,
-		LocalExecEnabled:      opts.Cfg.EffectivePluginLocalExecEnabled(),
-		AgentUID:              opts.Cfg.AgentUID,
-		AgentGID:              opts.Cfg.AgentGID,
-		AgentSupervisorSocket: opts.Cfg.AgentSupervisorSocket,
-		RequireDualUID:        opts.Cfg.EffectiveRequireDualUID(),
-		WireURL:               buildLocalWireWSURL(opts.Cfg),
-		HostDatabaseURL:       directDSN,
-		HostMasterKey:         opts.Cfg.MasterKey,
-		TrustedPublicKeys:     opts.TrustedPublicKeys,
-		RequireSignature:      requireSig,
-		TokenIssuer:           tokIssuer,
-		SchemaIsolator:        schemaIso,
-		WirePeers:             wireCtrl,
+		PluginsDir:             pluginsDir,
+		LocalExecEnabled:       opts.Cfg.EffectivePluginLocalExecEnabled(),
+		AgentUID:               opts.Cfg.AgentUID,
+		AgentGID:               opts.Cfg.AgentGID,
+		PluginSupervisorSocket: opts.Cfg.PluginSupervisorSocket,
+		AgentSupervisorSocket:  opts.Cfg.AgentSupervisorSocket,
+		RequireDualUID:         opts.Cfg.EffectiveRequireDualUID(),
+		WireURL:                buildLocalWireWSURL(opts.Cfg),
+		HostDatabaseURL:        directDSN,
+		HostMasterKey:          opts.Cfg.MasterKey,
+		TrustedPublicKeys:      opts.TrustedPublicKeys,
+		RequireSignature:       requireSig,
+		TokenIssuer:            tokIssuer,
+		SchemaIsolator:         schemaIso,
+		WirePeers:              wireCtrl,
 	})
 }
 
 func buildLocalWireWSURL(cfg config.Config) string {
-	port := strings.TrimSpace(cfg.Port)
-	if port != "" {
-		return "ws://127.0.0.1:" + port + "/api/v1/ext/wire/ws"
+	if gw := strings.TrimSpace(cfg.GatewayURL); gw != "" {
+		if wsURL, ok := normalizeWireWSURL(gw); ok {
+			return wsURL
+		}
+		slog.Warn("ext/supervisor: ignoring invalid FDBASE_GATEWAY_URL for wire endpoint", "gateway_url", gw)
+	}
+	if port, ok := normalizeListenPort(cfg.Port); ok {
+		return "ws://127.0.0.1:" + port + wireWSEndpointPath
 	}
 	if pub := strings.TrimSpace(cfg.PublicURL); pub != "" {
-		if u, err := url.Parse(pub); err == nil && u.Host != "" {
-			scheme := "ws"
-			if strings.EqualFold(u.Scheme, "https") {
-				scheme = "wss"
-			}
-			return scheme + "://" + u.Host + "/api/v1/ext/wire/ws"
+		if wsURL, ok := normalizeWireWSURL(pub); ok {
+			return wsURL
 		}
 	}
-	return "ws://127.0.0.1:8080/api/v1/ext/wire/ws"
+	return "ws://127.0.0.1:8080" + wireWSEndpointPath
+}
+
+func normalizeListenPort(raw string) (string, bool) {
+	p := strings.TrimPrefix(strings.TrimSpace(raw), ":")
+	if p == "" {
+		return "", false
+	}
+	n, err := strconv.Atoi(p)
+	if err != nil || n < 1 || n > 65535 {
+		return "", false
+	}
+	return strconv.Itoa(n), true
+}
+
+func normalizeWireWSURL(raw string) (string, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.ContainsAny(raw, " \t\r\n\x00") {
+		return "", false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u == nil {
+		return "", false
+	}
+	// Reject embedded credentials (userinfo) to prevent credential leakage or host confusion.
+	if u.User != nil {
+		return "", false
+	}
+	if strings.TrimSpace(u.Host) == "" || strings.TrimSpace(u.Hostname()) == "" {
+		return "", false
+	}
+	switch strings.ToLower(strings.TrimSpace(u.Scheme)) {
+	case "http", "ws":
+		u.Scheme = "ws"
+	case "https", "wss":
+		u.Scheme = "wss"
+	default:
+		return "", false
+	}
+	// Reject path traversal segments and strip untrusted query/fragment parameters.
+	for _, seg := range strings.Split(u.Path, "/") {
+		if seg == ".." {
+			return "", false
+		}
+	}
+	if strings.Contains(u.RawPath, "..") {
+		return "", false
+	}
+	u.RawQuery = ""
+	u.Fragment = ""
+	u.RawPath = ""
+
+	cleanBase := strings.TrimRight(u.Path, "/")
+	switch {
+	case cleanBase == "" || cleanBase == "/":
+		u.Path = wireWSEndpointPath
+	case strings.HasSuffix(cleanBase, wireWSEndpointPath):
+		u.Path = path.Clean("/" + strings.TrimPrefix(cleanBase, "/"))
+	default:
+		u.Path = path.Clean("/"+strings.TrimPrefix(cleanBase, "/")) + wireWSEndpointPath
+	}
+	return u.String(), true
 }

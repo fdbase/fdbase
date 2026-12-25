@@ -1,0 +1,43 @@
+[Unit]
+Description=FDBase Tier 2 Plugin Process Supervisor (UID 10002 Dual-UID Isolation)
+Documentation=https://github.com/fdbase/fdbase/tree/main/docs
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=fdbase-agent
+Group=fdbase-agent
+WorkingDirectory=/var/lib/fdbase/runtime/plugins
+RuntimeDirectory=fdbase-plugin
+RuntimeDirectoryMode=0770
+RuntimeDirectoryPreserve=yes
+Environment=FDBASE_DATA_DIR=/var/lib/fdbase
+Environment=FDBASE_AGENT_UID=10002
+Environment=FDBASE_AGENT_GID=10002
+ExecStart=/usr/local/bin/fdbased --agent-supervisor --supervisor-socket /run/fdbase-plugin/supervisor.sock
+Restart=on-failure
+RestartSec=3s
+TimeoutStartSec=30s
+TimeoutStopSec=30s
+KillMode=mixed
+LimitNOFILE=65536
+
+# Zero-Secret Dual-UID Hardening:
+# - Intentionally omits EnvironmentFile=/etc/fdbase/fdbase.env (no host DB DSN, master key, or LLM keys).
+# - Runs exclusively as unprivileged fdbase-agent (UID/GID 10002) with read-write scoped to
+#   /var/lib/fdbase/runtime/plugins (binaries 0750 fdbased:fdbase-agent, plugin runtime/{data,tmp} 0770),
+#   /var/lib/fdbase/runtime/supervisor, and /run/fdbase-plugin. Never accesses /var/lib/fdbase/.master.key.
+ProtectSystem=strict
+ReadWritePaths=/var/lib/fdbase/runtime/plugins /var/lib/fdbase/runtime/supervisor /run/fdbase-plugin
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

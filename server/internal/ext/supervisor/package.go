@@ -326,6 +326,11 @@ func VerifyAndStagePackage(r io.Reader, opts PackageVerifyOptions) (*VerifiedPac
 		sigKeyID = sigDoc.KeyID
 	}
 
+	checksumsCopy := make(map[string]string, len(checksums))
+	for k, v := range checksums {
+		checksumsCopy[k] = strings.ToLower(strings.TrimSpace(v))
+	}
+
 	pkg := &VerifiedPackage{
 		Slug:              manifest.Slug,
 		Version:           manifest.Version,
@@ -340,6 +345,7 @@ func VerifyAndStagePackage(r io.Reader, opts PackageVerifyOptions) (*VerifiedPac
 		TotalBytes:        payloadTotal,
 		SignatureVerified: sigVerified,
 		SignatureKeyID:    sigKeyID,
+		FileChecksums:     checksumsCopy,
 	}
 
 	// 6. Atomically stage extracted files using os.OpenRoot when InstallRoot is configured.
@@ -778,4 +784,164 @@ func stageVerifiedFiles(installRoot, slug, entryRel string, files map[string][]b
 
 	entryAbs := filepath.Join(currentDir, filepath.FromSlash(entryRel))
 	return currentDir, entryAbs, nil
+}
+
+// verifyStagedDirIntegrity re-verifies an already-extracted Tier 2 plugin directory under
+// <PluginsDir>/<slug>/current using os.OpenRoot before restoring it after a control-plane restart.
+// Rejects symlinks, missing/extra/tampered files, manifest mismatches, and platform/fat-binary violations.
+func verifyStagedDirIntegrity(
+	currentDir string,
+	slug string,
+	expectedVersion string,
+	entryRel string,
+	expectedChecksums map[string]string,
+	metaOS string,
+	metaArch string,
+	targetOS string,
+	targetArch string,
+) (*extsdk.ManifestV2, []byte, string, error) {
+	fi, err := os.Lstat(currentDir)
+	if err != nil {
+		return nil, nil, "", fmt.Errorf("%w: stat staged dir: %v", ErrInvalidPackage, err)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		return nil, nil, "", fmt.Errorf("%w: staged dir is not a regular directory", ErrUnsafePath)
+	}
+
+	normEntry, err := fitout.ValidateArchivePath(entryRel)
+	if err != nil {
+		return nil, nil, "", fmt.Errorf("%w: invalid persisted entrypoint %q: %v", ErrUnsafePath, entryRel, err)
+	}
+
+	root, err := os.OpenRoot(currentDir)
+	if err != nil {
+		return nil, nil, "", fmt.Errorf("supervisor: open staged root: %w", err)
+	}
+	defer root.Close()
+
+	// Walk currentDir to detect any symlinks, special files, or unlisted files planted on disk.
+	actualFiles := make(map[string]struct{})
+	var walkErr error
+	walkErr = filepath.WalkDir(currentDir, func(p string, d os.DirEntry, wErr error) error {
+		if wErr != nil {
+			return wErr
+		}
+		if p == currentDir {
+			return nil
+		}
+		relNative, err := filepath.Rel(currentDir, p)
+		if err != nil {
+			return err
+		}
+		relSlash := filepath.ToSlash(relNative)
+		cleanRel, err := fitout.ValidateArchivePath(relSlash)
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrUnsafePath, err)
+		}
+		lfi, err := root.Lstat(filepath.FromSlash(cleanRel))
+		if err != nil {
+			return fmt.Errorf("%w: lstat %q: %v", ErrUnsafePath, cleanRel, err)
+		}
+		if lfi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%w: symlink %q is forbidden inside staged plugin dir", ErrUnsafePath, cleanRel)
+		}
+		if lfi.IsDir() {
+			return nil
+		}
+		if !lfi.Mode().IsRegular() {
+			return fmt.Errorf("%w: non-regular file %q is forbidden inside staged plugin dir", ErrUnsafePath, cleanRel)
+		}
+		if lfi.Size() > MaxSingleFileBytes {
+			return fmt.Errorf("%w: staged file %q exceeds single-file cap", ErrPackageTooLarge, cleanRel)
+		}
+		actualFiles[cleanRel] = struct{}{}
+		return nil
+	})
+	if walkErr != nil {
+		return nil, nil, "", walkErr
+	}
+
+	readConfinedFile := func(relSlash string) ([]byte, error) {
+		f, err := root.Open(filepath.FromSlash(relSlash))
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		var buf bytes.Buffer
+		n, err := io.Copy(&buf, io.LimitReader(f, MaxSingleFileBytes+1))
+		if err != nil {
+			return nil, err
+		}
+		if n > MaxSingleFileBytes {
+			return nil, fmt.Errorf("%w: file %q exceeds single-file cap", ErrPackageTooLarge, relSlash)
+		}
+		return buf.Bytes(), nil
+	}
+
+	if len(expectedChecksums) > 0 {
+		for rel := range actualFiles {
+			if _, listed := expectedChecksums[rel]; !listed {
+				return nil, nil, "", fmt.Errorf("%w: unlisted extra staged file %q", ErrChecksumMismatch, rel)
+			}
+		}
+		for rel, wantHex := range expectedChecksums {
+			cleanRel, err := fitout.ValidateArchivePath(rel)
+			if err != nil {
+				return nil, nil, "", fmt.Errorf("%w: invalid checksum path %q: %v", ErrChecksumMismatch, rel, err)
+			}
+			if _, ok := actualFiles[cleanRel]; !ok {
+				return nil, nil, "", fmt.Errorf("%w: missing staged file %q", ErrChecksumMismatch, cleanRel)
+			}
+			data, err := readConfinedFile(cleanRel)
+			if err != nil {
+				return nil, nil, "", fmt.Errorf("%w: read staged file %q: %v", ErrChecksumMismatch, cleanRel, err)
+			}
+			sum := sha256.Sum256(data)
+			gotHex := hex.EncodeToString(sum[:])
+			if !strings.EqualFold(strings.TrimSpace(wantHex), gotHex) {
+				return nil, nil, "", fmt.Errorf("%w: staged digest mismatch for %q", ErrChecksumMismatch, cleanRel)
+			}
+		}
+	}
+
+	manifestRaw, err := readConfinedFile(ManifestFileName)
+	if err != nil {
+		return nil, nil, "", fmt.Errorf("%w: read staged %s: %v", ErrInvalidManifest, ManifestFileName, err)
+	}
+	manifest, err := parseCodePluginManifest(manifestRaw)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	if manifest.Slug != slug {
+		return nil, nil, "", fmt.Errorf("%w: staged manifest slug %q does not match directory %q", ErrInvalidManifest, manifest.Slug, slug)
+	}
+	if expectedVersion != "" && manifest.Version != expectedVersion {
+		return nil, nil, "", fmt.Errorf("%w: staged manifest version %q does not match persisted %q", ErrInvalidManifest, manifest.Version, expectedVersion)
+	}
+
+	if _, ok := actualFiles[normEntry]; !ok {
+		return nil, nil, "", fmt.Errorf("%w: staged entrypoint %q not found", ErrInvalidPackage, normEntry)
+	}
+	entryBytes, err := readConfinedFile(normEntry)
+	if err != nil {
+		return nil, nil, "", fmt.Errorf("%w: read staged entrypoint %q: %v", ErrInvalidPackage, normEntry, err)
+	}
+	binOS, binArch, isScript, err := inspectExecutablePlatform(entryBytes)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	var effOS, effArch string
+	if isScript {
+		effOS = strings.ToLower(strings.TrimSpace(metaOS))
+		effArch = strings.ToLower(strings.TrimSpace(metaArch))
+	} else {
+		effOS = binOS
+		effArch = binArch
+	}
+	if effOS != targetOS || effArch != targetArch {
+		return nil, nil, "", fmt.Errorf("%w: staged binary is %s/%s, host requires %s/%s", ErrArchMismatch, effOS, effArch, targetOS, targetArch)
+	}
+
+	entryAbs := filepath.Join(currentDir, filepath.FromSlash(normEntry))
+	return manifest, manifestRaw, entryAbs, nil
 }
