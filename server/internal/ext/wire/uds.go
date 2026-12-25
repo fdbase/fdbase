@@ -78,10 +78,16 @@ func (t *udsTransport) ReadFrame(ctx context.Context) ([]byte, error) {
 		_ = t.conn.SetReadDeadline(time.Time{})
 	}
 	if ctx.Done() != nil {
+		cancelDone := make(chan struct{})
 		stopCancel := context.AfterFunc(ctx, func() {
+			defer close(cancelDone)
 			_ = t.conn.SetReadDeadline(time.Now())
 		})
-		defer stopCancel()
+		defer func() {
+			if !stopCancel() {
+				<-cancelDone
+			}
+		}()
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}

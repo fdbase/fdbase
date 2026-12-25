@@ -543,10 +543,10 @@ func (c *Client) runOnce(ctx context.Context) error {
 	if len(regRaw) > 0 {
 		_ = json.Unmarshal(regRaw, &regRes)
 	}
-	c.readyOnce.Do(func() { close(c.readyCh) })
 	if c.cfg.OnReady != nil {
 		c.cfg.OnReady(regRes)
 	}
+	c.readyOnce.Do(func() { close(c.readyCh) })
 
 	// Periodic plugin.health heartbeat loop (enabled when HeartbeatInterval > 0).
 	if c.cfg.HeartbeatInterval > 0 {
