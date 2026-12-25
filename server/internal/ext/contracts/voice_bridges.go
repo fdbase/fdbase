@@ -1,0 +1,127 @@
+package contracts
+
+import (
+	"context"
+	"strings"
+	"time"
+)
+
+const (
+	// MinScopedFileTicketTTLSeconds is the minimum allowed TTL for dynamically issued scoped file tickets (30s).
+	MinScopedFileTicketTTLSeconds = 30
+	// DefaultScopedFileTicketTTLSeconds is the default TTL for dynamically issued scoped file tickets (5m).
+	DefaultScopedFileTicketTTLSeconds = 300
+	// MaxScopedFileTicketTTLSeconds is the maximum allowed TTL for dynamically issued scoped file tickets (15m).
+	MaxScopedFileTicketTTLSeconds = 900
+)
+
+// ClampScopedFileTicketTTL normalizes ttlSeconds to the [30s, 900s] window (default 300s).
+func ClampScopedFileTicketTTL(ttlSeconds int) time.Duration {
+	if ttlSeconds <= 0 {
+		return time.Duration(DefaultScopedFileTicketTTLSeconds) * time.Second
+	}
+	if ttlSeconds < MinScopedFileTicketTTLSeconds {
+		ttlSeconds = MinScopedFileTicketTTLSeconds
+	}
+	if ttlSeconds > MaxScopedFileTicketTTLSeconds {
+		ttlSeconds = MaxScopedFileTicketTTLSeconds
+	}
+	return time.Duration(ttlSeconds) * time.Second
+}
+
+// VFSFilePathResolver is a thin Layer 2 interface resolving a space-scoped file UUID to its
+// canonical VFS relative path without importing internal/modules/kb or internal/api/kb.
+type VFSFilePathResolver interface {
+	ResolveSpaceFilePathByID(ctx context.Context, spaceID, fileID string) (string, bool)
+}
+
+// VFSFileReader extends VFSFilePathResolver with byte reads for fallback backends
+// (such as OpenAI-compatible Whisper APIs that require multipart audio upload).
+type VFSFileReader interface {
+	VFSFilePathResolver
+	ReadFile(ctx context.Context, spaceSlug, relPath string) ([]byte, *KBFileRef, error)
+}
+
+// ScopedFileTicketRequest specifies parameters for dynamically issuing a short-lived
+// single-file capability ticket (re-verifying UserRBAC ∩ SpaceACL ∩ PluginScopes on each call).
+type ScopedFileTicketRequest struct {
+	OrgID      string
+	SpaceID    string
+	SpaceSlug  string
+	FileID     string
+	RelPath    string
+	PluginID   string
+	UserID     string
+	UserRole   string
+	Mode       string // "read" (default) | "write"
+	TTLSeconds int    // clamped to 30..900, default 300
+}
+
+// ScopedFileTicket is a freshly signed single-file capability ticket for `/api/v1/ext/vfs-stream/{ticket}`.
+type ScopedFileTicket struct {
+	Ticket    string
+	StreamURL string
+	ExpiresAt time.Time
+	SpaceSlug string
+	RelPath   string
+	PluginID  string
+	SHA256    string
+	SizeBytes int64
+	MimeType  string
+}
+
+// ScopedFileTicketIssuer is a thin Layer 2 interface implemented in internal/compose and injected
+// into background workers (such as mod-meetings fdbase_jobs workers) so every execution and retry
+// re-verifies Space ACL and dynamically signs a fresh short-lived read-only scoped-ticket without
+// importing internal/api/kb or internal/modules/kb.
+type ScopedFileTicketIssuer interface {
+	IssueScopedFileTicket(ctx context.Context, req ScopedFileTicketRequest) (*ScopedFileTicket, error)
+}
+
+// CalendarAttendeePrior describes a read-only calendar attendee used as closed-set speaker prior & hotword hint.
+type CalendarAttendeePrior struct {
+	Email       string
+	DisplayName string
+	Role        string
+}
+
+// CalendarMeetingPrior carries read-only calendar context overlapping a meeting time window.
+type CalendarMeetingPrior struct {
+	EventURI    string
+	Title       string
+	Description string
+	StartUTC    time.Time
+	EndUTC      time.Time
+	Attendees   []CalendarAttendeePrior
+}
+
+// CalendarMeetingPriorProvider is a thin read-only Layer 2 contract implemented in internal/compose
+// over mod-calendar so mod-meetings receives closed-set attendee priors & title hotwords with zero
+// cross-module Go imports or SQL.
+type CalendarMeetingPriorProvider interface {
+	FindMeetingPrior(ctx context.Context, orgID, spaceID string, at time.Time, window time.Duration) (*CalendarMeetingPrior, error)
+}
+
+// AuditRecordInput carries immutable audit ledger fields written through Layer 1 core/ops.
+type AuditRecordInput struct {
+	OrgID      string
+	SpaceID    string
+	ActorType  string
+	ActorID    string
+	Action     string
+	TargetType string
+	TargetID   string
+	Detail     map[string]any
+}
+
+// AuditRecorder is a narrow Layer 2 contract allowing Layer 3 modules (such as mod-meetings)
+// to emit immutable audit_logs entries without cross-owner SQL or importing internal/core/ops.
+type AuditRecorder interface {
+	RecordAudit(ctx context.Context, in AuditRecordInput) error
+}
+
+// IsMeetingsInternalPath reports whether relPath lives under `.meetings/` inside a space VFS.
+func IsMeetingsInternalPath(relPath string) bool {
+	cleaned := strings.TrimLeft(strings.ReplaceAll(strings.TrimSpace(relPath), "\\", "/"), "/")
+	return cleaned == ".meetings" || strings.HasPrefix(cleaned, ".meetings/")
+}

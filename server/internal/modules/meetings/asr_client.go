@@ -62,13 +62,16 @@ type TranscribeRequest struct {
 
 // TranscribeResult holds normalized millisecond-timestamped segments returned by an ASRClient.
 type TranscribeResult struct {
-	Text        string              `json:"text"`
-	Language    string              `json:"language,omitempty"`
-	DurationSec int                 `json:"duration_sec"`
-	DurationMS  int64               `json:"duration_ms"`
-	Segments    []TranscriptSegment `json:"segments"`
-	Model       string              `json:"model,omitempty"`
-	ChunkCount  int                 `json:"chunk_count,omitempty"`
+	Text             string                           `json:"text"`
+	Language         string                           `json:"language,omitempty"`
+	DurationSec      int                              `json:"duration_sec"`
+	DurationMS       int64                            `json:"duration_ms"`
+	Segments         []TranscriptSegment              `json:"segments"`
+	RawSegments      []ASRPluginSegment               `json:"raw_segments,omitempty"`
+	SpeakerCentroids map[string][]float32             `json:"speaker_centroids,omitempty"`
+	SpeakerMatches   map[string]ASRPluginSpeakerMatch `json:"speaker_matches,omitempty"`
+	Model            string                           `json:"model,omitempty"`
+	ChunkCount       int                              `json:"chunk_count,omitempty"`
 }
 
 // ASRClient abstracts audio/video speech-to-text transcription backends.
@@ -103,6 +106,7 @@ type TranscribeInput struct {
 	ConsentAckAt                 *time.Time `json:"consent_ack_at,omitempty"`
 	RetentionPolicy              string     `json:"retention_policy,omitempty"`
 	CreatedBy                    string     `json:"created_by,omitempty"`
+	CreatedByRole                string     `json:"-"`
 	IsPersonalDevice             bool       `json:"is_personal_device,omitempty"`
 	AllowSharedSpace             bool       `json:"allow_shared_space,omitempty"`
 	EnableCrossMeetingVoiceprint bool       `json:"enable_cross_meeting_voiceprint,omitempty"`
