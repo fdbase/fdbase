@@ -589,6 +589,7 @@ export function App() {
       createSpaceOpen: createOpen,
       setVaultTargetFile,
       setRouteTargetId,
+      setRouteSubTarget,
       setRouteQuery,
       navigateTo,
       syncHash,

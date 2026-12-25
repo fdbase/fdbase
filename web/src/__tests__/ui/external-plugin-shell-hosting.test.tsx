@@ -353,6 +353,205 @@ describe("Issue #199: Web Shell L2 external plugin routing, metadata, iframe RPC
     }
   });
 
+  it("Fix 3 (App integration): sync_route updates host React route state without self-echo and browser Back hashchange pushes route_state_changed", async () => {
+    window.localStorage.setItem("fdbase-locale", "en");
+    window.history.replaceState(null, "", "#/pm-boards/sprint/1?space=eng");
+
+    globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "/api/v1/shell/bootstrap") {
+        return new Response(
+          JSON.stringify({
+            setup: { initialized: true, default_locale: "en", base_currency: "USD" },
+            auth_disabled: true,
+            spaces: [
+              {
+                id: "sp-eng",
+                slug: "eng",
+                name: "Engineering",
+                kind: "department",
+                mount_path: "/spaces/eng",
+              },
+            ],
+            pending_approvals_count: 0,
+            ui_manifest: {
+              profile: "fde",
+              capabilities: { fts: true },
+              extensions: [
+                { slug: "ext-ontology", enabled: true },
+                { slug: "ext-pm", enabled: true },
+              ],
+              slots: [
+                {
+                  id: "nav.ext-pm",
+                  slot: "nav.workspace",
+                  extension: "ext-pm",
+                  nav_key: "ext-pm",
+                  title: "PM Workspace",
+                  path: "/pm-boards/*",
+                  order: 35,
+                },
+                {
+                  id: "route.ext-pm",
+                  slot: "view.route",
+                  extension: "ext-pm",
+                  nav_key: "ext-pm",
+                  title: "PM Workspace",
+                  path: "/pm-boards/*",
+                  render_tier: "l2_iframe",
+                  entry_url: "/apps/ext-pm/index.html",
+                  meta: {
+                    route_slugs: ["pm-boards", "pm"],
+                    full_height: true,
+                  },
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+    }) as typeof fetch;
+
+    const { container, unmount } = render(
+      <I18nProvider>
+        <App />
+      </I18nProvider>,
+    );
+
+    try {
+      const iframe = await waitFor(
+        () => {
+          const el = container.querySelector("iframe");
+          expect(el).not.toBeNull();
+          return el as HTMLIFrameElement;
+        },
+        { timeout: 5000 },
+      );
+
+      const initTransfers: Array<{ transfer?: Transferable[] }> = [];
+      Object.defineProperty(iframe, "contentWindow", {
+        value: {
+          postMessage(_p: unknown, _t: string, transfer?: Transferable[]) {
+            initTransfers.push({ transfer });
+          },
+        } as unknown as Window,
+        configurable: true,
+      });
+      fireEvent.load(iframe);
+
+      const guestPort = initTransfers[0]?.transfer?.[0] as MessagePort;
+      expect(guestPort).toBeDefined();
+      const pushedEvents: Array<Record<string, unknown>> = [];
+      guestPort.onmessage = (evt: MessageEvent) => {
+        const data = evt.data as Record<string, unknown>;
+        if (data?.event) pushedEvents.push(data);
+      };
+
+      try {
+        const callRpc = createRpcClient(guestPort);
+
+        // 1. Initial deep-link state is sprint/1
+        const beforeReply = await callRpc({
+          channel: IFRAME_RPC_CHANNEL,
+          version: 1,
+          id: "app-r-1",
+          method: "get_route_state",
+        });
+        expect(beforeReply.ok).toBe(true);
+        expect(beforeReply.result).toEqual({
+          navKey: "ext-pm",
+          spaceSlug: "eng",
+          routeTargetId: "sprint/1",
+          routeSubTarget: null,
+          routeQuery: null,
+        });
+
+        // 2. Iframe calls sync_route -> updates URL hash AND host React state without self-echo
+        const syncReply = await callRpc({
+          channel: IFRAME_RPC_CHANNEL,
+          version: 1,
+          id: "app-s-2",
+          method: "sync_route",
+          params: {
+            target: "sprint/2",
+            query: { view: "list" },
+            replace: false,
+          },
+        });
+        expect(syncReply.ok).toBe(true);
+        expect(window.location.hash).toBe("#/pm-boards/sprint/2?view=list&space=eng");
+
+        // Subsequent get_route_state & get_context immediately reflect sprint/2 + query
+        const afterSyncRoute = await callRpc({
+          channel: IFRAME_RPC_CHANNEL,
+          version: 1,
+          id: "app-r-2",
+          method: "get_route_state",
+        });
+        expect(afterSyncRoute.result).toEqual({
+          navKey: "ext-pm",
+          spaceSlug: "eng",
+          routeTargetId: "sprint/2",
+          routeSubTarget: null,
+          routeQuery: { view: "list" },
+        });
+        const afterSyncCtx = await callRpc({
+          channel: IFRAME_RPC_CHANNEL,
+          version: 1,
+          id: "app-c-2",
+          method: "get_context",
+        });
+        expect(afterSyncCtx.result).toMatchObject({
+          navKey: "ext-pm",
+          spaceSlug: "eng",
+          routeTargetId: "sprint/2",
+          routeSubTarget: null,
+          routeQuery: { view: "list" },
+        });
+
+        // Allow React commit flush and verify the iframe was NOT echoed its own sync_route
+        await new Promise((r) => setTimeout(r, 30));
+        expect(pushedEvents.filter((e) => e.event === IFRAME_RPC_ROUTE_EVENT)).toHaveLength(0);
+
+        // 3. Simulated browser Back hashchange back to sprint/1 pushes route_state_changed!
+        window.history.replaceState(null, "", "#/pm-boards/sprint/1?space=eng");
+        window.dispatchEvent(new Event("hashchange"));
+
+        await waitFor(() => {
+          expect(pushedEvents.some((e) => e.event === IFRAME_RPC_ROUTE_EVENT)).toBe(true);
+        });
+        const backEvt = pushedEvents.find((e) => e.event === IFRAME_RPC_ROUTE_EVENT);
+        expect(backEvt?.params).toEqual({
+          navKey: "ext-pm",
+          spaceSlug: "eng",
+          routeTargetId: "sprint/1",
+          routeSubTarget: null,
+          routeQuery: null,
+        });
+
+        const afterBackRoute = await callRpc({
+          channel: IFRAME_RPC_CHANNEL,
+          version: 1,
+          id: "app-r-3",
+          method: "get_route_state",
+        });
+        expect(afterBackRoute.result).toEqual({
+          navKey: "ext-pm",
+          spaceSlug: "eng",
+          routeTargetId: "sprint/1",
+          routeSubTarget: null,
+          routeQuery: null,
+        });
+      } finally {
+        guestPort.close();
+      }
+    } finally {
+      unmount();
+    }
+  });
+
   it("Fix 2: preserves remote ui-manifest metadata (routeSlugs, uriProviders, uriKinds, layout hints), handles `/` paths, and resolves nav slugs across nav & view slots", () => {
     const registry = new ShellPluginRegistry();
     registry.applyUIManifest({

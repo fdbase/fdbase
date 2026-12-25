@@ -95,6 +95,7 @@ export interface ShellNavigationSliceInput {
   createSpaceOpen?: boolean;
   setVaultTargetFile: (path: string | null) => void;
   setRouteTargetId: (id: string | null) => void;
+  setRouteSubTarget?: (subTarget: string | null) => void;
   setRouteQuery: (query: Record<string, string> | null) => void;
   navigateTo: (nav: NavKey, opts?: ShellNavigateOptions) => void;
   syncHash: (route: HashRoute, opts?: { replace?: boolean }) => void;
@@ -268,6 +269,7 @@ export function ShellContextProvider({
     createSpaceOpen = false,
     setVaultTargetFile,
     setRouteTargetId,
+    setRouteSubTarget,
     setRouteQuery,
     navigateTo,
     syncHash,
@@ -294,6 +296,7 @@ export function ShellContextProvider({
         createSpaceOpen,
         setVaultTargetFile,
         setRouteTargetId,
+        setRouteSubTarget,
         setRouteQuery,
         navigateTo,
         selectView: navigateTo,
@@ -321,6 +324,7 @@ export function ShellContextProvider({
       routeSubTarget,
       routeTargetId,
       setRouteQuery,
+      setRouteSubTarget,
       setRouteTargetId,
       setVaultTargetFile,
       shortcutsOpen,
@@ -422,6 +426,7 @@ export function splitRenderContextToSlices(ctx: ShellViewRenderContext): {
       newChatCounter: ctx.newChatCounter,
       setVaultTargetFile: ctx.setVaultTargetFile,
       setRouteTargetId: ctx.setRouteTargetId,
+      setRouteSubTarget: ctx.setRouteSubTarget,
       setRouteQuery: ctx.setRouteQuery,
       navigateTo: ctx.navigateTo,
       syncHash: ctx.syncHash,
@@ -460,6 +465,7 @@ export function buildCompatViewRenderContext(
     setSelectedSpaceSlug: space.setSelectedSpaceSlug,
     setVaultTargetFile: navigation.setVaultTargetFile,
     setRouteTargetId: navigation.setRouteTargetId,
+    setRouteSubTarget: navigation.setRouteSubTarget,
     setRouteQuery: navigation.setRouteQuery,
     setUpdateStatus: auth.setUpdateStatus,
     navigateTo: navigation.navigateTo,

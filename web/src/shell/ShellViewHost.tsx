@@ -8,6 +8,7 @@ import {
   IFRAME_SANDBOX_ATTR,
   type IframeResourceDrawerRequest,
   type IframeRpcChannelHost,
+  type IframeSyncRouteRequest,
   createIframeRpcChannelHost,
   resolveSafeBoundPluginSlug,
   validateIframeEntryUrl,
@@ -88,8 +89,17 @@ function ShellViewHostInner() {
     onRefreshWorkspace,
     onOpenCreateSpace,
   } = useShellSpace();
-  const { activeNav, routeTargetId, routeSubTarget, routeQuery, syncHash, onNavigateUri } =
-    useShellNavigation();
+  const {
+    activeNav,
+    routeTargetId,
+    routeSubTarget,
+    routeQuery,
+    setRouteTargetId,
+    setRouteSubTarget,
+    setRouteQuery,
+    syncHash,
+    onNavigateUri,
+  } = useShellNavigation();
   const shellCapabilities = useShellCapabilities();
   const visibleRoutes = useVisibleShellSlots("view.route");
   const workspaceNavSlots = useVisibleShellSlots("nav.workspace");
@@ -170,6 +180,24 @@ function ShellViewHostInner() {
       routeSubTarget,
       routeQuery,
       syncHash,
+      onSyncRoute: (req: IframeSyncRouteRequest) => {
+        const nextTarget = req.target ?? null;
+        const nextSubTarget = req.subTarget ?? null;
+        const nextQuery = req.query ? { ...req.query } : null;
+        setRouteTargetId(nextTarget);
+        setRouteSubTarget?.(nextSubTarget);
+        setRouteQuery(nextQuery);
+        syncHash(
+          {
+            nav: activeNav,
+            spaceSlug: selectedSpaceSlug || undefined,
+            target: nextTarget ?? undefined,
+            subTarget: nextSubTarget ?? undefined,
+            query: nextQuery ?? undefined,
+          },
+          { replace: req.replace ?? true },
+        );
+      },
       ...(boundPluginSlug ? { boundPluginSlug } : {}),
       onNavigateUri,
       onOpenResourceDrawer: (req: IframeResourceDrawerRequest) => {
@@ -191,6 +219,9 @@ function ShellViewHostInner() {
       routeSubTarget,
       routeTargetId,
       selectedSpaceSlug,
+      setRouteQuery,
+      setRouteSubTarget,
+      setRouteTargetId,
       syncHash,
     ],
   );

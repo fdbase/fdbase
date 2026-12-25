@@ -13,6 +13,7 @@ import {
   IFRAME_SANDBOX_ATTR,
   type IframeRpcChannelHost,
   type IframeRpcContextSnapshot,
+  type IframeSyncRouteRequest,
   createIframeRpcChannelHost,
   dispatchIframeRpcMessage,
   readHostThemeState,
@@ -125,20 +126,6 @@ export function SandboxedSlotIframe({
     [resolved, rpcContext?.boundPluginSlug],
   );
 
-  const enrichedRpcContext = useMemo<IframeRpcContextSnapshot>(
-    () => ({
-      ...rpcContext,
-      boundPluginSlug: derivedBoundSlug,
-      getThemeState: rpcContext?.getThemeState ?? readHostThemeState,
-    }),
-    [derivedBoundSlug, rpcContext],
-  );
-
-  const rpcContextRef = useRef<IframeRpcContextSnapshot>(enrichedRpcContext);
-  useEffect(() => {
-    rpcContextRef.current = enrichedRpcContext;
-  }, [enrichedRpcContext]);
-
   const routeStateSignature = useMemo(() => {
     const hasRouteFields =
       rpcContext?.navKey !== undefined ||
@@ -161,6 +148,52 @@ export function SandboxedSlotIframe({
     rpcContext?.spaceSlug,
   ]);
   const lastRouteSigRef = useRef<string>(routeStateSignature);
+  const rpcContextRef = useRef<IframeRpcContextSnapshot>({});
+  const upstreamOnSyncRouteRef = useRef<((req: IframeSyncRouteRequest) => void) | undefined>(
+    undefined,
+  );
+  useEffect(() => {
+    upstreamOnSyncRouteRef.current = rpcContext?.onSyncRoute;
+  }, [rpcContext?.onSyncRoute]);
+
+  const handleRpcSyncRoute = useCallback((req: IframeSyncRouteRequest) => {
+    const upstream = upstreamOnSyncRouteRef.current;
+    if (!upstream) return;
+    const latest = rpcContextRef.current;
+    const nextTarget = req.target ?? null;
+    const nextSubTarget = req.subTarget ?? null;
+    const nextQuery = req.query ? { ...req.query } : null;
+    lastRouteSigRef.current = JSON.stringify({
+      navKey: latest.navKey ?? "",
+      spaceSlug: latest.spaceSlug ?? "",
+      routeTargetId: nextTarget,
+      routeSubTarget: nextSubTarget,
+      routeQuery: nextQuery,
+    });
+    rpcContextRef.current = {
+      ...latest,
+      routeTargetId: nextTarget,
+      routeSubTarget: nextSubTarget,
+      routeQuery: nextQuery,
+    };
+    upstream(req);
+  }, []);
+
+  const hasSyncRouteHandler = Boolean(rpcContext?.onSyncRoute);
+  const enrichedRpcContext = useMemo<IframeRpcContextSnapshot>(
+    () => ({
+      ...rpcContext,
+      ...(hasSyncRouteHandler ? { onSyncRoute: handleRpcSyncRoute } : {}),
+      boundPluginSlug: derivedBoundSlug,
+      getThemeState: rpcContext?.getThemeState ?? readHostThemeState,
+    }),
+    [derivedBoundSlug, handleRpcSyncRoute, hasSyncRouteHandler, rpcContext],
+  );
+
+  useEffect(() => {
+    rpcContextRef.current = enrichedRpcContext;
+  }, [enrichedRpcContext]);
+
   useEffect(() => {
     if (!routeStateSignature || routeStateSignature === lastRouteSigRef.current) {
       lastRouteSigRef.current = routeStateSignature;

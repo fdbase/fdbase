@@ -232,6 +232,7 @@ export interface ShellViewRenderContext {
   setSelectedSpaceSlug: (slug: string) => void;
   setVaultTargetFile: (path: string | null) => void;
   setRouteTargetId: (id: string | null) => void;
+  setRouteSubTarget?: (subTarget: string | null) => void;
   setRouteQuery: (query: Record<string, string> | null) => void;
   setUpdateStatus: (status: SystemUpdateStatus | null) => void;
   navigateTo: (
