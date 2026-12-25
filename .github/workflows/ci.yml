@@ -290,12 +290,13 @@ jobs:
             mapfile -t PKGS < <(go list ./... | grep -E '(/internal$|/internal/api/|/internal/core/|/internal/bootstrap$|/internal/config$|/internal/osdkgen$|/internal/evalkit$|/internal/platform/)')
             echo "Shard core-api packages: ${#PKGS[@]}"
             go test -p 4 -race -count=1 "${PKGS[@]}"
-            go test -race -count=1 ./internal/storage
           else
             mapfile -t PKGS < <(go list ./... \
               | grep -vE '(/internal$|/internal/api/|/internal/core/|/internal/bootstrap$|/internal/config$|/internal/osdkgen$|/internal/evalkit$|/internal/platform/|/internal/storage$|/internal/testkernel$)')
             echo "Shard modules-runtime packages: ${#PKGS[@]}"
             go test -p 4 -race -count=1 "${PKGS[@]}"
+            # internal/storage migration tests verify combined kernel + module schema in shared PG17 DB.
+            go test -race -count=1 ./internal/storage
             go test -race -count=1 ./internal/testkernel
           fi
 
