@@ -12,6 +12,19 @@ import (
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
+// EventUIManifestChanged is the CloudEvents v1.0 event type emitted whenever runtime
+// module toggles or plugin lifecycle changes invalidate the dynamic UI manifest.
+const EventUIManifestChanged = "ext.ui_manifest.changed"
+
+// UIManifestChangeEvent describes an invalidation broadcast delivered to live SSE clients.
+type UIManifestChangeEvent struct {
+	Slug      string    `json:"slug,omitempty"`
+	Enabled   bool      `json:"enabled"`
+	Version   uint64    `json:"version"`
+	Reason    string    `json:"reason,omitempty"`
+	Timestamp time.Time `json:"timestamp"`
+}
+
 // UIManifest is the dynamically assembled, RBAC-filtered UI slot catalog returned by
 // GET /api/v1/extensions/ui-manifest with a deterministic content fingerprint ETag.
 type UIManifest struct {
@@ -32,13 +45,79 @@ type UISlotRegistry struct {
 	nextID  uint64
 	version uint64
 	byID    map[uint64]registeredUISlot
+
+	subMu sync.Mutex
+	subs  map[chan UIManifestChangeEvent]struct{}
 }
 
 // NewUISlotRegistry creates an empty UISlotRegistry.
 func NewUISlotRegistry() *UISlotRegistry {
 	return &UISlotRegistry{
 		byID: make(map[uint64]registeredUISlot),
+		subs: make(map[chan UIManifestChangeEvent]struct{}),
 	}
+}
+
+// Version returns the current monotonically increasing UI manifest version.
+func (ur *UISlotRegistry) Version() uint64 {
+	ur.mu.RLock()
+	defer ur.mu.RUnlock()
+	return ur.version
+}
+
+// BumpVersion advances the UI manifest version to immediately invalidate ETag caches
+// even when a toggled module contributes zero static UI slots.
+func (ur *UISlotRegistry) BumpVersion() uint64 {
+	ur.mu.Lock()
+	ur.version++
+	v := ur.version
+	ur.mu.Unlock()
+	return v
+}
+
+// Subscribe registers a non-blocking subscriber channel for live ui_manifest_changed events.
+func (ur *UISlotRegistry) Subscribe() (<-chan UIManifestChangeEvent, func()) {
+	ch := make(chan UIManifestChangeEvent, 16)
+	ur.subMu.Lock()
+	if ur.subs == nil {
+		ur.subs = make(map[chan UIManifestChangeEvent]struct{})
+	}
+	ur.subs[ch] = struct{}{}
+	ur.subMu.Unlock()
+
+	var once sync.Once
+	cancel := func() {
+		once.Do(func() {
+			ur.subMu.Lock()
+			delete(ur.subs, ch)
+			close(ch)
+			ur.subMu.Unlock()
+		})
+	}
+	return ch, cancel
+}
+
+// NotifyChange broadcasts a UIManifestChangeEvent to all active SSE subscribers without blocking.
+func (ur *UISlotRegistry) NotifyChange(ev UIManifestChangeEvent) {
+	if ev.Timestamp.IsZero() {
+		ev.Timestamp = time.Now().UTC()
+	}
+	ur.subMu.Lock()
+	for ch := range ur.subs {
+		select {
+		case ch <- ev:
+		default:
+			select {
+			case <-ch:
+			default:
+			}
+			select {
+			case ch <- ev:
+			default:
+			}
+		}
+	}
+	ur.subMu.Unlock()
 }
 
 // Register adds a UI slot contribution and returns its registration ID.

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 
@@ -198,6 +199,58 @@ func (c *Container) SpaceDeleteHooks() *SpaceDeleteHookRegistry { return c.space
 // UIManifest builds the RBAC/scope-filtered UI slot manifest with a deterministic SHA-256 ETag.
 func (c *Container) UIManifest(ctx context.Context, principal extsdk.Principal) UIManifest {
 	return c.ui.Build(ctx, principal)
+}
+
+// UIManifestVersion returns the current live UI manifest version.
+func (c *Container) UIManifestVersion() uint64 {
+	if c == nil || c.ui == nil {
+		return 0
+	}
+	return c.ui.Version()
+}
+
+// BumpUIManifestVersion invalidates UI manifest ETag caches immediately.
+func (c *Container) BumpUIManifestVersion() uint64 {
+	if c == nil || c.ui == nil {
+		return 0
+	}
+	return c.ui.BumpVersion()
+}
+
+// SubscribeUIManifestChanges subscribes to live ui_manifest_changed notifications.
+func (c *Container) SubscribeUIManifestChanges() (<-chan UIManifestChangeEvent, func()) {
+	if c == nil || c.ui == nil {
+		ch := make(chan UIManifestChangeEvent)
+		close(ch)
+		return ch, func() {}
+	}
+	return c.ui.Subscribe()
+}
+
+// NotifyUIManifestChanged bumps the UI manifest version, broadcasts to SSE subscribers,
+// and publishes an ext.ui_manifest.changed CloudEvent on the container event bus.
+func (c *Container) NotifyUIManifestChanged(ctx context.Context, slug string, enabled bool, reason string) UIManifestChangeEvent {
+	ev := UIManifestChangeEvent{
+		Slug:      strings.TrimSpace(slug),
+		Enabled:   enabled,
+		Reason:    strings.TrimSpace(reason),
+		Timestamp: time.Now().UTC(),
+	}
+	if c == nil || c.ui == nil {
+		return ev
+	}
+	ev.Version = c.ui.BumpVersion()
+	c.ui.NotifyChange(ev)
+	if c.root != nil {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		id := fmt.Sprintf("uimanifest-%d-%d", ev.Version, ev.Timestamp.UnixNano())
+		if domainEvt, err := extsdk.NewDomainEvent(id, EventUIManifestChanged, "fdbase/ext/runtime", "", "", "", ev); err == nil {
+			_ = c.root.PublishEvent(ctx, domainEvt)
+		}
+	}
+	return ev
 }
 
 // SetPGCapabilities replaces the detected PostgreSQL capabilities set (e.g., "pg.extension:vector").

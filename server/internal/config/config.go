@@ -72,6 +72,7 @@ const (
 	ProfileFDE        = string(extsdk.ProfileFDE)
 	ProfileWorkspace  = string(extsdk.ProfileWorkspace)
 	ProfileEnterprise = string(extsdk.ProfileEnterprise)
+	DefaultProfile    = string(extsdk.DefaultProfileName)
 
 	StorageBackendLocal = "local"
 	StorageBackendS3    = "s3"
@@ -144,13 +145,13 @@ func normalizeUpdateChannel(raw string) string {
 }
 
 // NormalizeProfile validates and normalizes FDBASE_PROFILE against extsdk.NormalizeProfileName SSOT.
-// Defaults to fde (Stage 3A DECISIONS #29) while remaining fully backward-compatible with legacy
-// enterprise and workspace profile values.
+// Defaults to extsdk.DefaultProfileName (fde, Stage 3A DECISIONS #29) while remaining
+// backward-compatible with legacy enterprise and workspace profile values.
 func NormalizeProfile(raw string) string {
 	if p, ok := extsdk.NormalizeProfileName(raw); ok {
 		return string(p)
 	}
-	return ProfileFDE
+	return DefaultProfile
 }
 
 // NormalizeStorageBackend validates and normalizes FDBASE_STORAGE_BACKEND to local or s3.
@@ -363,7 +364,7 @@ func Load() Config {
 		TelemetryEnabled:        envOptionalBoolFirst("FDBASE_TELEMETRY_ENABLED"),
 		CrashReportEnabled:      envOptionalBoolFirst("FDBASE_CRASH_REPORT_ENABLED"),
 		IngestURL:               envFirstOrDefault(DefaultIngestURL, "FDBASE_INGEST_URL"),
-		Profile:                 NormalizeProfile(envFirstOrDefault(ProfileFDE, "FDBASE_PROFILE")),
+		Profile:                 NormalizeProfile(envFirstOrDefault(DefaultProfile, "FDBASE_PROFILE")),
 		PatchFile:               envFirstNonEmpty("FDBASE_PATCH_FILE"),
 		StorageBackend:          NormalizeStorageBackend(envFirstOrDefault(StorageBackendLocal, "FDBASE_STORAGE_BACKEND")),
 		S3Endpoint:              envFirstNonEmpty("FDBASE_S3_ENDPOINT"),

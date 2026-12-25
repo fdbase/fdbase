@@ -264,6 +264,7 @@ func BuildControlPlaneRouter(rt ControlPlaneRuntime) (chi.Router, huma.API) {
 		_ = PublishCoreUserRevoked(context.Background(), rt.CordisContainer, rt.EventBus, "", userID, "ops_revoked")
 	}
 
+	builtinCtrl, _ := extruntime.LookupOne(rt.CordisContainer, extruntime.CapBuiltinModuleController)
 	agentHandler := &apiagent.Handler{Auth: rt.AuthSvc, Store: rt.Store, Gateway: rt.GWStore, Audit: auditSvc, Agent: agentSvc, Compute: computeSvc, HA: rt.HABus}
 	registrars := []httpx.RouteRegistrar{
 		&apiauth.Handler{
@@ -289,6 +290,7 @@ func BuildControlPlaneRouter(rt ControlPlaneRuntime) (chi.Router, huma.API) {
 			ListStagedBatches: listStagedBatches, HA: rt.HABus, Jobs: rt.JobPool,
 		},
 		buildExtensionsHandler(rt, listExtChannels, listExtDevStudio),
+		&apiext.BuiltinToggleHandler{Auth: rt.AuthSvc, Audit: auditSvc, Controller: builtinCtrl, Container: rt.CordisContainer},
 		&apiops.Handler{
 			DataDir: rt.Cfg.DataDir, Auth: rt.AuthSvc, Audit: auditSvc, DualLedger: rt.DualLedger, Dashboard: dashboardSvc,
 			GDPR: rt.GDPRSvc, Backups: rt.BackupMgr, Updates: rt.UpdateSvc, SupportBundle: rt.SupportBundle,
@@ -300,9 +302,9 @@ func BuildControlPlaneRouter(rt ControlPlaneRuntime) (chi.Router, huma.API) {
 		agentHandler,
 	}
 
-	if rt.CordisContainer != nil {
+	if rt.CordisContainer != nil && builtinCtrl == nil {
 		registrars = append(registrars, extruntime.Lookup(rt.CordisContainer, CapRouteRegistrar)...)
-	} else if rt.IncludeAllForOpenAPI {
+	} else if rt.CordisContainer == nil && rt.IncludeAllForOpenAPI {
 		registrars = append(registrars, OpenAPIRouteRegistrars()...)
 	}
 
@@ -317,6 +319,13 @@ func BuildControlPlaneRouter(rt ControlPlaneRuntime) (chi.Router, huma.API) {
 		Approvals: rt.ApprovalSvc, ExtRegistry: rt.ExtRegistry, Container: rt.CordisContainer,
 		CountPendingApprovals: countPendingApprovals, HasPGVector: rt.HasPGVector, RefineryEnabled: rt.RefineryEnabled,
 		HACallbacks: buildHACallbacks(rt, authEvents, computeSvc),
+	}
+	if builtinCtrl != nil && rt.CordisContainer != nil {
+		shellCfg.BuiltinModules = builtinCtrl
+		shellCfg.BuiltinModuleRoutes = BuiltinRouteSpecs()
+		shellCfg.ActiveModuleRegistrars = func() []httpx.RouteRegistrar {
+			return extruntime.Lookup(rt.CordisContainer, CapRouteRegistrar)
+		}
 	}
 
 	return server.NewRouter(shellCfg, registrars...)

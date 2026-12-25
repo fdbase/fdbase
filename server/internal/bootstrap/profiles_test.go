@@ -174,7 +174,7 @@ func TestProfileSSOTParity_AllFiveProfiles(t *testing.T) {
 		{"FDE", config.ProfileFDE, 9},
 		{"workspace", config.ProfileWorkspace, 6},
 		{"enterprise", config.ProfileEnterprise, 12},
-		{"unknown-legacy", config.ProfileFDE, 9},
+		{"unknown-legacy", config.DefaultProfile, 9},
 	}
 	for _, tc := range cases {
 		if got := config.NormalizeProfile(tc.raw); got != tc.canonical {

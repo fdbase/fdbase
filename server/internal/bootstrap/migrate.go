@@ -55,6 +55,44 @@ func OpenDirectDBForCLI(ctx context.Context, cfg config.Config) (*platformdb.Man
 	return dbMgr, nil
 }
 
+type builtinMigrator struct {
+	slug string
+	fn   func(context.Context, *pgxpool.Pool) error
+}
+
+func builtinModuleMigrators() []builtinMigrator {
+	return []builtinMigrator{
+		{kb.ModuleSlug, kb.Migrate},
+		{tables.ModuleSlug, tables.Migrate},
+		{channels.ModuleSlug, channels.Migrate},
+		{ragpgvector.ModuleSlug, ragpgvector.Migrate},
+		{workflows.ModuleSlug, workflows.Migrate},
+		{gitkb.ModuleSlug, gitkb.Migrate},
+		{meetings.ModuleSlug, meetings.Migrate},
+		{collab.ModuleSlug, collab.Migrate},
+		{kbconnectors.ModuleSlug, kbconnectors.Migrate},
+		{connectors.ModuleSlug, connectors.Migrate},
+		{devstudio.ModuleSlug, devstudio.Migrate},
+		{ontology.ModuleSlug, ontology.Migrate},
+	}
+}
+
+// MigrateSingleModuleLocked idempotently runs the embedded SQL migrations for a single
+// built-in Layer 3 module under the global advisory lock (used on runtime enable).
+func MigrateSingleModuleLocked(ctx context.Context, directPool *pgxpool.Pool, slug string) error {
+	if directPool == nil {
+		return nil
+	}
+	for _, mod := range builtinModuleMigrators() {
+		if mod.slug == slug {
+			return storage.WithGlobalMigrateLock(ctx, directPool, func(mCtx context.Context) error {
+				return mod.fn(mCtx, directPool)
+			})
+		}
+	}
+	return nil
+}
+
 // RunAllMigrationsLocked enforces the Startup Schema Version Guard and executes Layer 1 core
 // migrations plus ONLY the enabled Layer 3 module migrations under a single global advisory lock.
 func RunAllMigrationsLocked(ctx context.Context, directPool *pgxpool.Pool, enabledModules map[string]bool) error {
@@ -73,24 +111,7 @@ func RunAllMigrationsLocked(ctx context.Context, directPool *pgxpool.Pool, enabl
 			return fmt.Errorf("core storage migration failed: %w", err)
 		}
 
-		moduleMigrators := []struct {
-			slug string
-			fn   func(context.Context, *pgxpool.Pool) error
-		}{
-			{kb.ModuleSlug, kb.Migrate},
-			{tables.ModuleSlug, tables.Migrate},
-			{channels.ModuleSlug, channels.Migrate},
-			{ragpgvector.ModuleSlug, ragpgvector.Migrate},
-			{workflows.ModuleSlug, workflows.Migrate},
-			{gitkb.ModuleSlug, gitkb.Migrate},
-			{meetings.ModuleSlug, meetings.Migrate},
-			{collab.ModuleSlug, collab.Migrate},
-			{kbconnectors.ModuleSlug, kbconnectors.Migrate},
-			{connectors.ModuleSlug, connectors.Migrate},
-			{devstudio.ModuleSlug, devstudio.Migrate},
-			{ontology.ModuleSlug, ontology.Migrate},
-		}
-		for _, mod := range moduleMigrators {
+		for _, mod := range builtinModuleMigrators() {
 			if !enabledModules[mod.slug] {
 				continue
 			}

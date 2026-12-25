@@ -175,10 +175,12 @@ var knownDomainTables = map[string]string{
 	"audit_logs":            "internal/core/approvals",
 	"audit_log_chain_heads": "internal/core/ops",
 
-	// Layer 2 Extension Platform: Three-Layer Fit-Out Overlay & Layer 4 Lifecycle Engine
-	"fitout_bundles":         "internal/ext/overlay",
-	"fitout_tenant_overlays": "internal/ext/overlay",
-	"fitout_releases":        "internal/ext/fitout",
+	// Layer 2 Extension Platform: Three-Layer Fit-Out Overlay, Layer 4 Lifecycle Engine, & Runtime Toggle States
+	"fitout_bundles":            "internal/ext/overlay",
+	"fitout_tenant_overlays":    "internal/ext/overlay",
+	"fitout_releases":           "internal/ext/fitout",
+	"instance_plugin_states":    "internal/ext/runtime",
+	"instance_runtime_settings": "internal/ext/runtime",
 
 	// Core: gateway
 	"model_providers":       "internal/core/gateway",

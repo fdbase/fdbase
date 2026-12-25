@@ -48,6 +48,7 @@ import (
 	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
 	platformmem "github.com/fdbase/fdbase/server/internal/platform/memory"
 	"github.com/fdbase/fdbase/server/internal/runtime/agent"
+	"github.com/fdbase/fdbase/server/internal/server"
 	"github.com/fdbase/fdbase/server/internal/storage"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
@@ -398,12 +399,23 @@ func bindExtensionLifecycle(ctx context.Context, st *BuiltinBootstrapState, s *e
 	return nil
 }
 
-// OpenAPIRouteRegistrars returns empty route registrars for all first-party Layer 3 HTTP modules
-// (including optional ext-refinery) for `--dump-openapi` generation.
+// BuiltinRouteSpecs returns (slug, stateless RouteRegistrar) pairs for dynamic module-disabled gating.
+func BuiltinRouteSpecs() []server.BuiltinModuleRouteSpec {
+	slices := DefaultModuleRegistrar().Slices()
+	out := make([]server.BuiltinModuleRouteSpec, 0, len(slices)+1)
+	for _, sl := range slices {
+		if sl.OpenAPIRegistrar != nil {
+			if reg := sl.OpenAPIRegistrar(); reg != nil {
+				out = append(out, server.BuiltinModuleRouteSpec{Slug: sl.Slug, Registrar: reg})
+			}
+		}
+	}
+	return append(out, server.BuiltinModuleRouteSpec{Slug: refinery.ModuleSlug, Registrar: &apirefinery.Handler{}})
+}
+
+// OpenAPIRouteRegistrars returns empty route registrars for all first-party Layer 3 HTTP modules.
 func OpenAPIRouteRegistrars() []httpx.RouteRegistrar {
-	out := DefaultModuleRegistrar().OpenAPIRegistrars()
-	out = append(out, &apirefinery.Handler{})
-	return out
+	return append(DefaultModuleRegistrar().OpenAPIRegistrars(), &apirefinery.Handler{})
 }
 
 // DefaultModuleRegistrar returns the canonical ordered BuiltinSlice registry for all 14 profile-controlled

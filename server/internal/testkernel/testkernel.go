@@ -869,10 +869,12 @@ var allowedLayer1CoreTables = map[string]bool{
 	"fdbase_jobs":              true,
 	"webhook_endpoints":        true,
 	"webhook_deliveries":       true,
-	"fitout_bundles":           true,
-	"fitout_tenant_overlays":   true,
-	"fitout_releases":          true,
-	"agent_runs":               true, // Layer 1/2 core agent execution ledger (0013_agent_runs_core.sql, DECISIONS #29)
+	"fitout_bundles":            true,
+	"fitout_tenant_overlays":    true,
+	"fitout_releases":           true,
+	"agent_runs":                true, // Layer 1/2 core agent execution ledger (0013_agent_runs_core.sql, DECISIONS #29)
+	"instance_plugin_states":    true,
+	"instance_runtime_settings": true,
 }
 
 func isAllowedLayer1Table(name string) bool {
