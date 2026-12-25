@@ -2,7 +2,6 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { devstudioApi } from "@/api/devstudio";
 import { kbApi } from "@/api/kb";
 import { meetingsApi } from "@/api/meetings";
 import { settingsApi } from "@/api/settings";
@@ -21,14 +20,14 @@ afterEach(() => {
   window.localStorage.clear();
 });
 
-function SqpkgUploadErrorBoundaryHarness() {
+function BundleUploadErrorBoundaryHarness() {
   const { toneLocale, localeReady, t } = useI18n();
   const [errState, setErrState] = useState<{ message: string; diagnostic?: string } | null>(null);
 
   const handleUpload = async () => {
     try {
-      const file = new File(["corrupt-zip"], "pack.sqpkg.zip", { type: "application/zip" });
-      await devstudioApi.importSqpkg("sales", file);
+      const file = new File(["corrupt-zip"], "update-bundle.tar.gz", { type: "application/gzip" });
+      await settingsApi.importOfflineUpdateBundle(file);
     } catch (err) {
       const presented = formatHumanError(err, t);
       setErrState({
@@ -89,11 +88,6 @@ describe("lib/http.ts unified Blob/FormData/Response client (401 revocation + RF
     const dummyBlob = new Blob(["chunk"]);
 
     const cases: Array<{ name: string; run: () => Promise<unknown> }> = [
-      { name: "devstudioApi.exportSqpkg (Blob)", run: () => devstudioApi.exportSqpkg("sales") },
-      {
-        name: "devstudioApi.importSqpkg (FormData)",
-        run: () => devstudioApi.importSqpkg("sales", dummyFile),
-      },
       {
         name: "settingsApi.downloadSupportBundle (Blob)",
         run: () => settingsApi.downloadSupportBundle(),
@@ -155,7 +149,7 @@ describe("lib/http.ts unified Blob/FormData/Response client (401 revocation + RF
 
     // 1. Direct ApiError metadata check
     try {
-      await devstudioApi.importSqpkg("sales", new File(["x"], "bad.zip"));
+      await settingsApi.importOfflineUpdateBundle(new File(["x"], "bad.tar.gz"));
       expect.fail("expected ApiError to be thrown");
     } catch (err) {
       expect(err).toBeInstanceOf(ApiError);
@@ -170,7 +164,7 @@ describe("lib/http.ts unified Blob/FormData/Response client (401 revocation + RF
     // 2. Real DOM rendering check: wait for async locale chunk, then verify L0 human error + collapsible L2 diagnostic
     render(
       <I18nProvider>
-        <SqpkgUploadErrorBoundaryHarness />
+        <BundleUploadErrorBoundaryHarness />
       </I18nProvider>,
     );
 

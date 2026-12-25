@@ -293,10 +293,9 @@ func TestProviders_AllDomains_SearchResolveAndMCPBuiltin_PG17(t *testing.T) {
 	tblStore := tables.NewStore(k.Pool)
 	wfSvc := workflows.NewService(k.Pool, nil, k.EventBus)
 	devSvc, err := devstudio.NewService(devstudio.ServiceConfig{
-		Pool:         k.Pool,
-		Vault:        k.Vault,
-		ArtifactsDir: k.DataDir,
-		EventBus:     k.EventBus,
+		Pool:     k.Pool,
+		Vault:    k.Vault,
+		EventBus: k.EventBus,
 	})
 	if err != nil {
 		t.Fatalf("devstudio.NewService: %v", err)
@@ -779,7 +778,7 @@ func TestProviders_BoundaryGuardsAndErrorPaths(t *testing.T) {
 	kbSearch := kb.NewSearchServiceWithIndex(k.Pool, &stubChunkIndex{})
 	tblStore := tables.NewStore(k.Pool)
 	wfSvc := workflows.NewService(k.Pool, nil, k.EventBus)
-	devSvc, _ := devstudio.NewService(devstudio.ServiceConfig{Pool: k.Pool, Vault: k.Vault, ArtifactsDir: k.DataDir})
+	devSvc, _ := devstudio.NewService(devstudio.ServiceConfig{Pool: k.Pool, Vault: k.Vault})
 	collabSvc := collab.NewService(k.Pool, k.EventBus)
 
 	freshSR := extruntime.NewSearchRegistry()

@@ -42,10 +42,13 @@ func TestResolveEnabledBuiltinModules_MatrixAndPatchOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatalf("profile workspace: %v", err)
 	}
-	for _, want := range []string{kb.ModuleSlug, tables.ModuleSlug, channels.ModuleSlug, "samples"} {
+	for _, want := range []string{kb.ModuleSlug, tables.ModuleSlug, channels.ModuleSlug} {
 		if !std[want] {
 			t.Errorf("standard profile missing expected module %q (got %v)", want, std)
 		}
+	}
+	if std["samples"] {
+		t.Errorf("retired module %q must not be enabled in workspace profile (got %v)", "samples", std)
 	}
 
 	ent, err := ResolveEnabledBuiltinModules(config.Config{Profile: "enterprise"})
@@ -172,8 +175,8 @@ func TestProfileSSOTParity_AllFiveProfiles(t *testing.T) {
 		{"minimal", config.ProfileMinimal, 0},
 		{"  BASE ", config.ProfileBase, 6},
 		{"FDE", config.ProfileFDE, 9},
-		{"workspace", config.ProfileWorkspace, 6},
-		{"enterprise", config.ProfileEnterprise, 12},
+		{"workspace", config.ProfileWorkspace, 5},
+		{"enterprise", config.ProfileEnterprise, 11},
 		{"unknown-legacy", config.DefaultProfile, 9},
 	}
 	for _, tc := range cases {

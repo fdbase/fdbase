@@ -100,11 +100,6 @@ func BuildControlPlaneRouter(rt ControlPlaneRuntime) (chi.Router, huma.API) {
 	auditSvc := coreops.NewAuditService(rt.Pool)
 
 	computeSvc := rt.ComputeSvc
-	if computeSvc == nil && rt.CordisContainer != nil {
-		if getCompute, ok := extruntime.LookupOne(rt.CordisContainer, CapDevStudioComputeSource); ok && getCompute != nil {
-			computeSvc = getCompute()
-		}
-	}
 	if computeSvc == nil && rt.Pool != nil {
 		computeSvc = compute.NewService(compute.Config{Pool: rt.Pool, EventBus: rt.EventBus})
 	}

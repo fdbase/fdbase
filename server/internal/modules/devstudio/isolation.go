@@ -18,8 +18,8 @@ const (
 	MaxPGIdentifierLen = 63
 )
 
-// ProvisionPlan holds the deterministic, idempotent SQL plan to isolate an L2/L3 app
-// into its own restricted PostgreSQL role (`fdbase_app_<slug>`) and schema (`app_<slug>`).
+// ProvisionPlan holds the deterministic, idempotent SQL plan to isolate an app
+// into its own restricted PostgreSQL role (`role_app_<slug>`) and schema (`app_<slug>`).
 type ProvisionPlan struct {
 	Slug           string   `json:"slug"`
 	NormalizedSlug string   `json:"normalized_slug"`
@@ -60,7 +60,7 @@ func ValidateAndNormalizeAppSlug(slug string) (string, error) {
 		return "", fmt.Errorf("app slug %q is reserved", slug)
 	}
 
-	roleName := "fdbase_app_" + norm
+	roleName := "role_app_" + norm
 	if len(roleName) > MaxPGIdentifierLen {
 		return "", fmt.Errorf("derived role name %q exceeds PostgreSQL %d-byte identifier limit", roleName, MaxPGIdentifierLen)
 	}
@@ -84,7 +84,7 @@ func BuildAppProvisionPlan(slug, password string, connLimit, stmtTimeoutSec int)
 		return nil, fmt.Errorf("stmtTimeoutSec %d must be between 1 and %d", stmtTimeoutSec, MaxAppPGStmtTimeoutSec)
 	}
 
-	roleName := "fdbase_app_" + norm
+	roleName := "role_app_" + norm
 	schemaName := "app_" + norm
 
 	doTag := safeAppDollarTag(password)
@@ -140,7 +140,7 @@ func BuildAppDisableRoleSQL(slug string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	roleName := "fdbase_app_" + norm
+	roleName := "role_app_" + norm
 	return fmt.Sprintf(
 		"DO $fdbase_disable$ BEGIN IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '%s') THEN ALTER ROLE %s WITH NOLOGIN CONNECTION LIMIT 0; END IF; END $fdbase_disable$;",
 		roleName, roleName,

@@ -475,7 +475,7 @@ export interface WebhookDeliveryItem {
 }
 
 // =============================================================================
-// Developer Portal — Apps Releases, L3 Probe, ERP, SQPKG Inspect, Extension Scaffold
+// Developer Portal — Apps Releases & Extension Scaffold
 // =============================================================================
 
 export interface AppReleaseItem {
@@ -489,60 +489,6 @@ export interface AppReleaseItem {
   notes?: string;
   created_by?: string;
   created_at: string;
-}
-
-export interface ProbeL3HealthResult {
-  app_id: string;
-  slug: string;
-  healthy: boolean;
-  status_code: number;
-  latency_ms: number;
-  upstream_url: string;
-  healthcheck_path: string;
-  checked_at: string;
-  error?: string;
-}
-
-export interface TestERPConnectorResult {
-  ok: boolean;
-  latency_ms: number;
-  server_version?: string;
-  error?: string;
-}
-
-export interface ERPSchemaTable {
-  table: string;
-  columns: Array<{ name: string; data_type: string; nullable: boolean }>;
-}
-
-export interface ERPSchemaResponse {
-  connector_id: string;
-  slug: string;
-  tables: ERPSchemaTable[];
-}
-
-export interface SQPKGInspectResult {
-  valid: boolean;
-  manifest: {
-    name: string;
-    slug: string;
-    version: string;
-    description?: string;
-    author?: string;
-  };
-  audit: {
-    file_count: number;
-    total_bytes: number;
-    rejected_files?: string[];
-  };
-  tables: string[];
-  existing_tables: string[];
-  skills: string[];
-  existing_skills: string[];
-  apps: string[];
-  existing_apps: string[];
-  workflows: string[];
-  extra_files: string[];
 }
 
 export interface ExtensionScaffoldRequest {
@@ -846,51 +792,6 @@ export const apiWorkflowsStudio = {
 
   listAppReleases: (appId: string) =>
     requestJSON<{ items: AppReleaseItem[] }>(`/api/v1/apps/${encodeURIComponent(appId)}/releases`),
-
-  probeL3Health: (appId: string) =>
-    requestJSON<ProbeL3HealthResult>(`/api/v1/apps/${encodeURIComponent(appId)}/probe-l3`, {
-      method: "POST",
-    }),
-
-  // --- ERP Connector Lifecycle ---
-  updateERPConnector: (
-    id: string,
-    body: {
-      name?: string;
-      dsn?: string;
-      allowed_tables?: string[];
-      row_limit?: number;
-      timeout_ms?: number;
-      enabled?: boolean;
-    },
-  ) =>
-    requestJSON<Record<string, unknown>>(`/api/v1/erp-connectors/${encodeURIComponent(id)}`, {
-      method: "PATCH",
-      body: JSON.stringify(body),
-    }),
-
-  deleteERPConnector: (id: string) =>
-    requestJSON<{ deleted: string }>(`/api/v1/erp-connectors/${encodeURIComponent(id)}`, {
-      method: "DELETE",
-    }),
-
-  testERPConnector: (id: string) =>
-    requestJSON<TestERPConnectorResult>(`/api/v1/erp-connectors/${encodeURIComponent(id)}/test`, {
-      method: "POST",
-    }),
-
-  inspectERPSchema: (id: string) =>
-    requestJSON<ERPSchemaResponse>(`/api/v1/erp-connectors/${encodeURIComponent(id)}/schema`),
-
-  // --- SQPKG Dry-Run Inspect ---
-  inspectSQPKG: (spaceSlug: string, archiveBase64: string) =>
-    requestJSON<SQPKGInspectResult>(
-      `/api/v1/spaces/${encodeURIComponent(spaceSlug)}/sqpkg/inspect`,
-      {
-        method: "POST",
-        body: JSON.stringify({ archive_base64: archiveBase64 }),
-      },
-    ),
 
   // --- Extension Scaffold ---
   generateExtensionScaffold: (body: ExtensionScaffoldRequest) =>

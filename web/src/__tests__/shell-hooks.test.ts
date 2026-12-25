@@ -36,7 +36,6 @@ import {
   buildNormalizedDiffRows,
   buildPasteMatrixPlan,
   computeDiffStats,
-  formatSampleKitLabel,
 } from "../components/tables/table-diff-utils.ts";
 import type {
   AuthOrg,
@@ -741,14 +740,7 @@ describe("Issue #8 TablesView decomposition guardrails and extracted pure helper
     assert.match(shellWorkspaceSrc, /<ShellViewHost\s*\/>/);
   });
 
-  it("verifies extracted TablesView pure helpers (sample kit label, initial row payload, paste/clear plans, diff normalization, and live source cells)", () => {
-    assert.equal(formatSampleKitLabel("外贸报价单 / Trade Quote", true, "Fallback"), "外贸报价单");
-    assert.equal(
-      formatSampleKitLabel("外贸报价单 / Trade Quote", false, "Fallback"),
-      "Trade Quote",
-    );
-    assert.equal(formatSampleKitLabel("", true, "Fallback"), "Fallback");
-
+  it("verifies extracted TablesView pure helpers (initial row payload, paste/clear plans, diff normalization, and live source cells)", () => {
     const fields: TableField[] = [
       { id: "f1", table_id: "t1", field_key: "title", name: "Title", type: "text", position: 1 },
       {

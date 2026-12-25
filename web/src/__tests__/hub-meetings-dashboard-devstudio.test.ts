@@ -22,23 +22,6 @@ import {
   resolvePinnedMetricSpec,
 } from "../components/dashboard/dashboard-utils.ts";
 import {
-  buildL2StarterSource,
-  buildSandboxPreviewUrl,
-  defaultL2Source,
-  detectBuiltL2Release,
-  extractSourceObject,
-  formatArtifactBytes,
-  L2_FILE_TAB_OPTIONS,
-  l2DraftStorageKey,
-  logLevelTone,
-  mergeDeployLogs,
-  nextPatchSemver,
-  parseDeployLogEventPayload,
-  resolveInitialAppVersion,
-  resolveInitialL2SourceFromData,
-  sanitizeStarterTitle,
-} from "../components/dev-studio/devstudio-l2l3-helpers.ts";
-import {
   BUILTIN_SKILL_TEMPLATES,
   buildSkillFilterScopeOptions,
   extractLocalFrontmatterPreview,
@@ -71,13 +54,7 @@ import {
   toggleRecipeMeetingId,
 } from "../components/meetings/meeting-view-helpers.ts";
 import type { DashboardWidgetItem } from "../lib/api-ops.ts";
-import type {
-  DeployLogEntry,
-  DevAppItem,
-  DualLedgerResponse,
-  MeetingItem,
-  SkillItem,
-} from "../types.ts";
+import type { DualLedgerResponse, MeetingItem, SkillItem } from "../types.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SRC_DIR = path.resolve(__dirname, "..");
@@ -145,19 +122,6 @@ function makeSkill(overrides: Partial<SkillItem>): SkillItem {
     version: "1.0.0",
     enabled: true,
     content_md: "# Invoice Checker",
-    ...overrides,
-  };
-}
-
-function makeDevApp(overrides: Partial<DevAppItem>): DevAppItem {
-  return {
-    id: "app-1",
-    slug: "crm-mini",
-    name: "CRM Mini",
-    kind: "static_microapp",
-    enabled: true,
-    status: "active",
-    version: "v1.0.0",
     ...overrides,
   };
 }
@@ -683,194 +647,6 @@ describe("SkillsMcpTab pure helpers (skills-mcp-helpers.ts)", () => {
   });
 });
 
-describe("DevStudioL2L3Drawer pure helpers (devstudio-l2l3-helpers.ts)", () => {
-  it("generates zero-#hex L2 starter templates in zh/en and sanitizes HTML titles", () => {
-    assert.equal(L2_FILE_TAB_OPTIONS.length, 3);
-    assert.equal(sanitizeStarterTitle('<script>"CRM & Co"</script>'), "scriptCRM  Co/script");
-
-    const hexPattern = /#[0-9a-f]{3,8}\b/i;
-    const defaultEn = defaultL2Source("Sales <Board>", "en");
-    const defaultZh = defaultL2Source("", "zh");
-    assert.ok(defaultEn.entryHtml.includes("Sales Board"));
-    assert.ok(defaultZh.entryHtml.includes("FDBase L2 微应用"));
-
-    for (const bundle of [
-      defaultEn,
-      defaultZh,
-      buildL2StarterSource("dashboard", "Exec KPI"),
-      buildL2StarterSource("form", "Intake"),
-      buildL2StarterSource("widget", "Helper"),
-    ]) {
-      assert.equal(hexPattern.test(bundle.stylesCss), false, "Starter CSS must contain zero #hex");
-      assert.equal(hexPattern.test(bundle.entryHtml), false, "Starter HTML must contain zero #hex");
-      assert.equal(hexPattern.test(bundle.scriptJs), false, "Starter JS must contain zero #hex");
-    }
-  });
-
-  it("extracts L2 source objects, detects built releases, and resolves hydration precedence", () => {
-    assert.equal(l2DraftStorageKey("app-42"), "fdbase:devstudio:l2-draft:app-42");
-
-    assert.deepEqual(
-      extractSourceObject({
-        entry_html: "<p>hi</p>",
-        script_js: "console.log(1)",
-        styles_css: "body{}",
-      }),
-      { entryHtml: "<p>hi</p>", scriptJs: "console.log(1)", stylesCss: "body{}" },
-    );
-    assert.deepEqual(extractSourceObject({ entryHtml: "<div>ok</div>" }), {
-      entryHtml: "<div>ok</div>",
-      scriptJs: "",
-      stylesCss: "",
-    });
-    assert.equal(extractSourceObject(null), null);
-    assert.equal(extractSourceObject([]), null);
-
-    const appWithRelease = makeDevApp({
-      releases: [
-        {
-          version: "v1.0.0",
-          artifact_payload: {
-            kind: "l2_static_microapp",
-            entry_url: "/sandbox/crm/",
-            source: { entry_html: "<h1>persisted</h1>", script_js: "", styles_css: "" },
-          },
-        } as unknown as NonNullable<DevAppItem["releases"]>[number],
-      ],
-    });
-    const builtInfo = detectBuiltL2Release(appWithRelease);
-    assert.equal(builtInfo.built, true);
-    assert.equal(builtInfo.activeRelease?.version, "v1.0.0");
-
-    const fromRelease = resolveInitialL2SourceFromData({
-      app: appWithRelease,
-      activeRelease: builtInfo.activeRelease,
-      localDraft: { entryHtml: "<h1>draft</h1>", scriptJs: "", stylesCss: "" },
-      locale: "en",
-    });
-    assert.equal(fromRelease.hydratedFromPersisted, true);
-    assert.equal(fromRelease.source.entryHtml, "<h1>persisted</h1>");
-
-    const fromManifest = resolveInitialL2SourceFromData({
-      app: makeDevApp({
-        manifest_json: { l2_source: { entry_html: "<h1>manifest</h1>" } },
-      }),
-      activeRelease: null,
-      localDraft: { entryHtml: "<h1>draft</h1>", scriptJs: "", stylesCss: "" },
-      locale: "en",
-    });
-    assert.equal(fromManifest.hydratedFromPersisted, true);
-    assert.equal(fromManifest.source.entryHtml, "<h1>manifest</h1>");
-
-    const fromDraft = resolveInitialL2SourceFromData({
-      app: makeDevApp({}),
-      activeRelease: null,
-      localDraft: { entryHtml: "<h1>draft</h1>", scriptJs: "x", stylesCss: "y" },
-      locale: "en",
-    });
-    assert.equal(fromDraft.hydratedFromPersisted, true);
-    assert.equal(fromDraft.source.entryHtml, "<h1>draft</h1>");
-
-    const fromDefault = resolveInitialL2SourceFromData({
-      app: makeDevApp({ name: "My App" }),
-      activeRelease: null,
-      localDraft: null,
-      locale: "en",
-    });
-    assert.equal(fromDefault.hydratedFromPersisted, false);
-    assert.ok(fromDefault.source.entryHtml.includes("My App"));
-  });
-
-  it("computes semver bumps, byte formatting, log tones, SSE log merging, and preview URLs", () => {
-    assert.equal(nextPatchSemver("v1.2.3"), "v1.2.4");
-    assert.equal(nextPatchSemver("2.0.9"), "2.0.10");
-    assert.equal(nextPatchSemver("invalid"), "v1.0.1");
-    assert.equal(nextPatchSemver(undefined), "v1.0.1");
-
-    assert.deepEqual(
-      resolveInitialAppVersion(makeDevApp({ manifest_json: { initial_version: "v0.2.0" } })),
-      { hasAnyRelease: false, appVersion: "v0.2.0", initialNextVer: "v0.2.0" },
-    );
-    assert.deepEqual(
-      resolveInitialAppVersion(
-        makeDevApp({
-          current_version: "v1.4.0",
-          releases: [{ version: "v1.4.0" }],
-        }),
-      ),
-      { hasAnyRelease: true, appVersion: "v1.4.0", initialNextVer: "v1.4.1" },
-    );
-
-    assert.equal(formatArtifactBytes(0), "0 B");
-    assert.equal(formatArtifactBytes(512), "512 B");
-    assert.equal(formatArtifactBytes(2048), "2.0 KB");
-    assert.equal(formatArtifactBytes(1.5 * 1024 * 1024), "1.50 MB");
-
-    assert.equal(logLevelTone("ERROR"), "destructive");
-    assert.equal(logLevelTone("fatal"), "destructive");
-    assert.equal(logLevelTone("WARN"), "warning");
-    assert.equal(logLevelTone("info"), "neutral");
-
-    const baseLogs: DeployLogEntry[] = [
-      {
-        seq: 2,
-        app_id: "a1",
-        level: "info",
-        message: "Started",
-        timestamp: "2026-12-24T00:00:02Z",
-      },
-      { seq: 1, app_id: "a1", level: "info", message: "Init", timestamp: "2026-12-24T00:00:01Z" },
-    ];
-    const merged = mergeDeployLogs(baseLogs, [
-      {
-        seq: 2,
-        app_id: "a1",
-        level: "info",
-        message: "Started",
-        timestamp: "2026-12-24T00:00:02Z",
-      },
-      { seq: 3, app_id: "a1", level: "warn", message: "Slow", timestamp: "2026-12-24T00:00:03Z" },
-    ]);
-    assert.deepEqual(
-      merged.map((l) => l.seq),
-      [1, 2, 3],
-    );
-
-    // Enforces 200-entry rolling cap
-    const bigBatch: DeployLogEntry[] = Array.from({ length: 230 }, (_, i) => ({
-      seq: i + 1,
-      app_id: "a1",
-      level: "info",
-      message: `line-${i + 1}`,
-      timestamp: "2026-12-24T00:00:00Z",
-    }));
-    const capped = mergeDeployLogs([], bigBatch);
-    assert.equal(capped.length, 200);
-    assert.equal(capped[0]?.seq, 31);
-    assert.equal(capped[199]?.seq, 230);
-
-    const parsedSingle = parseDeployLogEventPayload(
-      JSON.stringify({ message: "Build ok", level: "info", stage: "build" }),
-      "app-9",
-      1700000000000,
-      "2026-12-24T01:02:03Z",
-    );
-    assert.equal(parsedSingle?.length, 1);
-    assert.equal(parsedSingle?.[0]?.app_id, "app-9");
-    assert.equal(parsedSingle?.[0]?.seq, 1700000000000);
-    assert.equal(parsedSingle?.[0]?.stage, "build");
-
-    const parsedBatch = parseDeployLogEventPayload(JSON.stringify({ items: baseLogs }), "app-9");
-    assert.equal(parsedBatch?.length, 2);
-    assert.equal(parseDeployLogEventPayload("not json", "app-9"), null);
-    assert.equal(parseDeployLogEventPayload("", "app-9"), null);
-
-    assert.equal(buildSandboxPreviewUrl("", 1), "");
-    assert.equal(buildSandboxPreviewUrl("/sandbox/crm/", 3), "/sandbox/crm/?_v=3");
-    assert.equal(buildSandboxPreviewUrl("/sandbox/crm/?x=1", 4), "/sandbox/crm/?x=1&_v=4");
-  });
-});
-
 describe("Decomposition LOC ceilings & static compliance guardrails", () => {
   const modifiedAndCreatedTsx = [
     "components/MeetingsView.tsx",
@@ -884,9 +660,6 @@ describe("Decomposition LOC ceilings & static compliance guardrails", () => {
     "components/dashboard/DashboardPinnedWidgetsSection.tsx",
     "components/dev-studio/SkillsMcpTab.tsx",
     "components/dev-studio/SkillsMcpDialogs.tsx",
-    "components/DevStudioL2L3Drawer.tsx",
-    "components/dev-studio/DevStudioL2Pane.tsx",
-    "components/dev-studio/DevStudioL3Pane.tsx",
   ];
 
   const modifiedAndCreatedTs = [
@@ -894,7 +667,6 @@ describe("Decomposition LOC ceilings & static compliance guardrails", () => {
     "components/meetings/useMeetingMutations.ts",
     "components/dashboard/dashboard-utils.ts",
     "components/dev-studio/skills-mcp-helpers.ts",
-    "components/dev-studio/devstudio-l2l3-helpers.ts",
   ];
 
   it("enforces <= 1,050 LOC ceiling on every modified/created .tsx file", () => {

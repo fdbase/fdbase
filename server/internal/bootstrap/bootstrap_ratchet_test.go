@@ -25,7 +25,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/modules/ontology"
 	"github.com/fdbase/fdbase/server/internal/modules/ragpgvector"
 	"github.com/fdbase/fdbase/server/internal/modules/refinery"
-	"github.com/fdbase/fdbase/server/internal/modules/samples"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
 	platformdb "github.com/fdbase/fdbase/server/internal/platform/db"
@@ -197,7 +196,6 @@ func TestAllFirstPartyModules_AuthoritativeManifestSSOT(t *testing.T) {
 		{"ontology", ontology.Manifest, ontology.ManifestV2},
 		{"ragpgvector", ragpgvector.Manifest, ragpgvector.ManifestV2},
 		{"refinery", refinery.Manifest, refinery.ManifestV2},
-		{"samples", samples.Manifest, samples.ManifestV2},
 		{"tables", tables.Manifest, tables.ManifestV2},
 		{"workflows", workflows.Manifest, workflows.ManifestV2},
 	}
@@ -275,16 +273,16 @@ func TestProfiles_MinimalFDEWorkspaceEnterprise_BootCleanlyWithAuthoritativeMani
 		{
 			name:           config.ProfileFDE,
 			expectActive:   []string{ontology.ModuleSlug, connectors.ModuleSlug, kb.ModuleSlug, tables.ModuleSlug, collab.ModuleSlug, devstudio.ModuleSlug, workflows.ModuleSlug, gitkb.ModuleSlug, kbconnectors.ModuleSlug},
-			expectInactive: []string{channels.ModuleSlug, samples.ModuleSlug, meetings.ModuleSlug},
+			expectInactive: []string{channels.ModuleSlug, meetings.ModuleSlug},
 		},
 		{
 			name:           config.ProfileWorkspace,
-			expectActive:   []string{kb.ModuleSlug, tables.ModuleSlug, channels.ModuleSlug, samples.ModuleSlug, collab.ModuleSlug, ontology.ModuleSlug},
+			expectActive:   []string{kb.ModuleSlug, tables.ModuleSlug, channels.ModuleSlug, collab.ModuleSlug, ontology.ModuleSlug},
 			expectInactive: []string{devstudio.ModuleSlug, gitkb.ModuleSlug, workflows.ModuleSlug, meetings.ModuleSlug},
 		},
 		{
 			name:         config.ProfileEnterprise,
-			expectActive: []string{kb.ModuleSlug, tables.ModuleSlug, channels.ModuleSlug, samples.ModuleSlug, devstudio.ModuleSlug, workflows.ModuleSlug, gitkb.ModuleSlug, collab.ModuleSlug, kbconnectors.ModuleSlug, connectors.ModuleSlug, meetings.ModuleSlug, ontology.ModuleSlug},
+			expectActive: []string{kb.ModuleSlug, tables.ModuleSlug, channels.ModuleSlug, devstudio.ModuleSlug, workflows.ModuleSlug, gitkb.ModuleSlug, collab.ModuleSlug, kbconnectors.ModuleSlug, connectors.ModuleSlug, meetings.ModuleSlug, ontology.ModuleSlug},
 		},
 	}
 
@@ -332,7 +330,6 @@ func TestProfiles_MinimalFDEWorkspaceEnterprise_BootCleanlyWithAuthoritativeMani
 			if enabled[tables.ModuleSlug] {
 				SetService(bag, CapTablesStore, tables.NewStoreWithPools(tk.Pool, tk.Pool, tables.WithEventBus(tk.EventBus)))
 			}
-			SetService(bag, CapDevLogHub, devstudio.NewLogHub(8))
 
 			st := &BuiltinBootstrapState{
 				Cfg:           cfg,

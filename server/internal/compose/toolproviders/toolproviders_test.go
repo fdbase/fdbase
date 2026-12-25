@@ -219,7 +219,7 @@ func TestAllToolProviders_PG17Integration(t *testing.T) {
 	}
 	tblStore := tables.NewStore(k.Pool)
 	wfSvc := workflows.NewService(k.Pool, nil, k.EventBus)
-	devSvc, err := devstudio.NewService(devstudio.ServiceConfig{Pool: k.Pool, Vault: k.Vault, ArtifactsDir: k.DataDir})
+	devSvc, err := devstudio.NewService(devstudio.ServiceConfig{Pool: k.Pool, Vault: k.Vault})
 	if err != nil {
 		t.Fatalf("devstudio.NewService: %v", err)
 	}
@@ -689,7 +689,6 @@ func TestAllToolProviders_PG17Integration(t *testing.T) {
 		devSvcLocal, err := devstudio.NewService(devstudio.ServiceConfig{
 			Pool:                 k.Pool,
 			Vault:                k.Vault,
-			ArtifactsDir:         k.DataDir,
 			AllowPrivateWebhooks: true,
 		})
 		if err != nil {

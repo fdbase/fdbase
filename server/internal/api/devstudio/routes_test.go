@@ -18,26 +18,21 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/fdbase/fdbase/server/internal/api/httpx"
-	"github.com/fdbase/fdbase/server/internal/compose/apibridge"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
-	"github.com/fdbase/fdbase/server/internal/modules/kb"
-	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	moddevstudio "github.com/fdbase/fdbase/server/internal/modules/devstudio"
-	modworkflows "github.com/fdbase/fdbase/server/internal/modules/workflows"
+	platformwebhooks "github.com/fdbase/fdbase/server/internal/platform/webhooks"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
 )
 
 type devStudioTestEnv struct {
-	tk      *testkernel.TestKernel
-	svc     *moddevstudio.Service
-	tables  *tables.Store
-	vfs     *kb.VFSService
-	wf      *modworkflows.Service
-	handler *Handler
-	server  *httptest.Server
+	tk       *testkernel.TestKernel
+	svc      *moddevstudio.Service
+	webhooks *platformwebhooks.Service
+	handler  *Handler
+	server   *httptest.Server
 }
 
-func newDevStudioTestEnv(t *testing.T, withAuxModules bool) *devStudioTestEnv {
+func newDevStudioTestEnv(t *testing.T) *devStudioTestEnv {
 	t.Helper()
 	tk := testkernel.NewTestKernel(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -52,50 +47,24 @@ func newDevStudioTestEnv(t *testing.T, withAuxModules bool) *devStudioTestEnv {
 		DirectPool:           tk.Pool,
 		Vault:                tk.Vault,
 		EventBus:             tk.EventBus,
-		ArtifactsDir:         t.TempDir(),
-		AllowSelfDBERP:       true,
 		AllowPrivateWebhooks: true,
-		Compute:              tk.Compute,
 	})
 	if err != nil {
 		t.Fatalf("moddevstudio.NewService: %v", err)
 	}
 
-	var (
-		tblStore *tables.Store
-		vfsSvc   *kb.VFSService
-		wfSvc    *modworkflows.Service
-	)
-	if withAuxModules {
-		if err := tables.Migrate(ctx, tk.Pool); err != nil {
-			t.Fatalf("tables.Migrate: %v", err)
-		}
-		if err := kb.Migrate(ctx, tk.Pool); err != nil {
-			t.Fatalf("kb.Migrate: %v", err)
-		}
-		if err := modworkflows.Migrate(ctx, tk.Pool); err != nil {
-			t.Fatalf("workflows.Migrate: %v", err)
-		}
-		tblStore = tables.NewStore(tk.Pool)
-		vfsSvc, err = kb.NewVFSService(kb.VFSConfig{
-			DataDir:   t.TempDir(),
-			Pool:      tk.Pool,
-			EventBus:  tk.EventBus,
-			BlobStore: tk.BlobStore,
-		})
-		if err != nil {
-			t.Fatalf("kb.NewVFSService: %v", err)
-		}
-		wfSvc = modworkflows.NewService(tk.Pool, nil, tk.EventBus)
-	}
+	whSvc := platformwebhooks.NewService(platformwebhooks.Config{
+		Pool:                 tk.Pool,
+		Vault:                tk.Vault,
+		AllowPrivateWebhooks: true,
+		AllowLoopback:        true,
+	})
 
 	h := &Handler{
 		Auth:      tk.Auth,
 		Store:     tk.Store,
 		DevStudio: svc,
-		Tables:    apibridge.NewTables(tblStore),
-		KBVFS:     apibridge.NewKBVFS(vfsSvc),
-		Workflows: apibridge.NewWorkflowExport(wfSvc),
+		Webhooks:  whSvc,
 	}
 
 	r := chi.NewRouter()
@@ -104,17 +73,7 @@ func newDevStudioTestEnv(t *testing.T, withAuxModules bool) *devStudioTestEnv {
 		r.With(auth.OptionalAuth(tk.Auth, "")).MethodFunc(method, pattern, fn)
 	})
 	r.Group(func(pr chi.Router) {
-		optAuth := auth.OptionalAuth(tk.Auth, "")
-		pr.Use(func(next http.Handler) http.Handler {
-			authed := optAuth(next)
-			return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				if strings.HasPrefix(req.Header.Get("Authorization"), "Bearer "+moddevstudio.NodeTokenPrefix) {
-					next.ServeHTTP(w, req)
-					return
-				}
-				authed.ServeHTTP(w, req)
-			})
-		})
+		pr.Use(auth.OptionalAuth(tk.Auth, ""))
 		api := humachi.New(pr, huma.DefaultConfig("DevStudio Test", "1.0.0"))
 		h.RegisterHuma(api)
 	})
@@ -123,13 +82,11 @@ func newDevStudioTestEnv(t *testing.T, withAuxModules bool) *devStudioTestEnv {
 	t.Cleanup(srv.Close)
 
 	return &devStudioTestEnv{
-		tk:      tk,
-		svc:     svc,
-		tables:  tblStore,
-		vfs:     vfsSvc,
-		wf:      wfSvc,
-		handler: h,
-		server:  srv,
+		tk:       tk,
+		svc:      svc,
+		webhooks: whSvc,
+		handler:  h,
+		server:   srv,
 	}
 }
 
@@ -175,8 +132,6 @@ func TestDevStudioErrorMapperParity(t *testing.T) {
 		err    error
 		status int
 	}{
-		{"invalid node token", fmt.Errorf("w: %w", moddevstudio.ErrInvalidNodeToken), http.StatusUnauthorized},
-		{"table not allowed", fmt.Errorf("w: %w", moddevstudio.ErrTableNotAllowed), http.StatusForbidden},
 		{"permission denied", fmt.Errorf("w: %w", moddevstudio.ErrPermissionDenied), http.StatusForbidden},
 		{"not found", fmt.Errorf("w: %w", moddevstudio.ErrNotFound), http.StatusNotFound},
 		{"release not found", fmt.Errorf("w: %w", moddevstudio.ErrReleaseNotFound), http.StatusNotFound},
@@ -185,11 +140,6 @@ func TestDevStudioErrorMapperParity(t *testing.T) {
 		{"invalid input", fmt.Errorf("w: %w", moddevstudio.ErrInvalidInput), http.StatusBadRequest},
 		{"invalid tone blocks", fmt.Errorf("w: %w", moddevstudio.ErrInvalidToneBlocks), http.StatusBadRequest},
 		{"malicious skill", fmt.Errorf("w: %w", moddevstudio.ErrMaliciousSkill), http.StatusBadRequest},
-		{"unsafe sql", fmt.Errorf("w: %w", moddevstudio.ErrUnsafeSQL), http.StatusBadRequest},
-		{"unsupported driver", fmt.Errorf("w: %w", moddevstudio.ErrUnsupportedDriver), http.StatusBadRequest},
-		{"unsafe sqpkg", fmt.Errorf("w: %w", moddevstudio.ErrUnsafeSQPKG), http.StatusBadRequest},
-		{"unsafe artifact", fmt.Errorf("w: %w", moddevstudio.ErrUnsafeArtifact), http.StatusBadRequest},
-		{"health check failed", fmt.Errorf("w: %w", moddevstudio.ErrHealthCheckFailed), http.StatusBadGateway},
 		{"database required", fmt.Errorf("w: %w", moddevstudio.ErrDatabaseRequired), http.StatusServiceUnavailable},
 		{"vault required", fmt.Errorf("w: %w", moddevstudio.ErrVaultRequired), http.StatusServiceUnavailable},
 	}
@@ -208,12 +158,8 @@ func TestDevStudioErrorMapperParity(t *testing.T) {
 	}
 }
 
-func TestPublicRoutes_NilServiceDegradedAndSkillScan(t *testing.T) {
+func TestNilServiceDegradedAndSkillScan(t *testing.T) {
 	h := &Handler{}
-	pub := h.PublicRoutes()
-	if len(pub) != 1 || pub[0].Method != http.MethodPost || pub[0].Path != "/api/v1/devstudio/compute-nodes/heartbeat" || !pub[0].RequireNodeToken {
-		t.Fatalf("unexpected PublicRoutes: %+v", pub)
-	}
 
 	r := chi.NewRouter()
 	r.Use(httpx.CaptureRequestMeta(nil, ""))
@@ -228,7 +174,6 @@ func TestPublicRoutes_NilServiceDegradedAndSkillScan(t *testing.T) {
 		"/api/v1/apps",
 		"/api/v1/skills",
 		"/api/v1/mcp-servers",
-		"/api/v1/erp-connectors",
 		"/api/v1/devstudio/webhooks",
 		"/api/v1/devstudio/webhook-deliveries",
 	} {
@@ -239,7 +184,7 @@ func TestPublicRoutes_NilServiceDegradedAndSkillScan(t *testing.T) {
 		}
 	}
 
-	// Mutating / action / raw endpoints return 503 when DevStudio is nil
+	// Mutating / action endpoints return 503 when DevStudio/Webhooks is nil
 	for _, tc := range []struct {
 		method string
 		path   string
@@ -250,9 +195,6 @@ func TestPublicRoutes_NilServiceDegradedAndSkillScan(t *testing.T) {
 		{http.MethodPost, "/api/v1/apps/a/rollback", `{}`},
 		{http.MethodDelete, "/api/v1/apps/a", ""},
 		{http.MethodGet, "/api/v1/apps/a/releases", ""},
-		{http.MethodPost, "/api/v1/apps/a/build-l2", `{}`},
-		{http.MethodPost, "/api/v1/apps/a/deploy-l3", `{"version":"v1"}`},
-		{http.MethodPost, "/api/v1/apps/a/probe-l3", `{}`},
 		{http.MethodPost, "/api/v1/skills", `{"slug":"s"}`},
 		{http.MethodPatch, "/api/v1/skills/s", `{}`},
 		{http.MethodDelete, "/api/v1/skills/s", ""},
@@ -261,24 +203,12 @@ func TestPublicRoutes_NilServiceDegradedAndSkillScan(t *testing.T) {
 		{http.MethodDelete, "/api/v1/mcp-servers/m", ""},
 		{http.MethodPost, "/api/v1/mcp-servers/m/probe", ""},
 		{http.MethodPost, "/api/v1/mcp-servers/m/tools/call", `{"tool_name":"t"}`},
-		{http.MethodPost, "/api/v1/erp-connectors", `{"slug":"e","dsn":"postgres://u@h/db","allowed_tables":["t"]}`},
-		{http.MethodPost, "/api/v1/erp-connectors/e/query", `{"sql":"SELECT 1"}`},
-		{http.MethodPatch, "/api/v1/erp-connectors/e", `{}`},
-		{http.MethodDelete, "/api/v1/erp-connectors/e", ""},
-		{http.MethodPost, "/api/v1/erp-connectors/e/test", ""},
-		{http.MethodGet, "/api/v1/erp-connectors/e/schema", ""},
 		{http.MethodPost, "/api/v1/devstudio/webhooks", `{"url":"https://example.com/h"}`},
 		{http.MethodPatch, "/api/v1/devstudio/webhooks/w", `{}`},
 		{http.MethodDelete, "/api/v1/devstudio/webhooks/w", ""},
 		{http.MethodPost, "/api/v1/devstudio/webhooks/w/rotate-secret", ""},
 		{http.MethodPost, "/api/v1/devstudio/webhooks/w/test", `{}`},
 		{http.MethodPost, "/api/v1/devstudio/webhook-deliveries/d/replay", ""},
-		{http.MethodPost, "/api/v1/spaces/sp/sqpkg/inspect", `{"archive_base64":"QQ=="}`},
-		{http.MethodPost, "/api/v1/devstudio/compute-nodes/heartbeat", `{"slug":"n"}`},
-		{http.MethodPost, "/api/v1/spaces/sp/sqpkg/export", ""},
-		{http.MethodPost, "/api/v1/spaces/sp/sqpkg/import", ""},
-		{http.MethodGet, "/api/v1/apps/a/logs", ""},
-		{http.MethodGet, "/apps/a", ""},
 	} {
 		var bodyReader io.Reader
 		if tc.body != "" {
@@ -313,8 +243,8 @@ func TestPublicRoutes_NilServiceDegradedAndSkillScan(t *testing.T) {
 	}
 }
 
-func TestAppsLifecycleBuildL2DeployL3ProbeAndRBAC(t *testing.T) {
-	env := newDevStudioTestEnv(t, false)
+func TestAppsLifecycleAndRBAC(t *testing.T) {
+	env := newDevStudioTestEnv(t)
 	owner := &env.tk.Owner
 	member := env.tk.CreateUser(t, "devmember", "devmember@testkernel.local", "MemberPass!2026", auth.RoleMember)
 
@@ -397,63 +327,7 @@ func TestAppsLifecycleBuildL2DeployL3ProbeAndRBAC(t *testing.T) {
 		t.Fatalf("expected active v1.0.0 after rollback, got %+v", rbView)
 	}
 
-	// 4. Build L2 app (with omitted version so auto-version is exercised)
-	resp, raw = env.doJSON(t, owner, http.MethodPost, "/api/v1/apps/"+created.ID+"/build-l2", map[string]any{
-		"entry_html": "<html><body><h1>Orders</h1><script src=\"./app.js\"></script></body></html>",
-		"script_js":  "console.log('orders');",
-		"styles_css": "body{margin:0}",
-	}, nil)
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"version":"v0.1.`) {
-		t.Fatalf("build-l2 expected 200 with auto version, got %d: %s", resp.StatusCode, raw)
-	}
-
-	// 5. L3 container app deploy + probe
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/healthz" {
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte("ok"))
-			return
-		}
-		w.WriteHeader(http.StatusServiceUnavailable)
-	}))
-	defer upstream.Close()
-
-	resp, raw = env.doJSON(t, owner, http.MethodPost, "/api/v1/apps", map[string]any{
-		"slug":         "billing-svc",
-		"name":         "Billing Service",
-		"kind":         moddevstudio.AppKindContainer,
-		"upstream_url": upstream.URL,
-		"manifest":     map[string]any{"port": 8080},
-	}, nil)
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("create L3 app expected 201, got %d: %s", resp.StatusCode, raw)
-	}
-	var l3App DevAppView
-	_ = json.Unmarshal(raw, &l3App)
-
-	resp, raw = env.doJSON(t, owner, http.MethodPost, "/api/v1/apps/"+l3App.ID+"/deploy-l3", map[string]any{
-		"version":          "v1.0.0",
-		"healthcheck_path": "/healthz",
-		"staging_url":      upstream.URL,
-	}, nil)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("deploy-l3 expected 200, got %d: %s", resp.StatusCode, raw)
-	}
-	var deployView L3DeployView
-	_ = json.Unmarshal(raw, &deployView)
-	if !deployView.Healthy || deployView.HealthStatus != "healthy" || deployView.ActiveVersion != "v1.0.0" {
-		t.Fatalf("unexpected L3DeployView: %+v", deployView)
-	}
-
-	resp, raw = env.doJSON(t, owner, http.MethodPost, "/api/v1/apps/"+l3App.ID+"/probe-l3", map[string]any{
-		"staging_url":      upstream.URL,
-		"healthcheck_path": "/healthz",
-	}, nil)
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"healthy":true`) {
-		t.Fatalf("probe-l3 expected 200 healthy, got %d: %s", resp.StatusCode, raw)
-	}
-
-	// 6. Delete app + verify 404 on subsequent delete
+	// 4. Delete app + verify 404 on subsequent delete
 	resp, raw = env.doJSON(t, owner, http.MethodDelete, "/api/v1/apps/"+created.ID, nil, nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), created.ID) {
 		t.Fatalf("delete app expected 200, got %d: %s", resp.StatusCode, raw)
@@ -464,8 +338,8 @@ func TestAppsLifecycleBuildL2DeployL3ProbeAndRBAC(t *testing.T) {
 	}
 }
 
-func TestSkillsMCPERPWebhooksAndComputeHeartbeatHTTP(t *testing.T) {
-	env := newDevStudioTestEnv(t, false)
+func TestSkillsMCPAndWebhooksHTTP(t *testing.T) {
+	env := newDevStudioTestEnv(t)
 	owner := &env.tk.Owner
 	member := env.tk.CreateUser(t, "api_member", "api_member@testkernel.local", "MemberPass!2026", auth.RoleMember)
 	readonlyMember := env.tk.CreateUser(t, "api_ro", "api_ro@testkernel.local", "ReadOnlyPass!2026", auth.RoleMember)
@@ -576,62 +450,6 @@ func TestSkillsMCPERPWebhooksAndComputeHeartbeatHTTP(t *testing.T) {
 		t.Fatalf("delete mcp server expected 200, got %d", resp.StatusCode)
 	}
 
-	// --- ERP Connectors CRUD + Test + Schema + Query ---
-	resp, raw = env.doJSON(t, owner, http.MethodPost, "/api/v1/erp-connectors", map[string]any{
-		"slug":           "erp-pg",
-		"name":           "ERP PG",
-		"driver":         moddevstudio.ERPDriverPostgres,
-		"dsn":            env.tk.DSN,
-		"allowed_tables": []string{"spaces"},
-	}, nil)
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("create erp connector expected 201, got %d: %s", resp.StatusCode, raw)
-	}
-	var erpConn moddevstudio.ERPConnector
-	_ = json.Unmarshal(raw, &erpConn)
-
-	resp, raw = env.doJSON(t, owner, http.MethodGet, "/api/v1/erp-connectors", nil, nil)
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), erpConn.ID) {
-		t.Fatalf("list erp connectors failed: %d %s", resp.StatusCode, raw)
-	}
-	resp, raw = env.doJSON(t, owner, http.MethodPost, "/api/v1/erp-connectors/"+erpConn.ID+"/test", nil, nil)
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"ok":true`) {
-		t.Fatalf("test erp connector failed: %d %s", resp.StatusCode, raw)
-	}
-	resp, raw = env.doJSON(t, &member, http.MethodGet, "/api/v1/erp-connectors/"+erpConn.ID+"/schema", nil, nil)
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"spaces"`) {
-		t.Fatalf("inspect erp schema failed: %d %s", resp.StatusCode, raw)
-	}
-	// Query by slug, missing connector -> 404, non-whitelisted table -> 403
-	resp, raw = env.doJSON(t, &member, http.MethodPost, "/api/v1/erp-connectors/"+erpConn.Slug+"/query", map[string]any{
-		"sql": "SELECT slug FROM spaces",
-	}, nil)
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), "eng-hub") {
-		t.Fatalf("query erp connector failed: %d %s", resp.StatusCode, raw)
-	}
-	resp, _ = env.doJSON(t, &member, http.MethodPost, "/api/v1/erp-connectors/does-not-exist/query", map[string]any{
-		"sql": "SELECT slug FROM spaces",
-	}, nil)
-	if resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("missing erp connector query expected 404, got %d", resp.StatusCode)
-	}
-	resp, _ = env.doJSON(t, &member, http.MethodPost, "/api/v1/erp-connectors/"+erpConn.ID+"/query", map[string]any{
-		"sql": "SELECT username FROM users",
-	}, nil)
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("disallowed table erp query expected 403, got %d", resp.StatusCode)
-	}
-	resp, raw = env.doJSON(t, owner, http.MethodPatch, "/api/v1/erp-connectors/"+erpConn.ID, map[string]any{
-		"name": "ERP PG Updated",
-	}, nil)
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), "ERP PG Updated") {
-		t.Fatalf("patch erp connector failed: %d %s", resp.StatusCode, raw)
-	}
-	resp, _ = env.doJSON(t, owner, http.MethodDelete, "/api/v1/erp-connectors/"+erpConn.ID, nil, nil)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("delete erp connector expected 200, got %d", resp.StatusCode)
-	}
-
 	// --- Webhooks CRUD + Rotate + Test + Deliveries + Replay ---
 	whSink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -647,7 +465,7 @@ func TestSkillsMCPERPWebhooksAndComputeHeartbeatHTTP(t *testing.T) {
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("create webhook expected 201, got %d: %s", resp.StatusCode, raw)
 	}
-	var createdWH moddevstudio.CreatedWebhookEndpoint
+	var createdWH platformwebhooks.CreatedWebhookEndpoint
 	_ = json.Unmarshal(raw, &createdWH)
 
 	resp, raw = env.doJSON(t, owner, http.MethodGet, "/api/v1/devstudio/webhooks", nil, nil)
@@ -670,7 +488,7 @@ func TestSkillsMCPERPWebhooksAndComputeHeartbeatHTTP(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("test webhook expected 200, got %d: %s", resp.StatusCode, raw)
 	}
-	var deliv moddevstudio.WebhookDelivery
+	var deliv platformwebhooks.WebhookDelivery
 	_ = json.Unmarshal(raw, &deliv)
 	if deliv.Status != "succeeded" {
 		t.Fatalf("unexpected webhook test delivery: %+v", deliv)
@@ -686,51 +504,5 @@ func TestSkillsMCPERPWebhooksAndComputeHeartbeatHTTP(t *testing.T) {
 	resp, _ = env.doJSON(t, owner, http.MethodDelete, "/api/v1/devstudio/webhooks/"+createdWH.ID, nil, nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("delete webhook expected 200, got %d", resp.StatusCode)
-	}
-
-	// --- Compute Node Heartbeat Alias (session + node token + unauthorized) ---
-	resp, raw = env.doJSON(t, owner, http.MethodPost, "/api/v1/devstudio/compute-nodes/heartbeat", map[string]any{
-		"slug":          "gpu-node-1",
-		"name":          "GPU Node 1",
-		"kind":          moddevstudio.NodeKindRemoteGPU,
-		"runtime_driver": moddevstudio.RuntimeDriverProcess,
-		"max_slots":     2,
-		"lease_ttl_sec": 60,
-	}, nil)
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), "gpu-node-1") {
-		t.Fatalf("owner compute heartbeat failed: %d %s", resp.StatusCode, raw)
-	}
-
-	enrolled, err := env.svc.EnrollComputeNode(context.Background(), moddevstudio.EnrollComputeNodeInput{
-		OrgID:       env.tk.Org.ID,
-		ActorUserID: env.tk.Owner.User.ID,
-		ActorRole:   auth.RoleOwner,
-		Scope:       moddevstudio.NodeScopeOrg,
-		Slug:        "tok-node-1",
-		Name:        "Token Node 1",
-		Kind:        moddevstudio.NodeKindServer,
-	})
-	if err != nil {
-		t.Fatalf("EnrollComputeNode: %v", err)
-	}
-	resp, raw = env.doJSON(t, nil, http.MethodPost, "/api/v1/devstudio/compute-nodes/heartbeat", map[string]any{
-		"slug":          "tok-node-1",
-		"max_slots":     8,
-		"lease_ttl_sec": 60,
-	}, map[string]string{"Authorization": "Bearer " + enrolled.NodeToken})
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"max_slots":8`) {
-		t.Fatalf("node-token heartbeat failed: %d %s", resp.StatusCode, raw)
-	}
-	resp, _ = env.doJSON(t, nil, http.MethodPost, "/api/v1/devstudio/compute-nodes/heartbeat", map[string]any{
-		"slug": "tok-node-1",
-	}, map[string]string{"Authorization": "Bearer " + moddevstudio.NodeTokenPrefix + "invalid"})
-	if resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("invalid node-token heartbeat expected 401, got %d", resp.StatusCode)
-	}
-	resp, _ = env.doJSON(t, &member, http.MethodPost, "/api/v1/devstudio/compute-nodes/heartbeat", map[string]any{
-		"slug": "gpu-node-1",
-	}, nil)
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("member heartbeat expected 403, got %d", resp.StatusCode)
 	}
 }

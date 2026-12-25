@@ -21,7 +21,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/refinery"
-	"github.com/fdbase/fdbase/server/internal/modules/samples"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/platform/crypto"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
@@ -157,7 +156,7 @@ func TestB3SecurityAndOverhaulEndpoints_PG17(t *testing.T) {
 	searchSvc := kb.NewSearchService(pool)
 	tableStore := tables.NewStore(pool, tables.WithEventBus(bus))
 	approvalSvc := approvals.NewService(pool, bus)
-	devMod, err := devstudio.NewModule(devstudio.ServiceConfig{Pool: pool, DirectPool: pool, Vault: vault, EventBus: bus, ArtifactsDir: dir})
+	devMod, err := devstudio.NewModule(devstudio.ServiceConfig{Pool: pool, DirectPool: pool, Vault: vault, EventBus: bus})
 	if err != nil {
 		t.Fatalf("devstudio.NewModule: %v", err)
 	}
@@ -247,26 +246,10 @@ func TestB3SecurityAndOverhaulEndpoints_PG17(t *testing.T) {
 		t.Fatalf("SECURITY: viewer must get 403 on PUT spaces/org-all/file, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	// P0-2: Viewer MUST be blocked (403) from querying ERP connector!
-	t.Setenv("FDBASE_ALLOW_SELF_DB_ERP", "true")
-	erpBody, _ := json.Marshal(map[string]any{
-		"slug":           "b3-erp",
-		"name":           "B3 ERP",
-		"driver":         "postgres",
-		"dsn":            cfg.ConnString(),
-		"allowed_tables": []string{"spaces"},
-	})
-	rec = doReq(http.MethodPost, "/api/v1/erp-connectors", ownerCookie, string(erpBody))
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("create ERP connector failed: %d %s", rec.Code, rec.Body.String())
-	}
-	var erp struct {
-		ID string `json:"id"`
-	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &erp)
-	rec = doReq(http.MethodPost, "/api/v1/erp-connectors/"+erp.ID+"/query", viewerCookie, `{"sql":"SELECT slug FROM spaces"}`)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("SECURITY: viewer must get 403 on ERP query, got %d: %s", rec.Code, rec.Body.String())
+	// P0-2: Retired ERP connector endpoints must remain unmounted (404).
+	rec = doReq(http.MethodGet, "/api/v1/erp-connectors", ownerCookie, "")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for retired GET /api/v1/erp-connectors, got %d: %s", rec.Code, rec.Body.String())
 	}
 
 	// P0-3: Viewer MUST be blocked (403) from creating approvals!
@@ -315,15 +298,44 @@ func TestB3SecurityAndOverhaulEndpoints_PG17(t *testing.T) {
 		t.Fatalf("cancel approval failed: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// Install sales-crm-starter sample kit & test Tables CSV export/import + Aggregate + Views + Revisions!
-	rec = doReq(http.MethodPost, "/api/v1/spaces/org-all/samples/"+samples.KitSalesCRMStarter+"/install", ownerCookie, `{}`)
-	if rec.Code != http.StatusOK && rec.Code != http.StatusCreated {
-		t.Fatalf("install sales-crm-starter failed: %d %s", rec.Code, rec.Body.String())
+	// Create CRM pipeline table directly & test Tables CSV export/import + Aggregate + Views + Revisions!
+	rec = doReq(http.MethodPost, "/api/v1/spaces/org-all/tables", ownerCookie, `{
+		"slug": "sales_crm_deals",
+		"name": "Sales CRM Deals",
+		"approval_lock_fields": ["fld_deal_value_usd", "fld_discount_pct"],
+		"fields": [
+			{"field_key":"fld_deal_id","name":"Deal ID","type":"text","position":1},
+			{"field_key":"fld_deal_name","name":"Deal Name","type":"text","position":2},
+			{"field_key":"fld_account_name","name":"Account","type":"text","position":3},
+			{"field_key":"fld_stage","name":"Stage","type":"text","position":4},
+			{"field_key":"fld_deal_value_usd","name":"Deal Value USD","type":"number","position":5},
+			{"field_key":"fld_discount_pct","name":"Discount Pct","type":"number","position":6},
+			{"field_key":"fld_win_probability_pct","name":"Win Probability Pct","type":"number","position":7}
+		]
+	}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create sales_crm_deals table failed: %d %s", rec.Code, rec.Body.String())
 	}
-	var sampleRes struct {
-		TableID string `json:"table_id"`
+	var createdCRMTbl struct {
+		Table struct {
+			ID string `json:"id"`
+		} `json:"table"`
 	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &sampleRes)
+	_ = json.Unmarshal(rec.Body.Bytes(), &createdCRMTbl)
+	sampleRes := struct{ TableID string }{TableID: createdCRMTbl.Table.ID}
+	if _, err := tableStore.UpsertRecord(tables.WithApprovedExecution(tables.WithSystemGovernanceBypass(ctx), "test-seed"), sampleRes.TableID, tables.Actor{Type: tables.ActorSystem, ID: "test-seed"}, tables.UpsertRecordInput{
+		Data: map[string]any{
+			"fld_deal_id":             "OPP-2026-014",
+			"fld_deal_name":           "Horizon Renewal",
+			"fld_account_name":        "Horizon",
+			"fld_stage":               "negotiation",
+			"fld_deal_value_usd":      48000,
+			"fld_discount_pct":        8,
+			"fld_win_probability_pct": 70,
+		},
+	}); err != nil {
+		t.Fatalf("seed CRM deal record failed: %v", err)
+	}
 
 	// Table Aggregate by fld_stage
 	rec = doReq(http.MethodGet, "/api/v1/tables/"+sampleRes.TableID+"/aggregate?group_by=fld_stage&metric=sum&metric_field=fld_deal_value_usd", ownerCookie, "")
@@ -358,12 +370,6 @@ func TestB3SecurityAndOverhaulEndpoints_PG17(t *testing.T) {
 	rec = doReq(http.MethodGet, "/api/v1/tables/"+sampleRes.TableID+"/revisions", ownerCookie, "")
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"items":[{`) {
 		t.Fatalf("table-wide GET /revisions failed: %d %s", rec.Code, rec.Body.String())
-	}
-
-	// Sample kit alias `trade-quote-starter` -> `trade-quote-bilingual`
-	rec = doReq(http.MethodPost, "/api/v1/spaces/org-all/samples/trade-quote-starter/install", ownerCookie, `{}`)
-	if rec.Code != http.StatusOK && rec.Code != http.StatusCreated {
-		t.Fatalf("install trade-quote-starter alias failed: %d %s", rec.Code, rec.Body.String())
 	}
 
 	// Space file versions + version_id rollback + move + reindex + soft-delete + trash + restore

@@ -532,8 +532,6 @@ func TestCLI_ModulesOpsStudioAndUpdateBackupErrorAndTableBranches(t *testing.T) 
 		switch {
 		case r.URL.Path == "/api/v1/workflows/wf1/trigger":
 			_, _ = w.Write([]byte(`{"id":"run_1","workflow_id":"wf1","status":"completed","nodes":[{}]}`))
-		case r.URL.Path == "/api/v1/spaces/sales/sqpkg/export":
-			_, _ = w.Write([]byte("PK\x03\x04dummy-zip"))
 		case r.URL.Path == "/api/v1/system/update/import":
 			_, _ = w.Write([]byte(`{"imported":true}`))
 		case r.URL.Path == "/api/v1/spaces/sales/backlinks":
@@ -555,16 +553,6 @@ func TestCLI_ModulesOpsStudioAndUpdateBackupErrorAndTableBranches(t *testing.T) 
 	}
 	if !strings.Contains(stdout.String(), "RUN_ID") || !strings.Contains(stdout.String(), "run_1") {
 		t.Fatalf("expected workflow run table, got: %s", stdout.String())
-	}
-
-	// SQPKG export --table (covers renderSQPKGExportTable & nested dir creation)
-	outZip := filepath.Join(t.TempDir(), "nested", "pack.sqpkg.zip")
-	env, stdout, stderr = newMockCLIEnv(srv, nil, nil)
-	if code := run(context.Background(), []string{"sqpkg", "export", "--space", "sales", "--out", outZip, "--table"}, env); code != ExitOK {
-		t.Fatalf("sqpkg export table failed: %d %s %s", code, stdout.String(), stderr.String())
-	}
-	if !strings.Contains(stdout.String(), "OUTPUT_PATH") {
-		t.Fatalf("expected sqpkg export table, got: %s", stdout.String())
 	}
 
 	// Backlinks edges fallback table, git sync commit_sha fallback table, ext list health fallback table
@@ -598,9 +586,6 @@ func TestCLI_ModulesOpsStudioAndUpdateBackupErrorAndTableBranches(t *testing.T) 
 		renderComputeNodesTable,
 		renderAppsTable,
 		renderSingleAppTable,
-		renderERPQueryTable,
-		renderSQPKGExportTable,
-		renderSQPKGImportTable,
 		renderUpdateStatusTable,
 		renderUpdatePlanTable,
 		renderBackupsTable,
@@ -651,10 +636,6 @@ func TestCLI_ModulesOpsStudioAndUpdateBackupErrorAndTableBranches(t *testing.T) 
 		{"app"}, {"app", "nope"}, {"app", "list", "--bad"}, {"app", "list", "--format", "x"},
 		{"app", "publish"}, {"app", "publish", "--bad"}, {"app", "publish", "--format", "x", "a1", "--version", "v1"}, {"app", "publish", "a1", "--version", "v1", "--payload", "{bad"},
 		{"app", "rollback"}, {"app", "rollback", "--bad"}, {"app", "rollback", "--format", "x", "a1"},
-		{"erp"}, {"erp", "nope"}, {"erp", "query"}, {"erp", "query", "--bad"}, {"erp", "query", "--format", "x", "c1", "--sql", "SELECT 1"},
-		{"sqpkg"}, {"sqpkg", "nope"}, {"sqpkg", "export"}, {"sqpkg", "export", "--bad"}, {"sqpkg", "export", "--format", "x"},
-		{"sqpkg", "import"}, {"sqpkg", "import", "--bad"}, {"sqpkg", "import", "--format", "x"},
-		{"sqpkg", "import", "--space", "sales", "--file", filepath.Join(t.TempDir(), "missing.zip")},
 	}
 	for _, args := range badCases {
 		env, _, _ := newMockCLIEnv(srv, nil, nil)

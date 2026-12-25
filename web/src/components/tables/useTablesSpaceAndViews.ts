@@ -1,7 +1,6 @@
 import {
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
   type Dispatch,
@@ -20,13 +19,9 @@ import {
   serializeTableViewConfig,
   type NormalizedTableViewConfig,
 } from "@/lib/tables-ux";
-import type { SampleKitInfo, TableSummary, TableView } from "@/types";
+import type { TableSummary, TableView } from "@/types";
 
-import {
-  DEFAULT_SAMPLE_KIT,
-  loadLocalColumnWidths,
-  type CommittedBatchInfo,
-} from "./table-diff-utils";
+import { loadLocalColumnWidths, type CommittedBatchInfo } from "./table-diff-utils";
 import type { StagedBatchWithMeta } from "./TablesDiffSheet";
 import type { TableFormConfig } from "./TablesFormView";
 import type { ActiveTableViewMode } from "./TableViewBar";
@@ -34,8 +29,6 @@ import type { ActiveTableViewMode } from "./TableViewBar";
 interface UseTablesSpaceAndViewsArgs {
   selectedSpaceSlug: string;
   initialTargetId?: string;
-  onSampleInstalled?: () => void;
-  tables: TableSummary[];
   setTables: Dispatch<SetStateAction<TableSummary[]>>;
   selectedTableId: string;
   setSelectedTableId: Dispatch<SetStateAction<string>>;
@@ -68,8 +61,6 @@ interface UseTablesSpaceAndViewsArgs {
 export function useTablesSpaceAndViews({
   selectedSpaceSlug,
   initialTargetId,
-  onSampleInstalled,
-  tables,
   setTables,
   selectedTableId,
   setSelectedTableId,
@@ -99,10 +90,6 @@ export function useTablesSpaceAndViews({
   const [loadedSpaceKey, setLoadedSpaceKey] = useState<string | null>(null);
   const [spaceRefreshTick, setSpaceRefreshTick] = useState(0);
   const preferTableIdRef = useRef<string | null>(null);
-  const samplesLoadedRef = useRef(false);
-
-  const [samples, setSamples] = useState<SampleKitInfo[]>([]);
-  const [installingSampleKit, setInstallingSampleKit] = useState<string | null>(null);
 
   const [saveViewOpen, setSaveViewOpen] = useState(false);
   const [newViewName, setNewViewName] = useState("");
@@ -154,28 +141,6 @@ export function useTablesSpaceAndViews({
     setLastCommittedBatch(null);
     onResetSelectionOverlays();
   }
-
-  useEffect(() => {
-    if (samplesLoadedRef.current || !loadedSpaceKey || tables.length > 0) return;
-    samplesLoadedRef.current = true;
-    let active = true;
-    api
-      .listSamples()
-      .then((list) => {
-        if (active) setSamples(list);
-      })
-      .catch(() => {
-        samplesLoadedRef.current = false;
-      });
-    return () => {
-      active = false;
-    };
-  }, [loadedSpaceKey, tables.length]);
-
-  const primarySampleKitId = useMemo(() => {
-    const first = samples[0];
-    return first?.kit || first?.slug || first?.id || DEFAULT_SAMPLE_KIT;
-  }, [samples]);
 
   const loadTablesForSpace = useCallback(
     (slug: string, preferTableId?: string) => {
@@ -261,40 +226,6 @@ export function useTablesSpaceAndViews({
     spaceRefreshTick,
     tRef,
   ]);
-
-  const handleInstallSampleKit = useCallback(
-    async (kitId?: string) => {
-      const resolvedKit = kitId || primarySampleKitId;
-      if (installingSampleKit || !selectedSpaceSlug) return;
-      setInstallingSampleKit(resolvedKit);
-      setError(null);
-      try {
-        const res = await api.installSampleKit(selectedSpaceSlug, resolvedKit);
-        toneToast.success(
-          t("tables.sampleInstalledToast", {
-            tables: res.tables_created,
-            files: res.files_created,
-            approvals: res.approvals_created,
-          }),
-        );
-        loadTablesForSpace(selectedSpaceSlug);
-        onSampleInstalled?.();
-      } catch (err) {
-        setError(formatHumanError(err, t, "tables.sampleInstallFailed").message);
-      } finally {
-        setInstallingSampleKit(null);
-      }
-    },
-    [
-      installingSampleKit,
-      loadTablesForSpace,
-      onSampleInstalled,
-      primarySampleKitId,
-      selectedSpaceSlug,
-      setError,
-      t,
-    ],
-  );
 
   async function handleCreateView(input: { name: string; kind: ActiveTableViewMode }) {
     if (!selectedTableId) return;
@@ -432,12 +363,9 @@ export function useTablesSpaceAndViews({
 
   return {
     loadingTables,
-    samples,
-    installingSampleKit,
     applySavedView,
     handleSelectTableTab,
     loadTablesForSpace,
-    handleInstallSampleKit,
     saveViewOpen,
     setSaveViewOpen,
     newViewName,

@@ -36,11 +36,10 @@ func setupFitoutwireEnv(t *testing.T) (*testkernel.TestKernel, *tables.Store, *w
 	tblStore := tables.NewStoreWithPools(tk.Pool, tk.Pool, tables.WithEventBus(tk.EventBus))
 	wfSvc := workflows.NewService(tk.Pool, nil, tk.EventBus)
 	dsSvc, err := devstudio.NewService(devstudio.ServiceConfig{
-		Pool:         tk.Pool,
-		DirectPool:   tk.Pool,
-		Vault:        tk.Vault,
-		EventBus:     tk.EventBus,
-		ArtifactsDir: t.TempDir(),
+		Pool:       tk.Pool,
+		DirectPool: tk.Pool,
+		Vault:      tk.Vault,
+		EventBus:   tk.EventBus,
 	})
 	if err != nil {
 		t.Fatalf("devstudio.NewService: %v", err)

@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -21,11 +20,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/fdbase/fdbase/server/internal/platform/compute"
 	"github.com/fdbase/fdbase/server/internal/platform/crypto"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	"github.com/fdbase/fdbase/server/internal/platform/netsec"
-	"github.com/fdbase/fdbase/server/internal/platform/webhooks"
 )
 
 // ServiceConfig configures the mod-dev-studio service.
@@ -34,30 +31,20 @@ type ServiceConfig struct {
 	DirectPool           *pgxpool.Pool
 	Vault                *crypto.Vault
 	EventBus             drivers.EventBus
-	ArtifactsDir         string
-	LogHub               *LogHub
-	AllowSelfDBERP       bool
 	AllowPrivateWebhooks bool
 	MCPNetPolicy         *netsec.Policy
-	Compute              *compute.Service
 }
 
 // Service implements mod-dev-studio business logic:
-// L1/L2/L3 app hosting, isolated PG17 role provisioning, immutable releases & 1s rollback,
-// dev works, vetted AI skills, MCP connectors, read-only ERP SQL queries, and SQPKG.
+// L1 app hosting, isolated PG17 role provisioning (role_app_<slug>), immutable releases & 1s rollback,
+// dev works, vetted AI skills, and MCP connectors.
 type Service struct {
-	pool           *pgxpool.Pool
-	directPool     *pgxpool.Pool
-	vault          *crypto.Vault
-	bus            drivers.EventBus
-	artifactsDir   string
-	logHub         *LogHub
-	allowSelfDBERP bool
-	mcpNetPolicy   netsec.Policy
-	webhooks       *webhooks.Service
-	compute        *compute.Service
-	deployMu       sync.Mutex
-	esbuildLookup  func(string) (string, error)
+	pool         *pgxpool.Pool
+	directPool   *pgxpool.Pool
+	vault        *crypto.Vault
+	bus          drivers.EventBus
+	mcpNetPolicy netsec.Policy
+	deployMu     sync.Mutex
 }
 
 // NewService constructs a mod-dev-studio Service.
@@ -66,28 +53,7 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	if direct == nil {
 		direct = cfg.Pool
 	}
-	artifactsDir := strings.TrimSpace(cfg.ArtifactsDir)
-	if artifactsDir == "" {
-		artifactsDir = filepath.Join(os.TempDir(), "fdbase-devstudio-apps")
-	}
-	logHub := cfg.LogHub
-	if logHub == nil {
-		logHub = NewLogHub(DefaultLogHubCapacity)
-	}
 	allowPrivateWebhooks := cfg.AllowPrivateWebhooks || strings.EqualFold(strings.TrimSpace(os.Getenv("FDBASE_ALLOW_PRIVATE_WEBHOOKS")), "true")
-	whSvc := webhooks.NewService(webhooks.Config{
-		Pool:                 cfg.Pool,
-		Vault:                cfg.Vault,
-		AllowPrivateWebhooks: allowPrivateWebhooks,
-		AllowLoopback:        allowPrivateWebhooks || cfg.AllowSelfDBERP,
-	})
-	computeSvc := cfg.Compute
-	if computeSvc == nil {
-		computeSvc = compute.NewService(compute.Config{
-			Pool:     cfg.Pool,
-			EventBus: cfg.EventBus,
-		})
-	}
 	mcpPolicy := netsec.Policy{
 		AllowPrivateLAN: allowPrivateWebhooks,
 		AllowLoopback:   allowPrivateWebhooks,
@@ -98,16 +64,11 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 		mcpPolicy.DisableProxy = true
 	}
 	return &Service{
-		pool:           cfg.Pool,
-		directPool:     direct,
-		vault:          cfg.Vault,
-		bus:            cfg.EventBus,
-		artifactsDir:   artifactsDir,
-		logHub:         logHub,
-		allowSelfDBERP: cfg.AllowSelfDBERP,
-		mcpNetPolicy:   mcpPolicy,
-		webhooks:       whSvc,
-		compute:        computeSvc,
+		pool:         cfg.Pool,
+		directPool:   direct,
+		vault:        cfg.Vault,
+		bus:          cfg.EventBus,
+		mcpNetPolicy: mcpPolicy,
 	}, nil
 }
 
@@ -131,22 +92,6 @@ func (s *Service) currentMCPNetPolicy() netsec.Policy {
 	s.deployMu.Unlock()
 	p.DisableProxy = true
 	return p
-}
-
-// ArtifactsDir returns the configured root directory for L2 immutable static microapp artifacts.
-func (s *Service) ArtifactsDir() string {
-	if s == nil {
-		return ""
-	}
-	return s.artifactsDir
-}
-
-// LogHub returns the real-time deployment & build log ring buffer hub.
-func (s *Service) LogHub() *LogHub {
-	if s == nil {
-		return nil
-	}
-	return s.logHub
 }
 
 // Vault exposes the configured platform crypto.Vault for sibling composition inside server routes.
@@ -292,7 +237,7 @@ func (s *Service) RegisterApp(ctx context.Context, in RegisterAppInput) (*App, e
 	pgRoleName := ""
 	pgSchemaName := ""
 	if isoMode != IsolationModeNone {
-		pgRoleName = "fdbase_app_" + normSlug
+		pgRoleName = "role_app_" + normSlug
 		pgSchemaName = "app_" + normSlug
 	}
 
@@ -421,14 +366,6 @@ func (s *Service) DeleteApp(ctx context.Context, orgID, idOrSlug string) error {
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
-	}
-	if s.artifactsDir != "" && app.Slug != "" {
-		if absRoot, aErr := filepath.Abs(s.artifactsDir); aErr == nil {
-			appDir := filepath.Join(absRoot, app.Slug)
-			if isStrictSubpath(absRoot, appDir) {
-				_ = os.RemoveAll(appDir)
-			}
-		}
 	}
 	s.emitEvent(ctx, "ext.dev-studio.app.deleted", app.OrgID, app.SpaceID,
 		fmt.Sprintf("fdb://org/ext:dev-studio/app/%s", app.Slug),
@@ -659,11 +596,11 @@ func (s *Service) RollbackRelease(ctx context.Context, appID, targetVersion stri
 	return app, nil
 }
 
-// ProvisionAppDatabase orchestrates real PostgreSQL 17 least-privilege isolation for an L2/L3 app
+// ProvisionAppDatabase orchestrates real PostgreSQL 17 least-privilege isolation for an app
 // using `BuildAppProvisionPlan`:
-//   - creates/updates `ROLE fdbase_app_<slug>` (NOSUPERUSER, NOCREATEDB, NOCREATEROLE, NOINHERIT, NOBYPASSRLS)
-//   - creates `SCHEMA app_<slug> AUTHORIZATION fdbase_app_<slug>`
-//   - executes `REVOKE ALL ON SCHEMA public FROM fdbase_app_<slug>` and pins `search_path = app_<slug>`
+//   - creates/updates `ROLE role_app_<slug>` (NOSUPERUSER, NOCREATEDB, NOCREATEROLE, NOINHERIT, NOBYPASSRLS)
+//   - creates `SCHEMA app_<slug> AUTHORIZATION role_app_<slug>`
+//   - executes `REVOKE ALL ON SCHEMA public FROM role_app_<slug>` and pins `search_path = app_<slug>`
 //
 // If a matching `apps` record exists in `s.pool`, updates its `pg_role_name` and `pg_schema_name`.
 func (s *Service) ProvisionAppDatabase(ctx context.Context, directPool *pgxpool.Pool, slug string) (*ProvisionResult, error) {
@@ -712,7 +649,7 @@ func (s *Service) ProvisionAppDatabase(ctx context.Context, directPool *pgxpool.
 	}, nil
 }
 
-// DeprovisionAppDatabase cleanly drops an isolated app's `app_<slug>` schema and `fdbase_app_<slug>` role.
+// DeprovisionAppDatabase cleanly drops an isolated app's `app_<slug>` schema and `role_app_<slug>` role.
 // Identifiers are strictly validated through `ValidateAndNormalizeAppSlug` so only
 // isolated app namespaces can ever be dropped.
 func (s *Service) DeprovisionAppDatabase(ctx context.Context, directPool *pgxpool.Pool, slug string) error {
@@ -728,7 +665,7 @@ func (s *Service) DeprovisionAppDatabase(ctx context.Context, directPool *pgxpoo
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidInput, err)
 	}
-	roleName := "fdbase_app_" + norm
+	roleName := "role_app_" + norm
 	schemaName := "app_" + norm
 
 	// Revoke default privileges granted by the admin role before dropping schema and role.

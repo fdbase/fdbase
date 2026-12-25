@@ -1,4 +1,4 @@
-import { Box, History, LayoutGrid, Plus, RotateCcw, Terminal, Trash2, Upload } from "lucide-react";
+import { Box, History, LayoutGrid, Plus, RotateCcw, Trash2, Upload } from "lucide-react";
 import { Suspense, lazy } from "react";
 
 import { ToneBadge } from "@/components/ui/badge";
@@ -25,7 +25,6 @@ export interface DevStudioAppsSectionProps {
   editingL1App: DevAppItem | null;
   onOpenNewApp: (prefillDoc?: ToneBlocksDocument) => void;
   onEditL1App: (app: DevAppItem | null) => void;
-  onOpenWorkbench: (app: DevAppItem) => void;
   onOpenPublish: (
     app: DevAppItem,
     version: string,
@@ -42,7 +41,6 @@ export function DevStudioAppsSection({
   editingL1App,
   onOpenNewApp,
   onEditL1App,
-  onOpenWorkbench,
   onOpenPublish,
   onOpenReleases,
   onOpenRollback,
@@ -132,7 +130,7 @@ export function DevStudioAppsSection({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5 sm:shrink-0 sm:justify-end">
-                      {app.kind === "view_app" ? (
+                      {app.kind === "view_app" && (
                         <ToneButton
                           variant="secondary"
                           size="xs"
@@ -150,20 +148,6 @@ export function DevStudioAppsSection({
                             absoluteStrokeWidth
                           />
                           {t("ops.devStudio.l1.editBlocks")}
-                        </ToneButton>
-                      ) : (
-                        <ToneButton
-                          variant="secondary"
-                          size="xs"
-                          className="tone-touch-target"
-                          onClick={() => onOpenWorkbench(app)}
-                        >
-                          <Terminal
-                            className="h-3.5 w-3.5"
-                            strokeWidth={TONE_ICON_STROKE}
-                            absoluteStrokeWidth
-                          />
-                          {t("devStudio.apps.workbenchBtn")}
                         </ToneButton>
                       )}
                       <ToneButton

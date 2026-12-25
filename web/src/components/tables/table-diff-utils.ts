@@ -19,7 +19,6 @@ import {
 import type { LiveSourceCellItem, NormalizedDiffRow, StagedBatchWithMeta } from "./TablesDiffSheet";
 
 export const TABLE_PAGE_SIZE = 50;
-export const DEFAULT_SAMPLE_KIT = "trade-quote-bilingual";
 
 const EMPTY_RECORD: Readonly<Record<string, unknown>> = Object.freeze({});
 const hasOwn = Object.prototype.hasOwnProperty;
@@ -127,17 +126,6 @@ export function triggerUrlDownload(url: string, filename: string): void {
   document.body.appendChild(a);
   a.click();
   a.remove();
-}
-
-export function formatSampleKitLabel(
-  rawName: string | undefined,
-  isZh: boolean,
-  fallbackLabel: string,
-): string {
-  const t = rawName?.trim();
-  if (!t) return fallbackLabel;
-  const parts = t.split(/\s*\/\s*/);
-  return parts.length === 2 ? (isZh ? parts[0] : parts[1])?.trim() || fallbackLabel : t;
 }
 
 export function buildInitialRowPayload(

@@ -658,7 +658,6 @@ func TestRouterAndDaemonHelpers_Coverage(t *testing.T) {
 
 	dsMod, err := devstudio.NewModule(devstudio.ServiceConfig{
 		Pool: tk.Pool, DirectPool: tk.Pool, Vault: tk.Vault, EventBus: tk.EventBus,
-		ArtifactsDir: t.TempDir(), LogHub: devstudio.NewLogHub(8), Compute: tk.Compute,
 	})
 	if err != nil {
 		t.Fatalf("devstudio.NewModule: %v", err)

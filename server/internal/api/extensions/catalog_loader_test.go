@@ -1034,10 +1034,12 @@ func TestCatalogLoader_RegistryIndex_TTLCache_And_OfflineDisable(t *testing.T) {
 		hits.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{
-			"channels": [
+			"schemaVersion": "fdbase.registry.index/v1",
+			"plugins": [
 				{
 					"slug": "channel-feishu",
 					"id": "fdbase.channel-feishu",
+					"category": "channel",
 					"name": "Feishu",
 					"name_zh": "飞书",
 					"version": "1.2.0",
@@ -1046,12 +1048,26 @@ func TestCatalogLoader_RegistryIndex_TTLCache_And_OfflineDisable(t *testing.T) {
 					"badge": "Native Card"
 				}
 			],
-			"packs": [
+			"templates": [
 				{
 					"slug": "trade-quote-starter",
+					"category": "pack",
 					"name": "Trade Quote Starter",
 					"version": "1.0.0",
 					"highlights": ["ontology", "tables"]
+				}
+			],
+			"channels": [
+				{
+					"slug": "channel-legacy-ignored",
+					"name": "Legacy Ignored",
+					"provider": "legacy"
+				}
+			],
+			"packs": [
+				{
+					"slug": "legacy-pack-ignored",
+					"name": "Legacy Pack Ignored"
 				}
 			]
 		}`))
@@ -1065,14 +1081,14 @@ func TestCatalogLoader_RegistryIndex_TTLCache_And_OfflineDisable(t *testing.T) {
 	t.Setenv("FDBASE_OFFLINE_MODE", "")
 	t.Setenv("FDBASE_REGISTRY_PUBLIC_KEY", "")
 
-	// 1. First load fetches from legacy registry format.
+	// 1. First load fetches official fdbase.registry.index/v1 sections and ignores retired legacy sections.
 	ch := loadOfficialChannelCatalog()
 	if len(ch) != 1 || ch[0].Manifest.Slug != "channel-feishu" || ch[0].Provider != "feishu" || ch[0].Manifest.Name["zh-CN"] != "飞书" {
-		t.Fatalf("unexpected channels from legacy registry: %+v", ch)
+		t.Fatalf("unexpected channels from registry: %+v", ch)
 	}
 	pk := loadOfficialPackCatalog()
 	if len(pk) != 1 || pk[0].Manifest.Slug != "trade-quote-starter" {
-		t.Fatalf("unexpected packs from legacy registry: %+v", pk)
+		t.Fatalf("unexpected packs from registry: %+v", pk)
 	}
 	if got := hits.Load(); got != 1 {
 		t.Fatalf("expected 1 HTTP fetch (cached for second call), got %d", got)

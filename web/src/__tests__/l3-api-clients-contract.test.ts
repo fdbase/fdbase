@@ -86,12 +86,6 @@ describe("Layer 3 tablesApi characterization contract (web/src/api/tables.ts)", 
       if (url.endsWith("/undo")) {
         return jsonResponse({ batch_id: "b-1", undone: 1 });
       }
-      if (url === "/api/v1/samples") {
-        return jsonResponse([{ key: "trade-quote", name: "Trade Quote" }]);
-      }
-      if (url.endsWith("/install")) {
-        return jsonResponse({ installed: true, tables_created: 1 });
-      }
       return jsonResponse({});
     });
 
@@ -152,11 +146,6 @@ describe("Layer 3 tablesApi characterization contract (web/src/api/tables.ts)", 
     assert.equal(calls[10].url, "/api/v1/tables/t-1/batches/b%2F1/undo");
 
     assert.equal(tablesApi.getTableExportUrl("tbl/9"), "/api/v1/tables/tbl%2F9/export.xlsx");
-
-    const samples = await tablesApi.listSamples();
-    assert.equal(samples.length, 1);
-    await tablesApi.installSampleKit("sales", "trade-quote");
-    assert.equal(calls[12].url, "/api/v1/spaces/sales/samples/trade-quote/install");
   });
 });
 
@@ -305,7 +294,7 @@ describe("Layer 3 meetingsApi characterization contract (web/src/api/meetings.ts
 });
 
 describe("Layer 3 devstudioApi & kbApi characterization contract", () => {
-  it("covers devstudio workflows, skills, MCP servers, ERP connectors, catalog, and compute nodes", async () => {
+  it("covers devstudio workflows, skills, MCP servers, catalog, and compute nodes", async () => {
     const calls = mockFetch((url, init) => {
       if (url === "/api/v1/extensions/catalog") {
         return jsonResponse({ items: [{ slug: "ext-vfs" }], modules: [{ slug: "mod-projects" }] });
@@ -315,9 +304,6 @@ describe("Layer 3 devstudioApi & kbApi characterization contract", () => {
       }
       if (url.endsWith("/publish")) {
         return jsonResponse({ app: { id: "a-1", slug: "crm" } });
-      }
-      if (url === "/api/v1/erp-connectors" && init?.method === "POST") {
-        return jsonResponse({ connector: { id: "erp-1", name: "SAP" } });
       }
       if (url.endsWith("/workflows") && init?.method === "POST") {
         return jsonResponse({ workflow: { id: "wf-1", name: "Nightly" } });
@@ -356,14 +342,6 @@ describe("Layer 3 devstudioApi & kbApi characterization contract", () => {
       endpoint_url: "stdio://m1",
       exposure: "deferred",
     });
-    const erp = await devstudioApi.createERPConnector({
-      slug: "sap",
-      name: "SAP",
-      driver: "postgres",
-      dsn: "postgres://ro",
-      allowed_tables: ["orders"],
-    });
-    assert.deepEqual(erp.allowed_tables, []);
     await devstudioApi.listComputeNodes();
 
     const wf = await devstudioApi.createWorkflow("sales", {

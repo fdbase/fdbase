@@ -73,7 +73,6 @@ var (
 	CapAgentService        = extruntime.NewToken[*agent.Service]("core.svc.agent", "v2")
 	CapAgentRunStore       = extruntime.NewToken[*agent.PGStore]("core.svc.agent_run_store", "v2")
 	CapChannelsService     = extruntime.NewToken[*channels.Service]("mod.svc.channels", "v2")
-	CapDevLogHub           = extruntime.NewToken[*devstudio.LogHub]("mod.svc.dev_log_hub", "v2")
 	CapWorkflowsService    = extruntime.NewToken[*workflows.Service]("mod.svc.workflows", "v2")
 	CapGitKBService        = extruntime.NewToken[*gitkb.Service]("mod.svc.gitkb", "v2")
 	CapMeetingsService     = extruntime.NewToken[*meetings.Service]("mod.svc.meetings", "v2")
@@ -94,7 +93,6 @@ var (
 	CapExtDevStudioLister     = extruntime.NewToken[func(context.Context, string) (apiext.DevStudioCatalogSnapshot, error)]("mod.hook.ext_devstudio_lister", "v2")
 	CapConversationsRunCtrl   = extruntime.NewToken[ConversationsRunControl]("mod.hook.conversations_run_ctrl", "v2")
 	CapSearchEnricher         = extruntime.NewToken[SearchEnricher]("mod.hook.search_enricher", "v2")
-	CapDevStudioComputeSource = extruntime.NewToken[func() *compute.Service]("mod.hook.devstudio_compute", "v2")
 )
 
 type builtinPlugin struct {
@@ -425,7 +423,6 @@ func DefaultModuleRegistrar() *ModuleRegistrar {
 		sliceKB(),
 		sliceTables(),
 		sliceChannels(),
-		sliceSamples(),
 		sliceDevStudio(),
 		sliceWorkflows(),
 		sliceGitKB(),

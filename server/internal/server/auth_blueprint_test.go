@@ -31,6 +31,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
 	"github.com/fdbase/fdbase/server/internal/ext/bridge"
 	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
+	"github.com/fdbase/fdbase/server/internal/platform/compute"
 	platformcrypto "github.com/fdbase/fdbase/server/internal/platform/crypto"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	"github.com/fdbase/fdbase/server/internal/server"
@@ -106,12 +107,12 @@ func setupBlueprintPGTestEnv(t *testing.T, setupToken string) (ts *httptest.Serv
 	}
 	pgStore := storage.NewPostgresStore(pool)
 
+	computeSvc := compute.NewService(compute.Config{Pool: pool, EventBus: bus})
 	devMod, err := devstudio.NewModule(devstudio.ServiceConfig{
-		Pool:         pool,
-		DirectPool:   pool,
-		Vault:        vault,
-		EventBus:     bus,
-		ArtifactsDir: dir,
+		Pool:       pool,
+		DirectPool: pool,
+		Vault:      vault,
+		EventBus:   bus,
 	})
 	if err != nil {
 		t.Fatalf("devstudio.NewModule: %v", err)
@@ -135,6 +136,7 @@ func setupBlueprintPGTestEnv(t *testing.T, setupToken string) (ts *httptest.Serv
 		AuthEvents:     authEvents,
 		Brand:          brand.NewManager(dir),
 		RunTokens:      runTokens,
+		Compute:        computeSvc,
 		DevStudio:      devMod.Service(),
 		ComputeNodeHub: wsHub,
 		EventBus:       bus,
@@ -502,7 +504,7 @@ func TestBlueprint_CapabilitiesSetupTokenSystemInfoAndLifecycle_PG17(t *testing.
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("enroll bob compute node failed: %d %s", resp.StatusCode, raw)
 	}
-	var enrolled devstudio.EnrollComputeNodeResult
+	var enrolled compute.EnrollComputeNodeResult
 	_ = json.Unmarshal(raw, &enrolled)
 
 	// Connect Bob's ComputeNode Reverse WS tunnel.
@@ -569,7 +571,7 @@ func TestBlueprint_CapabilitiesSetupTokenSystemInfoAndLifecycle_PG17(t *testing.
 	}
 
 	// Verify VerifyNodeToken rejects disabled owner even if token somehow remained.
-	if _, err := deps.DevStudio.VerifyNodeToken(context.Background(), "bob-macbook", enrolled.NodeToken); err == nil {
+	if _, err := deps.Compute.VerifyNodeToken(context.Background(), "bob-macbook", enrolled.NodeToken); err == nil {
 		t.Fatalf("expected VerifyNodeToken to reject revoked/disabled user's node token")
 	}
 
@@ -672,11 +674,11 @@ func TestBlueprint_CapabilitiesSetupTokenSystemInfoAndLifecycle_PG17(t *testing.
 	var redeemOut struct {
 		User      auth.User              `json:"user"`
 		SessionID string                 `json:"session_id"`
-		Node      *devstudio.ComputeNode `json:"node"`
-		NodeToken string                 `json:"node_token"`
+		Node      *compute.ComputeNode `json:"node"`
+		NodeToken string               `json:"node_token"`
 	}
 	_ = json.Unmarshal(raw, &redeemOut)
-	if redeemOut.User.Username != "owner1" || redeemOut.SessionID == "" || redeemOut.Node == nil || !strings.HasPrefix(redeemOut.NodeToken, devstudio.NodeTokenPrefix) {
+	if redeemOut.User.Username != "owner1" || redeemOut.SessionID == "" || redeemOut.Node == nil || !strings.HasPrefix(redeemOut.NodeToken, compute.NodeTokenPrefix) {
 		t.Fatalf("unexpected pair redeem output: %+v", redeemOut)
 	}
 

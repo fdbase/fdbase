@@ -137,7 +137,7 @@ type UIManifestOptions struct {
 	RefineryEnabled     bool
 	Principal           extsdk.Principal
 	AllowedEntryOrigins []string
-	// StrictSlots rejects even deprecated legacy aliases (e.g. "sidebar.nav"), admitting only the exact 12 standard slots.
+	// StrictSlots is retained for option compatibility; only the exact 12 standard slots are admitted.
 	StrictSlots bool
 	// TrustedESM lists installed, Ed25519-verified official Tier 1.5 Trusted ESM plugins.
 	TrustedESM []UIManifestTrustedESMPlugin

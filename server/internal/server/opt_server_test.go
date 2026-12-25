@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -36,50 +35,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/platform/memory"
 	"github.com/fdbase/fdbase/server/internal/storage"
 )
-
-func TestAppAssetTokenSignerAndHTMLInjection(t *testing.T) {
-	signer := apidevstudio.NewAppAssetTokenSigner()
-	tok := signer.Issue("org-1", "quote-app", "v1.2.0")
-	if tok == "" {
-		t.Fatalf("expected non-empty signed asset token")
-	}
-
-	orgID, ver, ok := signer.Verify(tok, "quote-app")
-	if !ok || orgID != "org-1" || ver != "v1.2.0" {
-		t.Fatalf("verify failed: ok=%v org=%q ver=%q", ok, orgID, ver)
-	}
-	if _, _, ok := signer.Verify(tok, "other-app"); ok {
-		t.Fatalf("token must not verify for a different slug")
-	}
-	if _, _, ok := signer.Verify(tok+"tamper", "quote-app"); ok {
-		t.Fatalf("tampered token must be rejected")
-	}
-
-	htmlIn := []byte(`<link rel="stylesheet" href="./styles.css"><script type="module" src="./app.js"></script><a href="https://example.com">ext</a>`)
-	rewritten := string(apidevstudio.InjectAssetTokenIntoHTML(htmlIn, tok))
-	if !strings.Contains(rewritten, `./styles.css?__fdbase_asset=`+tok) {
-		t.Fatalf("expected styles.css tokenized: %s", rewritten)
-	}
-	if !strings.Contains(rewritten, `./app.js?__fdbase_asset=`+tok) {
-		t.Fatalf("expected app.js tokenized: %s", rewritten)
-	}
-	if strings.Contains(rewritten, "https://example.com?__fdbase_asset") {
-		t.Fatalf("external links must not receive asset token: %s", rewritten)
-	}
-
-	if !strings.Contains(devstudio.L2SandboxCSP, "connect-src 'none'") {
-		t.Fatalf("L2SandboxCSP must enforce connect-src 'none': %s", devstudio.L2SandboxCSP)
-	}
-	if !strings.Contains(devstudio.L2SandboxCSP, "form-action 'none'") {
-		t.Fatalf("L2SandboxCSP must enforce form-action 'none': %s", devstudio.L2SandboxCSP)
-	}
-	if !strings.Contains(devstudio.L2SandboxCSP, "sandbox allow-scripts allow-forms") {
-		t.Fatalf("L2SandboxCSP must enforce sandbox allow-scripts allow-forms: %s", devstudio.L2SandboxCSP)
-	}
-	if strings.Contains(devstudio.L2SandboxCSP, "allow-same-origin") {
-		t.Fatalf("L2SandboxCSP must never allow-same-origin: %s", devstudio.L2SandboxCSP)
-	}
-}
 
 func TestOptServerFullStackSecurityReliabilityAndPerf_PG17(t *testing.T) {
 	baseDSN := strings.TrimSpace(os.Getenv("FDBASE_DATABASE_URL"))
@@ -169,11 +124,10 @@ func TestOptServerFullStackSecurityReliabilityAndPerf_PG17(t *testing.T) {
 	}
 
 	devMod, err := devstudio.NewModule(devstudio.ServiceConfig{
-		Pool:         pool,
-		DirectPool:   pool,
-		Vault:        vault,
-		EventBus:     bus,
-		ArtifactsDir: appsDir,
+		Pool:       pool,
+		DirectPool: pool,
+		Vault:      vault,
+		EventBus:   bus,
 	})
 	if err != nil {
 		t.Fatalf("devstudio.NewModule: %v", err)
@@ -297,11 +251,11 @@ func TestOptServerFullStackSecurityReliabilityAndPerf_PG17(t *testing.T) {
 		}
 	}
 
-	// 1. CreateApp persists `version` -> manifest.initial_version & builds L2.
+	// 1. CreateApp persists `version` -> manifest.initial_version & publishes a release.
 	rec = doReq(http.MethodPost, "/api/v1/apps", ownerACookie, `{
 		"slug": "tenant-a-app",
 		"name": "Tenant A App",
-		"kind": "static_microapp",
+		"kind": "view_app",
 		"isolation_mode": "none",
 		"version": "1.2.0"
 	}`)
@@ -316,16 +270,12 @@ func TestOptServerFullStackSecurityReliabilityAndPerf_PG17(t *testing.T) {
 		t.Fatalf("expected manifest.initial_version=1.2.0, got manifest=%+v", createdApp.Manifest)
 	}
 
-	rec = doReq(http.MethodPost, "/api/v1/apps/"+createdApp.ID+"/build-l2", ownerACookie, `{
-		"version": "1.2.0",
-		"entry_html": "<h1>Tenant A Secret</h1>",
-		"script_js": "console.log('a');"
-	}`)
+	rec = doReq(http.MethodPost, "/api/v1/apps/"+createdApp.ID+"/publish", ownerACookie, `{"version":"1.2.0"}`)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("build-l2 failed: %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("publish app failed: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// 2. Cross-tenant isolation: Org B MUST get 404 on Org A's publish/rollback/build-l2/deploy-l3/logs and /apps/{slug}/*.
+	// 2. Cross-tenant isolation: Org B MUST get 404 on Org A's publish/rollback/releases/delete.
 	crossTenantChecks := []struct {
 		method string
 		path   string
@@ -333,10 +283,8 @@ func TestOptServerFullStackSecurityReliabilityAndPerf_PG17(t *testing.T) {
 	}{
 		{http.MethodPost, "/api/v1/apps/" + createdApp.ID + "/publish", `{"version":"9.9.9"}`},
 		{http.MethodPost, "/api/v1/apps/" + createdApp.ID + "/rollback", `{"target_version":"1.2.0"}`},
-		{http.MethodPost, "/api/v1/apps/" + createdApp.ID + "/build-l2", `{"version":"9.9.9","entry_html":"<h1>pwn</h1>"}`},
-		{http.MethodPost, "/api/v1/apps/" + createdApp.ID + "/deploy-l3", `{"version":"9.9.9","image":"evil:latest"}`},
-		{http.MethodGet, "/api/v1/apps/" + createdApp.ID + "/logs", ""},
-		{http.MethodGet, "/apps/tenant-a-app/", ""},
+		{http.MethodGet, "/api/v1/apps/" + createdApp.ID + "/releases", ""},
+		{http.MethodDelete, "/api/v1/apps/" + createdApp.ID, ""},
 	}
 	for _, tc := range crossTenantChecks {
 		r := doReq(tc.method, tc.path, ownerBCookie, tc.body)
@@ -345,107 +293,14 @@ func TestOptServerFullStackSecurityReliabilityAndPerf_PG17(t *testing.T) {
 		}
 	}
 
-	// 3. SQPKG real materialization (tables + tone blocks app + skill + skeleton dirs + MEMORY.md) & honest re-import counts.
-	var sqpkgBuf bytes.Buffer
-	err = devstudio.ExportSQPKG(ctx, devstudio.SQPKGPackage{
-		Manifest: devstudio.SQPKGManifest{
-			SchemaVersion: devstudio.SQPKGSchemaVersionV1,
-			Slug:          "trade-suite",
-			Name:          "Trade Suite",
-			Version:       "1.0.0",
-		},
-		SpaceSkeleton: []string{"docs", "quotes"},
-		MemoryMD:      "# Trade Suite Memory\nReal materialized memory.\n",
-		Tables: []devstudio.SQPKGTableSchema{
-			{
-				Slug: "sqpkg-quotes",
-				Name: "SQPKG Quotes",
-				Fields: []devstudio.SQPKGTableFieldSchema{
-					{FieldKey: "fld_sku", Name: "SKU", Type: "text"},
-					{FieldKey: "fld_qty", Name: "Qty", Type: "number"},
-				},
-			},
-		},
-		ToneBlocks: []devstudio.ToneBlocksDocument{
-			{
-				SchemaVersion: devstudio.ToneBlocksSchemaVersionV1,
-				ID:            "sqpkg-quote-board",
-				Title:         "SQPKG Quote Board",
-				Root: &devstudio.ToneBlockNode{
-					ID:   "root-page",
-					Type: devstudio.BlockAppPage,
-					Props: map[string]any{
-						"title": "Quote Board",
-					},
-				},
-			},
-		},
-		Skills: []devstudio.SQPKGSkillFile{
-			{
-				Slug:    "sqpkg-margin-check",
-				Content: "# Margin Check\nAlways verify gross margin >= 15%.\n",
-			},
-		},
-	}, &sqpkgBuf)
-	if err != nil {
-		t.Fatalf("ExportSQPKG: %v", err)
+	// 3. Seed a KB file so Dual Ledger DocumentsProcessed >= 1 and get space for section 6.
+	rec = doReq(http.MethodPut, "/api/v1/spaces/org-all/file", ownerACookie, `{"path":"MEMORY.md","content":"# Org A Memory\nReal seeded memory.\n"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("seed MEMORY.md failed: %d %s", rec.Code, rec.Body.String())
 	}
-
-	impReq := httptest.NewRequest(http.MethodPost, "http://example.com/api/v1/spaces/org-all/sqpkg/import", bytes.NewReader(sqpkgBuf.Bytes()))
-	impReq.Header.Set("Content-Type", "application/zip")
-	impReq.Header.Set("Origin", "http://example.com")
-	impReq.AddCookie(ownerACookie)
-	impRec := httptest.NewRecorder()
-	router.ServeHTTP(impRec, impReq)
-	if impRec.Code != http.StatusOK {
-		t.Fatalf("SQPKG import failed: %d %s", impRec.Code, impRec.Body.String())
-	}
-	var impBody struct {
-		TablesImported      int      `json:"tables_imported"`
-		SkillsImported      int      `json:"skills_imported"`
-		AppsImported        int      `json:"apps_imported"`
-		FilesImported       int      `json:"files_imported"`
-		SkeletonDirsCreated int      `json:"skeleton_dirs_created"`
-		Warnings            []string `json:"warnings"`
-	}
-	if err := json.Unmarshal(impRec.Body.Bytes(), &impBody); err != nil {
-		t.Fatalf("decode sqpkg import: %v", err)
-	}
-	if impBody.TablesImported != 1 || impBody.SkillsImported != 1 || impBody.AppsImported != 1 || impBody.FilesImported != 1 || impBody.SkeletonDirsCreated != 2 {
-		t.Fatalf("expected real materialization counts (1/1/1/1/2), got %+v", impBody)
-	}
-
-	// Verify resources actually materialized in PG17 & VFS!
 	sp, err := pgStore.GetSpaceBySlug(ctx, "00000000-0000-0000-0000-000000000010", "org-all")
 	if err != nil {
 		t.Fatalf("GetSpaceBySlug: %v", err)
-	}
-	if _, err := tablesStore.GetTableBySlug(ctx, sp.ID, "sqpkg-quotes"); err != nil {
-		t.Fatalf("expected materialized SQPKG table in PG17: %v", err)
-	}
-	if _, err := devMod.Service().GetApp(ctx, "", "sqpkg-quote-board"); err != nil {
-		t.Fatalf("expected materialized SQPKG Tone Blocks app in PG17: %v", err)
-	}
-	memRaw, _, err := kbVFS.ReadFile(ctx, "org-all", "MEMORY.md")
-	if err != nil || !strings.Contains(string(memRaw), "Real materialized memory") {
-		t.Fatalf("expected materialized MEMORY.md in KB VFS, got err=%v content=%q", err, string(memRaw))
-	}
-
-	// Second import into the same space MUST honestly report 0 new tables/apps (never lie len(...)) and emit warnings.
-	impReq2 := httptest.NewRequest(http.MethodPost, "http://example.com/api/v1/spaces/org-all/sqpkg/import", bytes.NewReader(sqpkgBuf.Bytes()))
-	impReq2.Header.Set("Content-Type", "application/zip")
-	impReq2.Header.Set("Origin", "http://example.com")
-	impReq2.AddCookie(ownerACookie)
-	impRec2 := httptest.NewRecorder()
-	router.ServeHTTP(impRec2, impReq2)
-	var impBody2 struct {
-		TablesImported int      `json:"tables_imported"`
-		AppsImported   int      `json:"apps_imported"`
-		Warnings       []string `json:"warnings"`
-	}
-	_ = json.Unmarshal(impRec2.Body.Bytes(), &impBody2)
-	if impBody2.TablesImported != 0 || impBody2.AppsImported != 0 || len(impBody2.Warnings) == 0 {
-		t.Fatalf("expected honest 0 counts + warnings on duplicate import, got %+v", impBody2)
 	}
 
 	// 4. Workflow approval gate -> async HTTP decide (<500ms) -> auto resume -> ListWorkflows latest_run + Cancel/BatchDecide QueueHITLResume parity.

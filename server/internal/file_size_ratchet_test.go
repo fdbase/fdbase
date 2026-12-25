@@ -30,7 +30,6 @@ const (
 //   - EVERY entry MUST remain strictly below 2,000 LOC (enforced by test).
 var legacyProductionFileSizeRatchet = map[string]int{
 	"cmd/fdbase/main.go":                                  1718,
-	"internal/api/devstudio/routes.go":                    1625,
 	"internal/api/tables/routes.go":                       1776,
 	"internal/core/approvals/service.go":                  1611,
 	"internal/core/auth/oidc.go":                          1792,

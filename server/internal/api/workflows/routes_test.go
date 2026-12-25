@@ -23,6 +23,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 	modworkflows "github.com/fdbase/fdbase/server/internal/modules/workflows"
+	platformwebhooks "github.com/fdbase/fdbase/server/internal/platform/webhooks"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
 )
 
@@ -184,24 +185,21 @@ func TestWorkflowsAPI_TestKernel_FullLifecycleACLWebhooksHolidaysApprovalAndSpac
 	}
 	t.Cleanup(func() { _ = mod.Stop(context.Background()) })
 
-	dsSvc, err := devstudio.NewService(devstudio.ServiceConfig{
-		Pool:         k.Pool,
-		DirectPool:   k.Pool,
-		Vault:        k.Vault,
-		EventBus:     k.EventBus,
-		ArtifactsDir: t.TempDir(),
+	whSvc := platformwebhooks.NewService(platformwebhooks.Config{
+		Pool:                 k.Pool,
+		Vault:                k.Vault,
+		AllowPrivateWebhooks: true,
+		AllowLoopback:        true,
 	})
-	if err != nil {
-		t.Fatalf("devstudio.NewService: %v", err)
-	}
 
 	wfSvc := mod.Service()
 	h.Auth = k.Auth
 	h.Store = k.Store
 	h.Workflows = wfSvc
-	h.DevStudio = dsSvc
+	h.Vault = k.Vault
+	h.Webhooks = whSvc
 
-	// Also verify RegisterHuma auto-wires vault from DevStudio.
+	// Also verify RegisterHuma auto-wires vault.
 	_ = mountWorkflowsUnitRouter(h)
 
 	// Register SpaceInUseGuard and SpaceDeleteHook backed by wfSvc.HasSpaceWorkflows.
@@ -283,12 +281,11 @@ func TestWorkflowsAPI_TestKernel_FullLifecycleACLWebhooksHolidaysApprovalAndSpac
 	}
 
 	// SpaceInUseGuard protects PlaceholderPersonalSpaceID during ReconcilePlaceholderPersonalSpace when a workflow exists.
-	_, err = k.Pool.Exec(ctx, `
+	if _, err := k.Pool.Exec(ctx, `
 		INSERT INTO spaces (id, org_id, owner_id, kind, slug, name, mount_path)
 		VALUES ($1::uuid, $2::uuid, $3::uuid, 'personal', 'personal', 'Personal Placeholder', '/tmp/fdbase-placeholder')
 		ON CONFLICT (id) DO NOTHING
-	`, "00000000-0000-0000-0000-000000000002", k.Org.ID, k.Owner.User.ID)
-	if err != nil {
+	`, "00000000-0000-0000-0000-000000000002", k.Org.ID, k.Owner.User.ID); err != nil {
 		t.Fatalf("seed placeholder personal space: %v", err)
 	}
 	placeholderWF, err := wfSvc.CreateWorkflow(ctx, modworkflows.CreateWorkflowInput{

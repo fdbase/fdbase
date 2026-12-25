@@ -231,7 +231,6 @@ describe("Wave 2 Extension & Preset Center UI (SetupStepPreset, PluginPresetsSec
           onSelectSpace={() => {}}
           refreshTick={0}
           onOpenSkillsMcp={() => {}}
-          onOpenSqpkg={() => {}}
           onWorkspaceChanged={onWorkspaceChanged}
         />
       </I18nProvider>,

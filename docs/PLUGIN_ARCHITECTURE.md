@@ -214,7 +214,7 @@ Cordis / `dsh` 面向单机开发者自举环境，允许插件近乎接管一�
 | :--- | :--- | :--- |
 | `none` | 无状态插件（纯通道适配器、纯算子、纯声明式 UI Pack） | 不分配数据库访问能力，状态仅通过微核受权 API 存取。 |
 | `module_namespace` | 官方 Tier B 第一方插件 | **v0.3.0 现状**：虽声明 `module_namespace` 并记录 `module_schema_migrations`，但表全建在共享 `public` Schema 且跨表穿透。<br>**宪法目标**：每插件独占专属 Schema（如 `mod_<slug>`）或严格表前缀 + **静态 SQL 表归属 Lint 门禁**，严禁跨插件 FK 与跨表直查。 |
-| `app_schema` | 第三方 L2/L3 应用与需强隔离插件 | **已有标杆**：`devstudio/isolation.go` 的 `BuildAppProvisionPlan` 已实现独立 `app_<slug>` Schema + 独立 PG Role `fdbase_app_<slug>`，应作为全平台标准推广。 |
+| `app_schema` | 第三方 L2/L3 应用与需强隔离插件 | **已有标杆**：`devstudio/isolation.go` 的 `BuildAppProvisionPlan` 与 `ext/overlay` 已统一独立 `app_<slug>` Schema + 独立 PG Role `role_app_<slug>`，作为全平台标准。 |
 | `separate_db` | 政企超高隔离或独立引擎插件（如重型向量库/外部分析库） | 独立数据库实例或独立 Database，凭据托管于微核 Credential Vault。 |
 
 ### 5.4 `fdbase.ext/v1` → `v2` 演进关键清单

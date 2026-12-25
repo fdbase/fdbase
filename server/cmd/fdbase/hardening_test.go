@@ -88,9 +88,6 @@ func TestBoundedResponseBodyRejectsOversizedPayload(t *testing.T) {
 		case "/api/v1/spaces":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write(bytes.Repeat([]byte("A"), 4096))
-		case "/api/v1/spaces/demo/sqpkg/export":
-			w.Header().Set("Content-Type", "application/zip")
-			_, _ = w.Write(bytes.Repeat([]byte("Z"), 4096))
 		default:
 			http.NotFound(w, r)
 		}
@@ -104,17 +101,6 @@ func TestBoundedResponseBodyRejectsOversizedPayload(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "exceeds maximum allowed size") {
 		t.Fatalf("expected size limit error, got %q", stderr.String())
-	}
-
-	// Streaming sqpkg export also enforces max download cap cleanly without leaving target file.
-	outZip := filepath.Join(t.TempDir(), "oversized.sqpkg.zip")
-	env, _, stderr = newMockCLIEnv(srv, nil, nil)
-	env.maxResponseBytes = 1024
-	if code := run(context.Background(), []string{"sqpkg", "export", "--space", "demo", "--out", outZip}, env); code != ExitServerError {
-		t.Fatalf("expected ExitServerError on oversized sqpkg export, got %d stderr=%s", code, stderr.String())
-	}
-	if _, err := os.Stat(outZip); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("oversized export must not leave output file behind")
 	}
 }
 
@@ -588,19 +574,6 @@ func TestStreamingUploadAndTimeoutFlag(t *testing.T) {
 			_ = f.Close()
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "bytes": n})
-		case "/api/v1/spaces/demo/sqpkg/import":
-			f, _, err := r.FormFile("file")
-			if err != nil {
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			n, _ := io.Copy(io.Discard, f)
-			_ = f.Close()
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{"imported": true, "slug": "demo", "bytes": n})
-		case "/api/v1/spaces/demo/sqpkg/export":
-			w.Header().Set("Content-Type", "application/zip")
-			_, _ = w.Write([]byte("PK\x03\x04streamed-zip-content"))
 		default:
 			http.NotFound(w, r)
 		}
@@ -618,27 +591,6 @@ func TestStreamingUploadAndTimeoutFlag(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "65536") {
 		t.Fatalf("expected 65536 bytes streamed, got %s", stdout.String())
-	}
-
-	// sqpkg import with --timeout
-	sqFile := filepath.Join(t.TempDir(), "demo.sqpkg.zip")
-	if err := os.WriteFile(sqFile, bytes.Repeat([]byte("Z"), 32*1024), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	env, stdout, stderr = newMockCLIEnv(srv, nil, nil)
-	if code := run(context.Background(), []string{"sqpkg", "import", "--space", "demo", "--file", sqFile, "--timeout", "5s"}, env); code != ExitOK {
-		t.Fatalf("sqpkg import --timeout 5s failed: code=%d stderr=%s stdout=%s", code, stderr.String(), stdout.String())
-	}
-
-	// sqpkg export streaming to file with --timeout
-	outZip := filepath.Join(t.TempDir(), "exported.sqpkg.zip")
-	env, stdout, stderr = newMockCLIEnv(srv, nil, nil)
-	if code := run(context.Background(), []string{"sqpkg", "export", "--space", "demo", "--out", outZip, "--timeout", "5s"}, env); code != ExitOK {
-		t.Fatalf("sqpkg export --timeout 5s failed: code=%d stderr=%s stdout=%s", code, stderr.String(), stdout.String())
-	}
-	exported, err := os.ReadFile(outZip)
-	if err != nil || string(exported) != "PK\x03\x04streamed-zip-content" {
-		t.Fatalf("unexpected exported zip: %q err=%v", string(exported), err)
 	}
 
 	// Short --timeout must abort slow server cleanly
@@ -659,21 +611,11 @@ func TestStreamingUploadAndTimeoutFlag(t *testing.T) {
 		t.Fatalf("expected ExitBadArgs for negative mcp --timeout, got %d", code)
 	}
 
-	// Positive --timeout on regular gateway command exercises withRequestTimeout
-	env, stdout, stderr = newMockCLIEnv(srv, nil, nil)
-	if code := run(context.Background(), []string{"sqpkg", "export", "--space", "missing", "--out", filepath.Join(t.TempDir(), "x.zip"), "--timeout", "2s"}, env); code != ExitNotFound {
-		t.Fatalf("expected ExitNotFound for missing sqpkg export, got %d stderr=%s stdout=%s", code, stderr.String(), stdout.String())
-	}
-
-	// Directory passed to update import / sqpkg import must fail cleanly
+	// Directory passed to update import must fail cleanly
 	dirPath := t.TempDir()
 	env, _, _ = newMockCLIEnv(srv, nil, nil)
 	if code := run(context.Background(), []string{"update", "import", dirPath}, env); code != ExitServerError {
 		t.Fatalf("expected ExitServerError when passing directory to update import, got %d", code)
-	}
-	env, _, _ = newMockCLIEnv(srv, nil, nil)
-	if code := run(context.Background(), []string{"sqpkg", "import", "--space", "demo", "--file", dirPath}, env); code != ExitBadArgs {
-		t.Fatalf("expected ExitBadArgs when passing directory to sqpkg import, got %d", code)
 	}
 
 	// Past HTTP-date Retry-After falls back to default delay

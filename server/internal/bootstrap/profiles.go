@@ -84,7 +84,6 @@ func ResolveEnabledBuiltinModules(cfg config.Config) (map[string]bool, error) {
 		kb.ModuleSlug:           {"ext-vfs", "ext-kb", kb.ModuleSlug},
 		tables.ModuleSlug:       {"ext-tables", tables.ModuleSlug},
 		channels.ModuleSlug:     {"ext-channels", channels.ModuleSlug},
-		"samples":               {"ext-samples", "samples"},
 		workflows.ModuleSlug:    {"ext-workflows", workflows.ModuleSlug},
 		gitkb.ModuleSlug:        {"ext-git", gitkb.ModuleSlug},
 		meetings.ModuleSlug:     {"ext-meetings", meetings.ModuleSlug},

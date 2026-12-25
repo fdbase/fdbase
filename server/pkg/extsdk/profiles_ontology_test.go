@@ -124,7 +124,7 @@ func TestDataFoundationProfiles_BaseFDEWorkspaceAndBackwardCompat(t *testing.T) 
 			t.Fatalf("DataFoundationProfiles()[%q] drifted from DefaultProfile SSOT: got=%+v want=%+v", tierName, gotCfg, wantCfg)
 		}
 	}
-	// Verify enterprise is a strict superset of workspace and includes ontology + connectors + channels + samples.
+	// Verify enterprise is a strict superset of workspace and includes ontology + connectors + channels.
 	entCfg, _ := extsdk.DefaultProfile(extsdk.ProfileEnterprise)
 	wsCfg, _ := extsdk.DefaultProfile(extsdk.ProfileWorkspace)
 	for _, p := range wsCfg.EnabledPlugins {
@@ -132,7 +132,7 @@ func TestDataFoundationProfiles_BaseFDEWorkspaceAndBackwardCompat(t *testing.T) 
 			t.Errorf("enterprise profile missing workspace plugin %q", p)
 		}
 	}
-	for _, req := range []string{"ext-ontology", "ext-connectors", "ext-channels", "ext-samples"} {
+	for _, req := range []string{"ext-ontology", "ext-connectors", "ext-channels"} {
 		if !slices.Contains(entCfg.EnabledPlugins, req) {
 			t.Errorf("enterprise profile missing canonical plugin %q", req)
 		}

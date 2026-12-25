@@ -25,6 +25,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/ext/bridge"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
+	"github.com/fdbase/fdbase/server/internal/platform/compute"
 	platformcrypto "github.com/fdbase/fdbase/server/internal/platform/crypto"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	"github.com/fdbase/fdbase/server/internal/runtime/agent"
@@ -361,12 +362,12 @@ func TestFabricFullStackPG17_GatewayOptimisticLockAliasDeleteRuntimesAndReverseW
 		t.Fatal(err)
 	}
 
+	computeSvc := compute.NewService(compute.Config{Pool: pool, EventBus: eventBus})
 	devMod, err := devstudio.NewModule(devstudio.ServiceConfig{
-		Pool:         pool,
-		DirectPool:   pool,
-		Vault:        vault,
-		EventBus:     eventBus,
-		ArtifactsDir: filepath.Join(dir, "apps"),
+		Pool:       pool,
+		DirectPool: pool,
+		Vault:      vault,
+		EventBus:   eventBus,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -379,9 +380,9 @@ func TestFabricFullStackPG17_GatewayOptimisticLockAliasDeleteRuntimesAndReverseW
 	var nodeHub *bridge.ComputeNodeWSHub
 	nodeHub = bridge.NewComputeNodeWSHub(
 		bridge.WithOnNodeCapabilities(func(nCtx context.Context, node contracts.OnlineComputeNode) {
-			agents := make([]devstudio.InstalledAgentInfo, 0, len(node.InstalledAgents))
+			agents := make([]compute.InstalledAgentInfo, 0, len(node.InstalledAgents))
 			for _, a := range node.InstalledAgents {
-				agents = append(agents, devstudio.InstalledAgentInfo{
+				agents = append(agents, compute.InstalledAgentInfo{
 					ID:          a.ID,
 					DisplayName: a.DisplayName,
 					Available:   a.Available,
@@ -390,9 +391,9 @@ func TestFabricFullStackPG17_GatewayOptimisticLockAliasDeleteRuntimesAndReverseW
 					AuthReady:   a.AuthReady,
 				})
 			}
-			models := make([]devstudio.LocalModelServerInfo, 0, len(node.LocalModels))
+			models := make([]compute.LocalModelServerInfo, 0, len(node.LocalModels))
 			for _, m := range node.LocalModels {
-				models = append(models, devstudio.LocalModelServerInfo{
+				models = append(models, compute.LocalModelServerInfo{
 					Engine:   m.Engine,
 					BaseURL:  m.BaseURL,
 					Protocol: m.Protocol,
@@ -400,13 +401,13 @@ func TestFabricFullStackPG17_GatewayOptimisticLockAliasDeleteRuntimesAndReverseW
 					Models:   m.Models,
 				})
 			}
-			_, _ = devSvc.UpdateNodeCapabilities(nCtx, node.Slug, devstudio.UpdateNodeCapabilitiesInput{
+			_, _ = computeSvc.UpdateNodeCapabilities(nCtx, node.Slug, compute.UpdateNodeCapabilitiesInput{
 				Name:            node.Name,
 				Kind:            node.Kind,
-				Transport:       devstudio.NodeTransportReverseWS,
+				Transport:       compute.NodeTransportReverseWS,
 				InstalledAgents: agents,
 				LocalModels:     models,
-				Status:          devstudio.NodeStatusOnline,
+				Status:          compute.NodeStatusOnline,
 			})
 		}),
 	)
@@ -452,6 +453,7 @@ func TestFabricFullStackPG17_GatewayOptimisticLockAliasDeleteRuntimesAndReverseW
 		RunTokens:      runTokens,
 		GatewayProxy:   gwProxy,
 		RunnerRegistry: reg,
+		Compute:        computeSvc,
 		ComputeNodeHub: nodeHub,
 		DevStudio:      devSvc,
 		LocalModelProbe: func(context.Context) []agent.RemoteLocalModel {
@@ -732,13 +734,13 @@ func TestFabricFullStackPG17_GatewayOptimisticLockAliasDeleteRuntimesAndReverseW
 	if res.StatusCode != http.StatusCreated {
 		t.Fatalf("member enroll personal node expected 201, got %d: %s", res.StatusCode, string(raw))
 	}
-	var enrolled devstudio.EnrollComputeNodeResult
+	var enrolled compute.EnrollComputeNodeResult
 	_ = json.Unmarshal(raw, &enrolled)
-	if !strings.HasPrefix(enrolled.NodeToken, devstudio.NodeTokenPrefix) || enrolled.WSPath != "/api/v1/compute-nodes/alice-macbook/ws" {
+	if !strings.HasPrefix(enrolled.NodeToken, compute.NodeTokenPrefix) || enrolled.WSPath != "/api/v1/compute-nodes/alice-macbook/ws" {
 		t.Fatalf("unexpected enroll result: %+v", enrolled)
 	}
 
-	// Heartbeat with Bearer <node_token> on both canonical and /devstudio alias paths
+	// Heartbeat with Bearer <node_token> on canonical path
 	res, raw = doAuthJSON(enrolled.NodeToken, http.MethodPost, "/api/v1/compute-nodes/heartbeat", map[string]any{
 		"slug":      "alice-macbook",
 		"transport": "reverse_ws",
@@ -751,13 +753,6 @@ func TestFabricFullStackPG17_GatewayOptimisticLockAliasDeleteRuntimesAndReverseW
 	})
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("node_token heartbeat expected 200, got %d: %s", res.StatusCode, string(raw))
-	}
-	res, raw = doAuthJSON(enrolled.NodeToken, http.MethodPost, "/api/v1/devstudio/compute-nodes/heartbeat", map[string]any{
-		"slug":      "alice-macbook",
-		"transport": "reverse_ws",
-	})
-	if res.StatusCode != http.StatusOK {
-		t.Fatalf("devstudio alias node_token heartbeat expected 200, got %d: %s", res.StatusCode, string(raw))
 	}
 
 	// Reverse WS dial: bad token -> 401

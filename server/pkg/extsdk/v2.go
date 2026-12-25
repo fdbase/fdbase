@@ -85,14 +85,11 @@ func IsStandardUISlot(slot string) bool {
 	}
 }
 
-// ResolveUISlot maps a slot identifier to one of the 12 canonical UI Shell slots.
-// When strict is false, deprecated legacy alias "sidebar.nav" is canonicalized to "nav.workspace".
-func ResolveUISlot(slot string, strict bool) (string, bool) {
+// ResolveUISlot validates a slot identifier against the 12 canonical UI Shell slots.
+// The strict parameter is retained for signature compatibility; only the 12 standard slots are accepted.
+func ResolveUISlot(slot string, _ bool) (string, bool) {
 	if IsStandardUISlot(slot) {
 		return slot, true
-	}
-	if !strict && slot == "sidebar.nav" {
-		return UISlotNavWorkspace, true
 	}
 	return "", false
 }
