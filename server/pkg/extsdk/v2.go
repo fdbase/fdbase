@@ -908,6 +908,8 @@ type ProfileName string
 
 const (
 	ProfileMinimal    ProfileName = "minimal"
+	ProfileBase       ProfileName = "base"
+	ProfileFDE        ProfileName = "fde"
 	ProfileWorkspace  ProfileName = "workspace"
 	ProfileEnterprise ProfileName = "enterprise"
 )
@@ -962,7 +964,13 @@ func BuiltinProfiles() map[ProfileName]ProfileConfig {
 	}
 }
 
-// DefaultProfile looks up one of the built-in profiles by name.
+// DefaultProfile is the single source of truth for all 5 FDBase assembly profiles:
+//   - minimal:    Layer 1+2 security microkernel only (0 Layer 3 plugins)
+//   - base:       Data Foundation core (Ontology, Connectors, VFS, Tables, Collab, DevStudio)
+//   - fde:        Base + Workflows + GitKB + optional Refinery/RAG (Fit-Out ready, zero office UI)
+//   - workspace:  Polymorphic knowledge & collaboration suite (VFS, Tables, Conversations, Projects,
+//                 Collab, Channels, Samples, Ontology + optional Git/Meetings/Calendar/Refinery/RAG)
+//   - enterprise: Full built-in platform (all 17 built-in modules + optional Refinery/RAG)
 func DefaultProfile(name ProfileName) (ProfileConfig, bool) {
 	switch name {
 	case ProfileMinimal:
@@ -973,34 +981,78 @@ func DefaultProfile(name ProfileName) (ProfileConfig, bool) {
 			OptionalPlugins: nil,
 			RequirePGVector: false,
 		}, true
+	case ProfileBase:
+		return ProfileConfig{
+			Name:        ProfileBase,
+			Description: "Open Enterprise Ontology & Data Foundation core (Ontology, Connectors, VFS, Tables, Collab, DevStudio). Zero office suite clutter.",
+			EnabledPlugins: []string{
+				"ext-ontology",
+				"ext-connectors",
+				"ext-vfs",
+				"ext-tables",
+				"ext-collab",
+				"ext-devstudio",
+			},
+			OptionalPlugins: nil,
+			RequirePGVector: false,
+		}, true
+	case ProfileFDE:
+		return ProfileConfig{
+			Name:        ProfileFDE,
+			Description: "Forward-Deployed Engineering (FDE) profile: Base plus Workflows, GitKB, Fit-Out runtime, and optional Refinery/RAG.",
+			EnabledPlugins: []string{
+				"ext-ontology",
+				"ext-connectors",
+				"ext-vfs",
+				"ext-tables",
+				"ext-collab",
+				"ext-devstudio",
+				"ext-workflows",
+				"ext-git",
+			},
+			OptionalPlugins: []string{
+				"ext-refinery",
+				"ext-rag-pgvector",
+			},
+			RequirePGVector: false,
+		}, true
 	case ProfileWorkspace:
 		return ProfileConfig{
 			Name:        ProfileWorkspace,
-			Description: "Native polymorphic knowledge suite (VFS, Tables, Conversations, Projects, Collab). Standard PG17, zero pgvector.",
+			Description: "Native polymorphic knowledge suite (VFS, Tables, Conversations, Projects, Collab, Channels, Samples, Ontology). Standard PG17, zero pgvector.",
 			EnabledPlugins: []string{
 				"ext-vfs",
 				"ext-tables",
 				"ext-conversations",
 				"ext-projects",
 				"ext-collab",
+				"ext-channels",
+				"ext-samples",
+				"ext-ontology",
 			},
 			OptionalPlugins: []string{
 				"ext-git",
 				"ext-meetings",
 				"ext-calendar",
+				"ext-refinery",
+				"ext-rag-pgvector",
 			},
 			RequirePGVector: false,
 		}, true
 	case ProfileEnterprise:
 		return ProfileConfig{
 			Name:        ProfileEnterprise,
-			Description: "Full workspace plus Git, Meetings, Calendar, Workflows, AgentRooms, CloudAssets, DevStudio, and optional Refinery/RAG.",
+			Description: "Full workspace plus Ontology, Connectors, Git, Meetings, Calendar, Workflows, AgentRooms, CloudAssets, KB Connectors, DevStudio, Channels, Samples, and optional Refinery/RAG.",
 			EnabledPlugins: []string{
 				"ext-vfs",
 				"ext-tables",
 				"ext-conversations",
 				"ext-projects",
 				"ext-collab",
+				"ext-channels",
+				"ext-samples",
+				"ext-ontology",
+				"ext-connectors",
 				"ext-git",
 				"ext-meetings",
 				"ext-calendar",
@@ -1017,7 +1069,7 @@ func DefaultProfile(name ProfileName) (ProfileConfig, bool) {
 			RequirePGVector: false,
 		}, true
 	default:
-		return dataFoundationProfile(name)
+		return ProfileConfig{}, false
 	}
 }
 

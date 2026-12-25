@@ -52,30 +52,32 @@ func KnownBuiltinModuleMigrations() map[string][]string {
 	}
 }
 
-// ResolveEnabledBuiltinModules resolves FDBASE_PROFILE + optional FDBASE_PATCH_FILE YAML
-// into the active set of built-in module slugs.
-func ResolveEnabledBuiltinModules(cfg config.Config) (map[string]bool, error) {
-	patch := extsdk.PatchConfig{
-		Profile: extsdk.ProfileName(config.NormalizeProfile(cfg.Profile)),
-	}
+func loadProfileAndPatch(cfg config.Config) (extsdk.PatchConfig, error) {
+	patch := extsdk.PatchConfig{Profile: extsdk.ProfileName(config.NormalizeProfile(cfg.Profile))}
 	if path := strings.TrimSpace(cfg.PatchFile); path != "" {
 		raw, err := os.ReadFile(path)
 		if err != nil {
-			return nil, fmt.Errorf("read patch file %q: %w", path, err)
+			return patch, fmt.Errorf("read patch file %q: %w", path, err)
 		}
 		parsed, err := extruntime.ParsePatchYAML(raw)
 		if err != nil {
-			return nil, err
+			return patch, err
 		}
 		if parsed.Profile != "" {
 			patch.Profile = parsed.Profile
 		}
-		patch.Bundles = parsed.Bundles
-		patch.Enable = parsed.Enable
-		patch.Disable = parsed.Disable
-		patch.Config = parsed.Config
+		patch.Bundles, patch.Enable, patch.Disable, patch.Config = parsed.Bundles, parsed.Enable, parsed.Disable, parsed.Config
 	}
+	return patch, nil
+}
 
+// ResolveEnabledBuiltinModules resolves FDBASE_PROFILE + optional FDBASE_PATCH_FILE YAML
+// into the active set of built-in module slugs.
+func ResolveEnabledBuiltinModules(cfg config.Config) (map[string]bool, error) {
+	patch, err := loadProfileAndPatch(cfg)
+	if err != nil {
+		return nil, err
+	}
 	effective, err := extsdk.ResolveEffectivePlugins(patch)
 	if err != nil {
 		return nil, err
@@ -84,7 +86,6 @@ func ResolveEnabledBuiltinModules(cfg config.Config) (map[string]bool, error) {
 	for _, s := range effective {
 		pluginSet[s] = true
 	}
-
 	disabledSet := make(map[string]bool, len(patch.Disable))
 	for _, s := range patch.Disable {
 		disabledSet[s] = true
@@ -110,6 +111,16 @@ func ResolveEnabledBuiltinModules(cfg config.Config) (map[string]bool, error) {
 	}
 	out := make(map[string]bool, len(aliases))
 	for modSlug, keys := range aliases {
+		disabled := false
+		for _, k := range keys {
+			if disabledSet[k] {
+				disabled = true
+				break
+			}
+		}
+		if disabled {
+			continue
+		}
 		for _, k := range keys {
 			if pluginSet[k] {
 				out[modSlug] = true
@@ -117,95 +128,50 @@ func ResolveEnabledBuiltinModules(cfg config.Config) (map[string]bool, error) {
 			}
 		}
 	}
-	if !extsdk.IsHeadlessDataProfile(patch.Profile) {
-		if !disabledSet["ext-channels"] && !disabledSet[channels.ModuleSlug] {
-			out[channels.ModuleSlug] = true
-		}
-		if out[kb.ModuleSlug] && out[tables.ModuleSlug] && !disabledSet["ext-samples"] && !disabledSet["samples"] {
-			out["samples"] = true
-		}
-		if !disabledSet["ext-ontology"] && !disabledSet[ontology.ModuleSlug] {
-			out[ontology.ModuleSlug] = true
-		}
-	}
-	if patch.Profile == extsdk.ProfileEnterprise && !disabledSet["ext-connectors"] && !disabledSet[connectors.ModuleSlug] {
-		out[connectors.ModuleSlug] = true
-	}
 	return out, nil
+}
+
+func resolveOptionalPlugin(cfg config.Config, match func(string) bool, gate bool) (bool, error) {
+	patch, err := loadProfileAndPatch(cfg)
+	if err != nil {
+		return false, err
+	}
+	for _, s := range patch.Disable {
+		if match(s) {
+			return false, nil
+		}
+	}
+	for _, s := range patch.Enable {
+		if match(s) {
+			return true, nil
+		}
+	}
+	prof, ok := extsdk.DefaultProfile(patch.Profile)
+	if !ok {
+		return false, nil
+	}
+	for _, list := range [][]string{prof.EnabledPlugins, prof.OptionalPlugins} {
+		for _, s := range list {
+			if match(s) {
+				return gate, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 // ResolveRAGPluginEnabled determines whether ext-rag-pgvector activates under Profile/Patch + PG capabilities.
 func ResolveRAGPluginEnabled(cfg config.Config, hasPGVector bool) (bool, error) {
-	profile := extsdk.ProfileName(config.NormalizeProfile(cfg.Profile))
-	var patch extsdk.PatchConfig
-	if path := strings.TrimSpace(cfg.PatchFile); path != "" {
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			return false, fmt.Errorf("read patch file %q: %w", path, err)
-		}
-		parsed, err := extruntime.ParsePatchYAML(raw)
-		if err != nil {
-			return false, err
-		}
-		patch = parsed
-		if parsed.Profile != "" {
-			profile = parsed.Profile
-		}
-	}
-	isRAGSlug := func(s string) bool {
+	return resolveOptionalPlugin(cfg, func(s string) bool {
 		return s == ragpgvector.ModuleSlug || s == "ext-rag-pgvector"
-	}
-	for _, s := range patch.Disable {
-		if isRAGSlug(s) {
-			return false, nil
-		}
-	}
-	for _, s := range patch.Enable {
-		if isRAGSlug(s) {
-			return true, nil
-		}
-	}
-	if profile == extsdk.ProfileMinimal || profile == extsdk.ProfileBase {
-		return false, nil
-	}
-	return hasPGVector, nil
+	}, hasPGVector)
 }
 
 // ResolveRefineryPluginEnabled determines whether ext-refinery activates under Profile/Patch.
 func ResolveRefineryPluginEnabled(cfg config.Config, enabledModules map[string]bool) (bool, error) {
-	profile := extsdk.ProfileName(config.NormalizeProfile(cfg.Profile))
-	var patch extsdk.PatchConfig
-	if path := strings.TrimSpace(cfg.PatchFile); path != "" {
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			return false, fmt.Errorf("read patch file %q: %w", path, err)
-		}
-		parsed, err := extruntime.ParsePatchYAML(raw)
-		if err != nil {
-			return false, err
-		}
-		patch = parsed
-		if parsed.Profile != "" {
-			profile = parsed.Profile
-		}
-	}
-	isRefinerySlug := func(s string) bool {
+	return resolveOptionalPlugin(cfg, func(s string) bool {
 		return s == refinery.ModuleSlug || s == "refinery"
-	}
-	for _, s := range patch.Disable {
-		if isRefinerySlug(s) {
-			return false, nil
-		}
-	}
-	for _, s := range patch.Enable {
-		if isRefinerySlug(s) {
-			return true, nil
-		}
-	}
-	if profile == extsdk.ProfileMinimal || profile == extsdk.ProfileBase {
-		return false, nil
-	}
-	return enabledModules[kb.ModuleSlug], nil
+	}, enabledModules[kb.ModuleSlug])
 }
 
 // BuildReverseWSEndpointURL constructs the canonical Reverse WebSocket endpoint URL for a channel plugin.

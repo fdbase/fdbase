@@ -30,19 +30,21 @@ var (
 
 // Config configures the optional ext-rag-pgvector first-party module.
 type Config struct {
-	Pool      *pgxpool.Pool
-	EventBus  drivers.EventBus
-	Admission *memory.Admission
+	Pool       *pgxpool.Pool
+	DirectPool *pgxpool.Pool
+	EventBus   drivers.EventBus
+	Admission  *memory.Admission
 }
 
 // Module is the optional first-party Tier B extension (`ext-rag-pgvector`) that exclusively
 // owns `document_chunks` indexing, dual-track FTS + pgvector HNSW hybrid retrieval, and
 // event-driven cleanup on space/file deletions and moves.
 type Module struct {
-	pool      *pgxpool.Pool
-	bus       drivers.EventBus
-	admission *memory.Admission
-	store     *Store
+	pool       *pgxpool.Pool
+	directPool *pgxpool.Pool
+	bus        drivers.EventBus
+	admission  *memory.Admission
+	store      *Store
 
 	mu      sync.RWMutex
 	started bool
@@ -52,10 +54,11 @@ type Module struct {
 // NewModule constructs the optional ext-rag-pgvector module.
 func NewModule(cfg Config) *Module {
 	return &Module{
-		pool:      cfg.Pool,
-		bus:       cfg.EventBus,
-		admission: cfg.Admission,
-		store:     NewStore(cfg.Pool, cfg.Admission),
+		pool:       cfg.Pool,
+		directPool: cfg.DirectPool,
+		bus:        cfg.EventBus,
+		admission:  cfg.Admission,
+		store:      NewStoreWithPools(cfg.Pool, cfg.DirectPool, cfg.Admission),
 	}
 }
 

@@ -354,11 +354,11 @@ func applyCoreMigrationTx(ctx context.Context, pool *pgxpool.Pool, name, sqlText
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, coreMigrateLockKey); err != nil {
-		return fmt.Errorf("lock migration %s: %w", name, err)
-	}
 	if _, err := tx.Exec(ctx, migrationLocalTimeoutSQL()); err != nil {
 		return fmt.Errorf("set timeouts for migration %s: %w", name, err)
+	}
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, coreMigrateLockKey); err != nil {
+		return fmt.Errorf("lock migration %s: %w", name, err)
 	}
 
 	var already bool
@@ -399,16 +399,24 @@ func applyCoreMigrationNoTx(ctx context.Context, pool *pgxpool.Pool, name, sqlTe
 	}
 	defer conn.Release()
 
-	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(hashtext($1))`, coreMigrateLockKey); err != nil {
-		return fmt.Errorf("lock no-tx migration %s: %w", name, err)
-	}
+	locked := false
 	defer func() {
 		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_, _ = conn.Exec(unlockCtx, `RESET lock_timeout`)
 		_, _ = conn.Exec(unlockCtx, `RESET statement_timeout`)
-		_, _ = conn.Exec(unlockCtx, `SELECT pg_advisory_unlock(hashtext($1))`, coreMigrateLockKey)
+		if locked {
+			_, _ = conn.Exec(unlockCtx, `SELECT pg_advisory_unlock(hashtext($1))`, coreMigrateLockKey)
+		}
 	}()
+
+	if err := setSessionMigrationTimeouts(ctx, conn, name); err != nil {
+		return err
+	}
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(hashtext($1))`, coreMigrateLockKey); err != nil {
+		return fmt.Errorf("lock no-tx migration %s: %w", name, err)
+	}
+	locked = true
 
 	var already bool
 	if err := conn.QueryRow(ctx,
@@ -446,11 +454,11 @@ func applyModuleMigrationTx(ctx context.Context, pool *pgxpool.Pool, slug, lockK
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, lockKey); err != nil {
-		return fmt.Errorf("%s: lock migration %s: %w", slug, name, err)
-	}
 	if _, err := tx.Exec(ctx, migrationLocalTimeoutSQL()); err != nil {
 		return fmt.Errorf("%s: set timeouts for migration %s: %w", slug, name, err)
+	}
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, lockKey); err != nil {
+		return fmt.Errorf("%s: lock migration %s: %w", slug, name, err)
 	}
 
 	var already bool
@@ -494,16 +502,24 @@ func applyModuleMigrationNoTx(ctx context.Context, pool *pgxpool.Pool, slug, loc
 	}
 	defer conn.Release()
 
-	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(hashtext($1))`, lockKey); err != nil {
-		return fmt.Errorf("%s: lock no-tx migration %s: %w", slug, name, err)
-	}
+	locked := false
 	defer func() {
 		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_, _ = conn.Exec(unlockCtx, `RESET lock_timeout`)
 		_, _ = conn.Exec(unlockCtx, `RESET statement_timeout`)
-		_, _ = conn.Exec(unlockCtx, `SELECT pg_advisory_unlock(hashtext($1))`, lockKey)
+		if locked {
+			_, _ = conn.Exec(unlockCtx, `SELECT pg_advisory_unlock(hashtext($1))`, lockKey)
+		}
 	}()
+
+	if err := setSessionMigrationTimeouts(ctx, conn, slug+"/"+name); err != nil {
+		return err
+	}
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(hashtext($1))`, lockKey); err != nil {
+		return fmt.Errorf("%s: lock no-tx migration %s: %w", slug, name, err)
+	}
+	locked = true
 
 	var already bool
 	if err := conn.QueryRow(ctx, `
@@ -542,12 +558,19 @@ func migrationLocalTimeoutSQL() string {
 		DefaultMigrateLockTimeout, DefaultMigrateStmtTimeout)
 }
 
-func execNoTxStatements(ctx context.Context, conn *pgxpool.Conn, label, sqlText string) error {
+func setSessionMigrationTimeouts(ctx context.Context, conn *pgxpool.Conn, label string) error {
 	if _, err := conn.Exec(ctx, fmt.Sprintf("SET lock_timeout = '%s'", DefaultMigrateLockTimeout)); err != nil {
 		return fmt.Errorf("set lock_timeout for no-tx migration %s: %w", label, err)
 	}
 	if _, err := conn.Exec(ctx, fmt.Sprintf("SET statement_timeout = '%s'", DefaultMigrateStmtTimeout)); err != nil {
 		return fmt.Errorf("set statement_timeout for no-tx migration %s: %w", label, err)
+	}
+	return nil
+}
+
+func execNoTxStatements(ctx context.Context, conn *pgxpool.Conn, label, sqlText string) error {
+	if err := setSessionMigrationTimeouts(ctx, conn, label); err != nil {
+		return err
 	}
 
 	stmts := SplitSQLStatements(sqlText)
@@ -557,7 +580,7 @@ func execNoTxStatements(ctx context.Context, conn *pgxpool.Conn, label, sqlText 
 		}
 	}
 
-	// Verify any CREATE [UNIQUE] INDEX CONCURRENTLY indexes built by this migration are valid.
+	// Verify any CREATE [UNIQUE] INDEX CONCURRENTLY indexes built by this migration exist and are valid.
 	indexNames := extractConcurrentIndexNames(sqlText)
 	if len(indexNames) > 0 {
 		for _, idxName := range indexNames {
@@ -567,9 +590,12 @@ func execNoTxStatements(ctx context.Context, conn *pgxpool.Conn, label, sqlText 
 				FROM pg_index i
 				JOIN pg_class c ON c.oid = i.indexrelid
 				JOIN pg_namespace n ON n.oid = c.relnamespace
-				WHERE n.nspname = 'public' AND c.relname = $1
+				WHERE n.nspname = current_schema() AND c.relname = $1
 			`, idxName).Scan(&valid)
-			if err == nil && !valid {
+			if err != nil {
+				return fmt.Errorf("no-tx migration %s: verify concurrent index %q validity: %w", label, idxName, err)
+			}
+			if !valid {
 				return fmt.Errorf("no-tx migration %s left invalid concurrent index %q (indisvalid=false); drop and rebuild index before retrying", label, idxName)
 			}
 		}

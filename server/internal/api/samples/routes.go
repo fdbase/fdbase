@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
@@ -47,6 +48,28 @@ type Handler struct {
 	Tables     *tables.Store
 	KBVFS      *kb.VFSService
 	KBRefinery contracts.RefineryTrigger
+
+	mu sync.RWMutex
+}
+
+// SetKBRefinery safely attaches or detaches the optional ext-refinery trigger callback across Cordis lifecycles.
+func (h *Handler) SetKBRefinery(t contracts.RefineryTrigger) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.KBRefinery = t
+	h.mu.Unlock()
+}
+
+func (h *Handler) kbRefinery() contracts.RefineryTrigger {
+	if h == nil {
+		return nil
+	}
+	h.mu.RLock()
+	t := h.KBRefinery
+	h.mu.RUnlock()
+	return t
 }
 
 var (
@@ -126,7 +149,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		}
 
 		sampleDeps := modsamples.Dependencies{
-			Files:     &kbSampleFileWriter{vfs: h.KBVFS, refinery: h.KBRefinery},
+			Files:     &kbSampleFileWriter{vfs: h.KBVFS, refinery: h.kbRefinery()},
 			Tables:    &pgSampleTableSeeder{store: h.Tables},
 			Approvals: modsamples.NewApprovalSeeder(h.Approvals),
 		}

@@ -135,8 +135,6 @@ func TestCollabRoutes_PG17_FullLifecycleACLAndHydration(t *testing.T) {
 	h.Auth = tk.Auth
 	h.Store = tk.Store
 	h.Collab = collabSvc
-	h.Tables = tablesStore
-	h.Conversations = convSvc
 	h.Approvals = tk.Approvals
 	h.CheckURIProjectAccess = func(rCtx context.Context, rawURI string, _ bool) error {
 		if strings.Contains(rawURI, "secret-proj") && httpx.CurrentUserID(rCtx) != tk.Owner.User.ID {
@@ -144,8 +142,17 @@ func TestCollabRoutes_PG17_FullLifecycleACLAndHydration(t *testing.T) {
 		}
 		return nil
 	}
-	h.ResolveURITitle = func(_ context.Context, parsed extsdk.ResourceURI) string {
-		if parsed.Kind == "project" {
+	h.ResolveURITitle = func(rCtx context.Context, parsed extsdk.ResourceURI) string {
+		switch parsed.Kind {
+		case "table":
+			if tws, tErr := tablesStore.GetTableWithSchema(rCtx, parsed.ResourceID); tErr == nil {
+				return tws.Table.Name
+			}
+		case "conversation":
+			if cv, cErr := convSvc.GetConversation(rCtx, parsed.ResourceID); cErr == nil {
+				return cv.Title
+			}
+		case "project":
 			return "Project-" + parsed.ResourceID
 		}
 		return ""

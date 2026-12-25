@@ -12,8 +12,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/api/httpx"
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
-	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	modcollab "github.com/fdbase/fdbase/server/internal/modules/collab"
 	"github.com/fdbase/fdbase/server/internal/storage"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
@@ -43,8 +41,6 @@ type Handler struct {
 	Auth                  *auth.Service
 	Store                 storage.Store
 	Collab                *modcollab.Service
-	Tables                *tables.Store
-	Conversations         *conversations.Service
 	Approvals             *approvals.Service
 	CheckURIProjectAccess func(ctx context.Context, rawURI string, write bool) error
 	ResolveURITitle       func(ctx context.Context, parsed extsdk.ResourceURI) string
@@ -639,14 +635,6 @@ func (h *Handler) hydrateBacklinkGraphTitles(ctx context.Context, graph *modcoll
 			title = parsed.ResourceID
 			if idx := strings.LastIndex(title, "/"); idx >= 0 && idx+1 < len(title) {
 				title = title[idx+1:]
-			}
-		case parsed.Kind == "table" && h.Tables != nil:
-			if tws, tErr := h.Tables.GetTableWithSchema(ctx, parsed.ResourceID); tErr == nil {
-				title = tws.Table.Name
-			}
-		case parsed.Kind == "conversation" && h.Conversations != nil:
-			if cv, cErr := h.Conversations.GetConversation(ctx, parsed.ResourceID); cErr == nil {
-				title = cv.Title
 			}
 		case (parsed.Kind == "approval" || parsed.Kind == "request") && h.Approvals != nil:
 			if apv, aErr := h.Approvals.Get(ctx, parsed.ResourceID); aErr == nil && apv.Title != "" {

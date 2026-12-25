@@ -97,10 +97,11 @@ func ValidateSlug(slug string) error {
 type PostgresStore struct {
 	pool *pgxpool.Pool
 
-	extMu            sync.Mutex
-	nextHookID       uint64
-	spaceInUseGuards atomic.Pointer[[]spaceInUseGuardEntry]
-	spaceDeleteHooks atomic.Pointer[[]spaceDeleteHookEntry]
+	extMu                 sync.Mutex
+	nextHookID            uint64
+	spaceInUseGuards      atomic.Pointer[[]spaceInUseGuardEntry]
+	spaceDeleteValidators atomic.Pointer[[]spaceDeleteHookEntry]
+	spaceDeleteHooks      atomic.Pointer[[]spaceDeleteHookEntry]
 
 	// Unexported test seams (nil in production -> executes against pool).
 	spaceExistsFn    func(ctx context.Context, spaceID, orgID string) (bool, error)

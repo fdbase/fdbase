@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -130,18 +131,29 @@ func InitRuntimeDriver(cfg config.Config) (drivers.RuntimeDriver, string, error)
 	}
 }
 
-// BuildPiRPCRunner constructs the production PiRPCRunner bound to RuntimeDriver and RunTokens.
-func BuildPiRPCRunner(
-	cfg config.Config,
-	runtimeDriver drivers.RuntimeDriver,
-	gwStore *gateway.Store,
-	runTokens *gateway.RunTokenManager,
-) (*conversations.PiRPCRunner, error) {
+// ResolveAgentGatewayURL resolves the control-plane OpenAI gateway URL passed to agent runners.
+// Prefers cfg.GatewayURL / FDBASE_GATEWAY_URL (for isolated agent networks) and falls back to 127.0.0.1:<Port>.
+func ResolveAgentGatewayURL(cfg config.Config) string {
+	raw := strings.TrimRight(strings.TrimSpace(cfg.GatewayURL), "/")
+	if raw == "" {
+		raw = strings.TrimRight(strings.TrimSpace(os.Getenv("FDBASE_GATEWAY_URL")), "/")
+	}
+	if raw != "" {
+		if strings.HasSuffix(raw, gateway.OpenAIGatewayPrefix) {
+			return raw
+		}
+		return raw + gateway.OpenAIGatewayPrefix
+	}
 	port := strings.TrimSpace(cfg.Port)
 	if port == "" {
 		port = "8080"
 	}
-	gatewayURL := fmt.Sprintf("http://127.0.0.1:%s%s", port, gateway.OpenAIGatewayPrefix)
+	return fmt.Sprintf("http://127.0.0.1:%s%s", port, gateway.OpenAIGatewayPrefix)
+}
+
+// BuildPiRPCRunner constructs the production PiRPCRunner bound to RuntimeDriver and RunTokens.
+func BuildPiRPCRunner(cfg config.Config, runtimeDriver drivers.RuntimeDriver, gwStore *gateway.Store, runTokens *gateway.RunTokenManager) (*conversations.PiRPCRunner, error) {
+	gatewayURL := ResolveAgentGatewayURL(cfg)
 	tokenDir := filepath.Join(cfg.DataDir, "runtime", "tokens")
 
 	return conversations.NewPiRPCRunner(conversations.PiRunnerConfig{
@@ -247,7 +259,7 @@ func RegisterServerACPRunners(
 	}
 }
 
-// RegisterJobHandlers binds the 4 standard PG17 transactional queues to real kernel & module services.
+// RegisterJobHandlers binds all 4 standard PG17 transactional queues to kernel & module services.
 func RegisterJobHandlers(
 	jobPool *platformjobs.WorkerPool,
 	approvalSvc *approvals.Service,
@@ -259,9 +271,19 @@ func RegisterJobHandlers(
 	if jobPool == nil {
 		return
 	}
+	RegisterCoreHITLJobHandler(jobPool, approvalSvc, eventBus, func() *workflows.Service { return wfSvc })
+	RegisterRefineryJobHandlers(jobPool, kbRefinery)
+	RegisterWorkflowJobHandler(jobPool, wfSvc)
+	RegisterTablesJobHandler(jobPool, tablesStore)
+}
 
+// RegisterCoreHITLJobHandler registers the Layer 1 HITL resume queue handler.
+func RegisterCoreHITLJobHandler(jobPool *platformjobs.WorkerPool, approvalSvc *approvals.Service, eventBus drivers.EventBus, getWorkflows func() *workflows.Service) {
+	if jobPool == nil {
+		return
+	}
 	jobPool.RegisterQueue(platformjobs.QueueHITLResume, func(jCtx context.Context, job *platformjobs.Job) error {
-		var payload struct {
+		var p struct {
 			ApprovalID   string `json:"approval_id"`
 			OrgID        string `json:"org_id"`
 			SpaceID      string `json:"space_id"`
@@ -273,103 +295,83 @@ func RegisterJobHandlers(
 			DecisionNote string `json:"decision_note"`
 			RunID        string `json:"run_id"`
 		}
-		if err := json.Unmarshal(job.Payload, &payload); err != nil {
+		if err := json.Unmarshal(job.Payload, &p); err != nil {
 			return fmt.Errorf("hitl_resume: invalid payload: %w", err)
 		}
-		if strings.TrimSpace(payload.ApprovalID) == "" {
+		if strings.TrimSpace(p.ApprovalID) == "" {
 			return fmt.Errorf("hitl_resume: approval_id is required")
 		}
-
 		if approvalSvc != nil {
-			if payload.OrgID == "" {
-				if req, gErr := approvalSvc.Get(jCtx, payload.ApprovalID); gErr == nil {
-					payload.OrgID = req.OrgID
-					payload.SpaceID = req.SpaceID
-					payload.SpaceSlug = req.SpaceSlug
-					if payload.Kind == "" {
-						payload.Kind = req.Kind
+			if p.OrgID == "" {
+				if req, gErr := approvalSvc.Get(jCtx, p.ApprovalID); gErr == nil {
+					p.OrgID, p.SpaceID, p.SpaceSlug = req.OrgID, req.SpaceID, req.SpaceSlug
+					if p.Kind == "" {
+						p.Kind = req.Kind
 					}
-					if payload.Status == "" {
-						payload.Status = req.Status
+					if p.Status == "" {
+						p.Status = req.Status
 					}
 				}
 			}
-			if payload.OrgID != "" {
+			if p.OrgID != "" {
 				if err := approvalSvc.RecordAudit(jCtx, approvals.AuditEntry{
-					OrgID:      payload.OrgID,
-					SpaceID:    payload.SpaceID,
-					ActorType:  "system",
-					ActorID:    "jobs:hitl_resume",
-					Action:     "approval.hitl_resumed",
-					TargetType: "approval",
-					TargetID:   payload.ApprovalID,
+					OrgID: p.OrgID, SpaceID: p.SpaceID, ActorType: "system", ActorID: "jobs:hitl_resume",
+					Action: "approval.hitl_resumed", TargetType: "approval", TargetID: p.ApprovalID,
 					Detail: map[string]any{
-						"job_id":        job.ID,
-						"approval_id":   payload.ApprovalID,
-						"kind":          payload.Kind,
-						"status":        payload.Status,
-						"decision":      payload.Decision,
-						"decided_by":    payload.DecidedBy,
-						"decision_note": payload.DecisionNote,
-						"run_id":        payload.RunID,
+						"job_id": job.ID, "approval_id": p.ApprovalID, "kind": p.Kind, "status": p.Status,
+						"decision": p.Decision, "decided_by": p.DecidedBy, "decision_note": p.DecisionNote, "run_id": p.RunID,
 					},
 				}); err != nil {
 					return fmt.Errorf("hitl_resume: record audit: %w", err)
 				}
 			}
 		}
-
-		if wfSvc != nil && payload.Kind == approvals.KindWorkflowGate {
-			dec := strings.TrimSpace(payload.Decision)
+		var wfSvc *workflows.Service
+		if getWorkflows != nil {
+			wfSvc = getWorkflows()
+		}
+		if wfSvc != nil && p.Kind == approvals.KindWorkflowGate {
+			dec := strings.TrimSpace(p.Decision)
 			if dec == "" {
-				dec = strings.TrimSpace(payload.Status)
+				dec = strings.TrimSpace(p.Status)
 			}
-			if _, err := wfSvc.ResumeFromApproval(jCtx, payload.ApprovalID, dec); err != nil &&
-				!errors.Is(err, workflows.ErrNotFound) &&
-				!errors.Is(err, workflows.ErrRunNotWaiting) {
+			if _, err := wfSvc.ResumeFromApproval(jCtx, p.ApprovalID, dec); err != nil &&
+				!errors.Is(err, workflows.ErrNotFound) && !errors.Is(err, workflows.ErrRunNotWaiting) {
 				return fmt.Errorf("hitl_resume: resume workflow: %w", err)
 			}
 		}
-
 		if eventBus != nil {
 			evData, _ := json.Marshal(map[string]any{
-				"job_id":        job.ID,
-				"approval_id":   payload.ApprovalID,
-				"org_id":        payload.OrgID,
-				"space_id":      payload.SpaceID,
-				"space_slug":    payload.SpaceSlug,
-				"kind":          payload.Kind,
-				"status":        payload.Status,
-				"decision":      payload.Decision,
-				"decided_by":    payload.DecidedBy,
-				"decision_note": payload.DecisionNote,
-				"run_id":        payload.RunID,
+				"job_id": job.ID, "approval_id": p.ApprovalID, "org_id": p.OrgID, "space_id": p.SpaceID,
+				"space_slug": p.SpaceSlug, "kind": p.Kind, "status": p.Status, "decision": p.Decision,
+				"decided_by": p.DecidedBy, "decision_note": p.DecisionNote, "run_id": p.RunID,
 			})
 			subjectURI := ""
-			if payload.SpaceSlug != "" {
-				subjectURI = fmt.Sprintf("fdb://%s/approvals/%s", payload.SpaceSlug, payload.ApprovalID)
+			if p.SpaceSlug != "" {
+				subjectURI = fmt.Sprintf("fdb://%s/approvals/%s", p.SpaceSlug, p.ApprovalID)
 			}
 			if err := eventBus.Publish(jCtx, drivers.Event{
-				SpecVersion: drivers.CloudEventsSpecVersion,
-				Type:        "approval.hitl.resumed",
-				Source:      "fdbase/jobs/hitl_resume",
-				OrgID:       payload.OrgID,
-				SpaceID:     payload.SpaceID,
-				SubjectURI:  subjectURI,
-				Time:        time.Now().UTC(),
-				Data:        evData,
+				SpecVersion: drivers.CloudEventsSpecVersion, Type: "approval.hitl.resumed",
+				Source: "fdbase/jobs/hitl_resume", OrgID: p.OrgID, SpaceID: p.SpaceID,
+				SubjectURI: subjectURI, Time: time.Now().UTC(), Data: evData,
 			}); err != nil {
 				return fmt.Errorf("hitl_resume: publish event: %w", err)
 			}
 		}
 		return nil
 	})
+}
 
-	refineryJobHandler := func(jCtx context.Context, job *platformjobs.Job) error {
+// RegisterRefineryJobHandlers registers the document refinery queues (owned by ext-refinery).
+func RegisterRefineryJobHandlers(jobPool *platformjobs.WorkerPool, kbRefinery *refinery.RefineryService) {
+	if jobPool == nil {
+		return
+	}
+	handler := func(jCtx context.Context, job *platformjobs.Job) error {
 		if kbRefinery == nil {
 			return fmt.Errorf("refinery: kb refinery service unavailable")
 		}
-		var payload struct {
+		var p struct {
 			SpaceSlug      string                   `json:"space_slug"`
 			RelPath        string                   `json:"rel_path"`
 			SpaceID        string                   `json:"space_id"`
@@ -383,40 +385,39 @@ func RegisterJobHandlers(
 			RelPathHint    string                   `json:"rel_path_hint"`
 			Chunks         []refinery.DocumentChunk `json:"chunks"`
 		}
-		if err := json.Unmarshal(job.Payload, &payload); err != nil {
+		if err := json.Unmarshal(job.Payload, &p); err != nil {
 			return fmt.Errorf("refinery: invalid payload: %w", err)
 		}
-		if strings.TrimSpace(payload.SpaceSlug) != "" && strings.TrimSpace(payload.RelPath) != "" {
-			_, err := kbRefinery.RefineFileWithOptions(jCtx, strings.TrimSpace(payload.SpaceSlug), strings.TrimSpace(payload.RelPath), refinery.RefineOptions{
-				Tier:  strings.TrimSpace(payload.Tier),
-				Force: payload.Force,
-				OCR:   payload.OCR,
-				JobID: job.ID,
+		if strings.TrimSpace(p.SpaceSlug) != "" && strings.TrimSpace(p.RelPath) != "" {
+			_, err := kbRefinery.RefineFileWithOptions(jCtx, strings.TrimSpace(p.SpaceSlug), strings.TrimSpace(p.RelPath), refinery.RefineOptions{
+				Tier: strings.TrimSpace(p.Tier), Force: p.Force, OCR: p.OCR, JobID: job.ID,
 			})
 			return err
 		}
-		if strings.TrimSpace(payload.SpaceID) != "" && strings.TrimSpace(payload.SourceURI) != "" {
+		if strings.TrimSpace(p.SpaceID) != "" && strings.TrimSpace(p.SourceURI) != "" {
 			return kbRefinery.IndexPolymorphicChunks(jCtx, refinery.PolymorphicIndexInput{
-				SpaceID:        strings.TrimSpace(payload.SpaceID),
-				SourceProvider: strings.TrimSpace(payload.SourceProvider),
-				SourceKind:     strings.TrimSpace(payload.SourceKind),
-				SourceURI:      strings.TrimSpace(payload.SourceURI),
-				SourceRev:      strings.TrimSpace(payload.SourceRev),
-				RelPathHint:    strings.TrimSpace(payload.RelPathHint),
-				Chunks:         payload.Chunks,
+				SpaceID: strings.TrimSpace(p.SpaceID), SourceProvider: strings.TrimSpace(p.SourceProvider),
+				SourceKind: strings.TrimSpace(p.SourceKind), SourceURI: strings.TrimSpace(p.SourceURI),
+				SourceRev: strings.TrimSpace(p.SourceRev), RelPathHint: strings.TrimSpace(p.RelPathHint), Chunks: p.Chunks,
 			})
 		}
 		return fmt.Errorf("refinery: payload requires (space_slug, rel_path) or (space_id, source_uri)")
 	}
-	jobPool.RegisterQueue(platformjobs.QueueRefinery, refineryJobHandler)
-	jobPool.RegisterQueue("refinery_fast", refineryJobHandler)
-	jobPool.RegisterQueue("refinery_heavy", refineryJobHandler)
+	jobPool.RegisterQueue(platformjobs.QueueRefinery, handler)
+	jobPool.RegisterQueue("refinery_fast", handler)
+	jobPool.RegisterQueue("refinery_heavy", handler)
+}
 
+// RegisterWorkflowJobHandler registers the async workflow execution queue (owned by ext-workflows).
+func RegisterWorkflowJobHandler(jobPool *platformjobs.WorkerPool, wfSvc *workflows.Service) {
+	if jobPool == nil {
+		return
+	}
 	jobPool.RegisterQueue(platformjobs.QueueWorkflowAsync, func(jCtx context.Context, job *platformjobs.Job) error {
 		if wfSvc == nil {
 			return fmt.Errorf("workflow_async: workflows service unavailable")
 		}
-		var payload struct {
+		var p struct {
 			WorkflowID   string          `json:"workflow_id"`
 			ApprovalID   string          `json:"approval_id"`
 			Decision     string          `json:"decision"`
@@ -425,50 +426,67 @@ func RegisterJobHandlers(
 			TriggerEvent json.RawMessage `json:"trigger_event"`
 			Force        bool            `json:"force"`
 		}
-		if err := json.Unmarshal(job.Payload, &payload); err != nil {
+		if err := json.Unmarshal(job.Payload, &p); err != nil {
 			return fmt.Errorf("workflow_async: invalid payload: %w", err)
 		}
-		if wfID := strings.TrimSpace(payload.WorkflowID); wfID != "" {
+		if wfID := strings.TrimSpace(p.WorkflowID); wfID != "" {
 			_, err := wfSvc.TriggerRun(jCtx, wfID, workflows.TriggerRunInput{
-				Depth:        payload.Depth,
-				DedupeKey:    strings.TrimSpace(payload.DedupeKey),
-				TriggerEvent: payload.TriggerEvent,
-				Force:        payload.Force,
+				Depth: p.Depth, DedupeKey: strings.TrimSpace(p.DedupeKey), TriggerEvent: p.TriggerEvent, Force: p.Force,
 			})
 			return err
 		}
-		if appID := strings.TrimSpace(payload.ApprovalID); appID != "" {
-			_, err := wfSvc.ResumeFromApproval(jCtx, appID, strings.TrimSpace(payload.Decision))
-			if errors.Is(err, workflows.ErrRunNotWaiting) {
-				return nil
+		if appID := strings.TrimSpace(p.ApprovalID); appID != "" {
+			if _, err := wfSvc.ResumeFromApproval(jCtx, appID, strings.TrimSpace(p.Decision)); err != nil && !errors.Is(err, workflows.ErrRunNotWaiting) {
+				return err
 			}
-			return err
+			return nil
 		}
 		return fmt.Errorf("workflow_async: payload requires workflow_id or approval_id")
 	})
+}
 
+// RegisterTablesJobHandler registers the async table formula recalculation queue (owned by ext-tables).
+func RegisterTablesJobHandler(jobPool *platformjobs.WorkerPool, tablesStore *tables.Store) {
+	if jobPool == nil {
+		return
+	}
 	jobPool.RegisterQueue(platformjobs.QueueTableRecalc, func(jCtx context.Context, job *platformjobs.Job) error {
 		if tablesStore == nil {
 			return fmt.Errorf("table_recalc: tables store unavailable")
 		}
-		var payload struct {
+		var p struct {
 			TableID   string   `json:"table_id"`
 			RecordIDs []string `json:"record_ids"`
 		}
-		if err := json.Unmarshal(job.Payload, &payload); err != nil {
+		if err := json.Unmarshal(job.Payload, &p); err != nil {
 			return fmt.Errorf("table_recalc: invalid payload: %w", err)
 		}
-		tableID := strings.TrimSpace(payload.TableID)
+		tableID := strings.TrimSpace(p.TableID)
 		if tableID == "" {
 			return fmt.Errorf("table_recalc: table_id is required")
 		}
-		if len(payload.RecordIDs) > 0 {
-			_, err := tablesStore.RecalculateRecords(jCtx, tableID, payload.RecordIDs)
+		if len(p.RecordIDs) > 0 {
+			_, err := tablesStore.RecalculateRecords(jCtx, tableID, p.RecordIDs)
 			return err
 		}
 		_, err := tablesStore.RecalculateTable(jCtx, tableID)
 		return err
 	})
+}
+
+func recordAsyncAudit(eCtx context.Context, approvalSvc *approvals.Service, entry approvals.AuditEntry) {
+	if approvalSvc == nil {
+		return
+	}
+	baseCtx := context.Background()
+	if eCtx != nil {
+		baseCtx = context.WithoutCancel(eCtx)
+	}
+	go func() {
+		auditCtx, cancel := context.WithTimeout(baseCtx, 3*time.Second)
+		defer cancel()
+		_ = approvalSvc.RecordAudit(auditCtx, entry)
+	}()
 }
 
 // ChannelApprovalAdapter bridges Channel Plugin Protocol v1.0 card_action & plaintext
@@ -526,6 +544,17 @@ type ChannelInboundAdapter struct {
 	VFS      *kb.VFSService
 	Refinery contracts.RefineryTrigger
 	Convs    *conversations.Service
+	GetConvs func() *conversations.Service
+}
+
+func (s *ChannelInboundAdapter) resolveConvs() *conversations.Service {
+	if s.Convs != nil {
+		return s.Convs
+	}
+	if s.GetConvs != nil {
+		return s.GetConvs()
+	}
+	return nil
 }
 
 func (s *ChannelInboundAdapter) RecordInbound(ctx context.Context, in channels.InboundRecordInput) (channels.InboundRecordResult, error) {
@@ -553,7 +582,8 @@ func (s *ChannelInboundAdapter) RecordInbound(ctx context.Context, in channels.I
 	res := channels.InboundRecordResult{
 		AttachmentURIs: attachmentURIs,
 	}
-	if s.Convs == nil {
+	convs := s.resolveConvs()
+	if convs == nil {
 		return res, nil
 	}
 
@@ -564,7 +594,7 @@ func (s *ChannelInboundAdapter) RecordInbound(ctx context.Context, in channels.I
 	if title == "" {
 		title = "Channel Thread"
 	}
-	conv, err := s.Convs.EnsureExternalThreadConversation(ctx, conversations.CreateConversationInput{
+	conv, err := convs.EnsureExternalThreadConversation(ctx, conversations.CreateConversationInput{
 		OrgID:             in.OrgID,
 		SpaceSlug:         spaceSlug,
 		Origin:            conversations.OriginChannel,
@@ -585,7 +615,7 @@ func (s *ChannelInboundAdapter) RecordInbound(ctx context.Context, in channels.I
 		if actorOrgID == "" {
 			actorOrgID = conv.OrgID
 		}
-		sendRes, sendErr := s.Convs.SendUserMessage(ctx, conversations.Actor{
+		sendRes, sendErr := convs.SendUserMessage(ctx, conversations.Actor{
 			OrgID:             actorOrgID,
 			DisplayName:       in.SenderName,
 			ExternalMessageID: in.ExternalMessageID,

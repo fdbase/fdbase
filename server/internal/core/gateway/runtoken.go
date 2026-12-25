@@ -89,23 +89,12 @@ func NewRunTokenManager(vault *platformcrypto.Vault, defaultTTL time.Duration) (
 
 // AttachPool enables PostgreSQL durability for RunToken revocation watermarks and loads
 // all active (unexpired) run and user revocations into memory so restarts never resurrect tokens.
+// The `run_token_revocations` table is created exclusively by versioned core storage migrations
+// (0006_gateway_hardening.sql / 0012_kernel_webhooks_and_single_track_schema.sql); AttachPool
+// never executes runtime DDL on Pooled() connections.
 func (m *RunTokenManager) AttachPool(ctx context.Context, pool *pgxpool.Pool) error {
 	if m == nil || pool == nil {
 		return nil
-	}
-	if _, err := pool.Exec(ctx, `
-		CREATE TABLE IF NOT EXISTS run_token_revocations (
-			kind       TEXT NOT NULL CHECK (kind IN ('run', 'user')),
-			target_id  TEXT NOT NULL,
-			cutoff_ns  BIGINT NOT NULL DEFAULT 0,
-			expires_at TIMESTAMPTZ NOT NULL,
-			created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-			PRIMARY KEY (kind, target_id)
-		);
-		CREATE INDEX IF NOT EXISTS idx_run_token_revocations_expires_at
-			ON run_token_revocations (expires_at);
-	`); err != nil {
-		return fmt.Errorf("gateway: ensure run_token_revocations table: %w", err)
 	}
 
 	m.mu.Lock()

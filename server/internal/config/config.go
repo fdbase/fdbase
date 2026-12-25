@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // Build-time metadata injected via -ldflags:
@@ -63,11 +65,11 @@ const (
 	DeployModeSystemd    = "systemd"
 	DeployModeBinary     = "binary"
 
-	ProfileMinimal    = "minimal"
-	ProfileBase       = "base"
-	ProfileFDE        = "fde"
-	ProfileWorkspace  = "workspace"
-	ProfileEnterprise = "enterprise"
+	ProfileMinimal    = string(extsdk.ProfileMinimal)
+	ProfileBase       = string(extsdk.ProfileBase)
+	ProfileFDE        = string(extsdk.ProfileFDE)
+	ProfileWorkspace  = string(extsdk.ProfileWorkspace)
+	ProfileEnterprise = string(extsdk.ProfileEnterprise)
 
 	StorageBackendLocal = "local"
 	StorageBackendS3    = "s3"
@@ -139,23 +141,13 @@ func normalizeUpdateChannel(raw string) string {
 	}
 }
 
-// NormalizeProfile validates and normalizes FDBASE_PROFILE to minimal, base, fde, workspace, or enterprise.
+// NormalizeProfile validates and normalizes FDBASE_PROFILE against extsdk.NormalizeProfileName SSOT.
 // Defaults to enterprise for full backwards compatibility.
 func NormalizeProfile(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case ProfileMinimal:
-		return ProfileMinimal
-	case ProfileBase:
-		return ProfileBase
-	case ProfileFDE:
-		return ProfileFDE
-	case ProfileWorkspace:
-		return ProfileWorkspace
-	case ProfileEnterprise:
-		return ProfileEnterprise
-	default:
-		return ProfileEnterprise
+	if p, ok := extsdk.NormalizeProfileName(raw); ok {
+		return string(p)
 	}
+	return ProfileEnterprise
 }
 
 // NormalizeStorageBackend validates and normalizes FDBASE_STORAGE_BACKEND to local or s3.
@@ -213,6 +205,7 @@ type Config struct {
 	DatabaseURL       string
 	DatabaseDirectURL string
 	PublicURL         string
+	GatewayURL        string
 	SetupToken        string
 	TrustedProxies    []string
 	MasterKey         string
@@ -307,6 +300,7 @@ func Load() Config {
 		DatabaseURL:            dbURL,
 		DatabaseDirectURL:      dbDirectURL,
 		PublicURL:              envFirstOrDefault("http://localhost:8080", "FDBASE_PUBLIC_URL"),
+		GatewayURL:             envFirstNonEmpty("FDBASE_GATEWAY_URL"),
 		SetupToken:             envFirstNonEmpty("FDBASE_SETUP_TOKEN", "FDBASE_BOOTSTRAP_TOKEN"),
 		TrustedProxies:         envCSVFirst("FDBASE_TRUSTED_PROXIES"),
 		MasterKey:              envFirstNonEmpty("FDBASE_MASTER_KEY"),

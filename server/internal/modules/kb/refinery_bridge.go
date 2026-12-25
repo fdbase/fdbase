@@ -8,8 +8,10 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
+	"github.com/fdbase/fdbase/server/internal/storage"
 )
 
 var _ contracts.VFSRefineryBridge = (*VFSService)(nil)
@@ -239,23 +241,35 @@ func (s *VFSService) CountVFSRefineryStatuses(ctx context.Context, spaceSlug str
 
 // OnSpaceDelete implements the SpaceDeleteHook callback for ext-vfs, cleaning up cached
 // local space handles and any remaining VFS rows owned by internal/modules/kb.
+// When invoked inside storage.PostgresStore.DeleteSpace, SQL deletions execute on the shared
+// transaction from ctx so a later hook veto rolls back all deletions atomically.
 func (s *VFSService) OnSpaceDelete(ctx context.Context, spaceID string) error {
 	if s == nil || strings.TrimSpace(spaceID) == "" {
 		return nil
 	}
+	type sqlExecQuerier interface {
+		Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+		QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	}
+	var db sqlExecQuerier
+	if tx := storage.SpaceDeleteTxFromContext(ctx); tx != nil {
+		db = tx
+	} else if s.pool != nil {
+		db = s.pool
+	}
 	var slug string
-	if s.pool != nil {
-		_ = s.pool.QueryRow(ctx, `SELECT slug FROM spaces WHERE id = $1::uuid`, spaceID).Scan(&slug)
-		if _, err := s.pool.Exec(ctx, `DELETE FROM space_file_versions WHERE file_id IN (SELECT id FROM space_files WHERE space_id = $1::uuid)`, spaceID); err != nil {
+	if db != nil {
+		_ = db.QueryRow(ctx, `SELECT slug FROM spaces WHERE id = $1::uuid`, spaceID).Scan(&slug)
+		if _, err := db.Exec(ctx, `DELETE FROM space_file_versions WHERE file_id IN (SELECT id FROM space_files WHERE space_id = $1::uuid)`, spaceID); err != nil {
 			return fmt.Errorf("kb: delete space_file_versions on space delete: %w", err)
 		}
-		if _, err := s.pool.Exec(ctx, `DELETE FROM share_links WHERE space_id = $1::uuid`, spaceID); err != nil {
+		if _, err := db.Exec(ctx, `DELETE FROM share_links WHERE space_id = $1::uuid`, spaceID); err != nil {
 			return fmt.Errorf("kb: delete share_links on space delete: %w", err)
 		}
-		if _, err := s.pool.Exec(ctx, `DELETE FROM space_files WHERE space_id = $1::uuid`, spaceID); err != nil {
+		if _, err := db.Exec(ctx, `DELETE FROM space_files WHERE space_id = $1::uuid`, spaceID); err != nil {
 			return fmt.Errorf("kb: delete space_files on space delete: %w", err)
 		}
-		if _, err := s.pool.Exec(ctx, `DELETE FROM space_folders WHERE space_id = $1::uuid`, spaceID); err != nil {
+		if _, err := db.Exec(ctx, `DELETE FROM space_folders WHERE space_id = $1::uuid`, spaceID); err != nil {
 			return fmt.Errorf("kb: delete space_folders on space delete: %w", err)
 		}
 	}

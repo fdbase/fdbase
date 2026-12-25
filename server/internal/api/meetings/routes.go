@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -16,7 +17,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/fdbase/fdbase/server/internal/api/httpx"
-	apiprojects "github.com/fdbase/fdbase/server/internal/api/projects"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
@@ -65,6 +65,28 @@ type Handler struct {
 	Tables             *tables.Store
 	Projects           *modprojects.Service
 	CheckProjectAccess func(ctx context.Context, proj *modprojects.Project, write bool) error
+
+	mu sync.RWMutex
+}
+
+// SetProjects safely attaches or detaches the optional Projects service across Cordis lifecycles.
+func (h *Handler) SetProjects(p *modprojects.Service) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.Projects = p
+	h.mu.Unlock()
+}
+
+func (h *Handler) projects() *modprojects.Service {
+	if h == nil {
+		return nil
+	}
+	h.mu.RLock()
+	p := h.Projects
+	h.mu.RUnlock()
+	return p
 }
 
 var _ httpx.RouteRegistrar = (*Handler)(nil)
@@ -73,7 +95,17 @@ func (h *Handler) checkProjectAccess(ctx context.Context, proj *modprojects.Proj
 	if h.CheckProjectAccess != nil {
 		return h.CheckProjectAccess(ctx, proj, write)
 	}
-	return apiprojects.CheckProjectAccess(ctx, h.Auth, h.Projects, proj, write)
+	if proj == nil {
+		return httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "project not found")
+	}
+	perm := auth.PermRead
+	if write {
+		perm = auth.PermWrite
+	}
+	if strings.TrimSpace(proj.SpaceID) != "" {
+		return httpx.CheckSpacePermission(ctx, h.Auth, proj.SpaceID, perm)
+	}
+	return nil
 }
 
 func (h *Handler) resolveSpaceFilePathByID(ctx context.Context, spaceID, candidate string) (string, bool) {

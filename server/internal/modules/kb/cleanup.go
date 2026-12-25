@@ -82,9 +82,8 @@ func (s *VFSService) CleanupExpiredUploads(ctx context.Context, ttl time.Duratio
 			continue
 		}
 
-		// Acquire per-upload mutex and re-verify timestamp to avoid racing with an active UploadPart.
-		mu := s.lockForUpload(uploadID)
-		mu.Lock()
+		// Acquire reference-counted per-upload mutex and re-verify timestamp to avoid racing with an active UploadPart.
+		unlock := s.acquireUploadLock(uploadID)
 		recheckMod := uploadSessionLastActive(dirPath, de)
 		if recheckMod.Before(cutoff) {
 			reclaimed := dirTreeSize(dirPath)
@@ -93,11 +92,10 @@ func (s *VFSService) CleanupExpiredUploads(ctx context.Context, ttl time.Duratio
 				report.ReclaimedBytes += reclaimed
 				s.uploadsMu.Lock()
 				delete(s.uploads, uploadID)
-				delete(s.uploadLocks, uploadID)
 				s.uploadsMu.Unlock()
 			}
 		}
-		mu.Unlock()
+		unlock()
 	}
 
 	return report, nil

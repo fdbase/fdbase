@@ -126,8 +126,8 @@ func (h *Handler) handleSQPKGExport(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Also include space automation workflows as declarative JSON files inside workflows/*.json.
-	if h.Workflows != nil {
-		if wfs, wErr := h.Workflows.ListWorkflows(r.Context(), modworkflows.ListWorkflowsFilter{
+	if wfSvc := h.workflows(); wfSvc != nil {
+		if wfs, wErr := wfSvc.ListWorkflows(r.Context(), modworkflows.ListWorkflowsFilter{
 			OrgID:   httpx.CurrentOrgID(r.Context()),
 			SpaceID: sp.ID,
 		}); wErr == nil && len(wfs) > 0 {

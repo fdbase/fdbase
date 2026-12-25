@@ -160,8 +160,8 @@ func (h *Handler) resolveAndValidateAgentParticipant(
 		return out, nil
 	}
 
-	if h.AgentRooms != nil {
-		prof, err := h.AgentRooms.GetProfile(ctx, orgID, agentID)
+	if ar := h.agentRooms(); ar != nil {
+		prof, err := ar.GetProfile(ctx, orgID, agentID)
 		if err != nil {
 			if errors.Is(err, modagentrooms.ErrNotFound) {
 				return coreconv.UpsertParticipantInput{}, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "agent profile not found")

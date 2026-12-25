@@ -26,7 +26,9 @@ func TestArchitectureBoundaryScan(t *testing.T) {
 		filepath.Join(serverRoot, "internal"),
 		filepath.Join(serverRoot, "pkg"),
 		filepath.Join(serverRoot, "cmd", "fdbase"),
+		filepath.Join(serverRoot, "cmd", "fdbased"),
 		filepath.Join(serverRoot, "cmd", "fdbase-conformance"),
+		filepath.Join(serverRoot, "cmd", "fdbase-updater"),
 	}
 
 	fset := token.NewFileSet()
@@ -194,6 +196,44 @@ func checkImportViolation(srcPkg, importPath string) string {
 		if strings.HasPrefix(importPath, "github.com/jackc/pgx") ||
 			(isInternalModuleImport && relImport != "internal/config" && (relImport == "internal" || strings.HasPrefix(relImport, "internal/"))) {
 			return "cmd/fdbase-conformance must depend only on Go stdlib, pkg/extsdk, and internal/config (zero runtime internal/* or DB dependencies)"
+		}
+	}
+
+	// Rule 7b: cmd/fdbased (declarative thin CLI shell) must delegate business wiring to internal/bootstrap
+	// and must NEVER directly import pgx, internal/modules/*, internal/api/*, internal/compose/*,
+	// internal/server/*, or huma/chi.
+	if srcPkg == "cmd/fdbased" || strings.HasPrefix(srcPkg, "cmd/fdbased/") {
+		if strings.HasPrefix(importPath, "github.com/jackc/pgx") {
+			return "Rule 7b: cmd/fdbased thin shell must not import pgx directly (delegate to internal/bootstrap or internal/storage)"
+		}
+		if isInternalModuleImport {
+			for _, forbidden := range []string{"internal/modules", "internal/api", "internal/compose", "internal/server"} {
+				if relImport == forbidden || strings.HasPrefix(relImport, forbidden+"/") {
+					return fmt.Sprintf("Rule 7b: cmd/fdbased thin shell must not depend on %s/* (delegate to internal/bootstrap)", forbidden)
+				}
+			}
+		}
+		if isHTTPFrameworkImport(importPath) {
+			return "Rule 7b: cmd/fdbased thin shell must not depend on huma/chi HTTP routing frameworks"
+		}
+	}
+
+	// Rule 7c: cmd/fdbase-updater (privileged minimal updater daemon) must ONLY depend on stdlib,
+	// internal/platform/updater, and internal/config (ZERO pgx, core, modules, ext, api, server, storage, bootstrap, huma/chi).
+	if srcPkg == "cmd/fdbase-updater" || strings.HasPrefix(srcPkg, "cmd/fdbase-updater/") {
+		if strings.HasPrefix(importPath, "github.com/jackc/pgx") {
+			return "Rule 7c: cmd/fdbase-updater must not import pgx/database drivers"
+		}
+		if isInternalModuleImport {
+			allowed := relImport == "internal/config" ||
+				relImport == "internal/platform/updater" ||
+				strings.HasPrefix(relImport, "internal/platform/updater/")
+			if !allowed && (relImport == "internal" || strings.HasPrefix(relImport, "internal/")) {
+				return fmt.Sprintf("Rule 7c: cmd/fdbase-updater may only import internal/platform/updater and internal/config, got %s", relImport)
+			}
+		}
+		if isHTTPFrameworkImport(importPath) {
+			return "Rule 7c: cmd/fdbase-updater must not depend on huma/chi HTTP routing frameworks"
 		}
 	}
 
@@ -383,13 +423,10 @@ func TestPlatformDBPureInfraOnly(t *testing.T) {
 // where modA != modB and modB != "httpx"). NEVER add new entries; remove entries as adapters decouple.
 var l3APICrossModuleImportAllowlist = map[string]bool{
 	"internal/api/agentrooms -> internal/modules/conversations": true,
-	"internal/api/collab -> internal/modules/conversations":     true,
-	"internal/api/collab -> internal/modules/tables":            true,
 	"internal/api/conversations -> internal/modules/agentrooms": true,
 	"internal/api/devstudio -> internal/modules/kb":             true,
 	"internal/api/devstudio -> internal/modules/tables":         true,
 	"internal/api/devstudio -> internal/modules/workflows":      true,
-	"internal/api/meetings -> internal/api/projects":            true,
 	"internal/api/meetings -> internal/modules/kb":              true,
 	"internal/api/meetings -> internal/modules/projects":        true,
 	"internal/api/meetings -> internal/modules/tables":          true,
@@ -397,7 +434,6 @@ var l3APICrossModuleImportAllowlist = map[string]bool{
 	"internal/api/samples -> internal/modules/kb":               true,
 	"internal/api/samples -> internal/modules/tables":           true,
 	"internal/api/tables -> internal/modules/kb":                true,
-	"internal/api/workflows -> internal/modules/devstudio":      true,
 }
 
 func checkL3APICrossModuleImport(srcPkg, importPath string) string {
@@ -503,6 +539,10 @@ func TestL3APICrossModuleImportRatchet(t *testing.T) {
 		{"new api->api sibling edge (projects -> tables)", "internal/api/projects", modulePrefix + "internal/api/tables"},
 		{"new api->api sibling edge (channels -> conversations)", "internal/api/channels", modulePrefix + "internal/api/conversations"},
 		{"new api->api edge from httpx (httpx -> projects)", "internal/api/httpx", modulePrefix + "internal/api/projects"},
+		{"eliminated legacy edge (meetings -> api/projects)", "internal/api/meetings", modulePrefix + "internal/api/projects"},
+		{"eliminated legacy edge (collab -> modules/tables)", "internal/api/collab", modulePrefix + "internal/modules/tables"},
+		{"eliminated legacy edge (collab -> modules/conversations)", "internal/api/collab", modulePrefix + "internal/modules/conversations"},
+		{"eliminated legacy edge (workflows -> modules/devstudio)", "internal/api/workflows", modulePrefix + "internal/modules/devstudio"},
 	}
 	for _, tc := range forbiddenNewEdges {
 		if reason := checkL3APICrossModuleImport(tc.srcPkg, tc.imp); reason == "" {
@@ -520,7 +560,6 @@ func TestL3APICrossModuleImportRatchet(t *testing.T) {
 		{"own module subpkg import", "internal/api/gitkb", modulePrefix + "internal/modules/gitkb/sync"},
 		{"shared httpx import", "internal/api/kb", modulePrefix + "internal/api/httpx"},
 		{"L2 ext/contracts import", "internal/api/kb", modulePrefix + "internal/ext/contracts"},
-		{"allowlisted legacy api->api edge", "internal/api/meetings", modulePrefix + "internal/api/projects"},
 		{"allowlisted legacy api->module edge", "internal/api/projects", modulePrefix + "internal/modules/kb"},
 	}
 	for _, tc := range allowedEdges {
@@ -578,6 +617,15 @@ func TestArchitectureBoundaryRulesCatchViolations(t *testing.T) {
 		{"cli imports internal/storage", "cmd/fdbase", modulePrefix + "internal/storage"},
 		{"conformance imports internal", "cmd/fdbase-conformance", modulePrefix + "internal/ext/registry"},
 		{"conformance imports pgx", "cmd/fdbase-conformance", "github.com/jackc/pgx/v5/pgxpool"},
+		{"Rule 7b: fdbased imports pgx", "cmd/fdbased", "github.com/jackc/pgx/v5/pgxpool"},
+		{"Rule 7b: fdbased imports modules", "cmd/fdbased", modulePrefix + "internal/modules/kb"},
+		{"Rule 7b: fdbased imports compose", "cmd/fdbased", modulePrefix + "internal/compose"},
+		{"Rule 7b: fdbased imports api", "cmd/fdbased", modulePrefix + "internal/api/auth"},
+		{"Rule 7b: fdbased imports server", "cmd/fdbased", modulePrefix + "internal/server"},
+		{"Rule 7c: fdbase-updater imports pgx", "cmd/fdbase-updater", "github.com/jackc/pgx/v5/pgxpool"},
+		{"Rule 7c: fdbase-updater imports core", "cmd/fdbase-updater", modulePrefix + "internal/core/auth"},
+		{"Rule 7c: fdbase-updater imports modules", "cmd/fdbase-updater", modulePrefix + "internal/modules/devstudio"},
+		{"Rule 7c: fdbase-updater imports bootstrap", "cmd/fdbase-updater", modulePrefix + "internal/bootstrap"},
 		{"Rule 8: server imports pgxpool", "internal/server", "github.com/jackc/pgx/v5/pgxpool"},
 		{"Rule 8: server imports modules", "internal/server", modulePrefix + "internal/modules/devstudio"},
 		{"Rule 8: compose imports pgxpool", "internal/compose", "github.com/jackc/pgx/v5/pgxpool"},
@@ -664,6 +712,10 @@ func TestArchitectureBoundaryRulesCatchViolations(t *testing.T) {
 		{"cli imports stdlib", "cmd/fdbase", "net/http"},
 		{"conformance imports extsdk", "cmd/fdbase-conformance", modulePrefix + "pkg/extsdk"},
 		{"conformance imports config version", "cmd/fdbase-conformance", modulePrefix + "internal/config"},
+		{"fdbased imports bootstrap", "cmd/fdbased", modulePrefix + "internal/bootstrap"},
+		{"fdbased imports config", "cmd/fdbased", modulePrefix + "internal/config"},
+		{"fdbase-updater imports platform/updater", "cmd/fdbase-updater", modulePrefix + "internal/platform/updater"},
+		{"fdbase-updater imports config", "cmd/fdbase-updater", modulePrefix + "internal/config"},
 		{"ext/runtime imports extsdk", "internal/ext/runtime", modulePrefix + "pkg/extsdk"},
 		{"ext/runtime imports platform", "internal/ext/runtime", modulePrefix + "internal/platform/jobs"},
 		{"ext/wire imports extsdk", "internal/ext/wire", modulePrefix + "pkg/extsdk"},

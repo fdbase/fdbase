@@ -48,22 +48,26 @@ func fileContainsDocumentChunksSQL(fset *token.FileSet, filePath string, src any
 		return nil, err
 	}
 	var hits []string
-	ast.Inspect(f, func(n ast.Node) bool {
-		lit, ok := n.(*ast.BasicLit)
-		if !ok || lit.Kind != token.STRING {
-			return true
-		}
-		val, err := strconv.Unquote(lit.Value)
-		if err != nil {
-			return true
-		}
+	checkVal := func(pos token.Pos, val string) {
 		trimmed := strings.TrimSpace(val)
 		if !strings.Contains(strings.ToLower(trimmed), "document_chunks") {
-			return true
+			return
 		}
 		if reDocumentChunksSQL.MatchString(trimmed) {
-			pos := fset.Position(lit.Pos())
-			hits = append(hits, fmt.Sprintf("line %d", pos.Line))
+			hits = append(hits, fmt.Sprintf("line %d", fset.Position(pos).Line))
+		}
+	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		if bin, ok := n.(*ast.BinaryExpr); ok {
+			if val, ok := collectStringExpr(bin); ok {
+				checkVal(bin.Pos(), val)
+				return false
+			}
+		}
+		if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+			if val, err := strconv.Unquote(lit.Value); err == nil {
+				checkVal(lit.Pos(), val)
+			}
 		}
 		return true
 	})
@@ -85,7 +89,6 @@ var knownDomainTables = map[string]string{
 	"meetings":            "internal/modules/meetings",
 	"meeting_rules":       "internal/modules/meetings",
 	"meeting_attachments": "internal/modules/meetings",
-	"action_items":        "internal/modules/meetings",
 
 	// Module: calendar (`mod-calendar`)
 	"calendars":                    "internal/modules/calendar",
@@ -128,8 +131,11 @@ var knownDomainTables = map[string]string{
 	"dev_works":              "internal/modules/devstudio",
 	"external_db_connectors": "internal/modules/devstudio",
 
-	// Platform: compute (Layer 1 heterogeneous compute node pool)
-	"compute_nodes": "internal/platform/compute",
+	// Platform: compute, jobs, webhooks (Layer 0/1 infrastructure)
+	"compute_nodes":      "internal/platform/compute",
+	"fdbase_jobs":        "internal/platform/jobs",
+	"webhook_endpoints":  "internal/platform/webhooks",
+	"webhook_deliveries": "internal/platform/webhooks",
 
 	// Module: agentrooms (`mod_agent_rooms`)
 	"agent_profiles": "internal/modules/agentrooms",
@@ -165,9 +171,14 @@ var knownDomainTables = map[string]string{
 	"conversation_groups":       "internal/modules/conversations",
 	"conversation_thread_reads": "internal/modules/conversations",
 
-	// Core: approvals & governance
-	"approval_requests": "internal/core/approvals",
-	"audit_logs":        "internal/core/approvals",
+	// Core: auth, approvals, ops & governance
+	"oidc_providers":        "internal/core/auth",
+	"auth_challenges":       "internal/core/auth",
+	"auth_sessions":         "internal/core/auth",
+	"api_tokens":            "internal/core/auth",
+	"approval_requests":     "internal/core/approvals",
+	"audit_logs":            "internal/core/approvals",
+	"audit_log_chain_heads": "internal/core/ops",
 
 	// Layer 2 Extension Platform: Three-Layer Fit-Out Overlay & Layer 4 Lifecycle Engine
 	"fitout_bundles":         "internal/ext/overlay",
@@ -196,6 +207,20 @@ var knownDomainTables = map[string]string{
 	"connector_writeback_outbox": "internal/modules/connectors",
 }
 
+// sharedKernelCoreTables enumerates Layer 1 identity/tenancy/partition tables that are
+// intentionally shared across packages (e.g., spaces/users lookups or default partitions)
+// and therefore tracked for migration completeness rather than single-package exclusivity.
+var sharedKernelCoreTables = map[string]bool{
+	"organizations":          true,
+	"departments":            true,
+	"users":                  true,
+	"user_identities":        true,
+	"spaces":                 true,
+	"space_grants":           true,
+	"audit_logs_default":     true,
+	"llm_usage_logs_default": true,
+}
+
 // crossTableReadAllowlist is a strict shrink-only allowlist of legitimate cross-package SQL
 // reads (e.g. core/ops backup/audit/cost-ledger, core/approvals audit, or legacy read bridges).
 // NO new cross-module penetration may ever be added here.
@@ -208,6 +233,8 @@ var crossTableReadAllowlist = map[string]map[string]bool{
 		"llm_usage_logs":    true,
 		"model_providers":   true,
 		"model_aliases":     true,
+		"auth_sessions":     true,
+		"api_tokens":        true,
 	},
 	// internal/storage is permanently locked at ZERO Layer 3 business tables (all space file
 	// lookups and space-in-use/delete hooks are registered dynamically via storage hooks).
@@ -254,19 +281,11 @@ func extractSQLReferencedTables(fset *token.FileSet, filePath string, src any) (
 		return nil, err
 	}
 	refs := make(map[string][]int)
-	ast.Inspect(f, func(n ast.Node) bool {
-		lit, ok := n.(*ast.BasicLit)
-		if !ok || lit.Kind != token.STRING {
-			return true
-		}
-		val, err := strconv.Unquote(lit.Value)
-		if err != nil {
-			return true
-		}
+	checkVal := func(pos token.Pos, val string) {
 		if !reSQLKeyword.MatchString(val) {
-			return true
+			return
 		}
-		line := fset.Position(lit.Pos()).Line
+		line := fset.Position(pos).Line
 		for _, m := range reSQLTableRef.FindAllStringSubmatch(val, -1) {
 			schema := strings.ToLower(m[1])
 			if schema == "information_schema" || schema == "pg_catalog" {
@@ -275,6 +294,19 @@ func extractSQLReferencedTables(fset *token.FileSet, filePath string, src any) (
 			tbl := strings.ToLower(m[2])
 			if _, tracked := knownDomainTables[tbl]; tracked {
 				refs[tbl] = append(refs[tbl], line)
+			}
+		}
+	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		if bin, ok := n.(*ast.BinaryExpr); ok {
+			if val, ok := collectStringExpr(bin); ok {
+				checkVal(bin.Pos(), val)
+				return false
+			}
+		}
+		if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+			if val, err := strconv.Unquote(lit.Value); err == nil {
+				checkVal(lit.Pos(), val)
 			}
 		}
 		return true
@@ -535,6 +567,18 @@ func TestModuleSQLTableOwnershipRatchetDetectsCrossOwnerSQL(t *testing.T) {
 			src:       "package main\nconst q = `DROP TABLE IF EXISTS share_links`",
 			wantTable: "share_links",
 		},
+		{
+			name:      "string concatenation evasion SELECT + space_files",
+			relFile:   "internal/modules/cloudassets/concat_evasion.go",
+			src:       "package cloudassets\nconst q = \"SELECT id \" + \"FROM \" + \"space_files WHERE id = $1\"",
+			wantTable: "space_files",
+		},
+		{
+			name:      "parenthesized concatenation evasion into webhook_endpoints",
+			relFile:   "internal/modules/devstudio/concat_webhooks.go",
+			src:       "package devstudio\nconst q = (\"DELETE \" + \"FROM \") + \"webhook_endpoints WHERE id = $1\"",
+			wantTable: "webhook_endpoints",
+		},
 	}
 
 	for _, tc := range cases {
@@ -555,15 +599,30 @@ func TestModuleSQLTableOwnershipRatchetDetectsCrossOwnerSQL(t *testing.T) {
 	}
 }
 
-// TestModuleMigrationsZeroCrossBrickForeignKeys scans all Layer 3 module SQL migrations and
-// forbids physical REFERENCES constraints targeting tables owned by any other Layer 3 module.
+var reSQLFKReference = regexp.MustCompile(`(?i)\bREFERENCES\s+(?:(?:"?[a-z_][a-z0-9_]*"?)\.)?"?([a-z_][a-z0-9_]*)"?\s*\(`)
+
+func findCrossBrickForeignKeysInSQL(relFile, pkgKey, rawSQL string) []string {
+	stripped := stripSQLCommentsAndStrings(rawSQL)
+	var violations []string
+	for _, loc := range reSQLFKReference.FindAllStringSubmatchIndex(stripped, -1) {
+		tbl := strings.ToLower(stripped[loc[2]:loc[3]])
+		owner := knownDomainTables[tbl]
+		if owner != "" && strings.HasPrefix(owner, "internal/modules/") && owner != pkgKey {
+			lineNo := 1 + strings.Count(stripped[:loc[0]], "\n")
+			violations = append(violations, fmt.Sprintf("%s:%d: cross-brick physical FK REFERENCES %q (owned by %s)", relFile, lineNo, tbl, owner))
+		}
+	}
+	return violations
+}
+
+// TestModuleMigrationsZeroCrossBrickForeignKeys scans all Layer 3 module SQL migrations using
+// full-file comment/string stripping so multi-line REFERENCES and inline block comments cannot bypass detection.
 func TestModuleMigrationsZeroCrossBrickForeignKeys(t *testing.T) {
 	serverRoot, err := filepath.Abs("..")
 	if err != nil {
 		t.Fatalf("resolve server root: %v", err)
 	}
 	modulesRoot := filepath.Join(serverRoot, "internal", "modules")
-	refRe := regexp.MustCompile(`(?i)\bREFERENCES\s+(?:(?:"?[a-z_][a-z0-9_]*"?)\.)?"?([a-z_][a-z0-9_]*)"?\s*\(`)
 	var violations []string
 	var sqlFiles int
 
@@ -588,22 +647,7 @@ func TestModuleMigrationsZeroCrossBrickForeignKeys(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		for lineNo, line := range strings.Split(string(raw), "\n") {
-			trimmed := strings.TrimSpace(line)
-			if strings.HasPrefix(trimmed, "--") {
-				continue
-			}
-			if idx := strings.Index(line, "--"); idx >= 0 {
-				line = line[:idx]
-			}
-			for _, m := range refRe.FindAllStringSubmatch(line, -1) {
-				tbl := strings.ToLower(m[1])
-				owner := knownDomainTables[tbl]
-				if owner != "" && strings.HasPrefix(owner, "internal/modules/") && owner != pkgKey {
-					violations = append(violations, fmt.Sprintf("%s:%d: cross-brick physical FK REFERENCES %q (owned by %s)", relFile, lineNo+1, tbl, owner))
-				}
-			}
-		}
+		violations = append(violations, findCrossBrickForeignKeysInSQL(relFile, pkgKey, string(raw))...)
 		return nil
 	})
 	if err != nil {
@@ -615,6 +659,102 @@ func TestModuleMigrationsZeroCrossBrickForeignKeys(t *testing.T) {
 	if len(violations) > 0 {
 		sort.Strings(violations)
 		t.Fatalf("cross-brick physical FK violations (%d):\n  - %s", len(violations), strings.Join(violations, "\n  - "))
+	}
+
+	// Self-test: multiline REFERENCES and block-comment-split REFERENCES must be caught; comments/strings ignored.
+	multilineSQL := `
+CREATE TABLE IF NOT EXISTS demo (
+	-- REFERENCES conversations(id)
+	note TEXT DEFAULT 'REFERENCES space_files(id)',
+	cid UUID REFERENCES
+		conversations(id),
+	fid UUID REFERENCES /* sneak */ "public"."space_files" (id)
+);`
+	got := findCrossBrickForeignKeysInSQL("internal/modules/projects/migrations/9999_bad.sql", "internal/modules/projects", multilineSQL)
+	if len(got) != 2 {
+		t.Fatalf("expected 2 multiline/comment-split FK violations, got %d: %v", len(got), got)
+	}
+}
+
+// TestMigrationsCreateTableCompleteness automatically parses every CREATE TABLE across all
+// core and module `migrations/*.sql` files and enforces 100% registration completeness against
+// `knownDomainTables` + `sharedKernelCoreTables` (zero unregistered tables, zero stale phantom entries).
+func TestMigrationsCreateTableCompleteness(t *testing.T) {
+	serverRoot, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatalf("resolve server root: %v", err)
+	}
+
+	reCreateTable := regexp.MustCompile(`(?i)\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:(?:"?[a-z_][a-z0-9_]*"?)\.)?"?([a-z_][a-z0-9_]*)"?\b`)
+	discovered := make(map[string][]string)
+
+	scanDirs := []string{
+		filepath.Join(serverRoot, "internal", "storage", "migrations"),
+		filepath.Join(serverRoot, "internal", "modules"),
+	}
+	var sqlFiles int
+	for _, root := range scanDirs {
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if d.IsDir() || !strings.HasSuffix(d.Name(), ".sql") {
+				return nil
+			}
+			relFile, err := filepath.Rel(serverRoot, path)
+			if err != nil {
+				return err
+			}
+			relFile = filepath.ToSlash(relFile)
+			if !strings.Contains(relFile, "/migrations/") {
+				return nil
+			}
+			sqlFiles++
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			stripped := stripSQLCommentsAndStrings(string(raw))
+			for _, m := range reCreateTable.FindAllStringSubmatch(stripped, -1) {
+				tbl := strings.ToLower(m[1])
+				discovered[tbl] = append(discovered[tbl], relFile)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk migrations under %s: %v", root, err)
+		}
+	}
+	if sqlFiles == 0 {
+		t.Fatalf("expected migration SQL files, found 0")
+	}
+
+	var unregistered []string
+	for tbl, files := range discovered {
+		if _, tracked := knownDomainTables[tbl]; tracked {
+			continue
+		}
+		if sharedKernelCoreTables[tbl] {
+			continue
+		}
+		unregistered = append(unregistered, fmt.Sprintf("%s (created in %s)", tbl, strings.Join(files, ", ")))
+	}
+	if len(unregistered) > 0 {
+		sort.Strings(unregistered)
+		t.Fatalf("unregistered CREATE TABLE(s) missing from knownDomainTables / sharedKernelCoreTables (%d):\n  - %s",
+			len(unregistered), strings.Join(unregistered, "\n  - "))
+	}
+
+	var phantom []string
+	for tbl, owner := range knownDomainTables {
+		if _, ok := discovered[tbl]; !ok {
+			phantom = append(phantom, fmt.Sprintf("%s (owner %s)", tbl, owner))
+		}
+	}
+	if len(phantom) > 0 {
+		sort.Strings(phantom)
+		t.Fatalf("stale/phantom knownDomainTables entries not created by any migration (%d):\n  - %s",
+			len(phantom), strings.Join(phantom, "\n  - "))
 	}
 }
 
@@ -784,6 +924,8 @@ func stripSQLCommentsAndStrings(src string) string {
 // collectStringExpr flattens constant string concatenation expressions (`"SELECT " + "FROM users"`).
 func collectStringExpr(expr ast.Expr) (string, bool) {
 	switch e := expr.(type) {
+	case *ast.ParenExpr:
+		return collectStringExpr(e.X)
 	case *ast.BasicLit:
 		if e.Kind != token.STRING {
 			return "", false

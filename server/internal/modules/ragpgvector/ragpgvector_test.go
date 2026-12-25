@@ -63,6 +63,66 @@ func TestNilPoolStoreAndPGVectorErrorClassifier(t *testing.T) {
 	}
 }
 
+func TestStoreDirectPoolRouting(t *testing.T) {
+	p1 := &pgxpool.Pool{}
+	p2 := &pgxpool.Pool{}
+
+	// Explicit DirectPool must be preferred over Pooled pool.
+	mod := NewModule(Config{Pool: p1, DirectPool: p2})
+	if mod.Store().DirectPool() != p2 {
+		t.Fatalf("expected DirectPool() to return dedicated direct pool, got %p want %p", mod.Store().DirectPool(), p2)
+	}
+
+	// Omitted DirectPool falls back to Pool for single-DSN callers/tests.
+	modFallback := NewModule(Config{Pool: p1})
+	if modFallback.Store().DirectPool() != p1 {
+		t.Fatalf("expected DirectPool() to fall back to Pool when unset, got %p want %p", modFallback.Store().DirectPool(), p1)
+	}
+
+	// Nil pools must not panic.
+	modNil := NewModule(Config{})
+	if modNil.Store().DirectPool() != nil {
+		t.Fatalf("expected nil DirectPool(), got %p", modNil.Store().DirectPool())
+	}
+
+	// When PG17 is reachable, prove EnsureHNSWIndex uses DirectPool exclusively and never touches a closed Pooled pool.
+	dsn := strings.TrimSpace(os.Getenv("FDBASE_TEST_DATABASE_URL"))
+	if dsn == "" {
+		dsn = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	}
+	if dsn == "" {
+		return
+	}
+	ctx := context.Background()
+	directPool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect direct PG17: %v", err)
+	}
+	defer directPool.Close()
+
+	closedPooled, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect pooled PG17: %v", err)
+	}
+	closedPooled.Close() // Any DDL attempt on Pooled() would fail immediately with "closed pool".
+
+	if err := storage.Migrate(ctx, directPool); err != nil {
+		t.Fatalf("storage.Migrate: %v", err)
+	}
+	if err := Migrate(ctx, directPool); err != nil {
+		t.Fatalf("ragpgvector.Migrate: %v", err)
+	}
+
+	dualStore := NewStoreWithPools(closedPooled, directPool, nil)
+	idxName := "idx_rag_dual_dsn_" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")
+	t.Cleanup(func() {
+		_, _ = directPool.Exec(context.Background(), "DROP INDEX IF EXISTS "+idxName)
+	})
+	if err := dualStore.EnsureHNSWIndex(ctx, idxName, "text-embed-dual", 4, nil); err != nil {
+		t.Fatalf("EnsureHNSWIndex with closed Pooled and live DirectPool failed: %v", err)
+	}
+}
+
 func TestStorePG17FullLifecycleAndEventCleanup(t *testing.T) {
 	dsn := strings.TrimSpace(os.Getenv("FDBASE_TEST_DATABASE_URL"))
 	if dsn == "" {

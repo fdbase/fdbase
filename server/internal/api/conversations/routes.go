@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -62,6 +63,28 @@ type Handler struct {
 	Compute            *compute.Service
 	HA                 *ha.ControlBus
 	CheckProjectAccess func(ctx context.Context, projectID, spaceID string) error
+
+	mu sync.RWMutex
+}
+
+// SetAgentRooms safely attaches or detaches the optional AgentRooms service across Cordis lifecycles.
+func (h *Handler) SetAgentRooms(s *modagentrooms.Service) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.AgentRooms = s
+	h.mu.Unlock()
+}
+
+func (h *Handler) agentRooms() *modagentrooms.Service {
+	if h == nil {
+		return nil
+	}
+	h.mu.RLock()
+	s := h.AgentRooms
+	h.mu.RUnlock()
+	return s
 }
 
 var _ httpx.RouteRegistrar = (*Handler)(nil)
@@ -769,8 +792,8 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		profileID := strings.TrimSpace(in.Body.AgentProfileID)
 		var agentPolicy *coreconv.AgentPolicy
 
-		if profileID != "" && h.AgentRooms != nil {
-			prof, pErr := h.AgentRooms.GetProfile(ctx, orgID, profileID)
+		if ar := h.agentRooms(); profileID != "" && ar != nil {
+			prof, pErr := ar.GetProfile(ctx, orgID, profileID)
 			if pErr != nil {
 				return nil, httpx.MapErr(pErr)
 			}

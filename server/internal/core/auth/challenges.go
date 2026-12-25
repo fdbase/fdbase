@@ -55,37 +55,28 @@ type CreateChallengeInput struct {
 	TTL           time.Duration
 }
 
-// EnsureAuthChallengesSchema idempotently ensures auth_challenges and users.must_change_password exist.
+// EnsureAuthChallengesSchema verifies that auth_challenges and users.must_change_password
+// created by versioned core storage migrations exist (read-only check; zero runtime DDL).
 func EnsureAuthChallengesSchema(ctx context.Context, pool *pgxpool.Pool) error {
-	_, err := pool.Exec(ctx, `
-		CREATE TABLE IF NOT EXISTS auth_challenges (
-			code_hash      BYTEA PRIMARY KEY,
-			kind           TEXT NOT NULL CHECK (kind IN (
-			                   'oidc_state',
-			                   'desktop_oidc_code',
-			                   'pair_code',
-			                   'cli_auth_code',
-			                   'cli_device_code',
-			                   'web_session_ticket'
-			               )),
-			org_id         UUID REFERENCES organizations(id) ON DELETE CASCADE,
-			user_id        UUID REFERENCES users(id) ON DELETE CASCADE,
-			origin         TEXT NOT NULL DEFAULT '',
-			code_challenge TEXT NOT NULL DEFAULT '',
-			user_code      TEXT,
-			payload        JSONB NOT NULL DEFAULT '{}'::jsonb,
-			expires_at     TIMESTAMPTZ NOT NULL,
-			consumed_at    TIMESTAMPTZ,
-			created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
-		);
-		CREATE INDEX IF NOT EXISTS idx_auth_challenges_expires ON auth_challenges (expires_at);
-		CREATE UNIQUE INDEX IF NOT EXISTS uq_auth_challenges_user_code
-			ON auth_challenges (user_code)
-			WHERE user_code IS NOT NULL AND consumed_at IS NULL;
-		ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT false;
-	`)
-	if err != nil {
-		return fmt.Errorf("auth: ensure auth_challenges schema: %w", err)
+	if pool == nil {
+		return errors.New("auth: pool is nil")
+	}
+	var tableExists, colExists bool
+	if err := pool.QueryRow(ctx, `
+		SELECT
+			to_regclass('public.auth_challenges') IS NOT NULL,
+			EXISTS (
+				SELECT 1
+				FROM information_schema.columns
+				WHERE table_schema = current_schema()
+				  AND table_name = 'users'
+				  AND column_name = 'must_change_password'
+			)
+	`).Scan(&tableExists, &colExists); err != nil {
+		return fmt.Errorf("auth: verify auth_challenges schema: %w", err)
+	}
+	if !tableExists || !colExists {
+		return errors.New("auth: auth_challenges schema missing; run storage.Migrate before starting auth service")
 	}
 	return nil
 }

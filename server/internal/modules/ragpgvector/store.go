@@ -55,17 +55,45 @@ var _ contracts.ChunkIndexStore = (*Store)(nil)
 // cleanly to dual-track PostgreSQL FTS (`simple` || `english`).
 type Store struct {
 	pool           *pgxpool.Pool
+	directPool     *pgxpool.Pool
 	admission      *memory.Admission
 	pgVectorState  atomic.Int32 // 0=unknown, 1=installed, 2=absent
 	ensuredIndexes sync.Map     // indexName -> struct{}
 }
 
-// NewStore constructs a PG17/pgvector-backed ChunkIndexStore.
+// NewStore constructs a PG17/pgvector-backed ChunkIndexStore using pool for both
+// transactional queries and DDL fallback when no separate Direct DSN pool is configured.
 func NewStore(pool *pgxpool.Pool, admission *memory.Admission) *Store {
-	return &Store{
-		pool:      pool,
-		admission: admission,
+	return NewStoreWithPools(pool, nil, admission)
+}
+
+// NewStoreWithPools constructs a PG17/pgvector-backed ChunkIndexStore with explicit
+// Pooled (OLTP/search) and Direct (session advisory lock, SET, CREATE INDEX CONCURRENTLY) pools.
+func NewStoreWithPools(pool, directPool *pgxpool.Pool, admission *memory.Admission) *Store {
+	if directPool == nil {
+		directPool = pool
 	}
+	return &Store{
+		pool:       pool,
+		directPool: directPool,
+		admission:  admission,
+	}
+}
+
+// DirectPool returns the dedicated Direct DSN pool used for non-transactional DDL,
+// falling back to Pool when DirectPool was not explicitly configured.
+func (s *Store) DirectPool() *pgxpool.Pool {
+	return s.ddlPool()
+}
+
+func (s *Store) ddlPool() *pgxpool.Pool {
+	if s == nil {
+		return nil
+	}
+	if s.directPool != nil {
+		return s.directPool
+	}
+	return s.pool
 }
 
 // SetPGVectorAvailable overrides cached pgvector capability detection (useful for startup wiring or tests).
@@ -82,7 +110,8 @@ func (s *Store) SetPGVectorAvailable(available bool) {
 
 // HasPGVector reports whether the target PostgreSQL instance has the pgvector extension installed.
 func (s *Store) HasPGVector(ctx context.Context) bool {
-	if s == nil || s.pool == nil {
+	probePool := s.ddlPool()
+	if s == nil || probePool == nil {
 		return s != nil && s.pgVectorState.Load() == 1
 	}
 	switch s.pgVectorState.Load() {
@@ -92,7 +121,7 @@ func (s *Store) HasPGVector(ctx context.Context) bool {
 		return false
 	}
 	var installed bool
-	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname = 'vector')`).Scan(&installed); err != nil {
+	if err := probePool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname = 'vector')`).Scan(&installed); err != nil {
 		return false
 	}
 	if installed {
@@ -1111,7 +1140,8 @@ func (s *Store) EnsureHNSWIndex(ctx context.Context, indexName, embeddingModel s
 	if err != nil {
 		return err
 	}
-	if s == nil || s.pool == nil {
+	ddlPool := s.ddlPool()
+	if s == nil || ddlPool == nil {
 		return nil
 	}
 	if !s.HasPGVector(ctx) {
@@ -1122,7 +1152,7 @@ func (s *Store) EnsureHNSWIndex(ctx context.Context, indexName, embeddingModel s
 	}
 
 	var isValid bool
-	checkErr := s.pool.QueryRow(ctx, `
+	checkErr := ddlPool.QueryRow(ctx, `
 		SELECT i.indisvalid
 		FROM pg_index i
 		JOIN pg_class c ON c.oid = i.indexrelid
@@ -1159,9 +1189,9 @@ func (s *Store) EnsureHNSWIndex(ctx context.Context, indexName, embeddingModel s
 		maintMem = s.admission.MaintenanceWorkMem()
 	}
 
-	conn, err := s.pool.Acquire(ctx)
+	conn, err := ddlPool.Acquire(ctx)
 	if err != nil {
-		return fmt.Errorf("ragpgvector: acquire conn for HNSW index: %w", err)
+		return fmt.Errorf("ragpgvector: acquire direct conn for HNSW index: %w", err)
 	}
 	defer conn.Release()
 
