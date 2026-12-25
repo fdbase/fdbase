@@ -872,6 +872,7 @@ var allowedLayer1CoreTables = map[string]bool{
 	"fitout_bundles":           true,
 	"fitout_tenant_overlays":   true,
 	"fitout_releases":          true,
+	"agent_runs":               true,
 }
 
 func isAllowedLayer1Table(name string) bool {

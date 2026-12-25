@@ -482,12 +482,9 @@ func TestAdoptExternal_HubChatPreservesRetainedAgentRunsPG17(t *testing.T) {
 			space_id UUID NOT NULL REFERENCES public.spaces(id) ON DELETE CASCADE,
 			title TEXT NOT NULL
 		);
-		CREATE TABLE public.agent_runs (
-			id UUID PRIMARY KEY,
-			org_id UUID NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
-			conversation_id UUID NOT NULL REFERENCES public.conversations(id) ON DELETE CASCADE,
-			status TEXT NOT NULL
-		);
+		ALTER TABLE public.agent_runs
+			ADD CONSTRAINT fk_legacy_agent_runs_conv
+			FOREIGN KEY (conversation_id) REFERENCES public.conversations(id) ON DELETE CASCADE;
 		CREATE TABLE public.conversation_messages (
 			id BIGSERIAL PRIMARY KEY,
 			conversation_id UUID NOT NULL REFERENCES public.conversations(id) ON DELETE CASCADE,
@@ -517,7 +514,7 @@ func TestAdoptExternal_HubChatPreservesRetainedAgentRunsPG17(t *testing.T) {
 		args []any
 	}{
 		{`INSERT INTO public.conversations (id, org_id, space_id, title) VALUES ($1, $2, $3, 'General')`, []any{convID, tk.Org.ID, spaceID}},
-		{`INSERT INTO public.agent_runs (id, org_id, conversation_id, status) VALUES ($1, $2, $3, 'completed')`, []any{runID, tk.Org.ID, convID}},
+		{`INSERT INTO public.agent_runs (id, org_id, space_id, conversation_id, status) VALUES ($1, $2, $3, $4, 'completed')`, []any{runID, tk.Org.ID, spaceID, convID}},
 		{`INSERT INTO public.conversation_messages (conversation_id, run_id, body) VALUES ($1, $2, 'hello')`, []any{convID, runID}},
 		{`INSERT INTO public.agent_profiles (id, org_id, slug) VALUES ($1, $2, 'researcher')`, []any{profID, tk.Org.ID}},
 	} {
@@ -705,6 +702,16 @@ func TestAdoptExternal_PG17_RealBuiltinMigrationsAdoptRestartAndRollback(t *test
 		if _, err := tk.Pool.Exec(ctx, st.sql, st.args...); err != nil {
 			t.Fatalf("seed legacy data (%s): %v", st.sql, err)
 		}
+	}
+
+	// Simulate pre-0013 legacy databases where public.agent_runs still held physical incoming FKs
+	// referencing conversations(id) and conversation_participants(id), ensuring adopt_external softens them.
+	if _, err := tk.Pool.Exec(ctx, `
+		ALTER TABLE public.agent_runs
+			ADD CONSTRAINT fk_legacy_agent_runs_conversation FOREIGN KEY (conversation_id) REFERENCES public.conversations(id) ON DELETE CASCADE,
+			ADD CONSTRAINT fk_legacy_agent_runs_participant FOREIGN KEY (participant_id) REFERENCES public.conversation_participants(id) ON DELETE SET NULL;
+	`); err != nil {
+		t.Fatalf("attach legacy pre-0013 agent_runs FKs: %v", err)
 	}
 
 	// 3. DryRun on workspace-hub-chat MUST detect BOTH incoming FKs from public.agent_runs
@@ -975,6 +982,10 @@ func TestAdoptExternal_PG17_HealAlreadyInTargetTables(t *testing.T) {
 	}
 	if _, err := tk.Pool.Exec(ctx, `INSERT INTO public.agent_runs (id, org_id, space_id, conversation_id, status) VALUES ($1, $2, $3, $4, 'completed')`, runID, tk.Org.ID, spaceID, convID); err != nil {
 		t.Fatalf("insert agent_run: %v", err)
+	}
+	// Simulate pre-0013 legacy physical FK from public.agent_runs -> conversations before partial adopt.
+	if _, err := tk.Pool.Exec(ctx, `ALTER TABLE public.agent_runs ADD CONSTRAINT fk_legacy_heal_agent_runs_conv FOREIGN KEY (conversation_id) REFERENCES public.conversations(id) ON DELETE CASCADE;`); err != nil {
+		t.Fatalf("attach legacy heal FK: %v", err)
 	}
 	// Manually move conversations into app_workspace_hub_chat without softening incoming FK or adding space_slug.
 	if _, err := tk.Pool.Exec(ctx, `CREATE SCHEMA IF NOT EXISTS app_workspace_hub_chat; ALTER TABLE public.conversations SET SCHEMA app_workspace_hub_chat;`); err != nil {
