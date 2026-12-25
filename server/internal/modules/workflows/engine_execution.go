@@ -1,0 +1,698 @@
+package workflows
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
+	"github.com/fdbase/fdbase/server/internal/platform/db"
+)
+
+// --- Execution State Machine, 3 Anti-Storm Guardrails, & 0-RAM Approval Gate ---
+
+// TriggerRun initiates a workflow execution through the sequential state machine with all
+// 3 anti-storm guardrails enforced:
+//  1. Hard recursion cutoff: depth > 3 returns ErrMaxDepthExceeded.
+//  2. Dedupe window: matching (workflow_id, dedupe_key) within window records status='deduped' without running steps.
+//  3. Digest buffer: notify steps with digest_by_user=true coalesce into a single per-recipient summary card.
+func (s *Service) TriggerRun(ctx context.Context, workflowID string, in TriggerRunInput) (WorkflowRunWithNodes, error) {
+	if in.Depth < 0 {
+		return WorkflowRunWithNodes{}, fmt.Errorf("%w: depth must be >= 0", ErrInvalidInput)
+	}
+	// Anti-storm guardrail #1: hard recursion depth ceiling (depth <= 3).
+	if in.Depth > MaxDepth {
+		return WorkflowRunWithNodes{}, fmt.Errorf("%w: depth=%d", ErrMaxDepthExceeded, in.Depth)
+	}
+
+	if in.DryRun {
+		return s.DryRunWorkflow(ctx, workflowID, DryRunInput{TriggerEvent: in.TriggerEvent})
+	}
+
+	wf, err := s.GetWorkflow(ctx, workflowID)
+	if err != nil {
+		return WorkflowRunWithNodes{}, err
+	}
+	if !wf.Enabled && !in.Force {
+		return WorkflowRunWithNodes{}, ErrWorkflowDisabled
+	}
+
+	triggerEvent, err := normalizeJSONObject("trigger_event", in.TriggerEvent)
+	if err != nil {
+		return WorkflowRunWithNodes{}, err
+	}
+
+	dedupeKey := strings.TrimSpace(in.DedupeKey)
+	if dedupeKey == "" {
+		dedupeKey = extractStringField(triggerEvent, "dedupe_key")
+	}
+
+	// Anti-storm guardrail #2: dedupe_window suppresses duplicate runs within the configured window.
+	dedupeWindow := in.DedupeWindow
+	if dedupeWindow <= 0 {
+		dedupeWindow = parseDedupeWindow(wf.TriggerConfig)
+	}
+	if dedupeKey != "" && dedupeWindow > 0 {
+		cutoff := s.now().Add(-dedupeWindow)
+		var alreadyRan bool
+		if err := s.pool.QueryRow(ctx, `
+			SELECT EXISTS(
+				SELECT 1 FROM workflow_runs
+				WHERE workflow_id = $1::uuid
+				  AND dedupe_key = $2
+				  AND status <> 'deduped'
+				  AND started_at >= $3
+			)
+		`, wf.ID, dedupeKey, cutoff).Scan(&alreadyRan); err != nil {
+			return WorkflowRunWithNodes{}, fmt.Errorf("workflows: check dedupe window: %w", err)
+		}
+		if alreadyRan {
+			dedupedRun, err := s.insertWorkflowRun(ctx, wf, RunStatusDeduped, in.Depth, dedupeKey, triggerEvent, true)
+			if err != nil {
+				return WorkflowRunWithNodes{}, err
+			}
+			return WorkflowRunWithNodes{
+				WorkflowRun: dedupedRun,
+				Nodes:       []WorkflowNodeRun{},
+			}, nil
+		}
+	}
+
+	run, err := s.insertWorkflowRun(ctx, wf, RunStatusRunning, in.Depth, dedupeKey, triggerEvent, false)
+	if err != nil {
+		return WorkflowRunWithNodes{}, err
+	}
+
+	s.publishRunEvent(ctx, "ext.workflows.run.started", wf, run)
+	return s.executeFromStep(ctx, wf, run, 0, make(map[string]json.RawMessage))
+}
+
+// ResumeFromApproval wakes a 0-RAM suspended workflow run waiting on `approvalID`.
+// If decision == "approved", execution resumes from current_step_index + 1;
+// otherwise the gate node and workflow run transition to "failed".
+func (s *Service) ResumeFromApproval(ctx context.Context, approvalID, decision string) (WorkflowRunWithNodes, error) {
+	approvalID = strings.TrimSpace(approvalID)
+	if approvalID == "" {
+		return WorkflowRunWithNodes{}, fmt.Errorf("%w: approval_id is required", ErrInvalidInput)
+	}
+	decision = strings.ToLower(strings.TrimSpace(decision))
+	switch decision {
+	case DecisionApproved, DecisionRejected, DecisionExpired, DecisionCancelled:
+	default:
+		return WorkflowRunWithNodes{}, fmt.Errorf("%w: unsupported approval decision %q", ErrInvalidInput, decision)
+	}
+
+	// Atomically claim the waiting run in PostgreSQL so concurrent wakeups cannot double-execute.
+	var run WorkflowRun
+	var rawTrig, rawCtx []byte
+	err := s.pool.QueryRow(ctx, `
+		UPDATE workflow_runs
+		SET status = 'running',
+		    updated_at = now()
+		WHERE waiting_approval_id = $1
+		  AND status = 'waiting_approval'
+		RETURNING
+			id::text, workflow_id::text, org_id::text, space_id::text,
+			status, depth, dedupe_key, current_step_index, waiting_approval_id,
+			trigger_event, context_json, error, started_at, finished_at, updated_at
+	`, approvalID).Scan(
+		&run.ID, &run.WorkflowID, &run.OrgID, &run.SpaceID,
+		&run.Status, &run.Depth, &run.DedupeKey, &run.CurrentStepIndex, &run.WaitingApprovalID,
+		&rawTrig, &rawCtx, &run.Error, &run.StartedAt, &run.FinishedAt, &run.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			var existingStatus string
+			checkErr := s.pool.QueryRow(ctx, `
+				SELECT status FROM workflow_runs WHERE waiting_approval_id = $1 ORDER BY started_at DESC LIMIT 1
+			`, approvalID).Scan(&existingStatus)
+			if errors.Is(checkErr, pgx.ErrNoRows) {
+				return WorkflowRunWithNodes{}, ErrNotFound
+			}
+			if checkErr != nil {
+				return WorkflowRunWithNodes{}, fmt.Errorf("workflows: inspect run after resume miss: %w", checkErr)
+			}
+			return WorkflowRunWithNodes{}, fmt.Errorf("%w: current status is %s", ErrRunNotWaiting, existingStatus)
+		}
+		return WorkflowRunWithNodes{}, fmt.Errorf("workflows: atomic claim waiting run: %w", err)
+	}
+	run.TriggerEvent = json.RawMessage(rawTrig)
+	run.ContextJSON = json.RawMessage(rawCtx)
+
+	var wf Workflow
+	if s.getWorkflowHook != nil {
+		wf, err = s.getWorkflowHook(ctx, run.WorkflowID)
+	} else {
+		wf, err = s.GetWorkflow(ctx, run.WorkflowID)
+	}
+	if err != nil {
+		errMsg := fmt.Sprintf("resume failed: load workflow: %v", err)
+		slog.Error("workflows: ResumeFromApproval failed to load workflow; marking run failed",
+			"run_id", run.ID, "workflow_id", run.WorkflowID, "approval_id", approvalID, "error", err)
+		s.markRunFailedBestEffort(ctx, run, nil, errMsg)
+		return WorkflowRunWithNodes{}, fmt.Errorf("workflows: resume load workflow %s: %w", run.WorkflowID, err)
+	}
+
+	outputs := unmarshalOutputsMap(run.ContextJSON)
+	gateOutput, _ := json.Marshal(map[string]any{
+		"approval_id": approvalID,
+		"decision":    decision,
+		"resumed_at":  s.now().Format(time.RFC3339Nano),
+	})
+
+	if decision != DecisionApproved {
+		errMsg := fmt.Sprintf("approval %s", decision)
+		if err := s.persistRejectedGateTx(ctx, run.ID, run.CurrentStepIndex, gateOutput, errMsg); err != nil {
+			slog.Error("workflows: ResumeFromApproval failed persisting rejected gate transition",
+				"run_id", run.ID, "approval_id", approvalID, "error", err)
+			s.markRunFailedBestEffort(ctx, run, &wf, fmt.Sprintf("resume failed: persist rejected gate: %v", err))
+			return WorkflowRunWithNodes{}, err
+		}
+
+		run.Status = RunStatusFailed
+		run.Error = errMsg
+		s.publishRunEvent(ctx, "ext.workflows.run.failed", wf, run)
+		return s.GetRunWithNodes(ctx, run.ID)
+	}
+
+	// Approved: atomically mark the gate node succeeded, persist gate output into step context,
+	// clear waiting_approval_id, and continue sequentially from current_step_index + 1.
+	if run.CurrentStepIndex >= 0 && run.CurrentStepIndex < len(wf.Steps) {
+		outputs[stepOutputKey(wf.Steps[run.CurrentStepIndex], run.CurrentStepIndex)] = gateOutput
+	}
+	ctxBytes := marshalOutputsMap(outputs)
+	if err := s.persistApprovedGateTx(ctx, run.ID, run.CurrentStepIndex, gateOutput, ctxBytes); err != nil {
+		slog.Error("workflows: ResumeFromApproval failed persisting approved gate transition",
+			"run_id", run.ID, "approval_id", approvalID, "error", err)
+		s.markRunFailedBestEffort(ctx, run, &wf, fmt.Sprintf("resume failed: persist approved gate: %v", err))
+		return WorkflowRunWithNodes{}, err
+	}
+	run.WaitingApprovalID = ""
+	run.ContextJSON = ctxBytes
+
+	return s.executeFromStep(ctx, wf, run, run.CurrentStepIndex+1, outputs)
+}
+
+func (s *Service) executeFromStep(
+	ctx context.Context,
+	wf Workflow,
+	run WorkflowRun,
+	startStep int,
+	outputs map[string]json.RawMessage,
+) (WorkflowRunWithNodes, error) {
+	return s.executeFromStepEx(ctx, wf, run, startStep, outputs, false)
+}
+
+func (s *Service) executeFromStepEx(
+	ctx context.Context,
+	wf Workflow,
+	run WorkflowRun,
+	startStep int,
+	outputs map[string]json.RawMessage,
+	dryRun bool,
+) (WorkflowRunWithNodes, error) {
+	if outputs == nil {
+		outputs = make(map[string]json.RawMessage)
+	}
+
+	for i := startStep; i < len(wf.Steps); i++ {
+		step := wf.Steps[i]
+		rawCfg, err := normalizeJSONObject("step.config", step.Config)
+		if err != nil {
+			return s.failRun(ctx, wf, run, i, "", err)
+		}
+
+		sc := StepContext{
+			OrgID:                 wf.OrgID,
+			SpaceID:               wf.SpaceID,
+			SpaceSlug:             wf.SpaceSlug,
+			WorkflowID:            wf.ID,
+			WorkflowName:          wf.Name,
+			RunID:                 run.ID,
+			StepIndex:             i,
+			StepID:                step.ID,
+			StepName:              step.Name,
+			RunAsServicePrincipal: wf.RunAsServicePrincipal,
+			Depth:                 run.Depth,
+			TriggerEvent:          run.TriggerEvent,
+			PreviousOutputs:       cloneOutputsMap(outputs),
+		}
+
+		// Interpolate {{trigger.*}} and {{steps.<step_id>.*}} across step config before execution.
+		stepCfg := InterpolateStepConfig(rawCfg, sc)
+
+		if _, err := s.pool.Exec(ctx, `
+			UPDATE workflow_runs
+			SET current_step_index = $2, updated_at = now()
+			WHERE id = $1::uuid
+		`, run.ID, i); err != nil {
+			s.markRunFailedBestEffort(ctx, run, &wf, fmt.Sprintf("update current_step_index: %v", err))
+			return WorkflowRunWithNodes{}, fmt.Errorf("workflows: update current_step_index: %w", err)
+		}
+		run.CurrentStepIndex = i
+
+		// Special case: 0-RAM HITL approval_gate suspension (never retried automatically).
+		if step.Type == StepTypeApprovalGate && !dryRun {
+			var nodeID string
+			if err := s.pool.QueryRow(ctx, `
+				INSERT INTO workflow_node_runs (run_id, step_index, step_type, status, input_json, output_json, attempt)
+				VALUES ($1::uuid, $2, $3, 'running', $4::jsonb, '{}'::jsonb, 1)
+				RETURNING id::text
+			`, run.ID, i, step.Type, string(stepCfg)).Scan(&nodeID); err != nil {
+				return WorkflowRunWithNodes{}, fmt.Errorf("workflows: insert node run step %d: %w", i, err)
+			}
+
+			req := buildApprovalCreateRequest(wf, run, i, step, stepCfg)
+			stepCtx, stepCancel, stepDur := s.withStepTimeout(ctx)
+			approvalID, out, execErr := s.executor.CreateApproval(stepCtx, sc, req)
+			stepTimedOut := errors.Is(stepCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+			stepCancel()
+			if execErr != nil {
+				if stepTimedOut {
+					execErr = fmt.Errorf("step %d (%s) timed out after %s: %w", i, step.Type, stepDur, execErr)
+				}
+				return s.failRun(ctx, wf, run, i, nodeID, execErr)
+			}
+			if stepTimedOut {
+				return s.failRun(ctx, wf, run, i, nodeID, fmt.Errorf("step %d (%s) timed out after %s: %w", i, step.Type, stepDur, context.DeadlineExceeded))
+			}
+			approvalID = strings.TrimSpace(approvalID)
+			if approvalID == "" {
+				return s.failRun(ctx, wf, run, i, nodeID, errors.New("approval executor returned empty approval_id"))
+			}
+
+			outNorm := normalizeApprovalGateOutput(approvalID, out)
+			outputs[stepOutputKey(step, i)] = outNorm
+			ctxBytes := marshalOutputsMap(outputs)
+
+			if err := s.persistApprovalSuspensionTx(ctx, nodeID, run.ID, i, approvalID, outNorm, ctxBytes); err != nil {
+				return WorkflowRunWithNodes{}, err
+			}
+
+			run.Status = RunStatusWaitingApproval
+			run.WaitingApprovalID = approvalID
+			run.ContextJSON = ctxBytes
+			s.publishRunEvent(ctx, "ext.workflows.run.waiting_approval", wf, run)
+			// Immediately exit state machine releasing all in-memory state (0 MB footprint while waiting).
+			return s.GetRunWithNodes(ctx, run.ID)
+		}
+
+		// Special case: condition branching / skipping step.
+		if step.Type == StepTypeCondition {
+			var nodeID string
+			if err := s.pool.QueryRow(ctx, `
+				INSERT INTO workflow_node_runs (run_id, step_index, step_type, status, input_json, output_json, attempt)
+				VALUES ($1::uuid, $2, $3, 'running', $4::jsonb, '{}'::jsonb, 1)
+				RETURNING id::text
+			`, run.ID, i, step.Type, string(stepCfg)).Scan(&nodeID); err != nil {
+				return WorkflowRunWithNodes{}, fmt.Errorf("workflows: insert condition node run step %d: %w", i, err)
+			}
+
+			condRes, condErr := evaluateConditionStep(stepCfg)
+			if condErr != nil {
+				return s.failRun(ctx, wf, run, i, nodeID, condErr)
+			}
+			outputs[stepOutputKey(step, i)] = condRes.Output
+			ctxBytes := marshalOutputsMap(outputs)
+
+			if !condRes.Matched && condRes.OnFalse == "fail" {
+				failMsg := condRes.FailMessage
+				if failMsg == "" {
+					failMsg = fmt.Sprintf("condition step %d evaluated to false", i)
+				}
+				return s.failRun(ctx, wf, run, i, nodeID, errors.New(failMsg))
+			}
+
+			if err := s.persistStepSucceededTx(ctx, nodeID, run.ID, condRes.Output, ctxBytes); err != nil {
+				s.markRunFailedBestEffort(ctx, run, &wf, fmt.Sprintf("persist condition step transition: %v", err))
+				return WorkflowRunWithNodes{}, err
+			}
+
+			if !condRes.Matched {
+				switch condRes.OnFalse {
+				case "stop":
+					for skipIdx := i + 1; skipIdx < len(wf.Steps); skipIdx++ {
+						s.recordSkippedNode(ctx, run.ID, skipIdx, wf.Steps[skipIdx], "condition evaluated to false (stop)")
+					}
+					i = len(wf.Steps) // exit loop cleanly and mark run succeeded
+				case "skip_next":
+					if i+1 < len(wf.Steps) {
+						s.recordSkippedNode(ctx, run.ID, i+1, wf.Steps[i+1], "condition evaluated to false (skip_next)")
+						i++ // loop increment advances past skipped step
+					}
+				case "jump":
+					targetIdx := findStepIndexByID(wf.Steps, i+1, condRes.JumpToStepID)
+					if targetIdx < 0 {
+						for skipIdx := i + 1; skipIdx < len(wf.Steps); skipIdx++ {
+							s.recordSkippedNode(ctx, run.ID, skipIdx, wf.Steps[skipIdx], "condition jump target not found; skipped remaining")
+						}
+						i = len(wf.Steps)
+					} else {
+						for skipIdx := i + 1; skipIdx < targetIdx; skipIdx++ {
+							s.recordSkippedNode(ctx, run.ID, skipIdx, wf.Steps[skipIdx], fmt.Sprintf("condition jumped to %s", condRes.JumpToStepID))
+						}
+						i = targetIdx - 1 // loop increment lands on targetIdx
+					}
+				}
+			}
+			continue
+		}
+
+		// Standard executable step with bounded retry & backoff recording actual attempt count.
+		maxRetries, baseBackoff := resolveStepRetryPolicy(step, stepCfg)
+		var (
+			nodeID  string
+			stepOut json.RawMessage
+			execErr error
+		)
+		for attempt := 1; attempt <= maxRetries+1; attempt++ {
+			if err := s.pool.QueryRow(ctx, `
+				INSERT INTO workflow_node_runs (run_id, step_index, step_type, status, input_json, output_json, attempt)
+				VALUES ($1::uuid, $2, $3, 'running', $4::jsonb, '{}'::jsonb, $5)
+				RETURNING id::text
+			`, run.ID, i, step.Type, string(stepCfg), attempt).Scan(&nodeID); err != nil {
+				return WorkflowRunWithNodes{}, fmt.Errorf("workflows: insert node run step %d attempt %d: %w", i, attempt, err)
+			}
+
+			if dryRun {
+				stepOut, execErr = s.simulateStepDryRun(ctx, sc, step, stepCfg)
+			} else {
+				stepCtx, stepCancel, stepDur := s.withStepTimeout(ctx)
+				switch step.Type {
+				case StepTypeNotify:
+					stepOut, execErr = s.executeNotifyStep(stepCtx, sc, stepCfg)
+				case StepTypeHTTPWebhook:
+					stepOut, execErr = s.executor.HTTPWebhook(stepCtx, sc, stepCfg)
+				case StepTypeTableUpsert:
+					stepOut, execErr = s.executor.TableUpsert(stepCtx, sc, stepCfg)
+				case StepTypeAgentPrompt:
+					stepOut, execErr = s.executor.AgentPrompt(stepCtx, sc, stepCfg)
+				case StepTypeKBSearch:
+					stepOut, execErr = s.executeKBSearchStep(stepCtx, sc, stepCfg)
+				default:
+					execErr = fmt.Errorf("unsupported step type %q", step.Type)
+				}
+				stepTimedOut := errors.Is(stepCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+				stepCancel()
+				if stepTimedOut {
+					if execErr != nil {
+						execErr = fmt.Errorf("step %d (%s) timed out after %s: %w", i, step.Type, stepDur, execErr)
+					} else {
+						execErr = fmt.Errorf("step %d (%s) timed out after %s: %w", i, step.Type, stepDur, context.DeadlineExceeded)
+					}
+				}
+			}
+
+			if execErr == nil {
+				break
+			}
+
+			if attempt <= maxRetries {
+				_, _ = s.pool.Exec(ctx, `
+					UPDATE workflow_node_runs
+					SET status = 'failed', error = $2, finished_at = now()
+					WHERE id = $1::uuid
+				`, nodeID, execErr.Error())
+
+				delay := boundedRetryDelay(baseBackoff, attempt)
+				timer := time.NewTimer(delay)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return s.failRun(ctx, wf, run, i, "", ctx.Err())
+				case <-timer.C:
+				}
+				continue
+			}
+
+			return s.failRun(ctx, wf, run, i, nodeID, execErr)
+		}
+
+		stepOutNorm, err := normalizeJSONObject("step_output", stepOut)
+		if err != nil {
+			stepOutNorm = json.RawMessage(`{}`)
+		}
+		outputs[stepOutputKey(step, i)] = stepOutNorm
+		ctxBytes := marshalOutputsMap(outputs)
+
+		if err := s.persistStepSucceededTx(ctx, nodeID, run.ID, stepOutNorm, ctxBytes); err != nil {
+			s.markRunFailedBestEffort(ctx, run, &wf, fmt.Sprintf("persist step transition: %v", err))
+			return WorkflowRunWithNodes{}, err
+		}
+	}
+
+	// All steps succeeded.
+	ctxBytes := marshalOutputsMap(outputs)
+	if _, err := s.pool.Exec(ctx, `
+		UPDATE workflow_runs
+		SET status = 'succeeded',
+		    current_step_index = $2,
+		    waiting_approval_id = '',
+		    context_json = $3::jsonb,
+		    finished_at = now(),
+		    updated_at = now()
+		WHERE id = $1::uuid
+	`, run.ID, len(wf.Steps), string(ctxBytes)); err != nil {
+		s.markRunFailedBestEffort(ctx, run, &wf, fmt.Sprintf("mark run succeeded: %v", err))
+		return WorkflowRunWithNodes{}, fmt.Errorf("workflows: mark run succeeded: %w", err)
+	}
+
+	run.Status = RunStatusSucceeded
+	run.CurrentStepIndex = len(wf.Steps)
+	s.publishRunEvent(ctx, "ext.workflows.run.completed", wf, run)
+	return s.GetRunWithNodes(ctx, run.ID)
+}
+
+func (s *Service) recordSkippedNode(ctx context.Context, runID string, stepIndex int, step WorkflowStep, reason string) {
+	out, _ := json.Marshal(map[string]any{
+		"skipped": true,
+		"reason":  reason,
+	})
+	_, _ = s.pool.Exec(ctx, `
+		INSERT INTO workflow_node_runs (run_id, step_index, step_type, status, input_json, output_json, attempt, finished_at)
+		VALUES ($1::uuid, $2, $3, 'skipped', '{}'::jsonb, $4::jsonb, 1, now())
+	`, runID, stepIndex, step.Type, string(out))
+}
+
+func findStepIndexByID(steps []WorkflowStep, fromIndex int, targetID string) int {
+	targetID = strings.TrimSpace(targetID)
+	if targetID == "" {
+		return -1
+	}
+	for idx := fromIndex; idx < len(steps); idx++ {
+		if strings.TrimSpace(steps[idx].ID) == targetID {
+			return idx
+		}
+	}
+	return -1
+}
+
+func resolveStepRetryPolicy(step WorkflowStep, stepCfg json.RawMessage) (int, time.Duration) {
+	maxRetries := step.MaxRetries
+	backoffMS := step.RetryBackoffMS
+
+	if (maxRetries <= 0 || backoffMS <= 0) && len(stepCfg) > 0 {
+		var cfg struct {
+			MaxRetries     int `json:"max_retries"`
+			RetryBackoffMS int `json:"retry_backoff_ms"`
+		}
+		if json.Unmarshal(stepCfg, &cfg) == nil {
+			if maxRetries <= 0 && cfg.MaxRetries > 0 {
+				maxRetries = cfg.MaxRetries
+			}
+			if backoffMS <= 0 && cfg.RetryBackoffMS > 0 {
+				backoffMS = cfg.RetryBackoffMS
+			}
+		}
+	}
+
+	if maxRetries < 0 {
+		maxRetries = 0
+	}
+	if maxRetries > 5 {
+		maxRetries = 5
+	}
+	if backoffMS <= 0 {
+		backoffMS = 100
+	}
+	if backoffMS > 5000 {
+		backoffMS = 5000
+	}
+	return maxRetries, time.Duration(backoffMS) * time.Millisecond
+}
+
+func boundedRetryDelay(base time.Duration, attempt int) time.Duration {
+	if base <= 0 {
+		base = 100 * time.Millisecond
+	}
+	delay := base
+	for i := 1; i < attempt; i++ {
+		delay *= 2
+		if delay >= 5*time.Second {
+			return 5 * time.Second
+		}
+	}
+	if delay > 5*time.Second {
+		return 5 * time.Second
+	}
+	return delay
+}
+
+func (s *Service) executeKBSearchStep(ctx context.Context, sc StepContext, config json.RawMessage) (json.RawMessage, error) {
+	if kbExec, ok := s.executor.(KBSearchExecutor); ok {
+		out, err := kbExec.KBSearch(ctx, sc, config)
+		if err != nil {
+			return nil, err
+		}
+		if len(out) > 0 {
+			return out, nil
+		}
+	}
+
+	var cfg struct {
+		Query string `json:"query"`
+		TopK  int    `json:"top_k"`
+	}
+	if len(config) > 0 {
+		if err := json.Unmarshal(config, &cfg); err != nil {
+			return nil, fmt.Errorf("workflows kb_search: invalid config: %w", err)
+		}
+	}
+	query := strings.TrimSpace(cfg.Query)
+	if query == "" {
+		return nil, fmt.Errorf("workflows kb_search: query is required")
+	}
+	topK := cfg.TopK
+	if topK <= 0 {
+		topK = 5
+	}
+	if topK > 20 {
+		topK = 20
+	}
+
+	parts := db.SplitSearchQuery(query)
+	if parts.IsEmpty() {
+		out, _ := json.Marshal(map[string]any{
+			"query": query,
+			"count": 0,
+			"hits":  []any{},
+			"mode":  "fts_fallback",
+		})
+		return out, nil
+	}
+
+	ci := s.resolveChunkIndex()
+	if ci == nil {
+		out, _ := json.Marshal(map[string]any{
+			"query":    query,
+			"count":    0,
+			"hits":     []any{},
+			"snippets": "",
+			"mode":     "rag_disabled",
+		})
+		return out, nil
+	}
+
+	rawHits, err := ci.Search(ctx, contracts.ChunkSearchQuery{
+		AllowedSpaceIDs: []string{sc.SpaceID},
+		Query:           query,
+		TopK:            topK,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("workflows kb_search: %w", err)
+	}
+
+	hits := make([]map[string]any, 0, len(rawHits))
+	var snippets []string
+	for _, h := range rawHits {
+		snippet := strings.TrimSpace(h.Content)
+		if len(snippet) > 320 {
+			snippet = snippet[:320] + "..."
+		}
+		hits = append(hits, map[string]any{
+			"id":              h.ID,
+			"source_provider": h.SourceProvider,
+			"source_kind":     h.SourceKind,
+			"source_uri":      h.SourceURI,
+			"heading_path":    h.HeadingPath,
+			"snippet":         snippet,
+			"score":           h.Score,
+		})
+		snippets = append(snippets, fmt.Sprintf("[%s] %s", h.SourceURI, snippet))
+	}
+
+	out, _ := json.Marshal(map[string]any{
+		"query":   query,
+		"count":   len(hits),
+		"hits":    hits,
+		"summary": strings.Join(snippets, "\n"),
+		"mode":    "fts_fallback",
+	})
+	return out, nil
+}
+
+func (s *Service) executeNotifyStep(ctx context.Context, sc StepContext, config json.RawMessage) (json.RawMessage, error) {
+	var cfg struct {
+		DigestByUser        bool           `json:"digest_by_user"`
+		DigestWindowSeconds int            `json:"digest_window_seconds"`
+		DigestWindow        string         `json:"digest_window"`
+		Recipient           string         `json:"recipient"`
+		UserID              string         `json:"user_id"`
+		Title               string         `json:"title"`
+		Message             string         `json:"message"`
+		Body                string         `json:"body"`
+		Metadata            map[string]any `json:"metadata"`
+	}
+	_ = json.Unmarshal(config, &cfg)
+
+	// Anti-storm guardrail #3: digest_by_user coalesces multiple alerts to the same recipient.
+	if cfg.DigestByUser && s.digest != nil {
+		recipient := strings.TrimSpace(cfg.Recipient)
+		if recipient == "" {
+			recipient = strings.TrimSpace(cfg.UserID)
+		}
+		if recipient == "" {
+			recipient = "default"
+		}
+		window := time.Duration(cfg.DigestWindowSeconds) * time.Second
+		if window <= 0 && strings.TrimSpace(cfg.DigestWindow) != "" {
+			if d, err := time.ParseDuration(strings.TrimSpace(cfg.DigestWindow)); err == nil && d > 0 {
+				window = d
+			}
+		}
+		title := strings.TrimSpace(cfg.Title)
+		if title == "" {
+			title = sc.WorkflowName
+		}
+		body := strings.TrimSpace(cfg.Body)
+		if body == "" {
+			body = strings.TrimSpace(cfg.Message)
+		}
+		count := s.digest.Add(DigestItem{
+			WorkflowID:   sc.WorkflowID,
+			WorkflowName: sc.WorkflowName,
+			RunID:        sc.RunID,
+			Recipient:    recipient,
+			Title:        title,
+			Body:         body,
+			Metadata:     cfg.Metadata,
+			QueuedAt:     s.now(),
+		}, window)
+
+		out, _ := json.Marshal(map[string]any{
+			"buffered":       true,
+			"digest_by_user": true,
+			"recipient":      recipient,
+			"pending_count":  count,
+		})
+		return out, nil
+	}
+
+	return s.executor.Notify(ctx, sc, config)
+}
