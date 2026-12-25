@@ -1,10 +1,12 @@
 import {
   Blocks,
   CheckCircle2,
+  Database,
   FileCode2,
   Layers,
   Lock,
   Package,
+  Palette,
   Plug,
   Search,
   ShieldAlert,
@@ -51,6 +53,20 @@ import {
   ConfigSchemaForm,
   type SchemaFormValues,
 } from "./ConfigSchemaForm";
+import {
+  formatArtifactTargets,
+  humanizeSlot,
+  humanizeTier,
+  localizedDesc,
+  localizedTitle,
+  matchesCatalogSearch,
+  matchesCategoryFilter,
+  type PluginCenterCategoryFilter,
+  resolveCatalogStatusKind,
+  resolvePluginLogoKey,
+  SAMPLE_CHANNEL_MANIFEST,
+  SAMPLE_PACK_MANIFEST,
+} from "./plugin-center-utils";
 
 export interface PluginCenterTabProps {
   spaces: SpaceSummary[];
@@ -62,183 +78,17 @@ export interface PluginCenterTabProps {
   onWorkspaceChanged?: () => void;
 }
 
-function resolvePluginLogoKey(item: ExtensionCatalogItem): string | null {
-  const candidates = [item.slug, item.id ?? "", item.category];
-  for (const c of candidates) {
-    if (hasBuiltinLogo(c)) return c;
-  }
-  const lower = `${item.slug} ${item.id ?? ""}`.toLowerCase();
-  if (lower.includes("dingtalk")) return "dingtalk";
-  if (lower.includes("discord")) return "discord";
-  if (lower.includes("slack")) return "slack";
-  if (lower.includes("teams")) return "teams";
-  if (lower.includes("telegram")) return "telegram";
-  if (lower.includes("wechat") || lower.includes("clawbot")) return "wechat";
-  if (lower.includes("whatsapp")) return "whatsapp";
-  if (lower.includes("feishu") || lower.includes("lark")) return "feishu";
-  if (lower.includes("wecom")) return "wecom";
-  if (lower.includes("mcp")) return "mcp";
-  if (lower.includes("edge") || lower.includes("rust")) return "rust";
-  if (lower.includes("claude")) return "claude-code";
-  if (lower.includes("codex")) return "codex";
-  if (lower.includes("ollama")) return "ollama";
-  if (lower.includes("kreuzberg")) return "kreuzberg";
-  if (lower.includes("docling")) return "docling";
-  if (lower.includes("github")) return "github";
-  if (lower.includes("gitlab")) return "gitlab";
-  if (lower.includes("gitea")) return "gitea";
-  if (item.category === "mcp") return "mcp";
-  return null;
-}
-
-function humanizeTier(tier: string, isZh: boolean): string {
-  switch (tier) {
-    case "in_process":
-      return isZh ? "内核内置模块" : "Core Built-in";
-    case "sidecar":
-      return isZh ? "独立进程 Sidecar" : "Sidecar Plugin";
-    case "declarative":
-      return isZh ? "声明式套件" : "Declarative Pack";
-    default:
-      return tier;
-  }
-}
-
-function humanizeSlot(slot: string, isZh: boolean): string {
-  const map: Record<string, [string, string]> = {
-    app: ["应用页面", "App Page"],
-    nav: ["导航入口", "Navigation"],
-    channel: ["消息通道", "Channel"],
-    tool: ["MCP 工具", "MCP Tool"],
-    skill: ["AI 技能", "AI Skill"],
-    workflow: ["自动流程", "Workflow"],
-  };
-  const pair = map[slot];
-  if (pair) return isZh ? pair[0] : pair[1];
-  return slot;
-}
-
-type CategoryFilter = "all" | "channel" | "skill" | "mcp" | "pack" | "module";
-
-const SAMPLE_CHANNEL_MANIFEST = JSON.stringify(
-  {
-    schemaVersion: "fdbase.ext/v1",
-    id: "custom.channel-line-bot",
-    slug: "channel-line-bot",
-    version: "1.0.0",
-    name: { en: "LINE Messaging Channel Plugin", "zh-CN": "LINE 官方消息通道插件" },
-    description: {
-      en: "Custom Tier-C Reverse WS sidecar for LINE Messaging API.",
-      "zh-CN": "基于 Reverse WS 的自定义 LINE Messaging API 独立进程通道插件。",
-    },
-    license: "Apache-2.0",
-    runtime: {
-      tier: "sidecar",
-      transport: "reverse_ws",
-      endpoint: "ws://127.0.0.1:8080/api/v1/channels/plugins/channel-line-bot/ws",
-      healthcheck: "/healthz",
-    },
-    configSchema: {
-      type: "object",
-      required: ["channel_access_token", "channel_secret"],
-      properties: {
-        channel_access_token: {
-          type: "string",
-          title: "LINE Channel Access Token",
-          format: "password",
-          "x-secret": true,
-        },
-        channel_secret: {
-          type: "string",
-          title: "LINE Channel Secret",
-          format: "password",
-          "x-secret": true,
-        },
-        default_group_id: {
-          type: "string",
-          title: "Default Group ID",
-          description: "Optional fallback group ID for scheduled notifications.",
-        },
-      },
-    },
-    contributes: {
-      channels: [
-        {
-          driver: "line",
-          supportsCards: true,
-          supportsButtons: true,
-          maxCallbackTokenBytes: 32,
-          unofficial: false,
-        },
-      ],
-    },
-    permissions: {
-      requiredRole: "member",
-      scopes: ["channel:send", "channel:receive", "approval:decide"],
-      egressDomains: ["api.line.me"],
-    },
-  },
-  null,
-  2,
-);
-
-const SAMPLE_PACK_MANIFEST = JSON.stringify(
-  {
-    schemaVersion: "fdbase.ext/v1",
-    id: "custom.pack-ops-inspection",
-    slug: "ops-inspection-pack",
-    version: "1.0.0",
-    name: { en: "Daily Ops Inspection Pack", "zh-CN": "每日运营巡检套件" },
-    description: {
-      en: "Declarative skill & dashboard pack for automated daily inspection.",
-      "zh-CN": "纯声明式运营巡检 AI 技能与工作台套件。",
-    },
-    license: "Apache-2.0",
-    runtime: { tier: "declarative", transport: "none" },
-    configSchema: {
-      type: "object",
-      properties: {
-        severity_threshold: {
-          type: "string",
-          enum: ["low", "medium", "high"],
-          default: "medium",
-          title: "Alert Severity Threshold",
-        },
-        lookback_hours: {
-          type: "integer",
-          default: 24,
-          minimum: 1,
-          maximum: 168,
-          title: "Inspection Lookback (Hours)",
-        },
-      },
-    },
-    contributes: {
-      tools: [{ protocol: "skill_md", skillFile: "./SKILL.md", defaultRiskLevel: "L1" }],
-    },
-    permissions: {
-      requiredRole: "member",
-      scopes: ["space:read", "table:read"],
-    },
-  },
-  null,
-  2,
-);
-
-function localizedTitle(item: ExtensionCatalogItem, locale: "zh" | "en"): string {
-  if (locale === "zh" && item.name_zh) return item.name_zh;
-  return item.name || item.slug;
-}
-
-function localizedDesc(item: ExtensionCatalogItem, locale: "zh" | "en"): string {
-  if (locale === "zh" && item.description_zh) return item.description_zh;
-  return item.description || "";
-}
+type CategoryFilter = PluginCenterCategoryFilter;
 
 function categoryIcon(category: string) {
   switch (category) {
     case "channel":
       return Plug;
+    case "connector":
+    case "sidecar":
+      return Database;
+    case "theme":
+      return Palette;
     case "skill":
       return ShieldCheck;
     case "mcp":
@@ -359,58 +209,66 @@ export function PluginCenterTab({
 
   const items = useMemo(() => catalog?.items ?? [], [catalog]);
 
-  const filteredItems = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return items.filter((item) => {
-      if (category !== "all" && item.category !== category) return false;
-      if (!q) return true;
-      const haystack = [
-        item.slug,
-        item.id,
-        item.name,
-        item.name_zh,
-        item.description,
-        item.description_zh,
-        ...(item.slots ?? []),
-      ]
-        .filter(Boolean)
-        .join(" ")
-        .toLowerCase();
-      return haystack.includes(q);
-    });
-  }, [category, items, search]);
-
-  const filterChips: ReadonlyArray<{ id: CategoryFilter; label: string; count: number }> = useMemo(
-    () => [
-      { id: "all", label: tData("ext.center.filterAll"), count: items.length },
-      {
-        id: "channel",
-        label: tData("ext.center.filterChannel"),
-        count: items.filter((i) => i.category === "channel").length,
-      },
-      {
-        id: "skill",
-        label: tData("ext.center.filterSkill"),
-        count: items.filter((i) => i.category === "skill").length,
-      },
-      {
-        id: "mcp",
-        label: tData("ext.center.filterMcp"),
-        count: items.filter((i) => i.category === "mcp").length,
-      },
-      {
-        id: "pack",
-        label: tData("ext.center.filterPack"),
-        count: items.filter((i) => i.category === "pack").length,
-      },
-      {
-        id: "module",
-        label: tData("ext.center.filterModule"),
-        count: items.filter((i) => i.category === "module").length,
-      },
-    ],
-    [items, tData],
+  const filteredItems = useMemo(
+    () =>
+      items.filter(
+        (item) => matchesCategoryFilter(item, category) && matchesCatalogSearch(item, search),
+      ),
+    [category, items, search],
   );
+
+  const filterChips: ReadonlyArray<{ id: CategoryFilter; label: string; count: number }> =
+    useMemo(() => {
+      const connectorCount = items.filter((i) => matchesCategoryFilter(i, "connector")).length;
+      const themeCount = items.filter((i) => i.category === "theme").length;
+      const chips: Array<{ id: CategoryFilter; label: string; count: number }> = [
+        { id: "all", label: tData("ext.center.filterAll"), count: items.length },
+        {
+          id: "channel",
+          label: tData("ext.center.filterChannel"),
+          count: items.filter((i) => i.category === "channel").length,
+        },
+        ...(connectorCount > 0
+          ? [
+              {
+                id: "connector" as const,
+                label: tData("ext.center.filterConnector"),
+                count: connectorCount,
+              },
+            ]
+          : []),
+        {
+          id: "pack",
+          label: tData("ext.center.filterPack"),
+          count: items.filter((i) => i.category === "pack").length,
+        },
+        ...(themeCount > 0
+          ? [
+              {
+                id: "theme" as const,
+                label: tData("ext.center.filterTheme"),
+                count: themeCount,
+              },
+            ]
+          : []),
+        {
+          id: "skill",
+          label: tData("ext.center.filterSkill"),
+          count: items.filter((i) => i.category === "skill").length,
+        },
+        {
+          id: "mcp",
+          label: tData("ext.center.filterMcp"),
+          count: items.filter((i) => i.category === "mcp").length,
+        },
+        {
+          id: "module",
+          label: tData("ext.center.filterModule"),
+          count: items.filter((i) => i.category === "module").length,
+        },
+      ];
+      return chips;
+    }, [items, tData]);
 
   function openChannelConfigDialog(item: ExtensionCatalogItem) {
     setConfigTarget(item);
@@ -568,6 +426,11 @@ export function PluginCenterTab({
               <ToneBadge tone="neutral" className="tone-tabular justify-center sm:justify-start">
                 {tData("ext.center.metricChannels")}: {summary.channels_count ?? 0}
               </ToneBadge>
+              {(summary.connectors_count ?? 0) > 0 && (
+                <ToneBadge tone="neutral" className="tone-tabular justify-center sm:justify-start">
+                  {tData("ext.center.metricConnectors")}: {summary.connectors_count}
+                </ToneBadge>
+              )}
               <ToneBadge tone="neutral" className="tone-tabular justify-center sm:justify-start">
                 {tData("ext.center.metricSkills")}: {summary.skills_count ?? 0}
               </ToneBadge>
@@ -577,6 +440,11 @@ export function PluginCenterTab({
               <ToneBadge tone="neutral" className="tone-tabular justify-center sm:justify-start">
                 {tData("ext.center.metricPacks")}: {summary.packs_count ?? 0}
               </ToneBadge>
+              {(summary.themes_count ?? 0) > 0 && (
+                <ToneBadge tone="neutral" className="tone-tabular justify-center sm:justify-start">
+                  {tData("ext.center.metricThemes")}: {summary.themes_count}
+                </ToneBadge>
+              )}
             </div>
           )}
         </div>
@@ -678,36 +546,38 @@ export function PluginCenterTab({
         >
           {filteredItems.map((item, idx) => {
             const Icon = categoryIcon(item.category);
-            const logoKey = resolvePluginLogoKey(item);
+            const logoKey = resolvePluginLogoKey(item, hasBuiltinLogo);
             const title = localizedTitle(item, toneLocale);
             const desc = localizedDesc(item, toneLocale);
             const secretCount = item.secret_fields?.length ?? 0;
-            const configuredCount =
-              typeof item.configured_count === "number" ? item.configured_count : 0;
-            const statusTone: ToneBadgeTone =
-              item.category === "module"
-                ? item.connected
-                  ? "success"
-                  : "warning"
-                : item.connected
-                  ? "success"
-                  : "neutral";
+            const resolvedStatus = resolveCatalogStatusKind(item);
+            const statusTone: ToneBadgeTone = resolvedStatus.tone;
             const statusText =
-              item.category === "channel"
-                ? item.connected
-                  ? tData("ext.center.statusConnected")
-                  : configuredCount > 0
-                    ? tData("ext.center.statusConfigured", { count: configuredCount })
-                    : tData("ext.center.statusAvailable")
-                : item.category === "module"
-                  ? item.connected
-                    ? tData("ext.center.statusHealthy")
-                    : tData("ext.center.statusDegraded")
-                  : item.category === "pack"
-                    ? "SQPKG"
-                    : item.enabled
-                      ? t("common.enabled")
-                      : t("common.disabled");
+              resolvedStatus.kind === "connected"
+                ? tData("ext.center.statusConnected")
+                : resolvedStatus.kind === "configured"
+                  ? tData("ext.center.statusConfigured", { count: resolvedStatus.configuredCount })
+                  : resolvedStatus.kind === "available"
+                    ? tData("ext.center.statusAvailable")
+                    : resolvedStatus.kind === "healthy"
+                      ? tData("ext.center.statusHealthy")
+                      : resolvedStatus.kind === "degraded"
+                        ? tData("ext.center.statusDegraded")
+                        : resolvedStatus.kind === "pack"
+                          ? "SQPKG"
+                          : resolvedStatus.kind === "theme"
+                            ? tData("ext.center.themeBadge")
+                            : resolvedStatus.kind === "enabled"
+                              ? t("common.enabled")
+                              : t("common.disabled");
+            const certLabel =
+              item.certification === "gold"
+                ? tData("ext.center.certGold")
+                : item.certification === "silver"
+                  ? tData("ext.center.certSilver")
+                  : item.certification === "community"
+                    ? tData("ext.center.certCommunity")
+                    : null;
 
             return (
               <ToneAnimatedItem
@@ -761,6 +631,11 @@ export function PluginCenterTab({
                         {item.tier && (
                           <ToneBadge tone="neutral">
                             {humanizeTier(item.tier, toneLocale === "zh")}
+                          </ToneBadge>
+                        )}
+                        {certLabel && (
+                          <ToneBadge tone={item.certification === "gold" ? "success" : "neutral"}>
+                            {certLabel}
                           </ToneBadge>
                         )}
                         {(item.slots ?? []).slice(0, 3).map((slot) => (
@@ -866,7 +741,47 @@ export function PluginCenterTab({
                   {inspectItem.transport}
                 </ToneBadge>
               )}
+              {inspectItem.license && (
+                <ToneBadge tone="neutral">
+                  {tData("ext.center.licenseLabel")}: {inspectItem.license}
+                </ToneBadge>
+              )}
+              {inspectItem.min_host_version && (
+                <ToneBadge tone="neutral" className="tone-tabular">
+                  {tData("ext.center.minHostLabel")}: v{inspectItem.min_host_version}
+                </ToneBadge>
+              )}
             </div>
+
+            {inspectItem.egress_domains && inspectItem.egress_domains.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-secondary)]">
+                  {tData("ext.center.egressDomainsLabel")}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {inspectItem.egress_domains.map((domain) => (
+                    <ToneBadge key={domain} tone="neutral" className="font-mono">
+                      {domain}
+                    </ToneBadge>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {formatArtifactTargets(inspectItem).length > 0 && (
+              <div className="space-y-1.5">
+                <div className="text-[length:var(--tone-text-xs)] font-semibold text-[var(--tone-ink-secondary)]">
+                  {tData("ext.center.artifactsLabel")}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {formatArtifactTargets(inspectItem).map((target) => (
+                    <ToneBadge key={target} tone="neutral" className="font-mono">
+                      {target}
+                    </ToneBadge>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {inspectItem.permissions && inspectItem.permissions.length > 0 && (
               <div className="space-y-1.5">

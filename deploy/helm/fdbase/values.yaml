@@ -107,6 +107,11 @@ config:
   acpAllowedBins: ""
   # Optional remote provider catalog refresh JSON URL.
   catalogRefreshUrl: ""
+  # Official signed extension registry index URL (defaults to https://fdbase.com/registry/index.json when empty & online).
+  registryIndexUrl: ""
+  registryOffline: false
+  # Optional Ed25519 public key (SPKI PEM / 64-hex / base64) to fail-closed verify <registryIndexUrl>.sig.
+  registryPublicKey: ""
   # Optional external stateless document refinery (e.g. http://kreuzberg:8000, engine: kreuzberg|docling|auto).
   refineryUrl: ""
   refineryEngine: "auto"

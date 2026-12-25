@@ -11289,6 +11289,9 @@
       "ExtensionCatalogItem": {
         "additionalProperties": false,
         "properties": {
+          "artifacts": {
+            "$ref": "#/components/schemas/RegistryArtifacts"
+          },
           "badge": {
             "type": "string"
           },
@@ -11296,6 +11299,9 @@
             "type": "string"
           },
           "category": {
+            "type": "string"
+          },
+          "certification": {
             "type": "string"
           },
           "config_schema": {
@@ -11322,6 +11328,15 @@
           "driver": {
             "type": "string"
           },
+          "egress_domains": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "enabled": {
             "type": "boolean"
           },
@@ -11344,7 +11359,13 @@
           "installed": {
             "type": "boolean"
           },
+          "license": {
+            "type": "string"
+          },
           "manifest": {},
+          "min_host_version": {
+            "type": "string"
+          },
           "name": {
             "type": "string"
           },
@@ -11360,13 +11381,28 @@
               "null"
             ]
           },
+          "platforms": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "profile": {
             "type": "string"
           },
           "provider": {
             "type": "string"
           },
+          "repository": {
+            "type": "string"
+          },
           "risk_level": {
+            "type": "string"
+          },
+          "scope": {
             "type": "string"
           },
           "secret_fields": {
@@ -11388,6 +11424,12 @@
             ]
           },
           "slug": {
+            "type": "string"
+          },
+          "species": {
+            "type": "string"
+          },
+          "status": {
             "type": "string"
           },
           "tier": {
@@ -11463,6 +11505,15 @@
           },
           "summary": {
             "$ref": "#/components/schemas/ExtensionCatalogSummary"
+          },
+          "themes": {
+            "items": {
+              "$ref": "#/components/schemas/ExtensionCatalogItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           }
         },
         "required": [
@@ -11493,6 +11544,10 @@
             "format": "int64",
             "type": "integer"
           },
+          "connectors_count": {
+            "format": "int64",
+            "type": "integer"
+          },
           "mcp_servers_count": {
             "format": "int64",
             "type": "integer"
@@ -11514,6 +11569,10 @@
             "type": "integer"
           },
           "skills_enabled": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "themes_count": {
             "format": "int64",
             "type": "integer"
           }
@@ -22918,6 +22977,68 @@
           "Slug",
           "Panel",
           "Extension"
+        ],
+        "type": "object"
+      },
+      "RegistryArtifactFile": {
+        "additionalProperties": false,
+        "properties": {
+          "max_size_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "type": "object"
+      },
+      "RegistryArtifacts": {
+        "additionalProperties": false,
+        "properties": {
+          "fdbpkg": {
+            "$ref": "#/components/schemas/RegistryArtifactFile"
+          },
+          "fdbpkg_by_arch": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/RegistryArtifactFile"
+            },
+            "type": "object"
+          },
+          "manifest_url": {
+            "type": "string"
+          },
+          "oci": {
+            "$ref": "#/components/schemas/RegistryOCIArtifact"
+          },
+          "theme_json": {
+            "$ref": "#/components/schemas/RegistryArtifactFile"
+          }
+        },
+        "type": "object"
+      },
+      "RegistryOCIArtifact": {
+        "additionalProperties": false,
+        "properties": {
+          "digest": {
+            "type": "string"
+          },
+          "image": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "image"
         ],
         "type": "object"
       },

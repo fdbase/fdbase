@@ -1,15 +1,28 @@
 package extensions
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"testing"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 
 	"github.com/fdbase/fdbase/server/internal/ext/imcard"
 	extmanifest "github.com/fdbase/fdbase/server/internal/ext/manifest"
@@ -18,106 +31,723 @@ import (
 )
 
 const (
-	defaultCatalogCacheTTL   = 5 * time.Minute
-	defaultRegistryTimeout   = 5 * time.Second
-	maxRegistryIndexBodySize = 4 << 20 // 4 MiB hard ceiling
+	// DefaultRegistryIndexURL is the official FDBase signed extension registry feed.
+	DefaultRegistryIndexURL = "https://fdbase.com/registry/index.json"
+
+	defaultCatalogCacheTTL    = 5 * time.Minute
+	defaultRegistryTimeout    = 5 * time.Second
+	defaultCatalogBackoffBase = 15 * time.Second
+	defaultCatalogBackoffMax  = 5 * time.Minute
+	maxRegistryIndexBodySize  = 4 << 20 // 4 MiB hard ceiling
+	maxRegistrySigBodySize    = 4096    // 4 KiB hard ceiling for detached .sig
 )
 
-// ExtensionCatalogSidecarItem describes a non-channel Tier C sidecar plugin discovered from plugins/ or registry.
+var (
+	// ErrRegistryInvalidPublicKey is returned when configured Ed25519 public key material cannot be parsed.
+	ErrRegistryInvalidPublicKey = errors.New("registry: invalid Ed25519 public key")
+	// ErrRegistrySignatureMissing is returned when signature verification is required but <url>.sig cannot be fetched.
+	ErrRegistrySignatureMissing = errors.New("registry: detached signature missing or unreadable")
+	// ErrRegistryInvalidSignature is returned when Ed25519 verification fails against trusted public keys.
+	ErrRegistryInvalidSignature = errors.New("registry: Ed25519 signature verification failed")
+)
+
+// RegistryArtifactFile describes a downloadable .fdbpkg or theme.json artifact from the official registry.
+type RegistryArtifactFile struct {
+	URL          string `json:"url"`
+	SHA256       string `json:"sha256,omitempty"`
+	SizeBytes    int64  `json:"size_bytes,omitempty"`
+	MaxSizeBytes int64  `json:"max_size_bytes,omitempty"`
+}
+
+// RegistryOCIArtifact describes a container image reference from the official registry.
+type RegistryOCIArtifact struct {
+	Image  string `json:"image"`
+	Digest string `json:"digest,omitempty"`
+}
+
+// RegistryArtifacts preserves Tier-1 (single fdbpkg/themeJson) and Tier-2/3 (per-arch fdbpkg + OCI) artifacts.
+type RegistryArtifacts struct {
+	Fdbpkg       *RegistryArtifactFile           `json:"fdbpkg,omitempty"`
+	FdbpkgByArch map[string]RegistryArtifactFile `json:"fdbpkg_by_arch,omitempty"`
+	OCI          *RegistryOCIArtifact            `json:"oci,omitempty"`
+	ThemeJSON    *RegistryArtifactFile           `json:"theme_json,omitempty"`
+	ManifestURL  string                          `json:"manifest_url,omitempty"`
+}
+
+// RegistryEntryMeta carries official fdbase.registry.entry/v1 metadata preserved for catalog API responses.
+type RegistryEntryMeta struct {
+	Species         string
+	Category        string
+	Certification   string
+	MinHostVersion  string
+	Repository      string
+	License         string
+	Platforms       []string
+	EgressDomains   []string
+	Artifacts       *RegistryArtifacts
+	Status          string
+	Scope           string
+	RequiresPlugins []string
+}
+
+// ExtensionCatalogSidecarItem describes a non-channel Tier C sidecar/connector plugin discovered from plugins/ or registry.
 type ExtensionCatalogSidecarItem struct {
 	Manifest     *extsdk.Manifest
 	SecretFields []string
+	Meta         RegistryEntryMeta
+}
+
+// ExtensionCatalogThemeItem describes a declarative UI/brand theme discovered from the registry.
+type ExtensionCatalogThemeItem struct {
+	Manifest *extsdk.Manifest
+	Meta     RegistryEntryMeta
 }
 
 type discoveredPluginCatalog struct {
 	channels []ExtensionCatalogChannelItem
 	packs    []ExtensionCatalogPackItem
 	sidecars []ExtensionCatalogSidecarItem
+	themes   []ExtensionCatalogThemeItem
+}
+
+type catalogEnvFingerprint struct {
+	pluginsDir       string
+	registryIndexURL string
+	registryOffline  string
+	offlineMode      string
+	registryPubKey   string
+}
+
+func (f catalogEnvFingerprint) singleflightKey() string {
+	return f.pluginsDir + "|" + f.registryIndexURL + "|" + f.registryOffline + "|" + f.offlineMode + "|" + f.registryPubKey
+}
+
+type catalogSnapshot struct {
+	env        catalogEnvFingerprint
+	catalog    discoveredPluginCatalog
+	expiresAt  time.Time
+	hasRemote  bool
+	remoteETag string
+	remoteCat  discoveredPluginCatalog
+	failures   int
+}
+
+type cachedHTTPClient struct {
+	allowLoopback     bool
+	allowPrivateLocal bool
+	allowProxy        bool
+	disableProxy      bool
+	maxRedirects      int
+	client            *http.Client
 }
 
 var (
-	catalogCacheMu      sync.RWMutex
-	catalogCache        *discoveredPluginCatalog
-	catalogCacheAt      time.Time
-	catalogCacheEnvKey  string
+	catalogCacheMu sync.RWMutex
+	// catalogSnap stores the latest immutable catalog snapshot for lock-free/zero-alloc hot reads.
+	catalogSnap atomic.Pointer[catalogSnapshot]
+	// catalogRefreshGroup deduplicates concurrent refreshes across goroutines (anti-thundering-herd).
+	catalogRefreshGroup singleflight.Group
+
 	catalogCacheTTL     = defaultCatalogCacheTTL
+	catalogBackoffBase  = defaultCatalogBackoffBase
+	catalogBackoffMax   = defaultCatalogBackoffMax
 	catalogNetsecPolicy = netsec.Policy{DisableProxy: true}
 	catalogNowFn        = time.Now
+	catalogIsTestFn     = testing.Testing
+
+	// catalogPinnedOfficialPublicKey can hold a pinned RFC 8410 SPKI PEM (or hex/base64 raw key)
+	// for the official https://fdbase.com/registry/index.json feed when configured at build/runtime.
+	catalogPinnedOfficialPublicKey = ""
+
+	catalogHTTPClientMu sync.Mutex
+	catalogHTTPClient   *cachedHTTPClient
 )
 
 // ResetCatalogCacheForTest clears the in-memory extension catalog cache (intended for tests).
 func ResetCatalogCacheForTest() {
-	catalogCacheMu.Lock()
-	catalogCache = nil
-	catalogCacheAt = time.Time{}
-	catalogCacheEnvKey = ""
-	catalogCacheMu.Unlock()
+	catalogSnap.Store(nil)
+	catalogHTTPClientMu.Lock()
+	catalogHTTPClient = nil
+	catalogHTTPClientMu.Unlock()
 }
 
-func currentCatalogEnvKey() string {
-	return strings.TrimSpace(os.Getenv("FDBASE_PLUGINS_DIR")) + "|" +
-		strings.TrimSpace(os.Getenv("FDBASE_REGISTRY_INDEX_URL")) + "|" +
-		strings.TrimSpace(os.Getenv("FDBASE_REGISTRY_OFFLINE"))
+func currentCatalogEnvFingerprint() catalogEnvFingerprint {
+	return catalogEnvFingerprint{
+		pluginsDir:       os.Getenv("FDBASE_PLUGINS_DIR"),
+		registryIndexURL: os.Getenv("FDBASE_REGISTRY_INDEX_URL"),
+		registryOffline:  os.Getenv("FDBASE_REGISTRY_OFFLINE"),
+		offlineMode:      os.Getenv("FDBASE_OFFLINE_MODE"),
+		registryPubKey:   os.Getenv("FDBASE_REGISTRY_PUBLIC_KEY"),
+	}
 }
 
-func isRegistryOffline() bool {
-	v := strings.ToLower(strings.TrimSpace(os.Getenv("FDBASE_REGISTRY_OFFLINE")))
+func parseEnvTruthy(raw string) bool {
+	v := strings.ToLower(strings.TrimSpace(raw))
 	return v == "1" || v == "true" || v == "yes"
 }
 
-func loadDiscoveredPluginCatalog() discoveredPluginCatalog {
-	envKey := currentCatalogEnvKey()
-	now := catalogNowFn()
+func isRegistryOfflineEnv(env catalogEnvFingerprint) bool {
+	return parseEnvTruthy(env.registryOffline) || parseEnvTruthy(env.offlineMode)
+}
+
+func resolveRegistryIndexURL(env catalogEnvFingerprint, isTestProcess bool) string {
+	if isRegistryOfflineEnv(env) {
+		return ""
+	}
+	if regURL := strings.TrimSpace(env.registryIndexURL); regURL != "" {
+		return regURL
+	}
+	if isTestProcess {
+		return ""
+	}
+	return DefaultRegistryIndexURL
+}
+
+func isOfficialRegistryURL(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return strings.EqualFold(u.Scheme, "https") && host == "fdbase.com" && strings.HasPrefix(u.Path, "/registry/")
+}
+
+func getRegistryHTTPClient(policy netsec.Policy) *http.Client {
+	// Custom hooks or non-default timeouts/blocked ports bypass cache to preserve exact policy behavior.
+	if policy.LookupNetIP != nil || policy.DialTimeout != 0 || policy.KeepAlive != 0 || len(policy.BlockedPorts) > 0 || policy.AllowPrivateLAN || policy.LocalOnly {
+		return netsec.NewSafeHTTPClient(policy, defaultRegistryTimeout)
+	}
+	catalogHTTPClientMu.Lock()
+	defer catalogHTTPClientMu.Unlock()
+	if catalogHTTPClient != nil &&
+		catalogHTTPClient.allowLoopback == policy.AllowLoopback &&
+		catalogHTTPClient.allowPrivateLocal == policy.AllowPrivateLocal &&
+		catalogHTTPClient.allowProxy == policy.AllowProxy &&
+		catalogHTTPClient.disableProxy == policy.DisableProxy &&
+		catalogHTTPClient.maxRedirects == policy.MaxRedirects {
+		return catalogHTTPClient.client
+	}
+	c := netsec.NewSafeHTTPClient(policy, defaultRegistryTimeout)
+	catalogHTTPClient = &cachedHTTPClient{
+		allowLoopback:     policy.AllowLoopback,
+		allowPrivateLocal: policy.AllowPrivateLocal,
+		allowProxy:        policy.AllowProxy,
+		disableProxy:      policy.DisableProxy,
+		maxRedirects:      policy.MaxRedirects,
+		client:            c,
+	}
+	return c
+}
+
+func computeCatalogBackoff(failures int, base, maxBackoff time.Duration) time.Duration {
+	if base <= 0 {
+		base = defaultCatalogBackoffBase
+	}
+	if maxBackoff <= 0 {
+		maxBackoff = defaultCatalogBackoffMax
+	}
+	if maxBackoff < base {
+		maxBackoff = base
+	}
+	d := base
+	for i := 1; i < failures && d < maxBackoff; i++ {
+		if d > maxBackoff/2 {
+			return maxBackoff
+		}
+		d *= 2
+	}
+	if d > maxBackoff {
+		return maxBackoff
+	}
+	return d
+}
+
+// loadDiscoveredPluginCatalogSnapshot returns an immutable pointer to the cached plugin catalog.
+// Callers MUST treat all returned slices and structs as read-only.
+func loadDiscoveredPluginCatalogSnapshot() *discoveredPluginCatalog {
+	env := currentCatalogEnvFingerprint()
 
 	catalogCacheMu.RLock()
-	cached := catalogCache
-	cachedAt := catalogCacheAt
-	cachedKey := catalogCacheEnvKey
-	ttl := catalogCacheTTL
-	policy := catalogNetsecPolicy
+	nowFn := catalogNowFn
 	catalogCacheMu.RUnlock()
+	now := nowFn()
 
-	if cached != nil && cachedKey == envKey && now.Sub(cachedAt) < ttl {
-		return *cached
+	if snap := catalogSnap.Load(); snap != nil && snap.env == env && now.Before(snap.expiresAt) {
+		return &snap.catalog
 	}
 
-	loaded := scanPluginsCatalog(imcard.DiscoverPluginsDir())
-	if regURL := strings.TrimSpace(os.Getenv("FDBASE_REGISTRY_INDEX_URL")); regURL != "" && !isRegistryOffline() {
-		if remote, err := fetchRegistryCatalog(regURL, policy); err == nil {
-			loaded = mergeDiscoveredCatalogs(loaded, remote)
+	sfKey := env.singleflightKey()
+	res, _, _ := catalogRefreshGroup.Do(sfKey, func() (any, error) {
+		catalogCacheMu.RLock()
+		nowFn := catalogNowFn
+		ttl := catalogCacheTTL
+		backoffBase := catalogBackoffBase
+		backoffMax := catalogBackoffMax
+		policy := catalogNetsecPolicy
+		isTestFn := catalogIsTestFn
+		pinnedPubKey := catalogPinnedOfficialPublicKey
+		catalogCacheMu.RUnlock()
+
+		now := nowFn()
+		prev := catalogSnap.Load()
+		if prev != nil && prev.env == env && now.Before(prev.expiresAt) {
+			return &prev.catalog, nil
 		}
-	}
 
-	catalogCacheMu.Lock()
-	catalogCache = &loaded
-	catalogCacheAt = now
-	catalogCacheEnvKey = envKey
-	catalogCacheMu.Unlock()
-	return loaded
+		var prevETag string
+		var prevRemote discoveredPluginCatalog
+		var prevHasRemote bool
+		var prevFailures int
+		if prev != nil && prev.env == env {
+			prevETag = prev.remoteETag
+			prevRemote = prev.remoteCat
+			prevHasRemote = prev.hasRemote
+			prevFailures = prev.failures
+		}
+
+		localCat := scanPluginsCatalog(imcard.DiscoverPluginsDir())
+		regURL := resolveRegistryIndexURL(env, isTestFn != nil && isTestFn())
+
+		if regURL == "" {
+			next := &catalogSnapshot{
+				env:       env,
+				catalog:   localCat,
+				expiresAt: now.Add(ttl),
+			}
+			catalogSnap.Store(next)
+			return &next.catalog, nil
+		}
+
+		keys, requireSig, keyErr := resolveRegistryTrustedKeys(regURL, env.registryPubKey, pinnedPubKey)
+		if keyErr != nil {
+			// Fail-closed: malformed public key rejects remote catalog completely (never falls back to stale).
+			failures := prevFailures + 1
+			backoff := computeCatalogBackoff(failures, backoffBase, backoffMax)
+			if ttl > 0 && backoff > ttl {
+				backoff = ttl
+			}
+			next := &catalogSnapshot{
+				env:       env,
+				catalog:   localCat,
+				expiresAt: now.Add(backoff),
+				failures:  failures,
+			}
+			catalogSnap.Store(next)
+			return &next.catalog, nil
+		}
+
+		remote, newETag, notModified, err := fetchRegistryCatalogConditional(regURL, prevETag, keys, requireSig, policy)
+		if err == nil {
+			if notModified && prevHasRemote {
+				effectiveETag := newETag
+				if effectiveETag == "" {
+					effectiveETag = prevETag
+				}
+				merged := mergeDiscoveredCatalogs(localCat, prevRemote)
+				next := &catalogSnapshot{
+					env:        env,
+					catalog:    merged,
+					expiresAt:  now.Add(ttl),
+					hasRemote:  true,
+					remoteETag: effectiveETag,
+					remoteCat:  prevRemote,
+					failures:   0,
+				}
+				catalogSnap.Store(next)
+				return &next.catalog, nil
+			}
+			merged := mergeDiscoveredCatalogs(localCat, remote)
+			next := &catalogSnapshot{
+				env:        env,
+				catalog:    merged,
+				expiresAt:  now.Add(ttl),
+				hasRemote:  true,
+				remoteETag: newETag,
+				remoteCat:  remote,
+				failures:   0,
+			}
+			catalogSnap.Store(next)
+			return &next.catalog, nil
+		}
+
+		// Upstream error or signature verification failure: apply bounded exponential backoff.
+		failures := prevFailures + 1
+		backoff := computeCatalogBackoff(failures, backoffBase, backoffMax)
+		if ttl > 0 && backoff > ttl {
+			backoff = ttl
+		}
+
+		// Stale-while-error fallback: keep serving previously verified remote catalog during transient outages,
+		// EXCEPT if signature verification actively failed on a newly fetched response, fail-closed on new data
+		// while preserving the last verified snapshot only for transient transport/HTTP errors.
+		if prevHasRemote && !errors.Is(err, ErrRegistryInvalidSignature) && !errors.Is(err, ErrRegistrySignatureMissing) {
+			merged := mergeDiscoveredCatalogs(localCat, prevRemote)
+			next := &catalogSnapshot{
+				env:        env,
+				catalog:    merged,
+				expiresAt:  now.Add(backoff),
+				hasRemote:  true,
+				remoteETag: prevETag,
+				remoteCat:  prevRemote,
+				failures:   failures,
+			}
+			catalogSnap.Store(next)
+			return &next.catalog, nil
+		}
+
+		next := &catalogSnapshot{
+			env:       env,
+			catalog:   localCat,
+			expiresAt: now.Add(backoff),
+			failures:  failures,
+		}
+		catalogSnap.Store(next)
+		return &next.catalog, nil
+	})
+
+	if cat, ok := res.(*discoveredPluginCatalog); ok && cat != nil {
+		return cat
+	}
+	return &discoveredPluginCatalog{}
 }
 
 func loadOfficialChannelCatalog() []ExtensionCatalogChannelItem {
-	cat := loadDiscoveredPluginCatalog()
+	cat := loadDiscoveredPluginCatalogSnapshot()
 	out := make([]ExtensionCatalogChannelItem, len(cat.channels))
 	copy(out, cat.channels)
 	return out
 }
 
 func loadOfficialPackCatalog() []ExtensionCatalogPackItem {
-	cat := loadDiscoveredPluginCatalog()
+	cat := loadDiscoveredPluginCatalogSnapshot()
 	out := make([]ExtensionCatalogPackItem, len(cat.packs))
 	copy(out, cat.packs)
 	return out
 }
 
 func loadOfficialSidecarCatalog() []ExtensionCatalogSidecarItem {
-	cat := loadDiscoveredPluginCatalog()
+	cat := loadDiscoveredPluginCatalogSnapshot()
 	out := make([]ExtensionCatalogSidecarItem, len(cat.sidecars))
 	copy(out, cat.sidecars)
 	return out
 }
 
+func loadOfficialThemeCatalog() []ExtensionCatalogThemeItem {
+	cat := loadDiscoveredPluginCatalogSnapshot()
+	out := make([]ExtensionCatalogThemeItem, len(cat.themes))
+	copy(out, cat.themes)
+	return out
+}
+
+// --- Ed25519 Key & Detached Signature Verification (matches fdbase/registry/scripts/build_index.py) ---
+
+func resolveRegistryTrustedKeys(rawURL, envPubKey, pinnedOfficialPubKey string) ([]ed25519.PublicKey, bool, error) {
+	if trimmed := strings.TrimSpace(envPubKey); trimmed != "" {
+		keys, err := ParseEd25519PublicKeys(trimmed)
+		if err != nil {
+			return nil, true, err
+		}
+		return keys, true, nil
+	}
+	if trimmed := strings.TrimSpace(pinnedOfficialPubKey); trimmed != "" && isOfficialRegistryURL(rawURL) {
+		keys, err := ParseEd25519PublicKeys(trimmed)
+		if err != nil {
+			return nil, true, err
+		}
+		return keys, true, nil
+	}
+	return nil, false, nil
+}
+
+// ParseEd25519PublicKeys parses one or more Ed25519 public keys from:
+//   - RFC 8410 SPKI PEM ("-----BEGIN PUBLIC KEY-----...-----END PUBLIC KEY-----"),
+//   - 64-char hex raw 32-byte Ed25519 key, or
+//   - Base64 (standard or raw) of raw 32-byte key or SPKI DER bytes.
+//
+// Multiple keys may be concatenated as PEM blocks or separated by commas.
+func ParseEd25519PublicKeys(raw string) ([]ed25519.PublicKey, error) {
+	cleaned := strings.TrimSpace(raw)
+	if cleaned == "" {
+		return nil, fmt.Errorf("%w: empty public key", ErrRegistryInvalidPublicKey)
+	}
+	// Support literal "\n" escapes commonly found in single-line env files.
+	if strings.Contains(cleaned, `\n`) && strings.Contains(cleaned, "BEGIN PUBLIC KEY") {
+		cleaned = strings.ReplaceAll(cleaned, `\n`, "\n")
+	}
+
+	var keys []ed25519.PublicKey
+	if strings.Contains(cleaned, "-----BEGIN ") {
+		rest := []byte(cleaned)
+		for {
+			block, next := pem.Decode(rest)
+			if block == nil {
+				if strings.TrimSpace(string(rest)) != "" && len(keys) == 0 {
+					return nil, fmt.Errorf("%w: failed to decode PEM block", ErrRegistryInvalidPublicKey)
+				}
+				break
+			}
+			pubAny, err := x509.ParsePKIXPublicKey(block.Bytes)
+			if err != nil {
+				return nil, fmt.Errorf("%w: parse SPKI PEM: %v", ErrRegistryInvalidPublicKey, err)
+			}
+			pub, ok := pubAny.(ed25519.PublicKey)
+			if !ok || len(pub) != ed25519.PublicKeySize {
+				return nil, fmt.Errorf("%w: PEM key is not Ed25519", ErrRegistryInvalidPublicKey)
+			}
+			keys = append(keys, pub)
+			rest = next
+		}
+		if len(keys) == 0 {
+			return nil, fmt.Errorf("%w: no Ed25519 PEM public key found", ErrRegistryInvalidPublicKey)
+		}
+		return keys, nil
+	}
+
+	for _, part := range strings.Split(cleaned, ",") {
+		tok := strings.TrimSpace(part)
+		if tok == "" {
+			continue
+		}
+		pub, err := parseSingleNonPEMPublicKey(tok)
+		if err != nil {
+			return nil, err
+		}
+		keys = append(keys, pub)
+	}
+	if len(keys) == 0 {
+		return nil, fmt.Errorf("%w: no valid public key entries", ErrRegistryInvalidPublicKey)
+	}
+	return keys, nil
+}
+
+func parseSingleNonPEMPublicKey(tok string) (ed25519.PublicKey, error) {
+	if len(tok) == ed25519.PublicKeySize*2 {
+		if b, err := hex.DecodeString(tok); err == nil && len(b) == ed25519.PublicKeySize {
+			return ed25519.PublicKey(b), nil
+		}
+	}
+	var decoded []byte
+	var err error
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+		decoded, err = enc.DecodeString(tok)
+		if err == nil {
+			break
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: invalid hex/base64 encoding", ErrRegistryInvalidPublicKey)
+	}
+	if len(decoded) == ed25519.PublicKeySize {
+		return ed25519.PublicKey(decoded), nil
+	}
+	if pubAny, pkixErr := x509.ParsePKIXPublicKey(decoded); pkixErr == nil {
+		if pub, ok := pubAny.(ed25519.PublicKey); ok && len(pub) == ed25519.PublicKeySize {
+			return pub, nil
+		}
+	}
+	return nil, fmt.Errorf("%w: expected 32-byte Ed25519 key, got %d bytes", ErrRegistryInvalidPublicKey, len(decoded))
+}
+
+func decodeEd25519Signature(raw []byte) ([]byte, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" {
+		return nil, fmt.Errorf("%w: empty signature", ErrRegistryInvalidSignature)
+	}
+	// Canonical format from build_index.py: standard RFC 4648 base64 of 64-byte signature + optional trailing newline.
+	if sig, err := base64.StdEncoding.DecodeString(trimmed); err == nil && len(sig) == ed25519.SignatureSize {
+		return sig, nil
+	}
+	if sig, err := base64.RawStdEncoding.DecodeString(trimmed); err == nil && len(sig) == ed25519.SignatureSize {
+		return sig, nil
+	}
+	if len(trimmed) == ed25519.SignatureSize*2 {
+		if sig, err := hex.DecodeString(trimmed); err == nil && len(sig) == ed25519.SignatureSize {
+			return sig, nil
+		}
+	}
+	if len(raw) == ed25519.SignatureSize {
+		return append([]byte(nil), raw...), nil
+	}
+	return nil, fmt.Errorf("%w: invalid Ed25519 signature encoding or length", ErrRegistryInvalidSignature)
+}
+
+// VerifyRegistryIndexSignature verifies raw index.json bytes against detached .sig bytes using pure Ed25519.
+func VerifyRegistryIndexSignature(indexPayload, sigRaw []byte, trustedKeys []ed25519.PublicKey) error {
+	if len(trustedKeys) == 0 {
+		return fmt.Errorf("%w: no trusted public keys", ErrRegistryInvalidPublicKey)
+	}
+	sig, err := decodeEd25519Signature(sigRaw)
+	if err != nil {
+		return err
+	}
+	for _, pub := range trustedKeys {
+		if len(pub) == ed25519.PublicKeySize && ed25519.Verify(pub, indexPayload, sig) {
+			return nil
+		}
+	}
+	return ErrRegistryInvalidSignature
+}
+
+func deriveRegistrySignatureURL(indexURL *url.URL) string {
+	cloned := *indexURL
+	if cloned.Path == "" {
+		cloned.Path = "/index.json.sig"
+	} else {
+		cloned.Path += ".sig"
+	}
+	return cloned.String()
+}
+
+// --- Official fdbase.registry.index/v1 + Legacy Registry Schema Parsing ---
+
+type localizedText map[string]string
+
+func (lt *localizedText) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return err
+		}
+		if strings.TrimSpace(s) != "" {
+			*lt = localizedText{"en": s}
+		}
+		return nil
+	}
+	var m map[string]string
+	if err := json.Unmarshal(trimmed, &m); err != nil {
+		return err
+	}
+	*lt = localizedText(m)
+	return nil
+}
+
+type rawArtifactFile struct {
+	URL          string `json:"url"`
+	SHA256       string `json:"sha256"`
+	SizeBytes    int64  `json:"sizeBytes"`
+	SizeBytesAlt int64  `json:"size_bytes"`
+	MaxSizeBytes int64  `json:"maxSizeBytes"`
+	MaxSizeAlt   int64  `json:"max_size_bytes"`
+}
+
+func (r rawArtifactFile) toRegistryArtifactFile() *RegistryArtifactFile {
+	u := strings.TrimSpace(r.URL)
+	if u == "" {
+		return nil
+	}
+	sz := r.SizeBytes
+	if sz == 0 {
+		sz = r.SizeBytesAlt
+	}
+	maxSz := r.MaxSizeBytes
+	if maxSz == 0 {
+		maxSz = r.MaxSizeAlt
+	}
+	return &RegistryArtifactFile{
+		URL:          u,
+		SHA256:       strings.TrimSpace(r.SHA256),
+		SizeBytes:    sz,
+		MaxSizeBytes: maxSz,
+	}
+}
+
+type rawRegistryArtifacts struct {
+	Fdbpkg      json.RawMessage  `json:"fdbpkg"`
+	OCI         *rawOCIArtifact  `json:"oci"`
+	ThemeJSON   *rawArtifactFile `json:"themeJson"`
+	ThemeAlt    *rawArtifactFile `json:"theme_json"`
+	ManifestURL string           `json:"manifestUrl"`
+	ManifestAlt string           `json:"manifest_url"`
+}
+
+type rawOCIArtifact struct {
+	Image  string `json:"image"`
+	Digest string `json:"digest"`
+}
+
+func parseRegistryArtifacts(raw *rawRegistryArtifacts) *RegistryArtifacts {
+	if raw == nil {
+		return nil
+	}
+	out := &RegistryArtifacts{}
+	hasAny := false
+
+	if trimmed := bytes.TrimSpace(raw.Fdbpkg); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+		// Tier-1 single file artifact has top-level "url"; Tier-2 has per-arch map (darwin-arm64, linux-amd64, linux-arm64).
+		var single rawArtifactFile
+		if err := json.Unmarshal(trimmed, &single); err == nil && strings.TrimSpace(single.URL) != "" {
+			if af := single.toRegistryArtifactFile(); af != nil {
+				out.Fdbpkg = af
+				hasAny = true
+			}
+		} else {
+			var byArch map[string]rawArtifactFile
+			if err := json.Unmarshal(trimmed, &byArch); err == nil && len(byArch) > 0 {
+				parsed := make(map[string]RegistryArtifactFile, len(byArch))
+				for arch, file := range byArch {
+					if af := file.toRegistryArtifactFile(); af != nil {
+						parsed[arch] = *af
+					}
+				}
+				if len(parsed) > 0 {
+					out.FdbpkgByArch = parsed
+					hasAny = true
+				}
+			}
+		}
+	}
+
+	if raw.OCI != nil && strings.TrimSpace(raw.OCI.Image) != "" {
+		out.OCI = &RegistryOCIArtifact{
+			Image:  strings.TrimSpace(raw.OCI.Image),
+			Digest: strings.TrimSpace(raw.OCI.Digest),
+		}
+		hasAny = true
+	}
+
+	themeRaw := raw.ThemeJSON
+	if themeRaw == nil {
+		themeRaw = raw.ThemeAlt
+	}
+	if themeRaw != nil {
+		if af := themeRaw.toRegistryArtifactFile(); af != nil {
+			out.ThemeJSON = af
+			hasAny = true
+		}
+	}
+
+	manifestURL := strings.TrimSpace(raw.ManifestURL)
+	if manifestURL == "" {
+		manifestURL = strings.TrimSpace(raw.ManifestAlt)
+	}
+	if manifestURL != "" {
+		out.ManifestURL = manifestURL
+		hasAny = true
+	}
+
+	if !hasAny {
+		return nil
+	}
+	return out
+}
+
 type registryIndexPayload struct {
+	SchemaVersion  string               `json:"schemaVersion"`
+	Registry       string               `json:"registry"`
+	Repository     string               `json:"repository"`
+	SourceRevision string               `json:"sourceRevision"`
+	GeneratedAt    string               `json:"generatedAt"`
+	ContentSHA256  string               `json:"contentSha256"`
+	Counts         map[string]int       `json:"counts"`
+	// Official fdbase.registry.index/v1 top-level arrays:
+	Plugins   []registryIndexEntry `json:"plugins"`
+	Templates []registryIndexEntry `json:"templates"`
+	Themes    []registryIndexEntry `json:"themes"`
+	// Legacy top-level arrays:
 	Items      []registryIndexEntry `json:"items"`
 	Extensions []registryIndexEntry `json:"extensions"`
 	Channels   []registryIndexEntry `json:"channels"`
@@ -126,54 +756,180 @@ type registryIndexPayload struct {
 }
 
 type registryIndexEntry struct {
-	Slug         string            `json:"slug"`
-	ID           string            `json:"id"`
-	Name         map[string]string `json:"name_i18n"`
-	NameFlat     string            `json:"name"`
-	NameZH       string            `json:"name_zh"`
-	Description  map[string]string `json:"description_i18n"`
-	DescFlat     string            `json:"description"`
-	DescZH       string            `json:"description_zh"`
-	Version      string            `json:"version"`
-	Category     string            `json:"category"` // channel | pack | sidecar | template
-	Species      string            `json:"species"`
-	Tier         string            `json:"tier"`
-	Transport    string            `json:"transport"`
-	Provider     string            `json:"provider"`
-	CardTier     string            `json:"card_tier"`
-	Badge        string            `json:"badge"`
-	Highlights   []string          `json:"highlights"`
-	SecretFields []string          `json:"secret_fields"`
-	ManifestRaw  json.RawMessage   `json:"manifest"`
+	SchemaVersion   string                `json:"schemaVersion"`
+	Slug            string                `json:"slug"`
+	ID              string                `json:"id"`
+	Name            localizedText         `json:"name"`
+	NameI18n        map[string]string     `json:"name_i18n"`
+	NameZH          string                `json:"name_zh"`
+	Description     localizedText         `json:"description"`
+	DescI18n        map[string]string     `json:"description_i18n"`
+	DescZH          string                `json:"description_zh"`
+	Version         string                `json:"version"`
+	Category        string                `json:"category"` // channel | connector | parser | office | tool | pack | sidecar | template | theme
+	Species         string                `json:"species"`  // plugin | template | theme
+	Status          string                `json:"status"`   // published | upcoming
+	Tier            string                `json:"tier"`     // tier1 | tier2 | tier3 | sidecar | declarative
+	Transport       string                `json:"transport"`
+	Provider        string                `json:"provider"`
+	CardTier        string                `json:"card_tier"`
+	Badge           string                `json:"badge"`
+	Highlights      []string              `json:"highlights"`
+	SecretFields    []string              `json:"secret_fields"`
+	ManifestRaw     json.RawMessage       `json:"manifest"`
+	Artifacts       *rawRegistryArtifacts `json:"artifacts"`
+	EgressDomains   []string              `json:"egressDomains"`
+	EgressAlt       []string              `json:"egress_domains"`
+	Certification   string                `json:"certification"`
+	MinHostVersion  string                `json:"minHostVersion"`
+	MinHostAlt      string                `json:"min_host_version"`
+	Repository      string                `json:"repository"`
+	License         string                `json:"license"`
+	Platforms       []string              `json:"platforms"`
+	Scope           string                `json:"scope"`
+	RequiresPlugins []string              `json:"requiresPlugins"`
 }
 
 func fetchRegistryCatalog(rawURL string, policy netsec.Policy) (discoveredPluginCatalog, error) {
+	cat, _, _, err := fetchRegistryCatalogConditional(rawURL, "", nil, false, policy)
+	return cat, err
+}
+
+func fetchRegistryCatalogConditional(
+	rawURL string,
+	etag string,
+	trustedKeys []ed25519.PublicKey,
+	requireSig bool,
+	policy netsec.Policy,
+) (discoveredPluginCatalog, string, bool, error) {
 	u, err := policy.ValidateURL(rawURL)
 	if err != nil {
-		return discoveredPluginCatalog{}, err
+		return discoveredPluginCatalog{}, "", false, err
 	}
-	client := netsec.NewSafeHTTPClient(policy, defaultRegistryTimeout)
+	client := getRegistryHTTPClient(policy)
 	ctx, cancel := context.WithTimeout(context.Background(), defaultRegistryTimeout)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return discoveredPluginCatalog{}, err
+		return discoveredPluginCatalog{}, "", false, err
 	}
 	req.Header.Set("Accept", "application/json")
+	if trimmedETag := strings.TrimSpace(etag); trimmedETag != "" {
+		req.Header.Set("If-None-Match", trimmedETag)
+	}
+
 	resp, err := client.Do(req)
 	if err != nil {
-		return discoveredPluginCatalog{}, err
+		return discoveredPluginCatalog{}, "", false, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return discoveredPluginCatalog{}, http.ErrNotSupported
+
+	respETag := strings.TrimSpace(resp.Header.Get("ETag"))
+	if resp.StatusCode == http.StatusNotModified {
+		return discoveredPluginCatalog{}, respETag, true, nil
 	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return discoveredPluginCatalog{}, "", false, fmt.Errorf("registry HTTP %d", resp.StatusCode)
+	}
+
 	body, err := netsec.ReadBodyCapped(resp.Body, maxRegistryIndexBodySize)
 	if err != nil {
-		return discoveredPluginCatalog{}, err
+		return discoveredPluginCatalog{}, "", false, err
 	}
-	return parseRegistryIndexBytes(body)
+
+	if requireSig {
+		sigURL := deriveRegistrySignatureURL(u)
+		sigValidatedURL, sigURLErr := policy.ValidateURL(sigURL)
+		if sigURLErr != nil {
+			return discoveredPluginCatalog{}, "", false, fmt.Errorf("%w: %v", ErrRegistrySignatureMissing, sigURLErr)
+		}
+		sigReq, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, sigValidatedURL.String(), nil)
+		if reqErr != nil {
+			return discoveredPluginCatalog{}, "", false, fmt.Errorf("%w: %v", ErrRegistrySignatureMissing, reqErr)
+		}
+		sigResp, doErr := client.Do(sigReq)
+		if doErr != nil {
+			return discoveredPluginCatalog{}, "", false, fmt.Errorf("%w: %v", ErrRegistrySignatureMissing, doErr)
+		}
+		sigBody, readErr := netsec.ReadBodyCapped(sigResp.Body, maxRegistrySigBodySize)
+		_ = sigResp.Body.Close()
+		if readErr != nil || sigResp.StatusCode < 200 || sigResp.StatusCode >= 300 {
+			return discoveredPluginCatalog{}, "", false, fmt.Errorf("%w: status=%d err=%v", ErrRegistrySignatureMissing, sigResp.StatusCode, readErr)
+		}
+		if verifyErr := VerifyRegistryIndexSignature(body, sigBody, trustedKeys); verifyErr != nil {
+			return discoveredPluginCatalog{}, "", false, verifyErr
+		}
+	}
+
+	cat, err := parseRegistryIndexBytes(body)
+	if err != nil {
+		return discoveredPluginCatalog{}, "", false, err
+	}
+	return cat, respETag, false, nil
+}
+
+func extractRegistryMeta(e registryIndexEntry, defaultSpecies, effectiveCategory string) RegistryEntryMeta {
+	species := strings.ToLower(strings.TrimSpace(e.Species))
+	if species == "" {
+		species = defaultSpecies
+	}
+	egress := e.EgressDomains
+	if len(egress) == 0 {
+		egress = e.EgressAlt
+	}
+	minHost := strings.TrimSpace(e.MinHostVersion)
+	if minHost == "" {
+		minHost = strings.TrimSpace(e.MinHostAlt)
+	}
+	return RegistryEntryMeta{
+		Species:         species,
+		Category:        effectiveCategory,
+		Certification:   strings.ToLower(strings.TrimSpace(e.Certification)),
+		MinHostVersion:  minHost,
+		Repository:      strings.TrimSpace(e.Repository),
+		License:         strings.TrimSpace(e.License),
+		Platforms:       cloneNonEmptyStrings(e.Platforms),
+		EgressDomains:   cloneNonEmptyStrings(egress),
+		Artifacts:       parseRegistryArtifacts(e.Artifacts),
+		Status:          strings.ToLower(strings.TrimSpace(e.Status)),
+		Scope:           strings.ToLower(strings.TrimSpace(e.Scope)),
+		RequiresPlugins: cloneNonEmptyStrings(e.RequiresPlugins),
+	}
+}
+
+func cloneNonEmptyStrings(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if t := strings.TrimSpace(s); t != "" {
+			out = append(out, t)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func canonicalChannelProvider(slug string) string {
+	trimmed := strings.TrimPrefix(strings.TrimSpace(slug), "channel-")
+	return strings.ReplaceAll(trimmed, "-", "_")
+}
+
+func defaultOfficialChannelCardTierAndBadge(provider string) (string, string) {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "dingtalk", "discord", "slack", "teams", "feishu", "wecom":
+		return "native", "Native Card"
+	case "telegram", "whatsapp_cloud", "whatsapp":
+		return "inline", "Inline Buttons"
+	case "wechat_clawbot", "wechat":
+		return "degraded", "Plaintext + PWA"
+	default:
+		return "degraded", "External Plugin"
+	}
 }
 
 func parseRegistryIndexBytes(raw []byte) (discoveredPluginCatalog, error) {
@@ -182,9 +938,9 @@ func parseRegistryIndexBytes(raw []byte) (discoveredPluginCatalog, error) {
 		return discoveredPluginCatalog{}, err
 	}
 	var cat discoveredPluginCatalog
-	appendEntries := func(entries []registryIndexEntry, forcedCategory string) {
+	appendEntries := func(entries []registryIndexEntry, defaultSpecies, forcedCategory string) {
 		for _, e := range entries {
-			m := registryEntryToManifest(e, forcedCategory)
+			m := registryEntryToManifest(e, defaultSpecies, forcedCategory)
 			if m == nil || strings.TrimSpace(m.Slug) == "" {
 				continue
 			}
@@ -194,14 +950,25 @@ func parseRegistryIndexBytes(raw []byte) (discoveredPluginCatalog, error) {
 					secretPaths = append(secretPaths, sf.Path)
 				}
 			}
+			species := strings.ToLower(strings.TrimSpace(e.Species))
+			if species == "" {
+				species = defaultSpecies
+			}
 			category := strings.ToLower(strings.TrimSpace(forcedCategory))
 			if category == "" {
 				category = strings.ToLower(strings.TrimSpace(e.Category))
 			}
 			if category == "" {
-				category = strings.ToLower(strings.TrimSpace(e.Species))
+				category = species
 			}
+
 			switch {
+			case species == "theme" || category == "theme":
+				meta := extractRegistryMeta(e, "theme", "theme")
+				cat.themes = append(cat.themes, ExtensionCatalogThemeItem{
+					Manifest: m,
+					Meta:     meta,
+				})
 			case category == "channel" || len(m.Contributes.Channels) > 0:
 				provider := strings.TrimSpace(e.Provider)
 				cardTier := strings.TrimSpace(e.CardTier)
@@ -222,50 +989,88 @@ func parseRegistryIndexBytes(raw []byte) (discoveredPluginCatalog, error) {
 					}
 				}
 				if provider == "" {
-					provider = strings.TrimPrefix(m.Slug, "channel-")
+					provider = canonicalChannelProvider(m.Slug)
 				}
-				if cardTier == "" {
-					cardTier = "degraded"
+				if cardTier == "" || badge == "" {
+					ct, bd := defaultOfficialChannelCardTierAndBadge(provider)
+					if cardTier == "" {
+						cardTier = ct
+					}
+					if badge == "" {
+						badge = bd
+					}
 				}
-				if badge == "" {
-					badge = "External Plugin"
-				}
+				meta := extractRegistryMeta(e, "plugin", "channel")
 				cat.channels = append(cat.channels, ExtensionCatalogChannelItem{
 					Manifest:     m,
 					Provider:     provider,
 					CardTier:     cardTier,
 					Badge:        badge,
 					SecretFields: secretPaths,
+					Meta:         meta,
 				})
-			case category == "pack" || category == "template" || category == "fitout" || m.Runtime.Tier == extsdk.TierDeclarative:
+			case species == "template" || category == "pack" || category == "template" || category == "fitout" || m.Runtime.Tier == extsdk.TierDeclarative:
 				highlights := append([]string(nil), e.Highlights...)
 				if len(highlights) == 0 {
 					highlights = extractPackHighlights(m)
 				}
+				meta := extractRegistryMeta(e, "template", "pack")
 				cat.packs = append(cat.packs, ExtensionCatalogPackItem{
 					Manifest:       m,
 					InstallKitSlug: m.Slug,
 					Category:       "starter_pack",
 					Highlights:     highlights,
+					Meta:           meta,
 				})
 			default:
+				sidecarCategory := strings.ToLower(strings.TrimSpace(e.Category))
+				if sidecarCategory == "" || sidecarCategory == "plugin" {
+					sidecarCategory = "sidecar"
+				}
+				meta := extractRegistryMeta(e, "plugin", sidecarCategory)
 				cat.sidecars = append(cat.sidecars, ExtensionCatalogSidecarItem{
 					Manifest:     m,
 					SecretFields: secretPaths,
+					Meta:         meta,
 				})
 			}
 		}
 	}
 
-	appendEntries(payload.Items, "")
-	appendEntries(payload.Extensions, "")
-	appendEntries(payload.Channels, "channel")
-	appendEntries(payload.Packs, "pack")
-	appendEntries(payload.Sidecars, "sidecar")
+	// Official fdbase.registry.index/v1 sections (primary).
+	appendEntries(payload.Plugins, "plugin", "")
+	appendEntries(payload.Templates, "template", "pack")
+	appendEntries(payload.Themes, "theme", "theme")
+
+	// Legacy registry sections (backwards compatible).
+	appendEntries(payload.Items, "", "")
+	appendEntries(payload.Extensions, "", "")
+	appendEntries(payload.Channels, "plugin", "channel")
+	appendEntries(payload.Packs, "template", "pack")
+	appendEntries(payload.Sidecars, "plugin", "sidecar")
 	return cat, nil
 }
 
-func registryEntryToManifest(e registryIndexEntry, forcedCategory string) *extsdk.Manifest {
+func normalizeRegistryRuntimeTier(rawTier, species, category string) extsdk.RuntimeTier {
+	t := strings.ToLower(strings.TrimSpace(rawTier))
+	switch t {
+	case "tier1", "declarative":
+		return extsdk.TierDeclarative
+	case "tier2", "tier3", "sidecar":
+		return extsdk.TierSidecar
+	case "in_process":
+		return extsdk.TierInProcess
+	}
+	if t != "" {
+		return extsdk.RuntimeTier(rawTier)
+	}
+	if species == "template" || species == "theme" || category == "pack" || category == "template" || category == "fitout" || category == "theme" {
+		return extsdk.TierDeclarative
+	}
+	return extsdk.TierSidecar
+}
+
+func registryEntryToManifest(e registryIndexEntry, defaultSpecies, forcedCategory string) *extsdk.Manifest {
 	if len(e.ManifestRaw) > 0 && string(e.ManifestRaw) != "null" {
 		if m, err := parseAnyManifestV1Projection(e.ManifestRaw); err == nil && m != nil {
 			return m
@@ -276,13 +1081,15 @@ func registryEntryToManifest(e registryIndexEntry, forcedCategory string) *extsd
 		return nil
 	}
 	nameMap := make(map[string]string, 2)
-	for k, v := range e.Name {
+	for k, v := range e.NameI18n {
 		if strings.TrimSpace(v) != "" {
 			nameMap[k] = v
 		}
 	}
-	if nameMap["en"] == "" && strings.TrimSpace(e.NameFlat) != "" {
-		nameMap["en"] = strings.TrimSpace(e.NameFlat)
+	for k, v := range e.Name {
+		if strings.TrimSpace(v) != "" {
+			nameMap[k] = v
+		}
 	}
 	if nameMap["zh-CN"] == "" && strings.TrimSpace(e.NameZH) != "" {
 		nameMap["zh-CN"] = strings.TrimSpace(e.NameZH)
@@ -290,33 +1097,39 @@ func registryEntryToManifest(e registryIndexEntry, forcedCategory string) *extsd
 	if nameMap["en"] == "" {
 		nameMap["en"] = slug
 	}
+
 	descMap := make(map[string]string, 2)
+	for k, v := range e.DescI18n {
+		if strings.TrimSpace(v) != "" {
+			descMap[k] = v
+		}
+	}
 	for k, v := range e.Description {
 		if strings.TrimSpace(v) != "" {
 			descMap[k] = v
 		}
 	}
-	if descMap["en"] == "" && strings.TrimSpace(e.DescFlat) != "" {
-		descMap["en"] = strings.TrimSpace(e.DescFlat)
-	}
 	if descMap["zh-CN"] == "" && strings.TrimSpace(e.DescZH) != "" {
 		descMap["zh-CN"] = strings.TrimSpace(e.DescZH)
 	}
-	tier := extsdk.RuntimeTier(strings.TrimSpace(e.Tier))
-	if tier == "" {
-		cat := strings.ToLower(strings.TrimSpace(forcedCategory))
-		if cat == "" {
-			cat = strings.ToLower(strings.TrimSpace(e.Category))
-		}
-		if cat == "pack" || cat == "template" || cat == "fitout" {
-			tier = extsdk.TierDeclarative
-		} else {
-			tier = extsdk.TierSidecar
-		}
+
+	species := strings.ToLower(strings.TrimSpace(e.Species))
+	if species == "" {
+		species = defaultSpecies
 	}
+	cat := strings.ToLower(strings.TrimSpace(forcedCategory))
+	if cat == "" {
+		cat = strings.ToLower(strings.TrimSpace(e.Category))
+	}
+	tier := normalizeRegistryRuntimeTier(e.Tier, species, cat)
+
 	id := strings.TrimSpace(e.ID)
 	if id == "" {
 		id = "fdbase." + slug
+	}
+	egress := e.EgressDomains
+	if len(egress) == 0 {
+		egress = e.EgressAlt
 	}
 	return &extsdk.Manifest{
 		ID:          id,
@@ -324,9 +1137,13 @@ func registryEntryToManifest(e registryIndexEntry, forcedCategory string) *extsd
 		Name:        nameMap,
 		Description: descMap,
 		Version:     strings.TrimSpace(e.Version),
+		License:     strings.TrimSpace(e.License),
 		Runtime: extsdk.RuntimeSpec{
 			Tier:      tier,
 			Transport: extsdk.TransportType(strings.TrimSpace(e.Transport)),
+		},
+		Permissions: extsdk.Permissions{
+			EgressDomains: cloneNonEmptyStrings(egress),
 		},
 	}
 }
@@ -336,6 +1153,7 @@ func mergeDiscoveredCatalogs(base, extra discoveredPluginCatalog) discoveredPlug
 		channels: append([]ExtensionCatalogChannelItem(nil), base.channels...),
 		packs:    append([]ExtensionCatalogPackItem(nil), base.packs...),
 		sidecars: append([]ExtensionCatalogSidecarItem(nil), base.sidecars...),
+		themes:   append([]ExtensionCatalogThemeItem(nil), base.themes...),
 	}
 	seenCh := make(map[string]bool, len(out.channels))
 	for _, c := range out.channels {
@@ -373,6 +1191,19 @@ func mergeDiscoveredCatalogs(base, extra discoveredPluginCatalog) discoveredPlug
 		if s.Manifest != nil && !seenSc[s.Manifest.Slug] {
 			seenSc[s.Manifest.Slug] = true
 			out.sidecars = append(out.sidecars, s)
+		}
+	}
+
+	seenTh := make(map[string]bool, len(out.themes))
+	for _, th := range out.themes {
+		if th.Manifest != nil {
+			seenTh[th.Manifest.Slug] = true
+		}
+	}
+	for _, th := range extra.themes {
+		if th.Manifest != nil && !seenTh[th.Manifest.Slug] {
+			seenTh[th.Manifest.Slug] = true
+			out.themes = append(out.themes, th)
 		}
 	}
 	return out

@@ -32,6 +32,13 @@ data:
   {{- if .Values.config.catalogRefreshUrl }}
   FDBASE_CATALOG_REFRESH_URL: {{ .Values.config.catalogRefreshUrl | quote }}
   {{- end }}
+  {{- if .Values.config.registryIndexUrl }}
+  FDBASE_REGISTRY_INDEX_URL: {{ .Values.config.registryIndexUrl | quote }}
+  {{- end }}
+  FDBASE_REGISTRY_OFFLINE: {{ .Values.config.registryOffline | default false | quote }}
+  {{- if .Values.config.registryPublicKey }}
+  FDBASE_REGISTRY_PUBLIC_KEY: {{ .Values.config.registryPublicKey | quote }}
+  {{- end }}
   {{- if .Values.config.refineryUrl }}
   FDBASE_REFINERY_URL: {{ .Values.config.refineryUrl | quote }}
   {{- end }}

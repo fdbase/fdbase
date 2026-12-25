@@ -134,6 +134,26 @@ export interface ValidateExtensionManifestResponse {
   warnings?: string[];
 }
 
+export interface RegistryArtifactFile {
+  url: string;
+  sha256?: string;
+  size_bytes?: number;
+  max_size_bytes?: number;
+}
+
+export interface RegistryOCIArtifact {
+  image: string;
+  digest?: string;
+}
+
+export interface RegistryArtifacts {
+  fdbpkg?: RegistryArtifactFile;
+  fdbpkg_by_arch?: Record<string, RegistryArtifactFile>;
+  oci?: RegistryOCIArtifact;
+  theme_json?: RegistryArtifactFile;
+  manifest_url?: string;
+}
+
 export interface ExtensionCatalogItem {
   slug: string;
   id?: string;
@@ -142,12 +162,37 @@ export interface ExtensionCatalogItem {
   description?: string;
   description_zh?: string;
   version?: string;
-  category: "channel" | "module" | "pack" | "skill" | "mcp" | "tool" | string;
+  category:
+    | "channel"
+    | "connector"
+    | "sidecar"
+    | "module"
+    | "pack"
+    | "theme"
+    | "skill"
+    | "mcp"
+    | "tool"
+    | string;
+  species?: string;
   tier?: string;
   profile?: string;
   driver?: string;
   transport?: string;
   risk_level?: string;
+  provider?: string;
+  card_tier?: string;
+  badge?: string;
+  install_kit_slug?: string;
+  highlights?: string[];
+  certification?: string;
+  min_host_version?: string;
+  repository?: string;
+  license?: string;
+  platforms?: string[];
+  egress_domains?: string[];
+  artifacts?: RegistryArtifacts;
+  status?: string;
+  scope?: string;
   slots?: string[];
   permissions?: string[];
   secret_fields?: string[];
@@ -155,6 +200,8 @@ export interface ExtensionCatalogItem {
   installed?: boolean;
   enabled?: boolean;
   connected?: boolean;
+  configured_count?: number;
+  connected_count?: number;
   health?: ExtensionHealth | string;
   manifest?: Record<string, unknown>;
   [key: string]: unknown;
@@ -165,12 +212,15 @@ export interface ExtensionsCatalogResponse {
   modules?: ExtensionCatalogItem[];
   channels?: ExtensionCatalogItem[];
   packs?: ExtensionCatalogItem[];
+  themes?: ExtensionCatalogItem[];
   summary?: {
     modules_count?: number;
     channels_count?: number;
+    connectors_count?: number;
     skills_count?: number;
     mcp_servers_count?: number;
     packs_count?: number;
+    themes_count?: number;
     [key: string]: unknown;
   };
 }

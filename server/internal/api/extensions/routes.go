@@ -54,35 +54,45 @@ type ValidateExtensionManifestOutput struct {
 }
 
 type ExtensionCatalogItem struct {
-	Slug            string         `json:"slug"`
-	ID              string         `json:"id,omitempty"`
-	Name            string         `json:"name"`
-	NameZH          string         `json:"name_zh,omitempty"`
-	Description     string         `json:"description,omitempty"`
-	DescriptionZH   string         `json:"description_zh,omitempty"`
-	Version         string         `json:"version,omitempty"`
-	Category        string         `json:"category"` // module | channel | sidecar | pack | skill | mcp
-	Tier            string         `json:"tier,omitempty"`
-	Profile         string         `json:"profile,omitempty"`
-	Driver          string         `json:"driver,omitempty"`
-	Transport       string         `json:"transport,omitempty"`
-	RiskLevel       string         `json:"risk_level,omitempty"`
-	Provider        string         `json:"provider,omitempty"`
-	CardTier        string         `json:"card_tier,omitempty"`
-	Badge           string         `json:"badge,omitempty"`
-	InstallKitSlug  string         `json:"install_kit_slug,omitempty"`
-	Highlights      []string       `json:"highlights,omitempty"`
-	Slots           []string       `json:"slots"`
-	Permissions     []string       `json:"permissions"`
-	SecretFields    []string       `json:"secret_fields"`
-	ConfigSchema    map[string]any `json:"config_schema,omitempty"`
-	Installed       bool           `json:"installed"`
-	Enabled         bool           `json:"enabled"`
-	Connected       bool           `json:"connected"`
-	ConfiguredCount int            `json:"configured_count,omitempty"`
-	ConnectedCount  int            `json:"connected_count,omitempty"`
-	Health          any            `json:"health,omitempty"`
-	Manifest        any            `json:"manifest,omitempty"`
+	Slug            string             `json:"slug"`
+	ID              string             `json:"id,omitempty"`
+	Name            string             `json:"name"`
+	NameZH          string             `json:"name_zh,omitempty"`
+	Description     string             `json:"description,omitempty"`
+	DescriptionZH   string             `json:"description_zh,omitempty"`
+	Version         string             `json:"version,omitempty"`
+	Category        string             `json:"category"` // module | channel | connector | sidecar | pack | theme | skill | mcp
+	Species         string             `json:"species,omitempty"`
+	Tier            string             `json:"tier,omitempty"`
+	Profile         string             `json:"profile,omitempty"`
+	Driver          string             `json:"driver,omitempty"`
+	Transport       string             `json:"transport,omitempty"`
+	RiskLevel       string             `json:"risk_level,omitempty"`
+	Provider        string             `json:"provider,omitempty"`
+	CardTier        string             `json:"card_tier,omitempty"`
+	Badge           string             `json:"badge,omitempty"`
+	InstallKitSlug  string             `json:"install_kit_slug,omitempty"`
+	Highlights      []string           `json:"highlights,omitempty"`
+	Certification   string             `json:"certification,omitempty"`
+	MinHostVersion  string             `json:"min_host_version,omitempty"`
+	Repository      string             `json:"repository,omitempty"`
+	License         string             `json:"license,omitempty"`
+	Platforms       []string           `json:"platforms,omitempty"`
+	EgressDomains   []string           `json:"egress_domains,omitempty"`
+	Artifacts       *RegistryArtifacts `json:"artifacts,omitempty"`
+	Status          string             `json:"status,omitempty"`
+	Scope           string             `json:"scope,omitempty"`
+	Slots           []string           `json:"slots"`
+	Permissions     []string           `json:"permissions"`
+	SecretFields    []string           `json:"secret_fields"`
+	ConfigSchema    map[string]any     `json:"config_schema,omitempty"`
+	Installed       bool               `json:"installed"`
+	Enabled         bool               `json:"enabled"`
+	Connected       bool               `json:"connected"`
+	ConfiguredCount int                `json:"configured_count,omitempty"`
+	ConnectedCount  int                `json:"connected_count,omitempty"`
+	Health          any                `json:"health,omitempty"`
+	Manifest        any                `json:"manifest,omitempty"`
 }
 
 type ExtensionCatalogSummary struct {
@@ -90,11 +100,13 @@ type ExtensionCatalogSummary struct {
 	ChannelsCount      int `json:"channels_count"`
 	ChannelsConfigured int `json:"channels_configured"`
 	ChannelsConnected  int `json:"channels_connected"`
+	ConnectorsCount    int `json:"connectors_count,omitempty"`
 	SkillsCount        int `json:"skills_count"`
 	SkillsEnabled      int `json:"skills_enabled"`
 	MCPServersCount    int `json:"mcp_servers_count"`
 	MCPServersEnabled  int `json:"mcp_servers_enabled"`
 	PacksCount         int `json:"packs_count"`
+	ThemesCount        int `json:"themes_count,omitempty"`
 	AppsCount          int `json:"apps_count"`
 }
 
@@ -104,6 +116,7 @@ type ExtensionCatalogOutput struct {
 		Modules  []ExtensionCatalogItem  `json:"modules"`
 		Channels []ExtensionCatalogItem  `json:"channels"`
 		Packs    []ExtensionCatalogItem  `json:"packs"`
+		Themes   []ExtensionCatalogItem  `json:"themes,omitempty"`
 		Summary  ExtensionCatalogSummary `json:"summary"`
 	}
 }
@@ -114,6 +127,7 @@ type ExtensionCatalogChannelItem struct {
 	CardTier     string
 	Badge        string
 	SecretFields []string
+	Meta         RegistryEntryMeta
 }
 
 type ExtensionCatalogPackItem struct {
@@ -121,6 +135,7 @@ type ExtensionCatalogPackItem struct {
 	InstallKitSlug string
 	Category       string
 	Highlights     []string
+	Meta           RegistryEntryMeta
 }
 
 type ScaffoldExtensionManifestInput struct {
@@ -461,7 +476,11 @@ func (h *Handler) registerExtensionCatalogAndValidationRoutes(api huma.API) {
 		modules := make([]ExtensionCatalogItem, 0, 8)
 		channelsOut := make([]ExtensionCatalogItem, 0, 8)
 		packsOut := make([]ExtensionCatalogItem, 0, 4)
+		themesOut := make([]ExtensionCatalogItem, 0, 4)
 		seenSlugs := make(map[string]bool, 24)
+
+		// Single lock-free cached catalog snapshot read per request (zero slice copies).
+		catSnap := loadDiscoveredPluginCatalogSnapshot()
 
 		// 1. Live registered extensions from extRegistry.
 		if h.ExtRegistry != nil {
@@ -476,7 +495,7 @@ func (h *Handler) registerExtensionCatalogAndValidationRoutes(api huma.API) {
 
 		// 2. Official Tier-C channel plugins discovered dynamically from plugins/ or registry,
 		// plus live DB-configured channels and connected WireHub channel peers (post-split external plugins).
-		officialChannels := loadOfficialChannelCatalog()
+		officialChannels := catSnap.channels
 		channelsConfigured := 0
 		channelsConnected := 0
 		type chAgg struct {
@@ -597,6 +616,10 @@ func (h *Handler) registerExtensionCatalogAndValidationRoutes(api huma.API) {
 			if !connected && h.WireHub != nil {
 				_, connected = h.WireHub.GetPeer(m.Slug)
 			}
+			slots := manifestSlotsStrings(m)
+			if len(slots) == 0 {
+				slots = []string{"channel"}
+			}
 			item := ExtensionCatalogItem{
 				Slug:            m.Slug,
 				ID:              m.ID,
@@ -606,6 +629,7 @@ func (h *Handler) registerExtensionCatalogAndValidationRoutes(api huma.API) {
 				DescriptionZH:   firstNonEmptyExtString(m.Description["zh-CN"], m.Description["en"]),
 				Version:         m.Version,
 				Category:        "channel",
+				Species:         cp.Meta.Species,
 				Tier:            string(m.Runtime.Tier),
 				Driver:          "plugin",
 				Transport:       string(m.Runtime.Transport),
@@ -613,7 +637,15 @@ func (h *Handler) registerExtensionCatalogAndValidationRoutes(api huma.API) {
 				Provider:        cp.Provider,
 				CardTier:        cp.CardTier,
 				Badge:           cp.Badge,
-				Slots:           manifestSlotsStrings(m),
+				Certification:   cp.Meta.Certification,
+				MinHostVersion:  cp.Meta.MinHostVersion,
+				Repository:      cp.Meta.Repository,
+				License:         firstNonEmptyExtString(cp.Meta.License, m.License),
+				Platforms:       cloneNonEmptyStrings(cp.Meta.Platforms),
+				EgressDomains:   firstNonEmptyStrings(cp.Meta.EgressDomains, m.Permissions.EgressDomains),
+				Artifacts:       cp.Meta.Artifacts,
+				Status:          cp.Meta.Status,
+				Slots:           slots,
 				Permissions:     perms,
 				SecretFields:    append([]string(nil), cp.SecretFields...),
 				ConfigSchema:    m.ConfigSchema,
@@ -713,8 +745,8 @@ func (h *Handler) registerExtensionCatalogAndValidationRoutes(api huma.API) {
 			}
 		}
 
-		// 3. Official declarative starter packs discovered dynamically from plugins/packs/.
-		for _, pk := range loadOfficialPackCatalog() {
+		// 3. Official declarative starter packs & templates discovered from plugins/packs/ or registry.
+		for _, pk := range catSnap.packs {
 			m := pk.Manifest
 			item := ExtensionCatalogItem{
 				Slug:           m.Slug,
@@ -725,10 +757,18 @@ func (h *Handler) registerExtensionCatalogAndValidationRoutes(api huma.API) {
 				DescriptionZH:  firstNonEmptyExtString(m.Description["zh-CN"], m.Description["en"]),
 				Version:        m.Version,
 				Category:       "pack",
+				Species:        pk.Meta.Species,
 				Tier:           string(m.Runtime.Tier),
 				Transport:      string(m.Runtime.Transport),
 				InstallKitSlug: pk.InstallKitSlug,
 				Highlights:     append([]string(nil), pk.Highlights...),
+				Certification:  pk.Meta.Certification,
+				MinHostVersion: pk.Meta.MinHostVersion,
+				Repository:     pk.Meta.Repository,
+				License:        firstNonEmptyExtString(pk.Meta.License, m.License),
+				Platforms:      cloneNonEmptyStrings(pk.Meta.Platforms),
+				Artifacts:      pk.Meta.Artifacts,
+				Status:         pk.Meta.Status,
 				Slots:          manifestSlotsStrings(m),
 				Permissions:    nonNilStringSlice(m.Permissions.Scopes),
 				SecretFields:   []string{},
@@ -742,8 +782,48 @@ func (h *Handler) registerExtensionCatalogAndValidationRoutes(api huma.API) {
 			seenSlugs[item.Slug] = true
 		}
 
-		// 4. Non-channel Tier-C sidecars discovered from plugins/ (e.g. ext-reference) + live WireHub peers.
-		for _, sc := range loadOfficialSidecarCatalog() {
+		// 3b. Official declarative themes discovered from the signed registry.
+		for _, th := range catSnap.themes {
+			m := th.Manifest
+			if seenSlugs[m.Slug] {
+				continue
+			}
+			item := ExtensionCatalogItem{
+				Slug:           m.Slug,
+				ID:             m.ID,
+				Name:           firstNonEmptyExtString(m.Name["en"], m.Slug),
+				NameZH:         firstNonEmptyExtString(m.Name["zh-CN"], m.Name["en"], m.Slug),
+				Description:    m.Description["en"],
+				DescriptionZH:  firstNonEmptyExtString(m.Description["zh-CN"], m.Description["en"]),
+				Version:        m.Version,
+				Category:       "theme",
+				Species:        firstNonEmptyExtString(th.Meta.Species, "theme"),
+				Tier:           string(m.Runtime.Tier),
+				Transport:      string(m.Runtime.Transport),
+				Certification:  th.Meta.Certification,
+				MinHostVersion: th.Meta.MinHostVersion,
+				Repository:     th.Meta.Repository,
+				License:        firstNonEmptyExtString(th.Meta.License, m.License),
+				Platforms:      cloneNonEmptyStrings(th.Meta.Platforms),
+				Artifacts:      th.Meta.Artifacts,
+				Status:         th.Meta.Status,
+				Scope:          th.Meta.Scope,
+				Slots:          []string{"theme"},
+				Permissions:    nonNilStringSlice(m.Permissions.Scopes),
+				SecretFields:   []string{},
+				ConfigSchema:   m.ConfigSchema,
+				Installed:      false,
+				Enabled:        true,
+				Manifest:       m,
+			}
+			themesOut = append(themesOut, item)
+			items = append(items, item)
+			seenSlugs[item.Slug] = true
+		}
+
+		// 4. Non-channel Tier-C sidecars & KB connectors discovered from plugins/ or registry + live WireHub peers.
+		connectorsCount := 0
+		for _, sc := range catSnap.sidecars {
 			m := sc.Manifest
 			if seenSlugs[m.Slug] {
 				continue
@@ -752,25 +832,42 @@ func (h *Handler) registerExtensionCatalogAndValidationRoutes(api huma.API) {
 			if h.WireHub != nil {
 				_, connected = h.WireHub.GetPeer(m.Slug)
 			}
+			catName := firstNonEmptyExtString(sc.Meta.Category, "sidecar")
+			if catName == "connector" {
+				connectorsCount++
+			}
+			slots := manifestSlotsStrings(m)
+			if len(slots) == 0 && catName == "connector" {
+				slots = []string{"connector"}
+			}
 			items = append(items, ExtensionCatalogItem{
-				Slug:          m.Slug,
-				ID:            m.ID,
-				Name:          firstNonEmptyExtString(m.Name["en"], m.Slug),
-				NameZH:        firstNonEmptyExtString(m.Name["zh-CN"], m.Name["en"], m.Slug),
-				Description:   m.Description["en"],
-				DescriptionZH: firstNonEmptyExtString(m.Description["zh-CN"], m.Description["en"]),
-				Version:       m.Version,
-				Category:      "sidecar",
-				Tier:          string(m.Runtime.Tier),
-				Transport:     string(m.Runtime.Transport),
-				Slots:         manifestSlotsStrings(m),
-				Permissions:   nonNilStringSlice(m.Permissions.Scopes),
-				SecretFields:  append([]string(nil), sc.SecretFields...),
-				ConfigSchema:  m.ConfigSchema,
-				Installed:     connected,
-				Enabled:       connected,
-				Connected:     connected,
-				Manifest:      m,
+				Slug:           m.Slug,
+				ID:             m.ID,
+				Name:           firstNonEmptyExtString(m.Name["en"], m.Slug),
+				NameZH:         firstNonEmptyExtString(m.Name["zh-CN"], m.Name["en"], m.Slug),
+				Description:    m.Description["en"],
+				DescriptionZH:  firstNonEmptyExtString(m.Description["zh-CN"], m.Description["en"]),
+				Version:        m.Version,
+				Category:       catName,
+				Species:        sc.Meta.Species,
+				Tier:           string(m.Runtime.Tier),
+				Transport:      string(m.Runtime.Transport),
+				Certification:  sc.Meta.Certification,
+				MinHostVersion: sc.Meta.MinHostVersion,
+				Repository:     sc.Meta.Repository,
+				License:        firstNonEmptyExtString(sc.Meta.License, m.License),
+				Platforms:      cloneNonEmptyStrings(sc.Meta.Platforms),
+				EgressDomains:  firstNonEmptyStrings(sc.Meta.EgressDomains, m.Permissions.EgressDomains),
+				Artifacts:      sc.Meta.Artifacts,
+				Status:         sc.Meta.Status,
+				Slots:          slots,
+				Permissions:    nonNilStringSlice(m.Permissions.Scopes),
+				SecretFields:   append([]string(nil), sc.SecretFields...),
+				ConfigSchema:   m.ConfigSchema,
+				Installed:      connected,
+				Enabled:        connected,
+				Connected:      connected,
+				Manifest:       m,
 			})
 			seenSlugs[m.Slug] = true
 		}
@@ -819,16 +916,21 @@ func (h *Handler) registerExtensionCatalogAndValidationRoutes(api huma.API) {
 		out.Body.Modules = modules
 		out.Body.Channels = channelsOut
 		out.Body.Packs = packsOut
+		if len(themesOut) > 0 {
+			out.Body.Themes = themesOut
+		}
 		out.Body.Summary = ExtensionCatalogSummary{
 			ModulesCount:       len(modules),
 			ChannelsCount:      len(channelsOut),
 			ChannelsConfigured: channelsConfigured,
 			ChannelsConnected:  channelsConnected,
+			ConnectorsCount:    connectorsCount,
 			SkillsCount:        skillsCount,
 			SkillsEnabled:      skillsEnabled,
 			MCPServersCount:    mcpCount,
 			MCPServersEnabled:  mcpEnabled,
 			PacksCount:         len(packsOut),
+			ThemesCount:        len(themesOut),
 			AppsCount:          appsCount,
 		}
 		return out, nil
@@ -1164,4 +1266,11 @@ func firstNonEmptyExtString(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+func firstNonEmptyStrings(a, b []string) []string {
+	if out := cloneNonEmptyStrings(a); len(out) > 0 {
+		return out
+	}
+	return cloneNonEmptyStrings(b)
 }
