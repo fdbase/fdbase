@@ -20,7 +20,11 @@ import {
   shouldShowL2SecurityBanner,
 } from "@/lib/system-update";
 import { useToneColorMode } from "@/lib/theme";
-import { AppLoadingSpinner, renderAppGateScreen } from "@/shell/AppGateScreens";
+import {
+  AppLoadingSpinner,
+  PublicFormRouteGate,
+  renderAppGateScreen,
+} from "@/shell/AppGateScreens";
 import {
   type AppGate,
   type SetupDefaults,
@@ -35,7 +39,6 @@ import {
   formatAppVersionDisplay,
   normalizePendingApprovalsCount,
   parseApprovalSseCount,
-  parsePublicFormTokenFromLocation,
   readInitialHash,
   readSidebarCollapsedPref,
   resolveEffectiveNav,
@@ -62,34 +65,15 @@ import type {
 const ShellWorkspace = lazy(() =>
   import("@/shell/ShellWorkspace").then((m) => ({ default: m.ShellWorkspace })),
 );
-const PublicFormPage = lazy(() =>
-  import("@/components/PublicFormPage").then((m) => ({ default: m.PublicFormPage })),
-);
 
 let explicitSignOutInFlight = false;
 
 export function App() {
-  const [publicFormToken, setPublicFormToken] = useState<string | null>(() =>
-    parsePublicFormTokenFromLocation(),
+  return (
+    <PublicFormRouteGate>
+      <AuthenticatedApp />
+    </PublicFormRouteGate>
   );
-  useEffect(() => {
-    const syncToken = () => setPublicFormToken(parsePublicFormTokenFromLocation());
-    window.addEventListener("popstate", syncToken);
-    window.addEventListener("hashchange", syncToken);
-    return () => {
-      window.removeEventListener("popstate", syncToken);
-      window.removeEventListener("hashchange", syncToken);
-    };
-  }, []);
-
-  if (publicFormToken) {
-    return (
-      <Suspense fallback={<AppLoadingSpinner label="" />}>
-        <PublicFormPage token={publicFormToken} />
-      </Suspense>
-    );
-  }
-  return <AuthenticatedApp />;
 }
 
 function AuthenticatedApp() {

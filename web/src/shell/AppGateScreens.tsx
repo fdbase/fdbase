@@ -1,5 +1,5 @@
 import { RefreshCw } from "lucide-react";
-import { Suspense, lazy } from "react";
+import { type ReactNode, Suspense, lazy, useEffect, useState } from "react";
 
 import { shellApi } from "@/api/shell";
 import { FdbaseMark } from "@/components/FdbaseMark";
@@ -7,9 +7,16 @@ import { TONE_ICON_STROKE } from "@/components/ui/icon-constants";
 import { ToneSpinner } from "@/components/ui/spinner";
 import { type AppLocale, normalizeAppLocale } from "@/lib/brand";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
-import type { AppGate, SetupDefaults } from "@/shell/app-shell-utils";
+import {
+  type AppGate,
+  type SetupDefaults,
+  parsePublicFormTokenFromLocation,
+} from "@/shell/app-shell-utils";
 import type { AuthMeResponse } from "@/types";
 
+const PublicFormPage = lazy(() =>
+  import("@/components/PublicFormPage").then((m) => ({ default: m.PublicFormPage })),
+);
 const SetupView = lazy(() =>
   import("@/components/SetupView").then((m) => ({ default: m.SetupView })),
 );
@@ -26,6 +33,30 @@ const LazyToneStatusView = lazy(() =>
 );
 
 type TranslateFn = (key: TranslationKey, vars?: Record<string, string | number>) => string;
+
+export function PublicFormRouteGate({ children }: { children: ReactNode }) {
+  const [publicFormToken, setPublicFormToken] = useState<string | null>(() =>
+    parsePublicFormTokenFromLocation(),
+  );
+  useEffect(() => {
+    const syncToken = () => setPublicFormToken(parsePublicFormTokenFromLocation());
+    window.addEventListener("popstate", syncToken);
+    window.addEventListener("hashchange", syncToken);
+    return () => {
+      window.removeEventListener("popstate", syncToken);
+      window.removeEventListener("hashchange", syncToken);
+    };
+  }, []);
+
+  if (publicFormToken) {
+    return (
+      <Suspense fallback={<AppLoadingSpinner label="" />}>
+        <PublicFormPage token={publicFormToken} />
+      </Suspense>
+    );
+  }
+  return <>{children}</>;
+}
 
 export function AppLoadingSpinner({ label }: { label: string }) {
   return (
