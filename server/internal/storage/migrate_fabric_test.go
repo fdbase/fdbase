@@ -266,20 +266,11 @@ func TestMigrate_PG17_IntelligenceFabric0005(t *testing.T) {
 		}
 	})
 
-	// 7. Verify agent_runs locality & billing_mode constraints.
+	// 7. Verify agent_runs locality & billing_mode constraints (headless/detached conversation_id).
 	t.Run("agent_runs_fabric_constraints", func(t *testing.T) {
-		convSlug := "fabric-conv-" + uuid.NewString()[:8]
-		var convID string
-		if err := pool.QueryRow(ctx, `
-			INSERT INTO conversations (org_id, space_id, slug, title)
-			VALUES ($1::uuid, $2::uuid, $3, 'Fabric Test Conv')
-			RETURNING id::text
-		`, orgID, spaceID, convSlug).Scan(&convID); err != nil {
-			t.Fatalf("seed conversation: %v", err)
-		}
+		convID := uuid.NewString()
 		t.Cleanup(func() {
 			_, _ = pool.Exec(ctx, `DELETE FROM agent_runs WHERE conversation_id = $1::uuid`, convID)
-			_, _ = pool.Exec(ctx, `DELETE FROM conversations WHERE id = $1::uuid`, convID)
 		})
 
 		nodeID := uuid.NewString()

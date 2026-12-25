@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-var kernelTables29 = []string{
+var kernelTables26 = []string{
 	// 1. Auth & Organization (6)
 	"organizations",
 	"departments",
@@ -39,10 +39,7 @@ var kernelTables29 = []string{
 	"table_record_revisions",
 	"table_record_links",
 	"table_sequences",
-	// 5. Unified Conversations & Agent Runs (4)
-	"conversations",
-	"conversation_participants",
-	"conversation_messages",
+	// 5. Core Agent Runs (1; conversations/participants/messages moved to external workspace-hub-chat plugin in ADR-0006 Stage 3A)
 	"agent_runs",
 	// 6. Approvals, Channels & Partitioned Audit (3)
 	"approval_requests",
@@ -96,11 +93,11 @@ func TestMigrate_PG17_MicrokernelSchema(t *testing.T) {
 		t.Errorf("migration 0001_init.sql not recorded in schema_migrations")
 	}
 
-	// 2. Verify all 29 microkernel tables plus additive kernel tables exist (and legacy agent_sessions is gone).
-	if len(kernelTables29) != 29 {
-		t.Fatalf("expected 29 kernel tables in test list, got %d", len(kernelTables29))
+	// 2. Verify all 26 core+retained microkernel tables plus additive kernel tables exist (and legacy agent_sessions is gone).
+	if len(kernelTables26) != 26 {
+		t.Fatalf("expected 26 kernel tables in test list, got %d", len(kernelTables26))
 	}
-	for _, tbl := range append(append([]string{}, kernelTables29...), "auth_challenges", "space_folders", "table_staged_batches") {
+	for _, tbl := range append(append([]string{}, kernelTables26...), "auth_challenges", "space_folders", "table_staged_batches") {
 		var reg *string
 		if err := pool.QueryRow(ctx, `SELECT to_regclass($1)::text`, "public."+tbl).Scan(&reg); err != nil {
 			t.Fatalf("check table %s: %v", tbl, err)
