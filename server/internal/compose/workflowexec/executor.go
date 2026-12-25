@@ -12,17 +12,19 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/fdbase/fdbase/server/internal/compose"
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/modules/workflows"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	"github.com/fdbase/fdbase/server/internal/platform/netsec"
+	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/internal/storage"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
@@ -42,7 +44,8 @@ var ErrScopeForbidden = errors.New("workflows: cross-scope access forbidden")
 type Deps struct {
 	Approvals            *approvals.Service
 	Tables               *tables.Store
-	Conversations        *conversations.Service
+	Agent                *agent.Service
+	ConvReader           contracts.ConversationReadStore
 	AgentProfiles        contracts.AgentProfileReader
 	ChannelCards         contracts.IMChannelCardPoster
 	Container            *extruntime.Container
@@ -535,8 +538,8 @@ func BuildHardenedV2Executor(deps Deps) *HardenedExecutor {
 		},
 
 		AgentPromptFunc: func(pCtx context.Context, sc workflows.StepContext, stepCfg json.RawMessage) (json.RawMessage, error) {
-			if deps.Conversations == nil {
-				return nil, fmt.Errorf("workflows: conversations service unavailable")
+			if deps.Agent == nil {
+				return nil, fmt.Errorf("workflows: agent runtime service unavailable")
 			}
 			var cfg struct {
 				ConversationID  string `json:"conversation_id"`
@@ -597,102 +600,93 @@ func BuildHardenedV2Executor(deps Deps) *HardenedExecutor {
 			}
 
 			convID := strings.TrimSpace(cfg.ConversationID)
-			if convID == "" {
-				title := strings.TrimSpace(cfg.Title)
-				if title == "" {
-					if profileName != "" {
-						title = fmt.Sprintf("%s · %s", sc.WorkflowName, profileName)
-					} else {
-						title = fmt.Sprintf("Workflow: %s", sc.WorkflowName)
+			if convID != "" {
+				if _, parseErr := uuid.Parse(convID); parseErr != nil {
+					return nil, fmt.Errorf("workflows agent_prompt: invalid conversation_id %q", convID)
+				}
+				if deps.ConvReader != nil {
+					conv, err := deps.ConvReader.GetConversation(pCtx, convID)
+					if err != nil {
+						return nil, fmt.Errorf("workflows agent_prompt: load conversation %q: %w", convID, err)
+					}
+					expectedOrg := strings.TrimSpace(sc.OrgID)
+					if expectedOrg == "" || conv.OrgID != expectedOrg {
+						return nil, fmt.Errorf("workflows agent_prompt: %w: conversation %q does not belong to workflow org", ErrScopeForbidden, convID)
+					}
+					expectedSpace := strings.TrimSpace(sc.SpaceID)
+					convSpace := strings.TrimSpace(conv.SpaceID)
+					if expectedSpace != "" && convSpace != expectedSpace {
+						return nil, fmt.Errorf("workflows agent_prompt: %w: conversation %q does not belong to workflow space", ErrScopeForbidden, convID)
+					}
+					if expectedSpace == "" && convSpace != "" {
+						return nil, fmt.Errorf("workflows agent_prompt: %w: unscoped workflow cannot target space-scoped conversation %q", ErrScopeForbidden, convID)
 					}
 				}
-				conv, err := deps.Conversations.CreateConversation(pCtx, conversations.CreateConversationInput{
-					OrgID:        sc.OrgID,
-					SpaceID:      sc.SpaceID,
-					SpaceSlug:    sc.SpaceSlug,
-					Origin:       conversations.OriginNative,
-					SourceDriver: conversations.SourceDriverFDBase,
-					Title:        title,
-					Kind:         conversations.KindDM,
-					Mode:         conversations.ModeDirect,
-				})
-				if err != nil {
-					return nil, fmt.Errorf("workflows agent_prompt: create conversation: %w", err)
-				}
-				convID = conv.ID
-			} else {
-				conv, err := deps.Conversations.GetConversation(pCtx, convID)
-				if err != nil {
-					return nil, fmt.Errorf("workflows agent_prompt: load conversation %q: %w", convID, err)
-				}
-				expectedOrg := strings.TrimSpace(sc.OrgID)
-				if expectedOrg == "" || conv.OrgID != expectedOrg {
-					return nil, fmt.Errorf("workflows agent_prompt: %w: conversation %q does not belong to workflow org", ErrScopeForbidden, convID)
-				}
-				expectedSpace := strings.TrimSpace(sc.SpaceID)
-				convSpace := strings.TrimSpace(conv.SpaceID)
-				if expectedSpace != "" && convSpace != expectedSpace {
-					return nil, fmt.Errorf("workflows agent_prompt: %w: conversation %q does not belong to workflow space", ErrScopeForbidden, convID)
-				}
-				if expectedSpace == "" && convSpace != "" {
-					return nil, fmt.Errorf("workflows agent_prompt: %w: unscoped workflow cannot target space-scoped conversation %q", ErrScopeForbidden, convID)
+			}
+
+			title := strings.TrimSpace(cfg.Title)
+			if title == "" {
+				if profileName != "" {
+					title = fmt.Sprintf("%s · %s", sc.WorkflowName, profileName)
+				} else {
+					title = fmt.Sprintf("Workflow: %s", sc.WorkflowName)
 				}
 			}
 
 			runMode := strings.TrimSpace(cfg.Mode)
 			if runMode == "" {
-				runMode = conversations.RunModeExecute
-			}
-			sendRes, err := deps.Conversations.SendUserMessage(pCtx, conversations.Actor{
-				OrgID:           sc.OrgID,
-				DisplayName:     fmt.Sprintf("Workflow %s", sc.WorkflowName),
-				Engine:          engine,
-				ModelAlias:      modelAlias,
-				ComputeNodeSlug: computeNodeSlug,
-			}, convID, prompt, runMode)
-			if err != nil {
-				return nil, fmt.Errorf("workflows agent_prompt: send message: %w", err)
-			}
-
-			runID := ""
-			runStatus := "sent"
-			if sendRes.Run != nil {
-				runID = sendRes.Run.ID
-				runStatus = sendRes.Run.Status
+				runMode = agent.RunModeExecute
 			}
 
 			waitForReply := true
 			if cfg.Wait != nil {
 				waitForReply = *cfg.Wait
 			}
-
-			assistantOutput := ""
-			timedOut := false
-			if waitForReply && runID != "" {
-				waitDur := defaultAgentPromptWaitTimeout
-				if cfg.TimeoutSeconds > 0 {
-					waitDur = time.Duration(cfg.TimeoutSeconds) * time.Second
-					if waitDur > maxAgentPromptWaitTimeout {
-						waitDur = maxAgentPromptWaitTimeout
-					}
+			waitDur := defaultAgentPromptWaitTimeout
+			if cfg.TimeoutSeconds > 0 {
+				waitDur = time.Duration(cfg.TimeoutSeconds) * time.Second
+				if waitDur > maxAgentPromptWaitTimeout {
+					waitDur = maxAgentPromptWaitTimeout
 				}
-				runStatus, assistantOutput, timedOut = waitForAgentPromptOutput(
-					pCtx, deps.Conversations, convID, runID, sendRes.UserMessage.Seq, waitDur,
-				)
+			}
+
+			startRes, err := deps.Agent.CreateRun(pCtx, agent.StartRunInput{
+				OrgID:             sc.OrgID,
+				SpaceID:           sc.SpaceID,
+				SpaceSlug:         sc.SpaceSlug,
+				ConversationID:    convID,
+				ConversationTitle: title,
+				Prompt:            prompt,
+				Engine:            engine,
+				ModelAlias:        modelAlias,
+				Mode:              runMode,
+				ComputeNodeSlug:   computeNodeSlug,
+				AgentProfileID:    profileID,
+				Actor: contracts.Actor{
+					OrgID:           sc.OrgID,
+					DisplayName:     fmt.Sprintf("Workflow %s", sc.WorkflowName),
+					Engine:          engine,
+					ModelAlias:      modelAlias,
+					ComputeNodeSlug: computeNodeSlug,
+				},
+				Wait:    waitForReply,
+				Timeout: waitDur,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("workflows agent_prompt: run agent: %w", err)
 			}
 
 			out, _ := json.Marshal(map[string]any{
 				"conversation_id":    convID,
-				"agent_run_id":       runID,
+				"agent_run_id":       startRes.Run.ID,
 				"agent_profile_id":   profileID,
 				"agent_id":           profileID,
 				"agent_profile_name": profileName,
-				"engine":             engine,
-				"model_alias":        modelAlias,
-				"message_seq":        sendRes.UserMessage.Seq,
-				"status":             runStatus,
-				"assistant_output":   assistantOutput,
-				"timed_out":          timedOut,
+				"engine":             startRes.Run.Engine,
+				"model_alias":        startRes.Run.ModelAlias,
+				"status":             startRes.Run.Status,
+				"assistant_output":   startRes.Output,
+				"timed_out":          startRes.TimedOut,
 				"mode":               "kernel",
 			})
 			return out, nil
@@ -709,77 +703,6 @@ func BuildHardenedV2Executor(deps Deps) *HardenedExecutor {
 		tools:               toolBridge,
 		llm:                 llmExec,
 		creds:               deps.Credentials,
-	}
-}
-
-func waitForAgentPromptOutput(
-	ctx context.Context,
-	convSvc *conversations.Service,
-	convID, runID string,
-	afterSeq int64,
-	timeout time.Duration,
-) (status string, output string, timedOut bool) {
-	status = conversations.RunStatusRunning
-	waitCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	ticker := time.NewTicker(250 * time.Millisecond)
-	defer ticker.Stop()
-
-	checkOnce := func() (done bool) {
-		if runs, err := convSvc.ListRuns(waitCtx, convID); err == nil {
-			for _, r := range runs {
-				if r.ID == runID {
-					status = r.Status
-					if r.Status == conversations.RunStatusCompleted ||
-						r.Status == conversations.RunStatusFailed ||
-						r.Status == conversations.RunStatusAborted {
-						done = true
-					}
-					break
-				}
-			}
-		}
-		if msgs, err := convSvc.ListMessages(waitCtx, convID, afterSeq, 20); err == nil {
-			for i := len(msgs) - 1; i >= 0; i-- {
-				if msgs[i].SenderType == "agent" && strings.TrimSpace(msgs[i].ContentMD) != "" &&
-					(runID == "" || msgs[i].RunID == "" || msgs[i].RunID == runID) {
-					output = msgs[i].ContentMD
-					if done {
-						return true
-					}
-					break
-				}
-			}
-		}
-		return done
-	}
-
-	if checkOnce() {
-		return status, output, false
-	}
-	for {
-		select {
-		case <-waitCtx.Done():
-			if ctx.Err() == nil {
-				finalCtx, finalCancel := context.WithTimeout(context.Background(), 2*time.Second)
-				if msgs, err := convSvc.ListMessages(finalCtx, convID, afterSeq, 20); err == nil {
-					for i := len(msgs) - 1; i >= 0; i-- {
-						if msgs[i].SenderType == "agent" && strings.TrimSpace(msgs[i].ContentMD) != "" &&
-							(runID == "" || msgs[i].RunID == "" || msgs[i].RunID == runID) {
-							output = msgs[i].ContentMD
-							break
-						}
-					}
-				}
-				finalCancel()
-			}
-			return status, output, true
-		case <-ticker.C:
-			if checkOnce() {
-				return status, output, false
-			}
-		}
 	}
 }
 

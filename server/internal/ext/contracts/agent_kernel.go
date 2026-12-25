@@ -51,16 +51,30 @@ const (
 	SenderContact = "contact"
 	SenderSystem  = "system"
 
+	MessageStatusComplete = "complete"
+
+	SyncPhaseCheckpoint = "checkpoint"
+	SyncPhaseFinal      = "final"
+
+	EventMessageCreated   = "message.created"
+	EventStatus           = "status"
 	EventContextCompacted = "context_compacted"
+
+	// ConversationsModuleSlug is the canonical built-in module slug for optional mod-conversations.
+	ConversationsModuleSlug = "conversations"
 )
 
 // Sentinel errors shared between internal/runtime/agent and internal/modules/conversations
 // so errors.Is checks remain 100% identical across the kernel/module boundary.
 var (
+	ErrNotFound           = errors.New("conversations: not found")
+	ErrConflict           = errors.New("conversations: conflict")
 	ErrInvalid            = errors.New("conversations: invalid input")
+	ErrAdmissionDenied    = errors.New("conversations: memory admission denied")
 	ErrRunnerUnavailable  = errors.New("conversations: runner unavailable")
 	ErrLocalOnlyViolation = errors.New("conversations: local_only space policy violation")
 	ErrHITLTimeout        = drivers.ErrHITLTimeout
+	ErrLeaseStale         = errors.New("conversations: run lease epoch is stale")
 )
 
 // Driver-aligned execution stream, HITL, runtime info, and compute-node bridge aliases.
@@ -470,10 +484,84 @@ type ConversationSummaryStore interface {
 	UpdateConversationSummary(ctx context.Context, id, summaryText string) error
 }
 
-// ConversationReadStore is the narrow read-only contract used by toolproviders without
-// importing internal/modules/conversations.
+// ConversationReadStore is the narrow read-only contract used by toolproviders, search,
+// and workflowexec without importing internal/modules/conversations.
 type ConversationReadStore interface {
 	ListConversations(ctx context.Context, filter ListConversationsFilter) ([]Conversation, error)
 	GetConversation(ctx context.Context, id string) (Conversation, error)
 	ListMessages(ctx context.Context, convID string, afterSeq int64, limit int) ([]Message, error)
+}
+
+// ConversationContextStore combines ConversationReadStore and ConversationSummaryStore
+// for AI wiring and GatewayRunner context assembly without importing internal/modules/conversations.
+type ConversationContextStore interface {
+	ConversationReadStore
+	ConversationSummaryStore
+}
+
+// ConversationEventPublisher abstracts publishing live conversation SSE events without
+// importing internal/modules/conversations.
+type ConversationEventPublisher interface {
+	PublishEvent(convID, eventType string, payload any)
+}
+
+// CreateRunInput defines parameters for creating a core `agent_runs` execution record.
+type CreateRunInput struct {
+	OrgID               string
+	SpaceID             string
+	ConversationID      string // Optional UUID for conversation-scoped runs; empty for headless runs.
+	ParticipantID       string
+	TriggeredByUserID   string
+	OwnerNode           string
+	ComputeNodeID       string
+	Engine              string // Defaults to "pi"
+	ModelAlias          string // Defaults to "default"
+	Mode                string // Defaults to "execute"
+	Status              string // Defaults to "queued"
+	SessionDir          string
+	ParentRunID         string
+	ThreadRootMessageID *int64
+	ContextManifest     json.RawMessage
+	ExecutionLocality   string // Defaults to "server_process"
+	BillingMode         string // Defaults to "byok_api"
+	ExternalSessionID   string
+	RunnerMeta          json.RawMessage // Defaults to "{}"
+}
+
+// UpdateRunSyncInput updates an `agent_runs` row during external run checkpoint or final sync.
+type UpdateRunSyncInput struct {
+	RunID             string
+	Status            string
+	Error             string
+	ExternalSessionID string
+	BillingMode       string
+	RunnerMeta        json.RawMessage
+	// OnlyIfActive guards the UPDATE with `status IN ('queued', 'running', 'waiting_approval')`
+	// so concurrent aborts or duplicate final syncs cannot resurrect or double-finalize a run.
+	OnlyIfActive bool
+}
+
+// ListRunsFilter filters `agent_runs` records returned by ListRunsByFilter.
+type ListRunsFilter struct {
+	OrgID           string
+	SpaceID         string
+	AllowedSpaceIDs []string
+	ConversationID  string
+	Status          string
+	Limit           int
+	Offset          int
+}
+
+// AbortedRunRef pairs an aborted run ID with its optional conversation ID for SSE fan-out.
+type AbortedRunRef struct {
+	RunID          string
+	ConversationID string
+}
+
+// KillSwitchResult summarizes the effect of an organization-wide agent Kill Switch.
+type KillSwitchResult struct {
+	OrgID         string   `json:"org_id,omitempty"`
+	AbortedCount  int      `json:"aborted_count"`
+	AbortedRunIDs []string `json:"aborted_run_ids"`
+	ElapsedMs     int64    `json:"elapsed_ms"`
 }

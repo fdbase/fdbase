@@ -13,6 +13,7 @@ import (
 
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
 	"github.com/fdbase/fdbase/server/internal/ext/bridge"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/platform/compute"
 	platformha "github.com/fdbase/fdbase/server/internal/platform/ha"
@@ -69,7 +70,7 @@ func TestBridge_SelfLoopAndOfflineProtection(t *testing.T) {
 	if nodes := b.ListOnlineNodes(); nodes != nil {
 		t.Fatalf("nil local hub: expected nil ListOnlineNodes, got %v", nodes)
 	}
-	if _, err := b.DispatchRun(ctx, conversations.RemoteDispatchRequest{NodeSlug: "gpu-1"}, nil, nil); !errors.Is(err, bridge.ErrComputeNodeNotConnected) {
+	if _, err := b.DispatchRun(ctx, contracts.RemoteDispatchRequest{NodeSlug: "gpu-1"}, nil, nil); !errors.Is(err, bridge.ErrComputeNodeNotConnected) {
 		t.Fatalf("self-loop DispatchRun: want ErrComputeNodeNotConnected, got %v", err)
 	}
 	if err := b.CancelRun(ctx, "gpu-1", "run-1", "stop"); !errors.Is(err, bridge.ErrComputeNodeNotConnected) {
@@ -158,7 +159,7 @@ func TestBridge_RemoteHAPeerForwarding(t *testing.T) {
 
 	dispatchMode = "ok"
 	var gotEvents []conversations.RunEvent
-	res, err := b.DispatchRun(ctx, conversations.RemoteDispatchRequest{NodeSlug: "remote-gpu", RunID: "r1"}, func(ev conversations.RunEvent) {
+	res, err := b.DispatchRun(ctx, contracts.RemoteDispatchRequest{NodeSlug: "remote-gpu", RunID: "r1"}, func(ev conversations.RunEvent) {
 		gotEvents = append(gotEvents, ev)
 	}, nil)
 	if err != nil {
@@ -169,12 +170,12 @@ func TestBridge_RemoteHAPeerForwarding(t *testing.T) {
 	}
 
 	dispatchMode = "sse_error"
-	if _, err := b.DispatchRun(ctx, conversations.RemoteDispatchRequest{NodeSlug: "remote-gpu", RunID: "r2"}, nil, nil); err == nil {
+	if _, err := b.DispatchRun(ctx, contracts.RemoteDispatchRequest{NodeSlug: "remote-gpu", RunID: "r2"}, nil, nil); err == nil {
 		t.Fatalf("expected error on SSE error frame")
 	}
 
 	dispatchMode = "http500"
-	if _, err := b.DispatchRun(ctx, conversations.RemoteDispatchRequest{NodeSlug: "remote-gpu", RunID: "r3"}, nil, nil); err == nil {
+	if _, err := b.DispatchRun(ctx, contracts.RemoteDispatchRequest{NodeSlug: "remote-gpu", RunID: "r3"}, nil, nil); err == nil {
 		t.Fatalf("expected error on HTTP 500 from peer")
 	}
 

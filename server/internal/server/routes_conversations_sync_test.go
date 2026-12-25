@@ -16,6 +16,7 @@ import (
 	apiconv "github.com/fdbase/fdbase/server/internal/api/conversations"
 	"github.com/fdbase/fdbase/server/internal/api/httpx"
 	"github.com/fdbase/fdbase/server/internal/config"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
 )
@@ -271,7 +272,7 @@ func (m *routeMemConvStore) UpdateRunSync(_ context.Context, in conversations.Up
 		for k, v := range patch {
 			existing[k] = v
 		}
-		r.RunnerMeta = conversations.FormatJSON(existing)
+		r.RunnerMeta = contracts.FormatJSON(existing)
 	}
 	m.runs[r.ID] = r
 	return r, nil
@@ -351,7 +352,7 @@ func TestConversationSyncRoute_DesktopLocalIdempotentAndLeaseStale409(t *testing
 	if err := json.Unmarshal(rec.Body.Bytes(), &sendResp); err != nil {
 		t.Fatalf("unmarshal send response: %v", err)
 	}
-	if sendResp.Run == nil || sendResp.Run.ExecutionLocality != conversations.LocalityDesktopLocal {
+	if sendResp.Run == nil || sendResp.Run.ExecutionLocality != contracts.LocalityDesktopLocal {
 		t.Fatalf("expected desktop_local run, got %+v", sendResp.Run)
 	}
 	runID := sendResp.Run.ID

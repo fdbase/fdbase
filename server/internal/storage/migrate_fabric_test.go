@@ -278,6 +278,7 @@ func TestMigrate_PG17_IntelligenceFabric0005(t *testing.T) {
 			t.Fatalf("seed conversation: %v", err)
 		}
 		t.Cleanup(func() {
+			_, _ = pool.Exec(ctx, `DELETE FROM agent_runs WHERE conversation_id = $1::uuid`, convID)
 			_, _ = pool.Exec(ctx, `DELETE FROM conversations WHERE id = $1::uuid`, convID)
 		})
 

@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/platform/db"
 )
 
@@ -159,7 +160,7 @@ func (s *PGStore) UpdateConversation(ctx context.Context, id string, in UpdateCo
 		for k, v := range patch {
 			merged[k] = v
 		}
-		policy = FormatJSON(merged)
+		policy = contracts.FormatJSON(merged)
 	}
 	if len(policy) == 0 {
 		policy = json.RawMessage(DefaultConversationPolicyJSON)
@@ -214,24 +215,9 @@ func (s *PGStore) UpdateConversationMemory(ctx context.Context, id, memoryMD str
 	return c, nil
 }
 
-// UpdateRunContextManifest persists the resolved runtime ContextManifest JSON onto agent_runs.
+// UpdateRunContextManifest delegates ContextManifest persistence to the core Agent Execution Kernel store.
 func (s *PGStore) UpdateRunContextManifest(ctx context.Context, runID string, manifest json.RawMessage) error {
-	if len(manifest) == 0 || !json.Valid(manifest) {
-		return nil
-	}
-	runID = strings.TrimSpace(runID)
-	if _, err := uuid.Parse(runID); err != nil {
-		return fmt.Errorf("%w: invalid run id", ErrInvalid)
-	}
-	_, err := s.pool.Exec(ctx, `
-		UPDATE agent_runs
-		SET context_manifest = $2::jsonb
-		WHERE id = $1::uuid
-	`, runID, string(manifest))
-	if err != nil {
-		return mapPGError(err)
-	}
-	return nil
+	return s.runsStore().UpdateRunContextManifest(ctx, runID, manifest)
 }
 
 // DeleteConversation permanently removes a conversation and its cascaded child records.

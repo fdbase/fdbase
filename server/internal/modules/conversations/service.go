@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	"github.com/fdbase/fdbase/server/internal/platform/memory"
 	"github.com/fdbase/fdbase/server/internal/runtime/agent"
@@ -269,8 +270,8 @@ func (s *Service) CompactConversation(ctx context.Context, id string) (CompactCo
 	if err != nil {
 		return CompactConversationResult{}, err
 	}
-	budget := ResolveContextBudgetTokens(conv.Policy, nil)
-	outcome := CompactHistoryMessages(msgs, conv.SummaryText, budget/2, DefaultKeepRecentMessages, true)
+	budget := agent.ResolveContextBudgetTokens(conv.Policy, nil)
+	outcome := agent.CompactHistoryMessages(msgs, conv.SummaryText, budget/2, agent.DefaultKeepRecentMessages, true)
 	if outcome.Compacted && outcome.SummaryText != "" {
 		if err := s.store.UpdateConversationSummary(ctx, conv.ID, outcome.SummaryText); err != nil {
 			return CompactConversationResult{}, err
@@ -504,9 +505,9 @@ func (s *Service) SendUserMessage(ctx context.Context, actor Actor, convID, cont
 	executionLocality := strings.TrimSpace(actor.ExecutionLocality)
 	if executionLocality == "" {
 		if strings.TrimSpace(actor.ComputeNodeSlug) != "" || strings.TrimSpace(actor.ComputeNodeID) != "" {
-			executionLocality = LocalityRemoteNode
+			executionLocality = agent.LocalityRemoteNode
 		} else {
-			executionLocality = LocalityServerProcess
+			executionLocality = agent.LocalityServerProcess
 		}
 	} else if !isValidExecutionLocality(executionLocality) {
 		return SendUserMessageResult{}, fmt.Errorf("%w: invalid execution_locality %q", ErrInvalid, executionLocality)
@@ -514,10 +515,10 @@ func (s *Service) SendUserMessage(ctx context.Context, actor Actor, convID, cont
 
 	billingMode := strings.TrimSpace(actor.BillingMode)
 	if billingMode == "" {
-		if executionLocality == LocalityDesktopLocal {
-			billingMode = BillingModeBYOS
+		if executionLocality == agent.LocalityDesktopLocal {
+			billingMode = agent.BillingModeBYOS
 		} else {
-			billingMode = BillingModeBYOK
+			billingMode = agent.BillingModeBYOK
 		}
 	} else if !isValidBillingMode(billingMode) {
 		return SendUserMessageResult{}, fmt.Errorf("%w: invalid billing_mode %q", ErrInvalid, billingMode)
@@ -533,17 +534,17 @@ func (s *Service) SendUserMessage(ctx context.Context, actor Actor, convID, cont
 	}
 
 	// Enforce space local_only policy up front for desktop_local runs before persisting messages or runs.
-	if executionLocality == LocalityDesktopLocal {
+	if executionLocality == agent.LocalityDesktopLocal {
 		spacePolicy := agent.NormalizeSpaceModelPolicy(actor.SpaceModelPolicy)
 		if spacePolicy == "" {
-			spacePolicy = SpaceModelPolicyFromContext(ctx)
+			spacePolicy = agent.SpaceModelPolicyFromContext(ctx)
 		}
 		if spacePolicy == "" {
-			if reg, ok := s.runner.(*RunnerRegistry); ok && reg != nil {
+			if reg, ok := s.runner.(*agent.RunnerRegistry); ok && reg != nil {
 				spacePolicy = reg.ResolveSpacePolicy(ctx, conv.SpaceID)
 			}
 		}
-		if spacePolicy == SpaceModelPolicyLocalOnly && !s.isDesktopLocalAllowedInLocalOnly(engine, billingMode, strings.TrimSpace(actor.ComputeNodeSlug)) {
+		if spacePolicy == agent.SpaceModelPolicyLocalOnly && !s.isDesktopLocalAllowedInLocalOnly(engine, billingMode, strings.TrimSpace(actor.ComputeNodeSlug)) {
 			return SendUserMessageResult{}, fmt.Errorf("%w: desktop_local engine %q with billing_mode %q is blocked in local_only space", ErrLocalOnlyViolation, engine, billingMode)
 		}
 	}
@@ -594,7 +595,7 @@ func (s *Service) SendUserMessage(ctx context.Context, actor Actor, convID, cont
 
 	// Electron-local direct execution path: persist the agent_runs lease record and return
 	// immediately, bypassing server-side s.runner.Run and 384 MiB memory.Admission.
-	if executionLocality == LocalityDesktopLocal {
+	if executionLocality == agent.LocalityDesktopLocal {
 		if userMsg.Deduplicated {
 			return SendUserMessageResult{
 				Conversation: conv,
@@ -625,9 +626,9 @@ func (s *Service) SendUserMessage(ctx context.Context, actor Actor, convID, cont
 			SessionDir:        workDir,
 			ParentRunID:       actor.ParentRunID,
 			ContextManifest:   actor.ContextManifest,
-			ExecutionLocality: LocalityDesktopLocal,
+			ExecutionLocality: agent.LocalityDesktopLocal,
 			BillingMode:       billingMode,
-			RunnerMeta:        FormatJSON(metaMap),
+			RunnerMeta:        contracts.FormatJSON(metaMap),
 		})
 		if err != nil {
 			return SendUserMessageResult{
@@ -673,7 +674,7 @@ func (s *Service) SendUserMessage(ctx context.Context, actor Actor, convID, cont
 	// Step 3: Persist agent_runs record.
 	var runMeta json.RawMessage
 	if workDir != "" {
-		runMeta = FormatJSON(map[string]any{"work_dir": workDir})
+		runMeta = contracts.FormatJSON(map[string]any{"work_dir": workDir})
 	}
 	run, err := s.store.CreateRun(ctx, CreateRunInput{
 		OrgID:             conv.OrgID,
@@ -954,10 +955,10 @@ func (s *Service) CompleteExternalRun(ctx context.Context, in CompleteExternalRu
 }
 
 func (s *Service) isDesktopLocalAllowedInLocalOnly(engine, billingMode, nodeSlug string) bool {
-	if billingMode == BillingModeLocalFree {
+	if billingMode == agent.BillingModeLocalFree {
 		return true
 	}
-	if reg, ok := s.runner.(*RunnerRegistry); ok && reg != nil {
+	if reg, ok := s.runner.(*agent.RunnerRegistry); ok && reg != nil {
 		if reg.RemoteNodeSupportsLocalOnly(nodeSlug, engine, billingMode) {
 			return true
 		}
@@ -1008,7 +1009,7 @@ func mergeRunnerMeta(existing, incoming json.RawMessage, leaseEpoch int64, phase
 	merged["lease_epoch"] = leaseEpoch
 	merged["last_sync_phase"] = phase
 	merged["last_sync_at"] = time.Now().UTC().Format(time.RFC3339Nano)
-	return FormatJSON(merged), nil
+	return contracts.FormatJSON(merged), nil
 }
 
 func (s *Service) executeRun(runCtx context.Context, active *activeRun, req RunRequest, agentParticipantID string) {

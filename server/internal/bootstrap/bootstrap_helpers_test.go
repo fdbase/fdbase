@@ -18,6 +18,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/ext/registry"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/internal/modules/channels"
+	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
@@ -216,7 +217,7 @@ func TestRuntimeHelpersAndBootstrapWiringPG17(t *testing.T) {
 		t.Fatalf("BuildPiRPCRunner: runner=%v err=%v", piRunner, err)
 	}
 	RegisterServerACPRunners(nil, config.Config{DataDir: tk.DataDir}, drv, nil)
-	runnerReg := conversations.NewRunnerRegistry()
+	runnerReg := agent.NewRunnerRegistry()
 	RegisterServerACPRunners(runnerReg, config.Config{DataDir: tk.DataDir}, drv, nil)
 
 	// 2. RegisterJobHandlers on a live WorkerPool (plus nil guard).

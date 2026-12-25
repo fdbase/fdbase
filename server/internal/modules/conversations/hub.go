@@ -178,6 +178,14 @@ func (h *Hub) MaxBufferBytes() int {
 	return h.maxBufferBytes
 }
 
+// PublishEvent satisfies contracts.ConversationEventPublisher for decoupled cross-layer publishing.
+func (h *Hub) PublishEvent(convID, eventType string, payload any) {
+	if h == nil {
+		return
+	}
+	_ = h.Publish(convID, eventType, payload)
+}
+
 // Publish allocates the next monotonic seq for convID, appends the event to the 256 KB
 // replay buffer (evicting oldest entries when over budget), and fans out to live subscribers.
 func (h *Hub) Publish(convID, eventType string, payload any) StreamEvent {

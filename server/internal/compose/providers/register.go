@@ -9,7 +9,6 @@ import (
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/internal/modules/agentrooms"
 	"github.com/fdbase/fdbase/server/internal/modules/collab"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/meetings"
@@ -32,7 +31,7 @@ type CoreDeps struct {
 	ChunkIndex         contracts.ChunkIndexStore
 	Tables        *tables.Store
 	Approvals     *approvals.Service
-	Conversations *conversations.Service
+	Conversations contracts.ConversationReadStore
 	// Optional hook injected when mod-projects is active.
 	CheckProjectIDAccess func(ctx context.Context, projectID string) error
 }

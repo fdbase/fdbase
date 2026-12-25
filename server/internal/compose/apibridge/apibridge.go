@@ -8,7 +8,6 @@ import (
 
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	modagentrooms "github.com/fdbase/fdbase/server/internal/modules/agentrooms"
-	modconv "github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	modprojects "github.com/fdbase/fdbase/server/internal/modules/projects"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
@@ -363,11 +362,11 @@ func (a *projectsAdapter) CanWriteProject(ctx context.Context, userID, userRole,
 // --- Room Conversation Lookup Bridge ---
 
 type roomConvAdapter struct {
-	svc *modconv.Service
+	svc contracts.ConversationReadStore
 }
 
-// NewRoomConversations wraps a concrete conversations.Service into contracts.RoomConversationLookupBridge.
-func NewRoomConversations(svc *modconv.Service) contracts.RoomConversationLookupBridge {
+// NewRoomConversations wraps a contracts.ConversationReadStore into contracts.RoomConversationLookupBridge.
+func NewRoomConversations(svc contracts.ConversationReadStore) contracts.RoomConversationLookupBridge {
 	if svc == nil {
 		return nil
 	}

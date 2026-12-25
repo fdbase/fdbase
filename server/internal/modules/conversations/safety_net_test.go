@@ -1,6 +1,7 @@
 package conversations
 
 import (
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"context"
 	"encoding/json"
 	"errors"
@@ -194,8 +195,8 @@ func TestTestKernelIsolated_Conversations_Migrate_SpaceHooks_DSAR_AndCRUD(t *tes
 		TriggeredByUserID: subject.User.ID,
 		Mode:              RunModeExecute,
 		Engine:            "pi",
-		ExecutionLocality: LocalityDesktopLocal,
-		BillingMode:       BillingModeBYOS,
+		ExecutionLocality: contracts.LocalityDesktopLocal,
+		BillingMode:       contracts.BillingModeBYOS,
 	})
 	if err != nil {
 		t.Fatalf("CreateRun: %v", err)
@@ -217,7 +218,7 @@ func TestTestKernelIsolated_Conversations_Migrate_SpaceHooks_DSAR_AndCRUD(t *tes
 	}
 	// UpdateRunSync: running + invalid status + missing run
 	if _, err := pgStore.UpdateRunSync(ctx, UpdateRunSyncInput{
-		RunID: run.ID, Status: RunStatusRunning, ExternalSessionID: "sess-1", BillingMode: BillingModeBYOS, RunnerMeta: json.RawMessage(`{"lease_epoch":1}`),
+		RunID: run.ID, Status: RunStatusRunning, ExternalSessionID: "sess-1", BillingMode: contracts.BillingModeBYOS, RunnerMeta: json.RawMessage(`{"lease_epoch":1}`),
 	}); err != nil {
 		t.Fatalf("UpdateRunSync running: %v", err)
 	}

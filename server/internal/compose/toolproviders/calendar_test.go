@@ -10,6 +10,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/compose/toolproviders"
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
 	"github.com/fdbase/fdbase/server/internal/modules/calendar"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
 )
@@ -48,7 +49,7 @@ func TestCalendarToolProvider_L0L1L2L3RiskAndHITL_PG17(t *testing.T) {
 	tp := &toolproviders.CalendarProvider{
 		GetService: func() *calendar.Service { return svc },
 		Approvals:  k.Approvals,
-		ResolveSpaceSlug: func(context.Context, conversations.ToolInvocation) string {
+		ResolveSpaceSlug: func(context.Context, contracts.ToolInvocation) string {
 			return sp.Slug
 		},
 	}
@@ -57,10 +58,10 @@ func TestCalendarToolProvider_L0L1L2L3RiskAndHITL_PG17(t *testing.T) {
 		t.Fatalf("expected 9 calendar tools, got %d", len(defs))
 	}
 
-	exec := func(tool string, args map[string]any) conversations.ToolResult {
+	exec := func(tool string, args map[string]any) contracts.ToolResult {
 		t.Helper()
 		raw, _ := json.Marshal(args)
-		res, err := tp.Execute(ctx, conversations.ToolInvocation{
+		res, err := tp.Execute(ctx, contracts.ToolInvocation{
 			OrgID:     k.Org.ID,
 			SpaceID:   sp.ID,
 			SpaceSlug: sp.Slug,
@@ -231,7 +232,7 @@ func TestCalendarToolProvider_L0L1L2L3RiskAndHITL_PG17(t *testing.T) {
 
 	// 10. Regression: Cross-Org isolation on get / update / delete / export
 	rawGet, _ := json.Marshal(map[string]any{"event_id": privEventID})
-	crossOrgRes, err := tp.Execute(ctx, conversations.ToolInvocation{
+	crossOrgRes, err := tp.Execute(ctx, contracts.ToolInvocation{
 		OrgID:     "99999999-9999-9999-9999-999999999999",
 		SpaceID:   sp.ID,
 		ToolName:  "calendar_get_event",
@@ -243,10 +244,10 @@ func TestCalendarToolProvider_L0L1L2L3RiskAndHITL_PG17(t *testing.T) {
 
 	// 11. Regression: Non-owner member MUST NOT auto-write (L1) or read another user's private calendar.
 	otherUser := k.CreateUser(t, "other-agent-user", "other@example.com", "StrongPass123!", "member")
-	execAsOther := func(tool string, args map[string]any) conversations.ToolResult {
+	execAsOther := func(tool string, args map[string]any) contracts.ToolResult {
 		t.Helper()
 		raw, _ := json.Marshal(args)
-		res, err := tp.Execute(ctx, conversations.ToolInvocation{
+		res, err := tp.Execute(ctx, contracts.ToolInvocation{
 			OrgID:     k.Org.ID,
 			SpaceID:   sp.ID,
 			SpaceSlug: sp.Slug,

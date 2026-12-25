@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
@@ -17,12 +18,12 @@ type phantomProvider struct {
 }
 
 func (p phantomProvider) Name() string { return p.name }
-func (p phantomProvider) ListTools(_ context.Context, _ conversations.RunRequest) []conversations.ToolDef {
+func (p phantomProvider) ListTools(_ context.Context, _ conversations.RunRequest) []contracts.ToolDef {
 	return nil
 }
 func (p phantomProvider) Handles(toolName string) bool { return toolName == p.handles }
-func (p phantomProvider) Execute(_ context.Context, _ conversations.ToolInvocation) (conversations.ToolResult, error) {
-	return conversations.ToolResult{IsError: true, Content: "phantom provider should not shadow cordis tool"}, nil
+func (p phantomProvider) Execute(_ context.Context, _ contracts.ToolInvocation) (contracts.ToolResult, error) {
+	return contracts.ToolResult{IsError: true, Content: "phantom provider should not shadow cordis tool"}, nil
 }
 
 func TestCompositeToolRegistry_UnifiedCordisDispatchAndPhantomIsolation(t *testing.T) {
@@ -49,7 +50,7 @@ func TestCompositeToolRegistry_UnifiedCordisDispatchAndPhantomIsolation(t *testi
 		return &extsdk.ToolResult{Content: "cordis-kb-ok"}, nil
 	})
 
-	res, err := reg.ExecuteTool(ctx, conversations.ToolInvocation{ToolName: "kb_search"})
+	res, err := reg.ExecuteTool(ctx, contracts.ToolInvocation{ToolName: "kb_search"})
 	if err != nil || res.IsError || res.Content != "cordis-kb-ok" {
 		t.Fatalf("expected Cordis tool to take precedence over phantom Handles, got res=%+v err=%v", res, err)
 	}
@@ -67,7 +68,7 @@ func TestCompositeToolRegistry_UnifiedCordisDispatchAndPhantomIsolation(t *testi
 	// 2. Register -> RegisterInScope replacement with same provider name cleans stale mirrored disposers cleanly.
 	pV1 := &mockToolProvider{
 		name:  "mod_x",
-		tools: []conversations.ToolDef{{Name: "mod_x_op", Description: "v1"}},
+		tools: []contracts.ToolDef{{Name: "mod_x_op", Description: "v1"}},
 	}
 	reg.Register(pV1)
 	if _, ok := c.Tools().Lookup("mod_x_op"); !ok {
@@ -77,10 +78,10 @@ func TestCompositeToolRegistry_UnifiedCordisDispatchAndPhantomIsolation(t *testi
 	modScope := c.RootScope().ForkPlugin("plugin:mod-x", "mod-x", extsdk.ScopeLevelHost, nil)
 	pV2 := &mockToolProvider{
 		name:  "mod_x",
-		tools: []conversations.ToolDef{{Name: "mod_x_op", Description: "v2"}},
-		dynamic: map[string]func(context.Context, conversations.ToolInvocation) (conversations.ToolResult, error){
-			"mod_x_op": func(_ context.Context, _ conversations.ToolInvocation) (conversations.ToolResult, error) {
-				return conversations.ToolResult{Content: "scoped-v2"}, nil
+		tools: []contracts.ToolDef{{Name: "mod_x_op", Description: "v2"}},
+		dynamic: map[string]func(context.Context, contracts.ToolInvocation) (contracts.ToolResult, error){
+			"mod_x_op": func(_ context.Context, _ contracts.ToolInvocation) (contracts.ToolResult, error) {
+				return contracts.ToolResult{Content: "scoped-v2"}, nil
 			},
 		},
 	}
@@ -109,7 +110,7 @@ func TestCompositeToolRegistry_UnifiedCordisDispatchAndPhantomIsolation(t *testi
 	if _, ok := c.Tools().Lookup("mod_x_op"); ok {
 		t.Fatal("expected mod_x_op removed from Cordis ToolRegistry after scope dispose")
 	}
-	if r, _ := reg.ExecuteTool(ctx, conversations.ToolInvocation{ToolName: "mod_x_op"}); !r.IsError || !strings.Contains(r.Content, "unknown tool") {
+	if r, _ := reg.ExecuteTool(ctx, contracts.ToolInvocation{ToolName: "mod_x_op"}); !r.IsError || !strings.Contains(r.Content, "unknown tool") {
 		t.Fatalf("expected unknown tool after scope dispose, got %+v", r)
 	}
 }

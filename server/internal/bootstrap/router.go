@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	apiagent "github.com/fdbase/fdbase/server/internal/api/agent"
 	apiapprovals "github.com/fdbase/fdbase/server/internal/api/approvals"
 	apiauth "github.com/fdbase/fdbase/server/internal/api/auth"
 	apiext "github.com/fdbase/fdbase/server/internal/api/extensions"
@@ -41,6 +42,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	"github.com/fdbase/fdbase/server/internal/platform/ha"
 	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
+	runtimeagent "github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/internal/server"
 	"github.com/fdbase/fdbase/server/internal/storage"
 )
@@ -208,6 +210,7 @@ func BuildControlPlaneRouter(rt ControlPlaneRuntime) (chi.Router, huma.API) {
 		toolReg           *extruntime.ToolRegistry
 		resolverReg       *extruntime.ResolverRegistry
 		runtimeLister     drivers.RuntimeLister
+		agentSvc          *runtimeagent.Service
 		probeASR          apiops.ASRStatusProbe
 		probeChannels     apiops.ChannelStatusProbe
 		listExtChannels   func(ctx context.Context, orgID string) ([]apiext.ChannelCatalogEntry, error)
@@ -225,6 +228,7 @@ func BuildControlPlaneRouter(rt ControlPlaneRuntime) (chi.Router, huma.API) {
 			}
 		}
 		runtimeLister, _ = extruntime.LookupOne(rt.CordisContainer, CapRuntimeLister)
+		agentSvc, _ = extruntime.LookupOne(rt.CordisContainer, CapAgentService)
 		probeASR, _ = extruntime.LookupOne(rt.CordisContainer, CapASRStatusProbe)
 		probeChannels, _ = extruntime.LookupOne(rt.CordisContainer, CapChannelStatusProbe)
 		listExtChannels, _ = extruntime.LookupOne(rt.CordisContainer, CapExtChannelLister)
@@ -243,42 +247,34 @@ func BuildControlPlaneRouter(rt ControlPlaneRuntime) (chi.Router, huma.API) {
 
 	mcpTables, _ := extruntime.LookupOne(rt.CordisContainer, CapTablesStore)
 	mcpSvc := compose.NewMCPService(compose.MCPService{
-		Auth:             rt.AuthSvc,
-		Store:            rt.Store,
-		Gateway:          rt.GWStore,
-		Tables:           mcpTables,
-		Approvals:        rt.ApprovalSvc,
-		ToolRegistry:     toolReg,
-		ResolverRegistry: resolverReg,
-		Container:        rt.CordisContainer,
-		CoreToolsOnly:    rt.CordisContainer != nil,
+		Auth: rt.AuthSvc, Store: rt.Store, Gateway: rt.GWStore, Tables: mcpTables, Approvals: rt.ApprovalSvc,
+		ToolRegistry: toolReg, ResolverRegistry: resolverReg, Container: rt.CordisContainer, CoreToolsOnly: rt.CordisContainer != nil,
 	})
 	if rt.CordisContainer != nil {
-		rt.CordisContainer.RootScope().Defer(func(context.Context) error {
-			mcpSvc.Close()
-			return nil
-		})
+		rt.CordisContainer.RootScope().Defer(func(context.Context) error { mcpSvc.Close(); return nil })
 	}
 
 	onOpsAuthRevoked := func(userID string) {
 		_ = PublishCoreUserRevoked(context.Background(), rt.CordisContainer, rt.EventBus, "", userID, "ops_revoked")
 	}
 
+	agentHandler := &apiagent.Handler{Auth: rt.AuthSvc, Store: rt.Store, Gateway: rt.GWStore, Audit: auditSvc, Agent: agentSvc, Compute: computeSvc, HA: rt.HABus}
+	bindAgentRoomsBridge(rt.CordisContainer, agentHandler.SetAgentRooms)
 	registrars := []httpx.RouteRegistrar{
 		&apiauth.Handler{
-			SetupToken:         rt.Cfg.SetupToken,
-			PublicURL:          rt.Cfg.PublicURL,
-			TrustedProxies:     rt.Cfg.TrustedProxies,
-			Auth:               rt.AuthSvc,
-			AuthEvents:         authEvents,
-			OIDC:               rt.OIDCSvc,
-			Brand:              rt.BrandMgr,
-			Store:              rt.Store,
-			OnSpaceProvisioned: onSpaceProvision,
-			Gateway:            rt.GWStore,
-			Audit:              auditSvc,
-			OnRevokeUser:       revokeUserCascade,
-			OnRevokeUserNodes:  revokeUserNodes,
+			SetupToken:           rt.Cfg.SetupToken,
+			PublicURL:            rt.Cfg.PublicURL,
+			TrustedProxies:       rt.Cfg.TrustedProxies,
+			Auth:                 rt.AuthSvc,
+			AuthEvents:           authEvents,
+			OIDC:                 rt.OIDCSvc,
+			Brand:                rt.BrandMgr,
+			Store:                rt.Store,
+			OnSpaceProvisioned:   onSpaceProvision,
+			Gateway:              rt.GWStore,
+			Audit:                auditSvc,
+			OnRevokeUser:         revokeUserCascade,
+			OnRevokeUserNodes:    revokeUserNodes,
 			OnRoleUpdated:        broadcastRoleUpdated,
 			EnrollPairNode:       enrollPairNode,
 			OnDiagnosticsConsent: rt.Diagnostics.ApplyConsentCallback(),
@@ -342,6 +338,7 @@ func BuildControlPlaneRouter(rt ControlPlaneRuntime) (chi.Router, huma.API) {
 		},
 		&apisearch.Handler{Service: searchSvc},
 		&apimcp.Handler{Service: mcpSvc},
+		agentHandler,
 	}
 
 	if rt.CordisContainer != nil {
@@ -396,7 +393,9 @@ func buildExtensionsHandler(
 	ontSvc, _ := extruntime.LookupOne(rt.CordisContainer, CapOntologyService)
 	lifecycle := fitout.NewLifecycleStore(fitoutPool, ovStore).
 		WithCoreVersion(config.Version).
-		WithCapabilityResolver(func() map[string]bool { return fitoutwire.ResolveActiveCapabilities(rt.CordisContainer, rt.ExtRegistry) }).
+		WithCapabilityResolver(func() map[string]bool {
+			return fitoutwire.ResolveActiveCapabilities(rt.CordisContainer, rt.ExtRegistry)
+		}).
 		WithMaterializer(fitoutwire.NewMaterializer(fitoutwire.Deps{
 			Store: rt.Store, Tables: tablesStore, Workflows: wfSvc, DevStudio: dsSvc, Ontology: ontSvc, Container: rt.CordisContainer, ExtRegistry: rt.ExtRegistry,
 		}))
@@ -462,30 +461,32 @@ func buildHACallbacks(rt ControlPlaneRuntime, authEvents *auth.EventHub, compute
 			}
 		},
 		OnRunCancel: func(sig ha.ControlSignal) {
-			ctrl, ok := extruntime.LookupOne(rt.CordisContainer, CapConversationsRunCtrl)
-			if !ok || ctrl == nil {
-				return
-			}
-			go func(convID string) {
-				abortCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			go func() {
+				cCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 				defer cancel()
-				if err := ctrl.AbortConversation(abortCtx, convID); err != nil {
-					slog.Warn("ha remote run_cancel local abort failed", "conversation_id", convID, "error", err)
+				if ctrl, ok := extruntime.LookupOne(rt.CordisContainer, CapConversationsRunCtrl); ok && ctrl != nil && sig.ConvID != "" {
+					if err := ctrl.AbortConversation(cCtx, sig.ConvID); err != nil {
+						slog.Warn("ha remote run_cancel local abort failed", "conversation_id", sig.ConvID, "error", err)
+					}
 				}
-			}(sig.ConvID)
+				if ag, ok := extruntime.LookupOne(rt.CordisContainer, CapAgentService); ok && ag != nil && sig.RunID != "" {
+					_, _ = ag.CancelRun(cCtx, sig.RunID, sig.Reason)
+				}
+			}()
 		},
 		OnKillSwitch: func(sig ha.ControlSignal) {
-			ctrl, ok := extruntime.LookupOne(rt.CordisContainer, CapConversationsRunCtrl)
-			if !ok || ctrl == nil {
-				return
-			}
-			go func(orgID string) {
+			go func() {
 				ksCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 				defer cancel()
-				if err := ctrl.KillSwitchAll(ksCtx, orgID); err != nil {
-					slog.Warn("ha remote kill_switch local execution failed", "org_id", orgID, "error", err)
+				if ctrl, ok := extruntime.LookupOne(rt.CordisContainer, CapConversationsRunCtrl); ok && ctrl != nil {
+					if err := ctrl.KillSwitchAll(ksCtx, sig.OrgID); err != nil {
+						slog.Warn("ha remote kill_switch local execution failed", "org_id", sig.OrgID, "error", err)
+					}
 				}
-			}(sig.OrgID)
+				if ag, ok := extruntime.LookupOne(rt.CordisContainer, CapAgentService); ok && ag != nil {
+					_, _ = ag.KillSwitchAll(ksCtx, sig.OrgID)
+				}
+			}()
 		},
 	}
 }

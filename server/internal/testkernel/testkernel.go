@@ -146,41 +146,41 @@ func WithSpaceModelPolicy(policy string) SpaceOption {
 
 // TestKernel encapsulates an isolated Layer 1 + Layer 2 FDBase runtime for single-plugin TDD.
 type TestKernel struct {
-	Server           *httptest.Server
-	BaseURL          string
-	DSN              string
-	DBName           string
-	DataDir          string
-	SetupToken       string
-	Pool             *pgxpool.Pool
-	Vault            *platformcrypto.Vault
-	Store            *storage.PostgresStore
-	BlobStore        drivers.BlobStore
-	EventBus         drivers.EventBus
-	Auth             *auth.Service
-	OIDC             *auth.OIDCService
-	Brand            *brand.Manager
-	GatewayStore     *gateway.Store
-	RunTokens        *gateway.RunTokenManager
-	GatewayProxy     *gateway.ProxyHandler
-	Approvals        *approvals.Service
-	Audit            *coreops.AuditService
-	DualLedger       *coreops.DualLedgerService
-	GDPR             *coreops.GDPRService
-	Backups          *coreops.BackupManager
-	SupportBundle    *coreops.SupportBundleService
-	Metrics          *coreops.MetricsCollector
-	Compute          *compute.Service
-	ComputeNodeHub   *bridge.ComputeNodeWSHub
-	WireHub          *extwire.Hub
-	OverlayStore     *overlay.Store
-	FitoutLifecycle  *fitout.LifecycleStore
-	ExtHandler       *apiext.Handler
-	Container        *extruntime.Container
-	ExtRegistry      *registry.Registry
-	KernelFacade     extruntime.KernelFacade
-	Org              auth.Organization
-	Owner            TestActor
+	Server          *httptest.Server
+	BaseURL         string
+	DSN             string
+	DBName          string
+	DataDir         string
+	SetupToken      string
+	Pool            *pgxpool.Pool
+	Vault           *platformcrypto.Vault
+	Store           *storage.PostgresStore
+	BlobStore       drivers.BlobStore
+	EventBus        drivers.EventBus
+	Auth            *auth.Service
+	OIDC            *auth.OIDCService
+	Brand           *brand.Manager
+	GatewayStore    *gateway.Store
+	RunTokens       *gateway.RunTokenManager
+	GatewayProxy    *gateway.ProxyHandler
+	Approvals       *approvals.Service
+	Audit           *coreops.AuditService
+	DualLedger      *coreops.DualLedgerService
+	GDPR            *coreops.GDPRService
+	Backups         *coreops.BackupManager
+	SupportBundle   *coreops.SupportBundleService
+	Metrics         *coreops.MetricsCollector
+	Compute         *compute.Service
+	ComputeNodeHub  *bridge.ComputeNodeWSHub
+	WireHub         *extwire.Hub
+	OverlayStore    *overlay.Store
+	FitoutLifecycle *fitout.LifecycleStore
+	ExtHandler      *apiext.Handler
+	Container       *extruntime.Container
+	ExtRegistry     *registry.Registry
+	KernelFacade    extruntime.KernelFacade
+	Org             auth.Organization
+	Owner           TestActor
 
 	ownerTB           testing.TB
 	closeServerOnce   sync.Once
@@ -504,40 +504,40 @@ func NewTestKernel(t testing.TB, opts ...Option) *TestKernel {
 	ts := httptest.NewServer(router)
 
 	tk := &TestKernel{
-		Server:         ts,
-		BaseURL:        ts.URL,
-		DSN:            dbDSN,
-		DBName:         dbName,
-		DataDir:        dataDir,
-		SetupToken:     cfg.setupToken,
-		Pool:           pool,
-		Vault:          vault,
-		Store:          pgStore,
-		BlobStore:      blobStore,
-		EventBus:       bus,
-		Auth:           authSvc,
-		OIDC:           oidcSvc,
-		Brand:          brandMgr,
-		GatewayStore:   gwStore,
-		RunTokens:      runTokens,
-		GatewayProxy:   gwProxy,
-		Approvals:      approvalsSvc,
-		Audit:          auditSvc,
-		DualLedger:     dualLedgerSvc,
-		GDPR:           gdprSvc,
-		Backups:        backupMgr,
-		SupportBundle:  supportBundleSvc,
-		Metrics:        metrics,
-		Compute:        computeSvc,
-		ComputeNodeHub: computeNodeHub,
+		Server:          ts,
+		BaseURL:         ts.URL,
+		DSN:             dbDSN,
+		DBName:          dbName,
+		DataDir:         dataDir,
+		SetupToken:      cfg.setupToken,
+		Pool:            pool,
+		Vault:           vault,
+		Store:           pgStore,
+		BlobStore:       blobStore,
+		EventBus:        bus,
+		Auth:            authSvc,
+		OIDC:            oidcSvc,
+		Brand:           brandMgr,
+		GatewayStore:    gwStore,
+		RunTokens:       runTokens,
+		GatewayProxy:    gwProxy,
+		Approvals:       approvalsSvc,
+		Audit:           auditSvc,
+		DualLedger:      dualLedgerSvc,
+		GDPR:            gdprSvc,
+		Backups:         backupMgr,
+		SupportBundle:   supportBundleSvc,
+		Metrics:         metrics,
+		Compute:         computeSvc,
+		ComputeNodeHub:  computeNodeHub,
 		WireHub:         wireHub,
 		OverlayStore:    overlayStore,
 		FitoutLifecycle: fitoutLifecycle,
 		ExtHandler:      extHandler,
-		Container:      container,
-		ExtRegistry:    extRegistry,
-		KernelFacade:   facade,
-		ownerTB:        t,
+		Container:       container,
+		ExtRegistry:     extRegistry,
+		KernelFacade:    facade,
+		ownerTB:         t,
 	}
 	facade.defaultOrgID = func() string { return tk.Org.ID }
 	t.Cleanup(tk.closeServer)
@@ -872,13 +872,11 @@ var allowedLayer1CoreTables = map[string]bool{
 	"fitout_bundles":           true,
 	"fitout_tenant_overlays":   true,
 	"fitout_releases":          true,
+	"agent_runs":               true,
 }
 
 func isAllowedLayer1Table(name string) bool {
-	if allowedLayer1CoreTables[name] {
-		return true
-	}
-	return strings.HasPrefix(name, "audit_logs_") || strings.HasPrefix(name, "llm_usage_logs_")
+	return allowedLayer1CoreTables[name] || strings.HasPrefix(name, "audit_logs_") || strings.HasPrefix(name, "llm_usage_logs_")
 }
 
 // AssertZeroL3Tables verifies that the TestKernel PostgreSQL database contains ONLY Layer 1
@@ -1053,7 +1051,7 @@ type tkScopedDB struct {
 	mode   extsdk.PGIsolationMode
 }
 
-func (d tkScopedDB) SchemaName() string                  { return d.schema }
+func (d tkScopedDB) SchemaName() string                    { return d.schema }
 func (d tkScopedDB) IsolationMode() extsdk.PGIsolationMode { return d.mode }
 
 func (f *tkKernelFacade) ScopedDB(_ context.Context) (extruntime.ScopedDB, error) {
@@ -1102,8 +1100,8 @@ func (f *tkKernelFacade) Authorize(ctx context.Context, spaceIDOrSlug string, re
 	}, nil
 }
 
-func (f *tkKernelFacade) Secrets() extsdk.SecretVault  { return f }
-func (f *tkKernelFacade) Audit() extsdk.AuditRecorder  { return f }
+func (f *tkKernelFacade) Secrets() extsdk.SecretVault    { return f }
+func (f *tkKernelFacade) Audit() extsdk.AuditRecorder    { return f }
 func (f *tkKernelFacade) Approvals() extsdk.ApprovalGate { return f }
 
 func (f *tkKernelFacade) GetSecret(_ context.Context, key string) (string, error) {

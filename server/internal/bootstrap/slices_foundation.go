@@ -17,7 +17,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/api/httpx"
 	apikb "github.com/fdbase/fdbase/server/internal/api/kb"
 	apiops "github.com/fdbase/fdbase/server/internal/api/ops"
-	apiprojects "github.com/fdbase/fdbase/server/internal/api/projects"
 	apisamples "github.com/fdbase/fdbase/server/internal/api/samples"
 	apitables "github.com/fdbase/fdbase/server/internal/api/tables"
 	"github.com/fdbase/fdbase/server/internal/compose"
@@ -29,7 +28,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/compose/toolproviders"
 	"github.com/fdbase/fdbase/server/internal/config"
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
-	"github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
 	"github.com/fdbase/fdbase/server/internal/ext/bridge"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
@@ -42,8 +40,8 @@ import (
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	platformcrypto "github.com/fdbase/fdbase/server/internal/platform/crypto"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
+	"github.com/fdbase/fdbase/server/internal/runtime/agent"
 	"github.com/fdbase/fdbase/server/internal/server"
-	"github.com/fdbase/fdbase/server/internal/storage"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
@@ -263,10 +261,9 @@ func sliceConversations() BuiltinSlice {
 			}
 			convSvc, _ := GetService(st.Services, CapConversationsService)
 			convHub, _ := GetService(st.Services, CapConversationsHub)
-			runnerReg, _ := GetService(st.Services, CapRunnerRegistry)
+			runnerReg := resolveService(st, CapRunnerRegistry)
 			ownedSvc := false
 			var convStore *conversations.PGStore
-			var piRunner *conversations.PiRPCRunner
 
 			if convSvc == nil && pool != nil {
 				runtimeDriver, _ := GetService(st.Services, capRuntimeDriver)
@@ -275,55 +272,26 @@ func sliceConversations() BuiltinSlice {
 				runTokens, _ := GetService(st.Services, capRunTokens)
 				nodeID, _ := GetService(st.Services, capNodeID)
 				if runnerReg == nil {
-					tierAHITL := func(hCtx context.Context, req conversations.HITLPermissionRequest) (conversations.HITLPermissionDecision, error) {
-						if approver := aiwiring.BuildTierAHITLApprover(st.ApprovalSvc, st.EventBus); approver != nil {
-							return approver(hCtx, req)
-						}
-						return conversations.HITLPermissionDecision{Approved: false, Note: "approvals service unavailable"}, nil
-					}
-					runnerReg = conversations.NewRunnerRegistry(
-						conversations.WithDefaultEngine("pi"), conversations.WithNodeBridge(cBridge),
-						conversations.WithLocalDiscovery(conversations.DiscoverLocalCLIAgents),
-						conversations.WithSpacePolicyResolver(func(pCtx context.Context, spaceID string) (string, error) {
-							if strings.TrimSpace(spaceID) == "" {
-								return conversations.SpaceModelPolicyAny, nil
-							}
-							if p, ok := auth.PrincipalFromContext(pCtx); ok && strings.TrimSpace(p.Org.ID) != "" && st.GWStore != nil {
-								return st.GWStore.SpaceModelPolicy(pCtx, p.Org.ID, spaceID)
-							}
-							if ext, ok := st.Store.(storage.ExtendedStore); ok {
-								return ext.GetSpaceModelPolicy(pCtx, spaceID)
-							}
-							return conversations.SpaceModelPolicyAny, nil
-						}),
-					)
-					RegisterServerACPRunners(runnerReg, st.Cfg, runtimeDriver, tierAHITL)
+					InitCoreAgentKernel(st, runtimeDriver, cBridge, runTokens, nodeID)
+					runnerReg = resolveService(st, CapRunnerRegistry)
 				}
 				convStore = conversations.NewPGStore(pool)
 				if convHub == nil {
 					convHub = conversations.NewHub(0)
 				}
-				if runtimeDriver != nil && st.GWStore != nil && runTokens != nil {
-					if pr, prErr := BuildPiRPCRunner(st.Cfg, runtimeDriver, st.GWStore, runTokens); prErr != nil {
-						slog.Warn("conversations slice failed to initialize PiRPCRunner", "error", prErr)
-					} else {
-						piRunner = pr
-						_ = runnerReg.Register(piRunner)
-					}
-				}
 				if st.AIDeps != nil {
-					st.AIDeps.RunnerRegistry, st.AIDeps.ConvStore, st.AIDeps.ConvHub, st.AIDeps.PiRunner = runnerReg, convStore, convHub, piRunner
+					st.AIDeps.RunnerRegistry, st.AIDeps.ConvStore, st.AIDeps.ConvHub = runnerReg, convStore, convHub
 				}
 				convSvc = conversations.NewService(convStore, convHub, st.MemAdmission, aiwiring.BuildUnifiedConversationRunner(st.AIDeps), conversations.WithOwnerNode(nodeID), conversations.WithEventBus(st.EventBus))
 				ownedSvc = true
-				attachDesktopMirroredRunBridge(computeNodeHub, convStore, convHub)
+				aiwiring.AttachDesktopMirroredRunBridge(computeNodeHub, agent.NewPGStore(pool), convHub)
 				probe := server.ProbePiRuntime(ctx, st.Cfg.PiBin)
-				slog.Info("conversations module activated", "pi_rpc_runner_enabled", piRunner != nil, "pi_available", probe.Available, "pi_version", probe.Version)
+				slog.Info("conversations module activated", "pi_available", probe.Available, "pi_version", probe.Version)
 			}
 
 			return conversations.NewPlugin(conversations.PluginConfig{
 				Pool: pool, Service: convSvc, Hub: convHub, RunnerRegistry: runnerReg,
-				MountExtra: func(s *extruntime.Scope, svc *conversations.Service, reg *conversations.RunnerRegistry) error {
+				MountExtra: func(s *extruntime.Scope, svc *conversations.Service, reg *agent.RunnerRegistry) error {
 					if ownedSvc && svc != nil {
 						s.Defer(func(dCtx context.Context) error { return svc.Close(dCtx) })
 					}
@@ -355,7 +323,7 @@ func sliceConversations() BuiltinSlice {
 						Conversations: svc, Compute: st.ComputeSvc, HA: st.HABus,
 						CheckProjectAccess: func(cCtx context.Context, projectID, spaceID string) error {
 							projSvc, _ := extruntime.LookupOne(st.Container, CapProjectsService)
-							return apiprojects.CheckProjectIDAccess(cCtx, st.AuthSvc, projSvc, projectID, spaceID)
+							return httpx.CheckProjectBridgeReadAccess(cCtx, st.AuthSvc, apibridge.NewProjects(projSvc), projectID, spaceID)
 						},
 					}
 					extruntime.Inject(s, CapAgentRoomsService, func(child *extruntime.Scope, ar *agentrooms.Service) error {

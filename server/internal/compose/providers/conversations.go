@@ -5,14 +5,14 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/storage"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
-// ConversationsSearchProvider adapts core/conversations.Service into a Cordis SearchProvider.
+// ConversationsSearchProvider adapts a ConversationReadStore into a Cordis SearchProvider.
 type ConversationsSearchProvider struct {
-	Conversations *conversations.Service
+	Conversations contracts.ConversationReadStore
 }
 
 func (p *ConversationsSearchProvider) SearchProviderName() string { return "conversations" }
@@ -36,7 +36,7 @@ func (p *ConversationsSearchProvider) Search(ctx context.Context, _ extsdk.Princ
 	if convLimit > 60 {
 		convLimit = 60
 	}
-	filter := conversations.ListConversationsFilter{
+	filter := contracts.ListConversationsFilter{
 		OrgID: sc.OrgID,
 		Limit: convLimit,
 	}
@@ -79,7 +79,7 @@ func (p *ConversationsSearchProvider) Search(ctx context.Context, _ extsdk.Princ
 // ConversationsResolver resolves `fdb://<space>/(conversations|chat|conv)/conversation/<id>`.
 type ConversationsResolver struct {
 	Store              storage.Store
-	Conversations      *conversations.Service
+	Conversations      contracts.ConversationReadStore
 	CheckProjectAccess func(ctx context.Context, projectID string) error
 }
 

@@ -13,6 +13,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/config"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
@@ -227,10 +228,10 @@ func TestBootDaemon_ProductionCordisKernelJobBackendAndUnifiedTools_PG17(t *test
 			}
 		}
 		// Calling disabled kb_search / table_list must return unknown tool (not phantom provider error).
-		if r, _ := toolReg.ExecuteTool(ctx, conversations.ToolInvocation{ToolName: "kb_search"}); !r.IsError || !strings.Contains(r.Content, "unknown tool") {
+		if r, _ := toolReg.ExecuteTool(ctx, contracts.ToolInvocation{ToolName: "kb_search"}); !r.IsError || !strings.Contains(r.Content, "unknown tool") {
 			t.Fatalf("expected unknown tool for kb_search in minimal profile, got %+v", r)
 		}
-		if r, _ := toolReg.ExecuteTool(ctx, conversations.ToolInvocation{ToolName: "table_list"}); !r.IsError || !strings.Contains(r.Content, "unknown tool") {
+		if r, _ := toolReg.ExecuteTool(ctx, contracts.ToolInvocation{ToolName: "table_list"}); !r.IsError || !strings.Contains(r.Content, "unknown tool") {
 			t.Fatalf("expected unknown tool for table_list in minimal profile, got %+v", r)
 		}
 
@@ -243,14 +244,14 @@ func TestBootDaemon_ProductionCordisKernelJobBackendAndUnifiedTools_PG17(t *test
 		}, func(_ context.Context, _ extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
 			return &extsdk.ToolResult{Content: "wave2a-ok"}, nil
 		})
-		res, err := toolReg.ExecuteTool(ctx, conversations.ToolInvocation{ToolName: "wave2a_custom_tool"})
+		res, err := toolReg.ExecuteTool(ctx, contracts.ToolInvocation{ToolName: "wave2a_custom_tool"})
 		if err != nil || res.IsError || res.Content != "wave2a-ok" {
 			t.Fatalf("expected Cordis plugin tool execution via CompositeToolRegistry, got res=%+v err=%v", res, err)
 		}
 		if err := plugScope.Dispose(ctx); err != nil {
 			t.Fatalf("plugScope.Dispose: %v", err)
 		}
-		if r, _ := toolReg.ExecuteTool(ctx, conversations.ToolInvocation{ToolName: "wave2a_custom_tool"}); !r.IsError || !strings.Contains(r.Content, "unknown tool") {
+		if r, _ := toolReg.ExecuteTool(ctx, contracts.ToolInvocation{ToolName: "wave2a_custom_tool"}); !r.IsError || !strings.Contains(r.Content, "unknown tool") {
 			t.Fatalf("expected wave2a_custom_tool gone after Dispose, got %+v", r)
 		}
 	})
@@ -300,7 +301,7 @@ func TestBootDaemon_ProductionCordisKernelJobBackendAndUnifiedTools_PG17(t *test
 				t.Fatalf("enterprise profile expected tool %q once, got count=%d", wantTool, counts[wantTool])
 			}
 		}
-		if res, err := toolReg.ExecuteTool(ctx, conversations.ToolInvocation{ToolName: "ent_cordis_tool"}); err != nil || res.IsError || res.Content != "ent-cordis-ok" {
+		if res, err := toolReg.ExecuteTool(ctx, contracts.ToolInvocation{ToolName: "ent_cordis_tool"}); err != nil || res.IsError || res.Content != "ent-cordis-ok" {
 			t.Fatalf("enterprise Cordis tool dispatch failed: res=%+v err=%v", res, err)
 		}
 	})

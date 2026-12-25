@@ -33,7 +33,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/ext/registry"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/internal/modules/connectors"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/ragpgvector"
 	"github.com/fdbase/fdbase/server/internal/modules/refinery"
@@ -375,6 +374,7 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 	}
 	kbRefinery, _ = extruntime.LookupOne(cordisContainer, CapRefineryService)
 	ActivateCoreCapabilities(bs)
+	InitCoreAgentKernel(bs, runtimeDriver, clusterBridge, runTokens, nodeID)
 	if err := RegisterAndBootBuiltinModules(ctx, bs, enabledModules); err != nil {
 		return nil, fmt.Errorf("boot builtin modules in Cordis container: %w", err)
 	}
@@ -472,7 +472,7 @@ func buildDaemonToolRegistry(aiDeps *aiwiring.Deps, enabledModules map[string]bo
 	if reg == nil {
 		return nil
 	}
-	for _, pair := range [][2]string{{kb.ModuleSlug, "kb"}, {tables.ModuleSlug, "tables"}, {conversations.ModuleSlug, "conversations"}} {
+	for _, pair := range [][2]string{{kb.ModuleSlug, "kb"}, {tables.ModuleSlug, "tables"}, {contracts.ConversationsModuleSlug, "conversations"}} {
 		if !enabledModules[pair[0]] {
 			reg.Unregister(pair[1])
 		}
@@ -492,7 +492,7 @@ func resolveDaemonNodeID(cfgNodeID string) string {
 
 func buildComputeNodeHub(computeSvc *compute.Service, effectiveNodeID string) *bridge.ComputeNodeWSHub {
 	return bridge.NewComputeNodeWSHub(
-		bridge.WithOnNodeCapabilities(func(nCtx context.Context, node conversations.OnlineComputeNode) {
+		bridge.WithOnNodeCapabilities(func(nCtx context.Context, node contracts.OnlineComputeNode) {
 			if computeSvc == nil {
 				return
 			}
@@ -548,48 +548,6 @@ func initOptionalBlobStore(ctx context.Context, cfg config.Config, blockedPorts 
 	}
 	slog.Info("s3 blob store ready", "endpoint", cfg.S3Endpoint, "bucket", cfg.S3Bucket, "path_style", cfg.S3UsePathStyle)
 	return s3Store, nil
-}
-
-func attachDesktopMirroredRunBridge(computeNodeHub *bridge.ComputeNodeWSHub, convStore *conversations.PGStore, convHub *conversations.Hub) {
-	if computeNodeHub == nil {
-		return
-	}
-	type mirroredRunInfo struct{ convID, nodeSlug string }
-	var mirroredRuns sync.Map
-	computeNodeHub.SetOnExternalRunEvent(func(ev bridge.ExternalRunEvent) {
-		var info mirroredRunInfo
-		if cached, ok := mirroredRuns.Load(ev.RunID); ok {
-			info = cached.(mirroredRunInfo)
-		} else {
-			rCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			run, err := convStore.GetRun(rCtx, ev.RunID)
-			cancel()
-			if err != nil || run.ExecutionLocality != conversations.LocalityDesktopLocal {
-				return
-			}
-			var meta struct {
-				ComputeNodeSlug string `json:"compute_node_slug"`
-			}
-			_ = json.Unmarshal(run.RunnerMeta, &meta)
-			info = mirroredRunInfo{convID: run.ConversationID, nodeSlug: strings.TrimSpace(meta.ComputeNodeSlug)}
-			mirroredRuns.Store(ev.RunID, info)
-		}
-		if info.nodeSlug != "" && info.nodeSlug != ev.NodeSlug {
-			return
-		}
-		evType := string(ev.Event.Type)
-		if evType == "" {
-			evType = conversations.EventStatus
-		}
-		convHub.Publish(info.convID, evType, map[string]any{
-			"run_id": ev.RunID, "node_slug": ev.NodeSlug, "seq": ev.Seq,
-			"delta": ev.Event.Delta, "tool_call_id": ev.Event.ToolCallID, "tool_name": ev.Event.ToolName, "payload": ev.Event.Payload,
-		})
-		switch ev.Kind {
-		case "completed", "done", "failed", "error", "aborted":
-			mirroredRuns.Delete(ev.RunID)
-		}
-	})
 }
 
 func buildChannelReverseWSHub(cfg config.Config, extRegistry *registry.Registry) *bridge.ReverseWSHub {

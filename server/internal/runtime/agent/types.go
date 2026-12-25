@@ -46,6 +46,8 @@ const (
 	SenderContact = contracts.SenderContact
 	SenderSystem  = contracts.SenderSystem
 
+	SyncPhaseCheckpoint   = contracts.SyncPhaseCheckpoint
+	SyncPhaseFinal        = contracts.SyncPhaseFinal
 	EventContextCompacted = contracts.EventContextCompacted
 
 	RunEventThinkingDelta = contracts.RunEventThinkingDelta
@@ -58,10 +60,14 @@ const (
 
 // Sentinel errors shared with internal/ext/contracts and internal/modules/conversations.
 var (
+	ErrNotFound           = contracts.ErrNotFound
+	ErrConflict           = contracts.ErrConflict
 	ErrInvalid            = contracts.ErrInvalid
+	ErrAdmissionDenied    = contracts.ErrAdmissionDenied
 	ErrRunnerUnavailable  = contracts.ErrRunnerUnavailable
 	ErrLocalOnlyViolation = contracts.ErrLocalOnlyViolation
 	ErrHITLTimeout        = contracts.ErrHITLTimeout
+	ErrLeaseStale         = contracts.ErrLeaseStale
 )
 
 // Pure protocol type aliases re-exported from internal/ext/contracts.
@@ -105,6 +111,11 @@ type (
 	ProbeResult              = contracts.ProbeResult
 	AgentRunner              = contracts.AgentRunner
 	ConversationSummaryStore = contracts.ConversationSummaryStore
+	CreateRunInput           = contracts.CreateRunInput
+	UpdateRunSyncInput       = contracts.UpdateRunSyncInput
+	ListRunsFilter           = contracts.ListRunsFilter
+	AbortedRunRef            = contracts.AbortedRunRef
+	KillSwitchResult         = contracts.KillSwitchResult
 )
 
 // WithHITLApproval attaches a HITLApprovalFunc callback to ctx.

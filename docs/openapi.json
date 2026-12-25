@@ -4894,6 +4894,49 @@
         ],
         "type": "object"
       },
+      "CancelAgentRunInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/CancelAgentRunInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "CancelAgentRunOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/CancelAgentRunOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "canceled": {
+            "type": "boolean"
+          },
+          "run": {
+            "$ref": "#/components/schemas/AgentRun"
+          }
+        },
+        "required": [
+          "run",
+          "canceled"
+        ],
+        "type": "object"
+      },
       "CanonicalIR": {
         "additionalProperties": false,
         "properties": {
@@ -7593,6 +7636,123 @@
           "name",
           "kind"
         ],
+        "type": "object"
+      },
+      "CreateAgentRunInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/CreateAgentRunInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "agent_profile_id": {
+            "description": "Optional AI Employee profile UUID",
+            "type": "string"
+          },
+          "approval_mode": {
+            "enum": [
+              "auto",
+              "confirm_write",
+              "confirm_all"
+            ],
+            "type": "string"
+          },
+          "billing_mode": {
+            "enum": [
+              "byok_api",
+              "byos_subscription",
+              "local_free"
+            ],
+            "type": "string"
+          },
+          "compute_node_id": {
+            "description": "Optional compute node UUID or slug",
+            "type": "string"
+          },
+          "compute_node_slug": {
+            "description": "Optional compute node slug",
+            "type": "string"
+          },
+          "conversation_id": {
+            "description": "Optional soft conversation correlation UUID",
+            "type": "string"
+          },
+          "engine": {
+            "description": "Agent runtime engine (e.g. pi, gateway, acp:claude, cli:codex)",
+            "type": "string"
+          },
+          "execution_locality": {
+            "enum": [
+              "server_process",
+              "server_container",
+              "desktop_local",
+              "remote_node"
+            ],
+            "type": "string"
+          },
+          "locale": {
+            "type": "string"
+          },
+          "mode": {
+            "description": "Execution mode",
+            "enum": [
+              "execute",
+              "plan",
+              "deep_plan"
+            ],
+            "type": "string"
+          },
+          "model_alias": {
+            "description": "Model alias configured in Gateway",
+            "type": "string"
+          },
+          "parent_run_id": {
+            "description": "Optional parent agent_run UUID",
+            "type": "string"
+          },
+          "prompt": {
+            "description": "User prompt text (required unless execution_locality is desktop_local)",
+            "type": "string"
+          },
+          "reasoning_effort": {
+            "type": "string"
+          },
+          "space_id": {
+            "description": "Target space UUID (either space_id or space_slug is required)",
+            "type": "string"
+          },
+          "space_slug": {
+            "description": "Target space slug (either space_id or space_slug is required)",
+            "type": "string"
+          },
+          "temperature": {
+            "format": "double",
+            "type": "number"
+          },
+          "thread_root_message_id": {
+            "description": "Optional thread root message id",
+            "format": "int64",
+            "type": "integer"
+          },
+          "timeout_seconds": {
+            "description": "Synchronous wait timeout in seconds (max 180)",
+            "format": "int64",
+            "type": "integer"
+          },
+          "wait": {
+            "description": "Wait synchronously until run completes (bounded by timeout_seconds)",
+            "type": "boolean"
+          },
+          "work_dir": {
+            "description": "Optional working directory for local/remote runtimes",
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "CreateAppBodyInputBody": {
@@ -14546,6 +14706,30 @@
         ],
         "type": "object"
       },
+      "GetAgentRunOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/GetAgentRunOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "output": {
+            "type": "string"
+          },
+          "run": {
+            "$ref": "#/components/schemas/AgentRun"
+          }
+        },
+        "required": [
+          "run"
+        ],
+        "type": "object"
+      },
       "GitIssueView": {
         "additionalProperties": false,
         "properties": {
@@ -18076,6 +18260,33 @@
           "items": {
             "items": {
               "$ref": "#/components/schemas/AgentProfile"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ListAgentRunsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListAgentRunsOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AgentRun"
             },
             "type": [
               "array",
@@ -30665,6 +30876,37 @@
         ],
         "type": "object"
       },
+      "StartRunResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/StartRunResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "lease_epoch": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "output": {
+            "type": "string"
+          },
+          "run": {
+            "$ref": "#/components/schemas/AgentRun"
+          },
+          "timed_out": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "run"
+        ],
+        "type": "object"
+      },
       "StopRoomResult": {
         "additionalProperties": false,
         "properties": {
@@ -30966,6 +31208,60 @@
           "decisions",
           "risks",
           "speakers"
+        ],
+        "type": "object"
+      },
+      "SyncAgentRunInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/SyncAgentRunInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "billing_mode": {
+            "type": "string"
+          },
+          "citations": {},
+          "content_json": {},
+          "content_md": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "external_message_id": {
+            "type": "string"
+          },
+          "external_session_id": {
+            "type": "string"
+          },
+          "lease_epoch": {
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "phase": {
+            "enum": [
+              "checkpoint",
+              "final"
+            ],
+            "type": "string"
+          },
+          "runner_meta": {},
+          "status": {
+            "type": "string"
+          },
+          "token_usage": {},
+          "tool_meta": {}
+        },
+        "required": [
+          "lease_epoch",
+          "phase"
         ],
         "type": "object"
       },
@@ -31309,6 +31605,31 @@
           "rows_deleted",
           "duration_ms",
           "started_at"
+        ],
+        "type": "object"
+      },
+      "SyncRunResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/SyncRunResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "deduplicated": {
+            "type": "boolean"
+          },
+          "run": {
+            "$ref": "#/components/schemas/AgentRun"
+          }
+        },
+        "required": [
+          "run",
+          "deduplicated"
         ],
         "type": "object"
       },
@@ -37536,6 +37857,271 @@
         "summary": "Update an agent profile (re-enforcing local_only space policies)",
         "tags": [
           "AgentRooms"
+        ]
+      }
+    },
+    "/api/v1/agent/runs": {
+      "get": {
+        "operationId": "list-agent-runs",
+        "parameters": [
+          {
+            "explode": false,
+            "in": "query",
+            "name": "space_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "space_slug",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "conversation_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "offset",
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListAgentRunsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List agent execution runs scoped to the caller's organization and accessible spaces",
+        "tags": [
+          "Agent"
+        ]
+      },
+      "post": {
+        "operationId": "create-agent-run",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAgentRunInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartRunResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Start a headless agent execution run or acquire a desktop_local run lease",
+        "tags": [
+          "Agent"
+        ]
+      }
+    },
+    "/api/v1/agent/runs/{run_id}": {
+      "get": {
+        "operationId": "get-agent-run",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetAgentRunOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get status, metadata, and output of a single agent execution run",
+        "tags": [
+          "Agent"
+        ]
+      }
+    },
+    "/api/v1/agent/runs/{run_id}/cancel": {
+      "post": {
+        "operationId": "cancel-agent-run",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelAgentRunInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancelAgentRunOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Cancel an active agent execution run",
+        "tags": [
+          "Agent"
+        ]
+      }
+    },
+    "/api/v1/agent/runs/{run_id}/sync": {
+      "post": {
+        "operationId": "sync-agent-run",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SyncAgentRunInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncRunResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Sync checkpoint or final offline state for an externally executed (desktop_local) run",
+        "tags": [
+          "Agent"
         ]
       }
     },

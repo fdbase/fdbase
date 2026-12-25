@@ -191,7 +191,7 @@ func TestLegacyPreBoundaryUpgrade_ExpandAndContract_PG17(t *testing.T) {
 	if _, err := pool.Exec(ctx, `INSERT INTO conversations (id, org_id, space_id, title) VALUES ($1::uuid, $2::uuid, $3::uuid, 'Pre-Upgrade Thread')`, convID, orgID, spaceID); err != nil {
 		t.Fatalf("seed legacy conversation: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `INSERT INTO agent_runs (id, org_id, conversation_id, status) VALUES ($1::uuid, $2::uuid, $3::uuid, 'completed')`, runID, orgID, convID); err != nil {
+	if _, err := pool.Exec(ctx, `INSERT INTO agent_runs (id, org_id, space_id, conversation_id, status) VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, 'completed')`, runID, orgID, spaceID, convID); err != nil {
 		t.Fatalf("seed legacy agent_run: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `

@@ -184,14 +184,14 @@ func (h *Handler) resolveAndValidateAgentParticipant(
 			out.AvatarRef = prof.AvatarRef
 		}
 		if len(out.Meta) == 0 || string(out.Meta) == "{}" {
-			out.Meta = coreconv.FormatJSON(map[string]any{
+			out.Meta = contracts.FormatJSON(map[string]any{
 				"profile_slug": prof.Slug,
 				"kind":         prof.Kind,
 				"engine":       prof.Engine,
 				"billing_mode": prof.BillingMode,
 			})
 		}
-	} else if strings.EqualFold(strings.TrimSpace(spacePolicy), coreconv.SpaceModelPolicyLocalOnly) {
+	} else if strings.EqualFold(strings.TrimSpace(spacePolicy), contracts.SpaceModelPolicyLocalOnly) {
 		// Fail-closed if meta declares external kind or cloud billing_mode when AgentRooms is unmounted.
 		if len(meta) > 0 {
 			var m struct {
@@ -199,7 +199,7 @@ func (h *Handler) resolveAndValidateAgentParticipant(
 				BillingMode string `json:"billing_mode"`
 			}
 			if json.Unmarshal(meta, &m) == nil {
-				if (m.Kind != "" && m.Kind != contracts.AgentKindInternal) || strings.EqualFold(m.BillingMode, coreconv.BillingModeBYOS) {
+				if (m.Kind != "" && m.Kind != contracts.AgentKindInternal) || strings.EqualFold(m.BillingMode, contracts.BillingModeBYOS) {
 					return coreconv.UpsertParticipantInput{}, httpx.NewCodedError(http.StatusForbidden, "LOCAL_ONLY_VIOLATION", "external or BYOS agent is blocked in local_only space")
 				}
 			}

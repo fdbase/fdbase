@@ -18,7 +18,6 @@ import (
 	"github.com/fdbase/fdbase/server/internal/ext/registry"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/internal/modules/collab"
-	"github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	"github.com/fdbase/fdbase/server/internal/modules/meetings"
@@ -89,7 +88,7 @@ type SearchService struct {
 	// Optional enrichment collaborators (nil-safe when disabled).
 	Collab        *collab.Service
 	Meetings      *meetings.Service
-	Conversations *conversations.Service
+	Conversations contracts.ConversationReadStore
 
 	// Legacy fields preserved solely for zero-breakage compatibility with existing test wiring.
 	KBVFS      *kb.VFSService

@@ -14,6 +14,7 @@ import (
 
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	"github.com/fdbase/fdbase/server/internal/storage"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
@@ -577,4 +578,41 @@ func ResolveSpaceModelPolicy(ctx context.Context, gw *gateway.Store, store stora
 		}
 	}
 	return drivers.SpaceModelPolicyAny
+}
+
+// CheckProjectBridgeReadAccess verifies optional project membership and space ownership through
+// the Layer 2 contracts.ProjectsBridge without importing internal/api/projects or internal/modules/projects.
+func CheckProjectBridgeReadAccess(ctx context.Context, authSvc *auth.Service, projBridge contracts.ProjectsBridge, projectID, spaceID string) error {
+	pid := strings.TrimSpace(projectID)
+	if pid == "" || projBridge == nil {
+		return nil
+	}
+	proj, err := projBridge.GetProject(ctx, pid)
+	if err != nil {
+		if strings.Contains(err.Error(), contracts.ErrSynergyNotFound.Error()) {
+			return NewCodedError(http.StatusNotFound, "NOT_FOUND", "project not found")
+		}
+		return MapErr(err)
+	}
+	if proj == nil {
+		return NewCodedError(http.StatusNotFound, "NOT_FOUND", "project not found")
+	}
+	if spaceID != "" && proj.SpaceID != spaceID {
+		return NewCodedError(http.StatusForbidden, "FORBIDDEN", "project does not belong to target space")
+	}
+	userID, userRole, spacePerm, err := ResolveCallerSpacePerm(ctx, authSvc, proj.SpaceID)
+	if err != nil {
+		return err
+	}
+	if authSvc == nil {
+		return nil
+	}
+	allowed, err := projBridge.CanReadProject(ctx, userID, userRole, spacePerm, proj.ID)
+	if err != nil {
+		return MapErr(err)
+	}
+	if !allowed {
+		return NewCodedError(http.StatusForbidden, "FORBIDDEN", "insufficient project permission")
+	}
+	return nil
 }
