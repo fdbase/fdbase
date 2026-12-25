@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 # Allow running directly via `python3 -m unittest discover -s sdk/python/tests` from repo root.
@@ -22,10 +23,15 @@ if _SDK_ROOT not in sys.path:
 
 from fdbase_wireclient import (  # noqa: E402
     CODE_CANCELED,
+    CODE_INVALID_PARAMS,
     CODE_METHOD_NOT_FOUND,
     HEADER_PLUGIN_TOKEN,
+    HEADER_WIRE_SESSION,
     JSONRPC_VERSION,
+    METHOD_ACTION_EXECUTE,
     METHOD_COMMAND_INVOKE,
+    METHOD_CONNECTOR_SYNC_BATCH,
+    METHOD_CONNECTOR_WRITEBACK,
     METHOD_EVENT_DELIVER,
     METHOD_HTTP_INVOKE,
     METHOD_PLUGIN_HEALTH,
@@ -34,11 +40,16 @@ from fdbase_wireclient import (  # noqa: E402
     METHOD_RPC_CANCEL,
     METHOD_SEARCH_QUERY,
     METHOD_TOOL_INVOKE,
+    WIRE_PROTOCOL_VERSION,
+    AttachmentRef,
+    FrameResponse,
     RPCError,
     WireClient,
     WireClientConfig,
+    get_frame_attachments,
     json_response,
 )
+from fdbase_wireclient.transport import _xor_mask  # noqa: E402
 
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
@@ -501,6 +512,311 @@ class WireClientTests(unittest.TestCase):
         client.close()
         t_cli.join(timeout=3.0)
         srv.close()
+
+    def test_streamable_http_ontology_rpcs_attrs_and_attachments(self) -> None:
+        session_id = "sess-py-e2e-01"
+        want_token = "py-stream-secret"
+        sse_queue: list[str] = []
+        sse_cond = threading.Condition()
+        sse_closed = threading.Event()
+        saw_delete = threading.Event()
+        registered: dict = {}
+        outbound_atts: list[dict] = []
+        responses: dict[int, dict] = {}
+        resp_cond = threading.Condition()
+
+        def push_sse(block: str) -> None:
+            with sse_cond:
+                sse_queue.append(block)
+                sse_cond.notify_all()
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                pass
+
+            def do_GET(self) -> None:  # noqa: N802
+                if self.path != "/api/v1/ext/wire/stream":
+                    self.send_response(404)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if self.headers.get(HEADER_PLUGIN_TOKEN) != want_token:
+                    self.send_response(401)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header(HEADER_WIRE_SESSION, session_id)
+                self.end_headers()
+                try:
+                    self.wfile.write(b": comment line\n\nevent: ping\ndata: {}\n\n")
+                    self.wfile.flush()
+                    while not sse_closed.is_set():
+                        with sse_cond:
+                            while not sse_queue and not sse_closed.is_set():
+                                sse_cond.wait(timeout=0.05)
+                            pending_blocks = list(sse_queue)
+                            sse_queue.clear()
+                        for blk in pending_blocks:
+                            self.wfile.write(blk.encode("utf-8"))
+                            self.wfile.flush()
+                except OSError:
+                    pass
+
+            def do_POST(self) -> None:  # noqa: N802
+                if self.headers.get(HEADER_PLUGIN_TOKEN) != want_token or self.headers.get(HEADER_WIRE_SESSION) != session_id:
+                    self.send_response(403)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                length = int(self.headers.get("Content-Length", "0"))
+                body = self.rfile.read(length)
+                frame = json.loads(body.decode("utf-8"))
+                resp_body = b'{"ok":true}'
+                self.send_response(202)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp_body)))
+                self.end_headers()
+                self.wfile.write(resp_body)
+
+                if not frame.get("method") and frame.get("id"):
+                    with resp_cond:
+                        responses[frame["id"]] = frame
+                        resp_cond.notify_all()
+                    return
+                if frame.get("method") == METHOD_PLUGIN_REGISTER:
+                    registered.update(frame.get("params") or {})
+                    ack = json.dumps(
+                        {
+                            "jsonrpc": JSONRPC_VERSION,
+                            "id": frame["id"],
+                            "result": {"accepted": True, "plugin_slug": "py-erp", "protocol_version": WIRE_PROTOCOL_VERSION},
+                        },
+                        separators=(",", ":"),
+                    )
+                    push_sse(f"event: frame\ndata: {ack}\n\n")
+                elif frame.get("method") == "host.blob_echo":
+                    outbound_atts.extend(frame.get("attachments") or [])
+                    ack = json.dumps(
+                        {
+                            "jsonrpc": JSONRPC_VERSION,
+                            "id": frame["id"],
+                            "result": {"ok": True},
+                            "attachments": [{"uri": "fdb://erp/vfs/file/reply.bin", "size_bytes": 7}],
+                        },
+                        separators=(",", ":"),
+                    )
+                    push_sse(f"event: frame\ndata: {ack}\n\n")
+
+            def do_DELETE(self) -> None:  # noqa: N802
+                if self.headers.get(HEADER_WIRE_SESSION) == session_id:
+                    saw_delete.set()
+                    sse_closed.set()
+                    with sse_cond:
+                        sse_cond.notify_all()
+                self.send_response(204)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        port = srv.server_address[1]
+        t_srv = threading.Thread(target=srv.serve_forever, daemon=True)
+        t_srv.start()
+
+        client = WireClient(
+            WireClientConfig(
+                slug="py-erp",
+                version="1.2.0",
+                transport="streamable_http",
+                endpoint=f"http://127.0.0.1:{port}/api/v1/ext/wire/stream",
+                token=want_token,
+                heartbeat_interval=0,
+            )
+        )
+        client.handle_connector_sync_batch(
+            lambda principal, req, _c: FrameResponse(
+                result={
+                    "records": [
+                        {
+                            "source_pk": "ORD-1",
+                            "data": {
+                                "region": (principal.get("attrs") or {}).get("region"),
+                                "table": req["source_table"],
+                                "att_count": len(get_frame_attachments()),
+                            },
+                            "lineage": {"source_system": "py-erp", "source_pk": "ORD-1", "synced_at": "2026-01-01T00:00:00Z"},
+                        }
+                    ],
+                    "has_more": False,
+                },
+                attachments=[AttachmentRef(uri="fdb://erp/vfs/file/batch.parquet", mime_type="application/octet-stream", size_bytes=256)],
+            )
+        )
+        client.handle_connector_writeback(
+            lambda principal, req, _c: {
+                "request_id": req["request_id"],
+                "status": "succeeded",
+                "external_ref": f"PY-{req['operation']}-{(principal.get('attrs') or {}).get('dept', '')}",
+            }
+        )
+        client.handle_action_execute(
+            lambda req, _c: {
+                "execution_id": req["execution_id"],
+                "status": "succeeded",
+                "output": {
+                    "actor": req["principal"]["user_id"],
+                    "clearance": (req["principal"].get("attrs") or {}).get("clearance"),
+                    "action": req["action_type"],
+                },
+            }
+        )
+
+        stop_ev = threading.Event()
+        t_cli = threading.Thread(target=client.run, args=(stop_ev,), daemon=True)
+        t_cli.start()
+
+        def wait_resp(req_id: int) -> dict:
+            deadline = time.monotonic() + 3.0
+            with resp_cond:
+                while req_id not in responses:
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        self.fail(f"timed out waiting for id={req_id}")
+                    resp_cond.wait(rem)
+                return responses.pop(req_id)
+
+        try:
+            self.assertTrue(client.wait_ready(timeout=3.0))
+            caps = registered.get("capabilities") or []
+            self.assertIn(METHOD_CONNECTOR_SYNC_BATCH, caps)
+            self.assertIn(METHOD_CONNECTOR_WRITEBACK, caps)
+            self.assertIn(METHOD_ACTION_EXECUTE, caps)
+
+            # 1. connector.sync_batch with Principal.attrs + inbound & outbound Frame.attachments + multi-line SSE data
+            sync_json = json.dumps(
+                {
+                    "jsonrpc": JSONRPC_VERSION,
+                    "id": 201,
+                    "method": METHOD_CONNECTOR_SYNC_BATCH,
+                    "params": {
+                        "principal": {"user_id": "u1", "role": "member", "attrs": {"region": "EMEA"}},
+                        "request": {"connector_id": "c1", "space_slug": "erp", "source_table": "orders", "sync_mode": "full_refresh"},
+                    },
+                    "attachments": [{"uri": "fdb://erp/vfs/file/in.csv", "mime_type": "text/csv", "size_bytes": 32}],
+                },
+                separators=(",", ":"),
+            )
+            split_at = sync_json.index(",") + 1
+            push_sse(f"event: frame\ndata: {sync_json[:split_at]}\ndata: {sync_json[split_at:]}\n\n")
+            r_sync = wait_resp(201)
+            self.assertNotIn("error", r_sync)
+            self.assertEqual(r_sync["result"]["records"][0]["data"]["region"], "EMEA")
+            self.assertEqual(r_sync["result"]["records"][0]["data"]["att_count"], 1)
+            self.assertEqual(r_sync["attachments"][0]["uri"], "fdb://erp/vfs/file/batch.parquet")
+
+            # 2. connector.writeback with Principal.attrs
+            wb_json = json.dumps(
+                {
+                    "jsonrpc": JSONRPC_VERSION,
+                    "id": 202,
+                    "method": METHOD_CONNECTOR_WRITEBACK,
+                    "params": {
+                        "principal": {"user_id": "u1", "attrs": {"dept": "ops"}},
+                        "request": {"request_id": "wb-1", "connector_id": "c1", "space_slug": "erp", "operation": "ship"},
+                    },
+                },
+                separators=(",", ":"),
+            )
+            push_sse(f"event: frame\ndata: {wb_json}\n\n")
+            r_wb = wait_resp(202)
+            self.assertEqual(r_wb["result"]["external_ref"], "PY-ship-ops")
+
+            # 3. action.execute with Principal.attrs
+            act_json = json.dumps(
+                {
+                    "jsonrpc": JSONRPC_VERSION,
+                    "id": 203,
+                    "method": METHOD_ACTION_EXECUTE,
+                    "params": {
+                        "request": {
+                            "execution_id": "ex-1",
+                            "namespace": "erp",
+                            "action_type": "close_po",
+                            "space_slug": "erp",
+                            "principal": {"user_id": "u7", "role": "owner", "attrs": {"clearance": "L3"}},
+                        }
+                    },
+                },
+                separators=(",", ":"),
+            )
+            push_sse(f"event: frame\ndata: {act_json}\n\n")
+            r_act = wait_resp(203)
+            self.assertEqual(r_act["result"]["output"], {"actor": "u7", "clearance": "L3", "action": "close_po"})
+
+            # 4. Invalid params on action.execute (missing principal.user_id)
+            bad_json = json.dumps(
+                {
+                    "jsonrpc": JSONRPC_VERSION,
+                    "id": 204,
+                    "method": METHOD_ACTION_EXECUTE,
+                    "params": {"request": {"execution_id": "ex-2", "namespace": "erp", "action_type": "close_po", "space_slug": "erp", "principal": {}}},
+                },
+                separators=(",", ":"),
+            )
+            push_sse(f"event: frame\ndata: {bad_json}\n\n")
+            r_bad = wait_resp(204)
+            self.assertEqual(r_bad["error"]["code"], CODE_INVALID_PARAMS)
+
+            # 5. Outbound call_with_attachments roundtrip
+            out_res, resp_atts = client.call_with_attachments(
+                "host.blob_echo",
+                {"hello": "world"},
+                attachments=[AttachmentRef(uri="fdb://erp/vfs/file/req.bin", size_bytes=10)],
+            )
+            self.assertEqual(out_res, {"ok": True})
+            self.assertEqual(outbound_atts[0]["uri"], "fdb://erp/vfs/file/req.bin")
+            self.assertEqual(resp_atts[0]["uri"], "fdb://erp/vfs/file/reply.bin")
+
+            # 6. Close issues DELETE to clean up host session
+            stop_ev.set()
+            client.close()
+            self.assertTrue(saw_delete.wait(timeout=2.0), "expected DELETE session cleanup on close")
+        finally:
+            stop_ev.set()
+            sse_closed.set()
+            with sse_cond:
+                sse_cond.notify_all()
+            client.close()
+            t_cli.join(timeout=3.0)
+            srv.shutdown()
+            srv.server_close()
+
+    def test_vectorized_xor_mask_and_protocol_parity(self) -> None:
+        mask = b"\x37\xfa\x21\x3d"
+        for size in (0, 1, 2, 3, 4, 5, 17, 65535, 65536, 65537, 150003):
+            raw = os.urandom(size)
+            masked = _xor_mask(raw, mask)
+            self.assertEqual(len(masked), size)
+            # Double-application must be an exact involution.
+            self.assertEqual(_xor_mask(masked, mask), raw)
+            # Small sizes compared byte-for-byte against reference formula.
+            if size <= 1024:
+                expected = bytes(b ^ mask[i & 3] for i, b in enumerate(raw))
+                self.assertEqual(masked, expected)
+
+        # Protocol parity constants matching Go server/pkg/extsdk/wireclient/protocol.go
+        self.assertEqual(JSONRPC_VERSION, "2.0")
+        self.assertEqual(WIRE_PROTOCOL_VERSION, "fdbase.wire/v2")
+        self.assertEqual(HEADER_PLUGIN_TOKEN, "X-FDBase-Plugin-Token")
+        self.assertEqual(HEADER_WIRE_SESSION, "X-FDBase-Wire-Session")
+        self.assertEqual(METHOD_CONNECTOR_SYNC_BATCH, "connector.sync_batch")
+        self.assertEqual(METHOD_CONNECTOR_WRITEBACK, "connector.writeback")
+        self.assertEqual(METHOD_ACTION_EXECUTE, "action.execute")
+        self.assertEqual(CODE_CANCELED, -32800)
 
 
 if __name__ == "__main__":

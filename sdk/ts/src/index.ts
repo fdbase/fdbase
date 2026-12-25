@@ -1,10 +1,13 @@
 import { createHash, randomBytes } from "node:crypto";
+import http from "node:http";
+import https from "node:https";
 import net from "node:net";
 import tls from "node:tls";
 
 export const JSONRPC_VERSION = "2.0" as const;
 export const WIRE_PROTOCOL_VERSION = "fdbase.wire/v2" as const;
 export const HEADER_PLUGIN_TOKEN = "X-FDBase-Plugin-Token" as const;
+export const HEADER_WIRE_SESSION = "X-FDBase-Wire-Session" as const;
 export const DEFAULT_MAX_FRAME_BYTES = 16 * 1024 * 1024;
 
 export const Methods = {
@@ -18,6 +21,9 @@ export const Methods = {
   EventDeliver: "event.deliver",
   HTTPInvoke: "http.invoke",
   CommandInvoke: "command.invoke",
+  ConnectorSyncBatch: "connector.sync_batch",
+  ConnectorWriteback: "connector.writeback",
+  ActionExecute: "action.execute",
   RPCCancel: "rpc.cancel",
 } as const;
 
@@ -30,7 +36,7 @@ export const ErrorCodes = {
   Canceled: -32800,
 } as const;
 
-export type TransportKind = "reverse_ws" | "unix_socket";
+export type TransportKind = "reverse_ws" | "unix_socket" | "streamable_http";
 
 export interface RPCErrorObject {
   code: number;
@@ -58,6 +64,16 @@ export class WireRPCError extends Error {
   }
 }
 
+export interface AttachmentRef {
+  uri?: string;
+  stream_url?: string;
+  uds_path?: string;
+  mime_type?: string;
+  size_bytes?: number;
+  sha256?: string;
+  expires_at?: string;
+}
+
 export interface Frame {
   jsonrpc: string;
   id?: number;
@@ -65,6 +81,38 @@ export interface Frame {
   params?: unknown;
   result?: unknown;
   error?: RPCErrorObject;
+  attachments?: AttachmentRef[];
+}
+
+export interface CallResult {
+  result: unknown;
+  attachments?: AttachmentRef[];
+}
+
+export interface FrameResponse<T = unknown> {
+  readonly __fdbaseFrameResponse: true;
+  readonly result: T;
+  readonly attachments?: AttachmentRef[];
+}
+
+export function withAttachments<T>(result: T, attachments?: AttachmentRef[]): FrameResponse<T> {
+  return {
+    __fdbaseFrameResponse: true,
+    result,
+    attachments,
+  };
+}
+
+function isFrameResponse(val: unknown): val is FrameResponse {
+  return typeof val === "object" && val !== null && (val as { __fdbaseFrameResponse?: unknown }).__fdbaseFrameResponse === true;
+}
+
+const signalAttachments = new WeakMap<AbortSignal, AttachmentRef[]>();
+
+/** Returns any out-of-band Frame.attachments attached to the incoming RPC request associated with signal. */
+export function getFrameAttachments(signal?: AbortSignal): AttachmentRef[] {
+  if (!signal) return [];
+  return signalAttachments.get(signal) ?? [];
 }
 
 export interface Principal {
@@ -72,6 +120,7 @@ export interface Principal {
   org_id?: string;
   role?: string;
   scopes?: string[];
+  attrs?: Record<string, unknown>;
 }
 
 export interface HealthStatus {
@@ -179,6 +228,133 @@ export interface DomainEvent {
   space_id?: string;
   subject_uri?: string;
   data?: unknown;
+}
+
+export type SyncMode = "full_refresh" | "incremental_cursor" | "webhook_cdc" | string;
+
+export type WritebackStatus =
+  | "pending"
+  | "executing"
+  | "succeeded"
+  | "failed"
+  | "dead_letter"
+  | "compensated"
+  | string;
+
+export interface SyncCursor {
+  column?: string;
+  value?: string;
+  opaque_token?: string;
+  updated_at?: string;
+}
+
+export interface SyncBatchRequest {
+  connector_id: string;
+  space_slug: string;
+  source_table: string;
+  sync_mode: SyncMode;
+  cursor?: SyncCursor;
+  batch_size?: number;
+  config?: Record<string, unknown>;
+}
+
+export interface RecordLineage {
+  source_system: string;
+  source_table?: string;
+  source_pk: string;
+  synced_at: string;
+  source_checksum?: string;
+  sync_run_id?: string;
+}
+
+export interface ProjectedRecord {
+  source_pk: string;
+  data?: Record<string, unknown>;
+  deleted?: boolean;
+  lineage: RecordLineage;
+}
+
+export interface SyncBatchStats {
+  fetched: number;
+  deleted?: number;
+}
+
+export interface SyncBatchResponse {
+  records: ProjectedRecord[];
+  next_cursor?: SyncCursor;
+  has_more?: boolean;
+  stats?: SyncBatchStats;
+}
+
+export interface ConnectorSyncBatchParams {
+  principal?: Principal;
+  request: SyncBatchRequest;
+}
+
+export interface WritebackRequest {
+  request_id: string;
+  connector_id: string;
+  space_slug: string;
+  operation: string;
+  approval_id?: string;
+  action_id?: string;
+  actor_id?: string;
+  payload?: Record<string, unknown>;
+}
+
+export interface WritebackResponse {
+  request_id: string;
+  status: WritebackStatus;
+  external_ref?: string;
+  message?: string;
+  retryable?: boolean;
+  result?: Record<string, unknown>;
+  completed_at?: string;
+}
+
+export interface ConnectorWritebackParams {
+  principal?: Principal;
+  request: WritebackRequest;
+}
+
+export interface ActionMutation {
+  kind: string;
+  object_type: string;
+  object_id?: string;
+  patch?: Record<string, unknown>;
+}
+
+export interface ActionEmittedEvent {
+  type: string;
+  subject?: string;
+  data?: Record<string, unknown>;
+}
+
+export interface ActionExecuteRequest {
+  execution_id: string;
+  namespace: string;
+  action_type: string;
+  function_name?: string;
+  space_slug: string;
+  principal: Principal;
+  parameters?: Record<string, unknown>;
+  targets?: Record<string, Record<string, unknown>>;
+  approval_id?: string;
+  dry_run?: boolean;
+}
+
+export interface ActionExecuteResponse {
+  execution_id: string;
+  status: "succeeded" | "rejected" | "pending_approval" | "failed" | string;
+  mutations?: ActionMutation[];
+  writebacks?: WritebackRequest[];
+  events?: ActionEmittedEvent[];
+  output?: Record<string, unknown>;
+  error?: string;
+}
+
+export interface ActionExecuteParams {
+  request: ActionExecuteRequest;
 }
 
 export interface RegisterParams {
@@ -607,14 +783,276 @@ export class ReverseWebSocketTransport implements WireTransport {
   }
 }
 
-export type HTTPHandler = (req: HTTPInvokeParams, signal: AbortSignal) => Promise<HTTPInvokeResult> | HTTPInvokeResult;
-export type ToolHandler = (inv: ToolInvocation, signal: AbortSignal) => Promise<ToolResult> | ToolResult;
-export type SearchHandler = (principal: Principal, query: SearchQuery, signal: AbortSignal) => Promise<SearchResponse> | SearchResponse;
-export type ResourceHandler = (principal: Principal, uri: string, signal: AbortSignal) => Promise<ResolvedResource> | ResolvedResource;
-export type CommandHandler = (req: CommandInvokeParams, signal: AbortSignal) => Promise<CommandInvokeResult> | CommandInvokeResult;
+/**
+ * Full-duplex Streamable HTTP wire v2 transport (/api/v1/ext/wire/stream):
+ * - GET SSE stream carries host -> plugin frames (event: frame) and keepalive pings (event: ping).
+ * - POST requests bearing X-FDBase-Wire-Session deliver plugin -> host frames.
+ * - Best-effort DELETE on close releases the host session cleanly.
+ */
+export class StreamableHTTPTransport implements WireTransport {
+  readonly kind: TransportKind = "streamable_http";
+  private readonly endpointURL: URL;
+  private readonly pluginToken: string;
+  private readonly sessionID: string;
+  private readonly maxBytes: number;
+  private readonly streamReq: http.ClientRequest;
+  private readonly streamRes: http.IncomingMessage;
+  private sseBuf = "";
+  private frameListeners: Array<(payload: Buffer) => void> = [];
+  private closeListeners: Array<(err?: Error) => void> = [];
+  private closed = false;
+
+  private constructor(
+    endpointURL: URL,
+    pluginToken: string,
+    sessionID: string,
+    streamReq: http.ClientRequest,
+    streamRes: http.IncomingMessage,
+    maxBytes: number,
+  ) {
+    this.endpointURL = endpointURL;
+    this.pluginToken = pluginToken;
+    this.sessionID = sessionID;
+    this.streamReq = streamReq;
+    this.streamRes = streamRes;
+    this.maxBytes = maxBytes;
+
+    streamRes.setEncoding("utf8");
+    streamRes.on("data", (chunk: string) => {
+      this.sseBuf += chunk;
+      this.drainSSEBlocks();
+    });
+    streamRes.on("error", (err) => this.emitClose(err));
+    streamRes.on("end", () => {
+      if (this.sseBuf.length > 0) {
+        this.sseBuf += "\n\n";
+        this.drainSSEBlocks();
+      }
+      this.emitClose();
+    });
+    streamRes.on("close", () => this.emitClose());
+    streamReq.on("error", (err) => this.emitClose(err));
+  }
+
+  static connect(endpoint: string, token?: string, maxBytes = DEFAULT_MAX_FRAME_BYTES): Promise<StreamableHTTPTransport> {
+    return new Promise((resolve, reject) => {
+      if (!endpoint || !endpoint.trim()) {
+        reject(new Error("wireclient/http: endpoint URL is required"));
+        return;
+      }
+      let parsed: URL;
+      try {
+        parsed = new URL(endpoint);
+      } catch (err) {
+        reject(err);
+        return;
+      }
+      const isTLS = parsed.protocol === "https:";
+      const mod = isTLS ? https : http;
+      const trimmedToken = token?.trim() ?? "";
+      const headers: Record<string, string> = {
+        Accept: "text/event-stream",
+      };
+      if (trimmedToken) {
+        headers[HEADER_PLUGIN_TOKEN] = trimmedToken;
+      }
+
+      let settled = false;
+      const req = mod.request(
+        parsed,
+        { method: "GET", headers },
+        (res) => {
+          if (settled) return;
+          if (res.statusCode !== 200) {
+            let errBody = "";
+            res.setEncoding("utf8");
+            res.on("data", (c: string) => {
+              if (errBody.length < 4096) errBody += c;
+            });
+            res.on("end", () => {
+              settled = true;
+              reject(new Error(`wireclient/http: dial "${endpoint}" returned HTTP ${res.statusCode}: ${errBody.trim()}`));
+            });
+            return;
+          }
+          const rawSession = res.headers[HEADER_WIRE_SESSION.toLowerCase()];
+          const sessionID = Array.isArray(rawSession) ? (rawSession[0] ?? "").trim() : (rawSession ?? "").trim();
+          if (!sessionID) {
+            res.destroy();
+            settled = true;
+            reject(new Error(`wireclient/http: response missing ${HEADER_WIRE_SESSION}`));
+            return;
+          }
+          settled = true;
+          resolve(new StreamableHTTPTransport(parsed, trimmedToken, sessionID, req, res, maxBytes));
+        },
+      );
+      req.once("error", (err) => {
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
+      });
+      req.end();
+    });
+  }
+
+  onFrame(listener: (payload: Buffer) => void): void {
+    this.frameListeners.push(listener);
+  }
+
+  onClose(listener: (err?: Error) => void): void {
+    this.closeListeners.push(listener);
+  }
+
+  sendFrame(payload: Buffer): Promise<void> {
+    if (this.closed) {
+      return Promise.reject(new Error("wireclient/http: transport closed"));
+    }
+    if (payload.length > this.maxBytes) {
+      return Promise.reject(new Error(`wireclient/http: frame exceeds max bytes (${payload.length} > ${this.maxBytes})`));
+    }
+    const isTLS = this.endpointURL.protocol === "https:";
+    const mod = isTLS ? https : http;
+    const headers: Record<string, string | number> = {
+      "Content-Type": "application/json",
+      "Content-Length": payload.length,
+      [HEADER_WIRE_SESSION]: this.sessionID,
+    };
+    if (this.pluginToken) {
+      headers[HEADER_PLUGIN_TOKEN] = this.pluginToken;
+    }
+
+    return new Promise((resolve, reject) => {
+      const req = mod.request(
+        this.endpointURL,
+        { method: "POST", headers },
+        (res) => {
+          res.resume();
+          res.on("end", () => {
+            const code = res.statusCode ?? 0;
+            if (code >= 200 && code < 300) {
+              resolve();
+            } else {
+              reject(new Error(`wireclient/http: POST returned HTTP ${code}`));
+            }
+          });
+          res.on("error", reject);
+        },
+      );
+      req.once("error", reject);
+      req.end(payload);
+    });
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.streamRes.destroy();
+    this.streamReq.destroy();
+
+    // Best-effort HTTP DELETE to release host session promptly.
+    const isTLS = this.endpointURL.protocol === "https:";
+    const mod = isTLS ? https : http;
+    const headers: Record<string, string> = {
+      [HEADER_WIRE_SESSION]: this.sessionID,
+    };
+    if (this.pluginToken) {
+      headers[HEADER_PLUGIN_TOKEN] = this.pluginToken;
+    }
+    try {
+      const delReq = mod.request(this.endpointURL, { method: "DELETE", headers, timeout: 200 }, (res) => {
+        res.resume();
+      });
+      delReq.on("error", () => {});
+      delReq.on("timeout", () => delReq.destroy());
+      delReq.end();
+    } catch {
+      // Ignore best-effort shutdown errors.
+    }
+
+    for (const fn of this.closeListeners) {
+      fn();
+    }
+  }
+
+  private drainSSEBlocks(): void {
+    // Normalize CRLF to LF for block boundary scanning.
+    if (this.sseBuf.includes("\r\n")) {
+      this.sseBuf = this.sseBuf.replace(/\r\n/g, "\n");
+    }
+    while (true) {
+      const sep = this.sseBuf.indexOf("\n\n");
+      if (sep < 0) {
+        if (Buffer.byteLength(this.sseBuf, "utf8") > this.maxBytes + 4096) {
+          this.emitClose(new Error(`wireclient/http: sse frame exceeds max bytes (${this.maxBytes})`));
+          this.streamRes.destroy();
+        }
+        return;
+      }
+      const block = this.sseBuf.slice(0, sep);
+      this.sseBuf = this.sseBuf.slice(sep + 2);
+      if (!block.trim()) continue;
+
+      let eventName = "";
+      const dataLines: string[] = [];
+      for (const rawLine of block.split("\n")) {
+        const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+        if (!line || line.startsWith(":")) continue;
+        if (line.startsWith("event:")) {
+          eventName = line.slice("event:".length).trim();
+        } else if (line.startsWith("data:")) {
+          let chunk = line.slice("data:".length);
+          if (chunk.startsWith(" ")) chunk = chunk.slice(1);
+          dataLines.push(chunk);
+        }
+      }
+      if (eventName === "ping" || dataLines.length === 0) {
+        continue;
+      }
+      const payload = Buffer.from(dataLines.join("\n"), "utf8");
+      if (payload.length > this.maxBytes) {
+        this.emitClose(new Error(`wireclient/http: sse frame exceeds max bytes (${payload.length} > ${this.maxBytes})`));
+        this.streamRes.destroy();
+        return;
+      }
+      for (const fn of this.frameListeners) {
+        fn(payload);
+      }
+    }
+  }
+
+  private emitClose(err?: Error): void {
+    if (this.closed) return;
+    this.closed = true;
+    for (const fn of this.closeListeners) {
+      fn(err);
+    }
+  }
+}
+
+export type HTTPHandler = (req: HTTPInvokeParams, signal: AbortSignal) => Promise<HTTPInvokeResult | FrameResponse<HTTPInvokeResult>> | HTTPInvokeResult | FrameResponse<HTTPInvokeResult>;
+export type ToolHandler = (inv: ToolInvocation, signal: AbortSignal) => Promise<ToolResult | FrameResponse<ToolResult>> | ToolResult | FrameResponse<ToolResult>;
+export type SearchHandler = (principal: Principal, query: SearchQuery, signal: AbortSignal) => Promise<SearchResponse | FrameResponse<SearchResponse>> | SearchResponse | FrameResponse<SearchResponse>;
+export type ResourceHandler = (principal: Principal, uri: string, signal: AbortSignal) => Promise<ResolvedResource | FrameResponse<ResolvedResource>> | ResolvedResource | FrameResponse<ResolvedResource>;
+export type CommandHandler = (req: CommandInvokeParams, signal: AbortSignal) => Promise<CommandInvokeResult | FrameResponse<CommandInvokeResult>> | CommandInvokeResult | FrameResponse<CommandInvokeResult>;
 export type EventHandler = (evt: DomainEvent | null, signal: AbortSignal) => Promise<void> | void;
 export type HealthHandler = (signal: AbortSignal) => Promise<HealthStatus> | HealthStatus;
-export type RawMethodHandler = (params: unknown, signal: AbortSignal) => Promise<unknown> | unknown;
+export type ConnectorSyncBatchHandler = (
+  principal: Principal,
+  req: SyncBatchRequest,
+  signal: AbortSignal,
+) => Promise<SyncBatchResponse | FrameResponse<SyncBatchResponse>> | SyncBatchResponse | FrameResponse<SyncBatchResponse>;
+export type ConnectorWritebackHandler = (
+  principal: Principal,
+  req: WritebackRequest,
+  signal: AbortSignal,
+) => Promise<WritebackResponse | FrameResponse<WritebackResponse>> | WritebackResponse | FrameResponse<WritebackResponse>;
+export type ActionExecuteHandler = (
+  req: ActionExecuteRequest,
+  signal: AbortSignal,
+) => Promise<ActionExecuteResponse | FrameResponse<ActionExecuteResponse>> | ActionExecuteResponse | FrameResponse<ActionExecuteResponse>;
+export type RawMethodHandler = (params: unknown, signal: AbortSignal, attachments?: AttachmentRef[]) => Promise<unknown> | unknown;
 
 export interface WireClientConfig {
   slug: string;
@@ -640,7 +1078,7 @@ export interface WireClientConfig {
 }
 
 interface PendingCall {
-  resolve: (result: unknown) => void;
+  resolve: (res: CallResult) => void;
   reject: (err: Error) => void;
   timer?: ReturnType<typeof setTimeout>;
 }
@@ -658,6 +1096,9 @@ export class WireClient {
   private defaultCommandHandler?: CommandHandler;
   private eventHandler?: EventHandler;
   private healthHandler?: HealthHandler;
+  private connectorSyncBatchHandler?: ConnectorSyncBatchHandler;
+  private connectorWritebackHandler?: ConnectorWritebackHandler;
+  private actionExecuteHandler?: ActionExecuteHandler;
   private rawHandlers = new Map<string, RawMethodHandler>();
 
   private transport: WireTransport | null = null;
@@ -734,6 +1175,21 @@ export class WireClient {
     return this;
   }
 
+  handleConnectorSyncBatch(fn: ConnectorSyncBatchHandler): this {
+    this.connectorSyncBatchHandler = fn;
+    return this;
+  }
+
+  handleConnectorWriteback(fn: ConnectorWritebackHandler): this {
+    this.connectorWritebackHandler = fn;
+    return this;
+  }
+
+  handleActionExecute(fn: ActionExecuteHandler): this {
+    this.actionExecuteHandler = fn;
+    return this;
+  }
+
   handleMethod(method: string, fn: RawMethodHandler): this {
     const trimmed = method.trim();
     if (trimmed) this.rawHandlers.set(trimmed, fn);
@@ -744,13 +1200,24 @@ export class WireClient {
     return [...this.toolSpecs];
   }
 
-  async call(method: string, params?: unknown, timeoutMs = 5_000): Promise<unknown> {
+  async call(method: string, params?: unknown, timeoutMs = 5_000, attachments?: AttachmentRef[]): Promise<unknown> {
+    const res = await this.callWithAttachments(method, params, attachments, timeoutMs);
+    return res.result;
+  }
+
+  async callWithAttachments(
+    method: string,
+    params?: unknown,
+    attachments?: AttachmentRef[],
+    timeoutMs = 5_000,
+  ): Promise<CallResult> {
     if (!this.transport) {
       throw new Error("wireclient: not connected");
     }
     const id = ++this.nextId;
     const frame: Frame = { jsonrpc: JSONRPC_VERSION, id, method };
     if (params !== undefined) frame.params = params;
+    if (attachments && attachments.length > 0) frame.attachments = attachments;
 
     return new Promise((resolve, reject) => {
       const entry: PendingCall = { resolve, reject };
@@ -769,17 +1236,21 @@ export class WireClient {
     });
   }
 
-  async notify(method: string, params?: unknown): Promise<void> {
+  async notify(method: string, params?: unknown, attachments?: AttachmentRef[]): Promise<void> {
     if (!this.transport) {
       throw new Error("wireclient: not connected");
     }
     const frame: Frame = { jsonrpc: JSONRPC_VERSION, method };
     if (params !== undefined) frame.params = params;
+    if (attachments && attachments.length > 0) frame.attachments = attachments;
     await this.sendJSON(frame);
   }
 
-  async dispatch(method: string, params: unknown, signal?: AbortSignal): Promise<unknown> {
+  async dispatch(method: string, params: unknown, signal?: AbortSignal, attachments?: AttachmentRef[]): Promise<unknown> {
     const sig = signal ?? new AbortController().signal;
+    if (attachments && attachments.length > 0) {
+      signalAttachments.set(sig, attachments);
+    }
     switch (method) {
       case Methods.PluginHealth:
         return this.currentHealth(sig);
@@ -854,12 +1325,67 @@ export class WireClient {
         return { ok: true };
       }
 
+      case Methods.ConnectorSyncBatch: {
+        if (!this.connectorSyncBatchHandler) {
+          throw new WireRPCError(ErrorCodes.MethodNotFound, `no handler registered for "${method}"`);
+        }
+        const p = params as ConnectorSyncBatchParams | undefined;
+        const r = p?.request;
+        if (
+          !r ||
+          typeof r.connector_id !== "string" || !r.connector_id.trim() ||
+          typeof r.space_slug !== "string" || !r.space_slug.trim() ||
+          typeof r.source_table !== "string" || !r.source_table.trim() ||
+          typeof r.sync_mode !== "string" || !r.sync_mode.trim()
+        ) {
+          throw new WireRPCError(ErrorCodes.InvalidParams, "invalid connector.sync_batch params");
+        }
+        return await this.connectorSyncBatchHandler(p?.principal ?? {}, r, sig);
+      }
+
+      case Methods.ConnectorWriteback: {
+        if (!this.connectorWritebackHandler) {
+          throw new WireRPCError(ErrorCodes.MethodNotFound, `no handler registered for "${method}"`);
+        }
+        const p = params as ConnectorWritebackParams | undefined;
+        const r = p?.request;
+        if (
+          !r ||
+          typeof r.request_id !== "string" || !r.request_id.trim() ||
+          typeof r.connector_id !== "string" || !r.connector_id.trim() ||
+          typeof r.space_slug !== "string" || !r.space_slug.trim() ||
+          typeof r.operation !== "string" || !r.operation.trim()
+        ) {
+          throw new WireRPCError(ErrorCodes.InvalidParams, "invalid connector.writeback params");
+        }
+        return await this.connectorWritebackHandler(p?.principal ?? {}, r, sig);
+      }
+
+      case Methods.ActionExecute: {
+        if (!this.actionExecuteHandler) {
+          throw new WireRPCError(ErrorCodes.MethodNotFound, `no handler registered for "${method}"`);
+        }
+        const p = params as ActionExecuteParams | undefined;
+        const r = p?.request;
+        if (
+          !r ||
+          typeof r.execution_id !== "string" || !r.execution_id.trim() ||
+          typeof r.namespace !== "string" || !r.namespace.trim() ||
+          typeof r.action_type !== "string" || !r.action_type.trim() ||
+          typeof r.space_slug !== "string" || !r.space_slug.trim() ||
+          !r.principal || typeof r.principal.user_id !== "string" || !r.principal.user_id.trim()
+        ) {
+          throw new WireRPCError(ErrorCodes.InvalidParams, "invalid action.execute params");
+        }
+        return await this.actionExecuteHandler(r, sig);
+      }
+
       default: {
         const fn = this.rawHandlers.get(method);
         if (!fn) {
           throw new WireRPCError(ErrorCodes.MethodNotFound, `unsupported method "${method}"`);
         }
-        return await fn(params, sig);
+        return await fn(params, sig, attachments);
       }
     }
   }
@@ -955,6 +1481,9 @@ export class WireClient {
     if (this.cfg.transport === "unix_socket") {
       return await UnixSocketTransport.connect(this.cfg.socketPath ?? "", maxBytes);
     }
+    if (this.cfg.transport === "streamable_http") {
+      return await StreamableHTTPTransport.connect(this.cfg.endpoint ?? "", this.cfg.token, maxBytes);
+    }
     return await ReverseWebSocketTransport.connect(this.cfg.endpoint ?? "", this.cfg.token, maxBytes);
   }
 
@@ -971,6 +1500,9 @@ export class WireClient {
       if (this.resourceHandler) set.add(Methods.ResourceResolve);
       if (this.eventHandler) set.add(Methods.EventDeliver);
       if (this.commandHandlers.size > 0 || this.defaultCommandHandler) set.add(Methods.CommandInvoke);
+      if (this.connectorSyncBatchHandler) set.add(Methods.ConnectorSyncBatch);
+      if (this.connectorWritebackHandler) set.add(Methods.ConnectorWriteback);
+      if (this.actionExecuteHandler) set.add(Methods.ActionExecute);
       caps = [...set].sort();
     }
     return {
@@ -1044,7 +1576,7 @@ export class WireClient {
         if (frame.error) {
           p.reject(new WireRPCError(frame.error.code, frame.error.message, frame.error.data));
         } else {
-          p.resolve(frame.result);
+          p.resolve({ result: frame.result, attachments: frame.attachments });
         }
       }
       return;
@@ -1078,9 +1610,16 @@ export class WireClient {
     void (async () => {
       let responseFrame: Frame | null = null;
       try {
-        const result = await this.dispatch(frame.method!, frame.params, ctrl.signal);
+        const rawResult = await this.dispatch(frame.method!, frame.params, ctrl.signal, frame.attachments);
         if (reqId) {
-          responseFrame = { jsonrpc: JSONRPC_VERSION, id: reqId, result };
+          if (isFrameResponse(rawResult)) {
+            responseFrame = { jsonrpc: JSONRPC_VERSION, id: reqId, result: rawResult.result };
+            if (rawResult.attachments && rawResult.attachments.length > 0) {
+              responseFrame.attachments = rawResult.attachments;
+            }
+          } else {
+            responseFrame = { jsonrpc: JSONRPC_VERSION, id: reqId, result: rawResult };
+          }
         }
       } catch (err: unknown) {
         if (reqId) {

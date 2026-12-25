@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -24,9 +25,10 @@ import (
 )
 
 var (
-	reConnectorSlug   = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
-	reSourceTableName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_.-]{0,127}$`)
-	reFilterFieldKey  = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,63}$`)
+	reConnectorSlug          = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+	reSourceTableName        = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_.-]{0,127}$`)
+	reFilterFieldKey         = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,63}$`)
+	reForbiddenExtraWhereSQL = regexp.MustCompile(`(?i)\b(?:select|from|join|union|insert|update|delete|drop|alter|create|truncate|grant|revoke|copy|execute|with|into|returning|call|set|lock|explain|pg_sleep)\b`)
 
 	forbiddenPlaintextConfigKeys = map[string]bool{
 		"password":      true,
@@ -84,6 +86,9 @@ type Service struct {
 	drivers          map[extsdk.ConnectorDriverKind]Driver
 	compensationHook CompensationHook
 	publishCordis    func(context.Context, *extsdk.DomainEvent) error
+
+	syncMu     sync.Mutex
+	syncActive map[string]struct{}
 }
 
 // Compile-time assertions proving Service implements L2 zero-import cross-brick interfaces.
@@ -120,6 +125,7 @@ func NewService(cfg ServiceConfig) *Service {
 		approvals:    cfg.Approvals,
 		wire:         cfg.Wire,
 		drivers:      make(map[extsdk.ConnectorDriverKind]Driver, 4),
+		syncActive:   make(map[string]struct{}),
 	}
 
 	s.drivers[extsdk.ConnectorDriverMockERP] = NewMockERPDriver()
@@ -183,6 +189,34 @@ func (s *Service) SetCordisEventPublisher(fn func(context.Context, *extsdk.Domai
 	s.mu.Unlock()
 }
 
+func (s *Service) tryLockSourceSync(connectorID string) (unlock func(), acquired bool) {
+	s.syncMu.Lock()
+	if s.syncActive == nil {
+		s.syncActive = make(map[string]struct{})
+	}
+	if _, busy := s.syncActive[connectorID]; busy {
+		s.syncMu.Unlock()
+		return nil, false
+	}
+	s.syncActive[connectorID] = struct{}{}
+	s.syncMu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.syncMu.Lock()
+			delete(s.syncActive, connectorID)
+			s.syncMu.Unlock()
+		})
+	}, true
+}
+
+func (s *Service) hasRegisteredDriver(kind extsdk.ConnectorDriverKind) bool {
+	s.mu.RLock()
+	d, ok := s.drivers[kind]
+	s.mu.RUnlock()
+	return ok && d != nil
+}
+
 func (s *Service) getDriver(kind extsdk.ConnectorDriverKind) (Driver, error) {
 	s.mu.RLock()
 	d, ok := s.drivers[kind]
@@ -191,6 +225,29 @@ func (s *Service) getDriver(kind extsdk.ConnectorDriverKind) (Driver, error) {
 		return nil, fmt.Errorf("%w: %s", ErrUnsupportedDriver, kind)
 	}
 	return d, nil
+}
+
+// getDriverForSource resolves a built-in/registered driver for src.Driver, or routes declared
+// non-built-in drivers (e.g. mysql, sqlserver, s3, webdav, local_fs) to wire_sidecar when
+// plugin_slug is explicitly configured.
+func (s *Service) getDriverForSource(src *ConnectorSource) (Driver, error) {
+	if src == nil {
+		return nil, fmt.Errorf("%w: nil connector source", ErrInvalidInput)
+	}
+	s.mu.RLock()
+	d, ok := s.drivers[src.Driver]
+	sidecar := s.drivers[extsdk.ConnectorDriverWireSidecar]
+	s.mu.RUnlock()
+	if ok && d != nil {
+		return d, nil
+	}
+	if extsdk.IsValidConnectorDriver(src.Driver) && strings.TrimSpace(src.PluginSlug) != "" && sidecar != nil {
+		return sidecar, nil
+	}
+	return nil, fmt.Errorf(
+		"%w: driver %q is not built-in; configure plugin_slug to route via ext/wire v2 sidecar (built-in drivers: postgres, rest_api, mock_erp, wire_sidecar)",
+		ErrUnsupportedDriver, src.Driver,
+	)
 }
 
 // CreateSource creates a space-scoped external data connector source, encrypting all secrets via L1 Vault.
@@ -219,6 +276,12 @@ func (s *Service) CreateSource(ctx context.Context, in CreateSourceInput) (*Conn
 	}
 	if in.Driver == extsdk.ConnectorDriverWireSidecar && !reConnectorSlug.MatchString(pluginSlug) {
 		return nil, fmt.Errorf("%w: wire_sidecar driver requires valid plugin_slug", ErrInvalidInput)
+	}
+	if !s.hasRegisteredDriver(in.Driver) && !reConnectorSlug.MatchString(pluginSlug) {
+		return nil, fmt.Errorf(
+			"%w: driver %q is not built-in; provide a valid plugin_slug to route via ext/wire v2 sidecar (built-in drivers: postgres, rest_api, mock_erp, wire_sidecar)",
+			ErrUnsupportedDriver, in.Driver,
+		)
 	}
 	if !reSourceTableName.MatchString(sourceTable) {
 		return nil, fmt.Errorf("%w: invalid source_table %q", ErrInvalidInput, in.SourceTable)
@@ -738,6 +801,42 @@ func (s *Service) queryProjections(ctx context.Context, filter extsdk.Projection
 		args = append(args, rawFilter)
 		argPos++
 	}
+	if extraSQL := strings.TrimSpace(filter.ExtraWhereSQL); extraSQL != "" {
+		boundSQL, boundArgs, err := bindSafeProjectionExtraWhereSQL(extraSQL, filter.ExtraWhereArgs, argPos)
+		if err != nil {
+			return nil, 0, err
+		}
+		conds = append(conds, "("+boundSQL+")")
+		args = append(args, boundArgs...)
+		argPos += len(boundArgs)
+	}
+
+	orderSQL := "p.synced_at DESC, p.source_pk ASC"
+	if len(filter.Sorts) > 0 {
+		orderParts := make([]string, 0, len(filter.Sorts)+1)
+		for _, sp := range filter.Sorts {
+			prop := strings.TrimSpace(sp.Property)
+			if !reFilterFieldKey.MatchString(prop) {
+				return nil, 0, fmt.Errorf("%w: invalid projection sort property %q", ErrInvalidInput, sp.Property)
+			}
+			dir := "ASC"
+			if sp.Desc {
+				dir = "DESC"
+			}
+			if prop == "source_pk" {
+				orderParts = append(orderParts, "p.source_pk "+dir)
+			} else if sp.Numeric {
+				orderParts = append(orderParts, fmt.Sprintf(
+					"CASE WHEN (p.payload_jsonb->>'%s') ~ '^-?[0-9]+(\\.[0-9]+)?$' THEN (p.payload_jsonb->>'%s')::double precision ELSE NULL END %s NULLS LAST",
+					prop, prop, dir,
+				))
+			} else {
+				orderParts = append(orderParts, fmt.Sprintf("(p.payload_jsonb->>'%s') %s NULLS LAST", prop, dir))
+			}
+		}
+		orderParts = append(orderParts, "p.source_pk ASC")
+		orderSQL = strings.Join(orderParts, ", ")
+	}
 
 	whereClause := "TRUE"
 	if len(conds) > 0 {
@@ -763,9 +862,9 @@ func (s *Service) queryProjections(ctx context.Context, filter extsdk.Projection
 		FROM connector_projections p
 		JOIN connector_sources cs ON cs.id = p.connector_id
 		WHERE %s
-		ORDER BY p.synced_at DESC, p.source_pk ASC
+		ORDER BY %s
 		LIMIT $%d OFFSET $%d
-	`, whereClause, argPos, argPos+1)
+	`, whereClause, orderSQL, argPos, argPos+1)
 	args = append(args, limit, offset)
 
 	rows, err := s.pool.Query(ctx, listSQL, args...)
@@ -1081,4 +1180,110 @@ func (s *Service) emitCloudEvent(ctx context.Context, evtType, orgID, spaceID, s
 func isPGUniqueViolation(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+}
+
+// bindSafeProjectionExtraWhereSQL validates a parameterized SQL predicate (such as Ontology OSP/Filter
+// pushdown) against SQL injection outside single-quoted literals and rebinds $1..$N starting at startArgPos.
+func bindSafeProjectionExtraWhereSQL(rawSQL string, extraArgs []any, startArgPos int) (string, []any, error) {
+	s := strings.TrimSpace(rawSQL)
+	if len(s) > 4096 {
+		return "", nil, fmt.Errorf("%w: extra_where_sql exceeds max length", ErrInvalidInput)
+	}
+	var (
+		sb            strings.Builder
+		boundArgs     []any
+		inSingleQuote bool
+		parenDepth    int
+		segStart      int
+		nextPos       = startArgPos
+	)
+	sb.Grow(len(s) + 16)
+
+	checkChunk := func(chunk string) error {
+		if strings.ContainsAny(chunk, ";\x00") ||
+			strings.Contains(chunk, "--") ||
+			strings.Contains(chunk, "/*") ||
+			strings.Contains(chunk, "*/") {
+			return fmt.Errorf("%w: forbidden token in extra_where_sql", ErrInvalidInput)
+		}
+		if reForbiddenExtraWhereSQL.MatchString(chunk) {
+			return fmt.Errorf("%w: forbidden SQL keyword in extra_where_sql", ErrInvalidInput)
+		}
+		return nil
+	}
+
+	for i := 0; i < len(s); {
+		ch := s[i]
+		if inSingleQuote {
+			if ch == '\'' {
+				if i+1 < len(s) && s[i+1] == '\'' {
+					i += 2
+					continue
+				}
+				inSingleQuote = false
+				sb.WriteString(s[segStart : i+1])
+				i++
+				segStart = i
+				continue
+			}
+			i++
+			continue
+		}
+		switch ch {
+		case '\'':
+			if err := checkChunk(s[segStart:i]); err != nil {
+				return "", nil, err
+			}
+			sb.WriteString(s[segStart:i])
+			segStart = i
+			inSingleQuote = true
+			i++
+		case '(':
+			parenDepth++
+			i++
+		case ')':
+			parenDepth--
+			if parenDepth < 0 {
+				return "", nil, fmt.Errorf("%w: unbalanced parentheses in extra_where_sql", ErrInvalidInput)
+			}
+			i++
+		case '$':
+			j := i + 1
+			for j < len(s) && s[j] >= '0' && s[j] <= '9' {
+				j++
+			}
+			if j == i+1 {
+				return "", nil, fmt.Errorf("%w: invalid placeholder in extra_where_sql", ErrInvalidInput)
+			}
+			idx, err := strconv.Atoi(s[i+1 : j])
+			if err != nil || idx < 1 || idx > len(extraArgs) {
+				return "", nil, fmt.Errorf("%w: placeholder $%s out of range (args=%d)", ErrInvalidInput, s[i+1:j], len(extraArgs))
+			}
+			if err := checkChunk(s[segStart:i]); err != nil {
+				return "", nil, err
+			}
+			sb.WriteString(s[segStart:i])
+			sb.WriteByte('$')
+			sb.WriteString(strconv.Itoa(nextPos))
+			nextPos++
+			boundArgs = append(boundArgs, extraArgs[idx-1])
+			i = j
+			segStart = i
+		default:
+			i++
+		}
+	}
+	if inSingleQuote {
+		return "", nil, fmt.Errorf("%w: unterminated string literal in extra_where_sql", ErrInvalidInput)
+	}
+	if parenDepth != 0 {
+		return "", nil, fmt.Errorf("%w: unbalanced parentheses in extra_where_sql", ErrInvalidInput)
+	}
+	if segStart < len(s) {
+		if err := checkChunk(s[segStart:]); err != nil {
+			return "", nil, err
+		}
+		sb.WriteString(s[segStart:])
+	}
+	return sb.String(), boundArgs, nil
 }

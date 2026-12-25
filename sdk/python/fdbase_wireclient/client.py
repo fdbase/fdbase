@@ -19,7 +19,10 @@ from .protocol import (
     CODE_PARSE_ERROR,
     DEFAULT_MAX_FRAME_BYTES,
     JSONRPC_VERSION,
+    METHOD_ACTION_EXECUTE,
     METHOD_COMMAND_INVOKE,
+    METHOD_CONNECTOR_SYNC_BATCH,
+    METHOD_CONNECTOR_WRITEBACK,
     METHOD_EVENT_DELIVER,
     METHOD_HTTP_INVOKE,
     METHOD_PLUGIN_HEALTH,
@@ -30,16 +33,45 @@ from .protocol import (
     METHOD_TOOL_CALL,
     METHOD_TOOL_INVOKE,
     METHOD_TOOL_LIST,
+    AttachmentRef,
+    FrameResponse,
     RPCError,
 )
-from .transport import ReverseWebSocketTransport, Transport, UnixSocketTransport
+from .transport import (
+    ReverseWebSocketTransport,
+    StreamableHTTPTransport,
+    Transport,
+    UnixSocketTransport,
+)
+
+_thread_local = threading.local()
+
+
+def get_frame_attachments() -> list[dict[str, Any]]:
+    """Return any Frame.attachments delivered on the currently executing RPC handler thread."""
+    atts = getattr(_thread_local, "attachments", None)
+    if not atts:
+        return []
+    return list(atts)
+
+
+def _normalize_attachments(attachments: list[dict[str, Any] | AttachmentRef] | None) -> list[dict[str, Any]]:
+    if not attachments:
+        return []
+    out: list[dict[str, Any]] = []
+    for item in attachments:
+        if isinstance(item, AttachmentRef):
+            out.append(item.to_dict())
+        elif isinstance(item, dict):
+            out.append(item)
+    return out
 
 
 @dataclass
 class WireClientConfig:
     slug: str
     version: str = "0.1.0"
-    transport: str = ""  # "unix_socket" | "reverse_ws"
+    transport: str = ""  # "unix_socket" | "reverse_ws" | "streamable_http"
     endpoint: str = ""
     socket_path: str = ""
     token: str = ""
@@ -64,6 +96,7 @@ class _PendingSlot:
     def __init__(self) -> None:
         self.event = threading.Event()
         self.result: Any = None
+        self.attachments: list[dict[str, Any]] = []
         self.error: Exception | None = None
 
 
@@ -87,6 +120,9 @@ class WireClient:
         self._default_command_handler: Callable[..., dict[str, Any]] | None = None
         self._event_handler: Callable[..., Any] | None = None
         self._health_handler: Callable[..., dict[str, Any]] | None = None
+        self._connector_sync_batch_handler: Callable[..., Any] | None = None
+        self._connector_writeback_handler: Callable[..., Any] | None = None
+        self._action_execute_handler: Callable[..., Any] | None = None
         self._raw_handlers: dict[str, Callable[..., Any]] = {}
 
         self._transport: Transport | None = None
@@ -149,6 +185,24 @@ class WireClient:
             self._health_handler = fn
         return self
 
+    def handle_connector_sync_batch(self, fn: Callable[..., Any]) -> "WireClient":
+        """Register handler(principal, request, cancel_event) for `connector.sync_batch`."""
+        with self._lock:
+            self._connector_sync_batch_handler = fn
+        return self
+
+    def handle_connector_writeback(self, fn: Callable[..., Any]) -> "WireClient":
+        """Register handler(principal, request, cancel_event) for `connector.writeback`."""
+        with self._lock:
+            self._connector_writeback_handler = fn
+        return self
+
+    def handle_action_execute(self, fn: Callable[..., Any]) -> "WireClient":
+        """Register handler(request, cancel_event) for `action.execute`."""
+        with self._lock:
+            self._action_execute_handler = fn
+        return self
+
     def handle_method(self, method: str, fn: Callable[..., Any]) -> "WireClient":
         key = method.strip()
         if key:
@@ -167,7 +221,23 @@ class WireClient:
         self._stop_event.set()
         self._teardown_session()
 
-    def call(self, method: str, params: Any = None, timeout: float = 5.0) -> Any:
+    def call(
+        self,
+        method: str,
+        params: Any = None,
+        timeout: float = 5.0,
+        attachments: list[dict[str, Any] | AttachmentRef] | None = None,
+    ) -> Any:
+        result, _ = self.call_with_attachments(method, params=params, attachments=attachments, timeout=timeout)
+        return result
+
+    def call_with_attachments(
+        self,
+        method: str,
+        params: Any = None,
+        attachments: list[dict[str, Any] | AttachmentRef] | None = None,
+        timeout: float = 5.0,
+    ) -> tuple[Any, list[dict[str, Any]]]:
         with self._lock:
             tr = self._transport
             if tr is None:
@@ -180,6 +250,9 @@ class WireClient:
         frame: dict[str, Any] = {"jsonrpc": JSONRPC_VERSION, "id": req_id, "method": method}
         if params is not None:
             frame["params"] = params
+        norm_atts = _normalize_attachments(attachments)
+        if norm_atts:
+            frame["attachments"] = norm_atts
 
         try:
             tr.write_frame(json.dumps(frame, separators=(",", ":")).encode("utf-8"))
@@ -194,9 +267,14 @@ class WireClient:
             raise TimeoutError(f"wireclient: rpc {method} timed out")
         if slot.error is not None:
             raise slot.error
-        return slot.result
+        return slot.result, slot.attachments
 
-    def notify(self, method: str, params: Any = None) -> None:
+    def notify(
+        self,
+        method: str,
+        params: Any = None,
+        attachments: list[dict[str, Any] | AttachmentRef] | None = None,
+    ) -> None:
         with self._lock:
             tr = self._transport
         if tr is None:
@@ -204,10 +282,27 @@ class WireClient:
         frame: dict[str, Any] = {"jsonrpc": JSONRPC_VERSION, "method": method}
         if params is not None:
             frame["params"] = params
+        norm_atts = _normalize_attachments(attachments)
+        if norm_atts:
+            frame["attachments"] = norm_atts
         tr.write_frame(json.dumps(frame, separators=(",", ":")).encode("utf-8"))
 
-    def dispatch(self, method: str, params: Any, cancel_event: threading.Event | None = None) -> Any:
+    def dispatch(
+        self,
+        method: str,
+        params: Any,
+        cancel_event: threading.Event | None = None,
+        attachments: list[dict[str, Any]] | None = None,
+    ) -> Any:
         cancel = cancel_event or threading.Event()
+        prev_atts = getattr(_thread_local, "attachments", None)
+        _thread_local.attachments = list(attachments) if attachments else []
+        try:
+            return self._dispatch_inner(method, params, cancel)
+        finally:
+            _thread_local.attachments = prev_atts
+
+    def _dispatch_inner(self, method: str, params: Any, cancel: threading.Event) -> Any:
         if method == METHOD_PLUGIN_HEALTH:
             return self._current_health()
         if method == METHOD_TOOL_LIST:
@@ -262,6 +357,67 @@ class WireClient:
                 raise RPCError(CODE_INVALID_PARAMS, "invalid event.deliver params")
             fn(params.get("event"), cancel)
             return {"ok": True}
+        if method == METHOD_CONNECTOR_SYNC_BATCH:
+            with self._lock:
+                fn = self._connector_sync_batch_handler
+            if fn is None:
+                raise RPCError(CODE_METHOD_NOT_FOUND, f'no handler registered for "{method}"')
+            req = params.get("request") if isinstance(params, dict) else None
+            if (
+                not isinstance(req, dict)
+                or not isinstance(req.get("connector_id"), str)
+                or not req["connector_id"].strip()
+                or not isinstance(req.get("space_slug"), str)
+                or not req["space_slug"].strip()
+                or not isinstance(req.get("source_table"), str)
+                or not req["source_table"].strip()
+                or not isinstance(req.get("sync_mode"), str)
+                or not req["sync_mode"].strip()
+            ):
+                raise RPCError(CODE_INVALID_PARAMS, "invalid connector.sync_batch params")
+            return fn(params.get("principal") or {}, req, cancel)
+        if method == METHOD_CONNECTOR_WRITEBACK:
+            with self._lock:
+                fn = self._connector_writeback_handler
+            if fn is None:
+                raise RPCError(CODE_METHOD_NOT_FOUND, f'no handler registered for "{method}"')
+            req = params.get("request") if isinstance(params, dict) else None
+            if (
+                not isinstance(req, dict)
+                or not isinstance(req.get("request_id"), str)
+                or not req["request_id"].strip()
+                or not isinstance(req.get("connector_id"), str)
+                or not req["connector_id"].strip()
+                or not isinstance(req.get("space_slug"), str)
+                or not req["space_slug"].strip()
+                or not isinstance(req.get("operation"), str)
+                or not req["operation"].strip()
+            ):
+                raise RPCError(CODE_INVALID_PARAMS, "invalid connector.writeback params")
+            return fn(params.get("principal") or {}, req, cancel)
+        if method == METHOD_ACTION_EXECUTE:
+            with self._lock:
+                fn = self._action_execute_handler
+            if fn is None:
+                raise RPCError(CODE_METHOD_NOT_FOUND, f'no handler registered for "{method}"')
+            req = params.get("request") if isinstance(params, dict) else None
+            principal = req.get("principal") if isinstance(req, dict) else None
+            if (
+                not isinstance(req, dict)
+                or not isinstance(req.get("execution_id"), str)
+                or not req["execution_id"].strip()
+                or not isinstance(req.get("namespace"), str)
+                or not req["namespace"].strip()
+                or not isinstance(req.get("action_type"), str)
+                or not req["action_type"].strip()
+                or not isinstance(req.get("space_slug"), str)
+                or not req["space_slug"].strip()
+                or not isinstance(principal, dict)
+                or not isinstance(principal.get("user_id"), str)
+                or not principal["user_id"].strip()
+            ):
+                raise RPCError(CODE_INVALID_PARAMS, "invalid action.execute params")
+            return fn(req, cancel)
 
         with self._lock:
             raw_fn = self._raw_handlers.get(method)
@@ -306,6 +462,13 @@ class WireClient:
             )
         if self.cfg.transport == "reverse_ws":
             return ReverseWebSocketTransport.connect(
+                self.cfg.endpoint,
+                token=self.cfg.token,
+                timeout=self.cfg.handshake_timeout,
+                max_bytes=self.cfg.max_frame_bytes,
+            )
+        if self.cfg.transport == "streamable_http":
+            return StreamableHTTPTransport.connect(
                 self.cfg.endpoint,
                 token=self.cfg.token,
                 timeout=self.cfg.handshake_timeout,
@@ -413,6 +576,12 @@ class WireClient:
                     cap_set.add(METHOD_EVENT_DELIVER)
                 if self._command_handlers or self._default_command_handler:
                     cap_set.add(METHOD_COMMAND_INVOKE)
+                if self._connector_sync_batch_handler:
+                    cap_set.add(METHOD_CONNECTOR_SYNC_BATCH)
+                if self._connector_writeback_handler:
+                    cap_set.add(METHOD_CONNECTOR_WRITEBACK)
+                if self._action_execute_handler:
+                    cap_set.add(METHOD_ACTION_EXECUTE)
                 caps = sorted(cap_set)
 
             params: dict[str, Any] = {
@@ -496,6 +665,9 @@ class WireClient:
                     slot.error = RPCError(err.get("code", CODE_INTERNAL_ERROR), err.get("message", "rpc error"), err.get("data"))
                 else:
                     slot.result = frame.get("result")
+                    raw_atts = frame.get("attachments")
+                    if isinstance(raw_atts, list):
+                        slot.attachments = raw_atts
                 slot.event.set()
             return
 
@@ -529,11 +701,24 @@ class WireClient:
                     return
                 self._in_flight[req_id] = cancel_ev
 
+        incoming_attachments = frame.get("attachments") if isinstance(frame.get("attachments"), list) else None
+
         def worker() -> None:
             try:
-                result = self.dispatch(method, frame.get("params"), cancel_ev)
+                raw_result = self.dispatch(method, frame.get("params"), cancel_ev, attachments=incoming_attachments)
                 if req_id:
-                    self._send_json(tr, {"jsonrpc": JSONRPC_VERSION, "id": req_id, "result": result})
+                    if isinstance(raw_result, FrameResponse):
+                        resp_frame: dict[str, Any] = {
+                            "jsonrpc": JSONRPC_VERSION,
+                            "id": req_id,
+                            "result": raw_result.result,
+                        }
+                        atts = raw_result.normalized_attachments()
+                        if atts:
+                            resp_frame["attachments"] = atts
+                        self._send_json(tr, resp_frame)
+                    else:
+                        self._send_json(tr, {"jsonrpc": JSONRPC_VERSION, "id": req_id, "result": raw_result})
             except RPCError as rpc_err:
                 if req_id:
                     self._send_json(tr, {"jsonrpc": JSONRPC_VERSION, "id": req_id, "error": rpc_err.to_dict()})

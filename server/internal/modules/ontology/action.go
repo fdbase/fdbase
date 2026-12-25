@@ -344,7 +344,9 @@ func (s *Service) OnApprovalDecided(ctx context.Context, evt extsdk.ApprovalEven
 	return err
 }
 
-// RollbackActionExecution reverses local `mutate_object` effects recorded in `snapshot_before_json`.
+// RollbackActionExecution atomically claims and reverses all local effects recorded in `snapshot_before_json`
+// (`create_object`, `mutate_object`, `delete_object`, `create_link`, `delete_link`) in reverse order.
+// A CAS lock (`WHERE ... AND status = 'succeeded'`) prevents concurrent replay rollbacks.
 func (s *Service) RollbackActionExecution(
 	ctx context.Context,
 	orgID, spaceID, executionID string,
@@ -364,27 +366,40 @@ func (s *Service) RollbackActionExecution(
 	if err != nil {
 		return nil, err
 	}
-	nativeTbl, _, _, _, _ := s.getBackends()
-	for i := len(execRec.SnapshotBefore) - 1; i >= 0; i-- {
-		snap := execRec.SnapshotBefore[i]
-		if snap.Kind == extsdk.EffectMutateObject && snap.ObjectType != "" && snap.ObjectID != "" && len(snap.Before) > 0 {
-			objDef, ok := findObjectType(&schemaRec.Effective, snap.ObjectType)
-			if !ok || objDef.Backing.Kind != extsdk.BackingKindNativeTable || nativeTbl == nil {
-				continue
-			}
-			if _, err := nativeTbl.UpsertTableRow(ctx, spaceID, objDef.Backing.TableSlug, principal, snap.ObjectID, snap.Before); err != nil {
-				return nil, fmt.Errorf("ontology: rollback object %s/%s: %w", snap.ObjectType, snap.ObjectID, err)
-			}
-		}
-	}
-	_, err = s.pool.Exec(ctx, `
+
+	// Atomically claim the execution with a DB CAS lock so concurrent callers cannot double-rollback.
+	tag, err := s.pool.Exec(ctx, `
 		UPDATE ontology_action_executions
 		SET status = 'rolled_back'
-		WHERE id = $1::uuid AND space_id = $2::uuid
+		WHERE id = $1::uuid AND space_id = $2::uuid AND status = 'succeeded'
 	`, executionID, spaceID)
 	if err != nil {
 		return nil, err
 	}
+	if tag.RowsAffected() == 0 {
+		return nil, fmt.Errorf("%w: action execution %q is no longer in succeeded state", ErrConflict, executionID)
+	}
+
+	spaceSlug := "org-all"
+	_, _, spaces, _ := s.getGovBridges()
+	if spaces != nil {
+		if sl, _, sErr := spaces.ResolveSpaceSlug(ctx, spaceID); sErr == nil && sl != "" {
+			spaceSlug = sl
+		}
+	}
+
+	if err := s.reverseSnapshotItems(ctx, spaceID, spaceSlug, &schemaRec.Effective, principal, execRec.SnapshotBefore, true); err != nil {
+		// Restore status back to succeeded if rollback did not complete cleanly so state does not falsely claim rolled_back.
+		restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_, _ = s.pool.Exec(restoreCtx, `
+			UPDATE ontology_action_executions
+			SET status = 'succeeded'
+			WHERE id = $1::uuid AND space_id = $2::uuid AND status = 'rolled_back'
+		`, executionID, spaceID)
+		return nil, err
+	}
+
 	s.recordAudit(ctx, AuditRecordParams{
 		OrgID:      orgID,
 		SpaceID:    spaceID,
@@ -396,6 +411,141 @@ func (s *Service) RollbackActionExecution(
 		Detail:     map[string]any{"namespace": execRec.Namespace, "action_type": execRec.ActionType},
 	})
 	return s.GetActionExecution(ctx, spaceID, executionID)
+}
+
+func sanitizeRestoreProps(props map[string]any) map[string]any {
+	out := cloneMapShallow(props)
+	delete(out, "_record_id")
+	return out
+}
+
+func extractLinkSnapshotMeta(before map[string]any) (existed bool, hasMarker bool, meta map[string]any) {
+	if before == nil {
+		return false, false, nil
+	}
+	if rawExisted, ok := before["_existed"]; ok {
+		if b, isBool := rawExisted.(bool); isBool {
+			var m map[string]any
+			if rawMeta, ok := before["metadata"].(map[string]any); ok {
+				m = cloneMapShallow(rawMeta)
+			}
+			return b, true, m
+		}
+	}
+	return true, false, cloneMapShallow(before)
+}
+
+// reverseSnapshotItems applies reverse-order Saga compensation / rollback over recorded snapshots.
+// When failFast is true (explicit RollbackActionExecution), it returns on the first error;
+// when failFast is false (automatic failure Saga compensation), it attempts all remaining steps and joins errors.
+func (s *Service) reverseSnapshotItems(
+	ctx context.Context,
+	spaceID, spaceSlug string,
+	schema *extsdk.OntologySchema,
+	principal extsdk.Principal,
+	snapshots []StagingDiffItem,
+	failFast bool,
+) error {
+	nativeTbl, _, _, _, _ := s.getBackends()
+	var errs []error
+	recordErr := func(err error) bool {
+		if err == nil {
+			return false
+		}
+		errs = append(errs, err)
+		return failFast
+	}
+
+	for i := len(snapshots) - 1; i >= 0; i-- {
+		snap := snapshots[i]
+		switch snap.Kind {
+		case extsdk.EffectMutateObject:
+			if snap.ObjectType == "" || snap.ObjectID == "" || len(snap.Before) == 0 {
+				continue
+			}
+			objDef, ok := findObjectType(schema, snap.ObjectType)
+			if !ok || objDef.Backing.Kind != extsdk.BackingKindNativeTable || nativeTbl == nil {
+				continue
+			}
+			if _, err := nativeTbl.UpsertTableRow(ctx, spaceID, objDef.Backing.TableSlug, principal, snap.ObjectID, sanitizeRestoreProps(snap.Before)); err != nil {
+				if recordErr(fmt.Errorf("ontology: rollback mutate_object %s/%s: %w", snap.ObjectType, snap.ObjectID, err)) {
+					return errs[0]
+				}
+			}
+
+		case extsdk.EffectCreateObject:
+			if snap.ObjectType == "" || snap.ObjectID == "" {
+				continue
+			}
+			objDef, ok := findObjectType(schema, snap.ObjectType)
+			if !ok || objDef.Backing.Kind != extsdk.BackingKindNativeTable || nativeTbl == nil {
+				continue
+			}
+			if err := nativeTbl.DeleteTableRow(ctx, spaceID, objDef.Backing.TableSlug, snap.ObjectID, principal); err != nil {
+				if !errors.Is(err, ErrNotFound) {
+					if recordErr(fmt.Errorf("ontology: rollback create_object %s/%s: %w", snap.ObjectType, snap.ObjectID, err)) {
+						return errs[0]
+					}
+				}
+			}
+
+		case extsdk.EffectDeleteObject:
+			if snap.ObjectType == "" || len(snap.Before) == 0 {
+				continue
+			}
+			objDef, ok := findObjectType(schema, snap.ObjectType)
+			if !ok || objDef.Backing.Kind != extsdk.BackingKindNativeTable || nativeTbl == nil {
+				continue
+			}
+			restoreData := sanitizeRestoreProps(snap.Before)
+			if _, err := nativeTbl.UpsertTableRow(ctx, spaceID, objDef.Backing.TableSlug, principal, snap.ObjectID, restoreData); err != nil {
+				if errors.Is(err, ErrNotFound) && snap.ObjectID != "" {
+					// Backends backed by soft-delete tables cannot update deleted rows by ID; recreate with pre-delete payload.
+					if _, recreateErr := nativeTbl.UpsertTableRow(ctx, spaceID, objDef.Backing.TableSlug, principal, "", restoreData); recreateErr != nil {
+						if recordErr(fmt.Errorf("ontology: rollback delete_object recreate %s/%s: %w", snap.ObjectType, snap.ObjectID, recreateErr)) {
+							return errs[0]
+						}
+					}
+				} else if recordErr(fmt.Errorf("ontology: rollback delete_object %s/%s: %w", snap.ObjectType, snap.ObjectID, err)) {
+					return errs[0]
+				}
+			}
+
+		case extsdk.EffectCreateLink:
+			if snap.LinkType == "" || snap.FromID == "" || snap.ToID == "" {
+				continue
+			}
+			existed, hasMarker, prevMeta := extractLinkSnapshotMeta(snap.Before)
+			if hasMarker && existed {
+				if _, err := s.CreateLink(ctx, spaceID, spaceSlug, schema.Namespace, snap.LinkType, snap.FromID, snap.ToID, principal.UserID, prevMeta); err != nil {
+					if recordErr(fmt.Errorf("ontology: rollback create_link restore %s %s->%s: %w", snap.LinkType, snap.FromID, snap.ToID, err)) {
+						return errs[0]
+					}
+				}
+			} else {
+				if err := s.DeleteLink(ctx, spaceID, spaceSlug, schema.Namespace, snap.LinkType, snap.FromID, snap.ToID); err != nil {
+					if recordErr(fmt.Errorf("ontology: rollback create_link delete %s %s->%s: %w", snap.LinkType, snap.FromID, snap.ToID, err)) {
+						return errs[0]
+					}
+				}
+			}
+
+		case extsdk.EffectDeleteLink:
+			if snap.LinkType == "" || snap.FromID == "" || snap.ToID == "" {
+				continue
+			}
+			existed, hasMarker, prevMeta := extractLinkSnapshotMeta(snap.Before)
+			if hasMarker && !existed {
+				continue
+			}
+			if _, err := s.CreateLink(ctx, spaceID, spaceSlug, schema.Namespace, snap.LinkType, snap.FromID, snap.ToID, principal.UserID, prevMeta); err != nil {
+				if recordErr(fmt.Errorf("ontology: rollback delete_link restore %s %s->%s: %w", snap.LinkType, snap.FromID, snap.ToID, err)) {
+					return errs[0]
+				}
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // --- Effects Execution ---
@@ -422,93 +572,179 @@ func (s *Service) commitActionEffects(
 ) (*ActionExecuteResult, error) {
 	nativeTbl, _, extProj, _, wireExec := s.getBackends()
 	outcomes := make([]EffectOutcome, 0, len(actDef.Effects))
+	committedSnapshots := make([]StagingDiffItem, 0, len(actDef.Effects))
 	actionURI := extsdk.FormatActionURI(schema.Namespace, actDef.ID)
+
+	failWithSaga := func(cause error) (*ActionExecuteResult, error) {
+		var compErr error
+		if len(committedSnapshots) > 0 {
+			compCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			compErr = s.reverseSnapshotItems(compCtx, spaceID, spaceSlug, schema, principal, committedSnapshots, false)
+			cancel()
+		}
+		errMsg := cause.Error()
+		if compErr != nil {
+			errMsg = fmt.Sprintf("%s (saga compensation error: %v)", errMsg, compErr)
+		}
+		s.markExecutionFailed(ctx, execID, errMsg)
+		if len(committedSnapshots) > 0 {
+			auditAction := "ontology.action.saga_compensated"
+			detail := map[string]any{
+				"execution_id":      execID,
+				"compensated_steps": len(committedSnapshots),
+				"cause":             cause.Error(),
+			}
+			if compErr != nil {
+				auditAction = "ontology.action.saga_compensation_failed"
+				detail["compensation_error"] = compErr.Error()
+			}
+			auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			s.recordAudit(auditCtx, AuditRecordParams{
+				OrgID:      orgID,
+				SpaceID:    spaceID,
+				ActorType:  "user",
+				ActorID:    principal.UserID,
+				Action:     auditAction,
+				TargetType: "ontology_action",
+				TargetID:   actionURI,
+				Detail:     detail,
+			})
+			cancel()
+		}
+		if compErr != nil {
+			return nil, fmt.Errorf("%w (saga compensation failed: %v)", cause, compErr)
+		}
+		return nil, cause
+	}
 
 	for idx, eff := range actDef.Effects {
 		switch eff.Kind {
 		case extsdk.EffectMutateObject:
 			tm, ok := targetMeta[eff.Target]
 			if !ok {
-				err := fmt.Errorf("%w: missing resolved target %q", ErrActionFailed, eff.Target)
-				s.markExecutionFailed(ctx, execID, err.Error())
-				return nil, err
+				return failWithSaga(fmt.Errorf("%w: missing resolved target %q", ErrActionFailed, eff.Target))
 			}
 			if tm.objectType.Backing.Kind != extsdk.BackingKindNativeTable || nativeTbl == nil {
-				err := fmt.Errorf("%w: mutate_object requires native_table backend for %q", ErrBackingUnavailable, tm.objectType.ID)
-				s.markExecutionFailed(ctx, execID, err.Error())
-				return nil, err
+				return failWithSaga(fmt.Errorf("%w: mutate_object requires native_table backend for %q", ErrBackingUnavailable, tm.objectType.ID))
 			}
 			patch := evalPatchMap(eff.Patch, evalEnv)
+			before := make(map[string]any, len(patch))
+			for k := range patch {
+				before[k] = tm.props[k]
+			}
 			updated, err := nativeTbl.UpsertTableRow(ctx, spaceID, tm.objectType.Backing.TableSlug, principal, tm.objectID, patch)
 			if err != nil {
-				s.markExecutionFailed(ctx, execID, err.Error())
-				return nil, err
+				return failWithSaga(err)
 			}
 			objID := tm.objectID
 			if updated != nil && updated.ID != "" {
 				objID = updated.ID
 			}
+			// Keep in-memory target props fresh so subsequent effects on the same target record accurate prior values.
+			for k, v := range patch {
+				tm.props[k] = v
+			}
+			targetMeta[eff.Target] = tm
+			objURI := FormatObjectURI(spaceSlug, schema.Namespace, tm.objectType.ID, objID)
+			committedSnapshots = append(committedSnapshots, StagingDiffItem{
+				Index:      idx,
+				Kind:       eff.Kind,
+				ObjectType: tm.objectType.ID,
+				ObjectID:   objID,
+				ObjectURI:  objURI,
+				Before:     before,
+			})
 			maskedOut, _ := ApplyPSP(tm.objectType, principal, patch)
 			outcomes = append(outcomes, EffectOutcome{
 				Index:     idx,
 				Kind:      eff.Kind,
 				Status:    "succeeded",
-				ObjectURI: FormatObjectURI(spaceSlug, schema.Namespace, tm.objectType.ID, objID),
+				ObjectURI: objURI,
 				Output:    maskedOut,
 			})
 
 		case extsdk.EffectCreateObject:
 			objDef, ok := findObjectType(schema, eff.ObjectType)
 			if !ok || objDef.Backing.Kind != extsdk.BackingKindNativeTable || nativeTbl == nil {
-				err := fmt.Errorf("%w: create_object requires native_table backend for %q", ErrBackingUnavailable, eff.ObjectType)
-				s.markExecutionFailed(ctx, execID, err.Error())
-				return nil, err
+				return failWithSaga(fmt.Errorf("%w: create_object requires native_table backend for %q", ErrBackingUnavailable, eff.ObjectType))
 			}
 			patch := evalPatchMap(eff.Patch, evalEnv)
 			created, err := nativeTbl.UpsertTableRow(ctx, spaceID, objDef.Backing.TableSlug, principal, "", patch)
 			if err != nil {
-				s.markExecutionFailed(ctx, execID, err.Error())
-				return nil, err
+				return failWithSaga(err)
 			}
 			newID := ""
 			if created != nil {
 				newID = created.ID
 			}
+			objURI := FormatObjectURI(spaceSlug, schema.Namespace, objDef.ID, newID)
+			committedSnapshots = append(committedSnapshots, StagingDiffItem{
+				Index:      idx,
+				Kind:       eff.Kind,
+				ObjectType: objDef.ID,
+				ObjectID:   newID,
+				ObjectURI:  objURI,
+			})
 			maskedOut, _ := ApplyPSP(objDef, principal, patch)
 			outcomes = append(outcomes, EffectOutcome{
 				Index:     idx,
 				Kind:      eff.Kind,
 				Status:    "succeeded",
-				ObjectURI: FormatObjectURI(spaceSlug, schema.Namespace, objDef.ID, newID),
+				ObjectURI: objURI,
 				Output:    maskedOut,
 			})
 
 		case extsdk.EffectDeleteObject:
 			tm, ok := targetMeta[eff.Target]
 			if !ok || tm.objectType.Backing.Kind != extsdk.BackingKindNativeTable || nativeTbl == nil {
-				err := fmt.Errorf("%w: delete_object requires native_table backend", ErrBackingUnavailable)
-				s.markExecutionFailed(ctx, execID, err.Error())
-				return nil, err
+				return failWithSaga(fmt.Errorf("%w: delete_object requires native_table backend", ErrBackingUnavailable))
 			}
+			beforeDelete := sanitizeRestoreProps(tm.props)
 			if err := nativeTbl.DeleteTableRow(ctx, spaceID, tm.objectType.Backing.TableSlug, tm.objectID, principal); err != nil {
-				s.markExecutionFailed(ctx, execID, err.Error())
-				return nil, err
+				return failWithSaga(err)
 			}
+			objURI := FormatObjectURI(spaceSlug, schema.Namespace, tm.objectType.ID, tm.objectID)
+			committedSnapshots = append(committedSnapshots, StagingDiffItem{
+				Index:      idx,
+				Kind:       eff.Kind,
+				ObjectType: tm.objectType.ID,
+				ObjectID:   tm.objectID,
+				ObjectURI:  objURI,
+				Before:     beforeDelete,
+			})
 			outcomes = append(outcomes, EffectOutcome{
 				Index:     idx,
 				Kind:      eff.Kind,
 				Status:    "succeeded",
-				ObjectURI: FormatObjectURI(spaceSlug, schema.Namespace, tm.objectType.ID, tm.objectID),
+				ObjectURI: objURI,
 			})
 
 		case extsdk.EffectCreateLink:
 			fromID := evalStringOrExpr(eff.From, evalEnv)
 			toID := evalStringOrExpr(eff.To, evalEnv)
+			existingLink, err := s.getLinkByEndpoints(ctx, spaceID, schema.Namespace, eff.LinkType, fromID, toID)
+			if err != nil {
+				return failWithSaga(err)
+			}
 			link, err := s.CreateLink(ctx, spaceID, spaceSlug, schema.Namespace, eff.LinkType, fromID, toID, principal.UserID, nil)
 			if err != nil {
-				s.markExecutionFailed(ctx, execID, err.Error())
-				return nil, err
+				return failWithSaga(err)
 			}
+			var beforeLink map[string]any
+			if existingLink != nil {
+				beforeLink = map[string]any{
+					"_existed": true,
+					"metadata": cloneMapShallow(existingLink.Metadata),
+				}
+			}
+			committedSnapshots = append(committedSnapshots, StagingDiffItem{
+				Index:    idx,
+				Kind:     eff.Kind,
+				LinkType: eff.LinkType,
+				FromID:   fromID,
+				ToID:     toID,
+				Before:   beforeLink,
+			})
 			outcomes = append(outcomes, EffectOutcome{
 				Index:  idx,
 				Kind:   eff.Kind,
@@ -519,10 +755,28 @@ func (s *Service) commitActionEffects(
 		case extsdk.EffectDeleteLink:
 			fromID := evalStringOrExpr(eff.From, evalEnv)
 			toID := evalStringOrExpr(eff.To, evalEnv)
-			if err := s.DeleteLink(ctx, spaceID, spaceSlug, schema.Namespace, eff.LinkType, fromID, toID); err != nil {
-				s.markExecutionFailed(ctx, execID, err.Error())
-				return nil, err
+			existingLink, err := s.getLinkByEndpoints(ctx, spaceID, schema.Namespace, eff.LinkType, fromID, toID)
+			if err != nil {
+				return failWithSaga(err)
 			}
+			if err := s.DeleteLink(ctx, spaceID, spaceSlug, schema.Namespace, eff.LinkType, fromID, toID); err != nil {
+				return failWithSaga(err)
+			}
+			beforeLink := map[string]any{"_existed": false}
+			if existingLink != nil {
+				beforeLink = map[string]any{
+					"_existed": true,
+					"metadata": cloneMapShallow(existingLink.Metadata),
+				}
+			}
+			committedSnapshots = append(committedSnapshots, StagingDiffItem{
+				Index:    idx,
+				Kind:     eff.Kind,
+				LinkType: eff.LinkType,
+				FromID:   fromID,
+				ToID:     toID,
+				Before:   beforeLink,
+			})
 			outcomes = append(outcomes, EffectOutcome{
 				Index:  idx,
 				Kind:   eff.Kind,
@@ -544,17 +798,14 @@ func (s *Service) commitActionEffects(
 			}
 			outcome, err := s.dispatchWriteback(ctx, orgID, spaceID, principal, wbReq, extProj, wireExec)
 			if err != nil {
-				s.markExecutionFailed(ctx, execID, err.Error())
-				return nil, err
+				return failWithSaga(err)
 			}
 			outcome.Index = idx
 			outcomes = append(outcomes, outcome)
 
 		case extsdk.EffectWireFunction:
 			if wireExec == nil {
-				err := fmt.Errorf("%w: wire_function %s.%s requires wire action executor", ErrBackingUnavailable, eff.PluginSlug, eff.FunctionName)
-				s.markExecutionFailed(ctx, execID, err.Error())
-				return nil, err
+				return failWithSaga(fmt.Errorf("%w: wire_function %s.%s requires wire action executor", ErrBackingUnavailable, eff.PluginSlug, eff.FunctionName))
 			}
 			wReq := extsdk.ActionExecuteRequest{
 				ExecutionID:  execID,
@@ -570,31 +821,25 @@ func (s *Service) commitActionEffects(
 			}
 			wResp, err := wireExec.ExecuteAction(ctx, eff.PluginSlug, wReq)
 			if err != nil {
-				s.markExecutionFailed(ctx, execID, err.Error())
-				return nil, fmt.Errorf("ontology: wire action %s/%s: %w", eff.PluginSlug, eff.FunctionName, err)
+				return failWithSaga(fmt.Errorf("ontology: wire action %s/%s: %w", eff.PluginSlug, eff.FunctionName, err))
 			}
 			if wResp != nil && (wResp.Status == "failed" || wResp.Status == "rejected") {
 				msg := wResp.Error
 				if msg == "" {
 					msg = "wire function returned status " + wResp.Status
 				}
-				s.markExecutionFailed(ctx, execID, msg)
-				return nil, fmt.Errorf("%w: %s", ErrActionFailed, msg)
+				return failWithSaga(fmt.Errorf("%w: %s", ErrActionFailed, msg))
 			}
 			// Apply mutations, writebacks, and events returned by the Function-Backed Action
-			// with strict schema validation, OSP row authorization, and anti-spoofing overrides.
+			// with strict schema validation, OSP row authorization, Saga snapshots, and anti-spoofing overrides.
 			if wResp != nil {
 				for _, m := range wResp.Mutations {
 					objDef, ok := findObjectType(schema, m.ObjectType)
 					if !ok {
-						err := fmt.Errorf("%w: wire_function returned undeclared objectType %q", ErrPolicyViolation, m.ObjectType)
-						s.markExecutionFailed(ctx, execID, err.Error())
-						return nil, err
+						return failWithSaga(fmt.Errorf("%w: wire_function returned undeclared objectType %q", ErrPolicyViolation, m.ObjectType))
 					}
 					if objDef.Backing.Kind != extsdk.BackingKindNativeTable || nativeTbl == nil {
-						err := fmt.Errorf("%w: wire_function mutation requires native_table for %q", ErrBackingUnavailable, m.ObjectType)
-						s.markExecutionFailed(ctx, execID, err.Error())
-						return nil, err
+						return failWithSaga(fmt.Errorf("%w: wire_function mutation requires native_table for %q", ErrBackingUnavailable, m.ObjectType))
 					}
 					// Validate every patch key against ObjectType schema.
 					if len(m.Patch) > 0 {
@@ -604,30 +849,75 @@ func (s *Service) commitActionEffects(
 						}
 						for k := range m.Patch {
 							if _, exists := allowedKeys[k]; !exists {
-								err := fmt.Errorf("%w: wire_function patch references unknown property %q on %q", ErrPolicyViolation, k, m.ObjectType)
-								s.markExecutionFailed(ctx, execID, err.Error())
-								return nil, err
+								return failWithSaga(fmt.Errorf("%w: wire_function patch references unknown property %q on %q", ErrPolicyViolation, k, m.ObjectType))
 							}
 						}
 					}
-					// Enforce OSP on targeted existing objects before mutate/delete!
+					// Enforce OSP on targeted existing objects before mutate/delete and capture pre-mutation snapshot!
+					var existingRow *authorizedRow
 					if m.Kind == extsdk.EffectMutateObject || m.Kind == extsdk.EffectDeleteObject {
-						if _, ospErr := s.fetchSingleAuthorizedRow(ctx, spaceID, spaceSlug, principal, objDef, m.ObjectID); ospErr != nil {
-							s.markExecutionFailed(ctx, execID, ospErr.Error())
-							return nil, ospErr
+						var ospErr error
+						existingRow, ospErr = s.fetchSingleAuthorizedRow(ctx, spaceID, spaceSlug, principal, objDef, m.ObjectID)
+						if ospErr != nil {
+							return failWithSaga(ospErr)
 						}
 					}
 					switch m.Kind {
-					case extsdk.EffectMutateObject, extsdk.EffectCreateObject:
-						if _, mErr := nativeTbl.UpsertTableRow(ctx, spaceID, objDef.Backing.TableSlug, principal, m.ObjectID, m.Patch); mErr != nil {
-							s.markExecutionFailed(ctx, execID, mErr.Error())
-							return nil, mErr
+					case extsdk.EffectMutateObject:
+						before := make(map[string]any, len(m.Patch))
+						if existingRow != nil {
+							for k := range m.Patch {
+								before[k] = existingRow.props[k]
+							}
 						}
+						updated, mErr := nativeTbl.UpsertTableRow(ctx, spaceID, objDef.Backing.TableSlug, principal, m.ObjectID, m.Patch)
+						if mErr != nil {
+							return failWithSaga(mErr)
+						}
+						objID := m.ObjectID
+						if updated != nil && updated.ID != "" {
+							objID = updated.ID
+						}
+						committedSnapshots = append(committedSnapshots, StagingDiffItem{
+							Index:      idx,
+							Kind:       extsdk.EffectMutateObject,
+							ObjectType: objDef.ID,
+							ObjectID:   objID,
+							ObjectURI:  FormatObjectURI(spaceSlug, schema.Namespace, objDef.ID, objID),
+							Before:     before,
+						})
+					case extsdk.EffectCreateObject:
+						created, mErr := nativeTbl.UpsertTableRow(ctx, spaceID, objDef.Backing.TableSlug, principal, m.ObjectID, m.Patch)
+						if mErr != nil {
+							return failWithSaga(mErr)
+						}
+						newID := m.ObjectID
+						if created != nil && created.ID != "" {
+							newID = created.ID
+						}
+						committedSnapshots = append(committedSnapshots, StagingDiffItem{
+							Index:      idx,
+							Kind:       extsdk.EffectCreateObject,
+							ObjectType: objDef.ID,
+							ObjectID:   newID,
+							ObjectURI:  FormatObjectURI(spaceSlug, schema.Namespace, objDef.ID, newID),
+						})
 					case extsdk.EffectDeleteObject:
-						if mErr := nativeTbl.DeleteTableRow(ctx, spaceID, objDef.Backing.TableSlug, m.ObjectID, principal); mErr != nil {
-							s.markExecutionFailed(ctx, execID, mErr.Error())
-							return nil, mErr
+						var beforeDel map[string]any
+						if existingRow != nil {
+							beforeDel = sanitizeRestoreProps(existingRow.props)
 						}
+						if mErr := nativeTbl.DeleteTableRow(ctx, spaceID, objDef.Backing.TableSlug, m.ObjectID, principal); mErr != nil {
+							return failWithSaga(mErr)
+						}
+						committedSnapshots = append(committedSnapshots, StagingDiffItem{
+							Index:      idx,
+							Kind:       extsdk.EffectDeleteObject,
+							ObjectType: objDef.ID,
+							ObjectID:   m.ObjectID,
+							ObjectURI:  FormatObjectURI(spaceSlug, schema.Namespace, objDef.ID, m.ObjectID),
+							Before:     beforeDel,
+						})
 					}
 				}
 				for wbIdx, wb := range wResp.Writebacks {
@@ -640,8 +930,7 @@ func (s *Service) commitActionEffects(
 					wb.ActorID = principal.UserID
 					wb.ActionID = schema.Namespace + "." + actDef.ID
 					if _, wbErr := s.dispatchWriteback(ctx, orgID, spaceID, principal, wb, extProj, wireExec); wbErr != nil {
-						s.markExecutionFailed(ctx, execID, wbErr.Error())
-						return nil, wbErr
+						return failWithSaga(wbErr)
 					}
 				}
 				for _, em := range wResp.Events {
@@ -682,9 +971,12 @@ func (s *Service) commitActionEffects(
 		}
 	}
 
-	// Mark execution succeeded with full reversible snapshot and outcomes.
+	// Mark execution succeeded with full authoritative reversible snapshot and outcomes.
+	if len(committedSnapshots) == 0 && len(snapshotBefore) > 0 {
+		committedSnapshots = snapshotBefore
+	}
 	effectsJSON, _ := json.Marshal(outcomes)
-	snapJSON, _ := json.Marshal(snapshotBefore)
+	snapJSON, _ := json.Marshal(committedSnapshots)
 	_, _ = s.pool.Exec(ctx, `
 		UPDATE ontology_action_executions
 		SET status = 'succeeded',
@@ -737,7 +1029,8 @@ func (s *Service) dispatchWriteback(
 	wireExec WireActionExecutor,
 ) (EffectOutcome, error) {
 	if extProj != nil {
-		resp, err := extProj.EnqueueWriteback(ctx, req)
+		wbCtx := WithWritebackTenant(ctx, orgID, spaceID)
+		resp, err := extProj.EnqueueWriteback(wbCtx, req)
 		if err != nil {
 			return EffectOutcome{}, err
 		}
@@ -1280,7 +1573,9 @@ func (s *Service) markExecutionFailed(ctx context.Context, execID, msg string) {
 	if s == nil || s.pool == nil {
 		return
 	}
-	_, _ = s.pool.Exec(ctx, `
+	failCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_, _ = s.pool.Exec(failCtx, `
 		UPDATE ontology_action_executions
 		SET status = 'failed', error_message = $1, completed_at = now()
 		WHERE id = $2::uuid

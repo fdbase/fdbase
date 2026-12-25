@@ -1116,6 +1116,174 @@ func flipCompareOp(op polTokKind) polTokKind {
 	}
 }
 
+// CompileFiltersSQL compiles pushable structured FilterClauses into a strictly parameterized
+// PostgreSQL WHERE predicate over `jsonbCol` (`data` or `payload_jsonb`).
+// Filters targeting formula properties, properties with non-nil defaults, or unsupported operators
+// are returned in `remaining` for in-memory evaluation so semantics remain 100% exact.
+func CompileFiltersSQL(
+	filters []FilterClause,
+	objDef extsdk.ObjectTypeDef,
+	jsonbCol string,
+	startArgIdx int,
+) (sqlOut string, argsOut []any, pushed []FilterClause, remaining []FilterClause, alwaysFalse bool, err error) {
+	if len(filters) == 0 {
+		return "", nil, nil, nil, false, nil
+	}
+	if !isSafeJSONBColIdent(jsonbCol) {
+		return "", nil, nil, nil, false, fmt.Errorf("%w: unsafe jsonb column identifier %q", ErrPolicyViolation, jsonbCol)
+	}
+	if startArgIdx < 1 {
+		startArgIdx = 1
+	}
+
+	propByKey := make(map[string]extsdk.PropertyDef, len(objDef.Properties))
+	for _, pd := range objDef.Properties {
+		propByKey[pd.Key] = pd
+	}
+
+	c := &sqlCompiler{
+		allowedProps: propByKey,
+		jsonbCol:     jsonbCol,
+		nextArg:      startArgIdx,
+		refProps:     make(map[string]struct{}),
+	}
+
+	clauses := make([]string, 0, len(filters))
+	for _, f := range filters {
+		prop := strings.TrimSpace(f.Property)
+		pd, ok := propByKey[prop]
+		if !ok || pd.Type == extsdk.PropTypeFormula || pd.Default != nil || !extsdk.IsValidOntologyIdent(prop) {
+			remaining = append(remaining, f)
+			continue
+		}
+		// Synthetic primary-key aliases not stored inside JSONB are kept in-memory unless mapped explicitly.
+		if prop == "_record_id" {
+			remaining = append(remaining, f)
+			continue
+		}
+		var colExpr string
+		if prop == "source_pk" && jsonbCol == "payload_jsonb" {
+			colExpr = "p.source_pk"
+		} else {
+			colExpr = fmt.Sprintf("(%s->>'%s')", jsonbCol, prop)
+		}
+
+		op := strings.ToLower(strings.TrimSpace(f.Op))
+		var frag sqlBoolFrag
+		switch op {
+		case "", "eq", "=":
+			frag, err = c.compileObjectVsConst(colExpr, tokEq, false, f.Value)
+		case "neq", "!=":
+			frag, err = c.compileObjectVsConst(colExpr, tokNeq, false, f.Value)
+		case "gt", ">":
+			frag, err = c.compileObjectVsConst(colExpr, tokGt, false, f.Value)
+		case "gte", ">=":
+			frag, err = c.compileObjectVsConst(colExpr, tokGte, false, f.Value)
+		case "lt", "<":
+			frag, err = c.compileObjectVsConst(colExpr, tokLt, false, f.Value)
+		case "lte", "<=":
+			frag, err = c.compileObjectVsConst(colExpr, tokLte, false, f.Value)
+		case "in":
+			frag, err = c.compileObjectVsConst(colExpr, tokIn, false, f.Value)
+		case "contains":
+			if f.Value == nil {
+				frag = sqlBoolFrag{sql: "FALSE", isConst: true, constVal: false}
+			} else {
+				ph := c.addArg(fmt.Sprint(f.Value))
+				frag = sqlBoolFrag{sql: fmt.Sprintf("(%s IS NOT NULL AND STRPOS(LOWER(%s), LOWER(%s)) > 0)", colExpr, colExpr, ph)}
+			}
+		default:
+			remaining = append(remaining, f)
+			continue
+		}
+		if err != nil {
+			return "", nil, nil, nil, false, err
+		}
+		pushed = append(pushed, f)
+		if frag.isConst {
+			if !frag.constVal {
+				return "FALSE", nil, pushed, remaining, true, nil
+			}
+			continue
+		}
+		clauses = append(clauses, frag.sql)
+	}
+
+	if len(clauses) == 0 {
+		return "", nil, pushed, remaining, false, nil
+	}
+	return "(" + strings.Join(clauses, " AND ") + ")", c.args, pushed, remaining, false, nil
+}
+
+// CombineParameterizedWhereSQL safely joins two `$1..$N` parameterized SQL WHERE predicates
+// with AND, rebinding placeholders in the second clause so they follow args1.
+func CombineParameterizedWhereSQL(sql1 string, args1 []any, sql2 string, args2 []any) (string, []any) {
+	s1 := strings.TrimSpace(sql1)
+	s2 := strings.TrimSpace(sql2)
+	if s1 == "" || strings.EqualFold(s1, "TRUE") {
+		if s2 == "" || strings.EqualFold(s2, "TRUE") {
+			return "", nil
+		}
+		return s2, append([]any(nil), args2...)
+	}
+	if s2 == "" || strings.EqualFold(s2, "TRUE") {
+		return s1, append([]any(nil), args1...)
+	}
+	shifted := shiftSQLPlaceholders(s2, len(args1))
+	outArgs := make([]any, 0, len(args1)+len(args2))
+	outArgs = append(outArgs, args1...)
+	outArgs = append(outArgs, args2...)
+	return "(" + s1 + ") AND (" + shifted + ")", outArgs
+}
+
+func shiftSQLPlaceholders(rawSQL string, offset int) string {
+	if offset <= 0 || !strings.ContainsRune(rawSQL, '$') {
+		return rawSQL
+	}
+	var sb strings.Builder
+	sb.Grow(len(rawSQL) + 16)
+	inSingleQuote := false
+	for i := 0; i < len(rawSQL); {
+		ch := rawSQL[i]
+		if inSingleQuote {
+			sb.WriteByte(ch)
+			if ch == '\'' {
+				if i+1 < len(rawSQL) && rawSQL[i+1] == '\'' {
+					sb.WriteByte('\'')
+					i += 2
+					continue
+				}
+				inSingleQuote = false
+			}
+			i++
+			continue
+		}
+		if ch == '\'' {
+			inSingleQuote = true
+			sb.WriteByte(ch)
+			i++
+			continue
+		}
+		if ch == '$' {
+			j := i + 1
+			for j < len(rawSQL) && rawSQL[j] >= '0' && rawSQL[j] <= '9' {
+				j++
+			}
+			if j > i+1 {
+				if idx, err := strconv.Atoi(rawSQL[i+1 : j]); err == nil && idx >= 1 {
+					sb.WriteByte('$')
+					sb.WriteString(strconv.Itoa(idx + offset))
+					i = j
+					continue
+				}
+			}
+		}
+		sb.WriteByte(ch)
+		i++
+	}
+	return sb.String()
+}
+
 // --- PSP (Property Security Policy) Field Masking ---
 
 // ApplyPSP deterministically enforces Property Security Policies (propertyMasks) on props

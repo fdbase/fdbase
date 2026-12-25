@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path"
 	"strings"
 	"sync"
@@ -26,9 +27,77 @@ import (
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
-// TablesAdapter adapts *tables.Store to ontology.NativeTableBackend.
+// TablesAdapter adapts *tables.Store to ontology.NativeTableBackend and PagedNativeTableBackend.
 type TablesAdapter struct {
 	Store *tables.Store
+}
+
+func buildTableSorts(fields []tables.Field, reqSorts []ontology.SortSpec) ([]tables.QuerySort, bool) {
+	if len(reqSorts) == 0 {
+		return nil, true
+	}
+	fieldSet := make(map[string]struct{}, len(fields)+3)
+	for _, f := range fields {
+		fieldSet[f.FieldKey] = struct{}{}
+	}
+	fieldSet["auto_number"] = struct{}{}
+	fieldSet["created_at"] = struct{}{}
+	fieldSet["updated_at"] = struct{}{}
+
+	out := make([]tables.QuerySort, 0, len(reqSorts))
+	for _, sp := range reqSorts {
+		key := strings.TrimSpace(sp.Property)
+		if _, ok := fieldSet[key]; !ok {
+			return nil, false
+		}
+		out = append(out, tables.QuerySort{Field: key, Desc: sp.Desc})
+	}
+	return out, true
+}
+
+// QueryTablePage executes a single SQL-pushed query with Filter/Sort/Limit/Offset and exact COUNT(*)
+// when all sort fields are backed by table columns and req.Limit is within tables.MaxQueryLimit.
+func (a *TablesAdapter) QueryTablePage(ctx context.Context, spaceID, tableSlug string, req ontology.TableQueryRequest) (*ontology.BackingQueryPage, error) {
+	if a == nil || a.Store == nil {
+		return nil, ontology.ErrBackingUnavailable
+	}
+	if req.Limit <= 0 || req.Limit > tables.MaxQueryLimit {
+		return &ontology.BackingQueryPage{Pushed: false}, nil
+	}
+	tws, err := a.Store.GetTableBySlug(ctx, spaceID, tableSlug)
+	if err != nil {
+		return nil, err
+	}
+	sorts, allSortable := buildTableSorts(tws.Fields, req.Sort)
+	if !allSortable {
+		return &ontology.BackingQueryPage{Pushed: false}, nil
+	}
+	spaceSeg := strings.TrimSpace(req.SpaceSlug)
+	if spaceSeg == "" {
+		spaceSeg = spaceID
+	}
+	extraSQL, extraArgs := ontology.CombineParameterizedWhereSQL(req.OSPWhereSQL, req.OSPWhereArgs, req.FilterWhereSQL, req.FilterWhereArgs)
+	res, err := a.Store.QueryRecords(ctx, tws.Table.ID, tables.QueryRecordsInput{
+		Limit:            req.Limit,
+		Offset:           max(0, req.Offset),
+		Sorts:            sorts,
+		CanViewSensitive: true, // PSP enforcement happens deterministically inside modules/ontology
+		SkipTotal:        false,
+		ExtraWhereSQL:    extraSQL,
+		ExtraWhereArgs:   extraArgs,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ontology.BackingRecord, 0, len(res.Items))
+	for _, r := range res.Items {
+		out = append(out, tableRecordToBacking(spaceSeg, tws.Table.ID, r))
+	}
+	return &ontology.BackingQueryPage{
+		Records: out,
+		Total:   int(res.Total),
+		Pushed:  true,
+	}, nil
 }
 
 func (a *TablesAdapter) QueryTableRows(ctx context.Context, spaceID, tableSlug string, req ontology.TableQueryRequest) ([]ontology.BackingRecord, error) {
@@ -43,36 +112,67 @@ func (a *TablesAdapter) QueryTableRows(ctx context.Context, spaceID, tableSlug s
 	if spaceSeg == "" {
 		spaceSeg = spaceID
 	}
-	// Push OSP rowFilter down to PostgreSQL 17 via strictly validated ExtraWhereSQL/ExtraWhereArgs
+	extraSQL, extraArgs := ontology.CombineParameterizedWhereSQL(req.OSPWhereSQL, req.OSPWhereArgs, req.FilterWhereSQL, req.FilterWhereArgs)
+	sorts, allSortable := buildTableSorts(tws.Fields, req.Sort)
+	if !allSortable {
+		sorts = nil
+	}
+
+	// Single-query fast path when caller requests a bounded page with Limit <= tables.MaxQueryLimit.
+	if req.Limit > 0 && req.Limit <= tables.MaxQueryLimit {
+		res, err := a.Store.QueryRecords(ctx, tws.Table.ID, tables.QueryRecordsInput{
+			Limit:            req.Limit,
+			Offset:           max(0, req.Offset),
+			Sorts:            sorts,
+			CanViewSensitive: true,
+			SkipTotal:        true,
+			ExtraWhereSQL:    extraSQL,
+			ExtraWhereArgs:   extraArgs,
+		})
+		if err != nil {
+			return nil, err
+		}
+		out := make([]ontology.BackingRecord, 0, len(res.Items))
+		for _, r := range res.Items {
+			out = append(out, tableRecordToBacking(spaceSeg, tws.Table.ID, r))
+		}
+		return out, nil
+	}
+
+	// Push OSP/Filter predicates down to PostgreSQL 17 via strictly validated ExtraWhereSQL/ExtraWhereArgs
 	// so tables with >5,000 raw rows never silently drop authorized rows or scan unauthorized pages.
 	const (
 		pageSize = 500
 		maxScan  = 50000
 	)
 	scanCap := maxScan
-	if req.Limit > 0 {
-		want := req.Offset + req.Limit
-		if want > 0 && want < scanCap {
-			scanCap = want
-		}
+	if req.Limit > 0 && req.Limit < scanCap {
+		scanCap = req.Limit
 	}
 	var (
 		out    []ontology.BackingRecord
 		cursor string
+		offset = max(0, req.Offset)
 	)
 	for len(out) < scanCap {
 		batchLimit := pageSize
 		if rem := scanCap - len(out); rem < batchLimit {
 			batchLimit = rem
 		}
-		res, err := a.Store.QueryRecords(ctx, tws.Table.ID, tables.QueryRecordsInput{
+		qIn := tables.QueryRecordsInput{
 			Limit:            batchLimit,
-			Cursor:           cursor,
+			Sorts:            sorts,
 			CanViewSensitive: true, // PSP enforcement happens deterministically inside modules/ontology
 			SkipTotal:        true,
-			ExtraWhereSQL:    req.OSPWhereSQL,
-			ExtraWhereArgs:   req.OSPWhereArgs,
-		})
+			ExtraWhereSQL:    extraSQL,
+			ExtraWhereArgs:   extraArgs,
+		}
+		if len(sorts) == 0 && offset == 0 {
+			qIn.Cursor = cursor
+		} else {
+			qIn.Offset = offset + len(out)
+		}
+		res, err := a.Store.QueryRecords(ctx, tws.Table.ID, qIn)
 		if err != nil {
 			return nil, err
 		}
@@ -82,10 +182,15 @@ func (a *TablesAdapter) QueryTableRows(ctx context.Context, spaceID, tableSlug s
 				break
 			}
 		}
-		if res.NextCursor == "" || len(res.Items) < batchLimit {
+		if len(res.Items) < batchLimit {
 			break
 		}
-		cursor = res.NextCursor
+		if len(sorts) == 0 && offset == 0 {
+			if res.NextCursor == "" {
+				break
+			}
+			cursor = res.NextCursor
+		}
 	}
 	return out, nil
 }
@@ -122,6 +227,9 @@ func (a *TablesAdapter) UpsertTableRow(ctx context.Context, spaceID, tableSlug s
 		Data:     patch,
 	})
 	if err != nil {
+		if errors.Is(err, tables.ErrNotFound) {
+			return nil, fmt.Errorf("%w: %v", ontology.ErrNotFound, err)
+		}
 		return nil, err
 	}
 	br := tableRecordToBacking(spaceID, tws.Table.ID, rec)
@@ -160,9 +268,23 @@ func tableRecordToBacking(spaceSlugOrID, tableID string, r tables.Record) ontolo
 	}
 }
 
+// DefaultMaxVFSWalkFiles bounds VFSAdapter.walkDir to protect memory on huge directories.
+const DefaultMaxVFSWalkFiles = 5000
+
+// ErrVFSWalkLimitExceeded is returned when VFSAdapter.walkDir exceeds MaxFiles.
+var ErrVFSWalkLimitExceeded = errors.New("ontology/vfs: directory walk exceeded maximum file limit")
+
 // VFSAdapter adapts *kb.VFSService to ontology.VFSAssetBackend.
 type VFSAdapter struct {
-	VFS *kb.VFSService
+	VFS      *kb.VFSService
+	MaxFiles int // defaults to DefaultMaxVFSWalkFiles when <= 0
+}
+
+func (a *VFSAdapter) maxWalkFiles() int {
+	if a != nil && a.MaxFiles > 0 {
+		return a.MaxFiles
+	}
+	return DefaultMaxVFSWalkFiles
 }
 
 func (a *VFSAdapter) ListAssets(ctx context.Context, _, spaceSlug, pathGlob string) ([]ontology.BackingRecord, error) {
@@ -171,25 +293,51 @@ func (a *VFSAdapter) ListAssets(ctx context.Context, _, spaceSlug, pathGlob stri
 	}
 	// Walk directories recursively starting from base prefix before first wildcard.
 	rootDir := globBaseDir(pathGlob)
-	var out []ontology.BackingRecord
-	if err := a.walkDir(ctx, spaceSlug, rootDir, pathGlob, 0, &out); err != nil {
+	var (
+		out          []ontology.BackingRecord
+		scannedFiles int
+	)
+	if err := a.walkDir(ctx, spaceSlug, rootDir, pathGlob, 0, &scannedFiles, a.maxWalkFiles(), &out); err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-func (a *VFSAdapter) walkDir(ctx context.Context, spaceSlug, relDir, pathGlob string, depth int, out *[]ontology.BackingRecord) error {
+func (a *VFSAdapter) walkDir(
+	ctx context.Context,
+	spaceSlug, relDir, pathGlob string,
+	depth int,
+	scannedFiles *int,
+	maxFiles int,
+	out *[]ontology.BackingRecord,
+) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if depth > 8 {
 		return nil
 	}
 	entries, err := a.VFS.ListFiles(ctx, spaceSlug, relDir)
 	if err != nil {
-		return nil
+		// A non-existent glob base subdirectory (e.g. "contracts/*.pdf" before first upload) is simply empty.
+		if depth == 0 && relDir != "" && errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("ontology/vfs: list %q: %w", relDir, err)
 	}
 	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if e.IsDir {
-			_ = a.walkDir(ctx, spaceSlug, e.RelPath, pathGlob, depth+1, out)
+			if err := a.walkDir(ctx, spaceSlug, e.RelPath, pathGlob, depth+1, scannedFiles, maxFiles, out); err != nil {
+				return err
+			}
 			continue
+		}
+		*scannedFiles++
+		if *scannedFiles > maxFiles {
+			return fmt.Errorf("%w (%d)", ErrVFSWalkLimitExceeded, maxFiles)
 		}
 		if matchVFSGlob(pathGlob, e.RelPath) {
 			t := e.UpdatedAt
@@ -319,6 +467,14 @@ func (a *CollabAdapter) ListLinkedURIs(ctx context.Context, spaceID, fromURI, re
 		}
 	}
 	return out, nil
+}
+
+// ListLinkedURIsBatch implements ontology.BatchCollabLinkBackend to eliminate N+1 queries during link traversal.
+func (a *CollabAdapter) ListLinkedURIsBatch(ctx context.Context, spaceID string, fromURIs []string, relation string) (map[string][]string, error) {
+	if a == nil || a.Collab == nil || len(fromURIs) == 0 {
+		return map[string][]string{}, nil
+	}
+	return a.Collab.ListOutboundBacklinksBatch(ctx, spaceID, fromURIs, relation)
 }
 
 // ApprovalsAdapter adapts L1 *approvals.Service to ontology.ApprovalBridge.
@@ -486,6 +642,74 @@ func (a *ConnectorsAdapter) hasAnyBackend() bool {
 	return a.reader != nil || a.enqueuer != nil
 }
 
+func buildProjectionSorts(req ontology.ProjectionQueryRequest) []extsdk.ProjectionSort {
+	if len(req.Sort) == 0 {
+		return []extsdk.ProjectionSort{{Property: "source_pk", Desc: false}}
+	}
+	out := make([]extsdk.ProjectionSort, 0, len(req.Sort))
+	for _, sp := range req.Sort {
+		out = append(out, extsdk.ProjectionSort{
+			Property: sp.Property,
+			Desc:     sp.Desc,
+			Numeric:  req.NumericProps[sp.Property],
+		})
+	}
+	return out
+}
+
+// QueryProjectionsPage executes a single SQL-pushed query with OSP/Filter/Sort/Limit/Offset and exact COUNT(*).
+func (a *ConnectorsAdapter) QueryProjectionsPage(
+	ctx context.Context,
+	spaceID, connectorSlug, sourceTable string,
+	req ontology.ProjectionQueryRequest,
+) (*ontology.BackingQueryPage, error) {
+	a.mu.RLock()
+	reader := a.reader
+	a.mu.RUnlock()
+	if reader == nil {
+		return nil, fmt.Errorf("%w: connectors projection reader is not active", ontology.ErrBackingUnavailable)
+	}
+	if req.Limit <= 0 || req.Limit > 500 {
+		return &ontology.BackingQueryPage{Pushed: false}, nil
+	}
+	var orgID, spaceSlug string
+	if a.store != nil && strings.TrimSpace(spaceID) != "" {
+		if sl, oid, lErr := lookupSpaceByID(ctx, a.store, spaceID); lErr == nil {
+			orgID = oid
+			spaceSlug = sl
+		}
+	}
+	spaceSeg := spaceSlug
+	if spaceSeg == "" {
+		spaceSeg = spaceID
+	}
+
+	extraSQL, extraArgs := ontology.CombineParameterizedWhereSQL(req.OSPWhereSQL, req.OSPWhereArgs, req.FilterWhereSQL, req.FilterWhereArgs)
+	rows, total, err := reader.QueryProjections(ctx, extsdk.ProjectionQueryFilter{
+		OrgID:          orgID,
+		SpaceID:        spaceID,
+		ConnectorSlug:  connectorSlug,
+		SourceTable:    sourceTable,
+		Limit:          req.Limit,
+		Offset:         max(0, req.Offset),
+		ExtraWhereSQL:  extraSQL,
+		ExtraWhereArgs: extraArgs,
+		Sorts:          buildProjectionSorts(req),
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ontology.BackingRecord, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, projectionRowToBacking(spaceSeg, r))
+	}
+	return &ontology.BackingQueryPage{
+		Records: out,
+		Total:   int(total),
+		Pushed:  true,
+	}, nil
+}
+
 func (a *ConnectorsAdapter) QueryProjections(
 	ctx context.Context,
 	spaceID, connectorSlug, sourceTable string,
@@ -509,32 +733,58 @@ func (a *ConnectorsAdapter) QueryProjections(
 		spaceSeg = spaceID
 	}
 
+	extraSQL, extraArgs := ontology.CombineParameterizedWhereSQL(req.OSPWhereSQL, req.OSPWhereArgs, req.FilterWhereSQL, req.FilterWhereArgs)
+	sorts := buildProjectionSorts(req)
+
+	// Single-query fast path when caller asks for a bounded page.
+	if req.Limit > 0 && req.Limit <= 500 {
+		rows, _, err := reader.QueryProjections(ctx, extsdk.ProjectionQueryFilter{
+			OrgID:          orgID,
+			SpaceID:        spaceID,
+			ConnectorSlug:  connectorSlug,
+			SourceTable:    sourceTable,
+			Limit:          req.Limit,
+			Offset:         max(0, req.Offset),
+			ExtraWhereSQL:  extraSQL,
+			ExtraWhereArgs: extraArgs,
+			Sorts:          sorts,
+		})
+		if err != nil {
+			return nil, err
+		}
+		out := make([]ontology.BackingRecord, 0, len(rows))
+		for _, r := range rows {
+			out = append(out, projectionRowToBacking(spaceSeg, r))
+		}
+		return out, nil
+	}
+
 	const (
 		pageSize = 200
 		maxScan  = 50000
 	)
 	scanCap := maxScan
-	if req.Limit > 0 {
-		want := req.Offset + req.Limit
-		if want > 0 && want < scanCap {
-			scanCap = want
-		}
+	if req.Limit > 0 && req.Limit < scanCap {
+		scanCap = req.Limit
 	}
 
 	var out []ontology.BackingRecord
-	offset := 0
+	offset := max(0, req.Offset)
 	for len(out) < scanCap {
 		limit := pageSize
 		if rem := scanCap - len(out); rem < limit {
 			limit = rem
 		}
 		rows, _, err := reader.QueryProjections(ctx, extsdk.ProjectionQueryFilter{
-			OrgID:         orgID,
-			SpaceID:       spaceID,
-			ConnectorSlug: connectorSlug,
-			SourceTable:   sourceTable,
-			Limit:         limit,
-			Offset:        offset,
+			OrgID:          orgID,
+			SpaceID:        spaceID,
+			ConnectorSlug:  connectorSlug,
+			SourceTable:    sourceTable,
+			Limit:          limit,
+			Offset:         offset,
+			ExtraWhereSQL:  extraSQL,
+			ExtraWhereArgs: extraArgs,
+			Sorts:          sorts,
 		})
 		if err != nil {
 			return nil, err
@@ -595,23 +845,44 @@ func (a *ConnectorsAdapter) EnqueueWriteback(ctx context.Context, req extsdk.Wri
 	if enqueuer == nil {
 		return nil, fmt.Errorf("%w: connectors writeback enqueuer is not active", ontology.ErrBackingUnavailable)
 	}
-	var orgID, spaceID string
+	ctxOrgID, ctxSpaceID, _ := ontology.WritebackTenantFromContext(ctx)
+	orgID := strings.TrimSpace(ctxOrgID)
+	spaceID := strings.TrimSpace(ctxSpaceID)
+
 	if a.approvals != nil && strings.TrimSpace(req.ApprovalID) != "" {
-		if appReq, err := a.approvals.Get(ctx, strings.TrimSpace(req.ApprovalID)); err == nil && appReq.ID != "" {
-			orgID = appReq.OrgID
-			spaceID = appReq.SpaceID
-		}
-	}
-	if (orgID == "" || spaceID == "") && a.store != nil && strings.TrimSpace(req.SpaceSlug) != "" {
-		if spaces, err := a.store.ListSpaces(ctx); err == nil {
-			for _, sp := range spaces {
-				if strings.EqualFold(sp.Slug, strings.TrimSpace(req.SpaceSlug)) {
-					orgID = sp.OrgID
-					spaceID = sp.ID
-					break
-				}
+		appReq, err := a.approvals.Get(ctx, strings.TrimSpace(req.ApprovalID))
+		if err == nil && appReq.ID != "" {
+			if orgID != "" && appReq.OrgID != "" && appReq.OrgID != orgID {
+				return nil, fmt.Errorf("%w: approval org_id does not match caller org", ontology.ErrForbidden)
+			}
+			if spaceID != "" && appReq.SpaceID != "" && appReq.SpaceID != spaceID {
+				return nil, fmt.Errorf("%w: approval space_id does not match caller space", ontology.ErrForbidden)
+			}
+			if appReq.OrgID != "" {
+				orgID = appReq.OrgID
+			}
+			if appReq.SpaceID != "" {
+				spaceID = appReq.SpaceID
 			}
 		}
+	}
+	if orgID == "" && spaceID != "" && a.store != nil {
+		if _, oid, err := lookupSpaceByID(ctx, a.store, spaceID); err == nil && oid != "" {
+			orgID = oid
+		}
+	}
+	if orgID != "" && spaceID == "" && a.store != nil && strings.TrimSpace(req.SpaceSlug) != "" {
+		sp, err := a.store.GetSpaceBySlug(ctx, orgID, strings.TrimSpace(req.SpaceSlug))
+		if err != nil {
+			if errors.Is(err, storage.ErrNotFound) {
+				return nil, fmt.Errorf("%w: space %q not found in org", ontology.ErrNotFound, req.SpaceSlug)
+			}
+			return nil, err
+		}
+		spaceID = sp.ID
+	}
+	if orgID == "" || spaceID == "" {
+		return nil, fmt.Errorf("%w: connectors writeback requires tenant org_id and space_id", ontology.ErrForbidden)
 	}
 
 	in := extsdk.WritebackEnqueueInput{

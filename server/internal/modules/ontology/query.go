@@ -34,20 +34,12 @@ func (s *Service) QueryObjects(
 		return nil, fmt.Errorf("%w: objectType %q not found in namespace %q", ErrNotFound, in.ObjectType, in.Namespace)
 	}
 
-	rawRows, err := s.fetchAuthorizedRows(ctx, spaceID, spaceSlug, principal, &rec.Effective, objDef)
-	if err != nil {
-		return nil, err
-	}
-
-	// Reject aggregations targeting PSP-restricted properties to prevent side-channel leakage.
+	// Reject aggregations, filters, and sort specs targeting PSP-restricted properties BEFORE touching backing data.
 	for _, agg := range in.Aggregates {
 		if agg.Property != "" && !IsPropertyAllowedForPrincipal(objDef, principal, nil, agg.Property) {
 			return nil, fmt.Errorf("%w: cannot aggregate restricted property %q", ErrForbidden, agg.Property)
 		}
 	}
-
-	// Apply structured query filters (against evaluated properties).
-	// Also reject filters and sort specs probing PSP-masked properties when caller is not allowed to see them.
 	for _, flt := range in.Filters {
 		if flt.Property != "" && !IsPropertyAllowedForPrincipal(objDef, principal, nil, flt.Property) {
 			return nil, fmt.Errorf("%w: cannot filter on restricted property %q", ErrForbidden, flt.Property)
@@ -57,6 +49,55 @@ func (s *Service) QueryObjects(
 		if sp.Property != "" && !IsPropertyAllowedForPrincipal(objDef, principal, nil, sp.Property) {
 			return nil, fmt.Errorf("%w: cannot sort on restricted property %q", ErrForbidden, sp.Property)
 		}
+	}
+
+	limit := in.Limit
+	if limit <= 0 {
+		limit = defaultQueryLimit
+	}
+	if limit > maxQueryLimit {
+		limit = maxQueryLimit
+	}
+	offset := in.Offset
+	if offset < 0 {
+		offset = 0
+	}
+
+	// Compile OSP + pushable Filters to SQL so DB engines filter/sort/paginate without scanning 50,000 rows into memory.
+	compiledOSP, filterSQL, filterArgs, pushedFilters, remainingFilters, alwaysEmpty, err := compileQueryPushdown(objDef, principal, in.Filters)
+	if err != nil {
+		return nil, err
+	}
+	if alwaysEmpty {
+		var aggs map[string]any
+		if len(in.Aggregates) > 0 {
+			aggs = computeAggregations(nil, in.Aggregates)
+		}
+		return &QueryObjectsResult{
+			OntologyURI:  extsdk.FormatOntologyURI(in.Namespace, objDef.ID),
+			Namespace:    in.Namespace,
+			ObjectType:   objDef.ID,
+			BackingKind:  string(objDef.Backing.Kind),
+			Items:        []ObjectInstance{},
+			Total:        0,
+			HasMore:      false,
+			Aggregations: aggs,
+		}, nil
+	}
+
+	// Fast-path: single-query SQL pushdown of Filter + Sort + Limit + Offset when no aggregations
+	// or unpushable formula/default filters/sorts require full materialization.
+	if len(in.Aggregates) == 0 && len(remainingFilters) == 0 && canPushdownSortSpecs(objDef, in.Sort) {
+		if res, handled, pErr := s.tryPagedSQLPushdown(ctx, spaceID, spaceSlug, principal, in.Namespace, objDef, compiledOSP, pushedFilters, filterSQL, filterArgs, in.Filters, in.Sort, limit, offset); pErr != nil {
+			return nil, pErr
+		} else if handled {
+			return res, nil
+		}
+	}
+
+	rawRows, err := s.fetchAuthorizedRowsWithPushdown(ctx, spaceID, spaceSlug, principal, &rec.Effective, objDef, compiledOSP, pushedFilters, filterSQL, filterArgs)
+	if err != nil {
+		return nil, err
 	}
 
 	filtered := make([]authorizedRow, 0, len(rawRows))
@@ -82,17 +123,6 @@ func (s *Service) QueryObjects(
 	}
 
 	total := len(filtered)
-	limit := in.Limit
-	if limit <= 0 {
-		limit = defaultQueryLimit
-	}
-	if limit > maxQueryLimit {
-		limit = maxQueryLimit
-	}
-	offset := in.Offset
-	if offset < 0 {
-		offset = 0
-	}
 	if offset > total {
 		offset = total
 	}
@@ -298,11 +328,31 @@ func (s *Service) TraverseLinks(
 					nextOrder = append(nextOrder, tr.id)
 				}
 			}
-			if collabLinks != nil {
-				for _, fr := range currentRows {
-					fromURI := FormatObjectURI(spaceSlug, in.Namespace, curObjDef.ID, fr.id)
-					uris, _ := collabLinks.ListLinkedURIs(ctx, spaceID, fromURI, hop.ID)
-					for _, rawTo := range uris {
+			if collabLinks != nil && len(currentRows) > 0 {
+				fromURIs := make([]string, len(currentRows))
+				for i, fr := range currentRows {
+					fromURIs[i] = FormatObjectURI(spaceSlug, in.Namespace, curObjDef.ID, fr.id)
+				}
+				var linkedByFrom map[string][]string
+				if batchCollab, ok := collabLinks.(BatchCollabLinkBackend); ok {
+					var bErr error
+					linkedByFrom, bErr = batchCollab.ListLinkedURIsBatch(ctx, spaceID, fromURIs, hop.ID)
+					if bErr != nil {
+						return nil, bErr
+					}
+				} else {
+					linkedByFrom = make(map[string][]string, len(currentRows))
+					for _, fromURI := range fromURIs {
+						uris, lErr := collabLinks.ListLinkedURIs(ctx, spaceID, fromURI, hop.ID)
+						if lErr != nil {
+							return nil, lErr
+						}
+						linkedByFrom[fromURI] = uris
+					}
+				}
+				for i, fr := range currentRows {
+					fromURI := fromURIs[i]
+					for _, rawTo := range linkedByFrom[fromURI] {
 						parsed, pErr := extsdk.ParseURI(rawTo)
 						if pErr != nil || parsed.Provider != ModuleSlug || parsed.Kind != toObj.ID {
 							continue
@@ -434,35 +484,205 @@ type authorizedRow struct {
 	lineage    *extsdk.RecordLineage
 	updatedAt  *time.Time
 }
+func compileQueryPushdown(
+	objDef extsdk.ObjectTypeDef,
+	principal extsdk.Principal,
+	filters []FilterClause,
+) (compiledOSP CompiledOSPSQL, filterSQL string, filterArgs []any, pushedFilters []FilterClause, remainingFilters []FilterClause, alwaysEmpty bool, err error) {
+	allowedProps := make(map[string]extsdk.PropertyDef, len(objDef.Properties))
+	for _, p := range objDef.Properties {
+		allowedProps[p.Key] = p
+	}
+	col := "data"
+	if objDef.Backing.Kind == extsdk.BackingKindExternalProjection {
+		col = "payload_jsonb"
+	}
+	if objDef.Policies != nil && strings.TrimSpace(objDef.Policies.RowFilter) != "" {
+		compiledOSP, err = CompileOSPSQL(objDef.Policies.RowFilter, principal, allowedProps, col, 1)
+		if err != nil {
+			return CompiledOSPSQL{}, "", nil, nil, nil, false, err
+		}
+		if compiledOSP.AlwaysFalse {
+			return compiledOSP, "", nil, nil, nil, true, nil
+		}
+	}
+	if len(filters) > 0 && (objDef.Backing.Kind == extsdk.BackingKindNativeTable || objDef.Backing.Kind == extsdk.BackingKindExternalProjection) {
+		var filterAlwaysFalse bool
+		filterSQL, filterArgs, pushedFilters, remainingFilters, filterAlwaysFalse, err = CompileFiltersSQL(filters, objDef, col, 1)
+		if err != nil {
+			return CompiledOSPSQL{}, "", nil, nil, nil, false, err
+		}
+		if filterAlwaysFalse {
+			return compiledOSP, filterSQL, filterArgs, pushedFilters, remainingFilters, true, nil
+		}
+	} else {
+		remainingFilters = filters
+	}
+	return compiledOSP, filterSQL, filterArgs, pushedFilters, remainingFilters, false, nil
+}
+
+func canPushdownSortSpecs(objDef extsdk.ObjectTypeDef, sorts []SortSpec) bool {
+	if len(sorts) == 0 {
+		return true
+	}
+	propByKey := make(map[string]extsdk.PropertyDef, len(objDef.Properties))
+	for _, pd := range objDef.Properties {
+		propByKey[pd.Key] = pd
+	}
+	for _, sp := range sorts {
+		pd, ok := propByKey[sp.Property]
+		if !ok || pd.Type == extsdk.PropTypeFormula || pd.Default != nil || !extsdk.IsValidOntologyIdent(sp.Property) {
+			return false
+		}
+		if sp.Property == "_record_id" {
+			return false
+		}
+	}
+	return true
+}
+
+func numericPropertyMap(objDef extsdk.ObjectTypeDef) map[string]bool {
+	out := make(map[string]bool)
+	for _, pd := range objDef.Properties {
+		switch pd.Type {
+		case extsdk.PropTypeNumber, extsdk.PropTypeInteger, extsdk.PropTypeCurrency, extsdk.PropTypePercent:
+			out[pd.Key] = true
+		}
+	}
+	return out
+}
+
+func (s *Service) tryPagedSQLPushdown(
+	ctx context.Context,
+	spaceID, spaceSlug string,
+	principal extsdk.Principal,
+	namespace string,
+	objDef extsdk.ObjectTypeDef,
+	compiledOSP CompiledOSPSQL,
+	pushedFilters []FilterClause,
+	filterSQL string,
+	filterArgs []any,
+	allFilters []FilterClause,
+	sorts []SortSpec,
+	limit, offset int,
+) (*QueryObjectsResult, bool, error) {
+	nativeTbl, _, extProj, _, _ := s.getBackends()
+	var (
+		page *BackingQueryPage
+		err  error
+	)
+	switch objDef.Backing.Kind {
+	case extsdk.BackingKindNativeTable:
+		pagedTbl, ok := nativeTbl.(PagedNativeTableBackend)
+		if !ok || pagedTbl == nil {
+			return nil, false, nil
+		}
+		page, err = pagedTbl.QueryTablePage(ctx, spaceID, objDef.Backing.TableSlug, TableQueryRequest{
+			SpaceSlug:       spaceSlug,
+			OSPWhereSQL:     compiledOSP.SQL,
+			OSPWhereArgs:    compiledOSP.Args,
+			Filters:         pushedFilters,
+			FilterWhereSQL:  filterSQL,
+			FilterWhereArgs: filterArgs,
+			Sort:            sorts,
+			Limit:           limit,
+			Offset:          offset,
+		})
+	case extsdk.BackingKindExternalProjection:
+		pagedProj, ok := extProj.(PagedExternalProjectionBackend)
+		if !ok || pagedProj == nil {
+			return nil, false, nil
+		}
+		page, err = pagedProj.QueryProjectionsPage(ctx, spaceID, objDef.Backing.Connector, objDef.Backing.SourceTable, ProjectionQueryRequest{
+			OSPWhereSQL:     compiledOSP.SQL,
+			OSPWhereArgs:    compiledOSP.Args,
+			Filters:         pushedFilters,
+			FilterWhereSQL:  filterSQL,
+			FilterWhereArgs: filterArgs,
+			Sort:            sorts,
+			NumericProps:    numericPropertyMap(objDef),
+			Limit:           limit,
+			Offset:          offset,
+		})
+	default:
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if page == nil || !page.Pushed {
+		return nil, false, nil
+	}
+
+	items := make([]ObjectInstance, 0, len(page.Records))
+	dropped := 0
+	for _, br := range page.Records {
+		props := normalizeObjectProperties(objDef, br)
+		// Defense-in-depth: ALWAYS re-evaluate OSP and filters in memory even after SQL pushdown.
+		if objDef.Policies != nil && strings.TrimSpace(objDef.Policies.RowFilter) != "" {
+			allowed, pErr := EvalPolicyExpr(objDef.Policies.RowFilter, principal, props)
+			if pErr != nil || !allowed {
+				dropped++
+				continue
+			}
+		}
+		if !matchesAllFilters(props, allFilters) {
+			dropped++
+			continue
+		}
+		row := authorizedRow{
+			id:         extractObjectID(objDef, br, props),
+			backingURI: br.BackingURI,
+			props:      props,
+			lineage:    br.Lineage,
+			updatedAt:  br.UpdatedAt,
+		}
+		items = append(items, buildObjectInstance(spaceSlug, namespace, objDef, principal, row))
+	}
+	total := page.Total - dropped
+	if total < len(items) {
+		total = len(items)
+	}
+	return &QueryObjectsResult{
+		OntologyURI: extsdk.FormatOntologyURI(namespace, objDef.ID),
+		Namespace:   namespace,
+		ObjectType:  objDef.ID,
+		BackingKind: string(objDef.Backing.Kind),
+		Items:       items,
+		Total:       total,
+		HasMore:     offset+len(items) < total,
+	}, true, nil
+}
+
 func (s *Service) fetchAuthorizedRows(
+	ctx context.Context,
+	spaceID, spaceSlug string,
+	principal extsdk.Principal,
+	schema *extsdk.OntologySchema,
+	objDef extsdk.ObjectTypeDef,
+) ([]authorizedRow, error) {
+	compiledOSP, _, _, _, _, alwaysEmpty, err := compileQueryPushdown(objDef, principal, nil)
+	if err != nil {
+		return nil, err
+	}
+	if alwaysEmpty {
+		return []authorizedRow{}, nil
+	}
+	return s.fetchAuthorizedRowsWithPushdown(ctx, spaceID, spaceSlug, principal, schema, objDef, compiledOSP, nil, "", nil)
+}
+
+func (s *Service) fetchAuthorizedRowsWithPushdown(
 	ctx context.Context,
 	spaceID, spaceSlug string,
 	principal extsdk.Principal,
 	_ *extsdk.OntologySchema,
 	objDef extsdk.ObjectTypeDef,
+	compiledOSP CompiledOSPSQL,
+	pushedFilters []FilterClause,
+	filterSQL string,
+	filterArgs []any,
 ) ([]authorizedRow, error) {
 	nativeTbl, vfsAssets, extProj, _, _ := s.getBackends()
-
-	// Compile OSP SQL pushdown predicate (strictly parameterized).
-	allowedProps := make(map[string]extsdk.PropertyDef, len(objDef.Properties))
-	for _, p := range objDef.Properties {
-		allowedProps[p.Key] = p
-	}
-	var compiledOSP CompiledOSPSQL
-	if objDef.Policies != nil && strings.TrimSpace(objDef.Policies.RowFilter) != "" {
-		var err error
-		col := "data"
-		if objDef.Backing.Kind == extsdk.BackingKindExternalProjection {
-			col = "payload_jsonb"
-		}
-		compiledOSP, err = CompileOSPSQL(objDef.Policies.RowFilter, principal, allowedProps, col, 1)
-		if err != nil {
-			return nil, err
-		}
-		if compiledOSP.AlwaysFalse {
-			return []authorizedRow{}, nil
-		}
-	}
 
 	var backingRows []BackingRecord
 	var err error
@@ -472,9 +692,12 @@ func (s *Service) fetchAuthorizedRows(
 			return nil, fmt.Errorf("%w: native_table backend is not connected", ErrBackingUnavailable)
 		}
 		backingRows, err = nativeTbl.QueryTableRows(ctx, spaceID, objDef.Backing.TableSlug, TableQueryRequest{
-			SpaceSlug:    spaceSlug,
-			OSPWhereSQL:  compiledOSP.SQL,
-			OSPWhereArgs: compiledOSP.Args,
+			SpaceSlug:       spaceSlug,
+			OSPWhereSQL:     compiledOSP.SQL,
+			OSPWhereArgs:    compiledOSP.Args,
+			Filters:         pushedFilters,
+			FilterWhereSQL:  filterSQL,
+			FilterWhereArgs: filterArgs,
 		})
 	case extsdk.BackingKindVFSAsset:
 		if vfsAssets == nil {
@@ -486,8 +709,12 @@ func (s *Service) fetchAuthorizedRows(
 			return nil, fmt.Errorf("%w: external_projection backend is not connected", ErrBackingUnavailable)
 		}
 		backingRows, err = extProj.QueryProjections(ctx, spaceID, objDef.Backing.Connector, objDef.Backing.SourceTable, ProjectionQueryRequest{
-			OSPWhereSQL:  compiledOSP.SQL,
-			OSPWhereArgs: compiledOSP.Args,
+			OSPWhereSQL:     compiledOSP.SQL,
+			OSPWhereArgs:    compiledOSP.Args,
+			Filters:         pushedFilters,
+			FilterWhereSQL:  filterSQL,
+			FilterWhereArgs: filterArgs,
+			NumericProps:    numericPropertyMap(objDef),
 		})
 	default:
 		return nil, fmt.Errorf("%w: unsupported backing kind %q", ErrInvalidInput, objDef.Backing.Kind)

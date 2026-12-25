@@ -97,6 +97,81 @@ func (s *Service) AddBacklink(ctx context.Context, in AddBacklinkInput) (Backlin
 	return out, nil
 }
 
+// ListOutboundBacklinksBatch returns outbound linked URIs grouped by source URI in a single query,
+// eliminating N+1 backlink lookups for callers such as Ontology link_table traversal.
+func (s *Service) ListOutboundBacklinksBatch(ctx context.Context, spaceID string, fromURIs []string, relation string) (map[string][]string, error) {
+	normSpaceID, err := validateUUID("space_id", spaceID, true)
+	if err != nil {
+		return nil, err
+	}
+	if len(fromURIs) == 0 {
+		return map[string][]string{}, nil
+	}
+
+	seen := make(map[string]struct{}, len(fromURIs))
+	cleanURIs := make([]string, 0, len(fromURIs))
+	wantExact := make(map[string]struct{}, len(fromURIs))
+	wantBase := make(map[string]struct{}, len(fromURIs))
+	for _, raw := range fromURIs {
+		u := strings.TrimSpace(raw)
+		if u == "" {
+			continue
+		}
+		if _, err := ValidateFDBURI(u); err != nil {
+			return nil, fmt.Errorf("from_uri: %w", err)
+		}
+		if _, dup := seen[u]; dup {
+			continue
+		}
+		seen[u] = struct{}{}
+		cleanURIs = append(cleanURIs, u)
+		if strings.ContainsRune(u, '#') {
+			wantExact[u] = struct{}{}
+		} else {
+			wantBase[u] = struct{}{}
+		}
+	}
+	if len(cleanURIs) == 0 {
+		return map[string][]string{}, nil
+	}
+
+	rel := strings.TrimSpace(relation)
+	rows, err := s.pool.Query(ctx, `
+		SELECT from_uri, to_uri
+		FROM space_file_links
+		WHERE space_id = $1::uuid
+		  AND (from_uri = ANY($2::text[]) OR split_part(from_uri, '#', 1) = ANY($2::text[]))
+		  AND ($3 = '' OR relation = $3)
+		ORDER BY created_at ASC, id ASC
+	`, normSpaceID, cleanURIs, rel)
+	if err != nil {
+		return nil, fmt.Errorf("collab: list outbound backlinks batch: %w", err)
+	}
+	defer rows.Close()
+
+	out := make(map[string][]string, len(cleanURIs))
+	for rows.Next() {
+		var fromURI, toURI string
+		if err := rows.Scan(&fromURI, &toURI); err != nil {
+			return nil, fmt.Errorf("collab: scan batch backlink: %w", err)
+		}
+		if _, ok := wantExact[fromURI]; ok {
+			out[fromURI] = append(out[fromURI], toURI)
+		}
+		base := fromURI
+		if idx := strings.IndexByte(fromURI, '#'); idx >= 0 {
+			base = fromURI[:idx]
+		}
+		if _, ok := wantBase[base]; ok {
+			out[base] = append(out[base], toURI)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("collab: iterate batch backlinks: %w", err)
+	}
+	return out, nil
+}
+
 // ListBacklinks returns bidirectional (inbound + outbound) backlinks and a lightweight
 // node/edge graph for targetURI within spaceID. If targetURI is empty, all links in the
 // space are returned as a space-level graph. All slices are guaranteed non-nil ([]).
