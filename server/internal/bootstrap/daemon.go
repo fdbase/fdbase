@@ -281,6 +281,7 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 	}
 	cordisContainer := extruntime.NewContainer(containerOpts...)
 	wireHub := NewCordisWireHub(cordisContainer, extRegistry)
+	BindCordisWireApprovals(wireHub, approvalSvc, authSvc, store)
 	aiDeps := &aiwiring.Deps{
 		ResolveDefaultOrgID: resolveDefaultOrgID,
 		ResolveSpaceSlug: func(rCtx context.Context, spaceID string) string {

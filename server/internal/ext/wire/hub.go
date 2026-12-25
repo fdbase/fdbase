@@ -58,6 +58,7 @@ type Hub struct {
 	peerMeta        map[*Peer]*RegisterParams
 	lastHealth      map[string]extsdk.HealthStatus
 	approvalOwners  map[string]string // approvalID -> originating pluginSlug
+	approvalOrgs    map[string]string // approvalID -> originating orgID (optional)
 	eventPublisher  func(ctx context.Context, pluginSlug string, evt *extsdk.DomainEvent) error
 	approvalCreator func(ctx context.Context, pluginSlug string, req extsdk.ApprovalCreateRequest) (*extsdk.ApprovalCreateResponse, error)
 	binding         *runtimeBinding
@@ -76,6 +77,7 @@ func NewHub(opts HubOptions) *Hub {
 		peerMeta:        make(map[*Peer]*RegisterParams),
 		lastHealth:      make(map[string]extsdk.HealthStatus),
 		approvalOwners:  make(map[string]string),
+		approvalOrgs:    make(map[string]string),
 		eventPublisher:  opts.EventPublisher,
 		approvalCreator: opts.ApprovalCreator,
 	}

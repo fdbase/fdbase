@@ -271,9 +271,9 @@ func VerifyAndStagePackage(r io.Reader, opts PackageVerifyOptions) (*VerifiedPac
 	}
 
 	// 3. Verify SHA-256 checksums for every payload file (fail-closed on extra or missing files).
-	var checksums map[string]string
-	if err := json.Unmarshal(checksumsRaw, &checksums); err != nil || checksums == nil {
-		return nil, fmt.Errorf("%w: parse %s: %v", ErrChecksumMismatch, fitout.ChecksumsFileName, err)
+	checksums, err := parsePackageChecksums(checksumsRaw)
+	if err != nil {
+		return nil, err
 	}
 	for p, data := range files {
 		expected, ok := checksums[p]
@@ -401,26 +401,105 @@ func parseCodePluginManifest(raw []byte) (*extsdk.ManifestV2, error) {
 	return m2, nil
 }
 
+func parsePackageChecksums(raw []byte) (map[string]string, error) {
+	var rawMap map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &rawMap); err != nil || rawMap == nil {
+		return nil, fmt.Errorf("%w: parse %s: %v", ErrChecksumMismatch, fitout.ChecksumsFileName, err)
+	}
+
+	filesRaw, hasFiles := rawMap["files"]
+	algRaw, hasAlg := rawMap["algorithm"]
+	isStructured := false
+	if hasFiles {
+		trimmedFiles := bytes.TrimSpace(filesRaw)
+		if !bytes.HasPrefix(trimmedFiles, []byte{'"'}) || hasAlg {
+			isStructured = true
+		}
+	} else if hasAlg && !isJSONHexSHA256(algRaw) {
+		isStructured = true
+	}
+
+	var entries map[string]string
+	if isStructured {
+		var envelope struct {
+			Algorithm string            `json:"algorithm"`
+			Files     map[string]string `json:"files"`
+		}
+		if err := json.Unmarshal(raw, &envelope); err != nil {
+			return nil, fmt.Errorf("%w: parse structured %s: %v", ErrChecksumMismatch, fitout.ChecksumsFileName, err)
+		}
+		alg := strings.ToLower(strings.TrimSpace(envelope.Algorithm))
+		if alg != "" && alg != "sha256" {
+			return nil, fmt.Errorf("%w: unsupported checksum algorithm %q in %s", ErrChecksumMismatch, envelope.Algorithm, fitout.ChecksumsFileName)
+		}
+		if len(envelope.Files) == 0 {
+			return nil, fmt.Errorf("%w: empty files map in %s", ErrChecksumMismatch, fitout.ChecksumsFileName)
+		}
+		entries = envelope.Files
+	} else {
+		var flat map[string]string
+		if err := json.Unmarshal(raw, &flat); err != nil || flat == nil {
+			return nil, fmt.Errorf("%w: parse %s: %v", ErrChecksumMismatch, fitout.ChecksumsFileName, err)
+		}
+		if len(flat) == 0 {
+			return nil, fmt.Errorf("%w: empty %s", ErrChecksumMismatch, fitout.ChecksumsFileName)
+		}
+		entries = flat
+	}
+
+	normalized := make(map[string]string, len(entries))
+	for rawPath, digest := range entries {
+		cleanPath, err := fitout.ValidateArchivePath(rawPath)
+		if err != nil {
+			return nil, fmt.Errorf("%w: invalid path %q in %s: %v", ErrChecksumMismatch, rawPath, fitout.ChecksumsFileName, err)
+		}
+		if _, dup := normalized[cleanPath]; dup {
+			return nil, fmt.Errorf("%w: duplicate normalized path %q in %s", ErrChecksumMismatch, cleanPath, fitout.ChecksumsFileName)
+		}
+		normalized[cleanPath] = strings.TrimSpace(digest)
+	}
+	return normalized, nil
+}
+
+func isJSONHexSHA256(raw json.RawMessage) bool {
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return false
+	}
+	s = strings.TrimSpace(s)
+	if len(s) != sha256.Size*2 {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
+}
+
 func resolveAndValidateEntrypoint(slug string, meta PackageMetadata, files map[string][]byte, targetOS, targetArch string) (string, string, string, error) {
-	// Detect multi-arch fat directory layouts under bin/ (e.g. bin/linux-amd64/... + bin/darwin-arm64/...
-	// or multiple executables packed into a single .fdbpkg).
+	// Detect multi-arch fat directory layouts under bin/ or sidecar/bin/ (e.g.
+	// bin/linux-amd64/... + bin/darwin-arm64/... or multiple executables packed into a single .fdbpkg).
 	var binFiles []string
 	binPlatformDirs := make(map[string]struct{})
 	for p := range files {
-		if strings.HasPrefix(p, "bin/") {
-			binFiles = append(binFiles, p)
-			rest := strings.TrimPrefix(p, "bin/")
-			if idx := strings.IndexByte(rest, '/'); idx > 0 {
-				binPlatformDirs[rest[:idx]] = struct{}{}
-			}
+		var rest string
+		switch {
+		case strings.HasPrefix(p, "bin/"):
+			rest = strings.TrimPrefix(p, "bin/")
+		case strings.HasPrefix(p, "sidecar/bin/"):
+			rest = strings.TrimPrefix(p, "sidecar/bin/")
+		default:
+			continue
+		}
+		binFiles = append(binFiles, p)
+		if idx := strings.IndexByte(rest, '/'); idx > 0 {
+			binPlatformDirs[rest[:idx]] = struct{}{}
 		}
 	}
 	sort.Strings(binFiles)
 	if len(binPlatformDirs) > 1 {
-		return "", "", "", fmt.Errorf("%w: multiple platform directories under bin/ (%d found)", ErrMultiArchFatPackage, len(binPlatformDirs))
+		return "", "", "", fmt.Errorf("%w: multiple platform directories under bin/ or sidecar/bin/ (%d found)", ErrMultiArchFatPackage, len(binPlatformDirs))
 	}
 	if len(binFiles) > 1 {
-		return "", "", "", fmt.Errorf("%w: multiple binaries under bin/ (%d found); Tier 2 .fdbpkg must contain exactly one single-arch binary", ErrMultiArchFatPackage, len(binFiles))
+		return "", "", "", fmt.Errorf("%w: multiple binaries under bin/ or sidecar/bin/ (%d found); Tier 2 .fdbpkg must contain exactly one single-arch binary", ErrMultiArchFatPackage, len(binFiles))
 	}
 
 	var entryRel string
@@ -437,8 +516,10 @@ func resolveAndValidateEntrypoint(slug string, meta PackageMetadata, files map[s
 		entryRel = binFiles[0]
 	} else if _, ok := files[slug]; ok {
 		entryRel = slug
+	} else if _, ok := files[slug+".exe"]; ok {
+		entryRel = slug + ".exe"
 	} else {
-		return "", "", "", fmt.Errorf("%w: missing plugin executable (expected bin/%s or package.json entrypoint)", ErrInvalidPackage, slug)
+		return "", "", "", fmt.Errorf("%w: missing plugin executable (expected sidecar/bin/%s, bin/%s, or package.json entrypoint)", ErrInvalidPackage, slug, slug)
 	}
 
 	entryData := files[entryRel]

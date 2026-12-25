@@ -178,6 +178,44 @@ func TestBuildPluginEnv_RejectsHostSecretsAndMasterKey(t *testing.T) {
 	if envMap[PluginWireTokenEnvKey] != "fdb_scoped_tok" || envMap[PluginDatabaseURLEnvKey] == "" {
 		t.Fatalf("expected scoped token and plugin DSN in envMap: %+v", envMap)
 	}
+	if envMap[PluginWireURLEnvKey] != "ws://127.0.0.1:8080/api/v1/ext/wire/ws" ||
+		envMap[PluginWireEndpointEnvKey] != "ws://127.0.0.1:8080/api/v1/ext/wire/ws" ||
+		envMap[PluginWireTransportEnvKey] != string(extsdk.TransportReverseWS) {
+		t.Fatalf("expected wire url/endpoint/transport for ws URL, got: %+v", envMap)
+	}
+	// Verify wss:// also sets reverse_ws, non-ws URL does not set reverse_ws, and UDS-only sets unix_socket.
+	wssEnv, _, err := BuildPluginEnv(PluginEnvInput{
+		Slug:    "ext-wss",
+		WireURL: "wss://control.example.com/api/v1/ext/wire/ws",
+	})
+	if err != nil {
+		t.Fatalf("BuildPluginEnv wss failed: %v", err)
+	}
+	if wssEnv[PluginWireEndpointEnvKey] != "wss://control.example.com/api/v1/ext/wire/ws" || wssEnv[PluginWireTransportEnvKey] != string(extsdk.TransportReverseWS) {
+		t.Fatalf("expected wss endpoint + reverse_ws transport, got: %+v", wssEnv)
+	}
+	httpEnv, _, err := BuildPluginEnv(PluginEnvInput{
+		Slug:    "ext-http",
+		WireURL: "http://127.0.0.1:8080/api/v1/ext/wire/stream",
+	})
+	if err != nil {
+		t.Fatalf("BuildPluginEnv http failed: %v", err)
+	}
+	if httpEnv[PluginWireEndpointEnvKey] != "http://127.0.0.1:8080/api/v1/ext/wire/stream" || httpEnv[PluginWireTransportEnvKey] != "" {
+		t.Fatalf("expected http endpoint without reverse_ws transport, got: %+v", httpEnv)
+	}
+	udsEnv, _, err := BuildPluginEnv(PluginEnvInput{
+		Slug:           "ext-uds",
+		WireSocketPath: "/var/run/fdbase/wire.sock",
+	})
+	if err != nil {
+		t.Fatalf("BuildPluginEnv uds failed: %v", err)
+	}
+	if udsEnv[PluginWireSocketEnvKey] != "/var/run/fdbase/wire.sock" ||
+		udsEnv[PluginWireEndpointEnvKey] != "/var/run/fdbase/wire.sock" ||
+		udsEnv[PluginWireTransportEnvKey] != string(extsdk.TransportUnixSocket) {
+		t.Fatalf("expected UDS endpoint + unix_socket transport, got: %+v", udsEnv)
+	}
 	joined := strings.Join(envSlice, "\n")
 	if strings.Contains(joined, hostDSN) || strings.Contains(joined, hostMasterKey) || strings.Contains(joined, ".master.key") {
 		t.Fatalf("host secret leaked into envSlice: %s", joined)
@@ -203,6 +241,14 @@ func TestBuildPluginEnv_RejectsHostSecretsAndMasterKey(t *testing.T) {
 		{
 			name: "reserved FDBASE_PLUGIN_DATABASE_URL override",
 			in:   PluginEnvInput{Slug: "s", ExtraEnv: map[string]string{PluginDatabaseURLEnvKey: "postgres://evil"}},
+		},
+		{
+			name: "reserved FDBASE_WIRE_ENDPOINT override",
+			in:   PluginEnvInput{Slug: "s", ExtraEnv: map[string]string{PluginWireEndpointEnvKey: "ws://attacker.invalid/ws"}},
+		},
+		{
+			name: "reserved FDBASE_WIRE_TRANSPORT override",
+			in:   PluginEnvInput{Slug: "s", ExtraEnv: map[string]string{PluginWireTransportEnvKey: "unix_socket"}},
 		},
 		{
 			name: "host DATABASE_URL value smuggled under custom key",
@@ -350,6 +396,11 @@ wait "$CHILD_PID"
 	}
 	if !strings.Contains(envDump, "FDBASE_PLUGIN_DATABASE_URL=postgres://role_app_alpha:scram_secret_pw@") {
 		t.Fatalf("missing scoped FDBASE_PLUGIN_DATABASE_URL in child env:\n%s", envDump)
+	}
+	if !strings.Contains(envDump, "FDBASE_WIRE_URL=ws://127.0.0.1:8080/api/v1/ext/wire/ws") ||
+		!strings.Contains(envDump, "FDBASE_WIRE_ENDPOINT=ws://127.0.0.1:8080/api/v1/ext/wire/ws") ||
+		!strings.Contains(envDump, "FDBASE_WIRE_TRANSPORT=reverse_ws") {
+		t.Fatalf("missing compatible wire env vars in child env:\n%s", envDump)
 	}
 	for _, forbidden := range []string{
 		"FDBASE_MASTER_KEY=",

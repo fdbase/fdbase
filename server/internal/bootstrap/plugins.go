@@ -289,6 +289,9 @@ func ActivateCoreCapabilities(st *BuiltinBootstrapState) {
 
 	if st.ApprovalSvc != nil {
 		approvalSvc := st.ApprovalSvc
+		if wh, ok := GetService(st.Services, CapWireHub); ok && wh != nil {
+			BindCordisWireApprovals(wh, approvalSvc, st.AuthSvc, st.Store)
+		}
 		providers.BindApprovalHooksBridge(coreScope, st.EventBus, approvalSvc, st.Container.ApprovalHooks())
 		coreScope.RegisterScheduler(extruntime.ScheduledJobSpec{
 			Name:        "approvals.expire",
