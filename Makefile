@@ -109,12 +109,15 @@ verify-deploy:
 	docker compose -f docker-compose.yml --profile channels config -q; \
 	docker compose -f docker-compose.yml --profile refinery config -q; \
 	docker compose -f docker-compose.yml --profile observability config -q; \
-	docker compose -f deploy/compose/docker-compose.prod.yml config -q; \
-	docker compose -f deploy/compose/docker-compose.prod.yml --profile standalone config -q; \
-	docker compose -f deploy/compose/docker-compose.prod.yml --profile channels config -q; \
-	docker compose -f deploy/compose/docker-compose.prod.yml --profile refinery config -q; \
-	docker compose -f deploy/compose/docker-compose.prod.yml --profile observability config -q; \
-	docker compose -f deploy/compose/docker-compose.prod.yml --profile ha config -q; \
+	if env -u POSTGRES_PASSWORD -u RUSTFS_SECRET_KEY -u FDBASE_CLUSTER_SECRET docker compose -f deploy/compose/docker-compose.prod.yml --profile standalone config -q >/dev/null 2>&1; then \
+		echo "ERROR: deploy/compose/docker-compose.prod.yml must fail-closed when required secrets are unset" >&2; exit 1; \
+	fi; \
+	POSTGRES_PASSWORD=ci-validate-placeholder RUSTFS_SECRET_KEY=ci-validate-placeholder FDBASE_CLUSTER_SECRET=ci-validate-placeholder docker compose -f deploy/compose/docker-compose.prod.yml config -q; \
+	POSTGRES_PASSWORD=ci-validate-placeholder RUSTFS_SECRET_KEY=ci-validate-placeholder FDBASE_CLUSTER_SECRET=ci-validate-placeholder docker compose -f deploy/compose/docker-compose.prod.yml --profile standalone config -q; \
+	POSTGRES_PASSWORD=ci-validate-placeholder RUSTFS_SECRET_KEY=ci-validate-placeholder FDBASE_CLUSTER_SECRET=ci-validate-placeholder docker compose -f deploy/compose/docker-compose.prod.yml --profile channels config -q; \
+	POSTGRES_PASSWORD=ci-validate-placeholder RUSTFS_SECRET_KEY=ci-validate-placeholder FDBASE_CLUSTER_SECRET=ci-validate-placeholder docker compose -f deploy/compose/docker-compose.prod.yml --profile refinery config -q; \
+	POSTGRES_PASSWORD=ci-validate-placeholder RUSTFS_SECRET_KEY=ci-validate-placeholder FDBASE_CLUSTER_SECRET=ci-validate-placeholder docker compose -f deploy/compose/docker-compose.prod.yml --profile observability config -q; \
+	POSTGRES_PASSWORD=ci-validate-placeholder RUSTFS_SECRET_KEY=ci-validate-placeholder FDBASE_CLUSTER_SECRET=ci-validate-placeholder docker compose -f deploy/compose/docker-compose.prod.yml --profile ha config -q; \
 	RUSTFS_SECRET_KEY=ci-validate-placeholder docker compose -f deploy/stores/1panel/docker-compose.yml config -q; \
 	RUSTFS_SECRET_KEY=ci-validate-placeholder docker compose -f deploy/stores/casaos/docker-compose.yml config -q; \
 	if [ -f deploy/ci-runner/docker-compose.yml ]; then docker compose -f deploy/ci-runner/docker-compose.yml config -q; fi; \
@@ -130,7 +133,8 @@ verify-deploy:
 	bash deploy/systemd/install.sh --dry-run >/dev/null; \
 	bash deploy/oem/first-boot.sh --dry-run >/dev/null; \
 	echo "==> [4/5] Validating YAML syntax..."; \
-	YAML_FILES=".github/workflows/ci.yml .github/workflows/cache-warm.yml .github/workflows/ai-audit.yml .github/workflows/release.yml .github/workflows/yank-release.yml .github/workflows/manifest-heartbeat.yml docker-compose.yml deploy/compose/docker-compose.prod.yml deploy/compose/prometheus.yml deploy/stores/1panel/data.yml deploy/stores/1panel/docker-compose.yml deploy/stores/casaos/docker-compose.yml deploy/oem/cloud-init/user-data.yaml deploy/helm/fdbase/Chart.yaml deploy/helm/fdbase/values.yaml"; \
+	WORKFLOW_YAMLS=$$(find .github/workflows -maxdepth 1 -type f \( -name '*.yml' -o -name '*.yaml' \) | sort | tr '\n' ' '); \
+	YAML_FILES="$$WORKFLOW_YAMLS docker-compose.yml deploy/compose/docker-compose.prod.yml deploy/compose/prometheus.yml deploy/stores/1panel/data.yml deploy/stores/1panel/docker-compose.yml deploy/stores/casaos/docker-compose.yml deploy/oem/cloud-init/user-data.yaml deploy/helm/fdbase/Chart.yaml deploy/helm/fdbase/values.yaml"; \
 	if [ -f deploy/ci-runner/docker-compose.yml ]; then YAML_FILES="$$YAML_FILES deploy/ci-runner/docker-compose.yml"; fi; \
 	if python3 -c "import yaml" 2>/dev/null; then \
 		python3 -c 'import sys, yaml; [yaml.safe_load(open(p, encoding="utf-8")) for p in sys.argv[1:]]; print("YAML OK (" + str(len(sys.argv)-1) + " files)")' $$YAML_FILES; \
@@ -143,7 +147,8 @@ verify-deploy:
 	if command -v helm >/dev/null 2>&1; then \
 		helm lint deploy/helm/fdbase; \
 		helm template fdbase deploy/helm/fdbase >/dev/null; \
-		helm template fdbase-ha deploy/helm/fdbase --set ha.enabled=true --set replicaCount=2 --set ingress.enabled=true --set autoscaling.enabled=true >/dev/null; \
+		helm template fdbase-pss deploy/helm/fdbase --set initDirs.fixOwnership=false --set storage.rustfs.existingSecret=fdbase-rustfs --set storage.rustfs.gitopsMode=true >/dev/null; \
+		helm template fdbase-ha deploy/helm/fdbase --set ha.enabled=true --set replicaCount=2 --set ingress.enabled=true --set autoscaling.enabled=true --set database.existingSecret=fdbase-db --set ha.existingSecret=fdbase-ha --set storage.rustfs.existingSecret=fdbase-rustfs --set storage.rustfs.gitopsMode=true >/dev/null; \
 	else \
 		echo "helm CLI not installed locally; running static Helm template bracket & structure check..."; \
 		python3 -c 'import glob, sys; files = sorted(glob.glob("deploy/helm/fdbase/templates/*")); assert len(files) >= 8, f"expected >=8 templates, got {len(files)}"; [None for f in files for txt in [open(f, encoding="utf-8").read()] if txt.count("{{") != txt.count("}}") and sys.exit(f"Unbalanced Helm braces in {f}")]; print(f"Helm static check OK ({len(files)} templates)")'; \

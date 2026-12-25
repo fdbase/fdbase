@@ -916,6 +916,18 @@ class TestAIAuditGate(unittest.TestCase):
         self.assertNotIn("--pr-body", workflow_text)
         self.assertIn("steps.audit.outputs.verdict == 'PASS'", workflow_text)
 
+    def test_workflow_covers_external_fork_prs_in_readonly_zero_secret_mode(self) -> None:
+        workflow_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        self.assertIn("ai-audit-fork-readonly:", workflow_text)
+        self.assertIn("head.repo.full_name != github.repository", workflow_text)
+        self.assertIn("workflow_dispatch:", workflow_text)
+        # Ensure fork read-only job section never references any repository secrets or write permissions.
+        fork_section = workflow_text.split("ai-audit-fork-readonly:", 1)[1].split("  ai-audit:", 1)[0]
+        self.assertNotIn("secrets.", fork_section)
+        self.assertNotIn("pull-requests: write", fork_section)
+        self.assertNotIn("issues: write", fork_section)
+        self.assertIn("L1-critical", fork_section)
+
     def test_fail_closed_pi_binary_and_models_config(self) -> None:
         with self.assertRaises(RuntimeError):
             ai_audit.resolve_pi_binary("/nonexistent/path/to/pi")

@@ -21,9 +21,14 @@ on:
         required: true
         default: false
         type: boolean
+      allow_skip_r2:
+        description: "Explicitly allow skipping Cloudflare R2 publish when R2 secrets are unset (default false: fail-closed)"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-manifest-control-plane
@@ -33,6 +38,8 @@ jobs:
   yank:
     name: Yank v${{ inputs.version }} & Republish Signed Manifest
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
@@ -127,9 +134,10 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-      - name: Publish yanked manifest to Cloudflare R2 & purge edge cache
+      - name: Publish yanked manifest to Cloudflare R2 (signature before manifest) & purge edge cache
         if: ${{ !inputs.dry_run }}
         env:
+          ALLOW_SKIP_R2: ${{ inputs.allow_skip_r2 || vars.ALLOW_SKIP_R2_PUBLISH || 'false' }}
           AWS_ACCESS_KEY_ID: ${{ secrets.CF_R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.CF_R2_SECRET_ACCESS_KEY }}
           CF_R2_ENDPOINT: ${{ secrets.CF_R2_ENDPOINT }}
@@ -140,8 +148,14 @@ jobs:
           CF_ZONE_ID: ${{ secrets.CF_ZONE_ID }}
         run: |
           set -euo pipefail
+          test -s dist/manifest/manifest.json
+          test -s dist/manifest/manifest.json.sig
+          node scripts/build-release-manifest.mjs verify \
+            --manifest dist/manifest/manifest.json \
+            --sig dist/manifest/manifest.json.sig
+
           if [[ -n "${AWS_ACCESS_KEY_ID}" && -n "${AWS_SECRET_ACCESS_KEY}" && -n "${CF_R2_ENDPOINT}" ]]; then
-            for f in atom.xml security-atom.xml manifest.json manifest.json.sig; do
+            for f in atom.xml security-atom.xml manifest.json.sig manifest.json; do
               if [[ -f "dist/manifest/${f}" ]]; then
                 aws s3 cp "dist/manifest/${f}" "s3://${CF_R2_BUCKET}/${f}" \
                   --endpoint-url "${CF_R2_ENDPOINT}" \
@@ -149,7 +163,7 @@ jobs:
               fi
             done
           elif [[ -n "${CLOUDFLARE_API_TOKEN}" && -n "${CLOUDFLARE_ACCOUNT_ID}" ]]; then
-            for f in atom.xml security-atom.xml manifest.json manifest.json.sig; do
+            for f in atom.xml security-atom.xml manifest.json.sig manifest.json; do
               if [[ -f "dist/manifest/${f}" ]]; then
                 CT="application/octet-stream"
                 case "${f}" in
@@ -163,9 +177,12 @@ jobs:
                   --remote
               fi
             done
-          else
-            echo "::notice::Cloudflare R2 credentials not configured; skipping R2 publish."
+          elif [[ "${ALLOW_SKIP_R2}" == "true" ]]; then
+            echo "::warning::ALLOW_SKIP_R2=true: Cloudflare R2 credentials not configured; explicitly skipping R2 publish."
             exit 0
+          else
+            echo "ERROR: Cloudflare R2 credentials are not configured while publishing yank (fail-closed to prevent R2 vs GitHub seq divergence). Configure R2 secrets or set ALLOW_SKIP_R2_PUBLISH=true / allow_skip_r2=true." >&2
+            exit 1
           fi
 
           if [[ -n "${CF_API_TOKEN}" && -n "${CF_ZONE_ID}" ]]; then
@@ -187,7 +204,7 @@ jobs:
           name: FDBase Release Control Plane Manifest
           body: "Yanked v${{ inputs.version }}: ${{ inputs.reason }}"
           files: |
-            dist/manifest/manifest.json
             dist/manifest/manifest.json.sig
+            dist/manifest/manifest.json
             dist/manifest/atom.xml
             dist/manifest/security-atom.xml

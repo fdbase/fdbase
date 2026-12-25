@@ -209,6 +209,36 @@ for f in scan_files:
         if re.search(pat, txt):
             errors.append(f"Forbidden {label} found in {rel}")
 
+# 2b. Expand stale ghcr.io/realchendahuang ban scan across server/ and web/
+skip_dirs = {".git", "node_modules", "dist", "bin", ".venv", "__pycache__"}
+for directory in ("server", "web"):
+    d = root / directory
+    if not d.is_dir():
+        continue
+    for f in sorted(d.rglob("*")):
+        if not f.is_file():
+            continue
+        if any(part in skip_dirs for part in f.relative_to(root).parts):
+            continue
+        if f.suffix.lower() in {".png", ".jpg", ".jpeg", ".gif", ".ico", ".woff", ".woff2", ".ttf", ".gz", ".zip"}:
+            continue
+        txt = f.read_text(encoding="utf-8", errors="replace")
+        if re.search(r"ghcr\.io/realchendahuang\b", txt):
+            errors.append(
+                f"Forbidden stale ghcr.io/realchendahuang namespace found in {f.relative_to(root).as_posix()}"
+            )
+
+# 2c. Workspace private release-key safety guard (*.priv.pem / .release-keys must NEVER reside in workspace)
+for p in sorted(root.rglob("*")):
+    rel_parts = p.relative_to(root).parts
+    if any(part in {".git", "node_modules"} for part in rel_parts):
+        continue
+    if p.name == ".release-keys" or (p.is_file() and p.name.endswith(".priv.pem")):
+        errors.append(
+            f"SECURITY BLOCK: private release key material found in workspace ({p.relative_to(root).as_posix()}); "
+            "move *.priv.pem / .release-keys outside the repository immediately"
+        )
+
 # 3. Compose / 1Panel / CasaOS shared security & configuration invariants
 compose_targets = [
     "docker-compose.yml",
@@ -223,6 +253,10 @@ required_compose_tokens = [
     "FDBASE_AGENT_UID",
     "FDBASE_AGENT_GID",
     "FDBASE_AGENT_SUPERVISOR_SOCKET",
+    "FDBASE_REQUIRE_DUAL_UID",
+    "FDBASE_PROFILE",
+    "FDBASE_PATCH_FILE",
+    "FDBASE_TRUSTED_PROXIES",
     "--agent-supervisor",
     "10002",
     "/api/v1/healthz",
@@ -239,6 +273,57 @@ for rel in compose_targets:
     for tok in required_compose_tokens:
         if tok not in txt:
             errors.append(f"Missing required token {tok!r} in {rel}")
+    if re.search(r"network_mode:\s*[\"']?service:fdbase", txt):
+        errors.append(
+            f"{rel} must NOT attach agent-supervisor via network_mode: service:fdbase (use isolated fdbase-agent network)"
+        )
+    doc = None
+    try:
+        import yaml
+        doc = yaml.safe_load(txt) or {}
+    except ImportError:
+        import json, shutil, subprocess
+        if shutil.which("ruby"):
+            res = subprocess.run(
+                ["ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.safe_load(STDIN.read, aliases: true))"],
+                input=txt,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                doc = json.loads(res.stdout)
+    if isinstance(doc, dict):
+        services = doc.get("services") or {}
+        top_nets = doc.get("networks") or {}
+        for svc_name, svc_cfg in services.items():
+            if not isinstance(svc_cfg, dict) or not svc_name.endswith("-supervisor"):
+                continue
+            if svc_cfg.get("network_mode"):
+                errors.append(f"{rel}: {svc_name} must not set network_mode")
+            if svc_cfg.get("read_only") is not True:
+                errors.append(f"{rel}: {svc_name} must set read_only: true")
+            if not svc_cfg.get("pids_limit"):
+                errors.append(f"{rel}: {svc_name} must set pids_limit")
+            nets = svc_cfg.get("networks") or []
+            if isinstance(nets, dict):
+                nets = list(nets.keys())
+            if not nets:
+                errors.append(f"{rel}: {svc_name} must join an isolated fdbase-agent network")
+            for n in nets:
+                if not str(n).startswith("fdbase-agent"):
+                    errors.append(
+                        f"{rel}: {svc_name} must ONLY join fdbase-agent* isolated network(s), found {n!r}"
+                    )
+                net_def = top_nets.get(n) if isinstance(top_nets, dict) else None
+                if not isinstance(net_def, dict) or net_def.get("internal") is not True:
+                    errors.append(
+                        f"{rel}: isolated agent network {n!r} must set internal: true"
+                    )
+    else:
+        for tok in ("read_only: true", "pids_limit:", "fdbase-agent"):
+            if tok not in txt:
+                errors.append(f"{rel} missing agent-supervisor isolation token {tok!r}")
 
 # 4. Refinery sidecar must use Kreuzberg (MIT) in root & prod compose
 for rel in ("docker-compose.yml", "deploy/compose/docker-compose.prod.yml"):
@@ -262,9 +347,29 @@ for tok in (
     "usermod -aG fdbase-agent fdbased",
     "/data/runtime/supervisor",
     "github.com/fdbase/fdbase/server/internal/config.Version=",
+    "FDBASE_PROFILE=enterprise",
+    "FDBASE_PATCH_FILE=",
+    "FDBASE_TRUSTED_PROXIES=",
+    "FDBASE_REQUIRE_DUAL_UID=true",
 ):
     if tok not in dockerfile:
         errors.append(f"Dockerfile missing required contract token: {tok!r}")
+if re.search(r"\bgosu\b", dockerfile):
+    errors.append("Dockerfile must NOT install unused `gosu` package")
+
+# 5b. Four-mode core env parity across .env.example, prod env, systemd, OEM, and Helm ConfigMap
+four_mode_env_targets = [
+    ".env.example",
+    "deploy/compose/.env.prod.example",
+    "deploy/systemd/pigsty-pg17.env.example",
+    "deploy/oem/cloud-init/user-data.yaml",
+    "deploy/helm/fdbase/templates/configmap.yaml",
+]
+for rel in four_mode_env_targets:
+    txt = (root / rel).read_text(encoding="utf-8")
+    for env_key in ("FDBASE_PROFILE", "FDBASE_PATCH_FILE", "FDBASE_TRUSTED_PROXIES", "FDBASE_REQUIRE_DUAL_UID"):
+        if env_key not in txt:
+            errors.append(f"{rel} missing required four-mode core env var {env_key!r}")
 
 # 6. release.yml <-> deploy/systemd/install.sh tarball naming contract parity
 release_yml = root / ".github/workflows/release.yml"
@@ -273,7 +378,7 @@ if not release_yml.is_file():
 else:
     rtxt = release_yml.read_text(encoding="utf-8")
     itxt = (root / "deploy/systemd/install.sh").read_text(encoding="utf-8")
-    for tok in ("fdbase_${VERSION}_linux_${ARCH}.tar.gz", "SHA256SUMS", "fdbase-conformance", "web/dist"):
+    for tok in ("fdbase_${VERSION}_linux_${ARCH}.tar.gz", "SHA256SUMS", "fdbase-conformance", "web/dist", "install.sh"):
         if tok not in rtxt:
             errors.append(f".github/workflows/release.yml missing release artifact contract token: {tok!r}")
     if "fdbase_${VERSION}_linux_${ARCH}.tar.gz" not in itxt:
@@ -295,7 +400,14 @@ if re.search(r"(?m)^\s*fsGroup:\s*10001\b", helm_values):
 if "change_me_strong_rustfs_secret" in helm_values:
     errors.append("deploy/helm/fdbase/values.yaml must NOT contain hardcoded plaintext RustFS secret")
 
-# 9b. App Store manifests must not hardcode weak RustFS default secrets
+# 9b. Production Compose & App Store manifests must not hardcode weak default secrets
+prod_compose_txt = (root / "deploy/compose/docker-compose.prod.yml").read_text(encoding="utf-8")
+if re.search(r"change_me_[A-Za-z0-9_]*", prod_compose_txt):
+    errors.append("deploy/compose/docker-compose.prod.yml must NOT contain any weak change_me_* default secrets (use ${VAR:?must be set})")
+for required_fail_closed in ("POSTGRES_PASSWORD:?", "RUSTFS_SECRET_KEY:?", "FDBASE_CLUSTER_SECRET:?"):
+    if required_fail_closed not in prod_compose_txt:
+        errors.append(f"deploy/compose/docker-compose.prod.yml missing fail-closed secret guard {required_fail_closed!r}")
+
 for rel, weak_secret in (
     ("deploy/stores/1panel/docker-compose.yml", "fdbase_rustfs_change_me"),
     ("deploy/stores/casaos/docker-compose.yml", "fdbase_casaos_rustfs_change_me"),
@@ -303,6 +415,12 @@ for rel, weak_secret in (
     txt = (root / rel).read_text(encoding="utf-8")
     if weak_secret in txt:
         errors.append(f"{rel} must NOT hardcode weak RustFS secret {weak_secret!r}")
+
+# 9d. Helm RustFS template must disable ServiceAccount token automount and support GitOps mode
+helm_rustfs = (root / "deploy/helm/fdbase/templates/rustfs.yaml").read_text(encoding="utf-8")
+for tok in ("automountServiceAccountToken: false", "gitopsMode"):
+    if tok not in helm_rustfs:
+        errors.append(f"deploy/helm/fdbase/templates/rustfs.yaml missing required token {tok!r}")
 
 # 9c. Helm NetworkPolicy template must exist and block cloud IMDS egress
 helm_netpol = root / "deploy/helm/fdbase/templates/networkpolicy.yaml"

@@ -6,12 +6,12 @@ Containerized, one-shot (`--ephemeral`) GitHub Actions runners built for high-th
 
 - **NEVER** route untrusted external fork PRs onto self-hosted runners.
 - [ci.yml](../../.github/workflows/ci.yml) enforces dual-track routing:
-  - Internal trusted branches (`head.repo == base.repo`) and `push` to `main` route heavy jobs (`server`, `edge`, `desktop`) to `[self-hosted, linux, fdbase-ci-heavy]` and light jobs (`web`, `sdk`, `deploy`) to `[self-hosted, linux, fdbase-ci-light]` when repository variable `SELF_HOSTED_RUNNER_ENABLED=true`.
+  - Internal trusted branches (`head.repo == base.repo`) and `push` to `main` route heavy jobs (`server`, `e2e`, `conformance`) to `[self-hosted, linux, fdbase-ci-heavy]` and light jobs (`web`, `sdk`, `deploy`) to `[self-hosted, linux, fdbase-ci-light]` when repository variable `SELF_HOSTED_RUNNER_ENABLED=true`.
   - `merge_group` routes to self-hosted **only** when `SELF_HOSTED_MERGE_GROUP_ENABLED=true` is explicitly enabled (after branch rules enforce Maintainer review before any external fork PR can enter Merge Queue).
   - External fork PRs **always** run on GitHub-hosted `ubuntu-latest` sandboxes.
 - **Zero host `docker.sock` mount**: runners drop all Linux capabilities (`cap_drop: [ALL]`, `no-new-privileges:true`). Only `runner-heavy` connects over TLS to an isolated `docker:27-dind-rootless` sidecar; `runner-light` and `reviewer` have **zero** Docker daemon access.
 - **Zero runtime token retention**: [entrypoint.sh](entrypoint.sh) unsets `GITHUB_ADMIN_TOKEN` and `REG_TOKEN` immediately after registration and hands PID 1 to `exec env -u GITHUB_ADMIN_TOKEN -u REG_TOKEN ./run.sh`.
-- Each runner executes with `--ephemeral` and exits after a single job so Docker restarts a clean workspace while retaining persistent Go/pnpm/Cargo/sccache build caches (`pnpm_config_store_dir=/cache/pnpm/store`).
+- Each runner executes with `--ephemeral` and exits after a single job so Docker restarts a clean workspace while retaining persistent Go/pnpm build caches (`pnpm_config_store_dir=/cache/pnpm/store`).
 
 ## Quick Start (Host Machine)
 
@@ -30,7 +30,7 @@ docker compose up -d --build --remove-orphans \
 | Service | Scale | `mem_limit` | Labels | DinD | Workload |
 |---|---:|---:|---|---|---|
 | `docker` | 1 | `3072m` | — | rootless DinD | Ephemeral `pgvector:pg17` service containers |
-| `runner-heavy` | 3 | `3584m` | `self-hosted,linux,fdbase-ci,fdbase-ci-heavy` | TLS | Go `-race` + PG17, Rust `edge/` (`sccache`), Desktop |
+| `runner-heavy` | 3 | `3584m` | `self-hosted,linux,fdbase-ci,fdbase-ci-heavy` | TLS | Go `-race` + PG17, ExtSDK, E2E, Conformance & Plugins |
 | `runner-light` | 3 | `2560m` | `self-hosted,linux,fdbase-ci-light` | None | Web OS (`NODE_OPTIONS=--max-old-space-size=2048`), SDK, Deploy |
 | `reviewer` | 4 | `768m` | `self-hosted,linux,fdbase-review` | None | `pi --read-only` blind AI audit |
 

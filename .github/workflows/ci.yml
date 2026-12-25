@@ -1,6 +1,8 @@
 name: CI
 
 on:
+  push:
+    branches: [main]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -71,7 +73,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
-          if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" || "${EVENT_NAME}" == "push" ]]; then
             echo "mode=full" >> "${GITHUB_OUTPUT}"
             echo "server=true" >> "${GITHUB_OUTPUT}"
             echo "web=true" >> "${GITHUB_OUTPUT}"
@@ -93,7 +95,7 @@ jobs:
           server="false"; web="false"; sdk="false"; deploy="false"
           if has_match '^(server/|plugins/|docs/openapi\.json$|VERSION$|Makefile$|\.github/workflows/ci\.yml$)'; then server="true"; fi
           if has_match '^(web/|VERSION$|\.github/workflows/ci\.yml$)'; then web="true"; fi
-          if has_match '^(sdk/|server/internal/ext/wire/|VERSION$|\.github/workflows/ci\.yml$)'; then sdk="true"; fi
+          if has_match '^(sdk/|server/internal/ext/wire/|server/pkg/extsdk/wireclient/|VERSION$|\.github/workflows/ci\.yml$)'; then sdk="true"; fi
           if has_match '^(deploy/|scripts/|Dockerfile$|docker-compose.*\.yml$|\.env\.example$|\.dockerignore$|VERSION$|Makefile$|\.github/workflows/)'; then deploy="true"; fi
 
           echo "server=${server}" >> "${GITHUB_OUTPUT}"
@@ -142,7 +144,7 @@ jobs:
             --skipLibCheck \
             --types node \
             --typeRoots "${HOME}/.sdk-tsc/node_modules/@types" \
-            sdk/ts/src/index.ts
+            sdk/ts/src/index.ts sdk/ts/test/*.test.ts
           (cd sdk/ts && node --test test/*.test.ts)
           (cd sdk/python && python3 -m unittest discover -s tests -v)
 
@@ -152,7 +154,7 @@ jobs:
         with:
           version: v3.16.4
 
-      - name: Deploy, Packaging & Script Gates
+      - name: Deploy, Packaging, Dockerfile & Script Gates
         if: needs.plan.outputs.deploy == 'true'
         run: |
           set -euo pipefail
@@ -160,72 +162,10 @@ jobs:
             python3 scripts/test_ai_audit.py -v
           fi
 
-          bash scripts/sync-deploy-manifests.sh --check
+          make verify-deploy
 
-          docker compose -f docker-compose.yml config -q
-          docker compose -f docker-compose.yml --profile channels config -q
-          docker compose -f docker-compose.yml --profile refinery config -q
-          docker compose -f docker-compose.yml --profile observability config -q
-          docker compose -f deploy/compose/docker-compose.prod.yml config -q
-          docker compose -f deploy/compose/docker-compose.prod.yml --profile standalone config -q
-          docker compose -f deploy/compose/docker-compose.prod.yml --profile channels config -q
-          docker compose -f deploy/compose/docker-compose.prod.yml --profile refinery config -q
-          docker compose -f deploy/compose/docker-compose.prod.yml --profile observability config -q
-          docker compose -f deploy/compose/docker-compose.prod.yml --profile ha config -q
-          RUSTFS_SECRET_KEY=ci-validate-placeholder docker compose -f deploy/stores/1panel/docker-compose.yml config -q
-          RUSTFS_SECRET_KEY=ci-validate-placeholder docker compose -f deploy/stores/casaos/docker-compose.yml config -q
-          if [[ -f deploy/ci-runner/docker-compose.yml ]]; then
-            docker compose -f deploy/ci-runner/docker-compose.yml config -q
-          fi
-
-          while IFS= read -r script; do
-            echo "==> bash -n ${script}"
-            bash -n "${script}"
-          done < <(find deploy scripts -type f -name '*.sh' | sort)
-          bash deploy/compose/upgrade-docker.sh --dry-run
-          bash deploy/systemd/install.sh --dry-run
-          bash deploy/oem/first-boot.sh --dry-run
-          node --check scripts/build-release-manifest.mjs
-          node scripts/build-release-manifest.mjs --self-test
-
-          python3 - <<'PY'
-          import os, yaml
-
-          files = [
-              ".github/workflows/ci.yml",
-              ".github/workflows/cache-warm.yml",
-              ".github/workflows/ai-audit.yml",
-              ".github/workflows/release.yml",
-              ".github/workflows/yank-release.yml",
-              ".github/workflows/manifest-heartbeat.yml",
-              "docker-compose.yml",
-              "deploy/compose/docker-compose.prod.yml",
-              "deploy/compose/prometheus.yml",
-              "deploy/stores/1panel/data.yml",
-              "deploy/stores/1panel/docker-compose.yml",
-              "deploy/stores/casaos/docker-compose.yml",
-              "deploy/oem/cloud-init/user-data.yaml",
-              "deploy/helm/fdbase/Chart.yaml",
-              "deploy/helm/fdbase/values.yaml",
-          ]
-          if os.path.exists("deploy/ci-runner/docker-compose.yml"):
-              files.append("deploy/ci-runner/docker-compose.yml")
-          for path in files:
-              with open(path, "r", encoding="utf-8") as f:
-                  data = yaml.safe_load(f)
-              assert data is not None, f"Empty YAML: {path}"
-              print(f"YAML OK: {path}")
-          PY
-
-          helm lint deploy/helm/fdbase
-          helm template fdbase deploy/helm/fdbase >/dev/null
-          helm template fdbase-ha deploy/helm/fdbase \
-            --set ha.enabled=true \
-            --set replicaCount=2 \
-            --set ingress.enabled=true \
-            --set autoscaling.enabled=true \
-            --set database.existingSecret=fdbase-db \
-            --set ha.existingSecret=fdbase-ha >/dev/null
+          docker buildx build --check --target runtime-full .
+          docker buildx build --check --target runtime-slim .
 
   server-unit-core:
     name: Go Server — Vet, Core, API & Infra (-race)

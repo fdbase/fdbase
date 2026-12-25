@@ -5,7 +5,7 @@
 #
 # Right-sized 3-pool layout (tuned for 12 GiB OrbStack VM on Apple M4 / 16 GiB Mac mini):
 #   docker (3072m) + runner-heavy (3 x 3584m) + runner-light (3 x 2560m) + reviewer (4 x 768m)
-#   (Containers oversubscribe ceiling safely because heavy Go/Rust, Vite, and AI review jobs rarely peak simultaneously.)
+#   (Containers oversubscribe ceiling safely because heavy Go, Vite, and AI review jobs rarely peak simultaneously.)
 #
 # Usage:
 #   cp .env.example .env   # fill in GITHUB_SCOPE, GITHUB_TARGET, GITHUB_ADMIN_TOKEN
@@ -35,7 +35,7 @@ services:
       start_period: 20s
     mem_limit: "${DIND_MEM_LIMIT:-3072m}"
 
-  # Heavy build/test pool: Go -race + PG17 (via DinD), Rust edge/ (with sccache), Desktop builds.
+  # Heavy build/test pool: Go -race + PG17 (via DinD), ExtSDK, E2E, Conformance & Plugins.
   # Keeps `fdbase-ci` label for 100% backward compatibility with older PR branches alongside `fdbase-ci-heavy`.
   runner-heavy:
     image: fdbase-ci-runner:latest
@@ -57,9 +57,6 @@ services:
       RUNNER_LABELS: "${HEAVY_RUNNER_LABELS:-self-hosted,linux,fdbase-ci,fdbase-ci-heavy}"
       RUNNER_GROUP: "${RUNNER_GROUP:-Default}"
       RUNNER_TOOL_CACHE: "/cache/toolcache"
-      RUSTC_WRAPPER: "/usr/local/bin/sccache"
-      SCCACHE_DIR: "/cache/sccache"
-      SCCACHE_CACHE_SIZE: "${SCCACHE_CACHE_SIZE:-4G}"
       DOCKER_HOST: "tcp://docker:2376"
       FDBASE_CI_PG_HOST: "docker"
       DOCKER_TLS_VERIFY: "1"
@@ -73,8 +70,6 @@ services:
       - fdbase_ci_go_mod:/cache/go/pkg/mod
       - fdbase_ci_go_build:/cache/go-build
       - fdbase_ci_pnpm:/cache/pnpm
-      - fdbase_ci_cargo:/cache/cargo
-      - fdbase_ci_sccache:/cache/sccache
     extra_hosts:
       - "host.docker.internal:host-gateway"
     mem_limit: "${HEAVY_RUNNER_MEM_LIMIT:-3584m}"
@@ -136,5 +131,3 @@ volumes:
   fdbase_ci_go_mod:
   fdbase_ci_go_build:
   fdbase_ci_pnpm:
-  fdbase_ci_cargo:
-  fdbase_ci_sccache:

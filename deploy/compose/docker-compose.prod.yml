@@ -47,13 +47,15 @@ x-fdbase-env: &fdbase-env
   FDBASE_DATA_DIR: /data
   FDBASE_WEB_DIST_DIR: /app/web/dist
   FDBASE_PI_BIN: pi
+  FDBASE_PROFILE: ${FDBASE_PROFILE:-enterprise}
+  FDBASE_PATCH_FILE: ${FDBASE_PATCH_FILE:-}
   FDBASE_PUBLIC_URL: ${FDBASE_PUBLIC_URL:-http://localhost:8080}
   # Comma-separated trusted reverse-proxy IPs/CIDRs (prefer exact proxy IPs, e.g. "127.0.0.1/32,<proxy-ip>/32") for X-Forwarded-Proto/For
   FDBASE_TRUSTED_PROXIES: ${FDBASE_TRUSTED_PROXIES:-}
   FDBASE_GATEWAY_URL: http://127.0.0.1:8080
   # Pooled + Direct dual DSN (defaults to bundled PG17; point to Pigsty PgBouncer:6432 + Direct:5432 for HA)
-  FDBASE_DATABASE_URL: ${FDBASE_DATABASE_URL:-postgres://${POSTGRES_USER:-fdbase}:${POSTGRES_PASSWORD:-change_me_strong_password}@postgres:5432/${POSTGRES_DB:-fdbase}?sslmode=disable}
-  FDBASE_DATABASE_DIRECT_URL: ${FDBASE_DATABASE_DIRECT_URL:-postgres://${POSTGRES_USER:-fdbase}:${POSTGRES_PASSWORD:-change_me_strong_password}@postgres:5432/${POSTGRES_DB:-fdbase}?sslmode=disable}
+  FDBASE_DATABASE_URL: ${FDBASE_DATABASE_URL:-postgres://${POSTGRES_USER:-fdbase}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-fdbase}?sslmode=disable}
+  FDBASE_DATABASE_DIRECT_URL: ${FDBASE_DATABASE_DIRECT_URL:-postgres://${POSTGRES_USER:-fdbase}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-fdbase}?sslmode=disable}
   # Protocol-neutral BlobStore (ADR-0001: defaults to bundled internal Apache-2.0 RustFS; swap via FDBASE_S3_* or set local)
   FDBASE_STORAGE_BACKEND: ${FDBASE_STORAGE_BACKEND:-s3}
   FDBASE_S3_ENDPOINT: ${FDBASE_S3_ENDPOINT:-http://rustfs:9000}
@@ -62,7 +64,7 @@ x-fdbase-env: &fdbase-env
   FDBASE_S3_BUCKET: ${FDBASE_S3_BUCKET:-fdbase}
   FDBASE_S3_PREFIX: ${FDBASE_S3_PREFIX:-}
   FDBASE_S3_ACCESS_KEY: ${FDBASE_S3_ACCESS_KEY:-${RUSTFS_ACCESS_KEY:-fdbase_rustfs}}
-  FDBASE_S3_SECRET_KEY: ${FDBASE_S3_SECRET_KEY:-${RUSTFS_SECRET_KEY:-change_me_strong_rustfs_secret}}
+  FDBASE_S3_SECRET_KEY: ${FDBASE_S3_SECRET_KEY:-${RUSTFS_SECRET_KEY:?RUSTFS_SECRET_KEY must be set}}
   FDBASE_S3_USE_PATH_STYLE: ${FDBASE_S3_USE_PATH_STYLE:-true}
   FDBASE_S3_ALLOW_PRIVATE_LAN: ${FDBASE_S3_ALLOW_PRIVATE_LAN:-true}
   FDBASE_MASTER_KEY: ${FDBASE_MASTER_KEY:-}
@@ -70,6 +72,7 @@ x-fdbase-env: &fdbase-env
   FDBASE_HOST_MEMORY_LIMIT_MB: ${FDBASE_HOST_MEMORY_LIMIT_MB:-0}
   FDBASE_AGENT_UID: ${FDBASE_AGENT_UID:-10002}
   FDBASE_AGENT_GID: ${FDBASE_AGENT_GID:-10002}
+  FDBASE_REQUIRE_DUAL_UID: ${FDBASE_REQUIRE_DUAL_UID:-true}
   FDBASE_GATEWAY_ALLOW_PRIVATE_LAN: ${FDBASE_GATEWAY_ALLOW_PRIVATE_LAN:-false}
   FDBASE_ACP_ALLOWED_BINS: ${FDBASE_ACP_ALLOWED_BINS:-}
   FDBASE_CATALOG_REFRESH_URL: ${FDBASE_CATALOG_REFRESH_URL:-}
@@ -94,7 +97,7 @@ services:
       - no-new-privileges:true
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-fdbase}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_strong_password}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       POSTGRES_DB: ${POSTGRES_DB:-fdbase}
       PGDATA: /var/lib/postgresql/data/pgdata
     command:
@@ -138,7 +141,7 @@ services:
       RUSTFS_ADDRESS: 0.0.0.0:9000
       RUSTFS_CONSOLE_ENABLE: ${RUSTFS_CONSOLE_ENABLE:-false}
       RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-fdbase_rustfs}
-      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:-change_me_strong_rustfs_secret}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?RUSTFS_SECRET_KEY must be set}
     volumes:
       - fdbase_rustfs:/data
     networks:
@@ -178,6 +181,7 @@ services:
     networks:
       - fdbase-internal
       - fdbase-edge
+      - fdbase-agent
 
   fdbase-agent-supervisor:
     image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}}
@@ -188,8 +192,13 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    read_only: true
+    pids_limit: 256
+    tmpfs:
+      - /tmp:size=256M,noexec,nosuid,nodev
     # Note: Dockerfile already sets ENTRYPOINT ["/usr/bin/tini", "--"] as PID 1.
-    network_mode: "service:fdbase"
+    # Isolated on `fdbase-agent` (internal: true) — can only reach control-plane gateway fdbase:8080,
+    # NEVER joins `fdbase-internal` (no direct PG17 / RustFS / Refinery access) or public internet/IMDS.
     depends_on:
       fdbase:
         condition: service_healthy
@@ -201,11 +210,14 @@ services:
     environment:
       FDBASE_DATA_DIR: /data
       FDBASE_PI_BIN: pi
+      FDBASE_GATEWAY_URL: http://fdbase:8080
       FDBASE_AGENT_UID: ${FDBASE_AGENT_UID:-10002}
       FDBASE_AGENT_GID: ${FDBASE_AGENT_GID:-10002}
       FDBASE_AGENT_SUPERVISOR_SOCKET: /data/runtime/supervisor/agent-supervisor.sock
     volumes:
       - fdbase_data:/data
+    networks:
+      - fdbase-agent
     logging:
       driver: json-file
       options:
@@ -236,7 +248,6 @@ services:
       FDBASE_SERVER_URL: ${FDBASE_CHANNEL_SERVER_URL:-http://fdbase:8080}
       FDBASE_PLUGIN_TOKEN: ${FDBASE_CHANNEL_PLUGIN_TOKEN:-}
     networks:
-      - fdbase-internal
       - fdbase-edge
     logging:
       driver: json-file
@@ -332,13 +343,14 @@ services:
       FDBASE_NODE_ID: fdbase-a
       FDBASE_NODE_PEER_URL: http://fdbase-a:8080
       FDBASE_CLUSTER_PEERS: fdbase-a=http://fdbase-a:8080,fdbase-b=http://fdbase-b:8080
-      FDBASE_CLUSTER_SECRET: ${FDBASE_CLUSTER_SECRET:-change_me_ha_cluster_secret}
+      FDBASE_CLUSTER_SECRET: ${FDBASE_CLUSTER_SECRET:?FDBASE_CLUSTER_SECRET must be set}
       FDBASE_AGENT_SUPERVISOR_SOCKET: /data/runtime/supervisor/agent-supervisor-a.sock
     volumes:
       - fdbase_data:/data
     networks:
       - fdbase-internal
       - fdbase-edge
+      - fdbase-agent-a
 
   fdbase-a-supervisor:
     image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}}
@@ -349,8 +361,11 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    read_only: true
+    pids_limit: 256
+    tmpfs:
+      - /tmp:size=256M,noexec,nosuid,nodev
     # Note: Dockerfile already sets ENTRYPOINT ["/usr/bin/tini", "--"] as PID 1.
-    network_mode: "service:fdbase-a"
     depends_on:
       fdbase-a:
         condition: service_healthy
@@ -362,11 +377,14 @@ services:
     environment:
       FDBASE_DATA_DIR: /data
       FDBASE_PI_BIN: pi
+      FDBASE_GATEWAY_URL: http://fdbase-a:8080
       FDBASE_AGENT_UID: ${FDBASE_AGENT_UID:-10002}
       FDBASE_AGENT_GID: ${FDBASE_AGENT_GID:-10002}
       FDBASE_AGENT_SUPERVISOR_SOCKET: /data/runtime/supervisor/agent-supervisor-a.sock
     volumes:
       - fdbase_data:/data
+    networks:
+      - fdbase-agent-a
     logging:
       driver: json-file
       options:
@@ -392,13 +410,14 @@ services:
       FDBASE_NODE_ID: fdbase-b
       FDBASE_NODE_PEER_URL: http://fdbase-b:8080
       FDBASE_CLUSTER_PEERS: fdbase-a=http://fdbase-a:8080,fdbase-b=http://fdbase-b:8080
-      FDBASE_CLUSTER_SECRET: ${FDBASE_CLUSTER_SECRET:-change_me_ha_cluster_secret}
+      FDBASE_CLUSTER_SECRET: ${FDBASE_CLUSTER_SECRET:?FDBASE_CLUSTER_SECRET must be set}
       FDBASE_AGENT_SUPERVISOR_SOCKET: /data/runtime/supervisor/agent-supervisor-b.sock
     volumes:
       - fdbase_data:/data
     networks:
       - fdbase-internal
       - fdbase-edge
+      - fdbase-agent-b
 
   fdbase-b-supervisor:
     image: ${FDBASE_IMAGE:-ghcr.io/fdbase/fdbase:${FDBASE_VERSION:-0.3.0}}
@@ -409,8 +428,11 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    read_only: true
+    pids_limit: 256
+    tmpfs:
+      - /tmp:size=256M,noexec,nosuid,nodev
     # Note: Dockerfile already sets ENTRYPOINT ["/usr/bin/tini", "--"] as PID 1.
-    network_mode: "service:fdbase-b"
     depends_on:
       fdbase-b:
         condition: service_healthy
@@ -422,11 +444,14 @@ services:
     environment:
       FDBASE_DATA_DIR: /data
       FDBASE_PI_BIN: pi
+      FDBASE_GATEWAY_URL: http://fdbase-b:8080
       FDBASE_AGENT_UID: ${FDBASE_AGENT_UID:-10002}
       FDBASE_AGENT_GID: ${FDBASE_AGENT_GID:-10002}
       FDBASE_AGENT_SUPERVISOR_SOCKET: /data/runtime/supervisor/agent-supervisor-b.sock
     volumes:
       - fdbase_data:/data
+    networks:
+      - fdbase-agent-b
     logging:
       driver: json-file
       options:
@@ -469,6 +494,15 @@ networks:
     internal: true
   fdbase-edge:
     driver: bridge
+  fdbase-agent:
+    driver: bridge
+    internal: true
+  fdbase-agent-a:
+    driver: bridge
+    internal: true
+  fdbase-agent-b:
+    driver: bridge
+    internal: true
 
 volumes:
   fdbase_pgdata:

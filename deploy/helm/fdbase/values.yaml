@@ -47,11 +47,15 @@ storage:
     image: "rustfs/rustfs:1.1.0"
     port: 9000
     resources: {}
-    # Existing Kubernetes Secret holding RustFS credentials (recommended for production).
-    # When empty, the chart creates a Secret named <fullname>-rustfs-secret using
-    # accessKey/secretKey (auto-generating a random 32-char secretKey via randAlphaNum if empty,
-    # and preserving existing credentials across helm upgrades via lookup).
+    # Existing Kubernetes Secret holding RustFS credentials (STRONGLY RECOMMENDED for production,
+    # and REQUIRED for ArgoCD / Flux GitOps where `helm template` cannot call `lookup`).
+    # When empty and gitopsMode=false, the chart creates a Secret named <fullname>-rustfs-secret
+    # (annotated with helm.sh/resource-policy: keep) using accessKey/secretKey, auto-generating
+    # a random 32-char secretKey via randAlphaNum if empty and preserving via `lookup` on helm upgrade.
     existingSecret: ""
+    # Set true in ArgoCD / Flux GitOps pipelines to fail-closed at render time if existingSecret is empty
+    # (prevents non-deterministic randAlphaNum secret drift when Helm `lookup` is disabled).
+    gitopsMode: false
     accessKeyKey: RUSTFS_ACCESS_KEY
     secretKeyKey: RUSTFS_SECRET_KEY
     accessKey: "fdbase_rustfs"
@@ -87,10 +91,16 @@ config:
   dataDir: /data
   webDistDir: /app/web/dist
   piBin: pi
+  # Declarative module profile (minimal | base | fde | workspace | enterprise) & optional YAML patch path
+  profile: "enterprise"
+  patchFile: ""
   publicUrl: http://fdbase.local
+  # Comma-separated trusted reverse-proxy IPs/CIDRs (e.g. "10.0.0.0/8" or exact ingress controller pod CIDR)
+  trustedProxies: ""
   hostMemoryLimitMB: 0
   agentUid: 10002
   agentGid: 10002
+  requireDualUid: true
   # Set true only to allow non-local model providers to reach RFC1918/Tailnet private LAN gateways.
   gatewayAllowPrivateLan: false
   # Extra allowlisted ACP CLI binaries (comma-separated).
@@ -127,6 +137,8 @@ podLabels: {}
 # pod fsGroup as a supplementary GID to EVERY container in the Pod, which would leak
 # control-plane GID 10001 into the unprivileged UID 10002 agent-supervisor sidecar.
 # Exact Dual-UID directory ownership and modes are enforced by the init-dirs container.
+# If your cluster uses pre-provisioned PVCs with custom fsGroup policies, you may also set
+# fsGroupChangePolicy: OnRootMismatch alongside initDirs.fixOwnership=false.
 podSecurityContext:
   runAsNonRoot: true
   runAsUser: 10001
@@ -135,6 +147,18 @@ podSecurityContext:
     - 10002
   seccompProfile:
     type: RuntimeDefault
+
+# Init-dirs ownership policy for fresh CSI PVCs (typically mounted root:root 0755):
+# - fixOwnership: true (default) runs the short-lived `init-dirs` initContainer as UID 0
+#   with minimal capabilities (drop ALL; add CHOWN, FOWNER, DAC_OVERRIDE) to initialize
+#   /data with exact Dual-UID ownership (10001:10001 control-plane, 10001:10002 shared dirs)
+#   and exits BEFORE any main container starts. Main `fdbase` (10001) and `agent-supervisor`
+#   (10002) remain strictly non-root with cap_drop: ALL.
+# - fixOwnership: false enforces Kubernetes Pod Security Standards `restricted` on init-dirs
+#   (runs as UID 10001, cap_drop: ALL); requires PVCs already writable by UID 10001.
+initDirs:
+  fixOwnership: true
+  securityContext: {}
 
 securityContext:
   allowPrivilegeEscalation: false

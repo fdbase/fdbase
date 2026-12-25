@@ -296,7 +296,7 @@ recreate_supervisor_for() {
   if ! compose_has_service "$sup_svc"; then
     return 0
   fi
-  log "Recreating paired agent supervisor ${sup_svc} -> ${img} (re-attaching to ${svc} netns)"
+  log "Recreating paired agent supervisor ${sup_svc} -> ${img} (isolated agent network)"
   if [[ "$DRY_RUN" == "true" ]]; then
     printf '[dry-run] FDBASE_VERSION=%s FDBASE_IMAGE=%s %s up -d --no-deps --force-recreate %s\n' \
       "$ver" "$img" "${COMPOSE_CMD[*]}" "$sup_svc"
