@@ -171,13 +171,20 @@ services:
       - /tmp:size=256M,noexec,nosuid,nodev
       - /var/lib/fdbase-dify:size=1024M,nosuid,nodev
     environment:
-      FDBASE_WIRE_URL: ${FDBASE_DIFY_RUNTIME_WIRE_URL:-ws://fdbase:8080/api/v1/ext/wire}
-      FDBASE_WIRE_TOKEN: ${FDBASE_DIFY_RUNTIME_WIRE_TOKEN:-}
-      MAX_WARM_PLUGINS: ${FDBASE_DIFY_RUNTIME_MAX_WARM:-8}
-      IDLE_TTL: ${FDBASE_DIFY_RUNTIME_IDLE_TTL:-10m}
-      HTTP_PROXY: ${FDBASE_DIFY_RUNTIME_HTTP_PROXY:-http://fdbase:8080/api/v1/ext/netsec-proxy}
-      HTTPS_PROXY: ${FDBASE_DIFY_RUNTIME_HTTPS_PROXY:-http://fdbase:8080/api/v1/ext/netsec-proxy}
-      NO_PROXY: fdbase,localhost,127.0.0.1
+      FDBASE_WIRE_TRANSPORT: ${FDBASE_DIFY_RUNTIME_WIRE_TRANSPORT:-reverse_ws}
+      FDBASE_WIRE_ENDPOINT: ${FDBASE_DIFY_RUNTIME_WIRE_ENDPOINT:-ws://fdbase:8080/api/v1/ext/wire/ws}
+      FDBASE_PLUGIN_TOKEN: ${FDBASE_DIFY_RUNTIME_PLUGIN_TOKEN:-}
+      FDBASE_DIFY_MAX_WARM: ${FDBASE_DIFY_RUNTIME_MAX_WARM:-8}
+      FDBASE_DIFY_IDLE_TTL: ${FDBASE_DIFY_RUNTIME_IDLE_TTL:-10m}
+      FDBASE_DIFY_HTTP_PROXY: ${FDBASE_DIFY_RUNTIME_HTTP_PROXY:-http://fdbase:8080/api/v1/ext/netsec-proxy}
+      FDBASE_DIFY_HTTPS_PROXY: ${FDBASE_DIFY_RUNTIME_HTTPS_PROXY:-http://fdbase:8080/api/v1/ext/netsec-proxy}
+      FDBASE_DIFY_NO_PROXY: ${FDBASE_DIFY_RUNTIME_NO_PROXY:-}
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8091/healthz', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     networks:
       - fdbase-net
     labels:

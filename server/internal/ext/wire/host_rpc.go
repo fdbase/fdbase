@@ -23,16 +23,16 @@ import (
 )
 
 const (
-	defaultHostMaxDepth              = extsdk.WireMaxEventDepth
-	defaultHostMaxPresignFileBytes   = 100 << 20 // 100 MiB
-	defaultHostPresignTTL            = 5 * time.Minute
-	maxHostPresignTTL                = 15 * time.Minute
-	defaultHostEventRatePerMinute    = 120
-	defaultToolOptionsTimeout        = 5 * time.Second
-	defaultCredentialRefreshTimeout  = 15 * time.Second
-	maxHostKVScopeKeyLen             = 128
-	maxPendingPresignEntries         = 4096
-	defaultHostLLMMaxTokensCap       = 32768
+	defaultHostMaxDepth             = extsdk.WireMaxEventDepth
+	defaultHostMaxPresignFileBytes  = 100 << 20 // 100 MiB
+	defaultHostPresignTTL           = 5 * time.Minute
+	maxHostPresignTTL               = 15 * time.Minute
+	defaultHostEventRatePerMinute   = 120
+	defaultToolOptionsTimeout       = 5 * time.Second
+	defaultCredentialRefreshTimeout = 15 * time.Second
+	maxHostKVScopeKeyLen            = 128
+	maxPendingPresignEntries        = 4096
+	defaultHostLLMMaxTokensCap      = 32768
 )
 
 // HostRunTokenClaims is the verified identity & policy envelope extracted from a short-lived RunToken.
@@ -127,9 +127,9 @@ type pendingUploadEntry struct {
 type HostRPCGateway struct {
 	cfg HostRPCConfig
 
-	blobMu        sync.Mutex
-	blobStore     drivers.BlobStore
-	ownedBlobCAS  bool
+	blobMu       sync.Mutex
+	blobStore    drivers.BlobStore
+	ownedBlobCAS bool
 
 	rateMu     sync.Mutex
 	eventTimes map[string][]time.Time
@@ -297,8 +297,11 @@ func (g *HostRPCGateway) verifyTokenAndScope(runToken, requestedSpaceID, require
 }
 
 func tokenHasScope(scopes []string, required string) bool {
-	if required == "" || len(scopes) == 0 {
+	if required == "" {
 		return true
+	}
+	if len(scopes) == 0 {
+		return false
 	}
 	for _, s := range scopes {
 		s = strings.TrimSpace(s)
@@ -762,7 +765,7 @@ func (g *HostRPCGateway) handleFileCommit(ctx context.Context, slug string, rawP
 		g.uploadMu.Unlock()
 		return nil, &RPCError{Code: CodeInvalidRequest, Message: "presigned upload expired"}
 	}
-	if entry.PluginSlug != slug || entry.OrgID != claims.OrgID || (spaceID != "" && entry.SpaceID != "" && entry.SpaceID != spaceID) {
+	if entry.PluginSlug != slug || entry.OrgID != claims.OrgID || entry.SpaceID != spaceID {
 		g.uploadMu.Unlock()
 		return nil, &RPCError{Code: CodeInvalidRequest, Message: "upload_id does not belong to caller scope"}
 	}

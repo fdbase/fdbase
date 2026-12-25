@@ -175,6 +175,7 @@ func runWireV2HostKVCheck() CheckResult {
 		{"missing run_token", extsdk.WireHostKVParams{Key: "k", ValueB64: "YQ=="}},
 		{"invalid run_token", extsdk.WireHostKVParams{RunToken: "invalid", Key: "k", ValueB64: "YQ=="}},
 		{"missing org_id claim", extsdk.WireHostKVParams{RunToken: "tok-no-org", Key: "k", ValueB64: "YQ=="}},
+		{"empty scopes fail-closed", extsdk.WireHostKVParams{RunToken: "tok-empty-scopes", Key: "k", ValueB64: "YQ=="}},
 		{"cross-space override", extsdk.WireHostKVParams{RunToken: "tok-org1-sp1-all", SpaceID: "space-2", Key: "k", ValueB64: "YQ=="}},
 		{"exceeds 1 MiB ceiling", extsdk.WireHostKVParams{RunToken: "tok-org1-sp1-all", Key: "big", ValueB64: overB64}},
 		{"invalid base64", extsdk.WireHostKVParams{RunToken: "tok-org1-sp1-all", Key: "k", ValueB64: "!!!not-base64!!!"}},
@@ -292,6 +293,7 @@ func runWireV2HostFileInlineCheck() CheckResult {
 		{"invalid base64", extsdk.WireHostFileUploadInlineParams{RunToken: "tok-org1-sp1-all", Filename: "ok.txt", MimeType: "text/plain", ContentB64: "***"}},
 		{"sha256 mismatch", extsdk.WireHostFileUploadInlineParams{RunToken: "tok-org1-sp1-all", Filename: "ok.txt", MimeType: "text/plain", ContentB64: smallB64, SHA256: strings.Repeat("0", 64)}},
 		{"missing host:file scope", extsdk.WireHostFileUploadInlineParams{RunToken: "tok-kv-only", Filename: "ok.txt", MimeType: "text/plain", ContentB64: smallB64}},
+		{"empty scopes fail-closed", extsdk.WireHostFileUploadInlineParams{RunToken: "tok-empty-scopes", Filename: "ok.txt", MimeType: "text/plain", ContentB64: smallB64}},
 		{"cross-space override", extsdk.WireHostFileUploadInlineParams{RunToken: "tok-org1-sp1-all", SpaceID: "space-2", Filename: "ok.txt", MimeType: "text/plain", ContentB64: smallB64}},
 	}
 	for _, tc := range negatives {
@@ -389,7 +391,7 @@ func (u *conformanceUploadHarness) commit(slug string, p extsdk.WireHostFileComm
 		delete(u.pending, p.UploadID)
 		return nil, errors.New("presigned upload expired")
 	}
-	if entry.PluginSlug != slug || entry.OrgID != claims.OrgID || (spaceID != "" && entry.SpaceID != "" && entry.SpaceID != spaceID) {
+	if entry.PluginSlug != slug || entry.OrgID != claims.OrgID || entry.SpaceID != spaceID {
 		return nil, errors.New("upload_id does not belong to caller scope")
 	}
 	delete(u.pending, p.UploadID)
@@ -482,6 +484,9 @@ func runWireV2HostFileTwoPhaseCheck() CheckResult {
 	}
 	if _, err := u.commit(pluginA, extsdk.WireHostFileCommitParams{RunToken: "tok-org1-sp2-all", UploadID: pre.UploadID}); err == nil {
 		return failContractCheck(res, start, "cross-space host.file.commit hijack was not rejected")
+	}
+	if _, err := u.commit(pluginA, extsdk.WireHostFileCommitParams{RunToken: "tok-org1-no-space", UploadID: pre.UploadID}); err == nil {
+		return failContractCheck(res, start, "empty-space org token host.file.commit hijack was not rejected")
 	}
 
 	// Owner commit succeeds.
@@ -628,6 +633,7 @@ func runWireV2HostLLMInvokeCheck() CheckResult {
 	}{
 		{"missing manifest model:llm permission", nil, validReq},
 		{"missing host:llm token scope", []string{"model:llm"}, extsdk.WireHostLLMInvokeParams{RunToken: "tok-kv-only", Messages: validReq.Messages}},
+		{"empty scopes fail-closed", []string{"model:llm"}, extsdk.WireHostLLMInvokeParams{RunToken: "tok-empty-scopes", Messages: validReq.Messages}},
 		{"depth exceeds max_depth", []string{"model:llm"}, extsdk.WireHostLLMInvokeParams{RunToken: "tok-org1-sp1-all", Messages: validReq.Messages, Depth: extsdk.WireMaxEventDepth}},
 		{"token depth exceeds max_depth", []string{"model:llm"}, extsdk.WireHostLLMInvokeParams{RunToken: "tok-deep", Messages: validReq.Messages}},
 		{"negative depth", []string{"model:llm"}, extsdk.WireHostLLMInvokeParams{RunToken: "tok-org1-sp1-all", Messages: validReq.Messages, Depth: -1}},
@@ -807,6 +813,7 @@ func runWireV2HostCredentialRefreshCheck() CheckResult {
 	}{
 		{"missing run_token", extsdk.WireHostCredentialRefreshParams{CredentialID: "cred-org1-oauth"}},
 		{"missing host:credential scope", extsdk.WireHostCredentialRefreshParams{RunToken: "tok-kv-only", CredentialID: "cred-org1-oauth"}},
+		{"empty scopes fail-closed", extsdk.WireHostCredentialRefreshParams{RunToken: "tok-empty-scopes", CredentialID: "cred-org1-oauth"}},
 		{"missing credential_id and slot", extsdk.WireHostCredentialRefreshParams{RunToken: "tok-org1-sp1-all"}},
 		{"cross-org credential access", extsdk.WireHostCredentialRefreshParams{RunToken: "tok-org2-sp1-all", CredentialID: "cred-org1-oauth"}},
 	}

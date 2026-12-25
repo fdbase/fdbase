@@ -198,13 +198,15 @@ extDify:
     repository: ghcr.io/fdbase/ext-dify-runtime
     tag: latest
     pullPolicy: IfNotPresent
-  wireUrl: "ws://127.0.0.1:8080/api/v1/ext/wire"
+  wireTransport: "reverse_ws"
+  wireEndpoint: "ws://127.0.0.1:8080/api/v1/ext/wire/ws"
   existingSecret: ""
-  wireTokenKey: "FDBASE_DIFY_RUNTIME_WIRE_TOKEN"
+  pluginTokenKey: "FDBASE_PLUGIN_TOKEN"
   maxWarmPlugins: 8
   idleTTL: "10m"
   httpProxy: "http://127.0.0.1:8080/api/v1/ext/netsec-proxy"
   httpsProxy: "http://127.0.0.1:8080/api/v1/ext/netsec-proxy"
+  noProxy: ""
   resources:
     requests:
       cpu: 100m

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"sort"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -222,20 +223,29 @@ func isSimpleIdent(s string) bool {
 	return true
 }
 
+const maxDifyConvertDepth = 32
+
 func convertDifyValueRecursive(v any) any {
+	return convertDifyValueRecursiveDepth(v, 0)
+}
+
+func convertDifyValueRecursiveDepth(v any, depth int) any {
+	if depth >= maxDifyConvertDepth {
+		return v
+	}
 	switch tv := v.(type) {
 	case string:
 		return ConvertDifyTemplate(tv)
 	case []any:
 		out := make([]any, len(tv))
 		for i, item := range tv {
-			out[i] = convertDifyValueRecursive(item)
+			out[i] = convertDifyValueRecursiveDepth(item, depth+1)
 		}
 		return out
 	case map[string]any:
 		out := make(map[string]any, len(tv))
 		for k, val := range tv {
-			out[k] = convertDifyValueRecursive(val)
+			out[k] = convertDifyValueRecursiveDepth(val, depth+1)
 		}
 		return out
 	default:
@@ -347,7 +357,7 @@ func ImportDifyYAML(raw []byte) (DifyImportResult, error) {
 	nodes := make([]WorkflowNode, 0, len(graphSpec.Nodes))
 	nodeByID := make(map[string]WorkflowNode, len(graphSpec.Nodes))
 	ifElseTrueHandle := make(map[string]string) // node_id -> primary case_id for binary if_else
-	multiCaseIfElse := make(map[string]bool)   // node_id -> converted to switch
+	multiCaseIfElse := make(map[string]bool)    // node_id -> converted to switch
 
 	for i, dn := range graphSpec.Nodes {
 		id := strings.TrimSpace(dn.ID)
@@ -447,7 +457,7 @@ func ImportDifyYAML(raw []byte) (DifyImportResult, error) {
 			res.TriggerType = TriggerEvent
 			providerID := firstStr(strVal(dn.Data, "provider_id"), strVal(dn.Data, "provider_name"), "plugin")
 			eventName := firstStr(strVal(dn.Data, "event_name"), "event")
-			eventType := fmt.Sprintf("ext.dify.%s.%s", sanitizeSlugSegment(providerID), sanitizeSlugSegment(eventName))
+			eventType := fmt.Sprintf("ext.ext-dify-runtime.%s.%s", sanitizeSlugSegment(providerID), sanitizeSlugSegment(eventName))
 			tcfg := map[string]any{
 				"event_type":  eventType,
 				"provider_id": providerID,
@@ -532,7 +542,21 @@ func ImportDifyYAML(raw []byte) (DifyImportResult, error) {
 
 		case "http-request":
 			wfNode.Type = NodeTypeHTTPRequest
-			cfgMap = buildDifyHTTPConfig(dn.Data)
+			var redactedHdrs []string
+			cfgMap, redactedHdrs = buildDifyHTTPConfig(dn.Data)
+			for _, hk := range redactedHdrs {
+				kind := CredentialKindAPIKey
+				if strings.EqualFold(hk, "authorization") || strings.EqualFold(hk, "proxy-authorization") {
+					kind = CredentialKindHTTPBearer
+				}
+				res.MissingCredentials = append(res.MissingCredentials, DifyMissingCredential{
+					NodeID:   id,
+					NodeName: title,
+					Provider: fmt.Sprintf("http:header:%s", strings.ToLower(hk)),
+					Kind:     kind,
+					Reason:   "Hardcoded sensitive HTTP header stripped on import; bind an encrypted Workflow Credential.",
+				})
+			}
 			if authMap, ok := asMap(dn.Data["authorization"]); ok {
 				authType := strings.ToLower(strings.TrimSpace(strVal(authMap, "type")))
 				if authType != "" && authType != "no-auth" && authType != "none" {
@@ -1051,14 +1075,33 @@ func mapDifyParamTypeToJSONSchema(t string) string {
 	}
 }
 
-func buildDifyHTTPConfig(data map[string]any) map[string]any {
+func isSensitiveDifyHTTPHeader(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "authorization", "proxy-authorization", "x-api-key", "api-key":
+		return true
+	default:
+		return false
+	}
+}
+
+func buildDifyHTTPConfig(data map[string]any) (map[string]any, []string) {
 	method := strings.ToUpper(firstStr(strVal(data, "method"), "GET"))
 	cfg := map[string]any{
 		"method": method,
 		"url":    ConvertDifyTemplate(strVal(data, "url")),
 	}
+	var redacted []string
 	if hdrs := parseDifyKeyValueLines(strVal(data, "headers")); len(hdrs) > 0 {
-		cfg["headers"] = hdrs
+		for k, v := range hdrs {
+			if isSensitiveDifyHTTPHeader(k) && strings.TrimSpace(v) != "" && !strings.Contains(v, "{{") {
+				delete(hdrs, k)
+				redacted = append(redacted, k)
+			}
+		}
+		sort.Strings(redacted)
+		if len(hdrs) > 0 {
+			cfg["headers"] = hdrs
+		}
 	}
 	if params := parseDifyKeyValueLines(strVal(data, "params")); len(params) > 0 {
 		cfg["query_params"] = params
@@ -1107,7 +1150,7 @@ func buildDifyHTTPConfig(data map[string]any) map[string]any {
 			cfg["timeout_seconds"] = total
 		}
 	}
-	return cfg
+	return cfg, redacted
 }
 
 func parseDifyKeyValueLines(raw string) map[string]string {

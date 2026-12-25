@@ -123,8 +123,11 @@ func runWireV2EcosystemContractCheck() CheckResult {
 }
 
 func wireV2HasScope(scopes []string, required string) bool {
-	if required == "" || len(scopes) == 0 {
+	if required == "" {
 		return true
+	}
+	if len(scopes) == 0 {
+		return false
 	}
 	for _, s := range scopes {
 		s = strings.TrimSpace(s)
@@ -209,6 +212,20 @@ func wireV2StandardTokens() map[string]wireV2TokenClaims {
 			OrgID:   "",
 			SpaceID: "space-1",
 			Scopes:  []string{"*"},
+		},
+		"tok-empty-scopes": {
+			RunID:   "run-7",
+			OrgID:   "org-1",
+			UserID:  "user-1",
+			SpaceID: "space-1",
+			Scopes:  nil,
+		},
+		"tok-org1-no-space": {
+			RunID:   "run-8",
+			OrgID:   "org-1",
+			UserID:  "user-1",
+			SpaceID: "",
+			Scopes:  []string{"host:*", "event:emit"},
 		},
 	}
 }
@@ -428,6 +445,7 @@ func runWireV2EventEmitCheck() CheckResult {
 		{"cross-org spoofing", extsdk.WireEventEmitParams{EventType: "ext.ext-dify-runtime.webhook_received", OrgID: "org-2", RunToken: "tok-org1-sp1-all"}},
 		{"cross-space spoofing", extsdk.WireEventEmitParams{EventType: "ext.ext-dify-runtime.webhook_received", SpaceID: "space-2", RunToken: "tok-org1-sp1-all"}},
 		{"missing event:emit scope", extsdk.WireEventEmitParams{EventType: "ext.ext-dify-runtime.webhook_received", RunToken: "tok-kv-only"}},
+		{"empty scopes fail-closed", extsdk.WireEventEmitParams{EventType: "ext.ext-dify-runtime.webhook_received", RunToken: "tok-empty-scopes"}},
 		{"traversal subject_uri", extsdk.WireEventEmitParams{EventType: "ext.ext-dify-runtime.webhook_received", SubjectURI: "fdb://space-1/vfs/file/../../etc/passwd"}},
 		{"invalid json payload", extsdk.WireEventEmitParams{EventType: "ext.ext-dify-runtime.webhook_received", Payload: json.RawMessage(`{bad`)}},
 	}

@@ -222,6 +222,20 @@ func TestHostRPCGateway_EventEmitKVFileLLMCredentialAndTriggers(t *testing.T) {
 				Scopes:  []string{"*"},
 				Depth:   3,
 			}, nil
+		case "empty-scope-token":
+			return HostRunTokenClaims{
+				RunID:   "run-4",
+				OrgID:   "org-1",
+				SpaceID: "space-1",
+				Scopes:  nil,
+			}, nil
+		case "org-only-token":
+			return HostRunTokenClaims{
+				RunID:   "run-5",
+				OrgID:   "org-1",
+				SpaceID: "",
+				Scopes:  []string{"host:file"},
+			}, nil
 		default:
 			return HostRunTokenClaims{}, errors.New("bad token")
 		}
@@ -300,6 +314,41 @@ func TestHostRPCGateway_EventEmitKVFileLLMCredentialAndTriggers(t *testing.T) {
 		b, _ := json.Marshal(body)
 		res, _, err := c.Call(context.Background(), method, b)
 		return res, err
+	}
+
+	// Empty Scopes on RunToken must fail-closed across all scope-gated Host-RPC & event.emit methods.
+	if _, err := callRPC(pluginClient, MethodEventEmit, extsdk.WireEventEmitParams{
+		EventType: "ext.ext-dify.webhook_received",
+		RunToken:  "empty-scope-token",
+	}); err == nil {
+		t.Fatal("expected empty-scope run_token event.emit to be rejected (fail-closed)")
+	}
+	if _, err := callRPC(pluginClient, MethodHostKVSet, extsdk.WireHostKVParams{
+		RunToken: "empty-scope-token",
+		Key:      "k",
+		ValueB64: base64.StdEncoding.EncodeToString([]byte("x")),
+	}); err == nil {
+		t.Fatal("expected empty-scope run_token host.kv.set to be rejected (fail-closed)")
+	}
+	if _, err := callRPC(pluginClient, MethodHostFileUploadInline, extsdk.WireHostFileUploadInlineParams{
+		RunToken:   "empty-scope-token",
+		Filename:   "a.txt",
+		MimeType:   "text/plain",
+		ContentB64: base64.StdEncoding.EncodeToString([]byte("x")),
+	}); err == nil {
+		t.Fatal("expected empty-scope run_token host.file.upload_inline to be rejected (fail-closed)")
+	}
+	if _, err := callRPC(pluginClient, MethodHostLLMInvoke, extsdk.WireHostLLMInvokeParams{
+		RunToken: "empty-scope-token",
+		Messages: []extsdk.WireHostLLMMessage{{Role: "user", Content: "hi"}},
+	}); err == nil {
+		t.Fatal("expected empty-scope run_token host.llm.invoke to be rejected (fail-closed)")
+	}
+	if _, err := callRPC(pluginClient, MethodHostCredentialRefresh, extsdk.WireHostCredentialRefreshParams{
+		RunToken:     "empty-scope-token",
+		CredentialID: "cred-oauth-1",
+	}); err == nil {
+		t.Fatal("expected empty-scope run_token host.credential.refresh to be rejected (fail-closed)")
 	}
 
 	// Cross-plugin spoofing must fail.
@@ -494,6 +543,42 @@ func TestHostRPCGateway_EventEmitKVFileLLMCredentialAndTriggers(t *testing.T) {
 	}); err == nil {
 		t.Fatal("expected cross-plugin host.file.commit to be rejected")
 	}
+	// Org-level token with empty SpaceID cannot commit a space-scoped upload_id (strict SpaceID equality).
+	if _, err := callRPC(pluginClient, MethodHostFileCommit, extsdk.WireHostFileCommitParams{
+		RunToken: "org-only-token",
+		UploadID: presignRes.UploadID,
+	}); err == nil {
+		t.Fatal("expected org-only (empty SpaceID) host.file.commit against space-1 upload_id to be rejected")
+	}
+	// Reverse: space-scoped token cannot commit an org-only (empty SpaceID) upload_id.
+	orgPresignRaw, err := callRPC(pluginClient, MethodHostFilePresignUpload, extsdk.WireHostFilePresignParams{
+		RunToken:  "org-only-token",
+		Filename:  "org-archive.bin",
+		MimeType:  "application/octet-stream",
+		SizeBytes: int64(len(bigPayload)),
+		SHA256:    bigHex,
+	})
+	if err != nil {
+		t.Fatalf("org-only host.file.presign_upload failed: %v", err)
+	}
+	var orgPresignRes extsdk.WireHostFilePresignResult
+	_ = json.Unmarshal(orgPresignRaw, &orgPresignRes)
+	if _, err := bs.Put(context.Background(), orgPresignRes.BlobKey, bytes.NewReader(bigPayload), int64(len(bigPayload)), "application/octet-stream"); err != nil {
+		t.Fatalf("simulate out-of-band org put: %v", err)
+	}
+	if _, err := callRPC(pluginClient, MethodHostFileCommit, extsdk.WireHostFileCommitParams{
+		RunToken: "valid-token",
+		UploadID: orgPresignRes.UploadID,
+	}); err == nil {
+		t.Fatal("expected space-scoped host.file.commit against org-only upload_id to be rejected")
+	}
+	if _, err := callRPC(pluginClient, MethodHostFileCommit, extsdk.WireHostFileCommitParams{
+		RunToken: "org-only-token",
+		UploadID: orgPresignRes.UploadID,
+		SHA256:   bigHex,
+	}); err != nil {
+		t.Fatalf("matching org-only host.file.commit failed: %v", err)
+	}
 	commitRaw, err := callRPC(pluginClient, MethodHostFileCommit, extsdk.WireHostFileCommitParams{
 		RunToken: "valid-token",
 		UploadID: presignRes.UploadID,
@@ -627,7 +712,7 @@ func TestHostRPCGateway_PresignUnavailableFallback(t *testing.T) {
 	gw := NewHostRPCGateway(HostRPCConfig{
 		BlobStore: localCAS,
 		VerifyRunToken: func(string) (HostRunTokenClaims, error) {
-			return HostRunTokenClaims{OrgID: "org-1", SpaceID: "sp-1"}, nil
+			return HostRunTokenClaims{OrgID: "org-1", SpaceID: "sp-1", Scopes: []string{"host:file"}}, nil
 		},
 	})
 	hub := NewHub(HubOptions{HostRPC: gw})

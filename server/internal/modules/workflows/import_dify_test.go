@@ -463,7 +463,7 @@ workflow:
 		}
 		var tc map[string]any
 		_ = json.Unmarshal(res.TriggerConfig, &tc)
-		if tc["event_type"] != "ext.dify.langgenius_github.pull_request" {
+		if tc["event_type"] != "ext.ext-dify-runtime.langgenius_github.pull_request" {
 			t.Fatalf("unexpected trigger-plugin event_type: %+v", tc)
 		}
 		if len(res.MissingCredentials) != 1 || res.MissingCredentials[0].Kind != "trigger_plugin" {
@@ -534,5 +534,63 @@ func TestImportDifyYAML_RejectsEmptyOversizedOrInvalid(t *testing.T) {
 	}
 	if _, err := ImportDifyYAML([]byte("version: '0.7.0'\nkind: app\napp:\n  name: Empty\n")); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("expected ErrInvalidInput for missing graph nodes, got %v", err)
+	}
+}
+
+func TestImportDifyYAML_RedactsStaticSensitiveHTTPHeadersAndCapsRecursion(t *testing.T) {
+	const leakedBearer = "Bearer sk-live-hardcoded-secret-999"
+	const leakedAPIKey = "ak-hardcoded-secret-888"
+
+	doc := `version: "0.7.0"
+kind: app
+app:
+  name: HTTP Header Redaction Flow
+  mode: workflow
+workflow:
+  graph:
+    nodes:
+      - id: s1
+        data: { type: start, title: Start }
+      - id: h1
+        data:
+          type: http-request
+          title: External API
+          method: POST
+          url: https://api.example.com/v1/items
+          headers: |-
+            Authorization: ` + leakedBearer + `
+            X-API-Key: ` + leakedAPIKey + `
+            X-Template-Auth: Bearer {{#s1.token#}}
+            X-Trace-ID: trace-1
+            Content-Type: application/json
+      - id: e1
+        data: { type: end, title: End }
+    edges:
+      - { id: ed1, source: s1, target: h1 }
+      - { id: ed2, source: h1, target: e1 }
+`
+	res, err := ImportDifyYAML([]byte(doc))
+	if err != nil {
+		t.Fatalf("ImportDifyYAML failed: %v", err)
+	}
+	rawGraph, _ := json.Marshal(res.Graph)
+	if strings.Contains(string(rawGraph), leakedBearer) || strings.Contains(string(rawGraph), leakedAPIKey) {
+		t.Fatalf("hardcoded sensitive HTTP headers leaked into imported DAG: %s", rawGraph)
+	}
+	if !strings.Contains(string(rawGraph), "X-Trace-ID") || !strings.Contains(string(rawGraph), "X-Template-Auth") {
+		t.Fatalf("expected safe and templated headers to be preserved: %s", rawGraph)
+	}
+	if len(res.MissingCredentials) != 2 {
+		t.Fatalf("expected 2 redacted header missing credentials, got %+v", res.MissingCredentials)
+	}
+
+	// Verify convertDifyValueRecursive caps recursion depth cleanly without stack overflow.
+	var deep any = "{{#s1.x#}}"
+	for i := 0; i < 64; i++ {
+		deep = map[string]any{"nested": deep}
+	}
+	out := convertDifyValueRecursive(deep)
+	if out == nil {
+		t.Fatal("expected non-nil result from capped recursive conversion")
 	}
 }

@@ -207,8 +207,14 @@ func TestWireV2AdversarialNegativeVectors(t *testing.T) {
 		}
 	})
 
-	t.Run("host.credential.refresh rejects leaked secrets and cross-org access", func(t *testing.T) {
+	t.Run("host.credential.refresh rejects leaked secrets, empty scopes, and cross-org access", func(t *testing.T) {
 		owners := map[string]string{"cred-1": "org-1"}
+		if _, _, err := validateWireCredentialRefreshRequest(tokens, owners, extsdk.WireHostCredentialRefreshParams{
+			RunToken:     "tok-empty-scopes",
+			CredentialID: "cred-1",
+		}); err == nil {
+			t.Fatal("expected empty-scope run_token to fail-closed")
+		}
 		if _, _, err := validateWireCredentialRefreshRequest(tokens, owners, extsdk.WireHostCredentialRefreshParams{
 			RunToken:     "tok-org2-sp1-all",
 			CredentialID: "cred-1",

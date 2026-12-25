@@ -359,24 +359,26 @@ spec:
           image: "{{ .Values.extDify.image.repository }}:{{ .Values.extDify.image.tag | default "latest" }}"
           imagePullPolicy: {{ .Values.extDify.image.pullPolicy | default "IfNotPresent" }}
           env:
-            - name: FDBASE_WIRE_URL
-              value: {{ .Values.extDify.wireUrl | default "ws://127.0.0.1:8080/api/v1/ext/wire" | quote }}
-            - name: MAX_WARM_PLUGINS
+            - name: FDBASE_WIRE_TRANSPORT
+              value: {{ .Values.extDify.wireTransport | default "reverse_ws" | quote }}
+            - name: FDBASE_WIRE_ENDPOINT
+              value: {{ .Values.extDify.wireEndpoint | default "ws://127.0.0.1:8080/api/v1/ext/wire/ws" | quote }}
+            - name: FDBASE_DIFY_MAX_WARM
               value: {{ .Values.extDify.maxWarmPlugins | default 8 | quote }}
-            - name: IDLE_TTL
+            - name: FDBASE_DIFY_IDLE_TTL
               value: {{ .Values.extDify.idleTTL | default "10m" | quote }}
-            - name: HTTP_PROXY
+            - name: FDBASE_DIFY_HTTP_PROXY
               value: {{ .Values.extDify.httpProxy | default "http://127.0.0.1:8080/api/v1/ext/netsec-proxy" | quote }}
-            - name: HTTPS_PROXY
+            - name: FDBASE_DIFY_HTTPS_PROXY
               value: {{ .Values.extDify.httpsProxy | default "http://127.0.0.1:8080/api/v1/ext/netsec-proxy" | quote }}
-            - name: NO_PROXY
-              value: "localhost,127.0.0.1"
+            - name: FDBASE_DIFY_NO_PROXY
+              value: {{ .Values.extDify.noProxy | default "" | quote }}
             {{- if .Values.extDify.existingSecret }}
-            - name: FDBASE_WIRE_TOKEN
+            - name: FDBASE_PLUGIN_TOKEN
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.extDify.existingSecret | quote }}
-                  key: {{ .Values.extDify.wireTokenKey | default "FDBASE_DIFY_RUNTIME_WIRE_TOKEN" | quote }}
+                  key: {{ .Values.extDify.pluginTokenKey | default "FDBASE_PLUGIN_TOKEN" | quote }}
             {{- end }}
           {{- with .Values.extDify.resources }}
           resources:
