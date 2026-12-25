@@ -132,14 +132,17 @@ type FitoutUICleaner interface {
 	UnregisterFitoutUI(ctx context.Context, slug string)
 }
 
-// CompatibilityInput holds the declarative version and capability requirements of a Fit-Out bundle.
+// CompatibilityInput holds the declarative version, capability, and plugin dependency requirements of a Fit-Out bundle.
 type CompatibilityInput struct {
 	RequiresCoreVersion  string
 	RequiredCapabilities []string
+	RequiresPlugins      []string
+	ActivePlugins        map[string]bool
 }
 
-// CheckCompatibility enforces spec.RequiresCoreVersion against hostCoreVersion and
-// spec.RequiredCapabilities against activeCapabilities (fail-closed).
+// CheckCompatibility enforces spec.RequiresCoreVersion against hostCoreVersion,
+// spec.RequiredCapabilities against activeCapabilities, and spec.RequiresPlugins
+// against activeCapabilities + req.ActivePlugins (fail-closed).
 func CheckCompatibility(hostCoreVersion string, activeCapabilities map[string]bool, req CompatibilityInput) error {
 	if constraint := strings.TrimSpace(req.RequiresCoreVersion); constraint != "" {
 		if err := CheckCoreVersionConstraint(hostCoreVersion, constraint); err != nil {
@@ -159,6 +162,21 @@ func CheckCompatibility(hostCoreVersion string, activeCapabilities map[string]bo
 		}
 		if len(missing) > 0 {
 			return fmt.Errorf("%w: missing required capabilities [%s]", ErrIncompatibleBundle, strings.Join(missing, ", "))
+		}
+	}
+	if len(req.RequiresPlugins) > 0 {
+		var missingPlugins []string
+		for _, rawSlug := range req.RequiresPlugins {
+			slug := strings.TrimSpace(rawSlug)
+			if slug == "" {
+				continue
+			}
+			if !hasActiveCapability(activeCapabilities, slug) && !hasActiveCapability(req.ActivePlugins, slug) {
+				missingPlugins = append(missingPlugins, slug)
+			}
+		}
+		if len(missingPlugins) > 0 {
+			return fmt.Errorf("%w: missing required plugins [%s]", ErrIncompatibleBundle, strings.Join(missingPlugins, ", "))
 		}
 	}
 	return nil

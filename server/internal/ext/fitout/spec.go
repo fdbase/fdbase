@@ -143,6 +143,7 @@ type Spec struct {
 	Description               LocalizedText                   `json:"description,omitempty"`
 	RequiresCoreVersion       string                          `json:"requires_core_version,omitempty"`
 	RequiredCapabilities      []string                        `json:"required_capabilities,omitempty"`
+	RequiresPlugins           []string                        `json:"requires_plugins,omitempty"`
 	RequiredEcosystemPackages []EcosystemPackageRequirement   `json:"required_ecosystem_packages,omitempty"`
 	StorageIsolation          string                          `json:"storage_isolation,omitempty"`
 	SchemaName                string                          `json:"schema_name,omitempty"`
@@ -161,6 +162,13 @@ func ParseSpec(raw []byte) (*Spec, error) {
 	var spec Spec
 	if err := json.Unmarshal(raw, &spec); err != nil {
 		return nil, fmt.Errorf("%w: parse fitout.json: %v", ErrInvalidSpec, err)
+	}
+	// Accept camelCase "requiresPlugins" alongside canonical "requires_plugins" for registry/manifest parity.
+	var camelProbe struct {
+		RequiresPluginsCamel []string `json:"requiresPlugins"`
+	}
+	if err := json.Unmarshal(raw, &camelProbe); err == nil && len(camelProbe.RequiresPluginsCamel) > 0 {
+		spec.RequiresPlugins = append(spec.RequiresPlugins, camelProbe.RequiresPluginsCamel...)
 	}
 	if err := spec.Validate(); err != nil {
 		return nil, err
@@ -229,10 +237,43 @@ func (s *Spec) Validate() error {
 		}
 		s.Defaults = norm
 	}
+	if len(s.RequiresPlugins) > 0 {
+		normalized, err := normalizeAndValidateRequiresPlugins(s.Slug, s.RequiresPlugins)
+		if err != nil {
+			return err
+		}
+		s.RequiresPlugins = normalized
+	}
 	if err := validateOntologySpecFields(s); err != nil {
 		return err
 	}
 	return nil
+}
+
+func normalizeAndValidateRequiresPlugins(selfSlug string, raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	selfNorm := strings.ToLower(strings.TrimSpace(selfSlug))
+	seen := make(map[string]bool, len(raw))
+	out := make([]string, 0, len(raw))
+	for i, dep := range raw {
+		trimmed := strings.TrimSpace(dep)
+		if trimmed == "" {
+			return nil, fmt.Errorf("%w: requires_plugins[%d] must not be empty", ErrInvalidSpec, i)
+		}
+		if err := overlay.ValidateFitoutSlug(trimmed); err != nil {
+			return nil, fmt.Errorf("%w: requires_plugins[%d]: %v", ErrInvalidSpec, i, err)
+		}
+		if selfNorm != "" && strings.EqualFold(trimmed, selfNorm) {
+			return nil, fmt.Errorf("%w: requires_plugins cannot reference self slug %q", ErrInvalidSpec, trimmed)
+		}
+		if !seen[trimmed] {
+			seen[trimmed] = true
+			out = append(out, trimmed)
+		}
+	}
+	return out, nil
 }
 
 // ToMap converts the Spec into a JSON map for audit/release persistence.
