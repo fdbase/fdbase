@@ -24,6 +24,7 @@ export interface WorkflowDraft {
   schema_version?: 1 | 2;
   graph?: WorkflowGraph | null;
   published_as_tool?: boolean;
+  tool_schema?: Record<string, unknown>;
   sample_trigger_event?: Record<string, unknown>;
 }
 
@@ -361,6 +362,10 @@ export function workflowToDraft(wf: WorkflowItem): WorkflowDraft {
         : 1,
     graph: wf.graph && Array.isArray(wf.graph.nodes) && wf.graph.nodes.length > 0 ? wf.graph : null,
     published_as_tool: Boolean(wf.published_as_tool),
+    tool_schema:
+      wf.tool_schema && typeof wf.tool_schema === "object"
+        ? (wf.tool_schema as Record<string, unknown>)
+        : undefined,
   };
 }
 

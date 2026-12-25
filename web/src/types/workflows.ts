@@ -407,6 +407,7 @@ export interface WorkflowItem {
   schema_version?: number;
   graph?: WorkflowGraph | null;
   published_as_tool?: boolean;
+  tool_schema?: Record<string, unknown>;
   schedule?: WorkflowSchedule | null;
   enabled: boolean;
   version?: number;
@@ -425,6 +426,7 @@ export interface CreateWorkflowRequest {
   schema_version?: number;
   graph?: WorkflowGraph;
   published_as_tool?: boolean;
+  tool_schema?: Record<string, unknown>;
   enabled?: boolean;
   schedule?: {
     cron_expr: string;

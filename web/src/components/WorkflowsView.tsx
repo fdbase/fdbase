@@ -304,6 +304,11 @@ export function WorkflowsView({
         ...(draft.published_as_tool !== undefined
           ? { published_as_tool: draft.published_as_tool }
           : {}),
+        ...(draft.tool_schema !== undefined
+          ? { tool_schema: draft.tool_schema }
+          : draft.published_as_tool
+            ? { tool_schema: {} }
+            : {}),
         ...(draft.trigger_type === "schedule"
           ? {
               schedule: {
@@ -649,6 +654,9 @@ export function WorkflowsView({
                               </h3>
                               {!wf.enabled && (
                                 <ToneBadge tone="neutral">{t("workflows.ui.paused2")}</ToneBadge>
+                              )}
+                              {wf.published_as_tool && (
+                                <ToneBadge tone="info">{t("workflows.mcp.toolBadge")}</ToneBadge>
                               )}
 
                               {/* Trigger Badge — bounded max-w-full prevents overflow on 375px */}

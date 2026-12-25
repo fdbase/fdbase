@@ -2,6 +2,7 @@ package apibridge
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -291,16 +292,35 @@ func (a *workflowExportAdapter) ListSpaceWorkflowsForExport(ctx context.Context,
 	}
 	out := make([]contracts.WorkflowExportRecord, 0, len(wfs))
 	for _, wf := range wfs {
-		out = append(out, contracts.WorkflowExportRecord{
+		rec := contracts.WorkflowExportRecord{
 			Name:                  wf.Name,
 			Description:           wf.Description,
 			RunAsServicePrincipal: wf.RunAsServicePrincipal,
 			TriggerType:           wf.TriggerType,
 			TriggerConfig:         wf.TriggerConfig,
 			Steps:                 wf.Steps,
+			SchemaVersion:         wf.SchemaVersion,
+			PublishedAsTool:       wf.PublishedAsTool,
 			Enabled:               wf.Enabled,
 			Schedule:              wf.Schedule,
-		})
+		}
+		if wf.Graph != nil && len(wf.Graph.Nodes) > 0 {
+			rec.Graph = wf.Graph
+		}
+		if len(wf.ToolSchema) > 0 {
+			rec.ToolSchema = wf.ToolSchema
+		}
+		out = append(out, rec)
 	}
 	return out, nil
 }
+
+// ValidateWorkflowGraphJSON validates a raw Workflow v2 DAG JSON document via modworkflows.ValidateWorkflowGraph.
+func (a *workflowExportAdapter) ValidateWorkflowGraphJSON(raw json.RawMessage) error {
+	var g modworkflows.WorkflowGraph
+	if err := json.Unmarshal(raw, &g); err != nil {
+		return fmt.Errorf("invalid workflow v2 graph JSON: %w", err)
+	}
+	return modworkflows.ValidateWorkflowGraph(modworkflows.NormalizeWorkflowGraph(g))
+}
+

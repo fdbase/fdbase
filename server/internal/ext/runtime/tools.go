@@ -20,10 +20,15 @@ var (
 	ErrToolForbidden = errors.New("runtime: principal lacks required tool scopes")
 )
 
+// ToolVisibilityFunc optionally filters whether a registered tool is visible to
+// a caller during discovery (tools/list, /api/v1/mcp/catalog, node-catalog).
+type ToolVisibilityFunc func(ctx context.Context, p extsdk.Principal) bool
+
 type registeredTool struct {
 	id           uint64
 	spec         extsdk.ToolSpec
 	requiredRole string
+	visibility   ToolVisibilityFunc
 	handler      extsdk.ToolHandler
 }
 
@@ -71,6 +76,18 @@ func (tr *ToolRegistry) Register(pluginSlug string, spec extsdk.ToolSpec, fn ext
 
 // RegisterWithPolicy adds a tool with an optional manifest-enforced minimum RBAC role.
 func (tr *ToolRegistry) RegisterWithPolicy(pluginSlug string, spec extsdk.ToolSpec, requiredRole string, fn extsdk.ToolHandler) (uint64, error) {
+	return tr.RegisterWithVisibility(pluginSlug, spec, requiredRole, nil, fn)
+}
+
+// RegisterWithVisibility adds a tool with an optional minimum RBAC role and dynamic
+// caller visibility guard evaluated during tool discovery (fail-closed for scoped tools).
+func (tr *ToolRegistry) RegisterWithVisibility(
+	pluginSlug string,
+	spec extsdk.ToolSpec,
+	requiredRole string,
+	visible ToolVisibilityFunc,
+	fn extsdk.ToolHandler,
+) (uint64, error) {
 	if fn == nil {
 		return 0, errors.New("runtime: tool handler must not be nil")
 	}
@@ -95,6 +112,7 @@ func (tr *ToolRegistry) RegisterWithPolicy(pluginSlug string, spec extsdk.ToolSp
 		id:           id,
 		spec:         spec,
 		requiredRole: requiredRole,
+		visibility:   visible,
 		handler:      fn,
 	}
 	tr.byID[id] = entry
@@ -164,18 +182,47 @@ func (tr *ToolRegistry) List() []extsdk.ToolSpec {
 
 // ListForPrincipal filters registered tools to those authorized for principal.
 func (tr *ToolRegistry) ListForPrincipal(p extsdk.Principal) []extsdk.ToolSpec {
+	return tr.ListVisible(context.Background(), p)
+}
+
+// IsVisible reports whether the named tool is authorized and visible to the caller in ctx.
+func (tr *ToolRegistry) IsVisible(ctx context.Context, name string, p extsdk.Principal) bool {
+	if tr == nil {
+		return false
+	}
+	snap := tr.snap.Load()
+	entry, ok := snap.byName[name]
+	if !ok {
+		return false
+	}
+	return entryVisible(ctx, entry, p)
+}
+
+// ListVisible filters registered tools to those authorized and visible for ctx + principal.
+func (tr *ToolRegistry) ListVisible(ctx context.Context, p extsdk.Principal) []extsdk.ToolSpec {
 	snap := tr.snap.Load()
 	out := make([]extsdk.ToolSpec, 0, len(snap.specs))
 	for _, spec := range snap.specs {
 		entry := snap.byName[spec.Name]
-		if entry != nil && entry.requiredRole != "" && !p.HasMinRole(entry.requiredRole) {
+		if entry != nil && !entryVisible(ctx, entry, p) {
 			continue
 		}
-		if len(spec.RequiredScopes) == 0 || p.HasAllScopes(spec.RequiredScopes) {
-			out = append(out, spec)
-		}
+		out = append(out, spec)
 	}
 	return out
+}
+
+func entryVisible(ctx context.Context, entry *registeredTool, p extsdk.Principal) bool {
+	if entry.requiredRole != "" && !p.HasMinRole(entry.requiredRole) {
+		return false
+	}
+	if len(entry.spec.RequiredScopes) > 0 && !p.HasAllScopes(entry.spec.RequiredScopes) {
+		return false
+	}
+	if entry.visibility != nil && !entry.visibility(ctx, p) {
+		return false
+	}
+	return true
 }
 
 // Version returns the monotonically increasing snapshot version.

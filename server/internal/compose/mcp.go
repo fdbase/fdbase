@@ -3,6 +3,8 @@ package compose
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,9 +39,10 @@ const (
 
 // MCPToolDef describes an MCP tool for `/api/v1/mcp/catalog` metadata.
 type MCPToolDef struct {
-	Name        string         `json:"name"`
-	Description string         `json:"description"`
-	InputSchema map[string]any `json:"inputSchema"`
+	Name         string         `json:"name"`
+	Description  string         `json:"description"`
+	InputSchema  map[string]any `json:"inputSchema"`
+	OutputSchema map[string]any `json:"outputSchema,omitempty"`
 }
 
 // MCPResourceItem describes an accessible MCP resource for catalog metadata.
@@ -70,7 +73,7 @@ type mcpRuntimeState struct {
 	statefulHandler   *mcp.StreamableHTTPHandler
 	statelessHandler  *mcp.StreamableHTTPHandler
 	toolsSyncMu       sync.Mutex
-	syncedToolNames   map[string]struct{}
+	syncedToolHashes  map[string]string
 	unsubToolsChanged extsdk.Disposer
 	sessionMu         sync.RWMutex
 	sessionOwners     map[string]string
@@ -213,7 +216,7 @@ func (s *MCPService) initHandlers() {
 		if s.ResolverRegistry == nil && s.Container != nil {
 			s.ResolverRegistry = s.Container.Resolvers()
 		}
-		s.state.syncedToolNames = make(map[string]struct{})
+		s.state.syncedToolHashes = make(map[string]string)
 		s.state.sessionOwners = make(map[string]string)
 		s.state.sdkServer = s.buildSingletonSDKServer()
 
@@ -320,10 +323,8 @@ func (s *MCPService) buildSingletonSDKServer() *mcp.Server {
 				principal := extsdkPrincipalFromContext(ctx, s.Auth)
 				filtered := make([]*mcp.Tool, 0, len(listRes.Tools))
 				for _, t := range listRes.Tools {
-					if spec, found := s.ToolRegistry.Lookup(t.Name); found && len(spec.RequiredScopes) > 0 {
-						if !principal.HasAllScopes(spec.RequiredScopes) {
-							continue
-						}
+					if !s.ToolRegistry.IsVisible(ctx, t.Name, principal) {
+						continue
 					}
 					filtered = append(filtered, t)
 				}
@@ -352,10 +353,10 @@ func (s *MCPService) syncToolsToServer(srv *mcp.Server, specs []extsdk.ToolSpec)
 	}
 
 	var toRemove []string
-	for existing := range s.state.syncedToolNames {
+	for existing := range s.state.syncedToolHashes {
 		if _, ok := desired[existing]; !ok {
 			toRemove = append(toRemove, existing)
-			delete(s.state.syncedToolNames, existing)
+			delete(s.state.syncedToolHashes, existing)
 		}
 	}
 	if len(toRemove) > 0 {
@@ -363,27 +364,51 @@ func (s *MCPService) syncToolsToServer(srv *mcp.Server, specs []extsdk.ToolSpec)
 	}
 
 	for name, sp := range desired {
-		if _, already := s.state.syncedToolNames[name]; already {
-			continue
+		fp := mcpToolSpecFingerprint(sp)
+		if prevFP, already := s.state.syncedToolHashes[name]; already {
+			if prevFP == fp {
+				continue
+			}
+			srv.RemoveTools(name)
 		}
 		toolName := name
 		inputSchema := sp.InputSchema
 		if len(inputSchema) == 0 {
 			inputSchema = map[string]any{"type": "object", "properties": map[string]any{}}
 		}
-		srv.AddTool(&mcp.Tool{
+		toolDef := &mcp.Tool{
 			Name:        sp.Name,
 			Description: sp.Description,
 			InputSchema: inputSchema,
-		}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		}
+		if len(sp.OutputSchema) > 0 {
+			toolDef.OutputSchema = sp.OutputSchema
+		}
+		srv.AddTool(toolDef, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			var rawArgs json.RawMessage
 			if req != nil && req.Params != nil {
 				rawArgs = req.Params.Arguments
 			}
 			return s.dispatchRegisteredTool(ctx, toolName, rawArgs), nil
 		})
-		s.state.syncedToolNames[name] = struct{}{}
+		s.state.syncedToolHashes[name] = fp
 	}
+}
+
+func mcpToolSpecFingerprint(sp extsdk.ToolSpec) string {
+	raw, _ := json.Marshal(struct {
+		Name         string         `json:"n"`
+		Description  string         `json:"d"`
+		InputSchema  map[string]any `json:"i,omitempty"`
+		OutputSchema map[string]any `json:"o,omitempty"`
+	}{
+		Name:         sp.Name,
+		Description:  sp.Description,
+		InputSchema:  sp.InputSchema,
+		OutputSchema: sp.OutputSchema,
+	})
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:8])
 }
 
 // dispatchRegisteredTool executes EVERY MCP tool (built-in and plugin) through the single
@@ -452,7 +477,7 @@ func (s *MCPService) BuildCatalog(ctx context.Context, origin string) MCPCatalog
 	principal := extsdkPrincipalFromContext(ctx, s.Auth)
 	var toolDefs []MCPToolDef
 	if s.ToolRegistry != nil {
-		specs := s.ToolRegistry.ListForPrincipal(principal)
+		specs := s.ToolRegistry.ListVisible(ctx, principal)
 		toolDefs = make([]MCPToolDef, 0, len(specs))
 		for _, sp := range specs {
 			schema := sp.InputSchema
@@ -460,9 +485,10 @@ func (s *MCPService) BuildCatalog(ctx context.Context, origin string) MCPCatalog
 				schema = map[string]any{"type": "object", "properties": map[string]any{}}
 			}
 			toolDefs = append(toolDefs, MCPToolDef{
-				Name:        sp.Name,
-				Description: sp.Description,
-				InputSchema: schema,
+				Name:         sp.Name,
+				Description:  sp.Description,
+				InputSchema:  schema,
+				OutputSchema: sp.OutputSchema,
 			})
 		}
 	}

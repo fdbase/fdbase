@@ -47,6 +47,7 @@ import type { ChannelItem, TableSummary, WorkflowGraph, WorkflowStep } from "@/t
 import { WorkflowDryRunModal } from "./WorkflowDryRunModal";
 import { WorkflowStepInspector } from "./WorkflowStepInspector";
 import { WorkflowTriggerConfig } from "./WorkflowTriggerConfig";
+import { WorkflowMcpPublishControl } from "./dag/WorkflowMcpPublishControl";
 import { compileStepsToGraph, extractLinearStepsFromGraph } from "./dag/dag-compat";
 import {
   createDefaultStep,
@@ -416,6 +417,13 @@ export function WorkflowCanvasEditor({
           />
         </div>
       </div>
+
+      <WorkflowMcpPublishControl
+        key={draft.id || "new-workflow-mcp"}
+        spaceSlug={spaceSlug}
+        draft={draft}
+        onChangeDraft={onChangeDraft}
+      />
 
       {canvasMode === "dag" ? (
         <Suspense

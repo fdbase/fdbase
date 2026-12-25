@@ -4,13 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	"github.com/fdbase/fdbase/server/internal/platform/memory"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
@@ -21,6 +25,10 @@ const (
 	ModuleID = "fdbase.ext.rag-pgvector"
 	// ModuleSlug is the canonical extension slug used in profiles, patch overrides, and Cordis scopes.
 	ModuleSlug = "rag-pgvector"
+
+	maxConnectorDocIndexBytes = 2 << 20 // 2 MiB ceiling per connector document indexed into document_chunks
+	connectorChunkMaxRunes    = 1200
+	connectorMaxChunksPerDoc  = 64
 )
 
 var (
@@ -34,21 +42,25 @@ type Config struct {
 	DirectPool *pgxpool.Pool
 	EventBus   drivers.EventBus
 	Admission  *memory.Admission
+	BlobStore  drivers.BlobStore
+	Embedder   contracts.QueryEmbedder
 }
 
 // Module is the optional first-party Tier B extension (`ext-rag-pgvector`) that exclusively
 // owns `document_chunks` indexing, dual-track FTS + pgvector HNSW hybrid retrieval, and
-// event-driven cleanup on space/file deletions and moves.
+// event-driven indexing/cleanup for VFS and connector resources.
 type Module struct {
 	pool       *pgxpool.Pool
 	directPool *pgxpool.Pool
 	bus        drivers.EventBus
 	admission  *memory.Admission
+	blobStore  drivers.BlobStore
 	store      *Store
 
-	mu      sync.RWMutex
-	started bool
-	subs    []drivers.Subscription
+	mu       sync.RWMutex
+	embedder contracts.QueryEmbedder
+	started  bool
+	subs     []drivers.Subscription
 }
 
 // NewModule constructs the optional ext-rag-pgvector module.
@@ -58,8 +70,30 @@ func NewModule(cfg Config) *Module {
 		directPool: cfg.DirectPool,
 		bus:        cfg.EventBus,
 		admission:  cfg.Admission,
+		blobStore:  cfg.BlobStore,
+		embedder:   cfg.Embedder,
 		store:      NewStoreWithPools(cfg.Pool, cfg.DirectPool, cfg.Admission),
 	}
+}
+
+// SetEmbedder attaches (or detaches when nil) an optional QueryEmbedder for semantic vector indexing.
+func (m *Module) SetEmbedder(emb contracts.QueryEmbedder) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.embedder = emb
+	m.mu.Unlock()
+}
+
+func (m *Module) resolveEmbedder() contracts.QueryEmbedder {
+	if m == nil {
+		return nil
+	}
+	m.mu.RLock()
+	emb := m.embedder
+	m.mu.RUnlock()
+	return emb
 }
 
 // Store returns the underlying db.ChunkIndexStore implementation for explicit DI wiring.
@@ -111,6 +145,8 @@ func (m *Module) Manifest() *extsdk.Manifest {
 				extsdk.EventVFSFileDeleted,
 				"vfs.entry.deleted",
 				"vfs.entry.moved",
+				extsdk.EventResourceUpserted,
+				extsdk.EventResourceDeleted,
 			},
 		},
 		Permissions: extsdk.Permissions{
@@ -141,7 +177,14 @@ func (m *Module) Start(_ context.Context) error {
 	}
 
 	if m.bus != nil {
-		patterns := []string{extsdk.EventSpaceDeleted, extsdk.EventVFSFileDeleted, "vfs.entry.deleted", "vfs.entry.moved"}
+		patterns := []string{
+			extsdk.EventSpaceDeleted,
+			extsdk.EventVFSFileDeleted,
+			"vfs.entry.deleted",
+			"vfs.entry.moved",
+			extsdk.EventResourceUpserted,
+			extsdk.EventResourceDeleted,
+		}
 		subs := make([]drivers.Subscription, 0, len(patterns))
 		for _, evtType := range patterns {
 			sub, err := m.bus.Subscribe(evtType, func(eCtx context.Context, raw drivers.Event) {
@@ -251,8 +294,209 @@ func (m *Module) OnEvent(ctx context.Context, evt *extsdk.DomainEvent) error {
 			}
 			return m.store.RewriteRelPath(ctx, spaceID, "vfs", evt.SubjectURI, payload.FromPath, payload.ToPath)
 		}
+	case extsdk.EventResourceUpserted:
+		return m.handleResourceUpserted(ctx, evt, spaceID)
+	case extsdk.EventResourceDeleted:
+		return m.handleResourceDeleted(ctx, evt, spaceID)
 	}
 	return nil
+}
+
+func (m *Module) handleResourceUpserted(ctx context.Context, evt *extsdk.DomainEvent, spaceID string) error {
+	if len(evt.Data) == 0 {
+		return nil
+	}
+	var payload extsdk.ConnectorResourceUpsertedPayload
+	if err := json.Unmarshal(evt.Data, &payload); err != nil {
+		return nil
+	}
+	if pSpace := strings.TrimSpace(payload.SpaceID); pSpace != "" && pSpace != spaceID {
+		return nil
+	}
+	uri := strings.TrimSpace(payload.URI)
+	if uri == "" {
+		uri = strings.TrimSpace(evt.SubjectURI)
+	}
+	if uri == "" {
+		uri = strings.TrimSpace(evt.Subject)
+	}
+	pluginSlug := strings.TrimPrefix(strings.TrimSpace(payload.PluginSlug), "ext:")
+	if pluginSlug == "" && uri != "" {
+		if parsed, err := extsdk.ParseURI(uri); err == nil && strings.HasPrefix(strings.ToLower(parsed.Provider), "ext:") {
+			pluginSlug = strings.TrimPrefix(strings.TrimSpace(parsed.Provider), "ext:")
+		}
+	}
+	if uri == "" || pluginSlug == "" {
+		return nil
+	}
+
+	var rawText string
+	blobKey := strings.TrimSpace(payload.BlobKey)
+	if m.blobStore != nil && blobKey != "" {
+		if !isBlobKeyScopedToOrg(evt.OrgID, blobKey) {
+			slog.Warn("ragpgvector: rejecting cross-org connector blob_key", "org_id", evt.OrgID, "uri", uri)
+			return nil
+		}
+		if rc, _, err := m.blobStore.Get(ctx, blobKey); err == nil && rc != nil {
+			data, rErr := io.ReadAll(io.LimitReader(rc, maxConnectorDocIndexBytes))
+			_ = rc.Close()
+			if rErr == nil {
+				rawText = strings.TrimSpace(string(data))
+			}
+		}
+	}
+
+	sections := chunkConnectorText(payload.Title, payload.RelPath, rawText)
+	if len(sections) == 0 {
+		return nil
+	}
+
+	allowedPrincipals := normalizeStringList(payload.AllowedPrincipals)
+	if allowedPrincipals == nil {
+		allowedPrincipals = []string{}
+	}
+	provider := "ext:" + pluginSlug
+	emb := m.resolveEmbedder()
+	canEmbed := emb != nil && m.store.HasPGVector(ctx)
+
+	chunks := make([]contracts.ChunkRecord, 0, len(sections))
+	for i, sec := range sections {
+		rec := contracts.ChunkRecord{
+			SpaceID:          spaceID,
+			SourceProvider:   provider,
+			SourceKind:       "doc",
+			SourceURI:        uri,
+			SourceRev:        strings.TrimSpace(payload.ExternalRev),
+			ChunkIndex:       i,
+			ParentChunkIndex: -1,
+			BlockType:        "paragraph",
+			HeadingPath:      sec.headingPath,
+			Content:          sec.content,
+			AnchorMeta: map[string]any{
+				"title":              strings.TrimSpace(payload.Title),
+				"rel_path":           strings.TrimSpace(payload.RelPath),
+				"external_id":        strings.TrimSpace(payload.ExternalID),
+				"external_url":       strings.TrimSpace(payload.ExternalURL),
+				"plugin_slug":        pluginSlug,
+				"binding_id":         strings.TrimSpace(payload.BindingID),
+				"blob_key":           blobKey,
+				"allowed_principals": allowedPrincipals,
+			},
+		}
+		if canEmbed {
+			if vec, model, dim, ok := emb.EmbedQuery(ctx, evt.OrgID, spaceID, sec.content); ok && len(vec) > 0 {
+				rec.Embedding = vec
+				rec.EmbeddingModel = model
+				rec.EmbeddingDim = dim
+			}
+		}
+		chunks = append(chunks, rec)
+	}
+	_, err := m.store.ReplaceSourceChunks(ctx, spaceID, provider, uri, chunks)
+	return err
+}
+
+func (m *Module) handleResourceDeleted(ctx context.Context, evt *extsdk.DomainEvent, spaceID string) error {
+	var payload extsdk.ConnectorResourceDeletedPayload
+	if len(evt.Data) > 0 {
+		_ = json.Unmarshal(evt.Data, &payload)
+	}
+	if pSpace := strings.TrimSpace(payload.SpaceID); pSpace != "" && pSpace != spaceID {
+		return nil
+	}
+	uri := strings.TrimSpace(payload.URI)
+	if uri == "" {
+		uri = strings.TrimSpace(evt.SubjectURI)
+	}
+	if uri == "" {
+		uri = strings.TrimSpace(evt.Subject)
+	}
+	if uri == "" {
+		return nil
+	}
+	pluginSlug := strings.TrimPrefix(strings.TrimSpace(payload.PluginSlug), "ext:")
+	if pluginSlug == "" {
+		if parsed, err := extsdk.ParseURI(uri); err == nil && strings.HasPrefix(strings.ToLower(parsed.Provider), "ext:") {
+			pluginSlug = strings.TrimPrefix(strings.TrimSpace(parsed.Provider), "ext:")
+		}
+	}
+	if pluginSlug == "" {
+		return nil
+	}
+	_, err := m.store.DeleteByURIs(ctx, spaceID, "ext:"+pluginSlug, []string{uri})
+	return err
+}
+
+func isBlobKeyScopedToOrg(orgID, blobKey string) bool {
+	orgID = strings.TrimSpace(orgID)
+	if orgID == "" {
+		return false
+	}
+	probe := drivers.CASBlobKey(orgID, "00")
+	// probe has form "blobs/<sanitized_org>/00/00" -> verify prefix "blobs/<sanitized_org>/"
+	idx := strings.Index(probe, "/00/")
+	if idx <= 0 {
+		return false
+	}
+	return strings.HasPrefix(blobKey, probe[:idx+1])
+}
+
+type connectorTextChunk struct {
+	headingPath string
+	content     string
+}
+
+func chunkConnectorText(title, relPath, rawText string) []connectorTextChunk {
+	title = strings.TrimSpace(title)
+	relPath = strings.TrimSpace(relPath)
+	rawText = strings.TrimSpace(rawText)
+	if rawText == "" {
+		fallback := strings.TrimSpace(strings.Join([]string{title, relPath}, " "))
+		if fallback == "" {
+			return nil
+		}
+		return []connectorTextChunk{{headingPath: title, content: fallback}}
+	}
+
+	var out []connectorTextChunk
+	curHeading := title
+	var buf strings.Builder
+	flush := func() {
+		body := strings.TrimSpace(buf.String())
+		buf.Reset()
+		if body == "" || len(out) >= connectorMaxChunksPerDoc {
+			return
+		}
+		out = append(out, connectorTextChunk{headingPath: curHeading, content: body})
+	}
+
+	for _, line := range strings.Split(rawText, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "#") {
+			h := strings.TrimSpace(strings.TrimLeft(trimmed, "#"))
+			if h != "" {
+				flush()
+				if title != "" && !strings.EqualFold(title, h) {
+					curHeading = title + " > " + h
+				} else {
+					curHeading = h
+				}
+				continue
+			}
+		}
+		if utf8.RuneCountInString(buf.String())+utf8.RuneCountInString(line)+1 > connectorChunkMaxRunes && buf.Len() > 0 {
+			flush()
+			if len(out) >= connectorMaxChunksPerDoc {
+				break
+			}
+		}
+		if buf.Len() > 0 {
+			buf.WriteByte('\n')
+		}
+		buf.WriteString(line)
+	}
+	flush()
+	return out
 }
 
 func collectDeletedVFSURIs(evt *extsdk.DomainEvent, payload extsdk.VFSFileDeletedPayload) []string {

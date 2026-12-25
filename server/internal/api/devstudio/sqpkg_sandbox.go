@@ -141,6 +141,23 @@ func (h *Handler) handleSQPKGExport(w http.ResponseWriter, r *http.Request) {
 					"enabled":                  wf.Enabled,
 					"schedule":                 wf.Schedule,
 				}
+				if wf.Graph != nil {
+					if gb, gErr := json.Marshal(wf.Graph); gErr == nil {
+						gt := strings.TrimSpace(string(gb))
+						if gt != "" && gt != "null" && gt != "{}" {
+							wfExport["schema_version"] = 2
+							wfExport["graph"] = wf.Graph
+						}
+					}
+				} else if wf.SchemaVersion == 2 {
+					wfExport["schema_version"] = 2
+				}
+				if wf.PublishedAsTool {
+					wfExport["published_as_tool"] = true
+					if wf.ToolSchema != nil {
+						wfExport["tool_schema"] = wf.ToolSchema
+					}
+				}
 				if rawWF, mErr := json.MarshalIndent(wfExport, "", "  "); mErr == nil {
 					pkg.ExtraFiles[fmt.Sprintf("workflows/workflow_%d.json", i+1)] = string(rawWF)
 				}
@@ -202,6 +219,10 @@ func (h *Handler) handleSQPKGImport(w http.ResponseWriter, r *http.Request) {
 	pkg, err := h.DevStudio.ValidateAndImportSQPKG(r.Context(), zipBytes)
 	if err != nil {
 		httpx.WriteRawErr(w, err)
+		return
+	}
+	if wfValErr := validateSQPKGWorkflowFiles(h.workflows(), pkg.ExtraFiles); wfValErr != nil {
+		httpx.WriteRawErr(w, wfValErr)
 		return
 	}
 
@@ -639,6 +660,137 @@ func sanitizeSQPKGAppSlug(blockID, pkgSlug string, idx int) string {
 		clean = strings.TrimRight(clean[:48], "-_")
 	}
 	return clean
+}
+
+// validateSQPKGWorkflowFiles validates any Workflow v2 DAG (`schema_version: 2` or `graph`) files
+// bundled under `workflows/*.json` inside a `.sqpkg` archive while keeping legacy v1 workflows 100% compatible.
+func validateSQPKGWorkflowFiles(bridge contracts.WorkflowExportBridge, extraFiles map[string]string) error {
+	if len(extraFiles) == 0 {
+		return nil
+	}
+	paths := make([]string, 0)
+	for rel := range extraFiles {
+		lower := strings.ToLower(strings.TrimSpace(rel))
+		if strings.HasPrefix(lower, "workflows/") && strings.HasSuffix(lower, ".json") {
+			paths = append(paths, rel)
+		}
+	}
+	sort.Strings(paths)
+
+	var graphValidator contracts.WorkflowGraphValidator
+	if bridge != nil {
+		graphValidator, _ = bridge.(contracts.WorkflowGraphValidator)
+	}
+
+	for _, rel := range paths {
+		raw := strings.TrimSpace(extraFiles[rel])
+		if raw == "" {
+			continue
+		}
+		var doc struct {
+			SchemaVersion int             `json:"schema_version"`
+			Graph         json.RawMessage `json:"graph"`
+		}
+		if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+			return fmt.Errorf("%w: invalid workflow JSON at %q: %v", moddevstudio.ErrUnsafeSQPKG, rel, err)
+		}
+		graphTrimmed := strings.TrimSpace(string(doc.Graph))
+		hasGraph := graphTrimmed != "" && graphTrimmed != "null" && graphTrimmed != "{}"
+		if doc.SchemaVersion != 2 && !hasGraph {
+			// Legacy v1 workflow (steps[] only): pass through unchanged.
+			continue
+		}
+		if !hasGraph {
+			return fmt.Errorf("%w: workflow %q declares schema_version=2 without graph", moddevstudio.ErrUnsafeSQPKG, rel)
+		}
+		if graphValidator != nil {
+			if err := graphValidator.ValidateWorkflowGraphJSON(doc.Graph); err != nil {
+				return fmt.Errorf("%w: workflow %q failed v2 graph validation: %v", moddevstudio.ErrUnsafeSQPKG, rel, err)
+			}
+			continue
+		}
+		if err := validateSQPKGWorkflowGraphFallback(doc.Graph); err != nil {
+			return fmt.Errorf("%w: workflow %q failed v2 graph validation: %v", moddevstudio.ErrUnsafeSQPKG, rel, err)
+		}
+	}
+	return nil
+}
+
+// validateSQPKGWorkflowGraphFallback enforces core Workflow v2 DAG invariants (node count, unique IDs,
+// non-empty types, edge endpoints, no self-loops, acyclicity) when no Workflows bridge validator is attached.
+func validateSQPKGWorkflowGraphFallback(raw json.RawMessage) error {
+	var g struct {
+		Nodes []struct {
+			ID       string `json:"id"`
+			Type     string `json:"type"`
+			ParentID string `json:"parent_id"`
+		} `json:"nodes"`
+		Edges []struct {
+			Source string `json:"source"`
+			Target string `json:"target"`
+		} `json:"edges"`
+	}
+	if err := json.Unmarshal(raw, &g); err != nil {
+		return fmt.Errorf("malformed workflow v2 graph: %w", err)
+	}
+	if len(g.Nodes) == 0 {
+		return errors.New("graph must contain at least one node")
+	}
+	if len(g.Nodes) > 100 {
+		return fmt.Errorf("graph has %d nodes, exceeding max 100", len(g.Nodes))
+	}
+	parentOf := make(map[string]string, len(g.Nodes))
+	inDeg := make(map[string]int, len(g.Nodes))
+	adj := make(map[string][]string, len(g.Nodes))
+	for i, n := range g.Nodes {
+		id := strings.TrimSpace(n.ID)
+		if id == "" || strings.TrimSpace(n.Type) == "" {
+			return fmt.Errorf("nodes[%d] requires non-empty id and type", i)
+		}
+		if _, dup := parentOf[id]; dup {
+			return fmt.Errorf("duplicate node id %q", id)
+		}
+		parentOf[id] = strings.TrimSpace(n.ParentID)
+		inDeg[id] = 0
+	}
+	for i, e := range g.Edges {
+		src, dst := strings.TrimSpace(e.Source), strings.TrimSpace(e.Target)
+		if _, ok := parentOf[src]; !ok {
+			return fmt.Errorf("edges[%d] unknown source %q", i, src)
+		}
+		if _, ok := parentOf[dst]; !ok {
+			return fmt.Errorf("edges[%d] unknown target %q", i, dst)
+		}
+		if src == dst {
+			return fmt.Errorf("self-loop on node %q", src)
+		}
+		if parentOf[src] == parentOf[dst] {
+			adj[src] = append(adj[src], dst)
+			inDeg[dst]++
+		}
+	}
+	queue := make([]string, 0, len(inDeg))
+	for id, d := range inDeg {
+		if d == 0 {
+			queue = append(queue, id)
+		}
+	}
+	visited := 0
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		visited++
+		for _, nxt := range adj[cur] {
+			inDeg[nxt]--
+			if inDeg[nxt] == 0 {
+				queue = append(queue, nxt)
+			}
+		}
+	}
+	if visited != len(inDeg) {
+		return fmt.Errorf("workflow graph contains a cycle among %d node(s)", len(inDeg)-visited)
+	}
+	return nil
 }
 
 func (h *Handler) handleAppSandboxAsset(tokens *appAssetTokenSigner) http.HandlerFunc {

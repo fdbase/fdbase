@@ -78,6 +78,7 @@ func (h *Handler) RegisterRaw(r chi.Router, _ httpx.StreamingMounter) {
 	if r == nil {
 		return
 	}
+	r.Get("/api/v1/webhooks/connectors/{token}", h.handleIngestConnectorWebhook)
 	r.Post("/api/v1/webhooks/connectors/{token}", h.handleIngestConnectorWebhook)
 }
 

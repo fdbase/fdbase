@@ -377,6 +377,8 @@ type IngestWebhookRequest struct {
 	ConnectorID string            `json:"connector_id"`
 	SpaceSlug   string            `json:"space_slug"`
 	SourceTable string            `json:"source_table"`
+	Method      string            `json:"method,omitempty"`
+	Query       map[string]string `json:"query,omitempty"`
 	DeliveryID  string            `json:"delivery_id,omitempty"`
 	Timestamp   string            `json:"timestamp,omitempty"`
 	Headers     map[string]string `json:"headers,omitempty"`
@@ -399,6 +401,7 @@ func (r IngestWebhookRequest) LogValue() slog.Value {
 		slog.String("connector_id", r.ConnectorID),
 		slog.String("space_slug", r.SpaceSlug),
 		slog.String("source_table", r.SourceTable),
+		slog.String("method", r.Method),
 		slog.String("delivery_id", r.DeliveryID),
 		slog.Int("body_bytes", len(r.RawBody)),
 		slog.String("secrets", redactedSecretKeysSummary(r.Secrets)),
@@ -426,14 +429,17 @@ func (r IngestWebhookRequest) Validate() error {
 // Signature verification is fail-closed: hosts MUST reject the webhook with HTTP 401
 // unless Verified is true and Rejected is false.
 type IngestWebhookResponse struct {
-	Verified   bool              `json:"verified"`
-	Rejected   bool              `json:"rejected,omitempty"`
-	Reason     string            `json:"reason,omitempty"`
-	DeliveryID string            `json:"delivery_id,omitempty"`
-	EventType  string            `json:"event_type,omitempty"`
-	OriginTag  string            `json:"origin_tag,omitempty"`
-	Ignored    bool              `json:"ignored,omitempty"`
-	Records    []ProjectedRecord `json:"records,omitempty"`
+	Verified            bool              `json:"verified"`
+	Rejected            bool              `json:"rejected,omitempty"`
+	Reason              string            `json:"reason,omitempty"`
+	DeliveryID          string            `json:"delivery_id,omitempty"`
+	EventType           string            `json:"event_type,omitempty"`
+	OriginTag           string            `json:"origin_tag,omitempty"`
+	Ignored             bool              `json:"ignored,omitempty"`
+	Records             []ProjectedRecord `json:"records,omitempty"`
+	ChallengePlaintext  string            `json:"challenge_plaintext,omitempty"`
+	ResponseContentType string            `json:"response_content_type,omitempty"`
+	ResponseBody        string            `json:"response_body,omitempty"`
 }
 
 // ActionExecuteRequest invokes a wire-function-backed Kinetic ActionType (`action.execute`).

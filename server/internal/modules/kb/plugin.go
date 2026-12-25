@@ -36,9 +36,10 @@ var (
 	CapChunkIndex        = extruntime.NewToken[extcontracts.ChunkIndexStore]("mod.svc.chunk_index", "v2")
 	CapQueryEmbedder     = extruntime.NewToken[extcontracts.QueryEmbedder]("mod.svc.query_embedder", "v2")
 	CapRefineryTrigger   = extruntime.NewToken[extcontracts.RefineryTrigger]("mod.svc.refinery_trigger", "v2")
-	CapMarkdownExtractor = extruntime.NewToken[extcontracts.MarkdownExtractor](extcontracts.TokenIDMarkdownExtractor, extcontracts.LivingKBTokenVersion)
-	CapTableWashWriter   = extruntime.NewToken[extcontracts.TableWashWriter](extcontracts.TokenIDTableWashWriter, extcontracts.LivingKBTokenVersion)
-	CapWashLLMRunner     = extruntime.NewToken[extcontracts.WashLLMRunner](extcontracts.TokenIDWashLLMRunner, extcontracts.LivingKBTokenVersion)
+	CapMarkdownExtractor  = extruntime.NewToken[extcontracts.MarkdownExtractor](extcontracts.TokenIDMarkdownExtractor, extcontracts.LivingKBTokenVersion)
+	CapTableWashWriter    = extruntime.NewToken[extcontracts.TableWashWriter](extcontracts.TokenIDTableWashWriter, extcontracts.LivingKBTokenVersion)
+	CapWashLLMRunner      = extruntime.NewToken[extcontracts.WashLLMRunner](extcontracts.TokenIDWashLLMRunner, extcontracts.LivingKBTokenVersion)
+	CapConnectorDocReader = extruntime.NewToken[extcontracts.ConnectorDocReader](extcontracts.TokenIDConnectorDocReader, extcontracts.LivingKBTokenVersion)
 )
 
 // PluginConfig configures the self-contained vertical ext-vfs (`kb`) Cordis plugin.
@@ -61,9 +62,10 @@ type PluginConfig struct {
 	Now        func() time.Time
 
 	// Optional L2 bridges for Wash-on-Ingest (also reactively injected via Cordis Tokens).
-	MarkdownExtractor extcontracts.MarkdownExtractor
-	TableWashWriter   extcontracts.TableWashWriter
-	WashLLMRunner     extcontracts.WashLLMRunner
+	MarkdownExtractor  extcontracts.MarkdownExtractor
+	TableWashWriter    extcontracts.TableWashWriter
+	WashLLMRunner      extcontracts.WashLLMRunner
+	ConnectorDocReader extcontracts.ConnectorDocReader
 
 	// SkipMigrate skips running embedded SQL migrations during Apply (e.g. when the host already migrated).
 	SkipMigrate bool
@@ -205,9 +207,10 @@ func (p *Plugin) Apply(s *extruntime.Scope) error {
 			Approvals:         p.cfg.Approvals,
 			Auth:              p.cfg.Auth,
 			JobPool:           p.cfg.JobPool,
-			MarkdownExtractor: p.cfg.MarkdownExtractor,
-			TableWashWriter:   p.cfg.TableWashWriter,
-			WashLLMRunner:     p.cfg.WashLLMRunner,
+			MarkdownExtractor:  p.cfg.MarkdownExtractor,
+			TableWashWriter:    p.cfg.TableWashWriter,
+			WashLLMRunner:      p.cfg.WashLLMRunner,
+			ConnectorDocReader: p.cfg.ConnectorDocReader,
 			Now:               p.cfg.Now,
 		})
 		if err != nil {
@@ -233,6 +236,9 @@ func (p *Plugin) Apply(s *extruntime.Scope) error {
 		}
 		if p.cfg.WashLLMRunner != nil {
 			vfsSvc.SetWashLLMRunner(p.cfg.WashLLMRunner)
+		}
+		if p.cfg.ConnectorDocReader != nil {
+			vfsSvc.SetConnectorDocReader(p.cfg.ConnectorDocReader)
 		}
 		if p.cfg.Now != nil {
 			vfsSvc.SetNow(p.cfg.Now)
@@ -325,6 +331,14 @@ func (p *Plugin) Apply(s *extruntime.Scope) error {
 			vfsSvc.SetWashLLMRunner(r)
 			child.Defer(func(context.Context) error {
 				vfsSvc.SetWashLLMRunner(p.cfg.WashLLMRunner)
+				return nil
+			})
+			return nil
+		})
+		extruntime.Inject(s, CapConnectorDocReader, func(child *extruntime.Scope, r extcontracts.ConnectorDocReader) error {
+			vfsSvc.SetConnectorDocReader(r)
+			child.Defer(func(context.Context) error {
+				vfsSvc.SetConnectorDocReader(p.cfg.ConnectorDocReader)
 				return nil
 			})
 			return nil
