@@ -9,7 +9,7 @@
 ## 一、整体交付形态与架构边界
 
 FDBase 坚持 **Docker 解耦、极薄不可变安全微核 + 无特权可组合插件体系、零桌面端内嵌数据库** 的架构原则（详见 [docs/PLUGIN_ARCHITECTURE.md](PLUGIN_ARCHITECTURE.md)）：核心控制面为静态编译的 Go 二进制（`fdbased` + `fdbase`）与静态前端资源（React 19），状态收敛在 PostgreSQL 17 与宿主机 `/data` 目录树中。
-> 注：FDBase 核心控制面已落地**标准 PostgreSQL 17 零硬依赖**（`pgvector` 仅归可选模块 `ext-rag-pgvector`）并在 `fdbased` 内通过统一 `extRegistry` + Cordis `Scope` 装配 19 个可组合内置 L3 模块；桌面端、移动端、云端插件、模板主题、签名源与官网/R2 网关均已在 `github.com/fdbase` 组织下按七仓对称拓扑独立演进。
+> 注：FDBase 核心控制面已落地**标准 PostgreSQL 17 零硬依赖**（`pgvector` 仅归可选模块 `ext-rag-pgvector`）并在 `fdbased` 内通过统一 `extRegistry` + Cordis `Scope` 装配 19 个可组合内置 L3 模块；桌面端、iOS/Android 纯原生双仓、云端插件、模板主题、签名源、办公套件与官网/R2 网关均已在 `github.com/fdbase` 组织下按多仓对称拓扑独立演进。
 
 ### 1. 四种服务端生产交付形态 + 轻桌面端
 
@@ -20,7 +20,8 @@ FDBase 坚持 **Docker 解耦、极薄不可变安全微核 + 无特权可组合
 | **3. 云原生 Kubernetes（Helm Chart）** | 企业云原生集群、多副本水平扩缩容（HPA） | [deploy/helm/fdbase/](../deploy/helm/fdbase/) | 无状态 `fdbased` 多副本、HPA、Ingress、PVC 与外置 HA PG 双 DSN（支持 Full 与 `-slim` 镜像） |
 | **4. OEM 软硬一体机预装（Cloud-init）** | x86_64 / ARM64 硬件盒子与边缘设备出厂镜像（`.img` / `.iso`） | [deploy/oem/README.md](../deploy/oem/README.md)、[user-data.yaml](../deploy/oem/cloud-init/user-data.yaml)、[first-boot.sh](../deploy/oem/first-boot.sh) | 基于标准 Debian 12 / Ubuntu 24.04 LTS（不自造 Linux 内核），首次开机通过 `fdbased --init-dirs` 建目录、每机唯一生成 `.master.key` 并注入白标 `brand.json` |
 | **5. FDBase Desktop 轻桌面端（Electron + Rust）** | macOS / Windows / Linux 桌面安全壳 + 本地算力节点（`fdbase-edge`/`fdbase-node`） | [github.com/fdbase/desktop](https://github.com/fdbase/desktop) | 连接远端或本机 FDBase 服务；**严禁在桌面端内嵌 PostgreSQL / `pgvector` 或 Docker** |
-| **6. FDBase Mobile 纯原生双端** | Android（Kotlin 2 + Compose）与 iOS（Swift 6 + SwiftUI）移动客户端 | [github.com/fdbase/mobile](https://github.com/fdbase/mobile) | 共享 Tone UI v1.3 令牌与 14+9 L1 Tone IR；离线 Room / GRDB 缓存与 Outbox，零内嵌 PG |
+| **6. FDBase iOS 纯原生端** | iOS（Swift 6 + SwiftUI）纯原生移动客户端 | [github.com/fdbase/ios](https://github.com/fdbase/ios) | 锁定上游 [`docs/contracts/mobile/`](contracts/mobile/README.md) Tone UI v1.3 令牌与 14+9 L1 Tone IR；离线 GRDB 缓存与 Outbox，零内嵌 PG |
+| **7. FDBase Android 纯原生端** | Android（Kotlin 2 + Jetpack Compose）纯原生移动客户端 | [github.com/fdbase/android](https://github.com/fdbase/android) | 锁定上游 [`docs/contracts/mobile/`](contracts/mobile/README.md) Tone UI v1.3 令牌与 14+9 L1 Tone IR；离线 Room 缓存与 Outbox，零内嵌 PG |
 
 ### 2. 核心编译产物（4 个独立 Go 二进制 + 1 套 Web 静态包）
 
@@ -32,7 +33,7 @@ FDBase 坚持 **Docker 解耦、极薄不可变安全微核 + 无特权可组合
 | `fdbase-updater` | `server/cmd/fdbase-updater` | Linux `systemd` / OEM 一体机按需 socket 激活特权升级守护进程（`CGO_ENABLED=0`、`SO_PEERCRED` 鉴权、Ed25519 + SHA-256 验签、原子切换与 60s `/readyz` 自动回滚） |
 | `web/dist` | `web/` | React 19 + Tone UI 前端生产构建产物（主包 gzip 硬限 ≤ 200 KB） |
 
-> 独立生态产物（七仓对称发版）：官方 7 通道 IM 边车 `fdbase-channel-plugin` 与 3 个 KB 连接器由 [github.com/fdbase/plugins](https://github.com/fdbase/plugins) 独立编译发版（OCI 镜像 `ghcr.io/fdbase/channel-plugin` 等）；零代码业务模板与主题由 [github.com/fdbase/templates](https://github.com/fdbase/templates) 打包发版；Ed25519 签名目录索引由 [github.com/fdbase/registry](https://github.com/fdbase/registry) 自动发布；Electron 轻桌面端与 Rust `fdbase-edge` 由 [github.com/fdbase/desktop](https://github.com/fdbase/desktop) 独立发版；纯原生 Android/iOS 由 [github.com/fdbase/mobile](https://github.com/fdbase/mobile) 独立发版；官网与 `/releases/*`、`/registry/*` R2 边缘网关由 [github.com/fdbase/site](https://github.com/fdbase/site) 托管部署。
+> 独立生态产物（多仓对称发版）：官方 7 通道 IM 边车 `fdbase-channel-plugin` 与 3 个 KB 连接器由 [github.com/fdbase/plugins](https://github.com/fdbase/plugins) 独立编译发版（OCI 镜像 `ghcr.io/fdbase/channel-plugin` 等）；零代码业务模板与主题由 [github.com/fdbase/templates](https://github.com/fdbase/templates) 打包发版；Ed25519 签名目录索引由 [github.com/fdbase/registry](https://github.com/fdbase/registry) 自动发布；Electron 轻桌面端与 Rust `fdbase-edge` 由 [github.com/fdbase/desktop](https://github.com/fdbase/desktop) 独立发版；纯原生 iOS 与 Android 分别由 [github.com/fdbase/ios](https://github.com/fdbase/ios) 与 [github.com/fdbase/android](https://github.com/fdbase/android) 独立发版（共享本仓 [docs/contracts/mobile/](contracts/mobile/README.md) 契约真源）；官网与 `/releases/*`、`/registry/*` R2 边缘网关由 [github.com/fdbase/site](https://github.com/fdbase/site) 托管部署。
 
 ---
 

@@ -1,0 +1,750 @@
+{
+  "$schema": "https://fdbase.com/schemas/tone-ir-golden.v1.json",
+  "meta": {
+    "schemaVersion": "tone.blocks/v1",
+    "upstreamParitySource": "fdbase/fdbase:server/pkg/extsdk/tone_ir.go & testdata_parity_vectors.json",
+    "limits": {
+      "maxBlockDepth": 16,
+      "maxBlockCount": 200,
+      "maxRawBytes": 524288,
+      "maxWrapperDepth": 4
+    },
+    "patterns": {
+      "fieldKey": "^fld_[a-zA-Z0-9_]{1,60}$",
+      "ontologyUri": "^ontology://[a-z][a-z0-9_]{0,63}/[a-z][a-z0-9_]{0,63}$",
+      "actionUri": "^action://[a-z][a-z0-9_]{0,63}/[a-z][a-z0-9_]{0,63}$",
+      "allowedPaperSizes": ["A4", "Letter"]
+    }
+  },
+  "standard_ui_slots": [
+    "nav.workspace",
+    "nav.operations",
+    "view.route",
+    "space.rightPanel",
+    "space.previewTab",
+    "space.fileBadge",
+    "space.fileAction",
+    "resource.drawer",
+    "hub.toolRenderer",
+    "hub.contextProvider",
+    "command.provider",
+    "settings.opsSection"
+  ],
+  "standard_tone_block_types": [
+    "AppPage",
+    "SplitMasterDetail",
+    "TabsContainer",
+    "PropertyDrawer",
+    "MetricStrip",
+    "ChartBlock",
+    "DataGridBlock",
+    "KanbanBlock",
+    "FilterBarBlock",
+    "FormBlock",
+    "DiffReviewBlock",
+    "ApprovalActionCard",
+    "ExportDocButton",
+    "RunAgentButton"
+  ],
+  "standard_tone_chart_types": [
+    "LineArea",
+    "Bar",
+    "Combo",
+    "Donut",
+    "Funnel",
+    "Heatmap",
+    "MatrixHeatmap",
+    "RadialGauge",
+    "BreakdownBar"
+  ],
+  "golden_documents": [
+    {
+      "name": "all_14_blocks_trade_ops_workbench",
+      "description": "Covers every single one of the 14 canonical L1 Tone IR block types with immutable fld_* keys and ontology:///action:// URIs.",
+      "expectedValid": true,
+      "coveredBlockTypes": [
+        "AppPage",
+        "SplitMasterDetail",
+        "TabsContainer",
+        "PropertyDrawer",
+        "MetricStrip",
+        "ChartBlock",
+        "DataGridBlock",
+        "KanbanBlock",
+        "FilterBarBlock",
+        "FormBlock",
+        "DiffReviewBlock",
+        "ApprovalActionCard",
+        "ExportDocButton",
+        "RunAgentButton"
+      ],
+      "doc": {
+        "schema_version": "tone.blocks/v1",
+        "title": "跨境订单审批与履约台",
+        "description": "实时查看订单风险指标、本体对象明细并发起人工审批与文档导出。",
+        "root": {
+          "id": "page_trade_ops",
+          "type": "AppPage",
+          "title": "跨境订单作战台",
+          "children": [
+            {
+              "id": "metrics_q4",
+              "type": "MetricStrip",
+              "title": "核心履约指标",
+              "binding": {
+                "ontology_uri": "ontology://foreign_trade/order",
+                "metrics": [
+                  { "field_key": "fld_total_usd", "aggregate": "sum", "label": "本月在手订单额" },
+                  { "field_key": "fld_margin_pct", "aggregate": "avg", "label": "平均毛利率" },
+                  { "field_key": "fld_order_no", "aggregate": "count", "label": "待放行单数" }
+                ]
+              },
+              "items": [
+                { "label": "本月在手订单额", "value": "$1,284,500", "delta": "+12.4%", "field_key": "fld_total_usd" },
+                { "label": "平均毛利率", "value": "24.8%", "delta": "+1.2%", "field_key": "fld_margin_pct" },
+                { "label": "待放行单数", "value": "7", "delta": "-2", "field_key": "fld_order_no" }
+              ]
+            },
+            {
+              "id": "filters_orders",
+              "type": "FilterBarBlock",
+              "title": "订单筛选",
+              "binding": {
+                "filter_fields": ["fld_status", "fld_region", "fld_risk_tier"]
+              },
+              "items": [
+                { "field_key": "fld_status", "label": "状态" },
+                { "field_key": "fld_region", "label": "目的港区域" },
+                { "field_key": "fld_risk_tier", "label": "风控等级" }
+              ]
+            },
+            {
+              "id": "split_master_detail",
+              "type": "SplitMasterDetail",
+              "title": "订单主从视图",
+              "children": [
+                {
+                  "id": "tabs_views",
+                  "type": "TabsContainer",
+                  "title": "多视角切换",
+                  "props": { "defaultActiveTab": 0 },
+                  "children": [
+                    {
+                      "id": "grid_orders",
+                      "type": "DataGridBlock",
+                      "title": "订单明细",
+                      "binding": {
+                        "ontology_uri": "ontology://foreign_trade/order",
+                        "source": "ontology://foreign_trade/order",
+                        "field_keys": ["fld_order_no", "fld_customer_name", "fld_total_usd", "fld_margin_pct", "fld_status"]
+                      },
+                      "columns": [
+                        { "field_key": "fld_order_no", "label": "订单号" },
+                        { "field_key": "fld_customer_name", "label": "客户" },
+                        { "field_key": "fld_total_usd", "label": "金额 (USD)" },
+                        { "field_key": "fld_margin_pct", "label": "毛利率" },
+                        { "field_key": "fld_status", "label": "状态" }
+                      ],
+                      "rows": [
+                        ["PO-2026-0841", "Nordic Maritime GmbH", 184200, "21.5%", "待审批"],
+                        ["PO-2026-0842", "Pacific Precision Co.", 96400, "26.2%", "备货中"],
+                        ["PO-2026-0843", "Helios Solar AG", 312000, "19.8%", "待审批"]
+                      ]
+                    },
+                    {
+                      "id": "kanban_orders",
+                      "type": "KanbanBlock",
+                      "title": "履约泳道",
+                      "binding": {
+                        "ontology_uri": "ontology://foreign_trade/order",
+                        "group_by_field_key": "fld_status"
+                      },
+                      "columns": [
+                        { "field_key": "fld_lane_draft", "label": "询价核算" },
+                        { "field_key": "fld_lane_approval", "label": "特批审核" },
+                        { "field_key": "fld_lane_shipping", "label": "报关出运" }
+                      ]
+                    },
+                    {
+                      "id": "chart_revenue_trend",
+                      "type": "ChartBlock",
+                      "title": "周度成交额趋势",
+                      "chart": {
+                        "chart_type": "LineArea",
+                        "data": [
+                          { "label": "W45", "value": 245000 },
+                          { "label": "W46", "value": 289000 },
+                          { "label": "W47", "value": 312500 },
+                          { "label": "W48", "value": 438000 }
+                        ]
+                      },
+                      "binding": {
+                        "x_field_key": "fld_week",
+                        "y_field_key": "fld_total_usd"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "id": "drawer_order_props",
+                  "type": "PropertyDrawer",
+                  "title": "当前订单属性",
+                  "binding": {
+                    "ontology_uri": "ontology://foreign_trade/order"
+                  },
+                  "items": [
+                    { "field_key": "fld_order_no", "label": "订单号", "value": "PO-2026-0841" },
+                    { "field_key": "fld_incoterm", "label": "贸易术语", "value": "CIF Hamburg" },
+                    { "field_key": "fld_payment_term", "label": "结算条款", "value": "30% T/T + 70% L/C" },
+                    { "field_key": "fld_credit_limit", "label": "授信额度", "value": "••••" }
+                  ],
+                  "children": [
+                    {
+                      "id": "diff_discount",
+                      "type": "DiffReviewBlock",
+                      "title": "折扣变更对比",
+                      "action": {
+                        "context_fields": ["fld_discount_pct", "fld_margin_pct"]
+                      },
+                      "items": [
+                        { "field_key": "fld_discount_pct", "label": "特殊折扣", "before": "3.0%", "after": "6.5%" },
+                        { "field_key": "fld_margin_pct", "label": "预计毛利率", "before": "25.0%", "after": "21.5%" }
+                      ]
+                    },
+                    {
+                      "id": "approval_special_discount",
+                      "type": "ApprovalActionCard",
+                      "title": "特批 6.5% 订单折扣",
+                      "riskLevel": "L2",
+                      "scope": ["foreign_trade:order:write", "finance:discount:approve"],
+                      "action": {
+                        "action_uri": "action://foreign_trade/request_special_discount",
+                        "target": "action://foreign_trade/request_special_discount",
+                        "context_fields": ["fld_order_no", "fld_discount_pct"],
+                        "params": {
+                          "order_no": "PO-2026-0841",
+                          "discount_pct": 6.5
+                        }
+                      },
+                      "parameters": [
+                        { "name": "order_no", "label": "订单号", "value": "PO-2026-0841" },
+                        { "name": "discount_pct", "label": "申请折扣", "value": "6.5%" }
+                      ],
+                      "props": {
+                        "status": "pending",
+                        "allow_note": true
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "id": "form_quote_adjust",
+              "type": "FormBlock",
+              "title": "调整报价参数",
+              "binding": {
+                "form_fields": [
+                  {
+                    "field_key": "fld_discount_pct",
+                    "label": "折扣比例 (%)",
+                    "type": "number",
+                    "required": true,
+                    "placeholder": "输入 0 - 15"
+                  },
+                  {
+                    "field_key": "fld_incoterm",
+                    "label": "贸易术语",
+                    "type": "select",
+                    "required": true,
+                    "options": [
+                      { "value": "FOB", "label": "FOB 装运港船上交货" },
+                      { "value": "CIF", "label": "CIF 成本加保险费运费" },
+                      { "value": "DDP", "label": "DDP 完税后交货" }
+                    ]
+                  },
+                  {
+                    "field_key": "fld_delivery_date",
+                    "label": "期望交期",
+                    "type": "date",
+                    "required": false
+                  },
+                  {
+                    "field_key": "fld_expedite",
+                    "label": "加急排产",
+                    "type": "checkbox",
+                    "required": false,
+                    "default": false
+                  },
+                  {
+                    "field_key": "fld_reason",
+                    "label": "调价说明",
+                    "type": "textarea",
+                    "required": true,
+                    "placeholder": "简述客户竞品报价或锁量条件"
+                  }
+                ]
+              },
+              "action": {
+                "action_uri": "action://foreign_trade/recalculate_quote",
+                "submit_label": "重新测算报价"
+              }
+            },
+            {
+              "id": "btn_export_pi",
+              "type": "ExportDocButton",
+              "title": "导出形式发票 (PI)",
+              "action": {
+                "format": "pdf",
+                "paper_size": "A4",
+                "context_fields": ["fld_order_no", "fld_customer_name", "fld_total_usd"]
+              }
+            },
+            {
+              "id": "btn_run_compliance_agent",
+              "type": "RunAgentButton",
+              "title": "运行合规与信用复核",
+              "action": {
+                "action_uri": "action://foreign_trade/run_compliance_check",
+                "target": "action://foreign_trade/run_compliance_check",
+                "context_fields": ["fld_order_no", "fld_customer_name", "fld_region"]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "all_9_chart_types_analytics_gallery",
+      "description": "Covers all 9 canonical Tone UI L3 chart types inside a flat blocks[] Tone IR document.",
+      "expectedValid": true,
+      "coveredChartTypes": [
+        "LineArea",
+        "Bar",
+        "Combo",
+        "Donut",
+        "Funnel",
+        "Heatmap",
+        "MatrixHeatmap",
+        "RadialGauge",
+        "BreakdownBar"
+      ],
+      "doc": {
+        "schema_version": "tone.blocks/v1",
+        "title": "全量 9 类图表黄金校验集",
+        "blocks": [
+          {
+            "id": "chart_1_line_area",
+            "type": "ChartBlock",
+            "title": "日活跃会话趋势 (LineArea)",
+            "chart": {
+              "chart_type": "LineArea",
+              "data": [
+                { "label": "周一", "value": 124 },
+                { "label": "周二", "value": 168 },
+                { "label": "周三", "value": 152 },
+                { "label": "周四", "value": 210 },
+                { "label": "周五", "value": 195 }
+              ]
+            },
+            "binding": { "x_field_key": "fld_day", "y_field_key": "fld_sessions" }
+          },
+          {
+            "id": "chart_2_bar",
+            "type": "ChartBlock",
+            "title": "各空间文件数 (Bar)",
+            "chart": {
+              "chart_type": "Bar",
+              "data": [
+                { "label": "销售", "value": 420 },
+                { "label": "法务", "value": 185 },
+                { "label": "供应链", "value": 310 },
+                { "label": "财务", "value": 240 }
+              ]
+            },
+            "binding": { "x_field_key": "fld_space", "y_field_key": "fld_doc_count" }
+          },
+          {
+            "id": "chart_3_combo",
+            "type": "ChartBlock",
+            "title": "订单量与转化率 (Combo)",
+            "chart": {
+              "chart_type": "Combo",
+              "data": [
+                { "label": "Q1", "value": 82, "secondary": 0.24 },
+                { "label": "Q2", "value": 106, "secondary": 0.28 },
+                { "label": "Q3", "value": 119, "secondary": 0.31 },
+                { "label": "Q4", "value": 144, "secondary": 0.35 }
+              ]
+            },
+            "binding": { "x_field_key": "fld_quarter", "y_field_key": "fld_orders" }
+          },
+          {
+            "id": "chart_4_donut",
+            "type": "ChartBlock",
+            "title": "审批风险等级分布 (Donut)",
+            "chart": {
+              "chart_type": "Donut",
+              "data": [
+                { "label": "L1 低风险", "value": 48 },
+                { "label": "L2 中风险", "value": 19 },
+                { "label": "L3 高风险", "value": 5 }
+              ]
+            },
+            "binding": { "x_field_key": "fld_risk_level", "y_field_key": "fld_approval_count" }
+          },
+          {
+            "id": "chart_5_funnel",
+            "type": "ChartBlock",
+            "title": "商机转化漏斗 (Funnel)",
+            "chart": {
+              "chart_type": "Funnel",
+              "data": [
+                { "label": "线索建档", "value": 320 },
+                { "label": "需求确认", "value": 184 },
+                { "label": "正式报价", "value": 92 },
+                { "label": "合同签署", "value": 41 }
+              ]
+            },
+            "binding": { "x_field_key": "fld_stage", "y_field_key": "fld_lead_count" }
+          },
+          {
+            "id": "chart_6_heatmap",
+            "type": "ChartBlock",
+            "title": "每日工作流触发热力 (Heatmap)",
+            "chart": {
+              "chart_type": "Heatmap",
+              "data": [
+                { "label": "2026-12-18", "value": 12 },
+                { "label": "2026-12-19", "value": 28 },
+                { "label": "2026-12-20", "value": 6 },
+                { "label": "2026-12-21", "value": 4 },
+                { "label": "2026-12-22", "value": 35 },
+                { "label": "2026-12-23", "value": 41 }
+              ]
+            },
+            "binding": { "x_field_key": "fld_date", "y_field_key": "fld_run_count" }
+          },
+          {
+            "id": "chart_7_matrix_heatmap",
+            "type": "ChartBlock",
+            "title": "区域×品类毛利矩阵 (MatrixHeatmap)",
+            "chart": {
+              "chart_type": "MatrixHeatmap",
+              "data": [
+                { "label": "欧洲 · 工业件", "row": "欧洲", "col": "工业件", "value": 26.4 },
+                { "label": "欧洲 · 消费件", "row": "欧洲", "col": "消费件", "value": 18.2 },
+                { "label": "北美 · 工业件", "row": "北美", "col": "工业件", "value": 29.1 },
+                { "label": "北美 · 消费件", "row": "北美", "col": "消费件", "value": 21.7 }
+              ]
+            },
+            "binding": { "x_field_key": "fld_region", "y_field_key": "fld_margin_pct" }
+          },
+          {
+            "id": "chart_8_radial_gauge",
+            "type": "ChartBlock",
+            "title": "月度预算使用率 (RadialGauge)",
+            "chart": {
+              "chart_type": "RadialGauge",
+              "data": [
+                { "label": "已用额度", "value": 68 },
+                { "label": "剩余额度", "value": 32 }
+              ]
+            },
+            "binding": { "x_field_key": "fld_budget_bucket", "y_field_key": "fld_pct" }
+          },
+          {
+            "id": "chart_9_breakdown_bar",
+            "type": "ChartBlock",
+            "title": "存储空间构成 (BreakdownBar)",
+            "chart": {
+              "chart_type": "BreakdownBar",
+              "data": [
+                { "label": "合同文档", "value": 46 },
+                { "label": "会议录音", "value": 31 },
+                { "label": "表格附件", "value": 15 },
+                { "label": "其他归档", "value": 8 }
+              ]
+            },
+            "binding": { "x_field_key": "fld_asset_kind", "y_field_key": "fld_gb" }
+          }
+        ]
+      }
+    },
+    {
+      "name": "pm.milestones.timeline",
+      "description": "Mobile-native PM milestone timeline and AI schedule-shift approval workbench (L1 Tone IR, zero WebView) for ext-pm.",
+      "expectedValid": true,
+      "coveredBlockTypes": [
+        "AppPage",
+        "MetricStrip",
+        "ChartBlock",
+        "DataGridBlock",
+        "DiffReviewBlock",
+        "ApprovalActionCard"
+      ],
+      "coveredChartTypes": [
+        "BreakdownBar"
+      ],
+      "doc": {
+        "schema_version": "tone.blocks/v1",
+        "title": "项目里程碑与排期风险",
+        "root": {
+          "id": "pm_mobile_timeline_page",
+          "type": "AppPage",
+          "title": "交付时间轴",
+          "children": [
+            {
+              "id": "pm_timeline_metrics",
+              "type": "MetricStrip",
+              "title": "当前周期概览",
+              "binding": {
+                "ontology_uri": "ontology://pm/pm_milestone"
+              },
+              "items": [
+                { "label": "里程碑平均进度", "value": "68%", "field_key": "fld_progress_pct" },
+                { "label": "延期风险项", "value": "2", "delta": "+1", "field_key": "fld_at_risk_count" }
+              ]
+            },
+            {
+              "id": "pm_phase_breakdown",
+              "type": "ChartBlock",
+              "title": "阶段完成分布",
+              "chart": {
+                "chart_type": "BreakdownBar",
+                "data": [
+                  { "label": "已完成", "value": 18 },
+                  { "label": "进行中", "value": 9 },
+                  { "label": "存在阻塞", "value": 2 }
+                ]
+              }
+            },
+            {
+              "id": "pm_milestone_cards",
+              "type": "DataGridBlock",
+              "title": "里程碑时间轴",
+              "binding": {
+                "ontology_uri": "ontology://pm/pm_milestone",
+                "field_keys": ["fld_title", "fld_target_date", "fld_owner_id", "fld_status"]
+              },
+              "columns": [
+                { "field_key": "fld_title", "label": "里程碑" },
+                { "field_key": "fld_target_date", "label": "目标日期" },
+                { "field_key": "fld_owner_id", "label": "负责人" },
+                { "field_key": "fld_status", "label": "状态" }
+              ],
+              "rows": [
+                ["M1 接口联调封板", "2026-05-08", "林舟", "延期风险"],
+                ["M2 灰度发布验收", "2026-05-22", "苏晴", "正常推进"]
+              ]
+            },
+            {
+              "id": "pm_reschedule_diff",
+              "type": "DiffReviewBlock",
+              "title": "AI 建议调期对比",
+              "items": [
+                {
+                  "field_key": "fld_due_date",
+                  "label": "接口联调封板 · 截止日期",
+                  "before": "2026-05-08",
+                  "after": "2026-05-11"
+                }
+              ]
+            },
+            {
+              "id": "pm_reschedule_approval",
+              "type": "ApprovalActionCard",
+              "title": "批准跨迭代调期提案",
+              "riskLevel": "medium",
+              "action": {
+                "action_uri": "action://pm/reschedule_work_item_cycle"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "ui_manifest_mobile_degradation_cases": [
+    {
+      "name": "l1_block_native_supported_on_mobile",
+      "expectedMobileBehavior": "render_native_l1",
+      "slotContribution": {
+        "id": "trade-ops-dashboard",
+        "slot": "view.route",
+        "extension": "fitout-foreign-trade",
+        "title": "Trade Operations",
+        "title_zh": "外贸履约台",
+        "icon": "briefcase",
+        "path": "/ext/foreign-trade/ops",
+        "order": 10,
+        "render_tier": "l1_block",
+        "meta": {
+          "platforms": ["web", "desktop", "mobile"],
+          "tone_ir": {
+            "schema_version": "tone.blocks/v1",
+            "title": "外贸履约台",
+            "blocks": [
+              { "id": "m1", "type": "MetricStrip", "title": "今日关键指标" },
+              { "id": "a1", "type": "ApprovalActionCard", "title": "待签发特批折扣", "riskLevel": "L2" }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "l2_iframe_wopi_editor_degrades_to_summary_card",
+      "expectedMobileBehavior": "render_summary_card",
+      "slotContribution": {
+        "id": "office-wopi-editor",
+        "slot": "space.previewTab",
+        "extension": "plugin-wopi-office",
+        "title": "Office Online Editor",
+        "title_zh": "在线表格编辑",
+        "icon": "file-spreadsheet",
+        "uri_pattern": "fdb://*/vfs/file/*",
+        "order": 20,
+        "render_tier": "l2_iframe",
+        "entry_url": "/api/v1/ext/plugin-wopi-office/ui/editor.html",
+        "meta": {
+          "platforms": ["web", "desktop"],
+          "mobile_fallback": {
+            "mode": "summary_card",
+            "title_zh": "复杂电子表格编辑仅支持桌面端或网页端",
+            "title_en": "Full spreadsheet editing is available on Desktop or Web",
+            "hint_zh": "当前可在移动端查看只读分页预览，或分享链接至桌面端继续编辑。",
+            "hint_en": "View the read-only sheet preview here or open on Desktop to edit.",
+            "action_label_zh": "在浏览器中打开",
+            "action_label_en": "Open in Browser"
+          }
+        }
+      }
+    },
+    {
+      "name": "l2_iframe_desktop_only_hidden_on_mobile",
+      "expectedMobileBehavior": "hide_slot",
+      "slotContribution": {
+        "id": "dev-live-inspector",
+        "slot": "settings.opsSection",
+        "extension": "ext-devstudio",
+        "title": "Wire Bus Live Inspector",
+        "title_zh": "插件总线实时检视器",
+        "order": 90,
+        "render_tier": "l2_iframe",
+        "entry_url": "/apps/wire-inspector/index.html",
+        "meta": {
+          "platforms": ["web", "desktop"],
+          "mobile_fallback": {
+            "mode": "hide"
+          }
+        }
+      }
+    },
+    {
+      "name": "l2_iframe_pm_gantt_degrades_to_summary_card",
+      "expectedMobileBehavior": "render_summary_card",
+      "slotContribution": {
+        "id": "ext-pm-gantt-timeline",
+        "slot": "view.route",
+        "extension": "ext-pm",
+        "title": "Project Gantt Timeline",
+        "title_zh": "项目甘特时间线",
+        "icon": "calendar-range",
+        "path": "/ext/pm/timeline",
+        "order": 30,
+        "render_tier": "l2_iframe",
+        "entry_url": "/apps/ext-pm/index.html",
+        "meta": {
+          "platforms": ["web", "desktop"],
+          "mobile_fallback": "summary_card"
+        }
+      }
+    }
+  ],
+  "negative_validation_cases": [
+    {
+      "name": "reject_disallowed_block_type",
+      "expectedValid": false,
+      "expectedErrorContains": "disallowed",
+      "doc": { "blocks": [{ "type": "RawHTMLScript", "title": "Invalid" }] }
+    },
+    {
+      "name": "reject_unsupported_chart_type",
+      "expectedValid": false,
+      "expectedErrorContains": "chart_type",
+      "doc": {
+        "root": {
+          "id": "c_bad",
+          "type": "ChartBlock",
+          "chart": { "chart_type": "Pie3D" }
+        }
+      }
+    },
+    {
+      "name": "reject_non_fld_field_key",
+      "expectedValid": false,
+      "expectedErrorContains": "fld_*",
+      "doc": {
+        "root": {
+          "id": "g_bad",
+          "type": "DataGridBlock",
+          "props": { "nested": { "field_key": "customer_name" } }
+        }
+      }
+    },
+    {
+      "name": "reject_xss_svg_payload",
+      "expectedValid": false,
+      "expectedErrorContains": "XSS",
+      "doc": { "blocks": [{ "type": "MetricStrip", "title": "<svg onload=alert(1)>" }] }
+    },
+    {
+      "name": "reject_xss_inline_handler",
+      "expectedValid": false,
+      "expectedErrorContains": "XSS",
+      "doc": { "blocks": [{ "type": "MetricStrip", "title": "click onclick=alert(1)" }] }
+    },
+    {
+      "name": "reject_xss_object_key",
+      "expectedValid": false,
+      "expectedErrorContains": "XSS",
+      "doc": { "blocks": [{ "type": "MetricStrip", "<script>evil()</script>": "x" }] }
+    },
+    {
+      "name": "reject_invalid_ontology_uri_traversal",
+      "expectedValid": false,
+      "expectedErrorContains": "ontology://",
+      "doc": {
+        "root": {
+          "id": "g_uri",
+          "type": "DataGridBlock",
+          "binding": { "ontology_uri": "ontology://foreign_trade/../secret" }
+        }
+      }
+    },
+    {
+      "name": "reject_invalid_action_uri_uppercase",
+      "expectedValid": false,
+      "expectedErrorContains": "action://",
+      "doc": {
+        "root": {
+          "id": "a_uri",
+          "type": "RunAgentButton",
+          "action": { "action_uri": "action://foreign_trade/BadAction" }
+        }
+      }
+    },
+    {
+      "name": "reject_invalid_paper_size",
+      "expectedValid": false,
+      "expectedErrorContains": "paper_size",
+      "doc": {
+        "root": {
+          "id": "e_bad",
+          "type": "ExportDocButton",
+          "action": { "paper_size": "B5" }
+        }
+      }
+    }
+  ]
+}

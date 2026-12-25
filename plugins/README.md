@@ -2,12 +2,13 @@
 
 > **Architectural Constitution**: See [docs/PLUGIN_ARCHITECTURE.md](../docs/PLUGIN_ARCHITECTURE.md) and [ADR-0005](../docs/adr/ADR-0005-four-species-extensibility-and-repo-topology.md) for the authoritative FDBase Open Microkernel, Four-Species Extensibility, and Multi-Repo Topology Constitution.
 
-Per ADR-0005 and `DECISIONS.md #22`, the FDBase open-source ecosystem is organized as a symmetric 7-repository matrix under `github.com/fdbase`:
+Per ADR-0005 and `DECISIONS.md #22/#27/#34`, the FDBase open-source ecosystem is organized as a symmetric multi-repository matrix under `github.com/fdbase`:
 - **Official Code Plugins (7 IM Channels + 3 KB Connectors)** → [`github.com/fdbase/plugins`](https://github.com/fdbase/plugins)
 - **Official Zero-Code Templates & Tone UI Themes** → [`github.com/fdbase/templates`](https://github.com/fdbase/templates)
 - **Signed Registry Index** → [`github.com/fdbase/registry`](https://github.com/fdbase/registry)
 - **Electron Thin Desktop + Rust Edge Daemon** → [`github.com/fdbase/desktop`](https://github.com/fdbase/desktop)
-- **Pure-Native Mobile Clients (Android & iOS)** → [`github.com/fdbase/mobile`](https://github.com/fdbase/mobile)
+- **Pure-Native iOS Client (Swift 6 + SwiftUI)** → [`github.com/fdbase/ios`](https://github.com/fdbase/ios)
+- **Pure-Native Android Client (Kotlin 2 + Jetpack Compose)** → [`github.com/fdbase/android`](https://github.com/fdbase/android)
 - **Official Website (`fdbase.com`) & R2 Edge Gateway** → [`github.com/fdbase/site`](https://github.com/fdbase/site)
 
 This `plugins/` directory retains **ONLY the 3 minimal in-repo protocol conformance regression baselines** (`ext-reference`, `ext-fitout-acme`, and `packs/fitout-starter-acme`), all certified **Works with FDBase (Gold)** by `fdbase-conformance manifest`.
