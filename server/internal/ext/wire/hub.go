@@ -30,6 +30,8 @@ var (
 type HubOptions struct {
 	// Handler handles incoming plugin -> host RPC calls (after plugin.register handling).
 	Handler HandlerFunc
+	// HostRPC optionally installs the security-gated Host-RPC gateway for event.emit and host.* primitives.
+	HostRPC *HostRPCGateway
 	// OnConnect is invoked whenever a plugin completes registration (or connects with an authenticated slug).
 	OnConnect func(slug string, peer *Peer, params *RegisterParams)
 	// OnHealth is invoked whenever a plugin sends a `plugin.health` (or channel.health/node.health) heartbeat.
@@ -62,6 +64,7 @@ type Hub struct {
 	eventPublisher  func(ctx context.Context, pluginSlug string, evt *extsdk.DomainEvent) error
 	approvalCreator func(ctx context.Context, pluginSlug string, req extsdk.ApprovalCreateRequest) (*extsdk.ApprovalCreateResponse, error)
 	binding         *runtimeBinding
+	hostRPC         *HostRPCGateway
 	closed          bool
 }
 
@@ -72,6 +75,7 @@ func NewHub(opts HubOptions) *Hub {
 		onConnect:       opts.OnConnect,
 		onHealth:        opts.OnHealth,
 		onDisconnect:    opts.OnDisconnect,
+		hostRPC:         opts.HostRPC,
 		peers:           make(map[string]*Peer),
 		allPeers:        make(map[*Peer]struct{}),
 		peerMeta:        make(map[*Peer]*RegisterParams),
@@ -81,6 +85,16 @@ func NewHub(opts HubOptions) *Hub {
 		eventPublisher:  opts.EventPublisher,
 		approvalCreator: opts.ApprovalCreator,
 	}
+}
+
+// SetHostRPC attaches (or replaces) the security-gated HostRPCGateway for incoming event.emit and host.* RPCs.
+func (h *Hub) SetHostRPC(gw *HostRPCGateway) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.hostRPC = gw
+	h.mu.Unlock()
 }
 
 // AttachTransport wraps a newly accepted UDS or Reverse WS transport into a managed Peer.
@@ -105,6 +119,14 @@ func (h *Hub) AttachTransport(tr Transport, opts PeerOptions) *Peer {
 		}
 		if norm == MethodApprovalCreate {
 			return h.handleApprovalCreate(ctx, peerRef, params)
+		}
+		if IsHostRPCMethod(norm) {
+			h.mu.RLock()
+			gw := h.hostRPC
+			h.mu.RUnlock()
+			if gw != nil {
+				return gw.HandlePeerRPC(ctx, h, peerRef, norm, params, attachments)
+			}
 		}
 		if userHandler != nil {
 			return userHandler(ctx, method, params, attachments)

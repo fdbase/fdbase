@@ -64,18 +64,15 @@ func (s *VFSService) WriteFileWithExpectedSHA256(ctx context.Context, spaceSlug,
 		return nil, err
 	}
 
-	if expected := normalizeExpectedSHA256(expectedSHA256); expected != "" {
+	expected := normalizeExpectedSHA256(expectedSHA256)
+	if expected != "" {
 		currentSHA, exists, err := s.currentFileSHA256(ctx, space, handle, cleanPath)
 		if err != nil {
 			return nil, err
 		}
-		if exists && currentSHA != "" && !strings.EqualFold(currentSHA, expected) {
-			return nil, fmt.Errorf("%w: expected=%s actual=%s", ErrVersionConflict, expected, currentSHA)
+		if !exists || currentSHA == "" || !strings.EqualFold(currentSHA, expected) {
+			return nil, fmt.Errorf("%w: expected=%s actual=%s exists=%v", ErrVersionConflict, expected, currentSHA, exists)
 		}
-	}
-
-	if err := handle.storage.WriteAtomic(ctx, cleanPath, data, 0o644); err != nil {
-		return nil, fmt.Errorf("kb: atomic write %s/%s: %w", spaceSlug, cleanPath, err)
 	}
 
 	sum := sha256.Sum256(data)
@@ -92,7 +89,14 @@ func (s *VFSService) WriteFileWithExpectedSHA256(ctx context.Context, spaceSlug,
 		}
 	}
 
-	sf, isNewFile, err := s.recordFileUpsert(ctx, space, cleanPath, sizeBytes, mimeType, digest, blobKey, actorID, "direct_write")
+	writeDisk := func() error {
+		if err := handle.storage.WriteAtomic(ctx, cleanPath, data, 0o644); err != nil {
+			return fmt.Errorf("kb: atomic write %s/%s: %w", spaceSlug, cleanPath, err)
+		}
+		return nil
+	}
+
+	sf, isNewFile, err := s.recordFileUpsertWithExpectedSHA256(ctx, space, cleanPath, sizeBytes, mimeType, digest, blobKey, actorID, "direct_write", expected, writeDisk)
 	if err != nil {
 		return nil, err
 	}
@@ -491,11 +495,37 @@ func (s *VFSService) ServeDownload(w http.ResponseWriter, r *http.Request, space
 }
 
 func (s *VFSService) recordFileUpsert(ctx context.Context, space spaceRecord, relPath string, sizeBytes int64, mimeType, sha256Hex, blobKey, actorID, note string) (*SpaceFile, bool, error) {
+	return s.recordFileUpsertWithExpectedSHA256(ctx, space, relPath, sizeBytes, mimeType, sha256Hex, blobKey, actorID, note, "", nil)
+}
+
+func (s *VFSService) recordFileUpsertWithExpectedSHA256(ctx context.Context, space spaceRecord, relPath string, sizeBytes int64, mimeType, sha256Hex, blobKey, actorID, note, expectedSHA string, beforeCommitDiskFn func() error) (*SpaceFile, bool, error) {
+	hasBlobCol := s.hasBlobKeyColumn(ctx)
+
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, false, fmt.Errorf("kb: begin upsert tx: %w", err)
 	}
 	defer tx.Rollback(ctx)
+
+	// Push optimistic lock validation inside PG tx row lock (FOR UPDATE) to eliminate TOCTOU & resurrection.
+	if expectedSHA != "" {
+		var curSHA string
+		lockErr := tx.QueryRow(ctx, `
+			SELECT COALESCE(sha256, '')
+			FROM space_files
+			WHERE space_id = $1::uuid AND rel_path = $2 AND deleted_at IS NULL
+			FOR UPDATE
+		`, space.ID, relPath).Scan(&curSHA)
+		if errors.Is(lockErr, pgx.ErrNoRows) {
+			return nil, false, fmt.Errorf("%w: target %s no longer exists (expected=%s)", ErrVersionConflict, relPath, expectedSHA)
+		}
+		if lockErr != nil {
+			return nil, false, fmt.Errorf("kb: lock space_files for optimistic check: %w", lockErr)
+		}
+		if !strings.EqualFold(strings.TrimSpace(curSHA), expectedSHA) {
+			return nil, false, fmt.Errorf("%w: expected=%s actual=%s", ErrVersionConflict, expectedSHA, curSHA)
+		}
+	}
 
 	actorArg := nullableUUID(actorID)
 
@@ -565,7 +595,7 @@ func (s *VFSService) recordFileUpsert(ctx context.Context, space spaceRecord, re
 	}
 	sf.VersionNo = versionNo
 
-	if strings.TrimSpace(blobKey) != "" && s.hasBlobKeyColumn(ctx) {
+	if strings.TrimSpace(blobKey) != "" && hasBlobCol {
 		if _, bkErr := tx.Exec(ctx, `UPDATE space_files SET blob_key = $2 WHERE id = $1::uuid`, sf.ID, blobKey); bkErr != nil {
 			return nil, false, fmt.Errorf("kb: update space_files blob_key: %w", bkErr)
 		}
@@ -575,44 +605,98 @@ func (s *VFSService) recordFileUpsert(ctx context.Context, space spaceRecord, re
 		sf.BlobKey = blobKey
 	}
 
-	// Persist an immutable local snapshot copy for files <= 10 MiB when not backed by BlobStore.
-	if strings.TrimSpace(blobKey) == "" && sizeBytes >= 0 && sizeBytes <= maxVersionSnapshotBytes {
-		if handle, hErr := s.getSpaceHandleForSpace(space); hErr == nil {
-			if srcFile, oErr := handle.root.Open(relPath); oErr == nil {
-				snapDir := versionsDirName + "/" + sf.ID
-				snapPath := fmt.Sprintf("%s/v%d", snapDir, versionNo)
-				if mkErr := handle.root.MkdirAll(snapDir, 0o755); mkErr == nil {
-					if dstFile, cErr := handle.root.Create(snapPath); cErr == nil {
-						_, cpErr := io.Copy(dstFile, srcFile)
-						clErr := dstFile.Close()
-						if cpErr == nil && clErr == nil {
-							_, _ = tx.Exec(ctx, `
-								UPDATE space_file_versions
-								SET snapshot_path = $3
-								WHERE file_id = $1::uuid AND version_no = $2
-							`, sf.ID, versionNo, snapPath)
-						} else {
-							_ = handle.root.Remove(snapPath)
-						}
-					}
-				}
-				_ = srcFile.Close()
-			}
+	if beforeCommitDiskFn != nil {
+		if diskErr := beforeCommitDiskFn(); diskErr != nil {
+			return nil, false, diskErr
 		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {
 		return nil, false, fmt.Errorf("kb: commit file upsert: %w", err)
 	}
+
+	// P1-3: Persist local version snapshot copy (<= 10 MiB) OUTSIDE PG transaction so locks are never held during disk I/O.
+	if strings.TrimSpace(blobKey) == "" && sizeBytes >= 0 && sizeBytes <= maxVersionSnapshotBytes {
+		s.writeLocalVersionSnapshotAsyncSafe(ctx, space, sf.ID, relPath, versionNo)
+	}
 	return &sf, isNewFile, nil
+}
+
+func (s *VFSService) writeLocalVersionSnapshotAsyncSafe(ctx context.Context, space spaceRecord, fileID, relPath string, versionNo int) {
+	handle, hErr := s.getSpaceHandleForSpace(space)
+	if hErr != nil {
+		return
+	}
+	srcFile, oErr := handle.root.Open(relPath)
+	if oErr != nil {
+		return
+	}
+	defer srcFile.Close()
+
+	snapDir := versionsDirName + "/" + fileID
+	snapPath := fmt.Sprintf("%s/v%d", snapDir, versionNo)
+	if mkErr := handle.root.MkdirAll(snapDir, 0o755); mkErr != nil {
+		return
+	}
+	dstFile, cErr := handle.root.Create(snapPath)
+	if cErr != nil {
+		return
+	}
+	_, cpErr := io.Copy(dstFile, srcFile)
+	clErr := dstFile.Close()
+	if cpErr == nil && clErr == nil {
+		_, _ = s.pool.Exec(ctx, `
+			UPDATE space_file_versions
+			SET snapshot_path = $3
+			WHERE file_id = $1::uuid AND version_no = $2
+		`, fileID, versionNo, snapPath)
+	} else {
+		_ = handle.root.Remove(snapPath)
+	}
 }
 
 func (s *VFSService) lookupFileMeta(ctx context.Context, space spaceRecord, relPath string) (active *SpaceFile, deletedOnly bool, err error) {
 	if space.ID == "" {
 		return nil, false, nil
 	}
+	hasCloud := s.hasCloudAssetColumns(ctx)
+	hasBlob := s.hasBlobKeyColumn(ctx)
+
 	var sf *SpaceFile
-	if s.hasCloudAssetColumns(ctx) {
+	switch {
+	case hasCloud && hasBlob:
+		var out SpaceFile
+		var refinedAt, deletedAt sql.NullTime
+		err = s.pool.QueryRow(ctx, `
+			SELECT id::text, space_id::text, rel_path, size_bytes, mime_type, COALESCE(sha256, ''),
+			       refinery_tier, refinery_status, COALESCE(refinery_cache_sha256, ''),
+			       refined_at, COALESCE(updated_by::text, ''), updated_at, created_at, deleted_at,
+			       COALESCE(storage_id::text, ''), COALESCE(external_id, ''), COALESCE(external_rev, ''),
+			       COALESCE(cache_state, ''), COALESCE(blob_key, '')
+			FROM space_files
+			WHERE space_id = $1::uuid AND rel_path = $2 AND deleted_at IS NULL
+			LIMIT 1
+		`, space.ID, relPath).Scan(
+			&out.ID, &out.SpaceID, &out.RelPath, &out.SizeBytes, &out.MimeType, &out.SHA256,
+			&out.RefineryTier, &out.RefineryStatus, &out.RefineryCacheSHA256,
+			&refinedAt, &out.UpdatedBy, &out.UpdatedAt, &out.CreatedAt, &deletedAt,
+			&out.StorageID, &out.ExternalID, &out.ExternalRev, &out.CacheState, &out.BlobKey,
+		)
+		if err == nil {
+			out.SpaceSlug = space.Slug
+			if refinedAt.Valid {
+				t := refinedAt.Time.UTC()
+				out.RefinedAt = &t
+			}
+			if deletedAt.Valid {
+				t := deletedAt.Time.UTC()
+				out.DeletedAt = &t
+			}
+			out.UpdatedAt = out.UpdatedAt.UTC()
+			out.CreatedAt = out.CreatedAt.UTC()
+			sf = &out
+		}
+	case hasCloud:
 		sf, err = scanSpaceFileWithCloudRow(s.pool.QueryRow(ctx, `
 			SELECT id::text, space_id::text, rel_path, size_bytes, mime_type, COALESCE(sha256, ''),
 			       refinery_tier, refinery_status, COALESCE(refinery_cache_sha256, ''),
@@ -623,7 +707,38 @@ func (s *VFSService) lookupFileMeta(ctx context.Context, space spaceRecord, relP
 			WHERE space_id = $1::uuid AND rel_path = $2 AND deleted_at IS NULL
 			LIMIT 1
 		`, space.ID, relPath), space.Slug)
-	} else {
+	case hasBlob:
+		var out SpaceFile
+		var refinedAt, deletedAt sql.NullTime
+		err = s.pool.QueryRow(ctx, `
+			SELECT id::text, space_id::text, rel_path, size_bytes, mime_type, COALESCE(sha256, ''),
+			       refinery_tier, refinery_status, COALESCE(refinery_cache_sha256, ''),
+			       refined_at, COALESCE(updated_by::text, ''), updated_at, created_at, deleted_at,
+			       COALESCE(blob_key, '')
+			FROM space_files
+			WHERE space_id = $1::uuid AND rel_path = $2 AND deleted_at IS NULL
+			LIMIT 1
+		`, space.ID, relPath).Scan(
+			&out.ID, &out.SpaceID, &out.RelPath, &out.SizeBytes, &out.MimeType, &out.SHA256,
+			&out.RefineryTier, &out.RefineryStatus, &out.RefineryCacheSHA256,
+			&refinedAt, &out.UpdatedBy, &out.UpdatedAt, &out.CreatedAt, &deletedAt,
+			&out.BlobKey,
+		)
+		if err == nil {
+			out.SpaceSlug = space.Slug
+			if refinedAt.Valid {
+				t := refinedAt.Time.UTC()
+				out.RefinedAt = &t
+			}
+			if deletedAt.Valid {
+				t := deletedAt.Time.UTC()
+				out.DeletedAt = &t
+			}
+			out.UpdatedAt = out.UpdatedAt.UTC()
+			out.CreatedAt = out.CreatedAt.UTC()
+			sf = &out
+		}
+	default:
 		sf, err = scanSpaceFileRow(s.pool.QueryRow(ctx, `
 			SELECT id::text, space_id::text, rel_path, size_bytes, mime_type, COALESCE(sha256, ''),
 			       refinery_tier, refinery_status, COALESCE(refinery_cache_sha256, ''),
@@ -634,12 +749,6 @@ func (s *VFSService) lookupFileMeta(ctx context.Context, space spaceRecord, relP
 		`, space.ID, relPath), space.Slug)
 	}
 	if err == nil {
-		if s.hasBlobKeyColumn(ctx) && sf != nil && sf.ID != "" {
-			var bk string
-			if bkErr := s.pool.QueryRow(ctx, `SELECT COALESCE(blob_key, '') FROM space_files WHERE id = $1::uuid`, sf.ID).Scan(&bk); bkErr == nil {
-				sf.BlobKey = bk
-			}
-		}
 		return sf, false, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {

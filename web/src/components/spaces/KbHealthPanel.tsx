@@ -1,4 +1,4 @@
-import { ArrowRight, Check, EyeOff, ShieldAlert } from "lucide-react";
+import { ArrowRight, Check, EyeOff, FilePlus2, ShieldAlert } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { ToneAlert } from "@/components/ui/alert";
@@ -8,36 +8,75 @@ import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneKpiCard } from "@/components/ui/kpi-card";
 import { ToneSheet } from "@/components/ui/sheet";
 import { ToneSkeleton } from "@/components/ui/skeleton";
+import { ToneTextarea } from "@/components/ui/textarea";
 import { toneToast } from "@/components/ui/toaster";
-import { apiKbLiving, type KBGapsListResponse, type KBHealthResponse } from "@/lib/api-kb-living";
+import {
+  apiKbLiving,
+  type KBGapsListResponse,
+  type KBHealthResponse,
+  type KBKnowledgeGap,
+} from "@/lib/api-kb-living";
 import { ApiError, isAbortError } from "@/lib/http";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
+import { formatHealthSecurityAlertReason } from "./living-kb-p1-utils";
+
+const GAP_PAGE_SIZE = 20;
 
 export interface KbHealthPanelProps {
   open: boolean;
   spaceSlug: string;
   onClose: () => void;
   onOpenDocument: (relPath: string) => void;
+  onCreateHandbookForGap?: (gap: KBKnowledgeGap) => void;
 }
 
-export function KbHealthPanel({ open, spaceSlug, onClose, onOpenDocument }: KbHealthPanelProps) {
+export function KbHealthPanel({
+  open,
+  spaceSlug,
+  onClose,
+  onOpenDocument,
+  onCreateHandbookForGap,
+}: KbHealthPanelProps) {
   const { t, toneLocale } = useI18n();
   const [fetchState, setFetchState] = useState<{
     key: string;
     health: KBHealthResponse | null;
     gaps: KBGapsListResponse | null;
     canViewGaps: boolean;
+    gapsError: string | null;
     error: string | null;
-  }>({ key: "", health: null, gaps: null, canViewGaps: false, error: null });
+  }>({
+    key: "",
+    health: null,
+    gaps: null,
+    canViewGaps: false,
+    gapsError: null,
+    error: null,
+  });
   const [busyGapId, setBusyGapId] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
+  const [gapLimit, setGapLimit] = useState(GAP_PAGE_SIZE);
+  const [visibleGapCount, setVisibleGapCount] = useState(GAP_PAGE_SIZE);
+  const [draftingGapId, setDraftingGapId] = useState<string | null>(null);
+  const [draftContent, setDraftContent] = useState("");
+  const [submittingDraft, setSubmittingDraft] = useState(false);
 
-  const requestKey = open && spaceSlug ? `${spaceSlug}:${reloadTick}` : "";
+  const [prevSpaceSlug, setPrevSpaceSlug] = useState(spaceSlug);
+  if (prevSpaceSlug !== spaceSlug) {
+    setPrevSpaceSlug(spaceSlug);
+    setGapLimit(GAP_PAGE_SIZE);
+    setVisibleGapCount(GAP_PAGE_SIZE);
+    setDraftingGapId(null);
+    setDraftContent("");
+  }
+
+  const requestKey = open && spaceSlug ? `${spaceSlug}:${gapLimit}:${reloadTick}` : "";
   const isSameSpace = fetchState.key.startsWith(`${spaceSlug}:`);
   const health = isSameSpace ? fetchState.health : null;
   const gaps = isSameSpace ? fetchState.gaps : null;
   const canViewGaps = isSameSpace ? fetchState.canViewGaps : false;
+  const gapsError = isSameSpace ? fetchState.gapsError : null;
   const loading = Boolean(requestKey) && fetchState.key !== requestKey;
   const error = fetchState.key === requestKey ? fetchState.error : null;
 
@@ -51,7 +90,11 @@ export function KbHealthPanel({ open, spaceSlug, onClose, onOpenDocument }: KbHe
         const [healthRes, gapsOutcome] = await Promise.all([
           apiKbLiving.getSpaceHealth(spaceSlug, undefined, { signal: ctrl.signal }),
           apiKbLiving
-            .listKnowledgeGaps(spaceSlug, { status: "open", limit: 30 }, { signal: ctrl.signal })
+            .listKnowledgeGaps(
+              spaceSlug,
+              { status: "open", limit: gapLimit },
+              { signal: ctrl.signal },
+            )
             .then((value) => ({ ok: true as const, value }))
             .catch((err: unknown) => ({ ok: false as const, err })),
         ]);
@@ -60,11 +103,16 @@ export function KbHealthPanel({ open, spaceSlug, onClose, onOpenDocument }: KbHe
           !gapsOutcome.ok &&
           gapsOutcome.err instanceof ApiError &&
           (gapsOutcome.err.status === 403 || gapsOutcome.err.code === "FORBIDDEN");
+        const nextGapsError =
+          !gapsOutcome.ok && !forbidden && !isAbortError(gapsOutcome.err)
+            ? formatHumanError(gapsOutcome.err, t, "kbLiving.health.gapsLoadFailed").message
+            : null;
         setFetchState({
           key: requestKey,
           health: healthRes,
           gaps: gapsOutcome.ok ? gapsOutcome.value : null,
           canViewGaps: gapsOutcome.ok || !forbidden,
+          gapsError: nextGapsError,
           error: null,
         });
       } catch (err) {
@@ -82,7 +130,7 @@ export function KbHealthPanel({ open, spaceSlug, onClose, onOpenDocument }: KbHe
       active = false;
       ctrl.abort();
     };
-  }, [requestKey, spaceSlug, t]);
+  }, [gapLimit, requestKey, spaceSlug, t]);
 
   const handleUpdateGap = async (gapId: string, status: "resolved" | "dismissed") => {
     if (busyGapId) return;
@@ -98,6 +146,10 @@ export function KbHealthPanel({ open, spaceSlug, onClose, onOpenDocument }: KbHe
           ? { ...prev.health, open_gaps_count: Math.max(0, prev.health.open_gaps_count - 1) }
           : prev.health,
       }));
+      if (draftingGapId === gapId) {
+        setDraftingGapId(null);
+        setDraftContent("");
+      }
       toneToast.success(t("kbLiving.health.gapsUpdated"));
     } catch (err) {
       toneToast.error(formatHumanError(err, t, "kbLiving.health.gapsUpdateFailed").message);
@@ -106,7 +158,56 @@ export function KbHealthPanel({ open, spaceSlug, onClose, onOpenDocument }: KbHe
     }
   };
 
+  const handleDraftGapClick = (gap: KBKnowledgeGap) => {
+    if (onCreateHandbookForGap) {
+      onCreateHandbookForGap(gap);
+      onClose();
+      return;
+    }
+    if (draftingGapId === gap.id) {
+      setDraftingGapId(null);
+      setDraftContent("");
+    } else {
+      setDraftingGapId(gap.id);
+      setDraftContent(`# ${gap.sample_query}\n\n`);
+    }
+  };
+
+  const handleSubmitGapDraft = async (gap: KBKnowledgeGap) => {
+    const trimmed = draftContent.trim();
+    if (!trimmed || submittingDraft) return;
+    setSubmittingDraft(true);
+    try {
+      await apiKbLiving.captureToKb(spaceSlug, {
+        title: gap.sample_query,
+        content: trimmed,
+        rationale: t("kbLiving.health.gapsDraftAction"),
+      });
+      setDraftingGapId(null);
+      setDraftContent("");
+      toneToast.success(t("kbLiving.health.gapsDraftSuccess"));
+    } catch (err) {
+      toneToast.error(formatHumanError(err, t, "kbLiving.capture.failed").message);
+    } finally {
+      setSubmittingDraft(false);
+    }
+  };
+
+  const handleLoadMoreGaps = () => {
+    const nextVisible = visibleGapCount + GAP_PAGE_SIZE;
+    setVisibleGapCount(nextVisible);
+    if (gaps && gaps.items.length < nextVisible) {
+      setGapLimit((n) => n + GAP_PAGE_SIZE);
+    }
+  };
+
   const needsReviewTotal = health ? health.review_due_count + health.review_overdue_count : 0;
+  const visibleGaps = gaps ? gaps.items.slice(0, visibleGapCount) : [];
+  const hasMoreGaps = Boolean(
+    gaps &&
+    (gaps.items.length > visibleGapCount ||
+      (gaps.items.length >= gapLimit && (health?.open_gaps_count ?? 0) > gaps.items.length)),
+  );
 
   return (
     <ToneSheet
@@ -202,11 +303,9 @@ export function KbHealthPanel({ open, spaceSlug, onClose, onOpenDocument }: KbHe
                       <div className="truncate text-[length:var(--tone-text-sm)] font-medium text-[var(--tone-ink)]">
                         {alertItem.name.replace(/\.(md|markdown)$/i, "") || alertItem.name}
                       </div>
-                      {alertItem.reason && (
-                        <div className="truncate text-[length:var(--tone-text-xs)] text-[var(--tone-danger-ink)]">
-                          {alertItem.reason}
-                        </div>
-                      )}
+                      <div className="truncate text-[length:var(--tone-text-xs)] text-[var(--tone-danger-ink)]">
+                        {formatHealthSecurityAlertReason(alertItem.reason, t, toneLocale)}
+                      </div>
                     </div>
                     <ArrowRight
                       className="h-3.5 w-3.5 shrink-0 text-[var(--tone-ink-faint)] transition-colors duration-150 group-hover:text-[var(--tone-ink)]"
@@ -263,18 +362,35 @@ export function KbHealthPanel({ open, spaceSlug, onClose, onOpenDocument }: KbHe
             )}
           </section>
 
-          {canViewGaps && gaps && (
+          {canViewGaps && (gaps || gapsError) && (
             <section className="space-y-2.5" data-slot="kb-health-gaps">
               <h3 className="text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
                 {t("kbLiving.health.gapsTitle")}
               </h3>
-              {gaps.items.length === 0 ? (
+              {gapsError ? (
+                <ToneAlert
+                  tone="destructive"
+                  title={t("kbLiving.health.gapsLoadFailed")}
+                  data-slot="kb-health-gaps-error"
+                  action={
+                    <ToneButton
+                      variant="secondary"
+                      size="xs"
+                      onClick={() => setReloadTick((n) => n + 1)}
+                    >
+                      {t("common.refresh")}
+                    </ToneButton>
+                  }
+                >
+                  {gapsError}
+                </ToneAlert>
+              ) : gaps && gaps.items.length === 0 ? (
                 <p className="rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] px-3 py-2.5 text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
                   {t("kbLiving.health.gapsEmpty")}
                 </p>
-              ) : (
+              ) : gaps ? (
                 <div className="space-y-2">
-                  {gaps.items.map((gap) => (
+                  {visibleGaps.map((gap) => (
                     <div
                       key={gap.id}
                       className="space-y-2 rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] px-3 py-2.5"
@@ -291,9 +407,22 @@ export function KbHealthPanel({ open, spaceSlug, onClose, onOpenDocument }: KbHe
                             {t("kbLiving.health.gapsHitCount", { count: gap.hit_count })}
                           </span>
                         </div>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <ToneButton
                             variant="secondary"
+                            size="xs"
+                            disabled={busyGapId !== null}
+                            onClick={() => handleDraftGapClick(gap)}
+                          >
+                            <FilePlus2
+                              className="h-3 w-3"
+                              strokeWidth={TONE_ICON_STROKE}
+                              absoluteStrokeWidth
+                            />
+                            {t("kbLiving.health.gapsDraftAction")}
+                          </ToneButton>
+                          <ToneButton
+                            variant="ghost"
                             size="xs"
                             loading={busyGapId === gap.id}
                             disabled={busyGapId !== null}
@@ -321,11 +450,60 @@ export function KbHealthPanel({ open, spaceSlug, onClose, onOpenDocument }: KbHe
                           </ToneButton>
                         </div>
                       </div>
+                      {draftingGapId === gap.id && (
+                        <div
+                          data-slot="kb-health-gap-draft"
+                          className="space-y-2 border-t border-[var(--tone-border-subtle)] pt-2"
+                        >
+                          <ToneTextarea
+                            rows={4}
+                            disabled={submittingDraft}
+                            value={draftContent}
+                            placeholder={t("kbLiving.health.gapsDraftPlaceholder")}
+                            onChange={(e) => setDraftContent(e.target.value)}
+                          />
+                          <div className="flex items-center justify-end gap-1.5">
+                            <ToneButton
+                              variant="ghost"
+                              size="xs"
+                              disabled={submittingDraft}
+                              onClick={() => {
+                                setDraftingGapId(null);
+                                setDraftContent("");
+                              }}
+                            >
+                              {t("common.cancel")}
+                            </ToneButton>
+                            <ToneButton
+                              variant="primary"
+                              size="xs"
+                              loading={submittingDraft}
+                              disabled={!draftContent.trim()}
+                              onClick={() => void handleSubmitGapDraft(gap)}
+                            >
+                              {t("kbLiving.health.gapsDraftSubmit")}
+                            </ToneButton>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   ))}
+                  {hasMoreGaps && (
+                    <ToneButton
+                      type="button"
+                      variant="secondary"
+                      size="xs"
+                      loading={loading}
+                      data-slot="kb-health-gaps-load-more"
+                      onClick={handleLoadMoreGaps}
+                      className="w-full"
+                    >
+                      {t("kbLiving.health.gapsLoadMore")}
+                    </ToneButton>
+                  )}
                 </div>
-              )}
-              {gaps.suppressed_count > 0 && (
+              ) : null}
+              {gaps && gaps.suppressed_count > 0 && (
                 <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
                   {t("kbLiving.health.gapsSuppressedHint", { count: gaps.suppressed_count })}
                 </p>

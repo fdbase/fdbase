@@ -788,10 +788,9 @@ var conversationsExternalImportAllowlist = map[string]bool{
 	"internal/api/conversations/routes.go":          true,
 
 	// Bootstrap composition root wiring for optional mod-conversations plugin lifecycle.
-	"internal/bootstrap/migrate.go":           true,
-	"internal/bootstrap/plugins.go":           true,
-	"internal/bootstrap/profiles.go":          true,
-	"internal/bootstrap/slices_foundation.go": true,
+	"internal/bootstrap/migrate.go":  true,
+	"internal/bootstrap/plugins.go":  true,
+	"internal/bootstrap/profiles.go": true,
 }
 
 func checkConversationsExternalImport(relFile, importPath string) string {
@@ -903,6 +902,7 @@ func TestConversationsModuleExternalImportRatchet(t *testing.T) {
 		"internal/compose/providers/mcp_builtin.go",
 		"internal/bootstrap/daemon.go",
 		"internal/bootstrap/runtime_helpers.go",
+		"internal/bootstrap/slices_foundation.go",
 		"internal/api/agent/routes.go",
 		"internal/api/fabric/routes.go",
 		"internal/runtime/agent/runner.go",

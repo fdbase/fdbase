@@ -24,18 +24,27 @@ const (
 	// DefaultMaxFrameBytes caps a single framed JSON-RPC 2.0 message (16 MiB).
 	// Large binary payloads should use AttachmentRef URIs / stream URLs instead.
 	DefaultMaxFrameBytes = 16 << 20
+
+	// MaxInlineFileBytes caps `host.file.upload_inline` decoded payloads at 4 MiB
+	// so Base64-encoded JSON-RPC frames remain safely under DefaultMaxFrameBytes (16 MiB).
+	MaxInlineFileBytes = extsdk.WireMaxInlineFileBytes
 )
 
 // The canonical universal ext/wire v2 RPC primitives.
 const (
-	MethodPluginRegister  = "plugin.register"
-	MethodPluginHealth    = "plugin.health"
-	MethodToolList        = "tool.list"
-	MethodToolInvoke      = "tool.invoke"
-	MethodToolCall        = "tool.call"
-	MethodResourceResolve = "resource.resolve"
-	MethodSearchQuery     = "search.query"
+	MethodPluginRegister     = "plugin.register"
+	MethodPluginHealth       = "plugin.health"
+	MethodToolList           = "tool.list"
+	MethodToolInvoke         = "tool.invoke"
+	MethodToolCall           = "tool.call"
+	MethodToolOptions        = extsdk.WireMethodToolOptions
+	MethodResourceResolve    = "resource.resolve"
+	MethodSearchQuery        = "search.query"
 	MethodEventDeliver       = "event.deliver"
+	MethodEventEmit               = extsdk.WireMethodEventEmit
+	MethodTriggerEnable           = extsdk.WireMethodTriggerEnable
+	MethodTriggerDisable          = extsdk.WireMethodTriggerDisable
+	MethodTriggerPoll             = extsdk.WireMethodTriggerPoll
 	MethodHTTPInvoke              = "http.invoke"
 	MethodConnectorDiscoverSchema = extsdk.MethodConnectorDiscoverSchema
 	MethodConnectorSyncBatch      = "connector.sync_batch"
@@ -49,6 +58,16 @@ const (
 	MethodApprovalDecided         = "approval.decided"
 	MethodSpaceLifecycle          = "space.lifecycle"
 	MethodRPCCancel               = "rpc.cancel"
+
+	// Plugin -> Host security-gated Host-RPC primitives.
+	MethodHostKVGet             = extsdk.WireMethodHostKVGet
+	MethodHostKVSet             = extsdk.WireMethodHostKVSet
+	MethodHostKVDelete          = extsdk.WireMethodHostKVDelete
+	MethodHostFileUploadInline  = extsdk.WireMethodHostFileUploadInline
+	MethodHostFilePresignUpload = extsdk.WireMethodHostFilePresignUpload
+	MethodHostFileCommit        = extsdk.WireMethodHostFileCommit
+	MethodHostLLMInvoke         = extsdk.WireMethodHostLLMInvoke
+	MethodHostCredentialRefresh = extsdk.WireMethodHostCredentialRefresh
 )
 
 // Backward-compatible channel.* and node.* namespace methods supported natively on wire v2.
@@ -83,9 +102,14 @@ func CanonicalPrimitives() []string {
 		MethodToolList,
 		MethodToolInvoke,
 		MethodToolCall,
+		MethodToolOptions,
 		MethodResourceResolve,
 		MethodSearchQuery,
 		MethodEventDeliver,
+		MethodEventEmit,
+		MethodTriggerEnable,
+		MethodTriggerDisable,
+		MethodTriggerPoll,
 		MethodHTTPInvoke,
 		MethodConnectorDiscoverSchema,
 		MethodConnectorSyncBatch,
@@ -100,6 +124,38 @@ func CanonicalPrimitives() []string {
 		MethodApprovalDecided,
 		MethodSpaceLifecycle,
 		MethodRPCCancel,
+		MethodHostKVGet,
+		MethodHostKVSet,
+		MethodHostKVDelete,
+		MethodHostFileUploadInline,
+		MethodHostFilePresignUpload,
+		MethodHostFileCommit,
+		MethodHostLLMInvoke,
+		MethodHostCredentialRefresh,
+	}
+}
+
+// SupportedMethods returns a fresh copy of all canonical ext/wire v2 methods.
+func SupportedMethods() []string {
+	return CanonicalPrimitives()
+}
+
+// IsHostRPCMethod reports whether method is a plugin -> host Host-RPC or event.emit method
+// routed through Hub's HostRPCGateway.
+func IsHostRPCMethod(method string) bool {
+	switch method {
+	case MethodEventEmit,
+		MethodHostKVGet,
+		MethodHostKVSet,
+		MethodHostKVDelete,
+		MethodHostFileUploadInline,
+		MethodHostFilePresignUpload,
+		MethodHostFileCommit,
+		MethodHostLLMInvoke,
+		MethodHostCredentialRefresh:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -112,9 +168,14 @@ func IsSupportedMethod(method string) bool {
 		MethodToolList,
 		MethodToolInvoke,
 		MethodToolCall,
+		MethodToolOptions,
 		MethodResourceResolve,
 		MethodSearchQuery,
 		MethodEventDeliver,
+		MethodEventEmit,
+		MethodTriggerEnable,
+		MethodTriggerDisable,
+		MethodTriggerPoll,
 		MethodHTTPInvoke,
 		MethodConnectorDiscoverSchema,
 		MethodConnectorSyncBatch,
@@ -128,7 +189,15 @@ func IsSupportedMethod(method string) bool {
 		MethodApprovalCreate,
 		MethodApprovalDecided,
 		MethodSpaceLifecycle,
-		MethodRPCCancel:
+		MethodRPCCancel,
+		MethodHostKVGet,
+		MethodHostKVSet,
+		MethodHostKVDelete,
+		MethodHostFileUploadInline,
+		MethodHostFilePresignUpload,
+		MethodHostFileCommit,
+		MethodHostLLMInvoke,
+		MethodHostCredentialRefresh:
 		return true
 	}
 	if strings.HasPrefix(method, "channel.") && len(method) > len("channel.") {
@@ -381,6 +450,32 @@ func internWireString(b []byte) string {
 		return MethodSpaceLifecycle
 	case MethodRPCCancel:
 		return MethodRPCCancel
+	case MethodToolOptions:
+		return MethodToolOptions
+	case MethodEventEmit:
+		return MethodEventEmit
+	case MethodTriggerEnable:
+		return MethodTriggerEnable
+	case MethodTriggerDisable:
+		return MethodTriggerDisable
+	case MethodTriggerPoll:
+		return MethodTriggerPoll
+	case MethodHostKVGet:
+		return MethodHostKVGet
+	case MethodHostKVSet:
+		return MethodHostKVSet
+	case MethodHostKVDelete:
+		return MethodHostKVDelete
+	case MethodHostFileUploadInline:
+		return MethodHostFileUploadInline
+	case MethodHostFilePresignUpload:
+		return MethodHostFilePresignUpload
+	case MethodHostFileCommit:
+		return MethodHostFileCommit
+	case MethodHostLLMInvoke:
+		return MethodHostLLMInvoke
+	case MethodHostCredentialRefresh:
+		return MethodHostCredentialRefresh
 	default:
 		return string(b)
 	}

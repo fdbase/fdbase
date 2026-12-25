@@ -2844,6 +2844,8 @@ export const zhCN = {
   "wiki.conflict.saveMerged": "保存合并结果",
   "wiki.conflict.saveAsSuggestion": "另存为我的更新建议（保留同事的版本）",
   "wiki.conflict.savedAsSuggestionToast": "已另存为更新建议，同事版本已保留",
+  "wiki.conflict.savedAsQuarantinedToast":
+    "该修改建议触发安全复核已被隔离，你的本地草稿已保留未清空",
 
   // Living KB L0 Lexicon (SSOT: 知识馆 / 分类首页 / 资料柜 / 正式版・修改中 / 更新建议 / 外部同步来源)
   "kbLiving.spaceTitle": "知识馆",
@@ -3048,6 +3050,8 @@ export const zhCN = {
   "kbLiving.capture.rationalePlaceholder": "说明来源背景或适用范围…",
   "kbLiving.capture.submit": "提交为更新建议",
   "kbLiving.capture.successToast": "已提交更新建议，可在知识馆中 5 秒确认发布",
+  "kbLiving.capture.quarantinedToast":
+    "已生成更新建议，但触发了安全拦截并自动隔离，请前往安全隔离区复核",
   "kbLiving.capture.failed": "存入知识馆失败，请稍后重试",
   "kbLiving.capture.titleRequired": "请填写建议标题",
   "kbLiving.capture.contentRequired": "请填写沉淀内容",
@@ -3103,6 +3107,108 @@ export const zhCN = {
   "setup.diagnostics.label": "帮助改进 FDBase（发送脱敏崩溃报告与匿名版本遥测）",
   "setup.diagnostics.desc":
     "不含任何业务内容、Prompt 或密钥，可在此取消勾选或随时在「系统运维设置」中关闭。",
+  "kbLiving.capture.folderSuggestionsLabel": "已有分类快捷选择",
+
+  // 100x Living KB: Wash staged progress, cancel, L0 security & reason copy
+  "kbLiving.wash.cancelCommit": "取消入库",
+  "kbLiving.wash.commitCancelled": "已取消本次入库",
+  "kbLiving.wash.previewRefreshFailed": "切换选项后预览更新失败，当前仍显示上一次预览",
+  "kbLiving.wash.committingTitle": "正在整理并归档原件，请稍候…",
+  "kbLiving.wash.stageExtract": "提取结构",
+  "kbLiving.wash.stageRefine": "智能精洗与数字核对",
+  "kbLiving.wash.stageArchive": "落库归档",
+  "kbLiving.wash.reasonHandbook": "内容结构清晰，推荐整理为活手册以便团队协作维护",
+  "kbLiving.wash.reasonTable":
+    "检测到规整二维台账（约 {{rows}} 行、{{cols}} 列），推荐转为在线表格",
+  "kbLiving.wash.reasonTableGeneric": "检测到规整二维台账，推荐转为在线表格",
+  "kbLiving.wash.reasonSummaryCard": "检测到复杂排版或合并单元格，推荐生成摘要手册卡并保留原件",
+  "kbLiving.wash.reasonRestrictedSummary":
+    "原件受精细权限保护，已自动推荐在同目录生成摘要手册卡以避免扩大可见范围",
+  "kbLiving.wash.reasonCustomMode": "已按你选择的整理方式生成预览",
+  "kbLiving.wash.irregularEmpty": "工作表为空或暂无有效数据行，推荐生成说明摘要卡",
+  "kbLiving.wash.irregularSingleColumn": "检测到单列排版，推荐整理为结构化摘要手册卡",
+  "kbLiving.wash.irregularMerged":
+    "检测到 {{count}} 处合并单元格，属于复杂报表布局，推荐生成核心指标摘要卡并保留原件",
+  "kbLiving.wash.irregularMergedSparse":
+    "检测到 {{count}} 处合并单元格且行列较稀疏，推荐生成摘要手册卡并保留原件",
+  "kbLiving.security.alertIgnoreInstructions": "原件中检测到疑似覆盖系统规则的异常指令",
+  "kbLiving.security.alertAutoApplyBypass": "原件中检测到尝试跳过人工审核、强制自动生效的异常指令",
+  "kbLiving.security.alertSystemRoleSpoof": "原件中检测到疑似伪造系统管理员身份的异常指令",
+  "kbLiving.security.alertSecretExfiltration": "原件中检测到疑似诱导外泄敏感信息的异常指令",
+  "kbLiving.security.alertGeneric": "原件中检测到异常安全风险特征，请人工复核后再决定是否采用",
+
+  // 100x Living KB: Upload cancel & multi-file washable queue
+  "kbLiving.upload.cancel": "取消上传",
+  "kbLiving.upload.cancelled": "已取消文件上传",
+  "kbLiving.upload.washableListTitle": "已上传的可智能清洗原件（{{count}}）",
+  "kbLiving.upload.washableClear": "暂不清洗",
+
+  // 100x Living KB: Storefront filter/pagination, portal meta & quarantined scan
+  "kbLiving.storefront.filterPlaceholder": "快速筛选本类分类、活手册或原件…",
+  "kbLiving.storefront.filterEmpty": "未找到匹配的资料，可调整筛选关键词。",
+  "kbLiving.storefront.showMore": "展开更多（还有 {{count}} 项）",
+  "kbLiving.storefront.portalVisibleLabel": "在对外阅读门户中展示此分类",
+  "kbLiving.storefront.portalVisibleHint": "开启后，对外阅读门户访客可浏览本分类下的公开内容。",
+  "kbLiving.storefront.storefrontPathLabel": "自定义分类首页文档路径（可选）",
+  "kbLiving.storefront.storefrontPathPlaceholder": "留空使用默认分类首页，如 pricing/overview.md",
+  "kbLiving.gardener.scanQuarantined":
+    "已扫描 {{sources}} 份资料，{{quarantined}} 条建议触发安全拦截并自动隔离",
+  "kbLiving.gardener.scanPartialQuarantined":
+    "已扫描 {{sources}} 份资料，生成 {{count}} 条建议（其中 {{quarantined}} 条触发安全隔离）",
+  "kbLiving.gardener.viewQuarantined": "查看安全隔离",
+
+  // 100x Living KB: Health panel pagination, retry, draft loop & localized alert
+  "kbLiving.health.gapsLoadMore": "加载更多未命中问题",
+  "kbLiving.health.gapsLoadFailed": "暂时无法加载高频未搜到的问题，请点击重试",
+  "kbLiving.health.gapsDraftAction": "去补充活手册",
+  "kbLiving.health.gapsDraftPlaceholder": "写下简明答案或执行口径，提交后将生成更新建议…",
+  "kbLiving.health.gapsDraftSubmit": "提交为更新建议",
+  "kbLiving.health.gapsDraftSuccess": "已为该问题生成补充建议，可在更新建议中确认发布",
+  "kbLiving.health.securityAlertDefaultReason":
+    "关联原件的可见范围已收紧，请复核并清理本页可能残留的敏感摘要",
+
+  // 100x Living KB: Drawer dual-pane, pagination, edit-before-apply, batch reject & S0 zero-jargon
+  "kbLiving.proposals.countSummary": "已加载 {{loaded}} / 共 {{total}} 条",
+  "kbLiving.proposals.loadMore": "加载更多",
+  "kbLiving.proposals.loadingDetail": "正在加载详细变动对比…",
+  "kbLiving.proposals.detailLoadFailed": "暂时无法加载该条建议详情",
+  "kbLiving.proposals.batchReject": "批量忽略 ({{count}})",
+  "kbLiving.proposals.batchRejectDoneToast": "已批量忽略 {{succeeded}} 条更新建议",
+  "kbLiving.proposals.batchRejectPartialToast": "已忽略 {{succeeded}} 条，{{failed}} 条未能处理",
+  "kbLiving.proposals.editBeforeApply": "微调正文后采纳",
+  "kbLiving.proposals.cancelEdit": "取消微调",
+  "kbLiving.proposals.editContentLabel": "微调后的发布正文",
+  "kbLiving.proposals.editContentHint":
+    "修改后点击下方「采用并发布」，将以你微调后的正文发布生效。",
+  "kbLiving.proposals.backToList": "返回列表",
+  "kbLiving.proposals.regenerateCountToast": "已基于最新版本生成 {{count}} 条新建议",
+  "kbLiving.proposals.regenerateQuarantinedToast":
+    "重新扫描命中安全隔离策略，已切换至安全隔离视图供复核",
+  "kbLiving.proposals.regenerateNoChangesToast": "重新扫描完成，当前内容已是最新，未生成新建议",
+  "kbLiving.proposals.alert.promptInjection": "检测到疑似恶意指令覆盖特征，已隔离以防误导知识回答",
+  "kbLiving.proposals.alert.roleHijack": "检测到疑似越权角色劫持文本，需人工核验后处理",
+  "kbLiving.proposals.alert.dataExfiltration": "检测到疑似诱导外泄敏感信息的内容，已自动拦截",
+  "kbLiving.proposals.alert.aclTightened": "关联原件的可见范围已收紧，请核查是否包含受限摘要",
+  "kbLiving.proposals.alert.unverifiedSource": "关联原件来源未能核验或已失效，请核对后再决定",
+  "kbLiving.proposals.alert.generic": "检测到潜在安全风险，已自动隔离等待人工复核",
+  "kbLiving.proposals.conflictReason.concurrentEdit":
+    "同事在此期间更新了目标文档，请重新生成基于最新版的建议",
+  "kbLiving.proposals.conflictReason.sourceMovedOrDeleted":
+    "目标文档或原件已被移动或删除，请核对目录或忽略本条建议",
+  "kbLiving.proposals.conflictReason.visibilityChanged":
+    "目标文档或原件的可见范围已变化，无法自动合并",
+  "kbLiving.capture.openReviewAction": "前往审阅",
+  "kbLiving.manageExternalSources": "管理外部来源",
+  "kbLiving.copyDocLink": "复制文档链接",
+  "kbLiving.crud.movedItems": "已移动 {{count}} 项",
+  "kbLiving.crud.pinnedItem": "已置顶 {{name}}",
+  "kbLiving.crud.unpinnedItem": "已取消置顶 {{name}}",
+  "kbLiving.crud.queuedReindex": "已提交 {{count}} 项重新解析",
+  "kbLiving.crud.movedToTrash": "已移入回收站 {{count}} 项",
+  "kbLiving.uploadFailedTitle": "文件上传失败",
+  "kbLiving.actionFailedTitle": "知识馆操作失败",
+  "kbLiving.backToFiles": "返回目录",
+  "kbLiving.cancelUpload": "取消上传",
 } as const;
 
 export type TranslationKey = keyof typeof zhCN;

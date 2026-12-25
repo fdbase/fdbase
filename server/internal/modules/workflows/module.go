@@ -13,7 +13,10 @@ import (
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
-const defaultAsyncEventTimeout = 5 * time.Minute
+const (
+	defaultAsyncEventTimeout    = 5 * time.Minute
+	defaultMaxAsyncEventWorkers = 16
+)
 
 // Compile-time assertions proving mod-workflows satisfies the FDBase Extension Architecture v1.0
 // universal Extension and EventHandler contracts with zero private microkernel backdoors.
@@ -24,16 +27,19 @@ var (
 
 // Module is the official Tier B in-process FDBase extension wrapper for mod-workflows.
 type Module struct {
-	pool          *pgxpool.Pool
-	migrationPool *pgxpool.Pool
-	bus           drivers.EventBus
-	service       *Service
-	eventTimeout  time.Duration
+	pool            *pgxpool.Pool
+	migrationPool   *pgxpool.Pool
+	bus             drivers.EventBus
+	service         *Service
+	eventTimeout    time.Duration
+	maxAsyncWorkers int
 
-	mu      sync.RWMutex
-	started bool
-	subs    []drivers.Subscription
-	asyncWG sync.WaitGroup
+	mu          sync.RWMutex
+	started     bool
+	subs        []drivers.Subscription
+	asyncWG     sync.WaitGroup
+	eventSem    chan struct{}
+	eventSemMux sync.Mutex
 }
 
 // SetMigrationPool configures the Direct() PostgreSQL pool used by Init() for DDL migrations.
@@ -47,11 +53,26 @@ func (m *Module) SetMigrationPool(directPool *pgxpool.Pool) {
 // It can be registered directly into internal/ext/registry.Registry.
 func NewModule(pool *pgxpool.Pool, executor ActionExecutor, bus drivers.EventBus) *Module {
 	return &Module{
-		pool:         pool,
-		bus:          bus,
-		service:      NewService(pool, executor, bus),
-		eventTimeout: defaultAsyncEventTimeout,
+		pool:            pool,
+		bus:             bus,
+		service:         NewService(pool, executor, bus),
+		eventTimeout:    defaultAsyncEventTimeout,
+		maxAsyncWorkers: defaultMaxAsyncEventWorkers,
+		eventSem:        make(chan struct{}, defaultMaxAsyncEventWorkers),
 	}
+}
+
+func (m *Module) getEventSem() chan struct{} {
+	m.eventSemMux.Lock()
+	defer m.eventSemMux.Unlock()
+	if m.eventSem == nil {
+		limit := m.maxAsyncWorkers
+		if limit <= 0 {
+			limit = defaultMaxAsyncEventWorkers
+		}
+		m.eventSem = make(chan struct{}, limit)
+	}
+	return m.eventSem
 }
 
 // Service returns the underlying workflow & holiday engine for HTTP route mounting.
@@ -242,17 +263,28 @@ func (m *Module) dispatchEventAsync(evtCtx context.Context, domainEvt *extsdk.Do
 	if timeout <= 0 {
 		timeout = defaultAsyncEventTimeout
 	}
+	sem := m.getEventSem()
 	m.asyncWG.Add(1)
 	go func() {
 		defer m.asyncWG.Done()
+		runCtx, cancel := context.WithTimeout(baseCtx, timeout)
+		defer cancel()
+
+		select {
+		case sem <- struct{}{}:
+			defer func() { <-sem }()
+		case <-runCtx.Done():
+			slog.Warn("workflows: async domain event timed out waiting for worker slot",
+				"event_type", domainEvt.Type, "event_id", domainEvt.ID, "error", runCtx.Err())
+			return
+		}
+
 		defer func() {
 			if r := recover(); r != nil {
 				slog.Error("workflows: panic in async domain event handler",
 					"event_type", domainEvt.Type, "event_id", domainEvt.ID, "panic", r)
 			}
 		}()
-		runCtx, cancel := context.WithTimeout(baseCtx, timeout)
-		defer cancel()
 		if err := m.OnEvent(runCtx, domainEvt); err != nil {
 			slog.Warn("workflows: async domain event handler failed",
 				"event_type", domainEvt.Type, "event_id", domainEvt.ID, "error", err)

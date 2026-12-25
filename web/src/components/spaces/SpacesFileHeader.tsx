@@ -102,6 +102,8 @@ export function SpacesFileHeader({
 }: SpacesFileHeaderProps) {
   const { toneLocale, t } = useI18n();
   const isZh = toneLocale === "zh";
+  const friendlyFileName =
+    !isGitBlob && fileName.toLowerCase() === "readme.md" ? t("kbLiving.topicHome") : fileName;
   const canWash = !isGitBlob && Boolean(onWashFile) && isWashableSourceFile(relPath, mimeType);
   const washLabel = isTabularSourceFile(relPath, mimeType)
     ? t("kbLiving.wash.actionTable")
@@ -151,16 +153,18 @@ export function SpacesFileHeader({
     return segs.map((seg, idx) => {
       const isLast = idx === segs.length - 1;
       const dirPath = segs.slice(0, idx + 1).join("/");
+      const label =
+        isLast && !isGitBlob && seg.toLowerCase() === "readme.md" ? t("kbLiving.topicHome") : seg;
       return {
-        label: seg,
+        label,
         onClick: !isLast && !isGitBlob && onRevealPath ? () => onRevealPath(dirPath) : undefined,
       };
     });
-  }, [isGitBlob, onRevealPath, relPath]);
+  }, [isGitBlob, onRevealPath, relPath, t]);
 
   const showBreadcrumb =
     breadcrumbItems.length > 1 ||
-    (breadcrumbItems.length === 1 && breadcrumbItems[0]?.label !== fileName);
+    (breadcrumbItems.length === 1 && breadcrumbItems[0]?.label !== friendlyFileName);
 
   const reindexMenuItems = useMemo<ReadonlyArray<ToneDropdownMenuItem>>(
     () => [
@@ -288,9 +292,9 @@ export function SpacesFileHeader({
           <div className="flex items-center gap-2">
             <span
               className="truncate text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]"
-              title={relPath}
+              title={friendlyFileName}
             >
-              {fileName}
+              {friendlyFileName}
             </span>
             {preview.kind === "sheet" && (
               <ToneBadge tone="neutral" className="tone-tabular shrink-0">
@@ -416,7 +420,7 @@ export function SpacesFileHeader({
         {preview.kind === "git-blob" && onOpenGitRepo && (
           <ToneButton variant="secondary" size="sm" onClick={() => onOpenGitRepo(preview.repo.id)}>
             <GitBranch className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-            {isZh ? "管理仓库" : "Manage Repo"}
+            {t("kbLiving.manageExternalSources")}
           </ToneButton>
         )}
 

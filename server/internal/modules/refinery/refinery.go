@@ -84,10 +84,11 @@ type RefineryConfig struct {
 
 // RefineOptions controls tier selection, cache bypassing, OCR, and job tracking.
 type RefineOptions struct {
-	Tier  string // "" | "auto" | "tier0_builtin" | "tier1_sidecar" | "tier2_vlm"
-	Force bool   // bypass profile-keyed IR cache
-	OCR   bool   // request OCR when sidecar supports it
-	JobID string // optional background job identifier persisted via VFSRefineryBridge
+	Tier         string // "" | "auto" | "tier0_builtin" | "tier1_sidecar" | "tier2_vlm"
+	Force        bool   // bypass profile-keyed IR cache
+	OCR          bool   // request OCR when sidecar supports it
+	JobID        string // optional background job identifier persisted via VFSRefineryBridge
+	SkipChunking bool   // skip structure-aware chunking when caller only needs Markdown/IR
 }
 
 // DocumentChunk represents one structured chunk prepared for optional RAG indexing.

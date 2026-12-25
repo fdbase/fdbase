@@ -22,6 +22,7 @@ var (
 	CapRuntimeLister             = extruntime.NewToken[drivers.RuntimeLister]("mod.svc.runtime_lister", "v2")
 	CapConversationRoomBridge    = extruntime.NewToken[contracts.ConversationRoomBridge]("mod.svc.conversation_room_bridge", "v2")
 	CapProjectConversationBridge = extruntime.NewToken[contracts.ProjectConversationBridge]("mod.svc.project_conversation_bridge", "v2")
+	CapChannelConversationSink   = extruntime.NewToken[contracts.ChannelConversationSink]("mod.svc.channel_conversation_sink", "v2")
 )
 
 // Manifest returns the authoritative v1 extension manifest for mod-conversations.
@@ -104,6 +105,7 @@ func (p *Plugin) Apply(s *extruntime.Scope) error {
 	if p.cfg.Service != nil {
 		svc := p.cfg.Service
 		extruntime.Provide(s, CapService, svc)
+		extruntime.Provide(s, CapChannelConversationSink, NewChannelConversationSink(svc))
 		SubscribeAuthRevoked(s, svc)
 	}
 	if p.cfg.Hub != nil {
@@ -150,4 +152,50 @@ func SubscribeAuthRevoked(s *extruntime.Scope, svc *Service) extsdk.Disposer {
 		return nil
 	})
 	return disp
+}
+
+type channelConversationSinkAdapter struct{ svc *Service }
+
+// NewChannelConversationSink adapts *Service to Layer 2 contracts.ChannelConversationSink
+// so bootstrap/channels never needs to import internal/modules/conversations.
+func NewChannelConversationSink(svc *Service) contracts.ChannelConversationSink {
+	if svc == nil {
+		return nil
+	}
+	return channelConversationSinkAdapter{svc: svc}
+}
+
+func (a channelConversationSinkAdapter) RecordChannelInbound(ctx context.Context, in contracts.ChannelInboundConversationInput) (contracts.ChannelInboundConversationResult, error) {
+	title := strings.TrimSpace(in.SenderName)
+	if title == "" {
+		title = strings.TrimSpace(in.ExternalThreadKey)
+	}
+	if title == "" {
+		title = "Channel Thread"
+	}
+	conv, err := a.svc.EnsureExternalThreadConversation(ctx, CreateConversationInput{
+		OrgID: in.OrgID, SpaceSlug: in.SpaceSlug, Origin: OriginChannel,
+		SourceDriver: in.SourceDriver, ChannelID: in.ChannelID,
+		ExternalThreadKey: in.ExternalThreadKey, ContactKey: in.SenderHandle,
+		Title: title, Kind: KindChannel, Mode: ModeDirect,
+	})
+	if err != nil {
+		return contracts.ChannelInboundConversationResult{}, err
+	}
+	res := contracts.ChannelInboundConversationResult{ConversationID: conv.ID}
+	if strings.TrimSpace(in.ContentMarkdown) != "" {
+		actorOrgID := strings.TrimSpace(in.OrgID)
+		if actorOrgID == "" {
+			actorOrgID = conv.OrgID
+		}
+		sendRes, sendErr := a.svc.SendUserMessage(ctx, Actor{
+			OrgID: actorOrgID, DisplayName: in.SenderName, ExternalMessageID: in.ExternalMessageID,
+		}, conv.ID, in.ContentMarkdown, RunModeExecute)
+		if sendErr != nil {
+			return res, sendErr
+		}
+		res.MessageSeq = sendRes.UserMessage.Seq
+		res.Deduplicated = sendRes.UserMessage.Deduplicated
+	}
+	return res, nil
 }

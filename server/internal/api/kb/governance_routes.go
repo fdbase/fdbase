@@ -260,6 +260,47 @@ func (h *Handler) filterSearchHitsForCaller(ctx context.Context, hits []modkb.Se
 	return out
 }
 
+// filterSearchHitsForPublicChannel enforces DECISIONS #20 / Red Team S3 public-channel visibility
+// so context_scope="public" searches NEVER expose or probe restricted documents.
+func (h *Handler) filterSearchHitsForPublicChannel(ctx context.Context, spaceID string, hits []modkb.SearchHit) []modkb.SearchHit {
+	if len(hits) == 0 {
+		return hits
+	}
+	out := make([]modkb.SearchHit, 0, len(hits))
+	for _, hit := range hits {
+		relPath := ""
+		if hit.AnchorMeta != nil {
+			if rp, ok := hit.AnchorMeta["rel_path"].(string); ok {
+				relPath = strings.TrimSpace(rp)
+			}
+		}
+		isVFS := isVFSSearchProvider(hit.SourceProvider)
+		if !isVFS && relPath == "" {
+			if strings.EqualFold(hit.SpaceID, spaceID) {
+				out = append(out, hit)
+			}
+			continue
+		}
+		if h.KBVFS == nil {
+			continue
+		}
+		if relPath == "" && strings.TrimSpace(hit.SourceURI) != "" {
+			if parsedURI, uErr := extsdk.ParseURI(hit.SourceURI); uErr == nil {
+				if meta, ok := h.KBVFS.LookupSpaceFile(ctx, hit.SpaceID, parsedURI.ResourceID); ok && meta != nil {
+					relPath = strings.TrimSpace(meta.RelPath)
+				}
+			}
+		}
+		if relPath == "" {
+			continue
+		}
+		if _, err := h.KBVFS.EnforcePublicChannelPathACL(ctx, hit.SpaceID, relPath, false, auth.PermRead); err == nil {
+			out = append(out, hit)
+		}
+	}
+	return out
+}
+
 func (h *Handler) registerGovernanceRoutes(api huma.API) {
 	huma.Register(api, huma.Operation{
 		OperationID: "list-space-kb-governance",

@@ -101,6 +101,42 @@ func TestClassifyRisk_CoreDefaultsAndPluggableHooks(t *testing.T) {
 	if got := svc.ClassifyRisk(req); got != RiskHigh {
 		t.Fatalf("expected pluggable RiskClassifier to elevate to high, got %q", got)
 	}
+
+	// Client-supplied risk_level="low" MUST NOT downgrade a classifier-determined high/critical risk.
+	downgradeAttempt := ApprovalRequest{
+		Kind:           "kb:proposal_apply",
+		ContextSummary: json.RawMessage(`{"risk_level": "low", "impact_amount_usd": 75000}`),
+	}
+	if got := svc.ClassifyRisk(downgradeAttempt); got != RiskHigh {
+		t.Fatalf("expected max(ctxRisk=low, classifierRisk=high) = high, got %q", got)
+	}
+
+	// Higher ctxRisk still wins when classifier returns a lower risk tier.
+	elevatedCtx := ApprovalRequest{
+		Kind:           "kb:proposal_apply",
+		ContextSummary: json.RawMessage(`{"risk_level": "critical", "impact_amount_usd": 75000}`),
+	}
+	if got := svc.ClassifyRisk(elevatedCtx); got != RiskCritical {
+		t.Fatalf("expected max(ctxRisk=critical, classifierRisk=high) = critical, got %q", got)
+	}
+
+	// Multiple classifiers: highest risk across all matching classifiers wins.
+	kbClassifier := func(r ApprovalRequest) (string, bool) {
+		if r.Kind == "kb:proposal_apply" {
+			return RiskCritical, true
+		}
+		return "", false
+	}
+	lowClassifier := func(r ApprovalRequest) (string, bool) {
+		if r.Kind == "kb:proposal_apply" {
+			return RiskLow, true
+		}
+		return "", false
+	}
+	if got := ClassifyRiskWith(downgradeAttempt, lowClassifier, kbClassifier); got != RiskCritical {
+		t.Fatalf("expected max across classifiers = critical, got %q", got)
+	}
+
 	unsub()
 	if got := svc.ClassifyRisk(req); got != RiskMedium {
 		t.Fatalf("expected default medium after unregistering RiskClassifier, got %q", got)

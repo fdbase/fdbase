@@ -4,6 +4,7 @@ import { ApiError, api, isAbortError } from "@/api";
 import { toneToast } from "@/components/ui/toaster";
 import { apiData } from "@/lib/api-data";
 import type { KBTreeEntry } from "@/lib/api-kb";
+import { createAbortRegistry } from "@/lib/http";
 import { formatHumanError } from "@/lib/human-error";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
 import type { FileEntry, GitRepository } from "@/types";
@@ -59,7 +60,8 @@ export function useSpacesFilePreview({
   onRefreshTree,
   onError,
 }: UseSpacesFilePreviewOptions) {
-  const previewAbortRef = useRef<AbortController | null>(null);
+  const [abortRegistry] = useState(() => createAbortRegistry());
+  const previewReqSeqRef = useRef(0);
   const [preview, setPreview] = useState<ActiveFilePreview | null>(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [draftContent, setDraftContentState] = useState("");
@@ -73,11 +75,24 @@ export function useSpacesFilePreview({
   const [pendingNavAction, setPendingNavAction] = useState<(() => void) | null>(null);
   const [conflictState, setConflictState] = useState<SaveConflictState | null>(null);
 
+  const cancelPreview = useCallback(() => {
+    previewReqSeqRef.current += 1;
+    abortRegistry.abort("preview");
+    setLoadingPreview(false);
+  }, [abortRegistry]);
+
+  const clearPreview = useCallback(() => {
+    cancelPreview();
+    setPreview(null);
+    setConflictState(null);
+  }, [cancelPreview]);
+
   useEffect(() => {
     return () => {
-      previewAbortRef.current?.abort();
+      previewReqSeqRef.current += 1;
+      abortRegistry.abortAll();
     };
-  }, []);
+  }, [abortRegistry, spaceSlug]);
 
   const loadSheetPage = useCallback(
     async (
@@ -87,9 +102,8 @@ export function useSpacesFilePreview({
       sha256?: string,
       refineryStatus?: string,
     ) => {
-      previewAbortRef.current?.abort();
-      const controller = new AbortController();
-      previewAbortRef.current = controller;
+      const signal = abortRegistry.next("preview");
+      const reqSeq = ++previewReqSeqRef.current;
       setLoadingPreview(true);
       onError(null);
       try {
@@ -97,21 +111,21 @@ export function useSpacesFilePreview({
           sheet,
           offset,
           limit: SHEET_PAGE_LIMIT,
-          signal: controller.signal,
+          signal,
         });
-        if (controller.signal.aborted) return;
+        if (signal.aborted || reqSeq !== previewReqSeqRef.current) return;
         setPreview({ kind: "sheet", entry, data, offset, sha256, refineryStatus });
       } catch (err) {
-        if (isAbortError(err) || controller.signal.aborted) return;
+        if (isAbortError(err) || signal.aborted || reqSeq !== previewReqSeqRef.current) return;
         onError(formatHumanError(err, tRef.current, "vault.sheetLoadFailed").message);
         setPreview({ kind: "binary", entry, sha256, refineryStatus });
       } finally {
-        if (previewAbortRef.current === controller) {
+        if (reqSeq === previewReqSeqRef.current) {
           setLoadingPreview(false);
         }
       }
     },
-    [onError, spaceSlug, tRef],
+    [abortRegistry, onError, spaceSlug, tRef],
   );
 
   const hasDirtyTextDraft = preview?.kind === "text" && draftContent !== preview.file.content;
@@ -128,7 +142,7 @@ export function useSpacesFilePreview({
   );
 
   const openEntryDirect = useCallback(
-    async (entry: KBTreeEntry) => {
+    async (entry: KBTreeEntry, opts?: { page?: number; sheet?: string }) => {
       if (entry.is_dir || entry.kind === "folder") {
         onToggleDir(entry.rel_path);
         return;
@@ -140,7 +154,7 @@ export function useSpacesFilePreview({
       const kind = classifyFileKind(entry.rel_path, entry.mime_type);
       const nextRefineryStatus = refineryEnabled ? entry.refinery_status : undefined;
       if (kind === "sheet") {
-        await loadSheetPage(fileEntry, undefined, 0, entry.sha256, nextRefineryStatus);
+        await loadSheetPage(fileEntry, opts?.sheet, 0, entry.sha256, nextRefineryStatus);
         return;
       }
       if (
@@ -150,22 +164,32 @@ export function useSpacesFilePreview({
         kind === "video" ||
         kind === "binary"
       ) {
-        setPreview({
-          kind,
-          entry: fileEntry,
-          sha256: entry.sha256,
-          refineryStatus: nextRefineryStatus,
-        });
+        cancelPreview();
+        if (kind === "pdf") {
+          setPreview({
+            kind: "pdf",
+            entry: fileEntry,
+            page: opts?.page,
+            sha256: entry.sha256,
+            refineryStatus: nextRefineryStatus,
+          });
+        } else {
+          setPreview({
+            kind,
+            entry: fileEntry,
+            sha256: entry.sha256,
+            refineryStatus: nextRefineryStatus,
+          });
+        }
         return;
       }
 
-      previewAbortRef.current?.abort();
-      const controller = new AbortController();
-      previewAbortRef.current = controller;
+      const signal = abortRegistry.next("preview");
+      const reqSeq = ++previewReqSeqRef.current;
       setLoadingPreview(true);
       try {
-        const fc = await api.readFile(spaceSlug, entry.rel_path, { signal: controller.signal });
-        if (controller.signal.aborted) return;
+        const fc = await api.readFile(spaceSlug, entry.rel_path, { signal });
+        if (signal.aborted || reqSeq !== previewReqSeqRef.current) return;
         setPreview({
           kind: "text",
           file: fc,
@@ -175,7 +199,7 @@ export function useSpacesFilePreview({
         setDraftContent(fc.content);
         setConflictState(null);
       } catch (err) {
-        if (isAbortError(err) || controller.signal.aborted) return;
+        if (isAbortError(err) || signal.aborted || reqSeq !== previewReqSeqRef.current) return;
         setPreview({
           kind: "binary",
           entry: fileEntry,
@@ -184,12 +208,14 @@ export function useSpacesFilePreview({
         });
         onError(formatHumanError(err, tRef.current, "vault.readFileFailed").message);
       } finally {
-        if (previewAbortRef.current === controller) {
+        if (reqSeq === previewReqSeqRef.current) {
           setLoadingPreview(false);
         }
       }
     },
     [
+      abortRegistry,
+      cancelPreview,
       loadSheetPage,
       onError,
       onSetMobilePane,
@@ -221,7 +247,10 @@ export function useSpacesFilePreview({
   );
 
   const openByRelPath = useCallback(
-    async (rawRelPath: string, opts?: { enterEdit?: boolean; skipDirtyCheck?: boolean }) => {
+    async (
+      rawRelPath: string,
+      opts?: { enterEdit?: boolean; skipDirtyCheck?: boolean; page?: number; sheet?: string },
+    ) => {
       const info = buildSyntheticFileInfo(rawRelPath);
       if (!info) return;
       const runOpen = async () => {
@@ -240,7 +269,7 @@ export function useSpacesFilePreview({
           mime_type: info.mimeType,
           updated_at: "",
         };
-        await openEntryDirect(synthetic);
+        await openEntryDirect(synthetic, { page: opts?.page, sheet: opts?.sheet });
       };
       if (opts?.skipDirtyCheck) {
         await runOpen();
@@ -341,29 +370,28 @@ export function useSpacesFilePreview({
       guardDirtyNavigation(() => {
         onSetRightPanel("preview");
         onSetMobilePane("detail");
-        previewAbortRef.current?.abort();
-        const controller = new AbortController();
-        previewAbortRef.current = controller;
+        const signal = abortRegistry.next("preview");
+        const reqSeq = ++previewReqSeqRef.current;
         setLoadingPreview(true);
         onError(null);
         apiData
           .readGitBlob(repo.id, filePath, repo.default_ref || undefined)
           .then((blob) => {
-            if (controller.signal.aborted) return;
+            if (signal.aborted || reqSeq !== previewReqSeqRef.current) return;
             setPreview({ kind: "git-blob", repo, blob });
           })
           .catch((err: unknown) => {
-            if (controller.signal.aborted) return;
+            if (signal.aborted || reqSeq !== previewReqSeqRef.current) return;
             onError(formatHumanError(err, tRef.current, "vault.readFileFailed").message);
           })
           .finally(() => {
-            if (previewAbortRef.current === controller) {
+            if (reqSeq === previewReqSeqRef.current) {
               setLoadingPreview(false);
             }
           });
       });
     },
-    [guardDirtyNavigation, onError, onSetMobilePane, onSetRightPanel, tRef],
+    [abortRegistry, guardDirtyNavigation, onError, onSetMobilePane, onSetRightPanel, tRef],
   );
 
   const handleSaveFile = useCallback(
@@ -472,6 +500,8 @@ export function useSpacesFilePreview({
   return {
     preview,
     setPreview,
+    cancelPreview,
+    clearPreview,
     loadingPreview,
     draftContent,
     setDraftContent,

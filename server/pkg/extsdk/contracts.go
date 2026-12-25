@@ -243,10 +243,14 @@ type HarnessExtension interface {
 
 // ToolDefinition describes an AI-callable tool exposed through MCP or CLI.
 type ToolDefinition struct {
-	Name        string         `json:"name"`
-	Description string         `json:"description"`
-	RiskLevel   RiskLevel      `json:"risk_level"`
-	InputSchema map[string]any `json:"input_schema,omitempty"`
+	Name             string         `json:"name"`
+	Description      string         `json:"description"`
+	RiskLevel        RiskLevel      `json:"risk_level"`
+	InputSchema      map[string]any `json:"input_schema,omitempty"`
+	Ecosystem        string         `json:"ecosystem,omitempty"`
+	CredentialSchema map[string]any `json:"credential_schema,omitempty"`
+	DynamicOptions   []string       `json:"dynamic_options,omitempty"`
+	Category         string         `json:"category,omitempty"`
 }
 
 // ToolCallRequest carries a single tool invocation from the microkernel or Agent.

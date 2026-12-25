@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -63,17 +64,20 @@ func TestAgentRunsAPI_AuthTenantIsolationSyncCancelAndOfflineSyncPG17(t *testing
 	blockCh := make(chan struct{})
 	t.Cleanup(func() { close(blockCh) })
 
+	var lastApprovalMu sync.Mutex
 	var lastApprovalPolicy string
 	runStore := runtimeagent.NewPGStore(tk.Pool)
 	agentSvc := runtimeagent.NewService(
 		runStore,
 		memory.NewAdmission(memory.Config{}),
 		runtimeagent.RunnerFunc(func(rCtx context.Context, req runtimeagent.RunRequest, emit func(runtimeagent.RunEvent)) (runtimeagent.RunResult, error) {
+			lastApprovalMu.Lock()
 			if req.AgentPolicy != nil {
 				lastApprovalPolicy = req.AgentPolicy.ApprovalPolicy
 			} else {
 				lastApprovalPolicy = ""
 			}
+			lastApprovalMu.Unlock()
 			if req.UserMessage.ContentMD == "wait_forever" {
 				select {
 				case <-blockCh:
@@ -442,11 +446,112 @@ func TestAgentRunsAPI_AuthTenantIsolationSyncCancelAndOfflineSyncPG17(t *testing
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("tighten approval_mode: got %d (%s), want 200", resp.StatusCode, string(raw))
 	}
-	if lastApprovalPolicy != "confirm_all" {
-		t.Fatalf("expected tightened approval policy confirm_all, got %q", lastApprovalPolicy)
+	lastApprovalMu.Lock()
+	gotApproval := lastApprovalPolicy
+	lastApprovalMu.Unlock()
+	if gotApproval != "confirm_all" {
+		t.Fatalf("expected tightened approval policy confirm_all, got %q", gotApproval)
 	}
 
-	// 10. Error mapper coverage for standalone runtime/agent errors without api/conversations import.
+	// 10. Shared-space private conversation-bound run privacy guard (HIGH SECURITY):
+	//     writerA creates a conversation-bound run in shared space spA.
+	//     Another shared-space member (writerA2 / readerA) MUST NOT list, GET, cancel, or link
+	//     it as parent_run_id, while initiator (writerA) and org Owner CAN access it.
+	privateConvID := uuid.NewString()
+	resp, raw = tk.AuthRequest(t, writerA, http.MethodPost, "/api/v1/agent/runs", map[string]any{
+		"space_id":        spA.ID,
+		"conversation_id": privateConvID,
+		"prompt":          "TOP_SECRET_DM_PAYLOAD",
+		"wait":            true,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("writerA create conv-bound run: got %d (%s), want 200", resp.StatusCode, string(raw))
+	}
+	var privConvRun runtimeagent.StartRunResult
+	if err := json.Unmarshal(raw, &privConvRun); err != nil || privConvRun.Run.ID == "" {
+		t.Fatalf("unmarshal privConvRun: err=%v raw=%s", err, string(raw))
+	}
+
+	// writerA2 & readerA (same space spA) MUST get 403 on GET /runs/{id}.
+	for name, actor := range map[string]testkernel.TestActor{"writerA2": writerA2, "readerA": readerA} {
+		resp, raw = tk.AuthRequest(t, actor, http.MethodGet, "/api/v1/agent/runs/"+privConvRun.Run.ID, nil)
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("SECURITY: %s GET private conv-bound run: got %d (%s), want 403", name, resp.StatusCode, string(raw))
+		}
+	}
+
+	// writerA2 MUST NOT see writerA's private conv-bound run in GET /runs (with or without space_id or conversation_id filter).
+	for _, query := range []string{
+		"/api/v1/agent/runs",
+		"/api/v1/agent/runs?space_id=" + spA.ID,
+		"/api/v1/agent/runs?space_id=" + spA.ID + "&conversation_id=" + privateConvID,
+	} {
+		resp, raw = tk.AuthRequest(t, writerA2, http.MethodGet, query, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("writerA2 GET %s: got %d (%s), want 200", query, resp.StatusCode, string(raw))
+		}
+		var listOut struct {
+			Items []runtimeagent.AgentRun `json:"items"`
+		}
+		if err := json.Unmarshal(raw, &listOut); err != nil {
+			t.Fatalf("unmarshal list %s: %v", query, err)
+		}
+		for _, item := range listOut.Items {
+			if item.ID == privConvRun.Run.ID {
+				t.Fatalf("SECURITY: writerA2 GET %s leaked private conv-bound run %s", query, privConvRun.Run.ID)
+			}
+		}
+	}
+
+	// writerA2 MUST NOT link writerA's private conv-bound run as parent_run_id (404, zero oracle).
+	resp, raw = tk.AuthRequest(t, writerA2, http.MethodPost, "/api/v1/agent/runs", map[string]any{
+		"space_id":      spA.ID,
+		"prompt":        "hijack parent",
+		"parent_run_id": privConvRun.Run.ID,
+	})
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("SECURITY: writerA2 POST with private conv-bound parent_run_id: got %d (%s), want 404", resp.StatusCode, string(raw))
+	}
+
+	// writerA2 MUST NOT cancel a running conv-bound run triggered by writerA (403).
+	resp, raw = tk.AuthRequest(t, writerA, http.MethodPost, "/api/v1/agent/runs", map[string]any{
+		"space_id":        spA.ID,
+		"conversation_id": privateConvID,
+		"prompt":          "wait_forever",
+		"wait":            false,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("writerA create active conv-bound run: got %d (%s), want 200", resp.StatusCode, string(raw))
+	}
+	var activePrivRun runtimeagent.StartRunResult
+	_ = json.Unmarshal(raw, &activePrivRun)
+	resp, raw = tk.AuthRequest(t, writerA2, http.MethodPost, "/api/v1/agent/runs/"+activePrivRun.Run.ID+"/cancel", map[string]any{"reason": "unauthorized"})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("SECURITY: writerA2 cancel private conv-bound run: got %d (%s), want 403", resp.StatusCode, string(raw))
+	}
+
+	// Initiator (writerA) and org Owner CAN GET, list, link parent_run_id, and cancel the conv-bound run.
+	for name, actor := range map[string]testkernel.TestActor{"writerA": writerA, "owner": tk.Owner} {
+		resp, raw = tk.AuthRequest(t, actor, http.MethodGet, "/api/v1/agent/runs/"+privConvRun.Run.ID, nil)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s GET own/admin conv-bound run: got %d (%s), want 200", name, resp.StatusCode, string(raw))
+		}
+	}
+	resp, raw = tk.AuthRequest(t, writerA, http.MethodPost, "/api/v1/agent/runs", map[string]any{
+		"space_id":      spA.ID,
+		"prompt":        "follow-up child",
+		"parent_run_id": privConvRun.Run.ID,
+		"wait":          true,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("writerA link own conv-bound parent_run_id: got %d (%s), want 200", resp.StatusCode, string(raw))
+	}
+	resp, raw = tk.AuthRequest(t, writerA, http.MethodPost, "/api/v1/agent/runs/"+activePrivRun.Run.ID+"/cancel", map[string]any{"reason": "done"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("writerA cancel own conv-bound run: got %d (%s), want 200", resp.StatusCode, string(raw))
+	}
+
+	// 11. Error mapper coverage for standalone runtime/agent errors without api/conversations import.
 	if st := httpx.MapErrStatus(runtimeagent.ErrLeaseStale); st != http.StatusConflict {
 		t.Errorf("MapErrStatus(ErrLeaseStale) = %d, want 409", st)
 	}

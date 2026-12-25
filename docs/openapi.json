@@ -11678,6 +11678,315 @@
         },
         "type": "object"
       },
+      "DifyExternalRetrievalInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/DifyExternalRetrievalInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "knowledge_id": {
+            "type": "string"
+          },
+          "metadata_condition": {
+            "$ref": "#/components/schemas/DifyMetadataCondition"
+          },
+          "query": {
+            "type": "string"
+          },
+          "retrieval_setting": {
+            "$ref": "#/components/schemas/DifyRetrievalSetting"
+          }
+        },
+        "required": [
+          "knowledge_id",
+          "query"
+        ],
+        "type": "object"
+      },
+      "DifyExternalRetrievalOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/DifyExternalRetrievalOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/DifyExternalRetrievalRecord"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "records"
+        ],
+        "type": "object"
+      },
+      "DifyExternalRetrievalRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "metadata": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "score": {
+            "format": "double",
+            "type": "number"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "content",
+          "score",
+          "title",
+          "metadata"
+        ],
+        "type": "object"
+      },
+      "DifyImportResult": {
+        "additionalProperties": false,
+        "properties": {
+          "app_mode": {
+            "type": "string"
+          },
+          "coverage_percent": {
+            "format": "double",
+            "type": "number"
+          },
+          "description": {
+            "type": "string"
+          },
+          "dsl_version": {
+            "type": "string"
+          },
+          "graph": {
+            "$ref": "#/components/schemas/WorkflowGraph"
+          },
+          "mapped_nodes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "missing_credentials": {
+            "items": {
+              "$ref": "#/components/schemas/DifyMissingCredential"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "missing_knowledge_bases": {
+            "items": {
+              "$ref": "#/components/schemas/DifyMissingKnowledgeBase"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "total_nodes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "trigger_config": {},
+          "trigger_type": {
+            "type": "string"
+          },
+          "unsupported_nodes": {
+            "items": {
+              "$ref": "#/components/schemas/DifyUnsupportedNode"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "workflow_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "dsl_version",
+          "workflow_name",
+          "description",
+          "trigger_type",
+          "trigger_config",
+          "graph",
+          "mapped_nodes",
+          "total_nodes",
+          "coverage_percent",
+          "missing_credentials",
+          "missing_knowledge_bases",
+          "unsupported_nodes",
+          "warnings"
+        ],
+        "type": "object"
+      },
+      "DifyMetadataCondition": {
+        "additionalProperties": false,
+        "properties": {
+          "conditions": {
+            "items": {
+              "$ref": "#/components/schemas/DifyMetadataConditionItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "logical_operator": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "DifyMetadataConditionItem": {
+        "additionalProperties": false,
+        "properties": {
+          "comparison_operator": {
+            "type": "string"
+          },
+          "name": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "value": {}
+        },
+        "required": [
+          "name",
+          "comparison_operator"
+        ],
+        "type": "object"
+      },
+      "DifyMissingCredential": {
+        "additionalProperties": false,
+        "properties": {
+          "credential_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "node_name": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "kind",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "DifyMissingKnowledgeBase": {
+        "additionalProperties": false,
+        "properties": {
+          "dataset_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "node_name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_id",
+          "node_name",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "DifyRetrievalSetting": {
+        "additionalProperties": false,
+        "properties": {
+          "score_threshold": {
+            "format": "double",
+            "type": "number"
+          },
+          "top_k": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "DifyUnsupportedNode": {
+        "additionalProperties": false,
+        "properties": {
+          "dify_type": {
+            "type": "string"
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "node_name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_id",
+          "node_name",
+          "dify_type",
+          "reason"
+        ],
+        "type": "object"
+      },
       "DisableUserOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -16833,6 +17142,68 @@
           "deduplicated_count",
           "participants",
           "imported_seqs"
+        ],
+        "type": "object"
+      },
+      "ImportDifyWorkflowBodyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ImportDifyWorkflowBodyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "yaml": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "yaml"
+        ],
+        "type": "object"
+      },
+      "ImportDifyWorkflowOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ImportDifyWorkflowOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "result": {
+            "$ref": "#/components/schemas/DifyImportResult"
+          },
+          "workflow": {
+            "$ref": "#/components/schemas/Workflow"
+          }
+        },
+        "required": [
+          "dry_run",
+          "result"
         ],
         "type": "object"
       },
@@ -48422,6 +48793,56 @@
         ]
       }
     },
+    "/api/v1/kb/external/dify/retrieval": {
+      "post": {
+        "operationId": "dify-external-knowledge-retrieval",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Authorization",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DifyExternalRetrievalInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DifyExternalRetrievalOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Dify External Knowledge API compatible retrieval endpoint with Space Read ACL enforcement",
+        "tags": [
+          "KB"
+        ]
+      }
+    },
     "/api/v1/kb/search": {
       "get": {
         "operationId": "search-global-kb",
@@ -56683,6 +57104,15 @@
           {
             "explode": false,
             "in": "query",
+            "name": "summary_only",
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
             "name": "limit",
             "schema": {
               "default": 50,
@@ -58543,6 +58973,57 @@
           }
         },
         "summary": "Simulate an unsaved workflow draft with mock trigger_event without mutating state or triggering side effects",
+        "tags": [
+          "Workflows"
+        ]
+      }
+    },
+    "/api/v1/spaces/{slug}/workflows/import/dify": {
+      "post": {
+        "operationId": "import-dify-workflow",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportDifyWorkflowBodyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportDifyWorkflowOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Import a Dify Workflow/Chatflow DSL YAML (v0.1.x–v0.7.0) with dry-run diagnostics or create a v2 DAG workflow",
         "tags": [
           "Workflows"
         ]

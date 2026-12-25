@@ -1,15 +1,15 @@
 package kb
 
 import (
-	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
-	"io"
+	"log/slog"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -23,6 +23,11 @@ const (
 	washSampleRowLimit = 20
 	washPreviewAfterN  = 5
 	washMaxCommitRows  = 50000
+
+	// MaxWashDocumentBytes caps document files eligible for Wash-on-Ingest (20 MiB) to prevent OOM.
+	MaxWashDocumentBytes int64 = 20 << 20
+	// MaxWashTabularBytes caps spreadsheet/CSV files eligible for Wash-on-Ingest (50 MiB) to prevent OOM.
+	MaxWashTabularBytes int64 = 50 << 20
 
 	WashModeAuto        = "auto"
 	WashModeMarkdown    = "markdown"
@@ -167,6 +172,15 @@ func (s *VFSService) PreviewWash(ctx context.Context, spaceSlug string, caller C
 		return nil, aclErr
 	}
 
+	// P0-P4: StatFile size-limit guard BEFORE ReadFile to prevent OOM on giant files.
+	statMeta, statErr := s.StatFile(ctx, space.Slug, cleanPath)
+	if statErr != nil {
+		return nil, statErr
+	}
+	if err := enforceWashFileSizeLimit(cleanPath, statMeta.MimeType, statMeta.SizeBytes); err != nil {
+		return nil, err
+	}
+
 	rawBytes, meta, err := s.ReadFile(ctx, space.Slug, cleanPath)
 	if err != nil {
 		return nil, err
@@ -249,11 +263,25 @@ func (s *VFSService) PreviewWash(ctx context.Context, spaceSlug string, caller C
 			out.Warnings = append(out.Warnings, plan.IrregularReason)
 		}
 
-		// Optional Stage 2 AI refinement on ONLY the first 20 sample rows (never full dataset).
-		if llm := s.resolveWashLLMRunner(); llm != nil && plan.RecommendedMode == WashModeTable {
-			if aiPlan, ok := s.tryRefineTablePlanWithLLM(ctx, space, llm, plan); ok {
-				plan = aiPlan
-				out.WashMode = "ai"
+		// P1-5: Scan tabular sample for formula injection cells and warn reviewer.
+		if formulaCount := countFormulaInjectionCells(sample.sampleRows); formulaCount > 0 {
+			out.Warnings = append(out.Warnings, fmt.Sprintf("检测到 %d 处疑似表格公式单元格（以 =/+/-/@ 开头），导出时将自动转义防护", formulaCount))
+		}
+
+		// P1-5: Scan tabular sample for prompt injection BEFORE calling LLM; skip LLM if flagged!
+		sampleFlat := flattenTabularSampleText(sample.sampleRows)
+		sampleInjected, sampleInjSignals := DetectPromptInjection(baseTitle, sampleFlat)
+		if sampleInjected {
+			out.Warnings = append(out.Warnings, sampleInjSignals...)
+		}
+
+		// Optional Stage 2 AI refinement on ONLY the first 20 sample rows (never full dataset, never if prompt-injected).
+		if !sampleInjected {
+			if llm := s.resolveWashLLMRunner(); llm != nil && plan.RecommendedMode == WashModeTable {
+				if aiPlan, ok := s.tryRefineTablePlanWithLLM(ctx, space, llm, plan); ok {
+					plan = aiPlan
+					out.WashMode = "ai"
+				}
 			}
 		}
 
@@ -308,7 +336,11 @@ func (s *VFSService) PreviewWash(ctx context.Context, spaceSlug string, caller C
 	washMode := "deterministic"
 	var aiSummaryPoints []string
 
-	if llm := s.resolveWashLLMRunner(); llm != nil && strings.TrimSpace(rawMD) != "" {
+	// P1-5: Run S5 DetectPromptInjection BEFORE calling LLM; if flagged, skip LLM and surface warning!
+	docInjected, docInjSignals := DetectPromptInjection(baseTitle, rawMD)
+	if docInjected {
+		out.Warnings = append(out.Warnings, docInjSignals...)
+	} else if llm := s.resolveWashLLMRunner(); llm != nil && strings.TrimSpace(rawMD) != "" {
 		if refined, pts, ok := s.tryRefineMarkdownWithLLM(ctx, space, llm, baseTitle, rawMD, reqMode == WashModeSummaryCard); ok {
 			cleanedMD = refined
 			aiSummaryPoints = pts
@@ -363,6 +395,15 @@ func (s *VFSService) CommitWash(ctx context.Context, spaceSlug, actorID string, 
 	}
 	if _, aclErr := s.EnforcePathACL(ctx, space.ID, cleanSource, false, caller, l1SpacePerm, ACLPermRead); aclErr != nil {
 		return nil, aclErr
+	}
+
+	// P0-P4: StatFile size-limit guard BEFORE ReadFile to prevent OOM on giant files.
+	statMeta, statErr := s.StatFile(ctx, space.Slug, cleanSource)
+	if statErr != nil {
+		return nil, statErr
+	}
+	if err := enforceWashFileSizeLimit(cleanSource, statMeta.MimeType, statMeta.SizeBytes); err != nil {
+		return nil, err
 	}
 
 	rawBytes, srcMeta, err := s.ReadFile(ctx, space.Slug, cleanSource)
@@ -652,6 +693,11 @@ func (s *VFSService) commitWashToTable(
 		})
 	}
 
+	// P1-5 TOCTOU guard: re-verify public channel ACL using fresh policies right before materializing table!
+	if _, aclErr := s.enforcePublicChannelPathACLFresh(ctx, space.ID, cleanSource, false, ACLPermRead); aclErr != nil {
+		return nil, fmt.Errorf("%w: restricted source %q cannot be materialized into a space-wide table", ErrACLForbidden, cleanSource)
+	}
+
 	tblRes, err := writer.CreateTableWithRows(ctx, contracts.WashCreateTableInput{
 		OrgID:       space.OrgID,
 		SpaceID:     space.ID,
@@ -706,7 +752,46 @@ func (s *VFSService) markSourceFileArchived(ctx context.Context, fileID string, 
 		    updated_at = now()
 		WHERE id = $1::uuid
 	`, fileID, SourceRoleRawArchive, raw)
-	return err == nil
+	if err != nil {
+		slog.Warn("kb: mark source file archived failed", "file_id", fileID, "error", err)
+		return false
+	}
+	return true
+}
+
+func enforceWashFileSizeLimit(relPath, mimeType string, sizeBytes int64) error {
+	format := detectWashSourceFormat(relPath, mimeType)
+	if format == "xlsx" || format == "csv" || format == "tsv" {
+		if sizeBytes > MaxWashTabularBytes {
+			return fmt.Errorf("%w: tabular file %q (%d bytes) exceeds 50MB wash limit", ErrTooLarge, relPath, sizeBytes)
+		}
+		return nil
+	}
+	if sizeBytes > MaxWashDocumentBytes {
+		return fmt.Errorf("%w: document file %q (%d bytes) exceeds 20MB wash limit", ErrTooLarge, relPath, sizeBytes)
+	}
+	return nil
+}
+
+func (s *VFSService) enforcePublicChannelPathACLFresh(ctx context.Context, spaceID, relPath string, isDir bool, requiredPerm string) (string, error) {
+	policies, err := s.loadSpaceRestrictedPoliciesFresh(ctx, spaceID)
+	if err != nil {
+		return "", err
+	}
+	kind := ACLTargetFile
+	if isDir {
+		kind = ACLTargetFolder
+	}
+	normPath, err := normalizeACLTargetPath(kind, relPath)
+	if err != nil {
+		return "", err
+	}
+	for _, p := range policies {
+		if p.Mode == ACLModeRestricted && policyCoversPath(p, normPath, isDir) {
+			return "", ErrACLForbidden
+		}
+	}
+	return requiredPerm, nil
 }
 
 // --- Stage 1 Document Extraction & Stage 2 Deterministic / Optional LLM Refinement ---
@@ -729,12 +814,22 @@ func (s *VFSService) extractDocumentMarkdownStage1(ctx context.Context, spaceSlu
 	switch format {
 	case "docx":
 		md, err := extractDOCXPlainMarkdownFallback(data)
-		if err == nil && strings.TrimSpace(md) != "" {
+		if err != nil {
+			if isTooLargeErr(err) {
+				return "", 1, nil, err
+			}
+			slog.Warn("kb: docx fallback extract failed", "rel_path", relPath, "error", err)
+		} else if strings.TrimSpace(md) != "" {
 			return md, 1, nil, nil
 		}
 	case "pptx":
 		md, slides, err := extractPPTXPlainMarkdownFallback(data)
-		if err == nil && strings.TrimSpace(md) != "" {
+		if err != nil {
+			if isTooLargeErr(err) {
+				return "", 1, nil, err
+			}
+			slog.Warn("kb: pptx fallback extract failed", "rel_path", relPath, "error", err)
+		} else if strings.TrimSpace(md) != "" {
 			return md, max(slides, 1), nil, nil
 		}
 	}
@@ -750,19 +845,18 @@ func (s *VFSService) extractDocumentMarkdownStage1(ctx context.Context, spaceSlu
 	return extracted, 1, []string{"已使用内置轻量文本提取回退"}, nil
 }
 
+func isTooLargeErr(err error) bool {
+	return err != nil && strings.Contains(err.Error(), ErrTooLarge.Error())
+}
+
 func extractDOCXPlainMarkdownFallback(data []byte) (string, error) {
-	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	sz, err := openSafeZipReader(data)
 	if err != nil {
 		return "", err
 	}
-	for _, f := range zr.File {
+	for _, f := range sz.zr.File {
 		if f.Name == "word/document.xml" {
-			rc, err := f.Open()
-			if err != nil {
-				return "", err
-			}
-			defer rc.Close()
-			raw, err := io.ReadAll(io.LimitReader(rc, 16<<20))
+			raw, err := sz.ReadEntry(f, maxSafeZipEntryBytes)
 			if err != nil {
 				return "", err
 			}
@@ -773,20 +867,21 @@ func extractDOCXPlainMarkdownFallback(data []byte) (string, error) {
 }
 
 func extractPPTXPlainMarkdownFallback(data []byte) (string, int, error) {
-	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	sz, err := openSafeZipReader(data)
 	if err != nil {
 		return "", 0, err
 	}
 	var b strings.Builder
 	slides := 0
-	for _, f := range zr.File {
+	for _, f := range sz.zr.File {
 		if strings.HasPrefix(f.Name, "ppt/slides/slide") && strings.HasSuffix(f.Name, ".xml") {
-			rc, err := f.Open()
-			if err != nil {
+			raw, rErr := sz.ReadEntry(f, 4<<20)
+			if rErr != nil {
+				if isTooLargeErr(rErr) {
+					return "", 0, rErr
+				}
 				continue
 			}
-			raw, _ := io.ReadAll(io.LimitReader(rc, 4<<20))
-			_ = rc.Close()
 			slides++
 			txt := extractXMLParagraphs(raw, "p", "t")
 			if strings.TrimSpace(txt) != "" {
@@ -1164,11 +1259,7 @@ func extractPrintableTextRuns(data []byte) string {
 }
 
 func sortStrings(xs []string) {
-	for i := 1; i < len(xs); i++ {
-		for j := i; j > 0 && xs[j] < xs[j-1]; j-- {
-			xs[j], xs[j-1] = xs[j-1], xs[j]
-		}
-	}
+	slices.Sort(xs)
 }
 
 func limitSlice(xs []string, n int) []string {

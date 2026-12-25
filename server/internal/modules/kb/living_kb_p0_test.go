@@ -419,11 +419,25 @@ func TestLivingKB_KnowledgeGaps_S3_KAnonymity_And_AdminGate(t *testing.T) {
 		t.Fatalf("SECURITY S3: personal space search must not record gaps, got %d", personalGapCnt)
 	}
 
-	// 2. User 1 searches the same unknown query 3 times via public space search API -> hit_count=3, unique_askers=1 (STILL SUPPRESSED!).
+	// Search with omitted context_scope (default private/personal) MUST NOT record a gap (Red Team S3 P0-S2).
+	resp, raw = tk.AuthRequest(t, u1, http.MethodPost, "/api/v1/spaces/"+sp.Slug+"/kb/search", map[string]any{
+		"query": "默认不带作用域的私密搜索词",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("default-scope search expected 200, got %d: %s", resp.StatusCode, raw)
+	}
+	var defaultScopeGapCnt int
+	_ = tk.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM kb_knowledge_gaps WHERE space_id = $1::uuid`, sp.ID).Scan(&defaultScopeGapCnt)
+	if defaultScopeGapCnt != 0 {
+		t.Fatalf("SECURITY S3: omitted context_scope search must NOT record gaps, got %d", defaultScopeGapCnt)
+	}
+
+	// 2. User 1 searches the same unknown query 3 times via explicit public context -> hit_count=3, unique_askers=1 (STILL SUPPRESSED!).
 	sensitiveQuery := "海外仓退货免运费门槛"
 	for i := 0; i < 3; i++ {
 		resp, raw = tk.AuthRequest(t, u1, http.MethodPost, "/api/v1/spaces/"+sp.Slug+"/kb/search", map[string]any{
-			"query": sensitiveQuery,
+			"query":         sensitiveQuery,
+			"context_scope": "public",
 		})
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("u1 search #%d expected 200, got %d: %s", i, resp.StatusCode, raw)
@@ -436,7 +450,7 @@ func TestLivingKB_KnowledgeGaps_S3_KAnonymity_And_AdminGate(t *testing.T) {
 		t.Fatalf("SECURITY S3: non-admin GET /kb/gaps expected 403, got %d", resp.StatusCode)
 	}
 
-	// Admin checks GET /kb/gaps after 1 user (3 hits): MUST be suppressed (0 items, suppressed_count=1)!
+	// Admin checks GET /kb/gaps after 1 user (3 hits): MUST be suppressed (0 items, suppressed_count=0 to prevent differential oracle)!
 	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodGet, "/api/v1/spaces/"+sp.Slug+"/kb/gaps", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("admin GET /kb/gaps expected 200, got %d: %s", resp.StatusCode, raw)
@@ -448,8 +462,8 @@ func TestLivingKB_KnowledgeGaps_S3_KAnonymity_And_AdminGate(t *testing.T) {
 	if err := json.Unmarshal(raw, &gaps1); err != nil {
 		t.Fatalf("decode gaps1: %v", err)
 	}
-	if gaps1.KThreshold != 3 || len(gaps1.Items) != 0 || gaps1.SuppressedCount != 1 {
-		t.Fatalf("expected k=3, items=0, suppressed=1 after 1 user, got %+v", gaps1)
+	if gaps1.KThreshold != 3 || len(gaps1.Items) != 0 || gaps1.SuppressedCount != 0 {
+		t.Fatalf("expected k=3, items=0, suppressed=0 (anti-oracle) after 1 user, got %+v", gaps1)
 	}
 
 	// Verify suppressed gap ID cannot be patched/probed by UUID -> 404 NOT_FOUND.
@@ -466,7 +480,8 @@ func TestLivingKB_KnowledgeGaps_S3_KAnonymity_And_AdminGate(t *testing.T) {
 
 	// 3. User 2 searches same query (different case/spacing) -> unique_askers=2 (STILL SUPPRESSED!).
 	resp, raw = tk.AuthRequest(t, u2, http.MethodPost, "/api/v1/spaces/"+sp.Slug+"/kb/search", map[string]any{
-		"query": "  海外仓退货免运费门槛  ",
+		"query":         "  海外仓退货免运费门槛  ",
+		"context_scope": "public",
 	})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("u2 search expected 200, got %d: %s", resp.StatusCode, raw)
@@ -474,8 +489,8 @@ func TestLivingKB_KnowledgeGaps_S3_KAnonymity_And_AdminGate(t *testing.T) {
 	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodGet, "/api/v1/spaces/"+sp.Slug+"/kb/gaps", nil)
 	var gaps2 kb.ListKnowledgeGapsResult
 	_ = json.Unmarshal(raw, &gaps2)
-	if len(gaps2.Items) != 0 || gaps2.SuppressedCount != 1 || strings.Contains(string(raw), sensitiveQuery) {
-		t.Fatalf("SECURITY S3: 2-asker query must remain suppressed, got %+v", gaps2)
+	if len(gaps2.Items) != 0 || gaps2.SuppressedCount != 0 || strings.Contains(string(raw), sensitiveQuery) {
+		t.Fatalf("SECURITY S3: 2-asker query must remain suppressed with suppressed_count=0, got %+v", gaps2)
 	}
 	if len(getEvents()) != 0 {
 		t.Fatalf("SECURITY S3: kb.gap.detected must NOT fire before k=3, got %+v", getEvents())
@@ -483,7 +498,8 @@ func TestLivingKB_KnowledgeGaps_S3_KAnonymity_And_AdminGate(t *testing.T) {
 
 	// 4. User 3 searches same query -> unique_askers=3 -> UNLOCKED + emits kb.gap.detected!
 	resp, raw = tk.AuthRequest(t, u3, http.MethodPost, "/api/v1/spaces/"+sp.Slug+"/kb/search", map[string]any{
-		"query": sensitiveQuery,
+		"query":         sensitiveQuery,
+		"context_scope": "public",
 	})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("u3 search expected 200, got %d: %s", resp.StatusCode, raw)

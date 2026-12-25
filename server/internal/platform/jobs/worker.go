@@ -43,6 +43,7 @@ func DefaultQueues() map[string]QueueConfig {
 		QueueHITLResume:         {MaxWorkers: 4},
 		QueueWorkflowAsync:      {MaxWorkers: 2},
 		QueueMeetingsTranscribe: {MaxWorkers: 2},
+		QueueKBGardener:         {MaxWorkers: 4},
 	}
 }
 
@@ -109,6 +110,7 @@ type WorkerPool struct {
 	handlers    map[handlerKey]HandlerFunc
 	started     bool
 	stopped     bool
+	claimCtx    context.Context
 	cancelClaim context.CancelFunc
 	cancelExec  context.CancelFunc
 	execCtx     context.Context
@@ -259,8 +261,9 @@ func (w *WorkerPool) EffectivePollInterval() time.Duration {
 }
 
 // Register binds handler to (queue, kind). Use kind="*" or "" for a queue-wide catch-all handler.
-// If queue was not present in WorkerPoolConfig.Queues and Start has not been called yet,
-// Register adds it with MaxWorkers=1.
+// If queue was not present in WorkerPoolConfig.Queues, Register adds it with MaxWorkers=1;
+// when Start has already been called, a dedicated dispatcher goroutine is launched immediately
+// so dynamically registered handlers can consume jobs without restarting the pool.
 func (w *WorkerPool) Register(queue, kind string, handler HandlerFunc) {
 	if w == nil || handler == nil {
 		return
@@ -273,13 +276,42 @@ func (w *WorkerPool) Register(queue, kind string, handler HandlerFunc) {
 	if k == "" {
 		k = "*"
 	}
+	var (
+		launchDispatcher bool
+		wakeExisting     bool
+		wakeAll          bool
+		claimCtx         context.Context
+		wakeCh           chan struct{}
+	)
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	w.handlers[handlerKey{queue: q, kind: k}] = handler
-	if q != "*" && !w.started {
+	if q != "*" && !w.stopped {
 		if _, exists := w.queues[q]; !exists {
 			w.queues[q] = QueueConfig{MaxWorkers: 1}
+			if w.started && w.claimCtx != nil {
+				wakeCh = make(chan struct{}, 1)
+				w.wakeChans[q] = wakeCh
+				claimCtx = w.claimCtx
+				w.bgWG.Add(1)
+				launchDispatcher = true
+			}
+		} else if w.started {
+			wakeExisting = true
 		}
+	} else if q == "*" && w.started && !w.stopped {
+		wakeAll = true
+	}
+	w.mu.Unlock()
+
+	if launchDispatcher {
+		go func() {
+			defer w.bgWG.Done()
+			w.runQueueDispatcher(claimCtx, q, 1, wakeCh)
+		}()
+	} else if wakeExisting {
+		w.signalQueue(q)
+	} else if wakeAll {
+		w.signalAllQueues()
 	}
 }
 
@@ -306,6 +338,7 @@ func (w *WorkerPool) Start(ctx context.Context) error {
 
 	claimCtx, cancelClaim := context.WithCancel(ctx)
 	execCtx, cancelExec := context.WithCancel(context.Background())
+	w.claimCtx = claimCtx
 	w.cancelClaim = cancelClaim
 	w.cancelExec = cancelExec
 	w.execCtx = execCtx
@@ -429,7 +462,24 @@ func (w *WorkerPool) Enqueue(ctx context.Context, in JobInput) (*Job, error) {
 	if w == nil {
 		return nil, ErrNilPool
 	}
-	return enqueueWithChannel(ctx, w.pool, in, w.channel)
+	return enqueueWithChannel(ctx, w.pool, in, EnqueueOptions{}, w.channel)
+}
+
+// EnqueueWithOptions inserts (or updates when UpdatePendingOnConflict is set) a job
+// on this pool's database and notifies this pool's channel.
+func (w *WorkerPool) EnqueueWithOptions(ctx context.Context, in JobInput, opts EnqueueOptions) (*Job, error) {
+	if w == nil {
+		return nil, ErrNilPool
+	}
+	return enqueueWithChannel(ctx, w.pool, in, opts, w.channel)
+}
+
+// EnqueueDebounced enqueues a sliding-window debounced job on this pool's database.
+func (w *WorkerPool) EnqueueDebounced(ctx context.Context, in JobInput) (*Job, error) {
+	if w == nil {
+		return nil, ErrNilPool
+	}
+	return enqueueWithChannel(ctx, w.pool, in, EnqueueOptions{UpdatePendingOnConflict: true}, w.channel)
 }
 
 // EnqueueTx inserts a job within tx and notifies this pool's channel on commit.
@@ -437,7 +487,24 @@ func (w *WorkerPool) EnqueueTx(ctx context.Context, tx pgx.Tx, in JobInput) (*Jo
 	if w == nil {
 		return nil, ErrNilPool
 	}
-	return enqueueTxWithChannel(ctx, tx, in, w.channel)
+	return enqueueTxWithChannel(ctx, tx, in, EnqueueOptions{}, w.channel)
+}
+
+// EnqueueTxWithOptions inserts (or updates when UpdatePendingOnConflict is set) a job
+// within tx and notifies this pool's channel on commit.
+func (w *WorkerPool) EnqueueTxWithOptions(ctx context.Context, tx pgx.Tx, in JobInput, opts EnqueueOptions) (*Job, error) {
+	if w == nil {
+		return nil, ErrNilPool
+	}
+	return enqueueTxWithChannel(ctx, tx, in, opts, w.channel)
+}
+
+// EnqueueDebouncedTx enqueues a sliding-window debounced job within tx.
+func (w *WorkerPool) EnqueueDebouncedTx(ctx context.Context, tx pgx.Tx, in JobInput) (*Job, error) {
+	if w == nil {
+		return nil, ErrNilPool
+	}
+	return enqueueTxWithChannel(ctx, tx, in, EnqueueOptions{UpdatePendingOnConflict: true}, w.channel)
 }
 
 // GetJob fetches a job by ID from this pool's database.

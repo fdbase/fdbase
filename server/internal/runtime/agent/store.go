@@ -278,6 +278,15 @@ func (s *PGStore) ListRunsByFilter(ctx context.Context, filter ListRunsFilter) (
 		argIdx++
 	}
 
+	if puid := strings.TrimSpace(filter.PrivateConvOwnerUserID); puid != "" {
+		if _, err := uuid.Parse(puid); err != nil {
+			return nil, fmt.Errorf("%w: invalid private_conv_owner_user_id", ErrInvalid)
+		}
+		where = append(where, fmt.Sprintf("(conversation_id IS NULL OR triggered_by_user_id = $%d::uuid)", argIdx))
+		args = append(args, puid)
+		argIdx++
+	}
+
 	limit := filter.Limit
 	if limit <= 0 {
 		limit = 50

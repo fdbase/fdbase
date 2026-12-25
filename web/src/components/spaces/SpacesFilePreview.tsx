@@ -57,7 +57,7 @@ export type ActiveFilePreview =
       refineryStatus?: string;
     }
   | { kind: "image"; entry: FileEntry; sha256?: string; refineryStatus?: string }
-  | { kind: "pdf"; entry: FileEntry; sha256?: string; refineryStatus?: string }
+  | { kind: "pdf"; entry: FileEntry; page?: number; sha256?: string; refineryStatus?: string }
   | { kind: "audio"; entry: FileEntry; sha256?: string; refineryStatus?: string }
   | { kind: "video"; entry: FileEntry; sha256?: string; refineryStatus?: string }
   | { kind: "binary"; entry: FileEntry; sha256?: string; refineryStatus?: string }

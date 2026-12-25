@@ -74,6 +74,25 @@ type WorkflowCredentialOutput struct {
 	Body modworkflows.Credential
 }
 
+type ImportDifyWorkflowBodyInput struct {
+	Slug string `path:"slug"`
+	Body struct {
+		YAML        string `json:"yaml" minLength:"1"`
+		Name        string `json:"name,omitempty"`
+		Description string `json:"description,omitempty"`
+		DryRun      bool   `json:"dry_run,omitempty"`
+		Enabled     *bool  `json:"enabled,omitempty"`
+	}
+}
+
+type ImportDifyWorkflowOutput struct {
+	Body struct {
+		DryRun   bool                          `json:"dry_run"`
+		Result   modworkflows.DifyImportResult `json:"result"`
+		Workflow *modworkflows.Workflow        `json:"workflow,omitempty"`
+	}
+}
+
 func (h *Handler) registerV2Routes(api huma.API) {
 	huma.Register(api, huma.Operation{
 		OperationID: "list-space-workflow-node-catalog",
@@ -268,6 +287,86 @@ func (h *Handler) registerV2Routes(api huma.API) {
 		}
 		out := &httpx.DeletedOutput{}
 		out.Body.Deleted = in.ID
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "import-dify-workflow",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/spaces/{slug}/workflows/import/dify",
+		Summary:     "Import a Dify Workflow/Chatflow DSL YAML (v0.1.x–v0.7.0) with dry-run diagnostics or create a v2 DAG workflow",
+		Tags:        []string{"Workflows"},
+	}, func(ctx context.Context, in *ImportDifyWorkflowBodyInput) (*ImportDifyWorkflowOutput, error) {
+		if len(in.Body.YAML) > modworkflows.MaxDifyYAMLBytes {
+			return nil, httpx.NewCodedError(http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "Dify YAML payload exceeds 2 MiB limit")
+		}
+		if h.Workflows == nil && !in.Body.DryRun {
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "workflows module unavailable")
+		}
+		orgID := httpx.CurrentOrgID(ctx)
+		var spaceID, spaceSlug string
+		if h.Store != nil {
+			sp, err := h.Store.GetSpaceBySlug(ctx, orgID, in.Slug)
+			if err != nil {
+				return nil, httpx.MapErr(err)
+			}
+			if err := httpx.CheckSpacePermission(ctx, h.Auth, sp.ID, auth.PermWrite); err != nil {
+				return nil, err
+			}
+			spaceID = sp.ID
+			spaceSlug = sp.Slug
+		} else {
+			if h.Auth != nil {
+				return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "space store unavailable")
+			}
+			spaceSlug = strings.TrimSpace(in.Slug)
+		}
+
+		res, err := modworkflows.ImportDifyYAML([]byte(in.Body.YAML))
+		if err != nil {
+			return nil, httpx.MapErr(err)
+		}
+		if customName := strings.TrimSpace(in.Body.Name); customName != "" {
+			res.WorkflowName = customName
+		}
+		if customDesc := strings.TrimSpace(in.Body.Description); customDesc != "" {
+			res.Description = customDesc
+		}
+
+		out := &ImportDifyWorkflowOutput{}
+		out.Body.DryRun = in.Body.DryRun
+		out.Body.Result = res
+		if in.Body.DryRun {
+			return out, nil
+		}
+
+		enabledVal := len(res.MissingCredentials) == 0 && len(res.MissingKnowledgeBases) == 0
+		if in.Body.Enabled != nil {
+			enabledVal = *in.Body.Enabled
+		}
+		graphCopy := res.Graph
+		wf, err := h.Workflows.CreateWorkflow(ctx, modworkflows.CreateWorkflowInput{
+			OrgID:         orgID,
+			SpaceID:       spaceID,
+			SpaceSlug:     spaceSlug,
+			Name:          res.WorkflowName,
+			Description:   res.Description,
+			TriggerType:   res.TriggerType,
+			TriggerConfig: res.TriggerConfig,
+			SchemaVersion: 2,
+			Graph:         &graphCopy,
+			Enabled:       &enabledVal,
+		})
+		if err != nil {
+			return nil, httpx.MapErr(err)
+		}
+		if wf.TriggerType == modworkflows.TriggerWebhook && wf.WebhookToken == "" {
+			if rot, rErr := h.Workflows.RotateWebhook(ctx, wf.ID); rErr == nil {
+				wf.WebhookToken = rot.WebhookToken
+				wf.HasWebhookSecret = true
+			}
+		}
+		out.Body.Workflow = &wf
 		return out, nil
 	})
 }

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -373,14 +374,7 @@ func resolveDefaultTrustedPublicKeys(envCSV string, allowUnsigned bool) []ed2551
 	}
 	merged := manifest.OfficialRootPublicKeys()
 	for _, k := range envKeys {
-		dup := false
-		for _, existing := range merged {
-			if bytes.Equal(existing, k) {
-				dup = true
-				break
-			}
-		}
-		if len(k) == ed25519.PublicKeySize && !dup {
+		if len(k) == ed25519.PublicKeySize && !slices.ContainsFunc(merged, func(existing ed25519.PublicKey) bool { return bytes.Equal(existing, k) }) {
 			merged = append(merged, k)
 		}
 	}
@@ -431,9 +425,7 @@ func buildHACallbacks(rt ControlPlaneRuntime, authEvents *auth.EventHub, compute
 				cCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 				defer cancel()
 				if ctrl, ok := extruntime.LookupOne(rt.CordisContainer, CapConversationsRunCtrl); ok && ctrl != nil && sig.ConvID != "" {
-					if err := ctrl.AbortConversation(cCtx, sig.ConvID); err != nil {
-						slog.Warn("ha remote run_cancel local abort failed", "conversation_id", sig.ConvID, "error", err)
-					}
+					_ = ctrl.AbortConversation(cCtx, sig.ConvID)
 				}
 				if ag, ok := extruntime.LookupOne(rt.CordisContainer, CapAgentService); ok && ag != nil && sig.RunID != "" {
 					_, _ = ag.CancelRun(cCtx, sig.RunID, sig.Reason)
@@ -445,9 +437,7 @@ func buildHACallbacks(rt ControlPlaneRuntime, authEvents *auth.EventHub, compute
 				ksCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 				defer cancel()
 				if ctrl, ok := extruntime.LookupOne(rt.CordisContainer, CapConversationsRunCtrl); ok && ctrl != nil {
-					if err := ctrl.KillSwitchAll(ksCtx, sig.OrgID); err != nil {
-						slog.Warn("ha remote kill_switch local execution failed", "org_id", sig.OrgID, "error", err)
-					}
+					_ = ctrl.KillSwitchAll(ksCtx, sig.OrgID)
 				}
 				if ag, ok := extruntime.LookupOne(rt.CordisContainer, CapAgentService); ok && ag != nil {
 					_, _ = ag.KillSwitchAll(ksCtx, sig.OrgID)
