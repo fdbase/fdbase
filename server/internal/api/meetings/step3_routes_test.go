@@ -107,7 +107,7 @@ func TestStep3_HonestSearchActionProposalsAndEvolveDiffHTTP_E2E(t *testing.T) {
 	rrFin := doJSONReq(t, ownerRouter, http.MethodPost, "/api/v1/meetings/capture-sessions/"+cs.ID+"/finalize", map[string]any{
 		"ended_at":        t1.Format(time.RFC3339),
 		"title":           "产品交付评审",
-		"transcript_raw":  "[00:00:10] 林晨: 我们决定推进星河净周系统上线。\n[00:01:00] 陈明: 同意推进星河净周上线。",
+		"transcript_raw":  "[00:00:10] 林晨: 我们决定推进苍空举证系统上线。\n[00:01:00] 陈明: 同意推进苍空举证上线。",
 		"auto_transcribe": false,
 	})
 	if rrFin.Code != http.StatusOK {
@@ -132,7 +132,7 @@ func TestStep3_HonestSearchActionProposalsAndEvolveDiffHTTP_E2E(t *testing.T) {
 	// 3b. Query hitting matches with limit=1 -> status="truncated".
 	rrTrunc := doJSONReq(t, ownerRouter, http.MethodPost, "/api/v1/meetings/search/honest", map[string]any{
 		"space_slug": teamSpace.Slug,
-		"query":      "星河净周",
+		"query":      "苍空举证",
 		"limit":      1,
 	})
 	var truncOut modmeetings.HonestSearchResult
@@ -162,6 +162,36 @@ func TestStep3_HonestSearchActionProposalsAndEvolveDiffHTTP_E2E(t *testing.T) {
 	_ = json.Unmarshal(rrPriv.Body.Bytes(), &privOut)
 	if privOut.Status != modmeetings.HonestStatusPrivacyOff || len(privOut.Matches) != 0 {
 		t.Fatalf("expected privacy_off, got %+v", privOut)
+	}
+
+	// 3d. Explicit personal-* space_slug / space_ids without include_private_personal=true MUST return privacy_off (zero leak).
+	rrDirectPers := doJSONReq(t, ownerRouter, http.MethodPost, "/api/v1/meetings/search/honest", map[string]any{
+		"space_slug": persSpace.Slug,
+		"query":      "年度晋升自评",
+	})
+	var directPersOut modmeetings.HonestSearchResult
+	_ = json.Unmarshal(rrDirectPers.Body.Bytes(), &directPersOut)
+	if directPersOut.Status != modmeetings.HonestStatusPrivacyOff || len(directPersOut.Matches) != 0 {
+		t.Fatalf("expected explicit personal-* query without include_private_personal to return privacy_off, got %+v", directPersOut)
+	}
+	rrDirectPersIDs := doJSONReq(t, ownerRouter, http.MethodPost, "/api/v1/meetings/search/honest", map[string]any{
+		"space_ids": []string{persSpace.ID},
+		"query":     "年度晋升自评",
+	})
+	var directPersIDsOut modmeetings.HonestSearchResult
+	_ = json.Unmarshal(rrDirectPersIDs.Body.Bytes(), &directPersIDsOut)
+	if directPersIDsOut.Status != modmeetings.HonestStatusPrivacyOff || len(directPersIDsOut.Matches) != 0 {
+		t.Fatalf("expected space_ids=[personal-*] without include_private_personal to return privacy_off, got %+v", directPersIDsOut)
+	}
+	rrDirectPersOptIn := doJSONReq(t, ownerRouter, http.MethodPost, "/api/v1/meetings/search/honest", map[string]any{
+		"space_slug":               persSpace.Slug,
+		"query":                    "年度晋升自评",
+		"include_private_personal": true,
+	})
+	var directPersOptInOut modmeetings.HonestSearchResult
+	_ = json.Unmarshal(rrDirectPersOptIn.Body.Bytes(), &directPersOptInOut)
+	if directPersOptInOut.Status != modmeetings.HonestStatusFound || len(directPersOptInOut.Matches) != 1 {
+		t.Fatalf("expected explicit personal-* with include_private_personal=true to return found, got %+v", directPersOptInOut)
 	}
 
 	// 4. Action Proposals HTTP routes: invalid evidence_uri -> 400; valid -> 201 + GET list.
@@ -203,15 +233,15 @@ func TestStep3_HonestSearchActionProposalsAndEvolveDiffHTTP_E2E(t *testing.T) {
 
 	// 5. Evolve-diff HTTP route -> queues candidate -> apply approves into glossary!
 	rrDiff := doJSONReq(t, ownerRouter, http.MethodPost, "/api/v1/meetings/"+fin.MeetingID+"/evolve-diff", map[string]any{
-		"raw_text":    "我们决定推进星河净周系统上线。",
-		"edited_text": "我们决定推进星核境舟系统上线。",
+		"raw_text":    "我们决定推进苍空举证系统上线。",
+		"edited_text": "我们决定推进苍穹矩阵系统上线。",
 	})
 	if rrDiff.Code != http.StatusOK {
 		t.Fatalf("evolve-diff failed: %d %s", rrDiff.Code, rrDiff.Body.String())
 	}
 	var diffOut modmeetings.EvolveDiffResult
 	_ = json.Unmarshal(rrDiff.Body.Bytes(), &diffOut)
-	if diffOut.QueuedCount != 1 || diffOut.Candidates[0].WrongText != "河净周" || diffOut.Candidates[0].RightText != "核境舟" {
+	if diffOut.QueuedCount != 1 || diffOut.Candidates[0].WrongText != "空举证" || diffOut.Candidates[0].RightText != "穹矩阵" {
 		t.Fatalf("unexpected evolve-diff output: %+v", diffOut)
 	}
 

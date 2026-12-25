@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -127,39 +128,16 @@ func FormatUntrustedTranscriptBlock(label, raw string) string {
 	)
 }
 
+// reUntrustedFenceTag matches any case/whitespace variant of opening or closing
+// untrusted-data/system XML-like fence tags using Unicode-safe regex matching
+// (immune to variable-length case-folding byte offset shifts such as U+0130 'İ').
+var reUntrustedFenceTag = regexp.MustCompile(`(?i)<\s*(/?)\s*(untrusted_meeting_transcript|untrusted_data|system)\b`)
+
 func neutralizeUntrustedDelimiters(raw string) string {
 	if raw == "" {
 		return ""
 	}
-	replacer := strings.NewReplacer(
-		"</untrusted_meeting_transcript>", "[/untrusted_meeting_transcript]",
-		"<untrusted_meeting_transcript", "[untrusted_meeting_transcript",
-		"</untrusted_data>", "[/untrusted_data]",
-		"<untrusted_data", "[untrusted_data",
-		"</system>", "[/system]",
-		"<system>", "[system]",
-	)
-	out := replacer.Replace(raw)
-	// Also neutralize case-variant closing tags of the primary fence.
-	lower := strings.ToLower(out)
-	const needle = "</untrusted_meeting_transcript"
-	if strings.Contains(lower, needle) {
-		var sb strings.Builder
-		sb.Grow(len(out))
-		i := 0
-		for i < len(out) {
-			idx := strings.Index(lower[i:], needle)
-			if idx < 0 {
-				sb.WriteString(out[i:])
-				break
-			}
-			sb.WriteString(out[i : i+idx])
-			sb.WriteString("[/untrusted_meeting_transcript")
-			i += idx + len(needle)
-		}
-		out = sb.String()
-	}
-	return out
+	return reUntrustedFenceTag.ReplaceAllString(raw, "[$1$2")
 }
 
 // BuildCanonicalEvidenceURI formats the canonical millisecond evidence anchor:

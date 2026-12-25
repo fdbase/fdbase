@@ -3,13 +3,17 @@ package meetingswire
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/fdbase/fdbase/server/internal/compose/ontologywire"
 	"github.com/fdbase/fdbase/server/internal/compose/providers"
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/internal/modules/meetings"
 	"github.com/fdbase/fdbase/server/internal/modules/ontology"
@@ -82,9 +86,9 @@ func TestActionApprovalBridge_RealApprovalsAndOntologyE2E(t *testing.T) {
 						Kind: extsdk.EffectEmitEvent,
 						Type: "crm.deal.stage_updated",
 						Payload: map[string]any{
-							"deal_id":      "=params.deal_id",
-							"stage":        "=params.stage",
-							"evidence_uri": "=params.evidence_uri",
+							"deal_id":      "${params.deal_id}",
+							"stage":        "${params.stage}",
+							"evidence_uri": "${params.evidence_uri}",
 						},
 					},
 				},
@@ -190,11 +194,83 @@ func TestActionApprovalBridge_RealApprovalsAndOntologyE2E(t *testing.T) {
 	}
 	select {
 	case data := <-crmEvtCh:
-		if !strings.Contains(data, "action://crm/update_deal_stage") || !strings.Contains(data, prop.ApprovalID) {
-			t.Fatalf("unexpected crm.deal.stage_updated payload: %s", data)
+		if !strings.Contains(data, "action://crm/update_deal_stage") || !strings.Contains(data, prop.ApprovalID) ||
+			!strings.Contains(data, "deal_2026") || !strings.Contains(data, "closed_won") || !strings.Contains(data, evURI) {
+			t.Fatalf("expected interpolated deal_2026/closed_won/evidence_uri in crm.deal.stage_updated payload, got: %s", data)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("expected crm.deal.stage_updated domain event emitted by Ontology Action execution")
+	}
+
+	// Fail-closed security checks (Blocker S1):
+	// 1. Replay of the already-consumed PreApprovedID MUST fail closed with ErrConflict in ontology.ExecuteAction!
+	if _, rErr := ontSvc.ExecuteAction(ctx, k.Org.ID, sp.ID, sp.Slug, extsdk.Principal{
+		UserID: approver.User.ID, OrgID: k.Org.ID, SpaceSlug: sp.Slug, Role: extsdk.RoleAdmin,
+		Scopes: []string{"space:read", "space:write", "ontology:execute"},
+	}, ontology.ActionExecuteInput{
+		Namespace:     "crm",
+		ActionType:    "update_deal_stage",
+		Parameters:    map[string]any{"deal_id": "deal_replay", "stage": "closed_won"},
+		PreApprovedID: prop.ApprovalID,
+	}); !errors.Is(rErr, ontology.ErrConflict) {
+		t.Fatalf("expected ErrConflict on PreApprovedID replay, got %v", rErr)
+	}
+
+	// 2. Forged non-existent PreApprovedID MUST fail closed with ErrForbidden in ontology.ExecuteAction!
+	if _, fErr := ontSvc.ExecuteAction(ctx, k.Org.ID, sp.ID, sp.Slug, extsdk.Principal{
+		UserID: approver.User.ID, OrgID: k.Org.ID, SpaceSlug: sp.Slug, Role: extsdk.RoleAdmin,
+		Scopes: []string{"space:read", "space:write", "ontology:execute"},
+	}, ontology.ActionExecuteInput{
+		Namespace:     "crm",
+		ActionType:    "update_deal_stage",
+		Parameters:    map[string]any{"deal_id": "deal_forged", "stage": "closed_won"},
+		PreApprovedID: uuid.NewString(),
+	}); !errors.Is(fErr, ontology.ErrForbidden) {
+		t.Fatalf("expected ErrForbidden on forged PreApprovedID, got %v", fErr)
+	}
+
+	// 3. ActionApprovalBridge.ExecuteOntologyAction MUST fail closed on mismatched actor, missing approval, or wrong proposal_id!
+	if _, bErr := bridge.ExecuteOntologyAction(ctx, contracts.MeetingActionExecuteRequest{
+		OrgID:       k.Org.ID,
+		SpaceID:     sp.ID,
+		SpaceSlug:   sp.Slug,
+		ProposalID:  prop.ID,
+		MeetingID:   mtg.ID,
+		ActionURI:   "action://crm/update_deal_stage",
+		EvidenceURI: evURI,
+		Payload:     map[string]any{"deal_id": "deal_2026", "stage": "closed_won"},
+		ActorUserID: k.Owner.User.ID, // Not the approver (approver.User.ID decided it)!
+		ApprovalID:  prop.ApprovalID,
+	}); bErr == nil {
+		t.Fatal("expected ExecuteOntologyAction to fail closed when ActorUserID != approval.DecidedBy")
+	}
+	if _, bErr := bridge.ExecuteOntologyAction(ctx, contracts.MeetingActionExecuteRequest{
+		OrgID:       k.Org.ID,
+		SpaceID:     sp.ID,
+		SpaceSlug:   sp.Slug,
+		ProposalID:  uuid.NewString(), // Wrong proposal_id!
+		MeetingID:   mtg.ID,
+		ActionURI:   "action://crm/update_deal_stage",
+		EvidenceURI: evURI,
+		Payload:     map[string]any{"deal_id": "deal_2026", "stage": "closed_won"},
+		ActorUserID: approver.User.ID,
+		ApprovalID:  prop.ApprovalID,
+	}); bErr == nil {
+		t.Fatal("expected ExecuteOntologyAction to fail closed on proposal_id mismatch")
+	}
+	if _, bErr := bridge.ExecuteOntologyAction(ctx, contracts.MeetingActionExecuteRequest{
+		OrgID:       k.Org.ID,
+		SpaceID:     sp.ID,
+		SpaceSlug:   sp.Slug,
+		ProposalID:  prop.ID,
+		MeetingID:   mtg.ID,
+		ActionURI:   "action://crm/update_deal_stage",
+		EvidenceURI: evURI,
+		Payload:     map[string]any{"deal_id": "deal_2026", "stage": "closed_won"},
+		ActorUserID: "", // Missing actor must fail closed (no fallback to system:meetings)!
+		ApprovalID:  prop.ApprovalID,
+	}); bErr == nil {
+		t.Fatal("expected ExecuteOntologyAction to fail closed on empty ActorUserID")
 	}
 
 	execs, err := ontSvc.ListActionExecutions(ctx, sp.ID, "crm", 10)

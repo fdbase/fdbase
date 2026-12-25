@@ -570,8 +570,18 @@ func (s *Service) OnApprovalDecided(ctx context.Context, evt extsdk.ApprovalEven
 	if s == nil || s.pool == nil || strings.TrimSpace(evt.ApprovalID) == "" {
 		return nil
 	}
+	if kind := strings.TrimSpace(evt.Kind); kind != "" && kind != ApprovalKindMeetingActionProposal {
+		return nil
+	}
 	if _, err := uuid.Parse(strings.TrimSpace(evt.ApprovalID)); err != nil {
 		return nil
+	}
+	var spaceFilterArg any
+	if sid := strings.TrimSpace(evt.SpaceID); sid != "" {
+		if _, err := uuid.Parse(sid); err != nil {
+			return fmt.Errorf("%w: invalid approval event space_id %q", ErrInvalidInput, evt.SpaceID)
+		}
+		spaceFilterArg = sid
 	}
 
 	decidedAt := evt.DecidedAt
@@ -583,6 +593,9 @@ func (s *Service) OnApprovalDecided(ctx context.Context, evt extsdk.ApprovalEven
 
 	targetStatus := ProposalStatusRejected
 	if strings.EqualFold(strings.TrimSpace(evt.Status), "approved") {
+		if strings.TrimSpace(evt.ActorID) == "" {
+			return fmt.Errorf("%w: approved event missing actor_id", ErrInvalidInput)
+		}
 		targetStatus = ProposalStatusApproved
 	}
 
@@ -606,10 +619,11 @@ func (s *Service) OnApprovalDecided(ctx context.Context, evt extsdk.ApprovalEven
 		FROM spaces sp
 		WHERE p.space_id = sp.id
 		  AND p.approval_id = $1::uuid
+		  AND ($6::uuid IS NULL OR p.space_id = $6::uuid)
 		  AND p.status = 'pending_approval'
 		RETURNING p.id::text, p.org_id::text, p.space_id::text, sp.slug,
 		          p.meeting_id::text, p.action_uri, p.evidence_uri, COALESCE(p.payload_json, '{}'::jsonb)
-	`, evt.ApprovalID, targetStatus, nullableUUIDArg(evt.ActorID), decidedAt, "approval "+evt.Status).Scan(
+	`, evt.ApprovalID, targetStatus, nullableUUIDArg(evt.ActorID), decidedAt, "approval "+evt.Status, spaceFilterArg).Scan(
 		&proposalID, &orgID, &spaceID, &spaceSlug,
 		&meetingID, &actionURI, &evidenceURI, &payloadRaw,
 	)

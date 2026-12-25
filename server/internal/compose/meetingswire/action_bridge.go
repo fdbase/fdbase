@@ -2,6 +2,7 @@ package meetingswire
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -107,18 +108,23 @@ func (b *ActionApprovalBridge) CreateApproval(ctx context.Context, req contracts
 	}, nil
 }
 
-// ExecuteOntologyAction executes the approved canonical `action://<namespace>/<action_type>`
-// against Open Enterprise Ontology with PreApprovedID bound to the granted L1 approval.
+// ExecuteOntologyAction strictly verifies the Layer 1 core/approvals record (fail-closed on
+// missing/unapproved/mismatched org/space/proposal/action_uri/decider) and executes the canonical
+// `action://<namespace>/<action_type>` against Open Enterprise Ontology with PreApprovedID bound.
 func (b *ActionApprovalBridge) ExecuteOntologyAction(ctx context.Context, req contracts.MeetingActionExecuteRequest) (*contracts.MeetingActionExecuteResult, error) {
 	if b == nil {
 		return nil, errors.New("meetingswire: action approval bridge is nil")
 	}
 	b.mu.RLock()
+	apvSvc := b.approvals
 	ontSvc := b.ontology
 	authSvc := b.auth
 	b.mu.RUnlock()
 	if ontSvc == nil {
 		return nil, errors.New("meetingswire: ontology module unavailable")
+	}
+	if apvSvc == nil {
+		return nil, errors.New("meetingswire: core/approvals service unavailable")
 	}
 
 	parsedURI, err := extsdk.ParseActionURI(strings.TrimSpace(req.ActionURI))
@@ -126,23 +132,65 @@ func (b *ActionApprovalBridge) ExecuteOntologyAction(ctx context.Context, req co
 		return nil, fmt.Errorf("meetingswire: parse action_uri: %w", err)
 	}
 
+	approvalID := strings.TrimSpace(req.ApprovalID)
+	orgID := strings.TrimSpace(req.OrgID)
+	spaceID := strings.TrimSpace(req.SpaceID)
+	proposalID := strings.TrimSpace(req.ProposalID)
+	actorID := strings.TrimSpace(req.ActorUserID)
+	if approvalID == "" || orgID == "" || spaceID == "" || proposalID == "" || actorID == "" {
+		return nil, errors.New("meetingswire: approval_id, org_id, space_id, proposal_id, and actor_user_id are required")
+	}
+
+	// Live-verify the Layer 1 approval record (fail-closed against forgery, cross-tenant, or wrong proposal/action).
+	apv, err := apvSvc.Get(ctx, approvalID)
+	if err != nil {
+		return nil, fmt.Errorf("meetingswire: verify approval %s: %w", approvalID, err)
+	}
+	if apv.Status != approvals.StatusApproved {
+		return nil, fmt.Errorf("meetingswire: approval %s is not approved (status=%s)", approvalID, apv.Status)
+	}
+	if apv.Kind != meetings.ApprovalKindMeetingActionProposal {
+		return nil, fmt.Errorf("meetingswire: approval %s kind %q != %q", approvalID, apv.Kind, meetings.ApprovalKindMeetingActionProposal)
+	}
+	if apv.OrgID != orgID || apv.SpaceID != spaceID {
+		return nil, fmt.Errorf("meetingswire: approval %s org/space mismatch", approvalID)
+	}
+	decidedBy := strings.TrimSpace(apv.DecidedBy)
+	if decidedBy == "" || decidedBy != actorID {
+		return nil, fmt.Errorf("meetingswire: approval %s decided_by mismatch", approvalID)
+	}
+	var apvPayload map[string]any
+	if err := json.Unmarshal(apv.Payload, &apvPayload); err != nil {
+		return nil, fmt.Errorf("meetingswire: decode approval %s payload: %w", approvalID, err)
+	}
+	boundProposal, _ := apvPayload["proposal_id"].(string)
+	boundAction, _ := apvPayload["action_uri"].(string)
+	if strings.TrimSpace(boundProposal) != proposalID || strings.TrimSpace(boundAction) != parsedURI.String() {
+		return nil, fmt.Errorf("meetingswire: approval %s proposal/action binding mismatch", approvalID)
+	}
+
+	// Fail-closed principal & role resolution: never fall back to system:meetings or default RoleMember.
 	role := normalizePrincipalRole(req.ActorRole)
-	userID := strings.TrimSpace(req.ActorUserID)
-	if authSvc != nil && userID != "" && role == "" {
-		if u, uErr := authSvc.GetUser(ctx, userID); uErr == nil {
-			role = normalizePrincipalRole(u.Role)
+	if authSvc != nil {
+		u, uErr := authSvc.GetUser(ctx, actorID)
+		if uErr != nil {
+			return nil, fmt.Errorf("meetingswire: resolve approving actor %s: %w", actorID, uErr)
 		}
+		if u.Status != auth.StatusActive {
+			return nil, fmt.Errorf("meetingswire: approving actor %s is not active", actorID)
+		}
+		if u.OrgID != "" && u.OrgID != orgID {
+			return nil, fmt.Errorf("meetingswire: approving actor %s org mismatch", actorID)
+		}
+		role = normalizePrincipalRole(u.Role)
 	}
 	if role == "" {
-		role = extsdk.RoleMember
-	}
-	if userID == "" {
-		userID = "system:meetings"
+		return nil, fmt.Errorf("meetingswire: approving actor %s has unrecognized role", actorID)
 	}
 
 	principal := extsdk.Principal{
-		UserID:    userID,
-		OrgID:     strings.TrimSpace(req.OrgID),
+		UserID:    actorID,
+		OrgID:     orgID,
 		SpaceSlug: strings.TrimSpace(req.SpaceSlug),
 		Role:      role,
 		Scopes:    []string{"space:read", "space:write", "ontology:execute"},

@@ -128,44 +128,47 @@ func (s *Service) PromoteMeeting(ctx context.Context, in PromoteMeetingInput) (*
 
 	piiRedactedCount := 0
 	if in.RedactPII {
-		if redactor := s.resolvePIIRedactor(); redactor != nil {
-			redactStr := func(v string) string {
-				if strings.TrimSpace(v) == "" {
-					return v
-				}
-				out, cnt := redactor.RedactText(v)
-				piiRedactedCount += cnt
-				return out
-			}
-			title = redactStr(title)
-			transcriptMD = redactStr(transcriptMD)
-			userNotesMD = redactStr(userNotesMD)
-			enhancedMD = redactStr(enhancedMD)
-			summary.Overview = redactStr(summary.Overview)
-			for i := range summary.KeyPoints {
-				summary.KeyPoints[i] = redactStr(summary.KeyPoints[i])
-			}
-			for i := range summary.Decisions {
-				summary.Decisions[i] = redactStr(summary.Decisions[i])
-			}
-			for i := range summary.Risks {
-				summary.Risks[i] = redactStr(summary.Risks[i])
-			}
-			for i := range segments {
-				segments[i].Text = redactStr(segments[i].Text)
-				segments[i].BookmarkNote = redactStr(segments[i].BookmarkNote)
-			}
-			for i := range rawSegments {
-				rawSegments[i].Text = redactStr(rawSegments[i].Text)
-			}
-			for i := range chapters {
-				chapters[i].Title = redactStr(chapters[i].Title)
-				chapters[i].Summary = redactStr(chapters[i].Summary)
-			}
-			for i := range actionItems {
-				actionItems[i].Title = redactStr(actionItems[i].Title)
-			}
+		redactor := s.resolvePIIRedactor()
+		if redactor == nil {
+			return nil, fmt.Errorf("%w: redact_pii requested but PII redactor is not configured", ErrInvalidInput)
 		}
+		redactStr := func(v string) string {
+			if strings.TrimSpace(v) == "" {
+				return v
+			}
+			out, cnt := redactor.RedactText(v)
+			piiRedactedCount += cnt
+			return out
+		}
+		title = redactStr(title)
+		transcriptMD = redactStr(transcriptMD)
+		userNotesMD = redactStr(userNotesMD)
+		enhancedMD = redactStr(enhancedMD)
+		summary.Overview = redactStr(summary.Overview)
+		for i := range summary.KeyPoints {
+			summary.KeyPoints[i] = redactStr(summary.KeyPoints[i])
+		}
+		for i := range summary.Decisions {
+			summary.Decisions[i] = redactStr(summary.Decisions[i])
+		}
+		for i := range summary.Risks {
+			summary.Risks[i] = redactStr(summary.Risks[i])
+		}
+		for i := range segments {
+			segments[i].Text = redactStr(segments[i].Text)
+			segments[i].BookmarkNote = redactStr(segments[i].BookmarkNote)
+		}
+		for i := range rawSegments {
+			rawSegments[i].Text = redactStr(rawSegments[i].Text)
+		}
+		for i := range chapters {
+			chapters[i].Title = redactStr(chapters[i].Title)
+			chapters[i].Summary = redactStr(chapters[i].Summary)
+		}
+		for i := range actionItems {
+			actionItems[i].Title = redactStr(actionItems[i].Title)
+		}
+		keywords = extractKeywordsFromSegments(segments, 12)
 	}
 
 	speakerMatches := map[string]ASRPluginSpeakerMatch{}

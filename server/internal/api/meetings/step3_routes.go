@@ -112,10 +112,19 @@ func (h *Handler) registerStep3Routes(api huma.API) {
 					Matches: []modmeetings.HonestSearchHit{},
 				}}, nil
 			}
+			if !in.Body.IncludePrivatePersonal && strings.HasPrefix(strings.ToLower(sp.Slug), "personal-") {
+				return &HonestSearchMeetingsOutput{Body: modmeetings.HonestSearchResult{
+					Status:  modmeetings.HonestStatusPrivacyOff,
+					Message: "Private personal-* space is isolated unless include_private_personal=true.",
+					Query:   q,
+					Matches: []modmeetings.HonestSearchHit{},
+				}}, nil
+			}
 			primarySpaceID = sp.ID
 			primarySpaceSlug = sp.Slug
 			targetSpaceIDs = append(targetSpaceIDs, sp.ID)
 		} else if len(in.Body.SpaceIDs) > 0 {
+			skippedPersonal := 0
 			for _, sid := range in.Body.SpaceIDs {
 				sp, err := h.resolveOrgSpace(ctx, sid, "")
 				if err != nil {
@@ -124,9 +133,21 @@ func (h *Handler) registerStep3Routes(api huma.API) {
 				if permErr := httpx.CheckSpacePermission(ctx, h.Auth, sp.ID, auth.PermRead); permErr != nil {
 					continue
 				}
+				if !in.Body.IncludePrivatePersonal && strings.HasPrefix(strings.ToLower(sp.Slug), "personal-") {
+					skippedPersonal++
+					continue
+				}
 				targetSpaceIDs = append(targetSpaceIDs, sp.ID)
 			}
 			if len(targetSpaceIDs) == 0 {
+				if skippedPersonal > 0 {
+					return &HonestSearchMeetingsOutput{Body: modmeetings.HonestSearchResult{
+						Status:  modmeetings.HonestStatusPrivacyOff,
+						Message: "Private personal-* spaces are isolated unless include_private_personal=true.",
+						Query:   q,
+						Matches: []modmeetings.HonestSearchHit{},
+					}}, nil
+				}
 				return &HonestSearchMeetingsOutput{Body: modmeetings.HonestSearchResult{
 					Status:  modmeetings.HonestStatusNoPermission,
 					Message: "Access denied: no authorized space among requested space_ids.",
