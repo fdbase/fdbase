@@ -7,7 +7,6 @@ import { ToneDialog } from "@/components/ui/dialog";
 import { ToneInput } from "@/components/ui/input";
 import { ToneL2Disclosure } from "@/components/ui/l2-disclosure";
 import { ToneLabel } from "@/components/ui/label";
-import { useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import { deriveIdentifierFromName, shouldIgnoreEnterForIME } from "@/lib/tables-ux";
 import type { TableSummary } from "@/types";
@@ -32,7 +31,6 @@ export function TablesCrudDialogs({
   tableDetail,
 }: TablesCrudDialogsProps) {
   const { toneLocale, t } = useI18n();
-  const td = useDataT();
   const imeComposingRef = useRef(false);
   const imeLastEndAtRef = useRef(0);
 
@@ -153,7 +151,7 @@ export function TablesCrudDialogs({
                   }}
                   placeholder={
                     deriveIdentifierFromName(sm.newTableName, "slug") ||
-                    td("tables.ext.tableSlugAutoHint")
+                    t("tables.ext.tableSlugAutoHint")
                   }
                   className="font-mono"
                 />
@@ -200,7 +198,7 @@ export function TablesCrudDialogs({
           if (!sm.renamingTable) sm.setRenameTableOpen(false);
         }}
         closeDisabled={sm.renamingTable}
-        title={td("tables.ext.renameTable")}
+        title={t("tables.ext.renameTable")}
         maxWidth="sm"
         footer={
           <>
@@ -263,7 +261,7 @@ export function TablesCrudDialogs({
           if (!sv.savingView) sv.setSaveViewOpen(false);
         }}
         closeDisabled={sv.savingView}
-        title={td("tables.ext.saveViewTitle")}
+        title={t("tables.ext.saveViewTitle")}
         maxWidth="sm"
         footer={
           <>
@@ -289,7 +287,7 @@ export function TablesCrudDialogs({
       >
         <div className="space-y-1.5">
           <ToneLabel htmlFor="save-view-name" required>
-            {td("tables.ext.saveView")}
+            {t("tables.ext.saveView")}
           </ToneLabel>
           <ToneInput
             id="save-view-name"
@@ -316,7 +314,7 @@ export function TablesCrudDialogs({
                 void sv.handleSaveAsNewView();
               }
             }}
-            placeholder={td("tables.ext.viewNamePlaceholder")}
+            placeholder={t("tables.ext.viewNamePlaceholder")}
           />
         </div>
       </ToneDialog>
@@ -327,10 +325,10 @@ export function TablesCrudDialogs({
           if (!sv.deletingView) sv.setPendingDeleteView(null);
         }}
         onConfirm={() => void sv.handleConfirmDeleteView()}
-        title={td("tables.ext.deleteView")}
+        title={t("tables.ext.deleteView")}
         message={
           sv.pendingDeleteView
-            ? td("tables.ext.deleteViewConfirm", { name: sv.pendingDeleteView.name })
+            ? t("tables.ext.deleteViewConfirm", { name: sv.pendingDeleteView.name })
             : undefined
         }
         confirmLabel={t("common.delete")}
@@ -346,8 +344,8 @@ export function TablesCrudDialogs({
           if (!rc.bulkDeleting) rc.setBulkDeleteOpen(false);
         }}
         onConfirm={() => void rc.handleBulkDeleteSelected()}
-        title={td("tables.ext.bulkDelete")}
-        message={td("tables.ext.bulkDeleteConfirm", { count: selectedCount })}
+        title={t("tables.ext.bulkDelete")}
+        message={t("tables.ext.bulkDeleteConfirm", { count: selectedCount })}
         confirmLabel={t("common.delete")}
         cancelLabel={t("common.cancel")}
         destructive
@@ -363,10 +361,10 @@ export function TablesCrudDialogs({
         onConfirm={() => {
           if (rc.pendingDeleteRecord) void rc.handleDeleteSingleRecord(rc.pendingDeleteRecord);
         }}
-        title={td("tables.ext.deleteRow")}
+        title={t("tables.ext.deleteRow")}
         message={
           rc.pendingDeleteRecord
-            ? td("tables.ext.deleteRowConfirm", { num: rc.pendingDeleteRecord.auto_number })
+            ? t("tables.ext.deleteRowConfirm", { num: rc.pendingDeleteRecord.auto_number })
             : undefined
         }
         confirmLabel={t("common.delete")}
@@ -382,9 +380,9 @@ export function TablesCrudDialogs({
           if (!sm.deletingTable) sm.setDeleteTableOpen(false);
         }}
         onConfirm={() => void sm.handleDeleteTable()}
-        title={td("tables.ext.deleteTable")}
+        title={t("tables.ext.deleteTable")}
         message={
-          tableDetail ? td("tables.ext.deleteTableConfirm", { name: tableDetail.name }) : undefined
+          tableDetail ? t("tables.ext.deleteTableConfirm", { name: tableDetail.name }) : undefined
         }
         confirmLabel={t("common.delete")}
         cancelLabel={t("common.cancel")}

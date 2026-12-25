@@ -10,7 +10,7 @@ import {
 import { api } from "@/api";
 import type { SourceBboxTarget } from "@/components/SourceBboxViewer";
 import { toneToast } from "@/components/ui/toaster";
-import { apiData, sanitizeBatchOperationForServer, type useDataT } from "@/lib/api-data";
+import { apiData, sanitizeBatchOperationForServer } from "@/lib/api-data";
 import { formatHumanError } from "@/lib/human-error";
 import type { useI18n } from "@/lib/i18n";
 import { buildFdbUri, type FdbNavigateHandler } from "@/lib/navigation";
@@ -46,7 +46,6 @@ interface UseTableAiDiffBatchesArgs {
   onNavigateUri?: FdbNavigateHandler;
   locale: "zh-CN" | "en";
   t: ReturnType<typeof useI18n>["t"];
-  td: ReturnType<typeof useDataT>;
 }
 
 export function useTableAiDiffBatches({
@@ -69,7 +68,6 @@ export function useTableAiDiffBatches({
   onNavigateUri,
   locale,
   t,
-  td,
 }: UseTableAiDiffBatchesArgs) {
   const [deepLinkedRecord, setDeepLinkedRecord] = useState<TableRecord | null>(null);
   const [detailRecordId, setDetailRecordId] = useState<string | null>(initialRecordId ?? null);
@@ -170,7 +168,7 @@ export function useTableAiDiffBatches({
   ) {
     if (!selectedTableId || !stagedBatch || committingBatch) return;
     if (acceptedRowKeys.size === 0) {
-      const msg = td("tables.ext.diffNoneSelected");
+      const msg = t("tables.ext.diffNoneSelected");
       setDiffError(msg);
       toneToast.error(msg);
       return;
@@ -233,7 +231,7 @@ export function useTableAiDiffBatches({
     setPendingBatches((prev) => prev.filter((b) => b.batch_id !== targetBatchId));
     setSelectedBatchId(null);
     setDiffError(null);
-    toneToast.success(td("tables.ext.diffDiscardedToast"));
+    toneToast.success(t("tables.ext.diffDiscardedToast"));
   }
 
   async function handleUndoBatch(batchId: string): Promise<boolean> {
@@ -275,14 +273,14 @@ export function useTableAiDiffBatches({
       kind: "table",
       target: selectedTableId,
     });
-    const prompt = td("tables.ext.askAiTablePrompt", {
+    const prompt = t("tables.ext.askAiTablePrompt", {
       uri,
       name: tableDetail?.name || t("tables.title"),
     });
     onNavigateUri(
       `fdb://${encodeURIComponent(selectedSpaceSlug)}/conversation?prompt=${encodeURIComponent(prompt)}`,
     );
-  }, [onNavigateUri, selectedSpaceSlug, selectedTableId, t, tableDetail?.name, td]);
+  }, [onNavigateUri, selectedSpaceSlug, selectedTableId, t, tableDetail?.name]);
 
   return {
     deepLinkedRecord,

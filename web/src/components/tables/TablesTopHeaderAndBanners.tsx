@@ -28,7 +28,7 @@ import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneTabs, type ToneTabItem } from "@/components/ui/tabs";
 import { ToneTooltip } from "@/components/ui/tooltip";
 import { TablesMatrixIllustration } from "@/components/visuals/WorkspaceIllustrations";
-import { apiData, useDataT } from "@/lib/api-data";
+import { apiData } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import type { SpaceSummary, TableSummary } from "@/types";
 
@@ -82,7 +82,6 @@ export function TablesTopHeaderAndBanners({
   onDismissError,
 }: TablesTopHeaderAndBannersProps) {
   const { toneLocale, t } = useI18n();
-  const td = useDataT();
   const hasStagedBatch = Boolean(ai.stagedBatch);
 
   const spaceOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
@@ -128,7 +127,7 @@ export function TablesTopHeaderAndBanners({
             },
             {
               id: "rename-table-menu",
-              label: td("tables.ext.renameTable"),
+              label: t("tables.ext.renameTable"),
               icon: (
                 <Pencil
                   className="h-3.5 w-3.5"
@@ -145,7 +144,7 @@ export function TablesTopHeaderAndBanners({
               ? [
                   {
                     id: "ask-ai-table",
-                    label: td("tables.ext.askAiTableBtn"),
+                    label: t("tables.ext.askAiTableBtn"),
                     icon: (
                       <Cpu
                         className="h-3.5 w-3.5"
@@ -159,7 +158,7 @@ export function TablesTopHeaderAndBanners({
               : []),
             {
               id: "save-view-menu",
-              label: td("tables.ext.saveViewAs"),
+              label: t("tables.ext.saveViewAs"),
               icon: (
                 <BookmarkPlus
                   className="h-3.5 w-3.5"
@@ -175,7 +174,7 @@ export function TablesTopHeaderAndBanners({
             { type: "separator" },
             {
               id: "import-data",
-              label: td("tables.ext.importData"),
+              label: t("tables.ext.importData"),
               icon: (
                 <Upload
                   className="h-3.5 w-3.5"
@@ -187,7 +186,7 @@ export function TablesTopHeaderAndBanners({
             },
             {
               id: "export-csv",
-              label: td("tables.ext.exportCsv"),
+              label: t("tables.ext.exportCsv"),
               icon: (
                 <Download
                   className="h-3.5 w-3.5"
@@ -223,7 +222,7 @@ export function TablesTopHeaderAndBanners({
                   {
                     type: "submenu" as const,
                     id: "sample-kits",
-                    label: td("tables.ext.sampleKits"),
+                    label: t("tables.ext.sampleKits"),
                     icon: (
                       <PackagePlus
                         className="h-3.5 w-3.5"
@@ -245,7 +244,7 @@ export function TablesTopHeaderAndBanners({
             { type: "separator" },
             {
               id: "delete-table",
-              label: td("tables.ext.deleteTable"),
+              label: t("tables.ext.deleteTable"),
               destructive: true,
               icon: (
                 <Trash2
@@ -258,7 +257,7 @@ export function TablesTopHeaderAndBanners({
             },
           ]
         : [],
-    [ai, hasNavigateUri, selectedTableId, sm, sv, t, tableDetail?.name, tableDetail?.slug, td],
+    [ai, hasNavigateUri, selectedTableId, sm, sv, t, tableDetail?.name, tableDetail?.slug],
   );
 
   return (
@@ -294,11 +293,11 @@ export function TablesTopHeaderAndBanners({
                   variant="secondary"
                   size="sm"
                   onClick={() => ai.setAiExtractOpen(true)}
-                  aria-label={td("tables.ext.aiExtractBtn")}
+                  aria-label={t("tables.ext.aiExtractBtn")}
                   className="tone-touch-target shrink-0"
                 >
                   <Cpu className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-                  <span className="hidden sm:inline">{td("tables.ext.aiExtractBtn")}</span>
+                  <span className="hidden sm:inline">{t("tables.ext.aiExtractBtn")}</span>
                 </ToneButton>
 
                 <ToneButton
@@ -328,7 +327,7 @@ export function TablesTopHeaderAndBanners({
                     <ToneButton
                       variant="secondary"
                       size="icon-sm"
-                      aria-label={td("vault.ext.moreActions")}
+                      aria-label={t("vault.ext.moreActions")}
                       className="tone-touch-target shrink-0"
                     >
                       <MoreHorizontal
@@ -462,11 +461,11 @@ export function TablesTopHeaderAndBanners({
                         {sv.installingSampleKit === kid
                           ? t("tables.installingSample")
                           : sv.samples.length <= 1
-                            ? td("tables.ext.installSampleShort")
+                            ? t("tables.ext.installSampleShort")
                             : formatSampleKitLabel(
                                 kit.name,
                                 toneLocale === "zh",
-                                td("tables.ext.installSampleShort"),
+                                t("tables.ext.installSampleShort"),
                               )}
                       </span>
                     </ToneButton>

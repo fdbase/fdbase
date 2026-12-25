@@ -37,7 +37,6 @@ import { ToneLabel } from "@/components/ui/label";
 import { TonePopover } from "@/components/ui/popover";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSwitch } from "@/components/ui/switch";
-import { useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import {
   type FilterOperator,
@@ -76,8 +75,7 @@ export function FilterBuilderPopover({
   onChangeFilters,
   onChangeConjunction,
 }: FilterBuilderPopoverProps) {
-  const { locale, toneLocale } = useI18n();
-  const td = useDataT();
+  const { locale, toneLocale, t } = useI18n();
   const [open, setOpen] = useState(false);
 
   const fieldMap = useMemo(() => {
@@ -138,7 +136,7 @@ export function FilterBuilderPopover({
   }
 
   function opLabel(op: FilterOperator): string {
-    return td(`tables.ext.filterOp.${op}` as Parameters<typeof td>[0]);
+    return t(`tables.ext.filterOp.${op}` as Parameters<typeof t>[0]);
   }
 
   return (
@@ -147,7 +145,7 @@ export function FilterBuilderPopover({
       onOpenChange={setOpen}
       locale={toneLocale}
       align="start"
-      title={td("tables.ext.filterTitle")}
+      title={t("tables.ext.filterTitle")}
       showClose
       className="w-[min(520px,calc(100vw-24px))]"
       trigger={
@@ -160,7 +158,7 @@ export function FilterBuilderPopover({
           )}
         >
           <Filter className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-          <span>{td("tables.ext.filterBtn")}</span>
+          <span>{t("tables.ext.filterBtn")}</span>
           {activeCount > 0 && (
             <ToneBadge tone="neutral" className="tone-tabular px-1.5">
               {activeCount}
@@ -177,8 +175,8 @@ export function FilterBuilderPopover({
               locale={toneLocale}
               value={conjunction}
               options={[
-                { value: "and", label: td("tables.ext.filterMatchAll") },
-                { value: "or", label: td("tables.ext.filterMatchAny") },
+                { value: "and", label: t("tables.ext.filterMatchAll") },
+                { value: "or", label: t("tables.ext.filterMatchAny") },
               ]}
               onValueChange={(v) => onChangeConjunction(v === "or" ? "or" : "and")}
             />
@@ -187,7 +185,7 @@ export function FilterBuilderPopover({
 
         {filters.length === 0 ? (
           <p className="py-2 text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-            {td("tables.ext.filterEmpty")}
+            {t("tables.ext.filterEmpty")}
           </p>
         ) : (
           <div className="tone-scrollbar max-h-64 space-y-2 overflow-y-auto pr-0.5">
@@ -254,13 +252,13 @@ export function FilterBuilderPopover({
                       inputMode={field && isNumericFieldType(field) ? "decimal" : undefined}
                       value={rule.value}
                       onChange={(e) => updateRule(rule.id, { value: e.target.value })}
-                      placeholder={td("tables.ext.filterValuePlaceholder")}
+                      placeholder={t("tables.ext.filterValuePlaceholder")}
                     />
                   )}
                   <ToneButton
                     variant="ghost"
                     size="icon-sm"
-                    aria-label={td("tables.ext.filterClearAll")}
+                    aria-label={t("tables.ext.filterClearAll")}
                     onClick={() => removeRule(rule.id)}
                     className="h-7 w-7 text-[var(--tone-ink-muted)] hover:text-[var(--tone-danger-ink)]"
                   >
@@ -275,7 +273,7 @@ export function FilterBuilderPopover({
         <div className="flex items-center justify-between gap-2 border-t border-[var(--tone-border-subtle)] pt-2">
           <ToneButton variant="ghost" size="xs" disabled={fields.length === 0} onClick={addRule}>
             <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-            {td("tables.ext.filterAddRule")}
+            {t("tables.ext.filterAddRule")}
           </ToneButton>
           {filters.length > 0 && (
             <ToneButton
@@ -284,7 +282,7 @@ export function FilterBuilderPopover({
               className="text-[var(--tone-ink-muted)]"
               onClick={() => onChangeFilters([])}
             >
-              {td("tables.ext.filterClearAll")}
+              {t("tables.ext.filterClearAll")}
             </ToneButton>
           )}
         </div>
@@ -300,8 +298,7 @@ interface SortBuilderPopoverProps {
 }
 
 export function SortBuilderPopover({ fields, sorts, onChangeSorts }: SortBuilderPopoverProps) {
-  const { toneLocale } = useI18n();
-  const td = useDataT();
+  const { toneLocale, t } = useI18n();
   const [open, setOpen] = useState(false);
 
   const fieldOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
@@ -321,7 +318,7 @@ export function SortBuilderPopover({ fields, sorts, onChangeSorts }: SortBuilder
       onOpenChange={setOpen}
       locale={toneLocale}
       align="start"
-      title={td("tables.ext.sortTitle")}
+      title={t("tables.ext.sortTitle")}
       showClose
       className="w-80 max-w-[calc(100vw-1.5rem)]"
       trigger={
@@ -334,7 +331,7 @@ export function SortBuilderPopover({ fields, sorts, onChangeSorts }: SortBuilder
           )}
         >
           <ArrowUpDown className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-          <span>{td("tables.ext.sortBtn")}</span>
+          <span>{t("tables.ext.sortBtn")}</span>
           {sorts.length > 0 && (
             <ToneBadge tone="neutral" className="tone-tabular px-1.5">
               {sorts.length}
@@ -346,7 +343,7 @@ export function SortBuilderPopover({ fields, sorts, onChangeSorts }: SortBuilder
       <div className="space-y-2.5">
         {sorts.length === 0 ? (
           <p className="py-1.5 text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-            {td("tables.ext.sortEmpty")}
+            {t("tables.ext.sortEmpty")}
           </p>
         ) : (
           <div className="space-y-2">
@@ -389,13 +386,13 @@ export function SortBuilderPopover({ fields, sorts, onChangeSorts }: SortBuilder
                     />
                   )}
                   <span>
-                    {rule.dir === "asc" ? td("tables.ext.sortAsc") : td("tables.ext.sortDesc")}
+                    {rule.dir === "asc" ? t("tables.ext.sortAsc") : t("tables.ext.sortDesc")}
                   </span>
                 </ToneButton>
                 <ToneButton
                   variant="ghost"
                   size="icon-sm"
-                  aria-label={td("tables.ext.clearSort")}
+                  aria-label={t("tables.ext.clearSort")}
                   onClick={() => onChangeSorts(sorts.filter((_, i) => i !== idx))}
                   className="h-7 w-7 shrink-0 text-[var(--tone-ink-muted)]"
                 >
@@ -418,7 +415,7 @@ export function SortBuilderPopover({ fields, sorts, onChangeSorts }: SortBuilder
             onClick={addSort}
           >
             <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-            {td("tables.ext.sortAddRule")}
+            {t("tables.ext.sortAddRule")}
           </ToneButton>
           {sorts.length > 0 && (
             <ToneButton
@@ -427,7 +424,7 @@ export function SortBuilderPopover({ fields, sorts, onChangeSorts }: SortBuilder
               className="text-[var(--tone-ink-muted)]"
               onClick={() => onChangeSorts([])}
             >
-              {td("tables.ext.clearSort")}
+              {t("tables.ext.clearSort")}
             </ToneButton>
           )}
         </div>
@@ -453,8 +450,7 @@ export function FieldsVisibilityPopover({
   onMoveField,
   onChangeFreezePrimary,
 }: FieldsVisibilityPopoverProps) {
-  const { toneLocale } = useI18n();
-  const td = useDataT();
+  const { toneLocale, t } = useI18n();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
 
@@ -491,7 +487,7 @@ export function FieldsVisibilityPopover({
       }}
       locale={toneLocale}
       align="start"
-      title={td("tables.ext.fieldsTitle")}
+      title={t("tables.ext.fieldsTitle")}
       showClose
       className="w-72 max-w-[calc(100vw-1.5rem)]"
       trigger={
@@ -508,7 +504,7 @@ export function FieldsVisibilityPopover({
           ) : (
             <Eye className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
           )}
-          <span>{td("tables.ext.fieldsBtn")}</span>
+          <span>{t("tables.ext.fieldsBtn")}</span>
           {hiddenCount > 0 && (
             <ToneBadge tone="neutral" className="tone-tabular px-1.5">
               -{hiddenCount}
@@ -528,7 +524,7 @@ export function FieldsVisibilityPopover({
             size="sm"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder={td("tables.ext.fieldsSearchPlaceholder")}
+            placeholder={t("tables.ext.fieldsSearchPlaceholder")}
             className="pl-8"
           />
         </div>
@@ -555,7 +551,7 @@ export function FieldsVisibilityPopover({
                       variant="ghost"
                       size="icon-sm"
                       disabled={idx === 0}
-                      aria-label={td("tables.ext.moveFieldUp")}
+                      aria-label={t("tables.ext.moveFieldUp")}
                       onClick={() => onMoveField(field.field_key, -1)}
                       className="h-5 w-5 text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-subtle)] hover:text-[var(--tone-ink)]"
                     >
@@ -569,7 +565,7 @@ export function FieldsVisibilityPopover({
                       variant="ghost"
                       size="icon-sm"
                       disabled={idx === orderedFields.length - 1}
-                      aria-label={td("tables.ext.moveFieldDown")}
+                      aria-label={t("tables.ext.moveFieldDown")}
                       onClick={() => onMoveField(field.field_key, 1)}
                       className="h-5 w-5 text-[var(--tone-ink-muted)] hover:bg-[var(--tone-bg-subtle)] hover:text-[var(--tone-ink)]"
                     >
@@ -588,11 +584,11 @@ export function FieldsVisibilityPopover({
 
         <div className="space-y-2 border-t border-[var(--tone-border-subtle)] pt-2">
           <div className="flex items-center justify-between text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
-            <span>{td("tables.ext.freezePrimaryCol")}</span>
+            <span>{t("tables.ext.freezePrimaryCol")}</span>
             <ToneSwitch
               checked={freezePrimary}
               onCheckedChange={onChangeFreezePrimary}
-              aria-label={td("tables.ext.freezePrimaryCol")}
+              aria-label={t("tables.ext.freezePrimaryCol")}
             />
           </div>
           <div className="flex items-center justify-between gap-2">
@@ -602,7 +598,7 @@ export function FieldsVisibilityPopover({
               disabled={hiddenCount === 0}
               onClick={() => onChangeHiddenFields([])}
             >
-              {td("tables.ext.fieldsShowAll")}
+              {t("tables.ext.fieldsShowAll")}
             </ToneButton>
             <ToneButton
               variant="ghost"
@@ -610,7 +606,7 @@ export function FieldsVisibilityPopover({
               disabled={orderedFields.length <= 1}
               onClick={() => onChangeHiddenFields(orderedFields.slice(1).map((f) => f.field_key))}
             >
-              {td("tables.ext.fieldsHideAll")}
+              {t("tables.ext.fieldsHideAll")}
             </ToneButton>
           </div>
         </div>
@@ -625,14 +621,13 @@ interface DensityPopoverProps {
 }
 
 export function DensityPopover({ density, onChangeDensity }: DensityPopoverProps) {
-  const { toneLocale } = useI18n();
-  const td = useDataT();
+  const { toneLocale, t } = useI18n();
   const [open, setOpen] = useState(false);
 
   const options: Array<{ value: TableRowDensity; label: string }> = [
-    { value: "compact", label: td("tables.ext.densityCompact") },
-    { value: "default", label: td("tables.ext.densityDefault") },
-    { value: "spacious", label: td("tables.ext.densitySpacious") },
+    { value: "compact", label: t("tables.ext.densityCompact") },
+    { value: "default", label: t("tables.ext.densityDefault") },
+    { value: "spacious", label: t("tables.ext.densitySpacious") },
   ];
 
   return (
@@ -641,7 +636,7 @@ export function DensityPopover({ density, onChangeDensity }: DensityPopoverProps
       onOpenChange={setOpen}
       locale={toneLocale}
       align="start"
-      ariaLabel={td("tables.ext.densityBtn")}
+      ariaLabel={t("tables.ext.densityBtn")}
       className="w-40 p-1.5"
       trigger={
         <ToneButton
@@ -650,13 +645,13 @@ export function DensityPopover({ density, onChangeDensity }: DensityPopoverProps
           className="h-8 gap-1.5 px-2.5 text-[length:var(--tone-text-xs)]"
         >
           <Rows3 className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-          <span className="hidden md:inline">{td("tables.ext.densityBtn")}</span>
+          <span className="hidden md:inline">{t("tables.ext.densityBtn")}</span>
         </ToneButton>
       }
     >
       <ToneHoverHighlight
         role="listbox"
-        ariaLabel={td("tables.ext.densityBtn")}
+        ariaLabel={t("tables.ext.densityBtn")}
         activeId={density}
         items={options.map((opt) => ({
           id: opt.value,
@@ -688,8 +683,7 @@ export function KanbanConfigPopover({
   activeGroupFieldKey,
   onChangeKanbanConfig,
 }: KanbanConfigPopoverProps) {
-  const { toneLocale } = useI18n();
-  const td = useDataT();
+  const { toneLocale, t } = useI18n();
   const [open, setOpen] = useState(false);
 
   const numericFields = useMemo(
@@ -732,7 +726,7 @@ export function KanbanConfigPopover({
       onOpenChange={setOpen}
       locale={toneLocale}
       align="start"
-      title={td("tables.ext.kanbanCardFieldsTitle")}
+      title={t("tables.ext.kanbanCardFieldsTitle")}
       showClose
       className="w-72 max-w-[calc(100vw-1.5rem)]"
       trigger={
@@ -746,13 +740,13 @@ export function KanbanConfigPopover({
             strokeWidth={TONE_ICON_STROKE}
             absoluteStrokeWidth
           />
-          <span>{td("tables.ext.kanbanCardFields")}</span>
+          <span>{t("tables.ext.kanbanCardFields")}</span>
         </ToneButton>
       }
     >
       <div className="space-y-3">
         <div className="space-y-1.5">
-          <ToneLabel>{td("tables.ext.kanbanTitleField")}</ToneLabel>
+          <ToneLabel>{t("tables.ext.kanbanTitleField")}</ToneLabel>
           <ToneSelect
             size="sm"
             locale={toneLocale}
@@ -768,7 +762,7 @@ export function KanbanConfigPopover({
         </div>
 
         <div className="space-y-1.5">
-          <ToneLabel>{td("tables.ext.kanbanSummaryField")}</ToneLabel>
+          <ToneLabel>{t("tables.ext.kanbanSummaryField")}</ToneLabel>
           <div className="grid grid-cols-[1fr_auto] gap-1.5">
             <ToneSelect
               size="sm"
@@ -776,7 +770,7 @@ export function KanbanConfigPopover({
               value={kanbanConfig.summary_field ?? "__auto__"}
               options={[
                 { value: "__auto__", label: "Auto" },
-                { value: "__none__", label: td("tables.ext.kanbanSummaryNone") },
+                { value: "__none__", label: t("tables.ext.kanbanSummaryNone") },
                 ...numericFields.map((f) => ({ value: f.field_key, label: f.name })),
               ]}
               onValueChange={(val) =>
@@ -792,8 +786,8 @@ export function KanbanConfigPopover({
                 locale={toneLocale}
                 value={kanbanConfig.summary_fn ?? "sum"}
                 options={[
-                  { value: "sum", label: td("tables.ext.summarySum") },
-                  { value: "avg", label: td("tables.ext.summaryAvg") },
+                  { value: "sum", label: t("tables.ext.summarySum") },
+                  { value: "avg", label: t("tables.ext.summaryAvg") },
                 ]}
                 onValueChange={(val) =>
                   onChangeKanbanConfig({ summary_fn: val === "avg" ? "avg" : "sum" })
@@ -805,11 +799,11 @@ export function KanbanConfigPopover({
 
         <div className="space-y-1.5 border-t border-[var(--tone-border-subtle)] pt-2">
           <div className="flex items-center justify-between text-[length:var(--tone-text-xs)] text-[var(--tone-ink-secondary)]">
-            <span>{td("tables.ext.kanbanHideEmpty")}</span>
+            <span>{t("tables.ext.kanbanHideEmpty")}</span>
             <ToneSwitch
               checked={kanbanConfig.hide_empty !== false}
               onCheckedChange={(checked) => onChangeKanbanConfig({ hide_empty: checked })}
-              aria-label={td("tables.ext.kanbanHideEmpty")}
+              aria-label={t("tables.ext.kanbanHideEmpty")}
             />
           </div>
           <div className="tone-scrollbar max-h-44 space-y-0.5 overflow-y-auto pt-1">
@@ -872,7 +866,6 @@ export function QuickAddFieldPopover({
   onOpenAdvancedModal,
 }: QuickAddFieldPopoverProps) {
   const { toneLocale, t } = useI18n();
-  const td = useDataT();
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const [type, setType] = useState<TableFieldType>("text");
@@ -929,15 +922,15 @@ export function QuickAddFieldPopover({
       }}
       locale={toneLocale}
       align="end"
-      title={td("tables.ext.quickAddColTitle")}
+      title={t("tables.ext.quickAddColTitle")}
       showClose
       className="w-72 max-w-[calc(100vw-1.5rem)]"
       trigger={
         <ToneButton
           variant="ghost"
           size="icon-sm"
-          aria-label={td("tables.ext.quickAddCol")}
-          title={td("tables.ext.quickAddCol")}
+          aria-label={t("tables.ext.quickAddCol")}
+          title={t("tables.ext.quickAddCol")}
           className="h-full w-full rounded-none text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
         >
           <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
@@ -970,14 +963,14 @@ export function QuickAddFieldPopover({
               void handleSubmit();
             }
           }}
-          placeholder={td("tables.ext.quickAddColNamePlaceholder")}
+          placeholder={t("tables.ext.quickAddColNamePlaceholder")}
         />
 
         <div className="grid grid-cols-2 gap-1">
           {QUICK_FIELD_TYPES.map((item) => {
             const Icon = item.icon;
             const label = item.isExt
-              ? td(item.labelKey as Parameters<typeof td>[0])
+              ? t(item.labelKey as Parameters<typeof t>[0])
               : t(item.labelKey as Parameters<typeof t>[0]);
             return (
               <ToneButton
@@ -1008,7 +1001,7 @@ export function QuickAddFieldPopover({
             size="sm"
             value={choicesRaw}
             onChange={(e) => setChoicesRaw(e.target.value)}
-            placeholder={td("tables.ext.quickAddColChoicesPlaceholder")}
+            placeholder={t("tables.ext.quickAddColChoicesPlaceholder")}
           />
         )}
 
@@ -1023,7 +1016,7 @@ export function QuickAddFieldPopover({
             }}
           >
             <Columns3 className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-            {td("tables.ext.quickAddColAdvanced")}
+            {t("tables.ext.quickAddColAdvanced")}
           </ToneButton>
           <ToneButton
             variant="primary"

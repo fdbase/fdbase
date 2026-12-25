@@ -15,7 +15,6 @@ import { ToneInput } from "@/components/ui/input";
 import { ToneSegmentedControl, type ToneSegmentedOption } from "@/components/ui/segmented-control";
 import { ToneStatefulButton } from "@/components/ui/stateful-button";
 import { toneToast } from "@/components/ui/toaster";
-import { useOpsT } from "@/lib/api-ops";
 import { formatRoleLabel, type OpsHealthOverview } from "@/lib/api-settings-ops";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
@@ -37,7 +36,6 @@ export function SettingsWorkspaceTab({
 }: SettingsWorkspaceTabProps) {
   const { locale, toneLocale, brand, brandName, brandTagline, t } = useI18n();
   const isZh = locale === "zh-CN";
-  const tOps = useOpsT();
 
   const [orgNameDraft, setOrgNameDraft] = useState<string | null>(null);
   const [orgModeDraft, setOrgModeDraft] = useState<OrgMode | null>(null);
@@ -170,7 +168,7 @@ export function SettingsWorkspaceTab({
                   loading={savingOrgPrefs}
                   onClick={() => void handleSaveOrgPrefs("enterprise")}
                 >
-                  {tOps("ops.settings.workspace.upgradeEnterprise")}
+                  {t("ops.settings.workspace.upgradeEnterprise")}
                 </ToneButton>
               ) : (
                 <span className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
@@ -219,10 +217,7 @@ export function SettingsWorkspaceTab({
             )}
 
             <div className="grid gap-4 sm:grid-cols-2">
-              <ToneField
-                controlId="settings-org-name"
-                label={tOps("ops.settings.workspace.orgName")}
-              >
+              <ToneField controlId="settings-org-name" label={t("ops.settings.workspace.orgName")}>
                 <ToneInput
                   id="settings-org-name"
                   size="sm"
@@ -234,7 +229,7 @@ export function SettingsWorkspaceTab({
                 />
               </ToneField>
 
-              <ToneField label={tOps("ops.settings.workspace.mode")}>
+              <ToneField label={t("ops.settings.workspace.mode")}>
                 {isOwner ? (
                   <ToneSegmentedControl
                     size="sm"
@@ -244,7 +239,7 @@ export function SettingsWorkspaceTab({
                       setOrgModeDraft(next);
                       setOrgPrefsError(null);
                     }}
-                    aria-label={tOps("ops.settings.workspace.mode")}
+                    aria-label={t("ops.settings.workspace.mode")}
                   />
                 ) : (
                   <div className="pt-1">
@@ -347,9 +342,9 @@ export function SettingsWorkspaceTab({
           if (!savingOrgPrefs) setDowngradeConfirmOpen(false);
         }}
         onConfirm={() => void handleSaveOrgPrefs(undefined, true)}
-        title={tOps("ops.settings.workspace.downgradeTitle")}
-        message={tOps("ops.settings.workspace.downgradeConfirm")}
-        confirmLabel={tOps("ops.settings.workspace.downgradeBtn")}
+        title={t("ops.settings.workspace.downgradeTitle")}
+        message={t("ops.settings.workspace.downgradeConfirm")}
+        confirmLabel={t("ops.settings.workspace.downgradeBtn")}
         cancelLabel={t("common.cancel")}
         destructive
         loading={savingOrgPrefs}

@@ -5,7 +5,6 @@ import { ToneButton } from "@/components/ui/button";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
-import { useOpsT } from "@/lib/api-ops";
 import { useI18n } from "@/lib/i18n";
 import type { FallbackTarget } from "@/types";
 
@@ -36,7 +35,6 @@ export function RoutingFallbackChainEditor({
   onSave,
 }: RoutingFallbackChainEditorProps) {
   const { t } = useI18n();
-  const tOps = useOpsT();
   const [fallbackCustomRows, setFallbackCustomRows] = useState<Record<number, boolean>>({});
 
   return (
@@ -179,7 +177,7 @@ export function RoutingFallbackChainEditor({
               <ToneButton
                 variant="ghost"
                 size="icon-sm"
-                aria-label={tOps("ops.settings.aliases.removeFallback", {
+                aria-label={t("ops.settings.aliases.removeFallback", {
                   index: idx + 1,
                 })}
                 onClick={() =>

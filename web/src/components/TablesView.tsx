@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, isAbortError } from "@/api";
-import { apiData, type TableColumnSummary, useDataT } from "@/lib/api-data";
+import { apiData, type TableColumnSummary } from "@/lib/api-data";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import {
@@ -54,7 +54,6 @@ export function TablesView({
   useEffect(() => {
     tRef.current = t;
   }, [t]);
-  const td = useDataT();
 
   const [tables, setTables] = useState<TableSummary[]>([]);
   const [selectedTableId, setSelectedTableId] = useState<string>(initialTargetId ?? "");
@@ -200,7 +199,6 @@ export function TablesView({
     onNavigateUri,
     locale,
     t,
-    td,
   });
 
   const sv = useTablesSpaceAndViews({
@@ -233,7 +231,6 @@ export function TablesView({
     onResetSelectionOverlays: ai.resetSelectionOverlays,
     t,
     tRef,
-    td,
   });
 
   const sm = useTableSchemaMutations({
@@ -249,7 +246,6 @@ export function TablesView({
     loadTablesForSpace: sv.loadTablesForSpace,
     loadSelectedTableData,
     t,
-    td,
   });
 
   const rc = useTableRecordsAndBatches({
@@ -271,7 +267,6 @@ export function TablesView({
     setError,
     loadSelectedTableData,
     t,
-    td,
   });
 
   const { applySavedView } = sv;

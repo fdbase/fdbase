@@ -31,7 +31,9 @@ import {
   type AuditLogQueryParams,
 } from "@/lib/api-settings-ops";
 import { formatHumanError } from "@/lib/human-error";
+import { formatAuditAction } from "@/lib/human-format";
 import { useI18n } from "@/lib/i18n";
+import type { TranslationKey } from "@/lib/locales/zh-CN";
 import { isImeComposing } from "@/lib/tone-runtime";
 
 export interface SettingsAuditTabProps {
@@ -59,86 +61,52 @@ function actionTone(action: string): ToneBadgeTone {
   return "neutral";
 }
 
-function humanizeAuditAction(action: string, isZh: boolean): string {
-  const key = action.trim().toLowerCase();
-  const exact: Record<string, [string, string]> = {
-    "user.create": ["新增成员", "User created"],
-    "user.created": ["新增成员", "User created"],
-    "user.update": ["更新成员信息", "User updated"],
-    "user.updated": ["更新成员信息", "User updated"],
-    "user.role.updated": ["调整成员角色", "Role updated"],
-    "user.role_updated": ["调整成员角色", "Role updated"],
-    "user.disable": ["停用成员账号", "User disabled"],
-    "user.disabled": ["停用成员账号", "User disabled"],
-    "user.enable": ["启用成员账号", "User enabled"],
-    "user.enabled": ["启用成员账号", "User enabled"],
-    "user.delete": ["移除成员", "User removed"],
-    "user.deleted": ["移除成员", "User removed"],
-    "user.password.reset": ["重置成员密码", "Password reset"],
-    "auth.login": ["账号登录", "Signed in"],
-    "auth.logout": ["退出登录", "Signed out"],
-    "auth.session.revoked": ["注销登录会话", "Session revoked"],
-    "auth.sessions.revoked": ["注销全部会话", "All sessions revoked"],
-    "auth.token.created": ["创建访问令牌", "Access token created"],
-    "auth.token.revoked": ["吊销访问令牌", "Access token revoked"],
-    "oidc.updated": ["更新企业单点登录", "Enterprise SSO updated"],
-    "oidc.config.updated": ["更新企业单点登录", "Enterprise SSO updated"],
-    "gateway.provider.upsert": ["更新模型连接", "Model connection saved"],
-    "gateway.provider.delete": ["移除模型连接", "Model connection removed"],
-    "gateway.route.updated": ["更新模型路由", "Model routing updated"],
-    "ops.backup.created": ["创建数据备份", "Backup created"],
-    "ops.backup.restored": ["恢复数据备份", "Backup restored"],
-    "ops.master_key.rotated": ["轮换加密主密钥", "Master key rotated"],
-    "org.updated": ["更新组织设置", "Organization updated"],
-    "approval.approved": ["批准审批申请", "Approval granted"],
-    "approval.rejected": ["驳回审批申请", "Approval rejected"],
-    "approval.created": ["发起审批申请", "Approval requested"],
-    "audit.export": ["导出审计日志", "Audit log exported"],
-  };
-  if (exact[key]) return isZh ? exact[key][0] : exact[key][1];
-  if (key.startsWith("user.")) return isZh ? "成员与权限变更" : "Member change";
-  if (key.startsWith("auth.")) return isZh ? "账号安全操作" : "Security action";
-  if (key.startsWith("oidc.")) return isZh ? "企业单点登录变更" : "Enterprise SSO change";
-  if (key.startsWith("gateway.")) return isZh ? "模型连接变更" : "Model connection change";
-  if (key.startsWith("ops.")) return isZh ? "系统运维操作" : "System operation";
-  if (key.startsWith("org.")) return isZh ? "组织设置变更" : "Organization change";
-  if (key.startsWith("approval.")) return isZh ? "审批状态更新" : "Approval update";
-  if (key.startsWith("audit.")) return isZh ? "审计记录操作" : "Audit action";
+type AuditTranslateFn = (key: TranslationKey, vars?: Record<string, string | number>) => string;
+
+function humanizeAuditAction(action: string, t: AuditTranslateFn): string {
+  const key = (action || "").trim().toLowerCase();
+  if (!key) return "—";
+  const mapped = formatAuditAction(key, t);
+  if (mapped !== t("humanFormat.audit.unknown")) return mapped;
+  if (key.startsWith("user.")) return t("ops.audit.action.userMember");
+  if (key.startsWith("auth.")) return t("ops.audit.action.auth");
+  if (key.startsWith("oidc.")) return t("ops.audit.action.oidc");
+  if (key.startsWith("gateway.")) return t("ops.audit.action.gateway");
+  if (key.startsWith("ops.")) return t("ops.audit.action.ops");
+  if (key.startsWith("org.")) return t("ops.audit.action.org");
+  if (key.startsWith("approval.")) return t("ops.audit.action.approval");
+  if (key.startsWith("audit.")) return t("ops.audit.action.audit");
   return action.replace(/[._]+/g, " ");
 }
 
 function humanizeAuditTarget(
   targetType: string | undefined,
   targetId: string | undefined,
-  isZh: boolean,
+  t: AuditTranslateFn,
 ): string {
   if (!targetType && !targetId) return "—";
   const key = (targetType || "").trim().toLowerCase();
-  const map: Record<string, [string, string]> = {
-    user: ["成员", "Member"],
-    users: ["成员", "Member"],
-    space: ["空间", "Space"],
-    document: ["文档", "Document"],
-    file: ["文件", "File"],
-    table: ["业务表", "Table"],
-    approval: ["审批", "Approval"],
-    project: ["项目", "Project"],
-    meeting: ["会议", "Meeting"],
-    workflow: ["自动化", "Automation"],
-    org: ["组织", "Organization"],
-    session: ["会话", "Session"],
-    token: ["访问令牌", "Token"],
-    oidc: ["企业登录", "Enterprise SSO"],
-    gateway: ["模型连接", "Model"],
-    provider: ["模型连接", "Model"],
-    backup: ["数据备份", "Backup"],
-    audit: ["审计日志", "Audit log"],
+  const map: Record<string, TranslationKey> = {
+    user: "ops.audit.target.user",
+    users: "ops.audit.target.user",
+    space: "ops.audit.target.space",
+    document: "ops.audit.target.document",
+    file: "ops.audit.target.file",
+    table: "ops.audit.target.table",
+    approval: "ops.audit.target.approval",
+    project: "ops.audit.target.project",
+    meeting: "ops.audit.target.meeting",
+    workflow: "ops.audit.target.workflow",
+    org: "ops.audit.target.org",
+    session: "ops.audit.target.session",
+    token: "ops.audit.target.token",
+    oidc: "ops.audit.target.oidc",
+    gateway: "ops.audit.target.gateway",
+    provider: "ops.audit.target.gateway",
+    backup: "ops.audit.target.backup",
+    audit: "ops.audit.target.audit",
   };
-  const typeLabel = map[key]
-    ? isZh
-      ? map[key][0]
-      : map[key][1]
-    : (targetType || "").replace(/[._-]+/g, " ");
+  const typeLabel = map[key] ? t(map[key]) : (targetType || "").replace(/[._-]+/g, " ");
   if (!targetId) return typeLabel || "—";
   const shortId = targetId.length > 14 ? `${targetId.slice(0, 8)}…` : targetId;
   return typeLabel ? `${typeLabel}（${shortId}）` : shortId;
@@ -158,7 +126,6 @@ function resolveFromIso(range: RangeKey): string | undefined {
 
 export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
   const { locale, toneLocale, t } = useI18n();
-  const isZh = locale === "zh-CN";
 
   const [range, setRange] = useState<RangeKey>("7d");
   const [actionCategory, setActionCategory] = useState("all");
@@ -186,27 +153,27 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
 
   const rangeOptions = useMemo<ReadonlyArray<ToneSegmentedOption<RangeKey>>>(
     () => [
-      { value: "24h", label: isZh ? "24 小时" : "24h" },
-      { value: "7d", label: isZh ? "7 天" : "7d" },
-      { value: "30d", label: isZh ? "30 天" : "30d" },
-      { value: "all", label: isZh ? "全部" : "All" },
+      { value: "24h", label: t("ops.audit.24h") },
+      { value: "7d", label: t("ops.audit.7d") },
+      { value: "30d", label: t("ops.audit.30d") },
+      { value: "all", label: t("ops.audit.all") },
     ],
-    [isZh],
+    [t],
   );
 
   const actionOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
     () => [
-      { value: "all", label: isZh ? "全部操作" : "All Actions" },
-      { value: "user.", label: isZh ? "成员与角色" : "Users & Roles" },
-      { value: "auth.", label: isZh ? "登录与安全" : "Sign-in & Security" },
-      { value: "oidc.", label: isZh ? "企业单点登录" : "Enterprise SSO" },
-      { value: "gateway.", label: isZh ? "模型连接" : "Model Connections" },
-      { value: "ops.", label: isZh ? "系统运维" : "System Operations" },
-      { value: "org.", label: isZh ? "组织设置" : "Organization Settings" },
-      { value: "approval.", label: isZh ? "审批拍板" : "Approvals" },
-      { value: "audit.", label: isZh ? "审计导出" : "Audit Exports" },
+      { value: "all", label: t("ops.audit.allActions") },
+      { value: "user.", label: t("ops.audit.usersRoles") },
+      { value: "auth.", label: t("ops.audit.signInSecurity") },
+      { value: "oidc.", label: t("ops.audit.enterpriseSso") },
+      { value: "gateway.", label: t("ops.audit.modelConnections") },
+      { value: "ops.", label: t("ops.audit.systemOperations") },
+      { value: "org.", label: t("ops.audit.organizationSettings") },
+      { value: "approval.", label: t("ops.audit.approvals") },
+      { value: "audit.", label: t("ops.audit.auditExports") },
     ],
-    [isZh],
+    [t],
   );
 
   const buildFilter = useCallback(
@@ -273,9 +240,7 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
       a.click();
       a.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 5000);
-      toneToast.success(
-        isZh ? `已导出脱敏审计日志：${filename}` : `Exported redacted audit logs: ${filename}`,
-      );
+      toneToast.success(t("ops.audit.exportedRedactedAuditLogs", { filename }));
     } catch (err) {
       toneToast.error(formatHumanError(err, t, "settings.ops.exportFailed").message);
     } finally {
@@ -283,7 +248,7 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
     }
   }
 
-  const dateLocale = isZh ? "zh-CN" : "en-US";
+  const dateLocale = locale === "zh-CN" ? "zh-CN" : "en-US";
   const formatTime = (iso: string) => {
     const ms = new Date(iso).getTime();
     return Number.isFinite(ms) ? new Date(ms).toLocaleString(dateLocale) : iso;
@@ -294,7 +259,7 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
       {error && (
         <ToneAlert
           tone="destructive"
-          title={isZh ? "加载审计日志失败" : "Failed to load audit logs"}
+          title={t("ops.audit.failedToLoadAuditLogs")}
           dismissible
           onDismiss={() => setError(null)}
           action={
@@ -303,7 +268,7 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
               variant="secondary"
               onClick={() => setLocalRefreshTick((n) => n + 1)}
             >
-              {isZh ? "重试" : "Retry"}
+              {t("ops.audit.retry")}
             </ToneButton>
           }
         >
@@ -319,7 +284,7 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
             options={rangeOptions}
             value={range}
             onChange={setRange}
-            aria-label={isZh ? "时间范围" : "Time range"}
+            aria-label={t("ops.audit.timeRange")}
           />
           <div className="flex flex-wrap items-center gap-1.5">
             <ToneButton
@@ -334,7 +299,7 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
                 strokeWidth={TONE_ICON_STROKE}
                 absoluteStrokeWidth
               />
-              {isZh ? "导出 CSV" : "Export CSV"}
+              {t("ops.audit.exportCsv")}
             </ToneButton>
             <ToneButton
               variant="secondary"
@@ -348,7 +313,7 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
                 strokeWidth={TONE_ICON_STROKE}
                 absoluteStrokeWidth
               />
-              {isZh ? "导出 JSON" : "Export JSON"}
+              {t("ops.audit.exportJson")}
             </ToneButton>
           </div>
         </div>
@@ -360,7 +325,7 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
               value={actionCategory}
               onValueChange={setActionCategory}
               options={actionOptions}
-              aria-label={isZh ? "筛选操作类型" : "Filter action category"}
+              aria-label={t("ops.audit.filterActionCategory")}
             />
           </div>
           <div className="sm:col-span-7">
@@ -382,12 +347,8 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
                     setQueryInput("");
                   }
                 }}
-                placeholder={
-                  isZh
-                    ? "搜索操作者、动作、目标资源或明细…"
-                    : "Search actor, action, target or detail…"
-                }
-                aria-label={isZh ? "搜索审计日志" : "Search audit logs"}
+                placeholder={t("ops.audit.searchActorActionTargetOr")}
+                aria-label={t("ops.audit.searchAuditLogs")}
               />
               {queryInput && (
                 <ToneInputGroupAddon align="inline-end">
@@ -395,7 +356,7 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
                     variant="ghost"
                     size="icon-sm"
                     className="h-6 w-6"
-                    aria-label={isZh ? "清空搜索" : "Clear search"}
+                    aria-label={t("ops.audit.clearSearch")}
                     onClick={() => setQueryInput("")}
                   >
                     <X className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
@@ -409,12 +370,10 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
 
       {/* Audit Table */}
       <ToneSettingsSection
-        title={isZh ? "操作审计记录" : "Audit Trail"}
+        title={t("ops.audit.auditTrail")}
         status={
           <span className="tone-tabular text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-            {isZh
-              ? `共 ${totalEstimate.toLocaleString()} 条`
-              : `${totalEstimate.toLocaleString()} events`}
+            {t("ops.audit.events", { toLocaleString: totalEstimate.toLocaleString() })}
           </span>
         }
         contentClassName="p-0"
@@ -428,7 +387,7 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
                 loading={loadingMore}
                 onClick={() => void handleLoadMore()}
               >
-                {isZh ? "加载更多记录" : "Load more events"}
+                {t("ops.audit.loadMoreEvents")}
               </ToneButton>
             </div>
           ) : undefined
@@ -445,12 +404,8 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
             <ToneEmptyState
               compact
               illustration="empty"
-              title={isZh ? "当前筛选条件下无审计记录" : "No matching audit events"}
-              description={
-                isZh
-                  ? "组织配置、成员角色、会话踢出、模型网关与灾备运维操作均会自动记录并脱敏。"
-                  : "Organization changes, role updates, session revocations, gateway edits, and ops actions are logged automatically."
-              }
+              title={t("ops.audit.noMatchingAuditEvents")}
+              description={t("ops.audit.organizationChangesRoleUpdatesSession")}
             />
           </div>
         ) : (
@@ -458,10 +413,10 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
             <ToneTable bordered={false} density="compact">
               <ToneTableHeader>
                 <ToneTableRow>
-                  <ToneTableHead>{isZh ? "时间" : "Time"}</ToneTableHead>
-                  <ToneTableHead>{isZh ? "操作者" : "Actor"}</ToneTableHead>
-                  <ToneTableHead>{isZh ? "动作" : "Action"}</ToneTableHead>
-                  <ToneTableHead>{isZh ? "目标资源" : "Target"}</ToneTableHead>
+                  <ToneTableHead>{t("ops.audit.time")}</ToneTableHead>
+                  <ToneTableHead>{t("ops.audit.actor")}</ToneTableHead>
+                  <ToneTableHead>{t("ops.audit.action")}</ToneTableHead>
+                  <ToneTableHead>{t("ops.audit.target")}</ToneTableHead>
                   <ToneTableHead>IP</ToneTableHead>
                   <ToneTableHead className="text-right" />
                 </ToneTableRow>
@@ -472,13 +427,13 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
                     item.actor_name ||
                     item.actor_username ||
                     item.actor_id ||
-                    (isZh ? "系统" : "System");
+                    t("ops.audit.system");
                   const actorTitle = item.actor_username
                     ? `${actorDisplay} (@${item.actor_username})`
                     : actorDisplay;
                   const rawTarget = [item.target_type, item.target_id].filter(Boolean).join(":");
-                  const actionLabel = humanizeAuditAction(item.action, isZh);
-                  const targetLabel = humanizeAuditTarget(item.target_type, item.target_id, isZh);
+                  const actionLabel = humanizeAuditAction(item.action, t);
+                  const targetLabel = humanizeAuditTarget(item.target_type, item.target_id, t);
                   return (
                     <ToneTableRow key={`${item.id}-${item.created_at}`}>
                       <ToneTableCell className="tone-tabular whitespace-nowrap text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
@@ -508,7 +463,7 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
                         <ToneButton
                           variant="ghost"
                           size="icon-sm"
-                          aria-label={isZh ? "查看事件详情" : "Inspect audit event"}
+                          aria-label={t("ops.audit.inspectAuditEvent")}
                           onClick={() => setDetailItem(item)}
                         >
                           <Eye
@@ -533,7 +488,7 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
         onClose={() => setDetailItem(null)}
         title={
           detailItem
-            ? `${isZh ? "审计详情" : "Audit Event"} · ${humanizeAuditAction(detailItem.action, isZh)}`
+            ? `${t("ops.audit.auditEvent")} · ${humanizeAuditAction(detailItem.action, t)}`
             : ""
         }
         maxWidth="md"
@@ -559,25 +514,19 @@ export function SettingsAuditTab({ refreshTick = 0 }: SettingsAuditTabProps) {
           <div className="min-w-0 space-y-3">
             <div className="grid gap-2 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] p-3 text-[length:var(--tone-text-xs)] sm:grid-cols-2">
               <div className="min-w-0 break-all">
-                <span className="text-[var(--tone-ink-muted)]">
-                  {isZh ? "动作代码：" : "Action code: "}
-                </span>
+                <span className="text-[var(--tone-ink-muted)]">{t("ops.audit.actionCode")}</span>
                 <code className="font-mono">{detailItem.action}</code>
               </div>
               <div className="min-w-0 break-all">
-                <span className="text-[var(--tone-ink-muted)]">
-                  {isZh ? "事件 ID：" : "Event ID: "}
-                </span>
+                <span className="text-[var(--tone-ink-muted)]">{t("ops.audit.eventId")}</span>
                 <code className="font-mono">{detailItem.id}</code>
               </div>
               <div className="min-w-0">
-                <span className="text-[var(--tone-ink-muted)]">{isZh ? "时间：" : "Time: "}</span>
+                <span className="text-[var(--tone-ink-muted)]">{t("ops.audit.time2")}</span>
                 <span className="tone-tabular">{formatTime(detailItem.created_at)}</span>
               </div>
               <div className="min-w-0 break-all">
-                <span className="text-[var(--tone-ink-muted)]">
-                  {isZh ? "操作者：" : "Actor: "}
-                </span>
+                <span className="text-[var(--tone-ink-muted)]">{t("ops.audit.actor2")}</span>
                 <span className="font-mono">
                   {detailItem.actor_name || detailItem.actor_username || detailItem.actor_id}
                 </span>

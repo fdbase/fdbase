@@ -11,7 +11,6 @@ import { ToneCopyButton } from "@/components/ui/copy-button";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import type { ToneSelectOption } from "@/components/ui/select";
 import { toneToast } from "@/components/ui/toaster";
-import { useOpsT } from "@/lib/api-ops";
 import type { ChannelDiagnosticSnapshot } from "@/lib/api-settings-ops";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
@@ -52,7 +51,6 @@ export interface SettingsChannelsTabProps {
 
 export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProps) {
   const { toneLocale, t } = useI18n();
-  const tOps = useOpsT();
 
   const [channels, setChannels] = useState<ChannelItem[]>([]);
   const [catalogDialogOpen, setCatalogDialogOpen] = useState(false);
@@ -147,22 +145,22 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
 
   const driverOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
     () => [
-      { value: "feishu_larkws", label: tOps("ops.settings.channels.driver.feishu_larkws") },
-      { value: "wecom_openws", label: tOps("ops.settings.channels.driver.wecom_openws") },
-      { value: "email_imap_smtp", label: tOps("ops.settings.channels.driver.email_imap_smtp") },
-      { value: "email_oauth2", label: tOps("ops.settings.channels.driver.email_oauth2") },
-      { value: "plugin", label: tOps("ops.settings.channels.driver.plugin") },
+      { value: "feishu_larkws", label: t("ops.settings.channels.driver.feishu_larkws") },
+      { value: "wecom_openws", label: t("ops.settings.channels.driver.wecom_openws") },
+      { value: "email_imap_smtp", label: t("ops.settings.channels.driver.email_imap_smtp") },
+      { value: "email_oauth2", label: t("ops.settings.channels.driver.email_oauth2") },
+      { value: "plugin", label: t("ops.settings.channels.driver.plugin") },
     ],
-    [tOps],
+    [t],
   );
 
   const transportOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
     () => [
-      { value: "builtin", label: tOps("ops.settings.channels.transport.builtin") },
-      { value: "reverse_ws", label: tOps("ops.settings.channels.transport.reverse_ws") },
-      { value: "webhook", label: tOps("ops.settings.channels.transport.webhook") },
+      { value: "builtin", label: t("ops.settings.channels.transport.builtin") },
+      { value: "reverse_ws", label: t("ops.settings.channels.transport.reverse_ws") },
+      { value: "webhook", label: t("ops.settings.channels.transport.webhook") },
     ],
-    [tOps],
+    [t],
   );
 
   const emailPresetOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
@@ -287,7 +285,7 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
     setFormTransport("reverse_ws");
     setFormRiskLevel("official_api");
     setFormRiskAck(false);
-    setFormName(tOps(preset.titleKey));
+    setFormName(t(preset.titleKey));
     setFormSlug(nextAvailableSlug(preset.slug, channels));
     const schema =
       catalogSchemas[preset.slug] ??
@@ -385,7 +383,7 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
           ...(formRiskLevel === "unofficial_bridge" ? { risk_ack: formRiskAck } : {}),
         });
         setDialogOpen(false);
-        toneToast.success(tOps("ops.settings.channels.updatedToast", { name }));
+        toneToast.success(t("ops.settings.channels.updatedToast", { name }));
         await loadChannels();
       } else {
         const kind = resolveChannelKindForCreate(formDriver, formRiskLevel);
@@ -421,7 +419,7 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
     try {
       const updated = await api.updateChannel(ch.id, { enabled: !ch.enabled });
       setChannels((prev) => prev.map((item) => (item.id === ch.id ? updated : item)));
-      toneToast.success(tOps("ops.settings.channels.toggledToast", { name: ch.name || ch.slug }));
+      toneToast.success(t("ops.settings.channels.toggledToast", { name: ch.name || ch.slug }));
     } catch (err) {
       const msg = formatHumanError(err, t, "settings.saveFailed").message;
       setError(msg);
@@ -439,13 +437,9 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
       const res = await api.testChannel(ch.id);
       setTestResults((prev) => ({ ...prev, [ch.id]: res }));
       if (res.ok) {
-        toneToast.success(
-          tOps("ops.settings.channels.testOk", { detail: res.detail || res.status }),
-        );
+        toneToast.success(t("ops.settings.channels.testOk", { detail: res.detail || res.status }));
       } else {
-        toneToast.error(
-          tOps("ops.settings.channels.testFail", { detail: res.detail || res.status }),
-        );
+        toneToast.error(t("ops.settings.channels.testFail", { detail: res.detail || res.status }));
       }
     } catch (err) {
       const msg = formatHumanError(err, t, "settings.loadFailed").message;
@@ -494,7 +488,7 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
           onDismiss={() => setError(null)}
           action={
             <ToneButton variant="secondary" size="xs" onClick={() => void loadChannels()}>
-              {tOps("ops.settings.ops.retryBtn")}
+              {t("ops.settings.ops.retryBtn")}
             </ToneButton>
           }
         >
@@ -519,7 +513,7 @@ export function SettingsChannelsTab({ refreshTick = 0 }: SettingsChannelsTabProp
 
       {/* Accordion Developer / Custom Plugin Protocol Section */}
       <ToneSettingsSection
-        title={tOps("ops.settings.channels.devSectionToggle")}
+        title={t("ops.settings.channels.devSectionToggle")}
         surface={false}
         bordered
       >

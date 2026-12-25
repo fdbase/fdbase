@@ -11,7 +11,6 @@ import { ToneLabel } from "@/components/ui/label";
 import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { ToneSwitch } from "@/components/ui/switch";
 import { ToneTextarea } from "@/components/ui/textarea";
-import { useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import { isImeComposing } from "@/lib/tone-runtime";
 import type { ProjectItem, ProjectLink, ProjectMemoryKind } from "@/types";
@@ -103,7 +102,6 @@ export function ProjectDialogs({
   onConfirmPendingLeave,
 }: ProjectDialogsProps) {
   const { toneLocale, t } = useI18n();
-  const td = useDataT();
 
   return (
     <>
@@ -113,7 +111,7 @@ export function ProjectDialogs({
           if (!savingLinkEdit) onCloseEditLink();
         }}
         closeDisabled={savingLinkEdit}
-        title={td("projects.ext.editLink")}
+        title={t("projects.ext.editLink")}
         maxWidth="sm"
         locale={toneLocale}
         footer={
@@ -184,10 +182,10 @@ export function ProjectDialogs({
           if (!deletingProject) onCloseDeleteProject();
         }}
         onConfirm={onConfirmDeleteProject}
-        title={td("projects.ext.deleteProject")}
+        title={t("projects.ext.deleteProject")}
         message={
           pendingDeleteProject
-            ? td("projects.ext.deleteProjectConfirm", { name: pendingDeleteProject.name })
+            ? t("projects.ext.deleteProjectConfirm", { name: pendingDeleteProject.name })
             : undefined
         }
         confirmLabel={t("common.delete")}
@@ -204,7 +202,7 @@ export function ProjectDialogs({
         }}
         closeDisabled={proposingMemory}
         title={
-          memSupersedesId ? td("projects.ext.memoryReviseTitle") : t("projects.memoryDialog.title")
+          memSupersedesId ? t("projects.ext.memoryReviseTitle") : t("projects.memoryDialog.title")
         }
         maxWidth="md"
         locale={toneLocale}
@@ -311,7 +309,7 @@ export function ProjectDialogs({
             {links.length > 0 && (
               <div className="space-y-1">
                 <span className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                  {td("projects.ext.memoryPickMounted")}
+                  {t("projects.ext.memoryPickMounted")}
                 </span>
                 <div className="flex flex-wrap gap-1.5">
                   {links.map((link) => {
@@ -366,13 +364,13 @@ export function ProjectDialogs({
         open={pendingLeaveAction !== null}
         onClose={onClosePendingLeave}
         onConfirm={onConfirmPendingLeave}
-        title={td("projects.ext.unsavedBriefTitle")}
+        title={t("projects.ext.unsavedBriefTitle")}
         message={
           pendingLeaveAction?.kind === "openHub"
-            ? td("projects.ext.unsavedBriefHubMessage")
-            : td("projects.ext.unsavedBriefMessage")
+            ? t("projects.ext.unsavedBriefHubMessage")
+            : t("projects.ext.unsavedBriefMessage")
         }
-        confirmLabel={td("projects.ext.discardAndContinue")}
+        confirmLabel={t("projects.ext.discardAndContinue")}
         cancelLabel={t("common.cancel")}
         destructive
         locale={toneLocale}

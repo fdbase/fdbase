@@ -29,6 +29,8 @@ const BOOT_FALLBACK: Record<AppLocale, Partial<Record<TranslationKey, string>>> 
     "errorBoundary.title": "页面暂时无法显示",
     "errorBoundary.retry": "重新加载",
     "errorBoundary.goHome": "返回首页",
+    "ext.center.tabTitle": "插件中心",
+    "devStudio.tab.skillsAndTools": "技能与工具",
   },
   en: {
     "common.loading": "Loading…",
@@ -37,13 +39,15 @@ const BOOT_FALLBACK: Record<AppLocale, Partial<Record<TranslationKey, string>>> 
     "errorBoundary.title": "This page ran into a problem",
     "errorBoundary.retry": "Reload view",
     "errorBoundary.goHome": "Back to home",
+    "ext.center.tabTitle": "Plugin Center",
+    "devStudio.tab.skillsAndTools": "Skills & Tools",
   },
 };
 
 const dictCache: Partial<Record<AppLocale, TranslationDict>> = {};
 const inflightLoads: Partial<Record<AppLocale, Promise<TranslationDict>>> = {};
 
-async function loadLocaleDict(target: AppLocale): Promise<TranslationDict> {
+export async function loadLocaleDict(target: AppLocale): Promise<TranslationDict> {
   const cached = dictCache[target];
   if (cached) return cached;
 
@@ -106,14 +110,23 @@ export interface I18nContextValue {
 
 const I18nContext = createContext<I18nContextValue | null>(null);
 
-export function I18nProvider({ children }: { children: ReactNode }) {
+export function I18nProvider({
+  children,
+  initialLocale,
+}: {
+  children?: ReactNode;
+  initialLocale?: AppLocale;
+}) {
+  const resolvedInitialLocale = initialLocale ?? INITIAL_LOCALE;
   const [brand, setBrand] = useState<BrandConfig>(() => INITIAL_BRAND);
   const [hasExplicitLocale, setHasExplicitLocale] = useState<boolean>(
-    () => readStoredLocale() !== null,
+    () => initialLocale !== undefined || readStoredLocale() !== null,
   );
-  const [locale, setLocaleState] = useState<AppLocale>(() => INITIAL_LOCALE);
+  const [locale, setLocaleState] = useState<AppLocale>(() => resolvedInitialLocale);
   const [loadedDicts, setLoadedDicts] = useState<Partial<Record<AppLocale, TranslationDict>>>(() =>
-    dictCache[INITIAL_LOCALE] ? { [INITIAL_LOCALE]: dictCache[INITIAL_LOCALE] } : {},
+    dictCache[resolvedInitialLocale]
+      ? { [resolvedInitialLocale]: dictCache[resolvedInitialLocale] }
+      : {},
   );
 
   const activeDict = loadedDicts[locale] ?? dictCache[locale] ?? null;
@@ -210,6 +223,10 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   );
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
+}
+
+export function pickLocalized<T>(locale: AppLocale | "zh" | "en", zh: T, en: T): T {
+  return locale === "zh-CN" || locale === "zh" ? zh : en;
 }
 
 export function useI18n(): I18nContextValue {

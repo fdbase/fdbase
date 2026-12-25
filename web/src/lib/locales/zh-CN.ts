@@ -1,7 +1,11 @@
-import { extraCalendarZh } from "./extra-calendar.ts";
-import { extraDataZh } from "./extra-data.ts";
-import { extraOntologyZh } from "./extra-ontology.ts";
-import { extraOpsZh } from "./extra-ops.ts";
+import { extraCalendarZh } from "./zh-CN/extra-calendar.ts";
+import { extraDataZh } from "./zh-CN/extra-data.ts";
+import { extraOntologyZh } from "./zh-CN/extra-ontology.ts";
+import { extraOpsZh } from "./zh-CN/extra-ops.ts";
+import { fitoutZh } from "./zh-CN/fitout.ts";
+import { migratedViewsZh } from "./zh-CN/migrated-views.ts";
+import { migratedInlineZh } from "./zh-CN/migrated-inline.ts";
+import { migratedHelpersZh } from "./zh-CN/migrated-helpers.ts";
 
 export const zhCN = {
   // Common
@@ -2561,6 +2565,10 @@ export const zhCN = {
   ...extraDataZh,
   ...extraOntologyZh,
   ...extraOpsZh,
+  ...fitoutZh,
+  ...migratedViewsZh,
+  ...migratedInlineZh,
+  ...migratedHelpersZh,
   "collab.ext.deleteBacklink": "移除关联",
   "wiki.mode.aria": "切换文档编辑视图",
   "wiki.mode.visual": "可视化",

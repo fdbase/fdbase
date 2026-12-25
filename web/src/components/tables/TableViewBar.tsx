@@ -24,7 +24,7 @@ import { TonePopover } from "@/components/ui/popover";
 import { ToneScrollArea } from "@/components/ui/scroll-area";
 import { ToneSeparator } from "@/components/ui/separator";
 import { ToneTooltip } from "@/components/ui/tooltip";
-import { type TableViewKindExtended, useDataT } from "@/lib/api-data";
+import { type TableViewKindExtended } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import { shouldIgnoreEnterForIME } from "@/lib/tables-ux";
 import { toneCn } from "@/lib/tone-cn";
@@ -81,7 +81,6 @@ export function TableViewBar({
   onDeleteView,
 }: TableViewBarProps) {
   const { toneLocale, t } = useI18n();
-  const td = useDataT();
 
   const [newOpen, setNewOpen] = useState(false);
   const [newName, setNewName] = useState("");
@@ -144,7 +143,7 @@ export function TableViewBar({
       >
         <div
           role="tablist"
-          aria-label={td("tables.ext.currentView")}
+          aria-label={t("tables.ext.currentView")}
           className="flex items-center gap-1"
         >
           {savedViews.map((view) => {
@@ -155,7 +154,7 @@ export function TableViewBar({
                 ? [
                     {
                       id: "save-view-changes",
-                      label: td("tables.ext.saveViewChanges"),
+                      label: t("tables.ext.saveViewChanges"),
                       icon: (
                         <Save
                           className="h-3.5 w-3.5"
@@ -169,7 +168,7 @@ export function TableViewBar({
                 : []),
               {
                 id: "rename-view",
-                label: td("tables.ext.renameView"),
+                label: t("tables.ext.renameView"),
                 icon: (
                   <Pencil
                     className="h-3.5 w-3.5"
@@ -184,7 +183,7 @@ export function TableViewBar({
               },
               {
                 id: "duplicate-view",
-                label: td("tables.ext.duplicateView"),
+                label: t("tables.ext.duplicateView"),
                 icon: (
                   <Copy
                     className="h-3.5 w-3.5"
@@ -197,7 +196,7 @@ export function TableViewBar({
               { type: "separator" },
               {
                 id: "delete-view",
-                label: td("tables.ext.deleteView"),
+                label: t("tables.ext.deleteView"),
                 destructive: true,
                 disabled: savedViews.length <= 1,
                 icon: (
@@ -277,9 +276,9 @@ export function TableViewBar({
                   />
                   <span className="max-w-[160px] truncate">{view.name}</span>
                   {isActive && isDirty && (
-                    <ToneTooltip content={td("tables.ext.viewDirtyHint")}>
+                    <ToneTooltip content={t("tables.ext.viewDirtyHint")}>
                       <span
-                        aria-label={td("tables.ext.viewDirtyHint")}
+                        aria-label={t("tables.ext.viewDirtyHint")}
                         className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--tone-accent-solid)]"
                       />
                     </ToneTooltip>
@@ -294,7 +293,7 @@ export function TableViewBar({
                     <ToneButton
                       variant="ghost"
                       size="icon-sm"
-                      aria-label={`${view.name} ${td("vault.ext.moreActions")}`}
+                      aria-label={`${view.name} ${t("vault.ext.moreActions")}`}
                       className={toneCn(
                         "mr-0.5 h-6 w-5 text-[var(--tone-ink-muted)] hover:bg-transparent hover:text-[var(--tone-ink)]",
                         !isActive && "invisible group-hover:visible focus-visible:visible",
@@ -350,23 +349,23 @@ export function TableViewBar({
             }}
             locale={toneLocale}
             align="start"
-            title={td("tables.ext.newView")}
+            title={t("tables.ext.newView")}
             className="w-72 max-w-[calc(100vw-1.5rem)]"
             trigger={
               <ToneButton
                 variant="ghost"
                 size="xs"
-                aria-label={td("tables.ext.newView")}
+                aria-label={t("tables.ext.newView")}
                 className="tone-touch-target h-8 shrink-0 text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)] sm:h-7"
               >
                 <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-                <span className="hidden sm:inline">{td("tables.ext.newView")}</span>
+                <span className="hidden sm:inline">{t("tables.ext.newView")}</span>
               </ToneButton>
             }
           >
             <div className="space-y-3">
               <div className="space-y-1.5">
-                <ToneLabel>{td("tables.ext.viewType")}</ToneLabel>
+                <ToneLabel>{t("tables.ext.viewType")}</ToneLabel>
                 <div className="grid grid-cols-2 gap-1.5">
                   {kindOptions.map((opt) => (
                     <ToneButton
@@ -390,7 +389,7 @@ export function TableViewBar({
 
               <div className="space-y-1.5">
                 <ToneLabel htmlFor="quick-new-view-name" required>
-                  {td("tables.ext.viewName")}
+                  {t("tables.ext.viewName")}
                 </ToneLabel>
                 <ToneInput
                   id="quick-new-view-name"
@@ -414,7 +413,7 @@ export function TableViewBar({
                       void submitCreate();
                     }
                   }}
-                  placeholder={td("tables.ext.viewNamePlaceholder")}
+                  placeholder={t("tables.ext.viewNamePlaceholder")}
                 />
               </div>
 
@@ -439,7 +438,7 @@ export function TableViewBar({
                     strokeWidth={TONE_ICON_STROKE}
                     absoluteStrokeWidth
                   />
-                  {td("tables.ext.createView")}
+                  {t("tables.ext.createView")}
                 </ToneButton>
               </div>
             </div>
@@ -458,12 +457,12 @@ export function TableViewBar({
               onClick={() => void onSaveCurrentView()}
             >
               <Save className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-              {td("tables.ext.saveViewChanges")}
+              {t("tables.ext.saveViewChanges")}
             </ToneButton>
           )}
           <ToneButton variant="ghost" size="xs" onClick={onOpenSaveAsDialog}>
             <BookmarkPlus className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-            <span className="hidden sm:inline">{td("tables.ext.saveViewAs")}</span>
+            <span className="hidden sm:inline">{t("tables.ext.saveViewAs")}</span>
           </ToneButton>
         </div>
       )}

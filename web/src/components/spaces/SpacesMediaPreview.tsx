@@ -16,7 +16,6 @@ import {
   ToneTableHeader,
   ToneTableRow,
 } from "@/components/ui/table";
-import { useDataT } from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
 import type { FileEntry, SheetPreviewResponse } from "@/types";
@@ -64,7 +63,6 @@ export function SpacesMediaPreview({
   onLoadSheetPage,
 }: SpacesMediaPreviewProps) {
   const { toneLocale, t } = useI18n();
-  const td = useDataT();
   const isZh = toneLocale === "zh";
   const [mediaErrorPath, setMediaErrorPath] = useState<string | null>(null);
   const [pdfFallbackPath, setPdfFallbackPath] = useState<string | null>(null);
@@ -74,7 +72,7 @@ export function SpacesMediaPreview({
     return (
       <div className="flex min-h-[340px] flex-1 flex-col items-center justify-center overflow-hidden rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)]/60 p-4">
         {mediaErrorPath === relPath ? (
-          <ToneEmptyState compact illustration="error" title={td("vault.ext.mediaError")} />
+          <ToneEmptyState compact illustration="error" title={t("vault.ext.mediaError")} />
         ) : (
           <>
             <ToneButton
@@ -117,10 +115,10 @@ export function SpacesMediaPreview({
         <div className="flex min-h-[340px] flex-1 flex-col items-center justify-center rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)]/60 p-6 text-center">
           <FileTypeIcon fileName={fileName} mimeType={mimeType} size="lg" className="mb-3" />
           <h4 className="text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
-            {td("vault.ext.pdfFallbackTitle")}
+            {t("vault.ext.pdfFallbackTitle")}
           </h4>
           <p className="mt-1 max-w-sm text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-            {td("vault.ext.pdfFallbackDesc")}
+            {t("vault.ext.pdfFallbackDesc")}
           </p>
           <ToneButton
             variant="secondary"
@@ -133,7 +131,7 @@ export function SpacesMediaPreview({
               strokeWidth={TONE_ICON_STROKE}
               absoluteStrokeWidth
             />
-            {td("vault.ext.openInNewTab")}
+            {t("vault.ext.openInNewTab")}
           </ToneButton>
         </div>
       );
@@ -160,7 +158,7 @@ export function SpacesMediaPreview({
               strokeWidth={TONE_ICON_STROKE}
               absoluteStrokeWidth
             />
-            {td("vault.ext.openInNewTab")}
+            {t("vault.ext.openInNewTab")}
           </ToneButton>
         </div>
       </div>

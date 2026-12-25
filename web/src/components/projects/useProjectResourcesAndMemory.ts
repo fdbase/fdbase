@@ -2,7 +2,6 @@ import { useMemo, useState, type Dispatch, type SetStateAction } from "react";
 
 import { api } from "@/api";
 import { toneToast } from "@/components/ui/toaster";
-import type { useDataT } from "@/lib/api-data";
 import { formatHumanError } from "@/lib/human-error";
 import type { useI18n } from "@/lib/i18n";
 import type { ContextPackResponse, ProjectItem, ProjectMemory, ProjectMemoryKind } from "@/types";
@@ -26,7 +25,6 @@ interface UseProjectResourcesAndMemoryArgs {
   packResult: ContextPackResponse | null;
   setPackResult: Dispatch<SetStateAction<ContextPackResponse | null>>;
   t: ReturnType<typeof useI18n>["t"];
-  td: ReturnType<typeof useDataT>;
 }
 
 export function useProjectResourcesAndMemory({
@@ -41,7 +39,6 @@ export function useProjectResourcesAndMemory({
   packResult,
   setPackResult,
   t,
-  td,
 }: UseProjectResourcesAndMemoryArgs) {
   const [memoryFilter, setMemoryFilter] = useState<MemoryFilter>("all");
   const [memoryKindFilter, setMemoryKindFilter] = useState<string>("all");
@@ -152,7 +149,7 @@ export function useProjectResourcesAndMemory({
     for (const raw of rawLinks) {
       const norm = normalizeProjectTargetUri(raw, activeSpaceSlug);
       if (!norm) {
-        setProposeError(td("projects.ext.uriHttpsOnlyError"));
+        setProposeError(t("projects.ext.uriHttpsOnlyError"));
         return;
       }
       sourceLinks.push(norm);
@@ -247,7 +244,7 @@ export function useProjectResourcesAndMemory({
         ),
       );
       setPackResult(null);
-      toneToast.success(td("projects.ext.memoryArchivedToast"));
+      toneToast.success(t("projects.ext.memoryArchivedToast"));
     } catch (err) {
       const msg = formatHumanError(err, t, "projects.loadFailed").message;
       setDetailError(msg);

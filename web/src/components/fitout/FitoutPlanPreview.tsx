@@ -1,3 +1,4 @@
+import type { TranslationKey } from "@/lib/locales/zh-CN";
 import {
   AlertTriangle,
   ArrowRight,
@@ -25,8 +26,6 @@ import {
 } from "@/lib/api-fitout";
 import { useI18n } from "@/lib/i18n";
 
-import { type FitoutI18nKey, formatFitoutText } from "./fitout-i18n";
-
 export interface FitoutPlanPreviewProps {
   preview: ImportFitoutArchiveResponse;
   applying: boolean;
@@ -51,7 +50,7 @@ function actionBadgeTone(action: CanonicalPlanAction): ToneBadgeTone {
   }
 }
 
-function actionLabelKey(action: CanonicalPlanAction): FitoutI18nKey {
+function actionLabelKey(action: CanonicalPlanAction): TranslationKey {
   switch (action) {
     case "install":
       return "fitout.plan.action.install";
@@ -86,10 +85,8 @@ function KeyChipList({ keys, toneClass }: { keys: ReadonlyArray<string>; toneCla
 }
 
 export function FitoutPlanPreview({ preview, applying, onApply, onClear }: FitoutPlanPreviewProps) {
-  const { locale, toneLocale } = useI18n();
+  const { locale, toneLocale, t } = useI18n();
   const isZh = locale === "zh-CN";
-  const tf = (key: FitoutI18nKey, vars?: Record<string, string | number>) =>
-    formatFitoutText(locale, key, vars);
 
   const { plan, spec } = preview;
   const summary = summarizeTransitionPlan(plan);
@@ -98,21 +95,21 @@ export function FitoutPlanPreview({ preview, applying, onApply, onClear }: Fitou
   const manifestJson = JSON.stringify(spec, null, 2);
 
   const assetPills: Array<{ id: string; label: string; count: number }> = [
-    { id: "spaces", label: tf("fitout.plan.asset.spaces"), count: summary.assetCounts.spaces },
-    { id: "tables", label: tf("fitout.plan.asset.tables"), count: summary.assetCounts.tables },
+    { id: "spaces", label: t("fitout.plan.asset.spaces"), count: summary.assetCounts.spaces },
+    { id: "tables", label: t("fitout.plan.asset.tables"), count: summary.assetCounts.tables },
     {
       id: "workflows",
-      label: tf("fitout.plan.asset.workflows"),
+      label: t("fitout.plan.asset.workflows"),
       count: summary.assetCounts.workflows,
     },
-    { id: "skills", label: tf("fitout.plan.asset.skills"), count: summary.assetCounts.skills },
+    { id: "skills", label: t("fitout.plan.asset.skills"), count: summary.assetCounts.skills },
     {
       id: "toneBlocks",
-      label: tf("fitout.plan.asset.toneBlocks"),
+      label: t("fitout.plan.asset.toneBlocks"),
       count: summary.assetCounts.toneBlocks,
     },
     ...(summary.assetCounts.hasBrand
-      ? [{ id: "brand", label: tf("fitout.plan.asset.brand"), count: 1 }]
+      ? [{ id: "brand", label: t("fitout.plan.asset.brand"), count: 1 }]
       : []),
   ].filter((item) => item.count > 0);
 
@@ -126,7 +123,7 @@ export function FitoutPlanPreview({ preview, applying, onApply, onClear }: Fitou
               {displayName}
             </h4>
             <ToneBadge tone={actionBadgeTone(summary.action)}>
-              {tf(actionLabelKey(summary.action))}
+              {t(actionLabelKey(summary.action))}
             </ToneBadge>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
@@ -159,8 +156,8 @@ export function FitoutPlanPreview({ preview, applying, onApply, onClear }: Fitou
             }
           >
             {preview.signature_verified
-              ? tf("fitout.plan.sig.verified")
-              : tf("fitout.plan.sig.unverified")}
+              ? t("fitout.plan.sig.verified")
+              : t("fitout.plan.sig.unverified")}
           </ToneBadge>
           <ToneBadge
             tone="neutral"
@@ -168,7 +165,7 @@ export function FitoutPlanPreview({ preview, applying, onApply, onClear }: Fitou
           >
             {isolation.isolated && isolation.schemaName
               ? isolation.schemaName
-              : tf("fitout.card.isolation.shared")}
+              : t("fitout.card.isolation.shared")}
           </ToneBadge>
         </div>
       </div>
@@ -177,12 +174,12 @@ export function FitoutPlanPreview({ preview, applying, onApply, onClear }: Fitou
       {summary.hasConflicts && (
         <ToneAlert
           tone="warning"
-          title={`${tf("fitout.plan.conflictTitle")} (${summary.conflictCount})`}
+          title={`${t("fitout.plan.conflictTitle")} (${summary.conflictCount})`}
           locale={toneLocale}
         >
           <div className="space-y-2">
             <p className="text-[length:var(--tone-text-caption)]">
-              {tf("fitout.plan.conflictHint")}
+              {t("fitout.plan.conflictHint")}
             </p>
             <KeyChipList
               keys={plan.conflicting_tenant_overrides}
@@ -201,12 +198,12 @@ export function FitoutPlanPreview({ preview, applying, onApply, onClear }: Fitou
                 strokeWidth={TONE_ICON_STROKE}
                 absoluteStrokeWidth
               />
-              {tf("fitout.plan.preservedTitle")}
+              {t("fitout.plan.preservedTitle")}
             </span>
             <ToneBadge tone="success" count={summary.preservedCount} />
           </div>
           <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-            {tf("fitout.plan.preservedHint")}
+            {t("fitout.plan.preservedHint")}
           </p>
           <KeyChipList
             keys={plan.preserved_tenant_overrides}
@@ -219,7 +216,7 @@ export function FitoutPlanPreview({ preview, applying, onApply, onClear }: Fitou
       <div className="space-y-3">
         {summary.totalDefaultChanges === 0 ? (
           <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-            {tf("fitout.plan.noDefaultDiff")}
+            {t("fitout.plan.noDefaultDiff")}
           </p>
         ) : (
           <>
@@ -232,7 +229,7 @@ export function FitoutPlanPreview({ preview, applying, onApply, onClear }: Fitou
                     absoluteStrokeWidth
                   />
                   <span className="tone-tabular">
-                    {tf("fitout.plan.addedTitle")} ({summary.addedCount})
+                    {t("fitout.plan.addedTitle")} ({summary.addedCount})
                   </span>
                 </div>
                 <KeyChipList
@@ -251,7 +248,7 @@ export function FitoutPlanPreview({ preview, applying, onApply, onClear }: Fitou
                     absoluteStrokeWidth
                   />
                   <span className="tone-tabular">
-                    {tf("fitout.plan.updatedTitle")} ({summary.updatedCount})
+                    {t("fitout.plan.updatedTitle")} ({summary.updatedCount})
                   </span>
                 </div>
                 <KeyChipList
@@ -270,7 +267,7 @@ export function FitoutPlanPreview({ preview, applying, onApply, onClear }: Fitou
                     absoluteStrokeWidth
                   />
                   <span className="tone-tabular">
-                    {tf("fitout.plan.removedTitle")} ({summary.removedCount})
+                    {t("fitout.plan.removedTitle")} ({summary.removedCount})
                   </span>
                 </div>
                 <KeyChipList
@@ -292,7 +289,7 @@ export function FitoutPlanPreview({ preview, applying, onApply, onClear }: Fitou
               strokeWidth={TONE_ICON_STROKE}
               absoluteStrokeWidth
             />
-            {tf("fitout.plan.assetsTitle")}
+            {t("fitout.plan.assetsTitle")}
           </span>
           <ToneBadge tone="neutral" count={summary.totalAssets} />
         </div>
@@ -306,34 +303,34 @@ export function FitoutPlanPreview({ preview, applying, onApply, onClear }: Fitou
           </div>
         ) : (
           <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-            {tf("fitout.plan.assetsEmpty")}
+            {t("fitout.plan.assetsEmpty")}
           </p>
         )}
       </div>
 
       {/* L2 Progressive Disclosure: SHA-256, Key ID, Schema Isolation & Raw Manifest */}
       <ToneL2Disclosure
-        label={tf("fitout.plan.l2Label")}
+        label={t("fitout.plan.l2Label")}
         copyValue={manifestJson}
         locale={toneLocale}
       >
         <div className="space-y-2">
           <div className="grid gap-2 sm:grid-cols-2">
             <div>
-              <div className="text-[var(--tone-ink-muted)]">{tf("fitout.plan.sha256")}</div>
+              <div className="text-[var(--tone-ink-muted)]">{t("fitout.plan.sha256")}</div>
               <code className="block break-all font-mono text-[var(--tone-ink)]">
                 {preview.sha256}
               </code>
             </div>
             <div>
-              <div className="text-[var(--tone-ink-muted)]">{tf("fitout.plan.isolation")}</div>
+              <div className="text-[var(--tone-ink-muted)]">{t("fitout.plan.isolation")}</div>
               <code className="block font-mono text-[var(--tone-ink)]">
                 {isolation.isolated && isolation.schemaName ? isolation.schemaName : "shared_rls"}
               </code>
             </div>
             {preview.signature_key_id && (
               <div>
-                <div className="text-[var(--tone-ink-muted)]">{tf("fitout.plan.keyId")}</div>
+                <div className="text-[var(--tone-ink-muted)]">{t("fitout.plan.keyId")}</div>
                 <code className="block break-all font-mono text-[var(--tone-ink)]">
                   {preview.signature_key_id}
                 </code>
@@ -341,7 +338,7 @@ export function FitoutPlanPreview({ preview, applying, onApply, onClear }: Fitou
             )}
           </div>
           <div>
-            <div className="mb-1 text-[var(--tone-ink-muted)]">{tf("fitout.plan.rawManifest")}</div>
+            <div className="mb-1 text-[var(--tone-ink-muted)]">{t("fitout.plan.rawManifest")}</div>
             <pre className="tone-scrollbar max-h-56 overflow-auto rounded-[var(--tone-radius-md)] border border-[var(--tone-border)] bg-[var(--tone-bg-subtle)] p-2.5 font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink)]">
               {manifestJson}
             </pre>
@@ -358,19 +355,17 @@ export function FitoutPlanPreview({ preview, applying, onApply, onClear }: Fitou
               strokeWidth={TONE_ICON_STROKE}
               absoluteStrokeWidth
             />
-            {summary.hasConflicts
-              ? tf("fitout.plan.conflictTitle")
-              : tf("fitout.plan.cautionReview")}
+            {summary.hasConflicts ? t("fitout.plan.conflictTitle") : t("fitout.plan.cautionReview")}
           </span>
         ) : (
           <span />
         )}
         <div className="flex flex-wrap items-center gap-2">
           <ToneButton variant="secondary" size="sm" disabled={applying} onClick={onClear}>
-            {tf("fitout.import.clearBtn")}
+            {t("fitout.import.clearBtn")}
           </ToneButton>
           <ToneButton variant="primary" size="sm" loading={applying} onClick={onApply}>
-            {tf("fitout.import.applyBtn")}
+            {t("fitout.import.applyBtn")}
           </ToneButton>
         </div>
       </div>

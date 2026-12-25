@@ -12,7 +12,7 @@ import { ToneSelect, type ToneSelectOption } from "@/components/ui/select";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneTooltip } from "@/components/ui/tooltip";
 import { apiGovOps, type DashboardOverviewResponse } from "@/lib/api-gov-ops";
-import { apiOps, type DashboardWidgetItem, useOpsT } from "@/lib/api-ops";
+import { apiOps, type DashboardWidgetItem } from "@/lib/api-ops";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { FdbNavigateHandler } from "@/lib/navigation";
@@ -49,7 +49,6 @@ export function DashboardView({
   onNavigateUri,
 }: DashboardViewProps) {
   const { locale, toneLocale, t } = useI18n();
-  const tOps = useOpsT();
   const isZh = locale === "zh-CN";
 
   const [period, setPeriod] = useState<PeriodKey>("7");
@@ -227,8 +226,8 @@ export function DashboardView({
   }, [baseCurrency, isZh]);
 
   const comparisonLabel = isZh ? `较上 ${period} 天` : `vs prior ${period}d`;
-  const tokensUnit = tOps("ops.dashboard.tokensUnit");
-  const requestsUnit = tOps("ops.dashboard.requestsUnit");
+  const tokensUnit = t("ops.dashboard.tokensUnit");
+  const requestsUnit = t("ops.dashboard.requestsUnit");
 
   const sparkCost = useMemo(() => dailySeries.map((d) => d.cost_cents), [dailySeries]);
   const sparkSaved = useMemo(() => dailySeries.map((d) => d.cache_saved_cents), [dailySeries]);
@@ -388,7 +387,7 @@ export function DashboardView({
                 strokeWidth={TONE_ICON_STROKE}
                 absoluteStrokeWidth
               />
-              {tOps("ops.dashboard.pinWidget")}
+              {t("ops.dashboard.pinWidget")}
             </ToneButton>
             <ToneTooltip content={t("common.refresh")}>
               <ToneButton

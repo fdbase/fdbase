@@ -29,7 +29,6 @@ import { type ToneTabItem, ToneTabs } from "@/components/ui/tabs";
 import { ToneTextarea } from "@/components/ui/textarea";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneToolbar, ToneToolbarButton } from "@/components/ui/toolbar";
-import { useOpsT } from "@/lib/api-ops";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { DevAppItem } from "@/types";
@@ -293,7 +292,6 @@ export function L1BlockComposer({
   onExitEditing,
 }: L1BlockComposerProps) {
   const { toneLocale, t } = useI18n();
-  const tOps = useOpsT();
 
   const [mode, setMode] = useState<ComposerMode>("visual");
   const [presetKey, setPresetKey] = useState<"trade" | "ops">("trade");
@@ -316,19 +314,19 @@ export function L1BlockComposer({
 
   const modeOptions = useMemo<ReadonlyArray<ToneTabItem<ComposerMode>>>(
     () => [
-      { value: "visual", label: tOps("ops.devStudio.l1.modeVisual") },
-      { value: "json", label: tOps("ops.devStudio.l1.modeJson") },
+      { value: "visual", label: t("ops.devStudio.l1.modeVisual") },
+      { value: "json", label: t("ops.devStudio.l1.modeJson") },
     ],
-    [tOps],
+    [t],
   );
 
   const riskOptions = useMemo<ReadonlyArray<ToneSelectOption>>(
     () => [
-      { value: "low", label: tOps("ops.workflows.risk.low") },
-      { value: "medium", label: tOps("ops.workflows.risk.medium") },
-      { value: "high", label: tOps("ops.workflows.risk.high") },
+      { value: "low", label: t("ops.workflows.risk.low") },
+      { value: "medium", label: t("ops.workflows.risk.medium") },
+      { value: "high", label: t("ops.workflows.risk.high") },
     ],
-    [tOps],
+    [t],
   );
 
   function commitDoc(next: ToneBlocksDocument) {
@@ -444,7 +442,7 @@ export function L1BlockComposer({
           </h2>
           {editingApp && (
             <ToneBadge tone="info" className="font-mono">
-              {tOps("ops.devStudio.l1.editingBanner", { name: editingApp.name })}
+              {t("ops.devStudio.l1.editingBanner", { name: editingApp.name })}
             </ToneBadge>
           )}
           <div className="tone-no-scrollbar min-w-0 max-w-full overflow-x-auto">
@@ -469,7 +467,7 @@ export function L1BlockComposer({
           </ToneButton>
           {editingApp && onExitEditing && (
             <ToneButton variant="ghost" size="xs" onClick={onExitEditing}>
-              {tOps("ops.devStudio.l1.exitEdit")}
+              {t("ops.devStudio.l1.exitEdit")}
             </ToneButton>
           )}
           {editingApp && onPublishAppUpdate ? (
@@ -480,7 +478,7 @@ export function L1BlockComposer({
                 disabled={Boolean(jsonError) || doc.blocks.length === 0}
                 onClick={() => onSaveAsApp(doc)}
               >
-                {tOps("ops.devStudio.l1.saveAsNew")}
+                {t("ops.devStudio.l1.saveAsNew")}
               </ToneButton>
               <ToneButton
                 variant="secondary"
@@ -488,7 +486,7 @@ export function L1BlockComposer({
                 disabled={Boolean(jsonError) || doc.blocks.length === 0}
                 onClick={() => onPublishAppUpdate(editingApp, doc)}
               >
-                {tOps("ops.devStudio.l1.publishUpdate")}
+                {t("ops.devStudio.l1.publishUpdate")}
               </ToneButton>
             </>
           ) : (
@@ -509,7 +507,7 @@ export function L1BlockComposer({
         <div className="min-w-0 space-y-3 lg:col-span-5">
           {mode === "visual" ? (
             <>
-              <ToneField controlId="l1-doc-title" label={tOps("ops.devStudio.l1.docTitle")}>
+              <ToneField controlId="l1-doc-title" label={t("ops.devStudio.l1.docTitle")}>
                 <ToneInput
                   id="l1-doc-title"
                   size="sm"
@@ -531,7 +529,7 @@ export function L1BlockComposer({
                     strokeWidth={TONE_ICON_STROKE}
                     absoluteStrokeWidth
                   />
-                  {tOps("ops.devStudio.l1.addMetricStrip")}
+                  {t("ops.devStudio.l1.addMetricStrip")}
                 </ToneToolbarButton>
                 <ToneToolbarButton onClick={() => appendBlock("DataGridBlock")}>
                   <Plus
@@ -539,7 +537,7 @@ export function L1BlockComposer({
                     strokeWidth={TONE_ICON_STROKE}
                     absoluteStrokeWidth
                   />
-                  {tOps("ops.devStudio.l1.addDataGrid")}
+                  {t("ops.devStudio.l1.addDataGrid")}
                 </ToneToolbarButton>
                 <ToneToolbarButton onClick={() => appendBlock("ApprovalActionCard")}>
                   <Plus
@@ -547,7 +545,7 @@ export function L1BlockComposer({
                     strokeWidth={TONE_ICON_STROKE}
                     absoluteStrokeWidth
                   />
-                  {tOps("ops.devStudio.l1.addApprovalCard")}
+                  {t("ops.devStudio.l1.addApprovalCard")}
                 </ToneToolbarButton>
               </ToneToolbar>
 
@@ -575,7 +573,7 @@ export function L1BlockComposer({
 
               {doc.blocks.length === 0 ? (
                 <p className="py-4 text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
-                  {tOps("ops.devStudio.l1.noBlocks")}
+                  {t("ops.devStudio.l1.noBlocks")}
                 </p>
               ) : (
                 <div className="space-y-2.5">
@@ -594,7 +592,7 @@ export function L1BlockComposer({
                             size="icon-sm"
                             className="tone-touch-target"
                             disabled={idx === 0}
-                            aria-label={`${tOps("ops.devStudio.l1.moveUp")} #${idx + 1}`}
+                            aria-label={`${t("ops.devStudio.l1.moveUp")} #${idx + 1}`}
                             onClick={() => moveBlock(idx, -1)}
                           >
                             <ArrowUp
@@ -608,7 +606,7 @@ export function L1BlockComposer({
                             size="icon-sm"
                             className="tone-touch-target"
                             disabled={idx === doc.blocks.length - 1}
-                            aria-label={`${tOps("ops.devStudio.l1.moveDown")} #${idx + 1}`}
+                            aria-label={`${t("ops.devStudio.l1.moveDown")} #${idx + 1}`}
                             onClick={() => moveBlock(idx, 1)}
                           >
                             <ArrowDown
@@ -621,7 +619,7 @@ export function L1BlockComposer({
                             variant="ghost"
                             size="icon-sm"
                             className="tone-touch-target"
-                            aria-label={`${tOps("ops.devStudio.l1.removeBlock")} #${idx + 1}`}
+                            aria-label={`${t("ops.devStudio.l1.removeBlock")} #${idx + 1}`}
                             onClick={() => removeBlock(idx)}
                           >
                             <Trash2
@@ -644,8 +642,8 @@ export function L1BlockComposer({
                                 <ToneInput
                                   size="sm"
                                   value={item.label}
-                                  placeholder={tOps("ops.devStudio.l1.metricLabel")}
-                                  aria-label={tOps("ops.devStudio.l1.metricLabel")}
+                                  placeholder={t("ops.devStudio.l1.metricLabel")}
+                                  aria-label={t("ops.devStudio.l1.metricLabel")}
                                   onKeyDown={guardImeEnter}
                                   onChange={(e) => {
                                     const items = block.items.map((it, i) =>
@@ -659,8 +657,8 @@ export function L1BlockComposer({
                                 <ToneInput
                                   size="sm"
                                   value={item.value}
-                                  placeholder={tOps("ops.devStudio.l1.metricValue")}
-                                  aria-label={tOps("ops.devStudio.l1.metricValue")}
+                                  placeholder={t("ops.devStudio.l1.metricValue")}
+                                  aria-label={t("ops.devStudio.l1.metricValue")}
                                   onKeyDown={guardImeEnter}
                                   onChange={(e) => {
                                     const items = block.items.map((it, i) =>
@@ -674,8 +672,8 @@ export function L1BlockComposer({
                                 <ToneInput
                                   size="sm"
                                   value={item.delta ?? ""}
-                                  placeholder={tOps("ops.devStudio.l1.metricDelta")}
-                                  aria-label={tOps("ops.devStudio.l1.metricDelta")}
+                                  placeholder={t("ops.devStudio.l1.metricDelta")}
+                                  aria-label={t("ops.devStudio.l1.metricDelta")}
                                   onKeyDown={guardImeEnter}
                                   onChange={(e) => {
                                     const items = block.items.map((it, i) =>
@@ -710,7 +708,7 @@ export function L1BlockComposer({
                               strokeWidth={TONE_ICON_STROKE}
                               absoluteStrokeWidth
                             />
-                            {tOps("ops.devStudio.l1.addMetric")}
+                            {t("ops.devStudio.l1.addMetric")}
                           </ToneButton>
                         </div>
                       )}
@@ -720,16 +718,16 @@ export function L1BlockComposer({
                           <ToneInput
                             size="sm"
                             value={block.title ?? ""}
-                            placeholder={tOps("ops.devStudio.l1.gridTitle")}
-                            aria-label={tOps("ops.devStudio.l1.gridTitle")}
+                            placeholder={t("ops.devStudio.l1.gridTitle")}
+                            aria-label={t("ops.devStudio.l1.gridTitle")}
                             onKeyDown={guardImeEnter}
                             onChange={(e) => updateBlock(idx, { ...block, title: e.target.value })}
                           />
                           <ToneInput
                             size="sm"
                             value={block.columns.join(", ")}
-                            placeholder={tOps("ops.devStudio.l1.gridColumns")}
-                            aria-label={tOps("ops.devStudio.l1.gridColumns")}
+                            placeholder={t("ops.devStudio.l1.gridColumns")}
+                            aria-label={t("ops.devStudio.l1.gridColumns")}
                             onKeyDown={guardImeEnter}
                             onChange={(e) => {
                               const columns = e.target.value
@@ -742,8 +740,8 @@ export function L1BlockComposer({
                           <ToneTextarea
                             rows={3}
                             value={block.rows.map((r) => r.join(", ")).join("\n")}
-                            placeholder={tOps("ops.devStudio.l1.gridRowsCsv")}
-                            aria-label={tOps("ops.devStudio.l1.gridRowsCsv")}
+                            placeholder={t("ops.devStudio.l1.gridRowsCsv")}
+                            aria-label={t("ops.devStudio.l1.gridRowsCsv")}
                             className="font-mono! sm:text-[length:var(--tone-text-xs)]"
                             onChange={(e) => {
                               const rows = e.target.value
@@ -761,8 +759,8 @@ export function L1BlockComposer({
                           <ToneInput
                             size="sm"
                             value={block.title}
-                            placeholder={tOps("ops.devStudio.l1.approvalTitle")}
-                            aria-label={tOps("ops.devStudio.l1.approvalTitle")}
+                            placeholder={t("ops.devStudio.l1.approvalTitle")}
+                            aria-label={t("ops.devStudio.l1.approvalTitle")}
                             onKeyDown={guardImeEnter}
                             onChange={(e) => updateBlock(idx, { ...block, title: e.target.value })}
                           />
@@ -777,13 +775,13 @@ export function L1BlockComposer({
                                 })
                               }
                               options={riskOptions}
-                              aria-label={tOps("ops.devStudio.l1.approvalRisk")}
+                              aria-label={t("ops.devStudio.l1.approvalRisk")}
                             />
                             <ToneInput
                               size="sm"
                               value={(block.scope ?? []).join(", ")}
-                              placeholder={tOps("ops.devStudio.l1.approvalScope")}
-                              aria-label={tOps("ops.devStudio.l1.approvalScope")}
+                              placeholder={t("ops.devStudio.l1.approvalScope")}
+                              aria-label={t("ops.devStudio.l1.approvalScope")}
                               onKeyDown={guardImeEnter}
                               onChange={(e) =>
                                 updateBlock(idx, {

@@ -2,7 +2,7 @@ import { useRef, useState, type Dispatch, type MutableRefObject, type SetStateAc
 
 import { ApiError, api } from "@/api";
 import { toneToast } from "@/components/ui/toaster";
-import { apiData, type useDataT } from "@/lib/api-data";
+import { apiData } from "@/lib/api-data";
 import { formatHumanError } from "@/lib/human-error";
 import type { useI18n } from "@/lib/i18n";
 import { buildCsvFromRecords, type GridSelectionRange } from "@/lib/tables-ux";
@@ -36,7 +36,6 @@ interface UseTableRecordsAndBatchesArgs {
   setError: Dispatch<SetStateAction<string | null>>;
   loadSelectedTableData: (tableId: string, opts?: { recordsOnly?: boolean }) => void;
   t: ReturnType<typeof useI18n>["t"];
-  td: ReturnType<typeof useDataT>;
 }
 
 export function useTableRecordsAndBatches({
@@ -57,7 +56,6 @@ export function useTableRecordsAndBatches({
   setError,
   loadSelectedTableData,
   t,
-  td,
 }: UseTableRecordsAndBatchesArgs) {
   const recordPatchQueueRef = useRef<Map<string, Promise<unknown>>>(new Map());
 
@@ -112,7 +110,7 @@ export function useTableRecordsAndBatches({
 
   function handleVersionConflict(err: unknown): boolean {
     if (err instanceof ApiError && err.status === 409) {
-      const msg = td("tables.ext.versionConflict");
+      const msg = t("tables.ext.versionConflict");
       setError(msg);
       setDetailError(msg);
       toneToast.error(msg);
@@ -225,8 +223,8 @@ export function useTableRecordsAndBatches({
       }
       toneToast.success(
         skippedReadOnly > 0
-          ? td("tables.ext.pastePartialSkipped", { cells: writtenCells, skipped: skippedReadOnly })
-          : td("tables.ext.pasteSuccess", { cells: writtenCells }),
+          ? t("tables.ext.pastePartialSkipped", { cells: writtenCells, skipped: skippedReadOnly })
+          : t("tables.ext.pasteSuccess", { cells: writtenCells }),
       );
       loadSelectedTableData(selectedTableId, { recordsOnly: true });
     } catch (err) {
@@ -251,7 +249,7 @@ export function useTableRecordsAndBatches({
       if (res.batch_id) {
         setLastCommittedBatch({ batchId: res.batch_id, count: res.affected || valuesList.length });
       }
-      toneToast.success(td("tables.ext.clearedCells", { cells: clearedCells }));
+      toneToast.success(t("tables.ext.clearedCells", { cells: clearedCells }));
       loadSelectedTableData(selectedTableId, { recordsOnly: true });
     } catch (err) {
       toneToast.error(formatHumanError(err, t, "tables.saveCellFailed").message);
@@ -319,7 +317,7 @@ export function useTableRecordsAndBatches({
     setDuplicatingDetail(true);
     try {
       await apiData.duplicateTableRecord(selectedTableId, record.id);
-      toneToast.success(td("tables.ext.rowDuplicatedToast"));
+      toneToast.success(t("tables.ext.rowDuplicatedToast"));
       loadSelectedTableData(selectedTableId, { recordsOnly: true });
     } catch (err) {
       toneToast.error(formatHumanError(err, t, "tables.recordCreateFailed").message);
@@ -340,7 +338,7 @@ export function useTableRecordsAndBatches({
       setTotalRecords((n) => Math.max(0, n - 1));
       setPendingDeleteRecord(null);
       setDetailRecordId(null);
-      toneToast.success(td("tables.ext.rowDeletedToast"));
+      toneToast.success(t("tables.ext.rowDeletedToast"));
     } catch (err) {
       const msg = formatHumanError(err, t, "tables.loadFailed").message;
       setError(msg);
@@ -363,9 +361,7 @@ export function useTableRecordsAndBatches({
         setLastCommittedBatch({ batchId: res.batch_id, count: res.affected || ids.length });
       }
       setSelectedRowIds(new Set());
-      toneToast.success(
-        td("tables.ext.bulkDuplicatedToast", { count: res.affected || ids.length }),
-      );
+      toneToast.success(t("tables.ext.bulkDuplicatedToast", { count: res.affected || ids.length }));
       loadSelectedTableData(selectedTableId, { recordsOnly: true });
     } catch (err) {
       toneToast.error(formatHumanError(err, t, "tables.loadFailed").message);
@@ -390,7 +386,7 @@ export function useTableRecordsAndBatches({
       setTotalRecords((n) => Math.max(0, n - ids.length));
       setSelectedRowIds(new Set());
       setBulkDeleteOpen(false);
-      toneToast.success(td("tables.ext.bulkDeletedToast", { count: res.deleted || ids.length }));
+      toneToast.success(t("tables.ext.bulkDeletedToast", { count: res.deleted || ids.length }));
     } catch (err) {
       const msg = formatHumanError(err, t, "tables.loadFailed").message;
       setError(msg);

@@ -32,7 +32,7 @@ import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneTimeline, type ToneTimelineItem } from "@/components/ui/timeline";
 import { toneToast } from "@/components/ui/toaster";
 import { SpacesVaultIllustration } from "@/components/visuals/WorkspaceIllustrations";
-import { apiData, type AssetConflictResolution, useDataT } from "@/lib/api-data";
+import { apiData, type AssetConflictResolution } from "@/lib/api-data";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
@@ -129,7 +129,6 @@ export function SpacesCloudTab({
   onCountChange,
 }: SpacesCloudTabProps) {
   const { toneLocale, t } = useI18n();
-  const td = useDataT();
 
   const [stores, setStores] = useState<AssetStoreItem[]>([]);
   const [conflicts, setConflicts] = useState<AssetConflictItem[]>([]);
@@ -404,7 +403,7 @@ export function SpacesCloudTab({
         return next;
       });
       setPendingDeleteStore(null);
-      toneToast.success(td("vault.ext.storeDeletedToast", { name: target.name }));
+      toneToast.success(t("vault.ext.storeDeletedToast", { name: target.name }));
     } catch (err) {
       setError(formatHumanError(err, t, "vault.deleteFailed").message);
     } finally {
@@ -419,7 +418,7 @@ export function SpacesCloudTab({
     try {
       await apiData.resolveAssetConflict(spaceSlug, fileId, resolution);
       setConflicts((prev) => prev.filter((c) => c.id !== fileId));
-      toneToast.success(td("vault.ext.conflictResolvedToast"));
+      toneToast.success(t("vault.ext.conflictResolvedToast"));
     } catch (err) {
       setError(formatHumanError(err, t, "vault.cloud.syncFailed").message);
     } finally {
@@ -682,7 +681,7 @@ export function SpacesCloudTab({
                     <ToneButton
                       variant="ghost"
                       size="icon-sm"
-                      aria-label={td("vault.ext.syncHistory")}
+                      aria-label={t("vault.ext.syncHistory")}
                       className="tone-touch-target"
                       onClick={() => void openSyncRuns(store)}
                     >
@@ -695,7 +694,7 @@ export function SpacesCloudTab({
                     <ToneButton
                       variant="ghost"
                       size="icon-sm"
-                      aria-label={td("vault.ext.deleteStore")}
+                      aria-label={t("vault.ext.deleteStore")}
                       onClick={() => setPendingDeleteStore(store)}
                       className="tone-touch-target text-[var(--tone-ink-muted)] hover:bg-[var(--tone-danger-soft)] hover:text-[var(--tone-danger-ink)]"
                     >
@@ -762,7 +761,7 @@ export function SpacesCloudTab({
                         disabled={Boolean(resolvingConflictId)}
                         onClick={() => void handleResolveConflict(item.id, "keep_local")}
                       >
-                        {td("vault.ext.keepLocal")}
+                        {t("vault.ext.keepLocal")}
                       </ToneButton>
                       <ToneButton
                         variant="secondary"
@@ -771,7 +770,7 @@ export function SpacesCloudTab({
                         disabled={Boolean(resolvingConflictId)}
                         onClick={() => void handleResolveConflict(item.id, "keep_remote")}
                       >
-                        {td("vault.ext.keepRemote")}
+                        {t("vault.ext.keepRemote")}
                       </ToneButton>
                       <ToneButton
                         variant="ghost"
@@ -780,7 +779,7 @@ export function SpacesCloudTab({
                         disabled={Boolean(resolvingConflictId)}
                         onClick={() => void handleResolveConflict(item.id, "keep_both")}
                       >
-                        {td("vault.ext.keepBoth")}
+                        {t("vault.ext.keepBoth")}
                       </ToneButton>
                     </>
                   )}
@@ -1113,7 +1112,7 @@ export function SpacesCloudTab({
         open={runsStore !== null}
         onClose={() => setRunsStore(null)}
         side="right"
-        title={runsStore ? `${td("vault.ext.syncHistory")} · ${runsStore.name}` : ""}
+        title={runsStore ? `${t("vault.ext.syncHistory")} · ${runsStore.name}` : ""}
         locale={toneLocale}
       >
         {loadingRuns ? (
@@ -1139,7 +1138,7 @@ export function SpacesCloudTab({
             {runsError}
           </ToneAlert>
         ) : syncRuns.length === 0 ? (
-          <ToneEmptyState compact illustration="empty" title={td("vault.ext.syncHistoryEmpty")} />
+          <ToneEmptyState compact illustration="empty" title={t("vault.ext.syncHistoryEmpty")} />
         ) : (
           <ToneTimeline
             items={syncRuns.map((run, idx): ToneTimelineItem => ({
@@ -1174,13 +1173,13 @@ export function SpacesCloudTab({
           if (!deletingStore) setPendingDeleteStore(null);
         }}
         onConfirm={() => void handleDeleteStore()}
-        title={td("vault.ext.deleteStore")}
+        title={t("vault.ext.deleteStore")}
         message={
           pendingDeleteStore
-            ? td("vault.ext.deleteStoreConfirm", { name: pendingDeleteStore.name })
+            ? t("vault.ext.deleteStoreConfirm", { name: pendingDeleteStore.name })
             : undefined
         }
-        confirmLabel={td("vault.ext.deleteStore")}
+        confirmLabel={t("vault.ext.deleteStore")}
         cancelLabel={t("common.cancel")}
         destructive
         loading={deletingStore}

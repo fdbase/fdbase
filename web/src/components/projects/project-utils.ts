@@ -1,7 +1,6 @@
 import { api } from "../../api.ts";
 import { buildFdbUri, parseFdbUri, type FdbNavigateHandler } from "../../lib/navigation.ts";
 import type { ToneBadgeTone } from "@/components/ui/badge";
-import type { ExtraDataKey } from "@/lib/locales/extra-data";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
 import type {
   ContextAuthority,
@@ -215,7 +214,7 @@ export function getProjectStatusKey(status: string): TranslationKey {
   return "projects.status.active";
 }
 
-export function getRelationKey(relation?: string): ExtraDataKey {
+export function getRelationKey(relation?: string): TranslationKey {
   switch (relation) {
     case "source":
       return "projects.ext.relation.source";
@@ -232,14 +231,14 @@ export function getRelationKey(relation?: string): ExtraDataKey {
   }
 }
 
-export function getMemberRoleKey(role: string): ExtraDataKey | null {
+export function getMemberRoleKey(role: string): TranslationKey | null {
   if (role === "owner") return "projects.ext.roleOwner";
   if (role === "editor") return "projects.ext.roleEditor";
   if (role === "viewer") return "projects.ext.roleViewer";
   return null;
 }
 
-export function getSourceKindKey(kind: PickableSource["kind"]): ExtraDataKey {
+export function getSourceKindKey(kind: PickableSource["kind"]): TranslationKey {
   if (kind === "table") return "projects.ext.sourceKind.table";
   if (kind === "meeting") return "projects.ext.sourceKind.meeting";
   return "projects.ext.sourceKind.file";

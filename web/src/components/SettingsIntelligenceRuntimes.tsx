@@ -23,7 +23,7 @@ import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneSpinner } from "@/components/ui/spinner";
 import { ToneSwitch } from "@/components/ui/switch";
 import { toneToast } from "@/components/ui/toaster";
-import { apiOps, useOpsT } from "@/lib/api-ops";
+import { apiOps } from "@/lib/api-ops";
 import {
   type DesktopAllowedRootsSnapshot,
   type DesktopAppInfo,
@@ -73,7 +73,6 @@ export function SettingsIntelligenceRuntimes({
   refreshTick = 0,
 }: SettingsIntelligenceRuntimesProps) {
   const { toneLocale, t } = useI18n();
-  const tOps = useOpsT();
   const { isExtensionEnabled } = useShellCapabilities();
   const devStudioEnabled = isExtensionEnabled("mod-dev-studio", [
     "ext-dev-studio",
@@ -396,7 +395,7 @@ export function SettingsIntelligenceRuntimes({
       setPairedNodes((prev) => prev.filter((n) => n.slug !== target.slug));
       setPendingRevokeNode(null);
       toneToast.success(
-        tOps("ops.settings.runtimes.nodeRevokedToast", { name: target.name || target.slug }),
+        t("ops.settings.runtimes.nodeRevokedToast", { name: target.name || target.slug }),
       );
       loadRuntimes();
     } catch (err) {
@@ -504,7 +503,7 @@ export function SettingsIntelligenceRuntimes({
                       tone="primary"
                       checked={Boolean(desktopComputeState.enabled)}
                       disabled={togglingDesktopCompute}
-                      label={tOps("ops.settings.runtimes.desktopComputeToggle")}
+                      label={t("ops.settings.runtimes.desktopComputeToggle")}
                       onCheckedChange={(checked) => void handleToggleDesktopCompute(checked)}
                       locale={toneLocale}
                     />
@@ -552,7 +551,7 @@ export function SettingsIntelligenceRuntimes({
           onDismiss={() => setError(null)}
           action={
             <ToneButton variant="secondary" size="xs" onClick={loadRuntimes}>
-              {tOps("ops.settings.ops.retryBtn")}
+              {t("ops.settings.ops.retryBtn")}
             </ToneButton>
           }
         >
@@ -803,15 +802,15 @@ export function SettingsIntelligenceRuntimes({
           if (!revokingNode) setPendingRevokeNode(null);
         }}
         onConfirm={() => void handleConfirmRevokeNode()}
-        title={tOps("ops.settings.runtimes.revokeNodeTitle")}
+        title={t("ops.settings.runtimes.revokeNodeTitle")}
         message={
           pendingRevokeNode
-            ? tOps("ops.settings.runtimes.revokeNodeConfirm", {
+            ? t("ops.settings.runtimes.revokeNodeConfirm", {
                 name: pendingRevokeNode.name || pendingRevokeNode.slug,
               })
             : undefined
         }
-        confirmLabel={tOps("ops.settings.runtimes.revokeNodeBtn")}
+        confirmLabel={t("ops.settings.runtimes.revokeNodeBtn")}
         cancelLabel={t("common.cancel")}
         destructive
         loading={revokingNode}

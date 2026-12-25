@@ -26,8 +26,9 @@ import {
 import { ApiError } from "../lib/http.ts";
 import { formatHumanError } from "../lib/human-error.ts";
 import { en } from "../lib/locales/en.ts";
-import { extraCalendarEn, extraCalendarZh } from "../lib/locales/extra-calendar.ts";
+import { extraCalendarEn } from "../lib/locales/en/extra-calendar.ts";
 import { zhCN, type TranslationKey } from "../lib/locales/zh-CN.ts";
+import { extraCalendarZh } from "../lib/locales/zh-CN/extra-calendar.ts";
 import { buildFdbUri, fdbUriToHashRoute, parseFdbUri, parseHashRoute } from "../lib/navigation.ts";
 import { registerBuiltinShellPlugins } from "../shell/builtin-plugins.ts";
 import { ShellPluginRegistry } from "../shell/plugin-registry.ts";

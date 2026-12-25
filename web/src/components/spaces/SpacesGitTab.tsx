@@ -34,7 +34,7 @@ import { ToneSwitch } from "@/components/ui/switch";
 import { ToneTimeline, type ToneTimelineItem } from "@/components/ui/timeline";
 import { toneToast } from "@/components/ui/toaster";
 import { SpacesVaultIllustration } from "@/components/visuals/WorkspaceIllustrations";
-import { apiData, type GitFileBlob, useDataT } from "@/lib/api-data";
+import { apiData, type GitFileBlob } from "@/lib/api-data";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
@@ -74,7 +74,6 @@ function gitStatusLabelKey(status?: string): TranslationKey {
 
 export function SpacesGitTab({ spaceSlug, onCountChange, onNavigateUri }: SpacesGitTabProps) {
   const { toneLocale, t } = useI18n();
-  const td = useDataT();
 
   const [repos, setRepos] = useState<GitRepository[]>([]);
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
@@ -547,7 +546,7 @@ export function SpacesGitTab({ spaceSlug, onCountChange, onNavigateUri }: Spaces
                         strokeWidth={TONE_ICON_STROKE}
                         absoluteStrokeWidth
                       />
-                      {td("vault.ext.browseCode")}
+                      {t("vault.ext.browseCode")}
                     </ToneButton>
                     <ToneButton
                       variant="secondary"
@@ -564,7 +563,7 @@ export function SpacesGitTab({ spaceSlug, onCountChange, onNavigateUri }: Spaces
                     <ToneButton
                       variant="ghost"
                       size="icon-sm"
-                      aria-label={td("vault.ext.syncHistory")}
+                      aria-label={t("vault.ext.syncHistory")}
                       className="tone-touch-target"
                       onClick={() => void openRepoSyncRuns(repo)}
                     >
@@ -868,7 +867,7 @@ export function SpacesGitTab({ spaceSlug, onCountChange, onNavigateUri }: Spaces
         open={runsRepo !== null}
         onClose={() => setRunsRepo(null)}
         side="right"
-        title={runsRepo ? `${td("vault.ext.syncHistory")} · ${runsRepo.name}` : ""}
+        title={runsRepo ? `${t("vault.ext.syncHistory")} · ${runsRepo.name}` : ""}
         locale={toneLocale}
       >
         {loadingRuns ? (
@@ -894,7 +893,7 @@ export function SpacesGitTab({ spaceSlug, onCountChange, onNavigateUri }: Spaces
             {runsError}
           </ToneAlert>
         ) : syncRuns.length === 0 ? (
-          <ToneEmptyState compact illustration="empty" title={td("vault.ext.syncHistoryEmpty")} />
+          <ToneEmptyState compact illustration="empty" title={t("vault.ext.syncHistoryEmpty")} />
         ) : (
           <ToneTimeline
             items={syncRuns.map((run, idx): ToneTimelineItem => ({
@@ -926,7 +925,7 @@ export function SpacesGitTab({ spaceSlug, onCountChange, onNavigateUri }: Spaces
         open={codeRepo !== null}
         onClose={() => setCodeRepo(null)}
         side="right"
-        title={codeRepo ? `${td("vault.ext.codeViewerTitle")} · ${codeRepo.name}` : ""}
+        title={codeRepo ? `${t("vault.ext.codeViewerTitle")} · ${codeRepo.name}` : ""}
         locale={toneLocale}
         className="w-full max-w-full sm:max-w-2xl"
       >
@@ -944,8 +943,8 @@ export function SpacesGitTab({ spaceSlug, onCountChange, onNavigateUri }: Spaces
                       void fetchBlob(codeRepo, blobPath, blobRef);
                     }
                   }}
-                  placeholder={td("vault.ext.codePathPlaceholder")}
-                  aria-label={td("vault.ext.codePathPlaceholder")}
+                  placeholder={t("vault.ext.codePathPlaceholder")}
+                  aria-label={t("vault.ext.codePathPlaceholder")}
                   className="font-mono"
                 />
               </div>
@@ -960,8 +959,8 @@ export function SpacesGitTab({ spaceSlug, onCountChange, onNavigateUri }: Spaces
                       void fetchBlob(codeRepo, blobPath, blobRef);
                     }
                   }}
-                  placeholder={td("vault.ext.codeRefPlaceholder")}
-                  aria-label={td("vault.ext.codeRefPlaceholder")}
+                  placeholder={t("vault.ext.codeRefPlaceholder")}
+                  aria-label={t("vault.ext.codeRefPlaceholder")}
                   className="font-mono"
                 />
               </div>
@@ -972,7 +971,7 @@ export function SpacesGitTab({ spaceSlug, onCountChange, onNavigateUri }: Spaces
                 disabled={!blobPath.trim()}
                 onClick={() => void fetchBlob(codeRepo, blobPath, blobRef)}
               >
-                {td("vault.ext.loadBlob")}
+                {t("vault.ext.loadBlob")}
               </ToneButton>
             </div>
 
@@ -980,7 +979,7 @@ export function SpacesGitTab({ spaceSlug, onCountChange, onNavigateUri }: Spaces
             <div className="space-y-2 border-b border-[var(--tone-border-subtle)] pb-3">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
-                  {td("vault.ext.quickPickFiles")}:
+                  {t("vault.ext.quickPickFiles")}:
                 </span>
                 {quickPickPaths.map((p) => (
                   <ToneButton
@@ -1010,8 +1009,8 @@ export function SpacesGitTab({ spaceSlug, onCountChange, onNavigateUri }: Spaces
                         void searchIndexedRepoFiles(codeRepo, repoFileSearch);
                       }
                     }}
-                    placeholder={td("vault.ext.searchRepoFilesPlaceholder")}
-                    aria-label={td("vault.ext.searchRepoFilesPlaceholder")}
+                    placeholder={t("vault.ext.searchRepoFilesPlaceholder")}
+                    aria-label={t("vault.ext.searchRepoFilesPlaceholder")}
                   />
                 </div>
                 <ToneButton
@@ -1021,7 +1020,7 @@ export function SpacesGitTab({ spaceSlug, onCountChange, onNavigateUri }: Spaces
                   disabled={!repoFileSearch.trim()}
                   onClick={() => void searchIndexedRepoFiles(codeRepo, repoFileSearch)}
                 >
-                  {td("vault.ext.searchBtn")}
+                  {t("vault.ext.searchBtn")}
                 </ToneButton>
               </div>
 
@@ -1057,7 +1056,7 @@ export function SpacesGitTab({ spaceSlug, onCountChange, onNavigateUri }: Spaces
                     loading={loadingBlob}
                     onClick={() => void fetchBlob(codeRepo, blobPath, blobRef)}
                   >
-                    {td("vault.ext.loadBlob")}
+                    {t("vault.ext.loadBlob")}
                   </ToneButton>
                 }
               >
@@ -1088,7 +1087,7 @@ export function SpacesGitTab({ spaceSlug, onCountChange, onNavigateUri }: Spaces
                         size="xs"
                         onClick={() => {
                           setCodeRepo(null);
-                          const prompt = td("vault.ext.askAiCodePrompt", {
+                          const prompt = t("vault.ext.askAiCodePrompt", {
                             uri: blobData.source_uri,
                           });
                           onNavigateUri(
@@ -1101,7 +1100,7 @@ export function SpacesGitTab({ spaceSlug, onCountChange, onNavigateUri }: Spaces
                           strokeWidth={TONE_ICON_STROKE}
                           absoluteStrokeWidth
                         />
-                        {td("vault.ext.askAiFile")}
+                        {t("vault.ext.askAiFile")}
                       </ToneButton>
                     )}
                   </div>
@@ -1112,7 +1111,7 @@ export function SpacesGitTab({ spaceSlug, onCountChange, onNavigateUri }: Spaces
                     tone="warning"
                     title={toneLocale === "zh" ? "二进制文件" : "Binary file"}
                   >
-                    {td("vault.ext.binaryBlobNotice")}
+                    {t("vault.ext.binaryBlobNotice")}
                   </ToneAlert>
                 ) : (
                   <ToneCodeBlock

@@ -43,6 +43,7 @@ import { type ToneTabItem, ToneTabs } from "@/components/ui/tabs";
 import { ToneToggle } from "@/components/ui/toggle";
 import { SearchRadarIllustration } from "@/components/visuals/WorkspaceIllustrations";
 import { apiGovOps } from "@/lib/api-gov-ops";
+import type { TranslationKey } from "@/lib/locales/zh-CN";
 import { useI18n } from "@/lib/i18n";
 import {
   type FdbNavigateHandler,
@@ -201,40 +202,43 @@ function iconForHitType(type: string): LucideIcon {
   }
 }
 
-function labelForHitType(type: string, isZh: boolean): string {
+function labelForHitType(
+  type: string,
+  t: (key: TranslationKey, vars?: Record<string, string | number>) => string,
+): string {
   switch (type.toLowerCase()) {
     case "meeting":
-      return isZh ? "会议" : "Meeting";
+      return t("cmdPalette.hitType.meeting");
     case "calendar":
     case "event":
-      return isZh ? "日程" : "Event";
+      return t("cmdPalette.hitType.event");
     case "ontology":
-      return isZh ? "本体" : "Ontology";
+      return t("cmdPalette.hitType.ontology");
     case "connector":
-      return isZh ? "连接器" : "Connector";
+      return t("cmdPalette.hitType.connector");
     case "table":
-      return isZh ? "业务表" : "Table";
+      return t("cmdPalette.hitType.table");
     case "record":
-      return isZh ? "记录" : "Record";
+      return t("cmdPalette.hitType.record");
     case "project":
-      return isZh ? "项目" : "Project";
+      return t("cmdPalette.hitType.project");
     case "document":
     case "file":
-      return isZh ? "文档" : "Doc";
+      return t("cmdPalette.hitType.document");
     case "approval":
-      return isZh ? "审批" : "Approval";
+      return t("cmdPalette.hitType.approval");
     case "workflow":
-      return isZh ? "流程" : "Workflow";
+      return t("cmdPalette.hitType.workflow");
     case "conversation":
-      return isZh ? "对话" : "Chat";
+      return t("cmdPalette.hitType.conversation");
     case "app":
-      return isZh ? "应用" : "App";
+      return t("cmdPalette.hitType.app");
     case "skill":
-      return isZh ? "技能" : "Skill";
+      return t("cmdPalette.hitType.skill");
     case "mcp_server":
-      return isZh ? "扩展" : "Extension";
+      return t("cmdPalette.hitType.extension");
     case "comment":
-      return isZh ? "评论" : "Comment";
+      return t("cmdPalette.hitType.comment");
     default:
       return type;
   }
@@ -431,9 +435,9 @@ export function CommandPalette({
         group: "fdb://",
         label: res?.title || formatFdbUriLabel(uri),
         subtitle: res
-          ? `${res.space_name || res.space_slug} · ${isZh ? "关联" : "Links"} ${res.backlinks_count ?? 0}`
+          ? `${res.space_name || res.space_slug} · ${t("cmdPalette.links")} ${res.backlinks_count ?? 0}`
           : formatFdbUriLabel(uri),
-        badge: res?.kind ? labelForHitType(res.kind, isZh) : "URI",
+        badge: res?.kind ? labelForHitType(res.kind, t) : "URI",
         icon: res?.kind ? iconForHitType(res.kind) : Link2,
         onSelect: () =>
           runAndClose(() => onNavigateUri(uri), {
@@ -449,10 +453,10 @@ export function CommandPalette({
     if (shouldRemoteSearch && searchState.query === trimmedQuery) {
       for (const hit of searchState.hits) {
         const cleaned = cleanSearchSnippet(hit.snippet);
-        const typeLabel = labelForHitType(hit.type, isZh);
+        const typeLabel = labelForHitType(hit.type, t);
         out.push({
           id: `hit:${hit.type}:${hit.id || hit.uri}`,
-          group: isZh ? "全库搜索结果" : "Search Results",
+          group: t("cmdPalette.searchResults"),
           label: hit.title || formatFdbUriLabel(hit.uri),
           subtitle: cleaned || hit.uri,
           badge: typeLabel,
@@ -485,10 +489,10 @@ export function CommandPalette({
         if (r.nav && !shellCaps.isNavEnabled(r.nav)) continue;
         out.push({
           id: `recent-row:${r.id}`,
-          group: isZh ? "最近访问" : "Recent",
+          group: t("cmdPalette.recent"),
           label: r.label,
           subtitle: r.subtitle,
-          badge: labelForHitType(r.type, isZh),
+          badge: labelForHitType(r.type, t),
           spaceTag: r.spaceSlug,
           icon: Clock,
           onSelect: () =>
@@ -516,8 +520,8 @@ export function CommandPalette({
           ? [
               {
                 id: "act:new-chat",
-                label: isZh ? "发起新 AI 对话" : "New AI Chat",
-                subtitle: isZh ? "打开指挥中心开启全新会话" : "Start a fresh AI conversation",
+                label: t("cmdPalette.newAiChat"),
+                subtitle: t("cmdPalette.startAFreshAiConversation"),
                 icon: Bot,
                 keywords: "new chat conversation ai agent 新建 对话 提问",
                 run: onNewChat,
@@ -528,10 +532,8 @@ export function CommandPalette({
           ? [
               {
                 id: "act:new-space",
-                label: isZh ? "新建工作空间" : "Create New Space",
-                subtitle: isZh
-                  ? "创建独立资料库与权限空间"
-                  : "Create a dedicated workspace & vault",
+                label: t("cmdPalette.createNewSpace"),
+                subtitle: t("cmdPalette.createADedicatedWorkspaceVault"),
                 icon: Plus,
                 keywords: "create new space vault 新建 空间 资料库",
                 run: onCreateSpace,
@@ -542,10 +544,8 @@ export function CommandPalette({
           ? [
               {
                 id: "act:new-table",
-                label: isZh ? "新建业务表" : "New Business Table",
-                subtitle: isZh
-                  ? "前往多维业务表创建结构化数据表"
-                  : "Create a structured table with AI columns",
+                label: t("cmdPalette.newBusinessTable"),
+                subtitle: t("cmdPalette.createAStructuredTableWith"),
                 icon: Table2,
                 keywords: "new table base spreadsheet 新建 业务表 多维表",
                 run: () => onNavigateUri("#/tables?action=create"),
@@ -556,8 +556,8 @@ export function CommandPalette({
           ? [
               {
                 id: "act:new-project",
-                label: isZh ? "新建项目空间" : "New Project Workspace",
-                subtitle: isZh ? "汇总跨模块资料与项目记忆" : "Launch a scoped project workspace",
+                label: t("cmdPalette.newProjectWorkspace"),
+                subtitle: t("cmdPalette.launchAScopedProjectWorkspace"),
                 icon: Briefcase,
                 keywords: "new project memory workspace 新建 项目 空间",
                 run: () => onNavigateUri("#/projects?action=create"),
@@ -568,10 +568,8 @@ export function CommandPalette({
           ? [
               {
                 id: "act:new-meeting",
-                label: isZh ? "导入或新建会议纪要" : "New / Import Meeting",
-                subtitle: isZh
-                  ? "上传音视频转写并智能提炼待办"
-                  : "Transcribe audio and extract action items",
+                label: t("cmdPalette.newImportMeeting"),
+                subtitle: t("cmdPalette.transcribeAudioAndExtractAction"),
                 icon: Mic,
                 keywords: "import meeting audio transcript 导入 会议 录音 纪要",
                 run: () => onNavigateUri("#/meetings?action=import"),
@@ -582,10 +580,8 @@ export function CommandPalette({
           ? [
               {
                 id: "act:new-workflow",
-                label: isZh ? "新建自动流程" : "New Automation Workflow",
-                subtitle: isZh
-                  ? "编排定时、事件或外部触发流程"
-                  : "Build a scheduled or event-driven workflow",
+                label: t("cmdPalette.newAutomationWorkflow"),
+                subtitle: t("cmdPalette.buildAScheduledOrEvent"),
                 icon: Workflow,
                 keywords: "new workflow automation cron webhook 新建 自动流程 工作流",
                 run: () => onNavigateUri("#/workflows?action=create"),
@@ -595,9 +591,7 @@ export function CommandPalette({
         {
           id: "act:theme",
           label: t("palette.action.toggleTheme"),
-          subtitle: isZh
-            ? "在浅色、深色与跟随系统间切换"
-            : "Cycle Light / Dark / System appearance",
+          subtitle: t("cmdPalette.cycleLightDarkSystemAppearance"),
           icon: SunMoon,
           keywords: "theme dark light mode appearance 主题 深色 浅色",
           run: onCycleTheme,
@@ -605,7 +599,7 @@ export function CommandPalette({
         {
           id: "act:locale",
           label: t("palette.action.toggleLocale"),
-          subtitle: isZh ? "切换简体中文 / English 界面" : "Switch between Chinese and English",
+          subtitle: t("cmdPalette.switchBetweenChineseAndEnglish"),
           icon: Globe,
           keywords: "language locale english chinese 语言 中文 英文",
           run: onToggleLocale,
@@ -615,7 +609,7 @@ export function CommandPalette({
               {
                 id: "act:shortcuts",
                 label: t("palette.action.shortcuts"),
-                subtitle: isZh ? "查看全部键盘快捷键" : "View all keyboard shortcuts",
+                subtitle: t("cmdPalette.viewAllKeyboardShortcuts"),
                 icon: Keyboard,
                 keywords: "shortcuts hotkeys keys keyboard help 快捷键 键盘",
                 shortcut: "?",
@@ -633,7 +627,7 @@ export function CommandPalette({
         ) {
           out.push({
             id: act.id,
-            group: isZh ? "快捷动作" : "Quick Actions",
+            group: t("cmdPalette.quickActions"),
             label: act.label,
             subtitle: act.subtitle,
             shortcut: act.shortcut,
@@ -685,7 +679,7 @@ export function CommandPalette({
         if (!lower || label.toLowerCase().includes(lower) || keywords.includes(lower)) {
           out.push({
             id: `nav:${key}`,
-            group: isZh ? "导航视图" : "Navigate",
+            group: t("cmdPalette.navigate"),
             label,
             icon: slot.iconComponent ?? Blocks,
             onSelect: () =>
@@ -709,7 +703,7 @@ export function CommandPalette({
           ) {
             out.push({
               id: `space:${sp.id}`,
-              group: isZh ? "切换工作空间" : "Spaces",
+              group: t("cmdPalette.spaces"),
               label: sp.name,
               icon: FolderKanban,
               onSelect: () => runAndClose(() => onSelectSpace(sp.slug)),
@@ -723,11 +717,9 @@ export function CommandPalette({
     if (trimmedQuery.length >= 2 && !isFdbUriQuery && shellCaps.isNavEnabled("hub")) {
       out.push({
         id: `ask-ai:${trimmedQuery}`,
-        group: isZh ? "AI 助手" : "Ask AI",
-        label: isZh ? `向 AI 员工提问：「${trimmedQuery}」` : `Ask AI: "${trimmedQuery}"`,
-        subtitle: isZh
-          ? "携带当前关键词进入指挥中心深度检索与解答"
-          : "Send this query directly to AI Command Center",
+        group: t("cmdPalette.askAi"),
+        label: t("cmdPalette.askAi2", { trimmedQuery }),
+        subtitle: t("cmdPalette.sendThisQueryDirectlyTo"),
         badge: "AI",
         icon: Bot,
         onSelect: () =>
@@ -815,28 +807,28 @@ export function CommandPalette({
     const tabs: Array<ToneTabItem<FilterBucket>> = [
       {
         value: "all",
-        label: isZh ? "全部" : "All",
+        label: t("cmdPalette.all"),
         icon: <Layers className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
       },
     ];
     if (shellCaps.isNavEnabled("meetings")) {
       tabs.push({
         value: "meetings",
-        label: isZh ? "会议" : "Meetings",
+        label: t("cmdPalette.meetings"),
         icon: <Mic className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
       });
     }
     if (shellCaps.isNavEnabled("tables")) {
       tabs.push({
         value: "tables",
-        label: isZh ? "业务表" : "Tables",
+        label: t("cmdPalette.tables"),
         icon: <Table2 className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
       });
     }
     if (shellCaps.isNavEnabled("projects")) {
       tabs.push({
         value: "projects",
-        label: isZh ? "项目" : "Projects",
+        label: t("cmdPalette.projects"),
         icon: (
           <Briefcase className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
         ),
@@ -845,7 +837,7 @@ export function CommandPalette({
     if (shellCaps.isNavEnabled("spaces")) {
       tabs.push({
         value: "documents",
-        label: isZh ? "资料" : "Docs",
+        label: t("cmdPalette.docs"),
         icon: (
           <FileText className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
         ),
@@ -854,14 +846,14 @@ export function CommandPalette({
     if (shellCaps.isNavEnabled("dev_studio")) {
       tabs.push({
         value: "skills",
-        label: isZh ? "技能与扩展" : "Skills",
+        label: t("cmdPalette.skills"),
         icon: <Cpu className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
       });
     }
     if (shellCaps.isNavEnabled("approvals")) {
       tabs.push({
         value: "approvals",
-        label: isZh ? "审批" : "Approvals",
+        label: t("cmdPalette.approvals"),
         icon: (
           <CheckSquare className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
         ),
@@ -869,11 +861,11 @@ export function CommandPalette({
     }
     tabs.push({
       value: "actions",
-      label: isZh ? "快捷动作" : "Actions",
+      label: t("cmdPalette.actions"),
       icon: <Zap className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />,
     });
     return tabs;
-  }, [isZh, shellCaps]);
+  }, [shellCaps, t]);
 
   const searchPlaceholder = useMemo(() => {
     const domains: string[] = [];
@@ -889,12 +881,14 @@ export function CommandPalette({
       domains.push(t("nav.approvals"));
     }
     if (domains.length === 0) {
-      return isZh ? "搜索命令、页面或资源…" : "Search commands, views, or resources…";
+      return t("cmdPalette.searchCommandsViewsOrResources");
     }
-    return isZh
-      ? `搜索${domains.join("、")}或快捷命令…`
-      : `Search ${domains.join(", ").toLowerCase()}, or commands…`;
-  }, [isZh, locale, shellCaps, t, workspaceNavSlots]);
+    const formattedDomains =
+      locale === "zh-CN"
+        ? domains.join(t("cmdPalette.domainSeparator"))
+        : domains.join(t("cmdPalette.domainSeparator")).toLowerCase();
+    return t("cmdPalette.searchDomainsPlaceholder", { domains: formattedDomains });
+  }, [locale, shellCaps, t, workspaceNavSlots]);
 
   const flatIndexMap = new Map<string, number>();
   entries.forEach((e, idx) => flatIndexMap.set(e.id, idx));
@@ -936,13 +930,13 @@ export function CommandPalette({
             >
               <BaseDialog.Popup
                 aria-modal="true"
-                aria-label={isZh ? "全局命令与搜索" : "Global command & search"}
+                aria-label={t("cmdPalette.globalCommandSearch")}
                 data-tone-glass-host=""
                 data-tone-glass-surface="true"
                 className="tone-glass-floating tone-dialog-motion tone-focus pointer-events-auto relative flex max-h-[min(90dvh,calc(100dvh-1.5rem-var(--tone-keyboard-inset)))] w-full max-w-[42rem] min-w-0 flex-col overflow-hidden rounded-[var(--tone-radius-xl)] border text-[var(--tone-ink)]"
               >
                 <BaseDialog.Title className="sr-only">
-                  {isZh ? "全局命令与搜索" : "Global command & search"}
+                  {t("cmdPalette.globalCommandSearch")}
                 </BaseDialog.Title>
                 <ToneGlassSurfaceProvider tier="floating">
                   {/* Search Input Header */}
@@ -960,7 +954,7 @@ export function CommandPalette({
                       value={query}
                       onChange={(e) => setQuery(e.target.value)}
                       placeholder={searchPlaceholder}
-                      aria-label={isZh ? "全局命令与搜索" : "Global command & search"}
+                      aria-label={t("cmdPalette.globalCommandSearch")}
                       className="h-auto px-0 py-0 text-[length:max(16px,var(--tone-text-sm))] sm:text-[length:var(--tone-text-sm)]"
                     />
                     {searching && (
@@ -970,7 +964,7 @@ export function CommandPalette({
                       <ToneButton
                         variant="ghost"
                         size="icon-sm"
-                        aria-label={isZh ? "清空" : "Clear"}
+                        aria-label={t("cmdPalette.clear")}
                         className="tone-touch-target h-7 w-7 shrink-0"
                         onClick={() => {
                           setQuery("");
@@ -989,7 +983,7 @@ export function CommandPalette({
                       size="xs"
                       className="tone-touch-target shrink-0"
                       onClick={onClose}
-                      aria-label={isZh ? "关闭" : "Close"}
+                      aria-label={t("cmdPalette.close")}
                     >
                       <span className="sm:hidden">
                         <X className="h-4 w-4" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
@@ -1009,7 +1003,7 @@ export function CommandPalette({
                         onChange={setBucket}
                         size="sm"
                         locale={toneLocale}
-                        ariaLabel={isZh ? "筛选类别" : "Filter category"}
+                        ariaLabel={t("cmdPalette.filterCategory")}
                       />
                     </div>
                     {selectedSpaceSlug && (
@@ -1018,16 +1012,16 @@ export function CommandPalette({
                         size="xs"
                         pressed={spaceScoped}
                         onPressedChange={setSpaceScoped}
-                        ariaLabel={isZh ? "切换当前空间或全组织检索" : "Toggle current space scope"}
+                        ariaLabel={t("cmdPalette.toggleCurrentSpaceScope")}
                         className="shrink-0"
                       >
                         {spaceScoped
-                          ? isZh
-                            ? `仅 ${spaces.find((s) => s.slug === selectedSpaceSlug)?.name || selectedSpaceSlug}`
-                            : `Space: ${spaces.find((s) => s.slug === selectedSpaceSlug)?.name || selectedSpaceSlug}`
-                          : isZh
-                            ? "全组织"
-                            : "All Org"}
+                          ? t("cmdPalette.space", {
+                              selectedSpaceSlug:
+                                spaces.find((s) => s.slug === selectedSpaceSlug)?.name ||
+                                selectedSpaceSlug,
+                            })
+                          : t("cmdPalette.allOrg")}
                       </ToneToggle>
                     )}
                   </div>
@@ -1039,12 +1033,10 @@ export function CommandPalette({
                         <ToneAlert
                           tone="warning"
                           variant="soft"
-                          title={isZh ? "远端全库搜索暂不可用" : "Federated search unavailable"}
+                          title={t("cmdPalette.federatedSearchUnavailable")}
                           locale={toneLocale}
                         >
-                          {isZh
-                            ? "当前仅显示本地快捷动作与导航项，可稍后重新输入检索。"
-                            : "Showing local actions and navigation only. Try searching again shortly."}
+                          {t("cmdPalette.showingLocalActionsAndNavigation")}
                         </ToneAlert>
                       </div>
                     )}
@@ -1054,21 +1046,18 @@ export function CommandPalette({
                     maxHeight="min(24rem, calc(100dvh - 14rem - var(--tone-keyboard-inset)))"
                     viewportClassName="p-2"
                   >
-                    <div
-                      role="listbox"
-                      aria-label={isZh ? "搜索与命令结果" : "Search and command results"}
-                    >
+                    <div role="listbox" aria-label={t("cmdPalette.searchAndCommandResults")}>
                       {grouped.length === 0 ? (
                         searching ? (
                           <div className="flex items-center justify-center gap-2 py-10 text-[length:var(--tone-text-sm)] text-[var(--tone-ink-muted)]">
                             <ToneSpinner size="sm" locale={toneLocale} />
-                            <span>{isZh ? "正在全库搜索…" : "Searching across workspace…"}</span>
+                            <span>{t("cmdPalette.searchingAcrossWorkspace")}</span>
                           </div>
                         ) : (
                           <ToneEmptyState
                             compact
                             illustration={<SearchRadarIllustration size="sm" animated />}
-                            title={isZh ? "未找到匹配内容" : "No matching items found"}
+                            title={t("cmdPalette.noMatchingItemsFound")}
                             action={
                               query.trim() || bucket !== "all" ? (
                                 <ToneButton
@@ -1080,7 +1069,7 @@ export function CommandPalette({
                                     inputRef.current?.focus();
                                   }}
                                 >
-                                  {isZh ? "重置筛选" : "Reset filters"}
+                                  {t("cmdPalette.resetFilters")}
                                 </ToneButton>
                               ) : undefined
                             }
@@ -1186,16 +1175,14 @@ export function CommandPalette({
                       <span className="inline-flex items-center gap-1">
                         <ToneKbd>↑</ToneKbd>
                         <ToneKbd>↓</ToneKbd>
-                        <span>{isZh ? "切换" : "Navigate"}</span>
+                        <span>{t("cmdPalette.navigate2")}</span>
                       </span>
                       <span className="inline-flex items-center gap-1">
                         <ToneKbd>↵</ToneKbd>
-                        <span>{isZh ? "打开" : "Select"}</span>
+                        <span>{t("cmdPalette.select")}</span>
                       </span>
                     </div>
-                    <span>
-                      {isZh ? "按分类筛选或直接输入关键词" : "Filter by category or type to search"}
-                    </span>
+                    <span>{t("cmdPalette.filterByCategoryOrType")}</span>
                   </div>
                 </ToneGlassSurfaceProvider>
               </BaseDialog.Popup>

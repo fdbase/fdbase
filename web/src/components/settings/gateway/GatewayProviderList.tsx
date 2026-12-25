@@ -11,7 +11,6 @@ import {
   ToneInputGroupText,
 } from "@/components/ui/input-group";
 import { ToneListCell } from "@/components/ui/list-cell";
-import { useOpsT } from "@/lib/api-ops";
 import { useI18n } from "@/lib/i18n";
 import { toneCn } from "@/lib/tone-cn";
 import { isImeComposing } from "@/lib/tone-runtime";
@@ -50,7 +49,6 @@ export function GatewayProviderList({
 }: GatewayProviderListProps) {
   const { locale, t } = useI18n();
   const isZh = locale === "zh-CN";
-  const tOps = useOpsT();
 
   return (
     <ToneCard
@@ -75,8 +73,8 @@ export function GatewayProviderList({
                   onProviderFilterChange("");
                 }
               }}
-              placeholder={tOps("ops.settings.providers.filterPlaceholder")}
-              aria-label={tOps("ops.settings.providers.filterPlaceholder")}
+              placeholder={t("ops.settings.providers.filterPlaceholder")}
+              aria-label={t("ops.settings.providers.filterPlaceholder")}
             />
             {providerFilter.trim() && (
               <ToneInputGroupAddon align="inline-end" className="px-1.5">
@@ -87,7 +85,7 @@ export function GatewayProviderList({
                   variant="ghost"
                   size="icon-sm"
                   className="h-6 w-6"
-                  aria-label={tOps("ops.settings.providers.clearFilter")}
+                  aria-label={t("ops.settings.providers.clearFilter")}
                   onClick={() => onProviderFilterChange("")}
                 >
                   <X className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
@@ -102,11 +100,11 @@ export function GatewayProviderList({
         {visibleProviders.length === 0 ? (
           <div className="space-y-2 px-3 py-6 text-center">
             <p className="text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
-              {tOps("ops.settings.providers.filterEmpty")}
+              {t("ops.settings.providers.filterEmpty")}
             </p>
             {providerFilter.trim() && (
               <ToneButton variant="ghost" size="xs" onClick={() => onProviderFilterChange("")}>
-                {tOps("ops.settings.providers.clearFilter")}
+                {t("ops.settings.providers.clearFilter")}
               </ToneButton>
             )}
           </div>
