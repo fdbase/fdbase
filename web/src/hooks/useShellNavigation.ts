@@ -1,4 +1,10 @@
-import { type Dispatch, type MutableRefObject, type SetStateAction, useCallback } from "react";
+import {
+  type Dispatch,
+  type MutableRefObject,
+  type SetStateAction,
+  useCallback,
+  useEffect,
+} from "react";
 
 import { getDesktopBridge } from "@/lib/desktop-bridge";
 import {
@@ -7,14 +13,23 @@ import {
   type NavKey,
   serializeHashRoute,
 } from "@/lib/navigation";
-import { resolveNavFromUri } from "@/shell/app-shell-utils";
-import type { ShellCapabilitiesSnapshot } from "@/shell/plugin-registry";
+import {
+  type RouteStateSlice,
+  resolveNavFromUri,
+  resolvePostManifestHashRoute,
+} from "@/shell/app-shell-utils";
+import type { ShellCapabilitiesContextValue } from "@/shell/plugin-registry";
 import type { SpaceSummary } from "@/types";
 
 export interface UseShellNavigationParams {
-  shellCapabilitiesRef: MutableRefObject<ShellCapabilitiesSnapshot>;
+  shellCapabilities: ShellCapabilitiesContextValue;
+  shellCapabilitiesRef: MutableRefObject<ShellCapabilitiesContextValue>;
+  selectedSpaceSlug: string;
   selectedSpaceSlugRef: MutableRefObject<string>;
   spacesRef: MutableRefObject<SpaceSummary[]>;
+  activeNav: NavKey;
+  effectiveNav: NavKey;
+  pendingExternalHashRef: MutableRefObject<string | null>;
   setSelectedSpaceSlug: Dispatch<SetStateAction<string>>;
   setCreateOpen: Dispatch<SetStateAction<boolean>>;
   setActiveNav: Dispatch<SetStateAction<NavKey>>;
@@ -26,9 +41,14 @@ export interface UseShellNavigationParams {
 }
 
 export function useShellNavigation({
+  shellCapabilities,
   shellCapabilitiesRef,
+  selectedSpaceSlug,
   selectedSpaceSlugRef,
   spacesRef,
+  activeNav,
+  effectiveNav,
+  pendingExternalHashRef,
   setSelectedSpaceSlug,
   setCreateOpen,
   setActiveNav,
@@ -38,17 +58,43 @@ export function useShellNavigation({
   setRouteSubTarget,
   setRouteQuery,
 }: UseShellNavigationParams) {
-  const syncHash = useCallback((route: HashRoute, opts?: { replace?: boolean }) => {
-    if (typeof window === "undefined") return;
-    const nextHash = serializeHashRoute(route);
-    if (window.location.hash !== nextHash) {
-      if (opts?.replace) {
-        window.history.replaceState(null, "", nextHash);
-      } else {
-        window.history.pushState(null, "", nextHash);
+  const applyRouteSlice = useCallback(
+    (slice: RouteStateSlice) => {
+      setCreateOpen(false);
+      setActiveNav(slice.activeNav);
+      if (slice.spaceSlug) setSelectedSpaceSlug(slice.spaceSlug);
+      if (slice.lastVaultNav) setLastVaultNav(slice.lastVaultNav);
+      setVaultTargetFile(slice.vaultTargetFile);
+      setRouteTargetId(slice.routeTargetId);
+      setRouteSubTarget(slice.routeSubTarget);
+      setRouteQuery(slice.routeQuery);
+    },
+    [
+      setActiveNav,
+      setCreateOpen,
+      setLastVaultNav,
+      setRouteQuery,
+      setRouteSubTarget,
+      setRouteTargetId,
+      setSelectedSpaceSlug,
+      setVaultTargetFile,
+    ],
+  );
+
+  const syncHash = useCallback(
+    (route: HashRoute, opts?: { replace?: boolean }) => {
+      if (typeof window === "undefined") return;
+      const nextHash = serializeHashRoute(route, shellCapabilitiesRef.current.registry);
+      if (window.location.hash !== nextHash) {
+        if (opts?.replace) {
+          window.history.replaceState(null, "", nextHash);
+        } else {
+          window.history.pushState(null, "", nextHash);
+        }
       }
-    }
-  }, []);
+    },
+    [shellCapabilitiesRef],
+  );
 
   const navigateTo = useCallback(
     (
@@ -60,6 +106,7 @@ export function useShellNavigation({
         query?: Record<string, string> | null;
       },
     ) => {
+      pendingExternalHashRef.current = null;
       const caps = shellCapabilitiesRef.current;
       const resolvedNav: NavKey = caps.isNavEnabled(nav) ? nav : caps.defaultNav;
       const nextSpace = opts?.spaceSlug ?? selectedSpaceSlugRef.current;
@@ -87,6 +134,7 @@ export function useShellNavigation({
       });
     },
     [
+      pendingExternalHashRef,
       selectedSpaceSlugRef,
       setActiveNav,
       setCreateOpen,
@@ -101,9 +149,52 @@ export function useShellNavigation({
     ],
   );
 
+  // Re-resolve deferred external plugin deep-links (`#/<external-nav>/<subpath>`) once ui-manifest loads,
+  // or keep URL hash synchronized when ui-manifest disables the requested route.
+  useEffect(() => {
+    if (shellCapabilities.manifestLoaded && pendingExternalHashRef.current !== null) {
+      const pendingHash = pendingExternalHashRef.current;
+      pendingExternalHashRef.current = null;
+      const resolved = resolvePostManifestHashRoute(
+        pendingHash,
+        shellCapabilities.isNavEnabled,
+        shellCapabilities.defaultNav,
+        shellCapabilities.registry,
+      );
+      if (resolved.kind === "resolved") {
+        applyRouteSlice(resolved.slice);
+        return;
+      }
+      setActiveNav(resolved.nav);
+      syncHash({ nav: resolved.nav, spaceSlug: selectedSpaceSlug }, { replace: true });
+      return;
+    }
+    if (effectiveNav !== activeNav) {
+      syncHash({ nav: effectiveNav, spaceSlug: selectedSpaceSlug }, { replace: true });
+    }
+  }, [
+    activeNav,
+    applyRouteSlice,
+    effectiveNav,
+    pendingExternalHashRef,
+    selectedSpaceSlug,
+    setActiveNav,
+    shellCapabilities.defaultNav,
+    shellCapabilities.isNavEnabled,
+    shellCapabilities.manifestLoaded,
+    shellCapabilities.registry,
+    syncHash,
+  ]);
+
   const handleNavigateUri: FdbNavigateHandler = useCallback(
     (uri: string) => {
-      const action = resolveNavFromUri(uri, selectedSpaceSlugRef.current, spacesRef.current);
+      const caps = shellCapabilitiesRef.current;
+      const action = resolveNavFromUri(
+        uri,
+        selectedSpaceSlugRef.current,
+        spacesRef.current,
+        caps.registry,
+      );
       if (action.kind === "noop") return;
       if (action.kind === "external") {
         const bridge = getDesktopBridge();
@@ -121,8 +212,8 @@ export function useShellNavigation({
         query: action.query,
       });
     },
-    [navigateTo, selectedSpaceSlugRef, spacesRef],
+    [navigateTo, selectedSpaceSlugRef, shellCapabilitiesRef, spacesRef],
   );
 
-  return { syncHash, navigateTo, handleNavigateUri };
+  return { syncHash, navigateTo, handleNavigateUri, applyRouteSlice };
 }

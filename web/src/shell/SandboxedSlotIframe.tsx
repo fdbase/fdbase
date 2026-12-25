@@ -139,6 +139,54 @@ export function SandboxedSlotIframe({
     rpcContextRef.current = enrichedRpcContext;
   }, [enrichedRpcContext]);
 
+  const routeStateSignature = useMemo(() => {
+    const hasRouteFields =
+      rpcContext?.navKey !== undefined ||
+      rpcContext?.routeTargetId !== undefined ||
+      rpcContext?.routeSubTarget !== undefined ||
+      rpcContext?.routeQuery !== undefined;
+    if (!hasRouteFields) return "";
+    return JSON.stringify({
+      navKey: rpcContext?.navKey ?? "",
+      spaceSlug: rpcContext?.spaceSlug ?? "",
+      routeTargetId: rpcContext?.routeTargetId ?? null,
+      routeSubTarget: rpcContext?.routeSubTarget ?? null,
+      routeQuery: rpcContext?.routeQuery ?? null,
+    });
+  }, [
+    rpcContext?.navKey,
+    rpcContext?.routeQuery,
+    rpcContext?.routeSubTarget,
+    rpcContext?.routeTargetId,
+    rpcContext?.spaceSlug,
+  ]);
+  const lastRouteSigRef = useRef<string>(routeStateSignature);
+  useEffect(() => {
+    if (!routeStateSignature || routeStateSignature === lastRouteSigRef.current) {
+      lastRouteSigRef.current = routeStateSignature;
+      return;
+    }
+    lastRouteSigRef.current = routeStateSignature;
+    const el = iframeRef.current;
+    const host = el ? activeHostsRef.current.get(el) : undefined;
+    if (!host || host.getState() !== "bound") return;
+    host.pushRouteState({
+      ...(rpcContext?.navKey !== undefined ? { navKey: rpcContext.navKey } : {}),
+      ...(rpcContext?.spaceSlug !== undefined ? { spaceSlug: rpcContext.spaceSlug } : {}),
+      routeTargetId: rpcContext?.routeTargetId ?? null,
+      routeSubTarget: rpcContext?.routeSubTarget ?? null,
+      routeQuery: rpcContext?.routeQuery ? { ...rpcContext.routeQuery } : null,
+    });
+  }, [
+    activeHostsRef,
+    routeStateSignature,
+    rpcContext?.navKey,
+    rpcContext?.routeQuery,
+    rpcContext?.routeSubTarget,
+    rpcContext?.routeTargetId,
+    rpcContext?.spaceSlug,
+  ]);
+
   // Push live theme_state_changed updates over the bound MessagePort whenever the host toggles
   // light/dark mode or reloads Tone/brand CSS variables on documentElement.
   useEffect(() => {

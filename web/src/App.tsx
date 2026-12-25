@@ -36,6 +36,7 @@ import {
   normalizePendingApprovalsCount,
   parseApprovalSseCount,
   readInitialHash,
+  readRawInitialHash,
   readSidebarCollapsedPref,
   resolveEffectiveNav,
   writeSidebarCollapsedPref,
@@ -68,7 +69,19 @@ export function App() {
   const { preference: colorMode, setPreference: setColorMode } = useToneColorMode();
   const { locale, toneLocale, setLocale, hasExplicitLocale, updateBrand, t } = useI18n();
 
-  const initialRoute = useMemo(() => computeRouteStateFromHash(readInitialHash()), []);
+  const initialHashState = useMemo(() => {
+    const rawHash = readRawInitialHash();
+    const parsed = readInitialHash(rawHash, shellPluginRegistry);
+    return {
+      rawHash,
+      unresolved: Boolean(parsed.unresolvedSlug),
+      route: computeRouteStateFromHash(parsed),
+    };
+  }, []);
+  const initialRoute = initialHashState.route;
+  const pendingExternalHashRef = useRef<string | null>(
+    initialHashState.unresolved ? initialHashState.rawHash : null,
+  );
 
   const [gate, setGate] = useState<AppGate>("loading");
   const [auth, setAuth] = useState<AuthMeResponse | null>(null);
@@ -185,10 +198,22 @@ export function App() {
   const bootstrapHydratedRef = useRef(false);
   const manifestFetchedRef = useRef(false);
 
-  const { syncHash, navigateTo, handleNavigateUri } = useShellNavigation({
+  const effectiveNav: NavKey = resolveEffectiveNav(
+    activeNav,
+    shellCapabilities.manifestLoaded,
+    shellCapabilities.isNavEnabled,
+    shellCapabilities.defaultNav,
+  );
+
+  const { syncHash, navigateTo, handleNavigateUri, applyRouteSlice } = useShellNavigation({
+    shellCapabilities,
     shellCapabilitiesRef,
+    selectedSpaceSlug,
     selectedSpaceSlugRef,
     spacesRef,
+    activeNav,
+    effectiveNav,
+    pendingExternalHashRef,
     setSelectedSpaceSlug,
     setCreateOpen,
     setActiveNav,
@@ -199,36 +224,24 @@ export function App() {
     setRouteQuery,
   });
 
-  const effectiveNav: NavKey = resolveEffectiveNav(
-    activeNav,
-    shellCapabilities.manifestLoaded,
-    shellCapabilities.isNavEnabled,
-    shellCapabilities.defaultNav,
-  );
-
-  // Keep external URL hash synchronized when ui-manifest disables the requested route
-  useEffect(() => {
-    if (effectiveNav !== activeNav) {
-      syncHash({ nav: effectiveNav, spaceSlug: selectedSpaceSlug }, { replace: true });
-    }
-  }, [activeNav, effectiveNav, selectedSpaceSlug, syncHash]);
-
   // Listen to browser back / forward hashchange
   useEffect(() => {
     if (typeof window === "undefined") return;
     const onHashChange = () => {
-      const slice = computeRouteStateFromHash(parseHashRoute(window.location.hash));
+      const rawHash = window.location.hash;
+      const caps = shellCapabilitiesRef.current;
+      const parsed = parseHashRoute(rawHash, caps.registry);
+      if (parsed.unresolvedSlug && !caps.manifestLoaded) {
+        pendingExternalHashRef.current = rawHash;
+        return;
+      }
+      pendingExternalHashRef.current = null;
       setCreateOpen(false);
-      setActiveNav(slice.activeNav);
-      if (slice.spaceSlug) setSelectedSpaceSlug(slice.spaceSlug);
-      setVaultTargetFile(slice.vaultTargetFile);
-      setRouteTargetId(slice.routeTargetId);
-      setRouteSubTarget(slice.routeSubTarget);
-      setRouteQuery(slice.routeQuery);
+      applyRouteSlice(computeRouteStateFromHash(parsed));
     };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
-  }, []);
+  }, [applyRouteSlice]);
 
   const cycleColorMode = useCallback(() => {
     setColorMode(cycleColorModePreference(colorMode));

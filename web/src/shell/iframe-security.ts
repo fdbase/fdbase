@@ -1,9 +1,12 @@
+import type { HashRoute } from "../lib/navigation.ts";
+
 export const IFRAME_SANDBOX_ATTR = "allow-scripts allow-forms";
 export const IFRAME_CROSS_ORIGIN_TRUSTED_SANDBOX_ATTR =
   "allow-scripts allow-same-origin allow-forms allow-downloads allow-modals";
 export const IFRAME_RPC_CHANNEL = "fdbase.shell.rpc";
 export const IFRAME_RPC_INIT_TYPE = "fdbase:rpc-init";
 export const IFRAME_RPC_THEME_EVENT = "theme_state_changed";
+export const IFRAME_RPC_ROUTE_EVENT = "route_state_changed";
 
 const BOUND_PLUGIN_SLUG_RE = /^[a-z][a-z0-9-]{0,46}[a-z0-9]$|^[a-z]$/;
 const API_PROXY_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
@@ -423,6 +426,21 @@ export interface IframeThemeStateSnapshot {
   readonly tokens: Readonly<Record<string, string>>;
 }
 
+export interface IframeRouteStateSnapshot {
+  readonly navKey?: string;
+  readonly spaceSlug?: string;
+  readonly routeTargetId: string | null;
+  readonly routeSubTarget: string | null;
+  readonly routeQuery: Readonly<Record<string, string>> | null;
+}
+
+export interface IframeSyncRouteRequest {
+  readonly target?: string | null;
+  readonly subTarget?: string | null;
+  readonly query?: Record<string, string> | null;
+  readonly replace?: boolean;
+}
+
 export interface IframeResourceDrawerRequest {
   readonly uri: string;
   readonly spaceSlug: string;
@@ -687,6 +705,12 @@ export function readHostThemeState(doc?: Document | null): IframeThemeStateSnaps
 export interface IframeRpcContextSnapshot {
   readonly locale?: string;
   readonly spaceSlug?: string;
+  readonly navKey?: string;
+  readonly routeTargetId?: string | null;
+  readonly routeSubTarget?: string | null;
+  readonly routeQuery?: Readonly<Record<string, string>> | null;
+  readonly syncHash?: (route: HashRoute, opts?: { replace?: boolean }) => void;
+  readonly onSyncRoute?: (req: IframeSyncRouteRequest) => void;
   /** Bound external plugin slug enforcing `/api/v1/ext/routes/<boundPluginSlug>/*` for `api_proxy`. */
   readonly boundPluginSlug?: string;
   readonly file?: IframeRpcFileContext;
@@ -746,6 +770,8 @@ export interface IframeRpcChannelHost {
   handleIframeLoad(iframeWindow: Window | null): boolean;
   /** Pushes an updated theme state snapshot over the active bound MessagePort (zero broadcast). */
   pushThemeState(theme?: IframeThemeStateSnapshot): boolean;
+  /** Pushes an updated route state snapshot over the active bound MessagePort (zero broadcast). */
+  pushRouteState(route?: IframeRouteStateSnapshot): boolean;
   /** Permanently closes the bound `MessagePort` and detaches handlers. */
   dispose(): void;
   /** Current lifecycle state of this per-mount RPC channel. */
@@ -794,6 +820,81 @@ function sanitizeApiProxyResponseHeaders(headers: Headers): Record<string, strin
     out[lk] = value;
   });
   return out;
+}
+
+const MAX_SYNC_ROUTE_SEGMENT_LENGTH = 512;
+const MAX_SYNC_ROUTE_QUERY_ENTRIES = 32;
+const MAX_SYNC_ROUTE_QUERY_FIELD_LENGTH = 256;
+const FORBIDDEN_QUERY_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function sanitizeRouteSegment(raw: unknown): { ok: true; value: string | null } | { ok: false } {
+  if (raw === undefined || raw === null || raw === "") {
+    return { ok: true, value: null };
+  }
+  if (typeof raw !== "string") return { ok: false };
+  const trimmed = raw.trim().replace(/^\/+/, "").replace(/\/+$/, "");
+  if (!trimmed) return { ok: true, value: null };
+  if (
+    trimmed.length > MAX_SYNC_ROUTE_SEGMENT_LENGTH ||
+    hasControlOrSpaceChar(trimmed) ||
+    trimmed.includes("\\") ||
+    trimmed.includes("#") ||
+    trimmed.includes("?") ||
+    ENCODED_TRAVERSAL_RE.test(trimmed) ||
+    hasDotPathSegment(trimmed)
+  ) {
+    return { ok: false };
+  }
+  return { ok: true, value: trimmed };
+}
+
+function sanitizeRouteQuery(
+  raw: unknown,
+): { ok: true; value: Record<string, string> | null } | { ok: false } {
+  if (raw === undefined || raw === null) {
+    return { ok: true, value: null };
+  }
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    return { ok: false };
+  }
+  const entries = Object.entries(raw as Record<string, unknown>);
+  if (entries.length > MAX_SYNC_ROUTE_QUERY_ENTRIES) {
+    return { ok: false };
+  }
+  const out: Record<string, string> = {};
+  for (const [k, v] of entries) {
+    if (v === undefined || v === null) continue;
+    const key = k.trim();
+    if (
+      !key ||
+      key.length > MAX_SYNC_ROUTE_QUERY_FIELD_LENGTH ||
+      FORBIDDEN_QUERY_KEYS.has(key) ||
+      hasControlOrSpaceChar(key)
+    ) {
+      return { ok: false };
+    }
+    if (typeof v !== "string" && typeof v !== "number" && typeof v !== "boolean") {
+      return { ok: false };
+    }
+    const strVal = String(v);
+    if (strVal.length > MAX_SYNC_ROUTE_QUERY_FIELD_LENGTH || /[\r\n\0]/.test(strVal)) {
+      return { ok: false };
+    }
+    if (strVal !== "") {
+      out[key] = strVal;
+    }
+  }
+  return { ok: true, value: Object.keys(out).length > 0 ? out : null };
+}
+
+function buildRouteStateSnapshot(opts: IframeRpcContextSnapshot): IframeRouteStateSnapshot {
+  return {
+    ...(opts.navKey !== undefined ? { navKey: opts.navKey } : {}),
+    ...(opts.spaceSlug !== undefined ? { spaceSlug: opts.spaceSlug } : {}),
+    routeTargetId: opts.routeTargetId ?? null,
+    routeSubTarget: opts.routeSubTarget ?? null,
+    routeQuery: opts.routeQuery ? { ...opts.routeQuery } : null,
+  };
 }
 
 function extractSpaceFromFdbUri(uri: string): string {
@@ -854,6 +955,18 @@ function handleIframeRpcPayload(
       locale: opts.locale ?? "en",
       spaceSlug: opts.file?.spaceSlug ?? opts.spaceSlug ?? "",
     };
+    if (opts.navKey !== undefined) {
+      result.navKey = opts.navKey;
+    }
+    if (opts.routeTargetId !== undefined) {
+      result.routeTargetId = opts.routeTargetId;
+    }
+    if (opts.routeSubTarget !== undefined) {
+      result.routeSubTarget = opts.routeSubTarget;
+    }
+    if (opts.routeQuery !== undefined) {
+      result.routeQuery = opts.routeQuery ? { ...opts.routeQuery } : null;
+    }
     if (opts.file) {
       result.relPath = opts.file.relPath;
       result.fdbUri = opts.file.fdbUri;
@@ -863,6 +976,74 @@ function handleIframeRpcPayload(
       result.canWrite = Boolean(opts.file.canWrite);
     }
     reply(true, result);
+    return RPC_ACCEPTED;
+  }
+
+  if (msg.method === "get_route_state") {
+    reply(true, buildRouteStateSnapshot(opts));
+    return RPC_ACCEPTED;
+  }
+
+  if (msg.method === "sync_route" || msg.method === "sync_hash") {
+    const params =
+      msg.params && typeof msg.params === "object" && !Array.isArray(msg.params)
+        ? (msg.params as Record<string, unknown>)
+        : {};
+    const rawTarget = params.target !== undefined ? params.target : params.routeTargetId;
+    const rawSubTarget = params.subTarget !== undefined ? params.subTarget : params.routeSubTarget;
+    const rawQuery = params.query !== undefined ? params.query : params.routeQuery;
+    const targetRes = sanitizeRouteSegment(rawTarget);
+    if (!targetRes.ok) {
+      reply(false, undefined, "INVALID_ROUTE", "Invalid sub-route target");
+      return rpcReject("invalid_route");
+    }
+    const subTargetRes = sanitizeRouteSegment(rawSubTarget);
+    if (!subTargetRes.ok) {
+      reply(false, undefined, "INVALID_ROUTE", "Invalid sub-route subTarget");
+      return rpcReject("invalid_route");
+    }
+    const queryRes = sanitizeRouteQuery(rawQuery);
+    if (!queryRes.ok) {
+      reply(false, undefined, "INVALID_ROUTE", "Invalid sub-route query");
+      return rpcReject("invalid_route");
+    }
+    const replace = typeof params.replace === "boolean" ? params.replace : true;
+
+    if (typeof opts.onSyncRoute === "function") {
+      opts.onSyncRoute({
+        target: targetRes.value,
+        subTarget: subTargetRes.value,
+        query: queryRes.value,
+        replace,
+      });
+    } else if (typeof opts.syncHash === "function" && opts.navKey) {
+      opts.syncHash(
+        {
+          nav: opts.navKey,
+          spaceSlug: opts.spaceSlug || undefined,
+          target: targetRes.value ?? undefined,
+          subTarget: subTargetRes.value ?? undefined,
+          query: queryRes.value ?? undefined,
+        },
+        { replace },
+      );
+    } else {
+      reply(
+        false,
+        undefined,
+        "ROUTE_SYNC_UNAVAILABLE",
+        "Host route synchronization is not configured",
+      );
+      return rpcReject("route_sync_unavailable");
+    }
+
+    reply(true, {
+      synced: true,
+      navKey: opts.navKey ?? "",
+      routeTargetId: targetRes.value,
+      routeSubTarget: subTargetRes.value,
+      routeQuery: queryRes.value,
+    });
     return RPC_ACCEPTED;
   }
 
@@ -1237,6 +1418,23 @@ export function createIframeRpcChannelHost(
           channel: IFRAME_RPC_CHANNEL,
           version: 1,
           event: IFRAME_RPC_THEME_EVENT,
+          params: snapshot,
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    pushRouteState(route?: IframeRouteStateSnapshot): boolean {
+      if (state !== "bound" || !activePort) {
+        return false;
+      }
+      const snapshot = route ?? buildRouteStateSnapshot(opts.getContext());
+      try {
+        activePort.postMessage({
+          channel: IFRAME_RPC_CHANNEL,
+          version: 1,
+          event: IFRAME_RPC_ROUTE_EVENT,
           params: snapshot,
         });
         return true;

@@ -53,6 +53,8 @@ export interface HashRoute {
   target?: string;
   subTarget?: string;
   query?: Record<string, string>;
+  /** Set when the leading hash slug did not match any registered or fallback nav yet (e.g. external plugin before ui-manifest loads). */
+  unresolvedSlug?: string;
 }
 
 export interface NavigationRegistryResolver {
@@ -389,20 +391,27 @@ export function buildFdbUri({
   return `fdb://${safeSpace}/${resolvedProvider}/${kind}/${encodeURIComponent(cleanTarget)}${cleanFragment}`;
 }
 
-function resolveDefaultNav(): NavKey {
-  return activeNavigationResolver?.getDefaultNav?.() ?? "hub";
+function resolveDefaultNav(resolver?: NavigationRegistryResolver | null): NavKey {
+  return (resolver ?? activeNavigationResolver)?.getDefaultNav?.() ?? "hub";
 }
 
-function resolveHashFormat(nav: NavKey): "standard" | "spaces" | "tables" {
+function resolveHashFormat(
+  nav: NavKey,
+  resolver?: NavigationRegistryResolver | null,
+): "standard" | "spaces" | "tables" {
   return (
-    activeNavigationResolver?.getHashFormatForNav(nav) ??
+    (resolver ?? activeNavigationResolver)?.getHashFormatForNav(nav) ??
     (nav === "spaces" ? "spaces" : nav === "tables" ? "tables" : "standard")
   );
 }
 
-export function parseHashRoute(hash: string): HashRoute {
+export function parseHashRoute(
+  hash: string,
+  resolver?: NavigationRegistryResolver | null,
+): HashRoute {
+  const effectiveResolver = resolver ?? activeNavigationResolver;
   const cleaned = hash.replace(/^#\/?/, "").trim();
-  if (!cleaned) return { nav: resolveDefaultNav() };
+  if (!cleaned) return { nav: resolveDefaultNav(effectiveResolver) };
 
   let pathPart = cleaned;
   let query: Record<string, string> | undefined;
@@ -421,20 +430,10 @@ export function parseHashRoute(hash: string): HashRoute {
     .filter((s) => s.length > 0)
     .map(safeDecode);
 
-  if (segments.length === 0) return { nav: resolveDefaultNav(), query };
+  if (segments.length === 0) return { nav: resolveDefaultNav(effectiveResolver), query };
 
   const rawSlug = segments[0].toLowerCase();
-  const nav =
-    activeNavigationResolver?.resolveNavFromSlug(rawSlug) ?? FALLBACK_NAV_SLUGS[rawSlug] ?? null;
-  if (!nav) return { nav: resolveDefaultNav(), query };
-
-  const format = resolveHashFormat(nav);
-
-  if (format === "spaces") {
-    const spaceSlug = segments[1];
-    const target = segments.length > 2 ? segments.slice(2).join("/") : undefined;
-    return { nav, spaceSlug, target, query };
-  }
+  const nav = effectiveResolver?.resolveNavFromSlug(rawSlug) ?? FALLBACK_NAV_SLUGS[rawSlug] ?? null;
 
   const querySpace = query?.space?.trim() || undefined;
   let cleanQuery = query;
@@ -442,6 +441,24 @@ export function parseHashRoute(hash: string): HashRoute {
     const restQuery = { ...query };
     delete restQuery.space;
     cleanQuery = Object.keys(restQuery).length > 0 ? restQuery : undefined;
+  }
+
+  if (!nav) {
+    return {
+      nav: resolveDefaultNav(effectiveResolver),
+      unresolvedSlug: rawSlug,
+      ...(querySpace ? { spaceSlug: querySpace } : {}),
+      ...(segments.length > 1 ? { target: segments.slice(1).join("/") } : {}),
+      ...(cleanQuery ? { query: cleanQuery } : {}),
+    };
+  }
+
+  const format = resolveHashFormat(nav, effectiveResolver);
+
+  if (format === "spaces") {
+    const spaceSlug = segments[1];
+    const target = segments.length > 2 ? segments.slice(2).join("/") : undefined;
+    return { nav, spaceSlug, target, query };
   }
 
   if (format === "tables") {
@@ -462,11 +479,15 @@ export function parseHashRoute(hash: string): HashRoute {
   };
 }
 
-export function serializeHashRoute(route: HashRoute): string {
+export function serializeHashRoute(
+  route: HashRoute,
+  resolver?: NavigationRegistryResolver | null,
+): string {
+  const effectiveResolver = resolver ?? activeNavigationResolver;
   const baseSlug =
-    activeNavigationResolver?.getSlugForNav(route.nav) ??
-    (route.nav === "dev_studio" ? "dev-studio" : route.nav || resolveDefaultNav());
-  const format = resolveHashFormat(route.nav);
+    effectiveResolver?.getSlugForNav(route.nav) ??
+    (route.nav === "dev_studio" ? "dev-studio" : route.nav || resolveDefaultNav(effectiveResolver));
+  const format = resolveHashFormat(route.nav, effectiveResolver);
   const parts: string[] = [baseSlug];
 
   if (format === "spaces") {
@@ -490,7 +511,16 @@ export function serializeHashRoute(route: HashRoute): string {
       }
     }
   } else if (route.target) {
-    parts.push(encodeURIComponent(route.target));
+    const encodedPath = route.target
+      .replace(/^\/+/, "")
+      .split("/")
+      .filter(Boolean)
+      .map((seg) => encodeURIComponent(seg))
+      .join("/");
+    if (encodedPath) parts.push(encodedPath);
+    if (route.subTarget) {
+      parts.push(encodeURIComponent(route.subTarget));
+    }
   }
 
   let hash = `#/${parts.join("/")}`;
@@ -513,12 +543,19 @@ export function serializeHashRoute(route: HashRoute): string {
   return hash;
 }
 
-export function fdbUriToHashRoute(uri: string, fallbackSpaceSlug?: string): HashRoute | null {
+export function fdbUriToHashRoute(
+  uri: string,
+  fallbackSpaceSlug?: string,
+  resolver?: NavigationRegistryResolver | null,
+): HashRoute | null {
   const parsed = parseFdbUri(uri);
   if (!parsed) return null;
 
   // Prefer dynamic ShellPluginRegistry route slots when registered
-  const dynamicRoute = activeNavigationResolver?.resolveRouteForFdbUri(parsed, fallbackSpaceSlug);
+  const dynamicRoute = (resolver ?? activeNavigationResolver)?.resolveRouteForFdbUri(
+    parsed,
+    fallbackSpaceSlug,
+  );
   if (dynamicRoute) return dynamicRoute;
 
   const query = Object.keys(parsed.params).length > 0 ? parsed.params : undefined;

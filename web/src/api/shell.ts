@@ -65,6 +65,16 @@ export interface UIManifestSlotContribution {
   capability?: string;
   render_tier?: "builtin" | "l1_block" | "l2_iframe" | "l3_iframe" | string;
   entry_url?: string;
+  route_slugs?: string[];
+  uri_providers?: string[];
+  uri_kinds?: string[];
+  hash_format?: "standard" | "spaces" | "tables" | string;
+  full_height?: boolean;
+  show_header_space_context?: boolean;
+  max_width_class?: string;
+  keep_nav_on_space_switch?: boolean;
+  override_builtin?: boolean;
+  precedence?: "builtin" | "remote" | string;
   meta?: PreviewTabSlotMeta | Record<string, unknown>;
 }
 
@@ -72,6 +82,8 @@ export interface UIManifestResponse {
   profile?: string;
   etag?: string;
   allowed_entry_origins?: string[];
+  prefer_remote_views?: boolean;
+  remote_view_overrides?: string[];
   capabilities?: Record<string, boolean> | string[];
   extensions?: Array<{
     slug: string;

@@ -3,6 +3,7 @@ import { generateDesktopNodeSlug } from "../lib/desktop-bridge.ts";
 import {
   type HashRoute,
   type NavKey,
+  type NavigationRegistryResolver,
   fdbUriToHashRoute,
   parseHashRoute,
 } from "../lib/navigation.ts";
@@ -83,10 +84,17 @@ export function isEditableEventTarget(target: EventTarget | null): boolean {
   return Boolean(el.isContentEditable) || Boolean(el.closest?.('[contenteditable="true"]'));
 }
 
-export function readInitialHash(hash?: string): HashRoute {
-  if (typeof hash === "string") return parseHashRoute(hash);
-  if (typeof window === "undefined") return parseHashRoute("");
-  return parseHashRoute(window.location.hash);
+export function readRawInitialHash(hash?: string): string {
+  if (typeof hash === "string") return hash;
+  if (typeof window === "undefined") return "";
+  return window.location.hash;
+}
+
+export function readInitialHash(
+  hash?: string,
+  resolver?: NavigationRegistryResolver | null,
+): HashRoute {
+  return parseHashRoute(readRawInitialHash(hash), resolver);
 }
 
 export function computeRouteStateFromHash(parsed: HashRoute): RouteStateSlice {
@@ -101,6 +109,31 @@ export function computeRouteStateFromHash(parsed: HashRoute): RouteStateSlice {
     routeSubTarget: parsed.subTarget ?? null,
     routeQuery: parsed.query ?? null,
     lastVaultNav,
+  };
+}
+
+export type PostManifestHashResolution =
+  | { kind: "resolved"; slice: RouteStateSlice }
+  | { kind: "fallback"; nav: NavKey };
+
+/**
+ * Re-parses a deferred initial hash captured before `ui-manifest` loaded.
+ * Resolves external plugin deep-links (`#/<external-nav>/<subpath>`) once the manifest registers
+ * them, or cleanly falls back to `defaultNav` if the slug remains unknown or disabled.
+ */
+export function resolvePostManifestHashRoute(
+  pendingHash: string,
+  isNavEnabled: (nav: NavKey) => boolean,
+  defaultNav: NavKey,
+  resolver?: NavigationRegistryResolver | null,
+): PostManifestHashResolution {
+  const reparsed = parseHashRoute(pendingHash, resolver);
+  if (reparsed.unresolvedSlug || !isNavEnabled(reparsed.nav)) {
+    return { kind: "fallback", nav: defaultNav };
+  }
+  return {
+    kind: "resolved",
+    slice: computeRouteStateFromHash(reparsed),
   };
 }
 
@@ -280,6 +313,7 @@ export function resolveNavFromUri(
   uri: string,
   currentSlug: string,
   spaces: readonly Pick<SpaceSummary, "slug">[],
+  resolver?: NavigationRegistryResolver | null,
 ): ResolvedUriAction {
   const trimmed = uri.trim();
   if (!trimmed) return { kind: "noop" };
@@ -287,7 +321,7 @@ export function resolveNavFromUri(
     return { kind: "external", url: trimmed };
   }
   if (trimmed.startsWith("#/")) {
-    const parsed = parseHashRoute(trimmed);
+    const parsed = parseHashRoute(trimmed, resolver);
     return {
       kind: "navigate",
       nav: parsed.nav,
@@ -297,7 +331,7 @@ export function resolveNavFromUri(
       query: parsed.query ?? null,
     };
   }
-  const route = fdbUriToHashRoute(trimmed, currentSlug);
+  const route = fdbUriToHashRoute(trimmed, currentSlug, resolver);
   if (!route) return { kind: "noop" };
   const resolvedSpace =
     route.spaceSlug && spaces.some((space) => space.slug === route.spaceSlug)

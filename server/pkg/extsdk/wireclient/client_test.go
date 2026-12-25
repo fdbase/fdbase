@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -890,5 +891,105 @@ func TestTransports_UDSAndHTTPStreamEdgeCases(t *testing.T) {
 	}
 	if _, _, err := readSSEBlock(bufio.NewReaderSize(strings.NewReader("data: "+strings.Repeat("z", 200)+"\n"), 16), 32); err == nil {
 		t.Fatal("expected line overflow error")
+	}
+}
+
+func TestHTTPInvokeResult_BodyTextAndBodyBase64(t *testing.T) {
+	// 1. TextResponse & BodyText wire JSON parity (RFC 5545 ICS calendar feed)
+	ics := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//FDBase//Calendar//EN\r\nEND:VCALENDAR\r\n"
+	textRes := TextResponse(http.StatusOK, "text/calendar; charset=utf-8", ics)
+	if textRes.StatusCode != http.StatusOK || textRes.Headers["Content-Type"] != "text/calendar; charset=utf-8" || textRes.BodyText != ics || textRes.BodyBase64 != "" {
+		t.Fatalf("unexpected TextResponse: %+v", textRes)
+	}
+	rawText, err := json.Marshal(textRes)
+	if err != nil {
+		t.Fatalf("marshal TextResponse: %v", err)
+	}
+	if !strings.Contains(string(rawText), `"body_text"`) || strings.Contains(string(rawText), `"body_base64"`) {
+		t.Fatalf("expected body_text and omitempty body_base64 in JSON, got %s", rawText)
+	}
+	var decodedText HTTPInvokeResult
+	if err := json.Unmarshal(rawText, &decodedText); err != nil {
+		t.Fatalf("unmarshal TextResponse: %v", err)
+	}
+	if decodedText.BodyText != ics || decodedText.BodyBase64 != "" {
+		t.Fatalf("round-trip BodyText mismatch: %+v", decodedText)
+	}
+
+	// Default Content-Type for TextResponse when omitted
+	defaultText := TextResponse(http.StatusOK, "", "hello")
+	if defaultText.Headers["Content-Type"] != "text/plain; charset=utf-8" {
+		t.Fatalf("expected default text/plain Content-Type, got %q", defaultText.Headers["Content-Type"])
+	}
+
+	// 2. BytesResponse & BodyBase64 wire JSON parity (embedded binary static asset)
+	woff2Magic := []byte{0x77, 0x4f, 0x46, 0x32, 0x00, 0x01, 0x02, 0xff}
+	binRes := BytesResponse(http.StatusOK, "font/woff2", woff2Magic)
+	if binRes.StatusCode != http.StatusOK || binRes.Headers["Content-Type"] != "font/woff2" || binRes.BodyText != "" {
+		t.Fatalf("unexpected BytesResponse: %+v", binRes)
+	}
+	rawBin, err := json.Marshal(binRes)
+	if err != nil {
+		t.Fatalf("marshal BytesResponse: %v", err)
+	}
+	if !strings.Contains(string(rawBin), `"body_base64"`) || strings.Contains(string(rawBin), `"body_text"`) {
+		t.Fatalf("expected body_base64 and omitempty body_text in JSON, got %s", rawBin)
+	}
+	var decodedBin HTTPInvokeResult
+	if err := json.Unmarshal(rawBin, &decodedBin); err != nil {
+		t.Fatalf("unmarshal BytesResponse: %v", err)
+	}
+	gotBytes, err := base64.StdEncoding.DecodeString(decodedBin.BodyBase64)
+	if err != nil {
+		t.Fatalf("decode BodyBase64: %v", err)
+	}
+	if !bytes.Equal(gotBytes, woff2Magic) {
+		t.Fatalf("round-trip BodyBase64 mismatch: got %x want %x", gotBytes, woff2Magic)
+	}
+
+	// Default Content-Type for BytesResponse when omitted
+	defaultBin := BytesResponse(http.StatusOK, "", []byte{1, 2, 3})
+	if defaultBin.Headers["Content-Type"] != "application/octet-stream" {
+		t.Fatalf("expected default application/octet-stream Content-Type, got %q", defaultBin.Headers["Content-Type"])
+	}
+
+	// 3. End-to-end Client.Dispatch for MethodHTTPInvoke returning BodyText & BodyBase64
+	c := New(Config{Slug: "ext-cal", Version: "1.0.0"})
+	c.HandleHTTP(func(_ context.Context, req HTTPInvokeParams) (HTTPInvokeResult, error) {
+		switch req.Path {
+		case "/feed.ics":
+			return TextResponse(http.StatusOK, "text/calendar; charset=utf-8", ics), nil
+		case "/assets/icon.bin":
+			return BytesResponse(http.StatusOK, "application/octet-stream", woff2Magic), nil
+		default:
+			return JSONResponse(http.StatusNotFound, map[string]string{"error": "not found"}), nil
+		}
+	})
+
+	icsParams, _ := json.Marshal(HTTPInvokeParams{Method: http.MethodGet, Path: "/feed.ics"})
+	icsRaw, rpcErr := c.Dispatch(context.Background(), MethodHTTPInvoke, icsParams)
+	if rpcErr != nil {
+		t.Fatalf("Dispatch /feed.ics: %v", rpcErr)
+	}
+	var icsOut HTTPInvokeResult
+	if err := json.Unmarshal(icsRaw, &icsOut); err != nil {
+		t.Fatalf("unmarshal /feed.ics: %v", err)
+	}
+	if icsOut.StatusCode != http.StatusOK || icsOut.BodyText != ics {
+		t.Fatalf("unexpected /feed.ics result: %+v", icsOut)
+	}
+
+	binParams, _ := json.Marshal(HTTPInvokeParams{Method: http.MethodGet, Path: "/assets/icon.bin"})
+	binRaw, rpcErr := c.Dispatch(context.Background(), MethodHTTPInvoke, binParams)
+	if rpcErr != nil {
+		t.Fatalf("Dispatch /assets/icon.bin: %v", rpcErr)
+	}
+	var binOut HTTPInvokeResult
+	if err := json.Unmarshal(binRaw, &binOut); err != nil {
+		t.Fatalf("unmarshal /assets/icon.bin: %v", err)
+	}
+	decodedDispatchBytes, err := base64.StdEncoding.DecodeString(binOut.BodyBase64)
+	if err != nil || !bytes.Equal(decodedDispatchBytes, woff2Magic) {
+		t.Fatalf("unexpected /assets/icon.bin result: %+v err=%v", binOut, err)
 	}
 }

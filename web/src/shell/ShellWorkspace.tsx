@@ -580,11 +580,31 @@ function ShellWorkspaceInner(props: ShellWorkspaceProps) {
   const transitionKey =
     effectiveNav === "spaces" ? `spaces:${currentSpace?.slug ?? selectedSpaceSlug}` : effectiveNav;
 
+  const activeMaxWidthClass = activeRouteSlot?.maxWidthClass ?? activeNavSlot?.maxWidthClass;
   const showHeaderSpaceContext =
-    spaces.length > 1 && Boolean(activeRouteSlot?.showHeaderSpaceContext);
-  const isFullHeightView = Boolean(activeRouteSlot?.fullHeight);
-  const contentContainerClass = activeRouteSlot?.maxWidthClass
-    ? activeRouteSlot.maxWidthClass
+    spaces.length > 1 &&
+    Boolean(activeRouteSlot?.showHeaderSpaceContext ?? activeNavSlot?.showHeaderSpaceContext);
+  const remoteViewTier =
+    (activeRouteSlot?.renderTier && activeRouteSlot.renderTier !== "builtin"
+      ? activeRouteSlot.renderTier
+      : undefined) ??
+    (activeNavSlot?.renderTier && activeNavSlot.renderTier !== "builtin"
+      ? activeNavSlot.renderTier
+      : undefined);
+  const preferRemoteLayout = Boolean(
+    activeRouteSlot?.overrideBuiltin || activeNavSlot?.overrideBuiltin,
+  );
+  const isExternalIframeView =
+    (preferRemoteLayout || (!activeRouteSlot?.component && !activeRouteSlot?.renderView)) &&
+    Boolean(activeRouteSlot?.entryUrl ?? activeNavSlot?.entryUrl) &&
+    (remoteViewTier === "l2_iframe" || remoteViewTier === "l3_iframe");
+  const explicitFullHeight = activeRouteSlot?.fullHeight ?? activeNavSlot?.fullHeight;
+  const isFullHeightView =
+    explicitFullHeight !== undefined ? Boolean(explicitFullHeight) : isExternalIframeView;
+  const contentContainerClass = activeMaxWidthClass
+    ? isFullHeightView
+      ? toneCn("mx-auto flex min-h-0 flex-1 w-full flex-col", activeMaxWidthClass)
+      : activeMaxWidthClass
     : isFullHeightView
       ? "mx-auto flex min-h-0 flex-1 w-full max-w-[1760px] flex-col"
       : "mx-auto w-full max-w-[1760px]";

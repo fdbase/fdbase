@@ -176,13 +176,26 @@ export const STANDARD_UI_SLOT_METADATA: Readonly<Record<ShellSlotKind, ShellSlot
     }),
   });
 
+export type RemoteSlotPrecedence = "builtin" | "remote";
+
 type ExtendedUIManifestSlotContribution = UIManifestSlotContribution & {
   path?: string;
   uri_pattern?: string;
+  routeSlugs?: string[];
+  uriProviders?: string[];
+  uriKinds?: string[];
+  hashFormat?: "standard" | "spaces" | "tables" | string;
+  fullHeight?: boolean;
+  showHeaderSpaceContext?: boolean;
+  maxWidthClass?: string;
+  keepNavOnSpaceSwitch?: boolean;
+  overrideBuiltin?: boolean;
 };
 
 type ExtendedUIManifestResponse = Omit<UIManifestResponse, "slots"> & {
   allowed_entry_origins?: string[];
+  prefer_remote_views?: boolean;
+  remote_view_overrides?: string[];
   slots?: ExtendedUIManifestSlotContribution[];
 };
 
@@ -283,6 +296,8 @@ export interface ShellSlotEntry<TPayload = unknown> {
   maxWidthClass?: string;
   showHeaderSpaceContext?: boolean;
   keepNavOnSpaceSwitch?: boolean;
+  /** When true, a remote `manifest:remote` slot overrides a colliding built-in slot with the same `navKey`. */
+  overrideBuiltin?: boolean;
   renderTier?: "builtin" | "l1_block" | "l2_iframe" | "l3_iframe" | string;
   entryUrl?: string;
   meta?: PreviewTabSlotMeta | Record<string, unknown>;
@@ -456,6 +471,116 @@ function buildMatchedHashRoute(
   };
 }
 
+const SAFE_TAILWIND_CLASS_RE = /^[a-zA-Z0-9\s\-_:[\]()./]+$/;
+
+function extractRootSlugFromManifestPath(rawPath?: string): string | null {
+  if (typeof rawPath !== "string") return null;
+  const cleaned =
+    rawPath
+      .trim()
+      .replace(/^#?\/+/, "")
+      .split(/[?#]/)[0]
+      ?.replace(/\/+$/, "") ?? "";
+  if (!cleaned) return null;
+  const firstSegment = cleaned.split("/")[0]?.trim() ?? "";
+  if (!firstSegment || firstSegment === "*" || firstSegment.startsWith(":")) return null;
+  return firstSegment;
+}
+
+function extractProviderFromUriPattern(rawPattern?: string): string | null {
+  if (typeof rawPattern !== "string") return null;
+  const trimmed = rawPattern.trim();
+  if (!trimmed.toLowerCase().startsWith("fdb://")) return null;
+  const rest = trimmed.slice("fdb://".length).split(/[?#]/)[0] ?? "";
+  const segments = rest.split("/").filter(Boolean);
+  if (segments.length < 2) return null;
+  const provider = segments[1]?.trim() ?? "";
+  if (!provider || provider.includes("*")) return null;
+  return provider;
+}
+
+function dedupeStringsCaseInsensitive(items: ReadonlyArray<string>): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of items) {
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    const lower = trimmed.toLowerCase();
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+function mergeStringArrays(
+  primary?: ReadonlyArray<string>,
+  fallback?: ReadonlyArray<string>,
+): ReadonlyArray<string> | undefined {
+  const combined = dedupeStringsCaseInsensitive([...(primary ?? []), ...(fallback ?? [])]);
+  return combined.length > 0 ? Object.freeze(combined) : undefined;
+}
+
+function readSlotStringArray(
+  slot: Record<string, unknown>,
+  meta: Record<string, unknown> | undefined,
+  snakeKey: string,
+  camelKey: string,
+): string[] {
+  const raw = slot[snakeKey] ?? slot[camelKey] ?? meta?.[snakeKey] ?? meta?.[camelKey];
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item === "string" && item.trim()) {
+      out.push(item.trim());
+    }
+  }
+  return out;
+}
+
+function readSlotBoolean(
+  slot: Record<string, unknown>,
+  meta: Record<string, unknown> | undefined,
+  snakeKey: string,
+  camelKey: string,
+): boolean | undefined {
+  const candidates = [slot[snakeKey], slot[camelKey], meta?.[snakeKey], meta?.[camelKey]];
+  for (const val of candidates) {
+    if (typeof val === "boolean") return val;
+  }
+  return undefined;
+}
+
+function readSlotString(
+  slot: Record<string, unknown>,
+  meta: Record<string, unknown> | undefined,
+  snakeKey: string,
+  camelKey: string,
+): string | undefined {
+  const candidates = [slot[snakeKey], slot[camelKey], meta?.[snakeKey], meta?.[camelKey]];
+  for (const val of candidates) {
+    if (typeof val === "string" && val.trim()) return val.trim();
+  }
+  return undefined;
+}
+
+function sanitizeMaxWidthClass(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 128 || !SAFE_TAILWIND_CLASS_RE.test(trimmed)) {
+    return undefined;
+  }
+  return trimmed;
+}
+
+function hasRemoteViewRenderer(entry: ShellSlotEntry): boolean {
+  if ((entry.renderTier === "l2_iframe" || entry.renderTier === "l3_iframe") && entry.entryUrl) {
+    return true;
+  }
+  if (entry.renderTier === "l1_block") return true;
+  return Boolean(entry.component || entry.renderView);
+}
+
 function normalizeCapabilities(
   raw?: Record<string, boolean> | string[] | null,
 ): Record<string, boolean> {
@@ -496,6 +621,10 @@ export class ShellPluginRegistry {
   private disabledExtensions = new Set<string>();
   private manifestHasExtensionsList = false;
   private manifestNavKeys: Set<string> | null = null;
+  private remoteSlotPrecedence: RemoteSlotPrecedence = "builtin";
+  private manifestPreferRemoteViews: boolean | null = null;
+  private remoteNavOverrides = new Set<string>();
+  private manifestRemoteNavOverrides = new Set<string>();
   private capabilitiesSnapshot: ShellCapabilitiesSnapshot;
 
   private drawerTarget: ResourceDrawerTarget | null = null;
@@ -785,9 +914,116 @@ export class ShellPluginRegistry {
   }
 
   /**
+   * Configures global precedence when a remote `manifest:remote` slot collides with a built-in
+   * slot sharing the same `navKey`. Defaults to `"builtin"`; set `"remote"` during Stage 2
+   * external plugin transition.
+   */
+  setRemoteSlotPrecedence(mode: RemoteSlotPrecedence): void {
+    if (this.remoteSlotPrecedence === mode) return;
+    this.remoteSlotPrecedence = mode;
+    this.emit();
+  }
+
+  getRemoteSlotPrecedence(): RemoteSlotPrecedence {
+    return this.remoteSlotPrecedence;
+  }
+
+  /**
+   * Configures specific `navKey`s where external `manifest:remote` views override colliding
+   * built-in views regardless of global precedence (per-module Stage 2 transition).
+   */
+  setRemoteNavOverrides(navKeys: Iterable<string> | null): void {
+    const next = new Set<string>();
+    if (navKeys) {
+      for (const nk of navKeys) {
+        const trimmed = nk.trim();
+        if (trimmed) next.add(trimmed);
+      }
+    }
+    this.remoteNavOverrides = next;
+    this.emit();
+  }
+
+  getRemoteNavOverrides(): ReadonlySet<string> {
+    return new Set([...this.remoteNavOverrides, ...this.manifestRemoteNavOverrides]);
+  }
+
+  private shouldRemoteOverrideBuiltin(remote: ShellSlotEntry): boolean {
+    if (remote.slot === "view.route" && !hasRemoteViewRenderer(remote)) {
+      return false;
+    }
+    if (remote.overrideBuiltin === true) return true;
+    if (remote.overrideBuiltin === false) return false;
+    const nk = remote.navKey?.trim();
+    if (nk && (this.remoteNavOverrides.has(nk) || this.manifestRemoteNavOverrides.has(nk))) {
+      return true;
+    }
+    if (this.manifestPreferRemoteViews !== null) {
+      return this.manifestPreferRemoteViews;
+    }
+    return this.remoteSlotPrecedence === "remote";
+  }
+
+  private mergeCollidingSlots(builtin: ShellSlotEntry, remote: ShellSlotEntry): ShellSlotEntry {
+    if (this.shouldRemoteOverrideBuiltin(remote)) {
+      const remoteHasLabel = Boolean(remote.title || remote.titleZh);
+      return {
+        ...builtin,
+        ...remote,
+        id: remote.id,
+        pluginId: remote.pluginId,
+        order: remote.order,
+        title: remote.title ?? builtin.title,
+        titleZh: remote.titleZh ?? builtin.titleZh,
+        labelKey: remoteHasLabel ? undefined : builtin.labelKey,
+        mobileLabelKey: remoteHasLabel ? undefined : builtin.mobileLabelKey,
+        icon: remote.icon ?? builtin.icon,
+        iconComponent: builtin.iconComponent,
+        routeSlugs: mergeStringArrays(remote.routeSlugs, builtin.routeSlugs),
+        hashFormat: remote.hashFormat ?? builtin.hashFormat,
+        uriProviders: mergeStringArrays(remote.uriProviders, builtin.uriProviders),
+        uriKinds: mergeStringArrays(remote.uriKinds, builtin.uriKinds) as
+          | ReadonlyArray<FdbResourceKind>
+          | undefined,
+        uriKindQueryDefaults: remote.uriKindQueryDefaults ?? builtin.uriKindQueryDefaults,
+        fullHeight: remote.fullHeight ?? builtin.fullHeight,
+        showHeaderSpaceContext: remote.showHeaderSpaceContext ?? builtin.showHeaderSpaceContext,
+        maxWidthClass: remote.maxWidthClass ?? builtin.maxWidthClass,
+        keepNavOnSpaceSwitch: remote.keepNavOnSpaceSwitch ?? builtin.keepNavOnSpaceSwitch,
+        extensionSlug: remote.extensionSlug ?? builtin.extensionSlug,
+        renderTier: remote.renderTier,
+        entryUrl: remote.entryUrl,
+        overrideBuiltin: true,
+        meta: builtin.meta ? { ...builtin.meta, ...remote.meta } : remote.meta,
+        component: remote.component,
+        renderView: remote.renderView,
+        lazyComponent: remote.lazyComponent,
+      };
+    }
+
+    return {
+      ...builtin,
+      order: builtin.order,
+      title: builtin.title ?? remote.title,
+      titleZh: builtin.titleZh ?? remote.titleZh,
+      entryUrl: builtin.entryUrl ?? remote.entryUrl,
+      routeSlugs: mergeStringArrays(builtin.routeSlugs, remote.routeSlugs),
+      uriProviders: mergeStringArrays(builtin.uriProviders, remote.uriProviders),
+      uriKinds: mergeStringArrays(builtin.uriKinds, remote.uriKinds) as
+        | ReadonlyArray<FdbResourceKind>
+        | undefined,
+      fullHeight: builtin.fullHeight ?? remote.fullHeight,
+      showHeaderSpaceContext: builtin.showHeaderSpaceContext ?? remote.showHeaderSpaceContext,
+      maxWidthClass: builtin.maxWidthClass ?? remote.maxWidthClass,
+      meta: remote.meta ? { ...remote.meta, ...builtin.meta } : builtin.meta,
+    };
+  }
+
+  /**
    * Returns deduplicated, capability-gated visible slots sorted by `order`.
    * When both a builtin plugin and `manifest:remote` declare the same `navKey`,
-   * the builtin entry is kept (preserving its React icon/i18n/lazy loader) while merging remote order/meta overrides.
+   * precedence is controlled by `overrideBuiltin`, `remote_view_overrides`, `prefer_remote_views`,
+   * and `setRemoteSlotPrecedence` (defaulting to builtin-first for backward compatibility).
    */
   getVisibleSlots<TPayload = unknown>(
     slot: AnyShellSlotKind,
@@ -819,24 +1055,9 @@ export class ShellPluginRegistry {
       if (!existing) {
         byNavKey.set(nk, entry);
       } else if (existing.pluginId === "manifest:remote" && entry.pluginId !== "manifest:remote") {
-        // Prefer rich builtin/local entry while preserving remote metadata if needed
-        byNavKey.set(nk, {
-          ...entry,
-          order: entry.order,
-          title: entry.title ?? existing.title,
-          titleZh: entry.titleZh ?? existing.titleZh,
-          entryUrl: entry.entryUrl ?? existing.entryUrl,
-          meta: existing.meta ? { ...existing.meta, ...entry.meta } : entry.meta,
-        });
+        byNavKey.set(nk, this.mergeCollidingSlots(entry, existing));
       } else if (existing.pluginId !== "manifest:remote" && entry.pluginId === "manifest:remote") {
-        // Symmetrically merge remote metadata onto already-seen builtin entry without clobbering it
-        byNavKey.set(nk, {
-          ...existing,
-          title: existing.title ?? entry.title,
-          titleZh: existing.titleZh ?? entry.titleZh,
-          entryUrl: existing.entryUrl ?? entry.entryUrl,
-          meta: entry.meta ? { ...entry.meta, ...existing.meta } : existing.meta,
-        });
+        byNavKey.set(nk, this.mergeCollidingSlots(existing, entry));
       }
     }
 
@@ -869,29 +1090,42 @@ export class ShellPluginRegistry {
   resolveNavFromSlug(slug: string): NavKey | null {
     const lower = slug.trim().toLowerCase();
     if (!lower) return null;
-    for (const entry of this.getSlots("view.route")) {
-      if (entry.navKey && entry.navKey.toLowerCase() === lower) {
-        return entry.navKey as NavKey;
-      }
-      if (entry.routeSlugs?.some((s) => s.toLowerCase() === lower)) {
-        return (entry.navKey ?? entry.routeSlugs[0]) as NavKey;
+    for (const slotKind of ["view.route", "nav.workspace", "nav.operations"] as const) {
+      for (const entry of this.getSlots(slotKind)) {
+        if (entry.navKey && entry.navKey.toLowerCase() === lower) {
+          return entry.navKey as NavKey;
+        }
+        if (entry.routeSlugs?.some((s) => s.toLowerCase() === lower)) {
+          return (entry.navKey ?? entry.routeSlugs[0]) as NavKey;
+        }
+        const pathSlug = extractRootSlugFromManifestPath(entry.path);
+        if (pathSlug && pathSlug.toLowerCase() === lower) {
+          return (entry.navKey ?? pathSlug) as NavKey;
+        }
       }
     }
     return null;
   }
 
   getSlugForNav(navKey: NavKey): string {
-    const entry = this.getSlots("view.route").find(
-      (e) => e.navKey === navKey && Boolean(e.routeSlugs?.length),
-    );
-    if (entry?.routeSlugs?.length) return entry.routeSlugs[0];
+    for (const slotKind of ["view.route", "nav.workspace", "nav.operations"] as const) {
+      const visibleEntry = this.getVisibleSlots(slotKind).find(
+        (e) => e.navKey === navKey && Boolean(e.routeSlugs?.length),
+      );
+      if (visibleEntry?.routeSlugs?.length) return visibleEntry.routeSlugs[0];
+      const rawEntry = this.getSlots(slotKind).find(
+        (e) => e.navKey === navKey && Boolean(e.routeSlugs?.length),
+      );
+      if (rawEntry?.routeSlugs?.length) return rawEntry.routeSlugs[0];
+    }
     return navKey === "dev_studio" ? "dev-studio" : navKey;
   }
 
   getHashFormatForNav(navKey: NavKey): "standard" | "spaces" | "tables" {
-    const entry = this.getSlots("view.route").find(
-      (e) => e.navKey === navKey && Boolean(e.hashFormat),
-    );
+    const entry =
+      this.getVisibleSlots("view.route").find(
+        (e) => e.navKey === navKey && Boolean(e.hashFormat),
+      ) ?? this.getSlots("view.route").find((e) => e.navKey === navKey && Boolean(e.hashFormat));
     if (entry?.hashFormat) return entry.hashFormat;
     return navKey === "spaces" ? "spaces" : navKey === "tables" ? "tables" : "standard";
   }
@@ -899,35 +1133,44 @@ export class ShellPluginRegistry {
   resolveRouteForFdbUri(parsed: ParsedFdbUri, fallbackSpaceSlug?: string): HashRoute | null {
     const query = Object.keys(parsed.params).length > 0 ? parsed.params : undefined;
     const spaceSlug = parsed.spaceSlug || fallbackSpaceSlug;
-    const routes = this.getSlots("view.route");
+    const visibleRoutes = this.getVisibleSlots("view.route");
+    const allRoutes = this.getSlots("view.route");
+    const routes = visibleRoutes.length > 0 ? visibleRoutes : allRoutes;
     if (routes.length === 0) return null;
 
-    // 1. Exact provider match first (supports custom third-party `ext:<slug>` providers)
-    const normalizedProvider = parsed.provider?.toLowerCase();
-    if (normalizedProvider) {
-      for (const entry of routes) {
-        if (
-          entry.navKey &&
-          entry.uriProviders?.some((p) => p.toLowerCase() === normalizedProvider)
-        ) {
+    const matchRoutes = (candidates: ReadonlyArray<ShellSlotEntry>): HashRoute | null => {
+      // 1. Exact provider match first (supports custom third-party `ext:<slug>` providers)
+      const normalizedProvider = parsed.provider?.toLowerCase();
+      if (normalizedProvider) {
+        for (const entry of candidates) {
+          if (
+            entry.navKey &&
+            entry.uriProviders?.some((p) => p.toLowerCase() === normalizedProvider)
+          ) {
+            return buildMatchedHashRoute(entry, parsed, spaceSlug, query);
+          }
+        }
+      }
+
+      // 2. Resource kind match across registered `view.route` slots
+      for (const entry of candidates) {
+        if (entry.navKey && entry.uriKinds?.includes(parsed.kind)) {
           return buildMatchedHashRoute(entry, parsed, spaceSlug, query);
         }
       }
-    }
+      return null;
+    };
 
-    // 2. Resource kind match across registered `view.route` slots
-    for (const entry of routes) {
-      if (entry.navKey && entry.uriKinds?.includes(parsed.kind)) {
-        return buildMatchedHashRoute(entry, parsed, spaceSlug, query);
-      }
-    }
-
-    return null;
+    return matchRoutes(routes) ?? (routes !== allRoutes ? matchRoutes(allRoutes) : null);
   }
 
   getCapabilitiesSnapshot = (): ShellCapabilitiesSnapshot => {
     return this.capabilitiesSnapshot;
   };
+
+  getDefaultNav(): NavKey {
+    return this.capabilitiesSnapshot.defaultNav;
+  }
 
   applyCapabilities(raw?: Record<string, boolean> | string[] | null): void {
     const normalized = normalizeCapabilities(raw);
@@ -953,6 +1196,8 @@ export class ShellPluginRegistry {
         this.disabledExtensions = new Set();
         this.manifestHasExtensionsList = false;
         this.manifestNavKeys = null;
+        this.manifestPreferRemoteViews = null;
+        this.manifestRemoteNavOverrides = new Set();
         this.emit();
         return;
       }
@@ -960,6 +1205,15 @@ export class ShellPluginRegistry {
       this.manifestLoaded = true;
       this.profile =
         typeof manifest.profile === "string" ? manifest.profile.trim().toLowerCase() : "";
+      this.manifestPreferRemoteViews =
+        typeof manifest.prefer_remote_views === "boolean" ? manifest.prefer_remote_views : null;
+      this.manifestRemoteNavOverrides = new Set(
+        Array.isArray(manifest.remote_view_overrides)
+          ? manifest.remote_view_overrides
+              .filter((k): k is string => typeof k === "string" && k.trim().length > 0)
+              .map((k) => k.trim())
+          : [],
+      );
       this.capabilitiesMap = {
         ...this.baseCapabilitiesMap,
         ...normalizeCapabilities(manifest.capabilities),
@@ -1008,18 +1262,12 @@ export class ShellPluginRegistry {
           return s.nav_key.trim();
         }
         if (s.slot === "nav.workspace" || s.slot === "nav.operations" || s.slot === "view.route") {
-          if (typeof s.path === "string" && s.path.trim()) {
-            const normalizedPath =
-              s.path
-                .trim()
-                .replace(/^#?\/+/, "")
-                .split(/[?#]/)[0] ?? "";
-            if (normalizedPath && !normalizedPath.includes("/")) {
-              const matched =
-                this.resolveNavFromSlug(normalizedPath) ??
-                CANONICAL_PATH_TO_NAV[normalizedPath.toLowerCase()];
-              if (matched) return matched;
-            }
+          const pathRootSlug = extractRootSlugFromManifestPath(s.path);
+          if (pathRootSlug) {
+            const matched =
+              this.resolveNavFromSlug(pathRootSlug) ??
+              CANONICAL_PATH_TO_NAV[pathRootSlug.toLowerCase()];
+            if (matched) return matched;
           }
           return s.id?.trim() || undefined;
         }
@@ -1039,6 +1287,86 @@ export class ShellPluginRegistry {
             navKeys.add(derivedNavKey);
           }
         }
+        const slotRecord = s as unknown as Record<string, unknown>;
+        const metaRecord =
+          s.meta && typeof s.meta === "object" && !Array.isArray(s.meta)
+            ? (s.meta as Record<string, unknown>)
+            : undefined;
+
+        const explicitRouteSlugs = readSlotStringArray(
+          slotRecord,
+          metaRecord,
+          "route_slugs",
+          "routeSlugs",
+        )
+          .map((slug) => extractRootSlugFromManifestPath(slug) ?? slug.trim())
+          .filter(Boolean);
+        const pathRootSlug = extractRootSlugFromManifestPath(s.path);
+        const routeSlugs = dedupeStringsCaseInsensitive([
+          ...explicitRouteSlugs,
+          ...(pathRootSlug ? [pathRootSlug] : []),
+        ]);
+
+        const explicitUriProviders = readSlotStringArray(
+          slotRecord,
+          metaRecord,
+          "uri_providers",
+          "uriProviders",
+        );
+        const patternProvider = extractProviderFromUriPattern(s.uri_pattern);
+        const uriProviders = dedupeStringsCaseInsensitive([
+          ...explicitUriProviders,
+          ...(patternProvider ? [patternProvider] : []),
+        ]);
+
+        const uriKinds = dedupeStringsCaseInsensitive(
+          readSlotStringArray(slotRecord, metaRecord, "uri_kinds", "uriKinds"),
+        ) as FdbResourceKind[];
+
+        const rawHashFormat = readSlotString(slotRecord, metaRecord, "hash_format", "hashFormat");
+        const hashFormat =
+          rawHashFormat === "standard" || rawHashFormat === "spaces" || rawHashFormat === "tables"
+            ? rawHashFormat
+            : undefined;
+
+        const fullHeight = readSlotBoolean(slotRecord, metaRecord, "full_height", "fullHeight");
+        const showHeaderSpaceContext = readSlotBoolean(
+          slotRecord,
+          metaRecord,
+          "show_header_space_context",
+          "showHeaderSpaceContext",
+        );
+        const keepNavOnSpaceSwitch = readSlotBoolean(
+          slotRecord,
+          metaRecord,
+          "keep_nav_on_space_switch",
+          "keepNavOnSpaceSwitch",
+        );
+        const maxWidthClass = sanitizeMaxWidthClass(
+          readSlotString(slotRecord, metaRecord, "max_width_class", "maxWidthClass"),
+        );
+
+        const explicitOverride = readSlotBoolean(
+          slotRecord,
+          metaRecord,
+          "override_builtin",
+          "overrideBuiltin",
+        );
+        const rawPrecedence = readSlotString(
+          slotRecord,
+          metaRecord,
+          "precedence",
+          "precedence",
+        )?.toLowerCase();
+        const overrideBuiltin =
+          explicitOverride !== undefined
+            ? explicitOverride
+            : rawPrecedence === "remote"
+              ? true
+              : rawPrecedence === "builtin"
+                ? false
+                : undefined;
+
         scope.registerSlot({
           id: s.id || `${s.slot}:${s.extension ?? "ext"}:${i}`,
           slot: s.slot,
@@ -1049,6 +1377,15 @@ export class ShellPluginRegistry {
           path: typeof s.path === "string" ? s.path : undefined,
           uriPattern: typeof s.uri_pattern === "string" ? s.uri_pattern : undefined,
           navKey: derivedNavKey,
+          ...(routeSlugs.length > 0 ? { routeSlugs: Object.freeze(routeSlugs) } : {}),
+          ...(hashFormat ? { hashFormat } : {}),
+          ...(uriProviders.length > 0 ? { uriProviders: Object.freeze(uriProviders) } : {}),
+          ...(uriKinds.length > 0 ? { uriKinds: Object.freeze(uriKinds) } : {}),
+          ...(fullHeight !== undefined ? { fullHeight } : {}),
+          ...(showHeaderSpaceContext !== undefined ? { showHeaderSpaceContext } : {}),
+          ...(keepNavOnSpaceSwitch !== undefined ? { keepNavOnSpaceSwitch } : {}),
+          ...(maxWidthClass ? { maxWidthClass } : {}),
+          ...(overrideBuiltin !== undefined ? { overrideBuiltin } : {}),
           extensionSlug: s.extension,
           capability: s.capability,
           requiredCapability: s.capability,
@@ -1258,6 +1595,10 @@ export class ShellPluginRegistry {
       this.disabledExtensions = new Set();
       this.manifestHasExtensionsList = false;
       this.manifestNavKeys = null;
+      this.remoteSlotPrecedence = "builtin";
+      this.manifestPreferRemoteViews = null;
+      this.remoteNavOverrides = new Set();
+      this.manifestRemoteNavOverrides = new Set();
       this.drawerTarget = null;
       this.emit();
     });

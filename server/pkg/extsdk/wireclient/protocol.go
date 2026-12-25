@@ -6,6 +6,7 @@
 package wireclient
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"time"
@@ -182,10 +183,14 @@ type HTTPInvokeParams struct {
 }
 
 // HTTPInvokeResult is the wire v2 RPC response for `http.invoke`.
+// Plugins may return JSON via Body, or non-JSON text/binary transparent payloads
+// via BodyBase64 / BodyText paired with an allowlisted Content-Type header.
 type HTTPInvokeResult struct {
 	StatusCode int               `json:"status_code"`
 	Headers    map[string]string `json:"headers,omitempty"`
 	Body       json.RawMessage   `json:"body,omitempty"`
+	BodyBase64 string            `json:"body_base64,omitempty"`
+	BodyText   string            `json:"body_text,omitempty"`
 }
 
 // JSONResponse builds an HTTPInvokeResult with an application/json body.
@@ -195,6 +200,32 @@ func JSONResponse(status int, payload any) HTTPInvokeResult {
 		StatusCode: status,
 		Headers:    map[string]string{"Content-Type": "application/json"},
 		Body:       json.RawMessage(b),
+	}
+}
+
+// TextResponse builds an HTTPInvokeResult carrying a UTF-8 text payload in BodyText
+// (e.g. text/calendar RFC 5545 ICS, text/csv, or embedded HTML/JS/CSS assets).
+func TextResponse(status int, contentType, text string) HTTPInvokeResult {
+	if contentType == "" {
+		contentType = "text/plain; charset=utf-8"
+	}
+	return HTTPInvokeResult{
+		StatusCode: status,
+		Headers:    map[string]string{"Content-Type": contentType},
+		BodyText:   text,
+	}
+}
+
+// BytesResponse builds an HTTPInvokeResult carrying a base64-encoded binary payload in BodyBase64
+// (e.g. embedded fonts, images, or binary assets).
+func BytesResponse(status int, contentType string, data []byte) HTTPInvokeResult {
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	return HTTPInvokeResult{
+		StatusCode: status,
+		Headers:    map[string]string{"Content-Type": contentType},
+		BodyBase64: base64.StdEncoding.EncodeToString(data),
 	}
 }
 
