@@ -3,33 +3,147 @@ package tables
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
 	"github.com/expr-lang/expr/ast"
 	"github.com/expr-lang/expr/parser"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // ErrSQLPushdownUnsupported signals that a formula cannot be compiled into Track A SQL pushdown
-// (e.g., cross-table lookup/rollup, FX(), unsupported function) and must gracefully fall back to Track B.
+// (e.g., cross-table lookup/rollup, FX(), NOW(), TODAY(), unsupported function) and must gracefully
+// fall back to Track B (expr-lang Go VM + DAG).
 var ErrSQLPushdownUnsupported = errors.New("tables: formula requires Track B sandbox evaluation")
 
-// SQLPushdownResult holds a compiled safe PostgreSQL 17 expression for a same-row scalar formula.
+// SQLPushdownResult holds a compiled safe, PG17-IMMUTABLE PostgreSQL expression for a same-row scalar formula.
 type SQLPushdownResult struct {
 	SQL        string
 	ReturnKind FieldSQLExprKind // numeric | text | date
+	PGType     string           // DOUBLE PRECISION | TEXT | BOOLEAN (non-empty when eligible for GENERATED ALWAYS AS STORED)
 	Referenced []string         // referenced field_keys
 }
 
 type sqlCompiledNode struct {
-	sql  string
-	kind FieldSQLExprKind // numeric | text | date | "bool"
+	sql   string
+	kind  FieldSQLExprKind // numeric | text | date | "bool"
+	isNil bool
 }
 
 const sqlExprBool FieldSQLExprKind = "bool"
 
-// CompileFormulaToSQL compiles a deterministic same-row scalar formula into a whitelisted
-// PostgreSQL 17 SQL expression (Track A). Returns ErrSQLPushdownUnsupported when any construct
+// isPhysicalGeneratedFormulaField reports whether f is backed by a PG17
+// `GENERATED ALWAYS AS (...) STORED` physical column on a Tier-2 table.
+func isPhysicalGeneratedFormulaField(f Field) bool {
+	return f.Type == FieldTypeFormula &&
+		strings.TrimSpace(f.SQLExpr) != "" &&
+		isSafePhysicalColName(f.PhysicalCol)
+}
+
+// physicalGeneratedFieldPGType returns the PG column type for a Track A generated formula column.
+func physicalGeneratedFieldPGType(f Field) string {
+	expr := strings.TrimSpace(f.SQLExpr)
+	switch {
+	case strings.HasSuffix(expr, "::boolean)"):
+		return "BOOLEAN"
+	case strings.HasSuffix(expr, "::double precision)"):
+		return "DOUBLE PRECISION"
+	case strings.HasSuffix(expr, "::text)"):
+		return "TEXT"
+	}
+	if f.Options != nil {
+		if rt, ok := f.Options["return_type"].(string); ok {
+			switch NormalizeFieldType(rt) {
+			case FieldTypeCheckbox:
+				return "BOOLEAN"
+			case FieldTypeNumber, FieldTypePercent, FieldTypeCurrency:
+				return "DOUBLE PRECISION"
+			case FieldTypeText, FieldTypeLongText, FieldTypeSingleSelect, FieldTypeURL, FieldTypeEmail, FieldTypeUser:
+				return "TEXT"
+			}
+		}
+	}
+	return "DOUBLE PRECISION"
+}
+
+// physicalGeneratedFieldExprKind maps a Track A generated formula column to FieldSQLExprKind.
+func physicalGeneratedFieldExprKind(f Field) FieldSQLExprKind {
+	if physicalGeneratedFieldPGType(f) == "DOUBLE PRECISION" {
+		return FieldSQLExprNumeric
+	}
+	return FieldSQLExprText
+}
+
+// decodeGeneratedFormulaColValue normalizes a scanned PG17 GENERATED column value into
+// the JSON-compatible Go value stored in Record.Computed.
+func decodeGeneratedFormulaColValue(val any) (any, bool) {
+	if val == nil {
+		return nil, false
+	}
+	switch v := val.(type) {
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return nil, false
+		}
+		return v, true
+	case float32:
+		f := float64(v)
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return nil, false
+		}
+		return f, true
+	case bool:
+		return v, true
+	case string:
+		return v, true
+	case int64:
+		return float64(v), true
+	case int32:
+		return float64(v), true
+	case int:
+		return float64(v), true
+	default:
+		if n, ok := toFloat64(v); ok {
+			return n, true
+		}
+		return toStringVal(v), true
+	}
+}
+
+// hasTrackBComputedFields reports whether schema has any computed field that still requires
+// Track B (Go VM or Rollup SQL pushdown) — i.e. excluding Tier-2 Track A GENERATED columns.
+func hasTrackBComputedFields(schema TableWithSchema) bool {
+	isPhys := schema.Table.StorageTier == StorageTierPhysical
+	for _, f := range schema.Fields {
+		if !IsComputedFieldType(f.Type) {
+			continue
+		}
+		if isPhys && isPhysicalGeneratedFormulaField(f) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// isPGGeneratedColFallbackErr detects PG17 errors indicating a generated column expression is not
+// immutable (42P17) or has a type/operator mismatch (42804/42883), enabling graceful Track B fallback.
+func isPGGeneratedColFallbackErr(err error) bool {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		return false
+	}
+	switch pgErr.Code {
+	case "42P17", "42804", "42883":
+		return true
+	default:
+		return false
+	}
+}
+
+// CompileFormulaToSQL compiles a deterministic same-row scalar formula into a whitelisted,
+// PG17-IMMUTABLE SQL expression (Track A). Returns ErrSQLPushdownUnsupported when any construct
 // requires Track B (expr-lang sandbox + DAG), allowing callers to fall back transparently.
 func CompileFormulaToSQL(expression string, fields []Field, storageTier string) (SQLPushdownResult, error) {
 	exprStr := strings.TrimSpace(expression)
@@ -71,13 +185,45 @@ func CompileFormulaToSQL(expression string, fields []Field, storageTier string) 
 	if err != nil {
 		return SQLPushdownResult{}, err
 	}
-	retKind := compiled.kind
-	if retKind == sqlExprBool {
-		retKind = FieldSQLExprText
+	if compiled.isNil {
+		return SQLPushdownResult{}, fmt.Errorf("%w: literal nil formula requires Track B", ErrSQLPushdownUnsupported)
 	}
+
+	var (
+		retKind FieldSQLExprKind
+		pgType  string
+		finalSQ string
+	)
+	switch compiled.kind {
+	case FieldSQLExprNumeric:
+		retKind = FieldSQLExprNumeric
+		pgType = "DOUBLE PRECISION"
+		finalSQ = fmt.Sprintf("((%s)::double precision)", compiled.sql)
+	case sqlExprBool:
+		retKind = FieldSQLExprText
+		pgType = "BOOLEAN"
+		finalSQ = fmt.Sprintf("((%s)::boolean)", compiled.sql)
+	case FieldSQLExprText:
+		retKind = FieldSQLExprText
+		pgType = "TEXT"
+		finalSQ = fmt.Sprintf("((%s)::text)", compiled.sql)
+	case FieldSQLExprDate:
+		// Date/Timestamp output formatting depends on DateStyle/TimeZone (STABLE, not IMMUTABLE),
+		// so date-returning formulas stay on Track B for Tier-2 generated columns.
+		if storageTier == StorageTierPhysical {
+			return SQLPushdownResult{}, fmt.Errorf("%w: date-returning formula stays on Track B", ErrSQLPushdownUnsupported)
+		}
+		retKind = FieldSQLExprDate
+		pgType = ""
+		finalSQ = compiled.sql
+	default:
+		return SQLPushdownResult{}, fmt.Errorf("%w: unsupported return kind %q", ErrSQLPushdownUnsupported, compiled.kind)
+	}
+
 	return SQLPushdownResult{
-		SQL:        compiled.sql,
+		SQL:        finalSQ,
 		ReturnKind: retKind,
+		PGType:     pgType,
 		Referenced: c.referenced,
 	}, nil
 }
@@ -92,7 +238,7 @@ type sqlPushdownCompiler struct {
 
 func (c *sqlPushdownCompiler) resolveField(ident string) (sqlCompiledNode, error) {
 	if ident == "auto_number" {
-		return sqlCompiledNode{sql: "auto_number::double precision", kind: FieldSQLExprNumeric}, nil
+		return sqlCompiledNode{sql: "(auto_number)::double precision", kind: FieldSQLExprNumeric}, nil
 	}
 	f, ok := c.byKey[ident]
 	if !ok {
@@ -101,7 +247,8 @@ func (c *sqlPushdownCompiler) resolveField(ident string) (sqlCompiledNode, error
 	if !ok {
 		return sqlCompiledNode{}, fmt.Errorf("%w: unknown identifier %q", ErrSQLPushdownUnsupported, ident)
 	}
-	// Cross-table / computed / AI fields stay on Track B so multi-stage DAG ordering is preserved.
+	// Cross-table / computed / AI fields stay on Track B so multi-stage DAG ordering is preserved
+	// and PG17 never rejects a generated column referencing another generated column.
 	if IsComputedFieldType(f.Type) || f.Type == FieldTypeLink || f.Type == FieldTypeAI {
 		return sqlCompiledNode{}, fmt.Errorf("%w: computed/link/ai field %q requires Track B", ErrSQLPushdownUnsupported, f.FieldKey)
 	}
@@ -114,21 +261,23 @@ func (c *sqlPushdownCompiler) resolveField(ident string) (sqlCompiledNode, error
 	}
 
 	if c.storageTier == StorageTierPhysical && isSafePhysicalColName(f.PhysicalCol) {
+		qcol := quotePhysicalIdent(f.PhysicalCol)
 		switch NormalizeFieldType(f.Type) {
 		case FieldTypeNumber, FieldTypePercent, FieldTypeAutoNumber:
-			return sqlCompiledNode{sql: fmt.Sprintf("(%s)::double precision", f.PhysicalCol), kind: FieldSQLExprNumeric}, nil
+			return sqlCompiledNode{sql: fmt.Sprintf("(%s)::double precision", qcol), kind: FieldSQLExprNumeric}, nil
 		case FieldTypeCurrency:
 			return sqlCompiledNode{
-				sql:  fmt.Sprintf("COALESCE(fdbase_jsonb_num(%s), fdbase_jsonb_num((%s) -> 'amount'))", f.PhysicalCol, f.PhysicalCol),
+				sql:  fmt.Sprintf("COALESCE(fdbase_jsonb_num(%s), fdbase_jsonb_num((%s) -> 'amount'))", qcol, qcol),
 				kind: FieldSQLExprNumeric,
 			}, nil
 		case FieldTypeCheckbox:
-			return sqlCompiledNode{sql: fmt.Sprintf("COALESCE(%s, false)", f.PhysicalCol), kind: sqlExprBool}, nil
+			return sqlCompiledNode{sql: fmt.Sprintf("COALESCE(%s, false)", qcol), kind: sqlExprBool}, nil
 		case FieldTypeDate, FieldTypeDateTime:
-			expr, _ := physicalFieldExpr(f)
-			return sqlCompiledNode{sql: expr, kind: FieldSQLExprDate}, nil
+			return sqlCompiledNode{sql: qcol, kind: FieldSQLExprDate}, nil
+		case FieldTypeText, FieldTypeLongText, FieldTypeSingleSelect, FieldTypeURL, FieldTypeEmail, FieldTypeUser:
+			return sqlCompiledNode{sql: fmt.Sprintf("COALESCE(%s, '')", qcol), kind: FieldSQLExprText}, nil
 		default:
-			return sqlCompiledNode{sql: fmt.Sprintf("COALESCE((%s)::text, '')", f.PhysicalCol), kind: FieldSQLExprText}, nil
+			return sqlCompiledNode{sql: fmt.Sprintf("COALESCE(fdbase_jsonb_text(%s), '')", qcol), kind: FieldSQLExprText}, nil
 		}
 	}
 
@@ -139,7 +288,7 @@ func (c *sqlPushdownCompiler) resolveField(ident string) (sqlCompiledNode, error
 			col = physicalOverflowCol
 		}
 		return sqlCompiledNode{
-			sql:  fmt.Sprintf("COALESCE((%s ->> '%s')::boolean, false)", col, f.FieldKey),
+			sql:  fmt.Sprintf("(lower(COALESCE(fdbase_jsonb_text(%s -> '%s'), '')) IN ('true', '1', 'yes'))", col, f.FieldKey),
 			kind: sqlExprBool,
 		}, nil
 	}
@@ -149,6 +298,66 @@ func (c *sqlPushdownCompiler) resolveField(ident string) (sqlCompiledNode, error
 		expr = strings.ReplaceAll(expr, "data ->", physicalOverflowCol+" ->")
 	}
 	return sqlCompiledNode{sql: expr, kind: compiled.Kind}, nil
+}
+
+func (c *sqlPushdownCompiler) ensureImmutableText(n sqlCompiledNode) (string, error) {
+	if n.isNil {
+		return "NULL::text", nil
+	}
+	if n.kind == FieldSQLExprDate && c.storageTier == StorageTierPhysical {
+		return "", fmt.Errorf("%w: date-to-text conversion is not PG17 IMMUTABLE", ErrSQLPushdownUnsupported)
+	}
+	if n.kind == FieldSQLExprText {
+		return n.sql, nil
+	}
+	return fmt.Sprintf("(%s)::text", n.sql), nil
+}
+
+func (c *sqlPushdownCompiler) unifyBranches(a, b sqlCompiledNode) (string, string, FieldSQLExprKind, error) {
+	if a.isNil && b.isNil {
+		return "NULL::text", "NULL::text", FieldSQLExprText, nil
+	}
+	if a.isNil {
+		switch b.kind {
+		case FieldSQLExprNumeric:
+			return "NULL::double precision", fmt.Sprintf("(%s)::double precision", b.sql), FieldSQLExprNumeric, nil
+		case sqlExprBool:
+			return "NULL::boolean", asBoolSQL(b), sqlExprBool, nil
+		case FieldSQLExprDate:
+			return "NULL", b.sql, FieldSQLExprDate, nil
+		default:
+			bt, err := c.ensureImmutableText(b)
+			if err != nil {
+				return "", "", "", err
+			}
+			return "NULL::text", bt, FieldSQLExprText, nil
+		}
+	}
+	if b.isNil {
+		bs, as, k, err := c.unifyBranches(b, a)
+		return as, bs, k, err
+	}
+	if a.kind == b.kind {
+		switch a.kind {
+		case FieldSQLExprNumeric:
+			return fmt.Sprintf("(%s)::double precision", a.sql), fmt.Sprintf("(%s)::double precision", b.sql), FieldSQLExprNumeric, nil
+		case sqlExprBool:
+			return asBoolSQL(a), asBoolSQL(b), sqlExprBool, nil
+		case FieldSQLExprDate:
+			return a.sql, b.sql, FieldSQLExprDate, nil
+		default:
+			return a.sql, b.sql, FieldSQLExprText, nil
+		}
+	}
+	at, err := c.ensureImmutableText(a)
+	if err != nil {
+		return "", "", "", err
+	}
+	bt, err := c.ensureImmutableText(b)
+	if err != nil {
+		return "", "", "", err
+	}
+	return at, bt, FieldSQLExprText, nil
 }
 
 func (c *sqlPushdownCompiler) compileNode(n ast.Node) (sqlCompiledNode, error) {
@@ -163,10 +372,10 @@ func (c *sqlPushdownCompiler) compileNode(n ast.Node) (sqlCompiledNode, error) {
 		}
 		return sqlCompiledNode{sql: "FALSE", kind: sqlExprBool}, nil
 	case *ast.NilNode:
-		return sqlCompiledNode{sql: "NULL", kind: FieldSQLExprText}, nil
+		return sqlCompiledNode{sql: "NULL", kind: FieldSQLExprText, isNil: true}, nil
 	case *ast.StringNode:
 		escaped := strings.ReplaceAll(node.Value, "'", "''")
-		return sqlCompiledNode{sql: "'" + escaped + "'", kind: FieldSQLExprText}, nil
+		return sqlCompiledNode{sql: "'" + escaped + "'::text", kind: FieldSQLExprText}, nil
 	case *ast.IdentifierNode:
 		return c.resolveField(node.Value)
 	case *ast.UnaryNode:
@@ -176,9 +385,9 @@ func (c *sqlPushdownCompiler) compileNode(n ast.Node) (sqlCompiledNode, error) {
 		}
 		switch node.Operator {
 		case "-":
-			return sqlCompiledNode{sql: fmt.Sprintf("(-(%s))", inner.sql), kind: FieldSQLExprNumeric}, nil
+			return sqlCompiledNode{sql: fmt.Sprintf("(-((%s)::double precision))", inner.sql), kind: FieldSQLExprNumeric}, nil
 		case "+":
-			return sqlCompiledNode{sql: fmt.Sprintf("(+(%s))", inner.sql), kind: FieldSQLExprNumeric}, nil
+			return sqlCompiledNode{sql: fmt.Sprintf("(+((%s)::double precision))", inner.sql), kind: FieldSQLExprNumeric}, nil
 		case "!", "not":
 			return sqlCompiledNode{sql: fmt.Sprintf("(NOT (%s))", asBoolSQL(inner)), kind: sqlExprBool}, nil
 		default:
@@ -199,9 +408,13 @@ func (c *sqlPushdownCompiler) compileNode(n ast.Node) (sqlCompiledNode, error) {
 		if err != nil {
 			return sqlCompiledNode{}, err
 		}
+		ts, fs, kind, err := c.unifyBranches(tExpr, fExpr)
+		if err != nil {
+			return sqlCompiledNode{}, err
+		}
 		return sqlCompiledNode{
-			sql:  fmt.Sprintf("(CASE WHEN %s THEN %s ELSE %s END)", asBoolSQL(cond), tExpr.sql, fExpr.sql),
-			kind: tExpr.kind,
+			sql:  fmt.Sprintf("(CASE WHEN %s THEN %s ELSE %s END)", asBoolSQL(cond), ts, fs),
+			kind: kind,
 		}, nil
 	case *ast.CallNode:
 		return c.compileCall(node)
@@ -222,8 +435,16 @@ func (c *sqlPushdownCompiler) compileBinary(node *ast.BinaryNode) (sqlCompiledNo
 	switch node.Operator {
 	case "+":
 		if left.kind == FieldSQLExprText || right.kind == FieldSQLExprText {
+			lt, err := c.ensureImmutableText(left)
+			if err != nil {
+				return sqlCompiledNode{}, err
+			}
+			rt, err := c.ensureImmutableText(right)
+			if err != nil {
+				return sqlCompiledNode{}, err
+			}
 			return sqlCompiledNode{
-				sql:  fmt.Sprintf("(COALESCE((%s)::text, '') || COALESCE((%s)::text, ''))", left.sql, right.sql),
+				sql:  fmt.Sprintf("(COALESCE(%s, '') || COALESCE(%s, ''))", lt, rt),
 				kind: FieldSQLExprText,
 			}, nil
 		}
@@ -248,11 +469,35 @@ func (c *sqlPushdownCompiler) compileBinary(node *ast.BinaryNode) (sqlCompiledNo
 			kind: FieldSQLExprNumeric,
 		}, nil
 	case "==":
-		return sqlCompiledNode{sql: fmt.Sprintf("((%s) = (%s))", left.sql, right.sql), kind: sqlExprBool}, nil
+		if left.isNil {
+			return sqlCompiledNode{sql: fmt.Sprintf("((%s) IS NULL)", right.sql), kind: sqlExprBool}, nil
+		}
+		if right.isNil {
+			return sqlCompiledNode{sql: fmt.Sprintf("((%s) IS NULL)", left.sql), kind: sqlExprBool}, nil
+		}
+		ls, rs, _, err := c.unifyBranches(left, right)
+		if err != nil {
+			return sqlCompiledNode{}, err
+		}
+		return sqlCompiledNode{sql: fmt.Sprintf("((%s) = (%s))", ls, rs), kind: sqlExprBool}, nil
 	case "!=":
-		return sqlCompiledNode{sql: fmt.Sprintf("((%s) <> (%s))", left.sql, right.sql), kind: sqlExprBool}, nil
+		if left.isNil {
+			return sqlCompiledNode{sql: fmt.Sprintf("((%s) IS NOT NULL)", right.sql), kind: sqlExprBool}, nil
+		}
+		if right.isNil {
+			return sqlCompiledNode{sql: fmt.Sprintf("((%s) IS NOT NULL)", left.sql), kind: sqlExprBool}, nil
+		}
+		ls, rs, _, err := c.unifyBranches(left, right)
+		if err != nil {
+			return sqlCompiledNode{}, err
+		}
+		return sqlCompiledNode{sql: fmt.Sprintf("((%s) <> (%s))", ls, rs), kind: sqlExprBool}, nil
 	case "<", "<=", ">", ">=":
-		return sqlCompiledNode{sql: fmt.Sprintf("((%s) %s (%s))", left.sql, node.Operator, right.sql), kind: sqlExprBool}, nil
+		ls, rs, _, err := c.unifyBranches(left, right)
+		if err != nil {
+			return sqlCompiledNode{}, err
+		}
+		return sqlCompiledNode{sql: fmt.Sprintf("((%s) %s (%s))", ls, node.Operator, rs), kind: sqlExprBool}, nil
 	case "&&", "and":
 		return sqlCompiledNode{sql: fmt.Sprintf("((%s) AND (%s))", asBoolSQL(left), asBoolSQL(right)), kind: sqlExprBool}, nil
 	case "||", "or":
@@ -268,6 +513,12 @@ func (c *sqlPushdownCompiler) compileCall(node *ast.CallNode) (sqlCompiledNode, 
 		return sqlCompiledNode{}, fmt.Errorf("%w: method/dynamic calls not supported in SQL pushdown", ErrSQLPushdownUnsupported)
 	}
 	fn := strings.ToUpper(strings.TrimSpace(fnIdent.Value))
+
+	// Explicitly reject non-deterministic / external-dependency functions before compiling arguments.
+	switch fn {
+	case "NOW", "TODAY", "FX", "DATEDIFF", "DATEADD", "YEAR", "MONTH", "DAY", "SUM", "AVG", "COUNT":
+		return sqlCompiledNode{}, fmt.Errorf("%w: function %s requires Track B", ErrSQLPushdownUnsupported, fn)
+	}
 
 	args := make([]sqlCompiledNode, len(node.Arguments))
 	for i, argNode := range node.Arguments {
@@ -309,39 +560,160 @@ func (c *sqlPushdownCompiler) compileCall(node *ast.CallNode) (sqlCompiledNode, 
 		if len(args) < 1 {
 			return sqlCompiledNode{}, fmt.Errorf("%w: COALESCE expects >= 1 arg", ErrFormulaInvalid)
 		}
+		targetKind := FieldSQLExprNumeric
+		hasNonNil := false
+		for _, a := range args {
+			if a.isNil {
+				continue
+			}
+			if !hasNonNil {
+				targetKind = a.kind
+				hasNonNil = true
+			} else if a.kind != targetKind {
+				targetKind = FieldSQLExprText
+			}
+		}
+		if !hasNonNil {
+			return sqlCompiledNode{sql: "NULL::text", kind: FieldSQLExprText, isNil: true}, nil
+		}
 		parts := make([]string, len(args))
 		for i, a := range args {
-			parts[i] = a.sql
+			if a.isNil {
+				switch targetKind {
+				case FieldSQLExprNumeric:
+					parts[i] = "NULL::double precision"
+				case sqlExprBool:
+					parts[i] = "NULL::boolean"
+				default:
+					parts[i] = "NULL::text"
+				}
+				continue
+			}
+			switch targetKind {
+			case FieldSQLExprNumeric:
+				parts[i] = fmt.Sprintf("(%s)::double precision", a.sql)
+			case sqlExprBool:
+				parts[i] = asBoolSQL(a)
+			case FieldSQLExprDate:
+				parts[i] = a.sql
+			default:
+				tSQL, err := c.ensureImmutableText(a)
+				if err != nil {
+					return sqlCompiledNode{}, err
+				}
+				parts[i] = tSQL
+			}
 		}
-		return sqlCompiledNode{sql: fmt.Sprintf("COALESCE(%s)", strings.Join(parts, ", ")), kind: args[0].kind}, nil
+		return sqlCompiledNode{sql: fmt.Sprintf("COALESCE(%s)", strings.Join(parts, ", ")), kind: targetKind}, nil
 	case "UPPER":
 		if len(args) != 1 {
 			return sqlCompiledNode{}, fmt.Errorf("%w: UPPER expects 1 arg", ErrFormulaInvalid)
 		}
-		return sqlCompiledNode{sql: fmt.Sprintf("UPPER((%s)::text)", args[0].sql), kind: FieldSQLExprText}, nil
+		tSQL, err := c.ensureImmutableText(args[0])
+		if err != nil {
+			return sqlCompiledNode{}, err
+		}
+		return sqlCompiledNode{sql: fmt.Sprintf("UPPER(COALESCE(%s, ''))", tSQL), kind: FieldSQLExprText}, nil
 	case "LOWER":
 		if len(args) != 1 {
 			return sqlCompiledNode{}, fmt.Errorf("%w: LOWER expects 1 arg", ErrFormulaInvalid)
 		}
-		return sqlCompiledNode{sql: fmt.Sprintf("LOWER((%s)::text)", args[0].sql), kind: FieldSQLExprText}, nil
+		tSQL, err := c.ensureImmutableText(args[0])
+		if err != nil {
+			return sqlCompiledNode{}, err
+		}
+		return sqlCompiledNode{sql: fmt.Sprintf("LOWER(COALESCE(%s, ''))", tSQL), kind: FieldSQLExprText}, nil
 	case "TRIM":
 		if len(args) != 1 {
 			return sqlCompiledNode{}, fmt.Errorf("%w: TRIM expects 1 arg", ErrFormulaInvalid)
 		}
-		return sqlCompiledNode{sql: fmt.Sprintf("BTRIM((%s)::text)", args[0].sql), kind: FieldSQLExprText}, nil
+		tSQL, err := c.ensureImmutableText(args[0])
+		if err != nil {
+			return sqlCompiledNode{}, err
+		}
+		return sqlCompiledNode{sql: fmt.Sprintf("BTRIM(COALESCE(%s, ''))", tSQL), kind: FieldSQLExprText}, nil
 	case "CONCAT":
+		// Use PG17 IMMUTABLE text concatenation operator `||` instead of STABLE `CONCAT(VARIADIC "any")`
+		// so generated columns `GENERATED ALWAYS AS (...) STORED` never fail PG 42P17 immutability checks.
+		if len(args) == 0 {
+			return sqlCompiledNode{sql: "''::text", kind: FieldSQLExprText}, nil
+		}
 		parts := make([]string, len(args))
 		for i, a := range args {
-			parts[i] = fmt.Sprintf("COALESCE((%s)::text, '')", a.sql)
+			tSQL, err := c.ensureImmutableText(a)
+			if err != nil {
+				return sqlCompiledNode{}, err
+			}
+			parts[i] = fmt.Sprintf("COALESCE(%s, '')", tSQL)
 		}
-		return sqlCompiledNode{sql: fmt.Sprintf("CONCAT(%s)", strings.Join(parts, ", ")), kind: FieldSQLExprText}, nil
+		return sqlCompiledNode{sql: fmt.Sprintf("(%s)", strings.Join(parts, " || ")), kind: FieldSQLExprText}, nil
+	case "LEFT":
+		if len(args) != 2 {
+			return sqlCompiledNode{}, fmt.Errorf("%w: LEFT expects 2 args", ErrFormulaInvalid)
+		}
+		tSQL, err := c.ensureImmutableText(args[0])
+		if err != nil {
+			return sqlCompiledNode{}, err
+		}
+		return sqlCompiledNode{
+			sql:  fmt.Sprintf("LEFT(COALESCE(%s, ''), GREATEST(0, COALESCE((%s)::integer, 0)))", tSQL, args[1].sql),
+			kind: FieldSQLExprText,
+		}, nil
+	case "RIGHT":
+		if len(args) != 2 {
+			return sqlCompiledNode{}, fmt.Errorf("%w: RIGHT expects 2 args", ErrFormulaInvalid)
+		}
+		tSQL, err := c.ensureImmutableText(args[0])
+		if err != nil {
+			return sqlCompiledNode{}, err
+		}
+		return sqlCompiledNode{
+			sql:  fmt.Sprintf("RIGHT(COALESCE(%s, ''), GREATEST(0, COALESCE((%s)::integer, 0)))", tSQL, args[1].sql),
+			kind: FieldSQLExprText,
+		}, nil
+	case "REPLACE":
+		if len(args) != 3 {
+			return sqlCompiledNode{}, fmt.Errorf("%w: REPLACE expects 3 args", ErrFormulaInvalid)
+		}
+		s0, err := c.ensureImmutableText(args[0])
+		if err != nil {
+			return sqlCompiledNode{}, err
+		}
+		s1, err := c.ensureImmutableText(args[1])
+		if err != nil {
+			return sqlCompiledNode{}, err
+		}
+		s2, err := c.ensureImmutableText(args[2])
+		if err != nil {
+			return sqlCompiledNode{}, err
+		}
+		return sqlCompiledNode{
+			sql:  fmt.Sprintf("REPLACE(COALESCE(%s, ''), COALESCE(%s, ''), COALESCE(%s, ''))", s0, s1, s2),
+			kind: FieldSQLExprText,
+		}, nil
+	case "EMPTY":
+		if len(args) != 1 {
+			return sqlCompiledNode{}, fmt.Errorf("%w: EMPTY expects 1 arg", ErrFormulaInvalid)
+		}
+		if args[0].kind == FieldSQLExprNumeric {
+			return sqlCompiledNode{sql: fmt.Sprintf("((%s) IS NULL)", args[0].sql), kind: sqlExprBool}, nil
+		}
+		tSQL, err := c.ensureImmutableText(args[0])
+		if err != nil {
+			return sqlCompiledNode{}, err
+		}
+		return sqlCompiledNode{sql: fmt.Sprintf("(COALESCE(%s, '') = '')", tSQL), kind: sqlExprBool}, nil
 	case "IF":
 		if len(args) != 3 {
 			return sqlCompiledNode{}, fmt.Errorf("%w: IF expects 3 args", ErrFormulaInvalid)
 		}
+		ts, fs, kind, err := c.unifyBranches(args[1], args[2])
+		if err != nil {
+			return sqlCompiledNode{}, err
+		}
 		return sqlCompiledNode{
-			sql:  fmt.Sprintf("(CASE WHEN %s THEN %s ELSE %s END)", asBoolSQL(args[0]), args[1].sql, args[2].sql),
-			kind: args[1].kind,
+			sql:  fmt.Sprintf("(CASE WHEN %s THEN %s ELSE %s END)", asBoolSQL(args[0]), ts, fs),
+			kind: kind,
 		}, nil
 	case "MAX":
 		if len(args) < 2 {
@@ -365,13 +737,20 @@ func (c *sqlPushdownCompiler) compileCall(node *ast.CallNode) (sqlCompiledNode, 
 		if len(args) != 1 {
 			return sqlCompiledNode{}, fmt.Errorf("%w: LEN expects 1 arg", ErrFormulaInvalid)
 		}
-		return sqlCompiledNode{sql: fmt.Sprintf("char_length(COALESCE((%s)::text, ''))::double precision", args[0].sql), kind: FieldSQLExprNumeric}, nil
+		tSQL, err := c.ensureImmutableText(args[0])
+		if err != nil {
+			return sqlCompiledNode{}, err
+		}
+		return sqlCompiledNode{sql: fmt.Sprintf("char_length(COALESCE(%s, ''))::double precision", tSQL), kind: FieldSQLExprNumeric}, nil
 	default:
 		return sqlCompiledNode{}, fmt.Errorf("%w: function %s requires Track B", ErrSQLPushdownUnsupported, fn)
 	}
 }
 
 func asBoolSQL(n sqlCompiledNode) string {
+	if n.isNil {
+		return "FALSE"
+	}
 	if n.kind == sqlExprBool {
 		return n.sql
 	}

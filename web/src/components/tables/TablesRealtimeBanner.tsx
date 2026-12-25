@@ -6,6 +6,7 @@ import { ToneButton } from "@/components/ui/button";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { useI18n } from "@/lib/i18n";
 import type { TableField } from "@/types";
+import { resolveCollaboratorColor } from "./table-realtime-utils";
 import type { TableRealtimeSyncState } from "./useTableRealtimeSync";
 
 export function TablesRealtimeBanner({
@@ -24,11 +25,19 @@ export function TablesRealtimeBanner({
         <div className="flex flex-wrap items-center justify-end gap-1.5 text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
           <Users className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
           <span>{t("tables.realtime.onlinePeers", { count: realtimeSync.peers.length })}</span>
-          {realtimeSync.peers.slice(0, 4).map((peer) => (
-            <ToneBadge key={peer.actor_id} tone="info" size="sm">
-              {peer.display_name}
-            </ToneBadge>
-          ))}
+          {realtimeSync.peers.slice(0, 4).map((peer) => {
+            const peerColor = resolveCollaboratorColor(peer.actor_id);
+            return (
+              <ToneBadge key={peer.actor_id} tone="neutral" size="sm" className="gap-1.5">
+                <span
+                  aria-hidden="true"
+                  style={{ backgroundColor: peerColor.border }}
+                  className="inline-block h-2 w-2 rounded-full"
+                />
+                <span>{peer.display_name}</span>
+              </ToneBadge>
+            );
+          })}
         </div>
       )}
 

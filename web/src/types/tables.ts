@@ -74,6 +74,16 @@ export interface TableDetailResponse {
   views: TableView[];
 }
 
+export interface CellSourceCitation {
+  uri?: string;
+  rel_path?: string;
+  title?: string;
+  field_key?: string;
+  quote?: string;
+  snippet?: string;
+  page?: number;
+}
+
 export interface CellSource {
   // Canonical Go tables.CellSource schema fields (accepted by Huma strict validation)
   uri?: string;
@@ -82,6 +92,17 @@ export interface CellSource {
   bbox?: number[];
   confidence?: number;
   anchor?: string;
+  // AI column provenance metadata (Wave 2 AICellProvenance)
+  field_key?: string;
+  source_type?: string;
+  model?: string;
+  prompt_hash?: string;
+  citations?: Array<string | CellSourceCitation>;
+  generated_at?: string;
+  source_fields?: string[];
+  source_title?: string;
+  run_id?: string;
+  updated_at?: string;
   // Extended/display compatibility aliases
   rel_path?: string;
   path?: string;
@@ -109,6 +130,9 @@ export interface TableRecord {
   data_version: number;
   locked?: boolean;
   updated_by_type?: string;
+  search_score?: number;
+  match_snippet?: string;
+  match_kind?: string;
   created_at?: string;
   updated_at?: string;
 }
@@ -124,6 +148,9 @@ export interface TableQueryResponse {
   items: TableRecord[];
   total: number;
   fields?: TableField[];
+  search_mode?: string;
+  search_scores?: Record<string, number>;
+  search_snippets?: Record<string, string>;
 }
 
 export interface BatchOperation {

@@ -34,6 +34,7 @@ import {
 } from "@/lib/tables-ux";
 import { toneCn } from "@/lib/tone-cn";
 import type { CellSource, TableField, TableFieldType, TableRecord } from "@/types";
+import { formatHybridSearchScore, resolveAiSelectionTargets } from "./table-ai-fill-utils";
 import { rawEditValue } from "./table-format";
 import {
   ADD_COL_WIDTH,
@@ -56,6 +57,7 @@ import {
   resolveNextCellAfterMove,
   resolvePasteStart,
 } from "./table-grid-utils";
+import { TablesAiSelectionBar } from "./TablesAiSelectionBar";
 import { TablesGridCell } from "./TablesGridCell";
 import {
   type DelegatedContextMenuState,
@@ -136,6 +138,14 @@ interface TablesGridProps {
   onClearSearch?: () => void;
   onClearFilters?: () => void;
   onQuickAddRow: () => Promise<void> | void;
+  aiRunningCells?: ReadonlySet<string>;
+  onRunAiColumn?: (field: TableField, mode: "all" | "empty_only") => Promise<void>;
+  onRunAiSelection?: (
+    recordIds: string[],
+    fieldKeys: string[],
+    promptOverride?: string,
+  ) => Promise<void>;
+  onRunAiCell?: (record: TableRecord, field: TableField) => Promise<void>;
 }
 
 interface MemoizedGridRowWrapperProps {
@@ -213,6 +223,10 @@ export function TablesGrid({
   onClearSearch,
   onClearFilters,
   onQuickAddRow,
+  aiRunningCells,
+  onRunAiColumn,
+  onRunAiSelection,
+  onRunAiCell,
 }: TablesGridProps) {
   const { locale, t } = useI18n();
 
@@ -633,6 +647,16 @@ export function TablesGrid({
   }
 
   const totalColSpan = computeTotalColSpan(columnWindow, hasQuickAddCol);
+  const aiSelectionResolution = useMemo(
+    () =>
+      resolveAiSelectionTargets({
+        fields,
+        records,
+        selectionRange,
+        selectedRowIds,
+      }),
+    [fields, records, selectedRowIds, selectionRange],
+  );
 
   return (
     <div
@@ -645,6 +669,17 @@ export function TablesGrid({
         resizingKey && "select-none",
       )}
     >
+      {onRunAiSelection &&
+        (aiSelectionResolution.canRunAiFill || (aiRunningCells?.size ?? 0) > 0) && (
+          <div className="sticky top-0 left-0 z-40 border-b border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] px-3 py-1.5">
+            <TablesAiSelectionBar
+              resolution={aiSelectionResolution}
+              runningCount={aiRunningCells?.size ?? 0}
+              onRunSelection={onRunAiSelection}
+              onDismiss={() => setSelectionRange(null)}
+            />
+          </div>
+        )}
       <ToneTable
         bordered={false}
         density={rowDensity}
@@ -684,6 +719,7 @@ export function TablesGrid({
           onEditField={onEditField}
           onHideField={onHideField}
           onDeleteField={onDeleteField}
+          onRunAiColumn={onRunAiColumn}
           onStartColumnResize={startColumnResize}
           onAutoFitColumn={autoFitColumn}
           onQuickCreateField={onQuickCreateField}
@@ -736,7 +772,13 @@ export function TablesGrid({
                       variant="ghost"
                       size="xs"
                       onClick={() => onOpenRecordDetail(record)}
-                      title={t("tables.ext.openDetails")}
+                      title={
+                        record.search_score
+                          ? `${t("tables.ext.openDetails")} · ${t("tables.search.relevanceBadge", {
+                              score: formatHybridSearchScore(record.search_score) ?? "",
+                            })}`
+                          : t("tables.ext.openDetails")
+                      }
                       aria-label={`${t("tables.ext.openDetails")} #${record.auto_number}`}
                       className="tone-touch-target h-auto gap-1 px-1 py-0.5 font-normal text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
                     >
@@ -780,6 +822,7 @@ export function TablesGrid({
                         isEditing={isEditing}
                         editingDraft={isEditing ? editingCell.draft : ""}
                         isSaving={savingCellKey === cellId}
+                        isAiRunning={Boolean(aiRunningCells?.has(cellId))}
                         isFocused={isFocused}
                         inSelection={inSelection}
                         isFrozenCol={freezePrimary && colIdx === 0}
@@ -801,6 +844,7 @@ export function TablesGrid({
                         onToggleCheckbox={onToggleCheckbox}
                         onOpenSourceInspector={onOpenSourceInspector}
                         onOpenDiffSheetForException={onOpenDiffSheetForException}
+                        onRunAiCell={onRunAiCell}
                       />
                     </Fragment>
                   );

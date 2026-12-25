@@ -267,6 +267,70 @@ export interface TableBulkRecordsResponse {
   records?: TableRecord[];
 }
 
+export interface TableAiFillInput {
+  mode: "selection" | "empty_only" | "all";
+  field_keys?: string[];
+  record_ids?: string[];
+  prompt_override?: string;
+  source_field_keys?: string[];
+  model_alias?: string;
+  limit?: number;
+}
+
+export interface TableAiFillCellResult {
+  record_id: string;
+  field_key: string;
+  value?: unknown;
+  skipped?: boolean;
+  provenance?: CellSource;
+  cell_source?: CellSource;
+  data_version?: number;
+  error?: string;
+}
+
+export interface TableAiFillResponse {
+  status: "applied" | "approval_required" | string;
+  mode?: string;
+  updated_count: number;
+  skipped_count: number;
+  failed_count: number;
+  approval_id?: string;
+  batch_id?: string;
+  locked_fields?: string[];
+  message?: string;
+  results?: TableAiFillCellResult[];
+}
+
+export interface TableRecordProvenanceResponse {
+  table_id: string;
+  record_id: string;
+  cells?: Record<string, CellSource>;
+}
+
+export interface TableRecordsMgetResponse {
+  items: TableRecord[];
+  missing_ids: string[];
+}
+
+export interface TableRecordSearchHit {
+  record_id: string;
+  table_id: string;
+  space_id: string;
+  table_name: string;
+  table_slug: string;
+  auto_number: number;
+  data: Record<string, unknown>;
+  updated_at: string;
+  score: number;
+  match_snippet: string;
+  match_kind: "fts" | "trgm" | "ilike" | "hybrid_vector" | "scan_fallback" | string;
+}
+
+export interface TableRecordsSearchResponse {
+  items: TableRecordSearchHit[];
+  total: number;
+}
+
 export interface TableAiExtractSourceDoc {
   file_id?: string;
   rel_path?: string;
@@ -698,6 +762,72 @@ export const apiData = {
   getTableRecord(tableId: string, recordId: string): Promise<TableRecord> {
     return requestJSON<TableRecord>(
       `/api/v1/tables/${encodeURIComponent(tableId)}/records/${encodeURIComponent(recordId)}`,
+    );
+  },
+
+  async mgetTableRecords(
+    tableId: string,
+    recordIds: string[],
+    options?: ApiRequestOptions,
+  ): Promise<TableRecordsMgetResponse> {
+    const res = await requestJSON<{ items?: TableRecord[] | null; missing_ids?: string[] }>(
+      `/api/v1/tables/${encodeURIComponent(tableId)}/records:mget`,
+      {
+        method: "POST",
+        body: JSON.stringify({ record_ids: recordIds }),
+      },
+      options,
+    );
+    return {
+      items: Array.isArray(res?.items) ? res.items : [],
+      missing_ids: Array.isArray(res?.missing_ids) ? res.missing_ids : [],
+    };
+  },
+
+  async searchTableRecords(
+    tableId: string,
+    input: { query: string; limit?: number; index_only?: boolean },
+    options?: ApiRequestOptions,
+  ): Promise<TableRecordsSearchResponse> {
+    const res = await requestJSON<{ items?: TableRecordSearchHit[] | null; total?: number }>(
+      `/api/v1/tables/${encodeURIComponent(tableId)}/records:search`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+      options,
+    );
+    const items = Array.isArray(res?.items) ? res.items : [];
+    return {
+      items,
+      total: typeof res?.total === "number" ? res.total : items.length,
+    };
+  },
+
+  fillTableAiColumn(
+    tableId: string,
+    input: TableAiFillInput,
+    options?: ApiRequestOptions,
+  ): Promise<TableAiFillResponse> {
+    return requestJSON<TableAiFillResponse>(
+      `/api/v1/tables/${encodeURIComponent(tableId)}/ai/fill`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+      options,
+    );
+  },
+
+  getTableRecordProvenance(
+    tableId: string,
+    recordId: string,
+    options?: ApiRequestOptions,
+  ): Promise<TableRecordProvenanceResponse> {
+    return requestJSON<TableRecordProvenanceResponse>(
+      `/api/v1/tables/${encodeURIComponent(tableId)}/records/${encodeURIComponent(recordId)}/provenance`,
+      undefined,
+      options,
     );
   },
 

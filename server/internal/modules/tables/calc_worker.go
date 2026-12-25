@@ -5,19 +5,24 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
-	DefaultCalcWorkerConcurrency  = 4
-	DefaultCalcWorkerPollInterval = 150 * time.Millisecond
-	DefaultCalcWorkerBatchSize    = 1000
-	DefaultCalcWorkerJobTimeout   = 30 * time.Second
-	DefaultCalcWorkerMaxAttempts  = 3
-	DefaultCalcWorkerLeaseBuffer  = 15 * time.Second
+	CalcWakeupNotifyChannel = "fdbase_calc_wakeup"
+
+	DefaultCalcWorkerConcurrency        = 4
+	DefaultCalcWorkerPollInterval       = 150 * time.Millisecond
+	DefaultCalcWorkerSafetyPollInterval = 15 * time.Second
+	DefaultCalcWorkerBatchSize          = 1000
+	DefaultCalcWorkerJobTimeout         = 30 * time.Second
+	DefaultCalcWorkerMaxAttempts        = 3
+	DefaultCalcWorkerLeaseBuffer        = 15 * time.Second
 )
 
 // CalcJob represents a single queued recalculation task in `table_calc_jobs`.
@@ -31,22 +36,26 @@ type CalcJob struct {
 	Attempts       int
 }
 
-// CalcWorkerOptions tunes the PG17 SKIP LOCKED async recalculation worker pool.
+// CalcWorkerOptions tunes the PG17 SKIP LOCKED + LISTEN/NOTIFY async recalculation worker pool.
 type CalcWorkerOptions struct {
-	Concurrency   int
-	PollInterval  time.Duration
-	BatchSize     int
-	JobTimeout    time.Duration
-	LeaseDuration time.Duration
-	MaxAttempts   int
+	Concurrency        int
+	PollInterval       time.Duration // Optional explicit safety ticker override (legacy alias)
+	SafetyPollInterval time.Duration // Safety fallback ticker while LISTEN fdbase_calc_wakeup is active (default 15s)
+	BatchSize          int
+	JobTimeout         time.Duration
+	LeaseDuration      time.Duration
+	MaxAttempts        int
 }
 
-// CalcWorker polls `table_calc_jobs` using PG17 `FOR UPDATE SKIP LOCKED`, recalculates dirty rows
-// in bounded 1,000-row batches with structured `#ERROR` isolation, and relays multi-hop downstream
-// dependencies up to MaxDAGHopDepth (10).
+// CalcWorker listens on PG17 `LISTEN fdbase_calc_wakeup` for zero-latency event-driven wakeup
+// (with a low-frequency safety ticker fallback), claims jobs via `FOR UPDATE SKIP LOCKED`,
+// recalculates dirty rows with SQL Rollup pushdown or bounded 1,000-row Go streaming with `#ERROR`
+// isolation, and relays multi-hop downstream dependencies up to MaxDAGHopDepth (10).
 type CalcWorker struct {
-	store *Store
-	opts  CalcWorkerOptions
+	store     *Store
+	opts      CalcWorkerOptions
+	wakeupCh  chan struct{}
+	listening atomic.Bool
 }
 
 // NewCalcWorker constructs an async DAG recalculation worker pool backed by store.
@@ -54,8 +63,15 @@ func NewCalcWorker(store *Store, opts CalcWorkerOptions) *CalcWorker {
 	if opts.Concurrency <= 0 {
 		opts.Concurrency = DefaultCalcWorkerConcurrency
 	}
+	if opts.SafetyPollInterval <= 0 {
+		if opts.PollInterval > 0 {
+			opts.SafetyPollInterval = opts.PollInterval
+		} else {
+			opts.SafetyPollInterval = DefaultCalcWorkerSafetyPollInterval
+		}
+	}
 	if opts.PollInterval <= 0 {
-		opts.PollInterval = DefaultCalcWorkerPollInterval
+		opts.PollInterval = opts.SafetyPollInterval
 	}
 	if opts.BatchSize <= 0 {
 		opts.BatchSize = DefaultCalcWorkerBatchSize
@@ -73,15 +89,47 @@ func NewCalcWorker(store *Store, opts CalcWorkerOptions) *CalcWorker {
 	if opts.MaxAttempts <= 0 {
 		opts.MaxAttempts = DefaultCalcWorkerMaxAttempts
 	}
-	return &CalcWorker{store: store, opts: opts}
+	return &CalcWorker{
+		store:    store,
+		opts:     opts,
+		wakeupCh: make(chan struct{}, max(1, opts.Concurrency)),
+	}
 }
 
-// Run starts `Concurrency` worker goroutines and blocks until ctx is canceled.
+// IsListening reports whether the PG17 `LISTEN fdbase_calc_wakeup` connection is actively listening.
+func (w *CalcWorker) IsListening() bool {
+	if w == nil {
+		return false
+	}
+	return w.listening.Load()
+}
+
+// NotifyWakeup non-blockingly wakes waiting worker goroutines.
+func (w *CalcWorker) NotifyWakeup() {
+	if w == nil || w.wakeupCh == nil {
+		return
+	}
+	for i := 0; i < cap(w.wakeupCh); i++ {
+		select {
+		case w.wakeupCh <- struct{}{}:
+		default:
+			return
+		}
+	}
+}
+
+// Run starts the PG17 `LISTEN fdbase_calc_wakeup` listener and `Concurrency` worker goroutines,
+// blocking until ctx is canceled.
 func (w *CalcWorker) Run(ctx context.Context) {
 	if w == nil || w.store == nil || w.store.pooled == nil {
 		return
 	}
 	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		w.listenWakeupLoop(ctx)
+	}()
 	for i := 0; i < w.opts.Concurrency; i++ {
 		wg.Add(1)
 		go func() {
@@ -92,10 +140,56 @@ func (w *CalcWorker) Run(ctx context.Context) {
 	wg.Wait()
 }
 
-func (w *CalcWorker) workerLoop(ctx context.Context) {
-	ticker := time.NewTicker(w.opts.PollInterval)
-	defer ticker.Stop()
+func (w *CalcWorker) listenWakeupLoop(ctx context.Context) {
+	defer w.listening.Store(false)
+	directPool := w.store.directPool(nil)
+	if directPool == nil {
+		<-ctx.Done()
+		return
+	}
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		err := w.listenOnce(ctx, directPool)
+		w.listening.Store(false)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(500 * time.Millisecond):
+			}
+		}
+	}
+}
 
+func (w *CalcWorker) listenOnce(ctx context.Context, directPool *pgxpool.Pool) error {
+	conn, err := directPool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Release()
+
+	if _, err := conn.Exec(ctx, `LISTEN `+CalcWakeupNotifyChannel); err != nil {
+		return err
+	}
+	w.listening.Store(true)
+	// Signal workers once on (re)connect in case a job arrived while reconnecting.
+	w.NotifyWakeup()
+
+	for {
+		_, err := conn.Conn().WaitForNotification(ctx)
+		if err != nil {
+			return err
+		}
+		w.NotifyWakeup()
+	}
+}
+
+func (w *CalcWorker) workerLoop(ctx context.Context) {
 	for {
 		processed, _ := w.ClaimAndProcessOne(ctx)
 		if processed {
@@ -107,12 +201,39 @@ func (w *CalcWorker) workerLoop(ctx context.Context) {
 				continue
 			}
 		}
+
+		// Idle: sleep on PG17 LISTEN wakeup channel with safety ticker fallback (no 150ms busy polling!).
+		// If a debounced pending job is scheduled in the near future, wake precisely at its available_at.
+		waitDur := w.opts.SafetyPollInterval
+		if nextDelay, ok := w.nextPendingDelay(ctx); ok && nextDelay < waitDur {
+			waitDur = nextDelay
+		}
+		timer := time.NewTimer(waitDur)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-ticker.C:
+		case <-w.wakeupCh:
+			timer.Stop()
+		case <-timer.C:
 		}
 	}
+}
+
+func (w *CalcWorker) nextPendingDelay(ctx context.Context) (time.Duration, bool) {
+	var sec *float64
+	err := w.store.pooled.QueryRow(ctx, `
+		SELECT EXTRACT(EPOCH FROM (MIN(available_at) - now()))
+		FROM table_calc_jobs
+		WHERE status = 'pending' AND available_at > now()
+	`).Scan(&sec)
+	if err != nil || sec == nil {
+		return 0, false
+	}
+	if *sec <= 0 {
+		return 10 * time.Millisecond, true
+	}
+	return time.Duration(*sec*float64(time.Second)) + 15*time.Millisecond, true
 }
 
 // ClaimAndProcessOne atomically claims one ready pending job via PG17 `FOR UPDATE SKIP LOCKED`
@@ -285,22 +406,28 @@ func (w *CalcWorker) executeJob(ctx context.Context, job CalcJob) error {
 	}
 
 	var affectedIDs []string
-	if len(sortedComputed) > 0 {
+	if len(sortedComputed) > 0 && hasTrackBComputedFields(schema) {
 		if job.FullTableScan {
-			// Stream full table in bounded 1,000-row batches with structured #ERROR isolation.
-			var cursorID string
-			for {
-				recs, err := w.store.loadNextRecalcBatch(ctx, schema, cursorID, w.opts.BatchSize)
-				if err != nil {
+			if plans, ok := w.store.buildRollupSQLPlans(ctx, schema, sortedComputed); ok {
+				if _, err := w.store.executeRollupSQLPushdown(ctx, schema, plans, nil); err != nil {
 					return err
 				}
-				if len(recs) == 0 {
-					break
+			} else {
+				// Stream full table in bounded 1,000-row batches with structured #ERROR isolation.
+				var cursorID string
+				for {
+					recs, err := w.store.loadNextRecalcBatch(ctx, schema, cursorID, w.opts.BatchSize)
+					if err != nil {
+						return err
+					}
+					if len(recs) == 0 {
+						break
+					}
+					if _, err := w.store.evaluateAndWriteRecalcBatch(ctx, schema, sortedComputed, programs, recs, true); err != nil {
+						return err
+					}
+					cursorID = recs[len(recs)-1].id
 				}
-				if _, err := w.store.evaluateAndWriteRecalcBatch(ctx, schema, sortedComputed, programs, recs, true); err != nil {
-					return err
-				}
-				cursorID = recs[len(recs)-1].id
 			}
 		} else if len(job.DirtyRecordIDs) > 0 {
 			if _, err := w.store.recalculateRecordsChunked(ctx, job.TableID, job.DirtyRecordIDs, true); err != nil {

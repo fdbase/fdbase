@@ -101,8 +101,10 @@ export function buildVTableFlatRows(
   locale: string,
   groupByField?: TableField | null,
   selectedRowIds?: ReadonlySet<string>,
+  aiRunningCells?: ReadonlySet<string>,
 ): VTableFlatRow[] {
   const ungroupedLabel = locale.startsWith("zh") ? "未分组" : "Ungrouped";
+  const aiGeneratingLabel = locale.startsWith("zh") ? "◌ AI 生成中…" : "◌ AI filling…";
   return records.map((rec, rowIndex) => {
     const row: VTableFlatRow = {
       __recordId: rec.id,
@@ -111,6 +113,10 @@ export function buildVTableFlatRows(
       __selected: Boolean(selectedRowIds?.has(rec.id)),
     };
     for (const field of fields) {
+      if (aiRunningCells?.has(`${rec.id}:${field.field_key}`)) {
+        row[field.field_key] = aiGeneratingLabel;
+        continue;
+      }
       const val = getRecordFieldValue(rec, field);
       row[field.field_key] = formatVTableCellText(field, val, rec, locale);
     }
@@ -244,8 +250,10 @@ export function resolveVTableCellStyle(params: {
   palette: VTableTonePalette;
   locale: "zh-CN" | "en";
   activePeer?: TableCollaboratorPresence | null;
+  isAiRunning?: boolean;
 }): VTableCellResolvedStyle {
-  const { record, field, fieldMap, conditionalRules, palette, locale, activePeer } = params;
+  const { record, field, fieldMap, conditionalRules, palette, locale, activePeer, isAiRunning } =
+    params;
   const val = getRecordFieldValue(record, field);
   const src = normalizeCellSource(record.cell_sources?.[field.field_key]);
   const anomaly = classifyCellAnomaly(field, val, src, locale);
@@ -259,6 +267,13 @@ export function resolveVTableCellStyle(params: {
     textAlign: field.type === "checkbox" ? "center" : isRightAligned ? "right" : "left",
     fontFamily: isRightAligned ? palette.fontMono : palette.fontSans,
   };
+
+  if (isAiRunning) {
+    style.bgColor = palette.infoSoft;
+    style.color = palette.infoInk;
+    style.fontWeight = 500;
+    return style;
+  }
 
   if (activePeer) {
     style.bgColor = activePeer.editing ? palette.accentSoft : palette.infoSoft;

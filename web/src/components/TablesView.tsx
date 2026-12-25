@@ -31,6 +31,7 @@ import { TablesLazyOverlays } from "./tables/TablesLazyOverlays";
 import { TablesTopHeaderAndBanners } from "./tables/TablesTopHeaderAndBanners";
 import { TablesWorkspaceBody } from "./tables/TablesWorkspaceBody";
 import type { ActiveTableViewMode } from "./tables/TableViewBar";
+import { useTableHybridSearch } from "./tables/useTableAiColumnFill";
 import { useTableAiDiffBatches } from "./tables/useTableAiDiffBatches";
 import {
   buildTableApprovalUri,
@@ -188,17 +189,25 @@ export function TablesView({
   const tableLoadKey = `${selectedTableId}\0${effectiveLimit}\0${effectiveOffset}\0${debouncedSearch}\0${filterKey}\0${sortKey}\0${tableRefreshTick}`;
   const loadingData = Boolean(selectedTableId) && loadedTableKey !== tableLoadKey;
 
-  const displayRecords = useMemo(() => {
+  const baseDisplayRecords = useMemo(() => {
     const afterOr =
       effectiveQueryFilters.clientOrFilters.length > 0
         ? filterRecordsByOrPredicates(records, effectiveQueryFilters.clientOrFilters)
         : records;
-    if (viewConfig.anomaly_filter === "all") return afterOr;
-    return filterRecordsForReview(afterOr, fields, {
-      anomalyFilter: viewConfig.anomaly_filter,
-    });
+    return viewConfig.anomaly_filter === "all"
+      ? afterOr
+      : filterRecordsForReview(afterOr, fields, { anomalyFilter: viewConfig.anomaly_filter });
   }, [effectiveQueryFilters.clientOrFilters, fields, records, viewConfig.anomaly_filter]);
 
+  const hybridSearch = useTableHybridSearch({
+    selectedTableId,
+    schemaReadyTableId,
+    debouncedSearch,
+    effectiveLimit,
+    tableRefreshTick,
+    records: baseDisplayRecords,
+  });
+  const displayRecords = hybridSearch.enrichedRecords;
   const recordAnomalyStats = useMemo(
     () => countRecordAnomalies(records, fields),
     [fields, records],
@@ -215,9 +224,7 @@ export function TablesView({
       return;
     }
     setError(null);
-    if (!opts?.recordsOnly) {
-      setSchemaRefreshTick((tick) => tick + 1);
-    }
+    if (!opts?.recordsOnly) setSchemaRefreshTick((tick) => tick + 1);
     setTableRefreshTick((tick) => tick + 1);
   }, []);
 
@@ -432,9 +439,8 @@ export function TablesView({
       schemaReadyTableId !== selectedTableId ||
       viewMode !== "grid" ||
       !hasEnabledSummaries
-    ) {
+    )
       return;
-    }
     let active = true;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
@@ -543,6 +549,8 @@ export function TablesView({
           setSelectedRowIds={setSelectedRowIds}
           serverColumnSummaries={serverColumnSummaries}
           realtimeSync={realtimeSync}
+          hybridSearch={hybridSearch}
+          aiFill={rc.aiFill}
           sv={sv}
           sm={sm}
           rc={rc}
@@ -570,6 +578,7 @@ export function TablesView({
         onOpenSourceFile={onOpenSourceFile}
         onNavigateUri={onNavigateUri}
         ai={ai}
+        aiFill={rc.aiFill}
         rc={rc}
         sm={sm}
       />

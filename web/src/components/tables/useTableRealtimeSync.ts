@@ -8,13 +8,18 @@ import {
   type SetStateAction,
 } from "react";
 
+import { apiData } from "@/lib/api-data";
 import { openLeaderEventStream, type LeaderStreamState } from "@/lib/sse-leader";
 import type { TableRecord } from "@/types";
 import {
   applyRealtimeCellPatch,
   computeRealtimeReconnectDelay,
   detectOptimisticCellConflict,
+  extractPointerHydrationPlan,
+  mergeHydratedRecords,
   mergePresenceList,
+  MGET_MAX_BATCH_SIZE,
+  POINTER_HYDRATION_DEBOUNCE_MS,
   PRESENCE_TTL_MS,
   type ActiveCellDraft,
   type OptimisticCellConflict,
@@ -199,12 +204,95 @@ export function useTableRealtimeSync({
     let consecutiveErrors = 0;
     let stopStream: (() => void) | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let hydrationTimer: ReturnType<typeof setTimeout> | null = null;
+    let hydrationAbort: AbortController | null = null;
+    const pendingHydrationIds = new Set<string>();
+    let disposed = false;
 
     const patchScoped = (updater: (prev: ScopedRealtimeState) => ScopedRealtimeState) => {
       setScoped((prev) => {
         const base = prev.tableId === tableId ? prev : { ...EMPTY_SCOPED_STATE, tableId };
         return updater(base);
       });
+    };
+
+    const flushPointerHydration = async () => {
+      if (disposed || pendingHydrationIds.size === 0) return;
+      const drained = Array.from(pendingHydrationIds);
+      pendingHydrationIds.clear();
+
+      hydrationAbort?.abort();
+      const controller = new AbortController();
+      hydrationAbort = controller;
+
+      try {
+        const fetchedAll: TableRecord[] = [];
+        for (let i = 0; i < drained.length; i += MGET_MAX_BATCH_SIZE) {
+          const chunk = drained.slice(i, i + MGET_MAX_BATCH_SIZE);
+          const res = await apiData.mgetTableRecords(tableId, chunk, {
+            signal: controller.signal,
+          });
+          if (disposed || controller.signal.aborted) return;
+          if (res.items.length > 0) {
+            fetchedAll.push(...res.items);
+          }
+        }
+        if (disposed || controller.signal.aborted) return;
+
+        let needsRefreshForNewRows = false;
+        setRecords((prev) => {
+          const merged = mergeHydratedRecords(
+            prev,
+            fetchedAll,
+            drained,
+            recordVersionsRef?.current,
+          );
+          if (merged.hasUnseenInserted) {
+            needsRefreshForNewRows = true;
+          }
+          return merged.changed ? merged.records : prev;
+        });
+
+        // Backfill remoteValue on any active optimistic conflict discovered from a pointer-only event
+        if (fetchedAll.length > 0) {
+          const fetchedById = new Map(fetchedAll.map((r) => [r.id, r]));
+          patchScoped((prev) => {
+            if (!prev.conflict || prev.conflict.remoteValue !== undefined) return prev;
+            const rec = fetchedById.get(prev.conflict.recordId);
+            if (!rec) return prev;
+            return {
+              ...prev,
+              conflict: {
+                ...prev.conflict,
+                remoteValue: rec.data?.[prev.conflict.fieldKey],
+                remoteVersion:
+                  typeof rec.data_version === "number"
+                    ? rec.data_version
+                    : prev.conflict.remoteVersion,
+              },
+            };
+          });
+        }
+
+        if (needsRefreshForNewRows) {
+          refreshCbRef.current?.();
+        }
+      } catch {
+        if (!disposed && !controller.signal.aborted) {
+          refreshCbRef.current?.();
+        }
+      }
+    };
+
+    const enqueuePointerHydration = (ids: ReadonlyArray<string>) => {
+      for (const id of ids) {
+        if (id) pendingHydrationIds.add(id);
+      }
+      if (hydrationTimer !== null) return;
+      hydrationTimer = setTimeout(() => {
+        hydrationTimer = null;
+        void flushPointerHydration();
+      }, POINTER_HYDRATION_DEBOUNCE_MS);
     };
 
     const scheduleBackoffRestart = () => {
@@ -231,10 +319,10 @@ export function useTableRealtimeSync({
 
     stopStream = openLeaderEventStream({
       channelKey: `tables:${tableId}`,
-      url: `/api/v1/tables/${encodeURIComponent(tableId)}/realtime`,
+      url: `/api/v1/tables/${encodeURIComponent(tableId)}/realtime?mode=pointer`,
       initialSeq: tableRevRef.current.tableId === tableId ? tableRevRef.current.rev : 0,
       getUrl: (lastSeq) =>
-        `/api/v1/tables/${encodeURIComponent(tableId)}/realtime${lastSeq > 0 ? `?since=${lastSeq}` : ""}`,
+        `/api/v1/tables/${encodeURIComponent(tableId)}/realtime?mode=pointer${lastSeq > 0 ? `&since=${lastSeq}` : ""}`,
       events: ["cell_patch", "record_upsert", "record_delete", "batch_invalidation", "presence"],
       reconnectBaseDelayMs: 1500,
       onStateChange: (state) => {
@@ -290,6 +378,22 @@ export function useTableRealtimeSync({
         }
 
         const currentRev = tableRevRef.current.tableId === tableId ? tableRevRef.current.rev : 0;
+        const pointerPlan = extractPointerHydrationPlan(patch, tableId, currentRev);
+        if (pointerPlan.stale) return;
+
+        if (pointerPlan.isPointerOnly) {
+          if (pointerPlan.nextRev !== currentRev) {
+            tableRevRef.current = { tableId, rev: pointerPlan.nextRev };
+            patchScoped((prev) => ({ ...prev, tableRev: pointerPlan.nextRev }));
+          }
+          if (pointerPlan.recordIds.length > 0) {
+            enqueuePointerHydration(pointerPlan.recordIds);
+          } else {
+            refreshCbRef.current?.();
+          }
+          return;
+        }
+
         const preview = applyRealtimeCellPatch(recordsRef.current, patch, tableId, currentRev);
 
         if (patch.record_id && typeof patch.data_version === "number") {
@@ -313,7 +417,11 @@ export function useTableRealtimeSync({
     });
 
     return () => {
+      disposed = true;
       if (retryTimer !== null) clearTimeout(retryTimer);
+      if (hydrationTimer !== null) clearTimeout(hydrationTimer);
+      hydrationAbort?.abort();
+      pendingHydrationIds.clear();
       window.removeEventListener("online", handleOnlineOrVisible);
       document.removeEventListener("visibilitychange", handleOnlineOrVisible);
       stopStream?.();

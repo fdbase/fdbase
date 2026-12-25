@@ -116,17 +116,19 @@ func (s *Store) SyncReadonlyView(ctx context.Context, tableID string) (string, e
 
 	// Prefer non-destructive CREATE OR REPLACE VIEW first so downstream BI views stay intact;
 	// fall back to DROP VIEW (without CASCADE) + CREATE VIEW only when column removal/retype requires it.
+	// Always enable PG17 `WITH (security_invoker = true)` so external BI / MCP SQL roles inherit
+	// underlying table privileges and Row Level Security policies.
 	if _, err := tx.Exec(ctx, `SAVEPOINT sp_replace_view`); err != nil {
 		return "", mapPGError(err)
 	}
-	if _, err := tx.Exec(ctx, fmt.Sprintf(`CREATE OR REPLACE VIEW %s AS %s`, viewName, selectSQL)); err != nil {
+	if _, err := tx.Exec(ctx, buildCreateReadonlyViewSQL(viewName, selectSQL, true)); err != nil {
 		if _, rbErr := tx.Exec(ctx, `ROLLBACK TO SAVEPOINT sp_replace_view`); rbErr != nil {
 			return "", mapPGError(rbErr)
 		}
 		if _, dropErr := tx.Exec(ctx, fmt.Sprintf(`DROP VIEW IF EXISTS %s`, viewName)); dropErr != nil {
 			return "", mapPGError(dropErr)
 		}
-		if _, createErr := tx.Exec(ctx, fmt.Sprintf(`CREATE VIEW %s AS %s`, viewName, selectSQL)); createErr != nil {
+		if _, createErr := tx.Exec(ctx, buildCreateReadonlyViewSQL(viewName, selectSQL, false)); createErr != nil {
 			return "", mapPGError(createErr)
 		}
 	} else {
@@ -136,6 +138,16 @@ func (s *Store) SyncReadonlyView(ctx context.Context, tableID string) (string, e
 		return "", fmt.Errorf("commit sync readonly view tx: %w", err)
 	}
 	return viewName, nil
+}
+
+// buildCreateReadonlyViewSQL constructs PG17 view DDL with `WITH (security_invoker = true)`
+// so external BI and MCP SQL queries strictly honor caller privileges and RLS policies.
+func buildCreateReadonlyViewSQL(viewName, selectSQL string, replace bool) string {
+	verb := "CREATE VIEW"
+	if replace {
+		verb = "CREATE OR REPLACE VIEW"
+	}
+	return fmt.Sprintf(`%s %s WITH (security_invoker = true) AS %s`, verb, viewName, selectSQL)
 }
 
 func (s *Store) dropReadonlyViewForTable(ctx context.Context, tbl Table) error {

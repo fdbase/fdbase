@@ -89,6 +89,108 @@
         ],
         "type": "object"
       },
+      "AICellCitation": {
+        "additionalProperties": false,
+        "properties": {
+          "field_key": {
+            "type": "string"
+          },
+          "quote": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "AICellProvenance": {
+        "additionalProperties": false,
+        "properties": {
+          "anchor": {
+            "type": "string"
+          },
+          "bbox": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "citations": {
+            "items": {
+              "$ref": "#/components/schemas/AICellCitation"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "confidence": {
+            "format": "double",
+            "type": "number"
+          },
+          "field_key": {
+            "type": "string"
+          },
+          "file_id": {
+            "type": "string"
+          },
+          "generated_at": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "page": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "prompt_hash": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "snippet": {
+            "type": "string"
+          },
+          "source_fields": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "source_title": {
+            "type": "string"
+          },
+          "source_type": {
+            "type": "string"
+          },
+          "source_uri": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_type"
+        ],
+        "type": "object"
+      },
       "AIExtractSourceDoc": {
         "additionalProperties": false,
         "properties": {
@@ -256,6 +358,155 @@
           "extract_mode",
           "created_at"
         ],
+        "type": "object"
+      },
+      "AIFillCellResult": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "field_key": {
+            "type": "string"
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/AICellProvenance"
+          },
+          "record_id": {
+            "type": "string"
+          },
+          "skipped": {
+            "type": "boolean"
+          },
+          "value": {}
+        },
+        "required": [
+          "record_id",
+          "field_key"
+        ],
+        "type": "object"
+      },
+      "AIFillResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/AIFillResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "approval_id": {
+            "type": "string"
+          },
+          "batch_id": {
+            "type": "string"
+          },
+          "failed_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "locked_fields": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/AIFillCellResult"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "skipped_count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "type": "string"
+          },
+          "updated_count": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "status",
+          "mode",
+          "updated_count",
+          "skipped_count",
+          "failed_count",
+          "results"
+        ],
+        "type": "object"
+      },
+      "AIFillTableInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/AIFillTableInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "field_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "limit": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "model_alias": {
+            "type": "string"
+          },
+          "prompt_override": {
+            "type": "string"
+          },
+          "record_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "source_field_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "APIToken": {
@@ -21395,6 +21646,70 @@
         ],
         "type": "object"
       },
+      "MGetTableRecordsInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/MGetTableRecordsInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "record_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "record_ids"
+        ],
+        "type": "object"
+      },
+      "MGetTableRecordsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/MGetTableRecordsOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Record"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "missing_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "missing_ids"
+        ],
+        "type": "object"
+      },
       "ManagedPluginStatus": {
         "additionalProperties": false,
         "properties": {
@@ -26721,6 +27036,38 @@
         ],
         "type": "object"
       },
+      "RecordProvenanceResult": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/RecordProvenanceResult.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "cells": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/AICellProvenance"
+            },
+            "type": "object"
+          },
+          "record_id": {
+            "type": "string"
+          },
+          "table_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "table_id",
+          "record_id",
+          "cells"
+        ],
+        "type": "object"
+      },
       "RecordRevision": {
         "additionalProperties": false,
         "properties": {
@@ -29471,6 +29818,67 @@
           "snippet",
           "anchor_meta",
           "score"
+        ],
+        "type": "object"
+      },
+      "SearchTableRecordsInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/SearchTableRecordsInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "index_only": {
+            "type": "boolean"
+          },
+          "limit": {
+            "default": 20,
+            "format": "int64",
+            "type": "integer"
+          },
+          "query": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      },
+      "SearchTableRecordsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/SearchTableRecordsOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TableRecordHit"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total"
         ],
         "type": "object"
       },
@@ -32563,6 +32971,59 @@
         "required": [
           "ok",
           "peers"
+        ],
+        "type": "object"
+      },
+      "TableRecordHit": {
+        "additionalProperties": false,
+        "properties": {
+          "auto_number": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "data": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "match_kind": {
+            "type": "string"
+          },
+          "match_snippet": {
+            "type": "string"
+          },
+          "record_id": {
+            "type": "string"
+          },
+          "score": {
+            "format": "double",
+            "type": "number"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "table_id": {
+            "type": "string"
+          },
+          "table_name": {
+            "type": "string"
+          },
+          "table_slug": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "record_id",
+          "table_id",
+          "space_id",
+          "table_name",
+          "table_slug",
+          "auto_number",
+          "data",
+          "updated_at"
         ],
         "type": "object"
       },
@@ -59441,6 +59902,57 @@
         ]
       }
     },
+    "/api/v1/tables/{id}/ai/fill": {
+      "post": {
+        "operationId": "ai-fill-table-columns",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AIFillTableInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AIFillResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Run AI native column fill across selection, empty cells, or all rows with OSP/PSP/HITL and cell provenance",
+        "tags": [
+          "Tables"
+        ]
+      }
+    },
     "/api/v1/tables/{id}/batches": {
       "get": {
         "operationId": "list-table-batches",
@@ -60932,6 +61444,157 @@
           }
         },
         "summary": "Duplicate an active table record with a fresh auto_number and recalculated formulas",
+        "tags": [
+          "Tables"
+        ]
+      }
+    },
+    "/api/v1/tables/{id}/records/{record_id}/provenance": {
+      "get": {
+        "operationId": "get-table-record-provenance",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "record_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordProvenanceResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get OSP/PSP/Sensitive-protected cell-level provenance for a table record",
+        "tags": [
+          "Tables"
+        ]
+      }
+    },
+    "/api/v1/tables/{id}/records:mget": {
+      "post": {
+        "operationId": "mget-table-records",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MGetTableRecordsInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MGetTableRecordsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Batch hydrate authorized records by IDs (\u003c= 200) for pointer-only SSE sync under full OSP/PSP/Sensitive checks",
+        "tags": [
+          "Tables"
+        ]
+      }
+    },
+    "/api/v1/tables/{id}/records:search": {
+      "post": {
+        "operationId": "search-table-records-hybrid",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SearchTableRecordsInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchTableRecordsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Unified hybrid search (FTS + trigram + optional vector) over Tier-1 and Tier-2 tables under OSP/PSP/Sensitive checks",
         "tags": [
           "Tables"
         ]

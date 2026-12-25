@@ -41,6 +41,7 @@ import { ToneScrollArea } from "@/components/ui/scroll-area";
 import { ToneSpinner } from "@/components/ui/spinner";
 import { type ToneTabItem, ToneTabs } from "@/components/ui/tabs";
 import { ToneToggle } from "@/components/ui/toggle";
+import { formatHybridSearchScore } from "@/components/tables/table-ai-fill-utils";
 import { SearchRadarIllustration } from "@/components/visuals/WorkspaceIllustrations";
 import { apiGovOps } from "@/lib/api-gov-ops";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
@@ -96,6 +97,7 @@ interface PaletteEntry {
   label: string;
   subtitle?: string;
   badge?: string;
+  scoreBadge?: string;
   spaceTag?: string;
   shortcut?: string;
   icon: ShellIconComponent;
@@ -312,6 +314,9 @@ export function CommandPalette({
       uri: string;
       title: string;
       snippet?: string;
+      match_snippet?: string;
+      score?: number;
+      meta?: Record<string, unknown>;
       space_slug?: string;
       space_name?: string;
     }>;
@@ -452,14 +457,17 @@ export function CommandPalette({
     // 2. Remote Federated Search Results (dual-line full readability!)
     if (shouldRemoteSearch && searchState.query === trimmedQuery) {
       for (const hit of searchState.hits) {
-        const cleaned = cleanSearchSnippet(hit.snippet);
+        const cleaned = cleanSearchSnippet(hit.match_snippet || hit.snippet);
         const typeLabel = labelForHitType(hit.type, t);
+        const metaScore = typeof hit.meta?.score === "number" ? hit.meta.score : undefined;
+        const scoreBadge = formatHybridSearchScore(hit.score ?? metaScore) ?? undefined;
         out.push({
           id: `hit:${hit.type}:${hit.id || hit.uri}`,
           group: t("cmdPalette.searchResults"),
           label: hit.title || formatFdbUriLabel(hit.uri),
           subtitle: cleaned || hit.uri,
           badge: typeLabel,
+          scoreBadge,
           spaceTag: hit.space_name || hit.space_slug,
           icon: iconForHitType(hit.type),
           ecosystemTool: hit.type.toLowerCase() === "mcp_server" ? "mcp" : undefined,
@@ -1145,6 +1153,11 @@ export function CommandPalette({
                                               <span className="max-w-[96px] truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-muted)]">
                                                 {item.spaceTag}
                                               </span>
+                                            )}
+                                            {item.scoreBadge && (
+                                              <ToneBadge tone="info" className="tone-tabular">
+                                                {item.scoreBadge}
+                                              </ToneBadge>
                                             )}
                                             {item.badge && (
                                               <ToneBadge tone="neutral">{item.badge}</ToneBadge>

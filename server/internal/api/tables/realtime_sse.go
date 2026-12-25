@@ -12,6 +12,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 
 	"github.com/fdbase/fdbase/server/internal/api/httpx"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
@@ -138,6 +139,38 @@ type PatchTableRecordCellsInput struct {
 	Body     coretables.PatchRecordCellsInput
 }
 
+const maxMGetRecordIDs = 200
+
+type MGetTableRecordsInput struct {
+	ID   string `path:"id"`
+	Body struct {
+		RecordIDs []string `json:"record_ids"`
+	}
+}
+
+type MGetTableRecordsOutput struct {
+	Body struct {
+		Items      []coretables.Record `json:"items"`
+		MissingIDs []string            `json:"missing_ids"`
+	}
+}
+
+type SearchTableRecordsInput struct {
+	ID   string `path:"id"`
+	Body struct {
+		Query     string `json:"query"`
+		Limit     int    `json:"limit,omitempty" default:"20"`
+		IndexOnly bool   `json:"index_only,omitempty"`
+	}
+}
+
+type SearchTableRecordsOutput struct {
+	Body struct {
+		Items []coretables.TableRecordHit `json:"items"`
+		Total int                         `json:"total"`
+	}
+}
+
 type PromoteTablePhysicalOutput struct {
 	Body coretables.PromotionResult
 }
@@ -234,6 +267,120 @@ func (h *Handler) registerRealtimeAndAdminRoutes(api huma.API) {
 	})
 
 	huma.Register(api, huma.Operation{
+		OperationID: "mget-table-records",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/tables/{id}/records:mget",
+		Summary:     "Batch hydrate authorized records by IDs (<= 200) for pointer-only SSE sync under full OSP/PSP/Sensitive checks",
+		Tags:        []string{"Tables"},
+	}, func(ctx context.Context, in *MGetTableRecordsInput) (*MGetTableRecordsOutput, error) {
+		if h.Tables == nil {
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "tables service requires PostgreSQL backend")
+		}
+		if len(in.Body.RecordIDs) > maxMGetRecordIDs {
+			return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_INPUT", fmt.Sprintf("record_ids exceeds maximum batch size of %d", maxMGetRecordIDs))
+		}
+		tws, err := h.Tables.GetTableWithSchema(ctx, in.ID)
+		if err != nil {
+			return nil, httpx.MapErr(err)
+		}
+		if err := httpx.CheckSpacePermission(ctx, h.Auth, tws.Table.SpaceID, auth.PermRead); err != nil {
+			return nil, err
+		}
+
+		dedup := make([]string, 0, len(in.Body.RecordIDs))
+		seen := make(map[string]struct{}, len(in.Body.RecordIDs))
+		for _, raw := range in.Body.RecordIDs {
+			id := strings.TrimSpace(raw)
+			if id == "" {
+				continue
+			}
+			u, uErr := uuid.Parse(id)
+			if uErr != nil {
+				return nil, httpx.NewCodedError(http.StatusBadRequest, "INVALID_INPUT", fmt.Sprintf("invalid record_id %q", raw))
+			}
+			norm := u.String()
+			if _, ok := seen[norm]; !ok {
+				seen[norm] = struct{}{}
+				dedup = append(dedup, norm)
+			}
+		}
+
+		out := &MGetTableRecordsOutput{}
+		out.Body.Items = []coretables.Record{}
+		out.Body.MissingIDs = []string{}
+		if len(dedup) == 0 {
+			return out, nil
+		}
+
+		canViewSensitive := httpx.CanViewSensitiveColumns(ctx, h.Auth)
+		res, err := h.Tables.QueryRecords(ctx, in.ID, coretables.QueryRecordsInput{
+			RecordIDs:        dedup,
+			Limit:            len(dedup),
+			CanViewSensitive: canViewSensitive,
+			SkipTotal:        true,
+		})
+		if err != nil {
+			return nil, httpx.MapErr(err)
+		}
+
+		byID := make(map[string]coretables.Record, len(res.Items))
+		for _, rec := range res.Items {
+			byID[rec.ID] = rec
+		}
+		for _, id := range dedup {
+			if rec, ok := byID[id]; ok {
+				out.Body.Items = append(out.Body.Items, rec)
+			} else {
+				out.Body.MissingIDs = append(out.Body.MissingIDs, id)
+			}
+		}
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "search-table-records-hybrid",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/tables/{id}/records:search",
+		Summary:     "Unified hybrid search (FTS + trigram + optional vector) over Tier-1 and Tier-2 tables under OSP/PSP/Sensitive checks",
+		Tags:        []string{"Tables"},
+	}, func(ctx context.Context, in *SearchTableRecordsInput) (*SearchTableRecordsOutput, error) {
+		if h.Tables == nil {
+			return nil, httpx.NewCodedError(http.StatusServiceUnavailable, "DATABASE_REQUIRED", "tables service requires PostgreSQL backend")
+		}
+		tws, err := h.Tables.GetTableWithSchema(ctx, in.ID)
+		if err != nil {
+			return nil, httpx.MapErr(err)
+		}
+		if err := httpx.CheckSpacePermission(ctx, h.Auth, tws.Table.SpaceID, auth.PermRead); err != nil {
+			return nil, err
+		}
+		limit := in.Body.Limit
+		if limit <= 0 {
+			limit = 20
+		}
+		if limit > maxMGetRecordIDs {
+			limit = maxMGetRecordIDs
+		}
+		canViewSensitive := httpx.CanViewSensitiveColumns(ctx, h.Auth)
+		hits, err := h.Tables.SearchTableRecordsHybrid(ctx, in.ID, coretables.HybridSearchOptions{
+			Query:        in.Body.Query,
+			Limit:        limit,
+			CanSensitive: canViewSensitive,
+			IndexOnly:    in.Body.IndexOnly,
+		})
+		if err != nil {
+			return nil, httpx.MapErr(err)
+		}
+		if hits == nil {
+			hits = []coretables.TableRecordHit{}
+		}
+		out := &SearchTableRecordsOutput{}
+		out.Body.Items = hits
+		out.Body.Total = len(hits)
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
 		OperationID: "promote-table-physical",
 		Method:      http.MethodPost,
 		Path:        "/api/v1/tables/{id}/promote-physical",
@@ -283,6 +430,7 @@ func (h *Handler) handleTableEventsSSE() http.HandlerFunc {
 
 		canViewSensitive := httpx.CanViewSensitiveColumns(r.Context(), h.Auth)
 		sinceRev := parseSSESinceRev(r)
+		pointerOnlyMode := parseSSEPointerMode(r)
 
 		hub := h.Tables.EnsureRealtimeHub()
 		ch, peers, missed, needsInvalidation, currentRev, unsub := hub.SubscribeSince(tableID, sinceRev)
@@ -306,15 +454,16 @@ func (h *Handler) handleTableEventsSSE() http.HandlerFunc {
 				invRev = sinceRev + 1
 			}
 			inv := coretables.RealtimeEnvelope{
-				TableID: tableID,
-				Rev:     invRev,
-				Op:      coretables.RealtimeOpBatchInvalidation,
+				TableID:     tableID,
+				Rev:         invRev,
+				Op:          coretables.RealtimeOpBatchInvalidation,
+				PointerOnly: true,
 			}
 			raw, _ := json.Marshal(inv)
 			_, _ = fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", inv.Rev, inv.Op, raw)
 		} else {
 			for _, env := range missed {
-				safeEnv, visible := h.Tables.FilterRealtimeEnvelopeForSubscriber(r.Context(), tableID, canViewSensitive, env)
+				safeEnv, visible := h.Tables.FilterRealtimeEnvelopeForSubscriberWithMode(r.Context(), tableID, canViewSensitive, env, pointerOnlyMode)
 				if !visible {
 					continue
 				}
@@ -344,7 +493,7 @@ func (h *Handler) handleTableEventsSSE() http.HandlerFunc {
 					flusher.Flush()
 					continue
 				}
-				safeEnv, visible := h.Tables.FilterRealtimeEnvelopeForSubscriber(r.Context(), tableID, canViewSensitive, env)
+				safeEnv, visible := h.Tables.FilterRealtimeEnvelopeForSubscriberWithMode(r.Context(), tableID, canViewSensitive, env, pointerOnlyMode)
 				if !visible {
 					continue
 				}
@@ -353,6 +502,21 @@ func (h *Handler) handleTableEventsSSE() http.HandlerFunc {
 			}
 		}
 	}
+}
+
+func parseSSEPointerMode(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	q := r.URL.Query()
+	if strings.EqualFold(strings.TrimSpace(q.Get("mode")), "pointer") {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(q.Get("pointer_only"))) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
 }
 
 func parseSSESinceRev(r *http.Request) int64 {

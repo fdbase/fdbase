@@ -7,7 +7,9 @@ import {
   Image as ImageIcon,
   LocateFixed,
   Paperclip,
+  RefreshCw,
   Search,
+  Sparkles,
   Upload,
   X,
 } from "lucide-react";
@@ -20,6 +22,7 @@ import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneInput } from "@/components/ui/input";
 import { ToneInputGroup, ToneInputGroupAddon } from "@/components/ui/input-group";
 import { TonePopover } from "@/components/ui/popover";
+import { ToneSkeleton } from "@/components/ui/skeleton";
 import { ToneSpinner } from "@/components/ui/spinner";
 import { toneToast } from "@/components/ui/toaster";
 import { apiData, type OrgUserSummary } from "@/lib/api-data";
@@ -28,6 +31,7 @@ import { useI18n } from "@/lib/i18n";
 import { hasSourceAnchor } from "@/lib/tables-ux";
 import { toneCn } from "@/lib/tone-cn";
 import type { CellSource, TableField, TableRecord } from "@/types";
+import { extractAiProvenanceSummary } from "./table-ai-fill-utils";
 import { formatCellValue, normalizeCellSource } from "./table-format";
 import {
   buildVfsAttachmentUri,
@@ -514,69 +518,136 @@ export function AiFieldPreview({
   field,
   value,
   record,
+  provenance,
+  running = false,
+  disabled = false,
+  onRunAiCell,
   onInspectSource,
 }: {
   field: TableField;
   value: unknown;
   record?: TableRecord | null;
+  provenance?: CellSource | null;
+  running?: boolean;
+  disabled?: boolean;
+  onRunAiCell?: () => Promise<void> | void;
   onInspectSource?: (source: CellSource) => void;
 }) {
   const { locale, t } = useI18n();
   const aiCfg = useMemo(() => parseAiFieldConfig(field), [field]);
-  const src = normalizeCellSource(record?.cell_sources?.[field.field_key]);
-  const formatted =
-    value === null || value === undefined || value === ""
-      ? "—"
-      : formatCellValue(
-          field,
-          value,
-          record ?? ({ id: "", auto_number: 0, data: {}, data_version: 0 } as TableRecord),
-          locale,
-        );
+  const mergedSrc = useMemo(() => {
+    const recSrc = normalizeCellSource(record?.cell_sources?.[field.field_key]);
+    const provSrc = normalizeCellSource(provenance);
+    if (recSrc && provSrc) return { ...recSrc, ...provSrc };
+    return provSrc ?? recSrc;
+  }, [field.field_key, provenance, record?.cell_sources]);
+  const provSummary = useMemo(() => extractAiProvenanceSummary(mergedSrc), [mergedSrc]);
+  const hasValue = value !== null && value !== undefined && value !== "";
+  const formatted = !hasValue
+    ? "—"
+    : formatCellValue(
+        field,
+        value,
+        record ?? ({ id: "", auto_number: 0, data: {}, data_version: 0 } as TableRecord),
+        locale,
+      );
 
   return (
-    <div className="space-y-2 rounded-[var(--tone-radius-md)] border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] p-3">
+    <div
+      data-testid={`ai-field-preview-${field.field_key}`}
+      className="space-y-2 rounded-[var(--tone-radius-md)] border border-[var(--tone-border-subtle)] bg-[var(--tone-bg-subtle)] p-3"
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <ToneBadge tone="info" size="sm">
             <Cpu className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
             {t("tables.richField.aiBadge")}
           </ToneBadge>
-          {typeof src?.confidence === "number" && Number.isFinite(src.confidence) && (
-            <ToneBadge
-              tone={
-                src.confidence < 0.75
-                  ? "destructive"
-                  : src.confidence < 0.85
-                    ? "warning"
-                    : "success"
-              }
-              size="sm"
-              className="tone-tabular"
-            >
-              {Math.round(src.confidence * 100)}%
+          {provSummary.model && (
+            <ToneBadge tone="neutral" size="sm" className="font-mono">
+              {provSummary.model}
+            </ToneBadge>
+          )}
+          {provSummary.confidencePct !== undefined && (
+            <ToneBadge tone={provSummary.confidenceTone} size="sm" className="tone-tabular">
+              {provSummary.confidencePct}%
+            </ToneBadge>
+          )}
+          {provSummary.citations.length > 0 && (
+            <ToneBadge tone="neutral" size="sm" className="tone-tabular">
+              {t("tables.aiFill.provenanceCitations", { count: provSummary.citations.length })}
             </ToneBadge>
           )}
         </div>
-        {hasSourceAnchor(src) && src && onInspectSource && (
-          <ToneButton
-            type="button"
-            variant="ghost"
-            size="xs"
-            onClick={() => onInspectSource(src)}
-            className="h-6 gap-1 px-1.5 text-[var(--tone-info-ink)]"
-          >
-            <LocateFixed className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-            {t("tables.vtable.inspectSource")}
-          </ToneButton>
-        )}
+        <div className="flex items-center gap-1">
+          {onRunAiCell && !record?.locked && (
+            <ToneButton
+              type="button"
+              variant="secondary"
+              size="xs"
+              disabled={disabled || running}
+              loading={running}
+              onClick={() => void onRunAiCell()}
+              className="h-6 gap-1 px-2"
+            >
+              {hasValue ? (
+                <RefreshCw className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+              ) : (
+                <Sparkles className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+              )}
+              {running
+                ? t("tables.aiFill.running")
+                : hasValue
+                  ? t("tables.aiFill.recalcCell")
+                  : t("tables.aiFill.runCell")}
+            </ToneButton>
+          )}
+          {hasSourceAnchor(mergedSrc) && mergedSrc && onInspectSource && (
+            <ToneButton
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={() => onInspectSource(mergedSrc)}
+              className="h-6 gap-1 px-1.5 text-[var(--tone-info-ink)]"
+            >
+              <LocateFixed className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
+              {t("tables.vtable.inspectSource")}
+            </ToneButton>
+          )}
+        </div>
       </div>
 
-      <div className="tn-prose-cjk text-[length:var(--tone-text-sm)] text-[var(--tone-ink)]">
-        {formatted}
-      </div>
+      {running ? (
+        <div className="space-y-1.5 py-1" aria-busy="true">
+          <ToneSkeleton className="h-4 w-4/5" />
+          <ToneSkeleton className="h-3.5 w-3/5" />
+        </div>
+      ) : (
+        <div className="tn-prose-cjk text-[length:var(--tone-text-sm)] text-[var(--tone-ink)]">
+          {formatted}
+        </div>
+      )}
 
-      {(aiCfg.input_fields.length > 0 || aiCfg.prompt) && (
+      {provSummary.citations.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1 pt-0.5">
+          {provSummary.citations.slice(0, 4).map((cit, idx) => (
+            <span
+              key={`${cit.label}-${idx}`}
+              title={cit.quote || cit.uri || cit.label}
+              className="inline-flex max-w-[200px] items-center gap-1 rounded-[var(--tone-radius-sm)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)] px-1.5 py-0.5 text-[length:var(--tone-text-caption)] text-[var(--tone-ink-secondary)]"
+            >
+              <FileText
+                className="h-2.5 w-2.5 shrink-0 text-[var(--tone-ink-muted)]"
+                strokeWidth={TONE_ICON_STROKE}
+                absoluteStrokeWidth
+              />
+              <span className="truncate">{cit.label}</span>
+            </span>
+          ))}
+        </div>
+      )}
+
+      {(aiCfg.input_fields.length > 0 || aiCfg.prompt || provSummary.generatedAt) && (
         <div className="space-y-0.5 border-t border-[var(--tone-border-subtle)] pt-1.5 text-[length:var(--tone-text-caption)] text-[var(--tone-ink-muted)]">
           {aiCfg.input_fields.length > 0 && (
             <div className="truncate">
@@ -584,6 +655,13 @@ export function AiFieldPreview({
             </div>
           )}
           {aiCfg.prompt && <div className="line-clamp-2">{aiCfg.prompt}</div>}
+          {provSummary.generatedAt && (
+            <div className="tone-tabular">
+              {t("tables.aiFill.provenanceGeneratedAt", {
+                time: new Date(provSummary.generatedAt).toLocaleString(locale),
+              })}
+            </div>
+          )}
         </div>
       )}
     </div>

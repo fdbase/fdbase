@@ -1,15 +1,15 @@
-import { Copy, Download, Trash2 } from "lucide-react";
 import { Suspense, lazy, type Dispatch, type SetStateAction } from "react";
 
-import { ToneButton } from "@/components/ui/button";
 import { ToneCard } from "@/components/ui/card";
-import { ToneFloatingBar } from "@/components/ui/floating-bar";
-import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { TonePagination } from "@/components/ui/pagination";
 import { ToneSkeleton } from "@/components/ui/skeleton";
 import { toneToast } from "@/components/ui/toaster";
 import { ToneTransitionPanel } from "@/components/ui/transition-panel";
-import { type TableColumnSummary, type TableQueryFilter } from "@/lib/api-data";
+import {
+  type TableColumnSummary,
+  type TableQueryFilter,
+  type TableRecordSearchHit,
+} from "@/lib/api-data";
 import { useI18n } from "@/lib/i18n";
 import { buildFdbUri } from "@/lib/navigation";
 import type { NormalizedTableViewConfig } from "@/lib/tables-ux";
@@ -17,10 +17,13 @@ import type { TableField, TableRecord, TableSummary, TableView } from "@/types";
 
 import { TABLE_PAGE_SIZE } from "./table-diff-utils";
 import { TablesActionStrip } from "./TablesActionStrip";
+import { TablesRowSelectionBar } from "./TablesAiSelectionBar";
 import type { TableSortState } from "./TablesGrid";
+import { TablesHybridSearchBar } from "./TablesHybridSearchBar";
 import { TablesRealtimeBanner } from "./TablesRealtimeBanner";
 import { TablesSecondaryViews } from "./TablesSecondaryViews";
 import { type ActiveTableViewMode, TableViewBar } from "./TableViewBar";
+import type { TableAiColumnFillSlice } from "./useTableAiColumnFill";
 import type { TableAiDiffBatchesSlice } from "./useTableAiDiffBatches";
 import type { TableRealtimeSyncState } from "./useTableRealtimeSync";
 import type { TableRecordsAndBatchesSlice } from "./useTableRecordsAndBatches";
@@ -75,6 +78,8 @@ export interface TablesWorkspaceBodyProps {
   setSelectedRowIds: Dispatch<SetStateAction<Set<string>>>;
   serverColumnSummaries: Record<string, TableColumnSummary> | undefined;
   realtimeSync?: TableRealtimeSyncState;
+  hybridSearch?: { hits: ReadonlyArray<TableRecordSearchHit>; total: number };
+  aiFill?: TableAiColumnFillSlice;
   sv: TablesSpaceAndViewsSlice;
   sm: TableSchemaMutationsSlice;
   rc: TableRecordsAndBatchesSlice;
@@ -123,6 +128,8 @@ export function TablesWorkspaceBody({
   setSelectedRowIds,
   serverColumnSummaries,
   realtimeSync,
+  hybridSearch,
+  aiFill,
   sv,
   sm,
   rc,
@@ -190,9 +197,9 @@ export function TablesWorkspaceBody({
       subTarget: rec.id,
     });
     if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(uri).then(() => {
-        toneToast.success(t("vault.ext.copiedUri"));
-      });
+      void navigator.clipboard
+        .writeText(uri)
+        .then(() => toneToast.success(t("vault.ext.copiedUri")));
     }
   };
 
@@ -268,6 +275,18 @@ export function TablesWorkspaceBody({
         }}
         onQuickAddRow={() => void rc.handleQuickAddRow()}
       />
+
+      {debouncedSearch && hybridSearch && hybridSearch.hits.length > 0 && (
+        <TablesHybridSearchBar
+          query={debouncedSearch}
+          hits={hybridSearch.hits}
+          total={hybridSearch.total}
+          onSelectHitRecord={(recordId) => {
+            ai.setDetailError(null);
+            ai.setDetailRecordId(recordId);
+          }}
+        />
+      )}
 
       {loadingData && !(viewMode === "calendar" && orderedFields.length > 0) ? (
         <div className="space-y-3 py-6">
@@ -375,6 +394,10 @@ export function TablesWorkspaceBody({
                     onQuickAddRow={() => rc.handleQuickAddRow()}
                     onFocusedCellChange={realtimeSync?.reportFocusedCell}
                     onActiveDraftChange={realtimeSync?.reportActiveDraft}
+                    aiRunningCells={aiFill?.aiRunningCells}
+                    onRunAiColumn={aiFill?.handleRunAiColumn}
+                    onRunAiSelection={aiFill?.handleRunAiSelection}
+                    onRunAiCell={aiFill?.handleRunAiCell}
                   />
                 </Suspense>
               </ToneCard>
@@ -434,32 +457,16 @@ export function TablesWorkspaceBody({
         </ToneTransitionPanel>
       )}
 
-      <ToneFloatingBar
+      <TablesRowSelectionBar
         open={selectedRowIds.size > 0 && viewMode === "grid"}
-        position="fixed"
-        locale={toneLocale}
+        selectedRowIds={selectedRowIds}
+        fields={fields}
+        aiFill={aiFill}
         onClear={() => setSelectedRowIds(new Set())}
-      >
-        <span className="tone-tabular pr-1 font-medium text-[var(--tone-ink)]">
-          {t("tables.ext.selectedCount", { count: selectedRowIds.size })}
-        </span>
-        <ToneButton
-          variant="secondary"
-          size="xs"
-          onClick={() => void rc.handleBulkDuplicateSelected()}
-        >
-          <Copy className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-          {t("tables.ext.bulkDuplicate")}
-        </ToneButton>
-        <ToneButton variant="secondary" size="xs" onClick={rc.handleExportSelectedCsv}>
-          <Download className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-          {t("tables.ext.exportSelectedCsv")}
-        </ToneButton>
-        <ToneButton variant="destructive" size="xs" onClick={() => rc.setBulkDeleteOpen(true)}>
-          <Trash2 className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
-          {t("tables.ext.bulkDelete")}
-        </ToneButton>
-      </ToneFloatingBar>
+        onDuplicate={() => void rc.handleBulkDuplicateSelected()}
+        onExportCsv={rc.handleExportSelectedCsv}
+        onRequestDelete={() => rc.setBulkDeleteOpen(true)}
+      />
     </div>
   );
 }

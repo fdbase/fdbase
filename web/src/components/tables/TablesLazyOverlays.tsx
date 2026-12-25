@@ -8,6 +8,7 @@ import type { TableField, TableRecord, TableSummary } from "@/types";
 
 import type { CommittedBatchInfo } from "./table-diff-utils";
 import type { StagedBatchWithMeta } from "./TablesDiffSheet";
+import type { TableAiColumnFillSlice } from "./useTableAiColumnFill";
 import type { TableAiDiffBatchesSlice } from "./useTableAiDiffBatches";
 import type { TableRecordsAndBatchesSlice } from "./useTableRecordsAndBatches";
 import type { TableSchemaMutationsSlice } from "./useTableSchemaMutations";
@@ -53,6 +54,7 @@ export interface TablesLazyOverlaysProps {
   onOpenSourceFile: (spaceSlug: string, relPath: string) => void;
   onNavigateUri?: FdbNavigateHandler;
   ai: TableAiDiffBatchesSlice;
+  aiFill?: TableAiColumnFillSlice;
   rc: TableRecordsAndBatchesSlice;
   sm: TableSchemaMutationsSlice;
 }
@@ -76,6 +78,7 @@ export function TablesLazyOverlays({
   onOpenSourceFile,
   onNavigateUri,
   ai,
+  aiFill,
   rc,
   sm,
 }: TablesLazyOverlaysProps) {
@@ -202,6 +205,8 @@ export function TablesLazyOverlays({
             onDeleteRecord={rc.setPendingDeleteRecord}
             onDuplicateRecord={(rec) => void rc.handleDuplicateRecord(rec)}
             onUndoBatch={ai.handleUndoBatch}
+            onRunAiCell={aiFill?.handleRunAiCell}
+            aiRunningCells={aiFill?.aiRunningCells}
             onNavigateUri={onNavigateUri}
             onAskAiRecord={
               onNavigateUri
