@@ -26,6 +26,22 @@ func init() {
 			return http.StatusForbidden, "CONNECTOR_EGRESS_DENIED"
 		case errors.Is(err, modconnectors.ErrApprovalNotApproved):
 			return http.StatusForbidden, "CONNECTOR_APPROVAL_NOT_APPROVED"
+		case errors.Is(err, modconnectors.ErrAutoApproveDenied):
+			return http.StatusForbidden, "CONNECTOR_AUTO_APPROVE_DENIED"
+		case errors.Is(err, modconnectors.ErrAutoApproveRateLimited):
+			return http.StatusTooManyRequests, "CONNECTOR_RATE_LIMITED"
+		case errors.Is(err, modconnectors.ErrAutoApprovePayloadTooLarge):
+			return http.StatusRequestEntityTooLarge, "CONNECTOR_PAYLOAD_TOO_LARGE"
+		case errors.Is(err, modconnectors.ErrWebhookUnauthorized):
+			return http.StatusUnauthorized, "WEBHOOK_UNAUTHORIZED"
+		case errors.Is(err, modconnectors.ErrWebhookReplay):
+			return http.StatusUnauthorized, "WEBHOOK_REPLAY"
+		case errors.Is(err, modconnectors.ErrWebhookPayloadTooLarge):
+			return http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE"
+		case errors.Is(err, modconnectors.ErrStaleETag):
+			return http.StatusConflict, "CONFLICT_STALE_ETAG"
+		case errors.Is(err, modconnectors.ErrSyncPaused):
+			return http.StatusConflict, "CONNECTOR_SYNC_PAUSED"
 		case errors.Is(err, modconnectors.ErrNotFound):
 			return http.StatusNotFound, "NOT_FOUND"
 		case errors.Is(err, modconnectors.ErrConflict):
@@ -58,7 +74,12 @@ type Handler struct {
 
 var _ httpx.RouteRegistrar = (*Handler)(nil)
 
-func (h *Handler) RegisterRaw(chi.Router, httpx.StreamingMounter) {}
+func (h *Handler) RegisterRaw(r chi.Router, _ httpx.StreamingMounter) {
+	if r == nil {
+		return
+	}
+	r.Post("/api/v1/webhooks/connectors/{token}", h.handleIngestConnectorWebhook)
+}
 
 // --- Request & Response Schemas ---
 
@@ -85,9 +106,10 @@ type CreateSourceInput struct {
 		SyncMode            extsdk.SyncMode            `json:"sync_mode,omitempty"`
 		CursorColumn        string                     `json:"cursor_column,omitempty"`
 		SyncIntervalSec     int                        `json:"sync_interval_sec,omitempty"`
-		SupportsWriteback   bool                       `json:"supports_writeback,omitempty"`
-		WritebackOperations []string                   `json:"writeback_operations,omitempty"`
-		EgressDomains       []string                   `json:"egress_domains,omitempty"`
+		SupportsWriteback     bool                       `json:"supports_writeback,omitempty"`
+		WritebackOperations   []string                   `json:"writeback_operations,omitempty"`
+		AutoApproveOperations []string                   `json:"auto_approve_operations,omitempty"`
+		EgressDomains         []string                   `json:"egress_domains,omitempty"`
 		Config              map[string]any             `json:"config,omitempty"`
 		Secrets             map[string]string          `json:"secrets,omitempty"`
 	}
@@ -109,13 +131,15 @@ type UpdateSourceInput struct {
 		SyncMode            *extsdk.SyncMode  `json:"sync_mode,omitempty"`
 		CursorColumn        *string           `json:"cursor_column,omitempty"`
 		SyncIntervalSec     *int              `json:"sync_interval_sec,omitempty"`
-		SupportsWriteback   *bool             `json:"supports_writeback,omitempty"`
-		WritebackOperations []string          `json:"writeback_operations,omitempty"`
-		EgressDomains       []string          `json:"egress_domains,omitempty"`
-		Config              map[string]any    `json:"config,omitempty"`
-		Secrets             map[string]string `json:"secrets,omitempty"`
-		ClearSecrets        bool              `json:"clear_secrets,omitempty"`
-		Status              *string           `json:"status,omitempty"`
+		SupportsWriteback     *bool             `json:"supports_writeback,omitempty"`
+		WritebackOperations   []string          `json:"writeback_operations,omitempty"`
+		AutoApproveOperations []string          `json:"auto_approve_operations,omitempty"`
+		EgressDomains         []string          `json:"egress_domains,omitempty"`
+		Config                map[string]any    `json:"config,omitempty"`
+		Secrets               map[string]string `json:"secrets,omitempty"`
+		ClearSecrets          bool              `json:"clear_secrets,omitempty"`
+		Status                *string           `json:"status,omitempty"`
+		SyncPaused            *bool             `json:"sync_paused,omitempty"`
 	}
 }
 
@@ -200,13 +224,16 @@ type EnqueueWritebackInput struct {
 		SpaceSlug      string         `json:"space_slug,omitempty"`
 		ConnectorID    string         `json:"connector_id,omitempty"`
 		ConnectorSlug  string         `json:"connector_slug,omitempty"`
-		IdempotencyKey string         `json:"idempotency_key" minLength:"1"`
-		Operation      string         `json:"operation" minLength:"1"`
-		ApprovalID     string         `json:"approval_id" minLength:"1"`
-		ActionID       string         `json:"action_id,omitempty"`
-		Payload        map[string]any `json:"payload,omitempty"`
-		MaxAttempts    int            `json:"max_attempts,omitempty"`
-		DispatchNow    bool           `json:"dispatch_now,omitempty"`
+		IdempotencyKey    string         `json:"idempotency_key" minLength:"1"`
+		Operation         string         `json:"operation" minLength:"1"`
+		ApprovalID        string         `json:"approval_id,omitempty"`
+		ApprovalPolicy    string         `json:"approval_policy,omitempty"`
+		TriggerSource     string         `json:"trigger_source,omitempty"`
+		ChannelVisibility string         `json:"channel_visibility,omitempty"`
+		ActionID          string         `json:"action_id,omitempty"`
+		Payload           map[string]any `json:"payload,omitempty"`
+		MaxAttempts       int            `json:"max_attempts,omitempty"`
+		DispatchNow       bool           `json:"dispatch_now,omitempty"`
 	}
 }
 
@@ -338,6 +365,11 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
+		if len(in.Body.AutoApproveOperations) > 0 {
+			if err := httpx.CheckSpacePermission(ctx, h.Auth, spaceID, auth.PermAdmin); err != nil {
+				return nil, err
+			}
+		}
 		src, err := h.Connectors.CreateSource(ctx, modconnectors.CreateSourceInput{
 			OrgID:               httpx.CurrentOrgID(ctx),
 			SpaceID:             spaceID,
@@ -349,12 +381,13 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			SyncMode:            in.Body.SyncMode,
 			CursorColumn:        in.Body.CursorColumn,
 			SyncIntervalSec:     in.Body.SyncIntervalSec,
-			SupportsWriteback:   in.Body.SupportsWriteback,
-			WritebackOperations: in.Body.WritebackOperations,
-			EgressDomains:       in.Body.EgressDomains,
-			Config:              in.Body.Config,
-			Secrets:             in.Body.Secrets,
-			CreatedBy:           httpx.CurrentUserID(ctx),
+			SupportsWriteback:     in.Body.SupportsWriteback,
+			WritebackOperations:   in.Body.WritebackOperations,
+			AutoApproveOperations: in.Body.AutoApproveOperations,
+			EgressDomains:         in.Body.EgressDomains,
+			Config:                in.Body.Config,
+			Secrets:               in.Body.Secrets,
+			CreatedBy:             httpx.CurrentUserID(ctx),
 		})
 		if err != nil {
 			return nil, httpx.MapErr(err)
@@ -399,19 +432,26 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if err := httpx.CheckSpacePermission(ctx, h.Auth, existing.SpaceID, auth.PermWrite); err != nil {
 			return nil, err
 		}
+		if in.Body.AutoApproveOperations != nil {
+			if err := httpx.CheckSpacePermission(ctx, h.Auth, existing.SpaceID, auth.PermAdmin); err != nil {
+				return nil, err
+			}
+		}
 		updated, err := h.Connectors.UpdateSource(ctx, httpx.CurrentOrgID(ctx), existing.ID, modconnectors.UpdateSourceInput{
 			Name:                in.Body.Name,
 			SourceTable:         in.Body.SourceTable,
 			SyncMode:            in.Body.SyncMode,
 			CursorColumn:        in.Body.CursorColumn,
 			SyncIntervalSec:     in.Body.SyncIntervalSec,
-			SupportsWriteback:   in.Body.SupportsWriteback,
-			WritebackOperations: in.Body.WritebackOperations,
-			EgressDomains:       in.Body.EgressDomains,
-			Config:              in.Body.Config,
-			Secrets:             in.Body.Secrets,
-			ClearSecrets:        in.Body.ClearSecrets,
-			Status:              in.Body.Status,
+			SupportsWriteback:     in.Body.SupportsWriteback,
+			WritebackOperations:   in.Body.WritebackOperations,
+			AutoApproveOperations: in.Body.AutoApproveOperations,
+			EgressDomains:         in.Body.EgressDomains,
+			Config:                in.Body.Config,
+			Secrets:               in.Body.Secrets,
+			ClearSecrets:          in.Body.ClearSecrets,
+			Status:                in.Body.Status,
+			SyncPaused:            in.Body.SyncPaused,
 		})
 		if err != nil {
 			return nil, httpx.MapErr(err)
@@ -655,19 +695,25 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
+		p, authed := auth.PrincipalFromContext(ctx)
+		extP := httpx.ExtsdkPrincipalFromAuth(p, authed, h.Auth != nil)
 		item, err := h.Connectors.EnqueueWriteback(ctx, extsdk.WritebackEnqueueInput{
-			OrgID:          httpx.CurrentOrgID(ctx),
-			SpaceID:        spaceID,
-			SpaceSlug:      in.Body.SpaceSlug,
-			ConnectorID:    in.Body.ConnectorID,
-			ConnectorSlug:  in.Body.ConnectorSlug,
-			IdempotencyKey: in.Body.IdempotencyKey,
-			Operation:      in.Body.Operation,
-			ApprovalID:     in.Body.ApprovalID,
-			ActionID:       in.Body.ActionID,
-			ActorID:        httpx.CurrentUserID(ctx),
-			Payload:        in.Body.Payload,
-			MaxAttempts:    in.Body.MaxAttempts,
+			OrgID:             httpx.CurrentOrgID(ctx),
+			SpaceID:           spaceID,
+			SpaceSlug:         in.Body.SpaceSlug,
+			ConnectorID:       in.Body.ConnectorID,
+			ConnectorSlug:     in.Body.ConnectorSlug,
+			IdempotencyKey:    in.Body.IdempotencyKey,
+			Operation:         in.Body.Operation,
+			ApprovalID:        in.Body.ApprovalID,
+			ApprovalPolicy:    in.Body.ApprovalPolicy,
+			TriggerSource:     in.Body.TriggerSource,
+			ChannelVisibility: in.Body.ChannelVisibility,
+			PrincipalRole:     extP.Role,
+			ActionID:          in.Body.ActionID,
+			ActorID:           httpx.CurrentUserID(ctx),
+			Payload:           in.Body.Payload,
+			MaxAttempts:       in.Body.MaxAttempts,
 		})
 		if err != nil {
 			return nil, httpx.MapErr(err)
@@ -705,4 +751,6 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		}
 		return &WritebackOutput{Body: *updated}, nil
 	})
+
+	h.registerWebhookAndConflictHumaRoutes(api)
 }

@@ -28,6 +28,7 @@ func (s *Service) EnqueueWriteback(ctx context.Context, in extsdk.WritebackEnque
 	idemKey := strings.TrimSpace(in.IdempotencyKey)
 	operation := strings.TrimSpace(in.Operation)
 	approvalID := strings.TrimSpace(in.ApprovalID)
+	approvalPolicy := strings.TrimSpace(in.ApprovalPolicy)
 
 	if orgID == "" || spaceID == "" {
 		return nil, fmt.Errorf("%w: org_id and space_id are required", ErrInvalidInput)
@@ -38,11 +39,18 @@ func (s *Service) EnqueueWriteback(ctx context.Context, in extsdk.WritebackEnque
 	if !extsdk.IsValidOntologyIdent(operation) {
 		return nil, fmt.Errorf("%w: invalid writeback operation %q", ErrInvalidInput, operation)
 	}
-	if approvalID == "" {
+
+	autoL1Requested := approvalID == "" && approvalPolicy == ApprovalPolicyAutoL1
+	if approvalID == "" && !autoL1Requested {
+		if approvalPolicy != "" {
+			return nil, fmt.Errorf("%w: unsupported approval_policy %q", ErrAutoApproveDenied, approvalPolicy)
+		}
 		return nil, ErrApprovalRequired
 	}
-	if _, err := uuid.Parse(approvalID); err != nil {
-		return nil, fmt.Errorf("%w: approval_id must be a valid UUID", ErrApprovalRequired)
+	if approvalID != "" {
+		if _, err := uuid.Parse(approvalID); err != nil {
+			return nil, fmt.Errorf("%w: approval_id must be a valid UUID", ErrApprovalRequired)
+		}
 	}
 
 	// Resolve target connector source (by ID or slug).
@@ -74,6 +82,33 @@ func (s *Service) EnqueueWriteback(ctx context.Context, in extsdk.WritebackEnque
 	if verifier == nil {
 		return nil, fmt.Errorf("%w: approval verifier unavailable", ErrApprovalRequired)
 	}
+
+	payload := in.Payload
+	if payload == nil {
+		payload = map[string]any{}
+	}
+
+	// Pre-write ETag optimistic concurrency check (Tier-1 guard against stale writes) MUST run
+	// BEFORE issuing any policy:auto_l1 approval or consuming rate-limit quota so stale writes
+	// never create orphan approval_requests rows.
+	if err := s.checkWritebackETagPrecondition(ctx, src, payload); err != nil {
+		return nil, err
+	}
+
+	if autoL1Requested {
+		// Return existing idempotent item before issuing a duplicate auto_l1 approval or consuming rate quota.
+		if existing, getErr := s.getOutboxByIdempotencyKey(ctx, orgID, src.ID, idemKey); getErr == nil && existing != nil {
+			existing.ConnectorSlug = src.Slug
+			return existing, nil
+		}
+		issuedID, scrubbed, autoErr := s.issueAutoL1Approval(ctx, src, in, verifier)
+		if autoErr != nil {
+			return nil, autoErr
+		}
+		approvalID = issuedID
+		payload = scrubbed
+	}
+
 	appReq, appErr := verifier.Get(ctx, approvalID)
 	if appErr != nil {
 		return nil, fmt.Errorf("%w: lookup approval %s: %v", ErrApprovalNotApproved, approvalID, appErr)
@@ -109,10 +144,6 @@ func (s *Service) EnqueueWriteback(ctx context.Context, in extsdk.WritebackEnque
 	}
 	if maxAttempts > 20 {
 		maxAttempts = 20
-	}
-	payload := in.Payload
-	if payload == nil {
-		payload = map[string]any{}
 	}
 	payloadJSON, err := json.Marshal(payload)
 	if err != nil {
@@ -161,6 +192,19 @@ func (s *Service) EnqueueWriteback(ctx context.Context, in extsdk.WritebackEnque
 	}
 	item.ConnectorSlug = src.Slug
 
+	auditDetail := map[string]any{
+		"connector_id":    src.ID,
+		"connector_slug":  src.Slug,
+		"operation":       operation,
+		"idempotency_key": idemKey,
+		"approval_id":     approvalID,
+		"action_id":       in.ActionID,
+		"audit_ref":       auditRef,
+	}
+	if autoL1Requested {
+		auditDetail["approval_policy"] = ApprovalPolicyAutoL1
+		auditDetail["decided_by"] = ApprovalPolicyAutoL1
+	}
 	_ = verifier.RecordAudit(ctx, approvals.AuditEntry{
 		OrgID:      orgID,
 		SpaceID:    spaceID,
@@ -169,15 +213,7 @@ func (s *Service) EnqueueWriteback(ctx context.Context, in extsdk.WritebackEnque
 		Action:     "connectors.writeback.enqueued",
 		TargetType: "connector_writeback",
 		TargetID:   item.ID,
-		Detail: map[string]any{
-			"connector_id":    src.ID,
-			"connector_slug":  src.Slug,
-			"operation":       operation,
-			"idempotency_key": idemKey,
-			"approval_id":     approvalID,
-			"action_id":       in.ActionID,
-			"audit_ref":       auditRef,
-		},
+		Detail:     auditDetail,
 	})
 	return item, nil
 }
@@ -460,18 +496,29 @@ func (s *Service) claimDueWritebacks(ctx context.Context, limit int) ([]extsdk.W
 func (s *Service) executeClaimedWriteback(ctx context.Context, item *extsdk.WritebackOutboxItem) error {
 	src, err := s.GetSource(ctx, item.OrgID, item.ConnectorID)
 	if err != nil {
-		return s.handleWritebackFailure(ctx, nil, item, &DriverError{Retryable: false, Err: err})
+		return s.handleWritebackFailure(ctx, nil, item, &DriverError{Retryable: false, Err: err}, nil)
 	}
 	item.ConnectorSlug = src.Slug
 
 	driver, err := s.getDriverForSource(src)
 	if err != nil {
-		return s.handleWritebackFailure(ctx, src, item, &DriverError{Retryable: false, Err: err})
+		return s.handleWritebackFailure(ctx, src, item, &DriverError{Retryable: false, Err: err}, nil)
 	}
 	secrets, err := s.decryptSecrets(ctx, src.OrgID, src.ID)
 	if err != nil {
-		return s.handleWritebackFailure(ctx, src, item, &DriverError{Retryable: false, Err: err})
+		return s.handleWritebackFailure(ctx, src, item, &DriverError{Retryable: false, Err: err}, nil)
 	}
+	defer extsdk.ClearSecrets(secrets)
+
+	// Re-verify if_match_etag right before dispatch (TOCTOU protection against stale writes).
+	if etagErr := s.checkWritebackETagPrecondition(ctx, src, item.Payload); etagErr != nil {
+		return s.handleWritebackFailure(ctx, src, item, &DriverError{Retryable: false, Err: etagErr}, secrets)
+	}
+
+	ifMatchETag := extractIfMatchETag(item.Payload)
+	originTag := generateOriginTag(item.ID)
+	sourcePK := extractPayloadString(item.Payload, "source_pk")
+	sourceTable := firstNonEmpty(extractPayloadString(item.Payload, "source_table"), src.SourceTable)
 
 	spaceSlug := "space-" + src.SpaceID[:8]
 	wbReq := extsdk.WritebackRequest{
@@ -482,6 +529,8 @@ func (s *Service) executeClaimedWriteback(ctx context.Context, item *extsdk.Writ
 		ApprovalID:  item.ApprovalID,
 		ActionID:    item.ActionID,
 		ActorID:     item.ActorID,
+		IfMatchETag: ifMatchETag,
+		OriginTag:   originTag,
 		Payload:     item.Payload,
 	}
 	principal := extsdk.Principal{
@@ -491,18 +540,18 @@ func (s *Service) executeClaimedWriteback(ctx context.Context, item *extsdk.Writ
 
 	resp, wbErr := driver.Writeback(ctx, src, secrets, principal, wbReq)
 	if wbErr != nil {
-		return s.handleWritebackFailure(ctx, src, item, wbErr)
+		return s.handleWritebackFailure(ctx, src, item, wbErr, secrets)
 	}
 	if resp == nil || resp.Status != extsdk.WritebackStatusSucceeded {
 		retryable := resp == nil || resp.Retryable
 		msg := "writeback did not succeed"
 		if resp != nil && resp.Message != "" {
-			msg = resp.Message
+			msg = scrubSecrets(resp.Message, secrets)
 		}
-		return s.handleWritebackFailure(ctx, src, item, &DriverError{Retryable: retryable, Message: msg})
+		return s.handleWritebackFailure(ctx, src, item, &DriverError{Retryable: retryable, Message: msg}, secrets)
 	}
 
-	now := time.Now().UTC()
+	now := s.now()
 	resJSON, _ := json.Marshal(resp.Result)
 	if len(resJSON) == 0 || string(resJSON) == "null" {
 		resJSON = []byte(`{}`)
@@ -520,6 +569,27 @@ func (s *Service) executeClaimedWriteback(ctx context.Context, item *extsdk.Writ
 	item.ExternalRef = resp.ExternalRef
 	item.Result = resp.Result
 	item.CompletedAt = &now
+
+	// L2-09: Immediate projection push-forward + 10-minute echo suppression cache registration.
+	newETag := firstNonEmpty(
+		resp.NewETag,
+		extractPayloadString(resp.Result, "new_etag"),
+		extractPayloadString(resp.Result, "source_etag"),
+	)
+	if sourcePK == "" {
+		sourcePK = extractPayloadString(resp.Result, "source_pk")
+	}
+	effectiveOrigin := firstNonEmpty(resp.OriginTag, originTag)
+	if sourcePK != "" {
+		patch := extractWritebackProjectionPatch(item.Payload, resp)
+		var expectedChecksum string
+		if len(patch) > 0 || newETag != "" {
+			if csum, pfErr := s.pushForwardProjection(ctx, src, sourceTable, sourcePK, newETag, patch); pfErr == nil {
+				expectedChecksum = csum
+			}
+		}
+		_ = s.recordWritebackEcho(ctx, src, sourceTable, sourcePK, effectiveOrigin, newETag, expectedChecksum, item.ID)
+	}
 
 	s.recordWritebackAudit(ctx, item, "connectors.writeback.succeeded", map[string]any{
 		"connector_slug": src.Slug,
@@ -540,8 +610,8 @@ func (s *Service) executeClaimedWriteback(ctx context.Context, item *extsdk.Writ
 	return nil
 }
 
-func (s *Service) handleWritebackFailure(ctx context.Context, src *ConnectorSource, item *extsdk.WritebackOutboxItem, cause error) error {
-	errMsg := cause.Error()
+func (s *Service) handleWritebackFailure(ctx context.Context, src *ConnectorSource, item *extsdk.WritebackOutboxItem, cause error, secrets map[string]string) error {
+	errMsg := scrubSecrets(cause.Error(), secrets)
 	if len(errMsg) > 1024 {
 		errMsg = errMsg[:1024]
 	}
