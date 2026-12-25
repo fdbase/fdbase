@@ -35,6 +35,7 @@ import {
   sanitizeExternalUrl,
   type SelectToneColor,
 } from "./table-format";
+import { TablePluginSlotHost, useTablePluginSlots } from "./TablePluginSlotHost";
 import {
   getUserInitials,
   isAiField,
@@ -116,7 +117,30 @@ interface TableCellDisplayProps {
   relationLabels?: ReadonlyMap<string, string>;
 }
 
-export function TableCellDisplay({
+export function TableCellDisplay(props: TableCellDisplayProps) {
+  const customRenderers = useTablePluginSlots("table.fieldRenderer", {
+    fieldType: props.field.type,
+  });
+  const builtin = <BuiltinTableCellDisplay {...props} />;
+  if (customRenderers.length === 0) {
+    return builtin;
+  }
+  return (
+    <TablePluginSlotHost
+      slot="table.fieldRenderer"
+      query={{ fieldType: props.field.type }}
+      context={{
+        field: props.field,
+        record: props.record,
+        value: props.value,
+        spaceSlug: props.spaceSlug,
+      }}
+      fallback={builtin}
+    />
+  );
+}
+
+function BuiltinTableCellDisplay({
   field,
   value,
   record,

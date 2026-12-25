@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -22,6 +23,8 @@ const (
 	MaxTrustedESMAssetBytes = 16 << 20
 	// TrustedESMChecksumsFile is the optional per-bundle SHA-256 index stored under <plugin_id>/<sha256>/.
 	TrustedESMChecksumsFile = "checksums.json"
+	// TrustedESMMetadataFile stores verified installation metadata under <plugin_id>/metadata.json.
+	TrustedESMMetadataFile = "metadata.json"
 )
 
 // Sentinel errors for TrustedESMStore operations.
@@ -445,6 +448,191 @@ func TrustedESMHandler(store *TrustedESMStore) http.HandlerFunc {
 		}
 		_, _ = w.Write(res.Data)
 	}
+}
+
+// TrustedESMPluginRecord captures verified installation metadata for an official Tier 1.5 ESM plugin.
+type TrustedESMPluginRecord struct {
+	PluginID       string   `json:"plugin_id"`
+	Version        string   `json:"version"`
+	SHA256         string   `json:"sha256"`
+	Entry          string   `json:"entry"`
+	EntryURL       string   `json:"entry_url"`
+	Slots          []string `json:"slots"`
+	SDKVersion     string   `json:"sdk_version"`
+	MobileFallback string   `json:"mobile_fallback,omitempty"`
+	OfficialSigned bool     `json:"official_signed"`
+	RenderMode     string   `json:"render_mode"`
+	SignerKeyID    string   `json:"signer_key_id,omitempty"`
+	InstalledAt    string   `json:"installed_at,omitempty"`
+}
+
+// TrustedESMEntryURL constructs the canonical immutable same-origin URL for a verified Trusted ESM asset.
+func TrustedESMEntryURL(pluginID, digest, asset string) string {
+	return "/api/v1/ext/trusted-esm/" + pluginID + "/" + digest + "/" + asset
+}
+
+// RegisterInstalled atomically persists verified installation metadata at <baseDir>/<plugin_id>/metadata.json.
+func (s *TrustedESMStore) RegisterInstalled(rec TrustedESMPluginRecord) error {
+	if s == nil || s.baseDir == "" {
+		return fmt.Errorf("%w: store base directory not configured", ErrTrustedESMNotFound)
+	}
+	if !ValidateTrustedESMPluginID(rec.PluginID) || !ValidateTrustedESMSHA256(rec.SHA256) || !ValidateTrustedESMAssetName(rec.Entry) {
+		return ErrTrustedESMInvalidParam
+	}
+	if !rec.OfficialSigned {
+		return fmt.Errorf("%w: plugin %q is not marked officially signed", ErrTrustedESMIntegrityError, rec.PluginID)
+	}
+	if strings.TrimSpace(rec.EntryURL) == "" {
+		rec.EntryURL = TrustedESMEntryURL(rec.PluginID, rec.SHA256, rec.Entry)
+	}
+	if rec.Slots == nil {
+		rec.Slots = []string{}
+	}
+	if strings.TrimSpace(rec.RenderMode) == "" {
+		rec.RenderMode = "trusted_esm"
+	}
+
+	// Ensure the referenced entry asset actually exists and passes SHA-256 verification before registering.
+	if _, err := s.ReadVerifiedAsset(rec.PluginID, rec.SHA256, rec.Entry); err != nil {
+		return err
+	}
+
+	raw, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+
+	root, err := os.OpenRoot(s.baseDir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+
+	if err := ensureRootSubdir(root, rec.PluginID); err != nil {
+		return err
+	}
+	pluginRoot, err := root.OpenRoot(rec.PluginID)
+	if err != nil {
+		return err
+	}
+	defer pluginRoot.Close()
+
+	tmpName := TrustedESMMetadataFile + ".tmp"
+	if err := writeFileInRoot(pluginRoot, tmpName, raw); err != nil {
+		return err
+	}
+	if err := pluginRoot.Rename(tmpName, TrustedESMMetadataFile); err != nil {
+		_ = pluginRoot.Remove(tmpName)
+		return err
+	}
+	return nil
+}
+
+// ListInstalled returns all installed official Tier 1.5 Trusted ESM plugins whose metadata and
+// on-disk entry asset pass full os.Root + SHA-256 verification, sorted by plugin_id.
+func (s *TrustedESMStore) ListInstalled() ([]TrustedESMPluginRecord, error) {
+	if s == nil || s.baseDir == "" {
+		return []TrustedESMPluginRecord{}, nil
+	}
+	entries, err := os.ReadDir(s.baseDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return []TrustedESMPluginRecord{}, nil
+		}
+		return nil, err
+	}
+
+	root, err := os.OpenRoot(s.baseDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return []TrustedESMPluginRecord{}, nil
+		}
+		return nil, err
+	}
+	defer root.Close()
+
+	out := make([]TrustedESMPluginRecord, 0, len(entries))
+	for _, entry := range entries {
+		pluginID := entry.Name()
+		if !ValidateTrustedESMPluginID(pluginID) {
+			continue
+		}
+		if err := verifyNonSymlinkDir(root, pluginID); err != nil {
+			continue
+		}
+		pluginRoot, err := root.OpenRoot(pluginID)
+		if err != nil {
+			continue
+		}
+		raw, readErr := readRegularFileInRoot(pluginRoot, TrustedESMMetadataFile, 1<<20)
+		_ = pluginRoot.Close()
+		if readErr != nil {
+			continue
+		}
+		var rec TrustedESMPluginRecord
+		if err := json.Unmarshal(raw, &rec); err != nil {
+			continue
+		}
+		if rec.PluginID != pluginID || !rec.OfficialSigned {
+			continue
+		}
+		if !ValidateTrustedESMSHA256(rec.SHA256) || !ValidateTrustedESMAssetName(rec.Entry) {
+			continue
+		}
+		// Fail-closed: verify the entry asset on disk still matches its cryptographic SHA-256.
+		if _, err := s.ReadVerifiedAsset(rec.PluginID, rec.SHA256, rec.Entry); err != nil {
+			continue
+		}
+		rec.EntryURL = TrustedESMEntryURL(rec.PluginID, rec.SHA256, rec.Entry)
+		if rec.Slots == nil {
+			rec.Slots = []string{}
+		}
+		if strings.TrimSpace(rec.RenderMode) == "" {
+			rec.RenderMode = "trusted_esm"
+		}
+		out = append(out, rec)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].PluginID < out[j].PluginID
+	})
+	return out, nil
+}
+
+// DeletePlugin removes an installed Trusted ESM plugin directory and all its bundles safely.
+// Returns (true, nil) if the plugin existed and was removed, or (false, nil) if not installed.
+func (s *TrustedESMStore) DeletePlugin(pluginID string) (bool, error) {
+	if !ValidateTrustedESMPluginID(pluginID) {
+		return false, ErrTrustedESMInvalidParam
+	}
+	if s == nil || s.baseDir == "" {
+		return false, ErrTrustedESMNotFound
+	}
+	root, err := os.OpenRoot(s.baseDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	defer root.Close()
+
+	if err := verifyNonSymlinkDir(root, pluginID); err != nil {
+		return false, nil
+	}
+	targetDir := filepath.Join(s.baseDir, pluginID)
+	absBase, err := filepath.Abs(s.baseDir)
+	if err != nil {
+		return false, err
+	}
+	absTarget, err := filepath.Abs(targetDir)
+	if err != nil || !strings.HasPrefix(absTarget, absBase+string(filepath.Separator)) {
+		return false, ErrTrustedESMInvalidParam
+	}
+	if err := os.RemoveAll(absTarget); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (h *Handler) effectiveTrustedESMStore() *TrustedESMStore {

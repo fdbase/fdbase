@@ -8,6 +8,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -330,5 +333,96 @@ func TestRouter_ServerErrorLogger_CapturesHuma500(t *testing.T) {
 	}
 	if strings.Contains(logged, "do_not_log") {
 		t.Fatalf("5xx slog entry leaked sensitive query/header data:\n%s", logged)
+	}
+}
+
+func TestShellBootstrap_IncludesVerifiedTrustedESMAndFailClosedOnTampering(t *testing.T) {
+	dataDir := t.TempDir()
+	store := apiext.NewTrustedESMStore(filepath.Join(dataDir, "trusted-esm"))
+
+	bundleSHA, err := store.StoreBundle("plugin-tables-pro", map[string][]byte{
+		"index.mjs":  []byte(`export function activate() { return "tables-pro"; }`),
+		"styles.css": []byte(`.tables-pro { display: grid; }`),
+	})
+	if err != nil {
+		t.Fatalf("StoreBundle: %v", err)
+	}
+	wantEntryURL := apiext.TrustedESMEntryURL("plugin-tables-pro", bundleSHA, "index.mjs")
+	wantSlots := []string{"table.dataSource", "table.fieldRenderer", "table.recordSidebar", "table.view"}
+	if err := store.RegisterInstalled(apiext.TrustedESMPluginRecord{
+		PluginID:       "plugin-tables-pro",
+		Version:        "1.0.0",
+		SHA256:         bundleSHA,
+		Entry:          "index.mjs",
+		EntryURL:       wantEntryURL,
+		Slots:          wantSlots,
+		SDKVersion:     ">=1.0.0 <2.0.0",
+		MobileFallback: "tone_ir_compact",
+		OfficialSigned: true,
+		RenderMode:     "trusted_esm",
+	}); err != nil {
+		t.Fatalf("RegisterInstalled: %v", err)
+	}
+
+	handler, _ := server.NewTestRouter(server.TestDeps{
+		Config: config.Config{
+			DataDir: dataDir,
+			Profile: config.ProfileWorkspace,
+		},
+	})
+
+	// 1. First-paint GET /api/v1/shell/bootstrap MUST include verified trusted_esm descriptor in ui_manifest.
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/shell/bootstrap", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/shell/bootstrap status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	etagWithPlugin := rec.Header().Get("ETag")
+	var boot server.ShellBootstrapResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &boot); err != nil {
+		t.Fatalf("decode shell/bootstrap: %v", err)
+	}
+	if len(boot.UIManifest.TrustedESM) != 1 {
+		t.Fatalf("expected 1 trusted_esm descriptor in shell/bootstrap ui_manifest, got %+v", boot.UIManifest.TrustedESM)
+	}
+	got := boot.UIManifest.TrustedESM[0]
+	if got.PluginID != "plugin-tables-pro" || got.Version != "1.0.0" || got.SHA256 != bundleSHA ||
+		got.Entry != "index.mjs" || got.EntryURL != wantEntryURL || got.SDKVersion != ">=1.0.0 <2.0.0" ||
+		got.MobileFallback != "tone_ir_compact" || !got.OfficialSigned || got.RenderMode != "trusted_esm" ||
+		!slices.Equal(got.Slots, wantSlots) {
+		t.Fatalf("unexpected trusted_esm descriptor in shell/bootstrap: %+v", got)
+	}
+
+	// 2. FDBASE_DATA_DIR fallback when Config.DataDir is empty MUST also discover verified plugins.
+	t.Setenv("FDBASE_DATA_DIR", dataDir)
+	handlerEnvFallback, _ := server.NewTestRouter(server.TestDeps{
+		Config: config.Config{Profile: config.ProfileWorkspace},
+	})
+	recEnv := httptest.NewRecorder()
+	handlerEnvFallback.ServeHTTP(recEnv, httptest.NewRequest(http.MethodGet, "/api/v1/shell/bootstrap", nil))
+	var bootEnv server.ShellBootstrapResponse
+	if err := json.Unmarshal(recEnv.Body.Bytes(), &bootEnv); err != nil || len(bootEnv.UIManifest.TrustedESM) != 1 {
+		t.Fatalf("expected FDBASE_DATA_DIR fallback to load 1 trusted_esm plugin, got err=%v plugins=%+v", err, bootEnv.UIManifest.TrustedESM)
+	}
+
+	// 3. Tampering with index.mjs on disk MUST fail-closed hide the plugin from /api/v1/shell/bootstrap and rotate ETag.
+	entryPath := filepath.Join(dataDir, "trusted-esm", "plugin-tables-pro", bundleSHA, "index.mjs")
+	if err := os.WriteFile(entryPath, []byte(`alert("pwned")`), 0o640); err != nil {
+		t.Fatalf("tamper index.mjs: %v", err)
+	}
+	recTampered := httptest.NewRecorder()
+	handler.ServeHTTP(recTampered, httptest.NewRequest(http.MethodGet, "/api/v1/shell/bootstrap", nil))
+	if recTampered.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/shell/bootstrap (tampered) status=%d", recTampered.Code)
+	}
+	if recTampered.Header().Get("ETag") == etagWithPlugin {
+		t.Fatalf("expected shell/bootstrap ETag to change when tampered plugin is dropped")
+	}
+	var bootTampered server.ShellBootstrapResponse
+	if err := json.Unmarshal(recTampered.Body.Bytes(), &bootTampered); err != nil {
+		t.Fatalf("decode tampered shell/bootstrap: %v", err)
+	}
+	if len(bootTampered.UIManifest.TrustedESM) != 0 {
+		t.Fatalf("SECURITY FAILURE: tampered trusted_esm plugin leaked into /api/v1/shell/bootstrap: %+v", bootTampered.UIManifest.TrustedESM)
 	}
 }

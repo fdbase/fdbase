@@ -79,6 +79,7 @@ export function useTableAiDiffBatches({
   const [sourceTarget, setSourceTarget] = useState<SourceBboxTarget | null>(null);
 
   const [importWizardOpen, setImportWizardOpen] = useState(false);
+  const [takeoverOpen, setTakeoverOpen] = useState(false);
   const [aiExtractOpen, setAiExtractOpen] = useState(false);
   const [diffSheetOpen, setDiffSheetOpen] = useState(false);
   const [diffError, setDiffError] = useState<string | null>(null);
@@ -331,6 +332,8 @@ export function useTableAiDiffBatches({
     recordNumberMap,
     importWizardOpen,
     setImportWizardOpen,
+    takeoverOpen,
+    setTakeoverOpen,
     aiExtractOpen,
     setAiExtractOpen,
     diffSheetOpen,

@@ -72,7 +72,7 @@ func runFitoutBundleSuiteWithOpts(ctx context.Context, targetPath string, opts f
 		return rep
 	}
 
-	runFitoutDirChecks(rep, bundleDir, manifestPath)
+	runFitoutDirChecksWithOpts(rep, bundleDir, manifestPath, opts)
 	if opts.LiveVerify {
 		rep.Metadata["live_verify"] = true
 		rep.addCheck(runFitoutLivePlanCheck(ctx, bundleDir, opts, rep))
@@ -82,6 +82,10 @@ func runFitoutBundleSuiteWithOpts(ctx context.Context, targetPath string, opts f
 }
 
 func runFitoutDirChecks(rep *Report, bundleDir, manifestPath string) {
+	runFitoutDirChecksWithOpts(rep, bundleDir, manifestPath, fitoutSuiteOptions{})
+}
+
+func runFitoutDirChecksWithOpts(rep *Report, bundleDir, manifestPath string, opts fitoutSuiteOptions) {
 	// 1. ManifestV2 (or V1 compatible) validation.
 	mCheck, mV2, mV1 := checkFitoutManifest(manifestPath, rep)
 	rep.addCheck(mCheck)
@@ -115,7 +119,10 @@ func runFitoutDirChecks(rep *Report, bundleDir, manifestPath string) {
 	// 7. Fit-Out overlay-*.json default documents (valid JSON object, zero secrets, valid schema_name if set).
 	rep.addCheck(checkFitoutOverlayDefaults(bundleDir))
 
-	// 8. Gold metadata & operational excellence (non-required: warn -> Silver, pass -> Gold).
+	// 8. Fit-Out tables/*.json formula parser, FX() arity, 7 view kinds, and fitout.json requires_core_version.
+	rep.addCheck(checkFitoutTablesAndCoreVersion(bundleDir, opts.CoreVersion))
+
+	// 9. Gold metadata & operational excellence (non-required: warn -> Silver, pass -> Gold).
 	if mV2 != nil {
 		rep.addCheck(checkFitoutGoldReadiness(mV2, mV1))
 	}

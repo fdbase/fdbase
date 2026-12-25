@@ -7,8 +7,10 @@ import (
 
 	apiconnectors "github.com/fdbase/fdbase/server/internal/api/connectors"
 	"github.com/fdbase/fdbase/server/internal/api/httpx"
+	"github.com/fdbase/fdbase/server/internal/compose/takeoverwire"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/internal/modules/connectors"
+	"github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/platform/netsec"
 )
 
@@ -49,6 +51,10 @@ func sliceConnectors() BuiltinSlice {
 				MountHTTP: func(s *extruntime.Scope, svc *connectors.Service) error {
 					RegisterSpaceInUseGuardInScope(s, st.Store, connectors.ModuleSlug, svc.HasSpaceConnectorSources)
 					extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(&apiconnectors.Handler{Auth: st.AuthSvc, Store: st.Store, Connectors: svc}))
+					extruntime.Inject(s, CapTablesStore, func(child *extruntime.Scope, tblStore *tables.Store) error {
+						child.Defer(takeoverwire.AttachDiscoverer(tblStore, svc))
+						return nil
+					})
 					return nil
 				},
 			})

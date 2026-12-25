@@ -46,6 +46,7 @@ type fitoutSuiteOptions struct {
 	Context          context.Context
 	PubKey           string
 	RequireSignature bool
+	CoreVersion      string
 	LiveVerify       bool
 	BaseURL          string
 	Token            string
@@ -622,7 +623,7 @@ func runFitoutArchiveSuite(ctx context.Context, archivePath string, opts fitoutS
 		return rep
 	}
 
-	runFitoutDirChecks(rep, bundleDir, manifestPath)
+	runFitoutDirChecksWithOpts(rep, bundleDir, manifestPath, opts)
 	if opts.LiveVerify {
 		rep.Metadata["live_verify"] = true
 		rep.addCheck(runFitoutLivePlanCheck(ctx, bundleDir, opts, rep))

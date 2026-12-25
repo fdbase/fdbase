@@ -54,7 +54,23 @@ export default defineConfig(({ mode }) => {
     },
     build: {
       rollupOptions: {
+        preserveEntrySignatures: "exports-only",
+        input: {
+          index: fileURLToPath(new URL("./index.html", import.meta.url)),
+          "shell-sdk-bridge": fileURLToPath(
+            new URL("./src/shell/bridges/shell-sdk-bridge.ts", import.meta.url),
+          ),
+          "tone-ui-bridge": fileURLToPath(
+            new URL("./src/shell/bridges/tone-ui-bridge.ts", import.meta.url),
+          ),
+        },
         output: {
+          entryFileNames(chunkInfo) {
+            if (chunkInfo.name === "shell-sdk-bridge" || chunkInfo.name === "tone-ui-bridge") {
+              return "assets/[name].js";
+            }
+            return "assets/[name]-[hash].js";
+          },
           manualChunks(id) {
             if (id.includes("commonjsHelpers")) return "react-core";
             if (!id.includes("node_modules")) return undefined;

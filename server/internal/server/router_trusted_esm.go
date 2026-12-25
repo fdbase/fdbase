@@ -2,9 +2,9 @@ package server
 
 import (
 	"bytes"
+	"io/fs"
 	"net/http"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -22,7 +22,22 @@ const (
 	olapSandboxWorkerHostJS        = `globalThis.addEventListener("message",function(ev){if(!ev.data||ev.data.type!=="fdbase:olap:ping")return;if(ev.source&&typeof ev.source.postMessage==="function"){ev.source.postMessage({type:"fdbase:olap:pong",sandbox:"tables-olap-sandbox"},ev.origin||"*");}});`
 )
 
-var moduleScriptTagRe = regexp.MustCompile(`(?i)<script\b[^>]*\btype\s*=\s*["']?module["']?`)
+var (
+	moduleScriptTagRe      = regexp.MustCompile(`(?i)<script\b[^>]*\btype\s*=\s*["']?module["']?`)
+	trustedESMBridgeAssets = []string{
+		"assets/shell-sdk-bridge.js",
+		"assets/tone-ui-bridge.js",
+	}
+)
+
+func isTrustedESMImportMapExplicitlyDisabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(TrustedESMImportMapEnvVar))) {
+	case "0", "false", "no", "off":
+		return true
+	default:
+		return false
+	}
+}
 
 func isTrustedESMImportMapEnabled() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(TrustedESMImportMapEnvVar))) {
@@ -33,13 +48,14 @@ func isTrustedESMImportMapEnabled() bool {
 	}
 }
 
-func trustedESMBridgeAssetsExist(distDir string) bool {
-	distDir = strings.TrimSpace(distDir)
-	if distDir == "" {
+// trustedESMBridgeAssetsExistInFS returns true iff BOTH bridge ESM assets exist as regular
+// non-directory files inside fsys (supporting both embed.FS and os.DirFS).
+func trustedESMBridgeAssetsExistInFS(fsys fs.FS) bool {
+	if fsys == nil {
 		return false
 	}
-	for _, rel := range []string{"assets/shell-sdk-bridge.js", "assets/tone-ui-bridge.js"} {
-		info, err := os.Stat(filepath.Join(distDir, filepath.FromSlash(rel)))
+	for _, rel := range trustedESMBridgeAssets {
+		info, err := fs.Stat(fsys, rel)
 		if err != nil || info.IsDir() {
 			return false
 		}
@@ -47,9 +63,17 @@ func trustedESMBridgeAssetsExist(distDir string) bool {
 	return true
 }
 
+func trustedESMBridgeAssetsExist(distDir string) bool {
+	distDir = strings.TrimSpace(distDir)
+	if distDir == "" {
+		return false
+	}
+	return trustedESMBridgeAssetsExistInFS(os.DirFS(distDir))
+}
+
 // injectTrustedESMImportMap injects <script type="importmap" nonce="..."> before any module script
-// ONLY when Trusted ESM importmap injection is explicitly enabled via FDBASE_TRUSTED_ESM_IMPORTMAP.
-// Disabled by default so production HTML never references nonexistent /assets/*-bridge.js scripts.
+// ONLY when Trusted ESM importmap injection is explicitly enabled via FDBASE_TRUSTED_ESM_IMPORTMAP
+// (used when no static filesystem reference is available).
 func injectTrustedESMImportMap(rendered []byte, nonce string) []byte {
 	if !isTrustedESMImportMapEnabled() {
 		return rendered
@@ -57,13 +81,29 @@ func injectTrustedESMImportMap(rendered []byte, nonce string) []byte {
 	return injectTrustedESMImportMapRaw(rendered, nonce)
 }
 
-// injectTrustedESMImportMapForDist injects the Trusted ESM importmap when explicitly enabled OR
-// when both bridge script assets actually exist on disk under distDir/assets/.
-func injectTrustedESMImportMapForDist(rendered []byte, nonce, distDir string) []byte {
-	if !isTrustedESMImportMapEnabled() && !trustedESMBridgeAssetsExist(distDir) {
+// injectTrustedESMImportMapForFS auto-detects whether both bridge ESM assets
+// (assets/shell-sdk-bridge.js and assets/tone-ui-bridge.js) exist in fsys (embed.FS or os.DirFS).
+// When both exist (and not explicitly disabled via FDBASE_TRUSTED_ESM_IMPORTMAP=0), it injects
+// the nonce-protected importmap. If either bridge asset is missing, it ALWAYS skips injection
+// so production HTML never triggers 404 script requests.
+func injectTrustedESMImportMapForFS(rendered []byte, nonce string, fsys fs.FS) []byte {
+	if isTrustedESMImportMapExplicitlyDisabled() {
+		return rendered
+	}
+	if !trustedESMBridgeAssetsExistInFS(fsys) {
 		return rendered
 	}
 	return injectTrustedESMImportMapRaw(rendered, nonce)
+}
+
+// injectTrustedESMImportMapForDist auto-detects whether both bridge script assets actually exist
+// on disk under distDir/assets/ and injects the nonce-protected importmap only when both exist.
+func injectTrustedESMImportMapForDist(rendered []byte, nonce, distDir string) []byte {
+	distDir = strings.TrimSpace(distDir)
+	if distDir == "" {
+		return rendered
+	}
+	return injectTrustedESMImportMapForFS(rendered, nonce, os.DirFS(distDir))
 }
 
 func injectTrustedESMImportMapRaw(rendered []byte, nonce string) []byte {

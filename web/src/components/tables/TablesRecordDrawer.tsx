@@ -56,6 +56,7 @@ import {
   normalizeCellSource,
 } from "./table-format";
 import { TableFieldEditor } from "./TableFieldEditor";
+import { TablePluginSlotHost } from "./TablePluginSlotHost";
 
 export interface TablesRecordDrawerProps {
   open: boolean;
@@ -848,6 +849,16 @@ export function TablesRecordDrawer({
                       </div>
                     );
                   })}
+
+                  <TablePluginSlotHost
+                    slot="table.recordSidebar"
+                    context={{
+                      tableId,
+                      spaceSlug,
+                      record,
+                      fields,
+                    }}
+                  />
                 </div>
               )}
 

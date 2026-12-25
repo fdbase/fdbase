@@ -555,6 +555,7 @@ export function TablesView({
           sm={sm}
           rc={rc}
           ai={ai}
+          onRefreshTable={() => loadSelectedTableData(selectedTableId)}
           onFormSubmitted={() => loadSelectedTableData(selectedTableId, { recordsOnly: true })}
         />
       )}
@@ -581,6 +582,7 @@ export function TablesView({
         aiFill={rc.aiFill}
         rc={rc}
         sm={sm}
+        onTakeoverCompleted={sv.loadTablesForSpace}
       />
 
       <TablesCrudDialogs

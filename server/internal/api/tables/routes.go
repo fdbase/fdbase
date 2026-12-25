@@ -53,6 +53,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 	h.registerAIColumnRoutes(api)
 	h.registerRealtimeAndAdminRoutes(api)
 	h.registerPublicFormAdminRoutes(api)
+	h.registerTakeoverRoutes(api)
 }
 
 func (h *Handler) RegisterRaw(r chi.Router, mountStreaming httpx.StreamingMounter) {

@@ -6,6 +6,7 @@ import type {
   BatchUndoResponse,
   SampleInstallResponse,
   SampleKitInfo,
+  ShadowDiffReport,
   TableDetailResponse,
   TableField,
   TableFieldType,
@@ -13,6 +14,11 @@ import type {
   TableQueryResponse,
   TableRecord,
   TableSummary,
+  TakeoverCutoverRequest,
+  TakeoverCutoverResponse,
+  TakeoverDiscoverRequest,
+  TakeoverDiscoverResponse,
+  TakeoverReconcileRequest,
 } from "../types.ts";
 
 export const tablesApi = {
@@ -229,6 +235,53 @@ export const tablesApi = {
         method: "POST",
         body: JSON.stringify({}),
       },
+    );
+  },
+
+  discoverTableTakeover(
+    input: TakeoverDiscoverRequest,
+    options?: ApiRequestOptions,
+  ): Promise<TakeoverDiscoverResponse> {
+    return requestJSON<TakeoverDiscoverResponse>(
+      "/api/v1/tables/takeover/discover",
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+        ...signalInit(options),
+      },
+      options,
+    );
+  },
+
+  reconcileTableTakeover(
+    tableId: string,
+    input: TakeoverReconcileRequest = {},
+    options?: ApiRequestOptions,
+  ): Promise<ShadowDiffReport> {
+    return requestJSON<ShadowDiffReport>(
+      `/api/v1/tables/${encodeURIComponent(tableId)}/takeover/reconcile`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+        ...signalInit(options),
+      },
+      options,
+    );
+  },
+
+  cutoverTableTakeover(
+    tableId: string,
+    input: TakeoverCutoverRequest = {},
+    options?: ApiRequestOptions,
+  ): Promise<TakeoverCutoverResponse> {
+    return requestJSON<TakeoverCutoverResponse>(
+      `/api/v1/tables/${encodeURIComponent(tableId)}/takeover/cutover`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+        ...signalInit(options),
+      },
+      options,
     );
   },
 };

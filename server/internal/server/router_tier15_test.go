@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/fdbase/fdbase/server/internal/config"
 )
@@ -79,21 +80,26 @@ func TestServeIndexInjectsNonceImportMapBeforeModuleScriptAndStrictShellCSP(t *t
 		t.Fatalf("SECURITY FAILURE: main shell CSP must NEVER contain 'wasm-unsafe-eval', got %q", defaultCSP)
 	}
 
-	// 2. When bridge scripts exist on disk, injectTrustedESMImportMapForDist injects nonce-protected importmap.
-	if out := string(injectTrustedESMImportMapForDist([]byte(html), "n123", distDir)); strings.Contains(out, `type="importmap"`) {
-		t.Fatalf("expected injectTrustedESMImportMapForDist to skip when bridge assets are missing")
-	}
+	// 2. Partial bridge assets (only one present) MUST still skip injection to prevent 404.
 	if err := os.MkdirAll(filepath.Join(distDir, "assets"), 0o755); err != nil {
 		t.Fatalf("mkdir assets: %v", err)
 	}
 	_ = os.WriteFile(filepath.Join(distDir, "assets", "shell-sdk-bridge.js"), []byte("export {};"), 0o644)
+	if out := string(injectTrustedESMImportMapForDist([]byte(html), "n123", distDir)); strings.Contains(out, `type="importmap"`) {
+		t.Fatalf("expected skip when tone-ui-bridge.js is missing, got:\n%s", out)
+	}
+	recPartial := httptest.NewRecorder()
+	router.ServeHTTP(recPartial, httptest.NewRequest(http.MethodGet, "/", nil))
+	if strings.Contains(recPartial.Body.String(), `type="importmap"`) {
+		t.Fatalf("GET / MUST NOT inject importmap when tone-ui-bridge.js is missing")
+	}
+
+	// 3. When BOTH bridge scripts exist on disk, GET / auto-activates nonce-protected importmap WITHOUT any env var!
 	_ = os.WriteFile(filepath.Join(distDir, "assets", "tone-ui-bridge.js"), []byte("export {};"), 0o644)
 	if out := string(injectTrustedESMImportMapForDist([]byte(html), "n123", distDir)); !strings.Contains(out, `<script type="importmap" nonce="n123">`) {
 		t.Fatalf("expected injectTrustedESMImportMapForDist to inject when both bridge assets exist, got:\n%s", out)
 	}
 
-	// 3. Explicit opt-in via FDBASE_TRUSTED_ESM_IMPORTMAP=1 injects nonce-protected importmap before module script.
-	t.Setenv(TrustedESMImportMapEnvVar, "1")
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 	if rec.Code != http.StatusOK {
@@ -118,7 +124,7 @@ func TestServeIndexInjectsNonceImportMapBeforeModuleScriptAndStrictShellCSP(t *t
 	wantTagPrefix := `<script type="importmap" nonce="` + nonce + `">`
 	importMapIdx := strings.Index(body, wantTagPrefix)
 	if importMapIdx < 0 {
-		t.Fatalf("expected nonce-protected importmap tag %q in HTML:\n%s", wantTagPrefix, body)
+		t.Fatalf("expected auto-activated nonce-protected importmap tag %q in HTML:\n%s", wantTagPrefix, body)
 	}
 	moduleIdx := strings.Index(body, `<script type="module"`)
 	if moduleIdx < 0 || importMapIdx >= moduleIdx {
@@ -126,6 +132,25 @@ func TestServeIndexInjectsNonceImportMapBeforeModuleScriptAndStrictShellCSP(t *t
 	}
 	if !strings.Contains(body, `"@fdbase/shell-sdk"`) || !strings.Contains(body, `"@fdbase/tone-ui"`) {
 		t.Fatalf("importmap must map @fdbase/shell-sdk and @fdbase/tone-ui, got:\n%s", body)
+	}
+
+	// 4. fs.FS (embed.FS equivalent) auto-detection: both present injects; either missing skips; explicit opt-out skips.
+	partialFS := fstest.MapFS{
+		"assets/shell-sdk-bridge.js": &fstest.MapFile{Data: []byte("export {};")},
+	}
+	if out := string(injectTrustedESMImportMapForFS([]byte(html), "fsnonce", partialFS)); strings.Contains(out, `type="importmap"`) {
+		t.Fatalf("fs.FS missing tone-ui-bridge.js must skip importmap")
+	}
+	fullFS := fstest.MapFS{
+		"assets/shell-sdk-bridge.js": &fstest.MapFile{Data: []byte("export {};")},
+		"assets/tone-ui-bridge.js":   &fstest.MapFile{Data: []byte("export {};")},
+	}
+	if out := string(injectTrustedESMImportMapForFS([]byte(html), "fsnonce", fullFS)); !strings.Contains(out, `<script type="importmap" nonce="fsnonce">`) {
+		t.Fatalf("fs.FS with both bridge assets must inject importmap, got:\n%s", out)
+	}
+	t.Setenv(TrustedESMImportMapEnvVar, "0")
+	if out := string(injectTrustedESMImportMapForFS([]byte(html), "fsnonce", fullFS)); strings.Contains(out, `type="importmap"`) {
+		t.Fatalf("FDBASE_TRUSTED_ESM_IMPORTMAP=0 must explicitly disable importmap injection")
 	}
 }
 

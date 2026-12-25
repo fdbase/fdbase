@@ -241,3 +241,165 @@ export interface BatchUndoResponse {
   restored?: number;
   revisions_created?: number;
 }
+
+// --- Wave 3: 30s Feishu Zero-Downtime Takeover & Shadow Diff Reconciliation ---
+
+export interface TakeoverSourceStats {
+  record_count: number;
+  field_count?: number;
+  relation_field_count?: number;
+  formula_field_count?: number;
+  attachment_count?: number;
+  sampled_rows?: number;
+  sample_checksum_sha256?: string;
+  source_app_token?: string;
+  source_table_id?: string;
+  collected_at?: string;
+}
+
+export interface TakeoverDiscoverRequest {
+  connector_instance_id?: string;
+  source_url?: string;
+  connector_slug?: string;
+  space_slug?: string;
+  source_table?: string;
+  include_views?: boolean;
+  config?: Record<string, unknown>;
+}
+
+export interface TakeoverParsedRef {
+  kind: "base" | "wiki" | string;
+  app_token?: string;
+  wiki_token?: string;
+  table_id?: string;
+  view_id?: string;
+  host?: string;
+}
+
+export interface TakeoverDiscoveredField {
+  field_key: string;
+  source_field_id?: string;
+  name: string;
+  type: TableFieldType;
+  source_type?: string;
+  required?: boolean;
+  primary?: boolean;
+  read_only?: boolean;
+  description?: string;
+  options?: Record<string, unknown>;
+  relation?: Record<string, unknown>;
+  currency_code?: string;
+  precision?: number;
+}
+
+export interface TakeoverSuggestedView {
+  name: string;
+  kind: TableViewKind | string;
+  recommended: boolean;
+  reason?: string;
+  config?: Record<string, unknown>;
+}
+
+export interface TakeoverDiscoveredTable {
+  source_table: string;
+  source_app_id?: string;
+  name: string;
+  description?: string;
+  primary_key_field?: string;
+  cursor_field?: string;
+  estimated_rows: number;
+  fields: TakeoverDiscoveredField[];
+  suggested_views: TakeoverSuggestedView[];
+  shadow_stats?: TakeoverSourceStats;
+}
+
+export interface TakeoverDiscoverResponse {
+  status: "discovered" | "preflight_only" | string;
+  source_system: string;
+  connector_instance_id?: string;
+  connector_slug?: string;
+  source_app_id?: string;
+  sidecar_available: boolean;
+  sidecar_error?: string;
+  parsed_ref?: TakeoverParsedRef;
+  tables: TakeoverDiscoveredTable[];
+  fields: TakeoverDiscoveredField[];
+  suggested_views: TakeoverSuggestedView[];
+  estimated_rows: number;
+  shadow_stats?: TakeoverSourceStats;
+  discovered_at: string;
+}
+
+export interface TakeoverReconcileRequest {
+  source_stats?: TakeoverSourceStats;
+  sample_limit?: number;
+  max_sample_diffs?: number;
+}
+
+export type TakeoverCheckDimension =
+  | "row_parity"
+  | "relation_integrity"
+  | "formula_health"
+  | "attachment_integrity"
+  | string;
+
+export type TakeoverCheckStatus = "pass" | "warn" | "fail" | string;
+
+export interface TakeoverSampleDiff {
+  record_id?: string;
+  field_key?: string;
+  reason: string;
+  expected?: unknown;
+  actual?: unknown;
+}
+
+export interface TakeoverReconcileCheck {
+  dimension: TakeoverCheckDimension;
+  status: TakeoverCheckStatus;
+  score: number;
+  expected: number;
+  actual: number;
+  message: string;
+  sample_diffs?: TakeoverSampleDiff[];
+}
+
+export interface ShadowDiffReport {
+  table_id: string;
+  backing_mode: string;
+  storage_tier?: string;
+  readiness_score: number;
+  ready_for_cutover: boolean;
+  checked_at: string;
+  source_stats?: TakeoverSourceStats;
+  checks: TakeoverReconcileCheck[];
+  summary: string;
+}
+
+export interface TakeoverCutoverRequest {
+  force?: boolean;
+  reason?: string;
+  connector_slug?: string;
+  source_stats?: TakeoverSourceStats;
+}
+
+export interface TakeoverAuditSnapshot {
+  cutover_at: string;
+  previous_backing_mode: string;
+  previous_connector_slug?: string;
+  reconcile_score: number;
+  ready_for_cutover: boolean;
+  forced?: boolean;
+  force_reason?: string;
+  actor_id: string;
+  actor_type?: string;
+}
+
+export interface TakeoverCutoverResponse {
+  table_id: string;
+  status: "cutover_completed" | "already_native" | string;
+  already_native: boolean;
+  backing_mode: string;
+  audit?: TakeoverAuditSnapshot;
+  table?: TableSummary;
+  message: string;
+}

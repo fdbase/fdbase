@@ -73,6 +73,7 @@ func shellBootstrapHandler(cfg ShellConfig) http.HandlerFunc {
 		}
 
 		extPrincipal := httpx.ExtsdkPrincipalFromAuth(p, authed, cfg.Auth != nil)
+		trustedESM := httpx.LoadVerifiedTrustedESMDescriptors(httpx.ResolveTrustedESMDir(cfg.Config.DataDir))
 		uiManifest := httpx.BuildUIManifest(reqCtx, httpx.UIManifestOptions{
 			Profile:             profile,
 			Container:           cfg.Container,
@@ -82,6 +83,7 @@ func shellBootstrapHandler(cfg ShellConfig) http.HandlerFunc {
 			Principal:           extPrincipal,
 			AllowedEntryOrigins: httpx.ResolveAllowedEntryOrigins(cfg.AllowedEntryOrigins),
 			StrictSlots:         cfg.StrictSlots,
+			TrustedESM:          trustedESM,
 		})
 
 		resp := ShellBootstrapResponse{
