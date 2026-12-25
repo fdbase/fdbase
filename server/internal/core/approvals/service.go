@@ -441,6 +441,12 @@ func (s *Service) DecideWithOptions(ctx context.Context, id, actor, decision, no
 		detail["run_id"] = req.RunID
 	}
 
+	// Enqueue durable HITL resume before writing audit_logs so audit_logs stays
+	// the final statement before COMMIT (minimizing audit shard lock duration).
+	if err := enqueueHITLResumeTx(ctx, tx, req, decision); err != nil {
+		return ApprovalRequest{}, err
+	}
+
 	if err := insertAuditLog(ctx, tx, AuditEntry{
 		OrgID:         req.OrgID,
 		SpaceID:       req.SpaceID,
@@ -452,10 +458,6 @@ func (s *Service) DecideWithOptions(ctx context.Context, id, actor, decision, no
 		ImpactMetrics: impact,
 		Detail:        detail,
 	}); err != nil {
-		return ApprovalRequest{}, err
-	}
-
-	if err := enqueueHITLResumeTx(ctx, tx, req, decision); err != nil {
 		return ApprovalRequest{}, err
 	}
 
@@ -526,6 +528,12 @@ func (s *Service) Cancel(ctx context.Context, id, actor string) (ApprovalRequest
 
 	req.SpaceSlug = lookupSpaceSlug(ctx, tx, req.SpaceID)
 
+	// Enqueue durable HITL resume before writing audit_logs so audit_logs stays
+	// the final statement before COMMIT (minimizing audit shard lock duration).
+	if err := enqueueHITLResumeTx(ctx, tx, req, StatusCancelled); err != nil {
+		return ApprovalRequest{}, err
+	}
+
 	if err := insertAuditLog(ctx, tx, AuditEntry{
 		OrgID:      req.OrgID,
 		SpaceID:    req.SpaceID,
@@ -539,10 +547,6 @@ func (s *Service) Cancel(ctx context.Context, id, actor string) (ApprovalRequest
 			"space_slug": req.SpaceSlug,
 		},
 	}); err != nil {
-		return ApprovalRequest{}, err
-	}
-
-	if err := enqueueHITLResumeTx(ctx, tx, req, StatusCancelled); err != nil {
 		return ApprovalRequest{}, err
 	}
 
@@ -605,26 +609,8 @@ func (s *Service) ExpirePending(ctx context.Context) (int64, error) {
 	}
 	rows.Close()
 
-	for i := range expired {
-		expired[i].SpaceSlug = lookupSpaceSlug(ctx, tx, expired[i].SpaceID)
-		if err := insertAuditLog(ctx, tx, AuditEntry{
-			OrgID:      expired[i].OrgID,
-			SpaceID:    expired[i].SpaceID,
-			ActorType:  "system",
-			ActorID:    "expiry_sweeper",
-			Action:     "approval.expired",
-			TargetType: "approval_request",
-			TargetID:   expired[i].ID,
-			Detail: map[string]any{
-				"kind":       expired[i].Kind,
-				"space_slug": expired[i].SpaceSlug,
-			},
-		}); err != nil {
-			return 0, err
-		}
-		if err := enqueueHITLResumeTx(ctx, tx, expired[i], StatusExpired); err != nil {
-			return 0, err
-		}
+	if err := finalizeExpiredApprovalsTx(ctx, tx, expired); err != nil {
+		return 0, err
 	}
 
 	if err := tx.Commit(ctx); err != nil {
@@ -1328,6 +1314,9 @@ func (s *Service) classifyDecisionMiss(ctx context.Context, tx pgx.Tx, id string
 		)
 		if upErr == nil {
 			expiredReq.SpaceSlug = lookupSpaceSlug(ctx, tx, expiredReq.SpaceID)
+			if enqErr := enqueueHITLResumeTx(ctx, tx, expiredReq, StatusExpired); enqErr != nil {
+				return ApprovalRequest{}, enqErr
+			}
 			if auditErr := insertAuditLog(ctx, tx, AuditEntry{
 				OrgID:      expiredReq.OrgID,
 				SpaceID:    expiredReq.SpaceID,
@@ -1342,9 +1331,6 @@ func (s *Service) classifyDecisionMiss(ctx context.Context, tx pgx.Tx, id string
 				},
 			}); auditErr != nil {
 				return ApprovalRequest{}, auditErr
-			}
-			if enqErr := enqueueHITLResumeTx(ctx, tx, expiredReq, StatusExpired); enqErr != nil {
-				return ApprovalRequest{}, enqErr
 			}
 			if commitErr := tx.Commit(ctx); commitErr != nil {
 				return ApprovalRequest{}, fmt.Errorf("approvals: commit lazy expire tx: %w", commitErr)

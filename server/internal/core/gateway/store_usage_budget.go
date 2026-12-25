@@ -16,7 +16,8 @@ import (
 )
 
 // CheckBudgetLimit enforces persisted space/user monthly_budget_cents (in exact integer micro-units:
-// SUM(cost_micros) >= budget_cents * 10000) and alias daily_budget_micros.
+// cost_micros >= budget_cents * 10000) and alias daily_budget_micros via O(1) PK lookups against
+// llm_budget_rollups batched in a single PG round-trip.
 // Always scopes queries by org_id and fails closed on any database error or missing target entity.
 // Returns *GatewayError with ErrCodeQuotaExceeded (HTTP 402) when a configured budget ceiling is reached.
 func (s *Store) CheckBudgetLimit(ctx context.Context, orgID, spaceID, userID, model string, dailyBudgetMicros int64) error {
@@ -24,26 +25,78 @@ func (s *Store) CheckBudgetLimit(ctx context.Context, orgID, spaceID, userID, mo
 	if _, err := uuid.Parse(orgID); err != nil {
 		return fmt.Errorf("%w: invalid org_id", ErrInvalid)
 	}
-	// 1. Space monthly budget (exact integer micro-units: 1 cent = 10,000 micros)
-	if spID := strings.TrimSpace(spaceID); spID != "" {
+
+	spID := strings.TrimSpace(spaceID)
+	if spID != "" {
 		if _, err := uuid.Parse(spID); err != nil {
 			return fmt.Errorf("%w: invalid space_id", ErrInvalid)
 		}
+	}
+	uID := strings.TrimSpace(userID)
+	if uID != "" {
+		if _, err := uuid.Parse(uID); err != nil {
+			return fmt.Errorf("%w: invalid user_id", ErrInvalid)
+		}
+	}
+	trimmedModel := strings.TrimSpace(model)
+	checkAlias := dailyBudgetMicros > 0 && trimmedModel != ""
+
+	if spID == "" && uID == "" && !checkAlias {
+		return nil
+	}
+
+	nowUTC := time.Now().UTC()
+	monthKey := nowUTC.Format("2006-01")
+	dayKey := nowUTC.Format("2006-01-02")
+
+	batch := &pgx.Batch{}
+	if spID != "" {
+		batch.Queue(`
+			SELECT s.monthly_budget_cents,
+			       COALESCE(r.cost_micros, 0)::bigint
+			FROM spaces s
+			LEFT JOIN llm_budget_rollups r
+			  ON r.org_id = s.org_id
+			 AND r.scope_type = 'space_month'
+			 AND r.scope_key = s.id::text
+			 AND r.period_key = $3
+			WHERE s.id = $1 AND s.org_id = $2
+		`, spID, orgID, monthKey)
+	}
+	if uID != "" {
+		batch.Queue(`
+			SELECT u.monthly_budget_cents,
+			       COALESCE(r.cost_micros, 0)::bigint
+			FROM users u
+			LEFT JOIN llm_budget_rollups r
+			  ON r.org_id = u.org_id
+			 AND r.scope_type = 'user_month'
+			 AND r.scope_key = u.id::text
+			 AND r.period_key = $3
+			WHERE u.id = $1 AND u.org_id = $2
+		`, uID, orgID, monthKey)
+	}
+	if checkAlias {
+		batch.Queue(`
+			SELECT COALESCE(cost_micros, 0)::bigint
+			FROM llm_budget_rollups
+			WHERE org_id = $1
+			  AND scope_type = 'alias_day'
+			  AND scope_key = $2
+			  AND period_key = $3
+		`, orgID, trimmedModel, dayKey)
+	}
+
+	br := s.pool.SendBatch(ctx, batch)
+	defer br.Close()
+
+	// 1. Space monthly budget (exact integer micro-units: 1 cent = 10,000 micros)
+	if spID != "" {
 		var (
 			budgetCents *int64
 			spentMicros int64
 		)
-		if err := s.pool.QueryRow(ctx, `
-			SELECT s.monthly_budget_cents,
-			       CASE WHEN s.monthly_budget_cents IS NOT NULL AND s.monthly_budget_cents > 0 THEN (
-			           SELECT COALESCE(SUM(cost_micros), 0)::bigint
-			           FROM llm_usage_logs
-			           WHERE org_id = $2 AND space_id = $1
-			             AND created_at >= date_trunc('month', now())
-			       ) ELSE 0::bigint END
-			FROM spaces s
-			WHERE s.id = $1 AND s.org_id = $2
-		`, spID, orgID).Scan(&budgetCents, &spentMicros); err != nil {
+		if err := br.QueryRow().Scan(&budgetCents, &spentMicros); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return fmt.Errorf("%w: space not found in organization", ErrNotFound)
 			}
@@ -63,26 +116,14 @@ func (s *Store) CheckBudgetLimit(ctx context.Context, orgID, spaceID, userID, mo
 			}
 		}
 	}
+
 	// 2. User monthly budget (exact integer micro-units: 1 cent = 10,000 micros)
-	if uID := strings.TrimSpace(userID); uID != "" {
-		if _, err := uuid.Parse(uID); err != nil {
-			return fmt.Errorf("%w: invalid user_id", ErrInvalid)
-		}
+	if uID != "" {
 		var (
 			budgetCents *int64
 			spentMicros int64
 		)
-		if err := s.pool.QueryRow(ctx, `
-			SELECT u.monthly_budget_cents,
-			       CASE WHEN u.monthly_budget_cents IS NOT NULL AND u.monthly_budget_cents > 0 THEN (
-			           SELECT COALESCE(SUM(cost_micros), 0)::bigint
-			           FROM llm_usage_logs
-			           WHERE org_id = $2 AND user_id = $1
-			             AND created_at >= date_trunc('month', now())
-			       ) ELSE 0::bigint END
-			FROM users u
-			WHERE u.id = $1 AND u.org_id = $2
-		`, uID, orgID).Scan(&budgetCents, &spentMicros); err != nil {
+		if err := br.QueryRow().Scan(&budgetCents, &spentMicros); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return fmt.Errorf("%w: user not found in organization", ErrNotFound)
 			}
@@ -102,15 +143,11 @@ func (s *Store) CheckBudgetLimit(ctx context.Context, orgID, spaceID, userID, mo
 			}
 		}
 	}
+
 	// 3. Alias daily budget (in integer micro-units)
-	if dailyBudgetMicros > 0 && strings.TrimSpace(model) != "" {
+	if checkAlias {
 		var spentMicros int64
-		if err := s.pool.QueryRow(ctx, `
-			SELECT COALESCE(SUM(cost_micros), 0)::bigint
-			FROM llm_usage_logs
-			WHERE org_id = $1 AND model = $2
-			  AND created_at >= date_trunc('day', now())
-		`, orgID, model).Scan(&spentMicros); err != nil {
+		if err := br.QueryRow().Scan(&spentMicros); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("gateway: query alias daily spend: %w", err)
 		}
 		if spentMicros >= dailyBudgetMicros {
@@ -335,92 +372,14 @@ func normalizeLedgerCurrency(raw string) string {
 }
 
 // RecordUsage converts 6-dimensional token costs into integer micro-units + backward-compatible
-// cents using FXRate (or DefaultFXRate when FXRate <= 0) and writes a row to llm_usage_logs.
+// cents using FXRate (or DefaultFXRate when FXRate <= 0) and atomically updates llm_budget_rollups
+// plus inserts the detail row into llm_usage_logs in a single PG round-trip.
 func (s *Store) RecordUsage(ctx context.Context, rec UsageRecord) error {
-	if _, err := uuid.Parse(strings.TrimSpace(rec.OrgID)); err != nil {
-		return fmt.Errorf("%w: invalid org_id", ErrInvalid)
-	}
-
-	origCurrency := normalizeLedgerCurrency(rec.OriginalCurrency)
-
-	baseCurrency := strings.ToUpper(strings.TrimSpace(rec.BaseCurrency))
-	if baseCurrency == "" {
-		baseCurrency = s.orgBaseCurrency(ctx, rec.OrgID)
-	}
-
-	fxRate := rec.FXRate
-	if fxRate <= 0 {
-		fxRate = DefaultFXRate(origCurrency, baseCurrency)
-	}
-
-	source := strings.TrimSpace(rec.Source)
-	if source == "" {
-		source = "gateway"
-	}
-
-	promptTokens := max(0, rec.PromptTokens)
-	completionTokens := max(0, rec.CompletionTokens)
-	cachedTokens := max(0, rec.CachedTokens)
-	reasoningTokens := max(0, rec.ReasoningTokens)
-	cacheWrite5mTokens := max(0, rec.CacheWrite5mTokens)
-	cacheWrite1hTokens := max(0, rec.CacheWrite1hTokens)
-
-	isAnthropicFormula := strings.EqualFold(strings.TrimSpace(rec.Protocol), ProtocolAnthropic) ||
-		rec.PromptExcludesCache || cacheWrite5mTokens > 0 || cacheWrite1hTokens > 0
-	if !isAnthropicFormula && cachedTokens > promptTokens && promptTokens > 0 {
-		cachedTokens = promptTokens
-	}
-
-	costMicros, costCents := CalculateCostMicros(rec, fxRate)
-
-	createdAt := rec.CreatedAt
-	if createdAt.IsZero() {
-		createdAt = time.Now().UTC()
-	}
-
-	_, err := s.pool.Exec(ctx, `
-		INSERT INTO llm_usage_logs (
-			created_at, org_id, user_id, space_id, conversation_id, run_id,
-			provider_id, model, source,
-			prompt_tokens, completion_tokens, cached_tokens,
-			reasoning_tokens, cache_write_5m_tokens, cache_write_1h_tokens,
-			original_currency, fx_rate_snapshot, cost_micros, estimated_cost_cents,
-			is_estimated, latency_ms
-		) VALUES (
-			$1, $2, $3, $4, $5, $6,
-			$7, $8, $9,
-			$10, $11, $12,
-			$13, $14, $15,
-			$16, $17, $18, $19,
-			$20, $21
-		)
-	`,
-		createdAt,
-		rec.OrgID,
-		nullableUUID(rec.UserID),
-		nullableUUID(rec.SpaceID),
-		nullableUUID(rec.ConversationID),
-		nullableUUID(rec.RunID),
-		nullableUUID(rec.ProviderID),
-		rec.Model,
-		source,
-		promptTokens,
-		completionTokens,
-		cachedTokens,
-		reasoningTokens,
-		cacheWrite5mTokens,
-		cacheWrite1hTokens,
-		origCurrency,
-		fxRate,
-		costMicros,
-		costCents,
-		rec.IsEstimated,
-		max(0, rec.LatencyMS),
-	)
+	row, err := s.prepareUsageRow(ctx, rec)
 	if err != nil {
-		return fmt.Errorf("gateway: record llm usage: %w", err)
+		return err
 	}
-	return nil
+	return recordUsageSyncBatch(ctx, s.pool, row)
 }
 
 // UsageSummary aggregates cost, 6-dim token counts, and estimated prompt-cache savings over the past N days
@@ -429,6 +388,7 @@ func (s *Store) UsageSummary(ctx context.Context, orgID string, days int) (Usage
 	if _, err := uuid.Parse(strings.TrimSpace(orgID)); err != nil {
 		return UsageSummaryReport{}, fmt.Errorf("%w: invalid org_id", ErrInvalid)
 	}
+	_ = s.FlushUsage(ctx)
 	if days <= 0 {
 		days = 30
 	}
@@ -684,10 +644,19 @@ func (s *Store) UsageSummary(ctx context.Context, orgID string, days int) (Usage
 }
 
 func (s *Store) orgBaseCurrency(ctx context.Context, orgID string) string {
+	orgID = strings.TrimSpace(orgID)
+	if s.cache != nil && orgID != "" {
+		if cur, ok := s.cache.orgBaseCurrency.get(orgID); ok {
+			return cur
+		}
+	}
 	var cur string
 	if err := s.pool.QueryRow(ctx, `SELECT base_currency FROM organizations WHERE id = $1`, orgID).Scan(&cur); err == nil {
 		cur = strings.ToUpper(strings.TrimSpace(cur))
 		if cur != "" {
+			if s.cache != nil {
+				s.cache.orgBaseCurrency.put(orgID, cur)
+			}
 			return cur
 		}
 	}

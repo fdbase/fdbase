@@ -611,8 +611,13 @@ func TestVerifyAuditChain_PG17_AllTamperAndTruncationModes(t *testing.T) {
 	}
 
 	t.Run("sequence_gap", func(t *testing.T) {
-		svc, orgID, tamper := newSeededOrg(t, 3)
-		tamper(`UPDATE audit_logs SET chain_seq = 9 WHERE org_id = $1::uuid AND chain_seq = 2`, orgID)
+		svc, orgID, tamper := newSeededOrg(t, 24)
+		tamper(`
+			UPDATE audit_logs SET chain_seq = 999
+			WHERE id = (
+				SELECT id FROM audit_logs WHERE org_id = $1::uuid AND chain_seq > 0 ORDER BY chain_shard ASC, chain_seq ASC LIMIT 1
+			)
+		`, orgID)
 		ver, err := svc.VerifyChain(ctx, orgID)
 		if err != nil || ver.Valid || !strings.Contains(ver.BrokenReason, "sequence gap") {
 			t.Fatalf("expected sequence gap detection, got ver=%+v err=%v", ver, err)
@@ -620,8 +625,13 @@ func TestVerifyAuditChain_PG17_AllTamperAndTruncationModes(t *testing.T) {
 	})
 
 	t.Run("prev_hash_mismatch", func(t *testing.T) {
-		svc, orgID, tamper := newSeededOrg(t, 3)
-		tamper(`UPDATE audit_logs SET prev_hash = 'deadbeef' WHERE org_id = $1::uuid AND chain_seq = 2`, orgID)
+		svc, orgID, tamper := newSeededOrg(t, 24)
+		tamper(`
+			UPDATE audit_logs SET prev_hash = 'deadbeef'
+			WHERE id = (
+				SELECT id FROM audit_logs WHERE org_id = $1::uuid AND chain_seq > 0 ORDER BY chain_shard ASC, chain_seq ASC LIMIT 1
+			)
+		`, orgID)
 		ver, err := svc.VerifyChain(ctx, orgID)
 		if err != nil || ver.Valid || !strings.Contains(ver.BrokenReason, "prev_hash mismatch") {
 			t.Fatalf("expected prev_hash mismatch detection, got ver=%+v err=%v", ver, err)
@@ -629,8 +639,16 @@ func TestVerifyAuditChain_PG17_AllTamperAndTruncationModes(t *testing.T) {
 	})
 
 	t.Run("tail_truncation", func(t *testing.T) {
-		svc, orgID, tamper := newSeededOrg(t, 3)
-		tamper(`DELETE FROM audit_logs WHERE org_id = $1::uuid AND chain_seq = 3`, orgID)
+		svc, orgID, tamper := newSeededOrg(t, 24)
+		tamper(`
+			DELETE FROM audit_logs
+			WHERE id = (
+				SELECT id FROM audit_logs
+				WHERE org_id = $1::uuid AND chain_seq > 0
+				ORDER BY chain_shard ASC, chain_seq DESC
+				LIMIT 1
+			)
+		`, orgID)
 		ver, err := svc.VerifyChain(ctx, orgID)
 		if err != nil || ver.Valid || !strings.Contains(ver.BrokenReason, "tail truncated") {
 			t.Fatalf("expected tail truncation detection, got ver=%+v err=%v", ver, err)

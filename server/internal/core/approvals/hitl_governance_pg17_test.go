@@ -32,6 +32,11 @@ type hitlPGFixture struct {
 
 func openIsolatedHITLPG(t *testing.T) hitlPGFixture {
 	t.Helper()
+	return openIsolatedHITLPGTB(t)
+}
+
+func openIsolatedHITLPGTB(t testing.TB) hitlPGFixture {
+	t.Helper()
 	var candidates []string
 	for _, key := range []string{"TEST_DATABASE_URL", "FDBASE_DATABASE_URL", "DATABASE_URL"} {
 		if v := strings.TrimSpace(os.Getenv(key)); v != "" {

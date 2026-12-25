@@ -344,15 +344,33 @@ func (c *MetricsCollector) Render(ctx context.Context) string {
 		qctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 
-		var dbPrompt, dbCompletion, dbCached, dbCost int64
+		var rollupCount, dbPrompt, dbCompletion, dbCached, dbCost int64
+		haveDBUsage := false
 		if err := c.pool.QueryRow(qctx, `
 			SELECT
+				COUNT(*)::bigint,
 				COALESCE(SUM(prompt_tokens), 0)::bigint,
 				COALESCE(SUM(completion_tokens), 0)::bigint,
 				COALESCE(SUM(cached_tokens), 0)::bigint,
-				COALESCE(SUM(estimated_cost_cents), 0)::bigint
-			FROM llm_usage_logs
-		`).Scan(&dbPrompt, &dbCompletion, &dbCached, &dbCost); err == nil {
+				COALESCE(SUM(cost_cents), 0)::bigint
+			FROM llm_budget_rollups
+			WHERE scope_type = 'org_total' AND period_key = 'all'
+		`).Scan(&rollupCount, &dbPrompt, &dbCompletion, &dbCached, &dbCost); err == nil && rollupCount > 0 {
+			haveDBUsage = true
+		}
+		if !haveDBUsage {
+			if err := c.pool.QueryRow(qctx, `
+				SELECT
+					COALESCE(SUM(prompt_tokens), 0)::bigint,
+					COALESCE(SUM(completion_tokens), 0)::bigint,
+					COALESCE(SUM(cached_tokens), 0)::bigint,
+					COALESCE(SUM(estimated_cost_cents), 0)::bigint
+				FROM llm_usage_logs
+			`).Scan(&dbPrompt, &dbCompletion, &dbCached, &dbCost); err == nil {
+				haveDBUsage = true
+			}
+		}
+		if haveDBUsage {
 			if dbPrompt > promptTokens {
 				promptTokens = dbPrompt
 			}

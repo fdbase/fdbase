@@ -354,6 +354,9 @@ type Store struct {
 
 	policyMu  sync.RWMutex
 	netPolicy NetworkPolicyConfig
+
+	cache   *gatewayL1Cache
+	flusher *usageLogFlusher
 }
 
 // NewStore creates a gateway Store backed by PostgreSQL 17 and Vault encryption.
@@ -361,7 +364,11 @@ func NewStore(pool *pgxpool.Pool, vault *platformcrypto.Vault) (*Store, error) {
 	if vault == nil {
 		return nil, errors.New("gateway: crypto.Vault is required")
 	}
-	return &Store{pool: pool, vault: vault}, nil
+	return &Store{
+		pool:  pool,
+		vault: vault,
+		cache: newGatewayL1Cache(DefaultGatewayCacheTTL, nil),
+	}, nil
 }
 
 // SetNetworkPolicy configures the SSRF / timeout policy used by Store.ProbeModel and Store.DiscoverModels.

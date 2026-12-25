@@ -2383,6 +2383,10 @@
             "format": "int64",
             "type": "integer"
           },
+          "chain_shard": {
+            "format": "int32",
+            "type": "integer"
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"

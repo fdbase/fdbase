@@ -2,6 +2,7 @@ package ops
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -40,6 +41,30 @@ func (s *AuditService) VerifyChain(ctx context.Context, orgID string) (AuditChai
 		return AuditChainVerification{OrgID: orgID, Valid: false}, ErrDatabaseRequired
 	}
 	return VerifyAuditChain(ctx, s.pool, orgID)
+}
+
+// AnchorMerkleEpoch checkpoints all 16 audit chain shard heads for orgID into audit_merkle_epochs.
+func (s *AuditService) AnchorMerkleEpoch(ctx context.Context, orgID string) (AuditMerkleEpoch, error) {
+	if s == nil || s.pool == nil {
+		return AuditMerkleEpoch{OrgID: orgID}, ErrDatabaseRequired
+	}
+	return AnchorAuditMerkleEpoch(ctx, s.pool, orgID)
+}
+
+// VerifyMerkleEpochs verifies all persisted cross-shard Merkle epochs for orgID.
+func (s *AuditService) VerifyMerkleEpochs(ctx context.Context, orgID string) (AuditMerkleEpochVerification, error) {
+	if s == nil || s.pool == nil {
+		return AuditMerkleEpochVerification{OrgID: orgID, Valid: false}, ErrDatabaseRequired
+	}
+	return VerifyAuditMerkleEpochs(ctx, s.pool, orgID)
+}
+
+// StartMerkleEpochLoop starts periodic cross-shard Merkle epoch checkpointing across orgs.
+func (s *AuditService) StartMerkleEpochLoop(ctx context.Context, interval time.Duration) func() {
+	if s == nil || s.pool == nil {
+		return func() {}
+	}
+	return StartAuditMerkleEpochLoop(ctx, s.pool, interval)
 }
 
 // List queries paginated audit entries matching filter.
