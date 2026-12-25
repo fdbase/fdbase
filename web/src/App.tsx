@@ -499,7 +499,8 @@ export function App() {
 
   const handleNewChat = useCallback(() => {
     setNewChatCounter((n) => n + 1);
-    navigateTo("hub", { target: null });
+    const caps = shellCapabilitiesRef.current;
+    navigateTo(caps.isNavEnabled("hub") ? "hub" : caps.defaultNav, { target: null });
   }, [navigateTo]);
 
   const currentSpace = spaces.find((s) => s.slug === selectedSpaceSlug) ?? spaces[0];

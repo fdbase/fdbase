@@ -1,6 +1,5 @@
 import {
-  ApiError,
-  extractErrorMessage,
+  requestFormData,
   requestJSON,
   signalInit,
   unwrapItems,
@@ -117,20 +116,11 @@ export const meetingsApi = {
       }
       if (input.async !== undefined) form.append("async", input.async ? "true" : "false");
 
-      const res = await fetch(url, {
-        method: "POST",
-        credentials: "include",
-        body: form,
-      });
-      if (!res.ok) {
-        const text = await res.text().catch(() => "");
-        const { message, detail } = extractErrorMessage(res.status, text);
-        throw new ApiError(res.status, message, detail);
-      }
-      const text = await res.text();
-      data = text.trim()
-        ? (JSON.parse(text) as { meeting?: MeetingItem } & Partial<MeetingItem>)
-        : {};
+      data =
+        (await requestFormData<({ meeting?: MeetingItem } & Partial<MeetingItem>) | undefined>(
+          url,
+          form,
+        )) ?? {};
     } else {
       data = await requestJSON<{ meeting?: MeetingItem } & Partial<MeetingItem>>(url, {
         method: "POST",

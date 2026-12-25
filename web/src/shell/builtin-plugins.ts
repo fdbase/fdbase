@@ -180,7 +180,10 @@ function renderSpacesElement(
     initialTab: args.routeQuery?.tab ?? null,
     onInitialFileHandled: () => args.setVaultTargetFile(null),
     onInitialTabHandled: () => args.setRouteQuery(null),
-    onStartAgentInSpace: (slug: string) => args.navigateTo("hub", { spaceSlug: slug }),
+    onStartAgentInSpace: (slug: string) => {
+      const caps = shellPluginRegistry.getCapabilitiesSnapshot();
+      args.navigateTo(caps.isNavEnabled("hub") ? "hub" : caps.defaultNav, { spaceSlug: slug });
+    },
     onNavigateUri: args.onNavigateUri,
   });
 }
@@ -1202,6 +1205,7 @@ export function registerBuiltinShellPlugins(
         getHashFormatForNav: (nav) => registry.getHashFormatForNav(nav),
         resolveRouteForFdbUri: (parsed, fallbackSpaceSlug) =>
           registry.resolveRouteForFdbUri(parsed, fallbackSpaceSlug),
+        getDefaultNav: () => registry.getCapabilitiesSnapshot().defaultNav,
       }),
     );
   }

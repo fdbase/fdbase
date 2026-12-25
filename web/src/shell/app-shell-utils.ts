@@ -85,7 +85,7 @@ export function isEditableEventTarget(target: EventTarget | null): boolean {
 
 export function readInitialHash(hash?: string): HashRoute {
   if (typeof hash === "string") return parseHashRoute(hash);
-  if (typeof window === "undefined") return { nav: "hub" };
+  if (typeof window === "undefined") return parseHashRoute("");
   return parseHashRoute(window.location.hash);
 }
 

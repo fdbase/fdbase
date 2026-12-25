@@ -73,7 +73,10 @@ import {
   resolveScopeForTab,
 } from "./dev-studio/devstudio-view-helpers";
 import type { ToneBlocksDocument } from "./dev-studio/L1BlockComposer";
-import { PluginCenterTab } from "./dev-studio/PluginCenterTab";
+
+const LazyPluginCenterTab = lazy(() =>
+  import("./dev-studio/PluginCenterTab").then((mod) => ({ default: mod.PluginCenterTab })),
+);
 
 const LazyDevStudioL2L3Drawer = lazy(() =>
   import("./DevStudioL2L3Drawer").then((mod) => ({ default: mod.DevStudioL2L3Drawer })),
@@ -116,7 +119,7 @@ export function DevStudioView({
   onWorkspaceChanged,
   initialTargetId,
 }: DevStudioViewProps) {
-  const { toneLocale, t } = useI18n();
+  const { toneLocale, localeReady, t } = useI18n();
   const isZh = toneLocale === "zh";
   const tOps = useOpsT();
   const tData = useDataT();
@@ -296,7 +299,14 @@ export function DevStudioView({
     () =>
       activeScope === "extensions"
         ? [
-            { value: "plugins", label: tData("ext.center.tabTitle") },
+            {
+              value: "plugins",
+              label: localeReady
+                ? tData("ext.center.tabTitle")
+                : isZh
+                  ? "插件中心"
+                  : "Plugin Center",
+            },
             { value: "skills_mcp", label: isZh ? "技能与工具" : "Skills & Tools" },
           ]
         : [
@@ -307,7 +317,7 @@ export function DevStudioView({
             { value: "erp_compute", label: t("devStudio.tab.erpCompute") },
             { value: "sqpkg", label: t("devStudio.tab.sqpkg") },
           ],
-    [activeScope, t, tData, isZh],
+    [activeScope, localeReady, t, tData, isZh],
   );
 
   async function openReleasesModal(app: DevAppItem) {
@@ -649,15 +659,17 @@ export function DevStudioView({
 
         {/* TAB 0: Unified Plugin Center (fdbase.ext/v1) */}
         {tab === "plugins" && (
-          <PluginCenterTab
-            spaces={spaces}
-            selectedSpaceSlug={selectedSpaceSlug}
-            onSelectSpace={onSelectSpace}
-            refreshTick={refreshTick}
-            onOpenSkillsMcp={() => handleTabChange("skills_mcp")}
-            onOpenSqpkg={() => handleTabChange("sqpkg")}
-            onWorkspaceChanged={onWorkspaceChanged}
-          />
+          <Suspense fallback={tabFallback}>
+            <LazyPluginCenterTab
+              spaces={spaces}
+              selectedSpaceSlug={selectedSpaceSlug}
+              onSelectSpace={onSelectSpace}
+              refreshTick={refreshTick}
+              onOpenSkillsMcp={() => handleTabChange("skills_mcp")}
+              onOpenSqpkg={() => handleTabChange("sqpkg")}
+              onWorkspaceChanged={onWorkspaceChanged}
+            />
+          </Suspense>
         )}
 
         {/* TAB 1: Apps, Extensions & Lazy L1 Visual Block Composer */}

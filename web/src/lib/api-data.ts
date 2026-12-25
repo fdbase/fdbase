@@ -1,7 +1,7 @@
 import { useCallback } from "react";
 
 import { useI18n } from "@/lib/i18n";
-import { type ExtraDataKey, translateExtraData } from "@/lib/locales/extra-data";
+import type { ExtraDataKey } from "@/lib/locales/extra-data";
 import { meetingsApi } from "../api/meetings.ts";
 import { projectsApi } from "../api/projects.ts";
 import { tablesApi } from "../api/tables.ts";
@@ -1014,10 +1014,9 @@ export function sanitizeBatchOperationForServer(op: BatchOperation): BatchOperat
 }
 
 export function useDataT() {
-  const { locale } = useI18n();
+  const { t } = useI18n();
   return useCallback(
-    (key: ExtraDataKey, vars?: Record<string, string | number>) =>
-      translateExtraData(locale, key, vars),
-    [locale],
+    (key: ExtraDataKey, vars?: Record<string, string | number>) => t(key, vars),
+    [t],
   );
 }

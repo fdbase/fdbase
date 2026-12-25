@@ -98,6 +98,8 @@ export interface ApiRequestOptions {
   etag?: boolean;
   /** Broadcast global auth revocation on HTTP 401 (defaults to true for non-auth endpoints). */
   broadcastUnauthorized?: boolean;
+  /** Throw structured ApiError on non-2xx responses (defaults to true). */
+  throwOnError?: boolean;
 }
 
 export function isAbortError(err: unknown): boolean {
@@ -354,10 +356,68 @@ export async function requestResponse(
     ...(options?.signal && !init?.signal ? { signal: options.signal } : {}),
     ...(headers !== undefined ? { headers } : {}),
   });
-  if (!res.ok) {
+  if (!res.ok && options?.throwOnError !== false) {
     return throwResponseError(url, res, options);
   }
   return res;
+}
+
+export interface BlobResponseResult {
+  blob: Blob;
+  filename: string | null;
+  headers: Headers;
+}
+
+export function extractFilenameFromDisposition(disposition: string | null): string | null {
+  if (!disposition) return null;
+  const utf8Match = disposition.match(/filename\*\s*=\s*UTF-8''([^;]+)/i);
+  if (utf8Match?.[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1].trim().replace(/^["']|["']$/g, ""));
+    } catch {
+      return utf8Match[1].trim();
+    }
+  }
+  const match = disposition.match(/filename="?([^";]+)"?/i);
+  return match?.[1]?.trim() || null;
+}
+
+export async function requestBlob(
+  url: string,
+  init?: RequestInit,
+  options?: ApiRequestOptions,
+): Promise<BlobResponseResult> {
+  const res = await requestResponse(url, init, options);
+  const filename = extractFilenameFromDisposition(
+    res.headers?.get?.("Content-Disposition") ?? null,
+  );
+  const blob = await res.blob();
+  return { blob, filename, headers: res.headers };
+}
+
+export async function requestFormData<T>(
+  url: string,
+  formData: FormData,
+  init?: Omit<RequestInit, "body">,
+  options?: ApiRequestOptions,
+): Promise<T> {
+  const res = await requestResponse(
+    url,
+    {
+      method: "POST",
+      ...init,
+      body: formData,
+    },
+    options,
+  );
+  if (res.status === 204) {
+    return undefined as T;
+  }
+  const text = await res.text();
+  if (!text.trim()) {
+    return undefined as T;
+  }
+  return JSON.parse(text) as T;
 }
 
 export async function requestJSON<T>(

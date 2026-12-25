@@ -1,6 +1,6 @@
 import {
-  ApiError,
-  extractErrorMessage,
+  requestBlob,
+  requestFormData,
   requestJSON,
   signalInit,
   unwrapItems,
@@ -241,41 +241,36 @@ export const devstudioApi = {
     });
   },
 
-  async exportSqpkg(slug: string): Promise<{ blob: Blob; filename: string }> {
-    const res = await fetch(`/api/v1/spaces/${encodeURIComponent(slug)}/sqpkg/export`, {
-      method: "POST",
-      credentials: "include",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
-    });
-    if (!res.ok) {
-      const text = await res.text().catch(() => "");
-      const { message, detail } = extractErrorMessage(res.status, text);
-      throw new ApiError(res.status, message, detail);
-    }
-    const disposition = res.headers.get("Content-Disposition") ?? "";
-    const match = disposition.match(/filename="?([^";]+)"?/i);
-    const filename = match?.[1] || `${slug}.sqpkg.zip`;
-    const blob = await res.blob();
-    return { blob, filename };
+  async exportSqpkg(
+    slug: string,
+    options?: ApiRequestOptions,
+  ): Promise<{ blob: Blob; filename: string }> {
+    const { blob, filename } = await requestBlob(
+      `/api/v1/spaces/${encodeURIComponent(slug)}/sqpkg/export`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      },
+      options,
+    );
+    return { blob, filename: filename || `${slug}.sqpkg.zip` };
   },
 
-  async importSqpkg(slug: string, file: File): Promise<SqpkgImportResponse> {
+  async importSqpkg(
+    slug: string,
+    file: File,
+    options?: ApiRequestOptions,
+  ): Promise<SqpkgImportResponse> {
     const form = new FormData();
     form.append("file", file, file.name);
-    const res = await fetch(`/api/v1/spaces/${encodeURIComponent(slug)}/sqpkg/import`, {
-      method: "POST",
-      credentials: "include",
-      body: form,
-    });
-    if (!res.ok) {
-      const text = await res.text().catch(() => "");
-      const { message, detail } = extractErrorMessage(res.status, text);
-      throw new ApiError(res.status, message, detail);
-    }
-    const text = await res.text();
-    if (!text.trim()) return { imported: true, safe: true };
-    return JSON.parse(text) as SqpkgImportResponse;
+    const parsed = await requestFormData<SqpkgImportResponse | undefined>(
+      `/api/v1/spaces/${encodeURIComponent(slug)}/sqpkg/import`,
+      form,
+      undefined,
+      options,
+    );
+    return parsed ?? { imported: true, safe: true };
   },
 
   async buildL2App(appId: string, payload: BuildL2AppRequest): Promise<L2BuildResult> {

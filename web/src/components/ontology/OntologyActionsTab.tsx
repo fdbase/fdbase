@@ -1,5 +1,5 @@
 import { CheckCircle2, Clock, FlaskConical, Play, ShieldCheck } from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   ontologyApi,
@@ -15,6 +15,7 @@ import { TONE_ICON_STROKE } from "@/components/ui/icon-constants";
 import { ToneInput } from "@/components/ui/input";
 import { ToneL2Disclosure } from "@/components/ui/l2-disclosure";
 import { ToneTextarea } from "@/components/ui/textarea";
+import { createAbortRegistry, isAbortError } from "@/lib/http";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
 import type { FdbNavigateHandler } from "@/lib/navigation";
@@ -87,8 +88,24 @@ export function OntologyActionsTab({
     lastResult: null,
     execError: null,
   });
-  const [submittingMode, setSubmittingMode] = useState<"dry_run" | "execute" | null>(null);
+  const [submittingState, setSubmittingState] = useState<{
+    scopeKey: string;
+    mode: "dry_run" | "execute";
+  } | null>(null);
+  const abortRef = useRef(createAbortRegistry());
 
+  useEffect(() => {
+    const reg = abortRef.current;
+    return () => {
+      reg.abortAll();
+    };
+  }, []);
+
+  useEffect(() => {
+    abortRef.current.abort("execute");
+  }, [actionScopeKey]);
+
+  const submittingMode = submittingState?.scopeKey === actionScopeKey ? submittingState.mode : null;
   const paramValues =
     formState.scopeKey === actionScopeKey ? formState.paramValues : defaultParamValues;
   const reason = formState.scopeKey === actionScopeKey ? formState.reason : "";
@@ -98,7 +115,9 @@ export function OntologyActionsTab({
   const runAction = useCallback(
     async (dryRun: boolean) => {
       if (!activeAction) return;
-      setSubmittingMode(dryRun ? "dry_run" : "execute");
+      const signal = abortRef.current.next("execute");
+      const trimmedReason = reason.trim();
+      setSubmittingState({ scopeKey: actionScopeKey, mode: dryRun ? "dry_run" : "execute" });
       setFormState((prev) => ({
         scopeKey: actionScopeKey,
         paramValues: prev.scopeKey === actionScopeKey ? prev.paramValues : defaultParamValues,
@@ -108,13 +127,18 @@ export function OntologyActionsTab({
       }));
       try {
         const params = buildActionPayload(activeAction.parameters, paramValues);
-        const res = await ontologyApi.executeAction({
-          space_slug: spaceSlug,
-          namespace,
-          action_type: activeAction.id,
-          params,
-          dry_run: dryRun,
-        });
+        const res = await ontologyApi.executeAction(
+          {
+            space_slug: spaceSlug,
+            namespace,
+            action_type: activeAction.id,
+            params,
+            dry_run: dryRun,
+            ...(trimmedReason ? { reason: trimmedReason } : {}),
+          },
+          { signal },
+        );
+        if (signal.aborted) return;
         setFormState((prev) => ({
           scopeKey: actionScopeKey,
           paramValues: prev.scopeKey === actionScopeKey ? prev.paramValues : paramValues,
@@ -123,6 +147,7 @@ export function OntologyActionsTab({
           execError: null,
         }));
       } catch (err) {
+        if (signal.aborted || isAbortError(err)) return;
         const presented = formatHumanError(err, t);
         setFormState((prev) => ({
           scopeKey: actionScopeKey,
@@ -135,7 +160,9 @@ export function OntologyActionsTab({
           },
         }));
       } finally {
-        setSubmittingMode(null);
+        if (!signal.aborted) {
+          setSubmittingState((prev) => (prev?.scopeKey === actionScopeKey ? null : prev));
+        }
       }
     },
     [

@@ -553,6 +553,7 @@ export function SpacesView({
   }
 
   function handleAskAiAboutFile(relPath: string) {
+    if (!shellCaps.isNavEnabled("hub")) return;
     if (onNavigateUri) {
       const uri = buildFileFdbUri(space.slug, relPath);
       const prompt = td("vault.ext.askAiFilePrompt", { uri });
@@ -747,19 +748,21 @@ export function SpacesView({
               />
               {t("vault.newDoc")}
             </ToneButton>
-            <ToneButton
-              variant="secondary"
-              size="sm"
-              className="tone-touch-target"
-              onClick={() => onStartAgentInSpace(space.slug)}
-            >
-              <MessageSquarePlus
-                className="h-3.5 w-3.5"
-                strokeWidth={TONE_ICON_STROKE}
-                absoluteStrokeWidth
-              />
-              {t("vault.askAssistant")}
-            </ToneButton>
+            {shellCaps.isNavEnabled("hub") && (
+              <ToneButton
+                variant="secondary"
+                size="sm"
+                className="tone-touch-target"
+                onClick={() => onStartAgentInSpace(space.slug)}
+              >
+                <MessageSquarePlus
+                  className="h-3.5 w-3.5"
+                  strokeWidth={TONE_ICON_STROKE}
+                  absoluteStrokeWidth
+                />
+                {t("vault.askAssistant")}
+              </ToneButton>
+            )}
             <ToneTooltip content={t("vault.refreshDir")}>
               <ToneButton
                 variant="ghost"

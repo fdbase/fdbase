@@ -471,14 +471,27 @@ export function TablesGrid({
   );
 
   // Column resize via Pointer Events (zero third-party DnD/table dependency)
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      resizeCleanupRef.current?.();
+      resizeCleanupRef.current = null;
+    };
+  }, []);
+
   const startColumnResize = useCallback(
     (e: ReactPointerEvent<HTMLDivElement>, field: TableField) => {
       e.preventDefault();
       e.stopPropagation();
+      resizeCleanupRef.current?.();
+      resizeCleanupRef.current = null;
+
       const startX = e.clientX;
       const startWidth = getColWidth(field);
       setResizingKey(field.field_key);
       let latestWidth = startWidth;
+      let cleanedUp = false;
 
       const onMove = (ev: PointerEvent) => {
         const next = clampColumnResizeWidth(startWidth, ev.clientX - startX);
@@ -486,10 +499,19 @@ export function TablesGrid({
         setLiveWidths((prev) => ({ ...prev, [field.field_key]: next }));
       };
 
-      const onUp = () => {
+      const cleanupListeners = () => {
+        if (cleanedUp) return;
+        cleanedUp = true;
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
         window.removeEventListener("pointercancel", onUp);
+        if (resizeCleanupRef.current === cleanupListeners) {
+          resizeCleanupRef.current = null;
+        }
+      };
+
+      const onUp = () => {
+        cleanupListeners();
         setResizingKey(null);
         setLiveWidths((prev) => {
           const next = { ...prev };
@@ -501,6 +523,7 @@ export function TablesGrid({
         }
       };
 
+      resizeCleanupRef.current = cleanupListeners;
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
       window.addEventListener("pointercancel", onUp);

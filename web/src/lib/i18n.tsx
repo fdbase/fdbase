@@ -26,19 +26,17 @@ const BOOT_FALLBACK: Record<AppLocale, Partial<Record<TranslationKey, string>>> 
     "common.loading": "正在加载…",
     "common.cancel": "取消",
     "nav.connecting": "正在连接服务…",
-    "nav.hub": "AI 指挥中心",
     "errorBoundary.title": "页面暂时无法显示",
     "errorBoundary.retry": "重新加载",
-    "errorBoundary.goHome": "返回 AI 指挥中心",
+    "errorBoundary.goHome": "返回首页",
   },
   en: {
     "common.loading": "Loading…",
     "common.cancel": "Cancel",
     "nav.connecting": "Connecting…",
-    "nav.hub": "AI Hub",
     "errorBoundary.title": "This page ran into a problem",
     "errorBoundary.retry": "Reload view",
-    "errorBoundary.goHome": "Back to AI Hub",
+    "errorBoundary.goHome": "Back to home",
   },
 };
 

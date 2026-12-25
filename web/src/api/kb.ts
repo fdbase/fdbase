@@ -1,7 +1,6 @@
 import {
-  ApiError,
-  extractErrorMessage,
   requestJSON,
+  requestResponse,
   signalInit,
   unwrapItems,
   type ApiRequestOptions,
@@ -151,23 +150,24 @@ export const kbApi = {
     );
   },
 
-  async uploadPart(slug: string, uploadId: string, partNumber: number, chunk: Blob): Promise<void> {
-    const res = await fetch(
+  async uploadPart(
+    slug: string,
+    uploadId: string,
+    partNumber: number,
+    chunk: Blob,
+    options?: ApiRequestOptions,
+  ): Promise<void> {
+    await requestResponse(
       `/api/v1/spaces/${encodeURIComponent(slug)}/uploads/${encodeURIComponent(uploadId)}/parts/${encodeURIComponent(String(partNumber))}`,
       {
         method: "PUT",
-        credentials: "include",
         headers: {
           "Content-Type": "application/octet-stream",
         },
         body: chunk,
       },
+      options,
     );
-    if (!res.ok) {
-      const text = await res.text().catch(() => "");
-      const { message, detail } = extractErrorMessage(res.status, text);
-      throw new ApiError(res.status, message, detail);
-    }
   },
 
   completeUpload(slug: string, uploadId: string): Promise<UploadCompleteResponse> {

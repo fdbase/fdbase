@@ -1,7 +1,6 @@
 import {
-  ApiError,
-  extractErrorMessage,
   requestJSON,
+  requestResponse,
   signalInit,
   unwrapItems,
   type ApiRequestOptions,
@@ -250,18 +249,7 @@ export const calendarApi = {
     opts?: ApiRequestOptions & { start?: string; end?: string },
   ): Promise<string> {
     const url = this.getCalendarExportIcsUrl(calendarId, opts);
-    const res = await fetch(url, {
-      credentials: "include",
-      ...signalInit(opts),
-    });
-    if (!res.ok) {
-      const text = await res.text().catch(() => "");
-      const { message, detail, code, params, validationErrors } = extractErrorMessage(
-        res.status,
-        text,
-      );
-      throw new ApiError(res.status, message, detail, code, params, validationErrors);
-    }
+    const res = await requestResponse(url, undefined, opts);
     return res.text();
   },
 };

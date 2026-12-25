@@ -15,7 +15,11 @@ import { useI18n } from "@/lib/i18n";
 import type { NavKey } from "@/lib/navigation";
 import { toneCn } from "@/lib/tone-cn";
 import { resolveSlotLabel } from "@/shell/builtin-plugins";
-import type { ShellNavBadgeContext, ShellSlotEntry } from "@/shell/plugin-registry";
+import {
+  type ShellNavBadgeContext,
+  type ShellSlotEntry,
+  useShellCapabilities,
+} from "@/shell/plugin-registry";
 import type { AuthMeResponse, SpaceSummary, SystemInfo } from "@/types";
 
 export interface ShellSidebarProps {
@@ -64,6 +68,7 @@ export function ShellSidebar({
   onOpenCreateSpace,
 }: ShellSidebarProps) {
   const { locale, toneLocale, brandName, t } = useI18n();
+  const shellCapabilities = useShellCapabilities();
   const compact = !inSheet && collapsed;
   const displayName = auth?.user.display_name || auth?.user.username || brandName;
   const secondaryLabel = auth?.org.name || (sysInfo?.version ?? "");
@@ -71,7 +76,9 @@ export function ShellSidebar({
   const { pendingApprovalsCount, showL0UpdateDot, hasSecurityUpdateAlert } = badgeContext;
 
   const resolveSpaceSwitchNav = (): NavKey => {
-    const spacesFallback: NavKey = routeSlots.some((r) => r.navKey === "spaces") ? "spaces" : "hub";
+    const spacesFallback: NavKey = routeSlots.some((r) => r.navKey === "spaces")
+      ? "spaces"
+      : shellCapabilities.defaultNav;
     const route = routeSlots.find((r) => r.navKey === activeNav);
     if (route && route.keepNavOnSpaceSwitch === false) return spacesFallback;
     if (activeNav === "settings" || activeNav === "approvals" || activeNav === "dashboard") {
@@ -450,7 +457,7 @@ export function ShellSidebar({
             <ToneButton
               variant="ghost"
               size="md"
-              onClick={() => onNavigate("hub")}
+              onClick={() => onNavigate(shellCapabilities.defaultNav)}
               aria-label={t("nav.goHome", { brand: brandName })}
               className="tone-pressable h-auto w-full justify-center px-0 py-1 font-normal"
             >
@@ -463,7 +470,7 @@ export function ShellSidebar({
           <ToneButton
             variant="ghost"
             size="md"
-            onClick={() => onNavigate("hub")}
+            onClick={() => onNavigate(shellCapabilities.defaultNav)}
             aria-label={t("nav.goHome", { brand: brandName })}
             className="tone-pressable h-auto w-full justify-start gap-2.5 px-2 py-1 font-normal"
           >
