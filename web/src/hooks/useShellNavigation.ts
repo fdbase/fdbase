@@ -1,4 +1,12 @@
-import { type Dispatch, type MutableRefObject, type SetStateAction, useCallback } from "react";
+import {
+  type Dispatch,
+  type MutableRefObject,
+  type SetStateAction,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 
 import { getDesktopBridge } from "@/lib/desktop-bridge";
 import {
@@ -7,12 +15,19 @@ import {
   type NavKey,
   serializeHashRoute,
 } from "@/lib/navigation";
-import { resolveNavFromUri } from "@/shell/app-shell-utils";
-import type { ShellCapabilitiesSnapshot } from "@/shell/plugin-registry";
+import {
+  type RouteStateSlice,
+  hasUnresolvedHashRoute,
+  reparseHashAfterManifestLoad,
+  resolveNavFromUri,
+} from "@/shell/app-shell-utils";
+import type { ShellCapabilitiesContextValue } from "@/shell/plugin-registry";
 import type { SpaceSummary } from "@/types";
 
 export interface UseShellNavigationParams {
-  shellCapabilitiesRef: MutableRefObject<ShellCapabilitiesSnapshot>;
+  initialRawHash: string;
+  shellCapabilities: ShellCapabilitiesContextValue;
+  shellCapabilitiesRef: MutableRefObject<ShellCapabilitiesContextValue>;
   selectedSpaceSlugRef: MutableRefObject<string>;
   spacesRef: MutableRefObject<SpaceSummary[]>;
   setSelectedSpaceSlug: Dispatch<SetStateAction<string>>;
@@ -26,6 +41,8 @@ export interface UseShellNavigationParams {
 }
 
 export function useShellNavigation({
+  initialRawHash,
+  shellCapabilities,
   shellCapabilitiesRef,
   selectedSpaceSlugRef,
   spacesRef,
@@ -38,6 +55,31 @@ export function useShellNavigation({
   setRouteSubTarget,
   setRouteQuery,
 }: UseShellNavigationParams) {
+  const [pendingDeepLinkHash, setPendingDeepLinkHash] = useState<string | null>(() =>
+    hasUnresolvedHashRoute(initialRawHash) ? initialRawHash : null,
+  );
+
+  const applyRouteSlice = useCallback(
+    (slice: RouteStateSlice) => {
+      setActiveNav(slice.activeNav);
+      if (slice.spaceSlug) setSelectedSpaceSlug(slice.spaceSlug);
+      setVaultTargetFile(slice.vaultTargetFile);
+      setRouteTargetId(slice.routeTargetId);
+      setRouteSubTarget(slice.routeSubTarget);
+      setRouteQuery(slice.routeQuery);
+      if (slice.lastVaultNav) setLastVaultNav(slice.lastVaultNav);
+    },
+    [
+      setActiveNav,
+      setLastVaultNav,
+      setRouteQuery,
+      setRouteSubTarget,
+      setRouteTargetId,
+      setSelectedSpaceSlug,
+      setVaultTargetFile,
+    ],
+  );
+
   const syncHash = useCallback((route: HashRoute, opts?: { replace?: boolean }) => {
     if (typeof window === "undefined") return;
     const nextHash = serializeHashRoute(route);
@@ -49,6 +91,37 @@ export function useShellNavigation({
       }
     }
   }, []);
+
+  const resolvedPendingSlice = useMemo(
+    () =>
+      pendingDeepLinkHash && shellCapabilities.manifestLoaded
+        ? reparseHashAfterManifestLoad(pendingDeepLinkHash, (s) =>
+            shellCapabilities.registry.resolveNavFromSlug(s),
+          )
+        : null,
+    [pendingDeepLinkHash, shellCapabilities],
+  );
+
+  // Re-parse unresolved deep-link hash (e.g. #/<external-plugin>/<subpath>) once ui-manifest loads
+  useEffect(() => {
+    if (!pendingDeepLinkHash) return;
+    return shellCapabilities.registry.subscribe(() => {
+      if (typeof window !== "undefined" && window.location.hash !== pendingDeepLinkHash) {
+        setPendingDeepLinkHash(null);
+        return;
+      }
+      if (!shellCapabilities.registry.getCapabilitiesSnapshot().manifestLoaded) return;
+      const slice = reparseHashAfterManifestLoad(pendingDeepLinkHash, (s) =>
+        shellCapabilities.registry.resolveNavFromSlug(s),
+      );
+      if (slice) {
+        applyRouteSlice(slice);
+        setPendingDeepLinkHash(null);
+      }
+    });
+  }, [applyRouteSlice, pendingDeepLinkHash, shellCapabilities.registry]);
+
+  const clearPendingDeepLink = useCallback(() => setPendingDeepLinkHash(null), []);
 
   const navigateTo = useCallback(
     (
@@ -124,5 +197,13 @@ export function useShellNavigation({
     [navigateTo, selectedSpaceSlugRef, spacesRef],
   );
 
-  return { syncHash, navigateTo, handleNavigateUri };
+  return {
+    pendingDeepLinkHash,
+    resolvedPendingSlice,
+    applyRouteSlice,
+    clearPendingDeepLink,
+    syncHash,
+    navigateTo,
+    handleNavigateUri,
+  };
 }

@@ -11,6 +11,7 @@ import {
 
 import {
   IFRAME_SANDBOX_ATTR,
+  type IframeRouteStateSnapshot,
   type IframeRpcChannelHost,
   type IframeRpcContextSnapshot,
   createIframeRpcChannelHost,
@@ -138,6 +139,37 @@ export function SandboxedSlotIframe({
   useEffect(() => {
     rpcContextRef.current = enrichedRpcContext;
   }, [enrichedRpcContext]);
+
+  const routeStateSnapshot = useMemo<IframeRouteStateSnapshot>(
+    () => ({
+      navKey: enrichedRpcContext.navKey ?? "",
+      spaceSlug: enrichedRpcContext.file?.spaceSlug ?? enrichedRpcContext.spaceSlug ?? "",
+      routeTargetId: enrichedRpcContext.routeTargetId ?? null,
+      routeSubTarget: enrichedRpcContext.routeSubTarget ?? null,
+      routeQuery: enrichedRpcContext.routeQuery ?? null,
+    }),
+    [
+      enrichedRpcContext.file?.spaceSlug,
+      enrichedRpcContext.navKey,
+      enrichedRpcContext.routeQuery,
+      enrichedRpcContext.routeSubTarget,
+      enrichedRpcContext.routeTargetId,
+      enrichedRpcContext.spaceSlug,
+    ],
+  );
+  const routeStateSig = useMemo(() => JSON.stringify(routeStateSnapshot), [routeStateSnapshot]);
+  const lastPushedRouteSigRef = useRef<string>(routeStateSig);
+
+  // Push live route_state_changed updates over the bound MessagePort whenever host route
+  // state changes (e.g. browser back/forward, space switch, or fdb:// deep link).
+  useEffect(() => {
+    if (routeStateSig === lastPushedRouteSigRef.current) return;
+    lastPushedRouteSigRef.current = routeStateSig;
+    const el = iframeRef.current;
+    const host = el ? activeHostsRef.current.get(el) : undefined;
+    if (!host || host.getState() !== "bound") return;
+    host.pushRouteState(routeStateSnapshot);
+  }, [activeHostsRef, routeStateSig, routeStateSnapshot]);
 
   // Push live theme_state_changed updates over the bound MessagePort whenever the host toggles
   // light/dark mode or reloads Tone/brand CSS variables on documentElement.

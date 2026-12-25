@@ -400,6 +400,24 @@ function resolveHashFormat(nav: NavKey): "standard" | "spaces" | "tables" {
   );
 }
 
+export function extractHashRouteSlug(hash: string): string | null {
+  const cleaned = hash.replace(/^#\/?/, "").trim();
+  if (!cleaned) return null;
+  const qIdx = cleaned.indexOf("?");
+  const pathPart = qIdx !== -1 ? cleaned.slice(0, qIdx) : cleaned;
+  const firstSeg = pathPart
+    .split("/")
+    .filter((s) => s.length > 0)
+    .map(safeDecode)[0];
+  return firstSeg ? firstSeg.toLowerCase() : null;
+}
+
+export function isKnownHashRouteSlug(slug: string): boolean {
+  const lower = slug.trim().toLowerCase();
+  if (!lower) return false;
+  return Boolean(activeNavigationResolver?.resolveNavFromSlug(lower) ?? FALLBACK_NAV_SLUGS[lower]);
+}
+
 export function parseHashRoute(hash: string): HashRoute {
   const cleaned = hash.replace(/^#\/?/, "").trim();
   if (!cleaned) return { nav: resolveDefaultNav() };
@@ -490,7 +508,16 @@ export function serializeHashRoute(route: HashRoute): string {
       }
     }
   } else if (route.target) {
-    parts.push(encodeURIComponent(route.target));
+    const encodedTarget = route.target
+      .replace(/^\/+/, "")
+      .split("/")
+      .filter(Boolean)
+      .map((seg) => encodeURIComponent(seg))
+      .join("/");
+    if (encodedTarget) parts.push(encodedTarget);
+    if (route.subTarget) {
+      parts.push(encodeURIComponent(route.subTarget));
+    }
   }
 
   let hash = `#/${parts.join("/")}`;

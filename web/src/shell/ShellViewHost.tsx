@@ -8,6 +8,7 @@ import {
   IFRAME_SANDBOX_ATTR,
   type IframeResourceDrawerRequest,
   type IframeRpcChannelHost,
+  type IframeSyncRouteRequest,
   createIframeRpcChannelHost,
   resolveSafeBoundPluginSlug,
   validateIframeEntryUrl,
@@ -88,7 +89,17 @@ function ShellViewHostInner() {
     onRefreshWorkspace,
     onOpenCreateSpace,
   } = useShellSpace();
-  const { activeNav, onNavigateUri } = useShellNavigation();
+  const {
+    activeNav,
+    routeTargetId,
+    routeSubTarget,
+    routeQuery,
+    setRouteTargetId,
+    setRouteSubTarget,
+    setRouteQuery,
+    syncHash,
+    onNavigateUri,
+  } = useShellNavigation();
   const shellCapabilities = useShellCapabilities();
   const visibleRoutes = useVisibleShellSlots("view.route");
   const workspaceNavSlots = useVisibleShellSlots("nav.workspace");
@@ -114,7 +125,11 @@ function ShellViewHostInner() {
     [activeNav, opsNavSlots, workspaceNavSlots],
   );
 
-  const hasLocalViewRenderer = Boolean(exactActiveRoute?.component || exactActiveRoute?.renderView);
+  const preferRemoteView = Boolean(
+    exactActiveRoute?.overrideBuiltin || activeNavEntry?.overrideBuiltin,
+  );
+  const hasLocalViewRenderer =
+    !preferRemoteView && Boolean(exactActiveRoute?.component || exactActiveRoute?.renderView);
 
   // Remote L1 Tone IR or L2/L3 iframe view contributed by a third-party extension via ui-manifest
   const remoteEntryUrl = exactActiveRoute?.entryUrl ?? activeNavEntry?.entryUrl;
@@ -149,8 +164,33 @@ function ShellViewHostInner() {
     () => ({
       locale,
       spaceSlug: selectedSpaceSlug,
+      navKey: activeNav,
+      routeTargetId,
+      routeSubTarget,
+      routeQuery,
       ...(boundPluginSlug ? { boundPluginSlug } : {}),
       onNavigateUri,
+      syncHash,
+      onSyncRoute: (req: IframeSyncRouteRequest) => {
+        const nextSpace = req.spaceSlug || selectedSpaceSlug;
+        const nextTarget = req.target === undefined ? routeTargetId : req.target;
+        const nextSubTarget = req.subTarget === undefined ? routeSubTarget : req.subTarget;
+        const nextQuery =
+          req.query === undefined ? routeQuery : req.query ? { ...req.query } : null;
+        if (req.target !== undefined) setRouteTargetId(nextTarget);
+        if (req.subTarget !== undefined) setRouteSubTarget?.(nextSubTarget);
+        if (req.query !== undefined) setRouteQuery(nextQuery);
+        syncHash(
+          {
+            nav: activeNav,
+            spaceSlug: nextSpace,
+            target: nextTarget ?? undefined,
+            subTarget: nextSubTarget ?? undefined,
+            query: nextQuery ?? undefined,
+          },
+          { replace: req.replace ?? true },
+        );
+      },
       onOpenResourceDrawer: (req: IframeResourceDrawerRequest) => {
         shellPluginRegistry.openResourceDrawer({
           uri: req.uri,
@@ -161,7 +201,20 @@ function ShellViewHostInner() {
         });
       },
     }),
-    [boundPluginSlug, locale, onNavigateUri, selectedSpaceSlug],
+    [
+      activeNav,
+      boundPluginSlug,
+      locale,
+      onNavigateUri,
+      routeQuery,
+      routeSubTarget,
+      routeTargetId,
+      selectedSpaceSlug,
+      setRouteQuery,
+      setRouteSubTarget,
+      setRouteTargetId,
+      syncHash,
+    ],
   );
 
   if (isRemoteL1BlockView) {
@@ -215,9 +268,14 @@ function ShellViewHostInner() {
       );
     }
     const title =
-      (locale.toLowerCase().startsWith("zh") ? activeNavEntry?.titleZh : activeNavEntry?.title) ??
+      (locale.toLowerCase().startsWith("zh")
+        ? (exactActiveRoute?.titleZh ?? activeNavEntry?.titleZh)
+        : (exactActiveRoute?.title ?? activeNavEntry?.title)) ??
+      exactActiveRoute?.title ??
       activeNavEntry?.title ??
       activeNav;
+    const isFullHeightIframe =
+      (exactActiveRoute?.fullHeight ?? activeNavEntry?.fullHeight) !== false;
     return (
       <SandboxedSlotIframe
         entryUrl={safeRemoteEntryUrl}
@@ -229,6 +287,12 @@ function ShellViewHostInner() {
         iframeHostsRef={iframeHostsRef}
         createChannelHost={createIframeRpcChannelHost}
         onLoad={() => undefined}
+        className={
+          isFullHeightIframe
+            ? "flex h-full min-h-0 flex-1 flex-col overflow-hidden rounded-[var(--tone-radius-lg)] border border-[var(--tone-border)] bg-[var(--tone-bg-surface)]"
+            : undefined
+        }
+        frameClassName={isFullHeightIframe ? "h-full min-h-0 w-full flex-1 border-0" : undefined}
       />
     );
   }

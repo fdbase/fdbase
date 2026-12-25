@@ -18,6 +18,7 @@ export {
   shellPluginRegistry,
   type AnyShellSlotKind,
   type HostUISlotKind,
+  type RemoteViewPrecedence,
   type ResourceDrawerTarget,
   type ShellCapabilitiesContextValue,
   type ShellCapabilitiesSnapshot,
