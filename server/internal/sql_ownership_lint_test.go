@@ -94,6 +94,8 @@ var knownDomainTables = map[string]string{
 	"voiceprint_prototypes":    "internal/modules/meetings",
 	"asr_glossary_terms":       "internal/modules/meetings",
 	"asr_evolution_candidates": "internal/modules/meetings",
+	"capture_sessions":         "internal/modules/meetings",
+	"audio_segments":           "internal/modules/meetings",
 
 	// Module: calendar (`mod-calendar`)
 	"calendars":                    "internal/modules/calendar",

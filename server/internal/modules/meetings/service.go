@@ -653,7 +653,9 @@ const meetingSelectColumns = `
 	COALESCE(m.raw_segments_json, '[]'::jsonb), COALESCE(m.speaker_centroids_json, '{}'::jsonb), COALESCE(m.speaker_matches_json, '{}'::jsonb),
 	m.template_key, m.project_id::text,
 	m.consent_mode, m.consent_ack_at, m.retention_policy, m.purge_raw_at, m.raw_purged_at,
-	m.duration_sec, m.created_by::text, m.created_at, m.updated_at
+	m.duration_sec, m.created_by::text,
+	m.promoted_from_meeting_id::text, m.promoted_by::text, m.promoted_at, m.capture_session_id::text,
+	m.created_at, m.updated_at
 `
 
 // ListMeetings lists meetings belonging to a space ordered newest-first. Always returns a non-nil slice.
@@ -914,6 +916,7 @@ type rowScanner interface {
 func scanMeetingRow(row rowScanner) (Meeting, error) {
 	var m Meeting
 	var audioPtr, projectPtr, createdByPtr *string
+	var promotedFromPtr, promotedByPtr, captureSessionPtr *string
 	var rawSummary, rawActions, rawSegments, rawChapters, rawKeywords []byte
 	var rawOrigSegments, rawCentroids, rawMatches []byte
 	if err := row.Scan(
@@ -926,7 +929,9 @@ func scanMeetingRow(row rowScanner) (Meeting, error) {
 		&rawOrigSegments, &rawCentroids, &rawMatches,
 		&m.TemplateKey, &projectPtr,
 		&m.ConsentMode, &m.ConsentAckAt, &m.RetentionPolicy, &m.PurgeRawAt, &m.RawPurgedAt,
-		&m.DurationSec, &createdByPtr, &m.CreatedAt, &m.UpdatedAt,
+		&m.DurationSec, &createdByPtr,
+		&promotedFromPtr, &promotedByPtr, &m.PromotedAt, &captureSessionPtr,
+		&m.CreatedAt, &m.UpdatedAt,
 	); err != nil {
 		return Meeting{}, err
 	}
@@ -941,6 +946,15 @@ func scanMeetingRow(row rowScanner) (Meeting, error) {
 	}
 	if createdByPtr != nil {
 		m.CreatedBy = *createdByPtr
+	}
+	if promotedFromPtr != nil {
+		m.PromotedFromMeetingID = *promotedFromPtr
+	}
+	if promotedByPtr != nil {
+		m.PromotedBy = *promotedByPtr
+	}
+	if captureSessionPtr != nil {
+		m.CaptureSessionID = *captureSessionPtr
 	}
 	if m.AudioFileID != "" && m.RawPurgedAt == nil {
 		m.AudioURL = fmt.Sprintf("/api/v1/meetings/%s/audio", m.ID)

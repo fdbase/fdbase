@@ -782,7 +782,9 @@ func (s *Service) IngestTranscript(ctx context.Context, in IngestInput) (*Meetin
 			COALESCE(raw_segments_json, '[]'::jsonb), COALESCE(speaker_centroids_json, '{}'::jsonb), COALESCE(speaker_matches_json, '{}'::jsonb),
 			template_key, project_id::text,
 			consent_mode, consent_ack_at, retention_policy, purge_raw_at, raw_purged_at,
-			duration_sec, created_by::text, created_at, updated_at
+			duration_sec, created_by::text,
+			promoted_from_meeting_id::text, promoted_by::text, promoted_at, capture_session_id::text,
+			created_at, updated_at
 	`,
 		orgID, spaceID, title, source,
 		status, progressPct, strings.TrimSpace(in.StageMessage), strings.TrimSpace(in.ErrorMessage), strings.TrimSpace(in.ASRModel),
