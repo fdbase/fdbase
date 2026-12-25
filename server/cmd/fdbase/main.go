@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -297,6 +296,8 @@ func run(ctx context.Context, args []string, env cliEnv) int {
 		return cmdUpdate(ctx, env, opts, subArgs)
 	case "backup":
 		return cmdBackup(ctx, env, opts, subArgs)
+	case "migrate-adopt-external":
+		return cmdMigrateAdoptExternal(ctx, env, opts, subArgs)
 	case "workflow":
 		return cmdWorkflow(ctx, env, opts, subArgs)
 	case "project":
@@ -368,6 +369,7 @@ Platform, Extension & Module Commands (M4-M8):
   backup create [--label <t>] [--require-full-dump]       Create a PG17 backup archive (/api/v1/ops/backups)
   backup list [--json|--table]                            List PG17 backup archives
   backup verify <id> [--json]                             Verify SHA-256 and archive integrity of a backup
+  migrate-adopt-external --plugin <slug> [--dry-run] [--rollback]  Zero-downtime PG SET SCHEMA external table adoption/rollback
   node list                                               List heterogeneous compute pool nodes
   mcp [--endpoint <url>] [--server <url>] [--token <tok>] Run stdio-to-Streamable-HTTP MCP bridge (/api/v1/mcp)
   workflow list --space <slug>                            List space workflows
@@ -1681,21 +1683,6 @@ func probeSpillDir(tmpDir string) error {
 		return errors.New("spill dir nonce mismatch")
 	}
 	return nil
-}
-
-func probeCommand(ctx context.Context, bin string, args ...string) (string, error) {
-	path, err := exec.LookPath(bin)
-	if err != nil {
-		return "", err
-	}
-	cmdCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(cmdCtx, path, args...).Output()
-	if err != nil {
-		return "", err
-	}
-	firstLine := strings.SplitN(strings.TrimSpace(string(out)), "\n", 2)[0]
-	return firstLine, nil
 }
 
 func truncateString(s string, maxBytes int) string {

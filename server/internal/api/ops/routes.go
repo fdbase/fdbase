@@ -904,6 +904,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 	})
 
 	h.registerUpdateHumaRoutes(api)
+	h.registerAdoptExternalHumaRoutes(api)
 }
 
 func (h *Handler) requireOrgAdminIfUnscopedSpace(ctx context.Context, spaceSlug string) error {
