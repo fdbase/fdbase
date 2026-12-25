@@ -563,12 +563,26 @@ func (s *Service) PurgeExpiredRaw(ctx context.Context, now time.Time) (*PurgeRes
 				return res, errors.Join(errs...)
 			}
 
-			if c.audioFileID != "" && audioDeleter != nil {
-				if err := audioDeleter(ctx, c.spaceID, c.audioFileID); err != nil {
-					errs = append(errs, fmt.Errorf("meetings: delete audio file %s for meeting %s: %w", c.audioFileID, c.id, err))
-					continue
+			// Collect all associated capture_session audio_segments VFS files (primary + merged tracks)
+			// so burn_24h/burn_7d cascades zero-residual physical audio deletion across all tracks.
+			cascadeAudioIDs, cascadeErr := s.collectMeetingCascadeAudioFileIDs(ctx, c.id, c.audioFileID)
+			if cascadeErr != nil {
+				errs = append(errs, fmt.Errorf("meetings: collect cascade audio files for meeting %s: %w", c.id, cascadeErr))
+				continue
+			}
+			deleteFailed := false
+			if audioDeleter != nil {
+				for _, fid := range cascadeAudioIDs {
+					if err := audioDeleter(ctx, c.spaceID, fid); err != nil {
+						errs = append(errs, fmt.Errorf("meetings: delete audio file %s for meeting %s: %w", fid, c.id, err))
+						deleteFailed = true
+						break
+					}
+					res.AudioFilesDeleted++
 				}
-				res.AudioFilesDeleted++
+			}
+			if deleteFailed {
+				continue
 			}
 
 			purged, err := s.purgeMeetingRawMetadataTx(ctx, c.id, now)
@@ -672,10 +686,99 @@ func (s *Service) purgeMeetingRawMetadataTx(ctx context.Context, meetingID strin
 	if err != nil {
 		return false, fmt.Errorf("meetings: purge raw meeting %s: %w", meetingID, err)
 	}
+
+	// Cascade-clear linked capture_sessions (primary + merged dedup_group siblings) and audio_segments
+	// so zero raw audio file references, fingerprints, or raw transcript metadata survive burn_24h/burn_7d.
+	if _, err := tx.Exec(ctx, `
+		WITH target_sessions AS (
+			SELECT cs.id
+			FROM capture_sessions cs
+			WHERE cs.meeting_id = $1::uuid
+			   OR cs.id = (SELECT capture_session_id FROM meetings WHERE id = $1::uuid)
+			   OR cs.dedup_group_id IN (
+				   SELECT dedup_group_id FROM capture_sessions
+				   WHERE dedup_group_id IS NOT NULL
+				     AND (meeting_id = $1::uuid OR id = (SELECT capture_session_id FROM meetings WHERE id = $1::uuid))
+			   )
+		)
+		UPDATE audio_segments
+		SET vfs_file_id = NULL,
+		    audio_fingerprint = ''
+		WHERE session_id IN (SELECT id FROM target_sessions)
+	`, meetingID); err != nil {
+		return false, fmt.Errorf("meetings: cascade clear audio_segments for meeting %s: %w", meetingID, err)
+	}
+	if _, err := tx.Exec(ctx, `
+		WITH target_sessions AS (
+			SELECT cs.id
+			FROM capture_sessions cs
+			WHERE cs.meeting_id = $1::uuid
+			   OR cs.id = (SELECT capture_session_id FROM meetings WHERE id = $1::uuid)
+			   OR cs.dedup_group_id IN (
+				   SELECT dedup_group_id FROM capture_sessions
+				   WHERE dedup_group_id IS NOT NULL
+				     AND (meeting_id = $1::uuid OR id = (SELECT capture_session_id FROM meetings WHERE id = $1::uuid))
+			   )
+		)
+		UPDATE capture_sessions
+		SET metadata_json = metadata_json - 'segment_transcripts' - 'transcript_raw' - 'audio_fingerprint',
+		    updated_at = $2
+		WHERE id IN (SELECT id FROM target_sessions)
+	`, meetingID, now); err != nil {
+		return false, fmt.Errorf("meetings: cascade scrub capture_sessions for meeting %s: %w", meetingID, err)
+	}
+
 	if err := tx.Commit(ctx); err != nil {
 		return false, fmt.Errorf("meetings: commit purge raw tx %s: %w", meetingID, err)
 	}
 	return tag.RowsAffected() > 0, nil
+}
+
+func (s *Service) collectMeetingCascadeAudioFileIDs(ctx context.Context, meetingID, primaryAudioID string) ([]string, error) {
+	seen := make(map[string]struct{})
+	out := make([]string, 0, 4)
+	add := func(fid string) {
+		id := strings.TrimSpace(fid)
+		if id == "" {
+			return
+		}
+		if _, ok := seen[id]; ok {
+			return
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	add(primaryAudioID)
+
+	rows, err := s.pool.Query(ctx, `
+		WITH target_sessions AS (
+			SELECT cs.id
+			FROM capture_sessions cs
+			WHERE cs.meeting_id = $1::uuid
+			   OR cs.id = (SELECT capture_session_id FROM meetings WHERE id = $1::uuid)
+			   OR cs.dedup_group_id IN (
+				   SELECT dedup_group_id FROM capture_sessions
+				   WHERE dedup_group_id IS NOT NULL
+				     AND (meeting_id = $1::uuid OR id = (SELECT capture_session_id FROM meetings WHERE id = $1::uuid))
+			   )
+		)
+		SELECT DISTINCT seg.vfs_file_id::text
+		FROM audio_segments seg
+		WHERE seg.session_id IN (SELECT id FROM target_sessions)
+		  AND seg.vfs_file_id IS NOT NULL
+	`, meetingID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var fid string
+		if err := rows.Scan(&fid); err != nil {
+			return nil, err
+		}
+		add(fid)
+	}
+	return out, rows.Err()
 }
 
 // CreateRule creates a meeting `template` or cross-meeting `recipe` rule in `meeting_rules`.

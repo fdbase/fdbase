@@ -96,6 +96,7 @@ var knownDomainTables = map[string]string{
 	"asr_evolution_candidates": "internal/modules/meetings",
 	"capture_sessions":         "internal/modules/meetings",
 	"audio_segments":           "internal/modules/meetings",
+	"meeting_action_proposals": "internal/modules/meetings",
 
 	// Module: calendar (`mod-calendar`)
 	"calendars":                    "internal/modules/calendar",

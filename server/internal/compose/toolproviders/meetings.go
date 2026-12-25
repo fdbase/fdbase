@@ -47,8 +47,8 @@ func (p *MeetingsProvider) ListTools(_ context.Context, _ contracts.RunRequest) 
 		},
 		{
 			Name:        "transcript_query",
-			Description: "在当前空间的会议逐字稿与纪要中按关键词/说话人检索原话，返回精确毫秒证据锚点（fdb://...#t=start_ms-end_ms）。",
-			Parameters:  json.RawMessage(`{"type":"object","properties":{"query":{"type":"string","description":"检索关键词（支持中文/英文）"},"speaker":{"type":"string","description":"可选说话人过滤"},"limit":{"type":"integer","description":"最多返回命中条数，默认 10"}},"required":["query"]}`),
+			Description: "按 7 态诚实检索协议（found|truncated|not_found|disabled|privacy_off|no_permission|no_coverage）在当前空间的会议逐字稿与纪要中按关键词/说话人/UTC时间窗检索原话，返回精确毫秒证据锚点（fdb://...#t=start_ms-end_ms）与缺口区间（missing_intervals）。",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"query":{"type":"string","description":"检索关键词（支持中文/英文）"},"speaker":{"type":"string","description":"可选说话人过滤"},"from_utc_ms":{"type":"integer","description":"可选检索起始 UTC 毫秒时间戳（用于检测 capture_sessions.coverage_gaps 缺口）"},"to_utc_ms":{"type":"integer","description":"可选检索结束 UTC 毫秒时间戳"},"limit":{"type":"integer","description":"最多返回命中条数，默认 10"}},"required":["query"]}`),
 		},
 		{
 			Name:        "transcript_seek",
@@ -168,12 +168,14 @@ func (p *MeetingsProvider) execGet(ctx context.Context, meetingsSvc *meetings.Se
 	}
 	if len(m.Segments) > 0 {
 		sb.WriteString("## 逐字稿节选\n")
+		var segSB strings.Builder
 		for i, seg := range m.Segments {
 			if i >= 20 {
 				break
 			}
-			fmt.Fprintf(&sb, "- [%s] %s: %s (`%s#t=%d`)\n", seg.Timestamp, seg.SpeakerName, seg.Text, uri, seg.StartMS)
+			fmt.Fprintf(&segSB, "- [%s] %s: %s (`%s#t=%d-%d`)\n", seg.Timestamp, seg.SpeakerName, seg.Text, uri, seg.StartMS, seg.EndMS)
 		}
+		sb.WriteString(meetings.FormatUntrustedTranscriptBlock("meeting_get:"+m.ID, segSB.String()))
 	}
 	return contracts.ToolResult{
 		Content: strings.TrimSpace(sb.String()),
@@ -189,9 +191,11 @@ func (p *MeetingsProvider) execGet(ctx context.Context, meetingsSvc *meetings.Se
 
 func (p *MeetingsProvider) execTranscriptQuery(ctx context.Context, meetingsSvc *meetings.Service, inv contracts.ToolInvocation) (contracts.ToolResult, error) {
 	var args struct {
-		Query   string `json:"query"`
-		Speaker string `json:"speaker"`
-		Limit   int    `json:"limit"`
+		Query     string `json:"query"`
+		Speaker   string `json:"speaker"`
+		FromUTCMS *int64 `json:"from_utc_ms"`
+		ToUTCMS   *int64 `json:"to_utc_ms"`
+		Limit     int    `json:"limit"`
 	}
 	_ = json.Unmarshal(inv.Arguments, &args)
 	q := strings.TrimSpace(args.Query)
@@ -202,100 +206,57 @@ func (p *MeetingsProvider) execTranscriptQuery(ctx context.Context, meetingsSvc 
 	if limit <= 0 || limit > 30 {
 		limit = 10
 	}
-	mtgs, err := meetingsSvc.ListMeetingsFiltered(ctx, inv.SpaceID, meetings.ListMeetingsFilter{
-		Query:   q,
-		Speaker: strings.TrimSpace(args.Speaker),
-		Limit:   limit,
+	spaceSlug := resolveSlug(ctx, p.ResolveSpaceSlug, inv)
+	res, err := meetingsSvc.SearchMeetingsHonest(ctx, meetings.HonestSearchInput{
+		OrgID:       inv.OrgID,
+		SpaceID:     inv.SpaceID,
+		SpaceSlug:   spaceSlug,
+		ActorUserID: inv.UserID,
+		Query:       q,
+		Speaker:     strings.TrimSpace(args.Speaker),
+		FromUTCMS:   args.FromUTCMS,
+		ToUTCMS:     args.ToUTCMS,
+		Limit:       limit,
 	})
 	if err != nil {
 		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
-	if len(mtgs) == 0 {
-		return contracts.ToolResult{
-			Content: "未检索到匹配的会议原话。",
-			Data:    json.RawMessage(`{"status":"not_found","matches":[]}`),
-		}, nil
+
+	citations := make([]contracts.CitationRef, 0, len(res.Matches))
+	for _, h := range res.Matches {
+		citations = append(citations, contracts.CitationRef{
+			URI:     h.EvidenceURI,
+			Title:   h.MeetingTitle,
+			Kind:    "meeting",
+			Snippet: ClipRunes(h.Text, 160),
+		})
 	}
 
-	lowQ := strings.ToLower(q)
-	lowSpk := strings.ToLower(strings.TrimSpace(args.Speaker))
-	type matchItem struct {
-		MeetingID    string `json:"meeting_id"`
-		MeetingTitle string `json:"meeting_title"`
-		SegmentID    string `json:"segment_id,omitempty"`
-		Speaker      string `json:"speaker,omitempty"`
-		StartMS      int64  `json:"start_ms"`
-		EndMS        int64  `json:"end_ms"`
-		Timestamp    string `json:"timestamp"`
-		Text         string `json:"text"`
-		EvidenceURI  string `json:"evidence_uri"`
+	var content string
+	switch res.Status {
+	case meetings.HonestStatusFound, meetings.HonestStatusTruncated:
+		var rawSB strings.Builder
+		for _, h := range res.Matches {
+			fmt.Fprintf(&rawSB, "- **%s** [%s] %s: %s (`%s`)\n", h.MeetingTitle, h.Timestamp, h.Speaker, ClipRunes(h.Text, 180), h.EvidenceURI)
+		}
+		header := fmt.Sprintf("[honest_retrieval status=%s total_hits=%d truncated=%t]", res.Status, res.TotalHits, res.Truncated)
+		content = header + "\n" + meetings.FormatUntrustedTranscriptBlock("transcript_query", rawSB.String())
+	case meetings.HonestStatusNoCoverage:
+		content = fmt.Sprintf("[honest_retrieval status=no_coverage] 请求时段存在录音缺口或无录音覆盖（missing_intervals=%d），不得编造未录制内容。", len(res.MissingIntervals))
+	case meetings.HonestStatusPrivacyOff:
+		content = "[honest_retrieval status=privacy_off] 仅在未晋升的个人隐私空间存在可能相关会议，当前团队空间不可见。"
+	case meetings.HonestStatusNoPermission:
+		content = "[honest_retrieval status=no_permission] 无权检索目标空间会议。"
+	case meetings.HonestStatusDisabled:
+		content = "[honest_retrieval status=disabled] 会议检索模块已关闭。"
+	default:
+		content = "[honest_retrieval status=not_found] 未检索到匹配的会议原话。"
 	}
-	matches := make([]matchItem, 0, limit)
-	citations := make([]contracts.CitationRef, 0, limit)
-	var sb strings.Builder
 
-	for _, m := range mtgs {
-		slug := m.SpaceSlug
-		if slug == "" {
-			slug = resolveSlug(ctx, p.ResolveSpaceSlug, inv)
-		}
-		baseURI := fmt.Sprintf("fdb://%s/ext:meetings/meeting/%s", slug, m.ID)
-		matchedSeg := false
-		for _, seg := range m.Segments {
-			if lowSpk != "" && !strings.Contains(strings.ToLower(seg.SpeakerName+" "+seg.SpeakerID), lowSpk) {
-				continue
-			}
-			if !strings.Contains(strings.ToLower(seg.Text), lowQ) && !strings.Contains(strings.ToLower(seg.SpeakerName), lowQ) {
-				continue
-			}
-			matchedSeg = true
-			evURI := fmt.Sprintf("%s#t=%d-%d", baseURI, seg.StartMS, seg.EndMS)
-			matches = append(matches, matchItem{
-				MeetingID:    m.ID,
-				MeetingTitle: m.Title,
-				SegmentID:    seg.ID,
-				Speaker:      seg.SpeakerName,
-				StartMS:      seg.StartMS,
-				EndMS:        seg.EndMS,
-				Timestamp:    seg.Timestamp,
-				Text:         seg.Text,
-				EvidenceURI:  evURI,
-			})
-			fmt.Fprintf(&sb, "- **%s** [%s] %s: %s (`%s`)\n", m.Title, seg.Timestamp, seg.SpeakerName, ClipRunes(seg.Text, 180), evURI)
-			citations = append(citations, contracts.CitationRef{
-				URI:     evURI,
-				Title:   m.Title,
-				Kind:    "meeting",
-				Snippet: ClipRunes(seg.Text, 160),
-			})
-			if len(matches) >= limit {
-				break
-			}
-		}
-		if !matchedSeg && len(matches) < limit {
-			snip := ClipRunes(CollapseWhitespace(firstNonEmptyStr(m.EnhancedMD, m.UserNotesMD, m.TranscriptMD)), 180)
-			matches = append(matches, matchItem{
-				MeetingID:    m.ID,
-				MeetingTitle: m.Title,
-				Text:         snip,
-				EvidenceURI:  baseURI,
-			})
-			fmt.Fprintf(&sb, "- **%s**: %s (`%s`)\n", m.Title, snip, baseURI)
-			citations = append(citations, contracts.CitationRef{
-				URI:     baseURI,
-				Title:   m.Title,
-				Kind:    "meeting",
-				Snippet: snip,
-			})
-		}
-		if len(matches) >= limit {
-			break
-		}
-	}
 	return contracts.ToolResult{
-		Content:   strings.TrimSpace(sb.String()),
+		Content:   strings.TrimSpace(content),
 		Citations: citations,
-		Data:      contracts.FormatJSON(map[string]any{"status": "found", "matches": matches}),
+		Data:      contracts.FormatJSON(res),
 	}, nil
 }
 
@@ -345,17 +306,20 @@ func (p *MeetingsProvider) execTranscriptSeek(ctx context.Context, meetingsSvc *
 	baseURI := fmt.Sprintf("fdb://%s/ext:meetings/meeting/%s", slug, m.ID)
 
 	windowSegs := make([]meetings.TranscriptSegment, 0)
-	var sb strings.Builder
-	fmt.Fprintf(&sb, "# %s (`%s#t=%d-%d`)\n", m.Title, baseURI, lo, hi)
+	var rawSB strings.Builder
 	for _, seg := range m.Segments {
 		if seg.EndMS >= lo && seg.StartMS <= hi {
 			windowSegs = append(windowSegs, seg)
-			fmt.Fprintf(&sb, "- [%s] %s: %s (`%s#t=%d-%d`)\n", seg.Timestamp, seg.SpeakerName, seg.Text, baseURI, seg.StartMS, seg.EndMS)
+			fmt.Fprintf(&rawSB, "- [%s] %s: %s (`%s#t=%d-%d`)\n", seg.Timestamp, seg.SpeakerName, seg.Text, baseURI, seg.StartMS, seg.EndMS)
 		}
 	}
 	evURI := fmt.Sprintf("%s#t=%d-%d", baseURI, targetStart, hi)
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "# %s (`%s#t=%d-%d`)\n", m.Title, baseURI, lo, hi)
 	if len(windowSegs) == 0 {
 		sb.WriteString("该时间窗内无逐字稿分段。")
+	} else {
+		sb.WriteString(meetings.FormatUntrustedTranscriptBlock("transcript_seek:"+m.ID, rawSB.String()))
 	}
 	return contracts.ToolResult{
 		Content: strings.TrimSpace(sb.String()),
