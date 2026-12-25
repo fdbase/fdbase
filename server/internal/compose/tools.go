@@ -28,14 +28,20 @@ type toolDispatchSnap struct {
 	byName    map[string]ToolProvider
 }
 
+// PublicChannelAttrsResolver resolves space-wide public visibility attributes (e.g.
+// public container/resource IDs visible to every member of spaceID) when deriving a
+// least-privilege channel_public Principal under DECISIONS #20 / L2-06.
+type PublicChannelAttrsResolver func(ctx context.Context, orgID, spaceID string) map[string]any
+
 // CompositeToolRegistry aggregates self-registering ToolProviders, maintains an O(1) lock-free
 // dispatch index, bridges Cordis ext/runtime.ToolRegistry tools, and implements contracts.ToolExecutor.
 type CompositeToolRegistry struct {
-	mu           sync.RWMutex
-	providers    []ToolProvider
-	runtimeTools *extruntime.ToolRegistry
-	mirrored     map[string][]extsdk.Disposer
-	snap         atomic.Pointer[toolDispatchSnap]
+	mu                 sync.RWMutex
+	providers          []ToolProvider
+	runtimeTools       *extruntime.ToolRegistry
+	mirrored           map[string][]extsdk.Disposer
+	publicChannelAttrs PublicChannelAttrsResolver
+	snap               atomic.Pointer[toolDispatchSnap]
 }
 
 var _ contracts.ToolExecutor = (*CompositeToolRegistry)(nil)
@@ -82,6 +88,30 @@ func (r *CompositeToolRegistry) RuntimeTools() *extruntime.ToolRegistry {
 	rt := r.runtimeTools
 	r.mu.RUnlock()
 	return rt
+}
+
+// SetPublicChannelAttrsResolver configures an optional space-scoped resolver for
+// public-channel visibility attributes injected during DECISIONS #20 principal downgrade.
+func (r *CompositeToolRegistry) SetPublicChannelAttrsResolver(fn PublicChannelAttrsResolver) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.publicChannelAttrs = fn
+	r.mu.Unlock()
+}
+
+func (r *CompositeToolRegistry) resolvePublicChannelAttrs(ctx context.Context, orgID, spaceID string) map[string]any {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	fn := r.publicChannelAttrs
+	r.mu.RUnlock()
+	if fn == nil {
+		return nil
+	}
+	return fn(ctx, orgID, spaceID)
 }
 
 // ProviderNames returns the names of all currently registered ToolProviders in registration order.
@@ -437,18 +467,6 @@ func (r *CompositeToolRegistry) ExecuteTool(ctx context.Context, inv contracts.T
 	// 2. O(1) lock-free dispatch to Cordis ext/runtime.ToolRegistry for third-party / wire v2 / scoped plugin tools.
 	if rt := r.RuntimeTools(); rt != nil {
 		if _, ok := rt.Lookup(inv.ToolName); ok {
-			var attrs map[string]any
-			if p, ok := auth.PrincipalFromContext(ctx); ok && (inv.UserID == "" || p.User.ID == inv.UserID) {
-				attrs = p.CloneAttrs()
-			}
-			if inv.CallerIdentity.DepartmentID != "" {
-				if attrs == nil {
-					attrs = make(map[string]any, 1)
-				}
-				if _, exists := attrs["department_id"]; !exists {
-					attrs["department_id"] = inv.CallerIdentity.DepartmentID
-				}
-			}
 			userID := inv.UserID
 			if userID == "" {
 				userID = inv.CallerIdentity.UserID
@@ -461,17 +479,80 @@ func (r *CompositeToolRegistry) ExecuteTool(ctx context.Context, inv contracts.T
 			if role == "" {
 				role = inv.CallerIdentity.Role
 			}
-			res, err := rt.Execute(ctx, extsdk.ToolInvocation{
+			var (
+				attrs      map[string]any
+				scopes     []string
+				spaceRoles map[string]string
+			)
+			if p, ok := auth.PrincipalFromContext(ctx); ok && (userID == "" || p.User.ID == userID) {
+				attrs = p.CloneAttrs()
+				if len(p.Scopes) > 0 {
+					scopes = append([]string(nil), p.Scopes...)
+				}
+				if orgID == "" {
+					orgID = p.Org.ID
+				}
+				if userID == "" {
+					userID = p.User.ID
+				}
+				if role == "" {
+					role = p.User.Role
+				}
+			} else if sp, ok := extsdk.PrincipalFromContext(ctx); ok && (userID == "" || sp.UserID == userID) {
+				attrs = sp.CloneAttrs()
+				if len(sp.Scopes) > 0 {
+					scopes = append([]string(nil), sp.Scopes...)
+				}
+				if len(sp.SpaceRoles) > 0 {
+					spaceRoles = make(map[string]string, len(sp.SpaceRoles))
+					for k, v := range sp.SpaceRoles {
+						spaceRoles[k] = v
+					}
+				}
+				if orgID == "" {
+					orgID = sp.OrgID
+				}
+				if userID == "" {
+					userID = sp.UserID
+				}
+				if role == "" {
+					role = sp.Role
+				}
+			}
+			if inv.CallerIdentity.DepartmentID != "" {
+				if attrs == nil {
+					attrs = make(map[string]any, 1)
+				}
+				if _, exists := attrs["department_id"]; !exists {
+					attrs["department_id"] = inv.CallerIdentity.DepartmentID
+				}
+			}
+			execPrincipal := extsdk.Principal{
+				UserID:     userID,
+				OrgID:      orgID,
+				Role:       role,
+				SpaceSlug:  inv.SpaceSlug,
+				Scopes:     scopes,
+				SpaceRoles: spaceRoles,
+				Attrs:      attrs,
+			}
+			execCtx := ctx
+			if extsdk.IsPublicChannelVisibility(inv.ConversationVisibility) {
+				// L2-06 / DECISIONS #20: downgrade elevated caller principals in space-wide
+				// public #channels to channel_public, strip all private Attrs, and sanitize ctx.
+				publicAttrs := r.resolvePublicChannelAttrs(ctx, orgID, inv.SpaceID)
+				execPrincipal = extsdk.DerivePublicChannelPrincipal(execPrincipal, inv.SpaceID, publicAttrs)
+				if authP, ok := auth.PrincipalFromContext(execCtx); ok {
+					execCtx = auth.WithPrincipal(execCtx, auth.DerivePublicChannelPrincipal(authP, inv.SpaceID, publicAttrs))
+				}
+				execCtx = extsdk.WithPrincipal(execCtx, execPrincipal)
+			}
+			res, err := rt.Execute(execCtx, extsdk.ToolInvocation{
 				ToolName:               inv.ToolName,
 				Arguments:              inv.Arguments,
 				SpaceSlug:              inv.SpaceSlug,
 				ConversationVisibility: inv.ConversationVisibility,
-				Principal: extsdk.Principal{
-					UserID: userID,
-					OrgID:  orgID,
-					Role:   role,
-					Attrs:  attrs,
-				},
+				Principal:              execPrincipal,
 			})
 			if err == nil && res != nil {
 				return contracts.ToolResult{

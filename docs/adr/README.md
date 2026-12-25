@@ -17,6 +17,7 @@
 | **ADR-0005** | `Accepted` | `DECISIONS.md` #21 | [ADR-0005: 可定制「四物种正交定界」、三档打包规范与多仓独立演进拓扑](ADR-0005-four-species-extensibility-and-repo-topology.md) |
 | **ADR-0006** | `Accepted` | `DECISIONS.md` #27 | [ADR-0006: 战略冻结办公套件与外部通道模块抽离独立扩展仓架构评估](ADR-0006-workspace-suite-extraction-assessment.md) |
 | **ADR-0007** | `Accepted` | `DECISIONS.md` #28 | [ADR-0007: 「入库即洗 × 双净源 Git 化底座 × 零黑话活手册」可生长企业知识库架构](ADR-0007-living-enterprise-kb.md) |
+| **ADR-0008** | `Accepted` | `DECISIONS.md` #29 | [ADR-0008: 100% 纯外置官方项目管理插件（`ext-pm`）、外部 PM 生态矩阵与 L2 通用重型应用插件底座](ADR-0008-pure-plugin-project-management.md) |
 
 ## 标准模板
 

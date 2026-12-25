@@ -209,7 +209,35 @@ func (s *Service) disposeAllNamespaceTools() {
 	}
 }
 
-func (s *Service) resolveMCPTargetSpace(ctx context.Context, defaultSpaceID, defaultSpaceSlug, argSpaceSlug, requiredPerm string, req extsdk.ToolInvocation) (spaceID, spaceSlug, orgID string, err error) {
+var privatePublicChannelAttrKeys = map[string]struct{}{
+	"department":    {},
+	"department_id": {},
+	"clearance":     {},
+	"regions":       {},
+	"groups":        {},
+	"roles":         {},
+	"teams":         {},
+	"email":         {},
+	"user_id":       {},
+	"role":          {},
+}
+
+func sanitizePublicChannelScopeAttrs(attrs map[string]any) map[string]any {
+	if len(attrs) == 0 {
+		return nil
+	}
+	clean := make(map[string]any, len(attrs))
+	for k, v := range attrs {
+		if _, banned := privatePublicChannelAttrKeys[strings.ToLower(strings.TrimSpace(k))]; banned {
+			continue
+		}
+		clean[k] = v
+	}
+	return clean
+}
+
+func (s *Service) resolveMCPTargetSpace(ctx context.Context, defaultSpaceID, defaultSpaceSlug, argSpaceSlug, requiredPerm string, req extsdk.ToolInvocation) (spaceID, spaceSlug, orgID string, effectivePrincipal extsdk.Principal, err error) {
+	isPublicChannel := extsdk.IsPublicChannelVisibility(req.ConversationVisibility)
 	slug := strings.TrimSpace(argSpaceSlug)
 	if slug == "" {
 		slug = strings.TrimSpace(req.SpaceSlug)
@@ -220,12 +248,15 @@ func (s *Service) resolveMCPTargetSpace(ctx context.Context, defaultSpaceID, def
 	orgID = req.Principal.OrgID
 
 	if slug != "" && slug != defaultSpaceSlug {
+		if isPublicChannel {
+			return "", "", "", extsdk.Principal{}, fmt.Errorf("%w: cross-space access is forbidden in public channels", ErrForbidden)
+		}
 		if spaces == nil {
-			return "", "", "", fmt.Errorf("%w: space resolver unavailable", ErrForbidden)
+			return "", "", "", extsdk.Principal{}, fmt.Errorf("%w: space resolver unavailable", ErrForbidden)
 		}
 		id, rErr := spaces.ResolveSpaceBySlug(ctx, req.Principal.OrgID, slug)
 		if rErr != nil {
-			return "", "", "", rErr
+			return "", "", "", extsdk.Principal{}, rErr
 		}
 		spaceID = id
 		spaceSlug = slug
@@ -241,13 +272,38 @@ func (s *Service) resolveMCPTargetSpace(ctx context.Context, defaultSpaceID, def
 		}
 	}
 
+	if isPublicChannel && !strings.EqualFold(strings.TrimSpace(requiredPerm), "read") {
+		return "", "", "", extsdk.Principal{}, fmt.Errorf("%w: mutating ontology actions are forbidden in public channels", ErrForbidden)
+	}
+
 	// Enforce Space ACL on EVERY MCP tool invocation (fail-closed cross-space IDOR protection).
 	if spaces != nil {
 		if err := spaces.CheckSpacePermission(ctx, req.Principal, spaceID, requiredPerm); err != nil {
-			return "", "", "", err
+			return "", "", "", extsdk.Principal{}, err
 		}
 	}
-	return spaceID, spaceSlug, orgID, nil
+
+	effectivePrincipal = req.Principal
+	if isPublicChannel {
+		// Defense-in-depth (L2-06 / DECISIONS #20): even if a caller bypassed CompositeToolRegistry
+		// and passed an elevated Principal with ConversationVisibility=="space", unconditionally
+		// downgrade to channel_public and strip private attributes before executing OSP/PSP.
+		var publicScopeAttrs map[string]any
+		if req.Principal.IsPublicChannelPrincipal() {
+			if pubSID, _ := req.Principal.Attr("public_space_id"); pubSID == spaceID && req.Principal.UserID == "space:"+spaceID {
+				publicScopeAttrs = sanitizePublicChannelScopeAttrs(req.Principal.CloneAttrs())
+			}
+		}
+		base := req.Principal
+		if strings.TrimSpace(base.OrgID) == "" {
+			base.OrgID = orgID
+		}
+		if strings.TrimSpace(base.SpaceSlug) == "" {
+			base.SpaceSlug = spaceSlug
+		}
+		effectivePrincipal = extsdk.DerivePublicChannelPrincipal(base, spaceID, publicScopeAttrs)
+	}
+	return spaceID, spaceSlug, orgID, effectivePrincipal, nil
 }
 
 func (s *Service) invokeQueryTool(ctx context.Context, defaultSpaceID, defaultSpaceSlug, ns, objType string, req extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
@@ -264,11 +320,11 @@ func (s *Service) invokeQueryTool(ctx context.Context, defaultSpaceID, defaultSp
 			return &extsdk.ToolResult{IsError: true, Content: "invalid arguments: " + err.Error()}, nil
 		}
 	}
-	spaceID, spaceSlug, _, err := s.resolveMCPTargetSpace(ctx, defaultSpaceID, defaultSpaceSlug, args.SpaceSlug, "read", req)
+	spaceID, spaceSlug, _, principal, err := s.resolveMCPTargetSpace(ctx, defaultSpaceID, defaultSpaceSlug, args.SpaceSlug, "read", req)
 	if err != nil {
 		return &extsdk.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
-	res, err := s.QueryObjects(ctx, spaceID, spaceSlug, req.Principal, QueryObjectsInput{
+	res, err := s.QueryObjects(ctx, spaceID, spaceSlug, principal, QueryObjectsInput{
 		Namespace:  ns,
 		ObjectType: objType,
 		Filters:    args.Filters,
@@ -298,11 +354,11 @@ func (s *Service) invokeTraverseTool(ctx context.Context, defaultSpaceID, defaul
 			return &extsdk.ToolResult{IsError: true, Content: "invalid arguments: " + err.Error()}, nil
 		}
 	}
-	spaceID, spaceSlug, _, err := s.resolveMCPTargetSpace(ctx, defaultSpaceID, defaultSpaceSlug, args.SpaceSlug, "read", req)
+	spaceID, spaceSlug, _, principal, err := s.resolveMCPTargetSpace(ctx, defaultSpaceID, defaultSpaceSlug, args.SpaceSlug, "read", req)
 	if err != nil {
 		return &extsdk.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
-	res, err := s.TraverseLinks(ctx, spaceID, spaceSlug, req.Principal, TraverseLinksInput{
+	res, err := s.TraverseLinks(ctx, spaceID, spaceSlug, principal, TraverseLinksInput{
 		Namespace: ns,
 		LinkType:  linkType,
 		FromIDs:   args.FromIDs,
@@ -343,11 +399,11 @@ func (s *Service) invokeActionTool(ctx context.Context, defaultSpaceID, defaultS
 	if dryRun {
 		perm = "read"
 	}
-	spaceID, spaceSlug, orgID, err := s.resolveMCPTargetSpace(ctx, defaultSpaceID, defaultSpaceSlug, argSpaceSlug, perm, req)
+	spaceID, spaceSlug, orgID, principal, err := s.resolveMCPTargetSpace(ctx, defaultSpaceID, defaultSpaceSlug, argSpaceSlug, perm, req)
 	if err != nil {
 		return &extsdk.ToolResult{IsError: true, Content: err.Error()}, nil
 	}
-	res, err := s.ExecuteAction(ctx, orgID, spaceID, spaceSlug, req.Principal, ActionExecuteInput{
+	res, err := s.ExecuteAction(ctx, orgID, spaceID, spaceSlug, principal, ActionExecuteInput{
 		Namespace:  ns,
 		ActionType: actionType,
 		Parameters: params,
