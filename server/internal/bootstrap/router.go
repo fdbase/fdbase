@@ -247,21 +247,11 @@ func BuildControlPlaneRouter(rt ControlPlaneRuntime) (chi.Router, huma.API) {
 
 	mcpTables, _ := extruntime.LookupOne(rt.CordisContainer, CapTablesStore)
 	mcpSvc := compose.NewMCPService(compose.MCPService{
-		Auth:             rt.AuthSvc,
-		Store:            rt.Store,
-		Gateway:          rt.GWStore,
-		Tables:           mcpTables,
-		Approvals:        rt.ApprovalSvc,
-		ToolRegistry:     toolReg,
-		ResolverRegistry: resolverReg,
-		Container:        rt.CordisContainer,
-		CoreToolsOnly:    rt.CordisContainer != nil,
+		Auth: rt.AuthSvc, Store: rt.Store, Gateway: rt.GWStore, Tables: mcpTables, Approvals: rt.ApprovalSvc,
+		ToolRegistry: toolReg, ResolverRegistry: resolverReg, Container: rt.CordisContainer, CoreToolsOnly: rt.CordisContainer != nil,
 	})
 	if rt.CordisContainer != nil {
-		rt.CordisContainer.RootScope().Defer(func(context.Context) error {
-			mcpSvc.Close()
-			return nil
-		})
+		rt.CordisContainer.RootScope().Defer(func(context.Context) error { mcpSvc.Close(); return nil })
 	}
 
 	onOpsAuthRevoked := func(userID string) {
@@ -272,19 +262,19 @@ func BuildControlPlaneRouter(rt ControlPlaneRuntime) (chi.Router, huma.API) {
 	bindAgentRoomsBridge(rt.CordisContainer, agentHandler.SetAgentRooms)
 	registrars := []httpx.RouteRegistrar{
 		&apiauth.Handler{
-			SetupToken:         rt.Cfg.SetupToken,
-			PublicURL:          rt.Cfg.PublicURL,
-			TrustedProxies:     rt.Cfg.TrustedProxies,
-			Auth:               rt.AuthSvc,
-			AuthEvents:         authEvents,
-			OIDC:               rt.OIDCSvc,
-			Brand:              rt.BrandMgr,
-			Store:              rt.Store,
-			OnSpaceProvisioned: onSpaceProvision,
-			Gateway:            rt.GWStore,
-			Audit:              auditSvc,
-			OnRevokeUser:       revokeUserCascade,
-			OnRevokeUserNodes:  revokeUserNodes,
+			SetupToken:           rt.Cfg.SetupToken,
+			PublicURL:            rt.Cfg.PublicURL,
+			TrustedProxies:       rt.Cfg.TrustedProxies,
+			Auth:                 rt.AuthSvc,
+			AuthEvents:           authEvents,
+			OIDC:                 rt.OIDCSvc,
+			Brand:                rt.BrandMgr,
+			Store:                rt.Store,
+			OnSpaceProvisioned:   onSpaceProvision,
+			Gateway:              rt.GWStore,
+			Audit:                auditSvc,
+			OnRevokeUser:         revokeUserCascade,
+			OnRevokeUserNodes:    revokeUserNodes,
 			OnRoleUpdated:        broadcastRoleUpdated,
 			EnrollPairNode:       enrollPairNode,
 			OnDiagnosticsConsent: rt.Diagnostics.ApplyConsentCallback(),
