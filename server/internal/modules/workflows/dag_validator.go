@@ -11,6 +11,8 @@ const (
 	MaxDAGNodes = 100
 	// MaxLoopIterationsHardCap is the absolute iteration ceiling for a loop node.
 	MaxLoopIterationsHardCap = 500
+	// MaxIterationItemsHardCap is the absolute input slice ceiling for an iteration node.
+	MaxIterationItemsHardCap = 500
 	// MaxIterationConcurrencyCap is the maximum per-iteration fan-out concurrency.
 	MaxIterationConcurrencyCap = 10
 )

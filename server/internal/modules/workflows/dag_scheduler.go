@@ -131,6 +131,9 @@ func (s *Service) PartialRunWorkflow(ctx context.Context, workflowID string, in 
 		if err != nil {
 			return WorkflowRunWithNodes{}, err
 		}
+		if baseRun.WorkflowID != wf.ID || baseRun.SpaceID != wf.SpaceID || baseRun.OrgID != wf.OrgID {
+			return WorkflowRunWithNodes{}, ErrNotFound
+		}
 		if len(triggerEvent) == 0 {
 			triggerEvent = baseRun.TriggerEvent
 		}

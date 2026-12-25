@@ -856,3 +856,58 @@ func TestQAFixesConfigAliasesCodeExprAndSandboxOutputCap(t *testing.T) {
 		t.Fatalf("expected ErrSandboxOutputTooLarge, got %v", bigErr)
 	}
 }
+
+func TestDAGV2IterationItemsHardCapRejected(t *testing.T) {
+	ctx := context.Background()
+	svc := NewService(nil, nil, nil)
+
+	oversized := make([]any, MaxIterationItemsHardCap+1)
+	for i := range oversized {
+		oversized[i] = i
+	}
+	iterCfg, err := json.Marshal(map[string]any{
+		"items":           oversized,
+		"max_concurrency": 4,
+	})
+	if err != nil {
+		t.Fatalf("marshal oversized iteration config: %v", err)
+	}
+
+	graph := WorkflowGraph{
+		SchemaVersion: 2,
+		Nodes: []WorkflowNode{
+			{ID: "trig", Type: NodeTypeTrigger},
+			{ID: "iter", Type: NodeTypeIteration, Config: iterCfg},
+			{ID: "iter_child", Type: NodeTypeSet, ParentID: "iter", Config: json.RawMessage(`{"values":{"ok":true}}`)},
+		},
+		Edges: []WorkflowEdge{
+			{ID: "e1", Source: "trig", Target: "iter"},
+			{ID: "e2", Source: "iter", SourceHandle: "loop_body", Target: "iter_child"},
+		},
+	}
+
+	// Direct container execution must return ErrInvalidInput deterministically.
+	_, directErr := svc.executeIterationContainerNode(
+		ctx,
+		Workflow{ID: "wf-iter-cap"},
+		WorkflowRun{ID: "run-iter-cap"},
+		graph,
+		graph.Nodes[1],
+		StepContext{PreviousOutputs: map[string]json.RawMessage{}},
+		iterCfg,
+		map[string]any{},
+		true,
+	)
+	if !errors.Is(directErr, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput when items exceed MaxIterationItemsHardCap (%d), got %v", MaxIterationItemsHardCap, directErr)
+	}
+
+	// Full DAG execution must fail the run deterministically with the hard-cap error.
+	res, err := svc.ExecuteGraphInMemory(ctx, Workflow{ID: "wf-iter-cap"}, graph, GraphExecInput{})
+	if err != nil {
+		t.Fatalf("ExecuteGraphInMemory unexpected transport error: %v", err)
+	}
+	if res.Status != RunStatusFailed || !strings.Contains(res.Error, "exceeds hard cap") {
+		t.Fatalf("expected RunStatusFailed with hard-cap error, got status=%s err=%q", res.Status, res.Error)
+	}
+}

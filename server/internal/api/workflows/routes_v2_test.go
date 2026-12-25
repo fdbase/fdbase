@@ -247,4 +247,103 @@ func TestWorkflowsAPI_V2GraphNodeCatalogPartialRunAndCredentialsPG17(t *testing.
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), createdCred.ID) {
 		t.Fatalf("writer DELETE workflow-credentials failed: %d %s", resp.StatusCode, body)
 	}
+
+	// 5. Security regression: PartialRunWorkflow must reject cross-space and cross-workflow base_run_id (IDOR).
+	secretSpaceA := k.CreateSpace(t, "wf-v2-secret-a", "Confidential Space A")
+	writerA := k.CreateUser(t, "wfv2_writer_a", "wfv2_writer_a@test.local", "StrongPass!1234", auth.RoleMember)
+	k.GrantSpaceAccess(t, secretSpaceA.Slug, writerA.User.ID, auth.PermWrite)
+
+	const spaceACanary = "CONFIDENTIAL_SPACE_A_CANARY_999"
+	const otherWfCanary = "OTHER_WORKFLOW_SAME_SPACE_CANARY_888"
+
+	graphA := map[string]any{
+		"schema_version": 2,
+		"nodes": []map[string]any{
+			{"id": "trig", "type": "trigger", "name": "Start", "position": map[string]any{"x": 0, "y": 0}},
+			{"id": "n_set", "type": "set", "name": "Secret", "position": map[string]any{"x": 200, "y": 0}, "config": map[string]any{"values": map[string]any{"secret": spaceACanary}}},
+		},
+		"edges": []map[string]any{
+			{"id": "e1", "source": "trig", "source_handle": "default", "target": "n_set", "target_handle": "default"},
+		},
+	}
+	resp, body = k.AuthRequest(t, writerA, http.MethodPost, "/api/v1/spaces/"+secretSpaceA.Slug+"/workflows", map[string]any{
+		"name":           "Confidential Workflow A",
+		"trigger_type":   "manual",
+		"schema_version": 2,
+		"graph":          graphA,
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create workflow A failed: %d %s", resp.StatusCode, body)
+	}
+	var wfA modworkflows.Workflow
+	if err := json.Unmarshal(body, &wfA); err != nil || wfA.ID == "" {
+		t.Fatalf("unmarshal workflow A failed: %v %s", err, body)
+	}
+	resp, body = k.AuthRequest(t, writerA, http.MethodPost, "/api/v1/workflows/"+wfA.ID+"/trigger", map[string]any{
+		"trigger_event": map[string]any{"secret": spaceACanary},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("trigger workflow A failed: %d %s", resp.StatusCode, body)
+	}
+	var runA modworkflows.WorkflowRunWithNodes
+	if err := json.Unmarshal(body, &runA); err != nil || runA.ID == "" {
+		t.Fatalf("unmarshal run A failed: %v %s", err, body)
+	}
+
+	// Space B writer (no access to Space A) must get 404 and zero canary leakage when passing runA.ID as base_run_id.
+	resp, body = k.AuthRequest(t, writer, http.MethodPost, "/api/v1/workflows/"+createdWf.ID+"/partial-run", map[string]any{
+		"target_node_id": "n_tool",
+		"base_run_id":    runA.ID,
+	})
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("cross-space base_run_id expected 404, got %d body=%s", resp.StatusCode, body)
+	}
+	if strings.Contains(string(body), spaceACanary) {
+		t.Fatalf("cross-space base_run_id leaked Space A data: %s", body)
+	}
+
+	// Different workflow in the SAME space must also be rejected with 404.
+	graphB2 := map[string]any{
+		"schema_version": 2,
+		"nodes": []map[string]any{
+			{"id": "trig", "type": "trigger", "name": "Start", "position": map[string]any{"x": 0, "y": 0}},
+			{"id": "n_set", "type": "set", "name": "Other", "position": map[string]any{"x": 200, "y": 0}, "config": map[string]any{"values": map[string]any{"secret": otherWfCanary}}},
+		},
+		"edges": []map[string]any{
+			{"id": "e1", "source": "trig", "source_handle": "default", "target": "n_set", "target_handle": "default"},
+		},
+	}
+	resp, body = k.AuthRequest(t, writer, http.MethodPost, "/api/v1/spaces/"+space.Slug+"/workflows", map[string]any{
+		"name":           "Other Workflow In Same Space",
+		"trigger_type":   "manual",
+		"schema_version": 2,
+		"graph":          graphB2,
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create workflow B2 failed: %d %s", resp.StatusCode, body)
+	}
+	var wfB2 modworkflows.Workflow
+	if err := json.Unmarshal(body, &wfB2); err != nil || wfB2.ID == "" {
+		t.Fatalf("unmarshal workflow B2 failed: %v %s", err, body)
+	}
+	resp, body = k.AuthRequest(t, writer, http.MethodPost, "/api/v1/workflows/"+wfB2.ID+"/trigger", map[string]any{
+		"trigger_event": map[string]any{"secret": otherWfCanary},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("trigger workflow B2 failed: %d %s", resp.StatusCode, body)
+	}
+	var runB2 modworkflows.WorkflowRunWithNodes
+	if err := json.Unmarshal(body, &runB2); err != nil || runB2.ID == "" {
+		t.Fatalf("unmarshal run B2 failed: %v %s", err, body)
+	}
+	resp, body = k.AuthRequest(t, writer, http.MethodPost, "/api/v1/workflows/"+createdWf.ID+"/partial-run", map[string]any{
+		"target_node_id": "n_tool",
+		"base_run_id":    runB2.ID,
+	})
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("cross-workflow base_run_id expected 404, got %d body=%s", resp.StatusCode, body)
+	}
+	if strings.Contains(string(body), otherWfCanary) {
+		t.Fatalf("cross-workflow base_run_id leaked other workflow data: %s", body)
+	}
 }

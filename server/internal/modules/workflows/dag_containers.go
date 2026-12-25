@@ -43,6 +43,10 @@ func (s *Service) executeIterationContainerNode(
 		items = toAnySlice(val)
 	}
 
+	if len(items) > MaxIterationItemsHardCap {
+		return nodeExecOutcome{}, fmt.Errorf("%w: iteration items count %d exceeds hard cap %d", ErrInvalidInput, len(items), MaxIterationItemsHardCap)
+	}
+
 	subGraph := extractContainerSubgraph(graph, node.ID)
 	if len(items) == 0 || len(subGraph.Nodes) == 0 {
 		out, _ := json.Marshal(map[string]any{"results": []any{}, "count": 0})
@@ -73,44 +77,59 @@ func (s *Service) executeIterationContainerNode(
 	iterCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	sem := make(chan struct{}, conc)
+	workerCount := conc
+	if workerCount > len(items) {
+		workerCount = len(items)
+	}
+	jobs := make(chan int, workerCount)
 	var wg sync.WaitGroup
 	var firstErr error
 	var errMu sync.Mutex
 
-	for idx, item := range items {
+	for w := 0; w < workerCount; w++ {
 		wg.Add(1)
-		go func(i int, it any) {
+		go func() {
 			defer wg.Done()
-			select {
-			case sem <- struct{}{}:
-				defer func() { <-sem }()
-			case <-iterCtx.Done():
-				return
-			}
-			// Copy-on-write isolated variable frame per iteration element.
-			frameVars := cloneAnyMap(parentVars)
-			frameOutputs := cloneOutputsMap(sc.PreviousOutputs)
-			subRes, err := s.runSubgraphInMemory(iterCtx, wf, run, subGraph, frameOutputs, frameVars, it, i, dryRun)
-			if err != nil {
-				switch errMode {
-				case "continue":
-					results[i] = iterResult{val: nil, err: err}
-				case "omit":
-					results[i] = iterResult{omitted: true, err: err}
-				default:
-					errMu.Lock()
-					if firstErr == nil {
-						firstErr = fmt.Errorf("iteration[%d]: %w", i, err)
-						cancel()
-					}
-					errMu.Unlock()
+			for i := range jobs {
+				if iterCtx.Err() != nil {
+					return
 				}
-				return
+				it := items[i]
+				// Copy-on-write isolated variable frame per iteration element.
+				frameVars := cloneAnyMap(parentVars)
+				frameOutputs := cloneOutputsMap(sc.PreviousOutputs)
+				subRes, err := s.runSubgraphInMemory(iterCtx, wf, run, subGraph, frameOutputs, frameVars, it, i, dryRun)
+				if err != nil {
+					switch errMode {
+					case "continue":
+						results[i] = iterResult{val: nil, err: err}
+					case "omit":
+						results[i] = iterResult{omitted: true, err: err}
+					default:
+						errMu.Lock()
+						if firstErr == nil {
+							firstErr = fmt.Errorf("iteration[%d]: %w", i, err)
+							cancel()
+						}
+						errMu.Unlock()
+						return
+					}
+					continue
+				}
+				results[i] = iterResult{val: subRes}
 			}
-			results[i] = iterResult{val: subRes}
-		}(idx, item)
+		}()
 	}
+
+feedLoop:
+	for idx := range items {
+		select {
+		case <-iterCtx.Done():
+			break feedLoop
+		case jobs <- idx:
+		}
+	}
+	close(jobs)
 	wg.Wait()
 
 	if firstErr != nil {
