@@ -56,6 +56,32 @@ func (s *Store) BulkRecords(ctx context.Context, tableID string, actor Actor, in
 		return BulkRecordsResult{}, err
 	}
 
+	// Enforce approval_lock_fields / HITL rules before bulk updates.
+	if action == "update" {
+		var stagedRows []BatchRowInput
+		if len(in.ValuesList) > 0 {
+			stagedRows = make([]BatchRowInput, 0, len(in.ValuesList))
+			for _, item := range in.ValuesList {
+				stagedRows = append(stagedRows, BatchRowInput{
+					RecordID:            strings.TrimSpace(item.RecordID),
+					ExpectedDataVersion: item.ExpectedDataVersion,
+					Data:                item.Data,
+				})
+			}
+		} else if len(in.RecordIDs) > 0 && len(in.Patch) > 0 {
+			stagedRows = make([]BatchRowInput, 0, len(in.RecordIDs))
+			for _, rid := range in.RecordIDs {
+				rid = strings.TrimSpace(rid)
+				if rid != "" {
+					stagedRows = append(stagedRows, BatchRowInput{RecordID: rid, Data: in.Patch})
+				}
+			}
+		}
+		if err := s.checkAndStageApprovalIfRequired(ctx, schema, actor, stagedRows); err != nil {
+			return BulkRecordsResult{}, err
+		}
+	}
+
 	batchID := uuid.NewString()
 	res := BulkRecordsResult{
 		BatchID:   batchID,
@@ -72,6 +98,7 @@ func (s *Store) BulkRecords(ctx context.Context, tableID string, actor Actor, in
 
 	var recalcIDs []string
 	var touchedIDs []string
+	var deletedRecs []Record
 
 	switch action {
 	case "update":
@@ -199,6 +226,7 @@ func (s *Store) BulkRecords(ctx context.Context, tableID string, actor Actor, in
 			res.Affected++
 			res.RecordIDs = append(res.RecordIDs, existing.ID)
 			touchedIDs = append(touchedIDs, existing.ID)
+			deletedRecs = append(deletedRecs, existing)
 		}
 
 	case "duplicate":
@@ -242,8 +270,30 @@ func (s *Store) BulkRecords(ctx context.Context, tableID string, actor Actor, in
 		}
 	}
 
+	notifyOp := RealtimeOpRecordUpsert
+	if action == "delete" {
+		notifyOp = RealtimeOpRecordDelete
+	}
+	var notifyEnv RealtimeEnvelope
+	if len(touchedIDs) > 0 {
+		notifyEnv, err = s.notifyTableChangeTx(ctx, tx, RealtimeEnvelope{
+			TableID: schema.Table.ID,
+			Op:      notifyOp,
+			RowIDs:  touchedIDs,
+			ActorID: actor.ID,
+			BatchID: batchID,
+		})
+		if err != nil {
+			return BulkRecordsResult{}, err
+		}
+	}
+
 	if err := tx.Commit(ctx); err != nil {
 		return BulkRecordsResult{}, fmt.Errorf("commit bulk records tx: %w", err)
+	}
+
+	if len(touchedIDs) > 0 {
+		s.dispatchRealtimeAfterCommit(notifyEnv)
 	}
 
 	if hasComputedFields(schema.Fields) && len(recalcIDs) > 0 {
@@ -251,7 +301,7 @@ func (s *Store) BulkRecords(ctx context.Context, tableID string, actor Actor, in
 			return BulkRecordsResult{}, err
 		}
 		// Refresh returned records with newly calculated computed fields.
-		refreshed, err := s.QueryRecords(ctx, schema.Table.ID, QueryRecordsInput{
+		refreshed, err := s.QueryRecords(WithSystemGovernanceBypass(ctx), schema.Table.ID, QueryRecordsInput{
 			RecordIDs:        recalcIDs,
 			Limit:            len(recalcIDs),
 			CanViewSensitive: true,
@@ -270,6 +320,9 @@ func (s *Store) BulkRecords(ctx context.Context, tableID string, actor Actor, in
 	}
 	if len(touchedIDs) > 0 {
 		s.recalculateReverseLinkedTables(ctx, schema.Table.ID, touchedIDs)
+	}
+	for _, delRec := range deletedRecs {
+		s.publishRecordDeletedEvent(ctx, schema.Table, delRec, actor, batchID)
 	}
 	return res, nil
 }

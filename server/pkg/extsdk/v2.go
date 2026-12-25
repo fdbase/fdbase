@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -369,6 +370,62 @@ func isValidPGCapability(s string) bool {
 	return true
 }
 
+// UIRenderMode defines the rendering isolation tier of a plugin UI contribution.
+// Tier 1 (tone_ir) and Tier 2 (sandboxed_iframe) are open to all plugins.
+// Tier 1.5 (trusted_esm) is strictly restricted to official first-party plugins
+// verified against the compiled-in FDBase Ed25519 root public key.
+type UIRenderMode string
+
+const (
+	RenderModeBuiltin         UIRenderMode = "builtin"
+	RenderModeToneIR          UIRenderMode = "tone_ir"
+	RenderModeSandboxedIframe UIRenderMode = "sandboxed_iframe"
+	RenderModeTrustedESM      UIRenderMode = "trusted_esm"
+)
+
+// IsValidUIRenderMode reports whether mode is empty or a recognized UIRenderMode.
+func IsValidUIRenderMode(mode UIRenderMode) bool {
+	switch mode {
+	case "", RenderModeBuiltin, RenderModeToneIR, RenderModeSandboxedIframe, RenderModeTrustedESM:
+		return true
+	default:
+		return false
+	}
+}
+
+// ErrIncompatibleHostSDK is returned when a plugin's HostSDKRange does not match the running host SDK version.
+var ErrIncompatibleHostSDK = errors.New("extsdk: incompatible host SDK version")
+
+// HostSDKIncompatibleError provides structured version incompatibility details for callers and UI fallback logic.
+type HostSDKIncompatibleError struct {
+	HostVersion string
+	RangeExpr   string
+	Reason      string
+}
+
+func (e *HostSDKIncompatibleError) Error() string {
+	if e == nil {
+		return ErrIncompatibleHostSDK.Error()
+	}
+	if e.Reason != "" {
+		return fmt.Sprintf("%s: host %q does not satisfy %q (%s)", ErrIncompatibleHostSDK.Error(), e.HostVersion, e.RangeExpr, e.Reason)
+	}
+	return fmt.Sprintf("%s: host %q does not satisfy %q", ErrIncompatibleHostSDK.Error(), e.HostVersion, e.RangeExpr)
+}
+
+func (e *HostSDKIncompatibleError) Unwrap() error {
+	return ErrIncompatibleHostSDK
+}
+
+// ManifestUISpec configures top-level UI rendering mode and host SDK compatibility for a v2 extension.
+type ManifestUISpec struct {
+	RenderMode     UIRenderMode `json:"renderMode,omitempty" yaml:"renderMode,omitempty"`
+	HostSDKRange   string       `json:"hostSdkRange,omitempty" yaml:"hostSdkRange,omitempty"`
+	Entry          string       `json:"entry,omitempty" yaml:"entry,omitempty"`
+	Platforms      []string     `json:"platforms,omitempty" yaml:"platforms,omitempty"`
+	MobileFallback string       `json:"mobileFallback,omitempty" yaml:"mobileFallback,omitempty"`
+}
+
 // ManifestV2 models fdbase-extension.json v2 with capability-based DAG declarations,
 // plugin-declared authorization scopes, and explicit PostgreSQL capability requirements.
 type ManifestV2 struct {
@@ -380,6 +437,8 @@ type ManifestV2 struct {
 	Description      map[string]string    `json:"description,omitempty" yaml:"description,omitempty"`
 	License          string               `json:"license" yaml:"license"`
 	Runtime          RuntimeSpec          `json:"runtime" yaml:"runtime"`
+	UI               *ManifestUISpec      `json:"ui,omitempty" yaml:"ui,omitempty"`
+	HostSDKRange     string               `json:"hostSdkRange,omitempty" yaml:"hostSdkRange,omitempty"`
 	ConfigSchema     map[string]any       `json:"configSchema,omitempty" yaml:"configSchema,omitempty"`
 	Storage          *StorageSpec         `json:"storage,omitempty" yaml:"storage,omitempty"`
 	MigrationsFS     fs.FS                `json:"-" yaml:"-"`
@@ -443,6 +502,16 @@ func (m *ManifestV2) Validate() error {
 	}
 	if err := validatePermissionsSpec(&m.Permissions); err != nil {
 		return err
+	}
+	if m.HostSDKRange != "" {
+		if err := ValidateSemVerRangeSyntax(m.HostSDKRange); err != nil {
+			return fmt.Errorf("hostSdkRange: %w", err)
+		}
+	}
+	if m.UI != nil {
+		if err := validateManifestUISpec(m.UI, m.HostSDKRange); err != nil {
+			return err
+		}
 	}
 
 	// Zero-allocation fast path for typical small Provides slices (<= 8 entries).
@@ -564,8 +633,290 @@ func (m *ManifestV2) Validate() error {
 		if err := m.UISlots[i].Validate(); err != nil {
 			return fmt.Errorf("uiSlots[%d]: %w", i, err)
 		}
+		if m.UISlots[i].RenderMode == RenderModeTrustedESM && isBlank(m.UISlots[i].HostSDKRange) && isBlank(m.EffectiveHostSDKRange()) {
+			return fmt.Errorf("uiSlots[%d]: trusted_esm renderMode requires hostSdkRange", i)
+		}
 	}
 	return nil
+}
+
+// UsesTrustedESM reports whether the manifest declares Tier 1.5 trusted_esm rendering at the top-level UI spec or any UI slot.
+func (m *ManifestV2) UsesTrustedESM() bool {
+	if m == nil {
+		return false
+	}
+	if m.UI != nil && m.UI.RenderMode == RenderModeTrustedESM {
+		return true
+	}
+	for i := range m.UISlots {
+		if m.UISlots[i].RenderMode == RenderModeTrustedESM {
+			return true
+		}
+	}
+	return false
+}
+
+// EffectiveHostSDKRange returns the declared hostSdkRange from ui.hostSdkRange, top-level hostSdkRange, or first UI slot.
+func (m *ManifestV2) EffectiveHostSDKRange() string {
+	if m == nil {
+		return ""
+	}
+	if m.UI != nil && !isBlank(m.UI.HostSDKRange) {
+		return strings.TrimSpace(m.UI.HostSDKRange)
+	}
+	if !isBlank(m.HostSDKRange) {
+		return strings.TrimSpace(m.HostSDKRange)
+	}
+	for i := range m.UISlots {
+		if !isBlank(m.UISlots[i].HostSDKRange) {
+			return strings.TrimSpace(m.UISlots[i].HostSDKRange)
+		}
+	}
+	return ""
+}
+
+func validateManifestUISpec(ui *ManifestUISpec, topRange string) error {
+	if ui == nil {
+		return nil
+	}
+	if !IsValidUIRenderMode(ui.RenderMode) {
+		return fmt.Errorf("ui.renderMode %q is invalid", ui.RenderMode)
+	}
+	if ui.HostSDKRange != "" {
+		if err := ValidateSemVerRangeSyntax(ui.HostSDKRange); err != nil {
+			return fmt.Errorf("ui.hostSdkRange: %w", err)
+		}
+	}
+	if strings.Contains(ui.Entry, "..") {
+		return fmt.Errorf("ui.entry %q must not contain path traversal", ui.Entry)
+	}
+	if ui.RenderMode == RenderModeTrustedESM {
+		if isBlank(ui.HostSDKRange) && isBlank(topRange) {
+			return errors.New("ui.hostSdkRange is required when ui.renderMode is \"trusted_esm\"")
+		}
+		if ui.Entry != "" && !isSafeTrustedESMEntry(ui.Entry) {
+			return fmt.Errorf("ui.entry %q must be a safe relative or same-origin /api/v1/ext/trusted-esm/ path", ui.Entry)
+		}
+	}
+	return nil
+}
+
+func isSafeTrustedESMEntry(entry string) bool {
+	e := strings.TrimSpace(entry)
+	if e == "" || strings.Contains(e, "..") || strings.Contains(e, "\\") || strings.ContainsAny(e, "\r\n\x00") {
+		return false
+	}
+	lower := strings.ToLower(e)
+	if strings.Contains(lower, "://") || strings.HasPrefix(e, "//") || strings.HasPrefix(lower, "javascript:") || strings.HasPrefix(lower, "data:") || strings.HasPrefix(lower, "blob:") {
+		return false
+	}
+	if strings.HasPrefix(e, "/") {
+		return strings.HasPrefix(e, "/api/v1/ext/trusted-esm/")
+	}
+	return true
+}
+
+type parsedSemVer struct {
+	major int
+	minor int
+	patch int
+	pre   string
+}
+
+func parseSemVerCore(raw string) (parsedSemVer, bool) {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimPrefix(s, "v")
+	if !isValidSemVer(s) {
+		return parsedSemVer{}, false
+	}
+	if idx := strings.IndexByte(s, '+'); idx >= 0 {
+		s = s[:idx]
+	}
+	var pre string
+	if idx := strings.IndexByte(s, '-'); idx >= 0 {
+		pre = s[idx+1:]
+		s = s[:idx]
+	}
+	parts := strings.Split(s, ".")
+	if len(parts) != 3 {
+		return parsedSemVer{}, false
+	}
+	maj, err1 := strconv.Atoi(parts[0])
+	min, err2 := strconv.Atoi(parts[1])
+	pat, err3 := strconv.Atoi(parts[2])
+	if err1 != nil || err2 != nil || err3 != nil {
+		return parsedSemVer{}, false
+	}
+	return parsedSemVer{major: maj, minor: min, patch: pat, pre: pre}, true
+}
+
+func compareSemVer(a, b parsedSemVer) int {
+	if a.major != b.major {
+		if a.major < b.major {
+			return -1
+		}
+		return 1
+	}
+	if a.minor != b.minor {
+		if a.minor < b.minor {
+			return -1
+		}
+		return 1
+	}
+	if a.patch != b.patch {
+		if a.patch < b.patch {
+			return -1
+		}
+		return 1
+	}
+	if a.pre == b.pre {
+		return 0
+	}
+	if a.pre == "" {
+		return 1
+	}
+	if b.pre == "" {
+		return -1
+	}
+	if a.pre < b.pre {
+		return -1
+	}
+	return 1
+}
+
+type semVerComparator struct {
+	op  string
+	ver parsedSemVer
+}
+
+func parseSemVerRangeGroups(rangeExpr string) ([][]semVerComparator, error) {
+	trimmed := strings.TrimSpace(rangeExpr)
+	if trimmed == "" {
+		return nil, errors.New("semver range expression is empty")
+	}
+	orParts := strings.Split(trimmed, "||")
+	groups := make([][]semVerComparator, 0, len(orParts))
+	for _, rawGroup := range orParts {
+		g := strings.TrimSpace(rawGroup)
+		if g == "" {
+			return nil, fmt.Errorf("invalid empty clause in semver range %q", rangeExpr)
+		}
+		tokens := strings.Fields(strings.ReplaceAll(g, ",", " "))
+		if len(tokens) == 0 {
+			return nil, fmt.Errorf("invalid empty clause in semver range %q", rangeExpr)
+		}
+		comps := make([]semVerComparator, 0, len(tokens))
+		for _, tok := range tokens {
+			op := "="
+			verStr := tok
+			switch {
+			case strings.HasPrefix(tok, ">="):
+				op, verStr = ">=", tok[2:]
+			case strings.HasPrefix(tok, "<="):
+				op, verStr = "<=", tok[2:]
+			case strings.HasPrefix(tok, ">"):
+				op, verStr = ">", tok[1:]
+			case strings.HasPrefix(tok, "<"):
+				op, verStr = "<", tok[1:]
+			case strings.HasPrefix(tok, "="):
+				op, verStr = "=", tok[1:]
+			case strings.HasPrefix(tok, "^"):
+				op, verStr = "^", tok[1:]
+			case strings.HasPrefix(tok, "~"):
+				op, verStr = "~", tok[1:]
+			}
+			v, ok := parseSemVerCore(verStr)
+			if !ok {
+				return nil, fmt.Errorf("invalid semver comparator %q in range %q", tok, rangeExpr)
+			}
+			comps = append(comps, semVerComparator{op: op, ver: v})
+		}
+		groups = append(groups, comps)
+	}
+	return groups, nil
+}
+
+func matchComparator(host parsedSemVer, c semVerComparator) bool {
+	cmp := compareSemVer(host, c.ver)
+	switch c.op {
+	case "=":
+		return cmp == 0
+	case ">=":
+		return cmp >= 0
+	case "<=":
+		return cmp <= 0
+	case ">":
+		return cmp > 0
+	case "<":
+		return cmp < 0
+	case "^":
+		if cmp < 0 {
+			return false
+		}
+		var upper parsedSemVer
+		switch {
+		case c.ver.major > 0:
+			upper = parsedSemVer{major: c.ver.major + 1}
+		case c.ver.minor > 0:
+			upper = parsedSemVer{major: 0, minor: c.ver.minor + 1}
+		default:
+			upper = parsedSemVer{major: 0, minor: 0, patch: c.ver.patch + 1}
+		}
+		return compareSemVer(host, upper) < 0
+	case "~":
+		if cmp < 0 {
+			return false
+		}
+		upper := parsedSemVer{major: c.ver.major, minor: c.ver.minor + 1}
+		return compareSemVer(host, upper) < 0
+	default:
+		return false
+	}
+}
+
+// ValidateSemVerRangeSyntax checks that rangeExpr is a well-formed SemVer range expression
+// (e.g. ">=1.0.0 <2.0.0", "^1.2.0", "~1.0.0", "1.0.0 || >=2.0.0 <3.0.0").
+func ValidateSemVerRangeSyntax(rangeExpr string) error {
+	_, err := parseSemVerRangeGroups(rangeExpr)
+	return err
+}
+
+// ValidateHostSDKRange verifies that hostVer satisfies rangeExpr and returns a structured
+// *HostSDKIncompatibleError (wrapping ErrIncompatibleHostSDK) whenever incompatible.
+func ValidateHostSDKRange(hostVer, rangeExpr string) error {
+	host, ok := parseSemVerCore(hostVer)
+	if !ok {
+		return &HostSDKIncompatibleError{
+			HostVersion: hostVer,
+			RangeExpr:   rangeExpr,
+			Reason:      "invalid host semver",
+		}
+	}
+	groups, err := parseSemVerRangeGroups(rangeExpr)
+	if err != nil {
+		return &HostSDKIncompatibleError{
+			HostVersion: hostVer,
+			RangeExpr:   rangeExpr,
+			Reason:      err.Error(),
+		}
+	}
+	for _, group := range groups {
+		matchedAll := true
+		for _, comp := range group {
+			if !matchComparator(host, comp) {
+				matchedAll = false
+				break
+			}
+		}
+		if matchedAll {
+			return nil
+		}
+	}
+	return &HostSDKIncompatibleError{
+		HostVersion: hostVer,
+		RangeExpr:   rangeExpr,
+		Reason:      "version outside required range",
+	}
 }
 
 // RequiresPGCapability reports whether this manifest declares the given PG capability (e.g. "pg.extension:vector").
@@ -840,6 +1191,8 @@ type UISlotContribution struct {
 	ID             string            `json:"id" yaml:"id"`
 	PluginSlug     string            `json:"plugin_slug,omitempty" yaml:"plugin_slug,omitempty"`
 	Slot           string            `json:"slot" yaml:"slot"`
+	RenderMode     UIRenderMode      `json:"renderMode,omitempty" yaml:"renderMode,omitempty"`
+	HostSDKRange   string            `json:"hostSdkRange,omitempty" yaml:"hostSdkRange,omitempty"`
 	Title          map[string]string `json:"title,omitempty" yaml:"title,omitempty"`
 	Icon           string            `json:"icon,omitempty" yaml:"icon,omitempty"`
 	Path           string            `json:"path,omitempty" yaml:"path,omitempty"`
@@ -862,8 +1215,19 @@ func (u UISlotContribution) Validate() error {
 	if _, ok := ResolveUISlot(u.Slot, false); !ok {
 		return fmt.Errorf("ui slot target %q is not one of the 12 canonical UI Shell slots", u.Slot)
 	}
+	if !IsValidUIRenderMode(u.RenderMode) {
+		return fmt.Errorf("ui slot renderMode %q is invalid", u.RenderMode)
+	}
+	if u.HostSDKRange != "" {
+		if err := ValidateSemVerRangeSyntax(u.HostSDKRange); err != nil {
+			return fmt.Errorf("ui slot hostSdkRange: %w", err)
+		}
+	}
 	if strings.Contains(u.Entry, "..") {
 		return fmt.Errorf("ui slot entry %q must not contain path traversal", u.Entry)
+	}
+	if u.RenderMode == RenderModeTrustedESM && u.Entry != "" && !isSafeTrustedESMEntry(u.Entry) {
+		return fmt.Errorf("ui slot entry %q must be a safe relative or same-origin /api/v1/ext/trusted-esm/ path", u.Entry)
 	}
 	if u.URIPattern != "" {
 		if err := ValidateURIPattern(u.URIPattern); err != nil {

@@ -334,6 +334,7 @@ func BootDaemon(ctx context.Context, cfg config.Config) (*Daemon, error) {
 	}
 	if enabledModules[tables.ModuleSlug] {
 		tablesStore = tables.NewStoreWithPools(dbMgr.Pooled(), dbMgr.Direct(), tables.WithEventBus(eventBus))
+		tables.StartRuntimeWorkers(bgCtx, tablesStore, dbMgr.Direct())
 		aiDeps.TablesStore = tablesStore
 		SetService(bag, CapTablesStore, tablesStore)
 	}

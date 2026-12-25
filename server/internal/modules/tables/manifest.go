@@ -31,6 +31,7 @@ func Manifest() extsdk.Manifest {
 		Events: &extsdk.EventHooks{
 			Emits: []string{
 				extsdk.EventBaseRecordUpserted,
+				extsdk.EventBaseRecordDeleted,
 				extsdk.EventBaseFieldSchemaChanged,
 			},
 		},

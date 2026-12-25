@@ -190,12 +190,55 @@ func buildTableSorts(fields []tables.Field, reqSorts []ontology.SortSpec) ([]tab
 	return out, true
 }
 
+func (a *TablesAdapter) withPrincipalCtx(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	if p, ok := ctx.Value(tablePrincipalContextKey{}).(extsdk.Principal); ok {
+		return tables.WithPrincipal(ctx, p)
+	}
+	return ctx
+}
+
+// DescribeTableSchema implements ontology.TableSchemaDescriber so modules/ontology can
+// automatically maintain implicit `ontology://<space>/<table_slug>` ObjectTypes on schema changes.
+func (a *TablesAdapter) DescribeTableSchema(ctx context.Context, spaceID, tableSlug string) (*ontology.TableSchemaDescriptor, error) {
+	if a == nil || a.Store == nil {
+		return nil, ontology.ErrBackingUnavailable
+	}
+	tws, err := a.Store.GetTableBySlug(ctx, spaceID, tableSlug)
+	if err != nil {
+		return nil, err
+	}
+	fields := make([]ontology.TableFieldDescriptor, 0, len(tws.Fields))
+	for _, f := range tws.Fields {
+		fields = append(fields, ontology.TableFieldDescriptor{
+			FieldKey:  f.FieldKey,
+			Name:      f.Name,
+			Type:      f.Type,
+			Indexed:   f.Indexed,
+			Sensitive: f.Sensitive,
+			Options:   f.Options,
+		})
+	}
+	return &ontology.TableSchemaDescriptor{
+		TableID:     tws.Table.ID,
+		TableSlug:   tws.Table.Slug,
+		TableName:   tws.Table.Name,
+		Description: tws.Table.Description,
+		SpaceID:     tws.Table.SpaceID,
+		OrgID:       tws.Table.OrgID,
+		Fields:      fields,
+	}, nil
+}
+
 // QueryTablePage executes a single SQL-pushed query with Filter/Sort/Limit/Offset and exact COUNT(*)
 // when all sort fields are backed by table columns and req.Limit is within tables.MaxQueryLimit.
 func (a *TablesAdapter) QueryTablePage(ctx context.Context, spaceID, tableSlug string, req ontology.TableQueryRequest) (*ontology.BackingQueryPage, error) {
 	if a == nil || a.Store == nil {
 		return nil, ontology.ErrBackingUnavailable
 	}
+	ctx = a.withPrincipalCtx(ctx)
 	if req.Limit <= 0 || req.Limit > tables.MaxQueryLimit {
 		return &ontology.BackingQueryPage{Pushed: false}, nil
 	}
@@ -239,6 +282,7 @@ func (a *TablesAdapter) QueryTableRows(ctx context.Context, spaceID, tableSlug s
 	if a == nil || a.Store == nil {
 		return nil, ontology.ErrBackingUnavailable
 	}
+	ctx = a.withPrincipalCtx(ctx)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -346,6 +390,7 @@ func (a *TablesAdapter) GetTableRow(ctx context.Context, spaceID, tableSlug, rec
 	if a == nil || a.Store == nil {
 		return nil, ontology.ErrBackingUnavailable
 	}
+	ctx = a.withPrincipalCtx(ctx)
 	tws, err := a.Store.GetTableBySlug(ctx, spaceID, tableSlug)
 	if err != nil {
 		return nil, err
@@ -1108,6 +1153,7 @@ func BindScopeBackends(
 		c.Defer(func(context.Context) error { svc.SetNativeTableBackend(nil); return nil })
 		return nil
 	})
+	ProvideTableGovernanceInScope(s, svc, svc.EventBus())
 	extruntime.Inject(s, capKBVFS, func(c *extruntime.Scope, vfs *kb.VFSService) error {
 		svc.SetVFSAssetBackend(&VFSAdapter{VFS: vfs})
 		c.Defer(func(context.Context) error { svc.SetVFSAssetBackend(nil); return nil })

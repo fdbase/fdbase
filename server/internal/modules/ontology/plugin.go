@@ -86,6 +86,7 @@ func NewPlugin(cfg PluginConfig) *Plugin {
 				Subscribes: []string{
 					extsdk.EventApprovalDecided,
 					extsdk.EventSpaceDeleted,
+					extsdk.EventBaseFieldSchemaChanged,
 				},
 			},
 		},
@@ -224,6 +225,14 @@ func (p *Plugin) Apply(s *extruntime.Scope) error {
 		}); subErr == nil && sub != nil {
 			s.Defer(func(context.Context) error {
 				sub.Unsubscribe()
+				return nil
+			})
+		}
+		if subSchema, subErr := p.cfg.EventBus.Subscribe(extsdk.EventBaseFieldSchemaChanged, func(evtCtx context.Context, evt drivers.Event) {
+			_ = svc.HandleTableFieldSchemaChanged(evtCtx, evt)
+		}); subErr == nil && subSchema != nil {
+			s.Defer(func(context.Context) error {
+				subSchema.Unsubscribe()
 				return nil
 			})
 		}

@@ -268,6 +268,11 @@ func (s *Store) CommitBatch(
 		}
 	}
 
+	// Enforce approval_lock_fields / HITL rules before committing the batch.
+	if err := s.checkAndStageApprovalIfRequired(ctx, schema, actor, rows); err != nil {
+		return BatchCommitResult{}, err
+	}
+
 	fieldByKey := make(map[string]Field, len(schema.Fields))
 	for _, f := range schema.Fields {
 		fieldByKey[f.FieldKey] = f
@@ -307,9 +312,22 @@ func (s *Store) CommitBatch(
 		result.Exceptions = append(result.Exceptions, collectCommitRowExceptions(idx, rec.ID, schema.Fields, fieldByKey, row.Data, rec.Data, row.CellSources)...)
 	}
 
+	notifyEnv, err := s.notifyTableChangeTx(ctx, tx, RealtimeEnvelope{
+		TableID: schema.Table.ID,
+		Op:      RealtimeOpRecordUpsert,
+		RowIDs:  result.RecordIDs,
+		ActorID: actor.ID,
+		BatchID: bID,
+	})
+	if err != nil {
+		return BatchCommitResult{}, err
+	}
+
 	if err := tx.Commit(ctx); err != nil {
 		return BatchCommitResult{}, fmt.Errorf("commit batch tx: %w", err)
 	}
+
+	s.dispatchRealtimeAfterCommit(notifyEnv)
 
 	// Recalculate computed fields for all touched records (never increments data_version).
 	if hasComputedFields(schema.Fields) && len(result.RecordIDs) > 0 {

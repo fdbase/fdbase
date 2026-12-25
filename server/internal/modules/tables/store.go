@@ -19,6 +19,7 @@ import (
 
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 // StoreOption configures optional Store collaborators.
@@ -90,6 +91,34 @@ func WithSequenceSegmentSize(size int64) StoreOption {
 	}
 }
 
+// WithRealtimeHub attaches a PG17 LISTEN/NOTIFY + SSE RealtimeHub to the Store.
+func WithRealtimeHub(hub *RealtimeHub) StoreOption {
+	return func(s *Store) {
+		s.realtimeHub = hub
+	}
+}
+
+// WithGovernanceProvider injects the Layer 2 TableGovernanceProvider (OSP/PSP/HITL rules).
+func WithGovernanceProvider(p contracts.TableGovernanceProvider) StoreOption {
+	return func(s *Store) {
+		s.govProvider = p
+	}
+}
+
+// WithApprovalRequester injects the L1 core/approvals ticket requester for approval_lock_fields.
+func WithApprovalRequester(req ApprovalRequester) StoreOption {
+	return func(s *Store) {
+		s.approvalReq = req
+	}
+}
+
+// WithWritebackEnqueuer injects the Layer 2 extsdk.WritebackEnqueuer for external_projection tables.
+func WithWritebackEnqueuer(enq extsdk.WritebackEnqueuer) StoreOption {
+	return func(s *Store) {
+		s.writebackEnq = enq
+	}
+}
+
 // Store implements the PG17 hybrid multi-dimensional table engine with Pooled + Direct dual-pool support.
 type Store struct {
 	pooled            *pgxpool.Pool
@@ -107,6 +136,109 @@ type Store struct {
 	chunkMu       sync.RWMutex
 	chunkIndex    contracts.ChunkIndexStore
 	chunkIndexSet bool
+
+	collabMu     sync.RWMutex
+	realtimeHub  *RealtimeHub
+	govProvider  contracts.TableGovernanceProvider
+	approvalReq  ApprovalRequester
+	writebackEnq extsdk.WritebackEnqueuer
+}
+
+// SetRealtimeHub attaches or detaches a RealtimeHub safely at runtime.
+func (s *Store) SetRealtimeHub(hub *RealtimeHub) {
+	if s == nil {
+		return
+	}
+	s.collabMu.Lock()
+	s.realtimeHub = hub
+	s.collabMu.Unlock()
+}
+
+// RealtimeHub returns the attached RealtimeHub, or nil if realtime sync is disabled.
+func (s *Store) RealtimeHub() *RealtimeHub {
+	if s == nil {
+		return nil
+	}
+	s.collabMu.RLock()
+	hub := s.realtimeHub
+	s.collabMu.RUnlock()
+	return hub
+}
+
+// EnsureRealtimeHub returns the attached RealtimeHub, lazily creating an in-memory hub if unset.
+func (s *Store) EnsureRealtimeHub() *RealtimeHub {
+	if s == nil {
+		return nil
+	}
+	if hub := s.RealtimeHub(); hub != nil {
+		return hub
+	}
+	s.collabMu.Lock()
+	defer s.collabMu.Unlock()
+	if s.realtimeHub == nil {
+		s.realtimeHub = NewRealtimeHub()
+	}
+	return s.realtimeHub
+}
+
+// SetGovernanceProvider attaches or detaches the Layer 2 TableGovernanceProvider (Cordis LIFO safe).
+func (s *Store) SetGovernanceProvider(p contracts.TableGovernanceProvider) {
+	if s == nil {
+		return
+	}
+	s.collabMu.Lock()
+	s.govProvider = p
+	s.collabMu.Unlock()
+}
+
+func (s *Store) resolveGovernanceProvider() contracts.TableGovernanceProvider {
+	if s == nil {
+		return nil
+	}
+	s.collabMu.RLock()
+	p := s.govProvider
+	s.collabMu.RUnlock()
+	return p
+}
+
+// SetApprovalRequester attaches or detaches the HITL ApprovalRequester.
+func (s *Store) SetApprovalRequester(req ApprovalRequester) {
+	if s == nil {
+		return
+	}
+	s.collabMu.Lock()
+	s.approvalReq = req
+	s.collabMu.Unlock()
+}
+
+func (s *Store) resolveApprovalRequester() ApprovalRequester {
+	if s == nil {
+		return nil
+	}
+	s.collabMu.RLock()
+	r := s.approvalReq
+	s.collabMu.RUnlock()
+	return r
+}
+
+// SetWritebackEnqueuer attaches or detaches the Layer 2 extsdk.WritebackEnqueuer (Cordis LIFO safe).
+func (s *Store) SetWritebackEnqueuer(enq extsdk.WritebackEnqueuer) {
+	if s == nil {
+		return
+	}
+	s.collabMu.Lock()
+	s.writebackEnq = enq
+	s.collabMu.Unlock()
+}
+
+func (s *Store) resolveWritebackEnqueuer() extsdk.WritebackEnqueuer {
+	if s == nil {
+		return nil
+	}
+	s.collabMu.RLock()
+	e := s.writebackEnq
+	s.collabMu.RUnlock()
+	return e
 }
 
 // SetChunkIndex attaches (or detaches when nil) an optional ChunkIndexStore backend.

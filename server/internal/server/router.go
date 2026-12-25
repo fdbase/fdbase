@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -320,6 +321,9 @@ func NewRouter(cfg ShellConfig, registrars ...httpx.RouteRegistrar) (chi.Router,
 		}
 	}
 
+	// Cookieless same-origin OLAP compute sandbox (isolated localized CSP for DuckDB-Wasm).
+	mountTablesOLAPSandbox(r)
+
 	// Dynamic Cordis plugin HTTP routes mounted via Scope.MountRoute (unmounting immediately returns 404).
 	if cfg.Container != nil {
 		var extHandler http.Handler = cfg.Container.Router()
@@ -389,6 +393,14 @@ func apiAuthGate(authSvc *auth.Service, publicURL, setupToken string, trustedPro
 				return
 			}
 			if isPublicAPIRequestIndexed(r, publicPluginMap) {
+				if isPublicFormAPIPath(r.Method, r.URL.Path) {
+					sanitized := r.Clone(r.Context())
+					sanitized.Header = r.Header.Clone()
+					sanitized.Header.Del("Cookie")
+					sanitized.Header.Del("Authorization")
+					next.ServeHTTP(w, sanitized)
+					return
+				}
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -497,7 +509,37 @@ func isPublicAPIRequestCore(r *http.Request) bool {
 	case "/api/v1/gateway/presets", "/api/v1/gateway/catalog":
 		return method == http.MethodGet
 	}
+	if isPublicFormAPIPath(method, path) {
+		return true
+	}
 	return strings.HasPrefix(path, "/schemas/") && method == http.MethodGet
+}
+
+func isPublicFormAPIPath(method, path string) bool {
+	if method != http.MethodGet && method != http.MethodPost {
+		return false
+	}
+	rest, ok := strings.CutPrefix(path, "/api/v1/public/forms/")
+	if !ok || rest == "" || strings.Contains(rest, "..") || strings.Contains(rest, "\\") {
+		return false
+	}
+	token := rest
+	if tok, suffix, hasSlash := strings.Cut(rest, "/"); hasSlash {
+		if suffix != "submit" {
+			return false
+		}
+		token = tok
+	}
+	if len(token) == 0 || len(token) > 128 || token[0] == '.' {
+		return false
+	}
+	for i := 0; i < len(token); i++ {
+		c := token[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') {
+			return false
+		}
+	}
+	return true
 }
 
 func isPublicAPIRequest(r *http.Request, pluginPublicRoutes []httpx.PublicRoute) bool {
@@ -816,7 +858,9 @@ func securityHeadersMiddleware() func(http.Handler) http.Handler {
 			h := w.Header()
 			h.Set("X-Content-Type-Options", "nosniff")
 			h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
-			if !strings.HasPrefix(r.URL.Path, "/apps/") {
+			if strings.HasPrefix(r.URL.Path, "/api/v1/ext/tables-olap-sandbox/") {
+				h.Set("X-Frame-Options", "SAMEORIGIN")
+			} else if !strings.HasPrefix(r.URL.Path, "/apps/") {
 				h.Set("X-Frame-Options", "DENY")
 			}
 			next.ServeHTTP(w, r)
@@ -1283,6 +1327,7 @@ func mountSPA(r chi.Router, distDir string, brandMgr *brand.Manager, allowedEntr
 		} else {
 			rendered = brand.InjectHTMLWithNonce(brand.DefaultConfig(), rawHTML, locale, nonce)
 		}
+		rendered = injectTrustedESMImportMap(rendered, nonce)
 		setSPASecurityHeaders(w, nonce)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-cache")
@@ -1376,4 +1421,69 @@ func NewDedicatedMetricsServer(addr string, cfg ShellConfig) *http.Server {
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
+}
+
+const (
+	TablesOLAPSandboxPrefix        = "/api/v1/ext/tables-olap-sandbox/"
+	TablesOLAPSandboxCSP           = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'none'; img-src 'none'; style-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+	defaultTrustedESMImportMapJSON = `{"imports":{"@fdbase/shell-sdk":"/assets/shell-sdk-bridge.js","@fdbase/tone-ui":"/assets/tone-ui-bridge.js"}}`
+	olapSandboxIndexHTML           = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>FDBase OLAP Sandbox</title></head><body><script type="module" src="/api/v1/ext/tables-olap-sandbox/worker-host.js"></script></body></html>`
+	olapSandboxWorkerHostJS        = `globalThis.addEventListener("message",function(ev){if(!ev.data||ev.data.type!=="fdbase:olap:ping")return;if(ev.source&&typeof ev.source.postMessage==="function"){ev.source.postMessage({type:"fdbase:olap:pong",sandbox:"tables-olap-sandbox"},ev.origin||"*");}});`
+)
+
+var moduleScriptTagRe = regexp.MustCompile(`(?i)<script\b[^>]*\btype\s*=\s*["']?module["']?`)
+
+// injectTrustedESMImportMap injects <script type="importmap" nonce="..."> before any module script.
+func injectTrustedESMImportMap(rendered []byte, nonce string) []byte {
+	if len(rendered) == 0 {
+		return rendered
+	}
+	nonceAttr := ""
+	if n := strings.TrimSpace(nonce); n != "" {
+		nonceAttr = ` nonce="` + n + `"`
+	}
+	snippet := []byte(`<script type="importmap"` + nonceAttr + `>` + defaultTrustedESMImportMapJSON + "</script>\n")
+	insertIdx := -1
+	if loc := moduleScriptTagRe.FindIndex(rendered); loc != nil {
+		insertIdx = loc[0]
+	}
+	if headEnd := bytes.Index(bytes.ToLower(rendered), []byte("</head>")); headEnd >= 0 && (insertIdx < 0 || headEnd < insertIdx) {
+		insertIdx = headEnd
+	}
+	if insertIdx < 0 {
+		return append(snippet, rendered...)
+	}
+	out := make([]byte, 0, len(rendered)+len(snippet))
+	return append(append(append(out, rendered[:insertIdx]...), snippet...), rendered[insertIdx:]...)
+}
+
+func mountTablesOLAPSandbox(r chi.Router) {
+	handle := func(w http.ResponseWriter, req *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", TablesOLAPSandboxCSP)
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "SAMEORIGIN")
+		h.Set("Cache-Control", "no-store")
+		h.Set("Vary", "Cookie, Authorization")
+		h.Set("Cross-Origin-Resource-Policy", "same-origin")
+		h.Set("X-FDBase-Sandbox-Auth", "none")
+		if strings.TrimSpace(req.Header.Get("Cookie")) != "" || strings.TrimSpace(req.Header.Get("Authorization")) != "" {
+			httpx.WriteCodedStatusError(w, http.StatusForbidden, "SANDBOX_AUTH_CREDENTIALS_FORBIDDEN", "cookieless OLAP sandbox rejects cookies and authorization credentials")
+			return
+		}
+		switch strings.TrimSpace(chi.URLParam(req, "asset")) {
+		case "", "index.html":
+			h.Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(olapSandboxIndexHTML))
+		case "worker-host.js":
+			h.Set("Content-Type", "application/javascript; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(olapSandboxWorkerHostJS))
+		default:
+			http.NotFound(w, req)
+		}
+	}
+	r.Get("/api/v1/ext/tables-olap-sandbox/", handle)
+	r.Get("/api/v1/ext/tables-olap-sandbox/{asset}", handle)
 }

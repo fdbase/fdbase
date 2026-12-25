@@ -148,6 +148,7 @@ func (s *Store) AddField(ctx context.Context, tableID string, in AddFieldInput) 
 		if tblSchema.Table.ReadonlyViewEnabled {
 			_, _ = s.SyncReadonlyView(ctx, tableID)
 		}
+		s.publishFieldSchemaChangedEvent(ctx, tblSchema.Table, newField, "created")
 	}
 	if IsComputedFieldType(newField.Type) {
 		_, _ = s.RecalculateTable(ctx, tableID)
@@ -446,8 +447,11 @@ func (s *Store) UpdateField(ctx context.Context, tableID, fieldID string, in Upd
 	}
 	s.formula.InvalidateTable(tableID)
 	s.InvalidateTableSchema(tableID)
-	if tblSchema, sErr := s.GetTableWithSchema(ctx, tableID); sErr == nil && tblSchema.Table.ReadonlyViewEnabled {
-		_, _ = s.SyncReadonlyView(ctx, tableID)
+	if tblSchema, sErr := s.GetTableWithSchema(ctx, tableID); sErr == nil {
+		if tblSchema.Table.ReadonlyViewEnabled {
+			_, _ = s.SyncReadonlyView(ctx, tableID)
+		}
+		s.publishFieldSchemaChangedEvent(ctx, tblSchema.Table, out, "updated")
 	}
 	if IsComputedFieldType(out.Type) || IsComputedFieldType(curr.Type) {
 		_, _ = s.RecalculateTable(ctx, tableID)
@@ -477,9 +481,11 @@ func (s *Store) DeleteField(ctx context.Context, tableID, fieldID string, force 
 	}
 
 	var wasIndexed bool
+	var deletedField Field
 	for _, f := range schema.Fields {
 		if f.ID == fieldID {
 			wasIndexed = f.Indexed
+			deletedField = f
 			break
 		}
 	}
@@ -503,6 +509,7 @@ func (s *Store) DeleteField(ctx context.Context, tableID, fieldID string, force 
 	if schema.Table.ReadonlyViewEnabled {
 		_, _ = s.SyncReadonlyView(ctx, tableID)
 	}
+	s.publishFieldSchemaChangedEvent(ctx, schema.Table, deletedField, "deleted")
 	return nil
 }
 

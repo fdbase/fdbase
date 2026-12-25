@@ -23,6 +23,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/compose/aiwiring"
 	"github.com/fdbase/fdbase/server/internal/compose/apibridge"
 	"github.com/fdbase/fdbase/server/internal/compose/clusterbridge"
+	"github.com/fdbase/fdbase/server/internal/compose/ontologywire"
 	"github.com/fdbase/fdbase/server/internal/compose/providers"
 	"github.com/fdbase/fdbase/server/internal/compose/toolproviders"
 	"github.com/fdbase/fdbase/server/internal/config"
@@ -190,6 +191,7 @@ func sliceTables() BuiltinSlice {
 					child.Defer(func(context.Context) error { tblStore.SetChunkIndex(nil); return nil })
 					return nil
 				})
+				ontologywire.BindTableGovernanceInScope(s, tblStore, st.ApprovalSvc, st.EventBus)
 			}
 			extruntime.Provide(s, CapRouteRegistrar, httpx.RouteRegistrar(&apitables.Handler{
 				Auth:     st.AuthSvc,

@@ -38,6 +38,11 @@ func (s *Store) ExportCSV(ctx context.Context, tableID string, canViewSensitive 
 		return err
 	}
 
+	govPol, principal, err := s.resolveGovernance(ctx, schema)
+	if err != nil {
+		return err
+	}
+
 	visibleFields := make([]Field, 0, len(schema.Fields))
 	for _, f := range schema.Fields {
 		if f.Sensitive && !canViewSensitive {
@@ -45,6 +50,7 @@ func (s *Store) ExportCSV(ctx context.Context, tableID string, canViewSensitive 
 		}
 		visibleFields = append(visibleFields, f)
 	}
+	visibleFields = filterExportFieldsByPSP(govPol, principal, visibleFields)
 
 	cw := csv.NewWriter(w)
 	headers := make([]string, 0, len(visibleFields)+1)
