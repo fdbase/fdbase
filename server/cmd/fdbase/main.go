@@ -270,6 +270,8 @@ func run(ctx context.Context, args []string, env cliEnv) int {
 		return cmdHealth(ctx, env, opts, subArgs)
 	case "doctor":
 		return cmdDoctor(ctx, env, opts, subArgs)
+	case "local":
+		return cmdLocal(ctx, env, opts, subArgs)
 	case "space":
 		return cmdSpace(ctx, env, opts, subArgs)
 	case "kb":
@@ -340,6 +342,7 @@ Core Commands (M2/M3):
   whoami [--url <url>]                            Print active gateway URL, token source, user, and org
   health                                          Check FDBase control plane liveness (/api/v1/health)
   doctor [--local-only]                           Run gateway, auth, permissions, and tool diagnostics
+  local <up|status|down> [--dir <path>]           Manage lightweight personal local FDBase stack (zero RustFS)
   space list                                      List accessible spaces
   space ls <slug> [path]                          List files in a space
   space read <slug> <path>                        Read a text file in a space
