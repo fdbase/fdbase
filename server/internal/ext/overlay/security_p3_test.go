@@ -130,4 +130,22 @@ func TestSchemaIsolation_PublicRevokeAndSCRAMLogin_PG17_P3(t *testing.T) {
 	if _, err := scopedPool.Exec(ctx, `CREATE TABLE IF NOT EXISTS local_items (id INT PRIMARY KEY)`); err != nil {
 		t.Fatalf("scoped role failed creating table in own schema: %v", err)
 	}
+	scopedPool.Close()
+
+	// 7. Verify Store.RevokeSchemaLogin revokes LOGIN while preserving app_<slug>.local_items!
+	ovStore := overlay.NewStore(tk.Pool)
+	if err := ovStore.RevokeSchemaLogin(ctx, slug); err != nil {
+		t.Fatalf("Store.RevokeSchemaLogin: %v", err)
+	}
+	postPool, err := pgxpool.New(ctx, creds.ScopedDatabaseURL)
+	if err == nil {
+		defer postPool.Close()
+		if pingErr := postPool.Ping(ctx); pingErr == nil {
+			t.Fatalf("SECURITY VIOLATION: %s was still able to login after Store.RevokeSchemaLogin", creds.RoleName)
+		}
+	}
+	var regclass *string
+	if err := tk.Pool.QueryRow(ctx, `SELECT to_regclass('app_scram_iso_p3.local_items')::text`).Scan(&regclass); err != nil || regclass == nil {
+		t.Fatalf("expected app_scram_iso_p3.local_items to remain intact after RevokeSchemaLogin, got (%v, %v)", regclass, err)
+	}
 }

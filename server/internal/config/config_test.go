@@ -458,3 +458,50 @@ func TestLoadProfileAndPatchFile(t *testing.T) {
 		t.Fatalf("unknown profile fallback = %q, want %q", got, ProfileEnterprise)
 	}
 }
+
+func TestPluginLocalExecEnabledAndPluginsDir(t *testing.T) {
+	clearConfigEnv(t)
+	t.Setenv("FDBASE_PLUGIN_LOCAL_EXEC_ENABLED", "")
+
+	// Binary & Docker default to enabled.
+	for _, mode := range []string{DeployModeBinary, DeployModeDocker, DeployModeSystemd, DeployModeOEM} {
+		t.Setenv("FDBASE_DEPLOY_MODE", mode)
+		if !Load().EffectivePluginLocalExecEnabled() {
+			t.Fatalf("deploy mode %s expected EffectivePluginLocalExecEnabled()=true by default", mode)
+		}
+	}
+	// Kubernetes & Helm default to pure-container mode (false).
+	for _, mode := range []string{DeployModeKubernetes, DeployModeHelm} {
+		t.Setenv("FDBASE_DEPLOY_MODE", mode)
+		if Load().EffectivePluginLocalExecEnabled() {
+			t.Fatalf("deploy mode %s expected EffectivePluginLocalExecEnabled()=false by default", mode)
+		}
+	}
+	// Explicit override always wins.
+	t.Setenv("FDBASE_DEPLOY_MODE", DeployModeDocker)
+	t.Setenv("FDBASE_PLUGIN_LOCAL_EXEC_ENABLED", "false")
+	if Load().EffectivePluginLocalExecEnabled() {
+		t.Fatalf("explicit FDBASE_PLUGIN_LOCAL_EXEC_ENABLED=false must disable local exec")
+	}
+	t.Setenv("FDBASE_DEPLOY_MODE", DeployModeKubernetes)
+	t.Setenv("FDBASE_PLUGIN_LOCAL_EXEC_ENABLED", "true")
+	if !Load().EffectivePluginLocalExecEnabled() {
+		t.Fatalf("explicit FDBASE_PLUGIN_LOCAL_EXEC_ENABLED=true must enable local exec")
+	}
+
+	// Verify runtime/plugins is registered in StandardDataDirs with 0750 group-shared permissions.
+	cfg := Config{DataDir: filepath.Join(t.TempDir(), "fdbase")}
+	if err := cfg.EnsureDataDirs(); err != nil {
+		t.Fatalf("EnsureDataDirs: %v", err)
+	}
+	info, err := os.Stat(cfg.EffectivePluginsDir())
+	if err != nil || !info.IsDir() {
+		t.Fatalf("expected EffectivePluginsDir %s to exist as dir, err=%v", cfg.EffectivePluginsDir(), err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o750 {
+		t.Fatalf("runtime/plugins perm = %04o, want 0750", perm)
+	}
+	if !StandardDataDirGroupShared("runtime/plugins") {
+		t.Fatalf("expected runtime/plugins to be group-shared with AgentGID")
+	}
+}
