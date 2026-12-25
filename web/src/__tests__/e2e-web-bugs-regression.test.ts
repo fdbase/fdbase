@@ -109,6 +109,7 @@ describe("#166 P0 Regression: partial ui-manifest nav.workspace slots preserve a
       registry.applyUIManifest({
         profile: "enterprise",
         extensions: [
+          { slug: "ext-conversations", enabled: true },
           { slug: "ext-vfs", enabled: true },
           { slug: "mod-projects", enabled: true },
           { slug: "mod-meetings", enabled: false },

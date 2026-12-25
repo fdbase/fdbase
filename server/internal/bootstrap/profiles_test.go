@@ -13,6 +13,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/modules/devstudio"
 	"github.com/fdbase/fdbase/server/internal/modules/gitkb"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
+	"github.com/fdbase/fdbase/server/internal/modules/kbconnectors"
 	"github.com/fdbase/fdbase/server/internal/modules/meetings"
 	"github.com/fdbase/fdbase/server/internal/modules/projects"
 	"github.com/fdbase/fdbase/server/internal/modules/tables"
@@ -103,6 +104,7 @@ func TestResolveEnabledBuiltinModules_BaseAndFDEProfiles(t *testing.T) {
 	for _, forbidden := range []string{
 		workflows.ModuleSlug,
 		gitkb.ModuleSlug,
+		kbconnectors.ModuleSlug,
 		conversations.ModuleSlug,
 		meetings.ModuleSlug,
 		projects.ModuleSlug,
@@ -128,6 +130,7 @@ func TestResolveEnabledBuiltinModules_BaseAndFDEProfiles(t *testing.T) {
 		devstudio.ModuleSlug,
 		workflows.ModuleSlug,
 		gitkb.ModuleSlug,
+		kbconnectors.ModuleSlug,
 	} {
 		if !fdeMods[want] {
 			t.Errorf("fde profile missing expected module %q (got %v)", want, fdeMods)
@@ -171,7 +174,7 @@ func TestProfileSSOTParity_AllFiveProfiles(t *testing.T) {
 	}{
 		{"minimal", config.ProfileMinimal, 0},
 		{"  BASE ", config.ProfileBase, 6},
-		{"FDE", config.ProfileFDE, 8},
+		{"FDE", config.ProfileFDE, 9},
 		{"workspace", config.ProfileWorkspace, 8},
 		{"enterprise", config.ProfileEnterprise, 17},
 		{"unknown-legacy", config.ProfileEnterprise, 17},

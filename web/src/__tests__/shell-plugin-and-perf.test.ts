@@ -172,11 +172,12 @@ describe("ShellPluginRegistry & ui-manifest slot lifecycle", () => {
       );
     }
 
-    // 2. Workspace profile (only mod-projects + mod-collab active in extensions list)
+    // 2. Workspace profile (ext-conversations + mod-projects + mod-collab active in extensions list)
     registry.applyUIManifest({
       profile: "workspace",
       capabilities: { fts: true, refinery: false, rag_pgvector: false },
       extensions: [
+        { slug: "ext-conversations", enabled: true },
         { slug: "mod-projects", enabled: true },
         { slug: "mod-collab", enabled: true },
       ],
