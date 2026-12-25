@@ -356,6 +356,13 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			waitTimeout = time.Duration(sec) * time.Second
 		}
 
+		parentRunID := strings.TrimSpace(in.Body.ParentRunID)
+		if parentRunID != "" {
+			if _, _, pErr := h.requireRunAccess(ctx, parentRunID, auth.PermRead, false); pErr != nil {
+				return nil, pErr
+			}
+		}
+
 		res, err := h.Runs.StartRun(ctx, runtimeagent.StartRunInput{
 			OrgID:             orgID,
 			SpaceID:           spaceID,
@@ -376,7 +383,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			StreamingMode:     strings.TrimSpace(in.Body.StreamingBehavior),
 			AgentProfileID:    profileID,
 			AgentPolicy:       agentPolicy,
-			ParentRunID:       strings.TrimSpace(in.Body.ParentRunID),
+			ParentRunID:       parentRunID,
 			Temperature:       in.Body.Temperature,
 			ReasoningEffort:   strings.TrimSpace(in.Body.ReasoningEffort),
 			Locale:            actor.Locale,

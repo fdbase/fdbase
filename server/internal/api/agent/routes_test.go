@@ -179,6 +179,54 @@ func TestHeadlessAgentRunsAPI_FullLifecycle_ACL_Sync_SSE_KillSwitch_PG17(t *test
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("writer2 GET writer's spaceless run expected 403, got %d", resp.StatusCode)
 	}
+	// writer2 MUST NOT attach writer's private spaceless run as parent_run_id -> 403.
+	resp, raw = tk.AuthRequest(t, writer2, http.MethodPost, "/api/v1/agent/runs", map[string]any{
+		"prompt":        "unauthorized child run",
+		"parent_run_id": headlessRes.Run.ID,
+	})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("SECURITY: writer2 POST with unauthorized parent_run_id expected 403, got %d: %s", resp.StatusCode, raw)
+	}
+	// Cross-org parent_run_id MUST return 404 (no cross-tenant UUID existence oracle).
+	var otherOrgID, otherOrgRunID string
+	if err := tk.Pool.QueryRow(ctx, `
+		INSERT INTO organizations (slug, name, mode, base_currency, default_locale, default_timezone)
+		VALUES ('agent-other-org', 'Other Agent Org', 'enterprise', 'USD', 'en', 'UTC')
+		RETURNING id::text
+	`).Scan(&otherOrgID); err != nil {
+		t.Fatalf("seed other org: %v", err)
+	}
+	if err := tk.Pool.QueryRow(ctx, `
+		INSERT INTO agent_runs (org_id, engine, model_alias, mode, status)
+		VALUES ($1::uuid, 'pi', 'default', 'execute', 'completed')
+		RETURNING id::text
+	`, otherOrgID).Scan(&otherOrgRunID); err != nil {
+		t.Fatalf("seed other org agent_run: %v", err)
+	}
+	resp, raw = tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/agent/runs", map[string]any{
+		"prompt":        "cross-org child run",
+		"parent_run_id": otherOrgRunID,
+	})
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("SECURITY: cross-org parent_run_id expected 404, got %d: %s", resp.StatusCode, raw)
+	}
+	// Defense-in-depth: direct RunService.StartRun with cross-org parent_run_id MUST also fail with ErrNotFound.
+	if _, sErr := runSvc.StartRun(ctx, runtimeagent.StartRunInput{
+		OrgID:       tk.Org.ID,
+		Prompt:      "direct cross-org child",
+		ParentRunID: otherOrgRunID,
+	}); sErr == nil {
+		t.Fatalf("SECURITY: direct RunService.StartRun with cross-org parent_run_id must fail")
+	}
+	// Authorized writer linking own parent_run_id MUST succeed -> 202.
+	resp, raw = tk.AuthRequest(t, writer, http.MethodPost, "/api/v1/agent/runs", map[string]any{
+		"prompt":        "authorized child run",
+		"parent_run_id": headlessRes.Run.ID,
+		"wait":          true,
+	})
+	if resp.StatusCode != http.StatusAccepted || !strings.Contains(string(raw), `"parent_run_id":"`+headlessRes.Run.ID+`"`) {
+		t.Fatalf("authorized parent_run_id expected 202 with parent_run_id, got %d: %s", resp.StatusCode, raw)
+	}
 	// Writer CAN read their own spaceless run -> 200.
 	resp, raw = tk.AuthRequest(t, writer, http.MethodGet, "/api/v1/agent/runs/"+headlessRes.Run.ID, nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), headlessRes.Run.ID) {
@@ -353,6 +401,26 @@ func TestHeadlessAgentRunsAPI_FullLifecycle_ACL_Sync_SSE_KillSwitch_PG17(t *test
 	resp, raw = tk.AuthRequest(t, writer, http.MethodPost, "/api/v1/agent/runs/"+dlRes.Run.ID+"/sync", finalSyncBody)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"deduplicated":true`) {
 		t.Fatalf("duplicate final sync expected 200 deduplicated=true, got %d: %s", resp.StatusCode, raw)
+	}
+
+	// Conflicting second final sync with a DIFFERENT external_message_id on an already-completed run
+	// MUST fail closed with 409 ERR_LEASE_STALE, preserve original terminal state, and NOT duplicate llm_usage_logs!
+	conflictFinalBody := map[string]any{
+		"lease_epoch":         1,
+		"phase":               "final",
+		"status":              "failed",
+		"content_md":          "Conflicting overwrite attempt",
+		"external_message_id": "ext-msg-final-conflict-2",
+		"error":               "injected failure",
+		"token_usage":         map[string]any{"prompt_tokens": 999, "completion_tokens": 999},
+	}
+	resp, raw = tk.AuthRequest(t, writer, http.MethodPost, "/api/v1/agent/runs/"+dlRes.Run.ID+"/sync", conflictFinalBody)
+	if resp.StatusCode != http.StatusConflict || !strings.Contains(string(raw), "ERR_LEASE_STALE") {
+		t.Fatalf("conflicting second final sync expected 409 ERR_LEASE_STALE, got %d: %s", resp.StatusCode, raw)
+	}
+	preservedDL, err := runSvc.GetRun(ctx, dlRes.Run.ID)
+	if err != nil || preservedDL.Status != runtimeagent.RunStatusCompleted || !strings.Contains(string(preservedDL.RunnerMeta), "Offline patch completed") {
+		t.Fatalf("conflicting final sync corrupted terminal run: run=%+v err=%v", preservedDL, err)
 	}
 
 	var usageCount int

@@ -388,6 +388,16 @@ func (s *RunService) StartRun(ctx context.Context, in StartRunInput) (StartRunRe
 	workDir := defaultIfEmpty(strings.TrimSpace(in.WorkDir), strings.TrimSpace(in.Actor.WorkDir))
 	spaceID := strings.TrimSpace(in.SpaceID)
 	convID := strings.TrimSpace(in.ConversationID)
+	parentRunID := strings.TrimSpace(in.ParentRunID)
+	if parentRunID != "" {
+		parent, pErr := s.store.GetRun(ctx, parentRunID)
+		if pErr != nil {
+			return StartRunResult{}, pErr
+		}
+		if parent.OrgID != orgID {
+			return StartRunResult{}, fmt.Errorf("%w: parent run not found", ErrNotFound)
+		}
+	}
 
 	// Enforce space local_only policy up front for desktop_local runs.
 	if executionLocality == LocalityDesktopLocal {
@@ -944,6 +954,8 @@ func (s *RunService) SyncExternalRun(ctx context.Context, in SyncExternalRunInpu
 	}
 
 	// Idempotent deduplication check against persisted runner_meta.
+	// Any non-matching final sync against an already-terminal run fails closed with ErrLeaseStale
+	// so terminal status/output cannot be overwritten and byos_local usage is never double-counted.
 	if IsTerminalRunStatus(run.Status) {
 		var existingMeta map[string]any
 		_ = json.Unmarshal(run.RunnerMeta, &existingMeta)
@@ -953,6 +965,7 @@ func (s *RunService) SyncExternalRun(ctx context.Context, in SyncExternalRunInpu
 		if synced, _ := existingMeta["final_synced"].(bool); synced && in.ExternalMessageID == "" {
 			return SyncExternalRunResult{Run: run, Deduplicated: true}, nil
 		}
+		return SyncExternalRunResult{}, fmt.Errorf("%w: run %s is already in terminal status %q", ErrLeaseStale, run.ID, run.Status)
 	}
 
 	extras := map[string]any{
