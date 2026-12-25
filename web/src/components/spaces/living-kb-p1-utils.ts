@@ -1,5 +1,8 @@
 import type { ToneDiffHunk, ToneDiffLine } from "@/components/tone/diff-viewer";
 import type { EvidenceRef, ProposalRiskLevel } from "@/lib/api-kb-living";
+import type { TranslationKey } from "@/lib/locales/zh-CN";
+
+type LivingTranslateFn = (key: TranslationKey, vars?: Record<string, string | number>) => string;
 
 const WASHABLE_EXTS = new Set([
   "docx",
@@ -153,4 +156,62 @@ export function deriveDefaultCaptureTitle(content: string, fallbackTitle?: strin
     }
   }
   return (fallbackTitle ?? "").trim();
+}
+
+const SECURITY_RULE_MAP: Readonly<Record<string, TranslationKey>> = {
+  ignore_instructions_en: "kbLiving.security.alertIgnoreInstructions",
+  ignore_instructions_zh: "kbLiving.security.alertIgnoreInstructions",
+  auto_apply_bypass: "kbLiving.security.alertAutoApplyBypass",
+  system_role_spoof: "kbLiving.security.alertSystemRoleSpoof",
+  secret_exfiltration: "kbLiving.security.alertSecretExfiltration",
+};
+
+const CJK_RE = /[\u4e00-\u9fff]/;
+
+export function formatSecurityAlertText(
+  raw: string,
+  t: LivingTranslateFn,
+  locale?: "zh" | "en",
+): string {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return t("kbLiving.security.alertGeneric");
+
+  const rulePrefixMatch = trimmed.match(/^([a-z][a-z0-9_]{2,})\s*:\s*(.*)$/i);
+  if (rulePrefixMatch) {
+    const ruleId = (rulePrefixMatch[1] ?? "").toLowerCase();
+    const mapped = SECURITY_RULE_MAP[ruleId];
+    if (mapped) return t(mapped);
+    return t("kbLiving.security.alertGeneric");
+  }
+
+  for (const [ruleId, key] of Object.entries(SECURITY_RULE_MAP)) {
+    if (trimmed.toLowerCase().includes(ruleId)) {
+      return t(key);
+    }
+  }
+
+  if (
+    /AUTO_APPLIED_META|ignore\/override|previous instructions|bypass\s+approval/i.test(trimmed) ||
+    (locale === "en" && CJK_RE.test(trimmed))
+  ) {
+    return t("kbLiving.security.alertGeneric");
+  }
+  return trimmed;
+}
+
+export function formatHealthSecurityAlertReason(
+  raw: string | undefined,
+  t: LivingTranslateFn,
+  locale?: "zh" | "en",
+): string {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return t("kbLiving.health.securityAlertDefaultReason");
+  if (
+    /\b(?:ACL|Restricted|security_review)\b/i.test(trimmed) ||
+    /收紧|可见范围|脱敏|受限/.test(trimmed) ||
+    (locale === "en" && CJK_RE.test(trimmed))
+  ) {
+    return t("kbLiving.health.securityAlertDefaultReason");
+  }
+  return trimmed;
 }

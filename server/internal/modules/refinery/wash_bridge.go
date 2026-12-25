@@ -22,7 +22,7 @@ func (r *RefineryService) ExtractMarkdown(ctx context.Context, req contracts.Mar
 		MimeType:  req.MimeType,
 		SHA256:    req.SHA256,
 		Data:      req.Data,
-	}, RefineOptions{})
+	}, RefineOptions{SkipChunking: true})
 	if err != nil {
 		return nil, err
 	}

@@ -26,7 +26,7 @@ const SHEET_PAGE_LIMIT = 50;
 export type MediaFilePreview =
   | { kind: "sheet"; entry: FileEntry; data: SheetPreviewResponse; offset: number }
   | { kind: "image"; entry: FileEntry }
-  | { kind: "pdf"; entry: FileEntry }
+  | { kind: "pdf"; entry: FileEntry; page?: number }
   | { kind: "audio"; entry: FileEntry }
   | { kind: "video"; entry: FileEntry }
   | { kind: "binary"; entry: FileEntry };
@@ -110,6 +110,10 @@ export function SpacesMediaPreview({
   }
 
   if (preview.kind === "pdf") {
+    const pdfSrc =
+      typeof preview.page === "number" && preview.page > 0
+        ? `${downloadUrl}#page=${preview.page}`
+        : downloadUrl;
     if (pdfFallbackPath === relPath) {
       return (
         <div className="flex min-h-[340px] flex-1 flex-col items-center justify-center rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)]/60 p-6 text-center">
@@ -124,7 +128,7 @@ export function SpacesMediaPreview({
             variant="secondary"
             size="sm"
             className="mt-3"
-            render={<a href={downloadUrl} target="_blank" rel="noopener noreferrer" />}
+            render={<a href={pdfSrc} target="_blank" rel="noopener noreferrer" />}
           >
             <ExternalLink
               className="h-3.5 w-3.5"
@@ -140,8 +144,8 @@ export function SpacesMediaPreview({
       <div className="flex flex-1 flex-col gap-2">
         <div className="overflow-hidden rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)]/50">
           <iframe
-            key={downloadUrl}
-            src={downloadUrl}
+            key={pdfSrc}
+            src={pdfSrc}
             title={fileName}
             onError={() => setPdfFallbackPath(relPath)}
             className="h-[520px] w-full border-0 bg-[var(--tone-bg-surface)]"
@@ -151,7 +155,7 @@ export function SpacesMediaPreview({
           <ToneButton
             variant="ghost"
             size="xs"
-            render={<a href={downloadUrl} target="_blank" rel="noopener noreferrer" />}
+            render={<a href={pdfSrc} target="_blank" rel="noopener noreferrer" />}
           >
             <ExternalLink
               className="h-3.5 w-3.5"

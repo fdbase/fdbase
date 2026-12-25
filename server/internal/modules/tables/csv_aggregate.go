@@ -56,7 +56,7 @@ func (s *Store) ExportCSV(ctx context.Context, tableID string, canViewSensitive 
 	headers := make([]string, 0, len(visibleFields)+1)
 	headers = append(headers, "#")
 	for _, fld := range visibleFields {
-		headers = append(headers, fld.FieldKey)
+		headers = append(headers, escapeSpreadsheetFormula(fld.FieldKey))
 	}
 	if err := cw.Write(headers); err != nil {
 		return fmt.Errorf("write csv header: %w", err)
@@ -122,7 +122,14 @@ func formatCellForCSV(f Field, raw any) string {
 	if val == nil {
 		return ""
 	}
-	return fmt.Sprintf("%v", val)
+	switch v := val.(type) {
+	case string:
+		return escapeSpreadsheetFormula(v)
+	case int, int64, float64, bool:
+		return fmt.Sprintf("%v", v)
+	default:
+		return escapeSpreadsheetFormula(fmt.Sprintf("%v", v))
+	}
 }
 
 // ImportRowError describes a structured cell-level validation or parse error during import.

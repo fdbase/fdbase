@@ -1,7 +1,7 @@
 import { CircleDot, ExternalLink, Mic, Search, X } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
-import { api } from "@/api";
+import { api, isAbortError } from "@/api";
 import { ToneCitationChip } from "@/components/tone/citation-chip";
 import { ToneSourcesBar, type ToneCitationSource } from "@/components/tone/sources-bar";
 import { ToneAlert } from "@/components/ui/alert";
@@ -16,9 +16,10 @@ import { ToneInputGroup, ToneInputGroupAddon } from "@/components/ui/input-group
 import { ToneTabs, type ToneTabItem } from "@/components/ui/tabs";
 import { ToneThinkingShimmer } from "@/components/ui/thinking-shimmer";
 import { SearchRadarIllustration } from "@/components/visuals/WorkspaceIllustrations";
+import { createAbortRegistry } from "@/lib/http";
 import { formatHumanError } from "@/lib/human-error";
 import { useI18n } from "@/lib/i18n";
-import { type FdbNavigateHandler, buildFdbUri } from "@/lib/navigation";
+import { type FdbNavigateHandler, buildFdbUri, formatFdbUriLabel } from "@/lib/navigation";
 import { shouldIgnoreEnterForIME } from "@/lib/tables-ux";
 import { useShellCapabilities } from "@/shell/plugin-registry";
 import type { SearchHit } from "@/types";
@@ -31,6 +32,35 @@ import {
 } from "./space-utils";
 
 type SearchSourceFilter = "all" | "file" | "code" | "issue" | "meeting" | "table";
+
+function formatSearchLocation(rawPath: string | null | undefined, topicHome: string): string {
+  if (!rawPath) return "";
+  const clean = rawPath.replace(/^\/+/, "");
+  if (!clean) return "";
+  if (clean.toLowerCase() === "readme.md") return topicHome;
+  if (clean.toLowerCase().endsWith("/readme.md")) {
+    return `${clean.slice(0, -"/readme.md".length)} / ${topicHome}`;
+  }
+  return clean;
+}
+
+function formatHitTitle(
+  hit: SearchHit,
+  targetPath: string | null,
+  fallback: string,
+  topicHome: string,
+): string {
+  if (hit.title && !hit.title.trim().toLowerCase().startsWith("fdb://")) {
+    return hit.title.toLowerCase() === "readme.md" ? topicHome : hit.title;
+  }
+  if (targetPath) return formatSearchLocation(targetPath, topicHome);
+  if (hit.source_uri) {
+    return hit.source_uri.trim().toLowerCase().startsWith("fdb://")
+      ? formatFdbUriLabel(hit.source_uri)
+      : hit.source_uri;
+  }
+  return fallback;
+}
 
 interface SpacesSearchBarProps {
   spaceSlug: string;
@@ -66,6 +96,24 @@ export function SpacesSearchBar({
   const [results, setResults] = useState<SearchHit[] | null>(null);
   const [filter, setFilter] = useState<SearchSourceFilter>("all");
   const [error, setError] = useState<string | null>(null);
+  const [abortRegistry] = useState(() => createAbortRegistry());
+  const searchSeqRef = useRef(0);
+  const [prevSpaceSlug, setPrevSpaceSlug] = useState(spaceSlug);
+  if (prevSpaceSlug !== spaceSlug) {
+    setPrevSpaceSlug(spaceSlug);
+    setResults(null);
+    setError(null);
+    setSearching(false);
+  }
+
+  useEffect(() => {
+    return () => {
+      searchSeqRef.current += 1;
+      abortRegistry.abortAll();
+    };
+  }, [abortRegistry, spaceSlug]);
+
+  const topicHomeLabel = t("kbLiving.topicHome");
 
   const filterTabItems = useMemo<ReadonlyArray<ToneTabItem<SearchSourceFilter>>>(() => {
     const items: Array<ToneTabItem<SearchSourceFilter>> = [
@@ -98,35 +146,49 @@ export function SpacesSearchBar({
       return {
         id: hit.id ?? hit.chunk_id ?? `${hit.source_uri ?? "hit"}-${idx}`,
         index: idx + 1,
-        title: hit.title || targetPath || hit.source_uri || `#${idx + 1}`,
+        title: formatHitTitle(hit, targetPath, `#${idx + 1}`, topicHomeLabel),
         domain: t(sourceKindLabelKey(sourceKind)),
         url: anchorUri || undefined,
-        excerpt: (hit.snippet || hit.content || anchorUri || "").trim(),
+        excerpt: (
+          hit.snippet ||
+          hit.content ||
+          formatSearchLocation(targetPath, topicHomeLabel) ||
+          ""
+        ).trim(),
         confidence:
           typeof hit.score === "number" && Number.isFinite(hit.score) && hit.score <= 1
             ? hit.score
             : undefined,
       };
     });
-  }, [filtered, t]);
+  }, [filtered, t, topicHomeLabel]);
 
   async function runSearch() {
     const q = query.trim();
-    if (!q || searching) return;
+    if (!q) return;
+    const signal = abortRegistry.next("search");
+    const reqSeq = ++searchSeqRef.current;
     setSearching(true);
     setError(null);
     try {
-      const hits = await api.searchSpaceKB(spaceSlug, q, 12);
+      const hits = await api.searchSpaceKB(spaceSlug, q, 12, { signal });
+      if (signal.aborted || reqSeq !== searchSeqRef.current) return;
       setResults(hits);
     } catch (err) {
+      if (isAbortError(err) || signal.aborted || reqSeq !== searchSeqRef.current) return;
       setError(formatHumanError(err, t, "vault.searchFailed").message);
       setResults([]);
     } finally {
-      setSearching(false);
+      if (reqSeq === searchSeqRef.current) {
+        setSearching(false);
+      }
     }
   }
 
   function clearSearch() {
+    searchSeqRef.current += 1;
+    abortRegistry.abort("search");
+    setSearching(false);
     setQuery("");
     setResults(null);
     setError(null);
@@ -345,12 +407,12 @@ export function SpacesSearchBar({
                               className="h-auto min-w-0 justify-start truncate px-0 py-0 text-left text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]"
                             >
                               <span className="truncate">
-                                {hit.title || targetPath || hit.source_uri}
+                                {formatHitTitle(hit, targetPath, `#${idx + 1}`, topicHomeLabel)}
                               </span>
                             </ToneButton>
                           ) : (
                             <span className="truncate text-[length:var(--tone-text-sm)] font-semibold text-[var(--tone-ink)]">
-                              {hit.title || targetPath || hit.source_uri}
+                              {formatHitTitle(hit, targetPath, `#${idx + 1}`, topicHomeLabel)}
                             </span>
                           )}
 
@@ -367,9 +429,9 @@ export function SpacesSearchBar({
                           </p>
                         )}
 
-                        {anchorUri && (
-                          <div className="truncate font-mono text-[length:var(--tone-text-xs)] text-[var(--tone-ink-faint)]">
-                            {anchorUri}
+                        {targetPath && (
+                          <div className="truncate text-[length:var(--tone-text-xs)] text-[var(--tone-ink-faint)]">
+                            {formatSearchLocation(targetPath, topicHomeLabel)}
                           </div>
                         )}
                       </div>

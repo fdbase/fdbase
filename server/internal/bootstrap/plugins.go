@@ -281,11 +281,10 @@ func ActivateCoreCapabilities(st *BuiltinBootstrapState) {
 		coreScope.RegisterResolver([]string{"approvals"}, &providers.ApprovalsResolver{Store: st.Store, Approvals: st.ApprovalSvc})
 	}
 
-	providers.RegisterMCPCoreToolsInScope(coreScope, providers.MCPCoreDeps{
-		Auth:      st.AuthSvc,
-		Store:     st.Store,
-		Approvals: st.ApprovalSvc,
-	})
+	providers.RegisterMCPCoreToolsInScope(coreScope, providers.MCPCoreDeps{Auth: st.AuthSvc, Store: st.Store, Approvals: st.ApprovalSvc})
+	if washLLM := aiwiring.BuildWashLLMRunner(st.AIDeps, st.GWStore, st.Cfg.GatewayAllowPrivateLAN); washLLM != nil {
+		extruntime.Provide(coreScope, aiwiring.CapWashLLMRunner, washLLM)
+	}
 	if _, err := synergy.MountHostRouter(st.Container); err != nil {
 		slog.Warn("failed to mount host-scoped synergy router", "error", err)
 	}
@@ -296,11 +295,7 @@ func ActivateCoreCapabilities(st *BuiltinBootstrapState) {
 			BindCordisWireApprovals(wh, approvalSvc, st.AuthSvc, st.Store)
 		}
 		providers.BindApprovalHooksBridge(coreScope, st.EventBus, approvalSvc, st.Container.ApprovalHooks())
-		coreScope.RegisterScheduler(extruntime.ScheduledJobSpec{
-			Name:        "approvals.expire",
-			Interval:    30 * time.Second,
-			TickTimeout: 20 * time.Second,
-		}, func(tCtx context.Context) {
+		coreScope.RegisterScheduler(extruntime.ScheduledJobSpec{Name: "approvals.expire", Interval: 30 * time.Second, TickTimeout: 20 * time.Second}, func(tCtx context.Context) {
 			if n, err := approvalSvc.ExpirePending(tCtx); err != nil {
 				slog.Warn("approvals expire sweep failed", "error", err)
 			} else if n > 0 {

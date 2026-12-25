@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path"
 	"sort"
 	"strings"
@@ -105,6 +106,7 @@ type ListProposalsFilter struct {
 	TargetPath     string
 	TriggerSource  string
 	DigestBatchKey string
+	SummaryOnly    bool
 	Limit          int
 	Offset         int
 }
@@ -173,20 +175,47 @@ type kbProposalApprovalPayload struct {
 	RiskLevel     string `json:"risk_level"`
 }
 
+type resolvedEvidenceLink struct {
+	fileID  string
+	relPath string
+}
+
 // --- Proposal Engine CRUD & L1 HITL Lifecycle ---
 
 func (s *VFSService) hasProposalsTable(ctx context.Context) bool {
 	if s == nil || s.pool == nil {
 		return false
 	}
+	if s.proposalsTableReady.Load() {
+		return true
+	}
 	var exists bool
 	err := s.pool.QueryRow(ctx, `
-		SELECT EXISTS(
-			SELECT 1 FROM information_schema.tables
-			WHERE table_schema = current_schema() AND table_name = 'kb_proposals'
-		)
+		SELECT to_regclass(current_schema() || '.kb_proposals') IS NOT NULL
 	`).Scan(&exists)
-	return err == nil && exists
+	if err == nil && exists {
+		s.proposalsTableReady.Store(true)
+		return true
+	}
+	return false
+}
+
+func (s *VFSService) hasProposalEvidencesTable(ctx context.Context) bool {
+	if s == nil || s.pool == nil {
+		return false
+	}
+	if s.proposalEvidencesTableReady.Load() {
+		return true
+	}
+	var exists bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT to_regclass(current_schema() || '.kb_proposal_evidences') IS NOT NULL
+	`).Scan(&exists)
+	if err == nil && exists {
+		s.proposalEvidencesTableReady.Store(true)
+		return true
+	}
+	return false
 }
 
 func normalizeProposalType(raw string) (string, error) {
@@ -217,9 +246,10 @@ func normalizeTriggerSource(raw string) (string, error) {
 	}
 }
 
-// CreateProposal validates S1 ACL Dominance, scans S5 Prompt Injection, computes deterministic S2
-// risk_level (Fail-Closed), creates a paired L1 HITL approval request (unless quarantined), and
-// persists the proposal in kb_proposals. Zero AUTO_APPLIED_META direct writes!
+// CreateProposal validates S1 ACL Dominance, scans S5 Prompt Injection (including EvidenceURIs),
+// computes deterministic S2 risk_level (Fail-Closed), atomically claims the dedupe slot BEFORE
+// creating a paired L1 HITL approval request (preventing orphan approvals), and persists the
+// proposal + normalized kb_proposal_evidences rows. Zero AUTO_APPLIED_META direct writes!
 func (s *VFSService) CreateProposal(ctx context.Context, spaceSlug string, in CreateProposalInput) (*KBProposal, error) {
 	if s == nil || s.pool == nil {
 		return nil, ErrDatabaseRequired
@@ -245,13 +275,49 @@ func (s *VFSService) CreateProposal(ctx context.Context, spaceSlug string, in Cr
 		title = fmt.Sprintf("更新 %s", path.Base(cleanTarget))
 	}
 
-	// Enrich evidence_uris with resolved rel_path & sha256 if missing, then enforce S1 ACL Dominance.
+	// Enrich evidence_uris with resolved rel_path & sha256 if missing (NEVER falling back from an
+	// unresolvable kb/vfs URI to client rel_path, and NEVER overwriting a mismatched client rel_path
+	// so CheckACLDominance rejects mismatch attempts fail-closed).
 	evidence := make([]EvidenceRef, 0, len(in.EvidenceURIs))
+	evidenceLinks := make([]resolvedEvidenceLink, 0, len(in.EvidenceURIs))
 	for _, ev := range in.EvidenceURIs {
 		item := ev
 		item.URI = strings.TrimSpace(item.URI)
 		item.RelPath = strings.TrimSpace(item.RelPath)
-		if item.URI == "" && item.RelPath != "" {
+		item.SHA256 = strings.ToLower(strings.TrimSpace(item.SHA256))
+
+		if item.URI != "" {
+			if parsed, pErr := extsdk.ParseURI(item.URI); pErr == nil && strings.EqualFold(parsed.Space, space.Slug) {
+				prov := strings.ToLower(strings.TrimSpace(parsed.Provider))
+				if prov == "kb" || prov == "vfs" {
+					var sf *SpaceFile
+					if meta, ok := s.LookupSpaceFile(ctx, space.ID, parsed.ResourceID); ok && meta != nil {
+						sf = &SpaceFile{ID: meta.ID, SpaceID: space.ID, RelPath: meta.RelPath, SHA256: meta.SHA256}
+					} else if _, uuidErr := uuid.Parse(strings.TrimSpace(parsed.ResourceID)); uuidErr != nil {
+						if cleanEv, cErr := sanitizeRelPath(parsed.ResourceID, false); cErr == nil {
+							if found, del, mErr := s.lookupFileMeta(ctx, space, cleanEv); mErr == nil && !del && found != nil {
+								sf = found
+							}
+						}
+					}
+					if sf != nil {
+						if item.RelPath == "" {
+							item.RelPath = sf.RelPath
+						}
+						if item.Title == "" {
+							item.Title = path.Base(sf.RelPath)
+						}
+						if item.SHA256 == "" {
+							item.SHA256 = strings.ToLower(strings.TrimSpace(sf.SHA256))
+						}
+						evidenceLinks = append(evidenceLinks, resolvedEvidenceLink{
+							fileID:  sf.ID,
+							relPath: sf.RelPath,
+						})
+					}
+				}
+			}
+		} else if item.RelPath != "" {
 			if cleanEv, cErr := sanitizeRelPath(item.RelPath, false); cErr == nil {
 				if sf, del, mErr := s.lookupFileMeta(ctx, space, cleanEv); mErr == nil && !del && sf != nil {
 					item.URI = BuildDocSourceURI(space.Slug, sf.ID)
@@ -260,8 +326,12 @@ func (s *VFSService) CreateProposal(ctx context.Context, spaceSlug string, in Cr
 						item.Title = path.Base(sf.RelPath)
 					}
 					if item.SHA256 == "" {
-						item.SHA256 = sf.SHA256
+						item.SHA256 = strings.ToLower(strings.TrimSpace(sf.SHA256))
 					}
+					evidenceLinks = append(evidenceLinks, resolvedEvidenceLink{
+						fileID:  sf.ID,
+						relPath: sf.RelPath,
+					})
 				}
 			}
 		}
@@ -275,7 +345,7 @@ func (s *VFSService) CreateProposal(ctx context.Context, spaceSlug string, in Cr
 		evidence = append(evidence, item)
 	}
 
-	// S1 Security Lattice check #1 (at creation time).
+	// S1 Security Lattice check #1 (at creation time, mandatory SHA-256 + strict URI/RelPath binding).
 	if err := s.CheckACLDominance(ctx, space.ID, cleanTarget, evidence); err != nil {
 		return nil, err
 	}
@@ -322,8 +392,11 @@ func (s *VFSService) CreateProposal(ctx context.Context, spaceSlug string, in Cr
 	// S2: 100% deterministic Go risk computation (never trust LLM confidence_score to downgrade!).
 	riskLevel := ComputeProposalRiskLevel(space.Kind, authorityTier, proposalType, changedLines)
 
-	// S5: Deterministic Prompt Injection detection (merged with any upstream source alerts).
-	scanTexts := append([]string{title, in.Rationale, proposedContent}, summaryPoints...)
+	// S5: Deterministic Prompt Injection detection (title, rationale, proposed content, summary_points, AND evidence_uris).
+	scanTexts := make([]string, 0, 3+len(summaryPoints)+len(evidence)*4)
+	scanTexts = append(scanTexts, title, in.Rationale, proposedContent)
+	scanTexts = append(scanTexts, summaryPoints...)
+	scanTexts = append(scanTexts, collectEvidenceScanTexts(evidence)...)
 	flagged, secAlerts := DetectPromptInjection(scanTexts...)
 	if len(in.PreDetectedAlerts) > 0 {
 		flagged = true
@@ -384,8 +457,41 @@ func (s *VFSService) CreateProposal(ctx context.Context, spaceSlug string, in Cr
 		gapArg = gid
 	}
 
-	// If an identical pending proposal already exists for (space_id, target_rel_path, dedupe_fingerprint), return it idempotently.
-	if status == ProposalStatusPending && dedupeFP != "" {
+	now := s.now()
+	propID := uuid.NewString()
+
+	// Atomically claim the (space_id, target_rel_path, dedupe_fingerprint) slot BEFORE creating an L1 approval
+	// so concurrent duplicate requests NEVER leak orphan L1 approval_requests rows!
+	var insertedID string
+	err = s.pool.QueryRow(ctx, `
+		INSERT INTO kb_proposals (
+			id, org_id, space_id, proposal_type, target_rel_path, target_file_id,
+			base_sha256, base_version_no, title, rationale, summary_points,
+			proposed_content, unified_diff, evidence_uris, confidence_score,
+			risk_level, trigger_source, trigger_event_id, gap_id, digest_batch_key,
+			dedupe_fingerprint, auto_publish, approval_id, status, security_alerts,
+			origin_actor_id, created_by, created_by_agent, expires_at, created_at, updated_at
+		)
+		VALUES (
+			$1::uuid, $2::uuid, $3::uuid, $4, $5, $6::uuid,
+			$7, $8, $9, $10, $11::jsonb,
+			$12, $13, $14::jsonb, $15,
+			$16, $17, $18, $19::uuid, $20,
+			$21, false, NULL, $22, $23::jsonb,
+			$24::uuid, $25::uuid, $26, $27, $28, $28
+		)
+		ON CONFLICT (space_id, target_rel_path, dedupe_fingerprint)
+			WHERE status = 'pending' AND dedupe_fingerprint <> ''
+		DO NOTHING
+		RETURNING id::text
+	`, propID, space.OrgID, space.ID, proposalType, cleanTarget, nullableUUID(targetFileID),
+		baseSHA, baseVerNo, title, strings.TrimSpace(in.Rationale), spJSON,
+		proposedContent, unifiedDiff, evJSON, conf,
+		riskLevel, triggerSource, strings.TrimSpace(in.TriggerEventID), gapArg, strings.TrimSpace(in.DigestBatchKey),
+		dedupeFP, status, alertsJSON,
+		nullableUUID(originActorID), nullableUUID(createdBy), createdByAgent, in.ExpiresAt, now).Scan(&insertedID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// Dedupe slot already claimed by an identical pending proposal — return it idempotently.
 		var existingID string
 		if qErr := s.pool.QueryRow(ctx, `
 			SELECT id::text FROM kb_proposals
@@ -394,16 +500,17 @@ func (s *VFSService) CreateProposal(ctx context.Context, spaceSlug string, in Cr
 		`, space.ID, cleanTarget, dedupeFP).Scan(&existingID); qErr == nil && existingID != "" {
 			return s.getProposalByID(ctx, space, existingID)
 		}
+		return nil, fmt.Errorf("kb: duplicate pending proposal conflict for %s", cleanTarget)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("kb: insert kb_proposals: %w", err)
 	}
 
-	now := s.now()
-	propID := uuid.NewString()
+	// Populate normalized kb_proposal_evidences index rows for O(log N) S1 reverse-invalidation.
+	s.insertProposalEvidences(ctx, space.ID, propID, evidenceLinks)
 
-	// Create paired L1 HITL approval request ONLY for non-quarantined proposals.
-	var approvalID string
+	// Create paired L1 HITL approval request ONLY for non-quarantined proposals after slot claim succeeded.
 	if status == ProposalStatusPending && s.approvals != nil {
-		// S2: Record true human origin_actor_id as RequestedBy so L1 ErrSelfApprovalForbidden cannot be bypassed via AI!
-		// Only pass a valid UUID to approvals.Create (automated SLA/background triggers leave requested_by NULL and record agent actor).
 		reqBy := originActorID
 		if reqBy == "" {
 			reqBy = createdBy
@@ -451,36 +558,19 @@ func (s *VFSService) CreateProposal(ctx context.Context, spaceSlug string, in Cr
 			ActorID:        actorAuditID,
 		})
 		if apvErr != nil {
+			// Roll back the claimed proposal slot cleanly so no pending proposal exists without L1 approval.
+			_, _ = s.pool.Exec(ctx, `DELETE FROM kb_proposals WHERE id = $1::uuid`, propID)
 			return nil, fmt.Errorf("kb: create proposal approval: %w", apvErr)
 		}
-		approvalID = apvReq.ID
-	}
-
-	_, err = s.pool.Exec(ctx, `
-		INSERT INTO kb_proposals (
-			id, org_id, space_id, proposal_type, target_rel_path, target_file_id,
-			base_sha256, base_version_no, title, rationale, summary_points,
-			proposed_content, unified_diff, evidence_uris, confidence_score,
-			risk_level, trigger_source, trigger_event_id, gap_id, digest_batch_key,
-			dedupe_fingerprint, auto_publish, approval_id, status, security_alerts,
-			origin_actor_id, created_by, created_by_agent, expires_at, created_at, updated_at
-		)
-		VALUES (
-			$1::uuid, $2::uuid, $3::uuid, $4, $5, $6::uuid,
-			$7, $8, $9, $10, $11::jsonb,
-			$12, $13, $14::jsonb, $15,
-			$16, $17, $18, $19::uuid, $20,
-			$21, false, $22::uuid, $23, $24::jsonb,
-			$25::uuid, $26::uuid, $27, $28, $29, $29
-		)
-	`, propID, space.OrgID, space.ID, proposalType, cleanTarget, nullableUUID(targetFileID),
-		baseSHA, baseVerNo, title, strings.TrimSpace(in.Rationale), spJSON,
-		proposedContent, unifiedDiff, evJSON, conf,
-		riskLevel, triggerSource, strings.TrimSpace(in.TriggerEventID), gapArg, strings.TrimSpace(in.DigestBatchKey),
-		dedupeFP, nullableUUID(approvalID), status, alertsJSON,
-		nullableUUID(originActorID), nullableUUID(createdBy), createdByAgent, in.ExpiresAt, now)
-	if err != nil {
-		return nil, fmt.Errorf("kb: insert kb_proposals: %w", err)
+		if _, linkErr := s.pool.Exec(ctx, `
+			UPDATE kb_proposals SET approval_id = $2::uuid, updated_at = now()
+			WHERE id = $1::uuid
+		`, propID, apvReq.ID); linkErr != nil {
+			// Cancel the newly created L1 approval so no orphan approval remains.
+			_, _ = s.approvals.Decide(ctx, apvReq.ID, "system:proposal-rollback", approvals.DecisionRejected, "failed to link proposal approval_id")
+			_, _ = s.pool.Exec(ctx, `DELETE FROM kb_proposals WHERE id = $1::uuid`, propID)
+			return nil, fmt.Errorf("kb: link proposal approval: %w", linkErr)
+		}
 	}
 
 	// S5: Emit extsdk.EventKBSecurityInjectionFlagged immediately on quarantine.
@@ -489,6 +579,293 @@ func (s *VFSService) CreateProposal(ctx context.Context, spaceSlug string, in Cr
 	}
 
 	return s.getProposalByID(ctx, space, propID)
+}
+
+func (s *VFSService) insertProposalEvidences(ctx context.Context, spaceID, proposalID string, links []resolvedEvidenceLink) {
+	if len(links) == 0 || !s.hasProposalEvidencesTable(ctx) {
+		return
+	}
+	batch := &pgx.Batch{}
+	seen := make(map[string]struct{}, len(links))
+	for _, lk := range links {
+		key := lk.fileID + "|" + lk.relPath
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		batch.Queue(`
+			INSERT INTO kb_proposal_evidences (space_id, proposal_id, source_file_id, source_rel_path)
+			VALUES ($1::uuid, $2::uuid, $3::uuid, $4)
+		`, spaceID, proposalID, nullableUUID(lk.fileID), lk.relPath)
+	}
+	if batch.Len() == 0 {
+		return
+	}
+	br := s.pool.SendBatch(ctx, batch)
+	for i := 0; i < batch.Len(); i++ {
+		if _, err := br.Exec(); err != nil {
+			slog.Warn("kb: insert kb_proposal_evidences failed", "proposal_id", proposalID, "error", err)
+		}
+	}
+	_ = br.Close()
+}
+
+// rewriteProposalsForMoveTx cascades file/folder renames and moves to active kb_proposals
+// (both target_rel_path AND evidence_uris JSONB rel_path/path-URI) and kb_proposal_evidences
+// inside the caller's move transaction (P0-C2).
+func (s *VFSService) rewriteProposalsForMoveTx(ctx context.Context, tx pgx.Tx, spaceID, srcClean, dstClean string, isFolder bool) error {
+	if s == nil || s.pool == nil || !s.hasProposalsTable(ctx) {
+		return nil
+	}
+	hasEvTable := s.hasProposalEvidencesTable(ctx)
+	srcPrefixLike := escapeLikePrefix(srcClean) + "/%"
+
+	// 1. Rewrite evidence_uris JSONB on active proposals referencing the moved file/subtree BEFORE
+	//    rewriting kb_proposal_evidences.source_rel_path so the index query matches the old path.
+	if err := s.rewriteProposalEvidenceJSONForMoveTx(ctx, tx, spaceID, srcClean, dstClean, srcPrefixLike, isFolder, hasEvTable); err != nil {
+		return err
+	}
+
+	// 2. Rewrite kb_proposals.target_rel_path and kb_proposal_evidences.source_rel_path.
+	if isFolder {
+		if _, err := tx.Exec(ctx, `
+			UPDATE kb_proposals
+			SET target_rel_path = $3 || substr(target_rel_path, char_length($2) + 1),
+			    updated_at = now()
+			WHERE space_id = $1::uuid
+			  AND status IN ('pending', 'approved', 'conflict')
+			  AND (target_rel_path = $2 OR target_rel_path LIKE $4 ESCAPE '\')
+		`, spaceID, srcClean, dstClean, srcPrefixLike); err != nil {
+			return fmt.Errorf("kb: rewrite kb_proposals subtree on folder move: %w", err)
+		}
+		if hasEvTable {
+			if _, err := tx.Exec(ctx, `
+				UPDATE kb_proposal_evidences
+				SET source_rel_path = $3 || substr(source_rel_path, char_length($2) + 1)
+				WHERE space_id = $1::uuid
+				  AND (source_rel_path = $2 OR source_rel_path LIKE $4 ESCAPE '\')
+			`, spaceID, srcClean, dstClean, srcPrefixLike); err != nil {
+				return fmt.Errorf("kb: rewrite kb_proposal_evidences subtree on folder move: %w", err)
+			}
+		}
+		return nil
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE kb_proposals
+		SET target_rel_path = $3,
+		    updated_at = now()
+		WHERE space_id = $1::uuid
+		  AND status IN ('pending', 'approved', 'conflict')
+		  AND target_rel_path = $2
+	`, spaceID, srcClean, dstClean); err != nil {
+		return fmt.Errorf("kb: rewrite kb_proposals on file move: %w", err)
+	}
+	if hasEvTable {
+		if _, err := tx.Exec(ctx, `
+			UPDATE kb_proposal_evidences
+			SET source_rel_path = $3
+			WHERE space_id = $1::uuid AND source_rel_path = $2
+		`, spaceID, srcClean, dstClean); err != nil {
+			return fmt.Errorf("kb: rewrite kb_proposal_evidences on file move: %w", err)
+		}
+	}
+	return nil
+}
+
+func rewriteMovedRelPath(p, srcClean, dstClean string, isFolder bool) (string, bool) {
+	norm := strings.Trim(strings.TrimSpace(p), "/")
+	if norm == "" {
+		return p, false
+	}
+	if norm == srcClean {
+		return dstClean, true
+	}
+	if isFolder && strings.HasPrefix(norm, srcClean+"/") {
+		return dstClean + norm[len(srcClean):], true
+	}
+	return p, false
+}
+
+func (s *VFSService) rewriteProposalEvidenceJSONForMoveTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	spaceID, srcClean, dstClean, srcPrefixLike string,
+	isFolder, hasEvTable bool,
+) error {
+	var (
+		rows pgx.Rows
+		err  error
+	)
+	if hasEvTable {
+		if isFolder {
+			rows, err = tx.Query(ctx, `
+				SELECT p.id::text, p.evidence_uris
+				FROM kb_proposals p
+				WHERE p.space_id = $1::uuid
+				  AND p.status IN ('pending', 'approved', 'conflict')
+				  AND p.evidence_uris <> '[]'::jsonb
+				  AND (
+					  EXISTS (
+						  SELECT 1 FROM kb_proposal_evidences e
+						  WHERE e.proposal_id = p.id
+						    AND (e.source_rel_path = $2 OR e.source_rel_path LIKE $3 ESCAPE '\')
+					  )
+					  OR NOT EXISTS (SELECT 1 FROM kb_proposal_evidences e WHERE e.proposal_id = p.id)
+				  )
+			`, spaceID, srcClean, srcPrefixLike)
+		} else {
+			rows, err = tx.Query(ctx, `
+				SELECT p.id::text, p.evidence_uris
+				FROM kb_proposals p
+				WHERE p.space_id = $1::uuid
+				  AND p.status IN ('pending', 'approved', 'conflict')
+				  AND p.evidence_uris <> '[]'::jsonb
+				  AND (
+					  EXISTS (
+						  SELECT 1 FROM kb_proposal_evidences e
+						  WHERE e.proposal_id = p.id AND e.source_rel_path = $2
+					  )
+					  OR NOT EXISTS (SELECT 1 FROM kb_proposal_evidences e WHERE e.proposal_id = p.id)
+				  )
+			`, spaceID, srcClean)
+		}
+	} else {
+		rows, err = tx.Query(ctx, `
+			SELECT id::text, evidence_uris
+			FROM kb_proposals
+			WHERE space_id = $1::uuid
+			  AND status IN ('pending', 'approved', 'conflict')
+			  AND evidence_uris <> '[]'::jsonb
+		`, spaceID)
+	}
+	if err != nil {
+		return fmt.Errorf("kb: query proposals for evidence move rewrite: %w", err)
+	}
+	type evUpdate struct {
+		id  string
+		raw []byte
+	}
+	var updates []evUpdate
+	for rows.Next() {
+		var id string
+		var raw []byte
+		if scanErr := rows.Scan(&id, &raw); scanErr != nil {
+			rows.Close()
+			return scanErr
+		}
+		var evs []EvidenceRef
+		if json.Unmarshal(raw, &evs) != nil || len(evs) == 0 {
+			continue
+		}
+		changed := false
+		for i := range evs {
+			if nextRel, ok := rewriteMovedRelPath(evs[i].RelPath, srcClean, dstClean, isFolder); ok {
+				evs[i].RelPath = nextRel
+				changed = true
+			}
+			// Also rewrite path-based vfs/file/<relPath> URIs when resource_id is not a UUID.
+			if u := strings.TrimSpace(evs[i].URI); u != "" {
+				if parsed, pErr := extsdk.ParseURI(u); pErr == nil && (parsed.Provider == "vfs" || parsed.Provider == "kb") {
+					if _, uuidErr := uuid.Parse(strings.TrimSpace(parsed.ResourceID)); uuidErr != nil {
+						if nextRes, ok := rewriteMovedRelPath(parsed.ResourceID, srcClean, dstClean, isFolder); ok {
+							nextURI := fmt.Sprintf("fdb://%s/%s/%s/%s", parsed.Space, parsed.Provider, parsed.Kind, nextRes)
+							if parsed.Anchor != "" {
+								nextURI += "#" + parsed.Anchor
+							}
+							evs[i].URI = nextURI
+							changed = true
+						}
+					}
+				}
+			}
+		}
+		if changed {
+			if encoded, mErr := json.Marshal(evs); mErr == nil {
+				updates = append(updates, evUpdate{id: id, raw: encoded})
+			}
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, u := range updates {
+		if _, err := tx.Exec(ctx, `
+			UPDATE kb_proposals SET evidence_uris = $2::jsonb, updated_at = now()
+			WHERE id = $1::uuid
+		`, u.id, u.raw); err != nil {
+			return fmt.Errorf("kb: update kb_proposals evidence_uris on move: %w", err)
+		}
+	}
+	return nil
+}
+
+// expireProposalsForDeleteTx expires active proposals targeting a deleted file or folder subtree
+// inside the delete transaction and returns paired approval IDs to cancel post-commit (P0-C2).
+func (s *VFSService) expireProposalsForDeleteTx(ctx context.Context, tx pgx.Tx, spaceID, cleanPath string, isFolder bool) ([]string, error) {
+	if s == nil || s.pool == nil || !s.hasProposalsTable(ctx) {
+		return nil, nil
+	}
+	reason := fmt.Sprintf("目标文档 %s 已被删除，该更新建议已自动作废", cleanPath)
+	var (
+		rows pgx.Rows
+		err  error
+	)
+	if isFolder {
+		prefixLike := escapeLikePrefix(cleanPath) + "/%"
+		rows, err = tx.Query(ctx, `
+			UPDATE kb_proposals
+			SET status = 'expired',
+			    conflict_reason = $4,
+			    updated_at = now()
+			WHERE space_id = $1::uuid
+			  AND status IN ('pending', 'approved')
+			  AND (target_rel_path = $2 OR target_rel_path LIKE $3 ESCAPE '\')
+			RETURNING COALESCE(approval_id::text, '')
+		`, spaceID, cleanPath, prefixLike, reason)
+	} else {
+		rows, err = tx.Query(ctx, `
+			UPDATE kb_proposals
+			SET status = 'expired',
+			    conflict_reason = $3,
+			    updated_at = now()
+			WHERE space_id = $1::uuid
+			  AND status IN ('pending', 'approved')
+			  AND target_rel_path = $2
+			RETURNING COALESCE(approval_id::text, '')
+		`, spaceID, cleanPath, reason)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("kb: expire proposals on delete: %w", err)
+	}
+	defer rows.Close()
+	var approvalIDs []string
+	for rows.Next() {
+		var apvID string
+		if scanErr := rows.Scan(&apvID); scanErr == nil && apvID != "" {
+			approvalIDs = append(approvalIDs, apvID)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return approvalIDs, nil
+}
+
+func (s *VFSService) cancelProposalApprovalsPostCommit(ctx context.Context, approvalIDs []string, actorID, reason string) {
+	if s == nil || s.approvals == nil || len(approvalIDs) == 0 {
+		return
+	}
+	decider := strings.TrimSpace(actorID)
+	if decider == "" {
+		decider = "system:vfs-delete"
+	}
+	for _, apvID := range approvalIDs {
+		if _, err := s.approvals.Decide(ctx, apvID, decider, approvals.DecisionRejected, reason); err != nil && !errors.Is(err, approvals.ErrAlreadyDecided) && !errors.Is(err, approvals.ErrExpired) && !errors.Is(err, approvals.ErrNotFound) {
+			slog.Warn("kb: cancel paired proposal approval after delete failed", "approval_id", apvID, "error", err)
+		}
+	}
 }
 
 func (s *VFSService) publishInjectionFlaggedEvent(ctx context.Context, space spaceRecord, proposalID, targetPath string, signals []string, actorID string) {
@@ -520,8 +897,32 @@ func (s *VFSService) publishInjectionFlaggedEvent(ctx context.Context, space spa
 	})
 }
 
+func proposalSelectColumns(summaryOnly bool) string {
+	if summaryOnly {
+		return `id::text, org_id::text, space_id::text, proposal_type, target_rel_path,
+		       COALESCE(target_file_id::text, ''), base_sha256, base_version_no,
+		       title, rationale, summary_points, '' AS proposed_content, '' AS unified_diff,
+		       evidence_uris, confidence_score, risk_level, trigger_source,
+		       trigger_event_id, COALESCE(gap_id::text, ''), digest_batch_key,
+		       COALESCE(approval_id::text, ''), status, conflict_reason, security_alerts,
+		       COALESCE(origin_actor_id::text, ''), COALESCE(created_by::text, ''),
+		       created_by_agent, applied_version_no, applied_at, expires_at,
+		       created_at, updated_at`
+	}
+	return `id::text, org_id::text, space_id::text, proposal_type, target_rel_path,
+	       COALESCE(target_file_id::text, ''), base_sha256, base_version_no,
+	       title, rationale, summary_points, proposed_content, unified_diff,
+	       evidence_uris, confidence_score, risk_level, trigger_source,
+	       trigger_event_id, COALESCE(gap_id::text, ''), digest_batch_key,
+	       COALESCE(approval_id::text, ''), status, conflict_reason, security_alerts,
+	       COALESCE(origin_actor_id::text, ''), COALESCE(created_by::text, ''),
+	       created_by_agent, applied_version_no, applied_at, expires_at,
+	       created_at, updated_at`
+}
+
 // ListProposals lists proposals in spaceSlug filtered by status/target_path/trigger_source/digest_batch_key,
-// enforcing caller path ACL and restricting quarantined items to space admins.
+// supporting summary_only=true (omitting large proposed_content/unified_diff TOAST columns),
+// enforcing caller path ACL without page under-fill, and restricting quarantined items to space admins.
 func (s *VFSService) ListProposals(ctx context.Context, spaceSlug string, f ListProposalsFilter, caller CallerIdentity, l1SpacePerm string) (*ListProposalsResult, error) {
 	if s == nil || s.pool == nil {
 		return nil, ErrDatabaseRequired
@@ -549,32 +950,10 @@ func (s *VFSService) ListProposals(ctx context.Context, spaceSlug string, f List
 			targetPrefix = norm
 		}
 	}
-
-	rows, err := s.pool.Query(ctx, `
-		SELECT id::text, org_id::text, space_id::text, proposal_type, target_rel_path,
-		       COALESCE(target_file_id::text, ''), base_sha256, base_version_no,
-		       title, rationale, summary_points, proposed_content, unified_diff,
-		       evidence_uris, confidence_score, risk_level, trigger_source,
-		       trigger_event_id, COALESCE(gap_id::text, ''), digest_batch_key,
-		       COALESCE(approval_id::text, ''), status, conflict_reason, security_alerts,
-		       COALESCE(origin_actor_id::text, ''), COALESCE(created_by::text, ''),
-		       created_by_agent, applied_version_no, applied_at, expires_at,
-		       created_at, updated_at
-		FROM kb_proposals
-		WHERE space_id = $1::uuid
-		  AND ($2 = '' OR status = $2)
-		  AND ($3 = '' OR target_rel_path = $3 OR target_rel_path LIKE $4 ESCAPE '\')
-		  AND ($5 = '' OR trigger_source = $5)
-		  AND ($6 = '' OR digest_batch_key = $6)
-		  AND ($7 OR status <> 'quarantined')
-		ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'conflict' THEN 1 ELSE 2 END, created_at DESC
-		LIMIT $8 OFFSET $9
-	`, space.ID, strings.TrimSpace(f.Status), targetPrefix, escapeLikePrefix(targetPrefix)+"/%",
-		strings.TrimSpace(f.TriggerSource), strings.TrimSpace(f.DigestBatchKey), isAdmin, limit, offset)
-	if err != nil {
-		return nil, fmt.Errorf("kb: list proposals: %w", err)
-	}
-	defer rows.Close()
+	targetLike := escapeLikePrefix(targetPrefix) + "/%"
+	statusFilter := strings.TrimSpace(f.Status)
+	trigFilter := strings.TrimSpace(f.TriggerSource)
+	digestFilter := strings.TrimSpace(f.DigestBatchKey)
 
 	policies, err := s.loadSpaceRestrictedPolicies(ctx, space.ID)
 	if err != nil {
@@ -585,61 +964,137 @@ func (s *VFSService) ListProposals(ctx context.Context, spaceSlug string, f List
 		SpaceSlug: space.Slug,
 		Proposals: []KBProposal{},
 	}
+
+	if len(policies) == 0 {
+		q := fmt.Sprintf(`
+			SELECT %s
+			FROM kb_proposals
+			WHERE space_id = $1::uuid
+			  AND ($2 = '' OR status = $2)
+			  AND ($3 = '' OR target_rel_path = $3 OR target_rel_path LIKE $4 ESCAPE '\')
+			  AND ($5 = '' OR trigger_source = $5)
+			  AND ($6 = '' OR digest_batch_key = $6)
+			  AND ($7 OR status <> 'quarantined')
+			ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'conflict' THEN 1 ELSE 2 END, created_at DESC, id DESC
+			LIMIT $8 OFFSET $9
+		`, proposalSelectColumns(f.SummaryOnly))
+		rows, qErr := s.pool.Query(ctx, q, space.ID, statusFilter, targetPrefix, targetLike, trigFilter, digestFilter, isAdmin, limit, offset)
+		if qErr != nil {
+			return nil, fmt.Errorf("kb: list proposals: %w", qErr)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			p, scanErr := scanProposalRow(rows, space.Slug)
+			if scanErr != nil {
+				return nil, scanErr
+			}
+			out.Proposals = append(out.Proposals, p)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+
+		if err := s.pool.QueryRow(ctx, `
+			SELECT
+				COUNT(*) FILTER (
+					WHERE ($2 = '' OR status = $2)
+					  AND ($3 = '' OR target_rel_path = $3 OR target_rel_path LIKE $4 ESCAPE '\')
+					  AND ($5 = '' OR trigger_source = $5)
+					  AND ($6 = '' OR digest_batch_key = $6)
+					  AND ($7 OR status <> 'quarantined')
+				)::int,
+				COUNT(*) FILTER (WHERE status = 'pending')::int,
+				CASE WHEN $7 THEN COUNT(*) FILTER (WHERE status = 'quarantined')::int ELSE 0 END
+			FROM kb_proposals
+			WHERE space_id = $1::uuid
+		`, space.ID, statusFilter, targetPrefix, targetLike, trigFilter, digestFilter, isAdmin).Scan(&out.Total, &out.PendingCount, &out.QuarantinedCount); err != nil {
+			slog.Warn("kb: count proposals failed", "space_id", space.ID, "error", err)
+		}
+		return out, nil
+	}
+
+	// Restricted policies active: scan lightweight metadata (zero TOAST reads) in exact display order,
+	// filter by caller path ACL BEFORE applying offset/limit so pagination NEVER under-fills pages!
+	metaRows, err := s.pool.Query(ctx, `
+		SELECT id::text, status, target_rel_path, trigger_source, digest_batch_key
+		FROM kb_proposals
+		WHERE space_id = $1::uuid
+		  AND ($2 OR status <> 'quarantined')
+		ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'conflict' THEN 1 ELSE 2 END, created_at DESC, id DESC
+	`, space.ID, isAdmin)
+	if err != nil {
+		return nil, fmt.Errorf("kb: list proposals acl scan: %w", err)
+	}
+	pageIDs := make([]string, 0, limit)
+	matchedVisible := 0
+	for metaRows.Next() {
+		var id, st, tp, trig, digest string
+		if scanErr := metaRows.Scan(&id, &st, &tp, &trig, &digest); scanErr != nil {
+			metaRows.Close()
+			return nil, scanErr
+		}
+		eff, _ := evaluatePathWithPolicies(policies, tp, false, caller, l1SpacePerm)
+		if aclPermRank(eff) < aclPermRank(ACLPermRead) {
+			continue
+		}
+		if st == ProposalStatusPending {
+			out.PendingCount++
+		} else if st == ProposalStatusQuarantined && isAdmin {
+			out.QuarantinedCount++
+		}
+		if statusFilter != "" && st != statusFilter {
+			continue
+		}
+		if targetPrefix != "" && tp != targetPrefix && !strings.HasPrefix(tp, targetPrefix+"/") {
+			continue
+		}
+		if trigFilter != "" && trig != trigFilter {
+			continue
+		}
+		if digestFilter != "" && digest != digestFilter {
+			continue
+		}
+		if matchedVisible >= offset && len(pageIDs) < limit {
+			pageIDs = append(pageIDs, id)
+		}
+		matchedVisible++
+	}
+	metaRows.Close()
+	if err := metaRows.Err(); err != nil {
+		return nil, err
+	}
+	out.Total = matchedVisible
+	if len(pageIDs) == 0 {
+		return out, nil
+	}
+
+	// Fetch ONLY the <= limit visible rows for the requested page.
+	q := fmt.Sprintf(`
+		SELECT %s
+		FROM kb_proposals
+		WHERE space_id = $1::uuid AND id = ANY($2::uuid[])
+	`, proposalSelectColumns(f.SummaryOnly))
+	rows, err := s.pool.Query(ctx, q, space.ID, pageIDs)
+	if err != nil {
+		return nil, fmt.Errorf("kb: fetch proposal page: %w", err)
+	}
+	defer rows.Close()
+	byID := make(map[string]KBProposal, len(pageIDs))
 	for rows.Next() {
 		p, scanErr := scanProposalRow(rows, space.Slug)
 		if scanErr != nil {
 			return nil, scanErr
 		}
-		if len(policies) > 0 {
-			eff, _ := evaluatePathWithPolicies(policies, p.TargetRelPath, false, caller, l1SpacePerm)
-			if aclPermRank(eff) < aclPermRank(ACLPermRead) {
-				continue
-			}
-		}
-		out.Proposals = append(out.Proposals, p)
+		byID[p.ID] = p
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-
-	if len(policies) == 0 {
-		_ = s.pool.QueryRow(ctx, `
-			SELECT
-				COUNT(*) FILTER (WHERE $2 OR status <> 'quarantined')::int,
-				COUNT(*) FILTER (WHERE status = 'pending')::int,
-				CASE WHEN $2 THEN COUNT(*) FILTER (WHERE status = 'quarantined')::int ELSE 0 END
-			FROM kb_proposals
-			WHERE space_id = $1::uuid
-		`, space.ID, isAdmin).Scan(&out.Total, &out.PendingCount, &out.QuarantinedCount)
-	} else {
-		// ACL-filtered counts so restricted proposal existence does not leak through counters.
-		cRows, cErr := s.pool.Query(ctx, `
-			SELECT status, target_rel_path
-			FROM kb_proposals
-			WHERE space_id = $1::uuid
-			  AND ($2 OR status <> 'quarantined')
-		`, space.ID, isAdmin)
-		if cErr == nil {
-			defer cRows.Close()
-			for cRows.Next() {
-				var st, tp string
-				if err := cRows.Scan(&st, &tp); err != nil {
-					continue
-				}
-				eff, _ := evaluatePathWithPolicies(policies, tp, false, caller, l1SpacePerm)
-				if aclPermRank(eff) < aclPermRank(ACLPermRead) {
-					continue
-				}
-				out.Total++
-				if st == ProposalStatusPending {
-					out.PendingCount++
-				} else if st == ProposalStatusQuarantined && isAdmin {
-					out.QuarantinedCount++
-				}
-			}
+	for _, id := range pageIDs {
+		if p, ok := byID[id]; ok {
+			out.Proposals = append(out.Proposals, p)
 		}
 	}
-
 	return out, nil
 }
 
@@ -799,7 +1254,6 @@ func sanitizeSummaryPoints(provided []string, rationale, diffSummary, oldText, n
 	if strings.TrimSpace(rationale) != "" {
 		add(rationale)
 	}
-	// Derive concise human-readable bullets from newly added headings or substantive lines.
 	oldSet := make(map[string]struct{})
 	for _, l := range splitLinesForDiff(oldText) {
 		oldSet[strings.TrimSpace(l)] = struct{}{}
@@ -814,7 +1268,6 @@ func sanitizeSummaryPoints(provided []string, rationale, diffSummary, oldText, n
 			addedLines = append(addedLines, trimmed)
 		}
 	}
-	// Prefer headings first, then bullet/key lines.
 	sort.SliceStable(addedLines, func(i, j int) bool {
 		hi := strings.HasPrefix(addedLines[i], "#")
 		hj := strings.HasPrefix(addedLines[j], "#")

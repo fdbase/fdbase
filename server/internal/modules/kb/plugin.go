@@ -365,7 +365,9 @@ func (p *Plugin) Apply(s *extruntime.Scope) error {
 			for _, evtType := range []string{extsdk.EventVFSFileUpserted, extsdk.EventResourceUpserted} {
 				et := evtType
 				if sub, subErr := p.cfg.EventBus.Subscribe(et, func(eCtx context.Context, evt drivers.Event) {
-					_ = vfsSvc.HandleSourceUpsertedEvent(eCtx, evt)
+					if err := vfsSvc.HandleSourceUpsertedEvent(eCtx, evt); err != nil {
+						slog.Warn("kb gardener source upserted handler failed", "event_type", et, "event_id", evt.ID, "error", err)
+					}
 				}); subErr == nil && sub != nil {
 					s.Defer(func(context.Context) error { sub.Unsubscribe(); return nil })
 				}
@@ -373,10 +375,17 @@ func (p *Plugin) Apply(s *extruntime.Scope) error {
 			for _, evtType := range []string{EventKBDocReviewDue, EventKBDocReviewOverdue} {
 				et := evtType
 				if sub, subErr := p.cfg.EventBus.Subscribe(et, func(eCtx context.Context, evt drivers.Event) {
-					_ = vfsSvc.HandleReviewSLAEvent(eCtx, evt)
+					if err := vfsSvc.HandleReviewSLAEvent(eCtx, evt); err != nil {
+						slog.Warn("kb review SLA proposal handler failed", "event_type", et, "event_id", evt.ID, "error", err)
+					}
 				}); subErr == nil && sub != nil {
 					s.Defer(func(context.Context) error { sub.Unsubscribe(); return nil })
 				}
+			}
+			if sub, subErr := p.cfg.EventBus.Subscribe(EventKBDocACLChanged, func(_ context.Context, evt drivers.Event) {
+				vfsSvc.invalidateACLPolicyCache(evt.SpaceID)
+			}); subErr == nil && sub != nil {
+				s.Defer(func(context.Context) error { sub.Unsubscribe(); return nil })
 			}
 		}
 
@@ -425,6 +434,18 @@ func (p *Plugin) Apply(s *extruntime.Scope) error {
 				slog.Warn("kb governance review SLA sweep failed", "error", err)
 			} else if rep.DueSoonCount > 0 || rep.OverdueCount > 0 {
 				slog.Info("kb governance review SLA sweep completed", "due_soon", rep.DueSoonCount, "overdue", rep.OverdueCount)
+			}
+		})
+		s.RegisterScheduler(extruntime.ScheduledJobSpec{
+			Name:        "kb.proposal_approved_reaper",
+			Interval:    2 * time.Minute,
+			TickTimeout: 1 * time.Minute,
+		}, func(tCtx context.Context) {
+			recovered, err := vfsSvc.ReapStuckApprovedProposals(tCtx)
+			if err != nil {
+				slog.Warn("kb stuck approved proposals reaper failed", "error", err)
+			} else if recovered > 0 {
+				slog.Info("kb stuck approved proposals recovered", "recovered", recovered)
 			}
 		})
 	}

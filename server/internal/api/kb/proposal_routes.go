@@ -20,6 +20,7 @@ type ListSpaceKBProposalsInput struct {
 	TargetPath     string `query:"target_path,omitempty"`
 	TriggerSource  string `query:"trigger_source,omitempty"`
 	DigestBatchKey string `query:"digest_batch_key,omitempty"`
+	SummaryOnly    bool   `query:"summary_only" default:"false"`
 	Limit          int    `query:"limit" default:"50"`
 	Offset         int    `query:"offset" default:"0"`
 }
@@ -132,6 +133,7 @@ func (h *Handler) registerProposalRoutes(api huma.API) {
 			TargetPath:     in.TargetPath,
 			TriggerSource:  in.TriggerSource,
 			DigestBatchKey: in.DigestBatchKey,
+			SummaryOnly:    in.SummaryOnly,
 			Limit:          in.Limit,
 			Offset:         in.Offset,
 		}, caller, l1Perm)

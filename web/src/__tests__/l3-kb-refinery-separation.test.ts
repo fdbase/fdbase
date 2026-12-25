@@ -772,7 +772,11 @@ describe("Issue #7 TDD Safety Net: KB / VFS vs Refinery API & UI Capability Sepa
         React.createElement(I18nProvider, null, React.createElement(SpacesTree, treeProps)),
       );
       assert.match(entTreeHtml, /scan\.pdf/);
-      assert.match(entTreeHtml, /Git/, "Enabled mod-git-kb must render Git section in SpacesTree");
+      assert.match(
+        entTreeHtml,
+        /spaces-tree-git|外部同步来源|External Sync Sources/,
+        "Enabled mod-git-kb must render external sync sources section in SpacesTree",
+      );
     } finally {
       reg.reset();
     }

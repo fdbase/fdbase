@@ -32,6 +32,7 @@ const (
 	QueueHITLResume         = "hitl_resume"
 	QueueWorkflowAsync      = "workflow_async"
 	QueueMeetingsTranscribe = "meetings_transcribe"
+	QueueKBGardener         = "ext.kb.gardener"
 
 	DefaultMaxAttempts = 5
 	DefaultBackoffBase = time.Second
@@ -80,6 +81,16 @@ type JobInput struct {
 	MaxAttempts int             `json:"max_attempts,omitempty"`
 	RunAt       time.Time       `json:"run_at,omitempty"`
 	DedupeKey   string          `json:"dedupe_key,omitempty"`
+}
+
+// EnqueueOptions configures optional enqueue behavior such as sliding-window debounce.
+type EnqueueOptions struct {
+	// UpdatePendingOnConflict enables sliding-window debounce for jobs sharing (queue, dedupe_key):
+	// when a conflicting row is still 'pending', it updates run_at = GREATEST(existing, new),
+	// payload = new, and updated_at = now() in place without returning ErrDuplicateJob or
+	// rolling back the transaction. If the existing row is already 'running' or 'retryable',
+	// it is left untouched and (existingJob, ErrDuplicateJob) is returned.
+	UpdatePendingOnConflict bool
 }
 
 // QueueStats aggregates job counts by state for a single queue (or global total).
@@ -176,10 +187,26 @@ func normalizeJobInput(in JobInput) (JobInput, error) {
 // If an active job with the same (queue, dedupe_key) already exists, it returns
 // (existingJob, ErrDuplicateJob).
 func Enqueue(ctx context.Context, pool *pgxpool.Pool, in JobInput) (*Job, error) {
-	return enqueueWithChannel(ctx, pool, in, NotifyChannel)
+	return enqueueWithChannel(ctx, pool, in, EnqueueOptions{}, NotifyChannel)
 }
 
-func enqueueWithChannel(ctx context.Context, pool *pgxpool.Pool, in JobInput, channel string) (*Job, error) {
+// EnqueueWithOptions inserts (or updates when UpdatePendingOnConflict is set) a job
+// inside its own transaction and sends PG NOTIFY on commit.
+func EnqueueWithOptions(ctx context.Context, pool *pgxpool.Pool, in JobInput, opts EnqueueOptions) (*Job, error) {
+	return enqueueWithChannel(ctx, pool, in, opts, NotifyChannel)
+}
+
+// EnqueueDebounced enqueues a job with sliding-window debounce enabled: if a 'pending'
+// job with the same (queue, dedupe_key) exists, its run_at is extended via GREATEST(...)
+// and its payload is refreshed in place without ROLLBACK or ErrDuplicateJob.
+func EnqueueDebounced(ctx context.Context, pool *pgxpool.Pool, in JobInput) (*Job, error) {
+	return enqueueWithChannel(ctx, pool, in, EnqueueOptions{UpdatePendingOnConflict: true}, NotifyChannel)
+}
+
+func enqueueWithChannel(ctx context.Context, pool *pgxpool.Pool, in JobInput, opts EnqueueOptions, channel string) (*Job, error) {
+	if pool == nil {
+		return nil, ErrNilPool
+	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("jobs: begin enqueue tx: %w", err)
@@ -188,7 +215,7 @@ func enqueueWithChannel(ctx context.Context, pool *pgxpool.Pool, in JobInput, ch
 		_ = tx.Rollback(ctx)
 	}()
 
-	job, err := enqueueTxWithChannel(ctx, tx, in, channel)
+	job, err := enqueueTxWithChannel(ctx, tx, in, opts, channel)
 	if err != nil {
 		return job, err
 	}
@@ -205,10 +232,21 @@ func enqueueWithChannel(ctx context.Context, pool *pgxpool.Pool, in JobInput, ch
 // When DedupeKey conflicts with an existing active job (pending/running/retryable),
 // ON CONFLICT DO NOTHING keeps tx healthy (unaborted) and returns (existingJob, ErrDuplicateJob).
 func EnqueueTx(ctx context.Context, tx pgx.Tx, in JobInput) (*Job, error) {
-	return enqueueTxWithChannel(ctx, tx, in, NotifyChannel)
+	return enqueueTxWithChannel(ctx, tx, in, EnqueueOptions{}, NotifyChannel)
 }
 
-func enqueueTxWithChannel(ctx context.Context, tx pgx.Tx, in JobInput, channel string) (*Job, error) {
+// EnqueueTxWithOptions inserts (or updates when UpdatePendingOnConflict is set) a job
+// within the caller's PostgreSQL transaction.
+func EnqueueTxWithOptions(ctx context.Context, tx pgx.Tx, in JobInput, opts EnqueueOptions) (*Job, error) {
+	return enqueueTxWithChannel(ctx, tx, in, opts, NotifyChannel)
+}
+
+// EnqueueDebouncedTx enqueues a sliding-window debounced job within the caller's transaction.
+func EnqueueDebouncedTx(ctx context.Context, tx pgx.Tx, in JobInput) (*Job, error) {
+	return enqueueTxWithChannel(ctx, tx, in, EnqueueOptions{UpdatePendingOnConflict: true}, NotifyChannel)
+}
+
+func enqueueTxWithChannel(ctx context.Context, tx pgx.Tx, in JobInput, opts EnqueueOptions, channel string) (*Job, error) {
 	if tx == nil {
 		return nil, ErrNilTx
 	}
@@ -230,7 +268,7 @@ func enqueueTxWithChannel(ctx context.Context, tx pgx.Tx, in JobInput, channel s
 		runAtArg = norm.RunAt
 	}
 
-	const insertSQL = `
+	const insertDoNothingSQL = `
 INSERT INTO fdbase_jobs (
     queue, kind, payload, state, priority, attempt, max_attempts, run_at, dedupe_key
 ) VALUES (
@@ -240,6 +278,26 @@ ON CONFLICT (queue, dedupe_key)
     WHERE dedupe_key IS NOT NULL AND state IN ('pending', 'running', 'retryable')
 DO NOTHING
 RETURNING ` + jobSelectColumns
+
+	const insertUpdatePendingSQL = `
+INSERT INTO fdbase_jobs (
+    queue, kind, payload, state, priority, attempt, max_attempts, run_at, dedupe_key
+) VALUES (
+    $1, $2, $3::jsonb, 'pending', $4, 0, $5, COALESCE($6::timestamptz, now()), $7
+)
+ON CONFLICT (queue, dedupe_key)
+    WHERE dedupe_key IS NOT NULL AND state IN ('pending', 'running', 'retryable')
+DO UPDATE SET
+    run_at = GREATEST(fdbase_jobs.run_at, EXCLUDED.run_at),
+    payload = EXCLUDED.payload,
+    updated_at = now()
+WHERE fdbase_jobs.state = 'pending'
+RETURNING ` + jobSelectColumns
+
+	insertSQL := insertDoNothingSQL
+	if opts.UpdatePendingOnConflict {
+		insertSQL = insertUpdatePendingSQL
+	}
 
 	const lookupExistingSQL = `
 SELECT ` + jobSelectColumns + `

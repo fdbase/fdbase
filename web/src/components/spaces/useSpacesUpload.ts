@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { api } from "@/api";
 import type { ToneUploadFile } from "@/components/ui/file-dropzone";
 import { toneToast } from "@/components/ui/toaster";
+import { isAbortError } from "@/lib/http";
 import { formatHumanError } from "@/lib/human-error";
 import type { TranslationKey } from "@/lib/locales/zh-CN";
 import { isWashableSourceFile } from "./living-kb-p1-utils";
@@ -41,17 +42,41 @@ export function useSpacesUpload({
   const [uploadDialogOpen, setUploadDialogOpen] = useState(false);
   const [uploadTargetDir, setUploadTargetDir] = useState("");
   const [uploadQueue, setUploadQueue] = useState<QueuedUploadItem[]>([]);
-  const [lastUploadedWashablePath, setLastUploadedWashablePath] = useState<string | null>(null);
+  const [uploadedWashablePaths, setUploadedWashablePaths] = useState<string[]>([]);
   const [prevSpaceSlug, setPrevSpaceSlug] = useState(spaceSlug);
+  const uploadAbortRef = useRef<AbortController | null>(null);
+
   if (prevSpaceSlug !== spaceSlug) {
     setPrevSpaceSlug(spaceSlug);
-    setLastUploadedWashablePath(null);
+    setUploadedWashablePaths([]);
   }
+
+  useEffect(() => {
+    return () => {
+      uploadAbortRef.current?.abort();
+      uploadAbortRef.current = null;
+    };
+  }, [spaceSlug]);
+
   const [lastFailedUpload, setLastFailedUpload] = useState<{
     files: File[];
     targetDir: string;
   } | null>(null);
   const [uploadProgress, setUploadProgress] = useState<UploadProgressState | null>(null);
+
+  const clearWashablePath = useCallback((relPath: string) => {
+    const clean = normalizeRelativePath(relPath);
+    if (!clean) return;
+    setUploadedWashablePaths((prev) => prev.filter((p) => normalizeRelativePath(p) !== clean));
+  }, []);
+
+  const clearAllWashablePaths = useCallback(() => {
+    setUploadedWashablePaths([]);
+  }, []);
+
+  const cancelUpload = useCallback(() => {
+    uploadAbortRef.current?.abort();
+  }, []);
 
   async function handleFileSelect(
     files: FileList | File[] | null,
@@ -63,6 +88,10 @@ export function useSpacesUpload({
     const destDir = normalizeRelativePath(targetDirOverride ?? uploadTargetDir);
     setLastFailedUpload(null);
     onError(null);
+
+    uploadAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    uploadAbortRef.current = ctrl;
 
     const fileIdMap = new Map<File, string>();
     const newEntries: QueuedUploadItem[] = [];
@@ -88,9 +117,14 @@ export function useSpacesUpload({
 
     const failedFiles: File[] = [];
     let anySucceeded = false;
+    let wasCancelled = false;
 
     try {
       for (const file of list) {
+        if (ctrl.signal.aborted) {
+          wasCancelled = true;
+          break;
+        }
         const itemId = fileIdMap.get(file)!;
         const relPath = destDir ? `${destDir}/${file.name}` : file.name;
         setUploadQueue((prev) =>
@@ -104,6 +138,9 @@ export function useSpacesUpload({
             size_bytes: file.size,
             mime_type: file.type || "application/octet-stream",
           });
+          if (ctrl.signal.aborted) {
+            throw new DOMException("Aborted", "AbortError");
+          }
           const plan = computeUploadChunkPlan(
             file.size,
             initRes.part_size,
@@ -111,6 +148,9 @@ export function useSpacesUpload({
           );
 
           for (const range of plan.ranges) {
+            if (ctrl.signal.aborted) {
+              throw new DOMException("Aborted", "AbortError");
+            }
             const chunk = file.slice(range.start, range.end);
             setUploadProgress({
               fileName: file.name,
@@ -121,7 +161,9 @@ export function useSpacesUpload({
             setUploadQueue((prev) =>
               prev.map((q) => (q.id === itemId ? { ...q, progress: range.startPct } : q)),
             );
-            await api.uploadPart(spaceSlug, initRes.upload_id, range.partIndex, chunk);
+            await api.uploadPart(spaceSlug, initRes.upload_id, range.partIndex, chunk, {
+              signal: ctrl.signal,
+            });
             setUploadProgress({
               fileName: file.name,
               part: range.partIndex,
@@ -133,13 +175,21 @@ export function useSpacesUpload({
             );
           }
 
+          if (ctrl.signal.aborted) {
+            throw new DOMException("Aborted", "AbortError");
+          }
           await api.completeUpload(spaceSlug, initRes.upload_id);
           setUploadQueue((prev) =>
             prev.map((q) => (q.id === itemId ? { ...q, progress: 100, status: "done" } : q)),
           );
           anySucceeded = true;
           const washable = isWashableSourceFile(file.name, file.type);
-          if (washable) setLastUploadedWashablePath(relPath);
+          if (washable) {
+            setUploadedWashablePaths((prev) => {
+              const filtered = prev.filter((p) => p !== relPath);
+              return [relPath, ...filtered];
+            });
+          }
           toneToast.success(
             t("vault.uploadSuccess", { name: file.name }),
             washable && onWashFile
@@ -155,6 +205,19 @@ export function useSpacesUpload({
               : undefined,
           );
         } catch (err) {
+          if (isAbortError(err) || ctrl.signal.aborted) {
+            wasCancelled = true;
+            const cancelMsg = t("kbLiving.upload.cancelled");
+            const batchIds = new Set(fileIdMap.values());
+            setUploadQueue((prev) =>
+              prev.map((q) =>
+                batchIds.has(q.id) && (q.status === "uploading" || q.status === "queued")
+                  ? { ...q, status: "error", error: cancelMsg }
+                  : q,
+              ),
+            );
+            break;
+          }
           failedFiles.push(file);
           const msg = formatHumanError(err, t, "humanError.unknown").message;
           setUploadQueue((prev) =>
@@ -162,6 +225,9 @@ export function useSpacesUpload({
           );
           onError(t("vault.uploadFailed", { error: msg }));
         }
+      }
+      if (wasCancelled) {
+        toneToast.info(t("kbLiving.upload.cancelled"));
       }
       if (anySucceeded) {
         if (destDir) onExpandDir(destDir);
@@ -171,6 +237,9 @@ export function useSpacesUpload({
         setLastFailedUpload({ files: failedFiles, targetDir: destDir });
       }
     } finally {
+      if (uploadAbortRef.current === ctrl) {
+        uploadAbortRef.current = null;
+      }
       setUploadProgress(null);
     }
   }
@@ -183,8 +252,18 @@ export function useSpacesUpload({
   }
 
   function removeUploadItem(id: string) {
-    setUploadQueue((prev) => prev.filter((item) => item.id !== id));
+    setUploadQueue((prev) => {
+      const removed = prev.find((item) => item.id === id);
+      if (removed?.name) {
+        setUploadedWashablePaths((paths) =>
+          paths.filter((p) => normalizeRelativePath(p) !== normalizeRelativePath(removed.name)),
+        );
+      }
+      return prev.filter((item) => item.id !== id);
+    });
   }
+
+  const lastUploadedWashablePath = uploadedWashablePaths[0] ?? null;
 
   return {
     uploadDialogOpen,
@@ -196,6 +275,10 @@ export function useSpacesUpload({
     setLastFailedUpload,
     uploadProgress,
     lastUploadedWashablePath,
+    uploadedWashablePaths,
+    clearWashablePath,
+    clearAllWashablePaths,
+    cancelUpload,
     handleFileSelect,
     handleRetryUploadItem,
     removeUploadItem,

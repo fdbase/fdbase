@@ -502,6 +502,7 @@ export const apiKbLiving = {
       target_path?: string;
       trigger_source?: string;
       digest_batch_key?: string;
+      summary_only?: boolean;
       limit?: number;
       offset?: number;
     },
@@ -512,6 +513,7 @@ export const apiKbLiving = {
     if (params?.target_path) qs.set("target_path", params.target_path);
     if (params?.trigger_source) qs.set("trigger_source", params.trigger_source);
     if (params?.digest_batch_key) qs.set("digest_batch_key", params.digest_batch_key);
+    if (params?.summary_only) qs.set("summary_only", "true");
     if (typeof params?.limit === "number") qs.set("limit", String(params.limit));
     if (typeof params?.offset === "number") qs.set("offset", String(params.offset));
     const query = qs.toString();

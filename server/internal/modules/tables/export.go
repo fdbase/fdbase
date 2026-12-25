@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 
@@ -62,7 +63,7 @@ func (s *Store) ExportXLSX(ctx context.Context, tableID string, canViewSensitive
 	headers := make([]any, 0, len(visibleFields)+1)
 	headers = append(headers, "#")
 	for _, fld := range visibleFields {
-		headers = append(headers, fld.Name)
+		headers = append(headers, escapeSpreadsheetFormula(fld.Name))
 	}
 	if err := sw.SetRow("A1", headers); err != nil {
 		return fmt.Errorf("write xlsx header row: %w", err)
@@ -149,31 +150,78 @@ func formatCellForXLSX(f Field, raw any) any {
 			}
 		}
 		return v
-	case string, bool:
+	case bool:
 		return v
+	case string:
+		return escapeSpreadsheetFormula(v)
 	case map[string]any:
 		if f.Type == FieldTypeCurrency {
 			amt, hasAmt := v["amount"]
 			cur, _ := v["currency"].(string)
 			if hasAmt {
 				if cur != "" {
-					return fmt.Sprintf("%s %v", strings.ToUpper(cur), amt)
+					return escapeSpreadsheetFormula(fmt.Sprintf("%s %v", strings.ToUpper(cur), amt))
+				}
+				if s, ok := amt.(string); ok {
+					return escapeSpreadsheetFormula(s)
 				}
 				return amt
 			}
 		}
-		return fmt.Sprintf("%v", v)
+		return escapeSpreadsheetFormula(fmt.Sprintf("%v", v))
 	case []any:
 		parts := make([]string, 0, len(v))
 		for _, elem := range v {
 			parts = append(parts, toStringVal(elem))
 		}
-		return strings.Join(parts, ", ")
+		return escapeSpreadsheetFormula(strings.Join(parts, ", "))
 	case []string:
-		return strings.Join(v, ", ")
+		return escapeSpreadsheetFormula(strings.Join(v, ", "))
 	default:
-		return fmt.Sprintf("%v", v)
+		return escapeSpreadsheetFormula(fmt.Sprintf("%v", v))
 	}
+}
+
+// escapeSpreadsheetFormula neutralizes CSV/Excel formula injection payloads by prefixing a
+// leading single quote (') to any non-numeric text starting with '=', '+', '-', '@', '\t', or '\r'
+// (including after leading horizontal/vertical whitespace). Pure numeric literals (such as
+// negative numbers "-42.5" or negative percentages "-12.5%") are preserved unescaped.
+func escapeSpreadsheetFormula(s string) string {
+	if s == "" {
+		return s
+	}
+	// Leading tab or carriage return are active spreadsheet formula triggers even before digits.
+	if s[0] == '\t' || s[0] == '\r' {
+		return "'" + s
+	}
+	trimmed := strings.TrimLeft(s, " \t\r\n")
+	if trimmed == "" {
+		return s
+	}
+	first := trimmed[0]
+	if first != '=' && first != '+' && first != '-' && first != '@' && first != '\t' && first != '\r' {
+		return s
+	}
+	if (first == '-' || first == '+') && isSafeNumericExportLiteral(s) {
+		return s
+	}
+	return "'" + s
+}
+
+func isSafeNumericExportLiteral(s string) bool {
+	if strings.ContainsAny(s, "\t\r\n") {
+		return false
+	}
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return false
+	}
+	cand := strings.TrimSuffix(trimmed, "%")
+	if cand == "" || strings.ContainsAny(cand, "_xXpP") {
+		return false
+	}
+	v, err := strconv.ParseFloat(cand, 64)
+	return err == nil && !math.IsNaN(v) && !math.IsInf(v, 0)
 }
 
 // sanitizeSheetName strips Excel-forbidden characters and enforces the 31-rune sheet name limit.

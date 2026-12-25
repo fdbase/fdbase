@@ -29,7 +29,7 @@ import { ToneTooltip } from "@/components/ui/tooltip";
 import type { GitTreeEntry, KBQuota, KBTreeEntry } from "@/lib/api-kb";
 import { toneCn } from "@/lib/tone-cn";
 import type { AssetStoreItem, GitRepository } from "@/types";
-import { resolveEntryFileStatus } from "./kb-tree-utils";
+import { formatFriendlyEntryName, resolveEntryFileStatus } from "./kb-tree-utils";
 import { formatBytes } from "./space-utils";
 import type { RightPanelMode } from "./spaces-view-helpers";
 import {
@@ -277,6 +277,7 @@ export interface SpacesTreePinnedSectionProps {
   entries: KBTreeEntry[];
   open: boolean;
   isZh: boolean;
+  topicHomeLabel?: string;
   refineryEnabled: boolean;
   activePanel: RightPanelMode;
   activeFilePath: string | null;
@@ -289,6 +290,7 @@ export function SpacesTreePinnedSection({
   entries,
   open,
   isZh,
+  topicHomeLabel,
   refineryEnabled,
   activePanel,
   activeFilePath,
@@ -349,7 +351,9 @@ export function SpacesTreePinnedSection({
                     }
                     size="sm"
                   />
-                  <span className="truncate">{item.name}</span>
+                  <span className="truncate">
+                    {formatFriendlyEntryName(item.name, isDir, topicHomeLabel)}
+                  </span>
                 </ToneButton>
                 <ToneButton
                   variant="ghost"
@@ -495,7 +499,10 @@ export function SpacesTreeGitSection({
   onOpenGitBlob,
 }: SpacesTreeGitSectionProps) {
   return (
-    <div className="shrink-0 border-b border-[var(--tone-border-subtle)] px-2 py-1.5">
+    <div
+      data-slot="spaces-tree-git"
+      className="shrink-0 border-b border-[var(--tone-border-subtle)] px-2 py-1.5"
+    >
       <div className="flex items-center justify-between px-1.5 py-1">
         <ToneButton
           variant="ghost"
@@ -509,19 +516,19 @@ export function SpacesTreeGitSection({
           ) : (
             <ChevronRight className="h-3 w-3" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
           )}
-          {isZh ? "Git 知识库" : "Git Knowledge"}
+          {isZh ? "外部同步来源" : "External Sync Sources"}
           {gitRepos.length > 0 && (
             <span className="tone-tabular ml-1 font-normal text-[var(--tone-ink-faint)]">
               {gitRepos.length}
             </span>
           )}
         </ToneButton>
-        <ToneTooltip content={isZh ? "绑定或管理 Git 仓库" : "Bind or manage Git repos"}>
+        <ToneTooltip content={isZh ? "管理外部同步来源" : "Manage external sync sources"}>
           <ToneButton
             variant="ghost"
             size="icon-sm"
             onClick={() => onOpenGitPanel()}
-            aria-label={isZh ? "绑定或管理 Git 仓库" : "Bind or manage Git repos"}
+            aria-label={isZh ? "管理外部同步来源" : "Manage external sync sources"}
             className="h-5 w-5 text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
           >
             <Plus className="h-3.5 w-3.5" strokeWidth={TONE_ICON_STROKE} absoluteStrokeWidth />
@@ -539,7 +546,9 @@ export function SpacesTreeGitSection({
               className="h-7 w-full justify-start gap-2 px-2 font-normal text-[var(--tone-ink-muted)] hover:text-[var(--tone-ink)]"
             >
               <FileTypeIcon isDir folderVariant="git" size="sm" />
-              <span className="truncate">{isZh ? "绑定 Git 代码库…" : "Bind Git Repository…"}</span>
+              <span className="truncate">
+                {isZh ? "连接外部同步来源…" : "Connect external sync source…"}
+              </span>
             </ToneButton>
           ) : (
             gitRepos.map((repo) => {
@@ -562,7 +571,7 @@ export function SpacesTreeGitSection({
                       size="icon-sm"
                       onClick={() => onToggleGitExpand(repo, "")}
                       aria-label={
-                        isExpanded ? (isZh ? "折叠仓库" : "Collapse") : isZh ? "展开仓库" : "Expand"
+                        isExpanded ? (isZh ? "折叠来源" : "Collapse") : isZh ? "展开来源" : "Expand"
                       }
                       className="h-5 w-4 shrink-0 p-0 text-[var(--tone-ink-muted)] hover:bg-transparent hover:text-[var(--tone-ink)]"
                     >
