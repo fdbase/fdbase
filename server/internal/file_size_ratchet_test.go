@@ -30,8 +30,8 @@ const (
 //   - EVERY entry MUST remain strictly below 2,000 LOC (enforced by test).
 var legacyProductionFileSizeRatchet = map[string]int{
 	"cmd/fdbase/main.go":                                  1718,
-	"internal/api/devstudio/routes.go":                    1661,
-	"internal/api/tables/routes.go":                       1802,
+	"internal/api/devstudio/routes.go":                    1625,
+	"internal/api/tables/routes.go":                       1776,
 	"internal/core/approvals/service.go":                  1611,
 	"internal/core/auth/oidc.go":                          1792,
 	"internal/core/ops/update_service.go":                 1594,
@@ -52,23 +52,9 @@ var legacyProductionFileSizeRatchet = map[string]int{
 	"internal/testkernel/testkernel.go":                   1824,
 }
 
-// pendingWave3CoreDataSplit temporarily tracks ONLY the 5 >=2,000 LOC core-data
-// monoliths being split in parallel on branch refactor/w3-core-data.
-//
-// WAVE 3 INTEGRATOR ACTION: Delete all 5 entries from this map when merging
-// refactor/w3-core-data with refactor/w3-biz-modules so the repository permanently
-// locks 0 production Go files >= 2,000 LOC.
-var pendingWave3CoreDataSplit = map[string]int{
-	"internal/core/gateway/store.go":        2545,
-	"internal/modules/kb/tree.go":           2021,
-	"internal/modules/kb/vfs_service.go":    2722,
-	"internal/modules/refinery/refinery.go": 2158,
-	"internal/modules/tables/store.go":      3347,
-}
-
 // TestProductionGoFileSizeRatchet enforces the 1,500 LOC hard ceiling on all
 // production Go source files under server/ (cmd/, internal/, pkg/) and ensures
-// legacy transitional files only shrink over time with zero permanent >=2,000 LOC files.
+// legacy transitional files only shrink over time with zero >=2,000 LOC files.
 func TestProductionGoFileSizeRatchet(t *testing.T) {
 	serverRoot, err := filepath.Abs("..")
 	if err != nil {
@@ -76,16 +62,13 @@ func TestProductionGoFileSizeRatchet(t *testing.T) {
 	}
 
 	// Enforce permanent allowlist invariants first: every legacy entry must be
-	// strictly within (1500, 2000) and never duplicate pendingWave3CoreDataSplit.
+	// strictly within (1500, 2000).
 	for relPath, capLOC := range legacyProductionFileSizeRatchet {
 		if capLOC <= maxProductionGoFileLOC {
 			t.Errorf("legacyProductionFileSizeRatchet[%q]=%d is <= %d; remove this unnecessary entry", relPath, capLOC, maxProductionGoFileLOC)
 		}
 		if capLOC >= hardMonolithCeilingLOC {
 			t.Errorf("legacyProductionFileSizeRatchet[%q]=%d violates absolute monolith ceiling (< %d LOC)", relPath, capLOC, hardMonolithCeilingLOC)
-		}
-		if _, dup := pendingWave3CoreDataSplit[relPath]; dup {
-			t.Errorf("duplicate entry %q in both legacyProductionFileSizeRatchet and pendingWave3CoreDataSplit", relPath)
 		}
 	}
 
@@ -134,7 +117,7 @@ func TestProductionGoFileSizeRatchet(t *testing.T) {
 			seenLOC[relSlash] = loc
 			filesScanned++
 
-			if reason := checkProductionFileSize(relSlash, loc, legacyProductionFileSizeRatchet, pendingWave3CoreDataSplit); reason != "" {
+			if reason := checkProductionFileSize(relSlash, loc, legacyProductionFileSizeRatchet); reason != "" {
 				violations = append(violations, reason)
 			}
 			return nil
@@ -147,7 +130,7 @@ func TestProductionGoFileSizeRatchet(t *testing.T) {
 	if filesScanned == 0 {
 		t.Fatalf("expected to scan production Go files under %s, scanned 0", serverRoot)
 	}
-	violations = append(violations, checkStaleRatchetEntries(seenLOC, legacyProductionFileSizeRatchet, pendingWave3CoreDataSplit)...)
+	violations = append(violations, checkStaleRatchetEntries(seenLOC, legacyProductionFileSizeRatchet)...)
 	if len(violations) > 0 {
 		sort.Strings(violations)
 		t.Fatalf("Go production file size ratchet violations (%d):\n  - %s", len(violations), strings.Join(violations, "\n  - "))
@@ -165,7 +148,7 @@ func countFileLOC(data []byte) int {
 	return lines
 }
 
-func checkProductionFileSize(relPath string, loc int, legacyCaps, pendingCaps map[string]int) string {
+func checkProductionFileSize(relPath string, loc int, legacyCaps map[string]int) string {
 	if loc <= maxProductionGoFileLOC {
 		return ""
 	}
@@ -175,31 +158,21 @@ func checkProductionFileSize(relPath string, loc int, legacyCaps, pendingCaps ma
 		}
 		return ""
 	}
-	if capLOC, ok := pendingCaps[relPath]; ok {
-		if loc > capLOC {
-			return fmt.Sprintf("%s has %d LOC, exceeding pending Wave 3 core-data cap of %d LOC", relPath, loc, capLOC)
-		}
-		return ""
-	}
 	return fmt.Sprintf("%s has %d LOC, exceeding hard production single-file ceiling of %d LOC (split into cohesive same-package files)", relPath, loc, maxProductionGoFileLOC)
 }
 
-func checkStaleRatchetEntries(seenLOC, legacyCaps, pendingCaps map[string]int) []string {
+func checkStaleRatchetEntries(seenLOC, legacyCaps map[string]int) []string {
 	var stale []string
-	checkMap := func(label string, caps map[string]int) {
-		for relPath, capLOC := range caps {
-			actualLOC, ok := seenLOC[relPath]
-			if !ok {
-				stale = append(stale, fmt.Sprintf("stale %s entry %q (cap %d LOC): file does not exist; remove entry to lock in ratchet", label, relPath, capLOC))
-				continue
-			}
-			if actualLOC <= maxProductionGoFileLOC {
-				stale = append(stale, fmt.Sprintf("stale %s entry %q (cap %d LOC): file is now %d LOC (<= %d); remove entry to lock in ratchet", label, relPath, capLOC, actualLOC, maxProductionGoFileLOC))
-			}
+	for relPath, capLOC := range legacyCaps {
+		actualLOC, ok := seenLOC[relPath]
+		if !ok {
+			stale = append(stale, fmt.Sprintf("stale legacyProductionFileSizeRatchet entry %q (cap %d LOC): file does not exist; remove entry to lock in ratchet", relPath, capLOC))
+			continue
+		}
+		if actualLOC <= maxProductionGoFileLOC {
+			stale = append(stale, fmt.Sprintf("stale legacyProductionFileSizeRatchet entry %q (cap %d LOC): file is now %d LOC (<= %d); remove entry to lock in ratchet", relPath, capLOC, actualLOC, maxProductionGoFileLOC))
 		}
 	}
-	checkMap("legacyProductionFileSizeRatchet", legacyCaps)
-	checkMap("pendingWave3CoreDataSplit", pendingCaps)
 	sort.Strings(stale)
 	return stale
 }
@@ -226,32 +199,33 @@ func TestProductionGoFileSizeRatchetSelfTest(t *testing.T) {
 
 	t.Run("enforcement rules", func(t *testing.T) {
 		legacy := map[string]int{"internal/modules/example/legacy.go": 1650}
-		pending := map[string]int{"internal/modules/tables/store.go": 3347}
 
 		// Positive cases
-		if msg := checkProductionFileSize("internal/modules/new/file.go", 1500, legacy, pending); msg != "" {
+		if msg := checkProductionFileSize("internal/modules/new/file.go", 1500, legacy); msg != "" {
 			t.Errorf("expected 1500 LOC to pass, got: %s", msg)
 		}
-		if msg := checkProductionFileSize("internal/modules/example/legacy.go", 1650, legacy, pending); msg != "" {
+		if msg := checkProductionFileSize("internal/modules/example/legacy.go", 1650, legacy); msg != "" {
 			t.Errorf("expected allowlisted legacy file at exact cap to pass, got: %s", msg)
 		}
-		if msg := checkProductionFileSize("internal/modules/example/legacy.go", 1501, legacy, pending); msg != "" {
+		if msg := checkProductionFileSize("internal/modules/example/legacy.go", 1501, legacy); msg != "" {
 			t.Errorf("expected allowlisted legacy file below cap to pass, got: %s", msg)
 		}
 
 		// Negative cases
-		if msg := checkProductionFileSize("internal/modules/new/file.go", 1501, legacy, pending); msg == "" {
+		if msg := checkProductionFileSize("internal/modules/new/file.go", 1501, legacy); msg == "" {
 			t.Errorf("expected unlisted 1501 LOC file to fail")
 		}
-		if msg := checkProductionFileSize("internal/modules/example/legacy.go", 1651, legacy, pending); msg == "" {
+		if msg := checkProductionFileSize("internal/modules/example/legacy.go", 1651, legacy); msg == "" {
 			t.Errorf("expected allowlisted legacy file growing by +1 LOC to fail")
 		}
-		if msg := checkProductionFileSize("internal/modules/tables/store.go", 3348, legacy, pending); msg == "" {
-			t.Errorf("expected pending Wave 3 file growing by +1 LOC to fail")
-		}
 
-		// Verify all 6 newly split Wave 3 business module monoliths are permanently off any allowlist.
+		// Verify all 11 newly split Wave 3 monoliths are permanently off any allowlist.
 		splitTargets := []string{
+			"internal/core/gateway/store.go",
+			"internal/modules/kb/tree.go",
+			"internal/modules/kb/vfs_service.go",
+			"internal/modules/refinery/refinery.go",
+			"internal/modules/tables/store.go",
 			"internal/modules/workflows/engine.go",
 			"internal/modules/calendar/service.go",
 			"internal/modules/projects/service.go",
@@ -260,7 +234,7 @@ func TestProductionGoFileSizeRatchetSelfTest(t *testing.T) {
 			"internal/modules/channels/service.go",
 		}
 		for _, target := range splitTargets {
-			if msg := checkProductionFileSize(target, 1501, legacyProductionFileSizeRatchet, pendingWave3CoreDataSplit); msg == "" {
+			if msg := checkProductionFileSize(target, 1501, legacyProductionFileSizeRatchet); msg == "" {
 				t.Errorf("split target %s must NOT be allowlisted; expected failure at 1501 LOC", target)
 			}
 		}
@@ -272,24 +246,19 @@ func TestProductionGoFileSizeRatchetSelfTest(t *testing.T) {
 			"internal/modules/example/shrunk.go":      1600,
 			"internal/modules/example/deleted.go":     1700,
 		}
-		pending := map[string]int{
-			"internal/modules/tables/store.go":   3347,
-			"internal/modules/kb/missing_old.go": 2021,
-		}
 		seen := map[string]int{
 			"internal/modules/example/still_large.go": 1501,
 			"internal/modules/example/shrunk.go":      1500,
-			"internal/modules/tables/store.go":        464,
 		}
 
-		got := checkStaleRatchetEntries(seen, legacy, pending)
-		if len(got) != 4 {
-			t.Fatalf("expected 4 stale ratchet violations (2 missing + 2 shrunk <= 1500), got %d: %v", len(got), got)
+		got := checkStaleRatchetEntries(seen, legacy)
+		if len(got) != 2 {
+			t.Fatalf("expected 2 stale ratchet violations (1 missing + 1 shrunk <= 1500), got %d: %v", len(got), got)
 		}
 
 		// Positive check: active entries that exist and remain > 1500 LOC pass cleanly.
 		activeLegacy := map[string]int{"internal/modules/example/still_large.go": 1650}
-		if gotActive := checkStaleRatchetEntries(seen, activeLegacy, nil); len(gotActive) != 0 {
+		if gotActive := checkStaleRatchetEntries(seen, activeLegacy); len(gotActive) != 0 {
 			t.Errorf("expected 0 stale violations for active legacy entry > 1500 LOC, got: %v", gotActive)
 		}
 	})
