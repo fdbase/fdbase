@@ -587,6 +587,7 @@ func sliceKBConnectors() BuiltinSlice {
 			}
 			svc := mod.Service()
 			extruntime.Provide(s, CapKBConnectorsService, svc)
+			extruntime.Provide(s, CapConnectorDocReader, contracts.ConnectorDocReader(svc))
 			RegisterSpaceInUseGuardInScope(s, st.Store, "kbconnectors", svc.HasSpaceBindings)
 			s.RegisterSearchProvider(&kbconnectors.MirrorSearchProvider{Service: svc}, extruntime.WithSearchKinds("doc"), extruntime.WithSearchPriority(70))
 			s.RegisterResolver(nil, &kbconnectors.MirrorResourceResolver{Service: svc})

@@ -3,6 +3,7 @@ package contracts
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 // ErrUnavailable signals that an optional Living KB runtime dependency (such as WashLLMRunner
@@ -14,9 +15,10 @@ var ErrUnavailable = errors.New("contracts: living kb capability unavailable")
 const (
 	LivingKBTokenVersion = "v2"
 
-	TokenIDMarkdownExtractor = "mod.svc.kb.markdown_extractor"
-	TokenIDTableWashWriter   = "mod.svc.kb.table_wash_writer"
-	TokenIDWashLLMRunner     = "mod.svc.kb.wash_llm_runner"
+	TokenIDMarkdownExtractor  = "mod.svc.kb.markdown_extractor"
+	TokenIDTableWashWriter    = "mod.svc.kb.table_wash_writer"
+	TokenIDWashLLMRunner      = "mod.svc.kb.wash_llm_runner"
+	TokenIDConnectorDocReader = "mod.svc.kb.connector_doc_reader"
 )
 
 // MarkdownExtractRequest describes raw document bytes passed to an optional Refinery
@@ -99,4 +101,33 @@ type WashCreateTableResult struct {
 // tables and ingests normalized rows with ZERO direct import of internal/modules/tables.
 type TableWashWriter interface {
 	CreateTableWithRows(ctx context.Context, in WashCreateTableInput) (*WashCreateTableResult, error)
+}
+
+// ConnectorDocRecord represents a normalized external document owned by ext-kb-connectors
+// exposed across the Layer 2 contract boundary to Living KB Gardener without cross-table SQL.
+type ConnectorDocRecord struct {
+	ID                string
+	OrgID             string
+	SpaceID           string
+	SpaceSlug         string
+	PluginSlug        string
+	ExternalID        string
+	ExternalRev       string
+	URI               string
+	Title             string
+	RelPath           string
+	ExternalURL       string
+	BlobKey           string
+	MimeType          string
+	AllowedPrincipals []string
+	UpdatedAt         time.Time
+}
+
+// ConnectorDocReader is a narrow Layer 2 SPI implemented by internal/modules/kbconnectors
+// and injected via Cordis Token so internal/modules/kb (Gardener) can read connector-synced
+// documents without cross-module imports or cross-table SQL.
+type ConnectorDocReader interface {
+	ListConnectorDocsForGardener(ctx context.Context, spaceID, folderPath string, relPathsOrURIs []string, dirtySince *time.Time, limit int) ([]ConnectorDocRecord, error)
+	LookupConnectorDocByURI(ctx context.Context, spaceID, pluginSlug, externalID string) (*ConnectorDocRecord, error)
+	ReadConnectorDocContent(ctx context.Context, orgID, spaceID, blobKey string, maxBytes int64) ([]byte, error)
 }

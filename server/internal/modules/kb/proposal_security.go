@@ -431,6 +431,12 @@ func (s *VFSService) checkACLDominanceWithPolicies(
 	}
 
 	for _, ev := range evidence {
+		if handled, cErr := s.verifyConnectorDocEvidenceACL(ctx, space, targetNorm, targetRestricted, targetPrincipals, ev, userDeptCache); handled {
+			if cErr != nil {
+				return cErr
+			}
+			continue
+		}
 		srcPath, resolveErr := s.resolveAndVerifyEvidenceRef(ctx, space, ev, requireSHA)
 		if resolveErr != nil {
 			return resolveErr
@@ -477,6 +483,61 @@ func (s *VFSService) checkSourcePathDominance(
 		return fmt.Errorf("%w: source %q ACL does not dominate target %q ACL", ErrACLForbidden, srcNorm, targetNorm)
 	}
 	return nil
+}
+
+func (s *VFSService) verifyConnectorDocEvidenceACL(
+	ctx context.Context,
+	space spaceRecord,
+	targetNorm string,
+	targetRestricted bool,
+	targetPrincipals []string,
+	ev EvidenceRef,
+	userDeptCache map[string]string,
+) (bool, error) {
+	uriStr := strings.TrimSpace(ev.URI)
+	if uriStr == "" {
+		return false, nil
+	}
+	parsed, err := extsdk.ParseURI(uriStr)
+	if err != nil {
+		return false, nil
+	}
+	provider := strings.ToLower(strings.TrimSpace(parsed.Provider))
+	if !strings.HasPrefix(provider, "ext:") || parsed.Kind != "doc" {
+		return false, nil
+	}
+	if !strings.EqualFold(parsed.Space, space.Slug) {
+		return true, fmt.Errorf("%w: cross-space connector evidence uri %q is forbidden", ErrACLForbidden, uriStr)
+	}
+	connReader := s.resolveConnectorDocReader()
+	if connReader == nil {
+		return true, fmt.Errorf("%w: connector doc reader unavailable for evidence %q", ErrACLForbidden, uriStr)
+	}
+	doc, lErr := connReader.LookupConnectorDocByURI(ctx, space.ID, strings.TrimPrefix(provider, "ext:"), parsed.ResourceID)
+	if lErr != nil {
+		return true, lErr
+	}
+	if doc == nil || doc.SpaceID != space.ID || doc.OrgID != space.OrgID || len(doc.AllowedPrincipals) == 0 {
+		return true, fmt.Errorf("%w: connector evidence %q not found or empty ACL", ErrACLForbidden, uriStr)
+	}
+	if !targetRestricted {
+		spacePrincipal := "space:" + space.ID
+		hasSpace := false
+		for _, p := range doc.AllowedPrincipals {
+			if p == spacePrincipal {
+				hasSpace = true
+				break
+			}
+		}
+		if !hasSpace {
+			return true, fmt.Errorf("%w: restricted connector doc %q cannot be compiled into public target %q", ErrACLForbidden, uriStr, targetNorm)
+		}
+		return true, nil
+	}
+	if !s.principalSetDominates(ctx, space.OrgID, space.ID, targetPrincipals, doc.AllowedPrincipals, userDeptCache) {
+		return true, fmt.Errorf("%w: connector doc %q ACL does not dominate target %q ACL", ErrACLForbidden, uriStr, targetNorm)
+	}
+	return true, nil
 }
 
 func isAllowedNonFileEvidenceProvider(provider string) bool {

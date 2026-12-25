@@ -2,6 +2,8 @@ package kb
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -195,10 +197,21 @@ func (s *VFSService) RunGardenerScan(ctx context.Context, spaceSlug, actorID str
 	}
 
 	// If explicit source_rel_paths were provided, narrow candidate list to those paths BEFORE S1 lattice filter.
+	var missingSourceRefs []string
 	if len(in.SourceRelPaths) > 0 {
 		wanted := make(map[string]struct{}, len(in.SourceRelPaths))
 		for _, p := range in.SourceRelPaths {
-			if cleanP, cErr := sanitizeRelPath(p, false); cErr == nil && !strings.EqualFold(cleanP, cleanTarget) {
+			rawP := strings.TrimSpace(p)
+			if rawP == "" {
+				continue
+			}
+			if parsedURI, uErr := extsdk.ParseURI(rawP); uErr == nil && strings.HasPrefix(strings.ToLower(parsedURI.Provider), "ext:") && parsedURI.Kind == "doc" {
+				if strings.EqualFold(parsedURI.Space, space.Slug) {
+					missingSourceRefs = append(missingSourceRefs, rawP)
+				}
+				continue
+			}
+			if cleanP, cErr := sanitizeRelPath(rawP, false); cErr == nil && !strings.EqualFold(cleanP, cleanTarget) {
 				wanted[cleanP] = struct{}{}
 			}
 		}
@@ -210,7 +223,8 @@ func (s *VFSService) RunGardenerScan(ctx context.Context, spaceSlug, actorID str
 				seen[e.RelPath] = struct{}{}
 			}
 		}
-		// Include explicit paths located in nested folders if they exist in space_files.
+		// Include explicit paths located in nested folders if they exist in space_files;
+		// otherwise record them for connector-document fallback.
 		for wp := range wanted {
 			if _, ok := seen[wp]; ok {
 				continue
@@ -225,6 +239,9 @@ func (s *VFSService) RunGardenerScan(ctx context.Context, spaceSlug, actorID str
 					MimeType:  sf.MimeType,
 					UpdatedAt: sf.UpdatedAt,
 				})
+				seen[wp] = struct{}{}
+			} else {
+				missingSourceRefs = append(missingSourceRefs, wp)
 			}
 		}
 		fileEntries = narrowed
@@ -269,14 +286,43 @@ func (s *VFSService) RunGardenerScan(ctx context.Context, spaceSlug, actorID str
 		safeEntries = safeEntries[:gardenerMaxSourceFiles]
 	}
 
+	// Connector-document fallback: when requested paths/URIs are not in space_files, or when
+	// triggered by connector sync / empty VFS directory, read mirrored kb_connector_documents
+	// via L2 ConnectorDocReader under strict S1 Security Lattice + space isolation.
+	var safeConnectorDocs []contracts.ConnectorDocRecord
+	connReader := s.resolveConnectorDocReader()
+	if connReader != nil && (len(missingSourceRefs) > 0 || len(safeEntries) == 0 || strings.EqualFold(strings.TrimSpace(in.TriggerSource), TriggerSourceConnectorSync)) {
+		remaining := gardenerMaxSourceFiles - len(safeEntries)
+		if remaining > 0 {
+			var listDirtySince *time.Time
+			if len(missingSourceRefs) == 0 {
+				listDirtySince = in.DirtySince
+			}
+			rawConnDocs, cErr := connReader.ListConnectorDocsForGardener(ctx, space.ID, normFolder, missingSourceRefs, listDirtySince, remaining*2)
+			if cErr != nil {
+				slog.Warn("kb gardener connector docs list failed", "space", space.Slug, "folder", normFolder, "error", cErr)
+			} else if len(rawConnDocs) > 0 {
+				filteredDocs, connDropped, aclErr := s.filterConnectorDocsForGardenerACL(ctx, space, cleanTarget, rawConnDocs, in)
+				if aclErr != nil {
+					return nil, aclErr
+				}
+				filteredRestricted += connDropped
+				if len(filteredDocs) > remaining {
+					filteredDocs = filteredDocs[:remaining]
+				}
+				safeConnectorDocs = filteredDocs
+			}
+		}
+	}
+
 	res := &GardenerScanResult{
 		SpaceSlug:          space.Slug,
 		FolderPath:         normFolder,
-		ScannedSources:     len(safeEntries),
+		ScannedSources:     len(safeEntries) + len(safeConnectorDocs),
 		FilteredRestricted: filteredRestricted,
 		CreatedProposals:   []KBProposal{},
 	}
-	if len(safeEntries) == 0 {
+	if len(safeEntries) == 0 && len(safeConnectorDocs) == 0 {
 		return res, nil
 	}
 
@@ -349,6 +395,52 @@ func (s *VFSService) RunGardenerScan(ctx context.Context, spaceSlug, actorID str
 			RelPath: meta.RelPath,
 			Title:   path.Base(meta.RelPath),
 			SHA256:  meta.SHA256,
+			Excerpt: excerpt,
+		}
+		evidence = append(evidence, ev)
+		digests = append(digests, gardenerSourceDigest{
+			ref:     ev,
+			excerpt: excerpt,
+			rawText: boundedText,
+		})
+	}
+	for _, doc := range safeConnectorDocs {
+		rawBytes, rErr := connReader.ReadConnectorDocContent(ctx, space.OrgID, space.ID, doc.BlobKey, MaxWashDocumentBytes)
+		if rErr != nil {
+			slog.Warn("kb gardener read connector doc failed", "space", space.Slug, "uri", doc.URI, "error", rErr)
+			continue
+		}
+		text := strings.TrimSpace(string(rawBytes))
+		if text == "" {
+			text = strings.TrimSpace(doc.Title)
+		}
+		if text == "" {
+			continue
+		}
+		// S5 untrusted-data boundary: scan FULL connector document text BEFORE truncating to <= 4KB!
+		if inj, sigs := DetectPromptInjection(text); inj {
+			for _, sig := range sigs {
+				if _, dup := seenAlert[sig]; !dup {
+					seenAlert[sig] = struct{}{}
+					preScannedAlerts = append(preScannedAlerts, sig)
+				}
+			}
+		}
+		boundedText := truncateUTF8Bytes(text, gardenerMaxSnippetBytes)
+		excerpt := truncatePluginSnippet(boundedText, 240)
+		sum := sha256.Sum256(rawBytes)
+		title := strings.TrimSpace(doc.Title)
+		if title == "" {
+			title = path.Base(strings.TrimSpace(doc.RelPath))
+		}
+		if title == "" || title == "." || title == "/" {
+			title = doc.ExternalID
+		}
+		ev := EvidenceRef{
+			URI:     doc.URI,
+			RelPath: doc.RelPath,
+			Title:   title,
+			SHA256:  hex.EncodeToString(sum[:]),
 			Excerpt: excerpt,
 		}
 		evidence = append(evidence, ev)
@@ -627,6 +719,7 @@ func (s *VFSService) HandleSourceUpsertedEvent(ctx context.Context, evt drivers.
 		return nil
 	}
 	var payload struct {
+		URI       string `json:"uri"`
 		SpaceID   string `json:"space_id"`
 		SpaceSlug string `json:"space_slug"`
 		RelPath   string `json:"rel_path"`
@@ -637,13 +730,19 @@ func (s *VFSService) HandleSourceUpsertedEvent(ctx context.Context, evt drivers.
 		return nil
 	}
 	relPath := strings.TrimSpace(payload.RelPath)
-	if relPath == "" {
+	uri := strings.TrimSpace(payload.URI)
+	if uri == "" {
+		uri = strings.TrimSpace(evt.SubjectURI)
+	}
+	if relPath == "" && !(evt.Type == extsdk.EventResourceUpserted && uri != "") {
 		return nil
 	}
 	// Avoid infinite loop on hidden files or storefront README.md itself.
-	base := path.Base(relPath)
-	if strings.HasPrefix(relPath, ".") || strings.HasPrefix(base, ".") || strings.EqualFold(base, "README.md") {
-		return nil
+	if relPath != "" {
+		base := path.Base(relPath)
+		if strings.HasPrefix(relPath, ".") || strings.HasPrefix(base, ".") || strings.EqualFold(base, "README.md") {
+			return nil
+		}
 	}
 	spaceID := strings.TrimSpace(payload.SpaceID)
 	if spaceID == "" {
@@ -658,15 +757,22 @@ func (s *VFSService) HandleSourceUpsertedEvent(ctx context.Context, evt drivers.
 	if spaceID == "" || spaceSlug == "" {
 		return nil
 	}
-	folder := path.Dir(relPath)
-	if folder == "." || folder == "/" {
-		folder = ""
+	folder := ""
+	if relPath != "" {
+		folder = path.Dir(relPath)
+		if folder == "." || folder == "/" {
+			folder = ""
+		}
+	}
+	sourceRef := relPath
+	if sourceRef == "" {
+		sourceRef = uri
 	}
 	trigSource := TriggerSourceSourceUpsert
 	if evt.Type == extsdk.EventResourceUpserted {
 		trigSource = TriggerSourceConnectorSync
 	}
-	_, err := s.EnqueueGardenerDebounced(ctx, spaceID, spaceSlug, folder, relPath, trigSource, evt.ID, strings.TrimSpace(payload.ActorID))
+	_, err := s.EnqueueGardenerDebounced(ctx, spaceID, spaceSlug, folder, sourceRef, trigSource, evt.ID, strings.TrimSpace(payload.ActorID))
 	return err
 }
 
@@ -725,6 +831,94 @@ type gardenerSourceDigest struct {
 	ref     EvidenceRef
 	excerpt string
 	rawText string
+}
+
+// filterConnectorDocsForGardenerACL enforces ADR-0007 S1 Security Lattice + optional caller ACL
+// on mirrored connector documents BEFORE reading content from BlobStore.
+func (s *VFSService) filterConnectorDocsForGardenerACL(
+	ctx context.Context,
+	space spaceRecord,
+	targetNorm string,
+	docs []contracts.ConnectorDocRecord,
+	in GardenerScanInput,
+) ([]contracts.ConnectorDocRecord, int, error) {
+	if len(docs) == 0 {
+		return nil, 0, nil
+	}
+	policies, err := s.loadSpaceRestrictedPoliciesFresh(ctx, space.ID)
+	if err != nil {
+		return nil, 0, err
+	}
+	targetRestricted := false
+	for _, p := range policies {
+		if p.Mode == ACLModeRestricted && policyCoversPath(p, targetNorm, false) {
+			targetRestricted = true
+			break
+		}
+	}
+	var (
+		userDeptCache    map[string]string
+		targetPrincipals []string
+	)
+	if targetRestricted {
+		userDeptCache = s.preloadPolicyUserDepartments(ctx, space.OrgID, policies)
+		_, targetPrincipals, err = s.computeAllowedPrincipalsWithPoliciesCached(ctx, space, targetNorm, policies, userDeptCache)
+		if err != nil {
+			return nil, 0, err
+		}
+	}
+	var callerPrincipalSet map[string]struct{}
+	if in.EnforceCallerACL {
+		cPrincipals := BuildCallerPrincipals(space.ID, in.Caller.UserID, in.Caller.DepartmentID)
+		callerPrincipalSet = make(map[string]struct{}, len(cPrincipals))
+		for _, p := range cPrincipals {
+			callerPrincipalSet[p] = struct{}{}
+		}
+	}
+
+	spacePrincipal := "space:" + space.ID
+	safe := make([]contracts.ConnectorDocRecord, 0, len(docs))
+	dropped := 0
+	for _, doc := range docs {
+		// Fail-closed: strict tenant/space match and non-empty allowed_principals required.
+		if doc.SpaceID != space.ID || doc.OrgID != space.OrgID || len(doc.AllowedPrincipals) == 0 {
+			dropped++
+			continue
+		}
+		if !targetRestricted {
+			hasSpace := false
+			for _, p := range doc.AllowedPrincipals {
+				if p == spacePrincipal {
+					hasSpace = true
+					break
+				}
+			}
+			if !hasSpace {
+				dropped++
+				continue
+			}
+		} else {
+			if !s.principalSetDominates(ctx, space.OrgID, space.ID, targetPrincipals, doc.AllowedPrincipals, userDeptCache) {
+				dropped++
+				continue
+			}
+		}
+		if in.EnforceCallerACL {
+			overlap := false
+			for _, p := range doc.AllowedPrincipals {
+				if _, ok := callerPrincipalSet[p]; ok {
+					overlap = true
+					break
+				}
+			}
+			if !overlap {
+				dropped++
+				continue
+			}
+		}
+		safe = append(safe, doc)
+	}
+	return safe, dropped, nil
 }
 
 func (s *VFSService) tryGardenerSurgicalUpdateWithLLM(

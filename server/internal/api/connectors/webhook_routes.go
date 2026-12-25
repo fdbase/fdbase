@@ -45,27 +45,31 @@ type SyncConflictOutput struct {
 	Body modconnectors.SyncConflict
 }
 
-// handleIngestConnectorWebhook serves unauthenticated inbound CDC webhooks at
-// `POST /api/v1/webhooks/connectors/{token}` with:
+// handleIngestConnectorWebhook serves unauthenticated inbound CDC webhooks and GET challenge
+// handshakes at `GET|POST /api/v1/webhooks/connectors/{token}` with:
 //   - Hard <= 1 MiB body ceiling (413 PAYLOAD_TOO_LARGE)
 //   - ±300s timestamp replay tolerance + delivery_id deduplication
-//   - Sidecar signature verification returning 401 on forged/unverified requests.
+//   - Sidecar signature verification returning 401 on forged/unverified requests
+//   - Exact HTTP 200 text/plain responses (no JSON wrapping or trailing newline) for verified challenges.
 func (h *Handler) handleIngestConnectorWebhook(w http.ResponseWriter, r *http.Request) {
 	if h == nil || h.Connectors == nil {
 		httpx.WriteCodedStatusError(w, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "connectors module unavailable")
 		return
 	}
-	defer r.Body.Close()
-
-	limited := io.LimitReader(r.Body, modconnectors.MaxWebhookBodyBytes+1)
-	rawBody, err := io.ReadAll(limited)
-	if err != nil {
-		httpx.WriteCodedStatusError(w, http.StatusBadRequest, "INVALID_INPUT", "failed to read webhook body")
-		return
-	}
-	if len(rawBody) > modconnectors.MaxWebhookBodyBytes {
-		httpx.WriteCodedStatusError(w, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "webhook payload exceeds 1 MiB limit")
-		return
+	var rawBody []byte
+	if r.Body != nil {
+		defer r.Body.Close()
+		limited := io.LimitReader(r.Body, modconnectors.MaxWebhookBodyBytes+1)
+		var err error
+		rawBody, err = io.ReadAll(limited)
+		if err != nil {
+			httpx.WriteCodedStatusError(w, http.StatusBadRequest, "INVALID_INPUT", "failed to read webhook body")
+			return
+		}
+		if len(rawBody) > modconnectors.MaxWebhookBodyBytes {
+			httpx.WriteCodedStatusError(w, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "webhook payload exceeds 1 MiB limit")
+			return
+		}
 	}
 
 	headers := make(map[string]string, len(r.Header))
@@ -75,9 +79,19 @@ func (h *Handler) handleIngestConnectorWebhook(w http.ResponseWriter, r *http.Re
 		}
 	}
 
+	rawQuery := r.URL.Query()
+	query := make(map[string]string, len(rawQuery))
+	for k, vals := range rawQuery {
+		if len(vals) > 0 {
+			query[k] = vals[0]
+		}
+	}
+
 	token := strings.TrimSpace(chi.URLParam(r, "token"))
 	res, err := h.Connectors.IngestWebhook(r.Context(), modconnectors.IngestWebhookInput{
 		Token:           token,
+		Method:          r.Method,
+		Query:           query,
 		DeliveryID:      strings.TrimSpace(r.Header.Get("X-FDBase-Delivery-Id")),
 		TimestampHeader: strings.TrimSpace(r.Header.Get("X-FDBase-Timestamp")),
 		Headers:         headers,
@@ -101,9 +115,29 @@ func (h *Handler) handleIngestConnectorWebhook(w http.ResponseWriter, r *http.Re
 		return
 	}
 
+	if res.ChallengePlaintext != "" {
+		w.Header().Set("Content-Type", "text/plain")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, res.ChallengePlaintext)
+		return
+	}
+	if res.ResponseBody != "" && isPlainTextContentType(res.ResponseContentType) {
+		w.Header().Set("Content-Type", "text/plain")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, res.ResponseBody)
+		return
+	}
+
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(res)
+}
+
+func isPlainTextContentType(ct string) bool {
+	norm := strings.ToLower(strings.TrimSpace(ct))
+	return norm == "text/plain" || strings.HasPrefix(norm, "text/plain;")
 }
 
 func (h *Handler) registerWebhookAndConflictHumaRoutes(api huma.API) {
