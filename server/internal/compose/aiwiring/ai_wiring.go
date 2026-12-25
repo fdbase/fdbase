@@ -12,6 +12,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/compose"
 	"github.com/fdbase/fdbase/server/internal/compose/toolproviders"
 	"github.com/fdbase/fdbase/server/internal/core/approvals"
+	"github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/ext/registry"
@@ -32,8 +33,9 @@ import (
 type Deps struct {
 	mu sync.RWMutex
 
-	ResolveDefaultOrgID func(ctx context.Context) string
-	ResolveSpaceSlug    func(ctx context.Context, spaceID string) string
+	ResolveDefaultOrgID        func(ctx context.Context) string
+	ResolveSpaceSlug           func(ctx context.Context, spaceID string) string
+	PublicChannelAttrsResolver compose.PublicChannelAttrsResolver
 
 	DataDir        string
 	GatewayStore   *gateway.Store
@@ -189,6 +191,9 @@ func BuildToolRegistry(deps *Deps) *compose.CompositeToolRegistry {
 	if deps == nil {
 		return reg
 	}
+	if deps.PublicChannelAttrsResolver != nil {
+		reg.SetPublicChannelAttrsResolver(deps.PublicChannelAttrsResolver)
+	}
 	resolveSpaceSlug := func(ctx context.Context, inv conversations.ToolInvocation) string {
 		if s := strings.TrimSpace(inv.SpaceSlug); s != "" {
 			return s
@@ -237,8 +242,9 @@ func BuildToolRegistry(deps *Deps) *compose.CompositeToolRegistry {
 			ConvStore:   deps.ConvStore,
 			ExtRegistry: deps.ExtRegistry,
 		},
-		container:   deps.Container,
-		extRegistry: deps.ExtRegistry,
+		container:          deps.Container,
+		extRegistry:        deps.ExtRegistry,
+		publicChannelAttrs: deps.PublicChannelAttrsResolver,
 	})
 
 	deps.mu.Lock()
@@ -247,13 +253,42 @@ func BuildToolRegistry(deps *Deps) *compose.CompositeToolRegistry {
 	return reg
 }
 
+// DerivePublicChannelContext enforces DECISIONS #20 / L2-06 downgrade on both context-bound
+// principals (auth.Principal and extsdk.Principal) and the returned extsdk.Principal whenever
+// visibility denotes a space-wide public #channel ("space").
+// For private/DM conversations it returns (ctx, base, false) unchanged.
+func DerivePublicChannelContext(
+	ctx context.Context,
+	visibility, spaceID, spaceSlug string,
+	base extsdk.Principal,
+	publicScopeAttrs map[string]any,
+) (context.Context, extsdk.Principal, bool) {
+	if !extsdk.IsPublicChannelVisibility(visibility) {
+		return ctx, base, false
+	}
+	if strings.TrimSpace(base.SpaceSlug) == "" && strings.TrimSpace(spaceSlug) != "" {
+		base.SpaceSlug = strings.TrimSpace(spaceSlug)
+	}
+	derivedSDK := extsdk.DerivePublicChannelPrincipal(base, spaceID, publicScopeAttrs)
+	outCtx := ctx
+	if outCtx == nil {
+		outCtx = context.Background()
+	}
+	if authP, ok := auth.PrincipalFromContext(outCtx); ok {
+		outCtx = auth.WithPrincipal(outCtx, auth.DerivePublicChannelPrincipal(authP, spaceID, publicScopeAttrs))
+	}
+	outCtx = extsdk.WithPrincipal(outCtx, derivedSDK)
+	return outCtx, derivedSDK, true
+}
+
 // cordisResourceResolveProvider wraps core ResourceResolveProvider and dynamically dispatches
 // optional workspace/plugin URIs (projects, meetings, workflows, calendar, etc.) through
 // Cordis Container.Resolvers() with zero compile-time module imports.
 type cordisResourceResolveProvider struct {
-	core        *toolproviders.ResourceResolveProvider
-	container   *extruntime.Container
-	extRegistry *registry.Registry
+	core               *toolproviders.ResourceResolveProvider
+	container          *extruntime.Container
+	extRegistry        *registry.Registry
+	publicChannelAttrs compose.PublicChannelAttrsResolver
 }
 
 var _ compose.ToolProvider = (*cordisResourceResolveProvider)(nil)
@@ -280,11 +315,20 @@ func (p *cordisResourceResolveProvider) Execute(ctx context.Context, inv convers
 			default:
 				if p.container.Resolvers().HasProvider(parsed.Provider) {
 					principal := extsdk.Principal{
-						UserID: inv.UserID,
-						OrgID:  inv.OrgID,
-						Role:   inv.UserRole,
+						UserID:    inv.UserID,
+						OrgID:     inv.OrgID,
+						Role:      inv.UserRole,
+						SpaceSlug: inv.SpaceSlug,
 					}
-					res, rErr := p.container.Resolvers().Resolve(ctx, principal, parsed)
+					resolveCtx := ctx
+					if extsdk.IsPublicChannelVisibility(inv.ConversationVisibility) {
+						var publicAttrs map[string]any
+						if p.publicChannelAttrs != nil {
+							publicAttrs = p.publicChannelAttrs(ctx, inv.OrgID, inv.SpaceID)
+						}
+						resolveCtx, principal, _ = DerivePublicChannelContext(ctx, inv.ConversationVisibility, inv.SpaceID, inv.SpaceSlug, principal, publicAttrs)
+					}
+					res, rErr := p.container.Resolvers().Resolve(resolveCtx, principal, parsed)
 					if rErr != nil && rErr != extruntime.ErrResolverNotFound {
 						return conversations.ToolResult{IsError: true, Content: rErr.Error()}, nil
 					}

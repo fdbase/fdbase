@@ -146,9 +146,14 @@ func (b *agentRoomRunnerBridge) CompleteWithGateway(ctx context.Context, req con
 	if orgID == "" {
 		orgID = strings.TrimSpace(req.Agent.OrgID)
 	}
-	if orgID == "" && deps != nil && deps.ConvStore != nil && strings.TrimSpace(req.ConversationID) != "" {
+	var convVisibility, convSpaceSlug string
+	if deps != nil && deps.ConvStore != nil && strings.TrimSpace(req.ConversationID) != "" {
 		if conv, err := deps.ConvStore.GetConversation(ctx, req.ConversationID); err == nil {
-			orgID = strings.TrimSpace(conv.OrgID)
+			if orgID == "" {
+				orgID = strings.TrimSpace(conv.OrgID)
+			}
+			convVisibility = strings.TrimSpace(conv.Visibility)
+			convSpaceSlug = strings.TrimSpace(conv.SpaceSlug)
 		}
 	}
 	if orgID == "" {
@@ -166,7 +171,7 @@ func (b *agentRoomRunnerBridge) CompleteWithGateway(ctx context.Context, req con
 	toolReq := conversations.RunRequest{
 		OrgID:          orgID,
 		SpaceID:        req.SpaceID,
-		Conversation:   conversations.Conversation{ID: req.ConversationID, OrgID: orgID, SpaceID: req.SpaceID},
+		Conversation:   conversations.Conversation{ID: req.ConversationID, OrgID: orgID, SpaceID: req.SpaceID, SpaceSlug: convSpaceSlug, Visibility: convVisibility},
 		Mode:           conversations.RunModeExecute,
 		ModelAlias:     modelAlias,
 		AgentProfileID: req.Agent.ID,
@@ -247,12 +252,14 @@ func (b *agentRoomRunnerBridge) CompleteWithGateway(ctx context.Context, req con
 			} else {
 				tCtx, tCancel := context.WithTimeout(ctx, conversations.DefaultGatewayToolTimeout)
 				tRes, tErr := toolReg.ExecuteTool(tCtx, conversations.ToolInvocation{
-					OrgID:          orgID,
-					SpaceID:        req.SpaceID,
-					ConversationID: req.ConversationID,
-					ToolCallID:     callID,
-					ToolName:       tc.Function.Name,
-					Arguments:      json.RawMessage(tc.Function.Arguments),
+					OrgID:                  orgID,
+					SpaceID:                req.SpaceID,
+					SpaceSlug:              convSpaceSlug,
+					ConversationID:         req.ConversationID,
+					ConversationVisibility: convVisibility,
+					ToolCallID:             callID,
+					ToolName:               tc.Function.Name,
+					Arguments:              json.RawMessage(tc.Function.Arguments),
 				})
 				tCancel()
 				if tErr != nil {

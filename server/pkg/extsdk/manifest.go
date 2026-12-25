@@ -94,6 +94,10 @@ const (
 	RoleFDE    = "fde"
 	RoleMember = "member"
 	RoleViewer = "viewer"
+
+	// RoleChannelPublic is the synthetic least-privilege role derived for @Agent
+	// tool/ontology invocations inside space-wide public #channels (DECISIONS #20 / L2-06).
+	RoleChannelPublic = "channel_public"
 )
 
 // Manifest models fdbase-extension.json (schemaVersion: "fdbase.ext/v1").

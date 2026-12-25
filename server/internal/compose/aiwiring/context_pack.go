@@ -80,14 +80,26 @@ func (p *fdbaseContextProvider) BuildContext(ctx context.Context, req contracts.
 		contributors := extruntime.Lookup(p.deps.Container, extruntime.CapContextPackContributor)
 		if len(contributors) > 0 {
 			g.Go(func() error {
+				callerUserID := strings.TrimSpace(req.Actor.UserID)
+				callerRole := strings.TrimSpace(req.Actor.Role)
+				if extsdk.IsPublicChannelVisibility(req.Conversation.Visibility) {
+					// DECISIONS #20 / L2-06: downgrade caller identity for dynamic ContextPack
+					// contributors in public #channels so private project memory never leaks.
+					callerRole = extsdk.RoleChannelPublic
+					if sid := strings.TrimSpace(req.SpaceID); sid != "" {
+						callerUserID = "space:" + sid
+					} else {
+						callerUserID = ""
+					}
+				}
 				cpReq := contracts.ContextPackRequest{
 					OrgID:           req.OrgID,
 					SpaceID:         req.SpaceID,
 					SpaceSlug:       req.Conversation.SpaceSlug,
 					ConversationID:  req.Conversation.ID,
 					ProjectID:       strings.TrimSpace(req.Conversation.ProjectID),
-					CallerUserID:    strings.TrimSpace(req.Actor.UserID),
-					CallerRole:      strings.TrimSpace(req.Actor.Role),
+					CallerUserID:    callerUserID,
+					CallerRole:      callerRole,
 					Query:           req.UserMessage.ContentMD,
 					BudgetTokens:    4000,
 					EvidenceFetcher: p.deps.BuildContextEvidenceFetcher(),

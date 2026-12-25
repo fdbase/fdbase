@@ -214,6 +214,69 @@ func cloneSDKAttrValue(v any, depth int) any {
 	}
 }
 
+// IsPublicChannelVisibility reports whether visibility denotes a space-wide public #channel
+// ("space") subject to DECISIONS #20 minimal public visibility downgrade.
+func IsPublicChannelVisibility(visibility string) bool {
+	return strings.EqualFold(strings.TrimSpace(visibility), "space")
+}
+
+// IsPublicChannelPrincipal reports whether this principal has been downgraded to the
+// synthetic channel_public least-privilege execution identity.
+func (p Principal) IsPublicChannelPrincipal() bool {
+	return strings.EqualFold(strings.TrimSpace(p.Role), RoleChannelPublic)
+}
+
+// DerivePublicChannelPrincipal derives a least-privilege extsdk.Principal for tool and
+// ontology executions triggered inside a space-wide public #channel (visibility="space",
+// DECISIONS #20 / L2-06).
+//
+// Invariants enforced:
+//   - Role is unconditionally downgraded to RoleChannelPublic ("channel_public"), never admin/owner.
+//   - UserID is replaced by the synthetic space subject "space:<spaceID>" (or "" if spaceID is empty)
+//     so caller-owned private records cannot leak via `object.owner_id == principal.user_id`.
+//   - All private Attrs from base (e.g. department, department_id, clearance, regions) are stripped.
+//   - Only optional caller-supplied space-public scope attributes (deep-copied) plus canonical
+//     public-channel markers ("visibility", "public_space_id", "caller_principals") are retained.
+//   - Scopes are narrowed to read-only ["read"] and SpaceRoles is restricted to {spaceID: "read"}.
+func DerivePublicChannelPrincipal(base Principal, spaceID string, publicScopeAttrs map[string]any) Principal {
+	sid := strings.TrimSpace(spaceID)
+	orgID := strings.TrimSpace(base.OrgID)
+	spaceSlug := strings.TrimSpace(base.SpaceSlug)
+
+	var attrs map[string]any
+	if len(publicScopeAttrs) > 0 {
+		attrs = cloneSDKAttrMap(publicScopeAttrs, 0)
+	}
+	if attrs == nil {
+		attrs = make(map[string]any, 3)
+	}
+	attrs["visibility"] = "space"
+
+	var (
+		userID     string
+		spaceRoles map[string]string
+	)
+	if sid != "" {
+		userID = "space:" + sid
+		attrs["public_space_id"] = sid
+		attrs["caller_principals"] = []string{userID}
+		spaceRoles = map[string]string{sid: "read"}
+	} else {
+		delete(attrs, "public_space_id")
+		delete(attrs, "caller_principals")
+	}
+
+	return Principal{
+		UserID:     userID,
+		OrgID:      orgID,
+		Role:       RoleChannelPublic,
+		SpaceSlug:  spaceSlug,
+		Scopes:     []string{"read"},
+		SpaceRoles: spaceRoles,
+		Attrs:      attrs,
+	}
+}
+
 // roleRank returns a monotonic authority rank matching FDBase RBAC hierarchy.
 func roleRank(role string) int {
 	r := strings.TrimSpace(role)
