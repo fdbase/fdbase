@@ -3,10 +3,14 @@ package kb
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 )
@@ -133,5 +137,129 @@ func TestVFSService_BlobStore_CrossNodeRead_VersionRollback_AndLegacyFallback_PG
 	gotLegacy, _, err := upgradedNode.ReadFile(ctx, spaceSlug, "legacy/old.txt")
 	if err != nil || string(gotLegacy) != "legacy-local-posix" {
 		t.Fatalf("upgraded node failed legacy fallback read: body=%q err=%v", string(gotLegacy), err)
+	}
+}
+
+type spyBlobStore struct {
+	drivers.BlobStore
+	getCalls       atomic.Int32
+	getRangeCalls  atomic.Int32
+	presignCalls   atomic.Int32
+	lastPresignTTL atomic.Int64
+	presignURL     string
+}
+
+func (s *spyBlobStore) Get(ctx context.Context, key string) (io.ReadCloser, drivers.BlobInfo, error) {
+	s.getCalls.Add(1)
+	return s.BlobStore.Get(ctx, key)
+}
+
+func (s *spyBlobStore) GetRange(ctx context.Context, key string, offset, length int64) (io.ReadCloser, drivers.BlobInfo, error) {
+	s.getRangeCalls.Add(1)
+	return s.BlobStore.GetRange(ctx, key, offset, length)
+}
+
+func (s *spyBlobStore) PresignGet(ctx context.Context, key string, ttl time.Duration) (string, error) {
+	s.presignCalls.Add(1)
+	s.lastPresignTTL.Store(int64(ttl))
+	if s.presignURL != "" {
+		return s.presignURL, nil
+	}
+	return s.BlobStore.PresignGet(ctx, key, ttl)
+}
+
+func TestVFSService_BlobStore_StreamingGetRangeAndPresignCap_PG(t *testing.T) {
+	pool, orgID, userID := openTestPG(t)
+	_, spaceSlug := createTempSpace(t, pool, orgID, userID, "streamvfs", nil)
+
+	ctx := context.Background()
+	rawBlobs, err := drivers.NewLocalCASBlobStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewLocalCASBlobStore: %v", err)
+	}
+	defer rawBlobs.Close()
+
+	spy := &spyBlobStore{
+		BlobStore:  rawBlobs,
+		presignURL: "https://s3.example.test/bucket/signed?X-Amz-Expires=60",
+	}
+
+	writerNode, err := NewVFSService(VFSConfig{
+		DataDir:   t.TempDir(),
+		Pool:      pool,
+		BlobStore: spy,
+	})
+	if err != nil {
+		t.Fatalf("NewVFSService writer: %v", err)
+	}
+	defer writerNode.Close()
+
+	payload := []byte("0123456789abcdefghijklmnopqrstuvwxyz-streaming-payload")
+	if _, err := writerNode.WriteFile(ctx, spaceSlug, "docs/large.bin", payload, "application/octet-stream", userID); err != nil {
+		t.Fatalf("WriteFile large.bin: %v", err)
+	}
+	if _, err := writerNode.WriteFile(ctx, spaceSlug, "docs/unsafe.svg", []byte("<svg></svg>"), "image/svg+xml", userID); err != nil {
+		t.Fatalf("WriteFile unsafe.svg: %v", err)
+	}
+
+	// Cold reader node with empty local DataDir & empty AssetCache: must stream via GetRange / Get, never io.ReadAll!
+	readerNode, err := NewVFSService(VFSConfig{
+		DataDir:   t.TempDir(),
+		Pool:      pool,
+		BlobStore: spy,
+	})
+	if err != nil {
+		t.Fatalf("NewVFSService reader: %v", err)
+	}
+	defer readerNode.Close()
+
+	// 1. Cold Range download uses BlobStore.GetRange directly (0 full Get calls).
+	reqRange := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/spaces/%s/files/download", spaceSlug), nil)
+	reqRange.Header.Set("Range", "bytes=10-19")
+	recRange := httptest.NewRecorder()
+	if err := readerNode.ServeDownload(recRange, reqRange, spaceSlug, "docs/large.bin"); err != nil {
+		t.Fatalf("ServeDownload cold Range: %v", err)
+	}
+	if recRange.Code != http.StatusPartialContent || recRange.Body.String() != "abcdefghij" {
+		t.Fatalf("cold Range = (%d, %q), want (206, %q)", recRange.Code, recRange.Body.String(), "abcdefghij")
+	}
+	if spy.getRangeCalls.Load() != 1 || spy.getCalls.Load() != 0 {
+		t.Fatalf("expected 1 GetRange call and 0 full Get calls, got getRange=%d get=%d", spy.getRangeCalls.Load(), spy.getCalls.Load())
+	}
+
+	// 2. Unsatisfiable Range returns 416 Range Not Satisfiable.
+	reqBadRange := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/spaces/%s/files/download", spaceSlug), nil)
+	reqBadRange.Header.Set("Range", "bytes=99999-")
+	recBadRange := httptest.NewRecorder()
+	if err := readerNode.ServeDownload(recBadRange, reqBadRange, spaceSlug, "docs/large.bin"); err != nil {
+		t.Fatalf("ServeDownload bad Range: %v", err)
+	}
+	if recBadRange.Code != http.StatusRequestedRangeNotSatisfiable {
+		t.Fatalf("unsatisfiable Range status = %d, want 416", recBadRange.Code)
+	}
+
+	// 3. Full cold GET streams directly via BlobStore.Get without filling AssetCache heap.
+	reqFull := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/spaces/%s/files/download", spaceSlug), nil)
+	recFull := httptest.NewRecorder()
+	if err := readerNode.ServeDownload(recFull, reqFull, spaceSlug, "docs/large.bin"); err != nil {
+		t.Fatalf("ServeDownload full cold GET: %v", err)
+	}
+	if recFull.Code != http.StatusOK || !bytes.Equal(recFull.Body.Bytes(), payload) {
+		t.Fatalf("full cold GET mismatch: code=%d len=%d", recFull.Code, recFull.Body.Len())
+	}
+	if recFull.Header().Get("X-Content-Type-Options") != "nosniff" || recFull.Header().Get("Accept-Ranges") != "bytes" {
+		t.Fatalf("missing streaming security/range headers: %+v", recFull.Header())
+	}
+
+	// 4. PresignDownloadURL enforces <=60s TTL cap and blocks unsafe inline types (.svg/.html).
+	signedURL, err := readerNode.PresignDownloadURL(ctx, spaceSlug, "docs/large.bin", 10*time.Minute)
+	if err != nil || signedURL != spy.presignURL {
+		t.Fatalf("PresignDownloadURL: url=%q err=%v", signedURL, err)
+	}
+	if gotTTL := time.Duration(spy.lastPresignTTL.Load()); gotTTL != MaxPresignDownloadTTL {
+		t.Fatalf("PresignDownloadURL TTL = %v, want clamped to %v", gotTTL, MaxPresignDownloadTTL)
+	}
+	if _, err := readerNode.PresignDownloadURL(ctx, spaceSlug, "docs/unsafe.svg", 30*time.Second); !errors.Is(err, ErrUnsupportedFormat) {
+		t.Fatalf("expected ErrUnsupportedFormat for unsafe inline .svg presign, got %v", err)
 	}
 }

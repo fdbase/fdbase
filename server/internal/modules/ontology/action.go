@@ -9,10 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/expr-lang/expr"
-	"github.com/expr-lang/expr/ast"
-	"github.com/expr-lang/expr/parser"
-	"github.com/expr-lang/expr/vm"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
@@ -36,14 +32,15 @@ func (s *Service) ExecuteAction(
 	if s == nil || s.pool == nil {
 		return nil, ErrDatabaseRequired
 	}
-	rec, err := s.GetSchema(ctx, spaceID, in.Namespace)
+	compiled, err := s.getCompiledSchema(ctx, spaceID, in.Namespace)
 	if err != nil {
 		return nil, err
 	}
-	actDef, ok := findActionType(&rec.Effective, in.ActionType)
+	cat, ok := compiled.Actions[in.ActionType]
 	if !ok {
 		return nil, fmt.Errorf("%w: actionType %q not found in namespace %q", ErrNotFound, in.ActionType, in.Namespace)
 	}
+	actDef := cat.Def
 
 	actionURI := extsdk.FormatActionURI(in.Namespace, actDef.ID)
 	execID := uuid.NewString()
@@ -55,15 +52,15 @@ func (s *Service) ExecuteAction(
 	}
 
 	// 2. Load target objects (enforcing OSP fail-closed) and build evaluation environment.
-	targetsMap, targetMeta, err := s.resolveActionTargets(ctx, spaceID, spaceSlug, principal, &rec.Effective, actDef, params)
+	// Evaluate mutate_object patches ONCE and capture them in evalEffects for reuse across stagingDiff and commit.
+	targetsMap, targetMeta, err := s.resolveActionTargets(ctx, spaceID, spaceSlug, principal, compiled, actDef, params)
 	if err != nil {
 		return nil, err
 	}
-	projectedMap := buildProjectedTargets(actDef, params, targetsMap, principal)
-	evalEnv := buildActionEvalEnv(params, targetsMap, projectedMap, principal)
+	_, evalEnv, evalEffects := buildProjectedTargetsCompiled(cat, params, targetsMap, principal)
 
-	// 3. Evaluate safe expr-lang/expr business precondition validations.
-	valFailures, err := evaluateActionValidations(actDef, evalEnv)
+	// 3. Evaluate AOT-compiled safe expr-lang/expr business precondition validations.
+	valFailures, err := evaluateActionValidationsCompiled(cat, evalEnv)
 	if err != nil {
 		return nil, err
 	}
@@ -98,14 +95,14 @@ func (s *Service) ExecuteAction(
 		}, nil
 	}
 
-	// 4. Compute deterministic Staging Diff preview (and pre-execution snapshot).
-	stagingDiff, snapshotBefore, err := s.computeStagingDiff(ctx, spaceSlug, in.Namespace, execID, &rec.Effective, actDef, params, targetsMap, targetMeta, evalEnv, principal, in.DryRun)
+	// 4. Compute deterministic Staging Diff preview (and pre-execution snapshot), reusing evaluated patches.
+	stagingDiff, snapshotBefore, err := s.computeStagingDiff(ctx, spaceSlug, in.Namespace, execID, compiled, cat, params, targetsMap, targetMeta, evalEnv, evalEffects, principal, in.DryRun)
 	if err != nil {
 		return nil, err
 	}
 
-	// 5. Evaluate conditional HITL approval gate.
-	requiresApproval, approverRoles, err := evaluateHITLGate(actDef, evalEnv)
+	// 5. Evaluate conditional HITL approval gate using AOT-compiled condition.
+	requiresApproval, approverRoles, err := evaluateHITLGateCompiled(cat, evalEnv)
 	if err != nil {
 		return nil, err
 	}
@@ -225,7 +222,7 @@ func (s *Service) ExecuteAction(
 	} else {
 		s.recordActionExecutionRow(ctx, execID, orgID, spaceID, in.Namespace, actDef.ID, ActionStatusExecuting, principal, params, stagingDiff, snapshotBefore, nil, "", "", false)
 	}
-	return s.commitActionEffects(ctx, orgID, spaceID, spaceSlug, execID, preApprovedID, principal, &rec.Effective, actDef, params, targetsMap, targetMeta, evalEnv, stagingDiff, snapshotBefore)
+	return s.commitActionEffects(ctx, orgID, spaceID, spaceSlug, execID, preApprovedID, principal, compiled, cat, params, targetsMap, targetMeta, evalEnv, evalEffects, stagingDiff, snapshotBefore)
 }
 
 // --- extsdk.ApprovalHook implementation (resumes or rejects HITL-gated actions) ---
@@ -316,27 +313,26 @@ func (s *Service) OnApprovalDecided(ctx context.Context, evt extsdk.ApprovalEven
 		}
 	}
 
-	rec, err := s.GetSchema(ctx, spaceID, namespace)
+	compiled, err := s.getCompiledSchema(ctx, spaceID, namespace)
 	if err != nil {
 		s.markExecutionFailed(ctx, execID, err.Error())
 		return err
 	}
-	actDef, ok := findActionType(&rec.Effective, actionType)
+	cat, ok := compiled.Actions[actionType]
 	if !ok {
 		s.markExecutionFailed(ctx, execID, "actionType no longer exists")
 		return fmt.Errorf("%w: actionType %q", ErrNotFound, actionType)
 	}
 
-	targetsMap, targetMeta, err := s.resolveActionTargets(ctx, spaceID, spaceSlug, principal, &rec.Effective, actDef, params)
+	targetsMap, targetMeta, err := s.resolveActionTargets(ctx, spaceID, spaceSlug, principal, compiled, cat.Def, params)
 	if err != nil {
 		s.markExecutionFailed(ctx, execID, err.Error())
 		return err
 	}
-	projectedMap := buildProjectedTargets(actDef, params, targetsMap, principal)
-	evalEnv := buildActionEvalEnv(params, targetsMap, projectedMap, principal)
+	_, evalEnv, evalEffects := buildProjectedTargetsCompiled(cat, params, targetsMap, principal)
 
 	// Re-validate business preconditions right before commit (prevents TOCTOU if target changed while pending).
-	valFailures, err := evaluateActionValidations(actDef, evalEnv)
+	valFailures, err := evaluateActionValidationsCompiled(cat, evalEnv)
 	if err != nil {
 		s.markExecutionFailed(ctx, execID, err.Error())
 		return err
@@ -365,7 +361,7 @@ func (s *Service) OnApprovalDecided(ctx context.Context, evt extsdk.ApprovalEven
 		return nil
 	}
 
-	_, err = s.commitActionEffects(ctx, orgID, spaceID, spaceSlug, execID, evt.ApprovalID, principal, &rec.Effective, actDef, params, targetsMap, targetMeta, evalEnv, stagingDiff, snapshotBefore)
+	_, err = s.commitActionEffects(ctx, orgID, spaceID, spaceSlug, execID, evt.ApprovalID, principal, compiled, cat, params, targetsMap, targetMeta, evalEnv, evalEffects, stagingDiff, snapshotBefore)
 	return err
 }
 
@@ -387,7 +383,7 @@ func (s *Service) RollbackActionExecution(
 	if execRec.Status != ActionStatusSucceeded {
 		return nil, fmt.Errorf("%w: only succeeded action executions can be rolled back (got %q)", ErrConflict, execRec.Status)
 	}
-	schemaRec, err := s.GetSchema(ctx, spaceID, execRec.Namespace)
+	compiled, err := s.getCompiledSchema(ctx, spaceID, execRec.Namespace)
 	if err != nil {
 		return nil, err
 	}
@@ -413,7 +409,7 @@ func (s *Service) RollbackActionExecution(
 		}
 	}
 
-	if err := s.reverseSnapshotItems(ctx, spaceID, spaceSlug, &schemaRec.Effective, principal, execRec.SnapshotBefore, true); err != nil {
+	if err := s.reverseSnapshotItems(ctx, spaceID, spaceSlug, compiled, principal, execRec.SnapshotBefore, true); err != nil {
 		// Restore status back to succeeded if rollback did not complete cleanly so state does not falsely claim rolled_back.
 		restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
@@ -466,7 +462,7 @@ func extractLinkSnapshotMeta(before map[string]any) (existed bool, hasMarker boo
 func (s *Service) reverseSnapshotItems(
 	ctx context.Context,
 	spaceID, spaceSlug string,
-	schema *extsdk.OntologySchema,
+	compiled *CompiledOntology,
 	principal extsdk.Principal,
 	snapshots []StagingDiffItem,
 	failFast bool,
@@ -488,11 +484,11 @@ func (s *Service) reverseSnapshotItems(
 			if snap.ObjectType == "" || (snap.Kind != extsdk.EffectDeleteObject && snap.ObjectID == "") {
 				continue
 			}
-			objDef, ok := findObjectType(schema, snap.ObjectType)
+			cot, ok := compiled.Objects[snap.ObjectType]
 			if !ok {
 				continue
 			}
-			if err := s.rollbackObjectSnapshot(ctx, spaceID, spaceSlug, schema.Namespace, objDef, principal, snap); err != nil {
+			if err := s.rollbackObjectSnapshot(ctx, spaceID, spaceSlug, compiled.Namespace, cot.Def, principal, snap); err != nil {
 				if recordErr(fmt.Errorf("ontology: rollback %s %s/%s: %w", snap.Kind, snap.ObjectType, snap.ObjectID, err)) {
 					return errs[0]
 				}
@@ -504,13 +500,13 @@ func (s *Service) reverseSnapshotItems(
 			}
 			existed, hasMarker, prevMeta := extractLinkSnapshotMeta(snap.Before)
 			if hasMarker && existed {
-				if _, err := s.CreateLink(ctx, spaceID, spaceSlug, schema.Namespace, snap.LinkType, snap.FromID, snap.ToID, principal.UserID, prevMeta); err != nil {
+				if _, err := s.CreateLink(ctx, spaceID, spaceSlug, compiled.Namespace, snap.LinkType, snap.FromID, snap.ToID, principal.UserID, prevMeta); err != nil {
 					if recordErr(fmt.Errorf("ontology: rollback create_link restore %s %s->%s: %w", snap.LinkType, snap.FromID, snap.ToID, err)) {
 						return errs[0]
 					}
 				}
 			} else {
-				if err := s.DeleteLink(ctx, spaceID, spaceSlug, schema.Namespace, snap.LinkType, snap.FromID, snap.ToID); err != nil {
+				if err := s.DeleteLink(ctx, spaceID, spaceSlug, compiled.Namespace, snap.LinkType, snap.FromID, snap.ToID); err != nil {
 					if recordErr(fmt.Errorf("ontology: rollback create_link delete %s %s->%s: %w", snap.LinkType, snap.FromID, snap.ToID, err)) {
 						return errs[0]
 					}
@@ -525,7 +521,7 @@ func (s *Service) reverseSnapshotItems(
 			if hasMarker && !existed {
 				continue
 			}
-			if _, err := s.CreateLink(ctx, spaceID, spaceSlug, schema.Namespace, snap.LinkType, snap.FromID, snap.ToID, principal.UserID, prevMeta); err != nil {
+			if _, err := s.CreateLink(ctx, spaceID, spaceSlug, compiled.Namespace, snap.LinkType, snap.FromID, snap.ToID, principal.UserID, prevMeta); err != nil {
 				if recordErr(fmt.Errorf("ontology: rollback delete_link restore %s %s->%s: %w", snap.LinkType, snap.FromID, snap.ToID, err)) {
 					return errs[0]
 				}
@@ -538,35 +534,57 @@ func (s *Service) reverseSnapshotItems(
 // --- Effects Execution ---
 
 type resolvedTargetMeta struct {
-	objectType extsdk.ObjectTypeDef
-	objectID   string
-	backingURI string
-	props      map[string]any
+	compiledObj *CompiledObjectType
+	objectType  extsdk.ObjectTypeDef
+	objectID    string
+	backingURI  string
+	props       map[string]any
+}
+
+type evaluatedActionEffect struct {
+	evaluated bool
+	patch     map[string]any
+	fromID    string
+	toID      string
 }
 
 func (s *Service) commitActionEffects(
 	ctx context.Context,
 	orgID, spaceID, spaceSlug, execID, approvalID string,
 	principal extsdk.Principal,
-	schema *extsdk.OntologySchema,
-	actDef extsdk.ActionTypeDef,
+	compiled *CompiledOntology,
+	cat *CompiledActionType,
 	params map[string]any,
 	targetsMap map[string]map[string]any,
 	targetMeta map[string]resolvedTargetMeta,
 	evalEnv map[string]any,
+	evalEffects []evaluatedActionEffect,
 	stagingDiff []StagingDiffItem,
 	snapshotBefore []StagingDiffItem,
 ) (*ActionExecuteResult, error) {
+	actDef := cat.Def
 	_, _, extProj, _, wireExec := s.getBackends()
 	outcomes := make([]EffectOutcome, 0, len(actDef.Effects))
 	committedSnapshots := make([]StagingDiffItem, 0, len(actDef.Effects))
-	actionURI := extsdk.FormatActionURI(schema.Namespace, actDef.ID)
+	actionURI := extsdk.FormatActionURI(compiled.Namespace, actDef.ID)
+	pspPlans := make(map[string]*compiledPSPPlan)
+	getPSPPlan := func(cot *CompiledObjectType) *compiledPSPPlan {
+		if cot == nil {
+			return nil
+		}
+		if p, ok := pspPlans[cot.Def.ID]; ok {
+			return p
+		}
+		plan := compilePSPPlan(cot, principal)
+		pspPlans[cot.Def.ID] = &plan
+		return &plan
+	}
 
 	failWithSaga := func(cause error) (*ActionExecuteResult, error) {
 		var compErr error
 		if len(committedSnapshots) > 0 {
 			compCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-			compErr = s.reverseSnapshotItems(compCtx, spaceID, spaceSlug, schema, principal, committedSnapshots, false)
+			compErr = s.reverseSnapshotItems(compCtx, spaceID, spaceSlug, compiled, principal, committedSnapshots, false)
 			cancel()
 		}
 		errMsg := cause.Error()
@@ -605,18 +623,24 @@ func (s *Service) commitActionEffects(
 	}
 
 	for idx, eff := range actDef.Effects {
+		ce := cat.Effects[idx]
 		switch eff.Kind {
 		case extsdk.EffectMutateObject:
 			tm, ok := targetMeta[eff.Target]
 			if !ok {
 				return failWithSaga(fmt.Errorf("%w: missing resolved target %q", ErrActionFailed, eff.Target))
 			}
-			patch := evalPatchMap(eff.Patch, evalEnv)
+			var patch map[string]any
+			if idx < len(evalEffects) && evalEffects[idx].evaluated {
+				patch = evalEffects[idx].patch
+			} else {
+				patch = evalCompiledPatchMap(ce.Patch, evalEnv)
+			}
 			before := make(map[string]any, len(patch))
 			for k := range patch {
 				before[k] = tm.props[k]
 			}
-			objID, err := s.mutateObjectBacking(ctx, spaceID, spaceSlug, schema.Namespace, execID, approvalID, idx, tm.objectType, principal, tm.objectID, patch)
+			objID, err := s.mutateObjectBacking(ctx, spaceID, spaceSlug, compiled.Namespace, execID, approvalID, idx, tm.objectType, principal, tm.objectID, patch)
 			if err != nil {
 				return failWithSaga(err)
 			}
@@ -625,7 +649,7 @@ func (s *Service) commitActionEffects(
 				tm.props[k] = v
 			}
 			targetMeta[eff.Target] = tm
-			objURI := FormatObjectURI(spaceSlug, schema.Namespace, tm.objectType.ID, objID)
+			objURI := FormatObjectURI(spaceSlug, compiled.Namespace, tm.objectType.ID, objID)
 			committedSnapshots = append(committedSnapshots, StagingDiffItem{
 				Index:      idx,
 				Kind:       eff.Kind,
@@ -634,7 +658,7 @@ func (s *Service) commitActionEffects(
 				ObjectURI:  objURI,
 				Before:     before,
 			})
-			maskedOut, _ := ApplyPSP(tm.objectType, principal, patch)
+			maskedOut, _ := getPSPPlan(tm.compiledObj).Apply(patch, false)
 			outcomes = append(outcomes, EffectOutcome{
 				Index:     idx,
 				Kind:      eff.Kind,
@@ -644,16 +668,22 @@ func (s *Service) commitActionEffects(
 			})
 
 		case extsdk.EffectCreateObject:
-			objDef, ok := findObjectType(schema, eff.ObjectType)
+			cot, ok := compiled.Objects[eff.ObjectType]
 			if !ok {
 				return failWithSaga(fmt.Errorf("%w: create_object references undeclared objectType %q", ErrNotFound, eff.ObjectType))
 			}
-			patch := evalPatchMap(eff.Patch, evalEnv)
-			newID, err := s.createObjectBacking(ctx, spaceID, spaceSlug, schema.Namespace, execID, approvalID, idx, objDef, principal, "", patch)
+			objDef := cot.Def
+			var patch map[string]any
+			if idx < len(evalEffects) && evalEffects[idx].evaluated {
+				patch = evalEffects[idx].patch
+			} else {
+				patch = evalCompiledPatchMap(ce.Patch, evalEnv)
+			}
+			newID, err := s.createObjectBacking(ctx, spaceID, spaceSlug, compiled.Namespace, execID, approvalID, idx, objDef, principal, "", patch)
 			if err != nil {
 				return failWithSaga(err)
 			}
-			objURI := FormatObjectURI(spaceSlug, schema.Namespace, objDef.ID, newID)
+			objURI := FormatObjectURI(spaceSlug, compiled.Namespace, objDef.ID, newID)
 			committedSnapshots = append(committedSnapshots, StagingDiffItem{
 				Index:      idx,
 				Kind:       eff.Kind,
@@ -661,7 +691,7 @@ func (s *Service) commitActionEffects(
 				ObjectID:   newID,
 				ObjectURI:  objURI,
 			})
-			maskedOut, _ := ApplyPSP(objDef, principal, patch)
+			maskedOut, _ := getPSPPlan(cot).Apply(patch, false)
 			outcomes = append(outcomes, EffectOutcome{
 				Index:     idx,
 				Kind:      eff.Kind,
@@ -676,10 +706,10 @@ func (s *Service) commitActionEffects(
 				return failWithSaga(fmt.Errorf("%w: delete_object missing resolved target %q", ErrActionFailed, eff.Target))
 			}
 			beforeDelete := sanitizeRestoreProps(tm.props)
-			if err := s.deleteObjectBacking(ctx, spaceID, spaceSlug, schema.Namespace, execID, approvalID, idx, tm.objectType, principal, tm.objectID); err != nil {
+			if err := s.deleteObjectBacking(ctx, spaceID, spaceSlug, compiled.Namespace, execID, approvalID, idx, tm.objectType, principal, tm.objectID); err != nil {
 				return failWithSaga(err)
 			}
-			objURI := FormatObjectURI(spaceSlug, schema.Namespace, tm.objectType.ID, tm.objectID)
+			objURI := FormatObjectURI(spaceSlug, compiled.Namespace, tm.objectType.ID, tm.objectID)
 			committedSnapshots = append(committedSnapshots, StagingDiffItem{
 				Index:      idx,
 				Kind:       eff.Kind,
@@ -696,13 +726,19 @@ func (s *Service) commitActionEffects(
 			})
 
 		case extsdk.EffectCreateLink:
-			fromID := evalStringOrExpr(eff.From, evalEnv)
-			toID := evalStringOrExpr(eff.To, evalEnv)
-			existingLink, err := s.getLinkByEndpoints(ctx, spaceID, schema.Namespace, eff.LinkType, fromID, toID)
+			var fromID, toID string
+			if idx < len(evalEffects) && evalEffects[idx].evaluated {
+				fromID = evalEffects[idx].fromID
+				toID = evalEffects[idx].toID
+			} else {
+				fromID = evalCompiledStringOrExpr(ce.FromExpr, eff.From, evalEnv)
+				toID = evalCompiledStringOrExpr(ce.ToExpr, eff.To, evalEnv)
+			}
+			existingLink, err := s.getLinkByEndpoints(ctx, spaceID, compiled.Namespace, eff.LinkType, fromID, toID)
 			if err != nil {
 				return failWithSaga(err)
 			}
-			link, err := s.CreateLink(ctx, spaceID, spaceSlug, schema.Namespace, eff.LinkType, fromID, toID, principal.UserID, nil)
+			link, err := s.CreateLink(ctx, spaceID, spaceSlug, compiled.Namespace, eff.LinkType, fromID, toID, principal.UserID, nil)
 			if err != nil {
 				return failWithSaga(err)
 			}
@@ -729,13 +765,19 @@ func (s *Service) commitActionEffects(
 			})
 
 		case extsdk.EffectDeleteLink:
-			fromID := evalStringOrExpr(eff.From, evalEnv)
-			toID := evalStringOrExpr(eff.To, evalEnv)
-			existingLink, err := s.getLinkByEndpoints(ctx, spaceID, schema.Namespace, eff.LinkType, fromID, toID)
+			var fromID, toID string
+			if idx < len(evalEffects) && evalEffects[idx].evaluated {
+				fromID = evalEffects[idx].fromID
+				toID = evalEffects[idx].toID
+			} else {
+				fromID = evalCompiledStringOrExpr(ce.FromExpr, eff.From, evalEnv)
+				toID = evalCompiledStringOrExpr(ce.ToExpr, eff.To, evalEnv)
+			}
+			existingLink, err := s.getLinkByEndpoints(ctx, spaceID, compiled.Namespace, eff.LinkType, fromID, toID)
 			if err != nil {
 				return failWithSaga(err)
 			}
-			if err := s.DeleteLink(ctx, spaceID, spaceSlug, schema.Namespace, eff.LinkType, fromID, toID); err != nil {
+			if err := s.DeleteLink(ctx, spaceID, spaceSlug, compiled.Namespace, eff.LinkType, fromID, toID); err != nil {
 				return failWithSaga(err)
 			}
 			beforeLink := map[string]any{"_existed": false}
@@ -761,14 +803,19 @@ func (s *Service) commitActionEffects(
 			})
 
 		case extsdk.EffectConnectorWriteback:
-			payload := evalPatchMap(eff.Payload, evalEnv)
+			var payload map[string]any
+			if idx < len(evalEffects) && evalEffects[idx].evaluated {
+				payload = evalEffects[idx].patch
+			} else {
+				payload = evalCompiledPatchMap(ce.Payload, evalEnv)
+			}
 			wbReq := extsdk.WritebackRequest{
 				RequestID:   fmt.Sprintf("%s:%d", execID, idx),
 				ConnectorID: eff.Connector,
 				SpaceSlug:   spaceSlug,
 				Operation:   eff.Operation,
 				ApprovalID:  approvalID,
-				ActionID:    schema.Namespace + "." + actDef.ID,
+				ActionID:    compiled.Namespace + "." + actDef.ID,
 				ActorID:     principal.UserID,
 				Payload:     payload,
 			}
@@ -785,7 +832,7 @@ func (s *Service) commitActionEffects(
 			}
 			wReq := extsdk.ActionExecuteRequest{
 				ExecutionID:  execID,
-				Namespace:    schema.Namespace,
+				Namespace:    compiled.Namespace,
 				ActionType:   actDef.ID,
 				FunctionName: eff.FunctionName,
 				SpaceSlug:    spaceSlug,
@@ -810,30 +857,25 @@ func (s *Service) commitActionEffects(
 			// with strict schema validation, OSP row authorization, Saga snapshots, and anti-spoofing overrides.
 			if wResp != nil {
 				for _, m := range wResp.Mutations {
-					objDef, ok := findObjectType(schema, m.ObjectType)
+					cot, ok := compiled.Objects[m.ObjectType]
 					if !ok {
 						return failWithSaga(fmt.Errorf("%w: wire_function returned undeclared objectType %q", ErrPolicyViolation, m.ObjectType))
 					}
+					objDef := cot.Def
 					if objDef.Backing.Kind != extsdk.BackingKindNativeTable && objDef.Backing.Kind != extsdk.BackingKindWireProvider {
 						return failWithSaga(fmt.Errorf("%w: wire_function mutation requires native_table or wire_provider for %q", ErrBackingUnavailable, m.ObjectType))
 					}
-					// Validate every patch key against ObjectType schema.
-					if len(m.Patch) > 0 {
-						allowedKeys := make(map[string]struct{}, len(objDef.Properties))
-						for _, p := range objDef.Properties {
-							allowedKeys[p.Key] = struct{}{}
-						}
-						for k := range m.Patch {
-							if _, exists := allowedKeys[k]; !exists {
-								return failWithSaga(fmt.Errorf("%w: wire_function patch references unknown property %q on %q", ErrPolicyViolation, k, m.ObjectType))
-							}
+					// Validate every patch key against O(1) compiled ObjectType property map.
+					for k := range m.Patch {
+						if _, exists := cot.PropsByKey[k]; !exists {
+							return failWithSaga(fmt.Errorf("%w: wire_function patch references unknown property %q on %q", ErrPolicyViolation, k, m.ObjectType))
 						}
 					}
 					// Enforce OSP on targeted existing objects before mutate/delete and capture pre-mutation snapshot!
 					var existingRow *authorizedRow
 					if m.Kind == extsdk.EffectMutateObject || m.Kind == extsdk.EffectDeleteObject {
 						var ospErr error
-						existingRow, ospErr = s.fetchSingleAuthorizedRow(ctx, spaceID, spaceSlug, principal, schema.Namespace, objDef, m.ObjectID)
+						existingRow, ospErr = s.fetchSingleAuthorizedRowCompiled(ctx, spaceID, spaceSlug, principal, compiled.Namespace, cot, m.ObjectID)
 						if ospErr != nil {
 							return failWithSaga(ospErr)
 						}
@@ -846,7 +888,7 @@ func (s *Service) commitActionEffects(
 								before[k] = existingRow.props[k]
 							}
 						}
-						objID, mErr := s.mutateObjectBacking(ctx, spaceID, spaceSlug, schema.Namespace, execID, approvalID, idx, objDef, principal, m.ObjectID, m.Patch)
+						objID, mErr := s.mutateObjectBacking(ctx, spaceID, spaceSlug, compiled.Namespace, execID, approvalID, idx, objDef, principal, m.ObjectID, m.Patch)
 						if mErr != nil {
 							return failWithSaga(mErr)
 						}
@@ -855,11 +897,11 @@ func (s *Service) commitActionEffects(
 							Kind:       extsdk.EffectMutateObject,
 							ObjectType: objDef.ID,
 							ObjectID:   objID,
-							ObjectURI:  FormatObjectURI(spaceSlug, schema.Namespace, objDef.ID, objID),
+							ObjectURI:  FormatObjectURI(spaceSlug, compiled.Namespace, objDef.ID, objID),
 							Before:     before,
 						})
 					case extsdk.EffectCreateObject:
-						newID, mErr := s.createObjectBacking(ctx, spaceID, spaceSlug, schema.Namespace, execID, approvalID, idx, objDef, principal, m.ObjectID, m.Patch)
+						newID, mErr := s.createObjectBacking(ctx, spaceID, spaceSlug, compiled.Namespace, execID, approvalID, idx, objDef, principal, m.ObjectID, m.Patch)
 						if mErr != nil {
 							return failWithSaga(mErr)
 						}
@@ -868,14 +910,14 @@ func (s *Service) commitActionEffects(
 							Kind:       extsdk.EffectCreateObject,
 							ObjectType: objDef.ID,
 							ObjectID:   newID,
-							ObjectURI:  FormatObjectURI(spaceSlug, schema.Namespace, objDef.ID, newID),
+							ObjectURI:  FormatObjectURI(spaceSlug, compiled.Namespace, objDef.ID, newID),
 						})
 					case extsdk.EffectDeleteObject:
 						var beforeDel map[string]any
 						if existingRow != nil {
 							beforeDel = sanitizeRestoreProps(existingRow.props)
 						}
-						if mErr := s.deleteObjectBacking(ctx, spaceID, spaceSlug, schema.Namespace, execID, approvalID, idx, objDef, principal, m.ObjectID); mErr != nil {
+						if mErr := s.deleteObjectBacking(ctx, spaceID, spaceSlug, compiled.Namespace, execID, approvalID, idx, objDef, principal, m.ObjectID); mErr != nil {
 							return failWithSaga(mErr)
 						}
 						committedSnapshots = append(committedSnapshots, StagingDiffItem{
@@ -883,7 +925,7 @@ func (s *Service) commitActionEffects(
 							Kind:       extsdk.EffectDeleteObject,
 							ObjectType: objDef.ID,
 							ObjectID:   m.ObjectID,
-							ObjectURI:  FormatObjectURI(spaceSlug, schema.Namespace, objDef.ID, m.ObjectID),
+							ObjectURI:  FormatObjectURI(spaceSlug, compiled.Namespace, objDef.ID, m.ObjectID),
 							Before:     beforeDel,
 						})
 					}
@@ -896,7 +938,7 @@ func (s *Service) commitActionEffects(
 					wb.SpaceSlug = spaceSlug
 					wb.ApprovalID = approvalID
 					wb.ActorID = principal.UserID
-					wb.ActionID = schema.Namespace + "." + actDef.ID
+					wb.ActionID = compiled.Namespace + "." + actDef.ID
 					if _, wbErr := s.dispatchWriteback(ctx, orgID, spaceID, principal, wb, extProj, wireExec); wbErr != nil {
 						return failWithSaga(wbErr)
 					}
@@ -904,7 +946,7 @@ func (s *Service) commitActionEffects(
 				for _, em := range wResp.Events {
 					subj := em.Subject
 					if subj == "" {
-						subj = FormatObjectURI(spaceSlug, schema.Namespace, actDef.ID, execID)
+						subj = FormatObjectURI(spaceSlug, compiled.Namespace, actDef.ID, execID)
 					}
 					s.publishDomainEvent(ctx, em.Type, orgID, spaceID, subj, em.Data)
 				}
@@ -921,13 +963,19 @@ func (s *Service) commitActionEffects(
 			})
 
 		case extsdk.EffectEmitEvent:
-			payload := evalPatchMap(eff.Payload, evalEnv)
+			var payload map[string]any
+			if idx < len(evalEffects) && evalEffects[idx].evaluated {
+				// Clone so injecting execution metadata never mutates stagingDiff.
+				payload = cloneMapShallow(evalEffects[idx].patch)
+			} else {
+				payload = evalCompiledPatchMap(ce.Payload, evalEnv)
+			}
 			payload["execution_id"] = execID
 			payload["action_uri"] = actionURI
 			if approvalID != "" {
 				payload["approval_id"] = approvalID
 			}
-			subj := FormatObjectURI(spaceSlug, schema.Namespace, actDef.ID, execID)
+			subj := FormatObjectURI(spaceSlug, compiled.Namespace, actDef.ID, execID)
 			s.publishDomainEvent(ctx, eff.Type, orgID, spaceID, subj, payload)
 			outcomes = append(outcomes, EffectOutcome{
 				Index:   idx,
@@ -954,7 +1002,7 @@ func (s *Service) commitActionEffects(
 		WHERE id = $3::uuid
 	`, string(snapJSON), string(effectsJSON), execID)
 
-	subj := FormatObjectURI(spaceSlug, schema.Namespace, actDef.ID, execID)
+	subj := FormatObjectURI(spaceSlug, compiled.Namespace, actDef.ID, execID)
 	s.publishDomainEvent(ctx, EventOntologyActionExecuted, orgID, spaceID, subj, map[string]any{
 		"execution_id": execID,
 		"action_uri":   actionURI,
@@ -979,7 +1027,7 @@ func (s *Service) commitActionEffects(
 	return &ActionExecuteResult{
 		ExecutionID:   execID,
 		ActionURI:     actionURI,
-		Namespace:     schema.Namespace,
+		Namespace:     compiled.Namespace,
 		ActionType:    actDef.ID,
 		Status:        ActionStatusSucceeded,
 		ApprovalID:    approvalID,
@@ -1136,7 +1184,7 @@ func (s *Service) resolveActionTargets(
 	ctx context.Context,
 	spaceID, spaceSlug string,
 	principal extsdk.Principal,
-	schema *extsdk.OntologySchema,
+	compiled *CompiledOntology,
 	actDef extsdk.ActionTypeDef,
 	params map[string]any,
 ) (map[string]map[string]any, map[string]resolvedTargetMeta, error) {
@@ -1150,180 +1198,71 @@ func (s *Service) resolveActionTargets(
 		if !ok || rawID == "" {
 			continue
 		}
-		objDef, ok := findObjectType(schema, p.ObjectType)
+		cot, ok := compiled.Objects[p.ObjectType]
 		if !ok {
 			return nil, nil, fmt.Errorf("%w: target objectType %q not found", ErrNotFound, p.ObjectType)
 		}
-		row, err := s.fetchSingleAuthorizedRow(ctx, spaceID, spaceSlug, principal, schema.Namespace, objDef, rawID)
+		row, err := s.fetchSingleAuthorizedRowCompiled(ctx, spaceID, spaceSlug, principal, compiled.Namespace, cot, rawID)
 		if err != nil {
 			return nil, nil, err
 		}
-		targets[p.Name] = cloneMapShallow(row.props)
+		// row.props is freshly allocated by normalizeObjectPropertiesCompiled; clone once so targets stays immutable while meta.props tracks live mutations.
+		targets[p.Name] = row.props
 		meta[p.Name] = resolvedTargetMeta{
-			objectType: objDef,
-			objectID:   row.id,
-			backingURI: row.backingURI,
-			props:      cloneMapShallow(row.props),
+			compiledObj: cot,
+			objectType:  cot.Def,
+			objectID:    row.id,
+			backingURI:  row.backingURI,
+			props:       cloneMapShallow(row.props),
 		}
 	}
 	return targets, meta, nil
 }
 
-func buildProjectedTargets(
-	actDef extsdk.ActionTypeDef,
-	params map[string]any,
-	targets map[string]map[string]any,
-	principal extsdk.Principal,
-) map[string]map[string]any {
-	projected := make(map[string]map[string]any, len(targets))
-	for k, v := range targets {
-		projected[k] = cloneMapShallow(v)
-	}
-	baseEnv := buildActionEvalEnv(params, targets, projected, principal)
-	for _, eff := range actDef.Effects {
-		if eff.Kind != extsdk.EffectMutateObject {
-			continue
-		}
-		proj, exists := projected[eff.Target]
-		if !exists {
-			continue
-		}
-		patch := evalPatchMap(eff.Patch, baseEnv)
-		for k, v := range patch {
-			proj[k] = v
-		}
-	}
-	return projected
-}
-
-func buildActionEvalEnv(
-	params map[string]any,
-	targets map[string]map[string]any,
-	projected map[string]map[string]any,
-	principal extsdk.Principal,
-) map[string]any {
-	pAttrs := principal.CloneAttrs()
-	if pAttrs == nil {
-		pAttrs = map[string]any{}
-	}
-	return map[string]any{
-		"params":    params,
-		"target":    targets,
-		"projected": projected,
-		"principal": map[string]any{
-			"user_id": principal.UserID,
-			"org_id":  principal.OrgID,
-			"role":    principal.Role,
-			"scopes":  principal.Scopes,
-			"attrs":   pAttrs,
-		},
-	}
-}
-
-func evalActionExpr(expression string, env map[string]any) (any, error) {
-	if err := extsdk.ValidateOntologyActionExpr(expression); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrPolicyViolation, err)
-	}
-	tree, err := parser.Parse(strings.TrimSpace(expression))
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, err)
-	}
-	vis := &strictSandboxASTVisitor{}
-	ast.Walk(&tree.Node, vis)
-	if vis.forbidden != "" {
-		return nil, fmt.Errorf("%w: %s is forbidden in action sandbox", ErrPolicyViolation, vis.forbidden)
-	}
-	if vis.nodes > maxActionExprAST {
-		return nil, fmt.Errorf("%w: action expression exceeds max %d AST nodes", ErrPolicyViolation, maxActionExprAST)
-	}
-	prog, err := expr.Compile(
-		strings.TrimSpace(expression),
-		expr.DisableAllBuiltins(),
-		expr.MaxNodes(maxActionExprAST),
-		expr.AllowUndefinedVariables(),
-	)
-	if err != nil {
-		return nil, fmt.Errorf("%w: compile action expression: %v", ErrInvalidInput, err)
-	}
-	machine := vm.VM{MemoryBudget: maxActionVMBudget}
-	return machine.Run(prog, env)
-}
-
-func evalActionBool(expression string, env map[string]any) (bool, error) {
-	val, err := evalActionExpr(expression, env)
-	if err != nil {
-		return false, err
-	}
-	b, ok := val.(bool)
-	if !ok {
-		return false, fmt.Errorf("%w: expression %q did not evaluate to boolean", ErrInvalidInput, expression)
-	}
-	return b, nil
-}
-
-func evaluateActionValidations(actDef extsdk.ActionTypeDef, env map[string]any) ([]ValidationFailure, error) {
-	var failures []ValidationFailure
-	for _, v := range actDef.Validations {
-		ok, err := evalActionBool(v.Expr, env)
-		if err != nil {
-			return nil, fmt.Errorf("validation %q: %w", v.Expr, err)
-		}
-		if !ok {
-			failures = append(failures, ValidationFailure{
-				Expr:    v.Expr,
-				Message: v.Message,
-			})
-		}
-	}
-	return failures, nil
-}
-
-func evaluateHITLGate(actDef extsdk.ActionTypeDef, env map[string]any) (bool, []string, error) {
-	if actDef.HITL != nil {
-		if actDef.HITL.AlwaysRequire {
-			return true, append([]string(nil), actDef.HITL.ApproverRoles...), nil
-		}
-		if strings.TrimSpace(actDef.HITL.RequireApprovalWhen) != "" {
-			triggered, err := evalActionBool(actDef.HITL.RequireApprovalWhen, env)
-			if err != nil {
-				return false, nil, fmt.Errorf("hitl.requireApprovalWhen: %w", err)
-			}
-			if triggered {
-				return true, append([]string(nil), actDef.HITL.ApproverRoles...), nil
-			}
-		}
-	}
-	if actDef.RiskLevel == extsdk.RiskL3 {
-		var roles []string
-		if actDef.HITL != nil {
-			roles = append([]string(nil), actDef.HITL.ApproverRoles...)
-		}
-		return true, roles, nil
-	}
-	return false, nil, nil
-}
-
 func (s *Service) computeStagingDiff(
 	ctx context.Context,
 	spaceSlug, namespace, execID string,
-	schema *extsdk.OntologySchema,
-	actDef extsdk.ActionTypeDef,
+	compiled *CompiledOntology,
+	cat *CompiledActionType,
 	params map[string]any,
 	targetsMap map[string]map[string]any,
 	targetMeta map[string]resolvedTargetMeta,
 	evalEnv map[string]any,
+	evalEffects []evaluatedActionEffect,
 	principal extsdk.Principal,
 	dryRun bool,
 ) ([]StagingDiffItem, []StagingDiffItem, error) {
+	actDef := cat.Def
 	_, _, _, _, wireExec := s.getBackends()
 	diffs := make([]StagingDiffItem, 0, len(actDef.Effects))
 	snapshots := make([]StagingDiffItem, 0)
+	pspPlans := make(map[string]*compiledPSPPlan)
+	getPSPPlan := func(cot *CompiledObjectType) *compiledPSPPlan {
+		if cot == nil {
+			return nil
+		}
+		if p, ok := pspPlans[cot.Def.ID]; ok {
+			return p
+		}
+		plan := compilePSPPlan(cot, principal)
+		pspPlans[cot.Def.ID] = &plan
+		return &plan
+	}
 
 	for idx, eff := range actDef.Effects {
+		ce := cat.Effects[idx]
 		switch eff.Kind {
 		case extsdk.EffectMutateObject:
 			tm := targetMeta[eff.Target]
-			patch := evalPatchMap(eff.Patch, evalEnv)
+			var patch map[string]any
+			if idx < len(evalEffects) && evalEffects[idx].evaluated {
+				patch = evalEffects[idx].patch
+			} else {
+				patch = evalCompiledPatchMap(ce.Patch, evalEnv)
+				if idx < len(evalEffects) {
+					evalEffects[idx] = evaluatedActionEffect{evaluated: true, patch: patch}
+				}
+			}
 			before := make(map[string]any, len(patch))
 			after := cloneMapShallow(tm.props)
 			for k, v := range patch {
@@ -1331,9 +1270,10 @@ func (s *Service) computeStagingDiff(
 				after[k] = v
 			}
 			// Mask PSP-protected keys in the user-visible staging diff while keeping raw snapshot for rollback!
-			beforeMasked, _ := ApplyPSP(tm.objectType, principal, before)
-			afterMasked, _ := ApplyPSP(tm.objectType, principal, after)
-			patchMasked, _ := ApplyPSP(tm.objectType, principal, patch)
+			plan := getPSPPlan(tm.compiledObj)
+			beforeMasked, _ := plan.Apply(before, false)
+			afterMasked, _ := plan.Apply(after, true)
+			patchMasked, _ := plan.Apply(patch, false)
 			uri := FormatObjectURI(spaceSlug, namespace, tm.objectType.ID, tm.objectID)
 			diffs = append(diffs, StagingDiffItem{
 				Index:      idx,
@@ -1355,10 +1295,13 @@ func (s *Service) computeStagingDiff(
 			})
 
 		case extsdk.EffectCreateObject:
-			patch := evalPatchMap(eff.Patch, evalEnv)
+			patch := evalCompiledPatchMap(ce.Patch, evalEnv)
+			if idx < len(evalEffects) {
+				evalEffects[idx] = evaluatedActionEffect{evaluated: true, patch: patch}
+			}
 			masked := patch
-			if objDef, ok := findObjectType(schema, eff.ObjectType); ok {
-				masked, _ = ApplyPSP(objDef, principal, patch)
+			if cot, ok := compiled.Objects[eff.ObjectType]; ok {
+				masked, _ = getPSPPlan(cot).Apply(patch, false)
 			}
 			diffs = append(diffs, StagingDiffItem{
 				Index:      idx,
@@ -1370,7 +1313,7 @@ func (s *Service) computeStagingDiff(
 
 		case extsdk.EffectDeleteObject:
 			tm := targetMeta[eff.Target]
-			beforeMasked, _ := ApplyPSP(tm.objectType, principal, tm.props)
+			beforeMasked, _ := getPSPPlan(tm.compiledObj).Apply(tm.props, false)
 			diffs = append(diffs, StagingDiffItem{
 				Index:      idx,
 				Kind:       eff.Kind,
@@ -1381,29 +1324,42 @@ func (s *Service) computeStagingDiff(
 			})
 
 		case extsdk.EffectCreateLink, extsdk.EffectDeleteLink:
+			fromID := evalCompiledStringOrExpr(ce.FromExpr, eff.From, evalEnv)
+			toID := evalCompiledStringOrExpr(ce.ToExpr, eff.To, evalEnv)
+			if idx < len(evalEffects) {
+				evalEffects[idx] = evaluatedActionEffect{evaluated: true, fromID: fromID, toID: toID}
+			}
 			diffs = append(diffs, StagingDiffItem{
 				Index:    idx,
 				Kind:     eff.Kind,
 				LinkType: eff.LinkType,
-				FromID:   evalStringOrExpr(eff.From, evalEnv),
-				ToID:     evalStringOrExpr(eff.To, evalEnv),
+				FromID:   fromID,
+				ToID:     toID,
 			})
 
 		case extsdk.EffectConnectorWriteback:
+			payload := evalCompiledPatchMap(ce.Payload, evalEnv)
+			if idx < len(evalEffects) {
+				evalEffects[idx] = evaluatedActionEffect{evaluated: true, patch: payload}
+			}
 			diffs = append(diffs, StagingDiffItem{
 				Index:     idx,
 				Kind:      eff.Kind,
 				Connector: eff.Connector,
 				Operation: eff.Operation,
-				Patch:     evalPatchMap(eff.Payload, evalEnv),
+				Patch:     payload,
 			})
 
 		case extsdk.EffectEmitEvent:
+			payload := evalCompiledPatchMap(ce.Payload, evalEnv)
+			if idx < len(evalEffects) {
+				evalEffects[idx] = evaluatedActionEffect{evaluated: true, patch: payload}
+			}
 			diffs = append(diffs, StagingDiffItem{
 				Index:     idx,
 				Kind:      eff.Kind,
 				EventType: eff.Type,
-				Patch:     evalPatchMap(eff.Payload, evalEnv),
+				Patch:     payload,
 			})
 
 		case extsdk.EffectWireFunction:

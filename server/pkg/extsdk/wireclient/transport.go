@@ -30,6 +30,12 @@ type Transport interface {
 	Close() error
 }
 
+// deadlineWriter is optionally implemented by transports that apply a write deadline
+// directly without allocating a per-frame context.WithTimeout timer.
+type deadlineWriter interface {
+	WriteFrameDeadline(deadline time.Time, payload []byte) error
+}
+
 // UDSTransport implements length-prefixed Framed JSON-RPC 2.0 over a Unix Domain Socket
 // (4-byte big-endian uint32 length prefix followed by raw UTF-8 JSON bytes).
 type UDSTransport struct {
@@ -37,12 +43,18 @@ type UDSTransport struct {
 	maxBytes    uint32
 	readTimeout time.Duration
 
-	readMu  sync.Mutex
-	r       *bufio.Reader
-	writeMu sync.Mutex
-	w       *bufio.Writer
-	hdrBuf  [4]byte
-	rdHdr   [4]byte
+	readMu        sync.Mutex
+	r             *bufio.Reader
+	rdHdr         [4]byte
+	hasRdDeadline bool
+	watchCtx      context.Context
+	stopWatch     func() bool
+	watchDone     chan struct{}
+
+	writeMu       sync.Mutex
+	hasWrDeadline bool
+	hdrBuf        [4]byte
+	smallWrBuf    [4096]byte
 }
 
 // NewUDSTransport wraps an existing net.Conn in a length-prefixed wire v2 transport.
@@ -58,7 +70,6 @@ func NewUDSTransport(conn net.Conn, maxBytes uint32, readTimeout time.Duration) 
 		maxBytes:    maxBytes,
 		readTimeout: readTimeout,
 		r:           bufio.NewReaderSize(conn, 64*1024),
-		w:           bufio.NewWriterSize(conn, 64*1024),
 	}
 }
 
@@ -81,6 +92,18 @@ func DialUDS(ctx context.Context, socketPath string, maxBytes uint32, readTimeou
 // Kind returns extsdk.TransportUnixSocket.
 func (t *UDSTransport) Kind() extsdk.TransportType { return extsdk.TransportUnixSocket }
 
+func (t *UDSTransport) stopConnWatcherLocked() {
+	if t.stopWatch != nil {
+		if !t.stopWatch() && t.watchDone != nil {
+			<-t.watchDone
+		}
+		t.stopWatch = nil
+		t.watchDone = nil
+		t.watchCtx = nil
+		t.hasRdDeadline = true
+	}
+}
+
 // ReadFrame reads a single length-prefixed JSON-RPC frame honoring ctx deadlines and cancellation.
 func (t *UDSTransport) ReadFrame(ctx context.Context) ([]byte, error) {
 	if ctx == nil {
@@ -92,24 +115,61 @@ func (t *UDSTransport) ReadFrame(ctx context.Context) ([]byte, error) {
 
 	t.readMu.Lock()
 	defer t.readMu.Unlock()
-	defer func() { _ = t.conn.SetReadDeadline(time.Time{}) }()
 
-	if dl, ok := ctx.Deadline(); ok {
+	dl, hasDL := ctx.Deadline()
+	if hasDL {
+		t.stopConnWatcherLocked()
 		_ = t.conn.SetReadDeadline(dl)
+		t.hasRdDeadline = true
+		defer func() {
+			_ = t.conn.SetReadDeadline(time.Time{})
+			t.hasRdDeadline = false
+		}()
+		if ctx.Done() != nil {
+			cancelDone := make(chan struct{})
+			stopCancel := context.AfterFunc(ctx, func() {
+				defer close(cancelDone)
+				_ = t.conn.SetReadDeadline(time.Now())
+			})
+			defer func() {
+				if !stopCancel() {
+					<-cancelDone
+				}
+			}()
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
 	} else {
-		_ = t.conn.SetReadDeadline(time.Time{})
-	}
-	if ctx.Done() != nil {
-		stopCancel := context.AfterFunc(ctx, func() {
-			_ = t.conn.SetReadDeadline(time.Now())
-		})
-		defer stopCancel()
-		if err := ctx.Err(); err != nil {
-			return nil, err
+		if ctx != t.watchCtx {
+			t.stopConnWatcherLocked()
+			if t.hasRdDeadline {
+				_ = t.conn.SetReadDeadline(time.Time{})
+				t.hasRdDeadline = false
+			}
+			if ctx.Done() != nil {
+				doneCh := make(chan struct{})
+				t.watchCtx = ctx
+				t.watchDone = doneCh
+				t.stopWatch = context.AfterFunc(ctx, func() {
+					defer close(doneCh)
+					_ = t.conn.SetReadDeadline(time.Now())
+				})
+				if err := ctx.Err(); err != nil {
+					t.stopConnWatcherLocked()
+					return nil, err
+				}
+			}
+		} else if t.hasRdDeadline {
+			_ = t.conn.SetReadDeadline(time.Time{})
+			t.hasRdDeadline = false
 		}
 	}
 
 	if _, err := io.ReadFull(t.r, t.rdHdr[:]); err != nil {
+		if !hasDL {
+			t.stopConnWatcherLocked()
+		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -120,22 +180,35 @@ func (t *UDSTransport) ReadFrame(ctx context.Context) ([]byte, error) {
 		return nil, fmt.Errorf("wireclient/uds: invalid frame length %d (max %d)", n, t.maxBytes)
 	}
 
-	bodyDeadline := time.Now().Add(t.readTimeout)
-	if dl, ok := ctx.Deadline(); ok && dl.Before(bodyDeadline) {
-		bodyDeadline = dl
-	}
-	_ = t.conn.SetReadDeadline(bodyDeadline)
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	if t.r.Buffered() < int(n) {
+		bodyDeadline := time.Now().Add(t.readTimeout)
+		if hasDL && dl.Before(bodyDeadline) {
+			bodyDeadline = dl
+		}
+		_ = t.conn.SetReadDeadline(bodyDeadline)
+		t.hasRdDeadline = true
+		if err := ctx.Err(); err != nil {
+			if !hasDL {
+				t.stopConnWatcherLocked()
+			}
+			return nil, err
+		}
 	}
 
 	if n <= udsInlineAllocThreshold {
 		buf := make([]byte, n)
 		if _, err := io.ReadFull(t.r, buf); err != nil {
+			if !hasDL {
+				t.stopConnWatcherLocked()
+			}
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
 			return nil, err
+		}
+		if t.hasRdDeadline && !hasDL {
+			_ = t.conn.SetReadDeadline(time.Time{})
+			t.hasRdDeadline = false
 		}
 		return buf, nil
 	}
@@ -144,10 +217,17 @@ func (t *UDSTransport) ReadFrame(ctx context.Context) ([]byte, error) {
 	var buf bytes.Buffer
 	buf.Grow(udsInlineAllocThreshold)
 	if _, err := io.CopyN(&buf, t.r, int64(n)); err != nil {
+		if !hasDL {
+			t.stopConnWatcherLocked()
+		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		return nil, err
+	}
+	if t.hasRdDeadline && !hasDL {
+		_ = t.conn.SetReadDeadline(time.Time{})
+		t.hasRdDeadline = false
 	}
 	return buf.Bytes(), nil
 }
@@ -159,32 +239,52 @@ func (t *UDSTransport) WriteFrame(ctx context.Context, payload []byte) error {
 			return err
 		}
 	}
+	var dl time.Time
+	if ctx != nil {
+		dl, _ = ctx.Deadline()
+	}
+	return t.WriteFrameDeadline(dl, payload)
+}
+
+// WriteFrameDeadline writes a single length-prefixed JSON-RPC frame using a direct socket
+// deadline without per-frame context.WithTimeout allocations.
+func (t *UDSTransport) WriteFrameDeadline(deadline time.Time, payload []byte) error {
 	if uint32(len(payload)) > t.maxBytes {
 		return fmt.Errorf("wireclient/uds: frame exceeds max bytes (%d > %d)", len(payload), t.maxBytes)
 	}
 	t.writeMu.Lock()
 	defer t.writeMu.Unlock()
-	if ctx != nil {
-		if dl, ok := ctx.Deadline(); ok {
-			_ = t.conn.SetWriteDeadline(dl)
-		} else {
-			_ = t.conn.SetWriteDeadline(time.Time{})
-		}
-	} else {
+
+	if !deadline.IsZero() {
+		_ = t.conn.SetWriteDeadline(deadline)
+		t.hasWrDeadline = true
+	} else if t.hasWrDeadline {
 		_ = t.conn.SetWriteDeadline(time.Time{})
+		t.hasWrDeadline = false
 	}
+
+	if len(payload) <= len(t.smallWrBuf)-4 {
+		binary.BigEndian.PutUint32(t.smallWrBuf[:4], uint32(len(payload)))
+		copy(t.smallWrBuf[4:], payload)
+		_, err := t.conn.Write(t.smallWrBuf[:4+len(payload)])
+		return err
+	}
+
 	binary.BigEndian.PutUint32(t.hdrBuf[:], uint32(len(payload)))
-	if _, err := t.w.Write(t.hdrBuf[:]); err != nil {
-		return err
-	}
-	if _, err := t.w.Write(payload); err != nil {
-		return err
-	}
-	return t.w.Flush()
+	bufs := net.Buffers{t.hdrBuf[:], payload}
+	_, err := bufs.WriteTo(t.conn)
+	return err
 }
 
 // Close closes the underlying Unix socket connection.
-func (t *UDSTransport) Close() error { return t.conn.Close() }
+func (t *UDSTransport) Close() error {
+	err := t.conn.Close()
+	if t.readMu.TryLock() {
+		t.stopConnWatcherLocked()
+		t.readMu.Unlock()
+	}
+	return err
+}
 
 // WSTransport implements Framed JSON-RPC 2.0 over Reverse WebSocket.
 type WSTransport struct {

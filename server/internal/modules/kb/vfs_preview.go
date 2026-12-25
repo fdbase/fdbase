@@ -101,16 +101,12 @@ func (s *VFSService) PreviewSheet(ctx context.Context, spaceSlug, relPath, sheet
 	f, err := handle.root.Open(cleanPath)
 	if err != nil {
 		if os.IsNotExist(err) && meta != nil && meta.BlobKey != "" && s.blobStore != nil {
-			bf, _, memData, bErr := s.openBlobStoreAsset(ctx, meta.BlobKey)
+			bf, _, cleanupBlob, bErr := s.openBlobStoreAsset(ctx, meta.BlobKey)
 			if bErr != nil {
 				return nil, bErr
 			}
-			if bf != nil {
-				defer bf.Close()
-				workbookReader = bf
-			} else {
-				workbookReader = bytes.NewReader(memData)
-			}
+			defer cleanupBlob()
+			workbookReader = bf
 		} else if os.IsNotExist(err) && meta != nil && meta.StorageID != "" && meta.ExternalID != "" {
 			cf, _, memData, cErr := s.openCloudAsset(ctx, meta)
 			if cErr != nil {

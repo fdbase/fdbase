@@ -1,10 +1,11 @@
 package auth
 
 import (
-	"container/list"
 	"context"
+	"math"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -15,15 +16,17 @@ const (
 	// API tokens, and effective space permissions (instantly invalidated on revocation/grant changes).
 	DefaultAuthCacheTTL = 30 * time.Second
 
-	// DefaultAuthCacheCapacity caps entries per L1 LRU cache (sessions, tokens, space perms).
+	// DefaultAuthCacheCapacity caps entries per L1 SIEVE cache (sessions, tokens, space perms).
 	DefaultAuthCacheCapacity = 4096
 
 	// DefaultActivityFlushInterval controls how often buffered last_seen_at / last_used_at
 	// touches are batch-flushed to PostgreSQL via UNNEST.
 	DefaultActivityFlushInterval = 5 * time.Second
 
+	authCacheShardCount           = 16
 	defaultActivityBatchThreshold = 128
 	maxActivityPendingEntries     = 8192
+	noTimestampNS                 = math.MinInt64
 )
 
 type tokenHashKey [32]byte
@@ -37,24 +40,229 @@ func toTokenHashKey(sum []byte) (tokenHashKey, bool) {
 	return k, true
 }
 
+// FrozenPrincipal is an immutable, deep-cloned snapshot of a Principal safe to share
+// across concurrent read-only goroutines with zero per-hit heap allocations.
+type FrozenPrincipal struct {
+	p Principal
+}
+
+// FreezePrincipal creates an immutable snapshot of p isolated from any subsequent caller mutations.
+func FreezePrincipal(p Principal) FrozenPrincipal {
+	return FrozenPrincipal{p: clonePrincipal(p)}
+}
+
+// Principal returns the read-only Principal view (zero allocations; callers must not mutate slices/maps).
+func (fp FrozenPrincipal) Principal() Principal {
+	return fp.p
+}
+
+// Clone returns a freshly deep-cloned mutable copy of the underlying Principal.
+func (fp FrozenPrincipal) Clone() Principal {
+	return clonePrincipal(fp.p)
+}
+
+// Attr reads a single attribute from the frozen principal without allocating.
+func (fp FrozenPrincipal) Attr(key string) (any, bool) {
+	return fp.p.Attr(key)
+}
+
+// HasScope reports whether the frozen principal grants scope without allocating.
+func (fp FrozenPrincipal) HasScope(scope string) bool {
+	return fp.p.HasScope(scope)
+}
+
 type cachedSession struct {
 	key        tokenHashKey
 	sessionID  string
 	userID     string
-	principal  Principal
+	principal  FrozenPrincipal
 	expiresAt  time.Time
-	lastSeenAt time.Time
 	cachedAt   time.Time
+	lastSeenNS atomic.Int64
+	visited    atomic.Bool
+
+	prev *cachedSession
+	next *cachedSession
+}
+
+type sessionShard struct {
+	mu       sync.RWMutex
+	capacity int
+	entries  map[tokenHashKey]*cachedSession
+	head     *cachedSession
+	tail     *cachedSession
+	hand     *cachedSession
+	byUser   map[string]map[tokenHashKey]struct{}
+	byID     map[string]tokenHashKey
+}
+
+func (s *sessionShard) init(capacity int) {
+	s.capacity = capacity
+	s.entries = make(map[tokenHashKey]*cachedSession)
+	s.byUser = make(map[string]map[tokenHashKey]struct{})
+	s.byID = make(map[string]tokenHashKey)
+	s.head = nil
+	s.tail = nil
+	s.hand = nil
+}
+
+func (s *sessionShard) pushFrontLocked(node *cachedSession) {
+	node.prev = nil
+	node.next = s.head
+	if s.head != nil {
+		s.head.prev = node
+	} else {
+		s.tail = node
+	}
+	s.head = node
+}
+
+func (s *sessionShard) removeLocked(node *cachedSession) {
+	if s.hand == node {
+		s.hand = node.prev
+	}
+	if node.prev != nil {
+		node.prev.next = node.next
+	} else {
+		s.head = node.next
+	}
+	if node.next != nil {
+		node.next.prev = node.prev
+	} else {
+		s.tail = node.prev
+	}
+	node.prev = nil
+	node.next = nil
+
+	delete(s.entries, node.key)
+	if set := s.byUser[node.userID]; set != nil {
+		delete(set, node.key)
+		if len(set) == 0 {
+			delete(s.byUser, node.userID)
+		}
+	}
+	if node.sessionID != "" {
+		if cur, ok := s.byID[node.sessionID]; ok && cur == node.key {
+			delete(s.byID, node.sessionID)
+		}
+	}
+}
+
+func (s *sessionShard) evictOneLocked() bool {
+	o := s.hand
+	if o == nil {
+		o = s.tail
+	}
+	for o != nil && o.visited.Load() {
+		o.visited.Store(false)
+		o = o.prev
+		if o == nil {
+			o = s.tail
+		}
+	}
+	if o == nil {
+		return false
+	}
+	s.hand = o.prev
+	s.removeLocked(o)
+	return true
 }
 
 type cachedAPIToken struct {
 	key        tokenHashKey
 	tokenID    string
 	userID     string
-	principal  Principal
+	principal  FrozenPrincipal
 	expiresAt  *time.Time
-	lastUsedAt *time.Time
 	cachedAt   time.Time
+	lastUsedNS atomic.Int64
+	visited    atomic.Bool
+
+	prev *cachedAPIToken
+	next *cachedAPIToken
+}
+
+type tokenShard struct {
+	mu       sync.RWMutex
+	capacity int
+	entries  map[tokenHashKey]*cachedAPIToken
+	head     *cachedAPIToken
+	tail     *cachedAPIToken
+	hand     *cachedAPIToken
+	byUser   map[string]map[tokenHashKey]struct{}
+	byID     map[string]tokenHashKey
+}
+
+func (s *tokenShard) init(capacity int) {
+	s.capacity = capacity
+	s.entries = make(map[tokenHashKey]*cachedAPIToken)
+	s.byUser = make(map[string]map[tokenHashKey]struct{})
+	s.byID = make(map[string]tokenHashKey)
+	s.head = nil
+	s.tail = nil
+	s.hand = nil
+}
+
+func (s *tokenShard) pushFrontLocked(node *cachedAPIToken) {
+	node.prev = nil
+	node.next = s.head
+	if s.head != nil {
+		s.head.prev = node
+	} else {
+		s.tail = node
+	}
+	s.head = node
+}
+
+func (s *tokenShard) removeLocked(node *cachedAPIToken) {
+	if s.hand == node {
+		s.hand = node.prev
+	}
+	if node.prev != nil {
+		node.prev.next = node.next
+	} else {
+		s.head = node.next
+	}
+	if node.next != nil {
+		node.next.prev = node.prev
+	} else {
+		s.tail = node.prev
+	}
+	node.prev = nil
+	node.next = nil
+
+	delete(s.entries, node.key)
+	if set := s.byUser[node.userID]; set != nil {
+		delete(set, node.key)
+		if len(set) == 0 {
+			delete(s.byUser, node.userID)
+		}
+	}
+	if node.tokenID != "" {
+		if cur, ok := s.byID[node.tokenID]; ok && cur == node.key {
+			delete(s.byID, node.tokenID)
+		}
+	}
+}
+
+func (s *tokenShard) evictOneLocked() bool {
+	o := s.hand
+	if o == nil {
+		o = s.tail
+	}
+	for o != nil && o.visited.Load() {
+		o.visited.Store(false)
+		o = o.prev
+		if o == nil {
+			o = s.tail
+		}
+	}
+	if o == nil {
+		return false
+	}
+	s.hand = o.prev
+	s.removeLocked(o)
+	return true
 }
 
 type spacePermKey struct {
@@ -70,57 +278,177 @@ type cachedSpacePerm struct {
 	perm     string
 	cachedAt time.Time
 	userOnly bool // true when populated by EffectiveSpacePerm(userID, spaceID) without caller-supplied User snapshot
+	visited  atomic.Bool
+
+	prev *cachedSpacePerm
+	next *cachedSpacePerm
 }
 
-// authCache provides bounded, TTL-enforced in-process L1 LRU caching for sessions,
-// API tokens, and effective space permissions with O(1) user- and space-level invalidation.
-type authCache struct {
-	ttl      time.Duration
+type permShard struct {
+	mu       sync.RWMutex
 	capacity int
+	entries  map[spacePermKey]*cachedSpacePerm
+	head     *cachedSpacePerm
+	tail     *cachedSpacePerm
+	hand     *cachedSpacePerm
+	byUser   map[string]map[spacePermKey]struct{}
+	bySpace  map[string]map[spacePermKey]struct{}
+}
 
-	sessMu     sync.RWMutex
-	sessMap    map[tokenHashKey]*list.Element
-	sessLRU    *list.List
-	sessByUser map[string]map[tokenHashKey]struct{}
-	sessByID   map[string]tokenHashKey
+func (s *permShard) init(capacity int) {
+	s.capacity = capacity
+	s.entries = make(map[spacePermKey]*cachedSpacePerm)
+	s.byUser = make(map[string]map[spacePermKey]struct{})
+	s.bySpace = make(map[string]map[spacePermKey]struct{})
+	s.head = nil
+	s.tail = nil
+	s.hand = nil
+}
 
-	tokMu     sync.RWMutex
-	tokMap    map[tokenHashKey]*list.Element
-	tokLRU    *list.List
-	tokByUser map[string]map[tokenHashKey]struct{}
-	tokByID   map[string]tokenHashKey
+func (s *permShard) pushFrontLocked(node *cachedSpacePerm) {
+	node.prev = nil
+	node.next = s.head
+	if s.head != nil {
+		s.head.prev = node
+	} else {
+		s.tail = node
+	}
+	s.head = node
+}
 
-	permMu      sync.RWMutex
-	permMap     map[spacePermKey]*list.Element
-	permLRU     *list.List
-	permByUser  map[string]map[spacePermKey]struct{}
-	permBySpace map[string]map[spacePermKey]struct{}
+func (s *permShard) removeLocked(node *cachedSpacePerm) {
+	if s.hand == node {
+		s.hand = node.prev
+	}
+	if node.prev != nil {
+		node.prev.next = node.next
+	} else {
+		s.head = node.next
+	}
+	if node.next != nil {
+		node.next.prev = node.prev
+	} else {
+		s.tail = node.prev
+	}
+	node.prev = nil
+	node.next = nil
+
+	delete(s.entries, node.key)
+	if set := s.byUser[node.key.userID]; set != nil {
+		delete(set, node.key)
+		if len(set) == 0 {
+			delete(s.byUser, node.key.userID)
+		}
+	}
+	if set := s.bySpace[node.key.spaceID]; set != nil {
+		delete(set, node.key)
+		if len(set) == 0 {
+			delete(s.bySpace, node.key.spaceID)
+		}
+	}
+}
+
+func (s *permShard) evictOneLocked() bool {
+	o := s.hand
+	if o == nil {
+		o = s.tail
+	}
+	for o != nil && o.visited.Load() {
+		o.visited.Store(false)
+		o = o.prev
+		if o == nil {
+			o = s.tail
+		}
+	}
+	if o == nil {
+		return false
+	}
+	s.hand = o.prev
+	s.removeLocked(o)
+	return true
+}
+
+// authCache provides bounded, TTL-enforced, 16-shard SIEVE in-process L1 caching for
+// frozen read-only Principals (sessions, API tokens) and effective space permissions
+// with lock-free read-hit promotion and O(1) user/space invalidation.
+type authCache struct {
+	ttl       time.Duration
+	capacity  int
+	shardMask uint32
+
+	sessShards []sessionShard
+	tokShards  []tokenShard
+	permShards []permShard
 }
 
 func newAuthCache(ttl time.Duration, capacity int) *authCache {
 	if capacity <= 0 {
 		capacity = DefaultAuthCacheCapacity
 	}
-	return &authCache{
-		ttl:         ttl,
-		capacity:    capacity,
-		sessMap:     make(map[tokenHashKey]*list.Element),
-		sessLRU:     list.New(),
-		sessByUser:  make(map[string]map[tokenHashKey]struct{}),
-		sessByID:    make(map[string]tokenHashKey),
-		tokMap:      make(map[tokenHashKey]*list.Element),
-		tokLRU:      list.New(),
-		tokByUser:   make(map[string]map[tokenHashKey]struct{}),
-		tokByID:     make(map[string]tokenHashKey),
-		permMap:     make(map[spacePermKey]*list.Element),
-		permLRU:     list.New(),
-		permByUser:  make(map[string]map[spacePermKey]struct{}),
-		permBySpace: make(map[string]map[spacePermKey]struct{}),
+	numShards := authCacheShardCount
+	if capacity < authCacheShardCount {
+		// Preserve exact total capacity bound for tiny unit-test capacities (e.g. 2 or 8).
+		numShards = 1
 	}
+
+	c := &authCache{
+		ttl:        ttl,
+		capacity:   capacity,
+		shardMask:  uint32(numShards - 1),
+		sessShards: make([]sessionShard, numShards),
+		tokShards:  make([]tokenShard, numShards),
+		permShards: make([]permShard, numShards),
+	}
+	baseCap := capacity / numShards
+	rem := capacity % numShards
+	for i := 0; i < numShards; i++ {
+		sc := baseCap
+		if i < rem {
+			sc++
+		}
+		c.sessShards[i].init(sc)
+		c.tokShards[i].init(sc)
+		c.permShards[i].init(sc)
+	}
+	return c
 }
 
 func (c *authCache) enabled() bool {
 	return c != nil && c.ttl > 0 && c.capacity > 0
+}
+
+func (c *authCache) sessionShardFor(key tokenHashKey) *sessionShard {
+	return &c.sessShards[uint32(key[0])&c.shardMask]
+}
+
+func (c *authCache) tokenShardFor(key tokenHashKey) *tokenShard {
+	return &c.tokShards[uint32(key[0])&c.shardMask]
+}
+
+func (c *authCache) permShardFor(k spacePermKey) *permShard {
+	if c.shardMask == 0 {
+		return &c.permShards[0]
+	}
+	return &c.permShards[hashSpacePermKey(k)&c.shardMask]
+}
+
+func hashSpacePermKey(k spacePermKey) uint32 {
+	const (
+		offset32 = 2166136261
+		prime32  = 16777619
+	)
+	h := uint32(offset32)
+	for i := 0; i < len(k.userID); i++ {
+		h ^= uint32(k.userID[i])
+		h *= prime32
+	}
+	h ^= 0xff
+	h *= prime32
+	for i := 0; i < len(k.spaceID); i++ {
+		h ^= uint32(k.spaceID[i])
+		h *= prime32
+	}
+	return h
 }
 
 func clonePrincipal(p Principal) Principal {
@@ -148,225 +476,204 @@ func clonePrincipal(p Principal) Principal {
 	return p
 }
 
+// GetSession returns the frozen cached Principal on L1 hit with zero heap allocations
+// and zero write-lock contention (SIEVE visited bit + lock-free activity touch CAS).
 func (c *authCache) GetSession(key tokenHashKey, now time.Time) (Principal, string, bool, bool) {
-	if !c.enabled() {
+	fp, sid, shouldTouch, ok := c.GetSessionFrozen(key, now)
+	if !ok {
 		return Principal{}, "", false, false
+	}
+	return fp.Principal(), sid, shouldTouch, true
+}
+
+// GetSessionFrozen returns the immutable FrozenPrincipal view on L1 hit with zero allocations.
+func (c *authCache) GetSessionFrozen(key tokenHashKey, now time.Time) (FrozenPrincipal, string, bool, bool) {
+	if !c.enabled() {
+		return FrozenPrincipal{}, "", false, false
 	}
 
-	c.sessMu.RLock()
-	el, ok := c.sessMap[key]
+	sh := c.sessionShardFor(key)
+	sh.mu.RLock()
+	entry, ok := sh.entries[key]
 	if !ok {
-		c.sessMu.RUnlock()
-		return Principal{}, "", false, false
+		sh.mu.RUnlock()
+		return FrozenPrincipal{}, "", false, false
 	}
-	entry := el.Value.(*cachedSession)
-	expired := now.Sub(entry.cachedAt) >= c.ttl || !entry.expiresAt.After(now) || entry.principal.User.Status != StatusActive
+	expired := now.Sub(entry.cachedAt) >= c.ttl || !entry.expiresAt.After(now) || entry.principal.p.User.Status != StatusActive
 	if !expired {
-		needTouch := now.Sub(entry.lastSeenAt) >= activityTouchInterval
-		needPromote := c.sessLRU.Len() >= c.capacity && el != c.sessLRU.Front()
-		if !needTouch && !needPromote {
-			p := entry.principal
-			sid := entry.sessionID
-			c.sessMu.RUnlock()
-			return clonePrincipal(p), sid, false, true
+		if !entry.visited.Load() {
+			entry.visited.Store(true)
+		}
+		shouldTouch := false
+		nowNS := now.UnixNano()
+		prevNS := entry.lastSeenNS.Load()
+		if nowNS-prevNS >= int64(activityTouchInterval) {
+			if entry.lastSeenNS.CompareAndSwap(prevNS, nowNS) {
+				shouldTouch = true
+			}
+		}
+		fp := entry.principal
+		sid := entry.sessionID
+		sh.mu.RUnlock()
+		return fp, sid, shouldTouch, true
+	}
+	sh.mu.RUnlock()
+
+	// Lazy expiration under shard write lock.
+	sh.mu.Lock()
+	if cur, ok := sh.entries[key]; ok {
+		if now.Sub(cur.cachedAt) >= c.ttl || !cur.expiresAt.After(now) || cur.principal.p.User.Status != StatusActive {
+			sh.removeLocked(cur)
 		}
 	}
-	c.sessMu.RUnlock()
-
-	c.sessMu.Lock()
-	el, ok = c.sessMap[key]
-	if !ok {
-		c.sessMu.Unlock()
-		return Principal{}, "", false, false
-	}
-	entry = el.Value.(*cachedSession)
-	if now.Sub(entry.cachedAt) >= c.ttl || !entry.expiresAt.After(now) || entry.principal.User.Status != StatusActive {
-		c.removeSessionLocked(el)
-		c.sessMu.Unlock()
-		return Principal{}, "", false, false
-	}
-	c.sessLRU.MoveToFront(el)
-	shouldTouch := false
-	if now.Sub(entry.lastSeenAt) >= activityTouchInterval {
-		entry.lastSeenAt = now
-		shouldTouch = true
-	}
-	p := entry.principal
-	sid := entry.sessionID
-	c.sessMu.Unlock()
-	return clonePrincipal(p), sid, shouldTouch, true
+	sh.mu.Unlock()
+	return FrozenPrincipal{}, "", false, false
 }
 
 func (c *authCache) PutSession(key tokenHashKey, p Principal, expiresAt, lastSeenAt, now time.Time) {
 	if !c.enabled() {
 		return
 	}
-	cloned := clonePrincipal(p)
-	c.sessMu.Lock()
-	defer c.sessMu.Unlock()
+	frozen := FreezePrincipal(p)
+	sh := c.sessionShardFor(key)
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
 
-	if el, ok := c.sessMap[key]; ok {
-		c.removeSessionLocked(el)
+	if sh.capacity <= 0 {
+		return
 	}
-	for c.sessLRU.Len() >= c.capacity {
-		if back := c.sessLRU.Back(); back != nil {
-			c.removeSessionLocked(back)
-		} else {
+	if existing, ok := sh.entries[key]; ok {
+		sh.removeLocked(existing)
+	}
+	for len(sh.entries) >= sh.capacity {
+		if !sh.evictOneLocked() {
 			break
 		}
 	}
 	entry := &cachedSession{
-		key:        key,
-		sessionID:  p.SessionID,
-		userID:     p.User.ID,
-		principal:  cloned,
-		expiresAt:  expiresAt,
-		lastSeenAt: lastSeenAt,
-		cachedAt:   now,
+		key:       key,
+		sessionID: p.SessionID,
+		userID:    p.User.ID,
+		principal: frozen,
+		expiresAt: expiresAt,
+		cachedAt:  now,
 	}
-	el := c.sessLRU.PushFront(entry)
-	c.sessMap[key] = el
+	entry.lastSeenNS.Store(lastSeenAt.UnixNano())
+	sh.pushFrontLocked(entry)
+	sh.entries[key] = entry
 	if entry.userID != "" {
-		if c.sessByUser[entry.userID] == nil {
-			c.sessByUser[entry.userID] = make(map[tokenHashKey]struct{})
+		if sh.byUser[entry.userID] == nil {
+			sh.byUser[entry.userID] = make(map[tokenHashKey]struct{})
 		}
-		c.sessByUser[entry.userID][key] = struct{}{}
+		sh.byUser[entry.userID][key] = struct{}{}
 	}
 	if entry.sessionID != "" {
-		c.sessByID[entry.sessionID] = key
+		sh.byID[entry.sessionID] = key
 	}
 }
 
-func (c *authCache) removeSessionLocked(el *list.Element) {
-	entry := el.Value.(*cachedSession)
-	c.sessLRU.Remove(el)
-	delete(c.sessMap, entry.key)
-	if set := c.sessByUser[entry.userID]; set != nil {
-		delete(set, entry.key)
-		if len(set) == 0 {
-			delete(c.sessByUser, entry.userID)
-		}
-	}
-	if entry.sessionID != "" {
-		if cur, ok := c.sessByID[entry.sessionID]; ok && cur == entry.key {
-			delete(c.sessByID, entry.sessionID)
-		}
-	}
-}
-
+// GetAPIToken returns the frozen cached Principal on L1 hit with zero heap allocations
+// and zero write-lock contention.
 func (c *authCache) GetAPIToken(key tokenHashKey, now time.Time) (Principal, string, bool, bool) {
-	if !c.enabled() {
+	fp, tid, shouldTouch, ok := c.GetAPITokenFrozen(key, now)
+	if !ok {
 		return Principal{}, "", false, false
+	}
+	return fp.Principal(), tid, shouldTouch, true
+}
+
+// GetAPITokenFrozen returns the immutable FrozenPrincipal view on L1 hit with zero allocations.
+func (c *authCache) GetAPITokenFrozen(key tokenHashKey, now time.Time) (FrozenPrincipal, string, bool, bool) {
+	if !c.enabled() {
+		return FrozenPrincipal{}, "", false, false
 	}
 
-	c.tokMu.RLock()
-	el, ok := c.tokMap[key]
+	sh := c.tokenShardFor(key)
+	sh.mu.RLock()
+	entry, ok := sh.entries[key]
 	if !ok {
-		c.tokMu.RUnlock()
-		return Principal{}, "", false, false
+		sh.mu.RUnlock()
+		return FrozenPrincipal{}, "", false, false
 	}
-	entry := el.Value.(*cachedAPIToken)
-	expired := now.Sub(entry.cachedAt) >= c.ttl || (entry.expiresAt != nil && !entry.expiresAt.After(now)) || entry.principal.User.Status != StatusActive
+	expired := now.Sub(entry.cachedAt) >= c.ttl || (entry.expiresAt != nil && !entry.expiresAt.After(now)) || entry.principal.p.User.Status != StatusActive
 	if !expired {
-		needTouch := entry.lastUsedAt == nil || now.Sub(*entry.lastUsedAt) >= activityTouchInterval
-		needPromote := c.tokLRU.Len() >= c.capacity && el != c.tokLRU.Front()
-		if !needTouch && !needPromote {
-			p := entry.principal
-			tid := entry.tokenID
-			c.tokMu.RUnlock()
-			return clonePrincipal(p), tid, false, true
+		if !entry.visited.Load() {
+			entry.visited.Store(true)
+		}
+		shouldTouch := false
+		nowNS := now.UnixNano()
+		prevNS := entry.lastUsedNS.Load()
+		if prevNS == noTimestampNS || nowNS-prevNS >= int64(activityTouchInterval) {
+			if entry.lastUsedNS.CompareAndSwap(prevNS, nowNS) {
+				shouldTouch = true
+			}
+		}
+		fp := entry.principal
+		tid := entry.tokenID
+		sh.mu.RUnlock()
+		return fp, tid, shouldTouch, true
+	}
+	sh.mu.RUnlock()
+
+	sh.mu.Lock()
+	if cur, ok := sh.entries[key]; ok {
+		if now.Sub(cur.cachedAt) >= c.ttl || (cur.expiresAt != nil && !cur.expiresAt.After(now)) || cur.principal.p.User.Status != StatusActive {
+			sh.removeLocked(cur)
 		}
 	}
-	c.tokMu.RUnlock()
-
-	c.tokMu.Lock()
-	el, ok = c.tokMap[key]
-	if !ok {
-		c.tokMu.Unlock()
-		return Principal{}, "", false, false
-	}
-	entry = el.Value.(*cachedAPIToken)
-	if now.Sub(entry.cachedAt) >= c.ttl || (entry.expiresAt != nil && !entry.expiresAt.After(now)) || entry.principal.User.Status != StatusActive {
-		c.removeAPITokenLocked(el)
-		c.tokMu.Unlock()
-		return Principal{}, "", false, false
-	}
-	c.tokLRU.MoveToFront(el)
-	shouldTouch := false
-	if entry.lastUsedAt == nil || now.Sub(*entry.lastUsedAt) >= activityTouchInterval {
-		t := now
-		entry.lastUsedAt = &t
-		shouldTouch = true
-	}
-	p := entry.principal
-	tid := entry.tokenID
-	c.tokMu.Unlock()
-	return clonePrincipal(p), tid, shouldTouch, true
+	sh.mu.Unlock()
+	return FrozenPrincipal{}, "", false, false
 }
 
 func (c *authCache) PutAPIToken(key tokenHashKey, p Principal, expiresAt, lastUsedAt *time.Time, now time.Time) {
 	if !c.enabled() {
 		return
 	}
-	cloned := clonePrincipal(p)
-	var expCopy, usedCopy *time.Time
+	frozen := FreezePrincipal(p)
+	var expCopy *time.Time
 	if expiresAt != nil {
 		t := *expiresAt
 		expCopy = &t
 	}
+	usedNS := int64(noTimestampNS)
 	if lastUsedAt != nil {
-		t := *lastUsedAt
-		usedCopy = &t
+		usedNS = lastUsedAt.UnixNano()
 	}
-	c.tokMu.Lock()
-	defer c.tokMu.Unlock()
 
-	if el, ok := c.tokMap[key]; ok {
-		c.removeAPITokenLocked(el)
+	sh := c.tokenShardFor(key)
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+
+	if sh.capacity <= 0 {
+		return
 	}
-	for c.tokLRU.Len() >= c.capacity {
-		if back := c.tokLRU.Back(); back != nil {
-			c.removeAPITokenLocked(back)
-		} else {
+	if existing, ok := sh.entries[key]; ok {
+		sh.removeLocked(existing)
+	}
+	for len(sh.entries) >= sh.capacity {
+		if !sh.evictOneLocked() {
 			break
 		}
 	}
 	entry := &cachedAPIToken{
-		key:        key,
-		tokenID:    p.TokenID,
-		userID:     p.User.ID,
-		principal:  cloned,
-		expiresAt:  expCopy,
-		lastUsedAt: usedCopy,
-		cachedAt:   now,
+		key:       key,
+		tokenID:   p.TokenID,
+		userID:    p.User.ID,
+		principal: frozen,
+		expiresAt: expCopy,
+		cachedAt:  now,
 	}
-	el := c.tokLRU.PushFront(entry)
-	c.tokMap[key] = el
+	entry.lastUsedNS.Store(usedNS)
+	sh.pushFrontLocked(entry)
+	sh.entries[key] = entry
 	if entry.userID != "" {
-		if c.tokByUser[entry.userID] == nil {
-			c.tokByUser[entry.userID] = make(map[tokenHashKey]struct{})
+		if sh.byUser[entry.userID] == nil {
+			sh.byUser[entry.userID] = make(map[tokenHashKey]struct{})
 		}
-		c.tokByUser[entry.userID][key] = struct{}{}
+		sh.byUser[entry.userID][key] = struct{}{}
 	}
 	if entry.tokenID != "" {
-		c.tokByID[entry.tokenID] = key
-	}
-}
-
-func (c *authCache) removeAPITokenLocked(el *list.Element) {
-	entry := el.Value.(*cachedAPIToken)
-	c.tokLRU.Remove(el)
-	delete(c.tokMap, entry.key)
-	if set := c.tokByUser[entry.userID]; set != nil {
-		delete(set, entry.key)
-		if len(set) == 0 {
-			delete(c.tokByUser, entry.userID)
-		}
-	}
-	if entry.tokenID != "" {
-		if cur, ok := c.tokByID[entry.tokenID]; ok && cur == entry.key {
-			delete(c.tokByID, entry.tokenID)
-		}
+		sh.byID[entry.tokenID] = key
 	}
 }
 
@@ -375,34 +682,30 @@ func (c *authCache) GetSpacePerm(userID, spaceID string, now time.Time) (string,
 		return "", false
 	}
 	k := spacePermKey{userID: userID, spaceID: spaceID}
+	sh := c.permShardFor(k)
 
-	c.permMu.RLock()
-	el, ok := c.permMap[k]
+	sh.mu.RLock()
+	entry, ok := sh.entries[k]
 	if !ok {
-		c.permMu.RUnlock()
+		sh.mu.RUnlock()
 		return "", false
 	}
-	entry := el.Value.(*cachedSpacePerm)
-	if now.Sub(entry.cachedAt) < c.ttl && (c.permLRU.Len() < c.capacity || el == c.permLRU.Front()) {
+	if now.Sub(entry.cachedAt) < c.ttl {
+		if !entry.visited.Load() {
+			entry.visited.Store(true)
+		}
 		perm := entry.perm
-		c.permMu.RUnlock()
+		sh.mu.RUnlock()
 		return perm, true
 	}
-	c.permMu.RUnlock()
+	sh.mu.RUnlock()
 
-	c.permMu.Lock()
-	defer c.permMu.Unlock()
-	el, ok = c.permMap[k]
-	if !ok {
-		return "", false
+	sh.mu.Lock()
+	if cur, ok := sh.entries[k]; ok && now.Sub(cur.cachedAt) >= c.ttl {
+		sh.removeLocked(cur)
 	}
-	entry = el.Value.(*cachedSpacePerm)
-	if now.Sub(entry.cachedAt) >= c.ttl {
-		c.removePermLocked(el)
-		return "", false
-	}
-	c.permLRU.MoveToFront(el)
-	return entry.perm, true
+	sh.mu.Unlock()
+	return "", false
 }
 
 func (c *authCache) GetSpacePermForUser(user User, spaceID string, now time.Time) (string, bool) {
@@ -415,43 +718,33 @@ func (c *authCache) GetSpacePermForUser(user User, spaceID string, now time.Time
 		dept = strings.TrimSpace(*user.DepartmentID)
 	}
 
-	c.permMu.RLock()
-	el, ok := c.permMap[k]
+	sh := c.permShardFor(k)
+	sh.mu.RLock()
+	entry, ok := sh.entries[k]
 	if !ok {
-		c.permMu.RUnlock()
+		sh.mu.RUnlock()
 		return "", false
 	}
-	entry := el.Value.(*cachedSpacePerm)
 	if now.Sub(entry.cachedAt) < c.ttl {
 		if !entry.userOnly && (entry.orgID != user.OrgID || entry.role != user.Role || entry.deptID != dept) {
-			c.permMu.RUnlock()
+			sh.mu.RUnlock()
 			return "", false
 		}
-		if c.permLRU.Len() < c.capacity || el == c.permLRU.Front() {
-			perm := entry.perm
-			c.permMu.RUnlock()
-			return perm, true
+		if !entry.visited.Load() {
+			entry.visited.Store(true)
 		}
+		perm := entry.perm
+		sh.mu.RUnlock()
+		return perm, true
 	}
-	c.permMu.RUnlock()
+	sh.mu.RUnlock()
 
-	c.permMu.Lock()
-	defer c.permMu.Unlock()
-	el, ok = c.permMap[k]
-	if !ok {
-		return "", false
+	sh.mu.Lock()
+	if cur, ok := sh.entries[k]; ok && now.Sub(cur.cachedAt) >= c.ttl {
+		sh.removeLocked(cur)
 	}
-	entry = el.Value.(*cachedSpacePerm)
-	if now.Sub(entry.cachedAt) >= c.ttl {
-		c.removePermLocked(el)
-		return "", false
-	}
-	// If populated with an explicit User snapshot, ensure caller's role/org/dept match.
-	if !entry.userOnly && (entry.orgID != user.OrgID || entry.role != user.Role || entry.deptID != dept) {
-		return "", false
-	}
-	c.permLRU.MoveToFront(el)
-	return entry.perm, true
+	sh.mu.Unlock()
+	return "", false
 }
 
 func (c *authCache) PutSpacePerm(userID, orgID, deptID, role, spaceID, perm string, userOnly bool, now time.Time) {
@@ -459,16 +752,18 @@ func (c *authCache) PutSpacePerm(userID, orgID, deptID, role, spaceID, perm stri
 		return
 	}
 	k := spacePermKey{userID: userID, spaceID: spaceID}
-	c.permMu.Lock()
-	defer c.permMu.Unlock()
+	sh := c.permShardFor(k)
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
 
-	if el, ok := c.permMap[k]; ok {
-		c.removePermLocked(el)
+	if sh.capacity <= 0 {
+		return
 	}
-	for c.permLRU.Len() >= c.capacity {
-		if back := c.permLRU.Back(); back != nil {
-			c.removePermLocked(back)
-		} else {
+	if existing, ok := sh.entries[k]; ok {
+		sh.removeLocked(existing)
+	}
+	for len(sh.entries) >= sh.capacity {
+		if !sh.evictOneLocked() {
 			break
 		}
 	}
@@ -481,34 +776,16 @@ func (c *authCache) PutSpacePerm(userID, orgID, deptID, role, spaceID, perm stri
 		cachedAt: now,
 		userOnly: userOnly,
 	}
-	el := c.permLRU.PushFront(entry)
-	c.permMap[k] = el
-	if c.permByUser[userID] == nil {
-		c.permByUser[userID] = make(map[spacePermKey]struct{})
+	sh.pushFrontLocked(entry)
+	sh.entries[k] = entry
+	if sh.byUser[userID] == nil {
+		sh.byUser[userID] = make(map[spacePermKey]struct{})
 	}
-	c.permByUser[userID][k] = struct{}{}
-	if c.permBySpace[spaceID] == nil {
-		c.permBySpace[spaceID] = make(map[spacePermKey]struct{})
+	sh.byUser[userID][k] = struct{}{}
+	if sh.bySpace[spaceID] == nil {
+		sh.bySpace[spaceID] = make(map[spacePermKey]struct{})
 	}
-	c.permBySpace[spaceID][k] = struct{}{}
-}
-
-func (c *authCache) removePermLocked(el *list.Element) {
-	entry := el.Value.(*cachedSpacePerm)
-	c.permLRU.Remove(el)
-	delete(c.permMap, entry.key)
-	if set := c.permByUser[entry.key.userID]; set != nil {
-		delete(set, entry.key)
-		if len(set) == 0 {
-			delete(c.permByUser, entry.key.userID)
-		}
-	}
-	if set := c.permBySpace[entry.key.spaceID]; set != nil {
-		delete(set, entry.key)
-		if len(set) == 0 {
-			delete(c.permBySpace, entry.key.spaceID)
-		}
-	}
+	sh.bySpace[spaceID][k] = struct{}{}
 }
 
 func (c *authCache) InvalidateUser(userID string) {
@@ -520,47 +797,56 @@ func (c *authCache) InvalidateUser(userID string) {
 		return
 	}
 
-	c.sessMu.Lock()
-	if set := c.sessByUser[userID]; len(set) > 0 {
-		keys := make([]tokenHashKey, 0, len(set))
-		for k := range set {
-			keys = append(keys, k)
-		}
-		for _, k := range keys {
-			if el, ok := c.sessMap[k]; ok {
-				c.removeSessionLocked(el)
+	for i := range c.sessShards {
+		sh := &c.sessShards[i]
+		sh.mu.Lock()
+		if set := sh.byUser[userID]; len(set) > 0 {
+			keys := make([]tokenHashKey, 0, len(set))
+			for k := range set {
+				keys = append(keys, k)
+			}
+			for _, k := range keys {
+				if node, ok := sh.entries[k]; ok {
+					sh.removeLocked(node)
+				}
 			}
 		}
+		sh.mu.Unlock()
 	}
-	c.sessMu.Unlock()
 
-	c.tokMu.Lock()
-	if set := c.tokByUser[userID]; len(set) > 0 {
-		keys := make([]tokenHashKey, 0, len(set))
-		for k := range set {
-			keys = append(keys, k)
-		}
-		for _, k := range keys {
-			if el, ok := c.tokMap[k]; ok {
-				c.removeAPITokenLocked(el)
+	for i := range c.tokShards {
+		sh := &c.tokShards[i]
+		sh.mu.Lock()
+		if set := sh.byUser[userID]; len(set) > 0 {
+			keys := make([]tokenHashKey, 0, len(set))
+			for k := range set {
+				keys = append(keys, k)
+			}
+			for _, k := range keys {
+				if node, ok := sh.entries[k]; ok {
+					sh.removeLocked(node)
+				}
 			}
 		}
+		sh.mu.Unlock()
 	}
-	c.tokMu.Unlock()
 
-	c.permMu.Lock()
-	if set := c.permByUser[userID]; len(set) > 0 {
-		keys := make([]spacePermKey, 0, len(set))
-		for k := range set {
-			keys = append(keys, k)
-		}
-		for _, k := range keys {
-			if el, ok := c.permMap[k]; ok {
-				c.removePermLocked(el)
+	for i := range c.permShards {
+		sh := &c.permShards[i]
+		sh.mu.Lock()
+		if set := sh.byUser[userID]; len(set) > 0 {
+			keys := make([]spacePermKey, 0, len(set))
+			for k := range set {
+				keys = append(keys, k)
+			}
+			for _, k := range keys {
+				if node, ok := sh.entries[k]; ok {
+					sh.removeLocked(node)
+				}
 			}
 		}
+		sh.mu.Unlock()
 	}
-	c.permMu.Unlock()
 }
 
 func (c *authCache) InvalidateSpace(spaceID string) {
@@ -571,19 +857,21 @@ func (c *authCache) InvalidateSpace(spaceID string) {
 	if spaceID == "" {
 		return
 	}
-	c.permMu.Lock()
-	defer c.permMu.Unlock()
-
-	if set := c.permBySpace[spaceID]; len(set) > 0 {
-		keys := make([]spacePermKey, 0, len(set))
-		for k := range set {
-			keys = append(keys, k)
-		}
-		for _, k := range keys {
-			if el, ok := c.permMap[k]; ok {
-				c.removePermLocked(el)
+	for i := range c.permShards {
+		sh := &c.permShards[i]
+		sh.mu.Lock()
+		if set := sh.bySpace[spaceID]; len(set) > 0 {
+			keys := make([]spacePermKey, 0, len(set))
+			for k := range set {
+				keys = append(keys, k)
+			}
+			for _, k := range keys {
+				if node, ok := sh.entries[k]; ok {
+					sh.removeLocked(node)
+				}
 			}
 		}
+		sh.mu.Unlock()
 	}
 }
 
@@ -591,10 +879,11 @@ func (c *authCache) InvalidateSessionHash(key tokenHashKey) {
 	if c == nil {
 		return
 	}
-	c.sessMu.Lock()
-	defer c.sessMu.Unlock()
-	if el, ok := c.sessMap[key]; ok {
-		c.removeSessionLocked(el)
+	sh := c.sessionShardFor(key)
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	if node, ok := sh.entries[key]; ok {
+		sh.removeLocked(node)
 	}
 }
 
@@ -606,12 +895,17 @@ func (c *authCache) InvalidateSessionID(sessionID string) {
 	if sessionID == "" {
 		return
 	}
-	c.sessMu.Lock()
-	defer c.sessMu.Unlock()
-	if key, ok := c.sessByID[sessionID]; ok {
-		if el, ok := c.sessMap[key]; ok {
-			c.removeSessionLocked(el)
+	for i := range c.sessShards {
+		sh := &c.sessShards[i]
+		sh.mu.Lock()
+		if key, ok := sh.byID[sessionID]; ok {
+			if node, ok := sh.entries[key]; ok {
+				sh.removeLocked(node)
+			}
+			sh.mu.Unlock()
+			return
 		}
+		sh.mu.Unlock()
 	}
 }
 
@@ -623,12 +917,17 @@ func (c *authCache) InvalidateAPITokenID(tokenID string) {
 	if tokenID == "" {
 		return
 	}
-	c.tokMu.Lock()
-	defer c.tokMu.Unlock()
-	if key, ok := c.tokByID[tokenID]; ok {
-		if el, ok := c.tokMap[key]; ok {
-			c.removeAPITokenLocked(el)
+	for i := range c.tokShards {
+		sh := &c.tokShards[i]
+		sh.mu.Lock()
+		if key, ok := sh.byID[tokenID]; ok {
+			if node, ok := sh.entries[key]; ok {
+				sh.removeLocked(node)
+			}
+			sh.mu.Unlock()
+			return
 		}
+		sh.mu.Unlock()
 	}
 }
 
@@ -636,41 +935,48 @@ func (c *authCache) InvalidateAll() {
 	if c == nil {
 		return
 	}
-	c.sessMu.Lock()
-	c.sessMap = make(map[tokenHashKey]*list.Element)
-	c.sessLRU.Init()
-	c.sessByUser = make(map[string]map[tokenHashKey]struct{})
-	c.sessByID = make(map[string]tokenHashKey)
-	c.sessMu.Unlock()
-
-	c.tokMu.Lock()
-	c.tokMap = make(map[tokenHashKey]*list.Element)
-	c.tokLRU.Init()
-	c.tokByUser = make(map[string]map[tokenHashKey]struct{})
-	c.tokByID = make(map[string]tokenHashKey)
-	c.tokMu.Unlock()
-
-	c.permMu.Lock()
-	c.permMap = make(map[spacePermKey]*list.Element)
-	c.permLRU.Init()
-	c.permByUser = make(map[string]map[spacePermKey]struct{})
-	c.permBySpace = make(map[string]map[spacePermKey]struct{})
-	c.permMu.Unlock()
+	for i := range c.sessShards {
+		sh := &c.sessShards[i]
+		sh.mu.Lock()
+		sh.init(sh.capacity)
+		sh.mu.Unlock()
+	}
+	for i := range c.tokShards {
+		sh := &c.tokShards[i]
+		sh.mu.Lock()
+		sh.init(sh.capacity)
+		sh.mu.Unlock()
+	}
+	for i := range c.permShards {
+		sh := &c.permShards[i]
+		sh.mu.Lock()
+		sh.init(sh.capacity)
+		sh.mu.Unlock()
+	}
 }
 
 func (c *authCache) stats() (sessions, tokens, perms int) {
 	if c == nil {
 		return 0, 0, 0
 	}
-	c.sessMu.RLock()
-	sessions = len(c.sessMap)
-	c.sessMu.RUnlock()
-	c.tokMu.RLock()
-	tokens = len(c.tokMap)
-	c.tokMu.RUnlock()
-	c.permMu.RLock()
-	perms = len(c.permMap)
-	c.permMu.RUnlock()
+	for i := range c.sessShards {
+		sh := &c.sessShards[i]
+		sh.mu.RLock()
+		sessions += len(sh.entries)
+		sh.mu.RUnlock()
+	}
+	for i := range c.tokShards {
+		sh := &c.tokShards[i]
+		sh.mu.RLock()
+		tokens += len(sh.entries)
+		sh.mu.RUnlock()
+	}
+	for i := range c.permShards {
+		sh := &c.permShards[i]
+		sh.mu.RLock()
+		perms += len(sh.entries)
+		sh.mu.RUnlock()
+	}
 	return sessions, tokens, perms
 }
 

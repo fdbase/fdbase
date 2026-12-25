@@ -1,6 +1,7 @@
 package extsdk
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -264,11 +265,14 @@ func (l RecordLineage) Validate() error {
 }
 
 // ProjectedRecord represents one external business entity materialized into PG17 with lineage.
+// Drivers may populate RawJSON directly to avoid redundant Unmarshal/Marshal round-trips;
+// Data remains 100% supported for backward compatibility.
 type ProjectedRecord struct {
-	SourcePK string         `json:"source_pk"`
-	Data     map[string]any `json:"data,omitempty"`
-	Deleted  bool           `json:"deleted,omitempty"`
-	Lineage  RecordLineage  `json:"lineage"`
+	SourcePK string          `json:"source_pk"`
+	Data     map[string]any  `json:"data,omitempty"`
+	RawJSON  json.RawMessage `json:"raw_json,omitempty"`
+	Deleted  bool            `json:"deleted,omitempty"`
+	Lineage  RecordLineage   `json:"lineage"`
 }
 
 // Validate checks ProjectedRecord and its embedded RecordLineage.
@@ -281,6 +285,12 @@ func (r ProjectedRecord) Validate() error {
 	}
 	if r.Lineage.SourcePK != r.SourcePK {
 		return fmt.Errorf("projected record source_pk %q mismatches lineage.source_pk %q", r.SourcePK, r.Lineage.SourcePK)
+	}
+	if len(r.RawJSON) > 0 {
+		trimmed := bytes.TrimSpace(r.RawJSON)
+		if len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(trimmed) {
+			return errors.New("projected record raw_json must be a valid JSON object")
+		}
 	}
 	return nil
 }

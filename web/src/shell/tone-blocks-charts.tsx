@@ -1,3 +1,5 @@
+import { memo, useMemo } from "react";
+
 import type { ToneIRNode } from "@/shell/tone-ir";
 import {
   TONE_STYLES,
@@ -326,32 +328,28 @@ function DonutSvgChart({
   title: string;
   isZh: boolean;
 }) {
-  const positivePoints = points.filter((p) => p.value > 0);
-  const total = positivePoints.reduce((acc, p) => acc + p.value, 0);
   const radius = 60;
   const circumference = 2 * Math.PI * radius;
 
-  const segments = positivePoints.reduce<
-    Array<{
-      point: ToneChartDataPoint;
-      ratio: number;
-      dashLength: number;
-      dashOffset: number;
-      color: string;
-    }>
-  >((acc, point, idx) => {
-    const ratio = total > 0 ? point.value / total : 0;
-    const dashLength = ratio * circumference;
-    const consumed = acc.reduce((sum, seg) => sum + seg.dashLength, 0);
-    acc.push({
-      point,
-      ratio,
-      dashLength,
-      dashOffset: -consumed,
-      color: CHART_PALETTE[idx % CHART_PALETTE.length],
+  const { total, segments } = useMemo(() => {
+    const positivePoints = points.filter((p) => p.value > 0);
+    const sumTotal = positivePoints.reduce((acc, p) => acc + p.value, 0);
+    let consumed = 0;
+    const built = positivePoints.map((point, idx) => {
+      const ratio = sumTotal > 0 ? point.value / sumTotal : 0;
+      const dashLength = ratio * circumference;
+      const dashOffset = -consumed;
+      consumed += dashLength;
+      return {
+        point,
+        ratio,
+        dashLength,
+        dashOffset,
+        color: CHART_PALETTE[idx % CHART_PALETTE.length],
+      };
     });
-    return acc;
-  }, []);
+    return { total: sumTotal, segments: built };
+  }, [circumference, points]);
 
   return (
     <div className="flex flex-wrap items-center gap-4">
@@ -423,7 +421,7 @@ function DonutSvgChart({
   );
 }
 
-export function ToneChartBlock({
+export const ToneChartBlock = memo(function ToneChartBlock({
   node,
   heading,
   runtime,
@@ -438,7 +436,11 @@ export function ToneChartBlock({
   const variant = normalizeChartVariant(chartType);
   const xKey = asText(node.binding?.x_field_key);
   const yKey = asText(node.binding?.y_field_key);
-  const points = resolveChartPoints(node, runtime);
+  const { datasets, resolveDataset } = runtime;
+  const points = useMemo(
+    () => resolveChartPoints(node, { datasets, resolveDataset }),
+    [datasets, node, resolveDataset],
+  );
   const ariaLabel = chartType ? `${heading} (${chartType})` : heading;
   const showArea = chartType.trim().toLowerCase() !== "line";
 
@@ -472,4 +474,4 @@ export function ToneChartBlock({
       )}
     </section>
   );
-}
+});

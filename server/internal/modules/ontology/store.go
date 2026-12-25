@@ -34,15 +34,17 @@ type ServiceConfig struct {
 	Audit              AuditBridge
 	Spaces             SpaceResolver
 	Resolvers          *extruntime.ResolverRegistry
+	HABus              SchemaInvalidationBus
 }
 
 // Service implements the L3 Open Enterprise Ontology Engine:
 // Registry & L5 Overlay Persistence, Semantic Query & Multi-Backing Resolution,
 // Dynamic OSP/PSP Security, Kinetic ActionType + HITL Pipeline, and Ontology-as-MCP.
 type Service struct {
-	pool       *pgxpool.Pool
-	directPool *pgxpool.Pool
-	eventBus   drivers.EventBus
+	pool        *pgxpool.Pool
+	directPool  *pgxpool.Pool
+	eventBus    drivers.EventBus
+	schemaCache *compiledSchemaCache
 
 	mu                 sync.RWMutex
 	nativeTables       NativeTableBackend
@@ -67,10 +69,15 @@ func NewService(cfg ServiceConfig) *Service {
 	if dp == nil {
 		dp = cfg.Pool
 	}
+	sc := newCompiledSchemaCache(DefaultSchemaCacheTTL, DefaultSchemaCacheCapacity, DefaultSchemaCacheMaxBytes)
+	if cfg.HABus != nil {
+		sc.AttachHABroadcaster(cfg.HABus)
+	}
 	return &Service{
 		pool:               cfg.Pool,
 		directPool:         dp,
 		eventBus:           cfg.EventBus,
+		schemaCache:        sc,
 		nativeTables:       cfg.NativeTables,
 		vfsAssets:          cfg.VFSAssets,
 		externalProjection: cfg.ExternalProjection,
@@ -83,6 +90,27 @@ func NewService(cfg ServiceConfig) *Service {
 		resolvers:          cfg.Resolvers,
 		nsScopes:           make(map[string]*extruntime.Scope),
 	}
+}
+
+// AttachHABroadcaster wires a platform/ha ControlBus for cross-replica CompiledOntology cache invalidation.
+func (s *Service) AttachHABroadcaster(bus SchemaInvalidationBus) func() {
+	if s == nil || s.schemaCache == nil {
+		return func() {}
+	}
+	return s.schemaCache.AttachHABroadcaster(bus)
+}
+
+// InvalidateSchemaCache evicts the cached CompiledOntology for (spaceID, namespace).
+// When namespace is empty, all cached namespaces for spaceID are evicted.
+func (s *Service) InvalidateSchemaCache(spaceID, namespace string) {
+	if s == nil || s.schemaCache == nil {
+		return
+	}
+	if strings.TrimSpace(namespace) == "" {
+		s.schemaCache.InvalidateSpace(spaceID)
+		return
+	}
+	s.schemaCache.Invalidate(spaceID, namespace)
 }
 
 // Pool returns the pooled PG17 connection pool.
@@ -328,6 +356,12 @@ func (s *Service) UpsertSchema(
 	rec.OverriddenKeys = overriddenKeys
 	rec.CreatedBy = createdByStr
 
+	// Synchronously publish freshly AOT-compiled schema to local LRU cache and notify HA replicas.
+	if s.schemaCache != nil {
+		compiled := CompileOntologyRecord(&rec, int64(len(baseJSON)+len(ovJSON)+len(effJSON)))
+		s.schemaCache.PutAndBroadcast(spaceID, rec.Namespace, compiled)
+	}
+
 	// Synchronize Ontology-as-MCP dynamic tools in Cordis child Scope.
 	s.syncNamespaceTools(spaceID, spaceSlug, &rec.Effective)
 
@@ -494,6 +528,11 @@ func (s *Service) UpsertTenantOverlay(
 	rec.OverriddenKeys = overriddenKeys
 	rec.CreatedBy = createdByStr
 
+	if s.schemaCache != nil {
+		compiled := CompileOntologyRecord(&rec, int64(len(baseRaw)+len(ovJSON)+len(effJSON)))
+		s.schemaCache.PutAndBroadcast(spaceID, namespace, compiled)
+	}
+
 	s.syncNamespaceTools(spaceID, spaceSlug, &rec.Effective)
 	s.recordAudit(ctx, AuditRecordParams{
 		OrgID:      orgID,
@@ -540,10 +579,25 @@ func (s *Service) RollbackSchema(
 	return s.UpsertSchema(ctx, orgID, spaceID, spaceSlug, actorID, baseSchema)
 }
 
-// GetSchema loads an active ontology record for (spaceID, namespace).
+// GetSchema loads an active ontology record for (spaceID, namespace), backed by the AOT LRU cache.
 func (s *Service) GetSchema(ctx context.Context, spaceID, namespace string) (*OntologyRecord, error) {
+	compiled, err := s.getCompiledSchema(ctx, spaceID, namespace)
+	if err != nil {
+		return nil, err
+	}
+	return cloneOntologyRecordShallow(compiled.Record), nil
+}
+
+// getCompiledSchema returns the immutable AOT-compiled ontology for (spaceID, namespace)
+// from the bounded LRU cache, hydrating and compiling from PostgreSQL on cache miss.
+func (s *Service) getCompiledSchema(ctx context.Context, spaceID, namespace string) (*CompiledOntology, error) {
 	if s == nil || s.pool == nil {
 		return nil, ErrDatabaseRequired
+	}
+	if s.schemaCache != nil {
+		if cached, ok := s.schemaCache.Get(spaceID, namespace); ok && cached != nil {
+			return cached, nil
+		}
 	}
 	var (
 		rec        OntologyRecord
@@ -569,7 +623,15 @@ func (s *Service) GetSchema(ctx context.Context, spaceID, namespace string) (*On
 	if err != nil {
 		return nil, err
 	}
-	return hydrateOntologyRecord(rec, baseRaw, overlayRaw, effRaw, createdBy)
+	hydrated, err := hydrateOntologyRecord(rec, baseRaw, overlayRaw, effRaw, createdBy)
+	if err != nil {
+		return nil, err
+	}
+	compiled := CompileOntologyRecord(hydrated, int64(len(baseRaw)+len(overlayRaw)+len(effRaw)))
+	if s.schemaCache != nil {
+		s.schemaCache.Put(spaceID, namespace, compiled)
+	}
+	return compiled, nil
 }
 
 // ListSchemas returns all active ontology schemas in spaceID.
@@ -630,6 +692,9 @@ func (s *Service) ArchiveSchema(ctx context.Context, orgID, spaceID, namespace, 
 	}
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("%w: ontology namespace %q not found", ErrNotFound, namespace)
+	}
+	if s.schemaCache != nil {
+		s.schemaCache.Invalidate(spaceID, namespace)
 	}
 	s.disposeNamespaceTools(spaceID, namespace)
 	s.recordAudit(ctx, AuditRecordParams{
@@ -707,11 +772,11 @@ func (s *Service) CreateLink(
 	if s == nil || s.pool == nil {
 		return nil, ErrDatabaseRequired
 	}
-	rec, err := s.GetSchema(ctx, spaceID, namespace)
+	compiled, err := s.getCompiledSchema(ctx, spaceID, namespace)
 	if err != nil {
 		return nil, err
 	}
-	lt, ok := findLinkType(&rec.Effective, linkType)
+	lt, ok := compiled.Links[linkType]
 	if !ok {
 		return nil, fmt.Errorf("%w: linkType %q not found in namespace %q", ErrNotFound, linkType, namespace)
 	}
@@ -759,11 +824,11 @@ func (s *Service) DeleteLink(ctx context.Context, spaceID, spaceSlug, namespace,
 	if s == nil || s.pool == nil {
 		return ErrDatabaseRequired
 	}
-	rec, err := s.GetSchema(ctx, spaceID, namespace)
+	compiled, err := s.getCompiledSchema(ctx, spaceID, namespace)
 	if err != nil {
 		return err
 	}
-	lt, ok := findLinkType(&rec.Effective, linkType)
+	lt, ok := compiled.Links[linkType]
 	if !ok {
 		return fmt.Errorf("%w: linkType %q not found", ErrNotFound, linkType)
 	}
@@ -810,6 +875,40 @@ func (s *Service) getLinkByEndpoints(ctx context.Context, spaceID, namespace, li
 	}
 	_ = json.Unmarshal(metaRaw, &l.Metadata)
 	return &l, nil
+}
+
+type linkTablePair struct {
+	fromID string
+	toID   string
+}
+
+// listLinkTableTargetPairs queries only indexed/included columns on ontology_links so PG17 can
+// satisfy TraverseLinks with an Index-Only Scan via idx_ontology_links_from_covering.
+func (s *Service) listLinkTableTargetPairs(ctx context.Context, spaceID, namespace, linkType string, fromIDs []string) ([]linkTablePair, error) {
+	if s == nil || s.pool == nil || len(fromIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT from_object_id, to_object_id
+		FROM ontology_links
+		WHERE space_id = $1::uuid AND namespace = $2 AND link_type = $3
+		  AND from_object_id = ANY($4::text[])
+		ORDER BY from_object_id ASC, to_object_id ASC
+	`, spaceID, namespace, linkType, fromIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []linkTablePair
+	for rows.Next() {
+		var p linkTablePair
+		if err := rows.Scan(&p.fromID, &p.toID); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
 }
 
 func (s *Service) listLinkTableTargets(ctx context.Context, spaceID, namespace, linkType string, fromIDs []string) ([]OntologyLink, error) {
@@ -923,8 +1022,11 @@ func (s *Service) GetActionExecution(ctx context.Context, spaceID, executionID s
 	return &rec, nil
 }
 
-// OnSpaceDelete implements SpaceDeleteHook cleanup: disposes namespace MCP scopes for deleted space.
+// OnSpaceDelete implements SpaceDeleteHook cleanup: evicts cached schemas and disposes namespace MCP scopes for deleted space.
 func (s *Service) OnSpaceDelete(_ context.Context, spaceID, _ string) error {
+	if s.schemaCache != nil {
+		s.schemaCache.InvalidateSpace(spaceID)
+	}
 	s.disposeSpaceTools(spaceID)
 	return nil
 }

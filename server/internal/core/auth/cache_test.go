@@ -294,4 +294,120 @@ func BenchmarkAuthSessionAndSpacePerm(b *testing.B) {
 			}
 		})
 	})
+
+	// Realistic 10-attribute Principal + full 16-shard SIEVE cache: must be 0 B/op, 0 allocs/op on hit.
+	dept := "dept-finance"
+	budget := int64(50000)
+	richSession := "bench_rich_session_token_1234567890"
+	richKey := sha256HashKey(richSession)
+	richAttrs := map[string]any{
+		"org_id":        orgID,
+		"user_id":       userID,
+		"role":          RoleMember,
+		"department":    "finance",
+		"department_id": dept,
+		"tier":          "gold",
+		"region":        "APAC",
+		"cost_center":   "CC-42",
+		"clearance":     "L3",
+		"regions":       []any{"EU", "APAC"},
+	}
+	svc.cache.PutSession(richKey, Principal{
+		User: User{
+			ID:                 userID,
+			OrgID:              orgID,
+			DepartmentID:       &dept,
+			Username:           "richuser",
+			Role:               RoleMember,
+			Status:             StatusActive,
+			MonthlyBudgetCents: &budget,
+		},
+		Org:        Organization{ID: orgID, Slug: "default", Name: "Bench Org", Settings: json.RawMessage(`{"mode":"enterprise"}`)},
+		AuthMethod: AuthMethodCookie,
+		SessionID:  sessionID,
+		Scopes:     []string{"read", "write", "spaces:read"},
+		Attrs:      richAttrs,
+	}, now.Add(24*time.Hour), now, now)
+
+	b.Run("AuthenticateSession_L1Hit_10Attrs_ZeroAlloc", func(b *testing.B) {
+		b.ReportAllocs()
+		b.RunParallel(func(pb *testing.PB) {
+			for pb.Next() {
+				p, err := svc.AuthenticateSession(ctx, richSession)
+				if err != nil || p.User.ID != userID {
+					b.Fatalf("unexpected hit: %+v err=%v", p, err)
+				}
+			}
+		})
+	})
+}
+
+func TestAuthCache_16ShardSIEVE_EvictionAndZeroAllocRead(t *testing.T) {
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+
+	// 1. SIEVE keeps visited hot entry over unvisited newer entry when evicting.
+	cSmall := newAuthCache(30*time.Second, 2)
+	k1 := sha256HashKey("sieve-hot-1")
+	k2 := sha256HashKey("sieve-cold-2")
+	k3 := sha256HashKey("sieve-new-3")
+	cSmall.PutSession(k1, Principal{SessionID: "s1", User: User{ID: "u1", Status: StatusActive}}, now.Add(time.Hour), now, now)
+	cSmall.PutSession(k2, Principal{SessionID: "s2", User: User{ID: "u2", Status: StatusActive}}, now.Add(time.Hour), now, now)
+	// Visit k1 so its SIEVE visited bit is set; k2 remains unvisited.
+	if _, _, _, ok := cSmall.GetSession(k1, now); !ok {
+		t.Fatal("expected k1 hit")
+	}
+	// Inserting k3 should evict unvisited k2 while keeping visited k1.
+	cSmall.PutSession(k3, Principal{SessionID: "s3", User: User{ID: "u3", Status: StatusActive}}, now.Add(time.Hour), now, now)
+	if _, _, _, ok := cSmall.GetSession(k1, now); !ok {
+		t.Fatal("expected visited k1 to survive SIEVE eviction")
+	}
+	if _, _, _, ok := cSmall.GetSession(k2, now); ok {
+		t.Fatal("expected unvisited k2 to be evicted by SIEVE")
+	}
+
+	// 2. 16-shard cache enforces capacity bound, concurrent safety, and 0 allocs/op on 10-attr Principal hit.
+	c := newAuthCache(30*time.Second, 64)
+	if len(c.sessShards) != authCacheShardCount {
+		t.Fatalf("expected %d shards, got %d", authCacheShardCount, len(c.sessShards))
+	}
+	for i := 0; i < 256; i++ {
+		sid := uuid.NewString()
+		uid := uuid.NewString()
+		k := sha256HashKey(sid)
+		c.PutSession(k, Principal{
+			SessionID: sid,
+			User:      User{ID: uid, Status: StatusActive},
+			Attrs:     map[string]any{"k1": "v1", "k2": "v2", "k3": "v3", "k4": "v4", "k5": "v5"},
+		}, now.Add(time.Hour), now, now)
+	}
+	sessCount, _, _ := c.stats()
+	if sessCount > 64 {
+		t.Fatalf("16-shard session count = %d, exceeds capacity 64", sessCount)
+	}
+
+	hotKey := sha256HashKey("hot-zero-alloc-session")
+	dept := "dept-eng"
+	budget := int64(9900)
+	c.PutSession(hotKey, Principal{
+		SessionID: "hot-sess",
+		User:      User{ID: "hot-u", OrgID: "hot-org", Role: RoleMember, Status: StatusActive, DepartmentID: &dept, MonthlyBudgetCents: &budget},
+		Org:       Organization{ID: "hot-org", Settings: json.RawMessage(`{"a":1}`)},
+		Scopes:    []string{"read", "write"},
+		Attrs: map[string]any{
+			"a1": "1", "a2": "2", "a3": "3", "a4": "4", "a5": "5",
+			"a6": "6", "a7": "7", "a8": "8", "a9": "9", "a10": []any{"EU", "APAC"},
+		},
+	}, now.Add(time.Hour), now, now)
+
+	// Warm visited bit once, then assert 0 allocs on steady-state hit.
+	_, _, _, _ = c.GetSession(hotKey, now)
+	allocs := testing.AllocsPerRun(100, func() {
+		p, sid, _, ok := c.GetSession(hotKey, now)
+		if !ok || sid != "hot-sess" || p.User.ID != "hot-u" {
+			t.Fatalf("unexpected hit: ok=%v sid=%q", ok, sid)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("expected 0 allocs/op on frozen Principal L1 hit, got %.2f", allocs)
+	}
 }

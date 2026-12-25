@@ -111,3 +111,102 @@ func BenchmarkMCP_SteadyState(b *testing.B) {
 		}
 	}
 }
+
+func TestMCP_RawJSONStructuredContent(t *testing.T) {
+	tr := extruntime.NewToolRegistry()
+	svc := NewMCPService(MCPService{ToolRegistry: tr})
+	defer svc.Close()
+
+	_, err := tr.RegisterBatch("test", []extruntime.ToolRegistration{
+		{
+			Spec: extsdk.ToolSpec{Name: "raw_obj_tool", Description: "returns valid JSON object"},
+			Handler: func(_ context.Context, _ extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
+				raw := []byte(`{"items":[{"id":"1","amount":123.45}],"total":1}`)
+				return &extsdk.ToolResult{Content: string(raw), Data: raw}, nil
+			},
+		},
+		{
+			Spec: extsdk.ToolSpec{Name: "raw_null_tool", Description: "returns JSON null"},
+			Handler: func(_ context.Context, _ extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
+				return &extsdk.ToolResult{Content: "empty", Data: []byte("null")}, nil
+			},
+		},
+		{
+			Spec: extsdk.ToolSpec{Name: "raw_invalid_tool", Description: "returns invalid JSON data"},
+			Handler: func(_ context.Context, _ extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
+				return &extsdk.ToolResult{Content: "plain text", Data: []byte("{not-json")}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("RegisterBatch: %v", err)
+	}
+
+	// 1. Valid JSON passes through as json.RawMessage StructuredContent and marshals cleanly over HTTP.
+	callObj := httptest.NewRequest(http.MethodPost, "/api/v1/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"raw_obj_tool","arguments":{}}}`))
+	callObj.Header.Set("Content-Type", "application/json")
+	recObj := httptest.NewRecorder()
+	svc.ServeHTTP(recObj, callObj)
+	if recObj.Code != http.StatusOK {
+		t.Fatalf("raw_obj_tool status=%d body=%s", recObj.Code, recObj.Body.String())
+	}
+	var rpcResp struct {
+		Result struct {
+			StructuredContent map[string]any `json:"structuredContent"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(recObj.Body.Bytes(), &rpcResp); err != nil {
+		t.Fatalf("unmarshal response: %v body=%s", err, recObj.Body.String())
+	}
+	if rpcResp.Result.StructuredContent["total"] != float64(1) {
+		t.Fatalf("expected structuredContent.total=1, got %+v", rpcResp.Result.StructuredContent)
+	}
+
+	// 2. JSON null omits structuredContent while preserving text content.
+	resNull := svc.dispatchRegisteredTool(context.Background(), "raw_null_tool", nil)
+	if resNull.StructuredContent != nil {
+		t.Fatalf("expected nil StructuredContent for JSON null, got %#v", resNull.StructuredContent)
+	}
+
+	// 3. Invalid JSON falls back cleanly to plain text Content without StructuredContent.
+	resInvalid := svc.dispatchRegisteredTool(context.Background(), "raw_invalid_tool", nil)
+	if resInvalid.StructuredContent != nil {
+		t.Fatalf("expected nil StructuredContent for invalid JSON, got %#v", resInvalid.StructuredContent)
+	}
+}
+
+func BenchmarkMCP_DispatchStructuredJSON(b *testing.B) {
+	tr := extruntime.NewToolRegistry()
+	svc := NewMCPService(MCPService{ToolRegistry: tr})
+	defer svc.Close()
+
+	items := make([]map[string]any, 100)
+	for i := range items {
+		items[i] = map[string]any{
+			"id":         "ord-" + strings.Repeat("0", 4),
+			"region":     "EU",
+			"unit_price": 125.5,
+			"qty":        10,
+			"total":      1129.5,
+		}
+	}
+	payloadBytes, _ := json.Marshal(map[string]any{"items": items, "total": len(items)})
+	payloadStr := string(payloadBytes)
+
+	_, err := tr.Register("bench", extsdk.ToolSpec{Name: "bench_json_tool"}, func(_ context.Context, _ extsdk.ToolInvocation) (*extsdk.ToolResult, error) {
+		return &extsdk.ToolResult{Content: payloadStr, Data: payloadBytes}, nil
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	ctx := context.Background()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		res := svc.dispatchRegisteredTool(ctx, "bench_json_tool", nil)
+		if _, err := json.Marshal(res); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

@@ -78,9 +78,10 @@ type inFlightEntry struct {
 
 type activeSession struct {
 	link        Transport
+	poolSafe    bool
 	ctx         context.Context
 	cancel      context.CancelFunc
-	sendCh      chan []byte
+	sendCh      chan outboundFrame
 	nextID      atomic.Uint64
 	pendingMu   sync.Mutex
 	pending     map[uint64]chan Frame
@@ -413,11 +414,18 @@ func (c *Client) runOnce(ctx context.Context) error {
 	sessCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	poolSafe := false
+	switch link.(type) {
+	case *UDSTransport, *WSTransport, *HTTPStreamTransport:
+		poolSafe = true
+	}
+
 	s := &activeSession{
 		link:     link,
+		poolSafe: poolSafe,
 		ctx:      sessCtx,
 		cancel:   cancel,
-		sendCh:   make(chan []byte, c.cfg.OutboundQueueSize),
+		sendCh:   make(chan outboundFrame, c.cfg.OutboundQueueSize),
 		pending:  make(map[uint64]chan Frame),
 		inFlight: make(map[uint64]inFlightEntry),
 		reqSem:   make(chan struct{}, c.cfg.MaxConcurrentRequests),
@@ -439,14 +447,25 @@ func (c *Client) runOnce(ctx context.Context) error {
 	go func() {
 		defer s.wg.Done()
 		defer cancel()
+		dw, hasDW := link.(deadlineWriter)
 		for {
 			select {
 			case <-sessCtx.Done():
 				return
-			case payload := <-s.sendCh:
-				wctx, wcancel := context.WithTimeout(sessCtx, c.cfg.WriteTimeout)
-				wErr := link.WriteFrame(wctx, payload)
-				wcancel()
+			case item := <-s.sendCh:
+				var wErr error
+				if hasDW {
+					var dl time.Time
+					if c.cfg.WriteTimeout > 0 {
+						dl = time.Now().Add(c.cfg.WriteTimeout)
+					}
+					wErr = dw.WriteFrameDeadline(dl, item.data)
+				} else {
+					wctx, wcancel := context.WithTimeout(sessCtx, c.cfg.WriteTimeout)
+					wErr = link.WriteFrame(wctx, item.data)
+					wcancel()
+				}
+				releaseFrameBuf(item)
 				if wErr != nil {
 					return
 				}
@@ -467,7 +486,7 @@ func (c *Client) runOnce(ctx context.Context) error {
 				return
 			}
 			var frame Frame
-			if err := json.Unmarshal(raw, &frame); err != nil {
+			if err := unmarshalFrame(raw, &frame); err != nil {
 				_ = s.tryEnqueue(Frame{
 					JSONRPC: JSONRPCVersion,
 					Error:   &RPCError{Code: CodeParseError, Message: "invalid json"},
@@ -1102,8 +1121,19 @@ func toRPCError(err error) *RPCError {
 	return &RPCError{Code: CodeInternalError, Message: err.Error()}
 }
 
+func (s *activeSession) encodeFrame(f Frame) (outboundFrame, error) {
+	if s.poolSafe {
+		return marshalFramePooled(f)
+	}
+	raw, err := marshalFrame(f)
+	if err != nil {
+		return outboundFrame{poolIdx: -1}, err
+	}
+	return outboundFrame{data: raw, poolIdx: -1}, nil
+}
+
 func (s *activeSession) enqueue(ctx context.Context, f Frame) error {
-	raw, err := json.Marshal(f)
+	item, err := s.encodeFrame(f)
 	if err != nil {
 		return err
 	}
@@ -1111,31 +1141,41 @@ func (s *activeSession) enqueue(ctx context.Context, f Frame) error {
 		ctx = s.ctx
 	}
 	select {
-	case s.sendCh <- raw:
+	case s.sendCh <- item:
 		return nil
 	case <-s.ctx.Done():
+		releaseFrameBuf(item)
 		return s.ctx.Err()
 	case <-ctx.Done():
+		releaseFrameBuf(item)
 		return ctx.Err()
 	}
 }
 
 func (s *activeSession) tryEnqueue(f Frame) bool {
-	raw, err := json.Marshal(f)
+	item, err := s.encodeFrame(f)
 	if err != nil {
 		return false
 	}
 	select {
 	case <-s.ctx.Done():
+		releaseFrameBuf(item)
 		return false
 	default:
 	}
 	select {
-	case s.sendCh <- raw:
+	case s.sendCh <- item:
 		return true
 	default:
+		releaseFrameBuf(item)
 		return false
 	}
+}
+
+var frameRespChanPool = sync.Pool{
+	New: func() any {
+		return make(chan Frame, 1)
+	},
 }
 
 func (s *activeSession) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
@@ -1145,13 +1185,17 @@ func (s *activeSession) call(ctx context.Context, method string, params any) (js
 	id := s.nextID.Add(1)
 	var rawParams json.RawMessage
 	if params != nil {
-		b, err := json.Marshal(params)
-		if err != nil {
-			return nil, err
+		if rm, ok := params.(json.RawMessage); ok {
+			rawParams = rm
+		} else {
+			b, err := json.Marshal(params)
+			if err != nil {
+				return nil, err
+			}
+			rawParams = b
 		}
-		rawParams = b
 	}
-	ch := make(chan Frame, 1)
+	ch := frameRespChanPool.Get().(chan Frame)
 	s.pendingMu.Lock()
 	s.pending[id] = ch
 	s.pendingMu.Unlock()
@@ -1171,6 +1215,7 @@ func (s *activeSession) call(ctx context.Context, method string, params any) (js
 		if !ok {
 			return nil, io.EOF
 		}
+		frameRespChanPool.Put(ch)
 		if resp.Error != nil {
 			return nil, resp.Error
 		}
@@ -1199,7 +1244,6 @@ func (s *activeSession) resolvePending(frame Frame) {
 	s.pendingMu.Unlock()
 	if ok {
 		ch <- frame
-		close(ch)
 	}
 }
 

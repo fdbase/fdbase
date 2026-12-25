@@ -63,6 +63,192 @@ const FORBIDDEN_PARAM_KEYS: ReadonlySet<string> = new Set([
 ]);
 const EMPTY_BINDINGS: Readonly<Record<string, ToneOntologyBindingResult>> = Object.freeze({});
 const EMPTY_ACTION_STATES: Readonly<Record<string, ToneActionExecutionState>> = Object.freeze({});
+const EMPTY_ONTOLOGY_ITEMS: ReadonlyArray<OntologyObjectRecord> = Object.freeze([]);
+const EMPTY_MASKED_FIELDS: ReadonlyArray<string> = Object.freeze([]);
+const DEFAULT_ONTOLOGY_QUERY_LIMIT = 20;
+
+export const ONTOLOGY_CACHE_TTL_MS = 15_000;
+export const ONTOLOGY_CACHE_MAX_ENTRIES = 64;
+
+type OntologyQueryFn = typeof ontologyApi.queryObjects;
+
+interface CachedOntologyQueryEntry {
+  readonly response: OntologyQueryResponse;
+  readonly revisionKey: string;
+  readonly expiresAt: number;
+}
+
+interface InFlightOntologyQueryEntry {
+  promise: Promise<OntologyQueryResponse>;
+  readonly controller: AbortController;
+  subscribers: number;
+}
+
+interface OntologyClientCacheStore {
+  readonly cache: Map<string, CachedOntologyQueryEntry>;
+  readonly inFlight: Map<string, InFlightOntologyQueryEntry>;
+  readonly spaceRevisions: Map<string, number>;
+  globalRevision: number;
+}
+
+const ontologyClientStores = new WeakMap<OntologyQueryFn, OntologyClientCacheStore>();
+
+function getOntologyClientStore(queryFn: OntologyQueryFn): OntologyClientCacheStore {
+  let store = ontologyClientStores.get(queryFn);
+  if (!store) {
+    store = {
+      cache: new Map(),
+      inFlight: new Map(),
+      spaceRevisions: new Map(),
+      globalRevision: 0,
+    };
+    ontologyClientStores.set(queryFn, store);
+  }
+  return store;
+}
+
+function buildEffectiveRevisionKey(
+  store: OntologyClientCacheStore,
+  spaceSlug: string,
+  callerRevision: number,
+): string {
+  const spaceRev = store.spaceRevisions.get(spaceSlug) ?? 0;
+  return `${store.globalRevision}:${spaceRev}:${callerRevision}`;
+}
+
+function readFreshCachedQuery(
+  store: OntologyClientCacheStore,
+  cacheKey: string,
+  revisionKey: string,
+  now: number,
+): OntologyQueryResponse | null {
+  const entry = store.cache.get(cacheKey);
+  if (!entry) return null;
+  if (entry.revisionKey !== revisionKey || entry.expiresAt <= now) {
+    store.cache.delete(cacheKey);
+    return null;
+  }
+  store.cache.delete(cacheKey);
+  store.cache.set(cacheKey, entry);
+  return entry.response;
+}
+
+function writeCachedQuery(
+  store: OntologyClientCacheStore,
+  cacheKey: string,
+  response: OntologyQueryResponse,
+  revisionKey: string,
+  ttlMs: number,
+): void {
+  if (ttlMs <= 0) return;
+  store.cache.delete(cacheKey);
+  while (store.cache.size >= ONTOLOGY_CACHE_MAX_ENTRIES) {
+    const oldestKey = store.cache.keys().next().value;
+    if (oldestKey === undefined) break;
+    store.cache.delete(oldestKey);
+  }
+  store.cache.set(cacheKey, {
+    response,
+    revisionKey,
+    expiresAt: Date.now() + ttlMs,
+  });
+}
+
+/**
+ * Invalidates cached ontology queries for a space (or all spaces when omitted) and bumps the
+ * client revision so any in-flight pre-mutation response will not repopulate stale cache entries.
+ */
+export function invalidateToneIROntologyCache(
+  spaceSlug?: string,
+  queryFn: OntologyQueryFn = ontologyApi.queryObjects,
+): void {
+  const store = ontologyClientStores.get(queryFn);
+  if (!store) return;
+  const trimmed = spaceSlug?.trim() ?? "";
+  if (trimmed) {
+    store.spaceRevisions.set(trimmed, (store.spaceRevisions.get(trimmed) ?? 0) + 1);
+    const prefix = `${trimmed}::`;
+    for (const key of store.cache.keys()) {
+      if (key.startsWith(prefix)) {
+        store.cache.delete(key);
+      }
+    }
+    return;
+  }
+  store.globalRevision += 1;
+  store.cache.clear();
+}
+
+function fetchOntologyBindingDeduplicated(
+  store: OntologyClientCacheStore,
+  queryFn: OntologyQueryFn,
+  req: {
+    space_slug: string;
+    namespace: string;
+    object_type: string;
+    limit: number;
+  },
+  cacheKey: string,
+  revisionKey: string,
+  callerRevision: number,
+  cacheTtlMs: number,
+  signal: AbortSignal,
+): Promise<OntologyQueryResponse> {
+  if (signal.aborted) {
+    return Promise.reject(new DOMException("Aborted", "AbortError"));
+  }
+  const inFlightKey = `${cacheKey}::${revisionKey}`;
+  let entry = store.inFlight.get(inFlightKey);
+  if (!entry) {
+    const controller = new AbortController();
+    const created: InFlightOntologyQueryEntry = {
+      controller,
+      subscribers: 0,
+      promise: undefined as unknown as Promise<OntologyQueryResponse>,
+    };
+    created.promise = queryFn(req, { signal: controller.signal }).then(
+      (res) => {
+        if (store.inFlight.get(inFlightKey) === created) {
+          store.inFlight.delete(inFlightKey);
+        }
+        if (
+          !controller.signal.aborted &&
+          buildEffectiveRevisionKey(store, req.space_slug, callerRevision) === revisionKey
+        ) {
+          writeCachedQuery(store, cacheKey, res, revisionKey, cacheTtlMs);
+        }
+        return res;
+      },
+      (err) => {
+        if (store.inFlight.get(inFlightKey) === created) {
+          store.inFlight.delete(inFlightKey);
+        }
+        throw err;
+      },
+    );
+    entry = created;
+    store.inFlight.set(inFlightKey, entry);
+  }
+
+  const activeEntry = entry;
+  activeEntry.subscribers += 1;
+  let unsubscribed = false;
+  const unsubscribe = () => {
+    if (unsubscribed) return;
+    unsubscribed = true;
+    activeEntry.subscribers = Math.max(0, activeEntry.subscribers - 1);
+    if (activeEntry.subscribers === 0 && store.inFlight.get(inFlightKey) === activeEntry) {
+      store.inFlight.delete(inFlightKey);
+      activeEntry.controller.abort();
+    }
+  };
+  signal.addEventListener("abort", unsubscribe, { once: true });
+
+  return activeEntry.promise.finally(() => {
+    signal.removeEventListener("abort", unsubscribe);
+    unsubscribe();
+  });
+}
 
 /**
  * Constructs a safe navigation URI for an HITL approval item, rejecting unsafe segments
@@ -389,6 +575,13 @@ export async function runBoundOntologyAction(
   }
 }
 
+const LOADING_BINDING_RESULT: ToneOntologyBindingResult = Object.freeze({
+  status: "loading",
+  items: EMPTY_ONTOLOGY_ITEMS,
+  total: 0,
+  maskedFields: EMPTY_MASKED_FIELDS,
+});
+
 export function useToneIROntologyRuntime(
   nodes: ReadonlyArray<ToneIRNode>,
   opts: {
@@ -397,15 +590,21 @@ export function useToneIROntologyRuntime(
     onNavigateUri?: (uri: string) => void;
     queryFn?: typeof ontologyApi.queryObjects;
     executeFn?: typeof ontologyApi.executeAction;
+    revision?: number;
+    cacheTtlMs?: number;
   } = {},
 ): ToneIROntologyRuntime {
   const isZh = Boolean(opts.locale?.toLowerCase().startsWith("zh"));
   const queryFn = opts.queryFn ?? ontologyApi.queryObjects;
   const executeFn = opts.executeFn ?? ontologyApi.executeAction;
   const spaceSlug = opts.spaceSlug?.trim() ?? "";
+  const callerRevision = opts.revision ?? 0;
+  const cacheTtlMs = opts.cacheTtlMs ?? ONTOLOGY_CACHE_TTL_MS;
   const uris = useMemo(() => collectToneIROntologyUris(nodes), [nodes]);
   const uriKey = useMemo(() => uris.map((u) => u.uri).join("|"), [uris]);
-  const scopeKey = spaceSlug && uriKey ? `${spaceSlug}::${uriKey}` : "";
+  const [actionRevision, setActionRevision] = useState(0);
+  const scopeKey =
+    spaceSlug && uriKey ? `${spaceSlug}::${callerRevision}:${actionRevision}::${uriKey}` : "";
 
   const [bindingsState, setBindingsState] = useState<{
     scopeKey: string;
@@ -415,66 +614,124 @@ export function useToneIROntologyRuntime(
     useState<Readonly<Record<string, ToneActionExecutionState>>>(EMPTY_ACTION_STATES);
   const abortRef = useRef(createAbortRegistry());
 
-  const bindingsByUri =
-    scopeKey && bindingsState.scopeKey === scopeKey ? bindingsState.entries : EMPTY_BINDINGS;
+  const loadingEntries = useMemo<Readonly<Record<string, ToneOntologyBindingResult>>>(() => {
+    if (!scopeKey || uris.length === 0 || typeof window === "undefined") {
+      return EMPTY_BINDINGS;
+    }
+    const entries: Record<string, ToneOntologyBindingResult> = {};
+    for (const u of uris) {
+      entries[u.uri] = LOADING_BINDING_RESULT;
+    }
+    return entries;
+  }, [scopeKey, uris]);
+
+  const bindingsByUri = useMemo<Readonly<Record<string, ToneOntologyBindingResult>>>(() => {
+    if (!scopeKey) return EMPTY_BINDINGS;
+    if (bindingsState.scopeKey !== scopeKey) return loadingEntries;
+    return { ...loadingEntries, ...bindingsState.entries };
+  }, [bindingsState, loadingEntries, scopeKey]);
 
   useEffect(() => {
-    if (!spaceSlug || uris.length === 0 || typeof window === "undefined") {
+    if (!spaceSlug || !scopeKey || uris.length === 0 || typeof window === "undefined") {
       abortRef.current.abort("tone-ir-ontology");
       return;
     }
     const signal = abortRef.current.next("tone-ir-ontology");
+    const store = getOntologyClientStore(queryFn);
+    const cacheRevisionKey = buildEffectiveRevisionKey(store, spaceSlug, callerRevision);
+    const now = Date.now();
+    const cachedReady: Record<string, ToneOntologyBindingResult> = {};
+    let cachedCount = 0;
+    const pendingUris: Array<{ parsed: ParsedOntologyUri; cacheKey: string }> = [];
 
-    void Promise.all(
-      uris.map(async (u) => {
-        try {
-          const res: OntologyQueryResponse = await queryFn(
-            {
-              space_slug: spaceSlug,
-              namespace: u.namespace,
-              object_type: u.objectType,
-              limit: 20,
-            },
-            { signal },
-          );
-          return [
-            u.uri,
-            {
-              status: "ready" as const,
-              items: res.items,
-              total: res.total,
-              maskedFields: res.masked_fields ?? [],
-            },
-          ] as const;
-        } catch (err) {
-          if (isAbortError(err)) return null;
-          const localized = localizeToneRuntimeError(err, isZh);
-          return [
-            u.uri,
-            {
-              status: "error" as const,
-              items: [],
-              total: 0,
-              maskedFields: [],
-              errorMessage: localized.message,
-            },
-          ] as const;
-        }
-      }),
-    ).then((entries) => {
-      if (signal.aborted) return;
-      const next: Record<string, ToneOntologyBindingResult> = {};
-      for (const entry of entries) {
-        if (entry) next[entry[0]] = entry[1];
+    for (const u of uris) {
+      const cacheKey = `${spaceSlug}::${u.namespace}::${u.objectType}::${DEFAULT_ONTOLOGY_QUERY_LIMIT}`;
+      const cached =
+        cacheTtlMs > 0 ? readFreshCachedQuery(store, cacheKey, cacheRevisionKey, now) : null;
+      if (cached) {
+        cachedReady[u.uri] = {
+          status: "ready",
+          items: cached.items,
+          total: cached.total,
+          maskedFields: cached.masked_fields ?? EMPTY_MASKED_FIELDS,
+        };
+        cachedCount += 1;
+      } else {
+        pendingUris.push({ parsed: u, cacheKey });
       }
-      setBindingsState({ scopeKey, entries: next });
-    });
+    }
+
+    if (cachedCount > 0) {
+      queueMicrotask(() => {
+        if (signal.aborted) return;
+        setBindingsState((prev) => ({
+          scopeKey,
+          entries: {
+            ...(prev.scopeKey === scopeKey ? prev.entries : EMPTY_BINDINGS),
+            ...cachedReady,
+          },
+        }));
+      });
+    }
+
+    for (const { parsed: u, cacheKey } of pendingUris) {
+      void fetchOntologyBindingDeduplicated(
+        store,
+        queryFn,
+        {
+          space_slug: spaceSlug,
+          namespace: u.namespace,
+          object_type: u.objectType,
+          limit: DEFAULT_ONTOLOGY_QUERY_LIMIT,
+        },
+        cacheKey,
+        cacheRevisionKey,
+        callerRevision,
+        cacheTtlMs,
+        signal,
+      ).then(
+        (res) => {
+          if (signal.aborted) return;
+          const readyEntry: ToneOntologyBindingResult = {
+            status: "ready",
+            items: res.items,
+            total: res.total,
+            maskedFields: res.masked_fields ?? EMPTY_MASKED_FIELDS,
+          };
+          setBindingsState((prev) => ({
+            scopeKey,
+            entries: {
+              ...(prev.scopeKey === scopeKey ? prev.entries : EMPTY_BINDINGS),
+              [u.uri]: readyEntry,
+            },
+          }));
+        },
+        (err) => {
+          if (signal.aborted || isAbortError(err)) return;
+          const localized = localizeToneRuntimeError(err, isZh);
+          const errorEntry: ToneOntologyBindingResult = {
+            status: "error",
+            items: EMPTY_ONTOLOGY_ITEMS,
+            total: 0,
+            maskedFields: EMPTY_MASKED_FIELDS,
+            errorMessage: localized.message,
+          };
+          setBindingsState((prev) => ({
+            scopeKey,
+            entries: {
+              ...(prev.scopeKey === scopeKey ? prev.entries : EMPTY_BINDINGS),
+              [u.uri]: errorEntry,
+            },
+          }));
+        },
+      );
+    }
 
     const reg = abortRef.current;
     return () => {
       reg.abort("tone-ir-ontology");
     };
-  }, [isZh, queryFn, scopeKey, spaceSlug, uriKey, uris]);
+  }, [cacheTtlMs, callerRevision, isZh, queryFn, scopeKey, spaceSlug, uris]);
 
   const executeNodeAction = useCallback(
     async (
@@ -492,21 +749,28 @@ export function useToneIROntologyRuntime(
         dryRun: execOpts?.dryRun,
         isZh,
       });
+      if (nextState.status === "succeeded" && spaceSlug) {
+        invalidateToneIROntologyCache(spaceSlug, queryFn);
+        setActionRevision((r) => r + 1);
+      }
       setActionStates((prev) => ({
         ...prev,
         [nodeKey]: nextState,
       }));
       return nextState;
     },
-    [executeFn, isZh, opts.spaceSlug],
+    [executeFn, isZh, opts.spaceSlug, queryFn, spaceSlug],
   );
 
-  return {
-    bindingsByUri,
-    actionStates,
-    executeNodeAction,
-    onNavigateUri: opts.onNavigateUri,
-    spaceSlug: opts.spaceSlug,
-    isZh,
-  };
+  return useMemo<ToneIROntologyRuntime>(
+    () => ({
+      bindingsByUri,
+      actionStates,
+      executeNodeAction,
+      onNavigateUri: opts.onNavigateUri,
+      spaceSlug: opts.spaceSlug,
+      isZh,
+    }),
+    [actionStates, bindingsByUri, executeNodeAction, isZh, opts.onNavigateUri, opts.spaceSlug],
+  );
 }

@@ -3,6 +3,9 @@ package memory
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"runtime/debug"
 	"testing"
 	"time"
 )
@@ -133,5 +136,85 @@ func TestAdmissionValidationErrors(t *testing.T) {
 	}
 	if _, err := adm.Acquire(context.Background(), KindRefinery, 1024); !errors.Is(err, ErrExceedsBudget) {
 		t.Fatalf("expected ErrExceedsBudget, got %v", err)
+	}
+}
+
+func TestLowMemory512MBGuardrailAndProcessLimit(t *testing.T) {
+	// 1. 512 MB container derives heavy-task headroom from cgroup - 160 MB = 352 MB.
+	adm512 := NewAdmission(Config{HostMemoryMB: 512})
+	if adm512.TotalBudgetMB() != 352 {
+		t.Fatalf("512MB container TotalBudgetMB = %d, want 352", adm512.TotalBudgetMB())
+	}
+	if adm512.MaintenanceWorkMemMB() != 64 {
+		t.Fatalf("512MB container MaintenanceWorkMemMB = %d, want 64", adm512.MaintenanceWorkMemMB())
+	}
+	// Default weight for Refinery is clamped to 352MB so 1 serial job can run, while blocking concurrent heavy tasks.
+	lease, ok, err := adm512.TryAcquire(KindRefinery, 0)
+	if err != nil || !ok || lease.WeightMB() != 352 {
+		t.Fatalf("expected 512MB Refinery default lease (352MB), got ok=%v lease=%+v err=%v", ok, lease, err)
+	}
+	if _, ok2, err2 := adm512.TryAcquire(KindExcelize, 0); err2 != nil || ok2 {
+		t.Fatalf("expected concurrent Excelize blocked while Refinery holds 512MB budget, ok=%v err=%v", ok2, err2)
+	}
+	lease.Release()
+	// Explicit weight > 352MB still fails with ErrExceedsBudget.
+	if _, err := adm512.Acquire(context.Background(), KindRefinery, 512); !errors.Is(err, ErrExceedsBudget) {
+		t.Fatalf("expected ErrExceedsBudget for explicit 512MB on 352MB budget, got %v", err)
+	}
+
+	// 2. Tiny container floors at MinLowMemBudgetMB (128 MB); >=1 GiB preserves 50% rule.
+	if got := ComputeDefaultBudgetMB(256); got != MinLowMemBudgetMB {
+		t.Fatalf("ComputeDefaultBudgetMB(256) = %d, want %d", got, MinLowMemBudgetMB)
+	}
+	if got := ComputeDefaultBudgetMB(1024); got != 512 {
+		t.Fatalf("ComputeDefaultBudgetMB(1024) = %d, want 512", got)
+	}
+	if got := ComputeDefaultBudgetMB(4096); got != 2048 {
+		t.Fatalf("ComputeDefaultBudgetMB(4096) = %d, want 2048", got)
+	}
+
+	// 3. Cgroup v2/v1 parsing & 80% Go soft memory limit calculation.
+	tmp := t.TempDir()
+	v2 := filepath.Join(tmp, "memory.max")
+	v1 := filepath.Join(tmp, "memory.limit_in_bytes")
+	if err := os.WriteFile(v2, []byte("536870912\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := detectCgroupMemoryLimitBytesFromPaths(v2, v1); got != 512<<20 {
+		t.Fatalf("cgroup v2 parse = %d, want %d", got, 512<<20)
+	}
+	if got := ComputeProcessMemoryLimitBytes(512<<20, 4096); got != (512<<20/5)*4 {
+		t.Fatalf("ComputeProcessMemoryLimitBytes(512MiB cgroup) = %d, want %d", got, (512<<20/5)*4)
+	}
+	// cgroup v2 "max" falls through to v1.
+	if err := os.WriteFile(v2, []byte("max\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(v1, []byte("1073741824\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := detectCgroupMemoryLimitBytesFromPaths(v2, v1); got != 1024<<20 {
+		t.Fatalf("cgroup v1 fallback = %d, want %d", got, 1024<<20)
+	}
+	// No cgroup limit defaults to 400 MiB on standard hosts, or 80% on sub-500MB hosts.
+	if got := ComputeProcessMemoryLimitBytes(0, 8192); got != DefaultGoMemLimitBytes {
+		t.Fatalf("no-cgroup default = %d, want %d", got, DefaultGoMemLimitBytes)
+	}
+	if got := ComputeProcessMemoryLimitBytes(0, 256); got != (256<<20/5)*4 {
+		t.Fatalf("sub-500MB host limit = %d, want %d", got, (256<<20/5)*4)
+	}
+
+	// 4. ApplyProcessMemoryLimit preserves operator GOMEMLIMIT override and sets default when unset.
+	prevLimit := debug.SetMemoryLimit(-1)
+	defer debug.SetMemoryLimit(prevLimit)
+
+	t.Setenv("GOMEMLIMIT", "1GiB")
+	if _, applied := ApplyProcessMemoryLimit(); applied {
+		t.Fatalf("expected ApplyProcessMemoryLimit to honor explicit GOMEMLIMIT env var")
+	}
+	t.Setenv("GOMEMLIMIT", "")
+	appliedLimit, applied := ApplyProcessMemoryLimit()
+	if !applied || appliedLimit < MinGoMemLimitBytes {
+		t.Fatalf("expected ApplyProcessMemoryLimit to apply default limit, got limit=%d applied=%v", appliedLimit, applied)
 	}
 }

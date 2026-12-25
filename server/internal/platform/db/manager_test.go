@@ -157,3 +157,59 @@ func TestNewManagerPgBouncerDefaultQueryExecMode(t *testing.T) {
 		t.Fatalf("single DSN DefaultQueryExecMode = %v, want QueryExecModeCacheStatement", got)
 	}
 }
+
+func TestNewManagerDualPoolSizingAndOverrides(t *testing.T) {
+	ctx := context.Background()
+	pooledDSN := "postgres://fdbase:secret@127.0.0.1:6432/fdbase?sslmode=disable"
+	directDSN := "postgres://fdbase:secret@127.0.0.1:5432/fdbase?sslmode=disable"
+
+	// 1. Default split dual-pool sizing: pooled=12, direct=4 (16 total instead of 40).
+	mSplit, err := NewManager(ctx, Config{PooledURL: pooledDSN, DirectURL: directDSN})
+	if err != nil {
+		t.Fatalf("NewManager split default: %v", err)
+	}
+	defer mSplit.Close()
+	if got := mSplit.Pooled().Config().MaxConns; got != DefaultMinMaxConns {
+		t.Fatalf("default split Pooled MaxConns = %d, want %d", got, DefaultMinMaxConns)
+	}
+	if got := mSplit.Direct().Config().MaxConns; got != DefaultDirectMaxConns {
+		t.Fatalf("default split Direct MaxConns = %d, want %d", got, DefaultDirectMaxConns)
+	}
+
+	// 2. Explicit Config overrides are honored independently for pooled and direct pools.
+	mCustom, err := NewManager(ctx, Config{
+		PooledURL:         pooledDSN,
+		DirectURL:         directDSN,
+		MinMaxConns:       24,
+		DirectMinMaxConns: 6,
+	})
+	if err != nil {
+		t.Fatalf("NewManager custom: %v", err)
+	}
+	defer mCustom.Close()
+	if got := mCustom.Pooled().Config().MaxConns; got != 24 {
+		t.Fatalf("custom Pooled MaxConns = %d, want 24", got)
+	}
+	if got := mCustom.Direct().Config().MaxConns; got != 6 {
+		t.Fatalf("custom Direct MaxConns = %d, want 6", got)
+	}
+
+	// 3. Explicit pool_max_conns in DSN always wins (both URL and keyword/value form).
+	mDSN, err := NewManager(ctx, Config{
+		PooledURL: pooledDSN + "&pool_max_conns=8",
+		DirectURL: directDSN + "&pool_max_conns=2",
+	})
+	if err != nil {
+		t.Fatalf("NewManager dsn override: %v", err)
+	}
+	defer mDSN.Close()
+	if got := mDSN.Pooled().Config().MaxConns; got != 8 {
+		t.Fatalf("DSN override Pooled MaxConns = %d, want 8", got)
+	}
+	if got := mDSN.Direct().Config().MaxConns; got != 2 {
+		t.Fatalf("DSN override Direct MaxConns = %d, want 2", got)
+	}
+	if !hasExplicitPoolMaxConns("host=127.0.0.1 pool_max_conns=5 dbname=fdb") {
+		t.Fatalf("expected keyword/value pool_max_conns to be detected")
+	}
+}

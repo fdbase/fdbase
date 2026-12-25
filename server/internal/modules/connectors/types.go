@@ -14,6 +14,7 @@ const (
 	QueueConnectorSync      = "connector_sync"
 	JobKindConnectorSync    = "connectors.sync"
 	JobKindWritebackFlush   = "connectors.writeback_flush"
+	WritebackNotifyChannel  = "fdbase_writeback"
 	EventProjectionSynced   = extsdk.EventConnectorProjectionSynced
 	EventWritebackCompleted = extsdk.EventConnectorWritebackCompleted
 	EventWritebackFailed    = extsdk.EventConnectorWritebackFailed

@@ -41,6 +41,67 @@ func TestHotPathOptimizations_WireMarshalParity(t *testing.T) {
 	if _, err := marshalFrame(Frame{JSONRPC: JSONRPCVersion, ID: 1, Result: json.RawMessage(`{bad`)}); err == nil {
 		t.Fatal("expected invalid result JSON error")
 	}
+
+	// Exhaustive parity check: validateJSONFast must never accept invalid JSON (0 false positives)
+	// and must accept all common RFC 8259 JSON payloads including escapes, numbers, UTF-8, and arrays.
+	validCases := []string{
+		`{}`, `[]`, `null`, `true`, `false`, `0`, `-0`, `42`, `-12.34e+5`, `1E-9`,
+		`"hello"`, `"hello \"world\" \u4e2d\u6587 \n\t\\\/"`, `"中文UTF-8 payload 🚀"`,
+		`{"a":[1,2,{"b":true,"c":null,"d":"` + strings.Repeat("abcdefgh", 1024) + `"}]}`,
+	}
+	for _, tc := range validCases {
+		if !validateJSONFast([]byte(tc)) {
+			t.Fatalf("validateJSONFast rejected valid JSON: %q", tc)
+		}
+		raw, err := marshalFrame(Frame{JSONRPC: JSONRPCVersion, ID: 9, Method: MethodToolInvoke, Params: json.RawMessage(tc)})
+		if err != nil {
+			t.Fatalf("marshalFrame valid case %q: %v", tc, err)
+		}
+		var out Frame
+		if err := unmarshalFrame(raw, &out); err != nil {
+			t.Fatalf("unmarshalFrame valid case %q: %v", tc, err)
+		}
+		if out.ID != 9 || out.Method != MethodToolInvoke || string(out.Params) != tc {
+			t.Fatalf("roundtrip mismatch for %q: got %+v", tc, out)
+		}
+	}
+
+	invalidCases := []string{
+		``, ` `, `{`, `}`, `[`, `]`, `{,}`, `[1,]`, `{"a":1,}`, `{"a"}`, `{"a":}`,
+		`"unterminated`, "\"ctrl\x01char\"", `"\x20"`, `"\u123"`, `"\u123g"`,
+		`01`, `-`, `1.`, `1e`, `1e+`, `tru`, `fals`, `nul`, `{"a":1} trailing`,
+		`[1 2]`, `{"a":1 "b":2}`, `{"a":1]`, `[1}`,
+	}
+	for _, tc := range invalidCases {
+		if validateJSONFast([]byte(tc)) {
+			t.Fatalf("validateJSONFast accepted INVALID JSON: %q", tc)
+		}
+	}
+}
+
+func BenchmarkPeerUDSRoundTrip_64KB(b *testing.B) {
+	c1, c2 := net.Pipe()
+	serverPeer := NewPeer(newUDSTransport(c1, DefaultMaxFrameBytes, 5*time.Second), PeerOptions{
+		Handler: func(_ context.Context, _ string, params json.RawMessage, _ []AttachmentRef) (json.RawMessage, []AttachmentRef, error) {
+			return params, nil, nil
+		},
+	})
+	defer serverPeer.Close()
+
+	clientPeer := NewPeer(newUDSTransport(c2, DefaultMaxFrameBytes, 5*time.Second), PeerOptions{})
+	defer clientPeer.Close()
+
+	params := json.RawMessage(`{"data":"` + strings.Repeat("x", 64*1024-12) + `"}`)
+	ctx := context.Background()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		res, _, err := clientPeer.Call(ctx, MethodToolInvoke, params)
+		if err != nil || len(res) != len(params) {
+			b.Fatalf("call failed: len=%d err=%v", len(res), err)
+		}
+	}
 }
 
 func BenchmarkIsSupportedMethod(b *testing.B) {

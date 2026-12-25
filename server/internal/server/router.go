@@ -217,7 +217,7 @@ func NewRouter(cfg ShellConfig, registrars ...httpx.RouteRegistrar) (chi.Router,
 	if cfg.Metrics != nil {
 		r.Use(cfg.Metrics.MiddlewareWithPattern(chiRoutePattern))
 	}
-	attachBuiltinModuleGate(r, cfg)
+	builtinGate := attachBuiltinModuleGate(r, cfg)
 
 	probe := cfg.HarnessInfo
 	if probe == nil {
@@ -319,6 +319,7 @@ func NewRouter(cfg ShellConfig, registrars ...httpx.RouteRegistrar) (chi.Router,
 			}
 		}
 	})
+	builtinGate.AttachOpenAPI(api)
 
 	// Timeout-free, uncompressed streaming & raw routes (SSE, WS, uploads, downloads, MCP, OIDC, sandbox apps).
 	mountStreaming := func(method, pattern string, handler http.HandlerFunc) {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -122,6 +123,152 @@ func (tr *ToolRegistry) RegisterWithVisibility(
 
 	tr.notifyChanged(snap)
 	return id, nil
+}
+
+// ToolRegistration describes a single tool entry for atomic batch registration.
+type ToolRegistration struct {
+	Spec         extsdk.ToolSpec
+	RequiredRole string
+	Handler      extsdk.ToolHandler
+}
+
+// RegisterBatch atomically registers multiple tools in one snapshot publish and one change notification,
+// reducing bulk registration from O(N^2 log N) to O(N log N).
+// If any tool fails validation or conflicts with an existing or intra-batch tool name, no tools are registered.
+func (tr *ToolRegistry) RegisterBatch(pluginSlug string, items []ToolRegistration) ([]uint64, error) {
+	if len(items) == 0 {
+		return nil, nil
+	}
+	normalized := make([]ToolRegistration, len(items))
+	seen := make(map[string]struct{}, len(items))
+	for i, item := range items {
+		if item.Handler == nil {
+			return nil, errors.New("runtime: tool handler must not be nil")
+		}
+		if err := item.Spec.Validate(); err != nil {
+			return nil, err
+		}
+		if pluginSlug != "" {
+			item.Spec.PluginSlug = pluginSlug
+		}
+		if item.Spec.RiskLevel == "" {
+			item.Spec.RiskLevel = extsdk.RiskL0
+		}
+		if _, dup := seen[item.Spec.Name]; dup {
+			return nil, fmt.Errorf("%w: duplicate tool %q in batch", ErrToolConflict, item.Spec.Name)
+		}
+		seen[item.Spec.Name] = struct{}{}
+		normalized[i] = item
+	}
+
+	tr.mu.Lock()
+	for _, item := range normalized {
+		if existing, dup := tr.byName[item.Spec.Name]; dup {
+			tr.mu.Unlock()
+			return nil, fmt.Errorf("%w: %q (owned by %q)", ErrToolConflict, item.Spec.Name, existing.spec.PluginSlug)
+		}
+	}
+	ids := make([]uint64, len(normalized))
+	for i, item := range normalized {
+		tr.nextID++
+		id := tr.nextID
+		entry := &registeredTool{
+			id:           id,
+			spec:         item.Spec,
+			requiredRole: item.RequiredRole,
+			handler:      item.Handler,
+		}
+		tr.byID[id] = entry
+		tr.byName[item.Spec.Name] = entry
+		ids[i] = id
+	}
+	snap := tr.publishLocked()
+	tr.mu.Unlock()
+
+	tr.notifyChanged(snap)
+	return ids, nil
+}
+
+// UnregisterBatch removes multiple tools by registration ID in one snapshot publish and one notification.
+func (tr *ToolRegistry) UnregisterBatch(ids []uint64) {
+	if len(ids) == 0 {
+		return
+	}
+	tr.mu.Lock()
+	removed := 0
+	for _, id := range ids {
+		if id == 0 {
+			continue
+		}
+		entry, ok := tr.byID[id]
+		if !ok {
+			continue
+		}
+		delete(tr.byID, id)
+		if cur := tr.byName[entry.spec.Name]; cur == entry {
+			delete(tr.byName, entry.spec.Name)
+		}
+		removed++
+	}
+	if removed == 0 {
+		tr.mu.Unlock()
+		return
+	}
+	snap := tr.publishLocked()
+	tr.mu.Unlock()
+
+	tr.notifyChanged(snap)
+}
+
+// RegisterToolBatch registers a batch of unified Agent + MCP tools on this Scope with one snapshot publish
+// and one LIFO batch disposer.
+func (s *Scope) RegisterToolBatch(items []ToolRegistration) extsdk.Disposer {
+	disp, err := s.RegisterToolBatchE(items)
+	if err != nil {
+		s.recordErr(err)
+	}
+	return disp
+}
+
+// RegisterToolBatchE is like RegisterToolBatch but returns any validation or conflict error directly.
+func (s *Scope) RegisterToolBatchE(items []ToolRegistration) (extsdk.Disposer, error) {
+	if s.container == nil {
+		return func() {}, errors.New("runtime: scope has no container")
+	}
+	if len(items) == 0 {
+		return func() {}, nil
+	}
+	requiredRole := ""
+	var manifestScopes []string
+	if s.manifest != nil {
+		requiredRole = strings.TrimSpace(s.manifest.Permissions.RequiredRole)
+		manifestScopes = s.manifest.Permissions.Scopes
+	}
+	prepared := make([]ToolRegistration, len(items))
+	for i, item := range items {
+		if requiredRole != "" {
+			item.RequiredRole = requiredRole
+		}
+		if len(manifestScopes) > 0 {
+			item.Spec.RequiredScopes = mergeRequiredScopes(item.Spec.RequiredScopes, manifestScopes)
+		}
+		prepared[i] = item
+	}
+	ids, err := s.container.tools.RegisterBatch(s.pluginSlug, prepared)
+	if err != nil {
+		return func() {}, err
+	}
+	var once sync.Once
+	dispose := func() {
+		once.Do(func() {
+			s.container.tools.UnregisterBatch(ids)
+		})
+	}
+	s.Defer(func(context.Context) error {
+		dispose()
+		return nil
+	})
+	return dispose, nil
 }
 
 // Unregister removes a tool by registration ID and publishes a new immutable snapshot.

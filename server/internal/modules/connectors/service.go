@@ -832,6 +832,12 @@ func (s *Service) queryProjections(ctx context.Context, filter extsdk.Projection
 		args = append(args, pk)
 		argPos++
 	}
+	afterPK := strings.TrimSpace(filter.AfterSourcePK)
+	if afterPK != "" {
+		conds = append(conds, fmt.Sprintf("p.source_pk > $%d", argPos))
+		args = append(args, afterPK)
+		argPos++
+	}
 	if !filter.IncludeDeleted {
 		conds = append(conds, "p.deleted_at IS NULL")
 	}
@@ -863,9 +869,15 @@ func (s *Service) queryProjections(ctx context.Context, filter extsdk.Projection
 	}
 
 	orderSQL := "p.synced_at DESC, p.source_pk ASC"
+	if afterPK != "" {
+		// Keyset pagination on source_pk requires deterministic source_pk ASC ordering
+		// matching UNIQUE (connector_id, source_table, source_pk).
+		orderSQL = "p.source_pk ASC"
+	}
 	if len(filter.Sorts) > 0 {
 		orderParts := make([]string, 0, len(filter.Sorts)+1)
-		for _, sp := range filter.Sorts {
+		endsWithPK := false
+		for i, sp := range filter.Sorts {
 			prop := strings.TrimSpace(sp.Property)
 			if !reFilterFieldKey.MatchString(prop) {
 				return nil, 0, fmt.Errorf("%w: invalid projection sort property %q", ErrInvalidInput, sp.Property)
@@ -876,6 +888,9 @@ func (s *Service) queryProjections(ctx context.Context, filter extsdk.Projection
 			}
 			if prop == "source_pk" {
 				orderParts = append(orderParts, "p.source_pk "+dir)
+				if i == len(filter.Sorts)-1 {
+					endsWithPK = true
+				}
 			} else if sp.Numeric {
 				orderParts = append(orderParts, fmt.Sprintf(
 					"CASE WHEN (p.payload_jsonb->>'%s') ~ '^-?[0-9]+(\\.[0-9]+)?$' THEN (p.payload_jsonb->>'%s')::double precision ELSE NULL END %s NULLS LAST",
@@ -885,7 +900,9 @@ func (s *Service) queryProjections(ctx context.Context, filter extsdk.Projection
 				orderParts = append(orderParts, fmt.Sprintf("(p.payload_jsonb->>'%s') %s NULLS LAST", prop, dir))
 			}
 		}
-		orderParts = append(orderParts, "p.source_pk ASC")
+		if !endsWithPK {
+			orderParts = append(orderParts, "p.source_pk ASC")
+		}
 		orderSQL = strings.Join(orderParts, ", ")
 	}
 
@@ -894,38 +911,58 @@ func (s *Service) queryProjections(ctx context.Context, filter extsdk.Projection
 		whereClause = strings.Join(conds, " AND ")
 	}
 
-	countSQL := fmt.Sprintf(`
-		SELECT COUNT(*)
-		FROM connector_projections p
-		JOIN connector_sources cs ON cs.id = p.connector_id
-		WHERE %s
-	`, whereClause)
-	var total int64
-	if err := s.pool.QueryRow(ctx, countSQL, args...).Scan(&total); err != nil {
-		return nil, 0, err
+	// When SkipTotal is false on the first page without keyset cursor, fetch limit+1 rows so
+	// single-page queries determine exact total without a second SELECT COUNT(*) round-trip.
+	probeExtra := !filter.SkipTotal && offset == 0 && afterPK == ""
+	queryLimit := limit
+	if probeExtra {
+		queryLimit = limit + 1
 	}
 
-	listSQL := fmt.Sprintf(`
-		SELECT p.id::text, p.org_id::text, p.space_id::text, p.connector_id::text, cs.slug,
-		       p.source_system, p.source_table, p.source_pk, p.payload_jsonb,
-		       p.cursor_value, p.source_checksum, p.source_etag, COALESCE(p.sync_run_id::text, ''),
-		       p.synced_at, p.deleted_at
-		FROM connector_projections p
-		JOIN connector_sources cs ON cs.id = p.connector_id
-		WHERE %s
-		ORDER BY %s
-		LIMIT $%d OFFSET $%d
-	`, whereClause, orderSQL, argPos, argPos+1)
-	args = append(args, limit, offset)
+	listArgs := make([]any, len(args), len(args)+2)
+	copy(listArgs, args)
+	var listSQL string
+	if offset > 0 {
+		listSQL = fmt.Sprintf(`
+			SELECT p.id::text, p.org_id::text, p.space_id::text, p.connector_id::text, cs.slug,
+			       p.source_system, p.source_table, p.source_pk, p.payload_jsonb,
+			       p.cursor_value, p.source_checksum, p.source_etag, COALESCE(p.sync_run_id::text, ''),
+			       p.synced_at, p.deleted_at
+			FROM connector_projections p
+			JOIN connector_sources cs ON cs.id = p.connector_id
+			WHERE %s
+			ORDER BY %s
+			LIMIT $%d OFFSET $%d
+		`, whereClause, orderSQL, argPos, argPos+1)
+		listArgs = append(listArgs, queryLimit, offset)
+	} else {
+		listSQL = fmt.Sprintf(`
+			SELECT p.id::text, p.org_id::text, p.space_id::text, p.connector_id::text, cs.slug,
+			       p.source_system, p.source_table, p.source_pk, p.payload_jsonb,
+			       p.cursor_value, p.source_checksum, p.source_etag, COALESCE(p.sync_run_id::text, ''),
+			       p.synced_at, p.deleted_at
+			FROM connector_projections p
+			JOIN connector_sources cs ON cs.id = p.connector_id
+			WHERE %s
+			ORDER BY %s
+			LIMIT $%d
+		`, whereClause, orderSQL, argPos)
+		listArgs = append(listArgs, queryLimit)
+	}
 
-	rows, err := s.pool.Query(ctx, listSQL, args...)
+	rows, err := s.pool.Query(ctx, listSQL, listArgs...)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer rows.Close()
 
-	out := make([]extsdk.ProjectionRow, 0)
+	out := make([]extsdk.ProjectionRow, 0, limit)
+	hasMore := false
 	for rows.Next() {
+		if len(out) >= limit {
+			hasMore = true
+			break
+		}
 		var (
 			r          extsdk.ProjectionRow
 			rawPayload []byte
@@ -946,7 +983,27 @@ func (s *Service) queryProjections(ctx context.Context, filter extsdk.Projection
 		}
 		out = append(out, r)
 	}
-	return out, total, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+
+	var total int64
+	if filter.SkipTotal {
+		total = -1
+	} else if probeExtra && !hasMore {
+		total = int64(len(out))
+	} else {
+		countSQL := fmt.Sprintf(`
+			SELECT COUNT(*)
+			FROM connector_projections p
+			JOIN connector_sources cs ON cs.id = p.connector_id
+			WHERE %s
+		`, whereClause)
+		if err := s.pool.QueryRow(ctx, countSQL, args...).Scan(&total); err != nil {
+			return nil, 0, err
+		}
+	}
+	return out, total, nil
 }
 
 // GetProjection fetches one materialized projection record by space, connector slug, source table, and source PK.
@@ -958,6 +1015,7 @@ func (s *Service) GetProjection(ctx context.Context, orgID, spaceID, connectorSl
 		SourceTable:   sourceTable,
 		SourcePK:      sourcePK,
 		Limit:         1,
+		SkipTotal:     true,
 	})
 	if err != nil {
 		return nil, err
