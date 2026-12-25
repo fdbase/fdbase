@@ -168,7 +168,7 @@ prepare_data_dir() {
     printf '[dry-run] chown -R %s:%s %s\n' "$FDBASED_USER" "$FDBASED_USER" "$DATA_DIR"
     printf '[dry-run] chown %s:%s %s/{spaces,sessions,runtime,runtime/sessions,runtime/supervisor,runtime/tokens,shared-cache,skills}\n' \
       "$FDBASED_USER" "$AGENT_USER" "$DATA_DIR"
-    printf '[dry-run] chmod 0700 %s/{backups,blobs,meetings,agents,refinery,refinery/.cache,cache/assets,cache/blobs}\n' "$DATA_DIR"
+    printf '[dry-run] chmod 0700 %s/{backups,blobs,agents,refinery,refinery/.cache,cache/assets,cache/blobs}\n' "$DATA_DIR"
     printf '[dry-run] chmod 0750 %s/{cache,cache/updates,git,runtime,runtime/tokens,runtime/git,runtime/pids,shared-cache,skills,brand,apps,trusted-esm}\n' "$DATA_DIR"
     printf '[dry-run] chmod 0770 %s/{spaces,sessions,runtime/sessions,runtime/supervisor}\n' "$DATA_DIR"
   elif id -u "$FDBASED_USER" >/dev/null 2>&1; then
@@ -187,7 +187,6 @@ prepare_data_dir() {
     chmod 0700 \
       "${DATA_DIR}/backups" \
       "${DATA_DIR}/blobs" \
-      "${DATA_DIR}/meetings" \
       "${DATA_DIR}/agents" \
       "${DATA_DIR}/refinery" \
       "${DATA_DIR}/refinery/.cache" \

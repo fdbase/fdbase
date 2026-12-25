@@ -31,14 +31,13 @@ func shortUDSSocketPath(t testing.TB) string {
 
 func echoPluginHandler(ctx context.Context, method string, params json.RawMessage, attachments []wire.AttachmentRef) (json.RawMessage, []wire.AttachmentRef, error) {
 	switch method {
-	case wire.MethodPluginHealth, wire.MethodChannelHealth, wire.MethodNodeHealth:
+	case wire.MethodPluginHealth:
 		b, _ := json.Marshal(extsdk.HealthStatus{Healthy: true, State: "ready", Message: "ok"})
 		return b, nil, nil
 	case wire.MethodToolList:
 		b, _ := json.Marshal([]extsdk.ToolSpec{{Name: "echo", Description: "echo tool", RiskLevel: extsdk.RiskL0}})
 		return b, nil, nil
-	case wire.MethodToolCall, wire.MethodResourceResolve, wire.MethodSearchQuery, wire.MethodEventDeliver,
-		wire.MethodChannelOutbound, wire.MethodChannelInbound, wire.MethodNodeExec:
+	case wire.MethodToolInvoke, wire.MethodResourceResolve, wire.MethodSearchQuery, wire.MethodEventDeliver:
 		return params, attachments, nil
 	default:
 		return nil, nil, &wire.RPCError{Code: wire.CodeMethodNotFound, Message: "unknown: " + method}
@@ -93,15 +92,13 @@ func TestWireV2_UDS_AllPrimitivesAndAttachments(t *testing.T) {
 		t.Fatalf("unexpected health status: %+v", st)
 	}
 
-	// 3. tool.list, tool.call, resource.resolve, search.query, event.deliver, channel.*, node.*
+	// 3. Canonical wire v2 primitives: tool.list, tool.invoke, resource.resolve, search.query, event.deliver
 	for _, method := range []string{
 		wire.MethodToolList,
-		wire.MethodToolCall,
+		wire.MethodToolInvoke,
 		wire.MethodResourceResolve,
 		wire.MethodSearchQuery,
 		wire.MethodEventDeliver,
-		wire.MethodChannelOutbound,
-		wire.MethodNodeExec,
 	} {
 		payload := json.RawMessage(`{"ping":"pong"}`)
 		att := wire.AttachmentRef{
@@ -137,7 +134,7 @@ func TestWireV2_UDS_AllPrimitivesAndAttachments(t *testing.T) {
 	}
 }
 
-func TestWireV2_ReverseWS_AndChannelNodeCompatibility(t *testing.T) {
+func TestWireV2_ReverseWS_CanonicalAndLegacyRejected(t *testing.T) {
 	ctx := context.Background()
 	hub := wire.NewHub(wire.HubOptions{})
 	defer func() { _ = hub.Close() }()
@@ -158,7 +155,8 @@ func TestWireV2_ReverseWS_AndChannelNodeCompatibility(t *testing.T) {
 		t.Fatal("expected unauthorized DialWS to fail")
 	}
 
-	// Valid token connects and registers using legacy `channel.register` alias.
+	// Valid token connects; legacy channel.register/node.register aliases are rejected (-32601),
+	// while canonical plugin.register + tool.invoke succeed.
 	client, err := wire.DialWS(ctx, wsURL, "secret-tok", wire.PeerOptions{Handler: echoPluginHandler})
 	if err != nil {
 		t.Fatalf("DialWS failed: %v", err)
@@ -166,13 +164,18 @@ func TestWireV2_ReverseWS_AndChannelNodeCompatibility(t *testing.T) {
 	defer func() { _ = client.Close() }()
 
 	regPayload, _ := json.Marshal(wire.RegisterParams{PluginSlug: "channel-feishu", Version: "1.0.0"})
-	if _, _, err := client.Call(ctx, wire.MethodChannelRegister, regPayload); err != nil {
-		t.Fatalf("channel.register failed: %v", err)
+	for _, legacy := range []string{"channel.register", "node.register"} {
+		if _, _, err := client.Call(ctx, legacy, regPayload); err == nil {
+			t.Fatalf("expected retired legacy alias %q to be rejected", legacy)
+		}
+	}
+	if _, _, err := client.Call(ctx, wire.MethodPluginRegister, regPayload); err != nil {
+		t.Fatalf("plugin.register failed: %v", err)
 	}
 
-	res, _, err := hub.Call(ctx, "channel-feishu", wire.MethodToolCall, json.RawMessage(`{"tool":"send_card"}`))
+	res, _, err := hub.Call(ctx, "channel-feishu", wire.MethodToolInvoke, json.RawMessage(`{"tool":"send_card"}`))
 	if err != nil || string(res) != `{"tool":"send_card"}` {
-		t.Fatalf("WS tool.call failed: res=%s err=%v", res, err)
+		t.Fatalf("WS tool.invoke failed: res=%s err=%v", res, err)
 	}
 }
 
@@ -245,19 +248,25 @@ func TestWireV2_PluginHealthHeartbeat(t *testing.T) {
 		t.Fatalf("unexpected empty plugin.health ack: %+v err=%v", emptyAck, err)
 	}
 
-	// 4. Legacy alias `channel.health` also maps to plugin.health heartbeat.
+	// 4. Retired legacy health aliases (`channel.health` / `node.health`) are rejected;
+	// canonical `plugin.health` reports degraded status.
 	healthyFalse := false
 	degradedParams, _ := json.Marshal(wire.HealthReportParams{
 		Healthy: &healthyFalse,
 		State:   "degraded",
 		Message: "upstream slow",
 	})
-	if _, _, err := client.Call(ctx, wire.MethodChannelHealth, degradedParams); err != nil {
-		t.Fatalf("channel.health heartbeat failed: %v", err)
+	for _, legacy := range []string{"channel.health", "node.health"} {
+		if _, _, err := client.Call(ctx, legacy, degradedParams); err == nil {
+			t.Fatalf("expected retired legacy alias %q to be rejected", legacy)
+		}
+	}
+	if _, _, err := client.Call(ctx, wire.MethodPluginHealth, degradedParams); err != nil {
+		t.Fatalf("plugin.health degraded heartbeat failed: %v", err)
 	}
 	st, ok = hub.LastReportedHealth("ext-heartbeat")
 	if !ok || st.Healthy || st.State != "degraded" || st.Message != "upstream slow" {
-		t.Fatalf("expected degraded LastReportedHealth after channel.health, got ok=%v st=%+v", ok, st)
+		t.Fatalf("expected degraded LastReportedHealth after plugin.health, got ok=%v st=%+v", ok, st)
 	}
 
 	// 5. Bidirectional host -> plugin CheckHealth still works.
@@ -305,7 +314,7 @@ func TestWireV2_RPCCancelPropagation(t *testing.T) {
 
 	client, err := wire.DialUDS(ctx, sock, wire.PeerOptions{
 		Handler: func(reqCtx context.Context, method string, _ json.RawMessage, _ []wire.AttachmentRef) (json.RawMessage, []wire.AttachmentRef, error) {
-			if method == wire.MethodToolCall {
+			if method == wire.MethodToolInvoke {
 				close(handlerStarted)
 				<-reqCtx.Done()
 				close(handlerCanceled)
@@ -327,7 +336,7 @@ func TestWireV2_RPCCancelPropagation(t *testing.T) {
 	callCtx, cancel := context.WithCancel(ctx)
 	callDone := make(chan error, 1)
 	go func() {
-		_, _, err := hub.Call(callCtx, "cancel-plug", wire.MethodToolCall, json.RawMessage(`{"slow":true}`))
+		_, _, err := hub.Call(callCtx, "cancel-plug", wire.MethodToolInvoke, json.RawMessage(`{"slow":true}`))
 		callDone <- err
 	}()
 
@@ -473,7 +482,7 @@ func TestWireV2_UDS_P95Latency(t *testing.T) {
 	payload := json.RawMessage(`{"tool":"vfs_grep","args":{"q":"func main"}}`)
 	// Warmup
 	for i := 0; i < 20; i++ {
-		if _, _, err := hub.Call(ctx, "lat-plug", wire.MethodToolCall, payload); err != nil {
+		if _, _, err := hub.Call(ctx, "lat-plug", wire.MethodToolInvoke, payload); err != nil {
 			t.Fatalf("warmup call: %v", err)
 		}
 	}
@@ -482,7 +491,7 @@ func TestWireV2_UDS_P95Latency(t *testing.T) {
 	samples := make([]time.Duration, N)
 	for i := 0; i < N; i++ {
 		start := time.Now()
-		if _, _, err := hub.Call(ctx, "lat-plug", wire.MethodToolCall, payload); err != nil {
+		if _, _, err := hub.Call(ctx, "lat-plug", wire.MethodToolInvoke, payload); err != nil {
 			t.Fatalf("call %d: %v", i, err)
 		}
 		samples[i] = time.Since(start)
@@ -546,14 +555,14 @@ func BenchmarkWireV2_UDS_vs_WS(b *testing.B) {
 
 			payload := makePayload(payloadSize)
 			// Warmup
-			if _, _, err := hub.Call(ctx, "bench-plug", wire.MethodToolCall, payload); err != nil {
+			if _, _, err := hub.Call(ctx, "bench-plug", wire.MethodToolInvoke, payload); err != nil {
 				b.Fatalf("warmup: %v", err)
 			}
 
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
-				if _, _, err := hub.Call(ctx, "bench-plug", wire.MethodToolCall, payload); err != nil {
+				if _, _, err := hub.Call(ctx, "bench-plug", wire.MethodToolInvoke, payload); err != nil {
 					b.Fatalf("call: %v", err)
 				}
 			}

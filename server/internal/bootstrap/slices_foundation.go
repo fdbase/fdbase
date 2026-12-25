@@ -26,6 +26,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
 	"github.com/fdbase/fdbase/server/internal/ext/bridge"
 	"github.com/fdbase/fdbase/server/internal/ext/contracts"
+	"github.com/fdbase/fdbase/server/internal/ext/imcard"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	"github.com/fdbase/fdbase/server/internal/modules/channels"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
@@ -199,7 +200,7 @@ func sliceChannels() BuiltinSlice {
 				s.Defer(func(context.Context) error { _ = wsHub.Close(); return nil })
 				pwaKey, _ := st.Vault.DeriveKey(platformcrypto.DomainAppHMAC, 32)
 				chSvc = channels.NewService(channels.ServiceConfig{
-					Store: channels.NewStore(st.DBMgr.Pooled(), st.Vault), Hub: wsHub, WebhookVerifier: bridge.NewWebhookVerifier(), EventBus: st.EventBus,
+					Store: channels.NewStore(st.DBMgr.Pooled(), st.Vault), Hub: wsHub, WebhookVerifier: imcard.NewWebhookVerifier(), EventBus: st.EventBus,
 					Locker: drivers.NewMemoryLocker(), InboundSink: &ChannelInboundAdapter{
 						VFS: resolveService(st, CapKBVFS), Refinery: resolveService(st, CapRefineryTrigger),
 					},

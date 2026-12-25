@@ -245,13 +245,10 @@ func (e *p1TestEnv) doJSON(t *testing.T, method, path string, body any) (*http.R
 	return resp, raw
 }
 
-func TestP1_ConfigLoad_RefineryAndASREnvVars(t *testing.T) {
+func TestP1_ConfigLoad_RefineryEnvVars(t *testing.T) {
 	t.Setenv("FDBASE_REFINERY_URL", "http://127.0.0.1:5001")
 	t.Setenv("FDBASE_REFINERY_API_KEY", "ref-key-test")
 	t.Setenv("FDBASE_REFINERY_ENGINE", "Docling")
-	t.Setenv("FDBASE_ASR_URL", "http://127.0.0.1:8000")
-	t.Setenv("FDBASE_ASR_API_KEY", "asr-key-test")
-	t.Setenv("FDBASE_ASR_MODEL", "whisper-large-v3")
 
 	cfg := config.Load()
 	if cfg.RefineryURL != "http://127.0.0.1:5001" {
@@ -262,15 +259,6 @@ func TestP1_ConfigLoad_RefineryAndASREnvVars(t *testing.T) {
 	}
 	if cfg.RefineryEngine != "docling" {
 		t.Fatalf("expected lowercased RefineryEngine=docling, got %q", cfg.RefineryEngine)
-	}
-	if cfg.ASRURL != "http://127.0.0.1:8000" {
-		t.Fatalf("unexpected ASRURL=%q", cfg.ASRURL)
-	}
-	if cfg.ASRAPIKey != "asr-key-test" {
-		t.Fatalf("unexpected ASRAPIKey=%q", cfg.ASRAPIKey)
-	}
-	if cfg.ASRModel != "whisper-large-v3" {
-		t.Fatalf("unexpected ASRModel=%q", cfg.ASRModel)
 	}
 }
 

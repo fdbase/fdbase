@@ -87,7 +87,7 @@ helm upgrade --install fdbase ./deploy/helm/fdbase \
 | `upgradeHook.enabled` | Run `helm.sh/hook: pre-upgrade` Job (`fdbased --migrate-only` over Direct DSN) | `true` |
 | `pdb.enabled` | Force PodDisruptionBudget creation (auto-enabled when `replicaCount > 1` or `ha.enabled`) | `false` |
 | `lifecycle.preStopSleepSeconds` | Pre-stop drain delay (seconds) before SIGTERM | `5` |
-| `config.profile` | Declarative module profile (`minimal` \| `base` \| `fde` \| `workspace` \| `enterprise`) | `"enterprise"` |
+| `config.profile` | Declarative module profile (`minimal` \| `base` \| `fde` \| `workspace` \| `enterprise`) | `"fde"` |
 | `config.patchFile` | Optional YAML patch overlay path (`FDBASE_PATCH_FILE`) | `""` |
 | `config.trustedProxies` | Trusted reverse-proxy CIDRs/IPs (`FDBASE_TRUSTED_PROXIES`) | `""` |
 | `config.requireDualUid` | Enforce Dual-UID isolation (`FDBASE_REQUIRE_DUAL_UID`) | `true` |

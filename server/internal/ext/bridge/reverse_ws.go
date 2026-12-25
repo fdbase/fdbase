@@ -14,6 +14,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
 
+	"github.com/fdbase/fdbase/server/internal/ext/imcard"
 	extwire "github.com/fdbase/fdbase/server/internal/ext/wire"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
@@ -25,13 +26,13 @@ const (
 	HeaderPluginToken = extwire.HeaderPluginToken
 
 	// Plugin -> Control Plane JSON-RPC 2.0 methods.
-	MethodChannelRegister = extwire.MethodChannelRegister
-	MethodChannelInbound  = extwire.MethodChannelInbound
-	MethodChannelPing     = extwire.MethodChannelPing
+	MethodChannelRegister = "channel.register"
+	MethodChannelInbound  = "channel.inbound"
+	MethodChannelPing     = "channel.ping"
 
 	// Control Plane -> Plugin JSON-RPC 2.0 methods.
-	MethodChannelOutbound = extwire.MethodChannelOutbound
-	MethodChannelHealth   = extwire.MethodChannelHealth
+	MethodChannelOutbound = "channel.outbound"
+	MethodChannelHealth   = "channel.health"
 
 	DefaultPluginHeartbeatInterval = 25 * time.Second
 	DefaultPluginStaleTimeout      = 90 * time.Second
@@ -180,42 +181,42 @@ type ConnectedPluginInfo struct {
 	Version      string         `json:"version,omitempty"`
 	Capabilities []string       `json:"capabilities,omitempty"`
 	Adapters     []string       `json:"adapters,omitempty"`
-	CardCap      CardCapability `json:"card_capability"`
+	CardCap      imcard.CardCapability `json:"card_capability"`
 	ConnectedAt  time.Time      `json:"connected_at"`
 	LastSeenAt   time.Time      `json:"last_seen_at"`
 }
 
 // ResolveCardCapabilityFromTags translates capability tags advertised in registration
 // into a concrete CardCapability for 3-tier degradation.
-func ResolveCardCapabilityFromTags(tags []string) CardCapability {
+func ResolveCardCapabilityFromTags(tags []string) imcard.CardCapability {
 	if len(tags) == 0 {
-		return CardCapability{
-			Tier:                  TierInlineButtons,
+		return imcard.CardCapability{
+			Tier:                  imcard.TierInlineButtons,
 			SupportsInlineButtons: true,
 			SupportsUpdate:        true,
 			MaxCallbackBytes:      extsdk.MaxCallbackTokenBytes,
 		}
 	}
-	cap := CardCapability{MaxCallbackBytes: extsdk.MaxCallbackTokenBytes}
+	cap := imcard.CardCapability{MaxCallbackBytes: extsdk.MaxCallbackTokenBytes}
 	hasPlaintextOnly := false
 	for _, raw := range tags {
 		tag := strings.ToLower(strings.TrimSpace(raw))
 		switch tag {
 		case "native_card", "cards":
 			cap.SupportsNativeCard = true
-			cap.Tier = TierNativeCard
+			cap.Tier = imcard.TierNativeCard
 		case "inline_buttons", "buttons":
 			cap.SupportsInlineButtons = true
 			if cap.Tier == "" {
-				cap.Tier = TierInlineButtons
+				cap.Tier = imcard.TierInlineButtons
 			}
 		case "plaintext_command", "plaintext":
 			hasPlaintextOnly = true
 		case "update", "update_card", "supports_update":
 			cap.SupportsUpdate = true
 		default:
-			if d := CardDialect(tag); d != "" {
-				if _, registered := DefaultCardDialectRegistry().Lookup(d); registered {
+			if d := imcard.CardDialect(tag); d != "" {
+				if _, registered := imcard.DefaultCardDialectRegistry().Lookup(d); registered {
 					cap.Dialect = d
 				}
 			}
@@ -224,13 +225,13 @@ func ResolveCardCapabilityFromTags(tags []string) CardCapability {
 	if cap.Tier == "" {
 		switch {
 		case cap.SupportsNativeCard:
-			cap.Tier = TierNativeCard
+			cap.Tier = imcard.TierNativeCard
 		case cap.SupportsInlineButtons:
-			cap.Tier = TierInlineButtons
+			cap.Tier = imcard.TierInlineButtons
 		case hasPlaintextOnly:
-			cap.Tier = TierPlaintextCommand
+			cap.Tier = imcard.TierPlaintextCommand
 		default:
-			cap.Tier = TierInlineButtons
+			cap.Tier = imcard.TierInlineButtons
 			cap.SupportsInlineButtons = true
 		}
 	}
@@ -305,7 +306,7 @@ type pluginConn struct {
 
 	metaMu      sync.RWMutex
 	info        ConnectedPluginInfo
-	adapterCaps map[string]CardCapability
+	adapterCaps map[string]imcard.CardCapability
 }
 
 func (pc *pluginConn) snapshot() ConnectedPluginInfo {
@@ -323,8 +324,8 @@ func (pc *pluginConn) snapshot() ConnectedPluginInfo {
 	return cp
 }
 
-func (pc *pluginConn) adapterCapability(adapter string) (CardCapability, bool) {
-	key := NormalizeAdapterRouteKey(adapter)
+func (pc *pluginConn) adapterCapability(adapter string) (imcard.CardCapability, bool) {
+	key := imcard.NormalizeAdapterRouteKey(adapter)
 	pc.metaMu.RLock()
 	cap, ok := pc.adapterCaps[key]
 	pc.metaMu.RUnlock()
@@ -450,7 +451,7 @@ func (h *ReverseWSHub) AcceptPlugin(w http.ResponseWriter, r *http.Request, slug
 			ConnectedAt: sess.connectedAt,
 			LastSeenAt:  sess.connectedAt,
 		},
-		adapterCaps: make(map[string]CardCapability),
+		adapterCaps: make(map[string]imcard.CardCapability),
 	}
 
 	h.mu.Lock()
@@ -584,7 +585,7 @@ func (h *ReverseWSHub) handleChannelRegister(ctx context.Context, pc *pluginConn
 		pc.info.Adapters = append([]string(nil), p.Adapters...)
 	}
 	for adp, tags := range p.AdapterCapabilities {
-		key := NormalizeAdapterRouteKey(adp)
+		key := imcard.NormalizeAdapterRouteKey(adp)
 		if key != "" {
 			cap := ResolveCardCapabilityFromTags(tags)
 			pc.adapterCaps[key] = cap
@@ -800,17 +801,17 @@ func (h *ReverseWSHub) IsConnected(slug string) bool {
 }
 
 // PluginCapability returns the CardCapability derived from the plugin's registration or adapter manifest.
-func (h *ReverseWSHub) PluginCapability(slug string) (CardCapability, bool) {
+func (h *ReverseWSHub) PluginCapability(slug string) (imcard.CardCapability, bool) {
 	pc, err := h.getLiveConn(slug)
 	if err != nil {
-		return CardCapability{}, false
+		return imcard.CardCapability{}, false
 	}
 	snap := pc.snapshot()
 	if !strings.EqualFold(snap.Slug, strings.TrimSpace(slug)) && len(snap.Adapters) > 1 {
 		if cap, ok := pc.adapterCapability(slug); ok {
 			return cap, true
 		}
-		if cap, ok := ResolveAdapterCardCapability(slug); ok {
+		if cap, ok := imcard.ResolveAdapterCardCapability(slug); ok {
 			return cap, true
 		}
 	}
@@ -934,14 +935,14 @@ func (h *ReverseWSHub) getLiveConn(slug string) (*pluginConn, error) {
 		return pc, nil
 	}
 
-	if targetKey := NormalizeAdapterRouteKey(slug); targetKey != "" {
+	if targetKey := imcard.NormalizeAdapterRouteKey(slug); targetKey != "" {
 		now := time.Now().UTC()
 		for _, cand := range candidates {
 			if now.Sub(cand.sess.lastSeen()) > h.staleTimeout {
 				continue
 			}
 			for _, adp := range cand.snapshot().Adapters {
-				if NormalizeAdapterRouteKey(adp) == targetKey {
+				if imcard.NormalizeAdapterRouteKey(adp) == targetKey {
 					return cand, nil
 				}
 			}

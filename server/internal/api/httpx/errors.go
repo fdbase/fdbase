@@ -22,7 +22,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
 	coreops "github.com/fdbase/fdbase/server/internal/core/ops"
-	"github.com/fdbase/fdbase/server/internal/ext/bridge"
+	"github.com/fdbase/fdbase/server/internal/ext/imcard"
 	platformjobs "github.com/fdbase/fdbase/server/internal/platform/jobs"
 	"github.com/fdbase/fdbase/server/internal/platform/netsec"
 	"github.com/fdbase/fdbase/server/internal/storage"
@@ -149,8 +149,8 @@ func mapErrStatusAndCode(err error) (int, string) {
 		errors.Is(err, gateway.ErrRunTokenInvalid),
 		errors.Is(err, gateway.ErrRunTokenExpired),
 		errors.Is(err, gateway.ErrRunTokenRevoked),
-		errors.Is(err, bridge.ErrInvalidSignature),
-		errors.Is(err, bridge.ErrTimestampOutOfWindow):
+		errors.Is(err, imcard.ErrInvalidSignature),
+		errors.Is(err, imcard.ErrTimestampOutOfWindow):
 		return http.StatusUnauthorized, "AUTH_UNAUTHORIZED"
 	case errors.Is(err, auth.ErrPasswordChangeRequired):
 		return http.StatusForbidden, "AUTH_PASSWORD_CHANGE_REQUIRED"
@@ -190,7 +190,7 @@ func mapErrStatusAndCode(err error) (int, string) {
 		errors.Is(err, auth.ErrConflict),
 		errors.Is(err, gateway.ErrConflict),
 		errors.Is(err, gateway.ErrSettingsConflict),
-		errors.Is(err, bridge.ErrDuplicateDelivery),
+		errors.Is(err, imcard.ErrDuplicateDelivery),
 		errors.Is(err, platformjobs.ErrNotDiscarded),
 		errors.Is(err, platformjobs.ErrDuplicateJob):
 		return http.StatusConflict, "CONFLICT"

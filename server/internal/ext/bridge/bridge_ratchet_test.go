@@ -12,7 +12,7 @@ import (
 // and IM card/dialect/permission/HMAC logic remains cleanly isolated inside internal/ext/imcard.
 func TestLegacyBridgeLOCRatchet(t *testing.T) {
 	const (
-		maxTotalNonTestLOC = 3300 // slimmer WS-RPC + ComputeNode Hub + thin imcard_aliases.go
+		maxTotalNonTestLOC = 3150 // slimmer WS-RPC + ComputeNode Hub (imcard_aliases.go retired)
 		maxLegacyWSRPCLOC  = 1400 // reverse_ws.go + ws_rpc.go combined ceiling
 	)
 
@@ -22,6 +22,7 @@ func TestLegacyBridgeLOCRatchet(t *testing.T) {
 		"adapter_registry.go":      true,
 		"group_perm.go":            true,
 		"hmac.go":                  true,
+		"imcard_aliases.go":        true,
 	}
 
 	entries, err := os.ReadDir(".")

@@ -1372,7 +1372,6 @@ export const zhCN = {
   "devStudio.tab.apps": "应用与积木",
   "devStudio.tab.skillsMcp": "技能与 MCP",
   "devStudio.tab.erpCompute": "ERP 与算力",
-  "devStudio.tab.sqpkg": "行业套件 SQPKG",
   "devStudio.extensions.title": "已注册开放扩展清单",
   "devStudio.extensions.subtitle":
     "来自宿主扩展注册表（/api/v1/extensions）的 8 大官方独立模块与外部扩展运行态。",
@@ -1535,25 +1534,6 @@ export const zhCN = {
   "devStudio.compute.status.online": "在线",
   "devStudio.compute.status.draining": "排空中",
   "devStudio.compute.status.offline": "离线",
-  "devStudio.sqpkg.title": "行业套件一键导出与导入（.sqpkg.zip）",
-  "devStudio.sqpkg.subtitle":
-    "纯声明式脱敏行业包：导出空间目录骨架、多维表 Schema、应用与技能；导入时硬拒二进制可执行文件与恶意社工指令。",
-  "devStudio.sqpkg.spaceLabel": "目标资料库",
-  "devStudio.sqpkg.exportTitle": "导出当前空间为 .sqpkg.zip",
-  "devStudio.sqpkg.exportDesc":
-    "打包为纯声明式行业套件，自动剔除密钥与敏感运行态数据，便于行业精装交付与复用。",
-  "devStudio.sqpkg.exportBtn": "一键导出 .sqpkg.zip",
-  "devStudio.sqpkg.exporting": "正在打包导出…",
-  "devStudio.sqpkg.exportSuccess": "已导出行业套件 {{filename}}",
-  "devStudio.sqpkg.importTitle": "上传并安检导入 .sqpkg.zip",
-  "devStudio.sqpkg.importDesc":
-    "自动执行零二进制魔数校验（拒 ELF / Mach-O / PE）与 SKILL.md 社工静态扫描。",
-  "devStudio.sqpkg.pickZip": "选择 .sqpkg.zip 文件并导入",
-  "devStudio.sqpkg.importing": "正在校验与导入…",
-  "devStudio.sqpkg.importSuccess": "套件通过零二进制与社工安检，导入成功！",
-  "devStudio.sqpkg.importBlocked": "安全校验未通过，导入已拦截",
-  "devStudio.sqpkg.zeroBinaryPass": "零二进制可执行文件校验通过",
-  "devStudio.sqpkg.skillScanPass": "社工与恶意命令静态扫描通过",
 
   // OS Shell, Command Palette, ErrorBoundary & Hub 100x
   "nav.expandSidebar": "展开侧边栏",
@@ -1926,9 +1906,6 @@ export const zhCN = {
   "devStudio.erp.safetyLimits": "安全限额与超时（{{rows}} 行 · {{timeout}}ms）",
   "devStudio.mcp.unreachableHint": "服务不可达，请检查端点地址与认证令牌后重试。",
   "devStudio.mcp.advancedOptions": "高阶选项（工具暴露策略与认证令牌）",
-  "devStudio.sqpkg.exportFailedTitle": "导出套件失败",
-  "devStudio.sqpkg.pkgLabel": "套件包",
-  "devStudio.sqpkg.summaryLabel": "摘要",
 
   // Hub / SourceBboxViewer / CollabDrawer UX Polish
   "tables.sourceViewer.zoomOut": "缩小图片",

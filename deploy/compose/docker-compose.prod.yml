@@ -51,7 +51,7 @@ x-fdbase-env: &fdbase-env
   FDBASE_DATA_DIR: /data
   FDBASE_WEB_DIST_DIR: /app/web/dist
   FDBASE_PI_BIN: pi
-  FDBASE_PROFILE: ${FDBASE_PROFILE:-enterprise}
+  FDBASE_PROFILE: ${FDBASE_PROFILE:-fde}
   FDBASE_PATCH_FILE: ${FDBASE_PATCH_FILE:-}
   FDBASE_PUBLIC_URL: ${FDBASE_PUBLIC_URL:-http://localhost:8080}
   # Comma-separated trusted reverse-proxy IPs/CIDRs (prefer exact proxy IPs, e.g. "127.0.0.1/32,<proxy-ip>/32") for X-Forwarded-Proto/For

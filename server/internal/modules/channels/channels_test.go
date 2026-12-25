@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/fdbase/fdbase/server/internal/ext/bridge"
+	"github.com/fdbase/fdbase/server/internal/ext/imcard"
 	platformcrypto "github.com/fdbase/fdbase/server/internal/platform/crypto"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	"github.com/fdbase/fdbase/server/internal/storage"
@@ -454,14 +455,14 @@ func TestService_EndToEnd_Broadcast_ReverseWS_500msAck_UpdateCard_AndWebhook(t *
 	if len(results) != 3 {
 		t.Fatalf("expected 3 broadcast targets (channel-email, channel-feishu, telegram-bot), got %+v", results)
 	}
-	tiers := map[string]bridge.CardTier{}
+	tiers := map[string]imcard.CardTier{}
 	for _, r := range results {
 		if !r.OK {
 			t.Fatalf("broadcast target %s failed: %s", r.Slug, r.Error)
 		}
 		tiers[r.Slug] = r.Tier
 	}
-	if tiers["channel-feishu"] != bridge.TierNativeCard || tiers["telegram-bot"] != bridge.TierInlineButtons || tiers["channel-email"] != bridge.TierPlaintextCommand {
+	if tiers["channel-feishu"] != imcard.TierNativeCard || tiers["telegram-bot"] != imcard.TierInlineButtons || tiers["channel-email"] != imcard.TierPlaintextCommand {
 		t.Fatalf("unexpected 3-tier degradation mapping: %+v", tiers)
 	}
 
@@ -538,7 +539,7 @@ func TestService_EndToEnd_Broadcast_ReverseWS_500msAck_UpdateCard_AndWebhook(t *
 		SenderHandle:      "U_FINANCE",
 		ContentMarkdown:   "/驳回 ffff11112222 超出预算",
 	})
-	ts, sig := bridge.SignWebhookAt(slackSecret, time.Now().UTC(), rejectBody)
+	ts, sig := imcard.SignWebhookAt(slackSecret, time.Now().UTC(), rejectBody)
 	whAck, err := svc.VerifyAndHandleWebhook(ctx, "slack-webhook", ts, sig, "slack-dlv-1", rejectBody)
 	if err != nil {
 		t.Fatalf("VerifyAndHandleWebhook plaintext reject failed: %v", err)
@@ -547,7 +548,7 @@ func TestService_EndToEnd_Broadcast_ReverseWS_500msAck_UpdateCard_AndWebhook(t *
 		t.Fatalf("expected decided/rejected ACK, got %+v", whAck)
 	}
 	// Duplicate webhook delivery must be blocked by HMAC verifier dedupe.
-	if _, err := svc.VerifyAndHandleWebhook(ctx, "slack-webhook", ts, sig, "slack-dlv-1", rejectBody); !errors.Is(err, bridge.ErrDuplicateDelivery) {
+	if _, err := svc.VerifyAndHandleWebhook(ctx, "slack-webhook", ts, sig, "slack-dlv-1", rejectBody); !errors.Is(err, imcard.ErrDuplicateDelivery) {
 		t.Fatalf("expected ErrDuplicateDelivery on redelivery, got %v", err)
 	}
 
@@ -569,7 +570,7 @@ func TestService_EndToEnd_Broadcast_ReverseWS_500msAck_UpdateCard_AndWebhook(t *
 			},
 		},
 	})
-	ts2, sig2 := bridge.SignWebhookAt(slackSecret, time.Now().UTC(), inboundBody)
+	ts2, sig2 := imcard.SignWebhookAt(slackSecret, time.Now().UTC(), inboundBody)
 	inAck, err := svc.VerifyAndHandleWebhook(ctx, "slack-webhook", ts2, sig2, "slack-dlv-2", inboundBody)
 	if err != nil {
 		t.Fatalf("VerifyAndHandleWebhook inbound attachment failed: %v", err)
@@ -703,17 +704,17 @@ func TestService_MultiAdapterBroadcast_3TierDegradation_AndSourceDriverNormaliza
 	if len(results) != 7 {
 		t.Fatalf("expected 7 broadcast results from channel-all, got %d: %+v", len(results), results)
 	}
-	tierBySlug := make(map[string]bridge.CardTier, len(results))
+	tierBySlug := make(map[string]imcard.CardTier, len(results))
 	for _, r := range results {
 		if !r.OK {
 			t.Fatalf("broadcast target %s failed: %s", r.Slug, r.Error)
 		}
 		tierBySlug[r.Slug] = r.Tier
 	}
-	if tierBySlug["channel-slack"] != bridge.TierNativeCard ||
-		tierBySlug["channel-telegram"] != bridge.TierInlineButtons ||
-		tierBySlug["channel-whatsapp-cloud"] != bridge.TierInlineButtons ||
-		tierBySlug["channel-wechat-clawbot"] != bridge.TierPlaintextCommand {
+	if tierBySlug["channel-slack"] != imcard.TierNativeCard ||
+		tierBySlug["channel-telegram"] != imcard.TierInlineButtons ||
+		tierBySlug["channel-whatsapp-cloud"] != imcard.TierInlineButtons ||
+		tierBySlug["channel-wechat-clawbot"] != imcard.TierPlaintextCommand {
 		t.Fatalf("unexpected 3-tier mapping across channel-all: %+v", tierBySlug)
 	}
 	for _, adp := range allAdapters {
@@ -730,7 +731,7 @@ func TestService_MultiAdapterBroadcast_3TierDegradation_AndSourceDriverNormaliza
 			targetErrCh <- err
 			return
 		}
-		if !res.OK || res.Tier != bridge.TierInlineButtons {
+		if !res.OK || res.Tier != imcard.TierInlineButtons {
 			targetErrCh <- fmt.Errorf("unexpected targeted result: %+v", res)
 			return
 		}

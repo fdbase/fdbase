@@ -63,9 +63,6 @@ func collectEventEmits(params *RegisterParams) []string {
 	if params.Manifest != nil && params.Manifest.Events != nil {
 		return params.Manifest.Events.Emits
 	}
-	if params.LegacyManifest != nil && params.LegacyManifest.Events != nil {
-		return params.LegacyManifest.Events.Emits
-	}
 	return nil
 }
 

@@ -195,7 +195,6 @@ func TestEnsureDataDirsPreservesStrictPermissions(t *testing.T) {
 	strictControlPlaneOnly := []string{
 		"blobs",
 		"backups",
-		"meetings",
 		"agents",
 		"refinery",
 		"refinery/.cache",

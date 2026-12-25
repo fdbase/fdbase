@@ -92,7 +92,7 @@ config:
   webDistDir: /app/web/dist
   piBin: pi
   # Declarative module profile (minimal | base | fde | workspace | enterprise) & optional YAML patch path
-  profile: "enterprise"
+  profile: "fde"
   patchFile: ""
   publicUrl: http://fdbase.local
   # Comma-separated trusted reverse-proxy IPs/CIDRs (e.g. "10.0.0.0/8" or exact ingress controller pod CIDR)

@@ -845,13 +845,6 @@ func pluginHasLLMPermission(regMeta RegisterParams) bool {
 			}
 		}
 	}
-	if regMeta.LegacyManifest != nil {
-		for _, s := range regMeta.LegacyManifest.Permissions.Scopes {
-			if isLLMScope(s) {
-				return true
-			}
-		}
-	}
 	for _, c := range regMeta.Capabilities {
 		if isLLMScope(c) {
 			return true

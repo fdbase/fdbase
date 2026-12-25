@@ -16,7 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/fdbase/fdbase/server/internal/ext/bridge"
+	"github.com/fdbase/fdbase/server/internal/ext/imcard"
 	"github.com/fdbase/fdbase/server/internal/platform/netsec"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
 	"github.com/fdbase/fdbase/server/pkg/extsdk"
@@ -469,7 +469,7 @@ func TestService_Gateway_TestChannel_AndSendCardToChannel(t *testing.T) {
 	var whStatus = http.StatusOK
 	var whSigSeen string
 	whServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		whSigSeen = r.Header.Get(bridge.HeaderSignature)
+		whSigSeen = r.Header.Get(imcard.HeaderSignature)
 		w.WriteHeader(whStatus)
 	}))
 	t.Cleanup(whServer.Close)
@@ -501,7 +501,7 @@ func TestService_Gateway_TestChannel_AndSendCardToChannel(t *testing.T) {
 		Summary:      "Deploy v2",
 		FallbackText: "Deploy v2",
 	}
-	if _, err := svc.SendCardToChannel(ctx, orgID, "ch-wh-ready", "", nil); !errors.Is(err, bridge.ErrNilCard) {
+	if _, err := svc.SendCardToChannel(ctx, orgID, "ch-wh-ready", "", nil); !errors.Is(err, imcard.ErrNilCard) {
 		t.Fatalf("expected ErrNilCard, got %v", err)
 	}
 	if _, err := svc.SendCardToChannel(ctx, orgID, "", "", card); !errors.Is(err, ErrInvalidInput) {

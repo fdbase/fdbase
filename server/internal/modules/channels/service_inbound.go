@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/fdbase/fdbase/server/internal/ext/bridge"
+	"github.com/fdbase/fdbase/server/internal/ext/imcard"
 	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 )
 
@@ -226,7 +227,7 @@ func (s *Service) handlePluginEventInternal(ctx context.Context, slug string, ev
 
 	case EventTypeInboundMessage:
 		// Check for plaintext approval commands (/批准 <shortID> / /驳回 <shortID> / /approve / /reject).
-		if decision, shortID, cmdNote, isCmd := bridge.ParsePlaintextCommand(ev.ContentMarkdown); isCmd {
+		if decision, shortID, cmdNote, isCmd := imcard.ParsePlaintextCommand(ev.ContentMarkdown); isCmd {
 			s.mu.RLock()
 			decider := s.decider
 			s.mu.RUnlock()
@@ -464,12 +465,12 @@ func (s *Service) resolveInboundChannelMeta(ctx context.Context, slug, channelHi
 		candidates = append(candidates, c)
 	}
 
-	if norm := bridge.NormalizeAdapterRouteKey(channelHint); norm != "" {
+	if norm := imcard.NormalizeAdapterRouteKey(channelHint); norm != "" {
 		addCand("channel-" + norm)
 		addCand(norm)
 	}
 	addCand(channelHint)
-	if norm := bridge.NormalizeAdapterRouteKey(sourceDriver); norm != "" {
+	if norm := imcard.NormalizeAdapterRouteKey(sourceDriver); norm != "" {
 		addCand("channel-" + norm)
 		addCand(norm)
 	}

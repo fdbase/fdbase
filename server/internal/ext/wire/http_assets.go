@@ -291,12 +291,6 @@ func hasStaticAssetsCapability(slug string, params *RegisterParams) bool {
 			}
 		}
 	}
-	if params.LegacyManifest != nil && params.LegacyManifest.Contributes.App != nil {
-		bp := strings.TrimSpace(params.LegacyManifest.Contributes.App.BasePath)
-		if bp == appPrefix || strings.HasPrefix(bp, appPrefix+"/") {
-			return true
-		}
-	}
 	return false
 }
 

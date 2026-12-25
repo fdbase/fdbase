@@ -331,7 +331,7 @@ runcmd:
     FDBASE_DATA_DIR=/var/lib/fdbase
     FDBASE_WEB_DIST_DIR=/usr/share/fdbase/web
     FDBASE_PI_BIN=pi
-    FDBASE_PROFILE=enterprise
+    FDBASE_PROFILE=fde
     FDBASE_PATCH_FILE=
     FDBASE_TRUSTED_PROXIES=
     FDBASE_GATEWAY_URL=http://127.0.0.1:8080

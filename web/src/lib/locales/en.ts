@@ -1431,7 +1431,6 @@ export const en: TranslationDict = {
   "devStudio.tab.apps": "Apps & Tone Blocks",
   "devStudio.tab.skillsMcp": "Skills & MCP",
   "devStudio.tab.erpCompute": "ERP & Compute",
-  "devStudio.tab.sqpkg": "Industry Kits (SQPKG)",
   "devStudio.extensions.title": "Registered Open Extensions",
   "devStudio.extensions.subtitle":
     "Live inventory of official optional modules and external extensions from /api/v1/extensions.",
@@ -1598,25 +1597,6 @@ export const en: TranslationDict = {
   "devStudio.compute.status.online": "Online",
   "devStudio.compute.status.draining": "Draining",
   "devStudio.compute.status.offline": "Offline",
-  "devStudio.sqpkg.title": "Industry Kits Export & Import (.sqpkg.zip)",
-  "devStudio.sqpkg.subtitle":
-    "Pure declarative sanitized packages: export folder skeletons, table schemas, apps, and skills; imports reject executables and malicious commands.",
-  "devStudio.sqpkg.spaceLabel": "Target Vault",
-  "devStudio.sqpkg.exportTitle": "Export Current Vault as .sqpkg.zip",
-  "devStudio.sqpkg.exportDesc":
-    "Generates a declarative industry kit stripped of secrets and runtime credentials for turnkey delivery.",
-  "devStudio.sqpkg.exportBtn": "Export .sqpkg.zip",
-  "devStudio.sqpkg.exporting": "Packaging…",
-  "devStudio.sqpkg.exportSuccess": "Exported industry kit {{filename}}",
-  "devStudio.sqpkg.importTitle": "Upload & Verify .sqpkg.zip",
-  "devStudio.sqpkg.importDesc":
-    "Runs zero-binary magic inspection (blocks ELF / Mach-O / PE) and SKILL.md social-engineering static scanning.",
-  "devStudio.sqpkg.pickZip": "Choose .sqpkg.zip to Import",
-  "devStudio.sqpkg.importing": "Verifying & importing…",
-  "devStudio.sqpkg.importSuccess": "Package passed zero-binary & security checks and imported!",
-  "devStudio.sqpkg.importBlocked": "Import blocked by security gate",
-  "devStudio.sqpkg.zeroBinaryPass": "Zero executable binaries verified",
-  "devStudio.sqpkg.skillScanPass": "SKILL.md static security scan passed",
 
   // OS Shell, Command Palette, ErrorBoundary & Hub 100x
   "nav.expandSidebar": "Expand sidebar",
@@ -2000,9 +1980,6 @@ export const en: TranslationDict = {
   "devStudio.mcp.unreachableHint":
     "Server unreachable. Check endpoint URL and auth token, then retry.",
   "devStudio.mcp.advancedOptions": "Advanced Options (Tool Exposure & Auth Token)",
-  "devStudio.sqpkg.exportFailedTitle": "Export Failed",
-  "devStudio.sqpkg.pkgLabel": "Package",
-  "devStudio.sqpkg.summaryLabel": "Summary",
 
   // Hub / SourceBboxViewer / CollabDrawer UX Polish
   "tables.sourceViewer.zoomOut": "Zoom out",

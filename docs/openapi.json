@@ -35658,7 +35658,7 @@
             "description": "Error"
           }
         },
-        "summary": "List 3 builtin channels and v1.0 plugin channels with redacted credential masks",
+        "summary": "List configured external plugin channels with redacted credential masks",
         "tags": [
           "Channels"
         ]
@@ -35697,7 +35697,7 @@
             "description": "Error"
           }
         },
-        "summary": "Register a builtin or external Channel Plugin Protocol v1.0 channel",
+        "summary": "Register an external channel plugin (Reverse WS or Mode B HMAC Webhook)",
         "tags": [
           "Channels"
         ]

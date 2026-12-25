@@ -185,7 +185,6 @@ var StandardDataDirs = []string{
 	"cache/updates",
 	"refinery",
 	"refinery/.cache",
-	"meetings",
 	"sessions",
 	"agents",
 	"runtime",
@@ -257,11 +256,6 @@ type Config struct {
 	RefineryAPIKey string
 	RefineryEngine string
 
-	// External OpenAI-compatible ASR (Whisper) settings for mod-meetings.
-	ASRURL    string
-	ASRAPIKey string
-	ASRModel  string
-
 	// Dev Studio L2/L3 artifacts and PG17 backups.
 	AppsDir    string
 	BackupsDir string
@@ -281,7 +275,7 @@ type Config struct {
 	CrashReportEnabled *bool
 	IngestURL          string
 
-	// Cordis declarative profile & patch overlay (minimal | workspace | enterprise).
+	// Cordis declarative profile & patch overlay (minimal | base | fde | workspace | enterprise).
 	Profile   string
 	PatchFile string
 
@@ -348,9 +342,6 @@ func Load() Config {
 		RefineryURL:             envFirstNonEmpty("FDBASE_REFINERY_URL"),
 		RefineryAPIKey:          envFirstNonEmpty("FDBASE_REFINERY_API_KEY"),
 		RefineryEngine:          strings.ToLower(envFirstOrDefault("auto", "FDBASE_REFINERY_ENGINE")),
-		ASRURL:                  envFirstNonEmpty("FDBASE_ASR_URL"),
-		ASRAPIKey:               envFirstNonEmpty("FDBASE_ASR_API_KEY"),
-		ASRModel:                envFirstOrDefault("whisper-1", "FDBASE_ASR_MODEL"),
 		AppsDir:                 envFirstNonEmpty("FDBASE_APPS_DIR"),
 		BackupsDir:              envFirstNonEmpty("FDBASE_BACKUPS_DIR"),
 		DeployMode:              DetectDeployMode(),
@@ -419,7 +410,7 @@ func (c Config) EffectivePluginSupervisorSocket() string {
 // subdirectory listed in StandardDataDirs so EnsureDataDirs never loosens hardened permissions.
 func StandardDataDirMode(sub string) os.FileMode {
 	switch sub {
-	case "blobs", "backups", "meetings", "agents", "refinery", "refinery/.cache", "cache/assets", "cache/blobs":
+	case "blobs", "backups", "agents", "refinery", "refinery/.cache", "cache/assets", "cache/blobs":
 		// Control-plane exclusive: zero group/world access for UID 10002.
 		return 0o700
 	case "spaces", "sessions", "runtime/sessions", "runtime/supervisor":
