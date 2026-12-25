@@ -2744,6 +2744,12 @@ export const en: TranslationDict = {
     "This approval has already been processed. Refresh to see the latest status.",
   "humanError.code.approvalExpired":
     "This approval request has expired and can no longer be processed.",
+  "humanError.code.approvalSelfApprovalForbidden":
+    "High-risk requests must be approved by another administrator.",
+  "humanError.code.approvalSelfConfirmRequired":
+    "This is a high-risk action. Complete the secondary confirmation before approving.",
+  "humanError.code.orgDowngradeRequiresSingleMember":
+    "Other active members still exist in this workspace. Disable extra members before switching to Personal mode.",
   "humanError.code.versionConflict":
     "This item was updated by someone else. Refresh to get the latest version before saving.",
   "humanError.code.fieldHasDependents":

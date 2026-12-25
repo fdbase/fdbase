@@ -362,9 +362,9 @@ export const extraOpsEn: Record<keyof typeof extraOpsZh, string> = {
   "ops.settings.ops.gdprEraseTarget": "Permanently erasing account: {{target}}",
   "ops.settings.team.empty": "No team members yet. Add a member below.",
   "ops.settings.team.invalidEmail": "Please enter a valid email address.",
-  "ops.settings.workspace.downgradeTitle": "Switch to Solo OPC mode",
+  "ops.settings.workspace.downgradeTitle": "Switch to Personal mode",
   "ops.settings.workspace.downgradeConfirm":
-    "Switching to Solo OPC mode hides the Team & Identity tab (members, space grants, and Enterprise OIDC SSO). Existing records remain stored.",
+    "Switching to Personal mode hides team management, space grants, audit logs, and enterprise sign-in. Existing records stay intact. Available only when 1 active member remains.",
   "ops.settings.workspace.downgradeBtn": "Switch mode",
   "ops.settings.team.usersTitle": "Team Members",
   "ops.settings.team.addUser": "Add Member",
@@ -393,7 +393,20 @@ export const extraOpsEn: Record<keyof typeof extraOpsZh, string> = {
   "ops.settings.team.tempPasswordBanner": "One-time temporary password (shown once)",
   "ops.settings.workspace.orgName": "Workspace name",
   "ops.settings.workspace.mode": "Workspace mode",
-  "ops.settings.workspace.upgradeEnterprise": "Switch to Enterprise",
+  "ops.settings.workspace.upgradeEnterprise": "Upgrade to Team mode",
+  "ops.settings.workspace.personalHint":
+    "Running in Personal mode. Upgrade to Team mode anytime to invite members and manage access.",
+  "ops.settings.workspace.enterpriseHint":
+    "Running in Team mode with multi-member collaboration, space access, and enterprise sign-in.",
+  "ops.settings.workspace.personalNavTitle": "Sidebar shortcuts",
+  "ops.settings.workspace.personalNavHint":
+    "Personal mode keeps navigation quiet by default. Pending approvals surface automatically, and you can pin optional entries here.",
+  "ops.settings.workspace.showApprovalsNav": "Pin Approvals",
+  "ops.settings.workspace.showApprovalsNavDesc":
+    "Always show Approvals in the sidebar to review past decisions",
+  "ops.settings.workspace.showDashboardNav": "Pin Dashboard",
+  "ops.settings.workspace.showDashboardNavDesc":
+    "Always show the overview dashboard in the sidebar",
   "ops.settings.team.requiredError": "Username and password are required",
   "ops.settings.grants.title": "Space Access Grants",
   "ops.settings.grants.space": "Space",

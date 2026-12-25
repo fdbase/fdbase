@@ -14,6 +14,7 @@ import {
   shellPluginRegistry,
   useVisibleShellSlots,
 } from "@/shell/plugin-registry";
+import { useOptionalShellAuth } from "@/shell/shell-hooks";
 import { resolveLocalizedSlotTitle } from "@/shell/slot-helpers";
 import { hasToneIRPayload, validateToneIRProps } from "@/shell/tone-ir";
 import type { FileEntry, SpaceSummary } from "@/types";
@@ -48,6 +49,7 @@ export interface SpaceRightPanelPayload {
 export interface SpacesRightCanvasProps {
   space: SpaceSummary;
   currentUserId?: string;
+  isPersonalMode?: boolean;
   isZh: boolean;
   effectiveRightPanel: RightPanelMode;
   activeFolderPath?: string;
@@ -186,6 +188,7 @@ function SpaceRightPanelSlotBody({
 export function SpacesRightCanvas({
   space,
   currentUserId,
+  isPersonalMode,
   isZh,
   effectiveRightPanel,
   activeFolderPath = "",
@@ -223,6 +226,8 @@ export function SpacesRightCanvas({
   onNavigateUri,
 }: SpacesRightCanvasProps) {
   const { t } = useI18n();
+  const shellAuth = useOptionalShellAuth();
+  const isPersonal = isPersonalMode ?? shellAuth?.isPersonalMode ?? false;
   const registeredRightPanels = useVisibleShellSlots<SpaceRightPanelPayload>("space.rightPanel");
   const cloudPanelSlot = useMemo(
     () => registeredRightPanels.find((slot) => slot.id === "space.panel.cloud"),
@@ -374,7 +379,11 @@ export function SpacesRightCanvas({
               spaceSlug={space.slug}
               relPath={activeRelPath}
               isZh={isZh}
-              onOpenAcl={(kind, targetPath) => setAclTarget({ kind, path: targetPath })}
+              onOpenAcl={
+                isPersonal
+                  ? undefined
+                  : (kind, targetPath) => setAclTarget({ kind, path: targetPath })
+              }
               onOpenVersions={onOpenVersions}
             />
           )}
@@ -404,8 +413,8 @@ export function SpacesRightCanvas({
                 onCreateStorefront={onCreateStorefront}
                 onFolderMetaUpdated={onFolderMetaUpdated}
                 onWashFile={onWashFile}
-                onOpenProposals={onOpenProposals}
-                onProposalsCreated={onProposalsCreated}
+                onOpenProposals={isPersonal ? undefined : onOpenProposals}
+                onProposalsCreated={isPersonal ? undefined : onProposalsCreated}
                 onNavigateUri={onNavigateUri}
               />
             </Suspense>
@@ -501,7 +510,7 @@ export function SpacesRightCanvas({
               />
             </section>
           ) : null}
-          {aclTarget && (
+          {!isPersonal && aclTarget && (
             <Suspense fallback={null}>
               <DocAclDialog
                 open={true}

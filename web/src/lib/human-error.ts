@@ -88,6 +88,13 @@ const ERROR_CODE_MAP: Record<string, CodeEntry> = {
   APPROVAL_TIMEOUT: ["network", "code.approvalTimeout", true],
   APPROVAL_ALREADY_DECIDED: ["conflict", "code.approvalAlreadyDecided", false],
   APPROVAL_EXPIRED: ["conflict", "code.approvalExpired", false],
+  APPROVAL_SELF_APPROVAL_FORBIDDEN: ["permission", "code.approvalSelfApprovalForbidden", false],
+  APPROVAL_SELF_CONFIRM_REQUIRED: ["validation", "code.approvalSelfConfirmRequired", false],
+  ORG_DOWNGRADE_REQUIRES_SINGLE_MEMBER: [
+    "conflict",
+    "code.orgDowngradeRequiresSingleMember",
+    false,
+  ],
   NOT_FOUND: ["notFound", "notFound", false],
   VERSION_CONFLICT: ["conflict", "code.versionConflict", false],
   FIELD_HAS_DEPENDENTS: ["conflict", "code.fieldHasDependents", false],

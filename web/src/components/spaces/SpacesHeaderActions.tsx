@@ -13,12 +13,14 @@ import { ToneButton } from "@/components/ui/button";
 import { TONE_ICON_STROKE } from "@/components/ui/icons";
 import { ToneTooltip } from "@/components/ui/tooltip";
 import { useI18n } from "@/lib/i18n";
+import { useOptionalShellAuth } from "@/shell/shell-hooks";
 
 export interface SpacesHeaderActionsProps {
   hasDirtyTextDraft: boolean;
   uploading: boolean;
   refreshing: boolean;
   hubEnabled: boolean;
+  isPersonalMode?: boolean;
   pendingProposalsCount?: number;
   onUpload: () => void;
   onNewFolder: () => void;
@@ -34,6 +36,7 @@ export function SpacesHeaderActions({
   uploading,
   refreshing,
   hubEnabled,
+  isPersonalMode,
   pendingProposalsCount = 0,
   onUpload,
   onNewFolder,
@@ -44,6 +47,10 @@ export function SpacesHeaderActions({
   onRefresh,
 }: SpacesHeaderActionsProps) {
   const { t } = useI18n();
+  const shellAuth = useOptionalShellAuth();
+  const isPersonal = isPersonalMode ?? shellAuth?.isPersonalMode ?? false;
+  const showProposalsTrigger =
+    Boolean(onOpenProposals) && (!isPersonal || pendingProposalsCount > 0);
 
   return (
     <div className="flex max-w-full flex-wrap items-center gap-1.5 sm:gap-2">
@@ -81,7 +88,7 @@ export function SpacesHeaderActions({
           {t("vault.askAssistant")}
         </ToneButton>
       )}
-      {onOpenProposals && (
+      {showProposalsTrigger && onOpenProposals && (
         <ToneButton
           variant={pendingProposalsCount > 0 ? "secondary" : "ghost"}
           size="sm"

@@ -389,7 +389,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		out.Body.SetupTokenRequired = strings.TrimSpace(h.SetupToken) != ""
 		if h.Auth == nil {
 			out.Body.Initialized = true
-			out.Body.Mode = coreauth.ModeOPC
+			out.Body.Mode = coreauth.DefaultOrgMode
 			out.Body.BaseCurrency = "USD"
 			out.Body.DefaultLocale = "en"
 			out.Body.DefaultTimezone = "UTC"
@@ -402,7 +402,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		out.Body.Initialized = st.Initialized
 		out.Body.OrgID = st.OrgID
 		out.Body.OrgName = st.OrgName
-		out.Body.Mode = st.Mode
+		out.Body.Mode = coreauth.NormalizeMode(st.Mode)
 		out.Body.BaseCurrency = st.BaseCurrency
 		out.Body.DefaultLocale = st.DefaultLocale
 		out.Body.DefaultTimezone = st.DefaultTimezone
@@ -604,7 +604,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 					ID:              httpx.DefaultOrgID,
 					Slug:            "default",
 					Name:            "FDBase Local",
-					Mode:            coreauth.ModeOPC,
+					Mode:            coreauth.DefaultOrgMode,
 					BaseCurrency:    "USD",
 					DefaultLocale:   "en",
 					DefaultTimezone: "UTC",
@@ -617,6 +617,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		out := &AuthMeOutput{}
 		out.Body.User = p.User
 		out.Body.Org = p.Org
+		out.Body.Org.Mode = coreauth.NormalizeMode(out.Body.Org.Mode)
 		out.Body.AuthMethod = p.AuthMethod
 		out.Body.SessionID = p.SessionID
 		out.Body.HasPassword = p.User.HasPassword
@@ -644,7 +645,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 				ID:              httpx.DefaultOrgID,
 				Slug:            "default",
 				Name:            "FDBase Local",
-				Mode:            coreauth.ModeOPC,
+				Mode:            coreauth.DefaultOrgMode,
 				BaseCurrency:    "USD",
 				DefaultLocale:   "en",
 				DefaultTimezone: "UTC",

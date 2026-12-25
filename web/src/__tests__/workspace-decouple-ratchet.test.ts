@@ -128,7 +128,7 @@ describe("ADR-0006 P5: Static decoupling ratchets across cross-view boundaries &
       );
     }
 
-    assert.match(builtinSrc, /import\.meta\.env\.VITE_FDBASE_PROFILE/);
+    assert.match(builtinSrc, /VITE_FDBASE_STRIP_WORKSPACE/);
     assert.match(builtinSrc, /builtin-plugins-workspace\.ts/);
     assert.match(builtinSrc, /id:\s*"settings\.tab\.channels"/);
     assert.match(builtinSrc, /slot:\s*"settings\.tab"/);
@@ -150,7 +150,7 @@ describe("ADR-0006 P5: Static decoupling ratchets across cross-view boundaries &
       "builtin-plugins-workspace.ts must keep all React.lazy() calls inside createWorkspaceShellPlugins()",
     );
 
-    assert.match(viteConfigSrc, /VITE_FDBASE_PROFILE/);
+    assert.match(viteConfigSrc, /VITE_FDBASE_STRIP_WORKSPACE/);
     assert.match(viteConfigSrc, /builtin-plugins-workspace/);
   });
 
@@ -452,11 +452,13 @@ describe("ADR-0006 P5: Runtime slot contracts, human-format timecode parity & SS
   });
 });
 
-describe("ADR-0006 P5: Compile-time VITE_FDBASE_PROFILE=fde zero-office-suite Vite build verification", () => {
-  it("emits ZERO office-suite chunks (HubView, MeetingsView, CalendarView, ProjectsView, AgentRoomWorkbench) and keeps main entry gzip <= 200 KB under VITE_FDBASE_PROFILE=fde", async () => {
-    const tmpOutDir = fs.mkdtempSync(path.join(os.tmpdir(), "fdbase-web-fde-build-"));
+describe("ADR-0006 P5 / Decision 4A: Single full lazy-loaded Web bundle + explicit VITE_FDBASE_STRIP_WORKSPACE=1 opt-in", () => {
+  it("ships single full lazy-loaded bundle by default (including fde profile) while keeping main entry gzip <= 200 KB, and strips workspace chunks only when VITE_FDBASE_STRIP_WORKSPACE=1", async () => {
+    const tmpOutDir = fs.mkdtempSync(path.join(os.tmpdir(), "fdbase-web-strip-build-"));
     const prevProfile = process.env.VITE_FDBASE_PROFILE;
-    process.env.VITE_FDBASE_PROFILE = "fde";
+    const prevStrip = process.env.VITE_FDBASE_STRIP_WORKSPACE;
+    delete process.env.VITE_FDBASE_PROFILE;
+    process.env.VITE_FDBASE_STRIP_WORKSPACE = "1";
 
     try {
       await viteBuild({
@@ -481,23 +483,23 @@ describe("ADR-0006 P5: Compile-time VITE_FDBASE_PROFILE=fde zero-office-suite Vi
       assert.deepEqual(
         leakedChunks,
         [],
-        `VITE_FDBASE_PROFILE=fde must emit ZERO office-suite chunks, but found: ${leakedChunks.join(", ")}`,
+        `VITE_FDBASE_STRIP_WORKSPACE=1 must emit ZERO office-suite chunks, but found: ${leakedChunks.join(", ")}`,
       );
 
       // Core data-foundation chunks must still be present and main entry gzip <= 200 KB
       const indexChunk = assetFiles.find((f) => /^index-.*\.js$/.test(f));
-      assert.ok(indexChunk, "Expected main entry index-*.js chunk in fde build");
+      assert.ok(indexChunk, "Expected main entry index-*.js chunk in stripped build");
       assert.ok(
         assetFiles.some((f) => /^SpacesView-.*\.js$/.test(f)),
-        "Expected SpacesView chunk in fde build",
+        "Expected SpacesView chunk in stripped build",
       );
       assert.ok(
         assetFiles.some((f) => /^TablesView-.*\.js$/.test(f)),
-        "Expected TablesView chunk in fde build",
+        "Expected TablesView chunk in stripped build",
       );
       assert.ok(
         assetFiles.some((f) => /^OntologyStudioView-.*\.js$/.test(f)),
-        "Expected OntologyStudioView chunk in fde build",
+        "Expected OntologyStudioView chunk in stripped build",
       );
 
       const indexGzipBytes = zlib.gzipSync(fs.readFileSync(path.join(assetsDir, indexChunk)), {
@@ -512,6 +514,11 @@ describe("ADR-0006 P5: Compile-time VITE_FDBASE_PROFILE=fde zero-office-suite Vi
         delete process.env.VITE_FDBASE_PROFILE;
       } else {
         process.env.VITE_FDBASE_PROFILE = prevProfile;
+      }
+      if (prevStrip === undefined) {
+        delete process.env.VITE_FDBASE_STRIP_WORKSPACE;
+      } else {
+        process.env.VITE_FDBASE_STRIP_WORKSPACE = prevStrip;
       }
       fs.rmSync(tmpOutDir, { recursive: true, force: true });
     }

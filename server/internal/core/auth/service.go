@@ -267,7 +267,7 @@ func (s *Service) verifyPassword(ctx context.Context, password, encodedHash stri
 // and returns the default organization's locale, currency, and mode metadata.
 func (s *Service) SetupStatus(ctx context.Context) (SetupStatus, error) {
 	status := SetupStatus{
-		Mode:            ModeEnterprise,
+		Mode:            DefaultOrgMode,
 		BaseCurrency:    "USD",
 		DefaultLocale:   "en",
 		DefaultTimezone: "UTC",
@@ -301,7 +301,7 @@ func (s *Service) SetupStatus(ctx context.Context) (SetupStatus, error) {
 	if err == nil {
 		status.OrgID = org.ID
 		status.OrgName = org.Name
-		status.Mode = org.Mode
+		status.Mode = NormalizeMode(org.Mode)
 		status.BaseCurrency = org.BaseCurrency
 		status.DefaultLocale = org.DefaultLocale
 		status.DefaultTimezone = org.DefaultTimezone
@@ -323,7 +323,7 @@ func (s *Service) Bootstrap(ctx context.Context, in BootstrapInput) (BootstrapRe
 
 	mode := strings.TrimSpace(strings.ToLower(in.Mode))
 	if mode == "" {
-		mode = ModeEnterprise
+		mode = DefaultOrgMode
 	}
 	if !ValidMode(mode) {
 		return BootstrapResult{}, fmt.Errorf("%w: mode must be opc or enterprise", ErrInvalidInput)
@@ -557,6 +557,20 @@ func (s *Service) UpdateOrganization(ctx context.Context, in UpdateOrganizationI
 			return Organization{}, fmt.Errorf("%w: invalid timezone %q", ErrInvalidInput, v)
 		}
 		timezonePtr = &v
+	}
+
+	if modePtr != nil && *modePtr == ModeOPC {
+		var activeUsers int64
+		if err := s.pool.QueryRow(ctx, `
+			SELECT COUNT(*)
+			FROM users
+			WHERE org_id = $1::uuid AND status = 'active'
+		`, orgID).Scan(&activeUsers); err != nil {
+			return Organization{}, mapPGError("count active organization members", err)
+		}
+		if activeUsers > 1 {
+			return Organization{}, ErrOrgDowngradeRequiresSingleMember
+		}
 	}
 
 	var org Organization
