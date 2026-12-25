@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/fdbase/fdbase/server/internal/api/httpx"
 	extruntime "github.com/fdbase/fdbase/server/internal/ext/runtime"
 	extwire "github.com/fdbase/fdbase/server/internal/ext/wire"
 )
@@ -39,12 +40,12 @@ func pluginStaticAssetsMiddleware(container *extruntime.Container) func(http.Han
 
 			if r.Method != http.MethodGet && r.Method != http.MethodHead {
 				w.Header().Set("Allow", "GET, HEAD")
-				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				httpx.WriteCodedStatusError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method not allowed")
 				return
 			}
 
 			if extwire.HasPathTraversal(r.URL.Path, r.URL.EscapedPath()) {
-				http.Error(w, "invalid asset path", http.StatusBadRequest)
+				httpx.WriteCodedStatusError(w, http.StatusBadRequest, "INVALID_ASSET_PATH", "invalid asset path")
 				return
 			}
 
