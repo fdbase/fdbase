@@ -380,12 +380,7 @@ func apiAuthGate(authSvc *auth.Service, publicURL, setupToken string, trustedPro
 				if _, hasBearer := auth.ExtractBearerToken(r); !hasBearer {
 					if c, err := r.Cookie(auth.SessionCookieName); err == nil && strings.TrimSpace(c.Value) != "" {
 						if csrfErr := auth.VerifySameOriginCSRF(r, publicURL, trustedProxies...); csrfErr != nil {
-							w.Header().Set("Content-Type", "application/json")
-							w.WriteHeader(http.StatusForbidden)
-							_ = json.NewEncoder(w).Encode(map[string]any{
-								"error":   "csrf_forbidden",
-								"message": "cross-origin state-changing request rejected",
-							})
+							httpx.WriteCodedStatusError(w, http.StatusForbidden, "AUTH_CSRF_MISMATCH", "csrf_forbidden: cross-origin state-changing request rejected")
 							return
 						}
 					}
@@ -1271,7 +1266,7 @@ func mountSPA(r chi.Router, distDir string, brandMgr *brand.Manager, allowedEntr
 	serveIndex := func(w http.ResponseWriter, req *http.Request) {
 		rawHTML, readErr := loadIndexHTML()
 		if readErr != nil {
-			http.Error(w, "failed to load index.html", http.StatusInternalServerError)
+			httpx.WriteJSONStatusError(w, http.StatusInternalServerError, "failed to load index.html")
 			return
 		}
 		var locale string

@@ -19,24 +19,26 @@ import (
 )
 
 func init() {
-	httpx.RegisterErrorMapper(func(err error) int {
+	httpx.RegisterCodedErrorMapper(func(err error) (int, string) {
 		switch {
 		case errors.Is(err, modontology.ErrForbidden):
-			return http.StatusForbidden
+			return http.StatusForbidden, "FORBIDDEN"
 		case errors.Is(err, modontology.ErrNotFound):
-			return http.StatusNotFound
+			return http.StatusNotFound, "NOT_FOUND"
 		case errors.Is(err, modontology.ErrConflict):
-			return http.StatusConflict
-		case errors.Is(err, modontology.ErrInvalidInput),
-			errors.Is(err, modontology.ErrPolicyViolation):
-			return http.StatusBadRequest
+			return http.StatusConflict, "CONFLICT"
+		case errors.Is(err, modontology.ErrPolicyViolation):
+			return http.StatusBadRequest, "ONTOLOGY_POLICY_VIOLATION"
+		case errors.Is(err, modontology.ErrInvalidInput):
+			return http.StatusBadRequest, "INVALID_INPUT"
 		case errors.Is(err, modontology.ErrValidationFailed):
-			return http.StatusUnprocessableEntity
-		case errors.Is(err, modontology.ErrDatabaseRequired),
-			errors.Is(err, modontology.ErrBackingUnavailable):
-			return http.StatusServiceUnavailable
+			return http.StatusUnprocessableEntity, "ONTOLOGY_VALIDATION_FAILED"
+		case errors.Is(err, modontology.ErrDatabaseRequired):
+			return http.StatusServiceUnavailable, "DATABASE_REQUIRED"
+		case errors.Is(err, modontology.ErrBackingUnavailable):
+			return http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE"
 		default:
-			return 0
+			return 0, ""
 		}
 	})
 }
@@ -52,35 +54,11 @@ var _ httpx.RouteRegistrar = (*Handler)(nil)
 
 func (h *Handler) RegisterRaw(chi.Router, httpx.StreamingMounter) {}
 
-func currentSDKPrincipal(ctx context.Context) extsdk.Principal {
-	p, ok := auth.PrincipalFromContext(ctx)
-	if !ok {
-		return extsdk.Principal{}
-	}
-	return extsdk.Principal{
-		UserID: p.User.ID,
-		OrgID:  p.Org.ID,
-		Role:   p.User.Role,
-		Scopes: append([]string(nil), p.Scopes...),
-		Attrs:  p.CloneAttrs(),
-	}
-}
-
 func (h *Handler) resolveAuthorizedSpace(ctx context.Context, slug, perm string) (storage.Space, error) {
 	if h.Ontology == nil {
-		return storage.Space{}, huma.Error503ServiceUnavailable("ontology engine is not active")
+		return storage.Space{}, httpx.ErrServiceUnavailable("ontology engine")
 	}
-	if h.Store == nil {
-		return storage.Space{}, huma.Error503ServiceUnavailable("storage backend is not configured")
-	}
-	sp, err := h.Store.GetSpaceBySlug(ctx, httpx.CurrentOrgID(ctx), slug)
-	if err != nil {
-		return storage.Space{}, httpx.MapErr(err)
-	}
-	if err := httpx.CheckSpacePermission(ctx, h.Auth, sp.ID, perm); err != nil {
-		return storage.Space{}, err
-	}
-	return sp, nil
+	return httpx.ResolveAuthorizedSpace(ctx, h.Auth, h.Store, slug, perm)
 }
 
 // --- Huma Input / Output Schemas ---
@@ -468,7 +446,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 				filters = append(filters, modontology.FilterClause{Property: k, Op: "eq", Value: in.Body.Where[k]})
 			}
 		}
-		res, err := h.Ontology.QueryObjects(ctx, sp.ID, sp.Slug, currentSDKPrincipal(ctx), modontology.QueryObjectsInput{
+		res, err := h.Ontology.QueryObjects(ctx, sp.ID, sp.Slug, httpx.CurrentSDKPrincipal(ctx), modontology.QueryObjectsInput{
 			Namespace:  in.Namespace,
 			ObjectType: in.ObjectType,
 			Filters:    filters,
@@ -494,7 +472,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		inst, err := h.Ontology.GetObject(ctx, sp.ID, sp.Slug, currentSDKPrincipal(ctx), in.Namespace, in.ObjectType, in.ObjectID)
+		inst, err := h.Ontology.GetObject(ctx, sp.ID, sp.Slug, httpx.CurrentSDKPrincipal(ctx), in.Namespace, in.ObjectType, in.ObjectID)
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}
@@ -512,7 +490,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		res, err := h.Ontology.TraverseLinks(ctx, sp.ID, sp.Slug, currentSDKPrincipal(ctx), modontology.TraverseLinksInput{
+		res, err := h.Ontology.TraverseLinks(ctx, sp.ID, sp.Slug, httpx.CurrentSDKPrincipal(ctx), modontology.TraverseLinksInput{
 			Namespace: in.Namespace,
 			LinkType:  in.LinkType,
 			LinkPath:  in.Body.LinkPath,
@@ -579,7 +557,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		res, err := h.Ontology.ExecuteAction(ctx, httpx.CurrentOrgID(ctx), sp.ID, sp.Slug, currentSDKPrincipal(ctx), modontology.ActionExecuteInput{
+		res, err := h.Ontology.ExecuteAction(ctx, httpx.CurrentOrgID(ctx), sp.ID, sp.Slug, httpx.CurrentSDKPrincipal(ctx), modontology.ActionExecuteInput{
 			Namespace:  in.Namespace,
 			ActionType: in.ActionType,
 			Parameters: in.Body.Parameters,
@@ -647,7 +625,7 @@ func (h *Handler) RegisterHuma(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		rec, err := h.Ontology.RollbackActionExecution(ctx, httpx.CurrentOrgID(ctx), sp.ID, in.ExecutionID, currentSDKPrincipal(ctx))
+		rec, err := h.Ontology.RollbackActionExecution(ctx, httpx.CurrentOrgID(ctx), sp.ID, in.ExecutionID, httpx.CurrentSDKPrincipal(ctx))
 		if err != nil {
 			return nil, httpx.MapErr(err)
 		}

@@ -23,6 +23,7 @@ import (
 	apiworkflows "github.com/fdbase/fdbase/server/internal/api/workflows"
 	"github.com/fdbase/fdbase/server/internal/compose"
 	"github.com/fdbase/fdbase/server/internal/compose/aiwiring"
+	"github.com/fdbase/fdbase/server/internal/compose/apibridge"
 	"github.com/fdbase/fdbase/server/internal/compose/meetingswire"
 	"github.com/fdbase/fdbase/server/internal/compose/providers"
 	"github.com/fdbase/fdbase/server/internal/compose/toolproviders"
@@ -79,7 +80,7 @@ func sliceAgentRooms() BuiltinSlice {
 				Auth:          st.AuthSvc,
 				Store:         st.Store,
 				AgentRooms:    svc,
-				Conversations: resolveService(st, CapConversationsService),
+				Conversations: apibridge.NewRoomConversations(resolveService(st, CapConversationsService)),
 			}))
 			return nil
 		},
@@ -239,7 +240,7 @@ func sliceProjects() BuiltinSlice {
 				Auth:       st.AuthSvc,
 				Store:      st.Store,
 				Projects:   svc,
-				KBSearch:   resolveService(st, CapKBSearch),
+				KBSearch:   apibridge.NewKBSearch(resolveService(st, CapKBSearch)),
 				KBEmbedder: qEmb,
 			}))
 			return nil
@@ -371,15 +372,11 @@ func sliceMeetings() BuiltinSlice {
 				Auth:     st.AuthSvc,
 				Store:    st.Store,
 				Meetings: svc,
-				KBVFS:    kbVFS,
-				Tables:   resolveService(st, CapTablesStore),
-				CheckProjectAccess: func(cCtx context.Context, proj *projects.Project, write bool) error {
-					ps, _ := extruntime.LookupOne(st.Container, CapProjectsService)
-					return apiprojects.CheckProjectAccess(cCtx, st.AuthSvc, ps, proj, write)
-				},
+				KBVFS:    apibridge.NewKBVFS(kbVFS),
+				Tables:   apibridge.NewTables(resolveService(st, CapTablesStore)),
 			}
 			extruntime.Inject(s, CapProjectsService, func(child *extruntime.Scope, ps *projects.Service) error {
-				meetingsHandler.SetProjects(ps)
+				meetingsHandler.SetProjects(apibridge.NewProjects(ps))
 				child.Defer(func(context.Context) error { meetingsHandler.SetProjects(nil); return nil })
 				return nil
 			})
@@ -628,11 +625,11 @@ func sliceDevStudio() BuiltinSlice {
 				Auth:           st.AuthSvc,
 				Store:          st.Store,
 				DevStudio:      svc,
-				Tables:         resolveService(st, CapTablesStore),
-				KBVFS:          resolveService(st, CapKBVFS),
+				Tables:         apibridge.NewTables(resolveService(st, CapTablesStore)),
+				KBVFS:          apibridge.NewKBVFS(resolveService(st, CapKBVFS)),
 			}
 			extruntime.Inject(s, CapWorkflowsService, func(child *extruntime.Scope, wf *workflows.Service) error {
-				devHandler.SetWorkflows(wf)
+				devHandler.SetWorkflows(apibridge.NewWorkflowExport(wf))
 				child.Defer(func(context.Context) error { devHandler.SetWorkflows(nil); return nil })
 				return nil
 			})

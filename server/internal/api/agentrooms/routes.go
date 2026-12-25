@@ -12,31 +12,34 @@ import (
 
 	"github.com/fdbase/fdbase/server/internal/api/httpx"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
-	coreconv "github.com/fdbase/fdbase/server/internal/modules/conversations"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	modagentrooms "github.com/fdbase/fdbase/server/internal/modules/agentrooms"
 	"github.com/fdbase/fdbase/server/internal/storage"
 )
 
 func init() {
-	httpx.RegisterErrorMapper(func(err error) int {
+	httpx.RegisterCodedErrorMapper(func(err error) (int, string) {
 		switch {
 		case errors.Is(err, modagentrooms.ErrExternalAgentBlocked):
-			return http.StatusForbidden
+			return http.StatusForbidden, "AGENTROOMS_EXTERNAL_AGENT_BLOCKED"
 		case errors.Is(err, modagentrooms.ErrNotFound):
-			return http.StatusNotFound
-		case errors.Is(err, modagentrooms.ErrConflict),
-			errors.Is(err, modagentrooms.ErrRoomStopped):
-			return http.StatusConflict
-		case errors.Is(err, modagentrooms.ErrLoopCircuitTripped),
-			errors.Is(err, modagentrooms.ErrBudgetExceeded):
-			return http.StatusTooManyRequests
+			return http.StatusNotFound, "NOT_FOUND"
+		case errors.Is(err, modagentrooms.ErrRoomStopped):
+			return http.StatusConflict, "AGENTROOMS_ROOM_STOPPED"
+		case errors.Is(err, modagentrooms.ErrConflict):
+			return http.StatusConflict, "CONFLICT"
+		case errors.Is(err, modagentrooms.ErrLoopCircuitTripped):
+			return http.StatusTooManyRequests, "AGENTROOMS_LOOP_CIRCUIT_TRIPPED"
+		case errors.Is(err, modagentrooms.ErrBudgetExceeded):
+			return http.StatusTooManyRequests, "QUOTA_EXCEEDED"
 		case errors.Is(err, modagentrooms.ErrImportTooLarge):
-			return http.StatusRequestEntityTooLarge
-		case errors.Is(err, modagentrooms.ErrInvalidInput),
-			errors.Is(err, modagentrooms.ErrUnsupportedFormat):
-			return http.StatusBadRequest
+			return http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE"
+		case errors.Is(err, modagentrooms.ErrUnsupportedFormat):
+			return http.StatusBadRequest, "UNSUPPORTED_FORMAT"
+		case errors.Is(err, modagentrooms.ErrInvalidInput):
+			return http.StatusBadRequest, "INVALID_INPUT"
 		default:
-			return 0
+			return 0, ""
 		}
 	})
 }
@@ -46,7 +49,7 @@ type Handler struct {
 	Auth          *auth.Service
 	Store         storage.Store
 	AgentRooms    *modagentrooms.Service
-	Conversations *coreconv.Service
+	Conversations contracts.RoomConversationLookupBridge
 }
 
 var _ httpx.RouteRegistrar = (*Handler)(nil)
@@ -377,8 +380,8 @@ func (h *Handler) RegisterHuma(api huma.API) {
 			}
 		}
 		if len(seqs) == 0 && h.Conversations != nil {
-			if msgs, mErr := h.Conversations.ListMessages(ctx, in.ID, 0, 200); mErr == nil && len(msgs) > 0 {
-				seqs = append(seqs, msgs[len(msgs)-1].Seq)
+			if msgSeqs, mErr := h.Conversations.ListMessageSeqs(ctx, in.ID, 200); mErr == nil && len(msgSeqs) > 0 {
+				seqs = append(seqs, msgSeqs[len(msgSeqs)-1])
 			}
 		}
 		if len(seqs) == 0 {

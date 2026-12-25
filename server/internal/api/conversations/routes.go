@@ -20,7 +20,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
 	coreops "github.com/fdbase/fdbase/server/internal/core/ops"
-	modagentrooms "github.com/fdbase/fdbase/server/internal/modules/agentrooms"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	coreconv "github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/platform/compute"
 	"github.com/fdbase/fdbase/server/internal/platform/ha"
@@ -59,7 +59,7 @@ type Handler struct {
 	Gateway            *gateway.Store
 	Audit              *coreops.AuditService
 	Conversations      *coreconv.Service
-	AgentRooms         *modagentrooms.Service
+	AgentRooms         contracts.AgentProfileLookupBridge
 	Compute            *compute.Service
 	HA                 *ha.ControlBus
 	CheckProjectAccess func(ctx context.Context, projectID, spaceID string) error
@@ -67,8 +67,8 @@ type Handler struct {
 	mu sync.RWMutex
 }
 
-// SetAgentRooms safely attaches or detaches the optional AgentRooms service across Cordis lifecycles.
-func (h *Handler) SetAgentRooms(s *modagentrooms.Service) {
+// SetAgentRooms safely attaches or detaches the optional AgentRooms bridge across Cordis lifecycles.
+func (h *Handler) SetAgentRooms(s contracts.AgentProfileLookupBridge) {
 	if h == nil {
 		return
 	}
@@ -77,7 +77,7 @@ func (h *Handler) SetAgentRooms(s *modagentrooms.Service) {
 	h.mu.Unlock()
 }
 
-func (h *Handler) agentRooms() *modagentrooms.Service {
+func (h *Handler) agentRooms() contracts.AgentProfileLookupBridge {
 	if h == nil {
 		return nil
 	}
@@ -289,23 +289,7 @@ func (h *Handler) checkProjectAccess(ctx context.Context, projectID, spaceID str
 }
 
 func (h *Handler) resolveSpaceModelPolicy(ctx context.Context, spaceID string) string {
-	spaceID = strings.TrimSpace(spaceID)
-	if spaceID == "" {
-		return coreconv.SpaceModelPolicyAny
-	}
-	if h.Gateway != nil {
-		if orgID := httpx.CurrentOrgID(ctx); orgID != "" {
-			if policy, err := h.Gateway.SpaceModelPolicy(ctx, orgID, spaceID); err == nil && strings.TrimSpace(policy) != "" {
-				return strings.TrimSpace(policy)
-			}
-		}
-	}
-	if ext, ok := h.Store.(storage.ExtendedStore); ok {
-		if policy, err := ext.GetSpaceModelPolicy(ctx, spaceID); err == nil && strings.TrimSpace(policy) != "" {
-			return strings.TrimSpace(policy)
-		}
-	}
-	return coreconv.SpaceModelPolicyAny
+	return httpx.ResolveSpaceModelPolicy(ctx, h.Gateway, h.Store, spaceID)
 }
 
 func (h *Handler) RegisterHuma(api huma.API) {
@@ -807,9 +791,9 @@ func (h *Handler) RegisterHuma(api huma.API) {
 				billingMode = strings.TrimSpace(prof.BillingMode)
 			}
 			if computeNodeSlug == "" {
-				computeNodeSlug = modagentrooms.ExtractTargetNodeSlug(prof.NodeSelector)
+				computeNodeSlug = prof.TargetNodeSlug
 			}
-			agentPolicy = buildAgentPolicyFromProfile(prof)
+			agentPolicy = buildAgentPolicyFromProfile(*prof)
 		}
 		if reqApproval := strings.TrimSpace(in.Body.ApprovalMode); reqApproval != "" {
 			if agentPolicy == nil {
@@ -1051,7 +1035,7 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
-func buildAgentPolicyFromProfile(prof modagentrooms.AgentProfile) *coreconv.AgentPolicy {
+func buildAgentPolicyFromProfile(prof contracts.AgentProfileBridgeSnapshot) *coreconv.AgentPolicy {
 	policy := &coreconv.AgentPolicy{
 		ProfileID:   prof.ID,
 		ProfileSlug: prof.Slug,
@@ -1163,7 +1147,7 @@ func buildExternalRunUsageRecord(conv coreconv.Conversation, run coreconv.AgentR
 
 func (h *Handler) handleConversationEvents(w http.ResponseWriter, r *http.Request) {
 	if h.Conversations == nil {
-		http.Error(w, "conversations service unavailable", http.StatusServiceUnavailable)
+		httpx.WriteJSONStatusError(w, http.StatusServiceUnavailable, "conversations service unavailable")
 		return
 	}
 	convID := chi.URLParam(r, "id")
@@ -1328,21 +1312,21 @@ func (h *Handler) abortConversationWithHA(ctx context.Context, conv coreconv.Con
 
 func (h *Handler) handleInternalClusterRunCancel(w http.ResponseWriter, r *http.Request) {
 	if h.HA == nil || h.Conversations == nil {
-		http.Error(w, "ha cluster cancel unavailable", http.StatusServiceUnavailable)
+		httpx.WriteJSONStatusError(w, http.StatusServiceUnavailable, "ha cluster cancel unavailable")
 		return
 	}
 	secret := strings.TrimSpace(h.HA.ClusterSecret())
 	if secret == "" {
-		http.Error(w, "cluster HMAC secret not configured", http.StatusServiceUnavailable)
+		httpx.WriteJSONStatusError(w, http.StatusServiceUnavailable, "cluster HMAC secret not configured")
 		return
 	}
 	if _, ok := ha.VerifyRequest(r, secret, time.Now().UTC(), ha.DefaultSignatureMaxSkew); !ok {
-		http.Error(w, "invalid cluster HMAC signature", http.StatusUnauthorized)
+		httpx.WriteJSONStatusError(w, http.StatusUnauthorized, "invalid cluster HMAC signature")
 		return
 	}
 	var req ha.InternalCancelRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&req); err != nil || strings.TrimSpace(req.ConversationID) == "" {
-		http.Error(w, "invalid cancel request", http.StatusBadRequest)
+		httpx.WriteJSONStatusError(w, http.StatusBadRequest, "invalid cancel request")
 		return
 	}
 	if err := h.Conversations.AbortConversation(r.Context(), strings.TrimSpace(req.ConversationID)); err != nil {
@@ -1363,7 +1347,7 @@ func (h *Handler) handleInternalClusterRunCancel(w http.ResponseWriter, r *http.
 func serveConversationDBTailSSE(w http.ResponseWriter, r *http.Request, convSvc *coreconv.Service, convID, userID string) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		httpx.WriteJSONStatusError(w, http.StatusInternalServerError, "streaming unsupported")
 		return
 	}
 

@@ -20,7 +20,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/fdbase/fdbase/server/internal/api/httpx"
+	"github.com/fdbase/fdbase/server/internal/compose/apibridge"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	modmeetings "github.com/fdbase/fdbase/server/internal/modules/meetings"
 	modprojects "github.com/fdbase/fdbase/server/internal/modules/projects"
@@ -186,7 +188,7 @@ func TestMeetingsErrorMapperAndPureHelpers(t *testing.T) {
 	// mapActionItemToTableData: full column match, first-text fallback, and empty-schema fallback
 	m := &modmeetings.Meeting{ID: "m1", SpaceSlug: "ops", Title: "Q4 Sync"}
 	ai := modmeetings.ActionItem{Title: "Ship release", Owner: "Alice", DueDate: "2026-10-01", Priority: "high", Status: "open", StartMS: 5000}
-	matched := mapActionItemToTableData(m, ai, []tables.Field{
+	matched := mapActionItemToTableData(m, ai, []contracts.TableBridgeField{
 		{FieldKey: "calc", Name: "Calc", Type: "formula"},
 		{FieldKey: "task", Name: "Task", Type: "text"},
 		{FieldKey: "owner", Name: "Owner", Type: "text"},
@@ -199,7 +201,7 @@ func TestMeetingsErrorMapperAndPureHelpers(t *testing.T) {
 	if matched["task"] != "Ship release" || matched["owner"] != "Alice" || matched["due"] != "2026-10-01" || matched["priority"] != "high" || matched["meeting"] != "Q4 Sync" || !strings.Contains(matched["source"].(string), "#t=5000") {
 		t.Fatalf("unexpected matched table data: %+v", matched)
 	}
-	firstText := mapActionItemToTableData(m, ai, []tables.Field{{Name: "CustomCol", Type: "text"}})
+	firstText := mapActionItemToTableData(m, ai, []contracts.TableBridgeField{{Name: "CustomCol", Type: "text"}})
 	if firstText["CustomCol"] != "Ship release" {
 		t.Fatalf("unexpected first-text fallback: %+v", firstText)
 	}
@@ -312,9 +314,9 @@ func TestMeetingsAPI_V1V2AndSpaceACL_TestKernel(t *testing.T) {
 	h.Auth = k.Auth
 	h.Store = k.Store
 	h.Meetings = mtgSvc
-	h.KBVFS = vfs
-	h.Tables = tableStore
-	h.Projects = projSvc
+	h.KBVFS = apibridge.NewKBVFS(vfs)
+	h.Tables = apibridge.NewTables(tableStore)
+	h.Projects = apibridge.NewProjects(projSvc)
 
 	spaceAlpha := k.CreateSpace(t, "alpha-meetings", "Alpha Meetings")
 	spaceBeta := k.CreateSpace(t, "beta-meetings", "Beta Meetings")

@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/fdbase/fdbase/server/internal/compose/apibridge"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	modagentrooms "github.com/fdbase/fdbase/server/internal/modules/agentrooms"
 	coreconv "github.com/fdbase/fdbase/server/internal/modules/conversations"
@@ -44,7 +45,7 @@ func setupChannelsAPITest(t *testing.T) (*testkernel.TestKernel, *Handler, *core
 	h.Gateway = tk.GatewayStore
 	h.Audit = tk.Audit
 	h.Conversations = convSvc
-	h.AgentRooms = arSvc
+	h.AgentRooms = apibridge.NewAgentProfiles(arSvc)
 	h.Compute = tk.Compute
 
 	return tk, h, pgStore, convSvc, arSvc

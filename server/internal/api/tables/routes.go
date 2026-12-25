@@ -17,7 +17,7 @@ import (
 	"github.com/fdbase/fdbase/server/internal/api/httpx"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
 	"github.com/fdbase/fdbase/server/internal/core/gateway"
-	"github.com/fdbase/fdbase/server/internal/modules/kb"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	coretables "github.com/fdbase/fdbase/server/internal/modules/tables"
 	"github.com/fdbase/fdbase/server/internal/storage"
 )
@@ -70,8 +70,8 @@ type Handler struct {
 	Store    storage.Store
 	Tables   *coretables.Store
 	Gateway  *gateway.Store
-	KBVFS    *kb.VFSService
-	KBSearch *kb.SearchService
+	KBVFS    contracts.KBVFSBridge
+	KBSearch contracts.KBSearchBridge
 }
 
 var _ httpx.RouteRegistrar = (*Handler)(nil)
@@ -1519,33 +1519,7 @@ type AggregateTableOutput struct {
 }
 
 func (h *Handler) resolveSpaceAccessFilter(ctx context.Context) (bool, []string, error) {
-	if h.Auth == nil {
-		return false, nil, nil
-	}
-	p, ok := auth.PrincipalFromContext(ctx)
-	if !ok {
-		return true, nil, httpx.NewCodedError(http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "authentication required")
-	}
-	if p.User.Status != auth.StatusActive {
-		return true, []string{}, nil
-	}
-	if httpx.IsAdminRole(p.User.Role) {
-		return false, nil, nil
-	}
-	if h.Store == nil {
-		return true, []string{}, nil
-	}
-	accessible, err := httpx.ListAccessibleSpaces(ctx, h.Auth, h.Store, auth.PermRead)
-	if err != nil {
-		return true, nil, err
-	}
-	ids := make([]string, 0, len(accessible))
-	for _, sp := range accessible {
-		if sp.ID != "" {
-			ids = append(ids, sp.ID)
-		}
-	}
-	return true, ids, nil
+	return httpx.ResolveSpaceAccessFilter(ctx, h.Auth, h.Store)
 }
 
 func (h *Handler) handleTableExportCSV() http.HandlerFunc {

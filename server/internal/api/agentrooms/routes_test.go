@@ -14,6 +14,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/fdbase/fdbase/server/internal/api/httpx"
+	"github.com/fdbase/fdbase/server/internal/compose/apibridge"
 	modagentrooms "github.com/fdbase/fdbase/server/internal/modules/agentrooms"
 	coreconv "github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/testkernel"
@@ -117,7 +118,7 @@ func TestAgentRoomsAPI_TestKernel_Profiles_RoomTurn_PromoteKB_Import_AndACL(t *t
 	h.Auth = tk.Auth
 	h.Store = tk.Store
 	h.AgentRooms = arSvc
-	h.Conversations = convSvc
+	h.Conversations = apibridge.NewRoomConversations(convSvc)
 
 	// Spaces & actors: owner, writer (member granted write), outsider (member with zero grants)
 	sp := tk.CreateSpace(t, "rooms-api", "Rooms API Space")

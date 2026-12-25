@@ -19,26 +19,28 @@ import (
 )
 
 func init() {
-	httpx.RegisterErrorMapper(func(err error) int {
+	httpx.RegisterCodedErrorMapper(func(err error) (int, string) {
 		switch {
 		case errors.Is(err, coregitkb.ErrInvalidWebhookSignature):
-			return http.StatusUnauthorized
+			return http.StatusUnauthorized, "AUTH_UNAUTHORIZED"
 		case errors.Is(err, coregitkb.ErrSSRFBlocked):
-			return http.StatusForbidden
+			return http.StatusForbidden, "GITKB_SSRF_BLOCKED"
 		case errors.Is(err, coregitkb.ErrNotFound):
-			return http.StatusNotFound
+			return http.StatusNotFound, "NOT_FOUND"
 		case errors.Is(err, coregitkb.ErrConflict):
-			return http.StatusConflict
+			return http.StatusConflict, "CONFLICT"
 		case errors.Is(err, coregitkb.ErrQuotaExceeded):
-			return http.StatusInsufficientStorage
-		case errors.Is(err, coregitkb.ErrInvalidInput),
-			errors.Is(err, coregitkb.ErrCommitUnreachable):
-			return http.StatusBadRequest
-		case errors.Is(err, coregitkb.ErrDatabaseRequired),
-			errors.Is(err, coregitkb.ErrVaultRequired):
-			return http.StatusServiceUnavailable
+			return http.StatusInsufficientStorage, "STORAGE_FULL"
+		case errors.Is(err, coregitkb.ErrCommitUnreachable):
+			return http.StatusBadRequest, "GITKB_COMMIT_UNREACHABLE"
+		case errors.Is(err, coregitkb.ErrInvalidInput):
+			return http.StatusBadRequest, "INVALID_INPUT"
+		case errors.Is(err, coregitkb.ErrDatabaseRequired):
+			return http.StatusServiceUnavailable, "DATABASE_REQUIRED"
+		case errors.Is(err, coregitkb.ErrVaultRequired):
+			return http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE"
 		default:
-			return 0
+			return 0, ""
 		}
 	})
 }

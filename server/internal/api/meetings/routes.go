@@ -18,10 +18,8 @@ import (
 
 	"github.com/fdbase/fdbase/server/internal/api/httpx"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
-	"github.com/fdbase/fdbase/server/internal/modules/kb"
-	"github.com/fdbase/fdbase/server/internal/modules/tables"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	modmeetings "github.com/fdbase/fdbase/server/internal/modules/meetings"
-	modprojects "github.com/fdbase/fdbase/server/internal/modules/projects"
 	"github.com/fdbase/fdbase/server/internal/storage"
 )
 
@@ -32,26 +30,30 @@ const (
 )
 
 func init() {
-	httpx.RegisterErrorMapper(func(err error) int {
+	httpx.RegisterCodedErrorMapper(func(err error) (int, string) {
 		switch {
-		case errors.Is(err, modmeetings.ErrPersonalIsolationRequired),
-			errors.Is(err, modmeetings.ErrVoiceprintForbidden):
-			return http.StatusForbidden
+		case errors.Is(err, modmeetings.ErrPersonalIsolationRequired):
+			return http.StatusForbidden, "MEETINGS_PERSONAL_ISOLATION_REQUIRED"
+		case errors.Is(err, modmeetings.ErrVoiceprintForbidden):
+			return http.StatusForbidden, "MEETINGS_VOICEPRINT_FORBIDDEN"
 		case errors.Is(err, modmeetings.ErrNotFound):
-			return http.StatusNotFound
-		case errors.Is(err, modmeetings.ErrInvalidInput),
-			errors.Is(err, modmeetings.ErrConsentRequired),
-			errors.Is(err, modmeetings.ErrUnsafeASRURL):
-			return http.StatusBadRequest
+			return http.StatusNotFound, "NOT_FOUND"
+		case errors.Is(err, modmeetings.ErrConsentRequired):
+			return http.StatusBadRequest, "MEETINGS_CONSENT_REQUIRED"
+		case errors.Is(err, modmeetings.ErrUnsafeASRURL):
+			return http.StatusBadRequest, "MEETINGS_UNSAFE_ASR_URL"
+		case errors.Is(err, modmeetings.ErrInvalidInput):
+			return http.StatusBadRequest, "INVALID_INPUT"
 		case errors.Is(err, modmeetings.ErrRawPurged):
-			return http.StatusGone
+			return http.StatusGone, "MEETINGS_RAW_PURGED"
 		case errors.Is(err, modmeetings.ErrASRFailed):
-			return http.StatusBadGateway
-		case errors.Is(err, modmeetings.ErrDatabaseRequired),
-			errors.Is(err, modmeetings.ErrASRNotConfigured):
-			return http.StatusServiceUnavailable
+			return http.StatusBadGateway, "UPSTREAM_UNAVAILABLE"
+		case errors.Is(err, modmeetings.ErrDatabaseRequired):
+			return http.StatusServiceUnavailable, "DATABASE_REQUIRED"
+		case errors.Is(err, modmeetings.ErrASRNotConfigured):
+			return http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE"
 		default:
-			return 0
+			return 0, ""
 		}
 	})
 }
@@ -61,16 +63,16 @@ type Handler struct {
 	Auth               *auth.Service
 	Store              storage.Store
 	Meetings           *modmeetings.Service
-	KBVFS              *kb.VFSService
-	Tables             *tables.Store
-	Projects           *modprojects.Service
-	CheckProjectAccess func(ctx context.Context, proj *modprojects.Project, write bool) error
+	KBVFS              contracts.KBVFSBridge
+	Tables             contracts.TablesBridge
+	Projects           contracts.ProjectsBridge
+	CheckProjectAccess func(ctx context.Context, projectID string, write bool) error
 
 	mu sync.RWMutex
 }
 
-// SetProjects safely attaches or detaches the optional Projects service across Cordis lifecycles.
-func (h *Handler) SetProjects(p *modprojects.Service) {
+// SetProjects safely attaches or detaches the optional Projects bridge across Cordis lifecycles.
+func (h *Handler) SetProjects(p contracts.ProjectsBridge) {
 	if h == nil {
 		return
 	}
@@ -79,7 +81,7 @@ func (h *Handler) SetProjects(p *modprojects.Service) {
 	h.mu.Unlock()
 }
 
-func (h *Handler) projects() *modprojects.Service {
+func (h *Handler) projects() contracts.ProjectsBridge {
 	if h == nil {
 		return nil
 	}
@@ -91,12 +93,31 @@ func (h *Handler) projects() *modprojects.Service {
 
 var _ httpx.RouteRegistrar = (*Handler)(nil)
 
-func (h *Handler) checkProjectAccess(ctx context.Context, proj *modprojects.Project, write bool) error {
-	if h.CheckProjectAccess != nil {
-		return h.CheckProjectAccess(ctx, proj, write)
-	}
+func (h *Handler) checkProjectAccess(ctx context.Context, proj *contracts.ProjectBridgeSummary, write bool) error {
 	if proj == nil {
 		return httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "project not found")
+	}
+	if h.CheckProjectAccess != nil {
+		return h.CheckProjectAccess(ctx, proj.ID, write)
+	}
+	if projSvc := h.projects(); projSvc != nil && h.Auth != nil {
+		userID, userRole, spacePerm, err := httpx.ResolveCallerSpacePerm(ctx, h.Auth, proj.SpaceID)
+		if err != nil {
+			return err
+		}
+		var allowed bool
+		if write {
+			allowed, err = projSvc.CanWriteProject(ctx, userID, userRole, spacePerm, proj.ID)
+		} else {
+			allowed, err = projSvc.CanReadProject(ctx, userID, userRole, spacePerm, proj.ID)
+		}
+		if err != nil {
+			return httpx.MapErr(err)
+		}
+		if !allowed {
+			return httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", "insufficient project permission")
+		}
+		return nil
 	}
 	perm := auth.PermRead
 	if write {

@@ -265,15 +265,24 @@ func TestWriteRawErr_IncludesStableCode(t *testing.T) {
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("expected 409, got %d", rec.Code)
 	}
-	var payload map[string]string
+	var payload map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
 		t.Fatalf("unmarshal WriteRawErr body: %v", err)
 	}
 	if payload["code"] != "VERSION_CONFLICT" {
-		t.Fatalf("expected code=VERSION_CONFLICT, got %q", payload["code"])
+		t.Fatalf("expected code=VERSION_CONFLICT, got %v", payload["code"])
 	}
-	if payload["error"] == "" {
-		t.Fatalf("expected backward-compatible error field to be populated")
+	if payload["status"] != float64(http.StatusConflict) {
+		t.Fatalf("expected RFC 9457 status=409, got %v", payload["status"])
+	}
+	if payload["title"] != "Conflict" {
+		t.Fatalf("expected RFC 9457 title=Conflict, got %v", payload["title"])
+	}
+	if payload["detail"] == "" || payload["detail"] == nil {
+		t.Fatalf("expected RFC 9457 detail to be populated, got %+v", payload)
+	}
+	if payload["error"] != payload["detail"] {
+		t.Fatalf("expected backward-compatible error=%v to match detail=%v", payload["error"], payload["detail"])
 	}
 }
 
@@ -527,18 +536,24 @@ func TestNewCodedError_RFC9457ProblemWithExplicitAndFallbackCode(t *testing.T) {
 		t.Errorf("expected fallback code=RATE_LIMITED, got %v", fallbackPayload["code"])
 	}
 
-	// WriteHumaOrPlainErr propagates ProblemError.Code to JSON body.
+	// WriteHumaOrPlainErr propagates ProblemError.Code and RFC 9457 fields to JSON body.
 	rec := httptest.NewRecorder()
 	httpx.WriteHumaOrPlainErr(rec, err)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 from WriteHumaOrPlainErr, got %d", rec.Code)
 	}
-	var rawResp map[string]string
+	var rawResp map[string]any
 	if decodeErr := json.Unmarshal(rec.Body.Bytes(), &rawResp); decodeErr != nil {
 		t.Fatalf("decode WriteHumaOrPlainErr body: %v", decodeErr)
 	}
 	if rawResp["code"] != "DATABASE_REQUIRED" {
-		t.Errorf("expected WriteHumaOrPlainErr code=DATABASE_REQUIRED, got %q", rawResp["code"])
+		t.Errorf("expected WriteHumaOrPlainErr code=DATABASE_REQUIRED, got %v", rawResp["code"])
+	}
+	if rawResp["status"] != float64(http.StatusServiceUnavailable) || rawResp["title"] != "Service Unavailable" {
+		t.Errorf("expected RFC 9457 status/title on WriteHumaOrPlainErr, got %+v", rawResp)
+	}
+	if rawResp["detail"] != "tables service requires PostgreSQL backend" || rawResp["error"] != rawResp["detail"] {
+		t.Errorf("expected detail/error parity on WriteHumaOrPlainErr, got %+v", rawResp)
 	}
 }
 
@@ -594,17 +609,109 @@ func TestServer5xxErrorSanitization_NeverLeaksInternalSQLOrPaths(t *testing.T) {
 	if strings.Contains(clientBody, "internal_secret_ledger") || strings.Contains(clientBody, "SQLSTATE") || strings.Contains(clientBody, "/srv/fdbase") {
 		t.Fatalf("WriteRawErr leaked internal error detail to HTTP client: %s", clientBody)
 	}
-	var respMap map[string]string
+	var respMap map[string]any
 	if err := json.Unmarshal([]byte(clientBody), &respMap); err != nil {
 		t.Fatalf("decode WriteRawErr response: %v", err)
 	}
-	if respMap["code"] != "INTERNAL_ERROR" || respMap["request_id"] == "" {
+	if respMap["code"] != "INTERNAL_ERROR" || respMap["request_id"] == "" || respMap["request_id"] == nil {
 		t.Fatalf("expected code=INTERNAL_ERROR and non-empty request_id, got %+v", respMap)
 	}
-	if !strings.HasPrefix(respMap["error"], "internal server error (request_id: ") {
-		t.Fatalf("expected sanitized error with request_id, got %q", respMap["error"])
+	if respMap["status"] != float64(http.StatusInternalServerError) || respMap["title"] != "Internal Server Error" {
+		t.Fatalf("expected RFC 9457 status/title on 500 raw response, got %+v", respMap)
 	}
-	if !strings.Contains(reqLogs, "internal_secret_ledger") || !strings.Contains(reqLogs, respMap["request_id"]) {
-		t.Fatalf("expected slog to contain original SQL error and matching request_id %q, got:\n%s", respMap["request_id"], reqLogs)
+	errStr, _ := respMap["error"].(string)
+	if !strings.HasPrefix(errStr, "internal server error (request_id: ") {
+		t.Fatalf("expected sanitized error with request_id, got %q", errStr)
 	}
+	if respMap["detail"] != errStr {
+		t.Fatalf("expected detail=%q to match error=%q", respMap["detail"], errStr)
+	}
+	reqIDStr, _ := respMap["request_id"].(string)
+	if !strings.Contains(reqLogs, "internal_secret_ledger") || !strings.Contains(reqLogs, reqIDStr) {
+		t.Fatalf("expected slog to contain original SQL error and matching request_id %q, got:\n%s", reqIDStr, reqLogs)
+	}
+}
+
+func TestUnifiedRawErrorEnvelope_AllWritersAndRequestID(t *testing.T) {
+	t.Run("WriteJSONStatusError emits RFC 9457 + legacy fields + derived code", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		httpx.WriteJSONStatusError(rec, http.StatusTooManyRequests, "slow down")
+		if rec.Code != http.StatusTooManyRequests {
+			t.Fatalf("status = %d, want 429", rec.Code)
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "application/json") {
+			t.Fatalf("Content-Type = %q, want application/json", ct)
+		}
+		var body map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if body["status"] != float64(http.StatusTooManyRequests) ||
+			body["title"] != "Too Many Requests" ||
+			body["detail"] != "slow down" ||
+			body["error"] != "slow down" ||
+			body["code"] != "RATE_LIMITED" {
+			t.Fatalf("unexpected unified WriteJSONStatusError envelope: %+v", body)
+		}
+	})
+
+	t.Run("WriteCodedStatusError preserves explicit code and request_id", func(t *testing.T) {
+		r := chi.NewRouter()
+		r.Use(middleware.RequestID)
+		r.Use(httpx.ServerErrorLogger())
+		r.Post("/csrf", func(w http.ResponseWriter, _ *http.Request) {
+			httpx.WriteCodedStatusError(w, http.StatusForbidden, "AUTH_CSRF_MISMATCH", "csrf_forbidden: cross-origin rejected")
+		})
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/csrf", nil))
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("status = %d, want 403", rec.Code)
+		}
+		var body map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if body["status"] != float64(http.StatusForbidden) ||
+			body["title"] != "Forbidden" ||
+			body["code"] != "AUTH_CSRF_MISMATCH" ||
+			body["detail"] != "csrf_forbidden: cross-origin rejected" ||
+			body["error"] != "csrf_forbidden: cross-origin rejected" ||
+			strings.TrimSpace(fmt.Sprint(body["request_id"])) == "" {
+			t.Fatalf("unexpected WriteCodedStatusError envelope: %+v", body)
+		}
+	})
+
+	t.Run("MapErrWithContext attaches request_id on ProblemError", func(t *testing.T) {
+		ctx := context.WithValue(context.Background(), middleware.RequestIDKey, "req-trace-99")
+		mapped := httpx.MapErrWithContext(ctx, errors.New("secret sql failure"))
+		raw, err := json.Marshal(mapped)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		var body map[string]any
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if body["request_id"] != "req-trace-99" || body["code"] != "INTERNAL_ERROR" || body["status"] != float64(http.StatusInternalServerError) {
+			t.Fatalf("unexpected ProblemError with request_id: %+v", body)
+		}
+	})
+
+	t.Run("GatewayErrorToHuma preserves frozen gateway envelope", func(t *testing.T) {
+		ge := gateway.NewGatewayError("GW_QUOTA", "quota hit").WithStatus(http.StatusPaymentRequired)
+		raw, err := json.Marshal(httpx.GatewayErrorToHuma(ge))
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		var body map[string]any
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if body["ok"] != false || body["code"] != "GW_QUOTA" || body["message"] != "quota hit" {
+			t.Fatalf("gateway frozen contract mutated: %+v", body)
+		}
+		if _, hasTitle := body["title"]; hasTitle {
+			t.Fatalf("gateway frozen contract must not gain RFC 9457 title field: %+v", body)
+		}
+	})
 }

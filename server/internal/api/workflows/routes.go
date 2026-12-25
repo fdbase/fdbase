@@ -21,19 +21,22 @@ import (
 )
 
 func init() {
-	httpx.RegisterErrorMapper(func(err error) int {
+	httpx.RegisterCodedErrorMapper(func(err error) (int, string) {
 		switch {
 		case errors.Is(err, modworkflows.ErrNotFound):
-			return http.StatusNotFound
-		case errors.Is(err, modworkflows.ErrRunNotWaiting),
-			errors.Is(err, modworkflows.ErrWorkflowDisabled):
-			return http.StatusConflict
-		case errors.Is(err, modworkflows.ErrInvalidInput),
-			errors.Is(err, modworkflows.ErrMaxDepthExceeded),
-			errors.Is(err, modworkflows.ErrInvalidCron):
-			return http.StatusBadRequest
+			return http.StatusNotFound, "NOT_FOUND"
+		case errors.Is(err, modworkflows.ErrRunNotWaiting):
+			return http.StatusConflict, "WORKFLOW_RUN_NOT_WAITING"
+		case errors.Is(err, modworkflows.ErrWorkflowDisabled):
+			return http.StatusConflict, "WORKFLOW_DISABLED"
+		case errors.Is(err, modworkflows.ErrMaxDepthExceeded):
+			return http.StatusBadRequest, "WORKFLOW_MAX_DEPTH_EXCEEDED"
+		case errors.Is(err, modworkflows.ErrInvalidCron):
+			return http.StatusBadRequest, "WORKFLOW_INVALID_CRON"
+		case errors.Is(err, modworkflows.ErrInvalidInput):
+			return http.StatusBadRequest, "INVALID_INPUT"
 		default:
-			return 0
+			return 0, ""
 		}
 	})
 }

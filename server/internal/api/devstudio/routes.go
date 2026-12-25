@@ -3,7 +3,6 @@ package devstudio
 import (
 	"context"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -17,46 +16,11 @@ import (
 
 	"github.com/fdbase/fdbase/server/internal/api/httpx"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
-	"github.com/fdbase/fdbase/server/internal/modules/kb"
-	"github.com/fdbase/fdbase/server/internal/modules/tables"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	"github.com/fdbase/fdbase/server/internal/ext/manifest"
 	moddevstudio "github.com/fdbase/fdbase/server/internal/modules/devstudio"
-	modworkflows "github.com/fdbase/fdbase/server/internal/modules/workflows"
 	"github.com/fdbase/fdbase/server/internal/storage"
 )
-
-func init() {
-	httpx.RegisterErrorMapper(func(err error) int {
-		switch {
-		case errors.Is(err, moddevstudio.ErrInvalidNodeToken):
-			return http.StatusUnauthorized
-		case errors.Is(err, moddevstudio.ErrTableNotAllowed),
-			errors.Is(err, moddevstudio.ErrPermissionDenied):
-			return http.StatusForbidden
-		case errors.Is(err, moddevstudio.ErrNotFound),
-			errors.Is(err, moddevstudio.ErrReleaseNotFound):
-			return http.StatusNotFound
-		case errors.Is(err, moddevstudio.ErrConflict),
-			errors.Is(err, moddevstudio.ErrReleaseExists):
-			return http.StatusConflict
-		case errors.Is(err, moddevstudio.ErrInvalidInput),
-			errors.Is(err, moddevstudio.ErrInvalidToneBlocks),
-			errors.Is(err, moddevstudio.ErrMaliciousSkill),
-			errors.Is(err, moddevstudio.ErrUnsafeSQL),
-			errors.Is(err, moddevstudio.ErrUnsupportedDriver),
-			errors.Is(err, moddevstudio.ErrUnsafeSQPKG),
-			errors.Is(err, moddevstudio.ErrUnsafeArtifact):
-			return http.StatusBadRequest
-		case errors.Is(err, moddevstudio.ErrHealthCheckFailed):
-			return http.StatusBadGateway
-		case errors.Is(err, moddevstudio.ErrDatabaseRequired),
-			errors.Is(err, moddevstudio.ErrVaultRequired):
-			return http.StatusServiceUnavailable
-		default:
-			return 0
-		}
-	})
-}
 
 // Handler exposes Dev Studio Apps, Releases, Skills, MCP Servers, ERP Connectors, Webhooks, Compute Nodes, SQPKG & L2 Sandbox Hosting HTTP endpoints.
 type Handler struct {
@@ -65,15 +29,15 @@ type Handler struct {
 	Auth      *auth.Service
 	Store     storage.Store
 	DevStudio *moddevstudio.Service
-	Tables    *tables.Store
-	KBVFS     *kb.VFSService
-	Workflows *modworkflows.Service
+	Tables    contracts.TablesBridge
+	KBVFS     contracts.KBVFSBridge
+	Workflows contracts.WorkflowExportBridge
 
 	mu sync.RWMutex
 }
 
-// SetWorkflows safely attaches or detaches the optional Workflows service across Cordis lifecycles.
-func (h *Handler) SetWorkflows(w *modworkflows.Service) {
+// SetWorkflows safely attaches or detaches the optional Workflows bridge across Cordis lifecycles.
+func (h *Handler) SetWorkflows(w contracts.WorkflowExportBridge) {
 	if h == nil {
 		return
 	}
@@ -82,7 +46,7 @@ func (h *Handler) SetWorkflows(w *modworkflows.Service) {
 	h.mu.Unlock()
 }
 
-func (h *Handler) workflows() *modworkflows.Service {
+func (h *Handler) workflows() contracts.WorkflowExportBridge {
 	if h == nil {
 		return nil
 	}

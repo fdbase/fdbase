@@ -18,27 +18,33 @@ import (
 )
 
 func init() {
-	httpx.RegisterErrorMapper(func(err error) int {
+	httpx.RegisterCodedErrorMapper(func(err error) (int, string) {
 		switch {
-		case errors.Is(err, modconnectors.ErrSSRFBlocked),
-			errors.Is(err, modconnectors.ErrEgressDenied),
-			errors.Is(err, modconnectors.ErrApprovalNotApproved):
-			return http.StatusForbidden
+		case errors.Is(err, modconnectors.ErrSSRFBlocked):
+			return http.StatusForbidden, "CONNECTOR_SSRF_BLOCKED"
+		case errors.Is(err, modconnectors.ErrEgressDenied):
+			return http.StatusForbidden, "CONNECTOR_EGRESS_DENIED"
+		case errors.Is(err, modconnectors.ErrApprovalNotApproved):
+			return http.StatusForbidden, "CONNECTOR_APPROVAL_NOT_APPROVED"
 		case errors.Is(err, modconnectors.ErrNotFound):
-			return http.StatusNotFound
+			return http.StatusNotFound, "NOT_FOUND"
 		case errors.Is(err, modconnectors.ErrConflict):
-			return http.StatusConflict
-		case errors.Is(err, modconnectors.ErrInvalidInput),
-			errors.Is(err, modconnectors.ErrApprovalRequired),
-			errors.Is(err, modconnectors.ErrWritebackUnsupported),
-			errors.Is(err, modconnectors.ErrUnsupportedDriver):
-			return http.StatusBadRequest
-		case errors.Is(err, modconnectors.ErrDatabaseRequired),
-			errors.Is(err, modconnectors.ErrVaultRequired),
+			return http.StatusConflict, "CONFLICT"
+		case errors.Is(err, modconnectors.ErrApprovalRequired):
+			return http.StatusBadRequest, "CONNECTOR_APPROVAL_REQUIRED"
+		case errors.Is(err, modconnectors.ErrWritebackUnsupported):
+			return http.StatusBadRequest, "CONNECTOR_WRITEBACK_UNSUPPORTED"
+		case errors.Is(err, modconnectors.ErrUnsupportedDriver):
+			return http.StatusBadRequest, "CONNECTOR_UNSUPPORTED_DRIVER"
+		case errors.Is(err, modconnectors.ErrInvalidInput):
+			return http.StatusBadRequest, "INVALID_INPUT"
+		case errors.Is(err, modconnectors.ErrDatabaseRequired):
+			return http.StatusServiceUnavailable, "DATABASE_REQUIRED"
+		case errors.Is(err, modconnectors.ErrVaultRequired),
 			errors.Is(err, modconnectors.ErrSidecarUnavailable):
-			return http.StatusServiceUnavailable
+			return http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE"
 		default:
-			return 0
+			return 0, ""
 		}
 	})
 }

@@ -755,7 +755,7 @@ func (h *Handler) registerKBRoutes(api huma.API) {
 
 func (h *Handler) handleUploadPart(w http.ResponseWriter, r *http.Request) {
 	if h.KBVFS == nil {
-		http.Error(w, "kb vfs service unavailable", http.StatusServiceUnavailable)
+		httpx.WriteJSONStatusError(w, http.StatusServiceUnavailable, "kb vfs service unavailable")
 		return
 	}
 	slug := chi.URLParam(r, "slug")
@@ -763,7 +763,7 @@ func (h *Handler) handleUploadPart(w http.ResponseWriter, r *http.Request) {
 	partStr := chi.URLParam(r, "part")
 	rawPart, err := strconv.Atoi(partStr)
 	if err != nil || rawPart < 1 {
-		http.Error(w, "invalid part number (must be >= 1)", http.StatusBadRequest)
+		httpx.WriteJSONStatusError(w, http.StatusBadRequest, "invalid part number (must be >= 1)")
 		return
 	}
 
@@ -783,11 +783,11 @@ func (h *Handler) handleUploadPart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if (sess.SpaceID != "" && sess.SpaceID != sp.ID) || sess.SpaceSlug != sp.Slug {
-		http.Error(w, "upload session does not belong to space", http.StatusForbidden)
+		httpx.WriteJSONStatusError(w, http.StatusForbidden, "upload session does not belong to space")
 		return
 	}
 	if rawPart > sess.TotalParts {
-		http.Error(w, "part number exceeds total parts", http.StatusBadRequest)
+		httpx.WriteJSONStatusError(w, http.StatusBadRequest, "part number exceeds total parts")
 		return
 	}
 
@@ -804,13 +804,13 @@ func (h *Handler) handleUploadPart(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handleSpaceDownload(w http.ResponseWriter, r *http.Request) {
 	if h.KBVFS == nil {
-		http.Error(w, "kb vfs service unavailable", http.StatusServiceUnavailable)
+		httpx.WriteJSONStatusError(w, http.StatusServiceUnavailable, "kb vfs service unavailable")
 		return
 	}
 	slug := chi.URLParam(r, "slug")
 	relPath := strings.TrimSpace(r.URL.Query().Get("path"))
 	if relPath == "" {
-		http.Error(w, "path query parameter is required", http.StatusBadRequest)
+		httpx.WriteJSONStatusError(w, http.StatusBadRequest, "path query parameter is required")
 		return
 	}
 	sp, err := h.Store.GetSpaceBySlug(r.Context(), httpx.CurrentOrgID(r.Context()), slug)

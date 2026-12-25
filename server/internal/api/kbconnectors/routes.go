@@ -17,28 +17,30 @@ import (
 )
 
 func init() {
-	httpx.RegisterErrorMapper(func(err error) int {
+	httpx.RegisterCodedErrorMapper(func(err error) (int, string) {
 		switch {
 		case errors.Is(err, modkbconn.ErrNotFound):
-			return http.StatusNotFound
+			return http.StatusNotFound, "NOT_FOUND"
 		case errors.Is(err, modkbconn.ErrConflict):
-			return http.StatusConflict
+			return http.StatusConflict, "CONFLICT"
 		case errors.Is(err, modkbconn.ErrInvalidInput):
-			return http.StatusBadRequest
+			return http.StatusBadRequest, "INVALID_INPUT"
+		case errors.Is(err, modkbconn.ErrLocalOnlyBlocked):
+			return http.StatusForbidden, "KBCONNECTORS_LOCAL_ONLY_BLOCKED"
 		case errors.Is(err, modkbconn.ErrEgressBlocked),
 			errors.Is(err, modkbconn.ErrSSRFBlocked),
-			errors.Is(err, modkbconn.ErrAccessDenied),
-			errors.Is(err, modkbconn.ErrLocalOnlyBlocked):
-			return http.StatusForbidden
+			errors.Is(err, modkbconn.ErrAccessDenied):
+			return http.StatusForbidden, "FORBIDDEN"
 		case errors.Is(err, modkbconn.ErrReauthRequired):
-			return http.StatusUnauthorized
+			return http.StatusUnauthorized, "KBCONNECTORS_REAUTH_REQUIRED"
+		case errors.Is(err, modkbconn.ErrDatabaseRequired):
+			return http.StatusServiceUnavailable, "DATABASE_REQUIRED"
 		case errors.Is(err, modkbconn.ErrConnectorOffline),
 			errors.Is(err, modkbconn.ErrNotConnectorPeer),
-			errors.Is(err, modkbconn.ErrDatabaseRequired),
 			errors.Is(err, modkbconn.ErrVaultRequired):
-			return http.StatusServiceUnavailable
+			return http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE"
 		default:
-			return 0
+			return 0, ""
 		}
 	})
 }

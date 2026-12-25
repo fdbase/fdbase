@@ -860,7 +860,7 @@ func (h *Handler) registerLifecycleRoutes(api huma.API) {
 
 func (h *Handler) handleAuthEvents(w http.ResponseWriter, r *http.Request) {
 	if h.AuthEvents == nil {
-		http.Error(w, "auth events hub unavailable", http.StatusServiceUnavailable)
+		httpx.WriteJSONStatusError(w, http.StatusServiceUnavailable, "auth events hub unavailable")
 		return
 	}
 	var userID, sessionID string

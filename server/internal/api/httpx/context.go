@@ -13,7 +13,10 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/fdbase/fdbase/server/internal/core/auth"
+	"github.com/fdbase/fdbase/server/internal/core/gateway"
+	"github.com/fdbase/fdbase/server/internal/platform/drivers"
 	"github.com/fdbase/fdbase/server/internal/storage"
+	"github.com/fdbase/fdbase/server/pkg/extsdk"
 )
 
 const DefaultOrgID = "00000000-0000-0000-0000-000000000010"
@@ -466,4 +469,112 @@ func ResolveCallerSpacePerm(ctx context.Context, authSvc *auth.Service, spaceID 
 		return userID, userRole, "", NewCodedError(http.StatusForbidden, "FORBIDDEN", "insufficient space permission")
 	}
 	return userID, userRole, perm, nil
+}
+
+// CurrentSDKPrincipal projects the authenticated auth.Principal in ctx (if any) into an
+// extsdk.Principal value suitable for passing across extension SDK and module boundaries.
+func CurrentSDKPrincipal(ctx context.Context) extsdk.Principal {
+	p, ok := auth.PrincipalFromContext(ctx)
+	if !ok {
+		return extsdk.Principal{}
+	}
+	return extsdk.Principal{
+		UserID: p.User.ID,
+		OrgID:  p.Org.ID,
+		Role:   p.User.Role,
+		Scopes: append([]string(nil), p.Scopes...),
+		Attrs:  p.CloneAttrs(),
+	}
+}
+
+// ResolveAuthorizedSpace guards against a nil store, resolves a space by slug in the caller's
+// organization, and verifies requiredPerm via CheckSpacePermission.
+func ResolveAuthorizedSpace(ctx context.Context, authSvc *auth.Service, store storage.Store, slug, requiredPerm string) (storage.Space, error) {
+	if store == nil {
+		return storage.Space{}, ErrServiceUnavailable("storage backend")
+	}
+	return CheckSpaceSlugPermission(ctx, authSvc, store, slug, requiredPerm)
+}
+
+// ResolveAuthorizedSpaceIDs resolves either an explicit space (by ID or slug) verified with
+// requiredPerm, or all spaces accessible to the caller with requiredPerm when both selectors are empty.
+func ResolveAuthorizedSpaceIDs(ctx context.Context, authSvc *auth.Service, store storage.Store, spaceID, spaceSlug, requiredPerm string) ([]string, error) {
+	if strings.TrimSpace(spaceID) != "" || strings.TrimSpace(spaceSlug) != "" {
+		resolvedID, err := ResolveSpaceID(ctx, store, spaceID, spaceSlug)
+		if err != nil {
+			return nil, MapErr(err)
+		}
+		if resolvedID == "" {
+			return nil, NewCodedError(http.StatusNotFound, "NOT_FOUND", "space not found")
+		}
+		if err := CheckSpacePermission(ctx, authSvc, resolvedID, requiredPerm); err != nil {
+			return nil, err
+		}
+		return []string{resolvedID}, nil
+	}
+	spaces, err := ListAccessibleSpaces(ctx, authSvc, store, requiredPerm)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(spaces))
+	for _, sp := range spaces {
+		if id := strings.TrimSpace(sp.ID); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+
+// ResolveSpaceAccessFilter reports whether a cross-space listing must be restricted to specific
+// readable space IDs for the current caller (admins and no-auth mode return restrict=false).
+func ResolveSpaceAccessFilter(ctx context.Context, authSvc *auth.Service, store storage.Store) (bool, []string, error) {
+	if authSvc == nil {
+		return false, nil, nil
+	}
+	p, ok := auth.PrincipalFromContext(ctx)
+	if !ok {
+		return true, nil, NewCodedError(http.StatusUnauthorized, "AUTH_UNAUTHORIZED", "authentication required")
+	}
+	if p.User.Status != auth.StatusActive {
+		return true, []string{}, nil
+	}
+	if IsAdminRole(p.User.Role) {
+		return false, nil, nil
+	}
+	if store == nil {
+		return true, []string{}, nil
+	}
+	accessible, err := ListAccessibleSpaces(ctx, authSvc, store, auth.PermRead)
+	if err != nil {
+		return true, nil, err
+	}
+	ids := make([]string, 0, len(accessible))
+	for _, sp := range accessible {
+		if sp.ID != "" {
+			ids = append(ids, sp.ID)
+		}
+	}
+	return true, ids, nil
+}
+
+// ResolveSpaceModelPolicy resolves the effective model policy ("any" / "local_only") for spaceID
+// from gateway settings first, falling back to storage.ExtendedStore and finally SpaceModelPolicyAny.
+func ResolveSpaceModelPolicy(ctx context.Context, gw *gateway.Store, store storage.Store, spaceID string) string {
+	spaceID = strings.TrimSpace(spaceID)
+	if spaceID == "" {
+		return drivers.SpaceModelPolicyAny
+	}
+	if gw != nil {
+		if orgID := CurrentOrgID(ctx); orgID != "" {
+			if policy, err := gw.SpaceModelPolicy(ctx, orgID, spaceID); err == nil && strings.TrimSpace(policy) != "" {
+				return strings.TrimSpace(policy)
+			}
+		}
+	}
+	if ext, ok := store.(storage.ExtendedStore); ok {
+		if policy, err := ext.GetSpaceModelPolicy(ctx, spaceID); err == nil && strings.TrimSpace(policy) != "" {
+			return strings.TrimSpace(policy)
+		}
+	}
+	return drivers.SpaceModelPolicyAny
 }

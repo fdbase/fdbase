@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/fdbase/fdbase/server/internal/compose/apibridge"
 	"github.com/fdbase/fdbase/server/internal/modules/kb"
 	modrefinery "github.com/fdbase/fdbase/server/internal/modules/refinery"
 	modsamples "github.com/fdbase/fdbase/server/internal/modules/samples"
@@ -55,8 +56,8 @@ func setupSamplesHandlerWithTestKernel(t *testing.T, withRefinery bool) (*testke
 	h.Auth = tk.Auth
 	h.Store = tk.Store
 	h.Approvals = tk.Approvals
-	h.Tables = tables.NewStore(tk.Pool)
-	h.KBVFS = vfs
+	h.Tables = apibridge.NewTables(tables.NewStore(tk.Pool))
+	h.KBVFS = apibridge.NewKBVFS(vfs)
 	if refinerySvc != nil {
 		h.KBRefinery = refinerySvc
 	}

@@ -418,23 +418,11 @@ func TestPlatformDBPureInfraOnly(t *testing.T) {
 	}
 }
 
-// l3APICrossModuleImportAllowlist is a strict shrink-only ratchet of existing L3 HTTP adapter
+// l3APICrossModuleImportAllowlist is a strict shrink-only ratchet of legacy L3 HTTP adapter
 // cross-module edges (internal/api/<modA> -> internal/modules/<modB> or internal/api/<modB>
-// where modA != modB and modB != "httpx"). NEVER add new entries; remove entries as adapters decouple.
-var l3APICrossModuleImportAllowlist = map[string]bool{
-	"internal/api/agentrooms -> internal/modules/conversations": true,
-	"internal/api/conversations -> internal/modules/agentrooms": true,
-	"internal/api/devstudio -> internal/modules/kb":             true,
-	"internal/api/devstudio -> internal/modules/tables":         true,
-	"internal/api/devstudio -> internal/modules/workflows":      true,
-	"internal/api/meetings -> internal/modules/kb":              true,
-	"internal/api/meetings -> internal/modules/projects":        true,
-	"internal/api/meetings -> internal/modules/tables":          true,
-	"internal/api/projects -> internal/modules/kb":              true,
-	"internal/api/samples -> internal/modules/kb":               true,
-	"internal/api/samples -> internal/modules/tables":           true,
-	"internal/api/tables -> internal/modules/kb":                true,
-}
+// where modA != modB and modB != "httpx"). All 12 legacy edges have been eliminated via
+// Layer 2 contracts (internal/ext/contracts) + internal/compose/apibridge; NEVER add entries.
+var l3APICrossModuleImportAllowlist = map[string]bool{}
 
 func checkL3APICrossModuleImport(srcPkg, importPath string) string {
 	srcPkg = filepath.ToSlash(strings.Trim(srcPkg, "/"))
@@ -543,6 +531,18 @@ func TestL3APICrossModuleImportRatchet(t *testing.T) {
 		{"eliminated legacy edge (collab -> modules/tables)", "internal/api/collab", modulePrefix + "internal/modules/tables"},
 		{"eliminated legacy edge (collab -> modules/conversations)", "internal/api/collab", modulePrefix + "internal/modules/conversations"},
 		{"eliminated legacy edge (workflows -> modules/devstudio)", "internal/api/workflows", modulePrefix + "internal/modules/devstudio"},
+		{"eliminated Wave 3 edge (agentrooms -> modules/conversations)", "internal/api/agentrooms", modulePrefix + "internal/modules/conversations"},
+		{"eliminated Wave 3 edge (conversations -> modules/agentrooms)", "internal/api/conversations", modulePrefix + "internal/modules/agentrooms"},
+		{"eliminated Wave 3 edge (devstudio -> modules/kb)", "internal/api/devstudio", modulePrefix + "internal/modules/kb"},
+		{"eliminated Wave 3 edge (devstudio -> modules/tables)", "internal/api/devstudio", modulePrefix + "internal/modules/tables"},
+		{"eliminated Wave 3 edge (devstudio -> modules/workflows)", "internal/api/devstudio", modulePrefix + "internal/modules/workflows"},
+		{"eliminated Wave 3 edge (meetings -> modules/kb)", "internal/api/meetings", modulePrefix + "internal/modules/kb"},
+		{"eliminated Wave 3 edge (meetings -> modules/projects)", "internal/api/meetings", modulePrefix + "internal/modules/projects"},
+		{"eliminated Wave 3 edge (meetings -> modules/tables)", "internal/api/meetings", modulePrefix + "internal/modules/tables"},
+		{"eliminated Wave 3 edge (projects -> modules/kb)", "internal/api/projects", modulePrefix + "internal/modules/kb"},
+		{"eliminated Wave 3 edge (samples -> modules/kb)", "internal/api/samples", modulePrefix + "internal/modules/kb"},
+		{"eliminated Wave 3 edge (samples -> modules/tables)", "internal/api/samples", modulePrefix + "internal/modules/tables"},
+		{"eliminated Wave 3 edge (tables -> modules/kb)", "internal/api/tables", modulePrefix + "internal/modules/kb"},
 	}
 	for _, tc := range forbiddenNewEdges {
 		if reason := checkL3APICrossModuleImport(tc.srcPkg, tc.imp); reason == "" {
@@ -550,7 +550,7 @@ func TestL3APICrossModuleImportRatchet(t *testing.T) {
 		}
 	}
 
-	// Positive self-tests: own module, httpx, L2 contracts, and currently allowlisted legacy edges pass.
+	// Positive self-tests: own module, httpx, and L2 contracts pass.
 	allowedEdges := []struct {
 		name   string
 		srcPkg string
@@ -560,7 +560,6 @@ func TestL3APICrossModuleImportRatchet(t *testing.T) {
 		{"own module subpkg import", "internal/api/gitkb", modulePrefix + "internal/modules/gitkb/sync"},
 		{"shared httpx import", "internal/api/kb", modulePrefix + "internal/api/httpx"},
 		{"L2 ext/contracts import", "internal/api/kb", modulePrefix + "internal/ext/contracts"},
-		{"allowlisted legacy api->module edge", "internal/api/projects", modulePrefix + "internal/modules/kb"},
 	}
 	for _, tc := range allowedEdges {
 		if reason := checkL3APICrossModuleImport(tc.srcPkg, tc.imp); reason != "" {

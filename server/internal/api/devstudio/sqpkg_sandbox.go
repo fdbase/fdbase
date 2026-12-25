@@ -21,14 +21,13 @@ import (
 
 	"github.com/fdbase/fdbase/server/internal/api/httpx"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
-	"github.com/fdbase/fdbase/server/internal/modules/tables"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	moddevstudio "github.com/fdbase/fdbase/server/internal/modules/devstudio"
-	modworkflows "github.com/fdbase/fdbase/server/internal/modules/workflows"
 )
 
 func (h *Handler) handleSQPKGExport(w http.ResponseWriter, r *http.Request) {
 	if h.DevStudio == nil {
-		http.Error(w, "dev-studio module unavailable", http.StatusServiceUnavailable)
+		httpx.WriteJSONStatusError(w, http.StatusServiceUnavailable, "dev-studio module unavailable")
 		return
 	}
 	slug := strings.TrimSpace(chi.URLParam(r, "slug"))
@@ -60,7 +59,7 @@ func (h *Handler) handleSQPKGExport(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if h.Tables != nil {
-		if tbls, tErr := h.Tables.ListTables(r.Context(), tables.ListTablesFilter{OrgID: httpx.CurrentOrgID(r.Context()), SpaceID: sp.ID}); tErr == nil {
+		if tbls, tErr := h.Tables.ListTables(r.Context(), httpx.CurrentOrgID(r.Context()), sp.ID); tErr == nil {
 			for _, t := range tbls {
 				tws, gErr := h.Tables.GetTableWithSchema(r.Context(), t.ID)
 				if gErr != nil {
@@ -127,10 +126,7 @@ func (h *Handler) handleSQPKGExport(w http.ResponseWriter, r *http.Request) {
 
 	// Also include space automation workflows as declarative JSON files inside workflows/*.json.
 	if wfSvc := h.workflows(); wfSvc != nil {
-		if wfs, wErr := wfSvc.ListWorkflows(r.Context(), modworkflows.ListWorkflowsFilter{
-			OrgID:   httpx.CurrentOrgID(r.Context()),
-			SpaceID: sp.ID,
-		}); wErr == nil && len(wfs) > 0 {
+		if wfs, wErr := wfSvc.ListSpaceWorkflowsForExport(r.Context(), httpx.CurrentOrgID(r.Context()), sp.ID); wErr == nil && len(wfs) > 0 {
 			if pkg.ExtraFiles == nil {
 				pkg.ExtraFiles = map[string]string{}
 			}
@@ -163,7 +159,7 @@ func (h *Handler) handleSQPKGExport(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handleSQPKGImport(w http.ResponseWriter, r *http.Request) {
 	if h.DevStudio == nil {
-		http.Error(w, "dev-studio module unavailable", http.StatusServiceUnavailable)
+		httpx.WriteJSONStatusError(w, http.StatusServiceUnavailable, "dev-studio module unavailable")
 		return
 	}
 	slug := strings.TrimSpace(chi.URLParam(r, "slug"))
@@ -181,12 +177,12 @@ func (h *Handler) handleSQPKGImport(w http.ResponseWriter, r *http.Request) {
 	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
 	if strings.HasPrefix(ct, "multipart/form-data") {
 		if parseErr := r.ParseMultipartForm(moddevstudio.MaxSQPKGArchiveBytes + 1<<20); parseErr != nil {
-			http.Error(w, "invalid multipart upload: "+parseErr.Error(), http.StatusBadRequest)
+			httpx.WriteJSONStatusError(w, http.StatusBadRequest, "invalid multipart upload: "+parseErr.Error())
 			return
 		}
 		f, _, formErr := r.FormFile("file")
 		if formErr != nil {
-			http.Error(w, "missing multipart field 'file'", http.StatusBadRequest)
+			httpx.WriteJSONStatusError(w, http.StatusBadRequest, "missing multipart field 'file'")
 			return
 		}
 		defer f.Close()
@@ -195,11 +191,11 @@ func (h *Handler) handleSQPKGImport(w http.ResponseWriter, r *http.Request) {
 		zipBytes, err = io.ReadAll(io.LimitReader(r.Body, moddevstudio.MaxSQPKGArchiveBytes+1))
 	}
 	if err != nil {
-		http.Error(w, "failed to read SQPKG archive: "+err.Error(), http.StatusBadRequest)
+		httpx.WriteJSONStatusError(w, http.StatusBadRequest, "failed to read SQPKG archive: "+err.Error())
 		return
 	}
 	if int64(len(zipBytes)) > moddevstudio.MaxSQPKGArchiveBytes {
-		http.Error(w, "SQPKG archive exceeds 20 MiB limit", http.StatusRequestEntityTooLarge)
+		httpx.WriteJSONStatusError(w, http.StatusRequestEntityTooLarge, "SQPKG archive exceeds 20 MiB limit")
 		return
 	}
 
@@ -221,7 +217,7 @@ func (h *Handler) handleSQPKGImport(w http.ResponseWriter, r *http.Request) {
 		} else {
 			_, _ = h.KBVFS.EnsureSpaceRootForMount(sp.MountPath, sp.OrgID, sp.ID, sp.Slug, sp.Name, sp.Description)
 			for _, dir := range pkg.SpaceSkeleton {
-				if _, dErr := h.KBVFS.CreateFolder(r.Context(), sp.Slug, dir); dErr != nil {
+				if dErr := h.KBVFS.CreateFolder(r.Context(), sp.Slug, dir); dErr != nil {
 					warnings = append(warnings, fmt.Sprintf("skeleton dir %q: %v", dir, dErr))
 					continue
 				}
@@ -285,14 +281,14 @@ func (h *Handler) handleSQPKGImport(w http.ResponseWriter, r *http.Request) {
 				if _, gErr := h.Tables.GetTableBySlug(r.Context(), sp.ID, tblSlug); gErr == nil {
 					warnings = append(warnings, fmt.Sprintf("table %q already exists in space %q (skipped)", tblSlug, sp.Slug))
 					continue
-				} else if !errors.Is(gErr, tables.ErrNotFound) {
+				} else if !errors.Is(gErr, contracts.ErrSynergyNotFound) {
 					warnings = append(warnings, fmt.Sprintf("table %q lookup failed: %v", tblSlug, gErr))
 					continue
 				}
-				fields := make([]tables.AddFieldInput, 0, len(tbl.Fields))
+				fields := make([]contracts.TableBridgeAddFieldInput, 0, len(tbl.Fields))
 				for i, f := range tbl.Fields {
 					pos := i
-					fields = append(fields, tables.AddFieldInput{
+					fields = append(fields, contracts.TableBridgeAddFieldInput{
 						FieldKey:      f.FieldKey,
 						Name:          f.Name,
 						Type:          f.Type,
@@ -306,7 +302,7 @@ func (h *Handler) handleSQPKGImport(w http.ResponseWriter, r *http.Request) {
 				if tblName == "" {
 					tblName = tblSlug
 				}
-				if _, cErr := h.Tables.CreateTable(r.Context(), tables.CreateTableInput{
+				if _, cErr := h.Tables.CreateTable(r.Context(), contracts.TableBridgeCreateInput{
 					OrgID:       orgID,
 					SpaceID:     sp.ID,
 					SpaceSlug:   sp.Slug,

@@ -308,10 +308,12 @@ func GatewayErrorToHuma(ge *gateway.GatewayError) error {
 }
 
 // ProblemError extends Huma's RFC 9457 ErrorModel with a stable machine-readable error code
-// so frontends can map domain errors to localized human copy without parsing raw Go error strings.
+// and optional request_id so frontends can map domain errors to localized human copy
+// and correlate 5xx incidents without parsing raw Go error strings.
 type ProblemError struct {
 	huma.ErrorModel
-	Code string `json:"code,omitempty"`
+	Code      string `json:"code,omitempty"`
+	RequestID string `json:"request_id,omitempty"`
 }
 
 // HTTPStatus implements HTTPStatusError so WriteRawErr and MapErrStatus recognize ProblemError directly.
@@ -429,11 +431,11 @@ func MapErrWithContext(ctx context.Context, err error) error {
 	}
 	status, code := mapErrStatusAndCode(err)
 	detail := err.Error()
+	reqID := ""
+	if ctx != nil {
+		reqID = strings.TrimSpace(middleware.GetReqID(ctx))
+	}
 	if status >= http.StatusInternalServerError {
-		reqID := ""
-		if ctx != nil {
-			reqID = strings.TrimSpace(middleware.GetReqID(ctx))
-		}
 		attrs := []any{
 			"status", status,
 			"code", code,
@@ -451,7 +453,8 @@ func MapErrWithContext(ctx context.Context, err error) error {
 			Status: status,
 			Detail: detail,
 		},
-		Code: code,
+		Code:      code,
+		RequestID: reqID,
 	}
 }
 
@@ -465,6 +468,45 @@ func MapGatewayErr(err error) error {
 	return MapErr(err)
 }
 
+// RawErrorEnvelope is the unified RFC 9457-compatible JSON error payload emitted by
+// all raw (non-Huma) error helpers while preserving legacy `error` compatibility for existing clients.
+type RawErrorEnvelope struct {
+	Title     string `json:"title"`
+	Status    int    `json:"status"`
+	Detail    string `json:"detail"`
+	Error     string `json:"error"`
+	Code      string `json:"code,omitempty"`
+	RequestID string `json:"request_id,omitempty"`
+}
+
+func writeRawErrorEnvelope(w http.ResponseWriter, status int, code, clientMsg, reqID string) {
+	if status <= 0 {
+		status = http.StatusInternalServerError
+	}
+	trimmedCode := strings.TrimSpace(code)
+	if trimmedCode == "" {
+		trimmedCode = mapStatusToErrCode(status)
+	}
+	title := http.StatusText(status)
+	if title == "" {
+		title = http.StatusText(http.StatusInternalServerError)
+	}
+	detail := clientMsg
+	if detail == "" {
+		detail = title
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(RawErrorEnvelope{
+		Title:     title,
+		Status:    status,
+		Detail:    detail,
+		Error:     detail,
+		Code:      trimmedCode,
+		RequestID: strings.TrimSpace(reqID),
+	})
+}
+
 func WriteRawErr(w http.ResponseWriter, err error) {
 	status, code := mapErrStatusAndCode(err)
 	rawMsg := ""
@@ -475,33 +517,30 @@ func WriteRawErr(w http.ResponseWriter, err error) {
 	clientMsg := rawMsg
 	if status >= http.StatusInternalServerError {
 		recordOrLogServerError(w, status, rawMsg)
-		clientMsg = sanitizedServerErrorMessage(status, reqID)
+		var pe *ProblemError
+		if !errors.As(err, &pe) || pe == nil || status == http.StatusInternalServerError {
+			clientMsg = sanitizedServerErrorMessage(status, reqID)
+		}
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	payload := map[string]string{"error": clientMsg}
-	if code != "" {
-		payload["code"] = code
-	}
-	if status >= http.StatusInternalServerError && reqID != "" {
-		payload["request_id"] = reqID
-	}
-	_ = json.NewEncoder(w).Encode(payload)
+	writeRawErrorEnvelope(w, status, code, clientMsg, reqID)
 }
 
 func WriteHumaOrPlainErr(w http.ResponseWriter, err error) {
 	var se huma.StatusError
 	status := http.StatusInternalServerError
-	if errors.As(err, &se) {
-		status = se.GetStatus()
-	}
 	code := ""
 	var pe *ProblemError
-	if errors.As(err, &pe) && pe != nil {
-		code = strings.TrimSpace(pe.Code)
-	}
-	if code == "" && err != nil {
-		code = mapStatusToErrCode(status)
+	hasProblem := errors.As(err, &pe) && pe != nil
+	if errors.As(err, &se) {
+		status = se.GetStatus()
+		if hasProblem {
+			code = strings.TrimSpace(pe.Code)
+		}
+		if code == "" && err != nil {
+			code = mapStatusToErrCode(status)
+		}
+	} else {
+		status, code = mapErrStatusAndCode(err)
 	}
 	rawMsg := ""
 	if err != nil {
@@ -511,29 +550,29 @@ func WriteHumaOrPlainErr(w http.ResponseWriter, err error) {
 	clientMsg := rawMsg
 	if status >= http.StatusInternalServerError {
 		recordOrLogServerError(w, status, rawMsg)
-		if pe == nil || status == http.StatusInternalServerError {
+		if !hasProblem || status == http.StatusInternalServerError {
 			clientMsg = sanitizedServerErrorMessage(status, reqID)
 		}
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	payload := map[string]string{"error": clientMsg}
-	if code != "" {
-		payload["code"] = code
-	}
-	if status >= http.StatusInternalServerError && reqID != "" {
-		payload["request_id"] = reqID
-	}
-	_ = json.NewEncoder(w).Encode(payload)
+	writeRawErrorEnvelope(w, status, code, clientMsg, reqID)
 }
 
-func WriteJSONStatusError(w http.ResponseWriter, status int, msg string) {
+// WriteCodedStatusError writes a unified RFC 9457-compatible JSON error response with an explicit
+// HTTP status, stable machine-readable code (falling back to mapStatusToErrCode when empty),
+// and caller-supplied client-safe message.
+func WriteCodedStatusError(w http.ResponseWriter, status int, code, msg string) {
+	if status <= 0 {
+		status = http.StatusInternalServerError
+	}
+	reqID := extractWriterRequestID(w)
 	if status >= http.StatusInternalServerError {
 		recordOrLogServerError(w, status, msg)
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg, "detail": msg})
+	writeRawErrorEnvelope(w, status, code, msg, reqID)
+}
+
+func WriteJSONStatusError(w http.ResponseWriter, status int, msg string) {
+	WriteCodedStatusError(w, status, "", msg)
 }
 
 const (

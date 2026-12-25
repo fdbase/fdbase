@@ -27,24 +27,24 @@ import (
 )
 
 func init() {
-	httpx.RegisterErrorMapper(func(err error) int {
+	httpx.RegisterCodedErrorMapper(func(err error) (int, string) {
 		switch {
 		case errors.Is(err, compute.ErrInvalidNodeToken):
-			return http.StatusUnauthorized
+			return http.StatusUnauthorized, "AUTH_UNAUTHORIZED"
 		case errors.Is(err, compute.ErrPermissionDenied):
-			return http.StatusForbidden
+			return http.StatusForbidden, "FORBIDDEN"
 		case errors.Is(err, compute.ErrQuotaExceeded):
-			return http.StatusTooManyRequests
+			return http.StatusTooManyRequests, "QUOTA_EXCEEDED"
 		case errors.Is(err, compute.ErrNotFound):
-			return http.StatusNotFound
+			return http.StatusNotFound, "NOT_FOUND"
 		case errors.Is(err, compute.ErrConflict):
-			return http.StatusConflict
+			return http.StatusConflict, "CONFLICT"
 		case errors.Is(err, compute.ErrInvalidInput):
-			return http.StatusBadRequest
+			return http.StatusBadRequest, "INVALID_INPUT"
 		case errors.Is(err, compute.ErrDatabaseRequired):
-			return http.StatusServiceUnavailable
+			return http.StatusServiceUnavailable, "DATABASE_REQUIRED"
 		default:
-			return 0
+			return 0, ""
 		}
 	})
 }
@@ -152,23 +152,7 @@ func filterLocalOnlyRuntimes(runtimes []drivers.RuntimeInfo) []drivers.RuntimeIn
 }
 
 func (h *Handler) resolveSpaceModelPolicy(ctx context.Context, spaceID string) string {
-	spaceID = strings.TrimSpace(spaceID)
-	if spaceID == "" {
-		return drivers.SpaceModelPolicyAny
-	}
-	if h.Gateway != nil {
-		if orgID := httpx.CurrentOrgID(ctx); orgID != "" {
-			if policy, err := h.Gateway.SpaceModelPolicy(ctx, orgID, spaceID); err == nil && strings.TrimSpace(policy) != "" {
-				return strings.TrimSpace(policy)
-			}
-		}
-	}
-	if ext, ok := h.Store.(storage.ExtendedStore); ok {
-		if policy, err := ext.GetSpaceModelPolicy(ctx, spaceID); err == nil && strings.TrimSpace(policy) != "" {
-			return strings.TrimSpace(policy)
-		}
-	}
-	return drivers.SpaceModelPolicyAny
+	return httpx.ResolveSpaceModelPolicy(ctx, h.Gateway, h.Store, spaceID)
 }
 
 func (h *Handler) RegisterHuma(api huma.API) {
@@ -511,11 +495,11 @@ func (h *Handler) RegisterHuma(api huma.API) {
 // before handing off the WebSocket connection to bridge.ComputeNodeWSHub.AcceptNodeWithOwner.
 func (h *Handler) handleComputeNodeWS(w http.ResponseWriter, r *http.Request) {
 	if h.ComputeNodeHub == nil {
-		http.Error(w, "compute node hub unavailable", http.StatusServiceUnavailable)
+		httpx.WriteJSONStatusError(w, http.StatusServiceUnavailable, "compute node hub unavailable")
 		return
 	}
 	if h.Compute == nil {
-		http.Error(w, "compute node service unavailable", http.StatusServiceUnavailable)
+		httpx.WriteJSONStatusError(w, http.StatusServiceUnavailable, "compute node service unavailable")
 		return
 	}
 	slug := strings.ToLower(strings.TrimSpace(chi.URLParam(r, "slug")))
@@ -535,16 +519,16 @@ func (h *Handler) handleComputeNodeWS(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) verifyInternalClusterPeer(w http.ResponseWriter, r *http.Request) bool {
 	if h.HA == nil || h.ComputeNodeHub == nil {
-		http.Error(w, "cluster compute-node bridge unavailable", http.StatusServiceUnavailable)
+		httpx.WriteJSONStatusError(w, http.StatusServiceUnavailable, "cluster compute-node bridge unavailable")
 		return false
 	}
 	secret := strings.TrimSpace(h.HA.ClusterSecret())
 	if secret == "" {
-		http.Error(w, "cluster HMAC secret not configured", http.StatusServiceUnavailable)
+		httpx.WriteJSONStatusError(w, http.StatusServiceUnavailable, "cluster HMAC secret not configured")
 		return false
 	}
 	if _, ok := ha.VerifyRequest(r, secret, time.Now().UTC(), ha.DefaultSignatureMaxSkew); !ok {
-		http.Error(w, "invalid cluster HMAC signature", http.StatusUnauthorized)
+		httpx.WriteJSONStatusError(w, http.StatusUnauthorized, "invalid cluster HMAC signature")
 		return false
 	}
 	return true
@@ -556,12 +540,12 @@ func (h *Handler) handleInternalNodeDispatch(w http.ResponseWriter, r *http.Requ
 	}
 	var req drivers.RemoteDispatchRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, ha.MaxSignedBodyBytes)).Decode(&req); err != nil || strings.TrimSpace(req.NodeSlug) == "" {
-		http.Error(w, "invalid dispatch request", http.StatusBadRequest)
+		httpx.WriteJSONStatusError(w, http.StatusBadRequest, "invalid dispatch request")
 		return
 	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		httpx.WriteJSONStatusError(w, http.StatusInternalServerError, "streaming unsupported")
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -606,7 +590,7 @@ func (h *Handler) handleInternalNodeCancel(w http.ResponseWriter, r *http.Reques
 		Reason   string `json:"reason"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&req); err != nil || strings.TrimSpace(req.NodeSlug) == "" {
-		http.Error(w, "invalid node cancel request", http.StatusBadRequest)
+		httpx.WriteJSONStatusError(w, http.StatusBadRequest, "invalid node cancel request")
 		return
 	}
 	if err := h.ComputeNodeHub.CancelRun(r.Context(), req.NodeSlug, req.RunID, req.Reason); err != nil {
@@ -627,7 +611,7 @@ func (h *Handler) handleInternalNodeLocalLLM(w http.ResponseWriter, r *http.Requ
 		Request  bridge.LocalLLMProxyRequest `json:"request"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.NodeSlug) == "" {
-		http.Error(w, "invalid local_llm proxy request", http.StatusBadRequest)
+		httpx.WriteJSONStatusError(w, http.StatusBadRequest, "invalid local_llm proxy request")
 		return
 	}
 	resp, err := h.ComputeNodeHub.ProxyLocalLLM(r.Context(), body.NodeSlug, body.Request)

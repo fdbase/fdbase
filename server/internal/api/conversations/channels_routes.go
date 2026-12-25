@@ -12,7 +12,7 @@ import (
 
 	"github.com/fdbase/fdbase/server/internal/api/httpx"
 	"github.com/fdbase/fdbase/server/internal/core/auth"
-	modagentrooms "github.com/fdbase/fdbase/server/internal/modules/agentrooms"
+	"github.com/fdbase/fdbase/server/internal/ext/contracts"
 	coreconv "github.com/fdbase/fdbase/server/internal/modules/conversations"
 	"github.com/fdbase/fdbase/server/internal/storage"
 )
@@ -163,7 +163,7 @@ func (h *Handler) resolveAndValidateAgentParticipant(
 	if ar := h.agentRooms(); ar != nil {
 		prof, err := ar.GetProfile(ctx, orgID, agentID)
 		if err != nil {
-			if errors.Is(err, modagentrooms.ErrNotFound) {
+			if errors.Is(err, contracts.ErrSynergyNotFound) {
 				return coreconv.UpsertParticipantInput{}, httpx.NewCodedError(http.StatusNotFound, "NOT_FOUND", "agent profile not found")
 			}
 			return coreconv.UpsertParticipantInput{}, httpx.MapErr(err)
@@ -171,8 +171,8 @@ func (h *Handler) resolveAndValidateAgentParticipant(
 		if prof.SpaceID != "" && spaceID != "" && prof.SpaceID != spaceID {
 			return coreconv.UpsertParticipantInput{}, httpx.NewCodedError(http.StatusForbidden, "FORBIDDEN", "agent profile belongs to a different space")
 		}
-		if err := modagentrooms.ValidateProfileForSpace(prof, spacePolicy); err != nil {
-			if errors.Is(err, modagentrooms.ErrExternalAgentBlocked) {
+		if err := ar.ValidateProfileForSpace(*prof, spacePolicy); err != nil {
+			if errors.Is(err, contracts.ErrSynergyForbidden) {
 				return coreconv.UpsertParticipantInput{}, httpx.NewCodedError(http.StatusForbidden, "LOCAL_ONLY_VIOLATION", err.Error())
 			}
 			return coreconv.UpsertParticipantInput{}, httpx.NewCodedError(http.StatusBadRequest, "INVALID_INPUT", err.Error())
@@ -199,7 +199,7 @@ func (h *Handler) resolveAndValidateAgentParticipant(
 				BillingMode string `json:"billing_mode"`
 			}
 			if json.Unmarshal(meta, &m) == nil {
-				if (m.Kind != "" && m.Kind != modagentrooms.AgentKindInternal) || strings.EqualFold(m.BillingMode, coreconv.BillingModeBYOS) {
+				if (m.Kind != "" && m.Kind != contracts.AgentKindInternal) || strings.EqualFold(m.BillingMode, coreconv.BillingModeBYOS) {
 					return coreconv.UpsertParticipantInput{}, httpx.NewCodedError(http.StatusForbidden, "LOCAL_ONLY_VIOLATION", "external or BYOS agent is blocked in local_only space")
 				}
 			}

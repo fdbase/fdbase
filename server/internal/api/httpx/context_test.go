@@ -713,9 +713,11 @@ func TestErrorMappersAndWritersEdgeCases(t *testing.T) {
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("WriteRawErr code=%d", rec.Code)
 	}
-	var payload map[string]string
-	_ = json.Unmarshal(rec.Body.Bytes(), &payload)
-	if payload["code"] != "INTERNAL_ERROR" || payload["error"] != "internal server error" {
+	var payload map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("unmarshal WriteRawErr payload: %v", err)
+	}
+	if payload["code"] != "INTERNAL_ERROR" || payload["error"] != "internal server error" || payload["detail"] != "internal server error" || payload["status"] != float64(http.StatusInternalServerError) {
 		t.Fatalf("unexpected WriteRawErr payload: %+v", payload)
 	}
 	if strings.Contains(rec.Body.String(), "raw boom") {
@@ -727,9 +729,11 @@ func TestErrorMappersAndWritersEdgeCases(t *testing.T) {
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("WriteHumaOrPlainErr code=%d", rec.Code)
 	}
-	payload = map[string]string{}
-	_ = json.Unmarshal(rec.Body.Bytes(), &payload)
-	if payload["code"] != "CUSTOM_FORBID" {
+	payload = map[string]any{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("unmarshal WriteHumaOrPlainErr payload: %v", err)
+	}
+	if payload["code"] != "CUSTOM_FORBID" || payload["status"] != float64(http.StatusForbidden) || payload["title"] != "Forbidden" {
 		t.Fatalf("unexpected WriteHumaOrPlainErr payload: %+v", payload)
 	}
 
@@ -842,4 +846,90 @@ func TestCaptureRequestMeta_HTTPSPublicURLAndLocale(t *testing.T) {
 	if gotLocal.IsSecure {
 		t.Fatalf("expected meta.IsSecure=false for http://localhost:8080 dev mode")
 	}
+}
+
+func TestSharedAPIHelpers_SDKPrincipalSpaceResolutionAndPolicy(t *testing.T) {
+	// 1. CurrentSDKPrincipal without & with principal (defensive copies).
+	if empty := CurrentSDKPrincipal(context.Background()); empty.UserID != "" || empty.OrgID != "" {
+		t.Fatalf("expected zero extsdk.Principal without auth context, got %+v", empty)
+	}
+	origScopes := []string{"kb:read"}
+	ctx := auth.WithPrincipal(context.Background(), auth.Principal{
+		User:   auth.User{ID: "u-1", Role: auth.RoleFDE, Status: auth.StatusActive},
+		Org:    auth.Organization{ID: "org-1"},
+		Scopes: origScopes,
+		Attrs:  map[string]any{"dept": "sales"},
+	})
+	sdkP := CurrentSDKPrincipal(ctx)
+	if sdkP.UserID != "u-1" || sdkP.OrgID != "org-1" || sdkP.Role != auth.RoleFDE || len(sdkP.Scopes) != 1 || sdkP.Attrs["dept"] != "sales" {
+		t.Fatalf("unexpected CurrentSDKPrincipal: %+v", sdkP)
+	}
+	sdkP.Scopes[0] = "mutated"
+	if origScopes[0] != "kb:read" {
+		t.Fatalf("CurrentSDKPrincipal must defensively copy Scopes")
+	}
+
+	// 2. ResolveAuthorizedSpace handles nil store and delegates to CheckSpaceSlugPermission.
+	if _, err := ResolveAuthorizedSpace(context.Background(), nil, nil, "demo", auth.PermRead); err == nil {
+		t.Fatal("expected 503 error when store is nil")
+	}
+	store := &fakeBasicStore{
+		spaces: []storage.Space{
+			{ID: "sp-1", OrgID: DefaultOrgID, Slug: "demo", Name: "Demo"},
+			{ID: "sp-2", OrgID: DefaultOrgID, Slug: "ops", Name: "Ops"},
+		},
+	}
+	sp, err := ResolveAuthorizedSpace(context.Background(), nil, store, "demo", auth.PermRead)
+	if err != nil || sp.ID != "sp-1" {
+		t.Fatalf("ResolveAuthorizedSpace(demo) = %+v, %v", sp, err)
+	}
+
+	// 3. ResolveAuthorizedSpaceIDs resolves explicit slug/ID or all accessible spaces.
+	ids, err := ResolveAuthorizedSpaceIDs(context.Background(), nil, store, "", "demo", auth.PermRead)
+	if err != nil || len(ids) != 1 || ids[0] != "sp-1" {
+		t.Fatalf("ResolveAuthorizedSpaceIDs(slug=demo) = %v, %v", ids, err)
+	}
+	allIDs, err := ResolveAuthorizedSpaceIDs(context.Background(), nil, store, "", "", auth.PermRead)
+	if err != nil || len(allIDs) != 2 {
+		t.Fatalf("ResolveAuthorizedSpaceIDs(all) = %v, %v", allIDs, err)
+	}
+	if _, err := ResolveAuthorizedSpaceIDs(context.Background(), nil, store, "", "missing", auth.PermRead); err == nil {
+		t.Fatal("expected error for missing space slug")
+	}
+
+	// 4. ResolveSpaceAccessFilter handles no-auth, unauthenticated, inactive, admin, and nil-store paths.
+	if restrict, allowed, err := ResolveSpaceAccessFilter(context.Background(), nil, store); err != nil || restrict || allowed != nil {
+		t.Fatalf("no-auth ResolveSpaceAccessFilter = (%v, %v, %v)", restrict, allowed, err)
+	}
+	dummyAuth := &auth.Service{}
+	if restrict, _, err := ResolveSpaceAccessFilter(context.Background(), dummyAuth, store); err == nil || !restrict {
+		t.Fatalf("unauthenticated ResolveSpaceAccessFilter expected 401, got (%v, %v)", restrict, err)
+	}
+	inactiveCtx := auth.WithPrincipal(context.Background(), auth.Principal{
+		User: auth.User{ID: "u-disabled", Role: auth.RoleMember, Status: auth.StatusDisabled},
+	})
+	if restrict, allowed, err := ResolveSpaceAccessFilter(inactiveCtx, dummyAuth, store); err != nil || !restrict || len(allowed) != 0 {
+		t.Fatalf("inactive ResolveSpaceAccessFilter = (%v, %v, %v)", restrict, allowed, err)
+	}
+	adminCtx := auth.WithPrincipal(context.Background(), auth.Principal{
+		User: auth.User{ID: "u-admin", Role: auth.RoleAdmin, Status: auth.StatusActive},
+	})
+	if restrict, allowed, err := ResolveSpaceAccessFilter(adminCtx, dummyAuth, store); err != nil || restrict || allowed != nil {
+		t.Fatalf("admin ResolveSpaceAccessFilter = (%v, %v, %v)", restrict, allowed, err)
+	}
+	memberCtx := auth.WithPrincipal(context.Background(), auth.Principal{
+		User: auth.User{ID: "u-mem", Role: auth.RoleMember, Status: auth.StatusActive},
+	})
+	if restrict, allowed, err := ResolveSpaceAccessFilter(memberCtx, dummyAuth, nil); err != nil || !restrict || len(allowed) != 0 {
+		t.Fatalf("nil-store member ResolveSpaceAccessFilter = (%v, %v, %v)", restrict, allowed, err)
+	}
+
+	// 5. ResolveSpaceModelPolicy defaults to "any" when empty or unconfigured.
+	if got := ResolveSpaceModelPolicy(context.Background(), nil, nil, ""); got != "any" {
+		t.Fatalf("ResolveSpaceModelPolicy(empty) = %q, want any", got)
+	}
+	if got := ResolveSpaceModelPolicy(context.Background(), nil, store, "sp-1"); got != "any" {
+		t.Fatalf("ResolveSpaceModelPolicy(basicStore) = %q, want any", got)
+	}
+	var _ = extsdk.Principal{}
 }
