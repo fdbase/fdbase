@@ -136,11 +136,11 @@ COPY --from=web-builder-slim /app/web/dist /app/web/dist
 # Initialize StandardDataDirs via fdbased --init-dirs and apply least-privilege Dual-UID ownership
 # Note: /data/cache/updates and /data/trusted-esm are strictly 0750 fdbased:fdbased (isolated from fdbase-agent GID 10002).
 RUN /usr/local/bin/fdbased --init-dirs --data-dir /data \
-    && mkdir -p /data/cache/updates /data/trusted-esm \
+    && mkdir -p /data/cache/updates /data/trusted-esm /data/runtime/plugins \
     && chown -R fdbased:fdbased /data \
-    && chown fdbased:fdbase-agent /data/spaces /data/sessions /data/runtime /data/runtime/sessions /data/runtime/supervisor /data/runtime/tokens /data/shared-cache /data/skills \
+    && chown fdbased:fdbase-agent /data/spaces /data/sessions /data/runtime /data/runtime/sessions /data/runtime/supervisor /data/runtime/plugins /data/runtime/tokens /data/shared-cache /data/skills \
     && chmod 0700 /data/backups /data/blobs /data/meetings /data/agents /data/refinery /data/refinery/.cache /data/cache/assets /data/cache/blobs \
-    && chmod 0750 /data/cache /data/cache/updates /data/git /data/runtime /data/runtime/tokens /data/runtime/git /data/runtime/pids /data/shared-cache /data/skills /data/brand /data/apps /data/trusted-esm \
+    && chmod 0750 /data/cache /data/cache/updates /data/git /data/runtime /data/runtime/plugins /data/runtime/tokens /data/runtime/git /data/runtime/pids /data/shared-cache /data/skills /data/brand /data/apps /data/trusted-esm \
     && chmod 0770 /data/spaces /data/sessions /data/runtime/sessions /data/runtime/supervisor
 
 ENV FDBASE_PORT=8080 \
@@ -224,11 +224,11 @@ COPY --from=web-builder /app/web/dist /app/web/dist
 # Initialize StandardDataDirs via fdbased --init-dirs and apply least-privilege Dual-UID ownership
 # Note: /data/cache/updates and /data/trusted-esm are strictly 0750 fdbased:fdbased (isolated from fdbase-agent GID 10002).
 RUN /usr/local/bin/fdbased --init-dirs --data-dir /data \
-    && mkdir -p /data/cache/updates /data/trusted-esm \
+    && mkdir -p /data/cache/updates /data/trusted-esm /data/runtime/plugins \
     && chown -R fdbased:fdbased /data \
-    && chown fdbased:fdbase-agent /data/spaces /data/sessions /data/runtime /data/runtime/sessions /data/runtime/supervisor /data/runtime/tokens /data/shared-cache /data/skills \
+    && chown fdbased:fdbase-agent /data/spaces /data/sessions /data/runtime /data/runtime/sessions /data/runtime/supervisor /data/runtime/plugins /data/runtime/tokens /data/shared-cache /data/skills \
     && chmod 0700 /data/backups /data/blobs /data/meetings /data/agents /data/refinery /data/refinery/.cache /data/cache/assets /data/cache/blobs \
-    && chmod 0750 /data/cache /data/cache/updates /data/git /data/runtime /data/runtime/tokens /data/runtime/git /data/runtime/pids /data/shared-cache /data/skills /data/brand /data/apps /data/trusted-esm \
+    && chmod 0750 /data/cache /data/cache/updates /data/git /data/runtime /data/runtime/plugins /data/runtime/tokens /data/runtime/git /data/runtime/pids /data/shared-cache /data/skills /data/brand /data/apps /data/trusted-esm \
     && chmod 0770 /data/spaces /data/sessions /data/runtime/sessions /data/runtime/supervisor
 
 ENV FDBASE_PORT=8080 \

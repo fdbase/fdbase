@@ -115,6 +115,7 @@ services:
       FDBASE_AGENT_UID: ${FDBASE_AGENT_UID:-10002}
       FDBASE_AGENT_GID: ${FDBASE_AGENT_GID:-10002}
       FDBASE_AGENT_SUPERVISOR_SOCKET: /data/runtime/supervisor/agent-supervisor.sock
+      FDBASE_PLUGIN_SUPERVISOR_SOCKET: /data/runtime/supervisor/plugin-supervisor.sock
       FDBASE_REQUIRE_DUAL_UID: ${FDBASE_REQUIRE_DUAL_UID:-true}
       FDBASE_GATEWAY_ALLOW_PRIVATE_LAN: ${FDBASE_GATEWAY_ALLOW_PRIVATE_LAN:-false}
       FDBASE_ACP_ALLOWED_BINS: ${FDBASE_ACP_ALLOWED_BINS:-}
@@ -194,6 +195,52 @@ services:
       - fdbase-agent
     healthcheck:
       test: ["CMD-SHELL", "test -S /data/runtime/supervisor/agent-supervisor.sock"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  fdbase-plugin-supervisor:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: fdbase-plugin-supervisor
+    user: "10002:10002"
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    pids_limit: 256
+    tmpfs:
+      - /tmp:size=256M,noexec,nosuid,nodev
+    init: true
+    # Dedicated UID 10002 supervisor for Tier 2 .fdbpkg code plugins:
+    # - Joins `fdbase-internal` so scoped `role_app_<slug>` credentials can connect to PG17
+    #   and plugins can connect back to fdbase:8080 (ext/wire v2 WS & netsec outbound policy).
+    # - Never receives .master.key (0600 UID 10001), host DATABASE_URL, or LLM secrets.
+    # - Keeps `fdbase-agent-supervisor` strictly isolated on `fdbase-agent` (internal: true, zero DB).
+    depends_on:
+      fdbase:
+        condition: service_healthy
+    command:
+      - /usr/local/bin/fdbased
+      - --agent-supervisor
+      - --supervisor-socket
+      - /data/runtime/supervisor/plugin-supervisor.sock
+    environment:
+      FDBASE_DATA_DIR: /data
+      FDBASE_GATEWAY_URL: http://fdbase:8080
+      FDBASE_AGENT_UID: ${FDBASE_AGENT_UID:-10002}
+      FDBASE_AGENT_GID: ${FDBASE_AGENT_GID:-10002}
+      FDBASE_PLUGIN_SUPERVISOR_SOCKET: /data/runtime/supervisor/plugin-supervisor.sock
+    volumes:
+      - ./data/fdbase:/data
+    networks:
+      - fdbase-internal
+    healthcheck:
+      test: ["CMD-SHELL", "test -S /data/runtime/supervisor/plugin-supervisor.sock"]
       interval: 15s
       timeout: 5s
       retries: 5

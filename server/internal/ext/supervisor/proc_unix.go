@@ -61,7 +61,7 @@ func spawnLocalProcess(spec spawnSpec) (managedProcess, error) {
 		}
 		if spec.AgentUID != os.Geteuid() && !canSwitchUID() {
 			if spec.RequireDualUID {
-				return nil, fmt.Errorf("%w: cannot drop privileges UID %d -> %d without root/CAP_SETUID; configure FDBASE_AGENT_SUPERVISOR_SOCKET", ErrDualUIDViolation, os.Geteuid(), spec.AgentUID)
+				return nil, fmt.Errorf("%w: cannot drop privileges UID %d -> %d without root/CAP_SETUID; configure FDBASE_PLUGIN_SUPERVISOR_SOCKET or FDBASE_AGENT_SUPERVISOR_SOCKET", ErrDualUIDViolation, os.Geteuid(), spec.AgentUID)
 			}
 		} else if spec.AgentUID != os.Geteuid() {
 			attr.Credential = &syscall.Credential{
