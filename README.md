@@ -53,9 +53,9 @@
 
 <a href="https://fdbase.com">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="site/public/screenshots/hub-ai-dark.webp">
-    <source media="(prefers-color-scheme: light)" srcset="site/public/screenshots/hub-ai-light.webp">
-    <img alt="FDBase — Open Enterprise Ontology, Studio & Governed AI Action Foundation" src="site/public/screenshots/hub-ai-light.webp" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/hub-ai-dark.webp">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/hub-ai-light.webp">
+    <img alt="FDBase — Open Enterprise Ontology, Studio & Governed AI Action Foundation" src="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/hub-ai-light.webp" width="100%">
   </picture>
 </a>
 
@@ -215,31 +215,31 @@ flowchart TB
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img alt="DevStudio MCP and OpenAPI Playground" src="site/public/screenshots/devstudio-mcp-light.webp" width="100%">
+      <img alt="DevStudio MCP and OpenAPI Playground" src="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/devstudio-mcp-light.webp" width="100%">
       <p align="center"><strong>FDBase Studio — MCP &amp; OpenAPI Playground</strong><br /><sub>Test live Ontology MCP tools &amp; REST endpoints with copyable OSDK, cURL, and <code>mcp.json</code>.</sub></p>
     </td>
     <td width="50%" valign="top">
-      <img alt="Human-in-the-Loop Approvals Workbench" src="site/public/screenshots/approvals-workbench-light.webp" width="100%">
+      <img alt="Human-in-the-Loop Approvals Workbench" src="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/approvals-workbench-light.webp" width="100%">
       <p align="center"><strong>Human-in-the-Loop Approvals Gate</strong><br /><sub>Risk-ranked Kinetic Action sign-off queue with staging diffs and immutable audit trails.</sub></p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img alt="AI Multi-Dimensional Tables Grid" src="site/public/screenshots/tables-grid-light.webp" width="100%">
+      <img alt="AI Multi-Dimensional Tables Grid" src="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/tables-grid-light.webp" width="100%">
       <p align="center"><strong>Structured Data Engine — Grid View</strong><br /><sub>Strongly typed <code>fld_*</code> fields, cell lineage, optimistic locking, and staging diff verification.</sub></p>
     </td>
     <td width="50%" valign="top">
-      <img alt="Visual Workflow Canvas" src="site/public/screenshots/workflows-canvas-light.webp" width="100%">
+      <img alt="Visual Workflow Canvas" src="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/workflows-canvas-light.webp" width="100%">
       <p align="center"><strong>Visual Workflow Automation</strong><br /><sub>Chain CloudEvents, Ontology actions, conditional branches, HITL gates, and dry-run checks.</sub></p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img alt="Executive Cockpit Dashboard" src="site/public/screenshots/dashboard-exec-light.webp" width="100%">
+      <img alt="Executive Cockpit Dashboard" src="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/dashboard-exec-light.webp" width="100%">
       <p align="center"><strong>Executive Governance Cockpit</strong><br /><sub>Track LLM token spend, local offload, approval turnaround, and automation throughput.</sub></p>
     </td>
     <td width="50%" valign="top">
-      <img alt="System Control Plane and White-Label Settings" src="site/public/screenshots/settings-control-plane-light.webp" width="100%">
+      <img alt="System Control Plane and White-Label Settings" src="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/settings-control-plane-light.webp" width="100%">
       <p align="center"><strong>Control Plane &amp; Free White-Label</strong><br /><sub>Health telemetry, LLM gateway routing, OIDC/RBAC, and zero-FOUC <code>brand.json</code> customization.</sub></p>
     </td>
   </tr>
@@ -252,34 +252,34 @@ flowchart TB
     <tr>
       <td width="50%" valign="top">
         <picture>
-          <source media="(prefers-color-scheme: dark)" srcset="site/public/screenshots/hub-ai-dark.webp">
-          <source media="(prefers-color-scheme: light)" srcset="site/public/screenshots/hub-ai-light.webp">
-          <img alt="Native AI Agents" src="site/public/screenshots/hub-ai-light.webp" width="100%">
+          <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/hub-ai-dark.webp">
+          <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/hub-ai-light.webp">
+          <img alt="Native AI Agents" src="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/hub-ai-light.webp" width="100%">
         </picture>
         <p align="center"><strong>AI Agents Hub (Optional Workspace)</strong></p>
       </td>
       <td width="50%" valign="top">
         <picture>
-          <source media="(prefers-color-scheme: dark)" srcset="site/public/screenshots/meetings-sync-dark.webp">
-          <source media="(prefers-color-scheme: light)" srcset="site/public/screenshots/meetings-sync-light.webp">
-          <img alt="AI Meeting Center" src="site/public/screenshots/meetings-sync-light.webp" width="100%">
+          <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/meetings-sync-dark.webp">
+          <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/meetings-sync-light.webp">
+          <img alt="AI Meeting Center" src="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/meetings-sync-light.webp" width="100%">
         </picture>
         <p align="center"><strong>AI Meeting Center (Optional Workspace)</strong></p>
       </td>
     </tr>
     <tr>
       <td width="50%" valign="top">
-        <img alt="Tables Kanban Board" src="site/public/screenshots/tables-kanban-light.webp" width="100%">
+        <img alt="Tables Kanban Board" src="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/tables-kanban-light.webp" width="100%">
         <p align="center"><strong>Kanban View (Optional Workspace)</strong></p>
       </td>
       <td width="50%" valign="top">
-        <img alt="Project Spaces" src="site/public/screenshots/projects-space-light.webp" width="100%">
+        <img alt="Project Spaces" src="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/projects-space-light.webp" width="100%">
         <p align="center"><strong>Project Spaces &amp; White-Box Memory</strong></p>
       </td>
     </tr>
   </table>
   <div align="center">
-    <img alt="FDBase Mobile-First PWA" src="site/public/screenshots/mobile-showcase-390.webp" width="320">
+    <img alt="FDBase Mobile-First PWA" src="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/mobile-showcase-390.webp" width="320">
     <p><sub>Mobile-first PWA for clearing urgent HITL approvals and inspecting records on the move.</sub></p>
   </div>
 </details>
@@ -351,6 +351,7 @@ FDBase never locks you into Docker and **never embeds PostgreSQL inside Electron
 | [`fdbase/plugins`](https://github.com/fdbase/plugins) | 10 Gold-certified cloud code plugins (`v0.8.0`): 7 IM channels (`channel-bundle`) + 3 KB connectors (Feishu / Notion / Confluence) |
 | [`fdbase/templates`](https://github.com/fdbase/templates) | 3 Gold zero-code business templates (`v0.8.0`) + 3 pure-JSON OKLCH Tone UI v1.3 themes |
 | [`fdbase/registry`](https://github.com/fdbase/registry) | 17/17 Ed25519-signed catalog publishing `https://fdbase.com/registry/index.json` (+ `.sig`), private mirror & air-gap support |
+| [`fdbase/site`](https://github.com/fdbase/site) | Official website (`https://fdbase.com`) & Cloudflare R2 edge gateway (`fdbase.com/releases/*` & `fdbase.com/registry/*`) |
 
 ---
 

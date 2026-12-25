@@ -53,9 +53,9 @@
 
 <a href="https://fdbase.com">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="site/public/screenshots/hub-ai-dark.webp">
-    <source media="(prefers-color-scheme: light)" srcset="site/public/screenshots/hub-ai-light.webp">
-    <img alt="FDBase 开源企业级数据本体与行动基座实机截图" src="site/public/screenshots/hub-ai-light.webp" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/hub-ai-dark.webp">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/hub-ai-light.webp">
+    <img alt="FDBase 开源企业级数据本体与行动基座实机截图" src="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/hub-ai-light.webp" width="100%">
   </picture>
 </a>
 
@@ -215,31 +215,31 @@ flowchart TB
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img alt="FDBase Studio MCP 与 OpenAPI 调试台" src="site/public/screenshots/devstudio-mcp-light.webp" width="100%">
+      <img alt="FDBase Studio MCP 与 OpenAPI 调试台" src="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/devstudio-mcp-light.webp" width="100%">
       <p align="center"><strong>FDBase Studio · MCP &amp; OpenAPI 调试台</strong><br /><sub>在线试跑本体 MCP 工具与 REST 接口，一键复制 OSDK、cURL 与 <code>mcp.json</code>。</sub></p>
     </td>
     <td width="50%" valign="top">
-      <img alt="待我拍板风险审批台" src="site/public/screenshots/approvals-workbench-light.webp" width="100%">
+      <img alt="待我拍板风险审批台" src="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/approvals-workbench-light.webp" width="100%">
       <p align="center"><strong>待我拍板（L1 HITL 审批总闸）</strong><br /><sub>按风险等级排队审阅 Kinetic Action 变更前后 Diff 与完整审计时间线。</sub></p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img alt="结构化数据引擎表格视图" src="site/public/screenshots/tables-grid-light.webp" width="100%">
+      <img alt="结构化数据引擎表格视图" src="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/tables-grid-light.webp" width="100%">
       <p align="center"><strong>结构化数据引擎 · 表格视图</strong><br /><sub>强类型 <code>fld_*</code> 逻辑字段、单元格血缘、乐观锁与暂存 Diff 核验。</sub></p>
     </td>
     <td width="50%" valign="top">
-      <img alt="可视化自动流程画布" src="site/public/screenshots/workflows-canvas-light.webp" width="100%">
+      <img alt="可视化自动流程画布" src="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/workflows-canvas-light.webp" width="100%">
       <p align="center"><strong>可视化自动流程画布</strong><br /><sub>串联 CloudEvents 领域事件、Ontology 动作、审批门禁与 Dry-Run 预演。</sub></p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img alt="老板看板" src="site/public/screenshots/dashboard-exec-light.webp" width="100%">
+      <img alt="老板看板" src="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/dashboard-exec-light.webp" width="100%">
       <p align="center"><strong>治理与成本看板（Executive Cockpit）</strong><br /><sub>全员 Token 账本、本地算力分流、审批响应耗时与自动化执行遥测。</sub></p>
     </td>
     <td width="50%" valign="top">
-      <img alt="系统设置与免费白标" src="site/public/screenshots/settings-control-plane-light.webp" width="100%">
+      <img alt="系统设置与免费白标" src="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/settings-control-plane-light.webp" width="100%">
       <p align="center"><strong>系统控制面与免费双语白标</strong><br /><sub>健康遥测、多模型网关路由、OIDC/RBAC 与零闪烁 <code>brand.json</code> 商业换标。</sub></p>
     </td>
   </tr>
@@ -252,34 +252,34 @@ flowchart TB
     <tr>
       <td width="50%" valign="top">
         <picture>
-          <source media="(prefers-color-scheme: dark)" srcset="site/public/screenshots/hub-ai-dark.webp">
-          <source media="(prefers-color-scheme: light)" srcset="site/public/screenshots/hub-ai-light.webp">
-          <img alt="AI 员工工作台" src="site/public/screenshots/hub-ai-light.webp" width="100%">
+          <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/hub-ai-dark.webp">
+          <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/hub-ai-light.webp">
+          <img alt="AI 员工工作台" src="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/hub-ai-light.webp" width="100%">
         </picture>
         <p align="center"><strong>AI 员工对话工作台（可选 Workspace）</strong></p>
       </td>
       <td width="50%" valign="top">
         <picture>
-          <source media="(prefers-color-scheme: dark)" srcset="site/public/screenshots/meetings-sync-dark.webp">
-          <source media="(prefers-color-scheme: light)" srcset="site/public/screenshots/meetings-sync-light.webp">
-          <img alt="AI 会议中心" src="site/public/screenshots/meetings-sync-light.webp" width="100%">
+          <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/meetings-sync-dark.webp">
+          <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/meetings-sync-light.webp">
+          <img alt="AI 会议中心" src="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/meetings-sync-light.webp" width="100%">
         </picture>
         <p align="center"><strong>AI 会议中心（可选 Workspace）</strong></p>
       </td>
     </tr>
     <tr>
       <td width="50%" valign="top">
-        <img alt="看板视图" src="site/public/screenshots/tables-kanban-light.webp" width="100%">
+        <img alt="看板视图" src="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/tables-kanban-light.webp" width="100%">
         <p align="center"><strong>看板视图（可选 Workspace）</strong></p>
       </td>
       <td width="50%" valign="top">
-        <img alt="项目空间" src="site/public/screenshots/projects-space-light.webp" width="100%">
+        <img alt="项目空间" src="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/projects-space-light.webp" width="100%">
         <p align="center"><strong>项目空间与白盒记忆</strong></p>
       </td>
     </tr>
   </table>
   <div align="center">
-    <img alt="FDBase 移动端 PWA" src="site/public/screenshots/mobile-showcase-390.webp" width="320">
+    <img alt="FDBase 移动端 PWA" src="https://raw.githubusercontent.com/fdbase/site/main/public/screenshots/mobile-showcase-390.webp" width="320">
     <p><sub>免安装应用商店，手机浏览器随时拍板高风险审批与查阅业务记录。</sub></p>
   </div>
 </details>
@@ -351,6 +351,7 @@ FDBase 坚持**彻底解耦 Docker** 且**严禁在桌面端内嵌 PostgreSQL**�
 | [`fdbase/plugins`](https://github.com/fdbase/plugins) | 10 款 Gold 认证云端代码插件（`v0.8.0`）：7 条全渠道 IM 通道（`channel-bundle`）+ 3 款知识库连接器（飞书 / Notion / Confluence） |
 | [`fdbase/templates`](https://github.com/fdbase/templates) | 3 套 Gold 零代码业务模板（`v0.8.0`）+ 3 套纯 JSON OKLCH Tone UI v1.3 主题 |
 | [`fdbase/registry`](https://github.com/fdbase/registry) | 17/17 Ed25519 签名分发目录，发布 `https://fdbase.com/registry/index.json`（+ `.sig`），支持私有镜像与气隙离线 |
+| [`fdbase/site`](https://github.com/fdbase/site) | 官方网站（`https://fdbase.com`）与 Cloudflare R2 边缘分发网关（`fdbase.com/releases/*` 与 `fdbase.com/registry/*`） |
 
 ---
 

@@ -15,9 +15,6 @@ coverage/
 node_modules/
 web/dist/
 web/.vite/
-site/dist/
-site/.vite/
-site/.wrangler/
 *.tsbuildinfo
 
 # Go

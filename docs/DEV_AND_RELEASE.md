@@ -220,7 +220,7 @@ git push origin "v${VERSION}"
    - `fdbase_${VERSION}_offline_linux_{amd64,arm64}.fdbpkg`（面向政企气隙内网的自包含离线升级包）
    - `SHA256SUMS` 与可选 `SHA256SUMS.sig`（当配置 `FDBASE_RELEASE_ED25519_KEY` Secret 时通过 [scripts/build-release-manifest.mjs](../scripts/build-release-manifest.mjs) 签发）
 5. **原子发布静态控制面清单（`publish-manifest`）与线上冒烟验收（`smoke-verify`）**：
-   - 由独立 Cloudflare Worker [site/releases-worker/](../site/releases-worker/) 托管 `https://fdbase.com/releases/*`（与 `site/` SPA 彻底解耦，缺失路径严格返回 `404` JSON）；
+   - 由独立仓 [`fdbase/site` (`releases-worker/`)](https://github.com/fdbase/site/tree/main/releases-worker) 托管的 Cloudflare Worker 服务 `https://fdbase.com/releases/*`（与官网 SPA 彻底解耦，缺失路径严格返回 `404` JSON）；
    - 先上传不可变版本包至 R2，最后原子覆写 `manifest.json`、`manifest.json.sig`、`atom.xml`、`security-atom.xml` 并刷新 CDN 缓存，同时同步镜像至 GitHub `release-manifest` 固定 Tag；
    - 自动执行 `cosign verify`、Manifest Ed25519 验签与容器内二进制版本号冒烟检查。
 

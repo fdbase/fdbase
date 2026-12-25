@@ -1,6 +1,6 @@
 # FDBase 前端与人机交互宪法（Frontend & HCI Design Principles · v2.0）
 
-> 本文件适用于主仓 `web/`、品牌站点 `site/`、Go 控制面错误出口（`server/internal/api/httpx/`）以及独立桌面端仓库 [`fdbase/desktop`](https://github.com/fdbase/desktop) 的全栈交互与呈现层，是面向团队成员与 AI 编程助手的**产品美学与工程化人机交互（HCI）宪法**。
+> 本文件适用于主仓 `web/`、Go 控制面错误出口（`server/internal/api/httpx/`）以及独立仓 [`fdbase/desktop`](https://github.com/fdbase/desktop) 与品牌站点 [`fdbase/site`](https://github.com/fdbase/site) 的全栈交互与呈现层，是面向团队成员与 AI 编程助手的**产品美学与工程化人机交互（HCI）宪法**。
 > 底层设计系统真源为 **Tone UI v1.3**（`web/src/styles/tone-tokens.css`、`tone-theme-override.css`），品牌资产规范见 [brand/BRAND_GUIDELINES.md](../brand/BRAND_GUIDELINES.md)。
 >
 > **核心信条**：在不增加资源、不牺牲任何功能/正确性/稳定性/可维护性的前提下，**第一眼永远说人话；所有工程复杂性由系统吸收，并精准收纳于可按需触达的专业层**。
@@ -123,7 +123,7 @@
 
 ## 7. 交付前 UI 自检清单
 
-每次修改或新增 `web/`、`site/` 或错误出口前（桌面端在独立仓 [`fdbase/desktop`](https://github.com/fdbase/desktop) 同步执行），必须逐项确认：
+每次修改或新增 `web/` 或错误出口前（桌面端与官网分别在独立仓 [`fdbase/desktop`](https://github.com/fdbase/desktop) 与 [`fdbase/site`](https://github.com/fdbase/site) 同步执行），必须逐项确认：
 
 - [ ] **L0/L1/L2 分层**：首屏是否 0 黑话、0 `localhost`/端口/协议头/毫秒延迟/原始枚举/`slug`？非纯开发者表单 L0 字段是否 ≤ 4 项？高级参数是否 100% 完整保留在 L2 折叠区？
 - [ ] **错误边界**：是否全部走 `presentError` / `humanizeError`？是否支持 Huma 422 字段级人话纠错？原始技术报错是否仅在 L2 折叠诊断区可见？
