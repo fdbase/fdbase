@@ -34,10 +34,15 @@ type StepContext struct {
 	StepIndex             int                        `json:"step_index"`
 	StepID                string                     `json:"step_id,omitempty"`
 	StepName              string                     `json:"step_name,omitempty"`
+	NodeID                string                     `json:"node_id,omitempty"`
+	IterationIndex        int                        `json:"iteration_index,omitempty"`
 	RunAsServicePrincipal bool                       `json:"run_as_service_principal"`
 	Depth                 int                        `json:"depth"`
 	TriggerEvent          json.RawMessage            `json:"trigger_event,omitempty"`
 	PreviousOutputs       map[string]json.RawMessage `json:"previous_outputs,omitempty"`
+	Vars                  map[string]any             `json:"vars,omitempty"`
+	LoopItem              any                        `json:"loop_item,omitempty"`
+	LoopIndex             *int                       `json:"loop_index,omitempty"`
 }
 
 // ApprovalCreateRequest carries the approval gate details passed to ActionExecutor.CreateApproval.
@@ -134,10 +139,12 @@ func (f ActionExecutorFuncs) KBSearch(ctx context.Context, sc StepContext, confi
 type Service struct {
 	pool            *pgxpool.Pool
 	executor        ActionExecutor
+	v2Executor      V2NodeExecutor
 	bus             drivers.EventBus
 	vault           *crypto.Vault
 	digest          *DigestBuffer
 	nowFn           func() time.Time
+	leaseOwner      string
 	stepTimeout     atomic.Int64
 	getWorkflowHook func(ctx context.Context, id string) (Workflow, error)
 
@@ -173,14 +180,44 @@ func NewService(pool *pgxpool.Pool, executor ActionExecutor, bus drivers.EventBu
 		executor = ActionExecutorFuncs{}
 	}
 	s := &Service{
-		pool:     pool,
-		executor: executor,
-		bus:      bus,
-		digest:   NewDigestBuffer(5 * time.Minute),
-		nowFn:    func() time.Time { return time.Now().UTC() },
+		pool:       pool,
+		executor:   executor,
+		bus:        bus,
+		digest:     NewDigestBuffer(5 * time.Minute),
+		nowFn:      func() time.Time { return time.Now().UTC() },
+		leaseOwner: "wf-node-" + uuid.NewString()[:8],
+	}
+	if v2, ok := executor.(V2NodeExecutor); ok {
+		s.v2Executor = v2
 	}
 	s.stepTimeout.Store(int64(defaultStepTimeout))
 	return s
+}
+
+// SetV2Executor attaches an optional V2NodeExecutor for tool, LLM direct, and HTTP v2 nodes.
+func (s *Service) SetV2Executor(exec V2NodeExecutor) {
+	if s == nil {
+		return
+	}
+	s.chunkMu.Lock()
+	s.v2Executor = exec
+	s.chunkMu.Unlock()
+}
+
+func (s *Service) resolveV2Executor() V2NodeExecutor {
+	if s == nil {
+		return nil
+	}
+	s.chunkMu.RLock()
+	v2 := s.v2Executor
+	s.chunkMu.RUnlock()
+	if v2 != nil {
+		return v2
+	}
+	if exec, ok := s.executor.(V2NodeExecutor); ok {
+		return exec
+	}
+	return nil
 }
 
 // SetStepTimeout configures the maximum duration allowed for a single workflow step executor

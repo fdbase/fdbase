@@ -37,6 +37,7 @@
     "@tanstack/react-virtual": "^3.15.4",
     "@visactor/vtable": "^1.26.9",
     "@visactor/vtable-gantt": "^1.26.9",
+    "@xyflow/react": "^13.1.0",
     "clsx": "^2.1.1",
     "diff": "^9.0.0",
     "inter-ui": "^4.1.1",

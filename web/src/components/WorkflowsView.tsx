@@ -65,7 +65,7 @@ import type {
 
 import {
   createEmptyDraft,
-  STEP_TYPE_META,
+  DAG_NODE_TYPE_META,
   type WorkflowDraft,
   workflowToDraft,
 } from "./workflows/workflow-types";
@@ -103,23 +103,18 @@ export interface WorkflowsViewProps {
 type EnrichedWorkflow = WorkflowItem & {
   description?: string;
   webhook_token?: string;
-  last_run?: {
-    id: string;
-    status: string;
-    waiting_approval_id?: string;
-    error?: string;
-    started_at: string;
-    finished_at?: string | null;
-  } | null;
 };
 
 function runStatusTone(status?: string): ToneBadgeTone {
   switch (status) {
     case "succeeded":
       return "success";
+    case "partial_succeeded":
+      return "warning";
     case "failed":
       return "destructive";
     case "waiting_approval":
+    case "waiting":
       return "warning";
     case "running":
     case "queued":
@@ -259,9 +254,12 @@ export function WorkflowsView({
     const total = workflows.length;
     const active = workflows.filter((w) => w.enabled).length;
     const automated = workflows.filter((w) => w.trigger_type !== "manual").length;
-    const alerts = workflows.filter(
-      (w) => w.last_run?.status === "failed" || w.last_run?.status === "waiting_approval",
-    ).length;
+    const alerts = workflows.filter((w) => {
+      const run = w.latest_run ?? w.last_run;
+      return (
+        run?.status === "failed" || run?.status === "waiting_approval" || run?.status === "waiting"
+      );
+    }).length;
     return { total, active, automated, alerts };
   }, [workflows]);
 
@@ -298,6 +296,12 @@ export function WorkflowsView({
         run_as_service_principal: draft.run_as_service_principal,
         enabled: draft.enabled,
         steps: draft.steps as unknown as CreateWorkflowRequest["steps"],
+        ...(draft.schema_version === 2 && draft.graph
+          ? { schema_version: 2, graph: draft.graph }
+          : { schema_version: 1 }),
+        ...(draft.published_as_tool !== undefined
+          ? { published_as_tool: draft.published_as_tool }
+          : {}),
         ...(draft.trigger_type === "schedule"
           ? {
               schedule: {
@@ -620,7 +624,7 @@ export function WorkflowsView({
             <ToneAnimatedList animateOnMount className="min-w-0 space-y-3">
               {filtered.map((wf, idx) => {
                 const triggerCfg = (wf.trigger_config || {}) as Record<string, unknown>;
-                const lastRun = wf.last_run;
+                const lastRun = wf.latest_run ?? wf.last_run;
 
                 return (
                   <ToneAnimatedItem key={wf.id} staggerIndex={idx}>
@@ -721,7 +725,7 @@ export function WorkflowsView({
                         {(wf.steps?.length ?? 0) > 0 && (
                           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 rounded-[var(--tone-radius-md)] bg-[var(--tone-bg-subtle)] px-3 py-2">
                             {(wf.steps || []).map((st, idx) => {
-                              const meta = STEP_TYPE_META[st.type];
+                              const meta = DAG_NODE_TYPE_META[st.type];
                               return (
                                 <div
                                   key={`${wf.id}-step-${idx}`}
@@ -760,9 +764,11 @@ export function WorkflowsView({
                                   {t("workflows.ui.last")}
                                   {formatRunStatus(lastRun.status, t)}
                                 </ToneBadge>
-                                <span className="tone-tabular text-xs">
-                                  {new Date(lastRun.started_at).toLocaleString()}
-                                </span>
+                                {lastRun.started_at && (
+                                  <span className="tone-tabular text-xs">
+                                    {new Date(lastRun.started_at).toLocaleString()}
+                                  </span>
+                                )}
                                 {lastRun.waiting_approval_id && onNavigateUri && (
                                   <ToneButton
                                     size="sm"

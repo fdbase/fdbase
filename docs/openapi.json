@@ -8836,15 +8836,25 @@
           "enabled": {
             "type": "boolean"
           },
+          "graph": {
+            "$ref": "#/components/schemas/WorkflowGraph"
+          },
           "name": {
             "minLength": 1,
             "type": "string"
+          },
+          "published_as_tool": {
+            "type": "boolean"
           },
           "run_as_service_principal": {
             "type": "boolean"
           },
           "schedule": {
             "$ref": "#/components/schemas/UpsertScheduleInput"
+          },
+          "schema_version": {
+            "format": "int64",
+            "type": "integer"
           },
           "steps": {
             "items": {
@@ -8855,6 +8865,7 @@
               "null"
             ]
           },
+          "tool_schema": {},
           "trigger_config": {},
           "trigger_type": {
             "default": "manual",
@@ -8862,8 +8873,50 @@
           }
         },
         "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "CreateWorkflowCredentialBodyInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/CreateWorkflowCredentialBodyInputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "allowed_domains": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "oauth_meta": {},
+          "provider_kind": {
+            "type": "string"
+          },
+          "secret": {},
+          "slug": {
+            "type": "string"
+          }
+        },
+        "required": [
           "name",
-          "steps"
+          "secret"
         ],
         "type": "object"
       },
@@ -8957,6 +9010,70 @@
           "events",
           "has_signing_secret",
           "enabled",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "Credential": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/Credential.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "allowed_domains": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "oauth_meta": {},
+          "org_id": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "space_id": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "slug",
+          "name",
+          "kind",
+          "allowed_domains",
           "created_at",
           "updated_at"
         ],
@@ -10832,11 +10949,22 @@
             "readOnly": true,
             "type": "string"
           },
+          "graph": {
+            "$ref": "#/components/schemas/WorkflowGraph"
+          },
           "name": {
             "type": "string"
           },
           "org_id": {
             "type": "string"
+          },
+          "pin_data": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "schema_version": {
+            "format": "int64",
+            "type": "integer"
           },
           "space_id": {
             "type": "string"
@@ -10874,6 +11002,13 @@
             "format": "uri",
             "readOnly": true,
             "type": "string"
+          },
+          "graph": {
+            "$ref": "#/components/schemas/WorkflowGraph"
+          },
+          "pin_data": {
+            "additionalProperties": {},
+            "type": "object"
           },
           "steps": {
             "items": {
@@ -11665,6 +11800,16 @@
               "https://example.com/errors/example"
             ],
             "format": "uri",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ErrorPolicy": {
+        "additionalProperties": false,
+        "properties": {
+          "default_output": {},
+          "strategy": {
             "type": "string"
           }
         },
@@ -14104,6 +14249,29 @@
           "resource_id",
           "in_degree",
           "out_degree"
+        ],
+        "type": "object"
+      },
+      "GraphViewport": {
+        "additionalProperties": false,
+        "properties": {
+          "x": {
+            "format": "double",
+            "type": "number"
+          },
+          "y": {
+            "format": "double",
+            "type": "number"
+          },
+          "zoom": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "x",
+          "y",
+          "zoom"
         ],
         "type": "object"
       },
@@ -18968,6 +19136,33 @@
         ],
         "type": "object"
       },
+      "ListWorkflowCredentialsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListWorkflowCredentialsOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Credential"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "ListWorkflowEventCatalogOutputBody": {
         "additionalProperties": false,
         "properties": {
@@ -18983,6 +19178,33 @@
           "items": {
             "items": {
               "$ref": "#/components/schemas/WorkflowEventCatalogItem"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ListWorkflowNodeCatalogOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/ListWorkflowNodeCatalogOutputBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/NodeCatalogItem"
             },
             "type": [
               "array",
@@ -20747,6 +20969,123 @@
         },
         "type": "object"
       },
+      "NodeCatalogItem": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "class": {
+            "type": "string"
+          },
+          "default_config": {},
+          "description": {
+            "type": "string"
+          },
+          "ecosystem": {
+            "type": "string"
+          },
+          "icon": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "input_schema": {},
+          "name": {
+            "type": "string"
+          },
+          "name_zh": {
+            "type": "string"
+          },
+          "node_type": {
+            "type": "string"
+          },
+          "outputs": {
+            "items": {
+              "$ref": "#/components/schemas/NodePortSpec"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "plugin_slug": {
+            "type": "string"
+          },
+          "read_only": {
+            "type": "boolean"
+          },
+          "requires_credential_kind": {
+            "type": "string"
+          },
+          "risk_level": {
+            "type": "string"
+          },
+          "source_handles": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "tool_name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "node_type",
+          "name",
+          "description",
+          "category",
+          "ecosystem"
+        ],
+        "type": "object"
+      },
+      "NodePortSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ],
+        "type": "object"
+      },
+      "NodePosition": {
+        "additionalProperties": false,
+        "properties": {
+          "x": {
+            "format": "double",
+            "type": "number"
+          },
+          "y": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "x",
+          "y"
+        ],
+        "type": "object"
+      },
       "NumericAudit": {
         "additionalProperties": false,
         "properties": {
@@ -21992,6 +22331,50 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "PartialRunInput": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "https://example.com/schemas/PartialRunInput.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "base_run_id": {
+            "type": "string"
+          },
+          "dirty_nodes": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "graph": {
+            "$ref": "#/components/schemas/WorkflowGraph"
+          },
+          "pin_data": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "target_node_id": {
+            "type": "string"
+          },
+          "trigger_event": {}
+        },
+        "required": [
+          "target_node_id"
+        ],
         "type": "object"
       },
       "Participant": {
@@ -25859,6 +26242,23 @@
         "required": [
           "job"
         ],
+        "type": "object"
+      },
+      "RetryPolicy": {
+        "additionalProperties": false,
+        "properties": {
+          "backoff_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "jitter": {
+            "type": "boolean"
+          },
+          "max_retries": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
         "type": "object"
       },
       "RetryRunInput": {
@@ -33000,8 +33400,14 @@
           "enabled": {
             "type": "boolean"
           },
+          "graph": {
+            "$ref": "#/components/schemas/WorkflowGraph"
+          },
           "name": {
             "type": "string"
+          },
+          "published_as_tool": {
+            "type": "boolean"
           },
           "run_as_service_principal": {
             "type": "boolean"
@@ -33009,12 +33415,17 @@
           "schedule": {
             "$ref": "#/components/schemas/UpsertScheduleInput"
           },
+          "schema_version": {
+            "format": "int64",
+            "type": "integer"
+          },
           "steps": {
             "items": {
               "$ref": "#/components/schemas/WorkflowStep"
             },
             "type": "array"
           },
+          "tool_schema": {},
           "trigger_config": {},
           "trigger_type": {
             "type": "string"
@@ -34668,6 +35079,9 @@
           "enabled": {
             "type": "boolean"
           },
+          "graph": {
+            "$ref": "#/components/schemas/WorkflowGraph"
+          },
           "has_webhook_secret": {
             "type": "boolean"
           },
@@ -34683,11 +35097,18 @@
           "org_id": {
             "type": "string"
           },
+          "published_as_tool": {
+            "type": "boolean"
+          },
           "run_as_service_principal": {
             "type": "boolean"
           },
           "schedule": {
             "$ref": "#/components/schemas/WorkflowSchedule"
+          },
+          "schema_version": {
+            "format": "int64",
+            "type": "integer"
           },
           "space_id": {
             "type": "string"
@@ -34704,6 +35125,7 @@
               "null"
             ]
           },
+          "tool_schema": {},
           "trigger_config": {},
           "trigger_type": {
             "type": "string"
@@ -34730,10 +35152,58 @@
           "trigger_type",
           "trigger_config",
           "steps",
+          "schema_version",
           "enabled",
           "version",
           "created_at",
           "updated_at"
+        ],
+        "type": "object"
+      },
+      "WorkflowDAGSettings": {
+        "additionalProperties": false,
+        "properties": {
+          "error_workflow_id": {
+            "type": "string"
+          },
+          "max_concurrency": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "max_duration_sec": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "max_steps": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "WorkflowEdge": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "source_handle": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "target_handle": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "source",
+          "target"
         ],
         "type": "object"
       },
@@ -34815,12 +35285,103 @@
         ],
         "type": "object"
       },
+      "WorkflowGraph": {
+        "additionalProperties": false,
+        "properties": {
+          "edges": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowEdge"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowNode"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "schema_version": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/WorkflowDAGSettings"
+          },
+          "viewport": {
+            "$ref": "#/components/schemas/GraphViewport"
+          }
+        },
+        "required": [
+          "nodes",
+          "edges"
+        ],
+        "type": "object"
+      },
+      "WorkflowNode": {
+        "additionalProperties": false,
+        "properties": {
+          "config": {},
+          "credentials": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "disabled": {
+            "type": "boolean"
+          },
+          "error_policy": {
+            "$ref": "#/components/schemas/ErrorPolicy"
+          },
+          "id": {
+            "type": "string"
+          },
+          "join_mode": {
+            "type": "string"
+          },
+          "join_required": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "parent_id": {
+            "type": "string"
+          },
+          "pin_data": {},
+          "position": {
+            "$ref": "#/components/schemas/NodePosition"
+          },
+          "retry": {
+            "$ref": "#/components/schemas/RetryPolicy"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "position"
+        ],
+        "type": "object"
+      },
       "WorkflowNodeRun": {
         "additionalProperties": false,
         "properties": {
           "attempt": {
             "format": "int64",
             "type": "integer"
+          },
+          "branch_handle": {
+            "type": "string"
           },
           "error": {
             "type": "string"
@@ -34833,7 +35394,20 @@
             "type": "string"
           },
           "input_json": {},
+          "iteration_index": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "output_blob_uri": {
+            "type": "string"
+          },
           "output_json": {},
+          "parent_node_run_id": {
+            "type": "string"
+          },
           "run_id": {
             "type": "string"
           },
@@ -34880,6 +35454,10 @@
             "format": "int64",
             "type": "integer"
           },
+          "engine_version": {
+            "format": "int64",
+            "type": "integer"
+          },
           "error": {
             "type": "string"
           },
@@ -34887,11 +35465,22 @@
             "format": "date-time",
             "type": "string"
           },
+          "frontier_json": {},
           "id": {
             "type": "string"
           },
           "is_dry_run": {
             "type": "boolean"
+          },
+          "is_partial_run": {
+            "type": "boolean"
+          },
+          "lease_expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "lease_owner": {
+            "type": "string"
           },
           "org_id": {
             "type": "string"
@@ -34899,6 +35488,7 @@
           "parent_run_id": {
             "type": "string"
           },
+          "pin_data_json": {},
           "space_id": {
             "type": "string"
           },
@@ -34907,6 +35497,9 @@
             "type": "string"
           },
           "status": {
+            "type": "string"
+          },
+          "target_node_id": {
             "type": "string"
           },
           "trigger_event": {},
@@ -34976,6 +35569,65 @@
         ],
         "type": "object"
       },
+      "WorkflowRunWait": {
+        "additionalProperties": false,
+        "properties": {
+          "consumed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "external_key": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "iteration_index": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "org_id": {
+            "type": "string"
+          },
+          "payload_json": {},
+          "resume_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "resume_result_json": {},
+          "resumed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "wait_kind": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "run_id",
+          "node_id",
+          "iteration_index",
+          "wait_kind",
+          "status",
+          "created_at"
+        ],
+        "type": "object"
+      },
       "WorkflowRunWithNodes": {
         "additionalProperties": false,
         "properties": {
@@ -35000,6 +35652,10 @@
             "format": "int64",
             "type": "integer"
           },
+          "engine_version": {
+            "format": "int64",
+            "type": "integer"
+          },
           "error": {
             "type": "string"
           },
@@ -35007,11 +35663,22 @@
             "format": "date-time",
             "type": "string"
           },
+          "frontier_json": {},
           "id": {
             "type": "string"
           },
           "is_dry_run": {
             "type": "boolean"
+          },
+          "is_partial_run": {
+            "type": "boolean"
+          },
+          "lease_expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "lease_owner": {
+            "type": "string"
           },
           "nodes": {
             "items": {
@@ -35028,6 +35695,7 @@
           "parent_run_id": {
             "type": "string"
           },
+          "pin_data_json": {},
           "space_id": {
             "type": "string"
           },
@@ -35038,6 +35706,9 @@
           "status": {
             "type": "string"
           },
+          "target_node_id": {
+            "type": "string"
+          },
           "trigger_event": {},
           "updated_at": {
             "format": "date-time",
@@ -35045,6 +35716,15 @@
           },
           "waiting_approval_id": {
             "type": "string"
+          },
+          "waits": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowRunWait"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "workflow_id": {
             "type": "string"
@@ -54679,6 +55359,96 @@
         ]
       }
     },
+    "/api/v1/spaces/{slug}/workflow-credentials": {
+      "get": {
+        "operationId": "list-space-workflow-credentials",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListWorkflowCredentialsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List encrypted workflow credentials metadata for a space (plaintext secrets are never returned)",
+        "tags": [
+          "Workflows"
+        ]
+      },
+      "post": {
+        "operationId": "create-space-workflow-credential",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateWorkflowCredentialBodyInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Credential"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Create a Vault-encrypted workflow credential with optional domain allowlist",
+        "tags": [
+          "Workflows"
+        ]
+      }
+    },
     "/api/v1/spaces/{slug}/workflows": {
       "get": {
         "operationId": "list-space-workflows",
@@ -54815,6 +55585,47 @@
           }
         },
         "summary": "Simulate an unsaved workflow draft with mock trigger_event without mutating state or triggering side effects",
+        "tags": [
+          "Workflows"
+        ]
+      }
+    },
+    "/api/v1/spaces/{slug}/workflows/node-catalog": {
+      "get": {
+        "operationId": "list-space-workflow-node-catalog",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListWorkflowNodeCatalogOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List unified Workflow v2 node \u0026 tool catalog (native, Ontology, MCP, and ecosystem plugins)",
         "tags": [
           "Workflows"
         ]
@@ -57783,6 +58594,47 @@
         ]
       }
     },
+    "/api/v1/workflow-credentials/{id}": {
+      "delete": {
+        "operationId": "delete-workflow-credential",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Delete a Vault-encrypted workflow credential",
+        "tags": [
+          "Workflows"
+        ]
+      }
+    },
     "/api/v1/workflow-runs/{run_id}": {
       "get": {
         "operationId": "get-workflow-run",
@@ -58163,6 +59015,57 @@
           }
         },
         "summary": "Simulate a saved workflow without executing side effects and record an auditable dry-run trace",
+        "tags": [
+          "Workflows"
+        ]
+      }
+    },
+    "/api/v1/workflows/{id}/partial-run": {
+      "post": {
+        "operationId": "partial-run-workflow",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PartialRunInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowRunWithNodes"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Execute a single target node or minimal ancestor subgraph with optional Pin Data",
         "tags": [
           "Workflows"
         ]

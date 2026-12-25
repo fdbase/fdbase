@@ -336,8 +336,13 @@ export function WorkflowStepInspector({
           <div className="space-y-1">
             <ToneLabel>{t("workflows.inspector.aiEmployeeOptional")}</ToneLabel>
             <ToneSelect
-              value={String(cfg.agent_id || "__default__")}
-              onValueChange={(v) => onUpdateConfig({ agent_id: v === "__default__" ? "" : v })}
+              value={String(cfg.agent_profile_id || cfg.agent_id || "__default__")}
+              onValueChange={(v) =>
+                onUpdateConfig({
+                  agent_profile_id: v === "__default__" ? "" : v,
+                  agent_id: undefined,
+                })
+              }
               options={[
                 { value: "__default__", label: t("workflows.inspector.defaultSpaceAgent") },
                 ...agents.map((a) => ({ value: a.id, label: a.name })),
@@ -355,20 +360,39 @@ export function WorkflowStepInspector({
               className="font-mono sm:text-xs"
             />
           </div>
-          <div className="space-y-1">
-            <ToneLabel>{t("workflows.inspector.maxTurns")}</ToneLabel>
-            <ToneInput
-              type="number"
-              min={1}
-              max={10}
-              value={String(cfg.max_turns ?? 3)}
-              onChange={(e) =>
-                onUpdateConfig({
-                  max_turns: Math.min(10, Math.max(1, Number(e.target.value) || 3)),
-                })
-              }
-              className="w-24 font-mono tone-tabular sm:text-xs"
-            />
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className="space-y-1">
+              <ToneLabel>{t("workflows.inspector.maxTurns")}</ToneLabel>
+              <ToneInput
+                type="number"
+                min={1}
+                max={10}
+                value={String(cfg.max_turns ?? 3)}
+                onChange={(e) =>
+                  onUpdateConfig({
+                    max_turns: Math.min(10, Math.max(1, Number(e.target.value) || 3)),
+                  })
+                }
+                className="w-24 font-mono tone-tabular sm:text-xs"
+              />
+            </div>
+            <div className="space-y-1">
+              <ToneLabel>
+                {pickLocalized(toneLocale, "超时秒数 (timeout_seconds)", "Timeout (sec)")}
+              </ToneLabel>
+              <ToneInput
+                type="number"
+                min={10}
+                max={600}
+                value={String(cfg.timeout_seconds ?? 120)}
+                onChange={(e) =>
+                  onUpdateConfig({
+                    timeout_seconds: Math.min(600, Math.max(10, Number(e.target.value) || 120)),
+                  })
+                }
+                className="w-24 font-mono tone-tabular sm:text-xs"
+              />
+            </div>
           </div>
         </div>
       )}

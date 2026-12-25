@@ -7,6 +7,7 @@ export type HumanFormatTranslateFn = (
 
 const RUN_STATUS_KEYS: Record<string, TranslationKey> = {
   succeeded: "humanFormat.status.succeeded",
+  partial_succeeded: "humanFormat.status.partialSucceeded",
   success: "humanFormat.status.succeeded",
   completed: "humanFormat.status.succeeded",
   done: "humanFormat.status.succeeded",

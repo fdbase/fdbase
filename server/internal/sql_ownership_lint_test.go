@@ -98,11 +98,14 @@ var knownDomainTables = map[string]string{
 	"calendar_reminder_dispatches": "internal/modules/calendar",
 
 	// Module: workflows (`mod_workflows`)
-	"workflows":          "internal/modules/workflows",
-	"workflow_runs":      "internal/modules/workflows",
-	"workflow_node_runs": "internal/modules/workflows",
-	"workflow_schedules": "internal/modules/workflows",
-	"calendar_holidays":  "internal/modules/workflows",
+	"workflows":            "internal/modules/workflows",
+	"workflow_runs":        "internal/modules/workflows",
+	"workflow_node_runs":   "internal/modules/workflows",
+	"workflow_schedules":   "internal/modules/workflows",
+	"calendar_holidays":    "internal/modules/workflows",
+	"workflow_run_waits":   "internal/modules/workflows",
+	"workflow_credentials": "internal/modules/workflows",
+	"workflow_plugin_kv":   "internal/modules/workflows",
 
 	// Module: projects (`mod_projects`)
 	"projects":        "internal/modules/projects",
