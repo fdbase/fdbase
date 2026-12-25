@@ -23,7 +23,7 @@ func (p *MeetingsProvider) Name() string { return "meetings" }
 
 func (p *MeetingsProvider) Handles(toolName string) bool {
 	switch toolName {
-	case "meeting_list", "meeting_get", "transcript_query", "transcript_seek":
+	case "meeting_list", "meeting_get", "transcript_query", "meetings.transcript_query", "transcript_seek", "meetings.propose_ontology_action", "propose_ontology_action":
 		return true
 	default:
 		return false
@@ -55,6 +55,11 @@ func (p *MeetingsProvider) ListTools(_ context.Context, _ contracts.RunRequest) 
 			Description: "按毫秒时间戳或 HH:MM:SS 定位单场会议的逐字稿窗口片段，返回上下文原话与精确证据锚点。",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"meeting_id":{"type":"string","description":"会议 UUID"},"start_ms":{"type":"integer","description":"目标起始毫秒"},"end_ms":{"type":"integer","description":"可选目标结束毫秒"},"timestamp":{"type":"string","description":"可选时间字符串（如 00:05:30）"},"window_ms":{"type":"integer","description":"上下文时间窗毫秒，默认 30000"}},"required":["meeting_id"]}`),
 		},
+		{
+			Name:        "meetings.propose_ontology_action",
+			Description: "基于经后端核验的会议毫秒原话证据锚点提议 Ontology 变更（强制创建 L1 HITL 审批卡，严禁静默写 Ontology）。",
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"meeting_id":{"type":"string","description":"会议 UUID"},"segment_idx":{"type":"integer","description":"可选逐字稿分段下标"},"start_ms":{"type":"integer","description":"证据起始毫秒"},"end_ms":{"type":"integer","description":"证据结束毫秒"},"speaker":{"type":"string","description":"发言人"},"quote":{"type":"string","description":"必须与会议原始逐字稿一致的原话引用"},"namespace":{"type":"string","description":"Ontology 命名空间，默认 meetings"},"target_kind":{"type":"string","enum":["ontology_object","ontology_action","approval_card"],"description":"目标类型，默认 ontology_action"},"target_type":{"type":"string","description":"Ontology 对象/动作类型名（如 ProposeDecisionFromTranscript/CreateCommitmentWithHITL/EscalateRiskBlocker）"},"target_id":{"type":"string","description":"可选目标对象 ID"},"risk_level":{"type":"string","enum":["low","medium","high","critical"],"description":"风险等级，默认 medium"},"title":{"type":"string","description":"HITL 审批卡标题"},"parameters":{"type":"object","description":"Ontology 动作参数"}},"required":["meeting_id","start_ms","end_ms","quote","target_type"]}`),
+		},
 	}
 }
 
@@ -71,10 +76,12 @@ func (p *MeetingsProvider) Execute(ctx context.Context, inv contracts.ToolInvoca
 		return p.execList(ctx, meetingsSvc, inv)
 	case "meeting_get":
 		return p.execGet(ctx, meetingsSvc, inv)
-	case "transcript_query":
+	case "transcript_query", "meetings.transcript_query":
 		return p.execTranscriptQuery(ctx, meetingsSvc, inv)
 	case "transcript_seek":
 		return p.execTranscriptSeek(ctx, meetingsSvc, inv)
+	case "meetings.propose_ontology_action", "propose_ontology_action":
+		return p.execProposeOntologyAction(ctx, meetingsSvc, inv)
 	default:
 		return contracts.ToolResult{IsError: true, Content: fmt.Sprintf("unknown meeting tool %q", inv.ToolName)}, nil
 	}
@@ -257,6 +264,74 @@ func (p *MeetingsProvider) execTranscriptQuery(ctx context.Context, meetingsSvc 
 		Content:   strings.TrimSpace(content),
 		Citations: citations,
 		Data:      contracts.FormatJSON(res),
+	}, nil
+}
+
+func (p *MeetingsProvider) execProposeOntologyAction(ctx context.Context, meetingsSvc *meetings.Service, inv contracts.ToolInvocation) (contracts.ToolResult, error) {
+	var args struct {
+		MeetingID  string         `json:"meeting_id"`
+		SegmentIdx int            `json:"segment_idx"`
+		StartMS    int64          `json:"start_ms"`
+		EndMS      int64          `json:"end_ms"`
+		Speaker    string         `json:"speaker"`
+		Quote      string         `json:"quote"`
+		Namespace  string         `json:"namespace"`
+		TargetKind string         `json:"target_kind"`
+		TargetType string         `json:"target_type"`
+		TargetID   string         `json:"target_id"`
+		RiskLevel  string         `json:"risk_level"`
+		Title      string         `json:"title"`
+		Parameters map[string]any `json:"parameters"`
+	}
+	if err := json.Unmarshal(inv.Arguments, &args); err != nil {
+		return contracts.ToolResult{IsError: true, Content: "invalid JSON arguments: " + err.Error()}, nil
+	}
+	if strings.TrimSpace(args.MeetingID) == "" || strings.TrimSpace(args.Quote) == "" || strings.TrimSpace(args.TargetType) == "" {
+		return contracts.ToolResult{IsError: true, Content: "meeting_id, quote, and target_type are required"}, nil
+	}
+	if strings.TrimSpace(args.TargetKind) == "" {
+		args.TargetKind = meetings.TargetKindOntologyAction
+	}
+
+	// AI tool proposals MUST unconditionally pass through L1 HITL approval cards (never silent write).
+	forceHITL := true
+	res, err := meetingsSvc.ProposeEvidenceAction(ctx, meetings.ProposeEvidenceActionInput{
+		OrgID:       inv.OrgID,
+		SpaceID:     inv.SpaceID,
+		SpaceSlug:   resolveSlug(ctx, p.ResolveSpaceSlug, inv),
+		MeetingID:   args.MeetingID,
+		SegmentIdx:  args.SegmentIdx,
+		StartMS:     args.StartMS,
+		EndMS:       args.EndMS,
+		Speaker:     args.Speaker,
+		Quote:       args.Quote,
+		Namespace:   args.Namespace,
+		TargetKind:  args.TargetKind,
+		TargetType:  args.TargetType,
+		TargetID:    args.TargetID,
+		RiskLevel:   args.RiskLevel,
+		Title:       args.Title,
+		Parameters:  args.Parameters,
+		RequireHITL: &forceHITL,
+		ActorType:   "agent",
+		ActorUserID: inv.UserID,
+		ActorRole:   inv.UserRole,
+	})
+	if err != nil {
+		return contracts.ToolResult{IsError: true, Content: err.Error()}, nil
+	}
+
+	content := fmt.Sprintf("已校验原话证据锚点（%s）并创建 L1 HITL 审批卡 `%s`（状态：%s，目标：%s/%s）。等待人工审批后落盘 Ontology。",
+		res.DeepLink, res.ApprovalID, res.Status, res.Link.TargetKind, res.Link.TargetType)
+	return contracts.ToolResult{
+		Content: content,
+		Citations: []contracts.CitationRef{{
+			URI:     res.DeepLink,
+			Title:   res.Link.TargetType,
+			Kind:    "meeting",
+			Snippet: ClipRunes(res.Link.Quote, 160),
+		}},
+		Data: contracts.FormatJSON(res),
 	}, nil
 }
 

@@ -97,6 +97,7 @@ var knownDomainTables = map[string]string{
 	"capture_sessions":         "internal/modules/meetings",
 	"audio_segments":           "internal/modules/meetings",
 	"meeting_action_proposals": "internal/modules/meetings",
+	"meeting_evidence_links":   "internal/modules/meetings",
 
 	// Module: workflows (`mod_workflows`)
 	"workflows":            "internal/modules/workflows",
