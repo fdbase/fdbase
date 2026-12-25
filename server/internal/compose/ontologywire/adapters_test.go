@@ -41,11 +41,12 @@ func TestOntologyConnectorsBridge_ExternalProjectionAndWriteback_PG17(t *testing
 	connPlug := connectors.NewPlugin(connectors.PluginConfig{
 		SkipMigrate: true,
 		ServiceConfig: connectors.ServiceConfig{
-			Pool:       tk.Pool,
-			DirectPool: tk.Pool,
-			Vault:      tk.Vault,
-			EventBus:   tk.EventBus,
-			Approvals:  tk.Approvals,
+			Pool:          tk.Pool,
+			DirectPool:    tk.Pool,
+			Vault:         tk.Vault,
+			EventBus:      tk.EventBus,
+			Approvals:     tk.Approvals,
+			EnableMockERP: true,
 		},
 		MountHTTP: func(_ *extruntime.Scope, svc *connectors.Service) error {
 			connSvc = svc

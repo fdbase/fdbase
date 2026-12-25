@@ -26,13 +26,14 @@ func setupConnectorsAPI(t *testing.T) (*testkernel.TestKernel, *modconnectors.Se
 		t.Fatalf("connectors.Migrate: %v", err)
 	}
 	svc = modconnectors.NewService(modconnectors.ServiceConfig{
-		Pool:         tk.Pool,
-		DirectPool:   tk.Pool,
-		Vault:        tk.Vault,
-		EventBus:     tk.EventBus,
-		Approvals:    tk.Approvals,
-		NetsecPolicy: netsec.Policy{},
-		RetryBase:    10 * time.Millisecond,
+		Pool:          tk.Pool,
+		DirectPool:    tk.Pool,
+		Vault:         tk.Vault,
+		EventBus:      tk.EventBus,
+		Approvals:     tk.Approvals,
+		NetsecPolicy:  netsec.Policy{},
+		RetryBase:     10 * time.Millisecond,
+		EnableMockERP: true,
 	})
 	handler.Auth = tk.Auth
 	handler.Store = tk.Store
@@ -360,5 +361,37 @@ func TestConnectorsAPI_OmittedSpaceFilter_ACLSafeAcrossAccessibleSpaces(t *testi
 	})
 	if postNoSpace.StatusCode != http.StatusBadRequest || strings.Contains(string(postNoSpaceBody), "auth:") {
 		t.Fatalf("expected clean 400 without auth: prefix for missing space on POST, got %d: %s", postNoSpace.StatusCode, string(postNoSpaceBody))
+	}
+}
+
+func TestConnectorsAPI_MockERPRejectedByDefaultProductionConfig(t *testing.T) {
+	handler := &apiconnectors.Handler{}
+	tk := testkernel.NewTestKernel(t, testkernel.WithExtraRegistrars(handler))
+	if err := modconnectors.Migrate(context.Background(), tk.Pool); err != nil {
+		t.Fatalf("connectors.Migrate: %v", err)
+	}
+	// Default production ServiceConfig (EnableMockERP omitted / false).
+	svc := modconnectors.NewService(modconnectors.ServiceConfig{
+		Pool:         tk.Pool,
+		DirectPool:   tk.Pool,
+		Vault:        tk.Vault,
+		EventBus:     tk.EventBus,
+		Approvals:    tk.Approvals,
+		NetsecPolicy: netsec.Policy{},
+	})
+	handler.Auth = tk.Auth
+	handler.Store = tk.Store
+	handler.Connectors = svc
+
+	sp := tk.CreateSpace(t, "prod-mock-gate", "Prod Mock Gate")
+	resp, body := tk.AuthRequest(t, tk.Owner, http.MethodPost, "/api/v1/connectors/sources", map[string]any{
+		"space_slug":   sp.Slug,
+		"slug":         "prod-mock-erp",
+		"name":         "Prod Mock ERP",
+		"driver":       "mock_erp",
+		"source_table": "sales_orders",
+	})
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), "CONNECTOR_UNSUPPORTED_DRIVER") {
+		t.Fatalf("expected 400 CONNECTOR_UNSUPPORTED_DRIVER for mock_erp in default production API, got %d: %s", resp.StatusCode, string(body))
 	}
 }

@@ -512,3 +512,19 @@ func TestPluginLocalExecEnabledAndPluginsDir(t *testing.T) {
 		t.Fatalf("expected runtime/plugins to be group-shared with AgentGID")
 	}
 }
+
+func TestConnectorsEnableMockERPDefaultFalse(t *testing.T) {
+	clearConfigEnv(t)
+	t.Setenv("FDBASE_CONNECTORS_ENABLE_MOCK_ERP", "")
+	if Load().ConnectorsEnableMockERP {
+		t.Fatalf("expected ConnectorsEnableMockERP=false by default in production")
+	}
+	t.Setenv("FDBASE_CONNECTORS_ENABLE_MOCK_ERP", "true")
+	if !Load().ConnectorsEnableMockERP {
+		t.Fatalf("expected ConnectorsEnableMockERP=true when FDBASE_CONNECTORS_ENABLE_MOCK_ERP=true")
+	}
+	t.Setenv("FDBASE_CONNECTORS_ENABLE_MOCK_ERP", "false")
+	if Load().ConnectorsEnableMockERP {
+		t.Fatalf("expected ConnectorsEnableMockERP=false when FDBASE_CONNECTORS_ENABLE_MOCK_ERP=false")
+	}
+}

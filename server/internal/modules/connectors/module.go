@@ -75,8 +75,8 @@ func (m *Module) Manifest() *extsdk.Manifest {
 			"zh-CN": "企业数据连接器",
 		},
 		Description: map[string]string{
-			"en":    "Incremental materialized projection engine and HITL-gated writeback outbox for external Postgres, REST APIs, Mock ERP, and ext/wire v2 sidecars with L1 Vault secret encryption and netsec SSRF protection.",
-			"zh-CN": "面向外部 PostgreSQL、REST API、Mock ERP 与 ext/wire v2 边车的增量物化投影与人工审批回写 Outbox 引擎，内置 L1 Vault 密钥加密与 netsec SSRF 防护。",
+			"en":    "Incremental materialized projection engine and HITL-gated writeback outbox for external Postgres, REST APIs, S3, WebDAV, and ext/wire v2 sidecars with L1 Vault secret encryption and netsec SSRF protection.",
+			"zh-CN": "面向外部 PostgreSQL、REST API、S3、WebDAV 与 ext/wire v2 边车的增量物化投影与人工审批回写 Outbox 引擎，内置 L1 Vault 密钥加密与 netsec SSRF 防护。",
 		},
 		License: "Apache-2.0",
 		Runtime: extsdk.RuntimeSpec{
