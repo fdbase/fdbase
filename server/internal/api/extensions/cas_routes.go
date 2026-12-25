@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -113,6 +114,10 @@ func (l *casRateLimiter) allow(key string, now time.Time) bool {
 	return true
 }
 
+// registerCASRawRoutes mounts L2-CAS-01 directly on the root chi.Router passed to RegisterRaw,
+// which sits outside server/router.go's apiRouter group (so 128 MiB streaming PUT/GET bypasses
+// both the 60s request timeout and gzip compression middleware) while preserving dedicated
+// X-FDBase-Plugin-Token authentication (matching /api/v1/ext/wire/{ws,stream} and /api/v1/ext/vfs-stream).
 func (h *Handler) registerCASRawRoutes(r chi.Router) {
 	r.Head("/api/v1/ext/cas/{org_id}/{sha256}", h.handlePluginCASHead)
 	r.Put("/api/v1/ext/cas/{org_id}/{sha256}", h.handlePluginCASPut)
@@ -319,23 +324,26 @@ func (h *Handler) authenticatePluginCAS(w http.ResponseWriter, r *http.Request, 
 }
 
 func (h *Handler) pluginCASScopeAllowed(tokenScopes []string, slug, requiredScope string) bool {
-	// 1. If the token explicitly carries any `blob:cas_*` scope, enforce exact scope match.
 	hasExplicitTokenCASScope := false
-	tokenAllows := false
+	tokenExplicitlyAllows := false
+	tokenHasWildcard := false
 	for _, raw := range tokenScopes {
 		sc := strings.TrimSpace(raw)
+		if sc == "*" || sc == "blob:*" {
+			tokenHasWildcard = true
+		}
 		if strings.HasPrefix(sc, "blob:cas_") || sc == "blob:*" {
 			hasExplicitTokenCASScope = true
 			if casScopeSatisfies(sc, requiredScope) {
-				tokenAllows = true
+				tokenExplicitlyAllows = true
 			}
 		}
 	}
-	if hasExplicitTokenCASScope && !tokenAllows {
+	if hasExplicitTokenCASScope && !tokenExplicitlyAllows {
 		return false
 	}
 
-	// 2. If the plugin is registered in ExtRegistry with a manifest, enforce declared permissions.scopes.
+	// 1. If the plugin is registered in ExtRegistry with declared permissions.scopes, enforce manifest scopes.
 	if h.ExtRegistry != nil {
 		if _, ext, ok := h.ExtRegistry.Get(slug); ok && ext != nil {
 			if m := ext.Manifest(); m != nil && len(m.Permissions.Scopes) > 0 {
@@ -349,8 +357,10 @@ func (h *Handler) pluginCASScopeAllowed(tokenScopes []string, slug, requiredScop
 		}
 	}
 
-	// Unregistered out-of-process sidecar with verified `ext:manage:<slug>` (and no contradictory blob:cas_* restriction).
-	return true
+	// 2. Fail-closed for unregistered sidecars or manifests without declared scopes:
+	// never implicitly grant CAS access (especially blob:cas_gc DELETE) unless the token itself
+	// explicitly carries the required blob:cas_* / blob:* / * scope.
+	return tokenExplicitlyAllows || tokenHasWildcard
 }
 
 func casScopeSatisfies(granted, required string) bool {
@@ -362,6 +372,51 @@ func casScopeSatisfies(granted, required string) bool {
 		return true
 	}
 	return false
+}
+
+func (h *Handler) createCASStagingTempFile() (*os.File, error) {
+	var stageDir string
+	if h != nil && strings.TrimSpace(h.BlobDataDir) != "" {
+		stageDir = filepath.Join(strings.TrimSpace(h.BlobDataDir), ".cas-staging")
+		if err := os.MkdirAll(stageDir, 0o700); err != nil {
+			return nil, err
+		}
+	}
+	f, err := os.CreateTemp(stageDir, "fdbase-cas-*")
+	if err != nil {
+		return nil, err
+	}
+	if chErr := f.Chmod(0o600); chErr != nil {
+		name := f.Name()
+		_ = f.Close()
+		_ = os.Remove(name)
+		return nil, chErr
+	}
+	return f, nil
+}
+
+func sanitizeCASHeaderValue(v string) string {
+	v = strings.TrimSpace(v)
+	v = strings.ReplaceAll(v, "\r", "")
+	v = strings.ReplaceAll(v, "\n", "")
+	return v
+}
+
+func writeSafePluginCASBinaryHeaders(w http.ResponseWriter, normSHA, origContentType string) {
+	// L2-CAS-01 is a pure binary data plane: NEVER echo untrusted uploaded MIME types (e.g. text/html, image/svg+xml)
+	// as Content-Type on same-origin responses (DECISIONS #26).
+	w.Header().Set("Content-Type", "application/octet-stream")
+	if safeOrig := sanitizeCASHeaderValue(origContentType); safeOrig != "" {
+		w.Header().Set("X-Blob-Content-Type", safeOrig)
+	}
+	w.Header().Set("Content-Disposition", "attachment")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Accept-Ranges", "bytes")
+	w.Header().Set("ETag", `"`+normSHA+`"`)
+	w.Header().Set("X-Blob-SHA256", normSHA)
+	w.Header().Set("Cache-Control", "private, immutable")
 }
 
 func resolvePluginCASKeyOrWriteErr(w http.ResponseWriter, auth pluginCASAuth, rawSHA256 string) (key, normSHA string, ok bool) {
@@ -466,7 +521,7 @@ func (h *Handler) handlePluginCASPut(w http.ResponseWriter, r *http.Request) {
 				if int64(memBuf.Len())+int64(n) <= pluginCASMemSpillBytes {
 					_, _ = memBuf.Write(chunk)
 				} else {
-					f, fErr := os.CreateTemp("", "fdbase-cas-*")
+					f, fErr := h.createCASStagingTempFile()
 					if fErr != nil {
 						httpx.WriteCodedStatusError(w, http.StatusInternalServerError, "CAS_STORAGE_ERROR", "failed to allocate staging buffer")
 						return
@@ -600,18 +655,9 @@ func (h *Handler) handlePluginCASGet(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			defer func() { _ = rc.Close() }()
-			ct := strings.TrimSpace(info.ContentType)
-			if ct == "" {
-				ct = "application/octet-stream"
-			}
-			w.Header().Set("Content-Type", ct)
+			writeSafePluginCASBinaryHeaders(w, normSHA, info.ContentType)
 			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, statInfo.SizeBytes))
 			w.Header().Set("Content-Length", strconv.FormatInt(length, 10))
-			w.Header().Set("Accept-Ranges", "bytes")
-			w.Header().Set("ETag", `"`+normSHA+`"`)
-			w.Header().Set("X-Blob-SHA256", normSHA)
-			w.Header().Set("Cache-Control", "private, immutable")
-			w.Header().Set("X-Content-Type-Options", "nosniff")
 			w.WriteHeader(http.StatusPartialContent)
 			_, _ = io.Copy(w, rc)
 			return
@@ -629,19 +675,10 @@ func (h *Handler) handlePluginCASGet(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = rc.Close() }()
 
-	ct := strings.TrimSpace(info.ContentType)
-	if ct == "" {
-		ct = "application/octet-stream"
-	}
-	w.Header().Set("Content-Type", ct)
+	writeSafePluginCASBinaryHeaders(w, normSHA, info.ContentType)
 	if info.SizeBytes >= 0 {
 		w.Header().Set("Content-Length", strconv.FormatInt(info.SizeBytes, 10))
 	}
-	w.Header().Set("Accept-Ranges", "bytes")
-	w.Header().Set("ETag", `"`+normSHA+`"`)
-	w.Header().Set("X-Blob-SHA256", normSHA)
-	w.Header().Set("Cache-Control", "private, immutable")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.Copy(w, rc)
 }

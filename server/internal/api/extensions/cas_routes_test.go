@@ -10,6 +10,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -212,10 +214,12 @@ func TestPluginCAS_DualBackends_EndToEndAndIsolation(t *testing.T) {
 
 	for _, bc := range backends {
 		t.Run(bc.name, func(t *testing.T) {
+			stageRoot := t.TempDir()
 			h := &Handler{
 				PluginTokenVerifier: verifyTok,
 				ExtRegistry:         reg,
 				BlobStore:           bc.bs,
+				BlobDataDir:         stageRoot,
 				PluginCASMaxBytes:   1 << 20, // 1 MiB for fast overflow & >512 KiB temp-file spill tests
 			}
 			r := mountExtensionsRouter(h)
@@ -380,7 +384,8 @@ func TestPluginCAS_DualBackends_EndToEndAndIsolation(t *testing.T) {
 				t.Fatalf("bad Range expected 416, got %d", rec.Code)
 			}
 
-			// 9. Large stream (> 512 KiB temp-file spill path) verifies and round-trips cleanly.
+			// 9. Large stream (> 512 KiB temp-file spill path) verifies, round-trips cleanly,
+			//    uses controlled .cas-staging directory, and leaves 0 residual temp files.
 			largePayload := bytes.Repeat([]byte("0123456789abcdef"), 40*1024) // 640 KiB
 			largeDigest := sha256Of(largePayload)
 			largeURL := "/api/v1/ext/cas/" + orgID + "/" + largeDigest
@@ -391,12 +396,49 @@ func TestPluginCAS_DualBackends_EndToEndAndIsolation(t *testing.T) {
 			if rec.Code != http.StatusCreated {
 				t.Fatalf("large spill PUT expected 201, got %d body=%s", rec.Code, rec.Body.String())
 			}
+			stageEntries, stageErr := os.ReadDir(filepath.Join(stageRoot, ".cas-staging"))
+			if stageErr != nil {
+				t.Fatalf("expected controlled .cas-staging directory to be used: %v", stageErr)
+			}
+			if len(stageEntries) != 0 {
+				t.Fatalf("expected 0 residual staging files, got %d", len(stageEntries))
+			}
 			reqLargeGet := httptest.NewRequest(http.MethodGet, largeURL, nil)
 			reqLargeGet.Header.Set(extwire.HeaderPluginToken, tokAlphaRaw)
 			rec = httptest.NewRecorder()
 			r.ServeHTTP(rec, reqLargeGet)
 			if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), largePayload) {
 				t.Fatalf("large spill GET mismatch: code=%d len=%d", rec.Code, rec.Body.Len())
+			}
+
+			// 9b. Stored XSS defense (Blocker-M1): uploading text/html or image/svg+xml MUST NEVER echo executable MIME on GET.
+			for _, evilMIME := range []string{"text/html; charset=utf-8", "image/svg+xml"} {
+				evilBytes := []byte("<svg onload=alert(1)>" + evilMIME + "</svg>")
+				evilURL := "/api/v1/ext/cas/" + orgID + "/" + sha256Of(evilBytes)
+				putEvil := httptest.NewRequest(http.MethodPut, evilURL, bytes.NewReader(evilBytes))
+				putEvil.Header.Set(extwire.HeaderPluginToken, tokAlphaRaw)
+				putEvil.Header.Set("Content-Type", evilMIME)
+				rec = httptest.NewRecorder()
+				r.ServeHTTP(rec, putEvil)
+				if rec.Code != http.StatusCreated {
+					t.Fatalf("evil MIME PUT (%s) expected 201, got %d", evilMIME, rec.Code)
+				}
+				getEvil := httptest.NewRequest(http.MethodGet, evilURL, nil)
+				getEvil.Header.Set(extwire.HeaderPluginToken, tokAlphaRaw)
+				rec = httptest.NewRecorder()
+				r.ServeHTTP(rec, getEvil)
+				if rec.Code != http.StatusOK {
+					t.Fatalf("evil MIME GET (%s) expected 200, got %d", evilMIME, rec.Code)
+				}
+				if gotCT := rec.Header().Get("Content-Type"); gotCT != "application/octet-stream" {
+					t.Fatalf("SECURITY FAILURE: GET echoed Content-Type %q for uploaded %q, want application/octet-stream", gotCT, evilMIME)
+				}
+				if rec.Header().Get("Content-Disposition") != "attachment" ||
+					rec.Header().Get("X-Frame-Options") != "DENY" ||
+					rec.Header().Get("X-Content-Type-Options") != "nosniff" ||
+					!strings.Contains(rec.Header().Get("Content-Security-Policy"), "sandbox") {
+					t.Fatalf("SECURITY FAILURE: missing anti-XSS headers on GET: %v", rec.Header())
+				}
 			}
 
 			// 10. Manifest without blob:cas_gc cannot DELETE -> 403 (ext-beta), whereas ext-alpha succeeds -> 204
@@ -437,7 +479,7 @@ func TestPluginCAS_RealPGAuthIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Bootstrap: %v", err)
 	}
-	tok, err := authSvc.CreateAPIToken(ctx, boot.User, "ext-mail-archive-cas", []string{"ext:manage:ext-mail-archive"}, nil)
+	tok, err := authSvc.CreateAPIToken(ctx, boot.User, "ext-mail-archive-cas", []string{"ext:manage:ext-mail-archive", ScopeBlobCASWrite, ScopeBlobCASRead}, nil)
 	if err != nil {
 		t.Fatalf("CreateAPIToken: %v", err)
 	}
@@ -463,6 +505,80 @@ func TestPluginCAS_RealPGAuthIntegration(t *testing.T) {
 	r.ServeHTTP(rec, reqCross)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("PG-backed cross-tenant GET expected 403, got %d", rec.Code)
+	}
+}
+
+func TestPluginCAS_UnregisteredSidecar_FailClosedScopes(t *testing.T) {
+	orgID := "org-unreg"
+	payload := []byte("unregistered-sidecar-blob")
+	digest := sha256Of(payload)
+	url := "/api/v1/ext/cas/" + orgID + "/" + digest
+
+	tokens := map[string]coreauth.Principal{
+		"tok-no-cas": {
+			User:   coreauth.User{ID: "u1", OrgID: orgID, Role: coreauth.RoleOwner, Status: coreauth.StatusActive},
+			Scopes: []string{"ext:manage:ext-unreg"},
+		},
+		"tok-write-only": {
+			User:   coreauth.User{ID: "u1", OrgID: orgID, Role: coreauth.RoleOwner, Status: coreauth.StatusActive},
+			Scopes: []string{"ext:manage:ext-unreg", ScopeBlobCASWrite},
+		},
+		"tok-with-gc": {
+			User:   coreauth.User{ID: "u1", OrgID: orgID, Role: coreauth.RoleOwner, Status: coreauth.StatusActive},
+			Scopes: []string{"ext:manage:ext-unreg", ScopeBlobCASWrite, ScopeBlobCASGC},
+		},
+	}
+	h := &Handler{
+		PluginTokenVerifier: func(_ context.Context, raw string) (coreauth.Principal, error) {
+			p, ok := tokens[raw]
+			if !ok {
+				return coreauth.Principal{}, coreauth.ErrUnauthorized
+			}
+			return p, nil
+		},
+		BlobDataDir: t.TempDir(),
+	}
+	t.Cleanup(func() { _ = h.Close() })
+	r := mountExtensionsRouter(h)
+
+	// 1. Unregistered plugin without explicit blob:cas_* scope MUST be rejected fail-closed on HEAD/PUT/DELETE.
+	for _, method := range []string{http.MethodHead, http.MethodPut, http.MethodDelete} {
+		var body io.Reader
+		if method == http.MethodPut {
+			body = bytes.NewReader(payload)
+		}
+		req := httptest.NewRequest(method, url, body)
+		req.Header.Set(extwire.HeaderPluginToken, "tok-no-cas")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("unregistered %s without blob:cas_* expected 403, got %d", method, rec.Code)
+		}
+	}
+
+	// 2. Explicit blob:cas_write allows PUT + GET, but still denies DELETE (403).
+	reqPut := httptest.NewRequest(http.MethodPut, url, bytes.NewReader(payload))
+	reqPut.Header.Set(extwire.HeaderPluginToken, "tok-write-only")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, reqPut)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("explicit blob:cas_write PUT expected 201, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	reqDelDenied := httptest.NewRequest(http.MethodDelete, url, nil)
+	reqDelDenied.Header.Set(extwire.HeaderPluginToken, "tok-write-only")
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, reqDelDenied)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("explicit blob:cas_write DELETE without blob:cas_gc expected 403, got %d", rec.Code)
+	}
+
+	// 3. Explicit blob:cas_gc allows DELETE -> 204.
+	reqDelOK := httptest.NewRequest(http.MethodDelete, url, nil)
+	reqDelOK.Header.Set(extwire.HeaderPluginToken, "tok-with-gc")
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, reqDelOK)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("explicit blob:cas_gc DELETE expected 204, got %d", rec.Code)
 	}
 }
 
